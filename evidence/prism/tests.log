@@ -1,0 +1,251 @@
+warning: unused workspace dependency `rndr`
+  --> Cargo.toml:57:1
+   |
+57 | rndr = { path = "crates/rndr", version = "0.6.0" }
+   | ^^^^
+   |
+   = note: `cargo::unused_workspace_dependencies` is set to `warn` by default
+help: consider removing the workspace dependency `rndr`
+warning: unused workspace dependency `rndr_app`
+  --> Cargo.toml:71:1
+   |
+71 | rndr_app = { path = "crates/rndr_app", version = "0.6.0" }
+   | ^^^^^^^^
+   |
+help: consider removing the workspace dependency `rndr_app`
+warning: workspace (manifest) generated 2 warnings
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/rndr_ui/Cargo.toml:7:1
+  |
+6 | repository.workspace = true
+  | ----------
+7 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `rndr_ui` (manifest) generated 1 warning
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/rndr_canvas/Cargo.toml:7:1
+  |
+6 | repository.workspace = true
+  | ----------
+7 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `rndr_canvas` (manifest) generated 1 warning
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/rndr_render/Cargo.toml:9:1
+  |
+8 | repository.workspace = true
+  | ----------
+9 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `rndr_render` (manifest) generated 1 warning
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/rndr_term/Cargo.toml:7:1
+  |
+6 | repository.workspace = true
+  | ----------
+7 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `rndr_term` (manifest) generated 1 warning
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/rndr_paint/Cargo.toml:9:1
+  |
+8 | repository.workspace = true
+  | ----------
+9 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `rndr_paint` (manifest) generated 1 warning
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/rndr_flow/Cargo.toml:7:1
+  |
+6 | repository.workspace = true
+  | ----------
+7 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `rndr-flow` (manifest) generated 1 warning
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/rndr_media/Cargo.toml:7:1
+  |
+6 | repository.workspace = true
+  | ----------
+7 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `rndr_media` (manifest) generated 1 warning
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/rndr_liquid_ui/Cargo.toml:7:1
+  |
+6 | repository.workspace = true
+  | ----------
+7 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `rndr_liquid_ui` (manifest) generated 1 warning
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/rndr_chart/Cargo.toml:7:1
+  |
+6 | repository.workspace = true
+  | ----------
+7 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `rndr_chart` (manifest) generated 1 warning
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/rndr_canvas_ui/Cargo.toml:7:1
+  |
+6 | repository.workspace = true
+  | ----------
+7 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `rndr_canvas_ui` (manifest) generated 1 warning
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/rndr_browser/Cargo.toml:7:1
+  |
+6 | repository.workspace = true
+  | ----------
+7 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `rndr_browser` (manifest) generated 1 warning
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/rndr_liquid/Cargo.toml:7:1
+  |
+6 | repository.workspace = true
+  | ----------
+7 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `rndr_liquid` (manifest) generated 1 warning
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/rndr_core/Cargo.toml:7:1
+  |
+6 | repository.workspace = true
+  | ----------
+7 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `rndr_core` (manifest) generated 1 warning
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/rndr_app/Cargo.toml:7:1
+  |
+6 | repository.workspace = true
+  | ----------
+7 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `rndr_app` (manifest) generated 1 warning
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/rndr_markdown/Cargo.toml:7:1
+  |
+6 | repository.workspace = true
+  | ----------
+7 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `rndr_markdown` (manifest) generated 1 warning
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/rndr/Cargo.toml:7:1
+  |
+6 | repository.workspace = true
+  | ----------
+7 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `rndr` (manifest) generated 1 warning
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/rndr_std/Cargo.toml:7:1
+  |
+6 | repository.workspace = true
+  | ----------
+7 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `rndr_std` (manifest) generated 1 warning
+   Compiling rndr v0.6.0 (/Users/theelevators/Library/Application Support/medousa/forge/worktrees/fbb77c0fa9c2/rndr-white-beam-prism-demo/crates/rndr)
+    Finished `test` profile [unoptimized] target(s) in 2.00s
+     Running unittests examples/optics_lab.rs (target/debug/build/rndr/4a8d931ca0a92876/out/optics_lab-4a8d931ca0a92876)
+
+running 37 tests
+test glass::tests::boundary::gpu_contact_grazing_boundary_parity ... ignored, requires native GPU
+test glass::tests::gpu_view_matches_reference_and_foreground_is_unaffected ... ignored, requires native GPU; explicit representative shader/reference verification
+test glass::tests::contact_separation_overlap_and_grazing_crossings ... ok
+test glass::optics::tests::genuine_union_no_phantom_overlap_interface_and_deformation ... ok
+test glass::optics::tests::dielectric_3d_matches_independent_planar_reference_and_grazing ... ok
+test lens::tests::bends_symmetrically_and_joins_rim ... ok
+test lens::tests::centered_and_index_identity ... ok
+test lens::tests::gpu_samples_current_backdrop_and_preserves_foreground ... ignored, requires a native GPU; run --ignored --nocapture
+test lens::tests::invalid_miss_and_no_transmission ... ok
+test glass::optics::tests::energy_split_tir_and_bounce_budget ... ok
+test math::tests::degenerate_and_miss_are_stable ... ok
+test lens::tests::stationary_scroll_and_change_settle ... ok
+test math::tests::dielectric_critical_and_tir ... ok
+test math::tests::dielectric_normal_incidence_and_matched_grazing ... ok
+test math::tests::dielectric_reflection_and_snell_directions ... ok
+test math::tests::dispersion_off_collapses_but_bends ... ok
+test math::tests::matched_is_straight ... ok
+test math::tests::normal_incidence_and_unit_normals ... ok
+test math::tests::oblique_snell_matches_scalar_law ... ok
+test math::tests::parallel_slab_exits_parallel_with_shift ... ok
+test interaction_tests::mode_keys_use_chronological_queue_and_ignore_releases ... ok
+test interaction_tests::lens_selection_drag_release_controls_and_modes ... ok
+test math::tests::red_blue_ordering ... ok
+test interaction_tests::drag_continues_after_press_edge_and_settles_on_release ... ok
+test interaction_tests::bench_switch_inputs_preserve_prism_and_settle ... ok
+test prism::tests::gpu_white_spectrum_and_overlap_at_1x_2x ... ignored, native GPU; run explicitly with --ignored --nocapture
+test math::tests::rotation_sweep_is_finite_and_includes_real_tir ... ok
+test math::tests::tir_has_no_transmission ... ok
+lambda=420 n=1.648027211 deviation_deg=38.459376215 screen_y=625.598816
+lambda=550 n=1.619669421 deviation_deg=36.044279827 screen_y=598.059449
+lambda=680 n=1.605951557 deviation_deg=34.934194790 screen_y=585.929481
+test prism::tests::prism_deviation_matches_scalar_reference_and_receiver_order ... ok
+test prism::tests::neutral_white_integral_and_nondispersive_overlap ... ok
+test math::tests::dielectric_coefficients_are_finite_bounded_and_conserve_power ... ok
+test prism::tests::bundles_remain_finite_at_vertices_tir_and_escape ... ok
+test glass::tests::sampling_is_repeatable_and_idle_or_content_does_not_resolve ... ok
+test prism::tests::prism_drag_controls_and_tab_visibility ... ok
+focus peak=1.7822837 matched=0.06169872 ratio=28.886883 input=1.2117588101449248 received=1.1450263120647453 cutoff=0.005577938808105308
+test glass::optics::tests::forward_focus_match_baseline_lamp_motion_and_energy ... ok
+test glass::tests::controls_drag_lamp_deform_merge_switch_and_settle ... ok
+test glass::tests::anchored_grabs_release_cancel_and_shape_settle_exactly ... ok
+
+test result: ok. 33 passed; 0 failed; 4 ignored; 0 measured; 0 filtered out; finished in 0.89s

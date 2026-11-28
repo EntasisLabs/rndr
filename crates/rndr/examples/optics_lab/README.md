@@ -1,3 +1,14 @@
+# White-beam Prism milestone
+
+**[Finite white-beam prism: model, controls, exact commands and evidence → PRISM.md](PRISM.md)**
+
+Prism (the default tab / `1`) now integrates a finite white beam through the
+existing polygon tracer into a continuous dispersed spectrum on a matte screen.
+`D` removes material dispersion without removing glass bending. Other modes are
+preserved. The notes below remain historical context for their milestones.
+
+---
+
 # Optics Lab v4: Glass Bench + the three prior modes
 
 **[Glass Bench guide, demo sequence, model and verification → GLASS_BENCH.md](GLASS_BENCH.md)**

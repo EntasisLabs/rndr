@@ -7,7 +7,9 @@ mod glass;
 mod lens;
 #[path = "optics_lab/math.rs"]
 mod math;
-use math::{End, V};
+use math::V;
+#[path = "optics_lab/prism.rs"]
+mod prism;
 use rndr_core::*;
 use rndr_paint::{Canvas, CanvasPainter, CanvasRegistry, FillRule, Path, Stroke, TextSource};
 const W: f32 = 1100.0;
@@ -171,6 +173,7 @@ fn navigate(world: &mut World) {
         world.insert(entity, Hidden);
     }
     glass::sync(world);
+    prism::sync(world);
     let lab = world.resource_mut::<Lab>().unwrap();
     if lab.experiment == Experiment::Lens || lab.experiment == Experiment::Glass {
         return;
@@ -194,6 +197,7 @@ fn navigate(world: &mut World) {
     } else {
         lab.drag = None;
     }
+    prism::sync(world);
 }
 fn line(c: &mut Canvas, a: V, b: V, color: Color, width: f32) {
     c.stroke(Path::line(a.xy(), b.xy()), color, Stroke::solid(width));
@@ -218,7 +222,6 @@ struct Painter;
 impl CanvasPainter for Painter {
     fn paint(&self, w: &World, c: &mut Canvas) {
         let lab = w.resource::<Lab>().unwrap();
-        let muted = Color::rgb(0.23, 0.31, 0.40);
         c.fill(
             Path::polygon(&[[0.0, 0.0], [W, 0.0], [W, H], [0.0, H]]),
             Color::rgb(0.025, 0.04, 0.065),
@@ -255,145 +258,8 @@ impl CanvasPainter for Painter {
             return;
         }
         text(c,w,30.0,62.0,15.0,"Drag horizontally to rotate   ·   D dispersion   I index match   S slab   N normals   R reset");
-        for x in (60..1000).step_by(40) {
-            line(
-                c,
-                V(x as f64, 110.0),
-                V(x as f64, 655.0),
-                Color::rgb(0.05, 0.075, 0.10),
-                0.7,
-            );
-        }
-        for y in (120..660).step_by(40) {
-            line(
-                c,
-                V(40.0, y as f64),
-                V(1010.0, y as f64),
-                Color::rgb(0.05, 0.075, 0.10),
-                0.7,
-            );
-        }
-        let poly = math::shape(lab.slab, lab.angle);
-        c.fill_stroke(
-            Path::polygon(&poly.iter().map(|p| p.xy()).collect::<Vec<_>>()),
-            Color::rgba(0.20, 0.42, 0.58, 0.16),
-            FillRule::NonZero,
-            Color::rgb(0.32, 0.54, 0.67),
-            Stroke::solid(1.5),
-        );
-        line(c, V(900.0, 120.0), V(900.0, 650.0), muted, 2.0);
-        text(c, w, 860.0, 100.0, 13.0, "projection");
-        text(c, w, 45.0, 242.0, 14.0, "white source");
-        let source = V(60.0, 280.0);
-        let mut transmitted = 0;
-        let mut tir = 0;
-        let mut missed = 0;
-        let mut invalid = 0;
-        // Discrete wavelengths produce discrete geometry, never a rainbow fill.
-        for i in 0..27 {
-            let nm = 680.0 - i as f64 * 10.0;
-            let t = math::trace(
-                source,
-                V(1.0, 0.0),
-                &poly,
-                math::ior(nm, lab.dispersion, lab.matched),
-            );
-            let color = if lab.matched || !lab.dispersion {
-                Color::rgb(0.95, 0.96, 1.0)
-            } else {
-                wavelength_color(nm)
-            };
-            if t.end == End::Invalid {
-                invalid += 1;
-            }
-            if let Some(entry) = t.entry {
-                if i == 0 {
-                    line(c, source, entry.point, Color::rgb(0.96, 0.97, 1.0), 4.0);
-                }
-                if let Some(exit) = t.exit {
-                    line(c, entry.point, exit.point, color, 1.2);
-                    if let Some(d) = t.outgoing {
-                        transmitted += 1;
-                        let distance = if d.0 > 1e-6 {
-                            (900.0 - exit.point.0) / d.0
-                        } else {
-                            600.0
-                        };
-                        let end = exit.point + d * distance.clamp(0.0, 1800.0);
-                        line(c, exit.point, end, color, 1.4);
-                        if (end.0 - 900.0).abs() < 0.1 && (120.0..650.0).contains(&end.1) {
-                            line(c, end - V(0.0, 2.0), end + V(0.0, 2.0), color, 7.0);
-                        }
-                    } else if t.end == End::TotalInternalReflection {
-                        tir += 1;
-                        c.stroke(
-                            Path::ellipse(exit.point.xy(), [7.0, 7.0]),
-                            Color::rgb(1.0, 0.45, 0.2),
-                            Stroke::solid(2.0),
-                        );
-                    }
-                    if lab.debug && i == 13 {
-                        for h in [entry, exit] {
-                            line(
-                                c,
-                                h.point,
-                                h.point + h.normal * 42.0,
-                                Color::rgb(0.1, 1.0, 0.75),
-                                2.0,
-                            );
-                            c.fill(
-                                Path::ellipse(h.point.xy(), [3.0, 3.0]),
-                                Color::rgb(1.0, 1.0, 1.0),
-                                FillRule::NonZero,
-                            );
-                        }
-                    }
-                }
-            } else {
-                missed += 1;
-                if i == 0 {
-                    line(c, source, V(900.0, 280.0), Color::rgb(0.96, 0.97, 1.0), 3.0);
-                }
-            }
-        }
-        text(
-            c,
-            w,
-            30.0,
-            670.0,
-            16.0,
-            format!(
-                "{}  |  dispersion {}  |  IOR {}  |  rotation {:+.1}°  |  normals {}",
-                if lab.slab { "PARALLEL SLAB" } else { "PRISM" },
-                if lab.dispersion { "ON" } else { "OFF" },
-                if lab.matched {
-                    "1.000 (air)"
-                } else {
-                    "Cauchy flint-like"
-                },
-                lab.angle.to_degrees(),
-                if lab.debug { "ON" } else { "OFF" }
-            ),
-        );
-        text(c,w,30.0,700.0,14.0,format!("27 samples / 420–680 nm   ·   transmitted {transmitted}   TIR {tir} (terminated, orange ring)   miss {missed}   invalid {invalid}"));
+        prism::paint(c, w, lab);
     }
-}
-/// Illustrative display colors only; no claim of spectral colorimetry.
-fn wavelength_color(nm: f64) -> Color {
-    let (r, g, b) = if nm < 460.0 {
-        ((460.0 - nm) / 40.0, 0.0, 1.0)
-    } else if nm < 500.0 {
-        (0.0, (nm - 460.0) / 40.0, 1.0)
-    } else if nm < 540.0 {
-        (0.0, 1.0, (540.0 - nm) / 40.0)
-    } else if nm < 590.0 {
-        ((nm - 540.0) / 50.0, 1.0, 0.0)
-    } else if nm < 640.0 {
-        (1.0, (640.0 - nm) / 50.0, 0.0)
-    } else {
-        (1.0, 0.0, 0.0)
-    };
-    Color::rgb(r as f32, g as f32, b as f32)
 }
 fn build(app: &mut App) {
     #[cfg(feature = "parley")]
@@ -417,6 +283,7 @@ fn build(app: &mut App) {
     ));
     lens::install(app.world_mut(), root);
     glass::install(app.world_mut(), root);
+    prism::install(app.world_mut(), root);
     app.add_system(Schedule::Update, navigate);
 }
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -506,9 +373,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         lab.dispersion = !args.iter().any(|s| s == "--no-dispersion");
         lab.matched = args.iter().any(|s| s == "--matched");
         lab.slab = args.iter().any(|s| s == "--slab");
+        prism::sync(app.world_mut());
         let frame = rndr_paint::frame(&mut app);
         let mut exporter = rndr_render::Exporter::new()?;
-        let image = exporter.render_frame(Some(app.world()), &frame, W as u32, H as u32, 1.0)?;
+        let scale: u32 = if let Some(i) = args.iter().position(|s| s == "--scale") {
+            args.get(i + 1).ok_or("--scale needs 1 or 2")?.parse()?
+        } else {
+            1
+        };
+        if !(1..=2).contains(&scale) {
+            return Err("--scale needs 1 or 2".into());
+        }
+        let image = exporter.render_frame(
+            Some(app.world()),
+            &frame,
+            W as u32 * scale,
+            H as u32 * scale,
+            scale as f32,
+        )?;
         std::fs::write(path, rndr_render::encode_png(&image)?)?;
     } else {
         app.world_mut().insert_resource(WindowConfig {
