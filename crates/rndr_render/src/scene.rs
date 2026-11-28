@@ -948,7 +948,8 @@ impl SceneGpu {
                 }
                 Op::Glyphs(glyphs) => {
                     let device = glyphs.em * current.uniform_scale() * scale;
-                    let choice = glyph_choice(device, current);
+                    let raster_device = glyphs.em * glyphs.raster_scale;
+                    let choice = glyph_choice(device, raster_device, current);
                     let mut outlined = false;
                     if choice.outlines {
                         if let Some(source) = glyphs.source.as_deref() {
@@ -2946,8 +2947,8 @@ fn pushed(current: Affine, child: Affine) -> Affine {
 struct GlyphChoice {
     /// Fill from face outlines when the engine can supply them.
     outlines: bool,
-    /// Sample atlas sprites linearly when outlines are unavailable.
-    /// Axis-aligned sprites stay on the nearest sampler.
+    /// Sample resized/rotated atlas sprites linearly when outlines are unavailable.
+    /// Exact-size, axis-aligned sprites retain the nearest sampler.
     linear_sprites: bool,
 }
 
@@ -2957,11 +2958,15 @@ fn axis_aligned(affine: Affine) -> bool {
     affine.m[1].abs() <= slack && affine.m[2].abs() <= slack
 }
 
-fn glyph_choice(device: f32, affine: Affine) -> GlyphChoice {
+fn glyph_choice(device: f32, raster_device: f32, affine: Affine) -> GlyphChoice {
     let rotated = !axis_aligned(affine);
+    // Canvas text is rasterized into size buckets. Nearest sampling a 16px
+    // coverage glyph at 11/13px drops strokes and makes native captions look
+    // perforated. Preserve nearest only for an actual 1:1 atlas/device mapping.
+    let resized = (device - raster_device).abs() > 0.01;
     GlyphChoice {
         outlines: device >= OUTLINE_PX || rotated,
-        linear_sprites: rotated,
+        linear_sprites: rotated || resized,
     }
 }
 
@@ -3897,15 +3902,34 @@ mod tests {
     #[test]
     fn rotated_glyphs_use_outlines_and_a_linear_fallback() {
         let upright = Affine::scale(2.0).then(Affine::translate(3.0, 4.0));
-        let small = glyph_choice(32.0, upright);
+        let small = glyph_choice(32.0, 32.0, upright);
         assert!(!small.outlines);
         assert!(!small.linear_sprites);
-        let large = glyph_choice(OUTLINE_PX, upright);
+        let large = glyph_choice(OUTLINE_PX, OUTLINE_PX, upright);
         assert!(large.outlines);
         assert!(!large.linear_sprites, "axis-aligned sprites stay nearest");
-        let turned = glyph_choice(32.0, Affine::rotate(0.2));
+        let turned = glyph_choice(32.0, 32.0, Affine::rotate(0.2));
         assert!(turned.outlines);
         assert!(turned.linear_sprites);
+    }
+
+    #[test]
+    fn resized_small_glyphs_use_linear_coverage_without_forcing_outlines() {
+        for (device, raster) in [(11.0, 8.0), (13.0, 16.0), (26.0, 32.0), (16.0, 32.0)] {
+            let choice = glyph_choice(device, raster, Affine::IDENTITY);
+            assert!(!choice.outlines, "small text stays on the atlas path");
+            assert!(
+                choice.linear_sprites,
+                "resized coverage must not lose strokes"
+            );
+        }
+        for size in [8.0, 16.0, 32.0] {
+            let choice = glyph_choice(size, size, Affine::IDENTITY);
+            assert!(
+                !choice.linear_sprites,
+                "1:1 pixel text preserves nearest sampling"
+            );
+        }
     }
 
     #[test]
