@@ -10,6 +10,8 @@ mod math;
 use math::V;
 #[path = "optics_lab/prism.rs"]
 mod prism;
+#[path = "optics_lab/solid.rs"]
+mod solid;
 use rndr_core::*;
 use rndr_paint::{Canvas, CanvasPainter, CanvasRegistry, FillRule, Path, Stroke, TextSource};
 const W: f32 = 1100.0;
@@ -29,11 +31,12 @@ struct Lab {
     lens: lens::Lens,
     glass: glass::Glass,
     angle: f64,
+    pitch: f64,
     dispersion: bool,
     matched: bool,
     slab: bool,
     debug: bool,
-    drag: Option<(f32, f64)>,
+    drag: Option<(f32, f32, f64, f64)>,
 }
 impl Default for Lab {
     fn default() -> Self {
@@ -43,6 +46,7 @@ impl Default for Lab {
             lens: lens::Lens::default(),
             glass: glass::Glass::default(),
             angle: 0.0,
+            pitch: 0.0,
             dispersion: true,
             matched: false,
             slab: false,
@@ -188,11 +192,17 @@ fn navigate(world: &mut World) {
         && input.pointer.press_at.is_some_and(|p| p[1] > 100.0)
         && input.pointer.button == PointerButton::Left
     {
-        lab.drag = Some((input.pointer.press_at.unwrap()[0], lab.angle));
+        lab.drag = Some((
+            input.pointer.press_at.unwrap()[0],
+            input.pointer.press_at.unwrap()[1],
+            lab.angle,
+            lab.pitch,
+        ));
     }
     if input.pointer.down {
-        if let Some((x, angle)) = lab.drag {
+        if let Some((x, y, angle, pitch)) = lab.drag {
             lab.angle = (angle + (input.pointer.position[0] - x) as f64 / 420.0).clamp(-0.7, 0.7);
+            lab.pitch = (pitch + (input.pointer.position[1] - y) as f64 / 300.0).clamp(-0.9, 0.9);
         }
     } else {
         lab.drag = None;
@@ -257,7 +267,7 @@ impl CanvasPainter for Painter {
             bench::paint(c, w, &lab.bench);
             return;
         }
-        text(c,w,30.0,62.0,15.0,"Drag horizontally to rotate   ·   D dispersion   I index match   S slab   N normals   R reset");
+        text(c,w,30.0,62.0,15.0,"Drag X yaw / Y pitch   ·   D dispersion   I index match   S slab   N normals   R reset");
         prism::paint(c, w, lab);
     }
 }
@@ -347,6 +357,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 return Err("angle must be finite".into());
             }
             lab.angle = degrees.to_radians().clamp(-0.7, 0.7);
+        }
+        if let Some(i) = args.iter().position(|s| s == "--pitch") {
+            let degrees: f64 = args.get(i + 1).ok_or("--pitch needs degrees")?.parse()?;
+            if !degrees.is_finite() {
+                return Err("pitch must be finite".into());
+            }
+            lab.pitch = degrees.to_radians().clamp(-0.9, 0.9);
         }
         if args.iter().any(|s| s == "--bench") {
             lab.experiment = Experiment::Interface;

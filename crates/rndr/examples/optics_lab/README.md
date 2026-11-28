@@ -1,9 +1,10 @@
-# White-beam Prism milestone
+# Finite solid Prism / 2.5D upgrade
 
 **[Finite white-beam prism: model, controls, exact commands and evidence → PRISM.md](PRISM.md)**
 
 Prism (the default tab / `1`) now integrates a finite white beam through the
-existing polygon tracer into a continuous dispersed spectrum on a matte screen.
+actual finite 3D triangular solid (including end caps) into a continuous spectrum
+on a real two-axis screen. Drag X/Y to yaw/pitch the prism with a fixed camera.
 `D` removes material dispersion without removing glass bending. Other modes are
 preserved. The notes below remain historical context for their milestones.
 

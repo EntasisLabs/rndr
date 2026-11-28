@@ -1,163 +1,177 @@
-# White-beam prism milestone
+# Finite solid Prism / 2.5D bench
 
-This replaces the original Prism tab's 27 colored strokes, **not its optical
-tracer**. `math.rs` remains the shared CPU intersection/Snell/Fresnel reference.
-The rounded-pill experiment is deferred. No public API, renderer, dependency,
-other lab implementation, or general-purpose material system changes.
+The default Prism tab now traces a **finite triangular solid**, replacing the
+illustrative extrusion in local baseline `37819c7`. This is an example-local
+optics demo, not a general-purpose 3D renderer. Interface, Lens and Glass Bench
+keep their own implementations. No dependencies or public/core APIs changed.
 
-## Run / interact / export
-
-From the repository root, using the requested small **dev** profile:
+## Run, controls and deterministic exports
 
 ```sh
-export CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0
+cargo run -p rndr --example optics_lab --no-default-features --features parley
+```
+
+* Drag below the toolbar: X changes bench yaw (world Z, 420 pt/radian); Y changes
+  out-of-plane pitch (world Y, 300 pt/radian). The prism rotates about
+  `(420,280,0)`; camera, light and screen **never move**. Limits: yaw ±0.7 rad,
+  pitch ±0.9 rad. A press-relative anchor avoids snapping; release settles.
+* **D** toggles dispersion, not glass bending. **I** index matches glass to air.
+  **S** selects a finite rectangular slab. **N** shows actual 3D face normals.
+  **R** resets only Prism. Keys **1–4** / toolbar select the four benches.
+* The HUD reports the 550 nm center ray in two **screen-local** axes, not pixels.
+
+```sh
 cargo build -p rndr --example optics_lab --no-default-features --features parley
-target/debug/examples/optics_lab
-```
-
-Prism is the initial tab. Drag horizontally anywhere below the toolbar to rotate
-with a press-relative anchor (60 pt = 8.185°). **D** toggles material dispersion;
-**I** matches glass to air; **S** switches to the existing parallel slab control;
-**N** adds three diagnostic ray/normal probes; **R** resets Prism only. Tab keys
-**1–4** and toolbar clicks retain the other labs and their state.
-
-```sh
-mkdir -p evidence/prism
+mkdir -p evidence/prism-solid
 for scale in 1 2; do
-  target/debug/examples/optics_lab --png evidence/prism/default-${scale}x.png --scale "$scale"
-  target/debug/examples/optics_lab --png evidence/prism/angle-${scale}x.png --angle 8 --scale "$scale"
-  target/debug/examples/optics_lab --png evidence/prism/off-${scale}x.png --no-dispersion --scale "$scale"
+  target/debug/examples/optics_lab --png evidence/prism-solid/default-${scale}x.png --scale "$scale"
+  target/debug/examples/optics_lab --png evidence/prism-solid/tilted-${scale}x.png --pitch 15 --scale "$scale"
+  target/debug/examples/optics_lab --png evidence/prism-solid/off-${scale}x.png --no-dispersion --scale "$scale"
+  target/debug/examples/optics_lab --png evidence/prism-solid/off-tilted-${scale}x.png --pitch 15 --no-dispersion --scale "$scale"
 done
-# Existing control/other-mode exports remain usable:
-target/debug/examples/optics_lab --png local-captures/prism-matched.png --matched
-target/debug/examples/optics_lab --png local-captures/prism-slab.png --slab
-target/debug/examples/optics_lab --png local-captures/prism-normals.png --normals
-target/debug/examples/optics_lab --png local-captures/interface.png --bench --incidence 35
-target/debug/examples/optics_lab --png local-captures/lens.png --lens
-target/debug/examples/optics_lab --png local-captures/glass.png --glass
 ```
 
-`--scale 1|2` is new; it changes the actual render target and device scale, not
-PNG resizing. Other export arguments retain their existing meanings. Angle and
-Prism material flags are export arguments; native controls remain keyboard/drag.
-The fixed lab is 1100×740 logical points, with no responsive-layout claim.
+These are deterministic scene inputs, not byte-identical PNG guarantees across
+GPU/font platforms. `--scale 1|2` changes the actual device/render scale, not PNG
+resizing. `--angle` remains yaw in degrees; `--pitch` adds out-of-plane degrees.
+Nonfinite angles are rejected, finite angles clamped to the native limits.
+Export-only arguments keep their prior convention (use native controls in the
+window). Existing `--matched`, `--slab`, `--normals`, `--bench --incidence 35`,
+`--lens` and `--glass` exports remain supported. Old 2D math/reference diagnostics
+are retained as CPU tests, not the default visual/transport implementation.
 
-## Optical model (explicit, not a named-glass fit)
+## One scene, finite geometry
 
-Coordinates are logical scene points, x right/y down. Air n=1. The triangle is
-the existing `shape(false, angle)`: apex `(420,130)`, lower vertices `(530,390)`
-and `(310,390)` before rotation around `(420,280)`. It has a **45.864° apex**,
-not an assumed 60° prism. The source emits horizontally from x=110, centered at
-y=280, over a **6 pt finite aperture**, with normalized transverse coordinate
-u∈[0,1] and irradiance profile `sin²(πu)` (zero outside). This is a geometrical,
-collimated, incoherent beam, not a Gaussian-wave/diffraction simulation.
+World coordinates are logical bench points: X right, Y down, Z depth. Before
+rotation the triangle has vertices `(420,130)`, `(530,390)`, `(310,390)` and
+extends over **Z=-70..70**. Its apex is 45.864°, not 60°. All three rectangular
+side faces and both triangular caps are actual optical boundaries. Slab uses
+its existing rectangular cross-section extruded over the same finite depth.
+Yaw is applied first, then pitch. Outward normals are cross products of actual
+transformed face edges, checked against the interior. `solid.rs` owns these
+private geometry/optical operations.
 
-The existing illustrative Cauchy material is retained and explicitly defined:
-
-```
-n(λ) = 1.58 + 0.0120 / λ²       λ in micrometres
-n(420 nm) = 1.648027211
-n(550 nm) = 1.619669421
-n(680 nm) = 1.605951557
-```
-
-These are **chosen flint-like model coefficients**, not sourced/certified Schott
-or other measured glass data. Dispersion off evaluates this *same model* at
-550 nm for **all** samples; it does not disable either refraction. Index match
-sets n=1. Both controls therefore make independent falsifiable predictions.
-
-131 equal-energy wavelengths span 420–680 nm at 2 nm intervals. Every wavelength
-uses the existing nearest actual polygon-face intersection, then vector Snell
-at entrance, another actual face intersection, and vector Snell at exit. There
-is no screen-space wavelength offset, painted rainbow, fabricated fan angle,
-or center-ray direction shared by all wavelengths.
-
-The two aperture boundaries are independently traced. Within a region of
-constant entry/exit faces the surfaces are planar, so interpolating between the
-boundary rays is exact in geometrical optics. If the aperture straddles a vertex,
-its face/end signatures recursively partition the aperture; unrelated exit faces
-are **never joined into a fictitious optical plane**. The numerical recursion
-limit omits at most 6/2¹⁸ pt of aperture per unresolved transition, plus a 10⁻⁶
-relative boundary inset to select one-sided face limits. A diamond fixture
-exercises this partition and checks aperture coverage. The standard ±0.7 rad
-rotation sweep also checks finite coordinates and transmission power bounds.
-
-Power is attenuated by the existing **exact unpolarized dielectric Fresnel**
-transmittance at each traversed interface, not opacity chosen per color. TIR
-produces no outgoing transmitted light. As in the original Prism tracer, it
-**terminates at the first TIR**: internally reflected follow-on paths, reflected
-entrance/exit branches and multiple-bounce escape are not visualized. The Glass
-Bench's bounded multipath solver is unchanged. The screen is at x=900; rays not
-escaping toward that plane do not illuminate it. At extreme rotations rays may
-leave the viewport or TIR rather than manufacturing a rainbow on the screen.
-
-## Source/display mapping and finite-beam integration
-
-The intentionally simple, positive **display sensitivity basis** is documented
-here rather than presented as colorimetry. It is not CIE observer data:
+The fixed three-quarter **parallel/oblique** projection is
 
 ```
-f_R(λ) = exp(-0.5 ((λ - 610)/38)²)
-f_G(λ) = exp(-0.5 ((λ - 545)/32)²)
-f_B(λ) = exp(-0.5 ((λ - 450)/25)²)       λ in nm
-w_c(λ_i) = f_c(λ_i) / sum_j f_c(λ_j)
+px = 70 + .88 X - .45 Z
+py = 100 + .86 Y - .13 X - .36 Z
 ```
 
-Thus an equal-energy source integrated over the sampled band has linear RGB
-exactly `(1,1,1)` (tested to 2×10⁻⁶). This neutral-white calibration is fixed;
-it is **not** refitted to rotation or the resulting spectrum. It deliberately
-avoids negative RGB/gamut artifacts but is **not predictive spectral colorimetry**,
-D65, a blackbody source, or a calibrated monitor simulation.
+This is intentionally not perspective. Source housing/aperture, visible solid
+faces, traced path sections, diagnostic normals and receiver all use this same
+map. Faces are culled toward the fixed projection direction and shaded by a
+fixed world light. There is no decorative offset back triangle or fake vertical
+motion. Beam haze is a cutaway overlay, not depth-tested volumetric rendering.
 
-The GPU evaluates the finite raised-cosine footprint between the traced boundary
-sections at each fragment and **adds all overlapping wavelength contributions in
-linear RGB**. Profiles include the original-aperture/current-perpendicular-width
-Jacobian. At the receiver the Jacobian is original-aperture/current-y-footprint,
-so the oblique projected footprint carries its transmitted power, not a constant
-brightness chosen for each rainbow position. Split aperture bundles use their
-fraction of the source aperture and its *global* profile coordinate.
+The fixed collimated input is +X from X=110, centered at `(Y=280,Z=0)`, over a
+**finite uniform 6×6 square aperture**. The actual receiver is the finite plane
+`X=900, Y=210..700, Z=-170..170`. Its orthonormal local axes are
+`u=Y-280`, `v=Z`; these are world distances. The labels/axis marker and receiver
+mask project that plane, not a side-view stripe or a second travel distance.
 
-Visibility is separated deliberately:
+## Intersection and optics
 
-* In air (and the cutaway glass interior), fixed illustrative side-scatter
-  visibility multiplies the beam density by **0.85**. It makes the path visible
-  without pretending that a beam is visible in clean air or solving a participating
-  medium. It is **not** the received-light solution and does not deplete flux.
-* The matte screen uses transmitted receiver irradiance at x=900 and a fixed
-  exposure/albedo display gain **3.0**. Its shown thickness x=900–938 exposes the
-  same y-footprint to the viewer; it is not an additional optical travel length.
-* Background is added in linear light. The final fixed `[0,1]` clamp can clip
-  highlights (notably the nondispersive white screen). There is no bloom,
-  post-blur, adaptive exposure, or glow buffer. No absolute radiometric units
-  or photometric accuracy are claimed.
+A ray intersects candidate face planes and accepts only points inside **all**
+convex-solid half spaces. The nearest strictly forward hit wins; ties within
+1e-8 use stable face-index order. Coplanar/parallel rays do not cross that face.
+Shared edges/vertices have a deterministic numerical face choice, not a claim
+about microscopic edge optics. Zero/nonfinite directions are rejected. No
+position nudges alter the optical endpoints; positive distance and skipping the
+previous face prevent self-hits. The launched-beam trace expects an outside
+origin; an inside-origin attempt to treat an exit as entry is invalid.
 
-On sRGB targets/backdrop views, wgpu performs texture decode and attachment
-encode, so the shader works directly in linear light. On a non-sRGB UNORM
-fallback the shader explicitly applies the standard piecewise sRGB decode and
-encode **once** around the sum. This uses the existing effect facility only.
-The tested native target was `Bgra8UnormSrgb`; the UNORM fallback is code-reviewed,
-not separately platform-certified.
+Each wavelength uses vector Snell with the actual entry outward normal and the
+negated exit outward normal. Exact unpolarized Fresnel **power** transmission is
+applied at both interfaces. Invalid inputs produce no received light. A miss
+travels straight to the receiver if it intersects the finite forward plane.
+Escapes away from / outside that plane have no receiver contribution.
 
-The smooth finite profile and one-device-pixel analytic boundary coverage replace
-aliased hairline spectral strokes. Solid prism/source/screen edges use existing
-RNDR vector MSAA. Evidence uses actual 1× and 2× targets. At the default screen,
-2 nm sample spacing is much smaller than each finite spectral footprint, so the
-integrated spectrum is continuous rather than a collection of colored lasers.
+**First-TIR stop:** a negative Snell radicand is TIR, with zero outgoing
+transmitted power; the path ends at that internal face. No internal reflected
+follow-on branches, secondary escapes or entrance reflection rays are solved.
+The separate Glass Bench multipath solver is unchanged.
 
-## Solid-object presentation versus optical cutaway
+Illustrative Cauchy glass (not certified named-glass data):
 
-The front triangle/slab **is the traced optical cross-section**. A shaded back
-silhouette translated `(23,-18)` pt, darker side faces and a restrained inset
-bevel provide depth cues. The extrusion is decorative, not a perspective or 3D
-optical solve. Beam endpoints always meet the *front* traced faces; the visible
-interior path is a cutaway view. This is not a photorealistic environment-
-refracting glass surface, 3D volumetric scattering, absorption, fluorescence,
-polarization, diffraction, or a reusable RNDR glass material. The scene labels
-explicitly call out cross-section, illustrative haze and receiver light.
+```
+n(lambda) = 1.58 + 0.0120 / lambda²       lambda in micrometres
+n(420)=1.648027211; n(550)=1.619669421; n(680)=1.605951557
+```
 
-## Verification / evidence
+Dispersion off evaluates **n(550)** for all wavelengths, retaining both bends.
+Index matching independently sets n=1. The CPU tests compare the zero-pitch
+3D result against the scalar Snell/old polygon reference across all 131 samples.
 
-Run from the repository root with the environment above:
+## Finite beam / continuous screen integration
+
+131 equal-energy wavelengths at 2 nm spacing span 420–680 nm. Display weights
+are positive Gaussian sensitivities, **not CIE spectral colorimetry**:
+
+```
+f_R = exp(-.5 ((lambda_nm-610)/38)²)
+f_G = exp(-.5 ((lambda_nm-545)/32)²)
+f_B = exp(-.5 ((lambda_nm-450)/25)²)
+w_c(i) = f_c(i) / sum_j f_c(j)
+```
+
+Thus the source integral is linear RGB `(1,1,1)` to roundoff. This calibration
+is fixed, never fitted to pose/receiver position. D makes all wavelength
+footprints coincide; Fresnel transmission then also coincides, yielding an
+essentially white **still-bent** output.
+
+Four aperture-cell corners and center are traced independently. With constant
+entry/exit face sequence, parallel input and planar Snell give an affine mapping
+of each finite cell. Face/TIR/miss/receiver transitions recursively subdivide
+both aperture axes to depth 9. Unresolved cells are omitted rather than bridging
+unrelated faces; finest source-cell side is 6/512=0.011719 pt. Coverage tests
+check ≥97% source area for representative transition fixtures. This is bounded
+adaptive geometric sampling, **not exact polygon clipping at transitions**.
+Default and 15° demo poses have a single full-aperture cell per wavelength.
+
+The GPU inverts each projected receiver parallelogram and sums every overlapping
+wavelength **in linear light**. Each contribution uses transmitted power times
+**source-cell area / real screen-local cell area**, with a fixed exposure gain
+3.0. Receiver irradiance is therefore determined before projection; projection
+only places its footprint. One-device-pixel analytic edge coverage stabilizes
+1×/2× rendering. 2 nm spacing is much smaller than the finite footprints, making
+the sum continuous rather than painted spectral stripes.
+
+The path overlay is deliberately different: a raised-cosine ribbon through the
+projected cell mid-depth sections, fixed haze gain .85. It illustrates the
+actual traced paths but is not a participating-medium solve, a volumetric beam
+cross-section, or receiver irradiance. It does not deplete power. Solid faces
+are an opaque shaded cutaway, not environment-refracting glass surfaces.
+
+sRGB texture/attachment conversion handles decode/encode on native sRGB targets;
+UNORM fallback applies the piecewise sRGB transfer explicitly once. Background
+is added in linear light. Fixed [0,1] display clipping can saturate highlights,
+especially the white control. No adaptive exposure, blur, bloom, arbitrary
+spectral displacement, calibrated radiometry, absorption, polarization,
+diffraction, fluorescence, photorealistic reflection or general 3D scene API is
+claimed. High-angle face transitions can cost more CPU/GPU than default poses.
+
+## Falsifiable screen-local response and finite-depth counterfactual
+
+All below are center rays, yaw=0, dispersion on. Coordinates are **(u,v)**:
+
+| wavelength | default | pitch +15° |
+|---|---|---|
+| 420 nm | (345.598816, 0) | (368.869538, 20.203335) |
+| 550 nm | (318.059449, 0) | (336.760551, 15.209038) |
+| 680 nm | (305.929481, 0) | (322.940640, 13.193634) |
+
+D collapses all wavelengths to the respective 550 nm location. Violet bends
+farther than red; tilt changes **both actual receiver axes**, not just pixels.
+
+At yaw=-0.7, pitch=-0.9 rad, n=1.64, the center ray crosses **cap 4 → cap 3**
+and reaches `(u≈0,v=-42.107115)`. Removing the caps while retaining the same
+transformed side planes (infinite-depth counterfactual) instead gives **TIR and
+no receiver hit**. Also, the untilted source at Z=71 misses the depth-70 solid
+entirely and reaches `(u=0,v=71)` undeviated, whereas Z=0 hits a side face.
+These are tests of finite optical geometry, not presentation depth cues.
+
+## Checks and evidence
 
 ```sh
 cargo test -p rndr --example optics_lab --no-default-features --features parley -- --nocapture
@@ -167,63 +181,25 @@ rustfmt --edition 2021 --check crates/rndr/examples/optics_lab.rs
 git diff --check
 ```
 
-Results: **33 passed**, 4 GPU tests intentionally ignored in the ordinary run;
-**all 4 explicitly run GPU tests passed**, including the existing Lens live-
-backdrop and Glass CPU/GPU/reference/foreground tests. The new GPU test renders
-all six representative Prism frames and asserts neutral input white, ordered
-red/blue receiver pixels at CPU-predicted y, and exact white overlap with
-material dispersion disabled, at both scales. Its evidence path is anchored to
-this repository, not the test process working directory. Scoped strict Clippy
-passes; pre-existing Cargo manifest `redundant_homepage` warnings remain.
+The ignored tests run real native GPU export, not a mock shader. The Prism GPU
+test saves default, 15° tilt, dispersion off, and tilted-off at **1× and 2×**,
+checking neutral finite input, wavelength-ordered receiver pixels at CPU-predicted
+positions, and white overlap. Existing Lens and Glass GPU regressions also run.
 
-Independent scalar Snell reference: if i is the entrance incidence and A the
-triangle apex, `r=asin(sin(i)/n)`, `e=asin(n*sin(A-r))`, deviation `i+e-A`.
-All 131 vector traces agree within 10⁻¹² rad. Existing tests also cover the
-30° interface angular reference, Fresnel conservation, critical angle/TIR,
-matched straight-through transport and parallel-slab lateral displacement.
-
-| λ (nm) | Default deviation | Default screen y (pt) |
-|---|---:|---:|
-| 420 | 38.459376215° | 625.598816 |
-| 550 | 36.044279827° | 598.059449 |
-| 680 | 34.934194790° | 585.929481 |
-
-With dispersion off, **every wavelength hits y=598.059449**. With +8° rotation,
-620/450 nm receiver centers move from 590.505/616.686 to 573.333/593.014 pt.
-These are simulation outputs, not a translated/prepainted spectrum.
-
-### Native Metal smoke
-
-A native window was launched and exercised with actual CGEvent input and
-window screenshots (Accessibility and Screen Recording permission required):
+Native window smoke (requires Accessibility / Screen Recording permission):
 
 ```sh
-RNDR_PRISM_PROBE=1 target/debug/examples/optics_lab > evidence/prism/native.log 2>&1 &
+RNDR_PRISM_PROBE=1 target/debug/examples/optics_lab > evidence/prism-solid/native.log 2>&1 &
 PID=$!
-for mode in default drag off tabs; do
-  swift crates/rndr/examples/optics_lab/prism-smoke.swift "$PID" "$mode" "evidence/prism/native-${mode}.png"
+for mode in default drag tilted off tabs; do
+  swift crates/rndr/examples/optics_lab/prism-smoke.swift "$PID" "$mode" "evidence/prism-solid/native-${mode}.png"
 done
 kill "$PID"
 ```
 
-The script activates/wakes the existing native runner, selects Prism, resets,
-then performs a 60 pt drag, D toggle or visits all tabs and returns. Actual run
-PID was 49893 (do not reuse it). Native scale was **1×**, target 1100×740,
-`Bgra8UnormSrgb`; 2× evidence is offscreen **GPU** export, not a native Retina
-window claim. Logs show drag changing rotation continuously through +8.185° and
-D changing dispersion while leaving rotation zero. Screenshots visually verify
-the dispersed moved pattern and white bent nondispersive result. The existing
-native startup/wake issue is not changed or hidden by a renderer workaround.
-
-Native CPU effect encoding after pipeline warmup was roughly **0.4–0.6 ms** on
-this host. First pipeline compilation/encode was about **102 ms**. These probes
-include CPU tracing/upload/encoding, **not GPU execution, present latency or a
-frame-rate benchmark**. There is no timer/animated effect added. The shader
-currently integrates all wavelengths per affected fragment; GPU performance is
-not certified for other hardware or large scene layouts.
-
-Curated screenshots and raw check/native logs are archived in
-[`../../../../evidence/prism/`](../../../../evidence/prism/). The root evidence
-folder normally ignores new runs; only this requested milestone's curated set
-is explicitly archived. See that folder's README for the exact inventory.
-No release build, workspace build, push, or integration into main was performed.
+The script sends real anchored X/Y drags, D, reset and tab selections. Probe
+output records actual angles/dispersion and target format/scale. Native 2× is
+not implied by 2× offscreen exports. See
+[`../../../../evidence/prism-solid/README.md`](../../../../evidence/prism-solid/README.md)
+for actual checks, gaps, raw logs and capture inventory. Generated PNGs/logs stay
+in that ignored worktree evidence directory, not in the source commit.

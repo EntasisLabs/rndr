@@ -28,6 +28,7 @@ impl V {
     pub fn dot(self, b: Self) -> f64 {
         self.0 * b.0 + self.1 * b.1
     }
+    #[cfg(test)]
     fn cross(self, b: Self) -> f64 {
         self.0 * b.1 - self.1 * b.0
     }
@@ -138,6 +139,7 @@ pub fn interface(d: V, n: V, n1: f64, n2: f64) -> Option<Interface> {
 pub fn critical_angle(n1: f64, n2: f64) -> Option<f64> {
     (n1.is_finite() && n2.is_finite() && n1 > n2 && n2 > 0.0).then(|| (n2 / n1).asin())
 }
+#[cfg(test)]
 #[derive(Clone, Copy, Debug)]
 pub struct Hit {
     pub point: V,
@@ -146,6 +148,7 @@ pub struct Hit {
 }
 /// Nearest forward ray/segment intersection; skip last face, never shift the
 /// optical intersection itself. Parallel/zero edges and zero rays are misses.
+#[cfg(test)]
 pub fn intersect(origin: V, dir: V, polygon: &[V], skip: Option<usize>) -> Option<Hit> {
     let dir = dir.unit()?;
     let mut nearest = f64::INFINITY;
@@ -182,6 +185,7 @@ pub enum End {
     TotalInternalReflection,
     Invalid,
 }
+#[cfg(test)]
 #[derive(Debug)]
 pub struct Trace {
     pub entry: Option<Hit>,
@@ -189,6 +193,7 @@ pub struct Trace {
     pub outgoing: Option<V>,
     pub end: End,
 }
+#[cfg(test)]
 pub fn trace(origin: V, dir: V, polygon: &[V], index: f64) -> Trace {
     let mut result = Trace {
         entry: None,

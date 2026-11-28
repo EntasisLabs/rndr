@@ -1,11 +1,20 @@
-// Usage: swift prism-smoke.swift PID default|drag|off|tabs OUTPUT.png
+// Usage: swift prism-smoke.swift PID default|drag|tilted|off|tabs OUTPUT.png
 // Requires Accessibility + Screen Recording; sends real window input, no bypass.
 import Cocoa
 import CoreGraphics
 let pid = Int32(CommandLine.arguments[1])!
 let mode = CommandLine.arguments[2]
 let output = CommandLine.arguments[3]
-NSRunningApplication(processIdentifier:pid)!.activate(options: [.activateAllWindows])
+// Native launch registers with AppKit asynchronously. Wait for this exact PID,
+// never activate another application or bypass permission checks.
+var running:NSRunningApplication? = nil
+for _ in 0..<50 {
+ running=NSRunningApplication(processIdentifier:pid)
+ if running != nil {break}
+ usleep(100000)
+}
+guard let app=running else {fatalError("application did not register for PID \(pid)")}
+app.activate(options: [.activateAllWindows])
 usleep(300000)
 let windows=CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements],kCGNullWindowID) as! [[String:Any]]
 guard let win=windows.first(where:{($0[kCGWindowOwnerPID as String] as? Int32)==pid && ($0[kCGWindowLayer as String] as? Int)==0}) else {fatalError("no visible window")}
@@ -30,6 +39,10 @@ switch mode {
   mouse(.leftMouseDown,420,300)
   for i in 1...12 {mouse(.leftMouseDragged,420+Double(i)*5,300)}
   mouse(.leftMouseUp,480,300)
+ case "tilted":
+  mouse(.leftMouseDown,420,300)
+  for i in 1...12 {mouse(.leftMouseDragged,420,300+Double(i)*6.545)}
+  mouse(.leftMouseUp,420,378.54)
  case "off":key(2) // D
  case "tabs":
   for x in [650.0,815.0,970.0,480.0] {mouse(.leftMouseDown,x,35);mouse(.leftMouseUp,x,35);usleep(200000)}

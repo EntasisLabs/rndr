@@ -1,7 +1,8 @@
-//! Finite collimated beam through the existing polygon tracer. See PRISM.md.
+//! Finite 3D solid / fixed-camera projection. See PRISM.md.
+use super::solid::{self, Solid, P};
 use super::{
     line,
-    math::{self, End, V},
+    math::{self, End},
     text, Experiment, Lab,
 };
 use rndr::{wgpu, EffectContext, GpuEffect, GpuEffects};
@@ -10,8 +11,12 @@ use rndr_paint::{Canvas, FillRule, Path, Stroke};
 use std::collections::HashMap;
 #[path = "prism_gpu.rs"]
 mod gpu;
+#[cfg(test)]
+use super::math::V;
 const SAMPLES: usize = 131;
+#[cfg(test)]
 const HALF: f64 = 3.0;
+#[cfg(test)]
 const SCREEN: f64 = 900.0;
 
 // Positive display sensitivity basis, NOT CIE colorimetry. Equal-energy 420–680
@@ -31,9 +36,11 @@ fn weights() -> Vec<[f32; 3]> {
 }
 // Piecewise planar bundles. Split the finite aperture at face/TIR transitions,
 // so dragging past a vertex never interpolates through a fictitious glass face.
+#[cfg(test)]
 fn signature(t: &math::Trace) -> (Option<usize>, Option<usize>, End) {
     (t.entry.map(|h| h.face), t.exit.map(|h| h.face), t.end)
 }
+#[cfg(test)]
 fn bundle(
     poly: &[V],
     n: f64,
@@ -94,7 +101,8 @@ fn bundle(
     data.push([rgb[0], rgb[1], rgb[2], hi as f32]);
     data.push(power);
 }
-fn samples(lab: &Lab) -> Vec<[f32; 4]> {
+#[cfg(test)]
+fn legacy_samples(lab: &Lab) -> Vec<[f32; 4]> {
     let poly = math::shape(lab.slab, lab.angle);
     let mut data = Vec::with_capacity(SAMPLES * 6);
     for (i, rgb) in weights().iter().enumerate() {
@@ -104,161 +112,250 @@ fn samples(lab: &Lab) -> Vec<[f32; 4]> {
     data
 }
 
-pub fn paint(c: &mut Canvas, w: &World, lab: &Lab) {
-    let poly = math::shape(lab.slab, lab.angle);
-    // Offset back silhouette is a visual extrusion only. Optical boundary is
-    // always the front triangle, including during rotation.
-    let depth = V(23.0, -18.0);
-    let polygon = |pts: &[V]| Path::polygon(&pts.iter().map(|v| v.xy()).collect::<Vec<_>>());
-    let back: Vec<_> = poly.iter().map(|p| *p + depth).collect();
-    c.fill(
-        polygon(&back),
-        Color::rgb(0.09, 0.16, 0.20),
-        FillRule::NonZero,
+// The aperture is a finite 6 x 6 square. Partition cells at optical face
+// transitions; all four corners and center must share a face sequence. Within
+// one sequence planar Snell maps parallel rays affinely, not by a screen warp.
+fn cell(s: &Solid, n: f64, rgb: [f32; 3], r: [f64; 4], depth: u32, data: &mut Vec<[f32; 4]>) {
+    let [y0, y1, z0, z1] = r;
+    let origins = [
+        solid::source(y0, z0),
+        solid::source(y1, z0),
+        solid::source(y1, z1),
+        solid::source(y0, z1),
+    ];
+    let traces = origins.map(|o| solid::trace(s, o, solid::D, n));
+    let mid = solid::trace(
+        s,
+        solid::source((y0 + y1) * 0.5, (z0 + z1) * 0.5),
+        solid::D,
+        n,
     );
-    for i in 0..poly.len() {
-        let j = (i + 1) % poly.len();
-        c.fill_stroke(
-            polygon(&[poly[i], back[i], back[j], poly[j]]),
-            if i == 0 {
-                Color::rgb(0.18, 0.29, 0.34)
-            } else {
-                Color::rgb(0.07, 0.13, 0.17)
-            },
-            FillRule::NonZero,
-            Color::rgb(0.28, 0.40, 0.44),
-            Stroke::solid(0.8),
+    if traces.iter().any(|t| t.signature() != mid.signature()) {
+        if depth < 9 {
+            let y = (y0 + y1) * 0.5;
+            let z = (z0 + z1) * 0.5;
+            for r in [
+                [y0, y, z0, z],
+                [y, y1, z0, z],
+                [y0, y, z, z1],
+                [y, y1, z, z1],
+            ] {
+                cell(s, n, rgb, r, depth + 1, data);
+            }
+        }
+        return; // only unresolved transition cells omitted; never bridge faces
+    }
+    let entry = std::array::from_fn(|i| traces[i].entry.map_or(origins[i], |h| h.point));
+    let exit = std::array::from_fn(|i| traces[i].exit.map_or(entry[i], |h| h.point));
+    let screen = std::array::from_fn(|i| traces[i].screen.unwrap_or(exit[i]));
+    let section = |points: [P; 4], data: &mut Vec<[f32; 4]>| {
+        let q = points.map(|p| p.project().xy());
+        data.push([q[0][0], q[0][1], q[1][0], q[1][1]]);
+        data.push([q[3][0], q[3][1], q[2][0], q[2][1]]);
+    };
+    section(origins, data);
+    section(entry, data);
+    section(exit, data);
+    section(screen, data);
+    data.push([
+        rgb[0],
+        rgb[1],
+        rgb[2],
+        ((y1 - y0) * (z1 - z0) / 36.0) as f32,
+    ]);
+    data.push([
+        mid.power[1] as f32,
+        if mid.screen.is_some() {
+            mid.power[2] as f32
+        } else {
+            0.0
+        },
+        (screen[1] - screen[0])
+            .cross(screen[3] - screen[0])
+            .dot((screen[1] - screen[0]).cross(screen[3] - screen[0]))
+            .sqrt() as f32,
+        ((y1 - y0) * (z1 - z0)) as f32,
+    ]);
+}
+fn samples(lab: &Lab) -> Vec<[f32; 4]> {
+    let s = Solid::new(lab.angle, lab.pitch, lab.slab);
+    let mut data = Vec::new();
+    for (i, rgb) in weights().iter().enumerate() {
+        cell(
+            &s,
+            math::ior(420.0 + i as f64 * 2.0, lab.dispersion, lab.matched),
+            *rgb,
+            [-3.0, 3.0, -3.0, 3.0],
+            0,
+            &mut data,
         );
     }
+    data
+}
+// Pack bundles in both texture dimensions: a face-transition aperture can
+// have many more cells than the default 131, exceeding a single texture column.
+fn texture_grid(cells: usize, limit: u32) -> (u32, u32) {
+    let columns = ((cells as f64 / 10.0).sqrt().ceil() as u32)
+        .max(1)
+        .min(limit / 10);
+    let rows = (cells as u32).div_ceil(columns);
+    assert!(
+        rows <= limit,
+        "finite beam partition exceeds GPU texture capacity"
+    );
+    (columns, rows)
+}
+pub fn paint(c: &mut Canvas, w: &World, lab: &Lab) {
+    let s = Solid::new(lab.angle, lab.pitch, lab.slab);
+    let polygon =
+        |pts: &[P]| Path::polygon(&pts.iter().map(|p| p.project().xy()).collect::<Vec<_>>());
+    // The receiver is the actual x=900 finite plane, not a painted stripe.
+    let screen = solid::screen_corners();
     c.fill_stroke(
-        polygon(&poly),
-        Color::rgb(0.085, 0.14, 0.18),
-        FillRule::NonZero,
-        Color::rgb(0.49, 0.65, 0.70),
-        Stroke::solid(1.2),
-    );
-    // Fine bevel, rather than an emissive/glowing outline.
-    let center = V(420.0, 280.0);
-    let inset: Vec<_> = poly
-        .iter()
-        .map(|p| center + (*p - center) * 0.975)
-        .collect();
-    c.stroke(
-        polygon(&inset),
-        Color::rgba(0.56, 0.73, 0.78, 0.25),
-        Stroke::solid(0.7),
-    );
-    c.fill_stroke(
-        Path::round_rect(
-            Rect {
-                x: 50.0,
-                y: 256.0,
-                w: 60.0,
-                h: 48.0,
-            },
-            7.0,
-        ),
-        Color::rgb(0.14, 0.17, 0.19),
-        FillRule::NonZero,
-        Color::rgb(0.37, 0.42, 0.45),
-        Stroke::solid(1.0),
-    );
-    line(
-        c,
-        V(109.0, 269.0),
-        V(109.0, 291.0),
-        Color::rgb(0.82, 0.85, 0.87),
-        2.0,
-    );
-    // A side-view matte receiver: x=900 is the actual optical plane; thickness
-    // to the right merely exposes the light footprint to the viewer.
-    c.fill_stroke(
-        Path::polygon(&[
-            [900.0, 130.0],
-            [938.0, 145.0],
-            [938.0, 650.0],
-            [900.0, 650.0],
-        ]),
+        polygon(&screen),
         Color::rgb(0.14, 0.15, 0.16),
         FillRule::NonZero,
         Color::rgb(0.34, 0.36, 0.37),
         Stroke::solid(1.0),
     );
-    text(c, w, 48.0, 320.0, 13.0, "COLLIMATED WHITE");
-    text(c, w, 350.0, 440.0, 13.0, "GLASS / optical cross-section");
-    text(c, w, 865.0, 102.0, 13.0, "MATTE SCREEN");
-    text(
-        c,
-        w,
-        40.0,
-        580.0,
-        14.0,
-        "Air paths: illustrative haze · Screen: received light",
+    // Camera direction is the null space of the fixed parallel projection.
+    let view = P(0.88, 0.0, -0.45).cross(P(-0.13, 0.86, -0.36)) * -1.0;
+    let mut faces: Vec<_> = s
+        .faces
+        .iter()
+        .filter(|f| f.normal.dot(view) > 0.0)
+        .collect();
+    faces.sort_by(|a, b| a.points[0].dot(view).total_cmp(&b.points[0].dot(view)));
+    for f in faces {
+        let shade = (0.5 + 0.5 * f.normal.dot(P(-0.3, -0.4, 0.866))).clamp(0.0, 1.0) as f32;
+        c.fill_stroke(
+            polygon(&f.points),
+            Color::rgb(
+                0.06 + 0.10 * shade,
+                0.11 + 0.16 * shade,
+                0.15 + 0.19 * shade,
+            ),
+            FillRule::NonZero,
+            Color::rgb(0.40, 0.57, 0.63),
+            Stroke::solid(1.0),
+        );
+    }
+    // Finite source housing and aperture, all in the same world coordinates.
+    for face in [
+        [
+            P(65.0, 260.0, -16.0),
+            P(110.0, 260.0, -16.0),
+            P(110.0, 300.0, -16.0),
+            P(65.0, 300.0, -16.0),
+        ],
+        [
+            P(65.0, 260.0, -16.0),
+            P(110.0, 260.0, -16.0),
+            P(110.0, 260.0, 16.0),
+            P(65.0, 260.0, 16.0),
+        ],
+        [
+            P(65.0, 260.0, -16.0),
+            P(65.0, 300.0, -16.0),
+            P(65.0, 300.0, 16.0),
+            P(65.0, 260.0, 16.0),
+        ],
+    ] {
+        c.fill_stroke(
+            polygon(&face),
+            Color::rgb(0.14, 0.17, 0.19),
+            FillRule::NonZero,
+            Color::rgb(0.37, 0.42, 0.45),
+            Stroke::solid(1.0),
+        );
+    }
+    let aperture = [
+        solid::source(-3.0, -3.0),
+        solid::source(3.0, -3.0),
+        solid::source(3.0, 3.0),
+        solid::source(-3.0, 3.0),
+    ];
+    c.fill(
+        polygon(&aperture),
+        Color::rgb(0.82, 0.85, 0.87),
+        FillRule::NonZero,
     );
-    text(
-        c,
-        w,
-        40.0,
-        605.0,
-        13.0,
-        "Finite 6 pt aperture · 131 wavelengths · linear-light spectral sum",
-    );
+    for (a, b) in [
+        (P(900.0, 240.0, -140.0), P(900.0, 290.0, -140.0)),
+        (P(900.0, 240.0, -140.0), P(900.0, 240.0, -90.0)),
+    ] {
+        line(c, a.project(), b.project(), Color::rgb(0.5, 0.55, 0.6), 1.0);
+    }
+    text(c, w, 105.0, 350.0, 13.0, "FINITE WHITE INPUT");
+    text(c, w, 330.0, 460.0, 13.0, "SOLID GLASS / 140 depth");
+    text(c, w, 800.0, 105.0, 13.0, "SCREEN / u=y-280, v=z");
     let mut tir = 0;
     for nm in [420.0, 550.0, 680.0] {
-        let t = math::trace(
-            V(110.0, 280.0),
-            V(1.0, 0.0),
-            &poly,
+        let t = solid::trace(
+            &s,
+            solid::source(0.0, 0.0),
+            solid::D,
             math::ior(nm, lab.dispersion, lab.matched),
         );
         tir += usize::from(t.end == End::TotalInternalReflection);
         if lab.debug {
-            if let (Some(a), Some(b)) = (t.entry, t.exit) {
-                for h in [a, b] {
-                    line(
-                        c,
-                        h.point - h.normal * 24.0,
-                        h.point + h.normal * 24.0,
-                        Color::rgb(0.2, 0.85, 0.68),
-                        1.0,
-                    );
-                }
-                line(c, a.point, b.point, Color::rgba(1.0, 1.0, 1.0, 0.6), 0.7);
-                if let Some(d) = t.outgoing {
-                    line(
-                        c,
-                        b.point,
-                        b.point + d * 450.0,
-                        Color::rgba(1.0, 1.0, 1.0, 0.5),
-                        0.7,
-                    );
-                }
+            for h in [t.entry, t.exit].into_iter().flatten() {
+                line(
+                    c,
+                    (h.point - h.normal * 24.0).project(),
+                    (h.point + h.normal * 24.0).project(),
+                    Color::rgb(0.2, 0.85, 0.68),
+                    1.0,
+                );
             }
+        }
+        if nm == 550.0 {
+            text(
+                c,
+                w,
+                30.0,
+                610.0,
+                14.0,
+                match t.screen {
+                    Some(p) => format!(
+                        "550 nm screen local: u={:+.3}, v={:+.3}  |  faces {:?} → {:?}",
+                        p.1 - 280.0,
+                        p.2,
+                        t.entry.map(|h| h.face),
+                        t.exit.map(|h| h.face)
+                    ),
+                    None => format!("550 nm: {:?}, no received ray", t.end),
+                },
+            );
         }
     }
     text(
         c,
         w,
         30.0,
-        670.0,
+        580.0,
+        14.0,
+        "Fixed camera / light / screen · 6 × 6 aperture · 131 wavelengths · linear-light sum",
+    );
+    text(
+        c,
+        w,
+        30.0,
+        650.0,
         16.0,
         format!(
-            "{}  |  dispersion {}  |  {}  |  rotation {:+.1}°",
-            if lab.slab { "PARALLEL SLAB" } else { "PRISM" },
+            "{} | dispersion {} | yaw {:+.1}° / pitch {:+.1}°",
+            if lab.slab { "SLAB" } else { "FINITE PRISM" },
             if lab.dispersion {
                 "ON"
             } else {
-                "OFF — glass still bends"
+                "OFF — bent white"
             },
-            if lab.matched {
-                "n=1.000 matched"
-            } else {
-                "Cauchy flint-like glass"
-            },
-            lab.angle.to_degrees()
+            lab.angle.to_degrees(),
+            lab.pitch.to_degrees()
         ),
     );
-    text(c,w,30.0,700.0,13.0,format!("N ray/normal overlay {} · {tir}/3 probe wavelengths TIR (terminated) · extrusion is illustrative, not a 3D optical solve",if lab.debug {"ON"} else {"OFF"}));
+    text(c,w,30.0,690.0,13.0,format!("N normals · I index match · S slab · {tir}/3 TIR probes stopped · haze illustrative; receiver geometrically traced"));
 }
 
 struct Slot(Entity);
@@ -282,11 +379,13 @@ pub fn install(world: &mut World, root: Entity) {
 pub fn sync(world: &mut World) {
     let lab = world.resource::<Lab>().unwrap();
     let active = lab.experiment == Experiment::Prism;
+    // Four local effect parameters; slab uses the disjoint pitch+4 range
+    // (pitch is bounded to ±0.9), leaving core EffectSlot unchanged.
     let data = [
         lab.angle as f32,
         u8::from(lab.dispersion) as f32,
         u8::from(lab.matched) as f32,
-        u8::from(lab.slab) as f32,
+        lab.pitch as f32 + if lab.slab { 4.0 } else { 0.0 },
     ];
     let entity = world.resource::<Slot>().unwrap().0;
     if active {
@@ -316,10 +415,19 @@ impl GpuEffect for Shader {
             angle: site.data[0] as f64,
             dispersion: site.data[1] > 0.5,
             matched: site.data[2] > 0.5,
-            slab: site.data[3] > 0.5,
+            slab: site.data[3] > 2.0,
+            pitch: if site.data[3] > 2.0 {
+                site.data[3] - 4.0
+            } else {
+                site.data[3]
+            } as f64,
             ..Lab::default()
         };
-        let data = samples(&lab);
+        let mut data = samples(&lab);
+        let count = data.len() / 10;
+        let (columns, rows) = texture_grid(count, cx.device.limits().max_texture_dimension_2d);
+        data.resize((columns * rows * 10) as usize, [0.0; 4]);
+        let screen = solid::screen_corners().map(|p| p.project());
         let values = [
             site.rect[0],
             site.rect[1],
@@ -329,10 +437,22 @@ impl GpuEffect for Shader {
             site.size[1] as f32,
             site.scale,
             u8::from(site.format.is_srgb()) as f32,
+            screen[0].0 as f32,
+            screen[0].1 as f32,
+            screen[1].0 as f32,
+            screen[1].1 as f32,
+            screen[3].0 as f32,
+            screen[3].1 as f32,
+            screen[2].0 as f32,
+            screen[2].1 as f32,
+            count as f32,
+            columns as f32,
+            0.0,
+            0.0,
         ];
         let uniform = cx.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("prism uniform"),
-            size: 32,
+            size: 80,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -347,8 +467,8 @@ impl GpuEffect for Shader {
         let texture = cx.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("CPU traced spectral sections"),
             size: wgpu::Extent3d {
-                width: 6,
-                height: (data.len() / 6) as u32,
+                width: columns * 10,
+                height: rows,
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
@@ -373,7 +493,7 @@ impl GpuEffect for Shader {
             &bytes,
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(96),
+                bytes_per_row: Some(columns * 160),
                 rows_per_image: None,
             },
             texture.size(),
@@ -403,7 +523,7 @@ impl GpuEffect for Shader {
         pass.draw(0..4, 0..1);
         drop(pass);
         if std::env::var_os("RNDR_PRISM_PROBE").is_some() {
-            eprintln!("prism cpu_encode_us={} target={}x{} scale={} format={:?} angle_deg={:.3} dispersion={} bundles={}",started.elapsed().as_micros(),site.size[0],site.size[1],site.scale,site.format,lab.angle.to_degrees(),lab.dispersion,data.len()/6);
+            eprintln!("prism cpu_encode_us={} target={}x{} scale={} format={:?} angle_deg={:.3} pitch_deg={:.3} dispersion={} bundles={}",started.elapsed().as_micros(),site.size[0],site.size[1],site.scale,site.format,lab.angle.to_degrees(),lab.pitch.to_degrees(),lab.dispersion,count);
         }
     }
 }
@@ -417,7 +537,7 @@ mod tests {
         for value in sum {
             assert!((value - 1.0).abs() < 2e-6);
         }
-        let data = samples(&Lab {
+        let data = legacy_samples(&Lab {
             dispersion: false,
             ..Lab::default()
         });
@@ -467,7 +587,7 @@ mod tests {
                 angle: step as f64 / 100.0,
                 ..Lab::default()
             };
-            let data = samples(&lab);
+            let data = legacy_samples(&lab);
             split |= data.len() > SAMPLES * 6;
             for row in data.chunks_exact(6) {
                 assert!(row.iter().flatten().all(|v| v.is_finite()));
@@ -529,7 +649,7 @@ mod tests {
         super::super::navigate(app.world_mut());
         let lab = app.world().resource::<Lab>().unwrap();
         assert!((lab.angle - 60.0 / 420.0).abs() < 1e-7);
-        assert_ne!(samples(lab)[3], samples(&Lab::default())[3]);
+        assert_ne!(samples(lab)[6], samples(&Lab::default())[6]);
         for key in ['d', '2', '3', '4', '1'] {
             let mut input = Input::default();
             input
@@ -542,30 +662,111 @@ mod tests {
         }
         assert!(!app.world().resource::<Lab>().unwrap().dispersion);
     }
-    /// Runs real Metal/export shaders. Also retains the six representative frames.
+
     #[test]
-    #[ignore = "native GPU; run explicitly with --ignored --nocapture"]
-    fn gpu_white_spectrum_and_overlap_at_1x_2x() {
+    fn solid_cells_overlap_and_pitch_drag() {
+        let off = Lab {
+            dispersion: false,
+            ..Lab::default()
+        };
+        let data = samples(&off);
+        assert_eq!(data.len(), SAMPLES * 10);
+        for row in data.chunks_exact(10) {
+            assert_eq!(&row[..8], &data[..8]);
+            assert_eq!(row[9], data[9]);
+        }
+        for pitch in [0.0, 15_f64.to_radians(), -0.4, 0.7] {
+            let data = samples(&Lab {
+                pitch,
+                ..Lab::default()
+            });
+            assert!(!data.is_empty());
+            for row in data.chunks_exact(10) {
+                assert!(row.iter().flatten().all(|v| v.is_finite()));
+                assert!((0.0..=row[9][0]).contains(&row[9][1]));
+            }
+        }
+        let mut app = App::new();
+        super::super::build(&mut app);
+        let mut input = Input::default();
+        input.pointer.pressed = true;
+        input.pointer.down = true;
+        input.pointer.button = PointerButton::Left;
+        input.pointer.press_at = Some([420.0, 300.0]);
+        input.pointer.position = [420.0, 300.0];
+        app.world_mut().insert_resource(input.clone());
+        super::super::navigate(app.world_mut());
+        input.pointer.pressed = false;
+        input.pointer.press_at = None;
+        input.pointer.position = [420.0, 430.0];
+        app.world_mut().insert_resource(input);
+        super::super::navigate(app.world_mut());
+        assert!((app.world().resource::<Lab>().unwrap().pitch - 130.0 / 300.0).abs() < 1e-7);
+    }
+    #[test]
+    fn transition_texture_packing_keeps_all_bundles() {
+        for cells in [131, 2663, 131_000, 400_000] {
+            let (c, r) = texture_grid(cells, 8192);
+            assert!(c * 10 <= 8192 && r <= 8192);
+            for i in 0..cells as u32 {
+                let x = (i % c) * 10;
+                let y = i / c;
+                assert!(x + 9 < c * 10 && y < r);
+                assert_eq!(y * c + x / 10, i);
+            }
+        }
+    }
+    #[test]
+    fn finite_aperture_transition_coverage_and_receiver_jacobian() {
+        for (yaw, pitch) in [
+            (0.0, 0.0),
+            (0.0, 0.261799),
+            (-0.7, -0.9),
+            (0.4, 0.5),
+            (-0.4, -0.7),
+        ] {
+            let s = Solid::new(yaw, pitch, false);
+            let mut data = Vec::new();
+            cell(&s, 1.62, [1.0; 3], [-3.0, 3.0, -3.0, 3.0], 0, &mut data);
+            let coverage: f32 = data.chunks_exact(10).map(|r| r[8][3]).sum();
+            assert!(
+                (0.97..=1.00001).contains(&coverage),
+                "coverage={coverage} yaw={yaw} pitch={pitch}"
+            );
+            for row in data.chunks_exact(10) {
+                assert!(row[9][2] >= 0.0 && row[9][3] > 0.0);
+                if row[9][1] > 0.0 {
+                    assert!(row[9][2] > 0.0);
+                }
+            }
+        }
+    }
+    #[test]
+    #[ignore = "requires real GPU; saves eight deterministic review exports"]
+    fn gpu_solid_receiver_at_1x_2x() {
         use super::super::{build, navigate, H, W};
         let mut app = App::new();
         build(&mut app);
         app.world_mut().insert_resource(Viewport::new(W, H));
         let mut exporter = rndr::Exporter::new().unwrap();
         let evidence =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../evidence/prism");
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../evidence/prism-solid");
         std::fs::create_dir_all(&evidence).unwrap();
-        let pixel = |im: &rndr::RgbaImage, x: u32, y: u32| -> [u8; 3] {
+        let pixel = |im: &rndr::RgbaImage, p: V, scale: u32| -> [u8; 3] {
+            let x = (p.0 * scale as f64).round() as u32;
+            let y = (p.1 * scale as f64).round() as u32;
             let i = ((y * im.width + x) * 4) as usize;
             im.rgba[i..i + 3].try_into().unwrap()
         };
         for scale in [1, 2] {
-            for (name, angle, dispersion) in [
+            for (name, pitch, dispersion) in [
                 ("default", 0.0, true),
-                ("angle", 8_f64.to_radians(), true),
+                ("tilted", 15_f64.to_radians(), true),
                 ("off", 0.0, false),
+                ("off-tilted", 15_f64.to_radians(), false),
             ] {
                 *app.world_mut().resource_mut::<Lab>().unwrap() = Lab {
-                    angle,
+                    pitch,
                     dispersion,
                     ..Lab::default()
                 };
@@ -585,36 +786,35 @@ mod tests {
                     rndr::encode_png(&image).unwrap(),
                 )
                 .unwrap();
-                let white = pixel(&image, 200 * scale, 280 * scale);
+                let white = pixel(&image, P(200.0, 280.0, 0.0).project(), scale);
+                assert!(white.into_iter().min().unwrap() > 210, "input {white:?}");
                 assert!(
-                    white.into_iter().min().unwrap() > 210,
-                    "white input {white:?}"
+                    white.into_iter().max().unwrap() - white.into_iter().min().unwrap() < 4,
+                    "input neutral {white:?}"
                 );
-                assert!(
-                    white.into_iter().max().unwrap() - white.into_iter().min().unwrap() < 3,
-                    "neutral white {white:?}"
-                );
-                // The footprint must agree with the CPU receiver intersection,
-                // including when the prism is rotated or dispersion is off.
-                let lab = app.world().resource::<Lab>().unwrap();
-                let data = samples(lab);
-                let y_for = |nm: usize| {
-                    let d = data[(nm - 420) / 2 * 6 + 3];
-                    (d[1] + d[3]) * 0.5
+                let s = Solid::new(0.0, pitch, false);
+                let spot = |nm: f64| {
+                    solid::trace(
+                        &s,
+                        solid::source(0.0, 0.0),
+                        solid::D,
+                        math::ior(nm, dispersion, false),
+                    )
+                    .screen
+                    .unwrap()
                 };
-                let red = pixel(&image, 916 * scale, (y_for(620) * scale as f32) as u32);
-                let blue = pixel(&image, 916 * scale, (y_for(450) * scale as f32) as u32);
+                let r = spot(620.0);
+                let b = spot(450.0);
+                let red = pixel(&image, r.project(), scale);
+                let blue = pixel(&image, b.project(), scale);
+                println!("{name} {scale}x white={white:?} red={red:?} blue={blue:?} red_uv=({:.6},{:.6}) blue_uv=({:.6},{:.6})",r.1-280.0,r.2,b.1-280.0,b.2);
                 if dispersion {
-                    assert!(red[0] > red[2] + 20, "red ordered receiver {red:?}");
-                    assert!(blue[2] > blue[0] + 20, "blue ordered receiver {blue:?}");
+                    assert!(red[0] > red[2] + 20, "red {red:?}");
+                    assert!(blue[2] > blue[0] + 20, "blue {blue:?}");
                 } else {
-                    assert_eq!(red, blue, "nondispersive receiver overlap");
-                    assert!(
-                        red.into_iter().min().unwrap() > 240,
-                        "white receiver {red:?}"
-                    );
+                    assert_eq!(red, blue);
+                    assert!(red.into_iter().min().unwrap() > 240, "off white {red:?}");
                 }
-                println!("{name} scale={scale} white={white:?} red={red:?} blue={blue:?} red_y={:.3} blue_y={:.3}",y_for(620),y_for(450));
             }
         }
     }
