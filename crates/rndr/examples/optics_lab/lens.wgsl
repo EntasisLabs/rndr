@@ -8,13 +8,6 @@ struct U { rect: vec4<f32>, size: vec4<f32>, data: vec4<f32>, mode: vec4<f32> }
     let ndc = (u.rect.xy + corner * u.rect.zw) / u.size.xy * 2.0 - 1.0;
     return vec4<f32>(ndc.x, -ndc.y, 0.0, 1.0);
 }
-// Explicit Snell discriminant. A zero vector is no transmission, never sampled.
-fn snell(d: vec3<f32>, n: vec3<f32>, eta: f32) -> vec3<f32> {
-    let c = -dot(d,n);
-    let k = 1.0 - eta*eta*(1.0-c*c);
-    if (c < 0.0 || k < 0.0) { return vec3<f32>(0.0); }
-    return normalize(eta*d + (eta*c-sqrt(k))*n);
-}
 @fragment fn fs(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
     let screen = p.xy/u.mode.y;
     let q = (screen-u.data.xy)*0.25;

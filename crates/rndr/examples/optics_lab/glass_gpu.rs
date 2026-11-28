@@ -7,7 +7,14 @@ pub(super) fn pipeline(
 ) -> (wgpu::RenderPipeline, wgpu::BindGroupLayout) {
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("glass bench"),
-        source: wgpu::ShaderSource::Wgsl(include_str!("glass.wgsl").into()),
+        source: wgpu::ShaderSource::Wgsl(
+            concat!(
+                include_str!("../optical_interface.wgsl"),
+                "\n",
+                include_str!("glass.wgsl")
+            )
+            .into(),
+        ),
     });
     let mut entries = vec![wgpu::BindGroupLayoutEntry {
         binding: 0,

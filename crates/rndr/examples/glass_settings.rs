@@ -75,6 +75,14 @@ enum Appearance {
     Dark,
     Auto,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+enum ProofMode {
+    Original = 0,
+    Optical = 1,
+    IndexMatched = 2,
+    NeutralInterface = 3,
+}
 struct Demo {
     content: Entity,
     effect: Entity,
@@ -99,6 +107,7 @@ struct Demo {
     was_playing: bool,
     last_scrub: f32,
     reduced: bool,
+    optical_mode: ProofMode,
     no_effect: bool,
     no_foreground: bool,
 }
@@ -152,6 +161,40 @@ fn action(world: &mut World, entity: Entity) {
     }
 }
 fn sync(world: &mut World) {
+    let keys = world
+        .resource::<Input>()
+        .map(|i| i.keys.clone())
+        .unwrap_or_default();
+    for event in keys {
+        if event.released
+            || event.repeat
+            || event.synthetic
+            || event.modifiers.ctrl
+            || event.modifiers.alt
+            || event.modifiers.super_key
+        {
+            continue;
+        }
+        let d = world.resource_mut::<Demo>().unwrap();
+        match event.logical {
+            LogicalKey::Named(NamedKey::F(6)) => {
+                d.optical_mode = if d.optical_mode == ProofMode::Original {
+                    ProofMode::Optical
+                } else {
+                    ProofMode::Original
+                }
+            }
+            LogicalKey::Named(NamedKey::F(7)) => {
+                d.optical_mode = if d.optical_mode == ProofMode::IndexMatched {
+                    ProofMode::Optical
+                } else {
+                    ProofMode::IndexMatched
+                }
+            }
+            LogicalKey::Named(NamedKey::F(8)) => d.no_effect = !d.no_effect,
+            _ => {}
+        }
+    }
     widgets::drive(world);
     let (strength, scrub, motion) = {
         let d = world.resource::<Demo>().unwrap();
@@ -200,7 +243,11 @@ fn sync(world: &mut World) {
         d.material.strength,
         if is_dark { 1.0 } else { 0.0 },
         if visible { 1.0 } else { 0.0 },
-        if d.no_effect { -1.0 } else { 0.0 },
+        if d.no_effect {
+            -1.0
+        } else {
+            d.optical_mode as u8 as f32
+        },
     ]);
     slot.animated = playing;
     let root = world.get::<Parent>(content).unwrap().entity;
@@ -240,7 +287,7 @@ fn sync(world: &mut World) {
     if std::env::var_os("RNDR_SETTINGS_PROBE").is_some() {
         let d = world.resource::<Demo>().unwrap();
         let offset = world.get::<Scroll>(d.article).unwrap().offset[1];
-        eprintln!("settings dark={is_dark} material={:.2} volume={} focus={} playing={playing} position={position:.2} track={} notice={} accent={} article={offset:.1} reduced={reduced} animated={}",d.material.strength,world.get::<Slider>(d.volume).unwrap().value,world.get::<Toggle>(d.focus).unwrap().on,d.player.track,d.notification.visible,d.accent,slot.animated);
+        eprintln!("settings mode={:?} off={} dark={is_dark} material={:.2} volume={} focus={} playing={playing} position={position:.2} track={} notice={} accent={} article={offset:.1} reduced={reduced} animated={}",d.optical_mode,d.no_effect,d.material.strength,world.get::<Slider>(d.volume).unwrap().value,world.get::<Toggle>(d.focus).unwrap().on,d.player.track,d.notification.visible,d.accent,slot.animated);
     }
 }
 fn build(app: &mut App) {
@@ -382,6 +429,7 @@ fn build(app: &mut App) {
         was_playing: false,
         last_scrub,
         reduced: false,
+        optical_mode: ProofMode::Optical,
         no_effect: false,
         no_foreground: false,
     });
@@ -404,6 +452,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if args.iter().any(|a| a == "--light") {
             d.appearance = Appearance::Light;
         }
+        if args.iter().any(|a| a == "--original") {
+            d.optical_mode = ProofMode::Original;
+        }
+        if args.iter().any(|a| a == "--index-matched") {
+            d.optical_mode = ProofMode::IndexMatched;
+        }
+        if args.iter().any(|a| a == "--neutral-interface") {
+            d.optical_mode = ProofMode::NeutralInterface;
+        }
         d.no_effect = args.iter().any(|a| a == "--no-effect");
         d.no_foreground = args.iter().any(|a| a == "--no-foreground");
         (d.strength, d.motion, d.article)
@@ -421,6 +478,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if args.iter().any(|a| a == "--scrolled") {
         app.world_mut().get_mut::<Scroll>(article).unwrap().offset[1] = -178.0;
         app.update();
+    }
+    // Fractional-placement diagnostics exercise real native captions, not a new font sample.
+    for (flag, page) in [("--page-offset", true), ("--article-offset", false)] {
+        if let Some(i) = args.iter().position(|a| a == flag) {
+            let offset: f32 = args.get(i + 1).ok_or("offset value required")?.parse()?;
+            if !offset.is_finite() || offset > 0.0 {
+                return Err("offset must be finite and <=0".into());
+            }
+            let owner = if page {
+                let content = app.world().resource::<Demo>().unwrap().content;
+                app.world().get::<Parent>(content).unwrap().entity
+            } else {
+                article
+            };
+            app.world_mut().get_mut::<Scroll>(owner).unwrap().offset[1] = offset;
+            app.update();
+        }
     }
     if let Some(i) = args.iter().position(|a| a == "--capture") {
         let scale = if args.iter().any(|a| a == "--scale-1") {

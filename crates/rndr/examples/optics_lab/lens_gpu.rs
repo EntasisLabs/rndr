@@ -6,7 +6,14 @@ pub(super) fn pipeline(
 ) -> (wgpu::RenderPipeline, wgpu::BindGroupLayout) {
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("optics-lens"),
-        source: wgpu::ShaderSource::Wgsl(include_str!("lens.wgsl").into()),
+        source: wgpu::ShaderSource::Wgsl(
+            concat!(
+                include_str!("../optical_interface.wgsl"),
+                "\n",
+                include_str!("lens.wgsl")
+            )
+            .into(),
+        ),
     });
     let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: None,

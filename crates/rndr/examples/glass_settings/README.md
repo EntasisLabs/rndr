@@ -1,5 +1,12 @@
 # Glass settings — native RNDR example
 
+**Current Sound-only optical pilot:** see [OPTICAL_PROOF.md](OPTICAL_PROOF.md)
+for the shared lab equations, approximations, F6 in-place A/B, F7 index matching,
+F8 glass-off caption isolation, fractional diagnostics and evidence boundaries.
+Sound now uses a geometry-derived bevel and device-pixel silhouette coverage;
+the other three widgets deliberately retain the original material. The single
+proof surface is not the design limit.
+
 A quiet, single-column Appearance page, composed from **the same example-local
 configurable glass slider, toggle, compact player and notification card**. This
 is not a System Settings clone, a Control Center implementation, a public widget
@@ -38,9 +45,13 @@ cargo run -p rndr --example glass_settings --no-default-features \
 ```
 
 Flags: `--light`, `--clear`, `--tinted`, `--scrolled`, `--reduced-motion`,
-`--scale-1` (exports only), `--capture PATH`. Diagnostic `--no-effect` disables
+`--scale-1` (exports only), `--capture PATH`, `--original`, `--index-matched`,
+`--neutral-interface`, `--page-offset -0.25`, `--article-offset -178.25`. Diagnostic `--no-effect` disables
 optics without changing widget state; `--no-foreground` removes the separate
-widget foreground. A missing GPU is an error, not a silent visual-test skip.
+widget foreground. A missing GPU is an error, not a silent visual-test skip. F6 toggles original /
+optical in the same Sound position; F7 toggles matched / normal IOR; F8 toggles
+all glass off / on. These do not reconstruct controls or reset state. With
+`RNDR_SETTINGS_PROBE=1`, stdout/stderr reports the current mode on updates.
 
 ## Try it
 
@@ -49,8 +60,9 @@ widget foreground. A missing GPU is an error, not a silent visual-test skip.
   falls back to dark. Accent swatches recolor slider fills, switches, selection
   strokes and keyboard focus cues, and expose their selected state.
 - The Clear–Tinted slider continuously adjusts Gaussian blur sigma (2.5–9pt),
-  linear-light tint mix (34–68%) and edge displacement (3.8–2.2pt). It is not an
-  opacity-only control. Clear retains more text texture; Tinted quiets detail.
+  linear-light tint mix (34–68%). Original surfaces also vary edge displacement
+  (3.8–2.2pt); Sound instead derives displacement from fixed bevel geometry and
+  dielectric indices. It is not an opacity-only control. Clear retains more text texture; Tinted quiets detail.
 - Sound is a reusable 0–100 slider. Drag beyond the control to clamp its value;
   arrows adjust by 1, Shift-arrows / Page Up / Down by 10, Home / End to bounds.
   Numeric accessibility actions use the same clamped/snapped state.
@@ -81,13 +93,15 @@ widget foreground. A missing GPU is an error, not a silent visual-test skip.
 ## Component boundaries
 
 All component, application and material code is confined to this example and its
-sibling folder. One necessary supporting fix is in `rndr_render/src/scene.rs`:
+sibling folder. The baseline already includes a supporting fix in `rndr_render/src/scene.rs`:
 small axis-aligned glyphs resized from an atlas bucket now select the existing
 linear sampler rather than dropping strokes through nearest sampling. Exact 1:1
 pixel glyphs remain nearest; large/rotated outline policy is unchanged. This is a
 private filter-choice correction with regression coverage, not a text refactor.
-Cargo manifests, lockfile, dependencies, RNDR public APIs, segmented control and
-Optics Lab sources are unchanged.
+This pilot leaves Cargo manifests, lockfile, dependencies, RNDR public APIs, the
+renderer and segmented control unchanged. Lens and Bench shader loading now
+concatenate the same example-private `optical_interface.wgsl`; their interface
+equations were moved unchanged, with their consumers regression-tested.
 
 - `widgets.rs`: reusable state/config (`Material`, bounded `Slider`, `Toggle`,
   `Player`, `Notification`), native activation/numeric-access adapters and pointer
@@ -110,8 +124,9 @@ Optics Lab sources are unchanged.
   composition. Native bundled Parley typography is recommended. The no-feature
   fallback builds/tests and uses the toolkit's simpler bitmap text path.
 - `gpu.rs` / `glass.wgsl`: example-local shared effect; four surfaces maximum in
-  the current uniform block. The bend is an artistic edge-biased displacement,
-  not a volumetric Snell/prism model or a claim to reproduce Apple's material.
+  the current uniform block. Sound uses the shared Lens Snell / Bench Fresnel
+  functions. The other three retain artistic displacement/rim. Neither path
+  claims to reproduce Apple's material; see the optical proof for limitations.
 
 A second slider, for example, can be mounted without copying its input or face:
 
@@ -135,8 +150,9 @@ let control = sound.mount(world, parent);
    widget or a foreground label. No redundant capture per widget.
 4. A cached full-target `RGBA16Float` intermediate receives a horizontal Gaussian
    blur, scissored to the union of widget bounds plus 24pt sampling padding.
-   A final pass samples it vertically, applies edge bend/tint/rim, and discards
-   everything outside each rounded surface. Both kernels are normalized,
+   A final pass samples it vertically. Sound applies shallow-bevel Snell/Fresnel,
+   tint and premultiplied device-pixel silhouette coverage; the three original
+   surfaces retain edge bend/tint/rim and hard silhouette discard. Both kernels are normalized,
    contiguous 41-tap kernels in logical points, bilinearly sampled. The soft rim
    belongs to the material, not the focus indicator.
 5. The foreground canvas paints all text, album art, knobs, transport, switches
@@ -184,11 +200,12 @@ cargo test -p rndr --example optics_lab --no-default-features --features parley,
 # Add -- --ignored --nocapture to run their real-GPU acceptance tests.
 ```
 
-Seven deterministic tests cover finite/clamped config, slider keys/drag/numeric
+Nine deterministic tests cover finite/clamped config, slider keys/drag/numeric
 access, inherited control boundaries, article gesture ownership, toggle keys,
 appearance/Auto/accent state, notification hiding/focus recovery, transport
 fractional progress/idle-start/end/replay, reduced-motion OR semantics, idle
-frame flags and mounting components at another origin. The explicit GPU test
+frame flags, proof-mode state preservation, bevel derivative/coverage math, and
+mounting components at another origin. The explicit GPU test
 checks light/dark at 1×/2×, Clear/Tinted differences, byte-identical outside pixels,
 antialiased glyph coverage against an independently exported foreground mask
 (alpha-aware linear-light composition, within four channel levels), capture

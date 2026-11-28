@@ -63,7 +63,7 @@ fn gpu_contact_grazing_boundary_parity() {
     }
     let production = include_str!("glass.wgsl");
     let hit = &production
-        [production.find("struct Hit").unwrap()..production.find("struct Split").unwrap()];
+        [production.find("struct Hit").unwrap()..production.find("fn irradiance").unwrap()];
     let source = format!(
         r#"
 struct Scene {{c0:vec4<f32>,c1:vec4<f32>,radii:vec4<f32>,settings:vec4<f32>}}

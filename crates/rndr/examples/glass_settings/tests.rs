@@ -553,3 +553,6 @@ fn gpu_material_live_backdrop_confined_foreground_and_capture_order() {
     assert!(changed > 10000);
     eprintln!("GPU acceptance: outside pixels={outside}, independently composited sharp label pixels={labels}, tuning-changed pixels={changed}; 4 appearance/scale combinations, 12 saved scenes");
 }
+
+#[path = "optical_tests.rs"]
+mod optical;

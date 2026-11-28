@@ -12,7 +12,40 @@ struct Scratch {
     _texture: wgpu::Texture,
     view: wgpu::TextureView,
 }
+// Example-private inputs, separated from widget/input policy. Not a public API.
+#[derive(Clone, Copy)]
+struct BevelShape {
+    width: f32,
+    rise: f32,
+    base: f32,
+}
+impl Default for BevelShape {
+    fn default() -> Self {
+        Self {
+            width: 8.0,
+            rise: 3.0,
+            base: 1.0,
+        }
+    }
+}
+#[derive(Clone, Copy)]
+struct OpticalMaterial {
+    ior: f32,
+    receiver_gap: f32,
+    environment_exposure: f32,
+}
+impl Default for OpticalMaterial {
+    fn default() -> Self {
+        Self {
+            ior: 1.5,
+            receiver_gap: 12.0,
+            environment_exposure: 1.0,
+        }
+    }
+}
 pub struct Shader {
+    shape: BevelShape,
+    material: OpticalMaterial,
     surfaces: Vec<GlassSurface>,
     pipes: HashMap<(wgpu::TextureFormat, u32), Pipelines>,
     scratch: Option<Scratch>,
@@ -21,6 +54,8 @@ impl Shader {
     pub fn new(surfaces: Vec<GlassSurface>) -> Self {
         assert!(surfaces.len() <= 4);
         Self {
+            shape: BevelShape::default(),
+            material: OpticalMaterial::default(),
             surfaces,
             pipes: HashMap::new(),
             scratch: None,
@@ -30,7 +65,16 @@ impl Shader {
 fn pipeline(device: &wgpu::Device, format: wgpu::TextureFormat, samples: u32) -> Pipelines {
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("settings-glass"),
-        source: wgpu::ShaderSource::Wgsl(include_str!("glass.wgsl").into()),
+        source: wgpu::ShaderSource::Wgsl(
+            concat!(
+                include_str!("../optical_interface.wgsl"),
+                "\n",
+                include_str!("bevel.wgsl"),
+                "\n",
+                include_str!("glass.wgsl")
+            )
+            .into(),
+        ),
     });
     let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: None,
@@ -84,7 +128,7 @@ fn pipeline(device: &wgpu::Device, format: wgpu::TextureFormat, samples: u32) ->
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {
                     format,
-                    blend: None,
+                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
             }),
@@ -161,6 +205,13 @@ impl GpuEffect for Shader {
             self.surfaces.len() as f32,
         ];
         values.extend(site.data);
+        values.extend([self.shape.width, self.shape.rise, self.shape.base, 0.0]);
+        values.extend([
+            self.material.ior,
+            self.material.receiver_gap,
+            self.material.environment_exposure,
+            0.0,
+        ]);
         for i in 0..4 {
             if let Some(s) = self.surfaces.get(i) {
                 values.extend([
