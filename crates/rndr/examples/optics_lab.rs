@@ -1,6 +1,8 @@
 //! Native CPU-ray / RNDR-vector optics proof. See optics_lab/README.md.
 #[path = "optics_lab/bench.rs"]
 mod bench;
+#[path = "optics_lab/lens.rs"]
+mod lens;
 #[path = "optics_lab/math.rs"]
 mod math;
 use math::{End, V};
@@ -13,11 +15,13 @@ enum Experiment {
     #[default]
     Prism,
     Interface,
+    Lens,
 }
 #[derive(Clone, Debug, PartialEq)]
 struct Lab {
     experiment: Experiment,
     bench: bench::Bench,
+    lens: lens::Lens,
     angle: f64,
     dispersion: bool,
     matched: bool,
@@ -30,6 +34,7 @@ impl Default for Lab {
         Self {
             experiment: Experiment::Prism,
             bench: bench::Bench::default(),
+            lens: lens::Lens::default(),
             angle: 0.0,
             dispersion: true,
             matched: false,
@@ -52,13 +57,25 @@ fn navigate(world: &mut World) {
                     lab.experiment = Experiment::Prism;
                     lab.drag = None;
                     lab.bench.release();
+                    lab.lens.release();
                 }
                 '2' => {
                     lab.experiment = Experiment::Interface;
                     lab.drag = None;
                     lab.bench.release();
+                    lab.lens.release();
+                }
+                '3' => {
+                    lab.experiment = Experiment::Lens;
+                    lab.drag = None;
+                    lab.bench.release();
+                    lab.lens.release();
                 }
                 _ => {}
+            }
+            if lab.experiment == Experiment::Lens {
+                lab.lens.key(ch);
+                continue;
             }
             if lab.experiment == Experiment::Interface {
                 lab.bench.key(ch);
@@ -71,8 +88,10 @@ fn navigate(world: &mut World) {
                 'n' => lab.debug = !lab.debug,
                 'r' => {
                     let bench = lab.bench.clone();
+                    let lens = lab.lens.clone();
                     *lab = Lab::default();
                     lab.bench = bench;
+                    lab.lens = lens;
                 }
                 _ => {}
             }
@@ -85,6 +104,8 @@ fn navigate(world: &mut World) {
                     Some(Experiment::Prism)
                 } else if (600.0..=870.0).contains(&x) {
                     Some(Experiment::Interface)
+                } else if (885.0..=1070.0).contains(&x) {
+                    Some(Experiment::Lens)
                 } else {
                     None
                 };
@@ -92,9 +113,34 @@ fn navigate(world: &mut World) {
                     lab.experiment = choice;
                     lab.drag = None;
                     lab.bench.release();
+                    lab.lens.release();
                 }
             }
         }
+    }
+    if lab.experiment != Experiment::Lens {
+        lab.lens.release();
+    }
+    if lab.experiment == Experiment::Lens {
+        lab.lens.pointer(&input);
+    }
+    let data = [
+        lab.lens.center[0],
+        lab.lens.center[1],
+        if lab.lens.matched { 1.0 } else { 1.5 },
+        0.0,
+    ];
+    let active = lab.experiment == Experiment::Lens;
+    let entity = world.resource::<lens::Slot>().unwrap().0;
+    if active {
+        world.remove::<Hidden>(entity);
+        world.insert(entity, EffectSlot::new(3).with_backdrop().with_data(data));
+    } else {
+        world.insert(entity, Hidden);
+    }
+    let lab = world.resource_mut::<Lab>().unwrap();
+    if lab.experiment == Experiment::Lens {
+        return;
     }
     if lab.experiment == Experiment::Interface {
         lab.bench.pointer(&input);
@@ -149,6 +195,7 @@ impl CanvasPainter for Painter {
         for (x, width, mode, label) in [
             (420.0, 165.0, Experiment::Prism, "1  Prism"),
             (600.0, 270.0, Experiment::Interface, "2  Interface Bench"),
+            (885.0, 185.0, Experiment::Lens, "3  Lens"),
         ] {
             c.fill(
                 Path::polygon(&[[x, 20.0], [x + width, 20.0], [x + width, 54.0], [x, 54.0]]),
@@ -160,6 +207,10 @@ impl CanvasPainter for Painter {
                 FillRule::NonZero,
             );
             text(c, w, x + 12.0, 25.0, 19.0, label);
+        }
+        if lab.experiment == Experiment::Lens {
+            lens::paint(c, w, &lab.lens);
+            return;
         }
         if lab.experiment == Experiment::Interface {
             bench::paint(c, w, &lab.bench);
@@ -315,8 +366,9 @@ fn build(app: &mut App) {
     app.world_mut().insert_resource(Lab::default());
     let mut registry = CanvasRegistry::new();
     registry.insert(1, Painter);
+    registry.insert(2, lens::Foreground);
     app.world_mut().insert_resource(registry);
-    app.world_mut().spawn((
+    let root = app.world_mut().spawn((
         Layout {
             width: Size::Px(W),
             height: Size::Px(H),
@@ -324,12 +376,29 @@ fn build(app: &mut App) {
         },
         SurfaceSlot { id: 1 },
     ));
+    lens::install(app.world_mut(), root);
     app.add_system(Schedule::Update, navigate);
 }
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args().collect();
     let mut app = App::new();
     build(&mut app);
+    if args.iter().any(|s| s == "--lens") {
+        let lab = app.world_mut().resource_mut::<Lab>().unwrap();
+        lab.experiment = Experiment::Lens;
+        lab.lens.matched = args.iter().any(|s| s == "--matched");
+        if let Some(i) = args.iter().position(|s| s == "--scroll") {
+            let scroll = args
+                .get(i + 1)
+                .ok_or("--scroll needs points")?
+                .parse::<f32>()?;
+            if !scroll.is_finite() {
+                return Err("scroll must be finite".into());
+            }
+            lab.lens.scroll = scroll.clamp(0.0, 1800.0);
+        }
+    }
+    navigate(app.world_mut());
     if let Some(pos) = args.iter().position(|s| s == "--png") {
         let path = args.get(pos + 1).ok_or("--png needs output path")?;
         app.world_mut().insert_resource(Viewport::new(W, H));
@@ -384,6 +453,84 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod interaction_tests {
     use super::*;
+    #[test]
+    fn lens_selection_drag_release_controls_and_modes() {
+        let mut app = App::new();
+        build(&mut app);
+        let mut input = Input::default();
+        input
+            .keys
+            .push(KeyEvent::character('3', Modifiers::default()));
+        app.world_mut().insert_resource(input);
+        navigate(app.world_mut());
+        assert_eq!(
+            app.world().resource::<Lab>().unwrap().experiment,
+            Experiment::Lens
+        );
+        let slot = app.world().resource::<lens::Slot>().unwrap().0;
+        assert!(!app.world().has::<Hidden>(slot));
+        assert!(!app.world().get::<EffectSlot>(slot).unwrap().animated);
+        let mut input = Input::default();
+        input.pointer.down = true;
+        input.pointer.pressed = true;
+        input.pointer.press_at = Some([550.0, 390.0]);
+        input.pointer.position = [550.0, 390.0];
+        app.world_mut().insert_resource(input.clone());
+        navigate(app.world_mut());
+        input.pointer.pressed = false;
+        input.pointer.press_at = None;
+        input.pointer.position = [590.0, 410.0];
+        app.world_mut().insert_resource(input.clone());
+        navigate(app.world_mut());
+        assert_eq!(
+            app.world().resource::<Lab>().unwrap().lens.center,
+            [590.0, 410.0]
+        );
+        input.pointer.down = false;
+        input.pointer.released = true;
+        input.pointer.position = [600.0, 420.0];
+        app.world_mut().insert_resource(input);
+        navigate(app.world_mut());
+        assert_eq!(
+            app.world().resource::<Lab>().unwrap().lens.center,
+            [600.0, 420.0]
+        );
+        let mut input = Input::default();
+        for ch in ['i', 'c', 'j', '2'] {
+            input
+                .keys
+                .push(KeyEvent::character(ch, Modifiers::default()));
+        }
+        app.world_mut().insert_resource(input);
+        navigate(app.world_mut());
+        let saved = app.world().resource::<Lab>().unwrap().lens.clone();
+        assert!(saved.matched);
+        assert_eq!(saved.scroll, 60.0);
+        assert!(app.world().has::<Hidden>(slot));
+        let mut input = Input::default();
+        for ch in ['1', 'r', '3'] {
+            input
+                .keys
+                .push(KeyEvent::character(ch, Modifiers::default()));
+        }
+        app.world_mut().insert_resource(input);
+        navigate(app.world_mut());
+        assert_eq!(app.world().resource::<Lab>().unwrap().lens, saved);
+        app.world_mut().insert_resource(Input::default());
+        for _ in 0..5 {
+            navigate(app.world_mut());
+        }
+        assert_eq!(app.world().resource::<Lab>().unwrap().lens, saved);
+        let mut input = Input::default();
+        input.pointer.pressed = true;
+        input.pointer.press_at = Some([300.0, 80.0]);
+        app.world_mut().insert_resource(input);
+        navigate(app.world_mut());
+        assert_eq!(
+            app.world().resource::<Lab>().unwrap().lens,
+            lens::Lens::default()
+        );
+    }
     #[test]
     fn bench_switch_inputs_preserve_prism_and_settle() {
         let mut app = App::new();
