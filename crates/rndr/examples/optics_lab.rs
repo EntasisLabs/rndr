@@ -1,6 +1,8 @@
 //! Native CPU-ray / RNDR-vector optics proof. See optics_lab/README.md.
 #[path = "optics_lab/bench.rs"]
 mod bench;
+#[path = "optics_lab/glass.rs"]
+mod glass;
 #[path = "optics_lab/lens.rs"]
 mod lens;
 #[path = "optics_lab/math.rs"]
@@ -16,12 +18,14 @@ enum Experiment {
     Prism,
     Interface,
     Lens,
+    Glass,
 }
 #[derive(Clone, Debug, PartialEq)]
 struct Lab {
     experiment: Experiment,
     bench: bench::Bench,
     lens: lens::Lens,
+    glass: glass::Glass,
     angle: f64,
     dispersion: bool,
     matched: bool,
@@ -35,6 +39,7 @@ impl Default for Lab {
             experiment: Experiment::Prism,
             bench: bench::Bench::default(),
             lens: lens::Lens::default(),
+            glass: glass::Glass::default(),
             angle: 0.0,
             dispersion: true,
             matched: false,
@@ -71,7 +76,20 @@ fn navigate(world: &mut World) {
                     lab.bench.release();
                     lab.lens.release();
                 }
+                '4' => {
+                    lab.experiment = Experiment::Glass;
+                    lab.drag = None;
+                    lab.bench.release();
+                    lab.lens.release();
+                }
                 _ => {}
+            }
+            if lab.experiment != Experiment::Glass {
+                lab.glass.release();
+            }
+            if lab.experiment == Experiment::Glass {
+                lab.glass.key(ch);
+                continue;
             }
             if lab.experiment == Experiment::Lens {
                 lab.lens.key(ch);
@@ -89,9 +107,11 @@ fn navigate(world: &mut World) {
                 'r' => {
                     let bench = lab.bench.clone();
                     let lens = lab.lens.clone();
+                    let glass = lab.glass.clone();
                     *lab = Lab::default();
                     lab.bench = bench;
                     lab.lens = lens;
+                    lab.glass = glass;
                 }
                 _ => {}
             }
@@ -100,12 +120,14 @@ fn navigate(world: &mut World) {
     if input.pointer.pressed && input.pointer.button == PointerButton::Left {
         if let Some([x, y]) = input.pointer.press_at {
             if (20.0..=54.0).contains(&y) {
-                let choice = if (420.0..=585.0).contains(&x) {
+                let choice = if (420.0..=555.0).contains(&x) {
                     Some(Experiment::Prism)
-                } else if (600.0..=870.0).contains(&x) {
+                } else if (565.0..=740.0).contains(&x) {
                     Some(Experiment::Interface)
-                } else if (885.0..=1070.0).contains(&x) {
+                } else if (750.0..=880.0).contains(&x) {
                     Some(Experiment::Lens)
+                } else if (890.0..=1070.0).contains(&x) {
+                    Some(Experiment::Glass)
                 } else {
                     None
                 };
@@ -124,6 +146,11 @@ fn navigate(world: &mut World) {
     if lab.experiment == Experiment::Lens {
         lab.lens.pointer(&input);
     }
+    if lab.experiment == Experiment::Glass {
+        lab.glass.pointer(&input);
+    } else {
+        lab.glass.release();
+    }
     let data = [
         lab.lens.center[0],
         lab.lens.center[1],
@@ -138,8 +165,9 @@ fn navigate(world: &mut World) {
     } else {
         world.insert(entity, Hidden);
     }
+    glass::sync(world);
     let lab = world.resource_mut::<Lab>().unwrap();
-    if lab.experiment == Experiment::Lens {
+    if lab.experiment == Experiment::Lens || lab.experiment == Experiment::Glass {
         return;
     }
     if lab.experiment == Experiment::Interface {
@@ -193,9 +221,10 @@ impl CanvasPainter for Painter {
         );
         text(c, w, 30.0, 20.0, 28.0, "RNDR / OPTICS LAB");
         for (x, width, mode, label) in [
-            (420.0, 165.0, Experiment::Prism, "1  Prism"),
-            (600.0, 270.0, Experiment::Interface, "2  Interface Bench"),
-            (885.0, 185.0, Experiment::Lens, "3  Lens"),
+            (420.0, 135.0, Experiment::Prism, "1  Prism"),
+            (565.0, 175.0, Experiment::Interface, "2  Interface"),
+            (750.0, 130.0, Experiment::Lens, "3  Lens"),
+            (890.0, 180.0, Experiment::Glass, "4  Glass Bench"),
         ] {
             c.fill(
                 Path::polygon(&[[x, 20.0], [x + width, 20.0], [x + width, 54.0], [x, 54.0]]),
@@ -207,6 +236,10 @@ impl CanvasPainter for Painter {
                 FillRule::NonZero,
             );
             text(c, w, x + 12.0, 25.0, 19.0, label);
+        }
+        if lab.experiment == Experiment::Glass {
+            glass::paint(c, w, &lab.glass);
+            return;
         }
         if lab.experiment == Experiment::Lens {
             lens::paint(c, w, &lab.lens);
@@ -367,6 +400,7 @@ fn build(app: &mut App) {
     let mut registry = CanvasRegistry::new();
     registry.insert(1, Painter);
     registry.insert(2, lens::Foreground);
+    registry.insert(3, glass::Foreground);
     app.world_mut().insert_resource(registry);
     let root = app.world_mut().spawn((
         Layout {
@@ -377,6 +411,7 @@ fn build(app: &mut App) {
         SurfaceSlot { id: 1 },
     ));
     lens::install(app.world_mut(), root);
+    glass::install(app.world_mut(), root);
     app.add_system(Schedule::Update, navigate);
 }
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -396,6 +431,37 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 return Err("scroll must be finite".into());
             }
             lab.lens.scroll = scroll.clamp(0.0, 1800.0);
+        }
+    }
+    if args.iter().any(|s| s == "--glass") {
+        let lab = app.world_mut().resource_mut::<Lab>().unwrap();
+        lab.experiment = Experiment::Glass;
+        lab.glass.index = if args.iter().any(|s| s == "--matched") {
+            1.0
+        } else {
+            1.5
+        };
+        lab.glass.solid.second = args.iter().any(|s| s == "--second" || s == "--merged");
+        if args.iter().any(|s| s == "--merged") {
+            lab.glass.solid.centers[1] = glass::optics::P(620.0, 355.0, 0.0);
+        }
+        lab.glass.debug = args.iter().any(|s| s == "--paths");
+        lab.glass.probe_inside = args.iter().any(|s| s == "--trapped");
+        for (flag, ch) in [
+            ("--no-reflection", 'f'),
+            ("--no-caustic", 'c'),
+            ("--squash", 'a'),
+        ] {
+            if args.iter().any(|s| s == flag) {
+                lab.glass.key(ch);
+            }
+        }
+        if let Some(i) = args.iter().position(|s| s == "--budget") {
+            lab.glass.budget = args
+                .get(i + 1)
+                .ok_or("--budget needs 1..6")?
+                .parse::<u32>()?
+                .clamp(1, 6);
         }
     }
     navigate(app.world_mut());

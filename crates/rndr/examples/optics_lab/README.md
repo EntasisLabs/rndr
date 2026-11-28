@@ -1,3 +1,15 @@
+# Optics Lab v4: Glass Bench + the three prior modes
+
+**[Glass Bench guide, demo sequence, model and verification → GLASS_BENCH.md](GLASS_BENCH.md)**
+
+Run the new mode with `--glass`, press `4`, or click **4 Glass Bench**. It brings
+Fresnel environment reflections, bounded internal paths/TIR, a shared draggable
+finite lamp, forward receiver caustics, deformation and genuine two-body union
+coalescence together. All changes remain example-local. The first three modes
+are preserved; the v3/v2 notes below remain their historical reference.
+
+---
+
 # Optics lab v3: Prism / Interface Bench / Live Lens
 
 The third experiment bends **the actual current RNDR backdrop pixels**, not an
