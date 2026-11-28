@@ -30,7 +30,23 @@ if CommandLine.arguments.count > 2 {
  case "body":drag(CGPoint(x:460,y:355),CGPoint(x:500,y:375))
  case "merge":drag(CGPoint(x:740,y:365),CGPoint(x:620,y:355))
  case "separate":drag(CGPoint(x:620,y:355),CGPoint(x:800,y:370))
- case "shape":mouse(.leftMouseDown,705,80);mouse(.leftMouseUp,705,80)
+ case "shape":drag(CGPoint(x:578,y:355),CGPoint(x:608,y:355))
+ case "offset-lamp":drag(CGPoint(x:365,y:270),CGPoint(x:405,y:295))
+ case "offset-body":drag(CGPoint(x:480,y:365),CGPoint(x:493,y:372))
+ case "cancel":
+  mouse(.leftMouseDown,480,365);mouse(.leftMouseDragged,510,380)
+  // Focus loss must cancel at the last known point and settle; no mouse-up yet.
+  NSWorkspace.shared.runningApplications.first { $0.bundleIdentifier == "com.apple.finder" }?.activate(options:[])
+  usleep(400000);mouse(.leftMouseUp,510,380)
+  NSRunningApplication(processIdentifier:pid)?.activate(options:[])
+ case "burst-lamp":
+  mouse(.leftMouseDown,365,270)
+  for i in 1...40 {
+   let p=CGPoint(x:b.minX+365+Double(i),y:b.minY+32+270+Double(i)/2)
+   CGEvent(mouseEventSource:nil,mouseType:.leftMouseDragged,mouseCursorPosition:p,mouseButton:.left)!.post(tap:.cghidEventTap)
+   usleep(4000)
+  }
+  mouse(.leftMouseUp,406,291)
  case "click4":mouse(.leftMouseDown,970,35);mouse(.leftMouseUp,970,35)
  default:break
  }

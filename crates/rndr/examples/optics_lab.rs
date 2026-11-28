@@ -59,24 +59,28 @@ fn navigate(world: &mut World) {
             let ch = s.to_ascii_lowercase();
             match ch {
                 '1' => {
+                    lab.glass.release();
                     lab.experiment = Experiment::Prism;
                     lab.drag = None;
                     lab.bench.release();
                     lab.lens.release();
                 }
                 '2' => {
+                    lab.glass.release();
                     lab.experiment = Experiment::Interface;
                     lab.drag = None;
                     lab.bench.release();
                     lab.lens.release();
                 }
                 '3' => {
+                    lab.glass.release();
                     lab.experiment = Experiment::Lens;
                     lab.drag = None;
                     lab.bench.release();
                     lab.lens.release();
                 }
                 '4' => {
+                    lab.glass.release();
                     lab.experiment = Experiment::Glass;
                     lab.drag = None;
                     lab.bench.release();
@@ -132,6 +136,7 @@ fn navigate(world: &mut World) {
                     None
                 };
                 if let Some(choice) = choice {
+                    lab.glass.release();
                     lab.experiment = choice;
                     lab.drag = None;
                     lab.bench.release();

@@ -7,7 +7,7 @@ pub mod optics;
 #[path = "glass_tests.rs"]
 mod tests;
 use super::{text, Experiment, Lab};
-use optics::{illuminate, Event, Illumination, Solid, P};
+use optics::{Event, Illumination, Solid, P};
 use rndr::{wgpu, EffectContext, GpuEffect, GpuEffects};
 use rndr_core::*;
 use rndr_paint::{Canvas, CanvasPainter, FillRule, Path, Stroke};
@@ -28,7 +28,13 @@ pub struct Glass {
     pub scroll: f32,
     pub probe_inside: bool,
     pub probe_union: bool,
-    drag: Option<(usize, [f32; 2], P)>,
+    drag: Option<Grab>,
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Grab {
+    target: usize, // 0/1 body, 2 lamp, 3 volume-preserving shape handle
+    press: [f32; 2],
+    start: P,
 }
 impl Default for Glass {
     fn default() -> Self {
@@ -53,6 +59,10 @@ impl Glass {
         self.drag = None;
     }
     pub fn key(&mut self, ch: char) {
+        // A geometry/control edit cannot continue an old anchored gesture.
+        if matches!(ch, 'r' | 'b' | 'a' | 'd' | 'i' | '[' | ']') {
+            self.release();
+        }
         match ch {
             'r' => *self = Self::default(),
             'i' => self.index = if self.index == 1.0 { 1.5 } else { 1.0 },
@@ -83,9 +93,31 @@ impl Glass {
             _ => {}
         }
     }
+    pub fn shape_handle(&self) -> [f32; 2] {
+        (self.solid.centers[0] + P(self.solid.radii.0, 0.0, 0.0)).xy()
+    }
+    /// Pick the visible front surface, not whichever body happens to be last.
+    /// Equal depths choose A. Hard-union overlap ownership is deterministic.
+    fn pick_body(&self, p: [f32; 2]) -> Option<usize> {
+        let mut best = None;
+        let mut depth = f64::INFINITY;
+        for i in 0..if self.solid.second { 2 } else { 1 } {
+            let q = P(p[0] as f64, p[1] as f64, 0.0) - self.solid.centers[i];
+            let r = (q.0 / self.solid.radii.0).powi(2) + (q.1 / self.solid.radii.1).powi(2);
+            if r <= 1.0 {
+                let z = self.solid.centers[i].2 - self.solid.radii.2 * (1.0 - r).sqrt();
+                if z < depth {
+                    depth = z;
+                    best = Some(i);
+                }
+            }
+        }
+        best
+    }
     pub fn pointer(&mut self, input: &Input) {
         self.scroll = (self.scroll + input.scroll[1]).clamp(0.0, 360.0);
         if input.pointer.pressed && input.pointer.button == PointerButton::Left {
+            self.release();
             if let Some(p) = input.pointer.press_at {
                 if (65.0..=99.0).contains(&p[1]) {
                     let i = ((p[0] - 30.0) / 104.0).floor() as usize;
@@ -93,35 +125,56 @@ impl Glass {
                         self.key(['i', 'b', 'n', 'f', 'c', 'a', 'd', '[', ']', 'r'][i]);
                     }
                 } else if (p[0] - self.lamp.0 as f32).hypot(p[1] - self.lamp.1 as f32) < 28.0 {
-                    self.drag = Some((2, p, self.lamp));
+                    self.drag = Some(Grab {
+                        target: 2,
+                        press: p,
+                        start: self.lamp,
+                    });
+                } else if (p[0] - self.shape_handle()[0]).hypot(p[1] - self.shape_handle()[1])
+                    <= 12.0
+                {
+                    self.drag = Some(Grab {
+                        target: 3,
+                        press: p,
+                        start: self.solid.radii,
+                    });
+                } else if let Some(i) = self.pick_body(p) {
+                    self.drag = Some(Grab {
+                        target: i,
+                        press: p,
+                        start: self.solid.centers[i],
+                    });
+                }
+            }
+        }
+        if input.pointer.button == PointerButton::Left
+            && (input.pointer.down || input.pointer.released)
+        {
+            if let Some(Grab {
+                target: i,
+                press: p,
+                start,
+            }) = self.drag
+            {
+                if i == 3 {
+                    let x =
+                        (start.0 + (input.pointer.position[0] - p[0]) as f64).clamp(78.0, 168.0);
+                    self.solid.radii = P(x, 118.0 * 94.0 / x, 52.0);
                 } else {
-                    for i in (0..if self.solid.second { 2 } else { 1 }).rev() {
-                        let q = P(p[0] as f64, p[1] as f64, 0.0) - self.solid.centers[i];
-                        if (q.0 / self.solid.radii.0).powi(2) + (q.1 / self.solid.radii.1).powi(2)
-                            <= 1.0
-                        {
-                            self.drag = Some((i, p, self.solid.centers[i]));
-                            break;
-                        }
+                    let pos = P(
+                        (start.0 + (input.pointer.position[0] - p[0]) as f64).clamp(180.0, 900.0),
+                        (start.1 + (input.pointer.position[1] - p[1]) as f64).clamp(210.0, 510.0),
+                        start.2,
+                    );
+                    if i == 2 {
+                        self.lamp = pos;
+                    } else {
+                        self.solid.centers[i] = pos;
                     }
                 }
             }
         }
-        if input.pointer.down || input.pointer.released {
-            if let Some((i, p, start)) = self.drag {
-                let pos = P(
-                    (start.0 + (input.pointer.position[0] - p[0]) as f64).clamp(180.0, 900.0),
-                    (start.1 + (input.pointer.position[1] - p[1]) as f64).clamp(210.0, 510.0),
-                    start.2,
-                );
-                if i == 2 {
-                    self.lamp = pos;
-                } else {
-                    self.solid.centers[i] = pos;
-                }
-            }
-        }
-        if !input.pointer.down {
+        if !input.pointer.down || input.pointer.button != PointerButton::Left {
             self.release();
         }
     }
@@ -135,6 +188,8 @@ pub struct Snapshot {
     pub light: Illumination,
     pub baseline: f32,
     pub micros: u128,
+    pub directions: usize,
+    pub source_samples: usize,
 }
 pub struct Shared(pub Arc<Mutex<Option<Snapshot>>>);
 pub struct Slot(pub Entity);
@@ -146,22 +201,60 @@ pub fn sync(world: &mut World) {
     if active {
         let shared = &world.resource::<Shared>().unwrap().0;
         let mut state = shared.lock().unwrap();
-        if state
+        let changed = state
             .as_ref()
-            .is_none_or(|s| s.glass.optical_key() != glass.optical_key())
-        {
+            .is_none_or(|s| s.glass.optical_key() != glass.optical_key());
+        let settle = glass.drag.is_none()
+            && state
+                .as_ref()
+                .is_some_and(|s| s.source_samples != optics::SOURCE_SAMPLES);
+        // Press alone keeps the exact settled field. Movement uses a cheaper
+        // coherent quadrature; release ALWAYS solves the exact latest state.
+        // Synchronous ownership: no worker/completion can publish stale output
+        // after release, mode switch, cancellation, or reset. No idle timer.
+        if changed || settle {
+            let dragging = glass.drag.is_some();
+            let directions = if dragging {
+                optics::DRAG_DIRECTIONS
+            } else {
+                optics::SETTLED_DIRECTIONS
+            };
+            let source_samples = if dragging {
+                optics::DRAG_SOURCE_SAMPLES
+            } else {
+                optics::SOURCE_SAMPLES
+            };
             let started = std::time::Instant::now();
-            let light = illuminate(&glass.solid, glass.lamp, glass.index, glass.budget, 208);
-            let baseline = illuminate(&glass.solid, glass.lamp, 1.0, glass.budget, 208).peak();
+            let light = if dragging {
+                optics::illuminate_samples(
+                    &glass.solid,
+                    glass.lamp,
+                    glass.index,
+                    glass.budget,
+                    directions,
+                    source_samples,
+                )
+            } else {
+                optics::illuminate(
+                    &glass.solid,
+                    glass.lamp,
+                    glass.index,
+                    glass.budget,
+                    directions,
+                )
+            };
+            let baseline = optics::matched_peak(glass.lamp);
             let micros = started.elapsed().as_micros();
             if std::env::var_os("RNDR_GLASS_PROBE").is_some() {
-                eprintln!("glass solve_us={micros} rays=21632 peak={} baseline={baseline} received={} cutoff={} input={}",light.peak(),light.received,light.cutoff,light.input);
+                eprintln!("glass solve_us={micros} rays={} quality={} peak={} baseline={baseline} received={} escaped={} cutoff={} input={} lamp=({:.3},{:.3}) body=({:.3},{:.3}) shape={:.3}",directions*(directions/2)*source_samples,if dragging {"drag"} else {"settled"},light.peak(),light.received,light.escaped,light.cutoff,light.input,glass.lamp.0,glass.lamp.1,glass.solid.centers[0].0,glass.solid.centers[0].1,glass.solid.radii.0);
             }
             *state = Some(Snapshot {
                 glass: glass.clone(),
                 light,
                 baseline,
                 micros,
+                directions,
+                source_samples,
             });
         } else if let Some(s) = state.as_mut() {
             s.glass = glass;
@@ -246,7 +339,7 @@ pub fn paint(c: &mut Canvas, w: &World, g: &Glass) {
         );
         text(c, w, x + 5.0, 74.0, 14.0, *label);
     }
-    text(c,w,30.0,108.0,14.0,"DRAG glass / gold lamp · A/D shape · B neighboring body (drag into first) · T TIR / U union ray · V content · scroll/J/K");
+    text(c,w,30.0,108.0,14.0,"DRAG glass / gold lamp / cyan shape handle · A/D shape · B second body · T TIR / U union · V content · scroll/J/K");
     // Actual RNDR pixels behind the effect: a matte ruled work surface + live labels.
     c.fill(
         Path::polygon(&[
@@ -338,7 +431,7 @@ pub fn paint(c: &mut Canvas, w: &World, g: &Glass) {
             && g.solid
                 .contains((g.solid.centers[0] + g.solid.centers[1]) * 0.5);
         text(c,w,30.0,653.0,15.0,format!("UNION {} · n={:.2} · budget {} · peak {:.2} / matched {:.2} = {:.1}× · solve {:.1} ms",if connected {"CONNECTED / no overlap interface"} else if g.solid.second {"two disjoint volumes"} else {"one volume"},g.index,g.budget,s.light.peak(),s.baseline,s.light.peak()/s.baseline,s.micros as f64/1000.0));
-        text(c,w,30.0,679.0,14.0,format!("Bundle 21,632 · energy in {:.4} / receiver {:.4} / escaped {:.4} / cutoff {:.5} · TIR events {}",s.light.input,s.light.received,s.light.escaped,s.light.cutoff,s.light.tir));
+        text(c,w,30.0,679.0,14.0,format!("Bundle {} · energy in {:.4} / receiver {:.4} / escaped {:.4} / cutoff {:.5} · TIR events {}",s.directions*(s.directions/2)*s.source_samples,s.light.input,s.light.received,s.light.escaped,s.light.cutoff,s.light.tir));
     }
     text(c,w,30.0,706.0,13.0,"Exact dielectric Fresnel · analytic ellipsoid union (crease at join) · 6-interface max · no scattering / absorption / wave optics");
 }
@@ -350,6 +443,20 @@ impl CanvasPainter for Foreground {
             return;
         }
         let g = &lab.glass;
+        let handle = g.shape_handle();
+        c.stroke(
+            Path::ellipse(handle, [7.0, 7.0]),
+            Color::rgb(0.25, 0.9, 1.0),
+            Stroke::solid(2.0),
+        );
+        text(
+            c,
+            w,
+            handle[0] + 12.0,
+            handle[1] - 8.0,
+            11.0,
+            "SHAPE / drag",
+        );
         let gold = Color::rgb(1.0, 0.77, 0.36);
         c.stroke(
             Path::ellipse(g.lamp.xy(), [20.0, 20.0]),

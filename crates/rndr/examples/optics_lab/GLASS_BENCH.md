@@ -71,9 +71,11 @@ Coordinates are logical points, +x right, +y down and +z toward the receiver.
 An orthographic viewing ray starts at z=−300. Each body is an ellipsoid centered
 at z=0 with default radii (118,94,52). Both share the current deformed radii and
 index. The optical solid is their **CSG union**, not two independently shaded
-layers. Each analytic ray/ellipsoid quadratic contributes entry/exit candidates;
-a candidate strictly inside the other body is rejected. The closest remaining
-forward candidate supplies the outward gradient normal of that *same* boundary.
+layers. Each analytic ray/ellipsoid contributes an occupied ray interval;
+intervals are sorted and merged before choosing an exterior entry or exit.
+A shared 0.001-point contact/self-hit resolution removes coincident interior
+endpoints; a dimensionless 1e-6 radial tangency band rejects f32 roundoff chords.
+The chosen endpoint supplies the outward gradient normal of that same body.
 CPU lamp/debug transport and WGSL view transport use this construction.
 
 This is genuine connected-volume coalescence, but **not a surface-tension fluid
@@ -127,13 +129,15 @@ spectral radiometry or a general scene illumination/material system.
 The lamp is a luminous sphere of radius **14 points**, centered at the draggable
 (x,y,−320). The **same center and radius** drive the shader's ray/sphere highlight
 lookup and CPU emission samples. Highlight edge feathering is display antialiasing.
-The bundle uses 208×104 = **21,632** deterministic angular samples, aimed through
-the finite receiver aperture. Each ray starts on a deterministic projected-disk
-sample of the sphere's facing surface, rather than all rays starting at its
-center. The solid-angle weight uses the small-source center approximation
-`dA * cos(theta) / distance²`; the radius/distance ratio is small here. This is
-one finite-source quadrature sample per direction cell, not a converged area-light
-integral. Its remaining grain and finite-cell caustic resolution are visible.
+The settled bundle uses 208×104 direction cells × 4 stratified samples =
+**86,528 rays**; manipulation uses one coherent source sample per cell (21,632).
+Each ray starts on the near surface of the radius-14 sphere, sampled uniformly
+in its exact visible solid-angle cap. Weight is `dA * cos(theta) * Omega / (pi R²)`
+with `Omega = 2 pi (1-sqrt(1-R²/distance²))`, evaluated stably. Aperture subcells
+and low-discrepancy source coordinates are fixed across poses. There is no blur,
+temporal history, exposure fit or post-transport jitter. High-reference error
+and subpixel-motion convergence, including residual grain, are quantified in
+[GLASS_POLISH.md](GLASS_POLISH.md).
 
 The bundle is traced forward through the *current union*, with Fresnel energy
 splits and reflected continuations. Escaping forward energy is bilinearly
@@ -150,9 +154,15 @@ display; it **does not choose a focus location or paint a caustic blob**. The
 same exposure, source quadrature and reconstruction are used at index match.
 Matching leaves direct, broadly varying lamp illumination but no focused patch.
 It does not mean turning the lamp off. The footer reports the peak and matched
-baseline at the same lamp position, before that display compression.
+baseline at the same lamp position, before that display compression. The matched
+peak diagnostic uses the analytic spherical-emitter irradiance, not a second
+redundant traced solve; the matched rendered grid still uses the same quadrature.
 
 ## Verification and evidence
+
+**Current physics/interaction pass:** see [GLASS_POLISH.md](GLASS_POLISH.md) for
+commands, final measurements, current tests and `local-captures/glass-polish/`.
+The records below describe the original all-five-features baseline at `58b45a3`.
 
 Run from this isolated checkout; the evidence directory is intentionally ignored,
 not a new checked-in screenshot archive:

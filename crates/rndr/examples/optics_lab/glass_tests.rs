@@ -1,4 +1,6 @@
 //! Deterministic interaction checks and explicit opt-in GPU/reference checks.
+#[path = "glass_boundary_tests.rs"]
+mod boundary;
 use super::super::{build, navigate, H, W};
 use super::*;
 fn key(app: &mut App, chars: &str) {
@@ -79,6 +81,183 @@ fn controls_drag_lamp_deform_merge_switch_and_settle() {
     key(&mut app, "t");
     let g = &app.world().resource::<Lab>().unwrap().glass;
     assert!(g.probe_inside && !g.probe_union);
+}
+#[test]
+fn contact_separation_overlap_and_grazing_crossings() {
+    for gap in [-0.02, 0.0, 0.0005, 0.02, 1.0] {
+        let mut s = Solid {
+            second: true,
+            ..Solid::default()
+        };
+        s.centers[1] = P(696.0 + gap, 355.0, 0.0);
+        let mut p = P(200.0, 355.0, 0.0);
+        let mut xs = vec![];
+        while let Some(h) = s.hit(p, P(1.0, 0.0, 0.0)) {
+            assert!(h.p.0 > p.0);
+            assert!((h.n.dot(h.n) - 1.0).abs() < 1e-12);
+            p = h.p;
+            xs.push(p.0);
+            assert!(xs.len() <= 4);
+        }
+        assert_eq!(
+            xs.len(),
+            if gap <= 0.001 { 2 } else { 4 },
+            "gap={gap} {xs:?}"
+        );
+        assert!((xs[0] - 342.0).abs() < 1e-9);
+        assert!((xs.last().unwrap() - (814.0 + gap)).abs() < 1e-9);
+    }
+    let s = Solid::default();
+    assert!(s.hit(P(200.0, 449.0, 0.0), P(1.0, 0.0, 0.0)).is_none());
+    assert!(s.hit(P(200.0, 449.02, 0.0), P(1.0, 0.0, 0.0)).is_none());
+    for inset in [0.02, 0.2, 2.0] {
+        let h = s
+            .hit(P(200.0, 449.0 - inset, 0.0), P(1.0, 0.0, 0.0))
+            .unwrap();
+        let exit = s.hit(h.p, P(1.0, 0.0, 0.0)).unwrap();
+        assert!(exit.p.0 > h.p.0);
+        assert!(s.hit(exit.p, P(1.0, 0.0, 0.0)).is_none());
+    }
+}
+#[test]
+fn anchored_grabs_release_cancel_and_shape_settle_exactly() {
+    let mut app = App::new();
+    build(&mut app);
+    key(&mut app, "4");
+    for (from, to, target) in [
+        ([365.0, 270.0], [405.0, 295.0], 2),
+        ([480.0, 365.0], [493.0, 372.0], 0),
+        ([578.0, 355.0], [600.0, 355.0], 3),
+    ] {
+        key(&mut app, "r");
+        let mut input = Input::default();
+        input.pointer.button = PointerButton::Left;
+        input.pointer.down = true;
+        input.pointer.pressed = true;
+        input.pointer.press_at = Some(from);
+        input.pointer.position = from;
+        app.world_mut().insert_resource(input.clone());
+        navigate(app.world_mut());
+        assert_eq!(
+            app.world()
+                .resource::<Lab>()
+                .unwrap()
+                .glass
+                .drag
+                .unwrap()
+                .target,
+            target
+        );
+        assert_eq!(
+            app.world().resource::<Lab>().unwrap().glass.optical_key(),
+            Glass::default().optical_key()
+        );
+        input.pointer.pressed = false;
+        input.pointer.press_at = None;
+        input.pointer.position = to;
+        app.world_mut().insert_resource(input.clone());
+        navigate(app.world_mut());
+        assert_eq!(
+            app.world()
+                .resource::<Shared>()
+                .unwrap()
+                .0
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .source_samples,
+            optics::DRAG_SOURCE_SAMPLES
+        );
+        // Release carries a final position not previously delivered by a move.
+        input.pointer.position[0] += 1.0;
+        input.pointer.down = false;
+        input.pointer.released = true;
+        app.world_mut().insert_resource(input);
+        navigate(app.world_mut());
+        let g = app.world().resource::<Lab>().unwrap().glass.clone();
+        assert!(g.drag.is_none());
+        if target == 2 {
+            assert_eq!(g.lamp, P(391.0, 285.0, -320.0));
+        }
+        if target == 0 {
+            assert_eq!(g.solid.centers[0], P(474.0, 362.0, 0.0));
+        }
+        if target == 3 {
+            assert_eq!(g.solid.radii.0, 141.0);
+            assert!((g.solid.radii.0 * g.solid.radii.1 - 118.0 * 94.0).abs() < 1e-9);
+        }
+        let exact = optics::illuminate(
+            &g.solid,
+            g.lamp,
+            g.index,
+            g.budget,
+            optics::SETTLED_DIRECTIONS,
+        );
+        let lock = app.world().resource::<Shared>().unwrap().0.lock().unwrap();
+        let snap = lock.as_ref().unwrap();
+        assert_eq!(snap.light.grid, exact.grid);
+        assert_eq!(snap.source_samples, optics::SOURCE_SAMPLES);
+    }
+    // Missing-down cancellation retains the last known geometry and settles it.
+    let mut input = Input::default();
+    input.pointer.button = PointerButton::Left;
+    input.pointer.pressed = true;
+    input.pointer.down = true;
+    input.pointer.press_at = Some([460.0, 355.0]);
+    input.pointer.position = [460.0, 355.0];
+    app.world_mut().insert_resource(input.clone());
+    navigate(app.world_mut());
+    input.pointer.pressed = false;
+    input.pointer.position = [470.0, 355.0];
+    app.world_mut().insert_resource(input);
+    navigate(app.world_mut());
+    app.world_mut().insert_resource(Input::default());
+    navigate(app.world_mut());
+    assert!(app.world().resource::<Lab>().unwrap().glass.drag.is_none());
+    assert_eq!(
+        app.world()
+            .resource::<Shared>()
+            .unwrap()
+            .0
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .source_samples,
+        optics::SOURCE_SAMPLES
+    );
+    key(&mut app, "1234r");
+    assert_eq!(
+        app.world().resource::<Lab>().unwrap().glass,
+        Glass::default()
+    );
+}
+#[test]
+fn sampling_is_repeatable_and_idle_or_content_does_not_resolve() {
+    let solid = Solid::default();
+    let lamp = Glass::default().lamp;
+    let a = optics::illuminate_samples(&solid, lamp, 1.5, 6, 52, 4);
+    let b = optics::illuminate_samples(&solid, lamp, 1.5, 6, 52, 4);
+    assert_eq!(a.grid, b.grid);
+    assert_eq!(a.input, b.input);
+    assert!((a.input - a.received - a.escaped - a.cutoff).abs() < 1e-9);
+    let mut app = App::new();
+    build(&mut app);
+    key(&mut app, "4");
+    let before = {
+        let lock = app.world().resource::<Shared>().unwrap().0.lock().unwrap();
+        let s = lock.as_ref().unwrap();
+        (s.light.grid.as_ptr() as usize, s.micros)
+    };
+    key(&mut app, "vjnfc");
+    for _ in 0..5 {
+        app.world_mut().insert_resource(Input::default());
+        navigate(app.world_mut());
+    }
+    let lock = app.world().resource::<Shared>().unwrap().0.lock().unwrap();
+    let s = lock.as_ref().unwrap();
+    assert_eq!(before, (s.light.grid.as_ptr() as usize, s.micros));
 }
 fn smoothstep(a: f64, b: f64, x: f64) -> f64 {
     let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
@@ -243,6 +422,16 @@ fn gpu_view_matches_reference_and_foreground_is_unaffected() {
     merged.solid.second = true;
     merged.solid.centers[1] = P(620.0, 355.0, 0.0);
     cases.push(("merged", merged.clone()));
+    for (name, gap) in [
+        ("contact", 0.0),
+        ("near-contact", 0.02),
+        ("overlap-edge", -0.02),
+    ] {
+        let mut contact = Glass::default();
+        contact.solid.second = true;
+        contact.solid.centers[1] = P(696.0 + gap, 355.0, 0.0);
+        cases.push((name, contact));
+    }
     merged.key('d');
     merged.key('d');
     merged.lamp = P(520.0, 230.0, -320.0);
@@ -285,6 +474,15 @@ fn gpu_view_matches_reference_and_foreground_is_unaffected() {
                     if g.solid.second
                         && (py - g.solid.centers[1].1).abs() < 30.0
                         && (px - g.solid.centers[1].0).abs() < 45.0
+                    {
+                        continue;
+                    }
+                    // Foreground shape handle/label is intentionally painted AFTER optics.
+                    let handle = g.shape_handle();
+                    if (px - handle[0] as f64).abs() < 10.0 && (py - handle[1] as f64).abs() < 10.0
+                        || px > handle[0] as f64 + 10.0
+                            && px < handle[0] as f64 + 100.0
+                            && (py - handle[1] as f64).abs() < 18.0
                     {
                         continue;
                     }

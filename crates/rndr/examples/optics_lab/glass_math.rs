@@ -73,38 +73,56 @@ impl Solid {
             q.dot(q) < 1.0
         })
     }
-    /// Boundary of the UNION, not nearest surface of two overlapping effects.
-    /// A candidate inside the other lobe is not an interface at all.
+    /// Merge ray/solid intervals BEFORE choosing an interface. This removes
+    /// coincident internal endpoints at contact as well as overlap interfaces.
+    /// CPU and WGSL share a 0.001-point self-hit/contact resolution.
     pub fn hit(&self, o: P, d: P) -> Option<Hit> {
-        let mut best = None;
-        let mut near = f64::INFINITY;
+        const EPS: f64 = 0.001;
+        // (entry, exit, entry body, exit body); at most two disjoint intervals.
+        let mut spans = [(f64::INFINITY, f64::INFINITY, 0, 0); 2];
+        let mut count = 0;
         for i in 0..if self.second { 2 } else { 1 } {
             let q = (o - self.centers[i]).scale(self.radii);
             let v = d.scale(self.radii);
             let a = v.dot(v);
-            let b = q.dot(v);
-            let disc = b * b - a * (q.dot(q) - 1.0);
-            if disc < 0.0 {
+            let mid = -q.dot(v) / a;
+            let closest = q + v * mid;
+            let radial = 1.0 - closest.dot(closest);
+            // A tangent never changes medium. Reserve a shared dimensionless
+            // 1e-6 roundoff band for f32 WGSL dot/normalize arithmetic (under
+            // 0.0001 point at these radii); otherwise an exact tangent becomes
+            // a spurious short optical chord on the GPU.
+            if radial <= 1e-6 {
                 continue;
             }
-            for t in [(-b - disc.sqrt()) / a, (-b + disc.sqrt()) / a] {
-                if t <= 0.01 || t >= near {
-                    continue;
+            let half = (radial / a).sqrt();
+            spans[count] = (mid - half, mid + half, i, i);
+            count += 1;
+        }
+        if count == 2 {
+            if spans[1].0 < spans[0].0 {
+                spans.swap(0, 1);
+            }
+            if spans[1].0 <= spans[0].1 + EPS {
+                if spans[1].1 > spans[0].1 {
+                    spans[0].1 = spans[1].1;
+                    spans[0].3 = spans[1].3;
                 }
+                count = 1;
+            }
+        }
+        for &(lo, hi, entry, exit) in &spans[..count] {
+            let (t, i) = if lo > EPS { (lo, entry) } else { (hi, exit) };
+            if t > EPS {
                 let p = o + d * t;
-                let other = (p - self.centers[1 - i]).scale(self.radii);
-                if self.second && other.dot(other) < 1.0 - 1e-7 {
-                    continue;
-                }
                 let n = (p - self.centers[i])
                     .scale(self.radii)
                     .scale(self.radii)
                     .unit();
-                near = t;
-                best = Some(Hit { p, n });
+                return Some(Hit { p, n });
             }
         }
-        best
+        None
     }
 }
 #[derive(Clone, Copy, Debug)]
@@ -279,17 +297,67 @@ pub const NY: usize = 104;
 pub const RECEIVER: f64 = 180.0;
 /// Same luminous sphere radius passed to the WGSL highlight intersection.
 pub const LAMP_RADIUS: f64 = 14.0;
-/// One deterministic projected-disk quadrature sample on the facing sphere.
-/// Integrated intensity uses the small-source solid angle at its center.
+/// Stable sample coordinates: no frame seed, pose-dependent hash, or grid snapping.
+fn radical(mut n: usize, base: usize) -> f64 {
+    let mut value = 0.0;
+    let mut scale = 1.0 / base as f64;
+    while n > 0 {
+        value += (n % base) as f64 * scale;
+        n /= base;
+        scale /= base as f64;
+    }
+    value
+}
+/// Uniform solid angle over the EXACT visible spherical emitter at a target.
+/// Constant radiance is normalized by pi R² to retain the old far-field intensity.
+/// Return a surface origin and irradiance per unit target area. No small-source
+/// center weight or projected-hemisphere visibility approximation is needed.
+fn sphere_sample(lamp: P, target: P, u: f64, v: f64) -> (P, f64) {
+    let delta = lamp - target;
+    let distance2 = delta.dot(delta);
+    let axis = delta / distance2.sqrt();
+    let right = P(-axis.2, 0.0, axis.0).unit();
+    let up = P(
+        -axis.0 * axis.1,
+        axis.0 * axis.0 + axis.2 * axis.2,
+        -axis.1 * axis.2,
+    )
+    .unit();
+    let ratio = LAMP_RADIUS * LAMP_RADIUS / distance2;
+    // Rationalized 1-sqrt(1-ratio) avoids cancellation for a distant source.
+    let cap = ratio / (1.0 + (1.0 - ratio).sqrt());
+    let cosine = 1.0 - u * cap;
+    let sine = ((1.0 - cosine) * (1.0 + cosine)).sqrt();
+    let angle = std::f64::consts::TAU * v;
+    let direction = axis * cosine + (right * angle.cos() + up * angle.sin()) * sine;
+    let along = distance2.sqrt() * cosine;
+    let discriminant = (LAMP_RADIUS * LAMP_RADIUS - distance2 * sine * sine).max(0.0);
+    let origin = target + direction * (along - discriminant.sqrt());
+    let weight = 2.0 * cap / (LAMP_RADIUS * LAMP_RADIUS) * (-direction.2).max(0.0);
+    (origin, weight)
+}
+#[cfg(test)]
 pub fn lamp_sample(lamp: P, target: P, x: usize, y: usize) -> P {
-    let d = (target - lamp).unit();
-    let u = P(d.2, 0.0, -d.0).unit();
-    let v = P(-d.0 * d.1, d.2 * d.2 + d.0 * d.0, -d.1 * d.2).unit();
-    let radial = (((x * 73 + y * 151) % 997) as f64 + 0.5) / 997.0;
-    let angle = std::f64::consts::TAU * (x as f64 * 0.754877666 + y as f64 * 0.569840296).fract();
-    lamp + u * (LAMP_RADIUS * radial.sqrt() * angle.cos())
-        + v * (LAMP_RADIUS * radial.sqrt() * angle.sin())
-        + d * (LAMP_RADIUS * (1.0 - radial).sqrt())
+    sphere_sample(lamp, target, radical(x + 1, 2), radical(y + 1, 3)).0
+}
+/// Direction-cell count and source integration count are independent of the
+/// receiver grid. Samples are fixed across successive poses at each quality.
+pub const DRAG_DIRECTIONS: usize = 208;
+pub const DRAG_SOURCE_SAMPLES: usize = 1;
+pub const SETTLED_DIRECTIONS: usize = 208;
+pub const SOURCE_SAMPLES: usize = 4;
+/// Unoccluded spherical lamp irradiance is analytic: projected solid angle of a
+/// uniformly luminous sphere is pi R² cos(theta)/distance². Same normalization
+/// as sphere_sample; used only for the matched peak diagnostic, not deposition.
+pub fn matched_peak(lamp: P) -> f32 {
+    let mut peak = 0.0_f64;
+    for y in 0..NY {
+        for x in 0..NX {
+            let d = P(32.5 + x as f64 * 5.0, 132.5 + y as f64 * 5.0, RECEIVER) - lamp;
+            peak = peak.max(15000.0 * d.2 / d.dot(d).powf(1.5));
+        }
+    }
+    peak as f32
 }
 #[derive(Clone, Debug, Default)]
 pub struct Illumination {
@@ -305,10 +373,24 @@ impl Illumination {
         self.grid.iter().copied().fold(0.0, f32::max)
     }
 }
-/// Angular bundle from the SAME finite spherical lamp as specular highlights.
-/// Each ray carries solid-angle quadrature dA*cos(theta)/distance^2.
-/// Bilinear deposition conserves power away from the receiver's finite edges.
+/// Finite-source integration with a declared, fixed receiver tent basis.
+/// Per-ray power = target-cell area / source_samples * source solid angle
+/// times receiver cosine / (pi R²). Escaped rays deposit this transported power;
+/// no post blur, temporal history, exposure fitting, or image-space focus.
 pub fn illuminate(s: &Solid, lamp: P, index: f64, budget: u32, samples: usize) -> Illumination {
+    illuminate_samples(s, lamp, index, budget, samples, SOURCE_SAMPLES)
+}
+pub fn illuminate_samples(
+    s: &Solid,
+    lamp: P,
+    index: f64,
+    budget: u32,
+    samples: usize,
+    source_samples: usize,
+) -> Illumination {
+    assert!(samples >= 2 && source_samples.is_power_of_two());
+    let strata_x = 1 << source_samples.ilog2().div_ceil(2);
+    let strata_y = source_samples / strata_x;
     let mut out = Illumination {
         grid: vec![0.0; NX * NY],
         ..Default::default()
@@ -318,42 +400,53 @@ pub fn illuminate(s: &Solid, lamp: P, index: f64, budget: u32, samples: usize) -
     let dy = 520.0 / rows as f64;
     for y in 0..rows {
         for x in 0..samples {
-            let target = P(
-                30.0 + (x as f64 + 0.5) * dx,
-                130.0 + (y as f64 + 0.5) * dy,
-                RECEIVER,
-            );
-            let v = target - lamp;
-            let dist = v.dot(v).sqrt();
-            let energy = dx * dy * (RECEIVER - lamp.2) / (dist * dist * dist);
-            out.input += energy;
-            let origin = lamp_sample(lamp, target, x, y);
-            let t = trace(s, origin, target - origin, index, budget, false);
-            out.cutoff += t.cutoff * energy;
-            out.tir += t.tir;
-            for ray in t.escaped {
-                let distance = (RECEIVER - ray.o.2) / ray.d.2;
-                if ray.d.2 <= 1e-8 || distance < 0.0 {
-                    out.escaped += ray.energy * energy;
-                    continue;
-                }
-                let p = ray.o + ray.d * distance;
-                let gx = (p.0 - 30.0) / 5.0 - 0.5;
-                let gy = (p.1 - 130.0) / 5.0 - 0.5;
-                let ix = gx.floor() as isize;
-                let iy = gy.floor() as isize;
-                let fx = gx - gx.floor();
-                let fy = gy - gy.floor();
-                for (ox, wx) in [(0, 1.0 - fx), (1, fx)] {
-                    for (oy, wy) in [(0, 1.0 - fy), (1, fy)] {
-                        let (px, py) = (ix + ox, iy + oy);
-                        let e = ray.energy * energy * wx * wy;
-                        if px >= 0 && px < NX as isize && py >= 0 && py < NY as isize {
-                            // Irradiance, scaled by a declared common display exposure.
-                            out.grid[py as usize * NX + px as usize] += (e * 15000.0 / 25.0) as f32;
-                            out.received += e;
-                        } else {
-                            out.escaped += e;
+            // Stratify the aperture, NOT the receiver after transport. A regular
+            // subcell lattice exactly integrates broad direct light without random
+            // deposition grain; independent low-discrepancy source coordinates
+            // integrate the emitter. No sample coordinates depend on scene pose.
+            let cell = y * samples + x + 1;
+            for k in 0..source_samples {
+                let target = P(
+                    30.0 + (x as f64 + ((k % strata_x) as f64 + 0.5) / strata_x as f64) * dx,
+                    130.0 + (y as f64 + ((k / strata_x) as f64 + 0.5) / strata_y as f64) * dy,
+                    RECEIVER,
+                );
+                let (origin, irradiance) = sphere_sample(
+                    lamp,
+                    target,
+                    (radical(k + 1, 2) + radical(cell, 5)).fract(),
+                    (radical(k + 1, 3) + radical(cell, 7)).fract(),
+                );
+                let energy = dx * dy / source_samples as f64 * irradiance;
+                out.input += energy;
+                let t = trace(s, origin, target - origin, index, budget, false);
+                out.cutoff += t.cutoff * energy;
+                out.tir += t.tir;
+                for ray in t.escaped {
+                    let distance = (RECEIVER - ray.o.2) / ray.d.2;
+                    if ray.d.2 <= 1e-8 || distance < 0.0 {
+                        out.escaped += ray.energy * energy;
+                        continue;
+                    }
+                    let p = ray.o + ray.d * distance;
+                    let gx = (p.0 - 30.0) / 5.0 - 0.5;
+                    let gy = (p.1 - 130.0) / 5.0 - 0.5;
+                    let ix = gx.floor() as isize;
+                    let iy = gy.floor() as isize;
+                    let fx = gx - gx.floor();
+                    let fy = gy - gy.floor();
+                    for (ox, wx) in [(0, 1.0 - fx), (1, fx)] {
+                        for (oy, wy) in [(0, 1.0 - fy), (1, fy)] {
+                            let (px, py) = (ix + ox, iy + oy);
+                            let e = ray.energy * energy * wx * wy;
+                            if px >= 0 && px < NX as isize && py >= 0 && py < NY as isize {
+                                // Irradiance, scaled by a declared common display exposure.
+                                out.grid[py as usize * NX + px as usize] +=
+                                    (e * 15000.0 / 25.0) as f32;
+                                out.received += e;
+                            } else {
+                                out.escaped += e;
+                            }
                         }
                     }
                 }

@@ -11,23 +11,39 @@ struct U { rect:vec4<f32>, size:vec4<f32>, radii:vec4<f32>, c0:vec4<f32>, c1:vec
 }
 struct Hit {p:vec3<f32>,n:vec3<f32>,t:f32}
 fn hit(o:vec3<f32>,d:vec3<f32>)->Hit {
-    var result=Hit(vec3<f32>(0.0),vec3<f32>(0.0),1e20);
+    // (entry, exit, entry body, exit body). Merge before classifying medium.
+    // Same 0.001-point self-hit/contact resolution as the CPU implementation.
+    var spans:array<vec4<f32>,2>;
+    var count=0u;
     for(var i=0u;i<2u;i++) {
         if(i==1u && u.settings.z==0.0) {break;}
         let center=select(u.c0.xyz,u.c1.xyz,i==1u);
-        let other=select(u.c1.xyz,u.c0.xyz,i==1u);
         let q=(o-center)/u.radii.xyz;let v=d/u.radii.xyz;
-        let a=dot(v,v);let b=dot(q,v);let disc=b*b-a*(dot(q,q)-1.0);
-        if(disc<0.0) {continue;}
-        for(var j=0u;j<2u;j++) {
-            let t=(-b+select(-sqrt(disc),sqrt(disc),j==1u))/a;
-            if(t<=0.01 || t>=result.t) {continue;}
-            let p=o+d*t;let oq=(p-other)/u.radii.xyz;
-            if(u.settings.z!=0.0 && dot(oq,oq)<1.0-1e-6) {continue;}
-            result=Hit(p,normalize((p-center)/(u.radii.xyz*u.radii.xyz)),t);
+        let a=dot(v,v);let mid=-dot(q,v)/a;
+        let closest=q+v*mid;let radial=1.0-dot(closest,closest);
+        // Shared f32 tangency roundoff band, not a silhouette offset.
+        if(radial<=1e-6) {continue;}
+        let half=sqrt(radial/a);
+        spans[count]=vec4<f32>(mid-half,mid+half,f32(i),f32(i));
+        count+=1u;
+    }
+    if(count==2u) {
+        if(spans[1].x<spans[0].x) {let swap=spans[0];spans[0]=spans[1];spans[1]=swap;}
+        if(spans[1].x<=spans[0].y+0.001) {
+            if(spans[1].y>spans[0].y) {spans[0].y=spans[1].y;spans[0].w=spans[1].w;}
+            count=1u;
         }
     }
-    return result;
+    for(var i=0u;i<count;i++) {
+        let entry=spans[i].x>0.001;
+        let t=select(spans[i].y,spans[i].x,entry);
+        let body=select(spans[i].w,spans[i].z,entry);
+        if(t>0.001) {
+            let p=o+d*t;let center=select(u.c0.xyz,u.c1.xyz,body==1.0);
+            return Hit(p,normalize((p-center)/(u.radii.xyz*u.radii.xyz)),t);
+        }
+    }
+    return Hit(vec3<f32>(0.0),vec3<f32>(0.0),1e20);
 }
 struct Split {reflected:vec3<f32>,transmitted:vec3<f32>,r:f32,tir:bool}
 fn split(d:vec3<f32>,n:vec3<f32>,n1:f32,n2:f32)->Split {
