@@ -1,4 +1,6 @@
 //! Native CPU-ray / RNDR-vector optics proof. See optics_lab/README.md.
+#[path = "optics_lab/bench.rs"]
+mod bench;
 #[path = "optics_lab/math.rs"]
 mod math;
 use math::{End, V};
@@ -6,8 +8,16 @@ use rndr_core::*;
 use rndr_paint::{Canvas, CanvasPainter, CanvasRegistry, FillRule, Path, Stroke, TextSource};
 const W: f32 = 1100.0;
 const H: f32 = 740.0;
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Experiment {
+    #[default]
+    Prism,
+    Interface,
+}
 #[derive(Clone, Debug, PartialEq)]
 struct Lab {
+    experiment: Experiment,
+    bench: bench::Bench,
     angle: f64,
     dispersion: bool,
     matched: bool,
@@ -18,6 +28,8 @@ struct Lab {
 impl Default for Lab {
     fn default() -> Self {
         Self {
+            experiment: Experiment::Prism,
+            bench: bench::Bench::default(),
             angle: 0.0,
             dispersion: true,
             matched: false,
@@ -34,15 +46,59 @@ fn navigate(world: &mut World) {
         !k.released && !k.repeat && !k.synthetic && !k.modifiers.command() && !k.modifiers.alt
     }) {
         if let LogicalKey::Character(s) = &key.logical {
-            match s.to_ascii_lowercase() {
+            let ch = s.to_ascii_lowercase();
+            match ch {
+                '1' => {
+                    lab.experiment = Experiment::Prism;
+                    lab.drag = None;
+                    lab.bench.release();
+                }
+                '2' => {
+                    lab.experiment = Experiment::Interface;
+                    lab.drag = None;
+                    lab.bench.release();
+                }
+                _ => {}
+            }
+            if lab.experiment == Experiment::Interface {
+                lab.bench.key(ch);
+                continue;
+            }
+            match ch {
                 'd' => lab.dispersion = !lab.dispersion,
                 'i' => lab.matched = !lab.matched,
                 's' => lab.slab = !lab.slab,
                 'n' => lab.debug = !lab.debug,
-                'r' => *lab = Lab::default(),
+                'r' => {
+                    let bench = lab.bench.clone();
+                    *lab = Lab::default();
+                    lab.bench = bench;
+                }
                 _ => {}
             }
         }
+    }
+    if input.pointer.pressed && input.pointer.button == PointerButton::Left {
+        if let Some([x, y]) = input.pointer.press_at {
+            if (20.0..=54.0).contains(&y) {
+                let choice = if (420.0..=585.0).contains(&x) {
+                    Some(Experiment::Prism)
+                } else if (600.0..=870.0).contains(&x) {
+                    Some(Experiment::Interface)
+                } else {
+                    None
+                };
+                if let Some(choice) = choice {
+                    lab.experiment = choice;
+                    lab.drag = None;
+                    lab.bench.release();
+                }
+            }
+        }
+    }
+    if lab.experiment == Experiment::Interface {
+        lab.bench.pointer(&input);
+        return;
     }
     // press_at is an edge, not persistent contact state. Keep the anchor until
     // release; mapping a pointer delta avoids snapping on press.
@@ -89,7 +145,26 @@ impl CanvasPainter for Painter {
             Color::rgb(0.025, 0.04, 0.065),
             FillRule::NonZero,
         );
-        text(c, w, 30.0, 20.0, 28.0, "RNDR / OPTICS LAB     01 — Prism");
+        text(c, w, 30.0, 20.0, 28.0, "RNDR / OPTICS LAB");
+        for (x, width, mode, label) in [
+            (420.0, 165.0, Experiment::Prism, "1  Prism"),
+            (600.0, 270.0, Experiment::Interface, "2  Interface Bench"),
+        ] {
+            c.fill(
+                Path::polygon(&[[x, 20.0], [x + width, 20.0], [x + width, 54.0], [x, 54.0]]),
+                if lab.experiment == mode {
+                    Color::rgb(0.14, 0.28, 0.36)
+                } else {
+                    Color::rgb(0.06, 0.10, 0.14)
+                },
+                FillRule::NonZero,
+            );
+            text(c, w, x + 12.0, 25.0, 19.0, label);
+        }
+        if lab.experiment == Experiment::Interface {
+            bench::paint(c, w, &lab.bench);
+            return;
+        }
         text(c,w,30.0,62.0,15.0,"Drag horizontally to rotate   ·   D dispersion   I index match   S slab   N normals   R reset");
         for x in (60..1000).step_by(40) {
             line(
@@ -266,6 +341,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             lab.angle = degrees.to_radians().clamp(-0.7, 0.7);
         }
+        if args.iter().any(|s| s == "--bench") {
+            lab.experiment = Experiment::Interface;
+            if let Some(i) = args.iter().position(|s| s == "--incidence") {
+                let degrees: f64 = args
+                    .get(i + 1)
+                    .ok_or("--incidence needs degrees")?
+                    .parse()?;
+                if !degrees.is_finite() {
+                    return Err("incidence must be finite".into());
+                }
+                lab.bench.degrees = degrees.clamp(0.0, 90.0);
+            }
+            if let Some(i) = args.iter().position(|s| s == "--ior") {
+                let index: f64 = args.get(i + 1).ok_or("--ior needs index")?.parse()?;
+                if !index.is_finite() {
+                    return Err("IOR must be finite".into());
+                }
+                lab.bench.index = index.clamp(1.0, 2.0);
+            }
+            lab.bench.reverse = args.iter().any(|s| s == "--reverse");
+        }
         lab.debug = args.iter().any(|s| s == "--normals");
         lab.dispersion = !args.iter().any(|s| s == "--no-dispersion");
         lab.matched = args.iter().any(|s| s == "--matched");
@@ -276,7 +372,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::fs::write(path, rndr_render::encode_png(&image)?)?;
     } else {
         app.world_mut().insert_resource(WindowConfig {
-            title: "RNDR Optics Lab — Prism".into(),
+            title: "RNDR Optics Lab".into(),
             size: LogicalSize::new(W, H),
             ..Default::default()
         });
@@ -288,6 +384,60 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod interaction_tests {
     use super::*;
+    #[test]
+    fn bench_switch_inputs_preserve_prism_and_settle() {
+        let mut app = App::new();
+        build(&mut app);
+        app.world_mut().resource_mut::<Lab>().unwrap().angle = 0.2;
+        let mut input = Input::default();
+        for ch in ['2', 'm', 'd', ']'] {
+            input
+                .keys
+                .push(KeyEvent::character(ch, Modifiers::default()));
+        }
+        app.world_mut().insert_resource(input);
+        navigate(app.world_mut());
+        let lab = app.world().resource::<Lab>().unwrap();
+        assert_eq!(lab.experiment, Experiment::Interface);
+        assert_eq!(lab.bench.degrees, 36.0);
+        assert_eq!(lab.bench.index, 1.55);
+        assert!(lab.bench.reverse);
+        assert_eq!(lab.angle, 0.2);
+        let mut input = Input::default();
+        input.pointer.pressed = true;
+        input.pointer.down = true;
+        input.pointer.press_at = Some([400.0, 280.0]);
+        input.pointer.position = [400.0, 280.0];
+        app.world_mut().insert_resource(input.clone());
+        navigate(app.world_mut());
+        input.pointer.pressed = false;
+        input.pointer.press_at = None;
+        input.pointer.position = [450.0, 280.0];
+        app.world_mut().insert_resource(input.clone());
+        navigate(app.world_mut());
+        assert_eq!(app.world().resource::<Lab>().unwrap().bench.degrees, 46.0);
+        input.pointer.down = false;
+        app.world_mut().insert_resource(input);
+        navigate(app.world_mut());
+        let settled = app.world().resource::<Lab>().unwrap().clone();
+        for _ in 0..5 {
+            navigate(app.world_mut());
+        }
+        assert_eq!(*app.world().resource::<Lab>().unwrap(), settled);
+        // Native canvas selector hit: switching must not begin a scene drag.
+        let mut input = Input::default();
+        input.pointer.pressed = true;
+        input.pointer.down = true;
+        input.pointer.press_at = Some([450.0, 35.0]);
+        input.pointer.position = [450.0, 35.0];
+        app.world_mut().insert_resource(input);
+        navigate(app.world_mut());
+        let lab = app.world().resource::<Lab>().unwrap();
+        assert_eq!(lab.experiment, Experiment::Prism);
+        assert_eq!(lab.angle, 0.2);
+        assert!(lab.drag.is_none());
+        assert_eq!(lab.bench.degrees, 46.0);
+    }
     #[test]
     fn drag_continues_after_press_edge_and_settles_on_release() {
         let mut app = App::new();

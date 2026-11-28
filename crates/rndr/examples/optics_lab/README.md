@@ -1,4 +1,4 @@
-# Optics lab 01: analytical prism
+# Optics lab v2: Prism / Interface Bench
 
 This is the first **optical transport proof**, not a glass UI effect. The larger
 outcome is reusable 2.5D optical materials whose appearance follows geometry,
@@ -14,6 +14,12 @@ From the RNDR checkout:
 cargo run -p rndr --example optics_lab --no-default-features --features parley
 ```
 
+Click the **1 Prism / 2 Interface Bench** header selectors or press `1` / `2`.
+Each experiment retains its state when switching. `R` resets only the active
+experiment. This is one native app with lab-local dispatch, not a plugin system.
+
+### Prism (original controls)
+
 Drag horizontally below the header with the primary button to rotate the prism
 (up to ±0.7 radians). Rotation follows the pointer delta without a press snap.
 `D` toggles dispersion; `I` matches the material to air; `S` replaces the prism
@@ -22,6 +28,26 @@ for the 550 nm reference ray; `R` resets. Ray paths are always visible. Controls
 are combinable; for example rotate, then select slab to see lateral shift.
 A sample's TIR is an orange ring at its last hit, with no transmitted segment.
 The footer distinguishes transmitted, TIR, miss and invalid samples.
+
+### Interface Bench
+
+Drag horizontally below the header for continuous incidence (0–90°, 5 points per
+degree); `A` / `D` decrease/increase by 1°. `[` / `]` change the material IOR by
+0.05, bounded to 1.0–2.0; `I` toggles matching (1.0) / glass (1.5). `M` reverses
+media direction (air→material / material→air). `R` restores 35°, 1.5, air→glass.
+The normal is dashed; arrowheads distinguish incoming/outgoing directions.
+Incidence, reflection, transmission and critical angles are measured from the
+normal. No critical angle exists for lower/equal-to-higher index transport.
+
+Ivory is incident light; orange is reflection; cyan is transmission. **Ray width
+is fixed for legibility and does not encode power**. The linear orange/cyan
+meter and numeric percentages encode reflected/transmitted power. A dashed
+orange direction is a zero-power reference, not an energetic reflected ray.
+At normal incidence incoming/reflected paths coincide; at exact matched grazing
+both geometric directions coincide along the interface. These are degenerate
+geometries, not displaced rays. TIR shows specular reflection only, R=100%, T=0%,
+and explicitly no transmitted ray. At exact critical incidence the tangent
+transmitted direction may remain, with zero transmitted power.
 
 RNDR's existing `SurfaceSlot` / `CanvasPainter` records the actual traced line
 segments. Colors label wavelengths: no gradient, displacement map, rainbow
@@ -37,6 +63,10 @@ target/debug/examples/optics_lab --png local-captures/optics/dispersion-off.png 
 target/debug/examples/optics_lab --png local-captures/optics/matched.png --matched --normals
 target/debug/examples/optics_lab --png local-captures/optics/slab.png --slab --angle 25 --normals
 target/debug/examples/optics_lab --png local-captures/optics/tir.png --angle -20 --normals
+# New bench exports; old prism flags and defaults are unchanged:
+target/debug/examples/optics_lab --png local-captures/optics/split.png --bench --incidence 35 --ior 1.5
+target/debug/examples/optics_lab --png local-captures/optics/bench-tir.png --bench --reverse --incidence 50 --ior 1.5
+target/debug/examples/optics_lab --png local-captures/optics/matched-grazing.png --bench --incidence 90 --ior 1
 ```
 
 `--angle` is in degrees, bounded to the interaction range; export flags do not
@@ -71,9 +101,19 @@ builtin text atlas, but bundled Parley text is recommended for legible labels.
   that extent; a visible endpoint is not evidence of hitting the projection.
   Drawing length is bounded to 1800 points; it does not affect the math.
 
-TIR **terminates** this two-interface trace; there are no internal bounces,
-Fresnel intensities, reflection paths, absorption, scattering, finite beam
-profile, or wave optics. Vertex normals are discontinuous: exact corner hits
+Both experiments assume **ideal lossless planar dielectrics and geometric rays**,
+with no polarization-state tracking, absorption, scattering, finite beam profile,
+interference, diffraction or other wave effects. The bench computes exact
+unpolarized dielectric Fresnel reflectance, **R = (Rs + Rp)/2**, using the squared
+s/p field reflection ratios. **T = 1 − R is transmitted power**, not an E-field
+amplitude; the interface is lossless. Inputs/directions are validated and
+normalized. Matching is special-cased, including the grazing 0/0 limit (R=0,
+T=1). Above-critical incidence strictly suppresses transmission. The bench
+shares `V` and `refract` with the prism; its power calculation does not change
+the proven prism trace or recursively branch its rays.
+
+In the **prism only**, TIR terminates the two-interface trace; no internal bounces,
+Fresnel intensity weighting or reflected branches are drawn. Vertex normals are discontinuous: exact corner hits
 use deterministic first-face ordering, not a claim of physical corner optics.
 This is a fixed 1100×740 logical-point lab (smaller windows clip, not re-layout).
 Normals/rays follow the same rotated analytical geometry; the tinted polygon
@@ -86,11 +126,11 @@ cargo test -p rndr --example optics_lab --no-default-features
 cargo test -p rndr --example optics_lab --no-default-features --features parley
 cargo build -p rndr --example optics_lab --no-default-features --features parley
 cargo clippy -p rndr --example optics_lab --no-default-features --features parley -- -D warnings
-rustfmt --edition 2021 --check crates/rndr/examples/optics_lab.rs crates/rndr/examples/optics_lab/math.rs
+rustfmt --edition 2021 --check crates/rndr/examples/optics_lab.rs crates/rndr/examples/optics_lab/math.rs crates/rndr/examples/optics_lab/bench.rs
 git diff --check
 ```
 
-11 tests cover red/blue ordering, dispersion-off collapse **with bending**, index
+16 tests (original 11 preserved) cover red/blue ordering, dispersion-off collapse **with bending**, index
 matching, shifted but parallel slab exits at both signs of rotation, scalar
 Snell and reversibility, normal incidence/unit normals, explicit TIR without
 an outgoing ray, degenerate/missed/NaN inputs, and finite traces over 846
@@ -98,15 +138,73 @@ shape/rotation/wavelength cases. Input tests cover chronological mode toggles,
 release filtering, sustained drag after the transient press edge, and stable
 state after release. Cargo reports existing redundant-homepage manifest warnings.
 
-Actual native smoke: launched the window; sent N/D/I/R/S through macOS System
+New tests cover ~4%/96% at air/glass normal incidence (n=1.5), matching including
+exact grazing, incidence/reflection equality, vector Snell directions, exact
+s/p rather than Schlick at 30°, rotated normals, critical angle 41.8103°, strict
+above-critical TIR (including 1e-10 rad above), invalid inputs, and 14,416
+angle/index combinations with finite bounded coefficients, unit rays and
+R+T=1. Input tests exercise bench selection, media/IOR keys, sustained drag,
+release settling and click-switching back without changing prism state.
+
+### v2 evidence
+
+Untracked `local-captures/optics-v2/` contains Parley GPU exports `split.png`,
+`tir.png`, `matched-grazing.png`, `prism.png`; native captures `native-split.png`,
+`native-tir.png`, `native-prism.png`; test/build/lint/native logs and the smoke
+script `native-smoke.swift`. Native smoke used System Events to focus this
+process and send `2`, then `M`; CoreGraphics down/10 drag events/up changed
+incidence 35→50°, then a click on Prism returned to the original scene.
+Ordinary split and TIR evidence were captured from the actual native window,
+not just an offscreen renderer. Fast Vision OCR (revision 1) confirms native
+35° R=4.31% / T=95.69%; reversed 50° R=100% / T=0%, critical 41.81° and
+"no transmitted ray"; Prism with 27 transmitted samples after click switching;
+and matching at 50° with R=0% / T=100% after `2]i`. The default accurate OCR
+backend failed on this host (e5rt error); fast revision 1 succeeded. Image-view
+calls returned artifact metadata without exposing pixels in this executor turn,
+so **human/owner visual inspection of the captured geometry remains a gap**;
+OCR and capture success are not full visual certification. Only macOS/Metal
+was exercised.
+
+Native smoke commands used after the build (helper scripts are untracked evidence):
+
+```sh
+target/debug/examples/optics_lab > local-captures/optics-v2/native.log 2>&1 &
+echo $! > local-captures/optics-v2/native.pid
+osascript -e 'tell application "System Events" to tell process "optics_lab"' -e 'set frontmost to true' -e 'keystroke "2"' -e 'end tell'
+swift local-captures/optics-v2/native-smoke.swift "$(cat local-captures/optics-v2/native.pid)"
+# window ID from helper output; capture ordinary split with screencapture -x -l ID
+osascript -e 'tell application "System Events" to tell process "optics_lab" to keystroke "m"'
+swift local-captures/optics-v2/native-smoke.swift "$(cat local-captures/optics-v2/native.pid)" drag
+# capture TIR with screencapture -x -l ID
+swift local-captures/optics-v2/native-smoke.swift "$(cat local-captures/optics-v2/native.pid)" click
+# capture returned Prism; send 2]i and capture matching
+swift local-captures/optics-v2/read-capture.swift local-captures/optics-v2/native-{split,tir,prism,match}.png
+ps -p "$(cat local-captures/optics-v2/native.pid)" -o pid=,time=
+sleep 5
+ps -p "$(cat local-captures/optics-v2/native.pid)" -o pid=,time=
+sample "$(cat local-captures/optics-v2/native.pid)" 1 10 -file local-captures/optics-v2/idle-sample.txt
+kill "$(cat local-captures/optics-v2/native.pid)"
+```
+
+v2 settled in the matching bench: CPU time stayed 0:00.53 across five seconds;
+91/91 main-thread samples were waiting in AppKit's event/Mach-message path.
+No exact frame-request counter was added. Disk went from 13 GiB to 10 GiB free;
+only the existing debug target/profile was used, and no other worktree data
+was removed.
+
+### Accepted v1 evidence (historical; not rerun as v2 certification)
+
+Original native smoke: launched the window; sent N/D/I/R/S through macOS System
 Events; used CoreGraphics mouse-down/10 drag events/up to rotate +11.5°;
 window-scoped screenshots show rotation, collapsed-but-bent output, matched
 straight output and parallel slab output. Offscreen screenshots also show the
 spectral fan and all-27-sample TIR at −20°. Evidence is untracked under
 `local-captures/optics/` (not a source fixture or CI golden).
 
-**Settling:** no timers, animation, live values, effects or redraw requests are
-installed by this lab. It uses the native runner's event-driven wait behavior.
+**Settling:** neither experiment installs timers, animation, live values,
+effects or redraw requests. v2 input tests confirm stable state after release.
+The following runtime measurement is from accepted v1 (the native runner uses
+event-driven waiting):
 After release, process CPU time stayed 0:00.40 across a 5-second idle interval;
 a 1-second/10ms native stack sample found all 90 main-thread samples blocked
 waiting for an AppKit event / Mach message, not rendering. This supports actual
