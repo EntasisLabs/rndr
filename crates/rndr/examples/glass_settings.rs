@@ -1,8 +1,8 @@
-//! Native Appearance page made from an example-local glass component set.
+//! Native Appearance page with shared optics and independent widget semantics.
+#[path = "glass_settings/benchmark.rs"]
+mod benchmark;
 #[path = "glass_settings/components.rs"]
 mod components;
-#[path = "glass_settings/gpu.rs"]
-mod gpu;
 #[path = "glass_settings/paint.rs"]
 mod paint;
 #[cfg(test)]
@@ -84,6 +84,8 @@ enum ProofMode {
     NeutralInterface = 3,
 }
 struct Demo {
+    shared_material: rndr::SharedOpticalScene,
+    pulse: optical_material::MaterialPulse,
     content: Entity,
     effect: Entity,
     article: Entity,
@@ -192,6 +194,22 @@ fn sync(world: &mut World) {
                 }
             }
             LogicalKey::Named(NamedKey::F(8)) => d.no_effect = !d.no_effect,
+            LogicalKey::Named(NamedKey::F(9)) => {
+                let mut s = d.shared_material.lock().unwrap();
+                s.material = if s.material.roughness < 0.5 {
+                    optical_material::OpticalMaterial::acrylic()
+                } else {
+                    Default::default()
+                };
+            }
+            LogicalKey::Named(NamedKey::F(10)) => {
+                let mut s = d.shared_material.lock().unwrap();
+                s.material.light.direction[0] = -s.material.light.direction[0];
+            }
+            LogicalKey::Named(NamedKey::F(11)) => {
+                let mut s = d.shared_material.lock().unwrap();
+                s.opaque = !s.opaque;
+            }
             _ => {}
         }
     }
@@ -211,7 +229,29 @@ fn sync(world: &mut World) {
         .resource::<Time>()
         .map_or(0.0, |t| t.delta.as_secs_f32());
     let is_dark = dark(world);
+    let origin = world
+        .resource::<Demo>()
+        .and_then(|d| world.get::<Rect>(d.content))
+        .map_or([0., 0.], |r| [r.x, r.y]);
+    let pressed = world.resource::<Input>().is_some_and(|i| {
+        i.pointer.pressed
+            && SURFACES.iter().any(|s| {
+                s.rect.contains(
+                    i.pointer.position[0] - origin[0],
+                    i.pointer.position[1] - origin[1],
+                )
+            })
+    });
     let d = world.resource_mut::<Demo>().unwrap();
+    if pressed {
+        d.pulse.trigger(reduced);
+    }
+    let pulse = d.pulse.advance(dt, reduced);
+    {
+        let mut scene = d.shared_material.lock().unwrap();
+        scene.pulse = pulse;
+        scene.visible[3] = d.notification.visible;
+    }
     d.material.set(strength_value);
     d.reduced = reduced;
     // A rounded control value is a seek only when it changes. Feeding it
@@ -249,7 +289,10 @@ fn sync(world: &mut World) {
             d.optical_mode as u8 as f32
         },
     ]);
-    slot.animated = playing;
+    slot.animated = playing || d.pulse.active();
+    if d.no_effect {
+        slot.backdrop = false;
+    }
     let root = world.get::<Parent>(content).unwrap().entity;
     world.insert(root, paint::palette(is_dark).0);
     if world.get::<EffectSlot>(effect) != Some(&slot) {
@@ -406,6 +449,8 @@ fn build(app: &mut App) {
         false,
     );
     world.insert_resource(Demo {
+        shared_material: Default::default(),
+        pulse: Default::default(),
         content,
         effect,
         article,
@@ -438,13 +483,18 @@ fn build(app: &mut App) {
     registry.insert(2, paint::Foreground);
     world.insert_resource(registry);
     let mut effects = rndr::GpuEffects::new();
-    effects.insert(1, gpu::Shader::new(SURFACES.to_vec()));
+    let mut shader = rndr::OpticalMaterialEffect::new(SURFACES.to_vec());
+    shader.state = world.resource::<Demo>().unwrap().shared_material.clone();
+    effects.insert(1, shader);
     world.insert_resource(effects);
     app.add_system(Schedule::Update, apply_scroll);
     app.add_system(Schedule::Update, sync);
 }
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args().collect();
+    if args.iter().any(|a| a == "--benchmark") {
+        return benchmark::run();
+    }
     let mut app = App::new();
     build(&mut app);
     let (strength, motion, article) = {
@@ -465,6 +515,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         d.no_foreground = args.iter().any(|a| a == "--no-foreground");
         (d.strength, d.motion, d.article)
     };
+    {
+        let d = app.world().resource::<Demo>().unwrap();
+        let mut s = d.shared_material.lock().unwrap();
+        if args.iter().any(|a| a == "--acrylic") {
+            s.material = optical_material::OpticalMaterial::acrylic();
+        }
+        s.opaque = args
+            .iter()
+            .any(|a| a == "--opaque" || a == "--reduced-transparency");
+    }
     if args.iter().any(|a| a == "--clear") {
         set_slider(app.world_mut(), strength, 0.0);
     }

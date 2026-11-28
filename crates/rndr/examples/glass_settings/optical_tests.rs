@@ -114,7 +114,10 @@ fn gpu_optical_proof_index_match_and_fractional_motion() {
                             (x as f32 + 0.5) / scale,
                             (y as f32 + 0.5) / scale + 20.0 + fraction,
                         ];
-                        if !rect(79.0, 309.0, 270.0, 110.0).contains(point[0], point[1]) {
+                        if !SURFACES.iter().any(|s| {
+                            rect(s.rect.x - 1., s.rect.y - 1., s.rect.w + 2., s.rect.h + 2.)
+                                .contains(point[0], point[1])
+                        }) {
                             assert_eq!(
                                 &images[0].rgba[i..i + 4],
                                 &images[1].rgba[i..i + 4],
@@ -164,7 +167,7 @@ fn gpu_optical_proof_index_match_and_fractional_motion() {
             }
         }
     }
-    eprintln!("Optical acceptance: index-matched == independent interface bypass at {matched_pixels} pixels; {unchanged} A/B pixels outside Sound unchanged; {changed} normal-vs-matched Sound pixels differ; 16 fractional scenes static-repeat exact");
+    eprintln!("Optical acceptance: index-matched == independent interface bypass at {matched_pixels} pixels; {unchanged} A/B pixels outside participants unchanged; {changed} normal-vs-matched participant pixels differ; 16 fractional scenes static-repeat exact");
 }
 
 #[test]
@@ -381,13 +384,25 @@ fn gpu_production_transport_index_match_bend_and_reflection() {
     let adapter = block_on(instance.request_adapter(&Default::default())).unwrap();
     let (device, queue) = block_on(adapter.request_device(&Default::default())).unwrap();
     let source = concat!(
-        include_str!("../optical_interface.wgsl"),
+        include_str!("../../../rndr_render/src/optical_material/interface.wgsl"),
         "\n",
-        include_str!("bevel.wgsl"),
+        include_str!("../../../rndr_render/src/optical_material/bevel.wgsl"),
         r#"
 @group(0) @binding(0) var<storage,read_write> results:array<vec4<f32>>;
 @compute @workgroup_size(1) fn main(@builtin(global_invocation_id) id:vec3<u32>) {
     let i=id.x;
+    if(i>=20u) {let n=bevel_normal(-f32(i-20u)*2.0,select(vec2<f32>(0.6,0.8),vec2<f32>(0.0),i==23u),vec3<f32>(8.0,3.0,1.0));results[i]=vec4<f32>(n,length(n));return;}
+    if(i>=16u) {let a=select(vec3<f32>(0.01,0.02,0.03),vec3<f32>(0.0),i==16u);let len=select(select(10.0,0.0,i==18u),256.0,i==19u);results[i]=vec4<f32>(beer_lambert(a,len),1.0);return;}
+    if(i==8u) {let r=split(vec3<f32>(0.0,0.0,1.0),vec3<f32>(0.0,0.0,-1.0),1.0,1.5);results[i]=vec4<f32>(r.transmitted,1.0);return;}
+    if(i==9u) {let r=split(vec3<f32>(0.6,0.0,0.8),vec3<f32>(0.0,0.0,-1.0),1.5,1.5);results[i]=vec4<f32>(r.transmitted,r.r);return;}
+    if(i==10u) {let r=split(normalize(vec3<f32>(0.9,0.0,0.1)),vec3<f32>(0.0,0.0,-1.0),1.5,1.0);results[i]=vec4<f32>(select(1.0,0.0,r.tir),length(r.reflected),r.r,0.0);return;}
+    if(i==11u) {let r=split(vec3<f32>(0.6,0.0,0.8),vec3<f32>(0.0,0.0,-1.0),1.0,1.5);let s=split(r.transmitted,vec3<f32>(0.0,0.0,-1.0),1.5,1.0);results[i]=vec4<f32>(s.transmitted,1.0);return;}
+    if(i>=12u) {
+        let shape=select(vec3<f32>(8.0,3.0,1.0),vec3<f32>(8.0,3.0,8.0),i==13u);
+        let profile=select(shape,vec3<f32>(0.25,32.0,32.0),i>=14u);
+        let r=bevel_transport(select(-2.0,-0.01,i>=14u),vec2<f32>(0.0,-1.0),profile,select(1.5,2.5,i==15u),64.0);
+        results[i]=vec4<f32>(r.offset,r.reflectance,r.length);return;
+    }
     let matched=(i%2u)==1u;
     let scale=select(1.0,2.0,i>=4u);
     let center=(i%4u)>=2u;
@@ -409,7 +424,7 @@ fn gpu_production_transport_index_match_bend_and_reflection() {
         compilation_options: Default::default(),
         cache: None,
     });
-    let size = 8 * 16;
+    let size = 24 * 16;
     let output = device.create_buffer(&wgpu::BufferDescriptor {
         label: None,
         size,
@@ -435,7 +450,7 @@ fn gpu_production_transport_index_match_bend_and_reflection() {
         let mut pass = encoder.begin_compute_pass(&Default::default());
         pass.set_pipeline(&pipeline);
         pass.set_bind_group(0, &group, &[]);
-        pass.dispatch_workgroups(8, 1, 1);
+        pass.dispatch_workgroups(24, 1, 1);
     }
     encoder.copy_buffer_to_buffer(&output, 0, &read, 0, size);
     queue.submit([encoder.finish()]);
@@ -470,5 +485,146 @@ fn gpu_production_transport_index_match_bend_and_reflection() {
     }
     for channel in 0..2 {
         assert!((values[16 + channel] - 2.0 * values[channel]).abs() < 1e-6);
+    }
+    assert!(values.iter().all(|v| v.is_finite()));
+    assert_eq!(&values[32..36], &[0., 0., 1., 1.]);
+    for c in 0..3 {
+        assert!((values[36 + c] - [0.6, 0., 0.8][c]).abs() < 1e-6);
+        assert!((values[44 + c] - [0.6, 0., 0.8][c]).abs() < 1e-6);
+    }
+    assert_eq!(values[39], 0., "matched reflection");
+    assert_eq!(
+        &values[40..43],
+        &[0., 1., 1.],
+        "TIR validity, unit reflection, energy"
+    );
+    assert!(
+        values[55] > values[51],
+        "thicker material increases internal path"
+    );
+    for i in 12..16 {
+        assert!((0. ..=1.).contains(&values[i * 4 + 2]));
+        assert!(values[i * 4 + 3] >= 0.);
+    }
+    for i in 16..20 {
+        for c in 0..3 {
+            let a = if i == 16 {
+                0.0
+            } else {
+                [0.01_f64, 0.02, 0.03][c]
+            };
+            let len = if i == 18 {
+                0.0
+            } else if i == 19 {
+                128.0
+            } else {
+                10.0
+            };
+            assert!(
+                (f64::from(values[i * 4 + c]) - (-a * len).exp()).abs() < 1e-6,
+                "linear Beer–Lambert case {i} channel {c}"
+            );
+        }
+    }
+    for i in 20..24 {
+        assert!((values[i * 4 + 3] - 1.).abs() < 1e-6);
+        assert!(values[i * 4 + 2] < 0.);
+    }
+    eprintln!("Linear-light Beer–Lambert (zero absorption/zero length/path cap) and production unit normals passed");
+    eprintln!("Additional production GPU cases: normal incidence, matched oblique, reciprocal interfaces, TIR, thickness and extreme bounded profiles passed");
+}
+
+#[test]
+#[ignore = "real GPU shared material, lighting, absorption and opaque fallback"]
+fn gpu_shared_material_presets_light_absorption_and_opaque() {
+    let mut app = fixture();
+    let mut exporter = rndr::Exporter::new().expect("GPU required");
+    let state = app
+        .world()
+        .resource::<Demo>()
+        .unwrap()
+        .shared_material
+        .clone();
+    let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../local-captures/shared-material");
+    std::fs::create_dir_all(&out).unwrap();
+    for scale in [1., 2.] {
+        let reference = render(&mut app, &mut exporter, scale);
+        state.lock().unwrap().material = optical_material::OpticalMaterial::acrylic();
+        let acrylic = render(&mut app, &mut exporter, scale);
+        assert_ne!(
+            reference.rgba, acrylic.rgba,
+            "non-glass preset must visibly differ"
+        );
+        state.lock().unwrap().material = Default::default();
+        state.lock().unwrap().material.light.direction = [0.4, 0.6, -1.];
+        let moved_light = render(&mut app, &mut exporter, scale);
+        let mut changed = 0;
+        let mut per_surface = [0usize; 4];
+        for (i, (a, b)) in reference
+            .rgba
+            .chunks_exact(4)
+            .zip(moved_light.rgba.chunks_exact(4))
+            .enumerate()
+        {
+            if a != b {
+                changed += 1;
+                let x = (i as u32 % reference.width) as f32 / scale;
+                let y = (i as u32 / reference.width) as f32 / scale;
+                for (j, s) in SURFACES.iter().enumerate() {
+                    if s.rect.contains(x, y) {
+                        per_surface[j] += 1;
+                    }
+                }
+                assert!(SURFACES.iter().any(|s| rect(
+                    s.rect.x - 1.,
+                    s.rect.y - 1.,
+                    s.rect.w + 2.,
+                    s.rect.h + 2.
+                )
+                .contains(x, y)));
+            }
+        }
+        assert!(
+            changed > 500,
+            "movable shared source must change reflected highlights"
+        );
+        assert!(
+            per_surface.iter().all(|n| *n > 10),
+            "each widget must use shared lighting: {per_surface:?}"
+        );
+        state.lock().unwrap().material = optical_material::OpticalMaterial {
+            absorption: [0.; 3],
+            ..Default::default()
+        };
+        let zero = render(&mut app, &mut exporter, scale);
+        assert_ne!(reference.rgba, zero.rgba);
+        state.lock().unwrap().opaque = true;
+        let opaque = render(&mut app, &mut exporter, scale);
+        state.lock().unwrap().material = optical_material::OpticalMaterial::acrylic();
+        state.lock().unwrap().material.light.direction = [-1., 1., 1.];
+        let opaque_other = render(&mut app, &mut exporter, scale);
+        assert_eq!(
+            opaque.rgba, opaque_other.rgba,
+            "opaque fallback must not depend on transport or lighting"
+        );
+        for (name, image) in [
+            ("glass", reference),
+            ("acrylic", acrylic),
+            ("moved-light", moved_light),
+            ("zero-absorption", zero),
+            ("opaque", opaque),
+        ] {
+            std::fs::write(
+                out.join(format!("settings-{name}-{scale}x.png")),
+                rndr::encode_png(&image).unwrap(),
+            )
+            .unwrap();
+        }
+        {
+            let mut s = state.lock().unwrap();
+            s.opaque = false;
+            s.material = Default::default();
+        }
     }
 }

@@ -15,7 +15,7 @@ func point(_ x:Double,_ y:Double)->CGPoint {CGPoint(x:bounds.minX+x,y:bounds.min
 func mouse(_ type:CGEventType,_ p:CGPoint){CGEvent(mouseEventSource:nil,mouseType:type,mouseCursorPosition:p,mouseButton:.left)!.post(tap:.cghidEventTap);usleep(60000)}
 if action=="focus" {NSRunningApplication(processIdentifier:pid)?.activate(options:[]);usleep(300000)}
 else if action.hasPrefix("key:") {
- let codes:[String:CGKeyCode]=["f6":97,"f7":98,"f8":100,"tab":48,"left":123,"right":124,"up":126,"down":125,"home":115,"end":119,"pageup":116,"pagedown":121,"enter":36,"space":49]
+ let codes:[String:CGKeyCode]=["f2":120,"f3":99,"f4":118,"f5":96,"f9":101,"f10":109,"f11":103,"f6":97,"f7":98,"f8":100,"tab":48,"left":123,"right":124,"up":126,"down":125,"home":115,"end":119,"pageup":116,"pagedown":121,"enter":36,"space":49]
  for name in action.dropFirst(4).split(separator:",").map(String.init) {
   guard let code=codes[name=="shift-tab" ? "tab":name] else {fatalError("Unknown key")}
   for down in [true,false] {let event=CGEvent(keyboardEventSource:nil,virtualKey:code,keyDown:down)!;if name=="shift-tab" {event.flags = .maskShift};event.postToPid(pid)}

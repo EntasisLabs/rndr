@@ -1,3 +1,7 @@
+> Historical Sound-only pilot record. Shared renderer implementation, all-widget
+> rollout and continuity are now documented in [README.md](README.md) and
+> [SHARED_MATERIAL_EVIDENCE.md](SHARED_MATERIAL_EVIDENCE.md). Status below is historical.
+
 # Sound optical material pilot
 
 ## Purpose and boundaries

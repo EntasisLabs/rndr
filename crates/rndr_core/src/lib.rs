@@ -388,3 +388,6 @@ pub use interaction::{
 };
 
 pub use access::{try_apply_access, AccessCommandResult, SelectionAccess};
+
+/// Declarative analytical optical materials and geometry; no GPU dependencies.
+pub mod optical_material;

@@ -1,20 +1,8 @@
 //! Example-local components: state, geometry, semantics and native input policy.
-//! No renderer/core API additions. The page mounts these rather than copies.
+//! Semantic widget mounting stays local; geometry/materials use the shared APIs.
 use rndr_core::*;
 
-#[derive(Clone, Copy, Debug)]
-pub struct GlassSurface {
-    pub rect: Rect,
-    pub radius: f32,
-}
-impl GlassSurface {
-    pub const fn new(x: f32, y: f32, w: f32, h: f32, radius: f32) -> Self {
-        Self {
-            rect: Rect { x, y, w, h },
-            radius,
-        }
-    }
-}
+pub use rndr_core::optical_material::RoundedGeometry as GlassSurface;
 #[derive(Clone, Copy, Debug)]
 pub struct Material {
     pub strength: f32,

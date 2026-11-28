@@ -1,6 +1,6 @@
-// One live backdrop, four rounded surfaces. Foreground is rendered AFTER this pass.
+// One live backdrop, bounded declarative rounded participants. Foreground is rendered AFTER this pass.
 struct Surface { rect: vec4<f32>, extra: vec4<f32> }
-struct U { rect: vec4<f32>, size: vec4<f32>, material: vec4<f32>, shape:vec4<f32>, optics:vec4<f32>, surfaces: array<Surface,4> }
+struct U { rect: vec4<f32>, size: vec4<f32>, material: vec4<f32>, shape:vec4<f32>, optics:vec4<f32>, absorption:vec4<f32>, light:vec4<f32>, surfaces: array<Surface,16> }
 @group(0) @binding(0) var<uniform> u: U;
 @group(0) @binding(1) var back: texture_2d<f32>;
 @group(0) @binding(2) var smp: sampler;
@@ -10,10 +10,11 @@ struct U { rect: vec4<f32>, size: vec4<f32>, material: vec4<f32>, shape:vec4<f32
     return vec4<f32>(ndc.x, -ndc.y, 0.0, 1.0);
 }
 fn read_at(p: vec2<f32>) -> vec3<f32> {
-    return textureSampleLevel(back,smp,p*u.size.z/u.size.xy,0.0).rgb;
+    let uv=clamp(p*u.size.z,vec2<f32>(0.5),u.size.xy-vec2<f32>(0.5))/u.size.xy;
+    return textureSampleLevel(back,smp,uv,0.0).rgb;
 }
 fn gaussian(p: vec2<f32>, axis: vec2<f32>) -> vec3<f32> {
-    let sigma=2.5+6.5*clamp(u.material.x,0.0,1.0);
+    let sigma=2.5+6.5*clamp(u.material.x+u.absorption.w*0.3,0.0,1.0);
     var color=vec3<f32>(0.0);
     var weight=0.0;
     for (var j=-20; j<=20; j=j+1) {
@@ -31,26 +32,14 @@ fn gaussian(p: vec2<f32>, axis: vec2<f32>) -> vec3<f32> {
     if (u.material.w < 0.0) { discard; } // no-effect reference
     let screen = pixel.xy/u.size.z;
     let local = screen-u.rect.xy/u.size.z;
-    var sdf = 10000.0;
-    var surface_index = 0u;
-    var gradient = vec2<f32>(0.0);
-    for (var i=0u; i<u32(u.size.w); i=i+1u) {
-        if (i==3u && u.material.z < 0.5) { continue; }
-        let s = u.surfaces[i];
-        let q = local-s.rect.xy-s.rect.zw*0.5;
-        let d = abs(q)-s.rect.zw*0.5+vec2<f32>(s.extra.x);
-        let outside = max(d,vec2<f32>(0.0));
-        let dist = length(outside)+min(max(d.x,d.y),0.0)-s.extra.x;
-        if (dist < sdf) {
-            sdf=dist;
-            surface_index=i;
-            if (length(outside)>0.001) { gradient=normalize(outside)*sign(q); }
-            else if (d.x>d.y) { gradient=vec2<f32>(sign(q.x),0.0); }
-            else { gradient=vec2<f32>(0.0,sign(q.y)); }
-        }
-    }
-    // Only Sound is converted. Other surfaces retain the original exact material.
-    if (surface_index==0u && u.material.w>0.5) {
+    let sdf = composed(local);
+    if (sdf*u.size.z>0.5) {discard;}
+    // Differentiate the final field, not the winning participant: no internal rim.
+    let e=0.01;
+    let g=vec2<f32>(composed(local+vec2<f32>(e,0.0))-composed(local-vec2<f32>(e,0.0)),composed(local+vec2<f32>(0.0,e))-composed(local-vec2<f32>(0.0,e)));
+    let gradient=g/(2.0*e);
+    // Every participant uses the shared geometry/transport path.
+    if (u.material.w>0.5) {
         return optical(screen, sdf*u.size.z, gradient);
     }
     if (sdf > 0.0) { discard; }
@@ -76,25 +65,53 @@ fn optical(screen:vec2<f32>, distance_px:f32, gradient:vec2<f32>)->vec4<f32> {
     let coverage=clamp(0.5-distance_px,0.0,1.0);
     if (coverage<=0.0) {discard;}
     let shape=u.shape.xyz*u.size.z; // bevel width, rise, base
-    let ior=select(u.optics.x,1.0,u.material.w==2.0);
+    let ior=select(u.optics.x,1.0,u.material.w==2.0 || u.material.w==3.0);
     var sample=screen;
     var reflected=vec3<f32>(0.0);
     var transmission=1.0;
     // Mode 3: independently bypass both interfaces, retaining material/coverage.
     if (u.material.w!=3.0) {
         let path=bevel_transport(distance_px,gradient,shape,ior,u.optics.y*u.size.z);
-        sample+=path.offset/u.size.z;
+        sample+=clamp(path.offset/u.size.z,vec2<f32>(-64.0),vec2<f32>(64.0));
         transmission=1.0-path.reflectance;
         reflected=environment(path.reflected)*path.reflectance;
     }
     let strength=clamp(u.material.x,0.0,1.0);
     let tint=mix(vec3<f32>(0.88,0.90,0.94),vec3<f32>(0.009,0.012,0.018),u.material.y);
-    let body=mix(gaussian(sample,vec2<f32>(0.0,1.0)),tint,0.34+strength*0.34);
-    let color=body*transmission+reflected;
+    let blurred=gaussian(sample,vec2<f32>(0.0,1.0));
+    let base=0.34+strength*0.34;
+    let luminance=dot(blurred,vec3<f32>(0.2126,0.7152,0.0722));
+    // Adapt the quiet center to support the independent light/dark foreground.
+    // No readback: each fragment evaluates its live linear-light backdrop.
+    let adaptation=select(clamp((0.65-luminance)/0.65,0.0,0.8),clamp((luminance-0.12)/max(luminance,0.001),0.0,0.86),u.material.y>0.5);
+    let body=mix(blurred,tint,max(base,adaptation));
+    let path=bevel_transport(distance_px,gradient,shape,ior,u.optics.y*u.size.z);
+    let path_length=clamp(path.length/u.size.z,0.0,128.0);
+    let attenuation=beer_lambert(u.absorption.xyz,path_length);
+    var color=body*attenuation*transmission+reflected;
+    if (u.light.w>0.5) { color=tint; }
+
     return vec4<f32>(color*coverage,coverage);
 }
 fn environment(d:vec3<f32>)->vec3<f32> {
     // Declared broad studio sky, looked up by reflected ray direction. No rim mask.
     let sky=clamp(0.5-0.5*d.y,0.0,1.0);
-    return mix(vec3<f32>(0.025,0.035,0.05),vec3<f32>(0.55,0.65,0.8),sky*sky)*u.optics.z;
+    let source=pow(max(0.0,dot(normalize(d),normalize(u.light.xyz))),mix(64.0,3.0,u.absorption.w));
+    return (mix(vec3<f32>(0.025,0.035,0.05),vec3<f32>(0.55,0.65,0.8),sky*sky)+vec3<f32>(2.0)*source)*u.optics.z;
+}
+
+fn rounded_distance(p:vec2<f32>,s:Surface)->f32 {
+    let q=abs(p-s.rect.xy-s.rect.zw*0.5)-s.rect.zw*0.5+vec2<f32>(s.extra.x);
+    return length(max(q,vec2<f32>(0.0)))+min(max(q.x,q.y),0.0)-s.extra.x;
+}
+fn composed(p:vec2<f32>)->f32 {
+    var d=10000.0;
+    for(var i=0u;i<u32(u.size.w);i=i+1u) {
+        if(u.surfaces[i].extra.y<0.5) {continue;}
+        let b=rounded_distance(p,u.surfaces[i]);
+        let k=clamp(u.shape.w,0.0,32.0);
+        if(k>0.0) {let h=clamp(0.5+0.5*(b-d)/k,0.0,1.0); d=mix(b,d,h)-k*h*(1.0-h);}
+        else {d=min(d,b);}
+    }
+    return d;
 }

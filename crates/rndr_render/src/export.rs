@@ -86,6 +86,7 @@ pub struct Exporter {
 /// the instance.
 struct ExporterGpu {
     scene: SceneGpu,
+    submit_target: Option<([u32; 2], wgpu::Texture, wgpu::TextureView)>,
     format: wgpu::TextureFormat,
     name: String,
     coverage: wgpu::Texture,
@@ -136,6 +137,7 @@ impl Exporter {
         Ok(Self {
             inner: Some(ExporterGpu {
                 scene,
+                submit_target: None,
                 format,
                 name,
                 coverage,
@@ -186,6 +188,87 @@ impl Exporter {
             .map(images::budget_of)
             .unwrap_or(images::IMAGE_BUDGET_DEFAULT);
         self.draw(world, frame, &images, budget, width, height, scale)
+    }
+
+    /// Encode and submit a diagnostic frame without CPU pixel readback.
+    ///
+    /// Reuses the target at unchanged size. This is a CPU encode/submit probe,
+    /// not GPU timing or native presentation. It does not wait for GPU completion;
+    /// call [`Self::wait_submitted`] outside a timed sample batch. Atlas sync and
+    /// ordinary effect captures still occur, preserving the normal paint order.
+    pub fn submit_frame(
+        &mut self,
+        world: Option<&World>,
+        frame: &Frame,
+        width: u32,
+        height: u32,
+        scale: f32,
+    ) -> Result<(), ExportError> {
+        let _guard = headless_gpu_lock();
+        check_size(width, height)?;
+        if let Some(world) = world {
+            self.sync_atlases(world);
+        }
+        let images = world.map(images::pending).unwrap_or_default();
+        let budget = world
+            .map(images::budget_of)
+            .unwrap_or(images::IMAGE_BUDGET_DEFAULT);
+        let gpu = self.gpu();
+        if gpu
+            .submit_target
+            .as_ref()
+            .is_none_or(|t| t.0 != [width, height])
+        {
+            let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("submit-only-diagnostic"),
+                size: wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: gpu.format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            });
+            let view = texture.create_view(&Default::default());
+            gpu.submit_target = Some(([width, height], texture, view));
+        }
+        let (_, texture, view) = gpu.submit_target.as_ref().unwrap();
+        let mut encoder = gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("submit-only-diagnostic"),
+            });
+        gpu.scene.render(
+            &mut encoder,
+            view,
+            Some(texture),
+            frame,
+            &images,
+            budget,
+            &gpu.coverage_view,
+            &gpu.color_view,
+            width,
+            height,
+            scale,
+            wgpu::Color::TRANSPARENT,
+            world,
+        );
+        gpu.queue.submit(Some(encoder.finish()));
+        Ok(())
+    }
+
+    /// Wait for submitted diagnostic work, without mapping or reading pixels.
+    pub fn wait_submitted(&mut self) -> Result<(), ExportError> {
+        let _guard = headless_gpu_lock();
+        self.gpu()
+            .device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .map_err(|_| ExportError::Device)?;
+        Ok(())
     }
 
     /// Capture-only resource isolation: never reuse stale image IDs, and never

@@ -1,238 +1,158 @@
-# Glass settings — native RNDR example
+# Settings + shared optical material
 
-**Current Sound-only optical pilot:** see [OPTICAL_PROOF.md](OPTICAL_PROOF.md)
-for the shared lab equations, approximations, F6 in-place A/B, F7 index matching,
-F8 glass-off caption isolation, fractional diagnostics and evidence boundaries.
-Sound now uses a geometry-derived bevel and device-pixel silhouette coverage;
-the other three widgets deliberately retain the original material. The single
-proof surface is not the design limit.
-
-A quiet, single-column Appearance page, composed from **the same example-local
-configurable glass slider, toggle, compact player and notification card**. This
-is not a System Settings clone, a Control Center implementation, a public widget
-kit, or an optics benchmark. The surrounding settings surfaces are opaque and
-restrained; the four preview widgets carry the expressive material.
+The accepted Sound pilot (`805375611f3444402316edbd7507a71758a07fbd`)
+is now promoted to **one reusable renderer implementation for every participant**:
+slider, toggle, compact player and notification. The specialized Optics Lab / Prism
+tracers remain diagnostic references, unchanged. Apple references inform quiet
+centers, rounded optical edges and crisp independent foreground—not a clone.
 
 ## Run
 
-From the repository root (Rust toolchain and a native graphics adapter required):
-
-```sh
-CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 cargo run -p rndr \
-  --example glass_settings --no-default-features --features parley,accesskit
-```
-
-The default is dark, blue accent, 55% glass strength and **paused** demo playback.
-The viewport opens at 760×880 logical points; the page is 760×940, scrollable,
-and supports shorter windows down to 760×520. Wider windows retain the readable
-single-column measure; this is deliberately not a responsive mobile layout.
-There are no downloaded assets, audio services, network requests or OS deliveries.
-The landscape thumbnails, article color illustrations and album cover are original
-procedural vector artwork. The article is real shaped text, not a raster texture.
-
-Options can be combined:
-
-```sh
-# Light scene, strongest tint; still a live, interactive native window
-cargo run -p rndr --example glass_settings --no-default-features \
-  --features parley,accesskit -- --light --tinted
-
-# Real GPU offscreen export, defaults to 2×, all 940 points of page
-mkdir -p local-captures/glass-settings
-cargo run -p rndr --example glass_settings --no-default-features \
-  --features parley,accesskit -- --light --clear --scrolled \
-  --capture local-captures/glass-settings/light-clear-scrolled.png
-```
-
-Flags: `--light`, `--clear`, `--tinted`, `--scrolled`, `--reduced-motion`,
-`--scale-1` (exports only), `--capture PATH`, `--original`, `--index-matched`,
-`--neutral-interface`, `--page-offset -0.25`, `--article-offset -178.25`. Diagnostic `--no-effect` disables
-optics without changing widget state; `--no-foreground` removes the separate
-widget foreground. A missing GPU is an error, not a silent visual-test skip. F6 toggles original /
-optical in the same Sound position; F7 toggles matched / normal IOR; F8 toggles
-all glass off / on. These do not reconstruct controls or reset state. With
-`RNDR_SETTINGS_PROBE=1`, stdout/stderr reports the current mode on updates.
-
-## Try it
-
-- Light / Dark / Auto thumbnails apply to the shell **and** article/material.
-  Auto follows RNDR's native system appearance resource; unknown appearance
-  falls back to dark. Accent swatches recolor slider fills, switches, selection
-  strokes and keyboard focus cues, and expose their selected state.
-- The Clear–Tinted slider continuously adjusts Gaussian blur sigma (2.5–9pt),
-  linear-light tint mix (34–68%). Original surfaces also vary edge displacement
-  (3.8–2.2pt); Sound instead derives displacement from fixed bevel geometry and
-  dielectric indices. It is not an opacity-only control. Clear retains more text texture; Tinted quiets detail.
-- Sound is a reusable 0–100 slider. Drag beyond the control to clamp its value;
-  arrows adjust by 1, Shift-arrows / Page Up / Down by 10, Home / End to bounds.
-  Numeric accessibility actions use the same clamped/snapped state.
-- Focus mode is a demo toggle, not the OS Focus setting. Click, Enter or Space
-  activates it. Disabled, read-only and inherited visibility rules are honored.
-- The compact player has labelled **demo** play/pause, previous/next and scrubbing.
-  Three configurable titles loop through skips; previous wraps. Playback advances
-  a local clock only, stops at the track's end and restarts from zero on replay.
-  It does not play audio. Scrubbing is bounded to the configured duration and
-  keyboard numeric values are seconds. Fractional clock progress is retained
-  separately from the rounded numeric control value.
-- Show notification / × trigger and dismiss local content only. Dismissed content
-  and its semantic group are hidden, not just transparent. Keyboard dismissal
-  returns focus to Show notification; the card has a named semantic group.
-- Scroll or drag **exposed article space**, e.g. the narrow margin at x=65, to move
-  the live text/illustrations beneath stationary glass. No automatic scrolling.
-  Pointer drags on buttons/sliders are claimed through `PointerDragOwner` and do
-  not turn into scrolling. The outer page also scrolls. Wheel input over a widget
-  follows its native ancestry (outer page); wheel over exposed article scrolls
-  the article. This nested-scroll policy is explicit, not a gesture-stealing
-  global scroll handler.
-- Tab / Shift-Tab use native focus order and focus reveal. Focus rings are drawn
-  after the glass and shown for keyboard/accessibility modality, not permanently.
-  Reduce motion combines the local toggle, CLI option and native system setting
-  with OR semantics. All settings transitions are immediate; scenery never
-  animates itself. An intentionally playing transport still advances its time.
-
-## Component boundaries
-
-All component, application and material code is confined to this example and its
-sibling folder. The baseline already includes a supporting fix in `rndr_render/src/scene.rs`:
-small axis-aligned glyphs resized from an atlas bucket now select the existing
-linear sampler rather than dropping strokes through nearest sampling. Exact 1:1
-pixel glyphs remain nearest; large/rotated outline policy is unchanged. This is a
-private filter-choice correction with regression coverage, not a text refactor.
-This pilot leaves Cargo manifests, lockfile, dependencies, RNDR public APIs, the
-renderer and segmented control unchanged. Lens and Bench shader loading now
-concatenate the same example-private `optical_interface.wgsl`; their interface
-equations were moved unchanged, with their consumers regression-tested.
-
-- `widgets.rs`: reusable state/config (`Material`, bounded `Slider`, `Toggle`,
-  `Player`, `Notification`), native activation/numeric-access adapters and pointer
-  capture. `GenericInteraction`, `ActivationHandler`, `KeyNavigation`,
-  `SelectionAccess`, `NumericAccessSet`, `Scroll` and `PointerDragOwner` remain the
-  authoritative RNDR mechanisms. No replacement global input loop.
-- `components.rs`: `GlassSlider`, `GlassToggle`, `CompactPlayer`, `NotificationCard`.
-  Each config owns its `GlassSurface` geometry and metadata; `mount` creates the
-  native controls and `paint` consumes those exact controls/state. Relocation is
-  config-driven, not a second hardcoded drawing. Slider/toggle labels, on/off
-  detail, initial value, track metadata/duration, notice title/body/source, and
-  surface position/size/radius can be customized. The current compact player
-  face is intended for at least 316×152pt and a nonempty title list with a valid
-  index and positive finite duration; it is not a general text-layout component.
-- `glass_settings.rs`: page composition, application-owned state, transport clock,
-  palette/selection publication, CLI and exporter. The page mounts exactly the
-  four configs sent to the shared material renderer. The tuning slider is a plain
-  instance of the same numeric input component in the quiet settings shell.
-- `paint.rs`: original article/landscapes, quiet settings shell and foreground
-  composition. Native bundled Parley typography is recommended. The no-feature
-  fallback builds/tests and uses the toolkit's simpler bitmap text path.
-- `gpu.rs` / `glass.wgsl`: example-local shared effect; four surfaces maximum in
-  the current uniform block. Sound uses the shared Lens Snell / Bench Fresnel
-  functions. The other three retain artistic displacement/rim. Neither path
-  claims to reproduce Apple's material; see the optical proof for limitations.
-
-A second slider, for example, can be mounted without copying its input or face:
-
-```rust
-let sound = components::GlassSlider {
-    surface: widgets::GlassSurface::new(20.0, 30.0, 268.0, 108.0, 22.0),
-    label: "Sound",
-    initial: 35.0,
-};
-let control = sound.mount(world, parent);
-// Add sound.surface to the material's surface list and call
-// sound.paint(canvas, world, control, colors) in the foreground painter.
-```
-
-## Capture/render ordering and cost
-
-1. Native layout and the two native scroll owners determine current coordinates.
-2. The backdrop canvas paints the shell and clipped, scrolled article/illustrations.
-3. **One `EffectSlot::with_backdrop()` capture** snapshots the already-rendered
-   target. All four surfaces sample that same capture; none samples another glass
-   widget or a foreground label. No redundant capture per widget.
-4. A cached full-target `RGBA16Float` intermediate receives a horizontal Gaussian
-   blur, scissored to the union of widget bounds plus 24pt sampling padding.
-   A final pass samples it vertically. Sound applies shallow-bevel Snell/Fresnel,
-   tint and premultiplied device-pixel silhouette coverage; the three original
-   surfaces retain edge bend/tint/rim and hard silhouette discard. Both kernels are normalized,
-   contiguous 41-tap kernels in logical points, bilinearly sampled. The soft rim
-   belongs to the material, not the focus indicator.
-5. The foreground canvas paints all text, album art, knobs, transport, switches
-   and focus rings **after** the effect. There are no black label plaques.
-
-The capture is still RNDR's full-target capture; the intermediate is also
-full-target, about 8 bytes per physical pixel (plus toolkit capture/compositor
-storage). Its texture and pipelines are reused across redraws and reallocated on
-resize; small uniform/bind resources are currently created per draw. This is not
-a minimal-region capture allocator, a separable-blur toolkit refactor or a
-multi-widget performance benchmark. Scissoring limits shading work, not texture
-allocation. Text/rim samples at the target boundary clamp; the example keeps its
-surfaces away from article edges. Supported native scene formats are inherited
-from RNDR; verification below was on macOS Metal, not every backend.
-
-`EffectSlot.animated` is true **only while the demo player is playing**. Static
-settings, toggles, article scrolling and material edits redraw on native input;
-no recurring task or perpetual animation loop exists. Active playback updates
-the scene/clock per requested frame; it is intentionally not a throttled audio
-engine. Idle and reduced-motion probes are documented below. Actual 1× native
-inspection exposed perforated small captions from rescaled nearest-sampled glyphs;
-the narrow renderer fix above corrects that sampling policy. Captions also have a
-12pt minimum and medium weight. The tuning slider has a fixed quiet inset so
-moving its thumb does not perturb foreground layer bounds. Optical on/off
-comparisons hold the entire UI state constant.
-
-## Verification
-
-Run from the repository root:
-
 ```sh
 export CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0
-cargo test -p rndr --example glass_settings --no-default-features --features parley,accesskit
-cargo test -p rndr --example glass_settings --no-default-features
-cargo test -p rndr --example glass_settings --no-default-features --features parley,accesskit \
-  gpu_material -- --ignored --nocapture
-cargo clippy -p rndr --example glass_settings --no-default-features --features parley,accesskit -- -D warnings
-cargo test -p rndr_render --no-default-features --features parley --lib
-cargo fmt --all --check
-git diff --check
-
-# Preserved neighboring examples
-cargo test -p rndr --example glass_segmented --no-default-features --features parley,accesskit
-cargo test -p rndr --example optics_lab --no-default-features --features parley,accesskit
-# Add -- --ignored --nocapture to run their real-GPU acceptance tests.
+cargo run --offline -p rndr --example glass_settings --no-default-features --features parley,accesskit
+cargo run --offline -p rndr --example optical_material_lab --no-default-features --features parley,accesskit
 ```
 
-Nine deterministic tests cover finite/clamped config, slider keys/drag/numeric
-access, inherited control boundaries, article gesture ownership, toggle keys,
-appearance/Auto/accent state, notification hiding/focus recovery, transport
-fractional progress/idle-start/end/replay, reduced-motion OR semantics, idle
-frame flags, proof-mode state preservation, bevel derivative/coverage math, and
-mounting components at another origin. The explicit GPU test
-checks light/dark at 1×/2×, Clear/Tinted differences, byte-identical outside pixels,
-antialiased glyph coverage against an independently exported foreground mask
-(alpha-aware linear-light composition, within four channel levels), capture
-invariance when foreground is removed, actual scrolling backdrop changes and
-whole-page optical alignment. It saves twelve review scenes under ignored
-`local-captures/glass-settings/` and fails if no adapter is available.
+Settings opens at 760×880 logical points on a 760×940 scrollable page. Dark/light/
+auto, accents, clear/tinted tuning, Sound's pointer/keyboard/numeric accessibility,
+Focus toggle, local demo playback/scrub/skip and notification dismissal remain
+application-owned. Tab/Shift-Tab focus native controls; arrow/Page/Home/End numeric
+keys retain native meaning. Pointer capture does not become article scrolling.
+Play advances a **local clock**, not audio; notices are not OS notifications.
+Article scrolling changes the live backdrop independently of the glass.
 
-For native macOS smoke, launch with `RNDR_SETTINGS_PROBE=1` and retain stdout/stderr:
+Settings diagnostics (same UI/state, no control reconstruction):
+
+| Key | Action |
+| --- | --- |
+| F6 | baseline blur/artistic treatment ↔ shared optical transport |
+| F7 | matched IOR ↔ optical |
+| F8 | all effects off/on (off also removes backdrop capture) |
+| F9 | glass ↔ frosted warm acrylic, through the same pipeline |
+| F10 | move the shared directional light |
+| F11 | opaque reduced-transparency fallback |
+
+CLI flags: `--light`, `--clear`, `--tinted`, `--reduced-motion`, `--acrylic`,
+`--opaque` (alias `--reduced-transparency`), `--scrolled`, `--original`,
+`--index-matched`, `--neutral-interface`, `--no-effect`, `--no-foreground`,
+`--page-offset -0.25`, `--article-offset -178.25`, `--capture PATH`,
+`--scale-1` (export default is 2×). `RNDR_SETTINGS_PROBE=1` logs update state.
+
+## Continuity Lab
+
+Two independent native buttons **move together and separate**, while the optical
+pass composes their rounded SDFs with a compact smooth minimum (24pt support).
+Normals and transport derive from the final field, not the winning participant.
+The connected interior has no hidden join rim. Geometry offsets drive native
+layout and material together; each node keeps its own label, hit ownership,
+focus and accessibility name. Overlap follows ordinary native paint/hit order;
+the optical bridge does not invent a third input target.
+
+F2 joins/separates; F3 reduced motion; F4 moves light; F5 glass/acrylic;
+F6 baseline/optical; F7 matched; F8 off; F9 opaque. Click or Tab then Enter/Space
+activates each participant and starts a bounded critically damped material pulse.
+The pulse deforms entrance rise by at most 12%, settles exactly at one second,
+and never schedules itself. Join motion is a bounded 0.6-second eased transition.
+Reduced motion (local OR system) snaps motion and suppresses pulses.
 
 ```sh
-RNDR_SETTINGS_PROBE=1 target/debug/examples/glass_settings > local-captures/glass-settings/native.log 2>&1 &
-PID=$!
-swift -module-cache-path target/swift-cache crates/rndr/examples/glass_settings/smoke.swift "$PID" focus
-swift -module-cache-path target/swift-cache crates/rndr/examples/glass_settings/smoke.swift "$PID" click:160,384
-swift -module-cache-path target/swift-cache crates/rndr/examples/glass_settings/smoke.swift "$PID" key:home,end,left
-swift -module-cache-path target/swift-cache crates/rndr/examples/glass_settings/smoke.swift "$PID" drag:65,560,65,500
-swift -module-cache-path target/swift-cache crates/rndr/examples/glass_settings/smoke.swift "$PID" capture:local-captures/glass-settings/native.png
+cargo run --offline -p rndr --example optical_material_lab --no-default-features \
+  --features parley,accesskit -- --joined --reduced-motion \
+  --capture local-captures/shared-material/lab-joined-2x.png
 ```
 
-The helper targets only the supplied process's window. It also accepts
-`wheel:x,y,delta`, `drag:x,y,x,y`, `key:tab,shift-tab,space,enter,...` and window
-capture paths. Input requires macOS Accessibility permission; captures may require
-Screen Recording permission. Probe lines report every application update, state
-and the animation flag. With playback paused, move the pointer away, wait for
-native events to settle, then compare line counts across three seconds. Repeat
-with Reduce motion on. Probe logging itself is opt-in, not a performance claim.
+`RNDR_LAB_PROBE=1` logs transition, individual selections, scheduling and actual
+material allocation/encode counters on updates. Idle means **no new updates**,
+not merely a false `effects_animating` query. Native probes are opt-in.
 
-Actual OS preference switching, screen-reader certification, other platforms,
-IME/touch/pen testing and multi-glass performance benchmarking are **not** covered.
-No merge, push, deployment or system settings changes are part of this example.
+## Reuse and ownership
+
+- **`rndr_core::optical_material` is GPU-free:** validated `RoundedGeometry`,
+  `Profile`, `OpticalMaterial`, `LightEnvironment`, compact `smooth_union`, and
+  caller-driven `MaterialPulse`. Material owns no layout, input or frame requests.
+- **`rndr::OpticalMaterialEffect`** (from `rndr_render`) implements `GpuEffect`.
+  Construct with up to 16 rounded participants in slot-local logical coordinates.
+  Set its `SharedOpticalScene` to an application-owned `Arc<Mutex<OpticalScene>>`.
+  One immutable snapshot per draw carries material, shared lighting, bounded
+  translations, visibility, group support, pulse and opaque fallback.
+- Slot data is `[body_strength, dark_appearance, reserved, diagnostic_mode]`.
+  Modes: negative disabled, 0 baseline, 1 optics, 2 matched, 3 independent interface
+  bypass. `visible` is generic participant visibility, not a hardcoded widget ID.
+- Place labels/controls/focus **under the EffectSlot entity**, so the normal paint
+  walk draws them after optics. Keep native hit/focus/a11y nodes independent.
+- `components.rs` remains example-level widget composition: configurable metadata,
+  native mounting and foreground painting. There is no copied shader per widget.
+  `widgets::GlassSurface` is an alias of core `RoundedGeometry`, not a second model.
+
+```rust
+let geometry = rndr_core::optical_material::RoundedGeometry::new(20.,30.,268.,108.,22.);
+let scene: rndr::SharedOpticalScene = Default::default();
+scene.lock().unwrap().material = rndr_core::optical_material::OpticalMaterial::acrylic();
+let mut effect = rndr::OpticalMaterialEffect::new(vec![geometry]);
+effect.state = scene.clone();
+let mut effects = rndr::GpuEffects::new();
+effects.insert(1, effect); // app installs effects in World
+// EffectSlot::new(1).with_backdrop().with_data([0.55,0.,0.,1.])
+// App owns placement, independent control nodes and redraw scheduling.
+```
+
+## Optical model and bounds
+
+The rounded SDF gives subpixel device coverage. Its composed gradient and a
+parabolic entrance profile give a normalized 3D entrance normal; the exit is a
+planar interface. Shared Snell/Fresnel transport derives bend, reflection and
+internal path length. Beer–Lambert `exp(-absorption * path_length)` operates on
+linear-light RGB after filtered backdrop sampling. Zero absorption is identity;
+matched indices give exactly zero interface reflection and lateral bend, while
+independent body/blur/coverage remain. Internal TIR is finite and terminates
+transmission; it is not an iterative multi-bounce path tracer.
+
+Profile width/rise/base thickness, elevation, IOR, absorption, roughness and a
+movable shared directional light are declarative Rust values. Roughness widens
+both filtering and the source response; acrylic is not a separate shader. Live
+luminance adapts the quiet body for the independent dark/light foreground. Opaque
+fallback is invariant to transport/lighting and needs no missing OS transparency
+API. System reduced motion is supported; reduced transparency is explicit.
+
+Validated ranges: IOR 1–2.5; profile width 0.25–64pt, rise/base thickness 0–32pt;
+elevation 0–64pt; absorption/roughness/pulse 0–1; group support 0–32pt; translations
+±2048pt. Sampling displacement is clamped to ±64pt/axis, path length to 128pt,
+source coordinates to pixel centers inside the target. Gaussian support is 20pt
+per axis. Blur scissor padding is derived conservatively from **filter support +
+maximum displacement + subpixel coverage + group support**, not the old 24pt.
+The smooth union is an explicit bounded ordered fold (up to 16 participants),
+not associative topology, a fluid engine, finite sidewalls or general 3D tracing.
+
+## Capture order and cost
+
+The existing renderer capture mechanism is **unchanged**: exactly one shared
+backdrop slot in Settings, then material, then independent foreground. Do not
+multiply full-frame copies per widget or reuse a snapshot across paint barriers.
+No-effect now clears `backdrop` while preserving intentional playback scheduling.
+
+One full-target RGBA16F horizontal-filter texture, one uniform buffer and
+format/sample-count pipelines are retained/reused. Two bind groups and the
+renderer capture/staging resources are still encoded per draw. The scratch is
+8 bytes/physical pixel; full-target storage remains even when scissored shading
+is small. `OpticalResourceStats` counts actual effect draws, texture creates/reuse,
+uniform/pipeline creates and horizontal scissor pixels. It does **not** claim
+renderer copy counters, exact bandwidth or GPU time.
+
+```sh
+cargo run --offline -p rndr --example glass_settings --no-default-features \
+  --features parley,accesskit -- --benchmark
+```
+
+The benchmark uses `Exporter::submit_frame` with a reused target and **no pixel
+readback**: 60 warmup + 240 CPU encode/submit samples, 0/1/4/16 participants,
+sparse/clustered coverage, 1×/2×. Queue completion is drained outside timed
+samples in bounded batches; driver backpressure can still enter CPU durations.
+It reports clearly **derived** copies/bytes from shown slot count and target size,
+actual effect resource counters, p50/p95 CPU time, adapter and no-readback status.
+It is not native presentation, GPU timestamp certification or a bandwidth test.
+`Exporter::render_frame` remains the separate pixel-acceptance/readback path.
+
+See [SHARED_MATERIAL_EVIDENCE.md](SHARED_MATERIAL_EVIDENCE.md) for exact checks,
+results, native evidence and limits. [OPTICAL_PROOF.md](OPTICAL_PROOF.md) records
+the historical Sound-only pilot; its scope/status is superseded by this delivery.

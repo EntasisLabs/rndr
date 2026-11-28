@@ -1,5 +1,62 @@
-use super::widgets::GlassSurface;
-use rndr::{wgpu, EffectContext, GpuEffect};
+//! Shared bounded analytical 2.5D optics. Applications provide geometry and an
+//! application-owned snapshot; native input/layout/animation remain independent.
+//! One effect composes at most 16 participants before deriving normals/transport.
+//! Keep labels/focus as children of the EffectSlot, painted after optics.
+use rndr_core::optical_material::OpticalMaterial;
+use std::sync::{Arc, Mutex};
+#[derive(Clone, Debug)]
+/// Application-owned scene snapshot read once per draw. Mutations do not request frames.
+pub struct OpticalScene {
+    /// Actual effect draw/allocation counters.
+    pub stats: OpticalResourceStats,
+    /// Shared declarative material and lighting.
+    pub material: OpticalMaterial,
+    /// Compact smooth-union support, bounded to 0..=32 logical points.
+    pub group_width: f32,
+    /// Bounded 0..=1 entrance deformation from application-owned dynamics.
+    pub pulse: f32,
+    /// Render an opaque quiet material instead of optical transmission.
+    pub opaque: bool,
+    /// Per-participant visibility, independent of widget identity.
+    pub visible: [bool; 16],
+    /// Application-owned per-participant translations in logical points.
+    pub offsets: [[f32; 2]; 16],
+}
+impl Default for OpticalScene {
+    fn default() -> Self {
+        Self {
+            visible: [true; 16],
+            stats: Default::default(),
+            material: OpticalMaterial::default(),
+            group_width: 0.,
+            pulse: 0.,
+            opaque: false,
+            offsets: [[0.; 2]; 16],
+        }
+    }
+}
+/// Thread-safe application-owned snapshot shared with an optical GPU effect.
+pub type SharedOpticalScene = Arc<Mutex<OpticalScene>>;
+
+#[derive(Clone, Debug, Default)]
+/// Cumulative actual effect resource/encode counters, not GPU durations.
+pub struct OpticalResourceStats {
+    /// Active effect invocations, not individual GPU draw calls.
+    pub draws: u64,
+    /// Pipeline sets actually created.
+    pub pipelines_created: u64,
+    /// Scratch textures actually created.
+    pub scratch_created: u64,
+    /// Draws reusing the existing scratch texture.
+    pub scratch_reused: u64,
+    /// Uniform buffers actually created.
+    pub uniform_created: u64,
+    /// Pixels inside the encoded horizontal-filter scissor.
+    pub blur_pixels: u64,
+}
+
+use crate::{wgpu, EffectContext, GpuEffect};
+use rndr_core::optical_material::RoundedGeometry;
 use std::collections::HashMap;
 struct Pipelines {
     glass: wgpu::RenderPipeline,
@@ -12,50 +69,27 @@ struct Scratch {
     _texture: wgpu::Texture,
     view: wgpu::TextureView,
 }
-// Example-private inputs, separated from widget/input policy. Not a public API.
-#[derive(Clone, Copy)]
-struct BevelShape {
-    width: f32,
-    rise: f32,
-    base: f32,
-}
-impl Default for BevelShape {
-    fn default() -> Self {
-        Self {
-            width: 8.0,
-            rise: 3.0,
-            base: 1.0,
-        }
-    }
-}
-#[derive(Clone, Copy)]
-struct OpticalMaterial {
-    ior: f32,
-    receiver_gap: f32,
-    environment_exposure: f32,
-}
-impl Default for OpticalMaterial {
-    fn default() -> Self {
-        Self {
-            ior: 1.5,
-            receiver_gap: 12.0,
-            environment_exposure: 1.0,
-        }
-    }
-}
-pub struct Shader {
-    shape: BevelShape,
-    material: OpticalMaterial,
-    surfaces: Vec<GlassSurface>,
+/// Reusable optical pass for up to 16 declarative rounded participants.
+///
+/// Slot data: [body strength, dark appearance (0/1), reserved, diagnostic mode].
+/// Modes: negative disabled, 0 baseline blur, 1 optical, 2 index matched,
+/// 3 independent interface bypass. Geometry is slot-local in logical points.
+pub struct OpticalMaterialEffect {
+    /// Snapshot owned and updated by the application, outside material scheduling.
+    pub state: SharedOpticalScene,
+    uniform: Option<wgpu::Buffer>,
+    surfaces: Vec<RoundedGeometry>,
     pipes: HashMap<(wgpu::TextureFormat, u32), Pipelines>,
     scratch: Option<Scratch>,
 }
-impl Shader {
-    pub fn new(surfaces: Vec<GlassSurface>) -> Self {
-        assert!(surfaces.len() <= 4);
+impl OpticalMaterialEffect {
+    /// Create an effect with validated finite rounded-rectangle geometry.
+    /// Panics for more than 16 participants or invalid bounds/radii.
+    pub fn new(surfaces: Vec<RoundedGeometry>) -> Self {
+        assert!(surfaces.len() <= 16 && surfaces.iter().all(|s| s.validate()));
         Self {
-            shape: BevelShape::default(),
-            material: OpticalMaterial::default(),
+            state: Default::default(),
+            uniform: None,
             surfaces,
             pipes: HashMap::new(),
             scratch: None,
@@ -64,14 +98,14 @@ impl Shader {
 }
 fn pipeline(device: &wgpu::Device, format: wgpu::TextureFormat, samples: u32) -> Pipelines {
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("settings-glass"),
+        label: Some("optical-material"),
         source: wgpu::ShaderSource::Wgsl(
             concat!(
-                include_str!("../optical_interface.wgsl"),
+                include_str!("optical_material/interface.wgsl"),
                 "\n",
-                include_str!("bevel.wgsl"),
+                include_str!("optical_material/bevel.wgsl"),
                 "\n",
-                include_str!("glass.wgsl")
+                include_str!("optical_material/glass.wgsl")
             )
             .into(),
         ),
@@ -157,7 +191,7 @@ fn pipeline(device: &wgpu::Device, format: wgpu::TextureFormat, samples: u32) ->
         }),
     }
 }
-impl GpuEffect for Shader {
+impl GpuEffect for OpticalMaterialEffect {
     fn draw(&mut self, cx: &mut EffectContext<'_>) {
         let site = cx.site;
         let Some(back) = cx.backdrop().cloned() else {
@@ -165,6 +199,31 @@ impl GpuEffect for Shader {
         };
         if site.data[3] < 0.0 {
             return;
+        }
+        let state = self.state.lock().unwrap().clone();
+        let material = state.material;
+        assert!(material.validate());
+        assert!(state.group_width.is_finite() && (0.0..=32.0).contains(&state.group_width));
+        assert!(state.pulse.is_finite() && (0.0..=1.0).contains(&state.pulse));
+        assert!(state
+            .offsets
+            .iter()
+            .flatten()
+            .all(|v| v.is_finite() && v.abs() <= 2048.));
+        {
+            let mut s = self.state.lock().unwrap();
+            s.stats.draws += 1;
+            if !self.pipes.contains_key(&(site.format, site.samples)) {
+                s.stats.pipelines_created += 1;
+            }
+            if self.scratch.as_ref().is_none_or(|s| s.size != site.size) {
+                s.stats.scratch_created += 1;
+            } else {
+                s.stats.scratch_reused += 1;
+            }
+            if self.uniform.is_none() {
+                s.stats.uniform_created += 1;
+            }
         }
         let p = self
             .pipes
@@ -205,30 +264,56 @@ impl GpuEffect for Shader {
             self.surfaces.len() as f32,
         ];
         values.extend(site.data);
-        values.extend([self.shape.width, self.shape.rise, self.shape.base, 0.0]);
         values.extend([
-            self.material.ior,
-            self.material.receiver_gap,
-            self.material.environment_exposure,
+            material.profile.width,
+            material.profile.rise * (1.0 + state.pulse * 0.12),
+            material.profile.thickness,
+            state.group_width,
+        ]);
+        values.extend([
+            material.ior,
+            material.elevation,
+            material.light.exposure,
             0.0,
         ]);
-        for i in 0..4 {
+        values.extend([
+            material.absorption[0],
+            material.absorption[1],
+            material.absorption[2],
+            material.roughness,
+        ]);
+        values.extend([
+            material.light.direction[0],
+            material.light.direction[1],
+            material.light.direction[2],
+            if state.opaque { 1.0 } else { 0.0 },
+        ]);
+        for i in 0..16 {
             if let Some(s) = self.surfaces.get(i) {
                 values.extend([
-                    s.rect.x, s.rect.y, s.rect.w, s.rect.h, s.radius, 0.0, 0.0, 0.0,
+                    s.rect.x + state.offsets[i][0],
+                    s.rect.y + state.offsets[i][1],
+                    s.rect.w,
+                    s.rect.h,
+                    s.radius,
+                    if state.visible[i] { 1.0 } else { 0.0 },
+                    0.0,
+                    0.0,
                 ]);
             } else {
                 values.extend([0.0; 8]);
             }
         }
         let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
-        let uniform = cx.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("settings-material-and-surfaces"),
-            size: bytes.len() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
+        let uniform = self.uniform.get_or_insert_with(|| {
+            cx.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("optical-material-and-participants"),
+                size: bytes.len() as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
         });
-        cx.write_buffer(&uniform, 0, &bytes);
+        cx.write_buffer(uniform, 0, &bytes);
         let bind = |view: &wgpu::TextureView| {
             cx.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: None,
@@ -253,11 +338,18 @@ impl GpuEffect for Shader {
         let vertical = bind(scratch);
         // Render horizontal blur only over the union of surfaces + kernel padding.
         let mut bounds = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
-        for s in &self.surfaces {
-            bounds[0] = bounds[0].min(s.rect.x - 24.0);
-            bounds[1] = bounds[1].min(s.rect.y - 24.0);
-            bounds[2] = bounds[2].max(s.rect.x + s.rect.w + 24.0);
-            bounds[3] = bounds[3].max(s.rect.y + s.rect.h + 24.0);
+        for (i, s) in self.surfaces.iter().enumerate() {
+            if !state.visible[i] {
+                continue;
+            }
+            let mut s = *s;
+            s.rect.x += state.offsets[i][0];
+            s.rect.y += state.offsets[i][1];
+            let padding = material.support() + state.group_width;
+            bounds[0] = bounds[0].min(s.rect.x - padding);
+            bounds[1] = bounds[1].min(s.rect.y - padding);
+            bounds[2] = bounds[2].max(s.rect.x + s.rect.w + padding);
+            bounds[3] = bounds[3].max(s.rect.y + s.rect.h + padding);
         }
         let x = (site.rect[0] + bounds[0] * site.scale)
             .floor()
@@ -277,6 +369,10 @@ impl GpuEffect for Shader {
             .min(site.size[1] as f32) as u32;
         if right <= x || bottom <= y {
             return;
+        }
+        {
+            let mut s = self.state.lock().unwrap();
+            s.stats.blur_pixels += u64::from(right - x) * u64::from(bottom - y);
         }
         {
             let mut pass = cx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
