@@ -139,6 +139,7 @@ use gpu::Gpu;
 #[cfg(feature = "svg")]
 pub use decode::decode_svg;
 pub use decode::{DecodeError, Raster};
+mod fx;
 mod optical_material;
 pub use effect::{EffectContext, EffectSite, GpuEffect, GpuEffects};
 pub use export::{

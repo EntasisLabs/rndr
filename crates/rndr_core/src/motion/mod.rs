@@ -335,6 +335,11 @@ fn now(world: &mut World) -> f64 {
         .map_or(0.0, |clock| clock.now)
 }
 
+/// Whether motion is reduced, by [`MotionSettings`] or the system setting.
+pub fn reduced_motion(world: &World) -> bool {
+    settings(world).reduced_motion
+}
+
 fn settings(world: &World) -> MotionSettings {
     let mut settings = world
         .resource::<MotionSettings>()

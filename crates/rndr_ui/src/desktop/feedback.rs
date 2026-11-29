@@ -1,8 +1,8 @@
 //! Feedback: progress bars and rings, spinners, and loading skeletons. Each
 //! reads its colours from the theme every frame, so they sit on solid and
-//! glass surfaces alike, and every animation goes through the motion runtime:
-//! value changes ease with the interaction duration, endless loops hold still
-//! under reduced motion.
+//! glass surfaces alike. Value changes and busy loops go through the motion
+//! runtime: values ease with the interaction duration, loops hold still under
+//! reduced motion. A skeleton's shimmer is the built-in `fx::Shimmer`.
 use super::*;
 
 /// A determinate or busy progress bar that fills its parent's width.
@@ -354,29 +354,10 @@ pub(crate) fn sync(world: &mut World) {
             }
             Look::Skeleton => {
                 world.insert(root, ink.with_alpha(0.08));
-                let band = (rect.w * 0.4).max(60.0);
-                world.insert(s.mark, box_size(band, rect.h));
-                world.insert(
-                    s.mark,
-                    Gradient::Linear {
-                        angle: -std::f32::consts::FRAC_PI_2,
-                        stops: vec![
-                            GradientStop::new(0.0, ink.with_alpha(0.0)),
-                            GradientStop::new(0.5, ink.with_alpha(0.10)),
-                            GradientStop::new(1.0, ink.with_alpha(0.0)),
-                        ],
-                    },
-                );
-                world.insert(s.mark, Color::TRANSPARENT);
-                if s.looping != Some(rect.w) {
-                    let shimmer = motion::Keyframes::new()
-                        .jump(-band)
-                        .linear(rect.w, 1.3)
-                        .delay(0.4)
-                        .forever();
-                    motion::play(world, s.mark, motion::Prop::X, &shimmer);
-                    looping(world, root, Some(rect.w));
-                }
+                // The built-in shimmer sweeps across the block; it holds still
+                // under reduced motion.
+                world.insert(root, rndr_core::fx::Shimmer::new(ink).strength(0.10));
+                world.insert(s.mark, Hidden);
             }
         }
     }

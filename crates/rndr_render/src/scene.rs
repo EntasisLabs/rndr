@@ -469,6 +469,8 @@ pub(crate) struct SceneGpu {
     sprite_cap: u64,
     quad_cap: u64,
     optical: Mutex<crate::optical_material::OpticalGpu>,
+    /// Built-in node effects (`rndr_core::fx`).
+    fx: Mutex<crate::fx::FxGpu>,
     /// Reused effect backdrop textures, one per target size and format.
     backdrops: Mutex<Vec<BackdropTexture>>,
     meshes: MeshCache,
@@ -613,6 +615,7 @@ impl SceneGpu {
             sprite_cap: 256,
             quad_cap: 256,
             optical: Mutex::default(),
+            fx: Mutex::default(),
             backdrops: Mutex::default(),
             meshes: MeshCache::new(16_384),
             images: HashMap::new(),
@@ -1898,7 +1901,9 @@ impl SceneGpu {
     ) {
         let (id, data, wants_backdrop) = match effect.source {
             EffectSource::App { id, data, backdrop } => {
-                if !env.effects.is_some_and(|effects| effects.contains(id)) {
+                if !crate::fx::is_builtin(id)
+                    && !env.effects.is_some_and(|effects| effects.contains(id))
+                {
                     return;
                 }
                 (id, data, backdrop)
@@ -1963,6 +1968,9 @@ impl SceneGpu {
                 .lock()
                 .unwrap()
                 .draw_material(&mut cx, material),
+            EffectSource::App { .. } if crate::fx::is_builtin(id) => {
+                self.fx.lock().unwrap().draw(&mut cx)
+            }
             EffectSource::App { .. } => env.effects.unwrap().run(id, &mut cx),
         }
     }

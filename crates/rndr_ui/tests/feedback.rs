@@ -153,7 +153,7 @@ fn reduced_motion_holds_loops_still_and_jumps_values() {
     let skeleton = Skeleton::mount(w, host, UiId(3), Size::Fill, 12.).unwrap();
     run(&mut app, &clock, 3);
     let still = |app: &mut App| {
-        let marks: Vec<_> = [bar.root, spin.root, skeleton.root]
+        let marks: Vec<_> = [bar.root, spin.root]
             .into_iter()
             .map(|r| mark(app, r))
             .collect();
@@ -173,6 +173,14 @@ fn reduced_motion_holds_loops_still_and_jumps_values() {
         before == read(app)
     };
     assert!(still(&mut app));
+    // The skeleton's built-in shimmer is drawn still.
+    let shimmer = fx::drawn(
+        app.world(),
+        skeleton.root,
+        0.0,
+        motion::reduced_motion(app.world()),
+    );
+    assert!(shimmer.iter().any(|d| d.id == fx::SHIMMER && !d.moving));
     bar.set_value(app.world_mut(), Some(0.5)).unwrap();
     run(&mut app, &clock, 2);
     let width = app.world().get::<Rect>(bar.root).unwrap().w;

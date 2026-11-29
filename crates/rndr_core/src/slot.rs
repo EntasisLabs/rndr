@@ -68,10 +68,11 @@ impl EffectSlot {
     }
 }
 
-/// Some shown [`EffectSlot`] is animated and the window is visible.
+/// Some shown [`EffectSlot`] is animated, or a shown built-in effect
+/// ([`crate::fx`]) moves, and the window is visible.
 pub fn effects_animating(world: &crate::world::World) -> bool {
     crate::window::is_visible(world)
-        && world
+        && (world
             .entities_with::<EffectSlot>()
             .into_iter()
             .any(|entity| {
@@ -81,6 +82,12 @@ pub fn effects_animating(world: &crate::world::World) -> bool {
                     && world.get::<crate::Rect>(entity).is_some()
                     && !hidden_in_tree(world, entity)
             })
+            || crate::fx::animating(world))
+}
+
+/// Not hidden by itself or an ancestor.
+pub(crate) fn shown(world: &crate::world::World, entity: crate::Entity) -> bool {
+    !hidden_in_tree(world, entity)
 }
 
 fn hidden_in_tree(world: &crate::world::World, mut entity: crate::Entity) -> bool {

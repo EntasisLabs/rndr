@@ -84,6 +84,7 @@ mod clipboard;
 pub mod clock;
 mod close;
 mod freeze;
+pub mod fx;
 pub mod timing;
 pub use freeze::DocumentFreeze;
 mod compose;

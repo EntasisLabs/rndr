@@ -880,6 +880,7 @@ fn walk_entity(
         );
     }
     record_image(world, entity, quads, draws);
+    record_fx(world, entity, rndr_core::fx::Stage::Behind, quads, draws);
     let own_start = quads.borrow().len();
     if world.has::<MonoGrid>(entity) {
         paint_mono(world, entity, &mut quads.borrow_mut(), scale, solid, theme);
@@ -1067,6 +1068,7 @@ fn walk_entity(
     // Above the entity's own fill, which shows as letterbox bars.
     record_surface(world, entity, quads, draws);
     smooth_corners(world, entity, &mut quads.borrow_mut()[own_start..]);
+    record_fx(world, entity, rndr_core::fx::Stage::Fill, quads, draws);
     record_geometry(world, entity, quads.borrow().len() as u32, draws, false);
     record_glass_group(world, entity, quads, draws);
     for child in rndr_core::paint_order(world, entity) {
@@ -1076,6 +1078,7 @@ fn walk_entity(
     let ring_start = quads.borrow().len();
     push_border_ring(world, entity, &mut quads.borrow_mut(), solid);
     smooth_corners(world, entity, &mut quads.borrow_mut()[ring_start..]);
+    record_fx(world, entity, rndr_core::fx::Stage::Over, quads, draws);
     record_scroll_indicator(world, entity, quads, solid);
     record_scrollbar(world, entity, quads, solid, theme);
 }
@@ -1666,6 +1669,43 @@ fn record_effect(
             backdrop: slot.backdrop,
         }),
     });
+}
+
+/// Built-in effects ([`rndr_core::fx`]) on `entity` at `stage`, as effect
+/// slots at the current depth, clipped like the node's other paint.
+fn record_fx(
+    world: &World,
+    entity: rndr_core::Entity,
+    stage: rndr_core::fx::Stage,
+    quads: &RefCell<Vec<Quad>>,
+    draws: &RefCell<Vec<Placed>>,
+) {
+    let Some(rect) = world.get::<Rect>(entity).copied() else {
+        return;
+    };
+    if rect.w <= 0.0 || rect.h <= 0.0 {
+        return;
+    }
+    let corner = world.get::<Radius>(entity).map_or(0.0, |r| r.0);
+    let still = rndr_core::motion::reduced_motion(world);
+    let effects = rndr_core::fx::drawn(world, entity, corner, still);
+    if effects.is_empty() {
+        return;
+    }
+    let clip = parent_clip(world, entity);
+    let z = quads.borrow().len() as u32;
+    for fx in effects.into_iter().filter(|fx| fx.stage == stage) {
+        draws.borrow_mut().push(Placed {
+            z,
+            op: Op::EffectSlot(EffectSlotOp {
+                id: fx.id,
+                rect,
+                clip,
+                data: fx.data,
+                backdrop: false,
+            }),
+        });
+    }
 }
 
 fn record_image(
