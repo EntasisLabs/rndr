@@ -98,11 +98,16 @@ fn combo_highlight_is_not_selection_and_enter_commits_skipping_disabled() {
     assert_eq!(view.active(s.app.world()), Some(ItemId(1)));
     press(&mut s, NamedKey::ArrowDown);
     assert_eq!(view.active(s.app.world()), Some(ItemId(3)));
-    let active_row = view.row(s.app.world(), ItemId(3)).unwrap().root;
-    assert_eq!(
-        s.app.world().get::<UiStyle>(active_row).unwrap().background,
-        Some(Token::ControlHover.into())
-    );
+    // The highlighted row is tinted; the rest stay clear. Highlight is not selection.
+    let fill = |id| {
+        let row = view.row(s.app.world(), ItemId(id)).unwrap().root;
+        match s.app.world().get::<UiStyle>(row).unwrap().background {
+            Some(UiColor::Explicit(c)) => c.a,
+            other => panic!("expected an explicit row fill, got {other:?}"),
+        }
+    };
+    assert!(fill(3) > 0.0, "highlighted row is tinted");
+    assert_eq!(fill(1), 0.0, "other rows stay clear");
     assert_eq!(h.selected(s.app.world()), None);
     assert!(events::<ComboBoxChanged>(s.app.world()).is_empty());
     assert_eq!(node(s.app.world(), h.field).role, AccessRole::ComboBox);

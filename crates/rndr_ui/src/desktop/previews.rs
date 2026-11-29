@@ -19,8 +19,8 @@ fn surface(w: &mut World, anchor: Entity, title: &str, width: f32) -> Result<Ent
     let root = w.spawn((
         Layout {
             width: Size::Px(width),
-            padding: 12.,
-            gap: 8.,
+            padding: 14.,
+            gap: 6.,
             ..Layout::column()
         },
         Scroll::default(),
@@ -42,6 +42,7 @@ fn surface(w: &mut World, anchor: Entity, title: &str, width: f32) -> Result<Ent
             ..Default::default()
         }),
     );
+    w.insert(root, CornerSmoothing::CONTINUOUS);
     w.insert(root, AccessMark(AccessRole::Group));
     w.insert(
         root,
@@ -51,6 +52,43 @@ fn surface(w: &mut World, anchor: Entity, title: &str, width: f32) -> Result<Ent
         },
     );
     Ok(root)
+}
+
+/// Floating surfaces sit on two shadows: a tight contact edge and a soft lift.
+fn floating(w: &mut World, e: Entity, theme: &UiTheme) {
+    let dark = theme.appearance == crate::Appearance::Dark;
+    w.insert(
+        e,
+        Shadows(vec![
+            Shadow::drop(
+                1.0,
+                3.0,
+                Color::rgba(0.0, 0.0, 0.0, if dark { 0.30 } else { 0.08 }),
+            ),
+            Shadow::drop(
+                10.0,
+                28.0,
+                Color::rgba(0.0, 0.0, 0.0, if dark { 0.40 } else { 0.14 }),
+            ),
+        ]),
+    );
+    if let Some(border) = crate::Elevation::Overlay.border(theme) {
+        w.insert(e, border);
+    }
+}
+
+/// Surfaces and toasts fade and rise into place, unless motion is reduced.
+fn rise(w: &mut World, e: Entity) {
+    motion::enter(
+        w,
+        e,
+        motion::Transition {
+            opacity: 0.0,
+            scale: 1.0,
+            offset: [0.0, 8.0],
+            anim: motion::Anim::new(motion::Curve::tween(0.18, motion::Easing::EaseOut)),
+        },
+    );
 }
 fn show(w: &mut World, root: Entity, anchor: Entity) {
     w.insert(
@@ -63,7 +101,11 @@ fn show(w: &mut World, root: Entity, anchor: Entity) {
                 .saturating_add(1),
         ),
     );
+    let appearing = w.has::<Hidden>(root);
     w.remove::<Hidden>(root);
+    if appearing && w.has::<HoverState>(root) {
+        rise(w, root);
+    }
     if w.has::<HoverState>(root) {
         if let Some(by) = w.get_mut::<DescribedBy>(anchor) {
             if !by.0.contains(&root) {
@@ -223,6 +265,18 @@ impl ToastStack {
             return Err(UiError::InvalidProps);
         }
         let root = surface(w, anchor, "Notifications", 340.)?;
+        // A clear column: each toast is its own floating card.
+        if let Some(layout) = w.get_mut::<Layout>(root) {
+            layout.padding = 0.;
+            layout.gap = 8.;
+        }
+        w.insert(
+            root,
+            UiRecipe(UiStyle {
+                background: Some(crate::Surface::Transparent.fill()),
+                ..Default::default()
+            }),
+        );
         let return_focus = w.resource::<Focus>().and_then(|f| f.entity);
         w.insert(
             root,
@@ -259,11 +313,12 @@ impl ToastStackHandle {
         let root = w.spawn((
             Layout {
                 width: Size::Fill,
-                height: Size::Px(76.),
-                padding: 8.,
-                gap: 8.,
+                min_height: 48.,
+                padding: 12.,
+                gap: 10.,
                 ..Layout::row()
             },
+            Align::center(),
             AccessMark(AccessRole::Status),
             LiveRegion(LivePoliteness::Polite),
             Semantics {
@@ -274,19 +329,20 @@ impl ToastStackHandle {
         w.insert(
             root,
             UiRecipe(UiStyle {
-                background: Some(Token::Content.into()),
-                corner: Some(Corner::Control),
+                background: Some(Token::Overlay.into()),
+                corner: Some(Corner::Overlay),
                 ..Default::default()
             }),
         );
+        w.insert(root, CornerSmoothing::CONTINUOUS);
         set_parent(w, root, self.root);
         let label = w.spawn((
             Layout {
                 width: Size::Fill,
-                height: Size::Fill,
                 ..Layout::column()
             },
-            Label::new(message).overflow(TextOverflow::Ellipsis),
+            Label::new(message).overflow(TextOverflow::Wrap),
+            LabelBox::CONTENT,
         ));
         set_parent(w, label, root);
         w.insert(
@@ -299,10 +355,11 @@ impl ToastStackHandle {
         );
         let dismiss = w.spawn((
             Layout {
-                width: Size::Px(28.),
-                height: Size::Px(28.),
+                width: Size::Px(24.),
+                height: Size::Px(24.),
                 ..Layout::column()
             },
+            Align::center(),
             Label::new("×"),
             Button::new("rndr.toast.dismiss"),
             Focusable,
@@ -317,12 +374,14 @@ impl ToastStackHandle {
         w.insert(
             dismiss,
             UiRecipe(UiStyle {
-                foreground: Some(Token::Text.into()),
+                foreground: Some(Token::Secondary.into()),
                 typography: Some(Typography::Label),
-                corner: Some(Corner::Control),
                 ..Default::default()
             }),
         );
+        w.insert(dismiss, LabelBox::CONTENT);
+        w.insert(dismiss, Radius(12.));
+        rise(w, root);
         let timer = lifetime.map(|delay| after(w, delay, Wake));
         let due = lifetime.map(|delay| now(w).saturating_add(delay));
         w.insert(
@@ -515,32 +574,35 @@ pub(crate) fn place(w: &mut World) {
         } else {
             w.remove::<Border>(dismiss);
         }
-        let background = if interaction_pressed(w, dismiss) {
-            Token::ControlPressed
+        // A quiet round button: clear at rest, an ink tint on hover and press.
+        let ink = theme.color(Token::Text);
+        let tint = if interaction_pressed(w, dismiss) {
+            0.14
         } else if hovering(w, dismiss) {
-            Token::ControlHover
+            0.08
         } else {
-            Token::Content
+            0.0
         };
         if let Some(recipe) = w.get_mut::<UiRecipe>(dismiss) {
-            recipe.0.background = Some(background.into());
+            recipe.0.background = Some(crate::UiColor::Explicit(ink.with_alpha(tint)));
         }
+        floating(w, toast, &theme);
     }
-    for root in w
-        .entities_with::<HoverState>()
-        .into_iter()
-        .chain(w.entities_with::<StackState>())
-    {
-        if let Some(shadow) = crate::Elevation::Overlay.shadow(&theme) {
-            w.insert(root, Shadows(vec![shadow]));
-        }
-        if let Some(border) = crate::Elevation::Overlay.border(&theme) {
-            w.insert(root, border);
-        }
-        if w.has::<StackState>(root) {
+    for root in w.entities_with::<HoverState>() {
+        floating(w, root, &theme);
+    }
+    for root in w.entities_with::<StackState>() {
+        {
+            // Measured toast heights, so a stack of wrapped messages still
+            // ends just above the window's bottom edge.
             let viewport = w.resource::<Viewport>().copied().unwrap_or_default();
-            let height = (children_of(w, root).len() as f32 * 84. + 16.)
-                .min(viewport.content_height().max(0.));
+            let toasts = children_of(w, root);
+            let content: f32 = toasts
+                .iter()
+                .map(|t| w.get::<Rect>(*t).map_or(64., |r| r.h))
+                .sum::<f32>()
+                + 8. * toasts.len().saturating_sub(1) as f32;
+            let height = (content + 4.).min(viewport.content_height().max(0.));
             let width = 340_f32.min(viewport.content_width().max(0.));
             w.insert(
                 root,

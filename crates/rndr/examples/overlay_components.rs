@@ -130,7 +130,7 @@ fn build(dark: bool) -> App {
     )
     .unwrap();
     let card = HoverCard::new(world, preview, "Workspace details").unwrap();
-    ui::text(world, card.root, "RNDR workspace", ui::Typography::Title).unwrap();
+    ui::text(world, card.root, "RNDR workspace", ui::Typography::Emphasis).unwrap();
     ui::text(
         world,
         card.root,

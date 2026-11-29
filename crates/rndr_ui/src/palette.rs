@@ -707,6 +707,15 @@ pub(crate) fn place(world: &mut World) {
         if let Some(style) = world.get_mut::<UiStyle>(root) {
             style.corner = Some(Corner::Overlay);
         }
+        if world.has::<InlineChoices>(root) {
+            // A compact list surface; the combobox paints its own inline field.
+            if let Some(layout) = world.get_mut::<Layout>(root) {
+                layout.padding = crate::Space::X4.points();
+                layout.gap = crate::Space::X2.points();
+            }
+            world.insert(root, rndr_core::CornerSmoothing::CONTINUOUS);
+            continue;
+        }
         let theme = world.resource::<UiTheme>().cloned().unwrap_or_default();
         let focused = world.resource::<Focus>().and_then(|focus| focus.entity) == Some(field);
         if focused {
@@ -919,8 +928,15 @@ fn rebuild(world: &mut World, root: Entity) -> Result<(), UiError> {
         compose_row,
     )
     .map_err(|_| UiError::InvalidProps)?;
+    // Inline choices hug their rows up to the configured height; a command
+    // palette keeps its fixed list.
+    let height = if world.has::<InlineChoices>(root) {
+        (items.len().max(1) as f32 * state.props.row_height).min(state.props.list_height)
+    } else {
+        state.props.list_height
+    };
     if let Some(layout) = world.get_mut::<Layout>(list) {
-        layout.height = Size::Px(state.props.list_height);
+        layout.height = Size::Px(height);
     }
     world.insert(list, PaletteLink(root));
     world.insert(
@@ -1231,28 +1247,29 @@ fn compose_row(world: &mut World, slot: crate::collections::RowSlot, item: &Item
     }
     world.insert(parts.header, Hidden);
     world.remove::<UiStyle>(slot.root);
-    if world.has::<InlineChoices>(root) {
+    let inline = world.has::<InlineChoices>(root);
+    if inline {
+        // A combobox highlights without selecting: the active row takes a
+        // soft accent tint and the committed choice (the list's selection,
+        // which the combobox keeps in step) a trailing check. No ring: focus
+        // stays in the field.
         let view = VirtualViewHandle { root: list };
         let active = item.enabled && view.active(world) == Some(item.id);
-        // A combobox highlights without selecting. Preserve the collection's
-        // committed-selection fill, and paint the independent active row.
-        if active && view.selected(world) != Some(item.id) {
-            world.insert(
-                slot.root,
-                UiStyle {
-                    background: Some(Token::ControlHover.into()),
-                    ..UiStyle::default()
-                },
-            );
-        }
-        let focused = world.get::<PaletteState>(root).is_some_and(|s| {
-            world.resource::<rndr_core::Focus>().and_then(|f| f.entity) == Some(s.field)
-        });
-        if active && focused && crate::style::focus_visible(world) {
-            world.insert(slot.root, crate::style::keyboard_focus_ring(&theme));
+        let fill = if active {
+            theme.color(Token::Accent).with_alpha(0.18)
         } else {
-            world.remove::<rndr_core::Border>(slot.root);
-        }
+            rndr_core::Color::TRANSPARENT
+        };
+        world.insert(
+            slot.root,
+            UiStyle {
+                background: Some(crate::UiColor::Explicit(fill)),
+                corner: Some(Corner::Control),
+                ..UiStyle::default()
+            },
+        );
+        world.insert(slot.root, rndr_core::CornerSmoothing::CONTINUOUS);
+        world.remove::<rndr_core::Border>(slot.root);
         world.insert(
             parts.title,
             crate::UiRecipe(UiStyle {
@@ -1293,10 +1310,24 @@ fn compose_row(world: &mut World, slot: crate::collections::RowSlot, item: &Item
             label.text = shown.shortcut.clone();
         }
     }
+    let checked = inline && VirtualViewHandle { root: list }.selected(world) == Some(item.id);
+    if checked {
+        world.remove::<Hidden>(parts.shortcut);
+        if let Some(label) = world.get_mut::<Label>(parts.shortcut) {
+            label.text = rndr_core::Icon::Check.scalar().to_string();
+        }
+    }
     world.insert(
         parts.shortcut,
         UiStyle {
-            foreground: Some(Token::Secondary.into()),
+            foreground: Some(
+                if checked {
+                    Token::Accent
+                } else {
+                    Token::Secondary
+                }
+                .into(),
+            ),
             typography: Some(Typography::Secondary),
             ..UiStyle::default()
         },

@@ -162,3 +162,18 @@ focus preservation, narrow viewports, and supported accessibility components/tre
 projection. Existing palette, collection, popup, focus and renderer tests guard
 shared behavior. Offscreen captures establish appearance/layout, not physical
 keyboard, native IME, VoiceOver/NVDA/Orca or multi-monitor certification.
+
+## Appearance
+
+The combobox field is a translucent ink-tinted surface with a hairline that
+takes the accent while focused (the keyboard focus ring when focus is
+visible), and a chevron that turns while the list is open. The list hugs its
+rows up to `list_height`; the highlighted row takes a soft accent tint and
+the committed choice a trailing check, with no ring, since focus stays in the
+field. Standalone command palettes keep their own appearance.
+
+Hover cards and toasts are floating cards with continuous corners and a
+two-layer shadow, and they fade and rise into place (still under reduced
+motion). A toast stack is a clear column of separate cards, each wrapping its
+message and sizing to it, with a round dismiss button that tints on hover;
+the stack is placed from the toasts' measured heights.

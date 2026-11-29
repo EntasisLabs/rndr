@@ -64,8 +64,13 @@ struct State {
     choices: Vec<ComboOption>,
     selected: Option<ItemId>,
     was_focused: bool,
+    /// Turns with the list; decorative.
+    chevron: Entity,
 }
 impl Component for State {}
+
+/// Room on the field's trailing edge for the chevron.
+const CHEVRON_ROOM: f32 = 32.0;
 #[derive(Clone, Copy)]
 struct Link(Entity);
 impl Component for Link {}
@@ -136,6 +141,30 @@ impl ComboBox {
         );
         p.set_commands(world, &commands)?;
         world.insert(p.list, crate::collections::ActivateOnClick);
+        world.insert(
+            p.field,
+            Padding {
+                top: Space::X8.points(),
+                right: CHEVRON_ROOM,
+                bottom: Space::X8.points(),
+                left: Space::X12.points(),
+            },
+        );
+        let chevron = world.spawn((
+            Layout {
+                width: Size::Hug,
+                height: Size::Hug,
+                ..Layout::column()
+            },
+            Absolute {
+                right: Some(12.0),
+                top: Some(0.0),
+                ..Default::default()
+            },
+            Label::new(Icon::ChevronDown.scalar().to_string()),
+            LabelBox::CONTENT,
+        ));
+        super::own(world, root, chevron, root);
         let h = ComboBoxHandle {
             root,
             field: p.field,
@@ -150,6 +179,7 @@ impl ComboBox {
                 choices: choices.to_vec(),
                 selected: None,
                 was_focused: false,
+                chevron,
             },
         );
         Ok(h)
@@ -330,6 +360,81 @@ pub(crate) fn drive(world: &mut World) {
             h.open(world);
         }
         project(world, h);
+        paint(world, h);
+    }
+}
+
+/// Per frame: the inline field, a translucent surface with a hairline that
+/// takes the accent while focused, and its chevron. The palette's row
+/// composer paints the rows.
+fn paint(world: &mut World, h: ComboBoxHandle) {
+    let Some(state) = world.get::<State>(h.root) else {
+        return;
+    };
+    let chevron = state.chevron;
+    let theme = world.resource::<UiTheme>().cloned().unwrap_or_default();
+    let ink = theme.color(Token::Text);
+    let accent = theme.color(Token::Accent);
+    let focused = world.resource::<Focus>().and_then(|f| f.entity) == Some(h.field);
+    let open = !world.has::<Hidden>(h.popup);
+    world.insert(
+        h.field,
+        UiStyle {
+            background: Some(crate::UiColor::Explicit(ink.with_alpha(0.06))),
+            corner: Some(Corner::Control),
+            ..UiStyle::default()
+        },
+    );
+    world.insert(h.field, CornerSmoothing::CONTINUOUS);
+    let border = if focused && crate::style::focus_visible(world) {
+        crate::style::keyboard_focus_ring(&theme)
+    } else if focused {
+        Border {
+            color: accent,
+            width: 1.5,
+        }
+    } else {
+        Border {
+            color: ink.with_alpha(0.16),
+            width: 1.0,
+        }
+    };
+    world.insert(h.field, border);
+    // Centre the chevron on the field and turn it while the list is open.
+    let field = world.get::<Rect>(h.field).copied();
+    let glyph = world.get::<Rect>(chevron).copied();
+    if let (Some(field), Some(glyph)) = (field, glyph) {
+        world.insert(
+            chevron,
+            Absolute {
+                right: Some(12.0),
+                top: Some(((field.h - glyph.h) * 0.5).max(0.0)),
+                ..Default::default()
+            },
+        );
+    }
+    world.insert(
+        chevron,
+        crate::UiRecipe(UiStyle {
+            foreground: Some(Token::Secondary.into()),
+            typography: Some(Typography::Label),
+            ..UiStyle::default()
+        }),
+    );
+    let turn = if open { std::f32::consts::PI } else { 0.0 };
+    if motion::target(world, chevron, motion::Prop::Rotate) != Some(turn) {
+        match crate::style::interaction_duration(world) {
+            Some(d) if motion::target(world, chevron, motion::Prop::Rotate).is_some() => {
+                motion::animate(
+                    world,
+                    chevron,
+                    motion::Prop::Rotate,
+                    turn,
+                    motion::Curve::tween(d.as_secs_f32().max(0.18), motion::Easing::EaseInOut),
+                )
+            }
+            _ => motion::set(world, chevron, motion::Prop::Rotate, turn),
+        }
     }
 }
 fn project(world: &mut World, h: ComboBoxHandle) {
