@@ -4,6 +4,9 @@ use crate::Rect;
 
 /// Glass on an ordinary UI node. RNDR uses its laid-out rectangle and `Radius`,
 /// samples the preceding paint, then paints the node and its children normally.
+/// Unless index-matched, the glass also darkens the preceding paint around it
+/// with a soft shadow, at most [`OpticalMaterial::shadow_reach`] beyond the
+/// rectangle and inside any parent clip.
 /// A solid `Color` on the same node covers the glass; use a transparent fill
 /// or omit it. Rounded rectangles in screen space are the supported geometry.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -191,6 +194,12 @@ impl OpticalMaterial {
     /// Conservative bounded support: separable filter + bounded displacement + AA.
     pub fn support(&self) -> f32 {
         20. + 64. + 1.
+    }
+    /// How far, in logical points, glass on a UI node may darken the backdrop
+    /// beyond its silhouette with its shadow. The shadow falls at most one
+    /// [`Self::elevation`] away from the light, with a penumbra that grows with it.
+    pub fn shadow_reach(&self) -> f32 {
+        1.5 * self.elevation + 2.5
     }
 }
 #[derive(Clone, Copy, Debug)]

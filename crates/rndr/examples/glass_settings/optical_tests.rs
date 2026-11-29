@@ -579,13 +579,24 @@ fn gpu_shared_material_presets_light_absorption_and_opaque() {
                         per_surface[j] += 1;
                     }
                 }
-                assert!(SURFACES.iter().any(|s| rect(
-                    s.rect.x - 1.,
-                    s.rect.y - 1.,
-                    s.rect.w + 2.,
-                    s.rect.h + 2.
-                )
-                .contains(x, y)));
+                // The declarative focus card's shadow follows the light too.
+                let reach = rndr::Material::glass()
+                    .bevel(12.)
+                    .resolve(None)
+                    .shadow_reach();
+                let f = FOCUS.surface.rect;
+                assert!(
+                    SURFACES.iter().any(|s| rect(
+                        s.rect.x - 1.,
+                        s.rect.y - 1.,
+                        s.rect.w + 2.,
+                        s.rect.h + 2.
+                    )
+                    .contains(x, y))
+                        || rect(f.x - reach, f.y - reach, f.w + 2. * reach, f.h + 2. * reach)
+                            .contains(x, y),
+                    "light changed a pixel beyond the glass and its shadow at {x},{y}"
+                );
             }
         }
         assert!(

@@ -407,6 +407,14 @@ mod tests {
                 let i = ((y * (W * scale) as usize + x) * 4) as usize;
                 [rgba[i], rgba[i + 1], rgba[i + 2]]
             };
+            let reach = Material::glass().bevel(20.).resolve(None).shadow_reach();
+            let shadow = rect(
+                BODY[0] - reach,
+                BODY[1] - reach,
+                BODY[2] + 2. * reach,
+                BODY[3] + 2. * reach,
+            );
+            let mut shadowed = 0;
             let mut bent = 0;
             let mut scattered = 0;
             let mut reflected = 0;
@@ -428,9 +436,16 @@ mod tests {
                     let (px, py) = (x as f32 / scale, y as f32 / scale);
                     let extent = rect(BODY[0] - 1., BODY[1] - 1., BODY[2] + 2., BODY[3] + 2.);
                     if !extent.contains(px, py) {
+                        // Unlit glass casts no shadow; lit glass may only darken
+                        // the backdrop, and only within its shadow's reach.
                         assert_eq!(g, p);
                         assert_eq!(r, p);
-                        assert_eq!(l, p);
+                        if shadow.contains(px, py) {
+                            assert!(l.iter().zip(p).all(|(l, p)| *l <= p), "{x},{y}");
+                            shadowed += usize::from(l != p);
+                        } else {
+                            assert_eq!(l, p);
+                        }
                     } else if py < BODY[1] + 18. {
                         bent += usize::from(g[0].abs_diff(p[0]) > 25);
                         reflected += usize::from(l[0].abs_diff(g[0]) > 5);
@@ -448,6 +463,10 @@ mod tests {
             assert!(
                 bent > 100 && reflected > 100 && scattered > 100,
                 "scale={scale}: bend={bent}, reflect={reflected}, scatter={scattered}"
+            );
+            assert!(
+                shadowed > 100,
+                "scale={scale}: lit glass must cast a shadow"
             );
             assert!(
                 rough_contrast < polished_contrast / 2,

@@ -378,6 +378,18 @@ fn gpu_material_live_backdrop_confined_foreground_and_capture_order() {
     let mut outside = 0usize;
     let mut labels = 0usize;
     let mut changed = 0usize;
+    let mut shadowed = 0usize;
+    let reach = rndr::Material::glass()
+        .bevel(12.)
+        .resolve(None)
+        .shadow_reach();
+    let focus = FOCUS.surface.rect;
+    let focus_shadow = rect(
+        focus.x - reach,
+        focus.y - reach,
+        focus.w + 2.0 * reach,
+        focus.h + 2.0 * reach,
+    );
     for scale in [1.0, 2.0] {
         for light in [false, true] {
             let mut app = fixture();
@@ -454,10 +466,17 @@ fn gpu_material_live_backdrop_confined_foreground_and_capture_order() {
                             )
                             .contains(point[0], point[1])
                         });
-                        // The material slider itself moves, so exclude its bounds.
-                        if !near_surface
-                            && !rect(68.0, 596.0, 624.0, 40.0).contains(point[0], point[1])
-                        {
+                        let slider = rect(68.0, 596.0, 624.0, 40.0).contains(point[0], point[1]);
+                        // The declarative focus card casts its shadow outward;
+                        // around it the backdrop may only darken.
+                        if !near_surface && !slider && focus_shadow.contains(point[0], point[1]) {
+                            let (a, b) = (&image.rgba[i..i + 3], &reference.rgba[i..i + 3]);
+                            assert!(
+                                a.iter().zip(b).all(|(a, b)| a <= b),
+                                "shadow brightened the backdrop at {point:?}: {a:?} vs {b:?}"
+                            );
+                            shadowed += usize::from(a != b);
+                        } else if !near_surface && !slider {
                             assert_eq!(
                                 &image.rgba[i..i + 4],
                                 &reference.rgba[i..i + 4],
@@ -608,7 +627,8 @@ fn gpu_material_live_backdrop_confined_foreground_and_capture_order() {
         "missing independent glyph coverage samples: {labels}"
     );
     assert!(changed > 10000);
-    eprintln!("GPU acceptance: outside pixels={outside}, independently composited sharp label pixels={labels}, tuning-changed pixels={changed}; 4 appearance/scale combinations, 12 saved scenes");
+    assert!(shadowed > 100, "focus glass must cast a shadow: {shadowed}");
+    eprintln!("GPU acceptance: outside pixels={outside}, shadowed pixels={shadowed}, independently composited sharp label pixels={labels}, tuning-changed pixels={changed}; 4 appearance/scale combinations, 12 saved scenes");
 }
 
 #[path = "optical_tests.rs"]
