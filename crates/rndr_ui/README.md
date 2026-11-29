@@ -142,6 +142,17 @@ focus target. Both trap Tab, dismiss on Escape, and return focus to their anchor
 when eligible. An outside press closes a popover but does not close a dialog.
 Use `close` to retain state and `destroy` to remove the overlay subtree.
 
+`Sidebar` mounts a titled navigation panel: `SidebarSection`s of
+`NavigationRow`s with optional leading icons, plus footer rows pinned to the
+bottom. Selection is host-owned, as on `NavigationRow`: activating a row
+requests its `HostIntent`, and the app calls `SidebarHandle::select`. On
+glass, rows stay clear and selection is a lighter glass pill that glides
+between rows, across sections and into the footer; with reduced transparency
+or high contrast the panel and rows use their opaque fills and the selection
+bar. Re-mounting updates labels, icons, intents and selection in place; adding,
+removing or reordering items rebuilds the rows. Run
+`cargo run -p rndr --features ui --example sidebar`.
+
 Run `cargo run -p rndr --features ui --example desktop_widgets`. Scroll Field
 Notes underneath the toolbar; use **F6** to toggle transparency and **F7** to
 change light/dark without moving focus. The gear opens the modal preferences;

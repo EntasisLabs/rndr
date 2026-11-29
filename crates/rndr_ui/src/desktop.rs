@@ -1,7 +1,10 @@
 //! Retained desktop controls and settings compositions. All input goes through UiPlugin.
+mod sidebar;
 use crate::lifecycle::{find_keyed_child, require_layout_parent};
 use crate::{Corner, Space, Token, Typography, UiError, UiId, UiRecipe, UiStyle, UiTheme};
 use rndr_core::*;
+pub(crate) use sidebar::sync as sidebar_sync;
+pub use sidebar::{Sidebar, SidebarHandle, SidebarItem, SidebarProps, SidebarSection};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Family {
@@ -9,6 +12,7 @@ enum Family {
     Search,
     Row,
     Section,
+    Sidebar,
 }
 #[derive(Clone, Copy)]
 struct Keyed(UiId, Family);

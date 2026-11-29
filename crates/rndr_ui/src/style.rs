@@ -537,6 +537,16 @@ fn surface_paint(
     }
 }
 
+/// Whether `entity`'s [`SurfaceAppearance`] currently draws glass rather than
+/// its opaque fallback: not high contrast and transparency not reduced.
+pub(crate) fn glass_active(world: &World, entity: Entity, theme: &UiTheme) -> bool {
+    matches!(
+        world.get::<SurfaceAppearance>(entity),
+        Some(SurfaceAppearance::Glass { .. })
+    ) && theme.contrast != Contrast::High
+        && world.resource::<Transparency>() != Some(&Transparency::Reduced)
+}
+
 /// Preview control host-plane inheritance with the same ownership/cascade
 /// as the style pass, including in-place appearance and theme updates.
 pub(crate) fn background_at(world: &World, entity: Entity, theme: &UiTheme) -> Option<Color> {

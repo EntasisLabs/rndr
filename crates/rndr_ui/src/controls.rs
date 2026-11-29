@@ -81,6 +81,23 @@ pub struct NavigationMeta {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct QuietSelection;
 impl Component for QuietSelection {}
+/// On a [`NavigationRow`] root over active glass: transparent at rest and when
+/// selected (the host draws selection, such as a glass pill), a translucent
+/// ink tint on hover and press, and no edge bar. Set and cleared by the host
+/// as its glass turns on and off; ignored in high contrast.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct GlassRow;
+impl Component for GlassRow {}
+/// On a [`NavigationRow`] root: a glyph in a fixed-width cell before the
+/// label, so labels line up whatever each glyph's width. The accessible name
+/// stays the label.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct LeadingIcon(pub Icon);
+impl Component for LeadingIcon {}
+/// Width of a [`LeadingIcon`] cell, in logical points.
+const ICON_CELL: f32 = 26.0;
+/// Leading text inset of a control label.
+const LABEL_INSET: f32 = 6.0;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
     Button,
@@ -100,6 +117,8 @@ struct Control {
     face: Entity,
     label: Entity,
     secondary: Option<Entity>,
+    /// Navigation leading glyph cell, shown with [`LeadingIcon`].
+    icon: Option<Entity>,
     /// Navigation selection bar: a shape cue, not color alone.
     indicator: Option<Entity>,
 }
@@ -318,7 +337,7 @@ fn mount_control(
         world.insert(
             label,
             LabelBox {
-                inset_x: 6.0,
+                inset_x: LABEL_INSET,
                 inset_y: 2.0,
                 min_height: 0.0,
             },
@@ -342,6 +361,33 @@ fn mount_control(
         } else {
             None
         };
+        let icon = (kind == Kind::Navigation).then(|| {
+            // Absolute in the face, on the label's first line. Icon glyphs
+            // fill the top of the line box, so drop them to the cap-height
+            // centre of the text beside them.
+            let cell = world.spawn((
+                Layout {
+                    width: Size::Px(ICON_CELL),
+                    ..Layout::column()
+                },
+                Absolute {
+                    left: Some(LABEL_INSET),
+                    top: Some(1.5),
+                    ..Default::default()
+                },
+                Label::new(""),
+                LabelBox {
+                    inset_x: 0.0,
+                    inset_y: 2.0,
+                    min_height: 0.0,
+                },
+                OwnedBy(root),
+                ResolvedColor,
+            ));
+            world.insert(cell, Hidden);
+            set_parent(world, cell, face);
+            cell
+        });
         let indicator = (kind == Kind::Navigation).then(|| {
             const BAR_WIDTH: f32 = 3.0;
             let bar = world.spawn((
@@ -377,6 +423,7 @@ fn mount_control(
                 face,
                 label,
                 secondary,
+                icon,
                 indicator,
             },
         );
@@ -1060,6 +1107,9 @@ pub(crate) fn resolve_controls(world: &mut World) {
             },
             Corner::FocusGap,
         );
+        let glass_row = c.kind == Kind::Navigation
+            && world.has::<GlassRow>(root)
+            && theme.contrast != crate::Contrast::High;
         // Quiet controls inherit the host plane at rest, rather than painting
         // canvas-colored tiles into content/raised surfaces. HC keeps explicit
         // boundaries; selected markers and independent focus are unchanged.
@@ -1086,13 +1136,24 @@ pub(crate) fn resolve_controls(world: &mut World) {
             })
             .into()
         };
+        let face: UiColor = if glass_row {
+            // Glass shows through; interaction tints it with the ink colour.
+            let tint = if pressed && c.props.enabled {
+                0.14
+            } else if hover && c.props.enabled {
+                0.08
+            } else {
+                0.0
+            };
+            UiColor::Explicit(theme.color(Token::Text).with_alpha(tint))
+        } else if quiet_idle {
+            idle_plane
+        } else {
+            fill.into()
+        };
+        let border = if glass_row { face } else { border };
         background(world, c.border, border, Corner::Control);
-        background(
-            world,
-            c.face,
-            if quiet_idle { idle_plane } else { fill.into() },
-            Corner::ControlFace,
-        );
+        background(world, c.face, face, Corner::ControlFace);
         world.get_mut::<UiRecipe>(c.face).unwrap().0.padding =
             Some(if theme.density == crate::Density::Comfortable {
                 crate::Space::X2
@@ -1135,8 +1196,8 @@ pub(crate) fn resolve_controls(world: &mut World) {
             );
         }
         if let Some(bar) = c.indicator {
-            let quiet =
-                world.has::<QuietSelection>(root) && theme.contrast != crate::Contrast::High;
+            let quiet = (world.has::<QuietSelection>(root) || glass_row)
+                && theme.contrast != crate::Contrast::High;
             if selected && !quiet {
                 world.remove::<Hidden>(bar);
                 background(world, bar, Token::Accent, Corner::Compact);
@@ -1157,18 +1218,40 @@ pub(crate) fn resolve_controls(world: &mut World) {
             .map(|label| label.text.clone())
             .unwrap_or_default();
         crate::inputs::sync_truncation_tooltip(world, root, c.label, &shown);
+        let typography = if c.kind == Kind::Source {
+            Typography::Emphasis
+        } else {
+            Typography::Label
+        };
         world.insert(
             c.label,
             UiRecipe(UiStyle {
                 foreground: Some(ink.into()),
-                typography: Some(if c.kind == Kind::Source {
-                    Typography::Emphasis
-                } else {
-                    Typography::Label
-                }),
+                typography: Some(typography),
                 ..UiStyle::default()
             }),
         );
+        if let Some(cell) = c.icon {
+            let glyph = world.get::<LeadingIcon>(root).map(|i| i.0);
+            if let Some(glyph) = glyph {
+                world.get_mut::<Label>(cell).unwrap().text = glyph.scalar().to_string();
+                world.insert(
+                    cell,
+                    UiRecipe(UiStyle {
+                        foreground: Some(ink.into()),
+                        typography: Some(typography),
+                        ..UiStyle::default()
+                    }),
+                );
+                world.remove::<Hidden>(cell);
+            } else {
+                world.insert(cell, Hidden);
+            }
+            let inset = LABEL_INSET + if glyph.is_some() { ICON_CELL } else { 0.0 };
+            if let Some(b) = world.get_mut::<LabelBox>(c.label) {
+                b.inset_x = inset;
+            }
+        }
         let l = world.get_mut::<Layout>(root).unwrap();
         l.min_height = theme.target_min();
         l.min_width = theme.target_min();

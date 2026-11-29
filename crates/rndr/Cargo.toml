@@ -87,6 +87,10 @@ name = "desktop_widgets"
 required-features = ["ui"]
 
 [[example]]
+name = "sidebar"
+required-features = ["ui"]
+
+[[example]]
 name = "structured_gallery"
 required-features = ["observe", "parley"]
 

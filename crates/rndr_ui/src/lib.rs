@@ -37,8 +37,8 @@ pub mod tree;
 pub mod window_controls;
 pub use composition::{section_layout, WorkspaceLayout};
 pub use desktop::{
-    SearchField, SearchHandle, SettingsHandle, SettingsRow, SettingsSection, Switch, SwitchChanged,
-    SwitchHandle,
+    SearchField, SearchHandle, SettingsHandle, SettingsRow, SettingsSection, Sidebar,
+    SidebarHandle, SidebarItem, SidebarProps, SidebarSection, Switch, SwitchChanged, SwitchHandle,
 };
 pub use overlays::{Dialog, OverlayClosed, OverlayHandle, Popover};
 use rndr_core::{App, Layout, Plugin, Schedule, Size};
@@ -114,6 +114,8 @@ impl Plugin for UiPlugin {
         app.add_system(Schedule::Layout, diff::styles);
         app.add_system(Schedule::Layout, tree::styles);
         app.add_system(Schedule::Layout, data::styles);
+        // Before controls resolve, so rows pick up glass treatment this frame.
+        app.add_system(Schedule::Layout, desktop::sidebar_sync);
         app.add_system(Schedule::Layout, controls::resolve_controls);
         app.add_system(Schedule::Layout, selection::styles);
         app.add_system(Schedule::Layout, menu::styles);
