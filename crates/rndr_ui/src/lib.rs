@@ -37,11 +37,12 @@ pub mod tree;
 pub mod window_controls;
 pub use composition::{section_layout, WorkspaceLayout};
 pub use desktop::{
-    Accordion, AccordionHandle, AccordionSection, AccordionToggled, Badge, BadgeTone,
-    DisplayHandle, FeedbackHandle, Keybind, ProgressBar, ProgressRing, RadioGroup, RadioHandle,
-    SearchField, SearchHandle, SettingsHandle, SettingsRow, SettingsSection, Sidebar,
-    SidebarHandle, SidebarItem, SidebarProps, SidebarSection, Skeleton, Spinner, Switch,
-    SwitchChanged, SwitchHandle,
+    Accordion, AccordionHandle, AccordionSection, AccordionToggled, Badge, BadgeTone, Composer,
+    ComposerHandle, ComposerSubmitted, DisplayHandle, FeedbackHandle, Keybind, ProgressBar,
+    ProgressRing, RadioGroup, RadioHandle, SearchField, SearchHandle, SegmentedControl,
+    SegmentedHandle, SettingsHandle, SettingsRow, SettingsSection, Sidebar, SidebarHandle,
+    SidebarItem, SidebarProps, SidebarSection, Skeleton, Spinner, Switch, SwitchChanged,
+    SwitchHandle,
 };
 pub use desktop::{
     ComboBox, ComboBoxChanged, ComboBoxHandle, ComboOption, HoverCard, HoverCardHandle,
@@ -137,6 +138,8 @@ impl Plugin for UiPlugin {
         app.add_system(Schedule::Layout, desktop::display_sync);
         app.add_system(Schedule::Layout, desktop::radio_sync);
         app.add_system(Schedule::Layout, desktop::accordion_sync);
+        app.add_system(Schedule::Layout, desktop::segmented_sync);
+        app.add_system(Schedule::Layout, desktop::composer_sync);
         app.add_system(Schedule::Layout, overlays::styles);
         app.add_system(Schedule::Layout, palette::place);
         app.add_system(Schedule::Layout, desktop::previews_place);

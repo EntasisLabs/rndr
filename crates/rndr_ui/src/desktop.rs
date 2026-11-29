@@ -1,8 +1,10 @@
 //! Retained desktop controls and settings compositions. All input goes through UiPlugin.
 mod accordion;
 mod combo;
+mod composer;
 mod display;
 mod previews;
+mod segmented;
 pub(crate) use combo::drive as combo_drive;
 pub use combo::{ComboBox, ComboBoxChanged, ComboBoxHandle, ComboOption};
 pub(crate) use previews::{
@@ -16,6 +18,8 @@ use crate::lifecycle::{find_keyed_child, require_layout_parent};
 use crate::{Corner, Space, Token, Typography, UiError, UiId, UiRecipe, UiStyle, UiTheme};
 pub(crate) use accordion::sync as accordion_sync;
 pub use accordion::{Accordion, AccordionHandle, AccordionSection, AccordionToggled};
+pub(crate) use composer::sync as composer_sync;
+pub use composer::{Composer, ComposerHandle, ComposerSubmitted};
 pub(crate) use display::sync as display_sync;
 pub use display::{Badge, BadgeTone, DisplayHandle, Keybind};
 pub(crate) use feedback::sync as feedback_sync;
@@ -23,6 +27,8 @@ pub use feedback::{FeedbackHandle, ProgressBar, ProgressRing, Skeleton, Spinner}
 pub(crate) use radio::sync as radio_sync;
 pub use radio::{RadioGroup, RadioHandle};
 use rndr_core::*;
+pub(crate) use segmented::sync as segmented_sync;
+pub use segmented::{SegmentedControl, SegmentedHandle};
 pub(crate) use sidebar::sync as sidebar_sync;
 pub use sidebar::{Sidebar, SidebarHandle, SidebarItem, SidebarProps, SidebarSection};
 
@@ -41,6 +47,8 @@ enum Family {
     Keybind,
     Radio,
     Accordion,
+    Segmented,
+    Composer,
 }
 #[derive(Clone, Copy)]
 struct Keyed(UiId, Family);

@@ -182,6 +182,17 @@ once collapsed. Header clicks toggle a section and report `AccordionToggled`;
 `set_open` is silent. Pass `single` to keep at most one section open. Run
 `cargo run -p rndr --features ui --example choices`.
 
+`SegmentedControl` puts a few options in a glass capsule with a lighter pill
+that glides to the selected one. It is a `RadioGroup` underneath: the same
+`SelectionProps`, `SelectOption` and `SelectionChange` contract, one Tab stop
+and wrapping arrow keys. The capsule sizes to its segments one frame after
+they lay out. `Composer` is a message field and a round send button in a glass
+capsule: Enter or the button sends the draft as `ComposerSubmitted` and clears
+it, and a blank draft cannot be sent. Like any shadow, glass shadows are
+clipped by their parent, so give these surfaces a little room. Run
+`cargo run -p rndr --features ui --example workspace_mock` for the full
+workspace screen built from these components.
+
 Run `cargo run -p rndr --features ui --example desktop_widgets`. Scroll Field
 Notes underneath the toolbar; use **F6** to toggle transparency and **F7** to
 change light/dark without moving focus. The gear opens the modal preferences;

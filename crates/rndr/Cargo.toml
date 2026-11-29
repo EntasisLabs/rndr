@@ -107,6 +107,10 @@ name = "choices"
 required-features = ["ui"]
 
 [[example]]
+name = "workspace_mock"
+required-features = ["ui"]
+
+[[example]]
 name = "structured_gallery"
 required-features = ["observe", "parley"]
 
