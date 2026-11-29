@@ -2,7 +2,8 @@
 //! `Sidebar`, a `SegmentedControl`, skeleton lines and a `Composer`, over a
 //! wave backdrop. Click around, or Tab and use the arrow keys.
 //!
-//! `--capture PATH` writes a 2x PNG; `--reduced` uses the opaque fallback.
+//! `--capture PATH` writes a 2x PNG; `--reduced` uses the opaque fallback;
+//! `--hover X,Y` places the pointer before capturing.
 use rndr::ui::{
     self,
     controls::{host_intent, HostIntent},
@@ -267,8 +268,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         app.world_mut().insert_resource(Transparency::Reduced);
     }
     if let Some(i) = args.iter().position(|a| a == "--capture") {
+        let clock = std::sync::Arc::new(ManualClock::new());
+        app.set_clock(clock.clone());
         for _ in 0..3 {
             app.update();
+        }
+        // `--hover X,Y` places the pointer (logical points) before capturing.
+        let hover = args
+            .iter()
+            .position(|a| a == "--hover")
+            .and_then(|i| args.get(i + 1))
+            .and_then(|v| v.split_once(','))
+            .and_then(|(x, y)| Some([x.parse().ok()?, y.parse().ok()?]));
+        if let Some(p) = hover {
+            app.world_mut()
+                .resource_mut::<Input>()
+                .unwrap()
+                .pointer
+                .position = p;
+            // Let the hover fill finish fading in.
+            for _ in 0..20 {
+                clock.advance(std::time::Duration::from_millis(16));
+                app.update();
+            }
         }
         let frame = rndr_paint::frame(&mut app);
         let mut exporter = rndr::Exporter::new()?;

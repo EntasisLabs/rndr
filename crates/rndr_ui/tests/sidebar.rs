@@ -210,3 +210,48 @@ fn updates_keep_rows_in_place_and_structure_changes_rebuild() {
     assert!(!app.world().is_alive(s.root));
     assert!(children_of(app.world(), host).is_empty());
 }
+
+#[test]
+fn glass_hover_is_one_soft_capsule_tint_and_solid_rows_keep_their_corners() {
+    let (mut app, _, s) = setup(Some(1));
+    let settings = row(&app, s, 9);
+    let r = *app.world().get::<Rect>(settings).unwrap();
+    app.world_mut()
+        .resource_mut::<Input>()
+        .unwrap()
+        .pointer
+        .position = [r.x + 20., r.y + r.h / 2.];
+    app.update();
+    app.update();
+    let w = app.world();
+    let tint = w.get::<Color>(settings).unwrap();
+    assert!(
+        tint.a > 0.0 && tint.a < 0.1,
+        "a soft tint on the row: {tint:?}"
+    );
+    assert_eq!(
+        w.get::<Radius>(settings).map(|r| r.0),
+        Some(r.h * 0.5),
+        "capsule"
+    );
+    // Everything inside the row stays clear: no stacked tints.
+    let mut inner = children_of(w, settings);
+    let mut i = 0;
+    while i < inner.len() {
+        inner.extend(children_of(w, inner[i]));
+        i += 1;
+    }
+    assert!(inner
+        .iter()
+        .filter_map(|e| w.get::<Color>(*e))
+        .all(|c| c.a == 0.0));
+
+    // Without glass the row is a normal control again, with its own corner.
+    app.world_mut().insert_resource(Transparency::Reduced);
+    app.update();
+    app.update();
+    assert_ne!(
+        app.world().get::<Radius>(settings).map(|r| r.0),
+        Some(r.h * 0.5)
+    );
+}

@@ -84,8 +84,9 @@ pub struct QuietSelection;
 #[allow(deprecated)]
 impl Component for QuietSelection {}
 /// On a [`NavigationRow`] root over active glass: transparent at rest and when
-/// selected (the host draws selection, such as a glass pill), a translucent
-/// ink tint on hover and press. Set and cleared by the host
+/// selected (the host draws selection, such as a glass pill), and a soft ink
+/// tint over the whole row on hover and press, shaped like that pill. Set and
+/// cleared by the host
 /// as its glass turns on and off; ignored in high contrast.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct GlassRow;
@@ -1063,16 +1064,48 @@ pub(crate) fn resolve_controls(world: &mut World) {
         // rings let controls sit on any host surface without canvas seams.
         let transparent = crate::Surface::Transparent.fill();
         let ring = focused == Some(root) && crate::style::focus_visible(world);
-        background(
-            world,
-            root,
-            if ring {
-                Token::Focus.into()
+        let glass_row = c.kind == Kind::Navigation
+            && world.has::<GlassRow>(root)
+            && theme.contrast != crate::Contrast::High;
+        if glass_row && !ring {
+            // On glass, hover and press are one soft tint over the whole row,
+            // shaped like the host's selection pill: a capsule with
+            // continuous corners. The inner layers stay clear.
+            let tint = if pressed && c.props.enabled {
+                0.10
+            } else if hover && c.props.enabled {
+                0.06
             } else {
-                transparent
-            },
-            Corner::FocusRing,
-        );
+                0.0
+            };
+            world.insert(
+                root,
+                UiRecipe(UiStyle {
+                    background: Some(UiColor::Explicit(theme.color(Token::Text).with_alpha(tint))),
+                    ..UiStyle::default()
+                }),
+            );
+            if let Some(r) = world.get::<Rect>(root).copied() {
+                world.insert(root, Radius(r.h * 0.5));
+            }
+            world.insert(root, CornerSmoothing::CONTINUOUS);
+        } else {
+            // Leaving glass: drop the capsule so the focus-ring corner returns.
+            if c.kind == Kind::Navigation && world.has::<CornerSmoothing>(root) {
+                world.remove::<CornerSmoothing>(root);
+                world.remove::<Radius>(root);
+            }
+            background(
+                world,
+                root,
+                if ring {
+                    Token::Focus.into()
+                } else {
+                    transparent
+                },
+                Corner::FocusRing,
+            );
+        }
         background(
             world,
             c.gap,
@@ -1083,9 +1116,6 @@ pub(crate) fn resolve_controls(world: &mut World) {
             },
             Corner::FocusGap,
         );
-        let glass_row = c.kind == Kind::Navigation
-            && world.has::<GlassRow>(root)
-            && theme.contrast != crate::Contrast::High;
         // Quiet controls inherit the host plane at rest, rather than painting
         // canvas-colored tiles into content/raised surfaces. HC keeps explicit
         // boundaries; selected markers and independent focus are unchanged.
@@ -1113,15 +1143,8 @@ pub(crate) fn resolve_controls(world: &mut World) {
             .into()
         };
         let face: UiColor = if glass_row {
-            // Glass shows through; interaction tints it with the ink colour.
-            let tint = if pressed && c.props.enabled {
-                0.14
-            } else if hover && c.props.enabled {
-                0.08
-            } else {
-                0.0
-            };
-            UiColor::Explicit(theme.color(Token::Text).with_alpha(tint))
+            // The row itself carries the tint; the face lets glass show through.
+            transparent
         } else if quiet_idle {
             idle_plane
         } else {
