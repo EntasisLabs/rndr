@@ -469,6 +469,8 @@ pub(crate) struct SceneGpu {
     sprite_cap: u64,
     quad_cap: u64,
     optical: Mutex<crate::optical_material::OpticalGpu>,
+    /// Reused effect backdrop textures, one per target size and format.
+    backdrops: Mutex<Vec<BackdropTexture>>,
     meshes: MeshCache,
     images: HashMap<u64, GpuImage>,
     image_bytes: u64,
@@ -611,6 +613,7 @@ impl SceneGpu {
             sprite_cap: 256,
             quad_cap: 256,
             optical: Mutex::default(),
+            backdrops: Mutex::default(),
             meshes: MeshCache::new(16_384),
             images: HashMap::new(),
             image_bytes: 0,
@@ -1906,22 +1909,32 @@ impl SceneGpu {
             .filter(|_| wants_backdrop)
             .filter(|texture| texture.usage().contains(wgpu::TextureUsages::COPY_SRC))
             .map(|texture| {
-                let copy = self.device.create_texture(&wgpu::TextureDescriptor {
-                    label: Some("effect-backdrop"),
-                    size: texture.size(),
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format: texture.format(),
-                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                    view_formats: &[],
-                });
-                encoder.copy_texture_to_texture(
-                    texture.as_image_copy(),
-                    copy.as_image_copy(),
-                    texture.size(),
-                );
-                copy.create_view(&wgpu::TextureViewDescriptor::default())
+                let size = texture.size();
+                // App effects may sample anywhere; node glass only near itself.
+                let region = match effect.source {
+                    EffectSource::App { .. } => Some([0, 0, size.width, size.height]),
+                    EffectSource::Material(_) => {
+                        material_backdrop_region(effect.rect, env.scale, [size.width, size.height])
+                    }
+                };
+                let view = self.backdrop_texture(texture);
+                if let Some([x, y, w, h]) = region {
+                    let at = wgpu::Origin3d { x, y, z: 0 };
+                    let mut src = texture.as_image_copy();
+                    src.origin = at;
+                    let mut dst = view.0.as_image_copy();
+                    dst.origin = at;
+                    encoder.copy_texture_to_texture(
+                        src,
+                        dst,
+                        wgpu::Extent3d {
+                            width: w,
+                            height: h,
+                            depth_or_array_layers: 1,
+                        },
+                    );
+                }
+                view.1
             });
         let format = texture.map_or(self.format, |texture| texture.format());
         let mut cx = EffectContext {
@@ -1952,6 +1965,41 @@ impl SceneGpu {
                 .draw_material(&mut cx, material),
             EffectSource::App { .. } => env.effects.unwrap().run(id, &mut cx),
         }
+    }
+
+    /// A reusable backdrop texture matching `target`. Commands in one encoder
+    /// run in order, so a later effect's copy never disturbs an earlier draw.
+    fn backdrop_texture(&self, target: &wgpu::Texture) -> (wgpu::Texture, wgpu::TextureView) {
+        let mut cache = self.backdrops.lock().unwrap();
+        let (size, format) = (target.size(), target.format());
+        if let Some(i) = cache
+            .iter()
+            .position(|b| b.texture.size() == size && b.texture.format() == format)
+        {
+            let hit = cache.remove(i);
+            let out = (hit.texture.clone(), hit.view.clone());
+            cache.push(hit);
+            return out;
+        }
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("effect-backdrop"),
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        if cache.len() >= BACKDROP_TEXTURES {
+            cache.remove(0);
+        }
+        cache.push(BackdropTexture {
+            texture: texture.clone(),
+            view: view.clone(),
+        });
+        (texture, view)
     }
 
     fn geom_pipes(&self, clipped: bool) -> &GeomPipes {
@@ -2720,6 +2768,32 @@ fn plan_color_view(plan: &Plan) -> Option<wgpu::TextureView> {
 }
 
 /// Project an effect to pixels, dropping it if its clip is empty.
+/// Most reused backdrop textures kept, least recently used first out.
+const BACKDROP_TEXTURES: usize = 4;
+
+struct BackdropTexture {
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+}
+
+/// What node glass at `rect` (target pixels) can sample from its backdrop:
+/// the refraction offset is clamped to 64 logical points, and the horizontal
+/// blur pass covers the surface plus `OpticalMaterial::support` and reads a
+/// 20-point kernel beyond that. `None` when the region is off the target.
+fn material_backdrop_region(rect: [f32; 4], scale: f32, size: [u32; 2]) -> Option<[u32; 4]> {
+    let support = rndr_core::optical_material::OpticalMaterial::default().support();
+    let margin = (support + 20.0 + 1.0) * scale;
+    let x0 = (rect[0] - margin).floor().clamp(0.0, size[0] as f32) as u32;
+    let y0 = (rect[1] - margin).floor().clamp(0.0, size[1] as f32) as u32;
+    let x1 = (rect[0] + rect[2] + margin)
+        .ceil()
+        .clamp(0.0, size[0] as f32) as u32;
+    let y1 = (rect[1] + rect[3] + margin)
+        .ceil()
+        .clamp(0.0, size[1] as f32) as u32;
+    (x1 > x0 && y1 > y0).then_some([x0, y0, x1 - x0, y1 - y0])
+}
+
 fn effect_draw(
     source: EffectSource,
     rect: rndr_core::Rect,
@@ -3943,6 +4017,25 @@ mod tests {
     use std::f32::consts::PI;
 
     use super::*;
+
+    #[test]
+    fn glass_backdrop_copy_covers_refraction_and_blur_reach_only() {
+        let size = [2000, 1200];
+        // 100x50 px glass at 2x: 106 pt of margin is 212 px each side.
+        let r = material_backdrop_region([800.0, 500.0, 100.0, 50.0], 2.0, size).unwrap();
+        assert_eq!(r, [588, 288, 524, 474]);
+        let full = (size[0] * size[1]) as f32;
+        assert!(((r[2] * r[3]) as f32) < full * 0.11);
+        // Clamped to the target, and empty when wholly off it.
+        assert_eq!(
+            material_backdrop_region([-10.0, -10.0, 40.0, 40.0], 1.0, size),
+            Some([0, 0, 136, 136])
+        );
+        assert_eq!(
+            material_backdrop_region([5000.0, 0.0, 10.0, 10.0], 1.0, size),
+            None
+        );
+    }
 
     #[test]
     fn rotated_glyphs_use_outlines_and_a_linear_fallback() {
