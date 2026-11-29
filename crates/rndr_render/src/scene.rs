@@ -14,7 +14,10 @@
 //! the shape, so a pan does not rebuild the blur, and the viewport clips the
 //! shadow only when the quad is composited.
 
-use std::{collections::HashMap, sync::OnceLock};
+use std::{
+    collections::HashMap,
+    sync::{Mutex, OnceLock},
+};
 
 use rndr_core::World;
 use rndr_paint::{
@@ -339,14 +342,22 @@ struct BackdropDraw {
     jobs: Vec<BlurJob>,
 }
 
-/// An [`Op::EffectSlot`] in target pixels.
+#[derive(Clone, Copy)]
+enum EffectSource {
+    App {
+        id: u64,
+        data: [f32; 4],
+        backdrop: bool,
+    },
+    Material(rndr_paint::MaterialOp),
+}
+
+/// An ordered effect with its destination in target pixels.
 #[derive(Clone, Copy)]
 struct EffectDraw {
-    id: u64,
-    data: [f32; 4],
+    source: EffectSource,
     rect: [f32; 4],
     clip: [u32; 4],
-    backdrop: bool,
 }
 
 /// What [`SceneGpu::execute`] needs to call app effects.
@@ -457,6 +468,7 @@ pub(crate) struct SceneGpu {
     path_cap: u64,
     sprite_cap: u64,
     quad_cap: u64,
+    optical: Mutex<crate::optical_material::OpticalGpu>,
     meshes: MeshCache,
     images: HashMap<u64, GpuImage>,
     image_bytes: u64,
@@ -598,6 +610,7 @@ impl SceneGpu {
             path_cap: 256,
             sprite_cap: 256,
             quad_cap: 256,
+            optical: Mutex::default(),
             meshes: MeshCache::new(16_384),
             images: HashMap::new(),
             image_bytes: 0,
@@ -922,7 +935,27 @@ impl SceneGpu {
                     index += 1;
                 }
                 Op::EffectSlot(slot) => {
-                    if let Some(effect) = effect_draw(slot, scale, width, height) {
+                    let source = EffectSource::App {
+                        id: slot.id,
+                        data: slot.data,
+                        backdrop: slot.backdrop,
+                    };
+                    if let Some(effect) =
+                        effect_draw(source, slot.rect, slot.clip, scale, width, height)
+                    {
+                        out.push(Drawn::Effect(effect));
+                    }
+                    index += 1;
+                }
+                Op::Material(op) => {
+                    if let Some(effect) = effect_draw(
+                        EffectSource::Material(*op),
+                        op.geometry.rect,
+                        op.clip,
+                        scale,
+                        width,
+                        height,
+                    ) {
                         out.push(Drawn::Effect(effect));
                     }
                     index += 1;
@@ -1860,11 +1893,17 @@ impl SceneGpu {
         samples: u32,
         in_layer: bool,
     ) {
-        let Some(effects) = env.effects.filter(|effects| effects.contains(effect.id)) else {
-            return;
+        let (id, data, wants_backdrop) = match effect.source {
+            EffectSource::App { id, data, backdrop } => {
+                if !env.effects.is_some_and(|effects| effects.contains(id)) {
+                    return;
+                }
+                (id, data, backdrop)
+            }
+            EffectSource::Material(_) => (0, [0., 0., 0., 1.], true),
         };
         let backdrop = texture
-            .filter(|_| effect.backdrop)
+            .filter(|_| wants_backdrop)
             .filter(|texture| texture.usage().contains(wgpu::TextureUsages::COPY_SRC))
             .map(|texture| {
                 let copy = self.device.create_texture(&wgpu::TextureDescriptor {
@@ -1890,8 +1929,8 @@ impl SceneGpu {
             queue: &self.queue,
             encoder,
             site: EffectSite {
-                id: effect.id,
-                data: effect.data,
+                id,
+                data,
                 rect: effect.rect,
                 clip: effect.clip,
                 scale: env.scale,
@@ -1905,7 +1944,14 @@ impl SceneGpu {
             resolve,
             backdrop: backdrop.as_ref(),
         };
-        effects.run(effect.id, &mut cx);
+        match effect.source {
+            EffectSource::Material(material) => self
+                .optical
+                .lock()
+                .unwrap()
+                .draw_material(&mut cx, material),
+            EffectSource::App { .. } => env.effects.unwrap().run(id, &mut cx),
+        }
     }
 
     fn geom_pipes(&self, clipped: bool) -> &GeomPipes {
@@ -2673,9 +2719,11 @@ fn plan_color_view(plan: &Plan) -> Option<wgpu::TextureView> {
     })
 }
 
-/// `slot` in target pixels, or `None` when its clip is empty or off target.
+/// Project an effect to pixels, dropping it if its clip is empty.
 fn effect_draw(
-    slot: &rndr_paint::EffectSlotOp,
+    source: EffectSource,
+    rect: rndr_core::Rect,
+    clip: Option<rndr_core::Rect>,
     scale: f32,
     width: u32,
     height: u32,
@@ -2686,11 +2734,9 @@ fn effect_draw(
         w: width as f32 / scale,
         h: height as f32 / scale,
     };
-    let (x, y, w, h) = scissor_px(slot.clip.unwrap_or(full), scale, width, height)?;
-    let rect = slot.rect;
+    let (x, y, w, h) = scissor_px(clip.unwrap_or(full), scale, width, height)?;
     Some(EffectDraw {
-        id: slot.id,
-        data: slot.data,
+        source,
         rect: [
             rect.x * scale,
             rect.y * scale,
@@ -2698,7 +2744,6 @@ fn effect_draw(
             rect.h * scale,
         ],
         clip: [x, y, w, h],
-        backdrop: slot.backdrop,
     })
 }
 

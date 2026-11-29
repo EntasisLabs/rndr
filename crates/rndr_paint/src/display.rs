@@ -51,6 +51,21 @@ pub enum Op {
     /// Blur what is already drawn under a rect, from a
     /// [`rndr_core::BackdropBlur`]. Drawn in screen space, like [`Op::Quads`].
     Backdrop(BackdropOp),
+    /// Dielectric surface from a regular layout node with [`rndr_core::Material`].
+    Material(MaterialOp),
+}
+
+/// A material surface projected in screen-space logical points.
+#[derive(Clone, Copy, Debug)]
+pub struct MaterialOp {
+    /// Shape resolved from layout and the node radius.
+    pub geometry: rndr_core::optical_material::RoundedGeometry,
+    /// Parent layout scissor, if any.
+    pub clip: Option<Rect>,
+    /// Optical parameters with scene lighting resolved.
+    pub optics: rndr_core::optical_material::OpticalMaterial,
+    /// Surface opacity, applied to the optical contribution.
+    pub opacity: f32,
 }
 
 /// A [`rndr_core::BackdropBlur`] after layout, in logical points.

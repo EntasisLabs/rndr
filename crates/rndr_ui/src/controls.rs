@@ -231,7 +231,7 @@ pub(crate) fn owns_entity(world: &World, entity: Entity) -> bool {
     if crate::collections::owns_entity(world, entity) {
         return true;
     }
-    if crate::inputs::owns_entity(world, entity) {
+    if crate::inputs::owns_entity(world, entity) || crate::desktop::owns_entity(world, entity) {
         return true;
     }
     world.has::<OwnedBy>(entity)
@@ -875,6 +875,22 @@ impl Toolbar {
     }
 }
 impl ToolbarHandle {
+    /// Change the toolbar face without changing its children or interaction.
+    /// `None` returns to an unstyled toolbar.
+    pub fn set_appearance(
+        self,
+        world: &mut World,
+        appearance: Option<crate::SurfaceAppearance>,
+    ) -> Result<(), UiError> {
+        self.validate(world)?;
+        if let Some(appearance) = appearance {
+            world.insert(self.root, appearance);
+        } else {
+            world.remove::<crate::SurfaceAppearance>(self.root);
+        }
+        Ok(())
+    }
+
     /// Validate the toolbar's own root, not ownership of its borrowed children.
     pub fn validate(self, world: &World) -> Result<(), UiError> {
         if !world.has::<ToolbarNode>(self.root)
@@ -1183,9 +1199,10 @@ pub(crate) fn resolve_toolbars(world: &mut World) {
             .filter(|e| !world.has::<Hidden>(*e))
             .collect();
         let gaps = 8.0 * children.len().saturating_sub(1) as f32;
+        let padding = world.get::<Layout>(root).map_or(0.0, |l| l.padding);
         // Retain the historical conservative veto, not as a proof of fit.
         // Every tentative row must also pass actual content geometry below.
-        let mut row_budget = gaps;
+        let mut row_budget = gaps + 2.0 * padding;
         let mut known = true;
         let mut content_widths = Vec::new();
         for child in &children {
@@ -1256,6 +1273,8 @@ pub(crate) fn resolve_toolbars(world: &mut World) {
                     content_widths.push((*child, width));
                 }
                 known &= natural.is_finite();
+            } else if let Some(width) = crate::desktop::search_min_width(world, *child) {
+                row_budget += width;
             } else {
                 known = false;
             }
@@ -1312,7 +1331,13 @@ pub(crate) fn resolve_toolbars(world: &mut World) {
                 continue;
             }
             let fits = children.iter().all(|child| {
-                let c = world.get::<Control>(*child).unwrap();
+                let Some(c) = world.get::<Control>(*child) else {
+                    return crate::desktop::search_min_width(world, *child).is_some_and(|min| {
+                        world
+                            .get::<Rect>(*child)
+                            .is_some_and(|rect| rect.w + 0.01 >= min && rect.w.is_finite())
+                    });
+                };
                 let label = world.get::<Label>(c.label).unwrap();
                 let style = world
                     .get::<TextStyle>(c.label)

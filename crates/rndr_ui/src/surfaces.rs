@@ -280,6 +280,22 @@ fn mount(
     Ok(handle)
 }
 impl UiHandle {
+    /// Change appearance without replacing any owned or borrowed entities.
+    /// `None` returns to the component's normal recipe.
+    pub fn set_appearance(
+        self,
+        world: &mut World,
+        appearance: Option<crate::SurfaceAppearance>,
+    ) -> Result<(), UiError> {
+        self.validate(world)?;
+        if let Some(appearance) = appearance {
+            world.insert(self.root, appearance);
+        } else {
+            world.remove::<crate::SurfaceAppearance>(self.root);
+        }
+        Ok(())
+    }
+
     /// Validate generations, content slot and ownership before any update.
     pub fn validate(self, world: &World) -> Result<(), UiError> {
         let n = world.get::<Node>(self.root).ok_or(UiError::Stale)?;

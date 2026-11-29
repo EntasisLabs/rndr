@@ -260,6 +260,9 @@ fn tree_update(world: &World) -> TreeUpdate {
 
 fn platform_node(world: &World, node: &rndr_core::AccessNode) -> Node {
     let mut out = Node::new(role(node.role));
+    if node.role == AccessRole::Dialog {
+        out.set_modal();
+    }
     if node.role == AccessRole::Label {
         if !node.name.is_empty() {
             out.set_value(node.name.clone());
@@ -269,7 +272,11 @@ fn platform_node(world: &World, node: &rndr_core::AccessNode) -> Node {
     }
     if matches!(
         node.role,
-        AccessRole::TextInput | AccessRole::Code | AccessRole::SpinButton | AccessRole::ComboBox
+        AccessRole::TextInput
+            | AccessRole::SearchInput
+            | AccessRole::Code
+            | AccessRole::SpinButton
+            | AccessRole::ComboBox
     ) && !node.value.is_empty()
     {
         out.set_value(node.value.clone());
@@ -464,6 +471,9 @@ fn role(role: AccessRole) -> Role {
         AccessRole::Button => Role::Button,
         AccessRole::Label => Role::Label,
         AccessRole::TextInput => Role::TextInput,
+        AccessRole::SearchInput => Role::SearchInput,
+        AccessRole::Switch => Role::Switch,
+        AccessRole::Dialog => Role::Dialog,
         AccessRole::List => Role::List,
         AccessRole::ListItem => Role::ListItem,
         AccessRole::TabList => Role::TabList,

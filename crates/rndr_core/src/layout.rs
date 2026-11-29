@@ -290,6 +290,16 @@ fn layout_once(world: &mut World) {
             let wanted = world.get::<Rect>(root).copied().unwrap_or_default();
             let height = wanted.h.min(popup.max_height);
             let r = match placement {
+                crate::PopupPlacement::Center => {
+                    let w = width;
+                    let h = height.min(viewport.content_height().max(0.0));
+                    Rect {
+                        x: viewport.insets.left + (viewport.content_width() - w) * 0.5,
+                        y: viewport.insets.top + (viewport.content_height() - h) * 0.5,
+                        w,
+                        h,
+                    }
+                }
                 crate::PopupPlacement::Below => crate::popup_rect(anchor, viewport, width, height),
                 crate::PopupPlacement::At([x, y]) => {
                     let point = Rect {

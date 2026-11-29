@@ -42,6 +42,12 @@ pub enum AccessRole {
     Label,
     /// A [`TextField`], [`Prompt`], or [`crate::Editor`].
     TextInput,
+    /// An editable single-line search query.
+    SearchInput,
+    /// A two-state on/off switch.
+    Switch,
+    /// A modal dialog with a caller-supplied accessible title.
+    Dialog,
     /// A [`List`].
     List,
     /// One pooled [`ListItem`].
@@ -101,7 +107,7 @@ pub enum AccessRole {
 pub struct SelectionAccess {
     /// Projected role.
     pub role: AccessRole,
-    /// Checked state for CheckBox only.
+    /// Checked state for CheckBox or Switch.
     pub checked: Option<bool>,
     /// Expanded state for trigger only.
     pub expanded: Option<bool>,
@@ -654,6 +660,7 @@ fn collect(
             role,
             AccessRole::Button
                 | AccessRole::CheckBox
+                | AccessRole::Switch
                 | AccessRole::ComboBox
                 | AccessRole::Option
                 | AccessRole::ListItem
@@ -699,11 +706,13 @@ fn collect(
         .get::<crate::Semantics>(entity)
         .and_then(|s| s.name.clone())
         .unwrap_or_else(|| match role {
-            AccessRole::TextInput => text_name(world, entity),
+            AccessRole::TextInput | AccessRole::SearchInput => text_name(world, entity),
             _ => visible_text(world, entity),
         });
     let value = match role {
-        AccessRole::TextInput | AccessRole::SpinButton => text_value(world, entity),
+        AccessRole::TextInput | AccessRole::SearchInput | AccessRole::SpinButton => {
+            text_value(world, entity)
+        }
         // A text field projected as a combobox keeps its typed value. A button
         // trigger does not: its name is the summary, and its value stays empty.
         AccessRole::ComboBox if world.has::<TextField>(entity) => text_value(world, entity),
@@ -742,6 +751,7 @@ fn collect(
                     role,
                     AccessRole::Button
                         | AccessRole::TextInput
+                        | AccessRole::SearchInput
                         | AccessRole::SpinButton
                         | AccessRole::List
                         | AccessRole::Tab
@@ -808,11 +818,10 @@ fn role_of(world: &World, entity: Entity) -> Option<AccessRole> {
         return Some(AccessRole::Button);
     }
     if world.has::<TextField>(entity) {
-        if world
-            .get::<AccessMark>(entity)
-            .is_some_and(|mark| mark.0 == AccessRole::SpinButton)
+        if let Some(AccessMark(role @ (AccessRole::SpinButton | AccessRole::SearchInput))) =
+            world.get::<AccessMark>(entity)
         {
-            return Some(AccessRole::SpinButton);
+            return Some(*role);
         }
         return Some(AccessRole::TextInput);
     }

@@ -77,8 +77,13 @@ struct Scratch {
 pub struct OpticalMaterialEffect {
     /// Snapshot owned and updated by the application, outside material scheduling.
     pub state: SharedOpticalScene,
-    uniform: Option<wgpu::Buffer>,
     surfaces: Vec<RoundedGeometry>,
+    gpu: OpticalGpu,
+}
+
+#[derive(Default)]
+pub(crate) struct OpticalGpu {
+    uniform: Option<wgpu::Buffer>,
     pipes: HashMap<(wgpu::TextureFormat, u32), Pipelines>,
     scratch: Option<Scratch>,
 }
@@ -89,10 +94,8 @@ impl OpticalMaterialEffect {
         assert!(surfaces.len() <= 16 && surfaces.iter().all(|s| s.validate()));
         Self {
             state: Default::default(),
-            uniform: None,
             surfaces,
-            pipes: HashMap::new(),
-            scratch: None,
+            gpu: OpticalGpu::default(),
         }
     }
 }
@@ -146,13 +149,13 @@ fn pipeline(device: &wgpu::Device, format: wgpu::TextureFormat, samples: u32) ->
         bind_group_layouts: &[Some(&layout)],
         immediate_size: 0,
     });
-    let make = |entry: &'static str, format, samples| {
+    let make = |vertex, entry: &'static str, format, samples| {
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(entry),
             layout: Some(&pl),
             vertex: wgpu::VertexState {
                 module: &module,
-                entry_point: Some("vs"),
+                entry_point: Some(vertex),
                 compilation_options: Default::default(),
                 buffers: &[],
             },
@@ -180,8 +183,8 @@ fn pipeline(device: &wgpu::Device, format: wgpu::TextureFormat, samples: u32) ->
         })
     };
     Pipelines {
-        glass: make("fs", format, samples),
-        blur: make("fs_blur", wgpu::TextureFormat::Rgba16Float, 1),
+        glass: make("vs", "fs", format, samples),
+        blur: make("vs_blur", "fs_blur", wgpu::TextureFormat::Rgba16Float, 1),
         layout,
         sampler: device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("glass-linear"),
@@ -193,11 +196,7 @@ fn pipeline(device: &wgpu::Device, format: wgpu::TextureFormat, samples: u32) ->
 }
 impl GpuEffect for OpticalMaterialEffect {
     fn draw(&mut self, cx: &mut EffectContext<'_>) {
-        let site = cx.site;
-        let Some(back) = cx.backdrop().cloned() else {
-            return;
-        };
-        if site.data[3] < 0.0 {
+        if cx.backdrop().is_none() || cx.site.data[3] < 0.0 {
             return;
         }
         let state = self.state.lock().unwrap().clone();
@@ -210,26 +209,65 @@ impl GpuEffect for OpticalMaterialEffect {
             .iter()
             .flatten()
             .all(|v| v.is_finite() && v.abs() <= 2048.));
-        {
-            let mut s = self.state.lock().unwrap();
-            s.stats.draws += 1;
-            if !self.pipes.contains_key(&(site.format, site.samples)) {
-                s.stats.pipelines_created += 1;
-            }
-            if self.scratch.as_ref().is_none_or(|s| s.size != site.size) {
-                s.stats.scratch_created += 1;
-            } else {
-                s.stats.scratch_reused += 1;
-            }
-            if self.uniform.is_none() {
-                s.stats.uniform_created += 1;
-            }
+        self.gpu.draw(
+            cx,
+            &state,
+            &self.surfaces,
+            None,
+            &mut self.state.lock().unwrap().stats,
+        );
+    }
+}
+
+impl OpticalGpu {
+    pub(crate) fn draw_material(&mut self, cx: &mut EffectContext<'_>, op: rndr_paint::MaterialOp) {
+        let geometry = RoundedGeometry::new(
+            0.,
+            0.,
+            op.geometry.rect.w,
+            op.geometry.rect.h,
+            op.geometry.radius,
+        );
+        let state = OpticalScene {
+            material: op.optics,
+            ..Default::default()
+        };
+        self.draw(
+            cx,
+            &state,
+            &[geometry],
+            Some(op.opacity),
+            &mut OpticalResourceStats::default(),
+        );
+    }
+
+    fn draw(
+        &mut self,
+        cx: &mut EffectContext<'_>,
+        state: &OpticalScene,
+        surfaces: &[RoundedGeometry],
+        opacity: Option<f32>,
+        stats: &mut OpticalResourceStats,
+    ) {
+        let site = cx.site;
+        let Some(back) = cx.backdrop().cloned() else {
+            return;
+        };
+        let material = state.material;
+        let blur = opacity.is_none() || material.roughness > 0.0;
+        stats.draws += 1;
+        if !self.pipes.contains_key(&(site.format, site.samples)) {
+            stats.pipelines_created += 1;
+        }
+        if self.uniform.is_none() {
+            stats.uniform_created += 1;
         }
         let p = self
             .pipes
             .entry((site.format, site.samples))
             .or_insert_with(|| pipeline(cx.device, site.format, site.samples));
-        if self.scratch.as_ref().is_none_or(|s| s.size != site.size) {
+        if blur && self.scratch.as_ref().is_none_or(|s| s.size != site.size) {
+            stats.scratch_created += 1;
             let texture = cx.device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("shared-glass-horizontal-blur"),
                 size: wgpu::Extent3d {
@@ -251,8 +289,9 @@ impl GpuEffect for OpticalMaterialEffect {
                 _texture: texture,
                 view,
             });
+        } else if blur {
+            stats.scratch_reused += 1;
         }
-        let scratch = &self.scratch.as_ref().unwrap().view;
         let mut values = vec![
             site.rect[0],
             site.rect[1],
@@ -261,7 +300,7 @@ impl GpuEffect for OpticalMaterialEffect {
             site.size[0] as f32,
             site.size[1] as f32,
             site.scale,
-            self.surfaces.len() as f32,
+            surfaces.len() as f32,
         ];
         values.extend(site.data);
         values.extend([
@@ -274,7 +313,7 @@ impl GpuEffect for OpticalMaterialEffect {
             material.ior,
             material.elevation,
             material.light.exposure,
-            0.0,
+            opacity.unwrap_or(-1.0),
         ]);
         values.extend([
             material.absorption[0],
@@ -289,7 +328,7 @@ impl GpuEffect for OpticalMaterialEffect {
             if state.opaque { 1.0 } else { 0.0 },
         ]);
         for i in 0..16 {
-            if let Some(s) = self.surfaces.get(i) {
+            if let Some(s) = surfaces.get(i) {
                 values.extend([
                     s.rect.x + state.offsets[i][0],
                     s.rect.y + state.offsets[i][1],
@@ -335,10 +374,18 @@ impl GpuEffect for OpticalMaterialEffect {
             })
         };
         let horizontal = bind(&back);
+        if !blur {
+            let mut pass = cx.begin_pass();
+            pass.set_pipeline(&p.glass);
+            pass.set_bind_group(0, &horizontal, &[]);
+            pass.draw(0..4, 0..1);
+            return;
+        }
+        let scratch = &self.scratch.as_ref().unwrap().view;
         let vertical = bind(scratch);
         // Render horizontal blur only over the union of surfaces + kernel padding.
         let mut bounds = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
-        for (i, s) in self.surfaces.iter().enumerate() {
+        for (i, s) in surfaces.iter().enumerate() {
             if !state.visible[i] {
                 continue;
             }
@@ -370,10 +417,7 @@ impl GpuEffect for OpticalMaterialEffect {
         if right <= x || bottom <= y {
             return;
         }
-        {
-            let mut s = self.state.lock().unwrap();
-            s.stats.blur_pixels += u64::from(right - x) * u64::from(bottom - y);
-        }
+        stats.blur_pixels += u64::from(right - x) * u64::from(bottom - y);
         {
             let mut pass = cx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("shared-horizontal-glass-blur"),

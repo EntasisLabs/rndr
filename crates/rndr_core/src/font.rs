@@ -1044,7 +1044,7 @@ pub(crate) fn shape_labels(world: &mut World, labels: Vec<crate::Entity>) {
             spans = vec![TextSpan::new(
                 0,
                 source.len(),
-                crate::prompt::placeholder_color(world),
+                crate::prompt::placeholder_color(world, entity),
             )];
         }
         let cursor = world

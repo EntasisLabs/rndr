@@ -2,7 +2,76 @@
 //! geometry, interaction and scheduling; these values never request frames.
 use crate::Rect;
 
-#[derive(Clone, Copy, Debug)]
+/// Glass on an ordinary UI node. RNDR uses its laid-out rectangle and `Radius`,
+/// samples the preceding paint, then paints the node and its children normally.
+/// A solid `Color` on the same node covers the glass; use a transparent fill
+/// or omit it. Rounded rectangles in screen space are the supported geometry.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Material(OpticalMaterial);
+impl crate::Component for Material {}
+
+impl Material {
+    /// Clear dielectric with no tint or absorption. Roughness controls scatter.
+    pub fn glass() -> Self {
+        Self(OpticalMaterial {
+            profile: Profile {
+                width: 16.,
+                rise: 8.,
+                thickness: 8.,
+            },
+            elevation: 18.,
+            absorption: [0.; 3],
+            ..OpticalMaterial::default()
+        })
+    }
+
+    /// Base thickness in logical points (0–32).
+    pub fn thickness(mut self, points: f32) -> Self {
+        self.0.profile.thickness = bounded(points, self.0.profile.thickness, 0., 32.);
+        self
+    }
+
+    /// Bevel width in logical points (0.25–64), with a curved rise of half its width.
+    pub fn bevel(mut self, points: f32) -> Self {
+        self.0.profile.width = bounded(points, self.0.profile.width, 0.25, 64.);
+        self.0.profile.rise = self.0.profile.width * 0.5;
+        self
+    }
+
+    /// Scatter from polished (0) to diffuse (1).
+    pub fn roughness(mut self, amount: f32) -> Self {
+        self.0.roughness = bounded(amount, self.0.roughness, 0., 1.);
+        self
+    }
+
+    /// Refractive index relative to air (1–2.5). At 1 there is no interface bend.
+    pub fn refractive_index(mut self, index: f32) -> Self {
+        self.0.ior = bounded(index, self.0.ior, 1., 2.5);
+        self
+    }
+
+    /// Resolve against the optional world [`LightEnvironment`] resource.
+    pub fn resolve(self, light: Option<&LightEnvironment>) -> OpticalMaterial {
+        let mut resolved = self.0;
+        if let Some(light) = light {
+            resolved.light = *light;
+            if !resolved.validate() {
+                resolved.light = self.0.light;
+            }
+        }
+        resolved
+    }
+}
+
+fn bounded(value: f32, fallback: f32, low: f32, high: f32) -> f32 {
+    if value.is_finite() {
+        value.clamp(low, high)
+    } else {
+        fallback
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 /// Bounded entrance bevel and planar base, in logical points.
 pub struct Profile {
     /// Bevel support width.
@@ -12,7 +81,7 @@ pub struct Profile {
     /// Base optical thickness.
     pub thickness: f32,
 }
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 /// Broad studio environment with a movable directional source.
 pub struct LightEnvironment {
     /// Nonzero source vector, normalized by the renderer.
@@ -20,7 +89,7 @@ pub struct LightEnvironment {
     /// Linear radiance multiplier.
     pub exposure: f32,
 }
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 /// Validated dielectric material shared by analytical UI surfaces.
 pub struct OpticalMaterial {
     /// Entrance geometry.

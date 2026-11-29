@@ -280,6 +280,9 @@ fn gpu_identical_captions_glass_off_on_fractional_placement() {
         for light in [false, true] {
             for fraction in [0.0, 0.25, 0.5, 0.75] {
                 let mut app = fixture();
+                // Isolate raw glyph coverage. The independent caption backing
+                // is intentionally present only when glass is enabled.
+                app.world_mut().resource_mut::<Demo>().unwrap().focus_scrim = false;
                 app.world_mut().resource_mut::<Demo>().unwrap().appearance = if light {
                     Appearance::Light
                 } else {

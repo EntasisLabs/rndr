@@ -1,7 +1,7 @@
 //! Composable example-local glass widgets. Geometry is shared by mounting,
 //! rendering and the material pass; the Appearance page has no duplicate faces.
 use super::{paint, widgets::*, *};
-use rndr_paint::{Canvas, FillRule, Path};
+use rndr_paint::{Canvas, FillRule, Path, SceneLayer};
 #[derive(Clone, Copy)]
 pub struct GlassSlider {
     pub surface: GlassSurface,
@@ -48,18 +48,45 @@ impl GlassToggle {
     pub fn mount(self, w: &mut World, parent: Entity) -> Entity {
         toggle(w, parent, self.surface.rect, self.label, self.initial)
     }
-    pub fn paint(self, c: &mut Canvas, w: &World, control: Entity, colors: Colors) {
-        let r = self.surface.rect;
-        let on = w.get::<Toggle>(control).unwrap().on;
-        paint::text(c, w, [r.x + 20.0, r.y + 17.0], 14.0, colors.ink, self.label);
+    fn caption_origin(self) -> [f32; 2] {
+        [self.surface.rect.x + 20.0, self.surface.rect.y + 17.0]
+    }
+
+    pub(super) fn paint_caption_scrim(self, c: &mut Canvas, dark: bool) {
+        let [x, y] = self.caption_origin();
+        // Feather only this ink backing. The live image, switch and glyphs
+        // never enter the blur group. Leave the rest of the card exposed.
+        let color = if dark {
+            Color::rgba(0.07, 0.08, 0.10, 0.93)
+        } else {
+            Color::rgba(0.98, 0.98, 0.99, 0.90)
+        };
+        c.push_layer(SceneLayer::default().with_blur(2.5));
+        c.fill(
+            Path::round_rect(rect(x - 6.0, y - 4.0, 167.0, 51.0), 10.0),
+            color,
+            FillRule::NonZero,
+        );
+        c.pop_layer();
+    }
+
+    pub(super) fn paint_caption(self, c: &mut Canvas, w: &World, on: bool, colors: Colors) {
+        let [x, y] = self.caption_origin();
+        paint::text(c, w, [x, y], 14.0, colors.ink, self.label);
         paint::text(
             c,
             w,
-            [r.x + 20.0, r.y + 41.0],
+            [x, y + 24.0],
             11.0,
             colors.secondary,
             if on { self.on_detail } else { self.off_detail },
         );
+    }
+
+    pub fn paint(self, c: &mut Canvas, w: &World, control: Entity, colors: Colors) {
+        let r = self.surface.rect;
+        let on = w.get::<Toggle>(control).unwrap().on;
+        self.paint_caption(c, w, on, colors);
         paint::paint_switch(
             c,
             rect(r.x + r.w - 68.0, r.y + 24.0, 48.0, 28.0),

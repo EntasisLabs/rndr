@@ -103,7 +103,7 @@ struct Demo {
     motion: Entity,
     appearance: Appearance,
     accent: usize,
-    material: Material,
+    material: widgets::Material,
     player: Player,
     notification: Notification,
     was_playing: bool,
@@ -112,6 +112,7 @@ struct Demo {
     optical_mode: ProofMode,
     no_effect: bool,
     no_foreground: bool,
+    focus_scrim: bool,
 }
 impl Component for Demo {}
 fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
@@ -210,6 +211,7 @@ fn sync(world: &mut World) {
                 let mut s = d.shared_material.lock().unwrap();
                 s.opaque = !s.opaque;
             }
+            LogicalKey::Named(NamedKey::F(12)) => d.focus_scrim = !d.focus_scrim,
             _ => {}
         }
     }
@@ -247,11 +249,12 @@ fn sync(world: &mut World) {
         d.pulse.trigger(reduced);
     }
     let pulse = d.pulse.advance(dt, reduced);
-    {
+    let (light, opaque) = {
         let mut scene = d.shared_material.lock().unwrap();
         scene.pulse = pulse;
         scene.visible[3] = d.notification.visible;
-    }
+        (scene.material.light, scene.opaque)
+    };
     d.material.set(strength_value);
     d.reduced = reduced;
     // A rounded control value is a seek only when it changes. Feeding it
@@ -292,6 +295,29 @@ fn sync(world: &mut World) {
     slot.animated = playing || d.pulse.active();
     if d.no_effect {
         slot.backdrop = false;
+    }
+    let focus_card = d.focus;
+    let focus_material = (!d.no_effect && !opaque).then(|| {
+        rndr::Material::glass()
+            .bevel(12.)
+            .refractive_index(match d.optical_mode {
+                ProofMode::IndexMatched | ProofMode::NeutralInterface => 1.,
+                _ => 1.5,
+            })
+    });
+    let focus_fill = (!d.no_effect && opaque).then(|| paint::palette(is_dark).1);
+    world.insert_resource(light);
+    if let Some(fill) = focus_fill {
+        world.insert(focus_card, fill);
+    } else if world.has::<Color>(focus_card) {
+        world.remove::<Color>(focus_card);
+    }
+    if let Some(material) = focus_material {
+        if world.get::<rndr::Material>(focus_card) != Some(&material) {
+            world.insert(focus_card, material);
+        }
+    } else {
+        world.remove::<rndr::Material>(focus_card);
     }
     let root = world.get::<Parent>(content).unwrap().entity;
     world.insert(root, paint::palette(is_dark).0);
@@ -364,7 +390,7 @@ fn build(app: &mut App) {
     let effect = absolute(world, content, rect(0.0, 0.0, W, H));
     world.insert(effect, EffectSlot::new(1).with_backdrop());
     let foreground = absolute(world, effect, rect(0.0, 0.0, W, H));
-    world.insert(foreground, SurfaceSlot { id: 2 });
+
     let article = absolute(world, foreground, PREVIEW);
     world.insert(article, Scroll::default());
     let article_content = world.spawn((Layout {
@@ -406,6 +432,7 @@ fn build(app: &mut App) {
     );
     let volume = SOUND.mount(world, foreground);
     let focus = FOCUS.mount(world, foreground);
+    world.insert(focus, Radius(FOCUS.surface.radius));
     let player = Player::default();
     let last_scrub = player.position;
     let components::PlayerControls {
@@ -448,6 +475,11 @@ fn build(app: &mut App) {
         "Reduce motion",
         false,
     );
+    // Paint custom captions after the controls' own surfaces, while retaining
+    // the established control hierarchy and focus order.
+    let captions = absolute(world, foreground, rect(0.0, 0.0, W, H));
+    world.insert(captions, SurfaceSlot { id: 2 });
+    world.insert(captions, IgnorePointer);
     world.insert_resource(Demo {
         shared_material: Default::default(),
         pulse: Default::default(),
@@ -468,7 +500,7 @@ fn build(app: &mut App) {
         motion,
         appearance: Appearance::Dark,
         accent: 0,
-        material: Material::default(),
+        material: widgets::Material::default(),
         player,
         notification,
         was_playing: false,
@@ -477,6 +509,7 @@ fn build(app: &mut App) {
         optical_mode: ProofMode::Optical,
         no_effect: false,
         no_foreground: false,
+        focus_scrim: true,
     });
     let mut registry = rndr_paint::CanvasRegistry::new();
     registry.insert(1, paint::Backdrop);
@@ -485,6 +518,7 @@ fn build(app: &mut App) {
     let mut effects = rndr::GpuEffects::new();
     let mut shader = rndr::OpticalMaterialEffect::new(SURFACES.to_vec());
     shader.state = world.resource::<Demo>().unwrap().shared_material.clone();
+    shader.state.lock().unwrap().visible[1] = false;
     effects.insert(1, shader);
     world.insert_resource(effects);
     app.add_system(Schedule::Update, apply_scroll);
@@ -513,6 +547,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         d.no_effect = args.iter().any(|a| a == "--no-effect");
         d.no_foreground = args.iter().any(|a| a == "--no-foreground");
+        d.focus_scrim = !args.iter().any(|a| a == "--no-focus-scrim");
         (d.strength, d.motion, d.article)
     };
     {
@@ -520,6 +555,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let mut s = d.shared_material.lock().unwrap();
         if args.iter().any(|a| a == "--acrylic") {
             s.material = optical_material::OpticalMaterial::acrylic();
+        }
+        if args.iter().any(|a| a == "--right-light") {
+            s.material.light.direction[0] = -s.material.light.direction[0];
         }
         s.opaque = args
             .iter()

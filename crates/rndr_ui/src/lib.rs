@@ -13,6 +13,7 @@ pub mod completion;
 pub mod composition;
 pub mod controls;
 pub mod data;
+pub mod desktop;
 pub mod diff;
 pub mod drag;
 pub mod editing;
@@ -20,6 +21,7 @@ pub mod editing_recipes;
 pub mod inputs;
 mod lifecycle;
 pub mod menu;
+pub mod overlays;
 pub mod palette;
 pub mod selection;
 pub mod source_tools;
@@ -34,10 +36,15 @@ pub mod tokens;
 pub mod tree;
 pub mod window_controls;
 pub use composition::{section_layout, WorkspaceLayout};
+pub use desktop::{
+    SearchField, SearchHandle, SettingsHandle, SettingsRow, SettingsSection, Switch, SwitchChanged,
+    SwitchHandle,
+};
+pub use overlays::{Dialog, OverlayClosed, OverlayHandle, Popover};
 use rndr_core::{App, Layout, Plugin, Schedule, Size};
 pub use style::{
     detach_style, resolve_styles, Corner, Elevation, InteractionMotion, OverlayChrome, RadiusRole,
-    RadiusScale, UiColor, UiRecipe, UiStyle,
+    RadiusScale, SurfaceAppearance, Transparency, UiColor, UiRecipe, UiStyle,
 };
 pub use surfaces::{separator, text, Callout, Card, Feedback, Surface, UiError, UiHandle, UiId};
 pub use theme_bridge::apply_theme_bridge;
@@ -112,6 +119,8 @@ impl Plugin for UiPlugin {
         app.add_system(Schedule::Layout, menu::styles);
         app.add_system(Schedule::Layout, window_controls::styles);
         app.add_system(Schedule::Layout, inputs::styles);
+        app.add_system(Schedule::Layout, desktop::styles);
+        app.add_system(Schedule::Layout, overlays::styles);
         app.add_system(Schedule::Layout, palette::place);
         app.add_system(Schedule::Layout, split::styles);
         app.add_system(Schedule::Layout, tabs::styles);

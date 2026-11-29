@@ -54,8 +54,15 @@ pub enum PopupPlacement {
     /// Beside the anchor: right of it, or left when the right side lacks room.
     /// A popup anchored inside another open popup is its submenu.
     Beside,
+    /// Centered in the window content area; outside presses do not dismiss.
+    Center,
 }
 impl Component for PopupPlacement {}
+/// Keep normal Tab traversal within the modal floor instead of dismissing.
+/// Use for popups containing independently focusable controls.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PopupTabCycle;
+impl Component for PopupTabCycle {}
 #[derive(Default)]
 struct SwallowRelease(bool);
 
@@ -202,7 +209,8 @@ pub(crate) fn prepare(world: &mut World) {
     let scope = chain(world, root);
     let outer = *scope.last().unwrap();
     let (enabled, readonly) = crate::interaction::policy(world, p.anchor);
-    let blurred = events::<WindowFocus>(world).contains(&WindowFocus::Blurred);
+    let centered = world.get::<PopupPlacement>(root) == Some(&PopupPlacement::Center);
+    let blurred = !centered && events::<WindowFocus>(world).contains(&WindowFocus::Blurred);
     let focus = world.resource::<Focus>().and_then(|f| f.entity);
     let inside_focus = focus.is_some_and(|e| {
         scope.contains(&e)
@@ -213,7 +221,7 @@ pub(crate) fn prepare(world: &mut World) {
     let clipped = world
         .get::<Clip>(p.anchor)
         .is_some_and(|r| r.w <= 0.0 || r.h <= 0.0);
-    if !enabled || readonly || blurred || !inside_focus || covered || clipped {
+    if !enabled || readonly || blurred || !inside_focus || covered || (!centered && clipped) {
         // A blurred window or a lost scope closes every nested level.
         let close = if blurred || !inside_focus {
             outer
@@ -243,7 +251,9 @@ pub(crate) fn prepare(world: &mut World) {
             })
     });
     if outside {
-        close_popup(world, outer, true);
+        if world.get::<PopupPlacement>(outer) != Some(&PopupPlacement::Center) {
+            close_popup(world, outer, true);
+        }
         cancel_activation(world);
         let i = world.resource_mut::<Input>().unwrap();
         let ended = i.pointer.released || !i.pointer.down;
@@ -258,6 +268,9 @@ pub(crate) fn key(world: &mut World, event: &KeyEvent) -> bool {
     let Some(root) = active(world) else {
         return false;
     };
+    if event.logical == LogicalKey::Named(NamedKey::Tab) && world.has::<PopupTabCycle>(root) {
+        return false;
+    }
     let dismissal = matches!(
         event.logical,
         LogicalKey::Named(NamedKey::Escape | NamedKey::Tab)

@@ -111,3 +111,37 @@ were not certified by those galleries. The live `observe` probe records what a
 Unix window submitted. Headless component capture is the separate
 [capture](https://github.com/EntasisLabs/rndr/blob/main/docs/component-capture.md) path. Complex-script limits are in
 [the IME note](https://github.com/EntasisLabs/rndr/blob/main/docs/ime-complex-scripts.md).
+
+## Desktop surfaces and widgets
+
+Use `SurfaceAppearance` on a regular layout node, or call `set_appearance`
+through `Surface`, `Card`, `Toolbar`, `Popover`, or `Dialog` handles. A glass
+face uses the same `Material::glass()` as low-level layout and paints behind
+ordinary child widgets. The fallback color is resolved against the current
+`UiTheme`; high contrast and the app-owned `Transparency::Reduced` preference
+select the opaque fallback. Use the appearance API rather than writing a raw
+`Color` or `Material` on that same node. Explicit primitive overrides are
+preserved and are not governed by the transparency policy.
+
+For a label or icon sitting directly on glass, opt into
+`UiStyle::foreground_backing()` on that foreground node. The local opaque
+backing pairs content and ink colors without washing out the entire glass face.
+`SearchField` includes this treatment by default. It exposes its canonical
+`TextField` entity for `TextChanged` and `Submitted`; filtering, suggestions, and
+search results remain app policy. `SwitchChanged` reports user-driven changes;
+programmatic setters are silent.
+
+Mount your own controls into a `SettingsRow`'s `content` slot and group rows in
+`SettingsSection`. A width-filling control such as a `Slider` in a trailing row
+slot should receive a width from the caller. `Popover` and `Dialog` take normal
+widget trees. Populate `OverlayHandle::root`, then open with an optional initial
+focus target. Both trap Tab, dismiss on Escape, and return focus to their anchor
+when eligible. An outside press closes a popover but does not close a dialog.
+Use `close` to retain state and `destroy` to remove the overlay subtree.
+
+Run `cargo run -p rndr --features ui --example desktop_widgets`. Scroll Field
+Notes underneath the toolbar; use **F6** to toggle transparency and **F7** to
+change light/dark without moving focus. The gear opens the modal preferences;
+the info button opens an anchored popover. Pass `--photo path/to/image.jpg` for
+a photographic backdrop, or use the bundled-in-code color study with no asset.
+`--capture output.png` writes an offscreen 2× frame instead of opening a window.

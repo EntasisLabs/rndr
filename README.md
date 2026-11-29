@@ -305,6 +305,18 @@ native-platform acceptance are different things:
   stays in place. A `Scroll` row clamps and scrolls on X independently of Y, and
   Shift turns a vertical-only wheel horizontal. Scrollbars remain vertical only.
   `cargo run -p rndr --example grid_scroll_gallery -- out.png` renders a gallery.
+- **Glass material:** add `Material::glass().thickness(8.0).bevel(12.0)
+  .roughness(0.15).refractive_index(1.5)` alongside `Layout` and `Radius` on
+  a regular node. Leave its fill transparent to see the material. The native
+  compositor refracts preceding paint, evaluates Fresnel reflection against the
+  optional world `LightEnvironment`, and draws foreground controls afterward.
+  This slice supports axis-aligned rounded rectangles and samples the current
+  compositing target, not the desktop or across isolated layers. Run
+  `cargo run -p rndr --example ui_glass` to compare clear, index-matched, and
+  frosted glass over scrollable detail. In `glass_settings`, Focus mode adds a
+  soft backing behind its caption as separate foreground paint, without changing
+  the material. Press **F10** to move the contour light and **F12** to
+  compare the caption with and without its backing.
 - **GPU effects:** an `EffectSlot { id, data, backdrop, animated }` entity marks a
   laid-out box that an app-registered `GpuEffect` (in the `GpuEffects` resource)
   draws with wgpu, at the slot's place in paint order. The effect gets the device,

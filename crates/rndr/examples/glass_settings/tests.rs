@@ -51,7 +51,7 @@ fn configurable_state_clamps_nonfinite_boundaries_and_transport() {
     assert_eq!(s.value, 0.0);
     s.set(f32::NAN);
     assert_eq!(s.value, 0.0);
-    let mut m = Material::default();
+    let mut m = widgets::Material::default();
     m.set(-1.0);
     assert_eq!(m.strength, 0.0);
     m.set(f32::INFINITY);
@@ -130,7 +130,8 @@ fn toggle_activation_disabled_readonly_and_hidden_controls() {
         let d = app.world().resource::<Demo>().unwrap();
         (d.focus, d.volume)
     };
-    click(&mut app, [300.0, 470.0]);
+    // The decorative caption backing must not intercept a pointer activation.
+    click(&mut app, [145.0, 470.0]);
     assert!(!app.world().get::<Toggle>(focus).unwrap().on);
     assert_eq!(access_details(app.world(), focus).checked, Some(false));
     request_focus(app.world_mut(), focus);
@@ -315,6 +316,59 @@ fn render(app: &mut App, exporter: &mut rndr::Exporter, scale: f32) -> rndr::Rgb
         .unwrap()
 }
 #[test]
+#[ignore = "requires GPU readback of the native material pass"]
+fn gpu_focus_highlight_follows_contour_without_inset_glow() {
+    let mut app = fixture();
+    let mut exporter = rndr::Exporter::new().expect("GPU required");
+    let focus = app.world().resource::<Demo>().unwrap().focus;
+    let card = *app.world().get::<Rect>(focus).unwrap();
+    let radius = FOCUS.surface.radius;
+    for scale in [1.0, 2.0] {
+        let left = render(&mut app, &mut exporter, scale);
+        key(&mut app, NamedKey::F(10));
+        let right = render(&mut app, &mut exporter, scale);
+        key(&mut app, NamedKey::F(10));
+        let mut lit_left = 0;
+        let mut lit_right = 0;
+        let mut interior = 0;
+        for y in (card.y * scale) as usize..((card.y + card.h) * scale) as usize {
+            for x in (card.x * scale) as usize..((card.x + card.w) * scale) as usize {
+                let px = (x as f32 + 0.5) / scale - card.x;
+                let py = (y as f32 + 0.5) / scale - card.y;
+                if py >= radius || (px >= radius && px <= card.w - radius) {
+                    continue;
+                }
+                // Upper corner arcs. Distance from each circle center gives an
+                // independent measure of how far the pixel lies inside the rim.
+                let dx = px.min(card.w - px) - radius;
+                let depth = radius - dx.hypot(py - radius);
+                let i = (y * left.width as usize + x) * 4;
+                if (0.5..2.0).contains(&depth) {
+                    let (a, b) = (left.rgba[i], right.rgba[i]);
+                    if px < radius {
+                        lit_left += usize::from(a.saturating_sub(b) > 5);
+                    } else {
+                        lit_right += usize::from(b.saturating_sub(a) > 5);
+                    }
+                } else if depth >= 4.5 {
+                    interior += 1;
+                    assert_eq!(
+                        left.rgba[i..i + 4],
+                        right.rgba[i..i + 4],
+                        "light leaked into the corner at {scale}x, depth={depth}, ({x},{y})"
+                    );
+                }
+            }
+        }
+        assert!(interior > 50);
+        assert!(
+            lit_left > 8 && lit_right > 8,
+            "highlight must move between the corner rims at {scale}x: {lit_left}, {lit_right}"
+        );
+    }
+}
+
+#[test]
 #[ignore = "real GPU acceptance, captures and pixel invariants; run explicitly"]
 fn gpu_material_live_backdrop_confined_foreground_and_capture_order() {
     let mut exporter = rndr::Exporter::new().expect("GPU required; do not silently skip");
@@ -327,6 +381,9 @@ fn gpu_material_live_backdrop_confined_foreground_and_capture_order() {
     for scale in [1.0, 2.0] {
         for light in [false, true] {
             let mut app = fixture();
+            // The raw foreground mask below is an 8-bit readback; it cannot
+            // model the scrim's sub-byte alpha tail. Test scrim locality separately.
+            app.world_mut().resource_mut::<Demo>().unwrap().focus_scrim = false;
             app.world_mut().insert_resource(Viewport::new(W, H));
             let strength = {
                 let d = app.world_mut().resource_mut::<Demo>().unwrap();
@@ -556,3 +613,138 @@ fn gpu_material_live_backdrop_confined_foreground_and_capture_order() {
 
 #[path = "optical_tests.rs"]
 mod optical;
+
+#[test]
+#[ignore = "real GPU acceptance for Focus mode caption contrast and locality"]
+fn gpu_focus_caption_contrast_leaves_exposed_glass_unchanged() {
+    use rndr_paint::{Canvas, FillRule, Frame, Path, Placed};
+
+    fn linear(s: f32) -> f32 {
+        if s <= 0.04045 {
+            s / 12.92
+        } else {
+            ((s + 0.055) / 1.055).powf(2.4)
+        }
+    }
+    fn luminance(rgb: [f32; 3]) -> f32 {
+        0.2126 * linear(rgb[0]) + 0.7152 * linear(rgb[1]) + 0.0722 * linear(rgb[2])
+    }
+    fn pixels(image: &rndr::RgbaImage) -> impl Iterator<Item = &[u8]> {
+        image.rgba.chunks_exact(4)
+    }
+
+    let mut exporter = rndr::Exporter::new().expect("GPU required; do not silently skip");
+    let mut app = fixture();
+    app.world_mut().insert_resource(Viewport::new(W, H));
+    let (article, focus) = {
+        let d = app.world().resource::<Demo>().unwrap();
+        (d.article, d.focus)
+    };
+    let card = FOCUS.surface.rect;
+    for scale in [1.0, 2.0] {
+        for dark in [true, false] {
+            let colors = paint::foreground_colors(dark, ACCENTS[0]);
+            // Use the actual backing and rasterized glyph positions, but put
+            // the backing over the worst possible background for this theme.
+            // Contrast is based on the specified ink, not antialiased edges.
+            let draw = |exporter: &mut rndr::Exporter, canvas: Canvas| {
+                let frame = Frame {
+                    quads: vec![],
+                    draws: canvas
+                        .finish_clipped(rect(0.0, 0.0, W, H))
+                        .into_iter()
+                        .map(|op| Placed { z: 0, op })
+                        .collect(),
+                    slots: vec![],
+                };
+                exporter
+                    .render_frame(
+                        Some(app.world()),
+                        &frame,
+                        (W * scale) as u32,
+                        (H * scale) as u32,
+                        scale,
+                    )
+                    .unwrap()
+            };
+            let mut background = Canvas::new();
+            let worst = if dark { 1.0 } else { 0.0 };
+            background.fill(
+                Path::round_rect(card, FOCUS.surface.radius),
+                Color::rgb(worst, worst, worst),
+                FillRule::NonZero,
+            );
+            FOCUS.paint_caption_scrim(&mut background, dark);
+            let background = draw(&mut exporter, background);
+            for on in [true, false] {
+                let mut glyphs = Canvas::new();
+                FOCUS.paint_caption(&mut glyphs, app.world(), on, colors);
+                let glyphs = draw(&mut exporter, glyphs);
+                let mut samples = [0; 2];
+                for (i, (glyph, bg)) in pixels(&glyphs).zip(pixels(&background)).enumerate() {
+                    if glyph[3] < 64 {
+                        continue;
+                    }
+                    let y = (i / glyphs.width as usize) as f32 / scale;
+                    let row = usize::from(y >= card.y + 41.0);
+                    let ink = [colors.ink, colors.secondary][row];
+                    let a = luminance([ink.r, ink.g, ink.b]);
+                    let b = luminance([bg[0], bg[1], bg[2]].map(|v| v as f32 / 255.0));
+                    let contrast = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+                    assert!(
+                        contrast >= 4.5,
+                        "contrast {contrast:.2}: dark={dark}, on={on}, scale={scale}, ({}, {y})",
+                        (i % glyphs.width as usize) as f32 / scale
+                    );
+                    samples[row] += 1;
+                }
+                assert!(samples.into_iter().all(|count| count > 60));
+            }
+
+            app.world_mut().resource_mut::<Demo>().unwrap().appearance = if dark {
+                Appearance::Dark
+            } else {
+                Appearance::Light
+            };
+            let mut scrolled_frames = Vec::new();
+            for offset in [0.0, -178.0] {
+                app.world_mut().get_mut::<Scroll>(article).unwrap().offset[1] = offset;
+                app.world_mut().resource_mut::<Demo>().unwrap().focus_scrim = false;
+                let before = render(&mut app, &mut exporter, scale);
+                let material = *app.world().get::<rndr::Material>(focus).unwrap();
+                app.world_mut().resource_mut::<Demo>().unwrap().focus_scrim = true;
+                let after = render(&mut app, &mut exporter, scale);
+                assert_eq!(app.world().get::<rndr::Material>(focus), Some(&material));
+                let mut changed = 0;
+                for (i, (a, b)) in pixels(&before).zip(pixels(&after)).enumerate() {
+                    if a != b {
+                        let x = ((i % after.width as usize) as f32 + 0.5) / scale;
+                        let y = ((i / after.width as usize) as f32 + 0.5) / scale;
+                        assert!(
+                            rect(card.x + 4.0, card.y + 3.0, 187.0, 71.0).contains(x, y),
+                            "scrim changed exposed pixels at ({x}, {y})"
+                        );
+                        changed += 1;
+                    }
+                }
+                assert!(
+                    changed > 1000,
+                    "scrim did not visibly affect the caption area"
+                );
+                scrolled_frames.push(after);
+            }
+            assert!(
+                pixels(&scrolled_frames[0])
+                    .zip(pixels(&scrolled_frames[1]))
+                    .enumerate()
+                    .any(|(i, (a, b))| {
+                        let width = scrolled_frames[0].width as usize;
+                        let x = (i % width) as f32 / scale;
+                        let y = (i / width) as f32 / scale;
+                        a != b && rect(card.x + 194.0, card.y + 8.0, 58.0, 12.0).contains(x, y)
+                    }),
+                "the exposed glass no longer shows article scrolling"
+            );
+        }
+    }
+}

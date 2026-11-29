@@ -551,6 +551,13 @@ fn focus_order(world: &World) -> Vec<Entity> {
     for root in roots {
         walk(world, root, &mut out);
     }
+    if let Some(root) =
+        crate::popup::active(world).filter(|e| world.has::<crate::PopupTabCycle>(*e))
+    {
+        out.retain(|e| {
+            *e == root || ancestor_with::<crate::AnchoredPopup>(world, *e) == Some(root)
+        });
+    }
     out
 }
 

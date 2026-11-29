@@ -62,8 +62,8 @@ use std::cell::RefCell;
 pub use affine::{bucket_scale, size_bucket, zoom_bucket, Affine, OUTLINE_PX};
 pub use display::{
     BackdropOp, Canvas, CanvasPainter, CanvasRegistry, ClipShape, Effect, EffectSlotOp, FillStyle,
-    GlyphOp, GlyphSprite, ImageOp, Op, PathOp, Placed, Scene, SceneLayer, StrokeStyle, SurfaceOp,
-    TextSource,
+    GlyphOp, GlyphSprite, ImageOp, MaterialOp, Op, PathOp, Placed, Scene, SceneLayer, StrokeStyle,
+    SurfaceOp, TextSource,
 };
 pub use font::{atlas_r8, glyph_uv, solid_uv, ATLAS_H, ATLAS_W};
 pub use icons::{
@@ -726,6 +726,17 @@ fn walk_group(
     if let Some(rect) = world.get::<Rect>(entity).copied() {
         let corners = world.get::<rndr_core::Corners>(entity).map(|c| c.0);
         let radius = world.get::<Radius>(entity).map_or(0.0, |r| r.0);
+        record_material(
+            world,
+            entity,
+            Drawn {
+                rect,
+                transform: layer.transform,
+                opacity: layer.opacity,
+            },
+            quads,
+            draws,
+        );
         record_backdrop(
             world,
             entity,
@@ -846,6 +857,21 @@ fn walk_entity(
             walk(world, child, quads, draws, scale, solid, theme);
         }
         return;
+    }
+    if let Some(rect) = world.get::<Rect>(entity).copied().filter(|_| {
+        world.has::<rndr_core::Material>(entity) && group_layer(world, entity).is_none()
+    }) {
+        record_material(
+            world,
+            entity,
+            Drawn {
+                rect,
+                transform: Affine::IDENTITY,
+                opacity: 1.0,
+            },
+            quads,
+            draws,
+        );
     }
     record_image(world, entity, quads, draws);
     if world.has::<MonoGrid>(entity) {
@@ -1360,6 +1386,55 @@ fn record_backdrop(
     });
 }
 
+fn record_material(
+    world: &World,
+    entity: rndr_core::Entity,
+    drawn: Drawn,
+    quads: &RefCell<Vec<Quad>>,
+    draws: &RefCell<Vec<Placed>>,
+) {
+    use rndr_core::optical_material::RoundedGeometry;
+    let Some(material) = world.get::<rndr_core::Material>(entity) else {
+        return;
+    };
+    if world.has::<rndr_core::Corners>(entity) {
+        return; // Per-corner geometry is not yet modeled.
+    }
+    // The analytical surface is a circular-corner rectangle. Translation and
+    // uniform positive scale preserve it; do not substitute an AABB for rotation.
+    let [sx, yx, xy, sy, _, _] = drawn.transform.m;
+    if yx != 0. || xy != 0. || sx != sy || sx <= 0. {
+        return;
+    }
+    let [x, y] = drawn
+        .transform
+        .transform_point([drawn.rect.x, drawn.rect.y]);
+    let (w, h) = (drawn.rect.w * sx, drawn.rect.h * sy);
+    let radius = world.get::<Radius>(entity).map_or(0., |r| r.0);
+    let geometry = RoundedGeometry::new(x, y, w, h, (radius * sx).max(0.).min(w.min(h) * 0.5));
+    if !geometry.validate() {
+        return;
+    }
+    let clip = world
+        .get::<Parent>(entity)
+        .and_then(|p| world.get::<Clip>(p.entity))
+        .map(|c| Rect {
+            x: c.x,
+            y: c.y,
+            w: c.w,
+            h: c.h,
+        });
+    draws.borrow_mut().push(Placed {
+        z: quads.borrow().len() as u32,
+        op: Op::Material(MaterialOp {
+            geometry,
+            clip,
+            opacity: drawn.opacity,
+            optics: material.resolve(world.resource::<rndr_core::LightEnvironment>()),
+        }),
+    });
+}
+
 fn record_effect(
     world: &World,
     entity: rndr_core::Entity,
@@ -1646,7 +1721,9 @@ fn emit(
         .unwrap_or(empty);
     let prompt = world.get::<rndr_core::Prompt>(entity);
     let shift_y = -prompt.map(|prompt| prompt.scroll).unwrap_or(0.0);
-    let clip_text = prompt.is_some() || world.has::<rndr_core::Editor>(entity);
+    let clip_text = prompt.is_some()
+        || world.has::<rndr_core::Editor>(entity)
+        || world.has::<rndr_core::TextField>(entity);
     let spans = world.get::<Spans>(entity).map(|_| Spans {
         runs: rndr_core::spans_for_text(
             world,

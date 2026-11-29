@@ -83,6 +83,10 @@ rndr_canvas_ui = { workspace = true, optional = true }
 rndr_ui = { workspace = true }
 
 [[example]]
+name = "desktop_widgets"
+required-features = ["ui"]
+
+[[example]]
 name = "structured_gallery"
 required-features = ["observe", "parley"]
 

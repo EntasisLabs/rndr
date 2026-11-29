@@ -326,7 +326,7 @@ pub use pointers::{
 pub use pool::thread_pool;
 pub use popup::{
     close_popup, open_popup, popup_rect, AnchoredPopup, FocusOwner, PassivePopup, PopupEscape,
-    PopupPlacement,
+    PopupPlacement, PopupTabCycle,
 };
 pub use prompt::{Placeholder, Prompt, PromptHistory};
 pub use runtime::{
@@ -391,3 +391,4 @@ pub use access::{try_apply_access, AccessCommandResult, SelectionAccess};
 
 /// Declarative analytical optical materials and geometry; no GPU dependencies.
 pub mod optical_material;
+pub use optical_material::{LightEnvironment, Material};

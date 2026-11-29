@@ -342,6 +342,19 @@ fn label_button(c: &mut Canvas, w: &World, r: Rect, label: &str, ink: Color, fil
     rounded(c, r, 9.0, fill);
     text(c, w, [r.x + 12.0, r.y + 10.0], 12.0, ink, label);
 }
+pub(super) fn foreground_colors(dark: bool, accent: Color) -> components::Colors {
+    components::Colors {
+        ink: palette(dark).2,
+        secondary: if dark {
+            Color::rgb(0.85, 0.87, 0.90)
+        } else {
+            Color::rgb(0.26, 0.29, 0.34)
+        },
+        accent,
+        dark,
+    }
+}
+
 pub struct Foreground;
 impl CanvasPainter for Foreground {
     fn paint(&self, w: &World, c: &mut Canvas) {
@@ -351,19 +364,14 @@ impl CanvasPainter for Foreground {
         }
         begin(c, w);
         let is_dark = dark(w);
-        let (_, _, ink, _) = palette(is_dark);
-        let accent = ACCENTS[d.accent];
-        let colors = components::Colors {
-            ink,
-            secondary: if is_dark {
-                Color::rgb(0.85, 0.87, 0.90)
-            } else {
-                Color::rgb(0.26, 0.29, 0.34)
-            },
-            accent,
-            dark: is_dark,
-        };
+        let colors = foreground_colors(is_dark, ACCENTS[d.accent]);
+        let components::Colors { ink, accent, .. } = colors;
         SOUND.paint(c, w, d.volume, colors);
+        // An independently painted caption treatment, not tint or roughness.
+        // The opaque fallback already supplies a quiet background.
+        if d.focus_scrim && w.has::<rndr::Material>(d.focus) {
+            FOCUS.paint_caption_scrim(c, is_dark);
+        }
         FOCUS.paint(c, w, d.focus, colors);
         MUSIC.paint(c, w, d.scrub, &d.player, colors);
         NOTICE.paint(c, w, &d.notification, colors);
