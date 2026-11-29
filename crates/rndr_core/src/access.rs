@@ -101,6 +101,10 @@ pub enum AccessRole {
     Paragraph,
     /// A link. The name is the label. The value is the destination when one is known.
     Link,
+    /// Progress of a task. With [`NumericAccess`] it is determinate and its
+    /// value is published; without it the task is busy for an unknown time.
+    /// Never settable by assistive technology.
+    ProgressIndicator,
 }
 /// Supplemental selection projection; input still uses canonical Button admission.
 #[derive(Clone, Debug)]
@@ -670,6 +674,7 @@ fn collect(
                 | AccessRole::Tooltip
                 | AccessRole::Image
                 | AccessRole::Slider
+                | AccessRole::ProgressIndicator
                 | AccessRole::SpinButton
                 | AccessRole::Heading
                 | AccessRole::Paragraph
@@ -720,7 +725,7 @@ fn collect(
             .get::<Label>(entity)
             .map(|label| label.text.clone())
             .unwrap_or_default(),
-        AccessRole::Slider => world
+        AccessRole::Slider | AccessRole::ProgressIndicator => world
             .get::<NumericAccess>(entity)
             .map(|access| NumericAccess::text(access.value))
             .unwrap_or_default(),

@@ -499,6 +499,7 @@ fn role(role: AccessRole) -> Role {
         AccessRole::Heading => Role::Heading,
         AccessRole::Paragraph => Role::Paragraph,
         AccessRole::Link => Role::Link,
+        AccessRole::ProgressIndicator => Role::ProgressIndicator,
     }
 }
 

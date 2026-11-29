@@ -1215,7 +1215,8 @@ fn record_geometry(
         && (!world.has::<rndr_core::Border>(entity) || world.has::<rndr_core::BorderSides>(entity)))
         || (!outline
             && !world.has::<rndr_core::CrossMark>(entity)
-            && !world.has::<rndr_core::CheckMark>(entity))
+            && !world.has::<rndr_core::CheckMark>(entity)
+            && !world.has::<rndr_core::ArcStroke>(entity))
     {
         return;
     }
@@ -1299,6 +1300,22 @@ fn record_geometry(
             },
         );
     }
+    if let Some(arc) = world
+        .get::<rndr_core::ArcStroke>(entity)
+        .filter(|_| !outline)
+    {
+        if let Some(path) = arc_path(rect, arc) {
+            canvas.stroke(
+                path,
+                arc.color,
+                Stroke {
+                    width: arc.width.max(0.),
+                    cap: Cap::Round,
+                    ..Stroke::default()
+                },
+            );
+        }
+    }
     for op in canvas.finish_clipped(Rect {
         x: clip.x,
         y: clip.y,
@@ -1307,6 +1324,49 @@ fn record_geometry(
     }) {
         draws.borrow_mut().push(Placed { z, op });
     }
+}
+
+/// Circular arc for an [`rndr_core::ArcStroke`], built from cubic segments of
+/// at most a quarter turn. `None` for nothing to draw.
+fn arc_path(rect: Rect, arc: &rndr_core::ArcStroke) -> Option<Path> {
+    let width = arc.width;
+    if ![arc.start, arc.sweep, width].iter().all(|v| v.is_finite()) || width <= 0. {
+        return None;
+    }
+    let sweep = arc.sweep.min(1.);
+    let r = (rect.w.min(rect.h) - width) * 0.5;
+    if sweep <= 0. || r <= 0. {
+        return None;
+    }
+    let center = [rect.x + rect.w * 0.5, rect.y + rect.h * 0.5];
+    let tau = std::f32::consts::TAU;
+    // Clockwise on screen from 12 o'clock: y points down.
+    let at = |turns: f32| {
+        let a = (turns - 0.25) * tau;
+        [center[0] + r * a.cos(), center[1] + r * a.sin()]
+    };
+    let segments = (sweep * 4.).ceil().max(1.) as usize;
+    let step = sweep / segments as f32;
+    let k = 4. / 3. * (step * tau / 4.).tan() * r;
+    let mut path = Path::builder();
+    path.move_to(at(arc.start));
+    for i in 0..segments {
+        let (t0, t1) = (
+            arc.start + step * i as f32,
+            arc.start + step * (i + 1) as f32,
+        );
+        let (p0, p1) = (at(t0), at(t1));
+        let (a0, a1) = ((t0 - 0.25) * tau, (t1 - 0.25) * tau);
+        path.cubic_to(
+            [p0[0] - k * a0.sin(), p0[1] + k * a0.cos()],
+            [p1[0] + k * a1.sin(), p1[1] - k * a1.cos()],
+            p1,
+        );
+    }
+    if sweep >= 1. {
+        path.close();
+    }
+    Some(path.build())
 }
 
 fn record_canvas(

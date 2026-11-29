@@ -37,8 +37,9 @@ pub mod tree;
 pub mod window_controls;
 pub use composition::{section_layout, WorkspaceLayout};
 pub use desktop::{
-    SearchField, SearchHandle, SettingsHandle, SettingsRow, SettingsSection, Sidebar,
-    SidebarHandle, SidebarItem, SidebarProps, SidebarSection, Switch, SwitchChanged, SwitchHandle,
+    FeedbackHandle, ProgressBar, ProgressRing, SearchField, SearchHandle, SettingsHandle,
+    SettingsRow, SettingsSection, Sidebar, SidebarHandle, SidebarItem, SidebarProps,
+    SidebarSection, Skeleton, Spinner, Switch, SwitchChanged, SwitchHandle,
 };
 pub use overlays::{Dialog, OverlayClosed, OverlayHandle, Popover};
 use rndr_core::{App, Layout, Plugin, Schedule, Size};
@@ -122,6 +123,7 @@ impl Plugin for UiPlugin {
         app.add_system(Schedule::Layout, window_controls::styles);
         app.add_system(Schedule::Layout, inputs::styles);
         app.add_system(Schedule::Layout, desktop::styles);
+        app.add_system(Schedule::Layout, desktop::feedback_sync);
         app.add_system(Schedule::Layout, overlays::styles);
         app.add_system(Schedule::Layout, palette::place);
         app.add_system(Schedule::Layout, split::styles);

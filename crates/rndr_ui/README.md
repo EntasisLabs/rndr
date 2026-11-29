@@ -153,6 +153,16 @@ bar. Re-mounting updates labels, icons, intents and selection in place; adding,
 removing or reordering items rebuilds the rows. Run
 `cargo run -p rndr --features ui --example sidebar`.
 
+`ProgressBar` and `ProgressRing` show a fraction done (`Some(0.0..=1.0)`)
+or a busy state (`None`); `Spinner` is a busy ring and `Skeleton` a
+shimmering placeholder block. Progress widgets are announced as progress
+indicators with their value, which assistive technology cannot set; skeletons
+are decorative, so mark the loading region busy yourself. Values ease with
+the interaction duration and jump with `InteractionMotion::snap()`; the busy
+loops and shimmer hold still under reduced motion. Colours come from the
+theme's ink and accent each frame, so the same widgets work on glass and
+solid surfaces. Run `cargo run -p rndr --features ui --example feedback`.
+
 Run `cargo run -p rndr --features ui --example desktop_widgets`. Scroll Field
 Notes underneath the toolbar; use **F6** to toggle transparency and **F7** to
 change light/dark without moving focus. The gear opens the modal preferences;

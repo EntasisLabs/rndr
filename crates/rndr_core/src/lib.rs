@@ -204,7 +204,8 @@ pub use close::{CloseGuard, CloseRequest, CloseState};
 pub use compose::{BackdropBlur, Blur, Opacity, Transform};
 pub use cursor::{cursor_image, rotate_cursor, CursorImage};
 pub use decor::{
-    BorderSides, ClipRounded, CornerSmoothing, Corners, Gradient, GradientStop, Shadow, Shadows,
+    ArcStroke, BorderSides, ClipRounded, CornerSmoothing, Corners, Gradient, GradientStop, Shadow,
+    Shadows,
 };
 pub use desktop::{
     deliver, desktop, install_wake, CountingWake, Desktop, OpenWindow, WindowHub, WindowId,

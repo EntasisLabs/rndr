@@ -13,6 +13,7 @@ impl Component for Shadows {}
 impl Component for BorderSides {}
 impl Component for ClipRounded {}
 impl Component for CornerSmoothing {}
+impl Component for ArcStroke {}
 
 /// Corner radii in logical points: top-left, top-right, bottom-right,
 /// bottom-left. Overrides [`crate::Radius`]. Each radius is clamped to half
@@ -67,6 +68,34 @@ impl CornerSmoothing {
             self.0.clamp(0.0, 1.0)
         } else {
             0.0
+        }
+    }
+}
+
+/// A stroked circular arc centred in the entity's box, with round caps, such
+/// as a progress ring or spinner. Paint-only: layout and hit testing are
+/// unchanged. The circle fits the shorter side, inset by half the width.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ArcStroke {
+    /// Where the arc starts, in turns clockwise from 12 o'clock.
+    pub start: f32,
+    /// How far it runs clockwise, in turns. `1.0` or more is a full circle;
+    /// zero or less paints nothing.
+    pub sweep: f32,
+    /// Stroke width in logical points.
+    pub width: f32,
+    /// Straight-alpha sRGB stroke color.
+    pub color: Color,
+}
+
+impl ArcStroke {
+    /// A full circle: the track under a progress arc.
+    pub const fn ring(width: f32, color: Color) -> Self {
+        Self {
+            start: 0.0,
+            sweep: 1.0,
+            width,
+            color,
         }
     }
 }

@@ -199,7 +199,10 @@ pub fn access_details(world: &World, entity: Entity) -> AccessDetails {
             && !inherited_readonly
             && ((world.has::<crate::Scrollbar>(entity)
                 && crate::scrollbar_geometry(world, entity).is_some())
-                || world.has::<crate::NumericAccess>(entity)),
+                || world.has::<crate::NumericAccess>(entity))
+            // Progress publishes a value but is never set from outside.
+            && world.get::<crate::AccessMark>(entity).map(|m| m.0)
+                != Some(crate::AccessRole::ProgressIndicator),
         orientation: world.get::<ManualTabs>(entity).map(|p| p.0),
         panel: world.has::<TabPanel>(entity),
         checked: selection.and_then(|s| s.checked),
