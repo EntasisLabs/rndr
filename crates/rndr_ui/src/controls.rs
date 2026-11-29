@@ -75,15 +75,17 @@ pub struct NavigationMeta {
     /// Explicit textual unsaved marker; no claim about a real save journal.
     pub dirty: bool,
 }
-/// On a [`NavigationRow`] root: mark selection with the row's fill alone,
-/// without the edge bar. High contrast keeps the bar, so selection never
-/// rests on fill alone there.
+/// Formerly marked selection with the row's fill alone, without an edge
+/// bar. Every [`NavigationRow`] now shows selection by its fill and has no
+/// edge bar, so this marker has no effect.
+#[deprecated(note = "selection is shown by the row's fill alone by default")]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct QuietSelection;
+#[allow(deprecated)]
 impl Component for QuietSelection {}
 /// On a [`NavigationRow`] root over active glass: transparent at rest and when
 /// selected (the host draws selection, such as a glass pill), a translucent
-/// ink tint on hover and press, and no edge bar. Set and cleared by the host
+/// ink tint on hover and press. Set and cleared by the host
 /// as its glass turns on and off; ignored in high contrast.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct GlassRow;
@@ -119,8 +121,6 @@ struct Control {
     secondary: Option<Entity>,
     /// Navigation leading glyph cell, shown with [`LeadingIcon`].
     icon: Option<Entity>,
-    /// Navigation selection bar: a shape cue, not color alone.
-    indicator: Option<Entity>,
 }
 impl Component for Control {}
 #[derive(Clone, Copy)]
@@ -388,29 +388,6 @@ fn mount_control(
             set_parent(world, cell, face);
             cell
         });
-        let indicator = (kind == Kind::Navigation).then(|| {
-            const BAR_WIDTH: f32 = 3.0;
-            let bar = world.spawn((
-                Layout {
-                    width: Size::Px(BAR_WIDTH),
-                    height: Size::Fill,
-                    ..Layout::column()
-                },
-                // On the row's outer edge, clear of the label inset.
-                Absolute {
-                    left: Some(0.0),
-                    top: Some(7.0),
-                    bottom: Some(7.0),
-                    right: None,
-                },
-                Radius(BAR_WIDTH / 2.0),
-                OwnedBy(root),
-                ResolvedColor,
-                Hidden,
-            ));
-            set_parent(world, bar, root);
-            bar
-        });
         world.insert(
             root,
             Control {
@@ -424,7 +401,6 @@ fn mount_control(
                 label,
                 secondary,
                 icon,
-                indicator,
             },
         );
         ControlHandle { root, label }
@@ -1194,16 +1170,6 @@ pub(crate) fn resolve_controls(world: &mut World) {
                     ..UiStyle::default()
                 }),
             );
-        }
-        if let Some(bar) = c.indicator {
-            let quiet = (world.has::<QuietSelection>(root) || glass_row)
-                && theme.contrast != crate::Contrast::High;
-            if selected && !quiet {
-                world.remove::<Hidden>(bar);
-                background(world, bar, Token::Accent, Corner::Compact);
-            } else {
-                world.insert(bar, Hidden);
-            }
         }
         if c.props.readonly {
             label.push_str(" (read only)");

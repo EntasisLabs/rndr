@@ -134,6 +134,9 @@ changes; programmatic setters are silent. The switch value updates immediately
 while its thumb eases in place. Set `InteractionMotion::snap()` to turn off
 control-feedback animations; they also respect the system Reduce Motion setting.
 
+A selected `NavigationRow` is marked by its fill alone, with no edge bar.
+(`QuietSelection` is deprecated: its behaviour is now the default.)
+
 Mount your own controls into a `SettingsRow`'s `content` slot and group rows in
 `SettingsSection`. A width-filling control such as a `Slider` in a trailing row
 slot should receive a width from the caller. `Popover` and `Dialog` take normal
@@ -148,9 +151,9 @@ bottom. Selection is host-owned, as on `NavigationRow`: activating a row
 requests its `HostIntent`, and the app calls `SidebarHandle::select`. On
 glass, rows stay clear and selection is a lighter glass pill that glides
 between rows, across sections and into the footer; with reduced transparency
-or high contrast the panel and rows use their opaque fills and the selection
-bar. Re-mounting updates labels, icons, intents and selection in place; adding,
-removing or reordering items rebuilds the rows. Run
+or high contrast the panel and rows use their opaque fills, with the selected
+row's fill marking selection. Re-mounting updates labels, icons, intents and
+selection in place; adding, removing or reordering items rebuilds the rows. Run
 `cargo run -p rndr --features ui --example sidebar`.
 
 `ProgressBar` and `ProgressRing` show a fraction done (`Some(0.0..=1.0)`)
