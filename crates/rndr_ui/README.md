@@ -171,6 +171,17 @@ opaque fill, so they sit on glass. Use `separator` between stacked content
 and `vertical_separator` between side-by-side content. Run
 `cargo run -p rndr --features ui --example display_pieces`.
 
+`RadioGroup` shows a `SingleSelect`'s choices inline and shares its contract:
+`SelectionProps`, `SelectOption` identities, and a `SelectionChange` request
+(or `ChangeHandler`) that the host accepts by mounting again with the new
+value. The group is one Tab stop; arrow keys move between enabled options,
+wrapping, and request each one. `Accordion` stacks titled sections whose
+bodies are slots for your content (`AccordionHandle::content`). Content stays
+mounted while a section is closed, out of reach of focus and assistive tech
+once collapsed. Header clicks toggle a section and report `AccordionToggled`;
+`set_open` is silent. Pass `single` to keep at most one section open. Run
+`cargo run -p rndr --features ui --example choices`.
+
 Run `cargo run -p rndr --features ui --example desktop_widgets`. Scroll Field
 Notes underneath the toolbar; use **F6** to toggle transparency and **F7** to
 change light/dark without moving focus. The gear opens the modal preferences;

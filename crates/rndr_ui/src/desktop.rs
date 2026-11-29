@@ -1,13 +1,19 @@
 //! Retained desktop controls and settings compositions. All input goes through UiPlugin.
+mod accordion;
 mod display;
 mod feedback;
+mod radio;
 mod sidebar;
 use crate::lifecycle::{find_keyed_child, require_layout_parent};
 use crate::{Corner, Space, Token, Typography, UiError, UiId, UiRecipe, UiStyle, UiTheme};
+pub(crate) use accordion::sync as accordion_sync;
+pub use accordion::{Accordion, AccordionHandle, AccordionSection, AccordionToggled};
 pub(crate) use display::sync as display_sync;
 pub use display::{Badge, BadgeTone, DisplayHandle, Keybind};
 pub(crate) use feedback::sync as feedback_sync;
 pub use feedback::{FeedbackHandle, ProgressBar, ProgressRing, Skeleton, Spinner};
+pub(crate) use radio::sync as radio_sync;
+pub use radio::{RadioGroup, RadioHandle};
 use rndr_core::*;
 pub(crate) use sidebar::sync as sidebar_sync;
 pub use sidebar::{Sidebar, SidebarHandle, SidebarItem, SidebarProps, SidebarSection};
@@ -24,6 +30,8 @@ enum Family {
     Skeleton,
     Badge,
     Keybind,
+    Radio,
+    Accordion,
 }
 #[derive(Clone, Copy)]
 struct Keyed(UiId, Family);

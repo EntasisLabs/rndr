@@ -500,6 +500,8 @@ fn role(role: AccessRole) -> Role {
         AccessRole::Paragraph => Role::Paragraph,
         AccessRole::Link => Role::Link,
         AccessRole::ProgressIndicator => Role::ProgressIndicator,
+        AccessRole::RadioGroup => Role::RadioGroup,
+        AccessRole::RadioButton => Role::RadioButton,
     }
 }
 

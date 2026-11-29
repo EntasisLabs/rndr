@@ -37,7 +37,8 @@ pub mod tree;
 pub mod window_controls;
 pub use composition::{section_layout, WorkspaceLayout};
 pub use desktop::{
-    Badge, BadgeTone, DisplayHandle, FeedbackHandle, Keybind, ProgressBar, ProgressRing,
+    Accordion, AccordionHandle, AccordionSection, AccordionToggled, Badge, BadgeTone,
+    DisplayHandle, FeedbackHandle, Keybind, ProgressBar, ProgressRing, RadioGroup, RadioHandle,
     SearchField, SearchHandle, SettingsHandle, SettingsRow, SettingsSection, Sidebar,
     SidebarHandle, SidebarItem, SidebarProps, SidebarSection, Skeleton, Spinner, Switch,
     SwitchChanged, SwitchHandle,
@@ -128,6 +129,8 @@ impl Plugin for UiPlugin {
         app.add_system(Schedule::Layout, desktop::styles);
         app.add_system(Schedule::Layout, desktop::feedback_sync);
         app.add_system(Schedule::Layout, desktop::display_sync);
+        app.add_system(Schedule::Layout, desktop::radio_sync);
+        app.add_system(Schedule::Layout, desktop::accordion_sync);
         app.add_system(Schedule::Layout, overlays::styles);
         app.add_system(Schedule::Layout, palette::place);
         app.add_system(Schedule::Layout, split::styles);

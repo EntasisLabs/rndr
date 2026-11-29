@@ -105,6 +105,10 @@ pub enum AccessRole {
     /// value is published; without it the task is busy for an unknown time.
     /// Never settable by assistive technology.
     ProgressIndicator,
+    /// A named set of mutually exclusive [`AccessRole::RadioButton`]s.
+    RadioGroup,
+    /// One choice in a radio group. Pair it with [`SelectionAccess::checked`].
+    RadioButton,
 }
 /// Supplemental selection projection; input still uses canonical Button admission.
 #[derive(Clone, Debug)]
@@ -675,6 +679,7 @@ fn collect(
                 | AccessRole::Image
                 | AccessRole::Slider
                 | AccessRole::ProgressIndicator
+                | AccessRole::RadioButton
                 | AccessRole::SpinButton
                 | AccessRole::Heading
                 | AccessRole::Paragraph
