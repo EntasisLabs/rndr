@@ -95,6 +95,10 @@ name = "feedback"
 required-features = ["ui"]
 
 [[example]]
+name = "display_pieces"
+required-features = ["ui"]
+
+[[example]]
 name = "structured_gallery"
 required-features = ["observe", "parley"]
 

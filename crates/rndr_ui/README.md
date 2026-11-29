@@ -163,6 +163,14 @@ loops and shimmer hold still under reduced motion. Colours come from the
 theme's ink and accent each frame, so the same widgets work on glass and
 solid surfaces. Run `cargo run -p rndr --features ui --example feedback`.
 
+`Badge` is a short capsule label in a `BadgeTone` (neutral, accent, info,
+success, warning, danger), announced by its text. `Keybind` draws a shortcut
+as one chip per key, such as `["⌘", "K"]`; its accessible name spells common
+symbols out ("Command K"). Both tint the theme ink rather than painting an
+opaque fill, so they sit on glass. Use `separator` between stacked content
+and `vertical_separator` between side-by-side content. Run
+`cargo run -p rndr --features ui --example display_pieces`.
+
 Run `cargo run -p rndr --features ui --example desktop_widgets`. Scroll Field
 Notes underneath the toolbar; use **F6** to toggle transparency and **F7** to
 change light/dark without moving focus. The gear opens the modal preferences;

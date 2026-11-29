@@ -422,6 +422,27 @@ pub fn separator(world: &mut World, parent: Entity) -> Result<Entity, UiError> {
     Ok(entity)
 }
 
+/// [`separator`] standing upright: a one-point line that fills its parent's
+/// height, between side-by-side content. Same recipe and ownership.
+pub fn vertical_separator(world: &mut World, parent: Entity) -> Result<Entity, UiError> {
+    if !world.is_alive(parent) || !world.has::<Layout>(parent) {
+        return Err(UiError::Stale);
+    }
+    let entity = world.spawn((
+        Layout {
+            width: Size::Px(1.0),
+            height: Size::Fill,
+            ..Layout::column()
+        },
+        UiRecipe(UiStyle {
+            background: Some(Token::SubtleStroke.into()),
+            ..UiStyle::default()
+        }),
+    ));
+    set_parent(world, entity, parent);
+    Ok(entity)
+}
+
 /// Passive wrapped text with content-only metrics (no legacy field padding).
 /// The containing surface/section owns rhythm. The caller owns this node until
 /// explicitly adopted. LabelBox may be replaced/removed for authored metrics.

@@ -37,9 +37,10 @@ pub mod tree;
 pub mod window_controls;
 pub use composition::{section_layout, WorkspaceLayout};
 pub use desktop::{
-    FeedbackHandle, ProgressBar, ProgressRing, SearchField, SearchHandle, SettingsHandle,
-    SettingsRow, SettingsSection, Sidebar, SidebarHandle, SidebarItem, SidebarProps,
-    SidebarSection, Skeleton, Spinner, Switch, SwitchChanged, SwitchHandle,
+    Badge, BadgeTone, DisplayHandle, FeedbackHandle, Keybind, ProgressBar, ProgressRing,
+    SearchField, SearchHandle, SettingsHandle, SettingsRow, SettingsSection, Sidebar,
+    SidebarHandle, SidebarItem, SidebarProps, SidebarSection, Skeleton, Spinner, Switch,
+    SwitchChanged, SwitchHandle,
 };
 pub use overlays::{Dialog, OverlayClosed, OverlayHandle, Popover};
 use rndr_core::{App, Layout, Plugin, Schedule, Size};
@@ -47,7 +48,9 @@ pub use style::{
     detach_style, resolve_styles, Corner, Elevation, InteractionMotion, OverlayChrome, RadiusRole,
     RadiusScale, SurfaceAppearance, Transparency, UiColor, UiRecipe, UiStyle,
 };
-pub use surfaces::{separator, text, Callout, Card, Feedback, Surface, UiError, UiHandle, UiId};
+pub use surfaces::{
+    separator, text, vertical_separator, Callout, Card, Feedback, Surface, UiError, UiHandle, UiId,
+};
 pub use theme_bridge::apply_theme_bridge;
 pub use tokens::{
     Appearance, ColorPalette, Contrast, Density, Space, Token, TypeMetrics, TypeRamp, Typography,
@@ -124,6 +127,7 @@ impl Plugin for UiPlugin {
         app.add_system(Schedule::Layout, inputs::styles);
         app.add_system(Schedule::Layout, desktop::styles);
         app.add_system(Schedule::Layout, desktop::feedback_sync);
+        app.add_system(Schedule::Layout, desktop::display_sync);
         app.add_system(Schedule::Layout, overlays::styles);
         app.add_system(Schedule::Layout, palette::place);
         app.add_system(Schedule::Layout, split::styles);
