@@ -1117,6 +1117,14 @@ fn row_track(world: &mut World, parent: Entity, horizontal: bool) -> Entity {
             Layout::column()
         }
     },));
+    world.insert(
+        entity,
+        Align {
+            items: Items::Center,
+            ..Default::default()
+        },
+    );
+    world.insert(entity, ViewportRows(fit_track));
     own(world, entity);
     set_parent(world, entity, parent);
     entity
@@ -2008,15 +2016,6 @@ fn style_sliders(world: &mut World, theme: &UiTheme) {
             continue;
         };
         paint_availability(world, root, state.props.enabled);
-        let fraction = fraction(state.value, state.props.range);
-        place_segments(
-            world,
-            state.track,
-            &[(state.fill, fraction), (state.rest, 1.0 - fraction)],
-            &[state.thumb],
-            !state.props.vertical,
-            theme,
-        );
         recipe(world, state.track, Token::Navigation, Corner::Compact);
         paint_thumb(
             world,
@@ -2054,21 +2053,7 @@ fn style_ranges(world: &mut World, theme: &UiTheme) {
             continue;
         };
         paint_availability(world, root, state.props.enabled);
-        let start = fraction(state.start, state.props.range);
-        let end = fraction(state.end, state.props.range);
         let horizontal = !state.props.vertical;
-        place_segments(
-            world,
-            state.track,
-            &[
-                (state.before, start),
-                (state.between, (end - start).max(0.0)),
-                (state.after, (1.0 - end).max(0.0)),
-            ],
-            &[state.start_thumb, state.end_thumb],
-            horizontal,
-            theme,
-        );
         recipe(world, state.track, Token::Navigation, Corner::Compact);
         paint_fill(world, state.between, state.props.enabled);
         for (thumb_entity, face, value, name_suffix) in [
@@ -2325,41 +2310,84 @@ fn fraction(value: f64, range: NumberRange) -> f64 {
     }
 }
 
+// The current layout, not the previous frame's width, owns track geometry.
+// The same reconciliation runs on initial mount, resize, and scroll refresh.
+fn fit_track(world: &mut World, track: Entity) -> bool {
+    let Some(root) = world.get::<Track>(track).map(|t| t.root) else {
+        return false;
+    };
+    let scale = world
+        .resource::<UiTheme>()
+        .map_or(1.0, |theme| theme.text_scale);
+    if let Some(s) = world
+        .get::<SliderState>(root)
+        .filter(|s| s.track == track)
+        .cloned()
+    {
+        let f = fraction(s.value, s.props.range);
+        place_segments(
+            world,
+            track,
+            &[(s.fill, f), (s.rest, 1.0 - f)],
+            &[s.thumb],
+            !s.props.vertical,
+            scale,
+        )
+    } else if let Some(s) = world
+        .get::<RangeState>(root)
+        .filter(|s| s.track == track)
+        .cloned()
+    {
+        let start = fraction(s.start, s.props.range);
+        let end = fraction(s.end, s.props.range);
+        place_segments(
+            world,
+            track,
+            &[
+                (s.before, start),
+                (s.between, end - start),
+                (s.after, 1.0 - end),
+            ],
+            &[s.start_thumb, s.end_thumb],
+            !s.props.vertical,
+            scale,
+        )
+    } else {
+        false
+    }
+}
+
 fn place_segments(
     world: &mut World,
     track: Entity,
     segments: &[(Entity, f64)],
     thumbs: &[Entity],
     horizontal: bool,
-    theme: &UiTheme,
-) {
-    let thumb = (20.0 * theme.text_scale.clamp(0.5, 4.0)).clamp(16.0, 28.0_f32);
-    let rect = world.get::<Rect>(track).copied().unwrap_or(Rect {
-        x: 0.0,
-        y: 0.0,
-        w: 0.0,
-        h: 0.0,
-    });
-    let span = if horizontal { rect.w } else { rect.h };
+    text_scale: f32,
+) -> bool {
+    let thumb = (20.0 * text_scale.clamp(0.5, 4.0)).clamp(16.0, 28.0);
+    let thumb = if thumb.is_finite() { thumb } else { 20.0 };
+    let span = world
+        .get::<Rect>(track)
+        .map_or(0.0, |r| if horizontal { r.w } else { r.h });
     let flexible = (span - thumb * thumbs.len() as f32).max(0.0);
+    let mut changed = false;
+    let mut size_box = |entity, width, height| {
+        if let Some(layout) = world.get_mut::<Layout>(entity) {
+            changed |= layout.width != Size::Px(width) || layout.height != Size::Px(height);
+            layout.width = Size::Px(width);
+            layout.height = Size::Px(height);
+        }
+    };
     for (entity, weight) in segments {
-        if let Some(layout) = world.get_mut::<Layout>(*entity) {
-            let size = flexible * (*weight as f32).max(0.0);
-            if horizontal {
-                layout.width = Size::Px(size);
-                layout.height = Size::Px(4.0);
-            } else {
-                layout.width = Size::Px(4.0);
-                layout.height = Size::Px(size);
-            }
-        }
+        let size = flexible * (*weight as f32).max(0.0);
+        let (width, height) = if horizontal { (size, 4.0) } else { (4.0, size) };
+        size_box(*entity, width, height);
     }
-    for thumb_entity in thumbs {
-        if let Some(layout) = world.get_mut::<Layout>(*thumb_entity) {
-            layout.width = Size::Px(thumb);
-            layout.height = Size::Px(thumb);
-        }
+    for entity in thumbs {
+        size_box(*entity, thumb, thumb);
     }
+    changed
 }
 
 fn paint_fill(world: &mut World, entity: Entity, enabled: bool) {

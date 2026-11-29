@@ -381,6 +381,95 @@ mod tests {
     }
 
     #[test]
+    fn search_clear_does_not_reflow_and_keeps_keyboard_focus() {
+        let (mut app, s) = build(None);
+        for scale in [1., 2.] {
+            for width in [W, 340.] {
+                let w = app.world_mut();
+                w.insert_resource(Viewport {
+                    scale,
+                    ..Viewport::new(width, H)
+                });
+                app.update();
+                let w = app.world_mut();
+                let before = *w.get::<Rect>(s.search.field).unwrap();
+                assert!(before.w > 0. && w.has::<Hidden>(s.search.clear));
+                let search = *w.get::<Rect>(s.search.root).unwrap();
+                assert!((before.y + before.h / 2. - search.y - search.h / 2.).abs() <= 0.5);
+                assert!(request_focus(w, s.search.field));
+                keys(
+                    &mut app,
+                    vec![KeyEvent::character('a', Modifiers::default())],
+                );
+                let w = app.world_mut();
+                assert_eq!(w.get::<Rect>(s.search.field), Some(&before));
+                assert!(access_details(w, s.search.clear).activate);
+                assert!(request_focus(w, s.search.clear));
+                s.search.set_query(w, "").unwrap();
+                keys(&mut app, vec![]);
+                let w = app.world();
+                assert_eq!(w.get::<Rect>(s.search.field), Some(&before));
+                assert!(!access_details(w, s.search.clear).activate);
+                assert_eq!(w.resource::<Focus>().unwrap().entity, Some(s.search.field));
+            }
+        }
+    }
+
+    #[test]
+    fn switch_retargets_in_place_and_reduced_motion_finishes_it() {
+        use std::{sync::Arc, time::Duration};
+        let (mut app, s) = build(None);
+        let clock = Arc::new(ManualClock::new());
+        app.set_clock(clock.clone());
+        app.update();
+        s.preferences
+            .open(app.world_mut(), Some(s.glass.root))
+            .unwrap();
+        clock.advance(Duration::from_millis(16));
+        app.update();
+        let w = app.world_mut();
+        let dialog = w.get::<Transform>(s.preferences.root).unwrap();
+        assert_eq!(dialog.translate, [0., 0.]);
+        assert!(dialog.scale[0] < 1.);
+        let track = children_of(w, s.glass.root)[0];
+        let thumb = children_of(w, track)[0];
+        let rect = *w.get::<Rect>(thumb).unwrap();
+        assert_eq!(motion::value(w, thumb, motion::Prop::X), Some(22.));
+        s.glass.set_checked(w, false).unwrap();
+        clock.advance(Duration::from_millis(16));
+        app.update();
+        clock.advance(Duration::from_millis(45));
+        app.update();
+        let w = app.world_mut();
+        let x = motion::value(w, thumb, motion::Prop::X).unwrap();
+        assert!(x > 0. && x < 22.);
+        assert_eq!(w.get::<Rect>(thumb), Some(&rect));
+        assert_eq!(s.glass.checked(w), Ok(false));
+        assert_eq!(w.resource::<Focus>().unwrap().entity, Some(s.glass.root));
+        s.glass.set_checked(w, true).unwrap();
+        clock.advance(Duration::from_millis(16));
+        app.update();
+        let w = app.world_mut();
+        assert_eq!(motion::target(w, thumb, motion::Prop::X), Some(22.));
+        let x = motion::value(w, thumb, motion::Prop::X).unwrap();
+        assert!(x > 0. && x < 22.);
+        publish_system_appearance(
+            w,
+            SystemAppearance {
+                reduced_motion: true,
+                ..Default::default()
+            },
+        );
+        clock.advance(Duration::from_millis(16));
+        app.update();
+        assert_eq!(
+            motion::value(app.world(), thumb, motion::Prop::X),
+            Some(22.)
+        );
+        assert!(!motion::is_animating(app.world(), thumb));
+    }
+
+    #[test]
     fn appearance_updates_preserve_search_edit_focus_scroll_and_slider() {
         let (mut app, s) = build(None);
         app.update();

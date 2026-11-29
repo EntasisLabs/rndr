@@ -251,8 +251,8 @@ impl UiTheme {
     }
 }
 
-/// Turns on the hover and press color ease. Absent, or with a zero duration,
-/// those fills settle on the same frame. [`crate::UiPlugin`] installs the default.
+/// Sets the shared duration for control feedback, such as hover fills and
+/// switch thumb travel. Absent, or with a zero duration, changes snap. [`crate::UiPlugin`] installs the default.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InteractionMotion {
     /// Ease length. Zero snaps.
@@ -268,7 +268,7 @@ impl Default for InteractionMotion {
 }
 
 impl InteractionMotion {
-    /// Settled color on the frame the state changes.
+    /// Settle control feedback on the frame the state changes.
     pub const fn snap() -> Self {
         Self {
             duration: Duration::ZERO,
@@ -799,20 +799,18 @@ fn radii_duration(world: &World) -> Duration {
         .unwrap_or_else(|| UiTheme::default().interaction_duration())
 }
 
-fn snaps_motion(world: &World) -> bool {
+pub(crate) fn interaction_duration(world: &World) -> Option<Duration> {
     let reduced = world
         .resource::<MotionSettings>()
         .is_some_and(|settings| settings.reduced_motion)
         || system_appearance(world).reduced_motion;
-    let eased = world
-        .resource::<InteractionMotion>()
-        .is_some_and(|motion| !motion.duration.is_zero());
-    reduced
-        || !eased
-        || world
+    let duration = world.resource::<InteractionMotion>()?.duration;
+    (!reduced
+        && !duration.is_zero()
+        && world
             .resource::<Time>()
-            .map(|time| time.delta.is_zero())
-            .unwrap_or(true)
+            .is_some_and(|time| !time.delta.is_zero()))
+    .then_some(duration)
 }
 
 fn present_fill(world: &mut World, entity: Entity, presented: Option<Color>, target: Color) {
@@ -821,7 +819,7 @@ fn present_fill(world: &mut World, entity: Entity, presented: Option<Color>, tar
         world.insert(entity, target);
         return;
     };
-    if snaps_motion(world) {
+    if interaction_duration(world).is_none() {
         world.remove::<FillFade>(entity);
         world.insert(entity, target);
         return;
@@ -849,7 +847,7 @@ fn advance_fill(world: &mut World, entity: Entity) {
     let Some(fade) = world.get::<FillFade>(entity).copied() else {
         return;
     };
-    if snaps_motion(world) {
+    if interaction_duration(world).is_none() {
         world.remove::<FillFade>(entity);
         world.insert(entity, fade.to);
         return;

@@ -1520,6 +1520,20 @@ fn label_hug_width(
 }
 
 fn hug_lines(world: &World, entity: Entity, max_width: f32) -> Option<(usize, f32)> {
+    // Match the canonical TextField's unwrapped paint/caret layout. Otherwise
+    // a narrow search hint can add a second line to its parent until typing.
+    let max_width = if world.has::<crate::TextField>(entity)
+        && world.get::<Label>(entity)?.overflow == TextOverflow::Visible
+        && !world.has::<crate::Editor>(entity)
+        && !world
+            .get::<crate::Field>(entity)
+            .is_some_and(|field| field.kind == crate::EditField::Body)
+    {
+        f32::INFINITY
+    } else {
+        max_width
+    };
+
     if world.get::<Label>(entity)?.overflow == TextOverflow::Ellipsis {
         let style = style_for(world, entity);
         let engine = text_engine(world);

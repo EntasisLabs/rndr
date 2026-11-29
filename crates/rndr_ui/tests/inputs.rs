@@ -169,6 +169,36 @@ fn slider_clamps_snaps_and_pointer_drag_requests_a_position() {
 }
 
 #[test]
+fn slider_and_range_geometry_is_centered_on_first_frame_and_resize() {
+    let (mut sim, root) = sim();
+    let slider = Slider::mount(sim.world(), root, UiId(1), SliderProps::new("Mix"), 75.).unwrap();
+    let mut vertical = SliderProps::new("Window");
+    vertical.vertical = true;
+    let range = Range::mount(sim.world(), root, UiId(2), vertical, 25., 75.).unwrap();
+    for (width, scale) in [(420., 1.), (311., 2.)] {
+        let w = sim.world();
+        w.get_mut::<Layout>(root).unwrap().width = Size::Px(width);
+        w.resource_mut::<Viewport>().unwrap().scale = scale;
+        sim.update();
+        let w = sim.world();
+        let track = *w.get::<Rect>(slider.track(w).unwrap()).unwrap();
+        let thumb = *w.get::<Rect>(slider.thumb(w).unwrap()).unwrap();
+        assert!((thumb.y + thumb.h / 2. - track.y - track.h / 2.).abs() <= 1.);
+        assert!((thumb.x - track.x - 0.75 * (track.w - thumb.w)).abs() <= 1.);
+        let range_track = w.get::<Parent>(range.start).unwrap().entity;
+        let track = *w.get::<Rect>(range_track).unwrap();
+        let start = *w.get::<Rect>(range.start).unwrap();
+        let end = *w.get::<Rect>(range.end).unwrap();
+        for (thumb, position) in [(end, 0.25), (start, 0.75)] {
+            assert!((thumb.x + thumb.w / 2. - track.x - track.w / 2.).abs() <= 1.);
+            let expected =
+                position * (track.h - start.h - end.h) + if position > 0.5 { end.h } else { 0. };
+            assert!((thumb.y - track.y - expected).abs() <= 1.);
+        }
+    }
+}
+
+#[test]
 fn range_thumbs_do_not_cross_and_each_is_a_slider() {
     let (mut sim, root) = sim();
     let props = SliderProps::new("Window");

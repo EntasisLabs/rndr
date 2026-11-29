@@ -128,8 +128,11 @@ For a label or icon sitting directly on glass, opt into
 backing pairs content and ink colors without washing out the entire glass face.
 `SearchField` includes this treatment by default. It exposes its canonical
 `TextField` entity for `TextChanged` and `Submitted`; filtering, suggestions, and
-search results remain app policy. `SwitchChanged` reports user-driven changes;
-programmatic setters are silent.
+search results remain app policy. The clear action reserves its space, so the
+field does not resize as the query changes. `SwitchChanged` reports user-driven
+changes; programmatic setters are silent. The switch value updates immediately
+while its thumb eases in place. Set `InteractionMotion::snap()` to turn off
+control-feedback animations; they also respect the system Reduce Motion setting.
 
 Mount your own controls into a `SettingsRow`'s `content` slot and group rows in
 `SettingsSection`. A width-filling control such as a `Slider` in a trailing row

@@ -1,7 +1,8 @@
 //! Small retained popup scope integrated with canonical input and layout.
 //!
 //! An [`AnchoredPopup`] that becomes visible eases in: a short fade while it
-//! slides a few points from its anchor's side into place. Layout, hit
+//! slides a few points from its anchor's side into place. Centered dialogs
+//! settle in place instead. Layout, hit
 //! geometry and focus are final on the opening frame; only the presented
 //! layer moves. Closing is immediate. Reduced motion keeps the position and
 //! only fades, and frames without a running clock show it settled.
@@ -176,6 +177,7 @@ pub fn close_popup(world: &mut World, root: Entity, return_focus: bool) {
         request_focus(world, p.anchor);
     }
     world.insert(root, Hidden);
+    world.remove::<Revealed>(root);
     (p.closed)(world, root);
 }
 pub(crate) fn prepare(world: &mut World) {
@@ -401,21 +403,23 @@ pub(crate) fn reveal(world: &mut World) {
         ) else {
             continue;
         };
-        // Travel away from the anchor: down when below it, up when above,
-        // sideways for a submenu beside its row.
-        let offset = if popup.x >= from.x + from.w - 0.5 {
-            [-REVEAL_TRAVEL, 0.0]
+        use crate::motion::Transition;
+        // Anchored surfaces travel away from their anchor; dialogs stay centered.
+        let transition = if world.get::<PopupPlacement>(root) == Some(&PopupPlacement::Center) {
+            Transition::scale(0.98)
+        } else if popup.x >= from.x + from.w - 0.5 {
+            Transition::slide(-REVEAL_TRAVEL, 0.0)
         } else if popup.x + popup.w <= from.x + 0.5 {
-            [REVEAL_TRAVEL, 0.0]
+            Transition::slide(REVEAL_TRAVEL, 0.0)
         } else if popup.y >= from.y + from.h * 0.5 {
-            [0.0, -REVEAL_TRAVEL]
+            Transition::slide(0.0, -REVEAL_TRAVEL)
         } else {
-            [0.0, REVEAL_TRAVEL]
+            Transition::slide(0.0, REVEAL_TRAVEL)
         };
         crate::motion::enter(
             world,
             root,
-            crate::motion::Transition::slide(offset[0], offset[1]).with_anim(
+            transition.with_anim(
                 crate::motion::Curve::tween(REVEAL_SECONDS, crate::motion::Easing::EaseOut).into(),
             ),
         );

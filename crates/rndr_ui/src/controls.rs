@@ -323,6 +323,10 @@ fn mount_control(
                 min_height: 0.0,
             },
         );
+        if kind == Kind::Icon {
+            world.insert(face, Align::center());
+            world.get_mut::<Layout>(label).unwrap().width = Size::Hug;
+        }
         let secondary = if kind == Kind::Navigation {
             let entity = primitive(world, face, root, 0.0);
             world.insert(entity, Label::new("").overflow(TextOverflow::Ellipsis));
@@ -856,7 +860,13 @@ impl Toolbar {
             ToolbarHandle { root }.validate(world)?;
             root
         } else {
-            let e = world.spawn((Layout::column(),));
+            let e = world.spawn((
+                Layout::column(),
+                Align {
+                    items: Items::Center,
+                    ..Default::default()
+                },
+            ));
             world.insert(e, OwnedBy(e));
             set_parent(world, e, parent);
             e

@@ -112,12 +112,12 @@ fn box_size(w: f32, h: f32) -> Layout {
         ..Layout::column()
     }
 }
-fn recipe(world: &mut World, e: Entity, token: Token, corner: Corner) {
+fn recipe(world: &mut World, e: Entity, token: Token, corner: Option<Corner>) {
     world.insert(
         e,
         UiRecipe(UiStyle {
             background: Some(token.into()),
-            corner: Some(corner),
+            corner,
             ..Default::default()
         }),
     );
@@ -268,14 +268,17 @@ pub struct SearchHandle {
     pub root: Entity,
     /// Canonical TextField. Filter `TextChanged` and `Submitted` by this entity.
     pub field: Entity,
-    /// Clear button (enabled when there is a query).
+    /// Clear button (enabled when there is an editable, nonempty query).
     pub clear: Entity,
 }
 #[derive(Clone, Copy)]
 struct SearchParts {
     icon: Entity,
+    icon_slot: Entity,
     field: Entity,
     clear: Entity,
+    clear_slot: Entity,
+    clear_icon: Entity,
 }
 impl Component for SearchParts {}
 #[derive(Clone, Copy)]
@@ -337,25 +340,18 @@ impl SearchField {
                 },
             );
             world.insert(root, UiRecipe(UiStyle::foreground_backing()));
+            let icon_slot = world.spawn((box_size(28.0, 28.0), Align::center()));
+            own(world, root, icon_slot, root);
             let icon = world.spawn((
-                Layout {
-                    width: Size::Px(27.0),
-                    ..Layout::column()
-                },
+                Layout::column(),
                 Label::new(Icon::Search.scalar().to_string()),
+                LabelBox::CONTENT,
             ));
-            own(world, root, icon, root);
-            world.insert(
-                icon,
-                LabelBox {
-                    inset_x: 3.0,
-                    ..Default::default()
-                },
-            );
+            own(world, root, icon, icon_slot);
             let field = world.spawn((
                 Layout {
                     width: Size::Fill,
-                    min_height: 28.0,
+                    min_height: 36.0,
                     ..Layout::column()
                 },
                 Label::new(""),
@@ -366,12 +362,19 @@ impl SearchField {
             own(world, root, field, root);
             world.insert(field, SearchFor(root));
             world.insert(field, FieldTransactions(search_transaction));
-            let clear = world.spawn((
-                box_size(28.0, 28.0),
+            // Reserve this space even when the action isn't applicable: the
+            // text field and its caret must not reflow on the first keystroke.
+            let clear_slot = world.spawn((box_size(28.0, 28.0),));
+            own(world, root, clear_slot, root);
+            let clear = world.spawn((box_size(28.0, 28.0), Align::center()));
+            own(world, root, clear, clear_slot);
+            let clear_icon = world.spawn((
+                Layout::column(),
                 Label::new(Icon::X.scalar().to_string()),
-                Radius(8.0),
+                LabelBox::CONTENT,
+                IgnorePointer,
             ));
-            own(world, root, clear, root);
+            own(world, root, clear_icon, clear);
             world.insert(clear, ClearFor(root));
             button(world, clear, "rndr-ui:clear-search", clear_search);
             world.get_mut::<Button>(clear).unwrap().enabled = false;
@@ -385,16 +388,33 @@ impl SearchField {
             );
             world.insert(field, Radius(6.0));
             name(world, clear, "Clear search");
-            for entity in [icon, field, clear] {
+            for entity in [icon, field, clear_icon] {
                 world.insert(
                     entity,
                     UiRecipe(UiStyle {
-                        foreground: Some(Token::Text.into()),
+                        foreground: Some(
+                            if entity == field {
+                                Token::Text
+                            } else {
+                                Token::Secondary
+                            }
+                            .into(),
+                        ),
                         ..Default::default()
                     }),
                 );
             }
-            world.insert(root, SearchParts { icon, field, clear });
+            world.insert(
+                root,
+                SearchParts {
+                    icon,
+                    icon_slot,
+                    field,
+                    clear,
+                    clear_slot,
+                    clear_icon,
+                },
+            );
             SearchHandle { root, field, clear }
         };
         name(world, handle.field, label);
@@ -408,9 +428,19 @@ impl SearchHandle {
         if !world.has::<Layout>(self.root)
             || parts.field != self.field
             || parts.clear != self.clear
-            || ![parts.icon, parts.field, parts.clear]
+            || ![
+                (parts.icon_slot, self.root),
+                (parts.icon, parts.icon_slot),
+                (parts.field, self.root),
+                (parts.clear_slot, self.root),
+                (parts.clear, parts.clear_slot),
+                (parts.clear_icon, parts.clear),
+            ]
+            .into_iter()
+            .all(|(e, parent)| slot(world, self.root, e, parent))
+            || ![parts.icon, parts.field, parts.clear_icon]
                 .into_iter()
-                .all(|e| slot(world, self.root, e, self.root) && world.has::<Label>(e))
+                .all(|e| world.has::<Label>(e))
             || !world.has::<TextField>(self.field)
             || !world.has::<Button>(self.clear)
         {
@@ -439,11 +469,31 @@ impl SearchHandle {
     }
 }
 fn sync_clear(world: &mut World, handle: SearchHandle) {
-    let can_clear = handle.query(world).is_ok_and(|q| !q.is_empty())
-        && !access_details(world, handle.field).readonly;
+    let access = access_details(world, handle.field);
+    let can_clear =
+        access.focus && !access.readonly && handle.query(world).is_ok_and(|q| !q.is_empty());
     world.get_mut::<Button>(handle.clear).unwrap().enabled = can_clear;
     world.insert(handle.clear, TabStop(can_clear));
-    set_hidden(world, handle.clear, !can_clear);
+    let was_hidden = world.has::<Hidden>(handle.clear);
+    if !can_clear && world.resource::<Focus>().and_then(|f| f.entity) == Some(handle.clear) {
+        request_focus(world, handle.field);
+    }
+    let duration = crate::style::interaction_duration(world);
+    if can_clear == was_hidden {
+        set_hidden(world, handle.clear, !can_clear);
+        if let Some(seconds) = duration.filter(|_| can_clear).map(|d| d.as_secs_f32()) {
+            motion::enter(
+                world,
+                handle.clear,
+                motion::Transition::fade()
+                    .with_anim(motion::Curve::tween(seconds, motion::Easing::EaseOut).into()),
+            );
+        } else if motion::target(world, handle.clear, motion::Prop::Opacity).is_some() {
+            motion::set(world, handle.clear, motion::Prop::Opacity, 1.0);
+        }
+    } else if can_clear && duration.is_none() && motion::is_animating(world, handle.clear) {
+        motion::set(world, handle.clear, motion::Prop::Opacity, 1.0);
+    }
 }
 fn search_transaction(world: &mut World, field: Entity, signal: FieldTransaction) {
     if !matches!(signal, FieldTransaction::Changed(_)) {
@@ -653,6 +703,7 @@ pub(crate) fn styles(world: &mut World) {
         let [x, y] = input.pointer.position;
         hit_test(world, x, y)
     });
+    let seconds = crate::style::interaction_duration(world).map(|d| d.as_secs_f32());
     for root in world.entities_with::<SwitchState>() {
         let Ok(s) = (SwitchHandle { root }).state(world) else {
             continue;
@@ -670,7 +721,7 @@ pub(crate) fn styles(world: &mut World) {
         } else {
             Token::Content
         };
-        world.insert(s.track, theme.color(fill));
+        recipe(world, s.track, fill, None);
         world.insert(
             s.track,
             Border {
@@ -688,7 +739,25 @@ pub(crate) fn styles(world: &mut World) {
                 Token::Secondary
             }),
         );
-        world.insert(s.thumb, absolute(if s.checked { 25.0 } else { 3.0 }, 3.0));
+        let x = if s.checked { 22.0 } else { 0.0 };
+        let target = motion::target(world, s.thumb, motion::Prop::X);
+        match (target, seconds) {
+            (Some(last), Some(seconds)) if last != x => motion::animate(
+                world,
+                s.thumb,
+                motion::Prop::X,
+                x,
+                motion::Curve::tween(seconds, motion::Easing::EaseInOut),
+            ),
+            (None, _) => motion::set(world, s.thumb, motion::Prop::X, x),
+            (Some(_), None)
+                if motion::value(world, s.thumb, motion::Prop::X) != Some(x)
+                    || target != Some(x) =>
+            {
+                motion::set(world, s.thumb, motion::Prop::X, x)
+            }
+            _ => {}
+        }
         if world.resource::<Focus>().and_then(|f| f.entity) == Some(root)
             && crate::style::focus_visible(world)
         {
@@ -726,7 +795,7 @@ pub(crate) fn styles(world: &mut World) {
             } else {
                 Token::Content
             },
-            Corner::Control,
+            Some(Corner::Control),
         );
     }
 }
