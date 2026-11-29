@@ -43,6 +43,10 @@ pub use desktop::{
     SidebarHandle, SidebarItem, SidebarProps, SidebarSection, Skeleton, Spinner, Switch,
     SwitchChanged, SwitchHandle,
 };
+pub use desktop::{
+    ComboBox, ComboBoxChanged, ComboBoxHandle, ComboOption, HoverCard, HoverCardHandle,
+    ToastHandle, ToastStack, ToastStackHandle,
+};
 pub use overlays::{Dialog, OverlayClosed, OverlayHandle, Popover};
 use rndr_core::{App, Layout, Plugin, Schedule, Size};
 pub use style::{
@@ -111,6 +115,8 @@ impl Plugin for UiPlugin {
         app.add_system(Schedule::Input, split::drive);
         app.add_system(Schedule::Input, tabs::drive);
         app.add_system(Schedule::Update, palette::drive);
+        app.add_system(Schedule::Update, desktop::combo_drive);
+        app.add_system(Schedule::Update, desktop::previews_drive);
         app.add_system(Schedule::Update, inputs::publish);
         app.add_system(Schedule::Update, tabs::publish);
         app.add_system(Schedule::Update, tree::publish);
@@ -133,11 +139,13 @@ impl Plugin for UiPlugin {
         app.add_system(Schedule::Layout, desktop::accordion_sync);
         app.add_system(Schedule::Layout, overlays::styles);
         app.add_system(Schedule::Layout, palette::place);
+        app.add_system(Schedule::Layout, desktop::previews_place);
         app.add_system(Schedule::Layout, split::styles);
         app.add_system(Schedule::Layout, tabs::styles);
         app.add_system(Schedule::Layout, resolve_styles);
         app.add_system(Schedule::Layout, structured::prepare_projection);
         app.add_system_front(Schedule::Input, structured_embeds::capture_exit);
+        app.add_system_front(Schedule::Input, desktop::previews_escape);
         app.add_system(Schedule::PostUpdate, structured_embeds::prepare_input);
         app.add_system(Schedule::Layout, structured_embeds::reconcile);
         app.add_system(Schedule::Layout, data::measure_cells);

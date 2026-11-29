@@ -188,3 +188,11 @@ change light/dark without moving focus. The gear opens the modal preferences;
 the info button opens an anchored popover. Pass `--photo path/to/image.jpg` for
 a photographic backdrop, or use the bundled-in-code color study with no asset.
 `--capture output.png` writes an offscreen 2× frame instead of opening a window.
+
+`ComboBox` is an inline editable field backed by the command palette's filtered
+virtual choices, with separate highlight and committed selection. `HoverCard`
+adds a hover/focus-discoverable rich preview without taking focus. `ToastStack`
+provides bounded nonmodal notifications with explicit dismiss, polite live status
+semantics and optional timed expiry. Run
+`cargo run -p rndr --features ui --example overlay_components`.
+See [overlay component usage and platform limits](docs/overlay-components.md).

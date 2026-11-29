@@ -1,6 +1,14 @@
 //! Retained desktop controls and settings compositions. All input goes through UiPlugin.
 mod accordion;
+mod combo;
 mod display;
+mod previews;
+pub(crate) use combo::drive as combo_drive;
+pub use combo::{ComboBox, ComboBoxChanged, ComboBoxHandle, ComboOption};
+pub(crate) use previews::{
+    capture_escape as previews_escape, drive as previews_drive, place as previews_place,
+};
+pub use previews::{HoverCard, HoverCardHandle, ToastHandle, ToastStack, ToastStackHandle};
 mod feedback;
 mod radio;
 mod sidebar;
@@ -20,6 +28,7 @@ pub use sidebar::{Sidebar, SidebarHandle, SidebarItem, SidebarProps, SidebarSect
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Family {
+    Combo,
     Switch,
     Search,
     Row,

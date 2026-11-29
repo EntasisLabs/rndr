@@ -91,6 +91,10 @@ name = "sidebar"
 required-features = ["ui"]
 
 [[example]]
+name = "overlay_components"
+required-features = ["ui"]
+
+[[example]]
 name = "feedback"
 required-features = ["ui"]
 

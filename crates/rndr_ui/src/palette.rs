@@ -273,6 +273,11 @@ pub struct PaletteHandle {
 /// Mount a closed palette. Call [`PaletteHandle::open`] to show it.
 pub struct CommandPalette;
 
+/// Internal inline-choice policy; standalone palettes retain their existing behavior.
+#[derive(Clone, Copy)]
+pub(crate) struct InlineChoices;
+impl rndr_core::Component for InlineChoices {}
+
 impl CommandPalette {
     /// Mount under `id` for `anchor`. A second mount with the same pair
     /// updates strings and sizes and keeps the query.
@@ -687,7 +692,14 @@ pub(crate) fn place(world: &mut World) {
         let chrome = state.props.chrome;
         let field = state.field;
         let rect = world.get::<Rect>(anchor).copied().unwrap_or_default();
-        world.insert(root, PopupPlacement::At([rect.x, rect.y + rect.h]));
+        world.insert(
+            root,
+            if world.has::<InlineChoices>(root) {
+                PopupPlacement::Below
+            } else {
+                PopupPlacement::At([rect.x, rect.y + rect.h])
+            },
+        );
         if let Some(layout) = world.get_mut::<Layout>(root) {
             layout.width = Size::Px(width);
         }
@@ -736,7 +748,7 @@ fn query_of(state: &PaletteState) -> PaletteQuery {
     }
 }
 
-fn validate_props(props: &PaletteProps) -> Result<(), UiError> {
+pub(crate) fn validate_props(props: &PaletteProps) -> Result<(), UiError> {
     if props.name.trim().is_empty()
         || props.placeholder.trim().is_empty()
         || props.empty.trim().is_empty()
@@ -915,16 +927,18 @@ fn rebuild(world: &mut World, root: Entity) -> Result<(), UiError> {
         list,
         VirtualListPolicy {
             hover_navigation: true,
-            selection_follows_navigation: true,
-            double_click_activate: true,
+            selection_follows_navigation: !world.has::<InlineChoices>(root),
+            double_click_activate: !world.has::<InlineChoices>(root),
             focus_owner: Some(state.field),
         },
     );
     let active = VirtualViewHandle { root: list }
         .active(world)
         .filter(|id| !is_section(*id));
-    if let Some(id) = active {
-        let _ = VirtualViewHandle { root: list }.select(world, Some(id));
+    if !world.has::<InlineChoices>(root) {
+        if let Some(id) = active {
+            let _ = VirtualViewHandle { root: list }.select(world, Some(id));
+        }
     }
     paint_status(world, root);
     project_access(world, root);
@@ -1110,7 +1124,7 @@ fn paint_status(world: &mut World, root: Entity) {
     }
 }
 
-fn project_access(world: &mut World, root: Entity) {
+pub(crate) fn project_access(world: &mut World, root: Entity) {
     let Some(state) = world.get::<PaletteState>(root) else {
         return;
     };
@@ -1118,8 +1132,10 @@ fn project_access(world: &mut World, root: Entity) {
     let field = state.field;
     let list = state.list;
     let name = state.props.name.clone();
+    let inline = world.has::<InlineChoices>(root);
     let active_row = VirtualViewHandle { root: list }
         .active(world)
+        .filter(|_| open || !world.has::<InlineChoices>(root))
         .filter(|id| !is_section(*id))
         .and_then(|id| VirtualViewHandle { root: list }.row(world, id))
         .map(|slot| slot.root);
@@ -1139,7 +1155,11 @@ fn project_access(world: &mut World, root: Entity) {
         field,
         Semantics {
             name: Some(name),
-            description: "Type to filter. Arrows move. Enter activates. Escape dismisses.".into(),
+            description: if inline {
+                "Type to filter. Arrows highlight. Enter or click selects. Escape restores selection. Tab keeps draft."
+            } else {
+                "Type to filter. Arrows move. Enter activates. Escape dismisses."
+            }.into(),
             readonly: false,
         },
     );
@@ -1211,6 +1231,44 @@ fn compose_row(world: &mut World, slot: crate::collections::RowSlot, item: &Item
     }
     world.insert(parts.header, Hidden);
     world.remove::<UiStyle>(slot.root);
+    if world.has::<InlineChoices>(root) {
+        let view = VirtualViewHandle { root: list };
+        let active = item.enabled && view.active(world) == Some(item.id);
+        // A combobox highlights without selecting. Preserve the collection's
+        // committed-selection fill, and paint the independent active row.
+        if active && view.selected(world) != Some(item.id) {
+            world.insert(
+                slot.root,
+                UiStyle {
+                    background: Some(Token::ControlHover.into()),
+                    ..UiStyle::default()
+                },
+            );
+        }
+        let focused = world.get::<PaletteState>(root).is_some_and(|s| {
+            world.resource::<rndr_core::Focus>().and_then(|f| f.entity) == Some(s.field)
+        });
+        if active && focused && crate::style::focus_visible(world) {
+            world.insert(slot.root, crate::style::keyboard_focus_ring(&theme));
+        } else {
+            world.remove::<rndr_core::Border>(slot.root);
+        }
+        world.insert(
+            parts.title,
+            crate::UiRecipe(UiStyle {
+                foreground: Some(
+                    if item.enabled {
+                        Token::Text
+                    } else {
+                        Token::Disabled
+                    }
+                    .into(),
+                ),
+                typography: Some(crate::Typography::Label),
+                ..UiStyle::default()
+            }),
+        );
+    }
     if let Some(icon) = shown.icon {
         world.remove::<Hidden>(parts.lead);
         world.remove::<Hidden>(parts.icon);
@@ -1368,7 +1426,7 @@ fn ensure_parts(world: &mut World, content: Entity) -> Parts {
     parts
 }
 
-fn on_key(world: &mut World, field: Entity, key: &KeyEvent) -> bool {
+pub(crate) fn on_key(world: &mut World, field: Entity, key: &KeyEvent) -> bool {
     let Some(root) = palette_for_field(world, field) else {
         return false;
     };

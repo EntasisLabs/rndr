@@ -382,12 +382,13 @@ pub use manual_tabs::{ControlDisabled, ManualTabs, ResolvedColor, SelectedState,
 pub use interaction::{
     access_details, cancel_activation, interaction_pressed, interaction_visible, request_focus,
     take_action_intents, take_action_intents_matching, try_activate, AccessDetails, ActionIntent,
-    ActionIntents, ActivationHandler, ActivationResult, FocusTarget, GenericInteraction,
-    KeyNavigation, ReleaseActivation, Semantics, TabRelation, TabStop,
+    ActionIntents, ActivationHandler, ActivationResult, BeforePopupNavigation, FocusTarget,
+    GenericInteraction, KeyNavigation, ReleaseActivation, Semantics, TabRelation, TabStop,
 };
 
 pub use interaction::{
-    forget_interaction_targets, link_tab_panel, move_tab_focus, TabFocusMove, TabLinkError,
+    forget_interaction_targets, link_tab_panel, move_focus, move_tab_focus, TabFocusMove,
+    TabLinkError,
 };
 
 pub use access::{try_apply_access, AccessCommandResult, SelectionAccess};
