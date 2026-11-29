@@ -220,22 +220,35 @@ impl GpuEffect for OpticalMaterialEffect {
 }
 
 impl OpticalGpu {
-    pub(crate) fn draw_material(&mut self, cx: &mut EffectContext<'_>, op: rndr_paint::MaterialOp) {
-        let geometry = RoundedGeometry::new(
-            0.,
-            0.,
-            op.geometry.rect.w,
-            op.geometry.rect.h,
-            op.geometry.radius,
-        );
+    pub(crate) fn draw_material(
+        &mut self,
+        cx: &mut EffectContext<'_>,
+        op: &rndr_paint::MaterialOp,
+    ) {
+        // Participants are slot-local: the site rect is the group's bounds.
+        let origin = op.bounds();
+        let surfaces: Vec<RoundedGeometry> = op
+            .participants()
+            .map(|g| {
+                RoundedGeometry::new(
+                    g.rect.x - origin.x,
+                    g.rect.y - origin.y,
+                    g.rect.w,
+                    g.rect.h,
+                    g.radius,
+                )
+                .with_smoothing(g.smoothing)
+            })
+            .collect();
         let state = OpticalScene {
             material: op.optics,
+            group_width: op.blend.clamp(0., 32.),
             ..Default::default()
         };
         self.draw(
             cx,
             &state,
-            &[geometry],
+            &surfaces,
             Some(op.opacity),
             &mut OpticalResourceStats::default(),
         );
@@ -254,7 +267,8 @@ impl OpticalGpu {
             return;
         };
         let material = state.material;
-        let blur = opacity.is_none() || material.roughness > 0.0;
+        // Node glass scatters by roughness × presence; nothing to scatter, no blur pass.
+        let blur = opacity.is_none() || material.roughness * material.presence > 0.0;
         stats.draws += 1;
         if !self.pipes.contains_key(&(site.format, site.samples)) {
             stats.pipelines_created += 1;
@@ -302,7 +316,11 @@ impl OpticalGpu {
             site.scale,
             surfaces.len() as f32,
         ];
-        values.extend(site.data);
+        // Node glass has no slot data; its slot carries the shape extras instead.
+        values.extend(match opacity {
+            Some(_) => [material.dome, material.dispersion, material.presence, 1.0],
+            None => site.data,
+        });
         values.extend([
             material.profile.width,
             material.profile.rise * (1.0 + state.pulse * 0.12),
@@ -336,7 +354,7 @@ impl OpticalGpu {
                     s.rect.h,
                     s.radius,
                     if state.visible[i] { 1.0 } else { 0.0 },
-                    0.0,
+                    s.smoothing,
                     0.0,
                 ]);
             } else {

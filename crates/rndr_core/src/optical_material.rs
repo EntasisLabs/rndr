@@ -53,6 +53,33 @@ impl Material {
         self
     }
 
+    /// Extra height at the middle of the top face, in logical points (0–32):
+    /// a convex top that magnifies what is behind it.
+    pub fn dome(mut self, points: f32) -> Self {
+        self.0.dome = bounded(points, self.0.dome, 0., 32.);
+        self
+    }
+
+    /// Spread of the refractive index between violet and red light (0–0.2),
+    /// which splits colour at the rim. Real crown glass is about 0.01.
+    pub fn dispersion(mut self, amount: f32) -> Self {
+        self.0.dispersion = bounded(amount, self.0.dispersion, 0., 0.2);
+        self
+    }
+
+    /// How much of the slab exists (0–1). Scales thickness, bevel rise, dome,
+    /// rim, scatter and shadow together, so glass appears by lensing rather
+    /// than fading. At 0 the backdrop is unchanged.
+    pub fn presence(mut self, amount: f32) -> Self {
+        self.0.presence = bounded(amount, self.0.presence, 0., 1.);
+        self
+    }
+
+    /// The current [`Self::presence`].
+    pub(crate) fn presence_amount(&self) -> f32 {
+        self.0.presence
+    }
+
     /// Resolve against the optional world [`LightEnvironment`] resource.
     pub fn resolve(self, light: Option<&LightEnvironment>) -> OpticalMaterial {
         let mut resolved = self.0;
@@ -63,6 +90,43 @@ impl Material {
             }
         }
         resolved
+    }
+}
+
+/// Merges the glass of a node's children into one slab.
+///
+/// The direct children that carry a [`Material`], in paint order, become
+/// participants (at most [`GlassGroup::MAX`]; later ones draw on their own).
+/// They are drawn together, before any of their content, as one smooth union
+/// of their rounded rectangles: outlines closer than about half of `blend`
+/// logical points flow together through a liquid bridge, and moving a
+/// participant (with layout or motion) pulls the shape apart or back. The
+/// slab is clipped by what clips the group itself, so a tight wrapper does not
+/// cut its edge or shadow. Each participant keeps its rect,
+/// [`crate::Radius`], [`crate::CornerSmoothing`] and transform; the slab uses
+/// the first participant's material, lighting and opacity. Hit testing and
+/// the children's content are unchanged.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GlassGroup {
+    /// Smooth-union width in logical points, `0..=32`. Shapes bridge when
+    /// their gap is under about half of it; zero joins only overlapping
+    /// shapes, with a crease.
+    pub blend: f32,
+}
+impl crate::Component for GlassGroup {}
+
+impl GlassGroup {
+    /// Most participants drawn as one slab.
+    pub const MAX: usize = 8;
+
+    /// Merge children within `blend` logical points of each other.
+    pub const fn new(blend: f32) -> Self {
+        Self { blend }
+    }
+
+    /// The bounded blend width.
+    pub fn width(self) -> f32 {
+        bounded(self.blend, 0., 0., 32.)
     }
 }
 
@@ -107,6 +171,12 @@ pub struct OpticalMaterial {
     pub roughness: f32,
     /// Shared scene lighting.
     pub light: LightEnvironment,
+    /// Convex top height at the middle, logical points. Node glass only.
+    pub dome: f32,
+    /// Index spread between violet and red light. Node glass only.
+    pub dispersion: f32,
+    /// Fraction of the slab present, `0..=1`. Node glass only.
+    pub presence: f32,
 }
 impl Default for OpticalMaterial {
     fn default() -> Self {
@@ -124,6 +194,9 @@ impl Default for OpticalMaterial {
                 direction: [-0.4, -0.6, -1.],
                 exposure: 1.,
             },
+            dome: 0.,
+            dispersion: 0.,
+            presence: 1.,
         }
     }
 }
@@ -153,9 +226,15 @@ impl OpticalMaterial {
             self.elevation,
             self.roughness,
             self.light.exposure,
+            self.dome,
+            self.dispersion,
+            self.presence,
         ]
         .iter()
         .all(|v| v.is_finite())
+            && (0. ..=32.).contains(&self.dome)
+            && (0. ..=0.2).contains(&self.dispersion)
+            && (0. ..=1.).contains(&self.presence)
             && (0.25..=64.).contains(&p.width)
             && (0. ..=32.).contains(&p.rise)
             && (0. ..=32.).contains(&p.thickness)
@@ -209,6 +288,8 @@ pub struct RoundedGeometry {
     pub rect: Rect,
     /// Corner radius clamped to the inscribed radius.
     pub radius: f32,
+    /// Continuous-corner amount `0..=1`; see [`crate::CornerSmoothing`].
+    pub smoothing: f32,
 }
 impl RoundedGeometry {
     /// Declare a participant; input/layout ownership remains with the application.
@@ -216,7 +297,14 @@ impl RoundedGeometry {
         Self {
             rect: Rect { x, y, w, h },
             radius,
+            smoothing: 0.,
         }
+    }
+
+    /// Same geometry with continuous corners; see [`crate::CornerSmoothing`].
+    pub const fn with_smoothing(mut self, smoothing: f32) -> Self {
+        self.smoothing = smoothing;
+        self
     }
 
     /// Finite positive geometry suitable for analytical rendering.
@@ -227,9 +315,11 @@ impl RoundedGeometry {
             self.rect.w,
             self.rect.h,
             self.radius,
+            self.smoothing,
         ]
         .iter()
         .all(|v| v.is_finite())
+            && (0. ..=1.).contains(&self.smoothing)
             && (0. ..=32768.).contains(&self.rect.w)
             && self.rect.w > 0.
             && (0. ..=32768.).contains(&self.rect.h)
@@ -239,15 +329,38 @@ impl RoundedGeometry {
             && self.radius >= 0.
             && self.radius <= self.rect.w.min(self.rect.h) * 0.5
     }
-    /// Signed distance, negative inside.
+    /// Signed distance, negative inside. With smoothing, the corner distance
+    /// is the superellipse's p-norm: exact on the edges and the curve, and
+    /// within a factor 1.3 of Euclidean near the corner, enough for coverage.
     pub fn distance(&self, p: [f32; 2]) -> f32 {
-        let r = self.radius.clamp(0., self.rect.w.min(self.rect.h) * 0.5);
+        let half = self.rect.w.min(self.rect.h) * 0.5;
+        let (r, n) = corner_profile(self.radius, half, self.smoothing);
         let q = [
             (p[0] - self.rect.x - self.rect.w * 0.5).abs() - self.rect.w * 0.5 + r,
             (p[1] - self.rect.y - self.rect.h * 0.5).abs() - self.rect.h * 0.5 + r,
         ];
-        q[0].max(0.).hypot(q[1].max(0.)) + q[0].max(q[1]).min(0.) - r
+        let [x, y] = [q[0].max(0.), q[1].max(0.)];
+        let outside = if n > 2.001 {
+            (x.powf(n) + y.powf(n)).powf(n.recip())
+        } else {
+            x.hypot(y)
+        };
+        outside + q[0].max(q[1]).min(0.) - r
     }
+}
+
+/// Superellipse corner for a radius, half the shorter side, and a smoothing
+/// amount: `(extent, exponent)`. Mirrored by `corner_shape` in the quad and
+/// glass shaders; see [`crate::CornerSmoothing`].
+pub(crate) fn corner_profile(radius: f32, half: f32, smoothing: f32) -> (f32, f32) {
+    let r = radius.clamp(0., half.max(0.));
+    let s = if smoothing.is_finite() {
+        smoothing.clamp(0., 1.)
+    } else {
+        0.
+    };
+    let fade = ((half - r) / (0.5 * r).max(1e-3)).clamp(0., 1.);
+    ((r * (1. + 0.5 * s)).min(half.max(0.)), 2. + 2.6 * s * fade)
 }
 /// Polynomial smooth minimum; finite, compact support. Compose BEFORE normals.
 pub fn smooth_union(a: f32, b: f32, width: f32) -> f32 {
@@ -311,6 +424,37 @@ mod tests {
             OpticalMaterial::acrylic().transmission(10.)
         );
     }
+    #[test]
+    fn continuous_corners_keep_edges_and_tighten_the_diagonal() {
+        let round = RoundedGeometry::new(0., 0., 100., 60., 16.);
+        let smooth = round.with_smoothing(0.6);
+        assert!(smooth.validate());
+        assert!(!round.with_smoothing(1.5).validate());
+        // Straight edges are unchanged far from the corners.
+        for p in [[50., 0.], [0., 30.], [50., 60.], [100., 30.]] {
+            assert!(smooth.distance(p).abs() < 1e-4);
+            assert!((smooth.distance(p) - round.distance(p)).abs() < 1e-4);
+        }
+        // The curve starts earlier along the edge...
+        assert!(smooth.distance([17., 0.3]) > round.distance([17., 0.3]));
+        // ...and passes closer to the corner on the diagonal.
+        let diagonal = |g: &RoundedGeometry| {
+            (0..2000)
+                .map(|i| i as f32 * 0.01)
+                .find(|t| g.distance([*t, *t]) <= 0.)
+                .unwrap()
+        };
+        assert!(diagonal(&smooth) < diagonal(&round));
+        // Smoothing 0 is the circular corner.
+        assert_eq!(
+            round.with_smoothing(0.).distance([3., 4.]),
+            round.distance([3., 4.])
+        );
+        // Capsules keep round ends: the profile fades to a circle at r = h.
+        assert_eq!(corner_profile(30., 30., 1.), (30., 2.));
+        assert_eq!(corner_profile(16., 30., 0.6), (16. * 1.3, 2. + 2.6 * 0.6));
+    }
+
     #[test]
     fn smooth_group_is_continuous_and_compact() {
         for i in -100..100 {

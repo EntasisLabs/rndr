@@ -124,3 +124,44 @@ fn an_app_set_blur_survives_other_motion_on_the_entity() {
     assert_eq!(sim.world().get::<BackdropBlur>(card).unwrap().0, 10.0);
     assert_eq!(sim.world().get::<Blur>(card).unwrap().0, 3.0);
 }
+
+#[test]
+fn glass_presence_animates_the_material_and_keeps_its_other_settings() {
+    use rndr_core::Material;
+    let presence = |sim: &mut Sim, e: Entity| {
+        sim.world()
+            .get::<Material>(e)
+            .unwrap()
+            .resolve(None)
+            .presence
+    };
+    let mut sim = sim();
+    let card = boxed(&mut sim);
+    let glass = Material::glass().dome(6.).presence(0.0);
+    sim.world().insert(card, glass);
+    sim.update();
+    let linear = Curve::tween(1.0, Easing::Linear);
+    motion::animate(sim.world(), card, Prop::GlassPresence, 1.0, linear);
+    sim.update();
+    step(&mut sim, 500);
+    let mid = presence(&mut sim, card);
+    assert!((mid - 0.5).abs() < 0.05, "{mid}");
+    step(&mut sim, 600);
+    assert_eq!(presence(&mut sim, card), 1.0);
+    let settled = sim.world().get::<Material>(card).unwrap().resolve(None);
+    assert_eq!(settled.dome, 6.0, "other material settings are kept");
+    assert!(!motion::animating(sim.world()));
+    // Without a material the lane runs but writes nothing.
+    let plain = boxed(&mut sim);
+    motion::animate(sim.world(), plain, Prop::GlassPresence, 0.0, Curve::Instant);
+    step(&mut sim, 16);
+    assert!(sim.world().get::<Material>(plain).is_none());
+    // Reduced motion jumps: growing lensing reads as motion.
+    sim.world().insert_resource(MotionSettings {
+        reduced_motion: true,
+        ..Default::default()
+    });
+    motion::animate(sim.world(), card, Prop::GlassPresence, 0.0, linear);
+    step(&mut sim, 16);
+    assert_eq!(presence(&mut sim, card), 0.0);
+}

@@ -203,7 +203,9 @@ pub use clock::{ManualClock, SystemClock, Time};
 pub use close::{CloseGuard, CloseRequest, CloseState};
 pub use compose::{BackdropBlur, Blur, Opacity, Transform};
 pub use cursor::{cursor_image, rotate_cursor, CursorImage};
-pub use decor::{BorderSides, ClipRounded, Corners, Gradient, GradientStop, Shadow, Shadows};
+pub use decor::{
+    BorderSides, ClipRounded, CornerSmoothing, Corners, Gradient, GradientStop, Shadow, Shadows,
+};
 pub use desktop::{
     deliver, desktop, install_wake, CountingWake, Desktop, OpenWindow, WindowHub, WindowId,
     WindowMsg,
@@ -391,4 +393,4 @@ pub use access::{try_apply_access, AccessCommandResult, SelectionAccess};
 
 /// Declarative analytical optical materials and geometry; no GPU dependencies.
 pub mod optical_material;
-pub use optical_material::{LightEnvironment, Material};
+pub use optical_material::{GlassGroup, LightEnvironment, Material};

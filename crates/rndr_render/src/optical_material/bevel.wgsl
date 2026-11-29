@@ -12,9 +12,11 @@ fn bevel_transport(distance_px:f32, gradient:vec2<f32>, shape:vec3<f32>, ior:f32
 // quickly inward, so refraction stays at the rim and the edge reaches grazing
 // incidence, where Fresnel reflection draws the highlight.
 fn slab_transport(distance_px:f32, gradient:vec2<f32>, shape:vec3<f32>, ior:f32, receiver_gap:f32)->BevelTransport {
+    return lens_transport(slab_normal(distance_px,gradient,shape),slab_height(distance_px,shape),ior,receiver_gap);
+}
+fn slab_height(distance_px:f32, shape:vec3<f32>)->f32 {
     let r=1.0-clamp(-distance_px/shape.x,0.0,1.0);
-    let height=shape.z+shape.y*sqrt(max(1.0-r*r,0.0));
-    return lens_transport(slab_normal(distance_px,gradient,shape),height,ior,receiver_gap);
+    return shape.z+shape.y*sqrt(max(1.0-r*r,0.0));
 }
 
 // Lens model: curved entrance, planar exit, finite receiver distance.

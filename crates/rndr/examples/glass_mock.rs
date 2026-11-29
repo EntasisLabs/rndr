@@ -1,6 +1,9 @@
 //! Reference composition for declarative glass: a sidebar, a segmented
 //! control and a composer, with lighter glass nested inside glass, over a
-//! smooth wave backdrop. `--capture PATH` writes a 2x PNG.
+//! smooth wave backdrop. `--capture PATH` writes a 2x PNG; `--circular` turns
+//! off continuous corners for comparison. `--lens` adds a domed, dispersive
+//! lens over the title; `--presence N` (0–1) grows every slab out of the backdrop;
+//! `--merge` swaps the solid tile for three glass blobs merged by a `GlassGroup`.
 use rndr::*;
 use rndr_paint::{Canvas, CanvasPainter, CanvasRegistry, FillRule, Path};
 
@@ -66,11 +69,16 @@ impl CanvasPainter for Waves {
     }
 }
 
+fn corners(w: &World) -> CornerSmoothing {
+    options(w).smoothing
+}
 fn glass(w: &mut World, parent: Entity, rect: [f32; 4], radius: f32, material: Material) -> Entity {
+    let smoothing = corners(w);
     let e = w.spawn((
         sized(rect[2], rect[3]),
         at(rect[0], rect[1]),
         Radius(radius),
+        smoothing,
         material,
     ));
     set_parent(w, e, parent);
@@ -103,17 +111,33 @@ fn bar(w: &mut World, parent: Entity, x: f32, y: f32, width: f32) {
     set_parent(w, e, parent);
 }
 
-fn panel() -> Material {
-    Material::glass().roughness(0.3)
+/// Demo knobs, read while building.
+#[derive(Clone, Copy)]
+struct Options {
+    smoothing: CornerSmoothing,
+    lens: bool,
+    presence: f32,
+    merge: bool,
 }
-fn pill() -> Material {
-    Material::glass().thickness(4.).bevel(10.).roughness(0.2)
+fn options(w: &World) -> Options {
+    *w.resource::<Options>().unwrap()
+}
+fn panel(o: Options) -> Material {
+    Material::glass().roughness(0.3).presence(o.presence)
+}
+fn pill(o: Options) -> Material {
+    Material::glass()
+        .thickness(4.)
+        .bevel(10.)
+        .roughness(0.2)
+        .presence(o.presence)
 }
 
-fn build() -> App {
+fn build(o: Options) -> App {
     let mut app = App::new();
     let w = app.world_mut();
     w.insert_resource(Viewport::new(W, H));
+    w.insert_resource(o);
     #[cfg(feature = "parley")]
     w.insert_resource::<std::sync::Arc<dyn TextEngine>>(std::sync::Arc::new(
         rndr::ParleyText::bundled(),
@@ -145,9 +169,9 @@ fn build() -> App {
     let waves = w.spawn((sized(W, H), at(0., 0.), SurfaceSlot { id: 1 }));
     set_parent(w, waves, root);
 
-    let sidebar = glass(w, root, [20., 21., 188., 362.], 36., panel());
+    let sidebar = glass(w, root, [20., 21., 188., 362.], 36., panel(o));
     label(w, sidebar, 30., 30., "Workspace", text(16., 700), INK);
-    glass(w, sidebar, [16., 80., 156., 41.], 20.5, pill());
+    glass(w, sidebar, [16., 80., 156., 41.], 20.5, pill(o));
     for (i, item) in ["Home", "Agents", "Projects", "Memory"]
         .into_iter()
         .enumerate()
@@ -164,8 +188,8 @@ fn build() -> App {
     }
     label(w, sidebar, 44., 310., "Settings", text(16., 400), INK);
 
-    let tabs = glass(w, root, [390., 23., 324., 57.], 28.5, panel());
-    glass(w, tabs, [7., 7., 108., 43.], 21.5, pill());
+    let tabs = glass(w, root, [390., 23., 324., 57.], 28.5, panel(o));
+    glass(w, tabs, [7., 7., 108., 43.], 21.5, pill(o));
     for (x, item) in [(38., "Chat"), (142., "Work"), (237., "Explore")] {
         label(w, tabs, x, 17., item, text(16., 400), INK);
     }
@@ -183,8 +207,47 @@ fn build() -> App {
     bar(w, root, 245., 181., 423.);
     bar(w, root, 245., 215., 370.);
     bar(w, root, 245., 250., 318.);
+    if o.merge {
+        let group = w.spawn((sized(120., 70.), at(596., 194.), GlassGroup::new(14.)));
+        set_parent(w, group, root);
+        for (x, y, size) in [(0., 12., 46.), (50., 4., 30.), (84., 20., 36.)] {
+            glass(w, group, [x, y, size, size], size * 0.5, pill(o));
+        }
+    }
+    // A solid tile: fill, border ring and box shadow share the corner shape.
+    let smoothing = corners(w);
+    let tile = w.spawn((
+        sized(64., 64.),
+        at(640., 196.),
+        Radius(18.),
+        smoothing,
+        Color::rgba(0.92, 0.95, 1.0, 0.9),
+    ));
+    w.insert(tile, BorderSides::uniform(Color::rgb(1.0, 1.0, 1.0), 1.5));
+    w.insert(
+        tile,
+        Shadows(vec![Shadow::drop(
+            6.,
+            14.,
+            Color::rgba(0.02, 0.05, 0.1, 0.45),
+        )]),
+    );
+    set_parent(w, tile, root);
+    if o.merge {
+        w.insert(tile, Hidden);
+    }
+    if o.lens {
+        let lens = Material::glass()
+            .thickness(6.)
+            .bevel(18.)
+            .dome(8.)
+            .dispersion(0.03)
+            .roughness(0.)
+            .presence(o.presence);
+        glass(w, root, [410., 70., 150., 96.], 34., lens);
+    }
 
-    let composer = glass(w, root, [235., 300., 481., 83.], 40., panel());
+    let composer = glass(w, root, [235., 300., 481., 83.], 40., panel(o));
     label(
         w,
         composer,
@@ -194,13 +257,28 @@ fn build() -> App {
         text(16., 400),
         MUTED,
     );
-    glass(w, composer, [418., 18., 46., 46.], 23., pill());
+    glass(w, composer, [418., 18., 46., 46.], 23., pill(o));
     app
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args().collect();
-    let mut app = build();
+    let smoothing = if args.iter().any(|a| a == "--circular") {
+        CornerSmoothing(0.)
+    } else {
+        CornerSmoothing::CONTINUOUS
+    };
+    let presence = args
+        .iter()
+        .position(|a| a == "--presence")
+        .and_then(|i| args.get(i + 1)?.parse().ok())
+        .unwrap_or(1.0);
+    let mut app = build(Options {
+        smoothing,
+        lens: args.iter().any(|a| a == "--lens"),
+        presence,
+        merge: args.iter().any(|a| a == "--merge"),
+    });
     if args.iter().any(|a| a == "--right-light") {
         app.world_mut().insert_resource(LightEnvironment {
             direction: [0.6, -0.5, -0.8],

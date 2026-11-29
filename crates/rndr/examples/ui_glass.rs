@@ -324,8 +324,8 @@ mod tests {
             .iter()
             .enumerate()
             .find_map(|(i, p)| {
-                if let Op::Material(op) = p.op {
-                    Some((i, p, op))
+                if let Op::Material(op) = &p.op {
+                    Some((i, p, op.clone()))
                 } else {
                     None
                 }
@@ -473,5 +473,80 @@ mod tests {
                 "roughness should attenuate fine background contrast"
             );
         }
+    }
+
+    #[test]
+    #[ignore = "requires a real GPU for renderer readback"]
+    fn glass_parity_presence_dispersion_dome_and_corners() {
+        let mut app = build();
+        let mut gpu = rndr::Exporter::new().expect("GPU required");
+        let panel = app.world().resource::<Demo>().unwrap().panel;
+        let scale = 2.;
+        let mut render = |material: Option<Material>, smoothing: f32| {
+            let w = app.world_mut();
+            match material {
+                Some(m) => w.insert(panel, m),
+                None => {
+                    w.remove::<Material>(panel);
+                }
+            }
+            w.insert(panel, CornerSmoothing(smoothing));
+            app.update();
+            let frame = rndr_paint::frame(&mut app);
+            gpu.render_frame(
+                Some(app.world()),
+                &frame,
+                (W * scale) as u32,
+                (H * scale) as u32,
+                scale,
+            )
+            .unwrap()
+            .rgba
+        };
+        let glass = || Material::glass().bevel(20.);
+        let plain = render(None, 0.);
+        let absent = render(Some(glass().presence(0.)), 0.);
+        let half = render(Some(glass().presence(0.5)), 0.);
+        let clear = render(Some(glass()), 0.);
+        let split = render(Some(glass().dispersion(0.1)), 0.);
+        let domed = render(Some(glass().dome(12.)), 0.);
+        let squircle = render(Some(glass()), 1.);
+        let differs = |a: &[u8], b: &[u8], channel: usize| {
+            a.chunks_exact(4)
+                .zip(b.chunks_exact(4))
+                .filter(|(a, b)| a[channel] != b[channel])
+                .count()
+        };
+        let moved = (0..3).map(|c| differs(&plain, &absent, c)).sum::<usize>();
+        assert_eq!(moved, 0, "presence 0 leaves the backdrop untouched");
+        assert!(differs(&half, &clear, 0) > 1000 && differs(&half, &plain, 0) > 1000);
+        // Dispersion bends red and blue about the unchanged green path.
+        assert_eq!(differs(&split, &clear, 1), 0);
+        assert!(differs(&split, &clear, 0) > 100 && differs(&split, &clear, 2) > 100);
+        // A dome lenses the interior, far from the bevel, too.
+        let (cx, cy) = (BODY[0] + BODY[2] * 0.3, BODY[1] + BODY[3] * 0.5);
+        let mut interior = 0;
+        for y in ((cy - 20.) * scale) as usize..((cy + 20.) * scale) as usize {
+            for x in ((cx - 40.) * scale) as usize..((cx + 40.) * scale) as usize {
+                let i = (y * (W * scale) as usize + x) * 4;
+                interior += usize::from(domed[i..i + 3] != clear[i..i + 3]);
+            }
+        }
+        assert!(interior > 500, "dome lensing inside: {interior}");
+        // Continuous corners change only the corner regions of the slab.
+        let corner = rect(BODY[0] - 2., BODY[1] - 2., 40., 40.);
+        let mut at_corner = 0;
+        for (i, (a, b)) in squircle
+            .chunks_exact(4)
+            .zip(clear.chunks_exact(4))
+            .enumerate()
+        {
+            if a != b {
+                let x = (i % (W * scale) as usize) as f32 / scale;
+                let y = (i / (W * scale) as usize) as f32 / scale;
+                at_corner += usize::from(corner.contains(x, y));
+            }
+        }
+        assert!(at_corner > 50, "squircle corner differs: {at_corner}");
     }
 }

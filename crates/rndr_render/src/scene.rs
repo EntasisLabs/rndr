@@ -342,7 +342,7 @@ struct BackdropDraw {
     jobs: Vec<BlurJob>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum EffectSource {
     App {
         id: u64,
@@ -353,7 +353,7 @@ enum EffectSource {
 }
 
 /// An ordered effect with its destination in target pixels.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct EffectDraw {
     source: EffectSource,
     rect: [f32; 4],
@@ -949,8 +949,8 @@ impl SceneGpu {
                 }
                 Op::Material(op) => {
                     if let Some(effect) = effect_draw(
-                        EffectSource::Material(*op),
-                        op.geometry.rect,
+                        EffectSource::Material(op.clone()),
+                        op.bounds(),
                         op.clip,
                         scale,
                         width,
@@ -1944,7 +1944,7 @@ impl SceneGpu {
             resolve,
             backdrop: backdrop.as_ref(),
         };
-        match effect.source {
+        match &effect.source {
             EffectSource::Material(material) => self
                 .optical
                 .lock()
@@ -3406,7 +3406,7 @@ fn retarget_shadow_cmds(plan: &mut Plan, cmds: &[Cmd], origin: [f32; 2]) -> Vec<
                 }
                 Cmd::Quads(new_start, plan.quad_base + plan.quads.len() as u32)
             }
-            Cmd::Effect(effect) => Cmd::Effect(*effect),
+            Cmd::Effect(effect) => Cmd::Effect(effect.clone()),
             Cmd::Backdrop(draw) => Cmd::Backdrop(draw.clone()),
         })
         .collect()

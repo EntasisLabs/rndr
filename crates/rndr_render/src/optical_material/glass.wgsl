@@ -27,7 +27,7 @@ fn read_at(p: vec2<f32>) -> vec3<f32> {
     return textureSampleLevel(back,smp,uv,0.0).rgb;
 }
 fn gaussian(p: vec2<f32>, axis: vec2<f32>) -> vec3<f32> {
-    let sigma=select(2.5+6.5*clamp(u.material.x+u.absorption.w*0.3,0.0,1.0), max(0.1,6.0*u.absorption.w),u.optics.w>=0.0);
+    let sigma=select(2.5+6.5*clamp(u.material.x+u.absorption.w*0.3,0.0,1.0), max(0.1,6.0*scatter()),u.optics.w>=0.0);
     let radius = i32(min(20.0, ceil(3.5*sigma)));
     let limit = select(20, radius, u.optics.w>=0.0);
     var color=vec3<f32>(0.0);
@@ -91,28 +91,74 @@ fn node_glass(screen:vec2<f32>, local:vec2<f32>, sdf:f32)->vec4<f32> {
     let distance_px=sdf*u.size.z;
     let coverage=clamp(0.5-distance_px,0.0,1.0);
     let opacity=u.optics.w;
-    let shade=shadow(local);
+    let present=presence();
+    let shade=shadow(local)*present;
     if (coverage<=0.0) {
         if (shade*opacity<=0.0) {discard;}
         return vec4<f32>(0.0,0.0,0.0,shade*opacity);
     }
     let gradient=field_gradient(local);
-    let shape=u.shape.xyz*u.size.z; // bevel width, rise, base
-    let path=slab_transport(distance_px,gradient,shape,u.optics.x,u.optics.y*u.size.z);
-    let offset=clamp(path.offset/u.size.z,vec2<f32>(-64.0),vec2<f32>(64.0));
-    var body=read_at(screen+offset);
-    if (u.absorption.w>0.0) { body=gaussian(screen+offset,vec2<f32>(0.0,1.0)); }
+    // Presence grows the slab out of the backdrop plane; the bevel keeps its width.
+    let shape=vec3<f32>(u.shape.x,u.shape.y*present,u.shape.z*present)*u.size.z;
+    let top=dome_at(local);
+    let dome=u.material.x*present;
+    // Edge and dome tilt add as height-field slopes (dh/dp), then renormalize.
+    let edge=slab_normal(distance_px,gradient,shape);
+    let n=normalize(vec3<f32>(edge.xy/max(-edge.z,1e-4)-dome*top.slope,-1.0));
+    let height=slab_height(distance_px,shape)+dome*top.height*u.size.z;
+    let gap=u.optics.y*u.size.z;
+    let path=lens_transport(n,height,node_ior(0.0),gap);
+    var body=transmitted(screen,path.offset);
+    if (u.material.y>0.0) {
+        // Dispersion: red bends least, blue most, about the green path.
+        let spread=0.5*u.material.y;
+        body.r=transmitted(screen,lens_transport(n,height,node_ior(-spread),gap).offset).r;
+        body.b=transmitted(screen,lens_transport(n,height,node_ior(spread),gap).offset).b;
+    }
     let attenuation=beer_lambert(u.absorption.xyz,path.length/u.size.z);
     let reflected=mix(body,vec3<f32>(1.0),ambient_light());
     var color=body*attenuation*(1.0-path.reflectance)+reflected*path.reflectance;
     // Rounded lip, one round-over radius wide at the silhouette.
     let lip_px=clamp(0.3*shape.y,u.size.z,2.0*u.size.z);
     let lip=pow(1.0-smoothstep(0.0,lip_px,-distance_px),2.0);
-    let piped=lip*clamp((u.optics.x-1.0)*2.0,0.0,1.0)*0.85;
+    let piped=lip*clamp((node_ior(0.0)-1.0)*2.0,0.0,1.0)*0.85;
     color=mix(color,vec3<f32>(1.0),piped*key_light(gradient/max(length(gradient),1e-4)));
     let alpha=coverage*opacity;
     // Antialiased silhouette: glass over the shadowed backdrop.
     return vec4<f32>(color*alpha,alpha+shade*opacity*(1.0-coverage));
+}
+
+// Node glass slot data: dome (logical points), dispersion, presence, mode.
+fn presence()->f32 { return clamp(u.material.z,0.0,1.0); }
+// Index for a wavelength offset `shift`, scaled toward air as presence falls.
+fn node_ior(shift:f32)->f32 { return 1.0+max(u.optics.x+shift-1.0,0.0)*presence(); }
+// Node glass scatter: roughness scaled by presence. With none, the renderer
+// skips the blur pass and `back` is the sharp backdrop.
+fn scatter()->f32 { return u.absorption.w*presence(); }
+// Backdrop seen along a transport offset (physical pixels).
+fn transmitted(screen:vec2<f32>, offset_px:vec2<f32>)->vec3<f32> {
+    let p=screen+clamp(offset_px/u.size.z,vec2<f32>(-64.0),vec2<f32>(64.0));
+    if (scatter()<=0.0) { return read_at(p); }
+    return gaussian(p,vec2<f32>(0.0,1.0));
+}
+// Convex top: a separable bump per participant, 1 at its centre and 0 at its
+// box edges, so it has no crease along the shape's medial axis. Overlapping
+// participants take the higher bump. `slope` is dh/dp per unit dome height.
+struct DomeSample { height:f32, slope:vec2<f32> }
+fn dome_at(local:vec2<f32>)->DomeSample {
+    var best=DomeSample(0.0,vec2<f32>(0.0));
+    for(var i=0u;i<u32(u.size.w);i=i+1u) {
+        let s=u.surfaces[i];
+        if(s.extra.y<0.5) {continue;}
+        let half=max(s.rect.zw*0.5,vec2<f32>(1e-3));
+        let x=(local-s.rect.xy-half)/half;
+        let a=max(1.0-x.x*x.x,0.0);
+        let b=max(1.0-x.y*x.y,0.0);
+        if(a*b>best.height) {
+            best=DomeSample(a*b,vec2<f32>(-2.0*x.x/half.x*b,-2.0*x.y/half.y*a));
+        }
+    }
+    return best;
 }
 
 // Studio light returned toward the viewer, 0..1, scaled by exposure.
@@ -200,9 +246,18 @@ fn environment(d:vec3<f32>)->vec3<f32> {
     return (studio_sky(d)+vec3<f32>(2.0)*source)*u.optics.z;
 }
 
+// extra: radius, visible, continuous-corner smoothing (see corner_profile in
+// rndr_core::optical_material; zero is the circular arc).
 fn rounded_distance(p:vec2<f32>,s:Surface)->f32 {
-    let q=abs(p-s.rect.xy-s.rect.zw*0.5)-s.rect.zw*0.5+vec2<f32>(s.extra.x);
-    return length(max(q,vec2<f32>(0.0)))+min(max(q.x,q.y),0.0)-s.extra.x;
+    let h=max(min(s.rect.z,s.rect.w)*0.5,0.0);
+    let radius=clamp(s.extra.x,0.0,h);
+    let fade=clamp((h-radius)/max(0.5*radius,1e-3),0.0,1.0);
+    let r=min(radius*(1.0+0.5*s.extra.z),h);
+    let n=2.0+2.6*s.extra.z*fade;
+    let q=abs(p-s.rect.xy-s.rect.zw*0.5)-s.rect.zw*0.5+vec2<f32>(r);
+    let m=max(q,vec2<f32>(0.0));
+    let outside=select(length(m),pow(pow(m.x,n)+pow(m.y,n),1.0/n),n>=2.001);
+    return outside+min(max(q.x,q.y),0.0)-r;
 }
 fn composed(p:vec2<f32>)->f32 {
     var d=10000.0;
