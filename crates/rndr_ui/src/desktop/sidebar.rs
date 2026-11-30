@@ -125,7 +125,7 @@ impl SidebarProps {
     }
 }
 
-/// A navigation sidebar: a header, sections of [`crate::NavigationRow`]s and
+/// A navigation sidebar: a header, sections of [`crate::controls::NavigationRow`]s and
 /// footer rows, on a glass panel by default. Rows keep their focus, keyboard
 /// and accessibility behaviour; activation requests the item's intent.
 pub struct Sidebar;
