@@ -73,12 +73,10 @@ fn rise(w: &mut World, e: Entity) {
     motion::enter(
         w,
         e,
-        motion::Transition {
-            opacity: 0.0,
-            scale: 1.0,
-            offset: [0.0, 8.0],
-            anim: motion::Anim::new(motion::Curve::tween(0.18, motion::Easing::EaseOut)),
-        },
+        motion::Transition::slide(0.0, 8.0).with_anim(motion::Anim::new(motion::Curve::tween(
+            0.18,
+            motion::Easing::EaseOut,
+        ))),
     );
 }
 fn show(w: &mut World, root: Entity, anchor: Entity) {

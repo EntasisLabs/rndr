@@ -135,6 +135,10 @@ name = "workspace_panes"
 required-features = ["ui"]
 
 [[example]]
+name = "transitions"
+required-features = ["ui"]
+
+[[example]]
 name = "structured_gallery"
 required-features = ["observe", "parley"]
 

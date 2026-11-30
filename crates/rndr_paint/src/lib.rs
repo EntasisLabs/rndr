@@ -880,13 +880,17 @@ fn walk_group(
     if let Some(rect) = world.get::<Rect>(entity).copied() {
         let corners = world.get::<rndr_core::Corners>(entity).map(|c| c.0);
         let radius = world.get::<Radius>(entity).map_or(0.0, |r| r.0);
+        // Glass is drawn outside the group, so a dissolve fades it instead.
+        let dissolve = world
+            .get::<rndr_core::filter::Dissolve>(entity)
+            .map_or(0.0, |d| d.0.clamp(0.0, 1.0));
         record_material(
             world,
             entity,
             Drawn {
                 rect,
                 transform: layer.transform,
-                opacity: layer.opacity,
+                opacity: layer.opacity * (1.0 - dissolve),
             },
             quads,
             draws,
@@ -947,9 +951,16 @@ fn group_layer(world: &World, entity: rndr_core::Entity) -> Option<SceneLayer> {
     let blur = world
         .get::<rndr_core::Blur>(entity)
         .map_or(0.0, |blur| blur.sigma());
-    let filters = world
-        .get::<rndr_core::Filters>(entity)
-        .and_then(|f| chain(world, entity, &f.0));
+    let filters = chain(
+        world,
+        entity,
+        world
+            .get::<rndr_core::Filters>(entity)
+            .map_or(&[][..], |f| &f.0[..]),
+        world
+            .get::<rndr_core::filter::Dissolve>(entity)
+            .map_or(0.0, |d| d.0),
+    );
     if opacity >= 1.0 && transform.is_none() && blur <= 0.0 && filters.is_none() {
         return None;
     }
@@ -1000,6 +1011,7 @@ fn chain(
     world: &World,
     entity: rndr_core::Entity,
     filters: &[rndr_core::Filter],
+    dissolve: f32,
 ) -> Option<FilterChain> {
     let rect = world.get::<Rect>(entity).copied()?;
     let still = rndr_core::motion::reduced_motion(world);
@@ -1017,6 +1029,11 @@ fn chain(
             }
             FilterStep { mode, data }
         })
+        // A dissolve runs last, over what the filters made.
+        .chain((dissolve > 0.0).then(|| {
+            let (mode, data) = rndr_core::filter::dissolve_wire(dissolve);
+            FilterStep { mode, data }
+        }))
         .collect();
     (!steps.is_empty()).then_some(FilterChain {
         steps,
@@ -1607,7 +1624,7 @@ fn record_backdrop(
         .map_or(0.0, |blur| blur.sigma());
     let filters = world
         .get::<rndr_core::BackdropFilters>(entity)
-        .and_then(|f| chain(world, entity, &f.0));
+        .and_then(|f| chain(world, entity, &f.0, 0.0));
     // NaN or non-positive sigma means no blur.
     let blurred = sigma > 0.0;
     if !blurred && filters.is_none() {

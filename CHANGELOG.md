@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Transitions
+
+- `motion::Prop::Radius` animates an entity's uniform corner radius: a card rounding into a pill, a square into a circle. It jumps under reduced motion.
+- `Transition::blur(sigma)` and `.blurred(sigma)` fade through a blur; `Transition::dissolve()` breaks content up in a fine noise pattern with a soft lit rim, without fading. Blur and dissolve join a transition only when set, so a plain fade leaves an app's own `Blur` alone. Under reduced motion a dissolve becomes a short fade.
+- `motion::replace(outgoing, incoming, transition)` swaps one element for another in place: the old one lifts out of layout as an absolute overlay where it was drawn and exits while the new one enters in its slot. With `Transition::blur` it is a blur-replace crossfade.
+- `filter::Dissolve(amount)` is the component a dissolve animates; it runs after a node's `Filters`, and a dissolving node's glass fades with it.
+- `transitions` example with a `--capture` strip.
+
 ### Glass panes and tab strips
 
 - `TabStripProps::translucent` clears the strip's bar and body so glass or a backdrop shows through; tabs are soft ink washes with rounded corners inside a rounded pane, and the active underline sits inside the wash. Opaque strips are unchanged.
@@ -12,9 +20,14 @@
 - `fx::Aurora` draws three rippling curtains of light with soft, irregular rays that fade as they rise, over a node's fill. `fx::Sparkles` draws twinkling four-point stars on a jittered grid over a node and its children, with a density per 100×100 points and a size. Both follow rounded corners and hold still under reduced motion.
 - Fix: pure white (`0xFFFFFF`) in a built-in effect decoded as black, because the shader rounded the packed integer past what an `f32` holds. Glow, shimmer, mesh gradients and sparkles now keep white.
 
+### Breaking changes
+
+- `motion::Transition` gains `blur` and `dissolve` fields; struct literals need them (or build from `Transition::fade()`).
+- `motion::Prop` gains `Radius` and `Dissolve`; exhaustive matches need arms for them.
+
 ## 0.8.0
 
-Workspace 0.8.0. The same sixteen crates publish in the same order as 0.7.0. This release breaks some public APIs; see [Breaking changes](#breaking-changes). Minimum Rust version remains **1.95**. 0.8.0 is a 0.y release, not a 1.0 stability promise.
+Workspace 0.8.0. The same sixteen crates publish in the same order as 0.7.0. This release breaks some public APIs; see [Breaking changes](#breaking-changes-1). Minimum Rust version remains **1.95**. 0.8.0 is a 0.y release, not a 1.0 stability promise.
 
 ### Gradient borders
 
@@ -88,7 +101,7 @@ Workspace 0.8.0. The same sixteen crates publish in the same order as 0.7.0. Thi
 
 ## 0.7.0
 
-Workspace 0.7.0. The same sixteen crates publish in the same order as 0.6.0. This release breaks some public APIs; see [Breaking changes](#breaking-changes-1). Minimum Rust version remains **1.95**. 0.7.0 is a 0.y release, not a 1.0 stability promise.
+Workspace 0.7.0. The same sixteen crates publish in the same order as 0.6.0. This release breaks some public APIs; see [Breaking changes](#breaking-changes-2). Minimum Rust version remains **1.95**. 0.7.0 is a 0.y release, not a 1.0 stability promise.
 
 ### Glass components
 
