@@ -74,6 +74,22 @@ fn wheel(app: &mut App, at: [f32; 2], scroll: [f32; 2], ctrl: bool) {
 }
 
 #[test]
+fn a_small_image_fits_at_actual_pixels_instead_of_stretching() {
+    let small = [40., 30.];
+    assert!(close(ZoomPan::fit_scale(VIEW, small), 1.0));
+    assert!(close(ZoomPan::actual_pixels(VIEW, small), 1.0), "1 is fit");
+    let (rect, uv) = ZoomPan::FIT.placement(VIEW, small);
+    // Centred at its own size, whole.
+    assert_eq!((rect.w, rect.h), (40., 30.));
+    assert!(close(rect.x + rect.w * 0.5, VIEW[0] * 0.5));
+    assert!(close(rect.y + rect.h * 0.5, VIEW[1] * 0.5));
+    assert_eq!(uv, [0., 0., 1., 1.]);
+    // Zooming in still magnifies it.
+    let z = ZoomPan::FIT.zoomed_at(2.0, [VIEW[0] * 0.5, VIEW[1] * 0.5], VIEW, small, 8.);
+    assert!(close(z.zoom, 2.0));
+}
+
+#[test]
 fn fit_contains_the_image_and_crops_nothing() {
     let (rect, uv) = ZoomPan::FIT.placement(VIEW, IMAGE);
     assert_eq!((rect.x, rect.y, rect.w, rect.h), (100., 0., 200., 200.));

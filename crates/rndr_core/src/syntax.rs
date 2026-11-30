@@ -977,9 +977,27 @@ impl<'a> Scanner<'a> {
         if let Some((open, close)) = g.block_comment {
             if self.at(open) {
                 let body = start + open.len();
-                self.i = self.text[body..]
-                    .find(close)
-                    .map_or(bytes.len(), |n| body + n + close.len());
+                self.i = if g.rust {
+                    // Rust block comments nest: close at the matching depth.
+                    let mut depth = 1usize;
+                    let mut i = body;
+                    while i < bytes.len() && depth > 0 {
+                        if bytes[i..].starts_with(open.as_bytes()) {
+                            depth += 1;
+                            i += open.len();
+                        } else if bytes[i..].starts_with(close.as_bytes()) {
+                            depth -= 1;
+                            i += close.len();
+                        } else {
+                            i += 1;
+                        }
+                    }
+                    i
+                } else {
+                    self.text[body..]
+                        .find(close)
+                        .map_or(bytes.len(), |n| body + n + close.len())
+                };
                 out.push(start, self.i, CodeToken::Comment);
                 return;
             }
@@ -1631,5 +1649,21 @@ mod tests {
                 ("-- note", Comment),
             ]
         );
+    }
+
+    #[test]
+    fn rust_block_comments_nest_and_c_comments_do_not() {
+        let text = "/* outer /* inner */ still */ fn x() {}";
+        let rust = code_tokens(text, Some(CodeLanguage::Rust));
+        assert_eq!(&text[rust[0].0.clone()], "/* outer /* inner */ still */");
+        assert_eq!(rust[0].1, CodeToken::Comment);
+        assert_eq!(rust[1].1, CodeToken::Keyword, "fn after the comment");
+        // An unclosed nest runs to the end without splitting a char.
+        let open = "/* a /* é */";
+        let t = code_tokens(open, Some(CodeLanguage::Rust));
+        assert_eq!(t[0].0, 0..open.len());
+        // C does not nest: the first `*/` closes it.
+        let c = code_tokens("/* a /* b */ int x;", Some(CodeLanguage::C));
+        assert_eq!(c[0].0, 0.."/* a /* b */".len());
     }
 }

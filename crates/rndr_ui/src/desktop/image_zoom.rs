@@ -1,9 +1,10 @@
 //! Image zoom and pan: an [`ImageZoom`] viewport over one texture.
 //!
 //! The viewport fills its parent and shows the whole image at zoom 1
-//! (contained and centred). Drag to pan, Ctrl/⌘ + wheel or pinch to zoom
-//! about the pointer, wheel to pan once zoomed in, and double-click to toggle
-//! between fit and 2× (or actual pixels when that is larger). With focus,
+//! (contained and centred; a small image stays at actual pixels). Drag to
+//! pan, Ctrl/⌘ + wheel or pinch to zoom about the pointer, wheel to pan once
+//! zoomed in, and double-click to toggle between fit and 2× (or actual
+//! pixels when that is larger). With focus,
 //! `+`/`-` zoom, `0` fits, `1` shows actual pixels and the arrow keys pan
 //! (Shift for bigger steps). At fit the wheel passes on to scrolling
 //! ancestors.
@@ -42,11 +43,13 @@ impl ZoomPan {
         center: [0.5, 0.5],
     };
 
-    /// Points per image pixel at zoom 1: the image contained in `view`.
+    /// Points per image pixel at zoom 1: the image contained in `view`, but
+    /// never enlarged past actual pixels, so a small image shows sharp at its
+    /// own size instead of stretched.
     pub fn fit_scale(view: [f32; 2], image: [f32; 2]) -> f32 {
         let s = (view[0] / image[0]).min(view[1] / image[1]);
         if s.is_finite() && s > 0.0 {
-            s
+            s.min(1.0)
         } else {
             1.0
         }
