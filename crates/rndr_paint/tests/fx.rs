@@ -78,7 +78,11 @@ fn effects_are_slots_at_their_depth_with_the_node_corner() {
         "shimmer over fill, under children"
     );
     assert!(z(fx::GRAIN) > child, "grain over the children");
-    assert!(slots.iter().all(|s| s.2[2] == 12.0), "corner radius");
+    // Radius 12 in sixteenths, packed over the smoothing (none): rndr_core::fx::Drawn.
+    assert!(
+        slots.iter().all(|s| s.2[2] == 12.0 * 256.0),
+        "corner radius"
+    );
 }
 
 #[test]

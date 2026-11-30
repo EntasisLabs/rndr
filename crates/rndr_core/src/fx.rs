@@ -2,11 +2,13 @@
 //! and [`MeshGradient`]. Put one on a node like a colour or a border; the
 //! renderer draws it with no registration.
 //!
-//! Each effect follows the node's rect and [`crate::Radius`]. A glow spreads
-//! beyond the node and is drawn behind it; a mesh gradient fills the node and
-//! a shimmer sweeps across it, both under its children; grain is drawn over
-//! the node and its children. Effects that move hold still under reduced
-//! motion. Layout and hit testing are unchanged.
+//! Each effect follows the node's rect, [`crate::Radius`] and
+//! [`crate::CornerSmoothing`]. A glow spreads beyond the node and is drawn
+//! behind it; a mesh gradient fills the node and a shimmer sweeps across it,
+//! both under its children; grain is drawn over the node and its children.
+//! Under reduced motion a glow's pulse, animated grain and a mesh gradient's
+//! drift hold still, and a shimmer, which has no still form, is hidden.
+//! Layout and hit testing are unchanged.
 //!
 //! Under the hood each effect is an [`crate::EffectSlot`] with a reserved id
 //! in [`RESERVED`]: keep app effect ids out of that range.
@@ -47,7 +49,7 @@ impl Glow {
     pub fn new(color: Color) -> Self {
         Self {
             color,
-            radius: 18.0,
+            radius: 18.0, // design-lint: Glow falloff reach in points, not a UI corner.
             intensity: 0.6,
             pulse: false,
         }
@@ -171,12 +173,16 @@ pub enum Stage {
 /// whether it moves. The renderer's built-in shader reads `data` as:
 ///
 /// - glow: `[rgb, radius, corner, intensity]`, intensity negative to pulse;
-/// - shimmer: `[rgb, period, corner, strength]`, period negative when still;
+/// - shimmer: `[rgb, period, corner, strength]`, period negative when still
+///   (the shader then draws nothing);
 /// - grain: `[amount, size, corner, 1.0 animated / 0.0 still]`;
 /// - mesh: `[rgb, rgb, rgb, corner]`, corner `-(corner + 1)` when still.
 ///
-/// `rgb` is a 24-bit `0xRRGGBB` sRGB integer stored exactly in an `f32`;
-/// lengths are logical points. `still` is set under reduced motion.
+/// `rgb` is a 24-bit `0xRRGGBB` sRGB integer stored exactly in an `f32`.
+/// `corner` is the integer `radius_sixteenths * 16 + smoothing_fifteenths`,
+/// also exact in an `f32`: the radius in 1/16 logical points and the
+/// [`crate::CornerSmoothing`] amount in fifteenths. Other lengths are logical
+/// points. `still` is set under reduced motion.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Drawn {
     /// Reserved slot id.
@@ -203,11 +209,22 @@ fn bounded(v: f32, low: f32, high: f32) -> f32 {
     }
 }
 
+/// The packed `corner` wire value of [`Drawn`].
+fn pack_corner(radius: f32, smoothing: f32) -> f32 {
+    let radius = (bounded(radius, 0.0, 4096.0) * 16.0).round();
+    let smoothing = (bounded(smoothing, 0.0, 1.0) * 15.0).round();
+    radius * 16.0 + smoothing
+}
+
 /// The built-in effects on `entity`, with its corner radius in logical
-/// points. `still` holds moving effects still (reduced motion). Effects at
-/// zero strength are left out.
+/// points; its [`crate::CornerSmoothing`] is read from the world. `still`
+/// holds moving effects still (reduced motion). Effects at zero strength are
+/// left out.
 pub fn drawn(world: &World, entity: Entity, corner: f32, still: bool) -> Vec<Drawn> {
-    let corner = bounded(corner, 0.0, 4096.0);
+    let smoothing = world
+        .get::<crate::CornerSmoothing>(entity)
+        .map_or(0.0, |s| s.amount());
+    let corner = pack_corner(corner, smoothing);
     let mut out = Vec::new();
     if let Some(g) = world.get::<Glow>(entity) {
         let intensity = bounded(g.intensity, 0.0, 1.0);
@@ -320,11 +337,11 @@ mod tests {
         assert_eq!(moving.len(), 4);
         assert!(moving.iter().all(|d| d.moving));
         assert!(moving[0].data[3] < 0.0, "pulse");
-        assert_eq!(moving[1].data[3], 12.0, "mesh corner");
+        assert_eq!(moving[1].data[3], 12.0 * 256.0, "mesh corner");
         let still = drawn(&w, e, 12.0, true);
         assert!(still.iter().all(|d| !d.moving));
         assert!(still[0].data[3] > 0.0);
-        assert_eq!(still[1].data[3], -13.0);
+        assert_eq!(still[1].data[3], -(12.0 * 256.0 + 1.0));
         assert!(still[2].data[1] < 0.0, "still shimmer");
         assert_eq!(still[3].data[3], 0.0);
         // Order is depth order: behind, fill, fill, over.
@@ -333,6 +350,11 @@ mod tests {
             stages,
             [Stage::Behind, Stage::Fill, Stage::Fill, Stage::Over]
         );
+        w.insert(e, crate::CornerSmoothing::CONTINUOUS);
+        let smooth = drawn(&w, e, 12.5, false);
+        let packed = smooth[0].data[2] as u32;
+        assert_eq!(smooth[0].data[2], packed as f32, "exact in f32");
+        assert_eq!((packed >> 4, packed & 15), (200, 9), "12.5 pt at 9/15");
         let quiet = w.spawn((Glow::new(Color::rgb(1.0, 1.0, 1.0)).intensity(0.0),));
         assert!(drawn(&w, quiet, 0.0, false).is_empty());
     }

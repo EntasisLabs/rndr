@@ -34,15 +34,25 @@ fn rgb(v: f32) -> vec3<f32> {
     let c = vec3<f32>(f32((n >> 16u) & 255u), f32((n >> 8u) & 255u), f32(n & 255u)) / 255.0;
     return select(c, srgb_to_linear(c), u.mode.y > 0.5);
 }
-// Signed distance to the node's rounded rect, in pixels.
-fn node(p: vec2<f32>, corner_pt: f32) -> f32 {
+// Signed distance to the node's rounded rect, in pixels. `corner` packs the
+// radius in 1/16 points and the smoothing in fifteenths (rndr_core::fx::Drawn);
+// the continuous corner matches the quad shader's `corner_shape`.
+fn node(p: vec2<f32>, corner: f32) -> f32 {
+    let n = u32(max(corner, 0.0) + 0.5);
+    let s = f32(n & 15u) / 15.0;
     let half = u.rect.zw * 0.5;
-    let r = clamp(corner_pt * u.size.z, 0.0, min(half.x, half.y));
+    let h = min(half.x, half.y);
+    let radius = clamp(f32(n >> 4u) / 16.0 * u.size.z, 0.0, h);
+    let fade = clamp((h - radius) / max(0.5 * radius, 1.0e-3), 0.0, 1.0);
+    let r = min(radius * (1.0 + 0.5 * s), h);
+    let e = 2.0 + 2.6 * s * fade;
     let q = abs(p - u.rect.xy - half) - half + vec2<f32>(r);
-    return length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - r;
+    let m = max(q, vec2<f32>(0.0));
+    let outside = select(length(m), pow(pow(m.x, e) + pow(m.y, e), 1.0 / e), e >= 2.001);
+    return outside + min(max(q.x, q.y), 0.0) - r;
 }
-fn coverage(p: vec2<f32>, corner_pt: f32) -> f32 {
-    return clamp(0.5 - node(p, corner_pt), 0.0, 1.0);
+fn coverage(p: vec2<f32>, corner: f32) -> f32 {
+    return clamp(0.5 - node(p, corner), 0.0, 1.0);
 }
 fn hash(p: vec2<f32>) -> f32 {
     return fract(sin(dot(p, vec2<f32>(127.1, 311.7))) * 43758.5453);

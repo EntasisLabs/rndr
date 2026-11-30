@@ -2,7 +2,8 @@
 //! reads its colours from the theme every frame, so they sit on solid and
 //! glass surfaces alike. Value changes and busy loops go through the motion
 //! runtime: values ease with the interaction duration, loops hold still under
-//! reduced motion. A skeleton's shimmer is the built-in `fx::Shimmer`.
+//! reduced motion. A skeleton's shimmer is the built-in `fx::Shimmer`, hidden
+//! under reduced motion.
 use super::*;
 
 /// A determinate or busy progress bar that fills its parent's width.
@@ -354,8 +355,8 @@ pub(crate) fn sync(world: &mut World) {
             }
             Look::Skeleton => {
                 world.insert(root, ink.with_alpha(0.08));
-                // The built-in shimmer sweeps across the block; it holds still
-                // under reduced motion.
+                // The built-in shimmer sweeps across the block; reduced motion
+                // hides it and leaves the still block.
                 world.insert(root, rndr_core::fx::Shimmer::new(ink).strength(0.10));
                 world.insert(s.mark, Hidden);
             }
