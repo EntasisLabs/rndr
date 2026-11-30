@@ -1263,7 +1263,7 @@ fn compose_row(world: &mut World, slot: crate::collections::RowSlot, item: &Item
         world.insert(
             slot.root,
             UiStyle {
-                background: Some(crate::UiColor::Explicit(fill)),
+                background: Some(crate::UiColor::Explicit(fill)), // design-lint: Use the Accent token at the computed active coverage.
                 corner: Some(Corner::Control),
                 ..UiStyle::default()
             },

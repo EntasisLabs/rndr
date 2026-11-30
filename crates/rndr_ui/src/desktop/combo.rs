@@ -401,7 +401,7 @@ fn paint(world: &mut World, h: ComboBoxHandle) {
     world.insert(
         h.field,
         UiStyle {
-            background: Some(crate::UiColor::Explicit(ink.with_alpha(0.06))),
+            background: Some(crate::UiColor::Explicit(ink.with_alpha(0.06))), // design-lint: Wash the field with Text ink at a fixed coverage.
             corner: Some(Corner::Control),
             ..UiStyle::default()
         },

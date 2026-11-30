@@ -109,6 +109,16 @@ impl Elevation {
             )
         })
     }
+    /// Two-layer lift for passive floating cards (hover cards, toasts): a
+    /// tight contact edge under a soft, wider shadow.
+    pub(crate) fn floating_shadows(self, theme: &UiTheme) -> Vec<Shadow> {
+        let dark = theme.appearance == Appearance::Dark;
+        let alpha = |light: f32, deep: f32| if dark { deep } else { light };
+        vec![
+            Shadow::drop(1.0, 3.0, Color::rgba(0.0, 0.0, 0.0, alpha(0.08, 0.30))),
+            Shadow::drop(10.0, 28.0, Color::rgba(0.0, 0.0, 0.0, alpha(0.14, 0.40))),
+        ]
+    }
     /// Paint on the modal backdrop, beneath the face.
     pub fn scrim(self, theme: &UiTheme) -> Option<Color> {
         (self == Self::Dialog).then(|| {

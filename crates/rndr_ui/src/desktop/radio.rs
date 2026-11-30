@@ -211,7 +211,7 @@ fn build_row(world: &mut World, group: Entity, option: &SelectOption) -> Result<
     },));
     own(world, group, row, group);
     world.insert(row, Align::center());
-    world.insert(row, Radius(8.0));
+    world.insert(row, Radius(Corner::FocusGap.points()));
     button(world, row, "rndr-ui:radio", activate);
     world.insert(row, Focusable);
     world.insert(row, KeyNavigation(navigate));

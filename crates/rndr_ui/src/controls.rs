@@ -1081,7 +1081,7 @@ pub(crate) fn resolve_controls(world: &mut World) {
             world.insert(
                 root,
                 UiRecipe(UiStyle {
-                    background: Some(UiColor::Explicit(theme.color(Token::Text).with_alpha(tint))),
+                    background: Some(UiColor::Explicit(theme.color(Token::Text).with_alpha(tint))), // design-lint: Wash the row with Text ink at the computed hover/press coverage.
                     ..UiStyle::default()
                 }),
             );

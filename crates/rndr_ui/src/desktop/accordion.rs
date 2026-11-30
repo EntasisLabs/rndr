@@ -230,7 +230,7 @@ fn build_part(
     },));
     own(world, root, header, wrapper);
     world.insert(header, Align::center());
-    world.insert(header, Radius(8.0));
+    world.insert(header, Radius(Corner::FocusGap.points()));
     button(world, header, "rndr-ui:accordion", toggle);
     world.insert(header, Focusable);
     world.insert(

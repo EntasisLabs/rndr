@@ -266,7 +266,7 @@ fn build(
             ..Layout::column()
         },
     );
-    world.insert(root, Radius(28.0));
+    world.insert(root, Radius(28.0)); // design-lint: Sheet-scale glass corner; the Corner scale stops at overlays.
     world.insert(root, CornerSmoothing::CONTINUOUS);
     let title = crate::text(world, root, &props.title, Typography::Heading)?;
     world.insert(title, Owned(root));
@@ -295,7 +295,6 @@ fn build(
     let pill = world.spawn((
         box_size(0.0, 0.0),
         absolute(0.0, 0.0),
-        Radius(18.0),
         CornerSmoothing::CONTINUOUS,
         SurfaceAppearance::glass(
             Material::glass().thickness(4.0).bevel(10.0).roughness(0.2),

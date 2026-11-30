@@ -146,7 +146,7 @@ impl Keybind {
                     ..Layout::row()
                 },));
                 own(world, root, chip, root);
-                world.insert(chip, Radius(5.0));
+                world.insert(chip, Radius(Corner::ControlFace.points()));
                 world.insert(chip, CornerSmoothing::CONTINUOUS);
                 world.insert(chip, Align::center());
                 let label = crate::text(world, chip, key, Typography::Caption)?;

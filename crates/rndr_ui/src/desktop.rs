@@ -217,12 +217,22 @@ impl Switch {
             SwitchHandle { root }.state(world)?;
             root
         } else {
-            let root = root(world, parent, id, Family::Switch, box_size(52.0, 36.0));
-            let track = world.spawn((box_size(46.0, 24.0), absolute(3.0, 6.0), Radius(12.0)));
+            // Capsules: each corner is half its height.
+            let (root_h, track_h, thumb_h) = (36.0, 24.0, 18.0);
+            let root = root(world, parent, id, Family::Switch, box_size(52.0, root_h));
+            let track = world.spawn((
+                box_size(46.0, track_h),
+                absolute(3.0, 6.0),
+                Radius(track_h * 0.5),
+            ));
             own(world, root, track, root);
-            let thumb = world.spawn((box_size(18.0, 18.0), absolute(3.0, 3.0), Radius(9.0)));
+            let thumb = world.spawn((
+                box_size(thumb_h, thumb_h),
+                absolute(3.0, 3.0),
+                Radius(thumb_h * 0.5),
+            ));
             own(world, root, thumb, track);
-            world.insert(root, Radius(18.0));
+            world.insert(root, Radius(root_h * 0.5));
             button(world, root, "rndr-ui:switch", toggle);
             world.insert(
                 root,
@@ -426,7 +436,7 @@ impl SearchField {
                     ..Default::default()
                 },
             );
-            world.insert(field, Radius(6.0));
+            world.insert(field, Radius(Corner::Control.points()));
             name(world, clear, "Clear search");
             for entity in [icon, field, clear_icon] {
                 world.insert(

@@ -2,6 +2,9 @@
 use super::*;
 use std::time::Duration;
 
+/// Side of the toast's round dismiss button.
+const DISMISS: f32 = 24.;
+
 #[derive(Clone, Copy)]
 struct Wake;
 impl Event for Wake {}
@@ -19,8 +22,8 @@ fn surface(w: &mut World, anchor: Entity, title: &str, width: f32) -> Result<Ent
     let root = w.spawn((
         Layout {
             width: Size::Px(width),
-            padding: 14.,
-            gap: 6.,
+            padding: Space::X12.points(),
+            gap: Space::X8.points(),
             ..Layout::column()
         },
         Scroll::default(),
@@ -56,21 +59,9 @@ fn surface(w: &mut World, anchor: Entity, title: &str, width: f32) -> Result<Ent
 
 /// Floating surfaces sit on two shadows: a tight contact edge and a soft lift.
 fn floating(w: &mut World, e: Entity, theme: &UiTheme) {
-    let dark = theme.appearance == crate::Appearance::Dark;
     w.insert(
         e,
-        Shadows(vec![
-            Shadow::drop(
-                1.0,
-                3.0,
-                Color::rgba(0.0, 0.0, 0.0, if dark { 0.30 } else { 0.08 }),
-            ),
-            Shadow::drop(
-                10.0,
-                28.0,
-                Color::rgba(0.0, 0.0, 0.0, if dark { 0.40 } else { 0.14 }),
-            ),
-        ]),
+        Shadows(crate::Elevation::Overlay.floating_shadows(theme)),
     );
     if let Some(border) = crate::Elevation::Overlay.border(theme) {
         w.insert(e, border);
@@ -267,8 +258,8 @@ impl ToastStack {
         let root = surface(w, anchor, "Notifications", 340.)?;
         // A clear column: each toast is its own floating card.
         if let Some(layout) = w.get_mut::<Layout>(root) {
-            layout.padding = 0.;
-            layout.gap = 8.;
+            layout.padding = Space::Zero.points();
+            layout.gap = Space::X8.points();
         }
         w.insert(
             root,
@@ -314,8 +305,8 @@ impl ToastStackHandle {
             Layout {
                 width: Size::Fill,
                 min_height: 48.,
-                padding: 12.,
-                gap: 10.,
+                padding: Space::X12.points(),
+                gap: Space::X12.points(),
                 ..Layout::row()
             },
             Align::center(),
@@ -355,8 +346,8 @@ impl ToastStackHandle {
         );
         let dismiss = w.spawn((
             Layout {
-                width: Size::Px(24.),
-                height: Size::Px(24.),
+                width: Size::Px(DISMISS),
+                height: Size::Px(DISMISS),
                 ..Layout::column()
             },
             Align::center(),
@@ -380,7 +371,7 @@ impl ToastStackHandle {
             }),
         );
         w.insert(dismiss, LabelBox::CONTENT);
-        w.insert(dismiss, Radius(12.));
+        w.insert(dismiss, Radius(DISMISS * 0.5));
         rise(w, root);
         let timer = lifetime.map(|delay| after(w, delay, Wake));
         let due = lifetime.map(|delay| now(w).saturating_add(delay));
@@ -584,7 +575,8 @@ pub(crate) fn place(w: &mut World) {
             0.0
         };
         if let Some(recipe) = w.get_mut::<UiRecipe>(dismiss) {
-            recipe.0.background = Some(crate::UiColor::Explicit(ink.with_alpha(tint)));
+            let wash = ink.with_alpha(tint);
+            recipe.0.background = Some(crate::UiColor::Explicit(wash)); // design-lint: Text ink wash.
         }
         floating(w, toast, &theme);
     }
