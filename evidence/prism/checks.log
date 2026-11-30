@@ -1,0 +1,4 @@
++ rustfmt --edition 2021 --check crates/rndr/examples/optics_lab.rs
++ git diff --check
+
+PASS: scoped rustfmt and final staged diff whitespace check

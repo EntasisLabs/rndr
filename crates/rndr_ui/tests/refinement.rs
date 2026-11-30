@@ -265,26 +265,10 @@ fn navigation_metadata_is_secondary_visible_named_and_owned() {
     )
     .unwrap();
     a.update();
-    // Selection is a visible accent bar, not text glued onto the label.
+    // Selection is the row's fill, not text glued onto the label.
     assert_eq!(
         a.world().get::<Label>(row.label).unwrap().text,
         "Project notes"
-    );
-    let bar = children_of(a.world(), row.root)
-        .into_iter()
-        .find(|e| a.world().has::<Absolute>(*e))
-        .unwrap();
-    assert!(!a.world().has::<Hidden>(bar));
-    let bar_rect = *a.world().get::<Rect>(bar).unwrap();
-    let root_rect = *a.world().get::<Rect>(row.root).unwrap();
-    let text = a.world().get::<Rect>(row.label).unwrap().x + 6.;
-    assert_eq!(bar_rect.w, 3.);
-    assert_eq!(bar_rect.x, root_rect.x);
-    assert!(bar_rect.x + bar_rect.w + 4. <= text, "bar clears the text");
-    assert!(bar_rect.h > 0. && bar_rect.h < root_rect.h);
-    assert_eq!(
-        a.world().get::<Color>(bar).copied(),
-        Some(UiTheme::default().color(Token::Accent))
     );
     let secondary = children_of(a.world(), face(&a, row))
         .into_iter()
@@ -315,7 +299,7 @@ fn navigation_metadata_is_secondary_visible_named_and_owned() {
 }
 
 #[test]
-fn quiet_selection_drops_the_bar_except_in_high_contrast() {
+fn selected_rows_have_no_edge_bar_in_any_contrast() {
     for contrast in [Contrast::Standard, Contrast::High] {
         let mut a = App::new();
         a.add_plugin(UiPlugin);
@@ -338,15 +322,12 @@ fn quiet_selection_drops_the_bar_except_in_high_contrast() {
             },
         )
         .unwrap();
-        a.world_mut().insert(row.root, QuietSelection);
+        // Selection is the row's fill in every contrast mode: no edge bar.
         a.update();
-        let bar = children_of(a.world(), row.root)
-            .into_iter()
-            .find(|e| a.world().has::<Absolute>(*e))
-            .unwrap();
-        assert_eq!(
-            a.world().has::<Hidden>(bar),
-            contrast == Contrast::Standard,
+        assert!(
+            !children_of(a.world(), row.root)
+                .into_iter()
+                .any(|e| a.world().has::<Absolute>(e)),
             "{contrast:?}"
         );
     }

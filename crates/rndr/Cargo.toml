@@ -67,7 +67,7 @@ rndr_std = { workspace = true }
 # Path plus version, not workspace = true: turning workspace default features
 # off needs Rust 1.99 and edition 2024. This keeps `hotkey` / `tray` / `parley`
 # optional on the 2021 edition.
-rndr_render = { path = "../rndr_render", version = "0.6.0", default-features = false }
+rndr_render = { path = "../rndr_render", version = "0.7.0", default-features = false }
 rndr_term = { workspace = true, optional = true }
 rndr_browser = { workspace = true, optional = true }
 rndr_media = { workspace = true, optional = true }
@@ -81,6 +81,34 @@ rndr_canvas_ui = { workspace = true, optional = true }
 # Operating gallery only: default applications do not adopt rndr_ui.
 # Versioned because `cargo publish` resolves dev-dependencies from the registry.
 rndr_ui = { workspace = true }
+
+[[example]]
+name = "desktop_widgets"
+required-features = ["ui"]
+
+[[example]]
+name = "sidebar"
+required-features = ["ui"]
+
+[[example]]
+name = "overlay_components"
+required-features = ["ui"]
+
+[[example]]
+name = "feedback"
+required-features = ["ui"]
+
+[[example]]
+name = "display_pieces"
+required-features = ["ui"]
+
+[[example]]
+name = "choices"
+required-features = ["ui"]
+
+[[example]]
+name = "workspace_mock"
+required-features = ["ui"]
 
 [[example]]
 name = "structured_gallery"

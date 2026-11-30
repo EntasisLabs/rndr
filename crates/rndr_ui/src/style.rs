@@ -109,6 +109,16 @@ impl Elevation {
             )
         })
     }
+    /// Two-layer lift for passive floating cards (hover cards, toasts): a
+    /// tight contact edge under a soft, wider shadow.
+    pub(crate) fn floating_shadows(self, theme: &UiTheme) -> Vec<Shadow> {
+        let dark = theme.appearance == Appearance::Dark;
+        let alpha = |light: f32, deep: f32| if dark { deep } else { light };
+        vec![
+            Shadow::drop(1.0, 3.0, Color::rgba(0.0, 0.0, 0.0, alpha(0.08, 0.30))),
+            Shadow::drop(10.0, 28.0, Color::rgba(0.0, 0.0, 0.0, alpha(0.14, 0.40))),
+        ]
+    }
     /// Paint on the modal backdrop, beneath the face.
     pub fn scrim(self, theme: &UiTheme) -> Option<Color> {
         (self == Self::Dialog).then(|| {
@@ -251,8 +261,8 @@ impl UiTheme {
     }
 }
 
-/// Turns on the hover and press color ease. Absent, or with a zero duration,
-/// those fills settle on the same frame. [`crate::UiPlugin`] installs the default.
+/// Sets the shared duration for control feedback, such as hover fills and
+/// switch thumb travel. Absent, or with a zero duration, changes snap. [`crate::UiPlugin`] installs the default.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InteractionMotion {
     /// Ease length. Zero snaps.
@@ -268,7 +278,7 @@ impl Default for InteractionMotion {
 }
 
 impl InteractionMotion {
-    /// Settled color on the frame the state changes.
+    /// Settle control feedback on the frame the state changes.
     pub const fn snap() -> Self {
         Self {
             duration: Duration::ZERO,
@@ -327,6 +337,41 @@ pub(crate) fn paint_overlay(world: &mut World, entity: Entity, chrome: OverlayCh
         world.remove::<Shadows>(entity);
     }
 }
+/// Paint selection for an ordinary layout surface. Attach it as a component, or
+/// set it through a surface/toolbar handle. It never changes child interaction.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SurfaceAppearance {
+    /// Opaque theme fill, including when the supplied token is translucent.
+    Solid(UiColor),
+    /// Shared optical material plus an opaque fallback for reduced transparency.
+    Glass {
+        /// Optical settings; no widget-specific shader is involved.
+        material: Material,
+        /// Fill resolved from the current theme when glass is disabled.
+        fallback: UiColor,
+    },
+}
+impl Component for SurfaceAppearance {}
+impl SurfaceAppearance {
+    /// Choose the shared glass path with an opaque fallback.
+    pub fn glass(material: Material, fallback: impl Into<UiColor>) -> Self {
+        Self::Glass {
+            material,
+            fallback: fallback.into(),
+        }
+    }
+}
+
+/// App-owned transparency preference. High-contrast themes always use the
+/// solid fallback, irrespective of this preference. Absent means enabled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Transparency {
+    /// Allow optical surfaces.
+    Enabled,
+    /// Use each optical surface's opaque fallback.
+    Reduced,
+}
+
 /// Semantic recipe on existing primitives. Authored primitive values win.
 /// Use Explicit within this component for an override of a semantic recipe.
 /// Removing UiStyle releases/restores only still-owned values on the next Layout.
@@ -361,6 +406,19 @@ impl UiStyle {
             foreground: Some(Token::Text.into()),
             typography: Some(Typography::Code),
             padding: Some(Space::X8),
+            corner: Some(Corner::Control),
+            ..Self::default()
+        }
+    }
+
+    /// Local, theme-paired ink backing for a label or icon on a busy surface.
+    /// Apply to a foreground node, not to the optical surface itself. Uses
+    /// content colors rather than blurring or darkening the entire panel.
+    pub fn foreground_backing() -> Self {
+        Self {
+            background: Some(Token::Content.into()),
+            foreground: Some(Token::Text.into()),
+            padding: Some(Space::X4),
             corner: Some(Corner::Control),
             ..Self::default()
         }
@@ -443,6 +501,7 @@ impl<T: Clone + PartialEq> Slot<T> {
 #[derive(Clone, Default)]
 struct Managed {
     background: Slot<Color>,
+    material: Slot<Material>,
     foreground: Slot<Color>,
     text: Slot<TextStyle>,
     padding: Slot<f32>,
@@ -451,25 +510,70 @@ struct Managed {
 }
 impl Component for Managed {}
 
-/// Preview the same background ownership/cascade used by `resolve_styles`,
-/// without mutation. Controls resolve before styles; host-plane inheritance
-/// must account for same-update themes *and* explicit Color takeovers.
-pub(crate) fn background_at(
+fn surface_paint(
     world: &World,
-    entity: rndr_core::Entity,
+    entity: Entity,
     theme: &UiTheme,
-) -> Option<Color> {
-    let desired = world
+    background: Option<UiColor>,
+    managed: &Managed,
+    current: Option<Color>,
+) -> (Option<Color>, Option<Material>) {
+    let background = background.map(|c| c.resolve(theme));
+    let material = world.get::<Material>(entity).copied();
+    let authored_material =
+        managed.material.blocked || material.is_some() && material != managed.material.last;
+    match world.get::<SurfaceAppearance>(entity).copied() {
+        None => (background, None),
+        // A raw Material takes over the paint pair; do not cover it with a
+        // recipe or remove it on a subsequent policy transition.
+        Some(_) if authored_material => (None, None),
+        Some(SurfaceAppearance::Solid(fill)) => (Some(fill.resolve(theme).with_alpha(1.0)), None),
+        Some(SurfaceAppearance::Glass { material, fallback }) => {
+            if theme.contrast == Contrast::High
+                || world.resource::<Transparency>() == Some(&Transparency::Reduced)
+            {
+                return (Some(fallback.resolve(theme).with_alpha(1.0)), None);
+            }
+            let mut slot = managed.background.clone();
+            let fill = slot
+                .resolve(current, Some(Color::TRANSPARENT), true)
+                .unwrap_or(current);
+            // Do not run an optical pass behind an authored opaque fill.
+            (
+                Some(Color::TRANSPARENT),
+                fill.is_none_or(|c| c.a < 1.0).then_some(material),
+            )
+        }
+    }
+}
+
+/// Whether `entity`'s [`SurfaceAppearance`] currently draws glass rather than
+/// its opaque fallback: not high contrast and transparency not reduced.
+pub(crate) fn glass_active(world: &World, entity: Entity, theme: &UiTheme) -> bool {
+    matches!(
+        world.get::<SurfaceAppearance>(entity),
+        Some(SurfaceAppearance::Glass { .. })
+    ) && theme.contrast != Contrast::High
+        && world.resource::<Transparency>() != Some(&Transparency::Reduced)
+}
+
+/// Preview control host-plane inheritance with the same ownership/cascade
+/// as the style pass, including in-place appearance and theme updates.
+pub(crate) fn background_at(world: &World, entity: Entity, theme: &UiTheme) -> Option<Color> {
+    let background = world
         .get::<UiStyle>(entity)
         .and_then(|s| s.background)
-        .or_else(|| world.get::<UiRecipe>(entity).and_then(|s| s.0.background))
-        .map(|c| c.resolve(theme));
-    let current = world.get::<Color>(entity).copied();
-    let mut slot = world
-        .get::<Managed>(entity)
-        .map(|m| m.background.clone())
-        .unwrap_or_default();
-    slot.resolve(current, desired, true).unwrap_or(current)
+        .or_else(|| world.get::<UiRecipe>(entity).and_then(|s| s.0.background));
+    let current = world
+        .get::<FillFade>(entity)
+        .map(|fade| fade.to)
+        .or_else(|| world.get::<Color>(entity).copied());
+    let mut managed = world.get::<Managed>(entity).cloned().unwrap_or_default();
+    let (desired, _) = surface_paint(world, entity, theme, background, &managed, current);
+    managed
+        .background
+        .resolve(current, desired, true)
+        .unwrap_or(current)
 }
 
 /// Resolve all owned properties before hierarchy measurement and paint.
@@ -482,7 +586,11 @@ pub fn resolve_styles(world: &mut World) {
             entities.push(entity);
         }
     }
-    for entity in world.entities_with::<Managed>() {
+    for entity in world
+        .entities_with::<SurfaceAppearance>()
+        .into_iter()
+        .chain(world.entities_with::<Managed>())
+    {
         if !entities.contains(&entity) {
             entities.push(entity);
         }
@@ -498,7 +606,11 @@ pub(crate) fn resolve_subtree_styles(world: &mut World, root: Entity) {
     let mut entities = Vec::new();
     let mut pending = vec![root];
     while let Some(e) = pending.pop() {
-        if world.has::<UiStyle>(e) || world.has::<UiRecipe>(e) || world.has::<Managed>(e) {
+        if world.has::<UiStyle>(e)
+            || world.has::<UiRecipe>(e)
+            || world.has::<SurfaceAppearance>(e)
+            || world.has::<Managed>(e)
+        {
             entities.push(e);
         }
         pending.extend(children_of(world, e));
@@ -507,7 +619,8 @@ pub(crate) fn resolve_subtree_styles(world: &mut World, root: Entity) {
 }
 fn resolve_entities(world: &mut World, theme: &UiTheme, entities: Vec<Entity>) {
     for entity in entities {
-        let attached = world.has::<UiStyle>(entity) || world.has::<UiRecipe>(entity);
+        let surface = world.has::<SurfaceAppearance>(entity);
+        let attached = surface || world.has::<UiStyle>(entity) || world.has::<UiRecipe>(entity);
         let recipe = world
             .get::<UiRecipe>(entity)
             .map(|r| r.0.clone())
@@ -523,12 +636,25 @@ fn resolve_entities(world: &mut World, theme: &UiTheme, entities: Vec<Entity>) {
             .get::<FillFade>(entity)
             .map(|fade| fade.to)
             .or(presented);
+        let (fill, material) =
+            surface_paint(world, entity, theme, style.background, &managed, current);
         if let Some(value) =
             managed
-                .background
-                .resolve(current, style.background.map(|v| v.resolve(theme)), true)
+                .material
+                .resolve(world.get::<Material>(entity).copied(), material, true)
         {
+            if let Some(value) = value {
+                world.insert(entity, value);
+            } else {
+                world.remove::<Material>(entity);
+            }
+        }
+        if let Some(value) = managed.background.resolve(current, fill, true) {
             match value {
+                Some(target) if surface => {
+                    world.remove::<FillFade>(entity);
+                    world.insert(entity, target);
+                }
                 Some(target) => present_fill(world, entity, presented, target),
                 None => {
                     world.remove::<FillFade>(entity);
@@ -589,6 +715,7 @@ fn resolve_entities(world: &mut World, theme: &UiTheme, entities: Vec<Entity>) {
             world.get::<Radius>(entity).map(|r| r.0),
             style
                 .corner
+                .or(surface.then_some(Corner::Group))
                 .map(|corner| scale.corner(corner, theme.focus_width(), input)),
             true,
         ) {
@@ -613,10 +740,21 @@ fn resolve_entities(world: &mut World, theme: &UiTheme, entities: Vec<Entity>) {
 pub fn detach_style(world: &mut World, entity: Entity) {
     world.remove::<UiStyle>(entity);
     world.remove::<UiRecipe>(entity);
+    world.remove::<SurfaceAppearance>(entity);
     // Resolve this entity only by releasing all properties, without re-theming others.
     let Some(mut m) = world.get::<Managed>(entity).cloned() else {
         return;
     };
+    if let Some(value) = m
+        .material
+        .resolve(world.get::<Material>(entity).copied(), None, true)
+    {
+        if let Some(value) = value {
+            world.insert(entity, value);
+        } else {
+            world.remove::<Material>(entity);
+        }
+    }
     if let Some(v) = m
         .background
         .resolve(world.get::<Color>(entity).copied(), None, true)
@@ -681,20 +819,18 @@ fn radii_duration(world: &World) -> Duration {
         .unwrap_or_else(|| UiTheme::default().interaction_duration())
 }
 
-fn snaps_motion(world: &World) -> bool {
+pub(crate) fn interaction_duration(world: &World) -> Option<Duration> {
     let reduced = world
         .resource::<MotionSettings>()
         .is_some_and(|settings| settings.reduced_motion)
         || system_appearance(world).reduced_motion;
-    let eased = world
-        .resource::<InteractionMotion>()
-        .is_some_and(|motion| !motion.duration.is_zero());
-    reduced
-        || !eased
-        || world
+    let duration = world.resource::<InteractionMotion>()?.duration;
+    (!reduced
+        && !duration.is_zero()
+        && world
             .resource::<Time>()
-            .map(|time| time.delta.is_zero())
-            .unwrap_or(true)
+            .is_some_and(|time| !time.delta.is_zero()))
+    .then_some(duration)
 }
 
 fn present_fill(world: &mut World, entity: Entity, presented: Option<Color>, target: Color) {
@@ -703,7 +839,7 @@ fn present_fill(world: &mut World, entity: Entity, presented: Option<Color>, tar
         world.insert(entity, target);
         return;
     };
-    if snaps_motion(world) {
+    if interaction_duration(world).is_none() {
         world.remove::<FillFade>(entity);
         world.insert(entity, target);
         return;
@@ -731,7 +867,7 @@ fn advance_fill(world: &mut World, entity: Entity) {
     let Some(fade) = world.get::<FillFade>(entity).copied() else {
         return;
     };
-    if snaps_motion(world) {
+    if interaction_duration(world).is_none() {
         world.remove::<FillFade>(entity);
         world.insert(entity, fade.to);
         return;

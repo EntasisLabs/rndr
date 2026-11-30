@@ -286,3 +286,37 @@ fn backdrop_effects_read_what_was_drawn_before_them() {
     assert_eq!(pixel(&image, 100, 20), [255, 255, 255, 255]);
     assert_eq!(pixel(&image, 140, 20), [0, 0, 0, 255]);
 }
+
+#[test]
+fn submit_only_diagnostics_preserve_effect_order_and_later_capture_after_resize() {
+    let mut app = effect_app();
+    let root = boxed(&mut app, 160., 40., Some(Color::rgb(1., 1., 1.)));
+    let slot = boxed(&mut app, 40., 40., None);
+    app.world_mut().insert(
+        slot,
+        EffectSlot::new(1)
+            .with_backdrop()
+            .with_data([0., 0., 1., 1.]),
+    );
+    let cover = boxed(&mut app, 20., 40., Some(Color::rgb(0., 1., 0.)));
+    set_parent(app.world_mut(), cover, slot);
+    set_parent(app.world_mut(), slot, root);
+    let frame = rndr_paint::frame(&mut app);
+    let mut exporter = Exporter::new().expect("GPU required");
+    let before = exporter
+        .render_frame(Some(app.world()), &frame, 160, 40, 1.)
+        .unwrap();
+    for (width, height) in [(160, 40), (160, 40), (320, 80), (160, 40)] {
+        exporter
+            .submit_frame(Some(app.world()), &frame, width, height, 1.)
+            .unwrap();
+    }
+    exporter.wait_submitted().unwrap();
+    let after = exporter
+        .render_frame(Some(app.world()), &frame, 160, 40, 1.)
+        .unwrap();
+    assert_eq!(before.rgba, after.rgba);
+    assert_eq!(pixel(&after, 10, 20), [0, 255, 0, 255]);
+    // Backdrop-enabled Fill inverts white to black; the child remains green.
+    assert_eq!(pixel(&after, 30, 20), [0, 0, 0, 255]);
+}

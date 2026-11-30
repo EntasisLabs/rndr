@@ -39,7 +39,9 @@ fn text_tiers_descend_and_stay_legible_on_shell_surfaces() {
     }
 }
 
-fn selected_row(theme: UiTheme) -> (App, ControlHandle) {
+/// A selected navigation row (for secondary metadata ink) and a primary
+/// button (whose face is the accent in every theme).
+fn selected_row(theme: UiTheme) -> (App, (ControlHandle, ControlHandle)) {
     let mut a = App::new();
     a.add_plugin(UiPlugin);
     a.world_mut().insert_resource(InteractionMotion::snap());
@@ -61,22 +63,22 @@ fn selected_row(theme: UiTheme) -> (App, ControlHandle) {
         },
     )
     .unwrap();
+    let mut props = ButtonProps::new("Save", HostIntent::Command(2));
+    props.variant = ButtonVariant::Primary;
+    let primary = controls::Button::mount(a.world_mut(), root, UiId(2), props).unwrap();
     a.update();
-    (a, row)
+    (a, (row, primary))
 }
 
-fn bar_and_meta(a: &App, row: &ControlHandle) -> (Color, Color) {
-    let bar = children_of(a.world(), row.root)
-        .into_iter()
-        .find(|e| a.world().has::<Absolute>(*e))
-        .unwrap();
+fn bar_and_meta(a: &App, (row, primary): &(ControlHandle, ControlHandle)) -> (Color, Color) {
+    let accent = a.world().get::<Parent>(primary.label).unwrap().entity;
     let face = a.world().get::<Parent>(row.label).unwrap().entity;
     let meta = children_of(a.world(), face)
         .into_iter()
         .find(|e| *e != row.label)
         .unwrap();
     (
-        *a.world().get::<Color>(bar).unwrap(),
+        *a.world().get::<Color>(accent).unwrap(),
         a.world().get::<Label>(meta).unwrap().color.unwrap(),
     )
 }

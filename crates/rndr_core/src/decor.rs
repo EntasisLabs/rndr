@@ -12,6 +12,8 @@ impl Component for Gradient {}
 impl Component for Shadows {}
 impl Component for BorderSides {}
 impl Component for ClipRounded {}
+impl Component for CornerSmoothing {}
+impl Component for ArcStroke {}
 
 /// Corner radii in logical points: top-left, top-right, bottom-right,
 /// bottom-left. Overrides [`crate::Radius`]. Each radius is clamped to half
@@ -31,6 +33,70 @@ impl Corners {
     /// Top corners at `top`, bottom corners at `bottom`.
     pub const fn top_bottom(top: f32, bottom: f32) -> Self {
         Self([top, top, bottom, bottom])
+    }
+}
+
+/// Continuous ("squircle") corners for [`crate::Radius`] and [`Corners`].
+///
+/// `0.0` keeps circular arcs. Larger values blend the edge into the corner
+/// over a longer run and tighten the curve at the diagonal, like the corners
+/// of Apple's continuous rounded rectangles; [`Self::CONTINUOUS`] is that look.
+/// Values are clamped to `0..=1`.
+///
+/// Each corner becomes a superellipse `|x|^n + |y|^n = R^n` with
+/// `R = min(r * (1 + s / 2), h)` and `n = 2 + 2.6 * s * k`, where `r` is the
+/// corner radius, `h` half the shorter side, and `k` fades from 1 to 0 as `r`
+/// approaches `h`, so capsules keep round ends.
+///
+/// Applies to fills, gradients, borders, box shadows, a [`ClipRounded`] on the
+/// same entity, and [`crate::Material`] glass. Images, canvas drawings,
+/// [`crate::BackdropBlur`] and group layers keep circular corners. Layout and
+/// hit testing are unchanged.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CornerSmoothing(
+    /// `0.0..=1.0`.
+    pub f32,
+);
+
+impl CornerSmoothing {
+    /// The continuous corner most platform design kits use (60%).
+    pub const CONTINUOUS: Self = Self(0.6);
+
+    /// The bounded amount: finite and in `0..=1`, otherwise `0.0`.
+    pub fn amount(self) -> f32 {
+        if self.0.is_finite() {
+            self.0.clamp(0.0, 1.0)
+        } else {
+            0.0
+        }
+    }
+}
+
+/// A stroked circular arc centred in the entity's box, with round caps, such
+/// as a progress ring or spinner. Paint-only: layout and hit testing are
+/// unchanged. The circle fits the shorter side, inset by half the width.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ArcStroke {
+    /// Where the arc starts, in turns clockwise from 12 o'clock.
+    pub start: f32,
+    /// How far it runs clockwise, in turns. `1.0` or more is a full circle;
+    /// zero or less paints nothing.
+    pub sweep: f32,
+    /// Stroke width in logical points.
+    pub width: f32,
+    /// Straight-alpha sRGB stroke color.
+    pub color: Color,
+}
+
+impl ArcStroke {
+    /// A full circle: the track under a progress arc.
+    pub const fn ring(width: f32, color: Color) -> Self {
+        Self {
+            start: 0.0,
+            sweep: 1.0,
+            width,
+            color,
+        }
     }
 }
 

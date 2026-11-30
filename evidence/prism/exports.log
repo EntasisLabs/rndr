@@ -1,0 +1,6 @@
++ target/debug/examples/optics_lab --png local-captures/prism-matched.png --matched
++ target/debug/examples/optics_lab --png local-captures/prism-slab.png --slab
++ target/debug/examples/optics_lab --png local-captures/prism-normals.png --normals
++ target/debug/examples/optics_lab --png local-captures/interface.png --bench --incidence 35
++ target/debug/examples/optics_lab --png local-captures/lens.png --lens
++ target/debug/examples/optics_lab --png local-captures/glass.png --glass

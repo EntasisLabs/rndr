@@ -2,6 +2,10 @@
 //! No Shell, filesystem, global Selection, or pooled index identity is used.
 mod selection_membership;
 mod virtual_list;
+/// Internal opt-in: accepted row clicks also activate (navigation never does).
+#[derive(Clone, Copy)]
+pub(crate) struct ActivateOnClick;
+impl rndr_core::Component for ActivateOnClick {}
 use crate::{text, Corner, Token, Typography, UiError, UiId, UiRecipe, UiStyle, UiTheme};
 use rndr_core::*;
 use selection_membership::{gesture, reconcile, Membership, MembershipChange};

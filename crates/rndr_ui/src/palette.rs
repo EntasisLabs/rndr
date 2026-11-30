@@ -273,6 +273,11 @@ pub struct PaletteHandle {
 /// Mount a closed palette. Call [`PaletteHandle::open`] to show it.
 pub struct CommandPalette;
 
+/// Internal inline-choice policy; standalone palettes retain their existing behavior.
+#[derive(Clone, Copy)]
+pub(crate) struct InlineChoices;
+impl rndr_core::Component for InlineChoices {}
+
 impl CommandPalette {
     /// Mount under `id` for `anchor`. A second mount with the same pair
     /// updates strings and sizes and keeps the query.
@@ -687,13 +692,29 @@ pub(crate) fn place(world: &mut World) {
         let chrome = state.props.chrome;
         let field = state.field;
         let rect = world.get::<Rect>(anchor).copied().unwrap_or_default();
-        world.insert(root, PopupPlacement::At([rect.x, rect.y + rect.h]));
+        world.insert(
+            root,
+            if world.has::<InlineChoices>(root) {
+                PopupPlacement::Below
+            } else {
+                PopupPlacement::At([rect.x, rect.y + rect.h])
+            },
+        );
         if let Some(layout) = world.get_mut::<Layout>(root) {
             layout.width = Size::Px(width);
         }
         paint_overlay(world, root, chrome);
         if let Some(style) = world.get_mut::<UiStyle>(root) {
             style.corner = Some(Corner::Overlay);
+        }
+        if world.has::<InlineChoices>(root) {
+            // A compact list surface; the combobox paints its own inline field.
+            if let Some(layout) = world.get_mut::<Layout>(root) {
+                layout.padding = crate::Space::X4.points();
+                layout.gap = crate::Space::X2.points();
+            }
+            world.insert(root, rndr_core::CornerSmoothing::CONTINUOUS);
+            continue;
         }
         let theme = world.resource::<UiTheme>().cloned().unwrap_or_default();
         let focused = world.resource::<Focus>().and_then(|focus| focus.entity) == Some(field);
@@ -736,7 +757,7 @@ fn query_of(state: &PaletteState) -> PaletteQuery {
     }
 }
 
-fn validate_props(props: &PaletteProps) -> Result<(), UiError> {
+pub(crate) fn validate_props(props: &PaletteProps) -> Result<(), UiError> {
     if props.name.trim().is_empty()
         || props.placeholder.trim().is_empty()
         || props.empty.trim().is_empty()
@@ -907,24 +928,33 @@ fn rebuild(world: &mut World, root: Entity) -> Result<(), UiError> {
         compose_row,
     )
     .map_err(|_| UiError::InvalidProps)?;
+    // Inline choices hug their rows up to the configured height; a command
+    // palette keeps its fixed list.
+    let height = if world.has::<InlineChoices>(root) {
+        (items.len().max(1) as f32 * state.props.row_height).min(state.props.list_height)
+    } else {
+        state.props.list_height
+    };
     if let Some(layout) = world.get_mut::<Layout>(list) {
-        layout.height = Size::Px(state.props.list_height);
+        layout.height = Size::Px(height);
     }
     world.insert(list, PaletteLink(root));
     world.insert(
         list,
         VirtualListPolicy {
             hover_navigation: true,
-            selection_follows_navigation: true,
-            double_click_activate: true,
+            selection_follows_navigation: !world.has::<InlineChoices>(root),
+            double_click_activate: !world.has::<InlineChoices>(root),
             focus_owner: Some(state.field),
         },
     );
     let active = VirtualViewHandle { root: list }
         .active(world)
         .filter(|id| !is_section(*id));
-    if let Some(id) = active {
-        let _ = VirtualViewHandle { root: list }.select(world, Some(id));
+    if !world.has::<InlineChoices>(root) {
+        if let Some(id) = active {
+            let _ = VirtualViewHandle { root: list }.select(world, Some(id));
+        }
     }
     paint_status(world, root);
     project_access(world, root);
@@ -1110,7 +1140,7 @@ fn paint_status(world: &mut World, root: Entity) {
     }
 }
 
-fn project_access(world: &mut World, root: Entity) {
+pub(crate) fn project_access(world: &mut World, root: Entity) {
     let Some(state) = world.get::<PaletteState>(root) else {
         return;
     };
@@ -1118,8 +1148,10 @@ fn project_access(world: &mut World, root: Entity) {
     let field = state.field;
     let list = state.list;
     let name = state.props.name.clone();
+    let inline = world.has::<InlineChoices>(root);
     let active_row = VirtualViewHandle { root: list }
         .active(world)
+        .filter(|_| open || !world.has::<InlineChoices>(root))
         .filter(|id| !is_section(*id))
         .and_then(|id| VirtualViewHandle { root: list }.row(world, id))
         .map(|slot| slot.root);
@@ -1139,7 +1171,11 @@ fn project_access(world: &mut World, root: Entity) {
         field,
         Semantics {
             name: Some(name),
-            description: "Type to filter. Arrows move. Enter activates. Escape dismisses.".into(),
+            description: if inline {
+                "Type to filter. Arrows highlight. Enter or click selects. Escape restores selection. Tab keeps draft."
+            } else {
+                "Type to filter. Arrows move. Enter activates. Escape dismisses."
+            }.into(),
             readonly: false,
         },
     );
@@ -1211,6 +1247,45 @@ fn compose_row(world: &mut World, slot: crate::collections::RowSlot, item: &Item
     }
     world.insert(parts.header, Hidden);
     world.remove::<UiStyle>(slot.root);
+    let inline = world.has::<InlineChoices>(root);
+    if inline {
+        // A combobox highlights without selecting: the active row takes a
+        // soft accent tint and the committed choice (the list's selection,
+        // which the combobox keeps in step) a trailing check. No ring: focus
+        // stays in the field.
+        let view = VirtualViewHandle { root: list };
+        let active = item.enabled && view.active(world) == Some(item.id);
+        let fill = if active {
+            theme.color(Token::Accent).with_alpha(0.18)
+        } else {
+            rndr_core::Color::TRANSPARENT
+        };
+        world.insert(
+            slot.root,
+            UiStyle {
+                background: Some(crate::UiColor::Explicit(fill)), // design-lint: Use the Accent token at the computed active coverage.
+                corner: Some(Corner::Control),
+                ..UiStyle::default()
+            },
+        );
+        world.insert(slot.root, rndr_core::CornerSmoothing::CONTINUOUS);
+        world.remove::<rndr_core::Border>(slot.root);
+        world.insert(
+            parts.title,
+            crate::UiRecipe(UiStyle {
+                foreground: Some(
+                    if item.enabled {
+                        Token::Text
+                    } else {
+                        Token::Disabled
+                    }
+                    .into(),
+                ),
+                typography: Some(crate::Typography::Label),
+                ..UiStyle::default()
+            }),
+        );
+    }
     if let Some(icon) = shown.icon {
         world.remove::<Hidden>(parts.lead);
         world.remove::<Hidden>(parts.icon);
@@ -1235,10 +1310,24 @@ fn compose_row(world: &mut World, slot: crate::collections::RowSlot, item: &Item
             label.text = shown.shortcut.clone();
         }
     }
+    let checked = inline && VirtualViewHandle { root: list }.selected(world) == Some(item.id);
+    if checked {
+        world.remove::<Hidden>(parts.shortcut);
+        if let Some(label) = world.get_mut::<Label>(parts.shortcut) {
+            label.text = rndr_core::Icon::Check.scalar().to_string();
+        }
+    }
     world.insert(
         parts.shortcut,
         UiStyle {
-            foreground: Some(Token::Secondary.into()),
+            foreground: Some(
+                if checked {
+                    Token::Accent
+                } else {
+                    Token::Secondary
+                }
+                .into(),
+            ),
             typography: Some(Typography::Secondary),
             ..UiStyle::default()
         },
@@ -1368,7 +1457,7 @@ fn ensure_parts(world: &mut World, content: Entity) -> Parts {
     parts
 }
 
-fn on_key(world: &mut World, field: Entity, key: &KeyEvent) -> bool {
+pub(crate) fn on_key(world: &mut World, field: Entity, key: &KeyEvent) -> bool {
     let Some(root) = palette_for_field(world, field) else {
         return false;
     };

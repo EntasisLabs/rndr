@@ -1,6 +1,7 @@
 //! Motion runtime: animated [`Opacity`] and [`Transform`] for any entity,
 //! plus [`Blur`] and [`BackdropBlur`] once [`Prop::Blur`] or
-//! [`Prop::BackdropBlur`] is targeted.
+//! [`Prop::BackdropBlur`] is targeted, and a [`crate::Material`]'s presence
+//! once [`Prop::GlassPresence`] is.
 //!
 //! Application code states targets with [`animate`], [`enter`], and [`exit`].
 //! Every frame, after layout, the runtime samples each running animation at
@@ -99,6 +100,10 @@ pub enum Prop {
     Blur,
     /// [`BackdropBlur`] sigma in logical points.
     BackdropBlur,
+    /// [`crate::Material::presence`], `0.0..=1.0`: glass that appears by
+    /// lensing. Ignored on an entity without a material. Jumps under
+    /// reduced motion.
+    GlassPresence,
 }
 
 const OPACITY: usize = 0;
@@ -114,7 +119,8 @@ const FLOW_H: usize = 9;
 const PRESS: usize = 10;
 const BLUR: usize = 11;
 const BACKDROP: usize = 12;
-const LANES: usize = 13;
+const PRESENCE: usize = 13;
+const LANES: usize = 14;
 
 /// Values the enter and exit transitions return to.
 const REST: [f32; 6] = [1.0, 0.0, 0.0, 1.0, 1.0, 0.0];
@@ -131,13 +137,14 @@ impl Prop {
             Self::Rotate => &[ROTATE],
             Self::Blur => &[BLUR],
             Self::BackdropBlur => &[BACKDROP],
+            Self::GlassPresence => &[PRESENCE],
         }
     }
 }
 
 fn eps(lane: usize) -> Eps {
     match lane {
-        OPACITY => Eps {
+        OPACITY | PRESENCE => Eps {
             pos: 1.0e-3,
             vel: 1.0e-2,
         },
@@ -204,6 +211,9 @@ impl Motion {
             1.0,
             world.get::<Blur>(entity).map_or(0.0, |b| b.0),
             world.get::<BackdropBlur>(entity).map_or(0.0, |b| b.0),
+            world
+                .get::<crate::Material>(entity)
+                .map_or(1.0, |m| m.presence_amount()),
         ];
         Self {
             lanes: std::array::from_fn(|lane| Lane::new(values[lane], eps(lane))),
@@ -323,6 +333,11 @@ fn now(world: &mut World) -> f64 {
     world
         .resource::<MotionClock>()
         .map_or(0.0, |clock| clock.now)
+}
+
+/// Whether motion is reduced, by [`MotionSettings`] or the system setting.
+pub fn reduced_motion(world: &World) -> bool {
+    settings(world).reduced_motion
 }
 
 fn settings(world: &World) -> MotionSettings {
@@ -881,6 +896,11 @@ pub(crate) fn step(world: &mut World) {
         }
         if targeted & (1 << BACKDROP) != 0 {
             world.insert(entity, BackdropBlur(values[BACKDROP].max(0.0)));
+        }
+        if targeted & (1 << PRESENCE) != 0 {
+            if let Some(material) = world.get::<crate::Material>(entity).copied() {
+                world.insert(entity, material.presence(values[PRESENCE]));
+            }
         }
         world.insert(
             entity,

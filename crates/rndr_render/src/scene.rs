@@ -14,7 +14,10 @@
 //! the shape, so a pan does not rebuild the blur, and the viewport clips the
 //! shadow only when the quad is composited.
 
-use std::{collections::HashMap, sync::OnceLock};
+use std::{
+    collections::HashMap,
+    sync::{Mutex, OnceLock},
+};
 
 use rndr_core::World;
 use rndr_paint::{
@@ -339,14 +342,22 @@ struct BackdropDraw {
     jobs: Vec<BlurJob>,
 }
 
-/// An [`Op::EffectSlot`] in target pixels.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
+enum EffectSource {
+    App {
+        id: u64,
+        data: [f32; 4],
+        backdrop: bool,
+    },
+    Material(rndr_paint::MaterialOp),
+}
+
+/// An ordered effect with its destination in target pixels.
+#[derive(Clone)]
 struct EffectDraw {
-    id: u64,
-    data: [f32; 4],
+    source: EffectSource,
     rect: [f32; 4],
     clip: [u32; 4],
-    backdrop: bool,
 }
 
 /// What [`SceneGpu::execute`] needs to call app effects.
@@ -457,6 +468,11 @@ pub(crate) struct SceneGpu {
     path_cap: u64,
     sprite_cap: u64,
     quad_cap: u64,
+    optical: Mutex<crate::optical_material::OpticalGpu>,
+    /// Built-in node effects (`rndr_core::fx`).
+    fx: Mutex<crate::fx::FxGpu>,
+    /// Reused effect backdrop textures, one per target size and format.
+    backdrops: Mutex<Vec<BackdropTexture>>,
     meshes: MeshCache,
     images: HashMap<u64, GpuImage>,
     image_bytes: u64,
@@ -598,6 +614,9 @@ impl SceneGpu {
             path_cap: 256,
             sprite_cap: 256,
             quad_cap: 256,
+            optical: Mutex::default(),
+            fx: Mutex::default(),
+            backdrops: Mutex::default(),
             meshes: MeshCache::new(16_384),
             images: HashMap::new(),
             image_bytes: 0,
@@ -922,7 +941,27 @@ impl SceneGpu {
                     index += 1;
                 }
                 Op::EffectSlot(slot) => {
-                    if let Some(effect) = effect_draw(slot, scale, width, height) {
+                    let source = EffectSource::App {
+                        id: slot.id,
+                        data: slot.data,
+                        backdrop: slot.backdrop,
+                    };
+                    if let Some(effect) =
+                        effect_draw(source, slot.rect, slot.clip, scale, width, height)
+                    {
+                        out.push(Drawn::Effect(effect));
+                    }
+                    index += 1;
+                }
+                Op::Material(op) => {
+                    if let Some(effect) = effect_draw(
+                        EffectSource::Material(op.clone()),
+                        op.bounds(),
+                        op.clip,
+                        scale,
+                        width,
+                        height,
+                    ) {
                         out.push(Drawn::Effect(effect));
                     }
                     index += 1;
@@ -948,7 +987,8 @@ impl SceneGpu {
                 }
                 Op::Glyphs(glyphs) => {
                     let device = glyphs.em * current.uniform_scale() * scale;
-                    let choice = glyph_choice(device, current);
+                    let raster_device = glyphs.em * glyphs.raster_scale;
+                    let choice = glyph_choice(device, raster_device, current);
                     let mut outlined = false;
                     if choice.outlines {
                         if let Some(source) = glyphs.source.as_deref() {
@@ -1859,29 +1899,47 @@ impl SceneGpu {
         samples: u32,
         in_layer: bool,
     ) {
-        let Some(effects) = env.effects.filter(|effects| effects.contains(effect.id)) else {
-            return;
+        let (id, data, wants_backdrop) = match effect.source {
+            EffectSource::App { id, data, backdrop } => {
+                if !crate::fx::is_builtin(id)
+                    && !env.effects.is_some_and(|effects| effects.contains(id))
+                {
+                    return;
+                }
+                (id, data, backdrop)
+            }
+            EffectSource::Material(_) => (0, [0., 0., 0., 1.], true),
         };
         let backdrop = texture
-            .filter(|_| effect.backdrop)
+            .filter(|_| wants_backdrop)
             .filter(|texture| texture.usage().contains(wgpu::TextureUsages::COPY_SRC))
             .map(|texture| {
-                let copy = self.device.create_texture(&wgpu::TextureDescriptor {
-                    label: Some("effect-backdrop"),
-                    size: texture.size(),
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format: texture.format(),
-                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                    view_formats: &[],
-                });
-                encoder.copy_texture_to_texture(
-                    texture.as_image_copy(),
-                    copy.as_image_copy(),
-                    texture.size(),
-                );
-                copy.create_view(&wgpu::TextureViewDescriptor::default())
+                let size = texture.size();
+                // App effects may sample anywhere; node glass only near itself.
+                let region = match effect.source {
+                    EffectSource::App { .. } => Some([0, 0, size.width, size.height]),
+                    EffectSource::Material(_) => {
+                        material_backdrop_region(effect.rect, env.scale, [size.width, size.height])
+                    }
+                };
+                let view = self.backdrop_texture(texture);
+                if let Some([x, y, w, h]) = region {
+                    let at = wgpu::Origin3d { x, y, z: 0 };
+                    let mut src = texture.as_image_copy();
+                    src.origin = at;
+                    let mut dst = view.0.as_image_copy();
+                    dst.origin = at;
+                    encoder.copy_texture_to_texture(
+                        src,
+                        dst,
+                        wgpu::Extent3d {
+                            width: w,
+                            height: h,
+                            depth_or_array_layers: 1,
+                        },
+                    );
+                }
+                view.1
             });
         let format = texture.map_or(self.format, |texture| texture.format());
         let mut cx = EffectContext {
@@ -1889,8 +1947,8 @@ impl SceneGpu {
             queue: &self.queue,
             encoder,
             site: EffectSite {
-                id: effect.id,
-                data: effect.data,
+                id,
+                data,
                 rect: effect.rect,
                 clip: effect.clip,
                 scale: env.scale,
@@ -1904,7 +1962,52 @@ impl SceneGpu {
             resolve,
             backdrop: backdrop.as_ref(),
         };
-        effects.run(effect.id, &mut cx);
+        match &effect.source {
+            EffectSource::Material(material) => self
+                .optical
+                .lock()
+                .unwrap()
+                .draw_material(&mut cx, material),
+            EffectSource::App { .. } if crate::fx::is_builtin(id) => {
+                self.fx.lock().unwrap().draw(&mut cx)
+            }
+            EffectSource::App { .. } => env.effects.unwrap().run(id, &mut cx),
+        }
+    }
+
+    /// A reusable backdrop texture matching `target`. Commands in one encoder
+    /// run in order, so a later effect's copy never disturbs an earlier draw.
+    fn backdrop_texture(&self, target: &wgpu::Texture) -> (wgpu::Texture, wgpu::TextureView) {
+        let mut cache = self.backdrops.lock().unwrap();
+        let (size, format) = (target.size(), target.format());
+        if let Some(i) = cache
+            .iter()
+            .position(|b| b.texture.size() == size && b.texture.format() == format)
+        {
+            let hit = cache.remove(i);
+            let out = (hit.texture.clone(), hit.view.clone());
+            cache.push(hit);
+            return out;
+        }
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("effect-backdrop"),
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        if cache.len() >= BACKDROP_TEXTURES {
+            cache.remove(0);
+        }
+        cache.push(BackdropTexture {
+            texture: texture.clone(),
+            view: view.clone(),
+        });
+        (texture, view)
     }
 
     fn geom_pipes(&self, clipped: bool) -> &GeomPipes {
@@ -2672,9 +2775,37 @@ fn plan_color_view(plan: &Plan) -> Option<wgpu::TextureView> {
     })
 }
 
-/// `slot` in target pixels, or `None` when its clip is empty or off target.
+/// Project an effect to pixels, dropping it if its clip is empty.
+/// Most reused backdrop textures kept, least recently used first out.
+const BACKDROP_TEXTURES: usize = 4;
+
+struct BackdropTexture {
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+}
+
+/// What node glass at `rect` (target pixels) can sample from its backdrop:
+/// the refraction offset is clamped to 64 logical points, and the horizontal
+/// blur pass covers the surface plus `OpticalMaterial::support` and reads a
+/// 20-point kernel beyond that. `None` when the region is off the target.
+fn material_backdrop_region(rect: [f32; 4], scale: f32, size: [u32; 2]) -> Option<[u32; 4]> {
+    let support = rndr_core::optical_material::OpticalMaterial::default().support();
+    let margin = (support + 20.0 + 1.0) * scale;
+    let x0 = (rect[0] - margin).floor().clamp(0.0, size[0] as f32) as u32;
+    let y0 = (rect[1] - margin).floor().clamp(0.0, size[1] as f32) as u32;
+    let x1 = (rect[0] + rect[2] + margin)
+        .ceil()
+        .clamp(0.0, size[0] as f32) as u32;
+    let y1 = (rect[1] + rect[3] + margin)
+        .ceil()
+        .clamp(0.0, size[1] as f32) as u32;
+    (x1 > x0 && y1 > y0).then_some([x0, y0, x1 - x0, y1 - y0])
+}
+
 fn effect_draw(
-    slot: &rndr_paint::EffectSlotOp,
+    source: EffectSource,
+    rect: rndr_core::Rect,
+    clip: Option<rndr_core::Rect>,
     scale: f32,
     width: u32,
     height: u32,
@@ -2685,11 +2816,9 @@ fn effect_draw(
         w: width as f32 / scale,
         h: height as f32 / scale,
     };
-    let (x, y, w, h) = scissor_px(slot.clip.unwrap_or(full), scale, width, height)?;
-    let rect = slot.rect;
+    let (x, y, w, h) = scissor_px(clip.unwrap_or(full), scale, width, height)?;
     Some(EffectDraw {
-        id: slot.id,
-        data: slot.data,
+        source,
         rect: [
             rect.x * scale,
             rect.y * scale,
@@ -2697,7 +2826,6 @@ fn effect_draw(
             rect.h * scale,
         ],
         clip: [x, y, w, h],
-        backdrop: slot.backdrop,
     })
 }
 
@@ -2946,8 +3074,8 @@ fn pushed(current: Affine, child: Affine) -> Affine {
 struct GlyphChoice {
     /// Fill from face outlines when the engine can supply them.
     outlines: bool,
-    /// Sample atlas sprites linearly when outlines are unavailable.
-    /// Axis-aligned sprites stay on the nearest sampler.
+    /// Sample resized/rotated atlas sprites linearly when outlines are unavailable.
+    /// Exact-size, axis-aligned sprites retain the nearest sampler.
     linear_sprites: bool,
 }
 
@@ -2957,11 +3085,15 @@ fn axis_aligned(affine: Affine) -> bool {
     affine.m[1].abs() <= slack && affine.m[2].abs() <= slack
 }
 
-fn glyph_choice(device: f32, affine: Affine) -> GlyphChoice {
+fn glyph_choice(device: f32, raster_device: f32, affine: Affine) -> GlyphChoice {
     let rotated = !axis_aligned(affine);
+    // Canvas text is rasterized into size buckets. Nearest sampling a 16px
+    // coverage glyph at 11/13px drops strokes and makes native captions look
+    // perforated. Preserve nearest only for an actual 1:1 atlas/device mapping.
+    let resized = (device - raster_device).abs() > 0.01;
     GlyphChoice {
         outlines: device >= OUTLINE_PX || rotated,
-        linear_sprites: rotated,
+        linear_sprites: rotated || resized,
     }
 }
 
@@ -3356,7 +3488,7 @@ fn retarget_shadow_cmds(plan: &mut Plan, cmds: &[Cmd], origin: [f32; 2]) -> Vec<
                 }
                 Cmd::Quads(new_start, plan.quad_base + plan.quads.len() as u32)
             }
-            Cmd::Effect(effect) => Cmd::Effect(*effect),
+            Cmd::Effect(effect) => Cmd::Effect(effect.clone()),
             Cmd::Backdrop(draw) => Cmd::Backdrop(draw.clone()),
         })
         .collect()
@@ -3895,17 +4027,55 @@ mod tests {
     use super::*;
 
     #[test]
+    fn glass_backdrop_copy_covers_refraction_and_blur_reach_only() {
+        let size = [2000, 1200];
+        // 100x50 px glass at 2x: 106 pt of margin is 212 px each side.
+        let r = material_backdrop_region([800.0, 500.0, 100.0, 50.0], 2.0, size).unwrap();
+        assert_eq!(r, [588, 288, 524, 474]);
+        let full = (size[0] * size[1]) as f32;
+        assert!(((r[2] * r[3]) as f32) < full * 0.11);
+        // Clamped to the target, and empty when wholly off it.
+        assert_eq!(
+            material_backdrop_region([-10.0, -10.0, 40.0, 40.0], 1.0, size),
+            Some([0, 0, 136, 136])
+        );
+        assert_eq!(
+            material_backdrop_region([5000.0, 0.0, 10.0, 10.0], 1.0, size),
+            None
+        );
+    }
+
+    #[test]
     fn rotated_glyphs_use_outlines_and_a_linear_fallback() {
         let upright = Affine::scale(2.0).then(Affine::translate(3.0, 4.0));
-        let small = glyph_choice(32.0, upright);
+        let small = glyph_choice(32.0, 32.0, upright);
         assert!(!small.outlines);
         assert!(!small.linear_sprites);
-        let large = glyph_choice(OUTLINE_PX, upright);
+        let large = glyph_choice(OUTLINE_PX, OUTLINE_PX, upright);
         assert!(large.outlines);
         assert!(!large.linear_sprites, "axis-aligned sprites stay nearest");
-        let turned = glyph_choice(32.0, Affine::rotate(0.2));
+        let turned = glyph_choice(32.0, 32.0, Affine::rotate(0.2));
         assert!(turned.outlines);
         assert!(turned.linear_sprites);
+    }
+
+    #[test]
+    fn resized_small_glyphs_use_linear_coverage_without_forcing_outlines() {
+        for (device, raster) in [(11.0, 8.0), (13.0, 16.0), (26.0, 32.0), (16.0, 32.0)] {
+            let choice = glyph_choice(device, raster, Affine::IDENTITY);
+            assert!(!choice.outlines, "small text stays on the atlas path");
+            assert!(
+                choice.linear_sprites,
+                "resized coverage must not lose strokes"
+            );
+        }
+        for size in [8.0, 16.0, 32.0] {
+            let choice = glyph_choice(size, size, Affine::IDENTITY);
+            assert!(
+                !choice.linear_sprites,
+                "1:1 pixel text preserves nearest sampling"
+            );
+        }
     }
 
     #[test]

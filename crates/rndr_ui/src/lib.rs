@@ -13,6 +13,7 @@ pub mod completion;
 pub mod composition;
 pub mod controls;
 pub mod data;
+pub mod desktop;
 pub mod diff;
 pub mod drag;
 pub mod editing;
@@ -20,6 +21,7 @@ pub mod editing_recipes;
 pub mod inputs;
 mod lifecycle;
 pub mod menu;
+pub mod overlays;
 pub mod palette;
 pub mod selection;
 pub mod source_tools;
@@ -34,12 +36,27 @@ pub mod tokens;
 pub mod tree;
 pub mod window_controls;
 pub use composition::{section_layout, WorkspaceLayout};
+pub use desktop::{
+    Accordion, AccordionHandle, AccordionSection, AccordionToggled, Badge, BadgeTone, Composer,
+    ComposerHandle, ComposerSubmitted, DisplayHandle, FeedbackHandle, Keybind, ProgressBar,
+    ProgressRing, RadioGroup, RadioHandle, SearchField, SearchHandle, SegmentedControl,
+    SegmentedHandle, SettingsHandle, SettingsRow, SettingsSection, Sidebar, SidebarHandle,
+    SidebarItem, SidebarProps, SidebarSection, Skeleton, Spinner, Switch, SwitchChanged,
+    SwitchHandle,
+};
+pub use desktop::{
+    ComboBox, ComboBoxChanged, ComboBoxHandle, ComboOption, HoverCard, HoverCardHandle,
+    ToastHandle, ToastStack, ToastStackHandle,
+};
+pub use overlays::{Dialog, OverlayClosed, OverlayHandle, Popover};
 use rndr_core::{App, Layout, Plugin, Schedule, Size};
 pub use style::{
     detach_style, resolve_styles, Corner, Elevation, InteractionMotion, OverlayChrome, RadiusRole,
-    RadiusScale, UiColor, UiRecipe, UiStyle,
+    RadiusScale, SurfaceAppearance, Transparency, UiColor, UiRecipe, UiStyle,
 };
-pub use surfaces::{separator, text, Callout, Card, Feedback, Surface, UiError, UiHandle, UiId};
+pub use surfaces::{
+    separator, text, vertical_separator, Callout, Card, Feedback, Surface, UiError, UiHandle, UiId,
+};
 pub use theme_bridge::apply_theme_bridge;
 pub use tokens::{
     Appearance, ColorPalette, Contrast, Density, Space, Token, TypeMetrics, TypeRamp, Typography,
@@ -99,6 +116,8 @@ impl Plugin for UiPlugin {
         app.add_system(Schedule::Input, split::drive);
         app.add_system(Schedule::Input, tabs::drive);
         app.add_system(Schedule::Update, palette::drive);
+        app.add_system(Schedule::Update, desktop::combo_drive);
+        app.add_system(Schedule::Update, desktop::previews_drive);
         app.add_system(Schedule::Update, inputs::publish);
         app.add_system(Schedule::Update, tabs::publish);
         app.add_system(Schedule::Update, tree::publish);
@@ -107,17 +126,29 @@ impl Plugin for UiPlugin {
         app.add_system(Schedule::Layout, diff::styles);
         app.add_system(Schedule::Layout, tree::styles);
         app.add_system(Schedule::Layout, data::styles);
+        // Before controls resolve, so rows pick up glass treatment this frame.
+        app.add_system(Schedule::Layout, desktop::sidebar_sync);
         app.add_system(Schedule::Layout, controls::resolve_controls);
         app.add_system(Schedule::Layout, selection::styles);
         app.add_system(Schedule::Layout, menu::styles);
         app.add_system(Schedule::Layout, window_controls::styles);
         app.add_system(Schedule::Layout, inputs::styles);
+        app.add_system(Schedule::Layout, desktop::styles);
+        app.add_system(Schedule::Layout, desktop::feedback_sync);
+        app.add_system(Schedule::Layout, desktop::display_sync);
+        app.add_system(Schedule::Layout, desktop::radio_sync);
+        app.add_system(Schedule::Layout, desktop::accordion_sync);
+        app.add_system(Schedule::Layout, desktop::segmented_sync);
+        app.add_system(Schedule::Layout, desktop::composer_sync);
+        app.add_system(Schedule::Layout, overlays::styles);
         app.add_system(Schedule::Layout, palette::place);
+        app.add_system(Schedule::Layout, desktop::previews_place);
         app.add_system(Schedule::Layout, split::styles);
         app.add_system(Schedule::Layout, tabs::styles);
         app.add_system(Schedule::Layout, resolve_styles);
         app.add_system(Schedule::Layout, structured::prepare_projection);
         app.add_system_front(Schedule::Input, structured_embeds::capture_exit);
+        app.add_system_front(Schedule::Input, desktop::previews_escape);
         app.add_system(Schedule::PostUpdate, structured_embeds::prepare_input);
         app.add_system(Schedule::Layout, structured_embeds::reconcile);
         app.add_system(Schedule::Layout, data::measure_cells);

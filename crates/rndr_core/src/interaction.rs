@@ -32,6 +32,14 @@ impl Component for FocusTarget {}
 pub struct KeyNavigation(pub fn(&mut World, Entity, &KeyEvent) -> bool);
 impl Component for KeyNavigation {}
 
+/// Opt a focused composite's [`KeyNavigation`] into handling owned keys before
+/// its enclosing popup scope. Useful for an inline combobox whose first Escape
+/// dismisses its passive choices, not the containing dialog. Unhandled keys
+/// retain normal popup/transaction/editor precedence; the hook runs only once.
+#[derive(Clone, Copy)]
+pub struct BeforePopupNavigation;
+impl Component for BeforePopupNavigation {}
+
 /// Component-owned semantic effect at the canonical accepted-activation boundary.
 /// Runs synchronously for pointer, keyboard and accessibility, after eligibility
 /// and FIFO capacity checks. Consumes its own intent; unrelated host intents stay
@@ -199,7 +207,10 @@ pub fn access_details(world: &World, entity: Entity) -> AccessDetails {
             && !inherited_readonly
             && ((world.has::<crate::Scrollbar>(entity)
                 && crate::scrollbar_geometry(world, entity).is_some())
-                || world.has::<crate::NumericAccess>(entity)),
+                || world.has::<crate::NumericAccess>(entity))
+            // Progress publishes a value but is never set from outside.
+            && world.get::<crate::AccessMark>(entity).map(|m| m.0)
+                != Some(crate::AccessRole::ProgressIndicator),
         orientation: world.get::<ManualTabs>(entity).map(|p| p.0),
         panel: world.has::<TabPanel>(entity),
         checked: selection.and_then(|s| s.checked),
@@ -551,6 +562,13 @@ fn focus_order(world: &World) -> Vec<Entity> {
     for root in roots {
         walk(world, root, &mut out);
     }
+    if let Some(root) =
+        crate::popup::active(world).filter(|e| world.has::<crate::PopupTabCycle>(*e))
+    {
+        out.retain(|e| {
+            *e == root || ancestor_with::<crate::AnchoredPopup>(world, *e) == Some(root)
+        });
+    }
     out
 }
 
@@ -745,13 +763,29 @@ pub(crate) fn apply_generic_input(world: &mut World) {
         if event.synthetic || !plain {
             cancel_activation(world);
         }
-        let scope_consumed = crate::popup::key(world, &event);
+        let early_navigation = if plain {
+            world
+                .resource::<Focus>()
+                .and_then(|f| f.entity)
+                .filter(|e| world.has::<BeforePopupNavigation>(*e))
+                .and_then(|e| world.get::<KeyNavigation>(e).map(|n| (e, n.0)))
+                .map(|(e, handler)| (e, handler(world, e, &event)))
+        } else {
+            None
+        };
+        let scope_consumed = early_navigation.is_some_and(|(_, handled)| handled)
+            || crate::popup::key(world, &event);
         let focus = world.resource::<Focus>().and_then(|f| f.entity);
         let mut consumed = scope_consumed
             || focus.is_some_and(|e| crate::field::transaction_key(world, e, &event));
         if !consumed && plain {
             let navigation = focus.and_then(|e| world.get::<KeyNavigation>(e).map(|n| (e, n.0)));
-            let handled = navigation.is_some_and(|(e, handler)| handler(world, e, &event));
+            // The early hook already answered for its entity; a focus change
+            // since (popup dismissal returning focus) asks the new owner.
+            let handled = match early_navigation {
+                Some((e, handled)) if focus == Some(e) => handled,
+                _ => navigation.is_some_and(|(e, handler)| handler(world, e, &event)),
+            };
             // A composite hook may normalize an auxiliary focus target to its
             // roving row before falling through. Continue from actual focus,
             // not the stale pre-hook entity (also respect a newly focused editor).
@@ -774,17 +808,15 @@ pub(crate) fn apply_generic_input(world: &mut World) {
             }) {
                 // Retain this event for the editor's canonical input stage.
             } else if event.logical == LogicalKey::Named(NamedKey::Tab) {
-                let order = focus_order(world);
-                if !order.is_empty() && !event.released && !event.synthetic && !event.repeat {
-                    let index = focus.and_then(|f| order.iter().position(|e| *e == f));
-                    let index = match index {
-                        Some(i) if event.modifiers.shift => (i + order.len() - 1) % order.len(),
-                        Some(i) => (i + 1) % order.len(),
-                        None if event.modifiers.shift => order.len() - 1,
-                        None => 0,
-                    };
-                    cancel_activation(world);
-                    request_focus(world, order[index]);
+                if !event.released && !event.synthetic && !event.repeat {
+                    move_focus(
+                        world,
+                        if event.modifiers.shift {
+                            TabFocusMove::Previous
+                        } else {
+                            TabFocusMove::Next
+                        },
+                    );
                 }
                 consumed = true;
             } else if crate::manual_tabs::manual_tab_key(world, focus, &event) {
@@ -895,8 +927,8 @@ pub fn link_tab_panel(
     Ok(())
 }
 
-/// Manual-tab focus navigation only: never changes active panel/selection.
-/// A2 maps orientation-appropriate arrows and Home/End onto these operations.
+/// Direction within a visible Tab order or a related manual-tab group.
+/// Focus movement never changes a manual tab's active panel/selection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TabFocusMove {
     /// Wrap to the next tab.
@@ -907,6 +939,31 @@ pub enum TabFocusMove {
     First,
     /// Last available tab.
     Last,
+}
+
+/// Traverse the canonical visible Tab order, honoring roving stops and a
+/// Tab-cycling popup's scope. It does not dismiss popups: Tab dismissal runs
+/// in the key loop before focused widgets. Composite editors may forward Tab here after closing a
+/// passive surface. Callers own key-edge, modifier and IME admission.
+pub fn move_focus(world: &mut World, movement: TabFocusMove) -> bool {
+    let order = focus_order(world);
+    if order.is_empty() {
+        return false;
+    }
+    let current = world
+        .resource::<Focus>()
+        .and_then(|f| f.entity)
+        .and_then(|f| order.iter().position(|e| *e == f));
+    let index = match movement {
+        TabFocusMove::First => 0,
+        TabFocusMove::Last => order.len() - 1,
+        TabFocusMove::Next => current.map(|i| (i + 1) % order.len()).unwrap_or(0),
+        TabFocusMove::Previous => current
+            .map(|i| (i + order.len() - 1) % order.len())
+            .unwrap_or(order.len() - 1),
+    };
+    cancel_activation(world);
+    request_focus(world, order[index])
 }
 
 /// Focus a related tab in hierarchy order, independently of the active panel.

@@ -45,7 +45,7 @@ struct VsOut {
     @location(11) box_rect: vec4<f32>,
     @location(12) round_rect: vec4<f32>,
     @location(13) round_corners: vec4<f32>,
-    @location(14) soft: vec2<f32>,
+    @location(14) soft: vec4<f32>,
 }
 
 struct ViewportUniform {
@@ -82,7 +82,7 @@ fn vs(in: VsIn) -> VsOut {
     out.box_rect = in.uv_rect;
     out.round_rect = in.round_rect;
     out.round_corners = in.round_corners;
-    out.soft = in.soft.xy;
+    out.soft = in.soft;
     return out;
 }
 
@@ -95,20 +95,37 @@ fn corner_of(p: vec2<f32>, r: vec4<f32>) -> f32 {
     return select(r.z, r.y, p.y < 0.0);
 }
 
-// Signed distance to a box (x, y, w, h) with per-corner radii.
-fn box_distance(px: vec2<f32>, rect: vec4<f32>, radii: vec4<f32>) -> f32 {
-    let half = rect.zw * 0.5;
-    let p = px - (rect.xy + half);
-    let r = clamp(corner_of(p, radii), 0.0, min(half.x, half.y));
-    let q = abs(p) - half + vec2<f32>(r);
-    return length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - r;
+// Continuous corner: (extent, exponent) of the superellipse for radius `r`,
+// half the shorter side `h` and smoothing `s`. Mirrors
+// rndr_core::optical_material::corner_profile; `s` = 0 is the circular arc.
+fn corner_shape(r: f32, h: f32, s: f32) -> vec2<f32> {
+    let radius = clamp(r, 0.0, max(h, 0.0));
+    let fade = clamp((h - radius) / max(0.5 * radius, 1.0e-3), 0.0, 1.0);
+    return vec2<f32>(min(radius * (1.0 + 0.5 * s), max(h, 0.0)), 2.0 + 2.6 * s * fade);
 }
 
-fn box_coverage(px: vec2<f32>, rect: vec4<f32>, radii: vec4<f32>) -> f32 {
+// p-norm of a non-negative corner offset; the Euclidean length at n = 2.
+fn corner_norm(m: vec2<f32>, n: f32) -> f32 {
+    if n < 2.001 {
+        return length(m);
+    }
+    return pow(pow(m.x, n) + pow(m.y, n), 1.0 / n);
+}
+
+// Signed distance to a box (x, y, w, h) with per-corner radii and smoothing.
+fn box_distance(px: vec2<f32>, rect: vec4<f32>, radii: vec4<f32>, smoothing: f32) -> f32 {
+    let half = rect.zw * 0.5;
+    let p = px - (rect.xy + half);
+    let c = corner_shape(corner_of(p, radii), min(half.x, half.y), smoothing);
+    let q = abs(p) - half + vec2<f32>(c.x);
+    return corner_norm(max(q, vec2<f32>(0.0)), c.y) + min(max(q.x, q.y), 0.0) - c.x;
+}
+
+fn box_coverage(px: vec2<f32>, rect: vec4<f32>, radii: vec4<f32>, smoothing: f32) -> f32 {
     if rect.z <= 0.0 || rect.w <= 0.0 {
         return 0.0;
     }
-    return clamp(0.5 - box_distance(px, rect, radii), 0.0, 1.0);
+    return clamp(0.5 - box_distance(px, rect, radii, smoothing), 0.0, 1.0);
 }
 
 fn erf2(x: vec2<f32>) -> vec2<f32> {
@@ -119,21 +136,28 @@ fn erf2(x: vec2<f32>) -> vec2<f32> {
     return s - s / (r * r);
 }
 
-fn shadow_x(x: f32, y: f32, sigma: f32, corner: f32, half: vec2<f32>) -> f32 {
-    let delta = min(half.y - corner - abs(y), 0.0);
-    let curved = half.x - corner + sqrt(max(0.0, corner * corner - delta * delta));
+// `corner` is the superellipse (extent, exponent); at n = 2 the row's
+// half-width is the circular `sqrt(r² - δ²)`.
+fn shadow_x(x: f32, y: f32, sigma: f32, corner: vec2<f32>, half: vec2<f32>) -> f32 {
+    let r = corner.x;
+    let delta = min(half.y - r - abs(y), 0.0);
+    var curved = half.x - r + sqrt(max(0.0, r * r - delta * delta));
+    if corner.y >= 2.001 {
+        let t = min(-delta / max(r, 1.0e-6), 1.0);
+        curved = half.x - r + r * pow(max(1.0 - pow(t, corner.y), 0.0), 1.0 / corner.y);
+    }
     let integral = 0.5 + 0.5 * erf2((x + vec2<f32>(-curved, curved)) * (0.70710678 / sigma));
     return integral.y - integral.x;
 }
 
 // Gaussian-blurred rounded box, integrated in x and sampled in y.
-fn box_shadow(px: vec2<f32>, rect: vec4<f32>, radii: vec4<f32>, sigma: f32) -> f32 {
+fn box_shadow(px: vec2<f32>, rect: vec4<f32>, radii: vec4<f32>, sigma: f32, smoothing: f32) -> f32 {
     if sigma < 0.25 {
-        return box_coverage(px, rect, radii);
+        return box_coverage(px, rect, radii, smoothing);
     }
     let half = rect.zw * 0.5;
     let p = px - (rect.xy + half);
-    let corner = clamp(corner_of(p, radii), 0.0, min(half.x, half.y));
+    let corner = corner_shape(corner_of(p, radii), min(half.x, half.y), smoothing);
     let low = p.y - half.y;
     let high = p.y + half.y;
     let start = clamp(-3.0 * sigma, low, high);
@@ -169,7 +193,7 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
     // Rounded mask from a `ClipRounded` ancestor; `soft.x` is the feather.
     var mask = 0.0;
     if in.round_rect.z > 0.0 && in.round_rect.w > 0.0 {
-        let d = box_distance(in.pos.xy + viewport.origin, in.round_rect, in.round_corners);
+        let d = box_distance(in.pos.xy + viewport.origin, in.round_rect, in.round_corners, in.soft.w);
         if in.soft.x > 0.5 {
             mask = clamp(-d / in.soft.x, 0.0, 1.0);
         } else {
@@ -188,8 +212,8 @@ fn paint(in: VsOut) -> vec4<f32> {
     let kind = in.kind.x;
     if kind > 0.5 && kind < 1.5 {
         // Shadow. `box_rect` is the casting element's box; `shape` the blurred box.
-        let element = box_coverage(px, in.box_rect, in.corners);
-        let shade = box_shadow(px, in.shape, in.corners, in.kind.y);
+        let element = box_coverage(px, in.box_rect, in.corners, in.soft.z);
+        let shade = box_shadow(px, in.shape, in.corners, in.kind.y, in.soft.z);
         var alpha: f32;
         if in.params.x > 0.5 {
             alpha = element * (1.0 - shade);
@@ -207,14 +231,14 @@ fn paint(in: VsOut) -> vec4<f32> {
             t = length(px - in.shape.xy) / max(in.shape.z, 1.0e-6);
         }
         let c = band(t, in.color, in.color2, in.params);
-        return vec4<f32>(c.rgb, c.a * box_coverage(px, in.rect, in.corners));
+        return vec4<f32>(c.rgb, c.a * box_coverage(px, in.rect, in.corners, in.soft.z));
     }
     if kind > 3.5 {
         // Ring: outer box minus the box inset by top/right/bottom/left widths.
         let w = in.shape;
         let inner = vec4<f32>(in.rect.x + w.w, in.rect.y + w.x, in.rect.z - w.w - w.y, in.rect.w - w.x - w.z);
         let inner_r = max(in.corners - vec4<f32>(max(w.w, w.x), max(w.x, w.y), max(w.y, w.z), max(w.z, w.w)), vec4<f32>(0.0));
-        var alpha = box_coverage(px, in.rect, in.corners) * (1.0 - box_coverage(px, inner, inner_r));
+        var alpha = box_coverage(px, in.rect, in.corners, in.soft.z) * (1.0 - box_coverage(px, inner, inner_r, in.soft.z));
         let period = in.params.x + in.params.y;
         if in.params.x > 0.0 && period > 0.0 {
             let local = px - in.rect.xy;
@@ -247,21 +271,24 @@ fn paint(in: VsOut) -> vec4<f32> {
     let mask = select(coverage, sprite.a, icon_glyph);
     let rgb = select(in.color.rgb, sprite.rgb, color_glyph);
     let alpha = select(in.color.a * mask, sprite.a * in.color.a, color_glyph);
-    var corner = round_rect(px, in.rect, in.radius);
+    var corner = round_rect(px, in.rect, in.radius, in.soft.z);
     if in.kind.y > 0.5 {
-        corner = box_coverage(px, in.rect, in.corners);
+        corner = box_coverage(px, in.rect, in.corners, in.soft.z);
     }
     return vec4<f32>(rgb, alpha * corner);
 }
 
-fn round_rect(px: vec2<f32>, rect: vec4<f32>, radius: f32) -> f32 {
+fn round_rect(px: vec2<f32>, rect: vec4<f32>, radius: f32, smoothing: f32) -> f32 {
     if radius <= 0.0 {
         return 1.0;
     }
-    let half = rect.zw * 0.5;
-    let q = abs(px - (rect.xy + half)) - half + vec2<f32>(radius);
-    let dist = length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - radius;
-    return clamp(0.5 - dist, 0.0, 1.0);
+    if smoothing <= 0.0 {
+        let half = rect.zw * 0.5;
+        let q = abs(px - (rect.xy + half)) - half + vec2<f32>(radius);
+        let dist = length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - radius;
+        return clamp(0.5 - dist, 0.0, 1.0);
+    }
+    return clamp(0.5 - box_distance(px, rect, vec4<f32>(radius), smoothing), 0.0, 1.0);
 }
 "#;
 
@@ -1426,7 +1453,7 @@ pub(crate) fn encode_instances(
                 params = [dash[0].max(0.0) * scale, dash[1].max(0.0) * scale, 0.0, 0.0];
             }
         }
-        let round = quad.shape.round_clip.map_or([0.0; 12], |mask| {
+        let mut round = quad.shape.round_clip.map_or([0.0; 12], |mask| {
             let [tl, tr, br, bl] = mask.corners.map(|r| r.max(0.0) * scale);
             [
                 mask.rect.x * scale,
@@ -1440,9 +1467,11 @@ pub(crate) fn encode_instances(
                 mask.feather * scale,
                 1.0,
                 0.0,
-                0.0,
+                mask.smoothing.clamp(0.0, 1.0),
             ]
         });
+        // `soft.z`: this quad's own continuous-corner amount.
+        round[10] = quad.shape.smoothing.clamp(0.0, 1.0);
         for value in [
             quad.rect.x * scale,
             quad.rect.y * scale,

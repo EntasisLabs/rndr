@@ -42,6 +42,12 @@ pub enum AccessRole {
     Label,
     /// A [`TextField`], [`Prompt`], or [`crate::Editor`].
     TextInput,
+    /// An editable single-line search query.
+    SearchInput,
+    /// A two-state on/off switch.
+    Switch,
+    /// A modal dialog with a caller-supplied accessible title.
+    Dialog,
     /// A [`List`].
     List,
     /// One pooled [`ListItem`].
@@ -95,13 +101,21 @@ pub enum AccessRole {
     Paragraph,
     /// A link. The name is the label. The value is the destination when one is known.
     Link,
+    /// Progress of a task. With [`NumericAccess`] it is determinate and its
+    /// value is published; without it the task is busy for an unknown time.
+    /// Never settable by assistive technology.
+    ProgressIndicator,
+    /// A named set of mutually exclusive [`AccessRole::RadioButton`]s.
+    RadioGroup,
+    /// One choice in a radio group. Pair it with [`SelectionAccess::checked`].
+    RadioButton,
 }
 /// Supplemental selection projection; input still uses canonical Button admission.
 #[derive(Clone, Debug)]
 pub struct SelectionAccess {
     /// Projected role.
     pub role: AccessRole,
-    /// Checked state for CheckBox only.
+    /// Checked state for CheckBox or Switch.
     pub checked: Option<bool>,
     /// Expanded state for trigger only.
     pub expanded: Option<bool>,
@@ -654,6 +668,7 @@ fn collect(
             role,
             AccessRole::Button
                 | AccessRole::CheckBox
+                | AccessRole::Switch
                 | AccessRole::ComboBox
                 | AccessRole::Option
                 | AccessRole::ListItem
@@ -663,6 +678,8 @@ fn collect(
                 | AccessRole::Tooltip
                 | AccessRole::Image
                 | AccessRole::Slider
+                | AccessRole::ProgressIndicator
+                | AccessRole::RadioButton
                 | AccessRole::SpinButton
                 | AccessRole::Heading
                 | AccessRole::Paragraph
@@ -699,11 +716,13 @@ fn collect(
         .get::<crate::Semantics>(entity)
         .and_then(|s| s.name.clone())
         .unwrap_or_else(|| match role {
-            AccessRole::TextInput => text_name(world, entity),
+            AccessRole::TextInput | AccessRole::SearchInput => text_name(world, entity),
             _ => visible_text(world, entity),
         });
     let value = match role {
-        AccessRole::TextInput | AccessRole::SpinButton => text_value(world, entity),
+        AccessRole::TextInput | AccessRole::SearchInput | AccessRole::SpinButton => {
+            text_value(world, entity)
+        }
         // A text field projected as a combobox keeps its typed value. A button
         // trigger does not: its name is the summary, and its value stays empty.
         AccessRole::ComboBox if world.has::<TextField>(entity) => text_value(world, entity),
@@ -711,7 +730,7 @@ fn collect(
             .get::<Label>(entity)
             .map(|label| label.text.clone())
             .unwrap_or_default(),
-        AccessRole::Slider => world
+        AccessRole::Slider | AccessRole::ProgressIndicator => world
             .get::<NumericAccess>(entity)
             .map(|access| NumericAccess::text(access.value))
             .unwrap_or_default(),
@@ -742,6 +761,7 @@ fn collect(
                     role,
                     AccessRole::Button
                         | AccessRole::TextInput
+                        | AccessRole::SearchInput
                         | AccessRole::SpinButton
                         | AccessRole::List
                         | AccessRole::Tab
@@ -808,11 +828,10 @@ fn role_of(world: &World, entity: Entity) -> Option<AccessRole> {
         return Some(AccessRole::Button);
     }
     if world.has::<TextField>(entity) {
-        if world
-            .get::<AccessMark>(entity)
-            .is_some_and(|mark| mark.0 == AccessRole::SpinButton)
+        if let Some(AccessMark(role @ (AccessRole::SpinButton | AccessRole::SearchInput))) =
+            world.get::<AccessMark>(entity)
         {
-            return Some(AccessRole::SpinButton);
+            return Some(*role);
         }
         return Some(AccessRole::TextInput);
     }

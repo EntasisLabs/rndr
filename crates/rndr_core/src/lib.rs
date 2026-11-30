@@ -84,6 +84,7 @@ mod clipboard;
 pub mod clock;
 mod close;
 mod freeze;
+pub mod fx;
 pub mod timing;
 pub use freeze::DocumentFreeze;
 mod compose;
@@ -203,7 +204,10 @@ pub use clock::{ManualClock, SystemClock, Time};
 pub use close::{CloseGuard, CloseRequest, CloseState};
 pub use compose::{BackdropBlur, Blur, Opacity, Transform};
 pub use cursor::{cursor_image, rotate_cursor, CursorImage};
-pub use decor::{BorderSides, ClipRounded, Corners, Gradient, GradientStop, Shadow, Shadows};
+pub use decor::{
+    ArcStroke, BorderSides, ClipRounded, CornerSmoothing, Corners, Gradient, GradientStop, Shadow,
+    Shadows,
+};
 pub use desktop::{
     deliver, desktop, install_wake, CountingWake, Desktop, OpenWindow, WindowHub, WindowId,
     WindowMsg,
@@ -326,7 +330,7 @@ pub use pointers::{
 pub use pool::thread_pool;
 pub use popup::{
     close_popup, open_popup, popup_rect, AnchoredPopup, FocusOwner, PassivePopup, PopupEscape,
-    PopupPlacement,
+    PopupPlacement, PopupTabCycle,
 };
 pub use prompt::{Placeholder, Prompt, PromptHistory};
 pub use runtime::{
@@ -379,12 +383,17 @@ pub use manual_tabs::{ControlDisabled, ManualTabs, ResolvedColor, SelectedState,
 pub use interaction::{
     access_details, cancel_activation, interaction_pressed, interaction_visible, request_focus,
     take_action_intents, take_action_intents_matching, try_activate, AccessDetails, ActionIntent,
-    ActionIntents, ActivationHandler, ActivationResult, FocusTarget, GenericInteraction,
-    KeyNavigation, ReleaseActivation, Semantics, TabRelation, TabStop,
+    ActionIntents, ActivationHandler, ActivationResult, BeforePopupNavigation, FocusTarget,
+    GenericInteraction, KeyNavigation, ReleaseActivation, Semantics, TabRelation, TabStop,
 };
 
 pub use interaction::{
-    forget_interaction_targets, link_tab_panel, move_tab_focus, TabFocusMove, TabLinkError,
+    forget_interaction_targets, link_tab_panel, move_focus, move_tab_focus, TabFocusMove,
+    TabLinkError,
 };
 
 pub use access::{try_apply_access, AccessCommandResult, SelectionAccess};
+
+/// Declarative analytical optical materials and geometry; no GPU dependencies.
+pub mod optical_material;
+pub use optical_material::{GlassGroup, LightEnvironment, Material};

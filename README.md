@@ -10,6 +10,8 @@ rndr brings UI, document editing and desktop integration into one explicit frame
 lifecycle. The application owns its state; components express behavior; the renderer
 presents the result. There is no third-party ECS or external layout engine.
 
+![A glass workspace built from rndr::ui components: sidebar, segmented control, skeleton lines and a composer over a live backdrop](docs/images/workspace-glass.png)
+
 ## What you can build
 
 - **Desktop tools and workspaces.** Compose themed controls, toolbars, lists, trees,
@@ -25,6 +27,61 @@ presents the result. There is no third-party ECS or external layout engine.
 
 These are working capabilities with examples, not a claim that every component,
 platform or editing path is production-certified. See [status and boundaries](#status-and-boundaries).
+
+### Glass components and effects
+
+`rndr::ui` ships a set of glass-ready components: `Sidebar`, `SegmentedControl`,
+`Composer`, `RadioGroup`, `Accordion`, `ComboBox`, `HoverCard`, `ToastStack`,
+`Badge`, `Keybind`, progress bars and rings, `Spinner` and `Skeleton`. On a glass
+surface they refract the live backdrop through a rounded slab with a lit rim and
+a cast shadow. Neighbouring glass can merge, and corners can use continuous
+(squircle) smoothing. In high contrast, or with the `Transparency::Reduced`
+resource, the same tree falls back to opaque surfaces.
+
+| | |
+| --- | --- |
+| ![Radio group and accordion on glass](docs/images/choices.png) | ![Badges, keybinds and separators, glass and solid](docs/images/display-pieces.png) |
+| ![Progress bars, rings and shimmering skeletons, glass and solid](docs/images/feedback.png) | ![Mesh gradient with grain, and a glowing button](docs/images/effects.png) |
+| ![Combobox, hover card and stacked toasts](docs/images/overlays.png) | ![The workspace with reduced transparency](docs/images/workspace-reduced.png) |
+
+The workspace above is a handful of mounts. The host owns selection and decides
+what each event means:
+
+```rust
+use rndr::ui::{
+    controls::HostIntent,
+    selection::{OptionId, SelectOption, SelectionProps},
+    Composer, SegmentedControl, Sidebar, SidebarItem, SidebarProps, SidebarSection, UiId,
+};
+use rndr::Icon;
+
+let items = vec![
+    SidebarItem::new(UiId(1), "Home", HostIntent::Command(1)).icon(Icon::House),
+    SidebarItem::new(UiId(2), "Projects", HostIntent::Command(2)).icon(Icon::Folder),
+];
+Sidebar::mount(world, row, UiId(10), SidebarProps {
+    sections: vec![SidebarSection::new(items)],
+    selected: Some(UiId(1)),
+    ..SidebarProps::new("Workspace")
+})?;
+SegmentedControl::mount(
+    world, main, UiId(30), SelectionProps::new("Mode"),
+    &[SelectOption::new(1, "Chat"), SelectOption::new(2, "Work")],
+    Some(OptionId(1)),
+)?;
+Composer::mount(world, main, UiId(50), "Message", "Message…")?;
+// Each frame: read `SelectionChange` and `ComposerSubmitted` events and remount
+// the control with the accepted value.
+```
+
+```sh
+cargo run -p rndr --example workspace_mock --features ui   # the workspace above
+cargo run -p rndr --example choices --features ui          # radio groups, accordion
+cargo run -p rndr --example feedback --features ui         # progress, spinner, skeleton
+cargo run -p rndr --example fx_gallery --features ui       # glow, shimmer, grain, mesh gradient
+```
+
+Each of these examples also takes `--capture out.png` to render headless pixels.
 
 ## Start here
 
@@ -54,7 +111,7 @@ native development libraries used by winit/wgpu and fontconfig; the repository's
 [CI configuration](.github/workflows/ci.yml) records the build packages. Runtime
 capabilities also depend on the desktop session and available graphics backend.
 
-**Release 0.6.0** publishes sixteen crates, in order: `rndr_core`, `rndr-flow`,
+**Release 0.7.0** publishes sixteen crates, in order: `rndr_core`, `rndr-flow`,
 `rndr_paint`, `rndr_std`, `rndr_term`, `rndr_ui`, `rndr_app`, `rndr_liquid`,
 `rndr_chart`, `rndr_liquid_ui`, `rndr_canvas`, `rndr_canvas_ui`, `rndr_render`,
 `rndr_media`, `rndr_browser`, and `rndr`. Optional facade features `ui`,
@@ -179,6 +236,13 @@ available, but observation still requires an explicit application-session opt-in
 | Single instance, incoming links and app icon | `cargo run -p lifecycle` |
 | Embedded shell | `cargo run -p terminal` |
 | Pan/zoom vector scene | `cargo run -p canvas-scene` |
+| Glass workspace mock | `cargo run -p rndr --example workspace_mock --features ui` |
+| Glass sidebar | `cargo run -p rndr --example sidebar --features ui` |
+| Radio groups and accordions | `cargo run -p rndr --example choices --features ui` |
+| Progress, spinners and skeletons | `cargo run -p rndr --example feedback --features ui` |
+| Badges, keybinds and separators | `cargo run -p rndr --example display_pieces --features ui` |
+| Combobox, hover cards and toasts | `cargo run -p rndr --example overlay_components --features ui` |
+| Built-in effects | `cargo run -p rndr --example fx_gallery --features ui` |
 
 ## Features
 
@@ -305,6 +369,24 @@ native-platform acceptance are different things:
   stays in place. A `Scroll` row clamps and scrolls on X independently of Y, and
   Shift turns a vertical-only wheel horizontal. Scrollbars remain vertical only.
   `cargo run -p rndr --example grid_scroll_gallery -- out.png` renders a gallery.
+- **Glass material:** add `Material::glass().thickness(8.0).bevel(12.0)
+  .roughness(0.15).refractive_index(1.5)` alongside `Layout` and `Radius` on
+  a regular node. Leave its fill transparent to see the material. The native
+  compositor refracts preceding paint, evaluates Fresnel reflection against the
+  optional world `LightEnvironment`, and draws foreground controls afterward.
+  This slice supports axis-aligned rounded rectangles and samples the current
+  compositing target, not the desktop or across isolated layers. Run
+  `cargo run -p rndr --example ui_glass` to compare clear, index-matched, and
+  frosted glass over scrollable detail. In `glass_settings`, Focus mode adds a
+  soft backing behind its caption as separate foreground paint, without changing
+  the material. Press **F10** to move the contour light and **F12** to
+  compare the caption with and without its backing.
+- **Built-in effects:** `fx::Glow`, `fx::Shimmer`, `fx::Grain` and
+  `fx::MeshGradient` go on any laid-out node like a colour, with no registration.
+  A glow spreads behind the node (clipped by its parent, like a shadow); a mesh
+  gradient fills it and a shimmer sweeps across it, under its children; grain
+  covers the node and its children. They follow the node's `Radius`, and moving
+  ones hold still under reduced motion. Run `cargo run -p rndr --example fx_gallery`.
 - **GPU effects:** an `EffectSlot { id, data, backdrop, animated }` entity marks a
   laid-out box that an app-registered `GpuEffect` (in the `GpuEffects` resource)
   draws with wgpu, at the slot's place in paint order. The effect gets the device,
@@ -428,7 +510,7 @@ native-platform acceptance are different things:
   compositor presentation, or native screen-reader/IME certification.
 - **Pen input:** the pen probe is a hardware-validation spike, not a supported,
   cross-platform tablet API.
-- **Publishing:** 0.6.0 publishes `rndr_core`, `rndr-flow`, `rndr_paint`, `rndr_std`, `rndr_term`, `rndr_ui`, `rndr_app`, `rndr_liquid`, `rndr_chart`, `rndr_liquid_ui`, `rndr_canvas`, `rndr_canvas_ui`, `rndr_render`, `rndr_media`, `rndr_browser`, and `rndr`. The facade's optional `chart`, `liquid`, `canvas`, `media` and `browser` features version-depend on those crates, so they are packaged before the facade. `rndr-flow` is a separate optional dependency with no facade feature. Examples stay unpublished. This tree does not upload. See [package policy](docs/ui-status.md#package-policy).
+- **Publishing:** 0.7.0 publishes `rndr_core`, `rndr-flow`, `rndr_paint`, `rndr_std`, `rndr_term`, `rndr_ui`, `rndr_app`, `rndr_liquid`, `rndr_chart`, `rndr_liquid_ui`, `rndr_canvas`, `rndr_canvas_ui`, `rndr_render`, `rndr_media`, `rndr_browser`, and `rndr`. The facade's optional `chart`, `liquid`, `canvas`, `media` and `browser` features version-depend on those crates, so they are packaged before the facade. `rndr-flow` is a separate optional dependency with no facade feature. Examples stay unpublished. This tree does not upload. See [package policy](docs/ui-status.md#package-policy).
 
 ## Documentation
 

@@ -221,8 +221,11 @@ pub(crate) fn placeholder_text(world: &World, entity: Entity) -> Option<String> 
 }
 
 /// Dim color for a placeholder run. The hint is not the label color at full strength.
-pub(crate) fn placeholder_color(world: &World) -> Color {
-    let color = theme_of(world).text;
+pub(crate) fn placeholder_color(world: &World, entity: Entity) -> Color {
+    let color = world
+        .get::<Label>(entity)
+        .and_then(|label| label.color)
+        .unwrap_or_else(|| theme_of(world).text);
     color.with_alpha((color.a * 0.45).clamp(0.0, 1.0))
 }
 

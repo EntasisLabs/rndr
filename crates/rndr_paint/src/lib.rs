@@ -62,8 +62,8 @@ use std::cell::RefCell;
 pub use affine::{bucket_scale, size_bucket, zoom_bucket, Affine, OUTLINE_PX};
 pub use display::{
     BackdropOp, Canvas, CanvasPainter, CanvasRegistry, ClipShape, Effect, EffectSlotOp, FillStyle,
-    GlyphOp, GlyphSprite, ImageOp, Op, PathOp, Placed, Scene, SceneLayer, StrokeStyle, SurfaceOp,
-    TextSource,
+    GlyphOp, GlyphSprite, ImageOp, MaterialOp, Op, PathOp, Placed, Scene, SceneLayer, StrokeStyle,
+    SurfaceOp, TextSource,
 };
 pub use font::{atlas_r8, glyph_uv, solid_uv, ATLAS_H, ATLAS_W};
 pub use icons::{
@@ -123,6 +123,9 @@ pub struct QuadShape {
     /// Rounded, optionally feathered mask from the nearest
     /// [`rndr_core::ClipRounded`] ancestor (or the entity itself).
     pub round_clip: Option<RoundClip>,
+    /// Continuous-corner amount for the rounded rectangle, `0..=1`; see
+    /// [`rndr_core::CornerSmoothing`]. `0.0` keeps circular corners.
+    pub smoothing: f32,
 }
 
 /// Rounded mask in logical points, applied on top of [`Quad::clip`].
@@ -134,6 +137,8 @@ pub struct RoundClip {
     pub corners: [f32; 4],
     /// Soft edge width inward from the rectangle; `0.0` is a hard edge.
     pub feather: f32,
+    /// Continuous-corner amount, `0..=1`; see [`rndr_core::CornerSmoothing`].
+    pub smoothing: f32,
 }
 
 /// What a [`Quad`] paints. Positions are logical points.
@@ -685,6 +690,7 @@ fn walk(
             rect: *rect,
             corners: clip.corners,
             feather: clip.feather.max(0.0),
+            smoothing: smoothing_of(world, entity),
         });
     let Some(mask) = mask else {
         walk_group(world, entity, quads, draws, scale, solid, theme);
@@ -726,6 +732,17 @@ fn walk_group(
     if let Some(rect) = world.get::<Rect>(entity).copied() {
         let corners = world.get::<rndr_core::Corners>(entity).map(|c| c.0);
         let radius = world.get::<Radius>(entity).map_or(0.0, |r| r.0);
+        record_material(
+            world,
+            entity,
+            Drawn {
+                rect,
+                transform: layer.transform,
+                opacity: layer.opacity,
+            },
+            quads,
+            draws,
+        );
         record_backdrop(
             world,
             entity,
@@ -847,7 +864,24 @@ fn walk_entity(
         }
         return;
     }
+    if let Some(rect) = world.get::<Rect>(entity).copied().filter(|_| {
+        world.has::<rndr_core::Material>(entity) && group_layer(world, entity).is_none()
+    }) {
+        record_material(
+            world,
+            entity,
+            Drawn {
+                rect,
+                transform: Affine::IDENTITY,
+                opacity: 1.0,
+            },
+            quads,
+            draws,
+        );
+    }
     record_image(world, entity, quads, draws);
+    record_fx(world, entity, rndr_core::fx::Stage::Behind, quads, draws);
+    let own_start = quads.borrow().len();
     if world.has::<MonoGrid>(entity) {
         paint_mono(world, entity, &mut quads.borrow_mut(), scale, solid, theme);
         for child in rndr_core::paint_order(world, entity) {
@@ -1033,12 +1067,18 @@ fn walk_entity(
     }
     // Above the entity's own fill, which shows as letterbox bars.
     record_surface(world, entity, quads, draws);
+    smooth_corners(world, entity, &mut quads.borrow_mut()[own_start..]);
+    record_fx(world, entity, rndr_core::fx::Stage::Fill, quads, draws);
     record_geometry(world, entity, quads.borrow().len() as u32, draws, false);
+    record_glass_group(world, entity, quads, draws);
     for child in rndr_core::paint_order(world, entity) {
         walk(world, child, quads, draws, scale, solid, theme);
     }
     record_geometry(world, entity, quads.borrow().len() as u32, draws, true);
+    let ring_start = quads.borrow().len();
     push_border_ring(world, entity, &mut quads.borrow_mut(), solid);
+    smooth_corners(world, entity, &mut quads.borrow_mut()[ring_start..]);
+    record_fx(world, entity, rndr_core::fx::Stage::Over, quads, draws);
     record_scroll_indicator(world, entity, quads, solid);
     record_scrollbar(world, entity, quads, solid, theme);
 }
@@ -1178,7 +1218,8 @@ fn record_geometry(
         && (!world.has::<rndr_core::Border>(entity) || world.has::<rndr_core::BorderSides>(entity)))
         || (!outline
             && !world.has::<rndr_core::CrossMark>(entity)
-            && !world.has::<rndr_core::CheckMark>(entity))
+            && !world.has::<rndr_core::CheckMark>(entity)
+            && !world.has::<rndr_core::ArcStroke>(entity))
     {
         return;
     }
@@ -1262,6 +1303,22 @@ fn record_geometry(
             },
         );
     }
+    if let Some(arc) = world
+        .get::<rndr_core::ArcStroke>(entity)
+        .filter(|_| !outline)
+    {
+        if let Some(path) = arc_path(rect, arc) {
+            canvas.stroke(
+                path,
+                arc.color,
+                Stroke {
+                    width: arc.width.max(0.),
+                    cap: Cap::Round,
+                    ..Stroke::default()
+                },
+            );
+        }
+    }
     for op in canvas.finish_clipped(Rect {
         x: clip.x,
         y: clip.y,
@@ -1270,6 +1327,49 @@ fn record_geometry(
     }) {
         draws.borrow_mut().push(Placed { z, op });
     }
+}
+
+/// Circular arc for an [`rndr_core::ArcStroke`], built from cubic segments of
+/// at most a quarter turn. `None` for nothing to draw.
+fn arc_path(rect: Rect, arc: &rndr_core::ArcStroke) -> Option<Path> {
+    let width = arc.width;
+    if ![arc.start, arc.sweep, width].iter().all(|v| v.is_finite()) || width <= 0. {
+        return None;
+    }
+    let sweep = arc.sweep.min(1.);
+    let r = (rect.w.min(rect.h) - width) * 0.5;
+    if sweep <= 0. || r <= 0. {
+        return None;
+    }
+    let center = [rect.x + rect.w * 0.5, rect.y + rect.h * 0.5];
+    let tau = std::f32::consts::TAU;
+    // Clockwise on screen from 12 o'clock: y points down.
+    let at = |turns: f32| {
+        let a = (turns - 0.25) * tau;
+        [center[0] + r * a.cos(), center[1] + r * a.sin()]
+    };
+    let segments = (sweep * 4.).ceil().max(1.) as usize;
+    let step = sweep / segments as f32;
+    let k = 4. / 3. * (step * tau / 4.).tan() * r;
+    let mut path = Path::builder();
+    path.move_to(at(arc.start));
+    for i in 0..segments {
+        let (t0, t1) = (
+            arc.start + step * i as f32,
+            arc.start + step * (i + 1) as f32,
+        );
+        let (p0, p1) = (at(t0), at(t1));
+        let (a0, a1) = ((t0 - 0.25) * tau, (t1 - 0.25) * tau);
+        path.cubic_to(
+            [p0[0] - k * a0.sin(), p0[1] + k * a0.cos()],
+            [p1[0] + k * a1.sin(), p1[1] - k * a1.cos()],
+            p1,
+        );
+    }
+    if sweep >= 1. {
+        path.close();
+    }
+    Some(path.build())
 }
 
 fn record_canvas(
@@ -1299,6 +1399,7 @@ fn record_canvas(
 }
 
 /// Where an entity's box lands once its group is composited.
+#[derive(Clone, Copy)]
 struct Drawn {
     rect: Rect,
     transform: Affine,
@@ -1360,6 +1461,182 @@ fn record_backdrop(
     });
 }
 
+fn record_material(
+    world: &World,
+    entity: rndr_core::Entity,
+    drawn: Drawn,
+    quads: &RefCell<Vec<Quad>>,
+    draws: &RefCell<Vec<Placed>>,
+) {
+    if grouped(world, entity) {
+        return; // Drawn with its group's slab.
+    }
+    let Some(material) = world.get::<rndr_core::Material>(entity) else {
+        return;
+    };
+    let Some(geometry) = material_geometry(world, entity, drawn) else {
+        return;
+    };
+    // Clipped like the node's other paint: by its parent.
+    let clip = parent_clip(world, entity);
+    push_material(
+        world,
+        *material,
+        geometry,
+        Default::default(),
+        0.,
+        drawn.opacity,
+        clip,
+        draws,
+        quads,
+    );
+}
+
+/// Screen-space rounded geometry of a material node, if the analytical
+/// surface can represent it.
+fn material_geometry(
+    world: &World,
+    entity: rndr_core::Entity,
+    drawn: Drawn,
+) -> Option<rndr_core::optical_material::RoundedGeometry> {
+    use rndr_core::optical_material::RoundedGeometry;
+    if world.has::<rndr_core::Corners>(entity) {
+        return None; // Per-corner geometry is not yet modeled.
+    }
+    // The analytical surface is a circular-corner rectangle. Translation and
+    // uniform positive scale preserve it; do not substitute an AABB for rotation.
+    let [sx, yx, xy, sy, _, _] = drawn.transform.m;
+    if yx != 0. || xy != 0. || sx != sy || sx <= 0. {
+        return None;
+    }
+    let [x, y] = drawn
+        .transform
+        .transform_point([drawn.rect.x, drawn.rect.y]);
+    let (w, h) = (drawn.rect.w * sx, drawn.rect.h * sy);
+    let radius = world.get::<Radius>(entity).map_or(0., |r| r.0);
+    let geometry = RoundedGeometry::new(x, y, w, h, (radius * sx).max(0.).min(w.min(h) * 0.5))
+        .with_smoothing(smoothing_of(world, entity));
+    geometry.validate().then_some(geometry)
+}
+
+/// How a node is drawn on screen: its layout rect under its own layer.
+fn drawn_of(world: &World, entity: rndr_core::Entity) -> Option<Drawn> {
+    let rect = world.get::<Rect>(entity).copied()?;
+    let layer = group_layer(world, entity);
+    Some(Drawn {
+        rect,
+        transform: layer.as_ref().map_or(Affine::IDENTITY, |l| l.transform),
+        opacity: layer.map_or(1.0, |l| l.opacity),
+    })
+}
+
+/// The first [`rndr_core::GlassGroup::MAX`] visible material children of a
+/// group that the analytical surface can represent, in paint order.
+fn group_participants(
+    world: &World,
+    group: rndr_core::Entity,
+) -> Vec<(
+    rndr_core::Entity,
+    Drawn,
+    rndr_core::optical_material::RoundedGeometry,
+)> {
+    if !world.has::<rndr_core::GlassGroup>(group) {
+        return Vec::new();
+    }
+    rndr_core::paint_order(world, group)
+        .into_iter()
+        .filter(|child| {
+            world.has::<rndr_core::Material>(*child) && !world.has::<rndr_core::Hidden>(*child)
+        })
+        .filter_map(|child| {
+            let drawn = drawn_of(world, child)?;
+            Some((child, drawn, material_geometry(world, child, drawn)?))
+        })
+        .take(rndr_core::GlassGroup::MAX)
+        .collect()
+}
+
+/// Whether a material node is drawn as part of its parent's group slab.
+fn grouped(world: &World, entity: rndr_core::Entity) -> bool {
+    world.get::<Parent>(entity).is_some_and(|p| {
+        group_participants(world, p.entity)
+            .iter()
+            .any(|(e, ..)| *e == entity)
+    })
+}
+
+/// One smooth-unioned slab for a [`rndr_core::GlassGroup`]'s participants,
+/// recorded before any of their content.
+fn record_glass_group(
+    world: &World,
+    group: rndr_core::Entity,
+    quads: &RefCell<Vec<Quad>>,
+    draws: &RefCell<Vec<Placed>>,
+) {
+    let parts = group_participants(world, group);
+    let Some(&(first, drawn, geometry)) = parts.first() else {
+        return;
+    };
+    let Some(material) = world.get::<rndr_core::Material>(first).copied() else {
+        return;
+    };
+    let merged = parts[1..].iter().map(|(_, _, g)| *g).collect();
+    let blend = world
+        .get::<rndr_core::GlassGroup>(group)
+        .map_or(0., |g| g.width());
+    // Clipped by what clips the group, not the group's own box: a tight
+    // wrapper must not cut the slab's edge or shadow.
+    let clip = parent_clip(world, group);
+    push_material(
+        world,
+        material,
+        geometry,
+        merged,
+        blend,
+        drawn.opacity,
+        clip,
+        draws,
+        quads,
+    );
+}
+
+fn parent_clip(world: &World, entity: rndr_core::Entity) -> Option<Rect> {
+    world
+        .get::<Parent>(entity)
+        .and_then(|p| world.get::<Clip>(p.entity))
+        .map(|c| Rect {
+            x: c.x,
+            y: c.y,
+            w: c.w,
+            h: c.h,
+        })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_material(
+    world: &World,
+    material: rndr_core::Material,
+    geometry: rndr_core::optical_material::RoundedGeometry,
+    merged: std::sync::Arc<[rndr_core::optical_material::RoundedGeometry]>,
+    blend: f32,
+    opacity: f32,
+    clip: Option<Rect>,
+    draws: &RefCell<Vec<Placed>>,
+    quads: &RefCell<Vec<Quad>>,
+) {
+    draws.borrow_mut().push(Placed {
+        z: quads.borrow().len() as u32,
+        op: Op::Material(MaterialOp {
+            geometry,
+            clip,
+            opacity,
+            optics: material.resolve(world.resource::<rndr_core::LightEnvironment>()),
+            merged,
+            blend,
+        }),
+    });
+}
+
 fn record_effect(
     world: &World,
     entity: rndr_core::Entity,
@@ -1392,6 +1669,43 @@ fn record_effect(
             backdrop: slot.backdrop,
         }),
     });
+}
+
+/// Built-in effects ([`rndr_core::fx`]) on `entity` at `stage`, as effect
+/// slots at the current depth, clipped like the node's other paint.
+fn record_fx(
+    world: &World,
+    entity: rndr_core::Entity,
+    stage: rndr_core::fx::Stage,
+    quads: &RefCell<Vec<Quad>>,
+    draws: &RefCell<Vec<Placed>>,
+) {
+    let Some(rect) = world.get::<Rect>(entity).copied() else {
+        return;
+    };
+    if rect.w <= 0.0 || rect.h <= 0.0 {
+        return;
+    }
+    let corner = world.get::<Radius>(entity).map_or(0.0, |r| r.0);
+    let still = rndr_core::motion::reduced_motion(world);
+    let effects = rndr_core::fx::drawn(world, entity, corner, still);
+    if effects.is_empty() {
+        return;
+    }
+    let clip = parent_clip(world, entity);
+    let z = quads.borrow().len() as u32;
+    for fx in effects.into_iter().filter(|fx| fx.stage == stage) {
+        draws.borrow_mut().push(Placed {
+            z,
+            op: Op::EffectSlot(EffectSlotOp {
+                id: fx.id,
+                rect,
+                clip,
+                data: fx.data,
+                backdrop: false,
+            }),
+        });
+    }
 }
 
 fn record_image(
@@ -1646,7 +1960,9 @@ fn emit(
         .unwrap_or(empty);
     let prompt = world.get::<rndr_core::Prompt>(entity);
     let shift_y = -prompt.map(|prompt| prompt.scroll).unwrap_or(0.0);
-    let clip_text = prompt.is_some() || world.has::<rndr_core::Editor>(entity);
+    let clip_text = prompt.is_some()
+        || world.has::<rndr_core::Editor>(entity)
+        || world.has::<rndr_core::TextField>(entity);
     let spans = world.get::<Spans>(entity).map(|_| Spans {
         runs: rndr_core::spans_for_text(
             world,
@@ -1717,6 +2033,7 @@ fn decor_quads(
             corners: Some(radii),
             kind,
             round_clip: None,
+            smoothing: 0.0,
         },
     };
     if let Some(gradient) = world.get::<rndr_core::Gradient>(entity) {
@@ -1868,7 +2185,33 @@ fn push_border_ring(
                 dash: border.dash.unwrap_or([0.0, 0.0]),
             },
             round_clip: None,
+            smoothing: 0.0,
         };
+    }
+}
+
+fn smoothing_of(world: &World, entity: rndr_core::Entity) -> f32 {
+    world
+        .get::<rndr_core::CornerSmoothing>(entity)
+        .map_or(0.0, |s| s.amount())
+}
+
+/// Apply the entity's [`rndr_core::CornerSmoothing`] to the rounded quads it
+/// painted itself: fill, gradient bands, shadows and border ring.
+fn smooth_corners(world: &World, entity: rndr_core::Entity, quads: &mut [Quad]) {
+    let smoothing = smoothing_of(world, entity);
+    if smoothing <= 0.0 {
+        return;
+    }
+    for quad in quads {
+        let rounded = quad.radius > 0.0
+            || quad
+                .shape
+                .corners
+                .is_some_and(|c| c.iter().any(|r| *r > 0.0));
+        if rounded {
+            quad.shape.smoothing = smoothing;
+        }
     }
 }
 

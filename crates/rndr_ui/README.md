@@ -111,3 +111,102 @@ were not certified by those galleries. The live `observe` probe records what a
 Unix window submitted. Headless component capture is the separate
 [capture](https://github.com/EntasisLabs/rndr/blob/main/docs/component-capture.md) path. Complex-script limits are in
 [the IME note](https://github.com/EntasisLabs/rndr/blob/main/docs/ime-complex-scripts.md).
+
+## Desktop surfaces and widgets
+
+Use `SurfaceAppearance` on a regular layout node, or call `set_appearance`
+through `Surface`, `Card`, `Toolbar`, `Popover`, or `Dialog` handles. A glass
+face uses the same `Material::glass()` as low-level layout and paints behind
+ordinary child widgets. The fallback color is resolved against the current
+`UiTheme`; high contrast and the app-owned `Transparency::Reduced` preference
+select the opaque fallback. Use the appearance API rather than writing a raw
+`Color` or `Material` on that same node. Explicit primitive overrides are
+preserved and are not governed by the transparency policy.
+
+For a label or icon sitting directly on glass, opt into
+`UiStyle::foreground_backing()` on that foreground node. The local opaque
+backing pairs content and ink colors without washing out the entire glass face.
+`SearchField` includes this treatment by default. It exposes its canonical
+`TextField` entity for `TextChanged` and `Submitted`; filtering, suggestions, and
+search results remain app policy. The clear action reserves its space, so the
+field does not resize as the query changes. `SwitchChanged` reports user-driven
+changes; programmatic setters are silent. The switch value updates immediately
+while its thumb eases in place. Set `InteractionMotion::snap()` to turn off
+control-feedback animations; they also respect the system Reduce Motion setting.
+
+A selected `NavigationRow` is marked by its fill alone, with no edge bar.
+(`QuietSelection` is deprecated: its behaviour is now the default.)
+
+Mount your own controls into a `SettingsRow`'s `content` slot and group rows in
+`SettingsSection`. A width-filling control such as a `Slider` in a trailing row
+slot should receive a width from the caller. `Popover` and `Dialog` take normal
+widget trees. Populate `OverlayHandle::root`, then open with an optional initial
+focus target. Both trap Tab, dismiss on Escape, and return focus to their anchor
+when eligible. An outside press closes a popover but does not close a dialog.
+Use `close` to retain state and `destroy` to remove the overlay subtree.
+
+`Sidebar` mounts a titled navigation panel: `SidebarSection`s of
+`NavigationRow`s with optional leading icons, plus footer rows pinned to the
+bottom. Selection is host-owned, as on `NavigationRow`: activating a row
+requests its `HostIntent`, and the app calls `SidebarHandle::select`. On
+glass, rows stay clear and selection is a lighter glass pill that glides
+between rows, across sections and into the footer; with reduced transparency
+or high contrast the panel and rows use their opaque fills, with the selected
+row's fill marking selection. Re-mounting updates labels, icons, intents and
+selection in place; adding, removing or reordering items rebuilds the rows. Run
+`cargo run -p rndr --features ui --example sidebar`.
+
+`ProgressBar` and `ProgressRing` show a fraction done (`Some(0.0..=1.0)`)
+or a busy state (`None`); `Spinner` is a busy ring and `Skeleton` a
+shimmering placeholder block. Progress widgets are announced as progress
+indicators with their value, which assistive technology cannot set; skeletons
+are decorative, so mark the loading region busy yourself. Values ease with
+the interaction duration and jump with `InteractionMotion::snap()`; the busy
+loops and shimmer hold still under reduced motion. Colours come from the
+theme's ink and accent each frame, so the same widgets work on glass and
+solid surfaces. Run `cargo run -p rndr --features ui --example feedback`.
+
+`Badge` is a short capsule label in a `BadgeTone` (neutral, accent, info,
+success, warning, danger), announced by its text. `Keybind` draws a shortcut
+as one chip per key, such as `["⌘", "K"]`; its accessible name spells common
+symbols out ("Command K"). Both tint the theme ink rather than painting an
+opaque fill, so they sit on glass. Use `separator` between stacked content
+and `vertical_separator` between side-by-side content. Run
+`cargo run -p rndr --features ui --example display_pieces`.
+
+`RadioGroup` shows a `SingleSelect`'s choices inline and shares its contract:
+`SelectionProps`, `SelectOption` identities, and a `SelectionChange` request
+(or `ChangeHandler`) that the host accepts by mounting again with the new
+value. The group is one Tab stop; arrow keys move between enabled options,
+wrapping, and request each one. `Accordion` stacks titled sections whose
+bodies are slots for your content (`AccordionHandle::content`). Content stays
+mounted while a section is closed, out of reach of focus and assistive tech
+once collapsed. Header clicks toggle a section and report `AccordionToggled`;
+`set_open` is silent. Pass `single` to keep at most one section open. Run
+`cargo run -p rndr --features ui --example choices`.
+
+`SegmentedControl` puts a few options in a glass capsule with a lighter pill
+that glides to the selected one. It is a `RadioGroup` underneath: the same
+`SelectionProps`, `SelectOption` and `SelectionChange` contract, one Tab stop
+and wrapping arrow keys. The capsule sizes to its segments one frame after
+they lay out. `Composer` is a message field and a round send button in a glass
+capsule: Enter or the button sends the draft as `ComposerSubmitted` and clears
+it, and a blank draft cannot be sent. Like any shadow, glass shadows are
+clipped by their parent, so give these surfaces a little room. Run
+`cargo run -p rndr --features ui --example workspace_mock` for the full
+workspace screen built from these components.
+
+Run `cargo run -p rndr --features ui --example desktop_widgets`. Scroll Field
+Notes underneath the toolbar; use **F6** to toggle transparency and **F7** to
+change light/dark without moving focus. The gear opens the modal preferences;
+the info button opens an anchored popover. Pass `--photo path/to/image.jpg` for
+a photographic backdrop, or use the bundled-in-code color study with no asset.
+`--capture output.png` writes an offscreen 2× frame instead of opening a window.
+
+`ComboBox` is an inline editable field backed by the command palette's filtered
+virtual choices, with separate highlight and committed selection. `HoverCard`
+adds a hover/focus-discoverable rich preview without taking focus. `ToastStack`
+provides bounded nonmodal notifications with explicit dismiss, polite live status
+semantics and optional timed expiry. Run
+`cargo run -p rndr --features ui --example overlay_components`.
+See [overlay component usage and platform limits](docs/overlay-components.md).

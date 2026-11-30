@@ -75,12 +75,32 @@ pub struct NavigationMeta {
     /// Explicit textual unsaved marker; no claim about a real save journal.
     pub dirty: bool,
 }
-/// On a [`NavigationRow`] root: mark selection with the row's fill alone,
-/// without the edge bar. High contrast keeps the bar, so selection never
-/// rests on fill alone there.
+/// Formerly marked selection with the row's fill alone, without an edge
+/// bar. Every [`NavigationRow`] now shows selection by its fill and has no
+/// edge bar, so this marker has no effect.
+#[deprecated(note = "selection is shown by the row's fill alone by default")]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct QuietSelection;
+#[allow(deprecated)]
 impl Component for QuietSelection {}
+/// On a [`NavigationRow`] root over active glass: transparent at rest and when
+/// selected (the host draws selection, such as a glass pill), and a soft ink
+/// tint over the whole row on hover and press, shaped like that pill. Set and
+/// cleared by the host
+/// as its glass turns on and off; ignored in high contrast.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct GlassRow;
+impl Component for GlassRow {}
+/// On a [`NavigationRow`] root: a glyph in a fixed-width cell before the
+/// label, so labels line up whatever each glyph's width. The accessible name
+/// stays the label.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct LeadingIcon(pub Icon);
+impl Component for LeadingIcon {}
+/// Width of a [`LeadingIcon`] cell, in logical points.
+const ICON_CELL: f32 = 26.0;
+/// Leading text inset of a control label.
+const LABEL_INSET: f32 = 6.0;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
     Button,
@@ -100,8 +120,8 @@ struct Control {
     face: Entity,
     label: Entity,
     secondary: Option<Entity>,
-    /// Navigation selection bar: a shape cue, not color alone.
-    indicator: Option<Entity>,
+    /// Navigation leading glyph cell, shown with [`LeadingIcon`].
+    icon: Option<Entity>,
 }
 impl Component for Control {}
 #[derive(Clone, Copy)]
@@ -231,7 +251,7 @@ pub(crate) fn owns_entity(world: &World, entity: Entity) -> bool {
     if crate::collections::owns_entity(world, entity) {
         return true;
     }
-    if crate::inputs::owns_entity(world, entity) {
+    if crate::inputs::owns_entity(world, entity) || crate::desktop::owns_entity(world, entity) {
         return true;
     }
     world.has::<OwnedBy>(entity)
@@ -318,11 +338,15 @@ fn mount_control(
         world.insert(
             label,
             LabelBox {
-                inset_x: 6.0,
+                inset_x: LABEL_INSET,
                 inset_y: 2.0,
                 min_height: 0.0,
             },
         );
+        if kind == Kind::Icon {
+            world.insert(face, Align::center());
+            world.get_mut::<Layout>(label).unwrap().width = Size::Hug;
+        }
         let secondary = if kind == Kind::Navigation {
             let entity = primitive(world, face, root, 0.0);
             world.insert(entity, Label::new("").overflow(TextOverflow::Ellipsis));
@@ -338,28 +362,32 @@ fn mount_control(
         } else {
             None
         };
-        let indicator = (kind == Kind::Navigation).then(|| {
-            const BAR_WIDTH: f32 = 3.0;
-            let bar = world.spawn((
+        let icon = (kind == Kind::Navigation).then(|| {
+            // Absolute in the face, on the label's first line. Icon glyphs
+            // fill the top of the line box, so drop them to the cap-height
+            // centre of the text beside them.
+            let cell = world.spawn((
                 Layout {
-                    width: Size::Px(BAR_WIDTH),
-                    height: Size::Fill,
+                    width: Size::Px(ICON_CELL),
                     ..Layout::column()
                 },
-                // On the row's outer edge, clear of the label inset.
                 Absolute {
-                    left: Some(0.0),
-                    top: Some(7.0),
-                    bottom: Some(7.0),
-                    right: None,
+                    left: Some(LABEL_INSET),
+                    top: Some(1.5),
+                    ..Default::default()
                 },
-                Radius(BAR_WIDTH / 2.0),
+                Label::new(""),
+                LabelBox {
+                    inset_x: 0.0,
+                    inset_y: 2.0,
+                    min_height: 0.0,
+                },
                 OwnedBy(root),
                 ResolvedColor,
-                Hidden,
             ));
-            set_parent(world, bar, root);
-            bar
+            world.insert(cell, Hidden);
+            set_parent(world, cell, face);
+            cell
         });
         world.insert(
             root,
@@ -373,7 +401,7 @@ fn mount_control(
                 face,
                 label,
                 secondary,
-                indicator,
+                icon,
             },
         );
         ControlHandle { root, label }
@@ -856,7 +884,13 @@ impl Toolbar {
             ToolbarHandle { root }.validate(world)?;
             root
         } else {
-            let e = world.spawn((Layout::column(),));
+            let e = world.spawn((
+                Layout::column(),
+                Align {
+                    items: Items::Center,
+                    ..Default::default()
+                },
+            ));
             world.insert(e, OwnedBy(e));
             set_parent(world, e, parent);
             e
@@ -875,6 +909,22 @@ impl Toolbar {
     }
 }
 impl ToolbarHandle {
+    /// Change the toolbar face without changing its children or interaction.
+    /// `None` returns to an unstyled toolbar.
+    pub fn set_appearance(
+        self,
+        world: &mut World,
+        appearance: Option<crate::SurfaceAppearance>,
+    ) -> Result<(), UiError> {
+        self.validate(world)?;
+        if let Some(appearance) = appearance {
+            world.insert(self.root, appearance);
+        } else {
+            world.remove::<crate::SurfaceAppearance>(self.root);
+        }
+        Ok(())
+    }
+
     /// Validate the toolbar's own root, not ownership of its borrowed children.
     pub fn validate(self, world: &World) -> Result<(), UiError> {
         if !world.has::<ToolbarNode>(self.root)
@@ -1014,16 +1064,48 @@ pub(crate) fn resolve_controls(world: &mut World) {
         // rings let controls sit on any host surface without canvas seams.
         let transparent = crate::Surface::Transparent.fill();
         let ring = focused == Some(root) && crate::style::focus_visible(world);
-        background(
-            world,
-            root,
-            if ring {
-                Token::Focus.into()
+        let glass_row = c.kind == Kind::Navigation
+            && world.has::<GlassRow>(root)
+            && theme.contrast != crate::Contrast::High;
+        if glass_row && !ring {
+            // On glass, hover and press are one soft tint over the whole row,
+            // shaped like the host's selection pill: a capsule with
+            // continuous corners. The inner layers stay clear.
+            let tint = if pressed && c.props.enabled {
+                0.10
+            } else if hover && c.props.enabled {
+                0.06
             } else {
-                transparent
-            },
-            Corner::FocusRing,
-        );
+                0.0
+            };
+            world.insert(
+                root,
+                UiRecipe(UiStyle {
+                    background: Some(UiColor::Explicit(theme.color(Token::Text).with_alpha(tint))), // design-lint: Wash the row with Text ink at the computed hover/press coverage.
+                    ..UiStyle::default()
+                }),
+            );
+            if let Some(r) = world.get::<Rect>(root).copied() {
+                world.insert(root, Radius(r.h * 0.5));
+            }
+            world.insert(root, CornerSmoothing::CONTINUOUS);
+        } else {
+            // Leaving glass: drop the capsule so the focus-ring corner returns.
+            if c.kind == Kind::Navigation && world.has::<CornerSmoothing>(root) {
+                world.remove::<CornerSmoothing>(root);
+                world.remove::<Radius>(root);
+            }
+            background(
+                world,
+                root,
+                if ring {
+                    Token::Focus.into()
+                } else {
+                    transparent
+                },
+                Corner::FocusRing,
+            );
+        }
         background(
             world,
             c.gap,
@@ -1060,13 +1142,17 @@ pub(crate) fn resolve_controls(world: &mut World) {
             })
             .into()
         };
+        let face: UiColor = if glass_row {
+            // The row itself carries the tint; the face lets glass show through.
+            transparent
+        } else if quiet_idle {
+            idle_plane
+        } else {
+            fill.into()
+        };
+        let border = if glass_row { face } else { border };
         background(world, c.border, border, Corner::Control);
-        background(
-            world,
-            c.face,
-            if quiet_idle { idle_plane } else { fill.into() },
-            Corner::ControlFace,
-        );
+        background(world, c.face, face, Corner::ControlFace);
         world.get_mut::<UiRecipe>(c.face).unwrap().0.padding =
             Some(if theme.density == crate::Density::Comfortable {
                 crate::Space::X2
@@ -1108,16 +1194,6 @@ pub(crate) fn resolve_controls(world: &mut World) {
                 }),
             );
         }
-        if let Some(bar) = c.indicator {
-            let quiet =
-                world.has::<QuietSelection>(root) && theme.contrast != crate::Contrast::High;
-            if selected && !quiet {
-                world.remove::<Hidden>(bar);
-                background(world, bar, Token::Accent, Corner::Compact);
-            } else {
-                world.insert(bar, Hidden);
-            }
-        }
         if c.props.readonly {
             label.push_str(" (read only)");
         }
@@ -1131,18 +1207,40 @@ pub(crate) fn resolve_controls(world: &mut World) {
             .map(|label| label.text.clone())
             .unwrap_or_default();
         crate::inputs::sync_truncation_tooltip(world, root, c.label, &shown);
+        let typography = if c.kind == Kind::Source {
+            Typography::Emphasis
+        } else {
+            Typography::Label
+        };
         world.insert(
             c.label,
             UiRecipe(UiStyle {
                 foreground: Some(ink.into()),
-                typography: Some(if c.kind == Kind::Source {
-                    Typography::Emphasis
-                } else {
-                    Typography::Label
-                }),
+                typography: Some(typography),
                 ..UiStyle::default()
             }),
         );
+        if let Some(cell) = c.icon {
+            let glyph = world.get::<LeadingIcon>(root).map(|i| i.0);
+            if let Some(glyph) = glyph {
+                world.get_mut::<Label>(cell).unwrap().text = glyph.scalar().to_string();
+                world.insert(
+                    cell,
+                    UiRecipe(UiStyle {
+                        foreground: Some(ink.into()),
+                        typography: Some(typography),
+                        ..UiStyle::default()
+                    }),
+                );
+                world.remove::<Hidden>(cell);
+            } else {
+                world.insert(cell, Hidden);
+            }
+            let inset = LABEL_INSET + if glyph.is_some() { ICON_CELL } else { 0.0 };
+            if let Some(b) = world.get_mut::<LabelBox>(c.label) {
+                b.inset_x = inset;
+            }
+        }
         let l = world.get_mut::<Layout>(root).unwrap();
         l.min_height = theme.target_min();
         l.min_width = theme.target_min();
@@ -1183,9 +1281,10 @@ pub(crate) fn resolve_toolbars(world: &mut World) {
             .filter(|e| !world.has::<Hidden>(*e))
             .collect();
         let gaps = 8.0 * children.len().saturating_sub(1) as f32;
+        let padding = world.get::<Layout>(root).map_or(0.0, |l| l.padding);
         // Retain the historical conservative veto, not as a proof of fit.
         // Every tentative row must also pass actual content geometry below.
-        let mut row_budget = gaps;
+        let mut row_budget = gaps + 2.0 * padding;
         let mut known = true;
         let mut content_widths = Vec::new();
         for child in &children {
@@ -1256,6 +1355,8 @@ pub(crate) fn resolve_toolbars(world: &mut World) {
                     content_widths.push((*child, width));
                 }
                 known &= natural.is_finite();
+            } else if let Some(width) = crate::desktop::search_min_width(world, *child) {
+                row_budget += width;
             } else {
                 known = false;
             }
@@ -1312,7 +1413,13 @@ pub(crate) fn resolve_toolbars(world: &mut World) {
                 continue;
             }
             let fits = children.iter().all(|child| {
-                let c = world.get::<Control>(*child).unwrap();
+                let Some(c) = world.get::<Control>(*child) else {
+                    return crate::desktop::search_min_width(world, *child).is_some_and(|min| {
+                        world
+                            .get::<Rect>(*child)
+                            .is_some_and(|rect| rect.w + 0.01 >= min && rect.w.is_finite())
+                    });
+                };
                 let label = world.get::<Label>(c.label).unwrap();
                 let style = world
                     .get::<TextStyle>(c.label)

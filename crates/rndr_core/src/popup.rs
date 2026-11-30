@@ -1,7 +1,8 @@
 //! Small retained popup scope integrated with canonical input and layout.
 //!
 //! An [`AnchoredPopup`] that becomes visible eases in: a short fade while it
-//! slides a few points from its anchor's side into place. Layout, hit
+//! slides a few points from its anchor's side into place. Centered dialogs
+//! settle in place instead. Layout, hit
 //! geometry and focus are final on the opening frame; only the presented
 //! layer moves. Closing is immediate. Reduced motion keeps the position and
 //! only fades, and frames without a running clock show it settled.
@@ -54,8 +55,15 @@ pub enum PopupPlacement {
     /// Beside the anchor: right of it, or left when the right side lacks room.
     /// A popup anchored inside another open popup is its submenu.
     Beside,
+    /// Centered in the window content area; outside presses do not dismiss.
+    Center,
 }
 impl Component for PopupPlacement {}
+/// Keep normal Tab traversal within the modal floor instead of dismissing.
+/// Use for popups containing independently focusable controls.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PopupTabCycle;
+impl Component for PopupTabCycle {}
 #[derive(Default)]
 struct SwallowRelease(bool);
 
@@ -169,6 +177,7 @@ pub fn close_popup(world: &mut World, root: Entity, return_focus: bool) {
         request_focus(world, p.anchor);
     }
     world.insert(root, Hidden);
+    world.remove::<Revealed>(root);
     (p.closed)(world, root);
 }
 pub(crate) fn prepare(world: &mut World) {
@@ -202,7 +211,8 @@ pub(crate) fn prepare(world: &mut World) {
     let scope = chain(world, root);
     let outer = *scope.last().unwrap();
     let (enabled, readonly) = crate::interaction::policy(world, p.anchor);
-    let blurred = events::<WindowFocus>(world).contains(&WindowFocus::Blurred);
+    let centered = world.get::<PopupPlacement>(root) == Some(&PopupPlacement::Center);
+    let blurred = !centered && events::<WindowFocus>(world).contains(&WindowFocus::Blurred);
     let focus = world.resource::<Focus>().and_then(|f| f.entity);
     let inside_focus = focus.is_some_and(|e| {
         scope.contains(&e)
@@ -213,7 +223,7 @@ pub(crate) fn prepare(world: &mut World) {
     let clipped = world
         .get::<Clip>(p.anchor)
         .is_some_and(|r| r.w <= 0.0 || r.h <= 0.0);
-    if !enabled || readonly || blurred || !inside_focus || covered || clipped {
+    if !enabled || readonly || blurred || !inside_focus || covered || (!centered && clipped) {
         // A blurred window or a lost scope closes every nested level.
         let close = if blurred || !inside_focus {
             outer
@@ -243,7 +253,9 @@ pub(crate) fn prepare(world: &mut World) {
             })
     });
     if outside {
-        close_popup(world, outer, true);
+        if world.get::<PopupPlacement>(outer) != Some(&PopupPlacement::Center) {
+            close_popup(world, outer, true);
+        }
         cancel_activation(world);
         let i = world.resource_mut::<Input>().unwrap();
         let ended = i.pointer.released || !i.pointer.down;
@@ -258,6 +270,9 @@ pub(crate) fn key(world: &mut World, event: &KeyEvent) -> bool {
     let Some(root) = active(world) else {
         return false;
     };
+    if event.logical == LogicalKey::Named(NamedKey::Tab) && world.has::<PopupTabCycle>(root) {
+        return false;
+    }
     let dismissal = matches!(
         event.logical,
         LogicalKey::Named(NamedKey::Escape | NamedKey::Tab)
@@ -388,21 +403,23 @@ pub(crate) fn reveal(world: &mut World) {
         ) else {
             continue;
         };
-        // Travel away from the anchor: down when below it, up when above,
-        // sideways for a submenu beside its row.
-        let offset = if popup.x >= from.x + from.w - 0.5 {
-            [-REVEAL_TRAVEL, 0.0]
+        use crate::motion::Transition;
+        // Anchored surfaces travel away from their anchor; dialogs stay centered.
+        let transition = if world.get::<PopupPlacement>(root) == Some(&PopupPlacement::Center) {
+            Transition::scale(0.98)
+        } else if popup.x >= from.x + from.w - 0.5 {
+            Transition::slide(-REVEAL_TRAVEL, 0.0)
         } else if popup.x + popup.w <= from.x + 0.5 {
-            [REVEAL_TRAVEL, 0.0]
+            Transition::slide(REVEAL_TRAVEL, 0.0)
         } else if popup.y >= from.y + from.h * 0.5 {
-            [0.0, -REVEAL_TRAVEL]
+            Transition::slide(0.0, -REVEAL_TRAVEL)
         } else {
-            [0.0, REVEAL_TRAVEL]
+            Transition::slide(0.0, REVEAL_TRAVEL)
         };
         crate::motion::enter(
             world,
             root,
-            crate::motion::Transition::slide(offset[0], offset[1]).with_anim(
+            transition.with_anim(
                 crate::motion::Curve::tween(REVEAL_SECONDS, crate::motion::Easing::EaseOut).into(),
             ),
         );

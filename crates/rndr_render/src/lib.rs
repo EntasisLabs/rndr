@@ -139,6 +139,8 @@ use gpu::Gpu;
 #[cfg(feature = "svg")]
 pub use decode::decode_svg;
 pub use decode::{DecodeError, Raster};
+mod fx;
+mod optical_material;
 pub use effect::{EffectContext, EffectSite, GpuEffect, GpuEffects};
 pub use export::{
     encode_png, render_frame_rgba, render_scene_rgba, ExportError, Exporter, RgbaImage,
@@ -155,6 +157,9 @@ pub use lifecycle::{set_app_icon, single_instance};
 pub use notify::{
     Notifications, NotifyCallback, NotifyClick, NotifyError, NotifyPermission, NotifyRequest,
     NotifyToken,
+};
+pub use optical_material::{
+    OpticalMaterialEffect, OpticalResourceStats, OpticalScene, SharedOpticalScene,
 };
 pub use startup::{device_init_plan, DeviceInit, StartupTrace};
 pub use wgpu;

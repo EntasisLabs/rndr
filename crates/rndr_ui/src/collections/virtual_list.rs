@@ -1095,7 +1095,12 @@ fn apply_virtual_gesture(w: &mut World, root: Entity, id: ItemId) -> Result<(), 
 }
 fn activate(w: &mut World, e: Entity) {
     if let Some(o) = w.get::<Owner>(e).copied() {
-        let _ = apply_virtual_gesture(w, o.view, o.id);
+        let accepted = apply_virtual_gesture(w, o.view, o.id).is_ok();
+        // Click-to-activate views (inline choices) report the row only when
+        // the view accepted the gesture; a disabled or stale view stays quiet.
+        if accepted && w.has::<super::ActivateOnClick>(o.view) {
+            emit(w, o.view, CollectionEventKind::Activated(o.id));
+        }
         if w.get::<VirtualListPolicy>(o.view)
             .is_some_and(|p| p.double_click_activate)
             && w.resource::<Input>().is_some_and(|i| i.pointer.released)

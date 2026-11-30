@@ -51,6 +51,53 @@ pub enum Op {
     /// Blur what is already drawn under a rect, from a
     /// [`rndr_core::BackdropBlur`]. Drawn in screen space, like [`Op::Quads`].
     Backdrop(BackdropOp),
+    /// Dielectric surface from a regular layout node with [`rndr_core::Material`].
+    Material(MaterialOp),
+}
+
+/// A material surface projected in screen-space logical points.
+#[derive(Clone, Debug)]
+pub struct MaterialOp {
+    /// Shape resolved from layout and the node radius.
+    pub geometry: rndr_core::optical_material::RoundedGeometry,
+    /// Parent layout scissor, if any.
+    pub clip: Option<Rect>,
+    /// Optical parameters with scene lighting resolved.
+    pub optics: rndr_core::optical_material::OpticalMaterial,
+    /// Surface opacity, applied to the optical contribution.
+    pub opacity: f32,
+    /// Further shapes of a [`rndr_core::GlassGroup`], smooth-unioned with
+    /// [`Self::geometry`] into one slab. Empty for a single node; shared so
+    /// the op stays small.
+    pub merged: std::sync::Arc<[rndr_core::optical_material::RoundedGeometry]>,
+    /// Smooth-union width in logical points for [`Self::merged`].
+    pub blend: f32,
+}
+
+impl MaterialOp {
+    /// [`Self::geometry`] followed by the merged shapes.
+    pub fn participants(
+        &self,
+    ) -> impl Iterator<Item = rndr_core::optical_material::RoundedGeometry> + '_ {
+        std::iter::once(self.geometry).chain(self.merged.iter().copied())
+    }
+
+    /// Bounding box of every participant.
+    pub fn bounds(&self) -> Rect {
+        let mut b = self.geometry.rect;
+        for g in self.merged.iter() {
+            let (x0, y0) = (b.x.min(g.rect.x), b.y.min(g.rect.y));
+            let x1 = (b.x + b.w).max(g.rect.x + g.rect.w);
+            let y1 = (b.y + b.h).max(g.rect.y + g.rect.h);
+            b = Rect {
+                x: x0,
+                y: y0,
+                w: x1 - x0,
+                h: y1 - y0,
+            };
+        }
+        b
+    }
 }
 
 /// A [`rndr_core::BackdropBlur`] after layout, in logical points.
