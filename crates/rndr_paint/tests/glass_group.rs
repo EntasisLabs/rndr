@@ -148,3 +148,22 @@ fn corner_smoothing_reaches_fill_border_and_glass() {
         .any(|q| q.color == Color::rgb(0.0, 0.0, 0.0) && q.shape.smoothing == 0.0));
     assert_eq!(materials(&mut app)[0].geometry.smoothing, 0.8);
 }
+
+#[test]
+fn elevated_glass_takes_its_height_and_casts_no_extra_box_shadow() {
+    let (mut app, root) = app();
+    let g = blob(&mut app, root, 60.0);
+    app.world_mut().insert(g, rndr_core::light::Elevation(30.0));
+    app.update();
+    let ops = materials(&mut app);
+    assert_eq!(ops.len(), 1);
+    assert_eq!(ops[0].optics.elevation, 30.0);
+    // Glass shadows itself: no derived box-shadow quads for this node.
+    let f = frame(&mut app);
+    let shadow_quads = f
+        .quads
+        .iter()
+        .filter(|q| matches!(q.shape.kind, rndr_paint::QuadKind::Shadow { .. }))
+        .count();
+    assert_eq!(shadow_quads, 0);
+}

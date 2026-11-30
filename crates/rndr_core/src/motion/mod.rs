@@ -121,6 +121,10 @@ pub enum Prop {
     /// node and its children break up in a fine noise pattern. A short fade
     /// under reduced motion.
     Dissolve,
+    /// [`crate::light::Elevation`] in logical points: a lifted node's
+    /// shadow lengthens and softens as it rises. Animates under reduced
+    /// motion too: it moves nothing.
+    Elevation,
 }
 
 const OPACITY: usize = 0;
@@ -139,7 +143,8 @@ const BACKDROP: usize = 12;
 const PRESENCE: usize = 13;
 const RADIUS: usize = 14;
 const DISSOLVE: usize = 15;
-const LANES: usize = 16;
+const ELEVATION: usize = 16;
+const LANES: usize = 17;
 
 /// The value an enter transition returns `lane` to.
 fn rest(lane: usize) -> f32 {
@@ -164,6 +169,7 @@ impl Prop {
             Self::GlassPresence => &[PRESENCE],
             Self::Radius => &[RADIUS],
             Self::Dissolve => &[DISSOLVE],
+            Self::Elevation => &[ELEVATION],
         }
     }
 }
@@ -174,7 +180,7 @@ fn eps(lane: usize) -> Eps {
             pos: 1.0e-3,
             vel: 1.0e-2,
         },
-        X | Y | FLOW_X | FLOW_Y | FLOW_W | FLOW_H | BLUR | BACKDROP | RADIUS => Eps {
+        X | Y | FLOW_X | FLOW_Y | FLOW_W | FLOW_H | BLUR | BACKDROP | RADIUS | ELEVATION => Eps {
             pos: 0.01,
             vel: 0.1,
         },
@@ -207,7 +213,7 @@ pub struct Motion {
     /// Lanes a target was set on, one bit each. Blur components are written
     /// only once their lane is targeted, so a `Blur` the app sets itself on
     /// an entity animating something else is left alone.
-    targeted: u16,
+    targeted: u32,
 }
 
 /// Where a [`fly`] starts, captured from the entity it leaves.
@@ -244,6 +250,9 @@ impl Motion {
             world
                 .get::<crate::filter::Dissolve>(entity)
                 .map_or(0.0, |d| d.0),
+            world
+                .get::<crate::light::Elevation>(entity)
+                .map_or(0.0, |e| e.points()),
         ];
         Self {
             lanes: std::array::from_fn(|lane| Lane::new(values[lane], eps(lane))),
@@ -392,6 +401,10 @@ fn motion_mut(world: &mut World, entity: Entity) -> Option<&mut Motion> {
 
 fn policy(world: &World, lanes: &[usize], anim: Anim) -> Anim {
     if !settings(world).reduced_motion {
+        return anim;
+    }
+    // Height moves nothing on screen, only its shadow: it keeps its curve.
+    if lanes == [ELEVATION] {
         return anim;
     }
     if lanes == [OPACITY] || lanes == [DISSOLVE] {
@@ -1018,6 +1031,9 @@ pub(crate) fn step(world: &mut World) {
         }
         if targeted & (1 << RADIUS) != 0 {
             world.insert(entity, crate::Radius(values[RADIUS].max(0.0)));
+        }
+        if targeted & (1 << ELEVATION) != 0 {
+            world.insert(entity, crate::light::Elevation(values[ELEVATION].max(0.0)));
         }
         if targeted & (1 << DISSOLVE) != 0 {
             let amount = values[DISSOLVE].clamp(0.0, 1.0);

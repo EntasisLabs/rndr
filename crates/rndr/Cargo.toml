@@ -139,6 +139,10 @@ name = "transitions"
 required-features = ["ui"]
 
 [[example]]
+name = "scene_light"
+required-features = ["ui"]
+
+[[example]]
 name = "structured_gallery"
 required-features = ["observe", "parley"]
 

@@ -1000,6 +1000,7 @@ fn own_paint_is_clipped(world: &World, entity: rndr_core::Entity) -> bool {
         .is_some_and(|clip| clip.w <= 0.0 || clip.h <= 0.0)
         && !world.has::<rndr_core::Gradient>(entity)
         && !world.has::<rndr_core::Shadows>(entity)
+        && !world.has::<rndr_core::light::Elevation>(entity)
         && !world.has::<rndr_core::BackdropBlur>(entity)
         && !world.has::<rndr_core::structured_chrome::StructuredChromeGutter>(entity)
 }
@@ -1687,9 +1688,14 @@ fn record_material(
     };
     // Clipped like the node's other paint: by its parent.
     let clip = parent_clip(world, entity);
+    // A node's scene height is its glass's height, so the shadows agree.
+    let material = match world.get::<rndr_core::light::Elevation>(entity) {
+        Some(height) => material.elevation(height.points()),
+        None => *material,
+    };
     push_material(
         world,
-        *material,
+        material,
         geometry,
         Default::default(),
         0.,
@@ -2249,7 +2255,24 @@ fn decor_quads(
             decor.after.push(quad(rect, from, clip, radii, band.fill()));
         }
     }
-    if let Some(rndr_core::Shadows(list)) = world.get::<rndr_core::Shadows>(entity) {
+    // Authored shadows, then the ones the scene light casts for its height.
+    let mut cast: Vec<rndr_core::Shadow> = world
+        .get::<rndr_core::Shadows>(entity)
+        .map(|s| s.0.clone())
+        .unwrap_or_default();
+    // Glass casts its own shadow from the same height, so it skips these.
+    let glass = world.has::<rndr_core::Material>(entity);
+    if let Some(height) = world
+        .get::<rndr_core::light::Elevation>(entity)
+        .filter(|_| !glass)
+    {
+        cast.extend(rndr_core::light::cast_shadows(
+            height.points(),
+            rndr_core::light::scene_light(world),
+        ));
+    }
+    if !cast.is_empty() {
+        let list = &cast;
         let outer_clip = world
             .get::<Parent>(entity)
             .and_then(|p| world.get::<Clip>(p.entity).copied());

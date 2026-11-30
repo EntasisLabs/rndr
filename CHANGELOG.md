@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Scene light
+
+- `light::Elevation(points)` gives a node a height above the surface below. It casts a soft key shadow away from the scene light (the `LightEnvironment` resource), longer, softer and fainter the higher it sits, plus a tight contact shadow under its edge that fades as it lifts. Moving the light moves every shadow. Glass with an `Elevation` uses it as its height, so its own cast shadow agrees and no box shadow is doubled. Authored `Shadows` still draw, under these; without an `Elevation` nothing changes. See [docs/design/scene-lighting.md](docs/design/scene-lighting.md).
+- `motion::Prop::Elevation` animates height, so a lifted or dragged card's shadow grows continuously. `Material::elevation` sets glass height directly.
+- `scene_light` example: cards at four heights and a glass card under one light; hover lifts a card, click moves the light.
+
 ### Transitions
 
 - `motion::Prop::Radius` animates an entity's uniform corner radius: a card rounding into a pill, a square into a circle. It jumps under reduced motion.
@@ -23,7 +29,7 @@
 ### Breaking changes
 
 - `motion::Transition` gains `blur` and `dissolve` fields; struct literals need them (or build from `Transition::fade()`).
-- `motion::Prop` gains `Radius` and `Dissolve`; exhaustive matches need arms for them.
+- `motion::Prop` gains `Radius`, `Dissolve` and `Elevation`; exhaustive matches need arms for them.
 
 ## 0.8.0
 

@@ -141,3 +141,21 @@ fn replace_overlays_the_old_where_it_was_and_the_new_takes_the_slot() {
     assert!(!s.world().is_alive(old));
     assert_eq!(s.world().get::<Blur>(new).unwrap().0, 0.0);
 }
+
+#[test]
+fn elevation_animates_the_scene_height() {
+    let (mut s, root) = sim();
+    let c = card(&mut s, root);
+    s.world().insert(c, rndr_core::light::Elevation(2.0));
+    s.update();
+    motion::animate(s.world(), c, Prop::Elevation, 24.0, linear(0.4));
+    s.update();
+    step(&mut s, 200);
+    let mid = s.world().get::<rndr_core::light::Elevation>(c).unwrap().0;
+    assert!(mid > 6.0 && mid < 20.0, "rising: {mid}");
+    step(&mut s, 400);
+    assert_eq!(
+        s.world().get::<rndr_core::light::Elevation>(c).unwrap().0,
+        24.0
+    );
+}

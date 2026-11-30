@@ -75,6 +75,13 @@ impl Material {
         self
     }
 
+    /// Height above the backdrop in logical points (0–64): how far its
+    /// cast shadow reaches. [`crate::light::Elevation`] sets it per node.
+    pub fn elevation(mut self, points: f32) -> Self {
+        self.0.elevation = bounded(points, self.0.elevation, 0., 64.);
+        self
+    }
+
     /// The current [`Self::presence`].
     pub(crate) fn presence_amount(&self) -> f32 {
         self.0.presence

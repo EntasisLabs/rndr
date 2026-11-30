@@ -85,6 +85,7 @@ pub mod clock;
 mod close;
 pub mod filter;
 mod freeze;
+pub mod light;
 pub use filter::{BackdropFilters, Filter, Filters};
 pub mod fx;
 pub mod timing;
