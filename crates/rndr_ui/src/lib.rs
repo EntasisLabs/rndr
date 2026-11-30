@@ -37,11 +37,12 @@ pub mod tree;
 pub mod window_controls;
 pub use composition::{section_layout, WorkspaceLayout};
 pub use desktop::{
-    Accordion, AccordionHandle, AccordionSection, AccordionToggled, Avatar, AvatarGroup,
-    AvatarHandle, AvatarProps, AvatarStatus, Badge, BadgeTone, Composer, ComposerHandle,
-    ComposerSubmitted, DisplayHandle, FeedbackHandle, Keybind, ProgressBar, ProgressRing,
-    RadioGroup, RadioHandle, RollingNumber, RollingNumberHandle, SearchField, SearchHandle,
-    SegmentedControl, SegmentedHandle, SettingsHandle, SettingsRow, SettingsSection,
+    color_hex, parse_color_hex, Accordion, AccordionHandle, AccordionSection, AccordionToggled,
+    Avatar, AvatarGroup, AvatarHandle, AvatarProps, AvatarStatus, Badge, BadgeTone, ColorChanged,
+    ColorPicker, ColorPickerHandle, ColorPickerProps, ColorWell, ColorWellHandle, Composer,
+    ComposerHandle, ComposerSubmitted, DisplayHandle, FeedbackHandle, Hsv, Keybind, ProgressBar,
+    ProgressRing, RadioGroup, RadioHandle, RollingNumber, RollingNumberHandle, SearchField,
+    SearchHandle, SegmentedControl, SegmentedHandle, SettingsHandle, SettingsRow, SettingsSection,
     ShortcutRecorded, ShortcutRecorder, ShortcutRecorderHandle, Sidebar, SidebarHandle,
     SidebarItem, SidebarProps, SidebarSection, Skeleton, Spinner, Switch, SwitchChanged,
     SwitchHandle, TextArea, TextAreaHandle, TextAreaProps,
@@ -117,6 +118,7 @@ impl Plugin for UiPlugin {
         app.add_system(Schedule::Input, inputs::drive);
         app.add_system(Schedule::Input, split::drive);
         app.add_system(Schedule::Input, tabs::drive);
+        app.add_system(Schedule::Input, desktop::color_picker_drive);
         app.add_system(Schedule::Update, palette::drive);
         app.add_system(Schedule::Update, desktop::combo_drive);
         app.add_system(Schedule::Update, desktop::previews_drive);
@@ -146,6 +148,7 @@ impl Plugin for UiPlugin {
         app.add_system(Schedule::Layout, desktop::avatar_sync);
         app.add_system(Schedule::Layout, desktop::shortcut_sync);
         app.add_system(Schedule::Layout, desktop::text_area_sync);
+        app.add_system(Schedule::Layout, desktop::color_picker_sync);
         app.add_system(Schedule::Layout, overlays::styles);
         app.add_system(Schedule::Layout, palette::place);
         app.add_system(Schedule::Layout, desktop::previews_place);

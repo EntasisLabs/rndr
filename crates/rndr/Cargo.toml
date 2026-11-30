@@ -119,6 +119,10 @@ name = "people_and_forms"
 required-features = ["ui"]
 
 [[example]]
+name = "color_picker"
+required-features = ["ui"]
+
+[[example]]
 name = "structured_gallery"
 required-features = ["observe", "parley"]
 

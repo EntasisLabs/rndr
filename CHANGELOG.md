@@ -4,6 +4,8 @@
 
 ### Components
 
+- `ColorPicker` is a colour panel: a saturation/value square and a hue strip you can drag, click or step with the arrow keys (Shift for bigger steps), a preview, a hex field (`#RGB` or `#RRGGBB`, applied live and on Enter, reverted when invalid) and optional swatches. It keeps the user's draft and reports `ColorChanged { source, color, committed }`; mounting a different value adopts it. `ColorWell` is a swatch-and-hex button that opens a picker in a glass popover and reports as itself. `Hsv`, `color_hex` and `parse_color_hex` convert colours. Colours are opaque sRGB.
+- `fx::ColorField` (core) draws the saturation/value square for a hue, or a hue strip, exactly per pixel in sRGB, so the colour under the pointer is the colour a picker reports. A gradient would blend in linear light.
 - `Avatar` shows a person or agent as initials on a tint derived from the name, with an optional photo (a texture id; the initials show until it decodes) and a presence dot (`AvatarStatus`). `AvatarGroup` overlaps up to `max` faces with a hairline edge and a "+N" chip, and reads as "Ana, Ben and 3 others". Both are one image to assistive technology.
 - `ShortcutRecorder` shows a shortcut as `Keybind` chips. Activating it records the next chord with a modifier, or a function key, and reports a `Keystroke` in `ShortcutRecorded`; Escape cancels, Backspace clears, and Tab or moving focus stops it. The host owns the value.
 - `RecordsKeys` (core): while the focused entity carries it, the keymap and action chords stand down and its `KeyNavigation` hook sees every key first, modified chords included. OS-level global hotkeys and native menu accelerators still fire.

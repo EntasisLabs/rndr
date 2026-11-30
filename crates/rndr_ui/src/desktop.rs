@@ -1,6 +1,7 @@
 //! Retained desktop controls and settings compositions. All input goes through UiPlugin.
 mod accordion;
 mod avatar;
+mod color_picker;
 mod combo;
 mod composer;
 mod display;
@@ -24,6 +25,13 @@ pub(crate) use accordion::sync as accordion_sync;
 pub use accordion::{Accordion, AccordionHandle, AccordionSection, AccordionToggled};
 pub(crate) use avatar::sync as avatar_sync;
 pub use avatar::{Avatar, AvatarGroup, AvatarHandle, AvatarProps, AvatarStatus};
+pub(crate) use color_picker::{
+    claims as color_picker_claims, drive as color_picker_drive, sync as color_picker_sync,
+};
+pub use color_picker::{
+    color_hex, parse_color_hex, ColorChanged, ColorPicker, ColorPickerHandle, ColorPickerProps,
+    ColorWell, ColorWellHandle, Hsv,
+};
 pub(crate) use composer::sync as composer_sync;
 pub use composer::{Composer, ComposerHandle, ComposerSubmitted};
 pub(crate) use display::sync as display_sync;
@@ -66,6 +74,8 @@ enum Family {
     AvatarGroup,
     Shortcut,
     TextArea,
+    ColorPicker,
+    ColorWell,
 }
 #[derive(Clone, Copy)]
 struct Keyed(UiId, Family);
