@@ -907,7 +907,9 @@ impl<'a> Scanner<'a> {
                     self.line_key(sep, out);
                 }
             }
-            self.step(out);
+            if self.i < self.bytes.len() {
+                self.step(out);
+            }
         }
     }
 
@@ -1477,6 +1479,20 @@ mod tests {
     }
 
     use CodeToken::*;
+
+    #[test]
+    fn line_keys_at_the_end_of_input_do_not_overrun() {
+        assert_eq!(
+            tokens("[package]", CodeLanguage::Toml),
+            [("[package]", Meta)]
+        );
+        assert_eq!(tokens("name =", CodeLanguage::Toml), [("name", Meta)]);
+        assert_eq!(
+            tokens("a = 1\n[deps]", CodeLanguage::Toml).last(),
+            Some(&("[deps]", Meta))
+        );
+        assert_eq!(tokens("name:", CodeLanguage::Yaml), [("name", Meta)]);
+    }
 
     #[test]
     fn rust_tokens_cover_attributes_macros_lifetimes_and_raw_strings() {

@@ -237,6 +237,54 @@ fn pinch_zooms_about_the_pointer() {
     assert!(ended.last().is_some_and(|c| c.1), "{ended:?}");
 }
 
+fn touch(app: &mut App, id: u64, at: [f32; 2], phase: ContactPhase) {
+    let mut pointers = app
+        .world()
+        .resource::<Pointers>()
+        .cloned()
+        .unwrap_or_default();
+    pointers.end_frame();
+    pointers.apply(ContactUpdate {
+        id,
+        kind: PointerKind::Touch,
+        position: at,
+        pressure: None,
+        tilt: None,
+        twist: None,
+        buttons: PointerButtons::default(),
+        button: PointerButton::Left,
+        phase,
+        time: Default::default(),
+    });
+    app.world_mut().insert_resource(pointers);
+}
+
+#[test]
+fn touch_pinch_follows_the_fingers_not_the_mouse() {
+    let (mut app, _, h) = setup(ZoomPan::FIT);
+    // The mouse rests outside the viewer; the fingers are over its top edge.
+    app.world_mut()
+        .resource_mut::<Input>()
+        .unwrap()
+        .pointer
+        .position = [500., 500.];
+    touch(&mut app, 10, [200., 30.], ContactPhase::Start);
+    touch(&mut app, 11, [240., 50.], ContactPhase::Start);
+    send(app.world_mut(), Gesture::pinch(GesturePhase::Started, 0.0));
+    app.update();
+    send(app.world_mut(), Gesture::pinch(GesturePhase::Changed, 1.0));
+    app.update();
+    let view = h.view(app.world()).unwrap();
+    assert!(close(view.zoom, 2.0), "{view:?}");
+    assert!(view.center[1] < 0.5, "anchored above centre: {view:?}");
+    // Fingers lift; the end still reaches the viewer the pinch started on.
+    touch(&mut app, 10, [200., 30.], ContactPhase::End);
+    touch(&mut app, 11, [240., 50.], ContactPhase::End);
+    send(app.world_mut(), Gesture::pinch(GesturePhase::Ended, 0.0));
+    app.update();
+    assert!(changes(&app).last().is_some_and(|c| c.1));
+}
+
 #[test]
 fn double_click_toggles_between_fit_and_a_closer_look() {
     let (mut app, _, h) = setup(ZoomPan::FIT);

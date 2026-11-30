@@ -122,6 +122,9 @@ fn update(w: &mut World) {
         let s = w.resource_mut::<Screen>().unwrap();
         match e.kind {
             WorkspaceEventKind::Changed(tree) => {
+                if tree.pane(s.active).is_none() {
+                    s.active = tree.panes()[0].id;
+                }
                 s.tree = tree;
                 dirty = true;
             }

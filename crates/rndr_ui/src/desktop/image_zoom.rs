@@ -238,6 +238,10 @@ impl Component for State {}
 #[derive(Clone, Copy, Default)]
 struct ZoomDrag(Option<(Entity, [f32; 2], bool)>);
 
+/// The viewer a pinch started over.
+#[derive(Clone, Copy, Default)]
+struct ZoomPinch(Option<Entity>);
+
 /// The press is on a viewer, which owns the drag.
 pub(crate) fn claims(world: &World, e: Entity) -> bool {
     world.has::<State>(e)
@@ -411,22 +415,39 @@ fn hovered(world: &World, at: [f32; 2]) -> Option<Entity> {
     ancestor_with::<State>(world, hit)
 }
 
-/// Wheel and pinch over a viewer. Runs at Input front, before scrolling,
-/// and consumes the wheel only when the view moved.
-pub(crate) fn wheel(world: &mut World) {
-    let Some(input) = world.resource::<Input>().cloned() else {
-        return;
-    };
-    let at = input.pointer.position;
-    let Some(root) = hovered(world, at) else {
-        return;
-    };
-    if !interaction_visible(world, root) {
-        return;
-    }
-    let local_at = local(world, root, at).unwrap_or([0.0; 2]);
+/// Midpoint of the two touches a synthesized pinch follows (the two lowest
+/// ids, as in [`GestureState`]); `None` for a trackpad pinch.
+fn touch_centroid(world: &World) -> Option<[f32; 2]> {
+    let pointers = world.resource::<Pointers>()?;
+    let mut down: Vec<&Contact> = pointers
+        .iter()
+        .filter(|c| c.kind == PointerKind::Touch && c.down)
+        .collect();
+    down.sort_by_key(|c| c.id);
+    let [a, b] = [down.first()?, down.get(1)?];
+    Some([
+        (a.position[0] + b.position[0]) * 0.5,
+        (a.position[1] + b.position[1]) * 0.5,
+    ])
+}
+
+/// Pinch about the touch centroid, or the mouse for a trackpad pinch. The
+/// viewer under it at the start keeps the whole gesture.
+fn pinch(world: &mut World, mouse: [f32; 2]) {
     for gesture in events::<Gesture>(world).to_vec() {
+        let at = touch_centroid(world).unwrap_or(mouse);
+        let held = world.resource::<ZoomPinch>().and_then(|p| p.0);
+        let target = match gesture.phase {
+            GesturePhase::Started => None,
+            _ => held.filter(|r| world.get::<State>(*r).is_some()),
+        }
+        .or_else(|| hovered(world, at).filter(|r| interaction_visible(world, *r)));
         let done = matches!(gesture.phase, GesturePhase::Ended | GesturePhase::Cancelled);
+        world.insert_resource(ZoomPinch(target.filter(|_| !done)));
+        let Some(root) = target else {
+            continue;
+        };
+        let local_at = local(world, root, at).unwrap_or([0.0; 2]);
         change(world, root, false, |v, view, size, max| {
             v.zoomed_at(gesture.pinch, local_at, view, size, max)
                 .panned(gesture.pan, view, size, max)
@@ -435,6 +456,23 @@ pub(crate) fn wheel(world: &mut World) {
             finish(world, root);
         }
     }
+}
+
+/// Wheel and pinch over a viewer. Runs at Input front, before scrolling,
+/// and consumes the wheel only when the view moved.
+pub(crate) fn wheel(world: &mut World) {
+    let Some(input) = world.resource::<Input>().cloned() else {
+        return;
+    };
+    let at = input.pointer.position;
+    pinch(world, at);
+    let Some(root) = hovered(world, at) else {
+        return;
+    };
+    if !interaction_visible(world, root) {
+        return;
+    }
+    let local_at = local(world, root, at).unwrap_or([0.0; 2]);
     let mut scroll = input.scroll.map(|v| if v.is_finite() { v } else { 0.0 });
     if scroll == [0.0, 0.0] {
         return;
