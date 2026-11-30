@@ -142,11 +142,15 @@ fn transmitted(screen:vec2<f32>, offset_px:vec2<f32>)->vec3<f32> {
     return gaussian(p,vec2<f32>(0.0,1.0));
 }
 // Convex top: a separable bump per participant, 1 at its centre and 0 at its
-// box edges, so it has no crease along the shape's medial axis. Overlapping
-// participants take the higher bump. `slope` is dh/dp per unit dome height.
+// box edges, so it has no crease along the shape's medial axis. In a group,
+// overlapping bumps blend by a smooth maximum rather than a hard one, so the
+// overlap carries no refraction seam. `slope` is dh/dp per unit dome height.
 struct DomeSample { height:f32, slope:vec2<f32> }
 fn dome_at(local:vec2<f32>)->DomeSample {
     var best=DomeSample(0.0,vec2<f32>(0.0));
+    var first=true;
+    let grouped=u32(u.size.w)>1u;
+    let k=0.3;
     for(var i=0u;i<u32(u.size.w);i=i+1u) {
         let s=u.surfaces[i];
         if(s.extra.y<0.5) {continue;}
@@ -154,9 +158,20 @@ fn dome_at(local:vec2<f32>)->DomeSample {
         let x=(local-s.rect.xy-half)/half;
         let a=max(1.0-x.x*x.x,0.0);
         let b=max(1.0-x.y*x.y,0.0);
-        if(a*b>best.height) {
-            best=DomeSample(a*b,vec2<f32>(-2.0*x.x/half.x*b,-2.0*x.y/half.y*a));
+        var h=a*b;
+        var g=vec2<f32>(-2.0*x.x/half.x*b,-2.0*x.y/half.y*a);
+        if(!grouped) {
+            if(h>best.height) {best=DomeSample(h,g);}
+            continue;
         }
+        if(first) {
+            best=DomeSample(h,g);
+            first=false;
+            continue;
+        }
+        // Polynomial smooth maximum; its gradient is the same blend of slopes.
+        let w=clamp(0.5+0.5*(h-best.height)/k,0.0,1.0);
+        best=DomeSample(mix(best.height,h,w)+k*w*(1.0-w),mix(best.slope,g,w));
     }
     return best;
 }
