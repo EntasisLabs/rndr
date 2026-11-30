@@ -107,12 +107,26 @@ impl ZoomPan {
         image: [f32; 2],
         max_zoom: f32,
     ) -> Self {
+        self.pinched(factor, at, at, view, image, max_zoom)
+    }
+
+    /// Zoom by `factor` and move the image point under `from` to `to`, as two
+    /// fingers that spread and slide together.
+    fn pinched(
+        self,
+        factor: f32,
+        from: [f32; 2],
+        to: [f32; 2],
+        view: [f32; 2],
+        image: [f32; 2],
+        max_zoom: f32,
+    ) -> Self {
         let factor = if factor.is_finite() && factor > 0.0 {
             factor
         } else {
             1.0
         };
-        let anchor = self.image_at(at, view, image);
+        let anchor = self.image_at(from, view, image);
         let zoom = Self {
             zoom: self.zoom * factor,
             ..self
@@ -120,7 +134,7 @@ impl ZoomPan {
         .clamped(view, image, max_zoom)
         .zoom;
         let scale = Self::fit_scale(view, image) * zoom;
-        let center = [0, 1].map(|a| anchor[a] - (at[a] - view[a] * 0.5) / (image[a] * scale));
+        let center = [0, 1].map(|a| anchor[a] - (to[a] - view[a] * 0.5) / (image[a] * scale));
         Self { zoom, center }.clamped(view, image, max_zoom)
     }
 
@@ -447,10 +461,10 @@ fn pinch(world: &mut World, mouse: [f32; 2]) {
         let Some(root) = target else {
             continue;
         };
-        let local_at = local(world, root, at).unwrap_or([0.0; 2]);
+        let to = local(world, root, at).unwrap_or([0.0; 2]);
+        let from = [to[0] - gesture.pan[0], to[1] - gesture.pan[1]];
         change(world, root, false, |v, view, size, max| {
-            v.zoomed_at(gesture.pinch, local_at, view, size, max)
-                .panned(gesture.pan, view, size, max)
+            v.pinched(gesture.pinch, from, to, view, size, max)
         });
         if done {
             finish(world, root);

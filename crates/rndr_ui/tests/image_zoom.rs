@@ -286,6 +286,37 @@ fn touch_pinch_follows_the_fingers_not_the_mouse() {
 }
 
 #[test]
+fn a_sliding_pinch_keeps_the_image_under_the_fingers() {
+    let start = ZoomPan {
+        zoom: 4.0,
+        center: [0.5, 0.5],
+    };
+    let (mut app, _, h) = setup(start);
+    let mut gestures = GestureState::new();
+    let mut step = |app: &mut App, a: [f32; 2], b: [f32; 2], phase: ContactPhase| {
+        touch(app, 10, a, phase);
+        touch(app, 11, b, phase);
+        let pointers = app.world().resource::<Pointers>().cloned().unwrap();
+        for g in gestures.update(&pointers) {
+            send(app.world_mut(), g);
+        }
+        app.update();
+    };
+    // Viewer-local midpoint (160, 100), then the right finger slides out
+    // so the span doubles and the midpoint moves to (200, 100).
+    step(&mut app, [140., 120.], [220., 120.], ContactPhase::Start);
+    let held = start.image_at([160., 100.], VIEW, IMAGE);
+    step(&mut app, [140., 120.], [300., 120.], ContactPhase::Move);
+    let view = h.view(app.world()).unwrap();
+    assert!(close(view.zoom, 8.0), "{view:?}");
+    let under = view.image_at([200., 100.], VIEW, IMAGE);
+    assert!(
+        close(under[0], held[0]) && close(under[1], held[1]),
+        "{held:?} {under:?}"
+    );
+}
+
+#[test]
 fn double_click_toggles_between_fit_and_a_closer_look() {
     let (mut app, _, h) = setup(ZoomPan::FIT);
     let click = |app: &mut App| {
