@@ -254,6 +254,7 @@ available, but observation still requires an explicit application-session opt-in
 | Avatars, shortcut recorders and text areas | `cargo run -p rndr --example people_and_forms --features ui` |
 | Colour picker and colour well | `cargo run -p rndr --example color_picker --features ui` |
 | Composable image filters | `cargo run -p rndr --example filter_gallery --features ui` |
+| Tiled pane workspace | `cargo run -p rndr --example workspace_panes --features ui` |
 
 ## Features
 

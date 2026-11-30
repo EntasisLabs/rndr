@@ -687,7 +687,9 @@ fn create_tab(
     let title = world.spawn((
         Layout {
             width: Size::Fill,
-            height: Size::Px(bar_height(world)),
+            // Hug the text so the tab's centre alignment lines it up with
+            // the icon and the close button.
+            height: Size::Hug,
             ..Layout::column()
         },
         Label::new(&spec.label).overflow(TextOverflow::Ellipsis),
@@ -871,7 +873,13 @@ fn tab_width(world: &World, spec: &TabSpec) -> f32 {
     } else {
         0.
     };
-    (text + icon + TabMetrics::ACCESSORY + gap + 2. * theme.space(crate::Space::X12))
+    // The dirty-mark slot and the close button each take an accessory.
+    let close = if spec.closable {
+        TabMetrics::ACCESSORY + gap
+    } else {
+        0.
+    };
+    (text + icon + TabMetrics::ACCESSORY + gap + close + 2. * theme.space(crate::Space::X12))
         .clamp(TAB_MIN, TAB_MAX)
 }
 
@@ -1035,10 +1043,27 @@ fn glyph(world: &mut World, parent: Entity, icon: Icon) -> Entity {
             ..Layout::column()
         },
         Label::new(icon.scalar().to_string()),
+        // A glyph fills its own box; the text-field inset would push it
+        // out of a 16-point slot.
+        LabelBox::CONTENT,
+        Align::center(),
         ResolvedColor,
     ));
+    world.insert(entity, glyph_style(world, 16.0, 16.0));
     set_parent(world, entity, parent);
     entity
+}
+
+/// A `size`-point glyph centred in a `slot`-point line box that matches its
+/// layout box: the face's own line height is taller, which would sit the
+/// glyph low and clip its bottom.
+fn glyph_style(world: &World, size: f32, slot: f32) -> TextStyle {
+    let theme = world.resource::<UiTheme>().cloned().unwrap_or_default();
+    TextStyle {
+        size,
+        line_height: Some(slot / size),
+        ..theme.typography(crate::Typography::Label)
+    }
 }
 
 fn close_button(world: &mut World, tab: Entity, strip: Entity, spec: &TabSpec) -> Entity {
@@ -1055,6 +1080,9 @@ fn close_button(world: &mut World, tab: Entity, strip: Entity, spec: &TabSpec) -
         ResolvedColor,
     ));
     world.insert(entity, Label::new(Icon::X.scalar().to_string()));
+    world.insert(entity, LabelBox::CONTENT);
+    world.insert(entity, Align::center());
+    world.insert(entity, glyph_style(world, 14.0, TabMetrics::ACCESSORY));
     world.insert(
         entity,
         Semantics {

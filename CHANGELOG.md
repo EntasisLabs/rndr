@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Pane workspace
+
+- `panes::PaneTree` is a host-owned model of tiled, tabbed panes with pure edits: `split`, `move_tab`, `reorder`, `select`, `close_tab` and `set_ratio`. An emptied pane collapses into its sibling. See [docs/panes.md](docs/panes.md).
+- `panes::Workspace` draws a tree as nested `SplitSash`es with a `TabStrip` per pane and turns drags, reorders, selections and resizes into `WorkspaceEvent::Changed` with the edit applied; close arrives as `CloseRequested`. Each tab has a stable view entity that moves with it, so live content survives moves, splits, rebuilds and maximize. A drop cue shows where a dragged tab will land. `focus_neighbor` and `toggle_maximize` support keyboard pane navigation; `hide_single_tab` gives terminal-style tiles.
+- Tab strips: tab icons and close buttons draw inside their slots instead of being clipped to a sliver, titles are centred with them, and a closable tab is sized for its close button so short titles no longer truncate.
+- `workspace_panes` example.
+
 ### Filters
 
 - `Filters` on a node runs an ordered list of image filters over the node and its children; `BackdropFilters` runs them over whatever is drawn behind it, inside its corners, after any backdrop blur. Each filter is its own pass, so a later filter sees the earlier ones' result (duotone then halftone gives coloured dots; the reverse tints a dot screen). Up to eight per node.

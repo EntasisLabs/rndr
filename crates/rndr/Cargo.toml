@@ -127,6 +127,10 @@ name = "filter_gallery"
 required-features = ["ui"]
 
 [[example]]
+name = "workspace_panes"
+required-features = ["ui"]
+
+[[example]]
 name = "structured_gallery"
 required-features = ["observe", "parley"]
 

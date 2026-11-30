@@ -860,3 +860,42 @@ fn menu_row(world: &World, label: &str) -> Entity {
         .and_then(|entity| ancestor_with::<Button>(world, entity))
         .expect("menu row")
 }
+
+#[test]
+fn tab_glyphs_fill_their_slots_and_share_the_title_centre_line() {
+    let (mut sim, root) = boot(600.0, 200.0);
+    let strip = TabStrip::mount(
+        sim.world(),
+        root,
+        UiId(1),
+        TabStripProps::new("Documents"),
+        &[TabSpec::new(1, "notes.md").icon(Icon::File)],
+        TabId(1),
+    )
+    .unwrap();
+    settle(&mut sim);
+    let w = sim.app.world();
+    let tab = strip.tab(w, TabId(1)).unwrap();
+    let shown: Vec<Entity> = children_of(w, tab)
+        .into_iter()
+        .filter(|e| !w.has::<Hidden>(*e) && w.has::<Label>(*e))
+        .collect();
+    assert_eq!(shown.len(), 3, "icon, title, close");
+    let centre = |e: Entity| {
+        let r = w.get::<Rect>(e).unwrap();
+        r.y + r.h * 0.5
+    };
+    let title = centre(shown[1]);
+    for glyph in [shown[0], shown[2]] {
+        // A glyph's line box is its layout box, so the face's taller line
+        // height cannot push it low or clip it.
+        let style = w.get::<TextStyle>(glyph).expect("glyph style");
+        let line = style.size * style.line_height.unwrap();
+        let r = w.get::<Rect>(glyph).unwrap();
+        assert!((line - r.h).abs() < 0.01, "line {line} vs box {}", r.h);
+        assert!(
+            (centre(glyph) - title).abs() < 0.5,
+            "centred with the title"
+        );
+    }
+}

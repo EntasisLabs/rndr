@@ -23,6 +23,7 @@ mod lifecycle;
 pub mod menu;
 pub mod overlays;
 pub mod palette;
+pub mod panes;
 pub mod selection;
 pub mod source_tools;
 pub mod split;
@@ -149,6 +150,7 @@ impl Plugin for UiPlugin {
         app.add_system(Schedule::Layout, desktop::shortcut_sync);
         app.add_system(Schedule::Layout, desktop::text_area_sync);
         app.add_system(Schedule::Layout, desktop::color_picker_sync);
+        app.add_system(Schedule::Layout, panes::sync);
         app.add_system(Schedule::Layout, overlays::styles);
         app.add_system(Schedule::Layout, palette::place);
         app.add_system(Schedule::Layout, desktop::previews_place);
