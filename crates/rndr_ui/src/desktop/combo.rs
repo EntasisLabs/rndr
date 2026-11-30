@@ -248,10 +248,12 @@ impl ComboBoxHandle {
         Ok(())
     }
 }
+/// A composition is in progress, as core decides for Tab: an enabled input
+/// method alone is not composing. Enter's IME policy stays in the palette.
 fn composing(world: &World) -> bool {
     world
         .resource::<Input>()
-        .is_some_and(|i| i.ime_enabled || !i.ime_preedit.is_empty() || !i.ime_commit.is_empty())
+        .is_some_and(|i| !i.ime_preedit.is_empty() || !i.ime_commit.is_empty())
 }
 fn on_key(world: &mut World, field: Entity, key: &KeyEvent) -> bool {
     let Some(root) = world.get::<Link>(field).map(|l| l.0) else {
@@ -267,7 +269,7 @@ fn on_key(world: &mut World, field: Entity, key: &KeyEvent) -> bool {
         return key.logical == LogicalKey::Named(NamedKey::Tab);
     }
     match key.logical {
-        LogicalKey::Named(NamedKey::Escape) if !key.repeat && !key.modifiers.shift => {
+        LogicalKey::Named(NamedKey::Escape) if !key.repeat => {
             if world.has::<Hidden>(h.popup) {
                 return false;
             }
@@ -277,8 +279,13 @@ fn on_key(world: &mut World, field: Entity, key: &KeyEvent) -> bool {
             true
         }
         LogicalKey::Named(NamedKey::Tab) => {
+            h.close(world);
+            // Inside a popup that does not cycle Tab, decline so core runs
+            // that popup's Tab dismissal and traverses from returned focus.
+            if in_passing_popup(world, h.root) {
+                return false;
+            }
             if !key.repeat {
-                h.close(world);
                 move_focus(
                     world,
                     if key.modifiers.shift {
@@ -297,6 +304,20 @@ fn on_key(world: &mut World, field: Entity, key: &KeyEvent) -> bool {
         _ if !world.has::<Hidden>(h.popup) => crate::palette::on_key(world, field, key),
         _ => false,
     }
+}
+/// An open enclosing popup whose Tab dismisses rather than cycles.
+fn in_passing_popup(world: &World, mut e: Entity) -> bool {
+    while let Some(parent) = world.get::<Parent>(e).map(|p| p.entity) {
+        if world.has::<AnchoredPopup>(parent)
+            && !world.has::<Hidden>(parent)
+            && !world.has::<PassivePopup>(parent)
+            && !world.has::<PopupTabCycle>(parent)
+        {
+            return true;
+        }
+        e = parent;
+    }
+    false
 }
 fn commit(world: &mut World, h: ComboBoxHandle, id: ItemId) {
     if h.set_selected(world, Some(id)).is_ok() {

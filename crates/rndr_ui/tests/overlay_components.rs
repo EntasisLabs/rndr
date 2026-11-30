@@ -705,3 +705,94 @@ fn hover_rich_text_paints_after_debounce_and_inherited_reveal_settle() {
         assert!(glyphs.len() > 5, "revealed rich text must project glyphs");
     }
 }
+
+#[test]
+fn combo_enabled_ime_without_composition_keeps_tab_and_escape() {
+    let (mut s, root) = setup();
+    let h = combo(&mut s, root);
+    h.set_selected(s.world(), Some(ItemId(1))).unwrap();
+    let next = anchor(&mut s, root);
+    s.update();
+    request_focus(s.world(), h.field);
+    s.update();
+    // An enabled input method alone is not a composition.
+    s.world().resource_mut::<Input>().unwrap().ime_enabled = true;
+    h.open(s.world());
+    press(&mut s, NamedKey::Escape);
+    assert!(s.app.world().has::<Hidden>(h.popup), "Escape closes");
+    h.open(s.world());
+    press(&mut s, NamedKey::Tab);
+    assert_eq!(
+        s.app.world().resource::<Focus>().unwrap().entity,
+        Some(next)
+    );
+    assert!(s.app.world().has::<Hidden>(h.popup));
+    assert_eq!(h.selected(s.app.world()), Some(ItemId(1)));
+}
+
+#[test]
+fn combo_shift_escape_closes_its_list_before_the_dialog() {
+    let (mut s, root) = setup();
+    let a = anchor(&mut s, root);
+    s.update();
+    let dialog = Dialog::new(s.world(), a, "Choose environment").unwrap();
+    dialog.open(s.world(), None).unwrap();
+    let h = combo(&mut s, dialog.root);
+    s.update();
+    request_focus(s.world(), h.field);
+    s.update();
+    assert!(!s.app.world().has::<Hidden>(h.popup));
+    s.world().resource_mut::<Input>().unwrap().keys = vec![KeyEvent::named(
+        NamedKey::Escape,
+        Modifiers {
+            shift: true,
+            ..Default::default()
+        },
+    )];
+    s.update();
+    assert!(s.app.world().has::<Hidden>(h.popup));
+    assert!(dialog.is_open(s.app.world()));
+}
+
+#[test]
+fn combo_tab_inside_a_non_cycling_popup_runs_its_dismissal() {
+    let (mut s, root) = setup();
+    let a = anchor(&mut s, root);
+    s.update();
+    // A popup without PopupTabCycle (a menu-like scope): Tab dismisses it.
+    let scope = s.world().spawn((
+        Layout {
+            width: Size::Px(320.),
+            ..Layout::column()
+        },
+        Hidden,
+        Focusable,
+        TabStop(false),
+    ));
+    s.world().insert(
+        scope,
+        AnchoredPopup {
+            anchor: a,
+            max_height: 400.,
+            closed: |_, _| {},
+        },
+    );
+    let h = combo(&mut s, scope);
+    s.update();
+    assert!(open_popup(s.world(), scope));
+    request_focus(s.world(), h.field);
+    s.update();
+    h.open(s.world());
+    s.update();
+    assert!(!s.app.world().has::<Hidden>(scope) && !s.app.world().has::<Hidden>(h.popup));
+    press(&mut s, NamedKey::Tab);
+    assert!(s.app.world().has::<Hidden>(h.popup));
+    assert!(
+        s.app.world().has::<Hidden>(scope),
+        "Tab dismisses the scope"
+    );
+    assert_ne!(
+        s.app.world().resource::<Focus>().unwrap().entity,
+        Some(h.field)
+    );
+}

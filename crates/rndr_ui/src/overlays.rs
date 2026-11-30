@@ -23,6 +23,7 @@ impl Component for Shell {}
 impl Popover {
     /// Create a closed surface anchored to an existing widget. Mount its contents,
     /// then call `open`. `title` is a stable accessible name, not visible chrome.
+    #[allow(clippy::new_ret_no_self)] // Popover is a marker; `new` returns its handle.
     pub fn new(world: &mut World, anchor: Entity, title: &str) -> Result<OverlayHandle, UiError> {
         shell(world, anchor, title, false)
     }
@@ -30,6 +31,7 @@ impl Popover {
 impl Dialog {
     /// Create a closed dialog. Mount the visible heading, inputs and buttons as
     /// ordinary children; the caller owns what its commands mean.
+    #[allow(clippy::new_ret_no_self)] // Dialog is a marker; `new` returns its handle.
     pub fn new(world: &mut World, anchor: Entity, title: &str) -> Result<OverlayHandle, UiError> {
         shell(world, anchor, title, true)
     }

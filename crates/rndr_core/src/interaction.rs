@@ -769,19 +769,23 @@ pub(crate) fn apply_generic_input(world: &mut World) {
                 .and_then(|f| f.entity)
                 .filter(|e| world.has::<BeforePopupNavigation>(*e))
                 .and_then(|e| world.get::<KeyNavigation>(e).map(|n| (e, n.0)))
-                .map(|(e, handler)| handler(world, e, &event))
+                .map(|(e, handler)| (e, handler(world, e, &event)))
         } else {
             None
         };
-        let scope_consumed = early_navigation == Some(true) || crate::popup::key(world, &event);
+        let scope_consumed = early_navigation.is_some_and(|(_, handled)| handled)
+            || crate::popup::key(world, &event);
         let focus = world.resource::<Focus>().and_then(|f| f.entity);
         let mut consumed = scope_consumed
             || focus.is_some_and(|e| crate::field::transaction_key(world, e, &event));
         if !consumed && plain {
             let navigation = focus.and_then(|e| world.get::<KeyNavigation>(e).map(|n| (e, n.0)));
-            let handled = early_navigation.unwrap_or_else(|| {
-                navigation.is_some_and(|(e, handler)| handler(world, e, &event))
-            });
+            // The early hook already answered for its entity; a focus change
+            // since (popup dismissal returning focus) asks the new owner.
+            let handled = match early_navigation {
+                Some((e, handled)) if focus == Some(e) => handled,
+                _ => navigation.is_some_and(|(e, handler)| handler(world, e, &event)),
+            };
             // A composite hook may normalize an auxiliary focus target to its
             // roving row before falling through. Continue from actual focus,
             // not the stale pre-hook entity (also respect a newly focused editor).
@@ -937,8 +941,9 @@ pub enum TabFocusMove {
     Last,
 }
 
-/// Traverse the canonical visible Tab order, including roving-stop and popup
-/// scope policies. Composite editors may forward Tab here after closing a
+/// Traverse the canonical visible Tab order, honoring roving stops and a
+/// Tab-cycling popup's scope. It does not dismiss popups: Tab dismissal runs
+/// in the key loop before focused widgets. Composite editors may forward Tab here after closing a
 /// passive surface. Callers own key-edge, modifier and IME admission.
 pub fn move_focus(world: &mut World, movement: TabFocusMove) -> bool {
     let order = focus_order(world);

@@ -16,7 +16,10 @@ const DONE: u64 = 3;
 struct Screen {
     root: Entity,
     scroll: Entity,
+    // Read by the example's tests.
+    #[cfg_attr(not(test), allow(dead_code))]
     toolbar: ToolbarHandle,
+    #[cfg_attr(not(test), allow(dead_code))]
     search: ui::SearchHandle,
     glass: ui::SwitchHandle,
     dark: ui::SwitchHandle,
