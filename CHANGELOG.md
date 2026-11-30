@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.7.0
+
+Workspace 0.7.0. The same sixteen crates publish in the same order as 0.6.0. This release breaks some public APIs; see [Breaking changes](#breaking-changes). Minimum Rust version remains **1.95**. 0.7.0 is a 0.y release, not a 1.0 stability promise.
 
 ### Glass components
 
