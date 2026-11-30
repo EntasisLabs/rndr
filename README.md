@@ -44,6 +44,13 @@ resource, the same tree falls back to opaque surfaces.
 | ![Progress bars, rings and shimmering skeletons, glass and solid](docs/images/feedback.png) | ![Mesh gradient with grain, and a glowing button](docs/images/effects.png) |
 | ![Combobox, hover card and stacked toasts](docs/images/overlays.png) | ![The workspace with reduced transparency](docs/images/workspace-reduced.png) |
 
+Filters compose in order on a node's own pixels (`Filters`) or on whatever is
+behind it (`BackdropFilters`): duotone, halftone, Bayer dither, pixelate, CRT
+scanlines, chromatic aberration, desaturate and tint. Patterns are anchored to
+the node and follow its rounded corners.
+
+![The same card through each filter, a duotone-then-halftone chain, and a CRT backdrop panel](docs/images/filters.png)
+
 The workspace above is a handful of mounts. The host owns selection and decides
 what each event means:
 
@@ -246,6 +253,7 @@ available, but observation still requires an explicit application-session opt-in
 | Staggered motion and rolling numbers | `cargo run -p rndr --example motion_choreo --features ui` |
 | Avatars, shortcut recorders and text areas | `cargo run -p rndr --example people_and_forms --features ui` |
 | Colour picker and colour well | `cargo run -p rndr --example color_picker --features ui` |
+| Composable image filters | `cargo run -p rndr --example filter_gallery --features ui` |
 
 ## Features
 

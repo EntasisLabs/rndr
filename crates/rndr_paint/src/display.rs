@@ -101,7 +101,7 @@ impl MaterialOp {
 }
 
 /// A [`rndr_core::BackdropBlur`] after layout, in logical points.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct BackdropOp {
     /// Area the blur fills.
     pub rect: Rect,
@@ -113,6 +113,28 @@ pub struct BackdropOp {
     pub sigma: f32,
     /// Alpha of the blurred result, from the entity's [`rndr_core::Opacity`].
     pub opacity: f32,
+    /// Filters run on the copied backdrop after the blur, in order.
+    pub filters: Option<FilterChain>,
+}
+
+/// One encoded image filter: see [`rndr_core::Filter::wire`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FilterStep {
+    /// Shader mode.
+    pub mode: u32,
+    /// Parameters; lengths in logical points, colours in sRGB.
+    pub data: [f32; 8],
+}
+
+/// An ordered filter list and where its patterns are anchored.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FilterChain {
+    /// Filters in order, one pass each.
+    pub steps: Arc<[FilterStep]>,
+    /// Pattern origin (the node's top-left) in logical points.
+    pub origin: [f32; 2],
+    /// The node's size in logical points, for effects measured from its centre.
+    pub size: [f32; 2],
 }
 
 /// A [`rndr_core::SurfaceView`] after layout, in logical points.
@@ -276,6 +298,8 @@ pub struct SceneLayer {
     /// [`ClipShape::Scissor`] clips the composited result, so the blur's
     /// spread is cut there rather than at the content.
     pub blur: f32,
+    /// Filters run on the finished group, after the blur, in order.
+    pub filters: Option<FilterChain>,
 }
 
 impl Default for SceneLayer {
@@ -286,6 +310,7 @@ impl Default for SceneLayer {
             effect: None,
             transform: Affine::IDENTITY,
             blur: 0.0,
+            filters: None,
         }
     }
 }

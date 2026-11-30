@@ -82,7 +82,8 @@ pub fn effects_animating(world: &crate::world::World) -> bool {
                     && world.get::<crate::Rect>(entity).is_some()
                     && !hidden_in_tree(world, entity)
             })
-            || crate::fx::animating(world))
+            || crate::fx::animating(world)
+            || crate::filter::animating(world))
 }
 
 /// Not hidden by itself or an ancestor.

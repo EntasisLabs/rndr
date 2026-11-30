@@ -62,8 +62,8 @@ use std::cell::RefCell;
 pub use affine::{bucket_scale, size_bucket, zoom_bucket, Affine, OUTLINE_PX};
 pub use display::{
     BackdropOp, Canvas, CanvasPainter, CanvasRegistry, ClipShape, Effect, EffectSlotOp, FillStyle,
-    GlyphOp, GlyphSprite, ImageOp, MaterialOp, Op, PathOp, Placed, Scene, SceneLayer, StrokeStyle,
-    SurfaceOp, TextSource,
+    FilterChain, FilterStep, GlyphOp, GlyphSprite, ImageOp, MaterialOp, Op, PathOp, Placed, Scene,
+    SceneLayer, StrokeStyle, SurfaceOp, TextSource,
 };
 pub use font::{atlas_r8, glyph_uv, solid_uv, ATLAS_H, ATLAS_W};
 pub use icons::{
@@ -799,16 +799,21 @@ fn group_layer(world: &World, entity: rndr_core::Entity) -> Option<SceneLayer> {
     let blur = world
         .get::<rndr_core::Blur>(entity)
         .map_or(0.0, |blur| blur.sigma());
-    if opacity >= 1.0 && transform.is_none() && blur <= 0.0 {
+    let filters = world
+        .get::<rndr_core::Filters>(entity)
+        .and_then(|f| chain(world, entity, &f.0));
+    if opacity >= 1.0 && transform.is_none() && blur <= 0.0 && filters.is_none() {
         return None;
     }
     let mut layer = SceneLayer::opacity(opacity).with_blur(blur);
+    let filtered = filters.is_some();
+    layer.filters = filters;
     if let Some((transform, rect)) = transform {
         layer.transform = Affine {
             m: transform.matrix(rect),
         };
     }
-    if transform.is_some() || blur > 0.0 {
+    if transform.is_some() || blur > 0.0 || filtered {
         layer.clip = world
             .get::<Parent>(entity)
             .and_then(|parent| world.get::<Clip>(parent.entity))
@@ -841,6 +846,37 @@ fn own_paint_is_clipped(world: &World, entity: rndr_core::Entity) -> bool {
 }
 
 #[allow(clippy::too_many_arguments)]
+/// The encoded filter chain for `entity`, anchored at its rect; `None` when
+/// the list is empty or the node is not laid out.
+fn chain(
+    world: &World,
+    entity: rndr_core::Entity,
+    filters: &[rndr_core::Filter],
+) -> Option<FilterChain> {
+    let rect = world.get::<Rect>(entity).copied()?;
+    let still = rndr_core::motion::reduced_motion(world);
+    let now = world
+        .resource::<rndr_core::Time>()
+        .map_or(0.0, |t| t.now.as_secs_f32());
+    let steps: std::sync::Arc<[FilterStep]> = filters
+        .iter()
+        .take(rndr_core::filter::MAX_FILTERS)
+        .map(|f| {
+            let (mode, mut data) = f.wire(still);
+            // Flickering scanlines read the clock from their fourth slot.
+            if f.moves() && !still {
+                data[3] = now;
+            }
+            FilterStep { mode, data }
+        })
+        .collect();
+    (!steps.is_empty()).then_some(FilterChain {
+        steps,
+        origin: [rect.x, rect.y],
+        size: [rect.w, rect.h],
+    })
+}
+
 fn walk_entity(
     world: &World,
     entity: rndr_core::Entity,
@@ -1416,13 +1452,17 @@ fn record_backdrop(
     quads: &RefCell<Vec<Quad>>,
     draws: &RefCell<Vec<Placed>>,
 ) {
-    let Some(sigma) = world
+    let sigma = world
         .get::<rndr_core::BackdropBlur>(entity)
-        .map(|blur| blur.sigma())
-        .filter(|sigma| *sigma > 0.0)
-    else {
+        .map_or(0.0, |blur| blur.sigma());
+    let filters = world
+        .get::<rndr_core::BackdropFilters>(entity)
+        .and_then(|f| chain(world, entity, &f.0));
+    // NaN or non-positive sigma means no blur.
+    let blurred = sigma > 0.0;
+    if !blurred && filters.is_none() {
         return;
-    };
+    }
     let radius = corners.map_or(radius, |c| c.into_iter().fold(0.0, f32::max));
     // A rotated box blurs its bounding box; scale shrinks or grows the corner.
     let Rect { x, y, w, h } = drawn.rect;
@@ -1455,8 +1495,9 @@ fn record_backdrop(
             rect,
             radius: radius.max(0.0),
             clip,
-            sigma,
+            sigma: sigma.max(0.0),
             opacity: drawn.opacity,
+            filters,
         }),
     });
 }

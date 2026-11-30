@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Filters
+
+- `Filters` on a node runs an ordered list of image filters over the node and its children; `BackdropFilters` runs them over whatever is drawn behind it, inside its corners, after any backdrop blur. Each filter is its own pass, so a later filter sees the earlier ones' result (duotone then halftone gives coloured dots; the reverse tints a dot screen). Up to eight per node.
+- `Filter::Duotone`, `Halftone` (cell, screen angle, optional paper), `Dither` (8×8 Bayer, 2–16 levels), `Pixelate`, `Scanlines` (CRT, optional roll and flicker), `ChromaticAberration`, `Desaturate` and `Tint`. Filters run on sRGB values, so dot sizes, dither levels and luminance follow perceived brightness. Sizes are logical points and patterns are anchored to the node's top-left, so they stay put when it moves and crisp at any scale. Rounded corners and parent clips are kept; under reduced motion flicker holds still. Layout, hit testing and accessibility are unchanged.
+- `filter_gallery` example, and a README capture.
+
 ### Components
 
 - `ColorPicker` is a colour panel: a saturation/value square and a hue strip you can drag, click or step with the arrow keys (Shift for bigger steps), a preview, a hex field (`#RGB` or `#RRGGBB`, applied live and on Enter, reverted when invalid) and optional swatches. It keeps the user's draft and reports `ColorChanged { source, color, committed }`; mounting a different value adopts it. `ColorWell` is a swatch-and-hex button that opens a picker in a glass popover and reports as itself. `Hsv`, `color_hex` and `parse_color_hex` convert colours. Colours are opaque sRGB.
