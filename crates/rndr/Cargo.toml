@@ -123,6 +123,10 @@ name = "color_picker"
 required-features = ["ui"]
 
 [[example]]
+name = "image_zoom"
+required-features = ["ui"]
+
+[[example]]
 name = "filter_gallery"
 required-features = ["ui"]
 

@@ -253,6 +253,7 @@ available, but observation still requires an explicit application-session opt-in
 | Staggered motion and rolling numbers | `cargo run -p rndr --example motion_choreo --features ui` |
 | Avatars, shortcut recorders and text areas | `cargo run -p rndr --example people_and_forms --features ui` |
 | Colour picker and colour well | `cargo run -p rndr --example color_picker --features ui` |
+| Image zoom and pan | `cargo run -p rndr --example image_zoom --features ui` |
 | Composable image filters | `cargo run -p rndr --example filter_gallery --features ui` |
 | Tiled pane workspace | `cargo run -p rndr --example workspace_panes --features ui` |
 

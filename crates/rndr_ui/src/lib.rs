@@ -41,12 +41,13 @@ pub use desktop::{
     color_hex, parse_color_hex, Accordion, AccordionHandle, AccordionSection, AccordionToggled,
     Avatar, AvatarGroup, AvatarHandle, AvatarProps, AvatarStatus, Badge, BadgeTone, ColorChanged,
     ColorPicker, ColorPickerHandle, ColorPickerProps, ColorWell, ColorWellHandle, Composer,
-    ComposerHandle, ComposerSubmitted, DisplayHandle, FeedbackHandle, Hsv, Keybind, ProgressBar,
-    ProgressRing, RadioGroup, RadioHandle, RollingNumber, RollingNumberHandle, SearchField,
-    SearchHandle, SegmentedControl, SegmentedHandle, SettingsHandle, SettingsRow, SettingsSection,
-    ShortcutRecorded, ShortcutRecorder, ShortcutRecorderHandle, Sidebar, SidebarHandle,
-    SidebarItem, SidebarProps, SidebarSection, Skeleton, Spinner, Switch, SwitchChanged,
-    SwitchHandle, TextArea, TextAreaHandle, TextAreaProps,
+    ComposerHandle, ComposerSubmitted, DisplayHandle, FeedbackHandle, Hsv, ImageZoom,
+    ImageZoomHandle, ImageZoomProps, Keybind, ProgressBar, ProgressRing, RadioGroup, RadioHandle,
+    RollingNumber, RollingNumberHandle, SearchField, SearchHandle, SegmentedControl,
+    SegmentedHandle, SettingsHandle, SettingsRow, SettingsSection, ShortcutRecorded,
+    ShortcutRecorder, ShortcutRecorderHandle, Sidebar, SidebarHandle, SidebarItem, SidebarProps,
+    SidebarSection, Skeleton, Spinner, Switch, SwitchChanged, SwitchHandle, TextArea,
+    TextAreaHandle, TextAreaProps, ZoomChanged, ZoomPan,
 };
 pub use desktop::{
     ComboBox, ComboBoxChanged, ComboBoxHandle, ComboOption, HoverCard, HoverCardHandle,
@@ -105,6 +106,8 @@ impl Plugin for UiPlugin {
         // `Chrome` also registers it later in Input; that second pass is a
         // no-op because the first consumed the press.
         app.add_system_front(Schedule::Input, rndr_core::apply_window_chrome);
+        // Before scrolling, so a zoomed image pans instead of its scroll parent.
+        app.add_system_front(Schedule::Input, desktop::image_zoom_wheel);
         if !app.world().has_resource::<UiTheme>() {
             app.world_mut().insert_resource(UiTheme::default());
         }
@@ -120,6 +123,7 @@ impl Plugin for UiPlugin {
         app.add_system(Schedule::Input, split::drive);
         app.add_system(Schedule::Input, tabs::drive);
         app.add_system(Schedule::Input, desktop::color_picker_drive);
+        app.add_system(Schedule::Input, desktop::image_zoom_drive);
         app.add_system(Schedule::Update, palette::drive);
         app.add_system(Schedule::Update, desktop::combo_drive);
         app.add_system(Schedule::Update, desktop::previews_drive);
@@ -150,6 +154,7 @@ impl Plugin for UiPlugin {
         app.add_system(Schedule::Layout, desktop::shortcut_sync);
         app.add_system(Schedule::Layout, desktop::text_area_sync);
         app.add_system(Schedule::Layout, desktop::color_picker_sync);
+        app.add_system(Schedule::Layout, desktop::image_zoom_sync);
         app.add_system(Schedule::Layout, panes::sync);
         app.add_system(Schedule::Layout, overlays::styles);
         app.add_system(Schedule::Layout, palette::place);

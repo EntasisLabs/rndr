@@ -5,6 +5,7 @@ mod color_picker;
 mod combo;
 mod composer;
 mod display;
+mod image_zoom;
 mod previews;
 mod segmented;
 pub(crate) use combo::drive as combo_drive;
@@ -38,6 +39,11 @@ pub(crate) use display::sync as display_sync;
 pub use display::{Badge, BadgeTone, DisplayHandle, Keybind};
 pub(crate) use feedback::sync as feedback_sync;
 pub use feedback::{FeedbackHandle, ProgressBar, ProgressRing, Skeleton, Spinner};
+pub(crate) use image_zoom::{
+    claims as image_zoom_claims, drive as image_zoom_drive, sync as image_zoom_sync,
+    wheel as image_zoom_wheel,
+};
+pub use image_zoom::{ImageZoom, ImageZoomHandle, ImageZoomProps, ZoomChanged, ZoomPan};
 pub(crate) use radio::sync as radio_sync;
 pub use radio::{RadioGroup, RadioHandle};
 use rndr_core::*;
@@ -76,6 +82,7 @@ enum Family {
     TextArea,
     ColorPicker,
     ColorWell,
+    ImageZoom,
 }
 #[derive(Clone, Copy)]
 struct Keyed(UiId, Family);
