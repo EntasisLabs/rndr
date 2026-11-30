@@ -395,8 +395,9 @@ native-platform acceptance are different things:
   soft backing behind its caption as separate foreground paint, without changing
   the material. Press **F10** to move the contour light and **F12** to
   compare the caption with and without its backing.
-- **Built-in effects:** `fx::Glow`, `fx::Shimmer`, `fx::Grain` and
-  `fx::MeshGradient` go on any laid-out node like a colour, with no registration.
+- **Built-in effects:** `fx::Glow`, `fx::Shimmer`, `fx::Grain`,
+  `fx::MeshGradient`, `fx::Aurora` and `fx::Sparkles` go on any laid-out node
+  like a colour, with no registration.
   A glow spreads behind the node (clipped by its parent, like a shadow); a mesh
   gradient fills it and a shimmer sweeps across it, under its children; grain
   covers the node and its children. They follow the node's `Radius`, and moving

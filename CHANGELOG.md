@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Glass panes and tab strips
+
+- `TabStripProps::translucent` clears the strip's bar and body so glass or a backdrop shows through; tabs are soft ink washes with rounded corners inside a rounded pane, and the active underline sits inside the wash. Opaque strips are unchanged.
+- `WorkspaceProps::pane_appearance` gives every pane its own face, such as glass material, with rounded corners. A workspace over glass, a clear fill or a pane appearance uses translucent strips automatically.
+
+### Effects
+
+- `fx::Aurora` draws three rippling curtains of light with soft, irregular rays that fade as they rise, over a node's fill. `fx::Sparkles` draws twinkling four-point stars on a jittered grid over a node and its children, with a density per 100×100 points and a size. Both follow rounded corners and hold still under reduced motion.
+- Fix: pure white (`0xFFFFFF`) in a built-in effect decoded as black, because the shader rounded the packed integer past what an `f32` holds. Glow, shimmer, mesh gradients and sparkles now keep white.
+
 ## 0.8.0
 
 Workspace 0.8.0. The same sixteen crates publish in the same order as 0.7.0. This release breaks some public APIs; see [Breaking changes](#breaking-changes). Minimum Rust version remains **1.95**. 0.8.0 is a 0.y release, not a 1.0 stability promise.

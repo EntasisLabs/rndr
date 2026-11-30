@@ -899,3 +899,39 @@ fn tab_glyphs_fill_their_slots_and_share_the_title_centre_line() {
         );
     }
 }
+
+#[test]
+fn a_translucent_strip_is_clear_with_rounded_tab_washes() {
+    let background = |sim: &Sim, e: Entity| {
+        sim.app
+            .world()
+            .get::<rndr_ui::UiRecipe>(e)
+            .and_then(|r| r.0.background)
+    };
+    for translucent in [false, true] {
+        let (mut sim, root) = boot(600.0, 200.0);
+        let strip = TabStrip::mount(
+            sim.world(),
+            root,
+            UiId(1),
+            TabStripProps::new("Documents").translucent(translucent),
+            &[TabSpec::new(1, "One"), TabSpec::new(2, "Two")],
+            TabId(1),
+        )
+        .unwrap();
+        settle(&mut sim);
+        let tab = strip.tab(sim.app.world(), TabId(1)).unwrap();
+        let body = background(&sim, strip.body);
+        if translucent {
+            let clear = matches!(body, Some(rndr_ui::UiColor::Explicit(c)) if c.a == 0.0);
+            assert!(clear, "clear body: {body:?}");
+            assert!(sim.app.world().has::<Radius>(tab), "rounded wash");
+        } else {
+            assert!(
+                matches!(body, Some(rndr_ui::UiColor::Token(Token::Content))),
+                "opaque by default: {body:?}"
+            );
+            assert!(!sim.app.world().has::<Radius>(tab));
+        }
+    }
+}

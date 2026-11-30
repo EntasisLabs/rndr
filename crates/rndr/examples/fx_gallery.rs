@@ -1,16 +1,17 @@
 //! Built-in effects from `rndr::fx`: a mesh gradient hero with grain, a
-//! glowing button, a shimmer placeholder, and a card that combines them.
+//! glowing button, a shimmer placeholder, a card that combines them, and
+//! an aurora night sky with sparkles.
 //! They need no effect registration.
 //!
 //! `--capture PATH` writes a 2x PNG at a fixed moment; `--still` holds the
 //! moving effects still (as under reduced motion).
-use rndr::fx::{Glow, Grain, MeshGradient, Shimmer};
+use rndr::fx::{Aurora, Glow, Grain, MeshGradient, Shimmer, Sparkles};
 use rndr::motion::MotionSettings;
 use rndr::*;
 use std::time::Duration;
 
 const W: f32 = 720.;
-const H: f32 = 420.;
+const H: f32 = 700.;
 const INK: Color = Color::rgb(0.95, 0.97, 1.0);
 
 fn sized(w: Size, h: f32) -> Layout {
@@ -43,16 +44,71 @@ fn build() -> App {
     w.insert_resource(Viewport::new(W, H));
     #[cfg(feature = "parley")]
     w.insert_resource::<std::sync::Arc<dyn TextEngine>>(std::sync::Arc::new(ParleyText::bundled()));
-    let root = w.spawn((
+    let page = w.spawn((
         Layout {
             width: Size::Fill,
             height: Size::Fill,
-            padding: 28.,
-            gap: 4.,
-            ..Layout::row()
+            ..Layout::column()
         },
         Color::rgb(0.07, 0.08, 0.10),
     ));
+    let root = w.spawn((Layout {
+        width: Size::Fill,
+        height: Size::Px(420.),
+        padding: 28.,
+        gap: 4.,
+        ..Layout::row()
+    },));
+    set_parent(w, root, page);
+    // Bottom: an aurora night sky with sparkles over it, and sparkles alone.
+    let sky_row = w.spawn((Layout {
+        width: Size::Fill,
+        height: Size::Fill,
+        padding: 28.,
+        gap: 28.,
+        ..Layout::row()
+    },));
+    set_parent(w, sky_row, page);
+    let sky = w.spawn((
+        Layout {
+            width: Size::Fill,
+            height: Size::Fill,
+            padding: 24.,
+            ..Layout::column()
+        },
+        Radius(24.),
+        CornerSmoothing::CONTINUOUS,
+        Color::rgb(0.03, 0.05, 0.10),
+        Aurora::new([
+            Color::rgb(0.15, 0.85, 0.55),
+            Color::rgb(0.25, 0.60, 0.95),
+            Color::rgb(0.70, 0.35, 0.90),
+        ])
+        .animated(),
+        Sparkles::new(Color::rgb(0.95, 0.97, 1.0))
+            .density(6.)
+            .size(4.)
+            .animated(),
+    ));
+    set_parent(w, sky, sky_row);
+    label(w, sky, "Aurora", 26., 700);
+    let stars = w.spawn((
+        Layout {
+            width: Size::Px(220.),
+            height: Size::Fill,
+            padding: 24.,
+            ..Layout::column()
+        },
+        Radius(24.),
+        CornerSmoothing::CONTINUOUS,
+        Color::rgb(0.16, 0.10, 0.26),
+        Sparkles::new(Color::rgb(1.0, 0.88, 0.60))
+            .density(14.)
+            .size(6.)
+            .animated(),
+    ));
+    set_parent(w, stars, sky_row);
+    label(w, stars, "Sparkles", 22., 700);
 
     // Left: a mesh-gradient hero with film grain over it.
     let hero = w.spawn((

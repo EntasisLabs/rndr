@@ -10,7 +10,7 @@ use rndr::ui::{
     panes::{PaneId, PaneTree, Workspace, WorkspaceEvent, WorkspaceEventKind, WorkspaceProps},
     split::PaneFill,
     tabs::{SplitDirection, TabId, TabSpec},
-    Surface, Typography, UiId,
+    Typography, UiId,
 };
 use rndr::*;
 
@@ -61,7 +61,12 @@ fn mount(w: &mut World) {
         host,
         UiId(1),
         WorkspaceProps {
-            fill: PaneFill::Theme(Surface::Glass),
+            // Clear sash panes, with each pane its own glass slab.
+            fill: PaneFill::Transparent,
+            pane_appearance: Some(ui::SurfaceAppearance::glass(
+                Material::glass().roughness(0.3),
+                ui::Token::Content,
+            )),
             ..WorkspaceProps::new("Workspace")
         },
         &tree,

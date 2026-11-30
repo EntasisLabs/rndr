@@ -411,6 +411,9 @@ pub struct WorkspaceProps {
     pub fill: PaneFill,
     /// Hide a pane's tab bar while it has a single tab (a terminal-style tile).
     pub hide_single_tab: bool,
+    /// Each pane's own face, such as glass material, with rounded corners.
+    /// Tab strips go clear over it. `None` leaves panes to `fill`.
+    pub pane_appearance: Option<crate::SurfaceAppearance>,
 }
 impl WorkspaceProps {
     /// Panes on the theme's content surface, tab bars always shown.
@@ -419,6 +422,7 @@ impl WorkspaceProps {
             label: label.into(),
             fill: PaneFill::default(),
             hide_single_tab: false,
+            pane_appearance: None,
         }
     }
 }
@@ -666,7 +670,18 @@ fn draw(
 ) -> Result<Top, UiError> {
     match node {
         PaneNode::Pane(p) => {
-            let props = TabStripProps::new(format!("Pane {}", p.id.0)).active(p.id == state.active);
+            // Over glass or a clear fill, the strips stay clear so it shows.
+            let translucent = state.props.pane_appearance.is_some()
+                || match state.props.fill {
+                    PaneFill::Transparent => true,
+                    PaneFill::Theme(surface) => matches!(
+                        surface,
+                        crate::Surface::Glass | crate::Surface::Material | crate::Surface::Panel
+                    ),
+                };
+            let props = TabStripProps::new(format!("Pane {}", p.id.0))
+                .active(p.id == state.active)
+                .translucent(translucent);
             let strip = TabStrip::mount(world, parent, UiId(p.id.0), props, &p.tabs, p.selected)?;
             for tab in &p.tabs {
                 let view = view_for(world, state, tab.id);
@@ -681,6 +696,17 @@ fn draw(
                     world.insert(bar, Hidden);
                 } else {
                     world.remove::<Hidden>(bar);
+                }
+            }
+            match &state.props.pane_appearance {
+                Some(face) => {
+                    world.insert(strip.root, *face);
+                    world.insert(strip.root, Radius(14.0));
+                    world.insert(strip.root, CornerSmoothing::CONTINUOUS);
+                }
+                None => {
+                    world.remove::<crate::SurfaceAppearance>(strip.root);
+                    world.remove::<Radius>(strip.root);
                 }
             }
             state.strips.retain(|(id, _)| *id != p.id);

@@ -1,5 +1,5 @@
 //! Built-in effects for any laid-out node: [`Glow`], [`Shimmer`], [`Grain`],
-//! [`MeshGradient`] and [`ColorField`]. Put one on a node like a colour or a border; the
+//! [`MeshGradient`], [`ColorField`], [`Aurora`] and [`Sparkles`]. Put one on a node like a colour or a border; the
 //! renderer draws it with no registration.
 //!
 //! Each effect follows the node's rect, [`crate::Radius`] and
@@ -20,6 +20,8 @@ impl Component for Shimmer {}
 impl Component for Grain {}
 impl Component for MeshGradient {}
 impl Component for ColorField {}
+impl Component for Aurora {}
+impl Component for Sparkles {}
 
 /// Effect slot ids reserved for the built-in effects.
 pub const RESERVED: std::ops::RangeInclusive<u64> = 0xF0F0_0000_0000_0000..=0xF0F0_0000_0000_FFFF;
@@ -33,6 +35,10 @@ pub const GRAIN: u64 = 0xF0F0_0000_0000_0003;
 pub const MESH_GRADIENT: u64 = 0xF0F0_0000_0000_0004;
 /// Slot id of [`ColorField`].
 pub const COLOR_FIELD: u64 = 0xF0F0_0000_0000_0005;
+/// Slot id of [`Aurora`].
+pub const AURORA: u64 = 0xF0F0_0000_0000_0006;
+/// Slot id of [`Sparkles`].
+pub const SPARKLES: u64 = 0xF0F0_0000_0000_0007;
 
 /// A soft coloured halo around the node, drawn behind it. Like a box shadow
 /// it is clipped by the node's parent, so leave the parent room around it.
@@ -176,6 +182,69 @@ pub enum ColorField {
     Hue,
 }
 
+/// Curtains of light: three colours that ripple and drift across the node
+/// with soft vertical rays, over its fill and under its children.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Aurora {
+    /// Curtain colours, back to front. Alpha is ignored.
+    pub colors: [Color; 3],
+    /// Let the curtains drift.
+    pub animated: bool,
+}
+impl Aurora {
+    /// Still curtains in these colours.
+    pub fn new(colors: [Color; 3]) -> Self {
+        Self {
+            colors,
+            animated: false,
+        }
+    }
+    /// Let the curtains drift.
+    pub fn animated(mut self) -> Self {
+        self.animated = true;
+        self
+    }
+}
+
+/// Twinkling four-point stars over the node and its children.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sparkles {
+    /// Star colour. Alpha is ignored.
+    pub color: Color,
+    /// Stars per 100×100 points (1–40).
+    pub density: f32,
+    /// Largest star's reach in logical points (1–12).
+    pub size: f32,
+    /// Twinkle.
+    pub animated: bool,
+}
+impl Sparkles {
+    /// Still stars, 8 per 100×100 points, up to 5 points across.
+    pub fn new(color: Color) -> Self {
+        Self {
+            color,
+            density: 8.0,
+            size: 5.0,
+            animated: false,
+        }
+    }
+    /// Stars per 100×100 points.
+    pub fn density(mut self, per_100pt: f32) -> Self {
+        self.density = per_100pt;
+        self
+    }
+    /// Largest star's reach in points.
+    pub fn size(mut self, points: f32) -> Self {
+        self.size = points;
+        self
+    }
+    /// Twinkle.
+    pub fn animated(mut self) -> Self {
+        self.animated = true;
+        self
+    }
+}
+
 /// Where a built-in effect is drawn relative to its node.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stage {
@@ -195,7 +264,9 @@ pub enum Stage {
 ///   (the shader then draws nothing);
 /// - grain: `[amount, size, corner, 1.0 animated / 0.0 still]`;
 /// - mesh: `[rgb, rgb, rgb, corner]`, corner `-(corner + 1)` when still;
-/// - colour field: `[hue degrees, 0.0 square / 1.0 hue strip, corner, 0.0]`.
+/// - colour field: `[hue degrees, 0.0 square / 1.0 hue strip, corner, 0.0]`;
+/// - aurora: `[rgb, rgb, rgb, corner]`, corner `-(corner + 1)` when still;
+/// - sparkles: `[rgb, density, size, corner]`, corner `-(corner + 1)` when still.
 ///
 /// `rgb` is a 24-bit `0xRRGGBB` sRGB integer stored exactly in an `f32`.
 /// `corner` is the integer `radius_sixteenths * 16 + smoothing_fifteenths`,
@@ -290,6 +361,20 @@ pub fn drawn(world: &World, entity: Entity, corner: f32, still: bool) -> Vec<Dra
             moving: false,
         });
     }
+    if let Some(a) = world.get::<Aurora>(entity) {
+        let moving = a.animated && !still;
+        out.push(Drawn {
+            id: AURORA,
+            stage: Stage::Fill,
+            data: [
+                pack_rgb(a.colors[0]),
+                pack_rgb(a.colors[1]),
+                pack_rgb(a.colors[2]),
+                if moving { corner } else { -(corner + 1.0) },
+            ],
+            moving,
+        });
+    }
     if let Some(s) = world.get::<Shimmer>(entity) {
         let strength = bounded(s.strength, 0.0, 1.0);
         let period = bounded(s.period, 0.3, 10.0);
@@ -324,6 +409,20 @@ pub fn drawn(world: &World, entity: Entity, corner: f32, still: bool) -> Vec<Dra
             });
         }
     }
+    if let Some(sp) = world.get::<Sparkles>(entity) {
+        let moving = sp.animated && !still;
+        out.push(Drawn {
+            id: SPARKLES,
+            stage: Stage::Over,
+            data: [
+                pack_rgb(sp.color),
+                bounded(sp.density, 1.0, 40.0),
+                bounded(sp.size, 1.0, 12.0),
+                if moving { corner } else { -(corner + 1.0) },
+            ],
+            moving,
+        });
+    }
     out
 }
 
@@ -341,11 +440,15 @@ pub(crate) fn animating(world: &World) -> bool {
                 .get::<Grain>(e)
                 .is_some_and(|g| g.animated && g.amount > 0.0)
             || world.get::<MeshGradient>(e).is_some_and(|m| m.animated)
+            || world.get::<Aurora>(e).is_some_and(|a| a.animated)
+            || world.get::<Sparkles>(e).is_some_and(|s| s.animated)
     };
     let mut candidates = world.entities_with::<Glow>();
     candidates.extend(world.entities_with::<Shimmer>());
     candidates.extend(world.entities_with::<Grain>());
     candidates.extend(world.entities_with::<MeshGradient>());
+    candidates.extend(world.entities_with::<Aurora>());
+    candidates.extend(world.entities_with::<Sparkles>());
     candidates
         .into_iter()
         .any(|e| moves(e) && world.get::<crate::Rect>(e).is_some() && crate::slot::shown(world, e))
@@ -405,5 +508,27 @@ mod tests {
         assert_eq!((d[0].data[0], d[0].data[1]), (40.0, 0.0), "hue wraps");
         w.insert(e, ColorField::Hue);
         assert_eq!(drawn(&w, e, 10.0, false)[0].data[1], 1.0);
+    }
+
+    #[test]
+    fn aurora_and_sparkles_pack_and_hold_still() {
+        let mut w = World::new();
+        let c = Color::rgb(0.2, 0.9, 0.6);
+        let e = w.spawn((
+            Aurora::new([c; 3]).animated(),
+            Sparkles::new(c).density(99.0).size(0.1).animated(),
+        ));
+        let moving = drawn(&w, e, 8.0, false);
+        assert_eq!(moving.len(), 2);
+        assert_eq!((moving[0].id, moving[0].stage), (AURORA, Stage::Fill));
+        assert_eq!((moving[1].id, moving[1].stage), (SPARKLES, Stage::Over));
+        assert!(moving.iter().all(|d| d.moving && d.data[3] >= 0.0));
+        assert_eq!(
+            (moving[1].data[1], moving[1].data[2]),
+            (40.0, 1.0),
+            "clamped"
+        );
+        let still = drawn(&w, e, 8.0, true);
+        assert!(still.iter().all(|d| !d.moving && d.data[3] < 0.0));
     }
 }

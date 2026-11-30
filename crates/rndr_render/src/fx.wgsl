@@ -8,8 +8,8 @@ struct U {
     size: vec4<f32>,
     // Wire data; see rndr_core::fx::Drawn.
     data: vec4<f32>,
-    // Mode (0 glow, 1 shimmer, 2 grain, 3 mesh, 4 colour field), sRGB
-    // target, margin px.
+    // Mode (0 glow, 1 shimmer, 2 grain, 3 mesh, 4 colour field, 5 aurora,
+    // 6 sparkles), sRGB target, margin px.
     mode: vec4<f32>,
 }
 @group(0) @binding(0) var<uniform> u: U;
@@ -31,7 +31,9 @@ fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
 }
 // A 0xRRGGBB integer stored in a float, in the target's working space.
 fn rgb(v: f32) -> vec3<f32> {
-    let n = u32(max(v, 0.0) + 0.5);
+    // The packed value is an exact integer. Adding 0.5 would push 0xFFFFFF
+    // (white) to 2^24 in f32, decoding as black; round instead.
+    let n = u32(round(max(v, 0.0)));
     let c = vec3<f32>(f32((n >> 16u) & 255u), f32((n >> 8u) & 255u), f32(n & 255u)) / 255.0;
     return select(c, srgb_to_linear(c), u.mode.y > 0.5);
 }
@@ -113,6 +115,71 @@ fn hash(p: vec2<f32>) -> f32 {
         let uv = clamp((p - u.rect.xy) / max(u.rect.zw, vec2<f32>(1.0)), vec2<f32>(0.0), vec2<f32>(1.0));
         let c = select(hsv(d.x, uv.x, 1.0 - uv.y), hsv(uv.x * 360.0, 1.0, 1.0), d.y > 0.5);
         return vec4<f32>(c * cov, cov);
+    }
+    if (mode == 5u) {
+        // Aurora: three rippling curtains with soft vertical rays, brightest
+        // at their lower edge and fading upward, added over the fill.
+        let still = d.w < 0.0;
+        let corner = select(d.w, -d.w - 1.0, still);
+        let cov = coverage(p, corner);
+        if (cov <= 0.0) { discard; }
+        let tt = select(t, 0.0, still);
+        let uv = (p - u.rect.xy) / max(u.rect.zw, vec2<f32>(1.0));
+        let cols = array<vec3<f32>, 3>(rgb(d.x), rgb(d.y), rgb(d.z));
+        var col = vec3<f32>(0.0);
+        for (var i = 0u; i < 3u; i = i + 1u) {
+            let k = f32(i);
+            let edge = 0.38 + 0.16 * k
+                + 0.09 * sin(uv.x * TAU * (0.7 + 0.25 * k) + tt * (0.35 + 0.12 * k) + k * 2.1)
+                + 0.035 * sin(uv.x * 17.0 + tt * 1.1 + k * 4.0);
+            let dy = uv.y - edge;
+            // Soft lower edge, a tail that fades as it rises.
+            let curtain = select(exp(-dy * dy * 500.0), exp(dy * 7.0), dy < 0.0);
+            // Irregular, gentle rays: incommensurate waves, slowly drifting.
+            let x = uv.x * u.rect.z / max(u.size.z, 1.0e-3) / 40.0;
+            let w1 = sin(x * 7.3 + tt * 0.40 + k * 1.7);
+            let w2 = sin(x * 12.9 - tt * 0.27 + k * 3.1);
+            let w3 = sin(x * 3.1 + tt * 0.15 + k);
+            let rays = 0.72 + 0.28 * (w1 * 0.5 + w2 * 0.3 + w3 * 0.2);
+            col = col + cols[i] * curtain * rays * 0.42;
+        }
+        let a = clamp(max(col.r, max(col.g, col.b)), 0.0, 1.0) * cov;
+        if (a <= 0.002) { discard; }
+        return vec4<f32>(min(col, vec3<f32>(1.0)) * cov, a);
+    }
+    if (mode == 6u) {
+        // Sparkles: one four-point star in most cells of a jittered grid,
+        // each twinkling on its own phase.
+        let still = d.w < 0.0;
+        let corner = select(d.w, -d.w - 1.0, still);
+        let cov = coverage(p, corner);
+        if (cov <= 0.0) { discard; }
+        let scale = max(u.size.z, 1.0e-3);
+        let q = (p - u.rect.xy) / scale;
+        let cell = 100.0 / sqrt(max(d.y, 1.0));
+        let id = floor(q / cell);
+        let r1 = hash(id);
+        if (r1 > 0.78) { discard; }
+        let r2 = vec2<f32>(hash(id + vec2<f32>(17.3, 5.1)), hash(id + vec2<f32>(3.7, 29.9)));
+        let r3 = hash(id + vec2<f32>(41.2, 11.8));
+        let centre = (id + 0.2 + 0.6 * r2) * cell;
+        let s = d.z * (0.45 + 0.55 * r3);
+        let o = q - centre;
+        let ax = abs(o.x);
+        let ay = abs(o.y);
+        let core = exp(-(ax * ax + ay * ay) / max(s * s * 0.04, 1.0e-3));
+        let ray = max(
+            exp(-ay / max(s * 0.06, 0.02)) * max(1.0 - ax / s, 0.0),
+            exp(-ax / max(s * 0.06, 0.02)) * max(1.0 - ay / s, 0.0),
+        );
+        let twinkle = select(
+            pow(0.5 + 0.5 * sin(t * (1.4 + 2.2 * r1) + r3 * TAU), 3.0),
+            0.75,
+            still,
+        );
+        let a = clamp((core + ray * 0.85) * twinkle, 0.0, 1.0) * cov;
+        if (a <= 0.002) { discard; }
+        return vec4<f32>(rgb(d.x) * a, a);
     }
     // Mesh gradient: three drifting colour points, blended by inverse
     // distance in linear light over a gently warped field.
