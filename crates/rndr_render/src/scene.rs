@@ -1307,7 +1307,26 @@ impl SceneGpu {
             });
         let mut place = None;
         let mut viewport = None;
-        let (tw, th) = if can_crop {
+        // A moved group is baked in local space and moved at composite, so
+        // its target covers the local content that can land inside the
+        // composite scissor, wherever that is relative to the window.
+        let moved_crop = (transformed
+            && !blurred
+            && layer.effect.is_none()
+            && !drawn.iter().any(|item| match item {
+                Drawn::Blit(blit) => !blit.bounds_local,
+                Drawn::Effect(_) | Drawn::Backdrop(_) => true,
+                _ => false,
+            }))
+        .then(|| moved_rect(extent?, transform, composite_scissor, self.max_dim))
+        .flatten();
+        let (tw, th) = if let Some(rect) = moved_crop {
+            // Nothing in the group can reach the scissor.
+            let (x, y, w, h) = rect?;
+            viewport = Some(self.viewport_buffer([w as f32, h as f32], [x, y]));
+            place = Some([x, y, w as f32, h as f32]);
+            (w, h)
+        } else if can_crop {
             if drawn.is_empty() {
                 return None;
             }
@@ -1335,7 +1354,7 @@ impl SceneGpu {
         } else {
             (width, height)
         };
-        let bounds_local = can_crop && extent.is_some();
+        let bounds_local = (can_crop && extent.is_some()) || moved_crop.is_some();
         let (clip_offset, clip_verts) = match &layer.clip {
             Some(ClipShape::RoundRect { rect, radius }) => {
                 self.clip_bytes(plan, &Path::round_rect(*rect, *radius), base, scale)
@@ -3337,6 +3356,44 @@ fn layer_rect(extent: [f32; 4], width: u32, height: u32) -> Option<[u32; 4]> {
     let x1 = (x1.ceil() + 1.0).clamp(0.0, width as f32) as u32;
     let y1 = (y1.ceil() + 1.0).clamp(0.0, height as f32) as u32;
     (x1 > x0 && y1 > y0).then(|| [x0, y0, x1 - x0, y1 - y0])
+}
+
+/// Local target for a transformed layer: its content `extent`, cut to the
+/// part `transform` can bring inside `scissor` (device pixels, x/y/w/h, or
+/// [`NO_SCISSOR`]), snapped outward with one guard pixel like [`layer_rect`].
+/// Returns `x, y` (which may be negative) and `w, h`. `Some(None)` means none
+/// of the content can be seen; `None` means the crop does not fit one texture
+/// and the caller keeps its window-sized target.
+#[allow(clippy::type_complexity)]
+fn moved_rect(
+    extent: [f32; 4],
+    transform: Affine,
+    scissor: [f32; 4],
+    max_dim: u32,
+) -> Option<Option<(f32, f32, u32, u32)>> {
+    let [mut x0, mut y0, mut x1, mut y1] = extent;
+    if scissor != NO_SCISSOR {
+        let Some(inverse) = transform.inverse() else {
+            return Some(None);
+        };
+        let [sx, sy, sw, sh] = scissor;
+        let [lx0, ly0, lx1, ly1] = map_extent([sx, sy, sx + sw, sy + sh], inverse);
+        x0 = x0.max(lx0);
+        y0 = y0.max(ly0);
+        x1 = x1.min(lx1);
+        y1 = y1.min(ly1);
+    }
+    if !(x1 > x0 && y1 > y0) {
+        return Some(None);
+    }
+    let x0 = x0.floor() - 1.0;
+    let y0 = y0.floor() - 1.0;
+    let w = x1.ceil() + 1.0 - x0;
+    let h = y1.ceil() + 1.0 - y0;
+    if !(w.is_finite() && h.is_finite()) || w > max_dim as f32 || h > max_dim as f32 {
+        return None;
+    }
+    Some(Some((x0, y0, w as u32, h as u32)))
 }
 
 /// Device-pixel bounds of `quads`, each cut to its own clip.

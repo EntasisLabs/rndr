@@ -916,6 +916,58 @@ fn child_size(world: &World, child: Entity, w: f32, h: f32) -> (f32, f32) {
     }
 }
 
+// A transformed group is drawn and hit inside its parent's clip after the
+// transform (see `hit_walk` and paint's group layer), so its own subtree clips
+// in untransformed space from its own rect alone.
+fn own_clip(world: &World, entity: Entity, parent_clip: Clip, rect: Rect) -> Clip {
+    let transformed = world
+        .get::<crate::Transform>(entity)
+        .is_some_and(|transform| !transform.is_identity());
+    if transformed {
+        Clip::from_rect(rect)
+    } else {
+        parent_clip.intersect(Clip::from_rect(rect))
+    }
+}
+
+/// Recompute the placed clips of `entity`'s subtree from its parent's clip.
+/// Motion presents a [`crate::Transform`] after layout; when one starts or
+/// stops being the identity, the clips placed this frame no longer follow
+/// [`own_clip`] and are refreshed here without moving any rect.
+pub(crate) fn reclip(world: &mut World, entity: Entity) {
+    if world.get::<Clip>(entity).is_none() {
+        return;
+    }
+    let parent_clip = world
+        .get::<Parent>(entity)
+        .and_then(|parent| world.get::<Clip>(parent.entity).copied())
+        .unwrap_or_else(|| {
+            let viewport = world.resource::<Viewport>().copied().unwrap_or_default();
+            Clip {
+                x: 0.0,
+                y: 0.0,
+                w: viewport.width,
+                h: viewport.height,
+            }
+        });
+    let mut stack = vec![(entity, parent_clip)];
+    while let Some((entity, parent_clip)) = stack.pop() {
+        let Some(rect) = world.get::<Rect>(entity).copied() else {
+            continue;
+        };
+        if world.get::<Clip>(entity).is_none() {
+            continue;
+        }
+        let clip = own_clip(world, entity, parent_clip, rect);
+        world.insert(entity, clip);
+        stack.extend(
+            shown_children(world, entity)
+                .into_iter()
+                .map(|child| (child, clip)),
+        );
+    }
+}
+
 fn place(
     world: &mut World,
     entity: Entity,
@@ -986,7 +1038,7 @@ fn place(
         }
     }
 
-    let clip = parent_clip.intersect(Clip::from_rect(rect));
+    let clip = own_clip(world, entity, parent_clip, rect);
     world.insert(entity, clip);
 
     if kids.is_empty() {

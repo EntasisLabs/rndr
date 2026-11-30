@@ -10,6 +10,7 @@
 
 ### Fixes
 
+- Content inside a transformed node draws and hit-tests where the transform puts it. Layout clipped a transformed subtree against ancestors in untransformed space, and the renderer baked it into a viewport-sized target before transforming, so anything whose layout position was off screen vanished even when the transform moved it into view.
 - Translucent paths blend their alpha once. Paths render into an offscreen target that holds premultiplied color, and its composite applied alpha a second time, so a path at 45% alpha looked like about 20%. Progress-ring tracks, canvas fills and other translucent vector paint now match a quad of the same color. Layer, blur and backdrop composites share the fix.
 
 ## 0.7.0
