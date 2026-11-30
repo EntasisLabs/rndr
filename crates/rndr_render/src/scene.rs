@@ -141,6 +141,13 @@ fn fs(in: Vout) -> @location(0) vec4<f32> {
     let sample = textureSampleGrad(tex, tex_samp, uv, dpdx(in.uv), dpdy(in.uv));
     var rgb = sample.rgb;
     var a = sample.a * in.color.a;
+    if (mode > 2.5 && mode < 3.5) {
+        // An offscreen target (baked paths, a layer, a backdrop copy) holds
+        // premultiplied color: straight-alpha draws into a clear target leave
+        // rgb already scaled by alpha. The blend below multiplies by alpha
+        // again, so divide it out here or translucent paths blend twice.
+        rgb = select(vec3<f32>(0.0), sample.rgb / sample.a, sample.a > 0.0);
+    }
     if (mode > 0.5 && mode < 1.5) {
         rgb = in.color.rgb;
         a = sample.r * in.color.a;
