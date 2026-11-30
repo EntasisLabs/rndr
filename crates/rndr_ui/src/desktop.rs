@@ -1,8 +1,11 @@
 //! Retained desktop controls and settings compositions. All input goes through UiPlugin.
 mod accordion;
+mod avatar;
+mod color_picker;
 mod combo;
 mod composer;
 mod display;
+mod image_zoom;
 mod previews;
 mod segmented;
 pub(crate) use combo::drive as combo_drive;
@@ -13,24 +16,47 @@ pub(crate) use previews::{
 pub use previews::{HoverCard, HoverCardHandle, ToastHandle, ToastStack, ToastStackHandle};
 mod feedback;
 mod radio;
+mod rolling;
+mod shortcut;
 mod sidebar;
+mod text_area;
 use crate::lifecycle::{find_keyed_child, require_layout_parent};
 use crate::{Corner, Space, Token, Typography, UiError, UiId, UiRecipe, UiStyle, UiTheme};
 pub(crate) use accordion::sync as accordion_sync;
 pub use accordion::{Accordion, AccordionHandle, AccordionSection, AccordionToggled};
+pub(crate) use avatar::sync as avatar_sync;
+pub use avatar::{Avatar, AvatarGroup, AvatarHandle, AvatarProps, AvatarStatus};
+pub(crate) use color_picker::{
+    claims as color_picker_claims, drive as color_picker_drive, sync as color_picker_sync,
+};
+pub use color_picker::{
+    color_hex, parse_color_hex, ColorChanged, ColorPicker, ColorPickerHandle, ColorPickerProps,
+    ColorWell, ColorWellHandle, Hsv,
+};
 pub(crate) use composer::sync as composer_sync;
 pub use composer::{Composer, ComposerHandle, ComposerSubmitted};
 pub(crate) use display::sync as display_sync;
 pub use display::{Badge, BadgeTone, DisplayHandle, Keybind};
 pub(crate) use feedback::sync as feedback_sync;
 pub use feedback::{FeedbackHandle, ProgressBar, ProgressRing, Skeleton, Spinner};
+pub(crate) use image_zoom::{
+    claims as image_zoom_claims, drive as image_zoom_drive, sync as image_zoom_sync,
+    wheel as image_zoom_wheel,
+};
+pub use image_zoom::{ImageZoom, ImageZoomHandle, ImageZoomProps, ZoomChanged, ZoomPan};
 pub(crate) use radio::sync as radio_sync;
 pub use radio::{RadioGroup, RadioHandle};
 use rndr_core::*;
+pub(crate) use rolling::sync as rolling_sync;
+pub use rolling::{RollingNumber, RollingNumberHandle};
 pub(crate) use segmented::sync as segmented_sync;
 pub use segmented::{SegmentedControl, SegmentedHandle};
+pub(crate) use shortcut::sync as shortcut_sync;
+pub use shortcut::{ShortcutRecorded, ShortcutRecorder, ShortcutRecorderHandle};
 pub(crate) use sidebar::sync as sidebar_sync;
 pub use sidebar::{Sidebar, SidebarHandle, SidebarItem, SidebarProps, SidebarSection};
+pub(crate) use text_area::sync as text_area_sync;
+pub use text_area::{TextArea, TextAreaHandle, TextAreaProps};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Family {
@@ -49,6 +75,14 @@ enum Family {
     Accordion,
     Segmented,
     Composer,
+    Rolling,
+    Avatar,
+    AvatarGroup,
+    Shortcut,
+    TextArea,
+    ColorPicker,
+    ColorWell,
+    ImageZoom,
 }
 #[derive(Clone, Copy)]
 struct Keyed(UiId, Family);

@@ -8,7 +8,9 @@
 use std::collections::VecDeque;
 use std::ops::Range;
 
-use rndr_core::{Color, TextEngine, TextSpan, TextStyle, FONT_WEIGHT_BOLD};
+use rndr_core::{
+    CodeLanguage, CodePalette, Color, TextEngine, TextSpan, TextStyle, FONT_WEIGHT_BOLD,
+};
 use rndr_markdown::{Alignment, EditSpan, Green, SyntaxKind};
 
 /// Colors for marks. The label color paints bytes that have no span.
@@ -26,6 +28,8 @@ pub struct Palette {
     pub highlight: Color,
     /// Writer-selected red, orange, yellow, green, blue, purple and pink ink.
     pub hues: [Color; 7],
+    /// Token ink for fenced code in a language [`CodeLanguage`] knows.
+    pub syntax: CodePalette,
 }
 
 impl Palette {
@@ -48,6 +52,7 @@ impl Palette {
                 Token::HuePink,
             ]
             .map(|role| theme.color(role)),
+            syntax: theme.markdown_theme().code_palette(),
         }
     }
 }
@@ -914,7 +919,7 @@ fn project_fence(
                 palette,
             );
         }
-        let mut block = project_raw_range(bytes, body_start..body_end, span, palette);
+        let mut block = project_raw_range(bytes, body_start..body_end, span, palette, None);
         block.kind = DisplayKind::Liquid {
             canonical,
             valid: false,
@@ -922,7 +927,8 @@ fn project_fence(
         };
         return block;
     }
-    let mut block = project_raw_range(bytes, body_start..body_end, span, palette);
+    let language = CodeLanguage::from_info(&info);
+    let mut block = project_raw_range(bytes, body_start..body_end, span, palette, language);
     block.kind = DisplayKind::Code { info };
     block
 }
@@ -932,6 +938,7 @@ fn project_raw_range(
     body: Range<usize>,
     span: Range<usize>,
     palette: &Palette,
+    language: Option<CodeLanguage>,
 ) -> DisplayBlock {
     let text = bytes
         .get(body.clone())
@@ -949,13 +956,34 @@ fn project_raw_range(
         });
     }
     block.caret_end = source_start + text.len();
-    let mut code = TextSpan::new(0, text.len(), palette.text);
-    code.family = Some("monospace".into());
-    code.highlight = Some(palette.code);
-    if !text.is_empty() {
-        block.spans.push(code);
-    }
+    block.spans = code_runs(text, palette, language);
     block
+}
+
+/// Monospace runs on the code fill covering all of `text`, tinted by token
+/// when `language` is known.
+fn code_runs(text: &str, palette: &Palette, language: Option<CodeLanguage>) -> Vec<TextSpan> {
+    let tokens = match language {
+        Some(language) => rndr_core::code_spans(text, Some(language), &palette.syntax),
+        None => Vec::new(),
+    };
+    let mut runs = Vec::with_capacity(tokens.len() * 2 + 1);
+    let mut run = |start: usize, end: usize, color: Color| {
+        if end > start {
+            let mut span = TextSpan::new(start, end, color);
+            span.family = Some("monospace".into());
+            span.highlight = Some(palette.code);
+            runs.push(span);
+        }
+    };
+    let mut at = 0;
+    for token in &tokens {
+        run(at, token.start, palette.text);
+        run(token.start, token.end, token.color);
+        at = token.end;
+    }
+    run(at, text.len(), palette.text);
+    runs
 }
 
 fn project_liquid_fields(

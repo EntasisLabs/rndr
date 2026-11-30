@@ -1537,10 +1537,19 @@ fn depth_of(map: &BTreeMap<ItemId, Option<ItemId>>, id: ItemId) -> Option<usize>
     }
     None
 }
+/// A [`Scroll`] port that moves content for a component, not for the user:
+/// it draws no scroll indicator.
+pub(crate) struct NoScrollIndicator;
+impl Component for NoScrollIndicator {}
+
 pub(crate) fn styles(world: &mut World) {
     virtual_list::chrome(world);
     let theme = world.resource::<UiTheme>().cloned().unwrap_or_default();
     for viewport in world.entities_with::<Scroll>() {
+        if world.has::<NoScrollIndicator>(viewport) {
+            world.remove::<ScrollIndicator>(viewport);
+            continue;
+        }
         let mut color = theme.color(Token::Secondary);
         color.a = 0.55;
         world.insert(viewport, ScrollIndicator { color });

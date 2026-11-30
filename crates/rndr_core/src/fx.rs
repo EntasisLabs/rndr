@@ -1,5 +1,5 @@
-//! Built-in effects for any laid-out node: [`Glow`], [`Shimmer`], [`Grain`]
-//! and [`MeshGradient`]. Put one on a node like a colour or a border; the
+//! Built-in effects for any laid-out node: [`Glow`], [`Shimmer`], [`Grain`],
+//! [`MeshGradient`] and [`ColorField`]. Put one on a node like a colour or a border; the
 //! renderer draws it with no registration.
 //!
 //! Each effect follows the node's rect, [`crate::Radius`] and
@@ -19,6 +19,7 @@ impl Component for Glow {}
 impl Component for Shimmer {}
 impl Component for Grain {}
 impl Component for MeshGradient {}
+impl Component for ColorField {}
 
 /// Effect slot ids reserved for the built-in effects.
 pub const RESERVED: std::ops::RangeInclusive<u64> = 0xF0F0_0000_0000_0000..=0xF0F0_0000_0000_FFFF;
@@ -30,6 +31,8 @@ pub const SHIMMER: u64 = 0xF0F0_0000_0000_0002;
 pub const GRAIN: u64 = 0xF0F0_0000_0000_0003;
 /// Slot id of [`MeshGradient`].
 pub const MESH_GRADIENT: u64 = 0xF0F0_0000_0000_0004;
+/// Slot id of [`ColorField`].
+pub const COLOR_FIELD: u64 = 0xF0F0_0000_0000_0005;
 
 /// A soft coloured halo around the node, drawn behind it. Like a box shadow
 /// it is clipped by the node's parent, so leave the parent room around it.
@@ -158,6 +161,21 @@ impl MeshGradient {
     }
 }
 
+/// An exact colour-picker field filling the node: the saturation/value
+/// square for one hue, or a hue strip. Drawn over the node's fill, under its
+/// children, computed per pixel in sRGB so a point's colour is exactly the
+/// HSV value a picker maps it to (a gradient would blend in linear light).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ColorField {
+    /// Saturation left to right, value top to bottom, at `hue` degrees.
+    SaturationValue {
+        /// Hue in degrees, `0..360`.
+        hue: f32,
+    },
+    /// Every hue at full saturation and value, red to red, left to right.
+    Hue,
+}
+
 /// Where a built-in effect is drawn relative to its node.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stage {
@@ -176,7 +194,8 @@ pub enum Stage {
 /// - shimmer: `[rgb, period, corner, strength]`, period negative when still
 ///   (the shader then draws nothing);
 /// - grain: `[amount, size, corner, 1.0 animated / 0.0 still]`;
-/// - mesh: `[rgb, rgb, rgb, corner]`, corner `-(corner + 1)` when still.
+/// - mesh: `[rgb, rgb, rgb, corner]`, corner `-(corner + 1)` when still;
+/// - colour field: `[hue degrees, 0.0 square / 1.0 hue strip, corner, 0.0]`.
 ///
 /// `rgb` is a 24-bit `0xRRGGBB` sRGB integer stored exactly in an `f32`.
 /// `corner` is the integer `radius_sixteenths * 16 + smoothing_fifteenths`,
@@ -255,6 +274,20 @@ pub fn drawn(world: &World, entity: Entity, corner: f32, still: bool) -> Vec<Dra
                 if moving { corner } else { -(corner + 1.0) },
             ],
             moving,
+        });
+    }
+    if let Some(field) = world.get::<ColorField>(entity) {
+        let (hue, kind) = match *field {
+            ColorField::SaturationValue { hue } => {
+                (bounded(hue.rem_euclid(360.0), 0.0, 360.0), 0.0)
+            }
+            ColorField::Hue => (0.0, 1.0),
+        };
+        out.push(Drawn {
+            id: COLOR_FIELD,
+            stage: Stage::Fill,
+            data: [hue, kind, corner, 0.0],
+            moving: false,
         });
     }
     if let Some(s) = world.get::<Shimmer>(entity) {
@@ -357,5 +390,20 @@ mod tests {
         assert_eq!((packed >> 4, packed & 15), (200, 9), "12.5 pt at 9/15");
         let quiet = w.spawn((Glow::new(Color::rgb(1.0, 1.0, 1.0)).intensity(0.0),));
         assert!(drawn(&w, quiet, 0.0, false).is_empty());
+    }
+
+    #[test]
+    fn a_colour_field_fills_with_its_hue_and_kind() {
+        let mut w = World::new();
+        let e = w.spawn((ColorField::SaturationValue { hue: 400.0 },));
+        let d = drawn(&w, e, 10.0, false);
+        assert_eq!(d.len(), 1);
+        assert_eq!(
+            (d[0].id, d[0].stage, d[0].moving),
+            (COLOR_FIELD, Stage::Fill, false)
+        );
+        assert_eq!((d[0].data[0], d[0].data[1]), (40.0, 0.0), "hue wraps");
+        w.insert(e, ColorField::Hue);
+        assert_eq!(drawn(&w, e, 10.0, false)[0].data[1], 1.0);
     }
 }

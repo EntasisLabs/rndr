@@ -36,6 +36,10 @@ impl Default for MarkdownTheme {
             string: Color::rgb(0.62, 0.80, 0.55),
             number: Color::rgb(0.86, 0.70, 0.42),
             comment: Color::rgb(0.55, 0.58, 0.62),
+            type_name: Color::rgb(0.90, 0.80, 0.45),
+            function: Color::rgb(0.50, 0.78, 0.92),
+            meta: Color::rgb(0.88, 0.58, 0.78),
+            deleted: Color::rgb(0.95, 0.55, 0.55),
         }
     }
 }

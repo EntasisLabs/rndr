@@ -83,7 +83,9 @@ mod chrome;
 mod clipboard;
 pub mod clock;
 mod close;
+pub mod filter;
 mod freeze;
+pub use filter::{BackdropFilters, Filter, Filters};
 pub mod fx;
 pub mod timing;
 pub use freeze::DocumentFreeze;
@@ -150,6 +152,7 @@ pub mod source_presentation;
 pub mod source_projection;
 /// Normalized directed multi-selections and visual rectangular selection policy.
 pub mod source_selection;
+mod syntax;
 pub use scrollbar::{
     apply_scrollbars, scrollbar_dragging, scrollbar_geometry, set_scrollbar_value, Scrollbar,
     ScrollbarGeometry,
@@ -205,8 +208,8 @@ pub use close::{CloseGuard, CloseRequest, CloseState};
 pub use compose::{BackdropBlur, Blur, Opacity, Transform};
 pub use cursor::{cursor_image, rotate_cursor, CursorImage};
 pub use decor::{
-    ArcStroke, BorderSides, ClipRounded, CornerSmoothing, Corners, Gradient, GradientStop, Shadow,
-    Shadows,
+    ArcStroke, BorderGradient, BorderSides, ClipRounded, CornerSmoothing, Corners, Gradient,
+    GradientStop, Shadow, Shadows,
 };
 pub use desktop::{
     deliver, desktop, install_wake, CountingWake, Desktop, OpenWindow, WindowHub, WindowId,
@@ -268,7 +271,7 @@ pub use input::{
 };
 pub use keymap::{
     apply_keymap, context_path, context_stack, Clock, Context, Dispatch, KeyBinding, Keymap,
-    KeymapFired,
+    KeymapFired, RecordsKeys,
 };
 pub use keys::{
     legacy_key, platform_of, standard_action, EditAction, KeyCode, KeyEvent, Keystroke, LogicalKey,
@@ -306,6 +309,7 @@ pub use secure::{mask as secure_mask, Secure};
 pub use selectable::{
     selectable_input, Selectable, SelectablePlugin, MULTI_PRESS_INTERVAL, MULTI_PRESS_SLOP,
 };
+pub use syntax::{code_spans, code_tokens, CodeLanguage, CodePalette, CodeToken};
 pub use timing::{FrameStage, FrameTimings, NativeFrameTiming, TimingSummary};
 mod popup;
 pub use app_menu::{

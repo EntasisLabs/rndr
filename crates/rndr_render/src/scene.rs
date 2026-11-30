@@ -141,6 +141,13 @@ fn fs(in: Vout) -> @location(0) vec4<f32> {
     let sample = textureSampleGrad(tex, tex_samp, uv, dpdx(in.uv), dpdy(in.uv));
     var rgb = sample.rgb;
     var a = sample.a * in.color.a;
+    if (mode > 2.5 && mode < 3.5) {
+        // An offscreen target (baked paths, a layer, a backdrop copy) holds
+        // premultiplied color: straight-alpha draws into a clear target leave
+        // rgb already scaled by alpha. The blend below multiplies by alpha
+        // again, so divide it out here or translucent paths blend twice.
+        rgb = select(vec3<f32>(0.0), sample.rgb / sample.a, sample.a > 0.0);
+    }
     if (mode > 0.5 && mode < 1.5) {
         rgb = in.color.rgb;
         a = sample.r * in.color.a;
@@ -165,6 +172,8 @@ fn fs(in: Vout) -> @location(0) vec4<f32> {
     return vec4<f32>(rgb, a);
 }
 "#;
+
+const FILTER_SHADER: &str = include_str!("filter.wgsl");
 
 const BLUR_SHADER: &str = r#"
 struct Blur {
@@ -340,6 +349,8 @@ struct BackdropDraw {
     /// x, y, width, height in target pixels, inside the target.
     region: [u32; 4],
     jobs: Vec<BlurJob>,
+    /// Filter passes run after the blur, in order.
+    filters: Vec<BlurJob>,
 }
 
 #[derive(Clone)]
@@ -406,6 +417,7 @@ struct BlurJob {
 enum Pass {
     Geom(GeomPass),
     Blur(BlurJob),
+    Filter(BlurJob),
 }
 
 enum RootCmd {
@@ -449,6 +461,7 @@ pub(crate) struct SceneGpu {
     blur_layout: wgpu::BindGroupLayout,
     quad_layout: wgpu::BindGroupLayout,
     blur_pipeline: OnceLock<wgpu::RenderPipeline>,
+    filter_pipeline: OnceLock<wgpu::RenderPipeline>,
     blur_quad: wgpu::Buffer,
     image_sampler: wgpu::Sampler,
     glyph_sampler: wgpu::Sampler,
@@ -595,6 +608,7 @@ impl SceneGpu {
             blur_layout,
             quad_layout,
             blur_pipeline: OnceLock::new(),
+            filter_pipeline: OnceLock::new(),
             blur_quad,
             image_sampler,
             glyph_sampler,
@@ -1300,7 +1314,26 @@ impl SceneGpu {
             });
         let mut place = None;
         let mut viewport = None;
-        let (tw, th) = if can_crop {
+        // A moved group is baked in local space and moved at composite, so
+        // its target covers the local content that can land inside the
+        // composite scissor, wherever that is relative to the window.
+        let moved_crop = (transformed
+            && !blurred
+            && layer.effect.is_none()
+            && !drawn.iter().any(|item| match item {
+                Drawn::Blit(blit) => !blit.bounds_local,
+                Drawn::Effect(_) | Drawn::Backdrop(_) => true,
+                _ => false,
+            }))
+        .then(|| moved_rect(extent?, transform, composite_scissor, self.max_dim))
+        .flatten();
+        let (tw, th) = if let Some(rect) = moved_crop {
+            // Nothing in the group can reach the scissor.
+            let (x, y, w, h) = rect?;
+            viewport = Some(self.viewport_buffer([w as f32, h as f32], [x, y]));
+            place = Some([x, y, w as f32, h as f32]);
+            (w, h)
+        } else if can_crop {
             if drawn.is_empty() {
                 return None;
             }
@@ -1328,7 +1361,7 @@ impl SceneGpu {
         } else {
             (width, height)
         };
-        let bounds_local = can_crop && extent.is_some();
+        let bounds_local = (can_crop && extent.is_some()) || moved_crop.is_some();
         let (clip_offset, clip_verts) = match &layer.clip {
             Some(ClipShape::RoundRect { rect, radius }) => {
                 self.clip_bytes(plan, &Path::round_rect(*rect, *radius), base, scale)
@@ -1363,18 +1396,40 @@ impl SceneGpu {
             extent,
         );
         let mut published = extent;
+        // What the filters read: the blurred result, or the baked layer.
+        let mut covers = place.unwrap_or([0.0, 0.0, width as f32, height as f32]);
+        let mut filter_source = source.clone();
         if blurred {
-            if let Some((result, region)) =
+            if let Some((view, result, region)) =
                 self.layer_blur(plan, &source, sigma, extent, width, height)
             {
                 bind = result;
                 place = Some(region);
+                covers = region;
+                filter_source = view;
                 published = Some([
                     region[0],
                     region[1],
                     region[0] + region[2],
                     region[1] + region[3],
                 ]);
+            }
+        }
+        if let Some(chain) = layer.filters.as_ref() {
+            // Filter only what the layer drew, inside what the source covers.
+            let [px0, py0, px1, py1] = published.unwrap_or([0.0, 0.0, width as f32, height as f32]);
+            let x0 = px0.max(covers[0]).max(0.0).floor();
+            let y0 = py0.max(covers[1]).max(0.0).floor();
+            let x1 = px1.min(covers[0] + covers[2]).min(width as f32).ceil();
+            let y1 = py1.min(covers[1] + covers[3]).min(height as f32).ceil();
+            let region = [x0, y0, x1 - x0, y1 - y0];
+            if let Some((jobs, _, result)) =
+                self.filter_jobs(&filter_source, covers, region, chain, scale)
+            {
+                plan.passes.extend(jobs.into_iter().map(Pass::Filter));
+                bind = result;
+                place = Some(region);
+                published = Some([x0, y0, x1, y1]);
             }
         }
         if let Some(place) = shadow.place {
@@ -1424,7 +1479,7 @@ impl SceneGpu {
         extent: Option<[f32; 4]>,
         width: u32,
         height: u32,
-    ) -> Option<(wgpu::BindGroup, [f32; 4])> {
+    ) -> Option<(wgpu::TextureView, wgpu::BindGroup, [f32; 4])> {
         let [ex0, ey0, ex1, ey1] = extent?;
         let pad = blur_pad(sigma);
         let x0 = (ex0.max(0.0) - pad).floor();
@@ -1462,7 +1517,7 @@ impl SceneGpu {
             view = target.color;
             result = target.bind;
         }
-        Some((result, [x0, y0, rw as f32, rh as f32]))
+        Some((view, result, [x0, y0, rw as f32, rh as f32]))
     }
 
     /// Copy and blur the target under `op`, plus the sprite that draws the
@@ -1476,7 +1531,7 @@ impl SceneGpu {
     ) -> Option<(BackdropDraw, SpriteDraw)> {
         let sigma = op.sigma * scale;
         if !sigma.is_finite()
-            || sigma <= 0.0
+            || (sigma <= 0.0 && op.filters.is_none())
             || op.rect.w <= 0.0
             || op.rect.h <= 0.0
             || op.opacity.is_nan()
@@ -1499,7 +1554,8 @@ impl SceneGpu {
         ];
         // The kernel reads past the rect; clamp to the target, whose edge
         // then repeats.
-        let pad = blur_pad(sigma);
+        let blurred = sigma > 0.0;
+        let pad = if blurred { blur_pad(sigma) } else { 0.0 };
         let x0 = (rect[0] - pad).floor().max(0.0);
         let y0 = (rect[1] - pad).floor().max(0.0);
         let x1 = (rect[0] + rect[2] + pad).ceil().min(width as f32);
@@ -1525,28 +1581,43 @@ impl SceneGpu {
             view_formats: &[],
         });
         let copy_view = copy.create_view(&wgpu::TextureViewDescriptor::default());
-        let (bw, bh, sigma_texel) = blur_dims(sigma, rw, rh, 0.0, self.max_dim);
         let mut jobs = Vec::new();
         let mut view = copy_view.clone();
-        if bw != rw || bh != rh {
-            let target = self.alloc(bw, bh, 1, false);
-            let bind = self.blur_bind(&view, false, 0.0, bw, bh, 1.0, [0.0, 0.0, 1.0, 1.0]);
-            jobs.push(BlurJob {
-                view: target.color.clone(),
-                bind,
-            });
-            view = target.color;
-        }
         let mut result = None;
-        for horizontal in [true, false] {
-            let target = self.alloc(bw, bh, 1, false);
-            let bind = self.blur_bind(&view, horizontal, sigma_texel, bw, bh, 0.0, [0.0; 4]);
-            jobs.push(BlurJob {
-                view: target.color.clone(),
-                bind,
-            });
-            view = target.color;
-            result = Some(target.bind);
+        if blurred {
+            let (bw, bh, sigma_texel) = blur_dims(sigma, rw, rh, 0.0, self.max_dim);
+            if bw != rw || bh != rh {
+                let target = self.alloc(bw, bh, 1, false);
+                let bind = self.blur_bind(&view, false, 0.0, bw, bh, 1.0, [0.0, 0.0, 1.0, 1.0]);
+                jobs.push(BlurJob {
+                    view: target.color.clone(),
+                    bind,
+                });
+                view = target.color;
+            }
+            for horizontal in [true, false] {
+                let target = self.alloc(bw, bh, 1, false);
+                let bind = self.blur_bind(&view, horizontal, sigma_texel, bw, bh, 0.0, [0.0; 4]);
+                jobs.push(BlurJob {
+                    view: target.color.clone(),
+                    bind,
+                });
+                view = target.color;
+                result = Some(target.bind);
+            }
+        } else {
+            let sampler = self.image_sampler.clone();
+            result = Some(self.sprite_bind(&copy_view, &sampler));
+        }
+        let region_px = [x0, y0, rw as f32, rh as f32];
+        let mut filters = Vec::new();
+        if let Some(chain) = op.filters.as_ref() {
+            if let Some((passes, _, bind)) =
+                self.filter_jobs(&view, region_px, region_px, chain, scale)
+            {
+                filters = passes;
+                result = Some(bind);
+            }
         }
         let (gw, gh) = (rw as f32, rh as f32);
         let uv = [
@@ -1580,6 +1651,7 @@ impl SceneGpu {
             copy_view,
             region: [x0 as u32, y0 as u32, rw, rh],
             jobs,
+            filters,
         };
         Some((
             draw,
@@ -1639,6 +1711,9 @@ impl SceneGpu {
         }
         for job in &draw.jobs {
             self.run_blur(encoder, job);
+        }
+        for job in &draw.filters {
+            self.run_filter(encoder, job);
         }
     }
 
@@ -1881,6 +1956,7 @@ impl SceneGpu {
             match pass {
                 Pass::Geom(geom) => self.run_geom(encoder, geom, quad_bind, env),
                 Pass::Blur(job) => self.run_blur(encoder, job),
+                Pass::Filter(job) => self.run_filter(encoder, job),
             }
         }
         self.run_root(encoder, plan, target, quad_bind, clear, env);
@@ -2263,6 +2339,188 @@ impl SceneGpu {
         render.set_bind_group(0, &job.bind, &[]);
         render.set_vertex_buffer(0, self.blur_quad.slice(..));
         render.draw(0..6, 0..1);
+    }
+
+    fn filter_pipeline(&self) -> &wgpu::RenderPipeline {
+        self.filter_pipeline.get_or_init(|| {
+            let device = &self.device;
+            let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("filter"),
+                source: wgpu::ShaderSource::Wgsl(FILTER_SHADER.into()),
+            });
+            const ATTRS: [wgpu::VertexAttribute; 2] =
+                wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2];
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("filter"),
+                layout: Some(
+                    &device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                        label: Some("filter-pl"),
+                        bind_group_layouts: &[Some(&self.blur_layout)],
+                        immediate_size: 0,
+                    }),
+                ),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs"),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: 16,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &ATTRS,
+                    })],
+                },
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    ..Default::default()
+                },
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs"),
+                    compilation_options: Default::default(),
+                    // Premultiplied in, premultiplied out: replace, never blend.
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: self.format,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        })
+    }
+
+    fn run_filter(&self, encoder: &mut wgpu::CommandEncoder, job: &BlurJob) {
+        let mut render = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("filter"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &job.view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        render.set_pipeline(self.filter_pipeline());
+        render.set_bind_group(0, &job.bind, &[]);
+        render.set_vertex_buffer(0, self.blur_quad.slice(..));
+        render.draw(0..6, 0..1);
+    }
+
+    /// One pass per filter step over `region` (target pixels), reading
+    /// `source`, whose texture covers `covers` (target pixels). Returns the
+    /// jobs plus the final texture's view and sprite bind.
+    #[allow(clippy::too_many_arguments)]
+    fn filter_jobs(
+        &mut self,
+        source: &wgpu::TextureView,
+        covers: [f32; 4],
+        region: [f32; 4],
+        chain: &rndr_paint::FilterChain,
+        scale: f32,
+    ) -> Option<(Vec<BlurJob>, wgpu::TextureView, wgpu::BindGroup)> {
+        let [rx, ry, rw, rh] = region;
+        let [cx, cy, cw, ch] = covers;
+        if rw < 1.0 || rh < 1.0 || cw <= 0.0 || ch <= 0.0 {
+            return None;
+        }
+        let (w, h) = (rw as u32, rh as u32);
+        let node = [
+            chain.origin[0] * scale - rx,
+            chain.origin[1] * scale - ry,
+            chain.size[0] * scale,
+            chain.size[1] * scale,
+        ];
+        let mut map = [(rx - cx) / cw, (ry - cy) / ch, rw / cw, rh / ch];
+        let mut view = source.clone();
+        let mut jobs = Vec::new();
+        let mut bind = None;
+        for step in chain.steps.iter() {
+            let target = self.alloc(w, h, 1, false);
+            let params = self.filter_bind(&view, map, [rw, rh, scale], node, step);
+            jobs.push(BlurJob {
+                view: target.color.clone(),
+                bind: params,
+            });
+            view = target.color;
+            bind = Some(target.bind);
+            map = [0.0, 0.0, 1.0, 1.0];
+        }
+        Some((jobs, view, bind?))
+    }
+
+    fn filter_bind(
+        &mut self,
+        src: &wgpu::TextureView,
+        map: [f32; 4],
+        dims: [f32; 3],
+        node: [f32; 4],
+        step: &rndr_paint::FilterStep,
+    ) -> wgpu::BindGroup {
+        let srgb = if self.format.is_srgb() { 1.0 } else { 0.0 };
+        let values: [f32; 24] = [
+            map[0],
+            map[1],
+            map[2],
+            map[3],
+            dims[0],
+            dims[1],
+            dims[2],
+            srgb,
+            node[0],
+            node[1],
+            node[2],
+            node[3],
+            step.mode as f32,
+            0.0,
+            0.0,
+            0.0,
+            step.data[0],
+            step.data[1],
+            step.data[2],
+            step.data[3],
+            step.data[4],
+            step.data[5],
+            step.data[6],
+            step.data[7],
+        ];
+        let data: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("filter-params"),
+            size: data.len() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        self.queue.write_buffer(&buffer, 0, &data);
+        let sampler = self.image_sampler.clone();
+        let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("filter"),
+            layout: &self.blur_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(src),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&sampler),
+                },
+            ],
+        });
+        self.kept.push(buffer);
+        bind
     }
 
     fn run_root(
@@ -2771,7 +3029,7 @@ impl PoolSlot {
 fn plan_color_view(plan: &Plan) -> Option<wgpu::TextureView> {
     plan.passes.iter().rev().find_map(|pass| match pass {
         Pass::Geom(geom) => Some(geom.target.color.clone()),
-        Pass::Blur(_) => None,
+        Pass::Blur(_) | Pass::Filter(_) => None,
     })
 }
 
@@ -3330,6 +3588,44 @@ fn layer_rect(extent: [f32; 4], width: u32, height: u32) -> Option<[u32; 4]> {
     let x1 = (x1.ceil() + 1.0).clamp(0.0, width as f32) as u32;
     let y1 = (y1.ceil() + 1.0).clamp(0.0, height as f32) as u32;
     (x1 > x0 && y1 > y0).then(|| [x0, y0, x1 - x0, y1 - y0])
+}
+
+/// Local target for a transformed layer: its content `extent`, cut to the
+/// part `transform` can bring inside `scissor` (device pixels, x/y/w/h, or
+/// [`NO_SCISSOR`]), snapped outward with one guard pixel like [`layer_rect`].
+/// Returns `x, y` (which may be negative) and `w, h`. `Some(None)` means none
+/// of the content can be seen; `None` means the crop does not fit one texture
+/// and the caller keeps its window-sized target.
+#[allow(clippy::type_complexity)]
+fn moved_rect(
+    extent: [f32; 4],
+    transform: Affine,
+    scissor: [f32; 4],
+    max_dim: u32,
+) -> Option<Option<(f32, f32, u32, u32)>> {
+    let [mut x0, mut y0, mut x1, mut y1] = extent;
+    if scissor != NO_SCISSOR {
+        let Some(inverse) = transform.inverse() else {
+            return Some(None);
+        };
+        let [sx, sy, sw, sh] = scissor;
+        let [lx0, ly0, lx1, ly1] = map_extent([sx, sy, sx + sw, sy + sh], inverse);
+        x0 = x0.max(lx0);
+        y0 = y0.max(ly0);
+        x1 = x1.min(lx1);
+        y1 = y1.min(ly1);
+    }
+    if !(x1 > x0 && y1 > y0) {
+        return Some(None);
+    }
+    let x0 = x0.floor() - 1.0;
+    let y0 = y0.floor() - 1.0;
+    let w = x1.ceil() + 1.0 - x0;
+    let h = y1.ceil() + 1.0 - y0;
+    if !(w.is_finite() && h.is_finite()) || w > max_dim as f32 || h > max_dim as f32 {
+        return None;
+    }
+    Some(Some((x0, y0, w as u32, h as u32)))
 }
 
 /// Device-pixel bounds of `quads`, each cut to its own clip.

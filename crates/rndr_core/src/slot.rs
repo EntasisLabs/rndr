@@ -69,7 +69,8 @@ impl EffectSlot {
 }
 
 /// Some shown [`EffectSlot`] is animated, or a shown built-in effect
-/// ([`crate::fx`]) moves, and the window is visible.
+/// ([`crate::fx`]), filter or spinning [`crate::BorderGradient`] moves, and
+/// the window is visible.
 pub fn effects_animating(world: &crate::world::World) -> bool {
     crate::window::is_visible(world)
         && (world
@@ -82,7 +83,9 @@ pub fn effects_animating(world: &crate::world::World) -> bool {
                     && world.get::<crate::Rect>(entity).is_some()
                     && !hidden_in_tree(world, entity)
             })
-            || crate::fx::animating(world))
+            || crate::fx::animating(world)
+            || crate::filter::animating(world)
+            || crate::decor::animating(world))
 }
 
 /// Not hidden by itself or an ancestor.

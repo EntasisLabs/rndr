@@ -26,6 +26,10 @@
 //! element's drawn geometry, fill and corners to another, which then moves to
 //! its own layout.
 //!
+//! [`Stagger`] offsets one motion across a group: [`stagger_enter`],
+//! [`stagger_exit`] and [`stagger_animate`] cascade a list in, out or to a
+//! new value as one gesture.
+//!
 //! [`scroll_to`] glides a [`Scroll`](crate::Scroll) port; [`ScrollPhysics`] adds fling and
 //! rubber-banding to pointer drags.
 //!
@@ -55,6 +59,7 @@ mod color;
 mod curve;
 mod keyframes;
 mod scroll;
+mod stagger;
 mod track;
 
 use std::time::Duration;
@@ -68,6 +73,7 @@ pub(crate) use scroll::{
     release as scroll_release,
 };
 pub use scroll::{is_scrolling, scroll_by, scroll_to, ScrollPhysics};
+pub use stagger::{stagger_animate, stagger_enter, stagger_exit, Stagger, StaggerFrom};
 use track::{Eps, Lane};
 
 use crate::compose::{BackdropBlur, Blur, Opacity, Transform};
@@ -839,6 +845,7 @@ pub(crate) fn step(world: &mut World) {
     let mut colors = Vec::new();
     let mut sized = Vec::new();
     let mut radii = Vec::new();
+    let mut reclipped = Vec::new();
     for entity in world.entities_with::<Motion>() {
         let origin = world
             .get::<Transform>(entity)
@@ -902,18 +909,22 @@ pub(crate) fn step(world: &mut World) {
                 world.insert(entity, material.presence(values[PRESENCE]));
             }
         }
-        world.insert(
-            entity,
-            Transform {
-                translate: [values[X] + values[FLOW_X], values[Y] + values[FLOW_Y]],
-                scale: [
-                    values[SCALE_X] * values[PRESS],
-                    values[SCALE_Y] * values[PRESS],
-                ],
-                rotate: values[ROTATE],
-                origin,
-            },
-        );
+        let transform = Transform {
+            translate: [values[X] + values[FLOW_X], values[Y] + values[FLOW_Y]],
+            scale: [
+                values[SCALE_X] * values[PRESS],
+                values[SCALE_Y] * values[PRESS],
+            ],
+            rotate: values[ROTATE],
+            origin,
+        };
+        let was_identity = world
+            .get::<Transform>(entity)
+            .is_none_or(|t| t.is_identity());
+        if was_identity != transform.is_identity() {
+            reclipped.push(entity);
+        }
+        world.insert(entity, transform);
     }
     for (entity, prop, color) in colors {
         match prop {
@@ -932,6 +943,11 @@ pub(crate) fn step(world: &mut World) {
     }
     for (entity, radii) in radii {
         world.insert(entity, Corners(radii));
+    }
+    // Layout placed this frame's clips under the previous transform. A
+    // group that starts or stops transforming clips differently below it.
+    for entity in reclipped {
+        crate::layout::reclip(world, entity);
     }
     for (entity, grow) in sized {
         present_size(world, entity, grow);

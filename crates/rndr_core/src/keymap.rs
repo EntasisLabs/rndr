@@ -41,6 +41,27 @@ pub struct KeymapFired {
     pub actions: Vec<String>,
 }
 
+impl Component for RecordsKeys {}
+
+/// While the focused entity carries this, neither the [`Keymap`] nor
+/// [`crate::Binding`] chords dispatch, and its [`crate::KeyNavigation`] hook
+/// sees every key first, modified chords included; a key the hook declines
+/// continues through the usual focus handling. A
+/// shortcut recorder sets it so recording ⌘K does not also run the app's ⌘K.
+///
+/// OS-level global hotkeys and native menu accelerators are handled outside
+/// the app's key loop and still fire.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RecordsKeys;
+
+/// The focused entity is recording keys.
+pub(crate) fn recording(world: &World) -> bool {
+    world
+        .resource::<crate::input::Focus>()
+        .and_then(|f| f.entity)
+        .is_some_and(|e| world.has::<RecordsKeys>(e))
+}
+
 /// Split `"Palette > List"` into `["Palette", "List"]`.
 pub fn context_path(path: &str) -> Vec<String> {
     path.split('>')
@@ -355,6 +376,12 @@ fn strokes_match(strokes: &[Keystroke], events: &[KeyEvent], platform: Platform)
 /// recomputed from whatever remains.
 pub fn apply_keymap(world: &mut World) {
     if world.resource::<Keymap>().is_none() {
+        return;
+    }
+    if recording(world) {
+        if let Some(fired) = world.resource_mut::<KeymapFired>() {
+            fired.actions.clear();
+        }
         return;
     }
     let platform = crate::keys::platform_of(world);

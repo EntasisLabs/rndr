@@ -1,8 +1,82 @@
 # Changelog
 
+## 0.8.0
+
+Workspace 0.8.0. The same sixteen crates publish in the same order as 0.7.0. This release breaks some public APIs; see [Breaking changes](#breaking-changes). Minimum Rust version remains **1.95**. 0.8.0 is a 0.y release, not a 1.0 stability promise.
+
+### Gradient borders
+
+- `BorderGradient` paints an entity's border with a `Gradient` instead of one colour. The ring comes from its `BorderSides` (per-side widths and dash kept) or its `Border` width, follows `Corners`/`Radius` and corner smoothing, and the gradient spans the box, so linear gradients run edge to edge. Only the ring is painted; layout and hit testing are unchanged.
+- `BorderGradient::spinning(period)` turns the gradient once every `period` seconds, a rotating highlight; it keeps frames coming only while shown and holds still under reduced motion.
+- `Gradient::Conic` sweeps clockwise around a centre from a start angle, for fills and borders. `Gradient::sweep(colors)` builds a seamless loop, `Gradient::horizontal` a left-to-right pair, and `Gradient::stops`/`stops_mut` read stops of any kind.
+- Rings and fills draw analytically on the quad pipeline, one band per stop pair, with no offscreen passes. The `decor_gallery` example gains a row of gradient borders.
+
+### Code syntax highlighting
+
+- Fenced code in markdown views, the markdown editor and liquid code blocks is
+  tinted by its info string. `CodeLanguage::from_info` resolves Rust,
+  JavaScript/TypeScript, Python, Go, C/C++, Java/Kotlin/C#/Swift/Scala/Dart,
+  JSON, TOML/INI, YAML, shell, CSS, HTML/XML, SQL and diff, including common
+  aliases (`rs`, `ts`, `py`, `sh`, ...). Unknown or missing languages keep the
+  previous output.
+- Rust block comments nest, as in the language: `/* a /* b */ c */` is one comment. Other languages still close at the first `*/`.
+- `code_tokens` and `code_spans` classify keywords, types, functions, strings,
+  numbers/constants, comments, meta (attributes, macros, decorators, keys) and
+  diff insertions/deletions as ordered, disjoint, char-aligned ranges.
+- `MarkdownTheme` gains `type_name`, `function`, `meta` and `deleted` ink and
+  `code_palette()`; the UI theme maps token classes to the hue tokens, and every
+  class keeps 4.5:1 contrast on `CodeFill` in all four palettes.
+
+### Pane workspace
+
+- `panes::PaneTree` is a host-owned model of tiled, tabbed panes with pure edits: `split`, `move_tab`, `reorder`, `select`, `close_tab` and `set_ratio`. An emptied pane collapses into its sibling. See [docs/panes.md](docs/panes.md).
+- `panes::Workspace` draws a tree as nested `SplitSash`es with a `TabStrip` per pane and turns drags, reorders, selections and resizes into `WorkspaceEvent::Changed` with the edit applied; close arrives as `CloseRequested`. Each tab has a stable view entity that moves with it, so live content survives moves, splits, rebuilds and maximize. A drop cue shows where a dragged tab will land. `focus_neighbor` and `toggle_maximize` support keyboard pane navigation; `hide_single_tab` gives terminal-style tiles.
+- Tab strips: tab icons and close buttons draw inside their slots instead of being clipped to a sliver, titles are centred with them, and a closable tab is sized for its close button so short titles no longer truncate.
+- `workspace_panes` example.
+
+### Filters
+
+- `Filters` on a node runs an ordered list of image filters over the node and its children; `BackdropFilters` runs them over whatever is drawn behind it, inside its corners, after any backdrop blur. Each filter is its own pass, so a later filter sees the earlier ones' result (duotone then halftone gives coloured dots; the reverse tints a dot screen). Up to eight per node.
+- `Filter::Duotone`, `Halftone` (cell, screen angle, optional paper), `Dither` (8×8 Bayer, 2–16 levels), `Pixelate`, `Scanlines` (CRT, optional roll and flicker), `ChromaticAberration`, `Desaturate` and `Tint`. Filters run on sRGB values, so dot sizes, dither levels and luminance follow perceived brightness. Sizes are logical points and patterns are anchored to the node's top-left, so they stay put when it moves and crisp at any scale. Rounded corners and parent clips are kept; under reduced motion flicker holds still. Layout, hit testing and accessibility are unchanged.
+- `filter_gallery` example, and a README capture.
+
+### Image zoom and pan
+
+- `ImageZoom` is a zoomable, pannable viewport over one texture. It fits the whole image at zoom 1; drag pans, Ctrl/⌘ + wheel and pinch zoom about the pointer, the wheel pans once zoomed (and passes through to scrolling ancestors at fit), double-click toggles fit and a closer look, and with focus `+`/`-`/`0`/`1`/arrows zoom, fit, show actual pixels and pan. It reports `ZoomChanged { source, view, committed }`; mounting a different `ZoomPan` adopts it. The image draws as one `ImageView` cropped to the visible part, so it needs no clip and keeps its corner radius. `ZoomPan` exposes the fit, clamp, zoom-about-point, pan and placement math. `image_zoom` example with `--capture`.
+- `ImageZoom` fit never enlarges past actual pixels: an image smaller than the viewer shows sharp at its own size, centred, so zoom 1 and actual pixels agree for it.
+
+### Components
+
+- `ColorPicker` is a colour panel: a saturation/value square and a hue strip you can drag, click or step with the arrow keys (Shift for bigger steps), a preview, a hex field (`#RGB` or `#RRGGBB`, applied live and on Enter, reverted when invalid) and optional swatches. It keeps the user's draft and reports `ColorChanged { source, color, committed }`; mounting a different value adopts it. `ColorWell` is a swatch-and-hex button that opens a picker in a glass popover and reports as itself. `Hsv`, `color_hex` and `parse_color_hex` convert colours. Colours are opaque sRGB.
+- `fx::ColorField` (core) draws the saturation/value square for a hue, or a hue strip, exactly per pixel in sRGB, so the colour under the pointer is the colour a picker reports. A gradient would blend in linear light.
+- `Avatar` shows a person or agent as initials on a tint derived from the name, with an optional photo (a texture id; the initials show until it decodes) and a presence dot (`AvatarStatus`). `AvatarGroup` overlaps up to `max` faces with a hairline edge and a "+N" chip, and reads as "Ana, Ben and 3 others". Both are one image to assistive technology.
+- `ShortcutRecorder` shows a shortcut as `Keybind` chips. Activating it records the next chord with a modifier, or a function key, and reports a `Keystroke` in `ShortcutRecorded`; Escape cancels, Backspace clears, and Tab or moving focus stops it. The host owns the value.
+- `RecordsKeys` (core): while the focused entity carries it, the keymap and action chords stand down and its `KeyNavigation` hook sees every key first, modified chords included. OS-level global hotkeys and native menu accelerators still fire.
+- `TextArea` is a multi-line field: Enter inserts a newline, and it grows from `min_lines` to `max_lines`, then scrolls. It is core's `Prompt` on a `TextField`, so editing, undo, clipboard and IME behave as in other fields.
+- `Composer` drafts grow to six lines: Shift+Enter adds a line, Enter still sends, and the send button stays on the last line.
+- `people_and_forms` example with `--capture`.
+
+### Motion
+
+- `motion::Stagger` offsets one motion across a group so it reads as a single gesture. Neighbours start `step` seconds apart, counted from the start, the end, the centre or an index (`StaggerFrom`), and `max_total` caps the spread so long lists compress their steps. `stagger_enter`, `stagger_exit` and `stagger_animate` apply it; a delayed entrance holds its hidden values until its turn. Under reduced motion the group moves together.
+- `RollingNumber` shows a formatted value (`"1,284"`, `"$12.40"`, `"98%"`) whose digits roll to each new value, rightmost first; other characters stay put. Digits use tabular figures. A wider value rolls each place from the figure it showed, so 999 → 1,000 rolls. Nothing rolls on first mount, reduced motion snaps, and the text is the accessible name.
+- `motion_choreo` example: a cascading activity list and a rolling total, with `--capture` writing a strip of frames mid-motion.
+
+### Fixes
+
+- Content inside a transformed node draws and hit-tests where the transform puts it. Layout clipped a transformed subtree against ancestors in untransformed space, and the renderer baked it into a viewport-sized target before transforming, so anything whose layout position was off screen vanished even when the transform moved it into view.
+- Translucent paths blend their alpha once. Paths render into an offscreen target that holds premultiplied color, and its composite applied alpha a second time, so a path at 45% alpha looked like about 20%. Progress-ring tracks, canvas fills and other translucent vector paint now match a quad of the same color. Layer, blur and backdrop composites share the fix.
+
+### Breaking changes
+
+- `Gradient` has a `Conic` variant, and `rndr_paint::QuadKind` has `Conic` and `RingBand`; exhaustive matches need arms for them.
+- `rndr_paint::BackdropOp` is `Clone` but no longer `Copy`, and gains `filters`; `SceneLayer` gains `filters`. Struct literals need the new field (`SceneLayer` has `..Default::default()`).
+- `MarkdownTheme` gains `type_name`, `function`, `meta` and `deleted` colours; struct literals need them.
+- Closable tabs in a `TabStrip` are wider by one accessory slot, so their close button no longer crowds the title.
+
 ## 0.7.0
 
-Workspace 0.7.0. The same sixteen crates publish in the same order as 0.6.0. This release breaks some public APIs; see [Breaking changes](#breaking-changes). Minimum Rust version remains **1.95**. 0.7.0 is a 0.y release, not a 1.0 stability promise.
+Workspace 0.7.0. The same sixteen crates publish in the same order as 0.6.0. This release breaks some public APIs; see [Breaking changes](#breaking-changes-1). Minimum Rust version remains **1.95**. 0.7.0 is a 0.y release, not a 1.0 stability promise.
 
 ### Glass components
 

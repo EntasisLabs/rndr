@@ -449,9 +449,7 @@ fn from_lanes([r, g, b, a]: [f32; 4]) -> Color {
 }
 
 fn gradient_ends(gradient: &mut Gradient) -> &mut Vec<crate::decor::GradientStop> {
-    match gradient {
-        Gradient::Linear { stops, .. } | Gradient::Radial { stops, .. } => stops,
-    }
+    gradient.stops_mut()
 }
 
 /// Copy every bound value into its component. Runs on every frame, full or

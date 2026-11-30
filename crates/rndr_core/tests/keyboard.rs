@@ -654,3 +654,37 @@ fn shortcut_text_uses_symbols_on_mac_and_words_elsewhere() {
     assert_eq!(map.shortcut("go", &[], Platform::Windows), "Ctrl+G M");
     assert_eq!(map.shortcut("missing", &[], Platform::Windows), "");
 }
+
+#[test]
+fn a_recording_focus_suspends_the_keymap_and_keeps_its_keys() {
+    let mut app = App::new();
+    app.world_mut().insert_resource(Focus::default());
+    let recorder = app.world_mut().spawn(Context::new("Recorder"));
+    let mut keymap = Keymap::default();
+    keymap.bind(KeyBinding::new("palette", [Keystroke::character('p')]));
+    app.world_mut().insert_resource(keymap);
+    let press = |app: &mut App| {
+        app.world_mut().resource_mut::<Input>().unwrap().keys =
+            vec![KeyEvent::character('p', Modifiers::new())];
+        rndr_core::apply_keymap(app.world_mut());
+    };
+    press(&mut app);
+    assert_eq!(
+        app.world().resource::<KeymapFired>().unwrap().actions,
+        vec!["palette".to_string()]
+    );
+    app.world_mut().insert(recorder, rndr_core::RecordsKeys);
+    app.world_mut().resource_mut::<Focus>().unwrap().entity = Some(recorder);
+    press(&mut app);
+    assert!(app
+        .world()
+        .resource::<KeymapFired>()
+        .unwrap()
+        .actions
+        .is_empty());
+    assert_eq!(
+        app.world().resource::<Input>().unwrap().keys.len(),
+        1,
+        "the key reaches the recorder"
+    );
+}

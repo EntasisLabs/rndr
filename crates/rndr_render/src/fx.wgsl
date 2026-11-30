@@ -8,7 +8,8 @@ struct U {
     size: vec4<f32>,
     // Wire data; see rndr_core::fx::Drawn.
     data: vec4<f32>,
-    // Mode (0 glow, 1 shimmer, 2 grain, 3 mesh), sRGB target, margin px.
+    // Mode (0 glow, 1 shimmer, 2 grain, 3 mesh, 4 colour field), sRGB
+    // target, margin px.
     mode: vec4<f32>,
 }
 @group(0) @binding(0) var<uniform> u: U;
@@ -54,6 +55,12 @@ fn node(p: vec2<f32>, corner: f32) -> f32 {
 fn coverage(p: vec2<f32>, corner: f32) -> f32 {
     return clamp(0.5 - node(p, corner), 0.0, 1.0);
 }
+// HSV (hue in degrees) to sRGB, then into the target's working space.
+fn hsv(h: f32, s: f32, v: f32) -> vec3<f32> {
+    let k = (vec3<f32>(5.0, 3.0, 1.0) + vec3<f32>(h / 60.0)) % vec3<f32>(6.0);
+    let c = v - v * s * clamp(min(k, vec3<f32>(4.0) - k), vec3<f32>(0.0), vec3<f32>(1.0));
+    return select(c, srgb_to_linear(c), u.mode.y > 0.5);
+}
 fn hash(p: vec2<f32>) -> f32 {
     return fract(sin(dot(p, vec2<f32>(127.1, 311.7))) * 43758.5453);
 }
@@ -97,6 +104,15 @@ fn hash(p: vec2<f32>) -> f32 {
         if (a <= 0.002) { discard; }
         let tone = select(vec3<f32>(0.0), vec3<f32>(1.0), v > 0.0);
         return vec4<f32>(tone * a, a);
+    }
+    if (mode == 4u) {
+        // Colour field: exact HSV per pixel, so the picked colour is the one
+        // under the pointer. Square: saturation across, value down.
+        let cov = coverage(p, d.z);
+        if (cov <= 0.0) { discard; }
+        let uv = clamp((p - u.rect.xy) / max(u.rect.zw, vec2<f32>(1.0)), vec2<f32>(0.0), vec2<f32>(1.0));
+        let c = select(hsv(d.x, uv.x, 1.0 - uv.y), hsv(uv.x * 360.0, 1.0, 1.0), d.y > 0.5);
+        return vec4<f32>(c * cov, cov);
     }
     // Mesh gradient: three drifting colour points, blended by inverse
     // distance in linear light over a gently warped field.

@@ -113,7 +113,11 @@ fn main() {
         .expect("code role");
     let text = world.get::<Label>(code).unwrap().text.clone();
     assert!(text.starts_with("fn main()"), "{text}");
-    let theme = MarkdownTheme::default();
+    let theme = world
+        .resource::<UiTheme>()
+        .cloned()
+        .unwrap_or_default()
+        .markdown_theme();
     let spans = &world.get::<Spans>(code).unwrap().runs;
     let slice = |span: &TextSpan| text.get(span.start..span.end);
     assert!(

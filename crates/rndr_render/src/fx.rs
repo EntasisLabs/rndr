@@ -27,6 +27,7 @@ impl FxGpu {
             rndr_core::fx::SHIMMER => 1.0,
             rndr_core::fx::GRAIN => 2.0,
             rndr_core::fx::MESH_GRADIENT => 3.0,
+            rndr_core::fx::COLOR_FIELD => 4.0,
             _ => return,
         };
         if site.data.iter().any(|v| !v.is_finite()) {

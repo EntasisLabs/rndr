@@ -44,6 +44,13 @@ resource, the same tree falls back to opaque surfaces.
 | ![Progress bars, rings and shimmering skeletons, glass and solid](docs/images/feedback.png) | ![Mesh gradient with grain, and a glowing button](docs/images/effects.png) |
 | ![Combobox, hover card and stacked toasts](docs/images/overlays.png) | ![The workspace with reduced transparency](docs/images/workspace-reduced.png) |
 
+Filters compose in order on a node's own pixels (`Filters`) or on whatever is
+behind it (`BackdropFilters`): duotone, halftone, Bayer dither, pixelate, CRT
+scanlines, chromatic aberration, desaturate and tint. Patterns are anchored to
+the node and follow its rounded corners.
+
+![The same card through each filter, a duotone-then-halftone chain, and a CRT backdrop panel](docs/images/filters.png)
+
 The workspace above is a handful of mounts. The host owns selection and decides
 what each event means:
 
@@ -111,7 +118,7 @@ native development libraries used by winit/wgpu and fontconfig; the repository's
 [CI configuration](.github/workflows/ci.yml) records the build packages. Runtime
 capabilities also depend on the desktop session and available graphics backend.
 
-**Release 0.7.0** publishes sixteen crates, in order: `rndr_core`, `rndr-flow`,
+**Release 0.8.0** publishes sixteen crates, in order: `rndr_core`, `rndr-flow`,
 `rndr_paint`, `rndr_std`, `rndr_term`, `rndr_ui`, `rndr_app`, `rndr_liquid`,
 `rndr_chart`, `rndr_liquid_ui`, `rndr_canvas`, `rndr_canvas_ui`, `rndr_render`,
 `rndr_media`, `rndr_browser`, and `rndr`. Optional facade features `ui`,
@@ -243,6 +250,12 @@ available, but observation still requires an explicit application-session opt-in
 | Badges, keybinds and separators | `cargo run -p rndr --example display_pieces --features ui` |
 | Combobox, hover cards and toasts | `cargo run -p rndr --example overlay_components --features ui` |
 | Built-in effects | `cargo run -p rndr --example fx_gallery --features ui` |
+| Staggered motion and rolling numbers | `cargo run -p rndr --example motion_choreo --features ui` |
+| Avatars, shortcut recorders and text areas | `cargo run -p rndr --example people_and_forms --features ui` |
+| Colour picker and colour well | `cargo run -p rndr --example color_picker --features ui` |
+| Image zoom and pan | `cargo run -p rndr --example image_zoom --features ui` |
+| Composable image filters | `cargo run -p rndr --example filter_gallery --features ui` |
+| Tiled pane workspace | `cargo run -p rndr --example workspace_panes --features ui` |
 
 ## Features
 
@@ -341,9 +354,10 @@ native-platform acceptance are different things:
   size, keyframe and press motion in a window;
   `cargo run -p rndr --example scroll_motion --features parley` shows scrolling
   motion and flights.
-- **Decorations:** `Corners` (per-corner radii), `Gradient` (linear at any angle or
-  radial, multi-stop), `Shadows` (outer and inset box shadows with offset, blur and
-  spread) and `BorderSides` (per-side widths, optional dash) on any laid-out entity.
+- **Decorations:** `Corners` (per-corner radii), `Gradient` (linear at any angle,
+  radial or conic, multi-stop), `Shadows` (outer and inset box shadows with offset, blur and
+  spread), `BorderSides` (per-side widths, optional dash) and `BorderGradient` (a
+  gradient border, optionally spinning) on any laid-out entity.
   They are drawn analytically on the quad pipeline, with no offscreen passes.
   `cargo run -p rndr --example decor_gallery -- out.png` renders a gallery.
 - **Rounded and soft clips:** `ClipRounded` masks an entity and its subtree to its
@@ -510,7 +524,7 @@ native-platform acceptance are different things:
   compositor presentation, or native screen-reader/IME certification.
 - **Pen input:** the pen probe is a hardware-validation spike, not a supported,
   cross-platform tablet API.
-- **Publishing:** 0.7.0 publishes `rndr_core`, `rndr-flow`, `rndr_paint`, `rndr_std`, `rndr_term`, `rndr_ui`, `rndr_app`, `rndr_liquid`, `rndr_chart`, `rndr_liquid_ui`, `rndr_canvas`, `rndr_canvas_ui`, `rndr_render`, `rndr_media`, `rndr_browser`, and `rndr`. The facade's optional `chart`, `liquid`, `canvas`, `media` and `browser` features version-depend on those crates, so they are packaged before the facade. `rndr-flow` is a separate optional dependency with no facade feature. Examples stay unpublished. This tree does not upload. See [package policy](docs/ui-status.md#package-policy).
+- **Publishing:** 0.8.0 publishes `rndr_core`, `rndr-flow`, `rndr_paint`, `rndr_std`, `rndr_term`, `rndr_ui`, `rndr_app`, `rndr_liquid`, `rndr_chart`, `rndr_liquid_ui`, `rndr_canvas`, `rndr_canvas_ui`, `rndr_render`, `rndr_media`, `rndr_browser`, and `rndr`. The facade's optional `chart`, `liquid`, `canvas`, `media` and `browser` features version-depend on those crates, so they are packaged before the facade. `rndr-flow` is a separate optional dependency with no facade feature. Examples stay unpublished. This tree does not upload. See [package policy](docs/ui-status.md#package-policy).
 
 ## Documentation
 

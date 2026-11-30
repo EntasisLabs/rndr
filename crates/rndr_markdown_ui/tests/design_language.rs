@@ -86,6 +86,22 @@ fn document_pairs_pass_in_all_palettes() {
                     );
                 }
             }
+            let syntax = theme.markdown_theme().code_palette();
+            for (name, ink) in [
+                ("keyword", syntax.keyword),
+                ("type", syntax.type_name),
+                ("function", syntax.function),
+                ("string", syntax.string),
+                ("number", syntax.number),
+                ("comment", syntax.comment),
+                ("meta", syntax.meta),
+                ("deleted", syntax.deleted),
+            ] {
+                assert!(
+                    ratio(ink, theme.color(CodeFill)) >= 4.5,
+                    "{appearance:?} {contrast:?} syntax {name}/CodeFill"
+                );
+            }
         }
     }
 }
