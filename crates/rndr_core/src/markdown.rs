@@ -268,9 +268,33 @@ pub struct MarkdownTheme {
     pub number: Color,
     /// Comment tokens. Used when the `highlight` feature is on.
     pub comment: Color,
+    /// Type names. Used when the `highlight` feature is on.
+    pub type_name: Color,
+    /// Function names. Used when the `highlight` feature is on.
+    pub function: Color,
+    /// Attributes, macros, decorators, tags and keys. Used when the
+    /// `highlight` feature is on.
+    pub meta: Color,
+    /// Removed diff lines (added lines use [`Self::string`]). Used when the
+    /// `highlight` feature is on.
+    pub deleted: Color,
 }
 
 impl MarkdownTheme {
+    /// Fenced-code token colours from this theme.
+    pub fn code_palette(&self) -> crate::CodePalette {
+        crate::CodePalette {
+            keyword: self.keyword,
+            type_name: self.type_name,
+            function: self.function,
+            string: self.string,
+            number: self.number,
+            comment: self.comment,
+            meta: self.meta,
+            deleted: self.deleted,
+        }
+    }
+
     /// Pane, text, body, caret, and seam from `theme`, with fixed accents.
     pub fn from_theme(theme: &Theme) -> Self {
         Self {
@@ -3867,7 +3891,7 @@ impl<'a> Builder<'a> {
             };
         if keep {
             let spans = if matches!(kind, MarkdownKind::Code) {
-                code_spans(&self.buf, self.theme)
+                fence_spans(&self.buf, &self.language, self.theme)
             } else {
                 std::mem::take(&mut self.spans)
             };
@@ -3990,23 +4014,30 @@ impl InlineStyle {
     }
 }
 
-fn code_spans(text: &str, theme: &MarkdownTheme) -> Vec<TextSpan> {
+/// Token colours for a fenced block whose info string is `info`.
+fn fence_spans(text: &str, info: &str, theme: &MarkdownTheme) -> Vec<TextSpan> {
     #[cfg(feature = "highlight")]
     {
-        highlight_code(text, theme)
+        crate::code_spans(
+            text,
+            crate::CodeLanguage::from_info(info),
+            &theme.code_palette(),
+        )
     }
     #[cfg(not(feature = "highlight"))]
     {
-        let _ = (text, theme);
+        let _ = (text, info, theme);
         Vec::new()
     }
 }
 
-/// Token colors for source code, using [`MarkdownTheme::default`].
+/// Token colors for source code in an unknown language, using
+/// [`MarkdownTheme::default`]: keywords, types, function names, strings,
+/// numbers, constants and line or block comments. [`crate::code_spans`]
+/// takes a [`crate::CodeLanguage`] and palette.
 ///
-/// Keywords, strings, numbers and line or block comments. Fenced markdown
-/// still applies these colors only when the `highlight` feature is on.
-/// A Liquid code block calls this directly so the colors are always there.
+/// Fenced markdown still applies token colors only when the `highlight`
+/// feature is on.
 ///
 /// ```
 /// use rndr_core::code_token_spans;
@@ -4014,116 +4045,7 @@ fn code_spans(text: &str, theme: &MarkdownTheme) -> Vec<TextSpan> {
 /// assert!(spans.iter().any(|span| &"fn x() {}"[span.start..span.end] == "fn"));
 /// ```
 pub fn code_token_spans(text: &str) -> Vec<TextSpan> {
-    highlight_code(text, &MarkdownTheme::default())
-}
-
-fn highlight_code(text: &str, theme: &MarkdownTheme) -> Vec<TextSpan> {
-    let mut spans = Vec::new();
-    let bytes = text.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'/') {
-            let start = i;
-            i += 2;
-            while i < bytes.len() && bytes[i] != b'\n' {
-                i += 1;
-            }
-            push_token(&mut spans, start, i, theme.comment);
-            continue;
-        }
-        if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
-            let start = i;
-            i += 2;
-            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
-                i += 1;
-            }
-            i = (i + 2).min(bytes.len());
-            push_token(&mut spans, start, i, theme.comment);
-            continue;
-        }
-        if bytes[i] == b'#'
-            && (i == 0 || bytes[i - 1].is_ascii_whitespace())
-            && bytes.get(i + 1) != Some(&b'[')
-        {
-            let start = i;
-            while i < bytes.len() && bytes[i] != b'\n' {
-                i += 1;
-            }
-            push_token(&mut spans, start, i, theme.comment);
-            continue;
-        }
-        if bytes[i] == b'"'
-            || (bytes[i] == b'\'' && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric()))
-        {
-            let quote = bytes[i];
-            let start = i;
-            i += 1;
-            while i < bytes.len() && bytes[i] != b'\n' {
-                if bytes[i] == b'\\' {
-                    i = (i + 2).min(bytes.len());
-                    continue;
-                }
-                if bytes[i] == quote {
-                    i += 1;
-                    break;
-                }
-                i += 1;
-            }
-            push_token(&mut spans, start, i, theme.string);
-            continue;
-        }
-        if bytes[i].is_ascii_digit() && (i == 0 || !bytes[i - 1].is_ascii_alphabetic()) {
-            let start = i;
-            i += 1;
-            while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'.') {
-                i += 1;
-            }
-            push_token(&mut spans, start, i, theme.number);
-            continue;
-        }
-        if bytes[i].is_ascii_alphabetic() || bytes[i] == b'_' {
-            let start = i;
-            i += 1;
-            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
-                i += 1;
-            }
-            let word = &text[start..i];
-            if is_keyword(word) {
-                push_token(&mut spans, start, i, theme.keyword);
-            }
-            continue;
-        }
-        i += 1;
-    }
-    spans
-}
-
-fn push_token(spans: &mut Vec<TextSpan>, start: usize, end: usize, color: Color) {
-    if end <= start {
-        return;
-    }
-    if let Some(last) = spans.last_mut() {
-        if last.end == start
-            && last.color == color
-            && last.highlight.is_none()
-            && last.weight.is_none()
-            && !last.italic
-        {
-            last.end = end;
-            return;
-        }
-    }
-    spans.push(TextSpan::new(start, end, color));
-}
-
-fn is_keyword(word: &str) -> bool {
-    const KEYWORDS: &[&str] = &[
-        "as", "async", "await", "break", "class", "const", "continue", "def", "else", "enum",
-        "false", "fn", "for", "from", "function", "if", "impl", "import", "in", "let", "loop",
-        "match", "mod", "mut", "pub", "return", "self", "struct", "trait", "true", "type", "use",
-        "var", "where", "while", "yield",
-    ];
-    KEYWORDS.binary_search(&word).is_ok()
+    crate::code_spans(text, None, &MarkdownTheme::default().code_palette())
 }
 
 fn commit_len(source: &str) -> usize {

@@ -958,12 +958,19 @@ impl Cx<'_> {
                 }
                 let s = self.surface(parent);
                 if let Ok(code) = text(self.world, s, &p.source, Typography::Code) {
-                    self.world.insert(
-                        code,
-                        Spans {
-                            runs: code_token_spans(&p.source),
-                        },
-                    );
+                    let palette = self
+                        .world
+                        .resource::<rndr_ui::UiTheme>()
+                        .cloned()
+                        .unwrap_or_default()
+                        .markdown_theme()
+                        .code_palette();
+                    let language = p.lang.as_deref().and_then(CodeLanguage::from_info);
+                    let runs = match language {
+                        Some(_) => code_spans(&p.source, language, &palette),
+                        None => code_token_spans(&p.source),
+                    };
+                    self.world.insert(code, Spans { runs });
                     self.world.insert(code, AccessMark(AccessRole::Code));
                     self.world.insert(
                         code,

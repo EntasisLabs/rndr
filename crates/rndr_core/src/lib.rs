@@ -152,6 +152,7 @@ pub mod source_presentation;
 pub mod source_projection;
 /// Normalized directed multi-selections and visual rectangular selection policy.
 pub mod source_selection;
+mod syntax;
 pub use scrollbar::{
     apply_scrollbars, scrollbar_dragging, scrollbar_geometry, set_scrollbar_value, Scrollbar,
     ScrollbarGeometry,
@@ -308,6 +309,7 @@ pub use secure::{mask as secure_mask, Secure};
 pub use selectable::{
     selectable_input, Selectable, SelectablePlugin, MULTI_PRESS_INTERVAL, MULTI_PRESS_SLOP,
 };
+pub use syntax::{code_spans, code_tokens, CodeLanguage, CodePalette, CodeToken};
 pub use timing::{FrameStage, FrameTimings, NativeFrameTiming, TimingSummary};
 mod popup;
 pub use app_menu::{

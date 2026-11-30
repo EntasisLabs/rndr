@@ -78,10 +78,14 @@ impl UiTheme {
             header: self.color(Token::Raised),
             accent: self.color(Token::Accent),
             on_accent: self.color(Token::OnAccent),
-            keyword: self.color(Token::InfoText),
-            string: self.color(Token::SuccessText),
-            number: self.color(Token::WarningText),
+            keyword: self.color(Token::HuePurple),
+            string: self.color(Token::HueGreen),
+            number: self.color(Token::HueOrange),
             comment: self.color(Token::Secondary),
+            type_name: self.color(Token::HueYellow),
+            function: self.color(Token::HueBlue),
+            meta: self.color(Token::HuePink),
+            deleted: self.color(Token::HueRed),
         }
     }
 }

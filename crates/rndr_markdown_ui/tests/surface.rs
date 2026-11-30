@@ -1252,3 +1252,39 @@ fn editor_surface_is_not_this_mount() {
         .resource::<rndr_core::editing::SourceDocuments>()
         .is_none());
 }
+
+#[test]
+fn fenced_code_is_tinted_by_its_info_language_on_the_code_fill() {
+    let palette = Palette::default();
+    let source = "```rust\nlet quiet = true; // calm\n```\n";
+    let tree = rndr_markdown::parse(source);
+    let blocks = project(source, &tree, &palette);
+    let code = &blocks[0];
+    assert_eq!(code.text, "let quiet = true; // calm");
+    let ink = |word: &str| {
+        let at = code.text.find(word).unwrap();
+        code.spans
+            .iter()
+            .find(|span| span.start <= at && at < span.end)
+            .unwrap()
+            .color
+    };
+    assert_eq!(ink("let"), palette.syntax.keyword);
+    assert_eq!(ink("true"), palette.syntax.number);
+    assert_eq!(ink("// calm"), palette.syntax.comment);
+    assert_eq!(ink("quiet"), palette.text);
+    let mut at = 0;
+    for span in &code.spans {
+        assert_eq!(span.start, at, "runs tile the code body");
+        assert_eq!(span.family.as_deref(), Some("monospace"));
+        assert_eq!(span.highlight, Some(palette.code));
+        at = span.end;
+    }
+    assert_eq!(at, code.text.len());
+
+    let plain = "```\nlet quiet = true;\n```\n";
+    let tree = rndr_markdown::parse(plain);
+    let blocks = project(plain, &tree, &palette);
+    assert_eq!(blocks[0].spans.len(), 1, "no language stays one plain run");
+    assert_eq!(blocks[0].spans[0].color, palette.text);
+}

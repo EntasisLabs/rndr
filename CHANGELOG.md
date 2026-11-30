@@ -9,6 +9,21 @@
 - `Gradient::Conic` sweeps clockwise around a centre from a start angle, for fills and borders. `Gradient::sweep(colors)` builds a seamless loop, `Gradient::horizontal` a left-to-right pair, and `Gradient::stops`/`stops_mut` read stops of any kind.
 - Rings and fills draw analytically on the quad pipeline, one band per stop pair, with no offscreen passes. The `decor_gallery` example gains a row of gradient borders.
 
+### Code syntax highlighting
+
+- Fenced code in markdown views, the markdown editor and liquid code blocks is
+  tinted by its info string. `CodeLanguage::from_info` resolves Rust,
+  JavaScript/TypeScript, Python, Go, C/C++, Java/Kotlin/C#/Swift/Scala/Dart,
+  JSON, TOML/INI, YAML, shell, CSS, HTML/XML, SQL and diff, including common
+  aliases (`rs`, `ts`, `py`, `sh`, ...). Unknown or missing languages keep the
+  previous output.
+- `code_tokens` and `code_spans` classify keywords, types, functions, strings,
+  numbers/constants, comments, meta (attributes, macros, decorators, keys) and
+  diff insertions/deletions as ordered, disjoint, char-aligned ranges.
+- `MarkdownTheme` gains `type_name`, `function`, `meta` and `deleted` ink and
+  `code_palette()`; the UI theme maps token classes to the hue tokens, and every
+  class keeps 4.5:1 contrast on `CodeFill` in all four palettes.
+
 ### Pane workspace
 
 - `panes::PaneTree` is a host-owned model of tiled, tabbed panes with pure edits: `split`, `move_tab`, `reorder`, `select`, `close_tab` and `set_ratio`. An emptied pane collapses into its sibling. See [docs/panes.md](docs/panes.md).
