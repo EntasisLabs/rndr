@@ -964,7 +964,7 @@ fn draw_cue(world: &mut World, root: Entity, state: &WsState, theme: &crate::UiT
                     width: 2.0,
                 },
             );
-            world.insert(cue, Radius(10.0));
+            world.insert(cue, Radius(crate::Corner::Overlay.points()));
             world.insert(cue, CornerSmoothing::CONTINUOUS);
             world.remove::<Hidden>(cue);
         }

@@ -191,7 +191,7 @@ impl ImageZoomProps {
             image,
             size,
             max_zoom: 8.0,
-            radius: 0.0,
+            radius: Corner::Square.points(),
         }
     }
     /// Same viewer with a different zoom limit.

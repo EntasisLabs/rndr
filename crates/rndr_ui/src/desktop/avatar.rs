@@ -360,6 +360,7 @@ impl AvatarHandle {
 fn over(base: Color, tone: Color, amount: f32) -> Color {
     let mix = |a: f32, b: f32| a + (b - a) * amount;
     Color::rgb(
+        // design-lint: Interpolate the avatar tint and the surface supplied by the theme.
         mix(base.r, tone.r),
         mix(base.g, tone.g),
         mix(base.b, tone.b),

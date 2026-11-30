@@ -64,7 +64,7 @@ impl Hsv {
             let k = (n + h / 60.0).rem_euclid(6.0);
             v - v * s * k.min(4.0 - k).clamp(0.0, 1.0)
         };
-        Color::rgb(f(5.0), f(3.0), f(1.0))
+        Color::rgb(f(5.0), f(3.0), f(1.0)) // design-lint: Convert the picked HSV value to sRGB.
     }
 }
 
@@ -88,7 +88,7 @@ pub fn parse_color_hex(text: &str) -> Option<Color> {
     };
     let n = u32::from_str_radix(&full, 16).ok()?;
     let ch = |shift: u32| ((n >> shift) & 0xFF) as f32 / 255.0;
-    Some(Color::rgb(ch(16), ch(8), ch(0)))
+    Some(Color::rgb(ch(16), ch(8), ch(0))) // design-lint: Decode the typed hex colour.
 }
 
 /// A picker's colour changed. `source` is the control the host mounted: the
@@ -207,7 +207,7 @@ fn thumb(world: &mut World, root: Entity, parent: Entity, size: f32) -> Entity {
             offset: [0.0, 1.0],
             blur: 4.0,
             spread: 0.0,
-            color: Color::rgba(0.0, 0.0, 0.0, 0.35),
+            color: Color::rgba(0.0, 0.0, 0.0, 0.35), // design-lint: Thumb lift over any picked colour, not surface elevation.
             inset: false,
         }]),
     );
@@ -246,7 +246,7 @@ fn part(
             ..Layout::column()
         },
         Focusable,
-        Color::rgb(0.5, 0.5, 0.5),
+        Color::rgb(0.5, 0.5, 0.5), // design-lint: Neutral placeholder until the exact colour field paints.
     ));
     own(world, root, field, frame);
     world.insert(field, PartOf(root, kind));
@@ -334,7 +334,7 @@ fn build(world: &mut World, parent: Entity, id: UiId, value: Color) -> Entity {
         [pad, pad],
         "Saturation and brightness",
     );
-    world.insert(square, Radius(10.0));
+    world.insert(square, Radius(Corner::Overlay.points()));
     world.insert(square, CornerSmoothing::CONTINUOUS);
     world.insert(square, fx::ColorField::SaturationValue { hue: 0.0 });
     let square_thumb = thumb(world, root, square_frame, SQUARE_THUMB);
@@ -362,9 +362,10 @@ fn build(world: &mut World, parent: Entity, id: UiId, value: Color) -> Entity {
         },
     ));
     own(world, root, row, root);
-    let preview = world.spawn((box_size(28.0, 28.0),));
+    let preview_size = 28.0;
+    let preview = world.spawn((box_size(preview_size, preview_size),));
     own(world, root, preview, row);
-    world.insert(preview, Radius(14.0));
+    world.insert(preview, Radius(preview_size * 0.5));
     let hex = world.spawn((
         Layout {
             width: Size::Fill,
@@ -496,9 +497,10 @@ impl ColorWell {
                 );
                 world.insert(root, Focusable);
                 button(world, root, "rndr-ui:color-well", toggle_well);
-                let dot = world.spawn((box_size(22.0, 22.0), IgnorePointer));
+                let dot_size = 22.0;
+                let dot = world.spawn((box_size(dot_size, dot_size), IgnorePointer));
                 own(world, root, dot, root);
-                world.insert(dot, Radius(11.0));
+                world.insert(dot, Radius(dot_size * 0.5));
                 let text = world.spawn((
                     Layout {
                         width: Size::Hug,
@@ -780,7 +782,7 @@ fn sync_pickers(world: &mut World) {
             color: if focused && visible {
                 theme.color(Token::Focus)
             } else {
-                Color::rgb(1.0, 1.0, 1.0)
+                Color::rgb(1.0, 1.0, 1.0) // design-lint: A white thumb ring reads on every hue in either theme.
             },
             width: if focused && visible { 3.0 } else { 2.5 },
         };
@@ -810,7 +812,7 @@ fn sync_pickers(world: &mut World) {
             }),
         );
         world.insert(s.hex, theme.color(Token::Text).with_alpha(0.06));
-        world.insert(s.hex, Radius(8.0));
+        world.insert(s.hex, Radius(Corner::Group.points()));
         name(
             world,
             s.square,
