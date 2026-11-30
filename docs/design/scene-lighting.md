@@ -1,6 +1,6 @@
 # Scene lighting
 
-Status: L1 implemented (light-driven key and contact shadows, `light::Elevation`, `Prop::Elevation`, glass height). L2–L4 are proposals.
+Status: L1 implemented (light-driven key and contact shadows, `light::Elevation`, `Prop::Elevation`, glass height). L2 is delivered by L1's contact shadow. L3 implemented for glass (`light::Emissive`, glows as emitters, `light::Emitters`); spill onto plain surfaces is not. L4 is a proposal.
 
 ## Why
 

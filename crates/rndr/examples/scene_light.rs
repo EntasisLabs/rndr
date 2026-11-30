@@ -1,6 +1,7 @@
 //! Scene light: cards at increasing `Elevation` cast shadows away from one
 //! light, longer and softer the higher they sit; a glass card uses the same
-//! height. Click to move the light; cards lift on hover.
+//! height, and picks up the colour of the glowing orb beside it. Click to
+//! move the light; cards lift on hover.
 //!
 //! `--capture PATH` writes a 2x PNG with the default light; `--light X,Y`
 //! sets the light's direction first (e.g. `--light 0.5,-0.6`).
@@ -9,7 +10,7 @@ use rndr::motion::{self, Curve, Easing, Prop};
 use rndr::ui::{self, SurfaceAppearance, Token, Typography};
 use rndr::*;
 
-const W: f32 = 1000.;
+const W: f32 = 1120.;
 const H: f32 = 360.;
 const HEIGHTS: [f32; 4] = [2., 8., 20., 40.];
 
@@ -118,6 +119,23 @@ fn build(light: Option<[f32; 2]>) -> App {
     set_parent(w, glass, root);
     ui::text(w, glass, "Glass 20 pt", Typography::Emphasis).unwrap();
     cards.push((glass, 20.));
+    // A glowing orb lights the glass beside it in its own colour.
+    let orb = w.spawn((
+        Layout {
+            width: Size::Px(44.),
+            height: Size::Px(44.),
+            ..Layout::column()
+        },
+        Radius(22.),
+        Color::rgb(1.0, 0.35, 0.75),
+        rndr::fx::Glow::new(Color::rgb(1.0, 0.3, 0.75))
+            .radius(24.)
+            .intensity(0.9),
+        rndr::light::Emissive::new(Color::rgb(1.0, 0.25, 0.7))
+            .intensity(1.6)
+            .radius(160.),
+    ));
+    set_parent(w, orb, root);
     w.insert_resource(Cards(cards));
     app.add_system(Schedule::Update, update);
     app

@@ -6,7 +6,8 @@
 
 - `light::Elevation(points)` gives a node a height above the surface below. It casts a soft key shadow away from the scene light (the `LightEnvironment` resource), longer, softer and fainter the higher it sits, plus a tight contact shadow under its edge that fades as it lifts. Moving the light moves every shadow. Glass with an `Elevation` uses it as its height, so its own cast shadow agrees and no box shadow is doubled. Authored `Shadows` still draw, under these; without an `Elevation` nothing changes. See [docs/design/scene-lighting.md](docs/design/scene-lighting.md).
 - `motion::Prop::Elevation` animates height, so a lifted or dragged card's shadow grows continuously. `Material::elevation` sets glass height directly.
-- `scene_light` example: cards at four heights and a glass card under one light; hover lifts a card, click moves the light.
+- `light::Emissive { color, intensity, radius }` and `fx::Glow` light nearby glass: each frame the strongest 8 become point lights (`light::Emitters`), and glass takes on their colour as a faint wash plus a brighter band along the rim facing each light. Positions come from layout; a light inside a transformed parent uses its untransformed place.
+- `scene_light` example: cards at four heights, a glass card and a glowing orb that tints it, under one light; hover lifts a card, click moves the light.
 
 ### Transitions
 

@@ -1,6 +1,7 @@
 // One live backdrop, bounded declarative rounded participants. Foreground is rendered AFTER this pass.
 struct Surface { rect: vec4<f32>, extra: vec4<f32> }
-struct U { rect: vec4<f32>, size: vec4<f32>, material: vec4<f32>, shape:vec4<f32>, optics:vec4<f32>, absorption:vec4<f32>, light:vec4<f32>, surfaces: array<Surface,16> }
+// lights: 8 point lights, each [centre, reach (logical points), strength] then [rgb, active].
+struct U { rect: vec4<f32>, size: vec4<f32>, material: vec4<f32>, shape:vec4<f32>, optics:vec4<f32>, absorption:vec4<f32>, light:vec4<f32>, surfaces: array<Surface,16>, lights: array<vec4<f32>,16> }
 @group(0) @binding(0) var<uniform> u: U;
 @group(0) @binding(1) var back: texture_2d<f32>;
 @group(0) @binding(2) var smp: sampler;
@@ -123,9 +124,32 @@ fn node_glass(screen:vec2<f32>, local:vec2<f32>, sdf:f32)->vec4<f32> {
     let lip=pow(1.0-smoothstep(0.0,lip_px,-distance_px),2.0);
     let piped=lip*clamp((node_ior(0.0)-1.0)*2.0,0.0,1.0)*0.85;
     color=mix(color,vec3<f32>(1.0),piped*key_light(gradient/max(length(gradient),1e-4)));
+    // Emissive light from nearby glows: a faint wash over the slab and a
+    // stronger highlight on the rim that faces each light.
+    // The lit band runs a little way in from the edge, softer than the lip.
+    let band=1.0-smoothstep(0.0,14.0*u.size.z,-distance_px);
+    color=color+emitted(screen,gradient/max(length(gradient),1e-4),max(lip,band*band));
     let alpha=coverage*opacity;
     // Antialiased silhouette: glass over the shadowed backdrop.
     return vec4<f32>(color*alpha,alpha+shade*opacity*(1.0-coverage));
+}
+
+// Tinted light from the frame's point lights at `p` (logical points). `out`
+// is the outward slab normal in screen space; `rim` weights the silhouette.
+fn emitted(p:vec2<f32>, out:vec2<f32>, rim:f32)->vec3<f32> {
+    var sum=vec3<f32>(0.0);
+    for (var i=0u; i<8u; i=i+1u) {
+        let a=u.lights[2u*i];
+        let c=u.lights[2u*i+1u];
+        if (c.w<0.5) { continue; }
+        let d=a.xy-p;
+        let dist=length(d);
+        let reach=max(a.z,1.0);
+        let fall=a.w/(1.0+4.0*(dist/reach)*(dist/reach));
+        let facing=clamp(dot(d/max(dist,1e-3),out),0.0,1.0);
+        sum=sum+c.rgb*fall*(0.16+rim*facing*0.9);
+    }
+    return sum;
 }
 
 // Node glass slot data: dome (logical points), dispersion, presence, mode.

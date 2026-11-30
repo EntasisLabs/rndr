@@ -86,6 +86,8 @@ pub(crate) struct OpticalGpu {
     uniform: Option<wgpu::Buffer>,
     pipes: HashMap<(wgpu::TextureFormat, u32), Pipelines>,
     scratch: Option<Scratch>,
+    /// This frame's point lights, in logical points and sRGB.
+    lights: Vec<rndr_core::light::PointLight>,
 }
 // SAFETY: wgpu's WebGPU handles are `!Send` only because they hold `Rc`s;
 // wasm32-unknown-unknown without atomics runs this on its single thread.
@@ -224,6 +226,13 @@ impl GpuEffect for OpticalMaterialEffect {
 }
 
 impl OpticalGpu {
+    /// Point lights for the glass drawn this frame.
+    pub(crate) fn set_lights(&mut self, lights: &[rndr_core::light::PointLight]) {
+        self.lights.clear();
+        self.lights
+            .extend_from_slice(&lights[..lights.len().min(rndr_core::light::MAX_EMITTERS)]);
+    }
+
     pub(crate) fn draw_material(
         &mut self,
         cx: &mut EffectContext<'_>,
@@ -363,6 +372,42 @@ impl OpticalGpu {
                 ]);
             } else {
                 values.extend([0.0; 8]);
+            }
+        }
+        // Point lights: centre, reach (logical points, like the shader's
+        // `screen`) and strength, then
+        // colour in the target's working space.
+        let linear = |c: f32| {
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        let srgb = site.format.is_srgb();
+        for i in 0..rndr_core::light::MAX_EMITTERS {
+            match self.lights.get(i) {
+                Some(l) => {
+                    let ch = |c: f32| {
+                        let c = c.clamp(0.0, 1.0);
+                        if srgb {
+                            linear(c)
+                        } else {
+                            c
+                        }
+                    };
+                    values.extend([
+                        l.center[0],
+                        l.center[1],
+                        l.radius,
+                        l.intensity,
+                        ch(l.color.r),
+                        ch(l.color.g),
+                        ch(l.color.b),
+                        1.0,
+                    ]);
+                }
+                None => values.extend([0.0; 8]),
             }
         }
         let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();

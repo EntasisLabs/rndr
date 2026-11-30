@@ -90,3 +90,80 @@ fn a_higher_card_casts_a_farther_shadow() {
     let (h, l) = (page(&high, 100, 160), page(&low, 100, 160));
     assert!(h < l - 4, "farther: {h} vs {l}");
 }
+
+/// A glass card at (40, 60) 80×80 on the page; optionally a red emissive
+/// square to its right.
+fn glass_scene(emit: bool) -> RgbaImage {
+    let mut sim = Sim::new();
+    sim.world().insert_resource(Viewport::new(240.0, 200.0));
+    let root = sim.world().spawn((
+        Layout {
+            width: Size::Fill,
+            height: Size::Fill,
+            ..Layout::column()
+        },
+        PAGE,
+    ));
+    let glass = sim.world().spawn((
+        Layout {
+            width: Size::Px(80.0),
+            height: Size::Px(80.0),
+            ..Layout::column()
+        },
+        Absolute {
+            left: Some(40.0),
+            top: Some(60.0),
+            ..Absolute::default()
+        },
+        rndr_core::Radius(16.0),
+        rndr_core::Material::glass(),
+    ));
+    set_parent(sim.world(), glass, root);
+    if emit {
+        let lamp = sim.world().spawn((
+            Layout {
+                width: Size::Px(30.0),
+                height: Size::Px(30.0),
+                ..Layout::column()
+            },
+            Absolute {
+                left: Some(150.0),
+                top: Some(85.0),
+                ..Absolute::default()
+            },
+            Color::rgb(1.0, 0.1, 0.1),
+            rndr_core::light::Emissive::new(Color::rgb(1.0, 0.0, 0.0)).intensity(1.5),
+        ));
+        set_parent(sim.world(), lamp, root);
+    }
+    sim.update();
+    let mut exporter = match Exporter::new() {
+        Ok(exporter) => exporter,
+        Err(ExportError::NoAdapter) => panic!("no graphics adapter"),
+        Err(err) => panic!("{err}"),
+    };
+    let frame = rndr_paint::frame(&mut sim.app);
+    exporter
+        // At 2x: light positions must agree with the shader at any scale.
+        .render_frame(Some(sim.world()), &frame, 480, 400, 2.0)
+        .expect("render")
+}
+
+fn rgb(image: &RgbaImage, x: u32, y: u32) -> [i32; 3] {
+    let i = ((y * image.width + x) * 4) as usize;
+    [0, 1, 2].map(|c| i32::from(image.rgba[i + c]))
+}
+
+#[test]
+fn glass_picks_up_a_nearby_emitters_colour_on_the_facing_rim() {
+    let plain = glass_scene(false);
+    let lit = glass_scene(true);
+    // Just inside the glass's right rim, level with the lamp.
+    let (p, l) = (rgb(&plain, 236, 200), rgb(&lit, 236, 200));
+    let redder = (l[0] - l[1]) - (p[0] - p[1]);
+    assert!(redder > 15, "rim tinted toward the lamp: {p:?} → {l:?}");
+    // The far rim gets much less.
+    let (pf, lf) = (rgb(&plain, 84, 200), rgb(&lit, 84, 200));
+    let far = (lf[0] - lf[1]) - (pf[0] - pf[1]);
+    assert!(far < redder / 2, "far rim {far} vs near {redder}");
+}
