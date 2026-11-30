@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Gradient borders
+
+- `BorderGradient` paints an entity's border with a `Gradient` instead of one colour. The ring comes from its `BorderSides` (per-side widths and dash kept) or its `Border` width, follows `Corners`/`Radius` and corner smoothing, and the gradient spans the box, so linear gradients run edge to edge. Only the ring is painted; layout and hit testing are unchanged.
+- `BorderGradient::spinning(period)` turns the gradient once every `period` seconds, a rotating highlight; it keeps frames coming only while shown and holds still under reduced motion.
+- `Gradient::Conic` sweeps clockwise around a centre from a start angle, for fills and borders. `Gradient::sweep(colors)` builds a seamless loop, `Gradient::horizontal` a left-to-right pair, and `Gradient::stops`/`stops_mut` read stops of any kind.
+- Rings and fills draw analytically on the quad pipeline, one band per stop pair, with no offscreen passes. The `decor_gallery` example gains a row of gradient borders.
+
 ### Pane workspace
 
 - `panes::PaneTree` is a host-owned model of tiled, tabbed panes with pure edits: `split`, `move_tab`, `reorder`, `select`, `close_tab` and `set_ratio`. An emptied pane collapses into its sibling. See [docs/panes.md](docs/panes.md).

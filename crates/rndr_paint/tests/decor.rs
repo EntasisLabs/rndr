@@ -4,7 +4,7 @@ use rndr_core::{
     set_parent, App, Border, BorderSides, ClipRounded, Color, Corners, Entity, Gradient, Layout,
     Shadow, Shadows, Size, Viewport,
 };
-use rndr_paint::{frame, QuadKind, QuadShape};
+use rndr_paint::{frame, Band, BandAxis, QuadKind, QuadShape};
 
 fn boxed(app: &mut App, w: f32, h: f32, color: Color) -> Entity {
     app.world_mut().spawn((
@@ -146,4 +146,72 @@ fn clip_rounded_masks_the_subtree_and_inner_masks_win() {
     let nested = quads[3].shape.round_clip.expect("inner mask");
     assert_eq!(nested.corners, [2.0; 4]);
     assert_eq!(nested.rect, quads[3].rect);
+}
+
+#[test]
+fn a_gradient_border_replaces_the_stroke_with_one_ring_band_per_stop_pair() {
+    let (mut app, tile) = scene();
+    let red = Color::rgb(1.0, 0.0, 0.0);
+    let gold = Color::rgb(1.0, 0.8, 0.0);
+    let blue = Color::rgb(0.0, 0.0, 1.0);
+    let world = app.world_mut();
+    world.insert(
+        tile,
+        Border {
+            color: Color::rgb(0.0, 0.0, 0.0),
+            width: 3.0,
+        },
+    );
+    world.insert(tile, rndr_core::Corners([8.0; 4]));
+    world.insert(
+        tile,
+        rndr_core::BorderGradient::new(rndr_core::Gradient::Conic {
+            center: [0.5, 0.5],
+            angle: 0.0,
+            stops: vec![
+                rndr_core::GradientStop::new(0.0, red),
+                rndr_core::GradientStop::new(0.5, gold),
+                rndr_core::GradientStop::new(1.0, blue),
+            ],
+        }),
+    );
+    let painted = frame(&mut app);
+    assert!(painted.draws.is_empty(), "no path stroke for the border");
+    let quads = &painted.quads;
+    assert_eq!(quads.len(), 4, "{quads:#?}");
+    let axis = BandAxis::Conic {
+        center: [20.0, 20.0],
+        angle: 0.0,
+    };
+    assert_eq!(quads[2].color, red);
+    assert_eq!(
+        quads[2].shape.kind,
+        QuadKind::RingBand {
+            widths: [3.0; 4],
+            dash: [0.0; 2],
+            band: Band {
+                axis,
+                range: [0.0, 0.5],
+                to: gold,
+                extend: [true, false],
+            },
+        }
+    );
+    assert_eq!(quads[3].color, gold);
+    assert!(matches!(
+        quads[3].shape.kind,
+        QuadKind::RingBand {
+            band: Band {
+                range: [0.5, 1.0],
+                extend: [false, true],
+                ..
+            },
+            ..
+        }
+    ));
+    assert_eq!(quads[3].shape.corners, Some([8.0; 4]));
+
+    app.world_mut().remove::<rndr_core::BorderGradient>(tile);
+    let solid = frame(&mut app);
+    assert_eq!(solid.quads.len(), 2, "the stroke comes back as a path");
 }

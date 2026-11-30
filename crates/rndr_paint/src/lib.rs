@@ -199,6 +199,154 @@ pub enum QuadKind {
         /// Dash then gap; `[0, 0]` is solid.
         dash: [f32; 2],
     },
+    /// Conic gradient band; position is the clockwise angle around `center`
+    /// from `angle`, in turns.
+    Conic {
+        /// Center.
+        center: [f32; 2],
+        /// Radians clockwise from pointing up where position 0 starts.
+        angle: f32,
+        /// Positions this band covers.
+        range: [f32; 2],
+        /// Color at `range[1]`.
+        to: Color,
+        /// Paint below `range[0]` (first band) and above `range[1]` (last band).
+        extend: [bool; 2],
+    },
+    /// A [`Self::Ring`] painted with one gradient band instead of
+    /// [`Quad::color`] alone ([`rndr_core::BorderGradient`]).
+    RingBand {
+        /// Top, right, bottom, left.
+        widths: [f32; 4],
+        /// Dash then gap; `[0, 0]` is solid.
+        dash: [f32; 2],
+        /// The gradient band, [`Quad::color`] at `band.range[0]`.
+        band: Band,
+    },
+}
+
+/// One gradient band of a [`QuadKind::RingBand`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Band {
+    /// How position is measured.
+    pub axis: BandAxis,
+    /// Positions this band covers.
+    pub range: [f32; 2],
+    /// Color at `range[1]`.
+    pub to: Color,
+    /// Paint below `range[0]` (first band) and above `range[1]` (last band).
+    pub extend: [bool; 2],
+}
+
+/// Where a gradient [`Band`] measures position, in logical points.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum BandAxis {
+    /// 0 at `start` to 1 at `end`.
+    Linear {
+        /// Position 0.
+        start: [f32; 2],
+        /// Position 1.
+        end: [f32; 2],
+    },
+    /// Distance from `center` divided by `radius`.
+    Radial {
+        /// Center.
+        center: [f32; 2],
+        /// Distance at position 1.
+        radius: f32,
+    },
+    /// Clockwise turns around `center` from `angle` (radians from up).
+    Conic {
+        /// Center.
+        center: [f32; 2],
+        /// Start angle.
+        angle: f32,
+    },
+}
+
+impl Band {
+    /// The fill [`QuadKind`] for this band.
+    fn fill(self) -> QuadKind {
+        let Self {
+            range, to, extend, ..
+        } = self;
+        match self.axis {
+            BandAxis::Linear { start, end } => QuadKind::Linear {
+                start,
+                end,
+                range,
+                to,
+                extend,
+            },
+            BandAxis::Radial { center, radius } => QuadKind::Radial {
+                center,
+                radius,
+                range,
+                to,
+                extend,
+            },
+            BandAxis::Conic { center, angle } => QuadKind::Conic {
+                center,
+                angle,
+                range,
+                to,
+                extend,
+            },
+        }
+    }
+}
+
+/// `gradient` over `rect` as bands from each stop to the next, each with the
+/// colour at its start. `rotation` turns linear and conic gradients clockwise.
+fn gradient_bands(gradient: &rndr_core::Gradient, rect: Rect, rotation: f32) -> Vec<(Color, Band)> {
+    let finite = |v: f32| if v.is_finite() { v } else { 0.0 };
+    let axis = match gradient {
+        rndr_core::Gradient::Linear { angle, .. } => {
+            let angle = finite(*angle) + rotation;
+            let dir = [-angle.sin(), angle.cos()];
+            let half = (rect.w * dir[0].abs() + rect.h * dir[1].abs()) * 0.5;
+            let c = [rect.x + rect.w * 0.5, rect.y + rect.h * 0.5];
+            BandAxis::Linear {
+                start: [c[0] - dir[0] * half, c[1] - dir[1] * half],
+                end: [c[0] + dir[0] * half, c[1] + dir[1] * half],
+            }
+        }
+        rndr_core::Gradient::Radial { center, radius, .. } => BandAxis::Radial {
+            center: [rect.x + rect.w * center[0], rect.y + rect.h * center[1]],
+            radius: radius * rect.w.min(rect.h) * 0.5,
+        },
+        rndr_core::Gradient::Conic { center, angle, .. } => BandAxis::Conic {
+            center: [rect.x + rect.w * center[0], rect.y + rect.h * center[1]],
+            angle: finite(*angle) + rotation,
+        },
+    };
+    let mut stops: Vec<_> = gradient
+        .stops()
+        .iter()
+        .filter(|s| s.offset.is_finite())
+        .collect();
+    stops.sort_by(|a, b| a.offset.total_cmp(&b.offset));
+    let pairs: Vec<_> = match stops.len() {
+        0 => Vec::new(),
+        1 => vec![(stops[0], stops[0])],
+        _ => stops.windows(2).map(|w| (w[0], w[1])).collect(),
+    };
+    let last = pairs.len().saturating_sub(1);
+    pairs
+        .into_iter()
+        .enumerate()
+        .map(|(index, (from, to))| {
+            (
+                from.color,
+                Band {
+                    axis,
+                    range: [from.offset, to.offset.max(from.offset + 1.0e-6)],
+                    to: to.color,
+                    extend: [index == 0, index == last],
+                },
+            )
+        })
+        .collect()
 }
 
 /// One world frame, then the quads in points.
@@ -1251,7 +1399,9 @@ fn record_geometry(
     outline: bool,
 ) {
     if (outline
-        && (!world.has::<rndr_core::Border>(entity) || world.has::<rndr_core::BorderSides>(entity)))
+        && (!world.has::<rndr_core::Border>(entity)
+            || world.has::<rndr_core::BorderSides>(entity)
+            || world.has::<rndr_core::BorderGradient>(entity)))
         || (!outline
             && !world.has::<rndr_core::CrossMark>(entity)
             && !world.has::<rndr_core::CheckMark>(entity)
@@ -2078,60 +2228,8 @@ fn decor_quads(
         },
     };
     if let Some(gradient) = world.get::<rndr_core::Gradient>(entity) {
-        let (stops, axis) = match gradient {
-            rndr_core::Gradient::Linear { angle, stops } => {
-                let angle = if angle.is_finite() { *angle } else { 0.0 };
-                let dir = [-angle.sin(), angle.cos()];
-                let half = (rect.w * dir[0].abs() + rect.h * dir[1].abs()) * 0.5;
-                let c = [rect.x + rect.w * 0.5, rect.y + rect.h * 0.5];
-                (
-                    stops,
-                    Ok((
-                        [c[0] - dir[0] * half, c[1] - dir[1] * half],
-                        [c[0] + dir[0] * half, c[1] + dir[1] * half],
-                    )),
-                )
-            }
-            rndr_core::Gradient::Radial {
-                center,
-                radius,
-                stops,
-            } => (
-                stops,
-                Err((
-                    [rect.x + rect.w * center[0], rect.y + rect.h * center[1]],
-                    radius * rect.w.min(rect.h) * 0.5,
-                )),
-            ),
-        };
-        let mut stops: Vec<_> = stops.iter().filter(|s| s.offset.is_finite()).collect();
-        stops.sort_by(|a, b| a.offset.total_cmp(&b.offset));
-        let bands: Vec<_> = match stops.len() {
-            0 => Vec::new(),
-            1 => vec![(stops[0], stops[0])],
-            _ => stops.windows(2).map(|w| (w[0], w[1])).collect(),
-        };
-        let last = bands.len().saturating_sub(1);
-        for (index, (from, to)) in bands.into_iter().enumerate() {
-            let range = [from.offset, to.offset.max(from.offset + 1.0e-6)];
-            let extend = [index == 0, index == last];
-            let kind = match axis {
-                Ok((start, end)) => QuadKind::Linear {
-                    start,
-                    end,
-                    range,
-                    to: to.color,
-                    extend,
-                },
-                Err((center, radius)) => QuadKind::Radial {
-                    center,
-                    radius,
-                    range,
-                    to: to.color,
-                    extend,
-                },
-            };
-            decor.after.push(quad(rect, from.color, clip, radii, kind));
+        for (from, band) in gradient_bands(gradient, rect, 0.0) {
+            decor.after.push(quad(rect, from, clip, radii, band.fill()));
         }
     }
     if let Some(rndr_core::Shadows(list)) = world.get::<rndr_core::Shadows>(entity) {
@@ -2202,8 +2300,15 @@ fn push_border_ring(
     out: &mut Vec<Quad>,
     solid: [f32; 4],
 ) {
-    let Some(border) = world.get::<rndr_core::BorderSides>(entity).copied() else {
-        return;
+    let sides = world.get::<rndr_core::BorderSides>(entity).copied();
+    let gradient = world.get::<rndr_core::BorderGradient>(entity);
+    let (color, widths, dash) = match (sides, gradient) {
+        (Some(b), _) => (b.color, b.widths, b.dash.unwrap_or([0.0, 0.0])),
+        (None, Some(_)) => match world.get::<rndr_core::Border>(entity) {
+            Some(b) if b.width.is_finite() && b.width > 0.0 => (b.color, [b.width; 4], [0.0; 2]),
+            _ => return,
+        },
+        (None, None) => return,
     };
     let Some(rect) = world.get::<Rect>(entity).copied() else {
         return;
@@ -2216,18 +2321,32 @@ fn push_border_ring(
     let corners = world
         .get::<rndr_core::Corners>(entity)
         .map_or([radius; 4], |c| c.0);
-    let at = out.len();
-    push(out, rect, border.color, solid, clip, radius, 0);
-    if let Some(ring) = out.get_mut(at) {
-        ring.shape = QuadShape {
-            corners: Some(corners),
-            kind: QuadKind::Ring {
-                widths: border.widths,
-                dash: border.dash.unwrap_or([0.0, 0.0]),
-            },
-            round_clip: None,
-            smoothing: 0.0,
-        };
+    let mut ring = |color: Color, kind: QuadKind| {
+        let at = out.len();
+        push(out, rect, color, solid, clip, radius, 0);
+        if let Some(quad) = out.get_mut(at) {
+            quad.shape = QuadShape {
+                corners: Some(corners),
+                kind,
+                round_clip: None,
+                smoothing: 0.0,
+            };
+        }
+    };
+    let Some(gradient) = gradient else {
+        ring(color, QuadKind::Ring { widths, dash });
+        return;
+    };
+    let seconds = world
+        .resource::<rndr_core::Time>()
+        .map_or(0.0, |t| t.now.as_secs_f64());
+    let rotation = if rndr_core::motion::reduced_motion(world) {
+        0.0
+    } else {
+        gradient.rotation(seconds)
+    };
+    for (from, band) in gradient_bands(&gradient.gradient, rect, rotation) {
+        ring(from, QuadKind::RingBand { widths, dash, band });
     }
 }
 

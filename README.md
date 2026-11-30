@@ -353,9 +353,10 @@ native-platform acceptance are different things:
   size, keyframe and press motion in a window;
   `cargo run -p rndr --example scroll_motion --features parley` shows scrolling
   motion and flights.
-- **Decorations:** `Corners` (per-corner radii), `Gradient` (linear at any angle or
-  radial, multi-stop), `Shadows` (outer and inset box shadows with offset, blur and
-  spread) and `BorderSides` (per-side widths, optional dash) on any laid-out entity.
+- **Decorations:** `Corners` (per-corner radii), `Gradient` (linear at any angle,
+  radial or conic, multi-stop), `Shadows` (outer and inset box shadows with offset, blur and
+  spread), `BorderSides` (per-side widths, optional dash) and `BorderGradient` (a
+  gradient border, optionally spinning) on any laid-out entity.
   They are drawn analytically on the quad pipeline, with no offscreen passes.
   `cargo run -p rndr --example decor_gallery -- out.png` renders a gallery.
 - **Rounded and soft clips:** `ClipRounded` masks an entity and its subtree to its

@@ -11,6 +11,7 @@ impl Component for Corners {}
 impl Component for Gradient {}
 impl Component for Shadows {}
 impl Component for BorderSides {}
+impl Component for BorderGradient {}
 impl Component for ClipRounded {}
 impl Component for CornerSmoothing {}
 impl Component for ArcStroke {}
@@ -140,6 +141,17 @@ pub enum Gradient {
         /// At least one stop.
         stops: Vec<GradientStop>,
     },
+    /// Sweeps once around `center`, like CSS `conic-gradient`. Offset 0 starts
+    /// at `angle` and runs clockwise to 1 back at the start; repeat the first
+    /// colour as the last stop for a seamless loop.
+    Conic {
+        /// Center as a fraction of the box, `[0.5, 0.5]` is the middle.
+        center: [f32; 2],
+        /// Radians, clockwise, `0.0` = pointing up (12 o'clock).
+        angle: f32,
+        /// At least one stop.
+        stops: Vec<GradientStop>,
+    },
 }
 
 impl Gradient {
@@ -148,6 +160,52 @@ impl Gradient {
         Self::Linear {
             angle: 0.0,
             stops: vec![GradientStop::new(0.0, top), GradientStop::new(1.0, bottom)],
+        }
+    }
+
+    /// Two-stop gradient from `left` to `right`.
+    pub fn horizontal(left: Color, right: Color) -> Self {
+        Self::Linear {
+            angle: -std::f32::consts::FRAC_PI_2,
+            stops: vec![GradientStop::new(0.0, left), GradientStop::new(1.0, right)],
+        }
+    }
+
+    /// A seamless sweep around the middle through `colors`, evenly spaced,
+    /// closing back on the first. Empty `colors` paints nothing.
+    pub fn sweep(colors: impl IntoIterator<Item = Color>) -> Self {
+        let colors: Vec<Color> = colors.into_iter().collect();
+        let n = colors.len();
+        let mut stops: Vec<GradientStop> = colors
+            .iter()
+            .enumerate()
+            .map(|(i, c)| GradientStop::new(i as f32 / n.max(1) as f32, *c))
+            .collect();
+        if let Some(first) = colors.first() {
+            stops.push(GradientStop::new(1.0, *first));
+        }
+        Self::Conic {
+            center: [0.5, 0.5],
+            angle: 0.0,
+            stops,
+        }
+    }
+
+    /// The stops, in the order given.
+    pub fn stops(&self) -> &[GradientStop] {
+        match self {
+            Self::Linear { stops, .. } | Self::Radial { stops, .. } | Self::Conic { stops, .. } => {
+                stops
+            }
+        }
+    }
+
+    /// Mutable stops, in the order given.
+    pub fn stops_mut(&mut self) -> &mut Vec<GradientStop> {
+        match self {
+            Self::Linear { stops, .. } | Self::Radial { stops, .. } | Self::Conic { stops, .. } => {
+                stops
+            }
         }
     }
 }
@@ -215,6 +273,71 @@ impl BorderSides {
         self.dash = Some([dash, gap]);
         self
     }
+}
+
+/// Paints the entity's border with a gradient instead of a solid colour.
+///
+/// The ring is the entity's [`BorderSides`] (widths, dash and colour ignored
+/// in favour of the gradient's stops) or, without one, its [`crate::Border`]
+/// width. It follows [`Corners`] or [`crate::Radius`] and
+/// [`CornerSmoothing`]. The gradient spans the entity's box, so a linear
+/// gradient runs corner to corner and a [`Gradient::Conic`] sweeps around the
+/// middle. Without a border nothing is painted.
+///
+/// [`Self::spinning`] turns the gradient a full revolution every `period`
+/// seconds (a rotating highlight). Under reduced motion it holds still.
+/// Layout, hit testing and accessibility are unchanged.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BorderGradient {
+    /// Gradient over the entity's box, painted only inside the ring.
+    pub gradient: Gradient,
+    /// Seconds per clockwise revolution. `0.0` (or not finite) holds still.
+    pub period: f32,
+}
+
+impl BorderGradient {
+    /// A still gradient border.
+    pub fn new(gradient: Gradient) -> Self {
+        Self {
+            gradient,
+            period: 0.0,
+        }
+    }
+
+    /// The same border turning once every `period` seconds.
+    pub fn spinning(mut self, period: f32) -> Self {
+        self.period = period;
+        self
+    }
+
+    /// The border spins: a positive, finite period.
+    pub fn spins(&self) -> bool {
+        self.period.is_finite() && self.period > 0.0
+    }
+
+    /// Clockwise rotation in radians at `seconds` of app time; zero when still.
+    pub fn rotation(&self, seconds: f64) -> f32 {
+        if !self.spins() {
+            return 0.0;
+        }
+        let turns = (seconds / f64::from(self.period)).fract();
+        (turns * std::f64::consts::TAU) as f32
+    }
+}
+
+/// Some shown node has a spinning [`BorderGradient`] and motion is not reduced.
+pub(crate) fn animating(world: &crate::world::World) -> bool {
+    if crate::motion::reduced_motion(world) {
+        return false;
+    }
+    world
+        .entities_with::<BorderGradient>()
+        .into_iter()
+        .any(|e| {
+            world.get::<BorderGradient>(e).is_some_and(|b| b.spins())
+                && world.get::<crate::Rect>(e).is_some()
+                && crate::slot::shown(world, e)
+        })
 }
 
 /// Masks the entity and its descendants to its rounded rectangle, with an

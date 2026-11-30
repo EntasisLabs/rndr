@@ -222,38 +222,18 @@ fn paint(in: VsOut) -> vec4<f32> {
         }
         return vec4<f32>(in.color.rgb, in.color.a * alpha);
     }
-    if kind > 1.5 && kind < 3.5 {
-        var t: f32;
-        if kind < 2.5 {
-            let axis = in.shape.zw - in.shape.xy;
-            t = dot(px - in.shape.xy, axis) / max(dot(axis, axis), 1.0e-6);
-        } else {
-            t = length(px - in.shape.xy) / max(in.shape.z, 1.0e-6);
-        }
-        let c = band(t, in.color, in.color2, in.params);
+    if (kind > 1.5 && kind < 3.5) || (kind > 4.5 && kind < 5.5) {
+        let c = band(band_position(kind, px, in.shape), in.color, in.color2, in.params);
         return vec4<f32>(c.rgb, c.a * box_coverage(px, in.rect, in.corners, in.soft.z));
     }
+    if kind > 5.5 {
+        // Gradient ring: widths in `box_rect`, dash in `radius`/`glyph_atlas`.
+        let alpha = ring_alpha(px, in.rect, in.corners, in.box_rect, vec2<f32>(in.radius, in.glyph_atlas), in.soft.z);
+        let c = band(band_position(in.kind.y, px, in.shape), in.color, in.color2, in.params);
+        return vec4<f32>(c.rgb, c.a * alpha);
+    }
     if kind > 3.5 {
-        // Ring: outer box minus the box inset by top/right/bottom/left widths.
-        let w = in.shape;
-        let inner = vec4<f32>(in.rect.x + w.w, in.rect.y + w.x, in.rect.z - w.w - w.y, in.rect.w - w.x - w.z);
-        let inner_r = max(in.corners - vec4<f32>(max(w.w, w.x), max(w.x, w.y), max(w.y, w.z), max(w.z, w.w)), vec4<f32>(0.0));
-        var alpha = box_coverage(px, in.rect, in.corners, in.soft.z) * (1.0 - box_coverage(px, inner, inner_r, in.soft.z));
-        let period = in.params.x + in.params.y;
-        if in.params.x > 0.0 && period > 0.0 {
-            let local = px - in.rect.xy;
-            let edges = vec4<f32>(local.y, in.rect.z - local.x, in.rect.w - local.y, local.x);
-            let near = min(min(edges.x, edges.z), min(edges.y, edges.w));
-            var along: f32;
-            if near == edges.x || near == edges.z {
-                along = local.x;
-            } else {
-                along = local.y;
-            }
-            if fract(along / period) * period >= in.params.x {
-                alpha = 0.0;
-            }
-        }
+        let alpha = ring_alpha(px, in.rect, in.corners, in.shape, in.params.xy, in.soft.z);
         return vec4<f32>(in.color.rgb, in.color.a * alpha);
     }
     // RGB is already in the surface working space: linear on an sRGB target,
@@ -276,6 +256,45 @@ fn paint(in: VsOut) -> vec4<f32> {
         corner = box_coverage(px, in.rect, in.corners, in.soft.z);
     }
     return vec4<f32>(rgb, alpha * corner);
+}
+
+// Ring: outer box minus the box inset by top/right/bottom/left widths `w`,
+// with an optional dash and gap (`dash.x` > 0) measured along each edge.
+fn ring_alpha(px: vec2<f32>, rect: vec4<f32>, corners: vec4<f32>, w: vec4<f32>, dash: vec2<f32>, smoothing: f32) -> f32 {
+    let inner = vec4<f32>(rect.x + w.w, rect.y + w.x, rect.z - w.w - w.y, rect.w - w.x - w.z);
+    let inner_r = max(corners - vec4<f32>(max(w.w, w.x), max(w.x, w.y), max(w.y, w.z), max(w.z, w.w)), vec4<f32>(0.0));
+    var alpha = box_coverage(px, rect, corners, smoothing) * (1.0 - box_coverage(px, inner, inner_r, smoothing));
+    let period = dash.x + dash.y;
+    if dash.x > 0.0 && period > 0.0 {
+        let local = px - rect.xy;
+        let edges = vec4<f32>(local.y, rect.z - local.x, rect.w - local.y, local.x);
+        let near = min(min(edges.x, edges.z), min(edges.y, edges.w));
+        var along: f32;
+        if near == edges.x || near == edges.z {
+            along = local.x;
+        } else {
+            along = local.y;
+        }
+        if fract(along / period) * period >= dash.x {
+            alpha = 0.0;
+        }
+    }
+    return alpha;
+}
+
+// Gradient position: 2 linear (`shape` start, end), 3 radial (center,
+// radius), 5 conic (center, start angle in radians clockwise from up).
+fn band_position(axis_kind: f32, px: vec2<f32>, shape: vec4<f32>) -> f32 {
+    if axis_kind < 2.5 {
+        let axis = shape.zw - shape.xy;
+        return dot(px - shape.xy, axis) / max(dot(axis, axis), 1.0e-6);
+    }
+    if axis_kind < 3.5 {
+        return length(px - shape.xy) / max(shape.z, 1.0e-6);
+    }
+    let d = px - shape.xy;
+    let turn = (atan2(d.x, -d.y) - shape.z) / 6.28318530718;
+    return turn - floor(turn);
 }
 
 fn round_rect(px: vec2<f32>, rect: vec4<f32>, radius: f32, smoothing: f32) -> f32 {
@@ -1373,7 +1392,7 @@ fn write_region(queue: &wgpu::Queue, texture: &wgpu::Texture, rect: TexelRect<'_
 /// Layout quads are points. The uniform and the fragment clip are physical pixels.
 /// Every quad color — solid fills, borders, glyph tints, carets, selections, and
 /// marks — is authored sRGB and is decoded here when `format` is sRGB.
-use rndr_paint::QuadKind;
+use rndr_paint::{BandAxis, QuadKind};
 
 pub(crate) fn encode_instances(
     quads: &[Quad],
@@ -1402,6 +1421,7 @@ pub(crate) fn encode_instances(
         let mut shape = [0.0; 4];
         let mut params = [0.0; 4];
         let mut color2 = [0.0; 4];
+        let mut dash = [quad.radius * scale, quad.atlas as f32];
         match quad.shape.kind {
             QuadKind::Fill => {}
             QuadKind::Shadow {
@@ -1452,6 +1472,53 @@ pub(crate) fn encode_instances(
                 shape = widths.map(|w| w.max(0.0) * scale);
                 params = [dash[0].max(0.0) * scale, dash[1].max(0.0) * scale, 0.0, 0.0];
             }
+            QuadKind::Conic {
+                center,
+                angle,
+                range,
+                to,
+                extend,
+            } => {
+                kind[0] = 5.0;
+                let [cx, cy] = px(center);
+                shape = [cx, cy, angle, 0.0];
+                params = [range[0], range[1], flag(extend[0]), flag(extend[1])];
+                color2 = color_for_surface(to, format);
+            }
+            QuadKind::RingBand {
+                widths,
+                dash: d,
+                band,
+            } => {
+                // Widths ride in the uv slot and the dash in the radius slot;
+                // `kind.y` names the band axis (2 linear, 3 radial, 5 conic).
+                uv = widths.map(|w| w.max(0.0) * scale);
+                dash = [d[0].max(0.0) * scale, d[1].max(0.0) * scale];
+                let (axis, axis_shape) = match band.axis {
+                    BandAxis::Linear { start, end } => {
+                        let [sx, sy] = px(start);
+                        let [ex, ey] = px(end);
+                        (2.0, [sx, sy, ex, ey])
+                    }
+                    BandAxis::Radial { center, radius } => {
+                        let [cx, cy] = px(center);
+                        (3.0, [cx, cy, radius * scale, 0.0])
+                    }
+                    BandAxis::Conic { center, angle } => {
+                        let [cx, cy] = px(center);
+                        (5.0, [cx, cy, angle, 0.0])
+                    }
+                };
+                kind = [6.0, axis];
+                shape = axis_shape;
+                params = [
+                    band.range[0],
+                    band.range[1],
+                    flag(band.extend[0]),
+                    flag(band.extend[1]),
+                ];
+                color2 = color_for_surface(band.to, format);
+            }
         }
         let mut round = quad.shape.round_clip.map_or([0.0; 12], |mask| {
             let [tl, tr, br, bl] = mask.corners.map(|r| r.max(0.0) * scale);
@@ -1489,8 +1556,8 @@ pub(crate) fn encode_instances(
             quad.clip.y * scale,
             quad.clip.w * scale,
             quad.clip.h * scale,
-            quad.radius * scale,
-            quad.atlas as f32,
+            dash[0],
+            dash[1],
             kind[0],
             kind[1],
         ]
