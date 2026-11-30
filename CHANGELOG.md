@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.8.0
+
+Workspace 0.8.0. The same sixteen crates publish in the same order as 0.7.0. This release breaks some public APIs; see [Breaking changes](#breaking-changes). Minimum Rust version remains **1.95**. 0.8.0 is a 0.y release, not a 1.0 stability promise.
 
 ### Gradient borders
 
@@ -38,10 +40,13 @@
 - `Filter::Duotone`, `Halftone` (cell, screen angle, optional paper), `Dither` (8×8 Bayer, 2–16 levels), `Pixelate`, `Scanlines` (CRT, optional roll and flicker), `ChromaticAberration`, `Desaturate` and `Tint`. Filters run on sRGB values, so dot sizes, dither levels and luminance follow perceived brightness. Sizes are logical points and patterns are anchored to the node's top-left, so they stay put when it moves and crisp at any scale. Rounded corners and parent clips are kept; under reduced motion flicker holds still. Layout, hit testing and accessibility are unchanged.
 - `filter_gallery` example, and a README capture.
 
-### Components
+### Image zoom and pan
 
 - `ImageZoom` is a zoomable, pannable viewport over one texture. It fits the whole image at zoom 1; drag pans, Ctrl/⌘ + wheel and pinch zoom about the pointer, the wheel pans once zoomed (and passes through to scrolling ancestors at fit), double-click toggles fit and a closer look, and with focus `+`/`-`/`0`/`1`/arrows zoom, fit, show actual pixels and pan. It reports `ZoomChanged { source, view, committed }`; mounting a different `ZoomPan` adopts it. The image draws as one `ImageView` cropped to the visible part, so it needs no clip and keeps its corner radius. `ZoomPan` exposes the fit, clamp, zoom-about-point, pan and placement math. `image_zoom` example with `--capture`.
 - `ImageZoom` fit never enlarges past actual pixels: an image smaller than the viewer shows sharp at its own size, centred, so zoom 1 and actual pixels agree for it.
+
+### Components
+
 - `ColorPicker` is a colour panel: a saturation/value square and a hue strip you can drag, click or step with the arrow keys (Shift for bigger steps), a preview, a hex field (`#RGB` or `#RRGGBB`, applied live and on Enter, reverted when invalid) and optional swatches. It keeps the user's draft and reports `ColorChanged { source, color, committed }`; mounting a different value adopts it. `ColorWell` is a swatch-and-hex button that opens a picker in a glass popover and reports as itself. `Hsv`, `color_hex` and `parse_color_hex` convert colours. Colours are opaque sRGB.
 - `fx::ColorField` (core) draws the saturation/value square for a hue, or a hue strip, exactly per pixel in sRGB, so the colour under the pointer is the colour a picker reports. A gradient would blend in linear light.
 - `Avatar` shows a person or agent as initials on a tint derived from the name, with an optional photo (a texture id; the initials show until it decodes) and a presence dot (`AvatarStatus`). `AvatarGroup` overlaps up to `max` faces with a hairline edge and a "+N" chip, and reads as "Ana, Ben and 3 others". Both are one image to assistive technology.
@@ -62,9 +67,16 @@
 - Content inside a transformed node draws and hit-tests where the transform puts it. Layout clipped a transformed subtree against ancestors in untransformed space, and the renderer baked it into a viewport-sized target before transforming, so anything whose layout position was off screen vanished even when the transform moved it into view.
 - Translucent paths blend their alpha once. Paths render into an offscreen target that holds premultiplied color, and its composite applied alpha a second time, so a path at 45% alpha looked like about 20%. Progress-ring tracks, canvas fills and other translucent vector paint now match a quad of the same color. Layer, blur and backdrop composites share the fix.
 
+### Breaking changes
+
+- `Gradient` has a `Conic` variant, and `rndr_paint::QuadKind` has `Conic` and `RingBand`; exhaustive matches need arms for them.
+- `rndr_paint::BackdropOp` is `Clone` but no longer `Copy`, and gains `filters`; `SceneLayer` gains `filters`. Struct literals need the new field (`SceneLayer` has `..Default::default()`).
+- `MarkdownTheme` gains `type_name`, `function`, `meta` and `deleted` colours; struct literals need them.
+- Closable tabs in a `TabStrip` are wider by one accessory slot, so their close button no longer crowds the title.
+
 ## 0.7.0
 
-Workspace 0.7.0. The same sixteen crates publish in the same order as 0.6.0. This release breaks some public APIs; see [Breaking changes](#breaking-changes). Minimum Rust version remains **1.95**. 0.7.0 is a 0.y release, not a 1.0 stability promise.
+Workspace 0.7.0. The same sixteen crates publish in the same order as 0.6.0. This release breaks some public APIs; see [Breaking changes](#breaking-changes-1). Minimum Rust version remains **1.95**. 0.7.0 is a 0.y release, not a 1.0 stability promise.
 
 ### Glass components
 
