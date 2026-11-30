@@ -2,6 +2,43 @@
 
 ## Unreleased
 
+### Glass components
+
+- `Sidebar` is a glass navigation panel with a title, sections, a footer, leading icons and a selection pill. The host owns the selected row.
+- `SegmentedControl` is a capsule of mutually exclusive options with a glass pill under the accepted value. It is a radio group to assistive technology, with a roving Tab stop and arrow keys that wrap.
+- `Composer` is a capsule message field with a send button. Enter or the button emits `ComposerSubmitted` and clears the draft; a blank draft cannot be sent.
+- `RadioGroup` and `Accordion` (`AccordionSection`, `AccordionToggled`) join the selection family. Selection stays host-owned through `SelectionChange`.
+- `ProgressBar`, `ProgressRing`, `Spinner` and `Skeleton` show determinate and indeterminate progress; skeletons shimmer unless reduced motion is on.
+- `Badge` (neutral, accent and tone variants), `Keybind` (platform modifier glyphs) and `vertical_separator`.
+- `ComboBox`, `HoverCard` and `ToastStack`. A combobox's list follows its field, filters as you type and commits only on Enter or a click. A hover card opens on hover or focus without taking focus, and toasts stack without taking focus.
+- Glass rows tint on hover and press with a capsule fill instead of an opaque control fill. `NavigationRow` no longer draws a selection edge bar in any contrast mode; selection is the row fill.
+- `workspace_mock`, `sidebar`, `choices`, `feedback`, `display_pieces`, `overlay_components` and `fx_gallery` examples, each with `--capture PATH`.
+
+### Glass rendering
+
+- Node glass is a rounded slab with a key-lit rim and a cast shadow that grows with light loss and elevation (`OpticalMaterial::shadow_reach`).
+- `OpticalMaterial::dome`, `dispersion` and `presence` shape the lens, split color at the rim and fade a surface in or out (`Prop::GlassPresence` animates it).
+- `GlassGroup` smooth-unions up to eight neighbouring glass shapes so they merge like liquid.
+- `CornerSmoothing` gives continuous (superellipse) corners to quads, clips and glass alike.
+- Effects that sample the backdrop reuse their textures and copy only the region the glass reads, which removes a full-frame copy per glass surface.
+
+### Effects
+
+- Built-in `Glow` (optionally pulsing), `Shimmer`, `Grain` and `MeshGradient` components draw behind, in or over a node's fill. Animated effects hold still under reduced motion.
+
+### Fixes
+
+- Combobox: an enabled input method no longer blocks Tab and Escape; only a composition in progress does. Shift+Escape closes the list before an enclosing dialog. Inside a popup that does not cycle Tab, Tab dismisses that popup.
+- The early key-navigation hook's result is reused only while focus is unchanged.
+- A click-to-activate virtual list reports `Activated` only when the view accepted the click.
+
+### Breaking changes
+
+- `MaterialOp` is `Clone` but no longer `Copy`; it carries `merged: Arc<[RoundedGeometry]>` and `blend`.
+- New public fields: `QuadShape::smoothing`, `RoundClip::smoothing`, `RoundedGeometry::smoothing`, and `OpticalMaterial::dome`, `dispersion` and `presence`. Struct literals need the new fields or `..Default::default()`.
+- `AccessRole` adds `ProgressIndicator`, `RadioGroup` and `RadioButton`; exhaustive matches need arms for them.
+- `QuietSelection` is deprecated and has no effect, since selected rows no longer draw an edge bar.
+
 ### Application palettes
 
 - `UiTheme::palette` holds a `ColorPalette` with a standard-contrast color for every token in light and dark. The default is RNDR's existing palette, so nothing changes unless an application sets it. `ColorPalette::default().with(appearance, token, color)` replaces one token. Built-in controls, `core_theme`, and `markdown_theme` read it. High contrast ignores it.
