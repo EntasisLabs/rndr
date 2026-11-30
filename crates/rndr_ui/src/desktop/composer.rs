@@ -132,7 +132,14 @@ fn build(world: &mut World, parent: Entity, id: UiId) -> Result<ComposerHandle, 
             left: Space::X24.points(),
         },
     );
-    world.insert(root, Align::center());
+    // The send button stays on the last line as the draft grows.
+    world.insert(
+        root,
+        Align {
+            justify: Justify::Start,
+            items: Items::End,
+        },
+    );
     world.insert(root, CornerSmoothing::CONTINUOUS);
     world.insert(
         root,
@@ -149,6 +156,15 @@ fn build(world: &mut World, parent: Entity, id: UiId) -> Result<ComposerHandle, 
         Focusable,
     ));
     own(world, root, field, root);
+    // Enter sends; Shift+Enter starts a new line, up to six before scrolling.
+    world.insert(
+        field,
+        Prompt {
+            submit_on_enter: true,
+            max_lines: 6,
+            scroll: 0.0,
+        },
+    );
     world.insert(
         field,
         UiRecipe(UiStyle {

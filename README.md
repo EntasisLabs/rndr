@@ -244,6 +244,7 @@ available, but observation still requires an explicit application-session opt-in
 | Combobox, hover cards and toasts | `cargo run -p rndr --example overlay_components --features ui` |
 | Built-in effects | `cargo run -p rndr --example fx_gallery --features ui` |
 | Staggered motion and rolling numbers | `cargo run -p rndr --example motion_choreo --features ui` |
+| Avatars, shortcut recorders and text areas | `cargo run -p rndr --example people_and_forms --features ui` |
 
 ## Features
 

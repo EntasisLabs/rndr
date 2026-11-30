@@ -37,12 +37,14 @@ pub mod tree;
 pub mod window_controls;
 pub use composition::{section_layout, WorkspaceLayout};
 pub use desktop::{
-    Accordion, AccordionHandle, AccordionSection, AccordionToggled, Badge, BadgeTone, Composer,
-    ComposerHandle, ComposerSubmitted, DisplayHandle, FeedbackHandle, Keybind, ProgressBar,
-    ProgressRing, RadioGroup, RadioHandle, RollingNumber, RollingNumberHandle, SearchField,
-    SearchHandle, SegmentedControl, SegmentedHandle, SettingsHandle, SettingsRow, SettingsSection,
-    Sidebar, SidebarHandle, SidebarItem, SidebarProps, SidebarSection, Skeleton, Spinner, Switch,
-    SwitchChanged, SwitchHandle,
+    Accordion, AccordionHandle, AccordionSection, AccordionToggled, Avatar, AvatarGroup,
+    AvatarHandle, AvatarProps, AvatarStatus, Badge, BadgeTone, Composer, ComposerHandle,
+    ComposerSubmitted, DisplayHandle, FeedbackHandle, Keybind, ProgressBar, ProgressRing,
+    RadioGroup, RadioHandle, RollingNumber, RollingNumberHandle, SearchField, SearchHandle,
+    SegmentedControl, SegmentedHandle, SettingsHandle, SettingsRow, SettingsSection,
+    ShortcutRecorded, ShortcutRecorder, ShortcutRecorderHandle, Sidebar, SidebarHandle,
+    SidebarItem, SidebarProps, SidebarSection, Skeleton, Spinner, Switch, SwitchChanged,
+    SwitchHandle, TextArea, TextAreaHandle, TextAreaProps,
 };
 pub use desktop::{
     ComboBox, ComboBoxChanged, ComboBoxHandle, ComboOption, HoverCard, HoverCardHandle,
@@ -141,6 +143,9 @@ impl Plugin for UiPlugin {
         app.add_system(Schedule::Layout, desktop::segmented_sync);
         app.add_system(Schedule::Layout, desktop::composer_sync);
         app.add_system(Schedule::Layout, desktop::rolling_sync);
+        app.add_system(Schedule::Layout, desktop::avatar_sync);
+        app.add_system(Schedule::Layout, desktop::shortcut_sync);
+        app.add_system(Schedule::Layout, desktop::text_area_sync);
         app.add_system(Schedule::Layout, overlays::styles);
         app.add_system(Schedule::Layout, palette::place);
         app.add_system(Schedule::Layout, desktop::previews_place);

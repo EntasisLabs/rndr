@@ -121,7 +121,11 @@ pub const PASTE: &str = "paste";
 /// first binding that has no scope wins. A missing [`Focus`] resource means
 /// only globals can match.
 pub fn apply_actions(world: &mut World) {
-    let matched = resolve(world);
+    let matched = if crate::keymap::recording(world) {
+        None
+    } else {
+        resolve(world)
+    };
     let name = matched.as_ref().map(|binding| binding.name.clone());
     let consume = matched.as_ref().is_some_and(|binding| binding.consume);
     if let Some(fired) = world.resource_mut::<Fired>() {

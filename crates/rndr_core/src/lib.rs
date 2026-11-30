@@ -268,7 +268,7 @@ pub use input::{
 };
 pub use keymap::{
     apply_keymap, context_path, context_stack, Clock, Context, Dispatch, KeyBinding, Keymap,
-    KeymapFired,
+    KeymapFired, RecordsKeys,
 };
 pub use keys::{
     legacy_key, platform_of, standard_action, EditAction, KeyCode, KeyEvent, Keystroke, LogicalKey,

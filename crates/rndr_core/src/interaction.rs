@@ -763,6 +763,18 @@ pub(crate) fn apply_generic_input(world: &mut World) {
         if event.synthetic || !plain {
             cancel_activation(world);
         }
+        // A recording focus sees every key first, modified chords included;
+        // a key its hook declines (Tab, say) continues as usual.
+        let recorder = world
+            .resource::<Focus>()
+            .and_then(|f| f.entity)
+            .filter(|e| world.has::<crate::RecordsKeys>(*e))
+            .and_then(|e| world.get::<KeyNavigation>(e).map(|n| (e, n.0)));
+        if let Some((e, handler)) = recorder {
+            if handler(world, e, &event) {
+                continue;
+            }
+        }
         let early_navigation = if plain {
             world
                 .resource::<Focus>()

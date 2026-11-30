@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Components
+
+- `Avatar` shows a person or agent as initials on a tint derived from the name, with an optional photo (a texture id; the initials show until it decodes) and a presence dot (`AvatarStatus`). `AvatarGroup` overlaps up to `max` faces with a hairline edge and a "+N" chip, and reads as "Ana, Ben and 3 others". Both are one image to assistive technology.
+- `ShortcutRecorder` shows a shortcut as `Keybind` chips. Activating it records the next chord with a modifier, or a function key, and reports a `Keystroke` in `ShortcutRecorded`; Escape cancels, Backspace clears, and Tab or moving focus stops it. The host owns the value.
+- `RecordsKeys` (core): while the focused entity carries it, the keymap and action chords stand down and its `KeyNavigation` hook sees every key first, modified chords included. OS-level global hotkeys and native menu accelerators still fire.
+- `TextArea` is a multi-line field: Enter inserts a newline, and it grows from `min_lines` to `max_lines`, then scrolls. It is core's `Prompt` on a `TextField`, so editing, undo, clipboard and IME behave as in other fields.
+- `Composer` drafts grow to six lines: Shift+Enter adds a line, Enter still sends, and the send button stays on the last line.
+- `people_and_forms` example with `--capture`.
+
 ### Motion
 
 - `motion::Stagger` offsets one motion across a group so it reads as a single gesture. Neighbours start `step` seconds apart, counted from the start, the end, the centre or an index (`StaggerFrom`), and `max_total` caps the spread so long lists compress their steps. `stagger_enter`, `stagger_exit` and `stagger_animate` apply it; a delayed entrance holds its hidden values until its turn. Under reduced motion the group moves together.

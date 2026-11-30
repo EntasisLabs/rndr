@@ -1,5 +1,6 @@
 //! Retained desktop controls and settings compositions. All input goes through UiPlugin.
 mod accordion;
+mod avatar;
 mod combo;
 mod composer;
 mod display;
@@ -14,11 +15,15 @@ pub use previews::{HoverCard, HoverCardHandle, ToastHandle, ToastStack, ToastSta
 mod feedback;
 mod radio;
 mod rolling;
+mod shortcut;
 mod sidebar;
+mod text_area;
 use crate::lifecycle::{find_keyed_child, require_layout_parent};
 use crate::{Corner, Space, Token, Typography, UiError, UiId, UiRecipe, UiStyle, UiTheme};
 pub(crate) use accordion::sync as accordion_sync;
 pub use accordion::{Accordion, AccordionHandle, AccordionSection, AccordionToggled};
+pub(crate) use avatar::sync as avatar_sync;
+pub use avatar::{Avatar, AvatarGroup, AvatarHandle, AvatarProps, AvatarStatus};
 pub(crate) use composer::sync as composer_sync;
 pub use composer::{Composer, ComposerHandle, ComposerSubmitted};
 pub(crate) use display::sync as display_sync;
@@ -32,8 +37,12 @@ pub(crate) use rolling::sync as rolling_sync;
 pub use rolling::{RollingNumber, RollingNumberHandle};
 pub(crate) use segmented::sync as segmented_sync;
 pub use segmented::{SegmentedControl, SegmentedHandle};
+pub(crate) use shortcut::sync as shortcut_sync;
+pub use shortcut::{ShortcutRecorded, ShortcutRecorder, ShortcutRecorderHandle};
 pub(crate) use sidebar::sync as sidebar_sync;
 pub use sidebar::{Sidebar, SidebarHandle, SidebarItem, SidebarProps, SidebarSection};
+pub(crate) use text_area::sync as text_area_sync;
+pub use text_area::{TextArea, TextAreaHandle, TextAreaProps};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Family {
@@ -53,6 +62,10 @@ enum Family {
     Segmented,
     Composer,
     Rolling,
+    Avatar,
+    AvatarGroup,
+    Shortcut,
+    TextArea,
 }
 #[derive(Clone, Copy)]
 struct Keyed(UiId, Family);
