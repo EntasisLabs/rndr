@@ -87,6 +87,10 @@ pub(crate) struct OpticalGpu {
     pipes: HashMap<(wgpu::TextureFormat, u32), Pipelines>,
     scratch: Option<Scratch>,
 }
+// SAFETY: wgpu's WebGPU handles are `!Send` only because they hold `Rc`s;
+// wasm32-unknown-unknown without atomics runs this on its single thread.
+#[cfg(all(target_arch = "wasm32", not(target_feature = "atomics")))]
+unsafe impl Send for OpticalGpu {}
 impl OpticalMaterialEffect {
     /// Create an effect with validated finite rounded-rectangle geometry.
     /// Panics for more than 16 participants or invalid bounds/radii.
