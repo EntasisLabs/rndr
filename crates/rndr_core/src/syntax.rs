@@ -1178,10 +1178,12 @@ impl<'a> Scanner<'a> {
         let word = &self.text[start..self.i];
         let next = bytes.get(self.i).copied();
         // String prefixes: Rust b"…"/r"…", Python f"…"/rb'…'.
-        if g.rust && matches!(word, "r" | "br") && matches!(next, Some(b'"' | b'#')) {
-            if self.raw_string(start, out) {
-                return;
-            }
+        if g.rust
+            && matches!(word, "r" | "br")
+            && matches!(next, Some(b'"' | b'#'))
+            && self.raw_string(start, out)
+        {
+            return;
         }
         let prefix = (g.rust && word == "b")
             || (g.python && word.len() <= 2 && word.chars().all(|c| "rRbBfFuU".contains(c)));

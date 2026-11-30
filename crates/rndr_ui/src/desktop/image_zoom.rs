@@ -394,6 +394,9 @@ fn finish(world: &mut World, root: Entity) {
     );
 }
 
+/// A key's edit of the clamped view, given the frame, image size and max zoom.
+type KeyEdit = Box<dyn FnOnce(ZoomPan, [f32; 2], [f32; 2], f32) -> ZoomPan>;
+
 /// Pointer position relative to `root`'s top-left.
 fn local(world: &World, root: Entity, at: [f32; 2]) -> Option<[f32; 2]> {
     let r = world.get::<Rect>(root)?;
@@ -531,31 +534,30 @@ fn on_key(world: &mut World, root: Entity, key: &KeyEvent) -> bool {
             _ => None,
         });
     let centre = |view: [f32; 2]| [view[0] * 0.5, view[1] * 0.5];
-    let edit: Box<dyn FnOnce(ZoomPan, [f32; 2], [f32; 2], f32) -> ZoomPan> =
-        match (&key.logical, ch) {
-            (_, Some('+' | '=')) => Box::new(move |v, view, size, max| {
-                v.zoomed_at(KEY_ZOOM, centre(view), view, size, max)
-            }),
-            (_, Some('-' | '_')) => Box::new(move |v, view, size, max| {
-                v.zoomed_at(1.0 / KEY_ZOOM, centre(view), view, size, max)
-            }),
-            (_, Some('0')) => Box::new(|_, _, _, _| ZoomPan::FIT),
-            (_, Some('1')) => Box::new(|v, view, size, _| ZoomPan {
-                zoom: ZoomPan::actual_pixels(view, size),
-                ..v
-            }),
-            (LogicalKey::Named(named), _) => {
-                let delta = match named {
-                    NamedKey::ArrowLeft => [step, 0.0],
-                    NamedKey::ArrowRight => [-step, 0.0],
-                    NamedKey::ArrowUp => [0.0, step],
-                    NamedKey::ArrowDown => [0.0, -step],
-                    _ => return false,
-                };
-                Box::new(move |v, view, size, max| v.panned(delta, view, size, max))
-            }
-            _ => return false,
-        };
+    let edit: KeyEdit = match (&key.logical, ch) {
+        (_, Some('+' | '=')) => {
+            Box::new(move |v, view, size, max| v.zoomed_at(KEY_ZOOM, centre(view), view, size, max))
+        }
+        (_, Some('-' | '_')) => Box::new(move |v, view, size, max| {
+            v.zoomed_at(1.0 / KEY_ZOOM, centre(view), view, size, max)
+        }),
+        (_, Some('0')) => Box::new(|_, _, _, _| ZoomPan::FIT),
+        (_, Some('1')) => Box::new(|v, view, size, _| ZoomPan {
+            zoom: ZoomPan::actual_pixels(view, size),
+            ..v
+        }),
+        (LogicalKey::Named(named), _) => {
+            let delta = match named {
+                NamedKey::ArrowLeft => [step, 0.0],
+                NamedKey::ArrowRight => [-step, 0.0],
+                NamedKey::ArrowUp => [0.0, step],
+                NamedKey::ArrowDown => [0.0, -step],
+                _ => return false,
+            };
+            Box::new(move |v, view, size, max| v.panned(delta, view, size, max))
+        }
+        _ => return false,
+    };
     change(world, root, true, edit);
     true
 }
