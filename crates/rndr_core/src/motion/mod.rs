@@ -26,6 +26,10 @@
 //! element's drawn geometry, fill and corners to another, which then moves to
 //! its own layout.
 //!
+//! [`Stagger`] offsets one motion across a group: [`stagger_enter`],
+//! [`stagger_exit`] and [`stagger_animate`] cascade a list in, out or to a
+//! new value as one gesture.
+//!
 //! [`scroll_to`] glides a [`Scroll`](crate::Scroll) port; [`ScrollPhysics`] adds fling and
 //! rubber-banding to pointer drags.
 //!
@@ -55,6 +59,7 @@ mod color;
 mod curve;
 mod keyframes;
 mod scroll;
+mod stagger;
 mod track;
 
 use std::time::Duration;
@@ -68,6 +73,7 @@ pub(crate) use scroll::{
     release as scroll_release,
 };
 pub use scroll::{is_scrolling, scroll_by, scroll_to, ScrollPhysics};
+pub use stagger::{stagger_animate, stagger_enter, stagger_exit, Stagger, StaggerFrom};
 use track::{Eps, Lane};
 
 use crate::compose::{BackdropBlur, Blur, Opacity, Transform};

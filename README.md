@@ -243,6 +243,7 @@ available, but observation still requires an explicit application-session opt-in
 | Badges, keybinds and separators | `cargo run -p rndr --example display_pieces --features ui` |
 | Combobox, hover cards and toasts | `cargo run -p rndr --example overlay_components --features ui` |
 | Built-in effects | `cargo run -p rndr --example fx_gallery --features ui` |
+| Staggered motion and rolling numbers | `cargo run -p rndr --example motion_choreo --features ui` |
 
 ## Features
 

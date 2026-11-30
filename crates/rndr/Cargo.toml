@@ -111,6 +111,10 @@ name = "workspace_mock"
 required-features = ["ui"]
 
 [[example]]
+name = "motion_choreo"
+required-features = ["ui"]
+
+[[example]]
 name = "structured_gallery"
 required-features = ["observe", "parley"]
 

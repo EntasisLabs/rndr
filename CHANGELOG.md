@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Motion
+
+- `motion::Stagger` offsets one motion across a group so it reads as a single gesture. Neighbours start `step` seconds apart, counted from the start, the end, the centre or an index (`StaggerFrom`), and `max_total` caps the spread so long lists compress their steps. `stagger_enter`, `stagger_exit` and `stagger_animate` apply it; a delayed entrance holds its hidden values until its turn. Under reduced motion the group moves together.
+- `RollingNumber` shows a formatted value (`"1,284"`, `"$12.40"`, `"98%"`) whose digits roll to each new value, rightmost first; other characters stay put. Digits use tabular figures. A wider value rolls each place from the figure it showed, so 999 → 1,000 rolls. Nothing rolls on first mount, reduced motion snaps, and the text is the accessible name.
+- `motion_choreo` example: a cascading activity list and a rolling total, with `--capture` writing a strip of frames mid-motion.
+
 ### Fixes
 
 - Translucent paths blend their alpha once. Paths render into an offscreen target that holds premultiplied color, and its composite applied alpha a second time, so a path at 45% alpha looked like about 20%. Progress-ring tracks, canvas fills and other translucent vector paint now match a quad of the same color. Layer, blur and backdrop composites share the fix.

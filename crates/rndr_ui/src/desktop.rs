@@ -13,6 +13,7 @@ pub(crate) use previews::{
 pub use previews::{HoverCard, HoverCardHandle, ToastHandle, ToastStack, ToastStackHandle};
 mod feedback;
 mod radio;
+mod rolling;
 mod sidebar;
 use crate::lifecycle::{find_keyed_child, require_layout_parent};
 use crate::{Corner, Space, Token, Typography, UiError, UiId, UiRecipe, UiStyle, UiTheme};
@@ -27,6 +28,8 @@ pub use feedback::{FeedbackHandle, ProgressBar, ProgressRing, Skeleton, Spinner}
 pub(crate) use radio::sync as radio_sync;
 pub use radio::{RadioGroup, RadioHandle};
 use rndr_core::*;
+pub(crate) use rolling::sync as rolling_sync;
+pub use rolling::{RollingNumber, RollingNumberHandle};
 pub(crate) use segmented::sync as segmented_sync;
 pub use segmented::{SegmentedControl, SegmentedHandle};
 pub(crate) use sidebar::sync as sidebar_sync;
@@ -49,6 +52,7 @@ enum Family {
     Accordion,
     Segmented,
     Composer,
+    Rolling,
 }
 #[derive(Clone, Copy)]
 struct Keyed(UiId, Family);
