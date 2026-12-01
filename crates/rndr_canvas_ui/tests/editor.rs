@@ -977,3 +977,60 @@ fn naming_the_only_page_gives_the_board_its_first_page() {
         "undo takes the board back to no pages"
     );
 }
+
+#[test]
+fn a_reopened_board_edits_only_the_page_shown() {
+    let store = Arc::new(MemoryStore::new());
+    store
+        .create(CreateRequest {
+            id: "doc".into(),
+            title: "Doc".into(),
+            scene: Scene::default(),
+        })
+        .unwrap();
+    let open = || Rig {
+        editor: CanvasEditor::open(store.clone(), "doc").unwrap(),
+        time: 0.0,
+    };
+    let mut rig = open();
+    rig.editor.set_tool(Tool::Rectangle);
+    rig.drag([10.0, 10.0], [60.0, 60.0], NONE);
+    rig.editor.add_page(None);
+    rig.editor.set_tool(Tool::Rectangle);
+    rig.drag([10.0, 10.0], [60.0, 60.0], NONE);
+    let second = ids_of(&rig.editor.nodes());
+
+    let mut rig = open();
+    assert_eq!(rig.editor.nodes().len(), 1, "the first page is shown");
+    rig.key(Key::Char('a'), CMD);
+    assert!(rig.editor.delete_selection());
+    assert_eq!(
+        ids_of(&rig.nodes()),
+        second,
+        "the other page keeps its node"
+    );
+}
+
+#[test]
+fn grouping_works_on_a_board_with_pages() {
+    let mut rig = Rig::new();
+    rig.editor.set_tool(Tool::Rectangle);
+    rig.drag([10.0, 10.0], [60.0, 60.0], NONE);
+    rig.editor.add_page(None);
+    for x in [10.0, 100.0] {
+        rig.editor.set_tool(Tool::Rectangle);
+        rig.drag([x, 10.0], [x + 50.0, 60.0], NONE);
+    }
+    let page = rig.editor.page().unwrap().id.clone();
+    rig.key(Key::Char('a'), CMD);
+    assert!(rig.editor.group());
+    assert_eq!(rig.editor.nodes().len(), 3);
+    let group = rig.editor.selection()[0].clone();
+    let doc = rig.editor.mutation().document.clone();
+    let node = doc.scene.nodes.iter().find(|n| n.id == group).unwrap();
+    assert_eq!(node.page.as_deref(), Some(page.as_str()));
+    assert_eq!(doc.scene.nodes.len(), 4);
+    assert!(rig.editor.ungroup());
+    assert_eq!(rig.editor.nodes().len(), 2);
+    assert_eq!(rig.nodes().len(), 3);
+}

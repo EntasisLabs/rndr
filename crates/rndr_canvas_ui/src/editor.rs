@@ -457,7 +457,7 @@ impl CanvasEditor {
     }
 
     fn with(backend: Backend, current: Mutation) -> Self {
-        Self {
+        let mut editor = Self {
             backend,
             current,
             generation: 0,
@@ -485,7 +485,9 @@ impl CanvasEditor {
             pasted: None,
             peers: Vec::new(),
             pointer_at: None,
-        }
+        };
+        editor.refresh_page();
+        editor
     }
 
     /// The saved document and what history allows.
@@ -932,20 +934,25 @@ impl CanvasEditor {
                     Operation::PutNode { node }
                 }
                 Operation::Reorder { ids } if scene.pages.len() > 1 => {
+                    // The page's slots take `ids` in turn; an edit that adds
+                    // nodes (Group) puts the rest at the end, and one that
+                    // removes nodes (Ungroup) leaves slots unfilled.
                     let local: BTreeSet<&str> =
                         self.index_nodes().iter().map(|n| n.id.as_str()).collect();
+                    let listed: BTreeSet<String> = ids.iter().cloned().collect();
                     let mut next = ids.into_iter();
-                    let ids = scene
+                    let mut ids: Vec<String> = scene
                         .nodes
                         .iter()
-                        .map(|n| {
-                            if local.contains(n.id.as_str()) {
-                                next.next().unwrap_or_else(|| n.id.clone())
+                        .filter_map(|n| {
+                            if local.contains(n.id.as_str()) || listed.contains(&n.id) {
+                                next.next()
                             } else {
-                                n.id.clone()
+                                Some(n.id.clone())
                             }
                         })
                         .collect();
+                    ids.extend(next);
                     Operation::Reorder { ids }
                 }
                 op => op,
