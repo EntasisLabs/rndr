@@ -493,6 +493,7 @@ fn apply_pointer_drag(world: &mut World, input: &Input) {
                 || (input.pointer.button == crate::PointerButton::Left
                     && ancestor_with::<crate::Editor>(world, hit).is_some())
                 || item_drag_claims(world, hit)
+                || crate::physics::claims(world, hit)
             {
                 // Editors own left-drag text selection (and bounded internal
                 // autoscroll), including inside retained markdown host slots.

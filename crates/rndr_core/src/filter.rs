@@ -17,6 +17,7 @@ use crate::{Color, Entity};
 
 impl Component for Filters {}
 impl Component for BackdropFilters {}
+impl Component for Dissolve {}
 
 /// Longest filter list a node runs; further filters are dropped.
 pub const MAX_FILTERS: usize = 8;
@@ -245,6 +246,21 @@ impl BackdropFilters {
     pub fn new(filters: impl IntoIterator<Item = Filter>) -> Self {
         Self(filters.into_iter().take(MAX_FILTERS).collect())
     }
+}
+
+/// The node and its children break up in a fine noise pattern: `0.0` whole,
+/// `1.0` gone, with a soft lit edge where pixels are leaving. Usually driven by
+/// [`crate::motion::Prop::Dissolve`] or a [`crate::motion::Transition`];
+/// runs after the node's [`Filters`].
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Dissolve(pub f32);
+
+/// Wire data for a dissolve pass: mode 8, `[amount, grain points]`.
+pub fn dissolve_wire(amount: f32) -> (u32, [f32; 8]) {
+    (
+        8,
+        [bounded(amount, 0.0, 1.0), 3.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    )
 }
 
 /// Some shown node has a filter that animates on its own.

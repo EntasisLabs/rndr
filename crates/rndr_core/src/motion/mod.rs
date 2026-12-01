@@ -26,6 +26,9 @@
 //! element's drawn geometry, fill and corners to another, which then moves to
 //! its own layout.
 //!
+//! [`replace`] swaps one element for another in place, blurring or
+//! dissolving between them; [`Prop::Radius`] morphs corners.
+//!
 //! [`Stagger`] offsets one motion across a group: [`stagger_enter`],
 //! [`stagger_exit`] and [`stagger_animate`] cascade a list in, out or to a
 //! new value as one gesture.
@@ -59,8 +62,10 @@ mod color;
 mod curve;
 mod keyframes;
 mod scroll;
+mod sequence;
 mod stagger;
 mod track;
+mod velocity;
 
 use std::time::Duration;
 
@@ -73,8 +78,12 @@ pub(crate) use scroll::{
     release as scroll_release,
 };
 pub use scroll::{is_scrolling, scroll_by, scroll_to, ScrollPhysics};
+pub use sequence::{
+    cancel_sequence, is_sequencing, sequence, Sequence, SequenceFinished, SequenceId, Step,
+};
 pub use stagger::{stagger_animate, stagger_enter, stagger_exit, Stagger, StaggerFrom};
 use track::{Eps, Lane};
+pub use velocity::VelocityTracker;
 
 use crate::compose::{BackdropBlur, Blur, Opacity, Transform};
 use crate::decor::Corners;
@@ -110,6 +119,18 @@ pub enum Prop {
     /// lensing. Ignored on an entity without a material. Jumps under
     /// reduced motion.
     GlassPresence,
+    /// Uniform corner radius ([`crate::Radius`]) in logical points: a card
+    /// rounding into a pill, a square into a circle. Jumps under reduced
+    /// motion.
+    Radius,
+    /// [`crate::filter::Dissolve`] amount, `0.0` whole to `1.0` gone: the
+    /// node and its children break up in a fine noise pattern. A short fade
+    /// under reduced motion.
+    Dissolve,
+    /// [`crate::light::Elevation`] in logical points: a lifted node's
+    /// shadow lengthens and softens as it rises. Animates under reduced
+    /// motion too: it moves nothing.
+    Elevation,
 }
 
 const OPACITY: usize = 0;
@@ -126,10 +147,18 @@ const PRESS: usize = 10;
 const BLUR: usize = 11;
 const BACKDROP: usize = 12;
 const PRESENCE: usize = 13;
-const LANES: usize = 14;
+const RADIUS: usize = 14;
+const DISSOLVE: usize = 15;
+const ELEVATION: usize = 16;
+const LANES: usize = 17;
 
-/// Values the enter and exit transitions return to.
-const REST: [f32; 6] = [1.0, 0.0, 0.0, 1.0, 1.0, 0.0];
+/// The value an enter transition returns `lane` to.
+fn rest(lane: usize) -> f32 {
+    match lane {
+        OPACITY | SCALE_X | SCALE_Y => 1.0,
+        _ => 0.0,
+    }
+}
 
 impl Prop {
     fn lanes(self) -> &'static [usize] {
@@ -144,17 +173,20 @@ impl Prop {
             Self::Blur => &[BLUR],
             Self::BackdropBlur => &[BACKDROP],
             Self::GlassPresence => &[PRESENCE],
+            Self::Radius => &[RADIUS],
+            Self::Dissolve => &[DISSOLVE],
+            Self::Elevation => &[ELEVATION],
         }
     }
 }
 
 fn eps(lane: usize) -> Eps {
     match lane {
-        OPACITY | PRESENCE => Eps {
+        OPACITY | PRESENCE | DISSOLVE => Eps {
             pos: 1.0e-3,
             vel: 1.0e-2,
         },
-        X | Y | FLOW_X | FLOW_Y | FLOW_W | FLOW_H | BLUR | BACKDROP => Eps {
+        X | Y | FLOW_X | FLOW_Y | FLOW_W | FLOW_H | BLUR | BACKDROP | RADIUS | ELEVATION => Eps {
             pos: 0.01,
             vel: 0.1,
         },
@@ -187,7 +219,7 @@ pub struct Motion {
     /// Lanes a target was set on, one bit each. Blur components are written
     /// only once their lane is targeted, so a `Blur` the app sets itself on
     /// an entity animating something else is left alone.
-    targeted: u16,
+    targeted: u32,
 }
 
 /// Where a [`fly`] starts, captured from the entity it leaves.
@@ -220,6 +252,13 @@ impl Motion {
             world
                 .get::<crate::Material>(entity)
                 .map_or(1.0, |m| m.presence_amount()),
+            world.get::<crate::Radius>(entity).map_or(0.0, |r| r.0),
+            world
+                .get::<crate::filter::Dissolve>(entity)
+                .map_or(0.0, |d| d.0),
+            world
+                .get::<crate::light::Elevation>(entity)
+                .map_or(0.0, |e| e.points()),
         ];
         Self {
             lanes: std::array::from_fn(|lane| Lane::new(values[lane], eps(lane))),
@@ -341,6 +380,31 @@ fn now(world: &mut World) -> f64 {
         .map_or(0.0, |clock| clock.now)
 }
 
+/// Motion time in seconds, starting the clock if needed.
+pub(crate) fn clock_seconds(world: &mut World) -> f64 {
+    now(world)
+}
+
+/// Motion time in seconds, or zero before the clock starts.
+pub(crate) fn clock_seconds_now(world: &World) -> f64 {
+    world
+        .resource::<MotionClock>()
+        .map_or(0.0, |clock| clock.now)
+}
+
+/// Any of `props` on `entity` is still moving or waiting to start.
+pub(crate) fn props_moving(world: &World, entity: Entity, props: &[Prop]) -> bool {
+    let now = world
+        .resource::<MotionClock>()
+        .map_or(0.0, |clock| clock.now);
+    let Some(motion) = world.get::<Motion>(entity) else {
+        return false;
+    };
+    props.iter().flat_map(|p| p.lanes()).any(|&lane| {
+        motion.lanes[lane].is_moving(now) || motion.scripts.iter().any(|s| s.lane == lane)
+    })
+}
+
 /// Whether motion is reduced, by [`MotionSettings`] or the system setting.
 pub fn reduced_motion(world: &World) -> bool {
     settings(world).reduced_motion
@@ -370,7 +434,11 @@ fn policy(world: &World, lanes: &[usize], anim: Anim) -> Anim {
     if !settings(world).reduced_motion {
         return anim;
     }
-    if lanes == [OPACITY] {
+    // Height moves nothing on screen, only its shadow: it keeps its curve.
+    if lanes == [ELEVATION] {
+        return anim;
+    }
+    if lanes == [OPACITY] || lanes == [DISSOLVE] {
         Anim {
             curve: Curve::tween(0.18, Easing::EaseInOut),
             velocity: None,
@@ -549,10 +617,11 @@ pub fn is_animating(world: &World, entity: Entity) -> bool {
 /// Some entity is still moving and the window is visible. The desktop
 /// runner keeps requesting frames while this holds.
 pub fn animating(world: &World) -> bool {
-    world
-        .resource::<MotionClock>()
-        .is_some_and(|clock| clock.active + clock.scrolling > 0)
-        && crate::window::is_visible(world)
+    world.resource::<MotionClock>().is_some_and(|clock| {
+        clock.active + clock.scrolling > 0
+            || sequence::any(world)
+            || crate::physics::any_coasting(world)
+    }) && crate::window::is_visible(world)
 }
 
 /// How an entity appears or leaves, relative to its resting values
@@ -565,6 +634,12 @@ pub struct Transition {
     pub scale: f32,
     /// Offset in logical points at the hidden end.
     pub offset: [f32; 2],
+    /// [`Blur`] sigma in logical points at the hidden end; `0.0` does not
+    /// blur (and leaves an app's own `Blur` alone).
+    pub blur: f32,
+    /// [`crate::filter::Dissolve`] amount at the hidden end, `0..=1`; `0.0`
+    /// does not dissolve.
+    pub dissolve: f32,
     /// Curve between the hidden end and rest.
     pub anim: Anim,
 }
@@ -576,8 +651,33 @@ impl Transition {
             opacity: 0.0,
             scale: 1.0,
             offset: [0.0, 0.0],
+            blur: 0.0,
+            dissolve: 0.0,
             anim: Anim::new(Curve::Spring(Spring::new(0.3, 0.0))),
         }
+    }
+
+    /// Fade through a blur of `sigma` points: the blur-replace look.
+    pub const fn blur(sigma: f32) -> Self {
+        Self {
+            blur: sigma,
+            ..Self::fade()
+        }
+    }
+
+    /// Break up in a noise pattern; opacity stays full, the pattern does it.
+    pub const fn dissolve() -> Self {
+        Self {
+            dissolve: 1.0,
+            opacity: 1.0,
+            ..Self::fade()
+        }
+    }
+
+    /// Same transition, also blurring to `sigma` points at the hidden end.
+    pub const fn blurred(mut self, sigma: f32) -> Self {
+        self.blur = sigma;
+        self
     }
 
     /// Fade and scale from `scale`.
@@ -602,14 +702,23 @@ impl Transition {
         self
     }
 
-    fn hidden(&self) -> [(usize, f32); 5] {
-        [
+    /// Lanes and their hidden values. Blur and dissolve join only when
+    /// used, so a transition without them leaves those components alone.
+    fn hidden(&self) -> Vec<(usize, f32)> {
+        let mut lanes = vec![
             (OPACITY, self.opacity),
             (X, self.offset[0]),
             (Y, self.offset[1]),
             (SCALE_X, self.scale),
             (SCALE_Y, self.scale),
-        ]
+        ];
+        if self.blur.is_finite() && self.blur > 0.0 {
+            lanes.push((BLUR, self.blur));
+        }
+        if self.dissolve.is_finite() && self.dissolve > 0.0 {
+            lanes.push((DISSOLVE, self.dissolve.min(1.0)));
+        }
+        lanes
     }
 }
 
@@ -622,9 +731,15 @@ pub fn enter(world: &mut World, entity: Entity, transition: Transition) {
         return;
     };
     let revive = std::mem::take(&mut motion.exiting);
-    motion.cancel(&transition.hidden().map(|(lane, _)| lane));
+    motion.cancel(
+        &transition
+            .hidden()
+            .iter()
+            .map(|(lane, _)| *lane)
+            .collect::<Vec<_>>(),
+    );
     for (lane, hidden) in transition.hidden() {
-        let rest = REST[lane];
+        let rest = rest(lane);
         if hidden == rest && !revive {
             continue;
         }
@@ -637,6 +752,37 @@ pub fn enter(world: &mut World, entity: Entity, transition: Transition) {
     motion.active = true;
 }
 
+/// Swap `outgoing` for `incoming` in place, both moving at once: `outgoing`
+/// lifts out of layout where it is drawn, as an [`crate::Absolute`] overlay in
+/// its parent, and [`exit`]s; `incoming` takes its slot and [`enter`]s. With
+/// [`Transition::blur`] this is a blur-replace crossfade; with
+/// [`Transition::dissolve`] the old content breaks up over the new.
+pub fn replace(world: &mut World, outgoing: Entity, incoming: Entity, transition: Transition) {
+    let placed = world.get::<Rect>(outgoing).copied().zip(
+        world
+            .get::<Parent>(outgoing)
+            .and_then(|p| world.get::<Rect>(p.entity).copied()),
+    );
+    if let Some((r, parent)) = placed {
+        world.insert(
+            outgoing,
+            crate::Absolute {
+                left: Some(r.x - parent.x),
+                top: Some(r.y - parent.y),
+                ..crate::Absolute::default()
+            },
+        );
+        if let Some(layout) = world.get_mut::<crate::Layout>(outgoing) {
+            layout.width = crate::Size::Px(r.w);
+            layout.height = crate::Size::Px(r.h);
+        }
+        // As an absolute child it paints after the in-flow incoming one, so
+        // it stays on top while it leaves.
+    }
+    exit(world, outgoing, transition);
+    enter(world, incoming, transition);
+}
+
 /// Animate `entity` out to `transition`'s hidden values, then despawn it.
 /// It stays in layout and hit testing until then; [`enter`] revives it.
 pub fn exit(world: &mut World, entity: Entity, transition: Transition) {
@@ -646,7 +792,13 @@ pub fn exit(world: &mut World, entity: Entity, transition: Transition) {
         return;
     };
     motion.exiting = true;
-    motion.cancel(&transition.hidden().map(|(lane, _)| lane));
+    motion.cancel(
+        &transition
+            .hidden()
+            .iter()
+            .map(|(lane, _)| *lane)
+            .collect::<Vec<_>>(),
+    );
     for (lane, hidden) in transition.hidden() {
         let anim = enter_exit_anim(reduced, lane, transition.anim);
         motion.lanes[lane].animate(now, hidden, anim);
@@ -657,7 +809,7 @@ pub fn exit(world: &mut World, entity: Entity, transition: Transition) {
 fn enter_exit_anim(reduced: bool, lane: usize, anim: Anim) -> Anim {
     if !reduced {
         anim
-    } else if lane == OPACITY {
+    } else if lane == OPACITY || lane == DISSOLVE {
         Anim {
             curve: Curve::tween(0.18, Easing::EaseInOut),
             velocity: None,
@@ -803,6 +955,7 @@ pub(crate) fn step(world: &mut World) {
     }
     let now = now(world);
     let reduced = settings(world).reduced_motion;
+    sequence::advance(world, now);
     launch(world, now);
     for (entity, LayoutMotion(anim)) in world
         .query::<LayoutMotion>()
@@ -907,6 +1060,20 @@ pub(crate) fn step(world: &mut World) {
         if targeted & (1 << PRESENCE) != 0 {
             if let Some(material) = world.get::<crate::Material>(entity).copied() {
                 world.insert(entity, material.presence(values[PRESENCE]));
+            }
+        }
+        if targeted & (1 << RADIUS) != 0 {
+            world.insert(entity, crate::Radius(values[RADIUS].max(0.0)));
+        }
+        if targeted & (1 << ELEVATION) != 0 {
+            world.insert(entity, crate::light::Elevation(values[ELEVATION].max(0.0)));
+        }
+        if targeted & (1 << DISSOLVE) != 0 {
+            let amount = values[DISSOLVE].clamp(0.0, 1.0);
+            if amount > 0.0 {
+                world.insert(entity, crate::filter::Dissolve(amount));
+            } else {
+                world.remove::<crate::filter::Dissolve>(entity);
             }
         }
         let transform = Transform {

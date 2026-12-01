@@ -137,6 +137,9 @@ pub struct TabStripProps {
     pub active: bool,
     /// Disabled strips do not focus, activate, drag, or close.
     pub enabled: bool,
+    /// Clear bar and body, so glass or a backdrop behind the strip shows;
+    /// tabs are washed with ink instead of opaque fills.
+    pub translucent: bool,
 }
 
 impl TabStripProps {
@@ -146,7 +149,14 @@ impl TabStripProps {
             label: label.into(),
             active: true,
             enabled: true,
+            translucent: false,
         }
+    }
+
+    /// Clear bar and body over glass or a backdrop.
+    pub fn translucent(mut self, translucent: bool) -> Self {
+        self.translucent = translucent;
+        self
     }
 
     /// Mark this strip as the active group, or not.
@@ -1369,8 +1379,30 @@ pub(crate) fn styles(world: &mut World) {
                 set_shown(world, button, available < floor);
             }
         }
-        paint(world, strip, &theme, Token::Canvas);
-        paint(world, state.body, &theme, Token::Content);
+        let clear = state.props.translucent;
+        let bar = world.get::<Parent>(state.scroll).map(|p| p.entity);
+        if clear {
+            wash(world, strip, &theme, 0.0);
+            wash(world, state.body, &theme, 0.0);
+            // Inset the tabs from a rounded pane's corners.
+            if let Some(bar) = bar {
+                world.insert(
+                    bar,
+                    Padding {
+                        top: 0.0,
+                        right: 6.0,
+                        bottom: 0.0,
+                        left: 6.0,
+                    },
+                );
+            }
+        } else {
+            if let Some(bar) = bar {
+                world.remove::<Padding>(bar);
+            }
+            paint(world, strip, &theme, Token::Canvas);
+            paint(world, state.body, &theme, Token::Content);
+        }
         let engaged = state.props.active || contains_focus(world, strip, focus);
         let hovered = world
             .resource::<Input>()
@@ -1393,7 +1425,20 @@ pub(crate) fn styles(world: &mut World) {
             } else {
                 Token::Navigation
             };
-            paint(world, tab, &theme, token);
+            if clear {
+                // Glass-friendly: ink washes instead of opaque tab fills.
+                let tint = match token {
+                    Token::Selected => 0.14,
+                    Token::Raised => 0.08,
+                    Token::ControlHover => 0.05,
+                    _ => 0.0,
+                };
+                wash(world, tab, &theme, tint);
+                world.insert(tab, Radius(8.0));
+            } else {
+                paint(world, tab, &theme, token);
+                world.remove::<Radius>(tab);
+            }
             let ink = theme.color(if !state.props.enabled {
                 Token::Disabled
             } else if is_selected {
@@ -1424,6 +1469,22 @@ pub(crate) fn styles(world: &mut World) {
                     is_selected && engaged && state.props.enabled,
                 );
                 paint(world, slot.indicator, &theme, Token::Accent);
+                // Over glass the underline sits inside the rounded wash.
+                let inset = if clear { 10.0 } else { 0.0 };
+                world.insert(
+                    slot.indicator,
+                    Absolute {
+                        left: Some(inset),
+                        right: Some(inset),
+                        bottom: Some(0.),
+                        ..Default::default()
+                    },
+                );
+                if clear {
+                    world.insert(slot.indicator, Radius(1.0));
+                } else {
+                    world.remove::<Radius>(slot.indicator);
+                }
                 if let Some(spec) = state.specs.iter().find(|s| s.id == slot.id) {
                     let reveal = hovered == Some(tab) || contains_focus(world, tab, focus);
                     let close = !spec.pinned && spec.closable && (!spec.dirty || reveal);
@@ -1915,6 +1976,19 @@ fn paint(world: &mut World, entity: Entity, _theme: &UiTheme, token: Token) {
         entity,
         crate::UiRecipe(crate::UiStyle {
             background: Some(token.into()),
+            ..crate::UiStyle::default()
+        }),
+    );
+}
+
+/// Text ink at `alpha` over whatever is behind; zero is clear.
+fn wash(world: &mut World, entity: Entity, theme: &UiTheme, alpha: f32) {
+    world.insert(
+        entity,
+        crate::UiRecipe(crate::UiStyle {
+            background: Some(crate::UiColor::Explicit(
+                theme.color(Token::Text).with_alpha(alpha), // design-lint: Glass tab wash at a computed coverage.
+            )),
             ..crate::UiStyle::default()
         }),
     );

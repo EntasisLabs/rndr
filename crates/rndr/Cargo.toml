@@ -135,6 +135,26 @@ name = "workspace_panes"
 required-features = ["ui"]
 
 [[example]]
+name = "transitions"
+required-features = ["ui"]
+
+[[example]]
+name = "scene_light"
+required-features = ["ui"]
+
+[[example]]
+name = "motion_sequence"
+required-features = ["ui"]
+
+[[example]]
+name = "physics_sheet"
+required-features = ["ui"]
+
+[[example]]
+name = "physics_bodies"
+required-features = ["ui"]
+
+[[example]]
 name = "structured_gallery"
 required-features = ["observe", "parley"]
 

@@ -851,10 +851,29 @@ fn walk(
     let apply = |quad: &mut Quad| {
         quad.shape.round_clip.get_or_insert(mask);
     };
-    quads.borrow_mut()[quad_start..].iter_mut().for_each(apply);
+    // A node's own outer shadows come first and fall outside its box; its
+    // rounded clip shapes its content, not the shadow it casts. When the
+    // node is composited as a group, they open its layer's first quads.
+    let own = |list: &[Quad]| {
+        list.iter()
+            .take_while(|q| {
+                matches!(q.shape.kind, QuadKind::Shadow { element, inset: false, .. } if element == mask.rect)
+            })
+            .count()
+    };
+    let mut quads = quads.borrow_mut();
+    let layered = quads.len() == quad_start;
+    let skip = own(&quads[quad_start..]);
+    quads[quad_start + skip..].iter_mut().for_each(apply);
+    let mut first = layered;
     for placed in &mut draws.borrow_mut()[draw_start..] {
         if let Op::Quads(inner) = &mut placed.op {
-            inner.iter_mut().for_each(apply);
+            let skip = if std::mem::take(&mut first) {
+                own(inner)
+            } else {
+                0
+            };
+            inner[skip..].iter_mut().for_each(apply);
         }
     }
 }
@@ -880,13 +899,17 @@ fn walk_group(
     if let Some(rect) = world.get::<Rect>(entity).copied() {
         let corners = world.get::<rndr_core::Corners>(entity).map(|c| c.0);
         let radius = world.get::<Radius>(entity).map_or(0.0, |r| r.0);
+        // Glass is drawn outside the group, so a dissolve fades it instead.
+        let dissolve = world
+            .get::<rndr_core::filter::Dissolve>(entity)
+            .map_or(0.0, |d| d.0.clamp(0.0, 1.0));
         record_material(
             world,
             entity,
             Drawn {
                 rect,
                 transform: layer.transform,
-                opacity: layer.opacity,
+                opacity: layer.opacity * (1.0 - dissolve),
             },
             quads,
             draws,
@@ -911,8 +934,24 @@ fn walk_group(
     let draw_start = draws.borrow().len();
     walk_entity(world, entity, quads, draws, scale, solid, theme);
     let inner_quads = quads.borrow_mut().split_off(quad_start);
-    let inner_draws = draws.borrow_mut().split_off(draw_start);
-    let mut ops = vec![Op::PushLayer(layer)];
+    let mut inner_draws = draws.borrow_mut().split_off(draw_start);
+    // Glass inside the group is drawn before the group, in the scene behind
+    // it: a group is baked offscreen before that scene exists, so glass in
+    // it would refract nothing. It fades and moves with the group, but is
+    // not blurred or filtered with it and sits beneath the group's content.
+    let mut hoisted = Vec::new();
+    inner_draws.retain_mut(|placed| match &placed.op {
+        Op::Material(m) => match hoist_material(m, &layer) {
+            Some(out) => {
+                hoisted.push(Op::Material(out));
+                false
+            }
+            None => true,
+        },
+        _ => true,
+    });
+    let mut ops = hoisted;
+    ops.push(Op::PushLayer(layer));
     let mut cursor = 0;
     for placed in inner_draws {
         let at = (placed.z as usize)
@@ -934,6 +973,38 @@ fn walk_group(
         .extend(ops.into_iter().map(|op| Placed { z, op }));
 }
 
+/// `m` as drawn outside `layer`: its geometry and clip mapped through the
+/// layer's transform and its opacity scaled by the layer's. `None` when the
+/// transform rotates or skews, which the rounded glass surface cannot follow.
+fn hoist_material(m: &MaterialOp, layer: &SceneLayer) -> Option<MaterialOp> {
+    let [a, b, c, d, _, _] = layer.transform.m;
+    if b != 0.0 || c != 0.0 || a != d || a <= 0.0 || !a.is_finite() {
+        return None;
+    }
+    let map_rect = |r: Rect| {
+        let [x, y] = layer.transform.transform_point([r.x, r.y]);
+        Rect {
+            x,
+            y,
+            w: r.w * a,
+            h: r.h * a,
+        }
+    };
+    let map = |g: rndr_core::optical_material::RoundedGeometry| {
+        rndr_core::optical_material::RoundedGeometry {
+            rect: map_rect(g.rect),
+            radius: g.radius * a,
+            ..g
+        }
+    };
+    let mut out = m.clone();
+    out.geometry = map(m.geometry);
+    out.merged = m.merged.iter().copied().map(map).collect();
+    out.clip = m.clip.map(map_rect);
+    out.opacity = m.opacity * layer.opacity.clamp(0.0, 1.0);
+    Some(out)
+}
+
 // Layer for an entity whose subtree is composited as one group. A transform
 // needs a layout rect for its pivot; the parent's clip bounds the result.
 fn group_layer(world: &World, entity: rndr_core::Entity) -> Option<SceneLayer> {
@@ -947,9 +1018,16 @@ fn group_layer(world: &World, entity: rndr_core::Entity) -> Option<SceneLayer> {
     let blur = world
         .get::<rndr_core::Blur>(entity)
         .map_or(0.0, |blur| blur.sigma());
-    let filters = world
-        .get::<rndr_core::Filters>(entity)
-        .and_then(|f| chain(world, entity, &f.0));
+    let filters = chain(
+        world,
+        entity,
+        world
+            .get::<rndr_core::Filters>(entity)
+            .map_or(&[][..], |f| &f.0[..]),
+        world
+            .get::<rndr_core::filter::Dissolve>(entity)
+            .map_or(0.0, |d| d.0),
+    );
     if opacity >= 1.0 && transform.is_none() && blur <= 0.0 && filters.is_none() {
         return None;
     }
@@ -989,6 +1067,7 @@ fn own_paint_is_clipped(world: &World, entity: rndr_core::Entity) -> bool {
         .is_some_and(|clip| clip.w <= 0.0 || clip.h <= 0.0)
         && !world.has::<rndr_core::Gradient>(entity)
         && !world.has::<rndr_core::Shadows>(entity)
+        && !world.has::<rndr_core::light::Elevation>(entity)
         && !world.has::<rndr_core::BackdropBlur>(entity)
         && !world.has::<rndr_core::structured_chrome::StructuredChromeGutter>(entity)
 }
@@ -1000,6 +1079,7 @@ fn chain(
     world: &World,
     entity: rndr_core::Entity,
     filters: &[rndr_core::Filter],
+    dissolve: f32,
 ) -> Option<FilterChain> {
     let rect = world.get::<Rect>(entity).copied()?;
     let still = rndr_core::motion::reduced_motion(world);
@@ -1017,6 +1097,11 @@ fn chain(
             }
             FilterStep { mode, data }
         })
+        // A dissolve runs last, over what the filters made.
+        .chain((dissolve > 0.0).then(|| {
+            let (mode, data) = rndr_core::filter::dissolve_wire(dissolve);
+            FilterStep { mode, data }
+        }))
         .collect();
     (!steps.is_empty()).then_some(FilterChain {
         steps,
@@ -1607,7 +1692,7 @@ fn record_backdrop(
         .map_or(0.0, |blur| blur.sigma());
     let filters = world
         .get::<rndr_core::BackdropFilters>(entity)
-        .and_then(|f| chain(world, entity, &f.0));
+        .and_then(|f| chain(world, entity, &f.0, 0.0));
     // NaN or non-positive sigma means no blur.
     let blurred = sigma > 0.0;
     if !blurred && filters.is_none() {
@@ -1670,9 +1755,14 @@ fn record_material(
     };
     // Clipped like the node's other paint: by its parent.
     let clip = parent_clip(world, entity);
+    // A node's scene height is its glass's height, so the shadows agree.
+    let material = match world.get::<rndr_core::light::Elevation>(entity) {
+        Some(height) => material.elevation(height.points()),
+        None => *material,
+    };
     push_material(
         world,
-        *material,
+        material,
         geometry,
         Default::default(),
         0.,
@@ -2232,10 +2322,32 @@ fn decor_quads(
             decor.after.push(quad(rect, from, clip, radii, band.fill()));
         }
     }
-    if let Some(rndr_core::Shadows(list)) = world.get::<rndr_core::Shadows>(entity) {
+    // Authored shadows, then the ones the scene light casts for its height.
+    let mut cast: Vec<rndr_core::Shadow> = world
+        .get::<rndr_core::Shadows>(entity)
+        .map(|s| s.0.clone())
+        .unwrap_or_default();
+    // Glass casts its own shadow from the same height, so it skips these.
+    let glass = world.has::<rndr_core::Material>(entity);
+    if let Some(height) = world
+        .get::<rndr_core::light::Elevation>(entity)
+        .filter(|_| !glass)
+    {
+        cast.extend(rndr_core::light::cast_shadows(
+            height.points(),
+            rndr_core::light::scene_light(world),
+        ));
+    }
+    if !cast.is_empty() {
+        let list = &cast;
+        // The parent's clip is in screen space. A node composited in its
+        // own clipped layer (moved, blurred or filtered) gets that clip from
+        // the layer, after its transform; applying it here too, in the
+        // node's unmoved space, would cut the shadow where the node used to be.
         let outer_clip = world
             .get::<Parent>(entity)
-            .and_then(|p| world.get::<Clip>(p.entity).copied());
+            .and_then(|p| world.get::<Clip>(p.entity).copied())
+            .filter(|_| group_layer(world, entity).is_none_or(|l| l.clip.is_none()));
         for shadow in list.iter().filter(|s| s.color.a > 0.0) {
             let sigma = if shadow.blur.is_finite() {
                 (shadow.blur * 0.5).max(0.0)

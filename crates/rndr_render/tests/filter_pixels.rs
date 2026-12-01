@@ -297,3 +297,28 @@ fn backdrop_filters_change_only_what_is_behind_the_panel() {
         px(&image, 75, 50)
     );
 }
+
+#[test]
+fn dissolve_removes_a_share_of_pixels_matching_its_amount() {
+    let covered = |amount: f32| {
+        let image = render(|s, n| {
+            s.world().insert(n, Color::rgb(1.0, 0.0, 0.0));
+            if amount > 0.0 {
+                s.world().insert(n, rndr_core::filter::Dissolve(amount));
+            }
+        });
+        let mut red = 0;
+        for y in 0..100 {
+            for x in 0..100 {
+                if px(&image, x, y)[0] > 120 {
+                    red += 1;
+                }
+            }
+        }
+        red as f32 / 10_000.0
+    };
+    assert!(covered(0.0) > 0.99);
+    let half = covered(0.5);
+    assert!((0.35..=0.65).contains(&half), "about half left: {half}");
+    assert!(covered(1.0) < 0.01, "gone");
+}

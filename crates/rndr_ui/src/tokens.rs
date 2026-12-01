@@ -29,6 +29,17 @@ pub enum Density {
     /// Explicit 28-point minimum targets.
     Compact,
 }
+/// How floating surfaces cast shadows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SurfaceLighting {
+    /// Fixed, straight-down shadows authored per elevation.
+    #[default]
+    Authored,
+    /// Floating surfaces get a height (`rndr_core::light::Elevation`) and
+    /// cast key and contact shadows away from the scene light, like any other
+    /// lit node. High contrast keeps the authored shadows.
+    Scene,
+}
 /// Explicit user settings. UI and reading text scales are independent.
 #[derive(Clone, Debug, PartialEq)]
 pub struct UiTheme {
@@ -55,6 +66,8 @@ pub struct UiTheme {
     /// Standard-contrast colors per appearance. Token roles are fixed; an
     /// application may supply its own colors. High contrast ignores it.
     pub palette: ColorPalette,
+    /// Authored or scene-lit shadows for floating surfaces.
+    pub lighting: SurfaceLighting,
 }
 impl Default for UiTheme {
     fn default() -> Self {
@@ -69,6 +82,7 @@ impl Default for UiTheme {
             code_family: "monospace".into(),
             ramp: TypeRamp::default(),
             palette: ColorPalette::default(),
+            lighting: SurfaceLighting::Authored,
         }
     }
 }

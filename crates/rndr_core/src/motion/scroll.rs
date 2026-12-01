@@ -7,8 +7,10 @@
 
 use super::curve::{Anim, Curve, Spring};
 use super::track::{Eps, Lane};
+use super::velocity::VelocityTracker;
 use crate::entity::Entity;
 use crate::layout::{Rect, Scroll};
+use crate::physics::rubber_band;
 use crate::world::{Component, World};
 
 const EPS: Eps = Eps {
@@ -17,9 +19,6 @@ const EPS: Eps = Eps {
 };
 /// Below this release speed, in points per second, a drag doesn't fling.
 const MIN_FLING: f32 = 20.0;
-const SAMPLES: usize = 20;
-const HORIZON: f64 = 0.100;
-const STOP_GAP: f64 = 0.040;
 
 /// Fling and rubber-banding for a [`Scroll`] port dragged by a pointer.
 ///
@@ -86,8 +85,7 @@ pub(crate) struct ScrollMotion {
 #[derive(Clone, Debug)]
 struct Held {
     raw: [f32; 2],
-    samples: Vec<(f64, [f32; 2])>,
-    moved_at: f64,
+    tracker: VelocityTracker,
 }
 
 impl ScrollMotion {
@@ -153,16 +151,6 @@ fn state(world: &mut World, entity: Entity) -> Option<&mut ScrollMotion> {
         world.insert(entity, ScrollMotion::new(offset));
     }
     world.get_mut::<ScrollMotion>(entity)
-}
-
-/// How far content moves when dragged `over` points past an edge of a port
-/// `dim` points long (UIKit: `(1 − 1 / (|x|·0.55/d + 1)) · d`).
-pub fn rubber_band(over: f32, dim: f32) -> f32 {
-    if dim <= 0.0 {
-        return 0.0;
-    }
-    let y = (1.0 - 1.0 / (over.abs() * 0.55 / dim + 1.0)) * dim;
-    y.copysign(over)
 }
 
 fn unrubber(shown: f32, dim: f32) -> f32 {
@@ -353,11 +341,9 @@ pub(crate) fn catch(world: &mut World, entity: Entity) {
         let edge = shown[a].clamp(min[a], 0.0);
         edge + unrubber(shown[a] - edge, dim[a])
     });
-    motion.held = Some(Held {
-        raw,
-        samples: vec![(now, raw)],
-        moved_at: now,
-    });
+    let mut tracker = VelocityTracker::new();
+    tracker.record_secs(now, raw);
+    motion.held = Some(Held { raw, tracker });
 }
 
 /// A held drag on a port with [`ScrollPhysics`] moved by `delta` this frame.
@@ -384,13 +370,7 @@ pub(crate) fn drag(world: &mut World, entity: Entity, delta: [f32; 2]) -> bool {
     };
     held.raw[0] += delta[0];
     held.raw[1] += delta[1];
-    if delta != [0.0; 2] {
-        held.moved_at = now;
-    }
-    if held.samples.len() == SAMPLES {
-        held.samples.remove(0);
-    }
-    held.samples.push((now, held.raw));
+    held.tracker.record_secs(now, held.raw);
     let raw = held.raw;
     let shown = [0, 1].map(|a| {
         let edge = raw[a].clamp(min[a], 0.0);
@@ -402,46 +382,6 @@ pub(crate) fn drag(world: &mut World, entity: Entity, delta: [f32; 2]) -> bool {
     });
     write(world, entity, shown, min, physics.rubber_band);
     true
-}
-
-// Least-squares velocity over the newest samples within the horizon (at
-// least two frames, since positions arrive once per frame). Zero when the
-// pointer stood still for longer than the stop gap.
-fn velocity(held: &Held) -> [f32; 2] {
-    let Some(&(newest, _)) = held.samples.last() else {
-        return [0.0; 2];
-    };
-    if newest - held.moved_at > STOP_GAP {
-        return [0.0; 2];
-    }
-    let n = held.samples.len();
-    let take = held
-        .samples
-        .iter()
-        .rev()
-        .enumerate()
-        .take_while(|(i, (t, _))| *i < 2 || newest - t <= HORIZON)
-        .count();
-    let points = &held.samples[n - take..];
-    if points.len() < 2 {
-        return [0.0; 2];
-    }
-    let mean_t = points.iter().map(|(t, _)| t - newest).sum::<f64>() / points.len() as f64;
-    let var: f64 = points
-        .iter()
-        .map(|(t, _)| (t - newest - mean_t).powi(2))
-        .sum();
-    if var <= 1.0e-12 {
-        return [0.0; 2];
-    }
-    [0, 1].map(|a| {
-        let mean_x = points.iter().map(|(_, x)| f64::from(x[a])).sum::<f64>() / points.len() as f64;
-        let cov: f64 = points
-            .iter()
-            .map(|(t, x)| (t - newest - mean_t) * (f64::from(x[a]) - mean_x))
-            .sum();
-        (cov / var) as f32
-    })
 }
 
 /// The press holding `entity` ended: fling, bounce back, or rest.
@@ -462,7 +402,7 @@ pub(crate) fn release(world: &mut World, entity: Entity) {
     let Some(held) = motion.held.take() else {
         return;
     };
-    let velocity = velocity(&held);
+    let velocity = held.tracker.velocity();
     let rate = physics.deceleration.clamp(0.5, 0.99999);
     let k = -(rate.ln()) * 1000.0;
     let bounce = Anim::new(Curve::Spring(physics.bounce));

@@ -85,6 +85,7 @@ pub mod clock;
 mod close;
 pub mod filter;
 mod freeze;
+pub mod light;
 pub use filter::{BackdropFilters, Filter, Filters};
 pub mod fx;
 pub mod timing;
@@ -133,6 +134,7 @@ mod open_url;
 mod overlay;
 mod pane;
 mod panel_place;
+pub mod physics;
 mod pointers;
 #[cfg(feature = "pool")]
 mod pool;

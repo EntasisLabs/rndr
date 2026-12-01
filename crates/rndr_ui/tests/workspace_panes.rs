@@ -344,3 +344,34 @@ fn a_single_tab_pane_can_hide_its_tab_bar() {
     assert!(app.world().has::<Hidden>(bar(right)), "one tab: no bar");
     assert!(!app.world().has::<Hidden>(bar(PaneId(1))), "two tabs: bar");
 }
+
+#[test]
+fn a_pane_appearance_puts_glass_on_each_pane_and_clears_its_strip() {
+    let (mut app, host) = app();
+    let tree = two_panes();
+    let face = rndr_ui::SurfaceAppearance::glass(Material::glass(), rndr_ui::Token::Content);
+    let h = Workspace::mount(
+        app.world_mut(),
+        host,
+        UiId(1),
+        WorkspaceProps {
+            pane_appearance: Some(face),
+            ..WorkspaceProps::new("Workspace")
+        },
+        &tree,
+        PaneId(1),
+    )
+    .unwrap();
+    app.update();
+    app.update();
+    for pane in tree.panes() {
+        let strip = h.strip(app.world(), pane.id).unwrap();
+        assert_eq!(
+            app.world().get::<rndr_ui::SurfaceAppearance>(strip.root),
+            Some(&face)
+        );
+        assert!(app.world().has::<Radius>(strip.root));
+        let tab = strip.tab(app.world(), pane.selected).unwrap();
+        assert!(app.world().has::<Radius>(tab), "translucent strip");
+    }
+}

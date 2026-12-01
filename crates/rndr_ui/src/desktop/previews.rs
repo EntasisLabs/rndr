@@ -57,12 +57,23 @@ fn surface(w: &mut World, anchor: Entity, title: &str, width: f32) -> Result<Ent
     Ok(root)
 }
 
+/// Clear margin inside a toast stack, so each toast's shadow is not cut off
+/// by the stack's clip. It matches the stack's 12-point right margin, so the
+/// padded stack still fits the window with its toasts where they were.
+const SHADOW_ROOM: f32 = 12.;
+
+/// Where a padded toast stack of `size` starts in `room`, so its toasts end
+/// `margin` points from the far edge, keeping the stack inside the room.
+fn edge(room: f32, size: f32, margin: f32) -> f32 {
+    (room - size - margin + SHADOW_ROOM)
+        .min(room - size)
+        .max(0.)
+}
+
 /// Floating surfaces sit on two shadows: a tight contact edge and a soft lift.
 fn floating(w: &mut World, e: Entity, theme: &UiTheme) {
-    w.insert(
-        e,
-        Shadows(crate::Elevation::Overlay.floating_shadows(theme)),
-    );
+    let authored = crate::Elevation::Overlay.floating_shadows(theme);
+    crate::style::lift(w, e, crate::Elevation::Overlay, Some(authored), theme);
     if let Some(border) = crate::Elevation::Overlay.border(theme) {
         w.insert(e, border);
     }
@@ -73,12 +84,10 @@ fn rise(w: &mut World, e: Entity) {
     motion::enter(
         w,
         e,
-        motion::Transition {
-            opacity: 0.0,
-            scale: 1.0,
-            offset: [0.0, 8.0],
-            anim: motion::Anim::new(motion::Curve::tween(0.18, motion::Easing::EaseOut)),
-        },
+        motion::Transition::slide(0.0, 8.0).with_anim(motion::Anim::new(motion::Curve::tween(
+            0.18,
+            motion::Easing::EaseOut,
+        ))),
     );
 }
 fn show(w: &mut World, root: Entity, anchor: Entity) {
@@ -255,10 +264,11 @@ impl ToastStack {
         if !(1..=8).contains(&capacity) {
             return Err(UiError::InvalidProps);
         }
-        let root = surface(w, anchor, "Notifications", 340.)?;
-        // A clear column: each toast is its own floating card.
+        let root = surface(w, anchor, "Notifications", 340. + 2. * SHADOW_ROOM)?;
+        // A clear column: each toast is its own floating card, with room
+        // around it for its shadow inside the stack's clip.
         if let Some(layout) = w.get_mut::<Layout>(root) {
-            layout.padding = Space::Zero.points();
+            layout.padding = SHADOW_ROOM;
             layout.gap = Space::X8.points();
         }
         w.insert(
@@ -594,13 +604,22 @@ pub(crate) fn place(w: &mut World) {
                 .map(|t| w.get::<Rect>(*t).map_or(64., |r| r.h))
                 .sum::<f32>()
                 + 8. * toasts.len().saturating_sub(1) as f32;
-            let height = (content + 4.).min(viewport.content_height().max(0.));
-            let width = 340_f32.min(viewport.content_width().max(0.));
+            // The stack is padded by SHADOW_ROOM, so its toasts still end 12
+            // points from the right and 16 from the bottom.
+            let (cw, ch) = (
+                viewport.content_width().max(0.),
+                viewport.content_height().max(0.),
+            );
+            let height = (content + 4. + 2. * SHADOW_ROOM).min(ch);
+            let width = (340. + 2. * SHADOW_ROOM).min(cw);
+            if let Some(layout) = w.get_mut::<Layout>(root) {
+                layout.width = Size::Px(width);
+            }
             w.insert(
                 root,
                 PopupPlacement::At([
-                    viewport.insets.left + (viewport.content_width() - width - 12.).max(0.),
-                    viewport.insets.top + (viewport.content_height() - height - 16.).max(0.),
+                    viewport.insets.left + edge(cw, width, 12.),
+                    viewport.insets.top + edge(ch, height, 16.),
                 ]),
             );
             if let Some(p) = w.get_mut::<AnchoredPopup>(root) {

@@ -1,8 +1,65 @@
 # Changelog
 
+## Unreleased
+
+### Scene light
+
+- `light::Elevation(points)` gives a node a height above the surface below. It casts a soft key shadow away from the scene light (the `LightEnvironment` resource), longer, softer and fainter the higher it sits, plus a tight contact shadow under its edge that fades as it lifts. Moving the light moves every shadow. Glass with an `Elevation` uses it as its height, so its own cast shadow agrees and no box shadow is doubled. Authored `Shadows` still draw, under these; without an `Elevation` nothing changes. See [docs/design/scene-lighting.md](docs/design/scene-lighting.md).
+- `motion::Prop::Elevation` animates height, so a lifted or dragged card's shadow grows continuously. `Material::elevation` sets glass height directly.
+- `light::Emissive { color, intensity, radius }` and `fx::Glow` light nearby glass: each frame the strongest 8 become point lights (`light::Emitters`), and glass takes on their colour as a faint wash plus a brighter band along the rim facing each light. Positions come from layout; a light inside a transformed parent uses its untransformed place.
+- `scene_light` example: cards at four heights, a glass card and a glowing orb that tints it, under one light; hover lifts a card, click moves the light.
+- Fix: glass inside a blurred, faded, filtered or moved group refracted an empty offscreen layer and came out near black. It is now drawn just before the group, in the scene behind it, fading and moving with the group (translation and uniform scale). It is not blurred or filtered with the group and sits beneath the group's other content; under a rotated group it stays in the layer as before.
+- `ui::SurfaceLighting` on `UiTheme::lighting` chooses how menus, popovers, dialogs, hover cards and toasts cast shadows. `Authored` (the default) keeps the fixed shadows. `Scene` gives them a height instead (`Elevation::height`: overlays 12 pt, dialogs 24 pt), so they cast key and contact shadows away from the scene light like any other lit node. High contrast keeps the authored shadows, and switching back removes only the heights the theme added. The `overlay_components` example takes `--lit`, and `--dialog` to capture a modal dialog.
+
+### Transitions
+
+- `motion::Prop::Radius` animates an entity's uniform corner radius: a card rounding into a pill, a square into a circle. It jumps under reduced motion.
+- `Transition::blur(sigma)` and `.blurred(sigma)` fade through a blur; `Transition::dissolve()` breaks content up in a fine noise pattern with a soft lit rim, without fading. Blur and dissolve join a transition only when set, so a plain fade leaves an app's own `Blur` alone. Under reduced motion a dissolve becomes a short fade.
+- `motion::replace(outgoing, incoming, transition)` swaps one element for another in place: the old one lifts out of layout as an absolute overlay where it was drawn and exits while the new one enters in its slot. With `Transition::blur` it is a blur-replace crossfade.
+- `filter::Dissolve(amount)` is the component a dissolve animates; it runs after a node's `Filters`, and a dissolving node's glass fades with it.
+- `transitions` example with a `--capture` strip.
+
+### Physics
+
+- `physics::Draggable` lets you pick an entity up, throw it and land it on a snap point. It follows the pointer from its layout position on one or both axes once the pointer moves 4 points (`DRAG_SLOP`), stretches past its `bounds` with the scroll rubber-band curve (or stops hard with `rigid`), and on release projects where its speed would carry it and springs to the nearest snap point starting at the release velocity. `lift` raises it while held, so it casts a longer shadow. `handle` limits drags to one part, such as a sheet's grabber. A press catches a throw where it is drawn. See [docs/design/physics.md](docs/design/physics.md).
+- `physics::snap_to`, `snap_index` and `is_dragging`; events `DragStarted`, `DragReleased` (velocity, target, snap) and `DragSettled`. A focusable draggable steps between snap points with the arrow keys, Home and End, and publishes its snap point as a `NumericAccess` value that assistive technology can read and set. Under reduced motion it lands at once.
+- `physics::project` (where a throw coasts to, on the continuous decay scroll flings follow) and `physics::rubber_band` (moved from scroll, which now uses it; behaviour unchanged). Scroll ports no longer capture a press on a draggable.
+- `physics::Body` keeps an entity moving after a throw or `physics::impulse`, slowing along the exact decay scroll flings use, so an unbounded coast ends where `project` says. With bounds it meets walls on each axis: `Walls::Bounce(restitution)`, `Walls::Stop`, or `Walls::Spring` (runs past and springs back, like an overscrolled list). A `Draggable` with no snap points and a `Body` coasts on release instead of landing; a press catches it. `body_velocity`, `is_coasting` and `stop`; events `BodyHit` (axis and speed, for sound or haptics) and `BodySettled`. Frames keep coming while anything coasts. Under reduced motion a body doesn't coast.
+- `physics::Collider` makes an entity solid to other colliders under the same parent: circles (`Shape::Auto` picks one for a round square) or rectangles. Overlaps are pushed apart and momentum is exchanged along the contact by `mass` (area by default) and `restitution`. A collider without a `Body` is a fixed obstacle; a body being dragged shoves others without being pushed back. Contacts run in sub-steps of at most 4 ms, so a run of frames is reproducible under a fixed clock. `BodyContact` reports each hit with its closing speed.
+- `physics_bodies` example: a cue puck, a rack of six and a fixed post in a tray; throw the cue to break. `--capture` writes a strip of the break.
+- `physics_sheet` example: a bottom sheet with three detents and a grabber, a drawer, and a deck of cards you can toss; `--capture` writes a strip of a scripted drag, flick and toss.
+
+### Sequencing and gestures
+
+- `motion::sequence` runs a `Sequence` of phases in order. `then` starts a new phase once everything in the one before has settled; `with` adds a step to the current phase; `wait` holds for a time. Steps animate a property or colour, play a keyframe track, or enter or exit an entity. Because a phase waits for its springs to come to rest, the same property can be chained (rise, then settle back). `cancel_sequence` drops the phases still to come and `SequenceFinished` reports the end. Under reduced motion waits are skipped and each phase lands at once.
+- `motion::VelocityTracker` estimates a dragged point's release velocity (a least-squares fit over the last 100 ms, zero after a 40 ms pause) to hand to `Anim::velocity`. Scroll flings now use it; their behaviour is unchanged.
+- `motion_sequence` example: three cards lift in a wave under the scene light and a badge pops onto the last (click a card to replay), and a puck you can throw springs home at the speed you let go. `--capture` writes a five-frame strip; `--reduced` turns on reduced motion.
+
+### Glass panes and tab strips
+
+- `TabStripProps::translucent` clears the strip's bar and body so glass or a backdrop shows through; tabs are soft ink washes with rounded corners inside a rounded pane, and the active underline sits inside the wash. Opaque strips are unchanged.
+- `WorkspaceProps::pane_appearance` gives every pane its own face, such as glass material, with rounded corners. A workspace over glass, a clear fill or a pane appearance uses translucent strips automatically.
+
+### Effects
+
+- `fx::Aurora` draws three rippling curtains of light with soft, irregular rays that fade as they rise, over a node's fill. `fx::Sparkles` draws twinkling four-point stars on a jittered grid over a node and its children, with a density per 100×100 points and a size. Both follow rounded corners and hold still under reduced motion.
+- Fix: pure white (`0xFFFFFF`) in a built-in effect decoded as black, because the shader rounded the packed integer past what an `f32` holds. Glow, shimmer, mesh gradients and sparkles now keep white.
+
+### Fixes
+
+- A moved, blurred or filtered node's shadow was clipped by its parent at the node's unmoved position, so a lifted card or sheet near an edge lost part of its shadow. The parent's clip now applies once, through the node's layer, after the move.
+- A node's own outer shadows are no longer cut away by its own `ClipRounded`. Rounded menus, popovers, hover cards and toasts were drawing their shadows entirely inside themselves, so none showed; the clip still shapes the node's content and its children's shadows.
+- Toast stacks leave 12 points of clear room around their toasts so each toast's shadow isn't cut off by the stack. The toasts sit where they did; the stack itself is 24 points wider and taller.
+
+### Breaking changes
+
+- `ui::UiTheme` gains a `lighting` field; struct literals need it (or `..UiTheme::default()`).
+- `motion::Transition` gains `blur` and `dissolve` fields; struct literals need them (or build from `Transition::fade()`).
+- `motion::Prop` gains `Radius`, `Dissolve` and `Elevation`; exhaustive matches need arms for them.
+
 ## 0.8.0
 
-Workspace 0.8.0. The same sixteen crates publish in the same order as 0.7.0. This release breaks some public APIs; see [Breaking changes](#breaking-changes). Minimum Rust version remains **1.95**. 0.8.0 is a 0.y release, not a 1.0 stability promise.
+Workspace 0.8.0. The same sixteen crates publish in the same order as 0.7.0. This release breaks some public APIs; see [Breaking changes](#breaking-changes-1). Minimum Rust version remains **1.95**. 0.8.0 is a 0.y release, not a 1.0 stability promise.
 
 ### Gradient borders
 
@@ -76,7 +133,7 @@ Workspace 0.8.0. The same sixteen crates publish in the same order as 0.7.0. Thi
 
 ## 0.7.0
 
-Workspace 0.7.0. The same sixteen crates publish in the same order as 0.6.0. This release breaks some public APIs; see [Breaking changes](#breaking-changes-1). Minimum Rust version remains **1.95**. 0.7.0 is a 0.y release, not a 1.0 stability promise.
+Workspace 0.7.0. The same sixteen crates publish in the same order as 0.6.0. This release breaks some public APIs; see [Breaking changes](#breaking-changes-2). Minimum Rust version remains **1.95**. 0.7.0 is a 0.y release, not a 1.0 stability promise.
 
 ### Glass components
 

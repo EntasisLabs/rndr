@@ -251,6 +251,12 @@ available, but observation still requires an explicit application-session opt-in
 | Combobox, hover cards and toasts | `cargo run -p rndr --example overlay_components --features ui` |
 | Built-in effects | `cargo run -p rndr --example fx_gallery --features ui` |
 | Staggered motion and rolling numbers | `cargo run -p rndr --example motion_choreo --features ui` |
+| Floating surfaces under the scene light | `cargo run -p rndr --example overlay_components --features ui -- --lit` |
+| Sequenced motion and a throwable puck | `cargo run -p rndr --example motion_sequence --features ui` |
+| Drag, throw and snap: sheet, drawer, card toss | `cargo run -p rndr --example physics_sheet --features ui` |
+| Coasting bodies that collide and bounce off walls | `cargo run -p rndr --example physics_bodies --features ui` |
+| Blur-replace, dissolve and corner morphs | `cargo run -p rndr --example transitions --features ui` |
+| Light-driven shadows and elevation | `cargo run -p rndr --example scene_light --features ui` |
 | Avatars, shortcut recorders and text areas | `cargo run -p rndr --example people_and_forms --features ui` |
 | Colour picker and colour well | `cargo run -p rndr --example color_picker --features ui` |
 | Image zoom and pan | `cargo run -p rndr --example image_zoom --features ui` |
@@ -395,8 +401,9 @@ native-platform acceptance are different things:
   soft backing behind its caption as separate foreground paint, without changing
   the material. Press **F10** to move the contour light and **F12** to
   compare the caption with and without its backing.
-- **Built-in effects:** `fx::Glow`, `fx::Shimmer`, `fx::Grain` and
-  `fx::MeshGradient` go on any laid-out node like a colour, with no registration.
+- **Built-in effects:** `fx::Glow`, `fx::Shimmer`, `fx::Grain`,
+  `fx::MeshGradient`, `fx::Aurora` and `fx::Sparkles` go on any laid-out node
+  like a colour, with no registration.
   A glow spreads behind the node (clipped by its parent, like a shadow); a mesh
   gradient fills it and a shimmer sweeps across it, under its children; grain
   covers the node and its children. They follow the node's `Radius`, and moving

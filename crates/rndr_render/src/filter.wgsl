@@ -152,6 +152,19 @@ fn fs(in: Vout) -> @location(0) vec4<f32> {
         let lum = dot(here.rgb, LUMA);
         return write(mix(here.rgb, vec3<f32>(lum), f.a.x), here.a);
     }
+    if (mode == 8u) {
+        // Dissolve: each grain cell leaves when the amount passes its noise
+        // value, with a soft lit rim on the cells about to go.
+        let amount = clamp(f.a.x, 0.0, 1.0);
+        let cell = floor(pt / max(f.a.y, 0.5));
+        let n = fract(sin(dot(cell, vec2<f32>(12.9898, 78.233))) * 43758.5453);
+        // Map the amount so 0 keeps everything and 1 removes everything.
+        let edge = amount * 1.08 - 0.04;
+        let keep = smoothstep(edge, edge + 0.04, n);
+        let rim = (1.0 - smoothstep(0.0, 0.08, n - edge)) * keep * step(0.001, amount);
+        let rgb = mix(here.rgb, vec3<f32>(1.0), rim * 0.6);
+        return write(rgb, here.a * keep);
+    }
     // Tint, keeping brightness.
     let lum = dot(here.rgb, LUMA);
     let tint = f.a.xyz;

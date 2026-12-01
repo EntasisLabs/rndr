@@ -747,6 +747,12 @@ impl SceneGpu {
                 .and_then(|world| world.resource::<rndr_core::Time>())
                 .map_or(0.0, |time| time.now.as_secs_f32()),
         };
+        // Emissive light for this frame's glass.
+        let lights = world
+            .and_then(|w| w.resource::<rndr_core::light::Emitters>())
+            .map(|e| e.0.as_slice())
+            .unwrap_or(&[]);
+        self.optical.lock().unwrap().set_lights(lights);
         self.execute(encoder, &plan, target, &quad_bind, clear, &env);
         self.uploaded.clone()
     }
