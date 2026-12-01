@@ -2,7 +2,8 @@
 //! Pucks are `physics::Body` + `physics::Collider`: they coast with
 //! friction, bounce off the tray's walls and off each other, keeping
 //! momentum. The grey post in the middle is a collider without a body, so
-//! it never moves. Drag any puck to shove the others; pucks lift while held.
+//! it never moves. Drag any puck to shove the others; pucks lift while held
+//! and smear with `fx::MotionBlur` when they move fast.
 //!
 //! `--capture PATH` writes a 2x PNG strip: the break, then three moments
 //! as the rack scatters and settles.
@@ -88,6 +89,8 @@ fn build() -> App {
                 .walls(Walls::Bounce(0.7)),
         );
         w.insert(puck, Collider::new().restitution(0.9));
+        // Fast pucks smear along their path.
+        w.insert(puck, rndr::fx::MotionBlur::new());
         set_parent(w, puck, tray);
         motion::set(w, puck, motion::Prop::X, at[0]);
         motion::set(w, puck, motion::Prop::Y, at[1]);

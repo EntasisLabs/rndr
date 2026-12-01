@@ -161,11 +161,8 @@ fn content_specific_metadata_is_restricted() {
     layout_on_group.text_layout = Some(TextLayout::default());
     assert!(!valid(vec![layout_on_group]));
     let line = Line {
-        start: LinePoint { x: 0.0, y: 0.0 },
-        end: LinePoint { x: 5.0, y: 5.0 },
-        start_arrow: false,
         end_arrow: true,
-        dashed: false,
+        ..Line::new(LinePoint { x: 0.0, y: 0.0 }, LinePoint { x: 5.0, y: 5.0 })
     };
     let shape = |shape| {
         Node::new(
@@ -175,7 +172,7 @@ fn content_specific_metadata_is_restricted() {
                 fill: "transparent".into(),
                 stroke: "#000".into(),
                 stroke_width: 2.0,
-                line: Some(line),
+                line: Some(line.clone()),
             },
             Transform::default(),
         )

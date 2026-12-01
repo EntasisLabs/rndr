@@ -75,6 +75,12 @@ pub struct SplitSashProps {
     /// Fill for the trailing pane. The default is [`PaneFill::Theme`] of
     /// [`Surface::Content`].
     pub trailing_fill: PaneFill,
+    /// Ratios a released drag comes to rest on. Empty leaves the sash where
+    /// it is let go. With detents, release projects where the drag's speed
+    /// would carry the handle and springs to the nearest detent from there,
+    /// so a flick skips past the closest one. Keys and assistive sets are
+    /// unchanged.
+    pub detents: Vec<f64>,
 }
 
 /// How one split pane is filled.
@@ -115,7 +121,14 @@ impl SplitSashProps {
             readonly: false,
             leading_fill: PaneFill::default(),
             trailing_fill: PaneFill::default(),
+            detents: Vec::new(),
         }
+    }
+
+    /// Rest a released drag on one of `ratios`.
+    pub fn detents(mut self, ratios: impl IntoIterator<Item = f64>) -> Self {
+        self.detents = ratios.into_iter().filter(|r| r.is_finite()).collect();
+        self
     }
 }
 
@@ -181,6 +194,33 @@ impl SplitSash {
             }
             state.props = props.clone();
             state.pending = None;
+            let echo = state
+                .echoes
+                .iter()
+                .any(|e| (e - ratio).abs() <= RATIO_EPSILON);
+            if echo {
+                // A late echo of the glide: keep showing the glide's ratio.
+                let ratio = state.ratio;
+                if let Some(split) = world.get_mut::<SplitLayout>(root) {
+                    split.ratio = ratio;
+                }
+                let sash = key.sash;
+                world.insert(sash, state);
+                write_chrome(world, sash, &props);
+                return Ok(SplitSashHandle {
+                    root,
+                    leading: key.leading,
+                    sash,
+                    trailing: key.trailing,
+                });
+            }
+            // Any other host ratio overrides a glide.
+            if (state.ratio - ratio).abs() > RATIO_EPSILON {
+                if let Some(carrier) = state.glide.take() {
+                    despawn(world, carrier);
+                }
+                state.echoes.clear();
+            }
             state.ratio = ratio;
             if let Some(split) = world.get_mut::<SplitLayout>(root) {
                 split.ratio = ratio;
@@ -252,6 +292,10 @@ impl SplitSash {
                     armed: false,
                     leading,
                     trailing,
+                    tracker: motion::VelocityTracker::new(),
+                    dragging: false,
+                    glide: None,
+                    echoes: Vec::new(),
                 },
             );
             write_chrome(world, sash, &props);
@@ -280,6 +324,9 @@ impl SplitSashHandle {
     pub fn unmount(self, world: &mut World) -> Result<(), UiError> {
         if !world.is_alive(self.root) || !world.has::<SplitKey>(self.root) {
             return Err(UiError::Stale);
+        }
+        if let Some(carrier) = world.get::<SashState>(self.sash).and_then(|s| s.glide) {
+            despawn(world, carrier);
         }
         let mut all = Vec::new();
         collect(world, self.root, &mut all);
@@ -312,6 +359,17 @@ struct SashState {
     armed: bool,
     leading: Entity,
     trailing: Entity,
+    /// Leading size samples while dragged, for the release speed.
+    tracker: motion::VelocityTracker,
+    /// The sash was being dragged last frame.
+    dragging: bool,
+    /// Carries the glide to a detent: its X lane is the leading size in
+    /// points, so the motion runtime springs it and keeps frames coming.
+    glide: Option<Entity>,
+    /// Ratios published by the last glide. A host that persists each one
+    /// and remounts a frame or two later sends them back; those echoes must
+    /// not cancel or rewind the glide.
+    echoes: Vec<f64>,
 }
 impl Component for SashState {}
 
@@ -340,9 +398,11 @@ pub(crate) fn drive(world: &mut World) {
     restore_frozen(world, &frozen);
     for sash in &sashes {
         finish_reset(world, *sash);
-        if world.resource::<Drag>().and_then(|drag| drag.entity) == Some(*sash) {
+        let dragging = world.resource::<Drag>().and_then(|drag| drag.entity) == Some(*sash);
+        if dragging {
             readback(world, *sash);
         }
+        settle_on_detent(world, *sash, dragging);
         publish(world, *sash);
     }
 }
@@ -596,6 +656,13 @@ fn absorb(world: &mut World, sash: Entity) {
     let Some(mut state) = world.get::<SashState>(sash).cloned() else {
         return;
     };
+    // A key, double-click or assistive set takes over from a glide.
+    if state.pending.is_some() {
+        if let Some(carrier) = state.glide.take() {
+            despawn(world, carrier);
+        }
+        state.echoes.clear();
+    }
     let Some(root) = world.get::<Parent>(sash).map(|p| p.entity) else {
         return;
     };
@@ -610,6 +677,73 @@ fn absorb(world: &mut World, sash: Entity) {
     state.ratio = split.ratio;
     world.insert(sash, state);
     write_ratio(world, sash);
+}
+
+/// Track a drag's speed, start a glide to a detent on release, and follow
+/// the glide until it rests.
+fn settle_on_detent(world: &mut World, sash: Entity, dragging: bool) {
+    let Some(mut state) = world.get::<SashState>(sash).cloned() else {
+        return;
+    };
+    let axis = axis_of(world, sash);
+    let (Some(pair), Some(px)) = (pair_of(world, sash), main_px(world, state.leading, axis)) else {
+        return;
+    };
+    let now = world.resource::<Time>().map_or(Duration::ZERO, |t| t.now);
+    if dragging {
+        if let Some(carrier) = state.glide.take() {
+            despawn(world, carrier);
+        }
+    }
+    if dragging {
+        if !state.dragging {
+            state.tracker.reset();
+            state.echoes.clear();
+        }
+        state.tracker.record(now, [px, 0.0]);
+    } else if state.dragging && !state.props.detents.is_empty() {
+        // Released: project the throw and spring to the nearest detent.
+        let velocity = state.tracker.velocity()[0];
+        let projected = physics::project(px, velocity, motion::ScrollPhysics::NORMAL);
+        let (lo, hi) = bounds(pair, state.props.min_leading, state.props.min_trailing);
+        let at = f64::from(projected / pair);
+        let target = state
+            .props
+            .detents
+            .iter()
+            .map(|r| r.clamp(lo, hi))
+            .min_by(|a, b| (a - at).abs().total_cmp(&(b - at).abs()));
+        if let Some(target) = target {
+            let carrier = world.spawn((Layout::column(),));
+            world.insert(carrier, Hidden);
+            motion::set(world, carrier, motion::Prop::X, px);
+            let target_px = (f64::from(pair) * target) as f32;
+            let anim = motion::Anim::new(motion::Curve::spring(0.4, 0.12)).velocity(velocity);
+            motion::animate(world, carrier, motion::Prop::X, target_px, anim);
+            state.glide = Some(carrier);
+        }
+    }
+    state.dragging = dragging;
+    if let Some(carrier) = state.glide {
+        let shown = motion::value(world, carrier, motion::Prop::X).unwrap_or(px);
+        let ratio = ratio_of(shown, pair);
+        if !motion::is_animating(world, carrier)
+            && motion::target(world, carrier, motion::Prop::X) == Some(shown)
+        {
+            despawn(world, carrier);
+            state.glide = None;
+        }
+        state.ratio = ratio;
+        if let Some(root) = world.get::<Parent>(sash).map(|p| p.entity) {
+            if let Some(split) = world.get_mut::<SplitLayout>(root) {
+                split.ratio = ratio;
+            }
+        }
+        world.insert(sash, state);
+        write_ratio(world, sash);
+        return;
+    }
+    world.insert(sash, state);
 }
 
 fn frozen_sizes(world: &World, sashes: &[Entity]) -> Vec<(Entity, f32)> {
@@ -712,6 +846,9 @@ fn publish(world: &mut World, sash: Entity) {
     let ratio = state.ratio;
     if let Some(state) = world.get_mut::<SashState>(sash) {
         state.published = Some(ratio);
+        if state.glide.is_some() && state.echoes.len() < 512 {
+            state.echoes.push(ratio);
+        }
     }
     send(world, SplitSashChange { sash, ratio });
 }

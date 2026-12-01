@@ -281,8 +281,8 @@ pub use keys::{
 };
 pub use layout::{
     ancestor_with, apply_scroll, hit_test, layered_roots, layout_propagate, Axis, Clip,
-    IgnorePointer, Layout, PointerDragOwner, Rect, Scroll, ScrollDrag, Size, ViewportRows,
-    SCROLL_DRAG_SLOP,
+    IgnorePointer, Layout, PointerDragOwner, PointerPassThrough, Rect, Scroll, ScrollDrag, Size,
+    ViewportRows, SCROLL_DRAG_SLOP,
 };
 pub use list::{
     list_window, List, ListActivated, ListItem, ListKeys, ListRows, LIST_ACTIVATE, LIST_DOWN,
@@ -340,9 +340,9 @@ pub use popup::{
 };
 pub use prompt::{Placeholder, Prompt, PromptHistory};
 pub use runtime::{
-    after, cancel_debounce, debounce, debounce_local, every, frame_wake, run_until_parked, sleep,
-    spawn, spawn_detached, spawn_local, Executor, InlineExecutor, Job, NopWake, Sleep, TaskHandle,
-    TimerHandle, Wake,
+    after, cancel_debounce, debounce, debounce_local, every, frame_wake, has_runtime,
+    run_until_parked, sleep, spawn, spawn_detached, spawn_local, Executor, InlineExecutor, Job,
+    NopWake, Sleep, TaskHandle, TimerHandle, Wake,
 };
 pub use secondary::{ContextTarget, SecondaryPress};
 pub use shell::Shell;

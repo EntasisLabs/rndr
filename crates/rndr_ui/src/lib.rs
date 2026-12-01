@@ -25,6 +25,7 @@ pub mod overlays;
 pub mod palette;
 pub mod panes;
 pub mod selection;
+pub mod sheet;
 pub mod source_tools;
 pub mod split;
 pub mod structured;
@@ -35,6 +36,7 @@ pub mod tabs;
 pub mod theme_bridge;
 pub mod tokens;
 pub mod tree;
+pub mod tune;
 pub mod window_controls;
 pub use composition::{section_layout, WorkspaceLayout};
 pub use desktop::{
@@ -125,6 +127,7 @@ impl Plugin for UiPlugin {
         app.add_system(Schedule::Input, desktop::color_picker_drive);
         app.add_system(Schedule::Input, desktop::image_zoom_drive);
         app.add_system(Schedule::Update, palette::drive);
+        app.add_system(Schedule::Update, tune::drive);
         app.add_system(Schedule::Update, desktop::combo_drive);
         app.add_system(Schedule::Update, desktop::previews_drive);
         app.add_system(Schedule::Update, inputs::publish);

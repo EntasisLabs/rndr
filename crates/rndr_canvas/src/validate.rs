@@ -55,20 +55,46 @@ fn number(value: f64, min: f64, max: f64) -> Result<()> {
     Ok(())
 }
 
+/// Serialized JSON length of `value`, counted without building the text.
+pub(crate) fn json_size<T: serde::Serialize>(value: &T) -> Result<usize> {
+    struct Count(usize);
+    impl std::io::Write for Count {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0 += bytes.len();
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut count = Count(0);
+    serde_json::to_writer(&mut count, value).map_err(|e| invalid(e.to_string()))?;
+    Ok(count.0)
+}
+
 /// Checks a scene against the document's assets.
 pub fn validate_scene(scene: &Scene, assets: &BTreeMap<String, Asset>) -> Result<()> {
     if !scene.is_supported() {
         return Err(CanvasError::Unsupported);
     }
-    if scene.nodes.len() > MAX_NODES
-        || serde_json::to_vec(scene)
-            .map_err(|e| invalid(e.to_string()))?
-            .len()
-            > MAX_SCENE_BYTES
-    {
+    if scene.nodes.len() > MAX_NODES || json_size(scene)? > MAX_SCENE_BYTES {
         return Err(invalid("scene exceeds capacity"));
     }
     validate_paint(&scene.background)?;
+    if scene.pages.len() > crate::pages::MAX_PAGES {
+        return Err(invalid("too many pages"));
+    }
+    let mut page_ids = BTreeSet::new();
+    for page in &scene.pages {
+        validate_id(&page.id)?;
+        bounded_text(&page.name, 256, "page name")?;
+        if page.name.trim().is_empty() {
+            return Err(invalid("page name is empty"));
+        }
+        if !page_ids.insert(page.id.as_str()) {
+            return Err(invalid("duplicate page id"));
+        }
+    }
     let mut nodes = BTreeMap::new();
     let mut total_points = 0usize;
     for node in &scene.nodes {
@@ -77,6 +103,14 @@ pub fn validate_scene(scene: &Scene, assets: &BTreeMap<String, Asset>) -> Result
             bounded_text(name, 256, "layer name")?;
             if name.trim().is_empty() {
                 return Err(invalid("layer name is empty"));
+            }
+        }
+        if let Some(page) = &node.page {
+            if node.parent_id.is_some() {
+                return Err(invalid("only root nodes name a page"));
+            }
+            if !page_ids.contains(page.as_str()) {
+                return Err(invalid("node is on an unknown page"));
             }
         }
         if nodes.insert(node.id.as_str(), node).is_some() {
@@ -93,11 +127,7 @@ pub fn validate_scene(scene: &Scene, assets: &BTreeMap<String, Asset>) -> Result
             if !matches!(node.content, Content::Frame { .. }) {
                 return Err(invalid("design source requires a frame"));
             }
-            if serde_json::to_vec(origin)
-                .map_err(|e| invalid(e.to_string()))?
-                .len()
-                > MAX_ORIGIN_BYTES
-            {
+            if json_size(origin)? > MAX_ORIGIN_BYTES {
                 return Err(invalid("design source exceeds capacity"));
             }
         }

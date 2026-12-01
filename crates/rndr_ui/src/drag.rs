@@ -302,6 +302,14 @@ pub fn phase(world: &World) -> DragPhase {
     }
 }
 
+/// Source being dragged or carried by the keyboard.
+pub(crate) fn source(world: &World) -> Option<Entity> {
+    match &world.resource::<Session>()?.phase {
+        Phase::Dragging(live) | Phase::Keyboard(live) => Some(live.source),
+        _ => None,
+    }
+}
+
 /// Preview entity while a drag or keyboard pickup is showing one.
 pub fn preview(world: &World) -> Option<Entity> {
     let session = world.resource::<Session>()?;
@@ -795,7 +803,7 @@ fn note_hover(world: &mut World, payload: DragPayload, hover: Hover) {
 
 fn hover_at(world: &World, point: [f32; 2], payload: DragPayload) -> Option<Hover> {
     let hit = hit_test(world, point[0], point[1])?;
-    let entity = ancestor_with::<DropTarget>(world, hit)?;
+    let entity = resting_target(world, hit, point)?;
     let place = {
         let target = world.get::<DropTarget>(entity)?;
         let rect = world.get::<Rect>(entity).copied()?;
@@ -807,6 +815,34 @@ fn hover_at(world: &World, point: [f32; 2], payload: DragPayload) -> Option<Hove
         place,
         accepted,
     })
+}
+
+/// The drop target layout places under `point`, starting from `hit`.
+///
+/// Targets are found where layout rests them, not where a transient offset
+/// draws them: a strip that slides tabs aside to make room must not move
+/// the target under a still pointer, or the gap would chase it. Walking up
+/// from the hit, each level answers with itself, then with a child target
+/// whose layout rect holds the point (the slot a displaced sibling left, or
+/// a gap drawn over the list).
+fn resting_target(world: &World, hit: Entity, point: [f32; 2]) -> Option<Entity> {
+    let holds = |e: Entity| {
+        world.has::<DropTarget>(e)
+            && world
+                .get::<Rect>(e)
+                .is_some_and(|r| r.contains(point[0], point[1]))
+    };
+    let mut at = Some(hit);
+    while let Some(e) = at {
+        if holds(e) {
+            return Some(e);
+        }
+        if let Some(child) = children_of(world, e).into_iter().find(|c| holds(*c)) {
+            return Some(child);
+        }
+        at = world.get::<Parent>(e).map(|p| p.entity);
+    }
+    ancestor_with::<DropTarget>(world, hit)
 }
 
 fn target_accepts(world: &World, entity: Entity, payload: DragPayload, place: DropPlace) -> bool {
@@ -875,6 +911,8 @@ fn spawn_ghost(world: &mut World, live: &Live) -> Entity {
     ));
     world.insert(ghost, IgnorePointer);
     world.insert(ghost, PassivePopup);
+    // Carried above the page: it casts a shadow away from the scene light.
+    world.insert(ghost, light::Elevation(14.0));
     world.insert(
         ghost,
         AnchoredPopup {

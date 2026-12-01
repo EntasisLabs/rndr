@@ -1028,10 +1028,13 @@ fn group_layer(world: &World, entity: rndr_core::Entity) -> Option<SceneLayer> {
             .get::<rndr_core::filter::Dissolve>(entity)
             .map_or(0.0, |d| d.0),
     );
-    if opacity >= 1.0 && transform.is_none() && blur <= 0.0 && filters.is_none() {
+    let smear = rndr_core::fx::smear(world, entity);
+    let smearing = smear != [0.0; 2];
+    if opacity >= 1.0 && transform.is_none() && blur <= 0.0 && filters.is_none() && !smearing {
         return None;
     }
     let mut layer = SceneLayer::opacity(opacity).with_blur(blur);
+    layer.smear = smear;
     let filtered = filters.is_some();
     layer.filters = filters;
     if let Some((transform, rect)) = transform {
@@ -1039,7 +1042,7 @@ fn group_layer(world: &World, entity: rndr_core::Entity) -> Option<SceneLayer> {
             m: transform.matrix(rect),
         };
     }
-    if transform.is_some() || blur > 0.0 || filtered {
+    if transform.is_some() || blur > 0.0 || filtered || smearing {
         layer.clip = world
             .get::<Parent>(entity)
             .and_then(|parent| world.get::<Clip>(parent.entity))

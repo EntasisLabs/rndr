@@ -98,8 +98,22 @@ pub fn affine(m: rndr_canvas::Matrix) -> Affine {
     }
 }
 
-/// Paints `scene` with the canvas's current camera. Hidden nodes and their
-/// children are skipped; frames clip their children.
+/// The nodes of `scene`'s first page, borrowed when it has no pages.
+fn first_page(scene: &Scene) -> std::borrow::Cow<'_, [Node]> {
+    if scene.pages.is_empty() {
+        std::borrow::Cow::Borrowed(&scene.nodes)
+    } else {
+        std::borrow::Cow::Owned(rndr_canvas::pages::nodes_on(
+            &scene.pages,
+            &scene.nodes,
+            None,
+        ))
+    }
+}
+
+/// Paints `scene`'s first page with the canvas's current camera. Hidden
+/// nodes and their children are skipped; frames clip their children. Paint
+/// another page with [`paint_nodes`] and [`rndr_canvas::pages::nodes_on`].
 pub fn paint_scene(
     canvas: &mut Canvas,
     world: &World,
@@ -107,7 +121,32 @@ pub fn paint_scene(
     images: &ImageIds,
     measure: &dyn TextMeasure,
 ) {
-    let background = parse_color(&scene.background);
+    paint_nodes(
+        canvas,
+        world,
+        &scene.background,
+        &first_page(scene),
+        images,
+        measure,
+        None,
+    );
+}
+
+/// Paints `nodes` over `background` (a scene's background paint), skipping
+/// nodes whose painted bounds (stroke and shadow included) miss `visible`,
+/// a rectangle in scene coordinates. With `None` every node is painted.
+/// Culling a large board to the part on screen keeps painting proportional
+/// to what can be seen.
+pub fn paint_nodes(
+    canvas: &mut Canvas,
+    world: &World,
+    background: &str,
+    nodes: &[Node],
+    images: &ImageIds,
+    measure: &dyn TextMeasure,
+    visible: Option<CanvasRect>,
+) {
+    let background = parse_color(background);
     if background.a > 0.0 {
         let far = 1.0e6;
         canvas.fill(
@@ -116,21 +155,23 @@ pub fn paint_scene(
             FillRule::NonZero,
         );
     }
-    let index = SceneIndex::with_measure(&scene.nodes, measure);
+    let index = SceneIndex::with_measure(nodes, measure);
     let painter = Painter {
         world,
         index: &index,
         images,
+        visible,
     };
     for node in index.children(None) {
         painter.node(canvas, node);
     }
 }
 
-/// Bounds of the visible root nodes including stroke and shadow, or `None`
-/// for an empty scene.
+/// Bounds of the visible root nodes of the first page, including stroke
+/// and shadow, or `None` for an empty page.
 pub fn visual_bounds(scene: &Scene, measure: &dyn TextMeasure) -> Option<CanvasRect> {
-    let index = SceneIndex::with_measure(&scene.nodes, measure);
+    let nodes = first_page(scene);
+    let index = SceneIndex::with_measure(&nodes, measure);
     CanvasRect::union_all(
         index
             .children(None)
@@ -183,6 +224,8 @@ struct Painter<'a> {
     world: &'a World,
     index: &'a SceneIndex<'a>,
     images: &'a ImageIds,
+    /// Scene rectangle outside which nodes are skipped.
+    visible: Option<CanvasRect>,
 }
 
 fn rect(w: f32, h: f32) -> Rect {
@@ -199,6 +242,11 @@ impl Painter<'_> {
         let opacity = (node.opacity as f32).clamp(0.0, 1.0);
         if !node.visible || opacity <= 0.0 {
             return;
+        }
+        if let Some(visible) = self.visible {
+            if !visible.intersects(node_visual_bounds(self.index, node)) {
+                return;
+            }
         }
         canvas.push_transform(affine(local_matrix(&node.transform)));
         let fade = opacity < 0.999;
@@ -246,8 +294,16 @@ impl Painter<'_> {
                 if let Some(line) = LineGeometry::of(node) {
                     paint_line(canvas, &line, parse_color(stroke));
                 } else {
-                    let path = match shape {
-                        ShapeKind::Ellipse => Path::ellipse([w * 0.5, h * 0.5], [w * 0.5, h * 0.5]),
+                    let polygon =
+                        rndr_canvas::geometry::shape_polygon(*shape, f64::from(w), f64::from(h));
+                    let path = match (shape, polygon) {
+                        (_, Some(points)) => {
+                            let pts: Vec<[f32; 2]> = points.iter().map(|p| point(*p)).collect();
+                            Path::polygon(&pts)
+                        }
+                        (ShapeKind::Ellipse, _) => {
+                            Path::ellipse([w * 0.5, h * 0.5], [w * 0.5, h * 0.5])
+                        }
                         _ => Path::round_rect(rect(w, h), radius),
                     };
                     push_effect(canvas, shadow, None);
@@ -441,7 +497,12 @@ fn shadow_of(node: &Node) -> Option<Effect> {
         Content::Frame { .. }
             | Content::Image { .. }
             | Content::Shape {
-                shape: ShapeKind::Rectangle | ShapeKind::Ellipse,
+                shape: ShapeKind::Rectangle
+                    | ShapeKind::Ellipse
+                    | ShapeKind::Triangle
+                    | ShapeKind::Diamond
+                    | ShapeKind::Star
+                    | ShapeKind::Hexagon,
                 ..
             }
     );
@@ -500,8 +561,16 @@ fn paint_line(canvas: &mut Canvas, line: &LineGeometry, color: Color) {
         Vec::new()
     };
     let (start, end) = line.shaft();
+    let path = if line.bend == 0.0 {
+        Path::line(point(start), point(end))
+    } else {
+        let mut b = Path::builder();
+        b.move_to(point(start))
+            .quad_to(point(line.control()), point(end));
+        b.build()
+    };
     canvas.stroke(
-        Path::line(point(start), point(end)),
+        path,
         color,
         Stroke::solid(width).with_cap(Cap::Round).dashed(dash),
     );

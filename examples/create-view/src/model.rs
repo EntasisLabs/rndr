@@ -27,6 +27,22 @@ pub fn content_kind(content: &Content) -> &'static str {
             shape: ShapeKind::Line,
             ..
         } => "line",
+        Content::Shape {
+            shape: ShapeKind::Triangle,
+            ..
+        } => "triangle",
+        Content::Shape {
+            shape: ShapeKind::Diamond,
+            ..
+        } => "diamond",
+        Content::Shape {
+            shape: ShapeKind::Star,
+            ..
+        } => "star",
+        Content::Shape {
+            shape: ShapeKind::Hexagon,
+            ..
+        } => "hexagon",
         Content::Image { .. } => "image",
         Content::Group => "group",
         Content::Frame { .. } => "frame",

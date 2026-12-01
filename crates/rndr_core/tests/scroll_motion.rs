@@ -362,3 +362,50 @@ fn scroll_to_after_a_fling_glides() {
     rig.step(2000);
     assert_eq!(rig.offset(port), 0.0);
 }
+
+#[test]
+fn a_centred_crop_keeps_the_flight_path_and_centres_the_content() {
+    let run = |anchor: Option<motion::CropAnchor>| {
+        let mut rig = Rig::new();
+        let (thumb, detail) = pair(&mut rig);
+        // Content laid out at the detail's full size.
+        let content = rig.app.world_mut().spawn((px(120.0, 80.0), RED));
+        set_parent(rig.app.world_mut(), content, detail);
+        if let Some(anchor) = anchor {
+            rig.app.world_mut().insert(detail, anchor);
+        }
+        rig.step(16);
+        motion::fly(
+            rig.app.world_mut(),
+            thumb,
+            detail,
+            Curve::tween(1.0, Easing::Linear),
+        );
+        rig.step(16);
+        rig.step(300);
+        let frame = drawn(&mut rig, detail);
+        let world = rig.app.world_mut();
+        let t = world.get::<Transform>(detail).unwrap().translate;
+        let c = *world.get::<Rect>(content).unwrap();
+        // Where the content is drawn: its layout moved with its parent.
+        let content_drawn = [c.x + t[0], c.y + t[1], c.w, c.h];
+        (frame, content_drawn)
+    };
+    let (plain, plain_content) = run(None);
+    let (centred, centred_content) = run(Some(motion::CropAnchor::CENTER));
+    for k in 0..4 {
+        assert!(
+            close(plain[k], centred[k], 0.5),
+            "same path: {plain:?} {centred:?}"
+        );
+    }
+    // Top-left: the content's corner sits at the frame's corner.
+    assert!(close(plain_content[0], plain[0], 0.5));
+    // Centred: the content's centre sits at the frame's centre.
+    let mid = |r: [f32; 4]| [r[0] + r[2] * 0.5, r[1] + r[3] * 0.5];
+    let (a, b) = (mid(centred_content), mid(centred));
+    assert!(
+        close(a[0], b[0], 0.5) && close(a[1], b[1], 0.5),
+        "{a:?} {b:?}"
+    );
+}

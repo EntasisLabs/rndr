@@ -18,6 +18,12 @@ pub struct OverlayTheme {
     pub guide: Color,
     pub marquee_fill: Color,
     pub eraser: Color,
+    /// The laser pointer's fading trail.
+    pub laser: Color,
+    /// The board overview, when [`crate::view::CanvasView::minimap`] is on.
+    pub minimap: crate::minimap::MinimapTheme,
+    /// Dots of the background grid.
+    pub grid: Color,
 }
 
 impl Default for OverlayTheme {
@@ -37,6 +43,14 @@ impl OverlayTheme {
             guide: theme.color(Token::HuePink),
             marquee_fill: theme.color(Token::Accent).with_alpha(0.08),
             eraser: theme.color(Token::Secondary).with_alpha(0.35),
+            laser: theme.color(Token::HueRed),
+            minimap: crate::minimap::MinimapTheme {
+                fill: theme.color(Token::Raised).with_alpha(0.94),
+                border: theme.color(Token::SubtleStroke),
+                content: theme.color(Token::Tertiary).with_alpha(0.55),
+                view: theme.color(Token::Accent),
+            },
+            grid: theme.color(Token::Secondary).with_alpha(0.35),
         }
     }
 }
@@ -84,7 +98,7 @@ pub fn paint_overlay(
 ) {
     let zoom = editor.camera.zoom.max(1e-6) as f32;
     let px = 1.0 / zoom;
-    let nodes = editor.nodes();
+    let nodes = editor.shown_nodes();
     let index = SceneIndex::with_measure(&nodes, measure);
     let state = editor.overlay();
 
@@ -92,8 +106,12 @@ pub fn paint_overlay(
         let Some(node) = index.get(id) else { return };
         let m = index.world_matrix(node);
         if let Some(line) = LineGeometry::of(node) {
+            // Along the curve of a bent line.
+            let mut b = Path::builder();
+            b.move_to(p(m.apply(line.start)))
+                .quad_to(p(m.apply(line.control())), p(m.apply(line.end)));
             canvas.stroke(
-                Path::line(p(m.apply(line.start)), p(m.apply(line.end))),
+                b.build(),
                 theme.accent,
                 Stroke::solid(width).with_cap(Cap::Round),
             );
@@ -135,6 +153,16 @@ pub fn paint_overlay(
             for end in [line.start, line.end] {
                 square(canvas, m.apply(end), HANDLE_SIZE * px, theme, px);
             }
+            // The bend handle, round, at the middle of the curve.
+            let mid = m.apply(line.point_at(0.5));
+            let r = HANDLE_SIZE * px * 0.45;
+            canvas.fill_stroke(
+                Path::ellipse(p(mid), [r, r]),
+                theme.handle_fill,
+                FillRule::NonZero,
+                theme.accent,
+                Stroke::solid(px),
+            );
         } else {
             let box_points: Vec<Vec2> =
                 corners(CanvasRect::new(0.0, 0.0, frame.width, frame.height))
@@ -190,6 +218,27 @@ pub fn paint_overlay(
             Stroke::solid(8.0 * px).with_cap(Cap::Round),
         );
     }
+    // The laser trail narrows and fades toward its tail.
+    let fade = crate::editor::LASER_FADE_MS;
+    for pair in state.laser.windows(2) {
+        let life = (1.0 - pair[1].1 / fade).clamp(0.0, 1.0) as f32;
+        if life <= 0.0 {
+            continue;
+        }
+        canvas.stroke(
+            Path::line(p(pair[0].0), p(pair[1].0)),
+            theme.laser.with_alpha(theme.laser.a * life),
+            Stroke::solid((2.0 + 3.0 * life) * px).with_cap(Cap::Round),
+        );
+    }
+    if let [(at, age)] = state.laser.as_slice() {
+        let life = (1.0 - age / fade).clamp(0.0, 1.0) as f32;
+        canvas.fill(
+            Path::ellipse(p(*at), [2.5 * px, 2.5 * px]),
+            theme.laser.with_alpha(theme.laser.a * life),
+            FillRule::NonZero,
+        );
+    }
     for guide in &state.guides {
         let (a, b) = match guide.axis {
             Axis::X => (
@@ -203,4 +252,109 @@ pub fn paint_overlay(
         };
         canvas.stroke(Path::line(p(a), p(b)), theme.guide, Stroke::solid(px));
     }
+}
+
+/// Draws other people on the board ([`CanvasEditor::peers`]): each one's
+/// selection outlined in their colour, and their pointer as an arrow with
+/// their name beside it, the same size at any zoom. Call after
+/// [`paint_overlay`], with the canvas transform still mapping scene points.
+pub fn paint_peers(
+    canvas: &mut Canvas,
+    world: &rndr_core::World,
+    editor: &CanvasEditor,
+    measure: &dyn TextMeasure,
+) {
+    let peers: Vec<&crate::editor::Peer> = editor.peers_here().collect();
+    if peers.is_empty() {
+        return;
+    }
+    let camera = editor.camera;
+    let px = 1.0 / camera.zoom.max(1e-6) as f32;
+    let nodes = editor.shown_nodes();
+    let index = SceneIndex::with_measure(&nodes, measure);
+    for peer in &peers {
+        let color = crate::paint::parse_color(&peer.color);
+        for node in peer.selection.iter().filter_map(|id| index.get(id)) {
+            let m = index.world_matrix(node);
+            if let Some(line) = LineGeometry::of(node) {
+                let pts: Vec<[f32; 2]> = (0..=16)
+                    .map(|i| p(m.apply(line.point_at(f64::from(i) / 16.0))))
+                    .collect();
+                let mut path = Path::builder();
+                path.move_to(pts[0]);
+                for q in &pts[1..] {
+                    path.line_to(*q);
+                }
+                canvas.stroke(
+                    path.build(),
+                    color,
+                    Stroke::solid(2.0 * px).with_cap(Cap::Round),
+                );
+                continue;
+            }
+            let (w, h) = index.dimensions(node);
+            let corners =
+                [(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)].map(|(x, y)| p(m.apply(Vec2::new(x, y))));
+            canvas.stroke(Path::polygon(&corners), color, Stroke::solid(2.0 * px));
+        }
+    }
+    // Pointers and names in view points.
+    canvas.push_transform(crate::paint::affine(camera.matrix().inverse()));
+    let font = editor.style.font_family.clone();
+    for peer in &peers {
+        let Some(at) = peer.pointer else { continue };
+        let color = crate::paint::parse_color(&peer.color);
+        let o = camera.scene_to_view(at);
+        let [x, y] = [o.x as f32, o.y as f32];
+        let arrow =
+            [[0.0, 0.0], [0.0, 17.0], [4.6, 13.0], [11.5, 12.5]].map(|[dx, dy]| [x + dx, y + dy]);
+        canvas.fill_stroke(
+            Path::polygon(&arrow),
+            color,
+            FillRule::NonZero,
+            Color::WHITE,
+            Stroke::solid(1.5),
+        );
+        if peer.name.is_empty() {
+            continue;
+        }
+        let size = 12.0;
+        let width = measure.width(
+            &peer.name,
+            &rndr_canvas::text::Font {
+                family: &font,
+                size: f64::from(size),
+                weight: 600,
+                style: rndr_canvas::FontStyle::Normal,
+            },
+        ) as f32;
+        let pill = Rect {
+            x: x + 10.0,
+            y: y + 18.0,
+            w: width + 12.0,
+            h: size + 8.0,
+        };
+        canvas.fill(
+            Path::round_rect(pill, pill.h / 2.0),
+            color,
+            FillRule::NonZero,
+        );
+        canvas.text(
+            world,
+            rndr_paint::TextSource {
+                text: peer.name.clone(),
+                style: rndr_core::TextStyle {
+                    family: font.clone(),
+                    size,
+                    weight: 600,
+                    ..rndr_core::TextStyle::default()
+                },
+                spans: Vec::new(),
+                max_width: f32::INFINITY,
+                origin: [pill.x + 6.0, pill.y + 3.0],
+                color: Color::WHITE,
+            },
+        );
+    }
+    canvas.pop_transform();
 }

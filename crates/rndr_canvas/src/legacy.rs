@@ -49,11 +49,8 @@ pub fn legacy_arrow(node: &Node) -> Option<(Line, String, f64, f64)> {
         return None;
     }
     let line = Line {
-        start: LinePoint { x: a.x, y: a.y },
-        end: LinePoint { x: b.x, y: b.y },
-        start_arrow: false,
         end_arrow: true,
-        dashed: false,
+        ..Line::new(LinePoint { x: a.x, y: a.y }, LinePoint { x: b.x, y: b.y })
     };
     Some((line, color.clone(), brush.size, brush.opacity))
 }

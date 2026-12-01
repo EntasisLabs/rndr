@@ -22,6 +22,8 @@ impl Component for MeshGradient {}
 impl Component for ColorField {}
 impl Component for Aurora {}
 impl Component for Sparkles {}
+impl Component for MotionBlur {}
+impl Component for Tracked {}
 
 /// Effect slot ids reserved for the built-in effects.
 pub const RESERVED: std::ops::RangeInclusive<u64> = 0xF0F0_0000_0000_0000..=0xF0F0_0000_0000_FFFF;
@@ -254,6 +256,87 @@ pub enum Stage {
     Fill,
     /// Over the node and its children.
     Over,
+}
+
+/// Smears an entity along the way it is moving, as a camera shutter would.
+///
+/// Each frame the entity's drawn movement is measured, whatever moves it: a
+/// spring, a drag, a coasting [`crate::physics::Body`] or a contact. The
+/// smear covers `amount` frames' worth of travel at 60 Hz, so 1.0 matches
+/// a 1/60 s shutter. Below half a point it draws sharp, and under reduced
+/// motion it never smears. The entity is composited as its own layer while
+/// it smears.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MotionBlur {
+    /// Frames of travel the smear covers at 60 Hz.
+    pub amount: f32,
+}
+
+impl Default for MotionBlur {
+    fn default() -> Self {
+        Self { amount: 1.0 }
+    }
+}
+
+impl MotionBlur {
+    /// A 1/60 s shutter.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Cover `frames` frames of travel.
+    pub fn amount(mut self, frames: f32) -> Self {
+        self.amount = frames;
+        self
+    }
+}
+
+/// Last drawn translation and the velocity measured from it.
+#[derive(Clone, Copy, Debug, Default)]
+struct Tracked {
+    last: Option<([f32; 2], f64)>,
+    velocity: [f32; 2],
+}
+
+/// Measure how fast each [`MotionBlur`] entity is drawn moving. Runs after
+/// motion has written this frame's transforms.
+pub(crate) fn track(world: &mut World) {
+    let now = crate::motion::clock_seconds_now(world);
+    for entity in world.entities_with::<MotionBlur>() {
+        let at = world
+            .get::<crate::Transform>(entity)
+            .map_or([0.0; 2], |t| t.translate);
+        let mut tracked = world.get::<Tracked>(entity).copied().unwrap_or_default();
+        if let Some((last, then)) = tracked.last {
+            let dt = (now - then) as f32;
+            if dt > 1.0e-4 {
+                tracked.velocity = [(at[0] - last[0]) / dt, (at[1] - last[1]) / dt];
+            }
+        }
+        tracked.last = Some((at, now));
+        world.insert(entity, tracked);
+    }
+}
+
+/// The smear to draw on `entity` this frame, in points: its velocity over
+/// the [`MotionBlur`] shutter. Zero when it is still, barely moving, has no
+/// `MotionBlur`, or motion is reduced.
+pub fn smear(world: &World, entity: Entity) -> [f32; 2] {
+    let (Some(blur), Some(tracked)) = (
+        world.get::<MotionBlur>(entity),
+        world.get::<Tracked>(entity),
+    ) else {
+        return [0.0; 2];
+    };
+    if crate::motion::reduced_motion(world) || !blur.amount.is_finite() || blur.amount <= 0.0 {
+        return [0.0; 2];
+    }
+    let s = tracked.velocity.map(|v| v * blur.amount / 60.0);
+    if s[0].hypot(s[1]) < 0.5 || !s.iter().all(|v| v.is_finite()) {
+        [0.0; 2]
+    } else {
+        s
+    }
 }
 
 /// One built-in effect ready to draw: its slot id, stage, wire data and

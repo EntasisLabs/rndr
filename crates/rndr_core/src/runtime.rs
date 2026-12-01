@@ -565,6 +565,13 @@ pub(crate) fn set_wake(world: &World, wake: Arc<dyn Wake>) {
     *lock(&runtime(world).inner.wake) = wake;
 }
 
+/// Whether `world` has the runtime [`after`], [`every`] and [`spawn`]
+/// need. [`crate::App::new`] installs it; a bare [`World`] has none, so
+/// code that may run in either checks before arming a timer.
+pub fn has_runtime(world: &World) -> bool {
+    world.resource::<Runtime>().is_some()
+}
+
 /// Wake handle that follows a later [`crate::App::set_wake`].
 ///
 /// The desktop runner installs its wake after the app is built. A worker that

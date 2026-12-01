@@ -50,7 +50,7 @@ impl Emissive {
         Self {
             color,
             intensity: 1.0,
-            radius: 120.0,
+            radius: 120.0, // design-lint: Light reach in points, not a UI corner.
         }
     }
     /// Same light at `amount` strength.
@@ -189,6 +189,7 @@ pub fn cast_shadows(height: f32, light: LightEnvironment) -> Vec<Shadow> {
         blur: 2.0 + h * 0.9,
         spread: 0.0,
         color: Color::rgba(
+            // design-lint: Key shadow alpha computed from height and exposure.
             0.0,
             0.0,
             0.0,
@@ -201,7 +202,7 @@ pub fn cast_shadows(height: f32, light: LightEnvironment) -> Vec<Shadow> {
         offset: [offset[0] * 0.15, offset[1] * 0.15],
         blur: 1.5 + h * 0.12,
         spread: -0.5,
-        color: Color::rgba(0.0, 0.0, 0.0, (0.3 * (1.0 - h / 24.0)).max(0.0) * exposure),
+        color: Color::rgba(0.0, 0.0, 0.0, (0.3 * (1.0 - h / 24.0)).max(0.0) * exposure), // design-lint: Contact shadow alpha computed from height and exposure.
         inset: false,
     };
     [key, contact]

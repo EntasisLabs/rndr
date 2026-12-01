@@ -195,7 +195,7 @@ Application state, systems and document authorities
 | [`rndr_chart`](crates/rndr_chart) | Ten chart families laid out headlessly and painted with `rndr_paint` |
 | [`rndr_liquid_ui`](crates/rndr_liquid_ui) | Liquid blocks mounted natively in markdown views, with a `LiquidHost` for app behavior |
 | [`rndr_canvas`](crates/rndr_canvas) | Headless canvas documents: nodes, transactions, undo, geometry and storage; reads Medousa Create v3 scenes |
-| [`rndr_canvas_ui`](crates/rndr_canvas_ui) | Paints and edits `rndr_canvas` documents: scene painter, editing tools, overlay, toolbar, layers and inspector |
+| [`rndr_canvas_ui`](crates/rndr_canvas_ui) | Paints and edits `rndr_canvas` documents: scene painter, editing tools (shapes, connected and curved arrows, pen, highlighter, laser, copy and paste), overlay, floating whiteboard controls (tool dock, style panel, context menu, dot grid, minimap, gliding camera), peer cursors and selections for collaboration, or a fixed toolbar, layers and inspector |
 | [`rndr_term`](crates/rndr_term) | Optional embedded terminal: PTY, VT state and cell projection |
 | [`rndr_media`](crates/rndr_media) | Optional native video and audio playback. Off by default. GStreamer on Linux, AVFoundation on macOS |
 | [`rndr_browser`](crates/rndr_browser) | Optional embedded browser. Off by default. Publish-eligible and ordered immediately before the facade. macOS WKWebView, Windows WebView2, and Linux WebKitGTK on X11 |
@@ -254,6 +254,8 @@ available, but observation still requires an explicit application-session opt-in
 | Floating surfaces under the scene light | `cargo run -p rndr --example overlay_components --features ui -- --lit` |
 | Sequenced motion and a throwable puck | `cargo run -p rndr --example motion_sequence --features ui` |
 | Drag, throw and snap: sheet, drawer, card toss | `cargo run -p rndr --example physics_sheet --features ui` |
+| Pane dividers with detents and a terminal sheet | `cargo run -p rndr --example workspace_panes --features ui` |
+| Gravity and strings, tuned live with `ui::tune` | `cargo run -p rndr --example physics_forces --features ui` |
 | Coasting bodies that collide and bounce off walls | `cargo run -p rndr --example physics_bodies --features ui` |
 | Blur-replace, dissolve and corner morphs | `cargo run -p rndr --example transitions --features ui` |
 | Light-driven shadows and elevation | `cargo run -p rndr --example scene_light --features ui` |

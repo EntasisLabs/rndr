@@ -322,3 +322,78 @@ fn dissolve_removes_a_share_of_pixels_matching_its_amount() {
     assert!((0.35..=0.65).contains(&half), "about half left: {half}");
     assert!(covered(1.0) < 0.01, "gone");
 }
+
+/// A filtered ramp placed at x = 23: by layout, by a transform on its
+/// parent, or by its own transform (as motion moves it). The pattern must
+/// sit on the node the same way in all three.
+fn moved(how: u8, filters: Vec<Filter>) -> RgbaImage {
+    let mut sim = Sim::new();
+    sim.world().insert_resource(Viewport::new(160.0, 120.0));
+    let root = sim.world().spawn((
+        Layout {
+            width: Size::Fill,
+            height: Size::Fill,
+            ..Layout::column()
+        },
+        PAGE,
+    ));
+    let parent = sim.world().spawn((
+        Layout {
+            width: Size::Px(120.0),
+            height: Size::Px(110.0),
+            ..Layout::column()
+        },
+        Absolute {
+            left: Some(if how == 0 { 23.0 } else { 0.0 }),
+            top: Some(3.0),
+            ..Absolute::default()
+        },
+    ));
+    set_parent(sim.world(), parent, root);
+    let node = sim.world().spawn((Layout {
+        width: Size::Px(100.0),
+        height: Size::Px(100.0),
+        ..Layout::column()
+    },));
+    set_parent(sim.world(), node, parent);
+    ramp(&mut sim, node);
+    sim.world().insert(node, Filters::new(filters));
+    let shift = rndr_core::Transform {
+        translate: [23.0, 0.0],
+        ..rndr_core::Transform::IDENTITY
+    };
+    match how {
+        1 => sim.world().insert(parent, shift),
+        2 => sim.world().insert(node, shift),
+        _ => {}
+    }
+    sim.update();
+    let mut exporter = Exporter::new().expect("adapter");
+    let frame = rndr_paint::frame(&mut sim.app);
+    exporter
+        .render_frame(Some(sim.world()), &frame, 160, 120, 1.0)
+        .expect("render")
+}
+
+#[test]
+fn patterns_stay_on_the_node_when_it_or_its_parent_moves() {
+    for filters in [
+        vec![Filter::pixelate(10.0)],
+        vec![Filter::halftone(8.0)],
+        vec![Filter::dither(2)],
+    ] {
+        let placed = moved(0, filters.clone());
+        for how in [1, 2] {
+            let image = moved(how, filters.clone());
+            // Dot edges may differ by a little at a pixel or two.
+            let off = (10..100u32)
+                .flat_map(|y| (30..115u32).map(move |x| (x, y)))
+                .filter(|&(x, y)| {
+                    let (a, b) = (px(&placed, x, y), px(&image, x, y));
+                    (0..3).any(|c| (a[c] - b[c]).abs() > 6)
+                })
+                .count();
+            assert!(off <= 4, "{filters:?} moved by {how}: {off} pixels off");
+        }
+    }
+}

@@ -119,7 +119,12 @@ pub fn scene_svg(
             xml_attr(&scene.background)
         ));
     }
-    for node in scene.nodes.iter().filter(|node| node.parent_id.is_none()) {
+    // The first page; a board's other pages export on their own.
+    for node in scene
+        .nodes
+        .iter()
+        .filter(|node| node.parent_id.is_none() && canvas::pages::on_page(&scene.pages, node, None))
+    {
         svg_node(&mut out, node, &scene.nodes, images, measure);
     }
     out.push_str("</svg>");
@@ -207,7 +212,23 @@ fn svg_node(
                 let (w, h) = size_of(node);
                 svg_defs_shadow(out, node, w, h);
                 let filter = filter_attr(node);
+                let polygon = canvas::geometry::shape_polygon(*shape, f64::from(w), f64::from(h));
                 match shape {
+                    _ if polygon.is_some() => {
+                        let points: Vec<String> = polygon
+                            .unwrap_or_default()
+                            .iter()
+                            .map(|p| format!("{},{}", num(p.x as f32), num(p.y as f32)))
+                            .collect();
+                        out.push_str(&format!(
+                            "<polygon points=\"{}\" fill=\"{}\" stroke=\"{}\" stroke-width=\"{}\" stroke-linejoin=\"round\"{}/>",
+                            points.join(" "),
+                            xml_attr(fill),
+                            xml_attr(stroke),
+                            num(*stroke_width as f32),
+                            filter,
+                        ));
+                    }
                     canvas::ShapeKind::Ellipse => out.push_str(&format!(
                         "<ellipse cx=\"{}\" cy=\"{}\" rx=\"{}\" ry=\"{}\" fill=\"{}\" stroke=\"{}\" stroke-width=\"{}\"{}/>",
                         num(w * 0.5),
@@ -593,15 +614,14 @@ fn line_geometry(node: &canvas::Node) -> Option<LineGeom> {
             ..
         } => {
             let (w, h) = size_of(node);
-            let line = line.unwrap_or(canvas::Line {
-                start: canvas::LinePoint { x: 0.0, y: 0.0 },
-                end: canvas::LinePoint {
-                    x: f64::from(w),
-                    y: f64::from(h),
-                },
-                start_arrow: false,
-                end_arrow: false,
-                dashed: false,
+            let line = line.clone().unwrap_or_else(|| {
+                canvas::Line::new(
+                    canvas::LinePoint { x: 0.0, y: 0.0 },
+                    canvas::LinePoint {
+                        x: f64::from(w),
+                        y: f64::from(h),
+                    },
+                )
             });
             Some(LineGeom {
                 start: [line.start.x as f32, line.start.y as f32],
@@ -1032,6 +1052,7 @@ mod tests {
                 appearance: None,
                 origin: None,
                 text_layout: None,
+                page: None,
                 parent_id: None,
                 transform: canvas::Transform {
                     x: 0.0,
@@ -1063,6 +1084,7 @@ mod tests {
                     ],
                 },
             }],
+            pages: Vec::new(),
         };
         let svg = scene_svg(
             &scene,

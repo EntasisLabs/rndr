@@ -655,3 +655,358 @@ mod contacts {
         );
     }
 }
+
+mod handoff {
+    use super::*;
+
+    /// A sheet at rest with tall scrolling content; open is 300 points up.
+    fn sheet(open: bool) -> (Sim, Entity, Entity) {
+        let mut s = Sim::new();
+        s.app.add_system(Schedule::Update, apply_scroll);
+        s.world().insert_resource(Viewport::new(400.0, 600.0));
+        let root = s.world().spawn((Layout {
+            width: Size::Fill,
+            height: Size::Fill,
+            ..Layout::column()
+        },));
+        let sheet = s.world().spawn((
+            Layout {
+                width: Size::Px(400.0),
+                height: Size::Px(400.0),
+                ..Layout::column()
+            },
+            Absolute {
+                left: Some(0.0),
+                top: Some(300.0),
+                ..Absolute::default()
+            },
+            Draggable::new()
+                .axis(DragAxis::Y)
+                .bounds([0.0, -300.0], [0.0, 0.0])
+                .snaps([[0.0, 0.0], [0.0, -300.0]])
+                .scroll_handoff(),
+        ));
+        set_parent(s.world(), sheet, root);
+        let port = s.world().spawn((
+            Layout {
+                width: Size::Fill,
+                height: Size::Fill,
+                ..Layout::column()
+            },
+            Scroll::default(),
+        ));
+        set_parent(s.world(), port, sheet);
+        let tall = s.world().spawn((Layout {
+            width: Size::Fill,
+            height: Size::Px(2000.0),
+            ..Layout::column()
+        },));
+        set_parent(s.world(), tall, port);
+        s.update();
+        if open {
+            motion::set(s.world(), sheet, Prop::Y, -300.0);
+            s.update();
+        }
+        (s, sheet, port)
+    }
+
+    fn content(s: &mut Sim, port: Entity) -> f32 {
+        s.world().get::<Scroll>(port).unwrap().offset[1]
+    }
+
+    /// Press at `y` and move by `dy` per frame.
+    fn pull(s: &mut Sim, y: f32, dy: f32, frames: usize) -> f32 {
+        frame(s, [200.0, y], true, true);
+        let mut at = y;
+        for _ in 0..frames {
+            at += dy;
+            frame(s, [200.0, at], false, true);
+        }
+        at
+    }
+
+    #[test]
+    fn a_part_open_sheet_moves_before_its_content() {
+        let (mut s, sheet, port) = sheet(false);
+        pull(&mut s, 400.0, -20.0, 6);
+        assert!(
+            y(&mut s, sheet) < -90.0,
+            "the sheet rose: {}",
+            y(&mut s, sheet)
+        );
+        assert_eq!(content(&mut s, port), 0.0, "content stayed put");
+    }
+
+    #[test]
+    fn a_fully_open_sheet_scrolls_its_content_when_pushed() {
+        let (mut s, sheet, port) = sheet(true);
+        pull(&mut s, 300.0, -20.0, 6);
+        assert_eq!(y(&mut s, sheet), -300.0, "the sheet stayed open");
+        assert!(content(&mut s, port) < -60.0, "content scrolled");
+        assert!(!physics::is_dragging(s.world(), sheet));
+    }
+
+    #[test]
+    fn pulling_down_scrolls_content_home_then_lowers_the_sheet() {
+        let (mut s, sheet, port) = sheet(true);
+        s.world().get_mut::<Scroll>(port).unwrap().offset[1] = -60.0;
+        s.update();
+        let at = pull(&mut s, 200.0, 15.0, 4);
+        assert!(content(&mut s, port) > -60.0, "content came back first");
+        assert_eq!(y(&mut s, sheet), -300.0);
+        // Keep pulling: the content reaches its start and the sheet follows.
+        let mut at = at;
+        for _ in 0..12 {
+            at += 15.0;
+            frame(&mut s, [200.0, at], false, true);
+        }
+        assert!(content(&mut s, port) >= -0.5, "content at its start");
+        assert!(
+            physics::is_dragging(s.world(), sheet),
+            "the sheet took over"
+        );
+        assert!(
+            y(&mut s, sheet) > -300.0 + 30.0,
+            "and moved down: {}",
+            y(&mut s, sheet)
+        );
+    }
+
+    #[test]
+    fn pulling_content_already_at_its_start_lowers_the_sheet_at_once() {
+        let (mut s, sheet, port) = sheet(true);
+        pull(&mut s, 200.0, 20.0, 5);
+        assert!(y(&mut s, sheet) > -300.0 + 60.0);
+        assert_eq!(content(&mut s, port), 0.0);
+    }
+}
+
+mod forces {
+    use super::*;
+    use rndr_core::physics::{Anchor, Gravity, Tether};
+
+    fn y(s: &mut Sim, e: Entity) -> f32 {
+        motion::value(s.world(), e, Prop::Y).unwrap_or(0.0)
+    }
+
+    fn run(s: &mut Sim, frames: usize) -> (Vec<BodyHit>, Vec<BodySettled>) {
+        let (mut hits, mut settled) = (Vec::new(), Vec::new());
+        for _ in 0..frames {
+            s.advance(Duration::from_millis(16));
+            s.update();
+            hits.extend(events::<BodyHit>(s.world()).iter().copied());
+            settled.extend(events::<BodySettled>(s.world()).iter().copied());
+        }
+        (hits, settled)
+    }
+
+    #[test]
+    fn gravity_drops_a_body_that_bounces_to_rest_on_the_floor() {
+        let (mut s, e) = body(
+            Body::new()
+                .bounds([0.0, 0.0], [0.0, 300.0])
+                .walls(Walls::Bounce(0.5)),
+        );
+        s.world().insert(e, Gravity::down(2000.0));
+        s.update();
+        let (_, _) = run(&mut s, 10);
+        let early = y(&mut s, e);
+        // Falling, slower than free fall because of friction.
+        let t: f32 = 10.0 * 0.016;
+        assert!(
+            early > 0.0 && early <= 0.5 * 2000.0 * t * t + 1.0,
+            "{early}"
+        );
+        let (hits, settled) = run(&mut s, 300);
+        assert!(hits.len() >= 2, "bounced: {hits:?}");
+        assert!(
+            settled.iter().any(|b| (b.offset[1] - 300.0).abs() < 0.5),
+            "{settled:?}"
+        );
+        assert!(!physics::is_coasting(s.world(), e));
+        assert_eq!(y(&mut s, e), 300.0);
+    }
+
+    #[test]
+    fn a_supported_body_stays_asleep() {
+        let (mut s, e) = body(Body::new().bounds([0.0, 0.0], [0.0, 300.0]));
+        motion::set(s.world(), e, Prop::Y, 300.0);
+        s.world().insert(e, Gravity::down(2000.0));
+        run(&mut s, 5);
+        assert!(!physics::is_coasting(s.world(), e));
+    }
+
+    #[test]
+    fn a_tether_pulls_a_body_to_its_length_from_the_anchor() {
+        let (mut s, e) = body(Body::new());
+        s.world()
+            .insert(e, Tether::new(Anchor::Point([0.0, -150.0]), 50.0));
+        s.update();
+        assert!(physics::is_coasting(s.world(), e), "woke up stretched");
+        let (_, settled) = run(&mut s, 400);
+        assert!(!settled.is_empty());
+        assert!(
+            (y(&mut s, e) + 100.0).abs() < 2.0,
+            "rests 50 from the anchor: {}",
+            y(&mut s, e)
+        );
+    }
+
+    #[test]
+    fn a_slack_rope_does_not_pull() {
+        let (mut s, e) = body(Body::new());
+        s.world()
+            .insert(e, Tether::new(Anchor::Point([0.0, -100.0]), 200.0).rope());
+        run(&mut s, 5);
+        assert!(!physics::is_coasting(s.world(), e));
+        assert_eq!(y(&mut s, e), 0.0);
+    }
+
+    #[test]
+    fn a_body_tethered_to_an_entity_follows_it() {
+        let (mut s, e) = body(Body::new());
+        let pin = s.world().spawn((Layout {
+            width: Size::Px(10.0),
+            height: Size::Px(10.0),
+            ..Layout::column()
+        },));
+        s.update();
+        // Pin centre is at (5, 5); the body's at (20, 20).
+        s.world().insert(e, Tether::new(Anchor::Entity(pin), 0.0));
+        run(&mut s, 300);
+        assert!((x(&mut s, e) + 15.0).abs() < 1.0 && (y(&mut s, e) + 15.0).abs() < 1.0);
+        motion::set(s.world(), pin, Prop::X, 120.0);
+        run(&mut s, 300);
+        assert!(
+            (x(&mut s, e) - 105.0).abs() < 1.0,
+            "followed the pin: {}",
+            x(&mut s, e)
+        );
+    }
+
+    #[test]
+    fn under_reduced_motion_forces_wait() {
+        let (mut s, e) = body(Body::new().bounds([0.0, 0.0], [0.0, 300.0]));
+        s.world().insert_resource(MotionSettings {
+            reduced_motion: true,
+            ..Default::default()
+        });
+        s.world().insert(e, Gravity::down(2000.0));
+        run(&mut s, 5);
+        assert_eq!(y(&mut s, e), 0.0);
+    }
+}
+
+mod stacking {
+    use super::*;
+    use rndr_core::physics::{Collider, Gravity};
+
+    fn tray() -> (Sim, Entity) {
+        let mut s = Sim::new();
+        s.world().insert_resource(Viewport::new(400.0, 400.0));
+        let tray = s.world().spawn((Layout {
+            width: Size::Px(340.0),
+            height: Size::Px(340.0),
+            ..Layout::column()
+        },));
+        (s, tray)
+    }
+
+    fn block(s: &mut Sim, tray: Entity, at: [f32; 2]) -> Entity {
+        let e = s.world().spawn((
+            Layout {
+                width: Size::Px(40.0),
+                height: Size::Px(40.0),
+                ..Layout::column()
+            },
+            Absolute {
+                left: Some(0.0),
+                top: Some(0.0),
+                ..Absolute::default()
+            },
+            Body::new()
+                .bounds([0.0, 0.0], [300.0, 300.0])
+                .walls(Walls::Bounce(0.3)),
+            Gravity::down(2000.0),
+            Collider::new().rect().restitution(0.2),
+        ));
+        set_parent(s.world(), e, tray);
+        motion::set(s.world(), e, Prop::X, at[0]);
+        motion::set(s.world(), e, Prop::Y, at[1]);
+        e
+    }
+
+    fn y(s: &mut Sim, e: Entity) -> f32 {
+        motion::value(s.world(), e, Prop::Y).unwrap_or(0.0)
+    }
+
+    fn run(s: &mut Sim, frames: usize) {
+        for _ in 0..frames {
+            s.advance(Duration::from_millis(16));
+            s.update();
+        }
+    }
+
+    #[test]
+    fn a_block_comes_to_rest_on_another() {
+        let (mut s, tray) = tray();
+        let lower = block(&mut s, tray, [100.0, 300.0]);
+        let upper = block(&mut s, tray, [105.0, 100.0]);
+        s.update();
+        run(&mut s, 240);
+        assert!(
+            (y(&mut s, lower) - 300.0).abs() < 1.0,
+            "{}",
+            y(&mut s, lower)
+        );
+        assert!(
+            (y(&mut s, upper) - 260.0).abs() < 1.5,
+            "on top: {}",
+            y(&mut s, upper)
+        );
+        assert!(!physics::is_coasting(s.world(), upper));
+        assert!(!physics::is_coasting(s.world(), lower));
+        assert!(!motion::animating(s.world()), "asleep, so no more frames");
+    }
+
+    #[test]
+    fn a_tower_of_three_stands_still() {
+        let (mut s, tray) = tray();
+        let blocks: Vec<Entity> = (0..3)
+            .map(|i| {
+                block(
+                    &mut s,
+                    tray,
+                    [120.0 + i as f32 * 3.0, 300.0 - i as f32 * 60.0],
+                )
+            })
+            .collect();
+        s.update();
+        run(&mut s, 300);
+        let rest: Vec<f32> = blocks.iter().map(|&b| y(&mut s, b)).collect();
+        for (i, r) in rest.iter().enumerate() {
+            assert!((r - (300.0 - i as f32 * 40.0)).abs() < 2.0, "{rest:?}");
+        }
+        run(&mut s, 60);
+        let later: Vec<f32> = blocks.iter().map(|&b| y(&mut s, b)).collect();
+        assert_eq!(rest, later, "no jitter");
+        assert!(!motion::animating(s.world()), "all asleep");
+    }
+
+    #[test]
+    fn taking_the_lower_block_away_drops_the_upper() {
+        let (mut s, tray) = tray();
+        let lower = block(&mut s, tray, [100.0, 300.0]);
+        let upper = block(&mut s, tray, [100.0, 200.0]);
+        s.update();
+        run(&mut s, 200);
+        assert!((y(&mut s, upper) - 260.0).abs() < 1.5);
+        despawn(s.world(), lower);
+        run(&mut s, 200);
+        assert!(
+            (y(&mut s, upper) - 300.0).abs() < 1.0,
+            "fell to the floor: {}",
+            y(&mut s, upper)
+        );
+    }
+}

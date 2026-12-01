@@ -99,6 +99,14 @@ pub enum ShapeKind {
     Rectangle,
     Ellipse,
     Line,
+    /// Pointing up, across the full width at the bottom.
+    Triangle,
+    /// Corners at the middle of each side.
+    Diamond,
+    /// Five points, the top one up.
+    Star,
+    /// Points at the left and right.
+    Hexagon,
 }
 
 /// Visible part of an image, as fractions of its size.
@@ -125,8 +133,24 @@ pub struct LinePoint {
     pub y: f64,
 }
 
+/// An arrow end attached to another node: the end follows it as it moves,
+/// resizes or rotates, stopping at its outline on the way to `anchor`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Binding {
+    /// The node the end is attached to.
+    pub node_id: String,
+    /// Where it aims, as fractions of the node's width and height
+    /// (`0.5, 0.5` is the centre).
+    pub anchor: LinePoint,
+}
+
+fn is_zero(v: &f64) -> bool {
+    *v == 0.0
+}
+
 /// Endpoints of a [`ShapeKind::Line`] in the node's local coordinates.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Line {
     pub start: LinePoint,
@@ -137,6 +161,32 @@ pub struct Line {
     pub end_arrow: bool,
     #[serde(default)]
     pub dashed: bool,
+    /// The start's attachment, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_binding: Option<Binding>,
+    /// The end's attachment, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_binding: Option<Binding>,
+    /// How far the middle of the line bows out, in points, to the left of
+    /// the direction from start to end. Zero is straight.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub bend: f64,
+}
+
+impl Line {
+    /// A straight line between two points, unattached.
+    pub fn new(start: LinePoint, end: LinePoint) -> Self {
+        Self {
+            start,
+            end,
+            start_arrow: false,
+            end_arrow: false,
+            dashed: false,
+            start_binding: None,
+            end_binding: None,
+            bend: 0.0,
+        }
+    }
 }
 
 /// What a node draws. Paint values are `#rgb`, `#rgba`, `#rrggbb`,
@@ -278,6 +328,11 @@ pub struct Node {
     pub origin: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text_layout: Option<TextLayout>,
+    /// The page a root node is on, from [`Scene::pages`]; `None` puts it on
+    /// the first page. Only root nodes name a page; their descendants are on
+    /// it with them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page: Option<String>,
     pub parent_id: Option<String>,
     pub transform: Transform,
     pub opacity: f64,
@@ -295,6 +350,7 @@ impl Node {
             appearance: None,
             origin: None,
             text_layout: None,
+            page: None,
             parent_id: None,
             transform,
             opacity: 1.0,
@@ -335,6 +391,10 @@ impl Node {
             Content::Shape { shape, .. } => match shape {
                 ShapeKind::Rectangle => "rectangle",
                 ShapeKind::Ellipse => "ellipse",
+                ShapeKind::Triangle => "triangle",
+                ShapeKind::Diamond => "diamond",
+                ShapeKind::Star => "star",
+                ShapeKind::Hexagon => "hexagon",
                 ShapeKind::Line => "line",
             }
             .into(),
@@ -353,6 +413,18 @@ pub struct Scene {
     pub background: String,
     /// Back-to-front paint order. `parent_id` defines containment.
     pub nodes: Vec<Node>,
+    /// The board's pages, in order. Empty for a board of one page, which is
+    /// how every scene without pages reads. See [`crate::pages`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pages: Vec<Page>,
+}
+
+/// A page of the board: a separate canvas in the same document.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Page {
+    pub id: String,
+    pub name: String,
 }
 
 impl Default for Scene {
@@ -362,6 +434,7 @@ impl Default for Scene {
             version: VERSION,
             background: "transparent".into(),
             nodes: Vec::new(),
+            pages: Vec::new(),
         }
     }
 }

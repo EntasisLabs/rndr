@@ -88,6 +88,14 @@ allocation, virtualization, snapshotting or shaping, retain the associated cost
 probes; correctness tests alone do not establish performance equivalence. Do not
 claim native IME/clipboard/AT certification from headless/offscreen evidence.
 
+Motion has traces as well as end states: `rndr_core/tests/motion_traces.rs`
+samples springs, sequences, throws, coasts and contacts every 16 ms under a
+manual clock and compares them with `tests/motion_traces/*.tsv`. A change to
+how motion feels fails there even when every end state still passes. After an
+intended change, regenerate with
+`RNDR_UPDATE_TRACES=1 cargo test -p rndr_core --test motion_traces` and review
+the trace diff with the change.
+
 Complexity and argument-count warnings are review signals, not arbitrary line
 limits. Trial them locally before adopting scoped warnings. Record existing debt
 without adding global lint floods or broad `allow` attributes to get green CI.

@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.8.0
+
+Workspace 0.8.0. The same sixteen crates publish in the same order as 0.7.0. This release breaks some public APIs; see [Breaking changes](#breaking-changes). Minimum Rust version remains **1.95**. 0.8.0 is a 0.y release, not a 1.0 stability promise.
 
 ### Scene light
 
@@ -29,6 +31,51 @@
 - `physics_bodies` example: a cue puck, a rack of six and a fixed post in a tray; throw the cue to break. `--capture` writes a strip of the break.
 - `physics_sheet` example: a bottom sheet with three detents and a grabber, a drawer, and a deck of cards you can toss; `--capture` writes a strip of a scripted drag, flick and toss.
 
+### Physics in components
+
+- `split::SplitSashProps::detents` (and `panes::WorkspaceProps::detents`): a released divider comes to rest on the nearest of these ratios to where its speed would carry it, gliding there on a spring, so a flick skips a detent. Keys and assistive sets are unchanged, and take over from a glide. A host that persists each ratio and remounts a frame or two late does not rewind the glide.
+- Tab strips make room while a tab is dragged: the slot it left closes and a gap opens where it would land, on a spring. When the host applies the move, tabs glide from where they were drawn; a close or insert glides too. Under reduced motion they jump. The drag ghost has a height, so it casts a shadow.
+- `sheet::Sheet`: a bottom sheet or left or right drawer that rests on detents given as visible sizes. A bottom sheet has a grabber; drawers drag from anywhere. Content goes in a scroll port that shares drags with the sheet. Arrow keys step between detents (up opens a bottom sheet; left opens a right drawer). `SheetHandle::open_to` and `detent`.
+- `physics::Draggable::scroll_handoff`: share drags with a scroll port inside. Pulling content back toward its start scrolls it first, then moves the draggable, even mid-gesture; pushing moves the draggable until it reaches its bounds, then a new drag scrolls the content. A drag handle also admits presses in shared content. Scroll ports ask the draggable before they move, so the outcome doesn't depend on system order.
+- `workspace_panes` example: dividers rest on thirds and the middle, and a terminal sheet peeks from the bottom; `--flick` writes a strip.
+
+### Canvas editor
+
+- `rndr_canvas_ui::chrome`: controls that float over the canvas, whiteboard style. A glass dock of tool icons along the bottom (the active tool marked), history and zoom bottom-left (with the zoom level, which resets to 100% on click, and zoom to fit), and a compact style panel top-right: colour and fill swatches, stroke and text sizes, and duplicate, delete, group, ungroup and arrange for a selection. The panel shows the selected object's style. A secondary click on the canvas selects what is under it and opens a context menu. Mount it over the container that holds the canvas slot; the canvas takes presses everywhere the controls aren't. The fixed `panels` remain.
+- `CanvasView::grid` draws a dot grid that stays evenly spaced as the camera zooms; `CanvasView::glide_to` moves the camera over a quarter second (zoom eased on a log scale), stopped by any user pan, zoom or press, and immediate under reduced motion. The zoom buttons and fit glide.
+- Trackpad and touch gestures over the canvas: pinch zooms about the pointer, two-finger pan moves the camera.
+- `OverlayTheme` gains `grid`.
+- The `canvas-editor` example uses the floating chrome; `--panels` shows the fixed toolbar and side panel.
+- Connected arrows. An arrow drawn from one shape to another attaches its ends to them (`rndr_canvas::Binding` on `Line::start_binding` and `end_binding`, aimed at the shape's centre), and stops just outside each shape's outline, rectangles and ellipses, rotation included. Moving, resizing, rotating or deleting a shape re-routes or releases its arrows in the same transaction, so one undo restores both; dragging an end attaches it to what it lands on or lets go, and dragging an arrow away on its own lets go. Live previews follow too. `rndr_canvas::bindings` has `binding_at`, `route` and `follow` for hosts.
+- Curved lines: `Line::bend` bows a line to the left of its direction; a round handle at its middle drags the bend and snaps straight near the chord. Painting, hit testing, arrowheads and the selection outline follow the curve. The sample arrow in `canvas-editor` is attached and curved.
+- More shapes: `ShapeKind::Triangle`, `Diamond`, `Star` and `Hexagon`, drawn with tools of the same names (keys G, D, S, X) behind one "More shapes" button in the dock that shows the shape in use. Their outlines (`rndr_canvas::geometry::shape_polygon`) are used for painting, shadows, hit testing (hollow ones only on the outline), arrow attachment and SVG export in `create-view`; they are written to scenes only when used.
+- `Tool::Highlighter` (Y) draws wide, translucent ink with `BrushKind::Highlighter`. `Tool::Laser` (K) leaves a red trail that narrows and fades over 0.6 s (`LASER_FADE_MS`) and never becomes part of the document or its history; `OverlayTheme::laser` colours it. `CanvasEditor::animating` says a trail is still fading, and `CanvasView` keeps frames coming while it fades or the camera glides (the glide used to wait for the next input on an idle window).
+- `rndr_core::has_runtime` tells whether a world can arm timers, for code that runs both in an app and in a bare `World`.
+- Copy, cut and paste on the canvas: Ctrl/Cmd+C, X and V (unless a text field has focus) and in the context menu. Copied nodes, with their children and the arrows among them, go through the app's `Clipboard` as tagged JSON text, so they paste into another canvas document or app window. A paste lands where the copy came from, each further paste of the same copy 16 units down and right, or in the middle of the view when that place is off screen; one undo removes it. An arrow keeps an attachment only to a node pasted with it. Plain text pastes as a text node, or into the text being typed. `rndr_canvas::clipboard` (`copy`, `parse`, `paste`, `bounds`) is the headless part; `CanvasEditor::copy`, `cut` and `paste`, and `view::clipboard(world, ClipboardEdit)` for hosts. Images keep their `asset_id`, so pasting one into a document without that asset shows it as missing; system clipboard images are not pasted yet.
+- Large boards. The canvas view paints only nodes whose painted bounds (stroke and shadow included) reach the visible part of the slot, through `paint::paint_nodes(.., visible)`; `paint_scene` still paints everything, for export. `SceneIndex::children` looks children up instead of scanning every node. The view, overlay and style panel read `CanvasEditor::shown_nodes` (borrowed unless a draft, preview or text edit is showing) instead of copying the scene every frame. Gesture drafts use `rndr_canvas::preview_operations`, which applies operations without validating the whole scene; saving still validates. Scene size checks count JSON bytes without building the text. In release, with 10,000 nodes and a 1280x800 view, a frame's scene paint went from 12.7 ms (33,000 draw commands) to 0.8 ms (264), a drag frame from 13 ms to 3 ms, and saving a move from about 50 ms to 16 ms; `cargo run --release -p rndr_canvas_ui --example canvas_cost` measures it.
+- Fix: undo history on large boards. Every step stored the whole paint order, twice, so the 4 MB history cap kept as few as 16 steps on a 10,000-node board. A step now stores order only in proportion to what changed (nothing for an edit in place, positions for added nodes, the whole order only for a reorder), and large boards keep the full 100 steps. Records written by older versions still load and undo; records written now are not readable by older versions once they hold such a step.
+- Minimap: `CanvasView::minimap` shows an overview of the board in the bottom-right corner: frames and shapes (at any depth) as a two-tone silhouette, the view as an outlined rectangle, and other people's pointers as dots. Pressing or dragging on it moves the view there. The chrome turns it on and adds a switch beside the zoom controls. Its content is an occupancy grid merged into runs, so drawing it costs the same for any number of nodes, and the view reuses it until the document changes (0.01 ms a frame at 10,000 nodes; 1.6 ms after an edit). `rndr_canvas_ui::minimap` has the placement, projection and painting for hosts; `OverlayTheme::minimap` colours it. `CanvasEditor::generation` changes whenever the saved document shown changes, for caching work like this.
+- Presence, for live collaboration over any transport: `CanvasEditor::presence()` is what to share (the pointer over the board, in scene coordinates, and the selection), and `set_peers` shows other people (`Peer`: name, colour, pointer, selection) as cursors with name labels, the same size at any zoom, and their selections outlined in their colour. The host sends and receives presence however it likes, as with remote saving. `overlay::paint_peers` draws them; the view calls it. The `canvas-editor` export shows two sample peers.
+- Pages. `Scene::pages` lists a board's pages and a root node names its page with `Node::page` (left out: the first page); a scene without pages is a board of one page, so existing scenes read unchanged. `Operation::SetPages` adds, renames, reorders and removes pages, removing what is on a removed page in the same undo step. See the format in [crates/rndr_canvas/README.md](crates/rndr_canvas/README.md#pages); `rndr_canvas::pages` has `nodes_on`, `on_page` and `page_of`. The editor works on one page at a time (hit testing, selection, select all, arrange, paste, the minimap and drawing all stay on it) with `pages`, `page`, `set_page` (each page keeps its camera), `add_page`, `rename_page`, `delete_page` and `move_page`. The chrome has a page menu top-left: the pages, a new page, renaming the shown page in a field below the button (Enter keeps the name, Escape leaves it), moving it up or down, and deleting it. `CanvasEditor::rename_shown_page` names the page shown, turning a board without pages into one named page. `Presence` and `Peer` carry a page, and peers on another page are not drawn. `paint_scene` and `visual_bounds` paint and measure the first page; paint another with `paint_nodes` and `pages::nodes_on`.
+
+### Live tuning
+
+- `ui::tune`: read named values where they are used, every frame, with `tune::number(world, name, default, range)` and `tune::toggle(world, name, default)`; the first read registers each one. `tune::set`, `tune::reset` and `tune::values` (`name = value` lines). `tune::TunePanel` lists every registered value as a slider with its value or a named switch, adding rows as values appear, with Copy values (to the clipboard, to paste back into code) and Reset. The `physics_forces` example tunes gravity, bounce, string length and motion blur live.
+
+### Forces
+
+- `physics::Gravity` gives a `Body` a constant acceleration, and `physics::Tether` springs it toward an `Anchor` (a fixed offset or another entity's drawn centre) at a rest length, optionally as a rope that only pulls when stretched. A body under force is stepped in sub-steps of at most 4 ms with exact per-step friction, wakes when it is free to move (gravity with nothing below, a stretched tether, a moved anchor), bounces off its walls, and settles exactly on a wall it rests against. Force-free bodies keep the exact coast. Under reduced motion forces wait. Bodies rest on walls and on each other: a body sleeps once slow and held up by a wall or a solid it is pressed into, so blocks stack and a stack stands still without using frames; taking a block from under others wakes the ones above.
+- `physics_forces` example: a badge on a string from a draggable pin, and blocks that fall into a box and stack. A gravity and tether motion trace joins the checked-in traces.
+
+### Motion blur and cropped flights
+
+- `fx::MotionBlur` smears an entity along the way it is drawn moving, measured each frame whatever moves it (a spring, a drag, a coasting body, a contact), covering `amount` frames of travel at 60 Hz. It draws sharp below half a point and never smears under reduced motion. `fx::smear` reports the current smear. Rendered as a directional Gaussian pass on the entity's layer (`SceneLayer::smear`), spreading past its bounds like a blur. The `physics_bodies` pucks use it.
+- `motion::CropAnchor` picks which point of the content stays put while a `fly` or `LayoutMotion` resize changes the presented size. `CropAnchor::CENTER` makes a thumbnail flying open reveal the middle of the full view, like an image cropped to fill, instead of its top-left corner; the flight's path is unchanged.
+
+### Motion traces
+
+- `rndr_core/tests/motion_traces.rs` records springs, a retargeted spring, a sequence, a flick onto a snap point, a coast with bounces, a contact and a stagger every 16 ms, and compares them with `tests/motion_traces/*.tsv` within 0.05. A change to how motion feels fails even when end states pass; regenerate with `RNDR_UPDATE_TRACES=1` after an intended change (see CONTRIBUTING).
+
 ### Sequencing and gestures
 
 - `motion::sequence` runs a `Sequence` of phases in order. `then` starts a new phase once everything in the one before has settled; `with` adds a step to the current phase; `wait` holds for a time. Steps animate a property or colour, play a keyframe track, or enter or exit an entity. Because a phase waits for its springs to come to rest, the same property can be chained (rise, then settle back). `cancel_sequence` drops the phases still to come and `SequenceFinished` reports the end. Under reduced motion waits are skipped and each phase lands at once.
@@ -44,22 +91,6 @@
 
 - `fx::Aurora` draws three rippling curtains of light with soft, irregular rays that fade as they rise, over a node's fill. `fx::Sparkles` draws twinkling four-point stars on a jittered grid over a node and its children, with a density per 100×100 points and a size. Both follow rounded corners and hold still under reduced motion.
 - Fix: pure white (`0xFFFFFF`) in a built-in effect decoded as black, because the shader rounded the packed integer past what an `f32` holds. Glow, shimmer, mesh gradients and sparkles now keep white.
-
-### Fixes
-
-- A moved, blurred or filtered node's shadow was clipped by its parent at the node's unmoved position, so a lifted card or sheet near an edge lost part of its shadow. The parent's clip now applies once, through the node's layer, after the move.
-- A node's own outer shadows are no longer cut away by its own `ClipRounded`. Rounded menus, popovers, hover cards and toasts were drawing their shadows entirely inside themselves, so none showed; the clip still shapes the node's content and its children's shadows.
-- Toast stacks leave 12 points of clear room around their toasts so each toast's shadow isn't cut off by the stack. The toasts sit where they did; the stack itself is 24 points wider and taller.
-
-### Breaking changes
-
-- `ui::UiTheme` gains a `lighting` field; struct literals need it (or `..UiTheme::default()`).
-- `motion::Transition` gains `blur` and `dissolve` fields; struct literals need them (or build from `Transition::fade()`).
-- `motion::Prop` gains `Radius`, `Dissolve` and `Elevation`; exhaustive matches need arms for them.
-
-## 0.8.0
-
-Workspace 0.8.0. The same sixteen crates publish in the same order as 0.7.0. This release breaks some public APIs; see [Breaking changes](#breaking-changes-1). Minimum Rust version remains **1.95**. 0.8.0 is a 0.y release, not a 1.0 stability promise.
 
 ### Gradient borders
 
@@ -121,11 +152,26 @@ Workspace 0.8.0. The same sixteen crates publish in the same order as 0.7.0. Thi
 
 ### Fixes
 
+- `PointerPassThrough` lets hit testing pass through a clear container while still reaching its children; the toast stack uses it, so its margin and the gaps between toasts no longer swallow presses meant for the app.
+- Modal dialogs dim what's behind them with the theme's scrim, drawn as a spread shadow under the dialog so it fades with it; menus and popovers don't.
+- Drop targets are found where layout places them, not where a transient offset draws them, so a list that slides items aside under the pointer doesn't chase it.
+- A moved, blurred or filtered node's shadow was clipped by its parent at the node's unmoved position, so a lifted card or sheet near an edge lost part of its shadow. The parent's clip now applies once, through the node's layer, after the move.
+- A node's own outer shadows are no longer cut away by its own `ClipRounded`. Rounded menus, popovers, hover cards and toasts were drawing their shadows entirely inside themselves, so none showed; the clip still shapes the node's content and its children's shadows.
+- Toast stacks leave 12 points of clear room around their toasts so each toast's shadow isn't cut off by the stack. The toasts sit where they did; the stack itself is 24 points wider and taller.
 - Content inside a transformed node draws and hit-tests where the transform puts it. Layout clipped a transformed subtree against ancestors in untransformed space, and the renderer baked it into a viewport-sized target before transforming, so anything whose layout position was off screen vanished even when the transform moved it into view.
 - Translucent paths blend their alpha once. Paths render into an offscreen target that holds premultiplied color, and its composite applied alpha a second time, so a path at 45% alpha looked like about 20%. Progress-ring tracks, canvas fills and other translucent vector paint now match a quad of the same color. Layer, blur and backdrop composites share the fix.
 
 ### Breaking changes
 
+- `ui::UiTheme` gains a `lighting` field; struct literals need it (or `..UiTheme::default()`).
+- `rndr_paint::SceneLayer` gains `smear`.
+- `rndr_canvas_ui::overlay::OverlayTheme` gains `grid`, `laser` and `minimap`, and `editor::Overlay` gains `laser`.
+- `rndr_canvas::ShapeKind` gains `Triangle`, `Diamond`, `Star` and `Hexagon`, and `rndr_canvas_ui::editor::Tool` gains those plus `Highlighter` and `Laser` (`Tool::ALL` now has 16); exhaustive matches need arms. `chrome::ChromeAction` gains `MoreShapes`, `Copy`, `Cut`, `Paste`, `Minimap`, `Pages`, `Page`, `AddPage`, `DeletePage`, `RenamePage`, `MovePageUp` and `MovePageDown`. Older readers reject scenes that use the new shapes.
+- `rndr_canvas::Line` gains `start_binding`, `end_binding` and `bend` and is no longer `Copy`; build it with `Line::new` and struct update. `LineGeometry` gains `bend`, and `HandleKind` gains `Bend`. Scenes without bindings or bends serialise as before; ones that use them carry the new fields, which older readers reject.
+- `rndr_canvas::Scene` gains `pages` and `Node` gains `page`; struct literals need them (or `..Scene::default()` and `Node::new`). `Operation` gains `SetPages`. Scenes that use pages are not readable by readers without them.
+- `split::SplitSashProps` and `panes::WorkspaceProps` gain `detents`, and `physics::Draggable` gains `scroll_handoff`; struct literals need them (or build from `new()`).
+- `motion::Transition` gains `blur` and `dissolve` fields; struct literals need them (or build from `Transition::fade()`).
+- `motion::Prop` gains `Radius`, `Dissolve` and `Elevation`; exhaustive matches need arms for them.
 - `Gradient` has a `Conic` variant, and `rndr_paint::QuadKind` has `Conic` and `RingBand`; exhaustive matches need arms for them.
 - `rndr_paint::BackdropOp` is `Clone` but no longer `Copy`, and gains `filters`; `SceneLayer` gains `filters`. Struct literals need the new field (`SceneLayer` has `..Default::default()`).
 - `MarkdownTheme` gains `type_name`, `function`, `meta` and `deleted` colours; struct literals need them.
@@ -133,7 +179,7 @@ Workspace 0.8.0. The same sixteen crates publish in the same order as 0.7.0. Thi
 
 ## 0.7.0
 
-Workspace 0.7.0. The same sixteen crates publish in the same order as 0.6.0. This release breaks some public APIs; see [Breaking changes](#breaking-changes-2). Minimum Rust version remains **1.95**. 0.7.0 is a 0.y release, not a 1.0 stability promise.
+Workspace 0.7.0. The same sixteen crates publish in the same order as 0.6.0. This release breaks some public APIs; see [Breaking changes](#breaking-changes-1). Minimum Rust version remains **1.95**. 0.7.0 is a 0.y release, not a 1.0 stability promise.
 
 ### Glass components
 

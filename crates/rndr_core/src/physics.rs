@@ -118,8 +118,15 @@ pub struct Draggable {
     pub deceleration: f32,
     /// Past the bounds, a drag stretches instead of stopping.
     pub rubber_band: bool,
-    /// Only a press inside this entity (and its children) starts a drag.
+    /// Only a press inside this entity (and its children) starts a drag, or
+    /// one in scrolling content shared through [`Self::scroll_handoff`].
     pub handle: Option<Entity>,
+    /// Share drags with a scroll port inside the entity, like a sheet with
+    /// scrolling content. Pulling content back toward its start scrolls it
+    /// first, and once it is at its start the drag moves the entity, even
+    /// mid-gesture. Pushing the other way moves the entity until it reaches
+    /// its bounds; after that, a new drag scrolls the content.
+    pub scroll_handoff: bool,
 }
 
 impl Default for Draggable {
@@ -133,6 +140,7 @@ impl Default for Draggable {
             deceleration: ScrollPhysics::NORMAL,
             rubber_band: true,
             handle: None,
+            scroll_handoff: false,
         }
     }
 }
@@ -182,6 +190,12 @@ impl Draggable {
     /// Stop hard at the bounds instead of stretching past them.
     pub fn rigid(mut self) -> Self {
         self.rubber_band = false;
+        self
+    }
+
+    /// Share drags with scrolling content inside; see [`Self::scroll_handoff`].
+    pub fn scroll_handoff(mut self) -> Self {
+        self.scroll_handoff = true;
         self
     }
 
@@ -279,6 +293,12 @@ struct Grab {
     start: [f32; 2],
     active: bool,
     tracker: VelocityTracker,
+    /// Scroll port the press landed in, when the drag shares with it.
+    port: Option<Entity>,
+    /// The scroll port has the gesture for now.
+    yielded: bool,
+    /// Pointer position last frame.
+    last: [f32; 2],
 }
 
 #[derive(Clone, Debug, Default)]
@@ -368,17 +388,104 @@ fn grabbed(world: &World, hit: Entity) -> Option<Entity> {
         chain.push(parent);
         at = parent;
     }
-    chain.iter().copied().find(|&e| {
-        world.get::<Draggable>(e).is_some_and(|d| match d.handle {
-            Some(handle) => chain.contains(&handle),
-            None => true,
-        })
+    chain.iter().copied().enumerate().find_map(|(i, e)| {
+        let d = world.get::<Draggable>(e)?;
+        // A handle limits drags to itself, and to scrolling content the
+        // draggable shares drags with.
+        let shared = d.scroll_handoff
+            && chain[..i]
+                .iter()
+                .any(|x| world.has::<crate::layout::Scroll>(*x));
+        match d.handle {
+            Some(handle) => (chain.contains(&handle) || shared).then_some(e),
+            None => Some(e),
+        }
     })
 }
 
 /// A press on `hit` belongs to a draggable, so scrolling leaves it alone.
 pub(crate) fn claims(world: &World, hit: Entity) -> bool {
-    grabbed(world, hit).is_some()
+    grabbed(world, hit).is_some_and(|e| shared_port(world, hit, e).is_none())
+}
+
+/// Scroll port between `hit` and draggable `entity`, when they share drags.
+fn shared_port(world: &World, hit: Entity, entity: Entity) -> Option<Entity> {
+    if !world
+        .get::<Draggable>(entity)
+        .is_some_and(|d| d.scroll_handoff)
+    {
+        return None;
+    }
+    let mut at = Some(hit);
+    while let Some(e) = at.filter(|e| *e != entity) {
+        if world.has::<crate::layout::Scroll>(e) {
+            return Some(e);
+        }
+        at = world.get::<Parent>(e).map(|p| p.entity);
+    }
+    None
+}
+
+/// The port's offset is at its start on axis `a`.
+fn at_start(world: &World, port: Entity, a: usize) -> bool {
+    world
+        .get::<crate::layout::Scroll>(port)
+        .is_none_or(|s| s.offset[a] >= -0.5)
+}
+
+/// The draggable can still move by `d` on axis `a` inside its bounds.
+fn can_move(drag: &Draggable, at: [f32; 2], a: usize, d: f32) -> bool {
+    match drag.bounds {
+        None => true,
+        Some((min, max)) => {
+            let (lo, hi) = (min[a].min(max[a]), max[a].max(min[a]));
+            if d > 0.0 {
+                at[a] < hi - 0.5
+            } else {
+                at[a] > lo + 0.5
+            }
+        }
+    }
+}
+
+/// Whether a draggable sharing drags with scroll `port` takes this
+/// movement instead of the port. `first` is the movement that crossed the
+/// slop; later calls pass one frame's movement. Scroll asks before it moves,
+/// so the answer holds whichever system runs first.
+pub(crate) fn takes_from(world: &World, port: Entity, delta: [f32; 2], first: bool) -> bool {
+    let Some(grab) = world
+        .resource::<Grabs>()
+        .and_then(|g| g.0.as_ref())
+        .filter(|g| g.port == Some(port))
+    else {
+        return false;
+    };
+    if grab.active {
+        return true;
+    }
+    let Some(drag) = world.get::<Draggable>(grab.entity) else {
+        return false;
+    };
+    let mask = drag.axis.mask();
+    let a = if mask[0] && (!mask[1] || delta[0].abs() > delta[1].abs()) {
+        0
+    } else {
+        1
+    };
+    let d = delta[a];
+    let at = offset(world, grab.entity);
+    if first {
+        can_move(drag, at, a, d) && (d <= 0.0 || at_start(world, port, a))
+    } else {
+        d > 0.0 && at_start(world, port, a) && can_move(drag, at, a, d)
+    }
+}
+
+/// Stop the scroll port's drag so the draggable takes the gesture.
+fn take_from_scroll(world: &mut World) {
+    if let Some(drag) = world.resource_mut::<crate::layout::ScrollDrag>() {
+        drag.entity = None;
+    }
 }
 
 /// Publish the snap point as a value assistive technology can read and set.
@@ -463,11 +570,12 @@ fn follow(world: &mut World, now: f64) {
     };
     let mut grab = world.resource_mut::<Grabs>().and_then(|g| g.0.take());
     if pointer.pressed && grab.is_none() {
-        if let Some(entity) = hit_test(world, pointer.position[0], pointer.position[1])
-            .and_then(|hit| grabbed(world, hit))
-        {
+        let hit = hit_test(world, pointer.position[0], pointer.position[1]);
+        if let Some((hit, entity)) = hit.and_then(|hit| grabbed(world, hit).map(|e| (hit, e))) {
+            let port = shared_port(world, hit, entity);
             // Catch a throw or a coast where it is drawn.
             world.remove::<Coast>(entity);
+            world.remove::<Stepped>(entity);
             let start = offset(world, entity);
             for (a, prop) in [Prop::X, Prop::Y].into_iter().enumerate() {
                 if world.has::<motion::Motion>(entity) {
@@ -482,6 +590,9 @@ fn follow(world: &mut World, now: f64) {
                 start,
                 active: false,
                 tracker,
+                port,
+                yielded: false,
+                last: pointer.position,
             });
         }
     }
@@ -500,6 +611,51 @@ fn follow(world: &mut World, now: f64) {
         }
     });
     if pointer.down {
+        // The axis the gesture runs along and which way it moved this frame.
+        let a = if mask[0] && (!mask[1] || moved[0].abs() > moved[1].abs()) {
+            0
+        } else {
+            1
+        };
+        let step = pointer.position[a] - g.last[a];
+        g.last = pointer.position;
+        if let Some(port) = g.port.filter(|_| !g.active) {
+            let at = offset(world, g.entity);
+            if !g.yielded && moved[0].hypot(moved[1]) >= DRAG_SLOP {
+                // First movement: pulling content back toward its start
+                // scrolls it first; pushing moves the draggable first.
+                let d = moved[a];
+                let pulling = d > 0.0;
+                let takes = can_move(&drag, at, a, d) && (!pulling || at_start(world, port, a));
+                if takes {
+                    take_from_scroll(world);
+                } else {
+                    g.yielded = true;
+                }
+            } else if g.yielded
+                && step > 0.0
+                && at_start(world, port, a)
+                && can_move(&drag, at, a, step)
+            {
+                // The content reached its start while pulled: the draggable
+                // takes over from here.
+                take_from_scroll(world);
+                g.yielded = false;
+                g.origin = pointer.position;
+                g.start = at;
+                g.active = true;
+                g.tracker.reset();
+                g.tracker.record_secs(now, at);
+                lift(world, g.entity, true);
+                crate::event::send(world, DragStarted { entity: g.entity });
+                world.insert_resource(Grabs(Some(g)));
+                return;
+            }
+            if g.yielded {
+                world.insert_resource(Grabs(Some(g)));
+                return;
+            }
+        }
         if !g.active && moved[0].hypot(moved[1]) >= DRAG_SLOP {
             g.active = true;
             lift(world, g.entity, true);
@@ -516,6 +672,11 @@ fn follow(world: &mut World, now: f64) {
             }
         }
         world.insert_resource(Grabs(Some(g)));
+        return;
+    }
+    if g.yielded {
+        // The content had the gesture; the draggable stays where it is.
+        world.insert_resource(Grabs(None));
         return;
     }
     // Released: land where the throw carries it, or back on a snap point
@@ -760,6 +921,9 @@ pub fn impulse(world: &mut World, entity: Entity, velocity: [f32; 2]) -> bool {
 
 /// Velocity of a coasting body, in points per second. Zero at rest.
 pub fn body_velocity(world: &World, entity: Entity) -> [f32; 2] {
+    if let Some(stepped) = world.get::<Stepped>(entity) {
+        return stepped.v.map(|v| v as f32);
+    }
     let (Some(coast), Some(body)) = (world.get::<Coast>(entity), world.get::<Body>(entity)) else {
         return [0.0; 2];
     };
@@ -770,23 +934,49 @@ pub fn body_velocity(world: &World, entity: Entity) -> [f32; 2] {
 
 /// A body is coasting.
 pub fn is_coasting(world: &World, entity: Entity) -> bool {
-    world.has::<Coast>(entity)
+    world.has::<Coast>(entity) || world.has::<Stepped>(entity)
 }
 
 /// Stop a coast where the body is now.
 pub fn stop(world: &mut World, entity: Entity) {
     world.remove::<Coast>(entity);
+    world.remove::<Stepped>(entity);
     world.remove::<SpringingBack>(entity);
 }
 
 /// Some body is coasting, so frames must keep coming.
 pub(crate) fn any_coasting(world: &World) -> bool {
-    !world.entities_with::<Coast>().is_empty()
+    !world.entities_with::<Coast>().is_empty() || !world.entities_with::<Stepped>().is_empty()
 }
 
 fn start_coast(world: &mut World, entity: Entity, at: [f32; 2], velocity: [f32; 2], now: f64) {
     if motion::reduced_motion(world) {
         world.remove::<Coast>(entity);
+        world.remove::<Stepped>(entity);
+        return;
+    }
+    if forced(world, entity) {
+        // Forces need stepping; the exact coast covers force-free bodies.
+        world.remove::<Coast>(entity);
+        let v = [0, 1].map(|a| {
+            let v = f64::from(velocity[a]);
+            if v.is_finite() {
+                v
+            } else {
+                0.0
+            }
+        });
+        world.insert(
+            entity,
+            Stepped {
+                x: at.map(f64::from),
+                v,
+                t: now,
+            },
+        );
+        for (a, prop) in [Prop::X, Prop::Y].into_iter().enumerate() {
+            motion::set(world, entity, prop, at[a]);
+        }
         return;
     }
     let mask = world
@@ -943,6 +1133,322 @@ fn sprung(world: &mut World) {
     }
 }
 
+/// Constant acceleration on a [`Body`], in points per second squared, such
+/// as `[0.0, 2000.0]` for falling down the screen.
+///
+/// A body under a force is stepped in sub-steps of at most 4 ms instead of
+/// following the exact coast, wakes when it is free to move (gravity with
+/// nothing below it), and settles once it is slow and supported by a wall.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Gravity(
+    /// Acceleration on each axis.
+    pub [f32; 2],
+);
+
+impl Gravity {
+    /// Down the screen at `strength` points per second squared.
+    pub const fn down(strength: f32) -> Self {
+        Self([0.0, strength])
+    }
+}
+
+impl Component for Gravity {}
+
+/// What a [`Tether`] holds on to.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Anchor {
+    /// A fixed offset from the body's layout position.
+    Point([f32; 2]),
+    /// Another entity's drawn centre.
+    Entity(Entity),
+}
+
+/// A spring from a [`Body`] to an [`Anchor`], such as a card dangling from
+/// a pin or a puck on a string. It pulls the body's centre toward
+/// `length` points from the anchor with `spring`'s stiffness and damping;
+/// a rope only pulls when stretched. Moving the anchor (say, dragging the
+/// entity it holds) wakes the body.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Tether {
+    /// What it holds on to.
+    pub anchor: Anchor,
+    /// Rest length in points.
+    pub length: f32,
+    /// Stiffness and damping, as a motion spring's duration and bounce.
+    pub spring: Spring,
+    /// Only pull when longer than `length`, like a string.
+    pub rope: bool,
+}
+
+impl Tether {
+    /// A springy tether `length` points long.
+    pub fn new(anchor: Anchor, length: f32) -> Self {
+        Self {
+            anchor,
+            length,
+            spring: Spring::new(0.6, 0.3),
+            rope: false,
+        }
+    }
+
+    /// Stiffness and damping.
+    pub fn spring(mut self, spring: Spring) -> Self {
+        self.spring = spring;
+        self
+    }
+
+    /// Only pull when stretched.
+    pub fn rope(mut self) -> Self {
+        self.rope = true;
+        self
+    }
+}
+
+impl Component for Tether {}
+
+/// A body moving under forces, stepped from `t`.
+#[derive(Clone, Copy, Debug)]
+struct Stepped {
+    x: [f64; 2],
+    v: [f64; 2],
+    t: f64,
+}
+impl Component for Stepped {}
+
+/// Slower than this, in points per second, a supported body rests.
+const REST_SPEED: f64 = 4.0;
+/// Net acceleration below which a body is held, in points per second squared.
+const REST_FORCE: f64 = 6.0;
+
+fn forced(world: &World, entity: Entity) -> bool {
+    world.has::<Body>(entity) && (world.has::<Gravity>(entity) || world.has::<Tether>(entity))
+}
+
+/// Centre of `entity` as drawn, in screen points.
+fn drawn_centre(world: &World, entity: Entity) -> Option<[f64; 2]> {
+    let r = world.get::<Rect>(entity)?;
+    let at = offset(world, entity);
+    Some([
+        f64::from(r.x + r.w * 0.5 + at[0]),
+        f64::from(r.y + r.h * 0.5 + at[1]),
+    ])
+}
+
+/// Acceleration on `entity` at offset `x` moving at `v`, before walls.
+fn acceleration(world: &World, entity: Entity, x: [f64; 2], v: [f64; 2]) -> [f64; 2] {
+    let mut a = world
+        .get::<Gravity>(entity)
+        .map_or([0.0; 2], |g| g.0.map(f64::from));
+    if let (Some(tether), Some(rect)) = (world.get::<Tether>(entity), world.get::<Rect>(entity)) {
+        let home = [
+            f64::from(rect.x + rect.w * 0.5),
+            f64::from(rect.y + rect.h * 0.5),
+        ];
+        let anchor = match tether.anchor {
+            Anchor::Point(p) => Some([f64::from(p[0]), f64::from(p[1])]),
+            Anchor::Entity(e) => drawn_centre(world, e).map(|c| [c[0] - home[0], c[1] - home[1]]),
+        };
+        if let Some(anchor) = anchor {
+            let d = [x[0] - anchor[0], x[1] - anchor[1]];
+            let dist = d[0].hypot(d[1]);
+            let stretch = dist - f64::from(tether.length.max(0.0));
+            if dist > 1e-6 && !(tether.rope && stretch <= 0.0) {
+                let n = [d[0] / dist, d[1] / dist];
+                let w = f64::from(tether.spring.omega());
+                let (k, c) = (w * w, 2.0 * f64::from(tether.spring.zeta()) * w);
+                let along = v[0] * n[0] + v[1] * n[1];
+                for i in 0..2 {
+                    a[i] -= (k * stretch + c * along) * n[i];
+                }
+            }
+        }
+    }
+    a
+}
+
+/// The walls of `body` on axis `i`, low then high.
+fn walls_of(body: &Body, i: usize) -> Option<(f64, f64)> {
+    body.bounds
+        .map(|(min, max)| (f64::from(min[i].min(max[i])), f64::from(max[i].max(min[i]))))
+}
+
+/// Acceleration left once walls the body rests against hold it back.
+fn unsupported(body: &Body, x: [f64; 2], a: [f64; 2]) -> [f64; 2] {
+    [0, 1].map(|i| match walls_of(body, i) {
+        Some((lo, hi)) if (x[i] >= hi - 0.5 && a[i] > 0.0) || (x[i] <= lo + 0.5 && a[i] < 0.0) => {
+            0.0
+        }
+        _ => a[i],
+    })
+}
+
+/// Start stepping bodies that forces would move from rest.
+fn wake(world: &mut World, now: f64) {
+    if motion::reduced_motion(world) {
+        return;
+    }
+    for entity in world.entities_with::<Body>() {
+        if !forced(world, entity)
+            || world.has::<Stepped>(entity)
+            || world.has::<Coast>(entity)
+            || is_dragging(world, entity)
+        {
+            continue;
+        }
+        let Some(body) = world.get::<Body>(entity).copied() else {
+            continue;
+        };
+        let x = offset(world, entity).map(f64::from);
+        if !held_up(world, entity, &body, x) {
+            world.insert(
+                entity,
+                Stepped {
+                    x,
+                    v: [0.0; 2],
+                    t: now,
+                },
+            );
+        }
+    }
+}
+
+/// Step every body under forces to `t`: forces, friction, walls, rest.
+fn pull(world: &mut World, t: f64) {
+    for entity in world.entities_with::<Stepped>() {
+        let (Some(mut s), Some(body)) = (
+            world.get::<Stepped>(entity).copied(),
+            world.get::<Body>(entity).copied(),
+        ) else {
+            world.remove::<Stepped>(entity);
+            continue;
+        };
+        let dt = t - s.t;
+        if dt <= 0.0 {
+            continue;
+        }
+        let a = acceleration(world, entity, s.x, s.v);
+        let decay = (-body.k() * dt).exp();
+        let mask = world
+            .get::<Draggable>(entity)
+            .map_or([true; 2], |d| d.axis.mask());
+        let mut hits = Vec::new();
+        for i in 0..2 {
+            if !mask[i] {
+                s.v[i] = 0.0;
+                continue;
+            }
+            s.v[i] = (s.v[i] + a[i] * dt) * decay;
+            s.x[i] += s.v[i] * dt;
+            if let Some((lo, hi)) = walls_of(&body, i) {
+                let wall = if s.x[i] > hi {
+                    Some(hi)
+                } else if s.x[i] < lo {
+                    Some(lo)
+                } else {
+                    None
+                };
+                if let Some(wall) = wall {
+                    let speed = s.v[i].abs();
+                    if speed > MIN_BOUNCE {
+                        hits.push(BodyHit {
+                            entity,
+                            axis: i,
+                            speed: speed as f32,
+                        });
+                    }
+                    s.x[i] = wall;
+                    // Stepped bodies bounce off spring walls softly.
+                    let e = match body.walls {
+                        Walls::Bounce(e) => f64::from(e.clamp(0.0, 1.0)),
+                        Walls::Spring(_) => 0.3,
+                        Walls::Stop => 0.0,
+                    };
+                    s.v[i] = if speed * e < MIN_BOUNCE {
+                        0.0
+                    } else {
+                        -s.v[i] * e
+                    };
+                }
+            }
+        }
+        s.t = t;
+        for (i, prop) in [Prop::X, Prop::Y].into_iter().enumerate() {
+            motion::set(world, entity, prop, s.x[i] as f32);
+        }
+        for hit in hits {
+            crate::event::send(world, hit);
+        }
+        world.insert(entity, s);
+    }
+}
+
+/// Whether forces on `entity` at offset `x` are held back: by walls it
+/// rests against, or by a solid it is pressed into.
+fn held_up(world: &World, entity: Entity, body: &Body, x: [f64; 2]) -> bool {
+    let free = unsupported(body, x, acceleration(world, entity, x, [0.0; 2]));
+    let force = free[0].hypot(free[1]);
+    if force < REST_FORCE {
+        return true;
+    }
+    let dir = [(free[0] / force) as f32, (free[1] / force) as f32];
+    rests_on(world, entity, dir)
+}
+
+/// A solid under the same parent lies just beyond `entity` along `dir`.
+fn rests_on(world: &World, entity: Entity, dir: [f32; 2]) -> bool {
+    let t = motion::clock_seconds_now(world);
+    let Some(mut probe) = solid(world, entity, t) else {
+        return false;
+    };
+    probe.center[0] += dir[0];
+    probe.center[1] += dir[1];
+    world.entities_with::<Collider>().into_iter().any(|other| {
+        other != entity
+            && solid(world, other, t).is_some_and(|o| {
+                o.parent == probe.parent
+                    && manifold(&probe, &o)
+                        .is_some_and(|(n, _)| n[0] * dir[0] + n[1] * dir[1] > 0.5)
+            })
+    })
+}
+
+/// Put to sleep bodies under forces that are slow and held up, after this
+/// sub-step's contacts have had their say.
+fn rest(world: &mut World) {
+    for entity in world.entities_with::<Stepped>() {
+        let (Some(mut s), Some(body)) = (
+            world.get::<Stepped>(entity).copied(),
+            world.get::<Body>(entity).copied(),
+        ) else {
+            continue;
+        };
+        // A body held up still picks up a step or two of its force before
+        // contacts take it back; that much speed is still rest.
+        let a = acceleration(world, entity, s.x, [0.0; 2]);
+        let still = REST_SPEED.max(a[0].hypot(a[1]) * SUBSTEP * 2.0);
+        if s.v[0].hypot(s.v[1]) >= still || !held_up(world, entity, &body, s.x) {
+            continue;
+        }
+        world.remove::<Stepped>(entity);
+        // Resting against a wall it is pressed into: sit on it exactly.
+        let pressed = acceleration(world, entity, s.x, [0.0; 2]);
+        for i in 0..2 {
+            if let Some((lo, hi)) = walls_of(&body, i) {
+                if s.x[i] >= hi - 0.5 && pressed[i] > 0.0 {
+                    s.x[i] = hi;
+                } else if s.x[i] <= lo + 0.5 && pressed[i] < 0.0 {
+                    s.x[i] = lo;
+                }
+            }
+        }
+        for (i, prop) in [Prop::X, Prop::Y].into_iter().enumerate() {
+            motion::set(world, entity, prop, s.x[i] as f32);
+        }
+        let at = s.x.map(|v| v as f32);
+        crate::event::send(world, BodySettled { entity, offset: at });
+    }
+}
+
 /// Longest sub-step, in seconds, at which coasts meet each other. Short
 /// enough that a body moving 2000 points a second travels 8 points per step.
 const SUBSTEP: f64 = 0.004;
@@ -962,10 +1468,13 @@ fn simulate(world: &mut World, now: f64) {
     world.insert_resource(PhysicsClock { last: Some(now) });
     let span = now - last;
     let steps = ((span / SUBSTEP).ceil() as usize).clamp(1, 64);
+    wake(world, last);
     for i in 1..=steps {
         let t = last + span * i as f64 / steps as f64;
         coast(world, t);
+        pull(world, t);
         contacts(world, t);
+        rest(world);
     }
     sprung(world);
 }
@@ -1100,6 +1609,8 @@ fn solid(world: &World, entity: Entity, t: f64) -> Option<Solid> {
             .resource::<Grabs>()
             .and_then(|g| g.0.as_ref())
             .map_or([0.0; 2], |g| g.tracker.velocity())
+    } else if let Some(stepped) = world.get::<Stepped>(entity) {
+        stepped.v.map(|v| v as f32)
     } else if let (Some(coast), Some(body)) =
         (world.get::<Coast>(entity), world.get::<Body>(entity))
     {

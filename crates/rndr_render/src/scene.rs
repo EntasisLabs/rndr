@@ -1290,7 +1290,21 @@ impl SceneGpu {
         let samples = self.samples;
         let transformed = layer.transform != Affine::IDENTITY;
         let sigma = layer.blur * base.uniform_scale() * scale;
-        let blurred = sigma.is_finite() && sigma > 0.0;
+        // The smear in target pixels: the local vector through the linear
+        // part of the current transform.
+        let smear = {
+            let [a, b, c, d, _, _] = base.m;
+            let [x, y] = layer.smear;
+            [(a * x + c * y) * scale, (b * x + d * y) * scale]
+        };
+        let smearing = smear.iter().all(|v| v.is_finite()) && smear[0].hypot(smear[1]) >= 0.5;
+        let smear = if smearing { smear } else { [0.0; 2] };
+        let blurred = (sigma.is_finite() && sigma > 0.0) || smearing;
+        let sigma = if sigma.is_finite() {
+            sigma.max(0.0)
+        } else {
+            0.0
+        };
         // A moved or blurred group spreads past its content, so its scissor
         // cuts the composited result instead.
         let after = transformed || blurred;
@@ -1407,7 +1421,7 @@ impl SceneGpu {
         let mut filter_source = source.clone();
         if blurred {
             if let Some((view, result, region)) =
-                self.layer_blur(plan, &source, sigma, extent, width, height)
+                self.layer_blur(plan, &source, sigma, smear, extent, width, height)
             {
                 bind = result;
                 place = Some(region);
@@ -1477,26 +1491,37 @@ impl SceneGpu {
 
     /// Blur the content of a layer texture inside `extent` plus the kernel.
     /// Returns the blurred texture and the device rect it covers.
+    #[allow(clippy::too_many_arguments)]
     fn layer_blur(
         &mut self,
         plan: &mut Plan,
         source: &wgpu::TextureView,
         sigma: f32,
+        smear: [f32; 2],
         extent: Option<[f32; 4]>,
         width: u32,
         height: u32,
     ) -> Option<(wgpu::TextureView, wgpu::BindGroup, [f32; 4])> {
         let [ex0, ey0, ex1, ey1] = extent?;
+        // A smear is a Gaussian along its vector with the vector's half
+        // length as sigma, so it spreads the vector's length each way.
+        let reach = smear[0].hypot(smear[1]);
+        let smear_sigma = reach * 0.5;
         let pad = blur_pad(sigma);
-        let x0 = (ex0.max(0.0) - pad).floor();
-        let y0 = (ey0.max(0.0) - pad).floor();
-        let x1 = (ex1.min(width as f32) + pad).ceil();
-        let y1 = (ey1.min(height as f32) + pad).ceil();
+        let pad_x = pad + blur_pad(smear_sigma) * (smear[0].abs() / reach.max(1e-6));
+        let pad_y = pad + blur_pad(smear_sigma) * (smear[1].abs() / reach.max(1e-6));
+        let x0 = (ex0.max(0.0) - pad_x).floor();
+        let y0 = (ey0.max(0.0) - pad_y).floor();
+        let x1 = (ex1.min(width as f32) + pad_x).ceil();
+        let y1 = (ey1.min(height as f32) + pad_y).ceil();
         if x1 <= x0 || y1 <= y0 {
             return None;
         }
         let (rw, rh) = ((x1 - x0) as u32, (y1 - y0) as u32);
-        let (bw, bh, sigma_texel) = blur_dims(sigma, rw, rh, 0.0, self.max_dim);
+        let (bw, bh, _) = blur_dims(sigma.max(smear_sigma), rw, rh, 0.0, self.max_dim);
+        // Texels per target pixel at the chosen size.
+        let texel = bw as f32 / rw.max(1) as f32;
+        let sigma_texel = sigma * texel;
         // Outside the layer texture reads transparent, so the kernel's tail
         // past the viewport fades instead of repeating the edge.
         let map = [
@@ -1513,9 +1538,21 @@ impl SceneGpu {
         }));
         let mut view = first.color;
         let mut result = first.bind;
-        for horizontal in [true, false] {
+        let mut steps: Vec<([f32; 2], f32)> = Vec::new();
+        if sigma > 0.0 {
+            steps.push(([1.0 / bw.max(1) as f32, 0.0], sigma_texel));
+            steps.push(([0.0, 1.0 / bh.max(1) as f32], sigma_texel));
+        }
+        if reach > 0.0 {
+            let dir = [smear[0] / reach, smear[1] / reach];
+            steps.push((
+                [dir[0] / bw.max(1) as f32, dir[1] / bh.max(1) as f32],
+                smear_sigma * texel,
+            ));
+        }
+        for (step, sigma) in steps {
             let target = self.alloc(bw, bh, 1, false);
-            let bind = self.blur_bind(&view, horizontal, sigma_texel, bw, bh, 0.0, [0.0; 4]);
+            let bind = self.blur_bind_step(&view, step, sigma, 0.0, [0.0; 4]);
             plan.passes.push(Pass::Blur(BlurJob {
                 view: target.color.clone(),
                 bind,
@@ -2900,12 +2937,26 @@ impl SceneGpu {
         mode: f32,
         map: [f32; 4],
     ) -> wgpu::BindGroup {
-        let mut data = [0u8; 32];
-        let (dx, dy) = if horizontal {
-            (1.0 / width.max(1) as f32, 0.0)
+        let step = if horizontal {
+            [1.0 / width.max(1) as f32, 0.0]
         } else {
-            (0.0, 1.0 / height.max(1) as f32)
+            [0.0, 1.0 / height.max(1) as f32]
         };
+        self.blur_bind_step(src, step, sigma, mode, map)
+    }
+
+    /// One Gaussian pass stepping `step` (in uv) per texel along any
+    /// direction; a motion smear steps along its vector.
+    fn blur_bind_step(
+        &mut self,
+        src: &wgpu::TextureView,
+        step: [f32; 2],
+        sigma: f32,
+        mode: f32,
+        map: [f32; 4],
+    ) -> wgpu::BindGroup {
+        let mut data = [0u8; 32];
+        let [dx, dy] = step;
         data[0..4].copy_from_slice(&dx.to_le_bytes());
         data[4..8].copy_from_slice(&dy.to_le_bytes());
         data[8..12].copy_from_slice(&sigma.to_le_bytes());
