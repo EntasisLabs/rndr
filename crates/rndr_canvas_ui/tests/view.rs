@@ -242,7 +242,7 @@ fn a_released_laser_fades_on_idle_frames() {
         .unwrap()
         .editor
         .set_tool(Tool::Laser);
-    let mut frame = |world: &mut World, ms: u64, x: f32, pressed, down, released| {
+    let frame = |world: &mut World, ms: u64, x: f32, pressed, down, released| {
         world.insert_resource(rndr_core::Time {
             now: std::time::Duration::from_millis(ms),
             delta: std::time::Duration::from_millis(16),
