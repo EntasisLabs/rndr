@@ -37,6 +37,10 @@
 - `physics::Draggable::scroll_handoff`: share drags with a scroll port inside. Pulling content back toward its start scrolls it first, then moves the draggable, even mid-gesture; pushing moves the draggable until it reaches its bounds, then a new drag scrolls the content. A drag handle also admits presses in shared content. Scroll ports ask the draggable before they move, so the outcome doesn't depend on system order.
 - `workspace_panes` example: dividers rest on thirds and the middle, and a terminal sheet peeks from the bottom; `--flick` writes a strip.
 
+### Live tuning
+
+- `ui::tune`: read named values where they are used, every frame, with `tune::number(world, name, default, range)` and `tune::toggle(world, name, default)`; the first read registers each one. `tune::set`, `tune::reset` and `tune::values` (`name = value` lines). `tune::TunePanel` lists every registered value as a slider with its value or a named switch, adding rows as values appear, with Copy values (to the clipboard, to paste back into code) and Reset. The `physics_forces` example tunes gravity, bounce, string length and motion blur live.
+
 ### Forces
 
 - `physics::Gravity` gives a `Body` a constant acceleration, and `physics::Tether` springs it toward an `Anchor` (a fixed offset or another entity's drawn centre) at a rest length, optionally as a rope that only pulls when stretched. A body under force is stepped in sub-steps of at most 4 ms with exact per-step friction, wakes when it is free to move (gravity with nothing below, a stretched tether, a moved anchor), bounces off its walls, and settles exactly on a wall it rests against. Force-free bodies keep the exact coast. Under reduced motion forces wait. Bodies rest on walls and on each other: a body sleeps once slow and held up by a wall or a solid it is pressed into, so blocks stack and a stack stands still without using frames; taking a block from under others wakes the ones above.

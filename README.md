@@ -255,7 +255,7 @@ available, but observation still requires an explicit application-session opt-in
 | Sequenced motion and a throwable puck | `cargo run -p rndr --example motion_sequence --features ui` |
 | Drag, throw and snap: sheet, drawer, card toss | `cargo run -p rndr --example physics_sheet --features ui` |
 | Pane dividers with detents and a terminal sheet | `cargo run -p rndr --example workspace_panes --features ui` |
-| Gravity and strings: a swinging badge and stacking blocks | `cargo run -p rndr --example physics_forces --features ui` |
+| Gravity and strings, tuned live with `ui::tune` | `cargo run -p rndr --example physics_forces --features ui` |
 | Coasting bodies that collide and bounce off walls | `cargo run -p rndr --example physics_bodies --features ui` |
 | Blur-replace, dissolve and corner morphs | `cargo run -p rndr --example transitions --features ui` |
 | Light-driven shadows and elevation | `cargo run -p rndr --example scene_light --features ui` |

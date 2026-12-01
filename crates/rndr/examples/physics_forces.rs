@@ -5,7 +5,9 @@
 //! - Blocks fall into a box and stack. Pull one out from under the others
 //!   and the ones above it fall; throw one back up, or into the pile.
 //!
-//! Everything lifts while held and smears when it moves fast.
+//! Everything lifts while held and smears when it moves fast. The tuning
+//! panel on the right adjusts gravity, bounce, the string and motion blur
+//! while it runs; Copy values puts them on the clipboard.
 //!
 //! `--capture PATH` writes a 2x PNG strip: the blocks falling and the pin
 //! pulled aside, then three moments as everything settles.
@@ -16,13 +18,52 @@ use rndr::ui::{self, Typography};
 use rndr::*;
 use std::time::Duration;
 
-const W: f32 = 900.;
+const W: f32 = 1240.;
 const H: f32 = 520.;
 const BOX: [f32; 2] = [420., 380.];
 const BLOCK: f32 = 56.;
 
 struct Scene {
     pin: Entity,
+    badge: Entity,
+    blocks: Vec<Entity>,
+}
+
+/// Apply the tuning panel's values every frame.
+fn tuned(w: &mut World) {
+    let gravity = ui::tune::number(w, "Gravity", 1800., 0.0..=4000.);
+    let bounce = ui::tune::number(w, "Bounce", 0.35, 0.0..=1.0);
+    let string = ui::tune::number(w, "String length", 140., 40.0..=260.);
+    let blur = ui::tune::toggle(w, "Motion blur", true);
+    let Some(scene) = w.resource::<Scene>().map(|s| (s.badge, s.blocks.clone())) else {
+        return;
+    };
+    let (badge, blocks) = scene;
+    for &b in &blocks {
+        if w.get::<Gravity>(b).map(|g| g.0[1]) != Some(gravity) {
+            w.insert(b, Gravity::down(gravity));
+        }
+        if let Some(body) = w.get::<Body>(b).copied() {
+            if body.walls != Walls::Bounce(bounce) {
+                w.insert(b, body.walls(Walls::Bounce(bounce)));
+            }
+        }
+    }
+    if let Some(mut tether) = w.get::<Tether>(badge).copied() {
+        if tether.length != string {
+            tether.length = string;
+            w.insert(badge, tether);
+        }
+    }
+    for e in blocks.iter().copied().chain([badge]) {
+        match (blur, w.has::<MotionBlur>(e)) {
+            (true, false) => w.insert(e, MotionBlur::new()),
+            (false, true) => {
+                w.remove::<MotionBlur>(e);
+            }
+            _ => {}
+        }
+    }
 }
 
 fn label(w: &mut World, parent: Entity, text: &str) {
@@ -126,6 +167,7 @@ fn build() -> App {
         Color::rgb(0.30, 0.75, 0.55),
         Color::rgb(0.55, 0.45, 0.90),
     ];
+    let mut blocks = Vec::new();
     for (i, colour) in colours.into_iter().enumerate() {
         let block = w.spawn((
             Layout {
@@ -162,8 +204,12 @@ fn build() -> App {
             140. + column * 64. + i as f32 * 4.,
         );
         motion::set(w, block, motion::Prop::Y, inset + (4 - i) as f32 * 40.);
+        blocks.push(block);
     }
-    w.insert_resource(Scene { pin });
+    ui::tune::TunePanel::mount(w, root, ui::UiId(90)).unwrap();
+    w.insert_resource(Scene { pin, badge, blocks });
+    tuned(w);
+    app.add_system(Schedule::Update, tuned);
     app
 }
 
