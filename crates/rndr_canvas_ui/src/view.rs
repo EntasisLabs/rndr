@@ -333,6 +333,63 @@ pub fn take_wheel(world: &mut World) {
     }
 }
 
+/// What a clipboard shortcut asks the canvas to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClipboardEdit {
+    Copy,
+    Cut,
+    Paste,
+}
+
+/// A text field or prompt has keyboard focus, so clipboard shortcuts are
+/// its own.
+fn text_focused(world: &World) -> bool {
+    world
+        .resource::<rndr_core::Focus>()
+        .and_then(|f| f.entity)
+        .is_some_and(|e| world.has::<rndr_core::TextField>(e) || world.has::<rndr_core::Prompt>(e))
+}
+
+/// Copy, cut or paste on the installed [`CanvasView`] through the app's
+/// [`rndr_core::Clipboard`], which the desktop runner keeps in step with
+/// the system clipboard. Copied nodes are written as tagged JSON text (see
+/// [`rndr_canvas::clipboard`]); pasting other text adds a text node.
+/// Returns whether anything changed.
+pub fn clipboard(world: &mut World, edit: ClipboardEdit) -> bool {
+    let viewport = world
+        .resource::<CanvasView>()
+        .and_then(|v| slot_rect(world, v.slot))
+        .map_or([800.0, 600.0], |r| [r.w, r.h]);
+    let pasted = world
+        .resource::<rndr_core::Clipboard>()
+        .map(|c| c.text.clone())
+        .unwrap_or_default();
+    let measure = measure(world);
+    let Some(view) = world.resource_mut::<CanvasView>() else {
+        return false;
+    };
+    let copied = match edit {
+        ClipboardEdit::Copy => view.editor.copy(),
+        ClipboardEdit::Cut => view.editor.cut(),
+        ClipboardEdit::Paste => {
+            return view.editor.paste(&pasted, viewport, measure.as_ref());
+        }
+    };
+    let Some(text) = copied else {
+        return false;
+    };
+    if world.resource::<rndr_core::Clipboard>().is_none() {
+        world.insert_resource(rndr_core::Clipboard::default());
+    }
+    if let Some(clipboard) = world.resource_mut::<rndr_core::Clipboard>() {
+        clipboard.html.clear();
+        clipboard.html_text = text.clone();
+        clipboard.text = text;
+        clipboard.dirty = true;
+    }
+    edit == ClipboardEdit::Cut
+}
+
 /// Feeds this frame's input to the installed [`CanvasView`].
 pub fn update(world: &mut World) {
     let Some(slot) = world.resource::<CanvasView>().map(|v| v.slot) else {
@@ -343,6 +400,23 @@ pub fn update(world: &mut World) {
     };
     let captured = world.resource::<CanvasView>().is_some_and(|v| v.captured);
     let mut input = editor_input(world, rect, captured);
+    // Clipboard shortcuts, unless a text field has them.
+    if !text_focused(world) {
+        let edits: Vec<ClipboardEdit> = input
+            .keys
+            .iter()
+            .filter(|(_, m)| m.primary && !m.alt)
+            .filter_map(|(k, _)| match k {
+                Key::Char('c') => Some(ClipboardEdit::Copy),
+                Key::Char('x') => Some(ClipboardEdit::Cut),
+                Key::Char('v') => Some(ClipboardEdit::Paste),
+                _ => None,
+            })
+            .collect();
+        for edit in edits {
+            clipboard(world, edit);
+        }
+    }
     // A press or hover over controls laid above the canvas is theirs. A drag
     // that began on the canvas keeps going under them.
     if !captured

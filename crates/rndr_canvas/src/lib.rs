@@ -53,6 +53,7 @@
 //! ```
 
 pub mod bindings;
+pub mod clipboard;
 mod error;
 pub mod geometry;
 pub mod hit;

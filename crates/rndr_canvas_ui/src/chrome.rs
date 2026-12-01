@@ -46,6 +46,9 @@ pub enum ChromeAction {
     Style(StyleChange),
     /// Open the menu of shapes that do not have their own dock button.
     MoreShapes,
+    Copy,
+    Cut,
+    Paste,
 }
 
 /// Shape tools reached through the dock's "More shapes" menu.
@@ -672,8 +675,18 @@ fn viewport(world: &World) -> [f32; 2] {
 
 /// Run `action` on the installed canvas.
 pub fn run(world: &mut World, action: ChromeAction) {
-    if action == ChromeAction::MoreShapes {
-        open_shapes(world);
+    let edit = match action {
+        ChromeAction::MoreShapes => {
+            open_shapes(world);
+            return;
+        }
+        ChromeAction::Copy => Some(crate::view::ClipboardEdit::Copy),
+        ChromeAction::Cut => Some(crate::view::ClipboardEdit::Cut),
+        ChromeAction::Paste => Some(crate::view::ClipboardEdit::Paste),
+        _ => None,
+    };
+    if let Some(edit) = edit {
+        crate::view::clipboard(world, edit);
         return;
     }
     let size = viewport(world);
@@ -752,7 +765,8 @@ pub fn run(world: &mut World, action: ChromeAction) {
                 .collect();
             e.select(&ids);
         }
-        ChromeAction::MoreShapes => {}
+        ChromeAction::MoreShapes | ChromeAction::Copy | ChromeAction::Cut | ChromeAction::Paste => {
+        }
         ChromeAction::Style(change) => {
             e.apply_style(change);
         }
@@ -843,6 +857,9 @@ pub fn drive(world: &mut World) {
         .is_some_and(|v| !v.editor.selection().is_empty());
     let entries: Vec<(&str, Option<&str>, ChromeAction)> = if selected {
         vec![
+            ("Cut", Some("Ctrl+X"), ChromeAction::Cut),
+            ("Copy", Some("Ctrl+C"), ChromeAction::Copy),
+            ("Paste", Some("Ctrl+V"), ChromeAction::Paste),
             ("Duplicate", Some("Ctrl+D"), ChromeAction::Duplicate),
             ("Delete", Some("Del"), ChromeAction::Delete),
             ("Group", Some("Ctrl+G"), ChromeAction::Group),
@@ -854,6 +871,7 @@ pub fn drive(world: &mut World) {
         ]
     } else {
         vec![
+            ("Paste", Some("Ctrl+V"), ChromeAction::Paste),
             ("Select all", Some("Ctrl+A"), ChromeAction::SelectAll),
             ("Zoom to fit", None, ChromeAction::ZoomFit),
             ("Zoom to 100%", None, ChromeAction::ZoomReset),

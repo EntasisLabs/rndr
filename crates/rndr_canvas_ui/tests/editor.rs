@@ -632,3 +632,99 @@ fn the_laser_leaves_a_fading_trail_and_no_nodes() {
         "nor edits history"
     );
 }
+
+fn first_xy(nodes: &[Node], id: &str) -> (f64, f64) {
+    let n = nodes.iter().find(|n| n.id == id).unwrap();
+    (n.transform.x, n.transform.y)
+}
+
+#[test]
+fn copy_and_paste_land_in_place_then_step_down_and_right() {
+    let mut rig = Rig::new();
+    rig.editor.set_tool(Tool::Rectangle);
+    rig.drag([100.0, 100.0], [200.0, 180.0], NONE);
+    let original = rig.nodes()[0].id.clone();
+    rig.editor.select(std::slice::from_ref(&original));
+    let text = rig.editor.copy().expect("something to copy");
+    assert!(rig.editor.paste(&text, [800.0, 600.0], &EstimateMeasure));
+    let nodes = rig.nodes();
+    assert_eq!(nodes.len(), 2);
+    let first = rig.editor.selection()[0].clone();
+    assert_ne!(first, original);
+    assert_eq!(first_xy(&nodes, &first), first_xy(&nodes, &original));
+    assert!(rig.editor.paste(&text, [800.0, 600.0], &EstimateMeasure));
+    let nodes = rig.nodes();
+    let second = rig.editor.selection()[0].clone();
+    let (x0, y0) = first_xy(&nodes, &original);
+    assert_eq!(first_xy(&nodes, &second), (x0 + 16.0, y0 + 16.0));
+    // One undo per paste.
+    rig.editor.undo();
+    assert_eq!(rig.nodes().len(), 2);
+}
+
+#[test]
+fn a_paste_out_of_view_lands_in_the_middle() {
+    let mut rig = Rig::new();
+    rig.editor.set_tool(Tool::Rectangle);
+    rig.drag([100.0, 100.0], [200.0, 180.0], NONE);
+    let original = rig.nodes()[0].id.clone();
+    rig.editor.select(&[original]);
+    let text = rig.editor.copy().unwrap();
+    rig.editor.camera.pan_x -= 5000.0;
+    assert!(rig.editor.paste(&text, [800.0, 600.0], &EstimateMeasure));
+    let nodes = rig.nodes();
+    let id = rig.editor.selection()[0].clone();
+    let node = nodes.iter().find(|n| n.id == id).unwrap();
+    let centre = rig.editor.camera.view_to_scene(Vec2::new(400.0, 300.0));
+    let mid = (
+        node.transform.x + node.transform.width / 2.0,
+        node.transform.y + node.transform.height / 2.0,
+    );
+    assert!((mid.0 - centre.x).abs() < 1.0 && (mid.1 - centre.y).abs() < 1.0);
+}
+
+#[test]
+fn cut_removes_and_plain_text_pastes_as_a_text_node() {
+    let mut rig = Rig::new();
+    rig.editor.set_tool(Tool::Ellipse);
+    rig.drag([100.0, 100.0], [200.0, 180.0], NONE);
+    let id = rig.nodes()[0].id.clone();
+    rig.editor.select(&[id]);
+    let text = rig.editor.cut().unwrap();
+    assert!(rig.nodes().is_empty());
+    assert!(rig.editor.paste(&text, [800.0, 600.0], &EstimateMeasure));
+    assert_eq!(rig.nodes().len(), 1, "cut then paste puts it back");
+    assert!(rig
+        .editor
+        .paste("two\r\nlines", [800.0, 600.0], &EstimateMeasure));
+    let nodes = rig.nodes();
+    let Content::Text { text, .. } = &nodes.last().unwrap().content else {
+        panic!("a text node")
+    };
+    assert_eq!(text, "two\nlines");
+    assert!(!rig.editor.paste("   ", [800.0, 600.0], &EstimateMeasure));
+    assert!(rig.editor.copy().is_some(), "the text node is selected");
+}
+
+#[test]
+fn pasting_while_typing_adds_to_the_text() {
+    let mut rig = Rig::new();
+    rig.editor.set_tool(Tool::Text);
+    rig.click([100.0, 100.0], NONE);
+    rig.editor.handle(
+        &EditorInput {
+            text: "Hi ".into(),
+            viewport: [800.0, 600.0],
+            ..EditorInput::default()
+        },
+        &EstimateMeasure,
+    );
+    assert!(rig.editor.copy().is_none(), "typing owns copy");
+    assert!(rig.editor.paste("there", [800.0, 600.0], &EstimateMeasure));
+    rig.key(Key::Escape, NONE);
+    let nodes = rig.nodes();
+    let Content::Text { text, .. } = &nodes[0].content else {
+        panic!()
+    };
+    assert_eq!(text, "Hi there");
+}

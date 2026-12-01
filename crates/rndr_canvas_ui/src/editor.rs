@@ -382,6 +382,9 @@ pub struct CanvasEditor {
     laser: Vec<(Vec2, f64)>,
     /// The time of the last frame, for ageing the laser trail.
     now_ms: f64,
+    /// The clipboard text last pasted and how many times in a row, so
+    /// repeated pastes step down and right instead of stacking.
+    pasted: Option<(String, u32)>,
 }
 
 fn now_seed() -> u64 {
@@ -432,6 +435,7 @@ impl CanvasEditor {
             erase_path: Vec::new(),
             laser: Vec::new(),
             now_ms: 0.0,
+            pasted: None,
         }
     }
 
@@ -844,6 +848,126 @@ impl CanvasEditor {
         let done = self.commit("Delete", operations);
         if done {
             self.selection.clear();
+        }
+        done
+    }
+
+    /// The selection, with descendants and the arrows among them, as
+    /// clipboard text (see [`rndr_canvas::clipboard`]). `None` when nothing
+    /// is selected or text is being typed.
+    pub fn copy(&self) -> Option<String> {
+        if self.text.is_some() {
+            return None;
+        }
+        rndr_canvas::clipboard::copy(self.index_nodes(), &self.selection)
+    }
+
+    /// [`Self::copy`], then deletes the selection.
+    pub fn cut(&mut self) -> Option<String> {
+        let copied = self.copy()?;
+        self.delete_selection();
+        Some(copied)
+    }
+
+    /// Adds what clipboard `text` holds, as one undoable step, and selects
+    /// it. Copied nodes land where they were copied from, each further
+    /// paste of the same text 16 units further down and right; if that
+    /// place is out of view they land in the middle of `viewport` instead.
+    /// Other text becomes a text node in the middle of the view, or is
+    /// added to the text being typed.
+    pub fn paste(&mut self, text: &str, viewport: [f32; 2], measure: &dyn TextMeasure) -> bool {
+        let centre = self.camera.view_to_scene(Vec2::new(
+            f64::from(viewport[0]) / 2.0,
+            f64::from(viewport[1]) / 2.0,
+        ));
+        let Some(nodes) = rndr_canvas::clipboard::parse(text) else {
+            return self.paste_text(text, centre, measure);
+        };
+        self.finish_text();
+        let repeat = match &self.pasted {
+            Some((last, n)) if last == text => n + 1,
+            _ => 1,
+        };
+        self.pasted = Some((text.to_string(), repeat));
+        let Some(bounds) = rndr_canvas::clipboard::bounds(&nodes) else {
+            return false;
+        };
+        let step = 16.0 * f64::from(repeat - 1);
+        let top_left = self.camera.view_to_scene(Vec2::new(0.0, 0.0));
+        let bottom_right = self
+            .camera
+            .view_to_scene(Vec2::new(f64::from(viewport[0]), f64::from(viewport[1])));
+        let visible = Rect {
+            x: top_left.x,
+            y: top_left.y,
+            width: bottom_right.x - top_left.x,
+            height: bottom_right.y - top_left.y,
+        };
+        let (dx, dy) = if visible.intersects(Rect {
+            x: bounds.x + step,
+            y: bounds.y + step,
+            ..bounds
+        }) {
+            (step, step)
+        } else {
+            let c = bounds.center();
+            (centre.x - c.x, centre.y - c.y)
+        };
+        let (added, roots) = rndr_canvas::clipboard::paste(&nodes, |_| self.new_id("n"), dx, dy);
+        let done = self.commit("Paste", added.into_iter().map(Operation::put).collect());
+        if done {
+            self.selection = roots;
+        }
+        done
+    }
+
+    fn paste_text(&mut self, text: &str, at: Vec2, measure: &dyn TextMeasure) -> bool {
+        let text = text.replace("\r\n", "\n").replace('\r', "\n");
+        let text: String = text
+            .chars()
+            .filter(|c| *c == '\n' || !c.is_control())
+            .collect();
+        if text.trim().is_empty() {
+            return false;
+        }
+        if let Some(edit) = &mut self.text {
+            if let Content::Text { text: typed, .. } = &mut edit.node.content {
+                typed.push_str(&text);
+                return true;
+            }
+            return false;
+        }
+        let id = self.new_id("t");
+        let lines = text.lines().count().max(1) as f64;
+        let size = self.style.font_size;
+        let mut node = Node::new(
+            id.clone(),
+            Content::Text {
+                text,
+                color: self.style.stroke.clone(),
+                font_family: self.style.font_family.clone(),
+                font_size: size,
+                font_weight: None,
+                font_style: None,
+            },
+            Transform {
+                x: at.x,
+                y: at.y - size * 1.3 * lines / 2.0,
+                width: 1.0,
+                height: size * 1.3 * lines,
+                rotation: 0.0,
+            },
+        );
+        node.opacity = self.style.opacity;
+        // Centre it on `at` once its width is known.
+        let probe = [node.clone()];
+        let width = SceneIndex::with_measure(&probe, measure)
+            .dimensions(&probe[0])
+            .0;
+        node.transform.x -= width / 2.0;
+        let done = self.commit("Paste", vec![Operation::put(node)]);
+        if done {
+            self.selection = vec![id];
         }
         done
     }

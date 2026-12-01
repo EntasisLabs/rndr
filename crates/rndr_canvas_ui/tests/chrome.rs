@@ -256,3 +256,48 @@ fn more_shapes_opens_a_menu_and_the_button_shows_the_pick() {
     let button = named(&mut s, "Star", AccessRole::Button);
     assert!(s.world().get::<rndr_core::SelectedState>(button).unwrap().0);
 }
+
+fn shortcut(sim: &mut Sim, c: char) {
+    let mods = rndr_core::Modifiers {
+        ctrl: true,
+        super_key: true,
+        ..rndr_core::Modifiers::new()
+    };
+    sim.world().resource_mut::<rndr_core::Input>().unwrap().keys =
+        vec![rndr_core::KeyEvent::character(c, mods)];
+    sim.update();
+}
+
+#[test]
+fn shortcuts_copy_and_paste_through_the_app_clipboard() {
+    let (mut s, _) = sim();
+    s.world()
+        .resource_mut::<CanvasView>()
+        .unwrap()
+        .editor
+        .select(&["note".into()]);
+    shortcut(&mut s, 'c');
+    let clip = s
+        .world()
+        .resource::<rndr_core::Clipboard>()
+        .unwrap()
+        .clone();
+    assert!(clip.dirty, "the runner will push it to the system");
+    assert!(rndr_canvas::clipboard::parse(&clip.text).is_some());
+    shortcut(&mut s, 'v');
+    assert_eq!(view(&mut s).editor.nodes().len(), 2, "pasted");
+    // Text copied elsewhere pastes as a text node.
+    s.world()
+        .resource_mut::<rndr_core::Clipboard>()
+        .unwrap()
+        .text = "from elsewhere".into();
+    shortcut(&mut s, 'v');
+    let nodes = view(&mut s).editor.nodes();
+    assert!(nodes.iter().any(|n| matches!(
+        &n.content,
+        Content::Text { text, .. } if text == "from elsewhere"
+    )));
+    // Cut through the context menu's action.
+    chrome::run(s.world(), chrome::ChromeAction::Cut);
+    assert_eq!(view(&mut s).editor.nodes().len(), 2);
+}
