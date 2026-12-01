@@ -263,6 +263,7 @@ impl App {
         for system in self.input.clone() {
             system(&mut self.world);
         }
+        crate::physics::drive(&mut self.world);
         // TextChanged, ListActivated, and a dismiss blur are readable below.
         event::merge_events(&mut self.world);
         for system in self.update.clone() {

@@ -19,6 +19,13 @@
 - `filter::Dissolve(amount)` is the component a dissolve animates; it runs after a node's `Filters`, and a dissolving node's glass fades with it.
 - `transitions` example with a `--capture` strip.
 
+### Physics
+
+- `physics::Draggable` lets you pick an entity up, throw it and land it on a snap point. It follows the pointer from its layout position on one or both axes once the pointer moves 4 points (`DRAG_SLOP`), stretches past its `bounds` with the scroll rubber-band curve (or stops hard with `rigid`), and on release projects where its speed would carry it and springs to the nearest snap point starting at the release velocity. `lift` raises it while held, so it casts a longer shadow. `handle` limits drags to one part, such as a sheet's grabber. A press catches a throw where it is drawn. See [docs/design/physics.md](docs/design/physics.md).
+- `physics::snap_to`, `snap_index` and `is_dragging`; events `DragStarted`, `DragReleased` (velocity, target, snap) and `DragSettled`. A focusable draggable steps between snap points with the arrow keys, Home and End, and publishes its snap point as a `NumericAccess` value that assistive technology can read and set. Under reduced motion it lands at once.
+- `physics::project` (where a throw coasts to) and `physics::rubber_band` (moved from scroll, which now uses it; behaviour unchanged). Scroll ports no longer capture a press on a draggable.
+- `physics_sheet` example: a bottom sheet with three detents and a grabber, a drawer, and a deck of cards you can toss; `--capture` writes a strip of a scripted drag, flick and toss.
+
 ### Sequencing and gestures
 
 - `motion::sequence` runs a `Sequence` of phases in order. `then` starts a new phase once everything in the one before has settled; `with` adds a step to the current phase; `wait` holds for a time. Steps animate a property or colour, play a keyframe track, or enter or exit an entity. Because a phase waits for its springs to come to rest, the same property can be chained (rise, then settle back). `cancel_sequence` drops the phases still to come and `SequenceFinished` reports the end. Under reduced motion waits are skipped and each phase lands at once.
@@ -37,6 +44,7 @@
 
 ### Fixes
 
+- A moved, blurred or filtered node's shadow was clipped by its parent at the node's unmoved position, so a lifted card or sheet near an edge lost part of its shadow. The parent's clip now applies once, through the node's layer, after the move.
 - A node's own outer shadows are no longer cut away by its own `ClipRounded`. Rounded menus, popovers, hover cards and toasts were drawing their shadows entirely inside themselves, so none showed; the clip still shapes the node's content and its children's shadows.
 - Toast stacks leave 12 points of clear room around their toasts so each toast's shadow isn't cut off by the stack. The toasts sit where they did; the stack itself is 24 points wider and taller.
 

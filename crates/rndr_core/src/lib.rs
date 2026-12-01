@@ -134,6 +134,7 @@ mod open_url;
 mod overlay;
 mod pane;
 mod panel_place;
+pub mod physics;
 mod pointers;
 #[cfg(feature = "pool")]
 mod pool;

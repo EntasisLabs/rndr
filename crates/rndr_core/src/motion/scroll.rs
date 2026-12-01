@@ -10,6 +10,7 @@ use super::track::{Eps, Lane};
 use super::velocity::VelocityTracker;
 use crate::entity::Entity;
 use crate::layout::{Rect, Scroll};
+use crate::physics::rubber_band;
 use crate::world::{Component, World};
 
 const EPS: Eps = Eps {
@@ -150,16 +151,6 @@ fn state(world: &mut World, entity: Entity) -> Option<&mut ScrollMotion> {
         world.insert(entity, ScrollMotion::new(offset));
     }
     world.get_mut::<ScrollMotion>(entity)
-}
-
-/// How far content moves when dragged `over` points past an edge of a port
-/// `dim` points long (UIKit: `(1 − 1 / (|x|·0.55/d + 1)) · d`).
-pub fn rubber_band(over: f32, dim: f32) -> f32 {
-    if dim <= 0.0 {
-        return 0.0;
-    }
-    let y = (1.0 - 1.0 / (over.abs() * 0.55 / dim + 1.0)) * dim;
-    y.copysign(over)
 }
 
 fn unrubber(shown: f32, dim: f32) -> f32 {

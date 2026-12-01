@@ -2340,9 +2340,14 @@ fn decor_quads(
     }
     if !cast.is_empty() {
         let list = &cast;
+        // The parent's clip is in screen space. A node composited in its
+        // own clipped layer (moved, blurred or filtered) gets that clip from
+        // the layer, after its transform; applying it here too, in the
+        // node's unmoved space, would cut the shadow where the node used to be.
         let outer_clip = world
             .get::<Parent>(entity)
-            .and_then(|p| world.get::<Clip>(p.entity).copied());
+            .and_then(|p| world.get::<Clip>(p.entity).copied())
+            .filter(|_| group_layer(world, entity).is_none_or(|l| l.clip.is_none()));
         for shadow in list.iter().filter(|s| s.color.a > 0.0) {
             let sigma = if shadow.blur.is_finite() {
                 (shadow.blur * 0.5).max(0.0)

@@ -197,6 +197,54 @@ fn a_rounded_clip_masks_content_but_not_the_shadow_its_own_node_casts() {
 }
 
 #[test]
+fn a_moved_node_takes_its_parents_clip_from_its_layer_not_its_shadow() {
+    let (mut app, tile) = scene();
+    let world = app.world_mut();
+    let root = world.get::<rndr_core::Parent>(tile).unwrap().entity;
+    world.insert(
+        tile,
+        Shadows(vec![Shadow::drop(
+            4.0,
+            8.0,
+            Color::rgba(0.0, 0.0, 0.0, 0.3),
+        )]),
+    );
+    let shadow_clip = |app: &mut App| {
+        let painted = frame(app);
+        let mut quads: Vec<_> = painted.quads.clone();
+        for placed in &painted.draws {
+            if let rndr_paint::Op::Quads(inner) = &placed.op {
+                quads.extend(inner.iter().cloned());
+            }
+        }
+        quads
+            .into_iter()
+            .find(|q| matches!(q.shape.kind, QuadKind::Shadow { .. }))
+            .expect("shadow")
+            .clip
+    };
+    let resting = shadow_clip(&mut app);
+    let root_clip = *app.world().get::<rndr_core::Clip>(root).unwrap();
+    assert_eq!(resting, root_clip, "resting: the parent clips it");
+    app.world_mut().insert(
+        tile,
+        rndr_core::Transform {
+            translate: [0.0, -30.0],
+            ..rndr_core::Transform::IDENTITY
+        },
+    );
+    let moved = shadow_clip(&mut app);
+    assert_ne!(
+        moved, root_clip,
+        "moved: its layer clips it, after the move"
+    );
+    assert!(
+        moved.w < root_clip.w,
+        "bounded by the shadow itself: {moved:?}"
+    );
+}
+
+#[test]
 fn a_gradient_border_replaces_the_stroke_with_one_ring_band_per_stop_pair() {
     let (mut app, tile) = scene();
     let red = Color::rgb(1.0, 0.0, 0.0);

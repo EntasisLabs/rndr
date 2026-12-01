@@ -380,6 +380,24 @@ fn now(world: &mut World) -> f64 {
         .map_or(0.0, |clock| clock.now)
 }
 
+/// Motion time in seconds, starting the clock if needed.
+pub(crate) fn clock_seconds(world: &mut World) -> f64 {
+    now(world)
+}
+
+/// Any of `props` on `entity` is still moving or waiting to start.
+pub(crate) fn props_moving(world: &World, entity: Entity, props: &[Prop]) -> bool {
+    let now = world
+        .resource::<MotionClock>()
+        .map_or(0.0, |clock| clock.now);
+    let Some(motion) = world.get::<Motion>(entity) else {
+        return false;
+    };
+    props.iter().flat_map(|p| p.lanes()).any(|&lane| {
+        motion.lanes[lane].is_moving(now) || motion.scripts.iter().any(|s| s.lane == lane)
+    })
+}
+
 /// Whether motion is reduced, by [`MotionSettings`] or the system setting.
 pub fn reduced_motion(world: &World) -> bool {
     settings(world).reduced_motion
