@@ -308,9 +308,15 @@ pub fn editor_input(world: &World, rect: Rect, captured: bool) -> EditorInput {
             input.chars.clone()
         },
         viewport: [rect.w, rect.h],
+        // The frame clock, so idle frames still age the laser trail.
         time_ms: world
-            .resource::<Pointers>()
-            .and_then(|ps| ps.primary().map(|c| c.time.as_secs_f64() * 1000.0))
+            .resource::<rndr_core::Time>()
+            .map(|t| t.now.as_secs_f64() * 1000.0)
+            .or_else(|| {
+                world
+                    .resource::<Pointers>()
+                    .and_then(|ps| ps.primary().map(|c| c.time.as_secs_f64() * 1000.0))
+            })
             .unwrap_or(0.0),
     }
 }

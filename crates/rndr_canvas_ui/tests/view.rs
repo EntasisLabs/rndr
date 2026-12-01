@@ -233,3 +233,41 @@ fn pressing_the_minimap_moves_the_view_and_draws_nothing() {
         "the rectangle tool drew nothing"
     );
 }
+
+#[test]
+fn a_released_laser_fades_on_idle_frames() {
+    let mut world = world();
+    world
+        .resource_mut::<CanvasView>()
+        .unwrap()
+        .editor
+        .set_tool(Tool::Laser);
+    let mut frame = |world: &mut World, ms: u64, x: f32, pressed, down, released| {
+        world.insert_resource(rndr_core::Time {
+            now: std::time::Duration::from_millis(ms),
+            delta: std::time::Duration::from_millis(16),
+            frame: ms / 16,
+        });
+        step(world, [x, 100.0], pressed, down, released);
+    };
+    frame(&mut world, 16, 200.0, true, true, false);
+    for i in 1..=5 {
+        frame(
+            &mut world,
+            16 + i * 16,
+            200.0 + i as f32 * 10.0,
+            false,
+            true,
+            false,
+        );
+    }
+    frame(&mut world, 112, 250.0, false, false, true);
+    let view = world.resource::<CanvasView>().unwrap();
+    assert!(!view.editor.overlay().laser.is_empty());
+    for i in 1..=200 {
+        frame(&mut world, 112 + i * 16, 250.0, false, false, false);
+    }
+    let view = world.resource::<CanvasView>().unwrap();
+    assert!(view.editor.overlay().laser.is_empty());
+    assert!(!view.editor.animating());
+}
