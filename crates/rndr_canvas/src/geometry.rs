@@ -568,6 +568,8 @@ pub struct SceneIndex<'a> {
     nodes: &'a [Node],
     by_id: HashMap<&'a str, usize>,
     measure: &'a dyn TextMeasure,
+    /// Positions of each parent's direct children, built on first use.
+    children: std::cell::OnceCell<HashMap<Option<&'a str>, Vec<usize>>>,
 }
 
 impl<'a> SceneIndex<'a> {
@@ -585,6 +587,7 @@ impl<'a> SceneIndex<'a> {
                 .map(|(i, n)| (n.id.as_str(), i))
                 .collect(),
             measure,
+            children: std::cell::OnceCell::new(),
         }
     }
 
@@ -625,10 +628,16 @@ impl<'a> SceneIndex<'a> {
 
     /// Direct children in paint order.
     pub fn children(&self, parent: Option<&str>) -> Vec<&'a Node> {
-        self.nodes
-            .iter()
-            .filter(|n| n.parent_id.as_deref() == parent)
-            .collect()
+        let map = self.children.get_or_init(|| {
+            let mut map: HashMap<Option<&'a str>, Vec<usize>> = HashMap::new();
+            for (i, n) in self.nodes.iter().enumerate() {
+                map.entry(n.parent_id.as_deref()).or_default().push(i);
+            }
+            map
+        });
+        map.get(&parent)
+            .map(|at| at.iter().map(|&i| &self.nodes[i]).collect())
+            .unwrap_or_default()
     }
 
     /// Maps the node's local coordinates to the scene.

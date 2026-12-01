@@ -6,7 +6,7 @@ use crate::editor::{
     self, CanvasEditor, CursorHint, EditorInput, Key, Modifiers, PointerInput, Sample,
 };
 use crate::overlay::{paint_overlay, OverlayTheme};
-use crate::paint::{affine, paint_scene, EngineMeasure, ImageIds};
+use crate::paint::{affine, paint_nodes, EngineMeasure, ImageIds};
 use rndr_canvas::text::{EstimateMeasure, TextMeasure};
 use rndr_canvas::{Camera, Vec2};
 use rndr_core::{
@@ -541,12 +541,27 @@ impl CanvasPainter for ViewPainter {
         if view.grid {
             paint_grid(canvas, camera, rect, view.overlay.grid);
         }
-        paint_scene(
+        // Only what is on screen, give or take a margin.
+        let margin = 64.0;
+        let top_left = camera.view_to_scene(Vec2::new(-margin, -margin));
+        let bottom_right = camera.view_to_scene(Vec2::new(
+            f64::from(rect.w) + margin,
+            f64::from(rect.h) + margin,
+        ));
+        let visible = rndr_canvas::Rect::new(
+            top_left.x,
+            top_left.y,
+            bottom_right.x - top_left.x,
+            bottom_right.y - top_left.y,
+        );
+        paint_nodes(
             canvas,
             world,
-            &view.editor.scene(),
+            view.editor.background(),
+            &view.editor.shown_nodes(),
             &view.images,
             measure.as_ref(),
+            Some(visible),
         );
         paint_overlay(canvas, &view.editor, measure.as_ref(), &view.overlay);
     }

@@ -90,7 +90,7 @@ pub fn paint_overlay(
 ) {
     let zoom = editor.camera.zoom.max(1e-6) as f32;
     let px = 1.0 / zoom;
-    let nodes = editor.nodes();
+    let nodes = editor.shown_nodes();
     let index = SceneIndex::with_measure(&nodes, measure);
     let state = editor.overlay();
 

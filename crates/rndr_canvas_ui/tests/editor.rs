@@ -728,3 +728,28 @@ fn pasting_while_typing_adds_to_the_text() {
     };
     assert_eq!(text, "Hi there");
 }
+
+#[test]
+fn shown_nodes_borrow_until_a_gesture_draws_a_draft() {
+    use std::borrow::Cow;
+    let mut rig = Rig::new();
+    rig.editor.set_tool(Tool::Rectangle);
+    rig.drag([10.0, 10.0], [90.0, 90.0], NONE);
+    assert!(matches!(rig.editor.shown_nodes(), Cow::Borrowed(_)));
+    let p = |position, pressed, released: bool| PointerInput {
+        position,
+        pressed,
+        down: !released,
+        released,
+        ..PointerInput::default()
+    };
+    // On its outline: a new rectangle is hollow.
+    rig.frame(Some(p([10.0, 50.0], true, false)), vec![], NONE);
+    rig.frame(Some(p([40.0, 80.0], false, false)), vec![], NONE);
+    let shown = rig.editor.shown_nodes();
+    assert!(matches!(shown, Cow::Owned(_)), "the move draft is shown");
+    assert_eq!(shown[0].transform.x, 40.0);
+    rig.frame(Some(p([40.0, 80.0], false, true)), vec![], NONE);
+    assert!(matches!(rig.editor.shown_nodes(), Cow::Borrowed(_)));
+    assert_eq!(rig.nodes()[0].transform.x, 40.0, "saved");
+}

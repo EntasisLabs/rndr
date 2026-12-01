@@ -55,17 +55,29 @@ fn number(value: f64, min: f64, max: f64) -> Result<()> {
     Ok(())
 }
 
+/// Serialized JSON length of `value`, counted without building the text.
+pub(crate) fn json_size<T: serde::Serialize>(value: &T) -> Result<usize> {
+    struct Count(usize);
+    impl std::io::Write for Count {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0 += bytes.len();
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut count = Count(0);
+    serde_json::to_writer(&mut count, value).map_err(|e| invalid(e.to_string()))?;
+    Ok(count.0)
+}
+
 /// Checks a scene against the document's assets.
 pub fn validate_scene(scene: &Scene, assets: &BTreeMap<String, Asset>) -> Result<()> {
     if !scene.is_supported() {
         return Err(CanvasError::Unsupported);
     }
-    if scene.nodes.len() > MAX_NODES
-        || serde_json::to_vec(scene)
-            .map_err(|e| invalid(e.to_string()))?
-            .len()
-            > MAX_SCENE_BYTES
-    {
+    if scene.nodes.len() > MAX_NODES || json_size(scene)? > MAX_SCENE_BYTES {
         return Err(invalid("scene exceeds capacity"));
     }
     validate_paint(&scene.background)?;
@@ -93,11 +105,7 @@ pub fn validate_scene(scene: &Scene, assets: &BTreeMap<String, Asset>) -> Result
             if !matches!(node.content, Content::Frame { .. }) {
                 return Err(invalid("design source requires a frame"));
             }
-            if serde_json::to_vec(origin)
-                .map_err(|e| invalid(e.to_string()))?
-                .len()
-                > MAX_ORIGIN_BYTES
-            {
+            if json_size(origin)? > MAX_ORIGIN_BYTES {
                 return Err(invalid("design source exceeds capacity"));
             }
         }

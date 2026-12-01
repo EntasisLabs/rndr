@@ -465,6 +465,22 @@ impl CanvasEditor {
         nodes
     }
 
+    /// [`Self::nodes`] without copying them when nothing is in progress:
+    /// the saved document's nodes, borrowed. Use it on paths that run every
+    /// frame.
+    pub fn shown_nodes(&self) -> std::borrow::Cow<'_, [Node]> {
+        if self.draft.is_none() && self.preview.is_none() && self.text.is_none() {
+            std::borrow::Cow::Borrowed(&self.current.document.scene.nodes)
+        } else {
+            std::borrow::Cow::Owned(self.nodes())
+        }
+    }
+
+    /// The document's background paint.
+    pub fn background(&self) -> &str {
+        &self.current.document.scene.background
+    }
+
     /// The scene to paint, with [`CanvasEditor::nodes`].
     pub fn scene(&self) -> rndr_canvas::Scene {
         let mut scene = self.current.document.scene.clone();
@@ -699,7 +715,8 @@ impl CanvasEditor {
         if changed.is_empty() {
             return operations;
         }
-        let Ok(after) = apply_operations(&self.current.document, &operations) else {
+        // The store validates the transaction; this only finds followers.
+        let Ok(after) = rndr_canvas::preview_operations(&self.current.document, &operations) else {
             return operations;
         };
         for extra in rndr_canvas::bindings::follow(&after.scene.nodes, &changed) {
@@ -1752,7 +1769,7 @@ impl CanvasEditor {
                         .snap_move(bounds, &targets, delta, self.camera.zoom, mods.alt);
                 let index = SceneIndex::with_measure(self.index_nodes(), measure);
                 let ops = index.translate(&self.selection, delta.x, delta.y);
-                self.draft = apply_operations(&self.current.document, &ops)
+                self.draft = rndr_canvas::preview_operations(&self.current.document, &ops)
                     .ok()
                     .map(|d| self.followed(d.scene.nodes));
                 self.overlay.guides = guides;
@@ -1912,7 +1929,7 @@ impl CanvasEditor {
                 self.draft = if ops.is_empty() {
                     None
                 } else {
-                    apply_operations(&self.current.document, &ops)
+                    rndr_canvas::preview_operations(&self.current.document, &ops)
                         .ok()
                         .map(|d| d.scene.nodes)
                 };

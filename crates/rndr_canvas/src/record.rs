@@ -43,27 +43,89 @@ pub struct Mutation {
 }
 
 /// The document state a history step restores.
+///
+/// Paint order is kept in proportion to the change: unchanged order is not
+/// stored, added nodes record their positions in `at`, and only a reorder
+/// stores the whole `order`. Records written with a full `order` on every
+/// step still load.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 struct Patch {
     nodes: Vec<(String, Option<Node>)>,
-    order: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    order: Option<Vec<String>>,
+    /// Where nodes the patch adds go in the final order, ascending.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    at: Vec<(String, usize)>,
     title: String,
     pinned: bool,
     background: String,
 }
 
+/// `order` with `removed` taken out and `added` (final positions,
+/// ascending) put in.
+fn reorder(order: &[String], removed: &BTreeSet<&str>, added: &[(String, usize)]) -> Vec<String> {
+    let mut out: Vec<String> = order
+        .iter()
+        .filter(|id| !removed.contains(id.as_str()))
+        .cloned()
+        .collect();
+    for (id, at) in added {
+        out.insert((*at).min(out.len()), id.clone());
+    }
+    out
+}
+
 impl Patch {
     fn between(from: &Document, to: &Document) -> Self {
+        // Most edits change nodes in place: same ids in the same order.
+        // Compare them pairwise and store no order.
+        let (a, b) = (&from.scene.nodes, &to.scene.nodes);
+        if a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.id == y.id) {
+            return Self {
+                nodes: a
+                    .iter()
+                    .zip(b)
+                    .filter(|(x, y)| x != y)
+                    .map(|(_, y)| (y.id.clone(), Some(y.clone())))
+                    .collect(),
+                order: None,
+                at: Vec::new(),
+                title: to.title.clone(),
+                pinned: to.pinned,
+                background: to.scene.background.clone(),
+            };
+        }
         let previous: BTreeMap<_, _> = from.scene.nodes.iter().map(|n| (&n.id, n)).collect();
         let current: BTreeMap<_, _> = to.scene.nodes.iter().map(|n| (&n.id, n)).collect();
         let ids: BTreeSet<_> = previous.keys().chain(current.keys()).copied().collect();
+        let before: Vec<String> = from.scene.nodes.iter().map(|n| n.id.clone()).collect();
+        let after: Vec<String> = to.scene.nodes.iter().map(|n| n.id.clone()).collect();
+        let removed: BTreeSet<&str> = before
+            .iter()
+            .filter(|id| !current.contains_key(id))
+            .map(String::as_str)
+            .collect();
+        let added: Vec<(String, usize)> = after
+            .iter()
+            .enumerate()
+            .filter(|(_, id)| !previous.contains_key(id))
+            .map(|(i, id)| (id.clone(), i))
+            .collect();
+        // Store the whole order only when removing and adding do not
+        // account for it.
+        let (order, at) = if reorder(&before, &removed, &added) == after {
+            (None, added)
+        } else {
+            (Some(after), Vec::new())
+        };
         Self {
             nodes: ids
                 .into_iter()
                 .filter(|id| previous.get(id) != current.get(id))
                 .map(|id| (id.clone(), current.get(id).map(|n| (*n).clone())))
                 .collect(),
-            order: to.scene.nodes.iter().map(|n| n.id.clone()).collect(),
+            order,
+            at,
             title: to.title.clone(),
             pinned: to.pinned,
             background: to.scene.background.clone(),
@@ -78,14 +140,26 @@ impl Patch {
             .drain(..)
             .map(|n| (n.id.clone(), n))
             .collect();
+        let before: Vec<String> = doc.scene.nodes.iter().map(|n| n.id.clone()).collect();
+        let mut removed = BTreeSet::new();
         for (id, node) in &self.nodes {
             match node {
-                Some(node) => nodes.insert(id.clone(), node.clone()),
-                None => nodes.remove(id),
-            };
+                Some(node) => {
+                    nodes.insert(id.clone(), node.clone());
+                }
+                None => {
+                    if nodes.remove(id).is_none() {
+                        return Err(invalid("corrupt history nodes"));
+                    }
+                    removed.insert(id.as_str());
+                }
+            }
         }
-        next.scene.nodes = self
-            .order
+        let order = match &self.order {
+            Some(order) => order.clone(),
+            None => reorder(&before, &removed, &self.at),
+        };
+        next.scene.nodes = order
             .iter()
             .map(|id| {
                 nodes
@@ -139,9 +213,7 @@ pub(crate) fn digest<T: Serialize>(value: &T) -> Result<String> {
 }
 
 fn json_len<T: Serialize>(value: &T) -> Result<usize> {
-    serde_json::to_vec(value)
-        .map(|b| b.len())
-        .map_err(|e| CanvasError::Storage(e.to_string()))
+    crate::validate::json_size(value).map_err(|e| CanvasError::Storage(e.to_string()))
 }
 
 impl CanvasRecord {

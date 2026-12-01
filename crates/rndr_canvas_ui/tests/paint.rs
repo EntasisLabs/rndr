@@ -149,3 +149,84 @@ fn hidden_nodes_and_their_children_are_not_painted() {
     assert_eq!(paint(vec![frame, child]), background);
     assert!(shown > one);
 }
+
+#[test]
+fn painting_skips_nodes_outside_the_visible_rectangle() {
+    let world = World::new();
+    let count = |nodes: &[Node], visible: Option<Rect>| {
+        let mut canvas = Canvas::new();
+        paint_nodes(
+            &mut canvas,
+            &world,
+            "transparent",
+            nodes,
+            &ImageIds::new(),
+            &EstimateMeasure,
+            visible,
+        );
+        canvas.into_scene().commands.len()
+    };
+    let view = Some(Rect::new(0.0, 0.0, 200.0, 200.0));
+    let one = count(&[rect("in", 50.0, "#ff0000")], view);
+    assert!(one > 0);
+    // Far off screen: nothing.
+    assert_eq!(count(&[rect("far", 5000.0, "#ff0000")], view), 0);
+    // Straddling the edge: painted.
+    assert_eq!(count(&[rect("edge", 190.0, "#ff0000")], view), one);
+    // Off screen, but its shadow reaches in: painted.
+    let mut shadowed = rect("shadowed", 230.0, "#ff0000");
+    shadowed.appearance = Some(Appearance {
+        corner_radius: 0.0,
+        shadow: Some(Shadow {
+            x: -40.0,
+            y: 0.0,
+            blur: 8.0,
+            color: "#000000".into(),
+            opacity: 0.3,
+        }),
+    });
+    assert!(count(std::slice::from_ref(&shadowed), view) > 0);
+    // A frame off screen skips its children; one in view paints only the
+    // children in view.
+    let frame = |id: &str, x: f64| {
+        Node::new(
+            id,
+            Content::Frame {
+                name: id.into(),
+                background: "#ffffff".into(),
+            },
+            Transform {
+                x,
+                y: 0.0,
+                width: 400.0,
+                height: 100.0,
+                rotation: 0.0,
+            },
+        )
+    };
+    let off = [
+        frame("f", 5000.0),
+        rect("c", 10.0, "#00ff00").with_parent("f"),
+    ];
+    assert_eq!(count(&off, view), 0);
+    let on = [
+        frame("f", 0.0),
+        rect("c1", 10.0, "#00ff00").with_parent("f"),
+        rect("c2", 300.0, "#00ff00").with_parent("f"),
+    ];
+    let culled = count(&on, view);
+    assert!(culled < count(&on, None), "the child at 300 is skipped");
+    // `paint_scene` still paints everything.
+    let mut canvas = Canvas::new();
+    paint_scene(
+        &mut canvas,
+        &world,
+        &Scene {
+            nodes: vec![rect("far", 5000.0, "#ff0000")],
+            ..Scene::default()
+        },
+        &ImageIds::new(),
+        &EstimateMeasure,
+    );
+    assert!(!canvas.into_scene().commands.is_empty());
+}

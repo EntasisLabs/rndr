@@ -359,3 +359,165 @@ fn concurrent_writers_never_lose_an_edit() {
         .document;
     assert_eq!((doc.revision, doc.scene.nodes.len()), (8, 8));
 }
+
+#[test]
+fn undo_restores_order_after_adds_removals_and_reorders() {
+    each_store(|store| {
+        let doc = create(store);
+        let mut rev = doc.revision;
+        let mut step = 0;
+        let mut apply = |ops: Vec<Operation>| {
+            step += 1;
+            let m = store
+                .transact("doc", tx(&format!("t{step}"), rev, ops))
+                .unwrap();
+            rev = m.document.revision;
+            m.document
+        };
+        apply(
+            (0..6)
+                .map(|i| Operation::put(rect(&format!("r{i}"), 0.0)))
+                .collect(),
+        );
+        let states = [
+            // Content only: same ids, same order.
+            apply(vec![Operation::put(rect("r2", 50.0))]),
+            // Removals from the middle and an end.
+            apply(vec![
+                Operation::remove("r1".to_string()),
+                Operation::remove("r5".to_string()),
+            ]),
+            // An addition at the end.
+            apply(vec![Operation::put(rect("r6", 0.0))]),
+            // A reorder.
+            apply(vec![Operation::Reorder {
+                ids: ["r6", "r4", "r3", "r2", "r0"].map(String::from).to_vec(),
+            }]),
+        ];
+        // Undo back through each state, then redo forward again.
+        let mut back = Vec::new();
+        for i in 0..states.len() {
+            let m = store
+                .history("doc", undo(&format!("u{i}"), rev, false))
+                .unwrap();
+            rev = m.document.revision;
+            back.push(ids(&m.document).join(","));
+        }
+        assert_eq!(
+            back,
+            [
+                "r0,r2,r3,r4,r6",
+                "r0,r2,r3,r4",
+                "r0,r1,r2,r3,r4,r5",
+                "r0,r1,r2,r3,r4,r5",
+            ]
+        );
+        for (i, state) in states.iter().enumerate() {
+            let m = store
+                .history("doc", undo(&format!("d{i}"), rev, true))
+                .unwrap();
+            rev = m.document.revision;
+            assert_eq!(ids(&m.document), ids(state), "redo {i}");
+            assert_eq!(m.document.scene.nodes, state.scene.nodes, "redo {i}");
+        }
+    });
+}
+
+#[test]
+fn moves_on_a_large_board_keep_the_full_undo_depth() {
+    let store = MemoryStore::new();
+    let doc = create(&store);
+    // 1000 operations is a transaction's limit; build 3000 nodes in three.
+    // With every step holding the whole order, fewer than 100 steps fit.
+    let mut rev = doc.revision;
+    for batch in 0..3 {
+        let ops = (0..1000)
+            .map(|i| Operation::put(rect(&format!("r{}", batch * 1000 + i), 0.0)))
+            .collect();
+        rev = store
+            .transact("doc", tx(&format!("b{batch}"), rev, ops))
+            .unwrap()
+            .document
+            .revision;
+    }
+    for i in 0..record::MAX_UNDO + 10 {
+        rev = store
+            .transact(
+                "doc",
+                tx(
+                    &format!("m{i}"),
+                    rev,
+                    vec![Operation::put(rect("r7", i as f64))],
+                ),
+            )
+            .unwrap()
+            .document
+            .revision;
+    }
+    let mut undone = 0;
+    while let Ok(m) = store.history("doc", undo(&format!("u{undone}"), rev, false)) {
+        rev = m.document.revision;
+        undone += 1;
+    }
+    assert_eq!(
+        undone,
+        record::MAX_UNDO,
+        "history was not cut short by size"
+    );
+}
+
+#[test]
+fn records_with_a_full_order_on_every_step_still_undo() {
+    let mut record = CanvasRecord::create(
+        CreateRequest {
+            id: "doc".into(),
+            title: "Doc".into(),
+            scene: Scene {
+                nodes: vec![rect("a", 0.0), rect("b", 0.0)],
+                ..Scene::default()
+            },
+        },
+        "2026-01-01T00:00:00.000Z",
+    )
+    .unwrap();
+    record
+        .transact(
+            &tx("t1", 0, vec![Operation::put(rect("a", 40.0))]),
+            "2026-01-01T00:00:01.000Z",
+        )
+        .unwrap();
+    // Write every patch the way older versions did: with its full order.
+    let mut json = serde_json::to_value(&record).unwrap();
+    for patch in ["forward", "backward"] {
+        let p = &mut json["undo"][0][patch];
+        assert!(p.get("order").is_none(), "a move stores no order");
+        p["order"] = serde_json::json!(["a", "b"]);
+    }
+    let mut old: CanvasRecord = serde_json::from_value(json).unwrap();
+    let m = old
+        .history(&undo("u1", 1, false), "2026-01-01T00:00:02.000Z")
+        .unwrap();
+    assert_eq!(ids(&m.document), ["a", "b"]);
+    assert_eq!(m.document.scene.nodes[0].transform.x, 0.0);
+}
+
+#[test]
+fn previews_apply_without_validating_but_saving_validates() {
+    let doc = Document {
+        scene: Scene {
+            nodes: vec![rect("a", 0.0)],
+            ..Scene::default()
+        },
+        ..create(&MemoryStore::new())
+    };
+    let mut bad = rect("a", 0.0);
+    bad.opacity = 2.0;
+    let ops = [Operation::put(bad)];
+    assert!(preview_operations(&doc, &ops).is_ok());
+    assert!(apply_operations(&doc, &ops).is_err());
+    let missing = [Operation::remove("zz".to_string())];
+    assert!(
+        preview_operations(&doc, &missing).is_err(),
+        "still must apply"
+    );
+}

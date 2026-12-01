@@ -71,7 +71,7 @@ pub use error::{CanvasError, Result};
 pub use geometry::{Camera, LineGeometry, Matrix, Rect, SceneIndex, Vec2};
 pub use layout::{Axis, Guide, Snapping};
 pub use legacy::upgrade_legacy_arrows;
-pub use ops::{apply_operations, HistoryRequest, Operation, Transaction};
+pub use ops::{apply_operations, preview_operations, HistoryRequest, Operation, Transaction};
 pub use record::{CanvasRecord, CreateRequest, Mutation};
 pub use schema::{
     Appearance, Asset, Binding, Brush, BrushKind, Content, Crop, Document, FontStyle, InkPoint,

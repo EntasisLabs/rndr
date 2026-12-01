@@ -443,7 +443,7 @@ fn shown_style(view: &CanvasView) -> crate::editor::Style {
     let Some(first) = view.editor.selection().first() else {
         return style;
     };
-    let nodes = view.editor.nodes();
+    let nodes = view.editor.shown_nodes();
     let Some(node) = nodes.iter().find(|n| &n.id == first) else {
         return style;
     };

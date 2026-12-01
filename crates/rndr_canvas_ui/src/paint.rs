@@ -107,7 +107,32 @@ pub fn paint_scene(
     images: &ImageIds,
     measure: &dyn TextMeasure,
 ) {
-    let background = parse_color(&scene.background);
+    paint_nodes(
+        canvas,
+        world,
+        &scene.background,
+        &scene.nodes,
+        images,
+        measure,
+        None,
+    );
+}
+
+/// Paints `nodes` over `background` (a scene's background paint), skipping
+/// nodes whose painted bounds (stroke and shadow included) miss `visible`,
+/// a rectangle in scene coordinates. With `None` every node is painted.
+/// Culling a large board to the part on screen keeps painting proportional
+/// to what can be seen.
+pub fn paint_nodes(
+    canvas: &mut Canvas,
+    world: &World,
+    background: &str,
+    nodes: &[Node],
+    images: &ImageIds,
+    measure: &dyn TextMeasure,
+    visible: Option<CanvasRect>,
+) {
+    let background = parse_color(background);
     if background.a > 0.0 {
         let far = 1.0e6;
         canvas.fill(
@@ -116,11 +141,12 @@ pub fn paint_scene(
             FillRule::NonZero,
         );
     }
-    let index = SceneIndex::with_measure(&scene.nodes, measure);
+    let index = SceneIndex::with_measure(nodes, measure);
     let painter = Painter {
         world,
         index: &index,
         images,
+        visible,
     };
     for node in index.children(None) {
         painter.node(canvas, node);
@@ -183,6 +209,8 @@ struct Painter<'a> {
     world: &'a World,
     index: &'a SceneIndex<'a>,
     images: &'a ImageIds,
+    /// Scene rectangle outside which nodes are skipped.
+    visible: Option<CanvasRect>,
 }
 
 fn rect(w: f32, h: f32) -> Rect {
@@ -199,6 +227,11 @@ impl Painter<'_> {
         let opacity = (node.opacity as f32).clamp(0.0, 1.0);
         if !node.visible || opacity <= 0.0 {
             return;
+        }
+        if let Some(visible) = self.visible {
+            if !visible.intersects(node_visual_bounds(self.index, node)) {
+                return;
+            }
         }
         canvas.push_transform(affine(local_matrix(&node.transform)));
         let fade = opacity < 0.999;
