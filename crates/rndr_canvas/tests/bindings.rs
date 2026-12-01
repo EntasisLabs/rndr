@@ -216,3 +216,35 @@ fn an_arrow_stops_at_a_diamonds_edge_not_its_box() {
     assert!(end.x > 200.0 + GAP && end.y > 200.0, "{end:?}");
     assert!(!bindings::attachable(&nodes[2]), "lines still never attach");
 }
+
+#[test]
+fn moving_a_group_re_routes_arrows_to_its_children() {
+    let a = rect("a", 0.0, 0.0, 100.0, 100.0, 0.0, ShapeKind::Rectangle);
+    let g = Node::new(
+        "g",
+        Content::Group,
+        Transform {
+            x: 300.0,
+            y: 0.0,
+            width: 100.0,
+            height: 100.0,
+            rotation: 0.0,
+        },
+    );
+    let mut b = rect("b", 0.0, 0.0, 100.0, 100.0, 0.0, ShapeKind::Rectangle);
+    b.parent_id = Some("g".into());
+    let first = vec![a, g, b, arrow(Some("a"), Some("b"))];
+    let routed = route(&SceneIndex::new(&first), &first[3]);
+    let mut nodes = first.clone();
+    nodes[3] = routed;
+    // Only the group's record changes when the group moves.
+    nodes[1].transform.y = 200.0;
+    let ops = follow(&nodes, &["g".to_string()].into());
+    let Some(Operation::PutNode { node }) = ops.first() else {
+        panic!("{ops:?}")
+    };
+    nodes[3] = (**node).clone();
+    let index = SceneIndex::new(&nodes);
+    let (_, e) = ends(&index, &nodes[3]);
+    assert!(e.y > 150.0, "followed b down with its group: {e:?}");
+}

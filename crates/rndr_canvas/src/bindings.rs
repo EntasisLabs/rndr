@@ -219,8 +219,18 @@ pub fn route(index: &SceneIndex<'_>, arrow: &Node) -> Node {
 /// arrows bound to a node in `changed` are re-routed, and attachments to
 /// nodes that no longer exist are dropped. An arrow in `changed` itself
 /// that was moved without the nodes it is attached to lets go of them.
+/// Arrows bound to a node inside a changed group or frame are re-routed too.
 pub fn follow(nodes: &[Node], changed: &BTreeSet<String>) -> Vec<Operation> {
     let index = SceneIndex::new(nodes);
+    // Nodes whose place in the world changed, children of a moved group
+    // included even though their own records did not.
+    let moved: BTreeSet<&str> = nodes
+        .iter()
+        .filter(|n| {
+            changed.contains(&n.id) || index.ancestors(n).iter().any(|a| changed.contains(&a.id))
+        })
+        .map(|n| n.id.as_str())
+        .collect();
     let mut ops = Vec::new();
     for node in nodes {
         let Content::Shape {
@@ -261,7 +271,7 @@ pub fn follow(nodes: &[Node], changed: &BTreeSet<String>) -> Vec<Operation> {
         let bound_moved = [&line.start_binding, &line.end_binding]
             .into_iter()
             .flatten()
-            .any(|b| changed.contains(&b.node_id));
+            .any(|b| moved.contains(b.node_id.as_str()));
         if (bound_moved && !displaced) || touched {
             let routed = route(&index, &next);
             if routed != *node {
