@@ -151,6 +151,10 @@ name = "physics_sheet"
 required-features = ["ui"]
 
 [[example]]
+name = "physics_bodies"
+required-features = ["ui"]
+
+[[example]]
 name = "structured_gallery"
 required-features = ["observe", "parley"]
 

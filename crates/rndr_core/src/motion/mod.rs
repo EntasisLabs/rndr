@@ -385,6 +385,13 @@ pub(crate) fn clock_seconds(world: &mut World) -> f64 {
     now(world)
 }
 
+/// Motion time in seconds, or zero before the clock starts.
+pub(crate) fn clock_seconds_now(world: &World) -> f64 {
+    world
+        .resource::<MotionClock>()
+        .map_or(0.0, |clock| clock.now)
+}
+
 /// Any of `props` on `entity` is still moving or waiting to start.
 pub(crate) fn props_moving(world: &World, entity: Entity, props: &[Prop]) -> bool {
     let now = world
@@ -610,10 +617,11 @@ pub fn is_animating(world: &World, entity: Entity) -> bool {
 /// Some entity is still moving and the window is visible. The desktop
 /// runner keeps requesting frames while this holds.
 pub fn animating(world: &World) -> bool {
-    world
-        .resource::<MotionClock>()
-        .is_some_and(|clock| clock.active + clock.scrolling > 0 || sequence::any(world))
-        && crate::window::is_visible(world)
+    world.resource::<MotionClock>().is_some_and(|clock| {
+        clock.active + clock.scrolling > 0
+            || sequence::any(world)
+            || crate::physics::any_coasting(world)
+    }) && crate::window::is_visible(world)
 }
 
 /// How an entity appears or leaves, relative to its resting values

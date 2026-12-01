@@ -53,22 +53,25 @@ pub const DRAG_SLOP: f32 = 4.0;
 
 /// Where something at `position` moving at `velocity` units per second comes
 /// to rest when it loses `1 - deceleration` of its speed every millisecond
-/// (UIKit's model; [`ScrollPhysics::NORMAL`] and [`ScrollPhysics::FAST`]).
+/// (UIKit's rates, [`ScrollPhysics::NORMAL`] and [`ScrollPhysics::FAST`]),
+/// following the same continuous decay as scroll flings and a [`Body`].
 ///
 /// ```
 /// use rndr_core::motion::ScrollPhysics;
 /// use rndr_core::physics::project;
 ///
 /// assert_eq!(project(10.0, 0.0, ScrollPhysics::NORMAL), 10.0);
-/// // 1000 pt/s at the normal rate coasts 499 points.
-/// assert!((project(0.0, 1000.0, ScrollPhysics::NORMAL) - 499.0).abs() < 0.5);
+/// // 1000 pt/s at the normal rate coasts about 500 points.
+/// assert!((project(0.0, 1000.0, ScrollPhysics::NORMAL) - 499.5).abs() < 0.5);
 /// ```
 pub fn project(position: f32, velocity: f32, deceleration: f32) -> f32 {
     if !velocity.is_finite() || !deceleration.is_finite() {
         return position;
     }
-    let rate = deceleration.clamp(0.5, 0.99999);
-    position + velocity / 1000.0 * rate / (1.0 - rate)
+    // Continuous decay at `rate` per millisecond, the curve scroll flings
+    // and coasting bodies follow: v(t) = v0·e^(−kt), k = −ln(rate)·1000.
+    let k = -deceleration.clamp(0.5, 0.99999).ln() * 1000.0;
+    position + velocity / k
 }
 
 /// Which axes a [`Draggable`] moves on.
@@ -448,16 +451,23 @@ pub(crate) fn drive(world: &mut World) {
         }
     }
     settle(world);
+    let now = motion::clock_seconds(world);
+    follow(world, now);
+    coast(world, now);
+}
+
+/// Track the press on a draggable: catch, follow, release.
+fn follow(world: &mut World, now: f64) {
     let Some(pointer) = world.resource::<Input>().map(|i| i.pointer) else {
         return;
     };
-    let now = motion::clock_seconds(world);
     let mut grab = world.resource_mut::<Grabs>().and_then(|g| g.0.take());
     if pointer.pressed && grab.is_none() {
         if let Some(entity) = hit_test(world, pointer.position[0], pointer.position[1])
             .and_then(|hit| grabbed(world, hit))
         {
-            // Catch a throw where it is drawn.
+            // Catch a throw or a coast where it is drawn.
+            world.remove::<Coast>(entity);
             let start = offset(world, entity);
             for (a, prop) in [Prop::X, Prop::Y].into_iter().enumerate() {
                 if world.has::<motion::Motion>(entity) {
@@ -518,7 +528,10 @@ pub(crate) fn drive(world: &mut World) {
         [0.0; 2]
     };
     let (target, snap) = drag.landing(at, velocity);
-    if g.active || at != target {
+    if g.active && drag.snaps.is_empty() && world.has::<Body>(g.entity) {
+        // A body keeps the throw: it coasts and meets its walls.
+        start_coast(world, g.entity, at, velocity, now);
+    } else if g.active || at != target {
         land(world, g.entity, target, snap, velocity);
     }
     if g.active {
@@ -581,6 +594,349 @@ fn settle(world: &mut World) {
                 snap: state.snap,
             },
         );
+    }
+}
+
+/// What a [`Body`] does at its bounds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Walls {
+    /// Reflect, keeping this fraction of the speed (0 stops dead, 1 is
+    /// perfectly elastic).
+    Bounce(f32),
+    /// Run past the wall and spring back to it, like an overscrolled list.
+    Spring(Spring),
+    /// Stop at the wall.
+    Stop,
+}
+
+/// An entity that keeps moving after a throw or an [`impulse`], slowing
+/// with friction, until it comes to rest.
+///
+/// It moves its offset from layout position (through [`Prop::X`] and
+/// [`Prop::Y`]) along an exact exponential decay, the curve scroll flings
+/// use, so a coast with no walls ends where [`project`] says. With `bounds`
+/// it meets walls on each axis, and [`Walls`] decides what happens there.
+/// Paired with a [`Draggable`] that has no snap points, a release starts a
+/// coast instead of a landing. Under reduced motion a body doesn't coast.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Body {
+    /// Lowest and highest offset on each axis. `None` is unbounded.
+    pub bounds: Option<([f32; 2], [f32; 2])>,
+    /// Fraction of speed kept per millisecond.
+    pub deceleration: f32,
+    /// What happens at the bounds.
+    pub walls: Walls,
+}
+
+impl Default for Body {
+    fn default() -> Self {
+        Self {
+            bounds: None,
+            deceleration: ScrollPhysics::NORMAL,
+            walls: Walls::Bounce(0.6),
+        }
+    }
+}
+
+impl Body {
+    /// Unbounded, normal friction, bouncing at 60% if given bounds.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Keep the offset between `min` and `max` on each axis.
+    pub fn bounds(mut self, min: [f32; 2], max: [f32; 2]) -> Self {
+        self.bounds = Some((min, max));
+        self
+    }
+
+    /// Friction as the fraction of speed kept per millisecond.
+    pub fn deceleration(mut self, rate: f32) -> Self {
+        self.deceleration = rate;
+        self
+    }
+
+    /// What happens at the bounds.
+    pub fn walls(mut self, walls: Walls) -> Self {
+        self.walls = walls;
+        self
+    }
+
+    /// Decay constant per second.
+    fn k(self) -> f64 {
+        let rate = if self.deceleration.is_finite() {
+            self.deceleration.clamp(0.5, 0.99999)
+        } else {
+            ScrollPhysics::NORMAL
+        };
+        -f64::from(rate).ln() * 1000.0
+    }
+}
+
+impl Component for Body {}
+
+/// A coasting body hit a wall.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BodyHit {
+    /// The body.
+    pub entity: Entity,
+    /// 0 for a left or right wall, 1 for top or bottom.
+    pub axis: usize,
+    /// Speed into the wall, in points per second.
+    pub speed: f32,
+}
+impl Event for BodyHit {}
+
+/// A coasting body came to rest.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BodySettled {
+    /// The body.
+    pub entity: Entity,
+    /// Where it rests, as an offset from its layout position.
+    pub offset: [f32; 2],
+}
+impl Event for BodySettled {}
+
+/// Remaining travel, in points, below which a coast ends.
+const REST: f64 = 0.05;
+/// Slower than this into a wall, in points per second, a bounce stops.
+const MIN_BOUNCE: f64 = 8.0;
+
+/// One axis of a coast: an exponential decay from `x0` at `v0`, from `t0`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Segment {
+    t0: f64,
+    x0: f64,
+    v0: f64,
+}
+
+impl Segment {
+    fn at(self, k: f64, now: f64) -> (f64, f64) {
+        let t = (now - self.t0).max(0.0);
+        let e = (-k * t).exp();
+        (self.x0 + self.v0 / k * (1.0 - e), self.v0 * e)
+    }
+
+    /// When and how fast it reaches `wall`, if it does.
+    fn hit(self, k: f64, wall: f64) -> Option<(f64, f64)> {
+        if self.v0 == 0.0 {
+            return None;
+        }
+        let u = 1.0 - (wall - self.x0) * k / self.v0;
+        (u > 0.0 && u < 1.0 + 1e-12).then(|| (self.t0 - u.min(1.0).ln() / k, self.v0 * u))
+    }
+}
+
+/// A coast handed off to a spring at a wall; settled when the spring is.
+#[derive(Clone, Copy, Debug, Default)]
+struct SpringingBack;
+impl Component for SpringingBack {}
+
+/// A coast in progress, one segment per axis still moving.
+#[derive(Clone, Copy, Debug, Default)]
+struct Coast {
+    axes: [Option<Segment>; 2],
+}
+impl Component for Coast {}
+
+/// Kick `entity` with `velocity` points per second, added to any coast it
+/// is already on. The entity needs a [`Body`].
+pub fn impulse(world: &mut World, entity: Entity, velocity: [f32; 2]) -> bool {
+    if !world.has::<Body>(entity) {
+        return false;
+    }
+    let now = motion::clock_seconds(world);
+    let current = body_velocity(world, entity);
+    let at = offset(world, entity);
+    start_coast(
+        world,
+        entity,
+        at,
+        [velocity[0] + current[0], velocity[1] + current[1]],
+        now,
+    );
+    true
+}
+
+/// Velocity of a coasting body, in points per second. Zero at rest.
+pub fn body_velocity(world: &World, entity: Entity) -> [f32; 2] {
+    let (Some(coast), Some(body)) = (world.get::<Coast>(entity), world.get::<Body>(entity)) else {
+        return [0.0; 2];
+    };
+    let now = motion::clock_seconds_now(world);
+    let k = body.k();
+    [0, 1].map(|a| coast.axes[a].map_or(0.0, |s| s.at(k, now).1 as f32))
+}
+
+/// A body is coasting.
+pub fn is_coasting(world: &World, entity: Entity) -> bool {
+    world.has::<Coast>(entity)
+}
+
+/// Stop a coast where the body is now.
+pub fn stop(world: &mut World, entity: Entity) {
+    world.remove::<Coast>(entity);
+    world.remove::<SpringingBack>(entity);
+}
+
+/// Some body is coasting, so frames must keep coming.
+pub(crate) fn any_coasting(world: &World) -> bool {
+    !world.entities_with::<Coast>().is_empty()
+}
+
+fn start_coast(world: &mut World, entity: Entity, at: [f32; 2], velocity: [f32; 2], now: f64) {
+    if motion::reduced_motion(world) {
+        world.remove::<Coast>(entity);
+        return;
+    }
+    let mask = world
+        .get::<Draggable>(entity)
+        .map_or([true; 2], |d| d.axis.mask());
+    let mut coast = Coast::default();
+    for a in 0..2 {
+        if mask[a] && velocity[a].is_finite() && velocity[a] != 0.0 {
+            coast.axes[a] = Some(Segment {
+                t0: now,
+                x0: f64::from(at[a]),
+                v0: f64::from(velocity[a]),
+            });
+        }
+    }
+    if coast.axes.iter().any(Option::is_some) {
+        world.insert(entity, coast);
+    } else {
+        world.remove::<Coast>(entity);
+    }
+    // A coast owns the offset: stop any landing still under way.
+    for (a, prop) in [Prop::X, Prop::Y].into_iter().enumerate() {
+        if coast.axes[a].is_some() {
+            motion::set(world, entity, prop, at[a]);
+        }
+    }
+}
+
+/// Advance every coast to `now`: decay, meet walls, come to rest.
+fn coast(world: &mut World, now: f64) {
+    for entity in world.entities_with::<Coast>() {
+        let (Some(mut coast), Some(body)) = (
+            world.get::<Coast>(entity).copied(),
+            world.get::<Body>(entity).copied(),
+        ) else {
+            world.remove::<Coast>(entity);
+            continue;
+        };
+        let k = body.k();
+        let mut hits = Vec::new();
+        let mut springs = Vec::new();
+        for a in 0..2 {
+            let Some(mut seg) = coast.axes[a] else {
+                continue;
+            };
+            let walls = body
+                .bounds
+                .map(|(min, max)| (f64::from(min[a].min(max[a])), f64::from(max[a].max(min[a]))));
+            // Starting outside the walls: spring straight back in.
+            if let Some((lo, hi)) = walls.filter(|(lo, hi)| seg.x0 < *lo || seg.x0 > *hi) {
+                let wall = seg.x0.clamp(lo, hi);
+                springs.push((a, wall as f32, seg.v0 as f32));
+                coast.axes[a] = None;
+                continue;
+            }
+            // Meet each wall the decay reaches before now.
+            let mut moving = true;
+            for _ in 0..16 {
+                let Some((lo, hi)) = walls else { break };
+                let wall = if seg.v0 > 0.0 { hi } else { lo };
+                let Some((t_hit, v_hit)) = seg.hit(k, wall).filter(|(t, _)| *t <= now) else {
+                    break;
+                };
+                hits.push(BodyHit {
+                    entity,
+                    axis: a,
+                    speed: v_hit.abs() as f32,
+                });
+                match body.walls {
+                    Walls::Bounce(e) => {
+                        let v = -v_hit * f64::from(e.clamp(0.0, 1.0));
+                        if v.abs() < MIN_BOUNCE {
+                            seg = Segment {
+                                t0: t_hit,
+                                x0: wall,
+                                v0: 0.0,
+                            };
+                            moving = false;
+                            break;
+                        }
+                        seg = Segment {
+                            t0: t_hit,
+                            x0: wall,
+                            v0: v,
+                        };
+                    }
+                    Walls::Stop => {
+                        seg = Segment {
+                            t0: t_hit,
+                            x0: wall,
+                            v0: 0.0,
+                        };
+                        moving = false;
+                        break;
+                    }
+                    Walls::Spring(_) => {
+                        springs.push((a, wall as f32, v_hit as f32));
+                        moving = false;
+                        seg.v0 = 0.0;
+                        break;
+                    }
+                }
+            }
+            let (x, v) = seg.at(k, now);
+            if springs.iter().any(|(axis, ..)| *axis == a) {
+                coast.axes[a] = None;
+                continue;
+            }
+            motion::set(world, entity, [Prop::X, Prop::Y][a], x as f32);
+            coast.axes[a] = (moving && (v / k).abs() > REST).then_some(seg);
+            if coast.axes[a].is_none() {
+                // Land exactly on the rest point.
+                let rest = (seg.x0 + seg.v0 / k) as f32;
+                motion::set(world, entity, [Prop::X, Prop::Y][a], rest);
+            }
+        }
+        let sprang = !springs.is_empty();
+        for (a, wall, v) in springs {
+            if let Walls::Spring(spring) = body.walls {
+                let anim = Anim::new(spring.into()).velocity(v);
+                motion::animate(world, entity, [Prop::X, Prop::Y][a], wall, anim);
+            } else {
+                let anim = Anim::new(Spring::new(0.45, 0.0).into()).velocity(v);
+                motion::animate(world, entity, [Prop::X, Prop::Y][a], wall, anim);
+            }
+        }
+        for hit in hits {
+            crate::event::send(world, hit);
+        }
+        if sprang {
+            world.insert(entity, SpringingBack);
+        }
+        if coast.axes.iter().any(Option::is_some) {
+            world.insert(entity, coast);
+        } else {
+            world.remove::<Coast>(entity);
+            if !world.has::<SpringingBack>(entity) {
+                let at = offset(world, entity);
+                crate::event::send(world, BodySettled { entity, offset: at });
+            }
+        }
+    }
+    // Report bodies whose spring back from a wall has come to rest.
+    for entity in world.entities_with::<SpringingBack>() {
+        if world.has::<Coast>(entity) || motion::props_moving(world, entity, &[Prop::X, Prop::Y]) {
+            continue;
+        }
+        world.remove::<SpringingBack>(entity);
+        let at = offset(world, entity);
+        crate::event::send(world, BodySettled { entity, offset: at });
     }
 }
 

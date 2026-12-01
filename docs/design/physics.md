@@ -1,6 +1,6 @@
 # Physics groundwork
 
-Status: P1 implemented (`physics::Draggable`, `project`, `rubber_band`, snap events, keyboard and `NumericAccess`). Open questions settled as proposed: it lives in `rndr_core::physics`; the whole entity drags by default with a 4-point slop and an optional handle; nested scroll handoff is left to a later sheet component. P2 and P3 are proposals.
+Status: P1 implemented (`physics::Draggable`, `project`, `rubber_band`, snap events, keyboard and `NumericAccess`). Open questions settled as proposed: it lives in `rndr_core::physics`; the whole entity drags by default with a 4-point slop and an optional handle; nested scroll handoff is left to a later sheet component. P2 implemented (`physics::Body`, `Walls`, `impulse`, `BodyHit`, `BodySettled`); a draggable body coasts on release. P3 is a proposal.
 
 ## Why
 
@@ -42,8 +42,9 @@ input to the physics layer is pointer samples plus app commands.
 Three pieces, in phase order:
 
 1. **Projection.** Given a position and a release velocity, where would it
-   coast to under a deceleration rate? `project(x, v, rate) = x + v/1000 ·
-   rate/(1 − rate)` (UIKit's formula, the same rate scroll uses). Pure
+   coast to under a deceleration rate? `project(x, v, rate) = x + v/k` with
+   `k = −ln(rate)·1000`: the continuous decay scroll flings follow, at UIKit's
+   rates. Pure
    function, public, unit-testable.
 2. **Snapping.** Given the projected point and a set of snap points (or
    per-axis detents), pick the nearest, then spring there *starting with the

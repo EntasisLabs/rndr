@@ -5,7 +5,8 @@ use std::time::Duration;
 use rndr_core::light::Elevation;
 use rndr_core::motion::{self, MotionSettings, Prop};
 use rndr_core::physics::{
-    self, DragAxis, DragReleased, DragSettled, DragStarted, Draggable, DRAG_SLOP,
+    self, Body, BodyHit, BodySettled, DragAxis, DragReleased, DragSettled, DragStarted, Draggable,
+    Walls, DRAG_SLOP,
 };
 use rndr_core::*;
 
@@ -276,4 +277,190 @@ fn scrolling_leaves_a_press_on_a_draggable_alone() {
     frame(&mut s, [50.0, 10.0], false, true);
     assert_eq!(s.world().get::<Scroll>(port).unwrap().offset, [0.0, 0.0]);
     assert!(physics::is_dragging(s.world(), e));
+}
+
+fn body(b: Body) -> (Sim, Entity) {
+    let mut sim = Sim::new();
+    sim.world().insert_resource(Viewport::new(400.0, 400.0));
+    let e = sim.world().spawn((
+        Layout {
+            width: Size::Px(40.0),
+            height: Size::Px(40.0),
+            ..Layout::column()
+        },
+        b,
+    ));
+    sim.update();
+    (sim, e)
+}
+
+fn x(sim: &mut Sim, e: Entity) -> f32 {
+    motion::value(sim.world(), e, Prop::X).unwrap_or(0.0)
+}
+
+/// Run until nothing moves; collect hits and the settle event.
+fn coast_out(sim: &mut Sim) -> (Vec<BodyHit>, Vec<BodySettled>, Vec<f32>) {
+    let (mut hits, mut settled, mut xs) = (Vec::new(), Vec::new(), Vec::new());
+    for _ in 0..1200 {
+        sim.advance(Duration::from_millis(16));
+        sim.update();
+        hits.extend(events::<BodyHit>(sim.world()).iter().copied());
+        settled.extend(events::<BodySettled>(sim.world()).iter().copied());
+        if !motion::animating(sim.world()) && !settled.is_empty() {
+            break;
+        }
+    }
+    let _ = &mut xs;
+    (hits, settled, xs)
+}
+
+#[test]
+fn an_unbounded_coast_rests_where_projection_says() {
+    let (mut s, e) = body(Body::new());
+    assert!(physics::impulse(s.world(), e, [800.0, -300.0]));
+    s.update();
+    assert!(physics::is_coasting(s.world(), e));
+    assert!(motion::animating(s.world()), "a coast keeps frames coming");
+    let (hits, settled, _) = coast_out(&mut s);
+    assert!(hits.is_empty());
+    let want = [
+        physics::project(0.0, 800.0, motion::ScrollPhysics::NORMAL),
+        physics::project(0.0, -300.0, motion::ScrollPhysics::NORMAL),
+    ];
+    let at = settled.last().expect("settled").offset;
+    assert!(
+        (at[0] - want[0]).abs() < 0.2 && (at[1] - want[1]).abs() < 0.2,
+        "{at:?} vs {want:?}"
+    );
+    assert!(!physics::is_coasting(s.world(), e));
+}
+
+#[test]
+fn a_bouncing_body_reverses_at_the_wall_and_ends_inside() {
+    let (mut s, e) = body(
+        Body::new()
+            .bounds([0.0, 0.0], [100.0, 0.0])
+            .walls(Walls::Bounce(0.5)),
+    );
+    physics::impulse(s.world(), e, [1500.0, 0.0]);
+    let mut peak: f32 = 0.0;
+    let mut reversed = false;
+    let mut hits = Vec::new();
+    for _ in 0..600 {
+        s.advance(Duration::from_millis(16));
+        s.update();
+        hits.extend(events::<BodyHit>(s.world()).iter().copied());
+        let now = x(&mut s, e);
+        assert!((0.0..=100.0).contains(&now), "inside the walls: {now}");
+        reversed |= now < peak - 1.0;
+        peak = peak.max(now);
+        if !physics::is_coasting(s.world(), e) {
+            break;
+        }
+    }
+    assert!(reversed, "came back off the wall");
+    assert!(
+        !hits.is_empty() && hits[0].axis == 0 && hits[0].speed > 100.0,
+        "{hits:?}"
+    );
+    assert!(!physics::is_coasting(s.world(), e));
+}
+
+#[test]
+fn a_stop_wall_holds_the_body_at_the_wall() {
+    let (mut s, e) = body(
+        Body::new()
+            .bounds([0.0, 0.0], [100.0, 0.0])
+            .walls(Walls::Stop),
+    );
+    physics::impulse(s.world(), e, [1500.0, 0.0]);
+    let (hits, settled, _) = coast_out(&mut s);
+    assert_eq!(hits.len(), 1);
+    assert_eq!(settled.last().unwrap().offset[0], 100.0);
+}
+
+#[test]
+fn a_spring_wall_overshoots_and_returns() {
+    let spring = motion::Spring::new(0.4, 0.0);
+    let (mut s, e) = body(
+        Body::new()
+            .bounds([0.0, 0.0], [100.0, 0.0])
+            .walls(Walls::Spring(spring)),
+    );
+    physics::impulse(s.world(), e, [1500.0, 0.0]);
+    let mut over: f32 = 0.0;
+    let mut settled = Vec::new();
+    for _ in 0..600 {
+        s.advance(Duration::from_millis(16));
+        s.update();
+        over = over.max(x(&mut s, e));
+        settled.extend(events::<BodySettled>(s.world()).iter().copied());
+        if !settled.is_empty() {
+            break;
+        }
+    }
+    assert!(over > 100.5, "ran past the wall: {over}");
+    assert!((x(&mut s, e) - 100.0).abs() < 0.5);
+    assert!(
+        (settled[0].offset[0] - 100.0).abs() < 0.5,
+        "settled after the spring"
+    );
+}
+
+#[test]
+fn a_thrown_draggable_body_coasts_and_a_press_catches_it() {
+    let mut s = Sim::new();
+    s.world().insert_resource(Viewport::new(600.0, 600.0));
+    let e = s.world().spawn((
+        Layout {
+            width: Size::Px(60.0),
+            height: Size::Px(60.0),
+            ..Layout::column()
+        },
+        Draggable::new(),
+        Body::new().bounds([0.0, 0.0], [500.0, 500.0]),
+    ));
+    s.update();
+    frame(&mut s, [30.0, 30.0], true, true);
+    let mut at = [30.0, 30.0];
+    for _ in 0..5 {
+        at[0] += 15.0;
+        at[1] += 10.0;
+        frame(&mut s, at, false, true);
+    }
+    frame(&mut s, at, false, false);
+    assert!(
+        physics::is_coasting(s.world(), e),
+        "a release starts a coast"
+    );
+    let v = physics::body_velocity(s.world(), e);
+    assert!(v[0] > 300.0 && v[1] > 200.0, "{v:?}");
+    for _ in 0..5 {
+        frame(&mut s, [590.0, 590.0], false, false);
+    }
+    let now = [x(&mut s, e), motion::value(s.world(), e, Prop::Y).unwrap()];
+    frame(&mut s, [now[0] + 30.0, now[1] + 30.0], true, true);
+    assert!(!physics::is_coasting(s.world(), e), "caught");
+    let held = x(&mut s, e);
+    frame(&mut s, [now[0] + 30.0, now[1] + 30.0], false, true);
+    assert_eq!(x(&mut s, e), held);
+}
+
+#[test]
+fn a_body_does_not_coast_under_reduced_motion() {
+    let (mut s, e) = body(Body::new());
+    s.world().insert_resource(MotionSettings {
+        reduced_motion: true,
+        ..Default::default()
+    });
+    physics::impulse(s.world(), e, [800.0, 0.0]);
+    s.advance(Duration::from_millis(100));
+    s.update();
+    assert!(!physics::is_coasting(s.world(), e));
+    assert_eq!(x(&mut s, e), 0.0);
+    let plain = s.world().spawn((Layout::column(),));
+    assert!(
+        !physics::impulse(s.world(), plain, [1.0, 0.0]),
+        "needs a Body"
+    );
 }
