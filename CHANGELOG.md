@@ -37,6 +37,11 @@
 - `physics::Draggable::scroll_handoff`: share drags with a scroll port inside. Pulling content back toward its start scrolls it first, then moves the draggable, even mid-gesture; pushing moves the draggable until it reaches its bounds, then a new drag scrolls the content. A drag handle also admits presses in shared content. Scroll ports ask the draggable before they move, so the outcome doesn't depend on system order.
 - `workspace_panes` example: dividers rest on thirds and the middle, and a terminal sheet peeks from the bottom; `--flick` writes a strip.
 
+### Forces
+
+- `physics::Gravity` gives a `Body` a constant acceleration, and `physics::Tether` springs it toward an `Anchor` (a fixed offset or another entity's drawn centre) at a rest length, optionally as a rope that only pulls when stretched. A body under force is stepped in sub-steps of at most 4 ms with exact per-step friction, wakes when it is free to move (gravity with nothing below, a stretched tether, a moved anchor), bounces off its walls, and settles exactly on a wall it rests against. Force-free bodies keep the exact coast. Under reduced motion forces wait. Stacking isn't supported: a body resting on another body keeps simulating.
+- `physics_forces` example: a badge on a string from a draggable pin, and blocks that fall into a box. A gravity and tether motion trace joins the checked-in traces.
+
 ### Motion blur and cropped flights
 
 - `fx::MotionBlur` smears an entity along the way it is drawn moving, measured each frame whatever moves it (a spring, a drag, a coasting body, a contact), covering `amount` frames of travel at 60 Hz. It draws sharp below half a point and never smears under reduced motion. `fx::smear` reports the current smear. Rendered as a directional Gaussian pass on the entity's layer (`SceneLayer::smear`), spreading past its bounds like a blur. The `physics_bodies` pucks use it.

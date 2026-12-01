@@ -780,3 +780,119 @@ mod handoff {
         assert_eq!(content(&mut s, port), 0.0);
     }
 }
+
+mod forces {
+    use super::*;
+    use rndr_core::physics::{Anchor, Gravity, Tether};
+
+    fn y(s: &mut Sim, e: Entity) -> f32 {
+        motion::value(s.world(), e, Prop::Y).unwrap_or(0.0)
+    }
+
+    fn run(s: &mut Sim, frames: usize) -> (Vec<BodyHit>, Vec<BodySettled>) {
+        let (mut hits, mut settled) = (Vec::new(), Vec::new());
+        for _ in 0..frames {
+            s.advance(Duration::from_millis(16));
+            s.update();
+            hits.extend(events::<BodyHit>(s.world()).iter().copied());
+            settled.extend(events::<BodySettled>(s.world()).iter().copied());
+        }
+        (hits, settled)
+    }
+
+    #[test]
+    fn gravity_drops_a_body_that_bounces_to_rest_on_the_floor() {
+        let (mut s, e) = body(
+            Body::new()
+                .bounds([0.0, 0.0], [0.0, 300.0])
+                .walls(Walls::Bounce(0.5)),
+        );
+        s.world().insert(e, Gravity::down(2000.0));
+        s.update();
+        let (_, _) = run(&mut s, 10);
+        let early = y(&mut s, e);
+        // Falling, slower than free fall because of friction.
+        let t: f32 = 10.0 * 0.016;
+        assert!(
+            early > 0.0 && early <= 0.5 * 2000.0 * t * t + 1.0,
+            "{early}"
+        );
+        let (hits, settled) = run(&mut s, 300);
+        assert!(hits.len() >= 2, "bounced: {hits:?}");
+        assert!(
+            settled.iter().any(|b| (b.offset[1] - 300.0).abs() < 0.5),
+            "{settled:?}"
+        );
+        assert!(!physics::is_coasting(s.world(), e));
+        assert_eq!(y(&mut s, e), 300.0);
+    }
+
+    #[test]
+    fn a_supported_body_stays_asleep() {
+        let (mut s, e) = body(Body::new().bounds([0.0, 0.0], [0.0, 300.0]));
+        motion::set(s.world(), e, Prop::Y, 300.0);
+        s.world().insert(e, Gravity::down(2000.0));
+        run(&mut s, 5);
+        assert!(!physics::is_coasting(s.world(), e));
+    }
+
+    #[test]
+    fn a_tether_pulls_a_body_to_its_length_from_the_anchor() {
+        let (mut s, e) = body(Body::new());
+        s.world()
+            .insert(e, Tether::new(Anchor::Point([0.0, -150.0]), 50.0));
+        s.update();
+        assert!(physics::is_coasting(s.world(), e), "woke up stretched");
+        let (_, settled) = run(&mut s, 400);
+        assert!(!settled.is_empty());
+        assert!(
+            (y(&mut s, e) + 100.0).abs() < 2.0,
+            "rests 50 from the anchor: {}",
+            y(&mut s, e)
+        );
+    }
+
+    #[test]
+    fn a_slack_rope_does_not_pull() {
+        let (mut s, e) = body(Body::new());
+        s.world()
+            .insert(e, Tether::new(Anchor::Point([0.0, -100.0]), 200.0).rope());
+        run(&mut s, 5);
+        assert!(!physics::is_coasting(s.world(), e));
+        assert_eq!(y(&mut s, e), 0.0);
+    }
+
+    #[test]
+    fn a_body_tethered_to_an_entity_follows_it() {
+        let (mut s, e) = body(Body::new());
+        let pin = s.world().spawn((Layout {
+            width: Size::Px(10.0),
+            height: Size::Px(10.0),
+            ..Layout::column()
+        },));
+        s.update();
+        // Pin centre is at (5, 5); the body's at (20, 20).
+        s.world().insert(e, Tether::new(Anchor::Entity(pin), 0.0));
+        run(&mut s, 300);
+        assert!((x(&mut s, e) + 15.0).abs() < 1.0 && (y(&mut s, e) + 15.0).abs() < 1.0);
+        motion::set(s.world(), pin, Prop::X, 120.0);
+        run(&mut s, 300);
+        assert!(
+            (x(&mut s, e) - 105.0).abs() < 1.0,
+            "followed the pin: {}",
+            x(&mut s, e)
+        );
+    }
+
+    #[test]
+    fn under_reduced_motion_forces_wait() {
+        let (mut s, e) = body(Body::new().bounds([0.0, 0.0], [0.0, 300.0]));
+        s.world().insert_resource(MotionSettings {
+            reduced_motion: true,
+            ..Default::default()
+        });
+        s.world().insert(e, Gravity::down(2000.0));
+        run(&mut s, 5);
+        assert_eq!(y(&mut s, e), 0.0);
+    }
+}

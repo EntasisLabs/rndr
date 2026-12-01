@@ -575,6 +575,7 @@ fn follow(world: &mut World, now: f64) {
             let port = shared_port(world, hit, entity);
             // Catch a throw or a coast where it is drawn.
             world.remove::<Coast>(entity);
+            world.remove::<Stepped>(entity);
             let start = offset(world, entity);
             for (a, prop) in [Prop::X, Prop::Y].into_iter().enumerate() {
                 if world.has::<motion::Motion>(entity) {
@@ -920,6 +921,9 @@ pub fn impulse(world: &mut World, entity: Entity, velocity: [f32; 2]) -> bool {
 
 /// Velocity of a coasting body, in points per second. Zero at rest.
 pub fn body_velocity(world: &World, entity: Entity) -> [f32; 2] {
+    if let Some(stepped) = world.get::<Stepped>(entity) {
+        return stepped.v.map(|v| v as f32);
+    }
     let (Some(coast), Some(body)) = (world.get::<Coast>(entity), world.get::<Body>(entity)) else {
         return [0.0; 2];
     };
@@ -930,23 +934,49 @@ pub fn body_velocity(world: &World, entity: Entity) -> [f32; 2] {
 
 /// A body is coasting.
 pub fn is_coasting(world: &World, entity: Entity) -> bool {
-    world.has::<Coast>(entity)
+    world.has::<Coast>(entity) || world.has::<Stepped>(entity)
 }
 
 /// Stop a coast where the body is now.
 pub fn stop(world: &mut World, entity: Entity) {
     world.remove::<Coast>(entity);
+    world.remove::<Stepped>(entity);
     world.remove::<SpringingBack>(entity);
 }
 
 /// Some body is coasting, so frames must keep coming.
 pub(crate) fn any_coasting(world: &World) -> bool {
-    !world.entities_with::<Coast>().is_empty()
+    !world.entities_with::<Coast>().is_empty() || !world.entities_with::<Stepped>().is_empty()
 }
 
 fn start_coast(world: &mut World, entity: Entity, at: [f32; 2], velocity: [f32; 2], now: f64) {
     if motion::reduced_motion(world) {
         world.remove::<Coast>(entity);
+        world.remove::<Stepped>(entity);
+        return;
+    }
+    if forced(world, entity) {
+        // Forces need stepping; the exact coast covers force-free bodies.
+        world.remove::<Coast>(entity);
+        let v = [0, 1].map(|a| {
+            let v = f64::from(velocity[a]);
+            if v.is_finite() {
+                v
+            } else {
+                0.0
+            }
+        });
+        world.insert(
+            entity,
+            Stepped {
+                x: at.map(f64::from),
+                v,
+                t: now,
+            },
+        );
+        for (a, prop) in [Prop::X, Prop::Y].into_iter().enumerate() {
+            motion::set(world, entity, prop, at[a]);
+        }
         return;
     }
     let mask = world
@@ -1103,6 +1133,277 @@ fn sprung(world: &mut World) {
     }
 }
 
+/// Constant acceleration on a [`Body`], in points per second squared, such
+/// as `[0.0, 2000.0]` for falling down the screen.
+///
+/// A body under a force is stepped in sub-steps of at most 4 ms instead of
+/// following the exact coast, wakes when it is free to move (gravity with
+/// nothing below it), and settles once it is slow and supported by a wall.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Gravity(
+    /// Acceleration on each axis.
+    pub [f32; 2],
+);
+
+impl Gravity {
+    /// Down the screen at `strength` points per second squared.
+    pub const fn down(strength: f32) -> Self {
+        Self([0.0, strength])
+    }
+}
+
+impl Component for Gravity {}
+
+/// What a [`Tether`] holds on to.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Anchor {
+    /// A fixed offset from the body's layout position.
+    Point([f32; 2]),
+    /// Another entity's drawn centre.
+    Entity(Entity),
+}
+
+/// A spring from a [`Body`] to an [`Anchor`], such as a card dangling from
+/// a pin or a puck on a string. It pulls the body's centre toward
+/// `length` points from the anchor with `spring`'s stiffness and damping;
+/// a rope only pulls when stretched. Moving the anchor (say, dragging the
+/// entity it holds) wakes the body.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Tether {
+    /// What it holds on to.
+    pub anchor: Anchor,
+    /// Rest length in points.
+    pub length: f32,
+    /// Stiffness and damping, as a motion spring's duration and bounce.
+    pub spring: Spring,
+    /// Only pull when longer than `length`, like a string.
+    pub rope: bool,
+}
+
+impl Tether {
+    /// A springy tether `length` points long.
+    pub fn new(anchor: Anchor, length: f32) -> Self {
+        Self {
+            anchor,
+            length,
+            spring: Spring::new(0.6, 0.3),
+            rope: false,
+        }
+    }
+
+    /// Stiffness and damping.
+    pub fn spring(mut self, spring: Spring) -> Self {
+        self.spring = spring;
+        self
+    }
+
+    /// Only pull when stretched.
+    pub fn rope(mut self) -> Self {
+        self.rope = true;
+        self
+    }
+}
+
+impl Component for Tether {}
+
+/// A body moving under forces, stepped from `t`.
+#[derive(Clone, Copy, Debug)]
+struct Stepped {
+    x: [f64; 2],
+    v: [f64; 2],
+    t: f64,
+}
+impl Component for Stepped {}
+
+/// Slower than this, in points per second, a supported body rests.
+const REST_SPEED: f64 = 4.0;
+/// Net acceleration below which a body is held, in points per second squared.
+const REST_FORCE: f64 = 6.0;
+
+fn forced(world: &World, entity: Entity) -> bool {
+    world.has::<Body>(entity) && (world.has::<Gravity>(entity) || world.has::<Tether>(entity))
+}
+
+/// Centre of `entity` as drawn, in screen points.
+fn drawn_centre(world: &World, entity: Entity) -> Option<[f64; 2]> {
+    let r = world.get::<Rect>(entity)?;
+    let at = offset(world, entity);
+    Some([
+        f64::from(r.x + r.w * 0.5 + at[0]),
+        f64::from(r.y + r.h * 0.5 + at[1]),
+    ])
+}
+
+/// Acceleration on `entity` at offset `x` moving at `v`, before walls.
+fn acceleration(world: &World, entity: Entity, x: [f64; 2], v: [f64; 2]) -> [f64; 2] {
+    let mut a = world
+        .get::<Gravity>(entity)
+        .map_or([0.0; 2], |g| g.0.map(f64::from));
+    if let (Some(tether), Some(rect)) = (world.get::<Tether>(entity), world.get::<Rect>(entity)) {
+        let home = [
+            f64::from(rect.x + rect.w * 0.5),
+            f64::from(rect.y + rect.h * 0.5),
+        ];
+        let anchor = match tether.anchor {
+            Anchor::Point(p) => Some([f64::from(p[0]), f64::from(p[1])]),
+            Anchor::Entity(e) => drawn_centre(world, e).map(|c| [c[0] - home[0], c[1] - home[1]]),
+        };
+        if let Some(anchor) = anchor {
+            let d = [x[0] - anchor[0], x[1] - anchor[1]];
+            let dist = d[0].hypot(d[1]);
+            let stretch = dist - f64::from(tether.length.max(0.0));
+            if dist > 1e-6 && !(tether.rope && stretch <= 0.0) {
+                let n = [d[0] / dist, d[1] / dist];
+                let w = f64::from(tether.spring.omega());
+                let (k, c) = (w * w, 2.0 * f64::from(tether.spring.zeta()) * w);
+                let along = v[0] * n[0] + v[1] * n[1];
+                for i in 0..2 {
+                    a[i] -= (k * stretch + c * along) * n[i];
+                }
+            }
+        }
+    }
+    a
+}
+
+/// The walls of `body` on axis `i`, low then high.
+fn walls_of(body: &Body, i: usize) -> Option<(f64, f64)> {
+    body.bounds
+        .map(|(min, max)| (f64::from(min[i].min(max[i])), f64::from(max[i].max(min[i]))))
+}
+
+/// Acceleration left once walls the body rests against hold it back.
+fn unsupported(body: &Body, x: [f64; 2], a: [f64; 2]) -> [f64; 2] {
+    [0, 1].map(|i| match walls_of(body, i) {
+        Some((lo, hi)) if (x[i] >= hi - 0.5 && a[i] > 0.0) || (x[i] <= lo + 0.5 && a[i] < 0.0) => {
+            0.0
+        }
+        _ => a[i],
+    })
+}
+
+/// Start stepping bodies that forces would move from rest.
+fn wake(world: &mut World, now: f64) {
+    if motion::reduced_motion(world) {
+        return;
+    }
+    for entity in world.entities_with::<Body>() {
+        if !forced(world, entity)
+            || world.has::<Stepped>(entity)
+            || world.has::<Coast>(entity)
+            || is_dragging(world, entity)
+        {
+            continue;
+        }
+        let Some(body) = world.get::<Body>(entity).copied() else {
+            continue;
+        };
+        let x = offset(world, entity).map(f64::from);
+        let a = unsupported(&body, x, acceleration(world, entity, x, [0.0; 2]));
+        if a[0].hypot(a[1]) > REST_FORCE {
+            world.insert(
+                entity,
+                Stepped {
+                    x,
+                    v: [0.0; 2],
+                    t: now,
+                },
+            );
+        }
+    }
+}
+
+/// Step every body under forces to `t`: forces, friction, walls, rest.
+fn pull(world: &mut World, t: f64) {
+    for entity in world.entities_with::<Stepped>() {
+        let (Some(mut s), Some(body)) = (
+            world.get::<Stepped>(entity).copied(),
+            world.get::<Body>(entity).copied(),
+        ) else {
+            world.remove::<Stepped>(entity);
+            continue;
+        };
+        let dt = t - s.t;
+        if dt <= 0.0 {
+            continue;
+        }
+        let a = acceleration(world, entity, s.x, s.v);
+        let decay = (-body.k() * dt).exp();
+        let mask = world
+            .get::<Draggable>(entity)
+            .map_or([true; 2], |d| d.axis.mask());
+        let mut hits = Vec::new();
+        for i in 0..2 {
+            if !mask[i] {
+                s.v[i] = 0.0;
+                continue;
+            }
+            s.v[i] = (s.v[i] + a[i] * dt) * decay;
+            s.x[i] += s.v[i] * dt;
+            if let Some((lo, hi)) = walls_of(&body, i) {
+                let wall = if s.x[i] > hi {
+                    Some(hi)
+                } else if s.x[i] < lo {
+                    Some(lo)
+                } else {
+                    None
+                };
+                if let Some(wall) = wall {
+                    let speed = s.v[i].abs();
+                    if speed > MIN_BOUNCE {
+                        hits.push(BodyHit {
+                            entity,
+                            axis: i,
+                            speed: speed as f32,
+                        });
+                    }
+                    s.x[i] = wall;
+                    // Stepped bodies bounce off spring walls softly.
+                    let e = match body.walls {
+                        Walls::Bounce(e) => f64::from(e.clamp(0.0, 1.0)),
+                        Walls::Spring(_) => 0.3,
+                        Walls::Stop => 0.0,
+                    };
+                    s.v[i] = if speed * e < MIN_BOUNCE {
+                        0.0
+                    } else {
+                        -s.v[i] * e
+                    };
+                }
+            }
+        }
+        s.t = t;
+        for (i, prop) in [Prop::X, Prop::Y].into_iter().enumerate() {
+            motion::set(world, entity, prop, s.x[i] as f32);
+        }
+        for hit in hits {
+            crate::event::send(world, hit);
+        }
+        let held = unsupported(&body, s.x, acceleration(world, entity, s.x, [0.0; 2]));
+        if s.v[0].hypot(s.v[1]) < REST_SPEED && held[0].hypot(held[1]) < REST_FORCE {
+            world.remove::<Stepped>(entity);
+            // Resting against a wall it is pressed into: sit on it exactly.
+            let pressed = acceleration(world, entity, s.x, [0.0; 2]);
+            for i in 0..2 {
+                if let Some((lo, hi)) = walls_of(&body, i) {
+                    if s.x[i] >= hi - 0.5 && pressed[i] > 0.0 {
+                        s.x[i] = hi;
+                    } else if s.x[i] <= lo + 0.5 && pressed[i] < 0.0 {
+                        s.x[i] = lo;
+                    }
+                }
+            }
+            for (i, prop) in [Prop::X, Prop::Y].into_iter().enumerate() {
+                motion::set(world, entity, prop, s.x[i] as f32);
+            }
+            let at = s.x.map(|v| v as f32);
+            crate::event::send(world, BodySettled { entity, offset: at });
+        } else {
+            world.insert(entity, s);
+        }
+    }
+}
+
 /// Longest sub-step, in seconds, at which coasts meet each other. Short
 /// enough that a body moving 2000 points a second travels 8 points per step.
 const SUBSTEP: f64 = 0.004;
@@ -1122,9 +1423,11 @@ fn simulate(world: &mut World, now: f64) {
     world.insert_resource(PhysicsClock { last: Some(now) });
     let span = now - last;
     let steps = ((span / SUBSTEP).ceil() as usize).clamp(1, 64);
+    wake(world, last);
     for i in 1..=steps {
         let t = last + span * i as f64 / steps as f64;
         coast(world, t);
+        pull(world, t);
         contacts(world, t);
     }
     sprung(world);
@@ -1260,6 +1563,8 @@ fn solid(world: &World, entity: Entity, t: f64) -> Option<Solid> {
             .resource::<Grabs>()
             .and_then(|g| g.0.as_ref())
             .map_or([0.0; 2], |g| g.tracker.velocity())
+    } else if let Some(stepped) = world.get::<Stepped>(entity) {
+        stepped.v.map(|v| v as f32)
     } else if let (Some(coast), Some(body)) =
         (world.get::<Coast>(entity), world.get::<Body>(entity))
     {

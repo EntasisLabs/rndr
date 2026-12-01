@@ -270,3 +270,33 @@ fn stagger_enter() {
     let t = record(&mut s, 40, &columns, |_, _| {});
     check("stagger_enter", &t);
 }
+
+#[test]
+fn gravity_and_a_tether() {
+    use rndr_core::physics::{Anchor, Gravity, Tether};
+    let (mut s, root) = sim();
+    let ball = node(&mut s, root, [0.0, 0.0], 40.0);
+    s.world().insert(
+        ball,
+        Body::new()
+            .bounds([0.0, 0.0], [0.0, 400.0])
+            .walls(Walls::Bounce(0.5)),
+    );
+    s.world().insert(ball, Gravity::down(2000.0));
+    let swing = node(&mut s, root, [200.0, 0.0], 40.0);
+    s.world().insert(swing, Body::new());
+    s.world()
+        .insert(swing, Tether::new(Anchor::Point([-120.0, 0.0]), 60.0));
+    s.update();
+    let t = record(
+        &mut s,
+        120,
+        &[
+            ("ball_y", ball, Prop::Y),
+            ("swing_x", swing, Prop::X),
+            ("swing_y", swing, Prop::Y),
+        ],
+        |_, _| {},
+    );
+    check("gravity_and_tether", &t);
+}
