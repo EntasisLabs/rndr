@@ -851,10 +851,29 @@ fn walk(
     let apply = |quad: &mut Quad| {
         quad.shape.round_clip.get_or_insert(mask);
     };
-    quads.borrow_mut()[quad_start..].iter_mut().for_each(apply);
+    // A node's own outer shadows come first and fall outside its box; its
+    // rounded clip shapes its content, not the shadow it casts. When the
+    // node is composited as a group, they open its layer's first quads.
+    let own = |list: &[Quad]| {
+        list.iter()
+            .take_while(|q| {
+                matches!(q.shape.kind, QuadKind::Shadow { element, inset: false, .. } if element == mask.rect)
+            })
+            .count()
+    };
+    let mut quads = quads.borrow_mut();
+    let layered = quads.len() == quad_start;
+    let skip = own(&quads[quad_start..]);
+    quads[quad_start + skip..].iter_mut().for_each(apply);
+    let mut first = layered;
     for placed in &mut draws.borrow_mut()[draw_start..] {
         if let Op::Quads(inner) = &mut placed.op {
-            inner.iter_mut().for_each(apply);
+            let skip = if std::mem::take(&mut first) {
+                own(inner)
+            } else {
+                0
+            };
+            inner[skip..].iter_mut().for_each(apply);
         }
     }
 }

@@ -796,3 +796,18 @@ fn combo_tab_inside_a_non_cycling_popup_runs_its_dismissal() {
         Some(h.field)
     );
 }
+#[test]
+fn toasts_end_12_points_from_the_right_and_16_from_the_bottom_with_shadow_room() {
+    let (mut s, root) = setup();
+    let stack = ToastStack::new(s.world(), root, 2).unwrap();
+    let t = stack.push(s.world(), "Saved", None).unwrap();
+    for _ in 0..3 {
+        s.update();
+    }
+    let toast = *s.app.world().get::<Rect>(t.root).unwrap();
+    let outer = *s.app.world().get::<Rect>(stack.root).unwrap();
+    eprintln!("toast {toast:?} stack {outer:?}");
+    assert!((toast.x + toast.w - (640. - 12.)).abs() < 0.5, "{toast:?}");
+    assert!((toast.y + toast.h - (480. - 16.)).abs() < 2.5, "{toast:?}");
+    assert!(toast.x - outer.x >= 11.5 && outer.x + outer.w - (toast.x + toast.w) >= 11.5);
+}

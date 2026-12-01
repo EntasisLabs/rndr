@@ -149,6 +149,54 @@ fn clip_rounded_masks_the_subtree_and_inner_masks_win() {
 }
 
 #[test]
+fn a_rounded_clip_masks_content_but_not_the_shadow_its_own_node_casts() {
+    let (mut app, tile) = scene();
+    let child = boxed(&mut app, 20.0, 20.0, Color::rgb(1.0, 0.0, 0.0));
+    let world = app.world_mut();
+    set_parent(world, child, tile);
+    world.insert(tile, ClipRounded::radius(10.0));
+    world.insert(
+        child,
+        Shadows(vec![Shadow::drop(
+            4.0,
+            8.0,
+            Color::rgba(0.0, 0.0, 0.0, 0.3),
+        )]),
+    );
+    world.insert(
+        tile,
+        Shadows(vec![
+            Shadow::drop(4.0, 8.0, Color::rgba(0.0, 0.0, 0.0, 0.3)),
+            Shadow::drop(1.0, 2.0, Color::rgba(0.0, 0.0, 0.0, 0.2)),
+        ]),
+    );
+    let painted = frame(&mut app);
+    let shadows: Vec<_> = painted
+        .quads
+        .iter()
+        .filter(|q| matches!(q.shape.kind, QuadKind::Shadow { .. }))
+        .collect();
+    assert_eq!(shadows.len(), 3, "{shadows:#?}");
+    assert!(
+        shadows[..2].iter().all(|q| q.shape.round_clip.is_none()),
+        "the tile's own shadows fall outside its clip"
+    );
+    assert!(
+        shadows[2].shape.round_clip.is_some(),
+        "a child's shadow is still clipped by the tile"
+    );
+    let fill = painted
+        .quads
+        .iter()
+        .find(|q| matches!(q.shape.kind, QuadKind::Fill) && q.color == Color::rgb(0.5, 0.5, 0.5))
+        .expect("tile fill");
+    assert!(
+        fill.shape.round_clip.is_some(),
+        "the tile's own fill is masked"
+    );
+}
+
+#[test]
 fn a_gradient_border_replaces_the_stroke_with_one_ring_band_per_stop_pair() {
     let (mut app, tile) = scene();
     let red = Color::rgb(1.0, 0.0, 0.0);

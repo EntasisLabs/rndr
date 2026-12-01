@@ -1,4 +1,6 @@
 //! cargo run -p rndr --features ui --example overlay_components
+//! `--capture PATH` writes a 2x PNG; `--dark` and `--lit` (scene-lit shadows)
+//! change the theme, and `--dialog` opens a modal dialog before the capture.
 use rndr::ui::palette::PaletteProps;
 use rndr::ui::{
     self, ComboBox, ComboBoxChanged, ComboBoxHandle, ComboOption, HoverCard, ToastStack,
@@ -35,7 +37,7 @@ fn update(world: &mut World) {
         );
     }
 }
-fn build(dark: bool) -> App {
+fn build(dark: bool, lit: bool) -> App {
     let mut app = App::new();
     app.add_plugin(ui::UiPlugin);
     let world = app.world_mut();
@@ -47,6 +49,11 @@ fn build(dark: bool) -> App {
                 ui::Appearance::Dark
             } else {
                 ui::Appearance::Light
+            },
+            lighting: if lit {
+                ui::SurfaceLighting::Scene
+            } else {
+                ui::SurfaceLighting::Authored
             },
             ..Default::default()
         },
@@ -177,7 +184,10 @@ fn build(dark: bool) -> App {
 }
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = std::env::args().collect::<Vec<_>>();
-    let mut app = build(args.iter().any(|a| a == "--dark"));
+    let mut app = build(
+        args.iter().any(|a| a == "--dark"),
+        args.iter().any(|a| a == "--lit"),
+    );
     if let Some(i) = args.iter().position(|a| a == "--capture") {
         let clock = std::sync::Arc::new(ManualClock::new());
         app.set_clock(clock.clone());
@@ -204,6 +214,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         clock.advance(Duration::from_millis(250));
         for _ in 0..3 {
             app.update();
+        }
+        if args.iter().any(|a| a == "--dialog") {
+            let root = app.world().resource::<Demo>().unwrap().preview;
+            let w = app.world_mut();
+            let dialog = ui::Dialog::new(w, root, "Switch environment").expect("dialog");
+            ui::text(
+                w,
+                dialog.root,
+                "Switch environment?",
+                ui::Typography::Emphasis,
+            )
+            .expect("title");
+            ui::text(
+                w,
+                dialog.root,
+                "Open panes keep their place; running tasks continue.",
+                ui::Typography::Label,
+            )
+            .expect("body");
+            dialog.open(w, None).expect("open");
+            for _ in 0..20 {
+                clock.advance(Duration::from_millis(16));
+                app.update();
+            }
         }
         let frame = rndr_paint::frame(&mut app);
         let image =

@@ -119,6 +119,15 @@ impl Elevation {
             Shadow::drop(10.0, 28.0, Color::rgba(0.0, 0.0, 0.0, alpha(0.14, 0.40))),
         ]
     }
+    /// Height above the surface below, in points, when lit by the scene
+    /// light: overlays float at 12, dialogs at 24. `None` for flat surfaces.
+    pub fn height(self) -> Option<f32> {
+        match self {
+            Self::Canvas | Self::Content => None,
+            Self::Overlay => Some(12.0),
+            Self::Dialog => Some(24.0),
+        }
+    }
     /// Paint on the modal backdrop, beneath the face.
     pub fn scrim(self, theme: &UiTheme) -> Option<Color> {
         (self == Self::Dialog).then(|| {
@@ -331,10 +340,52 @@ pub(crate) fn paint_overlay(world: &mut World, entity: Entity, chrome: OverlayCh
     if let Some(edge) = Elevation::Overlay.border(&theme) {
         world.insert(entity, edge);
     }
-    if let Some(shadow) = Elevation::Overlay.shadow(&theme).filter(|_| chrome.shadow) {
-        world.insert(entity, Shadows(vec![shadow]));
-    } else {
-        world.remove::<Shadows>(entity);
+    let shadows = chrome
+        .shadow
+        .then(|| Elevation::Overlay.shadow(&theme))
+        .flatten()
+        .map(|s| vec![s]);
+    lift(world, entity, Elevation::Overlay, shadows, &theme);
+}
+
+/// Marks a light-driven height the UI set, so switching back to authored
+/// shadows removes it without touching an app's own `light::Elevation`.
+struct LitByTheme;
+impl Component for LitByTheme {}
+
+/// Give a floating surface its shadow: the `authored` list, or, under
+/// [`SurfaceLighting::Scene`], the elevation's height so the scene light
+/// casts it. `None` clears both.
+pub(crate) fn lift(
+    world: &mut World,
+    entity: Entity,
+    elevation: Elevation,
+    authored: Option<Vec<Shadow>>,
+    theme: &UiTheme,
+) {
+    let scene = theme.lighting == SurfaceLighting::Scene && theme.contrast != Contrast::High;
+    let height = authored
+        .as_ref()
+        .and_then(|_| elevation.height())
+        .filter(|_| scene);
+    match height {
+        Some(h) => {
+            world.remove::<Shadows>(entity);
+            world.insert(entity, rndr_core::light::Elevation(h));
+            world.insert(entity, LitByTheme);
+        }
+        None => {
+            if world.has::<LitByTheme>(entity) {
+                world.remove::<LitByTheme>(entity);
+                world.remove::<rndr_core::light::Elevation>(entity);
+            }
+            match authored {
+                Some(list) => world.insert(entity, Shadows(list)),
+                None => {
+                    world.remove::<Shadows>(entity);
+                }
+            }
+        }
     }
 }
 /// Paint selection for an ordinary layout surface. Attach it as a component, or

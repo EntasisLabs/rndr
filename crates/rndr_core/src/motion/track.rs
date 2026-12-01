@@ -312,6 +312,11 @@ impl Lane {
         };
     }
 
+    /// Still moving, or waiting to start, at `now`.
+    pub fn is_moving(&self, now: f64) -> bool {
+        !self.segment.settled(now)
+    }
+
     /// Still moving at `now`. A settled segment is dropped.
     pub fn settle(&mut self, now: f64) -> bool {
         if self.segment.settled(now) {

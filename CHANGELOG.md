@@ -9,6 +9,7 @@
 - `light::Emissive { color, intensity, radius }` and `fx::Glow` light nearby glass: each frame the strongest 8 become point lights (`light::Emitters`), and glass takes on their colour as a faint wash plus a brighter band along the rim facing each light. Positions come from layout; a light inside a transformed parent uses its untransformed place.
 - `scene_light` example: cards at four heights, a glass card and a glowing orb that tints it, under one light; hover lifts a card, click moves the light.
 - Fix: glass inside a blurred, faded, filtered or moved group refracted an empty offscreen layer and came out near black. It is now drawn just before the group, in the scene behind it, fading and moving with the group (translation and uniform scale). It is not blurred or filtered with the group and sits beneath the group's other content; under a rotated group it stays in the layer as before.
+- `ui::SurfaceLighting` on `UiTheme::lighting` chooses how menus, popovers, dialogs, hover cards and toasts cast shadows. `Authored` (the default) keeps the fixed shadows. `Scene` gives them a height instead (`Elevation::height`: overlays 12 pt, dialogs 24 pt), so they cast key and contact shadows away from the scene light like any other lit node. High contrast keeps the authored shadows, and switching back removes only the heights the theme added. The `overlay_components` example takes `--lit`, and `--dialog` to capture a modal dialog.
 
 ### Transitions
 
@@ -17,6 +18,12 @@
 - `motion::replace(outgoing, incoming, transition)` swaps one element for another in place: the old one lifts out of layout as an absolute overlay where it was drawn and exits while the new one enters in its slot. With `Transition::blur` it is a blur-replace crossfade.
 - `filter::Dissolve(amount)` is the component a dissolve animates; it runs after a node's `Filters`, and a dissolving node's glass fades with it.
 - `transitions` example with a `--capture` strip.
+
+### Sequencing and gestures
+
+- `motion::sequence` runs a `Sequence` of phases in order. `then` starts a new phase once everything in the one before has settled; `with` adds a step to the current phase; `wait` holds for a time. Steps animate a property or colour, play a keyframe track, or enter or exit an entity. Because a phase waits for its springs to come to rest, the same property can be chained (rise, then settle back). `cancel_sequence` drops the phases still to come and `SequenceFinished` reports the end. Under reduced motion waits are skipped and each phase lands at once.
+- `motion::VelocityTracker` estimates a dragged point's release velocity (a least-squares fit over the last 100 ms, zero after a 40 ms pause) to hand to `Anim::velocity`. Scroll flings now use it; their behaviour is unchanged.
+- `motion_sequence` example: three cards lift in a wave under the scene light and a badge pops onto the last (click a card to replay), and a puck you can throw springs home at the speed you let go. `--capture` writes a five-frame strip; `--reduced` turns on reduced motion.
 
 ### Glass panes and tab strips
 
@@ -28,8 +35,14 @@
 - `fx::Aurora` draws three rippling curtains of light with soft, irregular rays that fade as they rise, over a node's fill. `fx::Sparkles` draws twinkling four-point stars on a jittered grid over a node and its children, with a density per 100×100 points and a size. Both follow rounded corners and hold still under reduced motion.
 - Fix: pure white (`0xFFFFFF`) in a built-in effect decoded as black, because the shader rounded the packed integer past what an `f32` holds. Glow, shimmer, mesh gradients and sparkles now keep white.
 
+### Fixes
+
+- A node's own outer shadows are no longer cut away by its own `ClipRounded`. Rounded menus, popovers, hover cards and toasts were drawing their shadows entirely inside themselves, so none showed; the clip still shapes the node's content and its children's shadows.
+- Toast stacks leave 12 points of clear room around their toasts so each toast's shadow isn't cut off by the stack. The toasts sit where they did; the stack itself is 24 points wider and taller.
+
 ### Breaking changes
 
+- `ui::UiTheme` gains a `lighting` field; struct literals need it (or `..UiTheme::default()`).
 - `motion::Transition` gains `blur` and `dissolve` fields; struct literals need them (or build from `Transition::fade()`).
 - `motion::Prop` gains `Radius`, `Dissolve` and `Elevation`; exhaustive matches need arms for them.
 

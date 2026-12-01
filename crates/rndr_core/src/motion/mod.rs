@@ -62,8 +62,10 @@ mod color;
 mod curve;
 mod keyframes;
 mod scroll;
+mod sequence;
 mod stagger;
 mod track;
+mod velocity;
 
 use std::time::Duration;
 
@@ -76,8 +78,12 @@ pub(crate) use scroll::{
     release as scroll_release,
 };
 pub use scroll::{is_scrolling, scroll_by, scroll_to, ScrollPhysics};
+pub use sequence::{
+    cancel_sequence, is_sequencing, sequence, Sequence, SequenceFinished, SequenceId, Step,
+};
 pub use stagger::{stagger_animate, stagger_enter, stagger_exit, Stagger, StaggerFrom};
 use track::{Eps, Lane};
+pub use velocity::VelocityTracker;
 
 use crate::compose::{BackdropBlur, Blur, Opacity, Transform};
 use crate::decor::Corners;
@@ -588,7 +594,7 @@ pub fn is_animating(world: &World, entity: Entity) -> bool {
 pub fn animating(world: &World) -> bool {
     world
         .resource::<MotionClock>()
-        .is_some_and(|clock| clock.active + clock.scrolling > 0)
+        .is_some_and(|clock| clock.active + clock.scrolling > 0 || sequence::any(world))
         && crate::window::is_visible(world)
 }
 
@@ -923,6 +929,7 @@ pub(crate) fn step(world: &mut World) {
     }
     let now = now(world);
     let reduced = settings(world).reduced_motion;
+    sequence::advance(world, now);
     launch(world, now);
     for (entity, LayoutMotion(anim)) in world
         .query::<LayoutMotion>()

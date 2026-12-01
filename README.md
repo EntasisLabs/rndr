@@ -251,6 +251,8 @@ available, but observation still requires an explicit application-session opt-in
 | Combobox, hover cards and toasts | `cargo run -p rndr --example overlay_components --features ui` |
 | Built-in effects | `cargo run -p rndr --example fx_gallery --features ui` |
 | Staggered motion and rolling numbers | `cargo run -p rndr --example motion_choreo --features ui` |
+| Floating surfaces under the scene light | `cargo run -p rndr --example overlay_components --features ui -- --lit` |
+| Sequenced motion and a throwable puck | `cargo run -p rndr --example motion_sequence --features ui` |
 | Blur-replace, dissolve and corner morphs | `cargo run -p rndr --example transitions --features ui` |
 | Light-driven shadows and elevation | `cargo run -p rndr --example scene_light --features ui` |
 | Avatars, shortcut recorders and text areas | `cargo run -p rndr --example people_and_forms --features ui` |

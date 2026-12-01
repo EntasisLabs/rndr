@@ -187,8 +187,9 @@ pub(crate) fn styles(world: &mut World) {
         } else {
             Elevation::Overlay
         };
-        if let Some(shadow) = elevation.shadow(&theme) {
-            world.insert(root, Shadows(vec![shadow]));
+        let authored = elevation.shadow(&theme).map(|s| vec![s]);
+        if authored.is_some() {
+            crate::style::lift(world, root, elevation, authored, &theme);
         }
         if let Some(border) = elevation.border(&theme) {
             world.insert(root, border);

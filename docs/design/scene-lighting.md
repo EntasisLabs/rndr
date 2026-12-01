@@ -1,6 +1,6 @@
 # Scene lighting
 
-Status: L1 implemented (light-driven key and contact shadows, `light::Elevation`, `Prop::Elevation`, glass height). L2 is delivered by L1's contact shadow. L3 implemented for glass (`light::Emissive`, glows as emitters, `light::Emitters`); spill onto plain surfaces is not. L4 implemented by hoisting, not by a backdrop copy (see L4).
+Status: L1 implemented (light-driven key and contact shadows, `light::Elevation`, `Prop::Elevation`, glass height). L2 is delivered by L1's contact shadow. L3 implemented for glass (`light::Emissive`, glows as emitters, `light::Emitters`); spill onto plain surfaces is not. L4 implemented by hoisting, not by a backdrop copy (see L4). UI floating surfaces can opt into scene-lit shadows with `SurfaceLighting::Scene` (open question 2: authored stays the default for now).
 
 ## Why
 

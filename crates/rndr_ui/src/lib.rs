@@ -64,8 +64,8 @@ pub use surfaces::{
 };
 pub use theme_bridge::apply_theme_bridge;
 pub use tokens::{
-    Appearance, ColorPalette, Contrast, Density, Space, Token, TypeMetrics, TypeRamp, Typography,
-    UiTheme,
+    Appearance, ColorPalette, Contrast, Density, Space, SurfaceLighting, Token, TypeMetrics,
+    TypeRamp, Typography, UiTheme,
 };
 pub use window_controls::{window_controls, WindowControls};
 
