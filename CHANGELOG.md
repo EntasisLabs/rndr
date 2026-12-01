@@ -37,6 +37,14 @@
 - `physics::Draggable::scroll_handoff`: share drags with a scroll port inside. Pulling content back toward its start scrolls it first, then moves the draggable, even mid-gesture; pushing moves the draggable until it reaches its bounds, then a new drag scrolls the content. A drag handle also admits presses in shared content. Scroll ports ask the draggable before they move, so the outcome doesn't depend on system order.
 - `workspace_panes` example: dividers rest on thirds and the middle, and a terminal sheet peeks from the bottom; `--flick` writes a strip.
 
+### Canvas editor
+
+- `rndr_canvas_ui::chrome`: controls that float over the canvas, whiteboard style. A glass dock of tool icons along the bottom (the active tool marked), history and zoom bottom-left (with the zoom level, which resets to 100% on click, and zoom to fit), and a compact style panel top-right: colour and fill swatches, stroke and text sizes, and duplicate, delete, group, ungroup and arrange for a selection. The panel shows the selected object's style. A secondary click on the canvas selects what is under it and opens a context menu. Mount it over the container that holds the canvas slot; the canvas takes presses everywhere the controls aren't. The fixed `panels` remain.
+- `CanvasView::grid` draws a dot grid that stays evenly spaced as the camera zooms; `CanvasView::glide_to` moves the camera over a quarter second (zoom eased on a log scale), stopped by any user pan, zoom or press, and immediate under reduced motion. The zoom buttons and fit glide.
+- Trackpad and touch gestures over the canvas: pinch zooms about the pointer, two-finger pan moves the camera.
+- `OverlayTheme` gains `grid`.
+- The `canvas-editor` example uses the floating chrome; `--panels` shows the fixed toolbar and side panel.
+
 ### Live tuning
 
 - `ui::tune`: read named values where they are used, every frame, with `tune::number(world, name, default, range)` and `tune::toggle(world, name, default)`; the first read registers each one. `tune::set`, `tune::reset` and `tune::values` (`name = value` lines). `tune::TunePanel` lists every registered value as a slider with its value or a named switch, adding rows as values appear, with Copy values (to the clipboard, to paste back into code) and Reset. The `physics_forces` example tunes gravity, bounce, string length and motion blur live.
@@ -84,6 +92,7 @@
 
 - `ui::UiTheme` gains a `lighting` field; struct literals need it (or `..UiTheme::default()`).
 - `rndr_paint::SceneLayer` gains `smear`.
+- `rndr_canvas_ui::overlay::OverlayTheme` gains `grid`.
 - `split::SplitSashProps` and `panes::WorkspaceProps` gain `detents`, and `physics::Draggable` gains `scroll_handoff`; struct literals need them (or build from `new()`).
 - `motion::Transition` gains `blur` and `dissolve` fields; struct literals need them (or build from `Transition::fade()`).
 - `motion::Prop` gains `Radius`, `Dissolve` and `Elevation`; exhaustive matches need arms for them.

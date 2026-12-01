@@ -18,6 +18,8 @@ pub struct OverlayTheme {
     pub guide: Color,
     pub marquee_fill: Color,
     pub eraser: Color,
+    /// Dots of the background grid.
+    pub grid: Color,
 }
 
 impl Default for OverlayTheme {
@@ -37,6 +39,7 @@ impl OverlayTheme {
             guide: theme.color(Token::HuePink),
             marquee_fill: theme.color(Token::Accent).with_alpha(0.08),
             eraser: theme.color(Token::Secondary).with_alpha(0.35),
+            grid: theme.color(Token::Secondary).with_alpha(0.35),
         }
     }
 }

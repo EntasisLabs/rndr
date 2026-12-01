@@ -8,7 +8,7 @@ use crate::editor::{
 use crate::overlay::{paint_overlay, OverlayTheme};
 use crate::paint::{affine, paint_scene, EngineMeasure, ImageIds};
 use rndr_canvas::text::{EstimateMeasure, TextMeasure};
-use rndr_canvas::Vec2;
+use rndr_canvas::{Camera, Vec2};
 use rndr_core::{
     hit_test, platform_of, Color, CursorStyle, Entity, Input, LogicalKey, MotionWatch, NamedKey,
     Parent, PointerButton, PointerKind as CoreKind, Pointers, Rect, SurfaceSlot, World,
@@ -27,8 +27,12 @@ pub struct CanvasView {
     pub backdrop: Color,
     /// The [`SurfaceSlot`] id the canvas is laid out in.
     pub slot: u64,
+    /// Draw a dot grid under the scene that stays even as the camera zooms.
+    pub grid: bool,
     captured: bool,
     wheel: [f32; 2],
+    /// A camera move in progress: from, to, and its start in seconds.
+    glide: Option<(Camera, Camera, Option<f64>)>,
 }
 
 impl CanvasView {
@@ -39,9 +43,44 @@ impl CanvasView {
             overlay: OverlayTheme::default(),
             backdrop: rndr_ui::UiTheme::default().color(rndr_ui::Token::Canvas),
             slot,
+            grid: false,
             captured: false,
             wheel: [0.0, 0.0],
+            glide: None,
         }
+    }
+
+    /// Move the camera to `to` over a quarter second, easing in and out;
+    /// zoom changes evenly on a log scale so it never lurches. Any pan,
+    /// zoom or press by the user stops it where it is. Under reduced
+    /// motion it jumps.
+    pub fn glide_to(&mut self, to: Camera) {
+        self.glide = Some((self.editor.camera, to, None));
+    }
+
+    /// A camera move is in progress.
+    pub fn gliding(&self) -> bool {
+        self.glide.is_some()
+    }
+}
+
+/// Seconds a [`CanvasView::glide_to`] takes.
+const GLIDE: f64 = 0.25;
+
+fn glide_at(from: Camera, to: Camera, u: f64) -> Camera {
+    // Ease in and out; interpolate zoom in log space and keep the view
+    // centre's path straight by interpolating what the camera shows.
+    let e = u * u * (3.0 - 2.0 * u);
+    let zoom = (from.zoom.ln() + (to.zoom.ln() - from.zoom.ln()) * e).exp();
+    let mix = |a: f64, b: f64| a + (b - a) * e;
+    // Pan scales with zoom; blend pan per unit zoom so the motion reads as
+    // one camera move rather than a slide plus a separate zoom.
+    let px = mix(from.pan_x / from.zoom, to.pan_x / to.zoom) * zoom;
+    let py = mix(from.pan_y / from.zoom, to.pan_y / to.zoom) * zoom;
+    Camera {
+        pan_x: px,
+        pan_y: py,
+        zoom,
     }
 }
 
@@ -305,10 +344,53 @@ pub fn update(world: &mut World) {
         input.pointer = None;
         input.scroll = [0.0, 0.0];
     }
+    // Trackpad and touch gestures over the canvas: pinch zooms about the
+    // pointer, a two-finger pan moves the camera.
+    let pointer = world.resource::<Input>().map(|i| i.pointer.position);
+    let over = pointer.is_some_and(|p| rect.contains(p[0], p[1]) && !covered(world, slot, p));
+    let gestures: Vec<rndr_core::Gesture> = if over || captured {
+        rndr_core::events::<rndr_core::Gesture>(world).to_vec()
+    } else {
+        Vec::new()
+    };
+    let now = world
+        .resource::<rndr_core::Time>()
+        .map_or(0.0, |t| t.now.as_secs_f64());
+    let reduced = rndr_core::motion::reduced_motion(world);
     let measure = measure(world);
     let Some(view) = world.resource_mut::<CanvasView>() else {
         return;
     };
+    let anchor = pointer.map_or(
+        Vec2::new(f64::from(rect.w) / 2.0, f64::from(rect.h) / 2.0),
+        |p| Vec2::new(f64::from(p[0] - rect.x), f64::from(p[1] - rect.y)),
+    );
+    let user_moved = !gestures.is_empty()
+        || input.scroll != [0.0, 0.0]
+        || view.wheel != [0.0, 0.0]
+        || input.pointer.as_ref().is_some_and(|p| p.pressed);
+    if user_moved {
+        view.glide = None;
+    }
+    for g in &gestures {
+        let mut camera = view.editor.camera;
+        if g.pinch.is_finite() && g.pinch > 0.0 && g.pinch != 1.0 {
+            camera = camera.zoom_at(anchor, camera.zoom * f64::from(g.pinch));
+        }
+        camera.pan_x += f64::from(g.pan[0]);
+        camera.pan_y += f64::from(g.pan[1]);
+        view.editor.camera = camera;
+    }
+    if let Some((from, to, start)) = view.glide {
+        let t0 = start.unwrap_or(now);
+        let u = if reduced {
+            1.0
+        } else {
+            ((now - t0) / GLIDE).clamp(0.0, 1.0)
+        };
+        view.editor.camera = glide_at(from, to, u);
+        view.glide = (u < 1.0).then_some((from, to, Some(t0)));
+    }
     let wheel = std::mem::take(&mut view.wheel);
     input.scroll[0] += wheel[0];
     input.scroll[1] += wheel[1];
@@ -359,6 +441,9 @@ impl CanvasPainter for ViewPainter {
                 FillRule::NonZero,
             );
         }
+        if view.grid {
+            paint_grid(canvas, camera, rect, view.overlay.grid);
+        }
         paint_scene(
             canvas,
             world,
@@ -368,4 +453,37 @@ impl CanvasPainter for ViewPainter {
         );
         paint_overlay(canvas, &view.editor, measure.as_ref(), &view.overlay);
     }
+}
+
+/// Dots every 20 scene points, or a multiple of that so they stay at least
+/// 12 points apart on screen, across the visible part of the slot.
+fn paint_grid(canvas: &mut Canvas, camera: Camera, rect: Rect, color: Color) {
+    if color.a <= 0.0 || !camera.zoom.is_finite() || camera.zoom <= 0.0 {
+        return;
+    }
+    let mut step = 20.0;
+    while step * camera.zoom < 12.0 {
+        step *= 2.0;
+    }
+    let a = camera.view_to_scene(Vec2::new(0.0, 0.0));
+    let b = camera.view_to_scene(Vec2::new(f64::from(rect.w), f64::from(rect.h)));
+    let (x0, x1) = ((a.x / step).floor() as i64, (b.x / step).ceil() as i64);
+    let (y0, y1) = ((a.y / step).floor() as i64, (b.y / step).ceil() as i64);
+    if (x1 - x0) * (y1 - y0) > 20_000 {
+        return;
+    }
+    // One screen point across, whatever the zoom.
+    let r = (0.9 / camera.zoom) as f32;
+    let mut path = Path::builder();
+    for gy in y0..=y1 {
+        for gx in x0..=x1 {
+            let (x, y) = ((gx as f64 * step) as f32, (gy as f64 * step) as f32);
+            path.move_to([x - r, y - r])
+                .line_to([x + r, y - r])
+                .line_to([x + r, y + r])
+                .line_to([x - r, y + r])
+                .close();
+        }
+    }
+    canvas.fill(path.build(), color, FillRule::NonZero);
 }

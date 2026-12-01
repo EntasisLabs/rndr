@@ -1,4 +1,5 @@
 //! Paint and edit `rndr_canvas` documents.
+pub mod chrome;
 pub mod editor;
 pub mod overlay;
 pub mod paint;

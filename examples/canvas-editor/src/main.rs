@@ -1,15 +1,18 @@
-//! An editable canvas: tools on top, layers and style on the right.
+//! An editable canvas with controls floating over it: tools in a dock
+//! along the bottom, history and zoom bottom-left, style top-right, and a
+//! context menu on right-click. Pinch or scroll to move around.
 //!
 //! ```text
 //! cargo run -p canvas-editor                 # sample board in memory
 //! cargo run -p canvas-editor -- ./boards     # FsStore folder, document "board"
 //! cargo run -p canvas-editor -- --export out.png
+//! cargo run -p canvas-editor -- --panels     # fixed toolbar and side panel
 //! ```
 
 use rndr_canvas::*;
 use rndr_canvas_ui::editor::CanvasEditor;
-use rndr_canvas_ui::panels;
 use rndr_canvas_ui::view::{self, CanvasView};
+use rndr_canvas_ui::{chrome, panels};
 use rndr_core::{
     set_parent, take_action_intents, App, Layout, LogicalSize, Schedule, Scroll, Size, SurfaceSlot,
     TextEngine, Viewport, WindowConfig, World,
@@ -164,6 +167,47 @@ fn open_store(args: &[String]) -> Arc<dyn CanvasStore + Send + Sync> {
     store
 }
 
+/// The canvas filling the window, with the chrome floating over it.
+fn floating(store: Arc<dyn CanvasStore + Send + Sync>) -> App {
+    let mut app = App::new();
+    let engine: Arc<dyn TextEngine> = Arc::new(rndr_render::ParleyText::bundled());
+    app.world_mut().insert_resource(engine);
+    app.add_plugin(UiPlugin);
+    apply_theme_bridge(app.world_mut(), UiTheme::default());
+    app.world_mut()
+        .insert_resource(Viewport::new(WIDTH, HEIGHT));
+    let world = app.world_mut();
+    let stage = world.spawn((Layout {
+        width: Size::Fill,
+        height: Size::Fill,
+        ..Layout::column()
+    },));
+    let slot = world.spawn((
+        Layout {
+            width: Size::Fill,
+            height: Size::Fill,
+            min_width: 0.0,
+            min_height: 0.0,
+            ..Layout::column()
+        },
+        SurfaceSlot { id: SLOT },
+    ));
+    set_parent(world, slot, stage);
+    let editor = CanvasEditor::open(store, "board").expect("open board");
+    view::install(world, CanvasView::new(editor, SLOT));
+    chrome::mount(world, stage);
+    app.add_system_front(Schedule::Input, view::take_wheel);
+    app.add_system(Schedule::Update, |world: &mut World| {
+        for request in take_action_intents(world) {
+            chrome::dispatch(world, &request);
+        }
+        chrome::drive(world);
+        view::update(world);
+        chrome::refresh(world);
+    });
+    app
+}
+
 fn app(store: Arc<dyn CanvasStore + Send + Sync>) -> App {
     let mut app = App::new();
     let engine: Arc<dyn TextEngine> = Arc::new(rndr_render::ParleyText::bundled());
@@ -226,8 +270,12 @@ fn app(store: Arc<dyn CanvasStore + Send + Sync>) -> App {
     app
 }
 
-fn export(path: &str) -> Result<(), Box<dyn std::error::Error>> {
-    let mut app = app(open_store(&[]));
+fn export(path: &str, fixed: bool) -> Result<(), Box<dyn std::error::Error>> {
+    let mut app = if fixed {
+        app(open_store(&[]))
+    } else {
+        floating(open_store(&[]))
+    };
     if let Some(v) = app.world_mut().resource_mut::<CanvasView>() {
         v.editor.camera = Camera {
             pan_x: 20.0,
@@ -259,13 +307,18 @@ fn main() {
         .position(|a| a == "--export")
         .and_then(|i| args.get(i + 1))
     {
-        if let Err(err) = export(path) {
+        if let Err(err) = export(path, args.iter().any(|a| a == "--panels")) {
             eprintln!("export: {err}");
             std::process::exit(1);
         }
         return;
     }
-    let mut app = app(open_store(&args));
+    let store = open_store(&args);
+    let mut app = if args.iter().any(|a| a == "--panels") {
+        app(store)
+    } else {
+        floating(store)
+    };
     app.world_mut().insert_resource(WindowConfig {
         title: "Canvas editor".into(),
         size: LogicalSize {

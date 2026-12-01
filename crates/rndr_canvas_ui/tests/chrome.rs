@@ -1,0 +1,220 @@
+//! Floating chrome: tools, swatches, glided zoom, pinch, and the context
+//! menu, driven through a full app.
+use std::sync::Arc;
+use std::time::Duration;
+
+use rndr_canvas::*;
+use rndr_canvas_ui::chrome;
+use rndr_canvas_ui::editor::{CanvasEditor, Tool};
+use rndr_canvas_ui::view::{self, CanvasView};
+use rndr_core::{
+    access_id, access_tree, send, set_parent, take_action_intents, try_activate, AccessRole,
+    Entity, Gesture, GesturePhase, Input, Layout, Pointer, Schedule, SecondaryPress, Sim, Size,
+    SurfaceSlot, Viewport, World,
+};
+use rndr_ui::UiPlugin;
+
+fn board() -> Scene {
+    let note = Node::new(
+        "note",
+        Content::Shape {
+            shape: ShapeKind::Rectangle,
+            fill: "#ffd166".into(),
+            stroke: "#1e1e1e".into(),
+            stroke_width: 2.0,
+            line: None,
+        },
+        Transform {
+            x: 100.0,
+            y: 100.0,
+            width: 120.0,
+            height: 80.0,
+            rotation: 0.0,
+        },
+    );
+    Scene {
+        nodes: vec![note],
+        ..Scene::default()
+    }
+}
+
+fn sim() -> (Sim, Entity) {
+    let store = Arc::new(MemoryStore::new());
+    store
+        .create(CreateRequest {
+            id: "board".into(),
+            title: "Board".into(),
+            scene: board(),
+        })
+        .unwrap();
+    let mut sim = Sim::new();
+    sim.app.add_plugin(UiPlugin);
+    sim.world().insert_resource(Viewport::new(1000.0, 700.0));
+    let world = sim.world();
+    let stage = world.spawn((Layout {
+        width: Size::Fill,
+        height: Size::Fill,
+        ..Layout::column()
+    },));
+    let slot = world.spawn((
+        Layout {
+            width: Size::Fill,
+            height: Size::Fill,
+            ..Layout::column()
+        },
+        SurfaceSlot { id: 1 },
+    ));
+    set_parent(world, slot, stage);
+    let editor = CanvasEditor::open(store, "board").unwrap();
+    view::install(world, CanvasView::new(editor, 1));
+    chrome::mount(world, stage);
+    sim.app.add_system_front(Schedule::Input, view::take_wheel);
+    sim.app.add_system(Schedule::Update, |world: &mut World| {
+        for request in take_action_intents(world) {
+            chrome::dispatch(world, &request);
+        }
+        chrome::drive(world);
+        view::update(world);
+        chrome::refresh(world);
+    });
+    sim.update();
+    sim.update();
+    (sim, slot)
+}
+
+fn run(sim: &mut Sim, frames: usize) {
+    for _ in 0..frames {
+        sim.advance(Duration::from_millis(16));
+        sim.update();
+    }
+}
+
+fn named(sim: &mut Sim, name: &str, role: AccessRole) -> Entity {
+    let id = access_tree(sim.world())
+        .nodes
+        .into_iter()
+        .find(|n| n.name == name && n.role == role)
+        .unwrap_or_else(|| panic!("no {role:?} named {name}"))
+        .id;
+    sim.world()
+        .entities_with::<Layout>()
+        .into_iter()
+        .find(|e| access_id(*e) == id)
+        .expect("entity")
+}
+
+fn view(sim: &mut Sim) -> &CanvasView {
+    sim.world().resource::<CanvasView>().unwrap()
+}
+
+#[test]
+fn the_dock_picks_tools_and_shows_the_active_one() {
+    let (mut s, _) = sim();
+    assert!(view(&mut s).grid, "the dot grid is on");
+    let rect = named(&mut s, "Rectangle (R)", AccessRole::Button);
+    try_activate(s.world(), rect);
+    run(&mut s, 2);
+    assert_eq!(view(&mut s).editor.tool(), Tool::Rectangle);
+    let selected = s.world().get::<rndr_core::SelectedState>(rect).unwrap().0;
+    assert!(selected, "the active tool is marked");
+}
+
+#[test]
+fn a_swatch_recolours_the_selection() {
+    let (mut s, _) = sim();
+    s.world()
+        .resource_mut::<CanvasView>()
+        .unwrap()
+        .editor
+        .select(&["note".into()]);
+    run(&mut s, 2);
+    let red = named(&mut s, "Red", AccessRole::Button);
+    try_activate(s.world(), red);
+    run(&mut s, 2);
+    let nodes = view(&mut s).editor.nodes();
+    match &nodes[0].content {
+        Content::Shape { stroke, .. } => assert_eq!(stroke, "#e03131"),
+        other => panic!("{other:?}"),
+    }
+    let red = named(&mut s, "Red", AccessRole::Button);
+    assert!(s.world().get::<rndr_core::SelectedState>(red).unwrap().0);
+}
+
+#[test]
+fn zoom_buttons_glide_the_camera() {
+    let (mut s, _) = sim();
+    let zoom_in = named(&mut s, "Zoom in", AccessRole::Button);
+    try_activate(s.world(), zoom_in);
+    run(&mut s, 2);
+    let mid = view(&mut s).editor.camera.zoom;
+    assert!(mid > 1.0 && mid < 1.25, "on its way: {mid}");
+    assert!(view(&mut s).gliding());
+    run(&mut s, 30);
+    assert!((view(&mut s).editor.camera.zoom - 1.25).abs() < 1e-6);
+    assert!(!view(&mut s).gliding());
+    let reset = named(&mut s, "Reset zoom to 100%", AccessRole::Button);
+    try_activate(s.world(), reset);
+    run(&mut s, 30);
+    assert!((view(&mut s).editor.camera.zoom - 1.0).abs() < 1e-6);
+}
+
+#[test]
+fn a_pinch_over_the_canvas_zooms_about_the_pointer() {
+    let (mut s, _) = sim();
+    s.world().resource_mut::<Input>().unwrap().pointer = Pointer {
+        position: [400.0, 300.0],
+        ..Pointer::default()
+    };
+    let before = view(&mut s).editor.camera;
+    let under = before.view_to_scene(Vec2::new(400.0, 300.0));
+    send(
+        s.world(),
+        Gesture {
+            phase: GesturePhase::Changed,
+            pinch: 1.5,
+            rotation: 0.0,
+            pan: [0.0, 0.0],
+        },
+    );
+    s.update();
+    let after = view(&mut s).editor.camera;
+    assert!((after.zoom - before.zoom * 1.5).abs() < 1e-6);
+    let still = after.scene_to_view(under);
+    assert!((still.x - 400.0).abs() < 1e-3 && (still.y - 300.0).abs() < 1e-3);
+}
+
+#[test]
+fn a_secondary_click_selects_and_offers_actions() {
+    let (mut s, slot) = sim();
+    // The note is at 100..220 scene; the camera starts at the origin.
+    send(
+        s.world(),
+        SecondaryPress {
+            entity: slot,
+            at: [150.0, 130.0],
+            keyboard: false,
+        },
+    );
+    s.update();
+    assert_eq!(view(&mut s).editor.selection(), &["note".to_string()]);
+    run(&mut s, 2);
+    // Pick Duplicate from the open menu, not the style panel's button.
+    let ids: Vec<u64> = access_tree(s.world())
+        .nodes
+        .into_iter()
+        .filter(|n| n.name == "Duplicate")
+        .map(|n| n.id)
+        .collect();
+    let duplicate = s
+        .world()
+        .entities_with::<Layout>()
+        .into_iter()
+        .find(|e| {
+            ids.contains(&access_id(*e))
+                && rndr_core::ancestor_with::<rndr_core::AnchoredPopup>(s.app.world(), *e).is_some()
+        })
+        .expect("menu item");
+    try_activate(s.world(), duplicate);
+    run(&mut s, 3);
+    assert_eq!(view(&mut s).editor.nodes().len(), 2, "duplicated");
+}
