@@ -162,7 +162,7 @@ fn container(world: &mut World, parent: Entity, layout: Layout, at: Absolute) ->
 fn plain(world: &mut World, parent: Entity) -> Entity {
     let e = world.spawn((
         Layout {
-            gap: 4.0,
+            gap: rndr_ui::Space::X4.points(),
             ..Layout::row()
         },
         Align {
@@ -180,7 +180,7 @@ fn row(world: &mut World, parent: Entity, id: u64, available: f32) -> Entity {
         Ok(h) => h.root,
         Err(_) => {
             let e = world.spawn((Layout {
-                gap: 4.0,
+                gap: rndr_ui::Space::X4.points(),
                 ..Layout::row()
             },));
             set_parent(world, e, parent);
@@ -231,8 +231,8 @@ pub fn mount(world: &mut World, stage: Entity) {
     world.insert(band, Align::center());
     world.insert(band, PointerPassThrough);
     let dock = world.spawn((Layout {
-        padding: 6.0,
-        gap: 2.0,
+        padding: 6.0, // design-lint: Dock inset matching its 14-point glass corner.
+        gap: rndr_ui::Space::X2.points(),
         ..Layout::row()
     },));
     set_parent(world, dock, band);
@@ -250,8 +250,8 @@ pub fn mount(world: &mut World, stage: Entity) {
         world,
         stage,
         Layout {
-            padding: 6.0,
-            gap: 2.0,
+            padding: 6.0, // design-lint: Same inset as the tool dock.
+            gap: rndr_ui::Space::X2.points(),
             ..Layout::row()
         },
         Absolute {
@@ -279,7 +279,7 @@ pub fn mount(world: &mut World, stage: Entity) {
         world,
         stage,
         Layout {
-            padding: 4.0,
+            padding: rndr_ui::Space::X4.points(),
             ..Layout::row()
         },
         Absolute {
@@ -304,8 +304,8 @@ pub fn mount(world: &mut World, stage: Entity) {
         stage,
         Layout {
             width: Size::Px(248.0),
-            padding: 12.0,
-            gap: 8.0,
+            padding: rndr_ui::Space::X12.points(),
+            gap: rndr_ui::Space::X8.points(),
             ..Layout::column()
         },
         Absolute {
@@ -983,15 +983,15 @@ fn open_rename(world: &mut World) {
     );
     if let Some(layout) = world.get_mut::<Layout>(overlay.root) {
         layout.width = Size::Px(240.0);
-        layout.padding = 12.0;
-        layout.gap = 6.0;
+        layout.padding = rndr_ui::Space::X12.points();
+        layout.gap = 6.0; // design-lint: Caption-to-field spacing of the page name popover.
     }
     caption(world, overlay.root, "Page name");
     let field = world.spawn((
         Layout {
             width: Size::Fill,
             min_height: 32.0,
-            padding: 8.0,
+            padding: rndr_ui::Space::X8.points(),
             ..Layout::column()
         },
         Label::new(name.clone()),

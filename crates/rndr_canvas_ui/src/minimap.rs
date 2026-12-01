@@ -291,7 +291,7 @@ pub fn paint_marks(canvas: &mut Canvas, projection: &Projection, marks: &[(Vec2,
                 Path::ellipse([x, y], [3.0, 3.0]),
                 *color,
                 FillRule::NonZero,
-                Color::rgba(1.0, 1.0, 1.0, 1.0),
+                Color::WHITE,
                 Stroke::solid(1.0),
             );
         }

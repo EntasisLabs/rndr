@@ -262,7 +262,7 @@ impl Sheet {
                     height: Size::Px(5.0),
                     ..Layout::column()
                 },
-                Radius(2.5),
+                Radius(2.5), // design-lint: Fully rounded 5-point grabber pill.
                 UiRecipe(UiStyle {
                     background: Some(Token::StrongStroke.into()),
                     ..Default::default()

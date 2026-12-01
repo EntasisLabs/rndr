@@ -1436,7 +1436,7 @@ pub(crate) fn styles(world: &mut World) {
                     _ => 0.0,
                 };
                 wash(world, tab, &theme, tint);
-                world.insert(tab, Radius(8.0));
+                world.insert(tab, Radius(crate::Corner::Group.points()));
             } else {
                 paint(world, tab, &theme, token);
                 world.remove::<Radius>(tab);
@@ -1483,7 +1483,7 @@ pub(crate) fn styles(world: &mut World) {
                     },
                 );
                 if clear {
-                    world.insert(slot.indicator, Radius(1.0));
+                    world.insert(slot.indicator, Radius(1.0)); // design-lint: Rounded ends of the thin selection indicator.
                 } else {
                     world.remove::<Radius>(slot.indicator);
                 }
@@ -2119,7 +2119,8 @@ fn wash(world: &mut World, entity: Entity, theme: &UiTheme, alpha: f32) {
         entity,
         crate::UiRecipe(crate::UiStyle {
             background: Some(crate::UiColor::Explicit(
-                theme.color(Token::Text).with_alpha(alpha), // design-lint: Glass tab wash at a computed coverage.
+                // design-lint: Glass tab wash at a computed coverage.
+                theme.color(Token::Text).with_alpha(alpha),
             )),
             ..crate::UiStyle::default()
         }),

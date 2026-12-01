@@ -312,7 +312,7 @@ pub fn paint_peers(
             Path::polygon(&arrow),
             color,
             FillRule::NonZero,
-            Color::rgba(1.0, 1.0, 1.0, 1.0),
+            Color::WHITE,
             Stroke::solid(1.5),
         );
         if peer.name.is_empty() {
@@ -352,7 +352,7 @@ pub fn paint_peers(
                 spans: Vec::new(),
                 max_width: f32::INFINITY,
                 origin: [pill.x + 6.0, pill.y + 3.0],
-                color: Color::rgba(1.0, 1.0, 1.0, 1.0),
+                color: Color::WHITE,
             },
         );
     }

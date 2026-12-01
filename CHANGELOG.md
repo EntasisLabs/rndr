@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.8.0
+
+Workspace 0.8.0. The same sixteen crates publish in the same order as 0.7.0. This release breaks some public APIs; see [Breaking changes](#breaking-changes). Minimum Rust version remains **1.95**. 0.8.0 is a 0.y release, not a 1.0 stability promise.
 
 ### Scene light
 
@@ -90,31 +92,6 @@
 - `fx::Aurora` draws three rippling curtains of light with soft, irregular rays that fade as they rise, over a node's fill. `fx::Sparkles` draws twinkling four-point stars on a jittered grid over a node and its children, with a density per 100×100 points and a size. Both follow rounded corners and hold still under reduced motion.
 - Fix: pure white (`0xFFFFFF`) in a built-in effect decoded as black, because the shader rounded the packed integer past what an `f32` holds. Glow, shimmer, mesh gradients and sparkles now keep white.
 
-### Fixes
-
-- `PointerPassThrough` lets hit testing pass through a clear container while still reaching its children; the toast stack uses it, so its margin and the gaps between toasts no longer swallow presses meant for the app.
-- Modal dialogs dim what's behind them with the theme's scrim, drawn as a spread shadow under the dialog so it fades with it; menus and popovers don't.
-- Drop targets are found where layout places them, not where a transient offset draws them, so a list that slides items aside under the pointer doesn't chase it.
-- A moved, blurred or filtered node's shadow was clipped by its parent at the node's unmoved position, so a lifted card or sheet near an edge lost part of its shadow. The parent's clip now applies once, through the node's layer, after the move.
-- A node's own outer shadows are no longer cut away by its own `ClipRounded`. Rounded menus, popovers, hover cards and toasts were drawing their shadows entirely inside themselves, so none showed; the clip still shapes the node's content and its children's shadows.
-- Toast stacks leave 12 points of clear room around their toasts so each toast's shadow isn't cut off by the stack. The toasts sit where they did; the stack itself is 24 points wider and taller.
-
-### Breaking changes
-
-- `ui::UiTheme` gains a `lighting` field; struct literals need it (or `..UiTheme::default()`).
-- `rndr_paint::SceneLayer` gains `smear`.
-- `rndr_canvas_ui::overlay::OverlayTheme` gains `grid`, `laser` and `minimap`, and `editor::Overlay` gains `laser`.
-- `rndr_canvas::ShapeKind` gains `Triangle`, `Diamond`, `Star` and `Hexagon`, and `rndr_canvas_ui::editor::Tool` gains those plus `Highlighter` and `Laser` (`Tool::ALL` now has 16); exhaustive matches need arms. `chrome::ChromeAction` gains `MoreShapes`, `Copy`, `Cut`, `Paste`, `Minimap`, `Pages`, `Page`, `AddPage`, `DeletePage`, `RenamePage`, `MovePageUp` and `MovePageDown`. Older readers reject scenes that use the new shapes.
-- `rndr_canvas::Line` gains `start_binding`, `end_binding` and `bend` and is no longer `Copy`; build it with `Line::new` and struct update. `LineGeometry` gains `bend`, and `HandleKind` gains `Bend`. Scenes without bindings or bends serialise as before; ones that use them carry the new fields, which older readers reject.
-- `rndr_canvas::Scene` gains `pages` and `Node` gains `page`; struct literals need them (or `..Scene::default()` and `Node::new`). `Operation` gains `SetPages`. Scenes that use pages are not readable by readers without them.
-- `split::SplitSashProps` and `panes::WorkspaceProps` gain `detents`, and `physics::Draggable` gains `scroll_handoff`; struct literals need them (or build from `new()`).
-- `motion::Transition` gains `blur` and `dissolve` fields; struct literals need them (or build from `Transition::fade()`).
-- `motion::Prop` gains `Radius`, `Dissolve` and `Elevation`; exhaustive matches need arms for them.
-
-## 0.8.0
-
-Workspace 0.8.0. The same sixteen crates publish in the same order as 0.7.0. This release breaks some public APIs; see [Breaking changes](#breaking-changes-1). Minimum Rust version remains **1.95**. 0.8.0 is a 0.y release, not a 1.0 stability promise.
-
 ### Gradient borders
 
 - `BorderGradient` paints an entity's border with a `Gradient` instead of one colour. The ring comes from its `BorderSides` (per-side widths and dash kept) or its `Border` width, follows `Corners`/`Radius` and corner smoothing, and the gradient spans the box, so linear gradients run edge to edge. Only the ring is painted; layout and hit testing are unchanged.
@@ -175,11 +152,26 @@ Workspace 0.8.0. The same sixteen crates publish in the same order as 0.7.0. Thi
 
 ### Fixes
 
+- `PointerPassThrough` lets hit testing pass through a clear container while still reaching its children; the toast stack uses it, so its margin and the gaps between toasts no longer swallow presses meant for the app.
+- Modal dialogs dim what's behind them with the theme's scrim, drawn as a spread shadow under the dialog so it fades with it; menus and popovers don't.
+- Drop targets are found where layout places them, not where a transient offset draws them, so a list that slides items aside under the pointer doesn't chase it.
+- A moved, blurred or filtered node's shadow was clipped by its parent at the node's unmoved position, so a lifted card or sheet near an edge lost part of its shadow. The parent's clip now applies once, through the node's layer, after the move.
+- A node's own outer shadows are no longer cut away by its own `ClipRounded`. Rounded menus, popovers, hover cards and toasts were drawing their shadows entirely inside themselves, so none showed; the clip still shapes the node's content and its children's shadows.
+- Toast stacks leave 12 points of clear room around their toasts so each toast's shadow isn't cut off by the stack. The toasts sit where they did; the stack itself is 24 points wider and taller.
 - Content inside a transformed node draws and hit-tests where the transform puts it. Layout clipped a transformed subtree against ancestors in untransformed space, and the renderer baked it into a viewport-sized target before transforming, so anything whose layout position was off screen vanished even when the transform moved it into view.
 - Translucent paths blend their alpha once. Paths render into an offscreen target that holds premultiplied color, and its composite applied alpha a second time, so a path at 45% alpha looked like about 20%. Progress-ring tracks, canvas fills and other translucent vector paint now match a quad of the same color. Layer, blur and backdrop composites share the fix.
 
 ### Breaking changes
 
+- `ui::UiTheme` gains a `lighting` field; struct literals need it (or `..UiTheme::default()`).
+- `rndr_paint::SceneLayer` gains `smear`.
+- `rndr_canvas_ui::overlay::OverlayTheme` gains `grid`, `laser` and `minimap`, and `editor::Overlay` gains `laser`.
+- `rndr_canvas::ShapeKind` gains `Triangle`, `Diamond`, `Star` and `Hexagon`, and `rndr_canvas_ui::editor::Tool` gains those plus `Highlighter` and `Laser` (`Tool::ALL` now has 16); exhaustive matches need arms. `chrome::ChromeAction` gains `MoreShapes`, `Copy`, `Cut`, `Paste`, `Minimap`, `Pages`, `Page`, `AddPage`, `DeletePage`, `RenamePage`, `MovePageUp` and `MovePageDown`. Older readers reject scenes that use the new shapes.
+- `rndr_canvas::Line` gains `start_binding`, `end_binding` and `bend` and is no longer `Copy`; build it with `Line::new` and struct update. `LineGeometry` gains `bend`, and `HandleKind` gains `Bend`. Scenes without bindings or bends serialise as before; ones that use them carry the new fields, which older readers reject.
+- `rndr_canvas::Scene` gains `pages` and `Node` gains `page`; struct literals need them (or `..Scene::default()` and `Node::new`). `Operation` gains `SetPages`. Scenes that use pages are not readable by readers without them.
+- `split::SplitSashProps` and `panes::WorkspaceProps` gain `detents`, and `physics::Draggable` gains `scroll_handoff`; struct literals need them (or build from `new()`).
+- `motion::Transition` gains `blur` and `dissolve` fields; struct literals need them (or build from `Transition::fade()`).
+- `motion::Prop` gains `Radius`, `Dissolve` and `Elevation`; exhaustive matches need arms for them.
 - `Gradient` has a `Conic` variant, and `rndr_paint::QuadKind` has `Conic` and `RingBand`; exhaustive matches need arms for them.
 - `rndr_paint::BackdropOp` is `Clone` but no longer `Copy`, and gains `filters`; `SceneLayer` gains `filters`. Struct literals need the new field (`SceneLayer` has `..Default::default()`).
 - `MarkdownTheme` gains `type_name`, `function`, `meta` and `deleted` colours; struct literals need them.
@@ -187,7 +179,7 @@ Workspace 0.8.0. The same sixteen crates publish in the same order as 0.7.0. Thi
 
 ## 0.7.0
 
-Workspace 0.7.0. The same sixteen crates publish in the same order as 0.6.0. This release breaks some public APIs; see [Breaking changes](#breaking-changes-2). Minimum Rust version remains **1.95**. 0.7.0 is a 0.y release, not a 1.0 stability promise.
+Workspace 0.7.0. The same sixteen crates publish in the same order as 0.6.0. This release breaks some public APIs; see [Breaking changes](#breaking-changes-1). Minimum Rust version remains **1.95**. 0.7.0 is a 0.y release, not a 1.0 stability promise.
 
 ### Glass components
 

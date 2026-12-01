@@ -711,7 +711,7 @@ fn draw(
             match &state.props.pane_appearance {
                 Some(face) => {
                     world.insert(strip.root, *face);
-                    world.insert(strip.root, Radius(14.0));
+                    world.insert(strip.root, Radius(14.0)); // design-lint: Glass pane strip corner, concentric with its panes.
                     world.insert(strip.root, CornerSmoothing::CONTINUOUS);
                 }
                 None => {
