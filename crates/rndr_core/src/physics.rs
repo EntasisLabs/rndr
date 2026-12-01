@@ -1299,8 +1299,7 @@ fn wake(world: &mut World, now: f64) {
             continue;
         };
         let x = offset(world, entity).map(f64::from);
-        let a = unsupported(&body, x, acceleration(world, entity, x, [0.0; 2]));
-        if a[0].hypot(a[1]) > REST_FORCE {
+        if !held_up(world, entity, &body, x) {
             world.insert(
                 entity,
                 Stepped {
@@ -1379,28 +1378,74 @@ fn pull(world: &mut World, t: f64) {
         for hit in hits {
             crate::event::send(world, hit);
         }
-        let held = unsupported(&body, s.x, acceleration(world, entity, s.x, [0.0; 2]));
-        if s.v[0].hypot(s.v[1]) < REST_SPEED && held[0].hypot(held[1]) < REST_FORCE {
-            world.remove::<Stepped>(entity);
-            // Resting against a wall it is pressed into: sit on it exactly.
-            let pressed = acceleration(world, entity, s.x, [0.0; 2]);
-            for i in 0..2 {
-                if let Some((lo, hi)) = walls_of(&body, i) {
-                    if s.x[i] >= hi - 0.5 && pressed[i] > 0.0 {
-                        s.x[i] = hi;
-                    } else if s.x[i] <= lo + 0.5 && pressed[i] < 0.0 {
-                        s.x[i] = lo;
-                    }
+        world.insert(entity, s);
+    }
+}
+
+/// Whether forces on `entity` at offset `x` are held back: by walls it
+/// rests against, or by a solid it is pressed into.
+fn held_up(world: &World, entity: Entity, body: &Body, x: [f64; 2]) -> bool {
+    let free = unsupported(body, x, acceleration(world, entity, x, [0.0; 2]));
+    let force = free[0].hypot(free[1]);
+    if force < REST_FORCE {
+        return true;
+    }
+    let dir = [(free[0] / force) as f32, (free[1] / force) as f32];
+    rests_on(world, entity, dir)
+}
+
+/// A solid under the same parent lies just beyond `entity` along `dir`.
+fn rests_on(world: &World, entity: Entity, dir: [f32; 2]) -> bool {
+    let t = motion::clock_seconds_now(world);
+    let Some(mut probe) = solid(world, entity, t) else {
+        return false;
+    };
+    probe.center[0] += dir[0];
+    probe.center[1] += dir[1];
+    world.entities_with::<Collider>().into_iter().any(|other| {
+        other != entity
+            && solid(world, other, t).is_some_and(|o| {
+                o.parent == probe.parent
+                    && manifold(&probe, &o)
+                        .is_some_and(|(n, _)| n[0] * dir[0] + n[1] * dir[1] > 0.5)
+            })
+    })
+}
+
+/// Put to sleep bodies under forces that are slow and held up, after this
+/// sub-step's contacts have had their say.
+fn rest(world: &mut World) {
+    for entity in world.entities_with::<Stepped>() {
+        let (Some(mut s), Some(body)) = (
+            world.get::<Stepped>(entity).copied(),
+            world.get::<Body>(entity).copied(),
+        ) else {
+            continue;
+        };
+        // A body held up still picks up a step or two of its force before
+        // contacts take it back; that much speed is still rest.
+        let a = acceleration(world, entity, s.x, [0.0; 2]);
+        let still = REST_SPEED.max(a[0].hypot(a[1]) * SUBSTEP * 2.0);
+        if s.v[0].hypot(s.v[1]) >= still || !held_up(world, entity, &body, s.x) {
+            continue;
+        }
+        world.remove::<Stepped>(entity);
+        // Resting against a wall it is pressed into: sit on it exactly.
+        let pressed = acceleration(world, entity, s.x, [0.0; 2]);
+        for i in 0..2 {
+            if let Some((lo, hi)) = walls_of(&body, i) {
+                if s.x[i] >= hi - 0.5 && pressed[i] > 0.0 {
+                    s.x[i] = hi;
+                } else if s.x[i] <= lo + 0.5 && pressed[i] < 0.0 {
+                    s.x[i] = lo;
                 }
             }
-            for (i, prop) in [Prop::X, Prop::Y].into_iter().enumerate() {
-                motion::set(world, entity, prop, s.x[i] as f32);
-            }
-            let at = s.x.map(|v| v as f32);
-            crate::event::send(world, BodySettled { entity, offset: at });
-        } else {
-            world.insert(entity, s);
         }
+        for (i, prop) in [Prop::X, Prop::Y].into_iter().enumerate() {
+            motion::set(world, entity, prop, s.x[i] as f32);
+        }
+        let at = s.x.map(|v| v as f32);
+        crate::event::send(world, BodySettled { entity, offset: at });
     }
 }
 
@@ -1429,6 +1474,7 @@ fn simulate(world: &mut World, now: f64) {
         coast(world, t);
         pull(world, t);
         contacts(world, t);
+        rest(world);
     }
     sprung(world);
 }

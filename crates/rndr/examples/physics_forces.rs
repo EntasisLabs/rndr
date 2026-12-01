@@ -2,9 +2,8 @@
 //!
 //! - A badge hangs from a pin on a springy string. Drag the pin and the
 //!   badge swings after it; drag the badge and let go to set it swinging.
-//! - Blocks fall into a box and bounce to rest on the floor; throw one
-//!   back up, or into the others. (Bodies don't rest on each other yet:
-//!   stacking is not supported.)
+//! - Blocks fall into a box and stack. Pull one out from under the others
+//!   and the ones above it fall; throw one back up, or into the pile.
 //!
 //! Everything lifts while held and smears when it moves fast.
 //!
@@ -154,9 +153,15 @@ fn build() -> App {
         w.insert(block, Collider::new().rect().restitution(0.3));
         w.insert(block, MotionBlur::new());
         set_parent(w, block, tray);
-        // Staggered across and above one another, so they land in a heap.
-        motion::set(w, block, motion::Prop::X, 60. + i as f32 * 58.);
-        motion::set(w, block, motion::Prop::Y, inset + i as f32 * 20.);
+        // Two loose columns, dropped one above another, so they land in a pile.
+        let column = (i % 2) as f32;
+        motion::set(
+            w,
+            block,
+            motion::Prop::X,
+            140. + column * 64. + i as f32 * 4.,
+        );
+        motion::set(w, block, motion::Prop::Y, inset + (4 - i) as f32 * 40.);
     }
     w.insert_resource(Scene { pin });
     app

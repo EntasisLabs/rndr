@@ -896,3 +896,117 @@ mod forces {
         assert_eq!(y(&mut s, e), 0.0);
     }
 }
+
+mod stacking {
+    use super::*;
+    use rndr_core::physics::{Collider, Gravity};
+
+    fn tray() -> (Sim, Entity) {
+        let mut s = Sim::new();
+        s.world().insert_resource(Viewport::new(400.0, 400.0));
+        let tray = s.world().spawn((Layout {
+            width: Size::Px(340.0),
+            height: Size::Px(340.0),
+            ..Layout::column()
+        },));
+        (s, tray)
+    }
+
+    fn block(s: &mut Sim, tray: Entity, at: [f32; 2]) -> Entity {
+        let e = s.world().spawn((
+            Layout {
+                width: Size::Px(40.0),
+                height: Size::Px(40.0),
+                ..Layout::column()
+            },
+            Absolute {
+                left: Some(0.0),
+                top: Some(0.0),
+                ..Absolute::default()
+            },
+            Body::new()
+                .bounds([0.0, 0.0], [300.0, 300.0])
+                .walls(Walls::Bounce(0.3)),
+            Gravity::down(2000.0),
+            Collider::new().rect().restitution(0.2),
+        ));
+        set_parent(s.world(), e, tray);
+        motion::set(s.world(), e, Prop::X, at[0]);
+        motion::set(s.world(), e, Prop::Y, at[1]);
+        e
+    }
+
+    fn y(s: &mut Sim, e: Entity) -> f32 {
+        motion::value(s.world(), e, Prop::Y).unwrap_or(0.0)
+    }
+
+    fn run(s: &mut Sim, frames: usize) {
+        for _ in 0..frames {
+            s.advance(Duration::from_millis(16));
+            s.update();
+        }
+    }
+
+    #[test]
+    fn a_block_comes_to_rest_on_another() {
+        let (mut s, tray) = tray();
+        let lower = block(&mut s, tray, [100.0, 300.0]);
+        let upper = block(&mut s, tray, [105.0, 100.0]);
+        s.update();
+        run(&mut s, 240);
+        assert!(
+            (y(&mut s, lower) - 300.0).abs() < 1.0,
+            "{}",
+            y(&mut s, lower)
+        );
+        assert!(
+            (y(&mut s, upper) - 260.0).abs() < 1.5,
+            "on top: {}",
+            y(&mut s, upper)
+        );
+        assert!(!physics::is_coasting(s.world(), upper));
+        assert!(!physics::is_coasting(s.world(), lower));
+        assert!(!motion::animating(s.world()), "asleep, so no more frames");
+    }
+
+    #[test]
+    fn a_tower_of_three_stands_still() {
+        let (mut s, tray) = tray();
+        let blocks: Vec<Entity> = (0..3)
+            .map(|i| {
+                block(
+                    &mut s,
+                    tray,
+                    [120.0 + i as f32 * 3.0, 300.0 - i as f32 * 60.0],
+                )
+            })
+            .collect();
+        s.update();
+        run(&mut s, 300);
+        let rest: Vec<f32> = blocks.iter().map(|&b| y(&mut s, b)).collect();
+        for (i, r) in rest.iter().enumerate() {
+            assert!((r - (300.0 - i as f32 * 40.0)).abs() < 2.0, "{rest:?}");
+        }
+        run(&mut s, 60);
+        let later: Vec<f32> = blocks.iter().map(|&b| y(&mut s, b)).collect();
+        assert_eq!(rest, later, "no jitter");
+        assert!(!motion::animating(s.world()), "all asleep");
+    }
+
+    #[test]
+    fn taking_the_lower_block_away_drops_the_upper() {
+        let (mut s, tray) = tray();
+        let lower = block(&mut s, tray, [100.0, 300.0]);
+        let upper = block(&mut s, tray, [100.0, 200.0]);
+        s.update();
+        run(&mut s, 200);
+        assert!((y(&mut s, upper) - 260.0).abs() < 1.5);
+        despawn(s.world(), lower);
+        run(&mut s, 200);
+        assert!(
+            (y(&mut s, upper) - 300.0).abs() < 1.0,
+            "fell to the floor: {}",
+            y(&mut s, upper)
+        );
+    }
+}

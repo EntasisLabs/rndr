@@ -39,8 +39,8 @@
 
 ### Forces
 
-- `physics::Gravity` gives a `Body` a constant acceleration, and `physics::Tether` springs it toward an `Anchor` (a fixed offset or another entity's drawn centre) at a rest length, optionally as a rope that only pulls when stretched. A body under force is stepped in sub-steps of at most 4 ms with exact per-step friction, wakes when it is free to move (gravity with nothing below, a stretched tether, a moved anchor), bounces off its walls, and settles exactly on a wall it rests against. Force-free bodies keep the exact coast. Under reduced motion forces wait. Stacking isn't supported: a body resting on another body keeps simulating.
-- `physics_forces` example: a badge on a string from a draggable pin, and blocks that fall into a box. A gravity and tether motion trace joins the checked-in traces.
+- `physics::Gravity` gives a `Body` a constant acceleration, and `physics::Tether` springs it toward an `Anchor` (a fixed offset or another entity's drawn centre) at a rest length, optionally as a rope that only pulls when stretched. A body under force is stepped in sub-steps of at most 4 ms with exact per-step friction, wakes when it is free to move (gravity with nothing below, a stretched tether, a moved anchor), bounces off its walls, and settles exactly on a wall it rests against. Force-free bodies keep the exact coast. Under reduced motion forces wait. Bodies rest on walls and on each other: a body sleeps once slow and held up by a wall or a solid it is pressed into, so blocks stack and a stack stands still without using frames; taking a block from under others wakes the ones above.
+- `physics_forces` example: a badge on a string from a draggable pin, and blocks that fall into a box and stack. A gravity and tether motion trace joins the checked-in traces.
 
 ### Motion blur and cropped flights
 
