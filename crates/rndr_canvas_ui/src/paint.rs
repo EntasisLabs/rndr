@@ -98,8 +98,22 @@ pub fn affine(m: rndr_canvas::Matrix) -> Affine {
     }
 }
 
-/// Paints `scene` with the canvas's current camera. Hidden nodes and their
-/// children are skipped; frames clip their children.
+/// The nodes of `scene`'s first page, borrowed when it has no pages.
+fn first_page(scene: &Scene) -> std::borrow::Cow<'_, [Node]> {
+    if scene.pages.is_empty() {
+        std::borrow::Cow::Borrowed(&scene.nodes)
+    } else {
+        std::borrow::Cow::Owned(rndr_canvas::pages::nodes_on(
+            &scene.pages,
+            &scene.nodes,
+            None,
+        ))
+    }
+}
+
+/// Paints `scene`'s first page with the canvas's current camera. Hidden
+/// nodes and their children are skipped; frames clip their children. Paint
+/// another page with [`paint_nodes`] and [`rndr_canvas::pages::nodes_on`].
 pub fn paint_scene(
     canvas: &mut Canvas,
     world: &World,
@@ -111,7 +125,7 @@ pub fn paint_scene(
         canvas,
         world,
         &scene.background,
-        &scene.nodes,
+        &first_page(scene),
         images,
         measure,
         None,
@@ -153,10 +167,11 @@ pub fn paint_nodes(
     }
 }
 
-/// Bounds of the visible root nodes including stroke and shadow, or `None`
-/// for an empty scene.
+/// Bounds of the visible root nodes of the first page, including stroke
+/// and shadow, or `None` for an empty page.
 pub fn visual_bounds(scene: &Scene, measure: &dyn TextMeasure) -> Option<CanvasRect> {
-    let index = SceneIndex::with_measure(&scene.nodes, measure);
+    let nodes = first_page(scene);
+    let index = SceneIndex::with_measure(&nodes, measure);
     CanvasRect::union_all(
         index
             .children(None)

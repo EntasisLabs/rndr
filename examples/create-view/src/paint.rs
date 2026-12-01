@@ -119,7 +119,12 @@ pub fn scene_svg(
             xml_attr(&scene.background)
         ));
     }
-    for node in scene.nodes.iter().filter(|node| node.parent_id.is_none()) {
+    // The first page; a board's other pages export on their own.
+    for node in scene
+        .nodes
+        .iter()
+        .filter(|node| node.parent_id.is_none() && canvas::pages::on_page(&scene.pages, node, None))
+    {
         svg_node(&mut out, node, &scene.nodes, images, measure);
     }
     out.push_str("</svg>");
@@ -1047,6 +1052,7 @@ mod tests {
                 appearance: None,
                 origin: None,
                 text_layout: None,
+                page: None,
                 parent_id: None,
                 transform: canvas::Transform {
                     x: 0.0,
@@ -1078,6 +1084,7 @@ mod tests {
                     ],
                 },
             }],
+            pages: Vec::new(),
         };
         let svg = scene_svg(
             &scene,

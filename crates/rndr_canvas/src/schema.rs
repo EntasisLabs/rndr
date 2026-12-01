@@ -328,6 +328,11 @@ pub struct Node {
     pub origin: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text_layout: Option<TextLayout>,
+    /// The page a root node is on, from [`Scene::pages`]; `None` puts it on
+    /// the first page. Only root nodes name a page; their descendants are on
+    /// it with them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page: Option<String>,
     pub parent_id: Option<String>,
     pub transform: Transform,
     pub opacity: f64,
@@ -345,6 +350,7 @@ impl Node {
             appearance: None,
             origin: None,
             text_layout: None,
+            page: None,
             parent_id: None,
             transform,
             opacity: 1.0,
@@ -407,6 +413,18 @@ pub struct Scene {
     pub background: String,
     /// Back-to-front paint order. `parent_id` defines containment.
     pub nodes: Vec<Node>,
+    /// The board's pages, in order. Empty for a board of one page, which is
+    /// how every scene without pages reads. See [`crate::pages`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pages: Vec<Page>,
+}
+
+/// A page of the board: a separate canvas in the same document.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Page {
+    pub id: String,
+    pub name: String,
 }
 
 impl Default for Scene {
@@ -416,6 +434,7 @@ impl Default for Scene {
             version: VERSION,
             background: "transparent".into(),
             nodes: Vec::new(),
+            pages: Vec::new(),
         }
     }
 }

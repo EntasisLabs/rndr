@@ -81,6 +81,20 @@ pub fn validate_scene(scene: &Scene, assets: &BTreeMap<String, Asset>) -> Result
         return Err(invalid("scene exceeds capacity"));
     }
     validate_paint(&scene.background)?;
+    if scene.pages.len() > crate::pages::MAX_PAGES {
+        return Err(invalid("too many pages"));
+    }
+    let mut page_ids = BTreeSet::new();
+    for page in &scene.pages {
+        validate_id(&page.id)?;
+        bounded_text(&page.name, 256, "page name")?;
+        if page.name.trim().is_empty() {
+            return Err(invalid("page name is empty"));
+        }
+        if !page_ids.insert(page.id.as_str()) {
+            return Err(invalid("duplicate page id"));
+        }
+    }
     let mut nodes = BTreeMap::new();
     let mut total_points = 0usize;
     for node in &scene.nodes {
@@ -89,6 +103,14 @@ pub fn validate_scene(scene: &Scene, assets: &BTreeMap<String, Asset>) -> Result
             bounded_text(name, 256, "layer name")?;
             if name.trim().is_empty() {
                 return Err(invalid("layer name is empty"));
+            }
+        }
+        if let Some(page) = &node.page {
+            if node.parent_id.is_some() {
+                return Err(invalid("only root nodes name a page"));
+            }
+            if !page_ids.contains(page.as_str()) {
+                return Err(invalid("node is on an unknown page"));
             }
         }
         if nodes.insert(node.id.as_str(), node).is_some() {

@@ -10,6 +10,7 @@ use std::time::Instant;
 use rndr_canvas::text::EstimateMeasure;
 use rndr_canvas::*;
 use rndr_canvas_ui::editor::{CanvasEditor, EditorInput, PointerInput};
+use rndr_canvas_ui::minimap;
 use rndr_canvas_ui::overlay::{paint_overlay, OverlayTheme};
 use rndr_canvas_ui::paint::{paint_nodes, paint_scene, ImageIds};
 use rndr_core::World;
@@ -157,8 +158,8 @@ fn main() {
     let images = ImageIds::new();
     let theme = OverlayTheme::default();
     println!(
-        "{:>6} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9} {:>8}",
-        "nodes", "all ms", "view ms", "ovl ms", "hover ms", "drag ms", "save ms", "cmds"
+        "{:>6} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9} {:>8}",
+        "nodes", "all ms", "view ms", "ovl ms", "map ms", "hover ms", "drag ms", "save ms", "cmds"
     );
     for n in [1_000, 5_000, 10_000] {
         let store = Arc::new(MemoryStore::new());
@@ -199,6 +200,23 @@ fn main() {
             );
             commands = canvas.into_scene().commands.len();
         });
+        // The minimap cold (after an edit), and as the view draws it while
+        // the document is unchanged.
+        let cold_ms = time(runs, || {
+            let shown = editor.shown_nodes();
+            let p = minimap::projection(&shown, editor.camera, [1280.0, 800.0]).unwrap();
+            let mut canvas = Canvas::new();
+            minimap::paint(&mut canvas, &shown, &p, theme.minimap);
+        });
+        let content = minimap::content(&editor.shown_nodes());
+        let p = minimap::projection_of(content, editor.camera, [1280.0, 800.0]).unwrap();
+        let silhouette = minimap::Silhouette::new(&editor.shown_nodes(), &p);
+        let map_ms = time(runs, || {
+            let p = minimap::projection_of(content, editor.camera, [1280.0, 800.0]).unwrap();
+            let mut canvas = Canvas::new();
+            minimap::paint_silhouette(&mut canvas, &silhouette, &p, theme.minimap);
+        });
+        println!("{n:>6} minimap cold {cold_ms:.2} ms");
         editor.select(&["n8".into()]);
         let overlay_ms = time(runs, || {
             let mut canvas = Canvas::new();
@@ -287,7 +305,7 @@ fn main() {
         let commit_ms = saves / 3.0;
         assert!(editor.mutation().can_undo, "the moves were saved");
         println!(
-            "{n:>6} {all_ms:>9.2} {paint_ms:>9.2} {overlay_ms:>9.2} {hover_ms:>9.2} {drag_ms:>9.2} {commit_ms:>9.2} {commands:>8}"
+            "{n:>6} {all_ms:>9.2} {paint_ms:>9.2} {overlay_ms:>9.2} {map_ms:>9.2} {hover_ms:>9.2} {drag_ms:>9.2} {commit_ms:>9.2} {commands:>8}"
         );
     }
 }

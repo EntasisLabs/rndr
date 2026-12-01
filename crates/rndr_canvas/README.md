@@ -23,11 +23,41 @@ writes the `rndr-canvas` v1 header and `Scene::medousa()` the
 their header when saved. A frame's `design_source` is kept as opaque
 `Node::origin` data.
 
+### Pages
+
+A scene may hold several pages, each a separate canvas:
+
+```json
+{
+  "schema": "rndr-canvas", "version": 1, "background": "transparent",
+  "pages": [{ "id": "p_one", "name": "Page 1" }, { "id": "p_two", "name": "Ideas" }],
+  "nodes": [
+    { "id": "a", "parent_id": null, "...": "on the first page" },
+    { "id": "b", "page": "p_two", "parent_id": null, "...": "on Ideas" },
+    { "id": "c", "parent_id": "b", "...": "on Ideas, with its parent" }
+  ]
+}
+```
+
+- `pages` lists the pages in order; it is left out when empty, and a scene
+  without it is a board of one page, so every scene written before pages
+  reads unchanged.
+- A root node names its page with `page`; left out, it is on the first
+  page. Only root nodes name a page, and it must be listed. Descendants
+  are on their root's page.
+- Page ids follow node id rules; names are 1 to 256 characters, not blank.
+  A scene has at most 100 pages.
+- The `set_pages` operation replaces the list: it adds, renames and
+  reorders pages, and removes every node on a page it leaves out, in the
+  same step. A scene with pages keeps at least one. When the first page
+  moves, the roots that named no page are given its id, so they stay on it.
+- `rndr_canvas::pages` has `nodes_on`, `on_page` and `page_of`.
+
 ## Editing
 
 Every change is a `Transaction`: an id, the revision it was made against,
 an undo label and a list of `Operation`s (`put_node`, `remove_node`,
-`reorder`, `set_background`, `rename`, `pin`). `CanvasRecord` is the single
+`reorder`, `set_background`, `rename`, `pin`, `set_pages`). `CanvasRecord` is the single
 place a document changes:
 
 - A stale `expected_revision` fails with `CanvasError::Conflict(current)`.

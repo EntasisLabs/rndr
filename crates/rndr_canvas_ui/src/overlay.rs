@@ -20,6 +20,8 @@ pub struct OverlayTheme {
     pub eraser: Color,
     /// The laser pointer's fading trail.
     pub laser: Color,
+    /// The board overview, when [`crate::view::CanvasView::minimap`] is on.
+    pub minimap: crate::minimap::MinimapTheme,
     /// Dots of the background grid.
     pub grid: Color,
 }
@@ -42,6 +44,12 @@ impl OverlayTheme {
             marquee_fill: theme.color(Token::Accent).with_alpha(0.08),
             eraser: theme.color(Token::Secondary).with_alpha(0.35),
             laser: theme.color(Token::HueRed),
+            minimap: crate::minimap::MinimapTheme {
+                fill: theme.color(Token::Raised).with_alpha(0.94),
+                border: theme.color(Token::SubtleStroke),
+                content: theme.color(Token::Tertiary).with_alpha(0.55),
+                view: theme.color(Token::Accent),
+            },
             grid: theme.color(Token::Secondary).with_alpha(0.35),
         }
     }
@@ -244,4 +252,109 @@ pub fn paint_overlay(
         };
         canvas.stroke(Path::line(p(a), p(b)), theme.guide, Stroke::solid(px));
     }
+}
+
+/// Draws other people on the board ([`CanvasEditor::peers`]): each one's
+/// selection outlined in their colour, and their pointer as an arrow with
+/// their name beside it, the same size at any zoom. Call after
+/// [`paint_overlay`], with the canvas transform still mapping scene points.
+pub fn paint_peers(
+    canvas: &mut Canvas,
+    world: &rndr_core::World,
+    editor: &CanvasEditor,
+    measure: &dyn TextMeasure,
+) {
+    let peers: Vec<&crate::editor::Peer> = editor.peers_here().collect();
+    if peers.is_empty() {
+        return;
+    }
+    let camera = editor.camera;
+    let px = 1.0 / camera.zoom.max(1e-6) as f32;
+    let nodes = editor.shown_nodes();
+    let index = SceneIndex::with_measure(&nodes, measure);
+    for peer in &peers {
+        let color = crate::paint::parse_color(&peer.color);
+        for node in peer.selection.iter().filter_map(|id| index.get(id)) {
+            let m = index.world_matrix(node);
+            if let Some(line) = LineGeometry::of(node) {
+                let pts: Vec<[f32; 2]> = (0..=16)
+                    .map(|i| p(m.apply(line.point_at(f64::from(i) / 16.0))))
+                    .collect();
+                let mut path = Path::builder();
+                path.move_to(pts[0]);
+                for q in &pts[1..] {
+                    path.line_to(*q);
+                }
+                canvas.stroke(
+                    path.build(),
+                    color,
+                    Stroke::solid(2.0 * px).with_cap(Cap::Round),
+                );
+                continue;
+            }
+            let (w, h) = index.dimensions(node);
+            let corners =
+                [(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)].map(|(x, y)| p(m.apply(Vec2::new(x, y))));
+            canvas.stroke(Path::polygon(&corners), color, Stroke::solid(2.0 * px));
+        }
+    }
+    // Pointers and names in view points.
+    canvas.push_transform(crate::paint::affine(camera.matrix().inverse()));
+    let font = editor.style.font_family.clone();
+    for peer in &peers {
+        let Some(at) = peer.pointer else { continue };
+        let color = crate::paint::parse_color(&peer.color);
+        let o = camera.scene_to_view(at);
+        let [x, y] = [o.x as f32, o.y as f32];
+        let arrow =
+            [[0.0, 0.0], [0.0, 17.0], [4.6, 13.0], [11.5, 12.5]].map(|[dx, dy]| [x + dx, y + dy]);
+        canvas.fill_stroke(
+            Path::polygon(&arrow),
+            color,
+            FillRule::NonZero,
+            Color::rgba(1.0, 1.0, 1.0, 1.0),
+            Stroke::solid(1.5),
+        );
+        if peer.name.is_empty() {
+            continue;
+        }
+        let size = 12.0;
+        let width = measure.width(
+            &peer.name,
+            &rndr_canvas::text::Font {
+                family: &font,
+                size: f64::from(size),
+                weight: 600,
+                style: rndr_canvas::FontStyle::Normal,
+            },
+        ) as f32;
+        let pill = Rect {
+            x: x + 10.0,
+            y: y + 18.0,
+            w: width + 12.0,
+            h: size + 8.0,
+        };
+        canvas.fill(
+            Path::round_rect(pill, pill.h / 2.0),
+            color,
+            FillRule::NonZero,
+        );
+        canvas.text(
+            world,
+            rndr_paint::TextSource {
+                text: peer.name.clone(),
+                style: rndr_core::TextStyle {
+                    family: font.clone(),
+                    size,
+                    weight: 600,
+                    ..rndr_core::TextStyle::default()
+                },
+                spans: Vec::new(),
+                max_width: f32::INFINITY,
+                origin: [pill.x + 6.0, pill.y + 3.0],
+                color: Color::rgba(1.0, 1.0, 1.0, 1.0),
+            },
+        );
+    }
+    canvas.pop_transform();
 }

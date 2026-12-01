@@ -330,6 +330,25 @@ fn export(path: &str, fixed: bool) -> Result<(), Box<dyn std::error::Error>> {
             zoom: 1.0,
         };
         v.editor.select(&["arrow".into()]);
+        // Two sample collaborators, as a host would report them.
+        v.editor.set_peers(vec![
+            rndr_canvas_ui::editor::Peer {
+                id: "ada".into(),
+                name: "Ada".into(),
+                color: "#7048e8".into(),
+                pointer: Some(Vec2::new(455.0, 250.0)),
+                selection: vec!["circle".into()],
+                page: None,
+            },
+            rndr_canvas_ui::editor::Peer {
+                id: "lin".into(),
+                name: "Lin".into(),
+                color: "#f08c00".into(),
+                pointer: Some(Vec2::new(600.0, 330.0)),
+                selection: vec![],
+                page: None,
+            },
+        ]);
     }
     for _ in 0..3 {
         rndr_paint::frame(&mut app);

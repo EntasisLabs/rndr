@@ -2,7 +2,9 @@
 //! a dock of tools along the bottom, history and zoom in the bottom-left
 //! corner, a compact style panel in the top-right, and a context menu on
 //! a secondary click. The canvas shows through around them, with a dot
-//! grid, and the camera glides when a control moves it.
+//! grid and a minimap of the board in the bottom-right corner (which a
+//! button beside the zoom controls hides), and the camera glides when a
+//! control moves it.
 //!
 //! Mount over the container that holds the canvas's [`SurfaceSlot`], then
 //! each frame call [`dispatch`] for action intents, [`drive`] for the
@@ -49,6 +51,15 @@ pub enum ChromeAction {
     Copy,
     Cut,
     Paste,
+    /// Show or hide the board overview.
+    Minimap,
+    /// Open the page menu.
+    Pages,
+    /// Show the page with this id.
+    Page(String),
+    AddPage,
+    /// Delete the page shown, with everything on it.
+    DeletePage,
 }
 
 /// Shape tools reached through the dock's "More shapes" menu.
@@ -98,6 +109,7 @@ pub struct Chrome {
     slot: Entity,
     dock: Entity,
     history: Entity,
+    views: Entity,
     strokes: Entity,
     fills: Entity,
     sizes: Entity,
@@ -107,6 +119,10 @@ pub struct Chrome {
     menu: Option<(Entity, HashMap<u64, ChromeAction>)>,
     /// The dock's "More shapes" button, which its menu opens below.
     more: Option<Entity>,
+    /// The row holding the page button, top-left.
+    pages: Entity,
+    /// The page button, which the page menu opens below.
+    pages_button: Option<Entity>,
     shown: Option<String>,
 }
 
@@ -186,6 +202,7 @@ pub fn mount(world: &mut World, stage: Entity) {
     world.insert(slot, ContextTarget);
     if let Some(view) = world.resource_mut::<CanvasView>() {
         view.grid = true;
+        view.minimap = true;
     }
     // Bottom: the tool dock, centred in a band that lets the canvas take
     // presses around it.
@@ -238,6 +255,9 @@ pub fn mount(world: &mut World, stage: Entity) {
     glass(world, history, 12.0);
     let history_root = history;
     let history = row(world, history_root, 0x6368_0006, 320.0);
+    // The minimap switch sits beside the toolbar in a plain row: it is an
+    // icon toggle, not a toolbar command.
+    let views = plain(world, history_root);
     world.insert(
         history_root,
         Semantics {
@@ -246,6 +266,30 @@ pub fn mount(world: &mut World, stage: Entity) {
         },
     );
     world.insert(history_root, AccessMark(AccessRole::Group));
+    // Top-left: the page menu.
+    let pages_root = container(
+        world,
+        stage,
+        Layout {
+            padding: 4.0,
+            ..Layout::row()
+        },
+        Absolute {
+            left: Some(16.0),
+            top: Some(16.0),
+            ..Absolute::default()
+        },
+    );
+    glass(world, pages_root, 12.0);
+    world.insert(
+        pages_root,
+        Semantics {
+            name: Some("Pages".into()),
+            ..Default::default()
+        },
+    );
+    world.insert(pages_root, AccessMark(AccessRole::Group));
+    let pages = row(world, pages_root, 0x6368_0007, 180.0);
     // Top-right: the style panel.
     let style = container(
         world,
@@ -284,6 +328,7 @@ pub fn mount(world: &mut World, stage: Entity) {
         slot,
         dock,
         history,
+        views,
         strokes,
         fills,
         sizes,
@@ -292,6 +337,8 @@ pub fn mount(world: &mut World, stage: Entity) {
         actions: HashMap::new(),
         menu: None,
         more: None,
+        pages,
+        pages_button: None,
         shown: None,
     });
     refresh(world);
@@ -300,13 +347,15 @@ pub fn mount(world: &mut World, stage: Entity) {
 fn signature(view: &CanvasView) -> String {
     let m = view.editor.mutation();
     format!(
-        "{}|{:?}|{:?}|{:?}|{}|{:.4}",
+        "{}|{:?}|{:?}|{:?}|{}|{:.4}|{}|{:?}",
         m.document.revision,
         view.editor.tool(),
         view.editor.selection(),
         view.editor.style,
         m.can_undo as u8 + 2 * m.can_redo as u8,
         view.editor.camera.zoom,
+        view.minimap,
+        view.editor.page().map(|p| &p.id),
     )
 }
 
@@ -346,7 +395,7 @@ impl Mounter<'_> {
         name: &str,
         action: ChromeAction,
         on: bool,
-    ) {
+    ) -> Option<Entity> {
         let mut props = ButtonProps::new(label, HostIntent::Command(id));
         props.name = Some(name.into());
         props.variant = if on {
@@ -354,12 +403,12 @@ impl Mounter<'_> {
         } else {
             ButtonVariant::Quiet
         };
-        if let Ok(h) = UiButton::mount(self.world, parent, UiId(id), props) {
-            // Sized to its label, as in a toolbar.
-            self.world.insert(h.root, ToolbarContentWidth);
-            self.world.insert(h.root, SelectedState(on));
-            self.actions.insert(id, action);
-        }
+        let h = UiButton::mount(self.world, parent, UiId(id), props).ok()?;
+        // Sized to its label, as in a toolbar.
+        self.world.insert(h.root, ToolbarContentWidth);
+        self.world.insert(h.root, SelectedState(on));
+        self.actions.insert(id, action);
+        Some(h.root)
     }
 }
 
@@ -484,6 +533,8 @@ pub fn refresh(world: &mut World) {
     let can_undo = view.editor.mutation().can_undo;
     let can_redo = view.editor.mutation().can_redo;
     let zoom = view.editor.camera.zoom;
+    let minimap = view.minimap;
+    let view_page = view.editor.page().map(|p| p.name.clone());
     let Some(mut chrome) = world.resource::<Chrome>().cloned() else {
         return;
     };
@@ -574,6 +625,23 @@ pub fn refresh(world: &mut World) {
             "Zoom to fit",
             ChromeAction::ZoomFit,
             (false, true),
+        );
+        let page = view_page.as_deref().unwrap_or("Page 1");
+        chrome.pages_button = m.text(
+            chrome.pages,
+            210,
+            page,
+            &format!("Page: {page}. Open the page menu"),
+            ChromeAction::Pages,
+            false,
+        );
+        m.icon(
+            chrome.views,
+            206,
+            Icon::Map,
+            "Minimap",
+            ChromeAction::Minimap,
+            (minimap, true),
         );
         let fill_none = style.fill == "transparent";
         m.icon(
@@ -680,6 +748,10 @@ pub fn run(world: &mut World, action: ChromeAction) {
             open_shapes(world);
             return;
         }
+        ChromeAction::Pages => {
+            open_pages(world);
+            return;
+        }
         ChromeAction::Copy => Some(crate::view::ClipboardEdit::Copy),
         ChromeAction::Cut => Some(crate::view::ClipboardEdit::Cut),
         ChromeAction::Paste => Some(crate::view::ClipboardEdit::Paste),
@@ -725,6 +797,18 @@ pub fn run(world: &mut World, action: ChromeAction) {
         ChromeAction::ZoomIn => view.glide_to(camera.zoom_at(centre, camera.zoom * 1.25)),
         ChromeAction::ZoomOut => view.glide_to(camera.zoom_at(centre, camera.zoom * 0.8)),
         ChromeAction::ZoomReset => view.glide_to(camera.zoom_at(centre, 1.0)),
+        ChromeAction::Minimap => view.minimap = !view.minimap,
+        ChromeAction::Page(id) => {
+            e.set_page(&id);
+        }
+        ChromeAction::AddPage => {
+            e.add_page(None);
+        }
+        ChromeAction::DeletePage => {
+            if let Some(id) = e.page().map(|p| p.id.clone()) {
+                e.delete_page(&id);
+            }
+        }
         ChromeAction::ZoomFit => {
             let to = fit(view, false);
             view.glide_to(to);
@@ -765,8 +849,11 @@ pub fn run(world: &mut World, action: ChromeAction) {
                 .collect();
             e.select(&ids);
         }
-        ChromeAction::MoreShapes | ChromeAction::Copy | ChromeAction::Cut | ChromeAction::Paste => {
-        }
+        ChromeAction::MoreShapes
+        | ChromeAction::Pages
+        | ChromeAction::Copy
+        | ChromeAction::Cut
+        | ChromeAction::Paste => {}
         ChromeAction::Style(change) => {
             e.apply_style(change);
         }
@@ -787,6 +874,46 @@ pub fn dispatch(world: &mut World, request: &ActionIntent) -> bool {
     };
     run(world, action);
     true
+}
+
+/// The page menu, below the page button: every page (the shown one
+/// checked), then adding a page and deleting the shown one.
+fn open_pages(world: &mut World) {
+    let Some(anchor) = world.resource::<Chrome>().and_then(|c| c.pages_button) else {
+        return;
+    };
+    let Some(view) = world.resource::<CanvasView>() else {
+        return;
+    };
+    let pages = view.editor.pages().to_vec();
+    let shown = view.editor.page().map(|p| p.id.clone());
+    let mut items = HashMap::new();
+    let mut list: Vec<MenuEntry> = Vec::new();
+    if pages.is_empty() {
+        let mut item = MenuItem::new(960, "Page 1");
+        item.checked = Some(true);
+        list.push(MenuEntry::from(item));
+    }
+    for (i, page) in pages.iter().enumerate() {
+        let id = 960 + i as u64;
+        items.insert(id, ChromeAction::Page(page.id.clone()));
+        let mut item = MenuItem::new(id, page.name.clone());
+        item.checked = Some(shown.as_deref() == Some(page.id.as_str()));
+        list.push(MenuEntry::from(item));
+    }
+    list.push(MenuEntry::Separator);
+    items.insert(1090, ChromeAction::AddPage);
+    list.push(MenuEntry::from(MenuItem::new(1090, "New page")));
+    items.insert(1091, ChromeAction::DeletePage);
+    let mut delete = MenuItem::new(1091, "Delete page");
+    delete.danger = true;
+    delete.enabled = pages.len() > 1;
+    list.push(MenuEntry::from(delete));
+    if let Ok(handle) = open_menu(world, anchor, MenuAt::Below, &list) {
+        if let Some(chrome) = world.resource_mut::<Chrome>() {
+            chrome.menu = Some((handle.root, items));
+        }
+    }
 }
 
 /// The "More shapes" menu, below its dock button.

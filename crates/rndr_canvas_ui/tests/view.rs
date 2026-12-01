@@ -180,3 +180,56 @@ fn a_fast_click_selects_in_one_frame() {
     let view = world.resource::<CanvasView>().unwrap();
     assert_eq!(view.editor.selection().len(), 1);
 }
+
+#[test]
+fn pressing_the_minimap_moves_the_view_and_draws_nothing() {
+    let mut world = world();
+    {
+        let view = world.resource_mut::<CanvasView>().unwrap();
+        view.minimap = true;
+        view.editor.commit(
+            "Add",
+            vec![Operation::put(Node::new(
+                "far",
+                Content::Shape {
+                    shape: ShapeKind::Rectangle,
+                    fill: "#ff0000".into(),
+                    stroke: "#000000".into(),
+                    stroke_width: 1.0,
+                    line: None,
+                },
+                Transform {
+                    x: 3000.0,
+                    y: 2000.0,
+                    width: 200.0,
+                    height: 200.0,
+                    rotation: 0.0,
+                },
+            ))],
+        );
+    }
+    let size = [600.0, 400.0];
+    let map = rndr_canvas_ui::minimap::placement(size).expect("room for the map");
+    let view = world.resource::<CanvasView>().unwrap();
+    let projection =
+        rndr_canvas_ui::minimap::projection(&view.editor.nodes(), view.editor.camera, size)
+            .unwrap();
+    // Aim at the far rectangle's centre on the map, in window points.
+    let target = Vec2::new(3100.0, 2100.0);
+    let [mx, my] = projection.to_map(target);
+    assert!(map.contains(mx, my));
+    let at = [100.0 + mx, 50.0 + my];
+    step(&mut world, at, true, true, false);
+    step(&mut world, at, false, false, true);
+    let view = world.resource::<CanvasView>().unwrap();
+    let centre = view.editor.camera.view_to_scene(Vec2::new(300.0, 200.0));
+    assert!(
+        centre.distance(target) < 1.0,
+        "{centre:?} is the middle of the view"
+    );
+    assert_eq!(
+        view.editor.nodes().len(),
+        1,
+        "the rectangle tool drew nothing"
+    );
+}

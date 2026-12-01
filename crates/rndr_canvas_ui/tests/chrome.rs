@@ -301,3 +301,71 @@ fn shortcuts_copy_and_paste_through_the_app_clipboard() {
     chrome::run(s.world(), chrome::ChromeAction::Cut);
     assert_eq!(view(&mut s).editor.nodes().len(), 2);
 }
+
+#[test]
+fn the_minimap_is_on_with_the_chrome_and_its_button_hides_it() {
+    let (mut s, _) = sim();
+    assert!(view(&mut s).minimap);
+    let button = named(&mut s, "Minimap", AccessRole::Button);
+    assert!(s.world().get::<rndr_core::SelectedState>(button).unwrap().0);
+    try_activate(s.world(), button);
+    run(&mut s, 2);
+    assert!(!view(&mut s).minimap);
+    let button = named(&mut s, "Minimap", AccessRole::Button);
+    assert!(!s.world().get::<rndr_core::SelectedState>(button).unwrap().0);
+}
+
+fn menu_item(sim: &mut Sim, name: &str) -> Entity {
+    let ids: Vec<u64> = access_tree(sim.world())
+        .nodes
+        .into_iter()
+        .filter(|n| n.name == name)
+        .map(|n| n.id)
+        .collect();
+    sim.world()
+        .entities_with::<Layout>()
+        .into_iter()
+        .find(|e| {
+            ids.contains(&access_id(*e))
+                && rndr_core::ancestor_with::<rndr_core::AnchoredPopup>(sim.app.world(), *e)
+                    .is_some()
+        })
+        .unwrap_or_else(|| panic!("{name} in the menu"))
+}
+
+#[test]
+fn the_page_menu_adds_and_switches_pages() {
+    let (mut s, _) = sim();
+    let button = named(
+        &mut s,
+        "Page: Page 1. Open the page menu",
+        AccessRole::Button,
+    );
+    try_activate(s.world(), button);
+    run(&mut s, 3);
+    let add = menu_item(&mut s, "New page");
+    try_activate(s.world(), add);
+    run(&mut s, 3);
+    assert_eq!(view(&mut s).editor.pages().len(), 2);
+    assert_eq!(view(&mut s).editor.page().unwrap().name, "Page 2");
+    assert!(
+        view(&mut s).editor.nodes().is_empty(),
+        "the new page is empty"
+    );
+    let button = named(
+        &mut s,
+        "Page: Page 2. Open the page menu",
+        AccessRole::Button,
+    );
+    try_activate(s.world(), button);
+    run(&mut s, 3);
+    let first = menu_item(&mut s, "Page 1");
+    try_activate(s.world(), first);
+    run(&mut s, 3);
+    assert_eq!(view(&mut s).editor.page().unwrap().name, "Page 1");
+    assert_eq!(
+        view(&mut s).editor.nodes().len(),
+        1,
+        "the board's note is back"
+    );
+}

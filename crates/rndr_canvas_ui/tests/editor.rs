@@ -753,3 +753,207 @@ fn shown_nodes_borrow_until_a_gesture_draws_a_draft() {
     assert!(matches!(rig.editor.shown_nodes(), Cow::Borrowed(_)));
     assert_eq!(rig.nodes()[0].transform.x, 40.0, "saved");
 }
+
+#[test]
+fn presence_follows_the_pointer_and_selection() {
+    let mut rig = Rig::new();
+    assert_eq!(rig.editor.presence(), Presence::default());
+    rig.editor.camera = Camera {
+        pan_x: 100.0,
+        pan_y: 0.0,
+        zoom: 2.0,
+    };
+    rig.frame(
+        Some(PointerInput {
+            position: [300.0, 80.0],
+            ..PointerInput::default()
+        }),
+        vec![],
+        NONE,
+    );
+    assert_eq!(rig.editor.presence().pointer, Some(Vec2::new(100.0, 40.0)));
+    rig.frame(None, vec![], NONE);
+    assert_eq!(rig.editor.presence().pointer, None, "off the board");
+    rig.editor.camera = Camera {
+        pan_x: 0.0,
+        pan_y: 0.0,
+        zoom: 1.0,
+    };
+    rig.editor.set_tool(Tool::Rectangle);
+    rig.drag([10.0, 10.0], [60.0, 60.0], NONE);
+    let id = rig.nodes()[0].id.clone();
+    rig.editor.select(std::slice::from_ref(&id));
+    assert_eq!(rig.editor.presence().selection, std::slice::from_ref(&id));
+    let peer = Peer {
+        id: "p1".into(),
+        name: "Ada".into(),
+        color: "#7048e8".into(),
+        pointer: Some(Vec2::new(5.0, 5.0)),
+        selection: vec![id, "gone".into()],
+        page: None,
+    };
+    rig.editor.set_peers(vec![peer.clone()]);
+    assert_eq!(rig.editor.peers(), [peer]);
+    // Peers paint outlines and a cursor, and ignore ids not in the document.
+    let world = rndr_core::World::new();
+    let mut canvas = rndr_paint::Canvas::new();
+    rndr_canvas_ui::overlay::paint_peers(&mut canvas, &world, &rig.editor, &EstimateMeasure);
+    assert!(canvas.into_scene().commands.len() >= 3);
+    rig.editor.set_peers(Vec::new());
+    let mut canvas = rndr_paint::Canvas::new();
+    rndr_canvas_ui::overlay::paint_peers(&mut canvas, &world, &rig.editor, &EstimateMeasure);
+    assert!(canvas.into_scene().commands.is_empty());
+}
+
+#[test]
+fn generation_moves_with_every_saved_change() {
+    let mut rig = Rig::new();
+    let g0 = rig.editor.generation();
+    rig.editor.set_tool(Tool::Rectangle);
+    rig.drag([10.0, 10.0], [60.0, 60.0], NONE);
+    let g1 = rig.editor.generation();
+    assert!(g1 > g0, "a save");
+    rig.editor.camera.pan_x += 50.0;
+    rig.frame(None, vec![], NONE);
+    assert_eq!(rig.editor.generation(), g1, "panning changes nothing saved");
+    rig.editor.undo();
+    assert!(rig.editor.generation() > g1, "an undo");
+    let g2 = rig.editor.generation();
+    rig.editor.redo();
+    assert!(rig.editor.generation() > g2, "a redo");
+}
+
+fn ids_of(nodes: &[Node]) -> Vec<String> {
+    nodes.iter().map(|n| n.id.clone()).collect()
+}
+
+#[test]
+fn pages_are_separate_canvases() {
+    let mut rig = Rig::new();
+    assert!(rig.editor.pages().is_empty() && rig.editor.page().is_none());
+    rig.editor.set_tool(Tool::Rectangle);
+    rig.drag([10.0, 10.0], [60.0, 60.0], NONE);
+    let first = ids_of(&rig.editor.nodes());
+    rig.editor.camera.pan_x = 123.0;
+
+    assert!(rig.editor.add_page(None));
+    let names: Vec<&str> = rig.editor.pages().iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, ["Page 1", "Page 2"]);
+    assert_eq!(rig.editor.page().unwrap().name, "Page 2");
+    assert!(rig.editor.nodes().is_empty(), "a new page is empty");
+    assert_eq!(rig.editor.camera.pan_x, 0.0, "with its own camera");
+
+    // Drawing lands on the shown page.
+    rig.editor.set_tool(Tool::Ellipse);
+    rig.drag([10.0, 10.0], [60.0, 60.0], NONE);
+    rig.editor.set_tool(Tool::Rectangle);
+    rig.drag([100.0, 10.0], [160.0, 60.0], NONE);
+    let second = ids_of(&rig.editor.nodes());
+    assert_eq!(second.len(), 2);
+    let page2 = rig.editor.page().unwrap().id.clone();
+    let doc = rig.editor.mutation().document.clone();
+    for node in doc.scene.nodes.iter().filter(|n| second.contains(&n.id)) {
+        assert_eq!(node.page.as_deref(), Some(page2.as_str()));
+    }
+    // Select all picks this page's nodes only.
+    rig.key(Key::Char('a'), CMD);
+    assert_eq!(rig.editor.selection(), second.as_slice());
+    // Bring the first forward; the other page's order is untouched.
+    rig.editor.select(&second[..1]);
+    rig.key(Key::Char(']'), NONE);
+    assert_eq!(
+        ids_of(&rig.editor.nodes()),
+        [second[1].clone(), second[0].clone()]
+    );
+    let whole = ids_of(&rig.editor.mutation().document.scene.nodes);
+    assert_eq!(whole[0], first[0], "page 1's node keeps its place");
+
+    // Copy here, paste on page 1: it lands there.
+    rig.editor.select(&second[..1]);
+    let clip = rig.editor.copy().unwrap();
+    let page1 = rig.editor.pages()[0].id.clone();
+    assert!(rig.editor.set_page(&page1));
+    assert_eq!(ids_of(&rig.editor.nodes()), first);
+    assert_eq!(rig.editor.camera.pan_x, 123.0, "page 1's camera is back");
+    assert!(rig.editor.paste(&clip, [800.0, 600.0], &EstimateMeasure));
+    assert_eq!(rig.editor.nodes().len(), 2);
+    assert!(!rig.editor.set_page("nope"));
+}
+
+#[test]
+fn pages_rename_move_and_delete_with_undo() {
+    let mut rig = Rig::new();
+    rig.editor.set_tool(Tool::Rectangle);
+    rig.drag([10.0, 10.0], [60.0, 60.0], NONE);
+    rig.editor.add_page(Some("Ideas"));
+    rig.editor.set_tool(Tool::Rectangle);
+    rig.drag([10.0, 10.0], [60.0, 60.0], NONE);
+    let ideas = rig.editor.page().unwrap().id.clone();
+    rig.editor.add_page(None);
+    let third = rig.editor.page().unwrap().id.clone();
+    let names =
+        |rig: &Rig| -> Vec<String> { rig.editor.pages().iter().map(|p| p.name.clone()).collect() };
+    assert_eq!(names(&rig), ["Page 1", "Ideas", "Page 3"]);
+    assert!(rig.editor.rename_page(&third, "Later"));
+    assert!(rig.editor.move_page(&third, 0));
+    assert_eq!(names(&rig), ["Later", "Page 1", "Ideas"]);
+    assert_eq!(
+        rig.editor.page().unwrap().id,
+        third,
+        "still shown after moving"
+    );
+    assert!(rig.editor.set_page(&ideas));
+    assert_eq!(rig.editor.nodes().len(), 1);
+    assert!(rig.editor.delete_page(&ideas));
+    assert_eq!(names(&rig), ["Later", "Page 1"]);
+    assert_eq!(
+        rig.editor.page().unwrap().name,
+        "Page 1",
+        "the page before it"
+    );
+    assert_eq!(
+        rig.editor.mutation().document.scene.nodes.len(),
+        1,
+        "its node went with it"
+    );
+    rig.editor.undo();
+    assert_eq!(names(&rig), ["Later", "Page 1", "Ideas"]);
+    assert_eq!(rig.editor.mutation().document.scene.nodes.len(), 2);
+    // The last page stays.
+    let mut only = Rig::new();
+    only.editor.add_page(None);
+    let pages: Vec<String> = only.editor.pages().iter().map(|p| p.id.clone()).collect();
+    assert!(only.editor.delete_page(&pages[1]));
+    assert!(!only.editor.delete_page(&pages[0]));
+}
+
+#[test]
+fn switching_pages_moves_generation_and_scopes_peers() {
+    let mut rig = Rig::new();
+    rig.editor.add_page(None);
+    let pages: Vec<String> = rig.editor.pages().iter().map(|p| p.id.clone()).collect();
+    assert_eq!(
+        rig.editor.presence().page.as_deref(),
+        Some(pages[1].as_str())
+    );
+    let peer = |id: &str, page: Option<&str>| Peer {
+        id: id.into(),
+        name: id.into(),
+        color: "#000000".into(),
+        pointer: Some(Vec2::new(0.0, 0.0)),
+        selection: Vec::new(),
+        page: page.map(str::to_string),
+    };
+    rig.editor.set_peers(vec![
+        peer("here", Some(&pages[1])),
+        peer("there", Some(&pages[0])),
+        peer("anywhere", None),
+    ]);
+    let here: Vec<&str> = rig.editor.peers_here().map(|p| p.id.as_str()).collect();
+    assert_eq!(here, ["here", "anywhere"]);
+    let g = rig.editor.generation();
+    assert!(rig.editor.set_page(&pages[0]));
+    assert!(rig.editor.generation() > g, "what is shown changed");
+    let here: Vec<&str> = rig.editor.peers_here().map(|p| p.id.as_str()).collect();
+    assert_eq!(here, ["there", "anywhere"]);
+}

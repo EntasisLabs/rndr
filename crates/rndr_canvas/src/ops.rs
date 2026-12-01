@@ -31,6 +31,12 @@ pub enum Operation {
     Pin {
         pinned: bool,
     },
+    /// Sets the board's pages (see [`crate::pages`]): adds, renames and
+    /// reorders them. A page left out is removed with everything on it. A
+    /// scene with pages keeps at least one.
+    SetPages {
+        pages: Vec<crate::schema::Page>,
+    },
 }
 
 impl Operation {
@@ -143,6 +149,41 @@ pub fn preview_operations(doc: &Document, ops: &[Operation]) -> Result<Document>
             Operation::SetBackground { color } => next.scene.background = color.clone(),
             Operation::Rename { title } => next.title = title.clone(),
             Operation::Pin { pinned } => next.pinned = *pinned,
+            Operation::SetPages { pages } => {
+                if pages.is_empty() && !next.scene.pages.is_empty() {
+                    return Err(invalid("a scene with pages keeps at least one"));
+                }
+                let kept: BTreeSet<&str> = pages.iter().map(|p| p.id.as_str()).collect();
+                let removed: BTreeSet<&str> = next
+                    .scene
+                    .pages
+                    .iter()
+                    .map(|p| p.id.as_str())
+                    .filter(|id| !kept.contains(id))
+                    .collect();
+                let gone =
+                    crate::pages::nodes_on_removed(&next.scene.pages, &next.scene.nodes, &removed);
+                // Roots on the old first page name no page; when that page
+                // stays but is no longer first, they name it.
+                let old_first = next.scene.pages.first().map(|p| p.id.clone());
+                let new_first = pages.first().map(|p| p.id.as_str());
+                if let Some(old_first) = old_first.filter(|f| Some(f.as_str()) != new_first) {
+                    if kept.contains(old_first.as_str()) {
+                        for node in next
+                            .scene
+                            .nodes
+                            .iter_mut()
+                            .filter(|n| n.parent_id.is_none() && n.page.is_none())
+                        {
+                            node.page = Some(old_first.clone());
+                        }
+                    }
+                }
+                cascaded.extend(gone.iter().cloned());
+                next.scene.nodes.retain(|n| !gone.contains(&n.id));
+                next.scene.pages = pages.clone();
+                at = positions(&next.scene.nodes);
+            }
         }
     }
     Ok(next)

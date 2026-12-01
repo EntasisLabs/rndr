@@ -29,6 +29,16 @@ pub struct CanvasView {
     pub slot: u64,
     /// Draw a dot grid under the scene that stays even as the camera zooms.
     pub grid: bool,
+    /// Show an overview of the whole board in the bottom-right corner
+    /// (see [`crate::minimap`]); pressing or dragging on it moves the view.
+    pub minimap: bool,
+    /// A press on the minimap is held, with the map as it was at the
+    /// press: moving the view changes what the map shows, so a drag reads
+    /// the pointer against the map it started on.
+    on_map: Option<crate::minimap::Projection>,
+    /// The minimap's content for an editor generation, drawn again until
+    /// the document or what the map shows changes.
+    map_cache: std::sync::Mutex<Option<MapCache>>,
     captured: bool,
     wheel: [f32; 2],
     /// A camera move in progress: from, to, and its start in seconds.
@@ -36,6 +46,13 @@ pub struct CanvasView {
     /// Wakes the next frame while something on the canvas animates without
     /// input: a camera glide or a fading laser trail.
     tick: Option<rndr_core::TimerHandle>,
+}
+
+/// What the minimap needs from the board, for one editor generation.
+struct MapCache {
+    generation: u64,
+    content: Option<rndr_canvas::Rect>,
+    silhouette: Option<crate::minimap::Silhouette>,
 }
 
 /// Sent by the timer that keeps frames coming while the canvas animates.
@@ -52,6 +69,9 @@ impl CanvasView {
             backdrop: rndr_ui::UiTheme::default().color(rndr_ui::Token::Canvas),
             slot,
             grid: false,
+            minimap: false,
+            on_map: None,
+            map_cache: std::sync::Mutex::new(None),
             captured: false,
             wheel: [0.0, 0.0],
             glide: None,
@@ -477,6 +497,41 @@ pub fn update(world: &mut World) {
     let wheel = std::mem::take(&mut view.wheel);
     input.scroll[0] += wheel[0];
     input.scroll[1] += wheel[1];
+    // A press on the minimap, and its drag, move the view there and are
+    // not the editor's.
+    if view.minimap {
+        let size = [rect.w, rect.h];
+        if let Some(p) = &input.pointer {
+            let map = crate::minimap::placement(size);
+            if p.pressed && map.is_some_and(|m| m.contains(p.position[0], p.position[1])) {
+                let shown = view.editor.shown_nodes();
+                let projection = crate::minimap::projection(&shown, view.editor.camera, size);
+                drop(shown);
+                view.on_map = projection;
+                view.glide = None;
+            }
+            if let Some(projection) = view.on_map {
+                let target = projection.to_scene(p.position);
+                let camera = view.editor.camera;
+                let centre = camera.scene_to_view(target);
+                view.editor.camera = Camera {
+                    pan_x: camera.pan_x + f64::from(size[0]) / 2.0 - centre.x,
+                    pan_y: camera.pan_y + f64::from(size[1]) / 2.0 - centre.y,
+                    ..camera
+                };
+                if p.released || !p.down {
+                    view.on_map = None;
+                }
+                // Keep the drag when it leaves the map or the canvas.
+                view.captured = view.on_map.is_some();
+                input.pointer = None;
+                input.scroll = [0.0, 0.0];
+            } else if map.is_some_and(|m| m.contains(p.position[0], p.position[1])) && !p.down {
+                // Hovering the map is not hovering the board.
+                input.pointer = None;
+            }
+        }
+    }
     let response = view.editor.handle(&input, measure.as_ref());
     if let Some(p) = &input.pointer {
         view.captured = p.down && !p.released;
@@ -564,6 +619,53 @@ impl CanvasPainter for ViewPainter {
             Some(visible),
         );
         paint_overlay(canvas, &view.editor, measure.as_ref(), &view.overlay);
+        crate::overlay::paint_peers(canvas, world, &view.editor, measure.as_ref());
+        if view.minimap {
+            let size = [rect.w, rect.h];
+            let shown = view.editor.shown_nodes();
+            // While the saved document shows, its content bounds and map
+            // content are reused until it changes; a draft changes every
+            // frame anyway.
+            let generation =
+                matches!(shown, std::borrow::Cow::Borrowed(_)).then(|| view.editor.generation());
+            let mut cache = view
+                .map_cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let current = cache.as_mut().filter(|c| Some(c.generation) == generation);
+            let content = match &current {
+                Some(c) => c.content,
+                None => crate::minimap::content(&shown),
+            };
+            if let Some(projection) = crate::minimap::projection_of(content, camera, size) {
+                let theme = view.overlay.minimap;
+                // Back to the canvas's own points for the map.
+                canvas.push_transform(affine(camera.matrix().inverse()));
+                match current.and_then(|c| c.silhouette.as_ref().filter(|s| s.fits(&projection))) {
+                    Some(silhouette) => {
+                        crate::minimap::paint_silhouette(canvas, silhouette, &projection, theme);
+                    }
+                    None => {
+                        let silhouette = crate::minimap::Silhouette::new(&shown, &projection);
+                        crate::minimap::paint_silhouette(canvas, &silhouette, &projection, theme);
+                        if let Some(generation) = generation {
+                            *cache = Some(MapCache {
+                                generation,
+                                content,
+                                silhouette: Some(silhouette),
+                            });
+                        }
+                    }
+                }
+                let marks: Vec<(Vec2, Color)> = view
+                    .editor
+                    .peers_here()
+                    .filter_map(|p| Some((p.pointer?, crate::paint::parse_color(&p.color))))
+                    .collect();
+                crate::minimap::paint_marks(canvas, &projection, &marks);
+                canvas.pop_transform();
+            }
+        }
     }
 }
 

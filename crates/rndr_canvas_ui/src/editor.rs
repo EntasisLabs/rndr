@@ -122,6 +122,36 @@ impl Tool {
     }
 }
 
+/// Someone else working on the same document, as the host reports them.
+/// The editor only shows peers; how presence travels between people is the
+/// host's (see [`CanvasEditor::presence`] and [`CanvasEditor::set_peers`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Peer {
+    /// Stable per person or session.
+    pub id: String,
+    pub name: String,
+    /// Paint, as in the scene ("#e03131").
+    pub color: String,
+    /// Their pointer in scene coordinates, while it is over the board.
+    pub pointer: Option<Vec2>,
+    /// Node ids they have selected.
+    pub selection: Vec<String>,
+    /// The page they are on, from [`Presence::page`]. Peers on another page
+    /// are not shown; `None` shows them on every page.
+    pub page: Option<String>,
+}
+
+/// What this editor shares with others: where its pointer is over the
+/// board and what is selected. The host sends it to peers as it changes.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Presence {
+    /// Scene coordinates, or `None` when the pointer is off the board.
+    pub pointer: Option<Vec2>,
+    pub selection: Vec<String>,
+    /// The page shown, or `None` on a board without pages.
+    pub page: Option<String>,
+}
+
 /// Milliseconds a laser trail point lasts before it fades out.
 pub const LASER_FADE_MS: f64 = 600.0;
 
@@ -359,6 +389,15 @@ enum Backend {
 pub struct CanvasEditor {
     backend: Backend,
     current: Mutation,
+    /// Bumped whenever `current` is replaced.
+    generation: u64,
+    /// The page being edited, `None` for the first.
+    page: Option<String>,
+    /// The current page's nodes while the board has more than one page;
+    /// otherwise every node is on it and the document's list serves.
+    page_nodes: Option<Vec<Node>>,
+    /// Each page's camera, kept while another page is shown.
+    cameras: BTreeMap<String, Camera>,
     draft: Option<Vec<Node>>,
     /// Operations shown over the document but not saved, such as a proposal
     /// awaiting a decision.
@@ -382,6 +421,10 @@ pub struct CanvasEditor {
     laser: Vec<(Vec2, f64)>,
     /// The time of the last frame, for ageing the laser trail.
     now_ms: f64,
+    /// Other people on this document, as the host last reported them.
+    peers: Vec<Peer>,
+    /// The pointer over the board last frame, in scene coordinates.
+    pointer_at: Option<Vec2>,
     /// The clipboard text last pasted and how many times in a row, so
     /// repeated pastes step down and right instead of stacking.
     pasted: Option<(String, u32)>,
@@ -417,6 +460,10 @@ impl CanvasEditor {
         Self {
             backend,
             current,
+            generation: 0,
+            page: None,
+            page_nodes: None,
+            cameras: BTreeMap::new(),
             draft: None,
             preview: None,
             camera: Camera::default(),
@@ -436,6 +483,8 @@ impl CanvasEditor {
             laser: Vec::new(),
             now_ms: 0.0,
             pasted: None,
+            peers: Vec::new(),
+            pointer_at: None,
         }
     }
 
@@ -452,8 +501,8 @@ impl CanvasEditor {
                 .as_ref()
                 .and_then(|ops| apply_operations(&self.current.document, ops).ok())
                 .map_or_else(
-                    || self.current.document.scene.nodes.clone(),
-                    |doc| doc.scene.nodes,
+                    || self.index_nodes().to_vec(),
+                    |doc| self.on_page(doc.scene.nodes, &doc.scene.pages),
                 )
         });
         if let Some(edit) = &self.text {
@@ -470,10 +519,160 @@ impl CanvasEditor {
     /// frame.
     pub fn shown_nodes(&self) -> std::borrow::Cow<'_, [Node]> {
         if self.draft.is_none() && self.preview.is_none() && self.text.is_none() {
-            std::borrow::Cow::Borrowed(&self.current.document.scene.nodes)
+            std::borrow::Cow::Borrowed(self.index_nodes())
         } else {
             std::borrow::Cow::Owned(self.nodes())
         }
+    }
+
+    /// Changes whenever the saved nodes shown change: a save, undo, reload,
+    /// a remote confirmation or replacement, or another page. Hosts can key work
+    /// derived from [`Self::shown_nodes`] on it while nothing is in progress.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// The board's pages, in order; empty for a board of one page.
+    pub fn pages(&self) -> &[rndr_canvas::Page] {
+        &self.current.document.scene.pages
+    }
+
+    /// The page being edited, or `None` for a board without pages.
+    pub fn page(&self) -> Option<&rndr_canvas::Page> {
+        let pages = self.pages();
+        match &self.page {
+            Some(id) => pages.iter().find(|p| &p.id == id),
+            None => pages.first(),
+        }
+    }
+
+    /// Shows and edits page `id`, with the camera it had when last shown.
+    /// Ends any gesture or text edit and clears the selection. Returns
+    /// `false` for an unknown page.
+    pub fn set_page(&mut self, id: &str) -> bool {
+        if !self.pages().iter().any(|p| p.id == id) {
+            return false;
+        }
+        if self.page().is_some_and(|p| p.id == id) {
+            return true;
+        }
+        self.finish_text();
+        self.cancel_gesture();
+        if let Some(current) = self.page().map(|p| p.id.clone()) {
+            self.cameras.insert(current, self.camera);
+        }
+        self.page = Some(id.to_string());
+        self.refresh_page();
+        self.camera = self.cameras.get(id).copied().unwrap_or_default();
+        self.selection.clear();
+        self.scope = None;
+        true
+    }
+
+    /// A page name not yet used: "Page 2", "Page 3", ...
+    fn next_page_name(&self) -> String {
+        let pages = self.pages();
+        (pages.len().max(1) + 1..)
+            .map(|n| format!("Page {n}"))
+            .find(|name| !pages.iter().any(|p| &p.name == name))
+            .unwrap_or_else(|| "Page".into())
+    }
+
+    /// Adds a page after the current one, named `name` or "Page N", and
+    /// switches to it. A board without pages first becomes one page,
+    /// "Page 1", holding everything already on it. One undo step.
+    pub fn add_page(&mut self, name: Option<&str>) -> bool {
+        let mut pages = self.pages().to_vec();
+        if pages.is_empty() {
+            pages.push(rndr_canvas::Page {
+                id: self.new_id("p"),
+                name: "Page 1".into(),
+            });
+        }
+        let at = self
+            .page()
+            .and_then(|p| pages.iter().position(|q| q.id == p.id))
+            .map_or(pages.len(), |i| i + 1);
+        let id = self.new_id("p");
+        let name = name.map_or_else(|| self.next_page_name(), str::to_string);
+        pages.insert(
+            at,
+            rndr_canvas::Page {
+                id: id.clone(),
+                name,
+            },
+        );
+        if !self.commit("Add page", vec![Operation::SetPages { pages }]) {
+            return false;
+        }
+        self.set_page(&id)
+    }
+
+    /// Renames page `id`. One undo step.
+    pub fn rename_page(&mut self, id: &str, name: &str) -> bool {
+        let mut pages = self.pages().to_vec();
+        let Some(page) = pages.iter_mut().find(|p| p.id == id) else {
+            return false;
+        };
+        if page.name == name {
+            return false;
+        }
+        page.name = name.to_string();
+        self.commit("Rename page", vec![Operation::SetPages { pages }])
+    }
+
+    /// Removes page `id` and everything on it, showing the page before it
+    /// (or the new first) when it was shown. The last page stays. One undo
+    /// step.
+    pub fn delete_page(&mut self, id: &str) -> bool {
+        let mut pages = self.pages().to_vec();
+        let Some(at) = pages.iter().position(|p| p.id == id) else {
+            return false;
+        };
+        if pages.len() <= 1 {
+            return false;
+        }
+        pages.remove(at);
+        let shown = self.page().is_some_and(|p| p.id == id);
+        let next = pages[at.saturating_sub(1).min(pages.len() - 1)].id.clone();
+        if shown {
+            self.finish_text();
+            self.cancel_gesture();
+        }
+        if !self.commit("Delete page", vec![Operation::SetPages { pages }]) {
+            return false;
+        }
+        self.cameras.remove(id);
+        if shown {
+            self.page = Some(next.clone());
+            self.refresh_page();
+            self.camera = self.cameras.get(&next).copied().unwrap_or_default();
+            self.selection.clear();
+            self.scope = None;
+        }
+        true
+    }
+
+    /// Moves page `id` to position `index` (clamped). One undo step.
+    pub fn move_page(&mut self, id: &str, index: usize) -> bool {
+        let mut pages = self.pages().to_vec();
+        let Some(at) = pages.iter().position(|p| p.id == id) else {
+            return false;
+        };
+        let page = pages.remove(at);
+        let index = index.min(pages.len());
+        if index == at {
+            return false;
+        }
+        pages.insert(index, page);
+        // The shown page stays shown wherever it moves.
+        let shown = self.page().map(|p| p.id.clone());
+        let done = self.commit("Move page", vec![Operation::SetPages { pages }]);
+        if let Some(shown) = shown {
+            self.page = Some(shown);
+            self.refresh_page();
+        }
+        done
     }
 
     /// The document's background paint.
@@ -540,8 +739,7 @@ impl CanvasEditor {
 
     /// Replaces the selection with editable nodes from `ids`.
     pub fn select(&mut self, ids: &[String]) {
-        let nodes = &self.current.document.scene.nodes;
-        let index = SceneIndex::new(nodes);
+        let index = SceneIndex::new(self.index_nodes());
         self.selection = ids
             .iter()
             .filter(|id| index.get(id).is_some_and(|n| index.editable(n)))
@@ -554,9 +752,9 @@ impl CanvasEditor {
     pub fn reload(&mut self) -> Result<(), CanvasError> {
         match &mut self.backend {
             Backend::Store(store) => {
-                self.current = store.get(&self.current.document.id)?;
+                let fresh = store.get(&self.current.document.id)?;
                 self.draft = None;
-                self.prune_selection();
+                self.adopt(fresh);
             }
             Backend::Remote(remote) => remote.request_get(),
         }
@@ -653,35 +851,109 @@ impl CanvasEditor {
     /// which is rebuilt from it each frame.
     fn show(&mut self) {
         if let Backend::Remote(remote) = &self.backend {
-            self.current = remote.shown();
-            self.prune_selection();
+            let shown = remote.shown();
+            self.adopt(shown);
         }
     }
 
+    /// Shows `mutation` as the saved document.
+    fn adopt(&mut self, mutation: Mutation) {
+        self.current = mutation;
+        self.refresh_page();
+        self.prune_selection();
+    }
+
+    /// Recomputes the current page's nodes, falling back to the first page
+    /// when the current one is gone.
+    fn refresh_page(&mut self) {
+        self.generation += 1;
+        let scene = &self.current.document.scene;
+        if self
+            .page
+            .as_deref()
+            .is_some_and(|p| !scene.pages.iter().any(|q| q.id == p))
+        {
+            self.page = None;
+        }
+        // The first page is `None`, however it was reached.
+        if self.page.as_deref() == scene.pages.first().map(|p| p.id.as_str()) {
+            self.page = None;
+        }
+        self.page_nodes = (scene.pages.len() > 1).then(|| {
+            rndr_canvas::pages::nodes_on(&scene.pages, &scene.nodes, self.page.as_deref())
+        });
+    }
+
+    /// `nodes` (a whole document's) narrowed to the current page.
+    fn on_page(&self, nodes: Vec<Node>, pages: &[rndr_canvas::Page]) -> Vec<Node> {
+        if pages.len() > 1 {
+            rndr_canvas::pages::nodes_on(pages, &nodes, self.page.as_deref())
+        } else {
+            nodes
+        }
+    }
+
+    /// Edits made against the current page, for the whole document: roots
+    /// that name no page go on the current page, nodes inside others name
+    /// none, and a reorder of the page's nodes keeps every other page's
+    /// nodes where they are.
+    fn for_document(&self, operations: Vec<Operation>) -> Vec<Operation> {
+        let scene = &self.current.document.scene;
+        if scene.pages.is_empty() {
+            return operations;
+        }
+        operations
+            .into_iter()
+            .map(|op| match op {
+                Operation::PutNode { mut node } => {
+                    if node.parent_id.is_some() {
+                        node.page = None;
+                    } else if node.page.is_none() {
+                        node.page = self.page.clone();
+                    }
+                    Operation::PutNode { node }
+                }
+                Operation::Reorder { ids } if scene.pages.len() > 1 => {
+                    let local: BTreeSet<&str> =
+                        self.index_nodes().iter().map(|n| n.id.as_str()).collect();
+                    let mut next = ids.into_iter();
+                    let ids = scene
+                        .nodes
+                        .iter()
+                        .map(|n| {
+                            if local.contains(n.id.as_str()) {
+                                next.next().unwrap_or_else(|| n.id.clone())
+                            } else {
+                                n.id.clone()
+                            }
+                        })
+                        .collect();
+                    Operation::Reorder { ids }
+                }
+                op => op,
+            })
+            .collect()
+    }
+
     fn prune_selection(&mut self) {
-        let ids: BTreeSet<&str> = self
-            .current
-            .document
-            .scene
-            .nodes
-            .iter()
-            .map(|n| n.id.as_str())
-            .collect();
-        self.selection.retain(|id| ids.contains(id.as_str()));
-        if self.scope.as_deref().is_some_and(|s| !ids.contains(s)) {
+        let ids: BTreeSet<String> = self.index_nodes().iter().map(|n| n.id.clone()).collect();
+        self.selection.retain(|id| ids.contains(id));
+        if self.scope.as_ref().is_some_and(|s| !ids.contains(s)) {
             self.scope = None;
         }
     }
 
     /// Saves `operations` as one undo step. Empty edits are skipped. A
     /// stale revision reloads the document; any refusal is kept in
-    /// [`CanvasEditor::last_error`].
+    /// [`CanvasEditor::last_error`]. Edits are made on the current page:
+    /// a root node that names no page goes on it, and a reorder lists the
+    /// page's nodes.
     pub fn commit(&mut self, label: &str, operations: Vec<Operation>) -> bool {
         self.draft = None;
         if operations.is_empty() {
             return false;
         }
-        let operations = self.with_followers(operations);
+        let operations = self.with_followers(self.for_document(operations));
         let id = self.new_id("tx");
         let store = match &mut self.backend {
             Backend::Remote(remote) => {
@@ -788,9 +1060,8 @@ impl CanvasEditor {
     fn settle(&mut self, result: Result<Mutation, CanvasError>) -> bool {
         match result {
             Ok(mutation) => {
-                self.current = mutation;
+                self.adopt(mutation);
                 self.last_error = None;
-                self.prune_selection();
                 true
             }
             Err(error) => {
@@ -835,8 +1106,11 @@ impl CanvasEditor {
         self.history(true)
     }
 
+    /// The saved nodes on the current page.
     fn index_nodes(&self) -> &[Node] {
-        &self.current.document.scene.nodes
+        self.page_nodes
+            .as_deref()
+            .unwrap_or(&self.current.document.scene.nodes)
     }
 
     /// Saves the difference between the document and `after` (a full node
@@ -930,7 +1204,12 @@ impl CanvasEditor {
             let c = bounds.center();
             (centre.x - c.x, centre.y - c.y)
         };
-        let (added, roots) = rndr_canvas::clipboard::paste(&nodes, |_| self.new_id("n"), dx, dy);
+        let (mut added, roots) =
+            rndr_canvas::clipboard::paste(&nodes, |_| self.new_id("n"), dx, dy);
+        // Pasted onto this page, whichever page they were copied from.
+        for node in &mut added {
+            node.page = None;
+        }
         let done = self.commit("Paste", added.into_iter().map(Operation::put).collect());
         if done {
             self.selection = roots;
@@ -1266,6 +1545,7 @@ impl CanvasEditor {
         }
         response.repaint |= self.wheel(input);
         self.now_ms = input.time_ms;
+        self.pointer_at = input.pointer.as_ref().map(|p| self.scene_point(p.position));
         if let Some(pointer) = &input.pointer {
             response.repaint |= self.pointer(pointer, input, measure);
             response.cursor = self.cursor(pointer, measure);
@@ -1274,6 +1554,36 @@ impl CanvasEditor {
         }
         response.repaint |= self.age_laser();
         response
+    }
+
+    /// What to share with peers: the pointer over the board and the
+    /// selection. Compare with the last one sent to send only changes.
+    pub fn presence(&self) -> Presence {
+        Presence {
+            pointer: self.pointer_at,
+            selection: self.selection.clone(),
+            page: self.page().map(|p| p.id.clone()),
+        }
+    }
+
+    /// Replaces the peers shown on the board: each one's pointer, with
+    /// their name, and their selection outlined in their colour. Selected
+    /// ids that are not in the document are ignored.
+    pub fn set_peers(&mut self, peers: Vec<Peer>) {
+        self.peers = peers;
+    }
+
+    /// Every peer the host reported, on any page.
+    pub fn peers(&self) -> &[Peer] {
+        &self.peers
+    }
+
+    /// The peers on the page shown.
+    pub fn peers_here(&self) -> impl Iterator<Item = &Peer> {
+        let here = self.page().map(|p| p.id.as_str());
+        self.peers
+            .iter()
+            .filter(move |p| p.page.is_none() || here.is_none() || p.page.as_deref() == here)
     }
 
     /// A laser trail is on screen and fading: keep sending frames, even
@@ -1771,7 +2081,7 @@ impl CanvasEditor {
                 let ops = index.translate(&self.selection, delta.x, delta.y);
                 self.draft = rndr_canvas::preview_operations(&self.current.document, &ops)
                     .ok()
-                    .map(|d| self.followed(d.scene.nodes));
+                    .map(|d| self.followed(self.on_page(d.scene.nodes, &d.scene.pages)));
                 self.overlay.guides = guides;
                 self.gesture = Gesture::Move {
                     from,
@@ -1931,7 +2241,7 @@ impl CanvasEditor {
                 } else {
                     rndr_canvas::preview_operations(&self.current.document, &ops)
                         .ok()
-                        .map(|d| d.scene.nodes)
+                        .map(|d| self.on_page(d.scene.nodes, &d.scene.pages))
                 };
                 true
             }
@@ -1951,7 +2261,7 @@ impl CanvasEditor {
     fn erase_ops(&mut self, measure: &dyn TextMeasure) -> Vec<Operation> {
         let radius = (self.style.ink_size / 2.0).max(4.0 / self.camera.zoom);
         let path = self.erase_path.clone();
-        let nodes = self.current.document.scene.nodes.clone();
+        let nodes = self.index_nodes().to_vec();
         let index = SceneIndex::with_measure(&nodes, measure);
         let mut ops = index.erase_ink(&path, radius, || {
             self.counter += 1;

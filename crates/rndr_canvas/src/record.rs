@@ -59,6 +59,8 @@ struct Patch {
     title: String,
     pinned: bool,
     background: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pages: Vec<crate::schema::Page>,
 }
 
 /// `order` with `removed` taken out and `added` (final positions,
@@ -93,6 +95,7 @@ impl Patch {
                 title: to.title.clone(),
                 pinned: to.pinned,
                 background: to.scene.background.clone(),
+                pages: to.scene.pages.clone(),
             };
         }
         let previous: BTreeMap<_, _> = from.scene.nodes.iter().map(|n| (&n.id, n)).collect();
@@ -129,6 +132,7 @@ impl Patch {
             title: to.title.clone(),
             pinned: to.pinned,
             background: to.scene.background.clone(),
+            pages: to.scene.pages.clone(),
         }
     }
 
@@ -173,6 +177,7 @@ impl Patch {
         next.title = self.title.clone();
         next.pinned = self.pinned;
         next.scene.background = self.background.clone();
+        next.scene.pages = self.pages.clone();
         validate_document(&next)?;
         Ok(next)
     }
