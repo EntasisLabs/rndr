@@ -369,3 +369,109 @@ fn the_page_menu_adds_and_switches_pages() {
         "the board's note is back"
     );
 }
+
+fn type_text(sim: &mut Sim, text: &str) {
+    let input = sim.world().resource_mut::<rndr_core::Input>().unwrap();
+    input.keys = text
+        .chars()
+        .map(|c| rndr_core::KeyEvent::character(c, rndr_core::Modifiers::new()))
+        .collect();
+    input.chars = text.into();
+    sim.update();
+}
+
+fn press(sim: &mut Sim, key: rndr_core::NamedKey) {
+    sim.world().resource_mut::<rndr_core::Input>().unwrap().keys =
+        vec![rndr_core::KeyEvent::named(key, rndr_core::Modifiers::new())];
+    sim.update();
+}
+
+fn open_page_menu(sim: &mut Sim) {
+    let name = format!(
+        "Page: {}. Open the page menu",
+        view(sim)
+            .editor
+            .page()
+            .map_or("Page 1".to_string(), |p| p.name.clone())
+    );
+    let button = named(sim, &name, AccessRole::Button);
+    try_activate(sim.world(), button);
+    run(sim, 3);
+}
+
+#[test]
+fn a_page_is_renamed_in_a_field_without_the_board_taking_the_keys() {
+    let (mut s, _) = sim();
+    open_page_menu(&mut s);
+    let rename = menu_item(&mut s, "Rename page…");
+    try_activate(s.world(), rename);
+    run(&mut s, 3);
+    let field = named(&mut s, "Page name", AccessRole::TextInput);
+    assert_eq!(
+        s.world()
+            .resource::<rndr_core::Focus>()
+            .and_then(|f| f.entity),
+        Some(field),
+        "the name field has focus"
+    );
+    let tool = view(&mut s).editor.tool();
+    // The old name is selected, so typing replaces it.
+    type_text(&mut s, "Roadmap");
+    assert_eq!(
+        view(&mut s).editor.tool(),
+        tool,
+        "\"r\" did not pick a tool"
+    );
+    press(&mut s, rndr_core::NamedKey::Enter);
+    run(&mut s, 2);
+    assert_eq!(view(&mut s).editor.page().unwrap().name, "Roadmap");
+    assert!(
+        !access_tree(s.world())
+            .nodes
+            .iter()
+            .any(|n| n.name == "Page name"),
+        "the field closed"
+    );
+    // Escape leaves the name as it was.
+    open_page_menu(&mut s);
+    let rename = menu_item(&mut s, "Rename page…");
+    try_activate(s.world(), rename);
+    run(&mut s, 3);
+    type_text(&mut s, "Nope");
+    press(&mut s, rndr_core::NamedKey::Escape);
+    run(&mut s, 2);
+    assert_eq!(view(&mut s).editor.page().unwrap().name, "Roadmap");
+}
+
+#[test]
+fn the_page_menu_moves_the_shown_page() {
+    let (mut s, _) = sim();
+    open_page_menu(&mut s);
+    let add = menu_item(&mut s, "New page");
+    try_activate(s.world(), add);
+    run(&mut s, 3);
+    let names = |s: &mut Sim| -> Vec<String> {
+        view(s)
+            .editor
+            .pages()
+            .iter()
+            .map(|p| p.name.clone())
+            .collect()
+    };
+    assert_eq!(names(&mut s), ["Page 1", "Page 2"]);
+    open_page_menu(&mut s);
+    let up = menu_item(&mut s, "Move page up");
+    try_activate(s.world(), up);
+    run(&mut s, 3);
+    assert_eq!(names(&mut s), ["Page 2", "Page 1"]);
+    assert_eq!(
+        view(&mut s).editor.page().unwrap().name,
+        "Page 2",
+        "still shown"
+    );
+    open_page_menu(&mut s);
+    let down = menu_item(&mut s, "Move page down");
+    try_activate(s.world(), down);
+    run(&mut s, 3);
+    assert_eq!(names(&mut s), ["Page 1", "Page 2"]);
+}

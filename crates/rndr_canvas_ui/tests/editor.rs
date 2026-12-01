@@ -957,3 +957,23 @@ fn switching_pages_moves_generation_and_scopes_peers() {
     let here: Vec<&str> = rig.editor.peers_here().map(|p| p.id.as_str()).collect();
     assert_eq!(here, ["there", "anywhere"]);
 }
+
+#[test]
+fn naming_the_only_page_gives_the_board_its_first_page() {
+    let mut rig = Rig::new();
+    rig.editor.set_tool(Tool::Rectangle);
+    rig.drag([10.0, 10.0], [60.0, 60.0], NONE);
+    assert!(rig.editor.pages().is_empty());
+    assert!(rig.editor.rename_shown_page("Sketches"));
+    assert_eq!(rig.editor.page().unwrap().name, "Sketches");
+    assert_eq!(rig.editor.nodes().len(), 1, "everything is on it");
+    assert!(rig.editor.rename_shown_page("Final"));
+    assert_eq!(rig.editor.pages().len(), 1);
+    assert_eq!(rig.editor.page().unwrap().name, "Final");
+    rig.editor.undo();
+    rig.editor.undo();
+    assert!(
+        rig.editor.pages().is_empty(),
+        "undo takes the board back to no pages"
+    );
+}

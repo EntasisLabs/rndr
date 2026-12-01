@@ -621,6 +621,24 @@ impl CanvasEditor {
         self.commit("Rename page", vec![Operation::SetPages { pages }])
     }
 
+    /// Renames the page shown. A board without pages becomes a board of
+    /// one page with that name. One undo step.
+    pub fn rename_shown_page(&mut self, name: &str) -> bool {
+        match self.page().map(|p| p.id.clone()) {
+            Some(id) => self.rename_page(&id, name),
+            None => {
+                let page = rndr_canvas::Page {
+                    id: self.new_id("p"),
+                    name: name.to_string(),
+                };
+                self.commit(
+                    "Rename page",
+                    vec![Operation::SetPages { pages: vec![page] }],
+                )
+            }
+        }
+    }
+
     /// Removes page `id` and everything on it, showing the page before it
     /// (or the new first) when it was shown. The last page stays. One undo
     /// step.

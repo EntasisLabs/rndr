@@ -60,6 +60,12 @@ pub enum ChromeAction {
     AddPage,
     /// Delete the page shown, with everything on it.
     DeletePage,
+    /// Open a field for the shown page's name.
+    RenamePage,
+    /// Move the shown page one place earlier.
+    MovePageUp,
+    /// Move the shown page one place later.
+    MovePageDown,
 }
 
 /// Shape tools reached through the dock's "More shapes" menu.
@@ -123,6 +129,8 @@ pub struct Chrome {
     pages: Entity,
     /// The page button, which the page menu opens below.
     pages_button: Option<Entity>,
+    /// The open rename popover: its overlay and name field.
+    rename: Option<(rndr_ui::OverlayHandle, Entity)>,
     shown: Option<String>,
 }
 
@@ -339,6 +347,7 @@ pub fn mount(world: &mut World, stage: Entity) {
         more: None,
         pages,
         pages_button: None,
+        rename: None,
         shown: None,
     });
     refresh(world);
@@ -752,6 +761,10 @@ pub fn run(world: &mut World, action: ChromeAction) {
             open_pages(world);
             return;
         }
+        ChromeAction::RenamePage => {
+            open_rename(world);
+            return;
+        }
         ChromeAction::Copy => Some(crate::view::ClipboardEdit::Copy),
         ChromeAction::Cut => Some(crate::view::ClipboardEdit::Cut),
         ChromeAction::Paste => Some(crate::view::ClipboardEdit::Paste),
@@ -809,6 +822,22 @@ pub fn run(world: &mut World, action: ChromeAction) {
                 e.delete_page(&id);
             }
         }
+        ChromeAction::MovePageUp | ChromeAction::MovePageDown => {
+            let shown = e.page().map(|p| p.id.clone());
+            let at = shown
+                .as_ref()
+                .and_then(|id| e.pages().iter().position(|p| &p.id == id));
+            if let (Some(id), Some(at)) = (shown, at) {
+                let to = if action == ChromeAction::MovePageUp {
+                    at.checked_sub(1)
+                } else {
+                    Some(at + 1)
+                };
+                if let Some(to) = to {
+                    e.move_page(&id, to);
+                }
+            }
+        }
         ChromeAction::ZoomFit => {
             let to = fit(view, false);
             view.glide_to(to);
@@ -851,6 +880,7 @@ pub fn run(world: &mut World, action: ChromeAction) {
         }
         ChromeAction::MoreShapes
         | ChromeAction::Pages
+        | ChromeAction::RenamePage
         | ChromeAction::Copy
         | ChromeAction::Cut
         | ChromeAction::Paste => {}
@@ -904,6 +934,19 @@ fn open_pages(world: &mut World) {
     list.push(MenuEntry::Separator);
     items.insert(1090, ChromeAction::AddPage);
     list.push(MenuEntry::from(MenuItem::new(1090, "New page")));
+    items.insert(1092, ChromeAction::RenamePage);
+    list.push(MenuEntry::from(MenuItem::new(1092, "Rename page…")));
+    let at = shown
+        .as_ref()
+        .and_then(|id| pages.iter().position(|p| &p.id == id));
+    items.insert(1093, ChromeAction::MovePageUp);
+    let mut up = MenuItem::new(1093, "Move page up");
+    up.enabled = at.is_some_and(|i| i > 0);
+    list.push(MenuEntry::from(up));
+    items.insert(1094, ChromeAction::MovePageDown);
+    let mut down = MenuItem::new(1094, "Move page down");
+    down.enabled = at.is_some_and(|i| i + 1 < pages.len());
+    list.push(MenuEntry::from(down));
     items.insert(1091, ChromeAction::DeletePage);
     let mut delete = MenuItem::new(1091, "Delete page");
     delete.danger = true;
@@ -913,6 +956,114 @@ fn open_pages(world: &mut World) {
         if let Some(chrome) = world.resource_mut::<Chrome>() {
             chrome.menu = Some((handle.root, items));
         }
+    }
+}
+
+/// A popover below the page button with the shown page's name selected in
+/// a field. Enter renames the page; Escape or a press outside leaves it.
+fn open_rename(world: &mut World) {
+    let Some(anchor) = world.resource::<Chrome>().and_then(|c| c.pages_button) else {
+        return;
+    };
+    close_rename(world);
+    let name = world
+        .resource::<CanvasView>()
+        .and_then(|v| v.editor.page().map(|p| p.name.clone()))
+        .unwrap_or_else(|| "Page 1".into());
+    let Ok(overlay) = rndr_ui::Popover::new(world, anchor, "Rename page") else {
+        return;
+    };
+    // The same face as the other floating controls.
+    let _ = overlay.set_appearance(
+        world,
+        Some(SurfaceAppearance::glass(
+            Material::glass().roughness(0.35),
+            Token::Overlay,
+        )),
+    );
+    if let Some(layout) = world.get_mut::<Layout>(overlay.root) {
+        layout.width = Size::Px(240.0);
+        layout.padding = 12.0;
+        layout.gap = 6.0;
+    }
+    caption(world, overlay.root, "Page name");
+    let field = world.spawn((
+        Layout {
+            width: Size::Fill,
+            min_height: 32.0,
+            padding: 8.0,
+            ..Layout::column()
+        },
+        Label::new(name.clone()),
+        TextField,
+        CapturesKeys,
+        Focusable,
+        AccessMark(AccessRole::TextInput),
+    ));
+    world.insert(
+        field,
+        Semantics {
+            name: Some("Page name".into()),
+            ..Default::default()
+        },
+    );
+    world.insert(
+        field,
+        rndr_ui::UiRecipe(rndr_ui::UiStyle {
+            background: Some(Token::Content.into()),
+            foreground: Some(Token::Text.into()),
+            corner: Some(rndr_ui::Corner::Control),
+            typography: Some(rndr_ui::Typography::Label),
+            ..rndr_ui::UiStyle::default()
+        }),
+    );
+    // The whole name is selected, so typing replaces it.
+    world.insert(
+        field,
+        Caret {
+            index: name.len(),
+            anchor: 0,
+        },
+    );
+    set_parent(world, field, overlay.root);
+    if overlay.open(world, Some(field)).is_ok() {
+        if let Some(chrome) = world.resource_mut::<Chrome>() {
+            chrome.rename = Some((overlay, field));
+        }
+    }
+}
+
+fn close_rename(world: &mut World) {
+    let Some((overlay, _)) = world.resource_mut::<Chrome>().and_then(|c| c.rename.take()) else {
+        return;
+    };
+    let _ = overlay.destroy(world);
+}
+
+/// Renames the page when the field is submitted, and retires the popover
+/// once it closes.
+fn drive_rename(world: &mut World) {
+    let Some((overlay, field)) = world.resource::<Chrome>().and_then(|c| c.rename) else {
+        return;
+    };
+    let submitted = events::<Submitted>(world)
+        .iter()
+        .find(|s| s.entity == field)
+        .map(|s| s.text.trim().to_string());
+    if let Some(name) = submitted {
+        if !name.is_empty() {
+            if let Some(view) = world.resource_mut::<CanvasView>() {
+                view.editor.rename_shown_page(&name);
+            }
+        }
+        close_rename(world);
+        return;
+    }
+    let closed = events::<rndr_ui::OverlayClosed>(world)
+        .iter()
+        .any(|c| c.root == overlay.root);
+    if closed || !overlay.is_open(world) {
+        close_rename(world);
     }
 }
 
@@ -946,6 +1097,7 @@ pub fn drive(world: &mut World) {
     let Some(slot) = world.resource::<Chrome>().map(|c| c.slot) else {
         return;
     };
+    drive_rename(world);
     let picks: Vec<MenuPicked> = events::<MenuPicked>(world).to_vec();
     let menu = world.resource::<Chrome>().and_then(|c| c.menu.clone());
     if let Some((root, items)) = menu {
