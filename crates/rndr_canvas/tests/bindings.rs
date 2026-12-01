@@ -193,3 +193,26 @@ fn a_bent_line_bows_to_its_left_and_hits_along_its_curve() {
     assert!(!serde_json::to_string(&straight).unwrap().contains("bend"));
     let _ = bindings::attachable(&straight);
 }
+
+#[test]
+fn an_arrow_stops_at_a_diamonds_edge_not_its_box() {
+    // A diamond 100 wide centred at (250, 50); an arrow from the left aims
+    // at its centre and stops at the left vertex (200, 50), less the gap.
+    let a = rect("a", 0.0, 0.0, 40.0, 100.0, 0.0, ShapeKind::Rectangle);
+    let d = rect("d", 200.0, 0.0, 100.0, 100.0, 0.0, ShapeKind::Diamond);
+    let nodes = vec![a, d, arrow(Some("a"), Some("d"))];
+    let index = SceneIndex::new(&nodes);
+    let routed = route(&index, &nodes[2]);
+    let (start, end) = ends(&index, &routed);
+    assert!(close(start, Vec2::new(40.0 + GAP, 50.0)), "{start:?}");
+    assert!(close(end, Vec2::new(200.0 - GAP, 50.0)), "{end:?}");
+    // Coming in at a slant, it meets a sloped side inside the box.
+    let s = rect("s", 0.0, 0.0, 10.0, 10.0, 0.0, ShapeKind::Rectangle);
+    let tri = rect("t", 200.0, 200.0, 100.0, 100.0, 0.0, ShapeKind::Triangle);
+    let slant = arrow(Some("s"), Some("t"));
+    let nodes = vec![s, tri, slant];
+    let index = SceneIndex::new(&nodes);
+    let (_, end) = ends(&index, &route(&index, &nodes[2]));
+    assert!(end.x > 200.0 + GAP && end.y > 200.0, "{end:?}");
+    assert!(!bindings::attachable(&nodes[2]), "lines still never attach");
+}

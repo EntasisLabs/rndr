@@ -98,7 +98,12 @@ impl<'a> SceneIndex<'a> {
             } => {
                 let pad = tolerance + stroke_width / 2.0;
                 let filled = fill != "transparent";
-                if *shape == ShapeKind::Ellipse {
+                if let Some(poly) = crate::geometry::shape_polygon(*shape, w, h) {
+                    let edge = (0..poly.len())
+                        .map(|i| segment_distance(p, poly[i], poly[(i + 1) % poly.len()]))
+                        .fold(f64::INFINITY, f64::min);
+                    edge <= pad || (filled && crate::geometry::in_polygon(&poly, p))
+                } else if *shape == ShapeKind::Ellipse {
                     let (rx, ry) = (w / 2.0, h / 2.0);
                     let radius = ((p.x - rx) / rx).hypot((p.y - ry) / ry);
                     let slack = pad / rx.min(ry).max(f64::EPSILON);

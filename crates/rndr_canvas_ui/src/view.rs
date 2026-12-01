@@ -33,7 +33,15 @@ pub struct CanvasView {
     wheel: [f32; 2],
     /// A camera move in progress: from, to, and its start in seconds.
     glide: Option<(Camera, Camera, Option<f64>)>,
+    /// Wakes the next frame while something on the canvas animates without
+    /// input: a camera glide or a fading laser trail.
+    tick: Option<rndr_core::TimerHandle>,
 }
+
+/// Sent by the timer that keeps frames coming while the canvas animates.
+#[derive(Debug, Clone, Copy)]
+struct CanvasTick;
+impl rndr_core::Event for CanvasTick {}
 
 impl CanvasView {
     pub fn new(editor: CanvasEditor, slot: u64) -> Self {
@@ -47,6 +55,7 @@ impl CanvasView {
             captured: false,
             wheel: [0.0, 0.0],
             glide: None,
+            tick: None,
         }
     }
 
@@ -397,6 +406,20 @@ pub fn update(world: &mut World) {
     let response = view.editor.handle(&input, measure.as_ref());
     if let Some(p) = &input.pointer {
         view.captured = p.down && !p.released;
+    }
+    // Keep frames coming while the camera glides or the laser fades;
+    // replacing the handle cancels the previous wake.
+    let animating = view.glide.is_some() || view.editor.animating();
+    let has_tick = view.tick.is_some();
+    if animating && rndr_core::has_runtime(world) {
+        let handle = rndr_core::after(world, std::time::Duration::from_millis(16), CanvasTick);
+        if let Some(view) = world.resource_mut::<CanvasView>() {
+            view.tick = Some(handle);
+        }
+    } else if has_tick {
+        if let Some(view) = world.resource_mut::<CanvasView>() {
+            view.tick = None;
+        }
     }
     if input.pointer.is_some() {
         world.insert_resource(match response.cursor {

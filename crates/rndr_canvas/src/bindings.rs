@@ -46,6 +46,11 @@ pub fn binding_at(index: &SceneIndex<'_>, point: Vec2, except: &str) -> Option<B
 fn inside(index: &SceneIndex<'_>, node: &Node, point: Vec2) -> bool {
     let local = index.world_matrix(node).inverse().apply(point);
     let (w, h) = index.dimensions(node);
+    if let Content::Shape { shape, .. } = &node.content {
+        if let Some(poly) = crate::geometry::shape_polygon(*shape, w, h) {
+            return crate::geometry::in_polygon(&poly, local);
+        }
+    }
     if ellipse(node) {
         let (dx, dy) = (
             (local.x - w / 2.0) / (w / 2.0),
@@ -84,8 +89,31 @@ fn edge(index: &SceneIndex<'_>, node: &Node, from: Vec2, to: Vec2) -> Option<Vec
     let (a, b) = (inv.apply(from), inv.apply(to));
     let (w, h) = index.dimensions(node);
     let (dx, dy) = (b.x - a.x, b.y - a.y);
+    let polygon = match &node.content {
+        Content::Shape { shape, .. } => crate::geometry::shape_polygon(*shape, w, h),
+        _ => None,
+    };
     // Smallest t in 0..=1 where a + t·d meets the outline from outside.
-    let t = if ellipse(node) {
+    let t = if let Some(poly) = polygon {
+        if crate::geometry::in_polygon(&poly, a) {
+            return None;
+        }
+        let mut best: Option<f64> = None;
+        for i in 0..poly.len() {
+            let (p, q) = (poly[i], poly[(i + 1) % poly.len()]);
+            let (ex, ey) = (q.x - p.x, q.y - p.y);
+            let denom = dx * ey - dy * ex;
+            if denom.abs() < 1e-12 {
+                continue;
+            }
+            let t = ((p.x - a.x) * ey - (p.y - a.y) * ex) / denom;
+            let u = ((p.x - a.x) * dy - (p.y - a.y) * dx) / denom;
+            if (0.0..=1.0).contains(&t) && (0.0..=1.0).contains(&u) {
+                best = Some(best.map_or(t, |b: f64| b.min(t)));
+            }
+        }
+        best?
+    } else if ellipse(node) {
         let (rx, ry) = (w / 2.0, h / 2.0);
         if rx <= 0.0 || ry <= 0.0 {
             return None;

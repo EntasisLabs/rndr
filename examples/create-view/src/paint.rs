@@ -207,7 +207,23 @@ fn svg_node(
                 let (w, h) = size_of(node);
                 svg_defs_shadow(out, node, w, h);
                 let filter = filter_attr(node);
+                let polygon = canvas::geometry::shape_polygon(*shape, f64::from(w), f64::from(h));
                 match shape {
+                    _ if polygon.is_some() => {
+                        let points: Vec<String> = polygon
+                            .unwrap_or_default()
+                            .iter()
+                            .map(|p| format!("{},{}", num(p.x as f32), num(p.y as f32)))
+                            .collect();
+                        out.push_str(&format!(
+                            "<polygon points=\"{}\" fill=\"{}\" stroke=\"{}\" stroke-width=\"{}\" stroke-linejoin=\"round\"{}/>",
+                            points.join(" "),
+                            xml_attr(fill),
+                            xml_attr(stroke),
+                            num(*stroke_width as f32),
+                            filter,
+                        ));
+                    }
                     canvas::ShapeKind::Ellipse => out.push_str(&format!(
                         "<ellipse cx=\"{}\" cy=\"{}\" rx=\"{}\" ry=\"{}\" fill=\"{}\" stroke=\"{}\" stroke-width=\"{}\"{}/>",
                         num(w * 0.5),

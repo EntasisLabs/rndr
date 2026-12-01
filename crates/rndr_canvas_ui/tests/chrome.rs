@@ -218,3 +218,41 @@ fn a_secondary_click_selects_and_offers_actions() {
     run(&mut s, 3);
     assert_eq!(view(&mut s).editor.nodes().len(), 2, "duplicated");
 }
+
+#[test]
+fn more_shapes_opens_a_menu_and_the_button_shows_the_pick() {
+    let (mut s, _) = sim();
+    for hidden in ["Triangle (G)", "Star (S)"] {
+        assert!(
+            !access_tree(s.world())
+                .nodes
+                .iter()
+                .any(|n| n.name == hidden),
+            "{hidden} has no dock button of its own"
+        );
+    }
+    let more = named(&mut s, "More shapes", AccessRole::Button);
+    try_activate(s.world(), more);
+    run(&mut s, 3);
+    let ids: Vec<u64> = access_tree(s.world())
+        .nodes
+        .into_iter()
+        .filter(|n| n.name == "Star")
+        .map(|n| n.id)
+        .collect();
+    let star = s
+        .world()
+        .entities_with::<Layout>()
+        .into_iter()
+        .find(|e| {
+            ids.contains(&access_id(*e))
+                && rndr_core::ancestor_with::<rndr_core::AnchoredPopup>(s.app.world(), *e).is_some()
+        })
+        .expect("Star in the menu");
+    try_activate(s.world(), star);
+    run(&mut s, 3);
+    assert_eq!(view(&mut s).editor.tool(), Tool::Star);
+    // The dock button now stands for the star, and is marked active.
+    let button = named(&mut s, "Star", AccessRole::Button);
+    assert!(s.world().get::<rndr_core::SelectedState>(button).unwrap().0);
+}

@@ -202,6 +202,46 @@ pub struct LineGeometry {
     pub bend: f64,
 }
 
+/// The outline of a polygon shape in its local box, clockwise from the
+/// top, or `None` for rectangles, ellipses and lines.
+pub fn shape_polygon(kind: ShapeKind, w: f64, h: f64) -> Option<Vec<Vec2>> {
+    let p = |x: f64, y: f64| Vec2::new(x * w, y * h);
+    Some(match kind {
+        ShapeKind::Triangle => vec![p(0.5, 0.0), p(1.0, 1.0), p(0.0, 1.0)],
+        ShapeKind::Diamond => vec![p(0.5, 0.0), p(1.0, 0.5), p(0.5, 1.0), p(0.0, 0.5)],
+        ShapeKind::Hexagon => vec![
+            p(0.25, 0.0),
+            p(0.75, 0.0),
+            p(1.0, 0.5),
+            p(0.75, 1.0),
+            p(0.25, 1.0),
+            p(0.0, 0.5),
+        ],
+        ShapeKind::Star => (0..10)
+            .map(|i| {
+                let r = if i % 2 == 0 { 0.5 } else { 0.2 };
+                let a = -std::f64::consts::FRAC_PI_2 + i as f64 * std::f64::consts::PI / 5.0;
+                p(0.5 + r * a.cos(), 0.52 + r * a.sin())
+            })
+            .collect(),
+        ShapeKind::Rectangle | ShapeKind::Ellipse | ShapeKind::Line => return None,
+    })
+}
+
+/// Whether `p` lies inside the polygon `points` (even-odd).
+pub fn in_polygon(points: &[Vec2], p: Vec2) -> bool {
+    let mut inside = false;
+    let mut j = points.len().wrapping_sub(1);
+    for i in 0..points.len() {
+        let (a, b) = (points[i], points[j]);
+        if (a.y > p.y) != (b.y > p.y) && p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x {
+            inside = !inside;
+        }
+        j = i;
+    }
+    inside
+}
+
 /// A visible arrowhead as a triangle, tip first.
 pub type Arrowhead = [Vec2; 3];
 

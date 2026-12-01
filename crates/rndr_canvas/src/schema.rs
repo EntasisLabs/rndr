@@ -99,6 +99,14 @@ pub enum ShapeKind {
     Rectangle,
     Ellipse,
     Line,
+    /// Pointing up, across the full width at the bottom.
+    Triangle,
+    /// Corners at the middle of each side.
+    Diamond,
+    /// Five points, the top one up.
+    Star,
+    /// Points at the left and right.
+    Hexagon,
 }
 
 /// Visible part of an image, as fractions of its size.
@@ -377,6 +385,10 @@ impl Node {
             Content::Shape { shape, .. } => match shape {
                 ShapeKind::Rectangle => "rectangle",
                 ShapeKind::Ellipse => "ellipse",
+                ShapeKind::Triangle => "triangle",
+                ShapeKind::Diamond => "diamond",
+                ShapeKind::Star => "star",
+                ShapeKind::Hexagon => "hexagon",
                 ShapeKind::Line => "line",
             }
             .into(),

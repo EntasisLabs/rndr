@@ -46,6 +46,9 @@
 - The `canvas-editor` example uses the floating chrome; `--panels` shows the fixed toolbar and side panel.
 - Connected arrows. An arrow drawn from one shape to another attaches its ends to them (`rndr_canvas::Binding` on `Line::start_binding` and `end_binding`, aimed at the shape's centre), and stops just outside each shape's outline, rectangles and ellipses, rotation included. Moving, resizing, rotating or deleting a shape re-routes or releases its arrows in the same transaction, so one undo restores both; dragging an end attaches it to what it lands on or lets go, and dragging an arrow away on its own lets go. Live previews follow too. `rndr_canvas::bindings` has `binding_at`, `route` and `follow` for hosts.
 - Curved lines: `Line::bend` bows a line to the left of its direction; a round handle at its middle drags the bend and snaps straight near the chord. Painting, hit testing, arrowheads and the selection outline follow the curve. The sample arrow in `canvas-editor` is attached and curved.
+- More shapes: `ShapeKind::Triangle`, `Diamond`, `Star` and `Hexagon`, drawn with tools of the same names (keys G, D, S, X) behind one "More shapes" button in the dock that shows the shape in use. Their outlines (`rndr_canvas::geometry::shape_polygon`) are used for painting, shadows, hit testing (hollow ones only on the outline), arrow attachment and SVG export in `create-view`; they are written to scenes only when used.
+- `Tool::Highlighter` (Y) draws wide, translucent ink with `BrushKind::Highlighter`. `Tool::Laser` (K) leaves a red trail that narrows and fades over 0.6 s (`LASER_FADE_MS`) and never becomes part of the document or its history; `OverlayTheme::laser` colours it. `CanvasEditor::animating` says a trail is still fading, and `CanvasView` keeps frames coming while it fades or the camera glides (the glide used to wait for the next input on an idle window).
+- `rndr_core::has_runtime` tells whether a world can arm timers, for code that runs both in an app and in a bare `World`.
 
 ### Live tuning
 
@@ -94,7 +97,8 @@
 
 - `ui::UiTheme` gains a `lighting` field; struct literals need it (or `..UiTheme::default()`).
 - `rndr_paint::SceneLayer` gains `smear`.
-- `rndr_canvas_ui::overlay::OverlayTheme` gains `grid`.
+- `rndr_canvas_ui::overlay::OverlayTheme` gains `grid` and `laser`, and `editor::Overlay` gains `laser`.
+- `rndr_canvas::ShapeKind` gains `Triangle`, `Diamond`, `Star` and `Hexagon`, and `rndr_canvas_ui::editor::Tool` gains those plus `Highlighter` and `Laser` (`Tool::ALL` now has 16); exhaustive matches need arms. `chrome::ChromeAction` gains `MoreShapes`. Older readers reject scenes that use the new shapes.
 - `rndr_canvas::Line` gains `start_binding`, `end_binding` and `bend` and is no longer `Copy`; build it with `Line::new` and struct update. `LineGeometry` gains `bend`, and `HandleKind` gains `Bend`. Scenes without bindings or bends serialise as before; ones that use them carry the new fields, which older readers reject.
 - `split::SplitSashProps` and `panes::WorkspaceProps` gain `detents`, and `physics::Draggable` gains `scroll_handoff`; struct literals need them (or build from `new()`).
 - `motion::Transition` gains `blur` and `dissolve` fields; struct literals need them (or build from `Transition::fade()`).

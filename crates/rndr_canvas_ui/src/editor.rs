@@ -28,9 +28,17 @@ pub enum Tool {
     Select,
     Hand,
     Pen,
+    /// A wide, translucent pen for marking over things.
+    Highlighter,
+    /// A pointer trail that fades away and never becomes part of the scene.
+    Laser,
     Eraser,
     Rectangle,
     Ellipse,
+    Triangle,
+    Diamond,
+    Star,
+    Hexagon,
     Line,
     Arrow,
     Text,
@@ -38,13 +46,19 @@ pub enum Tool {
 }
 
 impl Tool {
-    pub const ALL: [Tool; 10] = [
+    pub const ALL: [Tool; 16] = [
         Tool::Select,
         Tool::Hand,
         Tool::Pen,
+        Tool::Highlighter,
+        Tool::Laser,
         Tool::Eraser,
         Tool::Rectangle,
         Tool::Ellipse,
+        Tool::Triangle,
+        Tool::Diamond,
+        Tool::Star,
+        Tool::Hexagon,
         Tool::Line,
         Tool::Arrow,
         Tool::Text,
@@ -56,9 +70,15 @@ impl Tool {
             Tool::Select => "Select",
             Tool::Hand => "Hand",
             Tool::Pen => "Pen",
+            Tool::Highlighter => "Highlighter",
+            Tool::Laser => "Laser",
             Tool::Eraser => "Eraser",
             Tool::Rectangle => "Rectangle",
             Tool::Ellipse => "Ellipse",
+            Tool::Triangle => "Triangle",
+            Tool::Diamond => "Diamond",
+            Tool::Star => "Star",
+            Tool::Hexagon => "Hexagon",
             Tool::Line => "Line",
             Tool::Arrow => "Arrow",
             Tool::Text => "Text",
@@ -72,16 +92,38 @@ impl Tool {
             Tool::Select => 'v',
             Tool::Hand => 'h',
             Tool::Pen => 'p',
+            Tool::Highlighter => 'y',
+            Tool::Laser => 'k',
             Tool::Eraser => 'e',
             Tool::Rectangle => 'r',
             Tool::Ellipse => 'o',
+            Tool::Triangle => 'g',
+            Tool::Diamond => 'd',
+            Tool::Star => 's',
+            Tool::Hexagon => 'x',
             Tool::Line => 'l',
             Tool::Arrow => 'a',
             Tool::Text => 't',
             Tool::Frame => 'f',
         }
     }
+
+    /// The shape a drag with this tool draws, for the box-drawn shape tools.
+    pub fn shape(self) -> Option<ShapeKind> {
+        Some(match self {
+            Tool::Rectangle => ShapeKind::Rectangle,
+            Tool::Ellipse => ShapeKind::Ellipse,
+            Tool::Triangle => ShapeKind::Triangle,
+            Tool::Diamond => ShapeKind::Diamond,
+            Tool::Star => ShapeKind::Star,
+            Tool::Hexagon => ShapeKind::Hexagon,
+            _ => return None,
+        })
+    }
 }
+
+/// Milliseconds a laser trail point lasts before it fades out.
+pub const LASER_FADE_MS: f64 = 600.0;
 
 /// What made a pointer contact.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -216,6 +258,9 @@ pub struct Overlay {
     pub hover: Option<String>,
     /// Frame to draw during a rotation, which follows the gesture.
     pub rotating: Option<SelectionFrame>,
+    /// Scene points of the laser trail, each with its age in milliseconds;
+    /// points older than [`LASER_FADE_MS`] are gone.
+    pub laser: Vec<(Vec2, f64)>,
 }
 
 /// What a handle under the pointer does.
@@ -287,6 +332,7 @@ enum Gesture {
         start_ms: f64,
     },
     Erase,
+    Laser,
     Place {
         tool: Tool,
         from: Vec2,
@@ -332,6 +378,10 @@ pub struct CanvasEditor {
     counter: u64,
     last_click: Option<(f64, [f32; 2])>,
     erase_path: Vec<Vec2>,
+    /// The laser trail with the time each point was drawn.
+    laser: Vec<(Vec2, f64)>,
+    /// The time of the last frame, for ageing the laser trail.
+    now_ms: f64,
 }
 
 fn now_seed() -> u64 {
@@ -380,6 +430,8 @@ impl CanvasEditor {
             counter: 0,
             last_click: None,
             erase_path: Vec::new(),
+            laser: Vec::new(),
+            now_ms: 0.0,
         }
     }
 
@@ -1072,13 +1124,45 @@ impl CanvasEditor {
             response.repaint |= self.type_text(&input.text, &input.keys);
         }
         response.repaint |= self.wheel(input);
+        self.now_ms = input.time_ms;
         if let Some(pointer) = &input.pointer {
             response.repaint |= self.pointer(pointer, input, measure);
             response.cursor = self.cursor(pointer, measure);
         } else if self.overlay.hover.take().is_some() {
             response.repaint = true;
         }
+        response.repaint |= self.age_laser();
         response
+    }
+
+    /// A laser trail is on screen and fading: keep sending frames, even
+    /// without input, until it is gone.
+    pub fn animating(&self) -> bool {
+        !self.laser.is_empty()
+    }
+
+    /// Drop laser points past their lifetime and refresh the overlay's
+    /// ages. Returns whether the trail changed.
+    fn age_laser(&mut self) -> bool {
+        if self.laser.is_empty() && self.overlay.laser.is_empty() {
+            return false;
+        }
+        let now = self.now_ms;
+        // While the laser is held, its head stays lit.
+        let held = matches!(self.gesture, Gesture::Laser);
+        let last = self.laser.len().saturating_sub(1);
+        let mut i = 0;
+        self.laser.retain(|&(_, t)| {
+            let keep = (held && i == last) || now - t < LASER_FADE_MS;
+            i += 1;
+            keep
+        });
+        self.overlay.laser = self
+            .laser
+            .iter()
+            .map(|&(p, t)| (p, (now - t).max(0.0)))
+            .collect();
+        true
     }
 
     fn keys(&mut self, input: &EditorInput) -> bool {
@@ -1355,7 +1439,12 @@ impl CanvasEditor {
         }
         match self.tool {
             Tool::Select => self.press_select(point, pointer, mods, double, measure),
-            Tool::Pen => {
+            Tool::Laser => {
+                self.gesture = Gesture::Laser;
+                self.laser.push((point, input.time_ms));
+                true
+            }
+            Tool::Pen | Tool::Highlighter => {
                 self.gesture = Gesture::Draw {
                     points: Vec::new(),
                     input: match pointer.kind {
@@ -1683,6 +1772,13 @@ impl CanvasEditor {
                 };
                 true
             }
+            Gesture::Laser => {
+                if self.laser.last().is_some_and(|(p, _)| *p == point) {
+                    return false;
+                }
+                self.laser.push((point, input.time_ms));
+                true
+            }
             Gesture::Erase => {
                 if self.erase_path.last() != Some(&point) {
                     self.erase_path.push(point);
@@ -1752,7 +1848,7 @@ impl CanvasEditor {
         let point = self.scene_point(pointer.position);
         let gesture = std::mem::replace(&mut self.gesture, Gesture::Idle);
         let changed = match gesture {
-            Gesture::Idle | Gesture::Pan { .. } => false,
+            Gesture::Idle | Gesture::Pan { .. } | Gesture::Laser => false,
             Gesture::Move { moved, .. } => {
                 let draft = self.draft.take();
                 moved && draft.is_some_and(|nodes| self.commit_nodes("Move", nodes))
@@ -1889,16 +1985,27 @@ impl CanvasEditor {
                 ..*p
             })
             .collect();
+        let brush = if self.tool == Tool::Highlighter {
+            Brush {
+                kind: BrushKind::Highlighter,
+                size: (self.style.ink_size * 4.0).clamp(16.0, 160.0),
+                opacity: 0.4,
+                thinning: 0.0,
+                ..Brush::default()
+            }
+        } else {
+            Brush {
+                kind: BrushKind::Pen,
+                size: self.style.ink_size.clamp(0.25, 160.0),
+                ..Brush::default()
+            }
+        };
         let mut node = Node::new(
             id,
             Content::Ink {
                 color: self.style.stroke.clone(),
                 input,
-                brush: Brush {
-                    kind: BrushKind::Pen,
-                    size: self.style.ink_size.clamp(0.25, 160.0),
-                    ..Brush::default()
-                },
+                brush,
                 points: local,
             },
             Transform {
@@ -1985,11 +2092,7 @@ impl CanvasEditor {
                         }
                     }
                     _ => Content::Shape {
-                        shape: if tool == Tool::Ellipse {
-                            ShapeKind::Ellipse
-                        } else {
-                            ShapeKind::Rectangle
-                        },
+                        shape: tool.shape().unwrap_or(ShapeKind::Rectangle),
                         fill: style.fill.clone(),
                         stroke: style.stroke.clone(),
                         stroke_width: style.stroke_width,

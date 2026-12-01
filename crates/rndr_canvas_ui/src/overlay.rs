@@ -18,6 +18,8 @@ pub struct OverlayTheme {
     pub guide: Color,
     pub marquee_fill: Color,
     pub eraser: Color,
+    /// The laser pointer's fading trail.
+    pub laser: Color,
     /// Dots of the background grid.
     pub grid: Color,
 }
@@ -39,6 +41,7 @@ impl OverlayTheme {
             guide: theme.color(Token::HuePink),
             marquee_fill: theme.color(Token::Accent).with_alpha(0.08),
             eraser: theme.color(Token::Secondary).with_alpha(0.35),
+            laser: theme.color(Token::HueRed),
             grid: theme.color(Token::Secondary).with_alpha(0.35),
         }
     }
@@ -205,6 +208,27 @@ pub fn paint_overlay(
             Path::line(p(pair[0]), p(pair[1])),
             theme.eraser,
             Stroke::solid(8.0 * px).with_cap(Cap::Round),
+        );
+    }
+    // The laser trail narrows and fades toward its tail.
+    let fade = crate::editor::LASER_FADE_MS;
+    for pair in state.laser.windows(2) {
+        let life = (1.0 - pair[1].1 / fade).clamp(0.0, 1.0) as f32;
+        if life <= 0.0 {
+            continue;
+        }
+        canvas.stroke(
+            Path::line(p(pair[0].0), p(pair[1].0)),
+            theme.laser.with_alpha(theme.laser.a * life),
+            Stroke::solid((2.0 + 3.0 * life) * px).with_cap(Cap::Round),
+        );
+    }
+    if let [(at, age)] = state.laser.as_slice() {
+        let life = (1.0 - age / fade).clamp(0.0, 1.0) as f32;
+        canvas.fill(
+            Path::ellipse(p(*at), [2.5 * px, 2.5 * px]),
+            theme.laser.with_alpha(theme.laser.a * life),
+            FillRule::NonZero,
         );
     }
     for guide in &state.guides {

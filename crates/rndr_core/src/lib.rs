@@ -340,9 +340,9 @@ pub use popup::{
 };
 pub use prompt::{Placeholder, Prompt, PromptHistory};
 pub use runtime::{
-    after, cancel_debounce, debounce, debounce_local, every, frame_wake, run_until_parked, sleep,
-    spawn, spawn_detached, spawn_local, Executor, InlineExecutor, Job, NopWake, Sleep, TaskHandle,
-    TimerHandle, Wake,
+    after, cancel_debounce, debounce, debounce_local, every, frame_wake, has_runtime,
+    run_until_parked, sleep, spawn, spawn_detached, spawn_local, Executor, InlineExecutor, Job,
+    NopWake, Sleep, TaskHandle, TimerHandle, Wake,
 };
 pub use secondary::{ContextTarget, SecondaryPress};
 pub use shell::Shell;

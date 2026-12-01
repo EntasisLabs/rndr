@@ -44,7 +44,12 @@ pub enum ChromeAction {
     Lock,
     SelectAll,
     Style(StyleChange),
+    /// Open the menu of shapes that do not have their own dock button.
+    MoreShapes,
 }
+
+/// Shape tools reached through the dock's "More shapes" menu.
+pub const MORE_SHAPES: [Tool; 4] = [Tool::Triangle, Tool::Diamond, Tool::Star, Tool::Hexagon];
 
 /// Colours offered for strokes and fills.
 pub const PALETTE: [(&str, &str); 8] = [
@@ -70,9 +75,13 @@ fn icon_of(tool: Tool) -> Icon {
         Tool::Select => Icon::MousePointer2,
         Tool::Hand => Icon::Hand,
         Tool::Pen => Icon::Pencil,
+        Tool::Highlighter => Icon::PenLine,
+        Tool::Laser => Icon::Zap,
         Tool::Eraser => Icon::Eraser,
         Tool::Rectangle => Icon::Square,
         Tool::Ellipse => Icon::Circle,
+        Tool::Star => Icon::Star,
+        Tool::Triangle | Tool::Diamond | Tool::Hexagon => Icon::Shapes,
         Tool::Line => Icon::Minus,
         Tool::Arrow => Icon::MoveUpRight,
         Tool::Text => Icon::Type,
@@ -93,6 +102,8 @@ pub struct Chrome {
     actions_row: Entity,
     actions: HashMap<u64, ChromeAction>,
     menu: Option<(Entity, HashMap<u64, ChromeAction>)>,
+    /// The dock's "More shapes" button, which its menu opens below.
+    more: Option<Entity>,
     shown: Option<String>,
 }
 
@@ -277,6 +288,7 @@ pub fn mount(world: &mut World, stage: Entity) {
         actions_row,
         actions: HashMap::new(),
         menu: None,
+        more: None,
         shown: None,
     });
     refresh(world);
@@ -309,7 +321,7 @@ impl Mounter<'_> {
         name: &str,
         action: ChromeAction,
         (on, enabled): (bool, bool),
-    ) {
+    ) -> Option<Entity> {
         let mut props = ButtonProps::new(name, HostIntent::Command(id));
         props.variant = if on {
             ButtonVariant::Primary
@@ -317,10 +329,10 @@ impl Mounter<'_> {
             ButtonVariant::Quiet
         };
         props.enabled = enabled;
-        if let Ok(h) = IconButton::icon(self.world, parent, UiId(id), icon, name, props) {
-            self.world.insert(h.root, SelectedState(on));
-            self.actions.insert(id, action);
-        }
+        let h = IconButton::icon(self.world, parent, UiId(id), icon, name, props).ok()?;
+        self.world.insert(h.root, SelectedState(on));
+        self.actions.insert(id, action);
+        Some(h.root)
     }
 
     fn text(
@@ -485,6 +497,9 @@ pub fn refresh(world: &mut World) {
             actions: &mut actions,
         };
         for (i, t) in Tool::ALL.into_iter().enumerate() {
+            if MORE_SHAPES.contains(&t) {
+                continue;
+            }
             let name = format!("{} ({})", t.label(), t.key().to_ascii_uppercase());
             m.icon(
                 chrome.dock,
@@ -494,6 +509,19 @@ pub fn refresh(world: &mut World) {
                 ChromeAction::Tool(t),
                 (t == tool, true),
             );
+            // The other shapes follow the ellipse, behind one button that
+            // shows the one in use.
+            if t == Tool::Ellipse {
+                let picked = MORE_SHAPES.contains(&tool);
+                chrome.more = m.icon(
+                    chrome.dock,
+                    130,
+                    if picked { icon_of(tool) } else { Icon::Shapes },
+                    if picked { tool.label() } else { "More shapes" },
+                    ChromeAction::MoreShapes,
+                    (picked, true),
+                );
+            }
         }
         m.icon(
             chrome.history,
@@ -644,6 +672,10 @@ fn viewport(world: &World) -> [f32; 2] {
 
 /// Run `action` on the installed canvas.
 pub fn run(world: &mut World, action: ChromeAction) {
+    if action == ChromeAction::MoreShapes {
+        open_shapes(world);
+        return;
+    }
     let size = viewport(world);
     let measure = crate::paint::EngineMeasure::from_world(world);
     let Some(view) = world.resource_mut::<CanvasView>() else {
@@ -720,6 +752,7 @@ pub fn run(world: &mut World, action: ChromeAction) {
                 .collect();
             e.select(&ids);
         }
+        ChromeAction::MoreShapes => {}
         ChromeAction::Style(change) => {
             e.apply_style(change);
         }
@@ -740,6 +773,30 @@ pub fn dispatch(world: &mut World, request: &ActionIntent) -> bool {
     };
     run(world, action);
     true
+}
+
+/// The "More shapes" menu, below its dock button.
+fn open_shapes(world: &mut World) {
+    let Some(anchor) = world.resource::<Chrome>().and_then(|c| c.more) else {
+        return;
+    };
+    let mut items = HashMap::new();
+    let list: Vec<MenuEntry> = MORE_SHAPES
+        .into_iter()
+        .enumerate()
+        .map(|(i, t)| {
+            let id = 950 + i as u64;
+            items.insert(id, ChromeAction::Tool(t));
+            let mut item = MenuItem::new(id, t.label());
+            item.shortcut = Some(t.key().to_ascii_uppercase().to_string());
+            MenuEntry::from(item)
+        })
+        .collect();
+    if let Ok(handle) = open_menu(world, anchor, MenuAt::Below, &list) {
+        if let Some(chrome) = world.resource_mut::<Chrome>() {
+            chrome.menu = Some((handle.root, items));
+        }
+    }
 }
 
 /// Open the context menu on a secondary click over the canvas, selecting

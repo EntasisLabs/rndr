@@ -542,3 +542,93 @@ mod arrows {
         );
     }
 }
+
+#[test]
+fn shape_tools_draw_their_shapes_and_have_keys() {
+    let mut rig = Rig::new();
+    let kinds = [
+        (Tool::Triangle, 'g', ShapeKind::Triangle),
+        (Tool::Diamond, 'd', ShapeKind::Diamond),
+        (Tool::Star, 's', ShapeKind::Star),
+        (Tool::Hexagon, 'x', ShapeKind::Hexagon),
+    ];
+    for (i, (tool, key, kind)) in kinds.into_iter().enumerate() {
+        rig.key(Key::Char(key), NONE);
+        assert_eq!(rig.editor.tool(), tool);
+        assert_eq!(tool.shape(), Some(kind));
+        let x = 10.0 + i as f32 * 120.0;
+        rig.drag([x, 10.0], [x + 100.0, 90.0], NONE);
+        let nodes = rig.nodes();
+        let last = nodes.last().unwrap();
+        let Content::Shape { shape, .. } = &last.content else {
+            panic!("{tool:?} drew {:?}", last.content)
+        };
+        assert_eq!(*shape, kind);
+    }
+    assert_eq!(rig.nodes().len(), 4);
+    let mut keys: Vec<char> = Tool::ALL.iter().map(|t| t.key()).collect();
+    keys.sort_unstable();
+    keys.dedup();
+    assert_eq!(keys.len(), Tool::ALL.len(), "every tool has its own key");
+}
+
+#[test]
+fn the_highlighter_draws_wide_translucent_ink() {
+    let mut rig = Rig::new();
+    rig.key(Key::Char('y'), NONE);
+    assert_eq!(rig.editor.tool(), Tool::Highlighter);
+    rig.drag([10.0, 50.0], [200.0, 50.0], NONE);
+    let nodes = rig.nodes();
+    let Content::Ink { brush, .. } = &nodes[0].content else {
+        panic!()
+    };
+    assert_eq!(brush.kind, BrushKind::Highlighter);
+    assert!(brush.size >= 16.0 && brush.opacity < 1.0, "{brush:?}");
+    rig.editor.set_tool(Tool::Pen);
+    rig.drag([10.0, 80.0], [200.0, 80.0], NONE);
+    let nodes = rig.nodes();
+    let Content::Ink { brush, .. } = &nodes.last().unwrap().content else {
+        panic!()
+    };
+    assert_eq!(brush.kind, BrushKind::Pen, "the pen is unchanged");
+}
+
+#[test]
+fn the_laser_leaves_a_fading_trail_and_no_nodes() {
+    let mut rig = Rig::new();
+    rig.key(Key::Char('k'), NONE);
+    assert_eq!(rig.editor.tool(), Tool::Laser);
+    let revision = rig.editor.mutation().can_undo;
+    let p = |position, pressed, down, released| PointerInput {
+        position,
+        pressed,
+        down,
+        released,
+        ..PointerInput::default()
+    };
+    rig.frame(Some(p([10.0, 10.0], true, true, false)), vec![], NONE);
+    for i in 1..=5 {
+        let at = [10.0 + i as f32 * 20.0, 10.0];
+        rig.frame(Some(p(at, false, true, false)), vec![], NONE);
+    }
+    assert!(rig.editor.overlay().laser.len() >= 5);
+    assert!(rig.editor.animating());
+    // Held still, the head stays lit past the fade time.
+    for _ in 0..60 {
+        rig.frame(Some(p([110.0, 10.0], false, true, false)), vec![], NONE);
+    }
+    assert_eq!(rig.editor.overlay().laser.len(), 1, "only the head remains");
+    rig.frame(Some(p([110.0, 10.0], false, false, true)), vec![], NONE);
+    // Released, the rest fades with no further input.
+    for _ in 0..60 {
+        rig.frame(None, vec![], NONE);
+    }
+    assert!(rig.editor.overlay().laser.is_empty());
+    assert!(!rig.editor.animating());
+    assert!(rig.nodes().is_empty(), "the laser never draws");
+    assert_eq!(
+        rig.editor.mutation().can_undo,
+        revision,
+        "nor edits history"
+    );
+}

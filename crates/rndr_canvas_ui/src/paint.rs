@@ -246,8 +246,16 @@ impl Painter<'_> {
                 if let Some(line) = LineGeometry::of(node) {
                     paint_line(canvas, &line, parse_color(stroke));
                 } else {
-                    let path = match shape {
-                        ShapeKind::Ellipse => Path::ellipse([w * 0.5, h * 0.5], [w * 0.5, h * 0.5]),
+                    let polygon =
+                        rndr_canvas::geometry::shape_polygon(*shape, f64::from(w), f64::from(h));
+                    let path = match (shape, polygon) {
+                        (_, Some(points)) => {
+                            let pts: Vec<[f32; 2]> = points.iter().map(|p| point(*p)).collect();
+                            Path::polygon(&pts)
+                        }
+                        (ShapeKind::Ellipse, _) => {
+                            Path::ellipse([w * 0.5, h * 0.5], [w * 0.5, h * 0.5])
+                        }
                         _ => Path::round_rect(rect(w, h), radius),
                     };
                     push_effect(canvas, shadow, None);
@@ -441,7 +449,12 @@ fn shadow_of(node: &Node) -> Option<Effect> {
         Content::Frame { .. }
             | Content::Image { .. }
             | Content::Shape {
-                shape: ShapeKind::Rectangle | ShapeKind::Ellipse,
+                shape: ShapeKind::Rectangle
+                    | ShapeKind::Ellipse
+                    | ShapeKind::Triangle
+                    | ShapeKind::Diamond
+                    | ShapeKind::Star
+                    | ShapeKind::Hexagon,
                 ..
             }
     );

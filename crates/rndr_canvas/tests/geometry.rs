@@ -557,3 +557,58 @@ fn legacy_five_point_arrows_upgrade_to_lines() {
     assert!(matches!(scene.nodes[1].content, Content::Ink { .. }));
     assert!(validate_scene(&scene, &BTreeMap::new()).is_ok());
 }
+
+#[test]
+fn polygon_shapes_hit_inside_their_outline_not_their_box() {
+    let nodes = vec![
+        shape(
+            "star",
+            ShapeKind::Star,
+            "#ffcc00",
+            tf(0.0, 0.0, 100.0, 100.0, 0.0),
+        ),
+        shape(
+            "diamond",
+            ShapeKind::Diamond,
+            "#ffffff",
+            tf(200.0, 0.0, 100.0, 100.0, 0.0),
+        ),
+        shape(
+            "triangle",
+            ShapeKind::Triangle,
+            "transparent",
+            tf(400.0, 0.0, 100.0, 100.0, 0.0),
+        ),
+    ];
+    let index = SceneIndex::new(&nodes);
+    let hit = |x, y| index.hit(Vec2::new(x, y), 1.0).map(|n| n.id.clone());
+    assert_eq!(hit(50.0, 50.0).as_deref(), Some("star"), "star body");
+    assert_eq!(hit(5.0, 5.0), None, "outside the star's points");
+    assert_eq!(hit(250.0, 50.0).as_deref(), Some("diamond"));
+    assert_eq!(hit(205.0, 5.0), None, "diamond's empty corner");
+    assert_eq!(hit(450.0, 60.0), None, "hollow triangle centre");
+    assert_eq!(hit(450.0, 100.0).as_deref(), Some("triangle"), "its base");
+    assert_eq!(hit(425.0, 50.0).as_deref(), Some("triangle"), "its side");
+}
+
+#[test]
+fn shape_polygons_fit_their_box() {
+    for kind in [
+        ShapeKind::Triangle,
+        ShapeKind::Diamond,
+        ShapeKind::Star,
+        ShapeKind::Hexagon,
+    ] {
+        let poly = geometry::shape_polygon(kind, 80.0, 40.0).unwrap();
+        assert!(poly.len() >= 3);
+        for p in &poly {
+            assert!((-1e-9..=80.0 + 1e-9).contains(&p.x), "{kind:?} x {}", p.x);
+            assert!((-1e-9..=40.0 + 1e-9).contains(&p.y), "{kind:?} y {}", p.y);
+        }
+        assert!(
+            geometry::in_polygon(&poly, Vec2::new(40.0, 21.0)),
+            "{kind:?}"
+        );
+    }
+    assert!(geometry::shape_polygon(ShapeKind::Rectangle, 1.0, 1.0).is_none());
+}

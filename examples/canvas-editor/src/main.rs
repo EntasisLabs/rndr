@@ -150,7 +150,42 @@ fn sample() -> Scene {
         t(80.0, 280.0, 351.0, 60.0, 0.0),
     )
     .with_parent("frame");
-    let mut nodes = vec![frame, note, title, circle, arrow, ink];
+    let star = shape(
+        "star",
+        ShapeKind::Star,
+        "#ffc9c9",
+        t(490.0, 60.0, 130.0, 130.0, 0.0),
+    )
+    .with_parent("frame");
+    let diamond = shape(
+        "diamond",
+        ShapeKind::Diamond,
+        "#b2f2bb",
+        t(470.0, 230.0, 150.0, 110.0, 0.0),
+    )
+    .with_parent("frame");
+    let highlight = Node::new(
+        "highlight",
+        Content::Ink {
+            color: "#69db7c".into(),
+            input: InputKind::Mouse,
+            brush: Brush {
+                kind: BrushKind::Highlighter,
+                size: 22.0,
+                opacity: 0.4,
+                thinning: 0.0,
+                ..Brush::default()
+            },
+            points: (0..12)
+                .map(|i| InkPoint::new(f64::from(i) * 20.0, (f64::from(i) * 0.6).sin() * 3.0))
+                .collect(),
+        },
+        t(60.0, 240.0, 220.0, 6.0, 0.0),
+    )
+    .with_parent("frame");
+    let mut nodes = vec![
+        frame, note, title, circle, arrow, ink, star, diamond, highlight,
+    ];
     // Place the attached arrow against the note and the circle.
     let routed = rndr_canvas::bindings::route(&SceneIndex::new(&nodes), &nodes[4]);
     nodes[4] = routed;
