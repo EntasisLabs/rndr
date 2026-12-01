@@ -191,6 +191,17 @@ pub(crate) fn styles(world: &mut World) {
         if authored.is_some() {
             crate::style::lift(world, root, elevation, authored, &theme);
         }
+        // A modal dims everything behind it. The scrim is a spread shadow
+        // under the face, so it fades and moves with the dialog and leaves
+        // hit testing to the modal scope, which already swallows outside presses.
+        if let Some(scrim) = elevation.backdrop(&theme) {
+            let mut list = world
+                .get::<Shadows>(root)
+                .map(|s| s.0.clone())
+                .unwrap_or_default();
+            list.insert(0, scrim);
+            world.insert(root, Shadows(list));
+        }
         if let Some(border) = elevation.border(&theme) {
             world.insert(root, border);
         }

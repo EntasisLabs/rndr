@@ -29,6 +29,18 @@
 - `physics_bodies` example: a cue puck, a rack of six and a fixed post in a tray; throw the cue to break. `--capture` writes a strip of the break.
 - `physics_sheet` example: a bottom sheet with three detents and a grabber, a drawer, and a deck of cards you can toss; `--capture` writes a strip of a scripted drag, flick and toss.
 
+### Physics in components
+
+- `split::SplitSashProps::detents` (and `panes::WorkspaceProps::detents`): a released divider comes to rest on the nearest of these ratios to where its speed would carry it, gliding there on a spring, so a flick skips a detent. Keys and assistive sets are unchanged, and take over from a glide. A host that persists each ratio and remounts a frame or two late does not rewind the glide.
+- Tab strips make room while a tab is dragged: the slot it left closes and a gap opens where it would land, on a spring. When the host applies the move, tabs glide from where they were drawn; a close or insert glides too. Under reduced motion they jump. The drag ghost has a height, so it casts a shadow.
+- `sheet::Sheet`: a bottom sheet or left or right drawer that rests on detents given as visible sizes. A bottom sheet has a grabber; drawers drag from anywhere. Content goes in a scroll port that shares drags with the sheet. Arrow keys step between detents (up opens a bottom sheet; left opens a right drawer). `SheetHandle::open_to` and `detent`.
+- `physics::Draggable::scroll_handoff`: share drags with a scroll port inside. Pulling content back toward its start scrolls it first, then moves the draggable, even mid-gesture; pushing moves the draggable until it reaches its bounds, then a new drag scrolls the content. A drag handle also admits presses in shared content. Scroll ports ask the draggable before they move, so the outcome doesn't depend on system order.
+- `workspace_panes` example: dividers rest on thirds and the middle, and a terminal sheet peeks from the bottom; `--flick` writes a strip.
+
+### Motion traces
+
+- `rndr_core/tests/motion_traces.rs` records springs, a retargeted spring, a sequence, a flick onto a snap point, a coast with bounces, a contact and a stagger every 16 ms, and compares them with `tests/motion_traces/*.tsv` within 0.05. A change to how motion feels fails even when end states pass; regenerate with `RNDR_UPDATE_TRACES=1` after an intended change (see CONTRIBUTING).
+
 ### Sequencing and gestures
 
 - `motion::sequence` runs a `Sequence` of phases in order. `then` starts a new phase once everything in the one before has settled; `with` adds a step to the current phase; `wait` holds for a time. Steps animate a property or colour, play a keyframe track, or enter or exit an entity. Because a phase waits for its springs to come to rest, the same property can be chained (rise, then settle back). `cancel_sequence` drops the phases still to come and `SequenceFinished` reports the end. Under reduced motion waits are skipped and each phase lands at once.
@@ -47,6 +59,8 @@
 
 ### Fixes
 
+- Modal dialogs dim what's behind them with the theme's scrim, drawn as a spread shadow under the dialog so it fades with it; menus and popovers don't.
+- Drop targets are found where layout places them, not where a transient offset draws them, so a list that slides items aside under the pointer doesn't chase it.
 - A moved, blurred or filtered node's shadow was clipped by its parent at the node's unmoved position, so a lifted card or sheet near an edge lost part of its shadow. The parent's clip now applies once, through the node's layer, after the move.
 - A node's own outer shadows are no longer cut away by its own `ClipRounded`. Rounded menus, popovers, hover cards and toasts were drawing their shadows entirely inside themselves, so none showed; the clip still shapes the node's content and its children's shadows.
 - Toast stacks leave 12 points of clear room around their toasts so each toast's shadow isn't cut off by the stack. The toasts sit where they did; the stack itself is 24 points wider and taller.
@@ -54,6 +68,7 @@
 ### Breaking changes
 
 - `ui::UiTheme` gains a `lighting` field; struct literals need it (or `..UiTheme::default()`).
+- `split::SplitSashProps` and `panes::WorkspaceProps` gain `detents`, and `physics::Draggable` gains `scroll_handoff`; struct literals need them (or build from `new()`).
 - `motion::Transition` gains `blur` and `dissolve` fields; struct literals need them (or build from `Transition::fade()`).
 - `motion::Prop` gains `Radius`, `Dissolve` and `Elevation`; exhaustive matches need arms for them.
 

@@ -254,6 +254,7 @@ available, but observation still requires an explicit application-session opt-in
 | Floating surfaces under the scene light | `cargo run -p rndr --example overlay_components --features ui -- --lit` |
 | Sequenced motion and a throwable puck | `cargo run -p rndr --example motion_sequence --features ui` |
 | Drag, throw and snap: sheet, drawer, card toss | `cargo run -p rndr --example physics_sheet --features ui` |
+| Pane dividers with detents and a terminal sheet | `cargo run -p rndr --example workspace_panes --features ui` |
 | Coasting bodies that collide and bounce off walls | `cargo run -p rndr --example physics_bodies --features ui` |
 | Blur-replace, dissolve and corner morphs | `cargo run -p rndr --example transitions --features ui` |
 | Light-driven shadows and elevation | `cargo run -p rndr --example scene_light --features ui` |

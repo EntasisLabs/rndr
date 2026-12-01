@@ -524,6 +524,7 @@ fn apply_pointer_drag(world: &mut World, input: &Input) {
     else {
         return;
     };
+    let first = !drag.active;
     if !drag.active {
         let dx = position[0] - drag.origin[0];
         let dy = position[1] - drag.origin[1];
@@ -535,6 +536,17 @@ fn apply_pointer_drag(world: &mut World, input: &Input) {
         drag.active = true;
     }
     let delta = [position[0] - drag.last[0], position[1] - drag.last[1]];
+    // A draggable sharing this port (a sheet) may take the gesture.
+    let asked = if first {
+        [position[0] - drag.origin[0], position[1] - drag.origin[1]]
+    } else {
+        delta
+    };
+    if crate::physics::takes_from(world, entity, asked, first) {
+        drag.entity = None;
+        world.insert_resource(drag);
+        return;
+    }
     let physics = crate::motion::scroll_drag(world, entity, delta);
     if position != drag.last {
         if !physics {

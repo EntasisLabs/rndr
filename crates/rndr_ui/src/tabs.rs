@@ -35,13 +35,14 @@
 //! ```
 
 use crate::drag::{
-    self, committed, DragKeyboard, DragKind, DragPayload, DragSource, DropGeometry, DropPlace,
-    DropTarget,
+    self, committed, DragKeyboard, DragKind, DragPayload, DragSource, DropCue, DropGeometry,
+    DropPlace, DropTarget,
 };
 use crate::lifecycle::{find_keyed_child, require_layout_parent};
 use crate::menu::{open_menu, MenuAt, MenuEntry, MenuItem, MenuPicked};
 use crate::tokens::TabMetrics;
 use crate::{Token, UiError, UiId, UiTheme};
+use rndr_core::motion::{Anim, Curve, Easing, Prop, Spring};
 use rndr_core::*;
 use std::collections::BTreeSet;
 
@@ -1305,6 +1306,7 @@ pub(crate) fn publish(world: &mut World) {
 }
 
 pub(crate) fn styles(world: &mut World) {
+    make_room(world);
     let theme = world.resource::<UiTheme>().cloned().unwrap_or_default();
     let focus = world.resource::<Focus>().and_then(|focus| focus.entity);
     let strips = world.entities_with::<StripState>();
@@ -1922,6 +1924,136 @@ fn tab_entity(world: &World, list: Entity, id: TabId) -> Option<Entity> {
         .into_iter()
         .find(|(_, slot)| slot.id == id)
         .map(|(tab, _)| tab)
+}
+
+/// Spring for tabs sliding aside and into a new order.
+const ROOM_SPRING: Spring = Spring::new(0.3, 0.0);
+
+/// A tab marked to come back into view after its drag.
+#[derive(Clone, Copy)]
+struct Carried;
+impl Component for Carried {}
+
+/// Tab order and each tab's place in its list from the last frame, so a
+/// reorder, close or insert can glide instead of jump.
+#[derive(Clone, Default)]
+struct Placed {
+    order: Vec<Entity>,
+    x: Vec<(Entity, f32)>,
+    /// The order changed; glide once layout has moved the tabs.
+    moved: bool,
+}
+impl Component for Placed {}
+
+/// While a tab is dragged, its strip closes the slot it left and the strip
+/// under the pointer opens a gap where it would land. Tabs slide aside on a
+/// spring; when the host applies the move, layout motion takes over from
+/// the same place, so the drop lands without a jump.
+fn make_room(world: &mut World) {
+    let source = drag::source(world).filter(|s| world.has::<TabSlot>(*s));
+    let width = source
+        .and_then(|s| world.get::<Rect>(s))
+        .map(|r| r.w)
+        .filter(|w| w.is_finite() && *w > 0.0);
+    let anim = Anim::new(Curve::Spring(ROOM_SPRING));
+    for strip in world.entities_with::<StripState>() {
+        let Some(list) = world.get::<StripState>(strip).map(|s| s.list) else {
+            continue;
+        };
+        let gap = world.get::<Layout>(list).map_or(0.0, |l| l.gap);
+        let tabs = tabs_of(world, list);
+        // Where each tab sits in its list, scroll aside.
+        let origin = world.get::<Rect>(list).map_or(0.0, |r| r.x);
+        let x: Vec<(Entity, f32)> = tabs
+            .iter()
+            .filter_map(|(e, _)| world.get::<Rect>(*e).map(|r| (*e, r.x - origin)))
+            .collect();
+        let order: Vec<Entity> = tabs.iter().map(|(e, _)| *e).collect();
+        let mut placed = world.get::<Placed>(list).cloned().unwrap_or_default();
+        if !placed.order.is_empty() && placed.order != order {
+            placed.moved = true;
+        }
+        // Layout has moved them: start each from where it was drawn.
+        let jumped: Vec<(Entity, f32)> = if placed.moved {
+            x.iter()
+                .filter_map(|(e, now)| {
+                    let was = placed.x.iter().find(|(p, _)| p == e)?.1;
+                    (was != *now).then_some((*e, was - now))
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        if !jumped.is_empty() {
+            placed.moved = false;
+            if !motion::reduced_motion(world) {
+                for (e, by) in &jumped {
+                    let shown = motion::value(world, *e, Prop::X).unwrap_or(0.0);
+                    motion::set(world, *e, Prop::X, shown + by);
+                }
+            }
+        }
+        placed.order = order;
+        placed.x = x;
+        world.insert(list, placed);
+        let from = source.and_then(|s| tabs.iter().position(|(e, _)| *e == s));
+        // Where the carried tab would land. A place the strip refuses as a
+        // no-op (its own slot) still counts here: the slot reopens.
+        let insert = tabs.iter().enumerate().find_map(|(i, (e, _))| {
+            let cue = world.get::<DropCue>(*e).filter(|c| c.payload.kind == TAB)?;
+            let at = match cue.place {
+                DropPlace::Before => i,
+                DropPlace::After => i + 1,
+                _ => return None,
+            };
+            let own = from.is_some_and(|f| at == f || at == f + 1);
+            (cue.accepted || own).then_some(at)
+        });
+        for (i, (tab, _)) in tabs.iter().enumerate() {
+            if Some(*tab) == source {
+                continue;
+            }
+            let mut dx = 0.0;
+            if let Some(w) = width {
+                let step = w + gap;
+                if from.is_some_and(|from| i > from) {
+                    dx -= step;
+                }
+                if insert.is_some_and(|insert| i >= insert) {
+                    dx += step;
+                }
+            }
+            let jumped_here = jumped.iter().any(|(e, _)| e == tab);
+            if jumped_here || motion::target(world, *tab, Prop::X).unwrap_or(0.0) != dx {
+                motion::animate(world, *tab, Prop::X, dx, anim);
+            }
+        }
+    }
+    // The carried tab leaves its slot while it is in the air.
+    if let Some(source) = source {
+        if !world.has::<Carried>(source) {
+            world.insert(source, Carried);
+            motion::animate(
+                world,
+                source,
+                Prop::Opacity,
+                0.0,
+                Curve::tween(0.12, Easing::EaseOut),
+            );
+        }
+    }
+    for tab in world.entities_with::<Carried>() {
+        if Some(tab) != source {
+            world.remove::<Carried>(tab);
+            motion::animate(
+                world,
+                tab,
+                Prop::Opacity,
+                1.0,
+                Curve::tween(0.18, Easing::EaseOut),
+            );
+        }
+    }
 }
 
 fn tabs_of(world: &World, list: Entity) -> Vec<(Entity, TabSlot)> {

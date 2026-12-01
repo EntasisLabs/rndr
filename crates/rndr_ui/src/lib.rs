@@ -25,6 +25,7 @@ pub mod overlays;
 pub mod palette;
 pub mod panes;
 pub mod selection;
+pub mod sheet;
 pub mod source_tools;
 pub mod split;
 pub mod structured;

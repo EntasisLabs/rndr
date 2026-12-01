@@ -110,3 +110,33 @@ fn an_apps_own_height_survives_authored_lighting() {
         Some(30.0)
     );
 }
+
+#[test]
+fn a_dialog_dims_what_is_behind_it_in_both_modes_and_a_menu_does_not() {
+    for theme in [UiTheme::default(), scene()] {
+        let (mut app, root) = app(theme);
+        let m = menu(&mut app, root);
+        let menu_scrim = app
+            .world()
+            .get::<Shadows>(m)
+            .is_some_and(|s| s.0.iter().any(|s| s.spread > 1000.0));
+        assert!(!menu_scrim, "a menu doesn't dim the page");
+        let anchor = app.world_mut().spawn((Layout::column(), Focusable));
+        set_parent(app.world_mut(), anchor, root);
+        let dialog = Dialog::new(app.world_mut(), anchor, "Dim").unwrap();
+        dialog.open(app.world_mut(), None).unwrap();
+        app.update();
+        let shadows = app
+            .world()
+            .get::<Shadows>(dialog.root)
+            .expect("scrim")
+            .0
+            .clone();
+        let scrim = shadows[0];
+        assert!(scrim.spread > 1000.0 && scrim.blur == 0.0, "{scrim:?}");
+        assert_eq!(
+            Some(scrim.color),
+            Elevation::Dialog.scrim(&UiTheme::default())
+        );
+    }
+}

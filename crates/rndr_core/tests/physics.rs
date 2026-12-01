@@ -655,3 +655,128 @@ mod contacts {
         );
     }
 }
+
+mod handoff {
+    use super::*;
+
+    /// A sheet at rest with tall scrolling content; open is 300 points up.
+    fn sheet(open: bool) -> (Sim, Entity, Entity) {
+        let mut s = Sim::new();
+        s.app.add_system(Schedule::Update, apply_scroll);
+        s.world().insert_resource(Viewport::new(400.0, 600.0));
+        let root = s.world().spawn((Layout {
+            width: Size::Fill,
+            height: Size::Fill,
+            ..Layout::column()
+        },));
+        let sheet = s.world().spawn((
+            Layout {
+                width: Size::Px(400.0),
+                height: Size::Px(400.0),
+                ..Layout::column()
+            },
+            Absolute {
+                left: Some(0.0),
+                top: Some(300.0),
+                ..Absolute::default()
+            },
+            Draggable::new()
+                .axis(DragAxis::Y)
+                .bounds([0.0, -300.0], [0.0, 0.0])
+                .snaps([[0.0, 0.0], [0.0, -300.0]])
+                .scroll_handoff(),
+        ));
+        set_parent(s.world(), sheet, root);
+        let port = s.world().spawn((
+            Layout {
+                width: Size::Fill,
+                height: Size::Fill,
+                ..Layout::column()
+            },
+            Scroll::default(),
+        ));
+        set_parent(s.world(), port, sheet);
+        let tall = s.world().spawn((Layout {
+            width: Size::Fill,
+            height: Size::Px(2000.0),
+            ..Layout::column()
+        },));
+        set_parent(s.world(), tall, port);
+        s.update();
+        if open {
+            motion::set(s.world(), sheet, Prop::Y, -300.0);
+            s.update();
+        }
+        (s, sheet, port)
+    }
+
+    fn content(s: &mut Sim, port: Entity) -> f32 {
+        s.world().get::<Scroll>(port).unwrap().offset[1]
+    }
+
+    /// Press at `y` and move by `dy` per frame.
+    fn pull(s: &mut Sim, y: f32, dy: f32, frames: usize) -> f32 {
+        frame(s, [200.0, y], true, true);
+        let mut at = y;
+        for _ in 0..frames {
+            at += dy;
+            frame(s, [200.0, at], false, true);
+        }
+        at
+    }
+
+    #[test]
+    fn a_part_open_sheet_moves_before_its_content() {
+        let (mut s, sheet, port) = sheet(false);
+        pull(&mut s, 400.0, -20.0, 6);
+        assert!(
+            y(&mut s, sheet) < -90.0,
+            "the sheet rose: {}",
+            y(&mut s, sheet)
+        );
+        assert_eq!(content(&mut s, port), 0.0, "content stayed put");
+    }
+
+    #[test]
+    fn a_fully_open_sheet_scrolls_its_content_when_pushed() {
+        let (mut s, sheet, port) = sheet(true);
+        pull(&mut s, 300.0, -20.0, 6);
+        assert_eq!(y(&mut s, sheet), -300.0, "the sheet stayed open");
+        assert!(content(&mut s, port) < -60.0, "content scrolled");
+        assert!(!physics::is_dragging(s.world(), sheet));
+    }
+
+    #[test]
+    fn pulling_down_scrolls_content_home_then_lowers_the_sheet() {
+        let (mut s, sheet, port) = sheet(true);
+        s.world().get_mut::<Scroll>(port).unwrap().offset[1] = -60.0;
+        s.update();
+        let at = pull(&mut s, 200.0, 15.0, 4);
+        assert!(content(&mut s, port) > -60.0, "content came back first");
+        assert_eq!(y(&mut s, sheet), -300.0);
+        // Keep pulling: the content reaches its start and the sheet follows.
+        let mut at = at;
+        for _ in 0..12 {
+            at += 15.0;
+            frame(&mut s, [200.0, at], false, true);
+        }
+        assert!(content(&mut s, port) >= -0.5, "content at its start");
+        assert!(
+            physics::is_dragging(s.world(), sheet),
+            "the sheet took over"
+        );
+        assert!(
+            y(&mut s, sheet) > -300.0 + 30.0,
+            "and moved down: {}",
+            y(&mut s, sheet)
+        );
+    }
+
+    #[test]
+    fn pulling_content_already_at_its_start_lowers_the_sheet_at_once() {
+        let (mut s, sheet, port) = sheet(true);
+        pull(&mut s, 200.0, 20.0, 5);
+        assert!(y(&mut s, sheet) > -300.0 + 60.0);
+        assert_eq!(content(&mut s, port), 0.0);
+    }
+}

@@ -3,11 +3,18 @@
 //! with it. Ctrl/Cmd+Alt+arrows move between panes; Ctrl/Cmd+Shift+Enter
 //! maximizes the active pane.
 //!
+//! Dividers rest on thirds and the middle: flick one and it lands on the
+//! next. A terminal sheet peeks from the bottom; drag its grabber or flick
+//! it open, or Tab to it and use the arrow keys. While a tab is dragged its
+//! strip closes the slot it left and opens a gap where it would land.
+//!
 //! `--capture PATH` writes a 2x PNG; `--drag` captures mid-drag, with the
-//! drop cue showing where the tab would land.
+//! gap showing where the tab would land; `--flick` writes a strip of a
+//! divider flick and the terminal sheet opening.
 use rndr::ui::{
     self,
     panes::{PaneId, PaneTree, Workspace, WorkspaceEvent, WorkspaceEventKind, WorkspaceProps},
+    sheet::{Sheet, SheetHandle, SheetProps},
     split::PaneFill,
     tabs::{SplitDirection, TabId, TabSpec},
     Typography, UiId,
@@ -22,6 +29,7 @@ struct Screen {
     tree: PaneTree,
     active: PaneId,
     workspace: Option<rndr::ui::panes::WorkspaceHandle>,
+    terminal: Option<SheetHandle>,
 }
 
 fn tree() -> PaneTree {
@@ -67,7 +75,7 @@ fn mount(w: &mut World) {
                 Material::glass().roughness(0.3),
                 ui::Token::Content,
             )),
-            ..WorkspaceProps::new("Workspace")
+            ..WorkspaceProps::new("Workspace").detents([1. / 3., 0.5, 2. / 3.])
         },
         &tree,
         active,
@@ -189,6 +197,7 @@ fn build() -> App {
         tree: tree(),
         active: PaneId(1),
         workspace: None,
+        terminal: None,
     });
     let mut keymap = Keymap::default();
     for (action, key) in [
@@ -208,6 +217,23 @@ fn build() -> App {
     ));
     w.insert_resource(keymap);
     mount(w);
+    // A terminal sheet that peeks from the bottom and opens to half or most
+    // of the window.
+    let terminal = Sheet::mount(
+        w,
+        host,
+        UiId(2),
+        SheetProps::new("Terminal", H - 60.).detents([40., 260., H - 60.]),
+    )
+    .unwrap();
+    ui::text(
+        w,
+        terminal.content,
+        "$ rndr-mux attach --session main\nattached: 4 panes, 1 terminal\n$ ",
+        Typography::Code,
+    )
+    .unwrap();
+    w.resource_mut::<Screen>().unwrap().terminal = Some(terminal);
     app.add_system(Schedule::Update, update);
     app
 }
@@ -224,9 +250,79 @@ fn pointer(app: &mut App, at: [f32; 2], press: bool) {
     app.update();
 }
 
+fn moved(app: &mut App, clock: &ManualClock, at: [f32; 2], down: bool) {
+    app.world_mut().resource_mut::<Input>().unwrap().pointer = Pointer {
+        position: at,
+        down,
+        released: !down,
+        button: PointerButton::Left,
+        ..Pointer::default()
+    };
+    clock.advance(std::time::Duration::from_millis(16));
+    app.update();
+}
+
+/// A divider flick and the terminal opening, as a strip of three frames.
+fn flick(app: &mut App, path: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let clock = std::sync::Arc::new(ManualClock::new());
+    app.set_clock(clock.clone());
+    for _ in 0..3 {
+        moved(app, &clock, [W - 4., 4.], false);
+    }
+    let (h, terminal) = {
+        let s = app.world().resource::<Screen>().unwrap();
+        (s.workspace.unwrap(), s.terminal.unwrap())
+    };
+    // The divider is just right of the first pane.
+    let left = *app
+        .world()
+        .get::<Rect>(h.strip(app.world(), PaneId(1)).unwrap().root)
+        .unwrap();
+    let mut at = [left.x + left.w + 4., left.y + left.h * 0.5];
+    clock.advance(std::time::Duration::from_millis(16));
+    pointer(app, at, true);
+    for _ in 0..4 {
+        at[0] += 26.;
+        moved(app, &clock, at, true);
+    }
+    let mut exporter = rndr::Exporter::new()?;
+    let (fw, fh) = (2 * W as u32, 2 * H as u32);
+    let mut strip = Vec::new();
+    let mut shoot = |app: &mut App| -> Result<(), Box<dyn std::error::Error>> {
+        let frame = rndr_paint::frame(app);
+        let image = exporter.render_frame(Some(app.world()), &frame, fw, fh, 2.)?;
+        strip.extend_from_slice(&image.rgba);
+        Ok(())
+    };
+    shoot(app)?;
+    moved(app, &clock, at, false);
+    terminal.open_to(app.world_mut(), 1);
+    for _ in 0..12 {
+        moved(app, &clock, [W - 4., 4.], false);
+    }
+    shoot(app)?;
+    for _ in 0..90 {
+        moved(app, &clock, [W - 4., 4.], false);
+    }
+    shoot(app)?;
+    let image = rndr::RgbaImage {
+        width: fw,
+        height: fh * 3,
+        rgba: strip,
+    };
+    std::fs::write(path, rndr::encode_png(&image)?)?;
+    Ok(())
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args().collect();
     let mut app = build();
+    if let (Some(i), true) = (
+        args.iter().position(|a| a == "--capture"),
+        args.iter().any(|a| a == "--flick"),
+    ) {
+        return flick(&mut app, args.get(i + 1).ok_or("capture path required")?);
+    }
     if let Some(i) = args.iter().position(|a| a == "--capture") {
         for _ in 0..3 {
             app.update();

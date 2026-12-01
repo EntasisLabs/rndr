@@ -475,3 +475,155 @@ fn temporary_minimum_does_not_replace_the_requested_share() {
         assert_eq!(main_size(sim.world(), split.leading, Axis::Row), expected);
     }
 }
+
+mod detents {
+    use super::*;
+
+    fn mounted() -> (Sim, SplitSashHandle) {
+        let (mut sim, root) = sim();
+        let props = props("Panes").detents([0.25, 0.5, 0.75]);
+        let handle = SplitSash::mount(sim.world(), root, UiId(9), props, 0.5).unwrap();
+        settle(&mut sim);
+        (sim, handle)
+    }
+
+    fn step(sim: &mut Sim, at: [f32; 2], down: bool) {
+        sim.advance(Duration::from_millis(16));
+        if down {
+            drag(sim, at)
+        } else {
+            release(sim, at)
+        }
+    }
+
+    fn rest(sim: &mut Sim) {
+        for _ in 0..90 {
+            sim.advance(Duration::from_millis(16));
+            sim.update();
+        }
+    }
+
+    fn ratio(sim: &Sim, h: SplitSashHandle) -> f64 {
+        h.ratio(sim.app.world()).unwrap()
+    }
+
+    #[test]
+    fn a_paused_release_glides_to_the_nearest_detent() {
+        let (mut s, h) = mounted();
+        let at = center(s.world(), h.sash);
+        press(&mut s, at);
+        let mut x = at[0];
+        for _ in 0..6 {
+            x += 20.0;
+            step(&mut s, [x, at[1]], true);
+        }
+        // Stand still past the stop gap, then let go at about 0.65.
+        for _ in 0..4 {
+            step(&mut s, [x, at[1]], true);
+        }
+        step(&mut s, [x, at[1]], false);
+        rest(&mut s);
+        approx(ratio(&s, h), 0.75);
+        let published = ratios(&mut s);
+        assert!(published.is_empty() || (published[published.len() - 1] - 0.75).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_flick_skips_past_the_nearest_detent() {
+        let (mut s, h) = mounted();
+        let at = center(s.world(), h.sash);
+        press(&mut s, at);
+        let mut x = at[0];
+        for _ in 0..4 {
+            x -= 14.0;
+            step(&mut s, [x, at[1]], true);
+        }
+        // Released just left of half, moving fast to the left.
+        step(&mut s, [x, at[1]], false);
+        rest(&mut s);
+        approx(ratio(&s, h), 0.25);
+    }
+
+    #[test]
+    fn without_detents_a_release_stays_put() {
+        let (mut s, root) = sim();
+        let h = SplitSash::mount(s.world(), root, UiId(3), props("Plain"), 0.5).unwrap();
+        settle(&mut s);
+        let at = center(s.world(), h.sash);
+        press(&mut s, at);
+        step(&mut s, [at[0] + 60.0, at[1]], true);
+        step(&mut s, [at[0] + 60.0, at[1]], false);
+        let before = ratio(&s, h);
+        rest(&mut s);
+        approx(ratio(&s, h), before);
+    }
+
+    #[test]
+    fn a_key_during_the_glide_takes_over() {
+        let (mut s, h) = mounted();
+        let at = center(s.world(), h.sash);
+        press(&mut s, at);
+        let mut x = at[0];
+        for _ in 0..4 {
+            x += 14.0;
+            step(&mut s, [x, at[1]], true);
+        }
+        step(&mut s, [x, at[1]], false);
+        s.advance(Duration::from_millis(16));
+        s.update();
+        request_focus(s.world(), h.sash);
+        key(&mut s, NamedKey::Home);
+        rest(&mut s);
+        let r = ratio(&s, h);
+        assert!(r < 0.2, "Home wins over the glide: {r}");
+    }
+
+    #[test]
+    fn a_host_echoing_late_does_not_rewind_the_glide() {
+        let (mut s, root) = sim();
+        let props = props("Panes").detents([0.25, 0.5, 0.75]);
+        let h = SplitSash::mount(s.world(), root, UiId(9), props.clone(), 0.5).unwrap();
+        settle(&mut s);
+        let at = center(s.world(), h.sash);
+        press(&mut s, at);
+        let mut x = at[0];
+        for _ in 0..4 {
+            x += 14.0;
+            step(&mut s, [x, at[1]], true);
+        }
+        step(&mut s, [x, at[1]], false);
+        // The host persists each change and remounts two frames later.
+        let mut queue: Vec<f64> = Vec::new();
+        for _ in 0..90 {
+            queue.extend(ratios(&mut s));
+            if queue.len() > 2 {
+                let late = queue[queue.len() - 3];
+                SplitSash::mount(s.world(), root, UiId(9), props.clone(), late).unwrap();
+            }
+            s.advance(Duration::from_millis(16));
+            s.update();
+        }
+        approx(ratio(&s, h), 0.75);
+    }
+
+    #[test]
+    fn reduced_motion_lands_on_the_detent_at_once() {
+        let (mut s, h) = mounted();
+        s.world().insert_resource(motion::MotionSettings {
+            reduced_motion: true,
+            ..Default::default()
+        });
+        let at = center(s.world(), h.sash);
+        press(&mut s, at);
+        // Let go at about 0.66, nearest 0.75.
+        step(&mut s, [at[0] + 130.0, at[1]], true);
+        for _ in 0..4 {
+            step(&mut s, [at[0] + 130.0, at[1]], true);
+        }
+        step(&mut s, [at[0] + 130.0, at[1]], false);
+        s.advance(Duration::from_millis(16));
+        s.update();
+        s.update();
+        approx(ratio(&s, h), 0.75);
+    }
+}

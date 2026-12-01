@@ -935,3 +935,129 @@ fn a_translucent_strip_is_clear_with_rounded_tab_washes() {
         }
     }
 }
+
+mod make_room {
+    use super::*;
+    use rndr_core::motion::{self, MotionSettings, Prop};
+    use std::time::Duration;
+
+    fn three() -> [TabSpec; 3] {
+        [
+            TabSpec::new(1, "Alpha"),
+            TabSpec::new(2, "Beta"),
+            TabSpec::new(3, "Gamma"),
+        ]
+    }
+
+    fn mount(sim: &mut Sim, root: Entity, tabs: &[TabSpec]) -> TabStripHandle {
+        let strip = TabStrip::mount(
+            sim.world(),
+            root,
+            UiId(1),
+            TabStripProps::new("Documents"),
+            tabs,
+            TabId(1),
+        )
+        .unwrap();
+        settle(sim);
+        strip
+    }
+
+    fn target(sim: &Sim, e: Entity, prop: Prop) -> f32 {
+        motion::target(sim.app.world(), e, prop).unwrap_or(match prop {
+            Prop::Opacity => 1.0,
+            _ => 0.0,
+        })
+    }
+
+    fn run(sim: &mut Sim, ms: u64) {
+        for _ in 0..ms / 16 {
+            sim.advance(Duration::from_millis(16));
+            sim.update();
+        }
+    }
+
+    #[test]
+    fn a_dragged_tab_leaves_a_gap_where_it_would_land() {
+        let (mut sim, root) = boot(800.0, 600.0);
+        let strip = mount(&mut sim, root, &three());
+        let [alpha, beta, gamma] = [1, 2, 3].map(|id| strip.tab(sim.world(), TabId(id)).unwrap());
+        let width = sim.world().get::<Rect>(alpha).unwrap().w;
+        press_at(&mut sim, alpha, 0.25, PointerButton::Left);
+        // Over the end of Gamma: Alpha's slot closes and Beta and Gamma
+        // slide left to fill it.
+        drag_at(&mut sim, gamma, 0.8);
+        drag_at(&mut sim, gamma, 0.8);
+        let step = -target(&sim, beta, Prop::X);
+        assert!(step >= width, "Beta slides left by Alpha's width: {step}");
+        assert_eq!(target(&sim, gamma, Prop::X), -step);
+        assert_eq!(
+            target(&sim, alpha, Prop::Opacity),
+            0.0,
+            "the carried tab leaves"
+        );
+        // Over the start of Beta: the gap opens before Beta again.
+        drag_at(&mut sim, beta, 0.2);
+        drag_at(&mut sim, beta, 0.2);
+        assert_eq!(target(&sim, beta, Prop::X), 0.0);
+        assert_eq!(target(&sim, gamma, Prop::X), 0.0);
+        // Let go outside any tab: everything returns.
+        release(&mut sim, [700.0, 500.0]);
+        sim.update();
+        for tab in [beta, gamma] {
+            assert_eq!(target(&sim, tab, Prop::X), 0.0);
+        }
+        assert_eq!(target(&sim, alpha, Prop::Opacity), 1.0);
+    }
+
+    #[test]
+    fn a_reorder_glides_from_where_the_tabs_were_drawn() {
+        let (mut sim, root) = boot(800.0, 600.0);
+        let tabs = three();
+        let strip = mount(&mut sim, root, &tabs);
+        let beta = strip.tab(sim.world(), TabId(2)).unwrap();
+        let drawn = |sim: &mut Sim, e: Entity| {
+            sim.world().get::<Rect>(e).unwrap().x
+                + motion::value(sim.world(), e, Prop::X).unwrap_or(0.0)
+        };
+        let before = drawn(&mut sim, beta);
+        let moved = reorder_tabs(&tabs, TabId(1), TabId(3), DropPlace::After).unwrap();
+        mount(&mut sim, root, &moved);
+        sim.update();
+        let after = drawn(&mut sim, beta);
+        assert!(
+            (after - before).abs() < 0.5,
+            "starts where it was: {before} {after}"
+        );
+        assert!(
+            sim.world().get::<Rect>(beta).unwrap().x < before,
+            "layout already moved"
+        );
+        run(&mut sim, 1000);
+        assert!(
+            motion::value(sim.world(), beta, Prop::X)
+                .unwrap_or(0.0)
+                .abs()
+                < 0.01
+        );
+    }
+
+    #[test]
+    fn under_reduced_motion_a_reorder_jumps() {
+        let (mut sim, root) = boot(800.0, 600.0);
+        sim.world().insert_resource(MotionSettings {
+            reduced_motion: true,
+            ..Default::default()
+        });
+        let tabs = three();
+        let strip = mount(&mut sim, root, &tabs);
+        let beta = strip.tab(sim.world(), TabId(2)).unwrap();
+        let moved = reorder_tabs(&tabs, TabId(1), TabId(3), DropPlace::After).unwrap();
+        mount(&mut sim, root, &moved);
+        sim.update();
+        assert_eq!(
+            motion::value(sim.world(), beta, Prop::X).unwrap_or(0.0),
+            0.0
+        );
+    }
+}

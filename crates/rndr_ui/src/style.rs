@@ -128,6 +128,17 @@ impl Elevation {
             Self::Dialog => Some(24.0),
         }
     }
+    /// The scrim drawn as a shadow spread far past the window, beneath the
+    /// face and its own shadow.
+    pub(crate) fn backdrop(self, theme: &UiTheme) -> Option<Shadow> {
+        self.scrim(theme).map(|color| Shadow {
+            offset: [0.0, 0.0],
+            blur: 0.0,
+            spread: 4096.0,
+            color,
+            inset: false,
+        })
+    }
     /// Paint on the modal backdrop, beneath the face.
     pub fn scrim(self, theme: &UiTheme) -> Option<Color> {
         (self == Self::Dialog).then(|| {

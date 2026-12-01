@@ -414,6 +414,9 @@ pub struct WorkspaceProps {
     /// Each pane's own face, such as glass material, with rounded corners.
     /// Tab strips go clear over it. `None` leaves panes to `fill`.
     pub pane_appearance: Option<crate::SurfaceAppearance>,
+    /// Ratios every divider rests on after a drag; a flick skips past the
+    /// nearest. Empty leaves dividers where they are let go.
+    pub detents: Vec<f64>,
 }
 impl WorkspaceProps {
     /// Panes on the theme's content surface, tab bars always shown.
@@ -423,7 +426,14 @@ impl WorkspaceProps {
             fill: PaneFill::default(),
             hide_single_tab: false,
             pane_appearance: None,
+            detents: Vec::new(),
         }
+    }
+
+    /// Dividers rest on `ratios` after a drag, such as `[0.25, 0.5, 0.75]`.
+    pub fn detents(mut self, ratios: impl IntoIterator<Item = f64>) -> Self {
+        self.detents = ratios.into_iter().filter(|r| r.is_finite()).collect();
+        self
     }
 }
 
@@ -718,6 +728,7 @@ fn draw(
                 axis: s.axis,
                 leading_fill: state.props.fill,
                 trailing_fill: state.props.fill,
+                detents: state.props.detents.clone(),
                 ..SplitSashProps::new(if s.axis == Axis::Row {
                     "Resize panes left and right"
                 } else {

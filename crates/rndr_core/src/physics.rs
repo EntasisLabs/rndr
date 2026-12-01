@@ -118,8 +118,15 @@ pub struct Draggable {
     pub deceleration: f32,
     /// Past the bounds, a drag stretches instead of stopping.
     pub rubber_band: bool,
-    /// Only a press inside this entity (and its children) starts a drag.
+    /// Only a press inside this entity (and its children) starts a drag, or
+    /// one in scrolling content shared through [`Self::scroll_handoff`].
     pub handle: Option<Entity>,
+    /// Share drags with a scroll port inside the entity, like a sheet with
+    /// scrolling content. Pulling content back toward its start scrolls it
+    /// first, and once it is at its start the drag moves the entity, even
+    /// mid-gesture. Pushing the other way moves the entity until it reaches
+    /// its bounds; after that, a new drag scrolls the content.
+    pub scroll_handoff: bool,
 }
 
 impl Default for Draggable {
@@ -133,6 +140,7 @@ impl Default for Draggable {
             deceleration: ScrollPhysics::NORMAL,
             rubber_band: true,
             handle: None,
+            scroll_handoff: false,
         }
     }
 }
@@ -182,6 +190,12 @@ impl Draggable {
     /// Stop hard at the bounds instead of stretching past them.
     pub fn rigid(mut self) -> Self {
         self.rubber_band = false;
+        self
+    }
+
+    /// Share drags with scrolling content inside; see [`Self::scroll_handoff`].
+    pub fn scroll_handoff(mut self) -> Self {
+        self.scroll_handoff = true;
         self
     }
 
@@ -279,6 +293,12 @@ struct Grab {
     start: [f32; 2],
     active: bool,
     tracker: VelocityTracker,
+    /// Scroll port the press landed in, when the drag shares with it.
+    port: Option<Entity>,
+    /// The scroll port has the gesture for now.
+    yielded: bool,
+    /// Pointer position last frame.
+    last: [f32; 2],
 }
 
 #[derive(Clone, Debug, Default)]
@@ -368,17 +388,104 @@ fn grabbed(world: &World, hit: Entity) -> Option<Entity> {
         chain.push(parent);
         at = parent;
     }
-    chain.iter().copied().find(|&e| {
-        world.get::<Draggable>(e).is_some_and(|d| match d.handle {
-            Some(handle) => chain.contains(&handle),
-            None => true,
-        })
+    chain.iter().copied().enumerate().find_map(|(i, e)| {
+        let d = world.get::<Draggable>(e)?;
+        // A handle limits drags to itself, and to scrolling content the
+        // draggable shares drags with.
+        let shared = d.scroll_handoff
+            && chain[..i]
+                .iter()
+                .any(|x| world.has::<crate::layout::Scroll>(*x));
+        match d.handle {
+            Some(handle) => (chain.contains(&handle) || shared).then_some(e),
+            None => Some(e),
+        }
     })
 }
 
 /// A press on `hit` belongs to a draggable, so scrolling leaves it alone.
 pub(crate) fn claims(world: &World, hit: Entity) -> bool {
-    grabbed(world, hit).is_some()
+    grabbed(world, hit).is_some_and(|e| shared_port(world, hit, e).is_none())
+}
+
+/// Scroll port between `hit` and draggable `entity`, when they share drags.
+fn shared_port(world: &World, hit: Entity, entity: Entity) -> Option<Entity> {
+    if !world
+        .get::<Draggable>(entity)
+        .is_some_and(|d| d.scroll_handoff)
+    {
+        return None;
+    }
+    let mut at = Some(hit);
+    while let Some(e) = at.filter(|e| *e != entity) {
+        if world.has::<crate::layout::Scroll>(e) {
+            return Some(e);
+        }
+        at = world.get::<Parent>(e).map(|p| p.entity);
+    }
+    None
+}
+
+/// The port's offset is at its start on axis `a`.
+fn at_start(world: &World, port: Entity, a: usize) -> bool {
+    world
+        .get::<crate::layout::Scroll>(port)
+        .is_none_or(|s| s.offset[a] >= -0.5)
+}
+
+/// The draggable can still move by `d` on axis `a` inside its bounds.
+fn can_move(drag: &Draggable, at: [f32; 2], a: usize, d: f32) -> bool {
+    match drag.bounds {
+        None => true,
+        Some((min, max)) => {
+            let (lo, hi) = (min[a].min(max[a]), max[a].max(min[a]));
+            if d > 0.0 {
+                at[a] < hi - 0.5
+            } else {
+                at[a] > lo + 0.5
+            }
+        }
+    }
+}
+
+/// Whether a draggable sharing drags with scroll `port` takes this
+/// movement instead of the port. `first` is the movement that crossed the
+/// slop; later calls pass one frame's movement. Scroll asks before it moves,
+/// so the answer holds whichever system runs first.
+pub(crate) fn takes_from(world: &World, port: Entity, delta: [f32; 2], first: bool) -> bool {
+    let Some(grab) = world
+        .resource::<Grabs>()
+        .and_then(|g| g.0.as_ref())
+        .filter(|g| g.port == Some(port))
+    else {
+        return false;
+    };
+    if grab.active {
+        return true;
+    }
+    let Some(drag) = world.get::<Draggable>(grab.entity) else {
+        return false;
+    };
+    let mask = drag.axis.mask();
+    let a = if mask[0] && (!mask[1] || delta[0].abs() > delta[1].abs()) {
+        0
+    } else {
+        1
+    };
+    let d = delta[a];
+    let at = offset(world, grab.entity);
+    if first {
+        can_move(drag, at, a, d) && (d <= 0.0 || at_start(world, port, a))
+    } else {
+        d > 0.0 && at_start(world, port, a) && can_move(drag, at, a, d)
+    }
+}
+
+/// Stop the scroll port's drag so the draggable takes the gesture.
+fn take_from_scroll(world: &mut World) {
+    if let Some(drag) = world.resource_mut::<crate::layout::ScrollDrag>() {
+        drag.entity = None;
+    }
 }
 
 /// Publish the snap point as a value assistive technology can read and set.
@@ -463,9 +570,9 @@ fn follow(world: &mut World, now: f64) {
     };
     let mut grab = world.resource_mut::<Grabs>().and_then(|g| g.0.take());
     if pointer.pressed && grab.is_none() {
-        if let Some(entity) = hit_test(world, pointer.position[0], pointer.position[1])
-            .and_then(|hit| grabbed(world, hit))
-        {
+        let hit = hit_test(world, pointer.position[0], pointer.position[1]);
+        if let Some((hit, entity)) = hit.and_then(|hit| grabbed(world, hit).map(|e| (hit, e))) {
+            let port = shared_port(world, hit, entity);
             // Catch a throw or a coast where it is drawn.
             world.remove::<Coast>(entity);
             let start = offset(world, entity);
@@ -482,6 +589,9 @@ fn follow(world: &mut World, now: f64) {
                 start,
                 active: false,
                 tracker,
+                port,
+                yielded: false,
+                last: pointer.position,
             });
         }
     }
@@ -500,6 +610,51 @@ fn follow(world: &mut World, now: f64) {
         }
     });
     if pointer.down {
+        // The axis the gesture runs along and which way it moved this frame.
+        let a = if mask[0] && (!mask[1] || moved[0].abs() > moved[1].abs()) {
+            0
+        } else {
+            1
+        };
+        let step = pointer.position[a] - g.last[a];
+        g.last = pointer.position;
+        if let Some(port) = g.port.filter(|_| !g.active) {
+            let at = offset(world, g.entity);
+            if !g.yielded && moved[0].hypot(moved[1]) >= DRAG_SLOP {
+                // First movement: pulling content back toward its start
+                // scrolls it first; pushing moves the draggable first.
+                let d = moved[a];
+                let pulling = d > 0.0;
+                let takes = can_move(&drag, at, a, d) && (!pulling || at_start(world, port, a));
+                if takes {
+                    take_from_scroll(world);
+                } else {
+                    g.yielded = true;
+                }
+            } else if g.yielded
+                && step > 0.0
+                && at_start(world, port, a)
+                && can_move(&drag, at, a, step)
+            {
+                // The content reached its start while pulled: the draggable
+                // takes over from here.
+                take_from_scroll(world);
+                g.yielded = false;
+                g.origin = pointer.position;
+                g.start = at;
+                g.active = true;
+                g.tracker.reset();
+                g.tracker.record_secs(now, at);
+                lift(world, g.entity, true);
+                crate::event::send(world, DragStarted { entity: g.entity });
+                world.insert_resource(Grabs(Some(g)));
+                return;
+            }
+            if g.yielded {
+                world.insert_resource(Grabs(Some(g)));
+                return;
+            }
+        }
         if !g.active && moved[0].hypot(moved[1]) >= DRAG_SLOP {
             g.active = true;
             lift(world, g.entity, true);
@@ -516,6 +671,11 @@ fn follow(world: &mut World, now: f64) {
             }
         }
         world.insert_resource(Grabs(Some(g)));
+        return;
+    }
+    if g.yielded {
+        // The content had the gesture; the draggable stays where it is.
+        world.insert_resource(Grabs(None));
         return;
     }
     // Released: land where the throw carries it, or back on a snap point
