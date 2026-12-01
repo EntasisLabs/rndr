@@ -37,6 +37,11 @@
 - `physics::Draggable::scroll_handoff`: share drags with a scroll port inside. Pulling content back toward its start scrolls it first, then moves the draggable, even mid-gesture; pushing moves the draggable until it reaches its bounds, then a new drag scrolls the content. A drag handle also admits presses in shared content. Scroll ports ask the draggable before they move, so the outcome doesn't depend on system order.
 - `workspace_panes` example: dividers rest on thirds and the middle, and a terminal sheet peeks from the bottom; `--flick` writes a strip.
 
+### Motion blur and cropped flights
+
+- `fx::MotionBlur` smears an entity along the way it is drawn moving, measured each frame whatever moves it (a spring, a drag, a coasting body, a contact), covering `amount` frames of travel at 60 Hz. It draws sharp below half a point and never smears under reduced motion. `fx::smear` reports the current smear. Rendered as a directional Gaussian pass on the entity's layer (`SceneLayer::smear`), spreading past its bounds like a blur. The `physics_bodies` pucks use it.
+- `motion::CropAnchor` picks which point of the content stays put while a `fly` or `LayoutMotion` resize changes the presented size. `CropAnchor::CENTER` makes a thumbnail flying open reveal the middle of the full view, like an image cropped to fill, instead of its top-left corner; the flight's path is unchanged.
+
 ### Motion traces
 
 - `rndr_core/tests/motion_traces.rs` records springs, a retargeted spring, a sequence, a flick onto a snap point, a coast with bounces, a contact and a stagger every 16 ms, and compares them with `tests/motion_traces/*.tsv` within 0.05. A change to how motion feels fails even when end states pass; regenerate with `RNDR_UPDATE_TRACES=1` after an intended change (see CONTRIBUTING).
@@ -59,6 +64,7 @@
 
 ### Fixes
 
+- `PointerPassThrough` lets hit testing pass through a clear container while still reaching its children; the toast stack uses it, so its margin and the gaps between toasts no longer swallow presses meant for the app.
 - Modal dialogs dim what's behind them with the theme's scrim, drawn as a spread shadow under the dialog so it fades with it; menus and popovers don't.
 - Drop targets are found where layout places them, not where a transient offset draws them, so a list that slides items aside under the pointer doesn't chase it.
 - A moved, blurred or filtered node's shadow was clipped by its parent at the node's unmoved position, so a lifted card or sheet near an edge lost part of its shadow. The parent's clip now applies once, through the node's layer, after the move.
@@ -68,6 +74,7 @@
 ### Breaking changes
 
 - `ui::UiTheme` gains a `lighting` field; struct literals need it (or `..UiTheme::default()`).
+- `rndr_paint::SceneLayer` gains `smear`.
 - `split::SplitSashProps` and `panes::WorkspaceProps` gain `detents`, and `physics::Draggable` gains `scroll_handoff`; struct literals need them (or build from `new()`).
 - `motion::Transition` gains `blur` and `dissolve` fields; struct literals need them (or build from `Transition::fade()`).
 - `motion::Prop` gains `Radius`, `Dissolve` and `Elevation`; exhaustive matches need arms for them.

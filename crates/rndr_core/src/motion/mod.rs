@@ -289,6 +289,41 @@ impl Motion {
     }
 }
 
+/// Which point of an entity's content stays put while its presented size
+/// moves, during a [`fly`] or a [`LayoutMotion`] resize: `[0, 0]` is the
+/// top-left (the default), `[0.5, 0.5]` the centre.
+///
+/// The content is laid out at the final size and the clip reveals it. With
+/// the centre anchored, a thumbnail flying open shows the middle of the full
+/// view growing outward, like an image cropped to fill, instead of its
+/// top-left corner. The flight's path is unchanged.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CropAnchor(
+    /// Fractions of the width and height.
+    pub [f32; 2],
+);
+
+impl CropAnchor {
+    /// Content stays put at its top-left corner.
+    pub const TOP_LEFT: Self = Self([0.0, 0.0]);
+    /// Content stays centred in the growing or shrinking frame.
+    pub const CENTER: Self = Self([0.5, 0.5]);
+
+    fn of(world: &World, entity: Entity) -> [f32; 2] {
+        world.get::<CropAnchor>(entity).map_or([0.0; 2], |a| {
+            a.0.map(|v| {
+                if v.is_finite() {
+                    v.clamp(0.0, 1.0)
+                } else {
+                    0.0
+                }
+            })
+        })
+    }
+}
+
+impl Component for CropAnchor {}
+
 /// Glide when layout moves this entity within its parent, and grow or
 /// shrink when layout resizes it.
 ///
@@ -1003,6 +1038,7 @@ pub(crate) fn step(world: &mut World) {
         let origin = world
             .get::<Transform>(entity)
             .map_or(Transform::IDENTITY.origin, |t| t.origin);
+        let anchor = CropAnchor::of(world, entity);
         let Some(motion) = world.get_mut::<Motion>(entity) else {
             continue;
         };
@@ -1077,7 +1113,12 @@ pub(crate) fn step(world: &mut World) {
             }
         }
         let transform = Transform {
-            translate: [values[X] + values[FLOW_X], values[Y] + values[FLOW_Y]],
+            // An anchored crop shifts the presented frame inside the final
+            // rect; the translation takes it back so the frame keeps its path.
+            translate: [
+                values[X] + values[FLOW_X] + values[FLOW_W] * anchor[0],
+                values[Y] + values[FLOW_Y] + values[FLOW_H] * anchor[1],
+            ],
             scale: [
                 values[SCALE_X] * values[PRESS],
                 values[SCALE_Y] * values[PRESS],
@@ -1164,10 +1205,12 @@ fn present_size(world: &mut World, entity: Entity, grow: [f32; 2]) {
     let Some(rect) = world.get::<Rect>(entity).copied() else {
         return;
     };
+    let anchor = CropAnchor::of(world, entity);
     let presented = Rect {
+        x: rect.x - grow[0] * anchor[0],
+        y: rect.y - grow[1] * anchor[1],
         w: (rect.w + grow[0]).max(0.0),
         h: (rect.h + grow[1]).max(0.0),
-        ..rect
     };
     let outer = world
         .get::<Parent>(entity)

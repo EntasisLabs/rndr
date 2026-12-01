@@ -300,6 +300,10 @@ pub struct SceneLayer {
     pub blur: f32,
     /// Filters run on the finished group, after the blur, in order.
     pub filters: Option<FilterChain>,
+    /// Motion smear, in local units: the finished group is blurred along
+    /// this vector, as if it moved by it during the exposure. Zero draws it
+    /// sharp. Its spread is cut by a [`ClipShape::Scissor`] like a blur's.
+    pub smear: [f32; 2],
 }
 
 impl Default for SceneLayer {
@@ -310,6 +314,7 @@ impl Default for SceneLayer {
             effect: None,
             transform: Affine::IDENTITY,
             blur: 0.0,
+            smear: [0.0; 2],
             filters: None,
         }
     }

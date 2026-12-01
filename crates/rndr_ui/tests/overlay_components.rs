@@ -811,3 +811,26 @@ fn toasts_end_12_points_from_the_right_and_16_from_the_bottom_with_shadow_room()
     assert!((toast.y + toast.h - (480. - 16.)).abs() < 2.5, "{toast:?}");
     assert!(toast.x - outer.x >= 11.5 && outer.x + outer.w - (toast.x + toast.w) >= 11.5);
 }
+#[test]
+fn a_press_on_the_toast_stacks_clear_margin_reaches_the_app() {
+    let (mut s, root) = setup();
+    let stack = ToastStack::new(s.world(), root, 2).unwrap();
+    let t = stack.push(s.world(), "Saved", None).unwrap();
+    for _ in 0..3 {
+        s.update();
+    }
+    let toast = *s.app.world().get::<Rect>(t.root).unwrap();
+    let outer = *s.app.world().get::<Rect>(stack.root).unwrap();
+    // Just above the toast, inside the stack's margin.
+    let margin = hit_test(s.app.world(), toast.x + 20., outer.y + 4.);
+    assert_ne!(margin, Some(stack.root));
+    // On the toast itself, the toast still takes it.
+    let on = hit_test(s.app.world(), toast.x + 20., toast.y + toast.h * 0.5).unwrap();
+    let mut at = Some(on);
+    let mut inside = false;
+    while let Some(e) = at {
+        inside |= e == t.root;
+        at = s.app.world().get::<Parent>(e).map(|p| p.entity);
+    }
+    assert!(inside, "a press on the toast lands in it");
+}

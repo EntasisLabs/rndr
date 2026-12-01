@@ -281,8 +281,8 @@ pub use keys::{
 };
 pub use layout::{
     ancestor_with, apply_scroll, hit_test, layered_roots, layout_propagate, Axis, Clip,
-    IgnorePointer, Layout, PointerDragOwner, Rect, Scroll, ScrollDrag, Size, ViewportRows,
-    SCROLL_DRAG_SLOP,
+    IgnorePointer, Layout, PointerDragOwner, PointerPassThrough, Rect, Scroll, ScrollDrag, Size,
+    ViewportRows, SCROLL_DRAG_SLOP,
 };
 pub use list::{
     list_window, List, ListActivated, ListItem, ListKeys, ListRows, LIST_ACTIVATE, LIST_DOWN,

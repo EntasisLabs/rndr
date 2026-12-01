@@ -14,6 +14,7 @@ impl Component for Rect {}
 impl Component for Clip {}
 impl Component for Scroll {}
 impl Component for IgnorePointer {}
+impl Component for PointerPassThrough {}
 
 /// Main axis children stack along.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -183,6 +184,15 @@ pub const SCROLL_DRAG_SLOP: f32 = 4.0;
 /// the drop target.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct IgnorePointer;
+
+/// Hit testing passes through this entity but still reaches its children.
+/// Paint is unchanged.
+///
+/// A clear container floating over the app, such as a toast stack, uses
+/// this so its empty margins and gaps don't swallow presses meant for what
+/// shows through them.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PointerPassThrough;
 
 /// Claims a press so [`apply_scroll`] does not capture that contact.
 ///
@@ -380,12 +390,13 @@ fn hit_walk(world: &World, entity: Entity, point: [f32; 2], hit: &mut Option<Ent
         point = crate::compose::apply(inverse, point);
     }
     let [x, y] = point;
+    let solid = !world.has::<PointerPassThrough>(entity);
     if let Some(clip) = world.get::<Clip>(entity).copied() {
-        if clip.contains(x, y) {
+        if solid && clip.contains(x, y) {
             *hit = Some(entity);
         }
     } else if let Some(rect) = world.get::<Rect>(entity).copied() {
-        if rect.contains(x, y) {
+        if solid && rect.contains(x, y) {
             *hit = Some(entity);
         }
     }

@@ -312,6 +312,7 @@ impl App {
         crate::editor::apply_decorations(&mut self.world);
         crate::popup::reveal(&mut self.world);
         crate::motion::step(&mut self.world);
+        crate::fx::track(&mut self.world);
         crate::light::collect(&mut self.world);
         crate::live::apply(&mut self.world);
         window::drive(&mut self.world);

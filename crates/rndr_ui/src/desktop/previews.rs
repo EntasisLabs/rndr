@@ -278,6 +278,8 @@ impl ToastStack {
                 ..Default::default()
             }),
         );
+        // Presses on its clear margin and between toasts reach the app.
+        w.insert(root, PointerPassThrough);
         let return_focus = w.resource::<Focus>().and_then(|f| f.entity);
         w.insert(
             root,
