@@ -1,6 +1,6 @@
 # Scene lighting
 
-Status: L1 implemented (light-driven key and contact shadows, `light::Elevation`, `Prop::Elevation`, glass height). L2 is delivered by L1's contact shadow. L3 implemented for glass (`light::Emissive`, glows as emitters, `light::Emitters`); spill onto plain surfaces is not. L4 is a proposal.
+Status: L1 implemented (light-driven key and contact shadows, `light::Elevation`, `Prop::Elevation`, glass height). L2 is delivered by L1's contact shadow. L3 implemented for glass (`light::Emissive`, glows as emitters, `light::Emitters`); spill onto plain surfaces is not. L4 implemented by hoisting, not by a backdrop copy (see L4).
 
 ## Why
 
@@ -78,10 +78,19 @@ surfaces as an additive screen-space pass, behind a budget.
 
 ### L4 — Glass inside offscreen groups
 
-Before baking a group that contains glass, copy the backdrop region under the
-group and give the group's glass that copy to refract. Glass then stays
-correct inside blur-replace transitions, fades, filters and transforms. Costs
-one extra copy per such group, only when it actually contains glass.
+Implemented differently from the first proposal. Groups are baked offscreen
+before the root pass draws the scene behind them, so copying a backdrop
+before the bake would copy nothing. Instead, paint hoists glass out of the
+group: each glass op inside a group is drawn just before the group's layer,
+in the scene behind it, with the group's opacity folded in and its geometry
+mapped through the group's transform. Glass then refracts the real scene
+inside fades, blurs, filters and moves, at no extra cost per frame.
+
+Trade-offs: hoisted glass is not blurred or filtered with its group, and it
+sits beneath the group's other content. Under a rotated or skewed group it
+stays inside the layer as before, because the rounded glass surface cannot
+follow rotation. A group node's *own* glass was already drawn outside its
+layer and is unchanged.
 
 ## Behaviour and accessibility
 

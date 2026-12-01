@@ -8,6 +8,7 @@
 - `motion::Prop::Elevation` animates height, so a lifted or dragged card's shadow grows continuously. `Material::elevation` sets glass height directly.
 - `light::Emissive { color, intensity, radius }` and `fx::Glow` light nearby glass: each frame the strongest 8 become point lights (`light::Emitters`), and glass takes on their colour as a faint wash plus a brighter band along the rim facing each light. Positions come from layout; a light inside a transformed parent uses its untransformed place.
 - `scene_light` example: cards at four heights, a glass card and a glowing orb that tints it, under one light; hover lifts a card, click moves the light.
+- Fix: glass inside a blurred, faded, filtered or moved group refracted an empty offscreen layer and came out near black. It is now drawn just before the group, in the scene behind it, fading and moving with the group (translation and uniform scale). It is not blurred or filtered with the group and sits beneath the group's other content; under a rotated group it stays in the layer as before.
 
 ### Transitions
 

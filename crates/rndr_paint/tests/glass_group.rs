@@ -167,3 +167,35 @@ fn elevated_glass_takes_its_height_and_casts_no_extra_box_shadow() {
         .count();
     assert_eq!(shadow_quads, 0);
 }
+
+#[test]
+fn glass_inside_a_group_is_drawn_before_it_with_its_fade_and_move() {
+    let (mut app, root) = app();
+    let group = app.world_mut().spawn((
+        sized(300.0, 100.0),
+        rndr_core::Opacity(0.5),
+        rndr_core::Blur(4.0),
+        Transform {
+            translate: [20.0, 0.0],
+            ..Transform::default()
+        },
+    ));
+    set_parent(app.world_mut(), group, root);
+    blob(&mut app, group, 60.0);
+    app.update();
+    let draws = frame(&mut app).draws;
+    let glass = draws
+        .iter()
+        .position(|p| matches!(p.op, Op::Material(_)))
+        .expect("glass drawn");
+    let push = draws
+        .iter()
+        .position(|p| matches!(p.op, Op::PushLayer(_)))
+        .expect("group layer");
+    assert!(glass < push, "glass comes before the group's layer");
+    let Op::Material(m) = &draws[glass].op else {
+        unreachable!()
+    };
+    assert_eq!(m.opacity, 0.5, "fades with the group");
+    assert_eq!(m.geometry.rect.x, 20.0, "moves with the group");
+}

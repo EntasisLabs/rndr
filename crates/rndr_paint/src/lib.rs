@@ -915,8 +915,24 @@ fn walk_group(
     let draw_start = draws.borrow().len();
     walk_entity(world, entity, quads, draws, scale, solid, theme);
     let inner_quads = quads.borrow_mut().split_off(quad_start);
-    let inner_draws = draws.borrow_mut().split_off(draw_start);
-    let mut ops = vec![Op::PushLayer(layer)];
+    let mut inner_draws = draws.borrow_mut().split_off(draw_start);
+    // Glass inside the group is drawn before the group, in the scene behind
+    // it: a group is baked offscreen before that scene exists, so glass in
+    // it would refract nothing. It fades and moves with the group, but is
+    // not blurred or filtered with it and sits beneath the group's content.
+    let mut hoisted = Vec::new();
+    inner_draws.retain_mut(|placed| match &placed.op {
+        Op::Material(m) => match hoist_material(m, &layer) {
+            Some(out) => {
+                hoisted.push(Op::Material(out));
+                false
+            }
+            None => true,
+        },
+        _ => true,
+    });
+    let mut ops = hoisted;
+    ops.push(Op::PushLayer(layer));
     let mut cursor = 0;
     for placed in inner_draws {
         let at = (placed.z as usize)
@@ -936,6 +952,38 @@ fn walk_group(
     draws
         .borrow_mut()
         .extend(ops.into_iter().map(|op| Placed { z, op }));
+}
+
+/// `m` as drawn outside `layer`: its geometry and clip mapped through the
+/// layer's transform and its opacity scaled by the layer's. `None` when the
+/// transform rotates or skews, which the rounded glass surface cannot follow.
+fn hoist_material(m: &MaterialOp, layer: &SceneLayer) -> Option<MaterialOp> {
+    let [a, b, c, d, _, _] = layer.transform.m;
+    if b != 0.0 || c != 0.0 || a != d || a <= 0.0 || !a.is_finite() {
+        return None;
+    }
+    let map_rect = |r: Rect| {
+        let [x, y] = layer.transform.transform_point([r.x, r.y]);
+        Rect {
+            x,
+            y,
+            w: r.w * a,
+            h: r.h * a,
+        }
+    };
+    let map = |g: rndr_core::optical_material::RoundedGeometry| {
+        rndr_core::optical_material::RoundedGeometry {
+            rect: map_rect(g.rect),
+            radius: g.radius * a,
+            ..g
+        }
+    };
+    let mut out = m.clone();
+    out.geometry = map(m.geometry);
+    out.merged = m.merged.iter().copied().map(map).collect();
+    out.clip = m.clip.map(map_rect);
+    out.opacity = m.opacity * layer.opacity.clamp(0.0, 1.0);
+    Some(out)
 }
 
 // Layer for an entity whose subtree is composited as one group. A transform
