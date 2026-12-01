@@ -433,3 +433,112 @@ fn a_preview_shows_proposed_edits_without_saving_them() {
     rig.editor.set_preview(None);
     assert!(rig.editor.nodes().is_empty());
 }
+
+mod arrows {
+    use super::*;
+
+    fn arrow_of(nodes: &[Node]) -> Node {
+        nodes
+            .iter()
+            .find(|n| matches!(&n.content, Content::Shape { line: Some(l), .. } if l.end_arrow))
+            .cloned()
+            .expect("an arrow")
+    }
+
+    fn bindings(node: &Node) -> (Option<String>, Option<String>) {
+        match &node.content {
+            Content::Shape { line: Some(l), .. } => (
+                l.start_binding.as_ref().map(|b| b.node_id.clone()),
+                l.end_binding.as_ref().map(|b| b.node_id.clone()),
+            ),
+            _ => (None, None),
+        }
+    }
+
+    fn end(nodes: &[Node], arrow: &Node) -> Vec2 {
+        let index = SceneIndex::new(nodes);
+        let g = LineGeometry::of(arrow).unwrap();
+        index.world_matrix(arrow).apply(g.end)
+    }
+
+    /// Two boxes, 100 wide, at x 50 and x 400.
+    fn boxes(rig: &mut Rig) -> (String, String) {
+        rig.editor.set_tool(Tool::Rectangle);
+        rig.drag([50.0, 100.0], [150.0, 200.0], Modifiers::default());
+        rig.editor.set_tool(Tool::Rectangle);
+        rig.drag([400.0, 100.0], [500.0, 200.0], Modifiers::default());
+        // New nodes go to the front of the paint order; find them by place.
+        let at = |x: f64| {
+            rig.nodes()
+                .iter()
+                .find(|n| (n.transform.x - x).abs() < 1.0)
+                .map(|n| n.id.clone())
+                .expect("box")
+        };
+        (at(50.0), at(400.0))
+    }
+
+    #[test]
+    fn an_arrow_drawn_between_shapes_attaches_to_both() {
+        let mut rig = Rig::new();
+        let (a, b) = boxes(&mut rig);
+        rig.editor.set_tool(Tool::Arrow);
+        rig.drag([100.0, 150.0], [450.0, 150.0], Modifiers::default());
+        let nodes = rig.nodes();
+        let arrow = arrow_of(&nodes);
+        assert_eq!(bindings(&arrow), (Some(a), Some(b)));
+        // It stops short of the second box's left edge.
+        let e = end(&nodes, &arrow);
+        assert!(
+            (e.x - (400.0 - rndr_canvas::bindings::GAP)).abs() < 0.5,
+            "{e:?}"
+        );
+    }
+
+    #[test]
+    fn moving_a_shape_brings_its_arrow_in_the_same_undo_step() {
+        let mut rig = Rig::new();
+        let (_, b) = boxes(&mut rig);
+        rig.editor.set_tool(Tool::Arrow);
+        rig.drag([100.0, 150.0], [450.0, 150.0], Modifiers::default());
+        let before = end(&rig.nodes(), &arrow_of(&rig.nodes()));
+        rig.editor.set_tool(Tool::Select);
+        rig.editor.select(&[]);
+        // Hollow boxes are picked up by their outline, away from handles.
+        rig.drag([475.0, 100.0], [475.0, 300.0], Modifiers::default());
+        let moved = rig.nodes().iter().find(|n| n.id == b).unwrap().transform;
+        assert_eq!(
+            (moved.y, moved.height),
+            (300.0, 100.0),
+            "moved, not resized"
+        );
+        let after = end(&rig.nodes(), &arrow_of(&rig.nodes()));
+        assert!(
+            after.y > before.y + 100.0,
+            "followed: {before:?} -> {after:?}"
+        );
+        rig.editor.undo();
+        let undone = end(&rig.nodes(), &arrow_of(&rig.nodes()));
+        assert!(undone.distance(before) < 0.01, "one step restores both");
+    }
+
+    #[test]
+    fn dragging_the_bend_handle_bows_the_arrow() {
+        let mut rig = Rig::new();
+        rig.editor.set_tool(Tool::Arrow);
+        rig.drag([100.0, 300.0], [400.0, 300.0], Modifiers::default());
+        let arrow = arrow_of(&rig.nodes());
+        rig.editor.select(std::slice::from_ref(&arrow.id));
+        // The middle handle sits at (250, 300); pull it up 60.
+        rig.drag([250.0, 300.0], [250.0, 240.0], Modifiers::default());
+        let arrow = arrow_of(&rig.nodes());
+        let g = LineGeometry::of(&arrow).unwrap();
+        assert!((g.bend - 60.0).abs() < 1.0, "bend {}", g.bend);
+        let m = SceneIndex::new(&rig.nodes()).world_matrix(&arrow);
+        let mid = m.apply(g.point_at(0.5));
+        assert!(
+            (mid.y - 240.0).abs() < 1.0,
+            "the curve passes the handle: {mid:?}"
+        );
+    }
+}

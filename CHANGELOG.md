@@ -44,6 +44,8 @@
 - Trackpad and touch gestures over the canvas: pinch zooms about the pointer, two-finger pan moves the camera.
 - `OverlayTheme` gains `grid`.
 - The `canvas-editor` example uses the floating chrome; `--panels` shows the fixed toolbar and side panel.
+- Connected arrows. An arrow drawn from one shape to another attaches its ends to them (`rndr_canvas::Binding` on `Line::start_binding` and `end_binding`, aimed at the shape's centre), and stops just outside each shape's outline, rectangles and ellipses, rotation included. Moving, resizing, rotating or deleting a shape re-routes or releases its arrows in the same transaction, so one undo restores both; dragging an end attaches it to what it lands on or lets go, and dragging an arrow away on its own lets go. Live previews follow too. `rndr_canvas::bindings` has `binding_at`, `route` and `follow` for hosts.
+- Curved lines: `Line::bend` bows a line to the left of its direction; a round handle at its middle drags the bend and snaps straight near the chord. Painting, hit testing, arrowheads and the selection outline follow the curve. The sample arrow in `canvas-editor` is attached and curved.
 
 ### Live tuning
 
@@ -93,6 +95,7 @@
 - `ui::UiTheme` gains a `lighting` field; struct literals need it (or `..UiTheme::default()`).
 - `rndr_paint::SceneLayer` gains `smear`.
 - `rndr_canvas_ui::overlay::OverlayTheme` gains `grid`.
+- `rndr_canvas::Line` gains `start_binding`, `end_binding` and `bend` and is no longer `Copy`; build it with `Line::new` and struct update. `LineGeometry` gains `bend`, and `HandleKind` gains `Bend`. Scenes without bindings or bends serialise as before; ones that use them carry the new fields, which older readers reject.
 - `split::SplitSashProps` and `panes::WorkspaceProps` gain `detents`, and `physics::Draggable` gains `scroll_handoff`; struct literals need them (or build from `new()`).
 - `motion::Transition` gains `blur` and `dissolve` fields; struct literals need them (or build from `Transition::fade()`).
 - `motion::Prop` gains `Radius`, `Dissolve` and `Elevation`; exhaustive matches need arms for them.

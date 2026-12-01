@@ -593,15 +593,14 @@ fn line_geometry(node: &canvas::Node) -> Option<LineGeom> {
             ..
         } => {
             let (w, h) = size_of(node);
-            let line = line.unwrap_or(canvas::Line {
-                start: canvas::LinePoint { x: 0.0, y: 0.0 },
-                end: canvas::LinePoint {
-                    x: f64::from(w),
-                    y: f64::from(h),
-                },
-                start_arrow: false,
-                end_arrow: false,
-                dashed: false,
+            let line = line.clone().unwrap_or_else(|| {
+                canvas::Line::new(
+                    canvas::LinePoint { x: 0.0, y: 0.0 },
+                    canvas::LinePoint {
+                        x: f64::from(w),
+                        y: f64::from(h),
+                    },
+                )
             });
             Some(LineGeom {
                 start: [line.start.x as f32, line.start.y as f32],

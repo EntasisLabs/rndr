@@ -198,6 +198,8 @@ pub struct LineGeometry {
     pub start_arrow: bool,
     pub end_arrow: bool,
     pub dashed: bool,
+    /// How far the middle bows out to the left of start-to-end, in points.
+    pub bend: f64,
 }
 
 /// A visible arrowhead as a triangle, tip first.
@@ -217,6 +219,7 @@ impl LineGeometry {
             return None;
         };
         let t = &node.transform;
+        let line = line.as_ref();
         Some(LineGeometry {
             start: line.map_or(Vec2::new(0.0, 0.0), |l| l.start.into()),
             end: line.map_or(Vec2::new(t.width, t.height), |l| l.end.into()),
@@ -224,7 +227,52 @@ impl LineGeometry {
             start_arrow: line.is_some_and(|l| l.start_arrow),
             end_arrow: line.is_some_and(|l| l.end_arrow),
             dashed: line.is_some_and(|l| l.dashed),
+            bend: line.map_or(0.0, |l| if l.bend.is_finite() { l.bend } else { 0.0 }),
         })
+    }
+
+    /// The quadratic control point of a bent line: the curve passes through
+    /// the chord's midpoint pushed `bend` to the left. A straight line's
+    /// control point is its midpoint.
+    pub fn control(&self) -> Vec2 {
+        let mid = Vec2::new(
+            (self.start.x + self.end.x) / 2.0,
+            (self.start.y + self.end.y) / 2.0,
+        );
+        let (ux, uy, _) = self.direction();
+        // Left of the direction in a y-down space.
+        Vec2::new(mid.x + uy * self.bend * 2.0, mid.y - ux * self.bend * 2.0)
+    }
+
+    /// The point `t` (0 to 1) along the line, following its bend.
+    pub fn point_at(&self, t: f64) -> Vec2 {
+        let c = self.control();
+        let u = 1.0 - t;
+        Vec2::new(
+            u * u * self.start.x + 2.0 * u * t * c.x + t * t * self.end.x,
+            u * u * self.start.y + 2.0 * u * t * c.y + t * t * self.end.y,
+        )
+    }
+
+    /// Unit direction of travel leaving the start and arriving at the end.
+    fn tangents(&self) -> ((f64, f64), (f64, f64)) {
+        let (ux, uy, _) = self.direction();
+        if self.bend == 0.0 {
+            return ((ux, uy), (ux, uy));
+        }
+        let c = self.control();
+        let unit = |dx: f64, dy: f64| {
+            let l = dx.hypot(dy);
+            if l > 1e-9 {
+                (dx / l, dy / l)
+            } else {
+                (ux, uy)
+            }
+        };
+        (
+            unit(c.x - self.start.x, c.y - self.start.y),
+            unit(self.end.x - c.x, self.end.y - c.y),
+        )
     }
 
     fn direction(&self) -> (f64, f64, f64) {
@@ -252,25 +300,25 @@ impl LineGeometry {
 
     /// The stroked segment, shortened so it ends inside any arrowheads.
     pub fn shaft(&self) -> (Vec2, Vec2) {
-        let (ux, uy, _) = self.direction();
+        let ((sx, sy), (ex, ey)) = self.tangents();
         let head = self.head() * 0.8;
         let inset = |arrow: bool| if arrow { head } else { 0.0 };
         (
             Vec2::new(
-                self.start.x + ux * inset(self.start_arrow),
-                self.start.y + uy * inset(self.start_arrow),
+                self.start.x + sx * inset(self.start_arrow),
+                self.start.y + sy * inset(self.start_arrow),
             ),
             Vec2::new(
-                self.end.x - ux * inset(self.end_arrow),
-                self.end.y - uy * inset(self.end_arrow),
+                self.end.x - ex * inset(self.end_arrow),
+                self.end.y - ey * inset(self.end_arrow),
             ),
         )
     }
 
     pub fn arrowheads(&self) -> Vec<Arrowhead> {
-        let (ux, uy, _) = self.direction();
+        let ((sx, sy), (ex, ey)) = self.tangents();
         let head = self.head();
-        let triangle = |tip: Vec2, dir: f64| {
+        let triangle = |tip: Vec2, (ux, uy): (f64, f64), dir: f64| {
             [
                 tip,
                 Vec2::new(
@@ -286,10 +334,10 @@ impl LineGeometry {
         let mut heads = Vec::new();
         if head > 0.001 {
             if self.start_arrow {
-                heads.push(triangle(self.start, 1.0));
+                heads.push(triangle(self.start, (sx, sy), 1.0));
             }
             if self.end_arrow {
-                heads.push(triangle(self.end, -1.0));
+                heads.push(triangle(self.end, (ex, ey), -1.0));
             }
         }
         heads
@@ -298,7 +346,7 @@ impl LineGeometry {
     /// Points whose hull covers the stroke and arrowheads.
     pub fn outline(&self) -> Vec<Vec2> {
         let pad = self.stroke_width / 2.0;
-        [self.start, self.end]
+        [self.start, self.end, self.point_at(0.5)]
             .into_iter()
             .chain(self.arrowheads().into_iter().flatten())
             .flat_map(|p| {
@@ -313,18 +361,22 @@ impl LineGeometry {
     /// Whether `point` (local) is within `tolerance` of the stroke or inside
     /// an arrowhead.
     pub fn hit(&self, point: Vec2, tolerance: f64) -> bool {
-        let (a, b) = (self.start, self.end);
-        let (dx, dy) = (b.x - a.x, b.y - a.y);
-        let length = dx * dx + dy * dy;
-        let t = if length > 0.0 {
-            (((point.x - a.x) * dx + (point.y - a.y) * dy) / length).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        if (point.x - a.x - dx * t).hypot(point.y - a.y - dy * t)
-            <= tolerance + self.stroke_width / 2.0
-        {
-            return true;
+        // A bent line is checked as a run of short chords along its curve.
+        let pieces = if self.bend == 0.0 { 1 } else { 16 };
+        let reach = tolerance + self.stroke_width / 2.0;
+        for i in 0..pieces {
+            let a = self.point_at(i as f64 / pieces as f64);
+            let b = self.point_at((i + 1) as f64 / pieces as f64);
+            let (dx, dy) = (b.x - a.x, b.y - a.y);
+            let length = dx * dx + dy * dy;
+            let t = if length > 0.0 {
+                (((point.x - a.x) * dx + (point.y - a.y) * dy) / length).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            if (point.x - a.x - dx * t).hypot(point.y - a.y - dy * t) <= reach {
+                return true;
+            }
         }
         self.arrowheads()
             .iter()
@@ -357,7 +409,13 @@ pub fn snap_line_point(anchor: Vec2, point: Vec2, snap: bool) -> Vec2 {
 /// Rebuilds a line node between two points in its parent's coordinates. The
 /// box becomes the unrotated bounds of the endpoints; style is kept.
 pub fn set_line_endpoints(node: &Node, start: Vec2, end: Vec2) -> Node {
-    let previous = LineGeometry::of(node);
+    // Arrowheads, dashes, bend and attachments carry over.
+    let kept = match &node.content {
+        Content::Shape {
+            line: Some(line), ..
+        } => line.clone(),
+        _ => Line::new(LinePoint::default(), LinePoint::default()),
+    };
     let (stroke, stroke_width) = match &node.content {
         Content::Shape {
             stroke,
@@ -391,9 +449,7 @@ pub fn set_line_endpoints(node: &Node, start: Vec2, end: Vec2) -> Node {
                 x: end.x - x,
                 y: end.y - y,
             },
-            start_arrow: previous.is_some_and(|l| l.start_arrow),
-            end_arrow: previous.is_some_and(|l| l.end_arrow),
-            dashed: previous.is_some_and(|l| l.dashed),
+            ..kept
         }),
     };
     next

@@ -95,8 +95,12 @@ pub fn paint_overlay(
         let Some(node) = index.get(id) else { return };
         let m = index.world_matrix(node);
         if let Some(line) = LineGeometry::of(node) {
+            // Along the curve of a bent line.
+            let mut b = Path::builder();
+            b.move_to(p(m.apply(line.start)))
+                .quad_to(p(m.apply(line.control())), p(m.apply(line.end)));
             canvas.stroke(
-                Path::line(p(m.apply(line.start)), p(m.apply(line.end))),
+                b.build(),
                 theme.accent,
                 Stroke::solid(width).with_cap(Cap::Round),
             );
@@ -138,6 +142,16 @@ pub fn paint_overlay(
             for end in [line.start, line.end] {
                 square(canvas, m.apply(end), HANDLE_SIZE * px, theme, px);
             }
+            // The bend handle, round, at the middle of the curve.
+            let mid = m.apply(line.point_at(0.5));
+            let r = HANDLE_SIZE * px * 0.45;
+            canvas.fill_stroke(
+                Path::ellipse(p(mid), [r, r]),
+                theme.handle_fill,
+                FillRule::NonZero,
+                theme.accent,
+                Stroke::solid(px),
+            );
         } else {
             let box_points: Vec<Vec2> =
                 corners(CanvasRect::new(0.0, 0.0, frame.width, frame.height))

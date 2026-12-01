@@ -500,8 +500,16 @@ fn paint_line(canvas: &mut Canvas, line: &LineGeometry, color: Color) {
         Vec::new()
     };
     let (start, end) = line.shaft();
+    let path = if line.bend == 0.0 {
+        Path::line(point(start), point(end))
+    } else {
+        let mut b = Path::builder();
+        b.move_to(point(start))
+            .quad_to(point(line.control()), point(end));
+        b.build()
+    };
     canvas.stroke(
-        Path::line(point(start), point(end)),
+        path,
         color,
         Stroke::solid(width).with_cap(Cap::Round).dashed(dash),
     );

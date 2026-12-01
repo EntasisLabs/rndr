@@ -105,12 +105,20 @@ fn sample() -> Scene {
                 fill: "transparent".into(),
                 stroke: "#1971c2".into(),
                 stroke_width: 3.0,
+                // Attached to the note and the circle, with a slight bow.
                 line: Some(Line {
-                    start: LinePoint::default(),
-                    end: LinePoint::default(),
-                    start_arrow: false,
                     end_arrow: true,
                     dashed: true,
+                    start_binding: Some(Binding {
+                        node_id: "note".into(),
+                        anchor: LinePoint { x: 0.5, y: 0.5 },
+                    }),
+                    end_binding: Some(Binding {
+                        node_id: "circle".into(),
+                        anchor: LinePoint { x: 0.5, y: 0.5 },
+                    }),
+                    bend: -24.0,
+                    ..Line::new(LinePoint::default(), LinePoint::default())
                 }),
             },
             Transform::default(),
@@ -142,8 +150,12 @@ fn sample() -> Scene {
         t(80.0, 280.0, 351.0, 60.0, 0.0),
     )
     .with_parent("frame");
+    let mut nodes = vec![frame, note, title, circle, arrow, ink];
+    // Place the attached arrow against the note and the circle.
+    let routed = rndr_canvas::bindings::route(&SceneIndex::new(&nodes), &nodes[4]);
+    nodes[4] = routed;
     Scene {
-        nodes: vec![frame, note, title, circle, arrow, ink],
+        nodes,
         ..Scene::default()
     }
 }
@@ -282,7 +294,7 @@ fn export(path: &str, fixed: bool) -> Result<(), Box<dyn std::error::Error>> {
             pan_y: 20.0,
             zoom: 1.0,
         };
-        v.editor.select(&["circle".into()]);
+        v.editor.select(&["arrow".into()]);
     }
     for _ in 0..3 {
         rndr_paint::frame(&mut app);

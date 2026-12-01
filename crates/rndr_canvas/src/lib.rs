@@ -52,6 +52,7 @@
 //! # Ok::<(), CanvasError>(())
 //! ```
 
+pub mod bindings;
 mod error;
 pub mod geometry;
 pub mod hit;
@@ -72,8 +73,9 @@ pub use legacy::upgrade_legacy_arrows;
 pub use ops::{apply_operations, HistoryRequest, Operation, Transaction};
 pub use record::{CanvasRecord, CreateRequest, Mutation};
 pub use schema::{
-    Appearance, Asset, Brush, BrushKind, Content, Crop, Document, FontStyle, InkPoint, InputKind,
-    Line, LinePoint, Node, Scene, Shadow, ShapeKind, TextAlign, TextLayout, TextSpan, Transform,
+    Appearance, Asset, Binding, Brush, BrushKind, Content, Crop, Document, FontStyle, InkPoint,
+    InputKind, Line, LinePoint, Node, Scene, Shadow, ShapeKind, TextAlign, TextLayout, TextSpan,
+    Transform,
 };
 pub use selection::{Alignment, Endpoint, Handle, SelectionEdit, SelectionFrame};
 pub use store::{CanvasStore, FsStore, ListPage, ListQuery, MemoryStore, Summary};

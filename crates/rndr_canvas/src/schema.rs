@@ -125,8 +125,24 @@ pub struct LinePoint {
     pub y: f64,
 }
 
+/// An arrow end attached to another node: the end follows it as it moves,
+/// resizes or rotates, stopping at its outline on the way to `anchor`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Binding {
+    /// The node the end is attached to.
+    pub node_id: String,
+    /// Where it aims, as fractions of the node's width and height
+    /// (`0.5, 0.5` is the centre).
+    pub anchor: LinePoint,
+}
+
+fn is_zero(v: &f64) -> bool {
+    *v == 0.0
+}
+
 /// Endpoints of a [`ShapeKind::Line`] in the node's local coordinates.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Line {
     pub start: LinePoint,
@@ -137,6 +153,32 @@ pub struct Line {
     pub end_arrow: bool,
     #[serde(default)]
     pub dashed: bool,
+    /// The start's attachment, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_binding: Option<Binding>,
+    /// The end's attachment, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_binding: Option<Binding>,
+    /// How far the middle of the line bows out, in points, to the left of
+    /// the direction from start to end. Zero is straight.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub bend: f64,
+}
+
+impl Line {
+    /// A straight line between two points, unattached.
+    pub fn new(start: LinePoint, end: LinePoint) -> Self {
+        Self {
+            start,
+            end,
+            start_arrow: false,
+            end_arrow: false,
+            dashed: false,
+            start_binding: None,
+            end_binding: None,
+            bend: 0.0,
+        }
+    }
 }
 
 /// What a node draws. Paint values are `#rgb`, `#rgba`, `#rrggbb`,

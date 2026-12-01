@@ -224,6 +224,8 @@ pub enum HandleKind {
     Resize(Handle),
     Rotate,
     LineEnd(Endpoint),
+    /// The middle of a line: dragging it bows the line into a curve.
+    Bend,
 }
 
 /// Pointer shape the host should show.
@@ -607,6 +609,7 @@ impl CanvasEditor {
         if operations.is_empty() {
             return false;
         }
+        let operations = self.with_followers(operations);
         let id = self.new_id("tx");
         let store = match &mut self.backend {
             Backend::Remote(remote) => {
@@ -624,6 +627,89 @@ impl CanvasEditor {
         };
         let result = store.transact(&self.current.document.id, transaction);
         self.settle(result)
+    }
+
+    /// `operations` plus what keeps attached arrows attached once they
+    /// apply, so the arrows move in the same undo step.
+    fn with_followers(&self, mut operations: Vec<Operation>) -> Vec<Operation> {
+        let changed: BTreeSet<String> = operations
+            .iter()
+            .filter_map(|op| match op {
+                Operation::PutNode { node } => Some(node.id.clone()),
+                Operation::RemoveNode { id } => Some(id.clone()),
+                _ => None,
+            })
+            .collect();
+        if changed.is_empty() {
+            return operations;
+        }
+        let Ok(after) = apply_operations(&self.current.document, &operations) else {
+            return operations;
+        };
+        for extra in rndr_canvas::bindings::follow(&after.scene.nodes, &changed) {
+            let Operation::PutNode { node } = &extra else {
+                continue;
+            };
+            match operations
+                .iter_mut()
+                .find(|op| matches!(op, Operation::PutNode { node: n } if n.id == node.id))
+            {
+                Some(slot) => *slot = extra,
+                None => operations.push(extra),
+            }
+        }
+        operations
+    }
+
+    /// `nodes` (a gesture's preview) with attached arrows following the
+    /// nodes that changed from the saved document.
+    fn followed(&self, mut nodes: Vec<Node>) -> Vec<Node> {
+        let saved: BTreeMap<&str, &Node> = self
+            .index_nodes()
+            .iter()
+            .map(|n| (n.id.as_str(), n))
+            .collect();
+        let changed: BTreeSet<String> = nodes
+            .iter()
+            .filter(|n| saved.get(n.id.as_str()) != Some(n))
+            .map(|n| n.id.clone())
+            .collect();
+        for op in rndr_canvas::bindings::follow(&nodes, &changed) {
+            if let Operation::PutNode { node } = op {
+                if let Some(slot) = nodes.iter_mut().find(|n| n.id == node.id) {
+                    *slot = *node;
+                }
+            }
+        }
+        nodes
+    }
+
+    /// `arrow` with the ends at `ends` (scene points; `None` leaves an end
+    /// alone) attached to whatever they land on, then placed by its
+    /// attachments.
+    fn attach(&self, arrow: Node, ends: [Option<Vec2>; 2], measure: &dyn TextMeasure) -> Node {
+        let mut nodes = self.index_nodes().to_vec();
+        let mut arrow = arrow;
+        {
+            let index = SceneIndex::with_measure(&nodes, measure);
+            if let Content::Shape {
+                line: Some(line), ..
+            } = &mut arrow.content
+            {
+                if let Some(p) = ends[0] {
+                    line.start_binding = rndr_canvas::bindings::binding_at(&index, p, &arrow.id);
+                }
+                if let Some(p) = ends[1] {
+                    line.end_binding = rndr_canvas::bindings::binding_at(&index, p, &arrow.id);
+                }
+            }
+        }
+        match nodes.iter_mut().find(|n| n.id == arrow.id) {
+            Some(slot) => *slot = arrow.clone(),
+            None => nodes.push(arrow.clone()),
+        }
+        let index = SceneIndex::with_measure(&nodes, measure);
+        rndr_canvas::bindings::route(&index, &arrow)
     }
 
     fn settle(&mut self, result: Result<Mutation, CanvasError>) -> bool {
@@ -1139,6 +1225,9 @@ impl CanvasEditor {
                         return Some(HandleKind::LineEnd(end));
                     }
                 }
+                if near(m.apply(line.point_at(0.5))) {
+                    return Some(HandleKind::Bend);
+                }
                 return None;
             }
         }
@@ -1452,7 +1541,7 @@ impl CanvasEditor {
                 let ops = index.translate(&self.selection, delta.x, delta.y);
                 self.draft = apply_operations(&self.current.document, &ops)
                     .ok()
-                    .map(|d| d.scene.nodes);
+                    .map(|d| self.followed(d.scene.nodes));
                 self.overlay.guides = guides;
                 self.gesture = Gesture::Move {
                     from,
@@ -1479,11 +1568,52 @@ impl CanvasEditor {
                         self.overlay.rotating = Some(frame.rotated(degrees));
                         index.rotate(&self.selection, frame.center, degrees)
                     }
+                    HandleKind::Bend => {
+                        let Some(node) = self.selection.first().and_then(|id| index.get(id)) else {
+                            return false;
+                        };
+                        let Some(line) = rndr_canvas::LineGeometry::of(node) else {
+                            return false;
+                        };
+                        // Bend is the pointer's distance from the chord, to its left.
+                        let local = index.world_matrix(node).inverse().apply(point);
+                        let (dx, dy) = (line.end.x - line.start.x, line.end.y - line.start.y);
+                        let length = dx.hypot(dy).max(1e-6);
+                        let side = ((local.x - line.start.x) * dy - (local.y - line.start.y) * dx)
+                            / length;
+                        // Near the chord it snaps straight.
+                        let bend = if side.abs() < 4.0 / self.camera.zoom {
+                            0.0
+                        } else {
+                            side
+                        };
+                        let mut bent = node.clone();
+                        if let Content::Shape { line: Some(l), .. } = &mut bent.content {
+                            l.bend = bend;
+                        }
+                        index
+                            .nodes()
+                            .iter()
+                            .map(|n| {
+                                if n.id == bent.id {
+                                    bent.clone()
+                                } else {
+                                    n.clone()
+                                }
+                            })
+                            .collect()
+                    }
                     HandleKind::LineEnd(end) => {
                         let Some(node) = self.selection.first().and_then(|id| index.get(id)) else {
                             return false;
                         };
                         let moved = index.move_line_endpoint(node, end, point, mods.shift);
+                        // The dragged end attaches to what it is over, or lets go.
+                        let ends = match end {
+                            Endpoint::Start => [Some(point), None],
+                            Endpoint::End => [None, Some(point)],
+                        };
+                        let moved = self.attach(moved, ends, measure);
                         index
                             .nodes()
                             .iter()
@@ -1497,7 +1627,7 @@ impl CanvasEditor {
                             .collect()
                     }
                 };
-                self.draft = Some(nodes);
+                self.draft = Some(self.followed(nodes));
                 true
             }
             Gesture::Marquee { from, additive } => {
@@ -1632,6 +1762,7 @@ impl CanvasEditor {
                     HandleKind::Resize(_) => "Resize",
                     HandleKind::Rotate => "Rotate",
                     HandleKind::LineEnd(_) => "Move endpoint",
+                    HandleKind::Bend => "Bend",
                 };
                 let draft = self.draft.take();
                 draft.is_some_and(|nodes| self.commit_nodes(label, nodes))
@@ -1813,11 +1944,8 @@ impl CanvasEditor {
                         stroke: style.stroke.clone(),
                         stroke_width: style.stroke_width.max(0.5),
                         line: Some(Line {
-                            start: LinePoint::default(),
-                            end: LinePoint::default(),
-                            start_arrow: false,
                             end_arrow: tool == Tool::Arrow,
-                            dashed: false,
+                            ..Line::new(LinePoint::default(), LinePoint::default())
                         }),
                     },
                     Transform::default(),
@@ -1872,7 +2000,12 @@ impl CanvasEditor {
             }
         };
         node.opacity = style.opacity;
-        Some(self.reparent(node, parent, measure))
+        let node = self.reparent(node, parent, measure);
+        // A drawn arrow attaches its ends to the shapes they start and end on.
+        if tool == Tool::Arrow {
+            return Some(self.attach(node, [Some(from), Some(to)], measure));
+        }
+        Some(node)
     }
 }
 
