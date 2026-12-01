@@ -1,6 +1,6 @@
 # Physics groundwork
 
-Status: P1 implemented (`physics::Draggable`, `project`, `rubber_band`, snap events, keyboard and `NumericAccess`). Open questions settled as proposed: it lives in `rndr_core::physics`; the whole entity drags by default with a 4-point slop and an optional handle; nested scroll handoff is left to a later sheet component. P2 implemented (`physics::Body`, `Walls`, `impulse`, `BodyHit`, `BodySettled`); a draggable body coasts on release. P3 is a proposal.
+Status: P1 implemented (`physics::Draggable`, `project`, `rubber_band`, snap events, keyboard and `NumericAccess`). Open questions settled as proposed: it lives in `rndr_core::physics`; the whole entity drags by default with a 4-point slop and an optional handle; nested scroll handoff is left to a later sheet component. P2 implemented (`physics::Body`, `Walls`, `impulse`, `BodyHit`, `BodySettled`); a draggable body coasts on release. P3 implemented for circles and rectangles (`physics::Collider`, `BodyContact`): positional separation and a normal impulse by mass and restitution, sub-stepped at 4 ms; no friction between bodies, rotation, joints or broad phase yet (all pairs under one parent, sized for tens of bodies).
 
 ## Why
 

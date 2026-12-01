@@ -464,3 +464,194 @@ fn a_body_does_not_coast_under_reduced_motion() {
         "needs a Body"
     );
 }
+
+mod contacts {
+    use super::*;
+    use rndr_core::physics::{BodyContact, Collider};
+
+    const FREE: f32 = 0.99999;
+
+    fn table() -> (Sim, Entity) {
+        let mut s = Sim::new();
+        s.world().insert_resource(Viewport::new(800.0, 400.0));
+        let root = s.world().spawn((Layout {
+            width: Size::Fill,
+            height: Size::Fill,
+            ..Layout::column()
+        },));
+        (s, root)
+    }
+
+    fn puck(s: &mut Sim, parent: Entity, at: [f32; 2], collider: Collider, body: bool) -> Entity {
+        let e = s.world().spawn((
+            Layout {
+                width: Size::Px(40.0),
+                height: Size::Px(40.0),
+                ..Layout::column()
+            },
+            Absolute {
+                left: Some(at[0]),
+                top: Some(at[1]),
+                ..Absolute::default()
+            },
+            Radius(20.0),
+            collider,
+        ));
+        if body {
+            s.world().insert(e, Body::new().deceleration(FREE));
+        }
+        set_parent(s.world(), e, parent);
+        e
+    }
+
+    fn run(s: &mut Sim, ms: u64) -> Vec<BodyContact> {
+        let mut met = Vec::new();
+        for _ in 0..ms / 16 {
+            s.advance(Duration::from_millis(16));
+            s.update();
+            met.extend(events::<BodyContact>(s.world()).iter().copied());
+        }
+        met
+    }
+
+    #[test]
+    fn an_elastic_head_on_hit_passes_the_speed_on() {
+        let (mut s, root) = table();
+        let a = puck(
+            &mut s,
+            root,
+            [0.0, 100.0],
+            Collider::new().restitution(1.0),
+            true,
+        );
+        let b = puck(
+            &mut s,
+            root,
+            [200.0, 100.0],
+            Collider::new().restitution(1.0),
+            true,
+        );
+        s.update();
+        physics::impulse(s.world(), a, [600.0, 0.0]);
+        let met = run(&mut s, 600);
+        assert_eq!(met.len(), 1, "{met:?}");
+        assert!((met[0].speed - 600.0).abs() < 5.0, "{met:?}");
+        let va = physics::body_velocity(s.world(), a);
+        let vb = physics::body_velocity(s.world(), b);
+        assert!(va[0].abs() < 5.0, "the striker stops: {va:?}");
+        assert!(
+            (vb[0] - 600.0).abs() < 10.0,
+            "the target takes the speed: {vb:?}"
+        );
+        // They never overlap.
+        let gap = (x(&mut s, b) + 200.0) - x(&mut s, a);
+        assert!(gap >= 39.9, "{gap}");
+    }
+
+    #[test]
+    fn momentum_is_kept_by_mass() {
+        let (mut s, root) = table();
+        let light = puck(
+            &mut s,
+            root,
+            [0.0, 100.0],
+            Collider::new().mass(1.0).restitution(0.5),
+            true,
+        );
+        let heavy = puck(
+            &mut s,
+            root,
+            [200.0, 100.0],
+            Collider::new().mass(3.0).restitution(0.5),
+            true,
+        );
+        s.update();
+        physics::impulse(s.world(), light, [800.0, 0.0]);
+        run(&mut s, 400);
+        let vl = physics::body_velocity(s.world(), light)[0];
+        let vh = physics::body_velocity(s.world(), heavy)[0];
+        let p = vl + 3.0 * vh;
+        assert!((p - 800.0).abs() < 8.0, "momentum {p} ({vl}, {vh})");
+        assert!(
+            vh > vl,
+            "the heavy one moves on faster than the light one: {vl} {vh}"
+        );
+    }
+
+    #[test]
+    fn a_fixed_obstacle_turns_a_body_back() {
+        let (mut s, root) = table();
+        let a = puck(
+            &mut s,
+            root,
+            [0.0, 100.0],
+            Collider::new().restitution(1.0),
+            true,
+        );
+        let wall = puck(
+            &mut s,
+            root,
+            [200.0, 100.0],
+            Collider::new().restitution(1.0),
+            false,
+        );
+        s.update();
+        physics::impulse(s.world(), a, [600.0, 0.0]);
+        run(&mut s, 600);
+        assert!(physics::body_velocity(s.world(), a)[0] < -500.0);
+        assert_eq!(
+            motion::value(s.world(), wall, Prop::X).unwrap_or(0.0),
+            0.0,
+            "it doesn't move"
+        );
+    }
+
+    #[test]
+    fn colliders_under_different_parents_pass_through() {
+        let (mut s, root) = table();
+        let other = s.world().spawn((Layout::column(),));
+        set_parent(s.world(), other, root);
+        let a = puck(&mut s, root, [0.0, 100.0], Collider::new(), true);
+        puck(&mut s, other, [200.0, 100.0], Collider::new(), true);
+        s.update();
+        physics::impulse(s.world(), a, [600.0, 0.0]);
+        assert!(run(&mut s, 600).is_empty());
+    }
+
+    #[test]
+    fn rectangles_separate_along_the_shallow_side() {
+        let (mut s, root) = table();
+        let a = puck(&mut s, root, [0.0, 100.0], Collider::new().rect(), true);
+        let b = puck(&mut s, root, [30.0, 110.0], Collider::new().rect(), true);
+        s.update();
+        s.advance(Duration::from_millis(16));
+        s.update();
+        let (xa, xb) = (x(&mut s, a), x(&mut s, b) + 30.0);
+        assert!(xb - xa >= 39.9, "pushed apart sideways: {xa} {xb}");
+        assert_eq!(motion::value(s.world(), b, Prop::Y).unwrap_or(0.0), 0.0);
+    }
+
+    #[test]
+    fn a_dragged_body_shoves_others_without_being_pushed_back() {
+        let (mut s, root) = table();
+        let a = puck(&mut s, root, [0.0, 100.0], Collider::new(), true);
+        s.world().insert(a, Draggable::new());
+        let b = puck(&mut s, root, [60.0, 100.0], Collider::new(), true);
+        s.update();
+        frame(&mut s, [20.0, 120.0], true, true);
+        let mut at = [20.0, 120.0];
+        for _ in 0..8 {
+            at[0] += 10.0;
+            frame(&mut s, at, false, true);
+        }
+        assert_eq!(
+            x(&mut s, a),
+            80.0,
+            "the dragged puck stays under the pointer"
+        );
+        assert!(
+            x(&mut s, b) + 60.0 - (x(&mut s, a)) >= 39.9,
+            "the other was pushed ahead"
+        );
+    }
+}

@@ -453,7 +453,7 @@ pub(crate) fn drive(world: &mut World) {
     settle(world);
     let now = motion::clock_seconds(world);
     follow(world, now);
-    coast(world, now);
+    simulate(world, now);
 }
 
 /// Track the press on a draggable: catch, follow, release.
@@ -929,7 +929,10 @@ fn coast(world: &mut World, now: f64) {
             }
         }
     }
-    // Report bodies whose spring back from a wall has come to rest.
+}
+
+/// Report bodies whose spring back from a wall has come to rest.
+fn sprung(world: &mut World) {
     for entity in world.entities_with::<SpringingBack>() {
         if world.has::<Coast>(entity) || motion::props_moving(world, entity, &[Prop::X, Prop::Y]) {
             continue;
@@ -937,6 +940,311 @@ fn coast(world: &mut World, now: f64) {
         world.remove::<SpringingBack>(entity);
         let at = offset(world, entity);
         crate::event::send(world, BodySettled { entity, offset: at });
+    }
+}
+
+/// Longest sub-step, in seconds, at which coasts meet each other. Short
+/// enough that a body moving 2000 points a second travels 8 points per step.
+const SUBSTEP: f64 = 0.004;
+
+#[derive(Clone, Copy, Debug, Default)]
+struct PhysicsClock {
+    last: Option<f64>,
+}
+
+/// Advance coasts and contacts from the last frame to `now` in sub-steps.
+fn simulate(world: &mut World, now: f64) {
+    let last = world
+        .resource::<PhysicsClock>()
+        .and_then(|c| c.last)
+        .filter(|l| *l <= now)
+        .unwrap_or(now);
+    world.insert_resource(PhysicsClock { last: Some(now) });
+    let span = now - last;
+    let steps = ((span / SUBSTEP).ceil() as usize).clamp(1, 64);
+    for i in 1..=steps {
+        let t = last + span * i as f64 / steps as f64;
+        coast(world, t);
+        contacts(world, t);
+    }
+    sprung(world);
+}
+
+/// Outline a [`Collider`] uses.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Shape {
+    /// A circle when the entity is square with a [`crate::Radius`] of at
+    /// least half its side; otherwise its rectangle.
+    #[default]
+    Auto,
+    /// The largest circle in its rectangle.
+    Circle,
+    /// Its layout rectangle.
+    Rect,
+}
+
+/// Makes an entity solid to other colliders under the same parent.
+///
+/// A collider with a [`Body`] is pushed and bounced by contacts, keeping
+/// momentum by `mass`; one without is a fixed obstacle. A body being
+/// dragged pushes others aside without being pushed back. Contacts are
+/// resolved in sub-steps of at most 4 ms, so a run of frames is
+/// reproducible under a fixed clock.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Collider {
+    /// Outline.
+    pub shape: Shape,
+    /// Mass; `None` uses the area in square points.
+    pub mass: Option<f32>,
+    /// Fraction of the closing speed kept after a contact. The smaller of
+    /// the two colliders' values applies.
+    pub restitution: f32,
+}
+
+impl Default for Collider {
+    fn default() -> Self {
+        Self {
+            shape: Shape::Auto,
+            mass: None,
+            restitution: 0.6,
+        }
+    }
+}
+
+impl Collider {
+    /// Auto shape, mass by area, 60% restitution.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Use the largest circle in the rectangle.
+    pub fn circle(mut self) -> Self {
+        self.shape = Shape::Circle;
+        self
+    }
+
+    /// Use the rectangle.
+    pub fn rect(mut self) -> Self {
+        self.shape = Shape::Rect;
+        self
+    }
+
+    /// Set the mass.
+    pub fn mass(mut self, mass: f32) -> Self {
+        self.mass = Some(mass);
+        self
+    }
+
+    /// Set the restitution.
+    pub fn restitution(mut self, restitution: f32) -> Self {
+        self.restitution = restitution;
+        self
+    }
+}
+
+impl Component for Collider {}
+
+/// Two colliders met.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BodyContact {
+    /// One collider.
+    pub a: Entity,
+    /// The other.
+    pub b: Entity,
+    /// Closing speed along the contact normal, in points per second.
+    pub speed: f32,
+}
+impl Event for BodyContact {}
+
+/// One collider in a sub-step.
+#[derive(Clone, Copy, Debug)]
+struct Solid {
+    entity: Entity,
+    parent: Option<Entity>,
+    home: [f32; 2],
+    center: [f32; 2],
+    half: [f32; 2],
+    circle: Option<f32>,
+    inverse_mass: f32,
+    restitution: f32,
+    velocity: [f32; 2],
+    moved: bool,
+}
+
+fn solid(world: &World, entity: Entity, t: f64) -> Option<Solid> {
+    if world.has::<crate::Hidden>(entity) {
+        return None;
+    }
+    let collider = *world.get::<Collider>(entity)?;
+    let rect = *world.get::<Rect>(entity)?;
+    let half = [rect.w * 0.5, rect.h * 0.5];
+    let home = [rect.x + half[0], rect.y + half[1]];
+    let at = offset(world, entity);
+    let square = (rect.w - rect.h).abs() < 0.5;
+    let rounded = world
+        .get::<crate::Radius>(entity)
+        .is_some_and(|r| r.0 >= half[0].min(half[1]) - 0.5);
+    let circle = match collider.shape {
+        Shape::Circle => Some(half[0].min(half[1])),
+        Shape::Rect => None,
+        Shape::Auto => (square && rounded).then_some(half[0]),
+    };
+    let dragged = is_dragging(world, entity);
+    let movable = world.has::<Body>(entity) && !dragged;
+    let mass = collider
+        .mass
+        .filter(|m| m.is_finite() && *m > 0.0)
+        .unwrap_or((rect.w * rect.h).max(1.0));
+    let velocity = if dragged {
+        world
+            .resource::<Grabs>()
+            .and_then(|g| g.0.as_ref())
+            .map_or([0.0; 2], |g| g.tracker.velocity())
+    } else if let (Some(coast), Some(body)) =
+        (world.get::<Coast>(entity), world.get::<Body>(entity))
+    {
+        let k = body.k();
+        [0, 1].map(|a| coast.axes[a].map_or(0.0, |s| s.at(k, t).1 as f32))
+    } else {
+        [0.0; 2]
+    };
+    Some(Solid {
+        entity,
+        parent: world.get::<Parent>(entity).map(|p| p.entity),
+        home,
+        center: [home[0] + at[0], home[1] + at[1]],
+        half,
+        circle,
+        inverse_mass: if movable { 1.0 / mass } else { 0.0 },
+        restitution: collider.restitution.clamp(0.0, 1.0),
+        velocity,
+        moved: false,
+    })
+}
+
+/// Normal from `a` to `b` and how deep they overlap.
+fn manifold(a: &Solid, b: &Solid) -> Option<([f32; 2], f32)> {
+    let d = [b.center[0] - a.center[0], b.center[1] - a.center[1]];
+    match (a.circle, b.circle) {
+        (Some(ra), Some(rb)) => {
+            let dist = d[0].hypot(d[1]);
+            if dist >= ra + rb {
+                return None;
+            }
+            let n = if dist > 1e-4 {
+                [d[0] / dist, d[1] / dist]
+            } else {
+                [1.0, 0.0]
+            };
+            Some((n, ra + rb - dist))
+        }
+        (Some(r), None) => circle_rect(a.center, r, b.center, b.half),
+        (None, Some(r)) => {
+            circle_rect(b.center, r, a.center, a.half).map(|(n, depth)| ([-n[0], -n[1]], depth))
+        }
+        (None, None) => {
+            let px = a.half[0] + b.half[0] - d[0].abs();
+            let py = a.half[1] + b.half[1] - d[1].abs();
+            if px <= 0.0 || py <= 0.0 {
+                None
+            } else if px < py {
+                Some(([d[0].signum(), 0.0], px))
+            } else {
+                Some(([0.0, d[1].signum()], py))
+            }
+        }
+    }
+}
+
+/// Contact from a circle at `c` (radius `r`) to a rectangle at `center`.
+fn circle_rect(c: [f32; 2], r: f32, center: [f32; 2], half: [f32; 2]) -> Option<([f32; 2], f32)> {
+    let q = [0, 1].map(|a| c[a].clamp(center[a] - half[a], center[a] + half[a]));
+    let v = [q[0] - c[0], q[1] - c[1]];
+    let dist = v[0].hypot(v[1]);
+    if dist > 1e-4 {
+        return (dist < r).then(|| ([v[0] / dist, v[1] / dist], r - dist));
+    }
+    // The circle's centre is inside the rectangle: push out the short way.
+    let d = [center[0] - c[0], center[1] - c[1]];
+    let px = half[0] + r - d[0].abs();
+    let py = half[1] + r - d[1].abs();
+    Some(if px < py {
+        ([d[0].signum(), 0.0], px)
+    } else {
+        ([0.0, d[1].signum()], py)
+    })
+}
+
+/// Separate overlapping colliders and exchange momentum along each contact.
+fn contacts(world: &mut World, t: f64) {
+    let mut solids: Vec<Solid> = world
+        .entities_with::<Collider>()
+        .into_iter()
+        .filter_map(|e| solid(world, e, t))
+        .collect();
+    if solids.len() < 2 {
+        return;
+    }
+    let mut met = Vec::new();
+    for i in 0..solids.len() {
+        for j in i + 1..solids.len() {
+            let (left, right) = solids.split_at_mut(j);
+            let (a, b) = (&mut left[i], &mut right[0]);
+            if a.parent != b.parent {
+                continue;
+            }
+            let sum = a.inverse_mass + b.inverse_mass;
+            if sum <= 0.0 {
+                continue;
+            }
+            let Some((n, depth)) = manifold(a, b) else {
+                continue;
+            };
+            for axis in 0..2 {
+                a.center[axis] -= n[axis] * depth * a.inverse_mass / sum;
+                b.center[axis] += n[axis] * depth * b.inverse_mass / sum;
+            }
+            let closing =
+                (b.velocity[0] - a.velocity[0]) * n[0] + (b.velocity[1] - a.velocity[1]) * n[1];
+            if closing < 0.0 {
+                let e = a.restitution.min(b.restitution);
+                let j = -(1.0 + e) * closing / sum;
+                for axis in 0..2 {
+                    a.velocity[axis] -= n[axis] * j * a.inverse_mass;
+                    b.velocity[axis] += n[axis] * j * b.inverse_mass;
+                }
+                met.push(BodyContact {
+                    a: a.entity,
+                    b: b.entity,
+                    speed: -closing,
+                });
+            }
+            a.moved = true;
+            b.moved = true;
+        }
+    }
+    for s in solids
+        .into_iter()
+        .filter(|s| s.moved && s.inverse_mass > 0.0)
+    {
+        let mask = world
+            .get::<Draggable>(s.entity)
+            .map_or([true; 2], |d| d.axis.mask());
+        let before = offset(world, s.entity);
+        let at = [0, 1].map(|a| {
+            if mask[a] {
+                s.center[a] - s.home[a]
+            } else {
+                before[a]
+            }
+        });
+        for (a, prop) in [Prop::X, Prop::Y].into_iter().enumerate() {
+            motion::set(world, s.entity, prop, at[a]);
+        }
+        start_coast(world, s.entity, at, s.velocity, t);
+    }
+    for contact in met {
+        crate::event::send(world, contact);
     }
 }
 

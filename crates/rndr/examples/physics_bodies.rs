@@ -1,13 +1,13 @@
-//! Free inertia with `physics::Body`: throw a puck and it coasts, slowing
-//! with friction, and bounces off the walls of its tray. Each puck has a
-//! different wall: a lively bounce, a dead stop, and a spring that runs
-//! past the wall and settles back. Pucks lift while held.
+//! Coasting bodies that collide: throw the blue cue puck into the rack.
+//! Pucks are `physics::Body` + `physics::Collider`: they coast with
+//! friction, bounce off the tray's walls and off each other, keeping
+//! momentum. The grey post in the middle is a collider without a body, so
+//! it never moves. Drag any puck to shove the others; pucks lift while held.
 //!
-//! `--capture PATH` writes a 2x PNG strip: three pucks kicked at once, then
-//! three moments of their coasts.
+//! `--capture PATH` writes a 2x PNG strip: the break, then three moments
+//! as the rack scatters and settles.
 use rndr::light::Elevation;
-use rndr::motion::Spring;
-use rndr::physics::{self, Body, Draggable, Walls};
+use rndr::physics::{self, Body, Collider, Draggable, Walls};
 use rndr::ui::{self, Typography};
 use rndr::*;
 use std::time::Duration;
@@ -15,7 +15,7 @@ use std::time::Duration;
 const W: f32 = 820.;
 const H: f32 = 480.;
 const TRAY: [f32; 2] = [720., 360.];
-const PUCK: f32 = 64.;
+const PUCK: f32 = 48.;
 
 struct Pucks(Vec<Entity>);
 
@@ -64,17 +64,7 @@ fn build() -> App {
     let inset = 14.;
     let max = [TRAY[0] - PUCK - inset, TRAY[1] - PUCK - inset];
     let mut pucks = Vec::new();
-    for (i, (color, walls)) in [
-        (Color::rgb(0.30, 0.45, 0.95), Walls::Bounce(0.7)),
-        (Color::rgb(0.95, 0.45, 0.30), Walls::Stop),
-        (
-            Color::rgb(0.30, 0.75, 0.55),
-            Walls::Spring(Spring::new(0.4, 0.0)),
-        ),
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    let mut add = |w: &mut World, color: Color, at: [f32; 2]| {
         let puck = w.spawn((
             Layout {
                 width: Size::Px(PUCK),
@@ -91,14 +81,57 @@ fn build() -> App {
             Elevation(4.),
             Draggable::new().lift(16.),
         ));
-        w.insert(puck, Body::new().bounds([inset, inset], max).walls(walls));
+        w.insert(
+            puck,
+            Body::new()
+                .bounds([inset, inset], max)
+                .walls(Walls::Bounce(0.7)),
+        );
+        w.insert(puck, Collider::new().restitution(0.9));
         set_parent(w, puck, tray);
-        // Start spread out down the left side.
-        let y = 40. + i as f32 * 100.;
-        motion::set(w, puck, motion::Prop::X, 40.);
-        motion::set(w, puck, motion::Prop::Y, y.min(max[1]));
+        motion::set(w, puck, motion::Prop::X, at[0]);
+        motion::set(w, puck, motion::Prop::Y, at[1]);
         pucks.push(puck);
+    };
+    let mid = (TRAY[1] - PUCK) * 0.5;
+    add(w, Color::rgb(0.30, 0.45, 0.95), [60., mid]);
+    // A triangle rack of six, pointing at the cue.
+    let warm = [
+        Color::rgb(0.95, 0.45, 0.30),
+        Color::rgb(0.98, 0.70, 0.25),
+        Color::rgb(0.30, 0.75, 0.55),
+        Color::rgb(0.85, 0.40, 0.65),
+        Color::rgb(0.55, 0.45, 0.90),
+        Color::rgb(0.25, 0.70, 0.80),
+    ];
+    let mut n = 0;
+    for column in 0..3 {
+        for row in 0..=column {
+            let x = 470. + column as f32 * (PUCK * 0.88);
+            let y = mid + (row as f32 - column as f32 * 0.5) * (PUCK + 2.);
+            add(w, warm[n], [x, y]);
+            n += 1;
+        }
     }
+    // A fixed post: a collider with no body.
+    let post = w.spawn((
+        Layout {
+            width: Size::Px(56.),
+            height: Size::Px(56.),
+            ..Layout::column()
+        },
+        Absolute {
+            left: Some(320.),
+            top: Some(40.),
+            ..Absolute::default()
+        },
+        Radius(14.),
+        CornerSmoothing::CONTINUOUS,
+        Color::rgb(0.62, 0.65, 0.71),
+    ));
+    w.insert(post, Elevation(2.));
+    w.insert(post, Collider::new().rect());
+    set_parent(w, post, tray);
     w.insert_resource(Pucks(pucks));
     app
 }
@@ -118,13 +151,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             app.update();
         }
         let pucks = app.world().resource::<Pucks>().unwrap().0.clone();
-        // The same kick for all three: right and a little down.
-        for &p in &pucks {
-            physics::impulse(app.world_mut(), p, [2200., 260.]);
-        }
+        // Break: the cue straight at the rack's point.
+        physics::impulse(app.world_mut(), pucks[0], [2400., 0.]);
         let mut exporter = rndr::Exporter::new()?;
         let (fw, fh) = (2 * W as u32, 2 * H as u32);
-        let moments = [0u64, 300, 700, 2600];
+        let moments = [0u64, 220, 600, 3000];
         let mut strip = Vec::new();
         let mut elapsed = 0;
         for at in moments {
