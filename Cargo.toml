@@ -27,6 +27,7 @@ members = [
     "examples/desktop",
     "examples/overlay",
     "examples/palette",
+    "examples/spotlight",
     "examples/terminal",
     "examples/stream",
     "examples/windows",

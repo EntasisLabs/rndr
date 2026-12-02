@@ -1,0 +1,13 @@
+[package]
+name = "spotlight"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "A centered launcher on the command palette: lenses, two-line rows, a preview and a swapped body"
+publish = false
+
+[dependencies]
+rndr_core = { workspace = true }
+rndr_paint = { workspace = true }
+rndr_render = { workspace = true }
+rndr_ui = { workspace = true }

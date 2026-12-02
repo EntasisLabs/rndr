@@ -13,6 +13,14 @@
 - `rndr_paint::pan_zoom` is a surface you pan and zoom, pulled out of the canvas editor's view so other painted views (a graph, a map) behave the same. A host keeps a `pan_zoom::Camera` and a `PanZoom` for its `SurfaceSlot`: `PanZoom::take_wheel` at the front of the Input schedule claims the wheel before layout's scroll pass, and `PanZoom::update` applies trackpad pinch and two-finger pan, the wheel (pan, or zoom about the pointer with the primary key) and any `glide_to`, returning the camera, the slot-relative pointer and whether the person moved it. A press on the surface holds the pointer until release; controls laid above the slot keep their presses and wheel (`pan_zoom::covered`). `keep_awake` keeps frames coming while a glide or the host's own animation runs. `glide_at` lands exactly on its ends.
 - The canvas editor's `CanvasView` runs on it; its panning, zooming, glides and capture are unchanged.
 
+### Command palette
+
+- Palette commands can carry a `subtitle`, a `badge` with a `BadgeTone`, an `image` (a texture id drawn round in place of the icon) and a `verb`, shown as "↵ Verb" on the active row in place of the shortcut. Subtitles show when `PaletteProps::subtitle_row_height` is set, which mounts the list with variable heights so those rows grow to two lines. The row description now joins subtitle, badge and shortcut.
+- `PaletteProps::placement` can be `PalettePlacement::Centered`: a launcher across the window near the top, over a dialog's dimmed backdrop.
+- `PaletteHandle` has three host containers: `header` between the field and the results (shown while it has a visible child), `detail` beside the list (`PaletteProps::detail_width`), and `body`, which `set_body(PaletteBody::Custom)` shows in place of the results while the field keeps focus and typing. The combobox then controls the body.
+- `PaletteHandle::set_keys` installs a host key hook that sees the field's keys first, Escape and Tab included; declined keys go on to the palette and popup as before.
+- `PaletteCommand`, `PaletteProps` and `PaletteHandle` have new public fields. Code that builds them with struct literals needs the new fields; `PaletteCommand::new` and `PaletteProps::new` fill them.
+
 ### Accessibility
 
 - Painted composites can expose more than links. An `AccessOverlay` node now activates when it is an enabled link with a target, or an enabled, focusable button, list item, tree item or option (`access_overlay_node_activatable`); the native bridge advertises Click for those and a URL only for links. Unfocusable list items, such as markdown bullets, stay passive.
@@ -20,6 +28,8 @@
 
 ### Fixes
 
+- Command palette icons no longer clip. A Lucide glyph is set at text size on a text line, taller than the fixed 16-point box it had, so the shaped glyph was cut at its bottom and right edges; it now takes its own size, centered in a well as tall as the line.
+- A variable-height list whose rows fit its viewport no longer reports content a milli-point taller than the viewport, which painted a scroll track on lists that cannot scroll. The slack that holds a scrolled anchor still applies once the list is scrolled.
 - Quiet controls rest clear on glass and where no ancestor paints a surface, instead of as canvas-colored tiles. On glass the material now shows through a resting quiet button, and controls in a band that floats over other panes (a title band) show what is behind them. Hover, press, selection and high contrast are unchanged. A hostless control's focus gap is clear too, so the window behind it separates ring from face.
 
 ## 0.8.0

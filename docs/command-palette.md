@@ -80,13 +80,50 @@ polite live region.
 
 Each command can carry a Lucide `Icon`, drawn as that icon's Private Use
 scalar, and a shortcut string. The shortcut is a hint. The palette does not
-bind it. The accessible name is the title. The shortcut is the description.
-Disabled commands stay visible and are not activated.
+bind it. The accessible name is the title. Disabled commands stay visible and
+are not activated.
+
+A command can also carry an `image` (a texture id, drawn round in place of the
+icon), a `badge` with a `BadgeTone`, and a `verb`. The active row shows
+"↵ Verb" in place of its shortcut. A `subtitle` shows as a second line only
+when `PaletteProps::subtitle_row_height` is set. That switches the list to the
+variable-height mount, so rows with a subtitle take that height and the rest
+keep `row_height`. The choice is fixed at the first mount. The description
+joins the subtitle, badge and shortcut.
+
+## Launcher layout
+
+`PaletteProps::placement` is `Anchored` (under the anchor) or `Centered`:
+centered across the window, 9% of its height from the top (56 to 112 points),
+over the same dimmed backdrop a dialog draws. A press outside still dismisses
+it.
+
+The palette keeps three empty containers. The host mounts its own widgets
+into them and the palette owns only their place and visibility:
+
+- `header`, a row between the field and the results, for scope or lens tabs.
+  It shows while it has a visible child.
+- `detail`, a column beside the list, `detail_width` wide and as tall as the
+  list, for a preview of the active command. `None` hides it. The host reads
+  `active()` and fills it.
+- `body`, a column as tall as the list. `set_body(PaletteBody::Custom)` shows
+  it in place of the list, detail and status line, for a tree, a transcript or
+  a form. The field keeps focus and typing, and edits still send
+  `PaletteQueryChanged`. Arrows and Enter no longer move or activate commands.
+  `set_body(PaletteBody::Results)` brings the list back.
+
+`set_keys(Some(hook))` installs a host key hook. It sees each key the
+field would, Escape and Tab included, before the palette and the popup scope.
+Returning `true` consumes the key. A declined key goes on as usual, so a
+declined Escape still dismisses. Chords with Ctrl, Command or Alt never reach
+focused widgets and stay with the app's shortcuts.
 
 ## Accessibility
 
 The field is a combobox: expanded while the popup is open, `controls` the
-list, and `active_descendant` is the realized active option. Focus stays on
+list, and `active_descendant` is the realized active option. While the custom
+body shows, it controls the body and has no active descendant; the body's own
+widgets carry their semantics. Focus stays on
 the field. The value is the field text. The list is a listbox labelled by the
 field. Each command row is an option. A section row is a group. The platform
 bridge publishes `active_descendant` on the AccessKit node.
@@ -98,6 +135,11 @@ claimed.
 
 `cargo run -p palette` is the window, tray, and global hotkey. It calls this
 component. Ask Medousa, the feed, and the tray stay in the example.
+
+`cargo run -p spotlight` is the launcher layout: centered, lens tabs in the
+header with Tab and Shift+Tab through `set_keys`, two-line rows, a preview in
+the detail column, and an Activity lens on the custom body.
+`-- --export file.png [--activity]` writes a capture.
 
 ```sh
 cargo test --offline --locked -p rndr_ui --test palette
