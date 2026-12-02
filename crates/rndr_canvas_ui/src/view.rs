@@ -1,5 +1,5 @@
 //! Runs a [`CanvasEditor`] inside an `rndr_core` world: reads pointer, pen,
-//! wheel and key input over a [`SurfaceSlot`], and paints the scene and
+//! wheel and key input over a [`SurfaceSlot`](rndr_core::SurfaceSlot), and paints the scene and
 //! overlay into that slot.
 
 use crate::editor::{
@@ -10,9 +10,10 @@ use crate::paint::{affine, paint_nodes, EngineMeasure, ImageIds};
 use rndr_canvas::text::{EstimateMeasure, TextMeasure};
 use rndr_canvas::{Camera, Vec2};
 use rndr_core::{
-    hit_test, platform_of, Color, CursorStyle, Entity, Input, LogicalKey, MotionWatch, NamedKey,
-    Parent, PointerButton, PointerKind as CoreKind, Pointers, Rect, SurfaceSlot, World,
+    platform_of, Color, CursorStyle, Input, LogicalKey, MotionWatch, NamedKey, PointerButton,
+    PointerKind as CoreKind, Pointers, Rect, World,
 };
+use rndr_paint::pan_zoom::{self, PanZoom};
 use rndr_paint::{Canvas, CanvasPainter, CanvasRegistry, FillRule, Path};
 
 /// The editor and what painting it needs. Insert it as a resource with
@@ -25,7 +26,7 @@ pub struct CanvasView {
     /// Painted under the scene across the whole slot, so a transparent scene
     /// background still reads as a canvas. Transparent shows the window.
     pub backdrop: Color,
-    /// The [`SurfaceSlot`] id the canvas is laid out in.
+    /// The [`SurfaceSlot`](rndr_core::SurfaceSlot) id the canvas is laid out in.
     pub slot: u64,
     /// Draw a dot grid under the scene that stays even as the camera zooms.
     pub grid: bool,
@@ -39,13 +40,8 @@ pub struct CanvasView {
     /// The minimap's content for an editor generation, drawn again until
     /// the document or what the map shows changes.
     map_cache: std::sync::Mutex<Option<MapCache>>,
-    captured: bool,
-    wheel: [f32; 2],
-    /// A camera move in progress: from, to, and its start in seconds.
-    glide: Option<(Camera, Camera, Option<f64>)>,
-    /// Wakes the next frame while something on the canvas animates without
-    /// input: a camera glide or a fading laser trail.
-    tick: Option<rndr_core::TimerHandle>,
+    /// Wheel, trackpad, glides and pointer capture over the slot.
+    surface: PanZoom,
 }
 
 /// What the minimap needs from the board, for one editor generation.
@@ -54,11 +50,6 @@ struct MapCache {
     content: Option<rndr_canvas::Rect>,
     silhouette: Option<crate::minimap::Silhouette>,
 }
-
-/// Sent by the timer that keeps frames coming while the canvas animates.
-#[derive(Debug, Clone, Copy)]
-struct CanvasTick;
-impl rndr_core::Event for CanvasTick {}
 
 impl CanvasView {
     pub fn new(editor: CanvasEditor, slot: u64) -> Self {
@@ -72,10 +63,7 @@ impl CanvasView {
             minimap: false,
             on_map: None,
             map_cache: std::sync::Mutex::new(None),
-            captured: false,
-            wheel: [0.0, 0.0],
-            glide: None,
-            tick: None,
+            surface: PanZoom::new(slot),
         }
     }
 
@@ -84,37 +72,34 @@ impl CanvasView {
     /// zoom or press by the user stops it where it is. Under reduced
     /// motion it jumps.
     pub fn glide_to(&mut self, to: Camera) {
-        self.glide = Some((self.editor.camera, to, None));
+        self.surface
+            .glide_to(surface_camera(self.editor.camera), surface_camera(to));
     }
 
     /// A camera move is in progress.
     pub fn gliding(&self) -> bool {
-        self.glide.is_some()
+        self.surface.gliding()
     }
 }
 
-/// Seconds a [`CanvasView::glide_to`] takes.
-const GLIDE: f64 = 0.25;
-
-fn glide_at(from: Camera, to: Camera, u: f64) -> Camera {
-    // Ease in and out; interpolate zoom in log space and keep the view
-    // centre's path straight by interpolating what the camera shows.
-    let e = u * u * (3.0 - 2.0 * u);
-    let zoom = (from.zoom.ln() + (to.zoom.ln() - from.zoom.ln()) * e).exp();
-    let mix = |a: f64, b: f64| a + (b - a) * e;
-    // Pan scales with zoom; blend pan per unit zoom so the motion reads as
-    // one camera move rather than a slide plus a separate zoom.
-    let px = mix(from.pan_x / from.zoom, to.pan_x / to.zoom) * zoom;
-    let py = mix(from.pan_y / from.zoom, to.pan_y / to.zoom) * zoom;
+/// The editor's camera as the pan-and-zoom surface's, and back.
+fn surface_camera(c: Camera) -> pan_zoom::Camera {
+    pan_zoom::Camera {
+        pan_x: c.pan_x,
+        pan_y: c.pan_y,
+        zoom: c.zoom,
+    }
+}
+fn editor_camera(c: pan_zoom::Camera) -> Camera {
     Camera {
-        pan_x: px,
-        pan_y: py,
-        zoom,
+        pan_x: c.pan_x,
+        pan_y: c.pan_y,
+        zoom: c.zoom,
     }
 }
 
 /// Inserts `view` and registers its painter for `view.slot`. Spawn a
-/// [`SurfaceSlot`] with that id where the canvas belongs, run
+/// [`SurfaceSlot`](rndr_core::SurfaceSlot) with that id where the canvas belongs, run
 /// [`take_wheel`] at the front of the Input schedule and [`update`] each
 /// frame.
 pub fn install(world: &mut World, view: CanvasView) {
@@ -137,36 +122,7 @@ fn measure(world: &World) -> Box<dyn TextMeasure> {
 }
 
 pub(crate) fn slot_rect(world: &World, slot: u64) -> Option<Rect> {
-    slot_entity(world, slot).and_then(|e| world.get::<Rect>(e).copied())
-}
-
-fn slot_entity(world: &World, slot: u64) -> Option<Entity> {
-    world
-        .entities_with::<SurfaceSlot>()
-        .into_iter()
-        .find(|e| world.get::<SurfaceSlot>(*e).is_some_and(|s| s.id == slot))
-}
-
-/// Something painted above the slot, such as a floating toolbar the host
-/// laid over the canvas, is under `point`. Presses, hover and the wheel
-/// there belong to it, not to the canvas.
-fn covered(world: &World, slot: u64, point: [f32; 2]) -> bool {
-    let Some(slot) = slot_entity(world, slot) else {
-        return false;
-    };
-    let Some(mut hit) = hit_test(world, point[0], point[1]) else {
-        return false;
-    };
-    for _ in 0..256 {
-        if hit == slot {
-            return false;
-        }
-        match world.get::<Parent>(hit) {
-            Some(parent) => hit = parent.entity,
-            None => return true,
-        }
-    }
-    true
+    pan_zoom::slot_rect(world, slot)
 }
 
 fn key(logical: &LogicalKey) -> Option<Key> {
@@ -328,35 +284,18 @@ pub fn editor_input(world: &World, rect: Rect, captured: bool) -> EditorInput {
 /// `add_system_front` after the plugins. The next [`update`] pans or zooms
 /// with it.
 pub fn take_wheel(world: &mut World) {
-    let Some((slot, captured)) = world.resource::<CanvasView>().map(|v| (v.slot, v.captured))
-    else {
-        return;
-    };
-    let Some(rect) = slot_rect(world, slot) else {
-        return;
-    };
-    let Some((position, scroll)) = world
-        .resource::<Input>()
-        .map(|i| (i.pointer.position, i.scroll))
-    else {
-        return;
-    };
-    let [x, y] = position;
-    let inside = x >= rect.x && y >= rect.y && x < rect.x + rect.w && y < rect.y + rect.h;
-    if scroll == [0.0, 0.0] || !(inside || captured) {
-        return;
-    }
-    if !captured && covered(world, slot, [x, y]) {
-        return;
-    }
-    let Some(input) = world.resource_mut::<Input>() else {
-        return;
-    };
-    let scroll = std::mem::take(&mut input.scroll);
+    with_surface(world, |surface, world| surface.take_wheel(world));
+}
+
+/// Runs `f` with the view's pan-and-zoom surface lifted out of the resource,
+/// so it can read and write the world.
+fn with_surface<T>(world: &mut World, f: impl FnOnce(&mut PanZoom, &mut World) -> T) -> Option<T> {
+    let mut surface = std::mem::take(&mut world.resource_mut::<CanvasView>()?.surface);
+    let out = f(&mut surface, world);
     if let Some(view) = world.resource_mut::<CanvasView>() {
-        view.wheel[0] += scroll[0];
-        view.wheel[1] += scroll[1];
+        view.surface = surface;
     }
+    Some(out)
 }
 
 /// What a clipboard shortcut asks the canvas to do.
@@ -424,7 +363,9 @@ pub fn update(world: &mut World) {
     let Some(rect) = slot_rect(world, slot) else {
         return;
     };
-    let captured = world.resource::<CanvasView>().is_some_and(|v| v.captured);
+    let captured = world
+        .resource::<CanvasView>()
+        .is_some_and(|v| v.surface.captured());
     let mut input = editor_input(world, rect, captured);
     // Clipboard shortcuts, unless a text field has them.
     if !text_focused(world) {
@@ -448,61 +389,27 @@ pub fn update(world: &mut World) {
     if !captured
         && world
             .resource::<Input>()
-            .is_some_and(|i| covered(world, slot, i.pointer.position))
+            .is_some_and(|i| pan_zoom::covered(world, slot, i.pointer.position))
     {
         input.pointer = None;
         input.scroll = [0.0, 0.0];
     }
-    // Trackpad and touch gestures over the canvas: pinch zooms about the
-    // pointer, a two-finger pan moves the camera.
-    let pointer = world.resource::<Input>().map(|i| i.pointer.position);
-    let over = pointer.is_some_and(|p| rect.contains(p[0], p[1]) && !covered(world, slot, p));
-    let gestures: Vec<rndr_core::Gesture> = if over || captured {
-        rndr_core::events::<rndr_core::Gesture>(world).to_vec()
-    } else {
-        Vec::new()
-    };
-    let now = world
-        .resource::<rndr_core::Time>()
-        .map_or(0.0, |t| t.now.as_secs_f64());
-    let reduced = rndr_core::motion::reduced_motion(world);
+    // Trackpad pinch and pan, camera glides and the wheel move the camera;
+    // the editor gets no wheel of its own.
+    let camera = world
+        .resource::<CanvasView>()
+        .map(|v| surface_camera(v.editor.camera));
+    let frame = camera.and_then(|camera| {
+        with_surface(world, |surface, world| surface.update(world, camera)).flatten()
+    });
+    input.scroll = [0.0, 0.0];
     let measure = measure(world);
     let Some(view) = world.resource_mut::<CanvasView>() else {
         return;
     };
-    let anchor = pointer.map_or(
-        Vec2::new(f64::from(rect.w) / 2.0, f64::from(rect.h) / 2.0),
-        |p| Vec2::new(f64::from(p[0] - rect.x), f64::from(p[1] - rect.y)),
-    );
-    let user_moved = !gestures.is_empty()
-        || input.scroll != [0.0, 0.0]
-        || view.wheel != [0.0, 0.0]
-        || input.pointer.as_ref().is_some_and(|p| p.pressed);
-    if user_moved {
-        view.glide = None;
+    if let Some(frame) = frame {
+        view.editor.camera = editor_camera(frame.camera);
     }
-    for g in &gestures {
-        let mut camera = view.editor.camera;
-        if g.pinch.is_finite() && g.pinch > 0.0 && g.pinch != 1.0 {
-            camera = camera.zoom_at(anchor, camera.zoom * f64::from(g.pinch));
-        }
-        camera.pan_x += f64::from(g.pan[0]);
-        camera.pan_y += f64::from(g.pan[1]);
-        view.editor.camera = camera;
-    }
-    if let Some((from, to, start)) = view.glide {
-        let t0 = start.unwrap_or(now);
-        let u = if reduced {
-            1.0
-        } else {
-            ((now - t0) / GLIDE).clamp(0.0, 1.0)
-        };
-        view.editor.camera = glide_at(from, to, u);
-        view.glide = (u < 1.0).then_some((from, to, Some(t0)));
-    }
-    let wheel = std::mem::take(&mut view.wheel);
-    input.scroll[0] += wheel[0];
-    input.scroll[1] += wheel[1];
     // A press on the minimap, and its drag, move the view there and are
     // not the editor's.
     if view.minimap {
@@ -514,7 +421,6 @@ pub fn update(world: &mut World) {
                 let projection = crate::minimap::projection(&shown, view.editor.camera, size);
                 drop(shown);
                 view.on_map = projection;
-                view.glide = None;
             }
             if let Some(projection) = view.on_map {
                 let target = projection.to_scene(p.position);
@@ -529,7 +435,7 @@ pub fn update(world: &mut World) {
                     view.on_map = None;
                 }
                 // Keep the drag when it leaves the map or the canvas.
-                view.captured = view.on_map.is_some();
+                view.surface.set_captured(view.on_map.is_some());
                 input.pointer = None;
                 input.scroll = [0.0, 0.0];
             } else if map.is_some_and(|m| m.contains(p.position[0], p.position[1])) && !p.down {
@@ -539,23 +445,13 @@ pub fn update(world: &mut World) {
         }
     }
     let response = view.editor.handle(&input, measure.as_ref());
+    // The canvas holds the pointer while any button the editor saw is down.
     if let Some(p) = &input.pointer {
-        view.captured = p.down && !p.released;
+        view.surface.set_captured(p.down && !p.released);
     }
-    // Keep frames coming while the camera glides or the laser fades;
-    // replacing the handle cancels the previous wake.
-    let animating = view.glide.is_some() || view.editor.animating();
-    let has_tick = view.tick.is_some();
-    if animating && rndr_core::has_runtime(world) {
-        let handle = rndr_core::after(world, std::time::Duration::from_millis(16), CanvasTick);
-        if let Some(view) = world.resource_mut::<CanvasView>() {
-            view.tick = Some(handle);
-        }
-    } else if has_tick {
-        if let Some(view) = world.resource_mut::<CanvasView>() {
-            view.tick = None;
-        }
-    }
+    // Keep frames coming while the camera glides or the laser fades.
+    let animating = view.editor.animating();
+    with_surface(world, |surface, world| surface.keep_awake(world, animating));
     if input.pointer.is_some() {
         world.insert_resource(match response.cursor {
             CursorHint::Text => CursorStyle::Text,

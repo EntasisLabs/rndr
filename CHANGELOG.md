@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Pan and zoom surfaces
+
+- `rndr_paint::pan_zoom` is a surface you pan and zoom, pulled out of the canvas editor's view so other painted views (a graph, a map) behave the same. A host keeps a `pan_zoom::Camera` and a `PanZoom` for its `SurfaceSlot`: `PanZoom::take_wheel` at the front of the Input schedule claims the wheel before layout's scroll pass, and `PanZoom::update` applies trackpad pinch and two-finger pan, the wheel (pan, or zoom about the pointer with the primary key) and any `glide_to`, returning the camera, the slot-relative pointer and whether the person moved it. A press on the surface holds the pointer until release; controls laid above the slot keep their presses and wheel (`pan_zoom::covered`). `keep_awake` keeps frames coming while a glide or the host's own animation runs. `glide_at` lands exactly on its ends.
+- The canvas editor's `CanvasView` runs on it; its panning, zooming, glides and capture are unchanged.
+
 ### Fixes
 
 - Quiet controls rest clear on glass and where no ancestor paints a surface, instead of as canvas-colored tiles. On glass the material now shows through a resting quiet button, and controls in a band that floats over other panes (a title band) show what is behind them. Hover, press, selection and high contrast are unchanged. A hostless control's focus gap is clear too, so the window behind it separates ring from face.

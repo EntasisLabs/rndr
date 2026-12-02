@@ -52,6 +52,7 @@ mod font;
 mod icon_svgs;
 mod icons;
 mod latin;
+pub mod pan_zoom;
 mod path;
 mod snapshot;
 mod tess;
