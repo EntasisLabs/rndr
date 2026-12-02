@@ -186,10 +186,11 @@ mod world;
 mod wrap;
 
 pub use access::{
-    access_id, access_overlay_can_activate, access_tree, allocate_access_overlay_id, apply_access,
-    entity_from_access_id, AccessCommand, AccessMark, AccessNode, AccessOverlay,
-    AccessOverlayActivate, AccessRole, AccessTree, CollectionAccess, DataAccess, DescribedBy,
-    LivePoliteness, LiveRegion, NumericAccess, NumericAccessSet, ACCESS_ROOT,
+    access_id, access_overlay_can_activate, access_overlay_node_activatable, access_tree,
+    allocate_access_overlay_id, apply_access, entity_from_access_id, AccessCommand, AccessMark,
+    AccessNode, AccessOverlay, AccessOverlayActivate, AccessRole, AccessTree, CollectionAccess,
+    DataAccess, DescribedBy, LivePoliteness, LiveRegion, NumericAccess, NumericAccessSet,
+    ACCESS_ROOT,
 };
 pub use access_text::{access_text, AccessTextSnapshot, AccessTextState};
 pub use action::{apply_actions, Actions, Binding, Chord, Fired, COPY, CUT, PASTE};

@@ -7,8 +7,13 @@
 //! What a node or edge means is the host's: it supplies each node's label,
 //! shape, size and colors and each edge's rest length, pull and look, and
 //! reads selections and activations back.
+//!
+//! The view is also usable from the keyboard and by assistive technology:
+//! nodes are published as list items under a focusable group, with arrow-key
+//! navigation by direction and activation by Enter, Space or Click.
 #![deny(missing_docs)]
 
+mod access;
 pub mod layout;
 pub mod model;
 pub mod paint;

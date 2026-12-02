@@ -60,7 +60,7 @@ impl Bridge {
         for owner in world.entities_with::<rndr_core::AccessOverlayActivate>() {
             if let Some(overlay) = world.get::<rndr_core::AccessOverlay>(owner) {
                 for node in &overlay.nodes {
-                    if node.enabled && node.role == AccessRole::Link && !node.value.is_empty() {
+                    if rndr_core::access_overlay_node_activatable(node) {
                         overlay_owners.insert(node.id, owner);
                     }
                 }
@@ -92,7 +92,9 @@ impl Bridge {
                 let mut out = platform_node(world, &node);
                 if self.overlays.contains_key(&id) {
                     out.add_action(Action::Click);
-                    out.set_url(node.value.clone());
+                    if node.role == AccessRole::Link {
+                        out.set_url(node.value.clone());
+                    }
                 }
                 // Remap every relationship, not just tree children.
                 out.set_children(
@@ -751,6 +753,51 @@ mod overlay_tests {
         }
         assert_eq!(bridge.ids.len(), initial_ids);
         assert_eq!(bridge.used.len(), initial_used);
+    }
+
+    #[test]
+    fn native_overlay_items_click_without_a_url_and_take_focus_as_active_descendant() {
+        fn noop(_: &mut World, _: Entity, _: u64) -> AccessCommandResult {
+            AccessCommandResult::Applied
+        }
+        let mut app = App::new();
+        let world = app.world_mut();
+        let id = allocate_access_overlay_id(world);
+        let owner = world.spawn((Layout::column(), Focusable, AccessOverlayActivate(noop)));
+        world.insert(
+            owner,
+            AccessOverlay {
+                nodes: vec![AccessNode {
+                    id,
+                    role: AccessRole::ListItem,
+                    name: "Sync engine".into(),
+                    value: String::new(),
+                    bounds: rndr_core::Rect {
+                        x: 0.,
+                        y: 0.,
+                        w: 20.,
+                        h: 20.,
+                    },
+                    children: vec![],
+                    focusable: true,
+                    focused: true,
+                    selected: true,
+                    enabled: true,
+                    expanded: None,
+                    level: None,
+                }],
+            },
+        );
+        world.insert_resource(Focus {
+            entity: Some(owner),
+        });
+        let mut bridge = Bridge::default();
+        let tree = bridge.update(app.world());
+        let native_id = bridge.id(id);
+        let node = &tree.nodes.iter().find(|(n, _)| *n == native_id).unwrap().1;
+        assert!(node.supports_action(Action::Click));
+        assert!(node.url().is_none());
+        assert_eq!(tree.focus, native_id);
     }
 }
 

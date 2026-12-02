@@ -27,6 +27,9 @@ pub struct GraphTheme {
     pub labels_from_zoom: f64,
     /// Opacity of what is outside the focus once it has faded.
     pub dim: f32,
+    /// The keyboard focus ring. `None` follows the app theme's selection
+    /// color ([`rndr_core::Theme::selection`]).
+    pub focus_ring: Option<Color>,
 }
 
 impl Default for GraphTheme {
@@ -38,6 +41,7 @@ impl Default for GraphTheme {
             label_size: 11.0,
             labels_from_zoom: 1.1,
             dim: 0.16,
+            focus_ring: None,
         }
     }
 }
@@ -49,6 +53,8 @@ pub struct Highlight<'a> {
     pub hovered: Option<&'a str>,
     /// The selected node.
     pub selected: Option<&'a str>,
+    /// The node with keyboard focus, ringed while the focus ring shows.
+    pub keyboard: Option<&'a str>,
     /// What stays at full strength while the rest fades back.
     pub focus: Option<Focus<'a>>,
 }
@@ -143,11 +149,9 @@ pub fn paint_graph(
     } else {
         1.0
     };
-    let label = theme.label.unwrap_or_else(|| {
-        world
-            .resource::<rndr_core::Theme>()
-            .map_or(rndr_core::Theme::default().text, |t| t.text)
-    });
+    let app_theme = rndr_core::theme_of(world);
+    let label = theme.label.unwrap_or(app_theme.text);
+    let focus_ring = theme.focus_ring.unwrap_or(app_theme.selection);
     for edge in &graph.edges {
         let (Some(a), Some(b)) = (layout.position(&edge.from), layout.position(&edge.to)) else {
             continue;
@@ -190,6 +194,15 @@ pub fn paint_graph(
             faded(node.style.glow, glow * opacity),
             Stroke::solid(if selected { 3.0 } else { 2.0 }),
         );
+        if highlight.keyboard == Some(node.id.as_str()) {
+            // Two view points wide, clear of the glow, whatever the zoom.
+            let r = (node.radius + pad + 4.0 / zoom) as f32;
+            canvas.stroke(
+                Path::ellipse(point(at), [r, r]),
+                focus_ring,
+                Stroke::solid((2.0 / zoom) as f32),
+            );
+        }
         canvas.fill_stroke(
             node_path(node, at),
             faded(node.style.fill, opacity),

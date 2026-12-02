@@ -6,11 +6,17 @@
 
 - `rndr_graph` is a new crate for node-link graphs, not yet published. `ForceLayout` runs headlessly: nodes repel within a grid, links pull toward a rest length weighted by mass, a faint pull stops drift, and it cools to sleep. Positions and pins carry over by id when the graph changes, and while a node is pinned the layout stays warm and links go slack as far as their `while_dragging` share says. `Graph` holds the host's nodes (label, `Shape`, radius, mass, colors, optional seed; `seed_near` places one beside another) and edges (rest length, pull, color, width, dash, `Bend`). `scene` has the edge curve, shape outlines, hit testing and bounds, and `paint_graph` records it all into a canvas, with a glow ring per node, labels that keep their screen size, and everything outside a `Focus` faded back.
 - `GraphView` puts a graph on a `pan_zoom` surface: it steps the layout about 60 times a second from the frame clock, pins a dragged node under the pointer, pans on a drag through empty space, fades in the hovered or selected node's neighborhood, reports double-pressed nodes through `take_activated`, and glides to fit the graph once it first settles (`fit`, `reveal`). The `graph-map` example shows a context map and exports it with `--export`.
+- `GraphView` is usable from the keyboard and by assistive technology. Its slot becomes a focusable group (named by `access_name`) whose nodes are list items with their connection count and on-screen bounds. The selected node is the focused one: arrow keys move to the nearest node in that direction, Home and End to the first and last, Enter or Space activates, and Escape clears. An assistive Click activates too, and a focus ring marks the node while the keyboard indicator shows (`GraphTheme::focus_ring`, defaulting to the theme's selection color).
 
 ### Pan and zoom surfaces
 
 - `rndr_paint::pan_zoom` is a surface you pan and zoom, pulled out of the canvas editor's view so other painted views (a graph, a map) behave the same. A host keeps a `pan_zoom::Camera` and a `PanZoom` for its `SurfaceSlot`: `PanZoom::take_wheel` at the front of the Input schedule claims the wheel before layout's scroll pass, and `PanZoom::update` applies trackpad pinch and two-finger pan, the wheel (pan, or zoom about the pointer with the primary key) and any `glide_to`, returning the camera, the slot-relative pointer and whether the person moved it. A press on the surface holds the pointer until release; controls laid above the slot keep their presses and wheel (`pan_zoom::covered`). `keep_awake` keeps frames coming while a glide or the host's own animation runs. `glide_at` lands exactly on its ends.
 - The canvas editor's `CanvasView` runs on it; its panning, zooming, glides and capture are unchanged.
+
+### Accessibility
+
+- Painted composites can expose more than links. An `AccessOverlay` node now activates when it is an enabled link with a target, or an enabled, focusable button, list item, tree item or option (`access_overlay_node_activatable`); the native bridge advertises Click for those and a URL only for links. Unfocusable list items, such as markdown bullets, stay passive.
+- An overlay node published as `focused` becomes its owner's active descendant while the owner has keyboard focus: the platform focus moves to that item and the owner reports itself unfocused. The flag is ignored while the owner is not focused.
 
 ### Fixes
 

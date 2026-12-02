@@ -3,6 +3,12 @@
 //! pointer, a drag on empty space pans, hovering or selecting a node brings
 //! its neighborhood forward, and a double press activates it.
 //!
+//! The slot is also a focusable group for the keyboard and assistive
+//! technology: each node is a list item, the selected node is the focused
+//! one, arrow keys move to the nearest node that way, Home and End to the
+//! first and last, Enter or Space (or an assistive Click) activates, and
+//! Escape clears the selection.
+//!
 //! ```no_run
 //! use rndr_graph::{view, Graph, GraphView};
 //! # let world = &mut rndr_core::World::new();
@@ -21,7 +27,7 @@ use crate::scene;
 use rndr_core::{CursorStyle, Input, MotionWatch, PointerButton, World};
 use rndr_paint::pan_zoom::{self, Camera, PanZoom};
 use rndr_paint::{Affine, Canvas, CanvasPainter, CanvasRegistry, FillRule, Path};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 /// Seconds the rest of the graph takes to fade back behind a focus.
 pub const FOCUS_SECONDS: f64 = 0.15;
@@ -54,17 +60,21 @@ pub struct GraphView {
     pub theme: GraphTheme,
     /// Where the graph shows.
     pub camera: Camera,
-    /// The selected node. The host may set it.
+    /// The selected node, which is also the keyboard's. The host may set it.
     pub selected: Option<String>,
+    /// What assistive technology calls the graph as a whole.
+    pub access_name: String,
     graph: Graph,
     layout: ForceLayout,
     /// The graph changed and the layout has not seen it yet.
     stale: bool,
-    size: [f64; 2],
+    pub(crate) size: [f64; 2],
     hovered: Option<String>,
     drag: Option<Drag>,
     last_press: Option<(String, f64)>,
-    activated: Vec<String>,
+    pub(crate) activated: Vec<String>,
+    /// Synthetic accessibility ids by node id, never reused for another node.
+    pub(crate) access_ids: HashMap<String, u64>,
     /// The focused node, its neighborhood, and how far the rest has faded.
     focus: Option<(String, BTreeSet<String>)>,
     fade: f32,
@@ -82,6 +92,7 @@ impl GraphView {
             theme: GraphTheme::default(),
             camera: Camera::default(),
             selected: None,
+            access_name: "Graph".into(),
             graph,
             layout: ForceLayout::new(),
             stale: true,
@@ -90,6 +101,7 @@ impl GraphView {
             drag: None,
             last_press: None,
             activated: Vec::new(),
+            access_ids: HashMap::new(),
             focus: None,
             fade: 0.0,
             fit: true,
@@ -155,6 +167,20 @@ impl GraphView {
             zoom: c.zoom,
         };
         self.surface.glide_to(c, to);
+    }
+
+    /// Glides to node `id` when it is outside the slot or near its edge.
+    pub(crate) fn reveal_if_hidden(&mut self, id: &str) {
+        let Some(p) = self.layout.position(id) else {
+            return;
+        };
+        let [x, y] = self.camera.content_to_view(p);
+        let margin = 48.0;
+        let inside = (margin..=self.size[0] - margin).contains(&x)
+            && (margin..=self.size[1] - margin).contains(&y);
+        if !inside {
+            self.reveal(id);
+        }
     }
 
     /// The camera that shows every node in the slot with a margin, no
@@ -296,6 +322,7 @@ pub fn update(world: &mut World) {
     if let Some(cursor) = cursor {
         world.insert_resource(cursor);
     }
+    crate::access::publish(world);
 }
 
 /// Presses, drags, hover and double presses.
@@ -396,6 +423,11 @@ impl CanvasPainter for GraphPainter {
             return;
         };
         let camera = view.camera;
+        // The keyboard's node, while the graph shows its focus ring.
+        let keyboard = view.selected.as_deref().filter(|_| {
+            pan_zoom::slot_entity(world, view.slot)
+                .is_some_and(|e| rndr_core::focus_ring_visible(world, e))
+        });
         canvas.set_camera(camera.affine().then(Affine::translate(rect.x, rect.y)));
         if view.theme.backdrop.a > 0.0 {
             let [x, y, w, h] = camera.visible([rect.w, rect.h], 0.0);
@@ -421,6 +453,7 @@ impl CanvasPainter for GraphPainter {
             Highlight {
                 hovered: view.hovered.as_deref(),
                 selected: view.selected.as_deref(),
+                keyboard,
                 focus,
             },
             camera.zoom,

@@ -80,6 +80,15 @@ app.add_system(Schedule::Update, |world: &mut World| {
 | Primary key + wheel, pinch | Zooms about the pointer |
 | Hover or select | Fades in the node's neighborhood over 150 ms |
 | Double press | Queues the node for `take_activated` |
+| Arrow keys (graph focused) | Select the nearest node that way |
+| Home / End | Select the first / last node |
+| Enter, Space, assistive Click | Queue the selected node for `take_activated` |
+| Escape | Clear the selection |
+
+The slot is a focusable group named by `GraphView::access_name`; each node
+is published as a list item named by its label and connection count, and
+the selected node is the focused one while the graph has focus. A ring
+marks it while the keyboard focus indicator shows.
 
 The first time the layout settles the view glides to fit the graph; `fit`
 does it again and `reveal` centers a node. Under reduced motion glides and
@@ -87,8 +96,9 @@ fades jump.
 
 ## Current boundaries
 
-- Nodes are painted, not widgets: they are not yet in the accessibility tree
-  or reachable by keyboard.
+- Assistive technology can read and activate nodes and follows the
+  keyboard's node, but cannot move focus to a node directly; it moves
+  through the graph with the arrow keys like everyone else.
 - Repulsion is reckoned within neighboring grid cells, which suits graphs of
   a few hundred nodes; larger graphs want a coarser cell or a quadtree.
 - Labels render beside nodes when zoomed in, or for the hovered, selected
