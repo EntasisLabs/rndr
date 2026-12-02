@@ -3,7 +3,7 @@
 //! A [`Terminal`] entity owns a PTY and a terminal state machine. Output is
 //! copied into a [`MonoGrid`] each frame, and only rows
 //! whose cells changed are shaped again. The reader thread never touches the
-//! world: it appends bytes and wakes the window loop.
+//! world: it advances Alacritty and wakes the window loop for presentation.
 //!
 //! [`TerminalPlugin`] registers the input and update systems. [`open_terminal`]
 //! spawns the shell. Core and paint stay free of the PTY; this crate is the
@@ -272,6 +272,11 @@ pub fn open_terminal(
         args: options.args,
         cwd: options.cwd,
         scrollback: options.scrollback,
+        cell: (cell_w, cell_h),
+        clipboard: world
+            .resource::<Clipboard>()
+            .map(|clip| clip.text.clone())
+            .unwrap_or_default(),
         cols,
         rows,
         offline: options.offline,
@@ -279,10 +284,7 @@ pub fn open_terminal(
     })
     .map_err(TermError::new)?;
     let mut session = session;
-    session.cell_w = cell_w;
-    session.cell_h = cell_h;
     session.pin_cell = pin_cell;
-    session.resize(cols, rows, cell_w, cell_h);
     let mut grid = MonoGrid::blank(cols, rows, cell_w, cell_h);
     grid.font = style;
     grid.default_bg = screen::default_bg();
@@ -439,32 +441,23 @@ fn drive_update(world: &mut World) {
         let Some(mut session) = take_session(world, id) else {
             continue;
         };
+        let mut pitch = (session.cell_w, session.cell_h);
         if !session.pin_cell {
             if let Some(grid) = world.get::<MonoGrid>(entity) {
                 let (w, h) = measure_cell(world, &grid.font);
                 if (w - session.cell_w).abs() > 0.5 || (h - session.cell_h).abs() > 0.5 {
-                    session.cell_w = w;
-                    session.cell_h = h;
+                    pitch = (w, h);
                 }
             }
         }
-        if let Some(rect) = world.get::<Rect>(entity).copied() {
-            if let Some((cols, rows)) = fit(rect, session.cell_w, session.cell_h) {
-                session.resize(cols, rows, session.cell_w, session.cell_h);
-            }
-        }
+        let (cols, rows) = world
+            .get::<Rect>(entity)
+            .and_then(|rect| fit(*rect, pitch.0, pitch.1))
+            .unwrap_or((session.cols, session.rows));
+        session.resize(cols, rows, pitch.0, pitch.1);
         let pump = session.pump(&clipboard);
-        let cursor_blinks = session.cursor_blinks;
         put_session(world, id, session);
         publish_one(world, id);
-        if cursor_blinks {
-            let phase = world.local::<Sessions>().is_none_or(|store| store.phase);
-            if let Some(grid) = world.get_mut::<MonoGrid>(entity) {
-                if let Some(cursor) = grid.cursor.as_mut() {
-                    cursor.visible = phase;
-                }
-            }
-        }
         if let Some(title) = pump.title {
             send(world, TerminalTitle { entity, id, title });
         }
@@ -680,7 +673,7 @@ fn publish_one(world: &mut World, id: u64) {
                 *gen = gen.wrapping_add(1);
             }
         }
-        screen::publish(&mut session.term, grid);
+        session.publish(grid);
     }
     let phase = world.local::<Sessions>().is_none_or(|store| store.phase);
     if session.cursor_blinks && !phase {

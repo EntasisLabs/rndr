@@ -1,21 +1,22 @@
 //! PTY, parser, and the terminal state machine.
 //!
-//! The reader thread appends bytes and sets an end-of-file flag. It stops
-//! reading once [`INCOMING_CAP`] bytes are waiting, so the kernel buffer
-//! applies backpressure and a flood cannot grow without bound. The UI thread
-//! drains at most one frame budget, advances the parser, and drops the session
-//! to kill the child and join the reader.
+//! The PTY reader advances the session's emulator one bounded chunk at a time.
+//! The UI samples that same state for presentation and serializes input and
+//! resize with the parser. Neither PTY reads nor text shaping hold its lock.
 
-use std::collections::VecDeque;
-use std::io::{Read, Write};
+mod pty_input;
+
+use pty_input::PtyInput;
+use std::io::Read;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
 use alacritty_terminal::event::{Event, EventListener, WindowSize};
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::Side;
 use alacritty_terminal::selection::{Selection, SelectionType};
+use alacritty_terminal::term::color::Colors;
 use alacritty_terminal::term::{Config as TermOptions, Term, TermMode};
 use alacritty_terminal::vte::ansi::{Processor, Rgb};
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
@@ -23,42 +24,44 @@ use rndr_core::Wake;
 
 use crate::screen;
 
-const FRAME_BUDGET: usize = 256 * 1024;
-/// Bytes kept ahead of the parser. A full queue blocks the reader so the PTY
-/// buffer fills and the child blocks in `write`. One frame drains the cap.
-const INCOMING_CAP: usize = 64 * 1024;
-
 pub struct Listener {
     shared: Arc<Shared>,
     reply: Arc<Mutex<Reply>>,
 }
 
+impl Listener {
+    fn write_reply(&self, bytes: &str) {
+        self.shared.input.push(bytes.as_bytes());
+        self.shared.request_frame();
+    }
+}
+
 impl EventListener for Listener {
     fn send_event(&self, event: Event) {
         match event {
-            Event::PtyWrite(text) => note(&self.shared, Note::Write(text.into_bytes())),
+            Event::PtyWrite(text) => self.write_reply(&text),
             Event::Title(title) => note(&self.shared, Note::Title(title)),
             Event::ResetTitle => note(&self.shared, Note::Title(String::new())),
             Event::ClipboardStore(_, text) => note(&self.shared, Note::Copy(text)),
             Event::ClipboardLoad(_, reply) => {
                 let clip = lock(&self.reply).clipboard.clone();
-                note(&self.shared, Note::Write(reply(&clip).into_bytes()));
+                self.write_reply(&reply(&clip));
             }
             Event::ColorRequest(index, reply) => {
                 let rgb = lock(&self.reply).color(index);
-                note(&self.shared, Note::Write(reply(rgb).into_bytes()));
+                self.write_reply(&reply(rgb));
             }
             Event::TextAreaSizeRequest(reply) => {
                 let size = lock(&self.reply).size;
-                note(&self.shared, Note::Write(reply(size).into_bytes()));
+                self.write_reply(&reply(size));
             }
             Event::Bell => note(&self.shared, Note::Bell),
             Event::Wakeup | Event::MouseCursorDirty | Event::CursorBlinkingChange => {
-                self.shared.wake.wake();
+                self.shared.request_frame();
             }
             Event::Exit | Event::ChildExit(_) => {
                 self.shared.eof.store(true, Ordering::Release);
-                self.shared.wake.wake();
+                self.shared.request_frame();
             }
         }
     }
@@ -67,38 +70,54 @@ impl EventListener for Listener {
 struct Reply {
     size: WindowSize,
     clipboard: String,
-    colors: Vec<Option<Rgb>>,
+    colors: Colors,
 }
 
 impl Reply {
     fn color(&self, index: usize) -> Rgb {
-        self.colors
-            .get(index)
-            .and_then(|color| *color)
-            .unwrap_or(Rgb { r: 0, g: 0, b: 0 })
+        screen::color_slot(&self.colors, index).unwrap_or(Rgb { r: 0, g: 0, b: 0 })
     }
 }
 
 enum Note {
-    Write(Vec<u8>),
     Title(String),
     Copy(String),
     Bell,
 }
 
+#[derive(Default)]
+struct PendingNotes {
+    title: Option<String>,
+    copy: Option<String>,
+    bell: bool,
+}
+
 struct Shared {
-    incoming: Mutex<VecDeque<u8>>,
-    /// Signaled when the queue has room or the session is shutting down.
-    space: Condvar,
-    notes: Mutex<Vec<Note>>,
+    input: PtyInput,
+    frame_pending: AtomicBool,
+    notes: Mutex<PendingNotes>,
     eof: AtomicBool,
     shutdown: AtomicBool,
     wake: Arc<dyn Wake>,
 }
 
+impl Shared {
+    fn request_frame(&self) {
+        if !self.frame_pending.swap(true, Ordering::AcqRel) {
+            self.wake.wake();
+        }
+    }
+}
+
 fn note(shared: &Shared, item: Note) {
-    lock(&shared.notes).push(item);
-    shared.wake.wake();
+    let mut pending = lock(&shared.notes);
+    match item {
+        Note::Title(title) => pending.title = Some(title),
+        Note::Copy(text) => pending.copy = Some(text),
+        Note::Bell => pending.bell = true,
+    }
+    drop(pending);
+    shared.request_frame();
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -129,20 +148,34 @@ pub struct OpenOptions {
     pub args: Vec<String>,
     pub cwd: Option<std::path::PathBuf>,
     pub scrollback: usize,
+    pub clipboard: String,
+    pub cell: (f32, f32),
     pub cols: u16,
     pub rows: u16,
     pub offline: bool,
     pub wake: Arc<dyn Wake>,
 }
 
+struct Emulator {
+    reply: Arc<Mutex<Reply>>,
+    term: Term<Listener>,
+    parser: Processor,
+}
+
+impl Emulator {
+    fn feed(&mut self, bytes: &[u8]) {
+        lock(&self.reply).colors = *self.term.colors();
+        self.parser.advance(&mut self.term, bytes);
+    }
+}
+
 pub struct Session {
     shared: Arc<Shared>,
     reply: Arc<Mutex<Reply>>,
-    writer: Option<Box<dyn Write + Send>>,
+    writer: Option<JoinHandle<()>>,
     master: Option<Box<dyn MasterPty + Send>>,
     child: Option<Box<dyn Child + Send + Sync>>,
-    pub term: Term<Listener>,
-    parser: Processor,
+    emulator: Arc<Mutex<Emulator>>,
     thread: Option<JoinHandle<()>>,
     pub cols: u16,
     pub rows: u16,
@@ -166,20 +199,21 @@ pub struct Pump {
 
 impl Session {
     pub fn open(options: OpenOptions) -> Result<Self, String> {
+        let (cell_w, cell_h) = options.cell;
         let cols = options.cols.max(2);
         let rows = options.rows.max(1);
         let shared = Arc::new(Shared {
-            incoming: Mutex::new(VecDeque::new()),
-            space: Condvar::new(),
-            notes: Mutex::new(Vec::new()),
+            input: PtyInput::default(),
+            frame_pending: AtomicBool::new(false),
+            notes: Mutex::default(),
             eof: AtomicBool::new(false),
             shutdown: AtomicBool::new(false),
             wake: options.wake,
         });
         let reply = Arc::new(Mutex::new(Reply {
-            size: window_size(cols, rows, 16.0, 16.0),
-            clipboard: String::new(),
-            colors: vec![None; 269],
+            size: window_size(cols, rows, cell_w, cell_h),
+            clipboard: options.clipboard,
+            colors: Colors::default(),
         }));
         let listener = Listener {
             shared: Arc::clone(&shared),
@@ -197,7 +231,11 @@ impl Session {
             },
             listener,
         );
-        let parser = Processor::new();
+        let emulator = Arc::new(Mutex::new(Emulator {
+            term,
+            parser: Processor::new(),
+            reply: reply.clone(),
+        }));
         if options.offline {
             return Ok(Self {
                 shared,
@@ -205,13 +243,12 @@ impl Session {
                 writer: None,
                 master: None,
                 child: None,
-                term,
-                parser,
+                emulator,
                 thread: None,
                 cols,
                 rows,
-                cell_w: 16.0,
-                cell_h: 16.0,
+                cell_w,
+                cell_h,
                 reaped: true,
                 selecting: false,
                 cursor_blinks: false,
@@ -221,7 +258,7 @@ impl Session {
         }
 
         let pty = native_pty_system();
-        let size = pty_size(cols, rows, 16.0, 16.0);
+        let size = pty_size(cols, rows, cell_w, cell_h);
         let pair = pty.openpty(size).map_err(|err| err.to_string())?;
         let mut command = CommandBuilder::new(options.program);
         for arg in &options.args {
@@ -241,30 +278,40 @@ impl Session {
             .try_clone_reader()
             .map_err(|err| err.to_string())?;
         let writer = pair.master.take_writer().map_err(|err| err.to_string())?;
-        let thread_shared = Arc::clone(&shared);
-        let thread = std::thread::Builder::new()
-            .name("rndr-term".into())
-            .spawn(move || read_loop(reader, thread_shared))
-            .map_err(|err| err.to_string())?;
-        Ok(Self {
+        let mut session = Self {
             shared,
             reply,
-            writer: Some(writer),
+            writer: None,
             master: Some(pair.master),
             child: Some(child),
-            term,
-            parser,
-            thread: Some(thread),
+            emulator,
+            thread: None,
             cols,
             rows,
-            cell_w: 16.0,
-            cell_h: 16.0,
+            cell_w,
+            cell_h,
             reaped: false,
             selecting: false,
             cursor_blinks: false,
             pin_cell: false,
             offline_out: Vec::new(),
-        })
+        };
+        let shared = session.shared.clone();
+        session.writer = Some(
+            std::thread::Builder::new()
+                .name("rndr-term-write".into())
+                .spawn(move || shared.input.run(writer))
+                .map_err(|err| err.to_string())?,
+        );
+        let shared = session.shared.clone();
+        let emulator = session.emulator.clone();
+        session.thread = Some(
+            std::thread::Builder::new()
+                .name("rndr-term-read".into())
+                .spawn(move || read_loop(reader, shared, emulator))
+                .map_err(|err| err.to_string())?,
+        );
+        Ok(session)
     }
 
     pub fn resize(&mut self, cols: u16, rows: u16, cell_w: f32, cell_h: f32) {
@@ -286,32 +333,37 @@ impl Session {
         self.rows = rows;
         self.cell_w = cell_w;
         self.cell_h = cell_h;
-        self.term.resize(TermSize {
-            columns: cols as usize,
-            screen_lines: rows as usize,
-        });
+        {
+            let mut emulator = lock(&self.emulator);
+            emulator.term.resize(TermSize {
+                columns: cols as usize,
+                screen_lines: rows as usize,
+            });
+            lock(&self.reply).size = window_size(cols, rows, cell_w, cell_h);
+        }
         if let Some(master) = &self.master {
             let _ = master.resize(pty_size(cols, rows, cell_w, cell_h));
         }
-        lock(&self.reply).size = window_size(cols, rows, cell_w, cell_h);
     }
 
     pub fn write_bytes(&mut self, bytes: &[u8]) {
         if bytes.is_empty() {
             return;
         }
-        self.term.scroll_display(Scroll::Bottom);
-        self.clear_selection();
+        {
+            let mut emulator = lock(&self.emulator);
+            emulator.term.scroll_display(Scroll::Bottom);
+            emulator.term.selection = None;
+        }
+        self.selecting = false;
         self.write_raw(bytes);
     }
 
     fn write_raw(&mut self, bytes: &[u8]) {
-        let Some(writer) = self.writer.as_mut() else {
+        if self.writer.is_some() {
+            self.shared.input.write_and_flush(bytes);
+        } else {
             self.offline_out.extend_from_slice(bytes);
-            return;
-        };
-        if writer.write_all(bytes).is_ok() {
-            let _ = writer.flush();
         }
     }
 
@@ -319,25 +371,22 @@ impl Session {
         if bytes.is_empty() {
             return;
         }
-        self.parser.advance(&mut self.term, bytes);
+        lock(&self.emulator).feed(bytes);
     }
 
-    /// Bytes still waiting. Only the Unix flood test reads this; Windows
-    /// clippy treats a test-only helper with no caller as dead code.
-    #[cfg(all(test, unix))]
-    fn queued_len(&self) -> usize {
-        lock(&self.shared.incoming).len()
+    pub fn publish(&mut self, grid: &mut rndr_core::MonoGrid) {
+        let mut emulator = lock(&self.emulator);
+        self.cursor_blinks = emulator.term.cursor_style().blinking;
+        screen::publish(&mut emulator.term, grid);
     }
 
     pub fn pump(&mut self, clipboard: &str) -> Pump {
-        let bytes = drain(&self.shared);
+        // Re-arm before observing state so output racing publication can wake
+        // the following frame.
+        self.shared.frame_pending.store(false, Ordering::Release);
         self.prepare_reply(clipboard);
-        if !bytes.is_empty() {
-            self.parser.advance(&mut self.term, &bytes);
-        }
         let (title, bell, copy) = self.flush_notes();
         let exit = self.poll_exit();
-        self.cursor_blinks = self.term.cursor_style().blinking;
         Pump {
             title,
             bell,
@@ -347,7 +396,7 @@ impl Session {
     }
 
     pub fn modes(&self) -> TermMode {
-        *self.term.mode()
+        *lock(&self.emulator).term.mode()
     }
 
     pub fn writer_open(&self) -> bool {
@@ -361,7 +410,9 @@ impl Session {
 
     pub fn scroll_by(&mut self, lines: i32) {
         if lines != 0 {
-            self.term.scroll_display(Scroll::Delta(lines));
+            lock(&self.emulator)
+                .term
+                .scroll_display(Scroll::Delta(lines));
         }
     }
 
@@ -371,63 +422,47 @@ impl Session {
     }
 
     pub fn selection_text(&self) -> Option<String> {
-        self.term
+        lock(&self.emulator)
+            .term
             .selection_to_string()
             .filter(|text| !text.is_empty())
     }
 
     pub fn start_selection(&mut self, col: usize, row: usize, extend: bool) {
-        let point = screen::cell_to_point(&self.term, col, row);
+        let mut emulator = lock(&self.emulator);
+        let term = &mut emulator.term;
+        let point = screen::cell_to_point(term, col, row);
         if extend {
-            if let Some(selection) = self.term.selection.as_mut() {
+            if let Some(selection) = term.selection.as_mut() {
                 selection.update(point, Side::Right);
                 return;
             }
         }
-        self.term.selection = Some(Selection::new(SelectionType::Simple, point, Side::Left));
+        term.selection = Some(Selection::new(SelectionType::Simple, point, Side::Left));
         self.selecting = true;
     }
 
     pub fn drag_selection(&mut self, col: usize, row: usize) {
-        let point = screen::cell_to_point(&self.term, col, row);
-        if let Some(selection) = self.term.selection.as_mut() {
+        let mut emulator = lock(&self.emulator);
+        let term = &mut emulator.term;
+        let point = screen::cell_to_point(term, col, row);
+        if let Some(selection) = term.selection.as_mut() {
             selection.update(point, Side::Right);
         }
     }
 
-    pub fn clear_selection(&mut self) {
-        self.term.selection = None;
-        self.selecting = false;
-    }
-
-    fn prepare_reply(&mut self, clipboard: &str) {
+    fn prepare_reply(&self, clipboard: &str) {
         let mut reply = lock(&self.reply);
-        reply.clipboard = clipboard.to_string();
+        clipboard.clone_into(&mut reply.clipboard);
         reply.size = window_size(self.cols, self.rows, self.cell_w, self.cell_h);
-        let colors = self.term.colors();
-        for (index, slot) in reply.colors.iter_mut().enumerate() {
-            *slot = screen::color_slot(colors, index);
-        }
     }
 
     fn flush_notes(&mut self) -> (Option<String>, bool, Option<String>) {
-        let notes = std::mem::take(&mut *lock(&self.shared.notes));
-        let mut title = None;
-        let mut bell = false;
-        let mut copy = None;
-        let mut pending = Vec::new();
-        for note in notes {
-            match note {
-                Note::Title(text) => title = Some(text),
-                Note::Bell => bell = true,
-                Note::Copy(text) => copy = Some(text),
-                Note::Write(bytes) => pending.extend(bytes),
-            }
+        let pending = std::mem::take(&mut *lock(&self.shared.notes));
+        if self.writer.is_none() {
+            self.offline_out.extend(self.shared.input.take_offline());
         }
-        if !pending.is_empty() {
-            self.write_raw(&pending);
-        }
-        (title, bell, copy)
+        (pending.title, pending.bell, pending.copy)
     }
 
     fn poll_exit(&mut self) -> Option<Option<i32>> {
@@ -457,9 +492,7 @@ impl Session {
 impl Drop for Session {
     fn drop(&mut self) {
         self.shared.shutdown.store(true, Ordering::Release);
-        self.shared.space.notify_one();
-        // Drop the writer first so the child observes EOF on stdin.
-        self.writer.take();
+        self.shared.input.close();
         if !self.reaped {
             #[cfg(unix)]
             if let Some(master) = &self.master {
@@ -483,64 +516,35 @@ impl Drop for Session {
                 self.reaped = true;
             }
         }
+        if let Some(writer) = self.writer.take() {
+            let _ = writer.join();
+        }
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
     }
 }
 
-fn read_loop(mut reader: Box<dyn Read + Send>, shared: Arc<Shared>) {
+fn read_loop(
+    mut reader: Box<dyn Read + Send>,
+    shared: Arc<Shared>,
+    emulator: Arc<Mutex<Emulator>>,
+) {
     let mut buf = [0u8; 32 * 1024];
-    loop {
-        if shared.shutdown.load(Ordering::Acquire) {
-            break;
-        }
-        let room = {
-            let mut incoming = lock(&shared.incoming);
-            loop {
-                if shared.shutdown.load(Ordering::Acquire) {
-                    finish_read(&shared);
-                    return;
-                }
-                let room = INCOMING_CAP.saturating_sub(incoming.len());
-                if room > 0 {
-                    break room;
-                }
-                incoming = shared
-                    .space
-                    .wait(incoming)
-                    .unwrap_or_else(|err| err.into_inner());
-            }
-        };
-        let max = room.min(buf.len());
-        match reader.read(&mut buf[..max]) {
+    while !shared.shutdown.load(Ordering::Acquire) {
+        match reader.read(&mut buf) {
             Ok(0) => break,
             Ok(n) => {
-                lock(&shared.incoming).extend(buf[..n].iter().copied());
-                shared.wake.wake();
+                lock(&emulator).feed(&buf[..n]);
+                shared.request_frame();
+                shared.input.wait_for_space();
             }
             Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(_) => break,
         }
     }
-    finish_read(&shared);
-}
-
-fn finish_read(shared: &Shared) {
     shared.eof.store(true, Ordering::Release);
-    shared.wake.wake();
-}
-
-fn drain(shared: &Shared) -> Vec<u8> {
-    let mut incoming = lock(&shared.incoming);
-    if incoming.is_empty() {
-        return Vec::new();
-    }
-    let n = incoming.len().min(FRAME_BUDGET);
-    let out: Vec<u8> = incoming.drain(..n).collect();
-    drop(incoming);
-    shared.space.notify_one();
-    out
+    shared.request_frame();
 }
 
 fn pty_size(cols: u16, rows: u16, cell_w: f32, cell_h: f32) -> PtySize {
@@ -575,55 +579,83 @@ mod tests {
     use super::*;
     use std::time::{Duration, Instant};
 
-    struct Flood;
-
-    impl Read for Flood {
-        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-            buf.fill(b'x');
-            Ok(buf.len())
-        }
-    }
-
-    fn shared() -> Arc<Shared> {
-        Arc::new(Shared {
-            incoming: Mutex::new(VecDeque::new()),
-            space: Condvar::new(),
-            notes: Mutex::new(Vec::new()),
-            eof: AtomicBool::new(false),
-            shutdown: AtomicBool::new(false),
+    fn offline_session() -> Session {
+        Session::open(OpenOptions {
+            program: String::new(),
+            args: vec![],
+            cwd: None,
+            scrollback: 100,
+            clipboard: String::new(),
+            cell: (16., 16.),
+            cols: 20,
+            rows: 5,
+            offline: true,
             wake: Arc::new(rndr_core::NopWake),
         })
+        .unwrap()
     }
 
     #[test]
-    fn a_flood_stops_at_the_cap_until_the_queue_is_drained() {
-        let shared = shared();
-        let reader = Arc::clone(&shared);
-        let handle = std::thread::spawn(move || read_loop(Box::new(Flood), reader));
-        let start = Instant::now();
-        while lock(&shared.incoming).len() < INCOMING_CAP
-            && start.elapsed() < Duration::from_secs(2)
-        {
-            std::thread::sleep(Duration::from_millis(5));
+    fn reader_and_writer_exchange_queries_without_frames() {
+        use std::io::Write;
+
+        #[derive(Clone, Default)]
+        struct Capture(Arc<Mutex<Vec<u8>>>);
+        impl Write for Capture {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                lock(&self.0).extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
         }
-        assert_eq!(lock(&shared.incoming).len(), INCOMING_CAP);
-        std::thread::sleep(Duration::from_millis(30));
-        assert_eq!(
-            lock(&shared.incoming).len(),
-            INCOMING_CAP,
-            "the reader kept appending after the cap"
+        let mut session = offline_session();
+        let captured = Capture::default();
+        let writer = captured.clone();
+        let shared = session.shared.clone();
+        session.writer = Some(std::thread::spawn(move || {
+            shared.input.run(Box::new(writer))
+        }));
+        let count = 65536;
+        let queries = std::io::Cursor::new(b"\x1b[5n\x1b[6n".repeat(count));
+        let shared = session.shared.clone();
+        let emulator = session.emulator.clone();
+        session.thread = Some(std::thread::spawn(move || {
+            read_loop(Box::new(queries), shared, emulator)
+        }));
+        let expected = b"\x1b[0n\x1b[1;1R".repeat(count);
+        let start = Instant::now();
+        while lock(&captured.0).len() < expected.len() {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(*lock(&captured.0), expected);
+    }
+
+    #[test]
+    fn reader_parses_past_a_frame_of_output_without_pumping() {
+        let mut session = offline_session();
+        let mut output = b"some output\r\n".repeat(20_000);
+        output.extend_from_slice(b"\x1b[Hdone\x1b]2;first\x07\x1b]2;last\x07\x07");
+        read_loop(
+            Box::new(std::io::Cursor::new(output)),
+            session.shared.clone(),
+            session.emulator.clone(),
         );
-        let drained = drain(&shared);
-        assert_eq!(drained.len(), INCOMING_CAP);
-        let start = Instant::now();
-        while lock(&shared.incoming).is_empty() && start.elapsed() < Duration::from_secs(2) {
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        assert!(!lock(&shared.incoming).is_empty());
-        assert!(lock(&shared.incoming).len() <= INCOMING_CAP);
-        shared.shutdown.store(true, Ordering::Release);
-        shared.space.notify_one();
-        handle.join().expect("reader");
+        let mut grid = rndr_core::MonoGrid::blank(20, 5, 8., 16.);
+        session.publish(&mut grid);
+        assert_eq!(
+            grid.cells[..4]
+                .iter()
+                .map(|cell| cell.ch)
+                .collect::<String>(),
+            "done"
+        );
+        let pump = session.pump("");
+        assert_eq!(pump.title.as_deref(), Some("last"));
+        assert!(pump.bell);
+        assert!(!session.pump("").bell);
     }
 
     #[cfg(unix)]
@@ -638,6 +670,8 @@ mod tests {
             ],
             cwd: None,
             scrollback: 1_000,
+            clipboard: String::new(),
+            cell: (16., 16.),
             cols: 80,
             rows: 24,
             offline: false,
@@ -645,33 +679,28 @@ mod tests {
         })
         .expect("pty");
         let start = Instant::now();
-        while session.queued_len() < INCOMING_CAP / 2 && start.elapsed() < Duration::from_secs(2) {
+        while !session.shared.frame_pending.load(Ordering::Acquire)
+            && start.elapsed() < Duration::from_secs(2)
+        {
             std::thread::sleep(Duration::from_millis(10));
         }
-        assert!(session.queued_len() > 0, "flood produced no output");
-        assert!(session.queued_len() <= INCOMING_CAP);
-        // `Child::kill` reaps the process, which would hide the exit from `pump`.
-        let pid = session
-            .child
-            .as_ref()
-            .and_then(|child| child.process_id())
-            .expect("pid");
-        unsafe {
-            libc::kill(pid as i32, libc::SIGKILL);
-        }
+        assert!(
+            session.shared.frame_pending.load(Ordering::Acquire),
+            "flood produced no output"
+        );
         let recover = Instant::now();
+        session.write_bytes(b"\x03");
         // `pump` reports the exit once. Bytes read after that still have to drain.
         let mut saw_exit = false;
         loop {
             let pump = session.pump("");
             saw_exit |= pump.exit.is_some();
-            if saw_exit && session.queued_len() == 0 {
+            if saw_exit && session.shared.eof.load(Ordering::Acquire) {
                 break;
             }
             assert!(
                 recover.elapsed() < Duration::from_secs(1),
-                "queued {} after {:?}",
-                session.queued_len(),
+                "still draining after {:?}",
                 recover.elapsed()
             );
             std::thread::sleep(Duration::from_millis(5));

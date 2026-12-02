@@ -182,14 +182,19 @@ fn wheel_scrolls_and_shift_page_moves_the_viewport() {
     feed_terminal(app.world_mut(), entity, &bytes);
     app.update();
     let before = row_text(&app, entity, 0);
+    let built = app.world().get::<MonoCache>(entity).unwrap().built;
     {
         let input = app.world_mut().resource_mut::<Input>().unwrap();
         input.pointer.position = [2.0, 2.0];
-        input.scroll = [0.0, 24.0];
+        input.scroll = [0.0, 8.0];
     }
     app.update();
     let after = row_text(&app, entity, 0);
     assert_ne!(before, after, "wheel should scroll the viewport");
+    assert_eq!(
+        app.world().get::<MonoCache>(entity).unwrap().built - built,
+        1
+    );
 
     let platform = Platform::host();
     {
