@@ -957,6 +957,12 @@ fn background(world: &mut World, entity: Entity, color: impl Into<UiColor>, corn
 pub(crate) fn host_plane(world: &World, root: Entity, theme: &UiTheme) -> UiColor {
     let mut parent = world.get::<Parent>(root).map(|p| p.entity);
     while let Some(entity) = parent {
+        // Glass is a surface even though its own fill is clear: rest clear on
+        // it, so the material shows, instead of falling through to whatever
+        // lies under the glass.
+        if crate::style::glass_active(world, entity, theme) {
+            return crate::Surface::Transparent.fill();
+        }
         if let Some(color) = crate::style::background_at(world, entity, theme) {
             // A clear ancestor is not a surface. A translucent one is: quiet
             // controls and the focus gap follow it instead of falling through
@@ -967,7 +973,10 @@ pub(crate) fn host_plane(world: &World, root: Entity, theme: &UiTheme) -> UiColo
         }
         parent = world.get::<Parent>(entity).map(|p| p.entity);
     }
-    Token::Canvas.into()
+    // No ancestor paints anything: the control sits on whatever is drawn
+    // behind it (the window, or a sibling pane under a floating band), so
+    // rest clear rather than as a canvas tile.
+    crate::Surface::Transparent.fill()
 }
 
 /// Recipe resolution runs before the existing style resolver/Layout/paint.

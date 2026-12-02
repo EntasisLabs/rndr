@@ -289,10 +289,8 @@ fn hover_is_neutral_focus_is_reserved_and_selection_remains_distinct() {
     app.update();
     let face = app.world().get::<Parent>(h.label).unwrap().entity;
     let nav_face = app.world().get::<Parent>(nav.label).unwrap().entity;
-    assert_eq!(
-        app.world().get::<Color>(face),
-        Some(&theme.color(Token::Canvas))
-    );
+    // With no host plane a resting quiet control is clear, not a canvas tile.
+    assert_eq!(app.world().get::<Color>(face).map(|c| c.a), Some(0.0));
     assert_eq!(
         app.world().get::<Color>(nav_face),
         Some(&theme.color(Token::Selected))
@@ -319,4 +317,45 @@ fn hover_is_neutral_focus_is_reserved_and_selection_remains_distinct() {
         .quads
         .iter()
         .any(|q| q.rect == r && q.color == theme.color(Token::Focus)));
+}
+
+#[test]
+fn quiet_controls_rest_clear_on_glass_and_on_its_fallback_without_it() {
+    for contrast in [rndr_ui::Contrast::Standard, rndr_ui::Contrast::High] {
+        let mut app = App::new();
+        app.add_plugin(UiPlugin);
+        app.world_mut().insert_resource(InteractionMotion::snap());
+        let theme = UiTheme {
+            contrast,
+            ..UiTheme::default()
+        };
+        app.world_mut().insert_resource(theme.clone());
+        let glass = app.world_mut().spawn((Layout {
+            width: Size::Px(300.),
+            ..Layout::column()
+        },));
+        app.world_mut().insert(
+            glass,
+            rndr_ui::SurfaceAppearance::glass(Material::glass(), Token::Raised),
+        );
+        let mut props = ButtonProps::new("Quiet action", HostIntent::Command(1));
+        props.variant = ButtonVariant::Quiet;
+        let h = controls::Button::mount(app.world_mut(), glass, UiId(1), props).unwrap();
+        // Resting, not hovered: the pointer starts at the origin, over it.
+        app.world_mut()
+            .resource_mut::<Input>()
+            .unwrap()
+            .pointer
+            .position = [900., 900.];
+        app.update();
+        app.update();
+        let face = app.world().get::<Parent>(h.label).unwrap().entity;
+        let rest = *app.world().get::<Color>(face).unwrap();
+        match contrast {
+            // The material shows through a resting quiet control.
+            rndr_ui::Contrast::Standard => assert_eq!(rest.a, 0.0, "{rest:?}"),
+            // High contrast keeps explicit boundaries: no clear rest.
+            _ => assert!(rest.a > 0.0, "{rest:?}"),
+        }
+    }
 }
