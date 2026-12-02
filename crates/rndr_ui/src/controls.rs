@@ -964,11 +964,15 @@ pub(crate) fn host_plane(world: &World, root: Entity, theme: &UiTheme) -> UiColo
             return crate::Surface::Transparent.fill();
         }
         if let Some(color) = crate::style::background_at(world, entity, theme) {
-            // A clear ancestor is not a surface. A translucent one is: quiet
-            // controls and the focus gap follow it instead of falling through
-            // to an opaque canvas tile.
+            // A clear ancestor is not a surface. A translucent one is, and it
+            // already paints its wash under the control: rest clear on it
+            // (stacking the same wash again shows as a darker capsule)
+            // instead of falling through to an opaque canvas tile.
+            if color.a >= 1.0 {
+                return UiColor::Explicit(color); // design-lint: Preserve the resolved opaque parent plane.
+            }
             if color.a > 0.0 {
-                return UiColor::Explicit(color); // design-lint: Preserve the resolved parent plane, including authored alpha.
+                return crate::Surface::Transparent.fill();
             }
         }
         parent = world.get::<Parent>(entity).map(|p| p.entity);

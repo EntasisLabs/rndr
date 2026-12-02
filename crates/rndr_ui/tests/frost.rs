@@ -87,7 +87,7 @@ fn split_panes_follow_a_theme_surface_or_stay_clear() {
 }
 
 #[test]
-fn quiet_controls_and_focus_gaps_follow_a_translucent_host() {
+fn quiet_controls_and_focus_gaps_rest_clear_on_a_translucent_host() {
     for appearance in [Appearance::Light, Appearance::Dark] {
         let theme = UiTheme {
             appearance,
@@ -101,14 +101,15 @@ fn quiet_controls_and_focus_gaps_follow_a_translucent_host() {
         props.variant = ButtonVariant::Quiet;
         let button = Button::mount(app.world_mut(), surface.content, UiId(2), props).unwrap();
         app.update();
-        let glass = theme.color(Token::Glass);
+        // The host already paints its wash; a second one would read as a
+        // darker capsule, and a canvas tile would punch through the glass.
         let face = app.world().get::<Parent>(button.label).unwrap().entity;
-        assert_eq!(*app.world().get::<Color>(face).unwrap(), glass);
+        assert_eq!(app.world().get::<Color>(face).unwrap().a, 0.0);
         request_focus(app.world_mut(), button.root);
         app.update();
         let border = app.world().get::<Parent>(face).unwrap().entity;
         let gap = app.world().get::<Parent>(border).unwrap().entity;
-        assert_eq!(*app.world().get::<Color>(gap).unwrap(), glass);
+        assert_eq!(app.world().get::<Color>(gap).unwrap().a, 0.0);
         assert_ne!(
             *app.world().get::<Color>(gap).unwrap(),
             theme.color(Token::Canvas)
