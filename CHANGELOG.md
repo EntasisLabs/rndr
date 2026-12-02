@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Graphs
+
+- `rndr_graph` is a new crate for node-link graphs, not yet published. `ForceLayout` runs headlessly: nodes repel within a grid, links pull toward a rest length weighted by mass, a faint pull stops drift, and it cools to sleep. Positions and pins carry over by id when the graph changes, and while a node is pinned the layout stays warm and links go slack as far as their `while_dragging` share says. `Graph` holds the host's nodes (label, `Shape`, radius, mass, colors, optional seed; `seed_near` places one beside another) and edges (rest length, pull, color, width, dash, `Bend`). `scene` has the edge curve, shape outlines, hit testing and bounds, and `paint_graph` records it all into a canvas, with a glow ring per node, labels that keep their screen size, and everything outside a `Focus` faded back.
+- `GraphView` puts a graph on a `pan_zoom` surface: it steps the layout about 60 times a second from the frame clock, pins a dragged node under the pointer, pans on a drag through empty space, fades in the hovered or selected node's neighborhood, reports double-pressed nodes through `take_activated`, and glides to fit the graph once it first settles (`fit`, `reveal`). The `graph-map` example shows a context map and exports it with `--export`.
+
 ### Pan and zoom surfaces
 
 - `rndr_paint::pan_zoom` is a surface you pan and zoom, pulled out of the canvas editor's view so other painted views (a graph, a map) behave the same. A host keeps a `pan_zoom::Camera` and a `PanZoom` for its `SurfaceSlot`: `PanZoom::take_wheel` at the front of the Input schedule claims the wheel before layout's scroll pass, and `PanZoom::update` applies trackpad pinch and two-finger pan, the wheel (pan, or zoom about the pointer with the primary key) and any `glide_to`, returning the camera, the slot-relative pointer and whether the person moved it. A press on the surface holds the pointer until release; controls laid above the slot keep their presses and wheel (`pan_zoom::covered`). `keep_awake` keeps frames coming while a glide or the host's own animation runs. `glide_at` lands exactly on its ends.

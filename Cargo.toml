@@ -8,6 +8,8 @@ members = [
     "crates/rndr_markdown",
     "crates/rndr_markdown_ui",
     "crates/rndr_chart",
+    "crates/rndr_graph",
+    "examples/graph-map",
     "crates/rndr_liquid_ui",
     "crates/rndr_canvas",
     "crates/rndr_canvas_ui",
@@ -59,6 +61,7 @@ rndr_core = { path = "crates/rndr_core", version = "0.8.0", default-features = f
 rndr-flow = { path = "crates/rndr_flow", version = "0.8.0", default-features = false }
 rndr_liquid = { path = "crates/rndr_liquid", version = "0.8.0" }
 rndr_chart = { path = "crates/rndr_chart", version = "0.8.0" }
+rndr_graph = { path = "crates/rndr_graph", version = "0.8.0" }
 rndr_liquid_ui = { path = "crates/rndr_liquid_ui", version = "0.8.0" }
 rndr_canvas = { path = "crates/rndr_canvas", version = "0.8.0" }
 rndr_canvas_ui = { path = "crates/rndr_canvas_ui", version = "0.8.0" }

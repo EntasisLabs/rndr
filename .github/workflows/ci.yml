@@ -161,7 +161,7 @@ jobs:
         run: cargo test -p rndr_core --features highlight
 
       - name: Build examples and rndr_render
-        run: cargo build -p desktop -p expand -p idle -p overlay -p palette -p terminal -p stream -p two-windows -p titlebar -p lifecycle -p pen-probe -p canvas-scene -p create-view -p chart-gallery -p liquid-view -p canvas-editor -p investigation -p rndr_render
+        run: cargo build -p desktop -p expand -p idle -p overlay -p palette -p terminal -p stream -p two-windows -p titlebar -p lifecycle -p pen-probe -p canvas-scene -p create-view -p chart-gallery -p liquid-view -p canvas-editor -p graph-map -p investigation -p rndr_render
 
       - name: Desktop executable contains its Windows icon group
         if: runner.os == 'Windows'

@@ -1711,6 +1711,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "graph-map"
+version = "0.8.0"
+dependencies = [
+ "rndr_core",
+ "rndr_graph",
+ "rndr_paint",
+ "rndr_render",
+ "rndr_ui",
+]
+
+[[package]]
 name = "gstreamer"
 version = "0.25.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3936,6 +3947,14 @@ dependencies = [
  "tokio",
  "unicode-segmentation",
  "web-time",
+]
+
+[[package]]
+name = "rndr_graph"
+version = "0.8.0"
+dependencies = [
+ "rndr_core",
+ "rndr_paint",
 ]
 
 [[package]]
