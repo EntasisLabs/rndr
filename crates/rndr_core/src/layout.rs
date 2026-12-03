@@ -15,6 +15,7 @@ impl Component for Clip {}
 impl Component for Scroll {}
 impl Component for IgnorePointer {}
 impl Component for PointerPassThrough {}
+impl Component for OwnsDrag {}
 
 /// Main axis children stack along.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -193,6 +194,13 @@ pub struct IgnorePointer;
 /// shows through them.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct PointerPassThrough;
+
+/// A press inside this entity (or its children) is the entity's own
+/// gesture: [`apply_scroll`] does not capture it, so dragging moves what the
+/// entity draws rather than the scroll port around it. A framing preview or
+/// a colour well uses this.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct OwnsDrag;
 
 /// Claims a press so [`apply_scroll`] does not capture that contact.
 ///
@@ -501,6 +509,7 @@ fn apply_pointer_drag(world: &mut World, input: &Input) {
     if input.pointer.pressed {
         let entity = hit_test(world, position[0], position[1]).and_then(|hit| {
             if ancestor_with::<Splitter>(world, hit).is_some()
+                || ancestor_with::<OwnsDrag>(world, hit).is_some()
                 || (input.pointer.button == crate::PointerButton::Left
                     && ancestor_with::<crate::Editor>(world, hit).is_some())
                 || item_drag_claims(world, hit)

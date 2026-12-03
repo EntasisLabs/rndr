@@ -1,8 +1,8 @@
 use rndr_core::{
     apply_scroll, despawn, hit_test, layout_propagate, set_parent, spawn_node, toggle_disclosure,
     App, Axis, Clip, Color, Disclosure, Entity, Focus, Focusable, IgnorePointer, Input, Insets,
-    Layout, NodeSpec, PointerDragOwner, Rect, Scroll, ScrollDrag, Shell, Size, Viewport, World,
-    SCROLL_DRAG_SLOP,
+    Layout, NodeSpec, OwnsDrag, PointerDragOwner, Rect, Scroll, ScrollDrag, Shell, Size, Viewport,
+    World, SCROLL_DRAG_SLOP,
 };
 
 fn px(w: f32, h: f32) -> Layout {
@@ -519,4 +519,29 @@ fn pointer_drag_owner_does_not_capture_the_scrollport() {
     press_drag(&mut world, 10.0, 10.0 - 30.0, false, true);
     assert_eq!(world.get::<Scroll>(port).unwrap().offset[1], 0.0);
     assert!(world.resource::<ScrollDrag>().unwrap().entity.is_none());
+}
+
+#[test]
+fn a_press_inside_an_owns_drag_entity_does_not_scroll_its_port() {
+    let mut world = World::new();
+    world.insert_resource(Viewport::new(100.0, 50.0));
+    world.insert_resource(Input::default());
+    let port = world.spawn((fill_column(), Scroll::default()));
+    let framer = world.spawn((px(100.0, 40.0), OwnsDrag));
+    let inner = world.spawn(px(100.0, 40.0));
+    let rest = world.spawn(px(100.0, 40.0));
+    set_parent(&mut world, framer, port);
+    set_parent(&mut world, inner, framer);
+    set_parent(&mut world, rest, port);
+    layout_propagate(&mut world);
+    // A child of the owner counts as the owner.
+    press_drag(&mut world, 10.0, 10.0, true, true);
+    press_drag(&mut world, 10.0, 10.0 - 30.0, false, true);
+    assert_eq!(world.get::<Scroll>(port).unwrap().offset[1], 0.0);
+    assert!(world.resource::<ScrollDrag>().unwrap().entity.is_none());
+    press_drag(&mut world, 10.0, 10.0 - 30.0, false, false);
+    // Outside it, the same drag scrolls.
+    press_drag(&mut world, 10.0, 45.0, true, true);
+    press_drag(&mut world, 10.0, 15.0, false, true);
+    assert!(world.get::<Scroll>(port).unwrap().offset[1] < 0.0);
 }

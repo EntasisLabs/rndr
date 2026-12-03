@@ -28,6 +28,9 @@
 
 ### Fixes
 
+- A Secondary button on glass or a translucent panel no longer paints an opaque content tile into the material: its face becomes a light wash of text ink (stronger on hover and press) with a one-point stroke. Opaque hosts and high contrast are unchanged.
+- `OwnsDrag` marks an entity whose presses are its own gesture: a scroll port around it no longer captures a drag that starts inside it, as it already did not for splitters and editors.
+
 - Command palette icons no longer clip. A Lucide glyph is set at text size on a text line, taller than the fixed 16-point box it had, so the shaped glyph was cut at its bottom and right edges; it now takes its own size, centered in a well as tall as the line.
 - A variable-height list whose rows fit its viewport no longer reports content a milli-point taller than the viewport, which painted a scroll track on lists that cannot scroll. The slack that holds a scrolled anchor still applies once the list is scrolled.
 - Quiet controls rest clear on glass and where no ancestor paints a surface, instead of as canvas-colored tiles. On glass the material now shows through a resting quiet button, and controls in a band that floats over other panes (a title band) show what is behind them. Hover, press, selection and high contrast are unchanged. A hostless control's focus gap is clear too, so the window behind it separates ring from face.

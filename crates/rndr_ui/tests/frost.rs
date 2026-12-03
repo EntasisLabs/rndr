@@ -256,3 +256,46 @@ fn app_wide_frost_reaches_popovers_that_keep_the_default_chrome() {
     // Reduced transparency stays opaque.
     assert!(blur(Some(24.0), true, default).is_none());
 }
+
+#[test]
+fn bordered_commands_veil_on_glass_and_stay_tiles_on_opaque_planes() {
+    let theme = UiTheme {
+        appearance: Appearance::Dark,
+        ..UiTheme::default()
+    };
+    let (mut app, root) = app(theme.clone());
+    let glass = Surface::Glass
+        .mount(app.world_mut(), root, UiId(1))
+        .unwrap();
+    let props = ButtonProps::new("Secondary", HostIntent::Command(1));
+    let on_glass = Button::mount(app.world_mut(), glass.content, UiId(2), props.clone()).unwrap();
+    let plain = Button::mount(app.world_mut(), root, UiId(3), props).unwrap();
+    app.update();
+    let layers = |app: &App, label: Entity| {
+        let face = app.world().get::<Parent>(label).unwrap().entity;
+        let border = app.world().get::<Parent>(face).unwrap().entity;
+        (face, border)
+    };
+    // On glass: a faint ink wash, no fill ring, and a real stroke.
+    let (face, border) = layers(&app, on_glass.label);
+    let wash = *app.world().get::<Color>(face).unwrap();
+    assert!(wash.a > 0.0 && wash.a < 0.2, "{wash:?}");
+    assert_eq!(app.world().get::<Color>(border).unwrap().a, 0.0);
+    assert_eq!(
+        app.world().get::<Border>(border).map(|b| b.color),
+        Some(theme.color(Token::StrongStroke))
+    );
+    // Off glass nothing changes: the opaque content tile and fill ring.
+    let (face, border) = layers(&app, plain.label);
+    assert_eq!(
+        *app.world().get::<Color>(face).unwrap(),
+        theme.color(Token::Content)
+    );
+    assert!(app.world().get::<Border>(border).is_none());
+    // High contrast keeps explicit boundaries everywhere.
+    app.world_mut().resource_mut::<UiTheme>().unwrap().contrast = Contrast::High;
+    app.update();
+    let (face, border) = layers(&app, on_glass.label);
+    assert_eq!(app.world().get::<Color>(face).unwrap().a, 1.0);
+    assert!(app.world().get::<Border>(border).is_none());
+}
