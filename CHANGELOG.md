@@ -28,6 +28,7 @@
 
 ### Fixes
 
+- Frames cost far less in windows with many controls: tooltips share one hit test per update instead of two each, and component lookups no longer use SipHash.
 - A Secondary button on glass or a translucent panel no longer paints an opaque content tile into the material: its face becomes a light wash of text ink (stronger on hover and press) with a one-point stroke. Opaque hosts and high contrast are unchanged.
 - `OwnsDrag` marks an entity whose presses are its own gesture: a scroll port around it no longer captures a drag that starts inside it, as it already did not for splitters and editors.
 

@@ -3,6 +3,33 @@ use std::collections::HashMap;
 
 use crate::entity::Entity;
 
+type FastMap<K, V> = HashMap<K, V, std::hash::BuildHasherDefault<IdHasher>>;
+
+/// Keys are type and entity ids this process made, so SipHash's protection
+/// against chosen keys buys nothing, and every component read pays for it.
+#[derive(Default)]
+struct IdHasher(u64);
+
+impl std::hash::Hasher for IdHasher {
+    fn finish(&self) -> u64 {
+        self.0 ^ (self.0 >> 32)
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.write_u64(u64::from(b));
+        }
+    }
+
+    fn write_u32(&mut self, n: u32) {
+        self.write_u64(u64::from(n));
+    }
+
+    fn write_u64(&mut self, n: u64) {
+        self.0 = (self.0.rotate_left(5) ^ n).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+}
+
 /// Marker for data that can live on an entity. Not blanket-implemented so tuples stay bundles.
 ///
 /// Every component is `'static + Send + Sync`. [`World`] itself is not
@@ -17,7 +44,7 @@ trait ErasedStore: Send + Sync {
 }
 
 struct Store<T> {
-    map: HashMap<Entity, T>,
+    map: FastMap<Entity, T>,
 }
 
 impl<T: Component> ErasedStore for Store<T> {
@@ -91,10 +118,10 @@ pub struct World {
     generations: Vec<u32>,
     alive: Vec<bool>,
     free: Vec<u32>,
-    stores: HashMap<TypeId, Box<dyn ErasedStore>>,
-    resources: HashMap<TypeId, Box<dyn Any + Send + Sync>>,
+    stores: FastMap<TypeId, Box<dyn ErasedStore>>,
+    resources: FastMap<TypeId, Box<dyn Any + Send + Sync>>,
     /// Main-thread values. Foreground task futures live here, so [`World`] is not `Send`.
-    locals: HashMap<TypeId, Box<dyn Any>>,
+    locals: FastMap<TypeId, Box<dyn Any>>,
 }
 
 impl World {
@@ -135,9 +162,9 @@ impl World {
             generations: Vec::new(),
             alive: Vec::new(),
             free: Vec::new(),
-            stores: HashMap::new(),
-            resources: HashMap::new(),
-            locals: HashMap::new(),
+            stores: FastMap::default(),
+            resources: FastMap::default(),
+            locals: FastMap::default(),
         }
     }
 
@@ -373,7 +400,7 @@ impl World {
     fn store_mut<T: Component>(&mut self) -> &mut Store<T> {
         self.stores.entry(TypeId::of::<T>()).or_insert_with(|| {
             Box::new(Store::<T> {
-                map: HashMap::new(),
+                map: FastMap::default(),
             })
         });
         self.stores

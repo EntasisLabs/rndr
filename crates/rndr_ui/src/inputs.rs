@@ -1855,6 +1855,8 @@ fn drive_tooltips(world: &mut World) {
         .resource::<Focus>()
         .and_then(|focus| focus.entity)
         .filter(|_| crate::style::focus_visible(world));
+    // One walk of the tree answers for every tooltip.
+    let hit = hit_test(world, pointer[0], pointer[1]);
     let targets: Vec<Entity> = world.entities_with::<Tip>();
     for target in targets {
         let Some(mut tip) = world.get::<Tip>(target).cloned() else {
@@ -1865,7 +1867,8 @@ fn drive_tooltips(world: &mut World) {
             world.remove::<Tip>(target);
             continue;
         }
-        let hovered = covers(world, target, pointer) || covers(world, tip.popup, pointer);
+        let hovered =
+            hit.is_some_and(|hit| within(world, target, hit) || within(world, tip.popup, hit));
         let focused = focus.is_some_and(|entity| within(world, target, entity));
         if !hovered && !focused {
             tip.suppressed = false;
