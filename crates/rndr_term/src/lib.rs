@@ -186,6 +186,7 @@ impl Event for BlinkTick {}
 
 struct Slot {
     entity: Entity,
+    scrollback: usize,
     session: Option<Session>,
 }
 
@@ -302,6 +303,7 @@ pub fn open_terminal(
             id,
             Slot {
                 entity,
+                scrollback: options.scrollback,
                 session: Some(session),
             },
         );
@@ -357,6 +359,79 @@ pub fn feed_terminal(world: &mut World, entity: Entity, bytes: &[u8]) -> bool {
     put_session(world, id, session);
     publish_one(world, id);
     true
+}
+
+/// An offline terminal's private history parser. Feed it on the transport thread,
+/// then present it once when the host reaches live output. Dropping it cancels
+/// restoration without changing the visible terminal.
+pub struct TerminalReplay {
+    id: u64,
+    session: Box<Session>,
+}
+
+impl TerminalReplay {
+    /// Start a fresh parser with this offline terminal's dimensions and scrollback.
+    pub fn begin(world: &World, entity: Entity) -> Option<Self> {
+        let id = world.get::<Terminal>(entity)?.id;
+        let slot = world.local::<Sessions>()?.map.get(&id)?;
+        let current = slot.session.as_ref()?;
+        if current.writer_open() {
+            return None;
+        }
+        let session = Session::open(OpenOptions {
+            program: String::new(),
+            args: Vec::new(),
+            cwd: None,
+            scrollback: slot.scrollback,
+            clipboard: String::new(),
+            cell: (current.cell_w, current.cell_h),
+            cols: current.cols,
+            rows: current.rows,
+            offline: true,
+            wake: frame_wake(world),
+        })
+        .ok()?;
+        session.set_restoring(true);
+        Some(Self {
+            id,
+            session: Box::new(session),
+        })
+    }
+
+    /// Parse historical output without painting or delivering terminal side effects.
+    pub fn feed(&mut self, bytes: &[u8]) {
+        self.session.feed(bytes);
+    }
+
+    /// Follow the host viewport while restoring a pane that changed size.
+    pub fn resize(&mut self, cols: u16, rows: u16) {
+        self.session
+            .resize(cols, rows, self.session.cell_w, self.session.cell_h);
+    }
+
+    /// Install the screen, scrollback and parser together, provided the original
+    /// attachment is still open. Subsequent live bytes can finish an escape
+    /// sequence or UTF-8 character begun in the retained output.
+    pub fn present(mut self, world: &mut World, entity: Entity) -> bool {
+        if world.get::<Terminal>(entity).map(|t| t.id) != Some(self.id) {
+            return false;
+        }
+        let Some(mut current) = take_session(world, self.id) else {
+            return false;
+        };
+        self.session
+            .resize(current.cols, current.rows, current.cell_w, current.cell_h);
+        self.session.pin_cell = current.pin_cell;
+        self.session.offline_out.append(&mut current.offline_out);
+        if let Some(clipboard) = world.resource::<Clipboard>() {
+            self.session.prepare_reply(&clipboard.text);
+        }
+        self.session.set_restoring(false);
+        put_session(world, self.id, *self.session);
+        publish_one(world, self.id);
+        frame_wake(world).wake();
+        true
+    }
 }
 
 /// Fit the emulator and its published grid to the entity's current layout rectangle.

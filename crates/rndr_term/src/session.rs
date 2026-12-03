@@ -38,6 +38,16 @@ impl Listener {
 
 impl EventListener for Listener {
     fn send_event(&self, event: Event) {
+        if self.shared.restoring.load(Ordering::Relaxed) {
+            // The title is durable state. Bells, clipboard operations and terminal
+            // replies belong to the original live exchange.
+            match event {
+                Event::Title(title) => lock(&self.shared.notes).title = Some(title),
+                Event::ResetTitle => lock(&self.shared.notes).title = Some(String::new()),
+                _ => {}
+            }
+            return;
+        }
         match event {
             Event::PtyWrite(text) => self.write_reply(&text),
             Event::Title(title) => note(&self.shared, Note::Title(title)),
@@ -95,6 +105,7 @@ struct PendingNotes {
 
 struct Shared {
     input: PtyInput,
+    restoring: AtomicBool,
     frame_pending: AtomicBool,
     notes: Mutex<PendingNotes>,
     eof: AtomicBool,
@@ -205,6 +216,7 @@ impl Session {
         let rows = options.rows.max(1);
         let shared = Arc::new(Shared {
             input: PtyInput::default(),
+            restoring: AtomicBool::new(false),
             frame_pending: AtomicBool::new(false),
             notes: Mutex::default(),
             eof: AtomicBool::new(false),
@@ -405,6 +417,10 @@ impl Session {
         *lock(&self.emulator).term.mode()
     }
 
+    pub(super) fn set_restoring(&self, restoring: bool) {
+        self.shared.restoring.store(restoring, Ordering::Relaxed);
+    }
+
     pub fn writer_open(&self) -> bool {
         self.writer.is_some()
     }
@@ -457,7 +473,7 @@ impl Session {
         }
     }
 
-    fn prepare_reply(&self, clipboard: &str) {
+    pub(super) fn prepare_reply(&self, clipboard: &str) {
         let mut reply = lock(&self.reply);
         clipboard.clone_into(&mut reply.clipboard);
         reply.size = window_size(self.cols, self.rows, self.cell_w, self.cell_h);

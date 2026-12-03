@@ -39,6 +39,50 @@ fn cell(app: &App, entity: rndr_core::Entity, col: usize, row: usize) -> rndr_co
 }
 
 #[test]
+fn replay_preserves_scrollback_and_parser_state_without_repeating_side_effects() {
+    let (mut app, entity) = harness(20, 3);
+    app.world_mut()
+        .resource_mut::<rndr_core::Clipboard>()
+        .unwrap()
+        .text = "keep".into();
+    let mut replay = rndr_term::TerminalReplay::begin(app.world(), entity).unwrap();
+    replay.feed(b"1\r\n2\r\n3\r\n4\r\n5\x07\x1b]52;c;b2xk\x07\x1b[6n\x1b]2;restored\x07\x1b[");
+    app.update();
+    assert_eq!(cell(&app, entity, 0, 0).ch, ' ');
+    assert!(replay.present(app.world_mut(), entity));
+    feed_terminal(app.world_mut(), entity, b"31mX");
+    app.update();
+    assert_eq!(cell(&app, entity, 0, 0).ch, '3');
+    assert_eq!(cell(&app, entity, 1, 2).ch, 'X');
+    assert!(cell(&app, entity, 1, 2).fg.r > 0.7);
+    assert!(take_terminal_bytes(app.world_mut(), entity)
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        app.world().resource::<rndr_core::Clipboard>().unwrap().text,
+        "keep"
+    );
+    let platform = Platform::host();
+    app.world_mut().resource_mut::<Input>().unwrap().push_key(
+        KeyEvent::named(
+            NamedKey::PageUp,
+            Modifiers {
+                shift: true,
+                ..Default::default()
+            },
+        ),
+        platform,
+    );
+    app.update();
+    assert_eq!(cell(&app, entity, 0, 0).ch, '1');
+    feed_terminal(app.world_mut(), entity, b"\x1b[6n");
+    app.update();
+    assert!(!take_terminal_bytes(app.world_mut(), entity)
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
 fn sgr_colors_styles_and_unchanged_rows_are_not_reshaped() {
     let (mut app, entity) = harness(20, 4);
     assert!(feed_terminal(
