@@ -359,6 +359,35 @@ pub fn feed_terminal(world: &mut World, entity: Entity, bytes: &[u8]) -> bool {
     true
 }
 
+/// Fit the emulator and its published grid to the entity's current layout rectangle.
+/// A host with a resizable pane can call this during viewport reconciliation so
+/// paint sees the new cell geometry in the same frame. Returns true on a resize.
+pub fn fit_terminal_to_layout(world: &mut World, entity: Entity) -> bool {
+    let Some(grid) = world.get::<MonoGrid>(entity) else {
+        return false;
+    };
+    let (width, height) = (grid.cell_w, grid.cell_h);
+    let Some((cols, rows)) = world
+        .get::<Rect>(entity)
+        .and_then(|r| fit(*r, width, height))
+    else {
+        return false;
+    };
+    if (cols, rows) == (grid.cols, grid.rows) {
+        return false;
+    }
+    let Some(id) = world.get::<Terminal>(entity).map(|terminal| terminal.id) else {
+        return false;
+    };
+    let Some(mut session) = take_session(world, id) else {
+        return false;
+    };
+    session.resize(cols, rows, width, height);
+    put_session(world, id, session);
+    publish_one(world, id);
+    true
+}
+
 /// Bytes an offline session would have written to the child, then clear them.
 ///
 /// A live session returns an empty buffer: those bytes already went to the PTY.
