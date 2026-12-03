@@ -410,6 +410,24 @@ fn bold_italic_ink_is_heavier_than_italic() {
 }
 
 #[test]
+fn a_bold_glyph_does_not_thicken_the_regular_one_after_it() {
+    let ink = |engine: &ParleyText, weight: u16| {
+        let style = TextStyle {
+            family: "monospace".into(),
+            size: 48.0,
+            weight,
+            ..TextStyle::default()
+        };
+        engine.layout("|", &style, &[], f32::INFINITY).glyphs[0].w
+    };
+    let regular = ink(&bundled(), FONT_WEIGHT_REGULAR);
+    let engine = bundled();
+    let bold = ink(&engine, 700);
+    assert!(bold > regular, "bold {bold} regular {regular}");
+    assert_eq!(ink(&engine, FONT_WEIGHT_REGULAR), regular);
+}
+
+#[test]
 fn engine_in_the_world_is_the_one_paint_uses() {
     let mut app = App::new();
     let engine: Arc<dyn TextEngine> = Arc::new(bundled());
