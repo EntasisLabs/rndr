@@ -1633,6 +1633,15 @@ impl VirtualViewHandle {
     pub fn active(self, w: &World) -> Option<ItemId> {
         w.get::<VirtualView>(self.root).and_then(|v| v.active)
     }
+    /// Scroll to the top and make the first enabled row active, leaving focus alone.
+    pub(crate) fn restart(self, w: &mut World) {
+        if let Some(v) = w.get_mut::<VirtualView>(self.root) {
+            v.active = v.items.iter().find(|i| i.enabled).map(|i| i.id);
+        }
+        if let Some(s) = w.get_mut::<Scroll>(self.root) {
+            s.offset[1] = 0.;
+        }
+    }
 }
 
 #[cfg(test)]

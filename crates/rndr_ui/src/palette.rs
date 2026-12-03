@@ -51,6 +51,8 @@ const LIST_KEY: UiId = UiId(1);
 const ICON_PX: f32 = 16.0;
 /// Lead image or icon well on two-line rows.
 const RICH_LEAD_PX: f32 = 24.0;
+/// One level of [`PaletteCommand::indent`].
+const INDENT_PX: f32 = 16.0;
 /// An icon glyph is set at text size on a text line, so its well is at
 /// least this tall.
 const GLYPH_LINE_PX: f32 = 20.0;
@@ -117,6 +119,9 @@ pub struct PaletteCommand {
     /// Texture id of an image (an avatar, say) drawn in place of the icon,
     /// as for [`ImageView`].
     pub image: Option<u64>,
+    /// Levels the row sits in from the list's edge, for nested results. It
+    /// moves the icon or image, so a row without either ignores it.
+    pub indent: u8,
 }
 
 impl PaletteCommand {
@@ -135,6 +140,7 @@ impl PaletteCommand {
             badge_tone: BadgeTone::Neutral,
             verb: String::new(),
             image: None,
+            indent: 0,
         }
     }
 }
@@ -298,11 +304,13 @@ struct Shown {
     badge_tone: BadgeTone,
     verb: String,
     image: Option<u64>,
+    indent: u8,
 }
 
 #[derive(Clone, Copy)]
 struct Parts {
     lead: Entity,
+    spacer: Entity,
     icon: Entity,
     image: Entity,
     text: Entity,
@@ -334,6 +342,8 @@ struct PaletteState {
     filter: String,
     mode: Option<char>,
     epoch: u64,
+    /// Epoch whose results the list last started from the top.
+    answered: u64,
     defer_escape: bool,
     suspended: bool,
     header: Entity,
@@ -449,6 +459,8 @@ impl CommandPalette {
             },
         );
         world.insert(field, crate::style::UseInputRadius);
+        // The focus ring marks the field; its fill stays the theme's.
+        world.insert(field, rndr_core::ResolvedColor);
         rndr_core::set_parent(world, field, root);
         let header = world.spawn((
             Layout {
@@ -566,6 +578,7 @@ impl CommandPalette {
                 filter: String::new(),
                 mode: None,
                 epoch: 0,
+                answered: 0,
                 defer_escape: false,
                 suspended: false,
                 header,
@@ -627,6 +640,17 @@ impl PaletteHandle {
         VirtualViewHandle { root: self.list }
             .active(world)
             .filter(|id| !is_section(*id))
+    }
+
+    /// Scroll the results to the top and make the first command active. The
+    /// palette does this itself for each new query; a host that shows other
+    /// results for the same text, such as another scope, calls it after them.
+    pub fn activate_first(self, world: &mut World) {
+        let list = VirtualViewHandle { root: self.list };
+        list.restart(world);
+        if let Some(id) = list.active(world) {
+            let _ = list.select(world, Some(id));
+        }
     }
 
     /// `true` while the host has not resolved the current async epoch.
@@ -1247,6 +1271,13 @@ fn rebuild(world: &mut World, root: Entity) -> Result<(), UiError> {
             focus_owner: Some(state.field),
         },
     );
+    // A new query starts from its best match, not the row the last one left.
+    if let Some(state) = world.get_mut::<PaletteState>(root) {
+        if !state.loading && state.answered != state.epoch {
+            state.answered = state.epoch;
+            VirtualViewHandle { root: list }.restart(world);
+        }
+    }
     let active = VirtualViewHandle { root: list }
         .active(world)
         .filter(|id| !is_section(*id));
@@ -1359,6 +1390,7 @@ fn layout_rows(state: &PaletteParts) -> (Vec<Item>, HashMap<ItemId, Shown>) {
                 badge_tone: row.command.badge_tone,
                 verb: row.command.verb.trim().to_string(),
                 image: row.command.image,
+                indent: row.command.indent,
             },
         );
     }
@@ -1602,10 +1634,29 @@ fn compose_row(world: &mut World, slot: crate::collections::RowSlot, item: &Item
     let rich = world
         .get::<PaletteState>(root)
         .is_some_and(|state| state.props.subtitle_row_height.is_some());
+    // Beside two lines, a one-line hint centers on the row as badges do.
+    if rich {
+        for hint in [parts.verb, parts.shortcut] {
+            if let Some(layout) = world.get_mut::<Layout>(hint) {
+                layout.height = Size::Hug;
+            }
+            world.insert(
+                hint,
+                rndr_core::LabelBox {
+                    inset_x: TEXT_ORIGIN_X,
+                    ..rndr_core::LabelBox::CONTENT
+                },
+            );
+        }
+    }
     let lead_px = if rich { RICH_LEAD_PX } else { ICON_PX };
     let well_height = lead_px.max(GLYPH_LINE_PX);
+    let before = TEXT_ORIGIN_X + f32::from(shown.indent) * INDENT_PX;
+    if let Some(layout) = world.get_mut::<Layout>(parts.spacer) {
+        layout.width = Size::Px(before);
+    }
     if let Some(layout) = world.get_mut::<Layout>(parts.lead) {
-        layout.width = Size::Px(TEXT_ORIGIN_X + lead_px);
+        layout.width = Size::Px(before + lead_px);
         layout.height = Size::Px(well_height);
     }
     if let Some(well) = world.get::<rndr_core::Parent>(parts.icon).map(|p| p.entity) {
@@ -1945,6 +1996,7 @@ fn ensure_parts(world: &mut World, content: Entity) -> Parts {
     rndr_core::set_parent(world, header, content);
     let parts = Parts {
         lead,
+        spacer,
         icon,
         image,
         text,

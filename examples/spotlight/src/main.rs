@@ -46,6 +46,8 @@ struct Spotlight {
     lens_bar: Option<Entity>,
     /// The command the preview shows.
     previewing: Option<ItemId>,
+    /// The launcher has opened itself once.
+    launched: bool,
 }
 
 struct Entry {
@@ -259,6 +261,7 @@ fn sync_lens(world: &mut World) {
         let _ = palette.set_body(world, PaletteBody::Custom);
     } else {
         let _ = palette.set_commands(world, &catalog(lens));
+        palette.activate_first(world);
         let _ = palette.set_body(world, PaletteBody::Results);
     }
     if let Some(s) = world.resource_mut::<Spotlight>() {
@@ -334,6 +337,9 @@ fn update(world: &mut World) {
         });
     if let (Some(lens), Some(s)) = (picked, world.resource_mut::<Spotlight>()) {
         s.lens = lens;
+        // A click focused the lens; typing belongs to the field.
+        let field = s.palette.field;
+        rndr_core::request_focus(world, field);
     }
     for hit in events::<PaletteActivated>(world).to_vec() {
         if let Some(entry) = CATALOG.iter().find(|e| e.id == hit.id.0) {
@@ -480,6 +486,7 @@ fn app(lens: usize) -> App {
         shown_lens: None,
         lens_bar: None,
         previewing: None,
+        launched: false,
     });
     app.add_system(Schedule::Update, update);
     app
@@ -510,6 +517,20 @@ fn export(path: &str, lens: usize) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+fn live(lens: usize) -> App {
+    let mut app = app(lens);
+    app.add_system(Schedule::Update, |world: &mut World| {
+        // Open once at launch; after that Ctrl+K (Cmd+K) does.
+        let first = world
+            .resource_mut::<Spotlight>()
+            .and_then(|s| (!std::mem::replace(&mut s.launched, true)).then_some(s.palette));
+        if let Some(palette) = first {
+            palette.open(world);
+        }
+    });
+    app
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let lens = if args.iter().any(|a| a == "--activity") {
@@ -528,18 +549,7 @@ fn main() {
         }
         return;
     }
-    let mut app = app(lens);
-    app.add_system(Schedule::Update, |world: &mut World| {
-        // Open once the window has laid out the anchor.
-        if let Some(s) = world.resource_mut::<Spotlight>() {
-            if s.shown_lens.is_some() && s.lens_bar.is_some() && s.previewing.is_none() {
-                let palette = s.palette;
-                if !palette.is_open(world) {
-                    palette.open(world);
-                }
-            }
-        }
-    });
+    let mut app = live(lens);
     app.world_mut().insert_resource(WindowConfig {
         title: "Spotlight".into(),
         size: LogicalSize {
@@ -549,4 +559,39 @@ fn main() {
         ..WindowConfig::default()
     });
     rndr_render::run(app);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rndr_core::{Input, Modifiers};
+
+    fn press(app: &mut App, key: NamedKey) {
+        app.world_mut().resource_mut::<Input>().unwrap().keys =
+            vec![KeyEvent::named(key, Modifiers::default())];
+        rndr_paint::frame(app);
+        app.world_mut()
+            .resource_mut::<Input>()
+            .unwrap()
+            .keys
+            .clear();
+        rndr_paint::frame(app);
+    }
+
+    #[test]
+    fn opens_once_at_launch_and_stays_dismissed() {
+        for lens in [0, ACTIVITY] {
+            let mut app = live(lens);
+            for _ in 0..4 {
+                rndr_paint::frame(&mut app);
+            }
+            let palette = app.world().resource::<Spotlight>().unwrap().palette;
+            assert!(palette.is_open(app.world()), "lens {lens} did not open");
+            press(&mut app, NamedKey::Escape);
+            for _ in 0..4 {
+                rndr_paint::frame(&mut app);
+            }
+            assert!(!palette.is_open(app.world()), "lens {lens} reopened");
+        }
+    }
 }

@@ -662,3 +662,41 @@ fn icon_glyphs_sit_whole_inside_their_well() {
         );
     }
 }
+
+#[test]
+fn a_new_query_starts_from_its_best_match() {
+    let (mut sim, _, palette) = open_palette(&commands());
+    press(&mut sim, NamedKey::End);
+    assert_eq!(palette.active(sim.world()), Some(ItemId(3)));
+    // "Open settings" still matches, but "Search memory" now leads.
+    type_text(&mut sim, "s");
+    assert_eq!(palette.active(sim.world()), Some(ItemId(1)));
+    press(&mut sim, NamedKey::End);
+    assert_eq!(palette.active(sim.world()), Some(ItemId(3)));
+    palette.activate_first(sim.world());
+    assert_eq!(palette.active(sim.world()), Some(ItemId(1)));
+}
+
+#[test]
+fn an_indented_row_moves_in_with_its_icon_and_title() {
+    let mut rows = rich_commands();
+    let mut inner = rows[1].clone();
+    inner.id = ItemId(3);
+    inner.indent = 2;
+    rows.push(inner);
+    let mut props = PaletteProps::new("Spotlight");
+    props.subtitle_row_height = Some(48.0);
+    let (sim, _, palette) = mount_with(props, &rows);
+    let world = sim.app.world();
+    let x = |id: u64, text: &str| {
+        let row = VirtualViewHandle { root: palette.list }
+            .row(world, ItemId(id))
+            .unwrap();
+        let label = row_label(world, row.content, text).unwrap();
+        world.get::<Rect>(label).unwrap().x
+    };
+    let icon = Icon::Play.scalar().to_string();
+    for text in [icon.as_str(), "Run nightly sync"] {
+        assert!((x(3, text) - x(2, text) - 32.0).abs() < 0.01, "{text:?}");
+    }
+}

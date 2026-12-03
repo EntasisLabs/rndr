@@ -19,6 +19,8 @@
 - `PaletteProps::placement` can be `PalettePlacement::Centered`: a launcher across the window near the top, over a dialog's dimmed backdrop.
 - `PaletteHandle` has three host containers: `header` between the field and the results (shown while it has a visible child), `detail` beside the list (`PaletteProps::detail_width`), and `body`, which `set_body(PaletteBody::Custom)` shows in place of the results while the field keeps focus and typing. The combobox then controls the body.
 - `PaletteHandle::set_keys` installs a host key hook that sees the field's keys first, Escape and Tab included; declined keys go on to the palette and popup as before.
+- `PaletteCommand::indent` sets a row in from the edge, so results can nest.
+- A new query starts from its first match, scrolled to the top. The row that was active before typing used to stay active while it still matched, so Enter could run something other than the best match. `PaletteHandle::activate_first` does the same for hosts that show other results for the same text.
 - `PaletteCommand`, `PaletteProps` and `PaletteHandle` have new public fields. Code that builds them with struct literals needs the new fields; `PaletteCommand::new` and `PaletteProps::new` fill them.
 
 ### Accessibility
@@ -32,6 +34,7 @@
 - A Secondary button on glass or a translucent panel no longer paints an opaque content tile into the material: its face becomes a light wash of text ink (stronger on hover and press) with a one-point stroke. Opaque hosts and high contrast are unchanged.
 - `OwnsDrag` marks an entity whose presses are its own gesture: a scroll port around it no longer captures a drag that starts inside it, as it already did not for splitters and editors.
 
+- A focused command palette field keeps its theme fill instead of washing out to grey in dark appearances.
 - Command palette icons no longer clip. A Lucide glyph is set at text size on a text line, taller than the fixed 16-point box it had, so the shaped glyph was cut at its bottom and right edges; it now takes its own size, centered in a well as tall as the line.
 - A variable-height list whose rows fit its viewport no longer reports content a milli-point taller than the viewport, which painted a scroll track on lists that cannot scroll. The slack that holds a scrolled anchor still applies once the list is scrolled.
 - Quiet controls rest clear on glass and where no ancestor paints a surface, instead of as canvas-colored tiles. On glass the material now shows through a resting quiet button, and controls in a band that floats over other panes (a title band) show what is behind them. Hover, press, selection and high contrast are unchanged. A hostless control's focus gap is clear too, so the window behind it separates ring from face.

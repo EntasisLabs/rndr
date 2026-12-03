@@ -34,6 +34,9 @@ Focus stays on the field. Arrow, Page Up, Page Down, Home, and End move the
 active command and reveal it. Enter activates it and does not close the
 palette. The host decides what activation means.
 
+Each new query starts from its first match. A host that shows other results for
+the same text, such as another scope, calls `activate_first` after them.
+
 `PaletteActivated` for Enter is visible to Update on that frame. A pointer
 double-click also activates. That event is observed in Update, so
 `PaletteActivated` for the click is visible on the following frame.
@@ -85,7 +88,8 @@ are not activated.
 
 A command can also carry an `image` (a texture id, drawn round in place of the
 icon), a `badge` with a `BadgeTone`, and a `verb`. The active row shows
-"↵ Verb" in place of its shortcut. A `subtitle` shows as a second line only
+"↵ Verb" in place of its shortcut. `indent` sets a row's icon or image in from
+the edge, for nested results; the host decides which rows are on show. A `subtitle` shows as a second line only
 when `PaletteProps::subtitle_row_height` is set. That switches the list to the
 variable-height mount, so rows with a subtitle take that height and the rest
 keep `row_height`. The choice is fixed at the first mount. The description
