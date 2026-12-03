@@ -469,3 +469,59 @@ fn sleep_args() -> Vec<String> {
         vec!["30".into()]
     }
 }
+
+#[test]
+fn a_palette_themes_unset_colors_and_programs_still_win() {
+    let (mut app, entity) = harness(20, 3);
+    let rgb = |r: f32, g: f32, b: f32| Color::rgb(r, g, b);
+    let mut palette = rndr_term::TerminalPalette {
+        foreground: rgb(0.9, 0.9, 0.8),
+        background: rgb(0.1, 0.1, 0.2),
+        ..Default::default()
+    };
+    palette.ansi[1] = rgb(0.8, 0.3, 0.4);
+    palette.ansi[12] = rgb(0.4, 0.5, 1.0);
+    app.world_mut().insert_resource(palette);
+    feed_terminal(
+        app.world_mut(),
+        entity,
+        b"P\x1b[31mR\x1b[0m\x1b[38;5;12mB\x1b[0m\x1b[38;2;1;2;3mT",
+    );
+    app.update();
+    let plain = cell(&app, entity, 0, 0);
+    assert_eq!(
+        (plain.fg, plain.bg),
+        (palette.foreground, palette.background)
+    );
+    assert_eq!(cell(&app, entity, 1, 0).fg, palette.ansi[1]);
+    assert_eq!(cell(&app, entity, 2, 0).fg, palette.ansi[12]);
+    // An explicit color is the program's own.
+    let spec = cell(&app, entity, 3, 0).fg;
+    assert!(spec.r < 0.01 && spec.b < 0.02, "{spec:?}");
+    // Default-background cells are left to the entity's fill.
+    let grid = app.world().get::<MonoGrid>(entity).unwrap();
+    assert_eq!(grid.default_bg, palette.background);
+    assert_eq!(cell(&app, entity, 10, 1).bg, palette.background);
+
+    // A program that sets a color wins over the palette until it resets it.
+    feed_terminal(
+        app.world_mut(),
+        entity,
+        b"\r\n\x1b]4;1;rgb:00/ff/00\x07\x1b[31mG",
+    );
+    app.update();
+    let set = cell(&app, entity, 0, 1).fg;
+    assert!(set.g > 0.99 && set.r < 0.01, "{set:?}");
+    feed_terminal(app.world_mut(), entity, b"\x1b]104;1\x07");
+    app.update();
+    assert_eq!(cell(&app, entity, 0, 1).fg, palette.ansi[1]);
+
+    // Programs asking for the background (to pick a light or dark scheme)
+    // hear the palette's.
+    take_terminal_bytes(app.world_mut(), entity);
+    feed_terminal(app.world_mut(), entity, b"\x1b]11;?\x07");
+    app.update();
+    let reply = take_terminal_bytes(app.world_mut(), entity).unwrap();
+    let reply = String::from_utf8_lossy(&reply);
+    assert!(reply.contains("rgb:1a1a/1a1a/3333"), "{reply}");
+}

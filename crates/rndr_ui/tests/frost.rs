@@ -221,3 +221,38 @@ fn menus_palette_and_popovers_use_the_overlay_radius_and_optional_frost() {
     );
     assert!(app.world().get::<BackdropBlur>(toast.root).is_some());
 }
+
+#[test]
+fn app_wide_frost_reaches_popovers_that_keep_the_default_chrome() {
+    // One menu per app: opening another replaces the first.
+    let blur = |frost: Option<f32>, reduced: bool, chrome: OverlayChrome| {
+        let (mut app, root) = app(UiTheme::default());
+        let anchor = app.world_mut().spawn((Layout::column(), Focusable));
+        set_parent(app.world_mut(), anchor, root);
+        if let Some(sigma) = frost {
+            app.world_mut().insert_resource(OverlayFrost(sigma));
+        }
+        if reduced {
+            app.world_mut().insert_resource(Transparency::Reduced);
+        }
+        let entries = [MenuEntry::from(MenuItem::new(1, "Frosted"))];
+        let menu =
+            open_menu_with(app.world_mut(), anchor, MenuAt::Below, &entries, chrome).unwrap();
+        app.update();
+        app.world()
+            .get::<BackdropBlur>(menu.root)
+            .map(|b| b.sigma())
+    };
+    let default = OverlayChrome::default();
+    assert!(blur(None, false, default).is_none());
+    let frosted = blur(Some(24.0), false, default).unwrap();
+    assert!(frosted > 0.0);
+    // A popover's own choice wins.
+    let own = OverlayChrome {
+        blur: Some(4.0),
+        shadow: true,
+    };
+    assert!(blur(Some(24.0), false, own).unwrap() < frosted);
+    // Reduced transparency stays opaque.
+    assert!(blur(Some(24.0), true, default).is_none());
+}

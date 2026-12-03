@@ -34,12 +34,68 @@ const ANSI16: [[u8; 3]; 16] = [
     [255, 255, 255],
 ];
 
-/// Copy `term`'s viewport into `grid`.
+/// The colors a terminal shows wherever the program has not set its own:
+/// default text, background and cursor, and the sixteen ANSI colors that
+/// indexed colors 0–15 and the named colors map to. Insert one as a world
+/// resource to theme every terminal; absent, the classic xterm colors on
+/// [`rndr_core::tokens::MONO_SURFACE`] are used. Programs that set colors
+/// with OSC 4, 10, 11 or 12 still win until they reset them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TerminalPalette {
+    /// Default text.
+    pub foreground: Color,
+    /// Default background. Cells on it are not painted, so the terminal
+    /// entity's own fill (which [`crate::open_terminal`] sets to this color)
+    /// shows through them.
+    pub background: Color,
+    /// Cursor.
+    pub cursor: Color,
+    /// Black, red, green, yellow, blue, magenta, cyan, white, then the
+    /// bright eight.
+    pub ansi: [Color; 16],
+}
+
+impl Default for TerminalPalette {
+    fn default() -> Self {
+        Self {
+            foreground: default_fg(),
+            background: default_bg(),
+            cursor: default_fg(),
+            ansi: ANSI16.map(from_channels),
+        }
+    }
+}
+
+impl TerminalPalette {
+    /// The color an OSC query reports for `index` when the program has not
+    /// set it: 0–255 indexed, 256 foreground, 257 background, 258 cursor.
+    pub(crate) fn report(&self, index: usize) -> Rgb {
+        let color = match index {
+            0..=15 => self.ansi[index],
+            16..=255 => from_channels(indexed(index as u8)),
+            256 => self.foreground,
+            257 => self.background,
+            258 => self.cursor,
+            _ => return Rgb { r: 0, g: 0, b: 0 },
+        };
+        let channel = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+        Rgb {
+            r: channel(color.r),
+            g: channel(color.g),
+            b: channel(color.b),
+        }
+    }
+}
+
+/// Copy `term`'s viewport into `grid`, resolving unset colors from `palette`.
 ///
 /// Row generations change only where the cells changed. Cursor and selection
 /// are replaced every call.
-pub fn publish(term: &mut Term<Listener>, grid: &mut MonoGrid) {
-    let view = snapshot(term);
+pub fn publish(term: &mut Term<Listener>, grid: &mut MonoGrid, palette: &TerminalPalette) {
+    if grid.default_bg != palette.background {
+        grid.default_bg = palette.background;
+    }
+    let view = snapshot(term, palette);
     if grid.cols as usize != view.cols || grid.rows as usize != view.rows {
         grid.resize(view.cols as u16, view.rows as u16);
     }
@@ -66,7 +122,7 @@ struct View {
     selection: Vec<MonoBand>,
 }
 
-fn snapshot(term: &Term<Listener>) -> View {
+fn snapshot(term: &Term<Listener>, palette: &TerminalPalette) -> View {
     let content = term.renderable_content();
     let cols = term.columns();
     let rows = term.screen_lines();
@@ -74,12 +130,15 @@ fn snapshot(term: &Term<Listener>) -> View {
     let offset = content.display_offset;
     let mut cells = Vec::with_capacity(cols * rows);
     for indexed in content.display_iter {
-        cells.push(convert_cell(indexed.cell, content.colors));
+        cells.push(convert_cell(indexed.cell, content.colors, palette));
     }
     if cells.len() != cols * rows {
-        cells.resize(cols * rows, MonoCell::blank(default_fg(), default_bg()));
+        cells.resize(
+            cols * rows,
+            MonoCell::blank(palette.foreground, palette.background),
+        );
     }
-    let cursor = cursor_of(term, cursor, offset, &cells, cols);
+    let cursor = cursor_of(term, cursor, offset, &cells, cols, palette);
     let selection = selection_of(term, cols, rows);
     View {
         cols,
@@ -93,9 +152,10 @@ fn snapshot(term: &Term<Listener>) -> View {
 fn convert_cell(
     cell: &alacritty_terminal::term::cell::Cell,
     colors: &alacritty_terminal::term::color::Colors,
+    palette: &TerminalPalette,
 ) -> MonoCell {
-    let mut fg = resolve(cell.fg, colors, true);
-    let mut bg = resolve(cell.bg, colors, false);
+    let mut fg = resolve(cell.fg, colors, true, palette);
+    let mut bg = resolve(cell.bg, colors, false, palette);
     if cell.flags.contains(Flags::DIM) {
         fg = scale(fg, 0.67);
     }
@@ -108,7 +168,7 @@ fn convert_cell(
     let hidden = cell.flags.contains(Flags::HIDDEN) || spacer;
     let underline_color = match cell.underline_color() {
         Some(color) => {
-            let mut resolved = resolve(color, colors, true);
+            let mut resolved = resolve(color, colors, true, palette);
             if cell.flags.contains(Flags::DIM) {
                 resolved = scale(resolved, 0.67);
             }
@@ -170,6 +230,7 @@ fn cursor_of(
     offset: usize,
     cells: &[MonoCell],
     cols: usize,
+    palette: &TerminalPalette,
 ) -> Option<MonoCursor> {
     if !term.mode().contains(TermMode::SHOW_CURSOR) {
         return None;
@@ -189,13 +250,13 @@ fn cursor_of(
     let cell = cells.get(row * cols + col);
     let (color, ink) = match shape {
         MonoCursorShape::Block => {
-            let fg = cell.map(|cell| cell.fg).unwrap_or_else(default_fg);
-            let bg = cell.map(|cell| cell.bg).unwrap_or_else(default_bg);
+            let fg = cell.map_or(palette.cursor, |cell| cell.fg);
+            let bg = cell.map_or(palette.background, |cell| cell.bg);
             (fg, bg)
         }
         _ => (
-            cell.map(|cell| cell.fg).unwrap_or_else(default_fg),
-            default_fg(),
+            cell.map_or(palette.cursor, |cell| cell.fg),
+            palette.foreground,
         ),
     };
     Some(MonoCursor {
@@ -297,12 +358,15 @@ fn resolve(
     color: AnsiColor,
     colors: &alacritty_terminal::term::color::Colors,
     foreground: bool,
+    palette: &TerminalPalette,
 ) -> Color {
     match color {
         AnsiColor::Spec(rgb) => from_rgb(rgb),
         AnsiColor::Indexed(index) => {
             if let Some(rgb) = color_slot(colors, index as usize) {
                 from_rgb(rgb)
+            } else if index < 16 {
+                palette.ansi[index as usize]
             } else {
                 from_channels(indexed(index))
             }
@@ -311,31 +375,32 @@ fn resolve(
             if let Some(rgb) = colors[named] {
                 return from_rgb(rgb);
             }
+            let ansi = |i: usize| palette.ansi[i];
             match named {
-                NamedColor::Foreground => default_fg(),
-                NamedColor::Background => default_bg(),
-                NamedColor::Cursor => default_fg(),
-                NamedColor::Black => from_channels(ANSI16[0]),
-                NamedColor::Red => from_channels(ANSI16[1]),
-                NamedColor::Green => from_channels(ANSI16[2]),
-                NamedColor::Yellow => from_channels(ANSI16[3]),
-                NamedColor::Blue => from_channels(ANSI16[4]),
-                NamedColor::Magenta => from_channels(ANSI16[5]),
-                NamedColor::Cyan => from_channels(ANSI16[6]),
-                NamedColor::White => from_channels(ANSI16[7]),
-                NamedColor::BrightBlack => from_channels(ANSI16[8]),
-                NamedColor::BrightRed => from_channels(ANSI16[9]),
-                NamedColor::BrightGreen => from_channels(ANSI16[10]),
-                NamedColor::BrightYellow => from_channels(ANSI16[11]),
-                NamedColor::BrightBlue => from_channels(ANSI16[12]),
-                NamedColor::BrightMagenta => from_channels(ANSI16[13]),
-                NamedColor::BrightCyan => from_channels(ANSI16[14]),
-                NamedColor::BrightWhite => from_channels(ANSI16[15]),
+                NamedColor::Foreground => palette.foreground,
+                NamedColor::Background => palette.background,
+                NamedColor::Cursor => palette.cursor,
+                NamedColor::Black => ansi(0),
+                NamedColor::Red => ansi(1),
+                NamedColor::Green => ansi(2),
+                NamedColor::Yellow => ansi(3),
+                NamedColor::Blue => ansi(4),
+                NamedColor::Magenta => ansi(5),
+                NamedColor::Cyan => ansi(6),
+                NamedColor::White => ansi(7),
+                NamedColor::BrightBlack => ansi(8),
+                NamedColor::BrightRed => ansi(9),
+                NamedColor::BrightGreen => ansi(10),
+                NamedColor::BrightYellow => ansi(11),
+                NamedColor::BrightBlue => ansi(12),
+                NamedColor::BrightMagenta => ansi(13),
+                NamedColor::BrightCyan => ansi(14),
+                NamedColor::BrightWhite => ansi(15),
                 _ => {
                     if foreground {
-                        default_fg()
+                        palette.foreground
                     } else {
-                        default_bg()
+                        palette.background
                     }
                 }
             }

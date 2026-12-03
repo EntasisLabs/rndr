@@ -58,8 +58,9 @@ pub use desktop::{
 pub use overlays::{Dialog, OverlayClosed, OverlayHandle, Popover};
 use rndr_core::{App, Layout, Plugin, Schedule, Size};
 pub use style::{
-    detach_style, resolve_styles, Corner, Elevation, InteractionMotion, OverlayChrome, RadiusRole,
-    RadiusScale, SurfaceAppearance, Transparency, UiColor, UiRecipe, UiStyle,
+    detach_style, resolve_styles, Corner, Elevation, InteractionMotion, OverlayChrome,
+    OverlayFrost, RadiusRole, RadiusScale, SurfaceAppearance, Transparency, UiColor, UiRecipe,
+    UiStyle,
 };
 pub use surfaces::{
     separator, text, vertical_separator, Callout, Card, Feedback, Surface, UiError, UiHandle, UiId,

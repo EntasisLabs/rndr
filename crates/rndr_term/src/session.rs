@@ -71,11 +71,12 @@ struct Reply {
     size: WindowSize,
     clipboard: String,
     colors: Colors,
+    palette: screen::TerminalPalette,
 }
 
 impl Reply {
     fn color(&self, index: usize) -> Rgb {
-        screen::color_slot(&self.colors, index).unwrap_or(Rgb { r: 0, g: 0, b: 0 })
+        screen::color_slot(&self.colors, index).unwrap_or_else(|| self.palette.report(index))
     }
 }
 
@@ -214,6 +215,7 @@ impl Session {
             size: window_size(cols, rows, cell_w, cell_h),
             clipboard: options.clipboard,
             colors: Colors::default(),
+            palette: screen::TerminalPalette::default(),
         }));
         let listener = Listener {
             shared: Arc::clone(&shared),
@@ -374,10 +376,14 @@ impl Session {
         lock(&self.emulator).feed(bytes);
     }
 
-    pub fn publish(&mut self, grid: &mut rndr_core::MonoGrid) {
+    pub fn publish(&mut self, grid: &mut rndr_core::MonoGrid, palette: &screen::TerminalPalette) {
         let mut emulator = lock(&self.emulator);
         self.cursor_blinks = emulator.term.cursor_style().blinking;
-        screen::publish(&mut emulator.term, grid);
+        screen::publish(&mut emulator.term, grid, palette);
+        let mut reply = lock(&self.reply);
+        if reply.palette != *palette {
+            reply.palette = *palette;
+        }
     }
 
     pub fn pump(&mut self, clipboard: &str) -> Pump {
@@ -644,7 +650,7 @@ mod tests {
             session.emulator.clone(),
         );
         let mut grid = rndr_core::MonoGrid::blank(20, 5, 8., 16.);
-        session.publish(&mut grid);
+        session.publish(&mut grid, &screen::TerminalPalette::default());
         assert_eq!(
             grid.cells[..4]
                 .iter()

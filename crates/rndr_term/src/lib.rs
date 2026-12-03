@@ -20,6 +20,8 @@ mod encode;
 mod screen;
 mod session;
 
+pub use screen::TerminalPalette;
+
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -287,7 +289,11 @@ pub fn open_terminal(
     session.pin_cell = pin_cell;
     let mut grid = MonoGrid::blank(cols, rows, cell_w, cell_h);
     grid.font = style;
-    grid.default_bg = screen::default_bg();
+    let palette = world
+        .resource::<TerminalPalette>()
+        .copied()
+        .unwrap_or_default();
+    grid.default_bg = palette.background;
     let id = {
         let store = world.local_mut::<Sessions>().expect("sessions");
         let id = store.next;
@@ -303,7 +309,7 @@ pub fn open_terminal(
     };
     world.insert(entity, Terminal { id });
     world.insert(entity, grid);
-    world.insert(entity, screen::default_bg());
+    world.insert(entity, palette.background);
     if !world.has::<Layout>(entity) {
         world.insert(
             entity,
@@ -652,6 +658,10 @@ fn apply_pointer(world: &mut World, entity: Entity, input: &Input, inside: bool)
 }
 
 fn publish_one(world: &mut World, id: u64) {
+    let palette = world
+        .resource::<TerminalPalette>()
+        .copied()
+        .unwrap_or_default();
     let Some(mut session) = take_session(world, id) else {
         return;
     };
@@ -673,7 +683,7 @@ fn publish_one(world: &mut World, id: u64) {
                 *gen = gen.wrapping_add(1);
             }
         }
-        session.publish(grid);
+        session.publish(grid, &palette);
     }
     let phase = world.local::<Sessions>().is_none_or(|store| store.phase);
     if session.cursor_blinks && !phase {
