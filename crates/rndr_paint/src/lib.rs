@@ -157,6 +157,9 @@ pub enum QuadKind {
         /// The element's own box. An outer shadow is hidden inside it; an
         /// inset shadow paints only inside it.
         element: Rect,
+        /// Corner radii of `element`, which a spread leaves as they are while
+        /// it grows or shrinks those of `shape`.
+        element_corners: [f32; 4],
         /// Gaussian standard deviation in points.
         sigma: f32,
         /// Darken inside the quad's box instead of outside `shape`.
@@ -2379,6 +2382,7 @@ fn decor_quads(
                     QuadKind::Shadow {
                         shape,
                         element: rect,
+                        element_corners: radii,
                         sigma,
                         inset: true,
                     },
@@ -2400,6 +2404,7 @@ fn decor_quads(
                     QuadKind::Shadow {
                         shape,
                         element: rect,
+                        element_corners: radii,
                         sigma,
                         inset: false,
                     },

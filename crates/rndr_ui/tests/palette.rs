@@ -209,6 +209,12 @@ fn prefix_mode_sections_icons_and_shortcuts() {
         .row(sim.app.world(), ItemId(1 << 63))
         .expect("memory section");
     assert!(row_label(sim.app.world(), memory.content, "Memory").is_some());
+    // The heading sits on the palette's own face. A second coat of a
+    // translucent overlay would show as a band.
+    assert_eq!(
+        sim.app.world().get::<Color>(memory.root).map(|c| c.a),
+        Some(0.0)
+    );
     let search = handle.row(sim.app.world(), ItemId(1)).unwrap();
     assert!(row_label(
         sim.app.world(),

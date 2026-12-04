@@ -1582,7 +1582,7 @@ fn compose_row(world: &mut World, slot: crate::collections::RowSlot, item: &Item
         world.insert(
             slot.root,
             UiStyle {
-                background: Some(Token::Overlay.into()),
+                background: Some(crate::UiColor::Explicit(rndr_core::Color::TRANSPARENT)), // design-lint: Reveal the palette's own face behind the heading.
                 foreground: Some(Token::Secondary.into()),
                 ..UiStyle::default()
             },

@@ -85,6 +85,7 @@ fn decorations_paint_shadow_fill_gradient_inset_then_ring() {
             element,
             sigma,
             inset: false,
+            ..
         } => {
             assert_eq!(sigma, 4.0, "blur is 2 sigma");
             assert_eq!((shape.y, element.y), (4.0, 0.0));
