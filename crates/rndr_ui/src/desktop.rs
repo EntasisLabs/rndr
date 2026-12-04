@@ -5,6 +5,7 @@ mod calendar;
 mod color_picker;
 mod combo;
 mod composer;
+mod conversation;
 mod display;
 mod image_zoom;
 mod previews;
@@ -43,6 +44,8 @@ pub use color_picker::{
 };
 pub(crate) use composer::sync as composer_sync;
 pub use composer::{Composer, ComposerHandle, ComposerSubmitted};
+pub(crate) use conversation::sync as conversation_sync;
+pub use conversation::{Conversation, ConversationHandle, ConversationMessage, ConversationProps};
 pub(crate) use display::sync as display_sync;
 pub use display::{Badge, BadgeTone, DisplayHandle, Keybind};
 pub(crate) use feedback::sync as feedback_sync;
@@ -94,6 +97,7 @@ enum Family {
     MonthPicker,
     MonthView,
     HourGrid,
+    Conversation,
 }
 #[derive(Clone, Copy)]
 struct Keyed(UiId, Family);

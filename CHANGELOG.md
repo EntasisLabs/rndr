@@ -16,6 +16,10 @@
 
 - `MonthPicker` chooses a day from a compact month. `MonthView` shows a month of `CalendarItem`s with bars across the days they span, as many rows as fit, and a count of the rest. `HourGrid` shows one to seven days hour by hour, with overlapping events side by side and a line at the current time. With `HourProps::editable`, dragging makes, moves and resizes events and reports `CalendarDragged`. All report `CalendarPicked` and are fully usable from the keyboard. Each handle's `pick_at` says what is under a point, for context menus. `CalendarDate` is a plain date, so no date library is needed.
 
+### Conversations
+
+- `Conversation` shows messages between people as bubbles that fit their text. Messages sent close together form a run with one time under it, and each day gets a heading. It stays at the newest message until the reader scrolls up, then offers a button back. Each `ConversationMessage` has an `extras` column for the host's own content, and `message_at` says which one is under a point, for context menus.
+
 ### Pan and zoom surfaces
 
 - `rndr_paint::pan_zoom` is a surface you pan and zoom, pulled out of the canvas editor's view so other painted views (a graph, a map) behave the same. A host keeps a `pan_zoom::Camera` and a `PanZoom` for its `SurfaceSlot`: `PanZoom::take_wheel` at the front of the Input schedule claims the wheel before layout's scroll pass, and `PanZoom::update` applies trackpad pinch and two-finger pan, the wheel (pan, or zoom about the pointer with the primary key) and any `glide_to`, returning the camera, the slot-relative pointer and whether the person moved it. A press on the surface holds the pointer until release; controls laid above the slot keep their presses and wheel (`pan_zoom::covered`). `keep_awake` keeps frames coming while a glide or the host's own animation runs. `glide_at` lands exactly on its ends.

@@ -44,14 +44,14 @@ pub use desktop::{
     Avatar, AvatarGroup, AvatarHandle, AvatarProps, AvatarStatus, Badge, BadgeTone, CalendarDate,
     CalendarDragged, CalendarItem, CalendarPick, CalendarPicked, ColorChanged, ColorPicker,
     ColorPickerHandle, ColorPickerProps, ColorWell, ColorWellHandle, Composer, ComposerHandle,
-    ComposerSubmitted, DisplayHandle, FeedbackHandle, HourGrid, HourHandle, HourProps, Hsv,
-    ImageZoom, ImageZoomHandle, ImageZoomProps, Keybind, MonthHandle, MonthPicker, MonthProps,
-    MonthView, ProgressBar, ProgressRing, RadioGroup, RadioHandle, RollingNumber,
-    RollingNumberHandle, SearchField, SearchHandle, SegmentedControl, SegmentedHandle,
-    SettingsHandle, SettingsRow, SettingsSection, ShortcutRecorded, ShortcutRecorder,
-    ShortcutRecorderHandle, Sidebar, SidebarHandle, SidebarItem, SidebarProps, SidebarSection,
-    Skeleton, Spinner, Switch, SwitchChanged, SwitchHandle, TextArea, TextAreaHandle,
-    TextAreaProps, ZoomChanged, ZoomPan,
+    ComposerSubmitted, Conversation, ConversationHandle, ConversationMessage, ConversationProps,
+    DisplayHandle, FeedbackHandle, HourGrid, HourHandle, HourProps, Hsv, ImageZoom,
+    ImageZoomHandle, ImageZoomProps, Keybind, MonthHandle, MonthPicker, MonthProps, MonthView,
+    ProgressBar, ProgressRing, RadioGroup, RadioHandle, RollingNumber, RollingNumberHandle,
+    SearchField, SearchHandle, SegmentedControl, SegmentedHandle, SettingsHandle, SettingsRow,
+    SettingsSection, ShortcutRecorded, ShortcutRecorder, ShortcutRecorderHandle, Sidebar,
+    SidebarHandle, SidebarItem, SidebarProps, SidebarSection, Skeleton, Spinner, Switch,
+    SwitchChanged, SwitchHandle, TextArea, TextAreaHandle, TextAreaProps, ZoomChanged, ZoomPan,
 };
 pub use desktop::{
     ComboBox, ComboBoxChanged, ComboBoxHandle, ComboOption, HoverCard, HoverCardHandle,
@@ -156,6 +156,7 @@ impl Plugin for UiPlugin {
         app.add_system(Schedule::Layout, desktop::accordion_sync);
         app.add_system(Schedule::Layout, desktop::segmented_sync);
         app.add_system(Schedule::Layout, desktop::composer_sync);
+        app.add_system(Schedule::Layout, desktop::conversation_sync);
         app.add_system(Schedule::Layout, desktop::rolling_sync);
         app.add_system(Schedule::Layout, desktop::avatar_sync);
         app.add_system(Schedule::Layout, desktop::calendar_sync);

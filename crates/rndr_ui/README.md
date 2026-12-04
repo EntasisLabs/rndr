@@ -196,6 +196,12 @@ days shown. None paints a plane, so style the handle's `sheet` to give it one.
 An `HourGrid` with `editable` set also reports `CalendarDragged` when a range is
 dragged out, or an event is moved or pulled by its edge. Escape cancels a drag.
 
+`Conversation` shows messages between people, oldest first: bubbles that fit
+their text, runs that share one time, and a heading for each day. It stays at
+the newest message until the reader scrolls up, then offers a button back. Put
+your own content under a message's text with `ConversationHandle::extras`. Add
+core's `SelectablePlugin` to let readers select the text.
+
 `SegmentedControl` puts a few options in a glass capsule with a lighter pill
 that glides to the selected one. It is a `RadioGroup` underneath: the same
 `SelectionProps`, `SelectOption` and `SelectionChange` contract, one Tab stop
