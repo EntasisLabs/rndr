@@ -57,7 +57,7 @@ fn an_opaque_border_hides_the_edge_of_a_rounded_fill() {
     };
     app.world_mut().insert(tile, border(1.0));
     let fill = |app: &mut App| {
-        let q = frame(app).quads[1].clone();
+        let q = frame(app).quads[1];
         (q.rect.x, q.rect.w, q.radius)
     };
     // Square corners need nothing.
