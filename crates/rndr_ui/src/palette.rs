@@ -219,8 +219,9 @@ impl rndr_core::Event for PaletteQueryChanged {}
 
 /// Enter or a later pointer activation.
 ///
-/// Keyboard Enter is visible to Update on that frame. A pointer double-click
-/// is observed in Update, so this event is visible on the following frame.
+/// Keyboard Enter is visible to Update on that frame. Pointer activation is
+/// visible on the following frame. The default is a double-click. Insert
+/// [`crate::collections::ActivateOnClick`] on [`PaletteHandle::list`] for a single click.
 /// `CollectionEvent::Activated` on the list is visible in Update for both.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PaletteActivated {

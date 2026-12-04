@@ -2,9 +2,10 @@
 //! No Shell, filesystem, global Selection, or pooled index identity is used.
 mod selection_membership;
 mod virtual_list;
-/// Internal opt-in: accepted row clicks also activate (navigation never does).
+/// On a virtual list, a completed row click emits one activation. Hover and
+/// arrow navigation only move the active row. Takes precedence over double-click activation.
 #[derive(Clone, Copy)]
-pub(crate) struct ActivateOnClick;
+pub struct ActivateOnClick;
 impl rndr_core::Component for ActivateOnClick {}
 use crate::{text, Corner, Token, Typography, UiError, UiId, UiRecipe, UiStyle, UiTheme};
 use rndr_core::*;
