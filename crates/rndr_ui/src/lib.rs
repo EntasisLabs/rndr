@@ -41,10 +41,11 @@ pub mod window_controls;
 pub use composition::{section_layout, WorkspaceLayout};
 pub use desktop::{
     color_hex, parse_color_hex, Accordion, AccordionHandle, AccordionSection, AccordionToggled,
-    Avatar, AvatarGroup, AvatarHandle, AvatarProps, AvatarStatus, Badge, BadgeTone, ColorChanged,
-    ColorPicker, ColorPickerHandle, ColorPickerProps, ColorWell, ColorWellHandle, Composer,
-    ComposerHandle, ComposerSubmitted, DisplayHandle, FeedbackHandle, Hsv, ImageZoom,
-    ImageZoomHandle, ImageZoomProps, Keybind, ProgressBar, ProgressRing, RadioGroup, RadioHandle,
+    Avatar, AvatarGroup, AvatarHandle, AvatarProps, AvatarStatus, Badge, BadgeTone, CalendarDate,
+    ColorChanged, ColorPicker, ColorPickerHandle, ColorPickerProps, ColorWell, ColorWellHandle,
+    Composer, ComposerHandle, ComposerSubmitted, DisplayHandle, FeedbackHandle, Hsv, ImageZoom,
+    ImageZoomHandle, ImageZoomProps, Keybind, MonthEvent, MonthHandle, MonthPick, MonthPicked,
+    MonthPicker, MonthProps, MonthView, ProgressBar, ProgressRing, RadioGroup, RadioHandle,
     RollingNumber, RollingNumberHandle, SearchField, SearchHandle, SegmentedControl,
     SegmentedHandle, SettingsHandle, SettingsRow, SettingsSection, ShortcutRecorded,
     ShortcutRecorder, ShortcutRecorderHandle, Sidebar, SidebarHandle, SidebarItem, SidebarProps,
@@ -155,6 +156,7 @@ impl Plugin for UiPlugin {
         app.add_system(Schedule::Layout, desktop::composer_sync);
         app.add_system(Schedule::Layout, desktop::rolling_sync);
         app.add_system(Schedule::Layout, desktop::avatar_sync);
+        app.add_system(Schedule::Layout, desktop::calendar_sync);
         app.add_system(Schedule::Layout, desktop::shortcut_sync);
         app.add_system(Schedule::Layout, desktop::text_area_sync);
         app.add_system(Schedule::Layout, desktop::color_picker_sync);

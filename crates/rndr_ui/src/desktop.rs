@@ -1,6 +1,7 @@
 //! Retained desktop controls and settings compositions. All input goes through UiPlugin.
 mod accordion;
 mod avatar;
+mod calendar;
 mod color_picker;
 mod combo;
 mod composer;
@@ -26,6 +27,11 @@ pub(crate) use accordion::sync as accordion_sync;
 pub use accordion::{Accordion, AccordionHandle, AccordionSection, AccordionToggled};
 pub(crate) use avatar::sync as avatar_sync;
 pub use avatar::{Avatar, AvatarGroup, AvatarHandle, AvatarProps, AvatarStatus};
+pub(crate) use calendar::sync as calendar_sync;
+pub use calendar::{
+    CalendarDate, MonthEvent, MonthHandle, MonthPick, MonthPicked, MonthPicker, MonthProps,
+    MonthView,
+};
 pub(crate) use color_picker::{
     claims as color_picker_claims, drive as color_picker_drive, sync as color_picker_sync,
 };
@@ -83,6 +89,8 @@ enum Family {
     ColorPicker,
     ColorWell,
     ImageZoom,
+    MonthPicker,
+    MonthView,
 }
 #[derive(Clone, Copy)]
 struct Keyed(UiId, Family);

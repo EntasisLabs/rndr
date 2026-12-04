@@ -185,6 +185,14 @@ once collapsed. Header clicks toggle a section and report `AccordionToggled`;
 `set_open` is silent. Pass `single` to keep at most one section open. Run
 `cargo run -p rndr --features ui --example choices`.
 
+`MonthPicker` is a compact month for choosing a day, with dots on marked ones.
+`MonthView` is a full month that grows with its parent: long events run across
+their days, and a crowded day says how many more it has. Both are controlled.
+They take the month, selected day and today as `CalendarDate`s, and report
+`MonthPicked`; mount again to accept it. Arrow keys move by day and week, Page
+Up and Page Down by month. Neither paints a plane, so style
+`MonthHandle::sheet` to give the month one.
+
 `SegmentedControl` puts a few options in a glass capsule with a lighter pill
 that glides to the selected one. It is a `RadioGroup` underneath: the same
 `SelectionProps`, `SelectOption` and `SelectionChange` contract, one Tab stop
