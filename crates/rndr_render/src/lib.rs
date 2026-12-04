@@ -23,7 +23,8 @@
 //! Feature `capture` is off by default and does not enable `observe`. It
 //! records an application frame by frame from a [`rndr_core::ManualClock`]:
 //! each step is `1/fps`, then update, layout, paint, and the existing
-//! headless exporter. See `docs/frame-sequence.md`.
+//! headless exporter. See `docs/frame-sequence.md`. The same feature can draw
+//! that frame onto a textured quad. See `docs/stage.md`.
 //!
 //! # Example
 //!
@@ -81,9 +82,12 @@ mod hotkey;
 mod images;
 mod lifecycle;
 mod native_host;
-/// Opt-in deterministic frame sequences. No window and no extra dependencies.
+/// Opt-in deterministic frame sequences. No window.
 #[cfg(feature = "capture")]
 pub mod sequence;
+/// Opt-in projective stage. Draws captured frames as textured quads.
+#[cfg(feature = "capture")]
+pub mod stage;
 pub use native_host::{NativeHost, NativeHostContext};
 #[cfg(target_os = "macos")]
 mod native_quit;
@@ -157,7 +161,12 @@ pub use export::{
     EXPORT_MAX_PIXELS, EXPORT_MAX_SIDE,
 };
 #[cfg(feature = "capture")]
-pub use export::{FrameFormat, FrameTexture, LinearImage};
+pub use export::{
+    max_channel_delta, FrameFormat, FrameTexture, LinearImage, DEFAULT_CHANNEL_TOLERANCE,
+};
+/// Camera math for [`stage`]. The `capture` feature owns this dependency.
+#[cfg(feature = "capture")]
+pub use glam;
 #[cfg(feature = "parley")]
 use gpu::{AtlasKind, AtlasRegion, AtlasUpload};
 #[cfg(feature = "svg")]

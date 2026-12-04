@@ -23,8 +23,9 @@ required-features = ["observe"]
 [features]
 # Read-only per-session native surface observation. No listener without app opt-in.
 observe = ["dep:serde_json", "dep:getrandom"]
-# Scripted headless frame sequences (ManualClock, PNG, optional ffmpeg). No extra deps.
-capture = []
+# Scripted headless frame sequences and the projective stage. Glam is only
+# the camera math; ffmpeg stays an optional runtime tool.
+capture = ["dep:glam"]
 default = ["hotkey", "tray", "parley", "accesskit", "svg", "appearance"]
 # System-wide hotkeys. Off skips Carbon, Win32, X11, and the portal client.
 hotkey = [
@@ -70,6 +71,7 @@ swash = { version = "0.2.10", optional = true }
 etagere = { version = "0.3", optional = true }
 serde_json = { version = "1", optional = true }
 getrandom = { version = "0.3", optional = true }
+glam = { version = "0.30", optional = true, default-features = false, features = ["std"] }
 png = "0.18"
 jpeg-decoder = "0.3"
 image-webp = "0.2"

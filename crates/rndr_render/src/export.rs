@@ -140,8 +140,8 @@ struct SampleTarget {
 /// Which color target [`Exporter::render_frame_texture`] draws into.
 ///
 /// The default export path stays [`FrameFormat::Srgb8`]. [`FrameFormat::Linear16`]
-/// stores linear light in [`wgpu::TextureFormat::Rgba16Float`]. There is no
-/// depth buffer; a later projection stage supplies depth.
+/// stores linear light in [`wgpu::TextureFormat::Rgba16Float`]. The UI target
+/// has no depth buffer. [`crate::stage`] is the pass that has one.
 #[cfg(feature = "capture")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FrameFormat {
@@ -159,6 +159,9 @@ pub enum FrameFormat {
 /// valid after that reuse; do not sample it while a later export is writing
 /// the same texture. Commands on the exporter's queue are ordered, so a later
 /// pass on that queue sees this frame.
+///
+/// Texels are premultiplied. Red, green, and blue are already scaled by
+/// coverage, and alpha is coverage. Sample them that way.
 #[cfg(feature = "capture")]
 #[derive(Clone, Debug)]
 pub struct FrameTexture {
@@ -176,8 +179,9 @@ pub struct FrameTexture {
 
 /// Linear RGBA from a [`FrameFormat::Linear16`] target, row by row.
 ///
-/// Channels are the premultiplied values the renderer stored. Red, green, and
-/// blue are linear light. Alpha is coverage. This is not an sRGB byte image.
+/// Channels are premultiplied, which is the compositing contract: sample,
+/// blend, and store `rgb * a` with `a` as coverage. Red, green, and blue are
+/// linear light. This is not an sRGB byte image.
 #[cfg(feature = "capture")]
 #[derive(Clone, Debug, PartialEq)]
 pub struct LinearImage {
@@ -189,7 +193,34 @@ pub struct LinearImage {
     pub rgba: Vec<f32>,
 }
 
-fn headless_gpu_lock() -> MutexGuard<'static, ()> {
+/// Usual limit for [`max_channel_delta`] when an sRGB readback of a linear
+/// target is compared with a native 8-bit export. Pass a different limit at
+/// the comparison when a scene needs a wider or tighter gate.
+#[cfg(feature = "capture")]
+pub const DEFAULT_CHANNEL_TOLERANCE: u8 = 8;
+
+/// Largest absolute difference between matching channels, or `None` when the
+/// images differ in size. Compare the result with [`DEFAULT_CHANNEL_TOLERANCE`]
+/// or with a limit the caller chose.
+#[cfg(feature = "capture")]
+pub fn max_channel_delta(left: &RgbaImage, right: &RgbaImage) -> Option<u8> {
+    if left.width != right.width
+        || left.height != right.height
+        || left.rgba.len() != right.rgba.len()
+    {
+        return None;
+    }
+    Some(
+        left.rgba
+            .iter()
+            .zip(&right.rgba)
+            .map(|(a, b)| a.abs_diff(*b))
+            .max()
+            .unwrap_or(0),
+    )
+}
+
+pub(crate) fn headless_gpu_lock() -> MutexGuard<'static, ()> {
     static HEADLESS: Mutex<()> = Mutex::new(());
     HEADLESS.lock().unwrap_or_else(|err| err.into_inner())
 }
@@ -1106,12 +1137,15 @@ fn row_stride(width: u32) -> u32 {
     aligned_row(width.saturating_mul(4))
 }
 
-fn aligned_row(bytes: u32) -> u32 {
+pub(crate) fn aligned_row(bytes: u32) -> u32 {
     bytes.div_ceil(256) * 256
 }
 
 #[cfg(feature = "capture")]
-fn map_buffer(device: &wgpu::Device, buffer: &wgpu::Buffer) -> Result<Vec<u8>, ExportError> {
+pub(crate) fn map_buffer(
+    device: &wgpu::Device,
+    buffer: &wgpu::Buffer,
+) -> Result<Vec<u8>, ExportError> {
     let slice = buffer.slice(..);
     let (send, recv) = std::sync::mpsc::channel();
     slice.map_async(wgpu::MapMode::Read, move |result| {
@@ -1154,7 +1188,7 @@ fn unpack_rgba8(width: u32, height: u32, stride: u32, bytes: &[u8]) -> RgbaImage
 }
 
 #[cfg(feature = "capture")]
-fn decode_linear_image(
+pub(crate) fn decode_linear_image(
     width: u32,
     height: u32,
     stride: u32,
@@ -1586,6 +1620,10 @@ mod tests {
         for (a, b) in srgb.rgba.iter().zip(&encoded.rgba) {
             worst = worst.max(a.abs_diff(*b));
         }
-        assert!(worst <= 8, "linear encode differed from srgb by {worst}");
+        let worst = max_channel_delta(&srgb, &encoded).expect("same size");
+        assert!(
+            worst <= DEFAULT_CHANNEL_TOLERANCE,
+            "linear encode differed from srgb by {worst}, tolerance {DEFAULT_CHANNEL_TOLERANCE}"
+        );
     }
 }
