@@ -55,7 +55,11 @@ impl FxGpu {
             site.data[2],
             site.data[3],
             mode,
-            if site.format.is_srgb() { 1.0 } else { 0.0 },
+            if crate::color::linear_working_space(site.format) {
+                1.0
+            } else {
+                0.0
+            },
             margin,
             0.0,
         ];

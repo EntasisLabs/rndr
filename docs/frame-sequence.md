@@ -8,9 +8,10 @@ headless [`Exporter`](../crates/rndr_render/src/export.rs): RGBA8, capped at
 texture and buffer across frames of the same size.
 
 This is not component capture. There is no privacy attestation, metadata JSON,
-or crop of one entity. It is also not a post-process chain: no GPU texture
-target, float target, or extra pass. Browser, media, and terminal views read
-wall time and operating-system resources, so they are not deterministic here.
+or crop of one entity. It is not a post-process chain and it does not allocate
+a depth buffer; a later projection stage supplies depth. Browser, media, and
+terminal views read wall time and operating-system resources, so they are not
+deterministic here.
 
 ## Clock
 
@@ -71,6 +72,43 @@ desktop portal. The caret stays visible and does not blink when
 `MotionSettings.reduced_motion`, make position, scale, and rotation jump,
 give opacity a short fade, jump a scroll glide, and skip physics coasts.
 
+## GPU textures
+
+`Exporter::device` and `Exporter::queue` are the headless device. They do not
+take the process-wide headless lock; do not submit on them while an export
+method is running.
+
+`Exporter::render_frame_texture` draws into a texture the caller can sample.
+The texture, its view, the size, and the format come back as `FrameTexture`.
+The exporter keeps that texture and reuses it when the size and format do not
+change. The returned handle is a clone: it stays valid, but a later export of
+the same slot writes into it. A pass recorded later on the same queue is
+ordered after the draw. `render_frame_texture` submits and does not wait;
+`read_frame_texture` copies and waits.
+
+`FrameFormat::Srgb8` is the default 8-bit target (`Rgba8UnormSrgb` when the
+adapter can blend it). `FrameFormat::Linear16` is `Rgba16Float` in linear
+light. Authored sRGB is decoded on the way in, the same way an sRGB target
+decodes before its hardware encode. `read_frame_texture` encodes those linear
+channels back to 8-bit sRGB, alpha scaled by 255, so a `FrameSequence` sink
+still receives an `RgbaImage`. `read_linear` returns the premultiplied linear
+channels as `f32`. Half-float is not bit-identical to the 8-bit path.
+
+On `Rgba16Float`, quads, text (coverage atlas plus a decoded tint), gradients,
+opacity layers, blur, image filters, and the built-in effect passes run in
+that linear working space. Multisample resolve is used when the format
+supports 4× resolve, otherwise the frame is single-sampled. A custom
+`GpuEffect` already receives `EffectSite.format` and `EffectSite.samples` and
+must build its pipelines for them. `Linear16` is refused when the adapter
+cannot blend `Rgba16Float`, or when the default export format had to fall
+back to `Rgba8Unorm`. Video frame surfaces are sampled through an sRGB view
+into the linear target; they are not part of the deterministic capture
+contract. There is no depth buffer.
+
+`FrameSequence::with_format` selects the target. `render` still writes bytes
+(encoding linear frames on the way out). `render_textures` passes each
+`FrameTexture` to a `GpuFrameSink`, which can sample it or read it back.
+
 ## Example
 
 ```sh
@@ -88,7 +126,8 @@ override the 3840×2160, scale 2, 24 fps, 72-frame default. One of `--dir` or
 
 ```sh
 cargo test -p rndr_render --features capture --lib sequence::
-cargo test -p rndr_render --lib export::tests::reused_readback
+cargo test -p rndr_render --features capture --lib export::tests::sample_texture
+cargo test -p rndr_render --features capture --lib export::tests::linear_target
 ```
 
 Clock, caret, determinism, and scroll tests need a headless wgpu adapter

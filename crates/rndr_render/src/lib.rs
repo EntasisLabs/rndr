@@ -156,6 +156,8 @@ pub use export::{
     encode_png, render_frame_rgba, render_scene_rgba, ExportError, Exporter, RgbaImage,
     EXPORT_MAX_PIXELS, EXPORT_MAX_SIDE,
 };
+#[cfg(feature = "capture")]
+pub use export::{FrameFormat, FrameTexture, LinearImage};
 #[cfg(feature = "parley")]
 use gpu::{AtlasKind, AtlasRegion, AtlasUpload};
 #[cfg(feature = "svg")]
