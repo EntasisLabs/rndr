@@ -1,0 +1,14 @@
+[package]
+name = "graph-map"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "A force-directed context map on rndr_graph, or PNG exports of it"
+publish = false
+
+[dependencies]
+rndr_core = { workspace = true }
+rndr_graph = { workspace = true }
+rndr_paint = { workspace = true }
+rndr_render = { workspace = true }
+rndr_ui = { workspace = true }

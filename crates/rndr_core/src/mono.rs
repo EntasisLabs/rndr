@@ -5,6 +5,9 @@
 //! only for rows whose generation or shaping context changed; blank rows do not call the
 //! text engine. Paint reads that cache.
 
+use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
+
 use crate::font::{PlacedGlyph, TextSpan};
 use crate::style::Color;
 use crate::text::{
@@ -27,11 +30,36 @@ struct MonoContext {
     cell_h: f32,
     default_bg: Color,
     font: TextStyle,
-    line_ids: Vec<Vec<u64>>,
+    cells: Vec<MonoCell>,
+    rows: Vec<RetainedRow>,
+}
+
+#[derive(Default)]
+struct RetainedRow {
+    line_ids: Vec<u64>,
+    // Canonical row-local positions prevent rounding drift after repeated scrolls.
+    local_y: Vec<f32>,
+}
+
+impl MonoRow {
+    fn positions(&mut self) -> impl Iterator<Item = &mut f32> {
+        self.glyphs.iter_mut().map(|glyph| &mut glyph.y).chain(
+            self.backgrounds
+                .iter_mut()
+                .chain(&mut self.strokes)
+                .map(|run| &mut run.y),
+        )
+    }
+
+    fn place(&mut self, retained: &RetainedRow, top: f32) {
+        for (y, local) in self.positions().zip(&retained.local_y) {
+            *y = top + local;
+        }
+    }
 }
 
 /// How the bottom of a cell is stroked.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum MonoUnderline {
     /// No underline.
     #[default]
@@ -52,7 +80,7 @@ pub enum MonoUnderline {
 ///
 /// Bold and italic select the face. Underline and strike are extra strokes.
 /// A spacer is the second column of a double-width character and is not drawn.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct MonoStyle {
     /// Shape this cell at weight 700.
     pub bold: bool,
@@ -236,7 +264,7 @@ impl MonoGrid {
 pub struct MonoCache {
     /// One entry per viewport row.
     pub rows: Vec<MonoRow>,
-    /// Rows written into the cache since it was created, including blanks.
+    /// Rows built since the cache was created, including blanks. Moving an existing row is free of builds.
     pub built: u64,
     /// Calls into the text engine. Blank rows do not add to this.
     pub shaped: u64,
@@ -287,42 +315,55 @@ fn positive(value: f32) -> f32 {
 /// detected by the shared text stabilization pass in [`crate::App::update`].
 pub fn apply_mono_grid(world: &mut World) {
     let engine = text_engine(world);
+    // A grid can be detached while its entity stays alive (e.g. a closed PTY).
+    for entity in world.entities_with::<MonoContext>() {
+        if !world.has::<MonoGrid>(entity) {
+            world.remove::<MonoContext>(entity);
+        }
+    }
     let entities = world.entities_with::<MonoGrid>();
     for entity in entities {
         let epoch = engine.cache_epoch();
         let Some(plan) = plan_rows(world, entity, &engine, epoch) else {
             continue;
         };
-        // Retain unchanged rows before shaping any changed rows can recycle slots.
-        if let Some(context) = world.get::<MonoContext>(entity) {
-            for (row, ids) in context.line_ids.iter().enumerate() {
-                if !plan.stale.contains(&row) {
-                    engine.touch_lines(ids);
+        if plan.stale.is_empty() {
+            if let Some(context) = world.get::<MonoContext>(entity) {
+                for retained in &context.rows {
+                    engine.touch_lines(&retained.line_ids);
                 }
             }
-        }
-        if plan.stale.is_empty() {
             continue;
         }
-        let mut ids = world
-            .get::<MonoContext>(entity)
-            .map(|context| context.line_ids.clone())
-            .unwrap_or_default();
-        ids.resize(plan.rows, Vec::new());
-        let mut updates = Vec::with_capacity(plan.stale.len());
-        for row in &plan.stale {
-            let (built, shapes, line_ids) = shape_row(&*engine, &plan, *row);
-            ids[*row] = line_ids;
-            updates.push((*row, built, shapes));
-        }
         let mut cache = world.remove::<MonoCache>(entity).unwrap_or_default();
-        if cache.rows.len() != plan.rows {
-            cache.rows = vec![MonoRow::default(); plan.rows];
+        let context = world.remove::<MonoContext>(entity);
+        let sources = plan.reusable_rows(context.as_ref());
+        let mut retained = context.map(|ctx| ctx.rows).unwrap_or_default();
+        // Promote all surviving atlas entries before new shapes can recycle them.
+        for source in sources.iter().flatten() {
+            engine.touch_lines(&retained[*source].line_ids);
         }
-        for (row, built, shapes) in updates {
-            cache.rows[row] = built;
-            cache.built = cache.built.saturating_add(1);
-            cache.shaped = cache.shaped.saturating_add(shapes);
+        let mut old_rows = std::mem::take(&mut cache.rows);
+        let mut next = Vec::with_capacity(plan.rows);
+        for (row, source) in sources.into_iter().enumerate() {
+            let (mut geometry, retained) = if let Some(old) = source {
+                (
+                    std::mem::take(&mut old_rows[old]),
+                    std::mem::take(&mut retained[old]),
+                )
+            } else {
+                let (mut geometry, shapes, line_ids) = shape_row(&*engine, &plan, row);
+                let local_y = geometry.positions().map(|y| *y).collect();
+                cache.built = cache.built.saturating_add(1);
+                cache.shaped = cache.shaped.saturating_add(shapes);
+                (geometry, RetainedRow { line_ids, local_y })
+            };
+            if source != Some(row) {
+                geometry.place(&retained, row as f32 * plan.cell_h);
+            }
+            geometry.gen = plan.gens[row];
+            cache.rows.push(geometry);
+            next.push(retained);
         }
         world.insert(entity, cache);
         world.insert(
@@ -337,7 +378,8 @@ pub fn apply_mono_grid(world: &mut World) {
                 cell_h: plan.cell_h,
                 default_bg: plan.default_bg,
                 font: plan.font,
-                line_ids: ids,
+                cells: plan.cells,
+                rows: next,
             },
         );
     }
@@ -353,6 +395,64 @@ struct RowPlan {
     cells: Vec<MonoCell>,
     gens: Vec<u64>,
     stale: Vec<usize>,
+    compatible: bool,
+}
+
+impl RowPlan {
+    fn reusable_rows(&self, context: Option<&MonoContext>) -> Vec<Option<usize>> {
+        let Some(context) = context.filter(|_| self.compatible) else {
+            return vec![None; self.rows];
+        };
+        let mut sources: Vec<_> = (0..self.rows).map(Some).collect();
+        // Unchanged slots keep their own entry. Only displaced entries can
+        // be claimed by another slot, and each can be claimed exactly once.
+        if let [row] = self.stale[..] {
+            sources[row] = None;
+            return sources;
+        }
+        let mut candidates = HashMap::<u64, Vec<usize>>::new();
+        for &old in &self.stale {
+            sources[old] = None;
+            let cells = &context.cells[old * self.cols..(old + 1) * self.cols];
+            candidates.entry(row_key(cells)).or_default().push(old);
+        }
+        for &row in &self.stale {
+            let cells = &self.cells[row * self.cols..(row + 1) * self.cols];
+            if let Some(options) = candidates.get_mut(&row_key(cells)) {
+                if let Some(index) = options.iter().rposition(|&old| {
+                    old != row && &context.cells[old * self.cols..(old + 1) * self.cols] == cells
+                }) {
+                    sources[row] = Some(options.swap_remove(index));
+                }
+            }
+        }
+        sources
+    }
+}
+
+// Hash runs of equal attributes once. Color-only terminal artwork can have
+// hundreds of rows of spaces; indexing just their text makes lookups quadratic.
+fn row_key(cells: &[MonoCell]) -> u64 {
+    let mut hash = DefaultHasher::new();
+    let mut last = None;
+    for (col, cell) in cells.iter().enumerate() {
+        hash.write_u32(cell.ch as u32);
+        if cell.marks != ['\0'; 4] {
+            cell.marks.hash(&mut hash);
+        }
+        let attributes = (cell.style, cell.fg, cell.bg, cell.underline_color);
+        if last != Some(attributes) {
+            col.hash(&mut hash);
+            cell.style.hash(&mut hash);
+            for color in [cell.fg, cell.bg, cell.underline_color] {
+                [color.r, color.g, color.b, color.a]
+                    .map(f32::to_bits)
+                    .hash(&mut hash);
+            }
+            last = Some(attributes);
+        }
+    }
+    hash.finish()
 }
 
 fn plan_rows(
@@ -361,23 +461,14 @@ fn plan_rows(
     engine: &std::sync::Arc<dyn TextEngine>,
     epoch: u64,
 ) -> Option<RowPlan> {
-    let (cols, rows, cell_w, cell_h, default_bg, font, gens) = {
-        let grid = world.get::<MonoGrid>(entity)?;
-        let cols = grid.cols as usize;
-        let rows = grid.rows as usize;
-        if cols == 0 || rows == 0 || grid.cells.len() != cols * rows || grid.row_gen.len() != rows {
-            return None;
-        }
-        (
-            cols,
-            rows,
-            positive(grid.cell_w),
-            positive(grid.cell_h),
-            grid.default_bg,
-            grid.font.clone(),
-            grid.row_gen.clone(),
-        )
-    };
+    let grid = world.get::<MonoGrid>(entity)?;
+    let cols = grid.cols as usize;
+    let rows = grid.rows as usize;
+    if cols == 0 || rows == 0 || grid.cells.len() != cols * rows || grid.row_gen.len() != rows {
+        return None;
+    }
+    let cell_w = positive(grid.cell_w);
+    let cell_h = positive(grid.cell_h);
     let same_context = world.get::<MonoContext>(entity).is_some_and(|context| {
         context.epoch == epoch
             && context
@@ -387,30 +478,35 @@ fn plan_rows(
             && context.cols == cols
             && context.cell_w == cell_w
             && context.cell_h == cell_h
-            && context.default_bg == default_bg
-            && context.font == font
+            && context.default_bg == grid.default_bg
+            && context.font == grid.font
+            && context.rows.len() == rows
     });
-    let stale: Vec<usize> = match world.get::<MonoCache>(entity) {
-        Some(cache) if same_context && cache.rows.len() == rows => (0..rows)
-            .filter(|row| cache.rows[*row].gen != gens[*row])
+    let cache = world
+        .get::<MonoCache>(entity)
+        .filter(|cache| same_context && cache.rows.len() == rows);
+    let stale: Vec<usize> = match cache {
+        Some(cache) => (0..rows)
+            .filter(|row| cache.rows[*row].gen != grid.row_gen[*row])
             .collect(),
         _ => (0..rows).collect(),
     };
     let cells = if stale.is_empty() {
         Vec::new()
     } else {
-        world.get::<MonoGrid>(entity)?.cells.clone()
+        grid.cells.clone()
     };
     Some(RowPlan {
         rows,
         cols,
         cell_w,
         cell_h,
-        default_bg,
-        font,
+        default_bg: grid.default_bg,
+        font: grid.font.clone(),
         cells,
-        gens,
+        gens: grid.row_gen.clone(),
         stale,
+        compatible: cache.is_some(),
     })
 }
 
@@ -423,7 +519,7 @@ fn shape_row(engine: &dyn TextEngine, plan: &RowPlan, row: usize) -> (MonoRow, u
     let mut shaped = 0u64;
     let mut line_ids = Vec::new();
 
-    coalesce(cells, plan, row, &mut backgrounds, &mut strokes);
+    coalesce(cells, plan, &mut backgrounds, &mut strokes);
 
     let mut col = 0usize;
     while col < cells.len() {
@@ -485,14 +581,12 @@ fn shape_row(engine: &dyn TextEngine, plan: &RowPlan, row: usize) -> (MonoRow, u
         let mut layout = engine.layout(&text, &font, &spans, f32::INFINITY);
         shaped += 1;
         line_ids.extend_from_slice(layout.line_cache_ids());
-        let y_shift = row as f32 * plan.cell_h;
         let placed = std::mem::take(&mut layout.glyphs);
         for mut glyph in placed {
             let column = column_of(&columns, glyph.start);
             let pen = pen_at(&layout, glyph.start);
             let origin = glyph.x;
             glyph.x = column as f32 * plan.cell_w + (origin - pen);
-            glyph.y += y_shift;
             glyphs.push(glyph);
         }
     }
@@ -575,7 +669,6 @@ fn pen_at(layout: &crate::font::TextLayout, byte: usize) -> f32 {
 
 struct Band<'a> {
     plan: &'a RowPlan,
-    row: usize,
     y_off: f32,
     h: f32,
 }
@@ -583,7 +676,6 @@ struct Band<'a> {
 fn coalesce(
     cells: &[MonoCell],
     plan: &RowPlan,
-    row: usize,
     backgrounds: &mut Vec<MonoRun>,
     strokes: &mut Vec<MonoRun>,
 ) {
@@ -604,7 +696,6 @@ fn coalesce(
             backgrounds,
             Band {
                 plan,
-                row,
                 y_off: 0.0,
                 h: plan.cell_h,
             },
@@ -612,7 +703,7 @@ fn coalesce(
         if let Some((fx, fy, fw, fh)) = solid {
             blocks.push(MonoRun {
                 x: (col as f32 + fx) * plan.cell_w,
-                y: row as f32 * plan.cell_h + fy * plan.cell_h,
+                y: fy * plan.cell_h,
                 w: fw * plan.cell_w,
                 h: fh * plan.cell_h,
                 color: cell.fg,
@@ -628,7 +719,6 @@ fn coalesce(
             strokes,
             Band {
                 plan,
-                row,
                 y_off: plan.cell_h - under_h,
                 h: under_h,
             },
@@ -637,7 +727,6 @@ fn coalesce(
             emit_decor(
                 strokes,
                 plan,
-                row,
                 col,
                 cell.style.underline,
                 cell.underline_color,
@@ -651,7 +740,6 @@ fn coalesce(
             strokes,
             Band {
                 plan,
-                row,
                 y_off: plan.cell_h * 0.5,
                 h: 1.5,
             },
@@ -664,7 +752,6 @@ fn coalesce(
         backgrounds,
         Band {
             plan,
-            row,
             y_off: 0.0,
             h: plan.cell_h,
         },
@@ -675,7 +762,6 @@ fn coalesce(
         strokes,
         Band {
             plan,
-            row,
             y_off: plan.cell_h - under_h,
             h: under_h,
         },
@@ -686,7 +772,6 @@ fn coalesce(
         strokes,
         Band {
             plan,
-            row,
             y_off: plan.cell_h * 0.5,
             h: 1.5,
         },
@@ -697,13 +782,12 @@ fn coalesce(
 fn emit_decor(
     out: &mut Vec<MonoRun>,
     plan: &RowPlan,
-    row: usize,
     col: usize,
     kind: MonoUnderline,
     color: Color,
 ) {
     let x = col as f32 * plan.cell_w;
-    let bottom = (row + 1) as f32 * plan.cell_h;
+    let bottom = plan.cell_h;
     match kind {
         MonoUnderline::None | MonoUnderline::Single => {}
         MonoUnderline::Double => {
@@ -778,7 +862,7 @@ fn push_run(out: &mut Vec<MonoRun>, band: Band<'_>, start: usize, end: usize, co
     }
     out.push(MonoRun {
         x: start as f32 * band.plan.cell_w,
-        y: band.row as f32 * band.plan.cell_h + band.y_off,
+        y: band.y_off,
         w: (end - start) as f32 * band.plan.cell_w,
         h: band.h,
         color,

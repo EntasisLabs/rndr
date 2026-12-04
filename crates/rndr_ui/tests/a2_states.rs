@@ -65,7 +65,14 @@ fn actual_resolved_control_states_contrast_focus_geometry_and_glyph_scale() {
                     let face = a.world().get::<Parent>(h.label).unwrap().entity;
                     let border = a.world().get::<Parent>(face).unwrap().entity;
                     let gap = a.world().get::<Parent>(border).unwrap().entity;
-                    let fill = *a.world().get::<Color>(face).unwrap();
+                    let painted = *a.world().get::<Color>(face).unwrap();
+                    // A resting quiet control is clear; it reads against what
+                    // is behind it, here the window's canvas.
+                    let fill = if painted.a == 0.0 {
+                        theme.color(Token::Canvas)
+                    } else {
+                        painted
+                    };
                     let ink = a.world().get::<Label>(h.label).unwrap().color.unwrap();
                     // Standard-contrast disabled ink recedes on purpose (WCAG 1.4.3
                     // exempts inactive controls) but must stay legible.
@@ -79,10 +86,12 @@ fn actual_resolved_control_states_contrast_focus_geometry_and_glyph_scale() {
                         "actual resolved {appearance:?} {contrast:?} {variant:?} state{state}: {}",
                         ratio(fill, ink)
                     );
-                    assert!(f
-                        .quads
-                        .iter()
-                        .any(|q| q.uv == rndr_paint::solid_uv() && q.color == fill));
+                    assert!(
+                        painted.a == 0.0
+                            || f.quads
+                                .iter()
+                                .any(|q| q.uv == rndr_paint::solid_uv() && q.color == fill)
+                    );
                     assert!(f
                         .quads
                         .iter()
@@ -96,10 +105,9 @@ fn actual_resolved_control_states_contrast_focus_geometry_and_glyph_scale() {
                             .quads
                             .iter()
                             .any(|q| q.rect == r && q.color == theme.color(Token::Focus)));
-                        assert!(f
-                            .quads
-                            .iter()
-                            .any(|q| q.rect == gr && q.color == theme.color(Token::Canvas)));
+                        // With no host plane the gap is clear: the window
+                        // (canvas) behind it separates ring from face.
+                        assert!(!f.quads.iter().any(|q| q.rect == gr && q.color.a > 0.0));
                         assert!(
                             ratio(theme.color(Token::Focus), theme.color(Token::Canvas)) >= 3.0
                         );

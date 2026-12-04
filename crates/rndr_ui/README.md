@@ -13,7 +13,7 @@ activation, themed scrolling and hierarchical navigation. The standalone interac
 10,000 records. It does not own filesystem or database data.
 
 See [API, exact dependency prep/launch commands, limits and roadmap](https://github.com/EntasisLabs/rndr/blob/main/docs/data-components.md).
-Selection modes are `None` and `Single`, plus `Multiple` and `Range` on lists and tables. This crate is 0.y: an exhaustive match on `SelectionMode` outside the workspace needs an arm for the new variants. Hosts that set `None` or `Single` still see `Selected(Option<ItemId>)`. `Multiple` and `Range` emit `SelectionSetChanged` with no id list; the host reads the set from the handle. Retained rows are budgeted, **not virtualized**. `ListView::mount_virtual` adds viewport-bounded uniform rows, and `ListView::mount_variable` adds supplied variable heights on the same handle, with stable logical keys, explicitly ephemeral composed subtrees, exclusive nested-control input ownership, and shared core scroll geometry. The real palette uses the uniform mount. `diff::DiffView` presents host-supplied hunks on that variable mount and keeps `SelectionMode::None`. See [virtual lists](https://github.com/EntasisLabs/rndr/blob/main/docs/virtual-list.md), [diff presentation](https://github.com/EntasisLabs/rndr/blob/main/docs/diff-presentation.md), [selection modes](https://github.com/EntasisLabs/rndr/blob/main/docs/selection-modes.md), and [headless evidence](https://github.com/EntasisLabs/rndr/blob/main/evidence/unified-list/report.md).
+Selection modes are `None` and `Single`, plus `Multiple` and `Range` on lists and tables. This crate is 0.y: an exhaustive match on `SelectionMode` outside the workspace needs an arm for the new variants. Hosts that set `None` or `Single` still see `Selected(Option<ItemId>)`. `Multiple` and `Range` emit `SelectionSetChanged` with no id list; the host reads the set from the handle. Retained rows are budgeted, **not virtualized**. `ListView::mount_virtual` adds viewport-bounded uniform rows, and `ListView::mount_variable` adds supplied variable heights on the same handle, with stable logical keys, explicitly ephemeral composed subtrees, exclusive nested-control input ownership, and shared core scroll geometry. The command palette uses the uniform mount, or the variable mount when its rows have subtitles. `diff::DiffView` presents host-supplied hunks on that variable mount and keeps `SelectionMode::None`. See [virtual lists](https://github.com/EntasisLabs/rndr/blob/main/docs/virtual-list.md), [diff presentation](https://github.com/EntasisLabs/rndr/blob/main/docs/diff-presentation.md), [selection modes](https://github.com/EntasisLabs/rndr/blob/main/docs/selection-modes.md), and [headless evidence](https://github.com/EntasisLabs/rndr/blob/main/evidence/unified-list/report.md).
 [DataTable/PropertyInspector](https://github.com/EntasisLabs/rndr/blob/main/docs/data-editors.md) compose application-owned data and draft → validate → explicit commit. [Selection controls](https://github.com/EntasisLabs/rndr/blob/main/docs/selection-controls.md) are reusable independently and inside the inspector; selecting a draft does not silently write the application model.
 
 On collection rows, screen-reader **Activate selects**, like clicking; keyboard **Enter emits `Activated(id)` without selecting**. These are deliberately separate contracts, not interchangeable action names.
@@ -184,6 +184,23 @@ mounted while a section is closed, out of reach of focus and assistive tech
 once collapsed. Header clicks toggle a section and report `AccordionToggled`;
 `set_open` is silent. Pass `single` to keep at most one section open. Run
 `cargo run -p rndr --features ui --example choices`.
+
+`MonthPicker` is a compact month for choosing a day, with dots on marked ones.
+`MonthView` is a full month that grows with its parent: long events run across
+their days, and a crowded day says how many more it has. `HourGrid` shows one to
+seven days hour by hour: overlapping events share the width, all-day ones sit
+above, and a line marks the current time. All three are controlled. They take
+their dates as `CalendarDate`s and report `CalendarPicked`; mount again to
+accept it. Arrow keys move by day, Page Up and Page Down by month or by the
+days shown. None paints a plane, so style the handle's `sheet` to give it one.
+An `HourGrid` with `editable` set also reports `CalendarDragged` when a range is
+dragged out, or an event is moved or pulled by its edge. Escape cancels a drag.
+
+`Conversation` shows messages between people, oldest first: bubbles that fit
+their text, runs that share one time, and a heading for each day. It stays at
+the newest message until the reader scrolls up, then offers a button back. Put
+your own content under a message's text with `ConversationHandle::extras`. Add
+core's `SelectablePlugin` to let readers select the text.
 
 `SegmentedControl` puts a few options in a glass capsule with a lighter pill
 that glides to the selected one. It is a `RadioGroup` underneath: the same

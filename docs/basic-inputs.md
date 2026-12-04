@@ -43,7 +43,7 @@ Remounting the same id with a new message shows the toast again and restarts the
 
 ## Not in this increment
 
-Date pickers, date-range pickers, and color pickers are not implemented. They need a calendar model and a color space that this pass does not add.
+Date-range pickers are not implemented. `MonthPicker` chooses one day and `ColorPicker` a color; both live in `rndr_ui::desktop`.
 
 ## Run
 

@@ -3,7 +3,7 @@
 //! A [`Terminal`] entity owns a PTY and a terminal state machine. Output is
 //! copied into a [`MonoGrid`] each frame, and only rows
 //! whose cells changed are shaped again. The reader thread never touches the
-//! world: it appends bytes and wakes the window loop.
+//! world: it advances Alacritty and wakes the window loop for presentation.
 //!
 //! [`TerminalPlugin`] registers the input and update systems. [`open_terminal`]
 //! spawns the shell. Core and paint stay free of the PTY; this crate is the
@@ -19,6 +19,8 @@
 mod encode;
 mod screen;
 mod session;
+
+pub use screen::TerminalPalette;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -184,6 +186,7 @@ impl Event for BlinkTick {}
 
 struct Slot {
     entity: Entity,
+    scrollback: usize,
     session: Option<Session>,
 }
 
@@ -272,6 +275,11 @@ pub fn open_terminal(
         args: options.args,
         cwd: options.cwd,
         scrollback: options.scrollback,
+        cell: (cell_w, cell_h),
+        clipboard: world
+            .resource::<Clipboard>()
+            .map(|clip| clip.text.clone())
+            .unwrap_or_default(),
         cols,
         rows,
         offline: options.offline,
@@ -279,13 +287,14 @@ pub fn open_terminal(
     })
     .map_err(TermError::new)?;
     let mut session = session;
-    session.cell_w = cell_w;
-    session.cell_h = cell_h;
     session.pin_cell = pin_cell;
-    session.resize(cols, rows, cell_w, cell_h);
     let mut grid = MonoGrid::blank(cols, rows, cell_w, cell_h);
     grid.font = style;
-    grid.default_bg = screen::default_bg();
+    let palette = world
+        .resource::<TerminalPalette>()
+        .copied()
+        .unwrap_or_default();
+    grid.default_bg = palette.background;
     let id = {
         let store = world.local_mut::<Sessions>().expect("sessions");
         let id = store.next;
@@ -294,6 +303,7 @@ pub fn open_terminal(
             id,
             Slot {
                 entity,
+                scrollback: options.scrollback,
                 session: Some(session),
             },
         );
@@ -301,7 +311,7 @@ pub fn open_terminal(
     };
     world.insert(entity, Terminal { id });
     world.insert(entity, grid);
-    world.insert(entity, screen::default_bg());
+    world.insert(entity, palette.background);
     if !world.has::<Layout>(entity) {
         world.insert(
             entity,
@@ -346,6 +356,108 @@ pub fn feed_terminal(world: &mut World, entity: Entity, bytes: &[u8]) -> bool {
         return false;
     };
     session.feed(bytes);
+    put_session(world, id, session);
+    publish_one(world, id);
+    true
+}
+
+/// An offline terminal's private history parser. Feed it on the transport thread,
+/// then present it once when the host reaches live output. Dropping it cancels
+/// restoration without changing the visible terminal.
+pub struct TerminalReplay {
+    id: u64,
+    session: Box<Session>,
+}
+
+impl TerminalReplay {
+    /// Start a fresh parser with this offline terminal's dimensions and scrollback.
+    pub fn begin(world: &World, entity: Entity) -> Option<Self> {
+        let id = world.get::<Terminal>(entity)?.id;
+        let slot = world.local::<Sessions>()?.map.get(&id)?;
+        let current = slot.session.as_ref()?;
+        if current.writer_open() {
+            return None;
+        }
+        let session = Session::open(OpenOptions {
+            program: String::new(),
+            args: Vec::new(),
+            cwd: None,
+            scrollback: slot.scrollback,
+            clipboard: String::new(),
+            cell: (current.cell_w, current.cell_h),
+            cols: current.cols,
+            rows: current.rows,
+            offline: true,
+            wake: frame_wake(world),
+        })
+        .ok()?;
+        session.set_restoring(true);
+        Some(Self {
+            id,
+            session: Box::new(session),
+        })
+    }
+
+    /// Parse historical output without painting or delivering terminal side effects.
+    pub fn feed(&mut self, bytes: &[u8]) {
+        self.session.feed(bytes);
+    }
+
+    /// Follow the host viewport while restoring a pane that changed size.
+    pub fn resize(&mut self, cols: u16, rows: u16) {
+        self.session
+            .resize(cols, rows, self.session.cell_w, self.session.cell_h);
+    }
+
+    /// Install the screen, scrollback and parser together, provided the original
+    /// attachment is still open. Subsequent live bytes can finish an escape
+    /// sequence or UTF-8 character begun in the retained output.
+    pub fn present(mut self, world: &mut World, entity: Entity) -> bool {
+        if world.get::<Terminal>(entity).map(|t| t.id) != Some(self.id) {
+            return false;
+        }
+        let Some(mut current) = take_session(world, self.id) else {
+            return false;
+        };
+        self.session
+            .resize(current.cols, current.rows, current.cell_w, current.cell_h);
+        self.session.pin_cell = current.pin_cell;
+        self.session.offline_out.append(&mut current.offline_out);
+        if let Some(clipboard) = world.resource::<Clipboard>() {
+            self.session.prepare_reply(&clipboard.text);
+        }
+        self.session.set_restoring(false);
+        put_session(world, self.id, *self.session);
+        publish_one(world, self.id);
+        frame_wake(world).wake();
+        true
+    }
+}
+
+/// Fit the emulator and its published grid to the entity's current layout rectangle.
+/// A host with a resizable pane can call this during viewport reconciliation so
+/// paint sees the new cell geometry in the same frame. Returns true on a resize.
+pub fn fit_terminal_to_layout(world: &mut World, entity: Entity) -> bool {
+    let Some(grid) = world.get::<MonoGrid>(entity) else {
+        return false;
+    };
+    let (width, height) = (grid.cell_w, grid.cell_h);
+    let Some((cols, rows)) = world
+        .get::<Rect>(entity)
+        .and_then(|r| fit(*r, width, height))
+    else {
+        return false;
+    };
+    if (cols, rows) == (grid.cols, grid.rows) {
+        return false;
+    }
+    let Some(id) = world.get::<Terminal>(entity).map(|terminal| terminal.id) else {
+        return false;
+    };
+    let Some(mut session) = take_session(world, id) else {
+        return false;
+    };
+    session.resize(cols, rows, width, height);
     put_session(world, id, session);
     publish_one(world, id);
     true
@@ -439,32 +551,23 @@ fn drive_update(world: &mut World) {
         let Some(mut session) = take_session(world, id) else {
             continue;
         };
+        let mut pitch = (session.cell_w, session.cell_h);
         if !session.pin_cell {
             if let Some(grid) = world.get::<MonoGrid>(entity) {
                 let (w, h) = measure_cell(world, &grid.font);
                 if (w - session.cell_w).abs() > 0.5 || (h - session.cell_h).abs() > 0.5 {
-                    session.cell_w = w;
-                    session.cell_h = h;
+                    pitch = (w, h);
                 }
             }
         }
-        if let Some(rect) = world.get::<Rect>(entity).copied() {
-            if let Some((cols, rows)) = fit(rect, session.cell_w, session.cell_h) {
-                session.resize(cols, rows, session.cell_w, session.cell_h);
-            }
-        }
+        let (cols, rows) = world
+            .get::<Rect>(entity)
+            .and_then(|rect| fit(*rect, pitch.0, pitch.1))
+            .unwrap_or((session.cols, session.rows));
+        session.resize(cols, rows, pitch.0, pitch.1);
         let pump = session.pump(&clipboard);
-        let cursor_blinks = session.cursor_blinks;
         put_session(world, id, session);
         publish_one(world, id);
-        if cursor_blinks {
-            let phase = world.local::<Sessions>().is_none_or(|store| store.phase);
-            if let Some(grid) = world.get_mut::<MonoGrid>(entity) {
-                if let Some(cursor) = grid.cursor.as_mut() {
-                    cursor.visible = phase;
-                }
-            }
-        }
         if let Some(title) = pump.title {
             send(world, TerminalTitle { entity, id, title });
         }
@@ -659,6 +762,10 @@ fn apply_pointer(world: &mut World, entity: Entity, input: &Input, inside: bool)
 }
 
 fn publish_one(world: &mut World, id: u64) {
+    let palette = world
+        .resource::<TerminalPalette>()
+        .copied()
+        .unwrap_or_default();
     let Some(mut session) = take_session(world, id) else {
         return;
     };
@@ -680,7 +787,7 @@ fn publish_one(world: &mut World, id: u64) {
                 *gen = gen.wrapping_add(1);
             }
         }
-        screen::publish(&mut session.term, grid);
+        session.publish(grid, &palette);
     }
     let phase = world.local::<Sessions>().is_none_or(|store| store.phase);
     if session.cursor_blinks && !phase {

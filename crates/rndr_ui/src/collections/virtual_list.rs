@@ -1098,8 +1098,11 @@ fn activate(w: &mut World, e: Entity) {
         let accepted = apply_virtual_gesture(w, o.view, o.id).is_ok();
         // Click-to-activate views (inline choices) report the row only when
         // the view accepted the gesture; a disabled or stale view stays quiet.
-        if accepted && w.has::<super::ActivateOnClick>(o.view) {
-            emit(w, o.view, CollectionEventKind::Activated(o.id));
+        if w.has::<super::ActivateOnClick>(o.view) {
+            if accepted {
+                emit(w, o.view, CollectionEventKind::Activated(o.id));
+            }
+            return;
         }
         if w.get::<VirtualListPolicy>(o.view)
             .is_some_and(|p| p.double_click_activate)
@@ -1632,6 +1635,15 @@ impl VirtualViewHandle {
     /// Current logical navigation key, even while focus is in an external field.
     pub fn active(self, w: &World) -> Option<ItemId> {
         w.get::<VirtualView>(self.root).and_then(|v| v.active)
+    }
+    /// Scroll to the top and make the first enabled row active, leaving focus alone.
+    pub(crate) fn restart(self, w: &mut World) {
+        if let Some(v) = w.get_mut::<VirtualView>(self.root) {
+            v.active = v.items.iter().find(|i| i.enabled).map(|i| i.id);
+        }
+        if let Some(s) = w.get_mut::<Scroll>(self.root) {
+            s.offset[1] = 0.;
+        }
     }
 }
 

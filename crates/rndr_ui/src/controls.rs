@@ -952,22 +952,61 @@ fn background(world: &mut World, entity: Entity, color: impl Into<UiColor>, corn
         }),
     );
 }
+/// Whether the nearest painted ancestor is see-through: glass, or a
+/// translucent fill. Opaque planes, and a window with nothing painted under
+/// the control, are not.
+pub(crate) fn translucent_host(world: &World, root: Entity, theme: &UiTheme) -> bool {
+    let mut parent = world.get::<Parent>(root).map(|p| p.entity);
+    while let Some(entity) = parent {
+        if crate::style::glass_active(world, entity, theme) {
+            return true;
+        }
+        if let Some(color) = crate::style::background_at(world, entity, theme) {
+            if color.a >= 1.0 {
+                return false;
+            }
+            if color.a > 0.0 {
+                return true;
+            }
+        }
+        parent = world.get::<Parent>(entity).map(|p| p.entity);
+    }
+    false
+}
+
+/// Text-ink coverage of a bordered control's face on a see-through host, at
+/// rest, hovered and pressed.
+const VEIL: [f32; 3] = [0.05, 0.09, 0.14];
+
 // Resolve the nearest authored/semantic host plane before the style pass.
 // This avoids canvas-colored seams without weakening opaque contrast recipes.
 pub(crate) fn host_plane(world: &World, root: Entity, theme: &UiTheme) -> UiColor {
     let mut parent = world.get::<Parent>(root).map(|p| p.entity);
     while let Some(entity) = parent {
+        // Glass is a surface even though its own fill is clear: rest clear on
+        // it, so the material shows, instead of falling through to whatever
+        // lies under the glass.
+        if crate::style::glass_active(world, entity, theme) {
+            return crate::Surface::Transparent.fill();
+        }
         if let Some(color) = crate::style::background_at(world, entity, theme) {
-            // A clear ancestor is not a surface. A translucent one is: quiet
-            // controls and the focus gap follow it instead of falling through
-            // to an opaque canvas tile.
+            // A clear ancestor is not a surface. A translucent one is, and it
+            // already paints its wash under the control: rest clear on it
+            // (stacking the same wash again shows as a darker capsule)
+            // instead of falling through to an opaque canvas tile.
+            if color.a >= 1.0 {
+                return UiColor::Explicit(color); // design-lint: Preserve the resolved opaque parent plane.
+            }
             if color.a > 0.0 {
-                return UiColor::Explicit(color); // design-lint: Preserve the resolved parent plane, including authored alpha.
+                return crate::Surface::Transparent.fill();
             }
         }
         parent = world.get::<Parent>(entity).map(|p| p.entity);
     }
-    Token::Canvas.into()
+    // No ancestor paints anything: the control sits on whatever is drawn
+    // behind it (the window, or a sibling pane under a floating band), so
+    // rest clear rather than as a canvas tile.
+    crate::Surface::Transparent.fill()
 }
 
 /// Recipe resolution runs before the existing style resolver/Layout/paint.
@@ -1149,6 +1188,43 @@ pub(crate) fn resolve_controls(world: &mut World) {
             idle_plane
         } else {
             fill.into()
+        };
+        // A bordered command on glass or a translucent panel would paint an
+        // opaque content tile into the material. It becomes a light wash of
+        // text ink with a real one-point stroke instead (a fill ring would
+        // show through the see-through face).
+        let veiled = c.props.enabled
+            && c.props.variant == ButtonVariant::Secondary
+            && !selected
+            && !glass_row
+            && c.kind != Kind::Tab
+            && c.kind != Kind::Navigation
+            && theme.contrast != crate::Contrast::High
+            && translucent_host(world, root, &theme);
+        let (border, face) = if veiled {
+            let coverage = if pressed {
+                VEIL[2]
+            } else if hover {
+                VEIL[1]
+            } else {
+                VEIL[0]
+            };
+            let stroke = Border {
+                color: theme.color(Token::StrongStroke),
+                width: 1.0,
+            };
+            if world.get::<Border>(c.border) != Some(&stroke) {
+                world.insert(c.border, stroke);
+            }
+            (
+                transparent,
+                UiColor::Explicit(theme.color(Token::Text).with_alpha(coverage)), // design-lint: Veil the face with Text ink at the computed coverage.
+            )
+        } else {
+            if world.has::<Border>(c.border) {
+                world.remove::<Border>(c.border);
+            }
+            (border, face)
         };
         let border = if glass_row { face } else { border };
         background(world, c.border, border, Corner::Control);

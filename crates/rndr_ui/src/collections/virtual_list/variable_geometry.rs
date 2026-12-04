@@ -342,7 +342,9 @@ fn spacers(
     let offset = mp_to_points(position_mp.max(0));
     let content = top + rows + bottom;
     let required = offset + viewport_points.max(0.0);
-    if content < required {
+    // Unscrolled content that fits stays its own height: there is no offset
+    // to hold, and padding it past the viewport would paint a scroll track.
+    if position_mp > 0 && content < required {
         // One milli-point of slack covers the f32 sum landing an ulp short.
         bottom += required - content + mp_to_points(1);
     }

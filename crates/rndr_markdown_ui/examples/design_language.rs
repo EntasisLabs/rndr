@@ -37,6 +37,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let width = if has("--narrow") { 380.0 } else { 900.0 };
     let mut app = App::new();
+    // Capture the resting tab strip. The default pointer at (0, 0) starts a hover animation.
+    app.world_mut()
+        .resource_mut::<Input>()
+        .unwrap()
+        .pointer
+        .position = [-1.0, -1.0];
     if has("--reader") {
         app.add_plugin(rndr_core::MarkdownPlugin);
     } else {

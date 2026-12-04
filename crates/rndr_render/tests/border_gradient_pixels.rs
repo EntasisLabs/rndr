@@ -2,7 +2,7 @@
 
 use rndr_core::{
     set_parent, App, Border, BorderGradient, BorderSides, Color, Entity, Gradient, GradientStop,
-    Layout, ManualClock, Radius, Size, Viewport,
+    Layout, ManualClock, Radius, Rect, Size, Viewport,
 };
 use rndr_render::{ExportError, Exporter, RgbaImage};
 
@@ -172,4 +172,41 @@ fn a_spinning_gradient_border_turns_with_time_unless_motion_is_reduced() {
         "reduced motion holds the start"
     );
     assert!(!rndr_core::effects_animating(app.world()));
+}
+
+/// Distance from a pixel's centre to the edge of a pill, negative inside.
+fn pill_distance(px: f32, py: f32, r: Rect) -> f32 {
+    let radius = r.h * 0.5;
+    let x = px.clamp(r.x + radius, r.x + r.w - radius);
+    (px - x).hypot(py - (r.y + radius)) - radius
+}
+
+#[test]
+fn a_fill_stays_inside_its_border_around_a_curve() {
+    let mut app = App::new();
+    app.world_mut().insert_resource(Viewport::new(66.0, 44.0));
+    let root = boxed(&mut app, 66.0, 44.0, Color::rgb(0.0, 0.0, 0.0), 0.0);
+    let pill = boxed(&mut app, 46.0, 24.0, RED, 0.0);
+    set_parent(app.world_mut(), pill, root);
+    app.world_mut().insert(pill, Radius(12.0));
+    let border = Border {
+        color: BLUE,
+        width: 1.0,
+    };
+    app.world_mut().insert(pill, border);
+    let image = export(&mut app, 66, 44);
+    let r = *app.world().get::<Rect>(pill).unwrap();
+    let mut seen = 0;
+    for y in 0..44 {
+        for x in 0..66 {
+            let d = pill_distance(x as f32 + 0.5, y as f32 + 0.5, r);
+            // Past the edge, only the border's own soft rim may show.
+            if d > 0.0 {
+                let [red, _, blue, _] = pixel(&image, x, y);
+                assert!(red < 8, "{red} {blue} at {x},{y}, {d} from the edge");
+                seen += u32::from(blue > 60);
+            }
+        }
+    }
+    assert!(seen > 20, "the border shows: {seen}");
 }

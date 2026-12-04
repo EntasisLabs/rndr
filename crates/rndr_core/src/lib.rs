@@ -186,10 +186,11 @@ mod world;
 mod wrap;
 
 pub use access::{
-    access_id, access_overlay_can_activate, access_tree, allocate_access_overlay_id, apply_access,
-    entity_from_access_id, AccessCommand, AccessMark, AccessNode, AccessOverlay,
-    AccessOverlayActivate, AccessRole, AccessTree, CollectionAccess, DataAccess, DescribedBy,
-    LivePoliteness, LiveRegion, NumericAccess, NumericAccessSet, ACCESS_ROOT,
+    access_id, access_overlay_can_activate, access_overlay_node_activatable, access_tree,
+    allocate_access_overlay_id, apply_access, entity_from_access_id, AccessCommand, AccessMark,
+    AccessNode, AccessOverlay, AccessOverlayActivate, AccessRole, AccessTree, CollectionAccess,
+    DataAccess, DescribedBy, LivePoliteness, LiveRegion, NumericAccess, NumericAccessSet,
+    ACCESS_ROOT,
 };
 pub use access_text::{access_text, AccessTextSnapshot, AccessTextState};
 pub use action::{apply_actions, Actions, Binding, Chord, Fired, COPY, CUT, PASTE};
@@ -281,8 +282,8 @@ pub use keys::{
 };
 pub use layout::{
     ancestor_with, apply_scroll, hit_test, layered_roots, layout_propagate, Axis, Clip,
-    IgnorePointer, Layout, PointerDragOwner, PointerPassThrough, Rect, Scroll, ScrollDrag, Size,
-    ViewportRows, SCROLL_DRAG_SLOP,
+    HorizontalWheel, IgnorePointer, Layout, OwnsDrag, PointerDragOwner, PointerPassThrough, Rect,
+    Scroll, ScrollDrag, Size, ViewportRows, SCROLL_DRAG_SLOP,
 };
 pub use list::{
     list_window, List, ListActivated, ListItem, ListKeys, ListRows, LIST_ACTIVATE, LIST_DOWN,

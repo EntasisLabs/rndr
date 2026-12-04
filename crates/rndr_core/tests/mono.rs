@@ -64,3 +64,46 @@ fn unchanged_rows_are_not_reshaped() {
     assert_eq!(cache.rows[0].gen, 1);
     assert!(cache.rows[1].glyphs.iter().any(|glyph| glyph.ch == 'C'));
 }
+
+#[test]
+fn scrolled_rows_reuse_geometry_in_both_directions() {
+    let mut app = App::new();
+    let mut grid = MonoGrid::blank(2, 4, 8.0, 15.75);
+    for (row, cells) in grid.cells.chunks_mut(2).enumerate() {
+        cells[0].ch = ['a', 'b', 'c', 'd'][row];
+        cells[0].style.underline = MonoUnderline::Curly;
+        cells[0].bg = Color::rgb(0.2, 0.3, 0.4);
+    }
+    let entity = app.world_mut().spawn(grid);
+    app.update();
+    for direction in [1, -1, 1, -1] {
+        let grid = app.world_mut().get_mut::<MonoGrid>(entity).unwrap();
+        if direction == 1 {
+            grid.cells.rotate_left(2);
+            grid.cells[6].ch = 'e';
+        } else {
+            grid.cells.rotate_right(2);
+            grid.cells[0].ch = 'a';
+        }
+        for gen in &mut grid.row_gen {
+            *gen += 1;
+        }
+        let mut reference = App::new();
+        let reference_entity = reference.world_mut().spawn(grid.clone());
+        reference.update();
+        let before = app.world().get::<MonoCache>(entity).unwrap().built;
+        app.update();
+        let actual = app.world().get::<MonoCache>(entity).unwrap();
+        assert_eq!(actual.built - before, 1);
+        let expected = reference
+            .world()
+            .get::<MonoCache>(reference_entity)
+            .unwrap();
+        for (left, right) in actual.rows.iter().zip(&expected.rows) {
+            assert_eq!(left.gen, right.gen);
+            assert_eq!(left.glyphs, right.glyphs);
+            assert_eq!(left.backgrounds, right.backgrounds);
+            assert_eq!(left.strokes, right.strokes);
+        }
+    }
+}

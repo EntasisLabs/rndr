@@ -212,7 +212,8 @@ fn paint(in: VsOut) -> vec4<f32> {
     let kind = in.kind.x;
     if kind > 0.5 && kind < 1.5 {
         // Shadow. `box_rect` is the casting element's box; `shape` the blurred box.
-        let element = box_coverage(px, in.box_rect, in.corners, in.soft.z);
+        // `color2` is the element's own corner radii; a spread changes only `corners`.
+        let element = box_coverage(px, in.box_rect, in.color2, in.soft.z);
         let shade = box_shadow(px, in.shape, in.corners, in.kind.y, in.soft.z);
         var alpha: f32;
         if in.params.x > 0.5 {
@@ -1427,6 +1428,7 @@ pub(crate) fn encode_instances(
             QuadKind::Shadow {
                 shape: s,
                 element,
+                element_corners,
                 sigma,
                 inset,
             } => {
@@ -1439,6 +1441,7 @@ pub(crate) fn encode_instances(
                     element.h * scale,
                 ];
                 params[0] = flag(inset);
+                color2 = element_corners.map(|r| r * scale);
             }
             QuadKind::Linear {
                 start,

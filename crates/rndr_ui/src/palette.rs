@@ -11,6 +11,17 @@
 //! rows until [`PaletteHandle::resolve`] accepts the epoch that edit started.
 //! Prefix modes, sections, Lucide icons, and shortcut hints are optional.
 //!
+//! Richer launchers build on the same combobox. A command may carry a
+//! subtitle, a badge, an image, and a verb shown on the active row; with
+//! [`PaletteProps::subtitle_row_height`] those rows grow to two lines. The
+//! palette keeps three empty containers for the host: [`PaletteHandle::header`]
+//! above the results (scope tabs, say), [`PaletteHandle::detail`] beside them
+//! (a preview of the active command), and [`PaletteHandle::body`], which
+//! [`PaletteHandle::set_body`] shows in place of the results while the field
+//! keeps focus. [`PaletteHandle::set_keys`] lets the host see each key before
+//! the palette does, and [`PalettePlacement::Centered`] opens the palette as
+//! a launcher over a dimmed window instead of under its anchor.
+//!
 //! Headless tests cover this contract. They do not certify VoiceOver,
 //! Narrator, or Orca.
 
@@ -21,15 +32,16 @@ use crate::{
         CollectionEvent, CollectionEventKind, Item, ItemId, ListView, ViewProps, VirtualListPolicy,
         VirtualViewHandle,
     },
+    desktop::{Badge, BadgeTone},
     style::{paint_overlay, OverlayChrome},
     Corner, Token, Typography, UiError, UiId, UiStyle, UiTheme,
 };
 use rndr_core::{
-    replace_field_text, AccessMark, AccessRole, Align, AnchoredPopup, Border, CapturesKeys, Entity,
-    Focus, Focusable, Hidden, Icon, Input, Items, Justify, KeyEvent, KeyNavigation, Label, Layout,
-    LivePoliteness, LiveRegion, LogicalKey, NamedKey, Placeholder, PopupEscape, PopupPlacement,
-    Rect, SelectionAccess, Semantics, Size, Spans, TextChanged, TextField, TextOverflow, TextSpan,
-    World, TEXT_ORIGIN_X,
+    replace_field_text, AccessMark, AccessRole, Align, AnchoredPopup, BeforePopupNavigation,
+    Border, CapturesKeys, Entity, Focus, Focusable, Hidden, Icon, ImageView, Input, Items, Justify,
+    KeyEvent, KeyNavigation, Label, Layout, LivePoliteness, LiveRegion, LogicalKey, NamedKey,
+    Placeholder, PopupEscape, PopupPlacement, Rect, SelectionAccess, Semantics, Shadows, Size,
+    Spans, TextChanged, TextField, TextOverflow, TextSpan, Viewport, World, TEXT_ORIGIN_X,
 };
 use unicode_normalization::UnicodeNormalization;
 
@@ -37,6 +49,18 @@ use unicode_normalization::UnicodeNormalization;
 const SECTION_BIT: u64 = 1 << 63;
 const LIST_KEY: UiId = UiId(1);
 const ICON_PX: f32 = 16.0;
+/// Lead image or icon well on two-line rows.
+const RICH_LEAD_PX: f32 = 24.0;
+/// One level of [`PaletteCommand::indent`].
+const INDENT_PX: f32 = 16.0;
+/// An icon glyph is set at text size on a text line, so its well is at
+/// least this tall.
+const GLYPH_LINE_PX: f32 = 20.0;
+/// Room the field, padding and status take beside the list.
+const CHROME_HEIGHT: f32 = 180.0;
+/// Extra room while the header shows.
+const HEADER_HEIGHT: f32 = 48.0;
+const BADGE_KEY: UiId = UiId(1);
 
 /// `id` is a generated section row, not a command.
 pub fn is_section(id: ItemId) -> bool {
@@ -82,6 +106,22 @@ pub struct PaletteCommand {
     pub enabled: bool,
     /// Empty means the unprefixed mode only. Otherwise only these prefixes.
     pub modes: Vec<char>,
+    /// Second line under the title. It shows, and joins the accessible
+    /// description, only when [`PaletteProps::subtitle_row_height`] is set.
+    pub subtitle: String,
+    /// Short trailing tag, such as "Needs attention". Empty shows none.
+    pub badge: String,
+    /// Colour family of [`Self::badge`].
+    pub badge_tone: BadgeTone,
+    /// What Enter does, shown as "↵ Verb" on the active row in place of
+    /// the shortcut. Empty shows the shortcut as usual.
+    pub verb: String,
+    /// Texture id of an image (an avatar, say) drawn in place of the icon,
+    /// as for [`ImageView`].
+    pub image: Option<u64>,
+    /// Levels the row sits in from the list's edge, for nested results. It
+    /// moves the icon or image, so a row without either ignores it.
+    pub indent: u8,
 }
 
 impl PaletteCommand {
@@ -95,9 +135,44 @@ impl PaletteCommand {
             shortcut: String::new(),
             enabled: true,
             modes: Vec::new(),
+            subtitle: String::new(),
+            badge: String::new(),
+            badge_tone: BadgeTone::Neutral,
+            verb: String::new(),
+            image: None,
+            indent: 0,
         }
     }
 }
+
+/// Where an open palette sits.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PalettePlacement {
+    /// Under the anchor's bottom edge.
+    #[default]
+    Anchored,
+    /// Centered across the window near the top, over a dimmed window, like
+    /// a launcher. A press outside still dismisses it.
+    Centered,
+}
+
+/// What fills the palette under the field and header.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PaletteBody {
+    /// The command list, with the detail column when it has one.
+    #[default]
+    Results,
+    /// [`PaletteHandle::body`], the host's own content. The field keeps
+    /// focus and typing; arrows and Enter no longer move or activate
+    /// commands, so the host routes them with [`PaletteHandle::set_keys`].
+    Custom,
+}
+
+/// Host key hook, called with the palette root before the palette handles
+/// a key. Returning `true` consumes the key. It sees the keys a focused
+/// widget sees, Escape and Tab included, while the field has focus; chords
+/// with Ctrl, Command or Alt stay with the app's shortcuts.
+pub type PaletteKeys = fn(&mut World, Entity, &KeyEvent) -> bool;
 
 /// Scored hit from a [`PaletteMatcher`]. Lower [`Self::score`] sorts first.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -144,8 +219,9 @@ impl rndr_core::Event for PaletteQueryChanged {}
 
 /// Enter or a later pointer activation.
 ///
-/// Keyboard Enter is visible to Update on that frame. A pointer double-click
-/// is observed in Update, so this event is visible on the following frame.
+/// Keyboard Enter is visible to Update on that frame. Pointer activation is
+/// visible on the following frame. The default is a double-click. Insert
+/// [`crate::collections::ActivateOnClick`] on [`PaletteHandle::list`] for a single click.
 /// `CollectionEvent::Activated` on the list is visible in Update for both.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PaletteActivated {
@@ -188,6 +264,14 @@ pub struct PaletteProps {
     pub row_height: f32,
     /// Backdrop blur and shadow. The default is opaque with a small shadow.
     pub chrome: OverlayChrome,
+    /// Anchored under its anchor, or centered as a launcher.
+    pub placement: PalettePlacement,
+    /// Width of [`PaletteHandle::detail`] beside the list. `None` hides it.
+    pub detail_width: Option<f32>,
+    /// Height of a command row with a subtitle. `None` keeps one uniform
+    /// row height and shows no subtitles. Fixed at the first mount: a later
+    /// mount that switches between `None` and `Some` is refused.
+    pub subtitle_row_height: Option<f32>,
 }
 
 impl PaletteProps {
@@ -202,24 +286,39 @@ impl PaletteProps {
             list_height: 320.0,
             row_height: 32.0,
             chrome: OverlayChrome::default(),
+            placement: PalettePlacement::Anchored,
+            detail_width: None,
+            subtitle_row_height: None,
         }
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 struct Shown {
     title: String,
     shortcut: String,
     icon: Option<Icon>,
     section: bool,
     ranges: Vec<(usize, usize)>,
+    subtitle: String,
+    badge: String,
+    badge_tone: BadgeTone,
+    verb: String,
+    image: Option<u64>,
+    indent: u8,
 }
 
 #[derive(Clone, Copy)]
 struct Parts {
     lead: Entity,
+    spacer: Entity,
     icon: Entity,
+    image: Entity,
+    text: Entity,
     title: Entity,
+    subtitle: Entity,
+    badge: Entity,
+    verb: Entity,
     shortcut: Entity,
     header: Entity,
 }
@@ -244,8 +343,15 @@ struct PaletteState {
     filter: String,
     mode: Option<char>,
     epoch: u64,
+    /// Epoch whose results the list last started from the top.
+    answered: u64,
     defer_escape: bool,
     suspended: bool,
+    header: Entity,
+    detail: Entity,
+    body: Entity,
+    shown_body: PaletteBody,
+    keys: Option<PaletteKeys>,
 }
 
 impl rndr_core::Component for PaletteState {}
@@ -268,6 +374,15 @@ pub struct PaletteHandle {
     pub anchor: Entity,
     /// Live loading or empty line. Hidden while rows are showing and idle.
     pub status: Entity,
+    /// Empty row between the field and the results for the host's own
+    /// controls. Hidden while it has no visible child.
+    pub header: Entity,
+    /// Empty column beside the list, [`PaletteProps::detail_width`] wide and
+    /// as tall as the list. Hidden when that width is `None`.
+    pub detail: Entity,
+    /// Empty column, as tall as the list, shown in place of the results by
+    /// [`Self::set_body`].
+    pub body: Entity,
 }
 
 /// Mount a closed palette. Call [`PaletteHandle::open`] to show it.
@@ -310,7 +425,7 @@ impl CommandPalette {
             Hidden,
             AnchoredPopup {
                 anchor,
-                max_height: props.list_height + 180.0,
+                max_height: props.list_height + CHROME_HEIGHT,
                 closed: on_closed,
             },
             PopupEscape(escape_allows_close),
@@ -345,18 +460,71 @@ impl CommandPalette {
             },
         );
         world.insert(field, crate::style::UseInputRadius);
+        // The focus ring marks the field; its fill stays the theme's.
+        world.insert(field, rndr_core::ResolvedColor);
         rndr_core::set_parent(world, field, root);
-        let list = ListView::mount_virtual(
-            world,
-            root,
-            LIST_KEY,
-            ViewProps::new(&props.name),
-            &[],
-            props.row_height,
-            compose_row,
-        )
+        let header = world.spawn((
+            Layout {
+                width: Size::Fill,
+                gap: crate::Space::X8.points(),
+                ..Layout::row()
+            },
+            Align {
+                justify: Justify::Start,
+                items: Items::Center,
+            },
+            Hidden,
+        ));
+        rndr_core::set_parent(world, header, root);
+        // The list, the detail column and the host's body share one row.
+        let main = world.spawn((Layout {
+            width: Size::Fill,
+            gap: crate::Space::X8.points(),
+            ..Layout::row()
+        },));
+        rndr_core::set_parent(world, main, root);
+        let list = match props.subtitle_row_height {
+            None => ListView::mount_virtual(
+                world,
+                main,
+                LIST_KEY,
+                ViewProps::new(&props.name),
+                &[],
+                props.row_height,
+                compose_row,
+            ),
+            Some(_) => ListView::mount_variable(
+                world,
+                main,
+                LIST_KEY,
+                ViewProps::new(&props.name),
+                &[],
+                &[],
+                compose_row,
+            ),
+        }
         .map_err(|_| UiError::InvalidProps)?
         .root;
+        let detail = world.spawn((
+            Layout {
+                width: Size::Px(props.detail_width.unwrap_or(0.0)),
+                height: Size::Px(props.list_height),
+                gap: crate::Space::X8.points(),
+                ..Layout::column()
+            },
+            Hidden,
+        ));
+        rndr_core::set_parent(world, detail, main);
+        let body = world.spawn((
+            Layout {
+                width: Size::Fill,
+                height: Size::Px(props.list_height),
+                gap: crate::Space::X8.points(),
+                ..Layout::column()
+            },
+            Hidden,
+        ));
+        rndr_core::set_parent(world, body, main);
         if let Some(layout) = world.get_mut::<Layout>(list) {
             layout.height = Size::Px(props.list_height);
         }
@@ -411,8 +579,14 @@ impl CommandPalette {
                 filter: String::new(),
                 mode: None,
                 epoch: 0,
+                answered: 0,
                 defer_escape: false,
                 suspended: false,
+                header,
+                detail,
+                body,
+                shown_body: PaletteBody::Results,
+                keys: None,
             },
         );
         project_access(world, root);
@@ -422,6 +596,9 @@ impl CommandPalette {
             list,
             anchor,
             status,
+            header,
+            detail,
+            body,
         })
     }
 }
@@ -464,6 +641,17 @@ impl PaletteHandle {
         VirtualViewHandle { root: self.list }
             .active(world)
             .filter(|id| !is_section(*id))
+    }
+
+    /// Scroll the results to the top and make the first command active. The
+    /// palette does this itself for each new query; a host that shows other
+    /// results for the same text, such as another scope, calls it after them.
+    pub fn activate_first(self, world: &mut World) {
+        let list = VirtualViewHandle { root: self.list };
+        list.restart(world);
+        if let Some(id) = list.active(world) {
+            let _ = list.select(world, Some(id));
+        }
     }
 
     /// `true` while the host has not resolved the current async epoch.
@@ -631,6 +819,43 @@ impl PaletteHandle {
             .defer_escape = defer;
         Ok(())
     }
+
+    /// Show the command results or [`Self::body`]. While the body shows,
+    /// edits still change the query and send [`PaletteQueryChanged`], and
+    /// the combobox controls the body instead of the list.
+    pub fn set_body(self, world: &mut World, body: PaletteBody) -> Result<(), UiError> {
+        world
+            .get_mut::<PaletteState>(self.root)
+            .ok_or(UiError::Stale)?
+            .shown_body = body;
+        show_parts(world, self.root);
+        paint_status(world, self.root);
+        project_access(world, self.root);
+        Ok(())
+    }
+
+    /// What fills the palette under the field.
+    pub fn body_shown(self, world: &World) -> Option<PaletteBody> {
+        world
+            .get::<PaletteState>(self.root)
+            .map(|state| state.shown_body)
+    }
+
+    /// Install or remove the host key hook. While installed it sees each key
+    /// first, Escape and Tab included; a key it declines goes on to the
+    /// palette as usual.
+    pub fn set_keys(self, world: &mut World, keys: Option<PaletteKeys>) -> Result<(), UiError> {
+        world
+            .get_mut::<PaletteState>(self.root)
+            .ok_or(UiError::Stale)?
+            .keys = keys;
+        if keys.is_some() {
+            world.insert(self.field, BeforePopupNavigation);
+        } else {
+            world.remove::<BeforePopupNavigation>(self.field);
+        }
+        Ok(())
+    }
 }
 
 /// Caller-stable id of a palette popup. Row contents have none.
@@ -690,20 +915,48 @@ pub(crate) fn place(world: &mut World) {
         let anchor = state.anchor;
         let width = state.props.width;
         let chrome = state.props.chrome;
+        let placement = state.props.placement;
         let field = state.field;
         let rect = world.get::<Rect>(anchor).copied().unwrap_or_default();
+        let viewport = world.resource::<Viewport>().copied();
+        let at = match (placement, viewport) {
+            (PalettePlacement::Centered, Some(viewport)) => {
+                let inner = viewport.content_width().max(0.0);
+                let top = (viewport.content_height() * 0.09).clamp(56.0, 112.0);
+                [
+                    viewport.insets.left + ((inner - width) * 0.5).max(0.0),
+                    // The popup opens 4 points below a point anchor.
+                    viewport.insets.top + top - 4.0,
+                ]
+            }
+            _ => [rect.x, rect.y + rect.h],
+        };
         world.insert(
             root,
             if world.has::<InlineChoices>(root) {
                 PopupPlacement::Below
             } else {
-                PopupPlacement::At([rect.x, rect.y + rect.h])
+                PopupPlacement::At(at)
             },
         );
         if let Some(layout) = world.get_mut::<Layout>(root) {
             layout.width = Size::Px(width);
         }
+        show_parts(world, root);
         paint_overlay(world, root, chrome);
+        if placement == PalettePlacement::Centered {
+            // The same dimmed window a dialog draws: a spread shadow under
+            // the face, so it moves and fades with the palette.
+            let theme = world.resource::<UiTheme>().cloned().unwrap_or_default();
+            if let Some(scrim) = crate::Elevation::Dialog.backdrop(&theme) {
+                let mut list = world
+                    .get::<Shadows>(root)
+                    .map(|s| s.0.clone())
+                    .unwrap_or_default();
+                list.insert(0, scrim);
+                world.insert(root, Shadows(list));
+            }
+        }
         if let Some(style) = world.get_mut::<UiStyle>(root) {
             style.corner = Some(Corner::Overlay);
         }
@@ -726,6 +979,41 @@ pub(crate) fn place(world: &mut World) {
     }
 }
 
+/// Header, detail, body and list visibility, sizes and the popup's height cap.
+fn show_parts(world: &mut World, root: Entity) {
+    let Some(state) = world.get::<PaletteState>(root) else {
+        return;
+    };
+    let (header, detail, body, list) = (state.header, state.detail, state.body, state.list);
+    let custom = state.shown_body == PaletteBody::Custom;
+    let detail_width = state.props.detail_width;
+    let list_height = state.props.list_height;
+    let headed = rndr_core::children_of(world, header)
+        .into_iter()
+        .any(|child| !world.has::<Hidden>(child));
+    let show = |world: &mut World, entity: Entity, visible: bool| {
+        if visible {
+            world.remove::<Hidden>(entity);
+        } else {
+            world.insert(entity, Hidden);
+        }
+    };
+    show(world, header, headed);
+    show(world, list, !custom);
+    show(world, detail, !custom && detail_width.is_some());
+    show(world, body, custom);
+    if let Some(layout) = world.get_mut::<Layout>(detail) {
+        layout.width = Size::Px(detail_width.unwrap_or(0.0));
+        layout.height = Size::Px(list_height);
+    }
+    if let Some(layout) = world.get_mut::<Layout>(body) {
+        layout.height = Size::Px(list_height);
+    }
+    if let Some(popup) = world.get_mut::<AnchoredPopup>(root) {
+        popup.max_height = list_height + CHROME_HEIGHT + if headed { HEADER_HEIGHT } else { 0.0 };
+    }
+}
+
 fn find_existing(world: &World, anchor: Entity, id: UiId) -> Option<Entity> {
     world
         .entities_with::<PaletteState>()
@@ -745,6 +1033,9 @@ fn handle_of(world: &World, root: Entity) -> Result<PaletteHandle, UiError> {
         list: state.list,
         anchor: state.anchor,
         status: state.status,
+        header: state.header,
+        detail: state.detail,
+        body: state.body,
     })
 }
 
@@ -768,6 +1059,12 @@ pub(crate) fn validate_props(props: &PaletteProps) -> Result<(), UiError> {
         || props.list_height <= 0.0
         || !props.row_height.is_finite()
         || props.row_height <= 0.0
+        || props
+            .detail_width
+            .is_some_and(|w| !w.is_finite() || w <= 0.0)
+        || props
+            .subtitle_row_height
+            .is_some_and(|h| !h.is_finite() || h <= 0.0)
     {
         return Err(UiError::InvalidProps);
     }
@@ -902,6 +1199,18 @@ fn rebuild(world: &mut World, root: Entity) -> Result<(), UiError> {
         .and_then(PaletteView::cloned_parts)
         .ok_or(UiError::Stale)?;
     let (items, shown) = layout_rows(&state);
+    let heights: Vec<f32> = items
+        .iter()
+        .map(|item| {
+            match (
+                state.props.subtitle_row_height,
+                shown.get(&item.id).filter(|row| !row.subtitle.is_empty()),
+            ) {
+                (Some(tall), Some(_)) => tall,
+                _ => state.props.row_height,
+            }
+        })
+        .collect();
     let empty = if state.loading && items.is_empty() {
         state.props.loading.clone()
     } else {
@@ -918,20 +1227,35 @@ fn rebuild(world: &mut World, root: Entity) -> Result<(), UiError> {
         .get::<rndr_core::Parent>(list)
         .map(|parent| parent.entity)
         .unwrap_or(root);
-    ListView::mount_virtual(
-        world,
-        parent,
-        LIST_KEY,
-        props,
-        &items,
-        state.props.row_height,
-        compose_row,
-    )
+    match state.props.subtitle_row_height {
+        None => ListView::mount_virtual(
+            world,
+            parent,
+            LIST_KEY,
+            props,
+            &items,
+            state.props.row_height,
+            compose_row,
+        ),
+        Some(_) => ListView::mount_variable(
+            world,
+            parent,
+            LIST_KEY,
+            props,
+            &items,
+            &heights,
+            compose_row,
+        ),
+    }
     .map_err(|_| UiError::InvalidProps)?;
     // Inline choices hug their rows up to the configured height; a command
     // palette keeps its fixed list.
     let height = if world.has::<InlineChoices>(root) {
-        (items.len().max(1) as f32 * state.props.row_height).min(state.props.list_height)
+        heights
+            .iter()
+            .sum::<f32>()
+            .max(state.props.row_height)
+            .min(state.props.list_height)
     } else {
         state.props.list_height
     };
@@ -948,6 +1272,13 @@ fn rebuild(world: &mut World, root: Entity) -> Result<(), UiError> {
             focus_owner: Some(state.field),
         },
     );
+    // A new query starts from its best match, not the row the last one left.
+    if let Some(state) = world.get_mut::<PaletteState>(root) {
+        if !state.loading && state.answered != state.epoch {
+            state.answered = state.epoch;
+            VirtualViewHandle { root: list }.restart(world);
+        }
+    }
     let active = VirtualViewHandle { root: list }
         .active(world)
         .filter(|id| !is_section(*id));
@@ -1030,10 +1361,8 @@ fn layout_rows(state: &PaletteParts) -> (Vec<Item>, HashMap<ItemId, Shown>) {
                     id,
                     Shown {
                         title: group.to_string(),
-                        shortcut: String::new(),
-                        icon: None,
                         section: true,
-                        ranges: Vec::new(),
+                        ..Shown::default()
                     },
                 );
                 last_group = Some(group.to_string());
@@ -1053,6 +1382,16 @@ fn layout_rows(state: &PaletteParts) -> (Vec<Item>, HashMap<ItemId, Shown>) {
                 shortcut: row.command.shortcut,
                 icon: row.command.icon,
                 section: false,
+                subtitle: if state.props.subtitle_row_height.is_some() {
+                    row.command.subtitle.trim().to_string()
+                } else {
+                    String::new()
+                },
+                badge: row.command.badge.trim().to_string(),
+                badge_tone: row.command.badge_tone,
+                verb: row.command.verb.trim().to_string(),
+                image: row.command.image,
+                indent: row.command.indent,
             },
         );
     }
@@ -1122,7 +1461,9 @@ fn paint_status(world: &mut World, root: Entity) {
         return;
     };
     let show_rows = !state.shown.is_empty();
-    let (text, show) = if state.loading {
+    let (text, show) = if state.shown_body == PaletteBody::Custom {
+        (String::new(), false)
+    } else if state.loading {
         (state.props.loading.clone(), true)
     } else if !show_rows {
         (state.props.empty.clone(), true)
@@ -1148,9 +1489,12 @@ pub(crate) fn project_access(world: &mut World, root: Entity) {
     let field = state.field;
     let list = state.list;
     let name = state.props.name.clone();
+    let custom = state.shown_body == PaletteBody::Custom;
+    let controlled = if custom { state.body } else { list };
     let inline = world.has::<InlineChoices>(root);
     let active_row = VirtualViewHandle { root: list }
         .active(world)
+        .filter(|_| !custom)
         .filter(|_| open || !world.has::<InlineChoices>(root))
         .filter(|id| !is_section(*id))
         .and_then(|id| VirtualViewHandle { root: list }.row(world, id))
@@ -1162,7 +1506,7 @@ pub(crate) fn project_access(world: &mut World, root: Entity) {
             checked: None,
             expanded: Some(open),
             multiselect: false,
-            controls: open.then_some(list),
+            controls: open.then_some(controlled),
             labelled_by: None,
             active_descendant: active_row,
         },
@@ -1227,7 +1571,9 @@ fn compose_row(world: &mut World, slot: crate::collections::RowSlot, item: &Item
     let parts = ensure_parts(world, slot.content);
     if shown.section {
         world.insert(parts.lead, Hidden);
-        world.insert(parts.title, Hidden);
+        world.insert(parts.text, Hidden);
+        world.insert(parts.badge, Hidden);
+        world.insert(parts.verb, Hidden);
         world.insert(parts.shortcut, Hidden);
         world.remove::<Hidden>(parts.header);
         if let Some(label) = world.get_mut::<Label>(parts.header) {
@@ -1236,7 +1582,7 @@ fn compose_row(world: &mut World, slot: crate::collections::RowSlot, item: &Item
         world.insert(
             slot.root,
             UiStyle {
-                background: Some(Token::Overlay.into()),
+                background: Some(crate::UiColor::Explicit(rndr_core::Color::TRANSPARENT)), // design-lint: Reveal the palette's own face behind the heading.
                 foreground: Some(Token::Secondary.into()),
                 ..UiStyle::default()
             },
@@ -1286,30 +1632,118 @@ fn compose_row(world: &mut World, slot: crate::collections::RowSlot, item: &Item
             }),
         );
     }
-    if let Some(icon) = shown.icon {
+    let rich = world
+        .get::<PaletteState>(root)
+        .is_some_and(|state| state.props.subtitle_row_height.is_some());
+    // Beside two lines, a one-line hint centers on the row as badges do.
+    if rich {
+        for hint in [parts.verb, parts.shortcut] {
+            if let Some(layout) = world.get_mut::<Layout>(hint) {
+                layout.height = Size::Hug;
+            }
+            world.insert(
+                hint,
+                rndr_core::LabelBox {
+                    inset_x: TEXT_ORIGIN_X,
+                    ..rndr_core::LabelBox::CONTENT
+                },
+            );
+        }
+    }
+    let lead_px = if rich { RICH_LEAD_PX } else { ICON_PX };
+    let well_height = lead_px.max(GLYPH_LINE_PX);
+    let before = TEXT_ORIGIN_X + f32::from(shown.indent) * INDENT_PX;
+    if let Some(layout) = world.get_mut::<Layout>(parts.spacer) {
+        layout.width = Size::Px(before);
+    }
+    if let Some(layout) = world.get_mut::<Layout>(parts.lead) {
+        layout.width = Size::Px(before + lead_px);
+        layout.height = Size::Px(well_height);
+    }
+    if let Some(well) = world.get::<rndr_core::Parent>(parts.icon).map(|p| p.entity) {
+        if let Some(layout) = world.get_mut::<Layout>(well) {
+            layout.width = Size::Px(lead_px);
+            layout.height = Size::Px(well_height);
+        }
+    }
+    if let Some(image) = shown.image {
+        world.remove::<Hidden>(parts.lead);
+        world.remove::<Hidden>(parts.image);
+        world.insert(parts.icon, Hidden);
+        if let Some(layout) = world.get_mut::<Layout>(parts.image) {
+            layout.width = Size::Px(lead_px);
+            layout.height = Size::Px(lead_px);
+        }
+        world.insert(
+            parts.image,
+            ImageView::new(image).with_radius(lead_px * 0.5),
+        );
+    } else if let Some(icon) = shown.icon {
         world.remove::<Hidden>(parts.lead);
         world.remove::<Hidden>(parts.icon);
+        world.insert(parts.image, Hidden);
         if let Some(label) = world.get_mut::<Label>(parts.icon) {
             label.text = icon.scalar().to_string();
         }
     } else {
         world.insert(parts.lead, Hidden);
         world.insert(parts.icon, Hidden);
+        world.insert(parts.image, Hidden);
     }
+    world.remove::<Hidden>(parts.text);
     world.remove::<Hidden>(parts.title);
     if let Some(label) = world.get_mut::<Label>(parts.title) {
         label.text = shown.title.clone();
         label.overflow = TextOverflow::Ellipsis;
     }
     crate::inputs::sync_truncation_tooltip(world, slot.root, parts.title, &shown.title);
-    if shown.shortcut.is_empty() {
-        world.insert(parts.shortcut, Hidden);
+    // A two-line row stacks title and subtitle in the middle of the row; a
+    // one-line title fills it as before.
+    let two_lines = !shown.subtitle.is_empty();
+    if let Some(layout) = world.get_mut::<Layout>(parts.title) {
+        layout.height = if two_lines { Size::Hug } else { Size::Fill };
+    }
+    // Stacked lines hug their text; the default label box is a control's
+    // 36-point line and would push the subtitle out of the row.
+    if two_lines {
+        world.insert(parts.title, stacked_line());
     } else {
-        world.remove::<Hidden>(parts.shortcut);
-        if let Some(label) = world.get_mut::<Label>(parts.shortcut) {
-            label.text = shown.shortcut.clone();
+        world.remove::<rndr_core::LabelBox>(parts.title);
+    }
+    if two_lines {
+        world.remove::<Hidden>(parts.subtitle);
+        if let Some(label) = world.get_mut::<Label>(parts.subtitle) {
+            label.text = shown.subtitle.clone();
+        }
+    } else {
+        world.insert(parts.subtitle, Hidden);
+    }
+    if shown.badge.is_empty() {
+        world.insert(parts.badge, Hidden);
+    } else {
+        world.remove::<Hidden>(parts.badge);
+        let first = rndr_core::children_of(world, parts.badge).is_empty();
+        let _ = Badge::mount(
+            world,
+            parts.badge,
+            BADGE_KEY,
+            &shown.badge,
+            shown.badge_tone,
+        );
+        if first {
+            // Clear of the row's trailing edge, as the shortcut's text inset is.
+            let gap = world.spawn((Layout {
+                width: Size::Px(TEXT_ORIGIN_X),
+                height: Size::Px(1.0),
+                ..Layout::row()
+            },));
+            rndr_core::set_parent(world, gap, parts.badge);
         }
     }
+    let active = item.enabled
+        && !world.has::<InlineChoices>(root)
+        && VirtualViewHandle { root: list }.active(world) == Some(item.id);
+    paint_verb(world, parts, &shown, active);
     let checked = inline && VirtualViewHandle { root: list }.selected(world) == Some(item.id);
     if checked {
         world.remove::<Hidden>(parts.shortcut);
@@ -1349,11 +1783,17 @@ fn compose_row(world: &mut World, slot: crate::collections::RowSlot, item: &Item
             },
         );
     }
+    let description = [&shown.subtitle, &shown.badge, &shown.shortcut]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join(", ");
     world.insert(
         slot.root,
         Semantics {
             name: Some(shown.title),
-            description: shown.shortcut,
+            description,
             readonly: false,
         },
     );
@@ -1370,6 +1810,37 @@ fn compose_row(world: &mut World, slot: crate::collections::RowSlot, item: &Item
         },
     );
     project_access(world, root);
+}
+
+/// A title or subtitle line in a two-line row: the usual text origin, no
+/// control height.
+fn stacked_line() -> rndr_core::LabelBox {
+    rndr_core::LabelBox {
+        inset_x: TEXT_ORIGIN_X,
+        inset_y: 1.0,
+        min_height: 0.0,
+    }
+}
+
+/// The active row shows "↵ Verb" in place of its shortcut.
+fn paint_verb(world: &mut World, parts: Parts, shown: &Shown, active: bool) {
+    let verb = active && !shown.verb.is_empty();
+    if verb {
+        world.remove::<Hidden>(parts.verb);
+        if let Some(label) = world.get_mut::<Label>(parts.verb) {
+            label.text = format!("↵ {}", shown.verb);
+        }
+    } else {
+        world.insert(parts.verb, Hidden);
+    }
+    if shown.shortcut.is_empty() || verb {
+        world.insert(parts.shortcut, Hidden);
+    } else {
+        world.remove::<Hidden>(parts.shortcut);
+        if let Some(label) = world.get_mut::<Label>(parts.shortcut) {
+            label.text = shown.shortcut.clone();
+        }
+    }
 }
 
 fn section_access() -> SelectionAccess {
@@ -1399,20 +1870,55 @@ fn ensure_parts(world: &mut World, content: Entity) -> Parts {
         height: Size::Px(1.0),
         ..Layout::row()
     },));
-    // The glyph fills its own box: the default label inset would push it
-    // past the 16-point slot, where it is clipped away.
-    let icon = world.spawn((
+    // The icon or image sits centered in a square well.
+    let well = world.spawn((
         Layout {
             width: Size::Px(ICON_PX),
             height: Size::Px(ICON_PX),
             ..Layout::row()
         },
+        Align {
+            justify: Justify::Center,
+            items: Items::Center,
+        },
+    ));
+    // The glyph hugs its own advance and line, centered in the well: a
+    // fixed 16-point box clips a glyph set at text size on a taller line,
+    // and the default label inset would push it out of the well.
+    let icon = world.spawn((
+        Layout {
+            width: Size::Hug,
+            height: Size::Hug,
+            ..Layout::row()
+        },
         Label::new("").overflow(TextOverflow::Visible),
         rndr_core::LabelBox::CONTENT,
     ));
+    let image = world.spawn((
+        Layout {
+            width: Size::Px(ICON_PX),
+            height: Size::Px(ICON_PX),
+            ..Layout::row()
+        },
+        Hidden,
+    ));
     rndr_core::set_parent(world, spacer, lead);
-    rndr_core::set_parent(world, icon, lead);
+    rndr_core::set_parent(world, icon, well);
+    rndr_core::set_parent(world, image, well);
+    rndr_core::set_parent(world, well, lead);
     rndr_core::set_parent(world, lead, content);
+    let text = world.spawn((
+        Layout {
+            width: Size::Fill,
+            height: Size::Fill,
+            ..Layout::column()
+        },
+        Align {
+            justify: Justify::Center,
+            items: Items::Start,
+        },
+    ));
+    rndr_core::set_parent(world, text, content);
     let title = world.spawn((
         Layout {
             width: Size::Fill,
@@ -1421,7 +1927,50 @@ fn ensure_parts(world: &mut World, content: Entity) -> Parts {
         },
         Label::new("").overflow(TextOverflow::Ellipsis),
     ));
-    rndr_core::set_parent(world, title, content);
+    rndr_core::set_parent(world, title, text);
+    let subtitle = world.spawn((
+        Layout {
+            width: Size::Fill,
+            height: Size::Hug,
+            ..Layout::row()
+        },
+        Label::new("").overflow(TextOverflow::Ellipsis),
+        stacked_line(),
+        UiStyle {
+            foreground: Some(Token::Secondary.into()),
+            typography: Some(Typography::Secondary),
+            ..UiStyle::default()
+        },
+        Hidden,
+    ));
+    rndr_core::set_parent(world, subtitle, text);
+    let badge = world.spawn((
+        Layout {
+            width: Size::Hug,
+            ..Layout::row()
+        },
+        Align {
+            justify: Justify::Center,
+            items: Items::Center,
+        },
+        Hidden,
+    ));
+    rndr_core::set_parent(world, badge, content);
+    let verb = world.spawn((
+        Layout {
+            width: Size::Hug,
+            height: Size::Fill,
+            ..Layout::row()
+        },
+        Label::new("").overflow(TextOverflow::Ellipsis),
+        UiStyle {
+            foreground: Some(Token::Secondary.into()),
+            typography: Some(Typography::Secondary),
+            ..UiStyle::default()
+        },
+        Hidden,
+    ));
+    rndr_core::set_parent(world, verb, content);
     let shortcut = world.spawn((
         Layout {
             width: Size::Hug,
@@ -1448,8 +1997,14 @@ fn ensure_parts(world: &mut World, content: Entity) -> Parts {
     rndr_core::set_parent(world, header, content);
     let parts = Parts {
         lead,
+        spacer,
         icon,
+        image,
+        text,
         title,
+        subtitle,
+        badge,
+        verb,
         shortcut,
         header,
     };
@@ -1461,9 +2016,22 @@ pub(crate) fn on_key(world: &mut World, field: Entity, key: &KeyEvent) -> bool {
     let Some(root) = palette_for_field(world, field) else {
         return false;
     };
+    if let Some(hook) = world.get::<PaletteState>(root).and_then(|state| state.keys) {
+        if hook(world, root, key) {
+            return true;
+        }
+        // With a hook the field hears keys before the popup scope, which
+        // still owns Escape and Tab.
+        if matches!(
+            key.logical,
+            LogicalKey::Named(NamedKey::Escape | NamedKey::Tab)
+        ) {
+            return false;
+        }
+    }
     if world
         .get::<PaletteState>(root)
-        .is_some_and(|state| state.suspended)
+        .is_none_or(|state| state.suspended || state.shown_body == PaletteBody::Custom)
     {
         return false;
     }

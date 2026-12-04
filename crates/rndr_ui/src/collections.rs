@@ -2,9 +2,10 @@
 //! No Shell, filesystem, global Selection, or pooled index identity is used.
 mod selection_membership;
 mod virtual_list;
-/// Internal opt-in: accepted row clicks also activate (navigation never does).
+/// On a virtual list, a completed row click emits one activation. Hover and
+/// arrow navigation only move the active row. Takes precedence over double-click activation.
 #[derive(Clone, Copy)]
-pub(crate) struct ActivateOnClick;
+pub struct ActivateOnClick;
 impl rndr_core::Component for ActivateOnClick {}
 use crate::{text, Corner, Token, Typography, UiError, UiId, UiRecipe, UiStyle, UiTheme};
 use rndr_core::*;
@@ -1537,9 +1538,8 @@ fn depth_of(map: &BTreeMap<ItemId, Option<ItemId>>, id: ItemId) -> Option<usize>
     }
     None
 }
-/// A [`Scroll`] port that moves content for a component, not for the user:
-/// it draws no scroll indicator.
-pub(crate) struct NoScrollIndicator;
+/// Hide the visual indicator on this [`Scroll`] port while retaining scrolling.
+pub struct NoScrollIndicator;
 impl Component for NoScrollIndicator {}
 
 pub(crate) fn styles(world: &mut World) {

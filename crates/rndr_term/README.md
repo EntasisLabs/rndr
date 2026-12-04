@@ -4,7 +4,9 @@ Embedded terminal session for [rndr](https://github.com/EntasisLabs/rndr).
 
 `TerminalPlugin` registers input and update systems. `open_terminal` spawns a
 shell on an entity through a pseudoterminal (ConPTY on Windows) and copies the
-visible cells into a `MonoGrid`. Unchanged rows are not shaped again.
+visible cells into a `MonoGrid`. The PTY reader parses output as it arrives
+and coalesces redraw requests. At redraw, rows that moved during a scroll
+reuse their shaped glyphs and decorations.
 
 The state machine is `alacritty_terminal`. The PTY is `portable-pty`. Neither
 dependency is linked from `rndr_core` or `rndr_paint`.

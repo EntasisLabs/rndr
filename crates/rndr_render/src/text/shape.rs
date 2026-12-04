@@ -813,11 +813,14 @@ fn scaler_for<'a>(
     px_size: f32,
     coords: &[i16],
 ) -> swash::scale::Scaler<'a> {
-    let mut builder = scale_cx.builder(font).size(px_size.max(0.0)).hint(false);
-    if !coords.is_empty() {
-        builder = builder.normalized_coords(coords);
-    }
-    builder.build()
+    // Always set: the context keeps the last glyph's coordinates, so leaving
+    // them alone draws a regular glyph at the previous one's weight.
+    scale_cx
+        .builder(font)
+        .size(px_size.max(0.0))
+        .hint(false)
+        .normalized_coords(coords)
+        .build()
 }
 
 fn font_id(font: &parley::FontData) -> u64 {

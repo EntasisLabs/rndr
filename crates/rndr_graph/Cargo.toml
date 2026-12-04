@@ -1,0 +1,17 @@
+[package]
+name = "rndr_graph"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Force-directed node-link graphs laid out headlessly and painted with rndr_paint on a pan and zoom surface"
+readme = "README.md"
+keywords = ["graph", "network", "force-directed", "visualization", "gui"]
+categories = ["visualization", "gui", "graphics"]
+# Not yet in the release set; see the README.
+publish = false
+
+[dependencies]
+rndr_core = { workspace = true }
+rndr_paint = { workspace = true }

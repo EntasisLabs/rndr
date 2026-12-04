@@ -209,6 +209,12 @@ fn prefix_mode_sections_icons_and_shortcuts() {
         .row(sim.app.world(), ItemId(1 << 63))
         .expect("memory section");
     assert!(row_label(sim.app.world(), memory.content, "Memory").is_some());
+    // The heading sits on the palette's own face. A second coat of a
+    // translucent overlay would show as a band.
+    assert_eq!(
+        sim.app.world().get::<Color>(memory.root).map(|c| c.a),
+        Some(0.0)
+    );
     let search = handle.row(sim.app.world(), ItemId(1)).unwrap();
     assert!(row_label(
         sim.app.world(),
@@ -381,5 +387,322 @@ fn icons_fit_their_slot_and_resting_rows_sit_on_the_overlay() {
             "{entity:?}"
         );
         stack.extend(children_of(world, entity));
+    }
+}
+
+fn mount_with(props: PaletteProps, commands: &[PaletteCommand]) -> (Sim, Entity, PaletteHandle) {
+    let mut sim = Sim::new();
+    sim.app.add_plugin(UiPlugin);
+    sim.world().insert_resource(Viewport::new(800.0, 600.0));
+    let anchor = sim.world().spawn((
+        Layout {
+            width: Size::Px(200.0),
+            height: Size::Px(32.0),
+            ..Layout::column()
+        },
+        Focusable,
+        Button::new("Search"),
+    ));
+    let palette = CommandPalette::mount(sim.world(), anchor, UiId(11), props).unwrap();
+    palette.set_commands(sim.world(), commands).unwrap();
+    assert!(palette.open(sim.world()));
+    sim.update();
+    sim.update();
+    (sim, anchor, palette)
+}
+
+fn visible(world: &World, entity: Entity) -> bool {
+    !world.has::<Hidden>(entity)
+}
+
+fn rich_commands() -> Vec<PaletteCommand> {
+    let mut agent = PaletteCommand::new(1, "Research agent");
+    agent.subtitle = "Idle since 10:42".into();
+    agent.badge = "Needs attention".into();
+    agent.badge_tone = rndr_ui::BadgeTone::Warning;
+    agent.verb = "Open".into();
+    agent.image = Some(7);
+    agent.shortcut = "1".into();
+    let mut run = PaletteCommand::new(2, "Run nightly sync");
+    run.icon = Some(Icon::Play);
+    run.verb = "Run".into();
+    run.shortcut = "2".into();
+    vec![agent, run]
+}
+
+#[test]
+fn rich_rows_show_subtitle_badge_image_and_the_active_verb() {
+    let mut props = PaletteProps::new("Spotlight");
+    props.subtitle_row_height = Some(48.0);
+    let (mut sim, _, palette) = mount_with(props, &rich_commands());
+    let handle = VirtualViewHandle { root: palette.list };
+    let world = sim.app.world();
+    let agent = handle.row(world, ItemId(1)).unwrap();
+    let run = handle.row(world, ItemId(2)).unwrap();
+    // A row with a subtitle is two lines tall; one without keeps the base height.
+    assert_eq!(world.get::<Rect>(agent.root).unwrap().h, 48.0);
+    assert_eq!(world.get::<Rect>(run.root).unwrap().h, 32.0);
+    let subtitle = row_label(world, agent.content, "Idle since 10:42").unwrap();
+    assert!(visible(world, subtitle));
+    // Rows that fit leave the list unscrollable, with no scroll track.
+    let list = world.get::<Rect>(palette.list).unwrap().h;
+    assert!(world.get::<Scroll>(palette.list).unwrap().content[1] <= list);
+    // Title and subtitle stack inside the two-line row.
+    let title = row_label(world, agent.content, "Research agent").unwrap();
+    let (top, bottom) = (
+        world.get::<Rect>(title).unwrap().y,
+        world.get::<Rect>(subtitle).map(|r| r.y + r.h).unwrap(),
+    );
+    let row = world.get::<Rect>(agent.root).unwrap();
+    assert!(
+        top >= row.y && bottom <= row.y + row.h,
+        "{top} {bottom} {row:?}"
+    );
+    assert!(row_label(world, agent.content, "Needs attention").is_some());
+    let mut stack = vec![agent.content];
+    let mut image = None;
+    while let Some(e) = stack.pop() {
+        if let Some(view) = world.get::<ImageView>(e) {
+            image = Some((view.image, visible(world, e)));
+        }
+        stack.extend(children_of(world, e));
+    }
+    assert_eq!(image, Some((7, true)));
+    // The active row trades its shortcut for the verb.
+    let verb = row_label(world, agent.content, "↵ Open").unwrap();
+    assert!(visible(world, verb));
+    assert!(row_label(world, agent.content, "1").is_none_or(|e| !visible(world, e)));
+    assert!(visible(world, row_label(world, run.content, "2").unwrap()));
+    assert_eq!(
+        world.get::<Semantics>(agent.root).unwrap().description,
+        "Idle since 10:42, Needs attention, 1"
+    );
+    press(&mut sim, NamedKey::ArrowDown);
+    let world = sim.app.world();
+    let agent = handle.row(world, ItemId(1)).unwrap();
+    let run = handle.row(world, ItemId(2)).unwrap();
+    assert!(visible(
+        world,
+        row_label(world, run.content, "↵ Run").unwrap()
+    ));
+    assert!(row_label(world, agent.content, "↵ Open").is_none_or(|e| !visible(world, e)));
+    assert!(visible(
+        world,
+        row_label(world, agent.content, "1").unwrap()
+    ));
+}
+
+#[test]
+fn subtitles_stay_hidden_without_a_two_line_height() {
+    let (sim, _, palette) = mount_with(PaletteProps::new("Spotlight"), &rich_commands());
+    let world = sim.app.world();
+    let handle = VirtualViewHandle { root: palette.list };
+    let agent = handle.row(world, ItemId(1)).unwrap();
+    assert_eq!(world.get::<Rect>(agent.root).unwrap().h, 32.0);
+    assert!(row_label(world, agent.content, "Idle since 10:42").is_none_or(|e| !visible(world, e)));
+    assert_eq!(
+        world.get::<Semantics>(agent.root).unwrap().description,
+        "Needs attention, 1"
+    );
+}
+
+#[test]
+fn centered_palette_opens_near_the_top_over_a_scrim() {
+    let mut props = PaletteProps::new("Spotlight");
+    props.placement = PalettePlacement::Centered;
+    props.width = 600.0;
+    let (sim, _, palette) = mount_with(props, &commands());
+    let world = sim.app.world();
+    let rect = *world.get::<Rect>(palette.root).unwrap();
+    assert_eq!((rect.x, rect.y, rect.w), (100.0, 56.0, 600.0));
+    let shadows = world.get::<Shadows>(palette.root).unwrap();
+    assert_eq!(shadows.0[0].spread, 4096.0);
+    assert!(shadows.0[0].color.a > 0.0);
+}
+
+#[test]
+fn header_and_detail_are_host_containers() {
+    let mut props = PaletteProps::new("Spotlight");
+    props.detail_width = Some(200.0);
+    let (mut sim, _, palette) = mount_with(props, &commands());
+    let world = sim.app.world();
+    assert!(!visible(world, palette.header));
+    assert!(visible(world, palette.detail));
+    assert!(!visible(world, palette.body));
+    assert_eq!(world.get::<Rect>(palette.detail).unwrap().w, 200.0);
+    // 560 wide, 8-point padding each side, 8-point gap before the detail.
+    assert_eq!(
+        world.get::<Rect>(palette.list).unwrap().w,
+        560.0 - 16.0 - 8.0 - 200.0
+    );
+    let field_bottom = {
+        let r = world.get::<Rect>(palette.field).unwrap();
+        r.y + r.h
+    };
+    let tab = sim.world().spawn((
+        Layout {
+            width: Size::Px(80.0),
+            height: Size::Px(24.0),
+            ..Layout::row()
+        },
+        Label::new("Home"),
+    ));
+    set_parent(sim.world(), tab, palette.header);
+    sim.update();
+    sim.update();
+    let world = sim.app.world();
+    assert!(visible(world, palette.header));
+    let header = *world.get::<Rect>(palette.header).unwrap();
+    assert!(header.y >= field_bottom);
+    assert!(world.get::<Rect>(palette.list).unwrap().y >= header.y + header.h);
+}
+
+#[test]
+fn custom_body_replaces_results_and_keeps_the_field() {
+    let (mut sim, _, palette) = mount_with(PaletteProps::new("Spotlight"), &commands());
+    let handle = VirtualViewHandle { root: palette.list };
+    assert_eq!(handle.active(sim.app.world()), Some(ItemId(1)));
+    palette.set_body(sim.world(), PaletteBody::Custom).unwrap();
+    sim.update();
+    let world = sim.app.world();
+    assert_eq!(palette.body_shown(world), Some(PaletteBody::Custom));
+    assert!(visible(world, palette.body));
+    assert!(!visible(world, palette.list));
+    assert!(!visible(world, palette.status));
+    let combo = world.get::<SelectionAccess>(palette.field).unwrap();
+    assert_eq!(combo.controls, Some(palette.body));
+    assert_eq!(combo.active_descendant, None);
+    // Arrows and Enter no longer drive the hidden list; typing still queries.
+    press(&mut sim, NamedKey::ArrowDown);
+    press(&mut sim, NamedKey::Enter);
+    assert_eq!(handle.active(sim.app.world()), Some(ItemId(1)));
+    assert!(events::<PaletteActivated>(sim.app.world()).is_empty());
+    type_text(&mut sim, "se");
+    assert_eq!(palette.query(sim.app.world()).unwrap().filter, "se");
+    assert_eq!(
+        sim.app.world().resource::<Focus>().unwrap().entity,
+        Some(palette.field)
+    );
+    palette.set_body(sim.world(), PaletteBody::Results).unwrap();
+    sim.update();
+    let world = sim.app.world();
+    assert!(visible(world, palette.list));
+    assert!(!visible(world, palette.body));
+    assert_eq!(
+        world
+            .get::<SelectionAccess>(palette.field)
+            .unwrap()
+            .controls,
+        Some(palette.list)
+    );
+}
+
+struct Heard(Vec<NamedKey>);
+
+fn host_keys(world: &mut World, _palette: Entity, key: &KeyEvent) -> bool {
+    let LogicalKey::Named(named) = key.logical else {
+        return false;
+    };
+    if key.released {
+        return false;
+    }
+    if let Some(heard) = world.resource_mut::<Heard>() {
+        heard.0.push(named);
+    }
+    matches!(named, NamedKey::Tab | NamedKey::ArrowRight)
+}
+
+#[test]
+fn host_keys_come_first_and_decline_back_to_the_palette() {
+    let (mut sim, anchor, palette) = mount_with(PaletteProps::new("Spotlight"), &commands());
+    sim.world().insert_resource(Heard(Vec::new()));
+    palette.set_keys(sim.world(), Some(host_keys)).unwrap();
+    let handle = VirtualViewHandle { root: palette.list };
+    // Tab would dismiss the popup; the host takes it first.
+    press(&mut sim, NamedKey::Tab);
+    assert!(palette.is_open(sim.app.world()));
+    // Declined keys reach the palette once.
+    press(&mut sim, NamedKey::ArrowDown);
+    assert_eq!(handle.active(sim.app.world()), Some(ItemId(2)));
+    assert_eq!(
+        sim.app.world().resource::<Heard>().unwrap().0,
+        vec![NamedKey::Tab, NamedKey::ArrowDown]
+    );
+    // Escape declined still closes it.
+    press(&mut sim, NamedKey::Escape);
+    assert!(!palette.is_open(sim.app.world()));
+    assert_eq!(
+        sim.app.world().resource::<Focus>().unwrap().entity,
+        Some(anchor)
+    );
+    // Without the hook Tab dismisses as before.
+    palette.set_keys(sim.world(), None).unwrap();
+    assert!(palette.open(sim.world()));
+    sim.update();
+    press(&mut sim, NamedKey::Tab);
+    assert!(!palette.is_open(sim.app.world()));
+}
+
+#[test]
+fn icon_glyphs_sit_whole_inside_their_well() {
+    for rich in [None, Some(48.0)] {
+        let mut props = PaletteProps::new("Spotlight");
+        props.subtitle_row_height = rich;
+        let (sim, _, palette) = mount_with(props, &rich_commands());
+        let world = sim.app.world();
+        let run = VirtualViewHandle { root: palette.list }
+            .row(world, ItemId(2))
+            .unwrap();
+        let icon = row_label(world, run.content, &Icon::Play.scalar().to_string()).unwrap();
+        let glyph = *world.get::<Rect>(icon).unwrap();
+        let well = world.get::<Parent>(icon).unwrap().entity;
+        let well = *world.get::<Rect>(well).unwrap();
+        // The glyph box is its whole line, and the well holds all of it.
+        assert!(glyph.h >= 14.0, "{rich:?} {glyph:?}");
+        assert!(
+            glyph.x >= well.x
+                && glyph.y >= well.y
+                && glyph.x + glyph.w <= well.x + well.w + 0.01
+                && glyph.y + glyph.h <= well.y + well.h + 0.01,
+            "{rich:?} {glyph:?} in {well:?}"
+        );
+    }
+}
+
+#[test]
+fn a_new_query_starts_from_its_best_match() {
+    let (mut sim, _, palette) = open_palette(&commands());
+    press(&mut sim, NamedKey::End);
+    assert_eq!(palette.active(sim.world()), Some(ItemId(3)));
+    // "Open settings" still matches, but "Search memory" now leads.
+    type_text(&mut sim, "s");
+    assert_eq!(palette.active(sim.world()), Some(ItemId(1)));
+    press(&mut sim, NamedKey::End);
+    assert_eq!(palette.active(sim.world()), Some(ItemId(3)));
+    palette.activate_first(sim.world());
+    assert_eq!(palette.active(sim.world()), Some(ItemId(1)));
+}
+
+#[test]
+fn an_indented_row_moves_in_with_its_icon_and_title() {
+    let mut rows = rich_commands();
+    let mut inner = rows[1].clone();
+    inner.id = ItemId(3);
+    inner.indent = 2;
+    rows.push(inner);
+    let mut props = PaletteProps::new("Spotlight");
+    props.subtitle_row_height = Some(48.0);
+    let (sim, _, palette) = mount_with(props, &rows);
+    let world = sim.app.world();
+    let x = |id: u64, text: &str| {
+        let row = VirtualViewHandle { root: palette.list }
+            .row(world, ItemId(id))
+            .unwrap();
+        let label = row_label(world, row.content, text).unwrap();
+        world.get::<Rect>(label).unwrap().x
+    };
+    let icon = Icon::Play.scalar().to_string();
+    for text in [icon.as_str(), "Run nightly sync"] {
+        assert!((x(3, text) - x(2, text) - 32.0).abs() < 0.01, "{text:?}");
     }
 }

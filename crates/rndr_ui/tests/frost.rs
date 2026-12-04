@@ -87,7 +87,7 @@ fn split_panes_follow_a_theme_surface_or_stay_clear() {
 }
 
 #[test]
-fn quiet_controls_and_focus_gaps_follow_a_translucent_host() {
+fn quiet_controls_and_focus_gaps_rest_clear_on_a_translucent_host() {
     for appearance in [Appearance::Light, Appearance::Dark] {
         let theme = UiTheme {
             appearance,
@@ -101,14 +101,15 @@ fn quiet_controls_and_focus_gaps_follow_a_translucent_host() {
         props.variant = ButtonVariant::Quiet;
         let button = Button::mount(app.world_mut(), surface.content, UiId(2), props).unwrap();
         app.update();
-        let glass = theme.color(Token::Glass);
+        // The host already paints its wash; a second one would read as a
+        // darker capsule, and a canvas tile would punch through the glass.
         let face = app.world().get::<Parent>(button.label).unwrap().entity;
-        assert_eq!(*app.world().get::<Color>(face).unwrap(), glass);
+        assert_eq!(app.world().get::<Color>(face).unwrap().a, 0.0);
         request_focus(app.world_mut(), button.root);
         app.update();
         let border = app.world().get::<Parent>(face).unwrap().entity;
         let gap = app.world().get::<Parent>(border).unwrap().entity;
-        assert_eq!(*app.world().get::<Color>(gap).unwrap(), glass);
+        assert_eq!(app.world().get::<Color>(gap).unwrap().a, 0.0);
         assert_ne!(
             *app.world().get::<Color>(gap).unwrap(),
             theme.color(Token::Canvas)
@@ -219,4 +220,82 @@ fn menus_palette_and_popovers_use_the_overlay_radius_and_optional_frost() {
         Some(Corner::Overlay.points())
     );
     assert!(app.world().get::<BackdropBlur>(toast.root).is_some());
+}
+
+#[test]
+fn app_wide_frost_reaches_popovers_that_keep_the_default_chrome() {
+    // One menu per app: opening another replaces the first.
+    let blur = |frost: Option<f32>, reduced: bool, chrome: OverlayChrome| {
+        let (mut app, root) = app(UiTheme::default());
+        let anchor = app.world_mut().spawn((Layout::column(), Focusable));
+        set_parent(app.world_mut(), anchor, root);
+        if let Some(sigma) = frost {
+            app.world_mut().insert_resource(OverlayFrost(sigma));
+        }
+        if reduced {
+            app.world_mut().insert_resource(Transparency::Reduced);
+        }
+        let entries = [MenuEntry::from(MenuItem::new(1, "Frosted"))];
+        let menu =
+            open_menu_with(app.world_mut(), anchor, MenuAt::Below, &entries, chrome).unwrap();
+        app.update();
+        app.world()
+            .get::<BackdropBlur>(menu.root)
+            .map(|b| b.sigma())
+    };
+    let default = OverlayChrome::default();
+    assert!(blur(None, false, default).is_none());
+    let frosted = blur(Some(24.0), false, default).unwrap();
+    assert!(frosted > 0.0);
+    // A popover's own choice wins.
+    let own = OverlayChrome {
+        blur: Some(4.0),
+        shadow: true,
+    };
+    assert!(blur(Some(24.0), false, own).unwrap() < frosted);
+    // Reduced transparency stays opaque.
+    assert!(blur(Some(24.0), true, default).is_none());
+}
+
+#[test]
+fn bordered_commands_veil_on_glass_and_stay_tiles_on_opaque_planes() {
+    let theme = UiTheme {
+        appearance: Appearance::Dark,
+        ..UiTheme::default()
+    };
+    let (mut app, root) = app(theme.clone());
+    let glass = Surface::Glass
+        .mount(app.world_mut(), root, UiId(1))
+        .unwrap();
+    let props = ButtonProps::new("Secondary", HostIntent::Command(1));
+    let on_glass = Button::mount(app.world_mut(), glass.content, UiId(2), props.clone()).unwrap();
+    let plain = Button::mount(app.world_mut(), root, UiId(3), props).unwrap();
+    app.update();
+    let layers = |app: &App, label: Entity| {
+        let face = app.world().get::<Parent>(label).unwrap().entity;
+        let border = app.world().get::<Parent>(face).unwrap().entity;
+        (face, border)
+    };
+    // On glass: a faint ink wash, no fill ring, and a real stroke.
+    let (face, border) = layers(&app, on_glass.label);
+    let wash = *app.world().get::<Color>(face).unwrap();
+    assert!(wash.a > 0.0 && wash.a < 0.2, "{wash:?}");
+    assert_eq!(app.world().get::<Color>(border).unwrap().a, 0.0);
+    assert_eq!(
+        app.world().get::<Border>(border).map(|b| b.color),
+        Some(theme.color(Token::StrongStroke))
+    );
+    // Off glass nothing changes: the opaque content tile and fill ring.
+    let (face, border) = layers(&app, plain.label);
+    assert_eq!(
+        *app.world().get::<Color>(face).unwrap(),
+        theme.color(Token::Content)
+    );
+    assert!(app.world().get::<Border>(border).is_none());
+    // High contrast keeps explicit boundaries everywhere.
+    app.world_mut().resource_mut::<UiTheme>().unwrap().contrast = Contrast::High;
+    app.update();
+    let (face, border) = layers(&app, on_glass.label);
+    assert_eq!(app.world().get::<Color>(face).unwrap().a, 1.0);
+    assert!(app.world().get::<Border>(border).is_none());
 }

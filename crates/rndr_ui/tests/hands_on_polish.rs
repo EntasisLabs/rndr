@@ -287,10 +287,12 @@ fn collection_focus_never_becomes_a_filled_viewport_and_disabled_rows_stay_quiet
         .resource::<rndr_ui::UiTheme>()
         .unwrap()
         .color(rndr_ui::Token::Focus);
+    // The focus border is a ring; only a fill would cover the viewport.
+    let ring = |q: &rndr_paint::Quad| matches!(q.shape.kind, rndr_paint::QuadKind::Ring { .. });
     assert!(!frame
         .quads
         .iter()
-        .any(|q| q.uv == rndr_paint::solid_uv() && q.color == focus));
+        .any(|q| q.uv == rndr_paint::solid_uv() && q.color == focus && !ring(q)));
     assert!(a.world().has::<Border>(h.root));
     let row = h.row(a.world(), ItemId(2)).unwrap().root;
     assert!(!request_focus(a.world_mut(), row));

@@ -322,6 +322,12 @@ pub struct AccessNode {
 /// does not decode them as entities. The nodes are children of the entity
 /// that carries this component, and that entity's layout children are not
 /// walked again.
+///
+/// A painted composite (a graph's nodes, say) can keep its own keyboard focus
+/// on one of its items: while the owner entity has [`Focus`], a node published
+/// with [`AccessNode::focused`] takes the platform focus as the owner's active
+/// descendant, and the owner reports itself unfocused. While the owner is not
+/// focused the flag is ignored, so a stale overlay cannot claim focus.
 #[derive(Clone, Debug, Default)]
 pub struct AccessOverlay {
     /// Nodes in preorder. Each node's [`AccessNode::children`] are ids in this
@@ -330,10 +336,11 @@ pub struct AccessOverlay {
 }
 impl crate::Component for AccessOverlay {}
 
-/// Host/widget callback for a synthetic overlay link activation.
-/// The dispatcher checks live, visible ownership and enabled Link role first;
-/// the callback must additionally reject stale document state. It must not
-/// interpret IDs as entities or launch external resources implicitly.
+/// Host/widget callback for a synthetic overlay node activation.
+/// The dispatcher checks live, visible ownership and an enabled, activatable
+/// node first (see [`access_overlay_node_activatable`]); the callback must
+/// additionally reject stale document state. It must not interpret IDs as
+/// entities or launch external resources implicitly.
 #[derive(Clone, Copy)]
 pub struct AccessOverlayActivate(pub fn(&mut World, Entity, u64) -> AccessCommandResult);
 impl crate::Component for AccessOverlayActivate {}
@@ -357,14 +364,33 @@ pub fn allocate_access_overlay_id(world: &mut World) -> u64 {
     (1_u64 << 63) | ids.0
 }
 
-/// Whether an overlay link is currently enabled and exposed under its owner.
-/// A hidden/dead owner or a retired synthetic ID refuses.
+/// Whether a published overlay node offers activation: it is enabled and is
+/// either a link with a target in [`AccessNode::value`] or a
+/// [`focusable`](AccessNode::focusable) button, list item, tree item or
+/// option. An unfocusable list item is passive document structure (a
+/// markdown bullet, say), and other roles describe content; neither
+/// activates.
+pub fn access_overlay_node_activatable(node: &AccessNode) -> bool {
+    node.enabled
+        && match node.role {
+            AccessRole::Link => !node.value.is_empty(),
+            AccessRole::Button
+            | AccessRole::ListItem
+            | AccessRole::TreeItem
+            | AccessRole::Option => node.focusable,
+            _ => false,
+        }
+}
+
+/// Whether an overlay node is currently activatable and exposed under its
+/// owner. A hidden/dead owner or a retired synthetic ID refuses.
 pub fn access_overlay_can_activate(world: &World, entity: Entity, node: u64) -> bool {
     world.has::<AccessOverlayActivate>(entity)
         && world.get::<AccessOverlay>(entity).is_some_and(|overlay| {
-            overlay.nodes.iter().any(|n| {
-                n.id == node && n.enabled && n.role == AccessRole::Link && !n.value.is_empty()
-            })
+            overlay
+                .nodes
+                .iter()
+                .any(|n| n.id == node && access_overlay_node_activatable(n))
         })
         && {
             let tree = access_tree(world);
@@ -690,6 +716,13 @@ fn collect(
             children.extend(collect(world, child, focus, out));
         }
     }
+    let has_focus = focus.is_some_and(|focus| {
+        focus == entity
+            || (!world.has::<CollectionAccess>(entity) && focus_inside(world, entity, focus))
+    });
+    // An overlay item focused while its owner holds focus is the active
+    // descendant; otherwise its flag is stale and ignored.
+    let mut delegated = false;
     if let Some(overlay) = world.get::<AccessOverlay>(entity) {
         let nested: std::collections::BTreeSet<u64> = overlay
             .nodes
@@ -700,7 +733,10 @@ fn collect(
             if !nested.contains(&node.id) {
                 children.push(node.id);
             }
-            out.push(node.clone());
+            let mut node = node.clone();
+            node.focused &= has_focus;
+            delegated |= node.focused;
+            out.push(node);
         }
     }
     // Composed tree rows fold passive content into the supplied name, but
@@ -767,10 +803,7 @@ fn collect(
                         | AccessRole::Tab
                 )
         },
-        focused: focus.is_some_and(|focus| {
-            focus == entity
-                || (!world.has::<CollectionAccess>(entity) && focus_inside(world, entity, focus))
-        }),
+        focused: has_focus && !delegated,
         selected: selected(world, entity, role),
         enabled: crate::interaction::policy(world, entity).0,
         expanded: world

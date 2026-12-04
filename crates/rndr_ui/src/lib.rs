@@ -41,15 +41,17 @@ pub mod window_controls;
 pub use composition::{section_layout, WorkspaceLayout};
 pub use desktop::{
     color_hex, parse_color_hex, Accordion, AccordionHandle, AccordionSection, AccordionToggled,
-    Avatar, AvatarGroup, AvatarHandle, AvatarProps, AvatarStatus, Badge, BadgeTone, ColorChanged,
-    ColorPicker, ColorPickerHandle, ColorPickerProps, ColorWell, ColorWellHandle, Composer,
-    ComposerHandle, ComposerSubmitted, DisplayHandle, FeedbackHandle, Hsv, ImageZoom,
-    ImageZoomHandle, ImageZoomProps, Keybind, ProgressBar, ProgressRing, RadioGroup, RadioHandle,
-    RollingNumber, RollingNumberHandle, SearchField, SearchHandle, SegmentedControl,
-    SegmentedHandle, SettingsHandle, SettingsRow, SettingsSection, ShortcutRecorded,
-    ShortcutRecorder, ShortcutRecorderHandle, Sidebar, SidebarHandle, SidebarItem, SidebarProps,
-    SidebarSection, Skeleton, Spinner, Switch, SwitchChanged, SwitchHandle, TextArea,
-    TextAreaHandle, TextAreaProps, ZoomChanged, ZoomPan,
+    Avatar, AvatarGroup, AvatarHandle, AvatarProps, AvatarStatus, Badge, BadgeTone, CalendarDate,
+    CalendarDragged, CalendarItem, CalendarPick, CalendarPicked, ColorChanged, ColorPicker,
+    ColorPickerHandle, ColorPickerProps, ColorWell, ColorWellHandle, Composer, ComposerHandle,
+    ComposerSubmitted, Conversation, ConversationHandle, ConversationMessage, ConversationProps,
+    DisplayHandle, FeedbackHandle, HourGrid, HourHandle, HourProps, Hsv, ImageZoom,
+    ImageZoomHandle, ImageZoomProps, Keybind, MonthHandle, MonthPicker, MonthProps, MonthView,
+    ProgressBar, ProgressRing, RadioGroup, RadioHandle, RollingNumber, RollingNumberHandle,
+    SearchField, SearchHandle, SegmentedControl, SegmentedHandle, SettingsHandle, SettingsRow,
+    SettingsSection, ShortcutRecorded, ShortcutRecorder, ShortcutRecorderHandle, Sidebar,
+    SidebarHandle, SidebarItem, SidebarProps, SidebarSection, Skeleton, Spinner, Switch,
+    SwitchChanged, SwitchHandle, TextArea, TextAreaHandle, TextAreaProps, ZoomChanged, ZoomPan,
 };
 pub use desktop::{
     ComboBox, ComboBoxChanged, ComboBoxHandle, ComboOption, HoverCard, HoverCardHandle,
@@ -58,8 +60,9 @@ pub use desktop::{
 pub use overlays::{Dialog, OverlayClosed, OverlayHandle, Popover};
 use rndr_core::{App, Layout, Plugin, Schedule, Size};
 pub use style::{
-    detach_style, resolve_styles, Corner, Elevation, InteractionMotion, OverlayChrome, RadiusRole,
-    RadiusScale, SurfaceAppearance, Transparency, UiColor, UiRecipe, UiStyle,
+    detach_style, resolve_styles, Corner, Elevation, InteractionMotion, OverlayChrome,
+    OverlayFrost, RadiusRole, RadiusScale, SurfaceAppearance, Transparency, UiColor, UiRecipe,
+    UiStyle,
 };
 pub use surfaces::{
     separator, text, vertical_separator, Callout, Card, Feedback, Surface, UiError, UiHandle, UiId,
@@ -126,6 +129,7 @@ impl Plugin for UiPlugin {
         app.add_system(Schedule::Input, tabs::drive);
         app.add_system(Schedule::Input, desktop::color_picker_drive);
         app.add_system(Schedule::Input, desktop::image_zoom_drive);
+        app.add_system(Schedule::Input, desktop::calendar_drive);
         app.add_system(Schedule::Update, palette::drive);
         app.add_system(Schedule::Update, tune::drive);
         app.add_system(Schedule::Update, desktop::combo_drive);
@@ -152,8 +156,10 @@ impl Plugin for UiPlugin {
         app.add_system(Schedule::Layout, desktop::accordion_sync);
         app.add_system(Schedule::Layout, desktop::segmented_sync);
         app.add_system(Schedule::Layout, desktop::composer_sync);
+        app.add_system(Schedule::Layout, desktop::conversation_sync);
         app.add_system(Schedule::Layout, desktop::rolling_sync);
         app.add_system(Schedule::Layout, desktop::avatar_sync);
+        app.add_system(Schedule::Layout, desktop::calendar_sync);
         app.add_system(Schedule::Layout, desktop::shortcut_sync);
         app.add_system(Schedule::Layout, desktop::text_area_sync);
         app.add_system(Schedule::Layout, desktop::color_picker_sync);

@@ -13,8 +13,10 @@ impl Component for Layout {}
 impl Component for Rect {}
 impl Component for Clip {}
 impl Component for Scroll {}
+impl Component for HorizontalWheel {}
 impl Component for IgnorePointer {}
 impl Component for PointerPassThrough {}
+impl Component for OwnsDrag {}
 
 /// Main axis children stack along.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -175,6 +177,10 @@ impl Default for Scroll {
     }
 }
 
+/// Use vertical-only wheel gestures to move horizontally in this [`Scroll`] port.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct HorizontalWheel;
+
 /// Movement, in points, before a held contact starts scrolling.
 pub const SCROLL_DRAG_SLOP: f32 = 4.0;
 
@@ -193,6 +199,13 @@ pub struct IgnorePointer;
 /// shows through them.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct PointerPassThrough;
+
+/// A press inside this entity (or its children) is the entity's own
+/// gesture: [`apply_scroll`] does not capture it, so dragging moves what the
+/// entity draws rather than the scroll port around it. A framing preview or
+/// a colour well uses this.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct OwnsDrag;
 
 /// Claims a press so [`apply_scroll`] does not capture that contact.
 ///
@@ -438,10 +451,10 @@ fn apply_wheel(world: &mut World, input: &Input) {
     if input.shift && remaining[0] == 0.0 {
         remaining = [remaining[1], 0.0];
     }
+    let vertical_only = remaining[0] == 0.0;
     let mut changed = false;
-    // Walk the hit's actual ancestry once; no viewport-wide fallback or axis
-    // remapping. Defer relayout until consumption is complete so recycling
-    // cannot change this event's ownership midway through the chain.
+    // Walk the hit's ancestry once. Defer relayout until the wheel is consumed
+    // so recycling cannot change ownership midway through the chain.
     while let Some(entity) = target {
         let editor = if world.has::<crate::Editor>(entity) {
             Some(entity)
@@ -467,13 +480,21 @@ fn apply_wheel(world: &mut World, input: &Input) {
             changed |= consumed != 0.0;
         }
         if let Some(rect) = world.get::<Rect>(entity).copied() {
+            let horizontal_wheel = vertical_only && world.has::<HorizontalWheel>(entity);
             if let Some(scroll) = world.get_mut::<Scroll>(entity) {
                 let before = scroll.offset;
-                scroll.offset[0] += remaining[0];
-                scroll.offset[1] += remaining[1];
-                scroll.clamp_to(rect.w, rect.h);
-                for axis in 0..2 {
-                    remaining[axis] -= scroll.offset[axis] - before[axis];
+                if horizontal_wheel {
+                    scroll.offset[0] += remaining[1];
+                    scroll.clamp_to(rect.w, rect.h);
+                    // Unused wheel travel can still scroll a vertical ancestor.
+                    remaining[1] -= scroll.offset[0] - before[0];
+                } else {
+                    scroll.offset[0] += remaining[0];
+                    scroll.offset[1] += remaining[1];
+                    scroll.clamp_to(rect.w, rect.h);
+                    for axis in 0..2 {
+                        remaining[axis] -= scroll.offset[axis] - before[axis];
+                    }
                 }
                 changed |= scroll.offset != before;
             }
@@ -501,6 +522,7 @@ fn apply_pointer_drag(world: &mut World, input: &Input) {
     if input.pointer.pressed {
         let entity = hit_test(world, position[0], position[1]).and_then(|hit| {
             if ancestor_with::<Splitter>(world, hit).is_some()
+                || ancestor_with::<OwnsDrag>(world, hit).is_some()
                 || (input.pointer.button == crate::PointerButton::Left
                     && ancestor_with::<crate::Editor>(world, hit).is_some())
                 || item_drag_claims(world, hit)

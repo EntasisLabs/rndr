@@ -370,9 +370,10 @@ pub(crate) fn claims_press(world: &World, hit: Entity) -> bool {
     if input.pointer.button != PointerButton::Left {
         return false;
     }
-    // A colour picker's square and hue strip own their drags.
+    // A colour picker, a zoomed image and an hour grid own their drags.
     if crate::desktop::color_picker_claims(world, hit)
         || crate::desktop::image_zoom_claims(world, hit)
+        || crate::desktop::calendar_claims(world, hit)
     {
         return true;
     }

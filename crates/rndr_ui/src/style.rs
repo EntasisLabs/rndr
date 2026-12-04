@@ -188,6 +188,14 @@ impl OverlayChrome {
     }
 }
 
+/// App-wide frost for every popover that did not choose its own blur
+/// ([`OverlayChrome::blur`] is `None`): menus, palettes, selects, tooltips
+/// and toasts. The sigma is in logical points. It shows only where the
+/// app's [`crate::Token::Overlay`] fill is translucent. High contrast and
+/// [`Transparency::Reduced`] ignore it. Popovers pick it up when they open.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OverlayFrost(pub f32);
+
 /// Which corner radius a control should take from the theme.
 ///
 /// The numbers are [`Corner`]'s. [`RadiusScale`] can replace them for one app
@@ -339,7 +347,13 @@ pub(crate) fn keyboard_focus_ring(theme: &UiTheme) -> Border {
 
 /// Apply or clear [`OverlayChrome`] on `entity`.
 pub(crate) fn paint_overlay(world: &mut World, entity: Entity, chrome: OverlayChrome) {
-    match chrome.blur {
+    let frost = world.resource::<OverlayFrost>().map(|f| f.0).filter(|_| {
+        world
+            .resource::<UiTheme>()
+            .is_none_or(|t| t.contrast != Contrast::High)
+            && world.resource::<Transparency>() != Some(&Transparency::Reduced)
+    });
+    match chrome.blur.or(frost) {
         Some(sigma) if sigma.is_finite() && sigma > 0.0 => {
             world.insert(entity, BackdropBlur(sigma));
         }

@@ -118,6 +118,34 @@ fn export(app: &mut App, w: u32, h: u32) -> RgbaImage {
 }
 
 #[test]
+fn a_wide_outer_shadow_leaves_the_element_corners_clear() {
+    let mut app = App::new();
+    app.world_mut().insert_resource(Viewport::new(100.0, 100.0));
+    let white = Color::rgb(1.0, 1.0, 1.0);
+    let root = boxed(&mut app, 100.0, 100.0, white, 0.0);
+    // A see-through panel over its modal scrim, 80 points square.
+    let panel = boxed(&mut app, 80.0, 80.0, Color::TRANSPARENT, 0.0);
+    set_parent(app.world_mut(), panel, root);
+    app.world_mut().insert(panel, rndr_core::Radius(8.0));
+    app.world_mut().insert(
+        panel,
+        Shadows(vec![Shadow {
+            offset: [0.0, 0.0],
+            blur: 0.0,
+            spread: 4096.0,
+            color: Color::rgb(0.0, 0.0, 0.0),
+            inset: false,
+        }]),
+    );
+    let image = export(&mut app, 100, 100);
+    assert!(pixel(&image, 90, 90)[0] < 20, "the scrim covers the window");
+    assert!(pixel(&image, 40, 40)[0] > 240, "the panel is clear");
+    assert!(pixel(&image, 0, 0)[0] < 20, "the panel's corner is rounded");
+    let corner = pixel(&image, 6, 6);
+    assert!(corner[0] > 240, "the scrim stops at the panel: {corner:?}");
+}
+
+#[test]
 fn clip_rounded_masks_children_with_hard_and_feathered_edges() {
     let mut app = App::new();
     app.world_mut().insert_resource(Viewport::new(100.0, 40.0));

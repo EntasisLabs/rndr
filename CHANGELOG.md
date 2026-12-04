@@ -1,5 +1,69 @@
 # Changelog
 
+## 0.9.0
+
+This release adds calendars, conversations and a launcher-style command palette. The sixteen published crates use version 0.9.0 and require Rust 1.95. The new `rndr_graph` crate is available from the workspace.
+
+When upgrading from 0.8, update struct literals for `PaletteCommand`, `PaletteProps` and `PaletteHandle`. The command and props constructors supply the new defaults. Consumers that inspect `PaintFrame` should read solid borders from `quads` as `QuadKind::Ring`.
+
+### Graphs
+
+- `rndr_graph` is a new crate for node-link graphs, not yet published. `ForceLayout` runs headlessly: nodes repel within a grid, links pull toward a rest length weighted by mass, a faint pull stops drift, and it cools to sleep. Positions and pins carry over by id when the graph changes, and while a node is pinned the layout stays warm and links go slack as far as their `while_dragging` share says. `Graph` holds the host's nodes (label, `Shape`, radius, mass, colors, optional seed; `seed_near` places one beside another) and edges (rest length, pull, color, width, dash, `Bend`). `scene` has the edge curve, shape outlines, hit testing and bounds, and `paint_graph` records it all into a canvas, with a glow ring per node, labels that keep their screen size, and everything outside a `Focus` faded back.
+- `GraphView` puts a graph on a `pan_zoom` surface: it steps the layout about 60 times a second from the frame clock, pins a dragged node under the pointer, pans on a drag through empty space, fades in the hovered or selected node's neighborhood, reports double-pressed nodes through `take_activated`, and glides to fit the graph once it first settles (`fit`, `reveal`). The `graph-map` example shows a context map and exports it with `--export`.
+- `GraphView` is usable from the keyboard and by assistive technology. Its slot becomes a focusable group (named by `access_name`) whose nodes are list items with their connection count and on-screen bounds. The selected node is the focused one: arrow keys move to the nearest node in that direction, Home and End to the first and last, Enter or Space activates, and Escape clears. An assistive Click activates too, and a focus ring marks the node while the keyboard indicator shows (`GraphTheme::focus_ring`, defaulting to the theme's selection color).
+
+### Borders
+
+- A solid `Border` is drawn by the quad shader, like fills and gradient borders, instead of as a stroked path, so its curves are as smooth as the fill's. On a rounded shape with an opaque border, the fill now stops under the border and no longer shows as a rough fringe outside it. Code that inspects a `PaintFrame` finds solid borders in `quads` (`QuadKind::Ring`), not `draws`.
+
+### Calendars
+
+- `MonthPicker` chooses a day from a compact month. `MonthView` shows a month of `CalendarItem`s with bars across the days they span, as many rows as fit, and a count of the rest. `HourGrid` shows one to seven days hour by hour, with overlapping events side by side and a line at the current time. With `HourProps::editable`, dragging makes, moves and resizes events and reports `CalendarDragged`. All report `CalendarPicked` and are fully usable from the keyboard. Each handle's `pick_at` says what is under a point, for context menus. `CalendarDate` is a plain date, so no date library is needed.
+
+### Conversations
+
+- `Conversation` shows messages between people as bubbles that fit their text. Messages sent close together form a run with one time under it, and each day gets a heading. It stays at the newest message until the reader scrolls up, then offers a button back. Each `ConversationMessage` has an `extras` column for the host's own content, and `message_at` says which one is under a point, for context menus.
+
+### Pan and zoom surfaces
+
+- `rndr_paint::pan_zoom` is a surface you pan and zoom, pulled out of the canvas editor's view so other painted views (a graph, a map) behave the same. A host keeps a `pan_zoom::Camera` and a `PanZoom` for its `SurfaceSlot`: `PanZoom::take_wheel` at the front of the Input schedule claims the wheel before layout's scroll pass, and `PanZoom::update` applies trackpad pinch and two-finger pan, the wheel (pan, or zoom about the pointer with the primary key) and any `glide_to`, returning the camera, the slot-relative pointer and whether the person moved it. A press on the surface holds the pointer until release; controls laid above the slot keep their presses and wheel (`pan_zoom::covered`). `keep_awake` keeps frames coming while a glide or the host's own animation runs. `glide_at` lands exactly on its ends.
+- The canvas editor's `CanvasView` runs on it; its panning, zooming, glides and capture are unchanged.
+
+### Command palette
+
+- Palette commands can carry a `subtitle`, a `badge` with a `BadgeTone`, an `image` (a texture id drawn round in place of the icon) and a `verb`, shown as "↵ Verb" on the active row in place of the shortcut. Subtitles show when `PaletteProps::subtitle_row_height` is set, which mounts the list with variable heights so those rows grow to two lines. The row description now joins subtitle, badge and shortcut.
+- `PaletteProps::placement` can be `PalettePlacement::Centered`: a launcher across the window near the top, over a dialog's dimmed backdrop.
+- `PaletteHandle` has three host containers: `header` between the field and the results (shown while it has a visible child), `detail` beside the list (`PaletteProps::detail_width`), and `body`, which `set_body(PaletteBody::Custom)` shows in place of the results while the field keeps focus and typing. The combobox then controls the body.
+- `PaletteHandle::set_keys` installs a host key hook that sees the field's keys first, Escape and Tab included; declined keys go on to the palette and popup as before.
+- `PaletteCommand::indent` sets a row in from the edge, so results can nest.
+- Add `collections::ActivateOnClick` to `PaletteHandle::list` to run a command with a single click. Double-click remains the default.
+- A new query starts from its first match, scrolled to the top. The row that was active before typing used to stay active while it still matched, so Enter could run something other than the best match. `PaletteHandle::activate_first` does the same for hosts that show other results for the same text.
+- `PaletteCommand`, `PaletteProps` and `PaletteHandle` have new public fields. Code that builds them with struct literals needs the new fields; `PaletteCommand::new` and `PaletteProps::new` fill them.
+
+### Accessibility
+
+- Painted composites can expose more than links. An `AccessOverlay` node now activates when it is an enabled link with a target, or an enabled, focusable button, list item, tree item or option (`access_overlay_node_activatable`); the native bridge advertises Click for those and a URL only for links. Unfocusable list items, such as markdown bullets, stay passive.
+- An overlay node published as `focused` becomes its owner's active descendant while the owner has keyboard focus: the platform focus moves to that item and the owner reports itself unfocused. The flag is ignored while the owner is not focused.
+
+### Terminals
+
+- The PTY reader parses output as it arrives and coalesces redraw requests. Rows that move during scrolling reuse their shaped glyphs and decorations.
+- Hosts can restore history in an offline terminal with `TerminalReplay` and present the completed grid in one step. `fit_terminal_to_layout` updates cell geometry before paint when a pane changes size.
+
+### Fixes
+
+- Frames cost far less in windows with many controls: tooltips share one hit test per update instead of two each, and component lookups no longer use SipHash.
+- A Secondary button on glass or a translucent panel no longer paints an opaque content tile into the material: its face becomes a light wash of text ink (stronger on hover and press) with a one-point stroke. Opaque hosts and high contrast are unchanged.
+- `OwnsDrag` marks an entity whose presses are its own gesture: a scroll port around it no longer captures a drag that starts inside it, as it already did not for splitters and editors.
+- `HorizontalWheel` lets a vertical wheel gesture move a scroll port horizontally. `collections::NoScrollIndicator` hides its indicator while keeping wheel input active.
+- A focused command palette field keeps its theme fill instead of washing out to grey in dark appearances.
+- Command palette icons no longer clip. A Lucide glyph is set at text size on a text line, taller than the fixed 16-point box it had, so the shaped glyph was cut at its bottom and right edges; it now takes its own size, centered in a well as tall as the line.
+- A variable-height list whose rows fit its viewport no longer reports content a milli-point taller than the viewport, which painted a scroll track on lists that cannot scroll. The slack that holds a scrolled anchor still applies once the list is scrolled.
+- Quiet controls rest clear on glass and where no ancestor paints a surface, instead of as canvas-colored tiles. On glass the material now shows through a resting quiet button, and controls in a band that floats over other panes (a title band) show what is behind them. Hover, press, selection and high contrast are unchanged. A hostless control's focus gap is clear too, so the window behind it separates ring from face.
+- `OverlayFrost` is an app-wide backdrop blur for every popover that did not choose its own (`OverlayChrome::blur` is `None`): menus, palettes, selects, tooltips and toasts. It shows where the app's `Token::Overlay` fill is translucent, and high contrast and `Transparency::Reduced` ignore it.
+- `rndr_term::TerminalPalette` themes terminals: as a world resource it sets the default text, background and cursor and the sixteen ANSI colors that indexed colors 0–15 and named colors resolve to. Programs that set colors with OSC 4, 10, 11 or 12 still win until they reset them, and color queries report the palette. The terminal's default background and fill follow it.
+- Quiet controls and the focus-ring gap rest clear on a translucent host too. The host already paints its wash, so painting it again on the control read as a darker capsule. Opaque hosts are unchanged.
+
 ## 0.8.0
 
 Workspace 0.8.0. The same sixteen crates publish in the same order as 0.7.0. This release breaks some public APIs; see [Breaking changes](#breaking-changes). Minimum Rust version remains **1.95**. 0.8.0 is a 0.y release, not a 1.0 stability promise.
