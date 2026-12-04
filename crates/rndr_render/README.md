@@ -79,6 +79,10 @@ with whole-frame privacy denial. This creates no window/socket and is not native
 presentation evidence. See [component capture](../../docs/component-capture.md)
 for API, scene format, examples, clipping/scale/error semantics and limitations.
 
+Opt-in `capture` records a manual-clock frame sequence through the same
+headless exporter (PNG files, or raw frames piped to ffmpeg). It does not
+enable `observe`. See [frame sequences](../../docs/frame-sequence.md).
+
 Font licenses are in `fonts/`.
 
 License: MIT AND OFL-1.1.

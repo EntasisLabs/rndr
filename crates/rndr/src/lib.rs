@@ -89,6 +89,9 @@
 //!   A headless test does not certify a platform view.
 //! - `ui` is off by default and exposes semantic components at `rndr::ui`, never
 //!   glob-reexporting their names into the legacy root API.
+//! - `capture` is off by default. It records a manual-clock frame sequence
+//!   through the headless exporter (`sequence::FrameSequence`, PNG files, or
+//!   raw frames piped to ffmpeg). It does not enable `observe`.
 //! - `observe` is off by default. It enables two different checks. The Unix
 //!   socket probe records what the live window submitted, plus a flattened
 //!   accessibility tree. Headless component capture renders a target in

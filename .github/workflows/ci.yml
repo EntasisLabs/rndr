@@ -188,6 +188,7 @@ jobs:
         run: |
           cargo build -p rndr_render --features observe --bin rndr-capture
           cargo build -p rndr --features observe,ui --example component_capture --example structured_gallery
+          cargo build -p rndr --features capture,parley --example frame_sequence
 
       - name: Desktop packaging control-flow regression (mock tools)
         if: runner.os == 'Linux'

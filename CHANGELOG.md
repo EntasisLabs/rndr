@@ -6,6 +6,14 @@ This release adds calendars, conversations and a launcher-style command palette.
 
 When upgrading from 0.8, update struct literals for `PaletteCommand`, `PaletteProps` and `PaletteHandle`. The command and props constructors supply the new defaults. Consumers that inspect `PaintFrame` should read solid borders from `quads` as `QuadKind::Ring`.
 
+### Frame sequences
+
+- Feature `capture` (off by default, and not part of `observe`) records an application to a deterministic image sequence. `sequence::FrameSequence` steps a `ManualClock` by the nearest nanosecond to `index / fps`, runs update, layout, and paint, and reads the frame back through the existing headless exporter. `CaptureApp` installs that clock, a headless executor, the viewport size and scale, the default appearance, and the bundled text engine when `parley` is on. See [docs/frame-sequence.md](docs/frame-sequence.md).
+- Long frames can split into substeps (default 1/120 s, at most 240 per frame) so scroll flings and stepped physics integrate on a bounded delta. Only the last substep is painted. `with_max_substep(Duration::ZERO)` is one update per frame.
+- `FrameSink`, `PngSequence`, and `FfmpegPipe`. The pipe spawns `ffmpeg` from `PATH` and writes raw RGBA; a missing binary is an error, and ffmpeg is not a build dependency. The exporter reuses its readback texture and buffer across frames of the same size.
+- `Input::set_pointer` and `Input::push_scroll` script a click, drag, or wheel beside `Input::push_key`. The `frame_sequence` example records a text field, a caret, a card transition, and a scrolling list at 3840×2160.
+- Browser, media, and terminal views still follow wall time. `SystemAppearance.reduced_motion` keeps the caret shown; that flag and `MotionSettings.reduced_motion` jump offsets. There is no float target or post-process chain.
+
 ### Graphs
 
 - `rndr_graph` is a new crate for node-link graphs, not yet published. `ForceLayout` runs headlessly: nodes repel within a grid, links pull toward a rest length weighted by mass, a faint pull stops drift, and it cools to sleep. Positions and pins carry over by id when the graph changes, and while a node is pinned the layout stays warm and links go slack as far as their `while_dragging` share says. `Graph` holds the host's nodes (label, `Shape`, radius, mass, colors, optional seed; `seed_near` places one beside another) and edges (rest length, pull, color, width, dash, `Bend`). `scene` has the edge curve, shape outlines, hit testing and bounds, and `paint_graph` records it all into a canvas, with a glow ring per node, labels that keep their screen size, and everything outside a `Focus` faded back.

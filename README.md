@@ -122,7 +122,7 @@ capabilities also depend on the desktop session and available graphics backend.
 `rndr_paint`, `rndr_std`, `rndr_term`, `rndr_ui`, `rndr_app`, `rndr_liquid`,
 `rndr_chart`, `rndr_liquid_ui`, `rndr_canvas`, `rndr_canvas_ui`, `rndr_render`,
 `rndr_media`, `rndr_browser`, and `rndr`. Optional facade features `ui`,
-`observe`, `browser`, `media`, `chart`, `liquid`, and `canvas` are off by
+`observe`, `capture`, `browser`, `media`, `chart`, `liquid`, and `canvas` are off by
 default. `rndr-flow` is a separate optional dependency (no facade feature).
 Examples, including Desktop Workshop, `source-session`, `titlebar`, and
 `lifecycle`, stay `publish = false`. This is a 0.y release, not a 1.0 stability
@@ -284,6 +284,7 @@ The facade keeps optional integrations explicit:
 | `term` | Off | Embedded terminal re-exports and PTY dependency |
 | `browser` | Off | Embedded browser. Does not enable `dialog`. macOS WKWebView, Windows WebView2, and WebKitGTK on X11. WebKitGTK on Wayland, find, and script are unsupported. Native cells stay unverified |
 | `observe` | Off | Explicitly opted-in live native-window observation |
+| `capture` | Off | Deterministic headless frame sequences from a manual clock. Does not enable `observe`. See [frame sequences](docs/frame-sequence.md) |
 | `tokio` | Off | Feed producers on an application-provided Tokio runtime |
 | `chart` | Off | `rndr_chart` under `rndr::chart` |
 | `liquid` | Off | Liquid Markdown under `rndr::liquid` (grammar) and `rndr::liquid::ui` (native blocks, `LiquidHost`). Enables `chart`. Icons, slide visuals and styled-block fonts are not drawn yet; see [`rndr_liquid_ui`](crates/rndr_liquid_ui/README.md#current-limits) |
@@ -548,7 +549,7 @@ native-platform acceptance are different things:
 | Structured document architecture | [Editing epic](docs/design/native-document-editing-epic.md) · [Structured editor](docs/design/native-document-editing-e5.md) |
 | Live Markdown content and controls | [Host-filled slots](docs/markdown-host-slots.md) |
 | Unsaved state and native close/quit | [Safe close](docs/safe-close.md) |
-| Capture, privacy and evidence limits | [Native observation](docs/native-observation.md) · [Component capture](docs/component-capture.md) |
+| Capture, privacy and evidence limits | [Native observation](docs/native-observation.md) · [Component capture](docs/component-capture.md) · [Frame sequences](docs/frame-sequence.md) |
 | File drag position | [File drop](docs/file-drop.md) |
 | Hands-on appearance checks | [UI polish](docs/ui-polish.md) |
 | API reference for published versions | [docs.rs/rndr](https://docs.rs/rndr) (may differ from this checkout) |

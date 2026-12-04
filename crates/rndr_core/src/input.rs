@@ -228,6 +228,25 @@ impl Input {
                 .and_then(|event| legacy_key(event, platform));
         }
     }
+
+    /// Replace [`Input::pointer`] for this frame.
+    ///
+    /// The desktop runner writes the same slot from the window. A headless
+    /// script uses this for a click or a drag. `pressed` and `released` are
+    /// edges for this update; `down` and `position` are the contact that is
+    /// still held.
+    pub fn set_pointer(&mut self, pointer: Pointer) {
+        self.pointer = pointer;
+    }
+
+    /// Add `delta` to [`Input::scroll`], in points.
+    ///
+    /// Positive Y moves content down. Calls in the same frame add. Non-finite
+    /// components are left as written; scroll applies them as zero.
+    pub fn push_scroll(&mut self, delta: [f32; 2]) {
+        self.scroll[0] += delta[0];
+        self.scroll[1] += delta[1];
+    }
 }
 
 /// Currently focused [`crate::Focusable`] entity.
@@ -347,5 +366,29 @@ impl Viewport {
     /// Height available to roots after vertical insets.
     pub fn content_height(self) -> f32 {
         (self.height - self.insets.top - self.insets.bottom).max(0.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scroll_deltas_add_and_pointer_replaces() {
+        let mut input = Input::default();
+        input.push_scroll([1.0, -2.0]);
+        input.push_scroll([0.5, 4.0]);
+        assert_eq!(input.scroll, [1.5, 2.0]);
+        let pointer = Pointer {
+            position: [8.0, 9.0],
+            pressed: true,
+            down: true,
+            press_at: Some([8.0, 9.0]),
+            ..Pointer::default()
+        };
+        input.set_pointer(pointer);
+        assert_eq!(input.pointer.position, [8.0, 9.0]);
+        assert!(input.pointer.pressed && input.pointer.down);
+        assert_eq!(input.scroll, [1.5, 2.0]);
     }
 }
