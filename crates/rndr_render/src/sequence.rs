@@ -7,9 +7,14 @@
 //! and hands the image to a [`crate::sequence::FrameSink`].
 //!
 //! Browser, media, and terminal views read wall time and operating-system
-//! resources. They are not deterministic under this clock. There is no GPU
-//! texture target, float target, or post-process chain: the image is the
-//! existing RGBA8 headless export.
+//! resources. They are not deterministic under this clock.
+//!
+//! [`FrameSequence::render`] writes the headless export.
+//! [`FrameSequence::render_textures`] hands over the sampleable texture.
+//! [`FrameSequence::render_projected`] draws that texture with
+//! [`crate::stage::Stage`] and then runs [`crate::post::PostChain`]. The UI
+//! target has no depth buffer. The stage pass does, and the post chain
+//! samples the resolved linear depth, not the multisampled hardware depth.
 //!
 //! Substeps exist so scroll flings and stepped physics see a bounded delta
 //! when `1/fps` is long. Springs are closed form, so the value at the
@@ -30,7 +35,9 @@
 //! sampleable texture. [`crate::sequence::FrameSequence::render_textures`]
 //! hands that texture to a [`crate::sequence::GpuFrameSink`].
 //! [`crate::FrameFormat::Linear16`] stores linear light; byte sinks encode it
-//! back to sRGB. There is no depth buffer.
+//! back to sRGB. The UI target has no depth buffer. [`FrameSequence::render_projected`]
+//! is the path that projects it and runs the post chain. Grain in that chain
+//! is seeded from the frame index and the tonemap seed, not from the wall clock.
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -591,6 +598,85 @@ impl FrameSequence {
                 if step == last {
                     let texture = self.present_texture(&mut capture.app, exporter)?;
                     sink.write_gpu_frame(index, time, &texture, exporter)?;
+                } else {
+                    capture.app.update();
+                }
+                consume_edges(&mut capture.app);
+            }
+        }
+        sink.finish()?;
+        Ok(())
+    }
+
+    /// Present `frames` as UI, then a projective stage, then the post chain.
+    ///
+    /// [`Self::format`] must be [`FrameFormat::Linear16`]. `stage` and `post`
+    /// share a pixel size, which is the output. The sequence size is the UI
+    /// capture and may be larger ([`crate::stage::Stage::SUPERSAMPLE`]).
+    ///
+    /// `on_frame` runs before the clock advance, as in [`Self::render`].
+    /// `scene` runs after the UI texture exists and returns the camera and
+    /// the quads for that frame. The chain order is depth of field, bloom,
+    /// subpixel mask, then tonemap. The sink receives the sRGB readback.
+    /// `scene`'s frame index is the grain seed.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_projected<S: FrameSink>(
+        &self,
+        capture: &mut CaptureApp,
+        exporter: &mut Exporter,
+        frames: u64,
+        stage: &mut crate::stage::Stage,
+        post: &mut crate::post::PostChain,
+        mut scene: impl FnMut(
+            u64,
+            Duration,
+            &FrameTexture,
+            &mut App,
+        ) -> (crate::stage::Camera, Vec<crate::stage::ProjectedQuad>),
+        sink: &mut S,
+        mut on_frame: impl FnMut(u64, Duration, &mut App),
+    ) -> Result<(), SequenceError> {
+        if self.format != FrameFormat::Linear16 {
+            return Err(SequenceError::Export(ExportError::Format));
+        }
+        let (stage_w, stage_h) = stage.size();
+        let (post_w, post_h) = post.size();
+        if stage_w != post_w || stage_h != post_h {
+            return Err(SequenceError::Export(ExportError::Mismatch {
+                expected_width: stage_w,
+                expected_height: stage_h,
+                width: post_w,
+                height: post_h,
+            }));
+        }
+        if frames > 0 {
+            let _ = self.time_at(frames - 1)?;
+        }
+        for index in 0..frames {
+            let time = self.time_at(index)?;
+            on_frame(index, time, &mut capture.app);
+            let parts = self.parts(index)?;
+            let last = parts.len() - 1;
+            for (step, part) in parts.into_iter().enumerate() {
+                if part > 0 {
+                    capture.clock.advance(Duration::from_nanos(part));
+                }
+                if step == last {
+                    let texture = self.present_texture(&mut capture.app, exporter)?;
+                    let (camera, quads) = scene(index, time, &texture, &mut capture.app);
+                    let frame = stage
+                        .project(exporter, &camera, &quads)
+                        .map_err(SequenceError::Export)?;
+                    let depth = stage
+                        .linear_depth()
+                        .ok_or(SequenceError::Export(ExportError::Device))?;
+                    let output = post
+                        .apply(exporter, &frame, &depth, &camera, index)
+                        .map_err(SequenceError::Export)?;
+                    let image = post
+                        .read(exporter, &output)
+                        .map_err(SequenceError::Export)?;
+                    sink.write_frame(index, time, &image)?;
                 } else {
                     capture.app.update();
                 }
@@ -1185,5 +1271,79 @@ mod tests {
         ));
         let _ = exporter.device();
         let _ = exporter.queue();
+    }
+
+    #[test]
+    fn render_projected_posts_before_the_sink() {
+        use crate::post::PostChain;
+        use crate::stage::{Camera, ProjectedQuad, Stage};
+        use glam::Vec3;
+
+        let sequence = FrameSequence::new(24.0, 32, 32, 1.0)
+            .unwrap()
+            .with_format(FrameFormat::Linear16)
+            .with_max_substep(Duration::ZERO);
+        let mut capture = CaptureApp::new(32, 32, 1.0).unwrap();
+        solid(&mut capture);
+        let mut exporter = Exporter::new().expect("graphics adapter");
+        let mut stage = Stage::new(16, 16).unwrap().with_samples(1);
+        let mut post = PostChain::new(16, 16).unwrap();
+        let mut sink = MemSink::default();
+        fn camera() -> Camera {
+            Camera::new(
+                Camera::orthographic(-1.0, 1.0, -1.0, 1.0, 0.1, 10.0),
+                Camera::look_at(Vec3::new(0.0, 0.0, 2.0), Vec3::ZERO, Vec3::Y),
+            )
+        }
+        sequence
+            .render_projected(
+                &mut capture,
+                &mut exporter,
+                2,
+                &mut stage,
+                &mut post,
+                |_index, _time, texture, _app| {
+                    (camera(), vec![ProjectedQuad::facing(2.0, 2.0, texture)])
+                },
+                &mut sink,
+                |_, _, _| {},
+            )
+            .unwrap();
+        assert_eq!(sink.0.len(), 2);
+        assert_eq!(sink.0[0].width, 16);
+        assert_eq!(sink.0[1].height, 16);
+
+        let srgb = FrameSequence::new(24.0, 32, 32, 1.0).unwrap();
+        let err = srgb
+            .render_projected(
+                &mut capture,
+                &mut exporter,
+                1,
+                &mut stage,
+                &mut post,
+                |_, _, texture, _| (camera(), vec![ProjectedQuad::facing(2.0, 2.0, texture)]),
+                &mut sink,
+                |_, _, _| {},
+            )
+            .unwrap_err();
+        assert!(matches!(err, SequenceError::Export(ExportError::Format)));
+
+        let mut big = PostChain::new(32, 32).unwrap();
+        let err = sequence
+            .render_projected(
+                &mut capture,
+                &mut exporter,
+                1,
+                &mut stage,
+                &mut big,
+                |_, _, texture, _| (camera(), vec![ProjectedQuad::facing(2.0, 2.0, texture)]),
+                &mut sink,
+                |_, _, _| {},
+            )
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            SequenceError::Export(ExportError::Mismatch { .. })
+        ));
     }
 }

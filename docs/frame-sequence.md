@@ -8,9 +8,9 @@ headless [`Exporter`](../crates/rndr_render/src/export.rs): RGBA8, capped at
 texture and buffer across frames of the same size.
 
 This is not component capture. There is no privacy attestation, metadata JSON,
-or crop of one entity. The UI pass is not a post-process chain and it does not
-allocate a depth buffer. [docs/stage.md](stage.md) is the projective pass that
-does. Browser, media, and terminal views read wall time and operating-system
+or crop of one entity. The UI pass does not allocate a depth buffer.
+[docs/stage.md](stage.md) is the projective pass, and the post chain that
+reads it. Browser, media, and terminal views read wall time and operating-system
 resources, so they are not deterministic here.
 
 ## Clock
@@ -109,6 +109,18 @@ one is [docs/stage.md](stage.md).
 `FrameSequence::with_format` selects the target. `render` still writes bytes
 (encoding linear frames on the way out). `render_textures` passes each
 `FrameTexture` to a `GpuFrameSink`, which can sample it or read it back.
+
+## Project and post
+
+`render_projected` requires `FrameFormat::Linear16`. Each presented frame is
+the UI texture, then `Stage::project`, then `PostChain::apply`, then the sRGB
+readback into the sink. The sequence size is the UI capture. The stage and
+the post chain share the output size, which may be smaller when the capture
+used `Stage::SUPERSAMPLE`. `on_frame` still runs before the clock advance.
+The scene callback runs after the UI texture exists and returns the camera
+and the quads. The post chain's grain seed is that frame index plus
+`Tonemap::seed`, not the wall clock. Pass order, defaults, and the sampleable
+depth are in [docs/stage.md](stage.md).
 
 ## Example
 

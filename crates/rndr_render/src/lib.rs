@@ -24,7 +24,8 @@
 //! records an application frame by frame from a [`rndr_core::ManualClock`]:
 //! each step is `1/fps`, then update, layout, paint, and the existing
 //! headless exporter. See `docs/frame-sequence.md`. The same feature can draw
-//! that frame onto a textured quad. See `docs/stage.md`.
+//! that frame onto a textured quad and run a depth-of-field, bloom, subpixel,
+//! and tonemap chain. See `docs/stage.md`.
 //!
 //! # Example
 //!
@@ -82,6 +83,9 @@ mod hotkey;
 mod images;
 mod lifecycle;
 mod native_host;
+/// Opt-in post chain. Reads a stage frame and its linear depth.
+#[cfg(feature = "capture")]
+pub mod post;
 /// Opt-in deterministic frame sequences. No window.
 #[cfg(feature = "capture")]
 pub mod sequence;
