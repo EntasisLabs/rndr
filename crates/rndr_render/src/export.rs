@@ -632,6 +632,12 @@ impl Exporter {
         &self.inner.as_ref().expect("exporter still open").queue
     }
 
+    /// Adapter that backs [`Self::device`]. Feature `capture`.
+    #[cfg(feature = "capture")]
+    pub(crate) fn adapter(&self) -> &wgpu::Adapter {
+        &self.inner.as_ref().expect("exporter still open").adapter
+    }
+
     /// Draw `frame` into a sampleable texture.
     ///
     /// `format` selects the 8-bit export target or linear half-float. The

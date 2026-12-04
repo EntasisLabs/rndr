@@ -6,8 +6,10 @@
 //! ```
 //!
 //! The capture is `Stage::SUPERSAMPLE` (2×) the stage size, so the texture is
-//! finer than the quad it lands on. The PNG is premultiplied 8-bit sRGB, top
-//! row first. `--width` and `--height` are the stage, default 960×540.
+//! finer than the quad it lands on. The stage is multisampled at
+//! `Stage::DEFAULT_SAMPLES` (4) when the adapter can resolve `Rgba16Float`,
+//! so the silhouette has fractional coverage. The PNG is premultiplied 8-bit
+//! sRGB, top row first. `--width` and `--height` are the stage, default 960×540.
 
 use std::path::PathBuf;
 use std::time::Duration;

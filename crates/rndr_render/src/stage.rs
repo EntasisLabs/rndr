@@ -11,9 +11,12 @@
 //! does not un-premultiply or multiply by alpha again.
 //!
 //! The UI pass has no depth buffer. This pass has one, and only this pass
-//! uses it. [`crate::stage::Stage::SUPERSAMPLE`] is the capture scale that
-//! renders the interface at twice the stage's pixel size. The stage also
-//! builds a mip chain and samples it with a linear mip filter.
+//! uses it. The pass is multisampled. [`crate::stage::Stage::DEFAULT_SAMPLES`]
+//! is 4 when `Rgba16Float` can store and resolve that count, the same rule as
+//! the exporter, and 1 otherwise. The resolve averages premultiplied samples
+//! into the single-sample target. [`crate::stage::Stage::SUPERSAMPLE`] is the
+//! capture scale that renders the interface at twice the stage's pixel size.
+//! The stage also builds a mip chain and samples it with a linear mip filter.
 //!
 //! [`crate::DEFAULT_CHANNEL_TOLERANCE`] is the usual limit when an sRGB
 //! readback of this target is compared with another 8-bit image. The
@@ -25,6 +28,7 @@ use std::num::NonZeroU64;
 use glam::{Mat4, Vec3};
 
 use crate::export::{self, aligned_row, check_size, decode_linear_image, map_buffer, ExportError};
+use crate::scene::choose_samples;
 use crate::Exporter;
 use crate::FrameTexture;
 
@@ -125,15 +129,18 @@ pub struct StageFrame {
     pub format: wgpu::TextureFormat,
 }
 
-/// Offscreen projector. The colour target, the depth buffer, and each mip
-/// chain are kept while their size and source texture stay the same.
+/// Offscreen projector. The resolved colour target, the multisampled colour
+/// and depth attachments, and each mip chain are kept while their size and
+/// sample count stay the same.
 pub struct Stage {
     width: u32,
     height: u32,
+    requested_samples: u32,
     gpu: Option<StageGpu>,
 }
 
 struct StageGpu {
+    samples: u32,
     pipeline: wgpu::RenderPipeline,
     downsample: wgpu::RenderPipeline,
     sampler: wgpu::Sampler,
@@ -149,8 +156,14 @@ struct StageGpu {
 
 struct ColorTarget {
     size: [u32; 2],
+    samples: u32,
+    /// Single-sample resolve target. This is the [`StageFrame`] texture.
     texture: wgpu::Texture,
     view: wgpu::TextureView,
+    /// Multisampled colour. `None` at one sample. Kept so the attachment
+    /// outlives its view.
+    _msaa: Option<wgpu::Texture>,
+    msaa_view: Option<wgpu::TextureView>,
     /// Kept so the depth image outlives the view that samples it.
     _depth: wgpu::Texture,
     depth_view: wgpu::TextureView,
@@ -179,15 +192,39 @@ impl Stage {
     /// Logical points then match this stage, while the texture is 2×.
     pub const SUPERSAMPLE: f32 = 2.0;
 
-    /// Stage image of `width` by `height` pixels. Fails when the size is empty
-    /// or above the export cap.
+    /// Sample count requested by [`Self::new`]. The first [`Self::project`]
+    /// keeps this count when `Rgba16Float` can store and resolve it and the
+    /// depth format can store it, and uses 1 otherwise. That is the same
+    /// resolve test the exporter uses for a frame target.
+    pub const DEFAULT_SAMPLES: u32 = 4;
+
+    /// Stage image of `width` by `height` pixels at [`Self::DEFAULT_SAMPLES`].
+    /// Fails when the size is empty or above the export cap.
     pub fn new(width: u32, height: u32) -> Result<Self, ExportError> {
         check_size(width, height)?;
         Ok(Self {
             width,
             height,
+            requested_samples: Self::DEFAULT_SAMPLES,
             gpu: None,
         })
+    }
+
+    /// Request `samples` per pixel. `1` draws the silhouette without
+    /// multisampling. A count the adapter cannot store and resolve for
+    /// `Rgba16Float` becomes 1 on the next [`Self::project`].
+    ///
+    /// [`Self::samples`] is the count actually used, known after that draw.
+    pub fn with_samples(mut self, samples: u32) -> Self {
+        self.requested_samples = samples.max(1);
+        self
+    }
+
+    /// Samples used by the last draw, or `None` before the first
+    /// [`Self::project`]. The adapter chooses then: the requested count, or 1
+    /// when `Rgba16Float` cannot resolve it.
+    pub fn samples(&self) -> Option<u32> {
+        self.gpu.as_ref().map(|gpu| gpu.samples)
     }
 
     /// Pixel size of a capture at [`Self::SUPERSAMPLE`], and that scale.
@@ -211,7 +248,9 @@ impl Stage {
     ///
     /// Only [`wgpu::TextureFormat::Rgba16Float`] sources are accepted. The
     /// target is cleared to transparent black, which is the premultiplied
-    /// empty colour.
+    /// empty colour. Geometry is drawn into a multisampled colour and depth
+    /// buffer and resolved by averaging the samples, which keeps the stored
+    /// colour premultiplied. [`Self::samples`] reports the count.
     pub fn project(
         &mut self,
         exporter: &Exporter,
@@ -311,7 +350,8 @@ impl Stage {
     }
 
     fn ensure_gpu(&mut self, exporter: &Exporter) -> Result<(), ExportError> {
-        if self.gpu.is_some() {
+        let samples = resolve_samples(exporter, self.requested_samples);
+        if self.gpu.as_ref().is_some_and(|gpu| gpu.samples == samples) {
             return Ok(());
         }
         let device = exporter.device();
@@ -367,7 +407,8 @@ impl Stage {
             bind_group_layouts: &[Some(&texture_layout)],
             immediate_size: 0,
         });
-        let pipeline = device.create_render_pipeline(&quad_pipeline(&pipeline_layout, &shader));
+        let pipeline =
+            device.create_render_pipeline(&quad_pipeline(&pipeline_layout, &shader, samples));
         let downsample = device.create_render_pipeline(&mip_pipeline(&down_layout, &down));
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("stage"),
@@ -402,6 +443,7 @@ impl Stage {
         });
         exporter.queue().write_buffer(&vertices, 0, &QUAD);
         self.gpu = Some(StageGpu {
+            samples,
             pipeline,
             downsample,
             sampler,
@@ -419,21 +461,36 @@ impl Stage {
 
     fn ensure_color(&mut self, exporter: &Exporter) -> Result<(), ExportError> {
         let gpu = self.gpu.as_mut().expect("stage gpu");
-        if gpu
-            .color
-            .as_ref()
-            .is_some_and(|color| color.size == [self.width, self.height])
-        {
+        let samples = gpu.samples;
+        if gpu.color.as_ref().is_some_and(|color| {
+            color.size == [self.width, self.height] && color.samples == samples
+        }) {
             return Ok(());
         }
         let device = exporter.device();
         let texture = device.create_texture(&color_desc(self.width, self.height));
         let view = texture.create_view(&Default::default());
+        let (msaa, msaa_view) = if samples > 1 {
+            let msaa = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("stage-msaa"),
+                size: extent(self.width, self.height),
+                mip_level_count: 1,
+                sample_count: samples,
+                dimension: wgpu::TextureDimension::D2,
+                format: COLOR_FORMAT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
+            });
+            let msaa_view = msaa.create_view(&Default::default());
+            (Some(msaa), Some(msaa_view))
+        } else {
+            (None, None)
+        };
         let depth = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("stage-depth"),
             size: extent(self.width, self.height),
             mip_level_count: 1,
-            sample_count: 1,
+            sample_count: samples,
             dimension: wgpu::TextureDimension::D2,
             format: DEPTH_FORMAT,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
@@ -449,8 +506,11 @@ impl Stage {
         });
         gpu.color = Some(ColorTarget {
             size: [self.width, self.height],
+            samples,
             texture,
             view,
+            _msaa: msaa,
+            msaa_view,
             _depth: depth,
             depth_view,
             read,
@@ -560,12 +620,16 @@ impl Stage {
                 }],
             }));
         }
+        let msaa = color.msaa_view.as_ref();
+        let resolved = &color.view;
+        let attachment = msaa.unwrap_or(resolved);
+        let resolve = msaa.map(|_| resolved);
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("stage-quads"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &color.view,
+                view: attachment,
                 depth_slice: None,
-                resolve_target: None,
+                resolve_target: resolve,
                 ops: wgpu::Operations {
                     load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
                     store: wgpu::StoreOp::Store,
@@ -764,9 +828,36 @@ fn copy_level(
     );
 }
 
+fn resolve_samples(exporter: &Exporter, requested: u32) -> u32 {
+    let requested = requested.max(1);
+    if requested == 1 {
+        return 1;
+    }
+    let adapter = exporter.adapter();
+    // `choose_samples` is the exporter's 4× test. Other counts use the same
+    // flags: the format must store that many samples and resolve them.
+    let color_ok = if requested == 4 {
+        choose_samples(adapter, COLOR_FORMAT) == 4
+    } else {
+        let flags = adapter.get_texture_format_features(COLOR_FORMAT).flags;
+        flags.sample_count_supported(requested)
+            && flags.contains(wgpu::TextureFormatFeatureFlags::MULTISAMPLE_RESOLVE)
+    };
+    let depth_ok = adapter
+        .get_texture_format_features(DEPTH_FORMAT)
+        .flags
+        .sample_count_supported(requested);
+    if color_ok && depth_ok {
+        requested
+    } else {
+        1
+    }
+}
+
 fn quad_pipeline<'a>(
     layout: &'a wgpu::PipelineLayout,
     shader: &'a wgpu::ShaderModule,
+    samples: u32,
 ) -> wgpu::RenderPipelineDescriptor<'a> {
     wgpu::RenderPipelineDescriptor {
         label: Some("stage-quad"),
@@ -815,7 +906,11 @@ fn quad_pipeline<'a>(
             stencil: wgpu::StencilState::default(),
             bias: wgpu::DepthBiasState::default(),
         }),
-        multisample: wgpu::MultisampleState::default(),
+        multisample: wgpu::MultisampleState {
+            count: samples,
+            mask: !0,
+            alpha_to_coverage_enabled: false,
+        },
         multiview_mask: None,
         cache: None,
     }
@@ -1201,6 +1296,21 @@ mod tests {
             first.texture, again.texture,
             "colour target was reallocated"
         );
+        let color = stage.gpu.as_ref().unwrap().color.as_ref().unwrap();
+        assert_eq!(color.samples, 4);
+        assert!(color._msaa.is_some(), "4× colour attachment missing");
+        let msaa = color._msaa.clone();
+        let depth = color._depth.clone();
+        let _ = stage
+            .project(
+                &exporter,
+                &camera,
+                &[ProjectedQuad::facing(2.0, 2.0, &source)],
+            )
+            .expect("third draw");
+        let color = stage.gpu.as_ref().unwrap().color.as_ref().unwrap();
+        assert_eq!(color._msaa, msaa, "multisample colour was reallocated");
+        assert_eq!(color._depth, depth, "multisample depth was reallocated");
         assert_eq!(first.format, wgpu::TextureFormat::Rgba16Float);
         let image = stage.read(&exporter, &again).expect("read");
         let mut expected = RgbaImage {
@@ -1331,6 +1441,66 @@ mod tests {
             .expect("project");
         let image = stage.read(&exporter, &frame).expect("read");
         within(&image, 8, 8, [255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn a_tilted_silhouette_has_fractional_coverage() {
+        let exporter = exporter();
+        let source = solid(&exporter, [1.0, 0.0, 0.0, 1.0]);
+        let mut stage = Stage::new(96, 96).unwrap();
+        let camera = Camera::new(
+            Camera::perspective(std::f32::consts::FRAC_PI_3, 1.0, 0.1, 20.0),
+            Camera::look_at(Vec3::new(0.0, 0.0, 3.2), Vec3::ZERO, Vec3::Y),
+        );
+        let model = Mat4::from_rotation_y(0.65) * Mat4::from_scale(Vec3::new(1.5, 1.5, 1.0));
+        let frame = stage
+            .project(
+                &exporter,
+                &camera,
+                &[ProjectedQuad::from_frame(model, &source)],
+            )
+            .expect("project");
+        assert_eq!(
+            stage.samples(),
+            Some(Stage::DEFAULT_SAMPLES),
+            "Rgba16Float should resolve at {}×",
+            Stage::DEFAULT_SAMPLES
+        );
+        let image = stage.read(&exporter, &frame).expect("read");
+        let fractional = coverage_span(&image);
+        assert!(
+            fractional > 8,
+            "4× silhouette should leave partial alpha, found {fractional} pixels"
+        );
+
+        let mut flat = Stage::new(96, 96).unwrap().with_samples(1);
+        let frame = flat
+            .project(
+                &exporter,
+                &camera,
+                &[ProjectedQuad::from_frame(model, &source)],
+            )
+            .expect("project");
+        assert_eq!(flat.samples(), Some(1));
+        let image = flat.read(&exporter, &frame).expect("read");
+        assert_eq!(
+            coverage_span(&image),
+            0,
+            "one sample has no partial coverage"
+        );
+    }
+
+    fn coverage_span(image: &RgbaImage) -> usize {
+        let mut partial = 0;
+        for y in 0..image.height {
+            for x in 0..image.width {
+                let alpha = pixel(image, x, y)[3];
+                if alpha > 0 && alpha < 255 {
+                    partial += 1;
+                }
+            }
+        }
+        partial
     }
 
     #[test]

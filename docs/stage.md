@@ -52,9 +52,28 @@ what makes the mapping. The vertex shader does not divide.
 Only `Rgba16Float` sources are drawn. That is the `FrameFormat::Linear16`
 target.
 
+## Edges
+
+The quad pass is multisampled. `Stage::DEFAULT_SAMPLES` is 4. On the first
+draw the adapter keeps that count when `Rgba16Float` can store and resolve it
+and `Depth32Float` can store it, and uses 1 otherwise. That resolve test is
+`choose_samples`, the same one the exporter uses for a frame target.
+`with_samples` requests a different count. `samples` reports the count the
+adapter accepted, after the draw.
+
+Colour and depth are both multisampled. The resolve target is the
+single-sample `StageFrame`, and it is the texture that is reused. The
+multisampled attachments are reused with it while the size and the sample
+count stay the same. Resolve averages the samples. Because they are
+premultiplied, that average stays premultiplied: a pixel with half its samples
+on an opaque red quad and half on the clear is `(0.5, 0, 0, 0.5)`, not a
+straight-alpha fringe. Alpha-to-coverage is off, so texture coverage is the
+stored alpha and the geometric edge is what the samples cover.
+
 ## Depth
 
-The depth buffer belongs to this pass. The UI pass still has none.
+The depth buffer belongs to this pass. The UI pass still has none. It is
+multisampled with the colour.
 
 The test is less-than, and depth is written. A nearer opaque quad hides a
 farther one whichever is submitted first. Two translucent quads still blend in
@@ -74,10 +93,10 @@ height, and that scale. Pass them to `FrameSequence::new`. Logical points stay
 the stage size, and the UI texture is twice the stage's pixel size, which is
 what keeps a tilted quad from shimmering on the minified axis.
 
-The colour target and its depth buffer are reused while the stage size is
-unchanged. `Stage::new` returns `ExportError::Empty` for a zero side and
-`ExportError::TooLarge` above the export cap (8192 on a side, 32 million
-pixels).
+The resolved colour target, its multisampled colour, and its depth buffer are
+reused while the stage size and sample count are unchanged. `Stage::new`
+returns `ExportError::Empty` for a zero side and `ExportError::TooLarge` above
+the export cap (8192 on a side, 32 million pixels).
 
 ## Where this stops
 
