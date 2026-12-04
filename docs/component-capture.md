@@ -1,5 +1,9 @@
 # Component-targeted headless capture
 
+For a scripted image sequence or movie from a manual clock, see
+[frame sequences](frame-sequence.md) (`capture` feature). This page is the
+single-target snapshot.
+
 This is a separate `rndr_render::capture` API, enabled by **`observe`**, and the
 cross-platform `rndr-capture` CLI. It creates an offscreen wgpu device/texture,
 not a window, event loop, native surface or socket. It never captures other apps.

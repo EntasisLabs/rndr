@@ -18,6 +18,13 @@
 //! that the OS compositor displayed the frame. See `docs/native-observation.md`
 //! in the repository for limits, privacy policy and the Python client/tests.
 //!
+//! # Frame sequences
+//!
+//! Feature `capture` is off by default and does not enable `observe`. It
+//! records an application frame by frame from a [`rndr_core::ManualClock`]:
+//! each step is `1/fps`, then update, layout, paint, and the existing
+//! headless exporter. See `docs/frame-sequence.md`.
+//!
 //! # Example
 //!
 //! ```no_run
@@ -74,6 +81,9 @@ mod hotkey;
 mod images;
 mod lifecycle;
 mod native_host;
+/// Opt-in deterministic frame sequences. No window and no extra dependencies.
+#[cfg(feature = "capture")]
+pub mod sequence;
 pub use native_host::{NativeHost, NativeHostContext};
 #[cfg(target_os = "macos")]
 mod native_quit;

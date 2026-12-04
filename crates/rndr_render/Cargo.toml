@@ -23,6 +23,8 @@ required-features = ["observe"]
 [features]
 # Read-only per-session native surface observation. No listener without app opt-in.
 observe = ["dep:serde_json", "dep:getrandom"]
+# Scripted headless frame sequences (ManualClock, PNG, optional ffmpeg). No extra deps.
+capture = []
 default = ["hotkey", "tray", "parley", "accesskit", "svg", "appearance"]
 # System-wide hotkeys. Off skips Carbon, Win32, X11, and the portal client.
 hotkey = [

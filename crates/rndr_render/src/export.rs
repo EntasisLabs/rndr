@@ -96,10 +96,21 @@ struct ExporterGpu {
     color_view: wgpu::TextureView,
     color_size: (u32, u32),
     color_format: wgpu::TextureFormat,
+    /// Color target and readback buffer for the last exported size.
+    /// Reused so a sequence does not allocate a texture and buffer per frame.
+    readback: Option<Readback>,
     queue: wgpu::Queue,
     device: wgpu::Device,
     /// Kept alive for the device.
     _instance: wgpu::Instance,
+}
+
+/// Offscreen target plus the tightly staged readback buffer for one size.
+struct Readback {
+    size: [u32; 2],
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    buffer: wgpu::Buffer,
 }
 
 fn headless_gpu_lock() -> MutexGuard<'static, ()> {
@@ -147,6 +158,7 @@ impl Exporter {
                 color_view,
                 color_size: (1, 1),
                 color_format,
+                readback: None,
                 queue,
                 device,
                 _instance: instance,
@@ -343,7 +355,25 @@ impl Exporter {
         height: u32,
         scale: f32,
     ) -> Result<RgbaImage, ExportError> {
+        self.ensure_readback(width, height);
+        let image = self.copy_readback(world, frame, images, budget, width, height, scale);
+        if image.is_err() {
+            // Drop a target that failed mid-map so the next export allocates
+            // a fresh one, matching a per-frame target that went out of scope.
+            self.gpu().readback = None;
+        }
+        image
+    }
+
+    fn ensure_readback(&mut self, width: u32, height: u32) {
         let gpu = self.gpu();
+        if gpu
+            .readback
+            .as_ref()
+            .is_some_and(|readback| readback.size == [width, height])
+        {
+            return;
+        }
         let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("export"),
             size: wgpu::Extent3d {
@@ -359,6 +389,37 @@ impl Exporter {
             view_formats: &[],
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let padded = row_stride(width);
+        let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("export-read"),
+            size: u64::from(padded) * u64::from(height),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        gpu.readback = Some(Readback {
+            size: [width, height],
+            texture,
+            view,
+            buffer,
+        });
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn copy_readback(
+        &mut self,
+        world: Option<&World>,
+        frame: &Frame,
+        images: &[(u64, CpuImage)],
+        budget: u64,
+        width: u32,
+        height: u32,
+        scale: f32,
+    ) -> Result<RgbaImage, ExportError> {
+        let gpu = self.gpu();
+        let readback = gpu.readback.as_ref().expect("readback");
+        let texture = &readback.texture;
+        let view = &readback.view;
+        let buffer = &readback.buffer;
         let mut encoder = gpu
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -366,8 +427,8 @@ impl Exporter {
             });
         gpu.scene.render(
             &mut encoder,
-            &view,
-            Some(&texture),
+            view,
+            Some(texture),
             frame,
             images,
             budget,
@@ -380,21 +441,15 @@ impl Exporter {
             world,
         );
         let padded = row_stride(width);
-        let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("export-read"),
-            size: u64::from(padded) * u64::from(height),
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
         encoder.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
-                texture: &texture,
+                texture,
                 mip_level: 0,
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
             },
             wgpu::TexelCopyBufferInfo {
-                buffer: &buffer,
+                buffer,
                 layout: wgpu::TexelCopyBufferLayout {
                     offset: 0,
                     bytes_per_row: Some(padded),
@@ -413,13 +468,23 @@ impl Exporter {
         slice.map_async(wgpu::MapMode::Read, move |result| {
             let _ = send.send(result);
         });
-        gpu.device
+        if gpu
+            .device
             .poll(wgpu::PollType::wait_indefinitely())
-            .map_err(|_| ExportError::Device)?;
+            .is_err()
+        {
+            return Err(ExportError::Device);
+        }
         recv.recv()
             .map_err(|_| ExportError::Device)?
             .map_err(|_| ExportError::Device)?;
-        let mapped = slice.get_mapped_range().map_err(|_| ExportError::Device)?;
+        let mapped = match slice.get_mapped_range() {
+            Ok(mapped) => mapped,
+            Err(_) => {
+                buffer.unmap();
+                return Err(ExportError::Device);
+            }
+        };
         let mut rgba = vec![0u8; width as usize * height as usize * 4];
         let row = width as usize * 4;
         let stride = padded as usize;
@@ -637,7 +702,7 @@ fn pixel_size(rect: Rect, scale: f32) -> Result<(u32, u32), ExportError> {
     Ok((width, height))
 }
 
-fn check_size(width: u32, height: u32) -> Result<(), ExportError> {
+pub(crate) fn check_size(width: u32, height: u32) -> Result<(), ExportError> {
     if width == 0 || height == 0 {
         return Err(ExportError::Empty);
     }
@@ -799,5 +864,44 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(err, ExportError::Empty);
+    }
+
+    #[test]
+    fn reused_readback_matches_a_fresh_device() {
+        use rndr_core::{App, Color, Layout, Size, Viewport};
+        let mut app = App::new();
+        app.world_mut().insert_resource(Viewport::new(32.0, 24.0));
+        app.world_mut().spawn((
+            Layout {
+                width: Size::Px(32.0),
+                height: Size::Px(24.0),
+                ..Layout::row()
+            },
+            Color::rgb(1.0, 0.0, 0.0),
+        ));
+        let frame = rndr_paint::frame(&mut app);
+        let mut exporter = Exporter::new().expect("graphics adapter");
+        let first = exporter
+            .render_frame(Some(app.world()), &frame, 32, 24, 1.0)
+            .expect("first");
+        let second = exporter
+            .render_frame(Some(app.world()), &frame, 32, 24, 1.0)
+            .expect("reused");
+        assert_eq!(first, second);
+        let wide = exporter
+            .render_frame(Some(app.world()), &frame, 40, 24, 1.0)
+            .expect("resized");
+        assert_eq!((wide.width, wide.height), (40, 24));
+        let again = exporter
+            .render_frame(Some(app.world()), &frame, 32, 24, 1.0)
+            .expect("restored");
+        assert_eq!(first, again);
+        let fresh = Exporter::new()
+            .expect("graphics adapter")
+            .render_frame(Some(app.world()), &frame, 32, 24, 1.0)
+            .expect("fresh");
+        assert_eq!(first, fresh);
+        let offset = (12 * first.width + 16) as usize * 4;
+        assert!(first.rgba[offset] > 200, "center pixel was not red");
     }
 }

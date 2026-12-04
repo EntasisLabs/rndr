@@ -18,6 +18,8 @@ exclude = ["**/*.snap.new"]
 ui = ["dep:rndr_ui"]
 # Native read-only observation; still requires explicit per-app session opt-in.
 observe = ["rndr_render/observe"]
+# Deterministic headless frame sequences. Off by default. Does not enable `observe`.
+capture = ["rndr_render/capture"]
 default = ["hotkey", "tray", "parley", "accesskit", "svg", "appearance"]
 # Embedded terminal. Off by default so a desktop build does not link a PTY.
 term = ["dep:rndr_term"]
@@ -185,6 +187,10 @@ required-features = ["parley"]
 [[example]]
 name = "scroll_motion"
 required-features = ["parley"]
+
+[[example]]
+name = "frame_sequence"
+required-features = ["capture", "parley"]
 
 [[example]]
 name = "blur"
