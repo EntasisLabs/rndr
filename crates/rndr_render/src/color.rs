@@ -26,13 +26,24 @@ pub(crate) fn srgb_channel_to_linear(encoded: f32) -> f32 {
     }
 }
 
+/// Shader working space for `format` is linear light.
+///
+/// sRGB formats blend in linear light and encode on store.
+/// [`wgpu::TextureFormat::Rgba16Float`] stores those linear values and does
+/// not encode. Every other format stores authored sRGB channels.
+pub(crate) fn linear_working_space(format: wgpu::TextureFormat) -> bool {
+    format.is_srgb() || format == wgpu::TextureFormat::Rgba16Float
+}
+
 /// Channels to upload or clear with for `format`.
 ///
 /// sRGB formats blend and store in linear light, then encode on write, so
-/// authored sRGB channels are decoded here. Other formats store the authored
-/// channels directly. Alpha is coverage and is never decoded.
+/// authored sRGB channels are decoded here. [`wgpu::TextureFormat::Rgba16Float`]
+/// stores that same linear light and does not encode, so it is decoded too.
+/// Other formats store the authored channels directly. Alpha is coverage and
+/// is never decoded.
 pub(crate) fn color_for_surface(color: Color, format: wgpu::TextureFormat) -> [f32; 4] {
-    if format.is_srgb() {
+    if linear_working_space(format) {
         [
             srgb_channel_to_linear(color.r),
             srgb_channel_to_linear(color.g),
@@ -95,6 +106,18 @@ mod tests {
         } else {
             prepared
         }
+    }
+
+    #[test]
+    fn rgba16_float_stores_decoded_srgb() {
+        let authored = Color::rgb(0.5, 0.25, 0.0);
+        let prepared = color_for_surface(authored, wgpu::TextureFormat::Rgba16Float);
+        assert_near(prepared[0], srgb_channel_to_linear(0.5));
+        assert_near(prepared[1], srgb_channel_to_linear(0.25));
+        assert_eq!(prepared[2], 0.0);
+        assert_eq!(prepared[3], 1.0);
+        let encoded = linear_channel_to_srgb(prepared[0]);
+        assert_near(encoded, 0.5);
     }
 
     #[test]

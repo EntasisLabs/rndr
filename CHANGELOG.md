@@ -12,7 +12,8 @@ When upgrading from 0.8, update struct literals for `PaletteCommand`, `PalettePr
 - Long frames can split into substeps (default 1/120 s, at most 240 per frame) so scroll flings and stepped physics integrate on a bounded delta. Only the last substep is painted. `with_max_substep(Duration::ZERO)` is one update per frame.
 - `FrameSink`, `PngSequence`, and `FfmpegPipe`. The pipe spawns `ffmpeg` from `PATH` and writes raw RGBA; a missing binary is an error, and ffmpeg is not a build dependency. The exporter reuses its readback texture and buffer across frames of the same size.
 - `Input::set_pointer` and `Input::push_scroll` script a click, drag, or wheel beside `Input::push_key`. The `frame_sequence` example records a text field, a caret, a card transition, and a scrolling list at 3840×2160.
-- Browser, media, and terminal views still follow wall time. `SystemAppearance.reduced_motion` keeps the caret shown; that flag and `MotionSettings.reduced_motion` jump offsets. There is no float target or post-process chain.
+- Browser, media, and terminal views still follow wall time. `SystemAppearance.reduced_motion` keeps the caret shown; that flag and `MotionSettings.reduced_motion` jump offsets.
+- `Exporter::device`, `Exporter::queue`, and `Exporter::render_frame_texture` (feature `capture`) hand a frame to the GPU as a sampleable texture, reused for the same size and format. `FrameFormat::Srgb8` stays the default. `FrameFormat::Linear16` is linear `Rgba16Float`; `read_frame_texture` encodes it back to 8-bit sRGB and `read_linear` returns the premultiplied linear channels. `FrameSequence::render_textures` delivers that texture to a `GpuFrameSink`. No depth buffer. See [docs/frame-sequence.md](docs/frame-sequence.md).
 
 ### Graphs
 

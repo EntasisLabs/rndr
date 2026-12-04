@@ -1160,7 +1160,7 @@ impl SceneGpu {
     /// surfaces not drawn for a while.
     fn sync_surfaces(&mut self, encoder: &mut wgpu::CommandEncoder, frame: &Frame) {
         const KEEP_FRAMES: u64 = 120;
-        let srgb = self.format.is_srgb();
+        let srgb = crate::color::linear_working_space(self.format);
         let sampler = self.image_sampler.clone();
         for placed in &frame.draws {
             let Op::Surface(op) = &placed.op else {
@@ -2508,7 +2508,11 @@ impl SceneGpu {
         node: [f32; 4],
         step: &rndr_paint::FilterStep,
     ) -> wgpu::BindGroup {
-        let srgb = if self.format.is_srgb() { 1.0 } else { 0.0 };
+        let srgb = if crate::color::linear_working_space(self.format) {
+            1.0
+        } else {
+            0.0
+        };
         let values: [f32; 24] = [
             map[0],
             map[1],
@@ -2996,7 +3000,10 @@ impl SceneGpu {
     }
 
     fn texel_format(&self) -> wgpu::TextureFormat {
-        if self.format.is_srgb() {
+        // Authored image bytes are sRGB. An sRGB view decodes them to the
+        // linear working space. A linear float target has no hardware decode,
+        // so its images use an sRGB view too. Unorm targets keep the bytes.
+        if crate::color::linear_working_space(self.format) {
             wgpu::TextureFormat::Rgba8UnormSrgb
         } else {
             wgpu::TextureFormat::Rgba8Unorm

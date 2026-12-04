@@ -25,6 +25,12 @@
 //! [`rndr_core::motion::MotionSettings::reduced_motion`], makes position,
 //! scale, and rotation jump, gives opacity a short fade, jumps a scroll
 //! glide, and does not start physics coasts.
+//!
+//! [`crate::Exporter::render_frame_texture`] draws the same frame into a
+//! sampleable texture. [`crate::sequence::FrameSequence::render_textures`]
+//! hands that texture to a [`crate::sequence::GpuFrameSink`].
+//! [`crate::FrameFormat::Linear16`] stores linear light; byte sinks encode it
+//! back to sRGB. There is no depth buffer.
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -39,7 +45,7 @@ use rndr_core::{
     Viewport,
 };
 
-use crate::export::{self, ExportError, RgbaImage};
+use crate::export::{self, ExportError, FrameFormat, FrameTexture, RgbaImage};
 use crate::Exporter;
 
 /// Longest default integration step: 1/120 second.
@@ -425,6 +431,7 @@ pub struct FrameSequence {
     height: u32,
     scale: f32,
     max_substep: Duration,
+    format: FrameFormat,
 }
 
 impl FrameSequence {
@@ -442,7 +449,23 @@ impl FrameSequence {
             height,
             scale,
             max_substep: DEFAULT_SUBSTEP,
+            format: FrameFormat::Srgb8,
         })
+    }
+
+    /// Color target for [`Self::render`] and [`Self::render_textures`].
+    ///
+    /// [`FrameFormat::Srgb8`] is the default and matches [`Exporter::render_frame`].
+    /// [`FrameFormat::Linear16`] draws in linear light and [`Self::render`]
+    /// encodes that back to 8-bit sRGB for the sink.
+    pub fn with_format(mut self, format: FrameFormat) -> Self {
+        self.format = format;
+        self
+    }
+
+    /// Target selected by [`Self::with_format`].
+    pub fn format(&self) -> FrameFormat {
+        self.format
     }
 
     /// Largest clock step passed to one update.
@@ -540,14 +563,105 @@ impl FrameSequence {
         Ok(())
     }
 
+    /// Present `frames` as GPU textures instead of encoded images.
+    ///
+    /// The sink can sample [`FrameTexture`] or call [`Exporter::read_frame_texture`]
+    /// when it also wants bytes. [`Self::with_format`] chooses 8-bit sRGB or
+    /// linear half-float. There is no depth attachment.
+    pub fn render_textures<G: GpuFrameSink>(
+        &self,
+        capture: &mut CaptureApp,
+        exporter: &mut Exporter,
+        frames: u64,
+        sink: &mut G,
+        mut on_frame: impl FnMut(u64, Duration, &mut App),
+    ) -> Result<(), SequenceError> {
+        if frames > 0 {
+            let _ = self.time_at(frames - 1)?;
+        }
+        for index in 0..frames {
+            let time = self.time_at(index)?;
+            on_frame(index, time, &mut capture.app);
+            let parts = self.parts(index)?;
+            let last = parts.len() - 1;
+            for (step, part) in parts.into_iter().enumerate() {
+                if part > 0 {
+                    capture.clock.advance(Duration::from_nanos(part));
+                }
+                if step == last {
+                    let texture = self.present_texture(&mut capture.app, exporter)?;
+                    sink.write_gpu_frame(index, time, &texture, exporter)?;
+                } else {
+                    capture.app.update();
+                }
+                consume_edges(&mut capture.app);
+            }
+        }
+        sink.finish()?;
+        Ok(())
+    }
+
+    fn parts(&self, index: u64) -> Result<Vec<u64>, SequenceError> {
+        if index == 0 {
+            return Ok(vec![0]);
+        }
+        let previous = instant_ns(self.fps, index - 1)?;
+        let now = instant_ns(self.fps, index)?;
+        Ok(split_nanos(now.saturating_sub(previous), self.max_substep))
+    }
+
     fn present(&self, app: &mut App, exporter: &mut Exporter) -> Result<RgbaImage, SequenceError> {
         let width = self.width;
         let height = self.height;
         let scale = self.scale;
-        let (_, image) = rndr_paint::frame_with_snapshot_frame(app, |world, frame| {
-            exporter.render_frame(Some(world), frame, width, height, scale)
+        let format = self.format;
+        let (_, image) = rndr_paint::frame_with_snapshot_frame(app, |world, frame| match format {
+            FrameFormat::Srgb8 => exporter.render_frame(Some(world), frame, width, height, scale),
+            FrameFormat::Linear16 => {
+                let texture = exporter.render_frame_texture(
+                    Some(world),
+                    frame,
+                    width,
+                    height,
+                    scale,
+                    FrameFormat::Linear16,
+                )?;
+                exporter.read_frame_texture(&texture)
+            }
         });
         image.map_err(SequenceError::Export)
+    }
+
+    fn present_texture(
+        &self,
+        app: &mut App,
+        exporter: &mut Exporter,
+    ) -> Result<FrameTexture, SequenceError> {
+        let width = self.width;
+        let height = self.height;
+        let scale = self.scale;
+        let format = self.format;
+        let (_, texture) = rndr_paint::frame_with_snapshot_frame(app, |world, frame| {
+            exporter.render_frame_texture(Some(world), frame, width, height, scale, format)
+        });
+        texture.map_err(SequenceError::Export)
+    }
+}
+
+/// Receives one sampleable texture per presented frame.
+pub trait GpuFrameSink {
+    /// `texture` is the frame. `exporter` can read it back without another draw.
+    fn write_gpu_frame(
+        &mut self,
+        index: u64,
+        time: Duration,
+        texture: &FrameTexture,
+        exporter: &mut Exporter,
+    ) -> Result<(), SequenceError>;
+
+    /// Flush after the last frame. The default does nothing.
+    fn finish(&mut self) -> Result<(), SequenceError> {
+        Ok(())
     }
 }
 
@@ -1023,5 +1137,53 @@ mod tests {
             .render(&mut capture, &mut exporter, 20, &mut sink, |_, _, _| {})
             .unwrap();
         assert!(caret_visible(capture.app.world()));
+    }
+
+    struct GpuCount {
+        frames: u32,
+        format: Option<wgpu::TextureFormat>,
+    }
+
+    impl GpuFrameSink for GpuCount {
+        fn write_gpu_frame(
+            &mut self,
+            _index: u64,
+            _time: Duration,
+            texture: &crate::FrameTexture,
+            exporter: &mut Exporter,
+        ) -> Result<(), SequenceError> {
+            self.frames += 1;
+            self.format = Some(texture.format);
+            let image = exporter
+                .read_frame_texture(texture)
+                .map_err(SequenceError::Export)?;
+            assert_eq!(image.width, texture.width);
+            assert!(!image.rgba.is_empty());
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn render_textures_hands_each_frame_to_the_sink() {
+        let sequence = FrameSequence::new(24.0, 32, 24, 1.0)
+            .unwrap()
+            .with_max_substep(Duration::ZERO);
+        let mut capture = CaptureApp::new(32, 24, 1.0).unwrap();
+        solid(&mut capture);
+        let mut exporter = Exporter::new().expect("graphics adapter");
+        let mut sink = GpuCount {
+            frames: 0,
+            format: None,
+        };
+        sequence
+            .render_textures(&mut capture, &mut exporter, 2, &mut sink, |_, _, _| {})
+            .unwrap();
+        assert_eq!(sink.frames, 2);
+        assert!(matches!(
+            sink.format,
+            Some(wgpu::TextureFormat::Rgba8UnormSrgb | wgpu::TextureFormat::Rgba8Unorm)
+        ));
+        let _ = exporter.device();
+        let _ = exporter.queue();
     }
 }

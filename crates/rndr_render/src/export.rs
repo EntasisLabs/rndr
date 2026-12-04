@@ -53,6 +53,8 @@ pub enum ExportError {
     Device,
     /// The PNG encoder rejected the buffer.
     Png,
+    /// The adapter cannot render or blend this target format.
+    Format,
 }
 
 impl fmt::Display for ExportError {
@@ -65,6 +67,7 @@ impl fmt::Display for ExportError {
             Self::NoAdapter => write!(f, "no graphics adapter"),
             Self::Device => write!(f, "export device or readback failed"),
             Self::Png => write!(f, "png encode failed"),
+            Self::Format => write!(f, "export format is not supported"),
         }
     }
 }
@@ -99,6 +102,16 @@ struct ExporterGpu {
     /// Color target and readback buffer for the last exported size.
     /// Reused so a sequence does not allocate a texture and buffer per frame.
     readback: Option<Readback>,
+    /// Sampleable targets, one slot per [`FrameFormat`]. Feature `capture`.
+    #[cfg(feature = "capture")]
+    sample_srgb: Option<SampleTarget>,
+    #[cfg(feature = "capture")]
+    sample_linear: Option<SampleTarget>,
+    /// Pipelines for [`wgpu::TextureFormat::Rgba16Float`]. Feature `capture`.
+    #[cfg(feature = "capture")]
+    linear: Option<SceneGpu>,
+    #[cfg(feature = "capture")]
+    adapter: wgpu::Adapter,
     queue: wgpu::Queue,
     device: wgpu::Device,
     /// Kept alive for the device.
@@ -111,6 +124,69 @@ struct Readback {
     texture: wgpu::Texture,
     view: wgpu::TextureView,
     buffer: wgpu::Buffer,
+}
+
+/// Sampleable color target reused for one [`FrameFormat`].
+#[cfg(feature = "capture")]
+struct SampleTarget {
+    size: [u32; 2],
+    format: wgpu::TextureFormat,
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    read: wgpu::Buffer,
+    stride: u32,
+}
+
+/// Which color target [`Exporter::render_frame_texture`] draws into.
+///
+/// The default export path stays [`FrameFormat::Srgb8`]. [`FrameFormat::Linear16`]
+/// stores linear light in [`wgpu::TextureFormat::Rgba16Float`]. There is no
+/// depth buffer; a later projection stage supplies depth.
+#[cfg(feature = "capture")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FrameFormat {
+    /// [`wgpu::TextureFormat::Rgba8UnormSrgb`] when the adapter can blend it,
+    /// otherwise [`wgpu::TextureFormat::Rgba8Unorm`]. Same choice as
+    /// [`Exporter::render_frame`].
+    Srgb8,
+    /// Linear [`wgpu::TextureFormat::Rgba16Float`]. Authored sRGB is decoded.
+    /// Readback encodes back to 8-bit sRGB.
+    Linear16,
+}
+
+/// GPU image a caller can sample. The exporter also keeps this texture and
+/// reuses it for the next frame of the same size and format. The clone stays
+/// valid after that reuse; do not sample it while a later export is writing
+/// the same texture. Commands on the exporter's queue are ordered, so a later
+/// pass on that queue sees this frame.
+#[cfg(feature = "capture")]
+#[derive(Clone, Debug)]
+pub struct FrameTexture {
+    /// Color target. [`wgpu::TextureUsages::TEXTURE_BINDING`] is set.
+    pub texture: wgpu::Texture,
+    /// Default view of [`Self::texture`].
+    pub view: wgpu::TextureView,
+    /// Width in pixels.
+    pub width: u32,
+    /// Height in pixels.
+    pub height: u32,
+    /// [`Self::texture`]'s format.
+    pub format: wgpu::TextureFormat,
+}
+
+/// Linear RGBA from a [`FrameFormat::Linear16`] target, row by row.
+///
+/// Channels are the premultiplied values the renderer stored. Red, green, and
+/// blue are linear light. Alpha is coverage. This is not an sRGB byte image.
+#[cfg(feature = "capture")]
+#[derive(Clone, Debug, PartialEq)]
+pub struct LinearImage {
+    /// Width in pixels.
+    pub width: u32,
+    /// Height in pixels.
+    pub height: u32,
+    /// `width * height * 4` finite channels, or NaN if a half was NaN.
+    pub rgba: Vec<f32>,
 }
 
 fn headless_gpu_lock() -> MutexGuard<'static, ()> {
@@ -159,6 +235,14 @@ impl Exporter {
                 color_size: (1, 1),
                 color_format,
                 readback: None,
+                #[cfg(feature = "capture")]
+                sample_srgb: None,
+                #[cfg(feature = "capture")]
+                sample_linear: None,
+                #[cfg(feature = "capture")]
+                linear: None,
+                #[cfg(feature = "capture")]
+                adapter,
                 queue,
                 device,
                 _instance: instance,
@@ -502,6 +586,310 @@ impl Exporter {
         })
     }
 
+    /// Device used for headless exports.
+    ///
+    /// Do not submit on it at the same time as an export method. Those methods
+    /// take the process-wide headless lock; this accessor does not.
+    #[cfg(feature = "capture")]
+    pub fn device(&self) -> &wgpu::Device {
+        &self.inner.as_ref().expect("exporter still open").device
+    }
+
+    /// Queue used for headless exports. See [`Self::device`].
+    #[cfg(feature = "capture")]
+    pub fn queue(&self) -> &wgpu::Queue {
+        &self.inner.as_ref().expect("exporter still open").queue
+    }
+
+    /// Draw `frame` into a sampleable texture.
+    ///
+    /// `format` selects the 8-bit export target or linear half-float. The
+    /// texture is reused when the size and format are unchanged. `scale` is
+    /// device pixels per logical point, matching [`Self::render_frame`].
+    #[cfg(feature = "capture")]
+    pub fn render_frame_texture(
+        &mut self,
+        world: Option<&World>,
+        frame: &Frame,
+        width: u32,
+        height: u32,
+        scale: f32,
+        format: FrameFormat,
+    ) -> Result<FrameTexture, ExportError> {
+        let _guard = headless_gpu_lock();
+        check_size(width, height)?;
+        let gpu_format = self.prepare_format(format)?;
+        if let Some(world) = world {
+            self.sync_atlases(world);
+        }
+        let images = world.map(images::pending).unwrap_or_default();
+        let budget = world
+            .map(images::budget_of)
+            .unwrap_or(images::IMAGE_BUDGET_DEFAULT);
+        self.paint_sample(world, frame, &images, budget, width, height, scale, format)?;
+        let gpu = self.gpu();
+        let sample = match format {
+            FrameFormat::Srgb8 => gpu.sample_srgb.as_ref(),
+            FrameFormat::Linear16 => gpu.sample_linear.as_ref(),
+        }
+        .expect("sample target");
+        debug_assert_eq!(sample.format, gpu_format);
+        Ok(FrameTexture {
+            texture: sample.texture.clone(),
+            view: sample.view.clone(),
+            width,
+            height,
+            format: sample.format,
+        })
+    }
+
+    /// Copy `texture` into an 8-bit [`RgbaImage`].
+    ///
+    /// An 8-bit target is copied as stored. A [`FrameFormat::Linear16`] target
+    /// is encoded with the sRGB transfer, one channel at a time, and alpha is
+    /// scaled by 255. That matches the hardware encode of the default target
+    /// within half-float precision. The texture must be one this exporter
+    /// still holds.
+    #[cfg(feature = "capture")]
+    pub fn read_frame_texture(&mut self, texture: &FrameTexture) -> Result<RgbaImage, ExportError> {
+        let _guard = headless_gpu_lock();
+        self.copy_sample(texture)?;
+        let gpu = self.gpu();
+        let sample = [gpu.sample_srgb.as_ref(), gpu.sample_linear.as_ref()]
+            .into_iter()
+            .flatten()
+            .find(|sample| sample.texture == texture.texture)
+            .ok_or(ExportError::Device)?;
+        let bytes = map_buffer(&gpu.device, &sample.read)?;
+        let image = if sample.format == wgpu::TextureFormat::Rgba16Float {
+            decode_linear_image(texture.width, texture.height, sample.stride, &bytes).0
+        } else {
+            unpack_rgba8(texture.width, texture.height, sample.stride, &bytes)
+        };
+        Ok(image)
+    }
+
+    /// Copy a [`FrameFormat::Linear16`] target as linear `f32` channels.
+    ///
+    /// Red, green, and blue are linear. Alpha is coverage. Values stay
+    /// premultiplied, which is how the renderer blends.
+    #[cfg(feature = "capture")]
+    pub fn read_linear(&mut self, texture: &FrameTexture) -> Result<LinearImage, ExportError> {
+        if texture.format != wgpu::TextureFormat::Rgba16Float {
+            return Err(ExportError::Format);
+        }
+        let _guard = headless_gpu_lock();
+        self.copy_sample(texture)?;
+        let gpu = self.gpu();
+        let sample = gpu
+            .sample_linear
+            .as_ref()
+            .filter(|sample| sample.texture == texture.texture)
+            .ok_or(ExportError::Device)?;
+        let bytes = map_buffer(&gpu.device, &sample.read)?;
+        let (_, linear) = decode_linear_image(texture.width, texture.height, sample.stride, &bytes);
+        Ok(linear)
+    }
+
+    #[cfg(feature = "capture")]
+    fn copy_sample(&mut self, texture: &FrameTexture) -> Result<(), ExportError> {
+        let gpu = self.gpu();
+        let sample = [gpu.sample_srgb.as_ref(), gpu.sample_linear.as_ref()]
+            .into_iter()
+            .flatten()
+            .find(|sample| sample.texture == texture.texture)
+            .ok_or(ExportError::Device)?;
+        let mut encoder = gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("export-sample-read"),
+            });
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &sample.texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &sample.read,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(sample.stride),
+                    rows_per_image: Some(texture.height),
+                },
+            },
+            wgpu::Extent3d {
+                width: texture.width,
+                height: texture.height,
+                depth_or_array_layers: 1,
+            },
+        );
+        gpu.queue.submit(Some(encoder.finish()));
+        Ok(())
+    }
+
+    #[cfg(feature = "capture")]
+    fn prepare_format(&mut self, format: FrameFormat) -> Result<wgpu::TextureFormat, ExportError> {
+        let gpu = self.gpu();
+        match format {
+            FrameFormat::Srgb8 => Ok(gpu.format),
+            FrameFormat::Linear16 => {
+                if !gpu.format.is_srgb() {
+                    return Err(ExportError::Format);
+                }
+                let float = wgpu::TextureFormat::Rgba16Float;
+                let features = gpu.adapter.get_texture_format_features(float);
+                let usage = wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::COPY_SRC
+                    | wgpu::TextureUsages::TEXTURE_BINDING;
+                if !features
+                    .flags
+                    .contains(wgpu::TextureFormatFeatureFlags::BLENDABLE)
+                    || !features.allowed_usages.contains(usage)
+                {
+                    return Err(ExportError::Format);
+                }
+                if gpu.linear.is_none() {
+                    let samples = choose_samples(&gpu.adapter, float);
+                    let scene =
+                        SceneGpu::new(gpu.device.clone(), gpu.queue.clone(), float, samples);
+                    gpu.linear = Some(scene);
+                }
+                Ok(float)
+            }
+        }
+    }
+
+    #[cfg(feature = "capture")]
+    fn ensure_sample(
+        &mut self,
+        width: u32,
+        height: u32,
+        format: wgpu::TextureFormat,
+    ) -> Result<(), ExportError> {
+        let gpu = self.gpu();
+        let slot = if format == wgpu::TextureFormat::Rgba16Float {
+            &mut gpu.sample_linear
+        } else {
+            &mut gpu.sample_srgb
+        };
+        if slot
+            .as_ref()
+            .is_some_and(|sample| sample.size == [width, height] && sample.format == format)
+        {
+            return Ok(());
+        }
+        let bpp: u32 = if format == wgpu::TextureFormat::Rgba16Float {
+            8
+        } else {
+            4
+        };
+        let stride = aligned_row(width.saturating_mul(bpp));
+        let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("export-sample"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::COPY_SRC
+                | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&Default::default());
+        let read = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("export-sample-read"),
+            size: u64::from(stride) * u64::from(height),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        *slot = Some(SampleTarget {
+            size: [width, height],
+            format,
+            texture,
+            view,
+            read,
+            stride,
+        });
+        Ok(())
+    }
+
+    #[cfg(feature = "capture")]
+    #[allow(clippy::too_many_arguments)]
+    fn paint_sample(
+        &mut self,
+        world: Option<&World>,
+        frame: &Frame,
+        images: &[(u64, CpuImage)],
+        budget: u64,
+        width: u32,
+        height: u32,
+        scale: f32,
+        format: FrameFormat,
+    ) -> Result<(), ExportError> {
+        let gpu_format = match format {
+            FrameFormat::Srgb8 => self.gpu().format,
+            FrameFormat::Linear16 => wgpu::TextureFormat::Rgba16Float,
+        };
+        self.ensure_sample(width, height, gpu_format)?;
+        let gpu = self.gpu();
+        let linear = matches!(format, FrameFormat::Linear16);
+        let sample = if linear {
+            gpu.sample_linear.as_ref()
+        } else {
+            gpu.sample_srgb.as_ref()
+        }
+        .expect("sample target");
+        let view = &sample.view;
+        let texture = &sample.texture;
+        let mut encoder = gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("export-sample"),
+            });
+        if linear {
+            gpu.linear.as_mut().expect("linear scene").render(
+                &mut encoder,
+                view,
+                Some(texture),
+                frame,
+                images,
+                budget,
+                &gpu.coverage_view,
+                &gpu.color_view,
+                width,
+                height,
+                scale,
+                wgpu::Color::TRANSPARENT,
+                world,
+            );
+        } else {
+            gpu.scene.render(
+                &mut encoder,
+                view,
+                Some(texture),
+                frame,
+                images,
+                budget,
+                &gpu.coverage_view,
+                &gpu.color_view,
+                width,
+                height,
+                scale,
+                wgpu::Color::TRANSPARENT,
+                world,
+            );
+        }
+        gpu.queue.submit(Some(encoder.finish()));
+        Ok(())
+    }
+
     fn sync_atlases(&mut self, world: &World) {
         let engine = text_engine(world);
         if let Some(atlas) = engine.coverage_atlas() {
@@ -715,8 +1103,152 @@ pub(crate) fn check_size(width: u32, height: u32) -> Result<(), ExportError> {
 }
 
 fn row_stride(width: u32) -> u32 {
-    let bytes = width.saturating_mul(4);
+    aligned_row(width.saturating_mul(4))
+}
+
+fn aligned_row(bytes: u32) -> u32 {
     bytes.div_ceil(256) * 256
+}
+
+#[cfg(feature = "capture")]
+fn map_buffer(device: &wgpu::Device, buffer: &wgpu::Buffer) -> Result<Vec<u8>, ExportError> {
+    let slice = buffer.slice(..);
+    let (send, recv) = std::sync::mpsc::channel();
+    slice.map_async(wgpu::MapMode::Read, move |result| {
+        let _ = send.send(result);
+    });
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .map_err(|_| ExportError::Device)?;
+    recv.recv()
+        .map_err(|_| ExportError::Device)?
+        .map_err(|_| ExportError::Device)?;
+    let mapped = match slice.get_mapped_range() {
+        Ok(mapped) => mapped,
+        Err(_) => {
+            buffer.unmap();
+            return Err(ExportError::Device);
+        }
+    };
+    let bytes = mapped.to_vec();
+    drop(mapped);
+    buffer.unmap();
+    Ok(bytes)
+}
+
+#[cfg(feature = "capture")]
+fn unpack_rgba8(width: u32, height: u32, stride: u32, bytes: &[u8]) -> RgbaImage {
+    let mut rgba = vec![0u8; width as usize * height as usize * 4];
+    let row = width as usize * 4;
+    let stride = stride as usize;
+    for y in 0..height as usize {
+        let from = y * stride;
+        let to = y * row;
+        rgba[to..to + row].copy_from_slice(&bytes[from..from + row]);
+    }
+    RgbaImage {
+        width,
+        height,
+        rgba,
+    }
+}
+
+#[cfg(feature = "capture")]
+fn decode_linear_image(
+    width: u32,
+    height: u32,
+    stride: u32,
+    bytes: &[u8],
+) -> (RgbaImage, LinearImage) {
+    let mut rgba = vec![0u8; width as usize * height as usize * 4];
+    let mut linear = Vec::with_capacity(width as usize * height as usize * 4);
+    let stride = stride as usize;
+    for y in 0..height as usize {
+        let row = &bytes[y * stride..y * stride + width as usize * 8];
+        for x in 0..width as usize {
+            let channels = [
+                f16_to_f32(u16::from_le_bytes([row[x * 8], row[x * 8 + 1]])),
+                f16_to_f32(u16::from_le_bytes([row[x * 8 + 2], row[x * 8 + 3]])),
+                f16_to_f32(u16::from_le_bytes([row[x * 8 + 4], row[x * 8 + 5]])),
+                f16_to_f32(u16::from_le_bytes([row[x * 8 + 6], row[x * 8 + 7]])),
+            ];
+            let pixel = (y * width as usize + x) * 4;
+            for (channel, value) in channels.into_iter().enumerate() {
+                linear.push(value);
+                rgba[pixel + channel] = if channel == 3 {
+                    quantize_coverage(value)
+                } else {
+                    quantize_srgb(value)
+                };
+            }
+        }
+    }
+    (
+        RgbaImage {
+            width,
+            height,
+            rgba,
+        },
+        LinearImage {
+            width,
+            height,
+            rgba: linear,
+        },
+    )
+}
+
+#[cfg(feature = "capture")]
+fn quantize_srgb(linear: f32) -> u8 {
+    if !linear.is_finite() {
+        return 0;
+    }
+    let encoded = linear_channel_to_srgb(linear.clamp(0.0, 1.0));
+    (encoded * 255.0).round().clamp(0.0, 255.0) as u8
+}
+
+/// Encode one linear channel to sRGB. Inverse of [`crate::color::srgb_channel_to_linear`].
+#[cfg(feature = "capture")]
+fn linear_channel_to_srgb(linear: f32) -> f32 {
+    if linear <= 0.0031308 {
+        12.92 * linear
+    } else {
+        1.055 * linear.powf(1.0 / 2.4) - 0.055
+    }
+}
+
+#[cfg(feature = "capture")]
+fn quantize_coverage(alpha: f32) -> u8 {
+    if !alpha.is_finite() {
+        return 0;
+    }
+    (alpha.clamp(0.0, 1.0) * 255.0).round() as u8
+}
+
+/// IEEE-754 binary16 to binary32.
+#[cfg(feature = "capture")]
+fn f16_to_f32(bits: u16) -> f32 {
+    let sign = ((bits >> 15) & 1) as u32;
+    let exp = ((bits >> 10) & 0x1f) as i32;
+    let frac = (bits & 0x3ff) as u32;
+    let out = if exp == 0 {
+        if frac == 0 {
+            sign << 31
+        } else {
+            let mut mantissa = frac;
+            let mut exponent = -14;
+            while mantissa & 0x400 == 0 {
+                mantissa <<= 1;
+                exponent -= 1;
+            }
+            mantissa &= 0x3ff;
+            (sign << 31) | (((exponent + 127) as u32) << 23) | (mantissa << 13)
+        }
+    } else if exp == 31 {
+        (sign << 31) | (0xff << 23) | (frac << 13)
+    } else {
+        (sign << 31) | (((exp - 15 + 127) as u32) << 23) | (frac << 13)
+    };
+    f32::from_bits(out)
 }
 
 #[cfg(test)]
@@ -903,5 +1435,157 @@ mod tests {
         assert_eq!(first, fresh);
         let offset = (12 * first.width + 16) as usize * 4;
         assert!(first.rgba[offset] > 200, "center pixel was not red");
+    }
+
+    #[cfg(feature = "capture")]
+    #[test]
+    fn sample_texture_matches_the_byte_export() {
+        use rndr_core::{App, Color, Layout, Size, Viewport};
+        let mut app = App::new();
+        app.world_mut().insert_resource(Viewport::new(32.0, 24.0));
+        app.world_mut().spawn((
+            Layout {
+                width: Size::Px(32.0),
+                height: Size::Px(24.0),
+                ..Layout::row()
+            },
+            Color::rgb(0.2, 0.45, 0.8),
+        ));
+        let frame = rndr_paint::frame(&mut app);
+        let mut exporter = Exporter::new().expect("graphics adapter");
+        let bytes = exporter
+            .render_frame(Some(app.world()), &frame, 32, 24, 1.0)
+            .expect("bytes");
+        let first = exporter
+            .render_frame_texture(Some(app.world()), &frame, 32, 24, 1.0, FrameFormat::Srgb8)
+            .expect("texture");
+        let second = exporter
+            .render_frame_texture(Some(app.world()), &frame, 32, 24, 1.0, FrameFormat::Srgb8)
+            .expect("reused texture");
+        assert_eq!(first.texture, second.texture, "same size reallocates");
+        assert_eq!((first.width, first.height), (32, 24));
+        let sampled = exporter.read_frame_texture(&second).expect("read");
+        assert_eq!(sampled, bytes);
+        let wide = exporter
+            .render_frame_texture(Some(app.world()), &frame, 40, 24, 1.0, FrameFormat::Srgb8)
+            .expect("resized");
+        assert_ne!(wide.texture, first.texture);
+        let err = exporter
+            .render_frame_texture(Some(app.world()), &frame, 9000, 16, 1.0, FrameFormat::Srgb8)
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            ExportError::TooLarge {
+                width: 9000,
+                height: 16
+            }
+        ));
+    }
+
+    #[cfg(feature = "capture")]
+    #[test]
+    fn linear_target_round_trips_near_the_srgb_path() {
+        use rndr_core::fx::Glow;
+        use rndr_core::{
+            set_parent, App, Blur, Color, Filter, Filters, Gradient, Label, Layout, Opacity, Size,
+            Viewport,
+        };
+        let mut app = App::new();
+        app.world_mut().insert_resource(Viewport::new(96.0, 72.0));
+        let page = app.world_mut().spawn((
+            Layout {
+                width: Size::Px(96.0),
+                height: Size::Px(72.0),
+                ..Layout::column()
+            },
+            Color::rgb(0.93, 0.94, 0.95),
+        ));
+        let gradient = app.world_mut().spawn((
+            Layout {
+                width: Size::Px(96.0),
+                height: Size::Px(20.0),
+                ..Layout::row()
+            },
+            Gradient::vertical(Color::rgb(0.15, 0.35, 0.85), Color::rgb(0.95, 0.55, 0.15)),
+        ));
+        set_parent(app.world_mut(), gradient, page);
+        let label = app.world_mut().spawn((
+            Layout {
+                width: Size::Px(80.0),
+                height: Size::Px(18.0),
+                ..Layout::row()
+            },
+            Label::new("Ag"),
+            Color::rgb(0.1, 0.12, 0.16),
+        ));
+        set_parent(app.world_mut(), label, page);
+        let faded = app.world_mut().spawn((
+            Layout {
+                width: Size::Px(36.0),
+                height: Size::Px(24.0),
+                ..Layout::row()
+            },
+            Opacity(0.45),
+        ));
+        set_parent(app.world_mut(), faded, page);
+        let ink = app.world_mut().spawn((
+            Layout {
+                width: Size::Px(36.0),
+                height: Size::Px(24.0),
+                ..Layout::row()
+            },
+            Color::rgb(0.1, 0.65, 0.35),
+            Filters::new([Filter::grayscale()]),
+            Glow::new(Color::rgb(0.2, 0.85, 0.4))
+                .radius(4.0)
+                .intensity(0.4),
+        ));
+        set_parent(app.world_mut(), ink, faded);
+        let soft = app.world_mut().spawn((
+            Layout {
+                width: Size::Px(28.0),
+                height: Size::Px(18.0),
+                ..Layout::row()
+            },
+            Color::rgb(0.05, 0.05, 0.08),
+            Blur(3.0),
+        ));
+        set_parent(app.world_mut(), soft, page);
+        let frame = rndr_paint::frame(&mut app);
+        let mut exporter = Exporter::new().expect("graphics adapter");
+        let srgb = exporter
+            .render_frame(Some(app.world()), &frame, 96, 72, 1.0)
+            .expect("srgb");
+        let texture = exporter
+            .render_frame_texture(
+                Some(app.world()),
+                &frame,
+                96,
+                72,
+                1.0,
+                FrameFormat::Linear16,
+            )
+            .expect("rgba16float");
+        assert_eq!(texture.format, wgpu::TextureFormat::Rgba16Float);
+        let again = exporter
+            .render_frame_texture(
+                Some(app.world()),
+                &frame,
+                96,
+                72,
+                1.0,
+                FrameFormat::Linear16,
+            )
+            .expect("reused linear");
+        assert_eq!(again.texture, texture.texture);
+        let encoded = exporter.read_frame_texture(&again).expect("encode");
+        let linear = exporter.read_linear(&again).expect("linear");
+        assert_eq!(linear.rgba.len(), 96 * 72 * 4);
+        assert!(linear.rgba.iter().any(|channel| *channel > 0.0));
+        let mut worst = 0u8;
+        for (a, b) in srgb.rgba.iter().zip(&encoded.rgba) {
+            worst = worst.max(a.abs_diff(*b));
+        }
+        assert!(worst <= 8, "linear encode differed from srgb by {worst}");
     }
 }

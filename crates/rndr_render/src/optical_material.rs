@@ -384,7 +384,7 @@ impl OpticalGpu {
                 ((c + 0.055) / 1.055).powf(2.4)
             }
         };
-        let srgb = site.format.is_srgb();
+        let srgb = crate::color::linear_working_space(site.format);
         for i in 0..rndr_core::light::MAX_EMITTERS {
             match self.lights.get(i) {
                 Some(l) => {
