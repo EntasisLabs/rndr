@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.9.0
+
+This release adds calendars, conversations and a launcher-style command palette. The sixteen published crates use version 0.9.0 and require Rust 1.95. The new `rndr_graph` crate is available from the workspace.
+
+When upgrading from 0.8, update struct literals for `PaletteCommand`, `PaletteProps` and `PaletteHandle`. The command and props constructors supply the new defaults. Consumers that inspect `PaintFrame` should read solid borders from `quads` as `QuadKind::Ring`.
 
 ### Graphs
 
@@ -32,6 +36,7 @@
 - `PaletteHandle` has three host containers: `header` between the field and the results (shown while it has a visible child), `detail` beside the list (`PaletteProps::detail_width`), and `body`, which `set_body(PaletteBody::Custom)` shows in place of the results while the field keeps focus and typing. The combobox then controls the body.
 - `PaletteHandle::set_keys` installs a host key hook that sees the field's keys first, Escape and Tab included; declined keys go on to the palette and popup as before.
 - `PaletteCommand::indent` sets a row in from the edge, so results can nest.
+- Add `collections::ActivateOnClick` to `PaletteHandle::list` to run a command with a single click. Double-click remains the default.
 - A new query starts from its first match, scrolled to the top. The row that was active before typing used to stay active while it still matched, so Enter could run something other than the best match. `PaletteHandle::activate_first` does the same for hosts that show other results for the same text.
 - `PaletteCommand`, `PaletteProps` and `PaletteHandle` have new public fields. Code that builds them with struct literals needs the new fields; `PaletteCommand::new` and `PaletteProps::new` fill them.
 
@@ -40,12 +45,17 @@
 - Painted composites can expose more than links. An `AccessOverlay` node now activates when it is an enabled link with a target, or an enabled, focusable button, list item, tree item or option (`access_overlay_node_activatable`); the native bridge advertises Click for those and a URL only for links. Unfocusable list items, such as markdown bullets, stay passive.
 - An overlay node published as `focused` becomes its owner's active descendant while the owner has keyboard focus: the platform focus moves to that item and the owner reports itself unfocused. The flag is ignored while the owner is not focused.
 
+### Terminals
+
+- The PTY reader parses output as it arrives and coalesces redraw requests. Rows that move during scrolling reuse their shaped glyphs and decorations.
+- Hosts can restore history in an offline terminal with `TerminalReplay` and present the completed grid in one step. `fit_terminal_to_layout` updates cell geometry before paint when a pane changes size.
+
 ### Fixes
 
 - Frames cost far less in windows with many controls: tooltips share one hit test per update instead of two each, and component lookups no longer use SipHash.
 - A Secondary button on glass or a translucent panel no longer paints an opaque content tile into the material: its face becomes a light wash of text ink (stronger on hover and press) with a one-point stroke. Opaque hosts and high contrast are unchanged.
 - `OwnsDrag` marks an entity whose presses are its own gesture: a scroll port around it no longer captures a drag that starts inside it, as it already did not for splitters and editors.
-
+- `HorizontalWheel` lets a vertical wheel gesture move a scroll port horizontally. `collections::NoScrollIndicator` hides its indicator while keeping wheel input active.
 - A focused command palette field keeps its theme fill instead of washing out to grey in dark appearances.
 - Command palette icons no longer clip. A Lucide glyph is set at text size on a text line, taller than the fixed 16-point box it had, so the shaped glyph was cut at its bottom and right edges; it now takes its own size, centered in a well as tall as the line.
 - A variable-height list whose rows fit its viewport no longer reports content a milli-point taller than the viewport, which painted a scroll track on lists that cannot scroll. The slack that holds a scrolled anchor still applies once the list is scrolled.
