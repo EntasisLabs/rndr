@@ -37,9 +37,36 @@ fn undecorated_quads_keep_the_plain_shape() {
         },
     );
     let plain = frame(&mut app);
-    assert_eq!(plain.quads.len(), 2);
-    assert!(plain.quads.iter().all(|q| q.shape == QuadShape::default()));
-    assert!(!plain.draws.is_empty(), "a Border stays a stroked path");
+    assert_eq!(plain.quads.len(), 3);
+    assert!(plain.quads[..2]
+        .iter()
+        .all(|q| q.shape == QuadShape::default()));
+    // The border is a ring, antialiased as the fill is.
+    let widths = [1.0; 4];
+    let dash = [0.0; 2];
+    assert_eq!(plain.quads[2].shape.kind, QuadKind::Ring { widths, dash });
+    assert!(plain.draws.is_empty());
+}
+
+#[test]
+fn an_opaque_border_hides_the_edge_of_a_rounded_fill() {
+    let (mut app, tile) = scene();
+    let border = |a: f32| Border {
+        color: Color::rgba(0.0, 0.0, 0.0, a),
+        width: 2.0,
+    };
+    app.world_mut().insert(tile, border(1.0));
+    let fill = |app: &mut App| {
+        let q = frame(app).quads[1].clone();
+        (q.rect.x, q.rect.w, q.radius)
+    };
+    // Square corners need nothing.
+    assert_eq!(fill(&mut app), (0.0, 40.0, 0.0));
+    app.world_mut().insert(tile, rndr_core::Radius(99.0));
+    assert_eq!(fill(&mut app), (1.0, 38.0, 19.0));
+    // A translucent border still shows the fill under all of it.
+    app.world_mut().insert(tile, border(0.5));
+    assert_eq!(fill(&mut app), (0.0, 40.0, 99.0));
 }
 
 #[test]
@@ -310,5 +337,5 @@ fn a_gradient_border_replaces_the_stroke_with_one_ring_band_per_stop_pair() {
 
     app.world_mut().remove::<rndr_core::BorderGradient>(tile);
     let solid = frame(&mut app);
-    assert_eq!(solid.quads.len(), 2, "the stroke comes back as a path");
+    assert_eq!(solid.quads.len(), 3, "one solid ring comes back");
 }

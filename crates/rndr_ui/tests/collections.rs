@@ -618,16 +618,16 @@ fn painted_theme_density_clips_and_independent_states_are_real_component_output(
                 h.select(app.world_mut(), Some(ItemId(1))).unwrap();
                 h.focus(app.world_mut(), ItemId(2)).unwrap();
                 let output = rndr_paint::frame(&mut app);
-                assert!(output.draws.iter().any(|draw| matches!(&draw.op,
-                    rndr_paint::Op::Path(path) if path.fill.is_none()
-                    && path.stroke.as_ref().is_some_and(|stroke| stroke.color == theme.color(Token::Focus))
-                )));
+                let mut focus = output
+                    .quads
+                    .iter()
+                    .filter(|q| {
+                        q.uv == rndr_paint::solid_uv() && q.color == theme.color(Token::Focus)
+                    })
+                    .peekable();
+                assert!(focus.peek().is_some(), "focus draws a border");
                 assert!(
-                    !output
-                        .quads
-                        .iter()
-                        .any(|q| q.uv == rndr_paint::solid_uv()
-                            && q.color == theme.color(Token::Focus)),
+                    focus.all(|q| matches!(q.shape.kind, rndr_paint::QuadKind::Ring { .. })),
                     "focus must not fill ancestor/gutter"
                 );
                 assert!(output

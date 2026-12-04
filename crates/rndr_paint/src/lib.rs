@@ -577,8 +577,9 @@ fn paint_visited(
         out.extend_from_slice(&decor.before);
         let at = out.len();
         push(out, rect, color, solid, clip, radius, 0);
-        if let (Some(corners), Some(fill)) = (decor.corners, out.get_mut(at)) {
-            fill.shape.corners = Some(corners);
+        if let Some(fill) = out.get_mut(at) {
+            fill.shape.corners = decor.corners;
+            tuck(fill, decor.tuck);
         }
     } else {
         out.extend_from_slice(&decor.before);
@@ -1345,12 +1346,11 @@ fn walk_entity(
     record_surface(world, entity, quads, draws);
     smooth_corners(world, entity, &mut quads.borrow_mut()[own_start..]);
     record_fx(world, entity, rndr_core::fx::Stage::Fill, quads, draws);
-    record_geometry(world, entity, quads.borrow().len() as u32, draws, false);
+    record_geometry(world, entity, quads.borrow().len() as u32, draws);
     record_glass_group(world, entity, quads, draws);
     for child in rndr_core::paint_order(world, entity) {
         walk(world, child, quads, draws, scale, solid, theme);
     }
-    record_geometry(world, entity, quads.borrow().len() as u32, draws, true);
     let ring_start = quads.borrow().len();
     push_border_ring(world, entity, &mut quads.borrow_mut(), solid);
     smooth_corners(world, entity, &mut quads.borrow_mut()[ring_start..]);
@@ -1483,21 +1483,10 @@ fn record_scroll_indicator(
 
 // Ordinary paint commands: these use the same clip, z order, capture and GPU
 // antialiasing as every other path. No font metrics or demo-specific offsets.
-fn record_geometry(
-    world: &World,
-    entity: rndr_core::Entity,
-    z: u32,
-    draws: &RefCell<Vec<Placed>>,
-    outline: bool,
-) {
-    if (outline
-        && (!world.has::<rndr_core::Border>(entity)
-            || world.has::<rndr_core::BorderSides>(entity)
-            || world.has::<rndr_core::BorderGradient>(entity)))
-        || (!outline
-            && !world.has::<rndr_core::CrossMark>(entity)
-            && !world.has::<rndr_core::CheckMark>(entity)
-            && !world.has::<rndr_core::ArcStroke>(entity))
+fn record_geometry(world: &World, entity: rndr_core::Entity, z: u32, draws: &RefCell<Vec<Placed>>) {
+    if !world.has::<rndr_core::CrossMark>(entity)
+        && !world.has::<rndr_core::CheckMark>(entity)
+        && !world.has::<rndr_core::ArcStroke>(entity)
     {
         return;
     }
@@ -1512,38 +1501,7 @@ fn record_geometry(
         return;
     }
     let mut canvas = Canvas::new();
-    if let Some(border) = world.get::<rndr_core::Border>(entity).filter(|_| outline) {
-        if border.width.is_finite() && border.width > 0. {
-            let width = border.width.min(rect.w.min(rect.h) * 0.5);
-            let inset = width * 0.5;
-            let radius = world
-                .get::<Radius>(entity)
-                .map(|r| r.0)
-                .unwrap_or(0.)
-                .max(0.)
-                .min(rect.w.min(rect.h) * 0.5);
-            canvas.stroke(
-                Path::round_rect(
-                    Rect {
-                        x: rect.x + inset,
-                        y: rect.y + inset,
-                        w: rect.w - width,
-                        h: rect.h - width,
-                    },
-                    (radius - inset).max(0.),
-                ),
-                border.color,
-                Stroke {
-                    width,
-                    ..Stroke::default()
-                },
-            );
-        }
-    }
-    if let Some(mark) = world
-        .get::<rndr_core::CrossMark>(entity)
-        .filter(|_| !outline)
-    {
+    if let Some(mark) = world.get::<rndr_core::CrossMark>(entity) {
         let size = rect.w.min(rect.h);
         let half = size * 0.25;
         let center = [rect.x + rect.w * 0.5, rect.y + rect.h * 0.5];
@@ -1560,10 +1518,7 @@ fn record_geometry(
             .line_to([center[0] - half, center[1] + half]);
         canvas.stroke(path.build(), mark.color, stroke);
     }
-    if let Some(mark) = world
-        .get::<rndr_core::CheckMark>(entity)
-        .filter(|_| !outline)
-    {
+    if let Some(mark) = world.get::<rndr_core::CheckMark>(entity) {
         let size = rect.w.min(rect.h);
         let left = rect.x + (rect.w - size) * 0.5;
         let top = rect.y + (rect.h - size) * 0.5;
@@ -1581,10 +1536,7 @@ fn record_geometry(
             },
         );
     }
-    if let Some(arc) = world
-        .get::<rndr_core::ArcStroke>(entity)
-        .filter(|_| !outline)
-    {
+    if let Some(arc) = world.get::<rndr_core::ArcStroke>(entity) {
         if let Some(path) = arc_path(rect, arc) {
             canvas.stroke(
                 path,
@@ -2290,10 +2242,45 @@ fn emit(
 #[derive(Default)]
 struct Decor {
     corners: Option<[f32; 4]>,
+    /// How far the fill stops inside the box, under its border.
+    tuck: f32,
     /// Outer shadows, behind the fill.
     before: Vec<Quad>,
     /// Gradient bands, then inset shadows, over the fill.
     after: Vec<Quad>,
+}
+
+/// Half the width of an opaque border around rounded corners. A fill reaching
+/// the border's outer edge would show through where both are antialiased.
+fn border_tuck(world: &World, entity: rndr_core::Entity, rect: Rect, radii: [f32; 4]) -> f32 {
+    let sided = world.has::<rndr_core::BorderSides>(entity)
+        || world.has::<rndr_core::BorderGradient>(entity);
+    let width = match world.get::<rndr_core::Border>(entity) {
+        Some(b) if !sided && b.color.a >= 1.0 && b.width.is_finite() => b.width,
+        _ => 0.0,
+    };
+    if radii.iter().all(|r| *r <= 0.0) {
+        return 0.0;
+    }
+    width.clamp(0.0, (rect.w.min(rect.h) * 0.5).max(0.0)) * 0.5
+}
+
+/// Shrink a fill by `by` on every side, keeping its corners concentric.
+fn tuck(fill: &mut Quad, by: f32) {
+    if by <= 0.0 {
+        return;
+    }
+    // A pill's radius may exceed what fits; shrink what it is drawn with.
+    let most = fill.rect.w.min(fill.rect.h) * 0.5;
+    let inner = |r: f32| (r.min(most) - by).max(0.0);
+    fill.rect = Rect {
+        x: fill.rect.x + by,
+        y: fill.rect.y + by,
+        w: fill.rect.w - 2.0 * by,
+        h: fill.rect.h - 2.0 * by,
+    };
+    fill.radius = inner(fill.radius);
+    fill.shape.corners = fill.shape.corners.map(|c| c.map(inner));
 }
 
 fn decor_quads(
@@ -2310,6 +2297,7 @@ fn decor_quads(
         ..Decor::default()
     };
     let radii = corners.unwrap_or([radius; 4]);
+    decor.tuck = border_tuck(world, entity, rect, radii);
     let quad = |rect: Rect, color: Color, clip: Clip, radii: [f32; 4], kind: QuadKind| Quad {
         rect,
         color,
@@ -2326,7 +2314,9 @@ fn decor_quads(
     };
     if let Some(gradient) = world.get::<rndr_core::Gradient>(entity) {
         for (from, band) in gradient_bands(gradient, rect, 0.0) {
-            decor.after.push(quad(rect, from, clip, radii, band.fill()));
+            let mut fill = quad(rect, from, clip, radii, band.fill());
+            tuck(&mut fill, decor.tuck);
+            decor.after.push(fill);
         }
     }
     // Authored shadows, then the ones the scene light casts for its height.
@@ -2425,14 +2415,18 @@ fn push_border_ring(
     let gradient = world.get::<rndr_core::BorderGradient>(entity);
     let (color, widths, dash) = match (sides, gradient) {
         (Some(b), _) => (b.color, b.widths, b.dash.unwrap_or([0.0, 0.0])),
-        (None, Some(_)) => match world.get::<rndr_core::Border>(entity) {
+        (None, _) => match world.get::<rndr_core::Border>(entity) {
             Some(b) if b.width.is_finite() && b.width > 0.0 => (b.color, [b.width; 4], [0.0; 2]),
             _ => return,
         },
-        (None, None) => return,
     };
     let Some(rect) = world.get::<Rect>(entity).copied() else {
         return;
+    };
+    let widths = if sides.is_some() {
+        widths
+    } else {
+        widths.map(|w| w.min(rect.w.min(rect.h) * 0.5))
     };
     let clip = world
         .get::<Clip>(entity)

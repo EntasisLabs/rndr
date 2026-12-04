@@ -8,6 +8,10 @@
 - `GraphView` puts a graph on a `pan_zoom` surface: it steps the layout about 60 times a second from the frame clock, pins a dragged node under the pointer, pans on a drag through empty space, fades in the hovered or selected node's neighborhood, reports double-pressed nodes through `take_activated`, and glides to fit the graph once it first settles (`fit`, `reveal`). The `graph-map` example shows a context map and exports it with `--export`.
 - `GraphView` is usable from the keyboard and by assistive technology. Its slot becomes a focusable group (named by `access_name`) whose nodes are list items with their connection count and on-screen bounds. The selected node is the focused one: arrow keys move to the nearest node in that direction, Home and End to the first and last, Enter or Space activates, and Escape clears. An assistive Click activates too, and a focus ring marks the node while the keyboard indicator shows (`GraphTheme::focus_ring`, defaulting to the theme's selection color).
 
+### Borders
+
+- A solid `Border` is drawn by the quad shader, like fills and gradient borders, instead of as a stroked path, so its curves are as smooth as the fill's. On a rounded shape with an opaque border, the fill now stops under the border and no longer shows as a rough fringe outside it. Code that inspects a `PaintFrame` finds solid borders in `quads` (`QuadKind::Ring`), not `draws`.
+
 ### Calendars
 
 - `MonthPicker` chooses a day from a compact month. `MonthView` shows a month of `CalendarItem`s with bars across the days they span, as many rows as fit, and a count of the rest. `HourGrid` shows one to seven days hour by hour, with overlapping events side by side and a line at the current time. With `HourProps::editable`, dragging makes, moves and resizes events and reports `CalendarDragged`. All report `CalendarPicked` and are fully usable from the keyboard. Each handle's `pick_at` says what is under a point, for context menus. `CalendarDate` is a plain date, so no date library is needed.
