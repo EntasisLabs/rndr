@@ -26,15 +26,6 @@ pub(crate) fn srgb_channel_to_linear(encoded: f32) -> f32 {
     }
 }
 
-/// Encode one linear channel to sRGB. Inverse of [`srgb_channel_to_linear`].
-pub(crate) fn linear_channel_to_srgb(linear: f32) -> f32 {
-    if linear <= 0.0031308 {
-        12.92 * linear
-    } else {
-        1.055 * linear.powf(1.0 / 2.4) - 0.055
-    }
-}
-
 /// Shader working space for `format` is linear light.
 ///
 /// sRGB formats blend in linear light and encode on store.

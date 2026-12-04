@@ -1202,8 +1202,18 @@ fn quantize_srgb(linear: f32) -> u8 {
     if !linear.is_finite() {
         return 0;
     }
-    let encoded = crate::color::linear_channel_to_srgb(linear.clamp(0.0, 1.0));
+    let encoded = linear_channel_to_srgb(linear.clamp(0.0, 1.0));
     (encoded * 255.0).round().clamp(0.0, 255.0) as u8
+}
+
+/// Encode one linear channel to sRGB. Inverse of [`crate::color::srgb_channel_to_linear`].
+#[cfg(feature = "capture")]
+fn linear_channel_to_srgb(linear: f32) -> f32 {
+    if linear <= 0.0031308 {
+        12.92 * linear
+    } else {
+        1.055 * linear.powf(1.0 / 2.4) - 0.055
+    }
 }
 
 #[cfg(feature = "capture")]
