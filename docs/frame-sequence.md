@@ -8,10 +8,10 @@ headless [`Exporter`](../crates/rndr_render/src/export.rs): RGBA8, capped at
 texture and buffer across frames of the same size.
 
 This is not component capture. There is no privacy attestation, metadata JSON,
-or crop of one entity. It is not a post-process chain and it does not allocate
-a depth buffer; a later projection stage supplies depth. Browser, media, and
-terminal views read wall time and operating-system resources, so they are not
-deterministic here.
+or crop of one entity. The UI pass is not a post-process chain and it does not
+allocate a depth buffer. [docs/stage.md](stage.md) is the projective pass that
+does. Browser, media, and terminal views read wall time and operating-system
+resources, so they are not deterministic here.
 
 ## Clock
 
@@ -103,7 +103,8 @@ must build its pipelines for them. `Linear16` is refused when the adapter
 cannot blend `Rgba16Float`, or when the default export format had to fall
 back to `Rgba8Unorm`. Video frame surfaces are sampled through an sRGB view
 into the linear target; they are not part of the deterministic capture
-contract. There is no depth buffer.
+contract. The UI target has no depth buffer. A projective pass that needs
+one is [docs/stage.md](stage.md).
 
 `FrameSequence::with_format` selects the target. `render` still writes bytes
 (encoding linear frames on the way out). `render_textures` passes each
