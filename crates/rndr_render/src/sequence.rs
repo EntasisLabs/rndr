@@ -1,10 +1,10 @@
-//! Deterministic frame sequences from a [`ManualClock`].
+//! Deterministic frame sequences from a [`rndr_core::ManualClock`].
 //!
 //! Feature `capture` gates this module. It does not enable `observe`, start a
 //! window, or link ffmpeg. Each presented frame advances the installed clock
 //! so its [`rndr_core::Time::now`] is the nearest nanosecond to `index / fps`,
 //! runs one update/layout/paint (or several shorter updates, then one paint),
-//! and hands the image to a [`FrameSink`].
+//! and hands the image to a [`crate::sequence::FrameSink`].
 //!
 //! Browser, media, and terminal views read wall time and operating-system
 //! resources. They are not deterministic under this clock. There is no GPU
@@ -15,13 +15,13 @@
 //! when `1/fps` is long. Springs are closed form, so the value at the
 //! presented time does not depend on the split. Timers fire on the substep
 //! that crosses their deadline, and the image is the state after the last
-//! substep. [`Duration::ZERO`] passed to [`FrameSequence::with_max_substep`]
-//! is one update per frame.
+//! substep. [`std::time::Duration::ZERO`] passed to
+//! [`crate::sequence::FrameSequence::with_max_substep`] is one update per frame.
 //!
-//! Reduced motion is the application's. [`CaptureApp`] publishes
-//! [`SystemAppearance::default`], which does not reduce motion and does not
+//! Reduced motion is the application's. [`crate::sequence::CaptureApp`] publishes
+//! [`rndr_core::SystemAppearance::default`], which does not reduce motion and does not
 //! follow the desktop portal. The caret stays visible when
-//! [`SystemAppearance::reduced_motion`] is set. That flag, or
+//! [`rndr_core::SystemAppearance::reduced_motion`] is set. That flag, or
 //! [`rndr_core::motion::MotionSettings::reduced_motion`], makes position,
 //! scale, and rotation jump, gives opacity a short fade, jumps a scroll
 //! glide, and does not start physics coasts.
