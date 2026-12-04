@@ -120,6 +120,7 @@ mod tests {
             first: day(first),
             last: day(last),
             minutes: (!time.is_empty()).then_some([540, 600]),
+            fixed: false,
         }
     }
     fn cells(rows: &[Vec<Item>]) -> Vec<Vec<(usize, usize, Option<usize>)>> {

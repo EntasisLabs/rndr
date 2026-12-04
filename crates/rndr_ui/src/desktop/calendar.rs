@@ -6,11 +6,14 @@
 //! None paints a plane of its own, so each rests on whatever surface holds it.
 mod blocks;
 mod date;
+mod drag;
 mod hours;
 mod lanes;
 use super::*;
 use crate::UiColor;
 pub use date::CalendarDate;
+pub use drag::CalendarDragged;
+pub(crate) use drag::{claims, drive};
 pub use hours::{HourGrid, HourHandle, HourProps};
 use lanes::{plan, Item, Slot};
 use std::sync::Arc;
@@ -63,6 +66,8 @@ pub struct CalendarItem {
     /// Minutes after midnight the event starts on its first day and ends on
     /// its last, up to 1440. `None` for an all-day event.
     pub minutes: Option<[u16; 2]>,
+    /// An [`HourGrid`] won't let it be dragged.
+    pub fixed: bool,
 }
 impl CalendarItem {
     fn all_day(&self) -> bool {

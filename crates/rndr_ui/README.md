@@ -193,6 +193,8 @@ above, and a line marks the current time. All three are controlled. They take
 their dates as `CalendarDate`s and report `CalendarPicked`; mount again to
 accept it. Arrow keys move by day, Page Up and Page Down by month or by the
 days shown. None paints a plane, so style the handle's `sheet` to give it one.
+An `HourGrid` with `editable` set also reports `CalendarDragged` when a range is
+dragged out, or an event is moved or pulled by its edge. Escape cancels a drag.
 
 `SegmentedControl` puts a few options in a glass capsule with a lighter pill
 that glides to the selected one. It is a `RadioGroup` underneath: the same

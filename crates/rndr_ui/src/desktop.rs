@@ -27,10 +27,12 @@ pub(crate) use accordion::sync as accordion_sync;
 pub use accordion::{Accordion, AccordionHandle, AccordionSection, AccordionToggled};
 pub(crate) use avatar::sync as avatar_sync;
 pub use avatar::{Avatar, AvatarGroup, AvatarHandle, AvatarProps, AvatarStatus};
-pub(crate) use calendar::sync as calendar_sync;
+pub(crate) use calendar::{
+    claims as calendar_claims, drive as calendar_drive, sync as calendar_sync,
+};
 pub use calendar::{
-    CalendarDate, CalendarItem, CalendarPick, CalendarPicked, HourGrid, HourHandle, HourProps,
-    MonthHandle, MonthPicker, MonthProps, MonthView,
+    CalendarDate, CalendarDragged, CalendarItem, CalendarPick, CalendarPicked, HourGrid,
+    HourHandle, HourProps, MonthHandle, MonthPicker, MonthProps, MonthView,
 };
 pub(crate) use color_picker::{
     claims as color_picker_claims, drive as color_picker_drive, sync as color_picker_sync,

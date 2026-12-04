@@ -42,15 +42,16 @@ pub use composition::{section_layout, WorkspaceLayout};
 pub use desktop::{
     color_hex, parse_color_hex, Accordion, AccordionHandle, AccordionSection, AccordionToggled,
     Avatar, AvatarGroup, AvatarHandle, AvatarProps, AvatarStatus, Badge, BadgeTone, CalendarDate,
-    CalendarItem, CalendarPick, CalendarPicked, ColorChanged, ColorPicker, ColorPickerHandle,
-    ColorPickerProps, ColorWell, ColorWellHandle, Composer, ComposerHandle, ComposerSubmitted,
-    DisplayHandle, FeedbackHandle, HourGrid, HourHandle, HourProps, Hsv, ImageZoom,
-    ImageZoomHandle, ImageZoomProps, Keybind, MonthHandle, MonthPicker, MonthProps, MonthView,
-    ProgressBar, ProgressRing, RadioGroup, RadioHandle, RollingNumber, RollingNumberHandle,
-    SearchField, SearchHandle, SegmentedControl, SegmentedHandle, SettingsHandle, SettingsRow,
-    SettingsSection, ShortcutRecorded, ShortcutRecorder, ShortcutRecorderHandle, Sidebar,
-    SidebarHandle, SidebarItem, SidebarProps, SidebarSection, Skeleton, Spinner, Switch,
-    SwitchChanged, SwitchHandle, TextArea, TextAreaHandle, TextAreaProps, ZoomChanged, ZoomPan,
+    CalendarDragged, CalendarItem, CalendarPick, CalendarPicked, ColorChanged, ColorPicker,
+    ColorPickerHandle, ColorPickerProps, ColorWell, ColorWellHandle, Composer, ComposerHandle,
+    ComposerSubmitted, DisplayHandle, FeedbackHandle, HourGrid, HourHandle, HourProps, Hsv,
+    ImageZoom, ImageZoomHandle, ImageZoomProps, Keybind, MonthHandle, MonthPicker, MonthProps,
+    MonthView, ProgressBar, ProgressRing, RadioGroup, RadioHandle, RollingNumber,
+    RollingNumberHandle, SearchField, SearchHandle, SegmentedControl, SegmentedHandle,
+    SettingsHandle, SettingsRow, SettingsSection, ShortcutRecorded, ShortcutRecorder,
+    ShortcutRecorderHandle, Sidebar, SidebarHandle, SidebarItem, SidebarProps, SidebarSection,
+    Skeleton, Spinner, Switch, SwitchChanged, SwitchHandle, TextArea, TextAreaHandle,
+    TextAreaProps, ZoomChanged, ZoomPan,
 };
 pub use desktop::{
     ComboBox, ComboBoxChanged, ComboBoxHandle, ComboOption, HoverCard, HoverCardHandle,
@@ -128,6 +129,7 @@ impl Plugin for UiPlugin {
         app.add_system(Schedule::Input, tabs::drive);
         app.add_system(Schedule::Input, desktop::color_picker_drive);
         app.add_system(Schedule::Input, desktop::image_zoom_drive);
+        app.add_system(Schedule::Input, desktop::calendar_drive);
         app.add_system(Schedule::Update, palette::drive);
         app.add_system(Schedule::Update, tune::drive);
         app.add_system(Schedule::Update, desktop::combo_drive);

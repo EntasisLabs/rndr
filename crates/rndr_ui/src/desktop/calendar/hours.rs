@@ -1,5 +1,6 @@
 //! One to seven days, hour by hour.
 use super::blocks::{above, place, Block, DAY};
+use super::drag::{dates, minute_at, Drag};
 use super::*;
 
 /// A few days side by side, with timed events where their hours are. It grows
@@ -22,6 +23,9 @@ pub struct HourProps {
     pub now: Option<(CalendarDate, u16)>,
     /// Disabled grids cannot be picked from.
     pub enabled: bool,
+    /// Dragging makes, moves and resizes events, reported as
+    /// [`CalendarDragged`]. Otherwise it scrolls.
+    pub editable: bool,
 }
 impl HourProps {
     /// An enabled grid of `days` days from `first`.
@@ -33,6 +37,7 @@ impl HourProps {
             selected: None,
             now: None,
             enabled: true,
+            editable: false,
         }
     }
 }
@@ -49,44 +54,56 @@ pub struct HourHandle {
 }
 
 #[derive(Clone, Copy)]
-struct Column {
+pub(super) struct Column {
     /// Day name and number, over the sheet.
     head: Entity,
     name: Entity,
     badge: Entity,
     number: Entity,
     /// The day's hours.
-    body: Entity,
+    pub body: Entity,
     /// Holds the day's blocks, over every hour line.
     blocks: Entity,
+    /// Holds what is being dragged.
+    ghost: Entity,
     now_slot: Entity,
     now: Entity,
 }
 #[derive(Clone)]
-struct HourState {
-    props: HourProps,
+pub(super) struct HourState {
+    pub props: HourProps,
     sheet: Entity,
     port: Entity,
     all_day: Entity,
     lanes: Entity,
     /// Glides when the dates change.
     area: Entity,
-    columns: Vec<Column>,
+    pub columns: Vec<Column>,
     lines: Vec<Entity>,
-    events: Arc<[CalendarItem]>,
+    pub events: Arc<[CalendarItem]>,
     bars: Vec<Bar>,
     stale: bool,
     /// Scrolled to a useful hour once it had room.
     aimed: bool,
     follow: Option<CalendarDate>,
+    pub drag: Option<Drag>,
+    /// The range the ghosts show.
+    ghost: Option<[i32; 2]>,
 }
 impl Component for HourState {}
+/// Which ends of its event a block has.
+#[derive(Clone, Copy)]
+pub(super) struct Edges {
+    pub begins: bool,
+    pub ends: bool,
+}
+impl Component for Edges {}
 
 /// Height of the day names.
 const HEAD: f32 = 56.0;
 /// Width of the hour names.
 const GUTTER: f32 = 56.0;
-const HOUR: f32 = 52.0;
+pub(super) const HOUR: f32 = 52.0;
 const HOUR_NAME: f32 = 16.0;
 /// Most rows of all-day events.
 const LANES: usize = 4;
@@ -138,6 +155,9 @@ impl HourGrid {
         }
         let (from, to) = (s.props.first, props.first);
         let moved = from != to || s.props.days != props.days;
+        if moved || s.drag.as_ref().is_some_and(|d| d.settle.is_some()) {
+            s.drag = None;
+        }
         s.props = props;
         if *s.events != *events {
             s.events = events.into();
@@ -148,7 +168,7 @@ impl HourGrid {
             for (i, c) in s.columns.iter().enumerate() {
                 let date = to.add_days(i as i32);
                 let hidden = i >= s.props.days;
-                for e in [c.head, c.body, c.blocks, c.now_slot] {
+                for e in [c.head, c.body, c.blocks, c.ghost, c.now_slot] {
                     set_hidden(world, e, hidden);
                 }
                 world.get_mut::<Label>(c.name).unwrap().text =
@@ -199,6 +219,17 @@ impl HourHandle {
     /// it to hang one menu from the grid: events are rebuilt when they change.
     pub fn pick_at(self, world: &World, entity: Entity) -> Option<CalendarPick> {
         pick_at(world, self.root, entity)
+    }
+    /// The day and the minutes after midnight under a point, to the hour or
+    /// half hour. `None` outside the hours.
+    pub fn time_at(self, world: &World, at: [f32; 2]) -> Option<(CalendarDate, u16)> {
+        let s = self.state(world).ok()?;
+        let port = world.get::<Rect>(s.port)?;
+        let inside = at[1] >= port.y && at[1] < port.y + port.h;
+        let minute = minute_at(world, &s, at).filter(|_| inside)?;
+        let ([day, _], [start, _]) =
+            dates(s.props.first, [minute / 30 * 30, minute / 30 * 30 + 30]);
+        Some((day, start))
     }
     /// Remove the grid.
     pub fn destroy(self, world: &mut World) -> Result<(), UiError> {
@@ -308,7 +339,8 @@ fn build(
         world.insert(e, PointerPassThrough);
         e
     };
-    let (rules, blocks, nows) = (layer(world), layer(world), layer(world));
+    let (rules, blocks) = (layer(world), layer(world));
+    let (ghosts, nows) = (layer(world), layer(world));
     let mut lines = Vec::new();
     for hour in 1..24 {
         let top = hour as f32 * HOUR;
@@ -376,6 +408,8 @@ fn build(
         world.insert(body, TabStop(false));
         let over = part(world, root, blocks, fill(Layout::column()));
         world.insert(over, PointerPassThrough);
+        let ghost = part(world, root, ghosts, fill(Layout::column()));
+        world.insert(ghost, IgnorePointer);
         let now_slot = part(world, root, nows, fill(Layout::column()));
         world.insert(now_slot, PointerPassThrough);
         // As tall as its dot, with the line through the middle.
@@ -421,6 +455,7 @@ fn build(
             number,
             body,
             blocks: over,
+            ghost,
             now_slot,
             now,
         });
@@ -441,6 +476,8 @@ fn build(
             stale: true,
             aimed: false,
             follow: None,
+            drag: None,
+            ghost: None,
         },
     );
     Ok(root)
@@ -573,6 +610,13 @@ fn build_block(
     name(world, root, &spoken(e));
     let pick = CalendarPick::Event(e.id);
     world.insert(root, PickOf { control, pick });
+    world.insert(
+        root,
+        Edges {
+            begins: block.begins,
+            ends: block.ends,
+        },
+    );
     let line = |world: &mut World, value: &str| {
         let label = words(world, control, root, value, Typography::Caption)?;
         world.get_mut::<Layout>(label).unwrap().width = Size::Fill;
@@ -590,6 +634,48 @@ fn build_block(
         pick,
         filled: true,
     })
+}
+
+/// Draw the range being dragged over the events.
+fn build_ghost(world: &mut World, root: Entity, s: &HourState) -> Result<(), UiError> {
+    for c in &s.columns {
+        clear(world, c.ghost);
+    }
+    let Some((drag, to)) = s.drag.as_ref().zip(s.ghost) else {
+        return Ok(());
+    };
+    let ([first, last], minutes) = dates(s.props.first, to);
+    let clock = |m: u16| format!("{:02}:{:02}", m / 60 % 24, m % 60);
+    let event = s.events.iter().find(|e| Some(e.id) == drag.event);
+    let item = CalendarItem {
+        id: drag.event.unwrap_or_default(),
+        title: event.map_or("New event", |e| &e.title).into(),
+        time: format!("{} – {}", clock(minutes[0]), clock(minutes[1])),
+        first,
+        last,
+        minutes: Some(minutes),
+        fixed: true,
+    };
+    let accent = world.resource::<UiTheme>().cloned().unwrap_or_default();
+    let accent = accent.color(Token::Accent);
+    for (i, c) in s.columns[..s.props.days].iter().enumerate() {
+        for block in place(
+            s.props.first.add_days(i as i32),
+            std::slice::from_ref(&item),
+        ) {
+            let bar = build_block(world, root, c.ghost, &item, block)?;
+            world.remove::<Button>(bar.root);
+            world.remove::<Focusable>(bar.root);
+            wash(world, bar.root, accent.with_alpha(0.5));
+            let border = Border {
+                color: accent,
+                width: 1.0,
+            };
+            world.insert(bar.root, border);
+            ink(world, bar.label, Token::Text, Typography::Caption);
+        }
+    }
+    Ok(())
 }
 
 /// Open near the current time, or else the first event or the morning.
@@ -640,6 +726,21 @@ pub(super) fn sync(world: &mut World, paint: &Paint, roots: Vec<Entity>) {
             s.aimed = s.aimed || aim(world, &s);
             world.insert(root, s.clone());
         }
+        if let Some(left) = s.drag.as_mut().and_then(|d| d.settle.as_mut()) {
+            *left = left.saturating_sub(1);
+            if *left == 0 {
+                s.drag = None;
+            }
+            world.insert(root, s.clone());
+            frame_wake(world).wake();
+        }
+        let live = s.drag.as_ref().filter(|d| d.live);
+        let (to, lifted) = (live.map(|d| d.to), live.and_then(|d| d.event));
+        if s.ghost != to {
+            s.ghost = to;
+            let _ = build_ghost(world, root, &s);
+            world.insert(root, s.clone());
+        }
         let line = paint.theme.color(Token::SubtleStroke);
         for e in &s.lines {
             wash(world, *e, line);
@@ -688,6 +789,9 @@ pub(super) fn sync(world: &mut World, paint: &Paint, roots: Vec<Entity>) {
         }
         for b in &s.bars {
             paint.bar(world, b);
+            if lifted.is_some_and(|id| b.pick == CalendarPick::Event(id)) {
+                wash(world, b.root, paint.accent.with_alpha(0.1));
+            }
         }
     }
 }

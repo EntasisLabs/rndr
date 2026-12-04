@@ -106,6 +106,7 @@ mod tests {
             first: day(first),
             last: day(last),
             minutes: Some([start, end]),
+            fixed: false,
         }
     }
     #[test]

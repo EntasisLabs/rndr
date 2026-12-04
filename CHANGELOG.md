@@ -10,7 +10,7 @@
 
 ### Calendars
 
-- `MonthPicker` chooses a day from a compact month. `MonthView` shows a month of `CalendarItem`s with bars across the days they span, as many rows as fit, and a count of the rest. `HourGrid` shows one to seven days hour by hour, with overlapping events side by side and a line at the current time. All report `CalendarPicked` and are fully usable from the keyboard. Each handle's `pick_at` says what is under a point, for context menus. `CalendarDate` is a plain date, so no date library is needed.
+- `MonthPicker` chooses a day from a compact month. `MonthView` shows a month of `CalendarItem`s with bars across the days they span, as many rows as fit, and a count of the rest. `HourGrid` shows one to seven days hour by hour, with overlapping events side by side and a line at the current time. With `HourProps::editable`, dragging makes, moves and resizes events and reports `CalendarDragged`. All report `CalendarPicked` and are fully usable from the keyboard. Each handle's `pick_at` says what is under a point, for context menus. `CalendarDate` is a plain date, so no date library is needed.
 
 ### Pan and zoom surfaces
 

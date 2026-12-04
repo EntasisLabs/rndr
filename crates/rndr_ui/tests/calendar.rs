@@ -13,6 +13,7 @@ fn event(id: u64, first: CalendarDate, last: CalendarDate, time: &str) -> Calend
         first,
         last,
         minutes: (!time.is_empty()).then_some([540, 600]),
+        fixed: false,
     }
 }
 fn setup() -> (Sim, Entity) {
@@ -335,4 +336,90 @@ fn keys_move_an_hour_grid_by_day_and_by_page() {
     );
     grid.destroy(sim.world()).unwrap();
     assert!(!sim.app.world().is_alive(grid.root));
+}
+
+#[test]
+fn dragging_makes_moves_and_resizes_events() {
+    let (mut sim, host) = setup();
+    let nine = event(7, date(12, 2), date(12, 2), "09:00");
+    let held = CalendarItem {
+        fixed: true,
+        ..event(8, date(12, 4), date(12, 4), "09:00")
+    };
+    let list = [nine.clone(), held];
+    let props = HourProps {
+        editable: true,
+        now: Some((date(12, 3), 10 * 60)),
+        ..hours(date(11, 29), 7)
+    };
+    let grid = HourGrid::mount(sim.world(), host, UiId(1), props.clone(), &list).unwrap();
+    for _ in 0..4 {
+        sim.update();
+    }
+    let day = |sim: &Sim, d| {
+        let e = grid.day(sim.app.world(), date(12, d)).unwrap().unwrap();
+        rect(sim, e)
+    };
+    let (wednesday, friday) = (day(&sim, 2), day(&sim, 4));
+    let y = |minutes: f32| wednesday.y + wednesday.h * minutes / 1440.;
+    let x = wednesday.x + 30.;
+    assert_eq!(
+        grid.time_at(sim.app.world(), [x, y(645.)]),
+        Some((date(12, 2), 630))
+    );
+    let drag = |sim: &mut Sim, from: [f32; 2], to: [f32; 2], escape: bool| {
+        let pointer = |sim: &mut Sim, at: [f32; 2], pressed: bool, down: bool| {
+            let p = &mut sim.world().resource_mut::<Input>().unwrap().pointer;
+            (p.position, p.pressed, p.down, p.released) = (at, pressed, down, !down);
+            p.button = PointerButton::Left;
+            p.press_at = pressed.then_some(from);
+            sim.update();
+        };
+        pointer(sim, from, true, true);
+        pointer(sim, to, false, true);
+        if escape {
+            press(sim, NamedKey::Escape);
+        }
+        pointer(sim, to, false, false);
+        let mut found: Vec<CalendarDragged> = Vec::new();
+        for _ in 0..2 {
+            assert!(events::<CalendarPicked>(sim.app.world()).is_empty());
+            found.extend(events::<CalendarDragged>(sim.app.world()).to_vec());
+            sim.world()
+                .resource_mut::<Input>()
+                .unwrap()
+                .pointer
+                .released = false;
+            sim.update();
+        }
+        found
+            .iter()
+            .map(|d| (d.event, d.first, d.last, d.minutes))
+            .collect::<Vec<_>>()
+    };
+    let offset = sim.app.world().get::<Scroll>(grid.port).unwrap().offset;
+    // Empty hours make a new event.
+    let made = drag(&mut sim, [x, y(661.)], [x, y(715.)], false);
+    let second = date(12, 2);
+    assert_eq!(made, [(None, second, second, [660, 720])]);
+    // The middle moves it, to another day too; its lower edge makes it longer.
+    let moved = drag(&mut sim, [x, y(570.)], [x + wednesday.w, y(632.)], false);
+    let third = date(12, 3);
+    assert_eq!(moved, [(Some(7), third, third, [600, 660])]);
+    let longer = drag(&mut sim, [x, y(597.)], [x, y(690.)], false);
+    assert_eq!(longer, [(Some(7), second, second, [540, 690])]);
+    // Escape, a fixed event and a grid that can't be edited leave things be.
+    assert!(drag(&mut sim, [x, y(570.)], [x, y(690.)], true).is_empty());
+    let fixed = friday.x + 30.;
+    assert!(drag(&mut sim, [fixed, y(570.)], [fixed, y(900.)], false).is_empty());
+    assert_eq!(
+        sim.app.world().get::<Scroll>(grid.port).unwrap().offset,
+        offset
+    );
+    let props = HourProps {
+        editable: false,
+        ..props
+    };
+    HourGrid::mount(sim.world(), host, UiId(1), props, &list).unwrap();
+    assert!(drag(&mut sim, [x, y(661.)], [x, y(715.)], false).is_empty());
 }
