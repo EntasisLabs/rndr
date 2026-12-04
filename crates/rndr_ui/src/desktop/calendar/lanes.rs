@@ -1,6 +1,6 @@
 //! Which row of a week each event sits on, and what gives way when they
 //! don't all fit.
-use super::{CalendarDate, MonthEvent};
+use super::{CalendarDate, CalendarItem};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Slot {
@@ -21,10 +21,16 @@ pub(super) struct Item {
     pub slot: Slot,
 }
 
-/// Rows of items for the week starting at `week`, at most `lanes` of them,
-/// each in column order. An event keeps one row across all its days. On a day
+/// Rows of items for `days` days from `week`, seven at most, in no more than
+/// `lanes` rows, each in column order. An event keeps one row across all its days. On a day
 /// with too many, the last row says how many are hidden.
-pub(super) fn plan(week: CalendarDate, events: &[MonthEvent], lanes: usize) -> Vec<Vec<Item>> {
+pub(super) fn plan(
+    week: CalendarDate,
+    days: usize,
+    events: &[CalendarItem],
+    lanes: usize,
+) -> Vec<Vec<Item>> {
+    let end = days as i32 - 1;
     struct Placed {
         index: usize,
         first: usize,
@@ -37,17 +43,17 @@ pub(super) fn plan(week: CalendarDate, events: &[MonthEvent], lanes: usize) -> V
         .filter_map(|(index, e)| {
             let first = e.first.days_since(week);
             let last = e.last.max(e.first).days_since(week);
-            (first < 7 && last >= 0).then(|| Placed {
+            (first <= end && last >= 0).then(|| Placed {
                 index,
                 first: first.max(0) as usize,
-                last: last.min(6) as usize,
+                last: last.min(end) as usize,
                 lane: 0,
             })
         })
         .collect();
     // Longer events first, so their bars sit together at the top.
     placed.sort_by_key(|p| {
-        let timed = !events[p.index].time.is_empty();
+        let timed = !events[p.index].all_day();
         (p.first, 7 - (p.last - p.first), timed, p.index)
     });
     let mut taken: Vec<[bool; 7]> = Vec::new();
@@ -83,7 +89,7 @@ pub(super) fn plan(week: CalendarDate, events: &[MonthEvent], lanes: usize) -> V
             slot: Slot::Event {
                 index: p.index,
                 begins: e.first >= week,
-                ends: e.last.max(e.first) <= week.add_days(6),
+                ends: e.last.max(e.first) <= week.add_days(end),
             },
         });
     }
@@ -106,13 +112,14 @@ mod tests {
     fn day(d: u32) -> CalendarDate {
         CalendarDate::new(2026, 12, d).unwrap()
     }
-    fn event(id: u64, first: u32, last: u32, time: &str) -> MonthEvent {
-        MonthEvent {
+    fn event(id: u64, first: u32, last: u32, time: &str) -> CalendarItem {
+        CalendarItem {
             id,
             title: format!("Event {id}"),
             time: time.into(),
             first: day(first),
             last: day(last),
+            minutes: (!time.is_empty()).then_some([540, 600]),
         }
     }
     fn cells(rows: &[Vec<Item>]) -> Vec<Vec<(usize, usize, Option<usize>)>> {
@@ -136,7 +143,7 @@ mod tests {
             event(2, 4, 8, ""),
             event(3, 9, 14, ""),
         ];
-        let rows = plan(day(6), &events, 4);
+        let rows = plan(day(6), 7, &events, 4);
         assert_eq!(
             cells(&rows),
             [
@@ -160,11 +167,11 @@ mod tests {
             event(4, 8, 8, "08:00"),
             event(5, 8, 8, "09:00"),
         ];
-        let rows = plan(day(6), &events, 2);
+        let rows = plan(day(6), 7, &events, 2);
         assert_eq!(rows[1][0].slot, Slot::More(2));
         // Tuesday's two fit exactly.
         assert_eq!(cells(&rows)[1], [(1, 1, None), (2, 1, Some(4))]);
-        assert!(plan(day(6), &events, 0).is_empty());
-        assert!(plan(day(20), &events, 2).is_empty());
+        assert!(plan(day(6), 7, &events, 0).is_empty());
+        assert!(plan(day(20), 7, &events, 2).is_empty());
     }
 }

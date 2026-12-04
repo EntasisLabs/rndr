@@ -29,8 +29,8 @@ pub(crate) use avatar::sync as avatar_sync;
 pub use avatar::{Avatar, AvatarGroup, AvatarHandle, AvatarProps, AvatarStatus};
 pub(crate) use calendar::sync as calendar_sync;
 pub use calendar::{
-    CalendarDate, MonthEvent, MonthHandle, MonthPick, MonthPicked, MonthPicker, MonthProps,
-    MonthView,
+    CalendarDate, CalendarItem, CalendarPick, CalendarPicked, HourGrid, HourHandle, HourProps,
+    MonthHandle, MonthPicker, MonthProps, MonthView,
 };
 pub(crate) use color_picker::{
     claims as color_picker_claims, drive as color_picker_drive, sync as color_picker_sync,
@@ -91,6 +91,7 @@ enum Family {
     ImageZoom,
     MonthPicker,
     MonthView,
+    HourGrid,
 }
 #[derive(Clone, Copy)]
 struct Keyed(UiId, Family);

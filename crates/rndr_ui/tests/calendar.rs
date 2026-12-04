@@ -5,13 +5,14 @@ use rndr_ui::*;
 fn date(m: u32, d: u32) -> CalendarDate {
     CalendarDate::new(2026, m, d).unwrap()
 }
-fn event(id: u64, first: CalendarDate, last: CalendarDate, time: &str) -> MonthEvent {
-    MonthEvent {
+fn event(id: u64, first: CalendarDate, last: CalendarDate, time: &str) -> CalendarItem {
+    CalendarItem {
         id,
         title: format!("Event {id}"),
         time: time.into(),
         first,
         last,
+        minutes: (!time.is_empty()).then_some([540, 600]),
     }
 }
 fn setup() -> (Sim, Entity) {
@@ -38,7 +39,7 @@ fn rect(sim: &Sim, e: Entity) -> Rect {
 fn at(sim: &Sim, x: f32, y: f32) -> Entity {
     hit_test(sim.app.world(), x, y).unwrap()
 }
-fn click(sim: &mut Sim, x: f32, y: f32) -> Vec<MonthPick> {
+fn click(sim: &mut Sim, x: f32, y: f32) -> Vec<CalendarPick> {
     let pointer = |sim: &mut Sim, down: bool| {
         let p = &mut sim.world().resource_mut::<Input>().unwrap().pointer;
         p.position = [x, y];
@@ -59,20 +60,20 @@ fn click(sim: &mut Sim, x: f32, y: f32) -> Vec<MonthPick> {
         .released = false;
     picks(sim)
 }
-fn picks(sim: &mut Sim) -> Vec<MonthPick> {
-    let mut all: Vec<_> = events::<MonthPicked>(sim.app.world())
+fn picks(sim: &mut Sim) -> Vec<CalendarPick> {
+    let mut all: Vec<_> = events::<CalendarPicked>(sim.app.world())
         .iter()
         .map(|p| p.pick)
         .collect();
     sim.update();
     all.extend(
-        events::<MonthPicked>(sim.app.world())
+        events::<CalendarPicked>(sim.app.world())
             .iter()
             .map(|p| p.pick),
     );
     all
 }
-fn press(sim: &mut Sim, key: NamedKey) -> Vec<MonthPick> {
+fn press(sim: &mut Sim, key: NamedKey) -> Vec<CalendarPick> {
     sim.world().resource_mut::<Input>().unwrap().keys =
         vec![KeyEvent::named(key, Modifiers::default())];
     sim.update();
@@ -102,20 +103,23 @@ fn a_month_view_fills_its_parent_and_lays_events_over_their_days() {
     // The long event holds the first row from Tuesday to Saturday.
     let row = monday.y + 34. + 11.;
     let pick = |x, y| month.pick_at(sim.app.world(), at(&sim, x, y));
-    assert_eq!(pick(monday.x + 60., row), Some(MonthPick::Event(1)));
-    assert_eq!(pick(tuesday.x + 10., row), Some(MonthPick::Event(2)));
-    assert_eq!(pick(saturday.x + 110., row), Some(MonthPick::Event(2)));
+    assert_eq!(pick(monday.x + 60., row), Some(CalendarPick::Event(1)));
+    assert_eq!(pick(tuesday.x + 10., row), Some(CalendarPick::Event(2)));
+    assert_eq!(pick(saturday.x + 110., row), Some(CalendarPick::Event(2)));
     // Beside and below a bar is still the day.
     assert_eq!(
         pick(tuesday.x + 60., row + 24.),
-        Some(MonthPick::Day(date(12, 8)))
+        Some(CalendarPick::Day(date(12, 8)))
     );
     assert_eq!(month.day(sim.app.world(), date(6, 1)).unwrap(), None);
 
-    assert_eq!(click(&mut sim, monday.x + 60., row), [MonthPick::Event(1)]);
+    assert_eq!(
+        click(&mut sim, monday.x + 60., row),
+        [CalendarPick::Event(1)]
+    );
     assert_eq!(
         click(&mut sim, monday.x + 60., monday.y + 10.),
-        [MonthPick::Day(date(12, 7))]
+        [CalendarPick::Day(date(12, 7))]
     );
 }
 
@@ -136,7 +140,7 @@ fn a_crowded_day_offers_the_rest() {
     let more = at(&sim, r.x + 40., last);
     assert_eq!(
         month.pick_at(sim.app.world(), more),
-        Some(MonthPick::More(date(12, 7)))
+        Some(CalendarPick::More(date(12, 7)))
     );
     // Every row stays inside its day.
     assert!(last + 11. <= r.y + r.h);
@@ -162,11 +166,11 @@ fn keys_ask_for_days_and_focus_follows_into_the_next_month() {
     assert!(request_focus(sim.world(), third));
     assert_eq!(
         press(&mut sim, NamedKey::ArrowRight),
-        [MonthPick::Day(date(12, 4))]
+        [CalendarPick::Day(date(12, 4))]
     );
     assert_eq!(
         press(&mut sim, NamedKey::PageUp),
-        [MonthPick::Day(date(11, 3))]
+        [CalendarPick::Day(date(11, 3))]
     );
     // Nothing moves until the host accepts.
     let focus = |sim: &Sim| sim.app.world().resource::<Focus>().unwrap().entity;
@@ -220,4 +224,115 @@ fn day_numbers_sit_in_the_middle_of_their_badges() {
     );
     let c = middle(rect(&sim, cell));
     assert!((b.0 - c.0).abs() < 0.6);
+}
+
+fn hours(first: CalendarDate, days: usize) -> HourProps {
+    HourProps {
+        selected: Some(date(12, 3)),
+        now: Some((date(12, 3), 13 * 60)),
+        ..HourProps::new("Week", first, days)
+    }
+}
+
+#[test]
+fn an_hour_grid_puts_events_at_their_hours_and_shares_the_width() {
+    let (mut sim, host) = setup();
+    let timed = |id, d, start: u16, end: u16| CalendarItem {
+        minutes: Some([start * 60, end * 60]),
+        ..event(id, date(12, d), date(12, d), "time")
+    };
+    let list = [
+        timed(1, 2, 12, 14),
+        timed(2, 2, 13, 15),
+        event(3, date(12, 1), date(12, 9), ""),
+    ];
+    let week = hours(date(11, 29), 7);
+    let grid = HourGrid::mount(sim.world(), host, UiId(1), week.clone(), &list).unwrap();
+    for _ in 0..4 {
+        sim.update();
+    }
+    let r = rect(
+        &sim,
+        grid.day(sim.app.world(), date(12, 2)).unwrap().unwrap(),
+    );
+    let hour = r.h / 24.;
+    let pick = |sim: &Sim, x, y| grid.pick_at(sim.app.world(), at(sim, x, y));
+    // It opened with the current hour in view.
+    let port = rect(&sim, grid.port);
+    let now = r.y + 13. * hour;
+    assert!(now > port.y && now < port.y + port.h, "{r:?} {port:?}");
+    assert_eq!(pick(&sim, r.x + 6., now + 6.), Some(CalendarPick::Event(1)));
+    assert_eq!(
+        pick(&sim, r.x + r.w - 6., now + 6.),
+        Some(CalendarPick::Event(2))
+    );
+    assert_eq!(
+        pick(&sim, r.x + 6., now + 1.5 * hour),
+        Some(CalendarPick::Day(date(12, 2)))
+    );
+    // The long event runs above the hours, from Tuesday to the week's end.
+    let above = port.y - 12.;
+    assert_eq!(pick(&sim, r.x + 6., above), Some(CalendarPick::Event(3)));
+    assert_eq!(pick(&sim, r.x - 1.5 * r.w, above), None);
+    assert_eq!(
+        click(&mut sim, r.x + 6., now + 6.),
+        [CalendarPick::Event(1)]
+    );
+
+    // Another day keeps the grid and where it was scrolled to.
+    let offset = sim.app.world().get::<Scroll>(grid.port).unwrap().offset;
+    let again = HourGrid::mount(sim.world(), host, UiId(1), hours(date(12, 2), 1), &list).unwrap();
+    assert_eq!(again, grid);
+    for _ in 0..3 {
+        sim.update();
+    }
+    let wide = rect(
+        &sim,
+        grid.day(sim.app.world(), date(12, 2)).unwrap().unwrap(),
+    );
+    assert!((wide.w - r.w * 7.).abs() < 1., "{wide:?} {r:?}");
+    assert_eq!(
+        sim.app.world().get::<Scroll>(grid.port).unwrap().offset,
+        offset
+    );
+    assert_eq!(grid.day(sim.app.world(), date(12, 3)).unwrap(), None);
+    for days in [0, 8] {
+        let wrong = HourProps::new("Week", date(12, 1), days);
+        assert_eq!(
+            HourGrid::mount(sim.world(), host, UiId(2), wrong, &[]).err(),
+            Some(UiError::InvalidProps)
+        );
+    }
+}
+
+#[test]
+fn keys_move_an_hour_grid_by_day_and_by_page() {
+    let (mut sim, host) = setup();
+    let grid = HourGrid::mount(sim.world(), host, UiId(1), hours(date(11, 29), 7), &[]).unwrap();
+    for _ in 0..3 {
+        sim.update();
+    }
+    sim.world().resource_mut::<Input>().unwrap().keys =
+        vec![KeyEvent::named(NamedKey::Tab, Modifiers::default())];
+    sim.update();
+    sim.world().resource_mut::<Input>().unwrap().keys.clear();
+    let focus = |sim: &Sim| sim.app.world().resource::<Focus>().unwrap().entity.unwrap();
+    let day = |sim: &Sim| grid.pick_at(sim.app.world(), focus(sim));
+    assert_eq!(day(&sim), Some(CalendarPick::Day(date(12, 3))));
+    assert_eq!(
+        press(&mut sim, NamedKey::PageDown),
+        [CalendarPick::Day(date(12, 10))]
+    );
+    let next = HourProps {
+        selected: Some(date(12, 10)),
+        ..hours(date(12, 6), 7)
+    };
+    HourGrid::mount(sim.world(), host, UiId(1), next, &[]).unwrap();
+    assert_eq!(day(&sim), Some(CalendarPick::Day(date(12, 10))));
+    assert_eq!(
+        press(&mut sim, NamedKey::Home),
+        [CalendarPick::Day(date(12, 6))]
+    );
+    grid.destroy(sim.world()).unwrap();
+    assert!(!sim.app.world().is_alive(grid.root));
 }

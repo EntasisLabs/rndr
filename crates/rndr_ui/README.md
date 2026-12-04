@@ -187,11 +187,12 @@ once collapsed. Header clicks toggle a section and report `AccordionToggled`;
 
 `MonthPicker` is a compact month for choosing a day, with dots on marked ones.
 `MonthView` is a full month that grows with its parent: long events run across
-their days, and a crowded day says how many more it has. Both are controlled.
-They take the month, selected day and today as `CalendarDate`s, and report
-`MonthPicked`; mount again to accept it. Arrow keys move by day and week, Page
-Up and Page Down by month. Neither paints a plane, so style
-`MonthHandle::sheet` to give the month one.
+their days, and a crowded day says how many more it has. `HourGrid` shows one to
+seven days hour by hour: overlapping events share the width, all-day ones sit
+above, and a line marks the current time. All three are controlled. They take
+their dates as `CalendarDate`s and report `CalendarPicked`; mount again to
+accept it. Arrow keys move by day, Page Up and Page Down by month or by the
+days shown. None paints a plane, so style the handle's `sheet` to give it one.
 
 `SegmentedControl` puts a few options in a glass capsule with a lighter pill
 that glides to the selected one. It is a `RadioGroup` underneath: the same
