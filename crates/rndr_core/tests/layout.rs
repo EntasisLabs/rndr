@@ -275,6 +275,32 @@ fn hit_test_ignores_rect_outside_clip() {
 }
 
 #[test]
+fn horizontal_wheel_passes_unused_vertical_travel_to_parent() {
+    let mut world = World::new();
+    world.insert_resource(Viewport::new(100.0, 100.0));
+    let outer = world.spawn((fill_column(), Scroll::default()));
+    let strip = world.spawn((
+        px(100.0, 30.0),
+        Scroll::default(),
+        rndr_core::HorizontalWheel,
+    ));
+    let tabs = world.spawn(px(140.0, 30.0));
+    let body = world.spawn(px(100.0, 200.0));
+    set_parent(&mut world, tabs, strip);
+    set_parent(&mut world, strip, outer);
+    set_parent(&mut world, body, outer);
+    layout_propagate(&mut world);
+
+    let mut input = Input::default();
+    input.pointer.position = [10.0, 10.0];
+    input.scroll = [0.0, -50.0];
+    world.insert_resource(input);
+    apply_scroll(&mut world);
+    assert_eq!(world.get::<Scroll>(strip).unwrap().offset, [-40.0, 0.0]);
+    assert_eq!(world.get::<Scroll>(outer).unwrap().offset, [0.0, -10.0]);
+}
+
+#[test]
 fn wheel_clamps_and_collapse_resets_offset() {
     let mut world = World::new();
     world.insert_resource(Viewport::new(200.0, 50.0));

@@ -1537,9 +1537,8 @@ fn depth_of(map: &BTreeMap<ItemId, Option<ItemId>>, id: ItemId) -> Option<usize>
     }
     None
 }
-/// A [`Scroll`] port that moves content for a component, not for the user:
-/// it draws no scroll indicator.
-pub(crate) struct NoScrollIndicator;
+/// Hide the visual indicator on this [`Scroll`] port while retaining scrolling.
+pub struct NoScrollIndicator;
 impl Component for NoScrollIndicator {}
 
 pub(crate) fn styles(world: &mut World) {
