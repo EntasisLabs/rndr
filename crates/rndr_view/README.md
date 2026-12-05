@@ -2,6 +2,10 @@
 
 Project a typed view tree onto [`rndr_ui`](../rndr_ui) widgets.
 
+The crate is in the workspace and is not in the 0.9.0 crates.io upload order
+(`publish = false`), the same as `rndr_graph`. Adding it to a release means
+putting it in `scripts/check-package-archives.py` after `rndr_ui`.
+
 This crate is the rndr side of a Grapheme view. It does not depend on any
 `grapheme-*` crate. grapheme-ui depends on `rndr_view`, passes the catalog
 document to the compiler, and implements [`ViewNode`] for its evaluated tree.

@@ -6,10 +6,11 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 description = "Project typed view-tree nodes onto rndr widgets"
-documentation = "https://docs.rs/rndr_view"
 readme = "README.md"
 keywords = ["gui", "ui", "view", "ecs"]
 categories = ["gui"]
+# Not yet in the release set; see the README.
+publish = false
 
 [dependencies]
 rndr_core = { workspace = true }
@@ -19,6 +20,3 @@ serde_json = "1"
 [dev-dependencies]
 rndr_paint = { workspace = true }
 rndr_render = { path = "../rndr_render", default-features = false }
-
-[package.metadata.docs.rs]
-all-features = true

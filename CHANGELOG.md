@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- `rndr_view` projects a typed view tree onto `rndr_ui` widgets. The catalog document is `crates/rndr_view/catalog/v0.json` (`rndr-view/v0`). The crate does not depend on Grapheme. See [crates/rndr_view/README.md](crates/rndr_view/README.md).
+- `rndr_view` projects a typed view tree onto `rndr_ui` widgets. The catalog document is `crates/rndr_view/catalog/v0.json` (`rndr-view/v0`). The crate does not depend on Grapheme. It stays `publish = false` until a release adds it to the upload order. See [crates/rndr_view/README.md](crates/rndr_view/README.md).
 
 ## 0.9.0
 
