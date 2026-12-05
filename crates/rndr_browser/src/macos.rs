@@ -199,10 +199,48 @@ impl Drop for FileSlot {
     }
 }
 
+/// Safari's WebKit build token, the same in every Safari since 2017.
+const SAFARI_BUILD: &str = "605.1.15";
+/// Used when Safari's version can't be read.
+const SAFARI_FALLBACK: &str = "18.0";
+
+/// The installed Safari's version, read from its bundle's property list.
+fn installed_safari() -> Option<String> {
+    let plist = std::fs::read_to_string("/Applications/Safari.app/Contents/Info.plist").ok()?;
+    bundle_version(&plist)
+}
+
+/// `CFBundleShortVersionString` from an XML property list, if it reads as a
+/// plain version such as `27.0.1`.
+fn bundle_version(plist: &str) -> Option<String> {
+    let after = plist
+        .split("<key>CFBundleShortVersionString</key>")
+        .nth(1)?;
+    let value = after.trim_start().strip_prefix("<string>")?;
+    let version = value.split("</string>").next()?.trim();
+    let plain = !version.is_empty()
+        && version.len() <= 16
+        && version.chars().all(|c| c.is_ascii_digit() || c == '.')
+        && version.starts_with(|c: char| c.is_ascii_digit());
+    plain.then(|| version.to_owned())
+}
+
+/// What WebKit adds to its user agent, as Safari does.
+fn safari_name(version: Option<&str>) -> String {
+    format!(
+        "Version/{} Safari/{SAFARI_BUILD}",
+        version.unwrap_or(SAFARI_FALLBACK)
+    )
+}
+
 impl WebKit {
     pub(crate) fn attach(parent: &impl HasWindowHandle) -> Result<Self, BrowserError> {
         let parent = Self::retain_parent(parent)?;
         let configuration = unsafe { WKWebViewConfiguration::new() };
+        // Present as the Safari on this Mac. Without it some sites, Google
+        // among them, see an unknown browser and serve reduced pages.
+        let name = NSString::from_str(&safari_name(installed_safari().as_deref()));
+        unsafe { configuration.setApplicationNameForUserAgent(Some(&name)) };
         Self::with_configuration(parent, &configuration, false)
     }
 
@@ -1269,5 +1307,35 @@ mod challenge_dispatch {
             dispatch(&*challenge),
             NSURLSessionAuthChallengeDisposition::NSURLSessionAuthChallengePerformDefaultHandling
         );
+    }
+}
+
+#[cfg(test)]
+mod user_agent {
+    use super::{bundle_version, safari_name};
+
+    #[test]
+    fn presents_as_the_installed_safari() {
+        let plist =
+            "<dict>\n\t<key>CFBundleShortVersionString</key>\n\t<string>27.0.1</string>\n</dict>";
+        assert_eq!(bundle_version(plist).as_deref(), Some("27.0.1"));
+        assert_eq!(
+            safari_name(Some("27.0.1")),
+            "Version/27.0.1 Safari/605.1.15"
+        );
+        assert_eq!(safari_name(None), "Version/18.0 Safari/605.1.15");
+    }
+
+    #[test]
+    fn only_a_plain_version_is_used() {
+        for odd in [
+            "<key>CFBundleShortVersionString</key><string>27 (beta)</string>",
+            "<key>CFBundleShortVersionString</key><string></string>",
+            "<key>CFBundleShortVersionString</key><string>.1</string>",
+            "<key>CFBundleShortVersionString</key><integer>27</integer>",
+            "<key>CFBundleVersion</key><string>22625.1</string>",
+        ] {
+            assert_eq!(bundle_version(odd), None, "{odd}");
+        }
     }
 }

@@ -178,7 +178,14 @@ with the address, and the host chooses where to open it. WebView2 and
 WebKitGTK still ignore the request. On macOS the host can also ask WebKit to
 find text, answered by `BrowserEvent::Found`, and set the page zoom; the page
 runs no script for either. WebView2 and WebKitGTK report both as unsupported.
-Script stays unsupported until its own slice. WebView2 uses an
+Script stays unsupported until its own slice.
+
+On macOS an ordinary browsing view presents itself as the Safari installed on
+the Mac: WebKit's user agent ends `Version/<Safari version> Safari/605.1.15`,
+with the version read from Safari's bundle (18.0 if it can't be read). Without
+it some sites see an unknown browser and serve reduced pages. Nothing else is
+shared with Safari: cookies, sign-ins and storage stay this app's own.
+Artifact previews keep WebKit's plain user agent. WebView2 uses an
 already installed runtime. A missing runtime is an error. This crate does not
 download or bundle one. WebKitGTK on Wayland is unsupported: GTK and the host
 window are different Wayland clients, so the guest cannot be a child surface.
