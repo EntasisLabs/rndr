@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `rndr_view` projects a typed view tree onto `rndr_ui` widgets. The catalog document is `crates/rndr_view/catalog/v0.json` (`rndr-view/v0`). The crate does not depend on Grapheme. It stays `publish = false` until a release adds it to the upload order. See [crates/rndr_view/README.md](crates/rndr_view/README.md).
+
 ## 0.9.0
 
 This release adds calendars, conversations and a launcher-style command palette. The sixteen published crates use version 0.9.0 and require Rust 1.95. The new `rndr_graph` crate is available from the workspace.

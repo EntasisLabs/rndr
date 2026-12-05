@@ -188,6 +188,7 @@ Application state, systems and document authorities
 | [`rndr`](crates/rndr) | Desktop facade and feature selection |
 | [`rndr_core`](crates/rndr_core) | GPU-free ECS, hierarchy, layout, input, focus, text, document models, events and scheduling |
 | [`rndr_ui`](crates/rndr_ui) | GPU-free semantic themes, controls, collections, data editors and document composition |
+| [`rndr_view`](crates/rndr_view) | Typed view-tree projection onto `rndr_ui` widgets. Grapheme-free; grapheme-ui depends on this crate. Not in the 0.9.0 upload order yet (`publish = false`) |
 | [`rndr_paint`](crates/rndr_paint) | World-to-paint projection, display operations and headless paint snapshots |
 | [`rndr_render`](crates/rndr_render) | Native event loop, windows, text realization, GPU rendering and desktop integration |
 | [`rndr_std`](crates/rndr_std) | Process-filesystem backend; core also supports an in-memory filesystem |

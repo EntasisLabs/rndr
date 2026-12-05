@@ -15,6 +15,7 @@ members = [
     "crates/rndr_canvas_ui",
     "crates/rndr_app",
     "crates/rndr_ui",
+    "crates/rndr_view",
     "crates/rndr_paint",
     "crates/rndr_render",
     "crates/rndr_std",

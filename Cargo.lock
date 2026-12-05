@@ -4117,6 +4117,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "rndr_view"
+version = "0.9.0"
+dependencies = [
+ "rndr_core",
+ "rndr_paint",
+ "rndr_render",
+ "rndr_ui",
+ "serde_json",
+]
+
+[[package]]
 name = "roxmltree"
 version = "0.20.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

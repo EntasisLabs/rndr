@@ -1,0 +1,187 @@
+{
+  "$catalog": "rndr-view/v0",
+  "elements": [
+    {
+      "name": "Card",
+      "role": "group",
+      "content": false,
+      "children": true,
+      "props": [
+        { "name": "title", "type": "String" },
+        { "name": "surface", "type": "String" },
+        { "name": "elevation", "type": "Float" }
+      ],
+      "events": []
+    },
+    {
+      "name": "Surface",
+      "role": "group",
+      "content": false,
+      "children": true,
+      "props": [
+        { "name": "surface", "type": "String" },
+        { "name": "elevation", "type": "Float" }
+      ],
+      "events": []
+    },
+    {
+      "name": "Callout",
+      "role": "status",
+      "content": false,
+      "children": true,
+      "props": [
+        { "name": "title", "type": "String" },
+        { "name": "tone", "type": "String" }
+      ],
+      "events": []
+    },
+    {
+      "name": "Badge",
+      "role": "status",
+      "content": false,
+      "children": false,
+      "props": [
+        { "name": "label", "type": "Text" },
+        { "name": "tone", "type": "String" }
+      ],
+      "events": []
+    },
+    {
+      "name": "Switch",
+      "role": "switch",
+      "content": false,
+      "children": false,
+      "props": [
+        { "name": "label", "type": "String" },
+        { "name": "value", "type": "Bool" },
+        { "name": "enabled", "type": "Bool" }
+      ],
+      "events": [
+        {
+          "name": "change",
+          "payload": [{ "name": "value", "type": "Bool" }]
+        }
+      ]
+    },
+    {
+      "name": "Checkbox",
+      "role": "checkbox",
+      "content": false,
+      "children": false,
+      "props": [
+        { "name": "label", "type": "String" },
+        { "name": "value", "type": "Bool" },
+        { "name": "enabled", "type": "Bool" }
+      ],
+      "events": [
+        {
+          "name": "change",
+          "payload": [{ "name": "value", "type": "Bool" }]
+        }
+      ]
+    },
+    {
+      "name": "Slider",
+      "role": "slider",
+      "content": false,
+      "children": false,
+      "props": [
+        { "name": "label", "type": "String" },
+        { "name": "value", "type": "Float" },
+        { "name": "min", "type": "Float" },
+        { "name": "max", "type": "Float" },
+        { "name": "step", "type": "Float" },
+        { "name": "enabled", "type": "Bool" }
+      ],
+      "events": [
+        {
+          "name": "change",
+          "payload": [{ "name": "value", "type": "Float" }]
+        }
+      ]
+    },
+    {
+      "name": "ProgressBar",
+      "role": "progressbar",
+      "content": false,
+      "children": false,
+      "props": [
+        { "name": "label", "type": "String" },
+        { "name": "value", "type": "Float" },
+        { "name": "busy", "type": "Bool" }
+      ],
+      "events": []
+    },
+    {
+      "name": "ProgressRing",
+      "role": "progressbar",
+      "content": false,
+      "children": false,
+      "props": [
+        { "name": "label", "type": "String" },
+        { "name": "value", "type": "Float" },
+        { "name": "busy", "type": "Bool" },
+        { "name": "size", "type": "Float" }
+      ],
+      "events": []
+    },
+    {
+      "name": "Spinner",
+      "role": "progressbar",
+      "content": false,
+      "children": false,
+      "props": [
+        { "name": "label", "type": "String" },
+        { "name": "size", "type": "Float" }
+      ],
+      "events": []
+    },
+    {
+      "name": "Avatar",
+      "role": "image",
+      "content": false,
+      "children": false,
+      "props": [
+        { "name": "name", "type": "String" },
+        { "name": "size", "type": "Float" },
+        { "name": "status", "type": "String" }
+      ],
+      "events": []
+    },
+    {
+      "name": "Button",
+      "role": "button",
+      "content": false,
+      "children": false,
+      "props": [
+        { "name": "label", "type": "String" },
+        { "name": "variant", "type": "String" },
+        { "name": "enabled", "type": "Bool" }
+      ],
+      "events": [{ "name": "click", "payload": [] }]
+    },
+    {
+      "name": "Text",
+      "role": "text",
+      "content": true,
+      "children": false,
+      "props": [
+        { "name": "content", "type": "Text" },
+        { "name": "role", "type": "String" }
+      ],
+      "events": []
+    },
+    {
+      "name": "Glow",
+      "role": "group",
+      "content": false,
+      "children": true,
+      "props": [
+        { "name": "color", "type": "String" },
+        { "name": "radius", "type": "Float" },
+        { "name": "intensity", "type": "Float" }
+      ],
+      "events": []
+    }
+  ]
+}
