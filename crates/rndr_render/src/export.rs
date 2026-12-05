@@ -55,6 +55,17 @@ pub enum ExportError {
     Png,
     /// The adapter cannot render or blend this target format.
     Format,
+    /// A frame's size does not match the pass asked to read it.
+    Mismatch {
+        /// Width the pass was built for.
+        expected_width: u32,
+        /// Height the pass was built for.
+        expected_height: u32,
+        /// Width of the frame that was passed in.
+        width: u32,
+        /// Height of the frame that was passed in.
+        height: u32,
+    },
 }
 
 impl fmt::Display for ExportError {
@@ -68,6 +79,15 @@ impl fmt::Display for ExportError {
             Self::Device => write!(f, "export device or readback failed"),
             Self::Png => write!(f, "png encode failed"),
             Self::Format => write!(f, "export format is not supported"),
+            Self::Mismatch {
+                expected_width,
+                expected_height,
+                width,
+                height,
+            } => write!(
+                f,
+                "frame {width}x{height} does not match the {expected_width}x{expected_height} pass"
+            ),
         }
     }
 }

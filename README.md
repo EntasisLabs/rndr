@@ -284,7 +284,7 @@ The facade keeps optional integrations explicit:
 | `term` | Off | Embedded terminal re-exports and PTY dependency |
 | `browser` | Off | Embedded browser. Does not enable `dialog`. macOS WKWebView, Windows WebView2, and WebKitGTK on X11. WebKitGTK on Wayland, find, and script are unsupported. Native cells stay unverified |
 | `observe` | Off | Explicitly opted-in live native-window observation |
-| `capture` | Off | Deterministic headless frame sequences from a manual clock. Does not enable `observe`. See [frame sequences](docs/frame-sequence.md) |
+| `capture` | Off | Deterministic headless frame sequences, a projective stage, and a post chain (depth of field, bloom, subpixel mask, tonemap). Does not enable `observe`. See [frame sequences](docs/frame-sequence.md) and [the stage](docs/stage.md) |
 | `tokio` | Off | Feed producers on an application-provided Tokio runtime |
 | `chart` | Off | `rndr_chart` under `rndr::chart` |
 | `liquid` | Off | Liquid Markdown under `rndr::liquid` (grammar) and `rndr::liquid::ui` (native blocks, `LiquidHost`). Enables `chart`. Icons, slide visuals and styled-block fonts are not drawn yet; see [`rndr_liquid_ui`](crates/rndr_liquid_ui/README.md#current-limits) |

@@ -197,6 +197,10 @@ name = "projected_frame"
 required-features = ["capture", "parley"]
 
 [[example]]
+name = "lens_sequence"
+required-features = ["capture", "parley"]
+
+[[example]]
 name = "blur"
 required-features = ["parley"]
 

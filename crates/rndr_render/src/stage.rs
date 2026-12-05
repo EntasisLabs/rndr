@@ -11,12 +11,20 @@
 //! does not un-premultiply or multiply by alpha again.
 //!
 //! The UI pass has no depth buffer. This pass has one, and only this pass
-//! uses it. The pass is multisampled. [`crate::stage::Stage::DEFAULT_SAMPLES`]
-//! is 4 when `Rgba16Float` can store and resolve that count, the same rule as
-//! the exporter, and 1 otherwise. The resolve averages premultiplied samples
-//! into the single-sample target. [`crate::stage::Stage::SUPERSAMPLE`] is the
-//! capture scale that renders the interface at twice the stage's pixel size.
-//! The stage also builds a mip chain and samples it with a linear mip filter.
+//! uses it for the depth test. The pass is multisampled.
+//! [`crate::stage::Stage::DEFAULT_SAMPLES`] is 4 when `Rgba16Float` can store
+//! and resolve that count, the same rule as the exporter, and 1 otherwise.
+//! The resolve averages premultiplied samples into the single-sample target.
+//! [`crate::stage::Stage::SUPERSAMPLE`] is the capture scale that renders the
+//! interface at twice the stage's pixel size. The stage also builds a mip
+//! chain and samples it with a linear mip filter.
+//!
+//! The hardware depth buffer stays multisampled, so a later pass cannot
+//! sample it. The fragment shader writes linear view-space distance into a
+//! second `Rgba16Float` target, `(distance, 1, 0, 0)` per covered sample, and
+//! that target resolves with the colour. Covered samples average with the
+//! clear `(0, 0, 0, 0)`, so distance is red divided by green, and a green of
+//! zero is a miss. [`crate::post`] reads that target.
 //!
 //! [`crate::DEFAULT_CHANNEL_TOLERANCE`] is the usual limit when an sRGB
 //! readback of this target is compared with another 8-bit image. The
@@ -33,21 +41,136 @@ use crate::Exporter;
 use crate::FrameTexture;
 
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
-const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+pub(crate) const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+
+/// Thin-lens parameters for [`Camera::circle_of_confusion`].
+///
+/// Distances are world units, the same units as the view. [`Lens::closed`] is
+/// a stopped-down aperture: the circle of confusion is zero until a caller
+/// sets a real lens. [`crate::post`] does not read the projection matrix, so
+/// `fov_y` has to be the vertical field the picture was framed with.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Lens {
+    /// Focus distance along the camera's forward axis. The circle of
+    /// confusion is zero here.
+    pub focus: f32,
+    /// f-number. The aperture diameter is `focal_length / aperture`.
+    pub aperture: f32,
+    /// Focal length in world units.
+    pub focal_length: f32,
+    /// Vertical field of view in radians. This maps the sensor to pixels.
+    pub fov_y: f32,
+}
+
+impl Lens {
+    /// f/1,000,000 at a 0.05 focal length. The circle of confusion is zero
+    /// for any finite depth.
+    pub const fn closed() -> Self {
+        Self {
+            focus: 1.0,
+            aperture: 1.0e6,
+            focal_length: 0.05,
+            fov_y: 1.0,
+        }
+    }
+}
 
 /// Right-handed camera. [`Self::view_projection`] is wgpu clip space: x and y
 /// in −1..1, y up, z in 0..1.
+///
+/// [`Self::new`] starts from [`Lens::closed`]. [`Self::with_lens`] is what
+/// gives a depth-of-field pass a circle of confusion.
 #[derive(Clone, Copy, Debug)]
 pub struct Camera {
     projection: Mat4,
     view: Mat4,
+    lens: Lens,
 }
 
 impl Camera {
     /// `projection` from [`Self::perspective`] or [`Self::orthographic`], and
-    /// `view` from [`Self::look_at`].
+    /// `view` from [`Self::look_at`]. The lens is [`Lens::closed`].
     pub fn new(projection: Mat4, view: Mat4) -> Self {
-        Self { projection, view }
+        Self {
+            projection,
+            view,
+            lens: Lens::closed(),
+        }
+    }
+
+    /// Replace the lens. The projection and the view stay.
+    pub fn with_lens(mut self, lens: Lens) -> Self {
+        self.lens = lens;
+        self
+    }
+
+    /// Lens used by [`Self::circle_of_confusion`].
+    pub fn lens(self) -> Lens {
+        self.lens
+    }
+
+    /// View-space distance of `world` along the camera's forward axis.
+    ///
+    /// [`Self::look_at`] looks down −Z, so this is `-eye.z`. A point on the
+    /// camera plane is zero. The stage writes this value into the sampleable
+    /// depth target.
+    pub fn linear_depth(self, world: Vec3) -> f32 {
+        let eye = self.view * world.extend(1.0);
+        -eye.z
+    }
+
+    /// Circle of confusion in pixels for an image `image_height` tall.
+    ///
+    /// `diameter * |focal_length * (focus - depth)| / |depth * (focus - focal_length)|`
+    /// is the size on the sensor. The sensor height is
+    /// `2 * focal_length * tan(fov_y / 2)`, and that length fills
+    /// `image_height` pixels. The result is zero at the focus distance, for a
+    /// non-positive depth, and for [`Lens::closed`]. Non-finite inputs are
+    /// zero. The depth-of-field gather clamps this to the longer side of the
+    /// frame.
+    pub fn circle_of_confusion(self, depth: f32, image_height: f32) -> f32 {
+        let scale = self.coc_scale(image_height);
+        if scale <= 0.0 || !depth.is_finite() || depth <= 0.0 {
+            return 0.0;
+        }
+        let focus = self.lens.focus;
+        let focal = self.lens.focal_length;
+        let denom = (depth * (focus - focal)).abs();
+        if denom < 1.0e-6 {
+            return 0.0;
+        }
+        let pixels = scale * (focus - depth).abs() / denom;
+        if pixels.is_finite() {
+            pixels
+        } else {
+            0.0
+        }
+    }
+
+    pub(crate) fn coc_scale(self, image_height: f32) -> f32 {
+        let lens = self.lens;
+        if !lens.aperture.is_finite()
+            || !lens.focal_length.is_finite()
+            || !lens.fov_y.is_finite()
+            || !image_height.is_finite()
+            || lens.aperture <= 0.0
+            || lens.focal_length <= 0.0
+            || lens.fov_y <= 0.0
+            || image_height <= 0.0
+        {
+            return 0.0;
+        }
+        let diameter = lens.focal_length / lens.aperture;
+        let sensor_height = 2.0 * lens.focal_length * (lens.fov_y * 0.5).tan();
+        if !diameter.is_finite() || !sensor_height.is_finite() || sensor_height < 1.0e-8 {
+            return 0.0;
+        }
+        let scale = diameter * lens.focal_length / sensor_height * image_height;
+        if scale.is_finite() {
+            scale
+        } else {
+            0.0
+        }
     }
 
     /// Right-handed perspective. `fov_y` is the vertical field of view in
@@ -115,9 +238,36 @@ impl ProjectedQuad {
 /// it, or read it back to 8-bit sRGB.
 ///
 /// Texels are premultiplied [`wgpu::TextureFormat::Rgba16Float`].
+///
+/// The matching sampleable depth is [`Stage::linear_depth`], not a field of
+/// this frame. The hardware depth buffer is multisampled and is not it.
 #[derive(Clone, Debug)]
 pub struct StageFrame {
     /// Colour target.
+    pub texture: wgpu::Texture,
+    /// Default view of [`Self::texture`].
+    pub view: wgpu::TextureView,
+    /// Width in pixels.
+    pub width: u32,
+    /// Height in pixels.
+    pub height: u32,
+    /// Always [`wgpu::TextureFormat::Rgba16Float`].
+    pub format: wgpu::TextureFormat,
+}
+
+/// Resolved linear depth from the last [`Stage::project`].
+///
+/// Texels are [`wgpu::TextureFormat::Rgba16Float`]. Red is the view-space
+/// distance times coverage, green is coverage, and blue and alpha are zero.
+/// Distance is red divided by green. A green of zero is a sample the geometry
+/// missed; the hardware clear is `(0, 0, 0, 0)`, so the resolve does not pull
+/// a silhouette toward a far depth. This is a colour target because a
+/// multisampled depth texture cannot be sampled, and wgpu has no depth
+/// resolve. The format is the colour format, so it resolves exactly when the
+/// colour target does.
+#[derive(Clone, Debug)]
+pub struct StageDepth {
+    /// Single-sample depth target.
     pub texture: wgpu::Texture,
     /// Default view of [`Self::texture`].
     pub view: wgpu::TextureView,
@@ -167,8 +317,16 @@ struct ColorTarget {
     /// Kept so the depth image outlives the view that samples it.
     _depth: wgpu::Texture,
     depth_view: wgpu::TextureView,
+    /// Multisampled linear-depth colour. `None` at one sample.
+    _depth_color_msaa: Option<wgpu::Texture>,
+    depth_color_msaa_view: Option<wgpu::TextureView>,
+    /// Resolved linear depth. This is the [`StageDepth`] texture.
+    depth_color: wgpu::Texture,
+    depth_color_view: wgpu::TextureView,
     read: wgpu::Buffer,
     stride: u32,
+    depth_read: wgpu::Buffer,
+    depth_stride: u32,
 }
 
 struct MipChain {
@@ -227,6 +385,11 @@ impl Stage {
         self.gpu.as_ref().map(|gpu| gpu.samples)
     }
 
+    /// Pixel size of the stage.
+    pub fn size(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+
     /// Pixel size of a capture at [`Self::SUPERSAMPLE`], and that scale.
     ///
     /// Logical points stay `self`'s width and height. The returned width and
@@ -247,10 +410,14 @@ impl Stage {
     /// wrote depth is rejected, including a translucent surface drawn earlier.
     ///
     /// Only [`wgpu::TextureFormat::Rgba16Float`] sources are accepted. The
-    /// target is cleared to transparent black, which is the premultiplied
-    /// empty colour. Geometry is drawn into a multisampled colour and depth
-    /// buffer and resolved by averaging the samples, which keeps the stored
-    /// colour premultiplied. [`Self::samples`] reports the count.
+    /// colour target is cleared to transparent black, which is the
+    /// premultiplied empty colour. Geometry is drawn into a multisampled
+    /// colour buffer, a multisampled linear-depth colour buffer, and a
+    /// multisampled hardware depth buffer. Colour and linear depth resolve
+    /// by averaging the samples, which keeps the stored colour premultiplied
+    /// and keeps a partial pixel's distance equal to the covered samples.
+    /// [`Self::samples`] reports the count. [`Self::linear_depth`] is the
+    /// resolved distance after this returns.
     pub fn project(
         &mut self,
         exporter: &Exporter,
@@ -270,10 +437,13 @@ impl Stage {
         let stride = self.gpu.as_ref().expect("stage gpu").uniform_stride;
         for (index, quad) in quads.iter().enumerate() {
             let mvp = camera.view_projection() * quad.model;
+            let model_view = camera.view * quad.model;
             let gpu = self.gpu.as_ref().expect("stage gpu");
-            exporter
-                .queue()
-                .write_buffer(&gpu.uniform, stride * index as u64, &matrix_bytes(&mvp));
+            exporter.queue().write_buffer(
+                &gpu.uniform,
+                stride * index as u64,
+                &uniform_bytes(&mvp, &model_view),
+            );
         }
         let mut encoder =
             exporter
@@ -349,6 +519,69 @@ impl Stage {
         Ok(decode_linear_image(frame.width, frame.height, color.stride, &bytes).0)
     }
 
+    /// Packed linear depth of the last [`Self::project`], as [`crate::LinearImage`].
+    ///
+    /// Red is distance times coverage and green is coverage. `frame` must be
+    /// the colour target that draw returned.
+    pub fn read_depth(
+        &self,
+        exporter: &Exporter,
+        frame: &StageFrame,
+    ) -> Result<crate::LinearImage, ExportError> {
+        let _guard = export::headless_gpu_lock();
+        let gpu = self.gpu.as_ref().ok_or(ExportError::Device)?;
+        let color = gpu
+            .color
+            .as_ref()
+            .filter(|color| color.texture == frame.texture)
+            .ok_or(ExportError::Device)?;
+        let mut encoder =
+            exporter
+                .device()
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("stage-depth-read"),
+                });
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &color.depth_color,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &color.depth_read,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(color.depth_stride),
+                    rows_per_image: Some(frame.height),
+                },
+            },
+            wgpu::Extent3d {
+                width: frame.width,
+                height: frame.height,
+                depth_or_array_layers: 1,
+            },
+        );
+        exporter.queue().submit(Some(encoder.finish()));
+        let bytes = map_buffer(exporter.device(), &color.depth_read)?;
+        Ok(decode_linear_image(frame.width, frame.height, color.depth_stride, &bytes).1)
+    }
+
+    /// Sampleable linear depth from the last [`Self::project`].
+    ///
+    /// `None` before the first draw. See [`StageDepth`] for the packing and
+    /// for why this is not the hardware depth buffer.
+    pub fn linear_depth(&self) -> Option<StageDepth> {
+        let color = self.gpu.as_ref()?.color.as_ref()?;
+        Some(StageDepth {
+            texture: color.depth_color.clone(),
+            view: color.depth_color_view.clone(),
+            width: color.size[0],
+            height: color.size[1],
+            format: COLOR_FORMAT,
+        })
+    }
+
     fn ensure_gpu(&mut self, exporter: &Exporter) -> Result<(), ExportError> {
         let samples = resolve_samples(exporter, self.requested_samples);
         if self.gpu.as_ref().is_some_and(|gpu| gpu.samples == samples) {
@@ -371,7 +604,7 @@ impl Stage {
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
                     has_dynamic_offset: false,
-                    min_binding_size: NonZeroU64::new(64),
+                    min_binding_size: NonZeroU64::new(128),
                 },
                 count: None,
             }],
@@ -428,7 +661,8 @@ impl Stage {
             address_mode_v: wgpu::AddressMode::ClampToEdge,
             ..Default::default()
         });
-        let uniform_stride = u64::from(device.limits().min_uniform_buffer_offset_alignment.max(64));
+        let align = u64::from(device.limits().min_uniform_buffer_offset_alignment).max(64);
+        let uniform_stride = 128u64.div_ceil(align) * align;
         let uniform = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("stage-mvp"),
             size: uniform_stride * 4,
@@ -497,10 +731,38 @@ impl Stage {
             view_formats: &[],
         });
         let depth_view = depth.create_view(&Default::default());
+        let depth_color = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("stage-linear-depth"),
+            ..color_desc(self.width, self.height)
+        });
+        let depth_color_view = depth_color.create_view(&Default::default());
+        let (depth_color_msaa, depth_color_msaa_view) = if samples > 1 {
+            let msaa = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("stage-linear-depth-msaa"),
+                size: extent(self.width, self.height),
+                mip_level_count: 1,
+                sample_count: samples,
+                dimension: wgpu::TextureDimension::D2,
+                format: COLOR_FORMAT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
+            });
+            let view = msaa.create_view(&Default::default());
+            (Some(msaa), Some(view))
+        } else {
+            (None, None)
+        };
         let stride = aligned_row(self.width.saturating_mul(8));
         let read = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("stage-read"),
             size: u64::from(stride) * u64::from(self.height),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let depth_stride = stride;
+        let depth_read = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("stage-depth-read"),
+            size: u64::from(depth_stride) * u64::from(self.height),
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
@@ -513,8 +775,14 @@ impl Stage {
             msaa_view,
             _depth: depth,
             depth_view,
+            _depth_color_msaa: depth_color_msaa,
+            depth_color_msaa_view,
+            depth_color,
+            depth_color_view,
             read,
             stride,
+            depth_read,
+            depth_stride,
         });
         Ok(())
     }
@@ -615,7 +883,7 @@ impl Stage {
                     resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
                         buffer: &gpu.uniform,
                         offset: stride * index as u64,
-                        size: NonZeroU64::new(64),
+                        size: NonZeroU64::new(128),
                     }),
                 }],
             }));
@@ -624,17 +892,32 @@ impl Stage {
         let resolved = &color.view;
         let attachment = msaa.unwrap_or(resolved);
         let resolve = msaa.map(|_| resolved);
+        let depth_msaa = color.depth_color_msaa_view.as_ref();
+        let depth_resolved = &color.depth_color_view;
+        let depth_attachment = depth_msaa.unwrap_or(depth_resolved);
+        let depth_resolve = depth_msaa.map(|_| depth_resolved);
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("stage-quads"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: attachment,
-                depth_slice: None,
-                resolve_target: resolve,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
+            color_attachments: &[
+                Some(wgpu::RenderPassColorAttachment {
+                    view: attachment,
+                    depth_slice: None,
+                    resolve_target: resolve,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                }),
+                Some(wgpu::RenderPassColorAttachment {
+                    view: depth_attachment,
+                    depth_slice: None,
+                    resolve_target: depth_resolve,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                }),
+            ],
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                 view: &color.depth_view,
                 depth_ops: Some(wgpu::Operations {
@@ -887,11 +1170,18 @@ fn quad_pipeline<'a>(
             module: shader,
             entry_point: Some("fs"),
             compilation_options: Default::default(),
-            targets: &[Some(wgpu::ColorTargetState {
-                format: COLOR_FORMAT,
-                blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                write_mask: wgpu::ColorWrites::ALL,
-            })],
+            targets: &[
+                Some(wgpu::ColorTargetState {
+                    format: COLOR_FORMAT,
+                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                }),
+                Some(wgpu::ColorTargetState {
+                    format: COLOR_FORMAT,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                }),
+            ],
         }),
         primitive: wgpu::PrimitiveState {
             topology: wgpu::PrimitiveTopology::TriangleList,
@@ -995,12 +1285,17 @@ fn texture_bind(
     })
 }
 
-fn matrix_bytes(matrix: &Mat4) -> [u8; 64] {
-    let mut out = [0u8; 64];
+fn uniform_bytes(mvp: &Mat4, model_view: &Mat4) -> [u8; 128] {
+    let mut out = [0u8; 128];
+    write_matrix(&mut out[..64], mvp);
+    write_matrix(&mut out[64..], model_view);
+    out
+}
+
+fn write_matrix(out: &mut [u8], matrix: &Mat4) {
     for (index, value) in matrix.to_cols_array().into_iter().enumerate() {
         out[index * 4..index * 4 + 4].copy_from_slice(&value.to_le_bytes());
     }
-    out
 }
 
 fn mip_count(width: u32, height: u32) -> u32 {
@@ -1040,8 +1335,11 @@ const QUAD: [u8; 120] = {
 };
 
 const QUAD_SHADER: &str = r#"
-struct Mvp { m: mat4x4<f32> }
-@group(0) @binding(0) var<uniform> mvp: Mvp;
+struct QuadUniform {
+    mvp: mat4x4<f32>,
+    model_view: mat4x4<f32>,
+}
+@group(0) @binding(0) var<uniform> quad: QuadUniform;
 @group(1) @binding(0) var tex: texture_2d<f32>;
 @group(1) @binding(1) var samp: sampler;
 
@@ -1052,20 +1350,34 @@ struct Vin {
 struct Vout {
     @builtin(position) clip: vec4<f32>,
     @location(0) uv: vec2<f32>,
+    @location(1) eye_z: f32,
+}
+struct Fout {
+    @location(0) color: vec4<f32>,
+    @location(1) linear_depth: vec4<f32>,
 }
 
 @vertex
 fn vs(input: Vin) -> Vout {
     var output: Vout;
-    output.clip = mvp.m * vec4<f32>(input.pos, 1.0);
+    let world = vec4<f32>(input.pos, 1.0);
+    output.clip = quad.mvp * world;
+    // Right-handed view looks down −Z. The post chain divides red by green.
+    let eye = quad.model_view * world;
+    output.eye_z = max(-eye.z, 0.0);
     output.uv = input.uv;
     return output;
 }
 
 @fragment
-fn fs(input: Vout) -> @location(0) vec4<f32> {
+fn fs(input: Vout) -> Fout {
+    var output: Fout;
     // Premultiplied texel. The rasterizer interpolates `uv` with perspective.
-    return textureSample(tex, samp, input.uv);
+    output.color = textureSample(tex, samp, input.uv);
+    // Coverage is 1 on a rasterized sample. The resolve averages this with
+    // the clear, so a partial pixel keeps the covered samples' distance.
+    output.linear_depth = vec4<f32>(input.eye_z, 1.0, 0.0, 0.0);
+    return output;
 }
 "#;
 
@@ -1537,5 +1849,64 @@ mod tests {
         let clear = stage.read(&exporter, &alone).expect("read");
         let coverage = (0.5_f32 * 255.0).round() as u8;
         within(&clear, 8, 8, [red_byte, 0, 0, coverage]);
+    }
+
+    #[test]
+    fn a_closed_lens_has_no_circle_of_confusion() {
+        let camera = Camera::new(Mat4::IDENTITY, Mat4::IDENTITY);
+        assert!(camera.circle_of_confusion(4.0, 128.0) < 1.0e-3);
+        assert!((camera.linear_depth(Vec3::new(0.0, 0.0, -2.0)) - 2.0).abs() < 1.0e-5);
+        let lens = Lens {
+            focus: 5.0,
+            aperture: 2.0,
+            focal_length: 1.0,
+            fov_y: 1.0,
+        };
+        let camera = camera.with_lens(lens);
+        assert!(camera.circle_of_confusion(5.0, 64.0).abs() < 1.0e-4);
+        let away = camera.circle_of_confusion(8.0, 64.0);
+        assert!(away > 1.0, "{away}");
+        assert_eq!(camera.lens().focus, 5.0);
+    }
+
+    #[test]
+    fn linear_depth_matches_the_camera() {
+        let exporter = exporter();
+        let source = solid(&exporter, [1.0, 0.0, 0.0, 1.0]);
+        let mut stage = Stage::new(16, 16).unwrap();
+        let camera = facing_camera();
+        let frame = stage
+            .project(
+                &exporter,
+                &camera,
+                &[ProjectedQuad::facing(2.0, 2.0, &source)],
+            )
+            .expect("project");
+        let depth = stage.linear_depth().expect("sampleable depth");
+        assert_eq!(depth.format, wgpu::TextureFormat::Rgba16Float);
+        assert_eq!(depth.texture.sample_count(), 1);
+        let again = stage
+            .project(
+                &exporter,
+                &camera,
+                &[ProjectedQuad::facing(2.0, 2.0, &source)],
+            )
+            .expect("reuse");
+        assert_eq!(frame.texture, again.texture);
+        assert_eq!(
+            stage.linear_depth().unwrap().texture,
+            depth.texture,
+            "linear depth was reallocated"
+        );
+        let image = stage.read_depth(&exporter, &again).expect("depth");
+        let index = ((8 * image.width + 8) * 4) as usize;
+        let coverage = image.rgba[index + 1];
+        assert!((coverage - 1.0).abs() < 0.02, "center coverage {coverage}");
+        let distance = image.rgba[index] / coverage;
+        let expected = camera.linear_depth(Vec3::ZERO);
+        assert!(
+            (distance - expected).abs() < 0.02,
+            "distance {distance} expected {expected}"
+        );
     }
 }

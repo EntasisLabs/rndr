@@ -72,13 +72,26 @@ stored alpha and the geometric edge is what the samples cover.
 
 ## Depth
 
-The depth buffer belongs to this pass. The UI pass still has none. It is
-multisampled with the colour.
+The depth test belongs to this pass. The UI pass still has none. The hardware
+depth buffer is multisampled with the colour. It cannot be sampled later: a
+multisampled depth texture has no `textureSample`, and wgpu has no depth
+resolve. Clip depth is also nonlinear (0 at the near plane, 1 at the far
+plane), which is the wrong quantity for a circle of confusion.
 
-The test is less-than, and depth is written. A nearer opaque quad hides a
-farther one whichever is submitted first. Two translucent quads still blend in
-submission order; submit those far to near. A fragment behind a surface that
-already wrote depth is rejected, including a translucent surface drawn earlier.
+The fragment shader therefore writes a second colour target, the same
+`Rgba16Float` as the picture, and that target resolves with the colour. Each
+covered sample stores `(distance, 1, 0, 0)`. Distance is view-space depth,
+`-eye.z` for the right-handed `look_at` view. The clear is `(0, 0, 0, 0)`, so
+the resolve does not pull a silhouette toward a far value: distance is red
+divided by green, and a green of zero is a miss. `Stage::linear_depth` is that
+resolved texture. `Stage::read_depth` reads it back. The format matches the
+colour target, so it resolves exactly when the colour does.
+
+The test is less-than, and the hardware depth is written. A nearer opaque quad
+hides a farther one whichever is submitted first. Two translucent quads still
+blend in submission order; submit those far to near. A fragment behind a
+surface that already wrote depth is rejected, including a translucent surface
+drawn earlier.
 
 ## Sampling
 
@@ -98,11 +111,64 @@ reused while the stage size and sample count are unchanged. `Stage::new`
 returns `ExportError::Empty` for a zero side and `ExportError::TooLarge` above
 the export cap (8192 on a side, 32 million pixels).
 
-## Where this stops
+## Post chain
 
-Depth of field, bloom, a subpixel mask, tonemap, and grain are a later pass
-over this `StageFrame`. There is no scene-graph node for the quad yet, and
-there is no audio.
+`post::PostChain` reads the `StageFrame` and `Stage::linear_depth` and writes
+another `StageFrame`. Every intermediate target is premultiplied linear
+`Rgba16Float`. `PostChain::read` is the only step that encodes 8-bit sRGB.
+`max_channel_delta` compares those bytes; `DEFAULT_CHANNEL_TOLERANCE` (8) is
+the usual limit and is not hard-coded into the passes.
+
+The order is fixed. A pass is skipped when its slot on `PostConfig` is
+`None`. The default config skips all four.
+
+1. **Depth of field.** `Camera::circle_of_confusion` is the thin-lens radius
+   in pixels: aperture diameter times
+   `|focal_length * (focus - depth)| / |depth * (focus - focal_length)|`,
+   divided by the sensor height `2 * focal_length * tan(fov_y / 2)` and
+   multiplied by the image height. `Camera::new` starts from `Lens::closed`
+   (f/1,000,000), so the radius is zero until `with_lens`. The gather is a
+   golden-angle Vogel spiral, `DepthOfField::DEFAULT_TAPS` (256), clamped to
+   `MAX_TAPS`. The radius is also clamped to the longer side of the
+   destination. Samples behind the center pixel are dropped, so background
+   colour does not bleed onto a nearer surface; a nearer sample can still
+   spill onto the background. `half_resolution` runs that gather on a
+   half-size target (the circle keeps the same UV radius) and bilinearly
+   upsamples. It is off by default.
+2. **Bloom.** A soft knee, then a half-resolution dual-filter pyramid.
+   `threshold` defaults to 1 and `knee` to 0.5, so the fade starts at
+   `threshold - knee`. Each downsample is a normalized 5-tap filter; the
+   first level thresholds every tap. Upsamples are normalized 9-tap tents
+   added onto the finer level. The composite is
+   `base.rgb + bloom.rgb * intensity` with `base.a` kept. `intensity`
+   defaults to 0.5, `radius` to 1, and `levels` to 5 (at most 8). The pyramid
+   stops at 1×1.
+3. **Subpixel mask.** Off unless `PostConfig::subpixel` is set. `Stripe`
+   tints the output grid RGB and multiplies by 3 so three pixels average back
+   to the source. `ApertureGrille` and `Slot` add dark gaps. `pitch` is the
+   triad width in pixels (default 3). `strength` 0 is a no-op; the default
+   when the pass is enabled is 1.
+4. **Tonemap.** Last. Straight colour (rgb divided by coverage) goes through
+   the Uncharted 2 / Hable curve, then vignette and grain, then coverage
+   multiplies again. `Tonemap::DEFAULT_SHOULDER` is 0.22 and `Tonemap::WHITE`
+   is 11.2, the input that maps to 1. An input of 1 stays on the slope.
+   `filmic_tonemap` is that curve. Exposure defaults to 1. Vignette strength
+   defaults to 0, radius to 0.75, softness to 0.45. Grain amount defaults to
+   0 and size to 1 pixel. The hash mixes the pixel, the frame index, and
+   `seed`. It does not read the wall clock, so the same index and seed repeat
+   on the same adapter.
+
+`PostChain::new` rejects an empty or over-cap size, the same cap as the
+stage. `apply` rejects a frame of a different size with `ExportError::Mismatch`
+and does not rebuild. Scratch targets, the bloom pyramid, and the optional
+half-resolution buffer stay allocated while the size and the pyramid do not
+change.
+
+`FrameSequence::render_projected` is the per-frame path: UI (`Linear16`),
+project, post, sRGB readback, sink. The sequence size is the UI capture. The
+stage and the chain share the output size.
+
+There is no scene-graph node for the quad yet, and there is no audio.
 
 ## Example
 
@@ -114,3 +180,14 @@ cargo run -p rndr --example projected_frame --features capture,parley -- \
 The example records one UI frame at `Stage::SUPERSAMPLE`, yaws it, and writes
 a PNG. The PNG is premultiplied, top row first. `--width` and `--height` are
 the stage size (default 960×540). The capture is twice that.
+
+```sh
+cargo run -p rndr --example lens_sequence --features capture,parley -- \
+  --stills stills --frames 48 --fps 24
+```
+
+`lens_sequence` racks focus across 48 frames at 24 fps and runs the post
+chain. `--dir` writes a PNG sequence and `--mp4` pipes raw frames to ffmpeg
+when it is on `PATH`. `--stills` writes three PNGs of one frame: no post,
+depth of field only, and the full chain. `--width` and `--height` are the
+stage (default 640×360). The UI capture is twice that.
