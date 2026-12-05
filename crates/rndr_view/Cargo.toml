@@ -1,0 +1,24 @@
+[package]
+name = "rndr_view"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Project typed view-tree nodes onto rndr widgets"
+documentation = "https://docs.rs/rndr_view"
+readme = "README.md"
+keywords = ["gui", "ui", "view", "ecs"]
+categories = ["gui"]
+
+[dependencies]
+rndr_core = { workspace = true }
+rndr_ui = { workspace = true }
+serde_json = "1"
+
+[dev-dependencies]
+rndr_paint = { workspace = true }
+rndr_render = { path = "../rndr_render", default-features = false }
+
+[package.metadata.docs.rs]
+all-features = true
