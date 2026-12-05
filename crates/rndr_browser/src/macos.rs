@@ -78,6 +78,7 @@ enum Note {
     Download(DownloadIntent),
     File(FileInputIntent),
     Cancelled(IntentToken),
+    NewWindow(String),
 }
 
 struct DownloadSlot {
@@ -381,6 +382,7 @@ impl WebKit {
                         contract.push(BrowserEvent::IntentCancelled { token });
                     }
                 }
+                Note::NewWindow(url) => contract.push(BrowserEvent::NewWindow { url }),
             }
         }
     }
@@ -683,10 +685,19 @@ declare_class!(
             &self,
             _web_view: &WKWebView,
             _configuration: &WKWebViewConfiguration,
-            _action: &WKNavigationAction,
+            action: &WKNavigationAction,
             _features: &objc2_web_kit::WKWindowFeatures,
         ) -> Option<Retained<WKWebView>> {
-            // No new native surface (ordinary browsing already had no popup host).
+            // No new native surface. Ordinary browsing reports the address so
+            // the host can open it; an artifact never leaves its view.
+            let host = &self.ivars().host;
+            if !host.artifact {
+                let url = unsafe { action.request().URL() }
+                    .and_then(|url| unsafe { url.absoluteString() })
+                    .map(|url| url.to_string())
+                    .unwrap_or_default();
+                host.push(Note::NewWindow(url));
+            }
             None
         }
 

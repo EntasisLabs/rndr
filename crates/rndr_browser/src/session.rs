@@ -71,6 +71,13 @@ pub enum BrowserEvent {
         /// The intent that is now closed.
         token: IntentToken,
     },
+    /// A link or script asked for a new window, such as `target="_blank"`.
+    /// No view was made and nothing was loaded: the host decides whether and
+    /// where to open `url`. The URL is a report, as in [`NavigationState`].
+    NewWindow {
+        /// The address the page asked to open. Empty when it gave none.
+        url: String,
+    },
 }
 
 /// Opaque identity of a download or file-input intent.

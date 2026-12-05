@@ -18,7 +18,8 @@
 //! This slice implements macOS WKWebView, Windows WebView2, and Linux WebKitGTK
 //! on X11: show, hide, logical client-area bounds, navigation, and download and
 //! file-input intents. WebKitGTK on Wayland is unsupported. Find and script
-//! evaluation are unsupported. See [`support_matrix`]. A headless test does not
+//! evaluation are unsupported. On macOS a request for a new window is
+//! reported as [`BrowserEvent::NewWindow`]; elsewhere it is ignored. See [`support_matrix`]. A headless test does not
 //! certify a platform. The native cells stay unverified until a session on that
 //! machine is recorded. See the crate README. A missing WebView2 runtime is
 //! [`BrowserError::RuntimeMissing`]. A missing GTK display is
@@ -201,6 +202,24 @@ const MATRIX: &[MatrixRow] = &[
         capability: "downloads and file input",
         slice: SliceStatus::Implemented,
         native: NativeStatus::Unverified,
+    },
+    MatrixRow {
+        backend: "macOS WKWebView",
+        capability: "new-window requests",
+        slice: SliceStatus::Implemented,
+        native: NativeStatus::Unverified,
+    },
+    MatrixRow {
+        backend: "WebView2",
+        capability: "new-window requests",
+        slice: SliceStatus::Unsupported,
+        native: NativeStatus::Unsupported,
+    },
+    MatrixRow {
+        backend: "WebKitGTK",
+        capability: "new-window requests",
+        slice: SliceStatus::Unsupported,
+        native: NativeStatus::Unsupported,
     },
     MatrixRow {
         backend: "macOS WKWebView",
