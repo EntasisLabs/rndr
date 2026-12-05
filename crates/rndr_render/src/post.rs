@@ -132,7 +132,7 @@ impl Default for Bloom {
             threshold: 1.0,
             knee: 0.5,
             intensity: 0.5,
-            radius: 1.0,
+            radius: 1.0, // design-lint: Bloom texel scale, not a corner radius.
             levels: Self::DEFAULT_LEVELS,
         }
     }
@@ -227,7 +227,7 @@ impl Default for Tonemap {
             shoulder: Self::DEFAULT_SHOULDER,
             exposure: 1.0,
             vignette: 0.0,
-            vignette_radius: 0.75,
+            vignette_radius: 0.75, // design-lint: NDC falloff, not a corner radius.
             vignette_softness: 0.45,
             grain: 0.0,
             grain_size: 1.0,
