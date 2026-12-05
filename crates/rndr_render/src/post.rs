@@ -3,7 +3,7 @@
 //! Feature `capture` gates this module. The input is a
 //! [`crate::stage::StageFrame`] plus the sampleable linear depth from
 //! [`crate::stage::Stage::linear_depth`]. Every intermediate target is
-//! premultiplied linear `Rgba16Float`. Only [`PostChain::read`] encodes 8-bit
+//! premultiplied linear `Rgba16Float`. Only [`crate::post::PostChain::read`] encodes 8-bit
 //! sRGB.
 //!
 //! The order is fixed:
@@ -13,19 +13,19 @@
 //!    clamped to the longer side of the destination. Samples behind the
 //!    center pixel are rejected, so a background does not bleed onto a
 //!    nearer surface. Half resolution is off unless
-//!    [`DepthOfField::half_resolution`] is set: the gather then runs on a
+//!    [`crate::post::DepthOfField::half_resolution`] is set: the gather then runs on a
 //!    half-size target (the circle keeps the same size in UV) and a bilinear
 //!    upsample brings it back.
 //! 2. **Bloom.** A soft-knee threshold, then a half-resolution dual-filter
 //!    pyramid. The composite adds the bloom's rgb and keeps the base alpha.
 //! 3. **Subpixel mask.** An RGB stripe, aperture grille, or slot mask on the
-//!    output pixel grid. Off unless [`PostConfig::subpixel`] is set.
+//!    output pixel grid. Off unless [`crate::post::PostConfig::subpixel`] is set.
 //! 4. **Tonemap.** Uncharted 2 / Hable, with a configurable shoulder, then
 //!    vignette and grain. This is the last pass. Grain is an integer hash of
-//!    the pixel, the frame index, and [`Tonemap::seed`]. It does not read the
+//!    the pixel, the frame index, and [`crate::post::Tonemap::seed`]. It does not read the
 //!    wall clock.
 //!
-//! [`PostChain`] keeps its scratch targets, the bloom pyramid, and the
+//! [`crate::post::PostChain`] keeps its scratch targets, the bloom pyramid, and the
 //! half-resolution depth-of-field target. An unchanged size and pyramid does
 //! not allocate them again. [`crate::DEFAULT_CHANNEL_TOLERANCE`] is the usual
 //! limit when an sRGB readback is compared with another 8-bit image. The
@@ -132,7 +132,7 @@ impl Default for Bloom {
             threshold: 1.0,
             knee: 0.5,
             intensity: 0.5,
-            radius: 1.0, // design-lint: bloom radius in UV, not a UI corner
+            radius: 1.0, // design-lint: Bloom texel scale, not a corner radius.
             levels: Self::DEFAULT_LEVELS,
         }
     }
@@ -227,7 +227,7 @@ impl Default for Tonemap {
             shoulder: Self::DEFAULT_SHOULDER,
             exposure: 1.0,
             vignette: 0.0,
-            vignette_radius: 0.75, // design-lint: tonemap vignette radius, not a UI corner
+            vignette_radius: 0.75, // design-lint: NDC falloff, not a corner radius.
             vignette_softness: 0.45,
             grain: 0.0,
             grain_size: 1.0,

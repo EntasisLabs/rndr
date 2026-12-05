@@ -9,9 +9,9 @@
 //! Browser, media, and terminal views read wall time and operating-system
 //! resources. They are not deterministic under this clock.
 //!
-//! [`FrameSequence::render`] writes the headless export.
-//! [`FrameSequence::render_textures`] hands over the sampleable texture.
-//! [`FrameSequence::render_projected`] draws that texture with
+//! [`crate::sequence::FrameSequence::render`] writes the headless export.
+//! [`crate::sequence::FrameSequence::render_textures`] hands over the sampleable texture.
+//! [`crate::sequence::FrameSequence::render_projected`] draws that texture with
 //! [`crate::stage::Stage`] and then runs [`crate::post::PostChain`]. The UI
 //! target has no depth buffer. The stage pass does, and the post chain
 //! samples the resolved linear depth, not the multisampled hardware depth.
@@ -35,7 +35,7 @@
 //! sampleable texture. [`crate::sequence::FrameSequence::render_textures`]
 //! hands that texture to a [`crate::sequence::GpuFrameSink`].
 //! [`crate::FrameFormat::Linear16`] stores linear light; byte sinks encode it
-//! back to sRGB. The UI target has no depth buffer. [`FrameSequence::render_projected`]
+//! back to sRGB. The UI target has no depth buffer. [`crate::sequence::FrameSequence::render_projected`]
 //! is the path that projects it and runs the post chain. Grain in that chain
 //! is seeded from the frame index and the tonemap seed, not from the wall clock.
 
