@@ -29,10 +29,10 @@ use objc2_foundation::{
     NSURLSessionAuthChallengeDisposition, NSURL,
 };
 use objc2_web_kit::{
-    WKDownload, WKDownloadDelegate, WKDownloadRedirectPolicy, WKFrameInfo, WKNavigation,
-    WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate, WKNavigationResponse,
-    WKNavigationResponsePolicy, WKOpenPanelParameters, WKPermissionDecision, WKSecurityOrigin,
-    WKUIDelegate, WKWebView, WKWebViewConfiguration,
+    WKDownload, WKDownloadDelegate, WKDownloadRedirectPolicy, WKFindConfiguration, WKFindResult,
+    WKFrameInfo, WKNavigation, WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate,
+    WKNavigationResponse, WKNavigationResponsePolicy, WKOpenPanelParameters, WKPermissionDecision,
+    WKSecurityOrigin, WKUIDelegate, WKWebView, WKWebViewConfiguration,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
@@ -79,6 +79,7 @@ enum Note {
     File(FileInputIntent),
     Cancelled(IntentToken),
     NewWindow(String),
+    Found(String, bool),
 }
 
 struct DownloadSlot {
@@ -305,6 +306,34 @@ impl WebKit {
         Ok(())
     }
 
+    pub(crate) fn find(&self, text: &str, backwards: bool) -> Result<(), BrowserError> {
+        let config = unsafe { WKFindConfiguration::new() };
+        unsafe {
+            config.setBackwards(backwards);
+            config.setWraps(true);
+            config.setCaseSensitive(false);
+        }
+        let host = Rc::clone(&self.host);
+        let query = text.to_owned();
+        let done = RcBlock::new(move |result: std::ptr::NonNull<WKFindResult>| {
+            let found = unsafe { result.as_ref().matchFound() };
+            host.push(Note::Found(query.clone(), found));
+        });
+        unsafe {
+            self.web.findString_withConfiguration_completionHandler(
+                &NSString::from_str(text),
+                Some(&config),
+                &done,
+            )
+        };
+        Ok(())
+    }
+
+    pub(crate) fn set_zoom(&self, zoom: f64) -> Result<(), BrowserError> {
+        unsafe { self.web.setPageZoom(zoom as _) };
+        Ok(())
+    }
+
     pub(crate) fn stop(&self) {
         self.host.stop_requested.set(true);
         unsafe { self.web.stopLoading() };
@@ -383,6 +412,7 @@ impl WebKit {
                     }
                 }
                 Note::NewWindow(url) => contract.push(BrowserEvent::NewWindow { url }),
+                Note::Found(text, found) => contract.push(BrowserEvent::Found { text, found }),
             }
         }
     }

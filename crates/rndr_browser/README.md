@@ -158,25 +158,27 @@ system doing the thing. Headless tests do not move a cell.
 | macOS WKWebView | navigation, show, hide, logical client bounds | Implemented | **Unverified** |
 | macOS WKWebView | downloads and file input | Implemented | **Unverified** |
 | macOS WKWebView | new-window requests | Implemented | **Unverified** |
-| macOS WKWebView | find | Unsupported | Unsupported |
+| macOS WKWebView | find and page zoom | Implemented | **Unverified** |
 | macOS WKWebView | script | Unsupported | Unsupported |
 | WebView2 | navigation, show, hide, logical client bounds | Implemented | **Unverified** |
 | WebView2 | downloads and file input | Implemented | **Unverified** |
 | WebView2 | new-window requests | Unsupported | Unsupported |
-| WebView2 | find | Unsupported | Unsupported |
+| WebView2 | find and page zoom | Unsupported | Unsupported |
 | WebView2 | script | Unsupported | Unsupported |
 | WebKitGTK X11 | navigation, show, hide, logical client bounds | Implemented | **Unverified** |
 | WebKitGTK X11 | downloads and file input | Implemented | **Unverified** |
 | WebKitGTK Wayland | navigation, bounds, downloads, file input | Unsupported | Unsupported |
 | WebKitGTK | new-window requests | Unsupported | Unsupported |
-| WebKitGTK | find | Unsupported | Unsupported |
+| WebKitGTK | find and page zoom | Unsupported | Unsupported |
 | WebKitGTK | script | Unsupported | Unsupported |
 
 On macOS a link or script that asks for a new window, such as
 `target="_blank"`, makes no view: it is reported as `BrowserEvent::NewWindow`
 with the address, and the host chooses where to open it. WebView2 and
-WebKitGTK still ignore the request. Find and script stay unsupported until
-their own slices. WebView2 uses an
+WebKitGTK still ignore the request. On macOS the host can also ask WebKit to
+find text, answered by `BrowserEvent::Found`, and set the page zoom; the page
+runs no script for either. WebView2 and WebKitGTK report both as unsupported.
+Script stays unsupported until its own slice. WebView2 uses an
 already installed runtime. A missing runtime is an error. This crate does not
 download or bundle one. WebKitGTK on Wayland is unsupported: GTK and the host
 window are different Wayland clients, so the guest cannot be a child surface.

@@ -78,6 +78,14 @@ pub enum BrowserEvent {
         /// The address the page asked to open. Empty when it gave none.
         url: String,
     },
+    /// The answer to [`Browser::find`]: whether `text` was found. A match is
+    /// selected and scrolled into view by the page itself.
+    Found {
+        /// What was looked for.
+        text: String,
+        /// Something matched.
+        found: bool,
+    },
 }
 
 /// Opaque identity of a download or file-input intent.
@@ -151,6 +159,8 @@ pub(crate) enum ProbeEvent {
     Write(PathBuf),
     CancelDownload(IntentToken),
     Files(IntentToken, Option<Vec<PathBuf>>),
+    Find(String, bool),
+    Zoom(f64),
 }
 
 #[cfg(test)]
@@ -288,6 +298,28 @@ impl Browser {
             state.load = LoadOutcome::Stopped;
             self.contract.observe(state);
         }
+    }
+
+    /// Look for `text` in the page, after the current match or, with
+    /// `backwards`, before it, wrapping at either end and ignoring case. The
+    /// page selects and scrolls to a match; whether there was one arrives
+    /// later as [`BrowserEvent::Found`]. Empty text is refused.
+    pub fn find(&mut self, text: &str, backwards: bool) -> Result<(), BrowserError> {
+        if text.is_empty() {
+            return Err(BrowserError::Url);
+        }
+        self.engine.find(text, backwards)
+    }
+
+    /// Scale the page's content, `1.0` being its own size. Clamped to
+    /// `0.25..=5.0`; anything not finite is `1.0`.
+    pub fn set_zoom(&mut self, zoom: f64) -> Result<(), BrowserError> {
+        let zoom = if zoom.is_finite() {
+            zoom.clamp(0.25, 5.0)
+        } else {
+            1.0
+        };
+        self.engine.set_zoom(zoom)
     }
 
     /// Apply a pending rect, then return observations since the previous frame.
@@ -561,6 +593,64 @@ impl Engine {
             Self::WebView2(engine) => engine.reload(),
             #[cfg(target_os = "linux")]
             Self::WebKitGtk(engine) => engine.reload(),
+            #[cfg(not(any(
+                test,
+                target_os = "macos",
+                target_os = "windows",
+                target_os = "linux"
+            )))]
+            Self::Unavailable => Err(BrowserError::Unsupported {
+                backend: "WKWebView",
+            }),
+        }
+    }
+
+    fn find(&mut self, text: &str, backwards: bool) -> Result<(), BrowserError> {
+        match self {
+            #[cfg(test)]
+            Self::Detached(engine) => {
+                Probe::push(&engine.probe, ProbeEvent::Find(text.to_string(), backwards));
+                Ok(())
+            }
+            #[cfg(target_os = "macos")]
+            Self::WebKit(engine) => engine.find(text, backwards),
+            #[cfg(target_os = "windows")]
+            Self::WebView2(_) => Err(BrowserError::Unsupported {
+                backend: "WebView2",
+            }),
+            #[cfg(target_os = "linux")]
+            Self::WebKitGtk(_) => Err(BrowserError::Unsupported {
+                backend: "WebKitGTK",
+            }),
+            #[cfg(not(any(
+                test,
+                target_os = "macos",
+                target_os = "windows",
+                target_os = "linux"
+            )))]
+            Self::Unavailable => Err(BrowserError::Unsupported {
+                backend: "WKWebView",
+            }),
+        }
+    }
+
+    fn set_zoom(&mut self, zoom: f64) -> Result<(), BrowserError> {
+        match self {
+            #[cfg(test)]
+            Self::Detached(engine) => {
+                Probe::push(&engine.probe, ProbeEvent::Zoom(zoom));
+                Ok(())
+            }
+            #[cfg(target_os = "macos")]
+            Self::WebKit(engine) => engine.set_zoom(zoom),
+            #[cfg(target_os = "windows")]
+            Self::WebView2(_) => Err(BrowserError::Unsupported {
+                backend: "WebView2",
+            }),
+            #[cfg(target_os = "linux")]
+            Self::WebKitGtk(_) => Err(BrowserError::Unsupported {
+                backend: "WebKitGTK",
+            }),
             #[cfg(not(any(
                 test,
                 target_os = "macos",
@@ -1030,6 +1120,24 @@ mod tests {
     }
 
     #[test]
+    fn find_and_zoom_are_host_requests() {
+        let (mut browser, probe) = Browser::detached();
+        assert!(browser.find("", false).is_err());
+        browser.find("needle", true).unwrap();
+        browser.set_zoom(9.0).unwrap();
+        browser.set_zoom(f64::NAN).unwrap();
+        let events = probe.lock().unwrap().events.clone();
+        assert_eq!(
+            events,
+            [
+                ProbeEvent::Find("needle".into(), true),
+                ProbeEvent::Zoom(5.0),
+                ProbeEvent::Zoom(1.0),
+            ]
+        );
+    }
+
+    #[test]
     fn back_forward_reload_and_stop_are_host_requests() {
         let (mut browser, probe) = Browser::detached();
         browser.navigate("https://example.test/").unwrap();
@@ -1221,9 +1329,9 @@ mod tests {
         }));
         assert!(matrix.iter().any(|row| {
             row.backend == "macOS WKWebView"
-                && row.capability == "find"
-                && row.slice == SliceStatus::Unsupported
-                && row.native == NativeStatus::Unsupported
+                && row.capability == "find and page zoom"
+                && row.slice == SliceStatus::Implemented
+                && row.native == NativeStatus::Unverified
         }));
         assert!(matrix.iter().any(|row| {
             row.backend == "macOS WKWebView"
@@ -1238,7 +1346,7 @@ mod tests {
         }));
         assert!(matrix.iter().any(|row| {
             row.backend == "WebView2"
-                && row.capability == "find"
+                && row.capability == "find and page zoom"
                 && row.slice == SliceStatus::Unsupported
                 && row.native == NativeStatus::Unsupported
         }));
@@ -1260,7 +1368,7 @@ mod tests {
         }));
         assert!(matrix.iter().any(|row| {
             row.backend == "WebKitGTK"
-                && row.capability == "find"
+                && row.capability == "find and page zoom"
                 && row.slice == SliceStatus::Unsupported
         }));
         assert!(matrix.iter().all(|row| matches!(

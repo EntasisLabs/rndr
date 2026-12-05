@@ -17,9 +17,11 @@
 //!
 //! This slice implements macOS WKWebView, Windows WebView2, and Linux WebKitGTK
 //! on X11: show, hide, logical client-area bounds, navigation, and download and
-//! file-input intents. WebKitGTK on Wayland is unsupported. Find and script
-//! evaluation are unsupported. On macOS a request for a new window is
-//! reported as [`BrowserEvent::NewWindow`]; elsewhere it is ignored. See [`support_matrix`]. A headless test does not
+//! file-input intents. WebKitGTK on Wayland is unsupported, and so is script
+//! evaluation. On macOS a request for a new window is reported as
+//! [`BrowserEvent::NewWindow`], and the host can search the page
+//! ([`BrowserEvent::Found`]) and zoom it; elsewhere these are ignored or
+//! unsupported. See [`support_matrix`]. A headless test does not
 //! certify a platform. The native cells stay unverified until a session on that
 //! machine is recorded. See the crate README. A missing WebView2 runtime is
 //! [`BrowserError::RuntimeMissing`]. A missing GTK display is
@@ -223,9 +225,9 @@ const MATRIX: &[MatrixRow] = &[
     },
     MatrixRow {
         backend: "macOS WKWebView",
-        capability: "find",
-        slice: SliceStatus::Unsupported,
-        native: NativeStatus::Unsupported,
+        capability: "find and page zoom",
+        slice: SliceStatus::Implemented,
+        native: NativeStatus::Unverified,
     },
     MatrixRow {
         backend: "macOS WKWebView",
@@ -247,7 +249,7 @@ const MATRIX: &[MatrixRow] = &[
     },
     MatrixRow {
         backend: "WebView2",
-        capability: "find",
+        capability: "find and page zoom",
         slice: SliceStatus::Unsupported,
         native: NativeStatus::Unsupported,
     },
@@ -283,7 +285,7 @@ const MATRIX: &[MatrixRow] = &[
     },
     MatrixRow {
         backend: "WebKitGTK",
-        capability: "find",
+        capability: "find and page zoom",
         slice: SliceStatus::Unsupported,
         native: NativeStatus::Unsupported,
     },
@@ -298,7 +300,9 @@ const MATRIX: &[MatrixRow] = &[
 /// Backend matrix for this slice.
 ///
 /// macOS, WebView2, and WebKitGTK X11 navigation and intents are implemented
-/// and native-unverified. WebKitGTK Wayland, find, and script are unsupported.
+/// and native-unverified, as are macOS new-window requests, find and page
+/// zoom. WebKitGTK Wayland and script are unsupported, and so are find and
+/// zoom outside macOS.
 pub fn support_matrix() -> &'static [MatrixRow] {
     MATRIX
 }
