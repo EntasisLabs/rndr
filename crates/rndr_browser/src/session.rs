@@ -51,6 +51,9 @@ pub enum BrowserError {
     /// The page asked for a single file and the host supplied more than one.
     /// The intent stays open.
     FileCount,
+    /// Host overlay images were refused, or could not be made natively.
+    /// The previous images stay.
+    Overlay(&'static str),
 }
 
 /// What the host observes from [`Browser::frame`].
@@ -122,6 +125,9 @@ pub struct Browser {
     engine: Engine,
     /// Last visibility actually given to the engine. Pending rects do not change it.
     surface_shown: bool,
+    /// Host popup images over the page, and a count of their changes.
+    overlays: Vec<crate::OverlayBitmap>,
+    overlays_revision: u64,
 }
 
 enum Engine {
@@ -142,6 +148,8 @@ enum Engine {
 struct Detached {
     probe: Arc<Mutex<Probe>>,
     live: LiveDocument,
+    /// The overlay revision and visibility last applied.
+    overlays: Option<(u64, bool)>,
 }
 
 /// Records what the headless engine was asked to do. It is not a webview.
@@ -161,6 +169,8 @@ pub(crate) enum ProbeEvent {
     Files(IntentToken, Option<Vec<PathBuf>>),
     Find(String, bool),
     Zoom(f64),
+    /// Overlay images applied: how many, and whether shown.
+    Overlays(usize, bool),
 }
 
 #[cfg(test)]
@@ -191,6 +201,8 @@ impl Browser {
                 contract: Contract::new(),
                 engine: Engine::WebKit(engine),
                 surface_shown: false,
+                overlays: Vec::new(),
+                overlays_revision: 0,
             })
         }
         #[cfg(target_os = "windows")]
@@ -200,6 +212,8 @@ impl Browser {
                 contract: Contract::new(),
                 engine: Engine::WebView2(engine),
                 surface_shown: false,
+                overlays: Vec::new(),
+                overlays_revision: 0,
             })
         }
         #[cfg(target_os = "linux")]
@@ -209,6 +223,8 @@ impl Browser {
                 contract: Contract::new(),
                 engine: Engine::WebKitGtk(engine),
                 surface_shown: false,
+                overlays: Vec::new(),
+                overlays_revision: 0,
             })
         }
         #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
@@ -322,6 +338,34 @@ impl Browser {
         self.engine.set_zoom(zoom)
     }
 
+    /// Submit trusted host popup images, ordered back-to-front, to be drawn
+    /// above the page: menus, tooltips and the like, painted by the host.
+    ///
+    /// Images keep their alpha, so the page shows through rounded corners and
+    /// shadows. A pointer inside an image's `pointer_bounds` goes to the host's
+    /// own view, not the page; elsewhere the page gets it. The page never sees
+    /// the images. They apply on [`Self::frame`], show and hide with the page,
+    /// and an empty slice clears them. Admission is atomic and bounded by
+    /// [`crate::MAX_OVERLAY_BYTES`], [`crate::MAX_OVERLAYS`] and
+    /// [`crate::MAX_OVERLAY_SIDE`]; identical submissions are no-ops.
+    ///
+    /// macOS only: elsewhere a non-empty submission is
+    /// [`BrowserError::Unsupported`].
+    pub fn set_overlays(&mut self, overlays: &[crate::OverlayBitmap]) -> Result<(), BrowserError> {
+        crate::overlay::validate(overlays).map_err(|error| match error {
+            crate::ArtifactError::Overlay(reason) => BrowserError::Overlay(reason),
+            _ => BrowserError::Overlay("an image bound was refused"),
+        })?;
+        if !overlays.is_empty() {
+            self.engine.supports_overlays()?;
+        }
+        if self.overlays != overlays {
+            self.overlays = overlays.to_vec();
+            self.overlays_revision = self.overlays_revision.wrapping_add(1);
+        }
+        Ok(())
+    }
+
     /// Apply a pending rect, then return observations since the previous frame.
     ///
     /// Download and file-input intents appear here. An intent with no later
@@ -333,6 +377,10 @@ impl Browser {
             self.engine.apply(rect, visible);
             self.surface_shown = visible;
         }
+        // Popups follow the page: hidden with it, shown with it.
+        let shown = self.surface_shown && self.contract.surface_visible();
+        self.engine
+            .overlays(self.overlays_revision, &self.overlays, shown);
         self.engine.pull(&mut self.contract);
         if let Some(live) = self.engine.document() {
             if let Some(next) = reconcile(self.contract.navigation(), &live) {
@@ -443,8 +491,11 @@ impl Browser {
                     can_go_back: false,
                     can_go_forward: false,
                 },
+                overlays: None,
             }),
             surface_shown: false,
+            overlays: Vec::new(),
+            overlays_revision: 0,
         };
         (browser, probe)
     }
@@ -631,6 +682,52 @@ impl Engine {
             Self::Unavailable => Err(BrowserError::Unsupported {
                 backend: "WKWebView",
             }),
+        }
+    }
+
+    fn supports_overlays(&self) -> Result<(), BrowserError> {
+        match self {
+            #[cfg(test)]
+            Self::Detached(_) => Ok(()),
+            #[cfg(target_os = "macos")]
+            Self::WebKit(_) => Ok(()),
+            #[cfg(target_os = "windows")]
+            Self::WebView2(_) => Err(BrowserError::Unsupported {
+                backend: "WebView2",
+            }),
+            #[cfg(target_os = "linux")]
+            Self::WebKitGtk(_) => Err(BrowserError::Unsupported {
+                backend: "WebKitGTK",
+            }),
+            #[cfg(not(any(
+                test,
+                target_os = "macos",
+                target_os = "windows",
+                target_os = "linux"
+            )))]
+            Self::Unavailable => Err(BrowserError::Unsupported {
+                backend: "this target",
+            }),
+        }
+    }
+
+    /// Applies overlay images. Failures keep the images already shown.
+    fn overlays(&mut self, revision: u64, images: &[crate::OverlayBitmap], visible: bool) {
+        match self {
+            #[cfg(test)]
+            Self::Detached(engine) => {
+                // Nothing to record until the host has submitted images.
+                if revision > 0 && engine.overlays != Some((revision, visible)) {
+                    engine.overlays = Some((revision, visible));
+                    Probe::push(&engine.probe, ProbeEvent::Overlays(images.len(), visible));
+                }
+            }
+            #[cfg(target_os = "macos")]
+            Self::WebKit(engine) => engine.overlays(revision, images, visible),
+            #[allow(unreachable_patterns)]
+            _ => {
+                let _ = (revision, images, visible);
+            }
         }
     }
 
@@ -1117,6 +1214,49 @@ mod tests {
             other => panic!("navigation report, got {other:?}"),
         }
         assert!(browser.navigate("  ").is_err());
+    }
+
+    #[test]
+    fn overlays_follow_the_page_and_identical_ones_are_no_ops() {
+        let (mut browser, probe) = Browser::detached();
+        let image = |w: u32| crate::OverlayBitmap {
+            bounds: ClientRect::try_new(10.0, 10.0, w as f32, 4.0).unwrap(),
+            width: w,
+            height: 4,
+            rgba: vec![255; (w * 4 * 4) as usize],
+            pointer_bounds: None,
+        };
+        browser.set_overlays(&[image(8)]).unwrap();
+        browser.set_overlays(&[image(8)]).unwrap();
+        browser.frame();
+        browser
+            .set_bounds(ClientRect::try_new(0.0, 0.0, 100.0, 100.0).unwrap())
+            .unwrap();
+        browser.show();
+        browser.frame();
+        browser.frame();
+        browser.set_overlays(&[]).unwrap();
+        browser.frame();
+        let bad = crate::OverlayBitmap {
+            rgba: vec![0; 3],
+            ..image(8)
+        };
+        assert!(matches!(
+            browser.set_overlays(&[bad]),
+            Err(BrowserError::Overlay(_))
+        ));
+        let overlays: Vec<_> = probe_events(&probe)
+            .into_iter()
+            .filter(|e| matches!(e, ProbeEvent::Overlays(..)))
+            .collect();
+        assert_eq!(
+            overlays,
+            [
+                ProbeEvent::Overlays(1, false),
+                ProbeEvent::Overlays(1, true),
+                ProbeEvent::Overlays(0, true),
+            ]
+        );
     }
 
     #[test]

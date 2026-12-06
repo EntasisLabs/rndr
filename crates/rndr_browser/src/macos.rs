@@ -51,6 +51,8 @@ pub(crate) struct WebKit {
     /// Content view the host passed in. Its height converts top-left rects.
     pub(crate) parent: Retained<NSView>,
     host: Rc<HostInner>,
+    /// Host popup images above this view.
+    overlays: crate::macos_overlay::OverlayPlane,
     torn_down: bool,
 }
 
@@ -292,6 +294,7 @@ impl WebKit {
             delegate,
             parent: parent_view,
             host,
+            overlays: Default::default(),
             torn_down: false,
         })
     }
@@ -365,6 +368,19 @@ impl WebKit {
             )
         };
         Ok(())
+    }
+
+    /// Host popup images over the page, kept in front of it and placed in
+    /// the same top-left coordinates as the page.
+    pub(crate) fn overlays(
+        &mut self,
+        revision: u64,
+        images: &[crate::OverlayBitmap],
+        visible: bool,
+    ) {
+        // Admission happened in `set_overlays`; a native allocation failure
+        // leaves the images already shown.
+        let _ = self.overlays.apply(&self.parent, revision, images, visible);
     }
 
     pub(crate) fn set_zoom(&self, zoom: f64) -> Result<(), BrowserError> {
@@ -525,6 +541,7 @@ impl WebKit {
             unsafe { self.web.stopLoading() };
         }
         self.host.cancel_outstanding();
+        self.overlays.clear();
         let _delegate = &self.delegate;
         unsafe {
             self.web.setNavigationDelegate(None);

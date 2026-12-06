@@ -159,17 +159,20 @@ system doing the thing. Headless tests do not move a cell.
 | macOS WKWebView | downloads and file input | Implemented | **Unverified** |
 | macOS WKWebView | new-window requests | Implemented | **Unverified** |
 | macOS WKWebView | find and page zoom | Implemented | **Unverified** |
+| macOS WKWebView | host overlay images | Implemented | **Unverified** |
 | macOS WKWebView | script | Unsupported | Unsupported |
 | WebView2 | navigation, show, hide, logical client bounds | Implemented | **Unverified** |
 | WebView2 | downloads and file input | Implemented | **Unverified** |
 | WebView2 | new-window requests | Unsupported | Unsupported |
 | WebView2 | find and page zoom | Unsupported | Unsupported |
+| WebView2 | host overlay images | Unsupported | Unsupported |
 | WebView2 | script | Unsupported | Unsupported |
 | WebKitGTK X11 | navigation, show, hide, logical client bounds | Implemented | **Unverified** |
 | WebKitGTK X11 | downloads and file input | Implemented | **Unverified** |
 | WebKitGTK Wayland | navigation, bounds, downloads, file input | Unsupported | Unsupported |
 | WebKitGTK | new-window requests | Unsupported | Unsupported |
 | WebKitGTK | find and page zoom | Unsupported | Unsupported |
+| WebKitGTK | host overlay images | Unsupported | Unsupported |
 | WebKitGTK | script | Unsupported | Unsupported |
 
 On macOS a link or script that asks for a new window, such as
@@ -185,7 +188,14 @@ the Mac: WebKit's user agent ends `Version/<Safari version> Safari/605.1.15`,
 with the version read from Safari's bundle (18.0 if it can't be read). Without
 it some sites see an unknown browser and serve reduced pages. Nothing else is
 shared with Safari: cookies, sign-ins and storage stay this app's own.
-Artifact previews keep WebKit's plain user agent. WebView2 uses an
+Artifact previews keep WebKit's plain user agent.
+
+On macOS the host can also paint its own popups above a browsing page with
+`Browser::set_overlays`, as it can above an artifact preview: menus, tooltips
+or suggestions drawn by the host, kept as native images in front of the page.
+They keep their alpha, show and hide with the page, and send the pointer to the
+host only inside each image's `pointer_bounds`. The page never sees them.
+WebView2 and WebKitGTK report a non-empty submission as unsupported. WebView2 uses an
 already installed runtime. A missing runtime is an error. This crate does not
 download or bundle one. WebKitGTK on Wayland is unsupported: GTK and the host
 window are different Wayland clients, so the guest cannot be a child surface.

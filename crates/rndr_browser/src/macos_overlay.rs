@@ -1,4 +1,5 @@
-//! Trusted host alpha images in native siblings above the isolated WebKit view.
+//! Trusted host alpha images in native siblings above a WebKit view: an
+//! artifact preview's or an ordinary browsing view's.
 use crate::{ArtifactError, ClientRect, OverlayBitmap};
 use objc2::mutability::MainThreadOnly;
 use objc2::rc::Retained;

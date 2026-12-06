@@ -79,8 +79,8 @@ mod windows;
 pub use artifact::{ArtifactError, ArtifactPreview, ArtifactState, MAX_ARTIFACT_HTML_BYTES};
 mod overlay;
 pub use overlay::{OverlayBitmap, MAX_OVERLAYS, MAX_OVERLAY_BYTES, MAX_OVERLAY_SIDE};
-#[cfg(all(target_os = "macos", feature = "macos-private-webkit-artifacts"))]
-mod macos_artifact_overlay;
+#[cfg(target_os = "macos")]
+mod macos_overlay;
 pub use contract::{admit_client_rect, ClientRect, RectError};
 pub use session::{Browser, BrowserError, BrowserEvent, IntentToken};
 
@@ -231,6 +231,12 @@ const MATRIX: &[MatrixRow] = &[
     },
     MatrixRow {
         backend: "macOS WKWebView",
+        capability: "host overlay images",
+        slice: SliceStatus::Implemented,
+        native: NativeStatus::Unverified,
+    },
+    MatrixRow {
+        backend: "macOS WKWebView",
         capability: "script",
         slice: SliceStatus::Unsupported,
         native: NativeStatus::Unsupported,
@@ -250,6 +256,12 @@ const MATRIX: &[MatrixRow] = &[
     MatrixRow {
         backend: "WebView2",
         capability: "find and page zoom",
+        slice: SliceStatus::Unsupported,
+        native: NativeStatus::Unsupported,
+    },
+    MatrixRow {
+        backend: "WebView2",
+        capability: "host overlay images",
         slice: SliceStatus::Unsupported,
         native: NativeStatus::Unsupported,
     },
@@ -286,6 +298,12 @@ const MATRIX: &[MatrixRow] = &[
     MatrixRow {
         backend: "WebKitGTK",
         capability: "find and page zoom",
+        slice: SliceStatus::Unsupported,
+        native: NativeStatus::Unsupported,
+    },
+    MatrixRow {
+        backend: "WebKitGTK",
+        capability: "host overlay images",
         slice: SliceStatus::Unsupported,
         native: NativeStatus::Unsupported,
     },
@@ -340,6 +358,7 @@ impl fmt::Display for BrowserError {
             Self::IntentClosed => f.write_str("that intent was already answered or cancelled"),
             Self::Destination => f.write_str("the path was refused and nothing was written"),
             Self::FileCount => f.write_str("the file input asked for one path"),
+            Self::Overlay(reason) => write!(f, "host overlay refused: {reason}"),
         }
     }
 }
