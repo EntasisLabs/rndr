@@ -230,6 +230,7 @@ impl App {
     pub fn update(&mut self) {
         let timing = timing::start(&self.world);
         ensure_text_engine(&mut self.world);
+        crate::text::note_text_revision(&mut self.world);
         let scale = self
             .world
             .resource::<crate::Viewport>()

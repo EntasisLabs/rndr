@@ -63,8 +63,8 @@ use std::cell::RefCell;
 pub use affine::{bucket_scale, size_bucket, zoom_bucket, Affine, OUTLINE_PX};
 pub use display::{
     BackdropOp, Canvas, CanvasPainter, CanvasRegistry, ClipShape, Effect, EffectSlotOp, FillStyle,
-    FilterChain, FilterStep, GlyphOp, GlyphSprite, ImageOp, MaterialOp, Op, PathOp, Placed, Scene,
-    SceneLayer, StrokeStyle, SurfaceOp, TextSource,
+    FilterChain, FilterStep, GlyphOp, GlyphSprite, ImageOp, MaterialOp, Op, PathGradient, PathOp,
+    Placed, Scene, SceneLayer, StrokeStyle, SurfaceOp, TextSource,
 };
 pub use font::{atlas_r8, glyph_uv, solid_uv, ATLAS_H, ATLAS_W};
 pub use icons::{

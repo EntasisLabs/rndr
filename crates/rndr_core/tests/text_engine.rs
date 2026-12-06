@@ -364,3 +364,31 @@ fn alignment_shifts_a_finite_line_and_leaves_an_unwrapped_line() {
     let open = engine.layout("ab", &style, &[], f32::INFINITY);
     assert!(open.glyphs[0].x.abs() < 0.01);
 }
+
+#[test]
+fn the_text_revision_moves_when_the_engine_does() {
+    let mut app = App::new();
+    assert_eq!(
+        rndr_core::text_revision(app.world()),
+        0,
+        "nothing measured yet"
+    );
+    app.update();
+    let first = rndr_core::text_revision(app.world());
+    assert_ne!(first, 0);
+    app.update();
+    assert_eq!(
+        rndr_core::text_revision(app.world()),
+        first,
+        "the same engine keeps its revision"
+    );
+    // A real engine replacing the fallback, between frames as a host or a
+    // test harness does: what was measured before is out of date.
+    let replacement: Arc<dyn TextEngine> = Arc::new(BuiltinText::new());
+    app.world_mut().insert_resource(Arc::clone(&replacement));
+    app.update();
+    let second = rndr_core::text_revision(app.world());
+    assert!(second > first);
+    app.update();
+    assert_eq!(rndr_core::text_revision(app.world()), second);
+}

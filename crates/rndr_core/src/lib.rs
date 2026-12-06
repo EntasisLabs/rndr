@@ -356,8 +356,9 @@ pub use style::{
 };
 pub use tabs::{Hidden, Tab, TabPanel, Tabs};
 pub use text::{
-    ensure_text_engine, has_implicit_text_engine, style_for, style_of, text_engine, BuiltinText,
-    FontStyle, TextAlign, TextEngine, TextStyle, FONT_WEIGHT_BOLD, FONT_WEIGHT_REGULAR,
+    ensure_text_engine, has_implicit_text_engine, style_for, style_of, text_engine, text_revision,
+    BuiltinText, FontStyle, TextAlign, TextEngine, TextStyle, FONT_WEIGHT_BOLD,
+    FONT_WEIGHT_REGULAR,
 };
 pub use theme::{theme_of, Radius, Theme};
 pub use tray::{

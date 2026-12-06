@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Canvas paths take gradients. `Canvas::fill_gradient` and `Canvas::stroke_gradient` shade a path with a `PathGradient`, linear or radial, placed in the path's own units, with any number of `GradientStop`s. Each pair of stops is drawn as a band, as quad gradients are, in linear light, and with premultiplied alpha, so a stop fading to transparent keeps its hue. `FillStyle` and `StrokeStyle` gain a `gradient` field; a struct literal needs `gradient: None`, and `FillStyle` is no longer `Copy`. Every path vertex now carries its band, so path vertex data is three times its former size.
+- `text_revision` advances whenever the text engine is replaced or its fonts, fallbacks or atlas change. Labels already lay themselves out again; a size an application measured itself and kept can be kept with the revision and measured again once that differs, instead of holding a measurement from an engine installed later, such as the fallback a test harness replaces.
 - `rndr_view` projects a typed view tree onto `rndr_ui` widgets. The catalog document is `crates/rndr_view/catalog/v0.json` (`rndr-view/v0`). The crate does not depend on Grapheme. It stays `publish = false` until a release adds it to the upload order. See [crates/rndr_view/README.md](crates/rndr_view/README.md).
 
 ## 0.9.0
