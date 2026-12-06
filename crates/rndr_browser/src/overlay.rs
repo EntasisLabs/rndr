@@ -26,6 +26,29 @@ pub struct OverlayBitmap {
     /// None makes the bitmap completely pointer-transparent (e.g. a tooltip).
     /// Transparent shadow margins should not be included in this rectangle.
     pub pointer_bounds: Option<ClientRect>,
+    /// Optional frost under the image: what lies beneath is blurred before
+    /// the image is drawn over it. None draws the image straight over.
+    pub backdrop: Option<OverlayBackdrop>,
+}
+
+/// Blur at or above this many logical points shows a native backdrop fully.
+/// Native blurs have a fixed radius; a smaller blur fades it in instead.
+pub const FULL_FROST: f32 = 20.;
+
+/// Frost behind one host overlay, as the host's theme asks for it. The
+/// host keeps drawing its own fill in the image; the backdrop only blurs
+/// what is beneath, so a translucent fill reads as frosted glass.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OverlayBackdrop {
+    /// The frosted area in logical window client coordinates: usually the
+    /// popup's body, without its shadow.
+    pub bounds: ClientRect,
+    /// Corner radius of the frosted area, in logical points.
+    pub radius: f32,
+    /// Blur in logical points. Zero or less draws none; see [`FULL_FROST`].
+    pub blur: f32,
+    /// Whether the blur takes the dark system appearance for its own tint.
+    pub dark: bool,
 }
 
 pub(crate) fn validate(overlays: &[OverlayBitmap]) -> Result<(), ArtifactError> {
@@ -47,6 +70,13 @@ pub(crate) fn validate(overlays: &[OverlayBitmap]) -> Result<(), ArtifactError> 
         }
         if let Some(r) = o.pointer_bounds {
             admit_client_rect(r.x, r.y, r.width, r.height).map_err(ArtifactError::Rect)?;
+        }
+        if let Some(b) = o.backdrop {
+            let r = b.bounds;
+            admit_client_rect(r.x, r.y, r.width, r.height).map_err(ArtifactError::Rect)?;
+            if !b.radius.is_finite() || b.radius < 0. || !b.blur.is_finite() {
+                return Err(ArtifactError::Overlay("invalid overlay backdrop"));
+            }
         }
         let bytes = (o.width as usize)
             .checked_mul(o.height as usize)
@@ -74,6 +104,7 @@ mod tests {
             height: 2,
             rgba: vec![255; 16],
             pointer_bounds: None,
+            backdrop: None,
         }
     }
     #[test]
@@ -98,6 +129,32 @@ mod tests {
             height: 1.,
         });
         assert!(validate(&[o]).is_err());
+        let frost = OverlayBackdrop {
+            bounds: ClientRect::try_new(10., 20., 2., 2.).unwrap(),
+            radius: 8.,
+            blur: 20.,
+            dark: true,
+        };
+        let mut o = image();
+        o.backdrop = Some(frost);
+        assert!(validate(&[o.clone()]).is_ok());
+        for bad in [
+            OverlayBackdrop {
+                radius: f32::NAN,
+                ..frost
+            },
+            OverlayBackdrop {
+                radius: -1.,
+                ..frost
+            },
+            OverlayBackdrop {
+                blur: f32::INFINITY,
+                ..frost
+            },
+        ] {
+            o.backdrop = Some(bad);
+            assert!(validate(&[o.clone()]).is_err());
+        }
         let mut o = image();
         o.width = 2048;
         o.height = 2048;

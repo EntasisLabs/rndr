@@ -160,12 +160,14 @@ system doing the thing. Headless tests do not move a cell.
 | macOS WKWebView | new-window requests | Implemented | **Unverified** |
 | macOS WKWebView | find and page zoom | Implemented | **Unverified** |
 | macOS WKWebView | host overlay images | Implemented | **Unverified** |
+| macOS WKWebView | page focus reports | Implemented | **Unverified** |
 | macOS WKWebView | script | Unsupported | Unsupported |
 | WebView2 | navigation, show, hide, logical client bounds | Implemented | **Unverified** |
 | WebView2 | downloads and file input | Implemented | **Unverified** |
 | WebView2 | new-window requests | Unsupported | Unsupported |
 | WebView2 | find and page zoom | Unsupported | Unsupported |
 | WebView2 | host overlay images | Unsupported | Unsupported |
+| WebView2 | page focus reports | Unsupported | Unsupported |
 | WebView2 | script | Unsupported | Unsupported |
 | WebKitGTK X11 | navigation, show, hide, logical client bounds | Implemented | **Unverified** |
 | WebKitGTK X11 | downloads and file input | Implemented | **Unverified** |
@@ -173,6 +175,7 @@ system doing the thing. Headless tests do not move a cell.
 | WebKitGTK | new-window requests | Unsupported | Unsupported |
 | WebKitGTK | find and page zoom | Unsupported | Unsupported |
 | WebKitGTK | host overlay images | Unsupported | Unsupported |
+| WebKitGTK | page focus reports | Unsupported | Unsupported |
 | WebKitGTK | script | Unsupported | Unsupported |
 
 On macOS a link or script that asks for a new window, such as
@@ -195,6 +198,11 @@ On macOS the host can also paint its own popups above a browsing page with
 or suggestions drawn by the host, kept as native images in front of the page.
 They keep their alpha, show and hide with the page, and send the pointer to the
 host only inside each image's `pointer_bounds`. The page never sees them.
+An image's optional `backdrop` asks for frost: macOS puts a system blur of the
+page under that area, rounded to `radius`, in the dark or light appearance, and
+fades it in up to `FULL_FROST` points of `blur`. The host still draws its own
+fill in the image. `BrowserEvent::Focused` reports when the page takes the keys
+or gives them back, so a host can close what it had open over the page.
 WebView2 and WebKitGTK report a non-empty submission as unsupported. WebView2 uses an
 already installed runtime. A missing runtime is an error. This crate does not
 download or bundle one. WebKitGTK on Wayland is unsupported: GTK and the host

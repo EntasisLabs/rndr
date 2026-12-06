@@ -81,6 +81,10 @@ pub enum BrowserEvent {
         /// The address the page asked to open. Empty when it gave none.
         url: String,
     },
+    /// The page took the keys (`true`), as when it is clicked, or gave them
+    /// back (`false`). Reported when it changes, so the host can let go of
+    /// its own field and close what it had open over the page.
+    Focused(bool),
     /// The answer to [`Browser::find`]: whether `text` was found. A match is
     /// selected and scrolled into view by the page itself.
     Found {
@@ -1225,6 +1229,7 @@ mod tests {
             height: 4,
             rgba: vec![255; (w * 4 * 4) as usize],
             pointer_bounds: None,
+            backdrop: None,
         };
         browser.set_overlays(&[image(8)]).unwrap();
         browser.set_overlays(&[image(8)]).unwrap();

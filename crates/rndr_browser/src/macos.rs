@@ -53,6 +53,8 @@ pub(crate) struct WebKit {
     host: Rc<HostInner>,
     /// Host popup images above this view.
     overlays: crate::macos_overlay::OverlayPlane,
+    /// The page had the window's keys at the last pull.
+    focused: Cell<bool>,
     torn_down: bool,
 }
 
@@ -295,6 +297,7 @@ impl WebKit {
             parent: parent_view,
             host,
             overlays: Default::default(),
+            focused: Cell::new(false),
             torn_down: false,
         })
     }
@@ -469,6 +472,25 @@ impl WebKit {
                 Note::Found(text, found) => contract.push(BrowserEvent::Found { text, found }),
             }
         }
+        let focused = self.has_keys();
+        if focused != self.focused.replace(focused) {
+            contract.push(BrowserEvent::Focused(focused));
+        }
+    }
+
+    /// The window's first responder is this view or inside it.
+    fn has_keys(&self) -> bool {
+        let Some(responder) = (unsafe { self.web.window() }).and_then(|w| w.firstResponder())
+        else {
+            return false;
+        };
+        let is_view: bool = unsafe { msg_send![&*responder, isKindOfClass: NSView::class()] };
+        if !is_view {
+            return false;
+        }
+        // Safety: checked to be an NSView just above.
+        let view = unsafe { &*(Retained::as_ptr(&responder) as *const NSView) };
+        unsafe { view.isDescendantOf(&self.web) }
     }
 
     pub(crate) fn commit_download(

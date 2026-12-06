@@ -78,7 +78,9 @@ mod windows;
 
 pub use artifact::{ArtifactError, ArtifactPreview, ArtifactState, MAX_ARTIFACT_HTML_BYTES};
 mod overlay;
-pub use overlay::{OverlayBitmap, MAX_OVERLAYS, MAX_OVERLAY_BYTES, MAX_OVERLAY_SIDE};
+pub use overlay::{
+    OverlayBackdrop, OverlayBitmap, FULL_FROST, MAX_OVERLAYS, MAX_OVERLAY_BYTES, MAX_OVERLAY_SIDE,
+};
 #[cfg(target_os = "macos")]
 mod macos_overlay;
 pub use contract::{admit_client_rect, ClientRect, RectError};
@@ -237,6 +239,12 @@ const MATRIX: &[MatrixRow] = &[
     },
     MatrixRow {
         backend: "macOS WKWebView",
+        capability: "page focus reports",
+        slice: SliceStatus::Implemented,
+        native: NativeStatus::Unverified,
+    },
+    MatrixRow {
+        backend: "macOS WKWebView",
         capability: "script",
         slice: SliceStatus::Unsupported,
         native: NativeStatus::Unsupported,
@@ -262,6 +270,12 @@ const MATRIX: &[MatrixRow] = &[
     MatrixRow {
         backend: "WebView2",
         capability: "host overlay images",
+        slice: SliceStatus::Unsupported,
+        native: NativeStatus::Unsupported,
+    },
+    MatrixRow {
+        backend: "WebView2",
+        capability: "page focus reports",
         slice: SliceStatus::Unsupported,
         native: NativeStatus::Unsupported,
     },
@@ -304,6 +318,12 @@ const MATRIX: &[MatrixRow] = &[
     MatrixRow {
         backend: "WebKitGTK",
         capability: "host overlay images",
+        slice: SliceStatus::Unsupported,
+        native: NativeStatus::Unsupported,
+    },
+    MatrixRow {
+        backend: "WebKitGTK",
+        capability: "page focus reports",
         slice: SliceStatus::Unsupported,
         native: NativeStatus::Unsupported,
     },
