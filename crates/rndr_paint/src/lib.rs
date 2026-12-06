@@ -51,6 +51,7 @@ mod display;
 mod font;
 mod icon_svgs;
 mod icons;
+pub mod labels;
 mod latin;
 pub mod pan_zoom;
 mod path;
