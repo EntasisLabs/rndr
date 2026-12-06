@@ -89,6 +89,7 @@ pub mod post;
 /// Opt-in deterministic frame sequences. No window.
 #[cfg(feature = "capture")]
 pub mod sequence;
+mod shader_effect;
 /// Opt-in projective stage. Draws captured frames as textured quads.
 #[cfg(feature = "capture")]
 pub mod stage;
@@ -186,6 +187,7 @@ pub use notify::{
 pub use optical_material::{
     OpticalMaterialEffect, OpticalResourceStats, OpticalScene, SharedOpticalScene,
 };
+pub use shader_effect::{InputType, Inputs, ShaderEffect, Value, Values};
 pub use startup::{device_init_plan, DeviceInit, StartupTrace};
 pub use wgpu;
 

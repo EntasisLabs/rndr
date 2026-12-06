@@ -54,6 +54,19 @@ pub enum Op {
     Backdrop(BackdropOp),
     /// Dielectric surface from a regular layout node with [`rndr_core::Material`].
     Material(MaterialOp),
+    /// Triangles shaded from a colour at each corner.
+    Triangles(TrianglesOp),
+}
+
+/// Triangles with a colour at each corner, blended across each face.
+#[derive(Clone, Debug)]
+pub struct TrianglesOp {
+    /// Corners in local units.
+    pub points: Arc<[[f32; 2]]>,
+    /// sRGB with straight alpha, one for each of [`Self::points`].
+    pub colors: Arc<[Color]>,
+    /// Three indices into [`Self::points`] for each triangle.
+    pub indices: Arc<[u32]>,
 }
 
 /// A material surface projected in screen-space logical points.
@@ -612,6 +625,26 @@ impl Canvas {
                 stroke,
                 gradient: Some(Arc::new(gradient)),
             }),
+        }));
+    }
+
+    /// Draw triangles shaded from a colour at each corner: every three of
+    /// `indices` name one triangle's corners in `points`, and `colors` gives
+    /// each point its colour. Colours blend across a face in linear light,
+    /// premultiplied, as gradients do, so a corner fading out keeps its hue.
+    /// Triangles that share points share their colours, so a mesh shades
+    /// smoothly from face to face, as a lit solid does.
+    ///
+    /// Nothing is drawn unless there is a colour for every point. An index
+    /// past the points, or a last triangle missing a corner, is skipped.
+    pub fn triangles(&mut self, points: &[[f32; 2]], colors: &[Color], indices: &[u32]) {
+        if points.len() != colors.len() || indices.len() < 3 {
+            return;
+        }
+        self.scene.commands.push(Op::Triangles(TrianglesOp {
+            points: Arc::from(points),
+            colors: Arc::from(colors),
+            indices: Arc::from(indices),
         }));
     }
 

@@ -22,7 +22,7 @@ use std::{
 use rndr_core::{Color, World};
 use rndr_paint::{
     Affine, ClipShape, Effect, FillRule, FillStyle, Frame, ImageOp, Mesh, MeshCache, Op, Path,
-    PathGradient, PathOp, Quad, SceneLayer, TextSource, OUTLINE_PX,
+    PathGradient, PathOp, Quad, SceneLayer, TextSource, TrianglesOp, OUTLINE_PX,
 };
 
 use crate::color::color_for_surface;
@@ -54,7 +54,8 @@ struct Vin {
     @location(2) to: vec4<f32>,
     // xy: where the vertex sits along the gradient; zw: the band's range.
     @location(3) along: vec4<f32>,
-    // x: 0 solid, 1 linear, 2 radial; y, z: extend below, above the range.
+    // x: 0 solid, 1 linear, 2 radial, 3 per corner; y, z: extend below,
+    // above the range.
     @location(4) band: vec4<f32>,
 }
 struct Vout {
@@ -80,6 +81,11 @@ fn vs(in: Vin) -> Vout {
 fn fs(in: Vout) -> @location(0) vec4<f32> {
     if (in.band.x < 0.5) {
         return in.color;
+    }
+    // Corners shaded each their own colour, premultiplied.
+    if (in.band.x > 2.5) {
+        let a = in.color.a;
+        return vec4<f32>(select(vec3<f32>(0.0), in.color.rgb / a, a > 1e-6), a);
     }
     // A linear position interpolates exactly; a radial one is the distance
     // from the centre, whose offset interpolates exactly.
@@ -973,6 +979,13 @@ impl SceneGpu {
                     index = if end < ops.len() { end + 1 } else { end };
                 }
                 Op::PopLayer => index += 1,
+                Op::Triangles(triangles) => {
+                    let bytes = self.triangle_bytes(triangles, current, scale);
+                    if !bytes.is_empty() {
+                        out.push(Drawn::Paths(bytes));
+                    }
+                    index += 1;
+                }
                 Op::Path(path) => {
                     let bytes = self.path_bytes(path, current, scale);
                     if !bytes.is_empty() {
@@ -1114,6 +1127,31 @@ impl SceneGpu {
             let mesh = self.meshes.stroke(&op.path, &stroke.stroke, tess_scale);
             for shade in shades(stroke.color, stroke.gradient.as_deref(), self.format) {
                 write_mesh(&mut bytes, &mesh, affine, scale, shade);
+            }
+        }
+        bytes
+    }
+
+    /// Path vertices for triangles shaded per corner: premultiplied, so
+    /// the rasterizer blends them as a gradient band does.
+    fn triangle_bytes(&self, op: &TrianglesOp, affine: Affine, scale: f32) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        for tri in op.indices.as_chunks::<3>().0 {
+            let corners = tri.map(|i| {
+                let i = i as usize;
+                Some((*op.points.get(i)?, *op.colors.get(i)?))
+            });
+            let [Some(a), Some(b), Some(c)] = corners else {
+                continue;
+            };
+            for (point, color) in [a, b, c] {
+                let [r, g, b, alpha] = color_for_surface(color, self.format);
+                let mapped = affine.transform_point(point);
+                push_f32(&mut bytes, &[mapped[0] * scale, mapped[1] * scale]);
+                push_f32(&mut bytes, &[r * alpha, g * alpha, b * alpha, alpha]);
+                push_f32(&mut bytes, &[0.0; 4]);
+                push_f32(&mut bytes, &[0.0; 4]);
+                push_f32(&mut bytes, &[3.0, 0.0, 0.0, 0.0]);
             }
         }
         bytes
