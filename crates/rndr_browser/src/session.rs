@@ -51,6 +51,9 @@ pub enum BrowserError {
     /// The page asked for a single file and the host supplied more than one.
     /// The intent stays open.
     FileCount,
+    /// Host overlay images were refused, or could not be made natively.
+    /// The previous images stay.
+    Overlay(&'static str),
 }
 
 /// What the host observes from [`Browser::frame`].
@@ -70,6 +73,25 @@ pub enum BrowserEvent {
     IntentCancelled {
         /// The intent that is now closed.
         token: IntentToken,
+    },
+    /// A link or script asked for a new window, such as `target="_blank"`.
+    /// No view was made and nothing was loaded: the host decides whether and
+    /// where to open `url`. The URL is a report, as in [`NavigationState`].
+    NewWindow {
+        /// The address the page asked to open. Empty when it gave none.
+        url: String,
+    },
+    /// The page took the keys (`true`), as when it is clicked, or gave them
+    /// back (`false`). Reported when it changes, so the host can let go of
+    /// its own field and close what it had open over the page.
+    Focused(bool),
+    /// The answer to [`Browser::find`]: whether `text` was found. A match is
+    /// selected and scrolled into view by the page itself.
+    Found {
+        /// What was looked for.
+        text: String,
+        /// Something matched.
+        found: bool,
     },
 }
 
@@ -107,6 +129,9 @@ pub struct Browser {
     engine: Engine,
     /// Last visibility actually given to the engine. Pending rects do not change it.
     surface_shown: bool,
+    /// Host popup images over the page, and a count of their changes.
+    overlays: Vec<crate::OverlayBitmap>,
+    overlays_revision: u64,
 }
 
 enum Engine {
@@ -127,6 +152,8 @@ enum Engine {
 struct Detached {
     probe: Arc<Mutex<Probe>>,
     live: LiveDocument,
+    /// The overlay revision and visibility last applied.
+    overlays: Option<(u64, bool)>,
 }
 
 /// Records what the headless engine was asked to do. It is not a webview.
@@ -144,6 +171,10 @@ pub(crate) enum ProbeEvent {
     Write(PathBuf),
     CancelDownload(IntentToken),
     Files(IntentToken, Option<Vec<PathBuf>>),
+    Find(String, bool),
+    Zoom(f64),
+    /// Overlay images applied: how many, and whether shown.
+    Overlays(usize, bool),
 }
 
 #[cfg(test)]
@@ -174,6 +205,8 @@ impl Browser {
                 contract: Contract::new(),
                 engine: Engine::WebKit(engine),
                 surface_shown: false,
+                overlays: Vec::new(),
+                overlays_revision: 0,
             })
         }
         #[cfg(target_os = "windows")]
@@ -183,6 +216,8 @@ impl Browser {
                 contract: Contract::new(),
                 engine: Engine::WebView2(engine),
                 surface_shown: false,
+                overlays: Vec::new(),
+                overlays_revision: 0,
             })
         }
         #[cfg(target_os = "linux")]
@@ -192,6 +227,8 @@ impl Browser {
                 contract: Contract::new(),
                 engine: Engine::WebKitGtk(engine),
                 surface_shown: false,
+                overlays: Vec::new(),
+                overlays_revision: 0,
             })
         }
         #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
@@ -283,6 +320,56 @@ impl Browser {
         }
     }
 
+    /// Look for `text` in the page, after the current match or, with
+    /// `backwards`, before it, wrapping at either end and ignoring case. The
+    /// page selects and scrolls to a match; whether there was one arrives
+    /// later as [`BrowserEvent::Found`]. Empty text is refused.
+    pub fn find(&mut self, text: &str, backwards: bool) -> Result<(), BrowserError> {
+        if text.is_empty() {
+            return Err(BrowserError::Url);
+        }
+        self.engine.find(text, backwards)
+    }
+
+    /// Scale the page's content, `1.0` being its own size. Clamped to
+    /// `0.25..=5.0`; anything not finite is `1.0`.
+    pub fn set_zoom(&mut self, zoom: f64) -> Result<(), BrowserError> {
+        let zoom = if zoom.is_finite() {
+            zoom.clamp(0.25, 5.0)
+        } else {
+            1.0
+        };
+        self.engine.set_zoom(zoom)
+    }
+
+    /// Submit trusted host popup images, ordered back-to-front, to be drawn
+    /// above the page: menus, tooltips and the like, painted by the host.
+    ///
+    /// Images keep their alpha, so the page shows through rounded corners and
+    /// shadows. A pointer inside an image's `pointer_bounds` goes to the host's
+    /// own view, not the page; elsewhere the page gets it. The page never sees
+    /// the images. They apply on [`Self::frame`], show and hide with the page,
+    /// and an empty slice clears them. Admission is atomic and bounded by
+    /// [`crate::MAX_OVERLAY_BYTES`], [`crate::MAX_OVERLAYS`] and
+    /// [`crate::MAX_OVERLAY_SIDE`]; identical submissions are no-ops.
+    ///
+    /// macOS only: elsewhere a non-empty submission is
+    /// [`BrowserError::Unsupported`].
+    pub fn set_overlays(&mut self, overlays: &[crate::OverlayBitmap]) -> Result<(), BrowserError> {
+        crate::overlay::validate(overlays).map_err(|error| match error {
+            crate::ArtifactError::Overlay(reason) => BrowserError::Overlay(reason),
+            _ => BrowserError::Overlay("an image bound was refused"),
+        })?;
+        if !overlays.is_empty() {
+            self.engine.supports_overlays()?;
+        }
+        if self.overlays != overlays {
+            self.overlays = overlays.to_vec();
+            self.overlays_revision = self.overlays_revision.wrapping_add(1);
+        }
+        Ok(())
+    }
+
     /// Apply a pending rect, then return observations since the previous frame.
     ///
     /// Download and file-input intents appear here. An intent with no later
@@ -294,6 +381,10 @@ impl Browser {
             self.engine.apply(rect, visible);
             self.surface_shown = visible;
         }
+        // Popups follow the page: hidden with it, shown with it.
+        let shown = self.surface_shown && self.contract.surface_visible();
+        self.engine
+            .overlays(self.overlays_revision, &self.overlays, shown);
         self.engine.pull(&mut self.contract);
         if let Some(live) = self.engine.document() {
             if let Some(next) = reconcile(self.contract.navigation(), &live) {
@@ -404,8 +495,11 @@ impl Browser {
                     can_go_back: false,
                     can_go_forward: false,
                 },
+                overlays: None,
             }),
             surface_shown: false,
+            overlays: Vec::new(),
+            overlays_revision: 0,
         };
         (browser, probe)
     }
@@ -554,6 +648,116 @@ impl Engine {
             Self::WebView2(engine) => engine.reload(),
             #[cfg(target_os = "linux")]
             Self::WebKitGtk(engine) => engine.reload(),
+            #[cfg(not(any(
+                test,
+                target_os = "macos",
+                target_os = "windows",
+                target_os = "linux"
+            )))]
+            Self::Unavailable => Err(BrowserError::Unsupported {
+                backend: "WKWebView",
+            }),
+        }
+    }
+
+    fn find(&mut self, text: &str, backwards: bool) -> Result<(), BrowserError> {
+        // Only the macOS backend and detached test engine use this input.
+        #[cfg(not(any(test, target_os = "macos")))]
+        let _ = (text, backwards);
+        match self {
+            #[cfg(test)]
+            Self::Detached(engine) => {
+                Probe::push(&engine.probe, ProbeEvent::Find(text.to_string(), backwards));
+                Ok(())
+            }
+            #[cfg(target_os = "macos")]
+            Self::WebKit(engine) => engine.find(text, backwards),
+            #[cfg(target_os = "windows")]
+            Self::WebView2(_) => Err(BrowserError::Unsupported {
+                backend: "WebView2",
+            }),
+            #[cfg(target_os = "linux")]
+            Self::WebKitGtk(_) => Err(BrowserError::Unsupported {
+                backend: "WebKitGTK",
+            }),
+            #[cfg(not(any(
+                test,
+                target_os = "macos",
+                target_os = "windows",
+                target_os = "linux"
+            )))]
+            Self::Unavailable => Err(BrowserError::Unsupported {
+                backend: "WKWebView",
+            }),
+        }
+    }
+
+    fn supports_overlays(&self) -> Result<(), BrowserError> {
+        match self {
+            #[cfg(test)]
+            Self::Detached(_) => Ok(()),
+            #[cfg(target_os = "macos")]
+            Self::WebKit(_) => Ok(()),
+            #[cfg(target_os = "windows")]
+            Self::WebView2(_) => Err(BrowserError::Unsupported {
+                backend: "WebView2",
+            }),
+            #[cfg(target_os = "linux")]
+            Self::WebKitGtk(_) => Err(BrowserError::Unsupported {
+                backend: "WebKitGTK",
+            }),
+            #[cfg(not(any(
+                test,
+                target_os = "macos",
+                target_os = "windows",
+                target_os = "linux"
+            )))]
+            Self::Unavailable => Err(BrowserError::Unsupported {
+                backend: "this target",
+            }),
+        }
+    }
+
+    /// Applies overlay images. Failures keep the images already shown.
+    fn overlays(&mut self, revision: u64, images: &[crate::OverlayBitmap], visible: bool) {
+        match self {
+            #[cfg(test)]
+            Self::Detached(engine) => {
+                // Nothing to record until the host has submitted images.
+                if revision > 0 && engine.overlays != Some((revision, visible)) {
+                    engine.overlays = Some((revision, visible));
+                    Probe::push(&engine.probe, ProbeEvent::Overlays(images.len(), visible));
+                }
+            }
+            #[cfg(target_os = "macos")]
+            Self::WebKit(engine) => engine.overlays(revision, images, visible),
+            #[allow(unreachable_patterns)]
+            _ => {
+                let _ = (revision, images, visible);
+            }
+        }
+    }
+
+    fn set_zoom(&mut self, zoom: f64) -> Result<(), BrowserError> {
+        // Only the macOS backend and detached test engine use this input.
+        #[cfg(not(any(test, target_os = "macos")))]
+        let _ = zoom;
+        match self {
+            #[cfg(test)]
+            Self::Detached(engine) => {
+                Probe::push(&engine.probe, ProbeEvent::Zoom(zoom));
+                Ok(())
+            }
+            #[cfg(target_os = "macos")]
+            Self::WebKit(engine) => engine.set_zoom(zoom),
+            #[cfg(target_os = "windows")]
+            Self::WebView2(_) => Err(BrowserError::Unsupported {
+                backend: "WebView2",
+            }),
+            #[cfg(target_os = "linux")]
+            Self::WebKitGtk(_) => Err(BrowserError::Unsupported {
+                backend: "WebKitGTK",
+            }),
             #[cfg(not(any(
                 test,
                 target_os = "macos",
@@ -1023,6 +1227,68 @@ mod tests {
     }
 
     #[test]
+    fn overlays_follow_the_page_and_identical_ones_are_no_ops() {
+        let (mut browser, probe) = Browser::detached();
+        let image = |w: u32| crate::OverlayBitmap {
+            bounds: ClientRect::try_new(10.0, 10.0, w as f32, 4.0).unwrap(),
+            width: w,
+            height: 4,
+            rgba: vec![255; (w * 4 * 4) as usize],
+            pointer_bounds: None,
+            backdrop: None,
+        };
+        browser.set_overlays(&[image(8)]).unwrap();
+        browser.set_overlays(&[image(8)]).unwrap();
+        browser.frame();
+        browser
+            .set_bounds(ClientRect::try_new(0.0, 0.0, 100.0, 100.0).unwrap())
+            .unwrap();
+        browser.show();
+        browser.frame();
+        browser.frame();
+        browser.set_overlays(&[]).unwrap();
+        browser.frame();
+        let bad = crate::OverlayBitmap {
+            rgba: vec![0; 3],
+            ..image(8)
+        };
+        assert!(matches!(
+            browser.set_overlays(&[bad]),
+            Err(BrowserError::Overlay(_))
+        ));
+        let overlays: Vec<_> = probe_events(&probe)
+            .into_iter()
+            .filter(|e| matches!(e, ProbeEvent::Overlays(..)))
+            .collect();
+        assert_eq!(
+            overlays,
+            [
+                ProbeEvent::Overlays(1, false),
+                ProbeEvent::Overlays(1, true),
+                ProbeEvent::Overlays(0, true),
+            ]
+        );
+    }
+
+    #[test]
+    fn find_and_zoom_are_host_requests() {
+        let (mut browser, probe) = Browser::detached();
+        assert!(browser.find("", false).is_err());
+        browser.find("needle", true).unwrap();
+        browser.set_zoom(9.0).unwrap();
+        browser.set_zoom(f64::NAN).unwrap();
+        let events = probe.lock().unwrap().events.clone();
+        assert_eq!(
+            events,
+            [
+                ProbeEvent::Find("needle".into(), true),
+                ProbeEvent::Zoom(5.0),
+                ProbeEvent::Zoom(1.0),
+            ]
+        );
+    }
+
+    #[test]
     fn back_forward_reload_and_stop_are_host_requests() {
         let (mut browser, probe) = Browser::detached();
         browser.navigate("https://example.test/").unwrap();
@@ -1214,9 +1480,9 @@ mod tests {
         }));
         assert!(matrix.iter().any(|row| {
             row.backend == "macOS WKWebView"
-                && row.capability == "find"
-                && row.slice == SliceStatus::Unsupported
-                && row.native == NativeStatus::Unsupported
+                && row.capability == "find and page zoom"
+                && row.slice == SliceStatus::Implemented
+                && row.native == NativeStatus::Unverified
         }));
         assert!(matrix.iter().any(|row| {
             row.backend == "macOS WKWebView"
@@ -1231,7 +1497,7 @@ mod tests {
         }));
         assert!(matrix.iter().any(|row| {
             row.backend == "WebView2"
-                && row.capability == "find"
+                && row.capability == "find and page zoom"
                 && row.slice == SliceStatus::Unsupported
                 && row.native == NativeStatus::Unsupported
         }));
@@ -1253,7 +1519,7 @@ mod tests {
         }));
         assert!(matrix.iter().any(|row| {
             row.backend == "WebKitGTK"
-                && row.capability == "find"
+                && row.capability == "find and page zoom"
                 && row.slice == SliceStatus::Unsupported
         }));
         assert!(matrix.iter().all(|row| matches!(

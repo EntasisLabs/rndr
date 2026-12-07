@@ -9,8 +9,6 @@ description = "Force-directed node-link graphs laid out headlessly and painted w
 readme = "README.md"
 keywords = ["graph", "network", "force-directed", "visualization", "gui"]
 categories = ["visualization", "gui", "graphics"]
-# Not yet in the release set; see the README.
-publish = false
 
 [dependencies]
 rndr_core = { workspace = true }

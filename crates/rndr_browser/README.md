@@ -157,20 +157,55 @@ system doing the thing. Headless tests do not move a cell.
 | --- | --- | --- | --- |
 | macOS WKWebView | navigation, show, hide, logical client bounds | Implemented | **Unverified** |
 | macOS WKWebView | downloads and file input | Implemented | **Unverified** |
-| macOS WKWebView | find | Unsupported | Unsupported |
+| macOS WKWebView | new-window requests | Implemented | **Unverified** |
+| macOS WKWebView | find and page zoom | Implemented | **Unverified** |
+| macOS WKWebView | host overlay images | Implemented | **Unverified** |
+| macOS WKWebView | page focus reports | Implemented | **Unverified** |
 | macOS WKWebView | script | Unsupported | Unsupported |
 | WebView2 | navigation, show, hide, logical client bounds | Implemented | **Unverified** |
 | WebView2 | downloads and file input | Implemented | **Unverified** |
-| WebView2 | find | Unsupported | Unsupported |
+| WebView2 | new-window requests | Unsupported | Unsupported |
+| WebView2 | find and page zoom | Unsupported | Unsupported |
+| WebView2 | host overlay images | Unsupported | Unsupported |
+| WebView2 | page focus reports | Unsupported | Unsupported |
 | WebView2 | script | Unsupported | Unsupported |
 | WebKitGTK X11 | navigation, show, hide, logical client bounds | Implemented | **Unverified** |
 | WebKitGTK X11 | downloads and file input | Implemented | **Unverified** |
 | WebKitGTK Wayland | navigation, bounds, downloads, file input | Unsupported | Unsupported |
-| WebKitGTK | find | Unsupported | Unsupported |
+| WebKitGTK | new-window requests | Unsupported | Unsupported |
+| WebKitGTK | find and page zoom | Unsupported | Unsupported |
+| WebKitGTK | host overlay images | Unsupported | Unsupported |
+| WebKitGTK | page focus reports | Unsupported | Unsupported |
 | WebKitGTK | script | Unsupported | Unsupported |
 
-Find and script stay unsupported until their own slices. WebView2 uses an
-already installed runtime. A missing runtime is an error. This crate does not
+On macOS a link or script that asks for a new window, such as
+`target="_blank"`, makes no view: it is reported as `BrowserEvent::NewWindow`
+with the address, and the host chooses where to open it. WebView2 and
+WebKitGTK still ignore the request. On macOS the host can also ask WebKit to
+find text, answered by `BrowserEvent::Found`, and set the page zoom; the page
+runs no script for either. WebView2 and WebKitGTK report both as unsupported.
+Script stays unsupported until its own slice.
+
+On macOS an ordinary browsing view presents itself as the Safari installed on
+the Mac: WebKit's user agent ends `Version/<Safari version> Safari/605.1.15`,
+with the version read from Safari's bundle (18.0 if it can't be read). Without
+it some sites see an unknown browser and serve reduced pages. Nothing else is
+shared with Safari: cookies, sign-ins and storage stay this app's own.
+Artifact previews keep WebKit's plain user agent.
+
+On macOS the host can also paint its own popups above a browsing page with
+`Browser::set_overlays`, as it can above an artifact preview: menus, tooltips
+or suggestions drawn by the host, kept as native images in front of the page.
+They keep their alpha, show and hide with the page, and send the pointer to the
+host only inside each image's `pointer_bounds`. The page never sees them.
+An image's optional `backdrop` asks for frost: macOS puts a system blur of the
+page under that area, rounded to `radius`, in the dark or light appearance, and
+fades it in up to `FULL_FROST` points of `blur`. The host still draws its own
+fill in the image. `BrowserEvent::Focused` reports when the page takes the keys
+or gives them back, so a host can close what it had open over the page.
+WebView2 and WebKitGTK report a non-empty overlay submission as unsupported.
+
+WebView2 uses an already installed runtime. A missing runtime is an error. This crate does not
 download or bundle one. WebKitGTK on Wayland is unsupported: GTK and the host
 window are different Wayland clients, so the guest cannot be a child surface.
 A missing GTK display is an error.

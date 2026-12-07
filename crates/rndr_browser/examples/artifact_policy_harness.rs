@@ -583,6 +583,7 @@ mod macos {
             height: 2,
             rgba: [220, 50, 100, 128].repeat(4),
             pointer_bounds: None,
+            backdrop: None,
         };
         preview
             .set_overlays(std::slice::from_ref(&overlay))

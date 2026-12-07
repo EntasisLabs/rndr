@@ -36,6 +36,9 @@
 //! [`scroll_to`] glides a [`Scroll`](crate::Scroll) port; [`ScrollPhysics`] adds fling and
 //! rubber-banding to pointer drags.
 //!
+//! [`animate_value`] animates a number of the application's own, named by a
+//! key rather than an entity, for what a painter draws itself.
+//!
 //! [`MotionSettings`] turns on reduced motion (offsets, scale, and rotation
 //! jump; opacity takes a short fade) and scales motion time.
 //!
@@ -65,6 +68,7 @@ mod scroll;
 mod sequence;
 mod stagger;
 mod track;
+mod values;
 mod velocity;
 
 use std::time::Duration;
@@ -83,6 +87,7 @@ pub use sequence::{
 };
 pub use stagger::{stagger_animate, stagger_enter, stagger_exit, Stagger, StaggerFrom};
 use track::{Eps, Lane};
+pub use values::{animate_value, forget_value, set_value, value_of};
 pub use velocity::VelocityTracker;
 
 use crate::compose::{BackdropBlur, Blur, Opacity, Transform};
@@ -1161,6 +1166,7 @@ pub(crate) fn step(world: &mut World) {
         present_size(world, entity, grow);
     }
     let scrolling = scroll::moving(world);
+    let active = active + values::step(world, now);
     if let Some(clock) = world.resource_mut::<MotionClock>() {
         clock.active = active;
         clock.scrolling = scrolling;

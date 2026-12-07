@@ -237,3 +237,51 @@ fn animated_effect_slots_keep_frames_coming_while_shown() {
     app.world_mut().insert(slot, rndr_core::Hidden);
     assert!(!rndr_core::effects_animating(app.world()));
 }
+
+#[test]
+fn a_value_of_its_own_glides_keeps_frames_coming_and_jumps_when_reduced() {
+    let mut sim = Sim::new();
+    sim.update();
+    let ease = Anim::new(Curve::tween(0.2, Easing::Linear));
+    // Named for the first time, it starts where it's told: nothing animates
+    // on first mount.
+    motion::animate_value(sim.world(), ("lift", 7), 1.0, ease);
+    assert_eq!(motion::value_of(sim.world(), ("lift", 7)), Some(1.0));
+    assert_eq!(motion::value_of(sim.world(), ("lift", 8)), None);
+    step(&mut sim, 16);
+    assert!(!motion::animating(sim.world()));
+
+    // From where it's set, it glides, and frames keep coming meanwhile.
+    motion::set_value(sim.world(), ("lift", 8), 0.0);
+    motion::animate_value(sim.world(), ("lift", 8), 1.0, ease);
+    assert!(motion::animating(sim.world()));
+    step(&mut sim, 100);
+    let half = motion::value_of(sim.world(), ("lift", 8)).unwrap();
+    assert!((half - 0.5).abs() < 0.02, "{half}");
+    assert!(motion::animating(sim.world()));
+    // Turned back midway, it leaves from where it is, carrying its speed
+    // for a moment rather than jumping.
+    motion::animate_value(sim.world(), ("lift", 8), 0.0, ease);
+    step(&mut sim, 16);
+    let turning = motion::value_of(sim.world(), ("lift", 8)).unwrap();
+    assert!((turning - half).abs() < 0.1, "{turning}");
+    step(&mut sim, 80);
+    let back = motion::value_of(sim.world(), ("lift", 8)).unwrap();
+    assert!(back < half && back > 0.1, "{back}");
+    step(&mut sim, 300);
+    assert_eq!(motion::value_of(sim.world(), ("lift", 8)), Some(0.0));
+    assert!(
+        !motion::animating(sim.world()),
+        "settled values need no frames"
+    );
+
+    // Under reduced motion it jumps.
+    sim.world().insert_resource(MotionSettings {
+        reduced_motion: true,
+        ..MotionSettings::default()
+    });
+    motion::animate_value(sim.world(), ("lift", 8), 1.0, ease);
+    assert_eq!(motion::value_of(sim.world(), ("lift", 8)), Some(1.0));
+    motion::forget_value(sim.world(), ("lift", 8));
+    assert_eq!(motion::value_of(sim.world(), ("lift", 8)), None);
+}

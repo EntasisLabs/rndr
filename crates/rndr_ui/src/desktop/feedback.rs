@@ -1,6 +1,7 @@
 //! Feedback: progress bars and rings, spinners, and loading skeletons. Each
 //! reads its colours from the theme every frame, so they sit on solid and
-//! glass surfaces alike. Value changes and busy loops go through the motion
+//! glass surfaces alike; progress can take a colour of its own instead of
+//! the accent. Value changes and busy loops go through the motion
 //! runtime: values ease with the interaction duration, loops hold still under
 //! reduced motion. A skeleton's shimmer is the built-in `fx::Shimmer`, hidden
 //! under reduced motion.
@@ -42,6 +43,8 @@ struct FeedbackState {
     /// What the endless loop is playing for: the track width for bars and
     /// skeletons, 1 for a spinning ring. `None` while no loop runs.
     looping: Option<f32>,
+    /// Fill or arc colour in place of the theme's accent.
+    tint: Option<Color>,
 }
 impl Component for FeedbackState {}
 
@@ -191,6 +194,23 @@ impl FeedbackHandle {
         set_value(world, self.root, value);
         Ok(())
     }
+    /// The colour progress is shown in, in place of the theme's accent:
+    /// for a value's own meaning, such as a reading in its own colour. A
+    /// bar's track takes a faint wash of it too. `None` goes back to the
+    /// accent and the neutral track. Skeletons have no progress to tint.
+    pub fn set_tint(self, world: &mut World, tint: Option<Color>) -> Result<(), UiError> {
+        if self.state(world)?.look == Look::Skeleton {
+            return Err(UiError::InvalidProps);
+        }
+        if let Some(s) = world.get_mut::<FeedbackState>(self.root) {
+            s.tint = tint;
+        }
+        Ok(())
+    }
+    /// The colour set with [`Self::set_tint`], if any.
+    pub fn tint(self, world: &World) -> Result<Option<Color>, UiError> {
+        Ok(self.state(world)?.tint)
+    }
     /// Remove the widget.
     pub fn destroy(self, world: &mut World) -> Result<(), UiError> {
         self.state(world)?;
@@ -225,6 +245,7 @@ fn mount_feedback(
             mark,
             carrier,
             looping: None,
+            tint: None,
         },
     );
     Ok(root)
@@ -293,10 +314,12 @@ pub(crate) fn sync(world: &mut World) {
         };
         match s.look {
             Look::Bar => {
-                world.insert(root, track);
+                // A tinted bar's track takes a faint wash of its colour, so
+                // the bar reads as one thing in that colour.
+                world.insert(root, s.tint.map_or(track, |t| t.with_alpha(0.22)));
                 world.insert(s.mark, box_size(rect.w, rect.h));
                 world.insert(s.mark, Radius(rect.h * 0.5));
-                world.insert(s.mark, accent);
+                world.insert(s.mark, s.tint.unwrap_or(accent));
                 match s.value {
                     Some(v) => {
                         stop_loop(world, root, s.mark, motion::Prop::X);
@@ -349,7 +372,7 @@ pub(crate) fn sync(world: &mut World) {
                         start: 0.0,
                         sweep,
                         width,
-                        color: accent,
+                        color: s.tint.unwrap_or(accent),
                     },
                 );
             }

@@ -346,6 +346,55 @@ pub fn ensure_text_engine(world: &mut World) {
 // Weak identity does not retain the old atlas after an engine upgrade.
 struct ImplicitTextEngine(std::sync::Weak<dyn TextEngine>);
 
+/// Which engine [`text_revision`] last saw, and its epoch. Weak, so a
+/// replaced engine is neither kept alive nor mistaken for a new one that
+/// happens to reuse its address.
+struct TextRevision {
+    engine: std::sync::Weak<dyn TextEngine>,
+    epoch: u64,
+    revision: u64,
+}
+
+/// Advances whenever the text engine is replaced, or its fonts, fallbacks
+/// or atlas change: anything that can make text measure differently.
+///
+/// Labels lay themselves out again when this happens. A size the
+/// application measured itself, with [`text_engine`] and
+/// [`TextEngine::layout`], and kept, should be kept with the revision it
+/// was measured at and measured again once that differs. Zero until the
+/// first [`crate::App::update`]; it is updated at the start of each one,
+/// before any system runs.
+pub fn text_revision(world: &World) -> u64 {
+    world
+        .resource::<TextRevision>()
+        .map_or(0, |seen| seen.revision)
+}
+
+/// Advance [`text_revision`] if the installed engine or its epoch changed.
+pub(crate) fn note_text_revision(world: &mut World) {
+    let Some(engine) = world.resource::<Arc<dyn TextEngine>>().cloned() else {
+        return;
+    };
+    let epoch = engine.cache_epoch();
+    if let Some(seen) = world.resource_mut::<TextRevision>() {
+        let same = seen
+            .engine
+            .upgrade()
+            .is_some_and(|stored| Arc::ptr_eq(&stored, &engine));
+        if !same || seen.epoch != epoch {
+            seen.engine = Arc::downgrade(&engine);
+            seen.epoch = epoch;
+            seen.revision += 1;
+        }
+        return;
+    }
+    world.insert_resource(TextRevision {
+        engine: Arc::downgrade(&engine),
+        epoch,
+        revision: 1,
+    });
+}
+
 /// Whether the installed engine is core's untouched temporary bitmap fallback.
 ///
 /// Desktop hosts can upgrade this fallback even after an early `App::update`.

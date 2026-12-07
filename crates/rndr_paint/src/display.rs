@@ -12,7 +12,8 @@
 use std::sync::Arc;
 
 use rndr_core::{
-    text_engine, Color, Rect, TextEngine, TextLayout, TextSpan, TextStyle, Viewport, World,
+    text_engine, Color, GradientStop, Rect, TextEngine, TextLayout, TextSpan, TextStyle, Viewport,
+    World,
 };
 
 use crate::affine::{size_bucket, Affine, OUTLINE_PX};
@@ -53,6 +54,19 @@ pub enum Op {
     Backdrop(BackdropOp),
     /// Dielectric surface from a regular layout node with [`rndr_core::Material`].
     Material(MaterialOp),
+    /// Triangles shaded from a colour at each corner.
+    Triangles(TrianglesOp),
+}
+
+/// Triangles with a colour at each corner, blended across each face.
+#[derive(Clone, Debug)]
+pub struct TrianglesOp {
+    /// Corners in local units.
+    pub points: Arc<[[f32; 2]]>,
+    /// sRGB with straight alpha, one for each of [`Self::points`].
+    pub colors: Arc<[Color]>,
+    /// Three indices into [`Self::points`] for each triangle.
+    pub indices: Arc<[u32]>,
 }
 
 /// A material surface projected in screen-space logical points.
@@ -190,21 +204,78 @@ pub struct PathOp {
 }
 
 /// Fill color and coverage rule.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct FillStyle {
-    /// sRGB fill with straight alpha.
+    /// sRGB fill with straight alpha. With a [`Self::gradient`], each stop's
+    /// color is multiplied by it, so white leaves the stops as they are.
     pub color: Color,
     /// Non-zero or even-odd.
     pub rule: FillRule,
+    /// Shades the fill instead of `color` alone.
+    pub gradient: Option<Arc<PathGradient>>,
 }
 
 /// Stroke color and geometry.
 #[derive(Clone, Debug)]
 pub struct StrokeStyle {
-    /// sRGB color with straight alpha.
+    /// sRGB color with straight alpha. With a [`Self::gradient`], each
+    /// stop's color is multiplied by it.
     pub color: Color,
     /// Width, caps, joins, dashes, and the hairline flag.
     pub stroke: Stroke,
+    /// Shades the stroke instead of `color` alone.
+    pub gradient: Option<Arc<PathGradient>>,
+}
+
+/// A gradient over a path, placed in the path's own local units, so it
+/// moves, scales and turns with the path.
+///
+/// Stops are sorted by offset when painted. Before the first stop and past
+/// the last, the end colors continue. Colors blend with premultiplied alpha,
+/// so a stop fading to transparent keeps its hue rather than darkening.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PathGradient {
+    /// Along the line from `start`, position 0, to `end`, position 1.
+    Linear {
+        /// Position 0.
+        start: [f32; 2],
+        /// Position 1.
+        end: [f32; 2],
+        /// At least one stop; none paints nothing.
+        stops: Vec<GradientStop>,
+    },
+    /// Circles around `center`; position 1 is `radius` away.
+    Radial {
+        /// Position 0.
+        center: [f32; 2],
+        /// Distance at position 1.
+        radius: f32,
+        /// At least one stop; none paints nothing.
+        stops: Vec<GradientStop>,
+    },
+}
+
+impl PathGradient {
+    /// Along the line from `start` to `end`.
+    pub fn linear(start: [f32; 2], end: [f32; 2], stops: Vec<GradientStop>) -> Self {
+        Self::Linear { start, end, stops }
+    }
+
+    /// Circles around `center`, reaching position 1 at `radius`.
+    pub fn radial(center: [f32; 2], radius: f32, stops: Vec<GradientStop>) -> Self {
+        Self::Radial {
+            center,
+            radius,
+            stops,
+        }
+    }
+
+    /// The stops, in the order given.
+    pub fn stops(&self) -> &[GradientStop] {
+        match self {
+            Self::Linear { stops, .. } | Self::Radial { stops, .. } => stops,
+        }
+    }
 }
 
 /// Image draw. Crop is a UV rectangle. Rounded corners are a local-space mask.
@@ -507,7 +578,24 @@ impl Canvas {
     pub fn fill(&mut self, path: Path, color: Color, rule: FillRule) {
         self.scene.commands.push(Op::Path(PathOp {
             path,
-            fill: Some(FillStyle { color, rule }),
+            fill: Some(FillStyle {
+                color,
+                rule,
+                gradient: None,
+            }),
+            stroke: None,
+        }));
+    }
+
+    /// Fill `path` with `gradient`.
+    pub fn fill_gradient(&mut self, path: Path, gradient: PathGradient, rule: FillRule) {
+        self.scene.commands.push(Op::Path(PathOp {
+            path,
+            fill: Some(FillStyle {
+                color: Color::WHITE,
+                rule,
+                gradient: Some(Arc::new(gradient)),
+            }),
             stroke: None,
         }));
     }
@@ -517,7 +605,46 @@ impl Canvas {
         self.scene.commands.push(Op::Path(PathOp {
             path,
             fill: None,
-            stroke: Some(StrokeStyle { color, stroke }),
+            stroke: Some(StrokeStyle {
+                color,
+                stroke,
+                gradient: None,
+            }),
+        }));
+    }
+
+    /// Stroke `path` with `gradient`, placed in the path's units: along a
+    /// curve, a linear gradient from its start to its end shades it from
+    /// one end to the other.
+    pub fn stroke_gradient(&mut self, path: Path, gradient: PathGradient, stroke: Stroke) {
+        self.scene.commands.push(Op::Path(PathOp {
+            path,
+            fill: None,
+            stroke: Some(StrokeStyle {
+                color: Color::WHITE,
+                stroke,
+                gradient: Some(Arc::new(gradient)),
+            }),
+        }));
+    }
+
+    /// Draw triangles shaded from a colour at each corner: every three of
+    /// `indices` name one triangle's corners in `points`, and `colors` gives
+    /// each point its colour. Colours blend across a face in linear light,
+    /// premultiplied, as gradients do, so a corner fading out keeps its hue.
+    /// Triangles that share points share their colours, so a mesh shades
+    /// smoothly from face to face, as a lit solid does.
+    ///
+    /// Nothing is drawn unless there is a colour for every point. An index
+    /// past the points, or a last triangle missing a corner, is skipped.
+    pub fn triangles(&mut self, points: &[[f32; 2]], colors: &[Color], indices: &[u32]) {
+        if points.len() != colors.len() || indices.len() < 3 {
+            return;
+        }
+        self.scene.commands.push(Op::Triangles(TrianglesOp {
+            points: Arc::from(points),
+            colors: Arc::from(colors),
+            indices: Arc::from(indices),
         }));
     }
 
@@ -532,10 +659,15 @@ impl Canvas {
     ) {
         self.scene.commands.push(Op::Path(PathOp {
             path,
-            fill: Some(FillStyle { color: fill, rule }),
+            fill: Some(FillStyle {
+                color: fill,
+                rule,
+                gradient: None,
+            }),
             stroke: Some(StrokeStyle {
                 color: stroke,
                 stroke: stroke_style,
+                gradient: None,
             }),
         }));
     }

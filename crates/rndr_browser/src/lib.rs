@@ -17,8 +17,11 @@
 //!
 //! This slice implements macOS WKWebView, Windows WebView2, and Linux WebKitGTK
 //! on X11: show, hide, logical client-area bounds, navigation, and download and
-//! file-input intents. WebKitGTK on Wayland is unsupported. Find and script
-//! evaluation are unsupported. See [`support_matrix`]. A headless test does not
+//! file-input intents. WebKitGTK on Wayland is unsupported, and so is script
+//! evaluation. On macOS a request for a new window is reported as
+//! [`BrowserEvent::NewWindow`], and the host can search the page
+//! ([`BrowserEvent::Found`]) and zoom it; elsewhere these are ignored or
+//! unsupported. See [`support_matrix`]. A headless test does not
 //! certify a platform. The native cells stay unverified until a session on that
 //! machine is recorded. See the crate README. A missing WebView2 runtime is
 //! [`BrowserError::RuntimeMissing`]. A missing GTK display is
@@ -75,9 +78,11 @@ mod windows;
 
 pub use artifact::{ArtifactError, ArtifactPreview, ArtifactState, MAX_ARTIFACT_HTML_BYTES};
 mod overlay;
-pub use overlay::{OverlayBitmap, MAX_OVERLAYS, MAX_OVERLAY_BYTES, MAX_OVERLAY_SIDE};
-#[cfg(all(target_os = "macos", feature = "macos-private-webkit-artifacts"))]
-mod macos_artifact_overlay;
+pub use overlay::{
+    OverlayBackdrop, OverlayBitmap, FULL_FROST, MAX_OVERLAYS, MAX_OVERLAY_BYTES, MAX_OVERLAY_SIDE,
+};
+#[cfg(target_os = "macos")]
+mod macos_overlay;
 pub use contract::{admit_client_rect, ClientRect, RectError};
 pub use session::{Browser, BrowserError, BrowserEvent, IntentToken};
 
@@ -204,9 +209,39 @@ const MATRIX: &[MatrixRow] = &[
     },
     MatrixRow {
         backend: "macOS WKWebView",
-        capability: "find",
+        capability: "new-window requests",
+        slice: SliceStatus::Implemented,
+        native: NativeStatus::Unverified,
+    },
+    MatrixRow {
+        backend: "WebView2",
+        capability: "new-window requests",
         slice: SliceStatus::Unsupported,
         native: NativeStatus::Unsupported,
+    },
+    MatrixRow {
+        backend: "WebKitGTK",
+        capability: "new-window requests",
+        slice: SliceStatus::Unsupported,
+        native: NativeStatus::Unsupported,
+    },
+    MatrixRow {
+        backend: "macOS WKWebView",
+        capability: "find and page zoom",
+        slice: SliceStatus::Implemented,
+        native: NativeStatus::Unverified,
+    },
+    MatrixRow {
+        backend: "macOS WKWebView",
+        capability: "host overlay images",
+        slice: SliceStatus::Implemented,
+        native: NativeStatus::Unverified,
+    },
+    MatrixRow {
+        backend: "macOS WKWebView",
+        capability: "page focus reports",
+        slice: SliceStatus::Implemented,
+        native: NativeStatus::Unverified,
     },
     MatrixRow {
         backend: "macOS WKWebView",
@@ -228,7 +263,19 @@ const MATRIX: &[MatrixRow] = &[
     },
     MatrixRow {
         backend: "WebView2",
-        capability: "find",
+        capability: "find and page zoom",
+        slice: SliceStatus::Unsupported,
+        native: NativeStatus::Unsupported,
+    },
+    MatrixRow {
+        backend: "WebView2",
+        capability: "host overlay images",
+        slice: SliceStatus::Unsupported,
+        native: NativeStatus::Unsupported,
+    },
+    MatrixRow {
+        backend: "WebView2",
+        capability: "page focus reports",
         slice: SliceStatus::Unsupported,
         native: NativeStatus::Unsupported,
     },
@@ -264,7 +311,19 @@ const MATRIX: &[MatrixRow] = &[
     },
     MatrixRow {
         backend: "WebKitGTK",
-        capability: "find",
+        capability: "find and page zoom",
+        slice: SliceStatus::Unsupported,
+        native: NativeStatus::Unsupported,
+    },
+    MatrixRow {
+        backend: "WebKitGTK",
+        capability: "host overlay images",
+        slice: SliceStatus::Unsupported,
+        native: NativeStatus::Unsupported,
+    },
+    MatrixRow {
+        backend: "WebKitGTK",
+        capability: "page focus reports",
         slice: SliceStatus::Unsupported,
         native: NativeStatus::Unsupported,
     },
@@ -279,7 +338,9 @@ const MATRIX: &[MatrixRow] = &[
 /// Backend matrix for this slice.
 ///
 /// macOS, WebView2, and WebKitGTK X11 navigation and intents are implemented
-/// and native-unverified. WebKitGTK Wayland, find, and script are unsupported.
+/// and native-unverified, as are macOS new-window requests, find and page
+/// zoom. WebKitGTK Wayland and script are unsupported, and so are find and
+/// zoom outside macOS.
 pub fn support_matrix() -> &'static [MatrixRow] {
     MATRIX
 }
@@ -317,6 +378,7 @@ impl fmt::Display for BrowserError {
             Self::IntentClosed => f.write_str("that intent was already answered or cancelled"),
             Self::Destination => f.write_str("the path was refused and nothing was written"),
             Self::FileCount => f.write_str("the file input asked for one path"),
+            Self::Overlay(reason) => write!(f, "host overlay refused: {reason}"),
         }
     }
 }

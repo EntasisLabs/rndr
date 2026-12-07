@@ -51,6 +51,8 @@ mod display;
 mod font;
 mod icon_svgs;
 mod icons;
+pub mod items;
+pub mod labels;
 mod latin;
 pub mod pan_zoom;
 mod path;
@@ -63,8 +65,8 @@ use std::cell::RefCell;
 pub use affine::{bucket_scale, size_bucket, zoom_bucket, Affine, OUTLINE_PX};
 pub use display::{
     BackdropOp, Canvas, CanvasPainter, CanvasRegistry, ClipShape, Effect, EffectSlotOp, FillStyle,
-    FilterChain, FilterStep, GlyphOp, GlyphSprite, ImageOp, MaterialOp, Op, PathOp, Placed, Scene,
-    SceneLayer, StrokeStyle, SurfaceOp, TextSource,
+    FilterChain, FilterStep, GlyphOp, GlyphSprite, ImageOp, MaterialOp, Op, PathGradient, PathOp,
+    Placed, Scene, SceneLayer, StrokeStyle, SurfaceOp, TextSource, TrianglesOp,
 };
 pub use font::{atlas_r8, glyph_uv, solid_uv, ATLAS_H, ATLAS_W};
 pub use icons::{
@@ -367,6 +369,81 @@ pub struct Frame {
     /// Canvas, image, and layer commands. Each one is drawn before
     /// [`Placed::z`] in [`Self::quads`]. Empty when the frame is quads only.
     pub draws: Vec<Placed>,
+}
+
+/// Text a canvas drew in a [`Frame`], and where it shows.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DrawnText {
+    /// The string, or empty for glyphs recorded without their source.
+    pub text: String,
+    /// Box around its glyphs in window points, after every transform and
+    /// layer, before any clip.
+    pub bounds: Rect,
+    /// What its layers multiply its alpha by: `1.0` unless one fades it.
+    pub opacity: f32,
+}
+
+impl Frame {
+    /// The text canvas painters drew this frame, in drawing order, with
+    /// where each run shows on screen.
+    ///
+    /// This is what a test can check instead of recording what a painter
+    /// meant to draw: that labels stay apart, inside their slot, and off
+    /// what they mustn't cover. Text inside a fully transparent layer is
+    /// left out, as the renderer draws none of it. Text drawn as quads, as
+    /// [`rndr_core::Label`] is, belongs to [`Self::quads`] instead.
+    pub fn texts(&self) -> Vec<DrawnText> {
+        let mut transforms = vec![Affine::IDENTITY];
+        // What each open layer does to its finished group, and its alpha.
+        let mut layers = vec![(Affine::IDENTITY, 1.0_f32)];
+        let mut out = Vec::new();
+        for placed in &self.draws {
+            let current = *transforms.last().unwrap_or(&Affine::IDENTITY);
+            let (after, opacity) = *layers.last().unwrap_or(&(Affine::IDENTITY, 1.0));
+            match &placed.op {
+                // As the renderer composes them: the pushed transform first.
+                Op::PushTransform(affine) => transforms.push(affine.then(current)),
+                Op::PopTransform if transforms.len() > 1 => {
+                    transforms.pop();
+                }
+                Op::PushLayer(layer) => {
+                    layers.push((layer.transform.then(after), opacity * layer.opacity));
+                }
+                Op::PopLayer if layers.len() > 1 => {
+                    layers.pop();
+                }
+                Op::Glyphs(glyphs) if opacity > 0.0 && !glyphs.sprites.is_empty() => {
+                    let map = current.then(after);
+                    let mut lo = [f32::INFINITY; 2];
+                    let mut hi = [f32::NEG_INFINITY; 2];
+                    for s in glyphs.sprites.iter() {
+                        let (x1, y1) = (s.x + s.w, s.y + s.h);
+                        for corner in [[s.x, s.y], [x1, s.y], [s.x, y1], [x1, y1]] {
+                            let [x, y] = map.transform_point(corner);
+                            lo = [lo[0].min(x), lo[1].min(y)];
+                            hi = [hi[0].max(x), hi[1].max(y)];
+                        }
+                    }
+                    out.push(DrawnText {
+                        text: glyphs
+                            .source
+                            .as_ref()
+                            .map(|source| source.text.clone())
+                            .unwrap_or_default(),
+                        bounds: Rect {
+                            x: lo[0],
+                            y: lo[1],
+                            w: hi[0] - lo[0],
+                            h: hi[1] - lo[1],
+                        },
+                        opacity,
+                    });
+                }
+                _ => {}
+            }
+        }
+        out
+    }
 }
 
 /// A [`rndr_core::SurfaceSlot`] after layout, in logical points.

@@ -33,7 +33,7 @@ pub(crate) struct ArtifactWebKit {
     last_diagnostic_geometry: Option<(ClientRect, bool, f64, isize)>,
     last_diagnostic_state: Option<Result<ArtifactState, ArtifactError>>,
     _paste_guard: crate::macos_artifact_input::PasteGuard,
-    overlays: crate::macos_artifact_overlay::OverlayPlane,
+    overlays: crate::macos_overlay::OverlayPlane,
     view: WebKit,
     compiled: Compiled,
     pending_html: Option<String>,

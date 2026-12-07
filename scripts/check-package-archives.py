@@ -35,6 +35,10 @@ PUBLISH_ORDER = (
     "rndr_canvas_ui",
     "rndr_render",
     "rndr_media",
+    "rndr_graph",
+    "rndr_view",
+    "rndr_markdown",
+    "rndr_markdown_ui",
     "rndr_browser",
     "rndr",
 )
@@ -232,7 +236,7 @@ class ArchiveSetTests(unittest.TestCase):
                 verify_archive_set(root, packages)
             message = str(raised.exception)
             self.assertIn("unexpected: titlebar-0.8.0.crate", message)
-            self.assertIn("expected 16 archives", message)
+            self.assertIn(f"expected {len(PUBLISH_ORDER)} archives", message)
 
     def test_missing_archive_is_rejected(self):
         packages = {
@@ -255,7 +259,7 @@ class ArchiveSetTests(unittest.TestCase):
             for name in expected_archives(packages):
                 (root / name).write_bytes(b"fake")
             found = verify_archive_set(root, packages)
-            self.assertEqual(len(found), 16)
+            self.assertEqual(len(found), len(PUBLISH_ORDER))
 
     def test_exclude_args_cover_unpublished_examples(self):
         packages = {

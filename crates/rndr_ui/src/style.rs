@@ -345,8 +345,11 @@ pub(crate) fn keyboard_focus_ring(theme: &UiTheme) -> Border {
     }
 }
 
-/// Apply or clear [`OverlayChrome`] on `entity`.
-pub(crate) fn paint_overlay(world: &mut World, entity: Entity, chrome: OverlayChrome) {
+/// Apply or clear [`OverlayChrome`] on `entity`, as menus do: the app's
+/// [`OverlayFrost`] unless `chrome` chose its own blur, none under high
+/// contrast or [`Transparency::Reduced`], and the overlay edge and shadow.
+/// Call it every frame the surface shows, so theme changes reach it.
+pub fn paint_overlay(world: &mut World, entity: Entity, chrome: OverlayChrome) {
     let frost = world.resource::<OverlayFrost>().map(|f| f.0).filter(|_| {
         world
             .resource::<UiTheme>()

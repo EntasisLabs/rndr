@@ -3,7 +3,7 @@
 Node-link graphs for rndr: a force-directed layout that runs headlessly,
 painted with `rndr_paint` on a surface you pan, zoom and drag nodes around in.
 
-Not yet published; it ships with the workspace and its API may still move.
+Available on crates.io starting with 0.9.0. Its API may still move.
 
 What a node or edge means is the host's. It supplies each node's label,
 shape, radius, mass and colors and each edge's rest length, pull and look,

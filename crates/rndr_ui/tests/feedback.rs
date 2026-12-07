@@ -214,3 +214,45 @@ fn skeletons_have_no_value_and_bad_props_are_rejected() {
     s.destroy(app.world_mut()).unwrap();
     assert!(!app.world().is_alive(s.root));
 }
+
+#[test]
+fn progress_takes_a_colour_of_its_own_and_gives_it_back() {
+    let (mut app, host, clock) = setup(false);
+    let w = app.world_mut();
+    let bar = ProgressBar::mount(w, host, UiId(1), "Friction", Some(0.6)).unwrap();
+    let ring = ProgressRing::mount(w, host, UiId(2), "Logic", Some(0.3), 40.).unwrap();
+    let block = Skeleton::mount(w, host, UiId(3), Size::Fill, 12.).unwrap();
+    run(&mut app, &clock, 2);
+    let accent = UiTheme::default().color(Token::Accent);
+    let fill = mark(&app, bar.root);
+    let arc = mark(&app, ring.root);
+    let arc_color = |app: &App| app.world().get::<ArcStroke>(arc).unwrap().color;
+    assert_eq!(app.world().get::<Color>(fill), Some(&accent));
+    assert_eq!(arc_color(&app), accent);
+
+    let red = Color::rgb(0.9, 0.3, 0.3);
+    let gold = Color::rgb(0.9, 0.8, 0.3);
+    bar.set_tint(app.world_mut(), Some(red)).unwrap();
+    ring.set_tint(app.world_mut(), Some(gold)).unwrap();
+    run(&mut app, &clock, 1);
+    assert_eq!(app.world().get::<Color>(fill), Some(&red));
+    assert_eq!(arc_color(&app), gold);
+    assert_eq!(bar.tint(app.world()).unwrap(), Some(red));
+    // Its track takes a faint wash of the same colour.
+    let track = |app: &App| *app.world().get::<Color>(bar.root).unwrap();
+    assert_eq!(track(&app), red.with_alpha(0.22));
+    // Remounting by key keeps it.
+    ProgressBar::mount(app.world_mut(), host, UiId(1), "Friction", Some(0.6)).unwrap();
+    run(&mut app, &clock, 1);
+    assert_eq!(app.world().get::<Color>(fill), Some(&red));
+
+    bar.set_tint(app.world_mut(), None).unwrap();
+    run(&mut app, &clock, 1);
+    assert_eq!(app.world().get::<Color>(fill), Some(&accent));
+    let ink = UiTheme::default().color(Token::Text);
+    assert_eq!(track(&app), ink.with_alpha(0.14), "a neutral track again");
+    assert_eq!(
+        block.set_tint(app.world_mut(), Some(red)),
+        Err(UiError::InvalidProps)
+    );
+}

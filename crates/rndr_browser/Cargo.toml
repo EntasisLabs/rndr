@@ -49,7 +49,22 @@ windows = { version = "=0.62.2", features = [
 # Same objc2 generation as rndr_render. A newer objc2 would load a second runtime.
 block2 = "=0.5.1"
 objc2 = "=0.5.2"
-objc2-app-kit = { version = "=0.2.2", features = ["block2", "NSEvent", "NSResponder", "NSView", "NSWindow"] }
+objc2-app-kit = { version = "=0.2.2", features = [
+    "block2",
+    "NSAppearance",
+    "NSBitmapImageRep",
+    "NSCell",
+    "NSControl",
+    "NSEvent",
+    "NSGraphics",
+    "NSImage",
+    "NSImageRep",
+    "NSImageView",
+    "NSResponder",
+    "NSView",
+    "NSVisualEffectView",
+    "NSWindow",
+] }
 objc2-foundation = { version = "=0.2.2", features = [
     "NSArray",
     "NSError",
@@ -81,6 +96,8 @@ objc2-web-kit = { version = "=0.2.2", default-features = false, features = [
     "WKWindowFeatures",
     "WKDownload",
     "WKDownloadDelegate",
+    "WKFindConfiguration",
+    "WKFindResult",
     "WKFrameInfo",
     "WKNavigation",
     "WKNavigationAction",

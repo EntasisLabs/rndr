@@ -3,7 +3,10 @@
 use std::collections::HashMap;
 
 use rndr_core::{set_parent, App, Color, EffectSlot, Entity, Layout, Opacity, Size, Viewport};
-use rndr_render::{wgpu, EffectContext, ExportError, Exporter, GpuEffect, GpuEffects, RgbaImage};
+use rndr_render::{
+    wgpu, EffectContext, ExportError, Exporter, GpuEffect, GpuEffects, Inputs, RgbaImage,
+    ShaderEffect,
+};
 
 const SHADER: &str = r#"
 struct U { rect: vec4<f32>, size: vec4<f32>, color: vec4<f32>, mode: vec4<f32> }
@@ -319,4 +322,47 @@ fn submit_only_diagnostics_preserve_effect_order_and_later_capture_after_resize(
     assert_eq!(pixel(&after, 10, 20), [0, 255, 0, 255]);
     // Backdrop-enabled Fill inverts white to black; the child remains green.
     assert_eq!(pixel(&after, 30, 20), [0, 0, 0, 255]);
+}
+
+#[test]
+fn a_shader_effect_reads_its_named_inputs_and_its_site() {
+    let mut app = App::new();
+    app.world_mut().insert_resource(Viewport::new(160.0, 40.0));
+    let mut effects = GpuEffects::new();
+    effects.insert(
+        3,
+        ShaderEffect::new(
+            "split",
+            Inputs::new()
+                .f32("strength")
+                .color("left")
+                .vec4s("right", 2),
+            "@fragment fn fs(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
+                // Left of the slot's middle in one colour, right in another.
+                if (frag.x < site.rect.x + site.rect.z * 0.5) {
+                    return inputs.left * inputs.strength;
+                }
+                return inputs.right[1] * site.data.x;
+            }",
+            |_, values| {
+                values.set("strength", 1.0);
+                values.set("left", Color::rgb(1.0, 0.0, 0.0));
+                values.set_at("right", 1, [0.0, 0.0, 1.0, 1.0]);
+            },
+        ),
+    );
+    app.world_mut().insert_resource(effects);
+    let root = boxed(&mut app, 160.0, 40.0, Some(Color::rgb(1.0, 1.0, 1.0)));
+    let slot = boxed(&mut app, 80.0, 40.0, None);
+    app.world_mut()
+        .insert(slot, EffectSlot::new(3).with_data([1.0, 0.0, 0.0, 0.0]));
+    set_parent(app.world_mut(), slot, root);
+    let image = render(&mut app, 160, 40);
+    assert_eq!(pixel(&image, 20, 20), [255, 0, 0, 255]);
+    assert_eq!(pixel(&image, 60, 20), [0, 0, 255, 255]);
+    assert_eq!(
+        pixel(&image, 120, 20),
+        [255, 255, 255, 255],
+        "outside the slot"
+    );
 }

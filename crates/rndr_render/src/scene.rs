@@ -19,10 +19,10 @@ use std::{
     sync::{Mutex, OnceLock},
 };
 
-use rndr_core::World;
+use rndr_core::{Color, World};
 use rndr_paint::{
     Affine, ClipShape, Effect, FillRule, FillStyle, Frame, ImageOp, Mesh, MeshCache, Op, Path,
-    PathOp, Quad, SceneLayer, TextSource, OUTLINE_PX,
+    PathGradient, PathOp, Quad, SceneLayer, TextSource, TrianglesOp, OUTLINE_PX,
 };
 
 use crate::color::color_for_surface;
@@ -31,7 +31,10 @@ use crate::effect::{EffectContext, EffectSite, GpuEffects};
 use crate::gpu::{self, INSTANCE_STRIDE};
 use crate::images::CpuImage;
 
-const PATH_STRIDE: usize = 24;
+/// A path vertex: position, color, the gradient band's far color, where the
+/// vertex sits along the gradient with the band's range, then the band's
+/// kind and which ends it extends past.
+const PATH_STRIDE: usize = 72;
 const SPRITE_STRIDE: usize = 72;
 
 /// How many sigmas of the Gaussian are kept. Past this the weight is noise,
@@ -48,10 +51,19 @@ struct Viewport { size: vec2<f32>, origin: vec2<f32> }
 struct Vin {
     @location(0) pos: vec2<f32>,
     @location(1) color: vec4<f32>,
+    @location(2) to: vec4<f32>,
+    // xy: where the vertex sits along the gradient; zw: the band's range.
+    @location(3) along: vec4<f32>,
+    // x: 0 solid, 1 linear, 2 radial, 3 per corner; y, z: extend below,
+    // above the range.
+    @location(4) band: vec4<f32>,
 }
 struct Vout {
     @builtin(position) clip: vec4<f32>,
     @location(0) color: vec4<f32>,
+    @location(1) to: vec4<f32>,
+    @location(2) along: vec4<f32>,
+    @location(3) @interpolate(flat) band: vec4<f32>,
 }
 @vertex
 fn vs(in: Vin) -> Vout {
@@ -60,10 +72,38 @@ fn vs(in: Vin) -> Vout {
     let ndc = vec2<f32>(local.x / viewport.size.x * 2.0 - 1.0, 1.0 - local.y / viewport.size.y * 2.0);
     out.clip = vec4<f32>(ndc, 0.0, 1.0);
     out.color = in.color;
+    out.to = in.to;
+    out.along = in.along;
+    out.band = in.band;
     return out;
 }
 @fragment
-fn fs(in: Vout) -> @location(0) vec4<f32> { return in.color; }
+fn fs(in: Vout) -> @location(0) vec4<f32> {
+    if (in.band.x < 0.5) {
+        return in.color;
+    }
+    // Corners shaded each their own colour, premultiplied.
+    if (in.band.x > 2.5) {
+        let a = in.color.a;
+        return vec4<f32>(select(vec3<f32>(0.0), in.color.rgb / a, a > 1e-6), a);
+    }
+    // A linear position interpolates exactly; a radial one is the distance
+    // from the centre, whose offset interpolates exactly.
+    var t = in.along.x;
+    if (in.band.x > 1.5) {
+        t = length(in.along.xy);
+    }
+    let lo = in.along.z;
+    let hi = in.along.w;
+    // Each band owns [lo, hi): neighbours never both paint a pixel.
+    if ((t < lo && in.band.y < 0.5) || (t >= hi && in.band.z < 0.5)) {
+        discard;
+    }
+    let f = clamp((t - lo) / max(hi - lo, 1e-6), 0.0, 1.0);
+    let a = mix(in.color.a, in.to.a, f);
+    let rgb = mix(in.color.rgb * in.color.a, in.to.rgb * in.to.a, f);
+    return vec4<f32>(select(vec3<f32>(0.0), rgb / a, a > 1e-6), a);
+}
 "#;
 
 const SPRITE_SHADER: &str = r#"
@@ -939,6 +979,13 @@ impl SceneGpu {
                     index = if end < ops.len() { end + 1 } else { end };
                 }
                 Op::PopLayer => index += 1,
+                Op::Triangles(triangles) => {
+                    let bytes = self.triangle_bytes(triangles, current, scale);
+                    if !bytes.is_empty() {
+                        out.push(Drawn::Paths(bytes));
+                    }
+                    index += 1;
+                }
                 Op::Path(path) => {
                     let bytes = self.path_bytes(path, current, scale);
                     if !bytes.is_empty() {
@@ -1055,6 +1102,7 @@ impl SceneGpu {
                 fill: Some(FillStyle {
                     color,
                     rule: FillRule::NonZero,
+                    gradient: None,
                 }),
                 stroke: None,
             };
@@ -1071,23 +1119,40 @@ impl SceneGpu {
         let tess_scale = affine.uniform_scale() * scale;
         if let Some(fill) = &op.fill {
             let mesh = self.meshes.fill(&op.path, fill.rule, tess_scale);
-            write_mesh(
-                &mut bytes,
-                &mesh,
-                affine,
-                scale,
-                color_for_surface(fill.color, self.format),
-            );
+            for shade in shades(fill.color, fill.gradient.as_deref(), self.format) {
+                write_mesh(&mut bytes, &mesh, affine, scale, shade);
+            }
         }
         if let Some(stroke) = &op.stroke {
             let mesh = self.meshes.stroke(&op.path, &stroke.stroke, tess_scale);
-            write_mesh(
-                &mut bytes,
-                &mesh,
-                affine,
-                scale,
-                color_for_surface(stroke.color, self.format),
-            );
+            for shade in shades(stroke.color, stroke.gradient.as_deref(), self.format) {
+                write_mesh(&mut bytes, &mesh, affine, scale, shade);
+            }
+        }
+        bytes
+    }
+
+    /// Path vertices for triangles shaded per corner: premultiplied, so
+    /// the rasterizer blends them as a gradient band does.
+    fn triangle_bytes(&self, op: &TrianglesOp, affine: Affine, scale: f32) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        for tri in op.indices.as_chunks::<3>().0 {
+            let corners = tri.map(|i| {
+                let i = i as usize;
+                Some((*op.points.get(i)?, *op.colors.get(i)?))
+            });
+            let [Some(a), Some(b), Some(c)] = corners else {
+                continue;
+            };
+            for (point, color) in [a, b, c] {
+                let [r, g, b, alpha] = color_for_surface(color, self.format);
+                let mapped = affine.transform_point(point);
+                push_f32(&mut bytes, &[mapped[0] * scale, mapped[1] * scale]);
+                push_f32(&mut bytes, &[r * alpha, g * alpha, b * alpha, alpha]);
+                push_f32(&mut bytes, &[0.0; 4]);
+                push_f32(&mut bytes, &[0.0; 4]);
+                push_f32(&mut bytes, &[3.0, 0.0, 0.0, 0.0]);
+            }
         }
         bytes
     }
@@ -1976,7 +2041,7 @@ impl SceneGpu {
             .meshes
             .fill(path, FillRule::NonZero, affine.uniform_scale() * scale);
         let mut bytes = Vec::new();
-        write_mesh(&mut bytes, &mesh, affine, scale, [1.0, 1.0, 1.0, 1.0]);
+        write_mesh(&mut bytes, &mesh, affine, scale, Shade::Solid([1.0; 4]));
         if bytes.is_empty() {
             return (None, 0);
         }
@@ -3442,7 +3507,82 @@ fn current_affine(ops: &[Op], index: usize) -> Affine {
     *stack.last().unwrap_or(&Affine::IDENTITY)
 }
 
-fn write_mesh(out: &mut Vec<u8>, mesh: &Mesh, affine: Affine, scale: f32, color: [f32; 4]) {
+/// How a path's triangles are colored: all one color, or one band of a
+/// gradient, drawn once per band.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Shade {
+    Solid([f32; 4]),
+    Band {
+        from: [f32; 4],
+        to: [f32; 4],
+        range: [f32; 2],
+        extend: [bool; 2],
+        along: Along,
+    },
+}
+
+/// How a gradient's position is measured, in the path's local units.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Along {
+    Line { start: [f32; 2], end: [f32; 2] },
+    Circle { center: [f32; 2], radius: f32 },
+}
+
+/// The draws that shade a path: one for a color, or a band between each
+/// pair of a gradient's sorted stops, the first and last extended past the
+/// ends. Every color is multiplied by `tint`. A gradient without stops
+/// draws nothing.
+fn shades(tint: Color, gradient: Option<&PathGradient>, format: wgpu::TextureFormat) -> Vec<Shade> {
+    let Some(gradient) = gradient else {
+        return vec![Shade::Solid(color_for_surface(tint, format))];
+    };
+    let mut stops = gradient.stops().to_vec();
+    stops.sort_by(|a, b| a.offset.total_cmp(&b.offset));
+    let color = |c: Color| {
+        color_for_surface(
+            Color::rgba(
+                // design-lint: a gradient stop multiplied by the path tint
+                c.r * tint.r,
+                c.g * tint.g,
+                c.b * tint.b,
+                c.a * tint.a,
+            ),
+            format,
+        )
+    };
+    let along = match gradient {
+        PathGradient::Linear { start, end, .. } => Along::Line {
+            start: *start,
+            end: *end,
+        },
+        PathGradient::Radial { center, radius, .. } => Along::Circle {
+            center: *center,
+            radius: *radius,
+        },
+    };
+    match &stops[..] {
+        [] => Vec::new(),
+        [only] => vec![Shade::Solid(color(only.color))],
+        _ => {
+            let last = stops.len() - 2;
+            stops
+                .windows(2)
+                .enumerate()
+                // A hard stop between two others needs no band of its own.
+                .filter(|(k, pair)| pair[0].offset < pair[1].offset || *k == 0 || *k == last)
+                .map(|(k, pair)| Shade::Band {
+                    from: color(pair[0].color),
+                    to: color(pair[1].color),
+                    range: [pair[0].offset, pair[1].offset],
+                    extend: [k == 0, k == last],
+                    along,
+                })
+                .collect()
+        }
+    }
+}
+
+fn write_mesh(out: &mut Vec<u8>, mesh: &Mesh, affine: Affine, scale: f32, shade: Shade) {
     for tri in mesh.indices.as_chunks::<3>().0 {
         for index in tri {
             let point = mesh
@@ -3451,17 +3591,49 @@ fn write_mesh(out: &mut Vec<u8>, mesh: &Mesh, affine: Affine, scale: f32, color:
                 .copied()
                 .unwrap_or([0.0, 0.0]);
             let mapped = affine.transform_point(point);
-            push_f32(
-                out,
-                &[
-                    mapped[0] * scale,
-                    mapped[1] * scale,
-                    color[0],
-                    color[1],
-                    color[2],
-                    color[3],
-                ],
-            );
+            let (color, to, along, band) = match shade {
+                Shade::Solid(color) => (color, color, [0.0; 4], [0.0; 4]),
+                Shade::Band {
+                    from,
+                    to,
+                    range,
+                    extend,
+                    along,
+                } => {
+                    let (kind, at) = match along {
+                        Along::Line { start, end } => {
+                            let d = [end[0] - start[0], end[1] - start[1]];
+                            let len2 = (d[0] * d[0] + d[1] * d[1]).max(1.0e-12);
+                            let t = ((point[0] - start[0]) * d[0] + (point[1] - start[1]) * d[1])
+                                / len2;
+                            (1.0, [t, 0.0])
+                        }
+                        Along::Circle { center, radius } => {
+                            let r = radius.abs().max(1.0e-6);
+                            (
+                                2.0,
+                                [(point[0] - center[0]) / r, (point[1] - center[1]) / r],
+                            )
+                        }
+                    };
+                    (
+                        from,
+                        to,
+                        [at[0], at[1], range[0], range[1]],
+                        [
+                            kind,
+                            f32::from(u8::from(extend[0])),
+                            f32::from(u8::from(extend[1])),
+                            0.0,
+                        ],
+                    )
+                }
+            };
+            push_f32(out, &[mapped[0] * scale, mapped[1] * scale]);
+            push_f32(out, &color);
+            push_f32(out, &to);
+            push_f32(out, &along);
+            push_f32(out, &band);
         }
     }
 }
@@ -4248,8 +4420,9 @@ fn path_pipeline(
     samples: u32,
     clip: ClipMode,
 ) -> wgpu::RenderPipeline {
-    const ATTRS: [wgpu::VertexAttribute; 2] =
-        wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x4];
+    const ATTRS: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![
+        0 => Float32x2, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4, 4 => Float32x4,
+    ];
     let (compare, pass_op, write) = match clip {
         ClipMode::Draw => (
             wgpu::CompareFunction::Always,

@@ -91,7 +91,8 @@ fn sources_do_not_grow_a_guest_command_bridge() {
         "evaluateJavaScript",
         "evaluate_script",
         "WKScriptMessageHandler",
-        "findString",
+        // Find is allowed: the host asks WebKit to search, the page runs no
+        // script and only whether something matched comes back.
         "READ_GUEST",
         "post_message",
         "add_message_handler",

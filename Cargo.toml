@@ -61,6 +61,7 @@ rust-version = "1.95"
 rndr = { path = "crates/rndr", version = "0.9.0" }
 rndr_core = { path = "crates/rndr_core", version = "0.9.0", default-features = false }
 rndr-flow = { path = "crates/rndr_flow", version = "0.9.0", default-features = false }
+rndr_markdown = { path = "crates/rndr_markdown", version = "0.9.0" }
 rndr_liquid = { path = "crates/rndr_liquid", version = "0.9.0" }
 rndr_chart = { path = "crates/rndr_chart", version = "0.9.0" }
 rndr_graph = { path = "crates/rndr_graph", version = "0.9.0" }
