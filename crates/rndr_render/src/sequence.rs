@@ -12,9 +12,11 @@
 //! [`crate::sequence::FrameSequence::render`] writes the headless export.
 //! [`crate::sequence::FrameSequence::render_textures`] hands over the sampleable texture.
 //! [`crate::sequence::FrameSequence::render_projected`] draws that texture with
-//! [`crate::stage::Stage`] and then runs [`crate::post::PostChain`]. The UI
-//! target has no depth buffer. The stage pass does, and the post chain
-//! samples the resolved linear depth, not the multisampled hardware depth.
+//! [`crate::stage::Stage`] and then runs [`crate::post::PostChain`].
+//! [`crate::sequence::FrameSequence::render_surface`] does the same draw from a
+//! [`crate::projected::ProjectedSurface`] on an entity. The UI target has no
+//! depth buffer. The stage pass does, and the post chain samples the resolved
+//! linear depth, not the multisampled hardware depth.
 //!
 //! Substeps exist so scroll flings and stepped physics see a bounded delta
 //! when `1/fps` is long. Springs are closed form, so the value at the
@@ -98,6 +100,9 @@ pub enum SequenceError {
     Closed,
     /// Filesystem or pipe failure.
     Io(std::io::Error),
+    /// [`crate::sequence::FrameSequence::render_surface`] found no live
+    /// [`crate::projected::ProjectedSurface`].
+    NoSurface,
 }
 
 impl std::fmt::Display for SequenceError {
@@ -125,6 +130,7 @@ impl std::fmt::Display for SequenceError {
             }
             Self::Closed => write!(f, "frame sink is already finished"),
             Self::Io(err) => write!(f, "{err}"),
+            Self::NoSurface => write!(f, "no projected surface"),
         }
     }
 }
@@ -676,6 +682,63 @@ impl FrameSequence {
                     let image = post
                         .read(exporter, &output)
                         .map_err(SequenceError::Export)?;
+                    sink.write_frame(index, time, &image)?;
+                } else {
+                    capture.app.update();
+                }
+                consume_edges(&mut capture.app);
+            }
+        }
+        sink.finish()?;
+        Ok(())
+    }
+
+    /// Present `frames` from the [`crate::projected::ProjectedSurface`] in the world.
+    ///
+    /// [`Self::format`] is not consulted. The subtree is captured in
+    /// [`FrameFormat::Linear16`], projected, and passed through that entity's
+    /// post chain. The sequence size must equal the surface's capture size
+    /// (`width * scale` by `height * scale`) and [`Self::scale`] must equal
+    /// the surface scale, because that is the viewport the subtree was laid
+    /// out in.
+    ///
+    /// `on_frame` runs before the clock advance, as in [`Self::render`].
+    /// Component edits there, including the model, the lens, and the post
+    /// config, apply to the image presented for that index. When several
+    /// surfaces are alive, the one with the lowest entity index is presented
+    /// and the others are left idle. When none is alive, the call returns
+    /// [`SequenceError::NoSurface`] after dropping any stage the removed
+    /// node was holding.
+    ///
+    /// [`Self::render_projected`] is unchanged. It does not read this component.
+    pub fn render_surface<S: FrameSink>(
+        &self,
+        capture: &mut CaptureApp,
+        exporter: &mut Exporter,
+        frames: u64,
+        sink: &mut S,
+        mut on_frame: impl FnMut(u64, Duration, &mut App),
+    ) -> Result<(), SequenceError> {
+        if frames > 0 {
+            let _ = self.time_at(frames - 1)?;
+        }
+        for index in 0..frames {
+            let time = self.time_at(index)?;
+            on_frame(index, time, &mut capture.app);
+            let parts = self.parts(index)?;
+            let last = parts.len() - 1;
+            for (step, part) in parts.into_iter().enumerate() {
+                if part > 0 {
+                    capture.clock.advance(Duration::from_nanos(part));
+                }
+                if step == last {
+                    capture.app.update();
+                    let image = crate::projected::draw_surface(
+                        &mut capture.app,
+                        exporter,
+                        index,
+                        Some((self.width, self.height, self.scale)),
+                    )?;
                     sink.write_frame(index, time, &image)?;
                 } else {
                     capture.app.update();
