@@ -48,16 +48,16 @@ pub fn animate_value(world: &mut World, key: impl Hash, target: f32, anim: impl 
         anim.into()
     };
     let now = now(world);
-    let lanes = lanes(world);
-    let key = id(key);
-    match lanes.get_mut(&key) {
-        Some(lane) => lane.animate(now, target, anim),
-        None => {
-            lanes.insert(key, Lane::new(target, EPS));
+    let lane = lanes(world)
+        .entry(id(key))
+        .or_insert_with(|| Lane::new(target, EPS));
+    lane.animate(now, target, anim);
+    // Only a moving value asks for frames: a painter that names a settled
+    // value every frame must not keep the runtime awake.
+    if lane.is_moving(now) {
+        if let Some(clock) = world.resource_mut::<MotionClock>() {
+            clock.active += 1;
         }
-    }
-    if let Some(clock) = world.resource_mut::<MotionClock>() {
-        clock.active += 1;
     }
 }
 

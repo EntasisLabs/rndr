@@ -3540,7 +3540,13 @@ fn shades(tint: Color, gradient: Option<&PathGradient>, format: wgpu::TextureFor
     stops.sort_by(|a, b| a.offset.total_cmp(&b.offset));
     let color = |c: Color| {
         color_for_surface(
-            Color::rgba(c.r * tint.r, c.g * tint.g, c.b * tint.b, c.a * tint.a),
+            Color::rgba(
+                // design-lint: a gradient stop multiplied by the path tint
+                c.r * tint.r,
+                c.g * tint.g,
+                c.b * tint.b,
+                c.a * tint.a,
+            ),
             format,
         )
     };

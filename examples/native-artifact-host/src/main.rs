@@ -152,6 +152,7 @@ fn probe_bitmap() -> OverlayBitmap {
         } else {
             Some(ClientRect::try_new(332., 152., 206., 76.).unwrap())
         },
+        backdrop: None,
     }
 }
 #[derive(Default)]

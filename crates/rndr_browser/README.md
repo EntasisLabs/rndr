@@ -203,8 +203,9 @@ page under that area, rounded to `radius`, in the dark or light appearance, and
 fades it in up to `FULL_FROST` points of `blur`. The host still draws its own
 fill in the image. `BrowserEvent::Focused` reports when the page takes the keys
 or gives them back, so a host can close what it had open over the page.
-WebView2 and WebKitGTK report a non-empty submission as unsupported. WebView2 uses an
-already installed runtime. A missing runtime is an error. This crate does not
+WebView2 and WebKitGTK report a non-empty overlay submission as unsupported.
+
+WebView2 uses an already installed runtime. A missing runtime is an error. This crate does not
 download or bundle one. WebKitGTK on Wayland is unsupported: GTK and the host
 window are different Wayland clients, so the guest cannot be a child surface.
 A missing GTK display is an error.
