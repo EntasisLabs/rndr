@@ -120,7 +120,19 @@ used `Stage::SUPERSAMPLE`. `on_frame` still runs before the clock advance.
 The scene callback runs after the UI texture exists and returns the camera
 and the quads. The post chain's grain seed is that frame index plus
 `Tonemap::seed`, not the wall clock. Pass order, defaults, and the sampleable
-depth are in [docs/stage.md](stage.md).
+depth are in [docs/stage.md](stage.md). `render_projected` does not read a
+`ProjectedSurface`.
+
+## Projected surface
+
+`render_surface` presents the `ProjectedSurface` in the world. The sequence
+format is not used: the subtree is always `Linear16`. The sequence pixel size
+must equal the surface capture (`width * scale` by `height * scale`), and the
+sequence scale must equal the surface scale. `on_frame` still runs before the
+clock advance. Edits there to the model, the lens, and the post config are
+the values that frame is drawn with. The output image is the stage size.
+Targets stay allocated while that size is unchanged. See
+[docs/stage.md](stage.md).
 
 ## Example
 
@@ -134,6 +146,15 @@ a card that moves and fades in, and a list that is dragged and flung.
 `--width`, `--height`, `--scale`, `--fps`, `--frames`, and `--reduced-motion`
 override the 3840×2160, scale 2, 24 fps, 72-frame default. One of `--dir` or
 `--mp4` is required.
+
+```sh
+cargo run -p rndr --example surface_sequence --features capture,parley -- \
+  --still card.png --mp4 card.mp4
+```
+
+`surface_sequence` drives the same kind of shot from a `ProjectedSurface`:
+the card yaws, and focus racks from the card to its near edge. The default
+is 24 frames at 24 fps, stage 640×360, capture scale 2.
 
 ## Tests
 

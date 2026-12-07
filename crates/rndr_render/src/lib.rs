@@ -25,7 +25,8 @@
 //! each step is `1/fps`, then update, layout, paint, and the existing
 //! headless exporter. See `docs/frame-sequence.md`. The same feature can draw
 //! that frame onto a textured quad and run a depth-of-field, bloom, subpixel,
-//! and tonemap chain. See `docs/stage.md`.
+//! and tonemap chain. A `ProjectedSurface` on an entity declares that
+//! projection for the entity's subtree. See `docs/stage.md`.
 //!
 //! # Example
 //!
@@ -86,6 +87,9 @@ mod native_host;
 /// Opt-in post chain. Reads a stage frame and its linear depth.
 #[cfg(feature = "capture")]
 pub mod post;
+/// Opt-in projected-surface node. A subtree, a camera, and a post chain.
+#[cfg(feature = "capture")]
+pub mod projected;
 /// Opt-in deterministic frame sequences. No window.
 #[cfg(feature = "capture")]
 pub mod sequence;

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Frame sequences
+
+- `projected::ProjectedSurface` (feature `capture`) is a component on an entity in the existing world. The entity's subtree is the offscreen UI. The component holds the stage size, the capture scale, the camera and lens, the quad model, and an optional `PostConfig`. `FrameSequence::render_surface` paints that subtree, projects it, and runs the post chain once per frame. Edits to those fields in `on_frame` apply to that frame. The stage and the chain stay allocated while the size is unchanged, and they are dropped when the component is removed or the entity is despawned. `render_projected` is unchanged, and a build without `capture` does not include the node. The `surface_sequence` example tilts a card and racks focus. See [docs/stage.md](docs/stage.md).
+
 ## 0.9.0
 
 This release adds calendars, conversations and a launcher-style command palette. The twenty published crates use version 0.9.0 and require Rust 1.95. `rndr_graph`, `rndr_view`, `rndr_markdown`, and `rndr_markdown_ui` join the crates.io release set.

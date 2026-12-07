@@ -6,7 +6,8 @@ flat quad. The types live in [`stage`](../crates/rndr_render/src/stage.rs),
 inside `rndr_render`, not in a new crate. The quad samples a `FrameTexture` on
 the exporter's device and writes a `StageFrame` of the same shape (texture,
 view, size, format). A separate crate would only forward those types across a
-publish boundary. An entity that owns a projected surface is a later step.
+publish boundary. An entity that owns one is
+[`ProjectedSurface`](../crates/rndr_render/src/projected.rs).
 
 ## Premultiplied colour
 
@@ -166,9 +167,43 @@ change.
 
 `FrameSequence::render_projected` is the per-frame path: UI (`Linear16`),
 project, post, sRGB readback, sink. The sequence size is the UI capture. The
-stage and the chain share the output size.
+stage and the chain share the output size. That path does not read a
+`ProjectedSurface`.
 
-There is no scene-graph node for the quad yet, and there is no audio.
+## Projected surface
+
+`ProjectedSurface` is a component on an entity in the existing world. The
+world, the hierarchy, and the layout stay in `rndr_core`. The node lives in
+`rndr_render` because the stage, the camera, and the post chain are
+capture-only types in this crate, and this crate already depends on the core.
+The other way around would make the core depend on the renderer. The private
+`surface` module is the video-frame uploader, so the node is `projected`.
+
+The component holds the stage size, the capture scale, the camera (view,
+projection, and lens), the quad model, and an optional `PostConfig`. The
+source UI is that entity and its children, painted by the existing subtree
+walk into a `Linear16` texture. `draw_surface` then calls `Stage::project`
+and `PostChain` and reads 8-bit sRGB. Colour stays premultiplied linear
+`Rgba16Float` until that read.
+
+`ProjectedSurfacePlugin` inserts `SurfaceTargets`. `draw_surface` inserts the
+same resource when the plugin was not added. Each live surface keeps one
+stage and one chain. They are replaced only when the stage size changes.
+Removing the component, or despawning the entity, drops that pair on the next
+draw. When several surfaces are alive, the lowest entity index is presented
+and the others are not drawn. No live surface returns
+`SequenceError::NoSurface`.
+
+`FrameSequence::render_surface` calls `draw_surface` once per presented
+frame. `on_frame` runs first, on the manual clock, so a script can change
+the model, the lens, or the post config and that frame shows the change.
+The sequence pixel size must equal the surface capture (`width * scale` by
+`height * scale`) and the sequence scale must equal the surface scale,
+because that is the viewport the subtree was laid out in. The output image
+is the stage size. Grain still comes from the frame index and the tonemap
+seed.
+
+A build without `capture` does not include the module. There is no audio.
 
 ## Example
 
@@ -190,4 +225,17 @@ cargo run -p rndr --example lens_sequence --features capture,parley -- \
 chain. `--dir` writes a PNG sequence and `--mp4` pipes raw frames to ffmpeg
 when it is on `PATH`. `--stills` writes three PNGs of one frame: no post,
 depth of field only, and the full chain. `--width` and `--height` are the
-stage (default 640×360). The UI capture is twice that.
+stage (default 640×360). The UI capture is twice that. That example builds
+the quads by hand. It does not use `ProjectedSurface`.
+
+```sh
+cargo run -p rndr --example surface_sequence --features capture,parley -- \
+  --still card.png --mp4 card.mp4 --frames 24 --fps 24
+```
+
+`surface_sequence` is the same card, placed by a `ProjectedSurface`. Each
+frame yaws the quad and racks focus from the card to its near edge. The post
+chain matches `lens_sequence`. `--still` writes the middle frame. `--mp4`
+pipes the stage-sized frames to ffmpeg. `--width` and `--height` are the
+stage (default 640×360). The capture is twice that, and the sequence is that
+capture. One of `--still` or `--mp4` is required.
