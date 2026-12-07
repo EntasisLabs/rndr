@@ -195,8 +195,9 @@ impl FeedbackHandle {
         Ok(())
     }
     /// The colour progress is shown in, in place of the theme's accent:
-    /// for a value's own meaning, such as a reading in its own colour.
-    /// `None` goes back to the accent. Skeletons have no progress to tint.
+    /// for a value's own meaning, such as a reading in its own colour. A
+    /// bar's track takes a faint wash of it too. `None` goes back to the
+    /// accent and the neutral track. Skeletons have no progress to tint.
     pub fn set_tint(self, world: &mut World, tint: Option<Color>) -> Result<(), UiError> {
         if self.state(world)?.look == Look::Skeleton {
             return Err(UiError::InvalidProps);
@@ -313,7 +314,9 @@ pub(crate) fn sync(world: &mut World) {
         };
         match s.look {
             Look::Bar => {
-                world.insert(root, track);
+                // A tinted bar's track takes a faint wash of its colour, so
+                // the bar reads as one thing in that colour.
+                world.insert(root, s.tint.map_or(track, |t| t.with_alpha(0.22)));
                 world.insert(s.mark, box_size(rect.w, rect.h));
                 world.insert(s.mark, Radius(rect.h * 0.5));
                 world.insert(s.mark, s.tint.unwrap_or(accent));

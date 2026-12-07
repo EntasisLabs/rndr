@@ -238,6 +238,9 @@ fn progress_takes_a_colour_of_its_own_and_gives_it_back() {
     assert_eq!(app.world().get::<Color>(fill), Some(&red));
     assert_eq!(arc_color(&app), gold);
     assert_eq!(bar.tint(app.world()).unwrap(), Some(red));
+    // Its track takes a faint wash of the same colour.
+    let track = |app: &App| *app.world().get::<Color>(bar.root).unwrap();
+    assert_eq!(track(&app), red.with_alpha(0.22));
     // Remounting by key keeps it.
     ProgressBar::mount(app.world_mut(), host, UiId(1), "Friction", Some(0.6)).unwrap();
     run(&mut app, &clock, 1);
@@ -246,6 +249,8 @@ fn progress_takes_a_colour_of_its_own_and_gives_it_back() {
     bar.set_tint(app.world_mut(), None).unwrap();
     run(&mut app, &clock, 1);
     assert_eq!(app.world().get::<Color>(fill), Some(&accent));
+    let ink = UiTheme::default().color(Token::Text);
+    assert_eq!(track(&app), ink.with_alpha(0.14), "a neutral track again");
     assert_eq!(
         block.set_tint(app.world_mut(), Some(red)),
         Err(UiError::InvalidProps)
