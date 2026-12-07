@@ -661,6 +661,9 @@ impl Engine {
     }
 
     fn find(&mut self, text: &str, backwards: bool) -> Result<(), BrowserError> {
+        // Only the macOS backend and detached test engine use this input.
+        #[cfg(not(any(test, target_os = "macos")))]
+        let _ = (text, backwards);
         match self {
             #[cfg(test)]
             Self::Detached(engine) => {
@@ -736,6 +739,9 @@ impl Engine {
     }
 
     fn set_zoom(&mut self, zoom: f64) -> Result<(), BrowserError> {
+        // Only the macOS backend and detached test engine use this input.
+        #[cfg(not(any(test, target_os = "macos")))]
+        let _ = zoom;
         match self {
             #[cfg(test)]
             Self::Detached(engine) => {
