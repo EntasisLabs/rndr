@@ -118,10 +118,11 @@ native development libraries used by winit/wgpu and fontconfig; the repository's
 [CI configuration](.github/workflows/ci.yml) records the build packages. Runtime
 capabilities also depend on the desktop session and available graphics backend.
 
-**Release 0.9.0** publishes sixteen crates, in order: `rndr_core`, `rndr-flow`,
+**Release 0.9.0** publishes twenty crates, in order: `rndr_core`, `rndr-flow`,
 `rndr_paint`, `rndr_std`, `rndr_term`, `rndr_ui`, `rndr_app`, `rndr_liquid`,
 `rndr_chart`, `rndr_liquid_ui`, `rndr_canvas`, `rndr_canvas_ui`, `rndr_render`,
-`rndr_media`, `rndr_browser`, and `rndr`. Optional facade features `ui`,
+`rndr_media`, `rndr_browser`, `rndr_graph`, `rndr_view`, `rndr_markdown`,
+`rndr_markdown_ui`, and `rndr`. Optional facade features `ui`,
 `observe`, `capture`, `browser`, `media`, `chart`, `liquid`, and `canvas` are off by
 default. `rndr-flow` is a separate optional dependency (no facade feature).
 Examples, including Desktop Workshop, `source-session`, `titlebar`, and
@@ -188,7 +189,7 @@ Application state, systems and document authorities
 | [`rndr`](crates/rndr) | Desktop facade and feature selection |
 | [`rndr_core`](crates/rndr_core) | GPU-free ECS, hierarchy, layout, input, focus, text, document models, events and scheduling |
 | [`rndr_ui`](crates/rndr_ui) | GPU-free semantic themes, controls, collections, data editors and document composition |
-| [`rndr_view`](crates/rndr_view) | Typed view-tree projection onto `rndr_ui` widgets. Grapheme-free; grapheme-ui depends on this crate. Not in the 0.9.0 upload order yet (`publish = false`) |
+| [`rndr_view`](crates/rndr_view) | Typed view-tree projection onto `rndr_ui` widgets. Grapheme-free; grapheme-ui depends on this crate. |
 | [`rndr_paint`](crates/rndr_paint) | World-to-paint projection, display operations and headless paint snapshots |
 | [`rndr_render`](crates/rndr_render) | Native event loop, windows, text realization, GPU rendering and desktop integration |
 | [`rndr_std`](crates/rndr_std) | Process-filesystem backend; core also supports an in-memory filesystem |
@@ -199,7 +200,7 @@ Application state, systems and document authorities
 | [`rndr_canvas_ui`](crates/rndr_canvas_ui) | Paints and edits `rndr_canvas` documents: scene painter, editing tools (shapes, connected and curved arrows, pen, highlighter, laser, copy and paste), overlay, floating whiteboard controls (tool dock, style panel, context menu, dot grid, minimap, gliding camera), peer cursors and selections for collaboration, or a fixed toolbar, layers and inspector |
 | [`rndr_term`](crates/rndr_term) | Optional embedded terminal: PTY, VT state and cell projection |
 | [`rndr_media`](crates/rndr_media) | Optional native video and audio playback. Off by default. GStreamer on Linux, AVFoundation on macOS |
-| [`rndr_browser`](crates/rndr_browser) | Optional embedded browser. Off by default. Publish-eligible and ordered immediately before the facade. macOS WKWebView, Windows WebView2, and Linux WebKitGTK on X11 |
+| [`rndr_browser`](crates/rndr_browser) | Optional embedded browser. Off by default. Publish-eligible and ordered before the facade. macOS WKWebView, Windows WebView2, and Linux WebKitGTK on X11 |
 
 ### One frame, explicit ownership
 
@@ -535,7 +536,7 @@ native-platform acceptance are different things:
   compositor presentation, or native screen-reader/IME certification.
 - **Pen input:** the pen probe is a hardware-validation spike, not a supported,
   cross-platform tablet API.
-- **Publishing:** 0.9.0 publishes `rndr_core`, `rndr-flow`, `rndr_paint`, `rndr_std`, `rndr_term`, `rndr_ui`, `rndr_app`, `rndr_liquid`, `rndr_chart`, `rndr_liquid_ui`, `rndr_canvas`, `rndr_canvas_ui`, `rndr_render`, `rndr_media`, `rndr_browser`, and `rndr`. The facade's optional `chart`, `liquid`, `canvas`, `media` and `browser` features version-depend on those crates, so they are packaged before the facade. `rndr-flow` is a separate optional dependency with no facade feature. Examples stay unpublished. This tree does not upload. See [package policy](docs/ui-status.md#package-policy).
+- **Publishing:** 0.9.0 publishes `rndr_core`, `rndr-flow`, `rndr_paint`, `rndr_std`, `rndr_term`, `rndr_ui`, `rndr_app`, `rndr_liquid`, `rndr_chart`, `rndr_liquid_ui`, `rndr_canvas`, `rndr_canvas_ui`, `rndr_render`, `rndr_media`, `rndr_browser`, `rndr_graph`, `rndr_view`, `rndr_markdown`, `rndr_markdown_ui`, and `rndr`. The facade's optional `chart`, `liquid`, `canvas`, `media` and `browser` features version-depend on those crates, so they are packaged before the facade. `rndr-flow` is a separate optional dependency with no facade feature. Examples stay unpublished. This tree does not upload. See [package policy](docs/ui-status.md#package-policy).
 
 ## Documentation
 

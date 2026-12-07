@@ -39,12 +39,13 @@ fn assert_tiled(src: &str) {
 
 #[test]
 fn golden_fences_round_trip_with_no_invisible_bytes() {
-    let fixtures = include_str!("../../rndr_liquid/tests/fixtures/medousa_golden.jsonl");
+    // Input-only snapshot of the rndr_liquid golden corpus, shipped with this crate.
+    let fixtures = include_str!("fixtures/medousa_inputs.jsonl");
     let mut kinds = std::collections::BTreeSet::new();
     let mut documents = 0;
     for line in fixtures.lines() {
         let fixture: Value = serde_json::from_str(line).unwrap();
-        let input = fixture["input"].as_str().unwrap();
+        let input = fixture.as_str().unwrap();
         documents += 1;
         assert_tiled(input);
         let tree = parse(input);

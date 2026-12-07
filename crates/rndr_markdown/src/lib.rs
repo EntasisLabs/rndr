@@ -5,7 +5,7 @@
 //! endings, escapes, and Liquid fences. A typed view and a journal sit on top
 //! of that tree; neither one is a second copy of the file.
 //!
-//! This crate is unpublished. It does not depend on `rndr_ui`, `rndr_paint`,
+//! This crate does not depend on `rndr_ui`, `rndr_paint`,
 //! or `rndr_render`, and `rndr_core` does not depend on it.
 
 #![deny(missing_docs)]
