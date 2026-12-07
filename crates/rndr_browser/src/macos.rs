@@ -480,8 +480,7 @@ impl WebKit {
 
     /// The window's first responder is this view or inside it.
     fn has_keys(&self) -> bool {
-        let Some(responder) = (unsafe { self.web.window() }).and_then(|w| w.firstResponder())
-        else {
+        let Some(responder) = self.web.window().and_then(|w| w.firstResponder()) else {
             return false;
         };
         let is_view: bool = unsafe { msg_send![&*responder, isKindOfClass: NSView::class()] };
