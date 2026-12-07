@@ -12,8 +12,8 @@
 # Uploaded, in order:
 #   rndr_core, rndr-flow, rndr_paint, rndr_std, rndr_term, rndr_ui, rndr_app,
 #   rndr_liquid, rndr_chart, rndr_liquid_ui, rndr_canvas, rndr_canvas_ui,
-#   rndr_render, rndr_media, rndr_browser, rndr_graph, rndr_view,
-#   rndr_markdown, rndr_markdown_ui, rndr.
+#   rndr_render, rndr_media, rndr_graph, rndr_view, rndr_markdown,
+#   rndr_markdown_ui, rndr_browser, rndr.
 # rndr-flow depends on feature-off rndr_core only. rndr_liquid_ui has a
 # versioned dev-dependency on rndr-flow, so flow is published before liquid_ui.
 # rndr_term and rndr_ui depend on rndr_core, and each has a versioned
@@ -84,14 +84,14 @@ if [[ "$dry_run" -eq 0 && -z "${CARGO_REGISTRY_TOKEN:-}" ]]; then
     exit 1
 fi
 
-CRATES=(rndr_core rndr-flow rndr_paint rndr_std rndr_term rndr_ui rndr_app rndr_liquid rndr_chart rndr_liquid_ui rndr_canvas rndr_canvas_ui rndr_render rndr_media rndr_browser rndr_graph rndr_view rndr_markdown rndr_markdown_ui rndr)
+CRATES=(rndr_core rndr-flow rndr_paint rndr_std rndr_term rndr_ui rndr_app rndr_liquid rndr_chart rndr_liquid_ui rndr_canvas rndr_canvas_ui rndr_render rndr_media rndr_graph rndr_view rndr_markdown rndr_markdown_ui rndr_browser rndr)
 
 declare -A VERSIONS=()
 while IFS=$'\t' read -r name version; do
     VERSIONS["$name"]="$version"
 done < <(cargo metadata --format-version 1 --no-deps | python3 -c '
 import json, sys
-wanted = {"rndr_core", "rndr-flow", "rndr_paint", "rndr_std", "rndr_term", "rndr_ui", "rndr_app", "rndr_liquid", "rndr_chart", "rndr_liquid_ui", "rndr_canvas", "rndr_canvas_ui", "rndr_render", "rndr_media", "rndr_browser", "rndr_graph", "rndr_view", "rndr_markdown", "rndr_markdown_ui", "rndr"}
+wanted = {"rndr_core", "rndr-flow", "rndr_paint", "rndr_std", "rndr_term", "rndr_ui", "rndr_app", "rndr_liquid", "rndr_chart", "rndr_liquid_ui", "rndr_canvas", "rndr_canvas_ui", "rndr_render", "rndr_media", "rndr_graph", "rndr_view", "rndr_markdown", "rndr_markdown_ui", "rndr_browser", "rndr"}
 meta = json.load(sys.stdin)
 for package in meta["packages"]:
     if package["name"] in wanted:

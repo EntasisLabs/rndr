@@ -35,11 +35,11 @@ PUBLISH_ORDER = (
     "rndr_canvas_ui",
     "rndr_render",
     "rndr_media",
-    "rndr_browser",
     "rndr_graph",
     "rndr_view",
     "rndr_markdown",
     "rndr_markdown_ui",
+    "rndr_browser",
     "rndr",
 )
 
