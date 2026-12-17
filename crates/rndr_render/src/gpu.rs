@@ -1,11 +1,43 @@
+use std::sync::Mutex;
+
 use rndr_core::timing::{self, FrameStage};
 use rndr_paint::Quad;
 use winit::dpi::PhysicalSize;
 use winit::event_loop::OwnedDisplayHandle;
 
+use crate::color::{clear_color, color_for_surface};
 use crate::shell::Shell;
 
-use crate::color::{clear_color, color_for_surface};
+/// Why the canvas did not get a GPU device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GpuError {
+    /// `requestAdapter` returned nothing.
+    NoAdapter,
+}
+
+impl std::fmt::Display for GpuError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoAdapter => f.write_str("no graphics adapter"),
+        }
+    }
+}
+
+impl std::error::Error for GpuError {}
+
+static STARTUP_ERROR: Mutex<Option<GpuError>> = Mutex::new(None);
+
+pub(crate) fn record_startup_error(err: GpuError) {
+    *STARTUP_ERROR.lock().unwrap_or_else(|err| err.into_inner()) = Some(err);
+}
+
+/// Take the browser startup failure recorded by the last device init, if any.
+pub(crate) fn take_startup_error() -> Option<GpuError> {
+    STARTUP_ERROR
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .take()
+}
 
 const QUAD: [[f32; 2]; 4] = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]];
 const INSTANCE_FLOATS: usize = 48;
@@ -426,7 +458,8 @@ impl Gpu {
             #[cfg(feature = "observe")]
             observe,
         )
-        .await;
+        .await
+        .expect("adapter");
         Self::from_parts(shell, parts)
     }
 
@@ -442,7 +475,7 @@ impl Gpu {
         color_atlas: AtlasBytes<'_>,
         transparent: bool,
         #[cfg(feature = "observe")] observe: bool,
-    ) -> GpuParts {
+    ) -> Result<GpuParts, GpuError> {
         let atlas_w = coverage_atlas.width;
         let atlas_h = coverage_atlas.height;
         let atlas_pixels = coverage_atlas.pixels;
@@ -455,7 +488,7 @@ impl Gpu {
                 ..Default::default()
             })
             .await
-            .expect("adapter");
+            .map_err(|_| GpuError::NoAdapter)?;
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor::default())
             .await
@@ -684,7 +717,7 @@ impl Gpu {
         #[cfg(not(feature = "parley"))]
         let _keep_alive = (bind_layout, sampler, coverage, color_tex, color_format);
         let samples = crate::scene::choose_samples(&adapter, config.format);
-        GpuParts {
+        Ok(GpuParts {
             device,
             queue,
             surface,
@@ -724,7 +757,7 @@ impl Gpu {
             ),
             clear_transparent,
             scene_samples: samples,
-        }
+        })
     }
 
     pub(crate) fn from_parts(shell: Shell, parts: GpuParts) -> Self {
@@ -1652,5 +1685,19 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn missing_adapter_is_a_startup_error() {
+        assert_eq!(
+            super::GpuError::NoAdapter.to_string(),
+            "no graphics adapter"
+        );
+        super::record_startup_error(super::GpuError::NoAdapter);
+        assert_eq!(
+            super::take_startup_error(),
+            Some(super::GpuError::NoAdapter)
+        );
+        assert_eq!(super::take_startup_error(), None);
     }
 }

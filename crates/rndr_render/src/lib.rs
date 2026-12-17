@@ -176,6 +176,7 @@ pub use export::{
 /// Camera math for [`stage`]. The `capture` feature owns this dependency.
 #[cfg(feature = "capture")]
 pub use glam;
+pub use gpu::GpuError;
 #[cfg(feature = "parley")]
 use gpu::{AtlasKind, AtlasRegion, AtlasUpload};
 #[cfg(feature = "svg")]
@@ -193,6 +194,14 @@ pub use optical_material::{
 };
 pub use shader_effect::{InputType, Inputs, ShaderEffect, Value, Values};
 pub use startup::{device_init_plan, DeviceInit, StartupTrace};
+
+/// Browser GPU startup failure from the latest [`run`], once device init has finished.
+///
+/// Wasm init is asynchronous, so this is empty until that future completes.
+/// A missing adapter does not panic on wasm. Native startup still panics.
+pub fn take_gpu_startup_error() -> Option<GpuError> {
+    gpu::take_startup_error()
+}
 pub use wgpu;
 
 /// User event the runtime posts when a task finishes, a timer is armed, or the
@@ -470,6 +479,13 @@ impl Session {
 /// Panics if the process cannot create the event loop or the window, or if
 /// the loop returns an error. A redraw after that window exists also panics
 /// if the surface was not created.
+///
+/// On wasm, a missing graphics adapter does not panic. Device init finishes
+/// later, and [`take_gpu_startup_error`] then returns [`GpuError::NoAdapter`].
+/// Native startup still panics when no adapter exists. wgpu's `webgl` feature
+/// is not enabled: on wasm it makes GPU resources `!Send` and `!Sync`, which
+/// this crate's effect traits require, and it compiles `wgpu-core` into the
+/// wasm binary.
 pub fn run(app: App) {
     Session::new(app).run();
 }
@@ -628,7 +644,10 @@ struct Handler {
     gpu: Option<Gpu>,
     /// Device creation started off the UI thread. The shell stays here until
     /// the worker returns, so show and focus can be applied without waiting.
-    pending_rx: Option<mpsc::Receiver<gpu::GpuParts>>,
+    pending_rx: Option<mpsc::Receiver<Result<gpu::GpuParts, gpu::GpuError>>>,
+    /// Wasm device init failed. Do not open a second device on a later resume.
+    #[cfg(target_arch = "wasm32")]
+    gpu_failed: bool,
     pending_shell: Option<shell::Shell>,
     stashed_effects: Vec<WindowEffect>,
     trace: StartupTrace,
@@ -716,6 +735,8 @@ impl Handler {
             app_id,
             gpu: None,
             pending_rx: None,
+            #[cfg(target_arch = "wasm32")]
+            gpu_failed: false,
             pending_shell: None,
             stashed_effects: Vec::new(),
             trace: StartupTrace::start(),
@@ -2026,10 +2047,23 @@ impl Handler {
         let Some(rx) = self.pending_rx.as_ref() else {
             return;
         };
-        let Ok(parts) = rx.try_recv() else {
+        let Ok(init) = rx.try_recv() else {
             return;
         };
         self.pending_rx = None;
+        let parts = match init {
+            Ok(parts) => parts,
+            Err(err) => {
+                gpu::record_startup_error(err);
+                #[cfg(target_arch = "wasm32")]
+                {
+                    self.gpu_failed = true;
+                    return;
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                panic!("adapter");
+            }
+        };
         let shell = self
             .pending_shell
             .take()
@@ -2485,6 +2519,10 @@ impl ApplicationHandler for Handler {
     }
 
     fn resumed(&mut self, event_loop: &dyn ActiveEventLoop) {
+        #[cfg(target_arch = "wasm32")]
+        if self.gpu_failed {
+            return;
+        }
         if self.gpu.is_some() || self.pending_rx.is_some() {
             // A later resume must keep the surface. Show/hide never drops `Gpu`,
             // and a hidden start does not start a second device.
