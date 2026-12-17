@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Browser
+
+- A missing graphics adapter on wasm is `GpuError::NoAdapter`, available from `take_gpu_startup_error` after device init finishes. It does not panic, and the window stays up with no device. Native startup still panics. wgpu's WebGL2 backend (`webgl`) is not enabled: on wasm it makes GPU resources `!Send` and `!Sync`, which `GpuEffect` requires, and it compiles `wgpu-core` into the wasm binary.
 
 ## 0.9.0
 
