@@ -118,12 +118,12 @@ native development libraries used by winit/wgpu and fontconfig; the repository's
 [CI configuration](.github/workflows/ci.yml) records the build packages. Runtime
 capabilities also depend on the desktop session and available graphics backend.
 
-**Release 0.9.0** publishes twenty crates, in order: `rndr_core`, `rndr-flow`,
+**Release 0.9.1** publishes twenty crates, in order: `rndr_core`, `rndr-flow`,
 `rndr_paint`, `rndr_std`, `rndr_term`, `rndr_ui`, `rndr_app`, `rndr_liquid`,
 `rndr_chart`, `rndr_liquid_ui`, `rndr_canvas`, `rndr_canvas_ui`, `rndr_render`,
 `rndr_media`, `rndr_graph`, `rndr_view`, `rndr_markdown`, `rndr_markdown_ui`,
 `rndr_browser`, and `rndr`. Optional facade features `ui`,
-`observe`, `capture`, `browser`, `media`, `chart`, `liquid`, and `canvas` are off by
+`observe`, `capture`, `browser`, `media`, `chart`, `liquid`, `canvas`, and `webgl` are off by
 default. `rndr-flow` is a separate optional dependency (no facade feature).
 Examples, including Desktop Workshop, `source-session`, `titlebar`, and
 `lifecycle`, stay `publish = false`. This is a 0.y release, not a 1.0 stability
@@ -321,7 +321,7 @@ not a render attachment; the layer still draws. Custom effects should ask
 `EffectContext::can_render`, `supports_compute`, `supports_storage_textures`,
 and `float_color_target` before creating those resources. Headless `Exporter`
 has no canvas, so it cannot use WebGL2. Enable the feature with
-`rndr = { version = "0.9.0", features = ["webgl"] }` or the same flag on
+`rndr = { version = "0.9.1", features = ["webgl"] }` or the same flag on
 `rndr_render`. `scripts/web-build.sh` with `WEBGL=1` builds the browser
 example that way.
 
@@ -557,7 +557,7 @@ native-platform acceptance are different things:
   compositor presentation, or native screen-reader/IME certification.
 - **Pen input:** the pen probe is a hardware-validation spike, not a supported,
   cross-platform tablet API.
-- **Publishing:** 0.9.0 publishes `rndr_core`, `rndr-flow`, `rndr_paint`, `rndr_std`, `rndr_term`, `rndr_ui`, `rndr_app`, `rndr_liquid`, `rndr_chart`, `rndr_liquid_ui`, `rndr_canvas`, `rndr_canvas_ui`, `rndr_render`, `rndr_media`, `rndr_graph`, `rndr_view`, `rndr_markdown`, `rndr_markdown_ui`, `rndr_browser`, and `rndr`. The facade's optional `chart`, `liquid`, `canvas`, `media` and `browser` features version-depend on those crates, so they are packaged before the facade. `rndr-flow` is a separate optional dependency with no facade feature. Examples stay unpublished. This tree does not upload. See [package policy](docs/ui-status.md#package-policy).
+- **Publishing:** 0.9.1 publishes `rndr_core`, `rndr-flow`, `rndr_paint`, `rndr_std`, `rndr_term`, `rndr_ui`, `rndr_app`, `rndr_liquid`, `rndr_chart`, `rndr_liquid_ui`, `rndr_canvas`, `rndr_canvas_ui`, `rndr_render`, `rndr_media`, `rndr_graph`, `rndr_view`, `rndr_markdown`, `rndr_markdown_ui`, `rndr_browser`, and `rndr`. The facade's optional `chart`, `liquid`, `canvas`, `media` and `browser` features version-depend on those crates, so they are packaged before the facade. `rndr-flow` is a separate optional dependency with no facade feature. Examples stay unpublished. This tree does not upload. See [package policy](docs/ui-status.md#package-policy).
 
 ## Documentation
 

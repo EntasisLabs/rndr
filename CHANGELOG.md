@@ -1,11 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.9.1
+
+Compatible with 0.9.0. The twenty published crates use version 0.9.1 and still require Rust 1.95. Everything since 0.9.0 is additive, plus a bound relaxation on single-threaded wasm. Native `GpuEffect` still requires `Send` and does not require `Sync`. The upload order is unchanged. This tree does not upload.
 
 ### Browser
 
 - A missing graphics adapter on wasm is `GpuError::NoAdapter`, available from `take_gpu_startup_error` after device init finishes. It does not panic, and the window stays up with no device. Native startup still panics. `GpuError::Device` is an adapter that rejected the device or the surface configuration; on wasm that also does not panic.
-- Feature `webgl` (off by default, on `rndr` and `rndr_render`) compiles wgpu's WebGL2 backend. On wasm, instance creation tries WebGPU first and WebGL2 second, and only then returns `NoAdapter`. The feature pulls `wgpu-core` into the wasm binary. On `wasm32` without atomics, `GpuEffect` is no longer `Send` (`MaybeSend` is empty there) so an effect can hold WebGL resources; `GpuEffects` stays a world resource. Native targets still require `Send` and do not require `Sync`. `EffectContext` keeps the adapter in a private field, so a struct literal from outside the crate no longer compiles. WebGL2 has no compute shaders or storage textures, may lack `Rgba16Float` render targets (glass blur then draws without the blur pass), may run without MSAA, and drops stencil path clips when that format is not a render attachment. `Stage::project` and `PostChain::apply` return `ExportError::Format` when `Rgba16Float` cannot be rendered. Headless `Exporter` has no canvas, so it cannot fall back to WebGL2.
+- Feature `webgl` (off by default, on `rndr` and `rndr_render`) compiles wgpu's WebGL2 backend. On wasm, instance creation tries WebGPU first and WebGL2 second, and only then returns `NoAdapter`. The feature pulls `wgpu-core` into the wasm binary. On `wasm32` without atomics, `GpuEffect` and `ShaderEffect::new`'s filler require `MaybeSend` instead of `Send`. `MaybeSend` is empty there, so an effect can hold WebGL resources. `GpuEffects` stays `Send + Sync`. Native targets, and `wasm32` with atomics, still require `Send` and do not require `Sync`. `EffectContext` stores the adapter in a new private field next to the private target views it already had, and reports device limits through `supports_compute`, `supports_storage_textures`, `float_color_target`, and `can_render`. WebGL2 has no compute shaders or storage textures, may lack `Rgba16Float` render targets (glass blur then draws without the blur pass), may run without MSAA, and drops stencil path clips when that format is not a render attachment. `Stage::project` and `PostChain::apply` return the existing `ExportError::Format` when `Rgba16Float` cannot be rendered. Headless `Exporter` has no canvas, so it cannot fall back to WebGL2.
 
 ## 0.9.0
 
