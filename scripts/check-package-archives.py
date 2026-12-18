@@ -171,10 +171,10 @@ def verify_archive_contents(package_dir: pathlib.Path, packages=None):
                     raise SystemExit(f"{feature} must be an optional, non-default feature")
             if features.get("webgl") != ["rndr_render/webgl"]:
                 raise SystemExit(f"webgl feature changed: {features.get('webgl')!r}")
-            docs_rs = manifest.get("package", {}).get("metadata", {}).get("docs.rs", {})
-            if docs_rs.get("all-features") is not True or docs_rs.get("targets") != [
-                "x86_64-unknown-linux-gnu"
-            ]:
+            docs_rs = (
+                manifest.get("package", {}).get("metadata", {}).get("docs", {}).get("rs", {})
+            )
+            if docs_rs.get("all-features") is not True or "targets" in docs_rs:
                 raise SystemExit(f"facade docs.rs metadata changed: {docs_rs!r}")
         if name == "rndr_render":
             features = manifest.get("features", {})
@@ -182,10 +182,10 @@ def verify_archive_contents(package_dir: pathlib.Path, packages=None):
                 raise SystemExit("rndr_render webgl must be an optional, non-default feature")
             if features.get("webgl") != ["wgpu/webgl"]:
                 raise SystemExit(f"rndr_render webgl feature changed: {features.get('webgl')!r}")
-            docs_rs = manifest.get("package", {}).get("metadata", {}).get("docs.rs", {})
-            if docs_rs.get("all-features") is not True or docs_rs.get("targets") != [
-                "x86_64-unknown-linux-gnu"
-            ]:
+            docs_rs = (
+                manifest.get("package", {}).get("metadata", {}).get("docs", {}).get("rs", {})
+            )
+            if docs_rs.get("all-features") is not True or "targets" in docs_rs:
                 raise SystemExit(f"rndr_render docs.rs metadata changed: {docs_rs!r}")
         for table_name in ("dependencies", "dev-dependencies"):
             for dep_name, spec in manifest.get(table_name, {}).items():

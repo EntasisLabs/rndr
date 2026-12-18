@@ -152,9 +152,8 @@ insta = "1"
 # libxkbcommon, Wayland, and Vulkan. `parley` links fontconfig on Linux.
 # `hotkey` and `tray` do not link libdbus (zbus and x11rb are pure Rust).
 # `all-features` includes `webgl`. wgpu cfg-gates that backend to wasm32, so
-# this Linux target does not compile WebGL and does not need
-# `web_sys_unstable_apis`. Do not add `wasm32-unknown-unknown` here while
-# `all-features` is set: wgpu's default `webgpu` feature fails that target
-# without the unstable-apis cfg.
+# the tier-1 native targets docs.rs builds do not compile WebGL and do not
+# need `web_sys_unstable_apis`. Leave `targets` unset. Adding
+# `wasm32-unknown-unknown` while `all-features` is set fails: wgpu's default
+# `webgpu` feature errors on that target without the unstable-apis cfg.
 all-features = true
-targets = ["x86_64-unknown-linux-gnu"]
