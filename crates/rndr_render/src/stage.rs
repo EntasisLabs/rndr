@@ -409,7 +409,10 @@ impl Stage {
     /// submit those far to near. A fragment behind a surface that already
     /// wrote depth is rejected, including a translucent surface drawn earlier.
     ///
-    /// Only [`wgpu::TextureFormat::Rgba16Float`] sources are accepted. The
+    /// Only [`wgpu::TextureFormat::Rgba16Float`] sources are accepted. When
+    /// that format cannot be a render attachment, this returns
+    /// [`ExportError::Format`] instead of creating the target. A WebGL2 context
+    /// without the half-float color extension takes that path. The
     /// colour target is cleared to transparent black, which is the
     /// premultiplied empty colour. Geometry is drawn into a multisampled
     /// colour buffer, a multisampled linear-depth colour buffer, and a
@@ -583,6 +586,9 @@ impl Stage {
     }
 
     fn ensure_gpu(&mut self, exporter: &Exporter) -> Result<(), ExportError> {
+        if !crate::effect::renderable(exporter.adapter(), COLOR_FORMAT, 1) {
+            return Err(ExportError::Format);
+        }
         let samples = resolve_samples(exporter, self.requested_samples);
         if self.gpu.as_ref().is_some_and(|gpu| gpu.samples == samples) {
             return Ok(());

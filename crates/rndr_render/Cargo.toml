@@ -58,6 +58,10 @@ svg = ["dep:resvg"]
 appearance = ["dep:futures-util", "dep:tokio", "dep:zbus"]
 # Desktop notifications. Off by default. Does not enable `dialog` or `browser`.
 notify = ["dep:zbus", "zbus/blocking-api"]
+# WebGL2 fallback for wasm32. Off by default. Compiles `wgpu-core` into the
+# wasm binary. On wasm32 without atomics, wgpu resources are `!Send` and
+# `!Sync`; `GpuEffect` drops its `Send` bound there. Native backends are unchanged.
+webgl = ["wgpu/webgl"]
 
 [dependencies]
 rndr_core = { workspace = true, features = ["pool"] }

@@ -130,7 +130,6 @@ pub use text::ParleyText;
 
 use rndr_core::timing::{self, FrameStage};
 use std::hash::{Hash, Hasher};
-use std::sync::mpsc;
 use std::sync::Arc;
 use web_time::Instant;
 
@@ -164,7 +163,7 @@ pub use decode::decode_svg;
 pub use decode::{DecodeError, Raster};
 mod fx;
 mod optical_material;
-pub use effect::{EffectContext, EffectSite, GpuEffect, GpuEffects};
+pub use effect::{EffectContext, EffectSite, GpuEffect, GpuEffects, MaybeSend};
 pub use export::{
     encode_png, render_frame_rgba, render_scene_rgba, ExportError, Exporter, RgbaImage,
     EXPORT_MAX_PIXELS, EXPORT_MAX_SIDE,
@@ -482,10 +481,11 @@ impl Session {
 ///
 /// On wasm, a missing graphics adapter does not panic. Device init finishes
 /// later, and [`take_gpu_startup_error`] then returns [`GpuError::NoAdapter`].
-/// Native startup still panics when no adapter exists. wgpu's `webgl` feature
-/// is not enabled: on wasm it makes GPU resources `!Send` and `!Sync`, which
-/// this crate's effect traits require, and it compiles `wgpu-core` into the
-/// wasm binary.
+/// Native startup still panics when no adapter exists. Feature `webgl` (off
+/// by default) tries WebGL2 after WebGPU on wasm. It compiles `wgpu-core` into
+/// the wasm binary. On wasm32 without atomics, [`GpuEffect`] does not require
+/// [`Send`], because WebGL resources are `!Send` and `!Sync`. See [`GpuEffect`]
+/// for what WebGL2 cannot draw.
 pub fn run(app: App) {
     Session::new(app).run();
 }
@@ -644,7 +644,7 @@ struct Handler {
     gpu: Option<Gpu>,
     /// Device creation started off the UI thread. The shell stays here until
     /// the worker returns, so show and focus can be applied without waiting.
-    pending_rx: Option<mpsc::Receiver<Result<gpu::GpuParts, gpu::GpuError>>>,
+    pending_rx: Option<gpu::GpuInbox>,
     /// Wasm device init failed. Do not open a second device on a later resume.
     #[cfg(target_arch = "wasm32")]
     gpu_failed: bool,
@@ -2047,7 +2047,7 @@ impl Handler {
         let Some(rx) = self.pending_rx.as_ref() else {
             return;
         };
-        let Ok(init) = rx.try_recv() else {
+        let Some(init) = rx.try_recv() else {
             return;
         };
         self.pending_rx = None;
@@ -2094,10 +2094,12 @@ impl Handler {
         color_pixels: Vec<u8>,
         observe: bool,
     ) {
+        #[cfg(all(target_arch = "wasm32", feature = "webgl"))]
+        let window = shell.winit_arc();
         let (instance, surface) = shell.create_wgpu(event_loop.owned_display_handle());
         let size = shell.inner_size();
         let transparent = self.config.transparent;
-        let (tx, rx) = mpsc::sync_channel(1);
+        let (tx, rx) = gpu::gpu_mailbox();
         let bus = self.bus.clone();
         let build = async move {
             let parts = Gpu::build_parts(
@@ -2117,9 +2119,11 @@ impl Handler {
                 transparent,
                 #[cfg(feature = "observe")]
                 observe,
+                #[cfg(all(target_arch = "wasm32", feature = "webgl"))]
+                window,
             )
             .await;
-            let _ = tx.send(parts);
+            tx.send(parts);
             bus.wake();
         };
         // The browser has no blocking waits and wgpu's WebGPU handles stay on

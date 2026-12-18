@@ -36,7 +36,7 @@ fn main() {
 }
 ```
 
-`hotkey`, `tray`, `parley`, and `accesskit` are on by default, matching `rndr_render`. `dialog` is off by default and shows native open and save dialogs. Turn the defaults off with `--no-default-features`. A headless program can depend on `rndr_core` instead of this crate.
+`hotkey`, `tray`, `parley`, and `accesskit` are on by default, matching `rndr_render`. `dialog` is off by default and shows native open and save dialogs. `webgl` is off by default; on wasm32 it tries WebGL2 after WebGPU and compiles `wgpu-core` into the wasm binary. Turn the defaults off with `--no-default-features`. A headless program can depend on `rndr_core` instead of this crate.
 
 Repository: <https://github.com/EntasisLabs/rndr>
 

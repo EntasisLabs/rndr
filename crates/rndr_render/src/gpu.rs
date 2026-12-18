@@ -11,14 +11,18 @@ use crate::shell::Shell;
 /// Why the canvas did not get a GPU device.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GpuError {
-    /// `requestAdapter` returned nothing.
+    /// `requestAdapter` returned nothing. On wasm with `webgl`, this is after
+    /// WebGPU and then WebGL2.
     NoAdapter,
+    /// An adapter existed, but the device or the surface configuration was rejected.
+    Device,
 }
 
 impl std::fmt::Display for GpuError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::NoAdapter => f.write_str("no graphics adapter"),
+            Self::Device => f.write_str("graphics device or surface was rejected"),
         }
     }
 }
@@ -37,6 +41,139 @@ pub(crate) fn take_startup_error() -> Option<GpuError> {
         .lock()
         .unwrap_or_else(|err| err.into_inner())
         .take()
+}
+
+/// Which instance to open. [`AdapterStep::WebGl2`] runs only on wasm when the
+/// `webgl` feature is on, and only after [`AdapterStep::Preferred`] fails.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AdapterStep {
+    /// Default instance: WebGPU when the browser exposes it, otherwise WebGL
+    /// when that backend is linked.
+    Preferred,
+    /// A new instance limited to WebGL2.
+    WebGl2,
+}
+
+const PREFERRED_STEPS: &[AdapterStep] = &[AdapterStep::Preferred];
+const WEBGL_STEPS: &[AdapterStep] = &[AdapterStep::Preferred, AdapterStep::WebGl2];
+
+/// `webgl_fallback` adds the WebGL2 attempt after the preferred instance.
+pub(crate) fn adapter_steps(webgl_fallback: bool) -> &'static [AdapterStep] {
+    if webgl_fallback {
+        WEBGL_STEPS
+    } else {
+        PREFERRED_STEPS
+    }
+}
+
+pub(crate) fn webgl_fallback_enabled() -> bool {
+    cfg!(all(target_arch = "wasm32", feature = "webgl"))
+}
+
+async fn request_surface_adapter(
+    instance: &wgpu::Instance,
+    surface: &wgpu::Surface<'_>,
+) -> Result<wgpu::Adapter, wgpu::RequestAdapterError> {
+    instance
+        .request_adapter(&wgpu::RequestAdapterOptions {
+            compatible_surface: Some(surface),
+            ..Default::default()
+        })
+        .await
+}
+
+async fn open_adapter(
+    instance: wgpu::Instance,
+    surface: wgpu::Surface<'static>,
+    #[cfg(all(target_arch = "wasm32", feature = "webgl"))] window: Option<
+        std::sync::Arc<dyn winit::window::Window>,
+    >,
+) -> Result<(wgpu::Instance, wgpu::Surface<'static>, wgpu::Adapter), GpuError> {
+    if let Ok(adapter) = request_surface_adapter(&instance, &surface).await {
+        return Ok((instance, surface, adapter));
+    }
+    if adapter_steps(webgl_fallback_enabled()).contains(&AdapterStep::WebGl2) {
+        #[cfg(all(target_arch = "wasm32", feature = "webgl"))]
+        {
+            let Some(window) = window else {
+                return Err(GpuError::NoAdapter);
+            };
+            drop(surface);
+            drop(instance);
+            let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+            descriptor.backends = wgpu::Backends::GL;
+            let instance = wgpu::Instance::new(descriptor);
+            let surface = instance
+                .create_surface(window)
+                .map_err(|_| GpuError::NoAdapter)?;
+            if let Ok(adapter) = request_surface_adapter(&instance, &surface).await {
+                return Ok((instance, surface, adapter));
+            }
+        }
+    }
+    Err(GpuError::NoAdapter)
+}
+
+/// Receives the device built off the UI thread.
+///
+/// On wasm with `webgl`, wgpu resources are `!Send`, so this is a same-thread
+/// slot. Everywhere else it is a channel.
+pub(crate) struct GpuInbox {
+    #[cfg(not(all(target_arch = "wasm32", feature = "webgl")))]
+    rx: std::sync::mpsc::Receiver<Result<GpuParts, GpuError>>,
+    #[cfg(all(target_arch = "wasm32", feature = "webgl"))]
+    slot: std::rc::Rc<std::cell::RefCell<Option<Result<GpuParts, GpuError>>>>,
+}
+
+impl GpuInbox {
+    pub(crate) fn try_recv(&self) -> Option<Result<GpuParts, GpuError>> {
+        #[cfg(not(all(target_arch = "wasm32", feature = "webgl")))]
+        {
+            self.rx.try_recv().ok()
+        }
+        #[cfg(all(target_arch = "wasm32", feature = "webgl"))]
+        {
+            self.slot.borrow_mut().take()
+        }
+    }
+}
+
+pub(crate) struct GpuOutbox {
+    #[cfg(not(all(target_arch = "wasm32", feature = "webgl")))]
+    tx: std::sync::mpsc::SyncSender<Result<GpuParts, GpuError>>,
+    #[cfg(all(target_arch = "wasm32", feature = "webgl"))]
+    slot: std::rc::Rc<std::cell::RefCell<Option<Result<GpuParts, GpuError>>>>,
+}
+
+impl GpuOutbox {
+    pub(crate) fn send(&self, value: Result<GpuParts, GpuError>) {
+        #[cfg(not(all(target_arch = "wasm32", feature = "webgl")))]
+        {
+            let _ = self.tx.send(value);
+        }
+        #[cfg(all(target_arch = "wasm32", feature = "webgl"))]
+        {
+            *self.slot.borrow_mut() = Some(value);
+        }
+    }
+}
+
+pub(crate) fn gpu_mailbox() -> (GpuOutbox, GpuInbox) {
+    #[cfg(not(all(target_arch = "wasm32", feature = "webgl")))]
+    {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        (GpuOutbox { tx }, GpuInbox { rx })
+    }
+    #[cfg(all(target_arch = "wasm32", feature = "webgl"))]
+    {
+        let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        (
+            GpuOutbox {
+                slot: std::rc::Rc::clone(&slot),
+            },
+            GpuInbox { slot },
+        )
+    }
 }
 
 const QUAD: [[f32; 2]; 4] = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]];
@@ -345,6 +482,7 @@ fn round_rect(px: vec2<f32>, rect: vec4<f32>, radius: f32, smoothing: f32) -> f3
 "#;
 
 pub struct Gpu {
+    adapter: wgpu::Adapter,
     #[cfg(feature = "observe")]
     pub(crate) observe_armed: bool,
     #[cfg(feature = "observe")]
@@ -400,6 +538,7 @@ pub struct AtlasBytes<'a> {
 }
 
 pub(crate) struct GpuParts {
+    adapter: wgpu::Adapter,
     #[cfg(feature = "observe")]
     observe_armed: bool,
     #[cfg(feature = "observe")]
@@ -448,6 +587,8 @@ impl Gpu {
     ) -> Self {
         let (instance, surface) = shell.create_wgpu(display);
         let size = shell.inner_size();
+        #[cfg(all(target_arch = "wasm32", feature = "webgl"))]
+        let window = shell.winit_arc();
         let parts = Self::build_parts(
             instance,
             surface,
@@ -457,6 +598,8 @@ impl Gpu {
             transparent,
             #[cfg(feature = "observe")]
             observe,
+            #[cfg(all(target_arch = "wasm32", feature = "webgl"))]
+            window,
         )
         .await
         .expect("adapter");
@@ -475,6 +618,9 @@ impl Gpu {
         color_atlas: AtlasBytes<'_>,
         transparent: bool,
         #[cfg(feature = "observe")] observe: bool,
+        #[cfg(all(target_arch = "wasm32", feature = "webgl"))] window: Option<
+            std::sync::Arc<dyn winit::window::Window>,
+        >,
     ) -> Result<GpuParts, GpuError> {
         let atlas_w = coverage_atlas.width;
         let atlas_h = coverage_atlas.height;
@@ -482,17 +628,17 @@ impl Gpu {
         let color_w = color_atlas.width;
         let color_h = color_atlas.height;
         let color_pixels = color_atlas.pixels;
-        let adapter = instance
-            .request_adapter(&wgpu::RequestAdapterOptions {
-                compatible_surface: Some(&surface),
-                ..Default::default()
-            })
-            .await
-            .map_err(|_| GpuError::NoAdapter)?;
+        let (_instance, surface, adapter) = open_adapter(
+            instance,
+            surface,
+            #[cfg(all(target_arch = "wasm32", feature = "webgl"))]
+            window,
+        )
+        .await?;
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor::default())
             .await
-            .expect("device");
+            .map_err(|_| GpuError::Device)?;
 
         let width = size.width.max(1);
         let height = size.height.max(1);
@@ -500,7 +646,7 @@ impl Gpu {
         // when this format encodes on store, so the theme matches either way.
         let mut config = surface
             .get_default_config(&adapter, width, height)
-            .expect("surface config");
+            .ok_or(GpuError::Device)?;
         config.present_mode = wgpu::PresentMode::AutoVsync;
         // Effect backdrops copy the frame drawn so far.
         if surface
@@ -717,7 +863,14 @@ impl Gpu {
         #[cfg(not(feature = "parley"))]
         let _keep_alive = (bind_layout, sampler, coverage, color_tex, color_format);
         let samples = crate::scene::choose_samples(&adapter, config.format);
+        #[cfg(feature = "observe")]
+        let observation_adapter = (
+            adapter.get_info().name.chars().take(256).collect(),
+            format!("{:?}", adapter.get_info().backend),
+            samples,
+        );
         Ok(GpuParts {
+            adapter,
             device,
             queue,
             surface,
@@ -750,11 +903,7 @@ impl Gpu {
             #[cfg(feature = "observe")]
             observed: None,
             #[cfg(feature = "observe")]
-            observation_adapter: (
-                adapter.get_info().name.chars().take(256).collect(),
-                format!("{:?}", adapter.get_info().backend),
-                samples,
-            ),
+            observation_adapter,
             clear_transparent,
             scene_samples: samples,
         })
@@ -767,6 +916,7 @@ impl Gpu {
         shell.start_io();
         Self {
             shell,
+            adapter: parts.adapter,
             device: parts.device,
             queue: parts.queue,
             surface: parts.surface,
@@ -1220,6 +1370,7 @@ impl Gpu {
                 self.queue.clone(),
                 self.config.format,
                 self.scene_samples,
+                self.adapter.clone(),
             )
         });
         let uploaded = scene.render(
@@ -1699,5 +1850,21 @@ mod tests {
             Some(super::GpuError::NoAdapter)
         );
         assert_eq!(super::take_startup_error(), None);
+    }
+
+    #[test]
+    fn webgl_is_the_second_attempt() {
+        assert_eq!(
+            super::adapter_steps(false),
+            &[super::AdapterStep::Preferred]
+        );
+        assert_eq!(
+            super::adapter_steps(true),
+            &[super::AdapterStep::Preferred, super::AdapterStep::WebGl2]
+        );
+        assert_eq!(
+            super::GpuError::Device.to_string(),
+            "graphics device or surface was rejected"
+        );
     }
 }

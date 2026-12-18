@@ -6,6 +6,7 @@ use std::sync::Arc;
 use rndr_core::Color;
 
 use crate::color::color_for_surface;
+use crate::effect::MaybeSend;
 use crate::{EffectContext, EffectSite, GpuEffect};
 
 /// What one input holds.
@@ -280,7 +281,10 @@ fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
 }
 "#;
 
+#[cfg(not(all(target_arch = "wasm32", not(target_feature = "atomics"))))]
 type Fill = Box<dyn FnMut(&EffectSite, &mut Values) + Send>;
+#[cfg(all(target_arch = "wasm32", not(target_feature = "atomics")))]
+type Fill = Box<dyn FnMut(&EffectSite, &mut Values)>;
 
 /// A [`GpuEffect`] that shades its slot with a fragment shader reading
 /// named [`Inputs`].
@@ -347,7 +351,7 @@ impl ShaderEffect {
         label: &str,
         inputs: Inputs,
         fragment: &str,
-        fill: impl FnMut(&EffectSite, &mut Values) + Send + 'static,
+        fill: impl FnMut(&EffectSite, &mut Values) + MaybeSend + 'static,
     ) -> Self {
         let source = format!("{}\n{PRELUDE}\n{fragment}\n", inputs.wgsl());
         Self {

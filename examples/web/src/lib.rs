@@ -1,4 +1,4 @@
-//! rndr in the browser: one WebGPU canvas with decorated cards, a spring that
+//! rndr in the browser: one canvas with decorated cards, a spring that
 //! runs on each click, a read-only label whose copy reaches the browser
 //! clipboard, a text field that takes typing, IME and paste from other apps,
 //! and a link that opens a new tab.
