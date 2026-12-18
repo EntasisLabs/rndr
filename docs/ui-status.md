@@ -7,7 +7,7 @@ filesystem. `rndr_term` is the optional pseudoterminal. `rndr_render` is the
 only OS window and GPU, and it also does offscreen capture. The `rndr` facade
 re-exports those. `rndr_ui` and `rndr_app` are opt-in and depend only on core.
 `rndr_ui` is the component library. `rndr_app` is a starter (form navigation,
-spacing, draft preferences), not that library. Both publish at 0.9.0 with the
+spacing, draft preferences), not that library. Both publish at 0.9.1 with the
 facade. `rndr-flow` is an optional headless ownership crate with no facade
 feature. `publish = false` stays on the examples, including desktop. The
 [package policy](#package-policy) records the upload order.
@@ -81,7 +81,7 @@ records what the window submitted. It does not prove compositor presentation.
 
 ## Package policy
 
-Workspace version **0.9.0**. `scripts/publish-crates.sh` uploads these crates
+Workspace version **0.9.1**. `scripts/publish-crates.sh` uploads these crates
 in this order:
 
 1. `rndr_core` — no workspace dependencies.
@@ -98,18 +98,18 @@ in this order:
 12. `rndr_canvas_ui` — depends on `rndr_canvas`, `rndr_core`, `rndr_paint`, and `rndr_ui`.
 13. `rndr_render` — depends on `rndr_core` and `rndr_paint`.
 14. `rndr_media` — depends on `rndr_core`. Its dev-dependency on `rndr_render` is resolved when the package is verified, so render is already published. Optional on the facade, including when `media` is off.
-15. `rndr_browser` — no workspace dependencies. Optional on the facade, including when `browser` is off.
-16. `rndr_graph` — depends on `rndr_core` and `rndr_paint`.
-17. `rndr_view` — depends on `rndr_core` and `rndr_ui`, plus `rndr_paint` and `rndr_render` for tests and examples.
-18. `rndr_markdown` — depends on `rndr_liquid`.
-19. `rndr_markdown_ui` — depends on `rndr_core`, `rndr_ui`, `rndr_markdown`, `rndr_liquid`, and `rndr_liquid_ui`, plus `rndr_paint` and `rndr_render` for tests and examples.
-20. `rndr` — depends on `rndr_core`, `rndr_paint`, `rndr_std`, and `rndr_render`. Optional `term` depends on `rndr_term`. Optional `ui` depends on `rndr_ui`. Optional `browser` depends on `rndr_browser`. Optional `media` depends on `rndr_media`. Optional `chart`, `liquid`, and `canvas` depend on `rndr_chart`, `rndr_liquid` with `rndr_liquid_ui`, and `rndr_canvas` with `rndr_canvas_ui`. The dev-dependency on `rndr_ui` is also resolved from the registry.
+15. `rndr_graph` — depends on `rndr_core` and `rndr_paint`.
+16. `rndr_view` — depends on `rndr_core` and `rndr_ui`, plus `rndr_paint` and `rndr_render` for tests and examples.
+17. `rndr_markdown` — depends on `rndr_liquid`.
+18. `rndr_markdown_ui` — depends on `rndr_core`, `rndr_ui`, `rndr_markdown`, `rndr_liquid`, and `rndr_liquid_ui`, plus `rndr_paint` and `rndr_render` for tests and examples.
+19. `rndr_browser` — no workspace dependencies. Optional on the facade, including when `browser` is off. Packaged immediately before the facade.
+20. `rndr` — depends on `rndr_core`, `rndr_paint`, `rndr_std`, and `rndr_render`. Optional `term` depends on `rndr_term`. Optional `ui` depends on `rndr_ui`. Optional `browser` depends on `rndr_browser`. Optional `media` depends on `rndr_media`. Optional `chart`, `liquid`, and `canvas` depend on `rndr_chart`, `rndr_liquid` with `rndr_liquid_ui`, and `rndr_canvas` with `rndr_canvas_ui`. Optional `webgl` enables `rndr_render/webgl` and stays off. The dev-dependency on `rndr_ui` is also resolved from the registry.
 
 Examples stay `publish = false`, including `desktop`, `source-session`, `titlebar`, and `lifecycle`. Optional versioned dependencies are still resolved when their features are off, so omitting `rndr_browser` or `rndr_media` from `cargo package --workspace` makes the default facade look for those crates on crates.io and fail. A later `cargo publish -p rndr` still waits until they are on the index; the workspace package command is what resolves them locally.
 
-0.9.0 is a 0.y release. Shipping these crates does not promise a stable 1.0 API. Experimental source sessions and the structured document stay experimental in their module docs.
+0.9.1 is a 0.y release. Shipping these crates does not promise a stable 1.0 API. Experimental source sessions and the structured document stay experimental in their module docs.
 
-`cargo package` in CI uses `--no-verify` for the library crates, including `rndr_browser` and `rndr_media`. Their 0.9.0 workspace dependencies are not on the index until a release is published, so a registry rebuild of a dependent crate cannot succeed in CI beforehand. The job still checks tarball membership, licenses, and the paint and render snapshot sets. `scripts/check-package-archives.py` derives the `--exclude` list and the expected archive set from workspace packages that remain publishable, and rejects both missing and unexpected `.crate` files. `scripts/check-facade-archive.py` checks that the facade manifest normalizes, including optional `ui`, `browser`, `media`, `chart`, `liquid`, and `canvas`. `scripts/publish-crates.sh --dry-run` runs that archive check and `cargo publish --dry-run` for each crate whose workspace dependencies are already on the index. That dry-run does not upload.
+`cargo package` in CI uses `--no-verify` for the library crates, including `rndr_browser` and `rndr_media`. Their 0.9.1 workspace dependencies are not on the index until a release is published, so a registry rebuild of a dependent crate cannot succeed in CI beforehand. The job still checks tarball membership, licenses, and the paint and render snapshot sets. `scripts/check-package-archives.py` derives the `--exclude` list and the expected archive set from workspace packages that remain publishable, and rejects both missing and unexpected `.crate` files. `scripts/check-facade-archive.py` checks that the facade manifest normalizes, including optional `ui`, `browser`, `media`, `chart`, `liquid`, `canvas`, and `webgl`, and that docs.rs metadata keeps `all-features` on the Linux target. `scripts/publish-crates.sh --dry-run` runs that archive check and `cargo publish --dry-run` for each crate whose workspace dependencies are already on the index. That dry-run does not upload.
 
 ## Evidence
 

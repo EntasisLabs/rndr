@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Facade manifest normalization before 0.9.0 dependencies are on the index.
+"""Facade manifest normalization before 0.9.1 dependencies are on the index.
 
 `cargo package` would otherwise write a lockfile that resolves optional `ui`
 and the `rndr_ui` dev-dependency from crates.io. This check excludes that
@@ -64,8 +64,12 @@ def check(allow_dirty=False):
         assert manifest["features"]["chart"] == ["dep:rndr_chart"]
         assert manifest["features"]["liquid"] == ["dep:rndr_liquid", "dep:rndr_liquid_ui", "chart"]
         assert manifest["features"]["canvas"] == ["dep:rndr_canvas", "dep:rndr_canvas_ui"]
-        for feature in ("chart", "liquid", "canvas", "media", "browser"):
+        assert manifest["features"]["webgl"] == ["rndr_render/webgl"]
+        for feature in ("chart", "liquid", "canvas", "media", "browser", "webgl"):
             assert feature not in manifest["features"]["default"]
+        docs_rs = manifest["package"].get("metadata", {}).get("docs.rs", {})
+        assert docs_rs.get("all-features") is True, docs_rs
+        assert docs_rs.get("targets") == ["x86_64-unknown-linux-gnu"], docs_rs
         for name in ("rndr_chart", "rndr_liquid", "rndr_liquid_ui", "rndr_canvas", "rndr_canvas_ui"):
             dep = manifest["dependencies"][name]
             assert dep["optional"] is True and dep["version"] == packages[name]["version"]

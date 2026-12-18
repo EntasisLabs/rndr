@@ -166,9 +166,27 @@ def verify_archive_contents(package_dir: pathlib.Path, packages=None):
                 raise SystemExit("media became a default feature")
             if features.get("media") != ["dep:rndr_media"]:
                 raise SystemExit(f"media feature changed: {features.get('media')!r}")
-            for feature in ("chart", "liquid", "canvas"):
+            for feature in ("chart", "liquid", "canvas", "webgl"):
                 if feature not in features or feature in features.get("default", []):
                     raise SystemExit(f"{feature} must be an optional, non-default feature")
+            if features.get("webgl") != ["rndr_render/webgl"]:
+                raise SystemExit(f"webgl feature changed: {features.get('webgl')!r}")
+            docs_rs = manifest.get("package", {}).get("metadata", {}).get("docs.rs", {})
+            if docs_rs.get("all-features") is not True or docs_rs.get("targets") != [
+                "x86_64-unknown-linux-gnu"
+            ]:
+                raise SystemExit(f"facade docs.rs metadata changed: {docs_rs!r}")
+        if name == "rndr_render":
+            features = manifest.get("features", {})
+            if "webgl" not in features or "webgl" in features.get("default", []):
+                raise SystemExit("rndr_render webgl must be an optional, non-default feature")
+            if features.get("webgl") != ["wgpu/webgl"]:
+                raise SystemExit(f"rndr_render webgl feature changed: {features.get('webgl')!r}")
+            docs_rs = manifest.get("package", {}).get("metadata", {}).get("docs.rs", {})
+            if docs_rs.get("all-features") is not True or docs_rs.get("targets") != [
+                "x86_64-unknown-linux-gnu"
+            ]:
+                raise SystemExit(f"rndr_render docs.rs metadata changed: {docs_rs!r}")
         for table_name in ("dependencies", "dev-dependencies"):
             for dep_name, spec in manifest.get(table_name, {}).items():
                 if dep_name not in workspace or not isinstance(spec, dict):
