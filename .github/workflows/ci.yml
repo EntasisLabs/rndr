@@ -103,6 +103,7 @@ jobs:
         run: |
           rustup target add wasm32-unknown-unknown
           cargo clippy -p rndr_render -p rndr -p web-hello --target wasm32-unknown-unknown -- -D warnings
+          cargo clippy -p rndr_render -p rndr -p web-hello --target wasm32-unknown-unknown --features webgl -- -D warnings
 
       - name: Test
         run: cargo test --workspace

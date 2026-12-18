@@ -263,7 +263,13 @@ impl Exporter {
         .map_err(|_| ExportError::Device)?;
         let format = export_format(&adapter);
         let samples = choose_samples(&adapter, format);
-        let scene = SceneGpu::new(device.clone(), queue.clone(), format, samples);
+        let scene = SceneGpu::new(
+            device.clone(),
+            queue.clone(),
+            format,
+            samples,
+            adapter.clone(),
+        );
         let color_format = if format.is_srgb() {
             wgpu::TextureFormat::Rgba8UnormSrgb
         } else {
@@ -809,8 +815,13 @@ impl Exporter {
                 }
                 if gpu.linear.is_none() {
                     let samples = choose_samples(&gpu.adapter, float);
-                    let scene =
-                        SceneGpu::new(gpu.device.clone(), gpu.queue.clone(), float, samples);
+                    let scene = SceneGpu::new(
+                        gpu.device.clone(),
+                        gpu.queue.clone(),
+                        float,
+                        samples,
+                        gpu.adapter.clone(),
+                    );
                     gpu.linear = Some(scene);
                 }
                 Ok(float)

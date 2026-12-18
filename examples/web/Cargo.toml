@@ -9,6 +9,11 @@ publish = false
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[features]
+# Try WebGL2 when the browser has no WebGPU adapter. Off by default: it links
+# `wgpu-core` and grows the wasm binary. `scripts/web-build.sh` with `WEBGL=1`.
+webgl = ["rndr_render/webgl"]
+
 [dependencies]
 rndr_core = { workspace = true }
 rndr_render = { path = "../../crates/rndr_render", default-features = false, features = ["parley", "svg"] }

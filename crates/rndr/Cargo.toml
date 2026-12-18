@@ -59,6 +59,9 @@ liquid = ["dep:rndr_liquid", "dep:rndr_liquid_ui", "chart"]
 # Canvas documents under rndr::canvas, with the painter, editor and panels in
 # rndr::canvas::ui. Off by default.
 canvas = ["dep:rndr_canvas", "dep:rndr_canvas_ui"]
+# WebGL2 fallback for the wasm32 canvas. Off by default. See `rndr_render`'s
+# `webgl` feature. Native builds do not gain a backend.
+webgl = ["rndr_render/webgl"]
 
 [dependencies]
 # Optional and versioned so `cargo publish` can resolve `ui` from crates.io.

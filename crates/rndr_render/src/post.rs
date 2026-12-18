@@ -402,6 +402,9 @@ impl PostChain {
         if frame.texture.sample_count() != 1 || depth.texture.sample_count() != 1 {
             return Err(ExportError::Format);
         }
+        if !crate::effect::renderable(exporter.adapter(), COLOR_FORMAT, 1) {
+            return Err(ExportError::Format);
+        }
         self.ensure(exporter);
         let mut encoder =
             exporter

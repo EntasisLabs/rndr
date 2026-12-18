@@ -107,6 +107,9 @@
 //!   headless Liquid Markdown grammar (`rndr_liquid`), and `rndr::liquid::ui`
 //!   renders its blocks natively in markdown views behind a `LiquidHost`
 //!   (`rndr_liquid_ui`).
+//! - `webgl` is off by default. On wasm32 it tries WebGL2 after WebGPU and
+//!   compiles `wgpu-core` into the wasm binary. Native backends stay the same.
+//!   See [`GpuEffect`] for what WebGL2 cannot draw.
 //! - `canvas` is off by default. `rndr::canvas` is the headless canvas
 //!   document model, history, geometry and storage (`rndr_canvas`), and
 //!   `rndr::canvas::ui` is its painter, editor, overlay and panels

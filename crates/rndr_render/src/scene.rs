@@ -536,6 +536,8 @@ pub(crate) struct SceneGpu {
     frame: u64,
     uploaded: Vec<u64>,
     kept: Vec<wgpu::Buffer>,
+    /// Format features for float targets, stencil, and effect limits.
+    adapter: wgpu::Adapter,
     /// After the resources above. Drop waits for submitted work.
     queue: wgpu::Queue,
     /// After `queue`, so the idle wait still has a device.
@@ -557,6 +559,7 @@ impl SceneGpu {
         queue: wgpu::Queue,
         format: wgpu::TextureFormat,
         samples: u32,
+        adapter: wgpu::Adapter,
     ) -> Self {
         let uniform = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("scene-viewport"),
@@ -680,8 +683,29 @@ impl SceneGpu {
             frame: 0,
             uploaded: Vec::new(),
             kept: Vec::new(),
+            adapter,
             queue,
             device,
+        }
+    }
+
+    fn clip_if_stencil(
+        &self,
+        samples: u32,
+        clip_offset: Option<u64>,
+        clip_verts: u32,
+    ) -> (Option<u64>, u32) {
+        if clip_offset.is_some()
+            && clip_verts > 0
+            && crate::effect::renderable(
+                &self.adapter,
+                wgpu::TextureFormat::Depth24PlusStencil8,
+                samples,
+            )
+        {
+            (clip_offset, clip_verts)
+        } else {
+            (None, 0)
         }
     }
 
@@ -1454,6 +1478,7 @@ impl SceneGpu {
             Some(ClipShape::Path(path)) => self.clip_bytes(plan, path, base, scale),
             _ => (None, 0),
         };
+        let (clip_offset, clip_verts) = self.clip_if_stencil(samples, clip_offset, clip_verts);
         let target = self.alloc(tw, th, samples, clip_offset.is_some());
         let cmds = pack_cmds(plan, drawn, width, height);
         let replay = layer.effect.is_some().then(|| cmds.clone());
@@ -1900,6 +1925,7 @@ impl SceneGpu {
         th: u32,
     ) -> ShadowBlit {
         let samples = self.samples;
+        let (clip_offset, clip_verts) = self.clip_if_stencil(samples, clip_offset, clip_verts);
         let target = self.alloc(tw, th, samples, clip_offset.is_some());
         let source = target.color.clone();
         let colored = target.bind.clone();
@@ -2142,6 +2168,7 @@ impl SceneGpu {
                 in_layer,
                 time: env.time,
             },
+            adapter: &self.adapter,
             target: view,
             resolve,
             backdrop: backdrop.as_ref(),

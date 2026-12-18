@@ -60,7 +60,8 @@ use rndr_core::optical_material::RoundedGeometry;
 use std::collections::HashMap;
 struct Pipelines {
     glass: wgpu::RenderPipeline,
-    blur: wgpu::RenderPipeline,
+    /// Half-float blur. Absent when the device cannot render `Rgba16Float`.
+    blur: Option<wgpu::RenderPipeline>,
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
 }
@@ -105,7 +106,12 @@ impl OpticalMaterialEffect {
         }
     }
 }
-fn pipeline(device: &wgpu::Device, format: wgpu::TextureFormat, samples: u32) -> Pipelines {
+fn pipeline(
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+    samples: u32,
+    float_target: bool,
+) -> Pipelines {
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("optical-material"),
         source: wgpu::ShaderSource::Wgsl(
@@ -190,7 +196,7 @@ fn pipeline(device: &wgpu::Device, format: wgpu::TextureFormat, samples: u32) ->
     };
     Pipelines {
         glass: make("vs", "fs", format, samples),
-        blur: make("vs_blur", "fs_blur", wgpu::TextureFormat::Rgba16Float, 1),
+        blur: float_target.then(|| make("vs_blur", "fs_blur", wgpu::TextureFormat::Rgba16Float, 1)),
         layout,
         sampler: device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("glass-linear"),
@@ -281,7 +287,9 @@ impl OpticalGpu {
         };
         let material = state.material;
         // Node glass scatters by roughness × presence; nothing to scatter, no blur pass.
-        let blur = opacity.is_none() || material.roughness * material.presence > 0.0;
+        let float_target = cx.float_color_target();
+        let blur =
+            (opacity.is_none() || material.roughness * material.presence > 0.0) && float_target;
         stats.draws += 1;
         if !self.pipes.contains_key(&(site.format, site.samples)) {
             stats.pipelines_created += 1;
@@ -292,7 +300,8 @@ impl OpticalGpu {
         let p = self
             .pipes
             .entry((site.format, site.samples))
-            .or_insert_with(|| pipeline(cx.device, site.format, site.samples));
+            .or_insert_with(|| pipeline(cx.device, site.format, site.samples, float_target));
+        let blur = blur && p.blur.is_some();
         if blur && self.scratch.as_ref().is_none_or(|s| s.size != site.size) {
             stats.scratch_created += 1;
             let texture = cx.device.create_texture(&wgpu::TextureDescriptor {
@@ -503,7 +512,7 @@ impl OpticalGpu {
                 multiview_mask: None,
             });
             pass.set_scissor_rect(x, y, right - x, bottom - y);
-            pass.set_pipeline(&p.blur);
+            pass.set_pipeline(p.blur.as_ref().expect("float blur pipeline"));
             pass.set_bind_group(0, &horizontal, &[]);
             pass.draw(0..4, 0..1);
         }

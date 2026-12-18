@@ -2,6 +2,8 @@
 
 winit window and wgpu presenter for [rndr](https://github.com/EntasisLabs/rndr). The runner writes input in logical points and draws the frame from `rndr_paint`: signed-distance quads, plus paths, images, and layers when the frame records them.
 
+Feature `webgl` is off by default. On wasm32 it tries WebGPU, then WebGL2. It compiles `wgpu-core` into the wasm binary. WebGL2 has no compute or storage textures, may lack half-float targets and MSAA, and skips stencil clips when that format is unavailable. `GpuEffect` drops its `Send` bound on wasm32 without atomics. Native builds keep `Send` and the same backends.
+
 ```rust
 rndr_render::run(app);
 ```

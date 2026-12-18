@@ -291,6 +291,7 @@ The facade keeps optional integrations explicit:
 | `chart` | Off | `rndr_chart` under `rndr::chart` |
 | `liquid` | Off | Liquid Markdown under `rndr::liquid` (grammar) and `rndr::liquid::ui` (native blocks, `LiquidHost`). Enables `chart`. Icons, slide visuals and styled-block fonts are not drawn yet; see [`rndr_liquid_ui`](crates/rndr_liquid_ui/README.md#current-limits) |
 | `canvas` | Off | Canvas documents under `rndr::canvas` (model, history, geometry, storage) and `rndr::canvas::ui` (painter, editor, overlay, panels). Text editing is end-only and the app owns keyboard focus; see [`rndr_canvas_ui`](crates/rndr_canvas_ui/README.md#limits) |
+| `webgl` | Off | On wasm32, try WebGL2 after WebGPU. Compiles `wgpu-core` into the wasm binary. Native backends are unchanged. See [In a browser](#in-a-browser) |
 
 `--no-default-features` removes the default integrations, **not the desktop runner**.
 Depend on `rndr_core` (and optionally `rndr_ui` / `rndr_paint`) when no window or GPU
@@ -299,10 +300,30 @@ is wanted. The default executor does not require Tokio.
 ### In a browser
 
 `rndr_render` and `rndr` also build for `wasm32-unknown-unknown`. The app draws
-into one WebGPU canvas: the page's `<canvas id="rndr">`, or one appended to
-`<body>`. GPU setup is asynchronous, frames come from `requestAnimationFrame`,
+into one canvas: the page's `<canvas id="rndr">`, or one appended to
+`<body>`. The default build asks for WebGPU. Feature `webgl` tries WebGPU
+first and WebGL2 second, then reports `GpuError::NoAdapter` when both fail.
+GPU setup is asynchronous, frames come from `requestAnimationFrame`,
 and background tasks run on the page's main thread between frames. Text uses
 the bundled fonts, since a browser exposes no system fonts.
+
+`webgl` is off by default because it compiles `wgpu-core` into the wasm
+binary. On `wasm32` without atomics, `GpuEffect` does not require `Send`
+(WebGL resources are `!Send` and `!Sync`); native code still requires `Send`
+and does not require `Sync`. A wasm build with `+atomics` keeps `Send`, and
+the WebGL backend does not build there. WebGL2 cannot run compute shaders or
+storage textures. `Rgba16Float` targets depend on the half-float color
+extension: glass draws without its blur pass when that is missing, and
+`Stage::project` / `PostChain::apply` return `ExportError::Format`. MSAA is
+used only when the format can store and resolve it, otherwise the frame is
+one sample. Stencil path clips are skipped when the depth-stencil format is
+not a render attachment; the layer still draws. Custom effects should ask
+`EffectContext::can_render`, `supports_compute`, `supports_storage_textures`,
+and `float_color_target` before creating those resources. Headless `Exporter`
+has no canvas, so it cannot use WebGL2. Enable the feature with
+`rndr = { version = "0.9.0", features = ["webgl"] }` or the same flag on
+`rndr_render`. `scripts/web-build.sh` with `WEBGL=1` builds the browser
+example that way.
 
 `hotkey`, `tray`, `dialog` and `notify` compile to nothing on wasm32, so default
 features build there. Copying from the app writes text, or HTML with a plain-text
