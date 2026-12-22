@@ -3964,6 +3964,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "rndr_kit"
+version = "0.9.1"
+dependencies = [
+ "rndr",
+ "rndr_core",
+ "rndr_kit_macros",
+ "rndr_paint",
+ "rndr_ui",
+ "serde_json",
+]
+
+[[package]]
+name = "rndr_kit_macros"
+version = "0.9.1"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "rndr_liquid"
 version = "0.9.1"
 dependencies = [

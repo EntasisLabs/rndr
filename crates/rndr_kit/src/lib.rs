@@ -1,0 +1,78 @@
+//! Declarative views for rndr.
+//!
+//! A screen is a struct. Its [`view`](macro@view) describes what is on screen,
+//! and its [`handle`](UiConsumer::handle) changes the struct when something
+//! happens. Events are plain values of an action enum.
+//!
+//! ```
+//! use rndr_kit::{view, UiConsumer, View};
+//!
+//! #[derive(Default)]
+//! struct Counter {
+//!     count: i32,
+//! }
+//!
+//! #[derive(Clone, Debug, PartialEq)]
+//! enum CounterAction {
+//!     Add(i32),
+//!     Reset,
+//! }
+//!
+//! impl UiConsumer for Counter {
+//!     type Action = CounterAction;
+//!
+//!     #[view]
+//!     fn view(&self) -> View<CounterAction> {
+//!         Column {
+//!             gap: 8,
+//!             value: Text("Count: {self.count}"),
+//!             buttons: Row {
+//!                 gap: 4,
+//!                 add: Button("Add 5", on_press = Add(5)),
+//!                 reset: if self.count != 0 {
+//!                     Button("Reset", on_press = Reset)
+//!                 },
+//!             },
+//!         }
+//!     }
+//!
+//!     fn handle(&mut self, action: CounterAction) {
+//!         match action {
+//!             CounterAction::Add(by) => self.count += by,
+//!             CounterAction::Reset => self.count = 0,
+//!         }
+//!     }
+//! }
+//!
+//! let mut counter = Counter::default();
+//! let action = counter.view().press("buttons/add").unwrap();
+//! assert_eq!(action, CounterAction::Add(5));
+//! counter.handle(action);
+//! assert!(counter.view().press("buttons/reset").is_some());
+//! ```
+//!
+//! [`mount`] puts a screen in a [`World`](rndr_core::World) and keeps it there.
+#![deny(missing_docs)]
+
+mod element;
+mod mount;
+mod outline;
+mod style;
+mod surface;
+mod tree;
+
+pub use element::{Button, Checkbox, Column, IntoText, Row, Text, TextField};
+pub use mount::Problem;
+pub use rndr_core::{Items, Justify, Size};
+pub use rndr_kit_macros::view;
+pub use rndr_ui::{controls::ButtonVariant, Token, Typography};
+pub use style::{IntoStyle, Style};
+pub use surface::{entity, mount, problems, screen, update};
+pub use tree::{IntoKey, IntoView, Key, Rows, UiComponent, UiConsumer, View};
+
+/// A held event argument, once per event. `#[view]` calls this instead of
+/// `clone` so ids that are `Copy` don't trip clippy in the app's code.
+#[doc(hidden)]
+pub fn again<T: Clone>(held: &T) -> T {
+    held.clone()
+}

@@ -1,0 +1,66 @@
+//! The right names in the wrong shape.
+use rndr_kit::{view, View};
+
+#[derive(Clone)]
+enum Act {
+    Save,
+}
+
+struct Item {
+    id: u32,
+    title: String,
+}
+
+#[view]
+fn shapes(items: &[Item], busy: bool) -> View<Act> {
+    Column {
+        title: "Hello", //~ `title` needs an element; for text, write `title: Text("..")`
+        a: Column(gap = 8), //~ `Column` takes braces: `Column { gap: 8, .. }`
+        b: Button { on_press: Save }, //~ `Button` takes parentheses: `Button("label", prop = value)`
+        c: Button(on_press = Save), //~ `Button` starts with its label: `Button("..")`
+        d: Text("Count: ", busy), //~ `Text` has one unnamed value, its text; name this one
+        e: Text("{busy"), //~ unclosed `{` in text; write `{{` for a brace
+        f: Row { key: 1, x: Text("") }, //~ a `key` is only for the rows of a `for`
+        g: Text("", role = if busy { Title }), //~ this `if` needs an `else` here
+        rows: for item in items {
+            Text(&item.title) //~ each row of a `for` needs a `key`, so it keeps its state when the list changes; add `key = item.id`
+        },
+        more: for item in items {
+            Row { x: Text(&item.title) } //~ each row of a `for` needs a `key`, so it keeps its state when the list changes; add `key: item.id`
+        },
+        h: if busy {
+            Text("Busy"); //~ remove this `;` so the value before it is used
+        },
+        i: if busy {
+            for item in items { Text("", key = item.id) } //~ put this `for` in a container
+        },
+    }
+}
+
+trait Screen {
+    type Action;
+    fn view(&self) -> View<Self::Action>;
+}
+enum Edit {
+    Rename { to: String },
+}
+impl Screen for Item {
+    type Action = Edit;
+
+    #[view]
+    fn view(&self) -> View<Self::Action> {
+        TextField("Name", on_change = |to| Rename { to }) //~ name the enum here, or in the return type
+    }
+}
+
+#[view]
+fn no_return() { //~ a `#[view]` function returns `View<YourAction>`
+    Text("")
+}
+
+#[view(gap = 8)] //~ `#[view]` takes no arguments
+fn arguments() -> View<Act> {
+    Text("")
+}
+
+fn main() {}

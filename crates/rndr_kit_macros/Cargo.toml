@@ -1,0 +1,18 @@
+[package]
+name = "rndr_kit_macros"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "The #[view] attribute for rndr_kit"
+# Not in the release set yet. See crates/rndr_kit.
+publish = false
+
+[lib]
+proc-macro = true
+
+[dependencies]
+proc-macro2 = "1"
+quote = "1"
+syn = { version = "2", features = ["full"] }

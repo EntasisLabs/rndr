@@ -1,0 +1,20 @@
+[package]
+name = "rndr_kit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Declarative views and higher-level building blocks for rndr"
+# Not in the release set yet.
+publish = false
+
+[dependencies]
+rndr_core = { workspace = true }
+rndr_kit_macros = { path = "../rndr_kit_macros" }
+rndr_ui = { workspace = true }
+
+[dev-dependencies]
+rndr = { workspace = true, features = ["ui"] }
+rndr_paint = { workspace = true }
+serde_json = "1"

@@ -1,0 +1,448 @@
+//! What `#[view]` accepts and the tree it makes.
+
+use rndr_kit::{view, IntoKey, Key, Style, Token, UiComponent, UiConsumer, View};
+
+// ---- A search screen: if, else, for, match, a component, interpolation ----
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct RecordId(u64);
+impl IntoKey for RecordId {
+    fn into_key(self) -> Key {
+        self.0.into_key()
+    }
+}
+
+struct Record {
+    id: RecordId,
+    title: String,
+}
+
+enum Status {
+    Loading,
+    Ready,
+    Failed(String),
+}
+
+struct SearchScreen {
+    query: String,
+    matches: Vec<Record>,
+    status: Status,
+    opened: Option<RecordId>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum SearchAction {
+    Query(String),
+    Open(RecordId),
+    Clear,
+}
+
+struct RecordRow<'a> {
+    title: &'a str,
+    on_press: SearchAction,
+}
+impl UiComponent for RecordRow<'_> {
+    type Action = SearchAction;
+
+    #[view]
+    fn view(&self) -> View<SearchAction> {
+        Row {
+            title: Text(self.title),
+            open: Button("Open", on_press = self.on_press.clone()),
+        }
+    }
+}
+
+impl UiConsumer for SearchScreen {
+    type Action = SearchAction;
+
+    #[view]
+    fn view(&self) -> View<SearchAction> {
+        Column {
+            gap: 8,
+            toolbar: Row {
+                gap: 6,
+                align: Center,
+                query: TextField("Search records", value = &self.query, on_change = Query),
+                clear: if !self.query.is_empty() {
+                    Button("Clear", on_press = Clear)
+                },
+            },
+            body: if self.matches.is_empty() {
+                Text("Nothing matches {self.query:?}", role = Secondary)
+            } else {
+                Column {
+                    rows: for r in &self.matches {
+                        RecordRow {
+                            key: r.id,
+                            title: &r.title,
+                            on_press: Open(r.id),
+                        }
+                    },
+                }
+            },
+            status: match &self.status {
+                Status::Loading => Text("Loading", role = Caption),
+                Status::Ready => {}
+                Status::Failed(why) => Text("Failed: {why}", role = Caption),
+            },
+        }
+    }
+
+    fn handle(&mut self, action: SearchAction) {
+        match action {
+            SearchAction::Query(text) => {
+                self.matches.retain(|r| r.title.contains(&text));
+                self.query = text;
+            }
+            SearchAction::Open(id) => self.opened = Some(id),
+            SearchAction::Clear => self.query.clear(),
+        }
+    }
+}
+
+fn search() -> SearchScreen {
+    let record = |id, title: &str| Record {
+        id: RecordId(id),
+        title: title.into(),
+    };
+    SearchScreen {
+        query: String::new(),
+        matches: vec![record(7, "Lease"), record(9, "Invoice")],
+        status: Status::Loading,
+        opened: None,
+    }
+}
+
+#[test]
+fn a_screen_reads_as_the_tree_it_was_written_as() {
+    assert_eq!(
+        search().view().outline(),
+        "\
+Column gap=8
+  toolbar: Row gap=6 align=Center
+    query: TextField \"Search records\" value=\"\" [on_change]
+  body: Column
+    rows:
+      [7] Row
+        title: Text \"Lease\"
+        open: Button \"Open\" [on_press]
+      [9] Row
+        title: Text \"Invoice\"
+        open: Button \"Open\" [on_press]
+  status: Text \"Loading\" role=Caption
+"
+    );
+}
+
+#[test]
+fn events_go_through_handle_and_change_what_is_shown() {
+    let mut screen = search();
+
+    let open = screen.view().press("body/rows/9/open").unwrap();
+    assert_eq!(open, SearchAction::Open(RecordId(9)));
+    screen.handle(open);
+    assert_eq!(screen.opened, Some(RecordId(9)));
+
+    let typed = screen.view().input("toolbar/query", "zzz").unwrap();
+    screen.handle(typed);
+    screen.status = Status::Ready;
+    assert_eq!(
+        screen.view().outline(),
+        "\
+Column gap=8
+  toolbar: Row gap=6 align=Center
+    query: TextField \"Search records\" value=\"zzz\" [on_change]
+    clear: Button \"Clear\" [on_press]
+  body: Text \"Nothing matches \\\"zzz\\\"\" role=Secondary
+"
+    );
+
+    screen.handle(screen.view().press("toolbar/clear").unwrap());
+    assert!(screen.view().find("toolbar/clear").is_none());
+
+    screen.status = Status::Failed("offline".into());
+    assert!(screen.view().outline().contains("Text \"Failed: offline\""));
+}
+
+// ---- The todo: per-row events that carry a value --------------------------
+
+#[derive(Default)]
+struct Todos {
+    draft: String,
+    items: Vec<Todo>,
+    next: u32,
+}
+struct Todo {
+    id: u32,
+    title: String,
+    done: bool,
+}
+#[derive(Clone, Debug, PartialEq)]
+enum TodoAction {
+    Draft(String),
+    Add(String),
+    Check(u32, bool),
+    Remove(u32),
+}
+
+impl UiConsumer for Todos {
+    type Action = TodoAction;
+
+    #[view]
+    fn view(&self) -> View<Self::Action> {
+        let left = self.items.iter().filter(|t| !t.done).count();
+        Column {
+            gap: 12,
+            title: Text("{left} left", role = Title),
+            draft: TextField(
+                "New todo",
+                value = &self.draft,
+                on_change = Draft,
+                on_submit = Add,
+            ),
+            items: for todo in &self.items {
+                Row {
+                    key: todo.id,
+                    gap: 8,
+                    done: Checkbox(&todo.title, checked = todo.done, on_change = Check(todo.id)),
+                    remove: Button("Remove", variant = Quiet, on_press = Remove(todo.id)),
+                }
+            },
+        }
+    }
+
+    fn handle(&mut self, action: TodoAction) {
+        match action {
+            TodoAction::Draft(text) => self.draft = text,
+            TodoAction::Add(title) => {
+                self.next += 1;
+                self.items.push(Todo {
+                    id: self.next,
+                    title,
+                    done: false,
+                });
+                self.draft.clear();
+            }
+            TodoAction::Check(id, done) => {
+                for todo in self.items.iter_mut().filter(|t| t.id == id) {
+                    todo.done = done;
+                }
+            }
+            TodoAction::Remove(id) => self.items.retain(|t| t.id != id),
+        }
+    }
+}
+
+#[test]
+fn a_todo_list_runs_without_a_window() {
+    let mut app = Todos::default();
+    app.handle(app.view().input("draft", "Mil").unwrap());
+    assert_eq!(app.draft, "Mil");
+    for title in ["Milk", "Eggs"] {
+        app.handle(app.view().submit("draft", title).unwrap());
+    }
+    assert_eq!(app.draft, "");
+    assert!(app.view().outline().contains("Text \"2 left\""));
+
+    let check = app.view().check("items/2/done", true).unwrap();
+    assert_eq!(check, TodoAction::Check(2, true));
+    app.handle(check);
+    assert!(app.view().outline().contains("Text \"1 left\""));
+
+    app.handle(app.view().press("items/1/remove").unwrap());
+    assert!(app.view().find("items/1").is_none());
+    assert!(app.view().find("items/2").is_some());
+}
+
+// ---- Everything an element accepts ----------------------------------------
+
+#[derive(Clone, Debug, PartialEq)]
+enum Act {
+    Go,
+    Say(String),
+    Name { first: String },
+    Flag(bool),
+}
+
+/// Uses each prop in the macro's table. If one is missing from the builders
+/// this stops compiling; if one is missing from the table it is an error too.
+#[view]
+fn every_prop() -> View<Act> {
+    Column {
+        gap: 1,
+        padding: 2.5,
+        align: Stretch,
+        justify: SpaceBetween,
+        width: 320,
+        height: Fill,
+        style: Style {
+            fill: Raised,
+            color: Text,
+            size: 13,
+            radius: 6,
+            padding: 4,
+            opacity: 0.5,
+        },
+        row: Row {
+            gap: 1,
+            padding: 2,
+            align: End,
+            justify: Center,
+            width: Hug,
+            height: 20,
+            style: Style { fill: Panel },
+        },
+        text: Text("t", role = Code, style = Style { size: 9 }),
+        button: Button("b", variant = Primary, enabled = false, on_press = Go),
+        field: TextField(
+            "f",
+            value = "v",
+            placeholder = "p",
+            on_change = Say,
+            on_submit = |first| Name { first },
+        ),
+        check: Checkbox("c", checked = true, enabled = false, on_change = Flag),
+    }
+}
+
+#[test]
+fn every_prop_reaches_its_element() {
+    let view = every_prop();
+    assert_eq!(
+        view.outline(),
+        "\
+Column gap=1 padding=2.5 align=Stretch justify=SpaceBetween width=Px(320.0) height=Fill \
+fill=Raised color=Text size=13 radius=6 inset=4 opacity=0.5
+  row: Row gap=1 padding=2 align=End justify=Center width=Hug height=Px(20.0) fill=Panel
+  text: Text \"t\" role=Code size=9
+  button: Button \"b\" variant=Primary [disabled] [on_press]
+  field: TextField \"f\" value=\"v\" placeholder=\"p\" [on_change] [on_submit]
+  check: Checkbox \"c\" [checked] [disabled] [on_change]
+"
+    );
+    assert_eq!(view.press("button"), None, "disabled");
+    assert_eq!(view.check("check", false), None, "disabled");
+    assert_eq!(view.input("field", "x"), Some(Act::Say("x".into())));
+    let first = "x".into();
+    assert_eq!(view.submit("field", "x"), Some(Act::Name { first }));
+}
+
+// ---- Where Rust shows through ---------------------------------------------
+
+const QUIET: Style = Style::new().color(Token::Secondary).size(13.0);
+
+struct Section<A> {
+    heading: &'static str,
+    body: View<A>,
+}
+impl<A: Clone> UiComponent for Section<A> {
+    type Action = A;
+
+    #[view]
+    fn view(&self) -> View<A> {
+        Column {
+            heading: Text(self.heading, role = Heading),
+            body: self.body.clone(),
+        }
+    }
+}
+
+fn footer(year: u32) -> View<Act> {
+    #[view]
+    fn inner(year: u32) -> View<Act> {
+        Text("© {year}")
+    }
+    inner(year)
+}
+
+#[view]
+fn mixed(loud: bool, names: &[&str], limit: usize) -> View<Act> {
+    // Values, conditions and statements are ordinary Rust.
+    let shown = names.iter().take(limit);
+    Column {
+        gap: if loud { 16 } else { 4 },
+        section: Section {
+            heading: "Names",
+            body: Column {
+                names: for (i, name) in shown.enumerate() {
+                    let label = name.to_uppercase();
+                    if label != "SKIP" {
+                        Text(
+                            "{i + 1}. {label}",
+                            key = *name,
+                            style = [QUIET, Style { size: 11 }],
+                        )
+                    }
+                },
+            },
+        },
+        go: Button(
+            if loud { "GO {limit}" } else { "go" },
+            variant = if loud { Primary } else { Quiet },
+            on_press = if loud { Say("hey".to_string()) } else { Go },
+        ),
+        json: Text(
+            "{{\"n\": {limit:03}}}",
+            style = if loud { QUIET } else { Style {} },
+        ),
+        extra: match limit {
+            0 => (),
+            n if n > 9 => Text("many"),
+            _ => {
+                if loud {
+                    Text("few")
+                }
+            }
+        },
+        footer: footer(2026),
+    }
+}
+
+#[test]
+fn rust_expressions_work_in_every_position() {
+    assert_eq!(
+        mixed(true, &["ann", "skip", "bo", "cy"], 3).outline(),
+        "\
+Column gap=16
+  section: Column
+    heading: Text \"Names\" role=Heading
+    body: Column
+      names:
+        [ann] Text \"1. ANN\" color=Secondary size=11
+        [bo] Text \"3. BO\" color=Secondary size=11
+  go: Button \"GO 3\" variant=Primary [on_press]
+  json: Text \"{\\\"n\\\": 003}\" color=Secondary size=13
+  extra: Text \"few\"
+  footer: Text \"© 2026\"
+"
+    );
+    let quiet = mixed(false, &[], 0);
+    assert!(quiet.find("extra").is_none());
+    assert_eq!(quiet.press("go"), Some(Act::Go));
+    assert_eq!(
+        mixed(true, &[], 0).press("go"),
+        Some(Act::Say("hey".into()))
+    );
+}
+
+#[test]
+fn keys_may_contain_the_path_separator() {
+    #[view]
+    fn files(paths: &[&str]) -> View<Act> {
+        Column {
+            files: for path in paths {
+                Row {
+                    key: *path,
+                    open: Button("Open {path}", on_press = Say(path.to_string())),
+                }
+            },
+        }
+    }
+    let view = files(&["src", "src/lib.rs"]);
+    assert_eq!(
+        view.press("files/src/lib.rs/open"),
+        Some(Act::Say("src/lib.rs".into()))
+    );
+    assert_eq!(view.press("files/src/open"), Some(Act::Say("src".into())));
+}

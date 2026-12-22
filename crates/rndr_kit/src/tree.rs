@@ -1,0 +1,266 @@
+//! The typed tree a view returns.
+
+use std::rc::Rc;
+
+use crate::element::Element;
+
+/// What is on screen, and which `Action` each event sends.
+///
+/// Build one with [`#[view]`](macro@crate::view). A path names a node by its
+/// field names, with a row's key after the list's name:
+/// `"toolbar/clear"`, `"results/42/open"`. The root is `""`.
+#[derive(Clone)]
+pub struct View<Action> {
+    pub(crate) element: Element<Action>,
+}
+
+impl<Action> View<Action> {
+    pub(crate) fn new(element: Element<Action>) -> Self {
+        Self { element }
+    }
+
+    /// The node at `path`.
+    pub fn find(&self, path: &str) -> Option<&Self> {
+        let Some((name, rest)) = split(path) else {
+            return Some(self);
+        };
+        match &self
+            .element
+            .slots()?
+            .iter()
+            .find(|s| s.name == name)?
+            .content
+        {
+            Content::One(view) => view.find(rest),
+            Content::Rows(rows) => {
+                // A key can contain `/`, so match on the key and not on a split.
+                rows.list.iter().find_map(|(key, view)| {
+                    let after = rest.strip_prefix(key.to_string().as_str())?;
+                    match after.strip_prefix('/') {
+                        Some(inner) => view.find(inner),
+                        None if after.is_empty() => Some(view),
+                        None => None,
+                    }
+                })
+            }
+        }
+    }
+
+    /// Press the button at `path` and return its action. `None` when there is
+    /// no such button, it is disabled, or it has no `on_press`.
+    pub fn press(&self, path: &str) -> Option<Action>
+    where
+        Action: Clone,
+    {
+        match &self.find(path)?.element {
+            Element::Button(b) if b.enabled => b.on_press.clone(),
+            _ => None,
+        }
+    }
+
+    /// Type `text` into the field at `path` and return its action.
+    pub fn input(&self, path: &str, text: impl Into<String>) -> Option<Action> {
+        match &self.find(path)?.element {
+            Element::TextField(f) => f.on_change.as_ref().map(|send| send(text.into())),
+            _ => None,
+        }
+    }
+
+    /// Press Enter in the field at `path` with `text` in it.
+    pub fn submit(&self, path: &str, text: impl Into<String>) -> Option<Action> {
+        match &self.find(path)?.element {
+            Element::TextField(f) => f.on_submit.as_ref().map(|send| send(text.into())),
+            _ => None,
+        }
+    }
+
+    /// Set the checkbox at `path` and return its action. `None` when disabled.
+    pub fn check(&self, path: &str, checked: bool) -> Option<Action> {
+        match &self.find(path)?.element {
+            Element::Checkbox(c) if c.enabled => c.on_change.as_ref().map(|send| send(checked)),
+            _ => None,
+        }
+    }
+}
+
+fn split(path: &str) -> Option<(&str, &str)> {
+    (!path.is_empty()).then(|| path.split_once('/').unwrap_or((path, "")))
+}
+
+/// A named place in a container.
+#[derive(Clone)]
+pub(crate) struct Slot<Action> {
+    pub name: &'static str,
+    pub content: Content<Action>,
+}
+
+#[derive(Clone)]
+pub(crate) enum Content<Action> {
+    One(Box<View<Action>>),
+    Rows(Rows<Action>),
+}
+
+/// Keyed views from a `for` in a view.
+#[derive(Clone)]
+pub struct Rows<Action> {
+    pub(crate) list: Vec<(Key, View<Action>)>,
+}
+
+impl<Action> Rows<Action> {
+    /// No rows.
+    pub const fn new() -> Self {
+        Self { list: Vec::new() }
+    }
+    /// Append a row. Keys must be unique within the list.
+    pub fn push(&mut self, key: Key, view: View<Action>) {
+        self.list.push((key, view));
+    }
+}
+impl<Action> Default for Rows<Action> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Identity of a row, stable while the list around it changes.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Key {
+    /// A number.
+    Int(i128),
+    /// Text, such as a UUID or a file path.
+    Text(Rc<str>),
+}
+impl std::fmt::Display for Key {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Int(n) => n.fmt(f),
+            Self::Text(s) => s.fmt(f),
+        }
+    }
+}
+
+/// Something that identifies a row: a number, text, or your own id type.
+///
+/// ```
+/// use rndr_kit::{IntoKey, Key};
+///
+/// #[derive(Clone, Copy)]
+/// struct RecordId(u64);
+/// impl IntoKey for RecordId {
+///     fn into_key(self) -> Key {
+///         self.0.into_key()
+///     }
+/// }
+/// ```
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` can't be a row key",
+    label = "not a key",
+    note = "a key is a number, text, or an id type that implements `rndr_kit::IntoKey`"
+)]
+pub trait IntoKey {
+    /// The key.
+    fn into_key(self) -> Key;
+}
+impl IntoKey for Key {
+    fn into_key(self) -> Key {
+        self
+    }
+}
+macro_rules! int_keys {
+    ($($int:ty),*) => {$(
+        impl IntoKey for $int {
+            fn into_key(self) -> Key {
+                Key::Int(self as i128)
+            }
+        }
+    )*};
+}
+int_keys!(u8, u16, u32, u64, usize, i8, i16, i32, i64, isize);
+impl IntoKey for &str {
+    fn into_key(self) -> Key {
+        Key::Text(self.into())
+    }
+}
+impl IntoKey for String {
+    fn into_key(self) -> Key {
+        Key::Text(self.into())
+    }
+}
+impl<K: IntoKey + Clone> IntoKey for &K {
+    fn into_key(self) -> Key {
+        self.clone().into_key()
+    }
+}
+
+/// Anything that can stand where an element does.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is not an element that sends `{Action}`",
+    label = "not an element of this view",
+    note = "use an element such as `Text(..)`, a `View<{Action}>`, or a type that implements `UiComponent<Action = {Action}>`"
+)]
+pub trait IntoView<Action> {
+    /// The view.
+    fn into_view(self) -> View<Action>;
+}
+impl<Action> IntoView<Action> for View<Action> {
+    fn into_view(self) -> View<Action> {
+        self
+    }
+}
+impl<C: UiComponent> IntoView<C::Action> for C {
+    fn into_view(self) -> View<C::Action> {
+        self.view()
+    }
+}
+
+/// A reusable piece of UI. Its fields are its props.
+///
+/// ```
+/// use rndr_kit::{view, UiComponent, View};
+///
+/// struct Row2<'a, A> {
+///     title: &'a str,
+///     on_open: A,
+/// }
+///
+/// impl<A: Clone> UiComponent for Row2<'_, A> {
+///     type Action = A;
+///
+///     #[view]
+///     fn view(&self) -> View<A> {
+///         Row {
+///             title: Text(self.title),
+///             open: Button("Open", on_press = self.on_open.clone()),
+///         }
+///     }
+/// }
+///
+/// #[derive(Clone, Debug, PartialEq)]
+/// enum Act { Open(u32) }
+///
+/// #[view]
+/// fn list(items: &[(u32, String)]) -> View<Act> {
+///     Column {
+///         rows: for (id, title) in items {
+///             Row2 { key: id, title, on_open: Open(*id) }
+///         },
+///     }
+/// }
+/// assert_eq!(list(&[(7, "Seven".into())]).press("rows/7/open"), Some(Act::Open(7)));
+/// ```
+pub trait UiComponent {
+    /// What this component sends.
+    type Action;
+    /// What is on screen for these props.
+    fn view(&self) -> View<Self::Action>;
+}
+
+/// A screen that owns its state.
+pub trait UiConsumer {
+    /// Everything the user can do here.
+    type Action;
+    /// What is on screen for the current state.
+    fn view(&self) -> View<Self::Action>;
+    /// Change the state. The view is described again afterwards.
+    fn handle(&mut self, action: Self::Action);
+}
