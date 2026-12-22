@@ -1,0 +1,30 @@
+[package]
+name = "rndr_kit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Declarative views and higher-level building blocks for rndr"
+# Not in the release set yet.
+publish = false
+
+[features]
+default = ["desktop"]
+# `run` and `Shell`: a native window, Parley text, and `--snap` PNGs.
+# Without it the crate is GPU-free: views, `mount` and `Harness` still work.
+desktop = ["dep:rndr_render", "dep:rndr_paint"]
+
+[dependencies]
+rndr_core = { workspace = true }
+rndr_kit_macros = { path = "../rndr_kit_macros" }
+rndr_paint = { workspace = true, optional = true }
+rndr_render = { path = "../rndr_render", version = "0.9.1", default-features = false, features = ["parley", "accesskit", "appearance"], optional = true }
+rndr_ui = { workspace = true }
+
+[dev-dependencies]
+serde_json = "1"
+
+[[example]]
+name = "todo"
+required-features = ["desktop"]

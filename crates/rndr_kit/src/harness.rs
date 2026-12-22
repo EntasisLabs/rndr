@@ -1,0 +1,385 @@
+//! Drive a screen without a window: through core's own input, on a clock
+//! that moves 16 ms a frame, so every run is the same.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use rndr_core::{
+    try_activate, ActivationResult, App, Entity, Focus, Input, KeyEvent, Layout, ManualClock,
+    Modifiers, NamedKey, Rect, Size, Viewport, World,
+};
+use rndr_ui::{apply_theme_bridge, UiPlugin, UiTheme};
+
+use crate::outline::render;
+use crate::surface::{self, paths};
+use crate::tree::UiConsumer;
+
+/// One frame of the fake clock.
+const FRAME: Duration = Duration::from_millis(16);
+
+/// A screen in a headless app, driven by path.
+///
+/// ```
+/// use rndr_kit::{view, Harness, UiConsumer, View};
+///
+/// #[derive(Default)]
+/// struct Count(i32);
+/// #[derive(Clone)]
+/// struct Add;
+///
+/// impl UiConsumer for Count {
+///     type Action = Add;
+///     #[view]
+///     fn view(&self) -> View<Add> {
+///         Row { n: Text("{self.0}"), add: Button("Add", on_press = Add) }
+///     }
+///     fn handle(&mut self, Add: Add) {
+///         self.0 += 1;
+///     }
+/// }
+///
+/// let mut ui = Harness::new(Count::default());
+/// ui.run("press add\npress add\nexpect n \"2\"").unwrap();
+/// assert_eq!(ui.screen().0, 2);
+/// ```
+pub struct Harness<C> {
+    app: App,
+    clock: Arc<ManualClock>,
+    size: (f32, f32),
+    _screen: std::marker::PhantomData<C>,
+}
+
+impl<C> Harness<C>
+where
+    C: UiConsumer + 'static,
+    C::Action: Clone + 'static,
+{
+    /// The screen in an 800 by 600 headless app with the default theme.
+    pub fn new(screen: C) -> Self {
+        Self::build(screen, (800.0, 600.0), |_| {})
+    }
+
+    /// The screen at `size`, after `setup` has had the world, such as to
+    /// add a text engine or change the theme.
+    pub fn build(screen: C, size: (f32, f32), setup: impl FnOnce(&mut World)) -> Self {
+        let mut app = App::new();
+        let clock = Arc::new(ManualClock::new());
+        app.set_clock(Arc::clone(&clock) as Arc<dyn rndr_core::clock::Clock>);
+        app.add_plugin(UiPlugin);
+        let world = app.world_mut();
+        world.insert_resource(Viewport::new(size.0, size.1));
+        apply_theme_bridge(world, UiTheme::default());
+        setup(world);
+        let root = world.spawn((Layout {
+            width: Size::Fill,
+            height: Size::Fill,
+            ..Layout::column()
+        },));
+        surface::mount(&mut app, root, screen);
+        let mut harness = Self {
+            app,
+            clock,
+            size,
+            _screen: std::marker::PhantomData,
+        };
+        harness.frame();
+        harness
+    }
+
+    /// The app, such as to draw a frame of it.
+    pub fn app(&mut self) -> &mut App {
+        &mut self.app
+    }
+
+    /// The size it is laid out at.
+    pub fn size(&self) -> (f32, f32) {
+        self.size
+    }
+
+    /// The screen's state.
+    pub fn screen(&self) -> &C {
+        surface::screen::<C>(self.app.world()).expect("the harness keeps its screen mounted")
+    }
+
+    /// Run one frame, 16 ms after the last.
+    pub fn frame(&mut self) {
+        self.clock.advance(FRAME);
+        self.app.update();
+    }
+
+    /// Let `ms` milliseconds pass, a frame at a time.
+    pub fn wait(&mut self, ms: u64) {
+        let frames = ms.div_ceil(FRAME.as_millis() as u64).max(1);
+        for _ in 0..frames {
+            self.frame();
+        }
+    }
+
+    /// Click the button or checkbox at `path`.
+    pub fn press(&mut self, path: &str) -> Result<(), String> {
+        let target = self.find(path)?;
+        match try_activate(self.app.world_mut(), target) {
+            ActivationResult::Accepted => {
+                self.frame();
+                Ok(())
+            }
+            _ => Err(format!(
+                "`{path}` can't be pressed: it is disabled or not a button"
+            )),
+        }
+    }
+
+    /// Focus the field at `path` and type `text` at its caret.
+    pub fn type_text(&mut self, path: &str, text: &str) -> Result<(), String> {
+        let field = self.find(path)?;
+        if !self.app.world().has::<rndr_core::TextField>(field) {
+            return Err(format!("`{path}` is not a text field"));
+        }
+        self.app.world_mut().insert_resource(Focus {
+            entity: Some(field),
+        });
+        let keys = text
+            .chars()
+            .map(|c| KeyEvent::character(c, Modifiers::new()));
+        self.keys(keys.collect());
+        Ok(())
+    }
+
+    /// Press a key, such as `enter`, `tab`, `left` or `shift+tab`, where focus is.
+    pub fn key(&mut self, combo: &str) -> Result<(), String> {
+        let event = parse_key(combo)?;
+        self.keys(vec![event]);
+        Ok(())
+    }
+
+    fn keys(&mut self, keys: Vec<KeyEvent>) {
+        if let Some(input) = self.app.world_mut().resource_mut::<Input>() {
+            input.keys = keys;
+        }
+        self.frame();
+    }
+
+    /// The view as an outline, with each node's place on screen, then
+    /// anything that could not be mounted.
+    pub fn tree(&self) -> String {
+        let world = self.app.world();
+        let lines = self.screen().view().lines();
+        let mut out = render(&lines, |path| {
+            let rect = world.get::<Rect>(surface::entity::<C>(world, path)?)?;
+            let (x, y, w, h) = (rect.x, rect.y, rect.w, rect.h);
+            let mut at = format!("@{x},{y} {w}x{h}");
+            if w <= 0.0 || h <= 0.0 {
+                at.push_str(" (empty)");
+            }
+            Some(at)
+        });
+        for problem in surface::problems::<C>(world) {
+            out.push_str(&format!("! {}: {:?}\n", problem.path, problem.error));
+        }
+        out
+    }
+
+    /// Run a script, one command per line. Text a command prints, such as
+    /// `tree`, is returned. `#` starts a comment.
+    ///
+    /// | Command | Does |
+    /// | --- | --- |
+    /// | `press PATH` | Clicks a button or checkbox |
+    /// | `type PATH TEXT` | Focuses a field and types the rest of the line |
+    /// | `key COMBO` | `enter`, `escape`, `tab`, `shift+tab`, `left`, `ctrl+a`, … |
+    /// | `wait MS` | Lets time pass, such as for a fade |
+    /// | `tree` | Prints [`Self::tree`] |
+    /// | `expect PATH [TEXT]` | Fails unless `PATH` is on screen and its line has `TEXT` |
+    /// | `gone PATH` | Fails if `PATH` is on screen |
+    ///
+    /// `snap PATH` is taken by the window shell, which can draw.
+    pub fn run(&mut self, script: &str) -> Result<String, ScriptError> {
+        self.run_with(script, &mut |_, _| {
+            Err("`snap` needs the `desktop` feature".into())
+        })
+    }
+
+    /// [`Self::run`], with `snap` handled by `snap(app, path)`.
+    pub fn run_with(
+        &mut self,
+        script: &str,
+        snap: &mut dyn FnMut(&mut Self, &str) -> Result<(), String>,
+    ) -> Result<String, ScriptError> {
+        let mut out = String::new();
+        for (index, line) in script.lines().enumerate() {
+            let line = line.split(" #").next().unwrap_or_default().trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let (command, rest) = line.split_once(' ').unwrap_or((line, ""));
+            let rest = rest.trim();
+            let done = match command {
+                "press" => self.press(rest),
+                "type" => match rest.split_once(' ') {
+                    Some((path, text)) => self.type_text(path, unquote(text)),
+                    None => Err("write `type PATH TEXT`".into()),
+                },
+                "key" => self.key(rest),
+                "wait" => match rest.parse() {
+                    Ok(ms) => {
+                        self.wait(ms);
+                        Ok(())
+                    }
+                    Err(_) => Err(format!("`{rest}` is not a number of milliseconds")),
+                },
+                "tree" => {
+                    out.push_str(&self.tree());
+                    Ok(())
+                }
+                "expect" => self.expect(rest),
+                "gone" => match surface::entity::<C>(self.app.world(), rest) {
+                    Some(_) => Err(format!("`{rest}` is still on screen")),
+                    None => Ok(()),
+                },
+                "snap" => snap(self, rest),
+                other => Err(format!(
+                    "no command `{other}`; use press, type, key, wait, tree, expect, gone or snap"
+                )),
+            };
+            done.map_err(|message| ScriptError {
+                line: index + 1,
+                command: line.to_owned(),
+                message,
+            })?;
+        }
+        Ok(out)
+    }
+
+    fn expect(&self, rest: &str) -> Result<(), String> {
+        let (path, text) = match rest.split_once(' ') {
+            Some((path, text)) => (path, Some(unquote(text.trim()))),
+            None => (rest, None),
+        };
+        self.find(path)?;
+        let lines = self.screen().view().lines();
+        let line = lines.iter().find(|line| line.path == path);
+        let shown = line.map(|line| line.text.as_str()).unwrap_or_default();
+        match text {
+            Some(text) if !shown.contains(text) => Err(format!(
+                "`{path}` is `{shown}`, which does not contain `{text}`"
+            )),
+            _ => Ok(()),
+        }
+    }
+
+    fn find(&self, path: &str) -> Result<Entity, String> {
+        if let Some(entity) = surface::entity::<C>(self.app.world(), path) {
+            return Ok(entity);
+        }
+        let all = paths::<C>(self.app.world());
+        // What is one level below the deepest part of `path` that has anything.
+        let mut parent = path;
+        let near = loop {
+            parent = parent.rsplit_once('/').map_or("", |(p, _)| p);
+            let prefix = if parent.is_empty() {
+                String::new()
+            } else {
+                format!("{parent}/")
+            };
+            let mut near: Vec<String> = Vec::new();
+            for under in all.iter().filter_map(|p| p.strip_prefix(prefix.as_str())) {
+                let (next, deeper) = match under.split_once('/') {
+                    Some((next, _)) => (next, true),
+                    None => (under, false),
+                };
+                let full = format!("{prefix}{next}");
+                // A list has no entity of its own; `…` says there is more below.
+                let shown = if deeper && !all.contains(&full) {
+                    format!("{full}/…")
+                } else {
+                    full
+                };
+                if !next.is_empty() && !near.contains(&shown) {
+                    near.push(shown);
+                }
+            }
+            if !near.is_empty() || parent.is_empty() {
+                break near;
+            }
+        };
+        let mut near: Vec<&str> = near.iter().map(String::as_str).take(12).collect();
+        if near.is_empty() {
+            near.push("nothing");
+        }
+        Err(format!("nothing at `{path}`; there is {}", near.join(", ")))
+    }
+}
+
+/// A script line that failed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScriptError {
+    /// Counted from 1.
+    pub line: usize,
+    /// The line as written.
+    pub command: String,
+    /// What went wrong and what to try.
+    pub message: String,
+}
+
+impl std::fmt::Display for ScriptError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "line {}: `{}`: {}",
+            self.line, self.command, self.message
+        )
+    }
+}
+
+impl std::error::Error for ScriptError {}
+
+fn unquote(text: &str) -> &str {
+    text.strip_prefix('"')
+        .and_then(|t| t.strip_suffix('"'))
+        .unwrap_or(text)
+}
+
+fn parse_key(combo: &str) -> Result<KeyEvent, String> {
+    let mut modifiers = Modifiers::new();
+    let mut parts: Vec<&str> = combo.split('+').map(str::trim).collect();
+    let key = parts.pop().unwrap_or_default();
+    for part in parts {
+        match part.to_ascii_lowercase().as_str() {
+            "shift" => modifiers.shift = true,
+            "ctrl" | "control" => modifiers.ctrl = true,
+            "alt" | "option" => modifiers.alt = true,
+            "cmd" | "super" | "meta" => modifiers.super_key = true,
+            other => {
+                return Err(format!(
+                    "`{other}` is not a modifier; use shift, ctrl, alt or cmd"
+                ))
+            }
+        }
+    }
+    let named = match key.to_ascii_lowercase().as_str() {
+        "enter" | "return" => NamedKey::Enter,
+        "escape" | "esc" => NamedKey::Escape,
+        "tab" => NamedKey::Tab,
+        "backspace" => NamedKey::Backspace,
+        "delete" => NamedKey::Delete,
+        "left" => NamedKey::ArrowLeft,
+        "right" => NamedKey::ArrowRight,
+        "up" => NamedKey::ArrowUp,
+        "down" => NamedKey::ArrowDown,
+        "home" => NamedKey::Home,
+        "end" => NamedKey::End,
+        "pageup" => NamedKey::PageUp,
+        "pagedown" => NamedKey::PageDown,
+        "space" => NamedKey::Space,
+        _ => {
+            let mut chars = key.chars();
+            return match (chars.next(), chars.next()) {
+                (Some(c), None) => Ok(KeyEvent::character(c, modifiers)),
+                _ => Err(format!(
+                    "no key `{key}`; use enter, escape, tab, backspace, delete, left, right, up, down, home, end, pageup, pagedown, space or one character"
+                )),
+            };
+        }
+    };
+    Ok(KeyEvent::named(named, modifiers))
+}

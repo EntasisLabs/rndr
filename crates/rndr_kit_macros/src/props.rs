@@ -1,0 +1,185 @@
+//! What each built-in element accepts. Mirrors the methods in `rndr_kit::element`.
+
+/// How a prop's value is read.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Kind {
+    /// Left as written.
+    Plain,
+    /// Text, with `{expressions}` in literals.
+    Text,
+    /// Points or an amount. `8` works as well as `8.0`.
+    Number,
+    /// `Fill`, `Hug` or points.
+    Size,
+    /// A variant of this `rndr_kit` enum, without its prefix.
+    Enum(&'static str),
+    /// A `Style`, or an array of them.
+    Style,
+    /// An action.
+    Action,
+    /// An action that takes the event's value last.
+    Send,
+}
+
+pub type Props = &'static [(&'static str, Kind)];
+
+pub struct Element {
+    pub name: &'static str,
+    /// The unnamed first argument of a leaf. `None` for a container.
+    pub first: Option<&'static str>,
+    pub props: Props,
+    /// Whether it can send an action.
+    pub sends: bool,
+}
+
+const STACK: Props = &[
+    ("gap", Kind::Number),
+    ("padding", Kind::Number),
+    ("align", Kind::Enum("Items")),
+    ("justify", Kind::Enum("Justify")),
+    ("width", Kind::Size),
+    ("height", Kind::Size),
+    ("style", Kind::Style),
+];
+
+pub const ELEMENTS: &[Element] = &[
+    Element {
+        name: "Column",
+        first: None,
+        props: STACK,
+        sends: true,
+    },
+    Element {
+        name: "Row",
+        first: None,
+        props: STACK,
+        sends: true,
+    },
+    Element {
+        name: "Text",
+        first: Some("text"),
+        props: &[("role", Kind::Enum("Typography")), ("style", Kind::Style)],
+        sends: false,
+    },
+    Element {
+        name: "Button",
+        first: Some("label"),
+        props: &[
+            ("variant", Kind::Enum("ButtonVariant")),
+            ("enabled", Kind::Plain),
+            ("on_press", Kind::Action),
+        ],
+        sends: true,
+    },
+    Element {
+        name: "TextField",
+        first: Some("label"),
+        props: &[
+            ("value", Kind::Text),
+            ("placeholder", Kind::Text),
+            ("on_change", Kind::Send),
+            ("on_submit", Kind::Send),
+        ],
+        sends: true,
+    },
+    Element {
+        name: "Checkbox",
+        first: Some("label"),
+        props: &[
+            ("checked", Kind::Plain),
+            ("enabled", Kind::Plain),
+            ("on_change", Kind::Send),
+        ],
+        sends: true,
+    },
+];
+
+pub const STYLE: Props = &[
+    ("fill", Kind::Enum("Token")),
+    ("color", Kind::Enum("Token")),
+    ("size", Kind::Number),
+    ("radius", Kind::Number),
+    ("padding", Kind::Number),
+    ("opacity", Kind::Number),
+];
+
+/// Names people bring from other toolkits.
+const ALIASES: &[(&str, &str)] = &[
+    ("on_click", "on_press"),
+    ("on_tap", "on_press"),
+    ("on_input", "on_change"),
+    ("on_toggle", "on_change"),
+    ("spacing", "gap"),
+    ("disabled", "enabled"),
+    ("background", "fill"),
+];
+
+pub fn element(name: &str) -> Option<&'static Element> {
+    ELEMENTS.iter().find(|e| e.name == name)
+}
+
+pub fn kind(props: Props, name: &str) -> Option<Kind> {
+    props.iter().find(|(n, _)| *n == name).map(|(_, k)| *k)
+}
+
+pub fn suggest_prop(props: Props, typed: &str) -> Option<&'static str> {
+    let alias = ALIASES.iter().find(|(from, _)| *from == typed);
+    alias
+        .map(|(_, to)| *to)
+        .filter(|to| kind(props, to).is_some())
+        .or_else(|| closest(typed, props.iter().map(|(n, _)| *n)))
+}
+
+/// The nearest name within two edits, or one for very short names.
+pub fn closest(typed: &str, names: impl Iterator<Item = &'static str>) -> Option<&'static str> {
+    let limit = if typed.len() <= 3 { 1 } else { 2 };
+    names
+        .map(|name| (edits(typed, name), name))
+        .filter(|(distance, _)| *distance <= limit)
+        .min_by_key(|(distance, _)| *distance)
+        .map(|(_, name)| name)
+}
+
+/// Edit distance, with a swap of neighbours counted as one edit.
+fn edits(a: &str, b: &str) -> usize {
+    let (a, b): (Vec<char>, Vec<char>) = (
+        a.to_lowercase().chars().collect(),
+        b.to_lowercase().chars().collect(),
+    );
+    let mut d = vec![vec![0; b.len() + 1]; a.len() + 1];
+    for (i, row) in d.iter_mut().enumerate() {
+        row[0] = i;
+    }
+    for (j, cell) in d[0].iter_mut().enumerate() {
+        *cell = j;
+    }
+    for i in 1..=a.len() {
+        for j in 1..=b.len() {
+            let change = usize::from(a[i - 1] != b[j - 1]);
+            let mut best = (d[i - 1][j - 1] + change)
+                .min(d[i - 1][j] + 1)
+                .min(d[i][j - 1] + 1);
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                best = best.min(d[i - 2][j - 2] + 1);
+            }
+            d[i][j] = best;
+        }
+    }
+    d[a.len()][b.len()]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn suggestions_catch_typos_and_other_toolkits() {
+        let button = element("Button").unwrap().props;
+        assert_eq!(suggest_prop(button, "on_pres"), Some("on_press"));
+        assert_eq!(suggest_prop(button, "onPress"), Some("on_press"));
+        assert_eq!(suggest_prop(button, "on_click"), Some("on_press"));
+        assert_eq!(suggest_prop(STACK, "gpa"), Some("gap"));
+        assert_eq!(suggest_prop(STACK, "spacing"), Some("gap"));
+        assert_eq!(suggest_prop(STACK, "toolbar"), None);
+    }
+}
