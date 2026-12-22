@@ -478,8 +478,30 @@ impl Lower {
         }
     }
 
+    /// Whether `expr` is the action type itself, as with `struct Add;`, so
+    /// `Add`, `Add(1)` and `Add { .. }` are values of it and not variants.
+    fn names_action(&self, expr: &Expr) -> bool {
+        let named = match expr {
+            Expr::Path(p) => p.path.get_ident(),
+            Expr::Call(call) => match &*call.func {
+                Expr::Path(p) => p.path.get_ident(),
+                _ => None,
+            },
+            Expr::Struct(e) => e.path.get_ident(),
+            _ => None,
+        };
+        let Type::Path(action) = &self.action else {
+            return false;
+        };
+        let last = action.path.segments.last().map(|s| &s.ident);
+        named.is_some() && named == last
+    }
+
     /// `Save`, `Open(id)` or `Rename { id }` as a variant of the action enum.
     fn action(&mut self, expr: &Expr) -> TokenStream {
+        if self.names_action(expr) {
+            return expr.to_token_stream();
+        }
         let action = &self.action;
         let Expr::Struct(e) = expr else {
             return prefixed(expr, &quote!(<#action>));
@@ -507,6 +529,9 @@ impl Lower {
     /// `Rename` is a function of the event's value. `Rename(id)` holds `id` and
     /// appends the value. A closure's result can use bare variants.
     fn send(&mut self, expr: &Expr) -> TokenStream {
+        if self.names_action(expr) {
+            return expr.to_token_stream();
+        }
         let action = self.action.clone();
         let prefix = quote!(<#action>);
         match expr {

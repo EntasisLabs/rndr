@@ -95,6 +95,11 @@ impl<A> Tree<A> {
         }
     }
 
+    /// Every path on screen.
+    pub fn paths(&self) -> impl Iterator<Item = &str> {
+        self.paths.keys().map(String::as_str)
+    }
+
     /// The entity at `path`, when it is on screen.
     pub fn entity(&self, path: &str) -> Option<Entity> {
         self.paths.get(path).copied()

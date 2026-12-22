@@ -78,6 +78,16 @@ pub fn entity<C: UiConsumer + 'static>(world: &World, path: &str) -> Option<Enti
     surface.tree.entity(path)
 }
 
+/// Every path on screen, sorted.
+pub(crate) fn paths<C: UiConsumer + 'static>(world: &World) -> Vec<String> {
+    let Some(Some(surface)) = world.local::<Option<Surface<C>>>() else {
+        return Vec::new();
+    };
+    let mut paths: Vec<String> = surface.tree.paths().map(str::to_owned).collect();
+    paths.sort();
+    paths
+}
+
 /// Widgets the last update could not mount. Each one that was already on
 /// screen stays as it was; a new one is left out.
 pub fn problems<C: UiConsumer + 'static>(world: &World) -> &[Problem] {

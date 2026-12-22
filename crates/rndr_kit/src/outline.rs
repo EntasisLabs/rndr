@@ -10,16 +10,73 @@ use crate::element::{Element, Stack};
 use crate::style::Style;
 use crate::tree::{Content, View};
 
+/// One node of an outline.
+pub(crate) struct Line {
+    /// Where it is, as [`View::find`] takes it.
+    pub path: String,
+    /// Nesting below the root.
+    pub depth: usize,
+    /// `name:`, `[key]`, or nothing for the root.
+    pub label: String,
+    /// What it is and its props.
+    pub text: String,
+}
+
 impl<Action> View<Action> {
     /// One line per node: its name or key, what it is, and every prop that
     /// differs from the default. The format may gain props over time.
     pub fn outline(&self) -> String {
-        let mut out = String::new();
-        self.write(&mut out, 0);
-        out
+        render(&self.lines(), |_| None)
     }
 
-    fn write(&self, out: &mut String, depth: usize) {
+    pub(crate) fn lines(&self) -> Vec<Line> {
+        let mut lines = Vec::new();
+        self.collect(&mut lines, &mut String::new(), 0, String::new());
+        lines
+    }
+
+    fn collect(&self, lines: &mut Vec<Line>, path: &mut String, depth: usize, label: String) {
+        let mut out = String::new();
+        self.describe(&mut out);
+        lines.push(Line {
+            path: path.clone(),
+            depth,
+            label,
+            text: out,
+        });
+        let base = path.len();
+        for slot in self.element.slots().unwrap_or_default() {
+            path.truncate(base);
+            if base > 0 {
+                path.push('/');
+            }
+            path.push_str(slot.name);
+            match &slot.content {
+                Content::One(view) => {
+                    view.collect(lines, path, depth + 1, format!("{}: ", slot.name))
+                }
+                Content::Rows(rows) => {
+                    lines.push(Line {
+                        path: path.clone(),
+                        depth: depth + 1,
+                        label: format!("{}:", slot.name),
+                        text: String::new(),
+                    });
+                    let list = path.len();
+                    for (key, view) in &rows.list {
+                        path.truncate(list);
+                        path.push('/');
+                        path.push_str(&key.to_string());
+                        view.collect(lines, path, depth + 2, format!("[{key}] "));
+                    }
+                    path.truncate(list);
+                }
+            }
+        }
+        path.truncate(base);
+    }
+
+    fn describe(&self, out: &mut String) {
         match &self.element {
             Element::Column(s) => stack(out, "Column", s),
             Element::Row(s) => stack(out, "Row", s),
@@ -56,25 +113,26 @@ impl<Action> View<Action> {
                 flag(out, "on_change", c.on_change.is_some());
             }
         }
-        out.push('\n');
-        for slot in self.element.slots().unwrap_or_default() {
-            let indent = "  ".repeat(depth + 1);
-            put(out, format_args!("{indent}{}:", slot.name));
-            match &slot.content {
-                Content::One(view) => {
-                    out.push(' ');
-                    view.write(out, depth + 1);
-                }
-                Content::Rows(rows) => {
-                    out.push('\n');
-                    for (key, view) in &rows.list {
-                        put(out, format_args!("{indent}  [{key}] "));
-                        view.write(out, depth + 2);
-                    }
-                }
+    }
+}
+
+/// Lines as indented text, with `extra(path)` after each node that has one.
+pub(crate) fn render(lines: &[Line], extra: impl Fn(&str) -> Option<String>) -> String {
+    let mut out = String::new();
+    for line in lines {
+        let indent = "  ".repeat(line.depth);
+        put(
+            &mut out,
+            format_args!("{indent}{}{}", line.label, line.text),
+        );
+        if !line.text.is_empty() {
+            if let Some(more) = extra(&line.path) {
+                put(&mut out, format_args!(" {more}"));
             }
         }
+        out.push('\n');
     }
+    out
 }
 
 fn stack<Action>(out: &mut String, name: &str, s: &Stack<Action>) {

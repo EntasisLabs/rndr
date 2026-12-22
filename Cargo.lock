@@ -3967,10 +3967,10 @@ dependencies = [
 name = "rndr_kit"
 version = "0.9.1"
 dependencies = [
- "rndr",
  "rndr_core",
  "rndr_kit_macros",
  "rndr_paint",
+ "rndr_render",
  "rndr_ui",
  "serde_json",
 ]

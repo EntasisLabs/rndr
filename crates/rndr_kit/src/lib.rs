@@ -55,17 +55,23 @@
 #![deny(missing_docs)]
 
 mod element;
+mod harness;
 mod mount;
 mod outline;
+#[cfg(feature = "desktop")]
+mod shell;
 mod style;
 mod surface;
 mod tree;
 
 pub use element::{Button, Checkbox, Column, IntoText, Row, Text, TextField};
+pub use harness::{Harness, ScriptError};
 pub use mount::Problem;
 pub use rndr_core::{Items, Justify, Size};
 pub use rndr_kit_macros::view;
 pub use rndr_ui::{controls::ButtonVariant, Token, Typography};
+#[cfg(feature = "desktop")]
+pub use shell::{run, Shell};
 pub use style::{IntoStyle, Style};
 pub use surface::{entity, mount, problems, screen, update};
 pub use tree::{IntoKey, IntoView, Key, Rows, UiComponent, UiConsumer, View};
