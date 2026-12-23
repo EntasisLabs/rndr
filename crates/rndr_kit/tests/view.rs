@@ -375,6 +375,21 @@ fn every_prop() -> View<Act> {
                 b: Text("b"),
             },
         },
+        ask: Dialog {
+            title: "Sure?",
+            on_close: Pick(9),
+            gap: 4,
+            ok: Text("ok"),
+        },
+        count: NumberField(
+            "c",
+            value = 2,
+            min = 1,
+            max = 9,
+            step = 2,
+            enabled = true,
+            on_change = Level,
+        ),
         line: Divider,
         pic: Image(b"..", width = 20, height = 10, radius = 5, label = "A dot"),
         space: Spacer(size = 6),
@@ -423,6 +438,9 @@ fill=Raised color=Text size=13 radius=6 inset=4 opacity=0.5
       a: Text \"a\"
     two: Tab \"Two\"
       b: Text \"b\"
+  ask: Dialog \"Sure?\" gap=4 [on_close]
+    ok: Text \"ok\"
+  count: NumberField \"c\" value=2 range=1..=9 step=2 [on_change]
   line: Divider
   pic: Image 20x10 label=\"A dot\" radius=5
   space: Spacer size=6
@@ -446,6 +464,7 @@ fill=Raised color=Text size=13 radius=6 inset=4 opacity=0.5
     assert!(matches!(view.choose("pages", "One"), Some(Act::Pick(1))));
     assert!(view.choose("pages", "Two").is_none(), "already shown");
     assert_eq!(view.input("notes", "x"), Some(Act::Say("x".into())));
+    assert!(matches!(view.close("ask"), Some(Act::Pick(9))));
     assert_eq!(view.check("check", false), None, "disabled");
     assert_eq!(view.input("field", "x"), Some(Act::Say("x".into())));
     let first = "x".into();

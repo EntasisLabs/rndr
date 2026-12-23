@@ -12,6 +12,7 @@ enum Page {
 struct Account {
     page: Page,
     name: String,
+    age: f64,
     bio: String,
     notes: String,
 }
@@ -20,6 +21,7 @@ struct Account {
 enum Act {
     Show(Page),
     Name(String),
+    Age(f64),
     Bio(String),
     Notes(String),
 }
@@ -42,6 +44,13 @@ impl UiConsumer for Account {
                     gap: 12,
                     padding: 16,
                     name: TextField("Name", value = &self.name, on_change = Name),
+                    age: NumberField(
+                        "Age",
+                        value = self.age,
+                        min = 13,
+                        max = 120,
+                        on_change = Age,
+                    ),
                     bio: TextArea(
                         "Bio",
                         value = &self.bio,
@@ -77,6 +86,7 @@ impl UiConsumer for Account {
         match action {
             Act::Show(page) => self.page = page,
             Act::Name(name) => self.name = name,
+            Act::Age(age) => self.age = age,
             Act::Bio(bio) => self.bio = bio,
             Act::Notes(notes) => self.notes = notes,
         }
@@ -87,11 +97,12 @@ fn main() {
     let account = Account {
         page: Page::Profile,
         name: "Ada".into(),
+        age: 36.0,
         bio: String::new(),
         notes: String::new(),
     };
     Shell::new(account)
         .title("Account")
-        .size(420.0, 360.0)
+        .size(420.0, 420.0)
         .run();
 }

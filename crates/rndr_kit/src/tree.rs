@@ -75,6 +75,17 @@ impl<Action> View<Action> {
         }
     }
 
+    /// Close the dialog at `path`, as Escape would, and return its action.
+    pub fn close(&self, path: &str) -> Option<Action>
+    where
+        Action: Clone,
+    {
+        match &self.find(path)?.element {
+            Element::Dialog(d) => d.on_close.clone(),
+            _ => None,
+        }
+    }
+
     /// Set the checkbox or switch at `path` and return its action. `None` when disabled.
     pub fn check(&self, path: &str, checked: bool) -> Option<Action> {
         match &self.find(path)?.element {

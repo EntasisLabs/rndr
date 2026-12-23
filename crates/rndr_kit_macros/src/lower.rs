@@ -36,10 +36,13 @@ pub fn body(block: &Block, action: Type) -> TokenStream {
     quote!({ #hints #view #(#errors;)* ::core::unreachable!() })
 }
 
-/// Code that rust-analyzer sees and the compiler never does.
+/// Code that rust-analyzer sees and the compiler never does. The app's
+/// crate does not declare `rust_analyzer` as a cfg, so the lint that checks
+/// cfg names is allowed on a statement around it, which the cfg leaves in
+/// place, rather than failing a `-D warnings` build.
 fn in_editor(code: TokenStream) -> TokenStream {
     let span = Span::mixed_site();
-    quote_spanned!(span=> #[cfg(rust_analyzer)] #code)
+    quote_spanned!(span=> #[allow(unexpected_cfgs)] let _ = { #[cfg(rust_analyzer)] #code };)
 }
 
 struct Lower {

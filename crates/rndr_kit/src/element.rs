@@ -34,6 +34,7 @@ pub(crate) enum Element<Action> {
     TextArea(TextArea<Action>),
     Tabs(TabsNode<Action>),
     Tab(TabBody<Action>),
+    Dialog(Dialog<Action>),
 }
 
 impl<Action> Element<Action> {
@@ -43,6 +44,7 @@ impl<Action> Element<Action> {
             Self::List(l) => Some(&l.slots),
             Self::Tabs(t) => Some(&t.slots),
             Self::Tab(t) => Some(&t.stack.slots),
+            Self::Dialog(d) => Some(&d.stack.slots),
             _ => None,
         }
     }
@@ -396,6 +398,8 @@ pub struct Slider<Action> {
     pub(crate) step: f64,
     pub(crate) enabled: bool,
     pub(crate) on_change: Option<Send<f64, Action>>,
+    /// Shown as a [`NumberField`].
+    pub(crate) stepper: bool,
 }
 impl<Action> Slider<Action> {
     /// A slider from 0 to 100 in steps of 1, at 0.
@@ -408,6 +412,7 @@ impl<Action> Slider<Action> {
             step: 1.0,
             enabled: true,
             on_change: None,
+            stepper: false,
         }
     }
     /// The value the app has accepted. It shows clamped to the range and
@@ -446,6 +451,62 @@ impl<Action> Slider<Action> {
 impl<Action> IntoView<Action> for Slider<Action> {
     fn into_view(self) -> View<Action> {
         View::new(Element::Slider(self))
+    }
+}
+
+/// A number typed in, or stepped with its buttons and the arrow keys.
+/// Builds like a [`Slider`]: `value`, `min`, `max`, `step`, `enabled` and
+/// `on_change`, which gets the number clamped and snapped.
+///
+/// ```
+/// # use rndr_kit::{view, View};
+/// #[derive(Clone)]
+/// enum Act { Copies(f64) }
+///
+/// #[view]
+/// fn copies(n: u8) -> View<Act> {
+///     NumberField("Copies", value = n, min = 1, max = 99, on_change = Copies)
+/// }
+/// assert!(matches!(copies(2).slide("", 120.0), Some(Act::Copies(n)) if n == 99.0));
+/// ```
+#[derive(Clone)]
+pub struct NumberField<Action>(Slider<Action>);
+impl<Action> NumberField<Action> {
+    /// A field from 0 to 100 in steps of 1, at 0.
+    pub fn new(label: impl IntoText) -> Self {
+        Self(Slider {
+            stepper: true,
+            ..Slider::new(label)
+        })
+    }
+    /// The number the app has accepted.
+    pub fn value(self, value: impl Into<f64>) -> Self {
+        Self(self.0.value(value))
+    }
+    /// The lowest number. It must be below `max`.
+    pub fn min(self, min: impl Into<f64>) -> Self {
+        Self(self.0.min(min))
+    }
+    /// The highest number. It must be above `min`.
+    pub fn max(self, max: impl Into<f64>) -> Self {
+        Self(self.0.max(max))
+    }
+    /// How far a step button or arrow key moves it. It must be above zero.
+    pub fn step(self, step: impl Into<f64>) -> Self {
+        Self(self.0.step(step))
+    }
+    /// A disabled field can't be focused or changed.
+    pub fn enabled(self, enabled: bool) -> Self {
+        Self(self.0.enabled(enabled))
+    }
+    /// Sent with the number the user asked for, clamped and snapped.
+    pub fn on_change(self, send: impl Fn(f64) -> Action + 'static) -> Self {
+        Self(self.0.on_change(send))
+    }
+}
+impl<Action> IntoView<Action> for NumberField<Action> {
+    fn into_view(self) -> View<Action> {
+        View::new(Element::Slider(self.0))
     }
 }
 
@@ -960,6 +1021,103 @@ pub(crate) struct TabBody<Action> {
     pub label: String,
     pub value: Option<Rc<dyn std::any::Any>>,
     pub stack: Stack<Action>,
+}
+
+/// A window over the screen that keeps focus until it is answered: put it
+/// in the view to open it, take it out to close it. Its title is shown as a
+/// heading and names it for assistive tech; its children go under it, top
+/// to bottom. Escape sends `on_close`; without one, Escape does nothing.
+///
+/// ```
+/// # use rndr_kit::{view, View};
+/// #[derive(Clone)]
+/// enum Act { Cancel, Delete }
+///
+/// #[view]
+/// fn confirm(open: bool) -> View<Act> {
+///     Column {
+///         ask: if open {
+///             Dialog {
+///                 title: "Delete this note?",
+///                 on_close: Cancel,
+///                 why: Text("It can't be undone."),
+///                 delete: Button("Delete", on_press = Delete),
+///             }
+///         },
+///     }
+/// }
+/// assert!(matches!(confirm(true).press("ask/delete"), Some(Act::Delete)));
+/// ```
+#[derive(Clone)]
+pub struct Dialog<Action> {
+    pub(crate) title: String,
+    pub(crate) on_close: Option<Action>,
+    pub(crate) stack: Stack<Action>,
+}
+impl<Action> Default for Dialog<Action> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl<Action> Dialog<Action> {
+    /// A dialog with no title yet. It needs one.
+    pub fn new() -> Self {
+        Self {
+            title: String::new(),
+            on_close: None,
+            stack: Stack {
+                gap: 12.0,    // design-lint: Room between a dialog's heading, text and buttons.
+                padding: 0.0, // design-lint: The dialog's own frame pads it.
+                align: Items::default(),
+                justify: Justify::default(),
+                width: Size::Fill,
+                height: Size::Hug,
+                style: crate::style::Style::new(),
+                slots: Vec::new(),
+            },
+        }
+    }
+    /// Its heading, and its name for assistive tech.
+    pub fn title(mut self, title: impl IntoText) -> Self {
+        self.title = title.into_text();
+        self
+    }
+    /// Sent on Escape.
+    pub fn on_close(mut self, action: Action) -> Self {
+        self.on_close = Some(action);
+        self
+    }
+    /// Space between children, in points.
+    pub fn gap(mut self, points: f32) -> Self {
+        self.stack.gap = points;
+        self
+    }
+    /// Append a child under a name that is unique in this dialog.
+    pub fn child(mut self, name: &'static str, view: impl IntoView<Action>) -> Self {
+        let content = Content::One(Box::new(view.into_view()));
+        self.stack.slots.push(Slot { name, content });
+        self
+    }
+    /// Append a child when there is one.
+    pub fn maybe(self, name: &'static str, view: Option<View<Action>>) -> Self {
+        match view {
+            Some(view) => self.child(name, view),
+            None => self,
+        }
+    }
+    /// Append keyed rows.
+    pub fn rows(mut self, name: &'static str, rows: Rows<Action>) -> Self {
+        self.stack.slots.push(Slot {
+            name,
+            content: Content::Rows(rows),
+        });
+        self
+    }
+}
+impl<Action> IntoView<Action> for Dialog<Action> {
+    fn into_view(self) -> View<Action> {
+        View::new(Element::Dialog(self))
+    }
 }
 
 /// How a [`Choice`] is shown.

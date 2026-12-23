@@ -166,6 +166,22 @@ pub const ELEMENTS: &[Element] = &[
         holds: Holds::Any,
     },
     Element {
+        name: "NumberField",
+        first: Some("label"),
+        props: &[
+            ("value", Kind::Plain),
+            ("min", Kind::Number),
+            ("max", Kind::Number),
+            ("step", Kind::Number),
+            ("enabled", Kind::Plain),
+            ("on_change", Kind::Send),
+        ],
+        sends: true,
+        bare: false,
+        infer: false,
+        holds: Holds::Any,
+    },
+    Element {
         name: "Select",
         first: Some("label"),
         props: &[
@@ -301,6 +317,19 @@ pub const ELEMENTS: &[Element] = &[
         holds: Holds::Any,
     },
     Element {
+        name: "Dialog",
+        first: None,
+        props: &[
+            ("title", Kind::Text),
+            ("on_close", Kind::Action),
+            ("gap", Kind::Number),
+        ],
+        sends: true,
+        bare: false,
+        infer: false,
+        holds: Holds::Any,
+    },
+    Element {
         name: "Divider",
         first: None,
         props: &[],
@@ -333,6 +362,8 @@ pub const STYLE: Props = &[
 const ALIASES: &[(&str, &str)] = &[
     ("on_click", "on_press"),
     ("on_change", "on_select"),
+    ("on_dismiss", "on_close"),
+    ("on_cancel", "on_close"),
     ("on_tap", "on_press"),
     ("on_input", "on_change"),
     ("on_toggle", "on_change"),

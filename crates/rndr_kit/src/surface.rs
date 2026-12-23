@@ -6,7 +6,8 @@ use rndr_core::{
 };
 use rndr_ui::collections::{CollectionEvent, CollectionEventKind};
 use rndr_ui::desktop::SwitchChanged;
-use rndr_ui::inputs::SliderChange;
+use rndr_ui::inputs::{NumberChange, SliderChange};
+use rndr_ui::overlays::{OverlayClosed, OverlayHandle};
 use rndr_ui::selection::{SelectionChange, SelectionValue};
 use rndr_ui::tabs::{TabStripEvent, TabStripEventKind};
 
@@ -211,9 +212,25 @@ fn actions<A: Clone + 'static>(world: &mut World, tree: &Tree<A>) -> Vec<A> {
             actions.push(send(change.checked));
         }
     }
+    for change in events::<NumberChange>(world) {
+        if let Some(Route::Slide(send)) = routes.get(&change.control) {
+            actions.push(send(change.value));
+        }
+    }
     for change in events::<SliderChange>(world) {
         if let Some(Route::Slide(send)) = routes.get(&change.control) {
             actions.push(send(change.value));
+        }
+    }
+    let closed: Vec<OverlayClosed> = events::<OverlayClosed>(world).to_vec();
+    for closed in closed {
+        match routes.get(&closed.root) {
+            Some(Route::Dialog(Some(close))) => actions.push(close.clone()),
+            // The view still has it open, and nothing told the app.
+            Some(Route::Dialog(None)) => {
+                let _ = OverlayHandle { root: closed.root }.open(world, None);
+            }
+            _ => {}
         }
     }
     for event in events::<TabStripEvent>(world) {

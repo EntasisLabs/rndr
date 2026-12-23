@@ -156,6 +156,11 @@ impl<Action> View<Action> {
                 flag(out, "on_select", t.on_select.is_some());
                 flag(out, "invalid", !t.valid);
             }
+            Element::Dialog(d) => {
+                put(out, format_args!("Dialog {:?}", d.title));
+                number(out, "gap", (d.stack.gap != 12.0).then_some(d.stack.gap));
+                flag(out, "on_close", d.on_close.is_some());
+            }
             Element::Tab(t) => {
                 put(out, format_args!("Tab {:?}", t.label));
                 number(out, "gap", (t.stack.gap != 0.0).then_some(t.stack.gap));
@@ -193,7 +198,8 @@ impl<Action> View<Action> {
                 number(out, "size", *size);
             }
             Element::Slider(c) => {
-                put(out, format_args!("Slider {:?} value={}", c.label, c.value));
+                let name = if c.stepper { "NumberField" } else { "Slider" };
+                put(out, format_args!("{name} {:?} value={}", c.label, c.value));
                 if (c.min, c.max, c.step) != (0.0, 100.0, 1.0) {
                     put(
                         out,
