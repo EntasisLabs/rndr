@@ -195,6 +195,15 @@ impl<Action> View<Action> {
                 flag(out, "disabled", !i.enabled);
                 flag(out, "on_pick", i.on_pick.is_some());
             }
+            Element::Toast(t) => {
+                put(out, format_args!("Toast {:?}", t.message));
+                if let Some(undo) = &t.undo {
+                    put(out, format_args!(" undo={undo:?}"));
+                }
+                number(out, "seconds", (t.seconds != 4.0).then_some(t.seconds));
+                flag(out, "on_undo", t.on_undo.is_some());
+                flag(out, "on_close", t.on_close.is_some());
+            }
             Element::Dialog(d) => {
                 put(out, format_args!("Dialog {:?}", d.title));
                 number(out, "gap", (d.stack.gap != 12.0).then_some(d.stack.gap));

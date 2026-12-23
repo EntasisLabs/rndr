@@ -7,7 +7,7 @@ use rndr_core::{
 };
 use rndr_ui::collections::{CollectionEvent, CollectionEventKind};
 use rndr_ui::desktop::SwitchChanged;
-use rndr_ui::inputs::{NumberChange, SliderChange};
+use rndr_ui::inputs::{NumberChange, SliderChange, ToastEvent, ToastNotice};
 use rndr_ui::menu::{open_menu, MenuAt, MenuPicked};
 use rndr_ui::overlays::{OverlayClosed, OverlayHandle};
 use rndr_ui::selection::{SelectionChange, SelectionValue};
@@ -261,6 +261,15 @@ fn actions<A: Clone + 'static>(world: &mut World, tree: &Tree<A>) -> Vec<A> {
         if let Some(Route::Slide(send)) = routes.get(&change.control) {
             actions.push(send(change.value));
         }
+    }
+    for event in events::<ToastEvent>(world) {
+        let Some(Route::Toast { undo, close }) = routes.get(&event.toast) else {
+            continue;
+        };
+        if event.notice == ToastNotice::Undo {
+            actions.extend(undo.clone());
+        }
+        actions.extend(close.clone());
     }
     let closed: Vec<OverlayClosed> = events::<OverlayClosed>(world).to_vec();
     for closed in closed {

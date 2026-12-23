@@ -754,6 +754,7 @@ struct Trash {
     items: Vec<&'static str>,
     asking: bool,
     deleted: Option<&'static str>,
+    closes: usize,
 }
 
 #[derive(Clone)]
@@ -761,6 +762,8 @@ enum Bin {
     Ask,
     Cancel,
     Delete,
+    Restore,
+    Gone,
 }
 
 impl UiConsumer for Trash {
@@ -770,6 +773,7 @@ impl UiConsumer for Trash {
     fn view(&self) -> View<Bin> {
         Column {
             gap: 8,
+            height: Fill,
             delete: Button("Delete first", on_press = Ask),
             ask: if self.asking {
                 Dialog {
@@ -783,6 +787,15 @@ impl UiConsumer for Trash {
                     },
                 }
             },
+            toast: if let Some(item) = self.deleted {
+                Toast(
+                    "Deleted {item}",
+                    undo = "Undo",
+                    seconds = 3,
+                    on_undo = Restore,
+                    on_close = Gone,
+                )
+            },
         }
     }
 
@@ -794,6 +807,11 @@ impl UiConsumer for Trash {
                 self.asking = false;
                 self.deleted = Some(self.items.remove(0));
             }
+            Bin::Restore => self.items.insert(0, self.deleted.take().unwrap()),
+            Bin::Gone => {
+                self.closes += 1;
+                self.deleted = None;
+            }
         }
     }
 }
@@ -803,6 +821,7 @@ fn trash() -> Harness<Trash> {
         items: vec!["a.txt", "b.txt"],
         asking: false,
         deleted: None,
+        closes: 0,
     };
     Harness::build(trash, (360.0, 300.0), |_| {})
 }
@@ -1336,4 +1355,39 @@ fn keys_in_a_list_row_are_a_problem_and_not_bound() {
     assert_eq!(ui.screen().opened, 0);
     let tree = ui.tree();
     assert!(tree.contains("! list/rows/0/open: InvalidProps"), "{tree}");
+}
+
+#[test]
+fn a_toast_sits_at_the_foot_and_undo_sends_undo_then_close() {
+    let mut ui = trash();
+    ui.run("press delete\npress ask/buttons/confirm").unwrap();
+    ui.run("expect toast \"Deleted a.txt\"").unwrap();
+    let world = ui.app().world();
+    let toast = rndr_kit::entity::<Trash>(world, "toast").unwrap();
+    let rect = *world.get::<rndr_core::Rect>(toast).unwrap();
+    assert!(
+        rect.y + rect.h > 250.0 && rect.y + rect.h <= 300.0,
+        "at the foot: {rect:?}"
+    );
+
+    ui.run("press toast/undo").unwrap();
+    assert_eq!(ui.screen().items, ["a.txt", "b.txt"]);
+    assert_eq!(ui.screen().closes, 1, "undo, then close");
+    ui.run("gone toast").unwrap();
+}
+
+#[test]
+fn a_toast_says_when_it_goes_by_itself() {
+    let mut ui = trash();
+    ui.run("press delete\npress ask/buttons/confirm").unwrap();
+    ui.run("wait 1000").unwrap();
+    assert_eq!(ui.screen().closes, 0);
+    ui.run("wait 2500").unwrap();
+    assert_eq!(ui.screen().closes, 1, "after three seconds");
+    assert_eq!(ui.screen().items, ["b.txt"]);
+
+    let mut ui = trash();
+    ui.run("press delete\npress ask/buttons/confirm\npress toast/dismiss")
+        .unwrap();
+    assert_eq!(ui.screen().closes, 1);
 }

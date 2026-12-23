@@ -22,7 +22,7 @@ use rndr_ui::desktop::{
 };
 use rndr_ui::inputs::{
     NumberField as UiNumber, NumberProps, NumberRange, Slider as UiSlider, SliderProps,
-    Tooltip as UiTooltip, TooltipHandle,
+    Toast as UiToast, ToastProps, Tooltip as UiTooltip, TooltipHandle,
 };
 use rndr_ui::menu::{MenuEntry, MenuItem as UiMenuItem};
 use rndr_ui::overlays::{Dialog as UiDialog, OverlayHandle};
@@ -34,7 +34,7 @@ use rndr_ui::{Corner, Space, Token, Typography, UiError, UiId, UiRecipe, UiStyle
 
 use crate::element::{
     Button, Checkbox, Choice, ContextMenu, Element, Look, Menu, Send, Slider, Stack, Switch, Text,
-    TextField,
+    TextField, Toast,
 };
 use crate::keys::Wanted;
 use crate::style::Style;
@@ -67,6 +67,11 @@ pub(crate) enum Route<A> {
         shown: usize,
     },
     Dialog(Option<A>),
+    /// A toast: undo sends `undo` then `close`; any other going sends `close`.
+    Toast {
+        undo: Option<A>,
+        close: Option<A>,
+    },
     /// A button that opens `entries`; a picked item sends `picks[id]`.
     Menu {
         entries: Rc<[MenuEntry]>,
@@ -128,6 +133,7 @@ enum Kind {
     Tabs,
     Tab,
     Dialog,
+    Toast,
     Menu,
     ContextMenu,
     Shortcut,
@@ -326,6 +332,7 @@ impl<A: Clone + 'static> Tree<A> {
             // A tab means something only among tabs.
             Element::Tab(_) => Err(UiError::InvalidProps),
             Element::Dialog(dialog) => self.dialog(world, parent, old, &mut slots, dialog, path),
+            Element::Toast(toast) => self.toast(world, parent, id, toast, path),
             Element::Menu(menu) => self.menu(world, parent, id, menu, path),
             Element::ContextMenu(menu) => self.context_menu(world, parent, old, menu, path),
             Element::Shortcut(shortcut) => {
@@ -599,6 +606,56 @@ impl<A: Clone + 'static> Tree<A> {
             world.remove::<ContextTarget>(parent);
         }
         Ok(entity)
+    }
+
+    /// rndr_ui's toast over the foot of `parent`. Its buttons are at
+    /// `{path}/undo` and `{path}/dismiss`.
+    fn toast(
+        &mut self,
+        world: &mut World,
+        parent: Entity,
+        id: UiId,
+        toast: Toast<A>,
+        path: &str,
+    ) -> Result<Entity, UiError> {
+        if !(toast.seconds >= 0.0 && toast.seconds.is_finite()) {
+            return Err(UiError::InvalidProps);
+        }
+        let seconds = std::time::Duration::from_secs_f32(toast.seconds);
+        let mut props = ToastProps::timed(toast.message, seconds);
+        props.undo = toast.undo.clone();
+        let root = UiToast::mount(world, parent, id, props)?.root;
+        let inset = Space::X16.points();
+        world.insert(
+            root,
+            rndr_core::Absolute {
+                left: Some(inset),
+                right: Some(inset),
+                bottom: Some(inset),
+                top: None,
+            },
+        );
+        // Over what comes before it in the container.
+        world.insert(root, rndr_core::Layer(10));
+        let label = |e: &Entity| world.get::<Label>(*e).map(|l| l.text.clone());
+        for button in children_of(world, root) {
+            let name = match label(&button) {
+                Some(text) if Some(&text) == toast.undo.as_ref() => "undo",
+                Some(text) if text == "Dismiss" => "dismiss",
+                _ => continue,
+            };
+            if world.has::<Focusable>(button) {
+                self.paths.insert(format!("{path}/{name}"), button);
+            }
+        }
+        self.routes.insert(
+            root,
+            Route::Toast {
+                undo: toast.on_undo,
+                close: toast.on_close,
+            },
+        );
+        Ok(root)
     }
 
     /// A button that opens a menu built from `menu`'s entries.
@@ -1397,6 +1454,7 @@ fn kind<A>(element: &Element<A>) -> Kind {
         Element::Tabs(_) => Kind::Tabs,
         Element::Tab(_) => Kind::Tab,
         Element::Dialog(_) => Kind::Dialog,
+        Element::Toast(_) => Kind::Toast,
         Element::Menu(_) => Kind::Menu,
         Element::ContextMenu(_) => Kind::ContextMenu,
         Element::Shortcut(_) => Kind::Shortcut,

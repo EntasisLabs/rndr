@@ -407,6 +407,8 @@ impl Component for ToastButton {}
 #[derive(Clone)]
 struct ToastState {
     props: ToastProps,
+    /// The message, beside the buttons.
+    message: Entity,
     undo: Option<Entity>,
     dismiss: Entity,
     left: Duration,
@@ -932,23 +934,28 @@ impl Toast {
                 world.remove::<Hidden>(root);
             }
             sync_toast_actions(world, root, &mut state)?;
-            world.insert(root, state);
-            if let Some(label) = world.get_mut::<Label>(root) {
+            if let Some(label) = world.get_mut::<Label>(state.message) {
                 label.text = props.message.clone();
             }
+            order_toast(world, root, &state);
+            world.insert(root, state);
             if let Some(semantics) = world.get_mut::<Semantics>(root) {
                 semantics.name = Some(props.message);
             }
             Ok(ToastHandle { root })
         } else {
+            // One row: the message, which wraps, then the buttons.
             let root = world.spawn((
                 Layout {
                     width: Size::Fill,
                     padding: crate::Space::X12.points(),
                     gap: crate::Space::X8.points(),
-                    ..Layout::column()
+                    ..Layout::row()
                 },
-                Label::new(&props.message).overflow(TextOverflow::Wrap),
+                Align {
+                    justify: Justify::Start,
+                    items: Items::Center,
+                },
                 AccessMark(AccessRole::Status),
                 LiveRegion(LivePoliteness::Polite),
                 Semantics {
@@ -962,15 +969,18 @@ impl Toast {
             ));
             own(world, root);
             set_parent(world, root, parent);
-            let dismiss = toast_button(world, root, "Dismiss", ToastNotice::Dismissed);
+            let message = text(world, root, &props.message, Typography::Label)?;
+            own(world, message);
             let undo = props
                 .undo
                 .as_ref()
                 .map(|label| toast_button(world, root, label, ToastNotice::Undo));
+            let dismiss = toast_button(world, root, "Dismiss", ToastNotice::Dismissed);
             world.insert(
                 root,
                 ToastState {
                     props: props.clone(),
+                    message,
                     undo,
                     dismiss,
                     left: props.duration,
@@ -1210,6 +1220,24 @@ fn sync_toast_actions(
         state.dismiss = toast_button(world, root, "Dismiss", ToastNotice::Dismissed);
     }
     Ok(())
+}
+
+/// The message first, then Undo, then Dismiss, whichever was made last.
+fn order_toast(world: &mut World, root: Entity, state: &ToastState) {
+    let order: Vec<Entity> = Some(state.message)
+        .into_iter()
+        .chain(state.undo)
+        .chain(Some(state.dismiss))
+        .collect();
+    if let Some(children) = world.get_mut::<Children>(root) {
+        let rest: Vec<Entity> = children
+            .list
+            .iter()
+            .copied()
+            .filter(|e| !order.contains(e))
+            .collect();
+        children.list = order.into_iter().chain(rest).collect();
+    }
 }
 
 fn toast_button(world: &mut World, toast: Entity, label: &str, notice: ToastNotice) -> Entity {

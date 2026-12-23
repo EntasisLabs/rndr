@@ -369,6 +369,20 @@ pub const ELEMENTS: &[Element] = &[
         holds: Holds::Any,
     },
     Element {
+        name: "Toast",
+        first: Some("message"),
+        props: &[
+            ("undo", Kind::Text),
+            ("seconds", Kind::Number),
+            ("on_undo", Kind::Action),
+            ("on_close", Kind::Action),
+        ],
+        sends: true,
+        bare: false,
+        infer: false,
+        holds: Holds::Any,
+    },
+    Element {
         name: "Dialog",
         first: None,
         props: &[
@@ -418,6 +432,8 @@ const ALIASES: &[(&str, &str)] = &[
     ("on_select", "on_pick"),
     ("on_press", "on_pick"),
     ("hint", "tooltip"),
+    ("duration", "seconds"),
+    ("timeout", "seconds"),
     ("shortcut", "keys"),
     ("hotkey", "keys"),
     ("accelerator", "keys"),
