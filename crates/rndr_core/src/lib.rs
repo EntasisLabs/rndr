@@ -389,10 +389,11 @@ mod manual_tabs;
 pub use manual_tabs::{ControlDisabled, ManualTabs, ResolvedColor, SelectedState, TabOrientation};
 
 pub use interaction::{
-    access_details, cancel_activation, interaction_pressed, interaction_visible, request_focus,
-    take_action_intents, take_action_intents_matching, try_activate, AccessDetails, ActionIntent,
-    ActionIntents, ActivationHandler, ActivationResult, BeforePopupNavigation, FocusTarget,
-    GenericInteraction, KeyNavigation, ReleaseActivation, Semantics, TabRelation, TabStop,
+    access_details, cancel_activation, interaction_pressed, interaction_visible, release_focus,
+    request_focus, take_action_intents, take_action_intents_matching, try_activate, AccessDetails,
+    ActionIntent, ActionIntents, ActivationHandler, ActivationResult, BeforePopupNavigation,
+    FocusTarget, GenericInteraction, KeyNavigation, ReleaseActivation, Semantics, TabRelation,
+    TabStop,
 };
 
 pub use interaction::{

@@ -348,13 +348,17 @@ pub(crate) fn pending<C: UiConsumer + 'static>(world: &World) -> usize {
         .map_or(0, |surface| surface.running.pending())
 }
 
-/// Put focus where `handle` asked, now that its view is on screen. Nothing
-/// there, or nothing that takes focus, is a problem.
+/// Put focus where `handle` asked, or nowhere, now that its view is on
+/// screen. Nothing there, or nothing that takes focus, is a problem.
 fn focus_asked<C: UiConsumer>(world: &mut World, surface: &mut Surface<C>)
 where
     C::Action: Clone + 'static,
 {
     let Some(path) = surface.running.take_focus() else {
+        return;
+    };
+    let Some(path) = path else {
+        rndr_core::release_focus(world);
         return;
     };
     let target = surface

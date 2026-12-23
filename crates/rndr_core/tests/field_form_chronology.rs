@@ -148,3 +148,25 @@ fn composition_tab_stays_on_its_field_for_legacy_and_rich_input() {
         assert_eq!(app.world().get::<Label>(a).unwrap().text, "A日本語");
     }
 }
+
+#[test]
+fn release_focus_tells_the_field_before_nothing_has_focus() {
+    let (mut app, a, _) = form();
+    let world = app.world_mut();
+    assert!(release_focus(world));
+    assert_eq!(world.resource::<Focus>().unwrap().entity, None);
+    assert_eq!(
+        world.resource::<Signals>().unwrap().0,
+        vec![(a, FieldTransaction::FocusLost(None))]
+    );
+    // Nothing focused: nothing to tell, and still nothing focused.
+    assert!(!release_focus(world));
+    assert_eq!(world.resource::<Signals>().unwrap().0.len(), 1);
+    app.update();
+    assert_eq!(app.world().resource::<Focus>().unwrap().entity, None);
+    assert_eq!(
+        app.world().resource::<Signals>().unwrap().0.len(),
+        1,
+        "no second blur next frame"
+    );
+}

@@ -486,10 +486,22 @@ pub fn request_focus(world: &mut World, entity: Entity) -> bool {
     true
 }
 
-// Passive surfaces (e.g. markdown text) can take keyboard ownership without
-// creating a focusable control. Keep synchronous blur and armed-input cleanup
-// on the same path as request_focus, and avoid a duplicate blur next frame.
-pub(crate) fn release_focus(world: &mut World) {
+/// Take keyboard focus away, so nothing has it, through the same path
+/// [`request_focus`] uses to move it.
+///
+/// A focused field's transaction gets [`FieldTransaction::FocusLost`]`(None)`
+/// and each [`FocusBoundary`] it leaves is told, before focus is cleared, so
+/// a draft is published, not dropped. An armed activation is cancelled
+/// either way. Returns whether anything had focus.
+///
+/// Passive surfaces (e.g. markdown text) that take keyboard ownership
+/// without a focusable control use this too, so their blur is synchronous
+/// and not repeated next frame.
+///
+/// [`FieldTransaction::FocusLost`]: crate::FieldTransaction::FocusLost
+/// [`FocusBoundary`]: crate::FocusBoundary
+pub fn release_focus(world: &mut World) -> bool {
+    let had = world.resource::<Focus>().and_then(|f| f.entity).is_some();
     crate::field::transaction_focus_lost(world, None);
     cancel_activation(world);
     if let Some(state) = world.resource_mut::<InteractionState>() {
@@ -498,6 +510,7 @@ pub(crate) fn release_focus(world: &mut World) {
     if let Some(focus) = world.resource_mut::<Focus>() {
         focus.entity = None;
     }
+    had
 }
 
 /// Generic focus policy, no Shell/file-tree selection, edit, filesystem, or quit side effects.
