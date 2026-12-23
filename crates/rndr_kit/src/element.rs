@@ -37,6 +37,7 @@ pub(crate) enum Element<Action> {
     Dialog(Dialog<Action>),
     Menu(Menu<Action>),
     ContextMenu(ContextMenu<Action>),
+    Shortcut(Shortcut<Action>),
     MenuItem(MenuItem<Action>),
 }
 
@@ -227,6 +228,7 @@ pub struct Button<Action> {
     pub(crate) enabled: bool,
     pub(crate) on_press: Option<Action>,
     pub(crate) tooltip: Option<String>,
+    pub(crate) keys: Option<String>,
 }
 impl<Action> Button<Action> {
     /// An enabled secondary button.
@@ -237,7 +239,15 @@ impl<Action> Button<Action> {
             enabled: true,
             on_press: None,
             tooltip: None,
+            keys: None,
         }
+    }
+    /// Keys that press it from anywhere in the window, such as `"Mod+S"`.
+    /// `Mod` is Cmd on macOS and Ctrl elsewhere; see [`Shortcut`]. A button
+    /// in a [`List`] row can't have keys, since every row would want them.
+    pub fn keys(mut self, keys: impl IntoText) -> Self {
+        self.keys = Some(keys.into_text());
+        self
     }
     /// Shown beside it while the pointer rests on it or it has keyboard
     /// focus, and read after its name.
@@ -1293,6 +1303,61 @@ impl<Action> IntoView<Action> for ContextMenu<Action> {
     }
 }
 
+/// Keys that send an action from anywhere in the window. It takes no room.
+/// Each step needs `Mod`, `Ctrl`, `Alt` or `Cmd`, unless its key is F1 to
+/// F24, so a shortcut never takes a key from typing; `Mod` is Cmd on macOS
+/// and Ctrl elsewhere. A chord is steps with spaces between: `"Mod+K Mod+S"`.
+/// A [`Button`] or [`MenuItem`] takes `keys` itself, which also shows them.
+/// When two enabled things want the same keys, the first in the view has
+/// them and the other is a [`Problem`](crate::Problem). Keys in a [`List`]
+/// row are a problem too, since every row would want them.
+///
+/// ```
+/// # use rndr_kit::{view, View};
+/// #[derive(Clone)]
+/// enum Act { Search }
+///
+/// #[view]
+/// fn find() -> View<Act> {
+///     Column {
+///         search: Shortcut("Mod+K", on_press = Search),
+///         hint: Text("Press Mod+K to search"),
+///     }
+/// }
+/// assert!(matches!(find().shortcut("Mod+K"), Some(Act::Search)));
+/// ```
+#[derive(Clone)]
+pub struct Shortcut<Action> {
+    pub(crate) keys: String,
+    pub(crate) enabled: bool,
+    pub(crate) on_press: Option<Action>,
+}
+impl<Action> Shortcut<Action> {
+    /// Keys such as `"Mod+S"`.
+    pub fn new(keys: impl IntoText) -> Self {
+        Self {
+            keys: keys.into_text(),
+            enabled: true,
+            on_press: None,
+        }
+    }
+    /// A disabled shortcut leaves its keys alone.
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+    /// Sent when the keys are pressed.
+    pub fn on_press(mut self, action: Action) -> Self {
+        self.on_press = Some(action);
+        self
+    }
+}
+impl<Action> IntoView<Action> for Shortcut<Action> {
+    fn into_view(self) -> View<Action> {
+        View::new(Element::Shortcut(self))
+    }
+}
+
 /// One pickable line of a [`Menu`] or [`ContextMenu`].
 #[derive(Clone)]
 pub struct MenuItem<Action> {
@@ -1302,6 +1367,7 @@ pub struct MenuItem<Action> {
     pub(crate) enabled: bool,
     pub(crate) danger: bool,
     pub(crate) on_pick: Option<Action>,
+    pub(crate) keys: Option<String>,
 }
 impl<Action> MenuItem<Action> {
     /// An enabled item.
@@ -1313,10 +1379,20 @@ impl<Action> MenuItem<Action> {
             enabled: true,
             danger: false,
             on_pick: None,
+            keys: None,
         }
     }
-    /// Shortcut text at the trailing edge, such as `"Ctrl+C"`. It is only
-    /// shown; the app handles the keys.
+    /// Keys that pick it from anywhere in the window, with its menu closed,
+    /// such as `"Mod+Shift+R"`. They are shown at its trailing edge as the
+    /// platform writes them. Items of a [`ContextMenu`] can't have keys,
+    /// since each row would want the same ones: bind a [`Shortcut`] and show
+    /// it with `shortcut`.
+    pub fn keys(mut self, keys: impl IntoText) -> Self {
+        self.keys = Some(keys.into_text());
+        self
+    }
+    /// Text at the trailing edge, such as `"Ctrl+C"`. It is only shown; use
+    /// `keys` to bind keys and show them.
     pub fn shortcut(mut self, text: impl IntoText) -> Self {
         self.shortcut = Some(text.into_text());
         self

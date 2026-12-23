@@ -402,6 +402,7 @@ fn every_prop() -> View<Act> {
                 enabled = true,
                 danger = true,
                 on_pick = Pick(3),
+                keys = "Alt+G",
             ),
             sep: Divider,
             sub: Menu {
@@ -409,7 +410,13 @@ fn every_prop() -> View<Act> {
                 deep: MenuItem("Deep", on_pick = Pick(4)),
             },
         },
-        tip: Button("Tip", tooltip = "Says more", on_press = Pick(5)),
+        tip: Button(
+            "Tip",
+            tooltip = "Says more",
+            keys = "Mod+T",
+            on_press = Pick(5),
+        ),
+        keys: Shortcut("Mod+K", enabled = true, on_press = Pick(7)),
         context: ContextMenu {
             enabled: true,
             here: MenuItem("Here", on_pick = Pick(6)),
@@ -467,11 +474,12 @@ fill=Raised color=Text size=13 radius=6 inset=4 opacity=0.5
   count: NumberField \"c\" value=2 range=1..=9 step=2 [on_change]
   more: Menu \"More\" tooltip=\"Other things\"
     head: Text \"Group\"
-    go: MenuItem \"Go\" shortcut=\"G\" [checked] [danger] [on_pick]
+    go: MenuItem \"Go\" shortcut=\"G\" keys=\"Alt+G\" [checked] [danger] [on_pick]
     sep: Divider
     sub: Menu \"Sub\"
       deep: MenuItem \"Deep\" [on_pick]
-  tip: Button \"Tip\" [on_press] tooltip=\"Says more\"
+  tip: Button \"Tip\" [on_press] tooltip=\"Says more\" keys=\"Mod+T\"
+  keys: Shortcut \"Mod+K\" [on_press]
   context: ContextMenu
     here: MenuItem \"Here\" [on_pick]
   line: Divider
@@ -504,6 +512,14 @@ fill=Raised color=Text size=13 radius=6 inset=4 opacity=0.5
         "a menu sends only what is picked"
     );
     assert!(matches!(view.press("context/here"), Some(Act::Pick(6))));
+    assert!(matches!(view.shortcut("Mod+T"), Some(Act::Pick(5))));
+    assert!(
+        matches!(view.shortcut("mod+k"), Some(Act::Pick(7))),
+        "any case"
+    );
+    assert!(matches!(view.shortcut("Alt+G"), Some(Act::Pick(3))));
+    assert!(view.shortcut("Mod+Q").is_none());
+    assert!(view.shortcut("q").is_none(), "not valid keys");
     assert!(matches!(view.close("ask"), Some(Act::Pick(9))));
     assert_eq!(view.check("check", false), None, "disabled");
     assert_eq!(view.input("field", "x"), Some(Act::Say("x".into())));

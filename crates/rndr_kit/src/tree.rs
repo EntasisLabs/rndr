@@ -60,6 +60,58 @@ impl<Action> View<Action> {
         }
     }
 
+    /// Press `keys`, such as `"Mod+S"`, and return what the button, menu
+    /// item or [`Shortcut`](crate::Shortcut) bound to them sends. `None`
+    /// when nothing enabled is bound to them, or they are not valid keys.
+    pub fn shortcut(&self, keys: &str) -> Option<Action>
+    where
+        Action: Clone,
+    {
+        fn walk<A: Clone>(
+            view: &View<A>,
+            want: &[rndr_core::Keystroke],
+            in_menu: bool,
+            on: bool,
+        ) -> Option<A> {
+            let bound = |k: &Option<String>| {
+                k.as_deref()
+                    .and_then(|k| crate::keys::parse(k).ok())
+                    .as_deref()
+                    == Some(want)
+            };
+            let (hit, on) = match &view.element {
+                Element::Button(b) if bound(&b.keys) && b.enabled => (b.on_press.clone(), on),
+                Element::Shortcut(s) if s.enabled => {
+                    let same = crate::keys::parse(&s.keys).ok().as_deref() == Some(want);
+                    (s.on_press.clone().filter(|_| same), on)
+                }
+                Element::MenuItem(i) if in_menu && on && i.enabled && bound(&i.keys) => {
+                    (i.on_pick.clone(), on)
+                }
+                Element::Menu(m) => (None, on && m.enabled),
+                // Context menu items can't have keys.
+                Element::ContextMenu(_) => return None,
+                _ => (None, on),
+            };
+            if hit.is_some() {
+                return hit;
+            }
+            let in_menu = in_menu || matches!(view.element, Element::Menu(_));
+            view.element
+                .slots()?
+                .iter()
+                .find_map(|slot| match &slot.content {
+                    Content::One(v) => walk(v, want, in_menu, on),
+                    Content::Rows(rows) => rows
+                        .list
+                        .iter()
+                        .find_map(|(_, v)| walk(v, want, in_menu, on)),
+                })
+        }
+        let want = crate::keys::parse(keys).ok()?;
+        walk(self, &want, false, true)
+    }
+
     /// Whether every menu on the way to `path` can be opened.
     fn opens(&self, path: &str) -> bool {
         let mut at = String::new();

@@ -1141,3 +1141,199 @@ fn a_container_stops_answering_when_its_context_menu_goes() {
     assert!(ui.screen().cards.is_empty());
     assert!(!ui.app().world().has::<rndr_core::ContextTarget>(root));
 }
+
+struct Editor {
+    saved: usize,
+    searched: usize,
+    wrapped: bool,
+    dirty: bool,
+    searching: bool,
+    log: Vec<&'static str>,
+}
+
+#[derive(Clone)]
+enum Ed {
+    Save,
+    Search,
+    Wrap,
+    Dirty,
+}
+
+impl UiConsumer for Editor {
+    type Action = Ed;
+
+    #[view]
+    fn view(&self) -> View<Ed> {
+        Column {
+            bar: Row {
+                save: Button(
+                    "Save",
+                    keys = "Mod+S",
+                    enabled = self.dirty,
+                    on_press = Save,
+                ),
+                view: Menu {
+                    label: "View",
+                    wrap: MenuItem(
+                        "Wrap lines",
+                        keys = "Alt+Z",
+                        checked = self.wrapped,
+                        on_pick = Wrap,
+                    ),
+                },
+                edit: Button("Edit", on_press = Dirty),
+            },
+            search: if self.searching {
+                Shortcut("Mod+K Mod+F", on_press = Search)
+            },
+            twice: Shortcut("Mod+S", on_press = Search),
+            typing: Shortcut("k", on_press = Search),
+        }
+    }
+
+    fn handle(&mut self, action: Ed) {
+        match action {
+            Ed::Save => {
+                self.saved += 1;
+                self.dirty = false;
+                self.log.push("save");
+            }
+            Ed::Search => {
+                self.searched += 1;
+                self.log.push("search");
+            }
+            Ed::Wrap => self.wrapped = !self.wrapped,
+            Ed::Dirty => self.dirty = true,
+        }
+    }
+}
+
+fn editor(searching: bool) -> Harness<Editor> {
+    let editor = Editor {
+        saved: 0,
+        searched: 0,
+        wrapped: false,
+        dirty: false,
+        searching,
+        log: Vec::new(),
+    };
+    Harness::build(editor, (420.0, 240.0), |_| {})
+}
+
+#[test]
+fn keys_press_what_they_are_on_while_it_is_enabled() {
+    let mut ui = editor(false);
+    ui.run("key mod+s").unwrap();
+    assert_eq!(
+        ui.screen().saved,
+        0,
+        "Save is disabled while nothing changed"
+    );
+    assert_eq!(
+        ui.screen().log,
+        ["search"],
+        "so the other Mod+S has the keys"
+    );
+    ui.run("press bar/edit").unwrap();
+    let tree = ui.tree();
+    assert!(
+        tree.contains("! twice: IdentityConflict"),
+        "both are enabled now: {tree}"
+    );
+    ui.run("key mod+s").unwrap();
+    assert_eq!(
+        ui.screen().saved,
+        1,
+        "the first enabled one in the view wins"
+    );
+    assert_eq!(ui.screen().log, ["search", "save"]);
+
+    ui.run("key alt+z").unwrap();
+    assert!(
+        ui.screen().wrapped,
+        "a menu item's keys pick it with the menu closed"
+    );
+
+    let tree = ui.tree();
+    assert!(
+        !tree.contains("IdentityConflict"),
+        "Save is disabled again: {tree}"
+    );
+    assert!(
+        tree.contains("! typing: InvalidProps"),
+        "a bare letter: {tree}"
+    );
+}
+
+#[test]
+fn a_menu_item_shows_its_keys_as_the_platform_writes_them() {
+    let mut ui = editor(false);
+    ui.run("press bar/view").unwrap();
+    let world = ui.app().world();
+    let shown: Vec<String> = world
+        .entities_with::<rndr_core::Label>()
+        .into_iter()
+        .map(|e| world.get::<rndr_core::Label>(e).unwrap().text.clone())
+        .collect();
+    let expected = if rndr_core::platform_of(world).primary_is_super() {
+        "⌥Z"
+    } else {
+        "Alt+Z"
+    };
+    assert!(shown.iter().any(|t| t == expected), "{shown:?}");
+}
+
+#[test]
+fn a_chord_fires_and_a_shortcut_leaves_with_the_view() {
+    let mut ui = editor(true);
+    ui.run("key mod+k\nkey mod+f").unwrap();
+    assert_eq!(ui.screen().searched, 1);
+    let view = ui.screen().view();
+    assert!(matches!(view.shortcut("Mod+K Mod+F"), Some(Ed::Search)));
+    assert!(
+        matches!(view.shortcut("Mod+S"), Some(Ed::Search)),
+        "Save is disabled, so the other Mod+S answers"
+    );
+
+    let mut ui = editor(false);
+    ui.run("key mod+k\nkey mod+f").unwrap();
+    assert_eq!(ui.screen().searched, 0);
+}
+
+struct Rows {
+    opened: usize,
+}
+
+impl UiConsumer for Rows {
+    type Action = ();
+
+    #[view]
+    fn view(&self) -> View<()> {
+        Column {
+            height: Fill,
+            list: List {
+                label: "Rows",
+                row_height: 40,
+                rows: for id in 0..3u32 {
+                    Row {
+                        key: id,
+                        open: Button("Open", keys = "Mod+O", on_press = ()),
+                    }
+                },
+            },
+        }
+    }
+
+    fn handle(&mut self, _: ()) {
+        self.opened += 1;
+    }
+}
+
+#[test]
+fn keys_in_a_list_row_are_a_problem_and_not_bound() {
+    let mut ui = Harness::build(Rows { opened: 0 }, (300.0, 200.0), |_| {});
+    ui.run("key mod+o").unwrap();
+    assert_eq!(ui.screen().opened, 0);
+    let tree = ui.tree();
+    assert!(tree.contains("! list/rows/0/open: InvalidProps"), "{tree}");
+}

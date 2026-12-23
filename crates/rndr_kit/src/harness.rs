@@ -358,7 +358,8 @@ where
 
     /// Press a key, such as `enter`, `tab`, `left` or `shift+tab`, where focus is.
     pub fn key(&mut self, combo: &str) -> Result<(), String> {
-        let event = parse_key(combo)?;
+        let platform = rndr_core::platform_of(self.app.world());
+        let event = parse_key(combo, platform)?;
         self.keys(vec![event]);
         Ok(())
     }
@@ -406,7 +407,7 @@ where
     /// | `set PATH NUMBER` | Moves a slider, as a screen reader would |
     /// | `choose PATH LABEL` | Opens a select and picks the option with that label |
     /// | `type PATH TEXT` | Focuses a field and types the rest of the line |
-    /// | `key COMBO` | `enter`, `escape`, `tab`, `shift+tab`, `left`, `ctrl+a`, `shift+f10`, … |
+    /// | `key COMBO` | `enter`, `escape`, `tab`, `shift+tab`, `left`, `mod+s`, `shift+f10`, … |
     /// | `wait MS` | Lets time pass, such as for a fade |
     /// | `tree` | Prints [`Self::tree`] |
     /// | `expect PATH [TEXT]` | Fails unless `PATH` is on screen and its line has `TEXT` |
@@ -571,13 +572,16 @@ fn unquote(text: &str) -> &str {
         .unwrap_or(text)
 }
 
-fn parse_key(combo: &str) -> Result<KeyEvent, String> {
+/// `mod` is Cmd on macOS and Ctrl elsewhere, as in a shortcut.
+fn parse_key(combo: &str, platform: rndr_core::Platform) -> Result<KeyEvent, String> {
     let mut modifiers = Modifiers::new();
     let mut parts: Vec<&str> = combo.split('+').map(str::trim).collect();
     let key = parts.pop().unwrap_or_default();
     for part in parts {
         match part.to_ascii_lowercase().as_str() {
             "shift" => modifiers.shift = true,
+            "mod" if platform.primary_is_super() => modifiers.super_key = true,
+            "mod" => modifiers.ctrl = true,
             "ctrl" | "control" => modifiers.ctrl = true,
             "alt" | "option" => modifiers.alt = true,
             "cmd" | "super" | "meta" => modifiers.super_key = true,

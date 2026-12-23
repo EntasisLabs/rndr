@@ -45,7 +45,7 @@ impl UiConsumer for Inbox {
                     tooltip: "Act on every message",
                     all_read: MenuItem(
                         "Mark all read",
-                        shortcut = "Ctrl+Shift+R",
+                        keys = "Mod+Shift+R",
                         enabled = unread > 0,
                         on_pick = AllRead,
                     ),

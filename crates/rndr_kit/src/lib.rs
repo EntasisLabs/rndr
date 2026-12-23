@@ -56,6 +56,7 @@
 
 mod element;
 mod harness;
+mod keys;
 mod list;
 mod mount;
 mod outline;
@@ -68,8 +69,8 @@ mod tree;
 pub use element::{
     Button, Checkbox, Column, ContextMenu, Dialog, Divider, Image, ImageId, ImageSource,
     IntoFraction, IntoImage, IntoText, List, Menu, MenuItem, NumberField, Progress, Radio, Row,
-    Scroll, Segmented, Select, Slider, Spacer, Spinner, Switch, Tab, Tabs, Text, TextArea,
-    TextField,
+    Scroll, Segmented, Select, Shortcut, Slider, Spacer, Spinner, Switch, Tab, Tabs, Text,
+    TextArea, TextField,
 };
 pub use harness::{Harness, ScriptError};
 pub use mount::Problem;

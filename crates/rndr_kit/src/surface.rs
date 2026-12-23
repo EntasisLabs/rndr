@@ -2,8 +2,8 @@
 //! `handle`, the new view back on screen.
 
 use rndr_core::{
-    events, take_action_intents_matching, App, Entity, Schedule, SecondaryPress, Submitted,
-    TextChanged, World,
+    events, take_action_intents_matching, App, Entity, KeymapFired, Schedule, SecondaryPress,
+    Submitted, TextChanged, World,
 };
 use rndr_ui::collections::{CollectionEvent, CollectionEventKind};
 use rndr_ui::desktop::SwitchChanged;
@@ -186,6 +186,22 @@ fn actions<A: Clone + 'static>(world: &mut World, tree: &Tree<A>) -> Vec<A> {
             Some(Route::Menu { entries, .. }) => {
                 // Refused only when the button went or a modal covers it.
                 let _ = open_menu(world, intent.entity, MenuAt::Below, entries);
+            }
+            _ => {}
+        }
+    }
+    let fired = world
+        .resource::<KeymapFired>()
+        .map(|f| f.actions.clone())
+        .unwrap_or_default();
+    for name in fired {
+        let Some((entity, item)) = crate::keys::target(world, &name) else {
+            continue;
+        };
+        match (routes.get(&entity), item) {
+            (Some(Route::Press(action)), None) => actions.push(action.clone()),
+            (Some(Route::Menu { picks, .. }), Some(item)) => {
+                actions.extend(picks.get(&item).cloned());
             }
             _ => {}
         }
