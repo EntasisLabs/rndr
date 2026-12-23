@@ -78,8 +78,9 @@ impl<Action> View<Action> {
 
     fn describe(&self, out: &mut String) {
         match &self.element {
-            Element::Column(s) => stack(out, "Column", s),
-            Element::Row(s) => stack(out, "Row", s),
+            Element::Column(s) => stack(out, "Column", s, Size::Hug),
+            Element::Row(s) => stack(out, "Row", s, Size::Hug),
+            Element::Scroll(s) => stack(out, "Scroll", s, Size::Fill),
             Element::Text(t) => {
                 put(out, format_args!("Text {:?}", t.content));
                 if let Some(role) = t.role {
@@ -112,6 +113,23 @@ impl<Action> View<Action> {
                 flag(out, "disabled", !c.enabled);
                 flag(out, "on_change", c.on_change.is_some());
             }
+            Element::Switch(c) => {
+                put(out, format_args!("Switch {:?}", c.label));
+                flag(out, "checked", c.checked);
+                flag(out, "disabled", !c.enabled);
+                flag(out, "on_change", c.on_change.is_some());
+            }
+            Element::Slider(c) => {
+                put(out, format_args!("Slider {:?} value={}", c.label, c.value));
+                if (c.min, c.max, c.step) != (0.0, 100.0, 1.0) {
+                    put(
+                        out,
+                        format_args!(" range={}..={} step={}", c.min, c.max, c.step),
+                    );
+                }
+                flag(out, "disabled", !c.enabled);
+                flag(out, "on_change", c.on_change.is_some());
+            }
         }
     }
 }
@@ -135,7 +153,7 @@ pub(crate) fn render(lines: &[Line], extra: impl Fn(&str) -> Option<String>) -> 
     out
 }
 
-fn stack<Action>(out: &mut String, name: &str, s: &Stack<Action>) {
+fn stack<Action>(out: &mut String, name: &str, s: &Stack<Action>, height: Size) {
     out.push_str(name);
     number(out, "gap", (s.gap != 0.0).then_some(s.gap));
     number(out, "padding", (s.padding != 0.0).then_some(s.padding));
@@ -148,7 +166,7 @@ fn stack<Action>(out: &mut String, name: &str, s: &Stack<Action>) {
     if !matches!(s.width, Size::Fill) {
         put(out, format_args!(" width={:?}", s.width));
     }
-    if !matches!(s.height, Size::Hug) {
+    if s.height != height {
         put(out, format_args!(" height={:?}", s.height));
     }
     style(out, &s.style);

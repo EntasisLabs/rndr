@@ -15,10 +15,12 @@ use rndr_core::{
     TextStyle, World,
 };
 use rndr_ui::controls::{Button as UiButton, ButtonProps, HostIntent};
+use rndr_ui::desktop::Switch as UiSwitch;
+use rndr_ui::inputs::{NumberRange, Slider as UiSlider, SliderProps};
 use rndr_ui::selection::{Checkbox as UiCheckbox, SelectionProps};
 use rndr_ui::{Corner, Space, Typography, UiError, UiId, UiRecipe, UiStyle, UiTheme};
 
-use crate::element::{Button, Checkbox, Element, Send, Stack, Text, TextField};
+use crate::element::{Button, Checkbox, Element, Send, Slider, Stack, Switch, Text, TextField};
 use crate::style::Style;
 use crate::tree::{Content, Key, View};
 
@@ -39,6 +41,7 @@ pub(crate) enum Route<A> {
         submit: Option<Send<String, A>>,
     },
     Check(Send<bool, A>),
+    Slide(Send<f64, A>),
 }
 
 /// A widget that could not be mounted, and why.
@@ -56,6 +59,8 @@ pub(crate) struct Tree<A> {
     next_id: u64,
     pub routes: HashMap<Entity, Route<A>>,
     paths: HashMap<String, Entity>,
+    /// The part of a composite node that a path names, by the node's entity.
+    targets: HashMap<Entity, Entity>,
     pub problems: Vec<Problem>,
     mounted_once: bool,
 }
@@ -68,6 +73,9 @@ enum Kind {
     Button,
     TextField,
     Checkbox,
+    Scroll,
+    Switch,
+    Slider,
 }
 
 struct Node {
@@ -90,6 +98,7 @@ impl<A> Tree<A> {
             next_id: FIRST_ID,
             routes: HashMap::new(),
             paths: HashMap::new(),
+            targets: HashMap::new(),
             problems: Vec::new(),
             mounted_once: false,
         }
@@ -152,7 +161,7 @@ impl<A> Tree<A> {
             }
         };
         let mounted = match view.element {
-            Element::Column(stack) | Element::Row(stack) => {
+            Element::Column(stack) | Element::Row(stack) | Element::Scroll(stack) => {
                 let state = (&mut style, &mut slots);
                 self.stack(world, parent, old, kind, state, stack, path)
             }
@@ -160,9 +169,11 @@ impl<A> Tree<A> {
             Element::Button(button) => self.button(world, parent, id, button),
             Element::TextField(field) => self.field(world, parent, old, field),
             Element::Checkbox(check) => self.checkbox(world, parent, id, check),
+            Element::Switch(switch) => self.switch(world, parent, old, id, switch),
+            Element::Slider(slider) => self.slider(world, parent, id, slider),
         };
-        let entity = match mounted {
-            Ok(entity) => entity,
+        let (entity, target) = match mounted {
+            Ok(entity) => (entity, self.targets.remove(&entity).unwrap_or(entity)),
             Err(error) => {
                 self.problems.push(Problem {
                     path: path.clone(),
@@ -170,7 +181,8 @@ impl<A> Tree<A> {
                 });
                 // A widget that was on screen stays as it was.
                 let entity = old?;
-                self.paths.insert(path.clone(), entity);
+                let target = self.targets.remove(&entity).unwrap_or(entity);
+                self.paths.insert(path.clone(), target);
                 return Some(Node {
                     entity,
                     kind,
@@ -188,7 +200,7 @@ impl<A> Tree<A> {
                 motion::enter(world, entity, ENTER);
             }
         }
-        self.paths.insert(path.clone(), entity);
+        self.paths.insert(path.clone(), target);
         Some(Node {
             entity,
             kind,
@@ -235,6 +247,9 @@ impl<A> Tree<A> {
                     return Err(UiError::Stale);
                 }
                 let entity = world.spawn((layout, align));
+                if kind == Kind::Scroll {
+                    world.insert(entity, rndr_core::Scroll::default());
+                }
                 set_parent(world, entity, parent);
                 entity
             }
@@ -441,6 +456,87 @@ impl<A> Tree<A> {
         }
         Ok(entity)
     }
+
+    /// A row with the label, then rndr_ui's switch, which has no text of its
+    /// own. The row is the node; its path names the switch.
+    fn switch(
+        &mut self,
+        world: &mut World,
+        parent: Entity,
+        old: Option<Entity>,
+        id: UiId,
+        switch: Switch<A>,
+    ) -> Result<Entity, UiError> {
+        if switch.label.trim().is_empty() {
+            return Err(UiError::InvalidProps);
+        }
+        let row = match old {
+            Some(row) => {
+                let label = children_of(world, row)
+                    .into_iter()
+                    .find(|child| world.has::<Label>(*child))
+                    .ok_or(UiError::Stale)?;
+                let text = world.get_mut::<Label>(label).ok_or(UiError::Stale)?;
+                if text.text != switch.label {
+                    text.text.clone_from(&switch.label);
+                }
+                row
+            }
+            None => {
+                if !world.is_alive(parent) || !world.has::<Layout>(parent) {
+                    return Err(UiError::Stale);
+                }
+                let row = world.spawn((
+                    // The label fills what the switch leaves. In a row that
+                    // hugs, that is no width, and the label wraps a letter a line.
+                    Layout {
+                        gap: Space::X8.points(),
+                        width: Size::Fill,
+                        ..Layout::row()
+                    },
+                    rndr_core::Align {
+                        justify: rndr_core::Justify::Start,
+                        items: rndr_core::Items::Center,
+                    },
+                ));
+                set_parent(world, row, parent);
+                let label = rndr_ui::text(world, row, &switch.label, Typography::Label)?;
+                if let Some(layout) = world.get_mut::<Layout>(label) {
+                    layout.width = Size::Fill;
+                }
+                row
+            }
+        };
+        let enabled = switch.enabled && switch.on_change.is_some();
+        let target = UiSwitch::mount(world, row, id, &switch.label, switch.checked, enabled)?.root;
+        self.targets.insert(row, target);
+        if let Some(send) = switch.on_change.filter(|_| switch.enabled) {
+            self.routes.insert(target, Route::Check(send));
+        }
+        Ok(row)
+    }
+
+    fn slider(
+        &mut self,
+        world: &mut World,
+        parent: Entity,
+        id: UiId,
+        slider: Slider<A>,
+    ) -> Result<Entity, UiError> {
+        let mut props = SliderProps::new(slider.label);
+        props.enabled = slider.enabled && slider.on_change.is_some();
+        props.range = NumberRange {
+            min: slider.min,
+            max: slider.max,
+            step: slider.step,
+            page: slider.step * 10.0,
+        };
+        let entity = UiSlider::mount(world, parent, id, props, slider.value)?.root;
+        if let Some(send) = slider.on_change.filter(|_| slider.enabled) {
+            self.routes.insert(entity, Route::Slide(send));
+        }
+        Ok(entity)
+    }
 }
 
 fn kind<A>(element: &Element<A>) -> Kind {
@@ -451,6 +547,9 @@ fn kind<A>(element: &Element<A>) -> Kind {
         Element::Button(_) => Kind::Button,
         Element::TextField(_) => Kind::TextField,
         Element::Checkbox(_) => Kind::Checkbox,
+        Element::Scroll(_) => Kind::Scroll,
+        Element::Switch(_) => Kind::Switch,
+        Element::Slider(_) => Kind::Slider,
     }
 }
 

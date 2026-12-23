@@ -263,6 +263,7 @@ enum Act {
     Say(String),
     Name { first: String },
     Flag(bool),
+    Level(f64),
 }
 
 /// Uses each prop in the macro's table. If one is missing from the builders
@@ -303,6 +304,25 @@ fn every_prop() -> View<Act> {
             on_submit = |first| Name { first },
         ),
         check: Checkbox("c", checked = true, enabled = false, on_change = Flag),
+        list: Scroll {
+            gap: 3,
+            padding: 1,
+            align: Center,
+            justify: End,
+            width: 200,
+            height: 90,
+            style: Style { fill: Panel },
+        },
+        switch: Switch("s", checked = true, enabled = true, on_change = Flag),
+        slider: Slider(
+            "l",
+            value = 7,
+            min = 0,
+            max = 10,
+            step = 0.5,
+            enabled = true,
+            on_change = Level,
+        ),
     }
 }
 
@@ -319,7 +339,17 @@ fill=Raised color=Text size=13 radius=6 inset=4 opacity=0.5
   button: Button \"b\" variant=Primary [disabled] [on_press]
   field: TextField \"f\" value=\"v\" placeholder=\"p\" [on_change] [on_submit]
   check: Checkbox \"c\" [checked] [disabled] [on_change]
+  list: Scroll gap=3 padding=1 align=Center justify=End width=Px(200.0) height=Px(90.0) fill=Panel
+  switch: Switch \"s\" [checked] [on_change]
+  slider: Slider \"l\" value=7 range=0..=10 step=0.5 [on_change]
 "
+    );
+    assert_eq!(view.check("switch", false), Some(Act::Flag(false)));
+    assert_eq!(view.slide("slider", 3.3), Some(Act::Level(3.5)), "snapped");
+    assert_eq!(
+        view.slide("slider", 99.0),
+        Some(Act::Level(10.0)),
+        "clamped"
     );
     assert_eq!(view.press("button"), None, "disabled");
     assert_eq!(view.check("check", false), None, "disabled");

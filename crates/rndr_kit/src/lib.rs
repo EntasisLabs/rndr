@@ -64,7 +64,9 @@ mod style;
 mod surface;
 mod tree;
 
-pub use element::{Button, Checkbox, Column, IntoText, Row, Text, TextField};
+pub use element::{
+    Button, Checkbox, Column, IntoText, Row, Scroll, Slider, Switch, Text, TextField,
+};
 pub use harness::{Harness, ScriptError};
 pub use mount::Problem;
 pub use rndr_core::{Items, Justify, Size};

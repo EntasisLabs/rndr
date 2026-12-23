@@ -4,6 +4,8 @@
 use rndr_core::{
     events, take_action_intents_matching, App, Entity, Schedule, Submitted, TextChanged, World,
 };
+use rndr_ui::desktop::SwitchChanged;
+use rndr_ui::inputs::SliderChange;
 use rndr_ui::selection::{SelectionChange, SelectionValue};
 
 use crate::mount::{Problem, Route, Tree};
@@ -154,6 +156,16 @@ fn actions<A: Clone>(world: &mut World, tree: &Tree<A>) -> Vec<A> {
             (routes.get(&change.control), &change.value)
         {
             actions.push(send(*on));
+        }
+    }
+    for change in events::<SwitchChanged>(world) {
+        if let Some(Route::Check(send)) = routes.get(&change.entity) {
+            actions.push(send(change.checked));
+        }
+    }
+    for change in events::<SliderChange>(world) {
+        if let Some(Route::Slide(send)) = routes.get(&change.control) {
+            actions.push(send(change.value));
         }
     }
     actions

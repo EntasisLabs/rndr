@@ -5,8 +5,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rndr_core::{
-    try_activate, ActivationResult, App, Entity, Focus, Input, KeyEvent, Layout, ManualClock,
-    Modifiers, NamedKey, Rect, Size, Viewport, World,
+    try_activate, try_apply_access, AccessCommand, AccessCommandResult, ActivationResult, App,
+    Entity, Focus, Input, KeyEvent, Layout, ManualClock, Modifiers, NamedKey, Rect, Size, Viewport,
+    World,
 };
 use rndr_ui::{apply_theme_bridge, UiPlugin, UiTheme};
 
@@ -115,7 +116,7 @@ where
         }
     }
 
-    /// Click the button or checkbox at `path`.
+    /// Click the button, checkbox or switch at `path`.
     pub fn press(&mut self, path: &str) -> Result<(), String> {
         let target = self.find(path)?;
         match try_activate(self.app.world_mut(), target) {
@@ -125,6 +126,24 @@ where
             }
             _ => Err(format!(
                 "`{path}` can't be pressed: it is disabled or not a button"
+            )),
+        }
+    }
+
+    /// Move the slider at `path` to `value`, as a screen reader would.
+    pub fn set(&mut self, path: &str, value: f64) -> Result<(), String> {
+        let target = self.find(path)?;
+        let command = AccessCommand::SetValue {
+            entity: target,
+            value: value.to_string(),
+        };
+        match try_apply_access(self.app.world_mut(), command) {
+            AccessCommandResult::Applied => {
+                self.frame();
+                Ok(())
+            }
+            _ => Err(format!(
+                "`{path}` can't be set: it is disabled or not a slider"
             )),
         }
     }
@@ -184,7 +203,8 @@ where
     ///
     /// | Command | Does |
     /// | --- | --- |
-    /// | `press PATH` | Clicks a button or checkbox |
+    /// | `press PATH` | Clicks a button, checkbox or switch |
+    /// | `set PATH NUMBER` | Moves a slider, as a screen reader would |
     /// | `type PATH TEXT` | Focuses a field and types the rest of the line |
     /// | `key COMBO` | `enter`, `escape`, `tab`, `shift+tab`, `left`, `ctrl+a`, … |
     /// | `wait MS` | Lets time pass, such as for a fade |
@@ -215,6 +235,13 @@ where
             let rest = rest.trim();
             let done = match command {
                 "press" => self.press(rest),
+                "set" => match rest.split_once(' ') {
+                    Some((path, value)) => match value.trim().parse() {
+                        Ok(value) => self.set(path, value),
+                        Err(_) => Err(format!("`{}` is not a number", value.trim())),
+                    },
+                    None => Err("write `set PATH NUMBER`".into()),
+                },
                 "type" => match rest.split_once(' ') {
                     Some((path, text)) => self.type_text(path, unquote(text)),
                     None => Err("write `type PATH TEXT`".into()),

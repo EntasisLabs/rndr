@@ -21,12 +21,15 @@ pub(crate) enum Element<Action> {
     Button(Button<Action>),
     TextField(TextField<Action>),
     Checkbox(Checkbox<Action>),
+    Scroll(Stack<Action>),
+    Switch(Switch<Action>),
+    Slider(Slider<Action>),
 }
 
 impl<Action> Element<Action> {
     pub fn slots(&self) -> Option<&[Slot<Action>]> {
         match self {
-            Self::Column(s) | Self::Row(s) => Some(&s.slots),
+            Self::Column(s) | Self::Row(s) | Self::Scroll(s) => Some(&s.slots),
             _ => None,
         }
     }
@@ -66,7 +69,7 @@ pub(crate) struct Stack<Action> {
 }
 
 macro_rules! containers {
-    ($($(#[$doc:meta])* $name:ident),*) => {$(
+    ($($(#[$doc:meta])* $name:ident = $height:expr),*) => {$(
         $(#[$doc])*
         #[derive(Clone)]
         pub struct $name<Action>(Stack<Action>);
@@ -77,7 +80,7 @@ macro_rules! containers {
             }
         }
         impl<Action> $name<Action> {
-            /// Fills the width and hugs its children's height.
+            #[doc = concat!("Fills the width. Its height: `", stringify!($height), "`.")]
             pub fn new() -> Self {
                 Self(Stack {
                     gap: 0.0,     // design-lint: No spacing until the app sets a prop.
@@ -85,7 +88,7 @@ macro_rules! containers {
                     align: Items::default(),
                     justify: Justify::default(),
                     width: Size::Fill,
-                    height: Size::Hug,
+                    height: $height,
                     style: Style::new(),
                     slots: Vec::new(),
                 })
@@ -154,9 +157,13 @@ macro_rules! containers {
 }
 containers!(
     /// Children from top to bottom.
-    Column,
+    Column = Size::Hug,
     /// Children side by side.
-    Row
+    Row = Size::Hug,
+    /// Children from top to bottom, moved by the wheel or a drag when they
+    /// don't fit. It fills the height it is given, so put it where the
+    /// height is bounded, such as the last child of a window-sized column.
+    Scroll = Size::Fill
 );
 
 /// A run of text.
@@ -323,4 +330,126 @@ impl<Action> IntoView<Action> for Checkbox<Action> {
     fn into_view(self) -> View<Action> {
         View::new(Element::Checkbox(self))
     }
+}
+
+/// A labelled on/off switch. The label sits before it, and is also its
+/// accessible name.
+#[derive(Clone)]
+pub struct Switch<Action> {
+    pub(crate) label: String,
+    pub(crate) checked: bool,
+    pub(crate) enabled: bool,
+    pub(crate) on_change: Option<Send<bool, Action>>,
+}
+impl<Action> Switch<Action> {
+    /// A switch that is off.
+    pub fn new(label: impl IntoText) -> Self {
+        Self {
+            label: label.into_text(),
+            checked: false,
+            enabled: true,
+            on_change: None,
+        }
+    }
+    /// The state the app has accepted: `true` is on.
+    pub fn checked(mut self, checked: bool) -> Self {
+        self.checked = checked;
+        self
+    }
+    /// A disabled switch can't be focused or changed.
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+    /// Sent with the state the user asked for.
+    pub fn on_change(mut self, send: impl Fn(bool) -> Action + 'static) -> Self {
+        self.on_change = Some(Rc::new(send));
+        self
+    }
+}
+impl<Action> IntoView<Action> for Switch<Action> {
+    fn into_view(self) -> View<Action> {
+        View::new(Element::Switch(self))
+    }
+}
+
+/// A labelled slider over a range of numbers.
+#[derive(Clone)]
+pub struct Slider<Action> {
+    pub(crate) label: String,
+    pub(crate) value: f64,
+    pub(crate) min: f64,
+    pub(crate) max: f64,
+    pub(crate) step: f64,
+    pub(crate) enabled: bool,
+    pub(crate) on_change: Option<Send<f64, Action>>,
+}
+impl<Action> Slider<Action> {
+    /// A slider from 0 to 100 in steps of 1, at 0.
+    pub fn new(label: impl IntoText) -> Self {
+        Self {
+            label: label.into_text(),
+            value: 0.0,
+            min: 0.0,
+            max: 100.0,
+            step: 1.0,
+            enabled: true,
+            on_change: None,
+        }
+    }
+    /// The value the app has accepted. It shows clamped to the range and
+    /// snapped to the step.
+    pub fn value(mut self, value: impl Into<f64>) -> Self {
+        self.value = value.into();
+        self
+    }
+    /// The lowest value. It must be below `max`.
+    pub fn min(mut self, min: impl Into<f64>) -> Self {
+        self.min = min.into();
+        self
+    }
+    /// The highest value. It must be above `min`.
+    pub fn max(mut self, max: impl Into<f64>) -> Self {
+        self.max = max.into();
+        self
+    }
+    /// How far an arrow key moves it. It must be above zero. Page Up and
+    /// Page Down move ten steps.
+    pub fn step(mut self, step: impl Into<f64>) -> Self {
+        self.step = step.into();
+        self
+    }
+    /// A disabled slider can't be focused or changed.
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+    /// Sent with the value the user asked for, already clamped and snapped.
+    pub fn on_change(mut self, send: impl Fn(f64) -> Action + 'static) -> Self {
+        self.on_change = Some(Rc::new(send));
+        self
+    }
+}
+impl<Action> IntoView<Action> for Slider<Action> {
+    fn into_view(self) -> View<Action> {
+        View::new(Element::Slider(self))
+    }
+}
+
+/// `value` as the slider would publish it, or `None` when its range is not valid.
+pub(crate) fn snap<Action>(slider: &Slider<Action>, value: f64) -> Option<f64> {
+    let valid = slider.min.is_finite()
+        && slider.max.is_finite()
+        && slider.min < slider.max
+        && slider.step.is_finite()
+        && slider.step > 0.0;
+    let access = rndr_core::NumericAccess {
+        value,
+        min: slider.min,
+        max: slider.max,
+        step: slider.step,
+        jump: slider.step * 10.0,
+        horizontal: true,
+    };
+    valid.then(|| access.normalize(value)).flatten()
 }

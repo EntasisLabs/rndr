@@ -56,6 +56,12 @@ pub const ELEMENTS: &[Element] = &[
         sends: true,
     },
     Element {
+        name: "Scroll",
+        first: None,
+        props: STACK,
+        sends: true,
+    },
+    Element {
         name: "Text",
         first: Some("text"),
         props: &[("role", Kind::Enum("Typography")), ("style", Kind::Style)],
@@ -92,6 +98,29 @@ pub const ELEMENTS: &[Element] = &[
         ],
         sends: true,
     },
+    Element {
+        name: "Switch",
+        first: Some("label"),
+        props: &[
+            ("checked", Kind::Plain),
+            ("enabled", Kind::Plain),
+            ("on_change", Kind::Send),
+        ],
+        sends: true,
+    },
+    Element {
+        name: "Slider",
+        first: Some("label"),
+        props: &[
+            ("value", Kind::Plain),
+            ("min", Kind::Number),
+            ("max", Kind::Number),
+            ("step", Kind::Number),
+            ("enabled", Kind::Plain),
+            ("on_change", Kind::Send),
+        ],
+        sends: true,
+    },
 ];
 
 pub const STYLE: Props = &[
@@ -112,6 +141,11 @@ const ALIASES: &[(&str, &str)] = &[
     ("spacing", "gap"),
     ("disabled", "enabled"),
     ("background", "fill"),
+    ("on", "checked"),
+    ("is_on", "checked"),
+    ("selected", "checked"),
+    ("minimum", "min"),
+    ("maximum", "max"),
 ];
 
 pub fn element(name: &str) -> Option<&'static Element> {
@@ -181,5 +215,10 @@ mod tests {
         assert_eq!(suggest_prop(STACK, "gpa"), Some("gap"));
         assert_eq!(suggest_prop(STACK, "spacing"), Some("gap"));
         assert_eq!(suggest_prop(STACK, "toolbar"), None);
+        let switch = element("Switch").unwrap().props;
+        assert_eq!(suggest_prop(switch, "on"), Some("checked"));
+        let slider = element("Slider").unwrap().props;
+        assert_eq!(suggest_prop(slider, "minimum"), Some("min"));
+        assert_eq!(suggest_prop(slider, "valeu"), Some("value"));
     }
 }
