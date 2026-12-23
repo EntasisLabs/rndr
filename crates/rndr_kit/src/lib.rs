@@ -93,3 +93,8 @@ pub use tree::{FromKey, IntoKey, IntoView, Key, Rows, UiComponent, UiConsumer, V
 pub fn again<T: Clone>(held: &T) -> T {
     held.clone()
 }
+
+/// The README's examples, compiled and run as doc tests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+pub struct ReadmeDoctests;
