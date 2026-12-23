@@ -206,6 +206,7 @@ impl Lower {
         let mut out = self.new_element(element, &e.path, &TokenStream::new());
         let mut key = None;
         let mut has_rows = false;
+        let mut has_context = false;
         let mut seen: Vec<String> = Vec::new();
         if let Some(rest) = &e.rest {
             self.error(rest, format!("`{}` has no `..` base", element.name));
@@ -247,6 +248,10 @@ impl Lower {
                     Holds::Any | Holds::Rows if names(&field.expr, "Tab") => {
                         Some("a `Tab` goes inside `Tabs { .. }`".to_string())
                     }
+                    Holds::Menu if called(&field.expr, "ContextMenu") => Some(format!(
+                        "a `ContextMenu` goes in the container it opens on, not in a `{}`",
+                        element.name
+                    )),
                     Holds::Menu
                         if !is_branch(&field.expr)
                             && !matches!(field.expr, Expr::ForLoop(_))
@@ -260,7 +265,16 @@ impl Lower {
                         ))
                     }
                     Holds::Any | Holds::Rows | Holds::Tabs if called(&field.expr, "MenuItem") => {
-                        Some("a `MenuItem` goes inside `Menu { .. }`".to_string())
+                        Some("a `MenuItem` goes inside `Menu { .. }` or `ContextMenu { .. }`".to_string())
+                    }
+                    Holds::Any if called(&field.expr, "ContextMenu") && std::mem::replace(&mut has_context, true) => {
+                        Some(format!("a `{}` has one `ContextMenu`", element.name))
+                    }
+                    Holds::Tabs | Holds::Rows if called(&field.expr, "ContextMenu") => {
+                        Some(format!(
+                            "a `ContextMenu` goes in the container it opens on, not in a `{}`",
+                            element.name
+                        ))
                     }
                     _ => None,
                 };

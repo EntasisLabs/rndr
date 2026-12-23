@@ -42,7 +42,10 @@ fn shapes(items: &[Item], busy: bool) -> View<Act> {
         o: Tabs { a: Text("x") }, //~ each child of `Tabs` is a `Tab { label: .., value: .., .. }`
         p: Tab { label: "x", value: 1 }, //~ a `Tab` goes inside `Tabs { .. }`
         q: Menu { label: "x", b: Button("y") }, //~ a `Menu` holds `MenuItem(..)`, `Divider`, `Text(..)` headings and nested `Menu { .. }`
-        r: MenuItem("x"), //~ a `MenuItem` goes inside `Menu { .. }`
+        r: MenuItem("x"), //~ a `MenuItem` goes inside `Menu { .. }` or `ContextMenu { .. }`
+        s: ContextMenu { a: MenuItem("a") },
+        t: ContextMenu { a: MenuItem("a") }, //~ a `Column` has one `ContextMenu`
+        u: Menu { label: "m", c: ContextMenu { a: MenuItem("a") } }, //~ a `ContextMenu` goes in the container it opens on, not in a `Menu`
     }
 }
 

@@ -166,6 +166,10 @@ impl<Action> View<Action> {
                     put(out, format_args!(" tooltip={tip:?}"));
                 }
             }
+            Element::ContextMenu(m) => {
+                put(out, format_args!("ContextMenu"));
+                flag(out, "disabled", !m.enabled);
+            }
             Element::MenuItem(i) => {
                 put(out, format_args!("MenuItem {:?}", i.label));
                 if let Some(shortcut) = &i.shortcut {

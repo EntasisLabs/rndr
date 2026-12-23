@@ -410,6 +410,10 @@ fn every_prop() -> View<Act> {
             },
         },
         tip: Button("Tip", tooltip = "Says more", on_press = Pick(5)),
+        context: ContextMenu {
+            enabled: true,
+            here: MenuItem("Here", on_pick = Pick(6)),
+        },
         line: Divider,
         pic: Image(b"..", width = 20, height = 10, radius = 5, label = "A dot"),
         space: Spacer(size = 6),
@@ -468,6 +472,8 @@ fill=Raised color=Text size=13 radius=6 inset=4 opacity=0.5
     sub: Menu \"Sub\"
       deep: MenuItem \"Deep\" [on_pick]
   tip: Button \"Tip\" [on_press] tooltip=\"Says more\"
+  context: ContextMenu
+    here: MenuItem \"Here\" [on_pick]
   line: Divider
   pic: Image 20x10 label=\"A dot\" radius=5
   space: Spacer size=6
@@ -497,6 +503,7 @@ fill=Raised color=Text size=13 radius=6 inset=4 opacity=0.5
         view.press("more").is_none(),
         "a menu sends only what is picked"
     );
+    assert!(matches!(view.press("context/here"), Some(Act::Pick(6))));
     assert!(matches!(view.close("ask"), Some(Act::Pick(9))));
     assert_eq!(view.check("check", false), None, "disabled");
     assert_eq!(view.input("field", "x"), Some(Act::Say("x".into())));

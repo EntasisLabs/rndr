@@ -66,6 +66,7 @@ impl<Action> View<Action> {
         for part in path.split('/') {
             match self.find(&at).map(|v| &v.element) {
                 Some(Element::Menu(m)) if !m.enabled => return false,
+                Some(Element::ContextMenu(m)) if !m.enabled => return false,
                 _ => {}
             }
             if !at.is_empty() {

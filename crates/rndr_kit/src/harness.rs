@@ -140,13 +140,35 @@ where
     fn pick(&mut self, path: &str) -> Result<(), String> {
         let view = self.screen().view();
         let parts: Vec<&str> = path.split('/').collect();
-        let is_menu =
-            |at: &str| matches!(view.find(at).map(|v| &v.element), Some(Element::Menu(_)));
+        let is_menu = |at: &str| {
+            matches!(
+                view.find(at).map(|v| &v.element),
+                Some(Element::Menu(_) | Element::ContextMenu(_))
+            )
+        };
         let top = (1..parts.len())
             .find(|&i| is_menu(&parts[..i].join("/")))
             .ok_or_else(|| format!("`{path}` is not in a menu"))?;
+        if view.press(path).is_none() {
+            return Err(format!(
+                "`{path}` can't be picked: it or a menu it is in is disabled, or it sends nothing"
+            ));
+        }
         let button_path = parts[..top].join("/");
-        let button = self.find(&button_path)?;
+        let context = matches!(
+            view.find(&button_path).map(|v| &v.element),
+            Some(Element::ContextMenu(_))
+        );
+        let mut button = self.find(&button_path)?;
+        if context {
+            // A context menu opens on the container it is in.
+            button = self
+                .app
+                .world()
+                .get::<rndr_core::Parent>(button)
+                .map(|p| p.entity)
+                .ok_or_else(|| format!("`{button_path}` is not on screen"))?;
+        }
         let open = |world: &World| {
             world
                 .entities_with::<rndr_core::AnchoredPopup>()
@@ -164,7 +186,11 @@ where
         let menu = match open(self.app.world()) {
             Some(menu) => menu,
             None => {
-                self.press(&button_path)?;
+                if context {
+                    self.right_click(button);
+                } else {
+                    self.press(&button_path)?;
+                }
                 open(self.app.world())
                     .ok_or_else(|| format!("`{button_path}` did not open its menu"))?
             }
@@ -183,6 +209,30 @@ where
             .item(self.app.world(), id)
             .ok_or_else(|| format!("nothing at `{path}`"))?;
         self.activate(row, path)
+    }
+
+    /// A right button press and release in the middle of `target`.
+    fn right_click(&mut self, target: Entity) {
+        let rect = self
+            .app
+            .world()
+            .get::<rndr_core::Rect>(target)
+            .copied()
+            .unwrap_or_default();
+        let at = [rect.x + rect.w / 2.0, rect.y + rect.h / 2.0];
+        let set = |ui: &mut Self, pressed: bool, down: bool, released: bool| {
+            if let Some(input) = ui.app.world_mut().resource_mut::<Input>() {
+                let pointer = &mut input.pointer;
+                pointer.position = at;
+                pointer.button = rndr_core::PointerButton::Right;
+                pointer.press_at = down.then_some(at);
+                (pointer.pressed, pointer.down, pointer.released) = (pressed, down, released);
+            }
+            ui.frame();
+        };
+        set(self, true, true, false);
+        set(self, false, false, true);
+        set(self, false, false, false);
     }
 
     fn activate(&mut self, target: Entity, path: &str) -> Result<(), String> {
@@ -351,11 +401,12 @@ where
     ///
     /// | Command | Does |
     /// | --- | --- |
-    /// | `press PATH` | Clicks a button, checkbox or switch |
+    /// | `press PATH` | Clicks a button, checkbox or switch, or picks a menu item, opening its menus |
+    /// | `rightclick PATH` | Right-clicks the middle of `PATH`, opening the context menu around it |
     /// | `set PATH NUMBER` | Moves a slider, as a screen reader would |
     /// | `choose PATH LABEL` | Opens a select and picks the option with that label |
     /// | `type PATH TEXT` | Focuses a field and types the rest of the line |
-    /// | `key COMBO` | `enter`, `escape`, `tab`, `shift+tab`, `left`, `ctrl+a`, … |
+    /// | `key COMBO` | `enter`, `escape`, `tab`, `shift+tab`, `left`, `ctrl+a`, `shift+f10`, … |
     /// | `wait MS` | Lets time pass, such as for a fade |
     /// | `tree` | Prints [`Self::tree`] |
     /// | `expect PATH [TEXT]` | Fails unless `PATH` is on screen and its line has `TEXT` |
@@ -400,6 +451,7 @@ where
                     None => Err("write `type PATH TEXT`".into()),
                 },
                 "key" => self.key(rest),
+                "rightclick" => self.find(rest).map(|target| self.right_click(target)),
                 "wait" => match rest.parse() {
                     Ok(ms) => {
                         self.wait(ms);
@@ -551,12 +603,19 @@ fn parse_key(combo: &str) -> Result<KeyEvent, String> {
         "pageup" => NamedKey::PageUp,
         "pagedown" => NamedKey::PageDown,
         "space" => NamedKey::Space,
+        "menu" => NamedKey::ContextMenu,
+        f if f.len() > 1
+            && f.starts_with('f')
+            && f[1..].parse::<u8>().is_ok_and(|n| (1..=24).contains(&n)) =>
+        {
+            NamedKey::F(f[1..].parse().unwrap())
+        }
         _ => {
             let mut chars = key.chars();
             return match (chars.next(), chars.next()) {
                 (Some(c), None) => Ok(KeyEvent::character(c, modifiers)),
                 _ => Err(format!(
-                    "no key `{key}`; use enter, escape, tab, backspace, delete, left, right, up, down, home, end, pageup, pagedown, space or one character"
+                    "no key `{key}`; use enter, escape, tab, backspace, delete, left, right, up, down, home, end, pageup, pagedown, space, menu, f1 to f24 or one character"
                 )),
             };
         }

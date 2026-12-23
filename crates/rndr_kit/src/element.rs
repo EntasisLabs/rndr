@@ -36,6 +36,7 @@ pub(crate) enum Element<Action> {
     Tab(TabBody<Action>),
     Dialog(Dialog<Action>),
     Menu(Menu<Action>),
+    ContextMenu(ContextMenu<Action>),
     MenuItem(MenuItem<Action>),
 }
 
@@ -48,6 +49,7 @@ impl<Action> Element<Action> {
             Self::Tab(t) => Some(&t.stack.slots),
             Self::Dialog(d) => Some(&d.stack.slots),
             Self::Menu(m) => Some(&m.slots),
+            Self::ContextMenu(m) => Some(&m.slots),
             _ => None,
         }
     }
@@ -1217,7 +1219,81 @@ impl<Action> IntoView<Action> for Menu<Action> {
     }
 }
 
-/// One pickable line of a [`Menu`].
+/// A menu that opens where the container it is in is right-clicked, or
+/// Control-clicked on macOS, or from the Menu key or Shift+F10 while
+/// something in it has focus. It holds what a [`Menu`] holds and takes no
+/// room. The nearest one around the click opens.
+///
+/// ```
+/// # use rndr_kit::{view, View};
+/// #[derive(Clone)]
+/// enum Act { Open(u32), Delete(u32) }
+///
+/// #[view]
+/// fn row(id: u32) -> View<Act> {
+///     Row {
+///         name: Text("File {id}"),
+///         menu: ContextMenu {
+///             open: MenuItem("Open", on_pick = Open(id)),
+///             delete: MenuItem("Delete", danger = true, on_pick = Delete(id)),
+///         },
+///     }
+/// }
+/// assert!(matches!(row(7).press("menu/delete"), Some(Act::Delete(7))));
+/// ```
+#[derive(Clone)]
+pub struct ContextMenu<Action> {
+    pub(crate) enabled: bool,
+    pub(crate) slots: Vec<Slot<Action>>,
+}
+impl<Action> Default for ContextMenu<Action> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl<Action> ContextMenu<Action> {
+    /// An empty menu. It needs at least one entry.
+    pub fn new() -> Self {
+        Self {
+            enabled: true,
+            slots: Vec::new(),
+        }
+    }
+    /// A disabled context menu does not open, and one around it opens
+    /// instead.
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+    /// Append an entry under a name that is unique in this menu.
+    pub fn child(mut self, name: &'static str, view: impl IntoView<Action>) -> Self {
+        let content = Content::One(Box::new(view.into_view()));
+        self.slots.push(Slot { name, content });
+        self
+    }
+    /// Append an entry when there is one.
+    pub fn maybe(self, name: &'static str, view: Option<View<Action>>) -> Self {
+        match view {
+            Some(view) => self.child(name, view),
+            None => self,
+        }
+    }
+    /// Append keyed entries.
+    pub fn rows(mut self, name: &'static str, rows: Rows<Action>) -> Self {
+        self.slots.push(Slot {
+            name,
+            content: Content::Rows(rows),
+        });
+        self
+    }
+}
+impl<Action> IntoView<Action> for ContextMenu<Action> {
+    fn into_view(self) -> View<Action> {
+        View::new(Element::ContextMenu(self))
+    }
+}
+
+/// One pickable line of a [`Menu`] or [`ContextMenu`].
 #[derive(Clone)]
 pub struct MenuItem<Action> {
     pub(crate) label: String,

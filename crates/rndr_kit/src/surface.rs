@@ -2,7 +2,8 @@
 //! `handle`, the new view back on screen.
 
 use rndr_core::{
-    events, take_action_intents_matching, App, Entity, Schedule, Submitted, TextChanged, World,
+    events, take_action_intents_matching, App, Entity, Schedule, SecondaryPress, Submitted,
+    TextChanged, World,
 };
 use rndr_ui::collections::{CollectionEvent, CollectionEventKind};
 use rndr_ui::desktop::SwitchChanged;
@@ -187,6 +188,12 @@ fn actions<A: Clone + 'static>(world: &mut World, tree: &Tree<A>) -> Vec<A> {
                 let _ = open_menu(world, intent.entity, MenuAt::Below, entries);
             }
             _ => {}
+        }
+    }
+    for press in events::<SecondaryPress>(world).to_vec() {
+        if let Some(Route::Menu { entries, .. }) = routes.get(&press.entity) {
+            // Refused only when a modal covers it.
+            let _ = open_menu(world, press.entity, MenuAt::Point(press.at), entries);
         }
     }
     for picked in events::<MenuPicked>(world).to_vec() {

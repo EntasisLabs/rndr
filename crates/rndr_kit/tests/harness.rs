@@ -107,7 +107,7 @@ fn failures_name_the_line_and_what_is_there() {
     assert!(fail(&mut ui, "press notes/0").contains("can't be pressed"));
     assert!(fail(&mut ui, "type clear hi").contains("not a text field"));
     assert!(fail(&mut ui, "key hyper+a").contains("`hyper` is not a modifier"));
-    assert!(fail(&mut ui, "key f13").contains("no key `f13`"));
+    assert!(fail(&mut ui, "key f99").contains("no key `f99`"));
     assert!(fail(&mut ui, "wait soon").contains("not a number"));
     assert!(fail(&mut ui, "click clear").contains("no command `click`"));
     assert!(fail(&mut ui, "expect notes/0 b").contains("does not contain `b`"));
@@ -1017,4 +1017,127 @@ fn a_tooltip_describes_its_button_until_the_view_drops_it() {
     ui.run("press help").unwrap();
     assert_eq!(tips(&mut ui), 1);
     ui.run("expect help tooltip=\"Open the guide\"").unwrap();
+}
+
+struct Board {
+    cards: Vec<u32>,
+    log: Vec<String>,
+    frozen: bool,
+}
+
+#[derive(Clone)]
+enum Card {
+    Open(u32),
+    Remove(u32),
+    Add,
+    Freeze,
+}
+
+impl UiConsumer for Board {
+    type Action = Card;
+
+    #[view]
+    fn view(&self) -> View<Card> {
+        Column {
+            gap: 8,
+            padding: 16,
+            height: Fill,
+            cards: for id in &self.cards {
+                Row {
+                    key: *id,
+                    padding: 8,
+                    name: Text("Card {id}"),
+                    open: Button("Open", on_press = Open(*id)),
+                    menu: ContextMenu {
+                        enabled: !self.frozen,
+                        open: MenuItem("Open", on_pick = Open(*id)),
+                        remove: MenuItem("Remove", danger = true, on_pick = Remove(*id)),
+                    },
+                }
+            },
+            freeze: Button("Freeze", on_press = Freeze),
+            menu: if !self.cards.is_empty() {
+                ContextMenu {
+                    add: MenuItem("Add a card", on_pick = Add),
+                }
+            },
+        }
+    }
+
+    fn handle(&mut self, action: Card) {
+        let line = match action {
+            Card::Open(id) => format!("open {id}"),
+            Card::Remove(id) => {
+                self.cards.retain(|c| *c != id);
+                format!("remove {id}")
+            }
+            Card::Add => {
+                let next = self.cards.iter().max().map_or(1, |m| m + 1);
+                self.cards.push(next);
+                format!("add {next}")
+            }
+            Card::Freeze => {
+                self.frozen = !self.frozen;
+                "freeze".into()
+            }
+        };
+        self.log.push(line);
+    }
+}
+
+fn board() -> Harness<Board> {
+    let board = Board {
+        cards: vec![1, 2],
+        log: Vec::new(),
+        frozen: false,
+    };
+    Harness::build(board, (360.0, 300.0), |_| {})
+}
+
+#[test]
+fn a_context_menu_opens_on_its_container_and_the_nearest_wins() {
+    let mut ui = board();
+    ui.run("press cards/2/menu/remove").unwrap();
+    assert_eq!(
+        ui.screen().log,
+        ["remove 2"],
+        "only what was picked, not a release"
+    );
+    ui.run("press menu/add").unwrap();
+    assert_eq!(ui.screen().log, ["remove 2", "add 2"]);
+
+    // A disabled one lets the one around it answer.
+    ui.run("press freeze").unwrap();
+    let row = rndr_kit::entity::<Board>(ui.app().world(), "cards/1").unwrap();
+    assert!(!ui.app().world().has::<rndr_core::ContextTarget>(row));
+    let err = ui.run("press cards/1/menu/open").unwrap_err().to_string();
+    assert!(err.contains("disabled"), "{err}");
+}
+
+#[test]
+fn shift_f10_opens_the_context_menu_around_focus() {
+    let mut ui = board();
+    let open = rndr_kit::entity::<Board>(ui.app().world(), "cards/1/open").unwrap();
+    rndr_core::request_focus(ui.app().world_mut(), open);
+    ui.run("key shift+f10").unwrap();
+    let world = ui.app().world();
+    let row = rndr_kit::entity::<Board>(world, "cards/1").unwrap();
+    let menus: Vec<_> = world
+        .entities_with::<rndr_core::AnchoredPopup>()
+        .into_iter()
+        .filter(|m| world.get::<rndr_core::AnchoredPopup>(*m).unwrap().anchor == row)
+        .filter(|m| rndr_ui::menu::MenuHandle { root: *m }.is_open(world))
+        .collect();
+    assert_eq!(menus.len(), 1, "the row's menu, not the board's");
+}
+
+#[test]
+fn a_container_stops_answering_when_its_context_menu_goes() {
+    let mut ui = board();
+    let root = rndr_kit::entity::<Board>(ui.app().world(), "").unwrap();
+    assert!(ui.app().world().has::<rndr_core::ContextTarget>(root));
+    ui.run("press cards/1/menu/remove").unwrap();
+    ui.run("press cards/2/menu/remove").unwrap();
+    assert!(ui.screen().cards.is_empty());
+    assert!(!ui.app().world().has::<rndr_core::ContextTarget>(root));
 }
