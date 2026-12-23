@@ -74,10 +74,23 @@ impl<Action> View<Action> {
         }
     }
 
-    /// Set the checkbox at `path` and return its action. `None` when disabled.
+    /// Set the checkbox or switch at `path` and return its action. `None` when disabled.
     pub fn check(&self, path: &str, checked: bool) -> Option<Action> {
         match &self.find(path)?.element {
             Element::Checkbox(c) if c.enabled => c.on_change.as_ref().map(|send| send(checked)),
+            Element::Switch(s) if s.enabled => s.on_change.as_ref().map(|send| send(checked)),
+            _ => None,
+        }
+    }
+
+    /// Move the slider at `path` to `value` and return its action. The value
+    /// is clamped and snapped as the slider would. `None` when disabled.
+    pub fn slide(&self, path: &str, value: f64) -> Option<Action> {
+        match &self.find(path)?.element {
+            Element::Slider(s) if s.enabled => {
+                let send = s.on_change.as_ref()?;
+                Some(send(crate::element::snap(s, value)?))
+            }
             _ => None,
         }
     }

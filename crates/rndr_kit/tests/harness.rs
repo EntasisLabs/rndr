@@ -114,3 +114,116 @@ fn failures_name_the_line_and_what_is_there() {
     assert!(fail(&mut ui, "gone notes/0").contains("still on screen"));
     assert!(fail(&mut ui, "snap a.png").contains("needs the `desktop` feature"));
 }
+
+#[derive(Default)]
+struct Settings {
+    dark: bool,
+    volume: f64,
+    lines: Vec<u32>,
+}
+
+#[derive(Clone)]
+enum Setting {
+    Dark(bool),
+    Volume(f64),
+}
+
+impl UiConsumer for Settings {
+    type Action = Setting;
+
+    #[view]
+    fn view(&self) -> View<Setting> {
+        Column {
+            height: Fill,
+            dark: Switch("Dark mode", checked = self.dark, on_change = Dark),
+            volume: Slider("Volume", value = self.volume, step = 5, on_change = Volume),
+            log: Scroll {
+                lines: for n in &self.lines {
+                    Text("Line {n}", key = *n)
+                },
+            },
+        }
+    }
+
+    fn handle(&mut self, action: Setting) {
+        match action {
+            Setting::Dark(on) => self.dark = on,
+            Setting::Volume(level) => self.volume = level,
+        }
+    }
+}
+
+#[test]
+fn switches_and_sliders_go_through_their_widgets() {
+    let mut ui = Harness::build(Settings::default(), (320.0, 240.0), |_| {});
+    ui.run(
+        "press dark
+         expect dark [checked]
+         set volume 42
+         expect volume value=40
+         press dark
+         set volume 1000",
+    )
+    .unwrap();
+    assert!(!ui.screen().dark);
+    assert_eq!(ui.screen().volume, 100.0, "clamped to the range");
+    let error = ui.run("set dark 3").unwrap_err();
+    assert!(error.to_string().contains("not a slider"), "{error}");
+}
+
+#[test]
+fn a_scroll_fills_the_rest_and_clips_what_overflows() {
+    let lines = (0..40).collect();
+    let mut ui = Harness::build(
+        Settings {
+            lines,
+            ..Settings::default()
+        },
+        (320.0, 240.0),
+        |_| {},
+    );
+    ui.frame();
+    let tree = ui.tree();
+    let log = tree.lines().find(|l| l.contains("log: Scroll")).unwrap();
+    let height: f32 = log
+        .rsplit('x')
+        .next()
+        .and_then(|h| h.parse().ok())
+        .unwrap_or_else(|| panic!("{log}"));
+    // The switch and slider take one line each; the log gets the rest.
+    assert!(
+        height > 120.0 && height < 240.0,
+        "bounded by the window: {log}"
+    );
+    assert!(tree.contains("[39] Text \"Line 39\""), "{tree}");
+}
+
+#[test]
+fn the_wheel_moves_a_scroll() {
+    let lines = (0..40).collect();
+    let mut ui = Harness::build(
+        Settings {
+            lines,
+            ..Settings::default()
+        },
+        (320.0, 240.0),
+        |_| {},
+    );
+    ui.frame();
+    let port = rndr_kit::entity::<Settings>(ui.app().world(), "log").unwrap();
+    let first = rndr_kit::entity::<Settings>(ui.app().world(), "log/lines/0").unwrap();
+    let top =
+        |ui: &mut Harness<Settings>| ui.app().world().get::<rndr_core::Rect>(first).unwrap().y;
+    let before = top(&mut ui);
+    let port_rect = *ui.app().world().get::<rndr_core::Rect>(port).unwrap();
+    let input = ui
+        .app()
+        .world_mut()
+        .resource_mut::<rndr_core::Input>()
+        .unwrap();
+    input.pointer.position = [port_rect.x + 10.0, port_rect.y + 10.0];
+    input.scroll = [0.0, -120.0];
+    ui.wait(300);
+    let after = top(&mut ui);
+    assert!(after < before, "content moved up: {before} -> {after}");
+}
