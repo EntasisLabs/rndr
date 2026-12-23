@@ -152,10 +152,14 @@ fn actions<A: Clone>(world: &mut World, tree: &Tree<A>) -> Vec<A> {
         }
     }
     for change in events::<SelectionChange>(world) {
-        if let (Some(Route::Check(send)), SelectionValue::Checked(on)) =
-            (routes.get(&change.control), &change.value)
-        {
-            actions.push(send(*on));
+        match (routes.get(&change.control), &change.value) {
+            (Some(Route::Check(send)), SelectionValue::Checked(on)) => actions.push(send(*on)),
+            (Some(Route::Choose(send)), SelectionValue::Selected(ids)) => {
+                // A single select asks for one option, or none to clear.
+                let picked = ids.first().and_then(|id| usize::try_from(id.0).ok());
+                actions.extend(picked.and_then(|index| send(index)));
+            }
+            _ => {}
         }
     }
     for change in events::<SwitchChanged>(world) {

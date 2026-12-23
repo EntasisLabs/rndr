@@ -1,9 +1,18 @@
-//! Switches, a slider and a scrolling log. Run with `--help` to drive it
+//! Switches, a slider, a select and a scrolling log. Run with `--help` to drive it
 //! without a window.
 use rndr_kit::{view, Shell, UiConsumer, View};
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Theme {
+    Light,
+    Dark,
+    #[default]
+    System,
+}
+
 #[derive(Default)]
 struct Settings {
+    theme: Theme,
     sync: bool,
     sounds: bool,
     volume: f64,
@@ -12,6 +21,7 @@ struct Settings {
 
 #[derive(Clone)]
 enum Act {
+    Theme(Theme),
     Sync(bool),
     Sounds(bool),
     Volume(f64),
@@ -26,7 +36,21 @@ impl UiConsumer for Settings {
             gap: 12,
             padding: 24,
             height: Fill,
-            title: Text("Settings", role = Title),
+            title: Row {
+                align: Center,
+                text: Text("Settings", role = Title),
+                push: Spacer,
+                theme: Select(
+                    "Theme",
+                    options = [
+                        (Theme::Light, "Light"),
+                        (Theme::Dark, "Dark"),
+                        (Theme::System, "System"),
+                    ],
+                    selected = self.theme,
+                    on_change = Theme,
+                ),
+            },
             sync: Switch(
                 "Sync over Wi-Fi only",
                 checked = self.sync,
@@ -40,6 +64,7 @@ impl UiConsumer for Settings {
                 enabled = self.sounds,
                 on_change = Volume,
             ),
+            line: Divider,
             heading: Text("Changes", role = Secondary),
             log: Scroll {
                 gap: 4,
@@ -52,6 +77,10 @@ impl UiConsumer for Settings {
 
     fn handle(&mut self, action: Act) {
         let line = match action {
+            Act::Theme(theme) => {
+                self.theme = theme;
+                format!("Theme: {theme:?}")
+            }
             Act::Sync(on) => {
                 self.sync = on;
                 format!("Sync on Wi-Fi only: {on}")

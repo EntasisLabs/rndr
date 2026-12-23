@@ -264,6 +264,7 @@ enum Act {
     Name { first: String },
     Flag(bool),
     Level(f64),
+    Pick(u8),
 }
 
 /// Uses each prop in the macro's table. If one is missing from the builders
@@ -323,6 +324,16 @@ fn every_prop() -> View<Act> {
             enabled = true,
             on_change = Level,
         ),
+        select: Select(
+            "p",
+            options = [(1, "one"), (2, "two")],
+            selected = 2,
+            enabled = true,
+            on_change = Pick,
+        ),
+        line: Divider,
+        space: Spacer(size = 6),
+        push: Spacer,
     }
 }
 
@@ -342,6 +353,10 @@ fill=Raised color=Text size=13 radius=6 inset=4 opacity=0.5
   list: Scroll gap=3 padding=1 align=Center justify=End width=Px(200.0) height=Px(90.0) fill=Panel
   switch: Switch \"s\" [checked] [on_change]
   slider: Slider \"l\" value=7 range=0..=10 step=0.5 [on_change]
+  select: Select \"p\" options=[\"one\", \"two\"] selected=\"two\" [on_change]
+  line: Divider
+  space: Spacer size=6
+  push: Spacer
 "
     );
     assert_eq!(view.check("switch", false), Some(Act::Flag(false)));

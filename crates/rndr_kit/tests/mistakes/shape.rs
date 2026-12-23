@@ -34,6 +34,9 @@ fn shapes(items: &[Item], busy: bool) -> View<Act> {
         i: if busy {
             for item in items { Text("", key = item.id) } //~ put this `for` in a container
         },
+        j: Divider {}, //~ `Divider` has no children; write `Divider` alone or `Divider(prop = value)`
+        k: Spacer(8), //~ `Spacer` takes only `prop = value`
+        l: Select(options = [(1, "a")]), //~ `Select` starts with its label: `Select("..")`
     }
 }
 

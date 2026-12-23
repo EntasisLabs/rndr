@@ -149,6 +149,13 @@ impl Lower {
     fn element(&mut self, expr: &Expr) -> (TokenStream, Option<Expr>) {
         match expr {
             Expr::Struct(e) => match e.path.get_ident().and_then(builtin) {
+                Some(element) if element.bare => {
+                    let help = format!(
+                        "`{0}` has no children; write `{0}` alone or `{0}(prop = value)`",
+                        element.name
+                    );
+                    (self.error(&e.path, help), None)
+                }
                 Some(element) if element.first.is_none() => self.container(element, e),
                 Some(element) => {
                     let first = element.first.unwrap_or_default();
@@ -169,6 +176,20 @@ impl Lower {
             Expr::Lit(_) => {
                 let help = "expected an element here; for text, write `Text(\"..\")`";
                 (self.error(expr, help), None)
+            }
+            Expr::Path(path)
+                if path
+                    .path
+                    .get_ident()
+                    .and_then(builtin)
+                    .is_some_and(|e| e.bare) =>
+            {
+                let element = path
+                    .path
+                    .get_ident()
+                    .and_then(builtin)
+                    .expect("checked above");
+                (self.new_element(element, path, &TokenStream::new()), None)
             }
             Expr::Path(path) if path.path.get_ident().is_some() => {
                 self.hints.push(quote!(::rndr_kit::#path));
@@ -223,7 +244,10 @@ impl Lower {
         let span = generated(name.span());
         let action = e.sends.then(|| {
             let action = at(self.action.to_token_stream(), span);
-            quote_spanned!(span=> ::<#action>)
+            match e.infer {
+                true => quote_spanned!(span=> ::<#action, _>),
+                false => quote_spanned!(span=> ::<#action>),
+            }
         });
         quote_spanned!(span=> ::rndr_kit::#name #action::new(#first))
     }
@@ -300,14 +324,19 @@ impl Lower {
             }
             return (call.to_token_stream(), None);
         };
-        let Some(first) = element.first else {
-            let help = format!("`{0}` takes braces: `{0} {{ gap: 8, .. }}`", element.name);
-            return (self.error(&call.func, help), None);
+        let first = match element.first {
+            Some(first) => first,
+            None if element.bare => "",
+            None => {
+                let help = format!("`{0}` takes braces: `{0} {{ gap: 8, .. }}`", element.name);
+                return (self.error(&call.func, help), None);
+            }
         };
         let func = &call.func;
         let mut args = call.args.iter().peekable();
-        let content = match args.next_if(|a| named(a).is_none()) {
+        let content = match args.next_if(|a| named(a).is_none() && !element.bare) {
             Some(content) => self.value(Kind::Text, content),
+            None if element.bare => TokenStream::new(),
             None => {
                 let name = element.name;
                 self.error(
@@ -321,10 +350,14 @@ impl Lower {
         let mut seen: Vec<String> = Vec::new();
         for arg in args {
             let Some((ident, value)) = named(arg) else {
-                let help = format!(
-                    "`{}` has one unnamed value, its {first}; name this one: `prop = value`",
-                    element.name
-                );
+                let help = if element.bare {
+                    format!("`{}` takes only `prop = value`", element.name)
+                } else {
+                    format!(
+                        "`{}` has one unnamed value, its {first}; name this one: `prop = value`",
+                        element.name
+                    )
+                };
                 self.error(arg, help);
                 if let Expr::Path(typed) = arg {
                     self.hints.push(quote!(#out.#typed));
@@ -571,6 +604,7 @@ fn is_builtin(expr: &Expr) -> bool {
             Expr::Path(p) => p.path.get_ident().and_then(builtin).is_some(),
             _ => false,
         },
+        Expr::Path(p) => p.path.get_ident().and_then(builtin).is_some_and(|e| e.bare),
         _ => false,
     }
 }
@@ -700,6 +734,9 @@ fn unknown_prop(owner: &str, props: Props, typed: &str) -> String {
 
 /// A container field that is neither a prop nor able to be a child.
 fn not_a_child(element: &Element, label: &str, expr: &Expr) -> Option<String> {
+    if is_builtin(expr) {
+        return None;
+    }
     let literal = matches!(expr, Expr::Lit(_)) || number(expr).is_some();
     if literal {
         if let Expr::Lit(ExprLit {
@@ -721,9 +758,8 @@ fn not_a_child(element: &Element, label: &str, expr: &Expr) -> Option<String> {
 }
 
 fn missing_key(row: &Expr) -> String {
-    let call = matches!(row, Expr::Call(_));
     let how = match row {
-        _ if call && is_builtin(row) => "add `key = item.id`",
+        Expr::Call(_) | Expr::Path(_) if is_builtin(row) => "add `key = item.id`",
         Expr::Struct(_) => "add `key: item.id`",
         _ => "wrap it: `Row { key: item.id, row: .. }`",
     };

@@ -17,10 +17,14 @@ use rndr_core::{
 use rndr_ui::controls::{Button as UiButton, ButtonProps, HostIntent};
 use rndr_ui::desktop::Switch as UiSwitch;
 use rndr_ui::inputs::{NumberRange, Slider as UiSlider, SliderProps};
-use rndr_ui::selection::{Checkbox as UiCheckbox, SelectionProps};
+use rndr_ui::selection::{
+    Checkbox as UiCheckbox, OptionId, SelectOption, SelectionProps, SingleSelect,
+};
 use rndr_ui::{Corner, Space, Typography, UiError, UiId, UiRecipe, UiStyle, UiTheme};
 
-use crate::element::{Button, Checkbox, Element, Send, Slider, Stack, Switch, Text, TextField};
+use crate::element::{
+    Button, Checkbox, Choice, Element, Send, Slider, Stack, Switch, Text, TextField,
+};
 use crate::style::Style;
 use crate::tree::{Content, Key, View};
 
@@ -42,6 +46,7 @@ pub(crate) enum Route<A> {
     },
     Check(Send<bool, A>),
     Slide(Send<f64, A>),
+    Choose(Send<usize, Option<A>>),
 }
 
 /// A widget that could not be mounted, and why.
@@ -76,6 +81,9 @@ enum Kind {
     Scroll,
     Switch,
     Slider,
+    Select,
+    Divider,
+    Spacer,
 }
 
 struct Node {
@@ -171,6 +179,9 @@ impl<A> Tree<A> {
             Element::Checkbox(check) => self.checkbox(world, parent, id, check),
             Element::Switch(switch) => self.switch(world, parent, old, id, switch),
             Element::Slider(slider) => self.slider(world, parent, id, slider),
+            Element::Select(choice) => self.select(world, parent, id, choice),
+            Element::Divider => divider(world, parent, old),
+            Element::Spacer(size) => spacer(world, parent, old, size),
         };
         let (entity, target) = match mounted {
             Ok(entity) => (entity, self.targets.remove(&entity).unwrap_or(entity)),
@@ -537,6 +548,86 @@ impl<A> Tree<A> {
         }
         Ok(entity)
     }
+
+    fn select(
+        &mut self,
+        world: &mut World,
+        parent: Entity,
+        id: UiId,
+        choice: Choice<A>,
+    ) -> Result<Entity, UiError> {
+        let mut props = SelectionProps::new(choice.label);
+        props.enabled = choice.enabled && choice.on_change.is_some();
+        let options: Vec<SelectOption> = (0..)
+            .zip(choice.labels)
+            .map(|(index, label)| SelectOption::new(index, label))
+            .collect();
+        let selected = choice.selected.map(|index| OptionId(index as u64));
+        let entity = SingleSelect::mount(world, parent, id, props, &options, selected)?.root;
+        // Full width down a column, like a field. Along a row it would share
+        // the width with its siblings and cut its own text short.
+        if in_row(world, parent)? {
+            hug(world, entity);
+        }
+        if let Some(send) = choice.on_change.filter(|_| choice.enabled) {
+            self.routes.insert(entity, Route::Choose(send));
+        }
+        Ok(entity)
+    }
+}
+
+/// Along `parent`'s axis: `true` for a row.
+fn in_row(world: &World, parent: Entity) -> Result<bool, UiError> {
+    if !world.is_alive(parent) {
+        return Err(UiError::Stale);
+    }
+    let layout = world.get::<Layout>(parent).ok_or(UiError::Stale)?;
+    Ok(layout.axis == rndr_core::Axis::Row)
+}
+
+/// One point across the parent's axis, the whole way along the other.
+fn divider(world: &mut World, parent: Entity, old: Option<Entity>) -> Result<Entity, UiError> {
+    let row = in_row(world, parent)?;
+    let entity = match old {
+        Some(entity) => entity,
+        None => rndr_ui::separator(world, parent)?,
+    };
+    let layout = world.get_mut::<Layout>(entity).ok_or(UiError::Stale)?;
+    (layout.width, layout.height) = match row {
+        true => (Size::Px(1.0), Size::Fill),
+        false => (Size::Fill, Size::Px(1.0)),
+    };
+    Ok(entity)
+}
+
+/// Nothing to draw; it only takes room along the parent's axis.
+fn spacer(
+    world: &mut World,
+    parent: Entity,
+    old: Option<Entity>,
+    size: Option<f32>,
+) -> Result<Entity, UiError> {
+    let row = in_row(world, parent)?;
+    let along = size.map_or(Size::Fill, Size::Px);
+    let (width, height) = match row {
+        true => (along, Size::Px(0.0)),
+        false => (Size::Px(0.0), along),
+    };
+    let layout = Layout {
+        width,
+        height,
+        ..Layout::column()
+    };
+    let entity = match old {
+        Some(entity) => entity,
+        None => {
+            let entity = world.spawn((layout,));
+            set_parent(world, entity, parent);
+            entity
+        }
+    };
+    world.insert(entity, layout);
+    Ok(entity)
 }
 
 fn kind<A>(element: &Element<A>) -> Kind {
@@ -550,6 +641,9 @@ fn kind<A>(element: &Element<A>) -> Kind {
         Element::Scroll(_) => Kind::Scroll,
         Element::Switch(_) => Kind::Switch,
         Element::Slider(_) => Kind::Slider,
+        Element::Select(_) => Kind::Select,
+        Element::Divider => Kind::Divider,
+        Element::Spacer(_) => Kind::Spacer,
     }
 }
 

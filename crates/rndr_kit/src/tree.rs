@@ -83,6 +83,18 @@ impl<Action> View<Action> {
         }
     }
 
+    /// Pick the option labelled `label` in the select at `path` and return
+    /// its action. `None` when disabled or there is no such option.
+    pub fn choose(&self, path: &str, label: &str) -> Option<Action> {
+        match &self.find(path)?.element {
+            Element::Select(c) if c.enabled => {
+                let index = c.labels.iter().position(|l| l == label)?;
+                c.on_change.as_ref()?(index)
+            }
+            _ => None,
+        }
+    }
+
     /// Move the slider at `path` to `value` and return its action. The value
     /// is clamped and snapped as the slider would. `None` when disabled.
     pub fn slide(&self, path: &str, value: f64) -> Option<Action> {
