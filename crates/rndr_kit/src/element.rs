@@ -35,6 +35,8 @@ pub(crate) enum Element<Action> {
     Tabs(TabsNode<Action>),
     Tab(TabBody<Action>),
     Dialog(Dialog<Action>),
+    Menu(Menu<Action>),
+    MenuItem(MenuItem<Action>),
 }
 
 impl<Action> Element<Action> {
@@ -45,6 +47,7 @@ impl<Action> Element<Action> {
             Self::Tabs(t) => Some(&t.slots),
             Self::Tab(t) => Some(&t.stack.slots),
             Self::Dialog(d) => Some(&d.stack.slots),
+            Self::Menu(m) => Some(&m.slots),
             _ => None,
         }
     }
@@ -221,6 +224,7 @@ pub struct Button<Action> {
     pub(crate) variant: ButtonVariant,
     pub(crate) enabled: bool,
     pub(crate) on_press: Option<Action>,
+    pub(crate) tooltip: Option<String>,
 }
 impl<Action> Button<Action> {
     /// An enabled secondary button.
@@ -230,7 +234,14 @@ impl<Action> Button<Action> {
             variant: ButtonVariant::Secondary,
             enabled: true,
             on_press: None,
+            tooltip: None,
         }
+    }
+    /// Shown beside it while the pointer rests on it or it has keyboard
+    /// focus, and read after its name.
+    pub fn tooltip(mut self, text: impl IntoText) -> Self {
+        self.tooltip = Some(text.into_text());
+        self
     }
     /// Visual emphasis.
     pub fn variant(mut self, variant: ButtonVariant) -> Self {
@@ -1117,6 +1128,147 @@ impl<Action> Dialog<Action> {
 impl<Action> IntoView<Action> for Dialog<Action> {
     fn into_view(self) -> View<Action> {
         View::new(Element::Dialog(self))
+    }
+}
+
+/// A button that opens a menu below itself. Its children are [`MenuItem`]s,
+/// `Divider`s, `Text` headings and nested `Menu`s, which open beside it.
+///
+/// ```
+/// # use rndr_kit::{view, View};
+/// #[derive(Clone)]
+/// enum Act { Sort(bool), Delete }
+///
+/// #[view]
+/// fn actions(by_name: bool) -> View<Act> {
+///     Menu {
+///         label: "Actions",
+///         heading: Text("Sort"),
+///         name: MenuItem("By name", checked = by_name, on_pick = Sort(true)),
+///         date: MenuItem("By date", checked = !by_name, on_pick = Sort(false)),
+///         line: Divider,
+///         delete: MenuItem("Delete", shortcut = "Del", danger = true, on_pick = Delete),
+///     }
+/// }
+/// assert!(matches!(actions(true).press("delete"), Some(Act::Delete)));
+/// ```
+#[derive(Clone)]
+pub struct Menu<Action> {
+    pub(crate) label: String,
+    pub(crate) enabled: bool,
+    pub(crate) tooltip: Option<String>,
+    pub(crate) slots: Vec<Slot<Action>>,
+}
+impl<Action> Default for Menu<Action> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl<Action> Menu<Action> {
+    /// A menu with no label yet. It needs one.
+    pub fn new() -> Self {
+        Self {
+            label: String::new(),
+            enabled: true,
+            tooltip: None,
+            slots: Vec::new(),
+        }
+    }
+    /// The button's text, and the submenu row's in a menu.
+    pub fn label(mut self, label: impl IntoText) -> Self {
+        self.label = label.into_text();
+        self
+    }
+    /// A disabled menu can't be opened.
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+    /// Shown beside the button while the pointer rests on it or it has focus.
+    pub fn tooltip(mut self, text: impl IntoText) -> Self {
+        self.tooltip = Some(text.into_text());
+        self
+    }
+    /// Append an entry under a name that is unique in this menu.
+    pub fn child(mut self, name: &'static str, view: impl IntoView<Action>) -> Self {
+        let content = Content::One(Box::new(view.into_view()));
+        self.slots.push(Slot { name, content });
+        self
+    }
+    /// Append an entry when there is one.
+    pub fn maybe(self, name: &'static str, view: Option<View<Action>>) -> Self {
+        match view {
+            Some(view) => self.child(name, view),
+            None => self,
+        }
+    }
+    /// Append keyed entries, such as recent files.
+    pub fn rows(mut self, name: &'static str, rows: Rows<Action>) -> Self {
+        self.slots.push(Slot {
+            name,
+            content: Content::Rows(rows),
+        });
+        self
+    }
+}
+impl<Action> IntoView<Action> for Menu<Action> {
+    fn into_view(self) -> View<Action> {
+        View::new(Element::Menu(self))
+    }
+}
+
+/// One pickable line of a [`Menu`].
+#[derive(Clone)]
+pub struct MenuItem<Action> {
+    pub(crate) label: String,
+    pub(crate) shortcut: Option<String>,
+    pub(crate) checked: Option<bool>,
+    pub(crate) enabled: bool,
+    pub(crate) danger: bool,
+    pub(crate) on_pick: Option<Action>,
+}
+impl<Action> MenuItem<Action> {
+    /// An enabled item.
+    pub fn new(label: impl IntoText) -> Self {
+        Self {
+            label: label.into_text(),
+            shortcut: None,
+            checked: None,
+            enabled: true,
+            danger: false,
+            on_pick: None,
+        }
+    }
+    /// Shortcut text at the trailing edge, such as `"Ctrl+C"`. It is only
+    /// shown; the app handles the keys.
+    pub fn shortcut(mut self, text: impl IntoText) -> Self {
+        self.shortcut = Some(text.into_text());
+        self
+    }
+    /// Room for a check mark, drawn when `true`.
+    pub fn checked(mut self, checked: bool) -> Self {
+        self.checked = Some(checked);
+        self
+    }
+    /// A disabled item is dimmed and skipped by the keyboard.
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+    /// Drawn in the danger color, for something that destroys.
+    pub fn danger(mut self, danger: bool) -> Self {
+        self.danger = danger;
+        self
+    }
+    /// Sent when it is picked.
+    pub fn on_pick(mut self, action: Action) -> Self {
+        self.on_pick = Some(action);
+        self
+    }
+}
+impl<Action> IntoView<Action> for MenuItem<Action> {
+    fn into_view(self) -> View<Action> {
+        View::new(Element::MenuItem(self))
     }
 }
 

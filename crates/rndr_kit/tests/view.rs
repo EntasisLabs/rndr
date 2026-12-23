@@ -390,6 +390,26 @@ fn every_prop() -> View<Act> {
             enabled = true,
             on_change = Level,
         ),
+        more: Menu {
+            label: "More",
+            enabled: true,
+            tooltip: "Other things",
+            head: Text("Group"),
+            go: MenuItem(
+                "Go",
+                shortcut = "G",
+                checked = true,
+                enabled = true,
+                danger = true,
+                on_pick = Pick(3),
+            ),
+            sep: Divider,
+            sub: Menu {
+                label: "Sub",
+                deep: MenuItem("Deep", on_pick = Pick(4)),
+            },
+        },
+        tip: Button("Tip", tooltip = "Says more", on_press = Pick(5)),
         line: Divider,
         pic: Image(b"..", width = 20, height = 10, radius = 5, label = "A dot"),
         space: Spacer(size = 6),
@@ -441,6 +461,13 @@ fill=Raised color=Text size=13 radius=6 inset=4 opacity=0.5
   ask: Dialog \"Sure?\" gap=4 [on_close]
     ok: Text \"ok\"
   count: NumberField \"c\" value=2 range=1..=9 step=2 [on_change]
+  more: Menu \"More\" tooltip=\"Other things\"
+    head: Text \"Group\"
+    go: MenuItem \"Go\" shortcut=\"G\" [checked] [danger] [on_pick]
+    sep: Divider
+    sub: Menu \"Sub\"
+      deep: MenuItem \"Deep\" [on_pick]
+  tip: Button \"Tip\" [on_press] tooltip=\"Says more\"
   line: Divider
   pic: Image 20x10 label=\"A dot\" radius=5
   space: Spacer size=6
@@ -464,6 +491,12 @@ fill=Raised color=Text size=13 radius=6 inset=4 opacity=0.5
     assert!(matches!(view.choose("pages", "One"), Some(Act::Pick(1))));
     assert!(view.choose("pages", "Two").is_none(), "already shown");
     assert_eq!(view.input("notes", "x"), Some(Act::Say("x".into())));
+    assert!(matches!(view.press("more/go"), Some(Act::Pick(3))));
+    assert!(matches!(view.press("more/sub/deep"), Some(Act::Pick(4))));
+    assert!(
+        view.press("more").is_none(),
+        "a menu sends only what is picked"
+    );
     assert!(matches!(view.close("ask"), Some(Act::Pick(9))));
     assert_eq!(view.check("check", false), None, "disabled");
     assert_eq!(view.input("field", "x"), Some(Act::Say("x".into())));

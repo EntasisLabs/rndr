@@ -899,3 +899,122 @@ fn a_number_field_steps_and_clamps() {
     assert_eq!(ui.screen().copies, 20.0, "clamped");
     ui.run("expect copies value=20").unwrap();
 }
+
+struct Files {
+    by_name: bool,
+    archived: usize,
+    deleted: usize,
+    recent: Vec<&'static str>,
+    opened: Option<&'static str>,
+    locked: bool,
+    tips: bool,
+}
+
+#[derive(Clone)]
+enum File {
+    Sort(bool),
+    Archive,
+    Delete,
+    Open(&'static str),
+    Tips,
+}
+
+impl UiConsumer for Files {
+    type Action = File;
+
+    #[view]
+    fn view(&self) -> View<File> {
+        Row {
+            gap: 8,
+            actions: Menu {
+                label: "Actions",
+                tooltip: "What to do with the file",
+                heading: Text("Sort"),
+                name: MenuItem("By name", checked = self.by_name, on_pick = Sort(true)),
+                date: MenuItem("By date", checked = !self.by_name, on_pick = Sort(false)),
+                line: Divider,
+                recent: Menu {
+                    label: "Open recent",
+                    files: for file in &self.recent {
+                        MenuItem(*file, key = *file, on_pick = Open(file))
+                    },
+                },
+                archive: MenuItem("Archive", enabled = !self.locked, on_pick = Archive),
+                delete: MenuItem("Delete", shortcut = "Del", danger = true, on_pick = Delete),
+            },
+            help: if self.tips {
+                Button("Help", tooltip = "Open the guide", on_press = Tips)
+            } else {
+                Button("Help", on_press = Tips)
+            },
+        }
+    }
+
+    fn handle(&mut self, action: File) {
+        match action {
+            File::Sort(by_name) => self.by_name = by_name,
+            File::Archive => self.archived += 1,
+            File::Delete => self.deleted += 1,
+            File::Open(file) => self.opened = Some(file),
+            File::Tips => self.tips = !self.tips,
+        }
+    }
+}
+
+fn files(locked: bool) -> Harness<Files> {
+    let files = Files {
+        by_name: true,
+        archived: 0,
+        deleted: 0,
+        recent: vec!["a.txt", "b.txt"],
+        opened: None,
+        locked,
+        tips: true,
+    };
+    Harness::build(files, (420.0, 320.0), |_| {})
+}
+
+#[test]
+fn a_menu_opens_from_its_button_and_sends_what_is_picked() {
+    let mut ui = files(false);
+    ui.run("press actions/delete").unwrap();
+    assert_eq!(ui.screen().deleted, 1);
+    ui.run("press actions/date").unwrap();
+    assert!(!ui.screen().by_name);
+    ui.run("press actions/recent/files/b.txt").unwrap();
+    assert_eq!(ui.screen().opened, Some("b.txt"), "through a submenu");
+
+    ui.run("press actions/archive").unwrap();
+    assert_eq!(ui.screen().archived, 1);
+
+    let mut ui = files(true);
+    let err = ui.run("press actions/archive").unwrap_err().to_string();
+    assert!(err.contains("disabled"), "{err}");
+    assert_eq!(ui.screen().archived, 0);
+}
+
+#[test]
+fn a_tooltip_describes_its_button_until_the_view_drops_it() {
+    fn tips(ui: &mut Harness<Files>) -> usize {
+        let world = ui.app().world();
+        world
+            .entities_with::<rndr_core::Semantics>()
+            .into_iter()
+            .filter(|e| {
+                world
+                    .get::<rndr_core::Semantics>(*e)
+                    .unwrap()
+                    .name
+                    .as_deref()
+                    == Some("Open the guide")
+            })
+            .count()
+    }
+    let mut ui = files(false);
+    assert_eq!(tips(&mut ui), 1, "the tooltip is in the accessibility tree");
+    ui.run("press help").unwrap();
+    assert_eq!(tips(&mut ui), 0, "and leaves with the prop");
+    ui.run("press help").unwrap();
+    assert_eq!(tips(&mut ui), 1);
+    ui.run("expect help tooltip=\"Open the guide\"").unwrap();
+}

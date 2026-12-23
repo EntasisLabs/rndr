@@ -1,11 +1,12 @@
-//! Ten thousand rows, of which only those in view are on screen. Run with
-//! `--help` to drive it without a window.
+//! Ten thousand rows, of which only those in view are on screen, and a
+//! menu that acts on them. Run with `--help` to drive it without a window.
 use rndr_kit::{view, Shell, UiConsumer, View};
 
 struct Inbox {
     mail: Vec<Mail>,
     selected: Option<u32>,
     open: Option<u32>,
+    unread_only: bool,
 }
 
 struct Mail {
@@ -20,6 +21,8 @@ enum Act {
     Select(u32),
     Open(u32),
     Read(u32, bool),
+    AllRead,
+    UnreadOnly(bool),
 }
 
 impl UiConsumer for Inbox {
@@ -33,7 +36,33 @@ impl UiConsumer for Inbox {
             gap: 8,
             padding: 16,
             height: Fill,
-            title: Text("Inbox: {unread} unread", role = Title),
+            header: Row {
+                align: Center,
+                title: Text("Inbox: {unread} unread", role = Title),
+                push: Spacer,
+                mail: Menu {
+                    label: "Mail",
+                    tooltip: "Act on every message",
+                    all_read: MenuItem(
+                        "Mark all read",
+                        shortcut = "Ctrl+Shift+R",
+                        enabled = unread > 0,
+                        on_pick = AllRead,
+                    ),
+                    line: Divider,
+                    heading: Text("Show"),
+                    every: MenuItem(
+                        "All",
+                        checked = !self.unread_only,
+                        on_pick = UnreadOnly(false),
+                    ),
+                    unread: MenuItem(
+                        "Unread",
+                        checked = self.unread_only,
+                        on_pick = UnreadOnly(true),
+                    ),
+                },
+            },
             open: if let Some(mail) = opened {
                 Text("Open: {mail.subject}", role = Secondary)
             },
@@ -43,7 +72,7 @@ impl UiConsumer for Inbox {
                 selected: self.selected,
                 on_select: Select,
                 on_activate: Open,
-                rows: for mail in &self.mail {
+                rows: for mail in self.mail.iter().filter(|m| !self.unread_only || !m.read) {
                     Row {
                         key: mail.id,
                         gap: 8,
@@ -68,6 +97,8 @@ impl UiConsumer for Inbox {
                     mail.read = read;
                 }
             }
+            Act::AllRead => self.mail.iter_mut().for_each(|m| m.read = true),
+            Act::UnreadOnly(only) => self.unread_only = only,
         }
     }
 }
@@ -86,6 +117,7 @@ fn main() {
         mail,
         selected: None,
         open: None,
+        unread_only: false,
     };
     Shell::new(inbox).title("Inbox").size(480.0, 360.0).run();
 }

@@ -7,6 +7,7 @@ use rndr_core::{
 use rndr_ui::collections::{CollectionEvent, CollectionEventKind};
 use rndr_ui::desktop::SwitchChanged;
 use rndr_ui::inputs::{NumberChange, SliderChange};
+use rndr_ui::menu::{open_menu, MenuAt, MenuPicked};
 use rndr_ui::overlays::{OverlayClosed, OverlayHandle};
 use rndr_ui::selection::{SelectionChange, SelectionValue};
 use rndr_ui::tabs::{TabStripEvent, TabStripEventKind};
@@ -173,11 +174,27 @@ fn actions<A: Clone + 'static>(world: &mut World, tree: &Tree<A>) -> Vec<A> {
     let routes = &routes;
     let mut actions = Vec::new();
     let pressed = take_action_intents_matching(world, |_, intent| {
-        matches!(routes.get(&intent.entity), Some(Route::Press(_)))
+        matches!(
+            routes.get(&intent.entity),
+            Some(Route::Press(_) | Route::Menu { .. })
+        )
     });
     for intent in pressed {
-        if let Some(Route::Press(action)) = routes.get(&intent.entity) {
-            actions.push(action.clone());
+        match routes.get(&intent.entity) {
+            Some(Route::Press(action)) => actions.push(action.clone()),
+            Some(Route::Menu { entries, .. }) => {
+                // Refused only when the button went or a modal covers it.
+                let _ = open_menu(world, intent.entity, MenuAt::Below, entries);
+            }
+            _ => {}
+        }
+    }
+    for picked in events::<MenuPicked>(world).to_vec() {
+        let button = world
+            .get::<rndr_core::AnchoredPopup>(picked.menu)
+            .map(|p| p.anchor);
+        if let Some(Route::Menu { picks, .. }) = button.and_then(|b| routes.get(&b)) {
+            actions.extend(picks.get(&picked.item).cloned());
         }
     }
     for edit in events::<TextChanged>(world) {

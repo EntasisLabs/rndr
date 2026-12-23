@@ -41,6 +41,8 @@ fn shapes(items: &[Item], busy: bool) -> View<Act> {
         n: List { row_height: 20 }, //~ a `List` needs its rows
         o: Tabs { a: Text("x") }, //~ each child of `Tabs` is a `Tab { label: .., value: .., .. }`
         p: Tab { label: "x", value: 1 }, //~ a `Tab` goes inside `Tabs { .. }`
+        q: Menu { label: "x", b: Button("y") }, //~ a `Menu` holds `MenuItem(..)`, `Divider`, `Text(..)` headings and nested `Menu { .. }`
+        r: MenuItem("x"), //~ a `MenuItem` goes inside `Menu { .. }`
     }
 }
 
