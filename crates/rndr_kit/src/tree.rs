@@ -34,8 +34,13 @@ impl<Action> View<Action> {
         {
             Content::One(view) => view.find(rest),
             Content::Rows(rows) => {
+                // Only the top page of a back stack is on screen.
+                let covered = match &self.element {
+                    Element::Pages(_) => rows.list.len().saturating_sub(1),
+                    _ => 0,
+                };
                 // A key can contain `/`, so match on the key and not on a split.
-                rows.list.iter().find_map(|(key, view)| {
+                rows.list[covered..].iter().find_map(|(key, view)| {
                     let after = rest.strip_prefix(key.to_string().as_str())?;
                     match after.strip_prefix('/') {
                         Some(inner) => view.find(inner),
@@ -58,6 +63,12 @@ impl<Action> View<Action> {
         if let Some(toast) = path.strip_suffix("undo").map(|p| p.trim_end_matches('/')) {
             if let Some(Element::Toast(t)) = self.find(toast).map(|v| &v.element) {
                 return t.on_undo.clone().filter(|_| t.undo.is_some());
+            }
+        }
+        // A back stack's button is `{pages}/back`.
+        if let Some(stack) = path.strip_suffix("back").map(|p| p.trim_end_matches('/')) {
+            if let Some(Element::Pages(p)) = self.find(stack).map(|v| &v.element) {
+                return p.on_back.clone().filter(|_| p.back_to().is_some());
             }
         }
         match &self.find(path)?.element {
@@ -98,6 +109,13 @@ impl<Action> View<Action> {
                 Element::Menu(m) => (None, on && m.enabled),
                 // Context menu items can't have keys.
                 Element::ContextMenu(_) => return None,
+                Element::Pages(p) if p.back_to().is_some() => {
+                    let back = crate::keys::parse(crate::element::BACK_KEYS).ok();
+                    (
+                        p.on_back.clone().filter(|_| back.as_deref() == Some(want)),
+                        on,
+                    )
+                }
                 _ => (None, on),
             };
             if hit.is_some() {
@@ -109,10 +127,16 @@ impl<Action> View<Action> {
                 .iter()
                 .find_map(|slot| match &slot.content {
                     Content::One(v) => walk(v, want, in_menu, on),
-                    Content::Rows(rows) => rows
-                        .list
-                        .iter()
-                        .find_map(|(_, v)| walk(v, want, in_menu, on)),
+                    Content::Rows(rows) => {
+                        // Only the top page of a back stack takes keys.
+                        let covered = match &view.element {
+                            Element::Pages(_) => rows.list.len().saturating_sub(1),
+                            _ => 0,
+                        };
+                        rows.list[covered..]
+                            .iter()
+                            .find_map(|(_, v)| walk(v, want, in_menu, on))
+                    }
                 })
         }
         let want = crate::keys::parse(keys).ok()?;

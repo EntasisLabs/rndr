@@ -38,7 +38,7 @@ use crate::element::{
 };
 use crate::keys::Wanted;
 use crate::style::Style;
-use crate::tree::{Content, Key, View};
+use crate::tree::{Content, Key, Slot as TreeSlot, View};
 
 /// How a removed node leaves.
 const EXIT: Transition = Transition::fade();
@@ -106,10 +106,14 @@ pub(crate) struct Tree<A> {
     bound: Vec<String>,
     /// A list row's tree, which binds no keys: every row would want them.
     row: bool,
+    /// What had focus in each page when another page covered it.
+    covered: HashMap<Entity, Entity>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Kind {
+    Pages,
+    Page,
     Column,
     Row,
     Text,
@@ -167,6 +171,7 @@ impl<A> Tree<A> {
             wanted: Vec::new(),
             bound: Vec::new(),
             row: false,
+            covered: HashMap::new(),
         }
     }
 
@@ -197,6 +202,8 @@ impl<A: Clone + 'static> Tree<A> {
         self.problems.clear();
         let old = self.root.take();
         let old_tips = std::mem::take(&mut self.tips);
+        // Pages that went with a whole stack have nothing to give focus back to.
+        self.covered.retain(|page, _| world.is_alive(*page));
         let mut path = String::new();
         // The parent is the app's; its other children keep their order.
         self.root = self.node(world, parent, old, view, &mut path, false);
@@ -255,6 +262,7 @@ impl<A: Clone + 'static> Tree<A> {
             let _ = tip.detach(world);
         }
         self.wanted.clear();
+        self.covered.clear();
         self.bound = crate::keys::install(world, &self.bound, Vec::new());
         if let Some(root) = self.root.take() {
             // Dialogs live outside the root's subtree.
@@ -321,6 +329,12 @@ impl<A: Clone + 'static> Tree<A> {
             Element::Spacer(size) => spacer(world, parent, old, size),
             Element::Image(image) => image_view(world, parent, old, image),
             Element::List(list) => self.list(world, parent, id, list, path),
+            Element::Pages(pages) => {
+                let state = (&mut style, &mut slots);
+                self.pages(world, parent, old, state, pages, path)
+            }
+            // A page goes in `Pages`, which mounts it as a column.
+            Element::Page(_) => Err(UiError::InvalidProps),
             Element::Progress(p) => {
                 ProgressBar::mount(world, parent, id, &p.label, p.value).map(|h| h.root)
             }
@@ -1200,6 +1214,140 @@ impl<A: Clone + 'static> Tree<A> {
 }
 
 impl<A: Clone + 'static> Tree<A> {
+    /// A back stack: a column of the back button, the top page's title and
+    /// the pages, of which only the last is shown. The others stay mounted
+    /// under [`rndr_core::Hidden`], so going back finds them as they were.
+    fn pages(
+        &mut self,
+        world: &mut World,
+        parent: Entity,
+        old: Option<Entity>,
+        (style, slots): (&mut Style, &mut Vec<(&'static str, Slot)>),
+        pages: crate::element::Pages<A>,
+        path: &mut String,
+    ) -> Result<Entity, UiError> {
+        if pages.pages().is_none() {
+            return Err(UiError::InvalidProps);
+        }
+        let back = pages.back_to().zip(pages.on_back.clone());
+        let crate::element::Pages {
+            slots: mut given, ..
+        } = pages;
+        let Some(TreeSlot {
+            name,
+            content: Content::Rows(rows),
+        }) = given.pop()
+        else {
+            return Err(UiError::InvalidProps);
+        };
+        let mut title = String::new();
+        let mut list = Vec::new();
+        for (key, view) in rows.list {
+            let Element::Page(page) = view.element else {
+                return Err(UiError::InvalidProps);
+            };
+            title = page.title;
+            list.push((key, View::new(Element::Column(page.stack))));
+        }
+
+        // A page that was popped goes at once: fading out where it was would
+        // push the page under it down until it had gone.
+        let keep: HashSet<&Key> = list.iter().map(|(key, _)| key).collect();
+        // So does the back button when there is nowhere left to go back to.
+        if back.is_none() {
+            if let Some(at) = slots.iter().position(|(slot, _)| *slot == "back") {
+                if let (_, Slot::One(button)) = slots.remove(at) {
+                    drop_now(world, button);
+                }
+            }
+        }
+        for (slot, held) in slots.iter_mut() {
+            if let (true, Slot::Rows(rows)) = (*slot == name, held) {
+                for (_, gone) in rows.extract_if(.., |(key, _)| !keep.contains(key)) {
+                    self.covered.remove(&gone.entity);
+                    drop_now(world, gone);
+                }
+            }
+        }
+
+        let mut stack = Stack {
+            gap: Space::X8.points(),
+            padding: 0.0, // design-lint: The pages bring their own padding.
+            align: rndr_core::Items::default(),
+            justify: rndr_core::Justify::default(),
+            width: rndr_core::Size::Fill,
+            height: rndr_core::Size::Fill,
+            style: Style::new(),
+            slots: Vec::new(),
+        };
+        if let Some((label, action)) = &back {
+            let button = Button::new(label.as_str()).on_press(action.clone());
+            stack.slots.push(TreeSlot {
+                name: "back",
+                content: Content::One(Box::new(crate::tree::IntoView::into_view(button))),
+            });
+        }
+        if !title.is_empty() {
+            let heading = Text::new(title).role(Typography::Heading);
+            stack.slots.push(TreeSlot {
+                name: "title",
+                content: Content::One(Box::new(crate::tree::IntoView::into_view(heading))),
+            });
+        }
+        stack.slots.push(TreeSlot {
+            name,
+            content: Content::Rows(crate::tree::Rows { list }),
+        });
+        let entity = self.stack(world, parent, old, Kind::Pages, (style, slots), stack, path)?;
+
+        let Some((_, Slot::Rows(shown))) = slots.iter().find(|(slot, _)| *slot == name) else {
+            return Ok(entity);
+        };
+        let focus = world.resource::<rndr_core::Focus>().and_then(|f| f.entity);
+        let last = shown.len().saturating_sub(1);
+        // A covered page has no paths: it can't be pressed, typed into or
+        // focused until it is on top again.
+        let rows_at = if path.is_empty() {
+            name.to_string()
+        } else {
+            format!("{path}/{name}")
+        };
+        for (key, _) in &shown[..last] {
+            let page = format!("{rows_at}/{key}");
+            let under = format!("{page}/");
+            self.paths
+                .retain(|at, _| at != &page && !at.starts_with(&under));
+        }
+        for (i, (_, page)) in shown.iter().enumerate() {
+            let page = page.entity;
+            if i < last && !world.has::<rndr_core::Hidden>(page) {
+                world.insert(page, rndr_core::Hidden);
+                if let Some(focus) = focus.filter(|f| is_within(world, *f, page)) {
+                    self.covered.insert(page, focus);
+                    rndr_core::release_focus(world);
+                }
+            } else if i == last && world.has::<rndr_core::Hidden>(page) {
+                world.remove::<rndr_core::Hidden>(page);
+                if let Some(focus) = self.covered.remove(&page) {
+                    if world.is_alive(focus) {
+                        rndr_core::request_focus(world, focus);
+                    }
+                }
+            }
+        }
+        if back.is_some() && !self.row {
+            let at = if path.is_empty() {
+                "back".to_string()
+            } else {
+                format!("{path}/back")
+            };
+            if let Some(button) = self.paths.get(&at).copied() {
+                self.want_keys(&at, crate::element::BACK_KEYS, button, None);
+            }
+        }
+        Ok(entity)
+    }
+
     /// rndr_ui's dialog, open while it is in the view. Its title heads a
     /// column of its children; the dialog's path names its frame, and its
     /// children are under it.
@@ -1463,6 +1611,8 @@ fn kind<A>(element: &Element<A>) -> Kind {
         Element::Spacer(_) => Kind::Spacer,
         Element::Image(_) => Kind::Image,
         Element::List(_) => Kind::List,
+        Element::Pages(_) => Kind::Pages,
+        Element::Page(_) => Kind::Page,
     }
 }
 
@@ -1508,6 +1658,40 @@ fn retire(world: &mut World, node: Node) {
         // Out of the tab order and the accessibility tree while it leaves.
         world.remove::<Focusable>(node.entity);
         motion::exit(world, node.entity, EXIT);
+    }
+}
+
+/// Take `node` off screen now, without fading, with any dialog in it.
+fn drop_now(world: &mut World, node: Node) {
+    let mut stack = vec![&node];
+    let mut dialogs = Vec::new();
+    while let Some(node) = stack.pop() {
+        if node.kind == Kind::Dialog {
+            dialogs.push(node.entity);
+        }
+        for (_, slot) in &node.slots {
+            match slot {
+                Slot::One(n) => stack.push(n),
+                Slot::Rows(rows) => stack.extend(rows.iter().map(|(_, n)| n)),
+            }
+        }
+    }
+    for root in dialogs {
+        let _ = OverlayHandle { root }.destroy(world);
+    }
+    rndr_core::despawn(world, node.entity);
+}
+
+/// Whether `entity` is `ancestor` or under it.
+fn is_within(world: &World, mut entity: Entity, ancestor: Entity) -> bool {
+    loop {
+        if entity == ancestor {
+            return true;
+        }
+        match world.get::<rndr_core::Parent>(entity) {
+            Some(parent) => entity = parent.entity,
+            None => return false,
+        }
     }
 }
 

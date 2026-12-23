@@ -417,11 +417,16 @@ where
         Ok(())
     }
 
+    /// Keys last one frame, as they do in a window: a key nothing takes is
+    /// dropped rather than seen again by the next frame.
     fn keys(&mut self, keys: Vec<KeyEvent>) {
         if let Some(input) = self.app.world_mut().resource_mut::<Input>() {
             input.keys = keys;
         }
         self.frame();
+        if let Some(input) = self.app.world_mut().resource_mut::<Input>() {
+            input.keys.clear();
+        }
     }
 
     /// The view as an outline, with each node's place on screen, then

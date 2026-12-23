@@ -72,9 +72,9 @@ mod tree;
 pub use effects::{Ask, Cx, Sink, Stopped};
 pub use element::{
     Button, Checkbox, Column, ContextMenu, Dialog, Divider, Image, ImageId, ImageSource,
-    IntoFraction, IntoImage, IntoText, List, Menu, MenuItem, NumberField, Progress, Radio, Row,
-    Scroll, Segmented, Select, Shortcut, Slider, Spacer, Spinner, Switch, Tab, Tabs, Text,
-    TextArea, TextField, Toast,
+    IntoFraction, IntoImage, IntoText, List, Menu, MenuItem, NumberField, Page, Pages, Progress,
+    Radio, Row, Scroll, Segmented, Select, Shortcut, Slider, Spacer, Spinner, Switch, Tab, Tabs,
+    Text, TextArea, TextField, Toast,
 };
 pub use harness::{Harness, ScriptError};
 pub use mount::Problem;

@@ -1,7 +1,8 @@
 //! Ten thousand rows, streamed in pages from off the UI thread, of which
-//! only those in view
-//! are on screen, a menu that acts on all of them and a context menu on
-//! each. Run with `--help` to drive it without a window.
+//! only those in view are on screen, a menu that acts on all of them and a
+//! context menu on each. Opening one pushes a page; going back finds the
+//! list scrolled and selected as it was. Run with `--help` to drive it
+//! without a window.
 use rndr_kit::{view, Cx, Shell, UiConsumer, View};
 
 struct Inbox {
@@ -26,6 +27,7 @@ struct Mail {
 enum Act {
     Select(u32),
     Open(u32),
+    Back,
     Read(u32, bool),
     AllRead,
     UnreadOnly(bool),
@@ -43,79 +45,41 @@ impl UiConsumer for Inbox {
         let fraction = mail.len() as f32 / TOTAL as f32;
         let unread = mail.iter().filter(|m| !m.read).count();
         let opened = self.open.and_then(|id| mail.get(id as usize));
-        let title = match self.loaded {
-            true => format!("Inbox: {unread} unread"),
-            false => "Inbox".to_string(),
+        let count = match self.loaded {
+            true => format!("{unread} unread"),
+            false => String::new(),
         };
+        // The inbox, then the message open over it, if any.
+        let pages = std::iter::once(None).chain(opened.map(Some));
         Column {
-            gap: 8,
             padding: 16,
             height: Fill,
-            header: Row {
-                align: Center,
-                title: Text(&title, role = Title),
-                push: Spacer,
-                mail: Menu {
-                    label: "Mail",
-                    tooltip: "Act on every message",
-                    all_read: MenuItem(
-                        "Mark all read",
-                        keys = "Mod+Shift+R",
-                        enabled = unread > 0,
-                        on_pick = AllRead,
-                    ),
-                    line: Divider,
-                    heading: Text("Show"),
-                    every: MenuItem(
-                        "All",
-                        checked = !self.unread_only,
-                        on_pick = UnreadOnly(false),
-                    ),
-                    unread: MenuItem(
-                        "Unread",
-                        checked = self.unread_only,
-                        on_pick = UnreadOnly(true),
-                    ),
-                },
-            },
-            open: if let Some(mail) = opened {
-                Text("Open: {mail.subject}", role = Secondary)
-            },
-            loading: if !self.loaded {
-                Progress("Loading mail", value = fraction)
-            },
-            list: if !mail.is_empty() {
-                List {
-                    label: "Messages",
-                    row_height: 40,
-                    selected: self.selected,
-                    on_select: Select,
-                    on_activate: Open,
-                    rows: for mail in mail.iter().filter(|m| !self.unread_only || !m.read) {
-                        Row {
-                            key: mail.id,
+            pages: Pages {
+                on_back: Back,
+                pages: for page in pages {
+                    match page {
+                        None => Page {
+                            key: "inbox",
+                            title: "Inbox",
                             gap: 8,
-                            align: Center,
-                            padding: 8,
-                            from: Text(&mail.from, role = Label),
-                            subject: Text(&mail.subject, role = Secondary),
-                            push: Spacer,
-                            read: Checkbox("Read", checked = mail.read, on_change = Read(mail.id)),
-                            menu: ContextMenu {
-                                open: MenuItem("Open", on_pick = Open(mail.id)),
-                                copy: MenuItem("Copy subject", on_pick = CopySubject(mail.id)),
-                                mark: MenuItem(
-                                    if mail.read {
-                                        "Mark unread"
-                                    } else {
-                                        "Mark read"
-                                    },
-                                    on_pick = Read(mail.id, !mail.read),
-                                ),
+                            header: self.header(&count, unread),
+                            loading: if !self.loaded {
+                                Progress("Loading mail", value = fraction)
                             },
-                        }
-                    },
-                }
+                            list: if !mail.is_empty() {
+                                self.list()
+                            },
+                        },
+                        Some(mail) => Page {
+                            key: "message",
+                            title: &mail.subject,
+                            gap: 8,
+                            from: Text("From {mail.from}", role = Secondary),
+                            read: Checkbox("Read", checked = mail.read, on_change = Read(mail.id)),
+                            copy: Button("Copy subject", on_press = CopySubject(mail.id)),
+                        },
+                    }
+                },
             },
         }
     }
@@ -138,6 +102,7 @@ impl UiConsumer for Inbox {
         match action {
             Act::Select(id) => self.selected = Some(id),
             Act::Open(id) => self.open = Some(id),
+            Act::Back => self.open = None,
             Act::Read(id, read) => {
                 if let Some(mail) = mail.get_mut(id as usize) {
                     mail.read = read;
@@ -152,6 +117,77 @@ impl UiConsumer for Inbox {
                     cx.copy(mail.subject.clone());
                 }
             }
+        }
+    }
+}
+
+impl Inbox {
+    /// How many are unread, and the menu that acts on every message.
+    #[view]
+    fn header(&self, count: &str, unread: usize) -> View<Act> {
+        Row {
+            align: Center,
+            count: Text(count, role = Secondary),
+            push: Spacer,
+            mail: Menu {
+                label: "Mail",
+                tooltip: "Act on every message",
+                all_read: MenuItem(
+                    "Mark all read",
+                    keys = "Mod+Shift+R",
+                    enabled = unread > 0,
+                    on_pick = AllRead,
+                ),
+                line: Divider,
+                heading: Text("Show"),
+                every: MenuItem(
+                    "All",
+                    checked = !self.unread_only,
+                    on_pick = UnreadOnly(false),
+                ),
+                unread: MenuItem(
+                    "Unread",
+                    checked = self.unread_only,
+                    on_pick = UnreadOnly(true),
+                ),
+            },
+        }
+    }
+
+    /// The messages, filtered.
+    #[view]
+    fn list(&self) -> View<Act> {
+        let mail = &self.mail;
+        List {
+            label: "Messages",
+            row_height: 40,
+            selected: self.selected,
+            on_select: Select,
+            on_activate: Open,
+            rows: for mail in mail.iter().filter(|m| !self.unread_only || !m.read) {
+                Row {
+                    key: mail.id,
+                    gap: 8,
+                    align: Center,
+                    padding: 8,
+                    from: Text(&mail.from, role = Label),
+                    subject: Text(&mail.subject, role = Secondary),
+                    push: Spacer,
+                    read: Checkbox("Read", checked = mail.read, on_change = Read(mail.id)),
+                    menu: ContextMenu {
+                        open: MenuItem("Open", on_pick = Open(mail.id)),
+                        copy: MenuItem("Copy subject", on_pick = CopySubject(mail.id)),
+                        mark: MenuItem(
+                            if mail.read {
+                                "Mark unread"
+                            } else {
+                                "Mark read"
+                            },
+                            on_pick = Read(mail.id, !mail.read),
+                        ),
+                    },
+                }
+            },
         }
     }
 }

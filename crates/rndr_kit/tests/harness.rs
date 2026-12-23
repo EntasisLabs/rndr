@@ -1810,3 +1810,122 @@ fn unfocus_leaves_nothing_focused_and_the_last_ask_wins() {
     ui.run("press tools/both").unwrap();
     assert_eq!(ui.focused(), None, "unfocus came last");
 }
+
+#[derive(Clone, Debug, PartialEq)]
+enum Route {
+    Inbox,
+    Message(u32),
+}
+
+struct Mailbox {
+    stack: Vec<Route>,
+    query: String,
+}
+
+impl Default for Mailbox {
+    fn default() -> Self {
+        Self {
+            stack: vec![Route::Inbox],
+            query: String::new(),
+        }
+    }
+}
+
+#[derive(Clone)]
+enum Go {
+    Open(u32),
+    Back,
+    Query(String),
+}
+
+impl UiConsumer for Mailbox {
+    type Action = Go;
+
+    #[view]
+    fn view(&self) -> View<Go> {
+        Pages {
+            on_back: Back,
+            pages: for route in &self.stack {
+                match route {
+                    Route::Inbox => Page {
+                        key: "inbox",
+                        title: "Inbox",
+                        search: TextField("Search", value = &self.query, on_change = Query),
+                        open: Button("Open 7", on_press = Open(7)),
+                    },
+                    Route::Message(id) => Page {
+                        key: format!("message-{id}"),
+                        title: "Message {id}",
+                        reply: Button("Reply"),
+                        next: Button("Open {id + 1}", on_press = Open(*id + 1)),
+                    },
+                }
+            },
+        }
+    }
+
+    fn handle(&mut self, action: Go, _: &mut Cx<Self>) {
+        match action {
+            Go::Open(id) => self.stack.push(Route::Message(id)),
+            Go::Back => {
+                if self.stack.len() > 1 {
+                    self.stack.pop();
+                }
+            }
+            Go::Query(q) => self.query = q,
+        }
+    }
+}
+
+#[test]
+fn a_page_on_top_covers_the_ones_under_it() {
+    let mut ui = Harness::new(Mailbox::default());
+    ui.run("gone back\npress pages/inbox/open").unwrap();
+    assert_eq!(ui.screen().stack, [Route::Inbox, Route::Message(7)]);
+    ui.run("gone pages/inbox/open\nexpect pages/message-7/reply")
+        .unwrap();
+    let err = ui.press("pages/inbox/open").unwrap_err();
+    assert!(err.contains("pages/inbox/open"), "{err}");
+
+    let tree = ui.tree();
+    assert!(tree.contains("[inbox] covered"), "{tree}");
+    assert!(tree.contains("Pages back=\"Inbox\""), "{tree}");
+}
+
+#[test]
+fn back_pops_at_once_and_the_page_under_is_as_it_was() {
+    let mut ui = Harness::new(Mailbox::default());
+    ui.run("type pages/inbox/search hello\nexpect focus pages/inbox/search")
+        .unwrap();
+    ui.run("press pages/inbox/open").unwrap();
+    assert_eq!(ui.focused(), None, "a covered button lets go of focus");
+
+    ui.run("press back").unwrap();
+    assert_eq!(ui.screen().stack, [Route::Inbox]);
+    // Gone without waiting for a fade, and focus is back on the button
+    // that opened it.
+    ui.run("gone pages/message-7/reply\nexpect focus pages/inbox/open")
+        .unwrap();
+    ui.run("gone back").unwrap();
+    assert_eq!(ui.screen().query, "hello");
+}
+
+#[test]
+fn the_back_keys_go_back_only_when_there_is_somewhere_to_go() {
+    let keys = if cfg!(target_os = "macos") {
+        "Cmd+["
+    } else {
+        "Alt+Left"
+    };
+    let mut ui = Harness::new(Mailbox::default());
+    // Nothing to go back to, and the key isn't kept for later.
+    ui.key(keys).unwrap();
+    assert_eq!(ui.screen().stack, [Route::Inbox]);
+    ui.run("press pages/inbox/open\npress pages/message-7/next")
+        .unwrap();
+    assert_eq!(ui.screen().stack.len(), 3);
+    assert!(ui.screen().view().shortcut(keys).is_some());
+    ui.key(keys).unwrap();
+    assert_eq!(ui.screen().stack, [Route::Inbox, Route::Message(7)]);
+    ui.run("expect pages/message-7/next").unwrap();
+}
