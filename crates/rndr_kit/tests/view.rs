@@ -417,6 +417,13 @@ fn every_prop() -> View<Act> {
             on_press = Pick(5),
         ),
         keys: Shortcut("Mod+K", enabled = true, on_press = Pick(7)),
+        toast: Toast(
+            "Saved",
+            undo = "Undo",
+            seconds = 2,
+            on_undo = Pick(8),
+            on_close = Pick(9),
+        ),
         context: ContextMenu {
             enabled: true,
             here: MenuItem("Here", on_pick = Pick(6)),
@@ -480,6 +487,7 @@ fill=Raised color=Text size=13 radius=6 inset=4 opacity=0.5
       deep: MenuItem \"Deep\" [on_pick]
   tip: Button \"Tip\" [on_press] tooltip=\"Says more\" keys=\"Mod+T\"
   keys: Shortcut \"Mod+K\" [on_press]
+  toast: Toast \"Saved\" undo=\"Undo\" seconds=2 [on_undo] [on_close]
   context: ContextMenu
     here: MenuItem \"Here\" [on_pick]
   line: Divider
@@ -512,6 +520,8 @@ fill=Raised color=Text size=13 radius=6 inset=4 opacity=0.5
         "a menu sends only what is picked"
     );
     assert!(matches!(view.press("context/here"), Some(Act::Pick(6))));
+    assert!(matches!(view.press("toast/undo"), Some(Act::Pick(8))));
+    assert!(matches!(view.close("toast"), Some(Act::Pick(9))));
     assert!(matches!(view.shortcut("Mod+T"), Some(Act::Pick(5))));
     assert!(
         matches!(view.shortcut("mod+k"), Some(Act::Pick(7))),

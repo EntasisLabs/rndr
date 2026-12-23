@@ -1,5 +1,5 @@
-//! A todo list. Clearing the done ones asks first. Run with `--help` to
-//! drive it without a window.
+//! A todo list. Clearing the done ones asks first and can be undone. Run
+//! with `--help` to drive it without a window.
 use rndr_kit::{view, Shell, UiConsumer, View};
 
 #[derive(Default)]
@@ -8,6 +8,7 @@ struct Todos {
     items: Vec<Todo>,
     next: u32,
     asking: bool,
+    cleared: Vec<Todo>,
 }
 
 struct Todo {
@@ -25,6 +26,8 @@ enum Act {
     Ask,
     Cancel,
     Clear,
+    Restore,
+    Forget,
 }
 
 impl UiConsumer for Todos {
@@ -34,9 +37,11 @@ impl UiConsumer for Todos {
     fn view(&self) -> View<Act> {
         let left = self.items.iter().filter(|t| !t.done).count();
         let done = self.items.len() - left;
+        let cleared = self.cleared.len();
         Column {
             gap: 12,
             padding: 24,
+            height: Fill,
             title: Text("{left} left", role = Title),
             draft: TextField(
                 "New todo",
@@ -61,7 +66,7 @@ impl UiConsumer for Todos {
                 Dialog {
                     title: "Clear {done} done?",
                     on_close: Cancel,
-                    why: Text("They will be gone for good."),
+                    why: Text("You can undo it for a few seconds."),
                     buttons: Row {
                         gap: 8,
                         justify: End,
@@ -69,6 +74,14 @@ impl UiConsumer for Todos {
                         clear: Button("Clear", variant = Primary, on_press = Clear),
                     },
                 }
+            },
+            toast: if cleared > 0 {
+                Toast(
+                    "Cleared {cleared}",
+                    undo = "Undo",
+                    on_undo = Restore,
+                    on_close = Forget,
+                )
             },
         }
     }
@@ -98,8 +111,17 @@ impl UiConsumer for Todos {
             Act::Cancel => self.asking = false,
             Act::Clear => {
                 self.asking = false;
-                self.items.retain(|t| !t.done);
+                let (done, left) = std::mem::take(&mut self.items)
+                    .into_iter()
+                    .partition(|t| t.done);
+                self.items = left;
+                self.cleared = done;
             }
+            Act::Restore => {
+                self.items.append(&mut self.cleared);
+                self.items.sort_by_key(|t| t.id);
+            }
+            Act::Forget => self.cleared.clear(),
         }
     }
 }

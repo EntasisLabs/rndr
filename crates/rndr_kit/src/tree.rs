@@ -53,6 +53,12 @@ impl<Action> View<Action> {
     where
         Action: Clone,
     {
+        // A toast's undo button is `{toast}/undo`.
+        if let Some(toast) = path.strip_suffix("undo").map(|p| p.trim_end_matches('/')) {
+            if let Some(Element::Toast(t)) = self.find(toast).map(|v| &v.element) {
+                return t.on_undo.clone().filter(|_| t.undo.is_some());
+            }
+        }
         match &self.find(path)?.element {
             Element::Button(b) if b.enabled => b.on_press.clone(),
             Element::MenuItem(i) if i.enabled && self.opens(path) => i.on_pick.clone(),
@@ -146,13 +152,15 @@ impl<Action> View<Action> {
         }
     }
 
-    /// Close the dialog at `path`, as Escape would, and return its action.
+    /// Close the dialog or toast at `path`, as Escape would, and return its
+    /// action.
     pub fn close(&self, path: &str) -> Option<Action>
     where
         Action: Clone,
     {
         match &self.find(path)?.element {
             Element::Dialog(d) => d.on_close.clone(),
+            Element::Toast(t) => t.on_close.clone(),
             _ => None,
         }
     }

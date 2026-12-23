@@ -35,6 +35,7 @@ pub(crate) enum Element<Action> {
     Tabs(TabsNode<Action>),
     Tab(TabBody<Action>),
     Dialog(Dialog<Action>),
+    Toast(Toast<Action>),
     Menu(Menu<Action>),
     ContextMenu(ContextMenu<Action>),
     Shortcut(Shortcut<Action>),
@@ -1355,6 +1356,70 @@ impl<Action> Shortcut<Action> {
 impl<Action> IntoView<Action> for Shortcut<Action> {
     fn into_view(self) -> View<Action> {
         View::new(Element::Shortcut(self))
+    }
+}
+
+/// A short message over the foot of the container it is in, with an
+/// optional undo. It goes away by itself after `seconds`, when Dismiss is
+/// pressed, or on Escape while it has focus; `on_close` says it went, so the
+/// app can take it out of the view. A new message shows it again. Put it in
+/// a container that fills the window, so its foot is the window's.
+///
+/// ```
+/// # use rndr_kit::{view, View};
+/// #[derive(Clone)]
+/// enum Act { Restore, Forget }
+///
+/// #[view]
+/// fn deleted(name: &str) -> View<Act> {
+///     Toast("Deleted {name}", undo = "Undo", seconds = 6, on_undo = Restore, on_close = Forget)
+/// }
+/// assert!(matches!(deleted("a.txt").press("undo"), Some(Act::Restore)));
+/// ```
+#[derive(Clone)]
+pub struct Toast<Action> {
+    pub(crate) message: String,
+    pub(crate) undo: Option<String>,
+    pub(crate) seconds: f32,
+    pub(crate) on_undo: Option<Action>,
+    pub(crate) on_close: Option<Action>,
+}
+impl<Action> Toast<Action> {
+    /// A toast that goes after four seconds.
+    pub fn new(message: impl IntoText) -> Self {
+        Self {
+            message: message.into_text(),
+            undo: None,
+            seconds: 4.0,
+            on_undo: None,
+            on_close: None,
+        }
+    }
+    /// The undo button's label. Pressing it sends `on_undo`, then `on_close`.
+    pub fn undo(mut self, label: impl IntoText) -> Self {
+        self.undo = Some(label.into_text());
+        self
+    }
+    /// How long it stays while the pointer is not on it and it does not have
+    /// focus. Zero keeps it until it is dismissed.
+    pub fn seconds(mut self, seconds: f32) -> Self {
+        self.seconds = seconds;
+        self
+    }
+    /// Sent when undo is pressed, before `on_close`.
+    pub fn on_undo(mut self, action: Action) -> Self {
+        self.on_undo = Some(action);
+        self
+    }
+    /// Sent when it goes, however it goes.
+    pub fn on_close(mut self, action: Action) -> Self {
+        self.on_close = Some(action);
+        self
+    }
+}
+impl<Action> IntoView<Action> for Toast<Action> {
+    fn into_view(self) -> View<Action> {
+        View::new(Element::Toast(self))
     }
 }
 
