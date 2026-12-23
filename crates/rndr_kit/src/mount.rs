@@ -11,9 +11,9 @@ use std::rc::Rc;
 
 use rndr_core::motion::{self, Anim, Curve, Easing, LayoutMotion, Transition};
 use rndr_core::{
-    children_of, replace_field_text, set_parent, CapturesKeys, Children, Entity, Focusable, Label,
-    Layout, Opacity, Placeholder, Radius, Semantics, Size, TextField as CoreField, TextOverflow,
-    TextStyle, World,
+    children_of, replace_field_text, set_parent, CapturesKeys, Children, ContextTarget, Entity,
+    Focusable, Label, Layout, Opacity, Placeholder, Radius, Semantics, Size,
+    TextField as CoreField, TextOverflow, TextStyle, World,
 };
 use rndr_ui::controls::{Button as UiButton, ButtonProps, HostIntent};
 use rndr_ui::desktop::{
@@ -33,7 +33,8 @@ use rndr_ui::tabs::{TabId, TabSpec, TabStrip, TabStripProps};
 use rndr_ui::{Corner, Space, Token, Typography, UiError, UiId, UiRecipe, UiStyle, UiTheme};
 
 use crate::element::{
-    Button, Checkbox, Choice, Element, Look, Menu, Send, Slider, Stack, Switch, Text, TextField,
+    Button, Checkbox, Choice, ContextMenu, Element, Look, Menu, Send, Slider, Stack, Switch, Text,
+    TextField,
 };
 use crate::style::Style;
 use crate::tree::{Content, Key, View};
@@ -121,6 +122,7 @@ enum Kind {
     Tab,
     Dialog,
     Menu,
+    ContextMenu,
     MenuItem,
 }
 
@@ -264,6 +266,7 @@ impl<A: Clone + 'static> Tree<A> {
             Element::Tab(_) => Err(UiError::InvalidProps),
             Element::Dialog(dialog) => self.dialog(world, parent, old, &mut slots, dialog, path),
             Element::Menu(menu) => self.menu(world, parent, id, menu),
+            Element::ContextMenu(menu) => self.context_menu(world, parent, old, menu),
             // A menu item means something only in a menu.
             Element::MenuItem(_) => Err(UiError::InvalidProps),
         };
@@ -487,6 +490,52 @@ impl<A: Clone + 'static> Tree<A> {
             self.tips.insert(target, tip);
         }
         Ok(())
+    }
+
+    /// A menu on `parent`, which answers the secondary gesture. The node
+    /// itself is an empty point out of the parent's flow.
+    fn context_menu(
+        &mut self,
+        world: &mut World,
+        parent: Entity,
+        old: Option<Entity>,
+        menu: ContextMenu<A>,
+    ) -> Result<Entity, UiError> {
+        let mut picks = HashMap::new();
+        let entries = menu_entries(&menu.slots, "", &mut picks)?;
+        if entries.is_empty() || !world.is_alive(parent) {
+            return Err(UiError::InvalidProps);
+        }
+        let entity = match old {
+            Some(entity) => entity,
+            None => {
+                let entity = world.spawn((
+                    Layout {
+                        width: Size::Px(0.0),
+                        height: Size::Px(0.0),
+                        ..Layout::column()
+                    },
+                    rndr_core::Absolute {
+                        left: Some(0.0),
+                        top: Some(0.0),
+                        right: None,
+                        bottom: None,
+                    },
+                    rndr_core::IgnorePointer,
+                ));
+                set_parent(world, entity, parent);
+                entity
+            }
+        };
+        if menu.enabled {
+            world.insert(parent, ContextTarget);
+            let entries = entries.into();
+            self.routes.insert(parent, Route::Menu { entries, picks });
+        } else {
+            // So the one around it answers.
+            world.remove::<ContextTarget>(parent);
+        }
+        Ok(entity)
     }
 
     /// A button that opens a menu built from `menu`'s entries.
@@ -1277,6 +1326,7 @@ fn kind<A>(element: &Element<A>) -> Kind {
         Element::Tab(_) => Kind::Tab,
         Element::Dialog(_) => Kind::Dialog,
         Element::Menu(_) => Kind::Menu,
+        Element::ContextMenu(_) => Kind::ContextMenu,
         Element::MenuItem(_) => Kind::MenuItem,
         Element::Divider => Kind::Divider,
         Element::Spacer(_) => Kind::Spacer,
@@ -1302,6 +1352,17 @@ fn hug(world: &mut World, entity: Entity) {
 
 /// Fade `node` out. Core despawns it when the fade ends.
 fn retire(world: &mut World, node: Node) {
+    if node.kind == Kind::ContextMenu {
+        // Nothing to fade; the parent stops answering at once.
+        if let Some(parent) = world
+            .get::<rndr_core::Parent>(node.entity)
+            .map(|p| p.entity)
+        {
+            world.remove::<ContextTarget>(parent);
+        }
+        rndr_core::despawn(world, node.entity);
+        return;
+    }
     if node.kind == Kind::Dialog {
         // Closing gives focus back; the dialog is not in its parent's
         // children to fade out with them.
@@ -1480,6 +1541,8 @@ fn menu_entry<A: Clone>(
             let entries = menu_entries(&menu.slots, path, picks)?;
             MenuEntry::submenu(menu.label.clone(), entries)
         }
+        // A context menu belongs to a container, not inside another menu.
+        Element::ContextMenu(_) => return Err(UiError::InvalidProps),
         // rndr_ui has no disabled submenu row; a disabled item says the same.
         Element::Menu(menu) => {
             MenuEntry::Item(UiMenuItem::new(item_id(path), menu.label.clone()).enabled(false))

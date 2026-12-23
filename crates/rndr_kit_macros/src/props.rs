@@ -334,6 +334,15 @@ pub const ELEMENTS: &[Element] = &[
         holds: Holds::Menu,
     },
     Element {
+        name: "ContextMenu",
+        first: None,
+        props: &[("enabled", Kind::Plain)],
+        sends: true,
+        bare: false,
+        infer: false,
+        holds: Holds::Menu,
+    },
+    Element {
         name: "MenuItem",
         first: Some("label"),
         props: &[

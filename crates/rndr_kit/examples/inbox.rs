@@ -1,5 +1,5 @@
-//! Ten thousand rows, of which only those in view are on screen, and a
-//! menu that acts on them. Run with `--help` to drive it without a window.
+//! Ten thousand rows, of which only those in view are on screen, a menu
+//! that acts on all of them and a context menu on each. Run with `--help` to drive it without a window.
 use rndr_kit::{view, Shell, UiConsumer, View};
 
 struct Inbox {
@@ -82,6 +82,17 @@ impl UiConsumer for Inbox {
                         subject: Text(&mail.subject, role = Secondary),
                         push: Spacer,
                         read: Checkbox("Read", checked = mail.read, on_change = Read(mail.id)),
+                        menu: ContextMenu {
+                            open: MenuItem("Open", on_pick = Open(mail.id)),
+                            mark: MenuItem(
+                                if mail.read {
+                                    "Mark unread"
+                                } else {
+                                    "Mark read"
+                                },
+                                on_pick = Read(mail.id, !mail.read),
+                            ),
+                        },
                     }
                 },
             },

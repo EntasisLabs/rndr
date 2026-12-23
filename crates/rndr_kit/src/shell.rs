@@ -16,7 +16,8 @@ usage: APP [--tree] [--script FILE|-] [--snap FILE.png]
   (nothing)        open the window
   --tree           print what is on screen, with each node's path and place
   --script FILE    run commands from FILE, or stdin for `-`, without a window:
-                     press PATH         click a button or checkbox
+                     press PATH         click a button or checkbox, or pick a menu item
+                     rightclick PATH    right-click, opening a context menu
                      type PATH TEXT     focus a field and type
                      key COMBO          enter, escape, tab, shift+tab, left, ctrl+a, ...
                      wait MS            let time pass
