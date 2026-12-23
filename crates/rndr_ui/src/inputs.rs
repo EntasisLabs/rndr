@@ -407,6 +407,7 @@ impl Component for ToastButton {}
 #[derive(Clone)]
 struct ToastState {
     props: ToastProps,
+    message: Entity,
     undo: Option<Entity>,
     dismiss: Entity,
     left: Duration,
@@ -933,9 +934,6 @@ impl Toast {
             }
             sync_toast_actions(world, root, &mut state)?;
             world.insert(root, state);
-            if let Some(label) = world.get_mut::<Label>(root) {
-                label.text = props.message.clone();
-            }
             if let Some(semantics) = world.get_mut::<Semantics>(root) {
                 semantics.name = Some(props.message);
             }
@@ -946,9 +944,12 @@ impl Toast {
                     width: Size::Fill,
                     padding: crate::Space::X12.points(),
                     gap: crate::Space::X8.points(),
-                    ..Layout::column()
+                    ..Layout::row()
                 },
-                Label::new(&props.message).overflow(TextOverflow::Wrap),
+                Align {
+                    items: Items::Center,
+                    ..Align::default()
+                },
                 AccessMark(AccessRole::Status),
                 LiveRegion(LivePoliteness::Polite),
                 Semantics {
@@ -962,15 +963,17 @@ impl Toast {
             ));
             own(world, root);
             set_parent(world, root, parent);
-            let dismiss = toast_button(world, root, "Dismiss", ToastNotice::Dismissed);
+            let message = text(world, root, &props.message, Typography::Label)?;
             let undo = props
                 .undo
                 .as_ref()
                 .map(|label| toast_button(world, root, label, ToastNotice::Undo));
+            let dismiss = toast_button(world, root, "Dismiss", ToastNotice::Dismissed);
             world.insert(
                 root,
                 ToastState {
                     props: props.clone(),
+                    message,
                     undo,
                     dismiss,
                     left: props.duration,
@@ -1184,6 +1187,13 @@ fn sync_toast_actions(
     root: Entity,
     state: &mut ToastState,
 ) -> Result<(), UiError> {
+    if !world.is_alive(state.message) {
+        state.message = text(world, root, &state.props.message, Typography::Label)?;
+    } else if let Some(label) = world.get_mut::<Label>(state.message) {
+        if label.text != state.props.message {
+            label.text = state.props.message.clone();
+        }
+    }
     match (&state.props.undo, state.undo) {
         (Some(label), Some(entity)) => {
             if let Some(text) = world.get_mut::<Label>(entity) {
@@ -1208,6 +1218,16 @@ fn sync_toast_actions(
     }
     if !world.is_alive(state.dismiss) {
         state.dismiss = toast_button(world, root, "Dismiss", ToastNotice::Dismissed);
+    }
+    // One row: the message fills, then Undo and Dismiss hug the trailing edge.
+    // A button added on update appends, so restore reading order here.
+    let order: Vec<Entity> = std::iter::once(state.message)
+        .chain(state.undo)
+        .chain(Some(state.dismiss))
+        .collect();
+    if let Some(children) = world.get_mut::<Children>(root) {
+        children.list.retain(|entity| !order.contains(entity));
+        children.list.splice(0..0, order);
     }
     Ok(())
 }

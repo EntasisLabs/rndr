@@ -505,6 +505,129 @@ fn toast_undo_and_escape_dismiss_without_waiting_for_motion() {
 }
 
 #[test]
+fn toast_lays_out_message_then_undo_and_dismiss_in_one_row() {
+    for undo in [None, Some("Undo")] {
+        let (mut sim, root) = sim();
+        // Reduced motion shows the toast at full opacity on its first frame.
+        sim.world().insert_resource(MotionSettings {
+            reduced_motion: true,
+            ..MotionSettings::default()
+        });
+        let mut props = ToastProps::timed("Saved", Duration::from_secs(4));
+        props.undo = undo.map(Into::into);
+        let toast = Toast::mount(sim.world(), root, UiId(9), props).unwrap();
+        sim.update();
+        sim.update();
+        let world = sim.world();
+        let shell = *world.get::<Rect>(toast.root).unwrap();
+        let children = children_of(world, toast.root);
+        let message = children[0];
+        assert_eq!(
+            world.get::<Label>(message).map(|label| label.text.as_str()),
+            Some("Saved")
+        );
+        let names: Vec<_> = children[1..]
+            .iter()
+            .map(|entity| {
+                world
+                    .get::<Semantics>(*entity)
+                    .and_then(|semantics| semantics.name.clone())
+                    .unwrap()
+            })
+            .collect();
+        let expected: Vec<_> = undo.into_iter().chain(Some("Dismiss")).collect();
+        assert_eq!(names, expected, "Undo precedes Dismiss");
+
+        let text = *world.get::<Rect>(message).unwrap();
+        assert!(
+            text.w > 30.0 && text.h > 8.0,
+            "message is laid out: {text:?}"
+        );
+        let rects: Vec<Rect> = children
+            .iter()
+            .map(|entity| *world.get::<Rect>(*entity).unwrap())
+            .collect();
+        let middle = |rect: &Rect| rect.y + rect.h / 2.0;
+        for pair in rects.windows(2) {
+            assert!(
+                pair[0].x + pair[0].w <= pair[1].x + 0.5,
+                "one row, left to right: {rects:?}"
+            );
+            assert!(
+                (middle(&pair[0]) - middle(&pair[1])).abs() < 1.0,
+                "{rects:?}"
+            );
+        }
+        let last = rects.last().unwrap();
+        assert!(
+            (shell.x + shell.w) - (last.x + last.w) < 16.0,
+            "buttons hug the trailing edge: {shell:?} {last:?}"
+        );
+        assert!(
+            shell.h < 64.0,
+            "a single row, not stacked full-width rows: {shell:?}"
+        );
+        // The message fills what the hugging buttons and gaps leave.
+        let pad = rects[0].x - shell.x;
+        let gaps: f32 = rects
+            .windows(2)
+            .map(|pair| pair[1].x - (pair[0].x + pair[0].w))
+            .sum();
+        let buttons: f32 = rects[1..].iter().map(|rect| rect.w).sum();
+        assert!(
+            (text.w - (shell.w - pad * 2.0 - gaps - buttons)).abs() < 1.0,
+            "message fills the row: {shell:?} {rects:?}"
+        );
+        for button in &rects[1..] {
+            assert!(button.w < shell.w / 2.0, "buttons hug: {rects:?}");
+        }
+
+        // Solid fills share one white texel; each distinct letter of
+        // "Saved" samples its own atlas cell inside the message box.
+        let frame = rndr_paint::frame(&mut sim.app);
+        let mut cells: Vec<[u32; 4]> = frame
+            .quads
+            .iter()
+            .filter(|quad| {
+                let cx = quad.rect.x + quad.rect.w / 2.0;
+                let cy = quad.rect.y + quad.rect.h / 2.0;
+                quad.color.a > 0.5
+                    && quad.rect.w < text.w
+                    && (text.x..=text.x + text.w).contains(&cx)
+                    && (text.y..=text.y + text.h).contains(&cy)
+            })
+            .map(|quad| quad.uv.map(f32::to_bits))
+            .collect();
+        cells.sort_unstable();
+        cells.dedup();
+        assert!(
+            cells.len() >= 5,
+            "the message paints its glyphs: {} cells",
+            cells.len()
+        );
+    }
+
+    // Undo added on a later mount still reads before Dismiss.
+    let (mut sim, root) = sim();
+    let toast = Toast::mount(sim.world(), root, UiId(9), ToastProps::new("Saved")).unwrap();
+    let mut props = ToastProps::new("Saved");
+    props.undo = Some("Undo".into());
+    Toast::mount(sim.world(), root, UiId(9), props).unwrap();
+    sim.update();
+    let world = sim.world();
+    let names: Vec<_> = children_of(world, toast.root)
+        .iter()
+        .map(|entity| {
+            world
+                .get::<Label>(*entity)
+                .map(|label| label.text.clone())
+                .unwrap_or_default()
+        })
+        .collect();
+    assert_eq!(names, ["Saved", "Undo", "Dismiss"]);
+}
+
+#[test]
 fn motion_fade_delays_hide_until_the_opacity_settles() {
     let (mut sim, root) = sim();
     let toast = Toast::mount(
