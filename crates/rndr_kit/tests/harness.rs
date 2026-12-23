@@ -1,6 +1,8 @@
 //! Scripts drive a screen through core's input, and failures say where and why.
 
-use rndr_kit::{view, Harness, UiConsumer, View};
+use std::time::Duration;
+
+use rndr_kit::{view, Cx, Harness, UiConsumer, View};
 
 #[derive(Default)]
 struct Notes {
@@ -37,7 +39,7 @@ impl UiConsumer for Notes {
         }
     }
 
-    fn handle(&mut self, action: Act) {
+    fn handle(&mut self, action: Act, _: &mut Cx<Self>) {
         match action {
             Act::Draft(text) => self.draft = text,
             Act::Save(text) => {
@@ -107,7 +109,7 @@ fn failures_name_the_line_and_what_is_there() {
     assert!(fail(&mut ui, "press notes/0").contains("can't be pressed"));
     assert!(fail(&mut ui, "type clear hi").contains("not a text field"));
     assert!(fail(&mut ui, "key hyper+a").contains("`hyper` is not a modifier"));
-    assert!(fail(&mut ui, "key f13").contains("no key `f13`"));
+    assert!(fail(&mut ui, "key f99").contains("no key `f99`"));
     assert!(fail(&mut ui, "wait soon").contains("not a number"));
     assert!(fail(&mut ui, "click clear").contains("no command `click`"));
     assert!(fail(&mut ui, "expect notes/0 b").contains("does not contain `b`"));
@@ -145,7 +147,7 @@ impl UiConsumer for Settings {
         }
     }
 
-    fn handle(&mut self, action: Setting) {
+    fn handle(&mut self, action: Setting, _: &mut Cx<Self>) {
         match action {
             Setting::Dark(on) => self.dark = on,
             Setting::Volume(level) => self.volume = level,
@@ -273,7 +275,7 @@ impl UiConsumer for Prefs {
         }
     }
 
-    fn handle(&mut self, action: Pref) {
+    fn handle(&mut self, action: Pref, _: &mut Cx<Self>) {
         match action {
             Pref::Theme(theme) => self.theme = theme,
             Pref::Reset => self.theme = Theme::Auto,
@@ -343,7 +345,7 @@ impl UiConsumer for Gallery {
         }
     }
 
-    fn handle(&mut self, _: ()) {}
+    fn handle(&mut self, _: (), _: &mut Cx<Self>) {}
 }
 
 #[test]
@@ -368,4 +370,1443 @@ fn an_image_takes_its_size_and_a_label_makes_it_heard() {
         "decoration is silent"
     );
     assert!(world.get::<rndr_core::AccessMark>(logo).is_none());
+}
+
+struct Inbox {
+    mail: Vec<(u32, String, bool)>,
+    selected: Option<u32>,
+    opened: Vec<u32>,
+    selections: usize,
+}
+
+#[derive(Clone)]
+enum Mail {
+    Read(u32, bool),
+    Select(u32),
+    Open(u32),
+}
+
+impl UiConsumer for Inbox {
+    type Action = Mail;
+
+    #[view]
+    fn view(&self) -> View<Mail> {
+        Column {
+            height: Fill,
+            list: List {
+                label: "Inbox",
+                row_height: 32,
+                selected: self.selected,
+                on_select: Select,
+                on_activate: Open,
+                rows: for (id, subject, read) in &self.mail {
+                    Row {
+                        key: *id,
+                        subject: Text(subject),
+                        done: Checkbox("Read", checked = *read, on_change = Read(*id)),
+                    }
+                },
+            },
+        }
+    }
+
+    fn handle(&mut self, action: Mail, _: &mut Cx<Self>) {
+        match action {
+            Mail::Read(id, read) => self.mail[id as usize].2 = read,
+            Mail::Select(id) => {
+                self.selections += 1;
+                self.selected = Some(id);
+            }
+            Mail::Open(id) => self.opened.push(id),
+        }
+    }
+}
+
+fn inbox() -> Harness<Inbox> {
+    let mail = (0..10_000)
+        .map(|i| (i, format!("Message {i}"), false))
+        .collect();
+    let inbox = Inbox {
+        mail,
+        selected: None,
+        opened: Vec::new(),
+        selections: 0,
+    };
+    let mut ui = Harness::build(inbox, (320.0, 240.0), |_| {});
+    ui.frame();
+    ui
+}
+
+#[test]
+fn a_list_mounts_only_the_rows_in_view() {
+    let mut ui = inbox();
+    let world = ui.app().world();
+    assert!(rndr_kit::entity::<Inbox>(world, "list/rows/0/subject").is_some());
+    assert!(rndr_kit::entity::<Inbox>(world, "list/rows/9999").is_none());
+    let labels = world.entities_with::<rndr_core::Label>().len();
+    assert!(labels < 200, "ten thousand rows, {labels} labels on screen");
+    assert!(rndr_kit::problems::<Inbox>(world).is_empty());
+}
+
+#[test]
+fn controls_in_a_row_send_and_the_row_updates() {
+    let mut ui = inbox();
+    ui.run("press list/rows/3/done\nexpect list/rows/3/done [checked]")
+        .unwrap();
+    assert!(ui.screen().mail[3].2);
+    let world = ui.app().world();
+    let done = rndr_kit::entity::<Inbox>(world, "list/rows/3/done").unwrap();
+    let checked = world.get::<rndr_core::Semantics>(done).is_some();
+    assert!(checked, "the checkbox in row 3 is still the one on screen");
+}
+
+#[test]
+fn a_row_selects_once_and_enter_opens_it() {
+    let mut ui = inbox();
+    ui.run("press list/rows/5").unwrap();
+    ui.wait(100);
+    assert_eq!(ui.screen().selected, Some(5));
+    assert_eq!(
+        ui.screen().selections,
+        1,
+        "the app's own selection does not echo"
+    );
+    ui.run("key enter").unwrap();
+    assert_eq!(ui.screen().opened, [5]);
+}
+
+#[test]
+fn the_wheel_brings_later_rows_into_view() {
+    let mut ui = inbox();
+    let list = rndr_kit::entity::<Inbox>(ui.app().world(), "list").unwrap();
+    let rect = *ui.app().world().get::<rndr_core::Rect>(list).unwrap();
+    let input = ui
+        .app()
+        .world_mut()
+        .resource_mut::<rndr_core::Input>()
+        .unwrap();
+    input.pointer.position = [rect.x + 20.0, rect.y + 20.0];
+    input.scroll = [0.0, -3200.0];
+    ui.wait(300);
+    let world = ui.app().world();
+    assert!(
+        rndr_kit::entity::<Inbox>(world, "list/rows/0").is_none(),
+        "scrolled away"
+    );
+    let later = (90..130)
+        .any(|i| rndr_kit::entity::<Inbox>(world, &format!("list/rows/{i}/done")).is_some());
+    assert!(later, "rows around 100 are on screen");
+}
+
+#[test]
+#[ignore = "timing probe: cargo test --release -- --ignored --nocapture"]
+fn probe_list_update_cost() {
+    for n in [100u32, 1_000, 10_000] {
+        let mail = (0..n).map(|i| (i, format!("Message {i}"), false)).collect();
+        let inbox = Inbox {
+            mail,
+            selected: None,
+            opened: Vec::new(),
+            selections: 0,
+        };
+        let mut ui = Harness::build(inbox, (320.0, 240.0), |_| {});
+        ui.frame();
+        let start = std::time::Instant::now();
+        for i in 0..20 {
+            ui.press(&format!("list/rows/{}/done", i % 5)).unwrap();
+        }
+        let per = start.elapsed() / 20;
+        let idle = std::time::Instant::now();
+        for _ in 0..20 {
+            ui.frame();
+        }
+        println!(
+            "{n:>6} rows: {per:?} per update, {:?} per idle frame",
+            idle.elapsed() / 20
+        );
+    }
+}
+
+struct Checkout {
+    shipping: u8,
+    pay: &'static str,
+    sent: Option<f32>,
+}
+
+#[derive(Clone)]
+enum Order {
+    Ship(u8),
+    Pay(&'static str),
+}
+
+impl UiConsumer for Checkout {
+    type Action = Order;
+
+    #[view]
+    fn view(&self) -> View<Order> {
+        Column {
+            gap: 8,
+            ship: Radio(
+                "Shipping",
+                options = [(0, "Standard"), (1, "Express"), (2, "Pickup")],
+                selected = self.shipping,
+                on_change = Ship,
+            ),
+            pay: Segmented(
+                "Pay with",
+                options = [("card", "Card"), ("cash", "Cash")],
+                selected = self.pay,
+                on_change = Pay,
+            ),
+            sending: Progress("Sending", value = self.sent),
+            wait: if self.sent.is_none() {
+                Spinner("Waiting", size = 16)
+            },
+        }
+    }
+
+    fn handle(&mut self, action: Order, _: &mut Cx<Self>) {
+        match action {
+            Order::Ship(ship) => self.shipping = ship,
+            Order::Pay(pay) => self.pay = pay,
+        }
+    }
+}
+
+#[test]
+fn radios_and_segments_pick_like_a_select() {
+    let checkout = Checkout {
+        shipping: 0,
+        pay: "card",
+        sent: None,
+    };
+    let mut ui = Harness::build(checkout, (320.0, 300.0), |_| {});
+    ui.run("choose ship Express\nexpect ship selected=\"Express\"")
+        .unwrap();
+    assert_eq!(ui.screen().shipping, 1);
+    ui.run("choose pay Cash").unwrap();
+    assert_eq!(ui.screen().pay, "cash");
+    let error = ui.run("choose ship Drone").unwrap_err();
+    assert!(error.to_string().contains("no option \"Drone\""), "{error}");
+    let error = ui.run("choose sending Card").unwrap_err();
+    assert!(error.to_string().contains("not a select"), "{error}");
+}
+
+#[test]
+fn progress_is_heard_and_a_spinner_comes_and_goes() {
+    let checkout = Checkout {
+        shipping: 0,
+        pay: "card",
+        sent: None,
+    };
+    let mut ui = Harness::build(checkout, (320.0, 300.0), |_| {});
+    ui.frame();
+    assert!(rndr_kit::entity::<Checkout>(ui.app().world(), "wait").is_some());
+    rndr_kit::update::<Checkout, _>(ui.app().world_mut(), |c| c.sent = Some(0.25));
+    ui.wait(400);
+    let world = ui.app().world();
+    let bar = rndr_kit::entity::<Checkout>(world, "sending").unwrap();
+    let rect = *world.get::<rndr_core::Rect>(bar).unwrap();
+    assert_eq!(rect.w, 320.0, "a bar fills the column");
+    let access = world.get::<rndr_core::NumericAccess>(bar).map(|v| v.value);
+    assert_eq!(access, Some(0.25), "the fraction is heard");
+    assert!(rndr_kit::entity::<Checkout>(world, "wait").is_none());
+    assert!(rndr_kit::problems::<Checkout>(world).is_empty());
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Page {
+    Profile,
+    Notes,
+    About,
+}
+
+struct Account {
+    page: Page,
+    bio: String,
+    shows: usize,
+    beta: bool,
+}
+
+#[derive(Clone)]
+enum Acc {
+    Show(Page),
+    Bio(String),
+}
+
+impl UiConsumer for Account {
+    type Action = Acc;
+
+    #[view]
+    fn view(&self) -> View<Acc> {
+        Column {
+            height: Fill,
+            tabs: Tabs {
+                label: "Account",
+                selected: self.page,
+                on_select: Show,
+                profile: Tab {
+                    label: "Profile",
+                    value: Page::Profile,
+                    padding: 8,
+                    name: Text("Ada"),
+                },
+                notes: Tab {
+                    label: "Notes",
+                    value: Page::Notes,
+                    bio: TextArea("Bio", value = &self.bio, min_lines = 2, on_change = Bio),
+                },
+                about: if self.beta {
+                    Tab {
+                        label: "About",
+                        value: Page::About,
+                        version: Text("Beta"),
+                    }
+                },
+            },
+        }
+    }
+
+    fn handle(&mut self, action: Acc, _: &mut Cx<Self>) {
+        match action {
+            Acc::Show(page) => {
+                self.shows += 1;
+                self.page = page;
+            }
+            Acc::Bio(bio) => self.bio = bio,
+        }
+    }
+}
+
+fn account() -> Harness<Account> {
+    let account = Account {
+        page: Page::Profile,
+        bio: String::new(),
+        shows: 0,
+        beta: false,
+    };
+    let mut ui = Harness::build(account, (360.0, 300.0), |_| {});
+    ui.frame();
+    ui
+}
+
+#[test]
+fn tabs_switch_by_press_or_by_label_and_keep_their_panels() {
+    let mut ui = account();
+    ui.run("press tabs/notes").unwrap();
+    assert_eq!(ui.screen().page, Page::Notes);
+    ui.run("choose tabs Profile").unwrap();
+    assert_eq!(ui.screen().page, Page::Profile);
+    assert_eq!(ui.screen().shows, 2);
+    let _ = ui.run("press tabs/profile");
+    assert_eq!(
+        ui.screen().shows,
+        2,
+        "the tab already shown asks for nothing"
+    );
+    let error = ui.run("choose tabs About").unwrap_err();
+    assert!(error.to_string().contains("no tab \"About\""), "{error}");
+    rndr_kit::update::<Account, _>(ui.app().world_mut(), |a| a.beta = true);
+    ui.run("choose tabs About").unwrap();
+    assert_eq!(ui.screen().page, Page::About);
+    let world = ui.app().world();
+    assert!(rndr_kit::entity::<Account>(world, "tabs/about/version").is_some());
+    assert!(rndr_kit::problems::<Account>(world).is_empty());
+}
+
+#[test]
+fn a_text_area_takes_lines_and_follows_the_app() {
+    let mut ui = account();
+    ui.run(
+        "press tabs/notes\ntype tabs/notes/bio \"Hello\"\nkey enter\ntype tabs/notes/bio \"there\"",
+    )
+    .unwrap();
+    assert_eq!(ui.screen().bio, "Hello\nthere");
+    rndr_kit::update::<Account, _>(ui.app().world_mut(), |a| a.bio = "Reset".into());
+    ui.frame();
+    ui.run("expect tabs/notes/bio value=\"Reset\"").unwrap();
+    let world = ui.app().world();
+    let field = rndr_kit::entity::<Account>(world, "tabs/notes/bio").unwrap();
+    let rect = *world.get::<rndr_core::Rect>(field).unwrap();
+    assert!(rect.h > 30.0, "two lines tall at least: {rect:?}");
+}
+
+#[test]
+fn a_text_field_shows_its_edge_and_its_focus() {
+    let mut ui = Harness::build(Notes::default(), (320.0, 240.0), |_| {});
+    let chrome = |ui: &mut Harness<Notes>| {
+        let world = ui.app().world();
+        let field = rndr_kit::entity::<Notes>(world, "draft").unwrap();
+        let border = *world.get::<rndr_core::Border>(field).unwrap();
+        (border, world.get::<rndr_core::Color>(field).copied())
+    };
+    let (rest, fill) = chrome(&mut ui);
+    assert_eq!(rest.width, 1.0);
+    assert!(
+        fill.is_some_and(|c| c.a > 0.0 && c.a < 0.2),
+        "a faint fill: {fill:?}"
+    );
+    ui.run("type draft \"x\"").unwrap();
+    let (focused, _) = chrome(&mut ui);
+    assert_eq!(focused.width, 2.0, "the focus colour, thicker");
+    assert_ne!(focused.color, rest.color);
+}
+
+struct Trash {
+    items: Vec<&'static str>,
+    asking: bool,
+    deleted: Option<&'static str>,
+    closes: usize,
+}
+
+#[derive(Clone)]
+enum Bin {
+    Ask,
+    Cancel,
+    Delete,
+    Restore,
+    Gone,
+}
+
+impl UiConsumer for Trash {
+    type Action = Bin;
+
+    #[view]
+    fn view(&self) -> View<Bin> {
+        Column {
+            gap: 8,
+            height: Fill,
+            delete: Button("Delete first", on_press = Ask),
+            ask: if self.asking {
+                Dialog {
+                    title: "Delete {self.items[0]}?",
+                    on_close: Cancel,
+                    why: Text("It goes for good."),
+                    buttons: Row {
+                        gap: 8,
+                        cancel: Button("Cancel", on_press = Cancel),
+                        confirm: Button("Delete", variant = Primary, on_press = Delete),
+                    },
+                }
+            },
+            toast: if let Some(item) = self.deleted {
+                Toast(
+                    "Deleted {item}",
+                    undo = "Undo",
+                    seconds = 3,
+                    on_undo = Restore,
+                    on_close = Gone,
+                )
+            },
+        }
+    }
+
+    fn handle(&mut self, action: Bin, _: &mut Cx<Self>) {
+        match action {
+            Bin::Ask => self.asking = true,
+            Bin::Cancel => self.asking = false,
+            Bin::Delete => {
+                self.asking = false;
+                self.deleted = Some(self.items.remove(0));
+            }
+            Bin::Restore => self.items.insert(0, self.deleted.take().unwrap()),
+            Bin::Gone => {
+                self.closes += 1;
+                self.deleted = None;
+            }
+        }
+    }
+}
+
+fn trash() -> Harness<Trash> {
+    let trash = Trash {
+        items: vec!["a.txt", "b.txt"],
+        asking: false,
+        deleted: None,
+        closes: 0,
+    };
+    Harness::build(trash, (360.0, 300.0), |_| {})
+}
+
+#[test]
+fn a_dialog_opens_from_the_view_and_escape_closes_it() {
+    let mut ui = trash();
+    ui.run("press delete").unwrap();
+    let world = ui.app().world();
+    let dialog = rndr_kit::entity::<Trash>(world, "ask").unwrap();
+    assert!(!world.has::<rndr_core::Hidden>(dialog), "open");
+    let heading = rndr_kit::entity::<Trash>(world, "ask/title").unwrap();
+    let text = world
+        .get::<rndr_core::Label>(heading)
+        .map(|l| l.text.clone());
+    assert_eq!(
+        text.as_deref(),
+        Some("Delete a.txt?"),
+        "the title is its heading"
+    );
+    ui.run("expect ask \"Delete a.txt?\"").unwrap();
+    ui.run("key escape").unwrap();
+    assert!(!ui.screen().asking, "escape sent on_close");
+    let world = ui.app().world();
+    assert!(!world.is_alive(dialog), "taken out of the view, it is gone");
+    ui.run("press delete\npress ask/buttons/confirm").unwrap();
+    assert_eq!(ui.screen().items, ["b.txt"]);
+    assert!(rndr_kit::problems::<Trash>(ui.app().world()).is_empty());
+}
+
+struct Locked;
+
+impl UiConsumer for Locked {
+    type Action = ();
+
+    #[view]
+    fn view(&self) -> View<()> {
+        Column {
+            ask: Dialog {
+                title: "Must answer",
+                ok: Button("OK"),
+            },
+        }
+    }
+
+    fn handle(&mut self, _: (), _: &mut Cx<Self>) {}
+}
+
+#[test]
+fn a_dialog_without_on_close_stays_while_the_view_has_it() {
+    let mut ui = Harness::build(Locked, (300.0, 200.0), |_| {});
+    ui.run("key escape").unwrap();
+    ui.frame();
+    let world = ui.app().world();
+    let dialog = rndr_kit::entity::<Locked>(world, "ask").unwrap();
+    assert!(!world.has::<rndr_core::Hidden>(dialog), "still open");
+}
+
+struct Print {
+    copies: f64,
+}
+
+impl UiConsumer for Print {
+    type Action = f64;
+
+    #[view]
+    fn view(&self) -> View<f64> {
+        Column {
+            copies: NumberField(
+                "Copies",
+                value = self.copies,
+                min = 1,
+                max = 20,
+                on_change = |n| n,
+            ),
+        }
+    }
+
+    fn handle(&mut self, copies: f64, _: &mut Cx<Self>) {
+        self.copies = copies;
+    }
+}
+
+#[test]
+fn a_number_field_steps_and_clamps() {
+    let mut ui = Harness::build(Print { copies: 1.0 }, (300.0, 200.0), |_| {});
+    ui.run("set copies 5").unwrap();
+    assert_eq!(ui.screen().copies, 5.0);
+    let field = rndr_kit::entity::<Print>(ui.app().world(), "copies").unwrap();
+    rndr_core::request_focus(ui.app().world_mut(), field);
+    ui.run("key up").unwrap();
+    assert_eq!(ui.screen().copies, 6.0, "the arrow steps it");
+    ui.run("set copies 50").unwrap();
+    assert_eq!(ui.screen().copies, 20.0, "clamped");
+    ui.run("expect copies value=20").unwrap();
+}
+
+struct Files {
+    by_name: bool,
+    archived: usize,
+    deleted: usize,
+    recent: Vec<&'static str>,
+    opened: Option<&'static str>,
+    locked: bool,
+    tips: bool,
+}
+
+#[derive(Clone)]
+enum File {
+    Sort(bool),
+    Archive,
+    Delete,
+    Open(&'static str),
+    Tips,
+}
+
+impl UiConsumer for Files {
+    type Action = File;
+
+    #[view]
+    fn view(&self) -> View<File> {
+        Row {
+            gap: 8,
+            actions: Menu {
+                label: "Actions",
+                tooltip: "What to do with the file",
+                heading: Text("Sort"),
+                name: MenuItem("By name", checked = self.by_name, on_pick = Sort(true)),
+                date: MenuItem("By date", checked = !self.by_name, on_pick = Sort(false)),
+                line: Divider,
+                recent: Menu {
+                    label: "Open recent",
+                    files: for file in &self.recent {
+                        MenuItem(*file, key = *file, on_pick = Open(file))
+                    },
+                },
+                archive: MenuItem("Archive", enabled = !self.locked, on_pick = Archive),
+                delete: MenuItem("Delete", shortcut = "Del", danger = true, on_pick = Delete),
+            },
+            help: if self.tips {
+                Button("Help", tooltip = "Open the guide", on_press = Tips)
+            } else {
+                Button("Help", on_press = Tips)
+            },
+        }
+    }
+
+    fn handle(&mut self, action: File, _: &mut Cx<Self>) {
+        match action {
+            File::Sort(by_name) => self.by_name = by_name,
+            File::Archive => self.archived += 1,
+            File::Delete => self.deleted += 1,
+            File::Open(file) => self.opened = Some(file),
+            File::Tips => self.tips = !self.tips,
+        }
+    }
+}
+
+fn files(locked: bool) -> Harness<Files> {
+    let files = Files {
+        by_name: true,
+        archived: 0,
+        deleted: 0,
+        recent: vec!["a.txt", "b.txt"],
+        opened: None,
+        locked,
+        tips: true,
+    };
+    Harness::build(files, (420.0, 320.0), |_| {})
+}
+
+#[test]
+fn a_menu_opens_from_its_button_and_sends_what_is_picked() {
+    let mut ui = files(false);
+    ui.run("press actions/delete").unwrap();
+    assert_eq!(ui.screen().deleted, 1);
+    ui.run("press actions/date").unwrap();
+    assert!(!ui.screen().by_name);
+    ui.run("press actions/recent/files/b.txt").unwrap();
+    assert_eq!(ui.screen().opened, Some("b.txt"), "through a submenu");
+
+    ui.run("press actions/archive").unwrap();
+    assert_eq!(ui.screen().archived, 1);
+
+    let mut ui = files(true);
+    let err = ui.run("press actions/archive").unwrap_err().to_string();
+    assert!(err.contains("disabled"), "{err}");
+    assert_eq!(ui.screen().archived, 0);
+}
+
+#[test]
+fn a_tooltip_describes_its_button_until_the_view_drops_it() {
+    fn tips(ui: &mut Harness<Files>) -> usize {
+        let world = ui.app().world();
+        world
+            .entities_with::<rndr_core::Semantics>()
+            .into_iter()
+            .filter(|e| {
+                world
+                    .get::<rndr_core::Semantics>(*e)
+                    .unwrap()
+                    .name
+                    .as_deref()
+                    == Some("Open the guide")
+            })
+            .count()
+    }
+    let mut ui = files(false);
+    assert_eq!(tips(&mut ui), 1, "the tooltip is in the accessibility tree");
+    ui.run("press help").unwrap();
+    assert_eq!(tips(&mut ui), 0, "and leaves with the prop");
+    ui.run("press help").unwrap();
+    assert_eq!(tips(&mut ui), 1);
+    ui.run("expect help tooltip=\"Open the guide\"").unwrap();
+}
+
+struct Board {
+    cards: Vec<u32>,
+    log: Vec<String>,
+    frozen: bool,
+}
+
+#[derive(Clone)]
+enum Card {
+    Open(u32),
+    Remove(u32),
+    Add,
+    Freeze,
+}
+
+impl UiConsumer for Board {
+    type Action = Card;
+
+    #[view]
+    fn view(&self) -> View<Card> {
+        Column {
+            gap: 8,
+            padding: 16,
+            height: Fill,
+            cards: for id in &self.cards {
+                Row {
+                    key: *id,
+                    padding: 8,
+                    name: Text("Card {id}"),
+                    open: Button("Open", on_press = Open(*id)),
+                    menu: ContextMenu {
+                        enabled: !self.frozen,
+                        open: MenuItem("Open", on_pick = Open(*id)),
+                        remove: MenuItem("Remove", danger = true, on_pick = Remove(*id)),
+                    },
+                }
+            },
+            freeze: Button("Freeze", on_press = Freeze),
+            menu: if !self.cards.is_empty() {
+                ContextMenu {
+                    add: MenuItem("Add a card", on_pick = Add),
+                }
+            },
+        }
+    }
+
+    fn handle(&mut self, action: Card, _: &mut Cx<Self>) {
+        let line = match action {
+            Card::Open(id) => format!("open {id}"),
+            Card::Remove(id) => {
+                self.cards.retain(|c| *c != id);
+                format!("remove {id}")
+            }
+            Card::Add => {
+                let next = self.cards.iter().max().map_or(1, |m| m + 1);
+                self.cards.push(next);
+                format!("add {next}")
+            }
+            Card::Freeze => {
+                self.frozen = !self.frozen;
+                "freeze".into()
+            }
+        };
+        self.log.push(line);
+    }
+}
+
+fn board() -> Harness<Board> {
+    let board = Board {
+        cards: vec![1, 2],
+        log: Vec::new(),
+        frozen: false,
+    };
+    Harness::build(board, (360.0, 300.0), |_| {})
+}
+
+#[test]
+fn a_context_menu_opens_on_its_container_and_the_nearest_wins() {
+    let mut ui = board();
+    ui.run("press cards/2/menu/remove").unwrap();
+    assert_eq!(
+        ui.screen().log,
+        ["remove 2"],
+        "only what was picked, not a release"
+    );
+    ui.run("press menu/add").unwrap();
+    assert_eq!(ui.screen().log, ["remove 2", "add 2"]);
+
+    // A disabled one lets the one around it answer.
+    ui.run("press freeze").unwrap();
+    let row = rndr_kit::entity::<Board>(ui.app().world(), "cards/1").unwrap();
+    assert!(!ui.app().world().has::<rndr_core::ContextTarget>(row));
+    let err = ui.run("press cards/1/menu/open").unwrap_err().to_string();
+    assert!(err.contains("disabled"), "{err}");
+}
+
+#[test]
+fn shift_f10_opens_the_context_menu_around_focus() {
+    let mut ui = board();
+    let open = rndr_kit::entity::<Board>(ui.app().world(), "cards/1/open").unwrap();
+    rndr_core::request_focus(ui.app().world_mut(), open);
+    ui.run("key shift+f10").unwrap();
+    let world = ui.app().world();
+    let row = rndr_kit::entity::<Board>(world, "cards/1").unwrap();
+    let menus: Vec<_> = world
+        .entities_with::<rndr_core::AnchoredPopup>()
+        .into_iter()
+        .filter(|m| world.get::<rndr_core::AnchoredPopup>(*m).unwrap().anchor == row)
+        .filter(|m| rndr_ui::menu::MenuHandle { root: *m }.is_open(world))
+        .collect();
+    assert_eq!(menus.len(), 1, "the row's menu, not the board's");
+}
+
+#[test]
+fn a_container_stops_answering_when_its_context_menu_goes() {
+    let mut ui = board();
+    let root = rndr_kit::entity::<Board>(ui.app().world(), "").unwrap();
+    assert!(ui.app().world().has::<rndr_core::ContextTarget>(root));
+    ui.run("press cards/1/menu/remove").unwrap();
+    ui.run("press cards/2/menu/remove").unwrap();
+    assert!(ui.screen().cards.is_empty());
+    assert!(!ui.app().world().has::<rndr_core::ContextTarget>(root));
+}
+
+struct Editor {
+    saved: usize,
+    searched: usize,
+    wrapped: bool,
+    dirty: bool,
+    searching: bool,
+    log: Vec<&'static str>,
+}
+
+#[derive(Clone)]
+enum Ed {
+    Save,
+    Search,
+    Wrap,
+    Dirty,
+}
+
+impl UiConsumer for Editor {
+    type Action = Ed;
+
+    #[view]
+    fn view(&self) -> View<Ed> {
+        Column {
+            bar: Row {
+                save: Button(
+                    "Save",
+                    keys = "Mod+S",
+                    enabled = self.dirty,
+                    on_press = Save,
+                ),
+                view: Menu {
+                    label: "View",
+                    wrap: MenuItem(
+                        "Wrap lines",
+                        keys = "Alt+Z",
+                        checked = self.wrapped,
+                        on_pick = Wrap,
+                    ),
+                },
+                edit: Button("Edit", on_press = Dirty),
+            },
+            search: if self.searching {
+                Shortcut("Mod+K Mod+F", on_press = Search)
+            },
+            twice: Shortcut("Mod+S", on_press = Search),
+            typing: Shortcut("k", on_press = Search),
+        }
+    }
+
+    fn handle(&mut self, action: Ed, _: &mut Cx<Self>) {
+        match action {
+            Ed::Save => {
+                self.saved += 1;
+                self.dirty = false;
+                self.log.push("save");
+            }
+            Ed::Search => {
+                self.searched += 1;
+                self.log.push("search");
+            }
+            Ed::Wrap => self.wrapped = !self.wrapped,
+            Ed::Dirty => self.dirty = true,
+        }
+    }
+}
+
+fn editor(searching: bool) -> Harness<Editor> {
+    let editor = Editor {
+        saved: 0,
+        searched: 0,
+        wrapped: false,
+        dirty: false,
+        searching,
+        log: Vec::new(),
+    };
+    Harness::build(editor, (420.0, 240.0), |_| {})
+}
+
+#[test]
+fn keys_press_what_they_are_on_while_it_is_enabled() {
+    let mut ui = editor(false);
+    ui.run("key mod+s").unwrap();
+    assert_eq!(
+        ui.screen().saved,
+        0,
+        "Save is disabled while nothing changed"
+    );
+    assert_eq!(
+        ui.screen().log,
+        ["search"],
+        "so the other Mod+S has the keys"
+    );
+    ui.run("press bar/edit").unwrap();
+    let tree = ui.tree();
+    assert!(
+        tree.contains("! twice: IdentityConflict"),
+        "both are enabled now: {tree}"
+    );
+    ui.run("key mod+s").unwrap();
+    assert_eq!(
+        ui.screen().saved,
+        1,
+        "the first enabled one in the view wins"
+    );
+    assert_eq!(ui.screen().log, ["search", "save"]);
+
+    ui.run("key alt+z").unwrap();
+    assert!(
+        ui.screen().wrapped,
+        "a menu item's keys pick it with the menu closed"
+    );
+
+    let tree = ui.tree();
+    assert!(
+        !tree.contains("IdentityConflict"),
+        "Save is disabled again: {tree}"
+    );
+    assert!(
+        tree.contains("! typing: InvalidProps"),
+        "a bare letter: {tree}"
+    );
+}
+
+#[test]
+fn a_menu_item_shows_its_keys_as_the_platform_writes_them() {
+    let mut ui = editor(false);
+    ui.run("press bar/view").unwrap();
+    let world = ui.app().world();
+    let shown: Vec<String> = world
+        .entities_with::<rndr_core::Label>()
+        .into_iter()
+        .map(|e| world.get::<rndr_core::Label>(e).unwrap().text.clone())
+        .collect();
+    let expected = if rndr_core::platform_of(world).primary_is_super() {
+        "⌥Z"
+    } else {
+        "Alt+Z"
+    };
+    assert!(shown.iter().any(|t| t == expected), "{shown:?}");
+}
+
+#[test]
+fn a_chord_fires_and_a_shortcut_leaves_with_the_view() {
+    let mut ui = editor(true);
+    ui.run("key mod+k\nkey mod+f").unwrap();
+    assert_eq!(ui.screen().searched, 1);
+    let view = ui.screen().view();
+    assert!(matches!(view.shortcut("Mod+K Mod+F"), Some(Ed::Search)));
+    assert!(
+        matches!(view.shortcut("Mod+S"), Some(Ed::Search)),
+        "Save is disabled, so the other Mod+S answers"
+    );
+
+    let mut ui = editor(false);
+    ui.run("key mod+k\nkey mod+f").unwrap();
+    assert_eq!(ui.screen().searched, 0);
+}
+
+struct Rows {
+    opened: usize,
+}
+
+impl UiConsumer for Rows {
+    type Action = ();
+
+    #[view]
+    fn view(&self) -> View<()> {
+        Column {
+            height: Fill,
+            list: List {
+                label: "Rows",
+                row_height: 40,
+                rows: for id in 0..3u32 {
+                    Row {
+                        key: id,
+                        open: Button("Open", keys = "Mod+O", on_press = ()),
+                    }
+                },
+            },
+        }
+    }
+
+    fn handle(&mut self, _: (), _: &mut Cx<Self>) {
+        self.opened += 1;
+    }
+}
+
+#[test]
+fn keys_in_a_list_row_are_a_problem_and_not_bound() {
+    let mut ui = Harness::build(Rows { opened: 0 }, (300.0, 200.0), |_| {});
+    ui.run("key mod+o").unwrap();
+    assert_eq!(ui.screen().opened, 0);
+    let tree = ui.tree();
+    assert!(tree.contains("! list/rows/0/open: InvalidProps"), "{tree}");
+}
+
+#[test]
+fn a_toast_sits_at_the_foot_and_undo_sends_undo_then_close() {
+    let mut ui = trash();
+    ui.run("press delete\npress ask/buttons/confirm").unwrap();
+    ui.run("expect toast \"Deleted a.txt\"").unwrap();
+    let world = ui.app().world();
+    let toast = rndr_kit::entity::<Trash>(world, "toast").unwrap();
+    let rect = *world.get::<rndr_core::Rect>(toast).unwrap();
+    assert!(
+        rect.y + rect.h > 250.0 && rect.y + rect.h <= 300.0,
+        "at the foot: {rect:?}"
+    );
+
+    ui.run("press toast/undo").unwrap();
+    assert_eq!(ui.screen().items, ["a.txt", "b.txt"]);
+    assert_eq!(ui.screen().closes, 1, "undo, then close");
+    ui.run("gone toast").unwrap();
+}
+
+#[test]
+fn a_toast_says_when_it_goes_by_itself() {
+    let mut ui = trash();
+    ui.run("press delete\npress ask/buttons/confirm").unwrap();
+    ui.run("wait 1000").unwrap();
+    assert_eq!(ui.screen().closes, 0);
+    ui.run("wait 2500").unwrap();
+    assert_eq!(ui.screen().closes, 1, "after three seconds");
+    assert_eq!(ui.screen().items, ["b.txt"]);
+
+    let mut ui = trash();
+    ui.run("press delete\npress ask/buttons/confirm\npress toast/dismiss")
+        .unwrap();
+    assert_eq!(ui.screen().closes, 1);
+}
+
+#[derive(Default)]
+struct Finder {
+    query: String,
+    hits: Vec<String>,
+    runs: usize,
+    found: Vec<String>,
+}
+
+#[derive(Clone)]
+enum Find {
+    Typed(String),
+    Run,
+    Found(String),
+    Stop,
+    Boom,
+}
+
+impl UiConsumer for Finder {
+    type Action = Find;
+
+    #[view]
+    fn view(&self) -> View<Find> {
+        let hits = self.hits.len();
+        Column {
+            query: TextField("Search", value = &self.query, on_change = Typed),
+            status: Text("{hits} hits"),
+            stop: Button("Stop", on_press = Stop),
+            boom: Button("Boom", on_press = Boom),
+        }
+    }
+
+    fn handle(&mut self, action: Find, cx: &mut Cx<Self>) {
+        match action {
+            Find::Typed(text) => {
+                self.query = text;
+                cx.after(Duration::from_millis(300), Find::Run)
+                    .key("search");
+            }
+            Find::Run => {
+                self.runs += 1;
+                let query = self.query.clone();
+                // A short query is slow, so a later one overtakes it.
+                let ms = if query.len() < 3 { 900 } else { 100 };
+                cx.spawn(async move {
+                    rndr_core::sleep(Duration::from_millis(ms)).await;
+                    Find::Found(query)
+                })
+                .key("search");
+            }
+            Find::Found(query) => {
+                self.hits = query.chars().map(String::from).collect();
+                self.found.push(query);
+            }
+            Find::Stop => cx.cancel("search"),
+            Find::Boom => {
+                cx.spawn(async {
+                    if true {
+                        panic!("a task that panics sends nothing");
+                    }
+                    Find::Stop
+                });
+            }
+        }
+    }
+}
+
+#[test]
+fn a_delay_with_a_key_starts_over_when_asked_again() {
+    let mut ui = Harness::new(Finder::default());
+    ui.run("type query a\nwait 100\ntype query b\nwait 100\ntype query c")
+        .unwrap();
+    assert_eq!(ui.screen().runs, 0, "still typing");
+    assert_eq!(ui.pending(), 1, "one delay, replaced twice");
+    ui.run("settle\nexpect status \"3 hits\"").unwrap();
+    assert_eq!(ui.screen().runs, 1);
+    assert_eq!(ui.screen().found, ["abc"]);
+}
+
+#[test]
+fn a_newer_task_with_the_same_key_drops_the_older_ones_result() {
+    let mut ui = Harness::new(Finder::default());
+    // "ab" searches for 900 ms; "abc" starts 400 ms in and takes 100 ms.
+    ui.run("type query ab\nwait 400\ntype query c").unwrap();
+    assert_eq!(ui.screen().runs, 1);
+    ui.run("settle").unwrap();
+    ui.wait(1500);
+    assert_eq!(ui.screen().runs, 2);
+    assert_eq!(ui.screen().found, ["abc"], "the slow reply never arrives");
+}
+
+#[test]
+fn cancel_drops_a_keyed_ask_and_a_panic_sends_nothing() {
+    let mut ui = Harness::new(Finder::default());
+    ui.run("type query xyz\npress stop").unwrap();
+    assert_eq!(ui.pending(), 0);
+    ui.wait(2000);
+    assert_eq!((ui.screen().runs, ui.screen().found.len()), (0, 0));
+
+    ui.run("press boom").unwrap();
+    ui.run("settle").unwrap();
+    assert!(ui.screen().found.is_empty());
+}
+
+#[test]
+fn handle_can_be_called_in_a_test_without_a_window() {
+    let mut finder = Finder::default();
+    let mut cx = Cx::new();
+    finder.handle(Find::Typed("ab".into()), &mut cx);
+    assert_eq!(finder.query, "ab");
+    assert_eq!(cx.len(), 1, "asked for the delay");
+}
+
+#[test]
+fn mounting_the_screen_again_cancels_what_it_asked_for() {
+    let mut ui = Harness::new(Finder::default());
+    ui.run("type query abc\nwait 400").unwrap();
+    assert_eq!(ui.pending(), 1, "the search is running");
+    let world = ui.app().world();
+    let status = rndr_kit::entity::<Finder>(world, "status").unwrap();
+    let column = world.get::<rndr_core::Parent>(status).unwrap().entity;
+    let root = world.get::<rndr_core::Parent>(column).unwrap().entity;
+    rndr_kit::mount(ui.app(), root, Finder::default());
+    assert_eq!(ui.pending(), 0);
+    ui.wait(1000);
+    assert!(ui.screen().found.is_empty(), "the old search never lands");
+}
+
+struct Loader {
+    items: Option<usize>,
+}
+
+impl UiConsumer for Loader {
+    type Action = usize;
+
+    #[view]
+    fn view(&self) -> View<usize> {
+        Column {
+            state: match self.items {
+                Some(n) => Text("{n} items"),
+                None => Spinner("Loading"),
+            },
+        }
+    }
+
+    fn start(&mut self, cx: &mut Cx<Self>) {
+        cx.spawn(async {
+            rndr_core::sleep(Duration::from_millis(250)).await;
+            3
+        });
+    }
+
+    fn handle(&mut self, items: usize, _: &mut Cx<Self>) {
+        self.items = Some(items);
+    }
+}
+
+#[test]
+fn start_asks_once_when_the_screen_is_mounted() {
+    let mut ui = Harness::new(Loader { items: None });
+    assert_eq!(ui.pending(), 1);
+    assert!(ui.tree().contains("Spinner"), "{}", ui.tree());
+    ui.run("settle\nexpect state \"3 items\"").unwrap();
+    ui.wait(1000);
+    assert_eq!(ui.pending(), 0, "start ran once");
+}
+
+#[derive(Default)]
+struct Jot {
+    draft: String,
+    notes: Vec<String>,
+    renaming: bool,
+}
+
+#[derive(Clone)]
+enum Note {
+    Draft(String),
+    Add,
+    Copy(usize),
+    Paste,
+    Pasted(String),
+    Rename,
+    Lost,
+    Text,
+    Done,
+    Both,
+}
+
+impl UiConsumer for Jot {
+    type Action = Note;
+
+    #[view]
+    fn view(&self) -> View<Note> {
+        Column {
+            title: Text("Jot"),
+            draft: TextField("Note", value = &self.draft, on_change = Draft),
+            tools: Row {
+                add: Button("Add", on_press = Add),
+                paste: Button("Paste", on_press = Paste),
+                rename: Button("Rename", on_press = Rename),
+                lost: Button("Lost", on_press = Lost),
+                text: Button("Text", on_press = Text),
+                done: Button("Done", on_press = Done),
+                both: Button("Both", on_press = Both),
+            },
+            name: if self.renaming {
+                TextField("Name", value = "", on_change = Draft)
+            },
+            notes: for (i, note) in self.notes.iter().enumerate() {
+                Row {
+                    key: i,
+                    text: Text(note),
+                    copy: Button("Copy", on_press = Copy(i)),
+                }
+            },
+        }
+    }
+
+    fn start(&mut self, cx: &mut Cx<Self>) {
+        cx.focus("draft");
+    }
+
+    fn handle(&mut self, action: Note, cx: &mut Cx<Self>) {
+        match action {
+            Note::Draft(text) => self.draft = text,
+            Note::Add => {
+                self.notes.push(std::mem::take(&mut self.draft));
+                cx.focus("draft");
+            }
+            Note::Copy(i) => cx.copy(self.notes[i].clone()),
+            Note::Paste => cx.paste(Note::Pasted),
+            Note::Pasted(text) => self.draft.push_str(&text),
+            Note::Rename => {
+                self.renaming = true;
+                cx.focus("name");
+            }
+            Note::Lost => cx.focus("nowhere"),
+            Note::Text => cx.focus("title"),
+            Note::Done => cx.unfocus(),
+            Note::Both => {
+                cx.focus("draft");
+                cx.unfocus();
+            }
+        }
+    }
+}
+
+#[test]
+fn focus_goes_where_handle_asks_once_the_view_is_on_screen() {
+    let mut ui = Harness::new(Jot::default());
+    ui.run("expect focus draft").unwrap();
+    ui.run("type draft milk\npress tools/add\nexpect focus draft")
+        .unwrap();
+    assert_eq!(ui.screen().notes, ["milk"]);
+    // `name` only exists in the view this same handle produces.
+    ui.run("press tools/rename\nexpect focus name").unwrap();
+}
+
+#[test]
+fn focus_on_nothing_or_on_text_is_a_problem() {
+    let mut ui = Harness::new(Jot::default());
+    ui.run("press tools/lost").unwrap();
+    assert!(ui.tree().contains("! nowhere: Stale"), "{}", ui.tree());
+    ui.run("press tools/text").unwrap();
+    assert!(ui.tree().contains("! title: InvalidProps"), "{}", ui.tree());
+    assert_eq!(
+        ui.focused().as_deref(),
+        Some("tools/text"),
+        "focus stays put"
+    );
+}
+
+#[test]
+fn copy_writes_the_clipboard_and_paste_reads_it_on_the_next_frame() {
+    let mut ui = Harness::new(Jot::default());
+    ui.run("type draft milk\npress tools/add\npress notes/0/copy")
+        .unwrap();
+    ui.run("expect clipboard milk").unwrap();
+    let world = ui.app().world();
+    assert!(
+        world.resource::<rndr_core::Clipboard>().unwrap().dirty,
+        "for the runner to push"
+    );
+
+    ui.run("clipboard \" and eggs\"\npress tools/paste")
+        .unwrap();
+    ui.frame();
+    assert_eq!(ui.screen().draft, " and eggs");
+    assert_eq!(ui.pending(), 0);
+}
+
+#[derive(Default)]
+struct Tail {
+    lines: Vec<String>,
+    done: usize,
+}
+
+#[derive(Clone)]
+enum Feed {
+    Three,
+    Burst,
+    Slow(&'static str),
+    Crash,
+    Line(String),
+    Done,
+}
+
+impl UiConsumer for Tail {
+    type Action = Feed;
+
+    #[view]
+    fn view(&self) -> View<Feed> {
+        let count = self.lines.len();
+        Column {
+            count: Text("{count} lines"),
+            three: Button("Three", on_press = Three),
+            burst: Button("Burst", on_press = Burst),
+            a: Button("A", on_press = Slow("a")),
+            b: Button("B", on_press = Slow("b")),
+            crash: Button("Crash", on_press = Crash),
+        }
+    }
+
+    fn handle(&mut self, action: Feed, cx: &mut Cx<Self>) {
+        match action {
+            Feed::Three => {
+                cx.stream(|tx| async move {
+                    for n in 1..=3 {
+                        tx.send(Feed::Line(n.to_string())).await.unwrap();
+                        rndr_core::sleep(Duration::from_millis(50)).await;
+                    }
+                    tx.send(Feed::Done).await.unwrap();
+                });
+            }
+            Feed::Burst => {
+                cx.stream(|tx| async move {
+                    for n in 0..500 {
+                        tx.send(Feed::Line(n.to_string())).await.unwrap();
+                    }
+                });
+            }
+            Feed::Slow(name) => {
+                cx.stream(move |tx| async move {
+                    for n in 0.. {
+                        let line = format!("{name}{n}");
+                        if tx.send(Feed::Line(line)).await.is_err() {
+                            return;
+                        }
+                        rndr_core::sleep(Duration::from_millis(100)).await;
+                    }
+                })
+                .key("slow");
+            }
+            Feed::Crash => {
+                cx.stream(|tx| async move {
+                    tx.send(Feed::Line("before".into())).await.unwrap();
+                    rndr_core::sleep(Duration::from_millis(50)).await;
+                    panic!("a stream that panics just ends");
+                });
+            }
+            Feed::Line(line) => self.lines.push(line),
+            Feed::Done => self.done += 1,
+        }
+    }
+}
+
+#[test]
+fn a_stream_sends_in_order_and_ends_when_its_work_returns() {
+    let mut ui = Harness::new(Tail::default());
+    ui.run("press three").unwrap();
+    assert_eq!(ui.pending(), 1);
+    ui.run("settle\nexpect count \"3 lines\"").unwrap();
+    assert_eq!(ui.screen().lines, ["1", "2", "3"]);
+    assert_eq!(ui.screen().done, 1);
+    assert_eq!(ui.pending(), 0);
+}
+
+#[test]
+fn a_burst_bigger_than_the_queue_waits_for_the_ui_and_loses_nothing() {
+    let mut ui = Harness::new(Tail::default());
+    ui.run("press burst\nsettle").unwrap();
+    let want: Vec<String> = (0..500).map(|n| n.to_string()).collect();
+    assert_eq!(ui.screen().lines, want);
+}
+
+#[test]
+fn a_stream_with_a_key_stops_when_the_next_one_starts() {
+    let mut ui = Harness::new(Tail::default());
+    ui.run("press a\nwait 250\npress b\nwait 250").unwrap();
+    assert_eq!(ui.pending(), 1, "only b runs");
+    let lines = &ui.screen().lines;
+    let first_b = lines.iter().position(|l| l.starts_with('b')).unwrap();
+    assert!(first_b >= 2, "a ran for a while: {lines:?}");
+    assert!(
+        lines[first_b..].iter().all(|l| l.starts_with('b')),
+        "nothing from a after b started: {lines:?}"
+    );
+}
+
+#[test]
+fn a_stream_that_panics_ends_and_keeps_what_it_sent() {
+    let mut ui = Harness::new(Tail::default());
+    ui.run("press crash\nsettle").unwrap();
+    assert_eq!(ui.screen().lines, ["before"]);
+    assert_eq!(ui.pending(), 0);
+}
+
+#[test]
+fn unfocus_leaves_nothing_focused_and_the_last_ask_wins() {
+    let mut ui = Harness::new(Jot::default());
+    ui.run("expect focus draft\npress tools/done").unwrap();
+    assert_eq!(ui.focused(), None);
+    ui.run("press tools/rename\nexpect focus name").unwrap();
+
+    ui.run("press tools/both").unwrap();
+    assert_eq!(ui.focused(), None, "unfocus came last");
 }

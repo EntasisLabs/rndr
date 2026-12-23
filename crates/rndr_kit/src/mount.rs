@@ -7,24 +7,36 @@
 //! own, so its draft, caret, IME and undo stay with core.
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use rndr_core::motion::{self, Anim, Curve, Easing, LayoutMotion, Transition};
 use rndr_core::{
-    children_of, replace_field_text, set_parent, CapturesKeys, Children, Entity, Focusable, Label,
-    Layout, Opacity, Placeholder, Radius, Semantics, Size, TextField as CoreField, TextOverflow,
-    TextStyle, World,
+    children_of, replace_field_text, set_parent, CapturesKeys, Children, ContextTarget, Entity,
+    Focusable, Label, Layout, Opacity, Placeholder, Platform, Radius, Semantics, Size,
+    TextField as CoreField, TextOverflow, TextStyle, World,
 };
 use rndr_ui::controls::{Button as UiButton, ButtonProps, HostIntent};
-use rndr_ui::desktop::Switch as UiSwitch;
-use rndr_ui::inputs::{NumberRange, Slider as UiSlider, SliderProps};
+use rndr_ui::desktop::{
+    ProgressBar, RadioGroup, SegmentedControl, Spinner as UiSpinner, Switch as UiSwitch,
+    TextArea as UiTextArea, TextAreaProps,
+};
+use rndr_ui::inputs::{
+    NumberField as UiNumber, NumberProps, NumberRange, Slider as UiSlider, SliderProps,
+    Toast as UiToast, ToastProps, Tooltip as UiTooltip, TooltipHandle,
+};
+use rndr_ui::menu::{MenuEntry, MenuItem as UiMenuItem};
+use rndr_ui::overlays::{Dialog as UiDialog, OverlayHandle};
 use rndr_ui::selection::{
     Checkbox as UiCheckbox, OptionId, SelectOption, SelectionProps, SingleSelect,
 };
-use rndr_ui::{Corner, Space, Typography, UiError, UiId, UiRecipe, UiStyle, UiTheme};
+use rndr_ui::tabs::{TabId, TabSpec, TabStrip, TabStripProps};
+use rndr_ui::{Corner, Space, Token, Typography, UiError, UiId, UiRecipe, UiStyle, UiTheme};
 
 use crate::element::{
-    Button, Checkbox, Choice, Element, Send, Slider, Stack, Switch, Text, TextField,
+    Button, Checkbox, Choice, ContextMenu, Element, Look, Menu, Send, Slider, Stack, Switch, Text,
+    TextField, Toast,
 };
+use crate::keys::Wanted;
 use crate::style::Style;
 use crate::tree::{Content, Key, View};
 
@@ -38,6 +50,7 @@ const GLIDE: Anim = Anim::new(Curve::tween(0.2, Easing::EaseInOut));
 const FIRST_ID: u64 = 0x6b69_7400_0000_0000;
 
 /// What an entity sends.
+#[derive(Clone)]
 pub(crate) enum Route<A> {
     Press(A),
     Field {
@@ -47,6 +60,23 @@ pub(crate) enum Route<A> {
     Check(Send<bool, A>),
     Slide(Send<f64, A>),
     Choose(Send<usize, Option<A>>),
+    List(crate::list::ListRoute<A>),
+    Tabs {
+        send: Send<usize, Option<A>>,
+        ids: Vec<TabId>,
+        shown: usize,
+    },
+    Dialog(Option<A>),
+    /// A toast: undo sends `undo` then `close`; any other going sends `close`.
+    Toast {
+        undo: Option<A>,
+        close: Option<A>,
+    },
+    /// A button that opens `entries`; a picked item sends `picks[id]`.
+    Menu {
+        entries: Rc<[MenuEntry]>,
+        picks: HashMap<u64, A>,
+    },
 }
 
 /// A widget that could not be mounted, and why.
@@ -68,6 +98,14 @@ pub(crate) struct Tree<A> {
     targets: HashMap<Entity, Entity>,
     pub problems: Vec<Problem>,
     mounted_once: bool,
+    /// Tooltips on screen, by the entity they describe.
+    tips: HashMap<Entity, TooltipHandle>,
+    /// Shortcuts the view asks for while it is being synced, by path.
+    wanted: Vec<(String, Wanted)>,
+    /// This tree's bindings in the world's keymap.
+    bound: Vec<String>,
+    /// A list row's tree, which binds no keys: every row would want them.
+    row: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -81,10 +119,25 @@ enum Kind {
     Scroll,
     Switch,
     Slider,
+    Number,
     Select,
+    Radio,
+    Segmented,
     Divider,
     Spacer,
     Image,
+    List,
+    Progress,
+    Spinner,
+    TextArea,
+    Tabs,
+    Tab,
+    Dialog,
+    Toast,
+    Menu,
+    ContextMenu,
+    Shortcut,
+    MenuItem,
 }
 
 struct Node {
@@ -110,6 +163,18 @@ impl<A> Tree<A> {
             targets: HashMap::new(),
             problems: Vec::new(),
             mounted_once: false,
+            tips: HashMap::new(),
+            wanted: Vec::new(),
+            bound: Vec::new(),
+            row: false,
+        }
+    }
+
+    /// The tree of one list row.
+    pub fn row() -> Self {
+        Self {
+            row: true,
+            ..Self::new()
         }
     }
 
@@ -122,22 +187,93 @@ impl<A> Tree<A> {
     pub fn entity(&self, path: &str) -> Option<Entity> {
         self.paths.get(path).copied()
     }
+}
 
+impl<A: Clone + 'static> Tree<A> {
     /// Make the screen under `parent` match `view`.
     pub fn sync(&mut self, world: &mut World, parent: Entity, view: View<A>) {
         self.routes.clear();
         self.paths.clear();
         self.problems.clear();
         let old = self.root.take();
+        let old_tips = std::mem::take(&mut self.tips);
         let mut path = String::new();
         // The parent is the app's; its other children keep their order.
         self.root = self.node(world, parent, old, view, &mut path, false);
         self.mounted_once = true;
+        for (target, tip) in old_tips {
+            if !self.tips.contains_key(&target) {
+                // Stale when its target went first, taking the tip along.
+                let _ = tip.detach(world);
+            }
+        }
+        self.bind_keys(world);
+    }
+
+    /// Put this sync's shortcuts in the keymap in place of the last ones.
+    fn bind_keys(&mut self, world: &mut World) {
+        let mut wanted = Vec::new();
+        for (path, want) in std::mem::take(&mut self.wanted) {
+            if wanted.iter().any(|w: &Wanted| w.strokes == want.strokes) {
+                // The first one keeps them.
+                self.problems.push(Problem {
+                    path,
+                    error: UiError::IdentityConflict,
+                });
+                continue;
+            }
+            wanted.push(want);
+        }
+        self.bound = crate::keys::install(world, &self.bound, wanted);
+    }
+
+    /// Ask for `keys` to press `entity`, or to pick `item` in its menu.
+    fn want_keys(&mut self, path: &str, keys: &str, entity: Entity, item: Option<u64>) {
+        match crate::keys::parse(keys) {
+            Ok(_) if self.row => self.problems.push(Problem {
+                path: path.to_string(),
+                error: UiError::InvalidProps,
+            }),
+            Ok(strokes) => self.wanted.push((
+                path.to_string(),
+                Wanted {
+                    strokes,
+                    entity,
+                    item,
+                },
+            )),
+            Err(_) => self.problems.push(Problem {
+                path: path.to_string(),
+                error: UiError::InvalidProps,
+            }),
+        }
     }
 
     /// Take everything off screen at once.
     pub fn clear(&mut self, world: &mut World) {
+        for (_, tip) in self.tips.drain() {
+            let _ = tip.detach(world);
+        }
+        self.wanted.clear();
+        self.bound = crate::keys::install(world, &self.bound, Vec::new());
         if let Some(root) = self.root.take() {
+            // Dialogs live outside the root's subtree.
+            let mut stack = vec![&root];
+            let mut dialogs = Vec::new();
+            while let Some(node) = stack.pop() {
+                if node.kind == Kind::Dialog {
+                    dialogs.push(node.entity);
+                }
+                for (_, slot) in &node.slots {
+                    match slot {
+                        Slot::One(n) => stack.push(n),
+                        Slot::Rows(rows) => stack.extend(rows.iter().map(|(_, n)| n)),
+                    }
+                }
+            }
+            for root in dialogs {
+                let _ = OverlayHandle { root }.destroy(world);
+            }
             rndr_core::despawn(world, root.entity);
         }
         self.routes.clear();
@@ -175,7 +311,7 @@ impl<A> Tree<A> {
                 self.stack(world, parent, old, kind, state, stack, path)
             }
             Element::Text(text) => self.text(world, parent, old, &mut style, text),
-            Element::Button(button) => self.button(world, parent, id, button),
+            Element::Button(button) => self.button(world, parent, id, button, path),
             Element::TextField(field) => self.field(world, parent, old, field),
             Element::Checkbox(check) => self.checkbox(world, parent, id, check),
             Element::Switch(switch) => self.switch(world, parent, old, id, switch),
@@ -184,6 +320,31 @@ impl<A> Tree<A> {
             Element::Divider => divider(world, parent, old),
             Element::Spacer(size) => spacer(world, parent, old, size),
             Element::Image(image) => image_view(world, parent, old, image),
+            Element::List(list) => self.list(world, parent, id, list, path),
+            Element::Progress(p) => {
+                ProgressBar::mount(world, parent, id, &p.label, p.value).map(|h| h.root)
+            }
+            Element::Spinner(p) => {
+                UiSpinner::mount(world, parent, id, &p.label, p.size).map(|h| h.root)
+            }
+            Element::TextArea(area) => self.text_area(world, parent, id, area),
+            Element::Tabs(tabs) => self.tabs(world, parent, id, &mut slots, tabs, path),
+            // A tab means something only among tabs.
+            Element::Tab(_) => Err(UiError::InvalidProps),
+            Element::Dialog(dialog) => self.dialog(world, parent, old, &mut slots, dialog, path),
+            Element::Toast(toast) => self.toast(world, parent, id, toast, path),
+            Element::Menu(menu) => self.menu(world, parent, id, menu, path),
+            Element::ContextMenu(menu) => self.context_menu(world, parent, old, menu, path),
+            Element::Shortcut(shortcut) => {
+                let entity = old.unwrap_or_else(|| point(world, parent));
+                if let Some(action) = shortcut.on_press.filter(|_| shortcut.enabled) {
+                    self.routes.insert(entity, Route::Press(action));
+                    self.want_keys(path, &shortcut.keys, entity, None);
+                }
+                Ok(entity)
+            }
+            // A menu item means something only in a menu.
+            Element::MenuItem(_) => Err(UiError::InvalidProps),
         };
         let (entity, target) = match mounted {
             Ok(entity) => (entity, self.targets.remove(&entity).unwrap_or(entity)),
@@ -379,6 +540,7 @@ impl<A> Tree<A> {
         parent: Entity,
         id: UiId,
         button: Button<A>,
+        path: &str,
     ) -> Result<Entity, UiError> {
         let mut props = ButtonProps::new(button.label, HostIntent::Command(id.0));
         props.variant = button.variant;
@@ -387,7 +549,148 @@ impl<A> Tree<A> {
         hug(world, entity);
         if let Some(action) = button.on_press.filter(|_| button.enabled) {
             self.routes.insert(entity, Route::Press(action));
+            if let Some(keys) = &button.keys {
+                self.want_keys(path, keys, entity, None);
+            }
         }
+        self.tip(world, entity, button.tooltip.as_deref())?;
+        Ok(entity)
+    }
+
+    /// Describe `target` with `text`. A tooltip not asked for again goes at
+    /// the end of [`Tree::sync`].
+    fn tip(
+        &mut self,
+        world: &mut World,
+        target: Entity,
+        text: Option<&str>,
+    ) -> Result<(), UiError> {
+        if let Some(text) = text {
+            let tip = UiTooltip::attach(world, target, text)?;
+            self.tips.insert(target, tip);
+        }
+        Ok(())
+    }
+
+    /// A menu on `parent`, which answers the secondary gesture. The node
+    /// itself is an empty point out of the parent's flow.
+    fn context_menu(
+        &mut self,
+        world: &mut World,
+        parent: Entity,
+        old: Option<Entity>,
+        menu: ContextMenu<A>,
+        path: &str,
+    ) -> Result<Entity, UiError> {
+        let mut picks = HashMap::new();
+        let mut keys = Vec::new();
+        let platform = rndr_core::platform_of(world);
+        let entries = menu_entries(&menu.slots, "", platform, &mut picks, &mut keys)?;
+        // Every row would want the same keys; a Shortcut binds them once.
+        for (at, _, _) in keys {
+            self.problems.push(Problem {
+                path: join(path, &at),
+                error: UiError::InvalidProps,
+            });
+        }
+        if entries.is_empty() || !world.is_alive(parent) {
+            return Err(UiError::InvalidProps);
+        }
+        let entity = old.unwrap_or_else(|| point(world, parent));
+        if menu.enabled {
+            world.insert(parent, ContextTarget);
+            let entries = entries.into();
+            self.routes.insert(parent, Route::Menu { entries, picks });
+        } else {
+            // So the one around it answers.
+            world.remove::<ContextTarget>(parent);
+        }
+        Ok(entity)
+    }
+
+    /// rndr_ui's toast over the foot of `parent`. Its buttons are at
+    /// `{path}/undo` and `{path}/dismiss`.
+    fn toast(
+        &mut self,
+        world: &mut World,
+        parent: Entity,
+        id: UiId,
+        toast: Toast<A>,
+        path: &str,
+    ) -> Result<Entity, UiError> {
+        if !(toast.seconds >= 0.0 && toast.seconds.is_finite()) {
+            return Err(UiError::InvalidProps);
+        }
+        let seconds = std::time::Duration::from_secs_f32(toast.seconds);
+        let mut props = ToastProps::timed(toast.message, seconds);
+        props.undo = toast.undo.clone();
+        let root = UiToast::mount(world, parent, id, props)?.root;
+        let inset = Space::X16.points();
+        world.insert(
+            root,
+            rndr_core::Absolute {
+                left: Some(inset),
+                right: Some(inset),
+                bottom: Some(inset),
+                top: None,
+            },
+        );
+        // Over what comes before it in the container.
+        world.insert(root, rndr_core::Layer(10));
+        let label = |e: &Entity| world.get::<Label>(*e).map(|l| l.text.clone());
+        for button in children_of(world, root) {
+            let name = match label(&button) {
+                Some(text) if Some(&text) == toast.undo.as_ref() => "undo",
+                Some(text) if text == "Dismiss" => "dismiss",
+                _ => continue,
+            };
+            if world.has::<Focusable>(button) {
+                self.paths.insert(format!("{path}/{name}"), button);
+            }
+        }
+        self.routes.insert(
+            root,
+            Route::Toast {
+                undo: toast.on_undo,
+                close: toast.on_close,
+            },
+        );
+        Ok(root)
+    }
+
+    /// A button that opens a menu built from `menu`'s entries.
+    fn menu(
+        &mut self,
+        world: &mut World,
+        parent: Entity,
+        id: UiId,
+        menu: Menu<A>,
+        path: &str,
+    ) -> Result<Entity, UiError> {
+        let mut picks = HashMap::new();
+        let mut keys = Vec::new();
+        let platform = rndr_core::platform_of(world);
+        // Ids come from paths inside the menu, so a menu in a list row gets
+        // the same ones wherever the row is.
+        let entries = menu_entries(&menu.slots, "", platform, &mut picks, &mut keys)?;
+        if menu.label.trim().is_empty() || entries.is_empty() {
+            return Err(UiError::InvalidProps);
+        }
+        let mut props = ButtonProps::new(menu.label, HostIntent::Command(id.0));
+        props.enabled = menu.enabled;
+        let entity = UiButton::mount(world, parent, id, props)?.root;
+        hug(world, entity);
+        if menu.enabled {
+            for (at, keys, id) in keys {
+                // Only what can be picked; the rest leaves its keys alone.
+                if picks.contains_key(&id) {
+                    self.want_keys(&join(path, &at), &keys, entity, Some(id));
+                }
+            }
+            let entries = entries.into();
+            self.routes.insert(entity, Route::Menu { entries, picks });
+        }
+        self.tip(world, entity, menu.tooltip.as_deref())?;
         Ok(entity)
     }
 
@@ -428,9 +731,11 @@ impl<A> Tree<A> {
                     padding: Some(Space::X8),
                     corner: Some(Corner::Control),
                     typography: Some(Typography::Label),
-                    ..UiStyle::foreground_backing()
+                    foreground: Some(Token::Text.into()),
+                    ..UiStyle::default()
                 }),
             ));
+            world.insert(entity, FieldChrome { focus: entity });
             set_parent(world, entity, parent);
             entity
         };
@@ -539,15 +844,48 @@ impl<A> Tree<A> {
         id: UiId,
         slider: Slider<A>,
     ) -> Result<Entity, UiError> {
-        let mut props = SliderProps::new(slider.label);
-        props.enabled = slider.enabled && slider.on_change.is_some();
-        props.range = NumberRange {
+        let range = NumberRange {
             min: slider.min,
             max: slider.max,
             step: slider.step,
             page: slider.step * 10.0,
         };
-        let entity = UiSlider::mount(world, parent, id, props, slider.value)?.root;
+        let enabled = slider.enabled && slider.on_change.is_some();
+        let entity = if slider.stepper {
+            let mut props = NumberProps::new(slider.label);
+            props.enabled = enabled;
+            props.range = range;
+            let handle = UiNumber::mount(world, parent, id, props, slider.value)?;
+            // Typing and set-value go to the spin button inside.
+            self.targets.insert(handle.root, handle.field);
+            // Framed like a text field: the row of −, the number and +.
+            if let Some(row) = world
+                .get::<rndr_core::Parent>(handle.field)
+                .map(|p| p.entity)
+            {
+                if !world.has::<FieldChrome>(row) {
+                    world.insert(
+                        row,
+                        FieldChrome {
+                            focus: handle.field,
+                        },
+                    );
+                    world.insert(
+                        row,
+                        UiRecipe(UiStyle {
+                            corner: Some(Corner::Control),
+                            ..UiStyle::default()
+                        }),
+                    );
+                }
+            }
+            handle.root
+        } else {
+            let mut props = SliderProps::new(slider.label);
+            props.enabled = enabled;
+            props.range = range;
+            UiSlider::mount(world, parent, id, props, slider.value)?.root
+        };
         if let Some(send) = slider.on_change.filter(|_| slider.enabled) {
             self.routes.insert(entity, Route::Slide(send));
         }
@@ -568,12 +906,22 @@ impl<A> Tree<A> {
             .map(|(index, label)| SelectOption::new(index, label))
             .collect();
         let selected = choice.selected.map(|index| OptionId(index as u64));
-        let entity = SingleSelect::mount(world, parent, id, props, &options, selected)?.root;
-        // Full width down a column, like a field. Along a row it would share
-        // the width with its siblings and cut its own text short.
-        if in_row(world, parent)? {
-            hug(world, entity);
-        }
+        let entity = match choice.look {
+            Look::Popup => {
+                let entity =
+                    SingleSelect::mount(world, parent, id, props, &options, selected)?.root;
+                // Full width down a column, like a field. Along a row it would
+                // share the width with its siblings and cut its own text short.
+                if in_row(world, parent)? {
+                    hug(world, entity);
+                }
+                entity
+            }
+            Look::Radio => RadioGroup::mount(world, parent, id, props, &options, selected)?.root,
+            Look::Segmented => {
+                SegmentedControl::mount(world, parent, id, props, &options, selected)?.root
+            }
+        };
         if let Some(send) = choice.on_change.filter(|_| choice.enabled) {
             self.routes.insert(entity, Route::Choose(send));
         }
@@ -582,8 +930,9 @@ impl<A> Tree<A> {
 }
 
 /// Core shares a row's leftover width evenly among the children that fill
-/// it, and text fills by default. A filling spacer is meant to take all of
-/// it, so while a row has one its text is only as wide as it reads.
+/// it, and text, check boxes and switches fill by default. A filling spacer
+/// is meant to take all of it, so while a row has one those are only as wide
+/// as they read.
 fn give_room_to_spacers(world: &mut World, slots: &[(&'static str, Slot)]) {
     let mut all: Vec<&Node> = Vec::new();
     for (_, slot) in slots {
@@ -598,12 +947,358 @@ fn give_room_to_spacers(world: &mut World, slots: &[(&'static str, Slot)]) {
                 .get::<Layout>(n.entity)
                 .is_some_and(|l| l.width == Size::Fill)
     });
-    for node in all.iter().filter(|n| n.kind == Kind::Text) {
-        if let Some(layout) = world.get_mut::<Layout>(node.entity) {
-            layout.width = if spacer { Size::Hug } else { Size::Fill };
+    let readable = |kind| matches!(kind, Kind::Text | Kind::Checkbox | Kind::Switch);
+    for node in all.iter().filter(|n| readable(n.kind)) {
+        if spacer {
+            hug_text(world, node.entity);
+            world.insert(node.entity, Hugged);
+        } else if world.remove::<Hugged>(node.entity).is_some() {
+            if let Some(layout) = world.get_mut::<Layout>(node.entity) {
+                layout.width = Size::Fill;
+            }
         }
     }
 }
+
+/// Size `entity` and the text in it to what they read, leaving any other
+/// parts, such as a check box's box, as their widget drew them.
+fn hug_text(world: &mut World, entity: Entity) {
+    if let Some(layout) = world.get_mut::<Layout>(entity) {
+        layout.width = Size::Hug;
+    }
+    let mut stack = children_of(world, entity);
+    while let Some(child) = stack.pop() {
+        if world.has::<Label>(child)
+            && !world.get::<Label>(child).is_some_and(|l| l.text.is_empty())
+        {
+            if let Some(layout) = world.get_mut::<Layout>(child) {
+                layout.width = Size::Hug;
+            }
+            if let Some(label) = world.get_mut::<Label>(child) {
+                label.overflow = TextOverflow::Visible;
+            }
+        }
+        stack.extend(children_of(world, child));
+    }
+}
+
+/// Hugged for a spacer, and to fill again when the spacer goes.
+#[derive(Clone, Copy)]
+struct Hugged;
+impl rndr_core::Component for Hugged {}
+
+impl<A: Clone + 'static> Tree<A> {
+    /// rndr_ui's virtual list, told which rows exist. It realizes the ones in
+    /// view during layout, through [`crate::list::compose`].
+    fn list(
+        &mut self,
+        world: &mut World,
+        parent: Entity,
+        id: UiId,
+        list: crate::element::List<A>,
+        path: &str,
+    ) -> Result<Entity, UiError> {
+        use crate::list::{item_id, items, ListRoute, ListState, Lists};
+        use rndr_ui::collections::{ListView, ViewProps};
+
+        let [slot] = <[_; 1]>::try_from(list.slots).map_err(|_| UiError::InvalidProps)?;
+        let Content::Rows(rows) = slot.content else {
+            return Err(UiError::InvalidProps);
+        };
+        let rows_path = format!("{path}/{}", slot.name);
+        let mut described = Vec::new();
+        let mut by_id = HashMap::new();
+        for (key, view) in rows.list {
+            let id = item_id(&key);
+            if by_id.contains_key(&id) {
+                self.problems.push(Problem {
+                    path: format!("{rows_path}/{key}"),
+                    error: UiError::IdentityConflict,
+                });
+                continue;
+            }
+            described.push((key.clone(), id, crate::element::spoken(&view)));
+            by_id.insert(id, (key, view));
+        }
+
+        // A list already on screen keeps its realized rows; a new one waits
+        // for rndr_ui to hand back its root.
+        let mut lists = world
+            .local_mut::<Lists<A>>()
+            .map(std::mem::take)
+            .unwrap_or_default();
+        lists.states.retain(|root, _| world.is_alive(*root));
+        lists.generation += 1;
+        let mut state = ListState::new(rows_path, by_id, lists.generation);
+        let known = lists
+            .states
+            .keys()
+            .find(|root| {
+                world.get::<rndr_core::Parent>(**root).map(|p| p.entity) == Some(parent)
+                    && world.get::<UiKeyOf>(**root).is_some_and(|k| k.0 == id)
+            })
+            .copied();
+        match known {
+            Some(root) => {
+                let old = lists.states.remove(&root).expect("found above");
+                state.realized = old.realized;
+                lists.states.insert(root, state);
+            }
+            None => lists.pending = Some((parent, state)),
+        }
+        world.insert_local(lists);
+
+        let mut props = ViewProps::new(list.label);
+        props.empty = list.empty;
+        let mounted = ListView::mount_virtual(
+            world,
+            parent,
+            id,
+            props,
+            &items(&described),
+            list.row_height,
+            crate::list::compose::<A>,
+        );
+        // A list that realized no row yet is still waiting for its root.
+        let pending = world
+            .local_mut::<Lists<A>>()
+            .and_then(|lists| lists.pending.take());
+        let handle = mounted?;
+        let root = handle.root;
+        if let Some((_, state)) = pending {
+            if let Some(lists) = world.local_mut::<Lists<A>>() {
+                lists.states.insert(root, state);
+            }
+        }
+        world.insert(root, UiKeyOf(id));
+        if let Some(layout) = world.get_mut::<Layout>(root) {
+            layout.width = list.width;
+            layout.height = list.height;
+        }
+        let selected = list
+            .selected
+            .as_ref()
+            .map(item_id)
+            .filter(|id| described.iter().any(|(_, known, _)| known == id));
+        if handle.selected(world) != selected {
+            handle.select(world, selected)?;
+        }
+        if list.on_select.is_some() || list.on_activate.is_some() {
+            let route = ListRoute {
+                select: list.on_select,
+                activate: list.on_activate,
+                selected,
+            };
+            self.routes.insert(root, Route::List(route));
+        }
+        Ok(root)
+    }
+}
+
+impl<A: Clone + 'static> Tree<A> {
+    /// rndr_ui's text area. Its path names the field inside, which is what
+    /// takes focus and text.
+    fn text_area(
+        &mut self,
+        world: &mut World,
+        parent: Entity,
+        id: UiId,
+        area: crate::element::TextArea<A>,
+    ) -> Result<Entity, UiError> {
+        let props = TextAreaProps::new(area.label)
+            .placeholder(area.placeholder)
+            .lines(area.min_lines, area.max_lines);
+        let handle = UiTextArea::mount(world, parent, id, props)?;
+        if let Some(value) = &area.value {
+            if handle.text(world)? != *value {
+                handle.set_text(world, value)?;
+            }
+        }
+        self.targets.insert(handle.root, handle.field);
+        if let Some(send) = area.on_change {
+            let route = Route::Field {
+                change: Some(send),
+                submit: None,
+            };
+            self.routes.insert(handle.field, route);
+        }
+        Ok(handle.root)
+    }
+
+    /// rndr_ui's tab strip, with each tab's body in its panel. A tab's
+    /// path names its header, which a press selects; its children are
+    /// under it.
+    fn tabs(
+        &mut self,
+        world: &mut World,
+        parent: Entity,
+        id: UiId,
+        slots: &mut Vec<(&'static str, Slot)>,
+        tabs: crate::element::TabsNode<A>,
+        path: &mut String,
+    ) -> Result<Entity, UiError> {
+        if !tabs.valid {
+            return Err(UiError::InvalidProps);
+        }
+        let mut specs = Vec::new();
+        let mut bodies = Vec::new();
+        for slot in tabs.slots {
+            let (Content::One(view), name) = (slot.content, slot.name) else {
+                return Err(UiError::InvalidProps);
+            };
+            let Element::Tab(body) = view.element else {
+                return Err(UiError::InvalidProps);
+            };
+            let mut hash = std::hash::DefaultHasher::new();
+            std::hash::Hash::hash(name, &mut hash);
+            let tab = std::hash::Hasher::finish(&hash);
+            specs.push(TabSpec::new(tab, body.label).closable(false));
+            bodies.push((name, body.stack));
+        }
+        let ids: Vec<TabId> = specs.iter().map(|spec| spec.id).collect();
+        let shown = tabs.selected.unwrap_or(0);
+        let mut props = TabStripProps::new(tabs.label);
+        props.enabled = tabs.enabled && tabs.on_select.is_some();
+        let handle = TabStrip::mount(world, parent, id, props, &specs, ids[shown])?;
+
+        let mut old: HashMap<&'static str, Slot> = std::mem::take(slots).into_iter().collect();
+        let base = path.len();
+        for ((name, stack), tab) in bodies.into_iter().zip(&ids) {
+            let panel = handle.panel(world, *tab).ok_or(UiError::Stale)?;
+            path.truncate(base);
+            if base > 0 {
+                path.push('/');
+            }
+            path.push_str(name);
+            let previous = match old.remove(name) {
+                Some(Slot::One(node)) => Some(node),
+                Some(rows) => {
+                    retire_slot(world, rows);
+                    None
+                }
+                None => None,
+            };
+            let body = View::new(Element::Column(stack));
+            if let Some(node) = self.node(world, panel, previous, body, path, false) {
+                slots.push((name, Slot::One(node)));
+            }
+            if let Some(header) = handle.tab(world, *tab) {
+                self.paths.insert(path.clone(), header);
+            }
+        }
+        path.truncate(base);
+        // A removed tab's panel went with it.
+        for (_, gone) in old {
+            retire_slot(world, gone);
+        }
+        if let Some(send) = tabs.on_select.filter(|_| tabs.enabled) {
+            let route = Route::Tabs { send, ids, shown };
+            self.routes.insert(handle.root, route);
+        }
+        Ok(handle.root)
+    }
+}
+
+impl<A: Clone + 'static> Tree<A> {
+    /// rndr_ui's dialog, open while it is in the view. Its title heads a
+    /// column of its children; the dialog's path names its frame, and its
+    /// children are under it.
+    fn dialog(
+        &mut self,
+        world: &mut World,
+        parent: Entity,
+        old: Option<Entity>,
+        slots: &mut Vec<(&'static str, Slot)>,
+        dialog: crate::element::Dialog<A>,
+        path: &mut String,
+    ) -> Result<Entity, UiError> {
+        let title = dialog.title.trim().to_string();
+        let handle = match old {
+            Some(root) => {
+                let handle = OverlayHandle { root };
+                if let Some(semantics) = world.get_mut::<Semantics>(root) {
+                    semantics.name = Some(title.clone());
+                }
+                handle
+            }
+            None => UiDialog::new(world, parent, &title)?,
+        };
+        let mut stack = dialog.stack;
+        let heading = crate::element::Text::new(title).role(Typography::Title);
+        let heading = Content::One(Box::new(crate::tree::IntoView::into_view(heading)));
+        stack.slots.insert(
+            0,
+            crate::tree::Slot {
+                name: "title",
+                content: heading,
+            },
+        );
+        let previous = match slots.pop() {
+            Some((_, Slot::One(node))) => Some(node),
+            _ => None,
+        };
+        // The column is the dialog's own body: it shares the dialog's path.
+        let body = View::new(Element::Column(stack));
+        if let Some(node) = self.node(world, handle.root, previous, body, path, false) {
+            slots.push(("", Slot::One(node)));
+        }
+        // Never wider than the window it opens over.
+        let room = world
+            .resource::<rndr_core::Viewport>()
+            .map_or(f32::INFINITY, |v| v.width - 2.0 * Space::X16.points());
+        if let Some(layout) = world.get_mut::<Layout>(handle.root) {
+            // rndr_ui's dialog width, or the room there is.
+            layout.width = Size::Px(room.clamp(0.0, 440.0));
+        }
+        if !handle.is_open(world) {
+            handle.open(world, None)?;
+        }
+        self.routes
+            .insert(handle.root, Route::Dialog(dialog.on_close));
+        Ok(handle.root)
+    }
+}
+
+/// A text field drawn like rndr_ui's text area, so it reads as a field on
+/// any surface: a faint fill and a hairline, and the focus colour while it
+/// has focus.
+#[derive(Clone, Copy)]
+pub(crate) struct FieldChrome {
+    /// Lit while this has focus: the field itself, or the one it frames.
+    focus: Entity,
+}
+impl rndr_core::Component for FieldChrome {}
+
+/// Bring each [`FieldChrome`] up to date with the theme and focus.
+pub(crate) fn field_chrome(world: &mut World) {
+    let theme = world.resource::<UiTheme>().cloned().unwrap_or_default();
+    let focus = world.resource::<rndr_core::Focus>().and_then(|f| f.entity);
+    let fill = theme.color(Token::Text).with_alpha(0.05);
+    for entity in world.entities_with::<FieldChrome>() {
+        let focused = world
+            .get::<FieldChrome>(entity)
+            .is_some_and(|chrome| focus == Some(chrome.focus));
+        let border = rndr_core::Border {
+            color: if focused {
+                theme.color(Token::Focus)
+            } else {
+                theme.color(Token::Text).with_alpha(0.14)
+            },
+            width: if focused { 2.0 } else { 1.0 },
+        };
+        if world.get::<rndr_core::Color>(entity) != Some(&fill) {
+            world.insert(entity, fill);
+        }
+        if world.get::<rndr_core::Border>(entity) != Some(&border) {
+            world.insert(entity, border);
+        }
+    }
+}
+
+/// The id a list root was mounted under, so it is found again.
+#[derive(Clone, Copy)]
+struct UiKeyOf(UiId);
+impl rndr_core::Component for UiKeyOf {}
 
 /// Along `parent`'s axis: `true` for a row.
 fn in_row(world: &World, parent: Entity) -> Result<bool, UiError> {
@@ -746,11 +1441,28 @@ fn kind<A>(element: &Element<A>) -> Kind {
         Element::Checkbox(_) => Kind::Checkbox,
         Element::Scroll(_) => Kind::Scroll,
         Element::Switch(_) => Kind::Switch,
+        Element::Slider(s) if s.stepper => Kind::Number,
         Element::Slider(_) => Kind::Slider,
-        Element::Select(_) => Kind::Select,
+        Element::Select(c) => match c.look {
+            Look::Popup => Kind::Select,
+            Look::Radio => Kind::Radio,
+            Look::Segmented => Kind::Segmented,
+        },
+        Element::Progress(_) => Kind::Progress,
+        Element::Spinner(_) => Kind::Spinner,
+        Element::TextArea(_) => Kind::TextArea,
+        Element::Tabs(_) => Kind::Tabs,
+        Element::Tab(_) => Kind::Tab,
+        Element::Dialog(_) => Kind::Dialog,
+        Element::Toast(_) => Kind::Toast,
+        Element::Menu(_) => Kind::Menu,
+        Element::ContextMenu(_) => Kind::ContextMenu,
+        Element::Shortcut(_) => Kind::Shortcut,
+        Element::MenuItem(_) => Kind::MenuItem,
         Element::Divider => Kind::Divider,
         Element::Spacer(_) => Kind::Spacer,
         Element::Image(_) => Kind::Image,
+        Element::List(_) => Kind::List,
     }
 }
 
@@ -771,6 +1483,27 @@ fn hug(world: &mut World, entity: Entity) {
 
 /// Fade `node` out. Core despawns it when the fade ends.
 fn retire(world: &mut World, node: Node) {
+    if node.kind == Kind::Shortcut {
+        rndr_core::despawn(world, node.entity);
+        return;
+    }
+    if node.kind == Kind::ContextMenu {
+        // Nothing to fade; the parent stops answering at once.
+        if let Some(parent) = world
+            .get::<rndr_core::Parent>(node.entity)
+            .map(|p| p.entity)
+        {
+            world.remove::<ContextTarget>(parent);
+        }
+        rndr_core::despawn(world, node.entity);
+        return;
+    }
+    if node.kind == Kind::Dialog {
+        // Closing gives focus back; the dialog is not in its parent's
+        // children to fade out with them.
+        let _ = OverlayHandle { root: node.entity }.destroy(world);
+        return;
+    }
     if world.is_alive(node.entity) {
         // Out of the tab order and the accessibility tree while it leaves.
         world.remove::<Focusable>(node.entity);
@@ -880,6 +1613,120 @@ fn apply_style(
             font.size = size;
         }
         world.insert(entity, font);
+    }
+}
+
+/// An empty point out of `parent`'s flow, for a node that draws nothing.
+fn point(world: &mut World, parent: Entity) -> Entity {
+    let entity = world.spawn((
+        Layout {
+            width: Size::Px(0.0),
+            height: Size::Px(0.0),
+            ..Layout::column()
+        },
+        rndr_core::Absolute {
+            left: Some(0.0),
+            top: Some(0.0),
+            right: None,
+            bottom: None,
+        },
+        rndr_core::IgnorePointer,
+    ));
+    set_parent(world, entity, parent);
+    entity
+}
+
+/// The id of the menu item at `path` inside its outermost menu, the same
+/// each time the view is built.
+pub(crate) fn item_id(path: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    path.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// rndr_ui's entries for a menu's children, and what each item sends.
+/// Items with keys go in `keys` as their path in the menu, their keys and
+/// their id.
+fn menu_entries<A: Clone>(
+    slots: &[crate::tree::Slot<A>],
+    path: &str,
+    platform: Platform,
+    picks: &mut HashMap<u64, A>,
+    keys: &mut Vec<(String, String, u64)>,
+) -> Result<Vec<MenuEntry>, UiError> {
+    let mut entries = Vec::new();
+    for slot in slots {
+        let at = join(path, slot.name);
+        match &slot.content {
+            Content::One(view) => entries.push(menu_entry(view, &at, platform, picks, keys)?),
+            Content::Rows(rows) => {
+                for (key, view) in &rows.list {
+                    let at = join(&at, &key.to_string());
+                    entries.push(menu_entry(view, &at, platform, picks, keys)?);
+                }
+            }
+        }
+    }
+    Ok(entries)
+}
+
+fn menu_entry<A: Clone>(
+    view: &View<A>,
+    path: &str,
+    platform: Platform,
+    picks: &mut HashMap<u64, A>,
+    keys: &mut Vec<(String, String, u64)>,
+) -> Result<MenuEntry, UiError> {
+    Ok(match &view.element {
+        Element::MenuItem(item) => {
+            let id = item_id(path);
+            let mut entry = UiMenuItem::new(id, item.label.clone())
+                .enabled(item.enabled && item.on_pick.is_some());
+            let shown = item
+                .keys
+                .as_deref()
+                .and_then(|k| crate::keys::parse(k).ok());
+            if let Some(shortcut) = &item.shortcut {
+                entry = entry.shortcut(shortcut.clone());
+            } else if let Some(strokes) = &shown {
+                entry = entry.shortcut(crate::keys::shown(strokes, platform));
+            }
+            if let Some(k) = &item.keys {
+                keys.push((path.to_string(), k.clone(), id));
+            }
+            if let Some(checked) = item.checked {
+                entry = entry.checked(checked);
+            }
+            if item.danger {
+                entry = entry.danger();
+            }
+            if let Some(action) = item.on_pick.clone().filter(|_| item.enabled) {
+                picks.insert(id, action);
+            }
+            MenuEntry::Item(entry)
+        }
+        Element::Divider => MenuEntry::Separator,
+        Element::Text(text) => MenuEntry::Group(text.content.clone()),
+        Element::Menu(menu) if menu.enabled => {
+            let entries = menu_entries(&menu.slots, path, platform, picks, keys)?;
+            MenuEntry::submenu(menu.label.clone(), entries)
+        }
+        // A context menu belongs to a container, not inside another menu.
+        Element::ContextMenu(_) => return Err(UiError::InvalidProps),
+        // rndr_ui has no disabled submenu row; a disabled item says the same.
+        Element::Menu(menu) => {
+            MenuEntry::Item(UiMenuItem::new(item_id(path), menu.label.clone()).enabled(false))
+        }
+        _ => return Err(UiError::InvalidProps),
+    })
+}
+
+fn join(path: &str, name: &str) -> String {
+    if path.is_empty() {
+        name.to_string()
+    } else {
+        format!("{path}/{name}")
     }
 }
 

@@ -34,6 +34,22 @@ pub struct Element {
     pub bare: bool,
     /// Its value type, after the action, is left for Rust to infer.
     pub infer: bool,
+    /// What a container's children may be.
+    pub holds: Holds,
+}
+
+/// What a container's children may be.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Holds {
+    /// Any element, `if`, `match` or keyed `for`.
+    Any,
+    /// One keyed `for`.
+    Rows,
+    /// `Tab { .. }`, maybe under `if`.
+    Tabs,
+    /// `MenuItem(..)`, `Divider`, `Text(..)` and `Menu { .. }`, maybe under
+    /// `if`, `match` or a keyed `for`.
+    Menu,
 }
 
 const STACK: Props = &[
@@ -54,6 +70,7 @@ pub const ELEMENTS: &[Element] = &[
         sends: true,
         bare: false,
         infer: false,
+        holds: Holds::Any,
     },
     Element {
         name: "Row",
@@ -62,6 +79,7 @@ pub const ELEMENTS: &[Element] = &[
         sends: true,
         bare: false,
         infer: false,
+        holds: Holds::Any,
     },
     Element {
         name: "Scroll",
@@ -70,6 +88,7 @@ pub const ELEMENTS: &[Element] = &[
         sends: true,
         bare: false,
         infer: false,
+        holds: Holds::Any,
     },
     Element {
         name: "Text",
@@ -78,6 +97,7 @@ pub const ELEMENTS: &[Element] = &[
         sends: false,
         bare: false,
         infer: false,
+        holds: Holds::Any,
     },
     Element {
         name: "Button",
@@ -86,10 +106,13 @@ pub const ELEMENTS: &[Element] = &[
             ("variant", Kind::Enum("ButtonVariant")),
             ("enabled", Kind::Plain),
             ("on_press", Kind::Action),
+            ("tooltip", Kind::Text),
+            ("keys", Kind::Text),
         ],
         sends: true,
         bare: false,
         infer: false,
+        holds: Holds::Any,
     },
     Element {
         name: "TextField",
@@ -103,6 +126,7 @@ pub const ELEMENTS: &[Element] = &[
         sends: true,
         bare: false,
         infer: false,
+        holds: Holds::Any,
     },
     Element {
         name: "Checkbox",
@@ -115,6 +139,7 @@ pub const ELEMENTS: &[Element] = &[
         sends: true,
         bare: false,
         infer: false,
+        holds: Holds::Any,
     },
     Element {
         name: "Switch",
@@ -127,6 +152,7 @@ pub const ELEMENTS: &[Element] = &[
         sends: true,
         bare: false,
         infer: false,
+        holds: Holds::Any,
     },
     Element {
         name: "Slider",
@@ -142,6 +168,23 @@ pub const ELEMENTS: &[Element] = &[
         sends: true,
         bare: false,
         infer: false,
+        holds: Holds::Any,
+    },
+    Element {
+        name: "NumberField",
+        first: Some("label"),
+        props: &[
+            ("value", Kind::Plain),
+            ("min", Kind::Number),
+            ("max", Kind::Number),
+            ("step", Kind::Number),
+            ("enabled", Kind::Plain),
+            ("on_change", Kind::Send),
+        ],
+        sends: true,
+        bare: false,
+        infer: false,
+        holds: Holds::Any,
     },
     Element {
         name: "Select",
@@ -155,6 +198,53 @@ pub const ELEMENTS: &[Element] = &[
         sends: true,
         bare: false,
         infer: true,
+        holds: Holds::Any,
+    },
+    Element {
+        name: "Radio",
+        first: Some("label"),
+        props: &[
+            ("options", Kind::Plain),
+            ("selected", Kind::Plain),
+            ("enabled", Kind::Plain),
+            ("on_change", Kind::Send),
+        ],
+        sends: true,
+        bare: false,
+        infer: true,
+        holds: Holds::Any,
+    },
+    Element {
+        name: "Segmented",
+        first: Some("label"),
+        props: &[
+            ("options", Kind::Plain),
+            ("selected", Kind::Plain),
+            ("enabled", Kind::Plain),
+            ("on_change", Kind::Send),
+        ],
+        sends: true,
+        bare: false,
+        infer: true,
+        holds: Holds::Any,
+    },
+    Element {
+        name: "Progress",
+        first: Some("label"),
+        props: &[("value", Kind::Plain)],
+        sends: false,
+        bare: false,
+        infer: false,
+        holds: Holds::Any,
+    },
+    Element {
+        name: "Spinner",
+        first: Some("label"),
+        props: &[("size", Kind::Number)],
+        sends: false,
+        bare: false,
+        infer: false,
+        holds: Holds::Any,
     },
     Element {
         name: "Image",
@@ -168,6 +258,142 @@ pub const ELEMENTS: &[Element] = &[
         sends: false,
         bare: false,
         infer: false,
+        holds: Holds::Any,
+    },
+    Element {
+        name: "List",
+        first: None,
+        props: &[
+            ("label", Kind::Text),
+            ("empty", Kind::Text),
+            ("row_height", Kind::Number),
+            ("width", Kind::Size),
+            ("height", Kind::Size),
+            ("selected", Kind::Plain),
+            ("on_select", Kind::Send),
+            ("on_activate", Kind::Send),
+        ],
+        sends: true,
+        bare: false,
+        infer: false,
+        holds: Holds::Rows,
+    },
+    Element {
+        name: "TextArea",
+        first: Some("label"),
+        props: &[
+            ("value", Kind::Text),
+            ("placeholder", Kind::Text),
+            ("min_lines", Kind::Number),
+            ("max_lines", Kind::Number),
+            ("on_change", Kind::Send),
+        ],
+        sends: true,
+        bare: false,
+        infer: false,
+        holds: Holds::Any,
+    },
+    Element {
+        name: "Tabs",
+        first: None,
+        props: &[
+            ("label", Kind::Text),
+            ("selected", Kind::Plain),
+            ("enabled", Kind::Plain),
+            ("on_select", Kind::Send),
+        ],
+        sends: true,
+        bare: false,
+        infer: true,
+        holds: Holds::Tabs,
+    },
+    Element {
+        name: "Tab",
+        first: None,
+        props: &[
+            ("label", Kind::Text),
+            ("value", Kind::Plain),
+            ("gap", Kind::Number),
+            ("padding", Kind::Number),
+        ],
+        sends: true,
+        bare: false,
+        infer: false,
+        holds: Holds::Any,
+    },
+    Element {
+        name: "Menu",
+        first: None,
+        props: &[
+            ("label", Kind::Text),
+            ("enabled", Kind::Plain),
+            ("tooltip", Kind::Text),
+        ],
+        sends: true,
+        bare: false,
+        infer: false,
+        holds: Holds::Menu,
+    },
+    Element {
+        name: "ContextMenu",
+        first: None,
+        props: &[("enabled", Kind::Plain)],
+        sends: true,
+        bare: false,
+        infer: false,
+        holds: Holds::Menu,
+    },
+    Element {
+        name: "Shortcut",
+        first: Some("keys"),
+        props: &[("enabled", Kind::Plain), ("on_press", Kind::Action)],
+        sends: true,
+        bare: false,
+        infer: false,
+        holds: Holds::Any,
+    },
+    Element {
+        name: "MenuItem",
+        first: Some("label"),
+        props: &[
+            ("shortcut", Kind::Text),
+            ("checked", Kind::Plain),
+            ("enabled", Kind::Plain),
+            ("danger", Kind::Plain),
+            ("on_pick", Kind::Action),
+            ("keys", Kind::Text),
+        ],
+        sends: true,
+        bare: false,
+        infer: false,
+        holds: Holds::Any,
+    },
+    Element {
+        name: "Toast",
+        first: Some("message"),
+        props: &[
+            ("undo", Kind::Text),
+            ("seconds", Kind::Number),
+            ("on_undo", Kind::Action),
+            ("on_close", Kind::Action),
+        ],
+        sends: true,
+        bare: false,
+        infer: false,
+        holds: Holds::Any,
+    },
+    Element {
+        name: "Dialog",
+        first: None,
+        props: &[
+            ("title", Kind::Text),
+            ("on_close", Kind::Action),
+            ("gap", Kind::Number),
+        ],
+        sends: true,
+        bare: false,
+        infer: false,
+        holds: Holds::Any,
     },
     Element {
         name: "Divider",
@@ -176,6 +402,7 @@ pub const ELEMENTS: &[Element] = &[
         sends: false,
         bare: true,
         infer: false,
+        holds: Holds::Any,
     },
     Element {
         name: "Spacer",
@@ -184,6 +411,7 @@ pub const ELEMENTS: &[Element] = &[
         sends: false,
         bare: true,
         infer: false,
+        holds: Holds::Any,
     },
 ];
 
@@ -199,6 +427,18 @@ pub const STYLE: Props = &[
 /// Names people bring from other toolkits.
 const ALIASES: &[(&str, &str)] = &[
     ("on_click", "on_press"),
+    ("on_change", "on_select"),
+    ("on_dismiss", "on_close"),
+    ("on_select", "on_pick"),
+    ("on_press", "on_pick"),
+    ("hint", "tooltip"),
+    ("duration", "seconds"),
+    ("timeout", "seconds"),
+    ("shortcut", "keys"),
+    ("hotkey", "keys"),
+    ("accelerator", "keys"),
+    ("title", "tooltip"),
+    ("on_cancel", "on_close"),
     ("on_tap", "on_press"),
     ("on_input", "on_change"),
     ("on_toggle", "on_change"),
@@ -214,6 +454,10 @@ const ALIASES: &[(&str, &str)] = &[
     ("choices", "options"),
     ("value", "selected"),
     ("alt", "label"),
+    ("on_open", "on_activate"),
+    ("progress", "value"),
+    ("fraction", "value"),
+    ("item_height", "row_height"),
     ("src", "image"),
 ];
 

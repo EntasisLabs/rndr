@@ -7,7 +7,7 @@ use rndr_core::{
     children_of, try_activate, Caret, Entity, Focus, Input, KeyEvent, Label, Layout, Modifiers,
     NamedKey, Platform, Sim, Size, Viewport, World,
 };
-use rndr_kit::{entity, mount, problems, screen, update, view, UiConsumer, View};
+use rndr_kit::{entity, mount, problems, screen, update, view, Cx, UiConsumer, View};
 
 #[derive(Default)]
 struct Todos {
@@ -51,7 +51,7 @@ impl UiConsumer for Todos {
         }
     }
 
-    fn handle(&mut self, action: Act) {
+    fn handle(&mut self, action: Act, _: &mut Cx<Self>) {
         match action {
             Act::Draft(text) if self.shout => self.draft = text.to_uppercase(),
             Act::Draft(text) => self.draft = text,
@@ -259,7 +259,7 @@ impl UiConsumer for Swap {
         }
     }
 
-    fn handle(&mut self, (): ()) {}
+    fn handle(&mut self, (): (), _: &mut Cx<Self>) {}
 }
 
 #[test]

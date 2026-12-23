@@ -1,12 +1,19 @@
 //! A [`UiConsumer`] living in a [`World`]: events in, actions through
 //! `handle`, the new view back on screen.
 
+use crate::effects::{Cx, Running};
 use rndr_core::{
-    events, take_action_intents_matching, App, Entity, Schedule, Submitted, TextChanged, World,
+    events, take_action_intents_matching, App, Entity, KeymapFired, Schedule, SecondaryPress,
+    Submitted, TextChanged, World,
 };
+use rndr_ui::collections::{CollectionEvent, CollectionEventKind};
 use rndr_ui::desktop::SwitchChanged;
-use rndr_ui::inputs::SliderChange;
+use rndr_ui::inputs::{NumberChange, SliderChange, ToastEvent, ToastNotice};
+use rndr_ui::menu::{open_menu, MenuAt, MenuPicked};
+use rndr_ui::overlays::{OverlayClosed, OverlayHandle};
 use rndr_ui::selection::{SelectionChange, SelectionValue};
+use rndr_ui::tabs::{TabStripEvent, TabStripEventKind};
+use rndr_ui::UiError;
 
 use crate::mount::{Problem, Route, Tree};
 use crate::tree::UiConsumer;
@@ -16,6 +23,34 @@ struct Surface<C: UiConsumer> {
     parent: Entity,
     screen: C,
     tree: Tree<C::Action>,
+    /// What `handle` asked for that has not come back.
+    running: Running<C::Action>,
+}
+
+/// `true` the first time it is asked in `world`: one field chrome system
+/// serves every screen.
+fn world_flag(world: &mut World) -> bool {
+    struct Chrome;
+    let first = world.local::<Chrome>().is_none();
+    world.insert_local(Chrome);
+    first
+}
+
+/// A root that fills the window and paints the theme's canvas, as a
+/// window does. Snapshots then show what the window would, and glass on the
+/// screen has a backdrop to bend.
+pub(crate) fn window_root(world: &mut World) -> Entity {
+    world.spawn((
+        rndr_core::Layout {
+            width: rndr_core::Size::Fill,
+            height: rndr_core::Size::Fill,
+            ..rndr_core::Layout::column()
+        },
+        rndr_ui::UiStyle {
+            background: Some(rndr_ui::Token::Canvas.into()),
+            ..rndr_ui::UiStyle::default()
+        },
+    ))
 }
 
 /// Mount `screen` under `parent` and keep it on screen.
@@ -41,14 +76,22 @@ where
         old.tree.clear(world);
     } else {
         app.add_system(Schedule::Update, drive::<C>);
+        if world_flag(app.world_mut()) {
+            app.add_system(Schedule::Update, crate::mount::field_chrome);
+        }
     }
     let world = app.world_mut();
     let mut surface = Surface {
         parent,
         screen,
         tree: Tree::new(),
+        running: Running::default(),
     };
+    let mut cx = Cx::new();
+    surface.screen.start(&mut cx);
+    surface.running.start(world, cx.take());
     surface.tree.sync(world, parent, surface.screen.view());
+    focus_asked(world, &mut surface);
     world.insert_local(Some(surface));
 }
 
@@ -58,12 +101,14 @@ pub fn screen<C: UiConsumer + 'static>(world: &World) -> Option<&C> {
     Some(&surface.screen)
 }
 
-/// Change the mounted screen outside of an event, such as when a background
-/// task finishes, then put its view on screen. `None` when there is none.
+/// Change the mounted screen from outside, such as from one of the app's
+/// own systems, then put its view on screen. `None` when there is none.
+/// Work the screen starts itself is better asked for on
+/// [`Cx`](crate::Cx), which brings the result back to `handle`.
 pub fn update<C, R>(world: &mut World, change: impl FnOnce(&mut C) -> R) -> Option<R>
 where
     C: UiConsumer + 'static,
-    C::Action: 'static,
+    C::Action: Clone + 'static,
 {
     let mut surface = world.local_mut::<Option<Surface<C>>>()?.take()?;
     let result = change(&mut surface.screen);
@@ -77,7 +122,10 @@ where
 /// The entity on screen at `path` (`"toolbar/clear"`, `"items/7/done"`).
 pub fn entity<C: UiConsumer + 'static>(world: &World, path: &str) -> Option<Entity> {
     let surface = world.local::<Option<Surface<C>>>()?.as_ref()?;
-    surface.tree.entity(path)
+    surface
+        .tree
+        .entity(path)
+        .or_else(|| crate::list::entity::<C::Action>(world, path))
 }
 
 /// Every path on screen, sorted.
@@ -86,17 +134,21 @@ pub(crate) fn paths<C: UiConsumer + 'static>(world: &World) -> Vec<String> {
         return Vec::new();
     };
     let mut paths: Vec<String> = surface.tree.paths().map(str::to_owned).collect();
+    paths.extend(crate::list::paths::<C::Action>(world));
     paths.sort();
     paths
 }
 
-/// Widgets the last update could not mount. Each one that was already on
-/// screen stays as it was; a new one is left out.
-pub fn problems<C: UiConsumer + 'static>(world: &World) -> &[Problem] {
-    match world.local::<Option<Surface<C>>>() {
-        Some(Some(surface)) => &surface.tree.problems,
-        _ => &[],
-    }
+/// Widgets the last update could not mount, including those in the rows of
+/// a list in view. Each one that was already on screen stays as it was; a
+/// new one is left out.
+pub fn problems<C: UiConsumer + 'static>(world: &World) -> Vec<Problem> {
+    let mut out = match world.local::<Option<Surface<C>>>() {
+        Some(Some(surface)) => surface.tree.problems.clone(),
+        _ => Vec::new(),
+    };
+    out.extend(crate::list::problems::<C::Action>(world));
+    out
 }
 
 /// Turn this frame's events into actions and apply them.
@@ -111,28 +163,78 @@ where
     else {
         return;
     };
-    let actions = actions(world, &surface.tree);
+    // What earlier asks produced, then what the user did this frame.
+    let mut actions = surface.running.arrived(world);
+    actions.extend(self::actions(world, &surface.tree));
     if !actions.is_empty() {
+        let mut cx = Cx::new();
         for action in actions {
-            surface.screen.handle(action);
+            surface.screen.handle(action, &mut cx);
+            let asks = cx.take();
+            surface.running.start(world, asks);
         }
         surface
             .tree
             .sync(world, surface.parent, surface.screen.view());
+        focus_asked(world, &mut surface);
     }
     world.insert_local(Some(surface));
 }
 
 /// Events are matched against the tree that was on screen when they happened.
-fn actions<A: Clone>(world: &mut World, tree: &Tree<A>) -> Vec<A> {
-    let routes = &tree.routes;
+fn actions<A: Clone + 'static>(world: &mut World, tree: &Tree<A>) -> Vec<A> {
+    // What the rows of lists send, alongside the screen's own.
+    let rows = crate::list::routes::<A>(world);
+    let routes = Routes {
+        screen: &tree.routes,
+        rows: &rows,
+    };
+    let routes = &routes;
     let mut actions = Vec::new();
     let pressed = take_action_intents_matching(world, |_, intent| {
-        matches!(routes.get(&intent.entity), Some(Route::Press(_)))
+        matches!(
+            routes.get(&intent.entity),
+            Some(Route::Press(_) | Route::Menu { .. })
+        )
     });
     for intent in pressed {
-        if let Some(Route::Press(action)) = routes.get(&intent.entity) {
-            actions.push(action.clone());
+        match routes.get(&intent.entity) {
+            Some(Route::Press(action)) => actions.push(action.clone()),
+            Some(Route::Menu { entries, .. }) => {
+                // Refused only when the button went or a modal covers it.
+                let _ = open_menu(world, intent.entity, MenuAt::Below, entries);
+            }
+            _ => {}
+        }
+    }
+    let fired = world
+        .resource::<KeymapFired>()
+        .map(|f| f.actions.clone())
+        .unwrap_or_default();
+    for name in fired {
+        let Some((entity, item)) = crate::keys::target(world, &name) else {
+            continue;
+        };
+        match (routes.get(&entity), item) {
+            (Some(Route::Press(action)), None) => actions.push(action.clone()),
+            (Some(Route::Menu { picks, .. }), Some(item)) => {
+                actions.extend(picks.get(&item).cloned());
+            }
+            _ => {}
+        }
+    }
+    for press in events::<SecondaryPress>(world).to_vec() {
+        if let Some(Route::Menu { entries, .. }) = routes.get(&press.entity) {
+            // Refused only when a modal covers it.
+            let _ = open_menu(world, press.entity, MenuAt::Point(press.at), entries);
+        }
+    }
+    for picked in events::<MenuPicked>(world).to_vec() {
+        let button = world
+            .get::<rndr_core::AnchoredPopup>(picked.menu)
+            .map(|p| p.anchor);
+        if let Some(Route::Menu { picks, .. }) = button.and_then(|b| routes.get(&b)) {
+            actions.extend(picks.get(&picked.item).cloned());
         }
     }
     for edit in events::<TextChanged>(world) {
@@ -167,10 +269,106 @@ fn actions<A: Clone>(world: &mut World, tree: &Tree<A>) -> Vec<A> {
             actions.push(send(change.checked));
         }
     }
+    for change in events::<NumberChange>(world) {
+        if let Some(Route::Slide(send)) = routes.get(&change.control) {
+            actions.push(send(change.value));
+        }
+    }
     for change in events::<SliderChange>(world) {
         if let Some(Route::Slide(send)) = routes.get(&change.control) {
             actions.push(send(change.value));
         }
     }
+    for event in events::<ToastEvent>(world) {
+        let Some(Route::Toast { undo, close }) = routes.get(&event.toast) else {
+            continue;
+        };
+        if event.notice == ToastNotice::Undo {
+            actions.extend(undo.clone());
+        }
+        actions.extend(close.clone());
+    }
+    let closed: Vec<OverlayClosed> = events::<OverlayClosed>(world).to_vec();
+    for closed in closed {
+        match routes.get(&closed.root) {
+            Some(Route::Dialog(Some(close))) => actions.push(close.clone()),
+            // The view still has it open, and nothing told the app.
+            Some(Route::Dialog(None)) => {
+                let _ = OverlayHandle { root: closed.root }.open(world, None);
+            }
+            _ => {}
+        }
+    }
+    for event in events::<TabStripEvent>(world) {
+        let Some(Route::Tabs { send, ids, shown }) = routes.get(&event.strip) else {
+            continue;
+        };
+        if let TabStripEventKind::Activated(tab) = event.kind {
+            let index = ids.iter().position(|id| *id == tab);
+            // The tab already shown asks for nothing new.
+            if let Some(index) = index.filter(|i| i != shown) {
+                actions.extend(send(index));
+            }
+        }
+    }
+    for event in events::<CollectionEvent>(world) {
+        let Some(Route::List(list)) = routes.get(&event.view) else {
+            continue;
+        };
+        let (send, id) = match event.kind {
+            // rndr_ui reports the selection the app set, too; only a new one is the user's.
+            CollectionEventKind::Selected(Some(id)) if Some(id) != list.selected => {
+                (&list.select, id)
+            }
+            CollectionEventKind::Activated(id) => (&list.activate, id),
+            _ => continue,
+        };
+        let key = crate::list::key::<A>(world, event.view, id);
+        actions.extend(send.as_ref().zip(key).and_then(|(send, key)| send(key)));
+    }
     actions
+}
+
+/// The screen's routes, then those inside list rows.
+struct Routes<'a, A> {
+    screen: &'a std::collections::HashMap<Entity, Route<A>>,
+    rows: &'a std::collections::HashMap<Entity, Route<A>>,
+}
+impl<A> Routes<'_, A> {
+    fn get(&self, entity: &Entity) -> Option<&Route<A>> {
+        self.screen.get(entity).or_else(|| self.rows.get(entity))
+    }
+}
+
+/// How many of the mounted screen's asks have not come back.
+pub(crate) fn pending<C: UiConsumer + 'static>(world: &World) -> usize {
+    world
+        .local::<Option<Surface<C>>>()
+        .and_then(Option::as_ref)
+        .map_or(0, |surface| surface.running.pending())
+}
+
+/// Put focus where `handle` asked, or nowhere, now that its view is on
+/// screen. Nothing there, or nothing that takes focus, is a problem.
+fn focus_asked<C: UiConsumer>(world: &mut World, surface: &mut Surface<C>)
+where
+    C::Action: Clone + 'static,
+{
+    let Some(path) = surface.running.take_focus() else {
+        return;
+    };
+    let Some(path) = path else {
+        rndr_core::release_focus(world);
+        return;
+    };
+    let target = surface
+        .tree
+        .entity(&path)
+        .or_else(|| crate::list::entity::<C::Action>(world, &path));
+    let error = match target {
+        None => UiError::Stale,
+        Some(entity) if rndr_core::request_focus(world, entity) => return,
+        Some(_) => UiError::InvalidProps,
+    };
+    surface.tree.problems.push(Problem { path, error });
 }

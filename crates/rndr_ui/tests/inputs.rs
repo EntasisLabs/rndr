@@ -580,3 +580,54 @@ fn buttons(world: &World, root: Entity) -> Vec<Entity> {
     walk(world, root, &mut found);
     found
 }
+
+#[test]
+fn toast_shows_its_message_in_one_row_before_undo_and_dismiss() {
+    let (mut sim, root) = sim();
+    let mut props = ToastProps::new("Deleted 3 files");
+    props.undo = Some("Undo".into());
+    let toast = Toast::mount(sim.world(), root, UiId(9), props.clone()).unwrap();
+    sim.update();
+    let world = sim.world();
+    let parts: Vec<(String, Rect)> = children_of(world, toast.root)
+        .into_iter()
+        .map(|e| {
+            let label = world
+                .get::<Label>(e)
+                .map_or(String::new(), |l| l.text.clone());
+            (label, *world.get::<Rect>(e).unwrap())
+        })
+        .collect();
+    let names: Vec<&str> = parts.iter().map(|(l, _)| l.as_str()).collect();
+    assert_eq!(names, ["Deleted 3 files", "Undo", "Dismiss"]);
+    let (message, undo, dismiss) = (parts[0].1, parts[1].1, parts[2].1);
+    assert!(
+        message.w > 80.0 && message.h > 0.0,
+        "the message is laid out: {message:?}"
+    );
+    assert!(message.x + message.w <= undo.x && undo.x + undo.w <= dismiss.x);
+    let middle = |r: Rect| r.y + r.h / 2.0;
+    assert!(
+        (middle(message) - middle(dismiss)).abs() < 1.0,
+        "one row, centred"
+    );
+    assert!(
+        world.get::<Label>(toast.root).is_none(),
+        "the root draws no text of its own"
+    );
+
+    // A new message updates the text; dropping and adding undo keeps the order.
+    props.message = "Deleted 4 files".into();
+    props.undo = None;
+    Toast::mount(sim.world(), root, UiId(9), props.clone()).unwrap();
+    props.undo = Some("Undo".into());
+    Toast::mount(sim.world(), root, UiId(9), props).unwrap();
+    sim.update();
+    let world = sim.world();
+    let names: Vec<String> = children_of(world, toast.root)
+        .into_iter()
+        .filter_map(|e| world.get::<Label>(e).map(|l| l.text.clone()))
+        .collect();
+    assert_eq!(names, ["Deleted 4 files", "Undo", "Dismiss"]);
+    assert_eq!(node(world, toast.root).name, "Deleted 4 files");
+}

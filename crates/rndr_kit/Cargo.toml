@@ -32,3 +32,11 @@ required-features = ["desktop"]
 [[example]]
 name = "settings"
 required-features = ["desktop"]
+
+[[example]]
+name = "inbox"
+required-features = ["desktop"]
+
+[[example]]
+name = "account"
+required-features = ["desktop"]

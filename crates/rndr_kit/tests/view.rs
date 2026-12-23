@@ -1,6 +1,6 @@
 //! What `#[view]` accepts and the tree it makes.
 
-use rndr_kit::{view, IntoKey, Key, Style, Token, UiComponent, UiConsumer, View};
+use rndr_kit::{view, Cx, IntoKey, Key, Style, Token, UiComponent, UiConsumer, View};
 
 // ---- A search screen: if, else, for, match, a component, interpolation ----
 
@@ -89,7 +89,7 @@ impl UiConsumer for SearchScreen {
         }
     }
 
-    fn handle(&mut self, action: SearchAction) {
+    fn handle(&mut self, action: SearchAction, _: &mut Cx<Self>) {
         match action {
             SearchAction::Query(text) => {
                 self.matches.retain(|r| r.title.contains(&text));
@@ -141,11 +141,11 @@ fn events_go_through_handle_and_change_what_is_shown() {
 
     let open = screen.view().press("body/rows/9/open").unwrap();
     assert_eq!(open, SearchAction::Open(RecordId(9)));
-    screen.handle(open);
+    screen.handle(open, &mut Cx::new());
     assert_eq!(screen.opened, Some(RecordId(9)));
 
     let typed = screen.view().input("toolbar/query", "zzz").unwrap();
-    screen.handle(typed);
+    screen.handle(typed, &mut Cx::new());
     screen.status = Status::Ready;
     assert_eq!(
         screen.view().outline(),
@@ -158,7 +158,10 @@ Column gap=8
 "
     );
 
-    screen.handle(screen.view().press("toolbar/clear").unwrap());
+    screen.handle(
+        screen.view().press("toolbar/clear").unwrap(),
+        &mut Cx::new(),
+    );
     assert!(screen.view().find("toolbar/clear").is_none());
 
     screen.status = Status::Failed("offline".into());
@@ -212,7 +215,7 @@ impl UiConsumer for Todos {
         }
     }
 
-    fn handle(&mut self, action: TodoAction) {
+    fn handle(&mut self, action: TodoAction, _: &mut Cx<Self>) {
         match action {
             TodoAction::Draft(text) => self.draft = text,
             TodoAction::Add(title) => {
@@ -237,20 +240,20 @@ impl UiConsumer for Todos {
 #[test]
 fn a_todo_list_runs_without_a_window() {
     let mut app = Todos::default();
-    app.handle(app.view().input("draft", "Mil").unwrap());
+    app.handle(app.view().input("draft", "Mil").unwrap(), &mut Cx::new());
     assert_eq!(app.draft, "Mil");
     for title in ["Milk", "Eggs"] {
-        app.handle(app.view().submit("draft", title).unwrap());
+        app.handle(app.view().submit("draft", title).unwrap(), &mut Cx::new());
     }
     assert_eq!(app.draft, "");
     assert!(app.view().outline().contains("Text \"2 left\""));
 
     let check = app.view().check("items/2/done", true).unwrap();
     assert_eq!(check, TodoAction::Check(2, true));
-    app.handle(check);
+    app.handle(check, &mut Cx::new());
     assert!(app.view().outline().contains("Text \"1 left\""));
 
-    app.handle(app.view().press("items/1/remove").unwrap());
+    app.handle(app.view().press("items/1/remove").unwrap(), &mut Cx::new());
     assert!(app.view().find("items/1").is_none());
     assert!(app.view().find("items/2").is_some());
 }
@@ -265,6 +268,7 @@ enum Act {
     Flag(bool),
     Level(f64),
     Pick(u8),
+    Choose(u32),
 }
 
 /// Uses each prop in the macro's table. If one is missing from the builders
@@ -331,10 +335,119 @@ fn every_prop() -> View<Act> {
             enabled = true,
             on_change = Pick,
         ),
+        radio: Radio(
+            "r",
+            options = [(1, "one"), (2, "two")],
+            selected = 1,
+            enabled = false,
+            on_change = Pick,
+        ),
+        mode: Segmented(
+            "m",
+            options = [(1, "one")],
+            selected = None,
+            enabled = true,
+            on_change = Pick,
+        ),
+        done: Progress("d", value = 0.5),
+        busy: Progress("w", value = None::<f32>),
+        spin: Spinner("s", size = 12),
+        notes: TextArea(
+            "n",
+            value = "v",
+            placeholder = "p",
+            min_lines = 2,
+            max_lines = 4,
+            on_change = Say,
+        ),
+        pages: Tabs {
+            label: "Pages",
+            selected: 2u8,
+            enabled: true,
+            on_select: Pick,
+            one: Tab {
+                label: "One",
+                value: 1u8,
+                gap: 2,
+                padding: 3,
+                a: Text("a"),
+            },
+            two: Tab {
+                label: "Two",
+                value: 2u8,
+                b: Text("b"),
+            },
+        },
+        ask: Dialog {
+            title: "Sure?",
+            on_close: Pick(9),
+            gap: 4,
+            ok: Text("ok"),
+        },
+        count: NumberField(
+            "c",
+            value = 2,
+            min = 1,
+            max = 9,
+            step = 2,
+            enabled = true,
+            on_change = Level,
+        ),
+        more: Menu {
+            label: "More",
+            enabled: true,
+            tooltip: "Other things",
+            head: Text("Group"),
+            go: MenuItem(
+                "Go",
+                shortcut = "G",
+                checked = true,
+                enabled = true,
+                danger = true,
+                on_pick = Pick(3),
+                keys = "Alt+G",
+            ),
+            sep: Divider,
+            sub: Menu {
+                label: "Sub",
+                deep: MenuItem("Deep", on_pick = Pick(4)),
+            },
+        },
+        tip: Button(
+            "Tip",
+            tooltip = "Says more",
+            keys = "Mod+T",
+            on_press = Pick(5),
+        ),
+        keys: Shortcut("Mod+K", enabled = true, on_press = Pick(7)),
+        toast: Toast(
+            "Saved",
+            undo = "Undo",
+            seconds = 2,
+            on_undo = Pick(8),
+            on_close = Pick(9),
+        ),
+        context: ContextMenu {
+            enabled: true,
+            here: MenuItem("Here", on_pick = Pick(6)),
+        },
         line: Divider,
         pic: Image(b"..", width = 20, height = 10, radius = 5, label = "A dot"),
         space: Spacer(size = 6),
         push: Spacer,
+        many: List {
+            label: "Many",
+            empty: "None",
+            row_height: 24,
+            width: 100,
+            height: 200,
+            selected: Some(2),
+            on_select: Choose,
+            on_activate: Choose,
+            rows: for n in [1u32, 2] {
+                Text("{n}", key = n)
+            },
+        },
     }
 }
 
@@ -355,10 +468,39 @@ fill=Raised color=Text size=13 radius=6 inset=4 opacity=0.5
   switch: Switch \"s\" [checked] [on_change]
   slider: Slider \"l\" value=7 range=0..=10 step=0.5 [on_change]
   select: Select \"p\" options=[\"one\", \"two\"] selected=\"two\" [on_change]
+  radio: Radio \"r\" options=[\"one\", \"two\"] selected=\"one\" [disabled] [on_change]
+  mode: Segmented \"m\" options=[\"one\"] [on_change]
+  done: Progress \"d\" value=0.5
+  busy: Progress \"w\" busy
+  spin: Spinner \"s\" size=12
+  notes: TextArea \"n\" value=\"v\" placeholder=\"p\" lines=2..=4 [on_change]
+  pages: Tabs \"Pages\" selected=1 [on_select]
+    one: Tab \"One\" gap=2 padding=3
+      a: Text \"a\"
+    two: Tab \"Two\"
+      b: Text \"b\"
+  ask: Dialog \"Sure?\" gap=4 [on_close]
+    ok: Text \"ok\"
+  count: NumberField \"c\" value=2 range=1..=9 step=2 [on_change]
+  more: Menu \"More\" tooltip=\"Other things\"
+    head: Text \"Group\"
+    go: MenuItem \"Go\" shortcut=\"G\" keys=\"Alt+G\" [checked] [danger] [on_pick]
+    sep: Divider
+    sub: Menu \"Sub\"
+      deep: MenuItem \"Deep\" [on_pick]
+  tip: Button \"Tip\" [on_press] tooltip=\"Says more\" keys=\"Mod+T\"
+  keys: Shortcut \"Mod+K\" [on_press]
+  toast: Toast \"Saved\" undo=\"Undo\" seconds=2 [on_undo] [on_close]
+  context: ContextMenu
+    here: MenuItem \"Here\" [on_pick]
   line: Divider
   pic: Image 20x10 label=\"A dot\" radius=5
   space: Spacer size=6
   push: Spacer
+  many: List \"Many\" row_height=24 selected=2 [on_select] [on_activate]
+    rows:
+      [1] Text \"1\"
+      [2] Text \"2\"
 "
     );
     assert_eq!(view.check("switch", false), Some(Act::Flag(false)));
@@ -369,6 +511,29 @@ fill=Raised color=Text size=13 radius=6 inset=4 opacity=0.5
         "clamped"
     );
     assert_eq!(view.press("button"), None, "disabled");
+    assert!(matches!(view.choose("mode", "one"), Some(Act::Pick(1))));
+    assert!(view.choose("radio", "two").is_none(), "disabled");
+    assert!(matches!(view.choose("pages", "One"), Some(Act::Pick(1))));
+    assert!(view.choose("pages", "Two").is_none(), "already shown");
+    assert_eq!(view.input("notes", "x"), Some(Act::Say("x".into())));
+    assert!(matches!(view.press("more/go"), Some(Act::Pick(3))));
+    assert!(matches!(view.press("more/sub/deep"), Some(Act::Pick(4))));
+    assert!(
+        view.press("more").is_none(),
+        "a menu sends only what is picked"
+    );
+    assert!(matches!(view.press("context/here"), Some(Act::Pick(6))));
+    assert!(matches!(view.press("toast/undo"), Some(Act::Pick(8))));
+    assert!(matches!(view.close("toast"), Some(Act::Pick(9))));
+    assert!(matches!(view.shortcut("Mod+T"), Some(Act::Pick(5))));
+    assert!(
+        matches!(view.shortcut("mod+k"), Some(Act::Pick(7))),
+        "any case"
+    );
+    assert!(matches!(view.shortcut("Alt+G"), Some(Act::Pick(3))));
+    assert!(view.shortcut("Mod+Q").is_none());
+    assert!(view.shortcut("q").is_none(), "not valid keys");
+    assert!(matches!(view.close("ask"), Some(Act::Pick(9))));
     assert_eq!(view.check("check", false), None, "disabled");
     assert_eq!(view.input("field", "x"), Some(Act::Say("x".into())));
     let first = "x".into();

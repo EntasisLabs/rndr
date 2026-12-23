@@ -1,5 +1,6 @@
 //! The typed tree a view returns.
 
+use crate::effects::Cx;
 use std::rc::Rc;
 
 use crate::element::Element;
@@ -46,22 +47,100 @@ impl<Action> View<Action> {
         }
     }
 
-    /// Press the button at `path` and return its action. `None` when there is
-    /// no such button, it is disabled, or it has no `on_press`.
+    /// Press the button at `path`, or pick the menu item there, and return
+    /// its action. `None` when there is no such button or item, it or a menu
+    /// it is in is disabled, or it sends nothing.
     pub fn press(&self, path: &str) -> Option<Action>
     where
         Action: Clone,
     {
+        // A toast's undo button is `{toast}/undo`.
+        if let Some(toast) = path.strip_suffix("undo").map(|p| p.trim_end_matches('/')) {
+            if let Some(Element::Toast(t)) = self.find(toast).map(|v| &v.element) {
+                return t.on_undo.clone().filter(|_| t.undo.is_some());
+            }
+        }
         match &self.find(path)?.element {
             Element::Button(b) if b.enabled => b.on_press.clone(),
+            Element::MenuItem(i) if i.enabled && self.opens(path) => i.on_pick.clone(),
             _ => None,
         }
+    }
+
+    /// Press `keys`, such as `"Mod+S"`, and return what the button, menu
+    /// item or [`Shortcut`](crate::Shortcut) bound to them sends. `None`
+    /// when nothing enabled is bound to them, or they are not valid keys.
+    pub fn shortcut(&self, keys: &str) -> Option<Action>
+    where
+        Action: Clone,
+    {
+        fn walk<A: Clone>(
+            view: &View<A>,
+            want: &[rndr_core::Keystroke],
+            in_menu: bool,
+            on: bool,
+        ) -> Option<A> {
+            let bound = |k: &Option<String>| {
+                k.as_deref()
+                    .and_then(|k| crate::keys::parse(k).ok())
+                    .as_deref()
+                    == Some(want)
+            };
+            let (hit, on) = match &view.element {
+                Element::Button(b) if bound(&b.keys) && b.enabled => (b.on_press.clone(), on),
+                Element::Shortcut(s) if s.enabled => {
+                    let same = crate::keys::parse(&s.keys).ok().as_deref() == Some(want);
+                    (s.on_press.clone().filter(|_| same), on)
+                }
+                Element::MenuItem(i) if in_menu && on && i.enabled && bound(&i.keys) => {
+                    (i.on_pick.clone(), on)
+                }
+                Element::Menu(m) => (None, on && m.enabled),
+                // Context menu items can't have keys.
+                Element::ContextMenu(_) => return None,
+                _ => (None, on),
+            };
+            if hit.is_some() {
+                return hit;
+            }
+            let in_menu = in_menu || matches!(view.element, Element::Menu(_));
+            view.element
+                .slots()?
+                .iter()
+                .find_map(|slot| match &slot.content {
+                    Content::One(v) => walk(v, want, in_menu, on),
+                    Content::Rows(rows) => rows
+                        .list
+                        .iter()
+                        .find_map(|(_, v)| walk(v, want, in_menu, on)),
+                })
+        }
+        let want = crate::keys::parse(keys).ok()?;
+        walk(self, &want, false, true)
+    }
+
+    /// Whether every menu on the way to `path` can be opened.
+    fn opens(&self, path: &str) -> bool {
+        let mut at = String::new();
+        for part in path.split('/') {
+            match self.find(&at).map(|v| &v.element) {
+                Some(Element::Menu(m)) if !m.enabled => return false,
+                Some(Element::ContextMenu(m)) if !m.enabled => return false,
+                _ => {}
+            }
+            if !at.is_empty() {
+                at.push('/');
+            }
+            at.push_str(part);
+        }
+        true
     }
 
     /// Type `text` into the field at `path` and return its action.
     pub fn input(&self, path: &str, text: impl Into<String>) -> Option<Action> {
         match &self.find(path)?.element {
             Element::TextField(f) => f.on_change.as_ref().map(|send| send(text.into())),
+            Element::TextArea(a) => a.on_change.as_ref().map(|send| send(text.into())),
             _ => None,
         }
     }
@@ -70,6 +149,19 @@ impl<Action> View<Action> {
     pub fn submit(&self, path: &str, text: impl Into<String>) -> Option<Action> {
         match &self.find(path)?.element {
             Element::TextField(f) => f.on_submit.as_ref().map(|send| send(text.into())),
+            _ => None,
+        }
+    }
+
+    /// Close the dialog or toast at `path`, as Escape would, and return its
+    /// action.
+    pub fn close(&self, path: &str) -> Option<Action>
+    where
+        Action: Clone,
+    {
+        match &self.find(path)?.element {
+            Element::Dialog(d) => d.on_close.clone(),
+            Element::Toast(t) => t.on_close.clone(),
             _ => None,
         }
     }
@@ -83,13 +175,27 @@ impl<Action> View<Action> {
         }
     }
 
-    /// Pick the option labelled `label` in the select at `path` and return
-    /// its action. `None` when disabled or there is no such option.
+    /// Pick the option labelled `label` in the select, radio group or
+    /// segmented control at `path`, or the tab labelled `label` in the tabs
+    /// there, and return its action. `None` when disabled, when there is no
+    /// such option, or when that tab is already shown.
     pub fn choose(&self, path: &str, label: &str) -> Option<Action> {
         match &self.find(path)?.element {
             Element::Select(c) if c.enabled => {
                 let index = c.labels.iter().position(|l| l == label)?;
                 c.on_change.as_ref()?(index)
+            }
+            Element::Tabs(t) if t.enabled && t.valid => {
+                let index = t.slots.iter().position(|slot| match &slot.content {
+                    Content::One(view) => {
+                        matches!(&view.element, Element::Tab(tab) if tab.label == label)
+                    }
+                    Content::Rows(_) => false,
+                })?;
+                if index == t.selected.unwrap_or(0) {
+                    return None;
+                }
+                t.on_select.as_ref()?(index)
             }
             _ => None,
         }
@@ -217,6 +323,60 @@ impl<K: IntoKey + Clone> IntoKey for &K {
     }
 }
 
+/// A row key read back as the app's own id, such as in a list's
+/// `on_select`. `None` when the key is of another kind.
+///
+/// ```
+/// use rndr_kit::{FromKey, IntoKey, Key};
+///
+/// #[derive(Clone, Copy, Debug, PartialEq)]
+/// struct RecordId(u64);
+/// impl FromKey for RecordId {
+///     fn from_key(key: &Key) -> Option<Self> {
+///         u64::from_key(key).map(RecordId)
+///     }
+/// }
+/// assert_eq!(RecordId::from_key(&7u64.into_key()), Some(RecordId(7)));
+/// ```
+pub trait FromKey: Sized {
+    /// The id, when `key` holds one.
+    fn from_key(key: &Key) -> Option<Self>;
+}
+impl FromKey for Key {
+    fn from_key(key: &Key) -> Option<Self> {
+        Some(key.clone())
+    }
+}
+macro_rules! int_ids {
+    ($($int:ty),*) => {$(
+        impl FromKey for $int {
+            fn from_key(key: &Key) -> Option<Self> {
+                match key {
+                    Key::Int(n) => <$int>::try_from(*n).ok(),
+                    Key::Text(_) => None,
+                }
+            }
+        }
+    )*};
+}
+int_ids!(u8, u16, u32, u64, usize, i8, i16, i32, i64, isize);
+impl FromKey for String {
+    fn from_key(key: &Key) -> Option<Self> {
+        match key {
+            Key::Text(text) => Some(text.to_string()),
+            Key::Int(_) => None,
+        }
+    }
+}
+impl FromKey for Rc<str> {
+    fn from_key(key: &Key) -> Option<Self> {
+        match key {
+            Key::Text(text) => Some(text.clone()),
+            Key::Int(_) => None,
+        }
+    }
+}
+
 /// Anything that can stand where an element does.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not an element that sends `{Action}`",
@@ -286,6 +446,13 @@ pub trait UiConsumer {
     type Action;
     /// What is on screen for the current state.
     fn view(&self) -> View<Self::Action>;
-    /// Change the state. The view is described again afterwards.
-    fn handle(&mut self, action: Self::Action);
+    /// Change the state, and ask `cx` for work off the UI thread or for
+    /// actions later. The view is described again afterwards; what `cx` was
+    /// asked for comes back here as actions.
+    fn handle(&mut self, action: Self::Action, cx: &mut Cx<Self>);
+    /// Ask for what the screen needs before anyone acts, such as loading
+    /// its data. Called once, when it is mounted. Nothing by default.
+    fn start(&mut self, cx: &mut Cx<Self>) {
+        let _ = cx;
+    }
 }

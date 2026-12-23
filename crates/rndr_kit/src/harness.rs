@@ -6,13 +6,15 @@ use std::time::Duration;
 
 use rndr_core::{
     request_focus, try_activate, try_apply_access, AccessCommand, AccessCommandResult,
-    ActivationResult, App, Entity, Focus, Input, KeyEvent, Layout, ManualClock, Modifiers,
-    NamedKey, Rect, Size, Viewport, World,
+    ActivationResult, App, Entity, Focus, Input, KeyEvent, ManualClock, Modifiers, NamedKey, Rect,
+    Viewport, World,
 };
+use rndr_ui::desktop::{RadioHandle, SegmentedHandle};
+use rndr_ui::menu::MenuHandle;
 use rndr_ui::selection::{OptionId, SelectionHandle};
 use rndr_ui::{apply_theme_bridge, UiPlugin, UiTheme};
 
-use crate::element::Element;
+use crate::element::{Element, Look};
 use crate::outline::render;
 use crate::surface::{self, paths};
 use crate::tree::UiConsumer;
@@ -23,7 +25,7 @@ const FRAME: Duration = Duration::from_millis(16);
 /// A screen in a headless app, driven by path.
 ///
 /// ```
-/// use rndr_kit::{view, Harness, UiConsumer, View};
+/// use rndr_kit::{view, Cx, Harness, UiConsumer, View};
 ///
 /// #[derive(Default)]
 /// struct Count(i32);
@@ -36,7 +38,7 @@ const FRAME: Duration = Duration::from_millis(16);
 ///     fn view(&self) -> View<Add> {
 ///         Row { n: Text("{self.0}"), add: Button("Add", on_press = Add) }
 ///     }
-///     fn handle(&mut self, Add: Add) {
+///     fn handle(&mut self, Add: Add, _: &mut Cx<Self>) {
 ///         self.0 += 1;
 ///     }
 /// }
@@ -73,11 +75,7 @@ where
         world.insert_resource(Viewport::new(size.0, size.1));
         apply_theme_bridge(world, UiTheme::default());
         setup(world);
-        let root = world.spawn((Layout {
-            width: Size::Fill,
-            height: Size::Fill,
-            ..Layout::column()
-        },));
+        let root = surface::window_root(world);
         surface::mount(&mut app, root, screen);
         let mut harness = Self {
             app,
@@ -118,9 +116,68 @@ where
         }
     }
 
+    /// The path of what has keyboard focus, when it is on this screen.
+    pub fn focused(&self) -> Option<String> {
+        let world = self.app.world();
+        let entity = world.resource::<Focus>()?.entity?;
+        paths::<C>(world)
+            .into_iter()
+            .find(|path| surface::entity::<C>(world, path) == Some(entity))
+    }
+
+    /// The clipboard's text.
+    pub fn clipboard(&self) -> String {
+        self.app
+            .world()
+            .resource::<rndr_core::Clipboard>()
+            .map(|c| c.text.clone())
+            .unwrap_or_default()
+    }
+
+    /// Put `text` on the clipboard, as copying in another app would.
+    pub fn set_clipboard(&mut self, text: &str) {
+        let world = self.app.world_mut();
+        if world.resource::<rndr_core::Clipboard>().is_none() {
+            world.insert_resource(rndr_core::Clipboard::default());
+        }
+        let clipboard = world
+            .resource_mut::<rndr_core::Clipboard>()
+            .expect("inserted above");
+        clipboard.text = text.to_string();
+    }
+
+    /// How many of the screen's asks on [`Cx`](crate::Cx) have not come
+    /// back.
+    pub fn pending(&self) -> usize {
+        surface::pending::<C>(self.app.world())
+    }
+
+    /// Run frames until every ask on [`Cx`](crate::Cx) has come back,
+    /// including those the results ask for in turn. Time passes as it
+    /// does, so a delay is waited out. An error after 60 s of app time.
+    pub fn settle(&mut self) -> Result<(), String> {
+        let limit = 60_000 / FRAME.as_millis() as u64;
+        for _ in 0..limit {
+            if self.pending() == 0 {
+                return Ok(());
+            }
+            self.frame();
+        }
+        Err(format!(
+            "{} asks were still pending after 60 s",
+            self.pending()
+        ))
+    }
+
     /// Click the button, checkbox or switch at `path`.
     pub fn press(&mut self, path: &str) -> Result<(), String> {
+        let view = self.screen().view();
+        if let Some(Element::MenuItem(_)) = view.find(path).map(|v| &v.element) {
+            return self.pick(path);
+        }
         let target = self.find(path)?;
+        // A click focuses what it lands on, when that can take focus.
+        request_focus(self.app.world_mut(), target);
         match try_activate(self.app.world_mut(), target) {
             ActivationResult::Accepted => {
                 self.frame();
@@ -132,26 +189,165 @@ where
         }
     }
 
-    /// Open the select at `path` and pick the option labelled `label`.
+    /// Open the menus on the way to the item at `path` and pick it.
+    fn pick(&mut self, path: &str) -> Result<(), String> {
+        let view = self.screen().view();
+        let parts: Vec<&str> = path.split('/').collect();
+        let is_menu = |at: &str| {
+            matches!(
+                view.find(at).map(|v| &v.element),
+                Some(Element::Menu(_) | Element::ContextMenu(_))
+            )
+        };
+        let top = (1..parts.len())
+            .find(|&i| is_menu(&parts[..i].join("/")))
+            .ok_or_else(|| format!("`{path}` is not in a menu"))?;
+        if view.press(path).is_none() {
+            return Err(format!(
+                "`{path}` can't be picked: it or a menu it is in is disabled, or it sends nothing"
+            ));
+        }
+        let button_path = parts[..top].join("/");
+        let context = matches!(
+            view.find(&button_path).map(|v| &v.element),
+            Some(Element::ContextMenu(_))
+        );
+        let mut button = self.find(&button_path)?;
+        if context {
+            // A context menu opens on the container it is in.
+            button = self
+                .app
+                .world()
+                .get::<rndr_core::Parent>(button)
+                .map(|p| p.entity)
+                .ok_or_else(|| format!("`{button_path}` is not on screen"))?;
+        }
+        let open = |world: &World| {
+            world
+                .entities_with::<rndr_core::AnchoredPopup>()
+                .into_iter()
+                .map(|root| MenuHandle { root })
+                .find(|menu| {
+                    world
+                        .get::<rndr_core::AnchoredPopup>(menu.root)
+                        .map(|p| p.anchor)
+                        == Some(button)
+                        && menu.is_open(world)
+                })
+        };
+        // A menu that is already open is picked from as it is.
+        let menu = match open(self.app.world()) {
+            Some(menu) => menu,
+            None => {
+                if context {
+                    self.right_click(button);
+                } else {
+                    self.press(&button_path)?;
+                }
+                open(self.app.world())
+                    .ok_or_else(|| format!("`{button_path}` did not open its menu"))?
+            }
+        };
+        for i in top + 1..parts.len() {
+            let at = parts[..i].join("/");
+            if let Some(Element::Menu(sub)) = view.find(&at).map(|v| &v.element) {
+                let row = menu
+                    .submenu_row(self.app.world(), &sub.label)
+                    .ok_or_else(|| format!("`{at}` is disabled"))?;
+                self.activate(row, &at)?;
+            }
+        }
+        let id = crate::mount::item_id(&parts[top..].join("/"));
+        let row = menu
+            .item(self.app.world(), id)
+            .ok_or_else(|| format!("nothing at `{path}`"))?;
+        self.activate(row, path)
+    }
+
+    /// A right button press and release in the middle of `target`.
+    fn right_click(&mut self, target: Entity) {
+        let rect = self
+            .app
+            .world()
+            .get::<rndr_core::Rect>(target)
+            .copied()
+            .unwrap_or_default();
+        let at = [rect.x + rect.w / 2.0, rect.y + rect.h / 2.0];
+        let set = |ui: &mut Self, pressed: bool, down: bool, released: bool| {
+            if let Some(input) = ui.app.world_mut().resource_mut::<Input>() {
+                let pointer = &mut input.pointer;
+                pointer.position = at;
+                pointer.button = rndr_core::PointerButton::Right;
+                pointer.press_at = down.then_some(at);
+                (pointer.pressed, pointer.down, pointer.released) = (pressed, down, released);
+            }
+            ui.frame();
+        };
+        set(self, true, true, false);
+        set(self, false, false, true);
+        set(self, false, false, false);
+    }
+
+    fn activate(&mut self, target: Entity, path: &str) -> Result<(), String> {
+        request_focus(self.app.world_mut(), target);
+        match try_activate(self.app.world_mut(), target) {
+            ActivationResult::Accepted => {
+                self.frame();
+                Ok(())
+            }
+            _ => Err(format!("`{path}` can't be picked: it is disabled")),
+        }
+    }
+
+    /// Pick the option labelled `label` in the select, radio group or
+    /// segmented control at `path`, opening a select first; or the tab
+    /// labelled `label` in the tabs there.
     pub fn choose(&mut self, path: &str, label: &str) -> Result<(), String> {
         let root = self.find(path)?;
         let view = self.screen().view();
-        let index = match view.find(path).map(|v| &v.element) {
-            Some(Element::Select(c)) => c.labels.iter().position(|l| l == label),
-            _ => return Err(format!("`{path}` is not a select")),
+        let (look, enabled, index) = match view.find(path).map(|v| &v.element) {
+            Some(Element::Select(c)) => (
+                c.look,
+                c.enabled && c.on_change.is_some(),
+                c.labels.iter().position(|l| l == label),
+            ),
+            Some(Element::Tabs(_)) => {
+                let tab = format!("{path}/{}", self.tab_named(path, label)?);
+                return self.press(&tab);
+            }
+            _ => {
+                return Err(format!(
+                    "`{path}` is not a select, radio group, segmented control or tabs"
+                ))
+            }
         };
         let Some(index) = index else {
             return Err(format!("`{path}` has no option {label:?}"));
         };
-        let world = self.app.world_mut();
-        if !request_focus(world, root) {
-            return Err(format!("`{path}` can't be opened: it is disabled"));
+        if !enabled {
+            return Err(format!("`{path}` can't be changed: it is disabled"));
         }
-        self.keys(vec![KeyEvent::named(NamedKey::Enter, Modifiers::new())]);
-        let select = SelectionHandle { root };
-        let option = select
-            .option(self.app.world(), OptionId(index as u64))
-            .ok_or_else(|| format!("`{path}` did not open"))?;
+        let id = OptionId(index as u64);
+        let option = match look {
+            Look::Popup => {
+                if !request_focus(self.app.world_mut(), root) {
+                    return Err(format!("`{path}` can't be opened"));
+                }
+                self.keys(vec![KeyEvent::named(NamedKey::Enter, Modifiers::new())]);
+                SelectionHandle { root }.option(self.app.world(), id)
+            }
+            Look::Radio => RadioHandle { root }
+                .option(self.app.world(), id)
+                .ok()
+                .flatten(),
+            Look::Segmented => SegmentedHandle { root }
+                .option(self.app.world(), id)
+                .ok()
+                .flatten(),
+        };
+        let option = option.ok_or_else(|| format!("{label:?} in `{path}` is not on screen"))?;
+        // A click focuses the option it lands on.
+        request_focus(self.app.world_mut(), option);
         match try_activate(self.app.world_mut(), option) {
             ActivationResult::Accepted => {
                 self.frame();
@@ -159,6 +355,24 @@ where
             }
             other => Err(format!("{label:?} in `{path}` can't be picked: {other:?}")),
         }
+    }
+
+    /// The name of the tab labelled `label` in the tabs at `path`.
+    fn tab_named(&self, path: &str, label: &str) -> Result<&'static str, String> {
+        let view = self.screen().view();
+        let Some(Element::Tabs(tabs)) = view.find(path).map(|v| &v.element) else {
+            return Err(format!("`{path}` is not tabs"));
+        };
+        tabs.slots
+            .iter()
+            .find(|slot| match &slot.content {
+                crate::tree::Content::One(view) => {
+                    matches!(&view.element, Element::Tab(tab) if tab.label == label)
+                }
+                crate::tree::Content::Rows(_) => false,
+            })
+            .map(|slot| slot.name)
+            .ok_or_else(|| format!("`{path}` has no tab {label:?}"))
     }
 
     /// Move the slider at `path` to `value`, as a screen reader would.
@@ -197,7 +411,8 @@ where
 
     /// Press a key, such as `enter`, `tab`, `left` or `shift+tab`, where focus is.
     pub fn key(&mut self, combo: &str) -> Result<(), String> {
-        let event = parse_key(combo)?;
+        let platform = rndr_core::platform_of(self.app.world());
+        let event = parse_key(combo, platform)?;
         self.keys(vec![event]);
         Ok(())
     }
@@ -240,12 +455,17 @@ where
     ///
     /// | Command | Does |
     /// | --- | --- |
-    /// | `press PATH` | Clicks a button, checkbox or switch |
+    /// | `press PATH` | Clicks a button, checkbox or switch, or picks a menu item, opening its menus |
+    /// | `rightclick PATH` | Right-clicks the middle of `PATH`, opening the context menu around it |
     /// | `set PATH NUMBER` | Moves a slider, as a screen reader would |
     /// | `choose PATH LABEL` | Opens a select and picks the option with that label |
     /// | `type PATH TEXT` | Focuses a field and types the rest of the line |
-    /// | `key COMBO` | `enter`, `escape`, `tab`, `shift+tab`, `left`, `ctrl+a`, … |
+    /// | `key COMBO` | `enter`, `escape`, `tab`, `shift+tab`, `left`, `mod+s`, `shift+f10`, … |
     /// | `wait MS` | Lets time pass, such as for a fade |
+    /// | `settle` | Runs until what `handle` asked for has come back |
+    /// | `clipboard TEXT` | Puts text on the clipboard |
+    /// | `expect clipboard TEXT` | Fails unless the clipboard holds TEXT |
+    /// | `expect focus PATH` | Fails unless PATH has keyboard focus |
     /// | `tree` | Prints [`Self::tree`] |
     /// | `expect PATH [TEXT]` | Fails unless `PATH` is on screen and its line has `TEXT` |
     /// | `gone PATH` | Fails if `PATH` is on screen |
@@ -289,6 +509,7 @@ where
                     None => Err("write `type PATH TEXT`".into()),
                 },
                 "key" => self.key(rest),
+                "rightclick" => self.find(rest).map(|target| self.right_click(target)),
                 "wait" => match rest.parse() {
                     Ok(ms) => {
                         self.wait(ms);
@@ -296,6 +517,11 @@ where
                     }
                     Err(_) => Err(format!("`{rest}` is not a number of milliseconds")),
                 },
+                "settle" => self.settle(),
+                "clipboard" => {
+                    self.set_clipboard(unquote(rest));
+                    Ok(())
+                }
                 "tree" => {
                     out.push_str(&self.tree());
                     Ok(())
@@ -307,7 +533,7 @@ where
                 },
                 "snap" => snap(self, rest),
                 other => Err(format!(
-                    "no command `{other}`; use press, type, key, wait, tree, expect, gone or snap"
+                    "no command `{other}`; use press, rightclick, type, key, wait, settle, clipboard, tree, expect, gone or snap"
                 )),
             };
             done.map_err(|message| ScriptError {
@@ -320,6 +546,20 @@ where
     }
 
     fn expect(&self, rest: &str) -> Result<(), String> {
+        if let Some(text) = rest.strip_prefix("clipboard ") {
+            let (want, have) = (unquote(text), self.clipboard());
+            return match want == have {
+                true => Ok(()),
+                false => Err(format!("the clipboard holds {have:?}, not {want:?}")),
+            };
+        }
+        if let Some(path) = rest.strip_prefix("focus ") {
+            return match self.focused() {
+                Some(have) if have == path => Ok(()),
+                Some(have) => Err(format!("`{have}` has focus, not `{path}`")),
+                None => Err(format!("nothing on screen has focus, not `{path}`")),
+            };
+        }
         let (path, text) = match rest.split_once(' ') {
             Some((path, text)) => (path, Some(unquote(text.trim()))),
             None => (rest, None),
@@ -408,13 +648,16 @@ fn unquote(text: &str) -> &str {
         .unwrap_or(text)
 }
 
-fn parse_key(combo: &str) -> Result<KeyEvent, String> {
+/// `mod` is Cmd on macOS and Ctrl elsewhere, as in a shortcut.
+fn parse_key(combo: &str, platform: rndr_core::Platform) -> Result<KeyEvent, String> {
     let mut modifiers = Modifiers::new();
     let mut parts: Vec<&str> = combo.split('+').map(str::trim).collect();
     let key = parts.pop().unwrap_or_default();
     for part in parts {
         match part.to_ascii_lowercase().as_str() {
             "shift" => modifiers.shift = true,
+            "mod" if platform.primary_is_super() => modifiers.super_key = true,
+            "mod" => modifiers.ctrl = true,
             "ctrl" | "control" => modifiers.ctrl = true,
             "alt" | "option" => modifiers.alt = true,
             "cmd" | "super" | "meta" => modifiers.super_key = true,
@@ -440,12 +683,19 @@ fn parse_key(combo: &str) -> Result<KeyEvent, String> {
         "pageup" => NamedKey::PageUp,
         "pagedown" => NamedKey::PageDown,
         "space" => NamedKey::Space,
+        "menu" => NamedKey::ContextMenu,
+        f if f.len() > 1
+            && f.starts_with('f')
+            && f[1..].parse::<u8>().is_ok_and(|n| (1..=24).contains(&n)) =>
+        {
+            NamedKey::F(f[1..].parse().unwrap())
+        }
         _ => {
             let mut chars = key.chars();
             return match (chars.next(), chars.next()) {
                 (Some(c), None) => Ok(KeyEvent::character(c, modifiers)),
                 _ => Err(format!(
-                    "no key `{key}`; use enter, escape, tab, backspace, delete, left, right, up, down, home, end, pageup, pagedown, space or one character"
+                    "no key `{key}`; use enter, escape, tab, backspace, delete, left, right, up, down, home, end, pageup, pagedown, space, menu, f1 to f24 or one character"
                 )),
             };
         }

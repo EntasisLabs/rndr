@@ -95,6 +95,17 @@ impl<Action> View<Action> {
                 }
                 flag(out, "disabled", !b.enabled);
                 flag(out, "on_press", b.on_press.is_some());
+                if let Some(tip) = &b.tooltip {
+                    put(out, format_args!(" tooltip={tip:?}"));
+                }
+                if let Some(keys) = &b.keys {
+                    put(out, format_args!(" keys={keys:?}"));
+                }
+            }
+            Element::Shortcut(s) => {
+                put(out, format_args!("Shortcut {:?}", s.keys));
+                flag(out, "disabled", !s.enabled);
+                flag(out, "on_press", s.on_press.is_some());
             }
             Element::TextField(f) => {
                 put(out, format_args!("TextField {:?}", f.label));
@@ -122,7 +133,7 @@ impl<Action> View<Action> {
             Element::Select(c) => {
                 put(
                     out,
-                    format_args!("Select {:?} options={:?}", c.label, c.labels),
+                    format_args!("{:?} {:?} options={:?}", c.look, c.label, c.labels),
                 );
                 if let Some(label) = c.selected.and_then(|i| c.labels.get(i)) {
                     put(out, format_args!(" selected={label:?}"));
@@ -131,6 +142,98 @@ impl<Action> View<Action> {
                 flag(out, "on_change", c.on_change.is_some());
             }
             Element::Divider => out.push_str("Divider"),
+            Element::TextArea(a) => {
+                put(out, format_args!("TextArea {:?}", a.label));
+                if let Some(value) = &a.value {
+                    put(out, format_args!(" value={value:?}"));
+                }
+                if !a.placeholder.is_empty() {
+                    put(out, format_args!(" placeholder={:?}", a.placeholder));
+                }
+                if (a.min_lines, a.max_lines) != (3, 8) {
+                    put(
+                        out,
+                        format_args!(" lines={}..={}", a.min_lines, a.max_lines),
+                    );
+                }
+                flag(out, "on_change", a.on_change.is_some());
+            }
+            Element::Tabs(t) => {
+                put(out, format_args!("Tabs {:?}", t.label));
+                if let Some(i) = t.selected {
+                    put(out, format_args!(" selected={i}"));
+                }
+                flag(out, "disabled", !t.enabled);
+                flag(out, "on_select", t.on_select.is_some());
+                flag(out, "invalid", !t.valid);
+            }
+            Element::Menu(m) => {
+                put(out, format_args!("Menu {:?}", m.label));
+                flag(out, "disabled", !m.enabled);
+                if let Some(tip) = &m.tooltip {
+                    put(out, format_args!(" tooltip={tip:?}"));
+                }
+            }
+            Element::ContextMenu(m) => {
+                put(out, format_args!("ContextMenu"));
+                flag(out, "disabled", !m.enabled);
+            }
+            Element::MenuItem(i) => {
+                put(out, format_args!("MenuItem {:?}", i.label));
+                if let Some(shortcut) = &i.shortcut {
+                    put(out, format_args!(" shortcut={shortcut:?}"));
+                }
+                if let Some(keys) = &i.keys {
+                    put(out, format_args!(" keys={keys:?}"));
+                }
+                match i.checked {
+                    Some(true) => put(out, format_args!(" [checked]")),
+                    Some(false) => put(out, format_args!(" [unchecked]")),
+                    None => {}
+                }
+                flag(out, "danger", i.danger);
+                flag(out, "disabled", !i.enabled);
+                flag(out, "on_pick", i.on_pick.is_some());
+            }
+            Element::Toast(t) => {
+                put(out, format_args!("Toast {:?}", t.message));
+                if let Some(undo) = &t.undo {
+                    put(out, format_args!(" undo={undo:?}"));
+                }
+                number(out, "seconds", (t.seconds != 4.0).then_some(t.seconds));
+                flag(out, "on_undo", t.on_undo.is_some());
+                flag(out, "on_close", t.on_close.is_some());
+            }
+            Element::Dialog(d) => {
+                put(out, format_args!("Dialog {:?}", d.title));
+                number(out, "gap", (d.stack.gap != 12.0).then_some(d.stack.gap));
+                flag(out, "on_close", d.on_close.is_some());
+            }
+            Element::Tab(t) => {
+                put(out, format_args!("Tab {:?}", t.label));
+                number(out, "gap", (t.stack.gap != 0.0).then_some(t.stack.gap));
+                number(
+                    out,
+                    "padding",
+                    (t.stack.padding != 0.0).then_some(t.stack.padding),
+                );
+            }
+            Element::Progress(p) => match p.value {
+                Some(v) => put(out, format_args!("Progress {:?} value={v}", p.label)),
+                None => put(out, format_args!("Progress {:?} busy", p.label)),
+            },
+            Element::Spinner(p) => put(out, format_args!("Spinner {:?} size={}", p.label, p.size)),
+            Element::List(l) => {
+                put(
+                    out,
+                    format_args!("List {:?} row_height={}", l.label, l.row_height),
+                );
+                if let Some(key) = &l.selected {
+                    put(out, format_args!(" selected={key}"));
+                }
+                flag(out, "on_select", l.on_select.is_some());
+                flag(out, "on_activate", l.on_activate.is_some());
+            }
             Element::Image(i) => {
                 put(out, format_args!("Image {}x{}", i.width, i.height));
                 if let Some(label) = &i.label {
@@ -143,7 +246,8 @@ impl<Action> View<Action> {
                 number(out, "size", *size);
             }
             Element::Slider(c) => {
-                put(out, format_args!("Slider {:?} value={}", c.label, c.value));
+                let name = if c.stepper { "NumberField" } else { "Slider" };
+                put(out, format_args!("{name} {:?} value={}", c.label, c.value));
                 if (c.min, c.max, c.step) != (0.0, 100.0, 1.0) {
                     put(
                         out,

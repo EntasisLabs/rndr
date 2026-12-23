@@ -16,12 +16,16 @@ usage: APP [--tree] [--script FILE|-] [--snap FILE.png]
   (nothing)        open the window
   --tree           print what is on screen, with each node's path and place
   --script FILE    run commands from FILE, or stdin for `-`, without a window:
-                     press PATH         click a button or checkbox
+                     press PATH         click a button or checkbox, or pick a menu item
+                     rightclick PATH    right-click, opening a context menu
                      type PATH TEXT     focus a field and type
-                     key COMBO          enter, escape, tab, shift+tab, left, ctrl+a, ...
+                     key COMBO          enter, escape, tab, shift+tab, left, mod+s, ...
                      wait MS            let time pass
+                     settle             until background work is done
+                     clipboard TEXT     put text on the clipboard
                      tree               print what is on screen
                      expect PATH [TEXT] fail unless PATH is there and shows TEXT
+                                        (expect focus PATH, expect clipboard TEXT)
                      gone PATH          fail if PATH is there
                      snap FILE.png      draw the screen to a PNG
   --snap FILE.png  draw the screen to a PNG at 2x, after any script
@@ -48,12 +52,12 @@ where
 /// frame, so every run prints the same thing.
 ///
 /// ```no_run
-/// # use rndr_kit::{view, Shell, UiConsumer, View};
+/// # use rndr_kit::{view, Cx, Shell, UiConsumer, View};
 /// # #[derive(Default)] struct Todos;
 /// # impl UiConsumer for Todos {
 /// #     type Action = ();
 /// #     #[view] fn view(&self) -> View<()> { Text("hi") }
-/// #     fn handle(&mut self, (): ()) {}
+/// #     fn handle(&mut self, (): (), _: &mut Cx<Self>) {}
 /// # }
 /// Shell::new(Todos::default()).title("Todos").size(420.0, 360.0).run();
 /// ```
@@ -124,11 +128,7 @@ where
             size: LogicalSize::new(width, height),
             ..WindowConfig::default()
         });
-        let root = world.spawn((rndr_core::Layout {
-            width: rndr_core::Size::Fill,
-            height: rndr_core::Size::Fill,
-            ..rndr_core::Layout::column()
-        },));
+        let root = surface::window_root(world);
         surface::mount(&mut app, root, self.screen);
         rndr_render::run(app);
     }

@@ -11,7 +11,7 @@ use rndr_ui::controls::ButtonVariant;
 use rndr_ui::Typography;
 
 use crate::style::{IntoStyle, Style};
-use crate::tree::{Content, IntoView, Rows, Slot, View};
+use crate::tree::{Content, FromKey, IntoKey, IntoView, Key, Rows, Slot, View};
 
 #[derive(Clone)]
 pub(crate) enum Element<Action> {
@@ -28,12 +28,30 @@ pub(crate) enum Element<Action> {
     Divider,
     Spacer(Option<f32>),
     Image(Image),
+    List(List<Action>),
+    Progress(Progress),
+    Spinner(Spinner),
+    TextArea(TextArea<Action>),
+    Tabs(TabsNode<Action>),
+    Tab(TabBody<Action>),
+    Dialog(Dialog<Action>),
+    Toast(Toast<Action>),
+    Menu(Menu<Action>),
+    ContextMenu(ContextMenu<Action>),
+    Shortcut(Shortcut<Action>),
+    MenuItem(MenuItem<Action>),
 }
 
 impl<Action> Element<Action> {
     pub fn slots(&self) -> Option<&[Slot<Action>]> {
         match self {
             Self::Column(s) | Self::Row(s) | Self::Scroll(s) => Some(&s.slots),
+            Self::List(l) => Some(&l.slots),
+            Self::Tabs(t) => Some(&t.slots),
+            Self::Tab(t) => Some(&t.stack.slots),
+            Self::Dialog(d) => Some(&d.stack.slots),
+            Self::Menu(m) => Some(&m.slots),
+            Self::ContextMenu(m) => Some(&m.slots),
             _ => None,
         }
     }
@@ -210,6 +228,8 @@ pub struct Button<Action> {
     pub(crate) variant: ButtonVariant,
     pub(crate) enabled: bool,
     pub(crate) on_press: Option<Action>,
+    pub(crate) tooltip: Option<String>,
+    pub(crate) keys: Option<String>,
 }
 impl<Action> Button<Action> {
     /// An enabled secondary button.
@@ -219,7 +239,22 @@ impl<Action> Button<Action> {
             variant: ButtonVariant::Secondary,
             enabled: true,
             on_press: None,
+            tooltip: None,
+            keys: None,
         }
+    }
+    /// Keys that press it from anywhere in the window, such as `"Mod+S"`.
+    /// `Mod` is Cmd on macOS and Ctrl elsewhere; see [`Shortcut`]. A button
+    /// in a [`List`] row can't have keys, since every row would want them.
+    pub fn keys(mut self, keys: impl IntoText) -> Self {
+        self.keys = Some(keys.into_text());
+        self
+    }
+    /// Shown beside it while the pointer rests on it or it has keyboard
+    /// focus, and read after its name.
+    pub fn tooltip(mut self, text: impl IntoText) -> Self {
+        self.tooltip = Some(text.into_text());
+        self
     }
     /// Visual emphasis.
     pub fn variant(mut self, variant: ButtonVariant) -> Self {
@@ -387,6 +422,8 @@ pub struct Slider<Action> {
     pub(crate) step: f64,
     pub(crate) enabled: bool,
     pub(crate) on_change: Option<Send<f64, Action>>,
+    /// Shown as a [`NumberField`].
+    pub(crate) stepper: bool,
 }
 impl<Action> Slider<Action> {
     /// A slider from 0 to 100 in steps of 1, at 0.
@@ -399,6 +436,7 @@ impl<Action> Slider<Action> {
             step: 1.0,
             enabled: true,
             on_change: None,
+            stepper: false,
         }
     }
     /// The value the app has accepted. It shows clamped to the range and
@@ -440,6 +478,62 @@ impl<Action> IntoView<Action> for Slider<Action> {
     }
 }
 
+/// A number typed in, or stepped with its buttons and the arrow keys.
+/// Builds like a [`Slider`]: `value`, `min`, `max`, `step`, `enabled` and
+/// `on_change`, which gets the number clamped and snapped.
+///
+/// ```
+/// # use rndr_kit::{view, View};
+/// #[derive(Clone)]
+/// enum Act { Copies(f64) }
+///
+/// #[view]
+/// fn copies(n: u8) -> View<Act> {
+///     NumberField("Copies", value = n, min = 1, max = 99, on_change = Copies)
+/// }
+/// assert!(matches!(copies(2).slide("", 120.0), Some(Act::Copies(n)) if n == 99.0));
+/// ```
+#[derive(Clone)]
+pub struct NumberField<Action>(Slider<Action>);
+impl<Action> NumberField<Action> {
+    /// A field from 0 to 100 in steps of 1, at 0.
+    pub fn new(label: impl IntoText) -> Self {
+        Self(Slider {
+            stepper: true,
+            ..Slider::new(label)
+        })
+    }
+    /// The number the app has accepted.
+    pub fn value(self, value: impl Into<f64>) -> Self {
+        Self(self.0.value(value))
+    }
+    /// The lowest number. It must be below `max`.
+    pub fn min(self, min: impl Into<f64>) -> Self {
+        Self(self.0.min(min))
+    }
+    /// The highest number. It must be above `min`.
+    pub fn max(self, max: impl Into<f64>) -> Self {
+        Self(self.0.max(max))
+    }
+    /// How far a step button or arrow key moves it. It must be above zero.
+    pub fn step(self, step: impl Into<f64>) -> Self {
+        Self(self.0.step(step))
+    }
+    /// A disabled field can't be focused or changed.
+    pub fn enabled(self, enabled: bool) -> Self {
+        Self(self.0.enabled(enabled))
+    }
+    /// Sent with the number the user asked for, clamped and snapped.
+    pub fn on_change(self, send: impl Fn(f64) -> Action + 'static) -> Self {
+        Self(self.0.on_change(send))
+    }
+}
+impl<Action> IntoView<Action> for NumberField<Action> {
+    fn into_view(self) -> View<Action> {
+        View::new(Element::Slider(self.0))
+    }
+}
+
 /// `value` as the slider would publish it, or `None` when its range is not valid.
 pub(crate) fn snap<Action>(slider: &Slider<Action>, value: f64) -> Option<f64> {
     let valid = slider.min.is_finite()
@@ -458,98 +552,959 @@ pub(crate) fn snap<Action>(slider: &Slider<Action>, value: f64) -> Option<f64> {
     valid.then(|| access.normalize(value)).flatten()
 }
 
-/// A pop-up list to pick one of `options`. The app gets back its own value.
-///
-/// ```
-/// # use rndr_kit::{view, View};
-/// #[derive(Clone, Copy, PartialEq)]
-/// enum Size { Small, Large }
-/// #[derive(Clone)]
-/// enum Act { Pick(Size) }
-///
-/// #[view]
-/// fn size(now: Size) -> View<Act> {
-///     Select(
-///         "Size",
-///         options = [(Size::Small, "Small"), (Size::Large, "Large")],
-///         selected = now,
-///         on_change = Pick,
-///     )
-/// }
-/// assert!(matches!(size(Size::Small).choose("", "Large"), Some(Act::Pick(Size::Large))));
-/// ```
-#[derive(Clone)]
-pub struct Select<Action, T> {
-    label: String,
-    options: Vec<(T, String)>,
-    selected: Option<T>,
-    enabled: bool,
-    on_change: Option<Send<T, Action>>,
-}
-impl<Action, T> Select<Action, T> {
-    /// A select with nothing to pick yet.
-    pub fn new(label: impl IntoText) -> Self {
-        Self {
-            label: label.into_text(),
-            options: Vec::new(),
-            selected: None,
-            enabled: true,
-            on_change: None,
+/// Builders for a single choice among values, each shown its own way.
+macro_rules! choices {
+    ($($(#[$doc:meta])* $name:ident => $look:ident,)*) => {$(
+        $(#[$doc])*
+        #[derive(Clone)]
+        pub struct $name<Action, T> {
+            label: String,
+            options: Vec<(T, String)>,
+            selected: Option<T>,
+            enabled: bool,
+            on_change: Option<Send<T, Action>>,
         }
-    }
-    /// What can be picked: each value with its label, in order. Options
-    /// are told apart by place, so one that moves is a new option.
-    pub fn options<L: IntoText>(mut self, options: impl IntoIterator<Item = (T, L)>) -> Self {
-        let options = options.into_iter();
-        self.options = options
-            .map(|(value, label)| (value, label.into_text()))
-            .collect();
-        self
-    }
-    /// The value the app has accepted. A value that is not among the
-    /// options shows as nothing picked.
-    pub fn selected(mut self, value: impl Into<Option<T>>) -> Self {
-        self.selected = value.into();
-        self
-    }
-    /// A disabled select can't be focused or opened.
-    pub fn enabled(mut self, enabled: bool) -> Self {
-        self.enabled = enabled;
-        self
-    }
-    /// Sent with the value the user picked.
-    pub fn on_change(mut self, send: impl Fn(T) -> Action + 'static) -> Self {
-        self.on_change = Some(Rc::new(send));
-        self
-    }
+        impl<Action, T> $name<Action, T> {
+            #[doc = concat!("A `", stringify!($name), "` with nothing to pick yet.")]
+            pub fn new(label: impl IntoText) -> Self {
+                Self {
+                    label: label.into_text(),
+                    options: Vec::new(),
+                    selected: None,
+                    enabled: true,
+                    on_change: None,
+                }
+            }
+            /// What can be picked: each value with its label, in order.
+            /// Options are told apart by place, so one that moves is a new
+            /// option.
+            pub fn options<L: IntoText>(
+                mut self,
+                options: impl IntoIterator<Item = (T, L)>,
+            ) -> Self {
+                let options = options.into_iter();
+                self.options = options
+                    .map(|(value, label)| (value, label.into_text()))
+                    .collect();
+                self
+            }
+            /// The value the app has accepted. A value that is not among the
+            /// options shows as nothing picked.
+            pub fn selected(mut self, value: impl Into<Option<T>>) -> Self {
+                self.selected = value.into();
+                self
+            }
+            /// A disabled choice can't be focused or changed.
+            pub fn enabled(mut self, enabled: bool) -> Self {
+                self.enabled = enabled;
+                self
+            }
+            /// Sent with the value the user picked.
+            pub fn on_change(mut self, send: impl Fn(T) -> Action + 'static) -> Self {
+                self.on_change = Some(Rc::new(send));
+                self
+            }
+        }
+        impl<Action: 'static, T: Clone + PartialEq + 'static> IntoView<Action>
+            for $name<Action, T>
+        {
+            fn into_view(self) -> View<Action> {
+                let selected = self
+                    .selected
+                    .and_then(|now| self.options.iter().position(|(value, _)| *value == now));
+                let (values, labels): (Vec<T>, Vec<String>) = self.options.into_iter().unzip();
+                let on_change = self.on_change.map(|send| -> Send<usize, Option<Action>> {
+                    Rc::new(move |index| values.get(index).cloned().map(&*send))
+                });
+                View::new(Element::Select(Choice {
+                    look: Look::$look,
+                    label: self.label,
+                    labels,
+                    selected,
+                    enabled: self.enabled,
+                    on_change,
+                }))
+            }
+        }
+    )*};
 }
-impl<Action: 'static, T: Clone + PartialEq + 'static> IntoView<Action> for Select<Action, T> {
-    fn into_view(self) -> View<Action> {
-        let selected = self
-            .selected
-            .and_then(|now| self.options.iter().position(|(value, _)| *value == now));
-        let (values, labels): (Vec<T>, Vec<String>) = self.options.into_iter().unzip();
-        let on_change = self.on_change.map(|send| -> Send<usize, Option<Action>> {
-            Rc::new(move |index| values.get(index).cloned().map(&*send))
-        });
-        View::new(Element::Select(Choice {
-            label: self.label,
-            labels,
-            selected,
-            enabled: self.enabled,
-            on_change,
-        }))
-    }
+
+choices! {
+    /// A pop-up list to pick one of `options`. The app gets back its own value.
+    ///
+    /// ```
+    /// # use rndr_kit::{view, View};
+    /// #[derive(Clone, Copy, PartialEq)]
+    /// enum Size { Small, Large }
+    /// #[derive(Clone)]
+    /// enum Act { Pick(Size) }
+    ///
+    /// #[view]
+    /// fn size(now: Size) -> View<Act> {
+    ///     Select(
+    ///         "Size",
+    ///         options = [(Size::Small, "Small"), (Size::Large, "Large")],
+    ///         selected = now,
+    ///         on_change = Pick,
+    ///     )
+    /// }
+    /// assert!(matches!(size(Size::Small).choose("", "Large"), Some(Act::Pick(Size::Large))));
+    /// ```
+    Select => Popup,
+    /// Every option at once, one picked: a radio group. Builds like a
+    /// [`Select`].
+    ///
+    /// ```
+    /// # use rndr_kit::{view, View};
+    /// #[derive(Clone)]
+    /// enum Act { Ship(u8) }
+    ///
+    /// #[view]
+    /// fn shipping(now: u8) -> View<Act> {
+    ///     Radio("Shipping", options = [(0, "Standard"), (1, "Express")], selected = now, on_change = Ship)
+    /// }
+    /// assert!(matches!(shipping(0).choose("", "Express"), Some(Act::Ship(1))));
+    /// ```
+    Radio => Radio,
+    /// A row of joined buttons, one picked: for a few short options that
+    /// switch a mode. Builds like a [`Select`].
+    Segmented => Segmented,
 }
 
 /// A [`Select`] once its values are put away: options by place.
 #[derive(Clone)]
 pub(crate) struct Choice<Action> {
+    pub look: Look,
     pub label: String,
     pub labels: Vec<String>,
     pub selected: Option<usize>,
     pub enabled: bool,
     pub on_change: Option<Send<usize, Option<Action>>>,
+}
+
+/// How far along a task is: a bar that fills, or a busy bar when nothing
+/// says how far.
+///
+/// ```
+/// # use rndr_kit::{view, View};
+/// #[view]
+/// fn upload(done: Option<f32>) -> View<()> {
+///     Progress("Uploading", value = done)
+/// }
+/// # let _ = upload(Some(0.5));
+/// ```
+#[derive(Clone, Debug, PartialEq)]
+pub struct Progress {
+    pub(crate) label: String,
+    pub(crate) value: Option<f32>,
+}
+impl Progress {
+    /// A busy bar. `label` names the task for assistive tech.
+    pub fn new(label: impl IntoText) -> Self {
+        Self {
+            label: label.into_text(),
+            value: None,
+        }
+    }
+    /// The fraction done, `0..=1`; `None` for busy.
+    pub fn value(mut self, value: impl IntoFraction) -> Self {
+        self.value = value.into_fraction();
+        self
+    }
+}
+impl<Action> IntoView<Action> for Progress {
+    fn into_view(self) -> View<Action> {
+        View::new(Element::Progress(self))
+    }
+}
+
+/// A fraction for [`Progress`]: a number, or `None` when unknown.
+pub trait IntoFraction {
+    /// As `f32`.
+    fn into_fraction(self) -> Option<f32>;
+}
+impl IntoFraction for f32 {
+    fn into_fraction(self) -> Option<f32> {
+        Some(self)
+    }
+}
+impl IntoFraction for f64 {
+    fn into_fraction(self) -> Option<f32> {
+        Some(self as f32)
+    }
+}
+impl<T: IntoFraction> IntoFraction for Option<T> {
+    fn into_fraction(self) -> Option<f32> {
+        self.and_then(T::into_fraction)
+    }
+}
+
+/// A turning arc while something with no measure of its progress runs.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Spinner {
+    pub(crate) label: String,
+    pub(crate) size: f32,
+}
+impl Spinner {
+    /// A 20 point spinner. `label` names what is running for assistive tech.
+    pub fn new(label: impl IntoText) -> Self {
+        Self {
+            label: label.into_text(),
+            size: 20.0,
+        }
+    }
+    /// Its diameter in points.
+    pub fn size(mut self, points: f32) -> Self {
+        self.size = points;
+        self
+    }
+}
+impl<Action> IntoView<Action> for Spinner {
+    fn into_view(self) -> View<Action> {
+        View::new(Element::Spinner(self))
+    }
+}
+
+/// Text over several lines: notes, descriptions, messages. Enter starts a
+/// new line. It is `min_lines` tall, grows with its text to `max_lines`,
+/// then scrolls.
+///
+/// ```
+/// # use rndr_kit::{view, View};
+/// #[derive(Clone)]
+/// enum Act { Note(String) }
+///
+/// #[view]
+/// fn notes(text: &str) -> View<Act> {
+///     TextArea("Notes", value = text, placeholder = "Anything to add?", on_change = Note)
+/// }
+/// assert!(matches!(notes("").input("", "Hi"), Some(Act::Note(t)) if t == "Hi"));
+/// ```
+#[derive(Clone)]
+pub struct TextArea<Action> {
+    pub(crate) label: String,
+    pub(crate) value: Option<String>,
+    pub(crate) placeholder: String,
+    pub(crate) min_lines: u32,
+    pub(crate) max_lines: u32,
+    pub(crate) on_change: Option<Send<String, Action>>,
+}
+impl<Action> TextArea<Action> {
+    /// An empty area three lines tall, growing to eight. The label is its
+    /// accessible name.
+    pub fn new(label: impl IntoText) -> Self {
+        Self {
+            label: label.into_text(),
+            value: None,
+            placeholder: String::new(),
+            min_lines: 3,
+            max_lines: 8,
+            on_change: None,
+        }
+    }
+    /// The text the app has accepted; see [`TextField::value`].
+    pub fn value(mut self, value: impl IntoText) -> Self {
+        self.value = Some(value.into_text());
+        self
+    }
+    /// Shown while the area is empty.
+    pub fn placeholder(mut self, text: impl IntoText) -> Self {
+        self.placeholder = text.into_text();
+        self
+    }
+    /// Its height while short, in lines.
+    pub fn min_lines(mut self, lines: f32) -> Self {
+        self.min_lines = lines.max(1.0) as u32;
+        self
+    }
+    /// The lines it grows to before it scrolls.
+    pub fn max_lines(mut self, lines: f32) -> Self {
+        self.max_lines = lines.max(1.0) as u32;
+        self
+    }
+    /// Sent with the new text after each edit.
+    pub fn on_change(mut self, send: impl Fn(String) -> Action + 'static) -> Self {
+        self.on_change = Some(Rc::new(send));
+        self
+    }
+}
+impl<Action> IntoView<Action> for TextArea<Action> {
+    fn into_view(self) -> View<Action> {
+        View::new(Element::TextArea(self))
+    }
+}
+
+/// Panels under a row of tabs, one shown at a time. Each child is a
+/// [`Tab`] with a label and a value; `selected` and `on_select` speak in
+/// those values, like a [`Select`]. It fills the height it is given.
+///
+/// ```
+/// # use rndr_kit::{view, View};
+/// #[derive(Clone, Copy, PartialEq)]
+/// enum Page { General, About }
+/// #[derive(Clone)]
+/// enum Act { Show(Page) }
+///
+/// #[view]
+/// fn pages(now: Page) -> View<Act> {
+///     Tabs {
+///         selected: now,
+///         on_select: Show,
+///         general: Tab { label: "General", value: Page::General, hello: Text("Hello") },
+///         about: Tab { label: "About", value: Page::About, version: Text("1.0") },
+///     }
+/// }
+/// assert!(matches!(pages(Page::General).choose("", "About"), Some(Act::Show(Page::About))));
+/// ```
+pub struct Tabs<Action, T> {
+    label: String,
+    selected: Option<T>,
+    enabled: bool,
+    on_select: Option<Send<T, Action>>,
+    slots: Vec<Slot<Action>>,
+}
+impl<Action, T> Default for Tabs<Action, T> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl<Action, T> Tabs<Action, T> {
+    /// No tabs yet, named "Tabs" for assistive tech.
+    pub fn new() -> Self {
+        Self {
+            label: "Tabs".into(),
+            selected: None,
+            enabled: true,
+            on_select: None,
+            slots: Vec::new(),
+        }
+    }
+    /// The name assistive tech gives the row of tabs.
+    pub fn label(mut self, label: impl IntoText) -> Self {
+        self.label = label.into_text();
+        self
+    }
+    /// The value of the tab the app shows. Another value shows the first tab.
+    pub fn selected(mut self, value: impl Into<Option<T>>) -> Self {
+        self.selected = value.into();
+        self
+    }
+    /// Disabled tabs can't be focused or switched.
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+    /// Sent with the value of the tab the user picked.
+    pub fn on_select(mut self, send: impl Fn(T) -> Action + 'static) -> Self {
+        self.on_select = Some(Rc::new(send));
+        self
+    }
+    /// Append a [`Tab`] under a name that is unique in these tabs.
+    pub fn child(mut self, name: &'static str, view: impl IntoView<Action>) -> Self {
+        let content = Content::One(Box::new(view.into_view()));
+        self.slots.push(Slot { name, content });
+        self
+    }
+    /// Append a [`Tab`] when there is one.
+    pub fn maybe(self, name: &'static str, view: Option<View<Action>>) -> Self {
+        match view {
+            Some(view) => self.child(name, view),
+            None => self,
+        }
+    }
+}
+impl<Action: 'static, T: Clone + PartialEq + 'static> IntoView<Action> for Tabs<Action, T> {
+    fn into_view(self) -> View<Action> {
+        let mut values = Vec::new();
+        let mut valid = !self.slots.is_empty();
+        for slot in &self.slots {
+            let value = match &slot.content {
+                Content::One(view) => match &view.element {
+                    Element::Tab(tab) => tab.value.as_ref().and_then(|v| v.downcast_ref::<T>()),
+                    _ => None,
+                },
+                Content::Rows(_) => None,
+            };
+            valid &= value.is_some();
+            values.push(value.cloned());
+        }
+        let selected = self
+            .selected
+            .and_then(|now| values.iter().position(|v| v.as_ref() == Some(&now)));
+        let on_select = self.on_select.map(|send| -> Send<usize, Option<Action>> {
+            Rc::new(move |index| values.get(index).cloned().flatten().map(&*send))
+        });
+        View::new(Element::Tabs(TabsNode {
+            label: self.label,
+            selected,
+            enabled: self.enabled,
+            on_select,
+            valid,
+            slots: self.slots,
+        }))
+    }
+}
+
+/// [`Tabs`] once their values are put away: tabs by place.
+#[derive(Clone)]
+pub(crate) struct TabsNode<Action> {
+    pub label: String,
+    pub selected: Option<usize>,
+    pub enabled: bool,
+    pub on_select: Option<Send<usize, Option<Action>>>,
+    /// Every child is a [`Tab`] whose value has the tabs' type.
+    pub valid: bool,
+    pub slots: Vec<Slot<Action>>,
+}
+
+/// One tab of [`Tabs`]: its label, its value, and what its panel shows,
+/// top to bottom.
+pub struct Tab<Action> {
+    label: String,
+    value: Option<Rc<dyn std::any::Any>>,
+    stack: Stack<Action>,
+}
+impl<Action> Default for Tab<Action> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl<Action> Tab<Action> {
+    /// A tab with no label or value yet.
+    pub fn new() -> Self {
+        Self {
+            label: String::new(),
+            value: None,
+            stack: Stack {
+                gap: 0.0,     // design-lint: No spacing until the app sets a prop.
+                padding: 0.0, // design-lint: No spacing until the app sets a prop.
+                align: Items::default(),
+                justify: Justify::default(),
+                width: Size::Fill,
+                height: Size::Hug,
+                style: crate::style::Style::new(),
+                slots: Vec::new(),
+            },
+        }
+    }
+    /// What the tab says.
+    pub fn label(mut self, label: impl IntoText) -> Self {
+        self.label = label.into_text();
+        self
+    }
+    /// What [`Tabs`] selects it by: the same type as theirs.
+    pub fn value<T: 'static>(mut self, value: T) -> Self {
+        self.value = Some(Rc::new(value));
+        self
+    }
+    /// Space between children, in points.
+    pub fn gap(mut self, points: f32) -> Self {
+        self.stack.gap = points;
+        self
+    }
+    /// Space inside the panel's edges, in points.
+    pub fn padding(mut self, points: f32) -> Self {
+        self.stack.padding = points;
+        self
+    }
+    /// Append a child under a name that is unique in this tab.
+    pub fn child(mut self, name: &'static str, view: impl IntoView<Action>) -> Self {
+        let content = Content::One(Box::new(view.into_view()));
+        self.stack.slots.push(Slot { name, content });
+        self
+    }
+    /// Append a child when there is one.
+    pub fn maybe(self, name: &'static str, view: Option<View<Action>>) -> Self {
+        match view {
+            Some(view) => self.child(name, view),
+            None => self,
+        }
+    }
+    /// Append keyed rows.
+    pub fn rows(mut self, name: &'static str, rows: Rows<Action>) -> Self {
+        self.stack.slots.push(Slot {
+            name,
+            content: Content::Rows(rows),
+        });
+        self
+    }
+}
+impl<Action> IntoView<Action> for Tab<Action> {
+    fn into_view(self) -> View<Action> {
+        View::new(Element::Tab(TabBody {
+            label: self.label,
+            value: self.value,
+            stack: self.stack,
+        }))
+    }
+}
+
+/// A [`Tab`] as a view.
+#[derive(Clone)]
+pub(crate) struct TabBody<Action> {
+    pub label: String,
+    pub value: Option<Rc<dyn std::any::Any>>,
+    pub stack: Stack<Action>,
+}
+
+/// A window over the screen that keeps focus until it is answered: put it
+/// in the view to open it, take it out to close it. Its title is shown as a
+/// heading and names it for assistive tech; its children go under it, top
+/// to bottom. Escape sends `on_close`; without one, Escape does nothing.
+///
+/// ```
+/// # use rndr_kit::{view, View};
+/// #[derive(Clone)]
+/// enum Act { Cancel, Delete }
+///
+/// #[view]
+/// fn confirm(open: bool) -> View<Act> {
+///     Column {
+///         ask: if open {
+///             Dialog {
+///                 title: "Delete this note?",
+///                 on_close: Cancel,
+///                 why: Text("It can't be undone."),
+///                 delete: Button("Delete", on_press = Delete),
+///             }
+///         },
+///     }
+/// }
+/// assert!(matches!(confirm(true).press("ask/delete"), Some(Act::Delete)));
+/// ```
+#[derive(Clone)]
+pub struct Dialog<Action> {
+    pub(crate) title: String,
+    pub(crate) on_close: Option<Action>,
+    pub(crate) stack: Stack<Action>,
+}
+impl<Action> Default for Dialog<Action> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl<Action> Dialog<Action> {
+    /// A dialog with no title yet. It needs one.
+    pub fn new() -> Self {
+        Self {
+            title: String::new(),
+            on_close: None,
+            stack: Stack {
+                gap: 12.0,    // design-lint: Room between a dialog's heading, text and buttons.
+                padding: 0.0, // design-lint: The dialog's own frame pads it.
+                align: Items::default(),
+                justify: Justify::default(),
+                width: Size::Fill,
+                height: Size::Hug,
+                style: crate::style::Style::new(),
+                slots: Vec::new(),
+            },
+        }
+    }
+    /// Its heading, and its name for assistive tech.
+    pub fn title(mut self, title: impl IntoText) -> Self {
+        self.title = title.into_text();
+        self
+    }
+    /// Sent on Escape.
+    pub fn on_close(mut self, action: Action) -> Self {
+        self.on_close = Some(action);
+        self
+    }
+    /// Space between children, in points.
+    pub fn gap(mut self, points: f32) -> Self {
+        self.stack.gap = points;
+        self
+    }
+    /// Append a child under a name that is unique in this dialog.
+    pub fn child(mut self, name: &'static str, view: impl IntoView<Action>) -> Self {
+        let content = Content::One(Box::new(view.into_view()));
+        self.stack.slots.push(Slot { name, content });
+        self
+    }
+    /// Append a child when there is one.
+    pub fn maybe(self, name: &'static str, view: Option<View<Action>>) -> Self {
+        match view {
+            Some(view) => self.child(name, view),
+            None => self,
+        }
+    }
+    /// Append keyed rows.
+    pub fn rows(mut self, name: &'static str, rows: Rows<Action>) -> Self {
+        self.stack.slots.push(Slot {
+            name,
+            content: Content::Rows(rows),
+        });
+        self
+    }
+}
+impl<Action> IntoView<Action> for Dialog<Action> {
+    fn into_view(self) -> View<Action> {
+        View::new(Element::Dialog(self))
+    }
+}
+
+/// A button that opens a menu below itself. Its children are [`MenuItem`]s,
+/// `Divider`s, `Text` headings and nested `Menu`s, which open beside it.
+///
+/// ```
+/// # use rndr_kit::{view, View};
+/// #[derive(Clone)]
+/// enum Act { Sort(bool), Delete }
+///
+/// #[view]
+/// fn actions(by_name: bool) -> View<Act> {
+///     Menu {
+///         label: "Actions",
+///         heading: Text("Sort"),
+///         name: MenuItem("By name", checked = by_name, on_pick = Sort(true)),
+///         date: MenuItem("By date", checked = !by_name, on_pick = Sort(false)),
+///         line: Divider,
+///         delete: MenuItem("Delete", shortcut = "Del", danger = true, on_pick = Delete),
+///     }
+/// }
+/// assert!(matches!(actions(true).press("delete"), Some(Act::Delete)));
+/// ```
+#[derive(Clone)]
+pub struct Menu<Action> {
+    pub(crate) label: String,
+    pub(crate) enabled: bool,
+    pub(crate) tooltip: Option<String>,
+    pub(crate) slots: Vec<Slot<Action>>,
+}
+impl<Action> Default for Menu<Action> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl<Action> Menu<Action> {
+    /// A menu with no label yet. It needs one.
+    pub fn new() -> Self {
+        Self {
+            label: String::new(),
+            enabled: true,
+            tooltip: None,
+            slots: Vec::new(),
+        }
+    }
+    /// The button's text, and the submenu row's in a menu.
+    pub fn label(mut self, label: impl IntoText) -> Self {
+        self.label = label.into_text();
+        self
+    }
+    /// A disabled menu can't be opened.
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+    /// Shown beside the button while the pointer rests on it or it has focus.
+    pub fn tooltip(mut self, text: impl IntoText) -> Self {
+        self.tooltip = Some(text.into_text());
+        self
+    }
+    /// Append an entry under a name that is unique in this menu.
+    pub fn child(mut self, name: &'static str, view: impl IntoView<Action>) -> Self {
+        let content = Content::One(Box::new(view.into_view()));
+        self.slots.push(Slot { name, content });
+        self
+    }
+    /// Append an entry when there is one.
+    pub fn maybe(self, name: &'static str, view: Option<View<Action>>) -> Self {
+        match view {
+            Some(view) => self.child(name, view),
+            None => self,
+        }
+    }
+    /// Append keyed entries, such as recent files.
+    pub fn rows(mut self, name: &'static str, rows: Rows<Action>) -> Self {
+        self.slots.push(Slot {
+            name,
+            content: Content::Rows(rows),
+        });
+        self
+    }
+}
+impl<Action> IntoView<Action> for Menu<Action> {
+    fn into_view(self) -> View<Action> {
+        View::new(Element::Menu(self))
+    }
+}
+
+/// A menu that opens where the container it is in is right-clicked, or
+/// Control-clicked on macOS, or from the Menu key or Shift+F10 while
+/// something in it has focus. It holds what a [`Menu`] holds and takes no
+/// room. The nearest one around the click opens.
+///
+/// ```
+/// # use rndr_kit::{view, View};
+/// #[derive(Clone)]
+/// enum Act { Open(u32), Delete(u32) }
+///
+/// #[view]
+/// fn row(id: u32) -> View<Act> {
+///     Row {
+///         name: Text("File {id}"),
+///         menu: ContextMenu {
+///             open: MenuItem("Open", on_pick = Open(id)),
+///             delete: MenuItem("Delete", danger = true, on_pick = Delete(id)),
+///         },
+///     }
+/// }
+/// assert!(matches!(row(7).press("menu/delete"), Some(Act::Delete(7))));
+/// ```
+#[derive(Clone)]
+pub struct ContextMenu<Action> {
+    pub(crate) enabled: bool,
+    pub(crate) slots: Vec<Slot<Action>>,
+}
+impl<Action> Default for ContextMenu<Action> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl<Action> ContextMenu<Action> {
+    /// An empty menu. It needs at least one entry.
+    pub fn new() -> Self {
+        Self {
+            enabled: true,
+            slots: Vec::new(),
+        }
+    }
+    /// A disabled context menu does not open, and one around it opens
+    /// instead.
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+    /// Append an entry under a name that is unique in this menu.
+    pub fn child(mut self, name: &'static str, view: impl IntoView<Action>) -> Self {
+        let content = Content::One(Box::new(view.into_view()));
+        self.slots.push(Slot { name, content });
+        self
+    }
+    /// Append an entry when there is one.
+    pub fn maybe(self, name: &'static str, view: Option<View<Action>>) -> Self {
+        match view {
+            Some(view) => self.child(name, view),
+            None => self,
+        }
+    }
+    /// Append keyed entries.
+    pub fn rows(mut self, name: &'static str, rows: Rows<Action>) -> Self {
+        self.slots.push(Slot {
+            name,
+            content: Content::Rows(rows),
+        });
+        self
+    }
+}
+impl<Action> IntoView<Action> for ContextMenu<Action> {
+    fn into_view(self) -> View<Action> {
+        View::new(Element::ContextMenu(self))
+    }
+}
+
+/// Keys that send an action from anywhere in the window. It takes no room.
+/// Each step needs `Mod`, `Ctrl`, `Alt` or `Cmd`, unless its key is F1 to
+/// F24, so a shortcut never takes a key from typing; `Mod` is Cmd on macOS
+/// and Ctrl elsewhere. A chord is steps with spaces between: `"Mod+K Mod+S"`.
+/// A [`Button`] or [`MenuItem`] takes `keys` itself, which also shows them.
+/// When two enabled things want the same keys, the first in the view has
+/// them and the other is a [`Problem`](crate::Problem). Keys in a [`List`]
+/// row are a problem too, since every row would want them.
+///
+/// ```
+/// # use rndr_kit::{view, View};
+/// #[derive(Clone)]
+/// enum Act { Search }
+///
+/// #[view]
+/// fn find() -> View<Act> {
+///     Column {
+///         search: Shortcut("Mod+K", on_press = Search),
+///         hint: Text("Press Mod+K to search"),
+///     }
+/// }
+/// assert!(matches!(find().shortcut("Mod+K"), Some(Act::Search)));
+/// ```
+#[derive(Clone)]
+pub struct Shortcut<Action> {
+    pub(crate) keys: String,
+    pub(crate) enabled: bool,
+    pub(crate) on_press: Option<Action>,
+}
+impl<Action> Shortcut<Action> {
+    /// Keys such as `"Mod+S"`.
+    pub fn new(keys: impl IntoText) -> Self {
+        Self {
+            keys: keys.into_text(),
+            enabled: true,
+            on_press: None,
+        }
+    }
+    /// A disabled shortcut leaves its keys alone.
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+    /// Sent when the keys are pressed.
+    pub fn on_press(mut self, action: Action) -> Self {
+        self.on_press = Some(action);
+        self
+    }
+}
+impl<Action> IntoView<Action> for Shortcut<Action> {
+    fn into_view(self) -> View<Action> {
+        View::new(Element::Shortcut(self))
+    }
+}
+
+/// A short message over the foot of the container it is in, with an
+/// optional undo. It goes away by itself after `seconds`, when Dismiss is
+/// pressed, or on Escape while it has focus; `on_close` says it went, so the
+/// app can take it out of the view. A new message shows it again. Put it in
+/// a container that fills the window, so its foot is the window's.
+///
+/// ```
+/// # use rndr_kit::{view, View};
+/// #[derive(Clone)]
+/// enum Act { Restore, Forget }
+///
+/// #[view]
+/// fn deleted(name: &str) -> View<Act> {
+///     Toast("Deleted {name}", undo = "Undo", seconds = 6, on_undo = Restore, on_close = Forget)
+/// }
+/// assert!(matches!(deleted("a.txt").press("undo"), Some(Act::Restore)));
+/// ```
+#[derive(Clone)]
+pub struct Toast<Action> {
+    pub(crate) message: String,
+    pub(crate) undo: Option<String>,
+    pub(crate) seconds: f32,
+    pub(crate) on_undo: Option<Action>,
+    pub(crate) on_close: Option<Action>,
+}
+impl<Action> Toast<Action> {
+    /// A toast that goes after four seconds.
+    pub fn new(message: impl IntoText) -> Self {
+        Self {
+            message: message.into_text(),
+            undo: None,
+            seconds: 4.0,
+            on_undo: None,
+            on_close: None,
+        }
+    }
+    /// The undo button's label. Pressing it sends `on_undo`, then `on_close`.
+    pub fn undo(mut self, label: impl IntoText) -> Self {
+        self.undo = Some(label.into_text());
+        self
+    }
+    /// How long it stays while the pointer is not on it and it does not have
+    /// focus. Zero keeps it until it is dismissed.
+    pub fn seconds(mut self, seconds: f32) -> Self {
+        self.seconds = seconds;
+        self
+    }
+    /// Sent when undo is pressed, before `on_close`.
+    pub fn on_undo(mut self, action: Action) -> Self {
+        self.on_undo = Some(action);
+        self
+    }
+    /// Sent when it goes, however it goes.
+    pub fn on_close(mut self, action: Action) -> Self {
+        self.on_close = Some(action);
+        self
+    }
+}
+impl<Action> IntoView<Action> for Toast<Action> {
+    fn into_view(self) -> View<Action> {
+        View::new(Element::Toast(self))
+    }
+}
+
+/// One pickable line of a [`Menu`] or [`ContextMenu`].
+#[derive(Clone)]
+pub struct MenuItem<Action> {
+    pub(crate) label: String,
+    pub(crate) shortcut: Option<String>,
+    pub(crate) checked: Option<bool>,
+    pub(crate) enabled: bool,
+    pub(crate) danger: bool,
+    pub(crate) on_pick: Option<Action>,
+    pub(crate) keys: Option<String>,
+}
+impl<Action> MenuItem<Action> {
+    /// An enabled item.
+    pub fn new(label: impl IntoText) -> Self {
+        Self {
+            label: label.into_text(),
+            shortcut: None,
+            checked: None,
+            enabled: true,
+            danger: false,
+            on_pick: None,
+            keys: None,
+        }
+    }
+    /// Keys that pick it from anywhere in the window, with its menu closed,
+    /// such as `"Mod+Shift+R"`. They are shown at its trailing edge as the
+    /// platform writes them. Items of a [`ContextMenu`] can't have keys,
+    /// since each row would want the same ones: bind a [`Shortcut`] and show
+    /// it with `shortcut`.
+    pub fn keys(mut self, keys: impl IntoText) -> Self {
+        self.keys = Some(keys.into_text());
+        self
+    }
+    /// Text at the trailing edge, such as `"Ctrl+C"`. It is only shown; use
+    /// `keys` to bind keys and show them.
+    pub fn shortcut(mut self, text: impl IntoText) -> Self {
+        self.shortcut = Some(text.into_text());
+        self
+    }
+    /// Room for a check mark, drawn when `true`.
+    pub fn checked(mut self, checked: bool) -> Self {
+        self.checked = Some(checked);
+        self
+    }
+    /// A disabled item is dimmed and skipped by the keyboard.
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+    /// Drawn in the danger color, for something that destroys.
+    pub fn danger(mut self, danger: bool) -> Self {
+        self.danger = danger;
+        self
+    }
+    /// Sent when it is picked.
+    pub fn on_pick(mut self, action: Action) -> Self {
+        self.on_pick = Some(action);
+        self
+    }
+}
+impl<Action> IntoView<Action> for MenuItem<Action> {
+    fn into_view(self) -> View<Action> {
+        View::new(Element::MenuItem(self))
+    }
+}
+
+/// How a [`Choice`] is shown.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Look {
+    Popup,
+    Radio,
+    Segmented,
+}
+impl std::fmt::Debug for Look {
+    /// The element's name.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Look::Popup => "Select",
+            Look::Radio => "Radio",
+            Look::Segmented => "Segmented",
+        })
+    }
 }
 
 /// A thin line across a column, or down a row.
@@ -723,4 +1678,140 @@ impl<Action> IntoView<Action> for Image {
     fn into_view(self) -> View<Action> {
         View::new(Element::Image(self))
     }
+}
+
+/// A long list that only puts on screen the rows in view. Every row is
+/// `row_height` points tall. It holds one keyed `for`; the key is how a row
+/// is selected and told apart.
+///
+/// A frame costs the same for ten thousand rows as for twenty. An update
+/// still describes every row, which costs in proportion to their number:
+/// around 1 to 2 ms per thousand simple rows in a release build. Rows are
+/// mounted as they scroll into view. A row that scrolls out is taken down, so keep what it shows in the
+/// app, not in the row: a half-typed field in a row is lost when it leaves.
+#[derive(Clone)]
+pub struct List<Action> {
+    pub(crate) label: String,
+    pub(crate) empty: String,
+    pub(crate) row_height: f32,
+    pub(crate) width: Size,
+    pub(crate) height: Size,
+    pub(crate) selected: Option<Key>,
+    pub(crate) on_select: Option<Send<Key, Option<Action>>>,
+    pub(crate) on_activate: Option<Send<Key, Option<Action>>>,
+    pub(crate) slots: Vec<Slot<Action>>,
+}
+impl<Action> Default for List<Action> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl<Action> List<Action> {
+    /// Rows 32 points tall, filling the room it is given.
+    pub fn new() -> Self {
+        Self {
+            label: "List".into(),
+            empty: "Nothing here yet".into(),
+            row_height: 32.0,
+            width: Size::Fill,
+            height: Size::Fill,
+            selected: None,
+            on_select: None,
+            on_activate: None,
+            slots: Vec::new(),
+        }
+    }
+    /// The list's name for screen readers.
+    pub fn label(mut self, text: impl IntoText) -> Self {
+        self.label = text.into_text();
+        self
+    }
+    /// Shown while there are no rows.
+    pub fn empty(mut self, text: impl IntoText) -> Self {
+        self.empty = text.into_text();
+        self
+    }
+    /// The height of every row, in points.
+    pub fn row_height(mut self, points: f32) -> Self {
+        self.row_height = points;
+        self
+    }
+    /// `Fill`, `Hug`, or points.
+    pub fn width(mut self, size: Size) -> Self {
+        self.width = size;
+        self
+    }
+    /// `Fill` or points. A list needs a bounded height to scroll.
+    pub fn height(mut self, size: Size) -> Self {
+        self.height = size;
+        self
+    }
+    /// The key of the row the app has selected, if any.
+    pub fn selected<K: IntoKey>(mut self, key: Option<K>) -> Self {
+        self.selected = key.map(IntoKey::into_key);
+        self
+    }
+    /// Sent with the key of a row the user selects, by click or Space.
+    pub fn on_select<K: FromKey>(mut self, send: impl Fn(K) -> Action + 'static) -> Self {
+        self.on_select = Some(Rc::new(move |key: Key| K::from_key(&key).map(&send)));
+        self
+    }
+    /// Sent with the key of a row the user opens with Enter.
+    pub fn on_activate<K: FromKey>(mut self, send: impl Fn(K) -> Action + 'static) -> Self {
+        self.on_activate = Some(Rc::new(move |key: Key| K::from_key(&key).map(&send)));
+        self
+    }
+    /// The rows: one keyed `for`.
+    pub fn rows(mut self, name: &'static str, rows: Rows<Action>) -> Self {
+        self.slots.push(Slot {
+            name,
+            content: Content::Rows(rows),
+        });
+        self
+    }
+    /// Anything but rows is refused when the list is mounted.
+    pub fn child(mut self, name: &'static str, view: impl IntoView<Action>) -> Self {
+        self.slots.push(Slot {
+            name,
+            content: Content::One(Box::new(view.into_view())),
+        });
+        self
+    }
+    /// See [`Self::child`].
+    pub fn maybe(self, name: &'static str, view: Option<View<Action>>) -> Self {
+        match view {
+            Some(view) => self.child(name, view),
+            None => self,
+        }
+    }
+}
+impl<Action> IntoView<Action> for List<Action> {
+    fn into_view(self) -> View<Action> {
+        View::new(Element::List(self))
+    }
+}
+
+/// What a screen reader says for a row: its text, in order.
+pub(crate) fn spoken<Action>(view: &View<Action>) -> String {
+    fn walk<Action>(view: &View<Action>, out: &mut Vec<String>) {
+        let text = match &view.element {
+            Element::Text(t) => Some(&t.content),
+            Element::Button(b) => Some(&b.label),
+            Element::Checkbox(c) => Some(&c.label),
+            Element::Switch(s) => Some(&s.label),
+            Element::Select(c) => Some(&c.label),
+            Element::Image(i) => i.label.as_ref(),
+            _ => None,
+        };
+        out.extend(text.filter(|t| !t.trim().is_empty()).cloned());
+        for slot in view.element.slots().unwrap_or_default() {
+            match &slot.content {
+                Content::One(view) => walk(view, out),
+                Content::Rows(rows) => rows.list.iter().for_each(|(_, v)| walk(v, out)),
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(view, &mut out);
+    out.join(", ")
 }

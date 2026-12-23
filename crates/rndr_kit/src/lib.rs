@@ -2,10 +2,12 @@
 //!
 //! A screen is a struct. Its [`view`](macro@view) describes what is on screen,
 //! and its [`handle`](UiConsumer::handle) changes the struct when something
-//! happens. Events are plain values of an action enum.
+//! happens. Events are plain values of an action enum. Work that takes time,
+//! such as loading a file or waiting before a search, is asked for on the
+//! [`Cx`] that `handle` is given, and comes back to `handle` as an action.
 //!
 //! ```
-//! use rndr_kit::{view, UiConsumer, View};
+//! use rndr_kit::{view, Cx, UiConsumer, View};
 //!
 //! #[derive(Default)]
 //! struct Counter {
@@ -36,7 +38,7 @@
 //!         }
 //!     }
 //!
-//!     fn handle(&mut self, action: CounterAction) {
+//!     fn handle(&mut self, action: CounterAction, _: &mut Cx<Self>) {
 //!         match action {
 //!             CounterAction::Add(by) => self.count += by,
 //!             CounterAction::Reset => self.count = 0,
@@ -47,15 +49,18 @@
 //! let mut counter = Counter::default();
 //! let action = counter.view().press("buttons/add").unwrap();
 //! assert_eq!(action, CounterAction::Add(5));
-//! counter.handle(action);
+//! counter.handle(action, &mut Cx::new());
 //! assert!(counter.view().press("buttons/reset").is_some());
 //! ```
 //!
 //! [`mount`] puts a screen in a [`World`](rndr_core::World) and keeps it there.
 #![deny(missing_docs)]
 
+mod effects;
 mod element;
 mod harness;
+mod keys;
+mod list;
 mod mount;
 mod outline;
 #[cfg(feature = "desktop")]
@@ -64,9 +69,12 @@ mod style;
 mod surface;
 mod tree;
 
+pub use effects::{Ask, Cx, Sink, Stopped};
 pub use element::{
-    Button, Checkbox, Column, Divider, Image, ImageId, ImageSource, IntoImage, IntoText, Row,
-    Scroll, Select, Slider, Spacer, Switch, Text, TextField,
+    Button, Checkbox, Column, ContextMenu, Dialog, Divider, Image, ImageId, ImageSource,
+    IntoFraction, IntoImage, IntoText, List, Menu, MenuItem, NumberField, Progress, Radio, Row,
+    Scroll, Segmented, Select, Shortcut, Slider, Spacer, Spinner, Switch, Tab, Tabs, Text,
+    TextArea, TextField, Toast,
 };
 pub use harness::{Harness, ScriptError};
 pub use mount::Problem;
@@ -77,7 +85,7 @@ pub use rndr_ui::{controls::ButtonVariant, Token, Typography};
 pub use shell::{run, Shell};
 pub use style::{IntoStyle, Style};
 pub use surface::{entity, mount, problems, screen, update};
-pub use tree::{IntoKey, IntoView, Key, Rows, UiComponent, UiConsumer, View};
+pub use tree::{FromKey, IntoKey, IntoView, Key, Rows, UiComponent, UiConsumer, View};
 
 /// A held event argument, once per event. `#[view]` calls this instead of
 /// `clone` so ids that are `Copy` don't trip clippy in the app's code.

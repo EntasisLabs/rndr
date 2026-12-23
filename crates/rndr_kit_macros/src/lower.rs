@@ -12,7 +12,7 @@ use syn::{
     LitFloat, Member, Stmt, Type, UnOp,
 };
 
-use crate::props::{self, Element, Kind, Props};
+use crate::props::{self, Element, Holds, Kind, Props};
 use crate::text::interpolate;
 
 /// The new body. With mistakes in it the body is only their errors, plus the
@@ -36,10 +36,13 @@ pub fn body(block: &Block, action: Type) -> TokenStream {
     quote!({ #hints #view #(#errors;)* ::core::unreachable!() })
 }
 
-/// Code that rust-analyzer sees and the compiler never does.
+/// Code that rust-analyzer sees and the compiler never does. The app's
+/// crate does not declare `rust_analyzer` as a cfg, so the lint that checks
+/// cfg names is allowed on a statement around it, which the cfg leaves in
+/// place, rather than failing a `-D warnings` build.
 fn in_editor(code: TokenStream) -> TokenStream {
     let span = Span::mixed_site();
-    quote_spanned!(span=> #[cfg(rust_analyzer)] #code)
+    quote_spanned!(span=> #[allow(unexpected_cfgs)] let _ = { #[cfg(rust_analyzer)] #code };)
 }
 
 struct Lower {
@@ -202,6 +205,8 @@ impl Lower {
     fn container(&mut self, element: &Element, e: &ExprStruct) -> (TokenStream, Option<Expr>) {
         let mut out = self.new_element(element, &e.path, &TokenStream::new());
         let mut key = None;
+        let mut has_rows = false;
+        let mut has_context = false;
         let mut seen: Vec<String> = Vec::new();
         if let Some(rest) = &e.rest {
             self.error(rest, format!("`{}` has no `..` base", element.name));
@@ -232,8 +237,78 @@ impl Lower {
                 if field.colon_token.is_none() {
                     self.hints.push(quote!(#out.#ident));
                 }
+                let names = |expr: &Expr, name: &str| matches!(expr, Expr::Struct(s) if s.path.is_ident(name));
+                let help = match element.holds {
+                    Holds::Tabs if !names(&field.expr, "Tab") && !is_branch(&field.expr) => {
+                        Some(format!(
+                            "each child of `{}` is a `Tab {{ label: .., value: .., .. }}`",
+                            element.name
+                        ))
+                    }
+                    Holds::Any | Holds::Rows if names(&field.expr, "Tab") => {
+                        Some("a `Tab` goes inside `Tabs { .. }`".to_string())
+                    }
+                    Holds::Menu if called(&field.expr, "ContextMenu") => Some(format!(
+                        "a `ContextMenu` goes in the container it opens on, not in a `{}`",
+                        element.name
+                    )),
+                    Holds::Menu
+                        if !is_branch(&field.expr)
+                            && !matches!(field.expr, Expr::ForLoop(_))
+                            && !["MenuItem", "Divider", "Text", "Menu"]
+                                .iter()
+                                .any(|name| called(&field.expr, name)) =>
+                    {
+                        Some(format!(
+                            "a `{}` holds `MenuItem(..)`, `Divider`, `Text(..)` headings and nested `Menu {{ .. }}`",
+                            element.name
+                        ))
+                    }
+                    Holds::Any | Holds::Rows | Holds::Tabs if called(&field.expr, "MenuItem") => {
+                        Some("a `MenuItem` goes inside `Menu { .. }` or `ContextMenu { .. }`".to_string())
+                    }
+                    Holds::Any if called(&field.expr, "ContextMenu") && std::mem::replace(&mut has_context, true) => {
+                        Some(format!("a `{}` has one `ContextMenu`", element.name))
+                    }
+                    Holds::Tabs | Holds::Rows if called(&field.expr, "ContextMenu") => {
+                        Some(format!(
+                            "a `ContextMenu` goes in the container it opens on, not in a `{}`",
+                            element.name
+                        ))
+                    }
+                    _ => None,
+                };
+                if let Some(help) = help {
+                    self.error(ident, help);
+                    continue;
+                }
+                if element.holds == Holds::Rows {
+                    let rows = matches!(field.expr, Expr::ForLoop(_));
+                    let help = if !rows {
+                        Some(format!(
+                            "a `{0}` holds one keyed `for`: `{0} {{ rows: for item in .. {{ .. }} }}`",
+                            element.name
+                        ))
+                    } else if std::mem::replace(&mut has_rows, true) {
+                        Some(format!("a `{}` holds only one `for`", element.name))
+                    } else {
+                        None
+                    };
+                    if let Some(help) = help {
+                        self.error(ident, help);
+                        has_rows = true; // One error is enough.
+                        continue;
+                    }
+                }
                 out.extend(self.child(&label, ident.span(), &field.expr));
             }
+        }
+        if element.holds == Holds::Rows && !has_rows {
+            let help = format!(
+                "a `{0}` needs its rows: `{0} {{ rows: for item in .. {{ .. }} }}`",
+                element.name
+            );
+            self.error(&e.path, help);
         }
         (out, key)
     }
@@ -733,6 +808,16 @@ fn unknown_prop(owner: &str, props: Props, typed: &str) -> String {
 }
 
 /// A container field that is neither a prop nor able to be a child.
+/// Whether `expr` is the element `name`, in any of its forms.
+fn called(expr: &Expr, name: &str) -> bool {
+    match expr {
+        Expr::Struct(s) => s.path.is_ident(name),
+        Expr::Call(call) => matches!(&*call.func, Expr::Path(p) if p.path.is_ident(name)),
+        Expr::Path(p) => p.path.is_ident(name),
+        _ => false,
+    }
+}
+
 fn not_a_child(element: &Element, label: &str, expr: &Expr) -> Option<String> {
     if is_builtin(expr) {
         return None;

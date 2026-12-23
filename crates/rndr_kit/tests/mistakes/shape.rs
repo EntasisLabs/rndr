@@ -37,6 +37,15 @@ fn shapes(items: &[Item], busy: bool) -> View<Act> {
         j: Divider {}, //~ `Divider` has no children; write `Divider` alone or `Divider(prop = value)`
         k: Spacer(8), //~ `Spacer` takes only `prop = value`
         l: Select(options = [(1, "a")]), //~ `Select` starts with its label: `Select("..")`
+        m: List { title: Text("x") }, //~ a `List` holds one keyed `for`
+        n: List { row_height: 20 }, //~ a `List` needs its rows
+        o: Tabs { a: Text("x") }, //~ each child of `Tabs` is a `Tab { label: .., value: .., .. }`
+        p: Tab { label: "x", value: 1 }, //~ a `Tab` goes inside `Tabs { .. }`
+        q: Menu { label: "x", b: Button("y") }, //~ a `Menu` holds `MenuItem(..)`, `Divider`, `Text(..)` headings and nested `Menu { .. }`
+        r: MenuItem("x"), //~ a `MenuItem` goes inside `Menu { .. }` or `ContextMenu { .. }`
+        s: ContextMenu { a: MenuItem("a") },
+        t: ContextMenu { a: MenuItem("a") }, //~ a `Column` has one `ContextMenu`
+        u: Menu { label: "m", c: ContextMenu { a: MenuItem("a") } }, //~ a `ContextMenu` goes in the container it opens on, not in a `Menu`
     }
 }
 
