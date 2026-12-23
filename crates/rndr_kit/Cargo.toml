@@ -6,6 +6,7 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 description = "Declarative views and higher-level building blocks for rndr"
+readme = "README.md"
 # Not in the release set yet.
 publish = false
 

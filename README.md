@@ -110,6 +110,9 @@ cargo run -p palette
 
 # Semantic controls, themes and layout.
 cargo run -p rndr --example ui_gallery --features observe
+
+# A declarative screen: a struct, a view and an action enum.
+cargo run -p rndr_kit --example todo
 ```
 
 The desktop stack uses winit and wgpu. Default features enable Parley text shaping,
@@ -228,6 +231,8 @@ available, but observation still requires an explicit application-session opt-in
 | Explore | Command |
 | --- | --- |
 | Controls and themes | `cargo run -p rndr --example ui_gallery --features observe` |
+| Declarative screens: todo list, dialog, toast with undo | `cargo run -p rndr_kit --example todo` |
+| Declarative: 10,000 streamed rows, menus and shortcuts | `cargo run -p rndr_kit --example inbox` |
 | Checkboxes and selection popups | `cargo run -p rndr --example selection_gallery --features observe` |
 | Context, popup and app menus | `cargo run -p rndr --example menus` |
 | Tables and property inspection | `cargo run -p rndr --example data_gallery --features observe` |
@@ -564,6 +569,7 @@ native-platform acceptance are different things:
 | Topic | Guide |
 | --- | --- |
 | Semantic components, themes and composition | [UI README](crates/rndr_ui/README.md) |
+| Declarative screens, effects and headless testing | [Kit README](crates/rndr_kit/README.md) |
 | Offline app starter and local macOS packaging | [Desktop apps](docs/desktop-apps.md) · [Recovery evidence](docs/desktop-recovery.md) · [Native release gates](docs/desktop-readiness.md) |
 | Data tables and inspectors | [Data components](docs/data-components.md) · [Data editors](docs/data-editors.md) |
 | Selection and popup ownership | [Selection controls](docs/selection-controls.md) |

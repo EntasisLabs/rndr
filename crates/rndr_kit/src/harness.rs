@@ -533,7 +533,7 @@ where
                 },
                 "snap" => snap(self, rest),
                 other => Err(format!(
-                    "no command `{other}`; use press, rightclick, type, key, wait, settle, clipboard, tree, expect, gone or snap"
+                    "no command `{other}`; use press, rightclick, set, choose, type, key, wait, settle, clipboard, tree, expect, gone or snap"
                 )),
             };
             done.map_err(|message| ScriptError {

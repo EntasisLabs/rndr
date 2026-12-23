@@ -1,0 +1,343 @@
+# rndr_kit — declarative screens for rndr
+
+A screen is a struct. `view` says what is on screen for its state. `handle`
+changes the state when the user does something. Everything the user can do is
+a variant of one action enum, so a click is a plain value you can match on,
+store and test.
+
+```rust
+use rndr_kit::{view, Cx, UiConsumer, View};
+
+#[derive(Default)]
+struct Counter {
+    count: i32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Act {
+    Add(i32),
+    Reset,
+}
+
+impl UiConsumer for Counter {
+    type Action = Act;
+
+    #[view]
+    fn view(&self) -> View<Act> {
+        Column {
+            gap: 8,
+            value: Text("Count: {self.count}", role = Title),
+            buttons: Row {
+                gap: 4,
+                add: Button("Add 5", keys = "Mod+Up", on_press = Add(5)),
+                reset: if self.count != 0 {
+                    Button("Reset", on_press = Reset)
+                },
+            },
+        }
+    }
+
+    fn handle(&mut self, action: Act, _: &mut Cx<Self>) {
+        match action {
+            Act::Add(by) => self.count += by,
+            Act::Reset => self.count = 0,
+        }
+    }
+}
+
+// A view is a value: test it without a window.
+let mut counter = Counter::default();
+let add = counter.view().press("buttons/add").unwrap();
+assert_eq!(add, Act::Add(5));
+counter.handle(add, &mut Cx::new());
+assert!(counter.view().press("buttons/reset").is_some());
+```
+
+`rndr_kit::run(Counter::default())` opens it in a window, and
+`Shell::new(screen).title("Counter").size(320.0, 200.0).run()` sets the window
+up first. The kit sits on [`rndr_ui`](../rndr_ui/README.md): every element is an
+`rndr_ui` widget, with its theme, focus ring, keyboard behaviour and
+accessibility. Underneath, a reconciler keeps the widgets you already have and
+changes only what differs between two views.
+
+The crate is `publish = false` for now. It is built and tested in this
+workspace, but not part of the release set.
+
+## Run the examples
+
+```sh
+cargo run -p rndr_kit --example todo       # text field, list, dialog, toast with undo
+cargo run -p rndr_kit --example settings   # switches, slider, select, radios, progress, image
+cargo run -p rndr_kit --example inbox      # 10,000 streamed rows, menus, context menus, shortcuts
+cargo run -p rndr_kit --example account    # tabs, a growing text area, a number field
+```
+
+Every app built on `Shell` can also run without a window:
+
+```sh
+cargo run -p rndr_kit --example todo -- --help
+cargo run -p rndr_kit --example todo -- --tree              # every node, its path and its place
+cargo run -p rndr_kit --example todo -- --script steps.txt  # drive it (commands below)
+cargo run -p rndr_kit --example todo -- --snap todo.png     # draw it at 2x
+```
+
+## Writing views
+
+`#[view]` goes on any `fn .. -> View<Action>`. The body is a tree:
+
+- **Containers use braces.** `Column { gap: 8, title: Text("Hi") }`. A field
+  is a prop when the element has one by that name, and a named child otherwise.
+  The child's name is its path: `buttons/add` above.
+- **Leaves use a call.** `Button("Save", on_press = Save)`. The first argument
+  is the element's main text; the rest are `prop = value`.
+- **`if`, `match` and `for` go where a child does.** An `if` with no `else`
+  shows nothing. Every row of a `for` needs a `key`, which becomes its path
+  segment (`items/7/done`) and is how the row keeps its widgets, focus and
+  scroll when rows move.
+- **Text is formatted in place.** `"{self.count} left"` takes any expression;
+  `{{` is a brace.
+- **Events name variants.** `Save` and `Open(id)` are variants of the view's
+  action enum. An event that carries a value appends it, so
+  `on_change = Rename(id)` sends `Rename(id, text)`.
+- **Enum props drop their prefix** (`align: Center`, `role: Title`), and plain
+  numbers are points.
+- **Any other `Name { .. }` is your own component**, a type that implements
+  `UiComponent`, so a row can be its own struct with its own `view`.
+
+Mistakes are compile errors in your terms, at the token you got wrong:
+
+```text
+error: `TextField` has no `on_input`; did you mean `on_change`?
+error: `Text` has one unnamed value, its text; name this one: `prop = value`
+error: a `MenuItem` goes inside `Menu { .. }` or `ContextMenu { .. }`
+```
+
+The suggestions cover names from other toolkits too: `on_click`, `spacing`,
+`disabled`, `hotkey`, `src` and others point at the kit's name for the same
+thing.
+
+## Elements
+
+| Element | First value | Props |
+| --- | --- | --- |
+| `Column`, `Row`, `Scroll` | — | `gap`, `padding`, `align`, `justify`, `width`, `height`, `style`; children |
+| `Text` | text | `role` (`Title`, `Secondary`, `Caption`, …), `style` |
+| `Button` | label | `enabled`, `on_press`, `tooltip`, `keys`, `variant` |
+| `TextField` | label | `value`, `placeholder`, `on_change`, `on_submit` |
+| `TextArea` | label | `value`, `placeholder`, `min_lines`, `max_lines`, `on_change` |
+| `Checkbox`, `Switch` | label | `checked`, `enabled`, `on_change` |
+| `Slider`, `NumberField` | label | `value`, `min`, `max`, `step`, `enabled`, `on_change` |
+| `Select`, `Radio`, `Segmented` | label | `options`, `selected`, `enabled`, `on_change` |
+| `Progress` | label | `value` (0 to 1; leave it out for "busy") |
+| `Spinner` | label | `size` |
+| `Image` | image | `width`, `height`, `radius`, `label` |
+| `List` | — | `label`, `empty`, `row_height`, `width`, `height`, `selected`, `on_select`, `on_activate`; `rows: for .. { Row { key: .., .. } }` |
+| `Tabs` / `Tab` | — | `label`, `selected`, `enabled`, `on_select` / `label`, `value`, `gap`, `padding` |
+| `Dialog` | — | `title`, `on_close`, `gap`; children |
+| `Toast` | message | `undo`, `seconds`, `on_undo`, `on_close` |
+| `Menu` | — | `label`, `enabled`, `tooltip`; holds `MenuItem`, `Divider`, `Text` headings and nested `Menu`s |
+| `ContextMenu` | — | `enabled`; goes in the container it opens on; holds what a `Menu` holds |
+| `MenuItem` | label | `on_pick`, `keys`, `shortcut`, `checked`, `enabled`, `danger` |
+| `Shortcut` | keys | `enabled`, `on_press` |
+| `Divider`, `Spacer` | — | `Spacer` takes `size`; both can be written bare |
+
+`style` takes `fill`, `color`, `size`, `radius`, `padding` and `opacity`, with
+colours from the theme's tokens (`fill: Raised`, `color: Secondary`).
+
+`List` mounts only the rows in view, so ten thousand rows cost what fifty do.
+Its rows can hold anything a `Row` can, context menus included.
+
+## Effects
+
+`handle` gets a `cx` for work that takes time or leaves the screen. What that
+work produces comes back to `handle` as an ordinary action, on the UI thread.
+
+| Ask | Does |
+| --- | --- |
+| `cx.spawn(future)` | Runs off the UI thread; its output is the next action |
+| `cx.stream(\|sink\| async move { .. })` | Runs off the UI thread, sending actions in order as it goes |
+| `cx.after(delay, action)` | Sends `action` once `delay` has passed |
+| `.key("search")` on any of those | Replaces the pending ask with that key, whose result then never arrives |
+| `cx.cancel("search")` | Drops a keyed ask |
+| `cx.focus(path)` / `cx.unfocus()` | Moves keyboard focus once the new view is on screen |
+| `cx.copy(text)` / `cx.paste(make)` | Writes the clipboard / sends its text back as `make(text)` |
+
+`start(&mut self, cx)` runs once when the screen is mounted, for loading data.
+A debounced search that never shows a stale result is two lines:
+
+```rust
+use std::time::Duration;
+use rndr_kit::{view, Cx, UiConsumer, View};
+
+#[derive(Default)]
+struct Search {
+    query: String,
+    hits: Vec<String>,
+}
+
+#[derive(Clone)]
+enum Act {
+    Typed(String),
+    Run,
+    Found(Vec<String>),
+}
+
+impl UiConsumer for Search {
+    type Action = Act;
+
+    #[view]
+    fn view(&self) -> View<Act> {
+        let found = self.hits.len();
+        Column {
+            query: TextField("Search", value = &self.query, on_change = Typed),
+            hits: Text("{found} found"),
+        }
+    }
+
+    fn start(&mut self, cx: &mut Cx<Self>) {
+        cx.focus("query");
+    }
+
+    fn handle(&mut self, action: Act, cx: &mut Cx<Self>) {
+        match action {
+            Act::Typed(text) => {
+                self.query = text;
+                // Typing again within 300 ms starts the wait over and drops a
+                // search that is still running.
+                cx.after(Duration::from_millis(300), Act::Run).key("search");
+            }
+            Act::Run => {
+                let query = self.query.clone();
+                cx.spawn(async move { Act::Found(vec![query]) }).key("search");
+            }
+            Act::Found(hits) => self.hits = hits,
+        }
+    }
+}
+```
+
+The screen owns what it asked for: mounting it again cancels all of it. A task
+that panics sends nothing. On the desktop, tasks run on rndr_core's thread
+pool; in the harness they run on its clock, so timing tests are exact. Futures
+that need a tokio runtime, such as most HTTP clients, are not supported yet.
+
+## Keyboard shortcuts
+
+`keys = "Mod+S"` on a `Button` or `MenuItem` presses or picks it from anywhere
+in the window while it is enabled; a `MenuItem` also shows them, as the
+platform writes them (`⌘S` on macOS, `Ctrl+S` elsewhere). `Shortcut("Mod+K",
+on_press = ..)` binds keys with no control. Steps separated by a space are a
+chord: `"Mod+K Mod+F"`.
+
+- `Mod` is Cmd on macOS and Ctrl elsewhere.
+- Each step needs Mod, Ctrl, Alt or Cmd, unless it is F1–F24, so a shortcut
+  never takes a key away from typing.
+- When two enabled things want the same keys, the first in the view has them
+  and the other is a problem (below).
+- Keys inside `List` rows and `ContextMenu`s are refused, since every row would
+  want them. Bind one `Shortcut` and show it with `shortcut = ".."`.
+
+## Testing
+
+Three levels, from cheapest:
+
+1. **The view alone.** `view.press(path)`, `input`, `submit`, `check`,
+   `choose`, `slide`, `close` and `shortcut(keys)` return the action that
+   doing so would send, or `None` when it is disabled or not there. No world,
+   no window.
+2. **`handle` alone.** Call it with `&mut Cx::new()`; `cx.len()` says what it
+   asked for.
+3. **The `Harness`.** The real widgets, input, focus, layout, timers and tasks,
+   headless and on a fake clock:
+
+```rust
+use rndr_kit::{view, Cx, Harness, UiConsumer, View};
+
+#[derive(Default)]
+struct Notes {
+    draft: String,
+    notes: Vec<String>,
+}
+
+#[derive(Clone)]
+enum Act {
+    Draft(String),
+    Add,
+}
+
+impl UiConsumer for Notes {
+    type Action = Act;
+
+    #[view]
+    fn view(&self) -> View<Act> {
+        Column {
+            draft: TextField("Note", value = &self.draft, on_change = Draft),
+            add: Button("Add", enabled = !self.draft.is_empty(), on_press = Add),
+            notes: for (i, note) in self.notes.iter().enumerate() {
+                Text(note, key = i)
+            },
+        }
+    }
+
+    fn handle(&mut self, action: Act, cx: &mut Cx<Self>) {
+        match action {
+            Act::Draft(text) => self.draft = text,
+            Act::Add => {
+                self.notes.push(std::mem::take(&mut self.draft));
+                cx.focus("draft");
+            }
+        }
+    }
+}
+
+let mut ui = Harness::new(Notes::default());
+ui.run(
+    "type draft Buy milk
+     press add
+     expect notes/0 \"Buy milk\"
+     expect focus draft",
+)
+.unwrap();
+assert!(ui.screen().draft.is_empty());
+```
+
+The same commands drive any `Shell` app with `--script FILE`:
+
+| Command | Does |
+| --- | --- |
+| `press PATH` | Clicks a button, checkbox or switch, or picks a menu item, opening its menus |
+| `rightclick PATH` | Right-clicks, opening the context menu around `PATH` |
+| `type PATH TEXT` | Focuses a field and types |
+| `key COMBO` | `enter`, `escape`, `tab`, `shift+tab`, `mod+s`, `shift+f10`, … |
+| `set PATH NUMBER` / `choose PATH LABEL` | Moves a slider / picks an option |
+| `wait MS` / `settle` | Lets time pass / runs until every effect has come back |
+| `clipboard TEXT` | Puts text on the clipboard |
+| `expect PATH [TEXT]` / `gone PATH` | Fails unless `PATH` is there and shows `TEXT` / fails if it is there |
+| `expect focus PATH` / `expect clipboard TEXT` | Fails unless focus or the clipboard is as written |
+| `tree` / `snap FILE.png` | Prints the tree / draws the screen (`snap` needs the window shell) |
+
+A failed command says which line, what it expected and what is there instead:
+"nothing at `query`; there is boom, status, stop".
+
+## When something can't be shown
+
+A widget `rndr_ui` refuses, such as one with a blank label, does not stop the
+rest of the view. It is left out (or kept
+as it was, if it was already on screen) and reported as a `Problem` with its
+path. `rndr_kit::problems::<Screen>(world)` lists them, and `--tree` and
+`Harness::tree` end with them:
+
+```text
+! list/rows/0/open: InvalidProps
+```
+
+## Limits
+
+- Checked headlessly and by CI on Linux, macOS and Windows. Native interaction
+  by hand, IME composition, screen readers, the macOS shortcut glyphs and the
+  OS clipboard round trip have not been checked on real machines.
+- A screen is one window and one root view; navigation between screens is not
+  built in yet.
+- A node that leaves fades out in place, so what is below it moves up when the
+  fade ends.
+- `Menu` draws no arrow: the `▾` glyph is missing from the default font.
