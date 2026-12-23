@@ -1,4 +1,5 @@
-//! Switches, a slider, a select, an image and a scrolling log. Run with `--help` to drive it
+//! Switches, a slider, a select, radios, a segmented control, progress, an
+//! image and a scrolling log. Run with `--help` to drive it
 //! without a window.
 use rndr_kit::{view, Shell, UiConsumer, View};
 
@@ -18,6 +19,8 @@ struct Settings {
     sync: bool,
     sounds: bool,
     volume: f64,
+    quality: u8,
+    updates: &'static str,
     log: Vec<(u32, String)>,
 }
 
@@ -27,6 +30,8 @@ enum Act {
     Sync(bool),
     Sounds(bool),
     Volume(f64),
+    Quality(u8),
+    Updates(&'static str),
 }
 
 impl UiConsumer for Settings {
@@ -74,6 +79,26 @@ impl UiConsumer for Settings {
                 enabled = self.sounds,
                 on_change = Volume,
             ),
+            quality_heading: Text("Quality"),
+            quality: Segmented(
+                "Quality",
+                options = [(0, "Low"), (1, "Medium"), (2, "High")],
+                selected = self.quality,
+                on_change = Quality,
+            ),
+            updates: Radio(
+                "Updates",
+                options = [
+                    ("auto", "Install automatically"),
+                    ("ask", "Ask first"),
+                    ("off", "Never"),
+                ],
+                selected = self.updates,
+                on_change = Updates,
+            ),
+            syncing: if self.sync {
+                Progress("Syncing", value = self.volume / 100.0)
+            },
             line: Divider,
             heading: Text("Changes", role = Secondary),
             log: Scroll {
@@ -103,6 +128,14 @@ impl UiConsumer for Settings {
                 self.volume = level;
                 format!("Volume: {level}")
             }
+            Act::Quality(q) => {
+                self.quality = q;
+                format!("Quality: {q}")
+            }
+            Act::Updates(u) => {
+                self.updates = u;
+                format!("Updates: {u}")
+            }
         };
         let n = self.log.len() as u32;
         self.log.insert(0, (n, line));
@@ -112,6 +145,6 @@ impl UiConsumer for Settings {
 fn main() {
     Shell::new(Settings::default())
         .title("Settings")
-        .size(420.0, 420.0)
+        .size(420.0, 600.0)
         .run();
 }

@@ -122,7 +122,7 @@ impl<Action> View<Action> {
             Element::Select(c) => {
                 put(
                     out,
-                    format_args!("Select {:?} options={:?}", c.label, c.labels),
+                    format_args!("{:?} {:?} options={:?}", c.look, c.label, c.labels),
                 );
                 if let Some(label) = c.selected.and_then(|i| c.labels.get(i)) {
                     put(out, format_args!(" selected={label:?}"));
@@ -131,6 +131,11 @@ impl<Action> View<Action> {
                 flag(out, "on_change", c.on_change.is_some());
             }
             Element::Divider => out.push_str("Divider"),
+            Element::Progress(p) => match p.value {
+                Some(v) => put(out, format_args!("Progress {:?} value={v}", p.label)),
+                None => put(out, format_args!("Progress {:?} busy", p.label)),
+            },
+            Element::Spinner(p) => put(out, format_args!("Spinner {:?} size={}", p.label, p.size)),
             Element::List(l) => {
                 put(
                     out,

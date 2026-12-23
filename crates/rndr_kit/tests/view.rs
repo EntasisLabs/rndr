@@ -332,6 +332,23 @@ fn every_prop() -> View<Act> {
             enabled = true,
             on_change = Pick,
         ),
+        radio: Radio(
+            "r",
+            options = [(1, "one"), (2, "two")],
+            selected = 1,
+            enabled = false,
+            on_change = Pick,
+        ),
+        mode: Segmented(
+            "m",
+            options = [(1, "one")],
+            selected = None,
+            enabled = true,
+            on_change = Pick,
+        ),
+        done: Progress("d", value = 0.5),
+        busy: Progress("w", value = None::<f32>),
+        spin: Spinner("s", size = 12),
         line: Divider,
         pic: Image(b"..", width = 20, height = 10, radius = 5, label = "A dot"),
         space: Spacer(size = 6),
@@ -369,6 +386,11 @@ fill=Raised color=Text size=13 radius=6 inset=4 opacity=0.5
   switch: Switch \"s\" [checked] [on_change]
   slider: Slider \"l\" value=7 range=0..=10 step=0.5 [on_change]
   select: Select \"p\" options=[\"one\", \"two\"] selected=\"two\" [on_change]
+  radio: Radio \"r\" options=[\"one\", \"two\"] selected=\"one\" [disabled] [on_change]
+  mode: Segmented \"m\" options=[\"one\"] [on_change]
+  done: Progress \"d\" value=0.5
+  busy: Progress \"w\" busy
+  spin: Spinner \"s\" size=12
   line: Divider
   pic: Image 20x10 label=\"A dot\" radius=5
   space: Spacer size=6
@@ -387,6 +409,8 @@ fill=Raised color=Text size=13 radius=6 inset=4 opacity=0.5
         "clamped"
     );
     assert_eq!(view.press("button"), None, "disabled");
+    assert!(matches!(view.choose("mode", "one"), Some(Act::Pick(1))));
+    assert!(view.choose("radio", "two").is_none(), "disabled");
     assert_eq!(view.check("check", false), None, "disabled");
     assert_eq!(view.input("field", "x"), Some(Act::Say("x".into())));
     let first = "x".into();

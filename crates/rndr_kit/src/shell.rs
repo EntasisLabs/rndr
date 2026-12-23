@@ -124,11 +124,7 @@ where
             size: LogicalSize::new(width, height),
             ..WindowConfig::default()
         });
-        let root = world.spawn((rndr_core::Layout {
-            width: rndr_core::Size::Fill,
-            height: rndr_core::Size::Fill,
-            ..rndr_core::Layout::column()
-        },));
+        let root = surface::window_root(world);
         surface::mount(&mut app, root, self.screen);
         rndr_render::run(app);
     }

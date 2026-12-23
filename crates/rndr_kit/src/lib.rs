@@ -66,8 +66,9 @@ mod surface;
 mod tree;
 
 pub use element::{
-    Button, Checkbox, Column, Divider, Image, ImageId, ImageSource, IntoImage, IntoText, List, Row,
-    Scroll, Select, Slider, Spacer, Switch, Text, TextField,
+    Button, Checkbox, Column, Divider, Image, ImageId, ImageSource, IntoFraction, IntoImage,
+    IntoText, List, Progress, Radio, Row, Scroll, Segmented, Select, Slider, Spacer, Spinner,
+    Switch, Text, TextField,
 };
 pub use harness::{Harness, ScriptError};
 pub use mount::Problem;

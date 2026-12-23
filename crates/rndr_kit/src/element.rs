@@ -29,6 +29,8 @@ pub(crate) enum Element<Action> {
     Spacer(Option<f32>),
     Image(Image),
     List(List<Action>),
+    Progress(Progress),
+    Spinner(Spinner),
 }
 
 impl<Action> Element<Action> {
@@ -460,98 +462,235 @@ pub(crate) fn snap<Action>(slider: &Slider<Action>, value: f64) -> Option<f64> {
     valid.then(|| access.normalize(value)).flatten()
 }
 
-/// A pop-up list to pick one of `options`. The app gets back its own value.
-///
-/// ```
-/// # use rndr_kit::{view, View};
-/// #[derive(Clone, Copy, PartialEq)]
-/// enum Size { Small, Large }
-/// #[derive(Clone)]
-/// enum Act { Pick(Size) }
-///
-/// #[view]
-/// fn size(now: Size) -> View<Act> {
-///     Select(
-///         "Size",
-///         options = [(Size::Small, "Small"), (Size::Large, "Large")],
-///         selected = now,
-///         on_change = Pick,
-///     )
-/// }
-/// assert!(matches!(size(Size::Small).choose("", "Large"), Some(Act::Pick(Size::Large))));
-/// ```
-#[derive(Clone)]
-pub struct Select<Action, T> {
-    label: String,
-    options: Vec<(T, String)>,
-    selected: Option<T>,
-    enabled: bool,
-    on_change: Option<Send<T, Action>>,
-}
-impl<Action, T> Select<Action, T> {
-    /// A select with nothing to pick yet.
-    pub fn new(label: impl IntoText) -> Self {
-        Self {
-            label: label.into_text(),
-            options: Vec::new(),
-            selected: None,
-            enabled: true,
-            on_change: None,
+/// Builders for a single choice among values, each shown its own way.
+macro_rules! choices {
+    ($($(#[$doc:meta])* $name:ident => $look:ident,)*) => {$(
+        $(#[$doc])*
+        #[derive(Clone)]
+        pub struct $name<Action, T> {
+            label: String,
+            options: Vec<(T, String)>,
+            selected: Option<T>,
+            enabled: bool,
+            on_change: Option<Send<T, Action>>,
         }
-    }
-    /// What can be picked: each value with its label, in order. Options
-    /// are told apart by place, so one that moves is a new option.
-    pub fn options<L: IntoText>(mut self, options: impl IntoIterator<Item = (T, L)>) -> Self {
-        let options = options.into_iter();
-        self.options = options
-            .map(|(value, label)| (value, label.into_text()))
-            .collect();
-        self
-    }
-    /// The value the app has accepted. A value that is not among the
-    /// options shows as nothing picked.
-    pub fn selected(mut self, value: impl Into<Option<T>>) -> Self {
-        self.selected = value.into();
-        self
-    }
-    /// A disabled select can't be focused or opened.
-    pub fn enabled(mut self, enabled: bool) -> Self {
-        self.enabled = enabled;
-        self
-    }
-    /// Sent with the value the user picked.
-    pub fn on_change(mut self, send: impl Fn(T) -> Action + 'static) -> Self {
-        self.on_change = Some(Rc::new(send));
-        self
-    }
+        impl<Action, T> $name<Action, T> {
+            #[doc = concat!("A `", stringify!($name), "` with nothing to pick yet.")]
+            pub fn new(label: impl IntoText) -> Self {
+                Self {
+                    label: label.into_text(),
+                    options: Vec::new(),
+                    selected: None,
+                    enabled: true,
+                    on_change: None,
+                }
+            }
+            /// What can be picked: each value with its label, in order.
+            /// Options are told apart by place, so one that moves is a new
+            /// option.
+            pub fn options<L: IntoText>(
+                mut self,
+                options: impl IntoIterator<Item = (T, L)>,
+            ) -> Self {
+                let options = options.into_iter();
+                self.options = options
+                    .map(|(value, label)| (value, label.into_text()))
+                    .collect();
+                self
+            }
+            /// The value the app has accepted. A value that is not among the
+            /// options shows as nothing picked.
+            pub fn selected(mut self, value: impl Into<Option<T>>) -> Self {
+                self.selected = value.into();
+                self
+            }
+            /// A disabled choice can't be focused or changed.
+            pub fn enabled(mut self, enabled: bool) -> Self {
+                self.enabled = enabled;
+                self
+            }
+            /// Sent with the value the user picked.
+            pub fn on_change(mut self, send: impl Fn(T) -> Action + 'static) -> Self {
+                self.on_change = Some(Rc::new(send));
+                self
+            }
+        }
+        impl<Action: 'static, T: Clone + PartialEq + 'static> IntoView<Action>
+            for $name<Action, T>
+        {
+            fn into_view(self) -> View<Action> {
+                let selected = self
+                    .selected
+                    .and_then(|now| self.options.iter().position(|(value, _)| *value == now));
+                let (values, labels): (Vec<T>, Vec<String>) = self.options.into_iter().unzip();
+                let on_change = self.on_change.map(|send| -> Send<usize, Option<Action>> {
+                    Rc::new(move |index| values.get(index).cloned().map(&*send))
+                });
+                View::new(Element::Select(Choice {
+                    look: Look::$look,
+                    label: self.label,
+                    labels,
+                    selected,
+                    enabled: self.enabled,
+                    on_change,
+                }))
+            }
+        }
+    )*};
 }
-impl<Action: 'static, T: Clone + PartialEq + 'static> IntoView<Action> for Select<Action, T> {
-    fn into_view(self) -> View<Action> {
-        let selected = self
-            .selected
-            .and_then(|now| self.options.iter().position(|(value, _)| *value == now));
-        let (values, labels): (Vec<T>, Vec<String>) = self.options.into_iter().unzip();
-        let on_change = self.on_change.map(|send| -> Send<usize, Option<Action>> {
-            Rc::new(move |index| values.get(index).cloned().map(&*send))
-        });
-        View::new(Element::Select(Choice {
-            label: self.label,
-            labels,
-            selected,
-            enabled: self.enabled,
-            on_change,
-        }))
-    }
+
+choices! {
+    /// A pop-up list to pick one of `options`. The app gets back its own value.
+    ///
+    /// ```
+    /// # use rndr_kit::{view, View};
+    /// #[derive(Clone, Copy, PartialEq)]
+    /// enum Size { Small, Large }
+    /// #[derive(Clone)]
+    /// enum Act { Pick(Size) }
+    ///
+    /// #[view]
+    /// fn size(now: Size) -> View<Act> {
+    ///     Select(
+    ///         "Size",
+    ///         options = [(Size::Small, "Small"), (Size::Large, "Large")],
+    ///         selected = now,
+    ///         on_change = Pick,
+    ///     )
+    /// }
+    /// assert!(matches!(size(Size::Small).choose("", "Large"), Some(Act::Pick(Size::Large))));
+    /// ```
+    Select => Popup,
+    /// Every option at once, one picked: a radio group. Builds like a
+    /// [`Select`].
+    ///
+    /// ```
+    /// # use rndr_kit::{view, View};
+    /// #[derive(Clone)]
+    /// enum Act { Ship(u8) }
+    ///
+    /// #[view]
+    /// fn shipping(now: u8) -> View<Act> {
+    ///     Radio("Shipping", options = [(0, "Standard"), (1, "Express")], selected = now, on_change = Ship)
+    /// }
+    /// assert!(matches!(shipping(0).choose("", "Express"), Some(Act::Ship(1))));
+    /// ```
+    Radio => Radio,
+    /// A row of joined buttons, one picked: for a few short options that
+    /// switch a mode. Builds like a [`Select`].
+    Segmented => Segmented,
 }
 
 /// A [`Select`] once its values are put away: options by place.
 #[derive(Clone)]
 pub(crate) struct Choice<Action> {
+    pub look: Look,
     pub label: String,
     pub labels: Vec<String>,
     pub selected: Option<usize>,
     pub enabled: bool,
     pub on_change: Option<Send<usize, Option<Action>>>,
+}
+
+/// How far along a task is: a bar that fills, or a busy bar when nothing
+/// says how far.
+///
+/// ```
+/// # use rndr_kit::{view, View};
+/// #[view]
+/// fn upload(done: Option<f32>) -> View<()> {
+///     Progress("Uploading", value = done)
+/// }
+/// # let _ = upload(Some(0.5));
+/// ```
+#[derive(Clone, Debug, PartialEq)]
+pub struct Progress {
+    pub(crate) label: String,
+    pub(crate) value: Option<f32>,
+}
+impl Progress {
+    /// A busy bar. `label` names the task for assistive tech.
+    pub fn new(label: impl IntoText) -> Self {
+        Self {
+            label: label.into_text(),
+            value: None,
+        }
+    }
+    /// The fraction done, `0..=1`; `None` for busy.
+    pub fn value(mut self, value: impl IntoFraction) -> Self {
+        self.value = value.into_fraction();
+        self
+    }
+}
+impl<Action> IntoView<Action> for Progress {
+    fn into_view(self) -> View<Action> {
+        View::new(Element::Progress(self))
+    }
+}
+
+/// A fraction for [`Progress`]: a number, or `None` when unknown.
+pub trait IntoFraction {
+    /// As `f32`.
+    fn into_fraction(self) -> Option<f32>;
+}
+impl IntoFraction for f32 {
+    fn into_fraction(self) -> Option<f32> {
+        Some(self)
+    }
+}
+impl IntoFraction for f64 {
+    fn into_fraction(self) -> Option<f32> {
+        Some(self as f32)
+    }
+}
+impl<T: IntoFraction> IntoFraction for Option<T> {
+    fn into_fraction(self) -> Option<f32> {
+        self.and_then(T::into_fraction)
+    }
+}
+
+/// A turning arc while something with no measure of its progress runs.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Spinner {
+    pub(crate) label: String,
+    pub(crate) size: f32,
+}
+impl Spinner {
+    /// A 20 point spinner. `label` names what is running for assistive tech.
+    pub fn new(label: impl IntoText) -> Self {
+        Self {
+            label: label.into_text(),
+            size: 20.0,
+        }
+    }
+    /// Its diameter in points.
+    pub fn size(mut self, points: f32) -> Self {
+        self.size = points;
+        self
+    }
+}
+impl<Action> IntoView<Action> for Spinner {
+    fn into_view(self) -> View<Action> {
+        View::new(Element::Spinner(self))
+    }
+}
+
+/// How a [`Choice`] is shown.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Look {
+    Popup,
+    Radio,
+    Segmented,
+}
+impl std::fmt::Debug for Look {
+    /// The element's name.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Look::Popup => "Select",
+            Look::Radio => "Radio",
+            Look::Segmented => "Segmented",
+        })
+    }
 }
 
 /// A thin line across a column, or down a row.

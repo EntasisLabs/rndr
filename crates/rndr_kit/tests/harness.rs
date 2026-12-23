@@ -524,3 +524,90 @@ fn probe_list_update_cost() {
         );
     }
 }
+
+struct Checkout {
+    shipping: u8,
+    pay: &'static str,
+    sent: Option<f32>,
+}
+
+#[derive(Clone)]
+enum Order {
+    Ship(u8),
+    Pay(&'static str),
+}
+
+impl UiConsumer for Checkout {
+    type Action = Order;
+
+    #[view]
+    fn view(&self) -> View<Order> {
+        Column {
+            gap: 8,
+            ship: Radio(
+                "Shipping",
+                options = [(0, "Standard"), (1, "Express"), (2, "Pickup")],
+                selected = self.shipping,
+                on_change = Ship,
+            ),
+            pay: Segmented(
+                "Pay with",
+                options = [("card", "Card"), ("cash", "Cash")],
+                selected = self.pay,
+                on_change = Pay,
+            ),
+            sending: Progress("Sending", value = self.sent),
+            wait: if self.sent.is_none() {
+                Spinner("Waiting", size = 16)
+            },
+        }
+    }
+
+    fn handle(&mut self, action: Order) {
+        match action {
+            Order::Ship(ship) => self.shipping = ship,
+            Order::Pay(pay) => self.pay = pay,
+        }
+    }
+}
+
+#[test]
+fn radios_and_segments_pick_like_a_select() {
+    let checkout = Checkout {
+        shipping: 0,
+        pay: "card",
+        sent: None,
+    };
+    let mut ui = Harness::build(checkout, (320.0, 300.0), |_| {});
+    ui.run("choose ship Express\nexpect ship selected=\"Express\"")
+        .unwrap();
+    assert_eq!(ui.screen().shipping, 1);
+    ui.run("choose pay Cash").unwrap();
+    assert_eq!(ui.screen().pay, "cash");
+    let error = ui.run("choose ship Drone").unwrap_err();
+    assert!(error.to_string().contains("no option \"Drone\""), "{error}");
+    let error = ui.run("choose sending Card").unwrap_err();
+    assert!(error.to_string().contains("not a select"), "{error}");
+}
+
+#[test]
+fn progress_is_heard_and_a_spinner_comes_and_goes() {
+    let checkout = Checkout {
+        shipping: 0,
+        pay: "card",
+        sent: None,
+    };
+    let mut ui = Harness::build(checkout, (320.0, 300.0), |_| {});
+    ui.frame();
+    assert!(rndr_kit::entity::<Checkout>(ui.app().world(), "wait").is_some());
+    rndr_kit::update::<Checkout, _>(ui.app().world_mut(), |c| c.sent = Some(0.25));
+    ui.wait(400);
+    let world = ui.app().world();
+    let bar = rndr_kit::entity::<Checkout>(world, "sending").unwrap();
+    let rect = *world.get::<rndr_core::Rect>(bar).unwrap();
+    assert_eq!(rect.w, 320.0, "a bar fills the column");
+    let access = world.get::<rndr_core::NumericAccess>(bar).map(|v| v.value);
+    assert_eq!(access, Some(0.25), "the fraction is heard");
+    assert!(rndr_kit::entity::<Checkout>(world, "wait").is_none());
+    assert!(rndr_kit::problems::<Checkout>(world).is_empty());
+}
