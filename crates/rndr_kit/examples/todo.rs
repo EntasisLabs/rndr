@@ -1,4 +1,5 @@
-//! A todo list. Run with `--help` to drive it without a window.
+//! A todo list. Clearing the done ones asks first. Run with `--help` to
+//! drive it without a window.
 use rndr_kit::{view, Shell, UiConsumer, View};
 
 #[derive(Default)]
@@ -6,6 +7,7 @@ struct Todos {
     draft: String,
     items: Vec<Todo>,
     next: u32,
+    asking: bool,
 }
 
 struct Todo {
@@ -20,6 +22,9 @@ enum Act {
     Add(String),
     Check(u32, bool),
     Remove(u32),
+    Ask,
+    Cancel,
+    Clear,
 }
 
 impl UiConsumer for Todos {
@@ -28,6 +33,7 @@ impl UiConsumer for Todos {
     #[view]
     fn view(&self) -> View<Act> {
         let left = self.items.iter().filter(|t| !t.done).count();
+        let done = self.items.len() - left;
         Column {
             gap: 12,
             padding: 24,
@@ -46,6 +52,22 @@ impl UiConsumer for Todos {
                     align: Center,
                     done: Checkbox(&todo.title, checked = todo.done, on_change = Check(todo.id)),
                     remove: Button("Remove", variant = Quiet, on_press = Remove(todo.id)),
+                }
+            },
+            clear: if done > 0 {
+                Button("Clear {done} done", on_press = Ask)
+            },
+            ask: if self.asking {
+                Dialog {
+                    title: "Clear {done} done?",
+                    on_close: Cancel,
+                    why: Text("They will be gone for good."),
+                    buttons: Row {
+                        gap: 8,
+                        justify: End,
+                        cancel: Button("Cancel", on_press = Cancel),
+                        clear: Button("Clear", variant = Primary, on_press = Clear),
+                    },
                 }
             },
         }
@@ -72,6 +94,12 @@ impl UiConsumer for Todos {
                     .for_each(|t| t.done = done);
             }
             Act::Remove(id) => self.items.retain(|t| t.id != id),
+            Act::Ask => self.asking = true,
+            Act::Cancel => self.asking = false,
+            Act::Clear => {
+                self.asking = false;
+                self.items.retain(|t| !t.done);
+            }
         }
     }
 }

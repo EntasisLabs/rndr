@@ -19,7 +19,10 @@ use rndr_ui::desktop::{
     ProgressBar, RadioGroup, SegmentedControl, Spinner as UiSpinner, Switch as UiSwitch,
     TextArea as UiTextArea, TextAreaProps,
 };
-use rndr_ui::inputs::{NumberRange, Slider as UiSlider, SliderProps};
+use rndr_ui::inputs::{
+    NumberField as UiNumber, NumberProps, NumberRange, Slider as UiSlider, SliderProps,
+};
+use rndr_ui::overlays::{Dialog as UiDialog, OverlayHandle};
 use rndr_ui::selection::{
     Checkbox as UiCheckbox, OptionId, SelectOption, SelectionProps, SingleSelect,
 };
@@ -58,6 +61,7 @@ pub(crate) enum Route<A> {
         ids: Vec<TabId>,
         shown: usize,
     },
+    Dialog(Option<A>),
 }
 
 /// A widget that could not be mounted, and why.
@@ -92,6 +96,7 @@ enum Kind {
     Scroll,
     Switch,
     Slider,
+    Number,
     Select,
     Radio,
     Segmented,
@@ -104,6 +109,7 @@ enum Kind {
     TextArea,
     Tabs,
     Tab,
+    Dialog,
 }
 
 struct Node {
@@ -159,6 +165,23 @@ impl<A: Clone + 'static> Tree<A> {
     /// Take everything off screen at once.
     pub fn clear(&mut self, world: &mut World) {
         if let Some(root) = self.root.take() {
+            // Dialogs live outside the root's subtree.
+            let mut stack = vec![&root];
+            let mut dialogs = Vec::new();
+            while let Some(node) = stack.pop() {
+                if node.kind == Kind::Dialog {
+                    dialogs.push(node.entity);
+                }
+                for (_, slot) in &node.slots {
+                    match slot {
+                        Slot::One(n) => stack.push(n),
+                        Slot::Rows(rows) => stack.extend(rows.iter().map(|(_, n)| n)),
+                    }
+                }
+            }
+            for root in dialogs {
+                let _ = OverlayHandle { root }.destroy(world);
+            }
             rndr_core::despawn(world, root.entity);
         }
         self.routes.clear();
@@ -216,6 +239,7 @@ impl<A: Clone + 'static> Tree<A> {
             Element::Tabs(tabs) => self.tabs(world, parent, id, &mut slots, tabs, path),
             // A tab means something only among tabs.
             Element::Tab(_) => Err(UiError::InvalidProps),
+            Element::Dialog(dialog) => self.dialog(world, parent, old, &mut slots, dialog, path),
         };
         let (entity, target) = match mounted {
             Ok(entity) => (entity, self.targets.remove(&entity).unwrap_or(entity)),
@@ -464,7 +488,7 @@ impl<A: Clone + 'static> Tree<A> {
                     ..UiStyle::default()
                 }),
             ));
-            world.insert(entity, FieldChrome);
+            world.insert(entity, FieldChrome { focus: entity });
             set_parent(world, entity, parent);
             entity
         };
@@ -573,15 +597,48 @@ impl<A: Clone + 'static> Tree<A> {
         id: UiId,
         slider: Slider<A>,
     ) -> Result<Entity, UiError> {
-        let mut props = SliderProps::new(slider.label);
-        props.enabled = slider.enabled && slider.on_change.is_some();
-        props.range = NumberRange {
+        let range = NumberRange {
             min: slider.min,
             max: slider.max,
             step: slider.step,
             page: slider.step * 10.0,
         };
-        let entity = UiSlider::mount(world, parent, id, props, slider.value)?.root;
+        let enabled = slider.enabled && slider.on_change.is_some();
+        let entity = if slider.stepper {
+            let mut props = NumberProps::new(slider.label);
+            props.enabled = enabled;
+            props.range = range;
+            let handle = UiNumber::mount(world, parent, id, props, slider.value)?;
+            // Typing and set-value go to the spin button inside.
+            self.targets.insert(handle.root, handle.field);
+            // Framed like a text field: the row of −, the number and +.
+            if let Some(row) = world
+                .get::<rndr_core::Parent>(handle.field)
+                .map(|p| p.entity)
+            {
+                if !world.has::<FieldChrome>(row) {
+                    world.insert(
+                        row,
+                        FieldChrome {
+                            focus: handle.field,
+                        },
+                    );
+                    world.insert(
+                        row,
+                        UiRecipe(UiStyle {
+                            corner: Some(Corner::Control),
+                            ..UiStyle::default()
+                        }),
+                    );
+                }
+            }
+            handle.root
+        } else {
+            let mut props = SliderProps::new(slider.label);
+            props.enabled = enabled;
+            props.range = range;
+            UiSlider::mount(world, parent, id, props, slider.value)?.root
+        };
         if let Some(send) = slider.on_change.filter(|_| slider.enabled) {
             self.routes.insert(entity, Route::Slide(send));
         }
@@ -895,11 +952,74 @@ impl<A: Clone + 'static> Tree<A> {
     }
 }
 
+impl<A: Clone + 'static> Tree<A> {
+    /// rndr_ui's dialog, open while it is in the view. Its title heads a
+    /// column of its children; the dialog's path names its frame, and its
+    /// children are under it.
+    fn dialog(
+        &mut self,
+        world: &mut World,
+        parent: Entity,
+        old: Option<Entity>,
+        slots: &mut Vec<(&'static str, Slot)>,
+        dialog: crate::element::Dialog<A>,
+        path: &mut String,
+    ) -> Result<Entity, UiError> {
+        let title = dialog.title.trim().to_string();
+        let handle = match old {
+            Some(root) => {
+                let handle = OverlayHandle { root };
+                if let Some(semantics) = world.get_mut::<Semantics>(root) {
+                    semantics.name = Some(title.clone());
+                }
+                handle
+            }
+            None => UiDialog::new(world, parent, &title)?,
+        };
+        let mut stack = dialog.stack;
+        let heading = crate::element::Text::new(title).role(Typography::Title);
+        let heading = Content::One(Box::new(crate::tree::IntoView::into_view(heading)));
+        stack.slots.insert(
+            0,
+            crate::tree::Slot {
+                name: "title",
+                content: heading,
+            },
+        );
+        let previous = match slots.pop() {
+            Some((_, Slot::One(node))) => Some(node),
+            _ => None,
+        };
+        // The column is the dialog's own body: it shares the dialog's path.
+        let body = View::new(Element::Column(stack));
+        if let Some(node) = self.node(world, handle.root, previous, body, path, false) {
+            slots.push(("", Slot::One(node)));
+        }
+        // Never wider than the window it opens over.
+        let room = world
+            .resource::<rndr_core::Viewport>()
+            .map_or(f32::INFINITY, |v| v.width - 2.0 * Space::X16.points());
+        if let Some(layout) = world.get_mut::<Layout>(handle.root) {
+            // rndr_ui's dialog width, or the room there is.
+            layout.width = Size::Px(room.clamp(0.0, 440.0));
+        }
+        if !handle.is_open(world) {
+            handle.open(world, None)?;
+        }
+        self.routes
+            .insert(handle.root, Route::Dialog(dialog.on_close));
+        Ok(handle.root)
+    }
+}
+
 /// A text field drawn like rndr_ui's text area, so it reads as a field on
 /// any surface: a faint fill and a hairline, and the focus colour while it
 /// has focus.
 #[derive(Clone, Copy)]
-pub(crate) struct FieldChrome;
+pub(crate) struct FieldChrome {
+    /// Lit while this has focus: the field itself, or the one it frames.
+    focus: Entity,
+}
 impl rndr_core::Component for FieldChrome {}
 
 /// Bring each [`FieldChrome`] up to date with the theme and focus.
@@ -908,7 +1028,9 @@ pub(crate) fn field_chrome(world: &mut World) {
     let focus = world.resource::<rndr_core::Focus>().and_then(|f| f.entity);
     let fill = theme.color(Token::Text).with_alpha(0.05);
     for entity in world.entities_with::<FieldChrome>() {
-        let focused = focus == Some(entity);
+        let focused = world
+            .get::<FieldChrome>(entity)
+            .is_some_and(|chrome| focus == Some(chrome.focus));
         let border = rndr_core::Border {
             color: if focused {
                 theme.color(Token::Focus)
@@ -1072,6 +1194,7 @@ fn kind<A>(element: &Element<A>) -> Kind {
         Element::Checkbox(_) => Kind::Checkbox,
         Element::Scroll(_) => Kind::Scroll,
         Element::Switch(_) => Kind::Switch,
+        Element::Slider(s) if s.stepper => Kind::Number,
         Element::Slider(_) => Kind::Slider,
         Element::Select(c) => match c.look {
             Look::Popup => Kind::Select,
@@ -1083,6 +1206,7 @@ fn kind<A>(element: &Element<A>) -> Kind {
         Element::TextArea(_) => Kind::TextArea,
         Element::Tabs(_) => Kind::Tabs,
         Element::Tab(_) => Kind::Tab,
+        Element::Dialog(_) => Kind::Dialog,
         Element::Divider => Kind::Divider,
         Element::Spacer(_) => Kind::Spacer,
         Element::Image(_) => Kind::Image,
@@ -1107,6 +1231,12 @@ fn hug(world: &mut World, entity: Entity) {
 
 /// Fade `node` out. Core despawns it when the fade ends.
 fn retire(world: &mut World, node: Node) {
+    if node.kind == Kind::Dialog {
+        // Closing gives focus back; the dialog is not in its parent's
+        // children to fade out with them.
+        let _ = OverlayHandle { root: node.entity }.destroy(world);
+        return;
+    }
     if world.is_alive(node.entity) {
         // Out of the tab order and the accessibility tree while it leaves.
         world.remove::<Focusable>(node.entity);

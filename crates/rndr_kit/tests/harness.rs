@@ -749,3 +749,153 @@ fn a_text_field_shows_its_edge_and_its_focus() {
     assert_eq!(focused.width, 2.0, "the focus colour, thicker");
     assert_ne!(focused.color, rest.color);
 }
+
+struct Trash {
+    items: Vec<&'static str>,
+    asking: bool,
+    deleted: Option<&'static str>,
+}
+
+#[derive(Clone)]
+enum Bin {
+    Ask,
+    Cancel,
+    Delete,
+}
+
+impl UiConsumer for Trash {
+    type Action = Bin;
+
+    #[view]
+    fn view(&self) -> View<Bin> {
+        Column {
+            gap: 8,
+            delete: Button("Delete first", on_press = Ask),
+            ask: if self.asking {
+                Dialog {
+                    title: "Delete {self.items[0]}?",
+                    on_close: Cancel,
+                    why: Text("It goes for good."),
+                    buttons: Row {
+                        gap: 8,
+                        cancel: Button("Cancel", on_press = Cancel),
+                        confirm: Button("Delete", variant = Primary, on_press = Delete),
+                    },
+                }
+            },
+        }
+    }
+
+    fn handle(&mut self, action: Bin) {
+        match action {
+            Bin::Ask => self.asking = true,
+            Bin::Cancel => self.asking = false,
+            Bin::Delete => {
+                self.asking = false;
+                self.deleted = Some(self.items.remove(0));
+            }
+        }
+    }
+}
+
+fn trash() -> Harness<Trash> {
+    let trash = Trash {
+        items: vec!["a.txt", "b.txt"],
+        asking: false,
+        deleted: None,
+    };
+    Harness::build(trash, (360.0, 300.0), |_| {})
+}
+
+#[test]
+fn a_dialog_opens_from_the_view_and_escape_closes_it() {
+    let mut ui = trash();
+    ui.run("press delete").unwrap();
+    let world = ui.app().world();
+    let dialog = rndr_kit::entity::<Trash>(world, "ask").unwrap();
+    assert!(!world.has::<rndr_core::Hidden>(dialog), "open");
+    let heading = rndr_kit::entity::<Trash>(world, "ask/title").unwrap();
+    let text = world
+        .get::<rndr_core::Label>(heading)
+        .map(|l| l.text.clone());
+    assert_eq!(
+        text.as_deref(),
+        Some("Delete a.txt?"),
+        "the title is its heading"
+    );
+    ui.run("expect ask \"Delete a.txt?\"").unwrap();
+    ui.run("key escape").unwrap();
+    assert!(!ui.screen().asking, "escape sent on_close");
+    let world = ui.app().world();
+    assert!(!world.is_alive(dialog), "taken out of the view, it is gone");
+    ui.run("press delete\npress ask/buttons/confirm").unwrap();
+    assert_eq!(ui.screen().items, ["b.txt"]);
+    assert!(rndr_kit::problems::<Trash>(ui.app().world()).is_empty());
+}
+
+struct Locked;
+
+impl UiConsumer for Locked {
+    type Action = ();
+
+    #[view]
+    fn view(&self) -> View<()> {
+        Column {
+            ask: Dialog {
+                title: "Must answer",
+                ok: Button("OK"),
+            },
+        }
+    }
+
+    fn handle(&mut self, _: ()) {}
+}
+
+#[test]
+fn a_dialog_without_on_close_stays_while_the_view_has_it() {
+    let mut ui = Harness::build(Locked, (300.0, 200.0), |_| {});
+    ui.run("key escape").unwrap();
+    ui.frame();
+    let world = ui.app().world();
+    let dialog = rndr_kit::entity::<Locked>(world, "ask").unwrap();
+    assert!(!world.has::<rndr_core::Hidden>(dialog), "still open");
+}
+
+struct Print {
+    copies: f64,
+}
+
+impl UiConsumer for Print {
+    type Action = f64;
+
+    #[view]
+    fn view(&self) -> View<f64> {
+        Column {
+            copies: NumberField(
+                "Copies",
+                value = self.copies,
+                min = 1,
+                max = 20,
+                on_change = |n| n,
+            ),
+        }
+    }
+
+    fn handle(&mut self, copies: f64) {
+        self.copies = copies;
+    }
+}
+
+#[test]
+fn a_number_field_steps_and_clamps() {
+    let mut ui = Harness::build(Print { copies: 1.0 }, (300.0, 200.0), |_| {});
+    ui.run("set copies 5").unwrap();
+    assert_eq!(ui.screen().copies, 5.0);
+    let field = rndr_kit::entity::<Print>(ui.app().world(), "copies").unwrap();
+    rndr_core::request_focus(ui.app().world_mut(), field);
+    ui.run("key up").unwrap();
+    assert_eq!(ui.screen().copies, 6.0, "the arrow steps it");
+    ui.run("set copies 50").unwrap();
+    assert_eq!(ui.screen().copies, 20.0, "clamped");
+    ui.run("expect copies value=20").unwrap();
+}
