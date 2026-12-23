@@ -22,8 +22,10 @@ usage: APP [--tree] [--script FILE|-] [--snap FILE.png]
                      key COMBO          enter, escape, tab, shift+tab, left, mod+s, ...
                      wait MS            let time pass
                      settle             until background work is done
+                     clipboard TEXT     put text on the clipboard
                      tree               print what is on screen
                      expect PATH [TEXT] fail unless PATH is there and shows TEXT
+                                        (expect focus PATH, expect clipboard TEXT)
                      gone PATH          fail if PATH is there
                      snap FILE.png      draw the screen to a PNG
   --snap FILE.png  draw the screen to a PNG at 2x, after any script

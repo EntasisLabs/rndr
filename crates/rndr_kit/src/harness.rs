@@ -116,6 +116,36 @@ where
         }
     }
 
+    /// The path of what has keyboard focus, when it is on this screen.
+    pub fn focused(&self) -> Option<String> {
+        let world = self.app.world();
+        let entity = world.resource::<Focus>()?.entity?;
+        paths::<C>(world)
+            .into_iter()
+            .find(|path| surface::entity::<C>(world, path) == Some(entity))
+    }
+
+    /// The clipboard's text.
+    pub fn clipboard(&self) -> String {
+        self.app
+            .world()
+            .resource::<rndr_core::Clipboard>()
+            .map(|c| c.text.clone())
+            .unwrap_or_default()
+    }
+
+    /// Put `text` on the clipboard, as copying in another app would.
+    pub fn set_clipboard(&mut self, text: &str) {
+        let world = self.app.world_mut();
+        if world.resource::<rndr_core::Clipboard>().is_none() {
+            world.insert_resource(rndr_core::Clipboard::default());
+        }
+        let clipboard = world
+            .resource_mut::<rndr_core::Clipboard>()
+            .expect("inserted above");
+        clipboard.text = text.to_string();
+    }
+
     /// How many of the screen's asks on [`Cx`](crate::Cx) have not come
     /// back.
     pub fn pending(&self) -> usize {
@@ -433,6 +463,9 @@ where
     /// | `key COMBO` | `enter`, `escape`, `tab`, `shift+tab`, `left`, `mod+s`, `shift+f10`, … |
     /// | `wait MS` | Lets time pass, such as for a fade |
     /// | `settle` | Runs until what `handle` asked for has come back |
+    /// | `clipboard TEXT` | Puts text on the clipboard |
+    /// | `expect clipboard TEXT` | Fails unless the clipboard holds TEXT |
+    /// | `expect focus PATH` | Fails unless PATH has keyboard focus |
     /// | `tree` | Prints [`Self::tree`] |
     /// | `expect PATH [TEXT]` | Fails unless `PATH` is on screen and its line has `TEXT` |
     /// | `gone PATH` | Fails if `PATH` is on screen |
@@ -485,6 +518,10 @@ where
                     Err(_) => Err(format!("`{rest}` is not a number of milliseconds")),
                 },
                 "settle" => self.settle(),
+                "clipboard" => {
+                    self.set_clipboard(unquote(rest));
+                    Ok(())
+                }
                 "tree" => {
                     out.push_str(&self.tree());
                     Ok(())
@@ -496,7 +533,7 @@ where
                 },
                 "snap" => snap(self, rest),
                 other => Err(format!(
-                    "no command `{other}`; use press, type, key, wait, tree, expect, gone or snap"
+                    "no command `{other}`; use press, rightclick, type, key, wait, settle, clipboard, tree, expect, gone or snap"
                 )),
             };
             done.map_err(|message| ScriptError {
@@ -509,6 +546,20 @@ where
     }
 
     fn expect(&self, rest: &str) -> Result<(), String> {
+        if let Some(text) = rest.strip_prefix("clipboard ") {
+            let (want, have) = (unquote(text), self.clipboard());
+            return match want == have {
+                true => Ok(()),
+                false => Err(format!("the clipboard holds {have:?}, not {want:?}")),
+            };
+        }
+        if let Some(path) = rest.strip_prefix("focus ") {
+            return match self.focused() {
+                Some(have) if have == path => Ok(()),
+                Some(have) => Err(format!("`{have}` has focus, not `{path}`")),
+                None => Err(format!("nothing on screen has focus, not `{path}`")),
+            };
+        }
         let (path, text) = match rest.split_once(' ') {
             Some((path, text)) => (path, Some(unquote(text.trim()))),
             None => (rest, None),

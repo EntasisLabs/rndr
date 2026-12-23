@@ -13,6 +13,7 @@ use rndr_ui::menu::{open_menu, MenuAt, MenuPicked};
 use rndr_ui::overlays::{OverlayClosed, OverlayHandle};
 use rndr_ui::selection::{SelectionChange, SelectionValue};
 use rndr_ui::tabs::{TabStripEvent, TabStripEventKind};
+use rndr_ui::UiError;
 
 use crate::mount::{Problem, Route, Tree};
 use crate::tree::UiConsumer;
@@ -90,6 +91,7 @@ where
     surface.screen.start(&mut cx);
     surface.running.start(world, cx.take());
     surface.tree.sync(world, parent, surface.screen.view());
+    focus_asked(world, &mut surface);
     world.insert_local(Some(surface));
 }
 
@@ -174,6 +176,7 @@ where
         surface
             .tree
             .sync(world, surface.parent, surface.screen.view());
+        focus_asked(world, &mut surface);
     }
     world.insert_local(Some(surface));
 }
@@ -343,4 +346,25 @@ pub(crate) fn pending<C: UiConsumer + 'static>(world: &World) -> usize {
         .local::<Option<Surface<C>>>()
         .and_then(Option::as_ref)
         .map_or(0, |surface| surface.running.pending())
+}
+
+/// Put focus where `handle` asked, now that its view is on screen. Nothing
+/// there, or nothing that takes focus, is a problem.
+fn focus_asked<C: UiConsumer>(world: &mut World, surface: &mut Surface<C>)
+where
+    C::Action: Clone + 'static,
+{
+    let Some(path) = surface.running.take_focus() else {
+        return;
+    };
+    let target = surface
+        .tree
+        .entity(&path)
+        .or_else(|| crate::list::entity::<C::Action>(world, &path));
+    let error = match target {
+        None => UiError::Stale,
+        Some(entity) if rndr_core::request_focus(world, entity) => return,
+        Some(_) => UiError::InvalidProps,
+    };
+    surface.tree.problems.push(Problem { path, error });
 }
