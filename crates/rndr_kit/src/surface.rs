@@ -8,6 +8,7 @@ use rndr_ui::collections::{CollectionEvent, CollectionEventKind};
 use rndr_ui::desktop::SwitchChanged;
 use rndr_ui::inputs::SliderChange;
 use rndr_ui::selection::{SelectionChange, SelectionValue};
+use rndr_ui::tabs::{TabStripEvent, TabStripEventKind};
 
 use crate::mount::{Problem, Route, Tree};
 use crate::tree::UiConsumer;
@@ -17,6 +18,15 @@ struct Surface<C: UiConsumer> {
     parent: Entity,
     screen: C,
     tree: Tree<C::Action>,
+}
+
+/// `true` the first time it is asked in `world`: one field chrome system
+/// serves every screen.
+fn world_flag(world: &mut World) -> bool {
+    struct Chrome;
+    let first = world.local::<Chrome>().is_none();
+    world.insert_local(Chrome);
+    first
 }
 
 /// A root that fills the window and paints the theme's canvas, as a
@@ -59,6 +69,9 @@ where
         old.tree.clear(world);
     } else {
         app.add_system(Schedule::Update, drive::<C>);
+        if world_flag(app.world_mut()) {
+            app.add_system(Schedule::Update, crate::mount::field_chrome);
+        }
     }
     let world = app.world_mut();
     let mut surface = Surface {
@@ -201,6 +214,18 @@ fn actions<A: Clone + 'static>(world: &mut World, tree: &Tree<A>) -> Vec<A> {
     for change in events::<SliderChange>(world) {
         if let Some(Route::Slide(send)) = routes.get(&change.control) {
             actions.push(send(change.value));
+        }
+    }
+    for event in events::<TabStripEvent>(world) {
+        let Some(Route::Tabs { send, ids, shown }) = routes.get(&event.strip) else {
+            continue;
+        };
+        if let TabStripEventKind::Activated(tab) = event.kind {
+            let index = ids.iter().position(|id| *id == tab);
+            // The tab already shown asks for nothing new.
+            if let Some(index) = index.filter(|i| i != shown) {
+                actions.extend(send(index));
+            }
         }
     }
     for event in events::<CollectionEvent>(world) {

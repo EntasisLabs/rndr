@@ -349,6 +349,32 @@ fn every_prop() -> View<Act> {
         done: Progress("d", value = 0.5),
         busy: Progress("w", value = None::<f32>),
         spin: Spinner("s", size = 12),
+        notes: TextArea(
+            "n",
+            value = "v",
+            placeholder = "p",
+            min_lines = 2,
+            max_lines = 4,
+            on_change = Say,
+        ),
+        pages: Tabs {
+            label: "Pages",
+            selected: 2u8,
+            enabled: true,
+            on_select: Pick,
+            one: Tab {
+                label: "One",
+                value: 1u8,
+                gap: 2,
+                padding: 3,
+                a: Text("a"),
+            },
+            two: Tab {
+                label: "Two",
+                value: 2u8,
+                b: Text("b"),
+            },
+        },
         line: Divider,
         pic: Image(b"..", width = 20, height = 10, radius = 5, label = "A dot"),
         space: Spacer(size = 6),
@@ -391,6 +417,12 @@ fill=Raised color=Text size=13 radius=6 inset=4 opacity=0.5
   done: Progress \"d\" value=0.5
   busy: Progress \"w\" busy
   spin: Spinner \"s\" size=12
+  notes: TextArea \"n\" value=\"v\" placeholder=\"p\" lines=2..=4 [on_change]
+  pages: Tabs \"Pages\" selected=1 [on_select]
+    one: Tab \"One\" gap=2 padding=3
+      a: Text \"a\"
+    two: Tab \"Two\"
+      b: Text \"b\"
   line: Divider
   pic: Image 20x10 label=\"A dot\" radius=5
   space: Spacer size=6
@@ -411,6 +443,9 @@ fill=Raised color=Text size=13 radius=6 inset=4 opacity=0.5
     assert_eq!(view.press("button"), None, "disabled");
     assert!(matches!(view.choose("mode", "one"), Some(Act::Pick(1))));
     assert!(view.choose("radio", "two").is_none(), "disabled");
+    assert!(matches!(view.choose("pages", "One"), Some(Act::Pick(1))));
+    assert!(view.choose("pages", "Two").is_none(), "already shown");
+    assert_eq!(view.input("notes", "x"), Some(Act::Say("x".into())));
     assert_eq!(view.check("check", false), None, "disabled");
     assert_eq!(view.input("field", "x"), Some(Act::Say("x".into())));
     let first = "x".into();

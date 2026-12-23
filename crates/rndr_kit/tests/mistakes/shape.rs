@@ -39,6 +39,8 @@ fn shapes(items: &[Item], busy: bool) -> View<Act> {
         l: Select(options = [(1, "a")]), //~ `Select` starts with its label: `Select("..")`
         m: List { title: Text("x") }, //~ a `List` holds one keyed `for`
         n: List { row_height: 20 }, //~ a `List` needs its rows
+        o: Tabs { a: Text("x") }, //~ each child of `Tabs` is a `Tab { label: .., value: .., .. }`
+        p: Tab { label: "x", value: 1 }, //~ a `Tab` goes inside `Tabs { .. }`
     }
 }
 

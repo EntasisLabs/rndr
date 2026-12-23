@@ -62,6 +62,7 @@ impl<Action> View<Action> {
     pub fn input(&self, path: &str, text: impl Into<String>) -> Option<Action> {
         match &self.find(path)?.element {
             Element::TextField(f) => f.on_change.as_ref().map(|send| send(text.into())),
+            Element::TextArea(a) => a.on_change.as_ref().map(|send| send(text.into())),
             _ => None,
         }
     }
@@ -83,13 +84,27 @@ impl<Action> View<Action> {
         }
     }
 
-    /// Pick the option labelled `label` in the select at `path` and return
-    /// its action. `None` when disabled or there is no such option.
+    /// Pick the option labelled `label` in the select, radio group or
+    /// segmented control at `path`, or the tab labelled `label` in the tabs
+    /// there, and return its action. `None` when disabled, when there is no
+    /// such option, or when that tab is already shown.
     pub fn choose(&self, path: &str, label: &str) -> Option<Action> {
         match &self.find(path)?.element {
             Element::Select(c) if c.enabled => {
                 let index = c.labels.iter().position(|l| l == label)?;
                 c.on_change.as_ref()?(index)
+            }
+            Element::Tabs(t) if t.enabled && t.valid => {
+                let index = t.slots.iter().position(|slot| match &slot.content {
+                    Content::One(view) => {
+                        matches!(&view.element, Element::Tab(tab) if tab.label == label)
+                    }
+                    Content::Rows(_) => false,
+                })?;
+                if index == t.selected.unwrap_or(0) {
+                    return None;
+                }
+                t.on_select.as_ref()?(index)
             }
             _ => None,
         }

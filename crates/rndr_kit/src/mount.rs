@@ -17,12 +17,14 @@ use rndr_core::{
 use rndr_ui::controls::{Button as UiButton, ButtonProps, HostIntent};
 use rndr_ui::desktop::{
     ProgressBar, RadioGroup, SegmentedControl, Spinner as UiSpinner, Switch as UiSwitch,
+    TextArea as UiTextArea, TextAreaProps,
 };
 use rndr_ui::inputs::{NumberRange, Slider as UiSlider, SliderProps};
 use rndr_ui::selection::{
     Checkbox as UiCheckbox, OptionId, SelectOption, SelectionProps, SingleSelect,
 };
-use rndr_ui::{Corner, Space, Typography, UiError, UiId, UiRecipe, UiStyle, UiTheme};
+use rndr_ui::tabs::{TabId, TabSpec, TabStrip, TabStripProps};
+use rndr_ui::{Corner, Space, Token, Typography, UiError, UiId, UiRecipe, UiStyle, UiTheme};
 
 use crate::element::{
     Button, Checkbox, Choice, Element, Look, Send, Slider, Stack, Switch, Text, TextField,
@@ -51,6 +53,11 @@ pub(crate) enum Route<A> {
     Slide(Send<f64, A>),
     Choose(Send<usize, Option<A>>),
     List(crate::list::ListRoute<A>),
+    Tabs {
+        send: Send<usize, Option<A>>,
+        ids: Vec<TabId>,
+        shown: usize,
+    },
 }
 
 /// A widget that could not be mounted, and why.
@@ -94,6 +101,9 @@ enum Kind {
     List,
     Progress,
     Spinner,
+    TextArea,
+    Tabs,
+    Tab,
 }
 
 struct Node {
@@ -202,6 +212,10 @@ impl<A: Clone + 'static> Tree<A> {
             Element::Spinner(p) => {
                 UiSpinner::mount(world, parent, id, &p.label, p.size).map(|h| h.root)
             }
+            Element::TextArea(area) => self.text_area(world, parent, id, area),
+            Element::Tabs(tabs) => self.tabs(world, parent, id, &mut slots, tabs, path),
+            // A tab means something only among tabs.
+            Element::Tab(_) => Err(UiError::InvalidProps),
         };
         let (entity, target) = match mounted {
             Ok(entity) => (entity, self.targets.remove(&entity).unwrap_or(entity)),
@@ -446,9 +460,11 @@ impl<A: Clone + 'static> Tree<A> {
                     padding: Some(Space::X8),
                     corner: Some(Corner::Control),
                     typography: Some(Typography::Label),
-                    ..UiStyle::foreground_backing()
+                    foreground: Some(Token::Text.into()),
+                    ..UiStyle::default()
                 }),
             ));
+            world.insert(entity, FieldChrome);
             set_parent(world, entity, parent);
             entity
         };
@@ -775,6 +791,141 @@ impl<A: Clone + 'static> Tree<A> {
     }
 }
 
+impl<A: Clone + 'static> Tree<A> {
+    /// rndr_ui's text area. Its path names the field inside, which is what
+    /// takes focus and text.
+    fn text_area(
+        &mut self,
+        world: &mut World,
+        parent: Entity,
+        id: UiId,
+        area: crate::element::TextArea<A>,
+    ) -> Result<Entity, UiError> {
+        let props = TextAreaProps::new(area.label)
+            .placeholder(area.placeholder)
+            .lines(area.min_lines, area.max_lines);
+        let handle = UiTextArea::mount(world, parent, id, props)?;
+        if let Some(value) = &area.value {
+            if handle.text(world)? != *value {
+                handle.set_text(world, value)?;
+            }
+        }
+        self.targets.insert(handle.root, handle.field);
+        if let Some(send) = area.on_change {
+            let route = Route::Field {
+                change: Some(send),
+                submit: None,
+            };
+            self.routes.insert(handle.field, route);
+        }
+        Ok(handle.root)
+    }
+
+    /// rndr_ui's tab strip, with each tab's body in its panel. A tab's
+    /// path names its header, which a press selects; its children are
+    /// under it.
+    fn tabs(
+        &mut self,
+        world: &mut World,
+        parent: Entity,
+        id: UiId,
+        slots: &mut Vec<(&'static str, Slot)>,
+        tabs: crate::element::TabsNode<A>,
+        path: &mut String,
+    ) -> Result<Entity, UiError> {
+        if !tabs.valid {
+            return Err(UiError::InvalidProps);
+        }
+        let mut specs = Vec::new();
+        let mut bodies = Vec::new();
+        for slot in tabs.slots {
+            let (Content::One(view), name) = (slot.content, slot.name) else {
+                return Err(UiError::InvalidProps);
+            };
+            let Element::Tab(body) = view.element else {
+                return Err(UiError::InvalidProps);
+            };
+            let mut hash = std::hash::DefaultHasher::new();
+            std::hash::Hash::hash(name, &mut hash);
+            let tab = std::hash::Hasher::finish(&hash);
+            specs.push(TabSpec::new(tab, body.label).closable(false));
+            bodies.push((name, body.stack));
+        }
+        let ids: Vec<TabId> = specs.iter().map(|spec| spec.id).collect();
+        let shown = tabs.selected.unwrap_or(0);
+        let mut props = TabStripProps::new(tabs.label);
+        props.enabled = tabs.enabled && tabs.on_select.is_some();
+        let handle = TabStrip::mount(world, parent, id, props, &specs, ids[shown])?;
+
+        let mut old: HashMap<&'static str, Slot> = std::mem::take(slots).into_iter().collect();
+        let base = path.len();
+        for ((name, stack), tab) in bodies.into_iter().zip(&ids) {
+            let panel = handle.panel(world, *tab).ok_or(UiError::Stale)?;
+            path.truncate(base);
+            if base > 0 {
+                path.push('/');
+            }
+            path.push_str(name);
+            let previous = match old.remove(name) {
+                Some(Slot::One(node)) => Some(node),
+                Some(rows) => {
+                    retire_slot(world, rows);
+                    None
+                }
+                None => None,
+            };
+            let body = View::new(Element::Column(stack));
+            if let Some(node) = self.node(world, panel, previous, body, path, false) {
+                slots.push((name, Slot::One(node)));
+            }
+            if let Some(header) = handle.tab(world, *tab) {
+                self.paths.insert(path.clone(), header);
+            }
+        }
+        path.truncate(base);
+        // A removed tab's panel went with it.
+        for (_, gone) in old {
+            retire_slot(world, gone);
+        }
+        if let Some(send) = tabs.on_select.filter(|_| tabs.enabled) {
+            let route = Route::Tabs { send, ids, shown };
+            self.routes.insert(handle.root, route);
+        }
+        Ok(handle.root)
+    }
+}
+
+/// A text field drawn like rndr_ui's text area, so it reads as a field on
+/// any surface: a faint fill and a hairline, and the focus colour while it
+/// has focus.
+#[derive(Clone, Copy)]
+pub(crate) struct FieldChrome;
+impl rndr_core::Component for FieldChrome {}
+
+/// Bring each [`FieldChrome`] up to date with the theme and focus.
+pub(crate) fn field_chrome(world: &mut World) {
+    let theme = world.resource::<UiTheme>().cloned().unwrap_or_default();
+    let focus = world.resource::<rndr_core::Focus>().and_then(|f| f.entity);
+    let fill = theme.color(Token::Text).with_alpha(0.05);
+    for entity in world.entities_with::<FieldChrome>() {
+        let focused = focus == Some(entity);
+        let border = rndr_core::Border {
+            color: if focused {
+                theme.color(Token::Focus)
+            } else {
+                theme.color(Token::Text).with_alpha(0.14)
+            },
+            width: if focused { 2.0 } else { 1.0 },
+        };
+        if world.get::<rndr_core::Color>(entity) != Some(&fill) {
+            world.insert(entity, fill);
+        }
+        if world.get::<rndr_core::Border>(entity) != Some(&border) {
+            world.insert(entity, border);
+        }
+    }
+}
+
 /// The id a list root was mounted under, so it is found again.
 #[derive(Clone, Copy)]
 struct UiKeyOf(UiId);
@@ -929,6 +1080,9 @@ fn kind<A>(element: &Element<A>) -> Kind {
         },
         Element::Progress(_) => Kind::Progress,
         Element::Spinner(_) => Kind::Spinner,
+        Element::TextArea(_) => Kind::TextArea,
+        Element::Tabs(_) => Kind::Tabs,
+        Element::Tab(_) => Kind::Tab,
         Element::Divider => Kind::Divider,
         Element::Spacer(_) => Kind::Spacer,
         Element::Image(_) => Kind::Image,

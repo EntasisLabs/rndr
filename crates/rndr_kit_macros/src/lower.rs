@@ -12,7 +12,7 @@ use syn::{
     LitFloat, Member, Stmt, Type, UnOp,
 };
 
-use crate::props::{self, Element, Kind, Props};
+use crate::props::{self, Element, Holds, Kind, Props};
 use crate::text::interpolate;
 
 /// The new body. With mistakes in it the body is only their errors, plus the
@@ -233,7 +233,24 @@ impl Lower {
                 if field.colon_token.is_none() {
                     self.hints.push(quote!(#out.#ident));
                 }
-                if element.rows_only {
+                let names = |expr: &Expr, name: &str| matches!(expr, Expr::Struct(s) if s.path.is_ident(name));
+                let help = match element.holds {
+                    Holds::Tabs if !names(&field.expr, "Tab") && !is_branch(&field.expr) => {
+                        Some(format!(
+                            "each child of `{}` is a `Tab {{ label: .., value: .., .. }}`",
+                            element.name
+                        ))
+                    }
+                    Holds::Any | Holds::Rows if names(&field.expr, "Tab") => {
+                        Some("a `Tab` goes inside `Tabs { .. }`".to_string())
+                    }
+                    _ => None,
+                };
+                if let Some(help) = help {
+                    self.error(ident, help);
+                    continue;
+                }
+                if element.holds == Holds::Rows {
                     let rows = matches!(field.expr, Expr::ForLoop(_));
                     let help = if !rows {
                         Some(format!(
@@ -254,7 +271,7 @@ impl Lower {
                 out.extend(self.child(&label, ident.span(), &field.expr));
             }
         }
-        if element.rows_only && !has_rows {
+        if element.holds == Holds::Rows && !has_rows {
             let help = format!(
                 "a `{0}` needs its rows: `{0} {{ rows: for item in .. {{ .. }} }}`",
                 element.name

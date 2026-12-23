@@ -132,7 +132,8 @@ where
     }
 
     /// Pick the option labelled `label` in the select, radio group or
-    /// segmented control at `path`, opening a select first.
+    /// segmented control at `path`, opening a select first; or the tab
+    /// labelled `label` in the tabs there.
     pub fn choose(&mut self, path: &str, label: &str) -> Result<(), String> {
         let root = self.find(path)?;
         let view = self.screen().view();
@@ -142,9 +143,13 @@ where
                 c.enabled && c.on_change.is_some(),
                 c.labels.iter().position(|l| l == label),
             ),
+            Some(Element::Tabs(_)) => {
+                let tab = format!("{path}/{}", self.tab_named(path, label)?);
+                return self.press(&tab);
+            }
             _ => {
                 return Err(format!(
-                    "`{path}` is not a select, radio group or segmented control"
+                    "`{path}` is not a select, radio group, segmented control or tabs"
                 ))
             }
         };
@@ -182,6 +187,24 @@ where
             }
             other => Err(format!("{label:?} in `{path}` can't be picked: {other:?}")),
         }
+    }
+
+    /// The name of the tab labelled `label` in the tabs at `path`.
+    fn tab_named(&self, path: &str, label: &str) -> Result<&'static str, String> {
+        let view = self.screen().view();
+        let Some(Element::Tabs(tabs)) = view.find(path).map(|v| &v.element) else {
+            return Err(format!("`{path}` is not tabs"));
+        };
+        tabs.slots
+            .iter()
+            .find(|slot| match &slot.content {
+                crate::tree::Content::One(view) => {
+                    matches!(&view.element, Element::Tab(tab) if tab.label == label)
+                }
+                crate::tree::Content::Rows(_) => false,
+            })
+            .map(|slot| slot.name)
+            .ok_or_else(|| format!("`{path}` has no tab {label:?}"))
     }
 
     /// Move the slider at `path` to `value`, as a screen reader would.
