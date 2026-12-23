@@ -1,11 +1,14 @@
-//! Ten thousand rows, loaded off the UI thread, of which only those in view
+//! Ten thousand rows, streamed in pages from off the UI thread, of which
+//! only those in view
 //! are on screen, a menu that acts on all of them and a context menu on
 //! each. Run with `--help` to drive it without a window.
 use rndr_kit::{view, Cx, Shell, UiConsumer, View};
 
 struct Inbox {
-    /// `None` until it has loaded.
-    mail: Option<Vec<Mail>>,
+    /// What has arrived so far.
+    mail: Vec<Mail>,
+    /// Whether every page has arrived.
+    loaded: bool,
     selected: Option<u32>,
     open: Option<u32>,
     unread_only: bool,
@@ -26,7 +29,8 @@ enum Act {
     Read(u32, bool),
     AllRead,
     UnreadOnly(bool),
-    Loaded(Vec<Mail>),
+    Page(Vec<Mail>),
+    Loaded,
     CopySubject(u32),
 }
 
@@ -35,12 +39,13 @@ impl UiConsumer for Inbox {
 
     #[view]
     fn view(&self) -> View<Act> {
-        let mail = self.mail.as_deref().unwrap_or_default();
+        let mail = &self.mail;
+        let fraction = mail.len() as f32 / TOTAL as f32;
         let unread = mail.iter().filter(|m| !m.read).count();
         let opened = self.open.and_then(|id| mail.get(id as usize));
-        let title = match self.mail {
-            Some(_) => format!("Inbox: {unread} unread"),
-            None => "Inbox".to_string(),
+        let title = match self.loaded {
+            true => format!("Inbox: {unread} unread"),
+            false => "Inbox".to_string(),
         };
         Column {
             gap: 8,
@@ -76,10 +81,10 @@ impl UiConsumer for Inbox {
             open: if let Some(mail) = opened {
                 Text("Open: {mail.subject}", role = Secondary)
             },
-            loading: if self.mail.is_none() {
-                Spinner("Loading mail")
+            loading: if !self.loaded {
+                Progress("Loading mail", value = fraction)
             },
-            list: if self.mail.is_some() {
+            list: if !mail.is_empty() {
                 List {
                     label: "Messages",
                     row_height: 40,
@@ -116,15 +121,20 @@ impl UiConsumer for Inbox {
     }
 
     fn start(&mut self, cx: &mut Cx<Self>) {
-        cx.spawn(async {
-            // Stands in for a slow disk or server.
-            rndr_core::sleep(std::time::Duration::from_millis(400)).await;
-            Act::Loaded(load())
+        cx.stream(|pages| async move {
+            for start in (0..TOTAL).step_by(PAGE as usize) {
+                // Stands in for a slow disk or server.
+                rndr_core::sleep(std::time::Duration::from_millis(100)).await;
+                if pages.send(Act::Page(page(start))).await.is_err() {
+                    return;
+                }
+            }
+            let _ = pages.send(Act::Loaded).await;
         });
     }
 
     fn handle(&mut self, action: Act, cx: &mut Cx<Self>) {
-        let mail = self.mail.as_deref_mut().unwrap_or_default();
+        let mail = &mut self.mail;
         match action {
             Act::Select(id) => self.selected = Some(id),
             Act::Open(id) => self.open = Some(id),
@@ -135,7 +145,8 @@ impl UiConsumer for Inbox {
             }
             Act::AllRead => mail.iter_mut().for_each(|m| m.read = true),
             Act::UnreadOnly(only) => self.unread_only = only,
-            Act::Loaded(loaded) => self.mail = Some(loaded),
+            Act::Page(page) => mail.extend(page),
+            Act::Loaded => self.loaded = true,
             Act::CopySubject(id) => {
                 if let Some(mail) = mail.get(id as usize) {
                     cx.copy(mail.subject.clone());
@@ -145,10 +156,13 @@ impl UiConsumer for Inbox {
     }
 }
 
-/// The mailbox, as a slow disk or server would give it.
-fn load() -> Vec<Mail> {
+const TOTAL: u32 = 10_000;
+const PAGE: u32 = 1_000;
+
+/// One page of the mailbox, from message `start`.
+fn page(start: u32) -> Vec<Mail> {
     let names = ["Ada", "Grace", "Linus", "Margaret", "Ken"];
-    (0..10_000)
+    (start..start + PAGE)
         .map(|id| Mail {
             id,
             from: names[id as usize % names.len()].into(),
@@ -160,7 +174,8 @@ fn load() -> Vec<Mail> {
 
 fn main() {
     let inbox = Inbox {
-        mail: None,
+        mail: Vec::new(),
+        loaded: false,
         selected: None,
         open: None,
         unread_only: false,

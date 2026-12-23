@@ -1674,3 +1674,119 @@ fn copy_writes_the_clipboard_and_paste_reads_it_on_the_next_frame() {
     assert_eq!(ui.screen().draft, " and eggs");
     assert_eq!(ui.pending(), 0);
 }
+
+#[derive(Default)]
+struct Tail {
+    lines: Vec<String>,
+    done: usize,
+}
+
+#[derive(Clone)]
+enum Feed {
+    Three,
+    Burst,
+    Slow(&'static str),
+    Crash,
+    Line(String),
+    Done,
+}
+
+impl UiConsumer for Tail {
+    type Action = Feed;
+
+    #[view]
+    fn view(&self) -> View<Feed> {
+        let count = self.lines.len();
+        Column {
+            count: Text("{count} lines"),
+            three: Button("Three", on_press = Three),
+            burst: Button("Burst", on_press = Burst),
+            a: Button("A", on_press = Slow("a")),
+            b: Button("B", on_press = Slow("b")),
+            crash: Button("Crash", on_press = Crash),
+        }
+    }
+
+    fn handle(&mut self, action: Feed, cx: &mut Cx<Self>) {
+        match action {
+            Feed::Three => {
+                cx.stream(|tx| async move {
+                    for n in 1..=3 {
+                        tx.send(Feed::Line(n.to_string())).await.unwrap();
+                        rndr_core::sleep(Duration::from_millis(50)).await;
+                    }
+                    tx.send(Feed::Done).await.unwrap();
+                });
+            }
+            Feed::Burst => {
+                cx.stream(|tx| async move {
+                    for n in 0..500 {
+                        tx.send(Feed::Line(n.to_string())).await.unwrap();
+                    }
+                });
+            }
+            Feed::Slow(name) => {
+                cx.stream(move |tx| async move {
+                    for n in 0.. {
+                        let line = format!("{name}{n}");
+                        if tx.send(Feed::Line(line)).await.is_err() {
+                            return;
+                        }
+                        rndr_core::sleep(Duration::from_millis(100)).await;
+                    }
+                })
+                .key("slow");
+            }
+            Feed::Crash => {
+                cx.stream(|tx| async move {
+                    tx.send(Feed::Line("before".into())).await.unwrap();
+                    rndr_core::sleep(Duration::from_millis(50)).await;
+                    panic!("a stream that panics just ends");
+                });
+            }
+            Feed::Line(line) => self.lines.push(line),
+            Feed::Done => self.done += 1,
+        }
+    }
+}
+
+#[test]
+fn a_stream_sends_in_order_and_ends_when_its_work_returns() {
+    let mut ui = Harness::new(Tail::default());
+    ui.run("press three").unwrap();
+    assert_eq!(ui.pending(), 1);
+    ui.run("settle\nexpect count \"3 lines\"").unwrap();
+    assert_eq!(ui.screen().lines, ["1", "2", "3"]);
+    assert_eq!(ui.screen().done, 1);
+    assert_eq!(ui.pending(), 0);
+}
+
+#[test]
+fn a_burst_bigger_than_the_queue_waits_for_the_ui_and_loses_nothing() {
+    let mut ui = Harness::new(Tail::default());
+    ui.run("press burst\nsettle").unwrap();
+    let want: Vec<String> = (0..500).map(|n| n.to_string()).collect();
+    assert_eq!(ui.screen().lines, want);
+}
+
+#[test]
+fn a_stream_with_a_key_stops_when_the_next_one_starts() {
+    let mut ui = Harness::new(Tail::default());
+    ui.run("press a\nwait 250\npress b\nwait 250").unwrap();
+    assert_eq!(ui.pending(), 1, "only b runs");
+    let lines = &ui.screen().lines;
+    let first_b = lines.iter().position(|l| l.starts_with('b')).unwrap();
+    assert!(first_b >= 2, "a ran for a while: {lines:?}");
+    assert!(
+        lines[first_b..].iter().all(|l| l.starts_with('b')),
+        "nothing from a after b started: {lines:?}"
+    );
+}
+
+#[test]
+fn a_stream_that_panics_ends_and_keeps_what_it_sent() {
+    let mut ui = Harness::new(Tail::default());
+    ui.run("press crash\nsettle").unwrap();
+    assert_eq!(ui.screen().lines, ["before"]);
+    assert_eq!(ui.pending(), 0);
+}

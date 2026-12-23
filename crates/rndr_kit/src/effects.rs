@@ -1,6 +1,6 @@
 //! What [`handle`](crate::UiConsumer::handle) asks for besides changing
-//! state: work off the UI thread, actions that arrive later, focus and the
-//! clipboard.
+//! state: work off the UI thread, streams of actions from it, actions that
+//! arrive later, focus and the clipboard.
 //!
 //! The asks are made on a [`Cx`] and carried out once `handle` returns.
 //! What they produce comes back to `handle` as an action, on the UI thread,
@@ -10,17 +10,26 @@
 use std::any::Any;
 use std::collections::HashMap;
 use std::future::Future;
+use std::marker::PhantomData;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use rndr_core::{events, Clipboard, Event, TaskHandle, TimerHandle, World};
+use rndr_core::{
+    events, feed, Clipboard, Event, Feed, FeedConfig, FeedError, TaskHandle, TimerHandle, World,
+};
 
 use crate::UiConsumer;
 
 /// A spawned task, its output boxed where it is known to be `Send`.
 type Task = Pin<Box<dyn Future<Output = Box<dyn Any + Send>> + Send>>;
+/// A stream's work, given its sender and id once they exist.
+type Producer =
+    Box<dyn FnOnce(feed::Sender<Streamed>, u64) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send>;
+/// One streamed action, kept outside the event so a full queue can be
+/// retried. `None` marks the end of the stream.
+type Slot = Arc<Mutex<Option<Box<dyn Any + Send>>>>;
 
 /// What `handle` asks for. It is given to every
 /// [`handle`](crate::UiConsumer::handle) call and carried out when that call
@@ -98,6 +107,49 @@ impl<C: UiConsumer + ?Sized> Cx<C> {
         self.push(Work::Task(Box::pin(async move {
             Box::new(task.await) as Box<dyn Any + Send>
         })))
+    }
+
+    /// Run `work` off the UI thread, sending actions to `handle` as it goes,
+    /// in order, such as lines of a file or progress. A burst sent between
+    /// two frames arrives in one. The stream is pending until `work`
+    /// returns; with a key, the next ask with that key stops it.
+    ///
+    /// ```
+    /// # use rndr_kit::{Cx, UiConsumer, View};
+    /// # #[derive(Clone)] enum Act { Line(String), Done }
+    /// # struct Log; impl UiConsumer for Log { type Action = Act;
+    /// # fn view(&self) -> View<Act> { unimplemented!() }
+    /// # fn handle(&mut self, _: Act, cx: &mut Cx<Self>) {
+    /// cx.stream(|lines| async move {
+    ///     for n in 1..=3 {
+    ///         if lines.send(Act::Line(format!("line {n}"))).await.is_err() {
+    ///             return; // stopped: replaced, cancelled or unmounted
+    ///         }
+    ///     }
+    ///     let _ = lines.send(Act::Done).await;
+    /// })
+    /// .key("tail");
+    /// # } }
+    /// ```
+    pub fn stream<F, Fut>(&mut self, work: F) -> Ask<'_, C::Action>
+    where
+        F: FnOnce(Sink<C::Action>) -> Fut + Send + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+        C::Action: Send + 'static,
+    {
+        let producer: Producer = Box::new(move |tx, id| {
+            let sink = Sink {
+                tx,
+                id,
+                _action: PhantomData,
+            };
+            let end = sink.clone();
+            Box::pin(async move {
+                work(sink).await;
+                let _ = end.push(Arc::new(Mutex::new(None))).await;
+            })
+        });
+        self.push(Work::Stream(producer))
     }
 
     /// Send `action` to `handle` once `delay` has passed.
@@ -188,8 +240,78 @@ impl<A> Ask<'_, A> {
     }
 }
 
+/// Where a [`Cx::stream`] sends its actions.
+pub struct Sink<A> {
+    tx: feed::Sender<Streamed>,
+    id: u64,
+    _action: PhantomData<fn(A)>,
+}
+
+impl<A> Clone for Sink<A> {
+    fn clone(&self) -> Self {
+        Self {
+            tx: self.tx.clone(),
+            id: self.id,
+            _action: PhantomData,
+        }
+    }
+}
+
+/// The stream was stopped: replaced by an ask with its key, cancelled, or
+/// its screen was mounted again. Nothing more it sends arrives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stopped;
+
+impl std::fmt::Display for Stopped {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the stream was stopped")
+    }
+}
+
+impl std::error::Error for Stopped {}
+
+impl<A: Send + 'static> Sink<A> {
+    /// Send `action` to `handle`. Waits while many are already waiting for
+    /// the UI, so a fast producer can't run ahead of it.
+    pub async fn send(&self, action: A) -> Result<(), Stopped> {
+        self.push(Arc::new(Mutex::new(Some(Box::new(action)))))
+            .await
+    }
+
+    /// Whether the stream was stopped, for work that does not send often.
+    pub fn is_stopped(&self) -> bool {
+        self.tx.is_cancelled()
+    }
+}
+
+impl<A> Sink<A> {
+    async fn push(&self, slot: Slot) -> Result<(), Stopped> {
+        loop {
+            let event = Streamed {
+                id: self.id,
+                value: Arc::clone(&slot),
+            };
+            match self.tx.try_send(event) {
+                Ok(()) => return Ok(()),
+                // Wait for the UI to take some; the app clock moves a frame
+                // at a time, so this is the next frame, not a spin.
+                Err(FeedError::Full) => rndr_core::sleep(Duration::from_millis(1)).await,
+                Err(_) => return Err(Stopped),
+            }
+        }
+    }
+}
+
+/// What a stream sent.
+struct Streamed {
+    id: u64,
+    value: Slot,
+}
+impl Event for Streamed {}
+
 enum Work<A> {
     Task(Task),
+    Stream(Producer),
     After(Duration, A),
     Cancel,
     Focus(String),
@@ -210,6 +332,8 @@ static NEXT: AtomicU64 = AtomicU64::new(1);
 /// Dropping a guard cancels what it guards.
 enum Guard {
     Task(TaskHandle),
+    // The feed closes the sender when dropped; the handle stops the task.
+    Stream(#[allow(dead_code)] Feed<Streamed>, TaskHandle),
     // Only ever dropped.
     Timer(#[allow(dead_code)] TimerHandle),
 }
@@ -273,6 +397,11 @@ impl<A: 'static> Running<A> {
                     let handle = rndr_core::after(world, Duration::ZERO, done);
                     (Guard::Timer(handle), Some(make(text)))
                 }
+                Work::Stream(producer) => {
+                    let (feed, tx) = feed::open::<Streamed>(world, FeedConfig::queue(64));
+                    let task = rndr_core::spawn_detached(world, producer(tx, id));
+                    (Guard::Stream(feed, task), None)
+                }
                 Work::Task(task) => {
                     let handle = rndr_core::spawn(world, async move {
                         let value = task.await;
@@ -303,7 +432,7 @@ impl<A: 'static> Running<A> {
     pub(crate) fn arrived(&mut self, world: &World) -> Vec<A> {
         // A task that panicked is cancelled and will send nothing.
         self.live.retain(|_, live| match &live.guard {
-            Guard::Task(task) => !task.is_cancelled(),
+            Guard::Task(task) | Guard::Stream(_, task) => !task.is_cancelled(),
             Guard::Timer(_) => true,
         });
         self.keys.retain(|_, id| self.live.contains_key(id));
@@ -331,7 +460,32 @@ impl<A: 'static> Running<A> {
             out.push((done.id, action));
         }
         out.sort_by_key(|(id, _)| *id);
-        out.into_iter().map(|(_, action)| action).collect()
+        let mut out: Vec<A> = out.into_iter().map(|(_, action)| action).collect();
+        // Streams after, each in the order it sent.
+        for streamed in events::<Streamed>(world) {
+            let Some(live) = self.live.get(&streamed.id) else {
+                continue;
+            };
+            let value = streamed
+                .value
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take();
+            match value {
+                Some(value) => {
+                    if let Ok(action) = value.downcast::<A>() {
+                        out.push(*action);
+                    }
+                }
+                None => {
+                    if let Some(key) = &live.key {
+                        self.keys.remove(key);
+                    }
+                    self.live.remove(&streamed.id);
+                }
+            }
+        }
+        out
     }
 
     /// Where focus was asked to go, once.
