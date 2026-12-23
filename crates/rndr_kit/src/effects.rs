@@ -1,5 +1,6 @@
 //! What [`handle`](crate::UiConsumer::handle) asks for besides changing
-//! state: work off the UI thread and actions that arrive later.
+//! state: work off the UI thread, actions that arrive later, focus and the
+//! clipboard.
 //!
 //! The asks are made on a [`Cx`] and carried out once `handle` returns.
 //! What they produce comes back to `handle` as an action, on the UI thread,
@@ -14,7 +15,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
-use rndr_core::{events, Event, TaskHandle, TimerHandle, World};
+use rndr_core::{events, Clipboard, Event, TaskHandle, TimerHandle, World};
 
 use crate::UiConsumer;
 
@@ -113,6 +114,34 @@ impl<C: UiConsumer + ?Sized> Cx<C> {
         });
     }
 
+    /// Put keyboard focus on what is at `path` once the new view is on
+    /// screen, so it can be something this same `handle` added. The last
+    /// one asked for wins. A path with nothing there, or something that
+    /// can't take focus, is a [`Problem`](crate::Problem).
+    pub fn focus(&mut self, path: impl Into<String>) {
+        self.asks.push(Asked {
+            key: None,
+            work: Work::Focus(path.into()),
+        });
+    }
+
+    /// Put `text` on the clipboard.
+    pub fn copy(&mut self, text: impl Into<String>) {
+        self.asks.push(Asked {
+            key: None,
+            work: Work::Copy(text.into()),
+        });
+    }
+
+    /// Send what is on the clipboard to `handle` as `make(text)`, on the
+    /// next frame. Empty when there is nothing, or nothing that is text.
+    pub fn paste(&mut self, make: impl FnOnce(String) -> C::Action + 'static) {
+        self.asks.push(Asked {
+            key: None,
+            work: Work::Paste(Box::new(make)),
+        });
+    }
+
     /// Whether nothing has been asked for.
     pub fn is_empty(&self) -> bool {
         self.asks.is_empty()
@@ -163,6 +192,9 @@ enum Work<A> {
     Task(Task),
     After(Duration, A),
     Cancel,
+    Focus(String),
+    Copy(String),
+    Paste(Box<dyn FnOnce(String) -> A>),
 }
 
 /// What a spawned task or a delay produced. One event type for every
@@ -193,6 +225,8 @@ struct Live<A> {
 pub(crate) struct Running<A> {
     live: HashMap<u64, Live<A>>,
     keys: HashMap<String, u64>,
+    /// Where focus goes once the view is synced.
+    focus: Option<String>,
 }
 
 impl<A> Default for Running<A> {
@@ -200,6 +234,7 @@ impl<A> Default for Running<A> {
         Self {
             live: HashMap::new(),
             keys: HashMap::new(),
+            focus: None,
         }
     }
 }
@@ -217,6 +252,27 @@ impl<A: 'static> Running<A> {
             let id = NEXT.fetch_add(1, Ordering::Relaxed);
             let (guard, action) = match work {
                 Work::Cancel => continue,
+                Work::Focus(path) => {
+                    self.focus = Some(path);
+                    continue;
+                }
+                Work::Copy(text) => {
+                    copy(world, text);
+                    continue;
+                }
+                Work::Paste(make) => {
+                    let text = world
+                        .resource::<Clipboard>()
+                        .map(|c| c.text.clone())
+                        .unwrap_or_default();
+                    // A zero delay is due on the next pump, and wakes it.
+                    let done = Done {
+                        id,
+                        value: Mutex::new(None),
+                    };
+                    let handle = rndr_core::after(world, Duration::ZERO, done);
+                    (Guard::Timer(handle), Some(make(text)))
+                }
                 Work::Task(task) => {
                     let handle = rndr_core::spawn(world, async move {
                         let value = task.await;
@@ -278,8 +334,25 @@ impl<A: 'static> Running<A> {
         out.into_iter().map(|(_, action)| action).collect()
     }
 
+    /// Where focus was asked to go, once.
+    pub(crate) fn take_focus(&mut self) -> Option<String> {
+        self.focus.take()
+    }
+
     /// How many asks have not come back.
     pub(crate) fn pending(&self) -> usize {
         self.live.len()
     }
+}
+
+/// Write `text` as the clipboard's plain text, for the runner to push out.
+fn copy(world: &mut World, text: String) {
+    if world.resource::<Clipboard>().is_none() {
+        world.insert_resource(Clipboard::default());
+    }
+    let clipboard = world.resource_mut::<Clipboard>().expect("inserted above");
+    clipboard.html.clear();
+    clipboard.html_text = text.clone();
+    clipboard.text = text;
+    clipboard.dirty = true;
 }

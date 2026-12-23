@@ -1559,3 +1559,118 @@ fn start_asks_once_when_the_screen_is_mounted() {
     ui.wait(1000);
     assert_eq!(ui.pending(), 0, "start ran once");
 }
+
+#[derive(Default)]
+struct Jot {
+    draft: String,
+    notes: Vec<String>,
+    renaming: bool,
+}
+
+#[derive(Clone)]
+enum Note {
+    Draft(String),
+    Add,
+    Copy(usize),
+    Paste,
+    Pasted(String),
+    Rename,
+    Lost,
+    Text,
+}
+
+impl UiConsumer for Jot {
+    type Action = Note;
+
+    #[view]
+    fn view(&self) -> View<Note> {
+        Column {
+            title: Text("Jot"),
+            draft: TextField("Note", value = &self.draft, on_change = Draft),
+            tools: Row {
+                add: Button("Add", on_press = Add),
+                paste: Button("Paste", on_press = Paste),
+                rename: Button("Rename", on_press = Rename),
+                lost: Button("Lost", on_press = Lost),
+                text: Button("Text", on_press = Text),
+            },
+            name: if self.renaming {
+                TextField("Name", value = "", on_change = Draft)
+            },
+            notes: for (i, note) in self.notes.iter().enumerate() {
+                Row {
+                    key: i,
+                    text: Text(note),
+                    copy: Button("Copy", on_press = Copy(i)),
+                }
+            },
+        }
+    }
+
+    fn start(&mut self, cx: &mut Cx<Self>) {
+        cx.focus("draft");
+    }
+
+    fn handle(&mut self, action: Note, cx: &mut Cx<Self>) {
+        match action {
+            Note::Draft(text) => self.draft = text,
+            Note::Add => {
+                self.notes.push(std::mem::take(&mut self.draft));
+                cx.focus("draft");
+            }
+            Note::Copy(i) => cx.copy(self.notes[i].clone()),
+            Note::Paste => cx.paste(Note::Pasted),
+            Note::Pasted(text) => self.draft.push_str(&text),
+            Note::Rename => {
+                self.renaming = true;
+                cx.focus("name");
+            }
+            Note::Lost => cx.focus("nowhere"),
+            Note::Text => cx.focus("title"),
+        }
+    }
+}
+
+#[test]
+fn focus_goes_where_handle_asks_once_the_view_is_on_screen() {
+    let mut ui = Harness::new(Jot::default());
+    ui.run("expect focus draft").unwrap();
+    ui.run("type draft milk\npress tools/add\nexpect focus draft")
+        .unwrap();
+    assert_eq!(ui.screen().notes, ["milk"]);
+    // `name` only exists in the view this same handle produces.
+    ui.run("press tools/rename\nexpect focus name").unwrap();
+}
+
+#[test]
+fn focus_on_nothing_or_on_text_is_a_problem() {
+    let mut ui = Harness::new(Jot::default());
+    ui.run("press tools/lost").unwrap();
+    assert!(ui.tree().contains("! nowhere: Stale"), "{}", ui.tree());
+    ui.run("press tools/text").unwrap();
+    assert!(ui.tree().contains("! title: InvalidProps"), "{}", ui.tree());
+    assert_eq!(
+        ui.focused().as_deref(),
+        Some("tools/text"),
+        "focus stays put"
+    );
+}
+
+#[test]
+fn copy_writes_the_clipboard_and_paste_reads_it_on_the_next_frame() {
+    let mut ui = Harness::new(Jot::default());
+    ui.run("type draft milk\npress tools/add\npress notes/0/copy")
+        .unwrap();
+    ui.run("expect clipboard milk").unwrap();
+    let world = ui.app().world();
+    assert!(
+        world.resource::<rndr_core::Clipboard>().unwrap().dirty,
+        "for the runner to push"
+    );
+
+    ui.run("clipboard \" and eggs\"\npress tools/paste")
+        .unwrap();
+    ui.frame();
+    assert_eq!(ui.screen().draft, " and eggs");
+    assert_eq!(ui.pending(), 0);
+}

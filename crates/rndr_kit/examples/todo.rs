@@ -86,6 +86,10 @@ impl UiConsumer for Todos {
         }
     }
 
+    fn start(&mut self, cx: &mut Cx<Self>) {
+        cx.focus("draft");
+    }
+
     fn handle(&mut self, action: Act, _: &mut Cx<Self>) {
         match action {
             Act::Draft(text) => self.draft = text,

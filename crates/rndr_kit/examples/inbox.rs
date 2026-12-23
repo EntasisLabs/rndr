@@ -27,6 +27,7 @@ enum Act {
     AllRead,
     UnreadOnly(bool),
     Loaded(Vec<Mail>),
+    CopySubject(u32),
 }
 
 impl UiConsumer for Inbox {
@@ -97,6 +98,7 @@ impl UiConsumer for Inbox {
                             read: Checkbox("Read", checked = mail.read, on_change = Read(mail.id)),
                             menu: ContextMenu {
                                 open: MenuItem("Open", on_pick = Open(mail.id)),
+                                copy: MenuItem("Copy subject", on_pick = CopySubject(mail.id)),
                                 mark: MenuItem(
                                     if mail.read {
                                         "Mark unread"
@@ -121,7 +123,7 @@ impl UiConsumer for Inbox {
         });
     }
 
-    fn handle(&mut self, action: Act, _: &mut Cx<Self>) {
+    fn handle(&mut self, action: Act, cx: &mut Cx<Self>) {
         let mail = self.mail.as_deref_mut().unwrap_or_default();
         match action {
             Act::Select(id) => self.selected = Some(id),
@@ -134,6 +136,11 @@ impl UiConsumer for Inbox {
             Act::AllRead => mail.iter_mut().for_each(|m| m.read = true),
             Act::UnreadOnly(only) => self.unread_only = only,
             Act::Loaded(loaded) => self.mail = Some(loaded),
+            Act::CopySubject(id) => {
+                if let Some(mail) = mail.get(id as usize) {
+                    cx.copy(mail.subject.clone());
+                }
+            }
         }
     }
 }
