@@ -25,7 +25,7 @@ const FRAME: Duration = Duration::from_millis(16);
 /// A screen in a headless app, driven by path.
 ///
 /// ```
-/// use rndr_kit::{view, Harness, UiConsumer, View};
+/// use rndr_kit::{view, Cx, Harness, UiConsumer, View};
 ///
 /// #[derive(Default)]
 /// struct Count(i32);
@@ -38,7 +38,7 @@ const FRAME: Duration = Duration::from_millis(16);
 ///     fn view(&self) -> View<Add> {
 ///         Row { n: Text("{self.0}"), add: Button("Add", on_press = Add) }
 ///     }
-///     fn handle(&mut self, Add: Add) {
+///     fn handle(&mut self, Add: Add, _: &mut Cx<Self>) {
 ///         self.0 += 1;
 ///     }
 /// }
@@ -114,6 +114,29 @@ where
         for _ in 0..frames {
             self.frame();
         }
+    }
+
+    /// How many of the screen's asks on [`Cx`](crate::Cx) have not come
+    /// back.
+    pub fn pending(&self) -> usize {
+        surface::pending::<C>(self.app.world())
+    }
+
+    /// Run frames until every ask on [`Cx`](crate::Cx) has come back,
+    /// including those the results ask for in turn. Time passes as it
+    /// does, so a delay is waited out. An error after 60 s of app time.
+    pub fn settle(&mut self) -> Result<(), String> {
+        let limit = 60_000 / FRAME.as_millis() as u64;
+        for _ in 0..limit {
+            if self.pending() == 0 {
+                return Ok(());
+            }
+            self.frame();
+        }
+        Err(format!(
+            "{} asks were still pending after 60 s",
+            self.pending()
+        ))
     }
 
     /// Click the button, checkbox or switch at `path`.
@@ -409,6 +432,7 @@ where
     /// | `type PATH TEXT` | Focuses a field and types the rest of the line |
     /// | `key COMBO` | `enter`, `escape`, `tab`, `shift+tab`, `left`, `mod+s`, `shift+f10`, … |
     /// | `wait MS` | Lets time pass, such as for a fade |
+    /// | `settle` | Runs until what `handle` asked for has come back |
     /// | `tree` | Prints [`Self::tree`] |
     /// | `expect PATH [TEXT]` | Fails unless `PATH` is on screen and its line has `TEXT` |
     /// | `gone PATH` | Fails if `PATH` is on screen |
@@ -460,6 +484,7 @@ where
                     }
                     Err(_) => Err(format!("`{rest}` is not a number of milliseconds")),
                 },
+                "settle" => self.settle(),
                 "tree" => {
                     out.push_str(&self.tree());
                     Ok(())

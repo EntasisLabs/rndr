@@ -1,6 +1,6 @@
 //! Tabs, each with its own panel, and a text area that grows with its text.
 //! Run with `--help` to drive it without a window.
-use rndr_kit::{view, Shell, UiConsumer, View};
+use rndr_kit::{view, Cx, Shell, UiConsumer, View};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
@@ -82,7 +82,7 @@ impl UiConsumer for Account {
         }
     }
 
-    fn handle(&mut self, action: Act) {
+    fn handle(&mut self, action: Act, _: &mut Cx<Self>) {
         match action {
             Act::Show(page) => self.page = page,
             Act::Name(name) => self.name = name,

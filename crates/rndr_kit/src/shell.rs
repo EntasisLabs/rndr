@@ -21,6 +21,7 @@ usage: APP [--tree] [--script FILE|-] [--snap FILE.png]
                      type PATH TEXT     focus a field and type
                      key COMBO          enter, escape, tab, shift+tab, left, mod+s, ...
                      wait MS            let time pass
+                     settle             until background work is done
                      tree               print what is on screen
                      expect PATH [TEXT] fail unless PATH is there and shows TEXT
                      gone PATH          fail if PATH is there
@@ -49,12 +50,12 @@ where
 /// frame, so every run prints the same thing.
 ///
 /// ```no_run
-/// # use rndr_kit::{view, Shell, UiConsumer, View};
+/// # use rndr_kit::{view, Cx, Shell, UiConsumer, View};
 /// # #[derive(Default)] struct Todos;
 /// # impl UiConsumer for Todos {
 /// #     type Action = ();
 /// #     #[view] fn view(&self) -> View<()> { Text("hi") }
-/// #     fn handle(&mut self, (): ()) {}
+/// #     fn handle(&mut self, (): (), _: &mut Cx<Self>) {}
 /// # }
 /// Shell::new(Todos::default()).title("Todos").size(420.0, 360.0).run();
 /// ```

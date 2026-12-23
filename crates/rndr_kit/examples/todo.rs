@@ -1,6 +1,6 @@
 //! A todo list. Clearing the done ones asks first and can be undone. Run
 //! with `--help` to drive it without a window.
-use rndr_kit::{view, Shell, UiConsumer, View};
+use rndr_kit::{view, Cx, Shell, UiConsumer, View};
 
 #[derive(Default)]
 struct Todos {
@@ -86,7 +86,7 @@ impl UiConsumer for Todos {
         }
     }
 
-    fn handle(&mut self, action: Act) {
+    fn handle(&mut self, action: Act, _: &mut Cx<Self>) {
         match action {
             Act::Draft(text) => self.draft = text,
             Act::Add(title) if title.trim().is_empty() => {}

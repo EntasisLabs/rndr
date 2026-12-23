@@ -1,6 +1,7 @@
 //! A [`UiConsumer`] living in a [`World`]: events in, actions through
 //! `handle`, the new view back on screen.
 
+use crate::effects::{Cx, Running};
 use rndr_core::{
     events, take_action_intents_matching, App, Entity, KeymapFired, Schedule, SecondaryPress,
     Submitted, TextChanged, World,
@@ -21,6 +22,8 @@ struct Surface<C: UiConsumer> {
     parent: Entity,
     screen: C,
     tree: Tree<C::Action>,
+    /// What `handle` asked for that has not come back.
+    running: Running<C::Action>,
 }
 
 /// `true` the first time it is asked in `world`: one field chrome system
@@ -81,7 +84,11 @@ where
         parent,
         screen,
         tree: Tree::new(),
+        running: Running::default(),
     };
+    let mut cx = Cx::new();
+    surface.screen.start(&mut cx);
+    surface.running.start(world, cx.take());
     surface.tree.sync(world, parent, surface.screen.view());
     world.insert_local(Some(surface));
 }
@@ -92,8 +99,10 @@ pub fn screen<C: UiConsumer + 'static>(world: &World) -> Option<&C> {
     Some(&surface.screen)
 }
 
-/// Change the mounted screen outside of an event, such as when a background
-/// task finishes, then put its view on screen. `None` when there is none.
+/// Change the mounted screen from outside, such as from one of the app's
+/// own systems, then put its view on screen. `None` when there is none.
+/// Work the screen starts itself is better asked for on
+/// [`Cx`](crate::Cx), which brings the result back to `handle`.
 pub fn update<C, R>(world: &mut World, change: impl FnOnce(&mut C) -> R) -> Option<R>
 where
     C: UiConsumer + 'static,
@@ -152,10 +161,15 @@ where
     else {
         return;
     };
-    let actions = actions(world, &surface.tree);
+    // What earlier asks produced, then what the user did this frame.
+    let mut actions = surface.running.arrived(world);
+    actions.extend(self::actions(world, &surface.tree));
     if !actions.is_empty() {
+        let mut cx = Cx::new();
         for action in actions {
-            surface.screen.handle(action);
+            surface.screen.handle(action, &mut cx);
+            let asks = cx.take();
+            surface.running.start(world, asks);
         }
         surface
             .tree
@@ -321,4 +335,12 @@ impl<A> Routes<'_, A> {
     fn get(&self, entity: &Entity) -> Option<&Route<A>> {
         self.screen.get(entity).or_else(|| self.rows.get(entity))
     }
+}
+
+/// How many of the mounted screen's asks have not come back.
+pub(crate) fn pending<C: UiConsumer + 'static>(world: &World) -> usize {
+    world
+        .local::<Option<Surface<C>>>()
+        .and_then(Option::as_ref)
+        .map_or(0, |surface| surface.running.pending())
 }
