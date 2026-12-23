@@ -69,7 +69,7 @@ mod style;
 mod surface;
 mod tree;
 
-pub use effects::{Ask, Cx};
+pub use effects::{Ask, Cx, Sink, Stopped};
 pub use element::{
     Button, Checkbox, Column, ContextMenu, Dialog, Divider, Image, ImageId, ImageSource,
     IntoFraction, IntoImage, IntoText, List, Menu, MenuItem, NumberField, Progress, Radio, Row,
