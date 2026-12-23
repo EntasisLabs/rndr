@@ -314,5 +314,58 @@ fn dividers_and_spacers_follow_their_container() {
     assert_eq!(rule.w, 1.0, "down the row");
     assert!(rule.h > 10.0, "as tall as the row: {rule:?}");
     assert!(gap.w > 100.0, "takes the row's room: {gap:?}");
+    let left = rect("bar/left");
+    assert!(
+        left.w < gap.w,
+        "text reads at its own width; the spacer gets the rest: {left:?} {gap:?}"
+    );
     assert!(reset.x + reset.w > 310.0, "pushed to the end: {reset:?}");
+}
+
+static ICON: &[u8] = b"bytes the harness never decodes";
+
+struct Gallery {
+    named: bool,
+}
+
+impl UiConsumer for Gallery {
+    type Action = ();
+
+    #[view]
+    fn view(&self) -> View<()> {
+        Column {
+            logo: if self.named {
+                Image(ICON, width = 32, height = 24, label = "Logo")
+            } else {
+                Image(ICON, width = 32, height = 24)
+            },
+            bad: Image(rndr_kit::ImageId(7), width = 0),
+        }
+    }
+
+    fn handle(&mut self, _: ()) {}
+}
+
+#[test]
+fn an_image_takes_its_size_and_a_label_makes_it_heard() {
+    let mut ui = Harness::build(Gallery { named: true }, (320.0, 240.0), |_| {});
+    let world = ui.app().world();
+    let logo = rndr_kit::entity::<Gallery>(world, "logo").unwrap();
+    let rect = world.get::<rndr_core::Rect>(logo).unwrap();
+    assert_eq!((rect.w, rect.h), (32.0, 24.0));
+    let name = world
+        .get::<rndr_core::Semantics>(logo)
+        .and_then(|s| s.name.clone());
+    assert_eq!(name.as_deref(), Some("Logo"));
+    let problems = rndr_kit::problems::<Gallery>(world);
+    assert_eq!(problems.len(), 1, "a zero width is refused");
+    assert_eq!(problems[0].path, "bad");
+
+    rndr_kit::update::<Gallery, _>(ui.app().world_mut(), |g| g.named = false);
+    let world = ui.app().world();
+    assert!(
+        world.get::<rndr_core::Semantics>(logo).is_none(),
+        "decoration is silent"
+    );
+    assert!(world.get::<rndr_core::AccessMark>(logo).is_none());
 }

@@ -84,6 +84,7 @@ enum Kind {
     Select,
     Divider,
     Spacer,
+    Image,
 }
 
 struct Node {
@@ -182,6 +183,7 @@ impl<A> Tree<A> {
             Element::Select(choice) => self.select(world, parent, id, choice),
             Element::Divider => divider(world, parent, old),
             Element::Spacer(size) => spacer(world, parent, old, size),
+            Element::Image(image) => image_view(world, parent, old, image),
         };
         let (entity, target) = match mounted {
             Ok(entity) => (entity, self.targets.remove(&entity).unwrap_or(entity)),
@@ -340,6 +342,9 @@ impl<A> Tree<A> {
             retire_slot(world, gone);
         }
         place(world, entity, &order);
+        if kind == Kind::Row {
+            give_room_to_spacers(world, slots);
+        }
         Ok(entity)
     }
 
@@ -576,6 +581,30 @@ impl<A> Tree<A> {
     }
 }
 
+/// Core shares a row's leftover width evenly among the children that fill
+/// it, and text fills by default. A filling spacer is meant to take all of
+/// it, so while a row has one its text is only as wide as it reads.
+fn give_room_to_spacers(world: &mut World, slots: &[(&'static str, Slot)]) {
+    let mut all: Vec<&Node> = Vec::new();
+    for (_, slot) in slots {
+        match slot {
+            Slot::One(node) => all.push(node),
+            Slot::Rows(rows) => all.extend(rows.iter().map(|(_, n)| n)),
+        }
+    }
+    let spacer = all.iter().any(|n| {
+        n.kind == Kind::Spacer
+            && world
+                .get::<Layout>(n.entity)
+                .is_some_and(|l| l.width == Size::Fill)
+    });
+    for node in all.iter().filter(|n| n.kind == Kind::Text) {
+        if let Some(layout) = world.get_mut::<Layout>(node.entity) {
+            layout.width = if spacer { Size::Hug } else { Size::Fill };
+        }
+    }
+}
+
 /// Along `parent`'s axis: `true` for a row.
 fn in_row(world: &World, parent: Entity) -> Result<bool, UiError> {
     if !world.is_alive(parent) {
@@ -630,6 +659,83 @@ fn spacer(
     Ok(entity)
 }
 
+/// Decodes image bytes into the renderer's store under an id. The desktop
+/// shell installs one; without it, images take their room and draw nothing.
+#[derive(Clone, Copy)]
+pub(crate) struct ImageLoader(pub fn(&mut World, u64, &[u8]));
+
+/// Bytes already handed to the loader in this world, by id. Holding them
+/// keeps their address, which is their id, from going to other bytes.
+#[derive(Default)]
+struct Loaded(HashMap<u64, crate::element::Bytes>);
+
+fn image_view(
+    world: &mut World,
+    parent: Entity,
+    old: Option<Entity>,
+    image: crate::element::Image,
+) -> Result<Entity, UiError> {
+    let valid = |n: f32| n.is_finite() && n > 0.0;
+    if !valid(image.width) || !valid(image.height) || !image.radius.is_finite() {
+        return Err(UiError::InvalidProps);
+    }
+    let source = image.source;
+    if let (Some(bytes), Some(load)) = (&source.bytes, world.local::<ImageLoader>().copied()) {
+        if world.local::<Loaded>().is_none() {
+            world.insert_local(Loaded::default());
+        }
+        let loaded = &mut world.local_mut::<Loaded>().expect("inserted above").0;
+        let first = !loaded.contains_key(&source.id);
+        if first {
+            loaded.insert(source.id, bytes.clone());
+        }
+        if first {
+            (load.0)(world, source.id, bytes.get());
+        }
+    }
+    let entity = match old {
+        Some(entity) => entity,
+        None => {
+            if !world.is_alive(parent) || !world.has::<Layout>(parent) {
+                return Err(UiError::Stale);
+            }
+            let entity = world.spawn((Layout::column(),));
+            set_parent(world, entity, parent);
+            entity
+        }
+    };
+    world.insert(
+        entity,
+        Layout {
+            width: Size::Px(image.width),
+            height: Size::Px(image.height),
+            ..Layout::column()
+        },
+    );
+    world.insert(
+        entity,
+        rndr_core::ImageView::new(source.id).with_radius(image.radius),
+    );
+    match image.label {
+        Some(name) => {
+            world.insert(
+                entity,
+                Semantics {
+                    name: Some(name),
+                    description: String::new(),
+                    readonly: true,
+                },
+            );
+            world.insert(entity, rndr_core::AccessMark(rndr_core::AccessRole::Image));
+        }
+        None => {
+            world.remove::<Semantics>(entity);
+            world.remove::<rndr_core::AccessMark>(entity);
+        }
+    }
+    Ok(entity)
+}
+
 fn kind<A>(element: &Element<A>) -> Kind {
     match element {
         Element::Column(_) => Kind::Column,
@@ -644,6 +750,7 @@ fn kind<A>(element: &Element<A>) -> Kind {
         Element::Select(_) => Kind::Select,
         Element::Divider => Kind::Divider,
         Element::Spacer(_) => Kind::Spacer,
+        Element::Image(_) => Kind::Image,
     }
 }
 
@@ -773,5 +880,43 @@ fn apply_style(
             font.size = size;
         }
         world.insert(entity, font);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+    use crate::element::{Column, Image};
+    use crate::tree::IntoView;
+
+    static LOADS: AtomicUsize = AtomicUsize::new(0);
+    fn count(_: &mut World, _: u64, _: &[u8]) {
+        LOADS.fetch_add(1, Ordering::SeqCst);
+    }
+
+    static PNG: &[u8] = b"not really a png";
+
+    fn view(images: usize) -> View<()> {
+        let mut column = Column::new();
+        for (i, name) in ["a", "b", "c"].into_iter().take(images).enumerate() {
+            let image = Image::new(PNG).width(10.0 + i as f32);
+            column = column.child(name, image);
+        }
+        column.into_view()
+    }
+
+    #[test]
+    fn the_same_bytes_are_loaded_once_per_world() {
+        let mut world = World::new();
+        world.insert_local(ImageLoader(count));
+        let root = world.spawn((Layout::column(),));
+        let mut tree = Tree::new();
+        tree.sync(&mut world, root, view(3));
+        tree.sync(&mut world, root, view(2));
+        tree.sync(&mut world, root, view(3));
+        assert_eq!(LOADS.load(Ordering::SeqCst), 1, "three images, three syncs");
+        assert!(tree.problems.is_empty());
     }
 }

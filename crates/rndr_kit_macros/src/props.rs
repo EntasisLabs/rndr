@@ -157,6 +157,19 @@ pub const ELEMENTS: &[Element] = &[
         infer: true,
     },
     Element {
+        name: "Image",
+        first: Some("image"),
+        props: &[
+            ("width", Kind::Number),
+            ("height", Kind::Number),
+            ("radius", Kind::Number),
+            ("label", Kind::Text),
+        ],
+        sends: false,
+        bare: false,
+        infer: false,
+    },
+    Element {
         name: "Divider",
         first: None,
         props: &[],
@@ -200,6 +213,8 @@ const ALIASES: &[(&str, &str)] = &[
     ("items", "options"),
     ("choices", "options"),
     ("value", "selected"),
+    ("alt", "label"),
+    ("src", "image"),
 ];
 
 pub fn element(name: &str) -> Option<&'static Element> {

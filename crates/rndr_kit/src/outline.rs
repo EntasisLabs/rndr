@@ -131,6 +131,13 @@ impl<Action> View<Action> {
                 flag(out, "on_change", c.on_change.is_some());
             }
             Element::Divider => out.push_str("Divider"),
+            Element::Image(i) => {
+                put(out, format_args!("Image {}x{}", i.width, i.height));
+                if let Some(label) = &i.label {
+                    put(out, format_args!(" label={label:?}"));
+                }
+                number(out, "radius", (i.radius != 0.0).then_some(i.radius));
+            }
             Element::Spacer(size) => {
                 out.push_str("Spacer");
                 number(out, "size", *size);

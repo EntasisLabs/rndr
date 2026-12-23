@@ -6,6 +6,7 @@ use rndr_core::{LogicalSize, TextEngine, WindowConfig};
 use rndr_render::{encode_png, Exporter, ParleyText};
 
 use crate::harness::Harness;
+use crate::mount::ImageLoader;
 use crate::surface;
 use crate::tree::UiConsumer;
 
@@ -117,6 +118,7 @@ where
         let world = app.world_mut();
         rndr_ui::apply_theme_bridge(world, rndr_ui::UiTheme::default());
         world.insert_resource(fonts());
+        world.insert_local(ImageLoader(decode_later));
         world.insert_resource(WindowConfig {
             title: self.title,
             size: LogicalSize::new(width, height),
@@ -134,6 +136,7 @@ where
     fn headless(self, plan: &Plan) -> Result<(), Box<dyn std::error::Error>> {
         let mut ui = Harness::build(self.screen, self.size, |world| {
             world.insert_resource(fonts());
+            world.insert_local(ImageLoader(decode_now));
         });
         if plan.tree {
             print!("{}", ui.tree());
@@ -151,6 +154,18 @@ where
             snap(&mut ui, path)?;
         }
         Ok(())
+    }
+}
+
+/// Off the UI thread; the picture shows a frame or so later.
+fn decode_later(world: &mut rndr_core::World, id: u64, bytes: &[u8]) {
+    rndr_render::load_image(world, id, bytes.to_vec());
+}
+
+/// Before the next draw, so a snapshot has it. Bad bytes draw nothing.
+fn decode_now(world: &mut rndr_core::World, id: u64, bytes: &[u8]) {
+    if let Ok(raster) = rndr_render::decode(bytes) {
+        let _ = rndr_render::load_rgba(world, id, raster.width, raster.height, raster.rgba);
     }
 }
 

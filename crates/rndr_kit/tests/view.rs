@@ -332,6 +332,7 @@ fn every_prop() -> View<Act> {
             on_change = Pick,
         ),
         line: Divider,
+        pic: Image(b"..", width = 20, height = 10, radius = 5, label = "A dot"),
         space: Spacer(size = 6),
         push: Spacer,
     }
@@ -355,6 +356,7 @@ fill=Raised color=Text size=13 radius=6 inset=4 opacity=0.5
   slider: Slider \"l\" value=7 range=0..=10 step=0.5 [on_change]
   select: Select \"p\" options=[\"one\", \"two\"] selected=\"two\" [on_change]
   line: Divider
+  pic: Image 20x10 label=\"A dot\" radius=5
   space: Spacer size=6
   push: Spacer
 "

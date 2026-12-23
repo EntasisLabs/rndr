@@ -27,6 +27,7 @@ pub(crate) enum Element<Action> {
     Select(Choice<Action>),
     Divider,
     Spacer(Option<f32>),
+    Image(Image),
 }
 
 impl<Action> Element<Action> {
@@ -582,5 +583,144 @@ impl Spacer {
 impl<Action> IntoView<Action> for Spacer {
     fn into_view(self) -> View<Action> {
         View::new(Element::Spacer(self.0))
+    }
+}
+
+/// Where an [`Image`]'s pixels come from.
+///
+/// Bytes are PNG, JPEG or WebP, decoded once per world by the desktop shell.
+/// The same bytes, by address, are the same image, so `include_bytes!`
+/// and a kept `Arc` decode once however often the view is described. The
+/// kit keeps each `Arc` it has shown, so its address is never reused for
+/// other bytes; a new picture needs a new `Arc`, not new contents.
+#[derive(Clone)]
+pub struct ImageSource {
+    pub(crate) id: u64,
+    pub(crate) bytes: Option<Bytes>,
+}
+
+#[derive(Clone)]
+pub(crate) enum Bytes {
+    Static(&'static [u8]),
+    Shared(std::sync::Arc<[u8]>),
+}
+impl Bytes {
+    pub fn get(&self) -> &[u8] {
+        match self {
+            Self::Static(bytes) => bytes,
+            Self::Shared(bytes) => bytes,
+        }
+    }
+}
+
+/// A texture the app has already given the renderer, by its id.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ImageId(pub u64);
+
+/// Ids the kit picks for bytes, kept clear of an app's own [`ImageId`]s.
+const KIT_IMAGES: u64 = 1 << 63;
+
+impl ImageSource {
+    fn from_bytes(bytes: Bytes) -> Self {
+        let data = bytes.get();
+        let mut hash = std::hash::DefaultHasher::new();
+        std::hash::Hash::hash(&(data.as_ptr() as usize, data.len()), &mut hash);
+        let id = std::hash::Hasher::finish(&hash) | KIT_IMAGES;
+        Self {
+            id,
+            bytes: Some(bytes),
+        }
+    }
+}
+
+/// Something an [`Image`] can show.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is not an image",
+    label = "expected image bytes or an `ImageId`",
+    note = "use `include_bytes!(\"logo.png\")`, an `Arc<[u8]>`, or an `ImageId`"
+)]
+pub trait IntoImage {
+    /// The source.
+    fn into_image(self) -> ImageSource;
+}
+impl IntoImage for &'static [u8] {
+    fn into_image(self) -> ImageSource {
+        ImageSource::from_bytes(Bytes::Static(self))
+    }
+}
+impl<const N: usize> IntoImage for &'static [u8; N] {
+    fn into_image(self) -> ImageSource {
+        ImageSource::from_bytes(Bytes::Static(self))
+    }
+}
+impl IntoImage for std::sync::Arc<[u8]> {
+    fn into_image(self) -> ImageSource {
+        ImageSource::from_bytes(Bytes::Shared(self))
+    }
+}
+impl IntoImage for &std::sync::Arc<[u8]> {
+    fn into_image(self) -> ImageSource {
+        ImageSource::from_bytes(Bytes::Shared(self.clone()))
+    }
+}
+impl IntoImage for ImageId {
+    fn into_image(self) -> ImageSource {
+        ImageSource {
+            id: self.0,
+            bytes: None,
+        }
+    }
+}
+impl IntoImage for ImageSource {
+    fn into_image(self) -> ImageSource {
+        self
+    }
+}
+
+/// A picture of a set size. Without a `label` it is decoration, and screen
+/// readers pass over it.
+#[derive(Clone)]
+pub struct Image {
+    pub(crate) source: ImageSource,
+    pub(crate) width: f32,
+    pub(crate) height: f32,
+    pub(crate) radius: f32,
+    pub(crate) label: Option<String>,
+}
+impl Image {
+    /// A 64 by 64 point image with square corners.
+    pub fn new(source: impl IntoImage) -> Self {
+        Self {
+            source: source.into_image(),
+            width: 64.0,
+            height: 64.0,
+            radius: rndr_core::tokens::SQUARE,
+            label: None,
+        }
+    }
+    /// Width in points. The picture is stretched to fit.
+    pub fn width(mut self, points: f32) -> Self {
+        self.width = points;
+        self
+    }
+    /// Height in points. The picture is stretched to fit.
+    pub fn height(mut self, points: f32) -> Self {
+        self.height = points;
+        self
+    }
+    /// Corner radius in points. Half the size makes a circle.
+    pub fn radius(mut self, points: f32) -> Self {
+        self.radius = points;
+        self
+    }
+    /// What the picture shows, for screen readers.
+    pub fn label(mut self, text: impl IntoText) -> Self {
+        self.label = Some(text.into_text());
+        self
+    }
+}
+impl<Action> IntoView<Action> for Image {
+    fn into_view(self) -> View<Action> {
+        View::new(Element::Image(self))
     }
 }
