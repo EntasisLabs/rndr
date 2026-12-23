@@ -1,6 +1,8 @@
-//! Switches, a slider, a select and a scrolling log. Run with `--help` to drive it
+//! Switches, a slider, a select, an image and a scrolling log. Run with `--help` to drive it
 //! without a window.
 use rndr_kit::{view, Shell, UiConsumer, View};
+
+static ICON: &[u8] = include_bytes!("../../../examples/desktop/icons/window.png");
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 enum Theme {
@@ -38,6 +40,14 @@ impl UiConsumer for Settings {
             height: Fill,
             title: Row {
                 align: Center,
+                gap: 12,
+                icon: Image(
+                    ICON,
+                    width = 32,
+                    height = 32,
+                    radius = 8,
+                    label = "App icon",
+                ),
                 text: Text("Settings", role = Title),
                 push: Spacer,
                 theme: Select(
