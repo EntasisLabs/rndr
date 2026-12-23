@@ -10,6 +10,7 @@ use rndr_core::{
     Viewport, World,
 };
 use rndr_ui::desktop::{RadioHandle, SegmentedHandle};
+use rndr_ui::menu::MenuHandle;
 use rndr_ui::selection::{OptionId, SelectionHandle};
 use rndr_ui::{apply_theme_bridge, UiPlugin, UiTheme};
 
@@ -117,6 +118,10 @@ where
 
     /// Click the button, checkbox or switch at `path`.
     pub fn press(&mut self, path: &str) -> Result<(), String> {
+        let view = self.screen().view();
+        if let Some(Element::MenuItem(_)) = view.find(path).map(|v| &v.element) {
+            return self.pick(path);
+        }
         let target = self.find(path)?;
         // A click focuses what it lands on, when that can take focus.
         request_focus(self.app.world_mut(), target);
@@ -128,6 +133,66 @@ where
             _ => Err(format!(
                 "`{path}` can't be pressed: it is disabled or not a button"
             )),
+        }
+    }
+
+    /// Open the menus on the way to the item at `path` and pick it.
+    fn pick(&mut self, path: &str) -> Result<(), String> {
+        let view = self.screen().view();
+        let parts: Vec<&str> = path.split('/').collect();
+        let is_menu =
+            |at: &str| matches!(view.find(at).map(|v| &v.element), Some(Element::Menu(_)));
+        let top = (1..parts.len())
+            .find(|&i| is_menu(&parts[..i].join("/")))
+            .ok_or_else(|| format!("`{path}` is not in a menu"))?;
+        let button_path = parts[..top].join("/");
+        let button = self.find(&button_path)?;
+        let open = |world: &World| {
+            world
+                .entities_with::<rndr_core::AnchoredPopup>()
+                .into_iter()
+                .map(|root| MenuHandle { root })
+                .find(|menu| {
+                    world
+                        .get::<rndr_core::AnchoredPopup>(menu.root)
+                        .map(|p| p.anchor)
+                        == Some(button)
+                        && menu.is_open(world)
+                })
+        };
+        // A menu that is already open is picked from as it is.
+        let menu = match open(self.app.world()) {
+            Some(menu) => menu,
+            None => {
+                self.press(&button_path)?;
+                open(self.app.world())
+                    .ok_or_else(|| format!("`{button_path}` did not open its menu"))?
+            }
+        };
+        for i in top + 1..parts.len() {
+            let at = parts[..i].join("/");
+            if let Some(Element::Menu(sub)) = view.find(&at).map(|v| &v.element) {
+                let row = menu
+                    .submenu_row(self.app.world(), &sub.label)
+                    .ok_or_else(|| format!("`{at}` is disabled"))?;
+                self.activate(row, &at)?;
+            }
+        }
+        let id = crate::mount::item_id(&parts[top..].join("/"));
+        let row = menu
+            .item(self.app.world(), id)
+            .ok_or_else(|| format!("nothing at `{path}`"))?;
+        self.activate(row, path)
+    }
+
+    fn activate(&mut self, target: Entity, path: &str) -> Result<(), String> {
+        request_focus(self.app.world_mut(), target);
+        match try_activate(self.app.world_mut(), target) {
+            ActivationResult::Accepted => {
+                self.frame();
+                Ok(())
+            }
+            _ => Err(format!("`{path}` can't be picked: it is disabled")),
         }
     }
 

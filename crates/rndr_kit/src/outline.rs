@@ -95,6 +95,9 @@ impl<Action> View<Action> {
                 }
                 flag(out, "disabled", !b.enabled);
                 flag(out, "on_press", b.on_press.is_some());
+                if let Some(tip) = &b.tooltip {
+                    put(out, format_args!(" tooltip={tip:?}"));
+                }
             }
             Element::TextField(f) => {
                 put(out, format_args!("TextField {:?}", f.label));
@@ -155,6 +158,27 @@ impl<Action> View<Action> {
                 flag(out, "disabled", !t.enabled);
                 flag(out, "on_select", t.on_select.is_some());
                 flag(out, "invalid", !t.valid);
+            }
+            Element::Menu(m) => {
+                put(out, format_args!("Menu {:?}", m.label));
+                flag(out, "disabled", !m.enabled);
+                if let Some(tip) = &m.tooltip {
+                    put(out, format_args!(" tooltip={tip:?}"));
+                }
+            }
+            Element::MenuItem(i) => {
+                put(out, format_args!("MenuItem {:?}", i.label));
+                if let Some(shortcut) = &i.shortcut {
+                    put(out, format_args!(" shortcut={shortcut:?}"));
+                }
+                match i.checked {
+                    Some(true) => put(out, format_args!(" [checked]")),
+                    Some(false) => put(out, format_args!(" [unchecked]")),
+                    None => {}
+                }
+                flag(out, "danger", i.danger);
+                flag(out, "disabled", !i.enabled);
+                flag(out, "on_pick", i.on_pick.is_some());
             }
             Element::Dialog(d) => {
                 put(out, format_args!("Dialog {:?}", d.title));

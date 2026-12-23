@@ -46,16 +46,34 @@ impl<Action> View<Action> {
         }
     }
 
-    /// Press the button at `path` and return its action. `None` when there is
-    /// no such button, it is disabled, or it has no `on_press`.
+    /// Press the button at `path`, or pick the menu item there, and return
+    /// its action. `None` when there is no such button or item, it or a menu
+    /// it is in is disabled, or it sends nothing.
     pub fn press(&self, path: &str) -> Option<Action>
     where
         Action: Clone,
     {
         match &self.find(path)?.element {
             Element::Button(b) if b.enabled => b.on_press.clone(),
+            Element::MenuItem(i) if i.enabled && self.opens(path) => i.on_pick.clone(),
             _ => None,
         }
+    }
+
+    /// Whether every menu on the way to `path` can be opened.
+    fn opens(&self, path: &str) -> bool {
+        let mut at = String::new();
+        for part in path.split('/') {
+            match self.find(&at).map(|v| &v.element) {
+                Some(Element::Menu(m)) if !m.enabled => return false,
+                _ => {}
+            }
+            if !at.is_empty() {
+                at.push('/');
+            }
+            at.push_str(part);
+        }
+        true
     }
 
     /// Type `text` into the field at `path` and return its action.

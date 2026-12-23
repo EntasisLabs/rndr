@@ -7,6 +7,7 @@
 //! own, so its draft, caret, IME and undo stay with core.
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use rndr_core::motion::{self, Anim, Curve, Easing, LayoutMotion, Transition};
 use rndr_core::{
@@ -21,7 +22,9 @@ use rndr_ui::desktop::{
 };
 use rndr_ui::inputs::{
     NumberField as UiNumber, NumberProps, NumberRange, Slider as UiSlider, SliderProps,
+    Tooltip as UiTooltip, TooltipHandle,
 };
+use rndr_ui::menu::{MenuEntry, MenuItem as UiMenuItem};
 use rndr_ui::overlays::{Dialog as UiDialog, OverlayHandle};
 use rndr_ui::selection::{
     Checkbox as UiCheckbox, OptionId, SelectOption, SelectionProps, SingleSelect,
@@ -30,7 +33,7 @@ use rndr_ui::tabs::{TabId, TabSpec, TabStrip, TabStripProps};
 use rndr_ui::{Corner, Space, Token, Typography, UiError, UiId, UiRecipe, UiStyle, UiTheme};
 
 use crate::element::{
-    Button, Checkbox, Choice, Element, Look, Send, Slider, Stack, Switch, Text, TextField,
+    Button, Checkbox, Choice, Element, Look, Menu, Send, Slider, Stack, Switch, Text, TextField,
 };
 use crate::style::Style;
 use crate::tree::{Content, Key, View};
@@ -62,6 +65,11 @@ pub(crate) enum Route<A> {
         shown: usize,
     },
     Dialog(Option<A>),
+    /// A button that opens `entries`; a picked item sends `picks[id]`.
+    Menu {
+        entries: Rc<[MenuEntry]>,
+        picks: HashMap<u64, A>,
+    },
 }
 
 /// A widget that could not be mounted, and why.
@@ -83,6 +91,8 @@ pub(crate) struct Tree<A> {
     targets: HashMap<Entity, Entity>,
     pub problems: Vec<Problem>,
     mounted_once: bool,
+    /// Tooltips on screen, by the entity they describe.
+    tips: HashMap<Entity, TooltipHandle>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -110,6 +120,8 @@ enum Kind {
     Tabs,
     Tab,
     Dialog,
+    Menu,
+    MenuItem,
 }
 
 struct Node {
@@ -135,6 +147,7 @@ impl<A> Tree<A> {
             targets: HashMap::new(),
             problems: Vec::new(),
             mounted_once: false,
+            tips: HashMap::new(),
         }
     }
 
@@ -156,14 +169,24 @@ impl<A: Clone + 'static> Tree<A> {
         self.paths.clear();
         self.problems.clear();
         let old = self.root.take();
+        let old_tips = std::mem::take(&mut self.tips);
         let mut path = String::new();
         // The parent is the app's; its other children keep their order.
         self.root = self.node(world, parent, old, view, &mut path, false);
         self.mounted_once = true;
+        for (target, tip) in old_tips {
+            if !self.tips.contains_key(&target) {
+                // Stale when its target went first, taking the tip along.
+                let _ = tip.detach(world);
+            }
+        }
     }
 
     /// Take everything off screen at once.
     pub fn clear(&mut self, world: &mut World) {
+        for (_, tip) in self.tips.drain() {
+            let _ = tip.detach(world);
+        }
         if let Some(root) = self.root.take() {
             // Dialogs live outside the root's subtree.
             let mut stack = vec![&root];
@@ -240,6 +263,9 @@ impl<A: Clone + 'static> Tree<A> {
             // A tab means something only among tabs.
             Element::Tab(_) => Err(UiError::InvalidProps),
             Element::Dialog(dialog) => self.dialog(world, parent, old, &mut slots, dialog, path),
+            Element::Menu(menu) => self.menu(world, parent, id, menu),
+            // A menu item means something only in a menu.
+            Element::MenuItem(_) => Err(UiError::InvalidProps),
         };
         let (entity, target) = match mounted {
             Ok(entity) => (entity, self.targets.remove(&entity).unwrap_or(entity)),
@@ -444,6 +470,49 @@ impl<A: Clone + 'static> Tree<A> {
         if let Some(action) = button.on_press.filter(|_| button.enabled) {
             self.routes.insert(entity, Route::Press(action));
         }
+        self.tip(world, entity, button.tooltip.as_deref())?;
+        Ok(entity)
+    }
+
+    /// Describe `target` with `text`. A tooltip not asked for again goes at
+    /// the end of [`Tree::sync`].
+    fn tip(
+        &mut self,
+        world: &mut World,
+        target: Entity,
+        text: Option<&str>,
+    ) -> Result<(), UiError> {
+        if let Some(text) = text {
+            let tip = UiTooltip::attach(world, target, text)?;
+            self.tips.insert(target, tip);
+        }
+        Ok(())
+    }
+
+    /// A button that opens a menu built from `menu`'s entries.
+    fn menu(
+        &mut self,
+        world: &mut World,
+        parent: Entity,
+        id: UiId,
+        menu: Menu<A>,
+    ) -> Result<Entity, UiError> {
+        let mut picks = HashMap::new();
+        // Ids come from paths inside the menu, so a menu in a list row gets
+        // the same ones wherever the row is.
+        let entries = menu_entries(&menu.slots, "", &mut picks)?;
+        if menu.label.trim().is_empty() || entries.is_empty() {
+            return Err(UiError::InvalidProps);
+        }
+        let mut props = ButtonProps::new(menu.label, HostIntent::Command(id.0));
+        props.enabled = menu.enabled;
+        let entity = UiButton::mount(world, parent, id, props)?.root;
+        hug(world, entity);
+        if menu.enabled {
+            let entries = entries.into();
+            self.routes.insert(entity, Route::Menu { entries, picks });
+        }
+        self.tip(world, entity, menu.tooltip.as_deref())?;
         Ok(entity)
     }
 
@@ -1207,6 +1276,8 @@ fn kind<A>(element: &Element<A>) -> Kind {
         Element::Tabs(_) => Kind::Tabs,
         Element::Tab(_) => Kind::Tab,
         Element::Dialog(_) => Kind::Dialog,
+        Element::Menu(_) => Kind::Menu,
+        Element::MenuItem(_) => Kind::MenuItem,
         Element::Divider => Kind::Divider,
         Element::Spacer(_) => Kind::Spacer,
         Element::Image(_) => Kind::Image,
@@ -1346,6 +1417,82 @@ fn apply_style(
             font.size = size;
         }
         world.insert(entity, font);
+    }
+}
+
+/// The id of the menu item at `path` inside its outermost menu, the same
+/// each time the view is built.
+pub(crate) fn item_id(path: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    path.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// rndr_ui's entries for a menu's children, and what each item sends.
+fn menu_entries<A: Clone>(
+    slots: &[crate::tree::Slot<A>],
+    path: &str,
+    picks: &mut HashMap<u64, A>,
+) -> Result<Vec<MenuEntry>, UiError> {
+    let mut entries = Vec::new();
+    for slot in slots {
+        let at = join(path, slot.name);
+        match &slot.content {
+            Content::One(view) => entries.push(menu_entry(view, &at, picks)?),
+            Content::Rows(rows) => {
+                for (key, view) in &rows.list {
+                    entries.push(menu_entry(view, &join(&at, &key.to_string()), picks)?);
+                }
+            }
+        }
+    }
+    Ok(entries)
+}
+
+fn menu_entry<A: Clone>(
+    view: &View<A>,
+    path: &str,
+    picks: &mut HashMap<u64, A>,
+) -> Result<MenuEntry, UiError> {
+    Ok(match &view.element {
+        Element::MenuItem(item) => {
+            let id = item_id(path);
+            let mut entry = UiMenuItem::new(id, item.label.clone())
+                .enabled(item.enabled && item.on_pick.is_some());
+            if let Some(shortcut) = &item.shortcut {
+                entry = entry.shortcut(shortcut.clone());
+            }
+            if let Some(checked) = item.checked {
+                entry = entry.checked(checked);
+            }
+            if item.danger {
+                entry = entry.danger();
+            }
+            if let Some(action) = item.on_pick.clone().filter(|_| item.enabled) {
+                picks.insert(id, action);
+            }
+            MenuEntry::Item(entry)
+        }
+        Element::Divider => MenuEntry::Separator,
+        Element::Text(text) => MenuEntry::Group(text.content.clone()),
+        Element::Menu(menu) if menu.enabled => {
+            let entries = menu_entries(&menu.slots, path, picks)?;
+            MenuEntry::submenu(menu.label.clone(), entries)
+        }
+        // rndr_ui has no disabled submenu row; a disabled item says the same.
+        Element::Menu(menu) => {
+            MenuEntry::Item(UiMenuItem::new(item_id(path), menu.label.clone()).enabled(false))
+        }
+        _ => return Err(UiError::InvalidProps),
+    })
+}
+
+fn join(path: &str, name: &str) -> String {
+    if path.is_empty() {
+        name.to_string()
+    } else {
+        format!("{path}/{name}")
     }
 }
 

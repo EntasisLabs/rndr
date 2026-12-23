@@ -47,6 +47,9 @@ pub enum Holds {
     Rows,
     /// `Tab { .. }`, maybe under `if`.
     Tabs,
+    /// `MenuItem(..)`, `Divider`, `Text(..)` and `Menu { .. }`, maybe under
+    /// `if`, `match` or a keyed `for`.
+    Menu,
 }
 
 const STACK: Props = &[
@@ -103,6 +106,7 @@ pub const ELEMENTS: &[Element] = &[
             ("variant", Kind::Enum("ButtonVariant")),
             ("enabled", Kind::Plain),
             ("on_press", Kind::Action),
+            ("tooltip", Kind::Text),
         ],
         sends: true,
         bare: false,
@@ -317,6 +321,34 @@ pub const ELEMENTS: &[Element] = &[
         holds: Holds::Any,
     },
     Element {
+        name: "Menu",
+        first: None,
+        props: &[
+            ("label", Kind::Text),
+            ("enabled", Kind::Plain),
+            ("tooltip", Kind::Text),
+        ],
+        sends: true,
+        bare: false,
+        infer: false,
+        holds: Holds::Menu,
+    },
+    Element {
+        name: "MenuItem",
+        first: Some("label"),
+        props: &[
+            ("shortcut", Kind::Text),
+            ("checked", Kind::Plain),
+            ("enabled", Kind::Plain),
+            ("danger", Kind::Plain),
+            ("on_pick", Kind::Action),
+        ],
+        sends: true,
+        bare: false,
+        infer: false,
+        holds: Holds::Any,
+    },
+    Element {
         name: "Dialog",
         first: None,
         props: &[
@@ -363,6 +395,10 @@ const ALIASES: &[(&str, &str)] = &[
     ("on_click", "on_press"),
     ("on_change", "on_select"),
     ("on_dismiss", "on_close"),
+    ("on_select", "on_pick"),
+    ("on_press", "on_pick"),
+    ("hint", "tooltip"),
+    ("title", "tooltip"),
     ("on_cancel", "on_close"),
     ("on_tap", "on_press"),
     ("on_input", "on_change"),

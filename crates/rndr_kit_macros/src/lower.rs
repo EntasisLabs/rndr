@@ -247,6 +247,21 @@ impl Lower {
                     Holds::Any | Holds::Rows if names(&field.expr, "Tab") => {
                         Some("a `Tab` goes inside `Tabs { .. }`".to_string())
                     }
+                    Holds::Menu
+                        if !is_branch(&field.expr)
+                            && !matches!(field.expr, Expr::ForLoop(_))
+                            && !["MenuItem", "Divider", "Text", "Menu"]
+                                .iter()
+                                .any(|name| called(&field.expr, name)) =>
+                    {
+                        Some(format!(
+                            "a `{}` holds `MenuItem(..)`, `Divider`, `Text(..)` headings and nested `Menu {{ .. }}`",
+                            element.name
+                        ))
+                    }
+                    Holds::Any | Holds::Rows | Holds::Tabs if called(&field.expr, "MenuItem") => {
+                        Some("a `MenuItem` goes inside `Menu { .. }`".to_string())
+                    }
                     _ => None,
                 };
                 if let Some(help) = help {
@@ -779,6 +794,16 @@ fn unknown_prop(owner: &str, props: Props, typed: &str) -> String {
 }
 
 /// A container field that is neither a prop nor able to be a child.
+/// Whether `expr` is the element `name`, in any of its forms.
+fn called(expr: &Expr, name: &str) -> bool {
+    match expr {
+        Expr::Struct(s) => s.path.is_ident(name),
+        Expr::Call(call) => matches!(&*call.func, Expr::Path(p) if p.path.is_ident(name)),
+        Expr::Path(p) => p.path.is_ident(name),
+        _ => false,
+    }
+}
+
 fn not_a_child(element: &Element, label: &str, expr: &Expr) -> Option<String> {
     if is_builtin(expr) {
         return None;
