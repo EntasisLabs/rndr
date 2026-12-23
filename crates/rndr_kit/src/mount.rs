@@ -12,7 +12,7 @@ use std::rc::Rc;
 use rndr_core::motion::{self, Anim, Curve, Easing, LayoutMotion, Transition};
 use rndr_core::{
     children_of, replace_field_text, set_parent, CapturesKeys, Children, ContextTarget, Entity,
-    Focusable, Label, Layout, Opacity, Placeholder, Radius, Semantics, Size,
+    Focusable, Label, Layout, Opacity, Placeholder, Platform, Radius, Semantics, Size,
     TextField as CoreField, TextOverflow, TextStyle, World,
 };
 use rndr_ui::controls::{Button as UiButton, ButtonProps, HostIntent};
@@ -36,6 +36,7 @@ use crate::element::{
     Button, Checkbox, Choice, ContextMenu, Element, Look, Menu, Send, Slider, Stack, Switch, Text,
     TextField,
 };
+use crate::keys::Wanted;
 use crate::style::Style;
 use crate::tree::{Content, Key, View};
 
@@ -94,6 +95,12 @@ pub(crate) struct Tree<A> {
     mounted_once: bool,
     /// Tooltips on screen, by the entity they describe.
     tips: HashMap<Entity, TooltipHandle>,
+    /// Shortcuts the view asks for while it is being synced, by path.
+    wanted: Vec<(String, Wanted)>,
+    /// This tree's bindings in the world's keymap.
+    bound: Vec<String>,
+    /// A list row's tree, which binds no keys: every row would want them.
+    row: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -123,6 +130,7 @@ enum Kind {
     Dialog,
     Menu,
     ContextMenu,
+    Shortcut,
     MenuItem,
 }
 
@@ -150,6 +158,17 @@ impl<A> Tree<A> {
             problems: Vec::new(),
             mounted_once: false,
             tips: HashMap::new(),
+            wanted: Vec::new(),
+            bound: Vec::new(),
+            row: false,
+        }
+    }
+
+    /// The tree of one list row.
+    pub fn row() -> Self {
+        Self {
+            row: true,
+            ..Self::new()
         }
     }
 
@@ -182,6 +201,46 @@ impl<A: Clone + 'static> Tree<A> {
                 let _ = tip.detach(world);
             }
         }
+        self.bind_keys(world);
+    }
+
+    /// Put this sync's shortcuts in the keymap in place of the last ones.
+    fn bind_keys(&mut self, world: &mut World) {
+        let mut wanted = Vec::new();
+        for (path, want) in std::mem::take(&mut self.wanted) {
+            if wanted.iter().any(|w: &Wanted| w.strokes == want.strokes) {
+                // The first one keeps them.
+                self.problems.push(Problem {
+                    path,
+                    error: UiError::IdentityConflict,
+                });
+                continue;
+            }
+            wanted.push(want);
+        }
+        self.bound = crate::keys::install(world, &self.bound, wanted);
+    }
+
+    /// Ask for `keys` to press `entity`, or to pick `item` in its menu.
+    fn want_keys(&mut self, path: &str, keys: &str, entity: Entity, item: Option<u64>) {
+        match crate::keys::parse(keys) {
+            Ok(_) if self.row => self.problems.push(Problem {
+                path: path.to_string(),
+                error: UiError::InvalidProps,
+            }),
+            Ok(strokes) => self.wanted.push((
+                path.to_string(),
+                Wanted {
+                    strokes,
+                    entity,
+                    item,
+                },
+            )),
+            Err(_) => self.problems.push(Problem {
+                path: path.to_string(),
+                error: UiError::InvalidProps,
+            }),
+        }
     }
 
     /// Take everything off screen at once.
@@ -189,6 +248,8 @@ impl<A: Clone + 'static> Tree<A> {
         for (_, tip) in self.tips.drain() {
             let _ = tip.detach(world);
         }
+        self.wanted.clear();
+        self.bound = crate::keys::install(world, &self.bound, Vec::new());
         if let Some(root) = self.root.take() {
             // Dialogs live outside the root's subtree.
             let mut stack = vec![&root];
@@ -244,7 +305,7 @@ impl<A: Clone + 'static> Tree<A> {
                 self.stack(world, parent, old, kind, state, stack, path)
             }
             Element::Text(text) => self.text(world, parent, old, &mut style, text),
-            Element::Button(button) => self.button(world, parent, id, button),
+            Element::Button(button) => self.button(world, parent, id, button, path),
             Element::TextField(field) => self.field(world, parent, old, field),
             Element::Checkbox(check) => self.checkbox(world, parent, id, check),
             Element::Switch(switch) => self.switch(world, parent, old, id, switch),
@@ -265,8 +326,16 @@ impl<A: Clone + 'static> Tree<A> {
             // A tab means something only among tabs.
             Element::Tab(_) => Err(UiError::InvalidProps),
             Element::Dialog(dialog) => self.dialog(world, parent, old, &mut slots, dialog, path),
-            Element::Menu(menu) => self.menu(world, parent, id, menu),
-            Element::ContextMenu(menu) => self.context_menu(world, parent, old, menu),
+            Element::Menu(menu) => self.menu(world, parent, id, menu, path),
+            Element::ContextMenu(menu) => self.context_menu(world, parent, old, menu, path),
+            Element::Shortcut(shortcut) => {
+                let entity = old.unwrap_or_else(|| point(world, parent));
+                if let Some(action) = shortcut.on_press.filter(|_| shortcut.enabled) {
+                    self.routes.insert(entity, Route::Press(action));
+                    self.want_keys(path, &shortcut.keys, entity, None);
+                }
+                Ok(entity)
+            }
             // A menu item means something only in a menu.
             Element::MenuItem(_) => Err(UiError::InvalidProps),
         };
@@ -464,6 +533,7 @@ impl<A: Clone + 'static> Tree<A> {
         parent: Entity,
         id: UiId,
         button: Button<A>,
+        path: &str,
     ) -> Result<Entity, UiError> {
         let mut props = ButtonProps::new(button.label, HostIntent::Command(id.0));
         props.variant = button.variant;
@@ -472,6 +542,9 @@ impl<A: Clone + 'static> Tree<A> {
         hug(world, entity);
         if let Some(action) = button.on_press.filter(|_| button.enabled) {
             self.routes.insert(entity, Route::Press(action));
+            if let Some(keys) = &button.keys {
+                self.want_keys(path, keys, entity, None);
+            }
         }
         self.tip(world, entity, button.tooltip.as_deref())?;
         Ok(entity)
@@ -500,33 +573,23 @@ impl<A: Clone + 'static> Tree<A> {
         parent: Entity,
         old: Option<Entity>,
         menu: ContextMenu<A>,
+        path: &str,
     ) -> Result<Entity, UiError> {
         let mut picks = HashMap::new();
-        let entries = menu_entries(&menu.slots, "", &mut picks)?;
+        let mut keys = Vec::new();
+        let platform = rndr_core::platform_of(world);
+        let entries = menu_entries(&menu.slots, "", platform, &mut picks, &mut keys)?;
+        // Every row would want the same keys; a Shortcut binds them once.
+        for (at, _, _) in keys {
+            self.problems.push(Problem {
+                path: join(path, &at),
+                error: UiError::InvalidProps,
+            });
+        }
         if entries.is_empty() || !world.is_alive(parent) {
             return Err(UiError::InvalidProps);
         }
-        let entity = match old {
-            Some(entity) => entity,
-            None => {
-                let entity = world.spawn((
-                    Layout {
-                        width: Size::Px(0.0),
-                        height: Size::Px(0.0),
-                        ..Layout::column()
-                    },
-                    rndr_core::Absolute {
-                        left: Some(0.0),
-                        top: Some(0.0),
-                        right: None,
-                        bottom: None,
-                    },
-                    rndr_core::IgnorePointer,
-                ));
-                set_parent(world, entity, parent);
-                entity
-            }
-        };
+        let entity = old.unwrap_or_else(|| point(world, parent));
         if menu.enabled {
             world.insert(parent, ContextTarget);
             let entries = entries.into();
@@ -545,11 +608,14 @@ impl<A: Clone + 'static> Tree<A> {
         parent: Entity,
         id: UiId,
         menu: Menu<A>,
+        path: &str,
     ) -> Result<Entity, UiError> {
         let mut picks = HashMap::new();
+        let mut keys = Vec::new();
+        let platform = rndr_core::platform_of(world);
         // Ids come from paths inside the menu, so a menu in a list row gets
         // the same ones wherever the row is.
-        let entries = menu_entries(&menu.slots, "", &mut picks)?;
+        let entries = menu_entries(&menu.slots, "", platform, &mut picks, &mut keys)?;
         if menu.label.trim().is_empty() || entries.is_empty() {
             return Err(UiError::InvalidProps);
         }
@@ -558,6 +624,12 @@ impl<A: Clone + 'static> Tree<A> {
         let entity = UiButton::mount(world, parent, id, props)?.root;
         hug(world, entity);
         if menu.enabled {
+            for (at, keys, id) in keys {
+                // Only what can be picked; the rest leaves its keys alone.
+                if picks.contains_key(&id) {
+                    self.want_keys(&join(path, &at), &keys, entity, Some(id));
+                }
+            }
             let entries = entries.into();
             self.routes.insert(entity, Route::Menu { entries, picks });
         }
@@ -1327,6 +1399,7 @@ fn kind<A>(element: &Element<A>) -> Kind {
         Element::Dialog(_) => Kind::Dialog,
         Element::Menu(_) => Kind::Menu,
         Element::ContextMenu(_) => Kind::ContextMenu,
+        Element::Shortcut(_) => Kind::Shortcut,
         Element::MenuItem(_) => Kind::MenuItem,
         Element::Divider => Kind::Divider,
         Element::Spacer(_) => Kind::Spacer,
@@ -1352,6 +1425,10 @@ fn hug(world: &mut World, entity: Entity) {
 
 /// Fade `node` out. Core despawns it when the fade ends.
 fn retire(world: &mut World, node: Node) {
+    if node.kind == Kind::Shortcut {
+        rndr_core::despawn(world, node.entity);
+        return;
+    }
     if node.kind == Kind::ContextMenu {
         // Nothing to fade; the parent stops answering at once.
         if let Some(parent) = world
@@ -1481,6 +1558,26 @@ fn apply_style(
     }
 }
 
+/// An empty point out of `parent`'s flow, for a node that draws nothing.
+fn point(world: &mut World, parent: Entity) -> Entity {
+    let entity = world.spawn((
+        Layout {
+            width: Size::Px(0.0),
+            height: Size::Px(0.0),
+            ..Layout::column()
+        },
+        rndr_core::Absolute {
+            left: Some(0.0),
+            top: Some(0.0),
+            right: None,
+            bottom: None,
+        },
+        rndr_core::IgnorePointer,
+    ));
+    set_parent(world, entity, parent);
+    entity
+}
+
 /// The id of the menu item at `path` inside its outermost menu, the same
 /// each time the view is built.
 pub(crate) fn item_id(path: &str) -> u64 {
@@ -1491,19 +1588,24 @@ pub(crate) fn item_id(path: &str) -> u64 {
 }
 
 /// rndr_ui's entries for a menu's children, and what each item sends.
+/// Items with keys go in `keys` as their path in the menu, their keys and
+/// their id.
 fn menu_entries<A: Clone>(
     slots: &[crate::tree::Slot<A>],
     path: &str,
+    platform: Platform,
     picks: &mut HashMap<u64, A>,
+    keys: &mut Vec<(String, String, u64)>,
 ) -> Result<Vec<MenuEntry>, UiError> {
     let mut entries = Vec::new();
     for slot in slots {
         let at = join(path, slot.name);
         match &slot.content {
-            Content::One(view) => entries.push(menu_entry(view, &at, picks)?),
+            Content::One(view) => entries.push(menu_entry(view, &at, platform, picks, keys)?),
             Content::Rows(rows) => {
                 for (key, view) in &rows.list {
-                    entries.push(menu_entry(view, &join(&at, &key.to_string()), picks)?);
+                    let at = join(&at, &key.to_string());
+                    entries.push(menu_entry(view, &at, platform, picks, keys)?);
                 }
             }
         }
@@ -1514,15 +1616,26 @@ fn menu_entries<A: Clone>(
 fn menu_entry<A: Clone>(
     view: &View<A>,
     path: &str,
+    platform: Platform,
     picks: &mut HashMap<u64, A>,
+    keys: &mut Vec<(String, String, u64)>,
 ) -> Result<MenuEntry, UiError> {
     Ok(match &view.element {
         Element::MenuItem(item) => {
             let id = item_id(path);
             let mut entry = UiMenuItem::new(id, item.label.clone())
                 .enabled(item.enabled && item.on_pick.is_some());
+            let shown = item
+                .keys
+                .as_deref()
+                .and_then(|k| crate::keys::parse(k).ok());
             if let Some(shortcut) = &item.shortcut {
                 entry = entry.shortcut(shortcut.clone());
+            } else if let Some(strokes) = &shown {
+                entry = entry.shortcut(crate::keys::shown(strokes, platform));
+            }
+            if let Some(k) = &item.keys {
+                keys.push((path.to_string(), k.clone(), id));
             }
             if let Some(checked) = item.checked {
                 entry = entry.checked(checked);
@@ -1538,7 +1651,7 @@ fn menu_entry<A: Clone>(
         Element::Divider => MenuEntry::Separator,
         Element::Text(text) => MenuEntry::Group(text.content.clone()),
         Element::Menu(menu) if menu.enabled => {
-            let entries = menu_entries(&menu.slots, path, picks)?;
+            let entries = menu_entries(&menu.slots, path, platform, picks, keys)?;
             MenuEntry::submenu(menu.label.clone(), entries)
         }
         // A context menu belongs to a container, not inside another menu.

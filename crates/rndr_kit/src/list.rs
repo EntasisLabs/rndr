@@ -119,7 +119,7 @@ pub(crate) fn compose<A: Clone + 'static>(world: &mut World, slot: RowSlot, item
                     content: slot.content,
                     key: key.clone(),
                     generation: state.generation.wrapping_sub(1),
-                    tree: Tree::new(),
+                    tree: Tree::row(),
                 };
                 state.realized.insert(item.id, row);
             }

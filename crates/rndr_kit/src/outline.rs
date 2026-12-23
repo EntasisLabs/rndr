@@ -98,6 +98,14 @@ impl<Action> View<Action> {
                 if let Some(tip) = &b.tooltip {
                     put(out, format_args!(" tooltip={tip:?}"));
                 }
+                if let Some(keys) = &b.keys {
+                    put(out, format_args!(" keys={keys:?}"));
+                }
+            }
+            Element::Shortcut(s) => {
+                put(out, format_args!("Shortcut {:?}", s.keys));
+                flag(out, "disabled", !s.enabled);
+                flag(out, "on_press", s.on_press.is_some());
             }
             Element::TextField(f) => {
                 put(out, format_args!("TextField {:?}", f.label));
@@ -174,6 +182,9 @@ impl<Action> View<Action> {
                 put(out, format_args!("MenuItem {:?}", i.label));
                 if let Some(shortcut) = &i.shortcut {
                     put(out, format_args!(" shortcut={shortcut:?}"));
+                }
+                if let Some(keys) = &i.keys {
+                    put(out, format_args!(" keys={keys:?}"));
                 }
                 match i.checked {
                     Some(true) => put(out, format_args!(" [checked]")),

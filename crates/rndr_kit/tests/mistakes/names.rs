@@ -17,6 +17,7 @@ fn names(title: &str) -> View<Act> {
         b: Button("Save", colour = Save), //~ `Button` has no `colour`; it has `variant`, `enabled`, `on_press`, `tooltip`
         c: Buton("Save", on_press = Save), //~ no element `Buton`; did you mean `Button`?
         d: Text(title, style = Style { sise: 14 }), //~ `Style` has no `sise`; did you mean `size`?
+        sc: Button("Save", shortcut = "Mod+S"), //~ `Button` has no `shortcut`; did you mean `keys`?
         mm: Menu { label: "m", x: MenuItem("x", on_press = Save) }, //~ `MenuItem` has no `on_press`; did you mean `on_pick`?
         a: Text("again"), //~ `a` is already used in this `Column`
         e: TextField("Name", on_change = Rename, on_change = Rename), //~ `on_change` is already set

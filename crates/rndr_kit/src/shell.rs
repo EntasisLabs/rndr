@@ -19,7 +19,7 @@ usage: APP [--tree] [--script FILE|-] [--snap FILE.png]
                      press PATH         click a button or checkbox, or pick a menu item
                      rightclick PATH    right-click, opening a context menu
                      type PATH TEXT     focus a field and type
-                     key COMBO          enter, escape, tab, shift+tab, left, ctrl+a, ...
+                     key COMBO          enter, escape, tab, shift+tab, left, mod+s, ...
                      wait MS            let time pass
                      tree               print what is on screen
                      expect PATH [TEXT] fail unless PATH is there and shows TEXT
