@@ -2,10 +2,12 @@
 //!
 //! A screen is a struct. Its [`view`](macro@view) describes what is on screen,
 //! and its [`handle`](UiConsumer::handle) changes the struct when something
-//! happens. Events are plain values of an action enum.
+//! happens. Events are plain values of an action enum. Work that takes time,
+//! such as loading a file or waiting before a search, is asked for on the
+//! [`Cx`] that `handle` is given, and comes back to `handle` as an action.
 //!
 //! ```
-//! use rndr_kit::{view, UiConsumer, View};
+//! use rndr_kit::{view, Cx, UiConsumer, View};
 //!
 //! #[derive(Default)]
 //! struct Counter {
@@ -36,7 +38,7 @@
 //!         }
 //!     }
 //!
-//!     fn handle(&mut self, action: CounterAction) {
+//!     fn handle(&mut self, action: CounterAction, _: &mut Cx<Self>) {
 //!         match action {
 //!             CounterAction::Add(by) => self.count += by,
 //!             CounterAction::Reset => self.count = 0,
@@ -47,13 +49,14 @@
 //! let mut counter = Counter::default();
 //! let action = counter.view().press("buttons/add").unwrap();
 //! assert_eq!(action, CounterAction::Add(5));
-//! counter.handle(action);
+//! counter.handle(action, &mut Cx::new());
 //! assert!(counter.view().press("buttons/reset").is_some());
 //! ```
 //!
 //! [`mount`] puts a screen in a [`World`](rndr_core::World) and keeps it there.
 #![deny(missing_docs)]
 
+mod effects;
 mod element;
 mod harness;
 mod keys;
@@ -66,6 +69,7 @@ mod style;
 mod surface;
 mod tree;
 
+pub use effects::{Ask, Cx};
 pub use element::{
     Button, Checkbox, Column, ContextMenu, Dialog, Divider, Image, ImageId, ImageSource,
     IntoFraction, IntoImage, IntoText, List, Menu, MenuItem, NumberField, Progress, Radio, Row,

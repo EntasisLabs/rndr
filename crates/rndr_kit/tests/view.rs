@@ -1,6 +1,6 @@
 //! What `#[view]` accepts and the tree it makes.
 
-use rndr_kit::{view, IntoKey, Key, Style, Token, UiComponent, UiConsumer, View};
+use rndr_kit::{view, Cx, IntoKey, Key, Style, Token, UiComponent, UiConsumer, View};
 
 // ---- A search screen: if, else, for, match, a component, interpolation ----
 
@@ -89,7 +89,7 @@ impl UiConsumer for SearchScreen {
         }
     }
 
-    fn handle(&mut self, action: SearchAction) {
+    fn handle(&mut self, action: SearchAction, _: &mut Cx<Self>) {
         match action {
             SearchAction::Query(text) => {
                 self.matches.retain(|r| r.title.contains(&text));
@@ -141,11 +141,11 @@ fn events_go_through_handle_and_change_what_is_shown() {
 
     let open = screen.view().press("body/rows/9/open").unwrap();
     assert_eq!(open, SearchAction::Open(RecordId(9)));
-    screen.handle(open);
+    screen.handle(open, &mut Cx::new());
     assert_eq!(screen.opened, Some(RecordId(9)));
 
     let typed = screen.view().input("toolbar/query", "zzz").unwrap();
-    screen.handle(typed);
+    screen.handle(typed, &mut Cx::new());
     screen.status = Status::Ready;
     assert_eq!(
         screen.view().outline(),
@@ -158,7 +158,10 @@ Column gap=8
 "
     );
 
-    screen.handle(screen.view().press("toolbar/clear").unwrap());
+    screen.handle(
+        screen.view().press("toolbar/clear").unwrap(),
+        &mut Cx::new(),
+    );
     assert!(screen.view().find("toolbar/clear").is_none());
 
     screen.status = Status::Failed("offline".into());
@@ -212,7 +215,7 @@ impl UiConsumer for Todos {
         }
     }
 
-    fn handle(&mut self, action: TodoAction) {
+    fn handle(&mut self, action: TodoAction, _: &mut Cx<Self>) {
         match action {
             TodoAction::Draft(text) => self.draft = text,
             TodoAction::Add(title) => {
@@ -237,20 +240,20 @@ impl UiConsumer for Todos {
 #[test]
 fn a_todo_list_runs_without_a_window() {
     let mut app = Todos::default();
-    app.handle(app.view().input("draft", "Mil").unwrap());
+    app.handle(app.view().input("draft", "Mil").unwrap(), &mut Cx::new());
     assert_eq!(app.draft, "Mil");
     for title in ["Milk", "Eggs"] {
-        app.handle(app.view().submit("draft", title).unwrap());
+        app.handle(app.view().submit("draft", title).unwrap(), &mut Cx::new());
     }
     assert_eq!(app.draft, "");
     assert!(app.view().outline().contains("Text \"2 left\""));
 
     let check = app.view().check("items/2/done", true).unwrap();
     assert_eq!(check, TodoAction::Check(2, true));
-    app.handle(check);
+    app.handle(check, &mut Cx::new());
     assert!(app.view().outline().contains("Text \"1 left\""));
 
-    app.handle(app.view().press("items/1/remove").unwrap());
+    app.handle(app.view().press("items/1/remove").unwrap(), &mut Cx::new());
     assert!(app.view().find("items/1").is_none());
     assert!(app.view().find("items/2").is_some());
 }

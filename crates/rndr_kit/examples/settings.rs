@@ -1,7 +1,7 @@
 //! Switches, a slider, a select, radios, a segmented control, progress, an
 //! image and a scrolling log. Run with `--help` to drive it
 //! without a window.
-use rndr_kit::{view, Shell, UiConsumer, View};
+use rndr_kit::{view, Cx, Shell, UiConsumer, View};
 
 static ICON: &[u8] = include_bytes!("../../../examples/desktop/icons/window.png");
 
@@ -110,7 +110,7 @@ impl UiConsumer for Settings {
         }
     }
 
-    fn handle(&mut self, action: Act) {
+    fn handle(&mut self, action: Act, _: &mut Cx<Self>) {
         let line = match action {
             Act::Theme(theme) => {
                 self.theme = theme;

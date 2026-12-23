@@ -1,6 +1,8 @@
 //! Scripts drive a screen through core's input, and failures say where and why.
 
-use rndr_kit::{view, Harness, UiConsumer, View};
+use std::time::Duration;
+
+use rndr_kit::{view, Cx, Harness, UiConsumer, View};
 
 #[derive(Default)]
 struct Notes {
@@ -37,7 +39,7 @@ impl UiConsumer for Notes {
         }
     }
 
-    fn handle(&mut self, action: Act) {
+    fn handle(&mut self, action: Act, _: &mut Cx<Self>) {
         match action {
             Act::Draft(text) => self.draft = text,
             Act::Save(text) => {
@@ -145,7 +147,7 @@ impl UiConsumer for Settings {
         }
     }
 
-    fn handle(&mut self, action: Setting) {
+    fn handle(&mut self, action: Setting, _: &mut Cx<Self>) {
         match action {
             Setting::Dark(on) => self.dark = on,
             Setting::Volume(level) => self.volume = level,
@@ -273,7 +275,7 @@ impl UiConsumer for Prefs {
         }
     }
 
-    fn handle(&mut self, action: Pref) {
+    fn handle(&mut self, action: Pref, _: &mut Cx<Self>) {
         match action {
             Pref::Theme(theme) => self.theme = theme,
             Pref::Reset => self.theme = Theme::Auto,
@@ -343,7 +345,7 @@ impl UiConsumer for Gallery {
         }
     }
 
-    fn handle(&mut self, _: ()) {}
+    fn handle(&mut self, _: (), _: &mut Cx<Self>) {}
 }
 
 #[test]
@@ -408,7 +410,7 @@ impl UiConsumer for Inbox {
         }
     }
 
-    fn handle(&mut self, action: Mail) {
+    fn handle(&mut self, action: Mail, _: &mut Cx<Self>) {
         match action {
             Mail::Read(id, read) => self.mail[id as usize].2 = read,
             Mail::Select(id) => {
@@ -563,7 +565,7 @@ impl UiConsumer for Checkout {
         }
     }
 
-    fn handle(&mut self, action: Order) {
+    fn handle(&mut self, action: Order, _: &mut Cx<Self>) {
         match action {
             Order::Ship(ship) => self.shipping = ship,
             Order::Pay(pay) => self.pay = pay,
@@ -665,7 +667,7 @@ impl UiConsumer for Account {
         }
     }
 
-    fn handle(&mut self, action: Acc) {
+    fn handle(&mut self, action: Acc, _: &mut Cx<Self>) {
         match action {
             Acc::Show(page) => {
                 self.shows += 1;
@@ -799,7 +801,7 @@ impl UiConsumer for Trash {
         }
     }
 
-    fn handle(&mut self, action: Bin) {
+    fn handle(&mut self, action: Bin, _: &mut Cx<Self>) {
         match action {
             Bin::Ask => self.asking = true,
             Bin::Cancel => self.asking = false,
@@ -867,7 +869,7 @@ impl UiConsumer for Locked {
         }
     }
 
-    fn handle(&mut self, _: ()) {}
+    fn handle(&mut self, _: (), _: &mut Cx<Self>) {}
 }
 
 #[test]
@@ -900,7 +902,7 @@ impl UiConsumer for Print {
         }
     }
 
-    fn handle(&mut self, copies: f64) {
+    fn handle(&mut self, copies: f64, _: &mut Cx<Self>) {
         self.copies = copies;
     }
 }
@@ -969,7 +971,7 @@ impl UiConsumer for Files {
         }
     }
 
-    fn handle(&mut self, action: File) {
+    fn handle(&mut self, action: File, _: &mut Cx<Self>) {
         match action {
             File::Sort(by_name) => self.by_name = by_name,
             File::Archive => self.archived += 1,
@@ -1083,7 +1085,7 @@ impl UiConsumer for Board {
         }
     }
 
-    fn handle(&mut self, action: Card) {
+    fn handle(&mut self, action: Card, _: &mut Cx<Self>) {
         let line = match action {
             Card::Open(id) => format!("open {id}"),
             Card::Remove(id) => {
@@ -1210,7 +1212,7 @@ impl UiConsumer for Editor {
         }
     }
 
-    fn handle(&mut self, action: Ed) {
+    fn handle(&mut self, action: Ed, _: &mut Cx<Self>) {
         match action {
             Ed::Save => {
                 self.saved += 1;
@@ -1343,7 +1345,7 @@ impl UiConsumer for Rows {
         }
     }
 
-    fn handle(&mut self, _: ()) {
+    fn handle(&mut self, _: (), _: &mut Cx<Self>) {
         self.opened += 1;
     }
 }
@@ -1390,4 +1392,170 @@ fn a_toast_says_when_it_goes_by_itself() {
     ui.run("press delete\npress ask/buttons/confirm\npress toast/dismiss")
         .unwrap();
     assert_eq!(ui.screen().closes, 1);
+}
+
+#[derive(Default)]
+struct Finder {
+    query: String,
+    hits: Vec<String>,
+    runs: usize,
+    found: Vec<String>,
+}
+
+#[derive(Clone)]
+enum Find {
+    Typed(String),
+    Run,
+    Found(String),
+    Stop,
+    Boom,
+}
+
+impl UiConsumer for Finder {
+    type Action = Find;
+
+    #[view]
+    fn view(&self) -> View<Find> {
+        let hits = self.hits.len();
+        Column {
+            query: TextField("Search", value = &self.query, on_change = Typed),
+            status: Text("{hits} hits"),
+            stop: Button("Stop", on_press = Stop),
+            boom: Button("Boom", on_press = Boom),
+        }
+    }
+
+    fn handle(&mut self, action: Find, cx: &mut Cx<Self>) {
+        match action {
+            Find::Typed(text) => {
+                self.query = text;
+                cx.after(Duration::from_millis(300), Find::Run)
+                    .key("search");
+            }
+            Find::Run => {
+                self.runs += 1;
+                let query = self.query.clone();
+                // A short query is slow, so a later one overtakes it.
+                let ms = if query.len() < 3 { 900 } else { 100 };
+                cx.spawn(async move {
+                    rndr_core::sleep(Duration::from_millis(ms)).await;
+                    Find::Found(query)
+                })
+                .key("search");
+            }
+            Find::Found(query) => {
+                self.hits = query.chars().map(String::from).collect();
+                self.found.push(query);
+            }
+            Find::Stop => cx.cancel("search"),
+            Find::Boom => {
+                cx.spawn(async {
+                    if true {
+                        panic!("a task that panics sends nothing");
+                    }
+                    Find::Stop
+                });
+            }
+        }
+    }
+}
+
+#[test]
+fn a_delay_with_a_key_starts_over_when_asked_again() {
+    let mut ui = Harness::new(Finder::default());
+    ui.run("type query a\nwait 100\ntype query b\nwait 100\ntype query c")
+        .unwrap();
+    assert_eq!(ui.screen().runs, 0, "still typing");
+    assert_eq!(ui.pending(), 1, "one delay, replaced twice");
+    ui.run("settle\nexpect status \"3 hits\"").unwrap();
+    assert_eq!(ui.screen().runs, 1);
+    assert_eq!(ui.screen().found, ["abc"]);
+}
+
+#[test]
+fn a_newer_task_with_the_same_key_drops_the_older_ones_result() {
+    let mut ui = Harness::new(Finder::default());
+    // "ab" searches for 900 ms; "abc" starts 400 ms in and takes 100 ms.
+    ui.run("type query ab\nwait 400\ntype query c").unwrap();
+    assert_eq!(ui.screen().runs, 1);
+    ui.run("settle").unwrap();
+    ui.wait(1500);
+    assert_eq!(ui.screen().runs, 2);
+    assert_eq!(ui.screen().found, ["abc"], "the slow reply never arrives");
+}
+
+#[test]
+fn cancel_drops_a_keyed_ask_and_a_panic_sends_nothing() {
+    let mut ui = Harness::new(Finder::default());
+    ui.run("type query xyz\npress stop").unwrap();
+    assert_eq!(ui.pending(), 0);
+    ui.wait(2000);
+    assert_eq!((ui.screen().runs, ui.screen().found.len()), (0, 0));
+
+    ui.run("press boom").unwrap();
+    ui.run("settle").unwrap();
+    assert!(ui.screen().found.is_empty());
+}
+
+#[test]
+fn handle_can_be_called_in_a_test_without_a_window() {
+    let mut finder = Finder::default();
+    let mut cx = Cx::new();
+    finder.handle(Find::Typed("ab".into()), &mut cx);
+    assert_eq!(finder.query, "ab");
+    assert_eq!(cx.len(), 1, "asked for the delay");
+}
+
+#[test]
+fn mounting_the_screen_again_cancels_what_it_asked_for() {
+    let mut ui = Harness::new(Finder::default());
+    ui.run("type query abc\nwait 400").unwrap();
+    assert_eq!(ui.pending(), 1, "the search is running");
+    let world = ui.app().world();
+    let status = rndr_kit::entity::<Finder>(world, "status").unwrap();
+    let column = world.get::<rndr_core::Parent>(status).unwrap().entity;
+    let root = world.get::<rndr_core::Parent>(column).unwrap().entity;
+    rndr_kit::mount(ui.app(), root, Finder::default());
+    assert_eq!(ui.pending(), 0);
+    ui.wait(1000);
+    assert!(ui.screen().found.is_empty(), "the old search never lands");
+}
+
+struct Loader {
+    items: Option<usize>,
+}
+
+impl UiConsumer for Loader {
+    type Action = usize;
+
+    #[view]
+    fn view(&self) -> View<usize> {
+        Column {
+            state: match self.items {
+                Some(n) => Text("{n} items"),
+                None => Spinner("Loading"),
+            },
+        }
+    }
+
+    fn start(&mut self, cx: &mut Cx<Self>) {
+        cx.spawn(async {
+            rndr_core::sleep(Duration::from_millis(250)).await;
+            3
+        });
+    }
+
+    fn handle(&mut self, items: usize, _: &mut Cx<Self>) {
+        self.items = Some(items);
+    }
+}
+
+#[test]
+fn start_asks_once_when_the_screen_is_mounted() {
+    let mut ui = Harness::new(Loader { items: None });
+    assert_eq!(ui.pending(), 1);
+    assert!(ui.tree().contains("Spinner"), "{}", ui.tree());
+    ui.run("settle\nexpect state \"3 items\"").unwrap();
+    ui.wait(1000);
+    assert_eq!(ui.pending(), 0, "start ran once");
 }

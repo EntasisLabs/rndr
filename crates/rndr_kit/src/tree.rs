@@ -1,5 +1,6 @@
 //! The typed tree a view returns.
 
+use crate::effects::Cx;
 use std::rc::Rc;
 
 use crate::element::Element;
@@ -445,6 +446,13 @@ pub trait UiConsumer {
     type Action;
     /// What is on screen for the current state.
     fn view(&self) -> View<Self::Action>;
-    /// Change the state. The view is described again afterwards.
-    fn handle(&mut self, action: Self::Action);
+    /// Change the state, and ask `cx` for work off the UI thread or for
+    /// actions later. The view is described again afterwards; what `cx` was
+    /// asked for comes back here as actions.
+    fn handle(&mut self, action: Self::Action, cx: &mut Cx<Self>);
+    /// Ask for what the screen needs before anyone acts, such as loading
+    /// its data. Called once, when it is mounted. Nothing by default.
+    fn start(&mut self, cx: &mut Cx<Self>) {
+        let _ = cx;
+    }
 }
