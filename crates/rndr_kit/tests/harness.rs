@@ -227,3 +227,92 @@ fn the_wheel_moves_a_scroll() {
     let after = top(&mut ui);
     assert!(after < before, "content moved up: {before} -> {after}");
 }
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Theme {
+    Light,
+    Dark,
+    Auto,
+}
+
+struct Prefs {
+    theme: Theme,
+}
+
+#[derive(Clone)]
+enum Pref {
+    Theme(Theme),
+    Reset,
+}
+
+impl UiConsumer for Prefs {
+    type Action = Pref;
+
+    #[view]
+    fn view(&self) -> View<Pref> {
+        Column {
+            height: Fill,
+            theme: Select(
+                "Theme",
+                options = [
+                    (Theme::Light, "Light"),
+                    (Theme::Dark, "Dark"),
+                    (Theme::Auto, "Auto"),
+                ],
+                selected = self.theme,
+                on_change = Theme,
+            ),
+            line: Divider,
+            push: Spacer,
+            bar: Row {
+                left: Text("Prefs"),
+                rule: Divider,
+                push: Spacer,
+                reset: Button("Reset", on_press = Reset),
+            },
+        }
+    }
+
+    fn handle(&mut self, action: Pref) {
+        match action {
+            Pref::Theme(theme) => self.theme = theme,
+            Pref::Reset => self.theme = Theme::Auto,
+        }
+    }
+}
+
+#[test]
+fn a_select_picks_through_its_popup() {
+    let mut ui = Harness::build(Prefs { theme: Theme::Auto }, (320.0, 240.0), |_| {});
+    ui.run("choose theme Dark\nexpect theme selected=\"Dark\"")
+        .unwrap();
+    assert_eq!(ui.screen().theme, Theme::Dark);
+    ui.run("choose theme \"Light\"").unwrap();
+    assert_eq!(ui.screen().theme, Theme::Light);
+    let error = ui.run("choose theme Sepia").unwrap_err();
+    assert!(error.to_string().contains("no option \"Sepia\""), "{error}");
+}
+
+#[test]
+fn dividers_and_spacers_follow_their_container() {
+    let mut ui = Harness::build(Prefs { theme: Theme::Auto }, (320.0, 240.0), |_| {});
+    ui.frame();
+    let world = ui.app().world();
+    let rect = |path: &str| {
+        *world
+            .get::<rndr_core::Rect>(rndr_kit::entity::<Prefs>(world, path).unwrap())
+            .unwrap()
+    };
+    let (line, push, bar) = (rect("line"), rect("push"), rect("bar"));
+    assert_eq!((line.w, line.h), (320.0, 1.0), "across the column");
+    assert!(
+        push.h > 50.0 && push.w == 0.0,
+        "takes the column's room: {push:?}"
+    );
+    assert!(bar.y + bar.h > 230.0, "pushed to the bottom: {bar:?}");
+    let (rule, gap, reset) = (rect("bar/rule"), rect("bar/push"), rect("bar/reset"));
+    assert_eq!(rule.w, 1.0, "down the row");
+    assert!(rule.h > 10.0, "as tall as the row: {rule:?}");
+    assert!(gap.w > 100.0, "takes the row's room: {gap:?}");
+    assert!(reset.x + reset.w > 310.0, "pushed to the end: {reset:?}");
+}

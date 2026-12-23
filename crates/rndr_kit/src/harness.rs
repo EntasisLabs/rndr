@@ -5,12 +5,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rndr_core::{
-    try_activate, try_apply_access, AccessCommand, AccessCommandResult, ActivationResult, App,
-    Entity, Focus, Input, KeyEvent, Layout, ManualClock, Modifiers, NamedKey, Rect, Size, Viewport,
-    World,
+    request_focus, try_activate, try_apply_access, AccessCommand, AccessCommandResult,
+    ActivationResult, App, Entity, Focus, Input, KeyEvent, Layout, ManualClock, Modifiers,
+    NamedKey, Rect, Size, Viewport, World,
 };
+use rndr_ui::selection::{OptionId, SelectionHandle};
 use rndr_ui::{apply_theme_bridge, UiPlugin, UiTheme};
 
+use crate::element::Element;
 use crate::outline::render;
 use crate::surface::{self, paths};
 use crate::tree::UiConsumer;
@@ -130,6 +132,35 @@ where
         }
     }
 
+    /// Open the select at `path` and pick the option labelled `label`.
+    pub fn choose(&mut self, path: &str, label: &str) -> Result<(), String> {
+        let root = self.find(path)?;
+        let view = self.screen().view();
+        let index = match view.find(path).map(|v| &v.element) {
+            Some(Element::Select(c)) => c.labels.iter().position(|l| l == label),
+            _ => return Err(format!("`{path}` is not a select")),
+        };
+        let Some(index) = index else {
+            return Err(format!("`{path}` has no option {label:?}"));
+        };
+        let world = self.app.world_mut();
+        if !request_focus(world, root) {
+            return Err(format!("`{path}` can't be opened: it is disabled"));
+        }
+        self.keys(vec![KeyEvent::named(NamedKey::Enter, Modifiers::new())]);
+        let select = SelectionHandle { root };
+        let option = select
+            .option(self.app.world(), OptionId(index as u64))
+            .ok_or_else(|| format!("`{path}` did not open"))?;
+        match try_activate(self.app.world_mut(), option) {
+            ActivationResult::Accepted => {
+                self.frame();
+                Ok(())
+            }
+            other => Err(format!("{label:?} in `{path}` can't be picked: {other:?}")),
+        }
+    }
+
     /// Move the slider at `path` to `value`, as a screen reader would.
     pub fn set(&mut self, path: &str, value: f64) -> Result<(), String> {
         let target = self.find(path)?;
@@ -182,12 +213,18 @@ where
     /// anything that could not be mounted.
     pub fn tree(&self) -> String {
         let world = self.app.world();
-        let lines = self.screen().view().lines();
+        let view = self.screen().view();
+        let lines = view.lines();
         let mut out = render(&lines, |path| {
             let rect = world.get::<Rect>(surface::entity::<C>(world, path)?)?;
             let (x, y, w, h) = (rect.x, rect.y, rect.w, rect.h);
             let mut at = format!("@{x},{y} {w}x{h}");
-            if w <= 0.0 || h <= 0.0 {
+            // A spacer is meant to be thin across; anything else has no room.
+            let spacer = matches!(
+                view.find(path).map(|v| &v.element),
+                Some(Element::Spacer(_))
+            );
+            if (w <= 0.0 || h <= 0.0) && !spacer {
                 at.push_str(" (empty)");
             }
             Some(at)
@@ -205,6 +242,7 @@ where
     /// | --- | --- |
     /// | `press PATH` | Clicks a button, checkbox or switch |
     /// | `set PATH NUMBER` | Moves a slider, as a screen reader would |
+    /// | `choose PATH LABEL` | Opens a select and picks the option with that label |
     /// | `type PATH TEXT` | Focuses a field and types the rest of the line |
     /// | `key COMBO` | `enter`, `escape`, `tab`, `shift+tab`, `left`, `ctrl+a`, … |
     /// | `wait MS` | Lets time pass, such as for a fade |
@@ -235,6 +273,10 @@ where
             let rest = rest.trim();
             let done = match command {
                 "press" => self.press(rest),
+                "choose" => match rest.split_once(' ') {
+                    Some((path, label)) => self.choose(path, unquote(label.trim())),
+                    None => Err("write `choose PATH LABEL`".into()),
+                },
                 "set" => match rest.split_once(' ') {
                     Some((path, value)) => match value.trim().parse() {
                         Ok(value) => self.set(path, value),

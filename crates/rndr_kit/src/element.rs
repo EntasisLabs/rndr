@@ -24,6 +24,9 @@ pub(crate) enum Element<Action> {
     Scroll(Stack<Action>),
     Switch(Switch<Action>),
     Slider(Slider<Action>),
+    Select(Choice<Action>),
+    Divider,
+    Spacer(Option<f32>),
 }
 
 impl<Action> Element<Action> {
@@ -452,4 +455,132 @@ pub(crate) fn snap<Action>(slider: &Slider<Action>, value: f64) -> Option<f64> {
         horizontal: true,
     };
     valid.then(|| access.normalize(value)).flatten()
+}
+
+/// A pop-up list to pick one of `options`. The app gets back its own value.
+///
+/// ```
+/// # use rndr_kit::{view, View};
+/// #[derive(Clone, Copy, PartialEq)]
+/// enum Size { Small, Large }
+/// #[derive(Clone)]
+/// enum Act { Pick(Size) }
+///
+/// #[view]
+/// fn size(now: Size) -> View<Act> {
+///     Select(
+///         "Size",
+///         options = [(Size::Small, "Small"), (Size::Large, "Large")],
+///         selected = now,
+///         on_change = Pick,
+///     )
+/// }
+/// assert!(matches!(size(Size::Small).choose("", "Large"), Some(Act::Pick(Size::Large))));
+/// ```
+#[derive(Clone)]
+pub struct Select<Action, T> {
+    label: String,
+    options: Vec<(T, String)>,
+    selected: Option<T>,
+    enabled: bool,
+    on_change: Option<Send<T, Action>>,
+}
+impl<Action, T> Select<Action, T> {
+    /// A select with nothing to pick yet.
+    pub fn new(label: impl IntoText) -> Self {
+        Self {
+            label: label.into_text(),
+            options: Vec::new(),
+            selected: None,
+            enabled: true,
+            on_change: None,
+        }
+    }
+    /// What can be picked: each value with its label, in order. Options
+    /// are told apart by place, so one that moves is a new option.
+    pub fn options<L: IntoText>(mut self, options: impl IntoIterator<Item = (T, L)>) -> Self {
+        let options = options.into_iter();
+        self.options = options
+            .map(|(value, label)| (value, label.into_text()))
+            .collect();
+        self
+    }
+    /// The value the app has accepted. A value that is not among the
+    /// options shows as nothing picked.
+    pub fn selected(mut self, value: impl Into<Option<T>>) -> Self {
+        self.selected = value.into();
+        self
+    }
+    /// A disabled select can't be focused or opened.
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+    /// Sent with the value the user picked.
+    pub fn on_change(mut self, send: impl Fn(T) -> Action + 'static) -> Self {
+        self.on_change = Some(Rc::new(send));
+        self
+    }
+}
+impl<Action: 'static, T: Clone + PartialEq + 'static> IntoView<Action> for Select<Action, T> {
+    fn into_view(self) -> View<Action> {
+        let selected = self
+            .selected
+            .and_then(|now| self.options.iter().position(|(value, _)| *value == now));
+        let (values, labels): (Vec<T>, Vec<String>) = self.options.into_iter().unzip();
+        let on_change = self.on_change.map(|send| -> Send<usize, Option<Action>> {
+            Rc::new(move |index| values.get(index).cloned().map(&*send))
+        });
+        View::new(Element::Select(Choice {
+            label: self.label,
+            labels,
+            selected,
+            enabled: self.enabled,
+            on_change,
+        }))
+    }
+}
+
+/// A [`Select`] once its values are put away: options by place.
+#[derive(Clone)]
+pub(crate) struct Choice<Action> {
+    pub label: String,
+    pub labels: Vec<String>,
+    pub selected: Option<usize>,
+    pub enabled: bool,
+    pub on_change: Option<Send<usize, Option<Action>>>,
+}
+
+/// A thin line across a column, or down a row.
+#[derive(Clone, Copy, Default)]
+pub struct Divider;
+impl Divider {
+    /// A divider.
+    pub fn new() -> Self {
+        Self
+    }
+}
+impl<Action> IntoView<Action> for Divider {
+    fn into_view(self) -> View<Action> {
+        View::new(Element::Divider)
+    }
+}
+
+/// Empty space along its container: all that is left, or a set size.
+#[derive(Clone, Copy, Default)]
+pub struct Spacer(Option<f32>);
+impl Spacer {
+    /// Takes the space its siblings leave, pushing what follows to the end.
+    pub fn new() -> Self {
+        Self(None)
+    }
+    /// Exactly this many points instead.
+    pub fn size(self, points: f32) -> Self {
+        Self(Some(points))
+    }
+}
+impl<Action> IntoView<Action> for Spacer {
+    fn into_view(self) -> View<Action> {
+        View::new(Element::Spacer(self.0))
+    }
 }

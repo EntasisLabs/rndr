@@ -119,6 +119,22 @@ impl<Action> View<Action> {
                 flag(out, "disabled", !c.enabled);
                 flag(out, "on_change", c.on_change.is_some());
             }
+            Element::Select(c) => {
+                put(
+                    out,
+                    format_args!("Select {:?} options={:?}", c.label, c.labels),
+                );
+                if let Some(label) = c.selected.and_then(|i| c.labels.get(i)) {
+                    put(out, format_args!(" selected={label:?}"));
+                }
+                flag(out, "disabled", !c.enabled);
+                flag(out, "on_change", c.on_change.is_some());
+            }
+            Element::Divider => out.push_str("Divider"),
+            Element::Spacer(size) => {
+                out.push_str("Spacer");
+                number(out, "size", *size);
+            }
             Element::Slider(c) => {
                 put(out, format_args!("Slider {:?} value={}", c.label, c.value));
                 if (c.min, c.max, c.step) != (0.0, 100.0, 1.0) {

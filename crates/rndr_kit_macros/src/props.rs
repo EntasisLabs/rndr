@@ -30,6 +30,10 @@ pub struct Element {
     pub props: Props,
     /// Whether it can send an action.
     pub sends: bool,
+    /// Written alone, `Divider`, or with props only, `Spacer(size = 8)`.
+    pub bare: bool,
+    /// Its value type, after the action, is left for Rust to infer.
+    pub infer: bool,
 }
 
 const STACK: Props = &[
@@ -48,24 +52,32 @@ pub const ELEMENTS: &[Element] = &[
         first: None,
         props: STACK,
         sends: true,
+        bare: false,
+        infer: false,
     },
     Element {
         name: "Row",
         first: None,
         props: STACK,
         sends: true,
+        bare: false,
+        infer: false,
     },
     Element {
         name: "Scroll",
         first: None,
         props: STACK,
         sends: true,
+        bare: false,
+        infer: false,
     },
     Element {
         name: "Text",
         first: Some("text"),
         props: &[("role", Kind::Enum("Typography")), ("style", Kind::Style)],
         sends: false,
+        bare: false,
+        infer: false,
     },
     Element {
         name: "Button",
@@ -76,6 +88,8 @@ pub const ELEMENTS: &[Element] = &[
             ("on_press", Kind::Action),
         ],
         sends: true,
+        bare: false,
+        infer: false,
     },
     Element {
         name: "TextField",
@@ -87,6 +101,8 @@ pub const ELEMENTS: &[Element] = &[
             ("on_submit", Kind::Send),
         ],
         sends: true,
+        bare: false,
+        infer: false,
     },
     Element {
         name: "Checkbox",
@@ -97,6 +113,8 @@ pub const ELEMENTS: &[Element] = &[
             ("on_change", Kind::Send),
         ],
         sends: true,
+        bare: false,
+        infer: false,
     },
     Element {
         name: "Switch",
@@ -107,6 +125,8 @@ pub const ELEMENTS: &[Element] = &[
             ("on_change", Kind::Send),
         ],
         sends: true,
+        bare: false,
+        infer: false,
     },
     Element {
         name: "Slider",
@@ -120,6 +140,37 @@ pub const ELEMENTS: &[Element] = &[
             ("on_change", Kind::Send),
         ],
         sends: true,
+        bare: false,
+        infer: false,
+    },
+    Element {
+        name: "Select",
+        first: Some("label"),
+        props: &[
+            ("options", Kind::Plain),
+            ("selected", Kind::Plain),
+            ("enabled", Kind::Plain),
+            ("on_change", Kind::Send),
+        ],
+        sends: true,
+        bare: false,
+        infer: true,
+    },
+    Element {
+        name: "Divider",
+        first: None,
+        props: &[],
+        sends: false,
+        bare: true,
+        infer: false,
+    },
+    Element {
+        name: "Spacer",
+        first: None,
+        props: &[("size", Kind::Number)],
+        sends: false,
+        bare: true,
+        infer: false,
     },
 ];
 
@@ -146,6 +197,9 @@ const ALIASES: &[(&str, &str)] = &[
     ("selected", "checked"),
     ("minimum", "min"),
     ("maximum", "max"),
+    ("items", "options"),
+    ("choices", "options"),
+    ("value", "selected"),
 ];
 
 pub fn element(name: &str) -> Option<&'static Element> {
