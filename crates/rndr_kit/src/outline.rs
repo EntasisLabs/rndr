@@ -131,6 +131,17 @@ impl<Action> View<Action> {
                 flag(out, "on_change", c.on_change.is_some());
             }
             Element::Divider => out.push_str("Divider"),
+            Element::List(l) => {
+                put(
+                    out,
+                    format_args!("List {:?} row_height={}", l.label, l.row_height),
+                );
+                if let Some(key) = &l.selected {
+                    put(out, format_args!(" selected={key}"));
+                }
+                flag(out, "on_select", l.on_select.is_some());
+                flag(out, "on_activate", l.on_activate.is_some());
+            }
             Element::Image(i) => {
                 put(out, format_args!("Image {}x{}", i.width, i.height));
                 if let Some(label) = &i.label {

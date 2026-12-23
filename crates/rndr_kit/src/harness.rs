@@ -121,6 +121,8 @@ where
     /// Click the button, checkbox or switch at `path`.
     pub fn press(&mut self, path: &str) -> Result<(), String> {
         let target = self.find(path)?;
+        // A click focuses what it lands on, when that can take focus.
+        request_focus(self.app.world_mut(), target);
         match try_activate(self.app.world_mut(), target) {
             ActivationResult::Accepted => {
                 self.frame();

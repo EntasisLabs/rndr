@@ -56,6 +56,7 @@
 
 mod element;
 mod harness;
+mod list;
 mod mount;
 mod outline;
 #[cfg(feature = "desktop")]
@@ -65,7 +66,7 @@ mod surface;
 mod tree;
 
 pub use element::{
-    Button, Checkbox, Column, Divider, Image, ImageId, ImageSource, IntoImage, IntoText, Row,
+    Button, Checkbox, Column, Divider, Image, ImageId, ImageSource, IntoImage, IntoText, List, Row,
     Scroll, Select, Slider, Spacer, Switch, Text, TextField,
 };
 pub use harness::{Harness, ScriptError};
@@ -77,7 +78,7 @@ pub use rndr_ui::{controls::ButtonVariant, Token, Typography};
 pub use shell::{run, Shell};
 pub use style::{IntoStyle, Style};
 pub use surface::{entity, mount, problems, screen, update};
-pub use tree::{IntoKey, IntoView, Key, Rows, UiComponent, UiConsumer, View};
+pub use tree::{FromKey, IntoKey, IntoView, Key, Rows, UiComponent, UiConsumer, View};
 
 /// A held event argument, once per event. `#[view]` calls this instead of
 /// `clone` so ids that are `Copy` don't trip clippy in the app's code.

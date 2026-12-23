@@ -38,6 +38,7 @@ const GLIDE: Anim = Anim::new(Curve::tween(0.2, Easing::EaseInOut));
 const FIRST_ID: u64 = 0x6b69_7400_0000_0000;
 
 /// What an entity sends.
+#[derive(Clone)]
 pub(crate) enum Route<A> {
     Press(A),
     Field {
@@ -47,6 +48,7 @@ pub(crate) enum Route<A> {
     Check(Send<bool, A>),
     Slide(Send<f64, A>),
     Choose(Send<usize, Option<A>>),
+    List(crate::list::ListRoute<A>),
 }
 
 /// A widget that could not be mounted, and why.
@@ -85,6 +87,7 @@ enum Kind {
     Divider,
     Spacer,
     Image,
+    List,
 }
 
 struct Node {
@@ -122,7 +125,9 @@ impl<A> Tree<A> {
     pub fn entity(&self, path: &str) -> Option<Entity> {
         self.paths.get(path).copied()
     }
+}
 
+impl<A: Clone + 'static> Tree<A> {
     /// Make the screen under `parent` match `view`.
     pub fn sync(&mut self, world: &mut World, parent: Entity, view: View<A>) {
         self.routes.clear();
@@ -184,6 +189,7 @@ impl<A> Tree<A> {
             Element::Divider => divider(world, parent, old),
             Element::Spacer(size) => spacer(world, parent, old, size),
             Element::Image(image) => image_view(world, parent, old, image),
+            Element::List(list) => self.list(world, parent, id, list, path),
         };
         let (entity, target) = match mounted {
             Ok(entity) => (entity, self.targets.remove(&entity).unwrap_or(entity)),
@@ -582,8 +588,9 @@ impl<A> Tree<A> {
 }
 
 /// Core shares a row's leftover width evenly among the children that fill
-/// it, and text fills by default. A filling spacer is meant to take all of
-/// it, so while a row has one its text is only as wide as it reads.
+/// it, and text, check boxes and switches fill by default. A filling spacer
+/// is meant to take all of it, so while a row has one those are only as wide
+/// as they read.
 fn give_room_to_spacers(world: &mut World, slots: &[(&'static str, Slot)]) {
     let mut all: Vec<&Node> = Vec::new();
     for (_, slot) in slots {
@@ -598,12 +605,158 @@ fn give_room_to_spacers(world: &mut World, slots: &[(&'static str, Slot)]) {
                 .get::<Layout>(n.entity)
                 .is_some_and(|l| l.width == Size::Fill)
     });
-    for node in all.iter().filter(|n| n.kind == Kind::Text) {
-        if let Some(layout) = world.get_mut::<Layout>(node.entity) {
-            layout.width = if spacer { Size::Hug } else { Size::Fill };
+    let readable = |kind| matches!(kind, Kind::Text | Kind::Checkbox | Kind::Switch);
+    for node in all.iter().filter(|n| readable(n.kind)) {
+        if spacer {
+            hug_text(world, node.entity);
+            world.insert(node.entity, Hugged);
+        } else if world.remove::<Hugged>(node.entity).is_some() {
+            if let Some(layout) = world.get_mut::<Layout>(node.entity) {
+                layout.width = Size::Fill;
+            }
         }
     }
 }
+
+/// Size `entity` and the text in it to what they read, leaving any other
+/// parts, such as a check box's box, as their widget drew them.
+fn hug_text(world: &mut World, entity: Entity) {
+    if let Some(layout) = world.get_mut::<Layout>(entity) {
+        layout.width = Size::Hug;
+    }
+    let mut stack = children_of(world, entity);
+    while let Some(child) = stack.pop() {
+        if world.has::<Label>(child)
+            && !world.get::<Label>(child).is_some_and(|l| l.text.is_empty())
+        {
+            if let Some(layout) = world.get_mut::<Layout>(child) {
+                layout.width = Size::Hug;
+            }
+            if let Some(label) = world.get_mut::<Label>(child) {
+                label.overflow = TextOverflow::Visible;
+            }
+        }
+        stack.extend(children_of(world, child));
+    }
+}
+
+/// Hugged for a spacer, and to fill again when the spacer goes.
+#[derive(Clone, Copy)]
+struct Hugged;
+impl rndr_core::Component for Hugged {}
+
+impl<A: Clone + 'static> Tree<A> {
+    /// rndr_ui's virtual list, told which rows exist. It realizes the ones in
+    /// view during layout, through [`crate::list::compose`].
+    fn list(
+        &mut self,
+        world: &mut World,
+        parent: Entity,
+        id: UiId,
+        list: crate::element::List<A>,
+        path: &str,
+    ) -> Result<Entity, UiError> {
+        use crate::list::{item_id, items, ListRoute, ListState, Lists};
+        use rndr_ui::collections::{ListView, ViewProps};
+
+        let [slot] = <[_; 1]>::try_from(list.slots).map_err(|_| UiError::InvalidProps)?;
+        let Content::Rows(rows) = slot.content else {
+            return Err(UiError::InvalidProps);
+        };
+        let rows_path = format!("{path}/{}", slot.name);
+        let mut described = Vec::new();
+        let mut by_id = HashMap::new();
+        for (key, view) in rows.list {
+            let id = item_id(&key);
+            if by_id.contains_key(&id) {
+                self.problems.push(Problem {
+                    path: format!("{rows_path}/{key}"),
+                    error: UiError::IdentityConflict,
+                });
+                continue;
+            }
+            described.push((key.clone(), id, crate::element::spoken(&view)));
+            by_id.insert(id, (key, view));
+        }
+
+        // A list already on screen keeps its realized rows; a new one waits
+        // for rndr_ui to hand back its root.
+        let mut lists = world
+            .local_mut::<Lists<A>>()
+            .map(std::mem::take)
+            .unwrap_or_default();
+        lists.states.retain(|root, _| world.is_alive(*root));
+        lists.generation += 1;
+        let mut state = ListState::new(rows_path, by_id, lists.generation);
+        let known = lists
+            .states
+            .keys()
+            .find(|root| {
+                world.get::<rndr_core::Parent>(**root).map(|p| p.entity) == Some(parent)
+                    && world.get::<UiKeyOf>(**root).is_some_and(|k| k.0 == id)
+            })
+            .copied();
+        match known {
+            Some(root) => {
+                let old = lists.states.remove(&root).expect("found above");
+                state.realized = old.realized;
+                lists.states.insert(root, state);
+            }
+            None => lists.pending = Some((parent, state)),
+        }
+        world.insert_local(lists);
+
+        let mut props = ViewProps::new(list.label);
+        props.empty = list.empty;
+        let mounted = ListView::mount_virtual(
+            world,
+            parent,
+            id,
+            props,
+            &items(&described),
+            list.row_height,
+            crate::list::compose::<A>,
+        );
+        // A list that realized no row yet is still waiting for its root.
+        let pending = world
+            .local_mut::<Lists<A>>()
+            .and_then(|lists| lists.pending.take());
+        let handle = mounted?;
+        let root = handle.root;
+        if let Some((_, state)) = pending {
+            if let Some(lists) = world.local_mut::<Lists<A>>() {
+                lists.states.insert(root, state);
+            }
+        }
+        world.insert(root, UiKeyOf(id));
+        if let Some(layout) = world.get_mut::<Layout>(root) {
+            layout.width = list.width;
+            layout.height = list.height;
+        }
+        let selected = list
+            .selected
+            .as_ref()
+            .map(item_id)
+            .filter(|id| described.iter().any(|(_, known, _)| known == id));
+        if handle.selected(world) != selected {
+            handle.select(world, selected)?;
+        }
+        if list.on_select.is_some() || list.on_activate.is_some() {
+            let route = ListRoute {
+                select: list.on_select,
+                activate: list.on_activate,
+                selected,
+            };
+            self.routes.insert(root, Route::List(route));
+        }
+        Ok(root)
+    }
+}
+
+/// The id a list root was mounted under, so it is found again.
+#[derive(Clone, Copy)]
+struct UiKeyOf(UiId);
+impl rndr_core::Component for UiKeyOf {}
 
 /// Along `parent`'s axis: `true` for a row.
 fn in_row(world: &World, parent: Entity) -> Result<bool, UiError> {
@@ -751,6 +904,7 @@ fn kind<A>(element: &Element<A>) -> Kind {
         Element::Divider => Kind::Divider,
         Element::Spacer(_) => Kind::Spacer,
         Element::Image(_) => Kind::Image,
+        Element::List(_) => Kind::List,
     }
 }
 

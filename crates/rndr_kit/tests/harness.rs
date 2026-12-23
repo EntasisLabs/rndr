@@ -369,3 +369,158 @@ fn an_image_takes_its_size_and_a_label_makes_it_heard() {
     );
     assert!(world.get::<rndr_core::AccessMark>(logo).is_none());
 }
+
+struct Inbox {
+    mail: Vec<(u32, String, bool)>,
+    selected: Option<u32>,
+    opened: Vec<u32>,
+    selections: usize,
+}
+
+#[derive(Clone)]
+enum Mail {
+    Read(u32, bool),
+    Select(u32),
+    Open(u32),
+}
+
+impl UiConsumer for Inbox {
+    type Action = Mail;
+
+    #[view]
+    fn view(&self) -> View<Mail> {
+        Column {
+            height: Fill,
+            list: List {
+                label: "Inbox",
+                row_height: 32,
+                selected: self.selected,
+                on_select: Select,
+                on_activate: Open,
+                rows: for (id, subject, read) in &self.mail {
+                    Row {
+                        key: *id,
+                        subject: Text(subject),
+                        done: Checkbox("Read", checked = *read, on_change = Read(*id)),
+                    }
+                },
+            },
+        }
+    }
+
+    fn handle(&mut self, action: Mail) {
+        match action {
+            Mail::Read(id, read) => self.mail[id as usize].2 = read,
+            Mail::Select(id) => {
+                self.selections += 1;
+                self.selected = Some(id);
+            }
+            Mail::Open(id) => self.opened.push(id),
+        }
+    }
+}
+
+fn inbox() -> Harness<Inbox> {
+    let mail = (0..10_000)
+        .map(|i| (i, format!("Message {i}"), false))
+        .collect();
+    let inbox = Inbox {
+        mail,
+        selected: None,
+        opened: Vec::new(),
+        selections: 0,
+    };
+    let mut ui = Harness::build(inbox, (320.0, 240.0), |_| {});
+    ui.frame();
+    ui
+}
+
+#[test]
+fn a_list_mounts_only_the_rows_in_view() {
+    let mut ui = inbox();
+    let world = ui.app().world();
+    assert!(rndr_kit::entity::<Inbox>(world, "list/rows/0/subject").is_some());
+    assert!(rndr_kit::entity::<Inbox>(world, "list/rows/9999").is_none());
+    let labels = world.entities_with::<rndr_core::Label>().len();
+    assert!(labels < 200, "ten thousand rows, {labels} labels on screen");
+    assert!(rndr_kit::problems::<Inbox>(world).is_empty());
+}
+
+#[test]
+fn controls_in_a_row_send_and_the_row_updates() {
+    let mut ui = inbox();
+    ui.run("press list/rows/3/done\nexpect list/rows/3/done [checked]")
+        .unwrap();
+    assert!(ui.screen().mail[3].2);
+    let world = ui.app().world();
+    let done = rndr_kit::entity::<Inbox>(world, "list/rows/3/done").unwrap();
+    let checked = world.get::<rndr_core::Semantics>(done).is_some();
+    assert!(checked, "the checkbox in row 3 is still the one on screen");
+}
+
+#[test]
+fn a_row_selects_once_and_enter_opens_it() {
+    let mut ui = inbox();
+    ui.run("press list/rows/5").unwrap();
+    ui.wait(100);
+    assert_eq!(ui.screen().selected, Some(5));
+    assert_eq!(
+        ui.screen().selections,
+        1,
+        "the app's own selection does not echo"
+    );
+    ui.run("key enter").unwrap();
+    assert_eq!(ui.screen().opened, [5]);
+}
+
+#[test]
+fn the_wheel_brings_later_rows_into_view() {
+    let mut ui = inbox();
+    let list = rndr_kit::entity::<Inbox>(ui.app().world(), "list").unwrap();
+    let rect = *ui.app().world().get::<rndr_core::Rect>(list).unwrap();
+    let input = ui
+        .app()
+        .world_mut()
+        .resource_mut::<rndr_core::Input>()
+        .unwrap();
+    input.pointer.position = [rect.x + 20.0, rect.y + 20.0];
+    input.scroll = [0.0, -3200.0];
+    ui.wait(300);
+    let world = ui.app().world();
+    assert!(
+        rndr_kit::entity::<Inbox>(world, "list/rows/0").is_none(),
+        "scrolled away"
+    );
+    let later = (90..130)
+        .any(|i| rndr_kit::entity::<Inbox>(world, &format!("list/rows/{i}/done")).is_some());
+    assert!(later, "rows around 100 are on screen");
+}
+
+#[test]
+#[ignore = "timing probe: cargo test --release -- --ignored --nocapture"]
+fn probe_list_update_cost() {
+    for n in [100u32, 1_000, 10_000] {
+        let mail = (0..n).map(|i| (i, format!("Message {i}"), false)).collect();
+        let inbox = Inbox {
+            mail,
+            selected: None,
+            opened: Vec::new(),
+            selections: 0,
+        };
+        let mut ui = Harness::build(inbox, (320.0, 240.0), |_| {});
+        ui.frame();
+        let start = std::time::Instant::now();
+        for i in 0..20 {
+            ui.press(&format!("list/rows/{}/done", i % 5)).unwrap();
+        }
+        let per = start.elapsed() / 20;
+        let idle = std::time::Instant::now();
+        for _ in 0..20 {
+            ui.frame();
+        }
+        println!(
+            "{n:>6} rows: {per:?} per update, {:?} per idle frame",
+            idle.elapsed() / 20
+        );
+    }
+}

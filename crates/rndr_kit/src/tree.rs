@@ -217,6 +217,60 @@ impl<K: IntoKey + Clone> IntoKey for &K {
     }
 }
 
+/// A row key read back as the app's own id, such as in a list's
+/// `on_select`. `None` when the key is of another kind.
+///
+/// ```
+/// use rndr_kit::{FromKey, IntoKey, Key};
+///
+/// #[derive(Clone, Copy, Debug, PartialEq)]
+/// struct RecordId(u64);
+/// impl FromKey for RecordId {
+///     fn from_key(key: &Key) -> Option<Self> {
+///         u64::from_key(key).map(RecordId)
+///     }
+/// }
+/// assert_eq!(RecordId::from_key(&7u64.into_key()), Some(RecordId(7)));
+/// ```
+pub trait FromKey: Sized {
+    /// The id, when `key` holds one.
+    fn from_key(key: &Key) -> Option<Self>;
+}
+impl FromKey for Key {
+    fn from_key(key: &Key) -> Option<Self> {
+        Some(key.clone())
+    }
+}
+macro_rules! int_ids {
+    ($($int:ty),*) => {$(
+        impl FromKey for $int {
+            fn from_key(key: &Key) -> Option<Self> {
+                match key {
+                    Key::Int(n) => <$int>::try_from(*n).ok(),
+                    Key::Text(_) => None,
+                }
+            }
+        }
+    )*};
+}
+int_ids!(u8, u16, u32, u64, usize, i8, i16, i32, i64, isize);
+impl FromKey for String {
+    fn from_key(key: &Key) -> Option<Self> {
+        match key {
+            Key::Text(text) => Some(text.to_string()),
+            Key::Int(_) => None,
+        }
+    }
+}
+impl FromKey for Rc<str> {
+    fn from_key(key: &Key) -> Option<Self> {
+        match key {
+            Key::Text(text) => Some(text.clone()),
+            Key::Int(_) => None,
+        }
+    }
+}
+
 /// Anything that can stand where an element does.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not an element that sends `{Action}`",

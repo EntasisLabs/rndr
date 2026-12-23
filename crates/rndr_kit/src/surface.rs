@@ -4,6 +4,7 @@
 use rndr_core::{
     events, take_action_intents_matching, App, Entity, Schedule, Submitted, TextChanged, World,
 };
+use rndr_ui::collections::{CollectionEvent, CollectionEventKind};
 use rndr_ui::desktop::SwitchChanged;
 use rndr_ui::inputs::SliderChange;
 use rndr_ui::selection::{SelectionChange, SelectionValue};
@@ -63,7 +64,7 @@ pub fn screen<C: UiConsumer + 'static>(world: &World) -> Option<&C> {
 pub fn update<C, R>(world: &mut World, change: impl FnOnce(&mut C) -> R) -> Option<R>
 where
     C: UiConsumer + 'static,
-    C::Action: 'static,
+    C::Action: Clone + 'static,
 {
     let mut surface = world.local_mut::<Option<Surface<C>>>()?.take()?;
     let result = change(&mut surface.screen);
@@ -77,7 +78,10 @@ where
 /// The entity on screen at `path` (`"toolbar/clear"`, `"items/7/done"`).
 pub fn entity<C: UiConsumer + 'static>(world: &World, path: &str) -> Option<Entity> {
     let surface = world.local::<Option<Surface<C>>>()?.as_ref()?;
-    surface.tree.entity(path)
+    surface
+        .tree
+        .entity(path)
+        .or_else(|| crate::list::entity::<C::Action>(world, path))
 }
 
 /// Every path on screen, sorted.
@@ -86,17 +90,21 @@ pub(crate) fn paths<C: UiConsumer + 'static>(world: &World) -> Vec<String> {
         return Vec::new();
     };
     let mut paths: Vec<String> = surface.tree.paths().map(str::to_owned).collect();
+    paths.extend(crate::list::paths::<C::Action>(world));
     paths.sort();
     paths
 }
 
-/// Widgets the last update could not mount. Each one that was already on
-/// screen stays as it was; a new one is left out.
-pub fn problems<C: UiConsumer + 'static>(world: &World) -> &[Problem] {
-    match world.local::<Option<Surface<C>>>() {
-        Some(Some(surface)) => &surface.tree.problems,
-        _ => &[],
-    }
+/// Widgets the last update could not mount, including those in the rows of
+/// a list in view. Each one that was already on screen stays as it was; a
+/// new one is left out.
+pub fn problems<C: UiConsumer + 'static>(world: &World) -> Vec<Problem> {
+    let mut out = match world.local::<Option<Surface<C>>>() {
+        Some(Some(surface)) => surface.tree.problems.clone(),
+        _ => Vec::new(),
+    };
+    out.extend(crate::list::problems::<C::Action>(world));
+    out
 }
 
 /// Turn this frame's events into actions and apply them.
@@ -124,8 +132,14 @@ where
 }
 
 /// Events are matched against the tree that was on screen when they happened.
-fn actions<A: Clone>(world: &mut World, tree: &Tree<A>) -> Vec<A> {
-    let routes = &tree.routes;
+fn actions<A: Clone + 'static>(world: &mut World, tree: &Tree<A>) -> Vec<A> {
+    // What the rows of lists send, alongside the screen's own.
+    let rows = crate::list::routes::<A>(world);
+    let routes = Routes {
+        screen: &tree.routes,
+        rows: &rows,
+    };
+    let routes = &routes;
     let mut actions = Vec::new();
     let pressed = take_action_intents_matching(world, |_, intent| {
         matches!(routes.get(&intent.entity), Some(Route::Press(_)))
@@ -172,5 +186,31 @@ fn actions<A: Clone>(world: &mut World, tree: &Tree<A>) -> Vec<A> {
             actions.push(send(change.value));
         }
     }
+    for event in events::<CollectionEvent>(world) {
+        let Some(Route::List(list)) = routes.get(&event.view) else {
+            continue;
+        };
+        let (send, id) = match event.kind {
+            // rndr_ui reports the selection the app set, too; only a new one is the user's.
+            CollectionEventKind::Selected(Some(id)) if Some(id) != list.selected => {
+                (&list.select, id)
+            }
+            CollectionEventKind::Activated(id) => (&list.activate, id),
+            _ => continue,
+        };
+        let key = crate::list::key::<A>(world, event.view, id);
+        actions.extend(send.as_ref().zip(key).and_then(|(send, key)| send(key)));
+    }
     actions
+}
+
+/// The screen's routes, then those inside list rows.
+struct Routes<'a, A> {
+    screen: &'a std::collections::HashMap<Entity, Route<A>>,
+    rows: &'a std::collections::HashMap<Entity, Route<A>>,
+}
+impl<A> Routes<'_, A> {
+    fn get(&self, entity: &Entity) -> Option<&Route<A>> {
+        self.screen.get(entity).or_else(|| self.rows.get(entity))
+    }
 }

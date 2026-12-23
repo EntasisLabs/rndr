@@ -34,6 +34,8 @@ pub struct Element {
     pub bare: bool,
     /// Its value type, after the action, is left for Rust to infer.
     pub infer: bool,
+    /// A container whose one child is a keyed `for`.
+    pub rows_only: bool,
 }
 
 const STACK: Props = &[
@@ -54,6 +56,7 @@ pub const ELEMENTS: &[Element] = &[
         sends: true,
         bare: false,
         infer: false,
+        rows_only: false,
     },
     Element {
         name: "Row",
@@ -62,6 +65,7 @@ pub const ELEMENTS: &[Element] = &[
         sends: true,
         bare: false,
         infer: false,
+        rows_only: false,
     },
     Element {
         name: "Scroll",
@@ -70,6 +74,7 @@ pub const ELEMENTS: &[Element] = &[
         sends: true,
         bare: false,
         infer: false,
+        rows_only: false,
     },
     Element {
         name: "Text",
@@ -78,6 +83,7 @@ pub const ELEMENTS: &[Element] = &[
         sends: false,
         bare: false,
         infer: false,
+        rows_only: false,
     },
     Element {
         name: "Button",
@@ -90,6 +96,7 @@ pub const ELEMENTS: &[Element] = &[
         sends: true,
         bare: false,
         infer: false,
+        rows_only: false,
     },
     Element {
         name: "TextField",
@@ -103,6 +110,7 @@ pub const ELEMENTS: &[Element] = &[
         sends: true,
         bare: false,
         infer: false,
+        rows_only: false,
     },
     Element {
         name: "Checkbox",
@@ -115,6 +123,7 @@ pub const ELEMENTS: &[Element] = &[
         sends: true,
         bare: false,
         infer: false,
+        rows_only: false,
     },
     Element {
         name: "Switch",
@@ -127,6 +136,7 @@ pub const ELEMENTS: &[Element] = &[
         sends: true,
         bare: false,
         infer: false,
+        rows_only: false,
     },
     Element {
         name: "Slider",
@@ -142,6 +152,7 @@ pub const ELEMENTS: &[Element] = &[
         sends: true,
         bare: false,
         infer: false,
+        rows_only: false,
     },
     Element {
         name: "Select",
@@ -155,6 +166,7 @@ pub const ELEMENTS: &[Element] = &[
         sends: true,
         bare: false,
         infer: true,
+        rows_only: false,
     },
     Element {
         name: "Image",
@@ -168,6 +180,25 @@ pub const ELEMENTS: &[Element] = &[
         sends: false,
         bare: false,
         infer: false,
+        rows_only: false,
+    },
+    Element {
+        name: "List",
+        first: None,
+        props: &[
+            ("label", Kind::Text),
+            ("empty", Kind::Text),
+            ("row_height", Kind::Number),
+            ("width", Kind::Size),
+            ("height", Kind::Size),
+            ("selected", Kind::Plain),
+            ("on_select", Kind::Send),
+            ("on_activate", Kind::Send),
+        ],
+        sends: true,
+        bare: false,
+        infer: false,
+        rows_only: true,
     },
     Element {
         name: "Divider",
@@ -176,6 +207,7 @@ pub const ELEMENTS: &[Element] = &[
         sends: false,
         bare: true,
         infer: false,
+        rows_only: false,
     },
     Element {
         name: "Spacer",
@@ -184,6 +216,7 @@ pub const ELEMENTS: &[Element] = &[
         sends: false,
         bare: true,
         infer: false,
+        rows_only: false,
     },
 ];
 
@@ -214,6 +247,8 @@ const ALIASES: &[(&str, &str)] = &[
     ("choices", "options"),
     ("value", "selected"),
     ("alt", "label"),
+    ("on_open", "on_activate"),
+    ("item_height", "row_height"),
     ("src", "image"),
 ];
 

@@ -202,6 +202,7 @@ impl Lower {
     fn container(&mut self, element: &Element, e: &ExprStruct) -> (TokenStream, Option<Expr>) {
         let mut out = self.new_element(element, &e.path, &TokenStream::new());
         let mut key = None;
+        let mut has_rows = false;
         let mut seen: Vec<String> = Vec::new();
         if let Some(rest) = &e.rest {
             self.error(rest, format!("`{}` has no `..` base", element.name));
@@ -232,8 +233,33 @@ impl Lower {
                 if field.colon_token.is_none() {
                     self.hints.push(quote!(#out.#ident));
                 }
+                if element.rows_only {
+                    let rows = matches!(field.expr, Expr::ForLoop(_));
+                    let help = if !rows {
+                        Some(format!(
+                            "a `{0}` holds one keyed `for`: `{0} {{ rows: for item in .. {{ .. }} }}`",
+                            element.name
+                        ))
+                    } else if std::mem::replace(&mut has_rows, true) {
+                        Some(format!("a `{}` holds only one `for`", element.name))
+                    } else {
+                        None
+                    };
+                    if let Some(help) = help {
+                        self.error(ident, help);
+                        has_rows = true; // One error is enough.
+                        continue;
+                    }
+                }
                 out.extend(self.child(&label, ident.span(), &field.expr));
             }
+        }
+        if element.rows_only && !has_rows {
+            let help = format!(
+                "a `{0}` needs its rows: `{0} {{ rows: for item in .. {{ .. }} }}`",
+                element.name
+            );
+            self.error(&e.path, help);
         }
         (out, key)
     }

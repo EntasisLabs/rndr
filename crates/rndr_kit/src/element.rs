@@ -11,7 +11,7 @@ use rndr_ui::controls::ButtonVariant;
 use rndr_ui::Typography;
 
 use crate::style::{IntoStyle, Style};
-use crate::tree::{Content, IntoView, Rows, Slot, View};
+use crate::tree::{Content, FromKey, IntoKey, IntoView, Key, Rows, Slot, View};
 
 #[derive(Clone)]
 pub(crate) enum Element<Action> {
@@ -28,12 +28,14 @@ pub(crate) enum Element<Action> {
     Divider,
     Spacer(Option<f32>),
     Image(Image),
+    List(List<Action>),
 }
 
 impl<Action> Element<Action> {
     pub fn slots(&self) -> Option<&[Slot<Action>]> {
         match self {
             Self::Column(s) | Self::Row(s) | Self::Scroll(s) => Some(&s.slots),
+            Self::List(l) => Some(&l.slots),
             _ => None,
         }
     }
@@ -723,4 +725,140 @@ impl<Action> IntoView<Action> for Image {
     fn into_view(self) -> View<Action> {
         View::new(Element::Image(self))
     }
+}
+
+/// A long list that only puts on screen the rows in view. Every row is
+/// `row_height` points tall. It holds one keyed `for`; the key is how a row
+/// is selected and told apart.
+///
+/// A frame costs the same for ten thousand rows as for twenty. An update
+/// still describes every row, which costs in proportion to their number:
+/// around 1 to 2 ms per thousand simple rows in a release build. Rows are
+/// mounted as they scroll into view. A row that scrolls out is taken down, so keep what it shows in the
+/// app, not in the row: a half-typed field in a row is lost when it leaves.
+#[derive(Clone)]
+pub struct List<Action> {
+    pub(crate) label: String,
+    pub(crate) empty: String,
+    pub(crate) row_height: f32,
+    pub(crate) width: Size,
+    pub(crate) height: Size,
+    pub(crate) selected: Option<Key>,
+    pub(crate) on_select: Option<Send<Key, Option<Action>>>,
+    pub(crate) on_activate: Option<Send<Key, Option<Action>>>,
+    pub(crate) slots: Vec<Slot<Action>>,
+}
+impl<Action> Default for List<Action> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl<Action> List<Action> {
+    /// Rows 32 points tall, filling the room it is given.
+    pub fn new() -> Self {
+        Self {
+            label: "List".into(),
+            empty: "Nothing here yet".into(),
+            row_height: 32.0,
+            width: Size::Fill,
+            height: Size::Fill,
+            selected: None,
+            on_select: None,
+            on_activate: None,
+            slots: Vec::new(),
+        }
+    }
+    /// The list's name for screen readers.
+    pub fn label(mut self, text: impl IntoText) -> Self {
+        self.label = text.into_text();
+        self
+    }
+    /// Shown while there are no rows.
+    pub fn empty(mut self, text: impl IntoText) -> Self {
+        self.empty = text.into_text();
+        self
+    }
+    /// The height of every row, in points.
+    pub fn row_height(mut self, points: f32) -> Self {
+        self.row_height = points;
+        self
+    }
+    /// `Fill`, `Hug`, or points.
+    pub fn width(mut self, size: Size) -> Self {
+        self.width = size;
+        self
+    }
+    /// `Fill` or points. A list needs a bounded height to scroll.
+    pub fn height(mut self, size: Size) -> Self {
+        self.height = size;
+        self
+    }
+    /// The key of the row the app has selected, if any.
+    pub fn selected<K: IntoKey>(mut self, key: Option<K>) -> Self {
+        self.selected = key.map(IntoKey::into_key);
+        self
+    }
+    /// Sent with the key of a row the user selects, by click or Space.
+    pub fn on_select<K: FromKey>(mut self, send: impl Fn(K) -> Action + 'static) -> Self {
+        self.on_select = Some(Rc::new(move |key: Key| K::from_key(&key).map(&send)));
+        self
+    }
+    /// Sent with the key of a row the user opens with Enter.
+    pub fn on_activate<K: FromKey>(mut self, send: impl Fn(K) -> Action + 'static) -> Self {
+        self.on_activate = Some(Rc::new(move |key: Key| K::from_key(&key).map(&send)));
+        self
+    }
+    /// The rows: one keyed `for`.
+    pub fn rows(mut self, name: &'static str, rows: Rows<Action>) -> Self {
+        self.slots.push(Slot {
+            name,
+            content: Content::Rows(rows),
+        });
+        self
+    }
+    /// Anything but rows is refused when the list is mounted.
+    pub fn child(mut self, name: &'static str, view: impl IntoView<Action>) -> Self {
+        self.slots.push(Slot {
+            name,
+            content: Content::One(Box::new(view.into_view())),
+        });
+        self
+    }
+    /// See [`Self::child`].
+    pub fn maybe(self, name: &'static str, view: Option<View<Action>>) -> Self {
+        match view {
+            Some(view) => self.child(name, view),
+            None => self,
+        }
+    }
+}
+impl<Action> IntoView<Action> for List<Action> {
+    fn into_view(self) -> View<Action> {
+        View::new(Element::List(self))
+    }
+}
+
+/// What a screen reader says for a row: its text, in order.
+pub(crate) fn spoken<Action>(view: &View<Action>) -> String {
+    fn walk<Action>(view: &View<Action>, out: &mut Vec<String>) {
+        let text = match &view.element {
+            Element::Text(t) => Some(&t.content),
+            Element::Button(b) => Some(&b.label),
+            Element::Checkbox(c) => Some(&c.label),
+            Element::Switch(s) => Some(&s.label),
+            Element::Select(c) => Some(&c.label),
+            Element::Image(i) => i.label.as_ref(),
+            _ => None,
+        };
+        out.extend(text.filter(|t| !t.trim().is_empty()).cloned());
+        for slot in view.element.slots().unwrap_or_default() {
+            match &slot.content {
+                Content::One(view) => walk(view, out),
+                Content::Rows(rows) => rows.list.iter().for_each(|(_, v)| walk(v, out)),
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(view, &mut out);
+    out.join(", ")
 }

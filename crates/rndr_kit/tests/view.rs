@@ -265,6 +265,7 @@ enum Act {
     Flag(bool),
     Level(f64),
     Pick(u8),
+    Choose(u32),
 }
 
 /// Uses each prop in the macro's table. If one is missing from the builders
@@ -335,6 +336,19 @@ fn every_prop() -> View<Act> {
         pic: Image(b"..", width = 20, height = 10, radius = 5, label = "A dot"),
         space: Spacer(size = 6),
         push: Spacer,
+        many: List {
+            label: "Many",
+            empty: "None",
+            row_height: 24,
+            width: 100,
+            height: 200,
+            selected: Some(2),
+            on_select: Choose,
+            on_activate: Choose,
+            rows: for n in [1u32, 2] {
+                Text("{n}", key = n)
+            },
+        },
     }
 }
 
@@ -359,6 +373,10 @@ fill=Raised color=Text size=13 radius=6 inset=4 opacity=0.5
   pic: Image 20x10 label=\"A dot\" radius=5
   space: Spacer size=6
   push: Spacer
+  many: List \"Many\" row_height=24 selected=2 [on_select] [on_activate]
+    rows:
+      [1] Text \"1\"
+      [2] Text \"2\"
 "
     );
     assert_eq!(view.check("switch", false), Some(Act::Flag(false)));
