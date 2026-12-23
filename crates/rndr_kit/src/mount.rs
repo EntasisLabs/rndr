@@ -15,7 +15,9 @@ use rndr_core::{
     TextStyle, World,
 };
 use rndr_ui::controls::{Button as UiButton, ButtonProps, HostIntent};
-use rndr_ui::desktop::Switch as UiSwitch;
+use rndr_ui::desktop::{
+    ProgressBar, RadioGroup, SegmentedControl, Spinner as UiSpinner, Switch as UiSwitch,
+};
 use rndr_ui::inputs::{NumberRange, Slider as UiSlider, SliderProps};
 use rndr_ui::selection::{
     Checkbox as UiCheckbox, OptionId, SelectOption, SelectionProps, SingleSelect,
@@ -23,7 +25,7 @@ use rndr_ui::selection::{
 use rndr_ui::{Corner, Space, Typography, UiError, UiId, UiRecipe, UiStyle, UiTheme};
 
 use crate::element::{
-    Button, Checkbox, Choice, Element, Send, Slider, Stack, Switch, Text, TextField,
+    Button, Checkbox, Choice, Element, Look, Send, Slider, Stack, Switch, Text, TextField,
 };
 use crate::style::Style;
 use crate::tree::{Content, Key, View};
@@ -84,10 +86,14 @@ enum Kind {
     Switch,
     Slider,
     Select,
+    Radio,
+    Segmented,
     Divider,
     Spacer,
     Image,
     List,
+    Progress,
+    Spinner,
 }
 
 struct Node {
@@ -190,6 +196,12 @@ impl<A: Clone + 'static> Tree<A> {
             Element::Spacer(size) => spacer(world, parent, old, size),
             Element::Image(image) => image_view(world, parent, old, image),
             Element::List(list) => self.list(world, parent, id, list, path),
+            Element::Progress(p) => {
+                ProgressBar::mount(world, parent, id, &p.label, p.value).map(|h| h.root)
+            }
+            Element::Spinner(p) => {
+                UiSpinner::mount(world, parent, id, &p.label, p.size).map(|h| h.root)
+            }
         };
         let (entity, target) = match mounted {
             Ok(entity) => (entity, self.targets.remove(&entity).unwrap_or(entity)),
@@ -574,12 +586,22 @@ impl<A: Clone + 'static> Tree<A> {
             .map(|(index, label)| SelectOption::new(index, label))
             .collect();
         let selected = choice.selected.map(|index| OptionId(index as u64));
-        let entity = SingleSelect::mount(world, parent, id, props, &options, selected)?.root;
-        // Full width down a column, like a field. Along a row it would share
-        // the width with its siblings and cut its own text short.
-        if in_row(world, parent)? {
-            hug(world, entity);
-        }
+        let entity = match choice.look {
+            Look::Popup => {
+                let entity =
+                    SingleSelect::mount(world, parent, id, props, &options, selected)?.root;
+                // Full width down a column, like a field. Along a row it would
+                // share the width with its siblings and cut its own text short.
+                if in_row(world, parent)? {
+                    hug(world, entity);
+                }
+                entity
+            }
+            Look::Radio => RadioGroup::mount(world, parent, id, props, &options, selected)?.root,
+            Look::Segmented => {
+                SegmentedControl::mount(world, parent, id, props, &options, selected)?.root
+            }
+        };
         if let Some(send) = choice.on_change.filter(|_| choice.enabled) {
             self.routes.insert(entity, Route::Choose(send));
         }
@@ -900,7 +922,13 @@ fn kind<A>(element: &Element<A>) -> Kind {
         Element::Scroll(_) => Kind::Scroll,
         Element::Switch(_) => Kind::Switch,
         Element::Slider(_) => Kind::Slider,
-        Element::Select(_) => Kind::Select,
+        Element::Select(c) => match c.look {
+            Look::Popup => Kind::Select,
+            Look::Radio => Kind::Radio,
+            Look::Segmented => Kind::Segmented,
+        },
+        Element::Progress(_) => Kind::Progress,
+        Element::Spinner(_) => Kind::Spinner,
         Element::Divider => Kind::Divider,
         Element::Spacer(_) => Kind::Spacer,
         Element::Image(_) => Kind::Image,

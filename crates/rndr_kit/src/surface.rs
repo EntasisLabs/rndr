@@ -19,6 +19,23 @@ struct Surface<C: UiConsumer> {
     tree: Tree<C::Action>,
 }
 
+/// A root that fills the window and paints the theme's canvas, as a
+/// window does. Snapshots then show what the window would, and glass on the
+/// screen has a backdrop to bend.
+pub(crate) fn window_root(world: &mut World) -> Entity {
+    world.spawn((
+        rndr_core::Layout {
+            width: rndr_core::Size::Fill,
+            height: rndr_core::Size::Fill,
+            ..rndr_core::Layout::column()
+        },
+        rndr_ui::UiStyle {
+            background: Some(rndr_ui::Token::Canvas.into()),
+            ..rndr_ui::UiStyle::default()
+        },
+    ))
+}
+
 /// Mount `screen` under `parent` and keep it on screen.
 ///
 /// Every frame, after core has read input, the clicks, edits and checks on

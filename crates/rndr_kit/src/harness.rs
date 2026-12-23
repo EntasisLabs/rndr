@@ -6,13 +6,14 @@ use std::time::Duration;
 
 use rndr_core::{
     request_focus, try_activate, try_apply_access, AccessCommand, AccessCommandResult,
-    ActivationResult, App, Entity, Focus, Input, KeyEvent, Layout, ManualClock, Modifiers,
-    NamedKey, Rect, Size, Viewport, World,
+    ActivationResult, App, Entity, Focus, Input, KeyEvent, ManualClock, Modifiers, NamedKey, Rect,
+    Viewport, World,
 };
+use rndr_ui::desktop::{RadioHandle, SegmentedHandle};
 use rndr_ui::selection::{OptionId, SelectionHandle};
 use rndr_ui::{apply_theme_bridge, UiPlugin, UiTheme};
 
-use crate::element::Element;
+use crate::element::{Element, Look};
 use crate::outline::render;
 use crate::surface::{self, paths};
 use crate::tree::UiConsumer;
@@ -73,11 +74,7 @@ where
         world.insert_resource(Viewport::new(size.0, size.1));
         apply_theme_bridge(world, UiTheme::default());
         setup(world);
-        let root = world.spawn((Layout {
-            width: Size::Fill,
-            height: Size::Fill,
-            ..Layout::column()
-        },));
+        let root = surface::window_root(world);
         surface::mount(&mut app, root, screen);
         let mut harness = Self {
             app,
@@ -134,26 +131,50 @@ where
         }
     }
 
-    /// Open the select at `path` and pick the option labelled `label`.
+    /// Pick the option labelled `label` in the select, radio group or
+    /// segmented control at `path`, opening a select first.
     pub fn choose(&mut self, path: &str, label: &str) -> Result<(), String> {
         let root = self.find(path)?;
         let view = self.screen().view();
-        let index = match view.find(path).map(|v| &v.element) {
-            Some(Element::Select(c)) => c.labels.iter().position(|l| l == label),
-            _ => return Err(format!("`{path}` is not a select")),
+        let (look, enabled, index) = match view.find(path).map(|v| &v.element) {
+            Some(Element::Select(c)) => (
+                c.look,
+                c.enabled && c.on_change.is_some(),
+                c.labels.iter().position(|l| l == label),
+            ),
+            _ => {
+                return Err(format!(
+                    "`{path}` is not a select, radio group or segmented control"
+                ))
+            }
         };
         let Some(index) = index else {
             return Err(format!("`{path}` has no option {label:?}"));
         };
-        let world = self.app.world_mut();
-        if !request_focus(world, root) {
-            return Err(format!("`{path}` can't be opened: it is disabled"));
+        if !enabled {
+            return Err(format!("`{path}` can't be changed: it is disabled"));
         }
-        self.keys(vec![KeyEvent::named(NamedKey::Enter, Modifiers::new())]);
-        let select = SelectionHandle { root };
-        let option = select
-            .option(self.app.world(), OptionId(index as u64))
-            .ok_or_else(|| format!("`{path}` did not open"))?;
+        let id = OptionId(index as u64);
+        let option = match look {
+            Look::Popup => {
+                if !request_focus(self.app.world_mut(), root) {
+                    return Err(format!("`{path}` can't be opened"));
+                }
+                self.keys(vec![KeyEvent::named(NamedKey::Enter, Modifiers::new())]);
+                SelectionHandle { root }.option(self.app.world(), id)
+            }
+            Look::Radio => RadioHandle { root }
+                .option(self.app.world(), id)
+                .ok()
+                .flatten(),
+            Look::Segmented => SegmentedHandle { root }
+                .option(self.app.world(), id)
+                .ok()
+                .flatten(),
+        };
+        let option = option.ok_or_else(|| format!("{label:?} in `{path}` is not on screen"))?;
+        // A click focuses the option it lands on.
+        request_focus(self.app.world_mut(), option);
         match try_activate(self.app.world_mut(), option) {
             ActivationResult::Accepted => {
                 self.frame();
