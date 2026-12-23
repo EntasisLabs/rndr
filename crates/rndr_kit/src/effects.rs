@@ -177,6 +177,17 @@ impl<C: UiConsumer + ?Sized> Cx<C> {
         });
     }
 
+    /// Take keyboard focus away once the new view is on screen, so nothing
+    /// has it, such as after submitting a search. A field that had it
+    /// publishes its text first, as when focus moves. This and
+    /// [`focus`](Self::focus) share one slot: the last asked for wins.
+    pub fn unfocus(&mut self) {
+        self.asks.push(Asked {
+            key: None,
+            work: Work::Unfocus,
+        });
+    }
+
     /// Put `text` on the clipboard.
     pub fn copy(&mut self, text: impl Into<String>) {
         self.asks.push(Asked {
@@ -315,6 +326,7 @@ enum Work<A> {
     After(Duration, A),
     Cancel,
     Focus(String),
+    Unfocus,
     Copy(String),
     Paste(Box<dyn FnOnce(String) -> A>),
 }
@@ -349,8 +361,9 @@ struct Live<A> {
 pub(crate) struct Running<A> {
     live: HashMap<u64, Live<A>>,
     keys: HashMap<String, u64>,
-    /// Where focus goes once the view is synced.
-    focus: Option<String>,
+    /// Where focus goes once the view is synced: a path, or `None` for
+    /// nowhere.
+    focus: Option<Option<String>>,
 }
 
 impl<A> Default for Running<A> {
@@ -377,7 +390,11 @@ impl<A: 'static> Running<A> {
             let (guard, action) = match work {
                 Work::Cancel => continue,
                 Work::Focus(path) => {
-                    self.focus = Some(path);
+                    self.focus = Some(Some(path));
+                    continue;
+                }
+                Work::Unfocus => {
+                    self.focus = Some(None);
                     continue;
                 }
                 Work::Copy(text) => {
@@ -488,8 +505,8 @@ impl<A: 'static> Running<A> {
         out
     }
 
-    /// Where focus was asked to go, once.
-    pub(crate) fn take_focus(&mut self) -> Option<String> {
+    /// Where focus was asked to go, once: `Some(None)` is nowhere.
+    pub(crate) fn take_focus(&mut self) -> Option<Option<String>> {
         self.focus.take()
     }
 

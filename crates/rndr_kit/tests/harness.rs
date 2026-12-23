@@ -1577,6 +1577,8 @@ enum Note {
     Rename,
     Lost,
     Text,
+    Done,
+    Both,
 }
 
 impl UiConsumer for Jot {
@@ -1593,6 +1595,8 @@ impl UiConsumer for Jot {
                 rename: Button("Rename", on_press = Rename),
                 lost: Button("Lost", on_press = Lost),
                 text: Button("Text", on_press = Text),
+                done: Button("Done", on_press = Done),
+                both: Button("Both", on_press = Both),
             },
             name: if self.renaming {
                 TextField("Name", value = "", on_change = Draft)
@@ -1627,6 +1631,11 @@ impl UiConsumer for Jot {
             }
             Note::Lost => cx.focus("nowhere"),
             Note::Text => cx.focus("title"),
+            Note::Done => cx.unfocus(),
+            Note::Both => {
+                cx.focus("draft");
+                cx.unfocus();
+            }
         }
     }
 }
@@ -1789,4 +1798,15 @@ fn a_stream_that_panics_ends_and_keeps_what_it_sent() {
     ui.run("press crash\nsettle").unwrap();
     assert_eq!(ui.screen().lines, ["before"]);
     assert_eq!(ui.pending(), 0);
+}
+
+#[test]
+fn unfocus_leaves_nothing_focused_and_the_last_ask_wins() {
+    let mut ui = Harness::new(Jot::default());
+    ui.run("expect focus draft\npress tools/done").unwrap();
+    assert_eq!(ui.focused(), None);
+    ui.run("press tools/rename\nexpect focus name").unwrap();
+
+    ui.run("press tools/both").unwrap();
+    assert_eq!(ui.focused(), None, "unfocus came last");
 }
