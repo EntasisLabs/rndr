@@ -611,3 +611,141 @@ fn progress_is_heard_and_a_spinner_comes_and_goes() {
     assert!(rndr_kit::entity::<Checkout>(world, "wait").is_none());
     assert!(rndr_kit::problems::<Checkout>(world).is_empty());
 }
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Page {
+    Profile,
+    Notes,
+    About,
+}
+
+struct Account {
+    page: Page,
+    bio: String,
+    shows: usize,
+    beta: bool,
+}
+
+#[derive(Clone)]
+enum Acc {
+    Show(Page),
+    Bio(String),
+}
+
+impl UiConsumer for Account {
+    type Action = Acc;
+
+    #[view]
+    fn view(&self) -> View<Acc> {
+        Column {
+            height: Fill,
+            tabs: Tabs {
+                label: "Account",
+                selected: self.page,
+                on_select: Show,
+                profile: Tab {
+                    label: "Profile",
+                    value: Page::Profile,
+                    padding: 8,
+                    name: Text("Ada"),
+                },
+                notes: Tab {
+                    label: "Notes",
+                    value: Page::Notes,
+                    bio: TextArea("Bio", value = &self.bio, min_lines = 2, on_change = Bio),
+                },
+                about: if self.beta {
+                    Tab {
+                        label: "About",
+                        value: Page::About,
+                        version: Text("Beta"),
+                    }
+                },
+            },
+        }
+    }
+
+    fn handle(&mut self, action: Acc) {
+        match action {
+            Acc::Show(page) => {
+                self.shows += 1;
+                self.page = page;
+            }
+            Acc::Bio(bio) => self.bio = bio,
+        }
+    }
+}
+
+fn account() -> Harness<Account> {
+    let account = Account {
+        page: Page::Profile,
+        bio: String::new(),
+        shows: 0,
+        beta: false,
+    };
+    let mut ui = Harness::build(account, (360.0, 300.0), |_| {});
+    ui.frame();
+    ui
+}
+
+#[test]
+fn tabs_switch_by_press_or_by_label_and_keep_their_panels() {
+    let mut ui = account();
+    ui.run("press tabs/notes").unwrap();
+    assert_eq!(ui.screen().page, Page::Notes);
+    ui.run("choose tabs Profile").unwrap();
+    assert_eq!(ui.screen().page, Page::Profile);
+    assert_eq!(ui.screen().shows, 2);
+    let _ = ui.run("press tabs/profile");
+    assert_eq!(
+        ui.screen().shows,
+        2,
+        "the tab already shown asks for nothing"
+    );
+    let error = ui.run("choose tabs About").unwrap_err();
+    assert!(error.to_string().contains("no tab \"About\""), "{error}");
+    rndr_kit::update::<Account, _>(ui.app().world_mut(), |a| a.beta = true);
+    ui.run("choose tabs About").unwrap();
+    assert_eq!(ui.screen().page, Page::About);
+    let world = ui.app().world();
+    assert!(rndr_kit::entity::<Account>(world, "tabs/about/version").is_some());
+    assert!(rndr_kit::problems::<Account>(world).is_empty());
+}
+
+#[test]
+fn a_text_area_takes_lines_and_follows_the_app() {
+    let mut ui = account();
+    ui.run(
+        "press tabs/notes\ntype tabs/notes/bio \"Hello\"\nkey enter\ntype tabs/notes/bio \"there\"",
+    )
+    .unwrap();
+    assert_eq!(ui.screen().bio, "Hello\nthere");
+    rndr_kit::update::<Account, _>(ui.app().world_mut(), |a| a.bio = "Reset".into());
+    ui.frame();
+    ui.run("expect tabs/notes/bio value=\"Reset\"").unwrap();
+    let world = ui.app().world();
+    let field = rndr_kit::entity::<Account>(world, "tabs/notes/bio").unwrap();
+    let rect = *world.get::<rndr_core::Rect>(field).unwrap();
+    assert!(rect.h > 30.0, "two lines tall at least: {rect:?}");
+}
+
+#[test]
+fn a_text_field_shows_its_edge_and_its_focus() {
+    let mut ui = Harness::build(Notes::default(), (320.0, 240.0), |_| {});
+    let chrome = |ui: &mut Harness<Notes>| {
+        let world = ui.app().world();
+        let field = rndr_kit::entity::<Notes>(world, "draft").unwrap();
+        let border = *world.get::<rndr_core::Border>(field).unwrap();
+        (border, world.get::<rndr_core::Color>(field).copied())
+    };
+    let (rest, fill) = chrome(&mut ui);
+    assert_eq!(rest.width, 1.0);
+    assert!(
+        fill.is_some_and(|c| c.a > 0.0 && c.a < 0.2),
+        "a faint fill: {fill:?}"
+    );
+    ui.run("type draft \"x\"").unwrap();
+    let (focused, _) = chrome(&mut ui);
+    assert_eq!(focused.width, 2.0, "the focus colour, thicker");
+    assert_ne!(focused.color, rest.color);
+}

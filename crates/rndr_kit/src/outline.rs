@@ -131,6 +131,40 @@ impl<Action> View<Action> {
                 flag(out, "on_change", c.on_change.is_some());
             }
             Element::Divider => out.push_str("Divider"),
+            Element::TextArea(a) => {
+                put(out, format_args!("TextArea {:?}", a.label));
+                if let Some(value) = &a.value {
+                    put(out, format_args!(" value={value:?}"));
+                }
+                if !a.placeholder.is_empty() {
+                    put(out, format_args!(" placeholder={:?}", a.placeholder));
+                }
+                if (a.min_lines, a.max_lines) != (3, 8) {
+                    put(
+                        out,
+                        format_args!(" lines={}..={}", a.min_lines, a.max_lines),
+                    );
+                }
+                flag(out, "on_change", a.on_change.is_some());
+            }
+            Element::Tabs(t) => {
+                put(out, format_args!("Tabs {:?}", t.label));
+                if let Some(i) = t.selected {
+                    put(out, format_args!(" selected={i}"));
+                }
+                flag(out, "disabled", !t.enabled);
+                flag(out, "on_select", t.on_select.is_some());
+                flag(out, "invalid", !t.valid);
+            }
+            Element::Tab(t) => {
+                put(out, format_args!("Tab {:?}", t.label));
+                number(out, "gap", (t.stack.gap != 0.0).then_some(t.stack.gap));
+                number(
+                    out,
+                    "padding",
+                    (t.stack.padding != 0.0).then_some(t.stack.padding),
+                );
+            }
             Element::Progress(p) => match p.value {
                 Some(v) => put(out, format_args!("Progress {:?} value={v}", p.label)),
                 None => put(out, format_args!("Progress {:?} busy", p.label)),

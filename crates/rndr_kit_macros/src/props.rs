@@ -34,8 +34,19 @@ pub struct Element {
     pub bare: bool,
     /// Its value type, after the action, is left for Rust to infer.
     pub infer: bool,
-    /// A container whose one child is a keyed `for`.
-    pub rows_only: bool,
+    /// What a container's children may be.
+    pub holds: Holds,
+}
+
+/// What a container's children may be.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Holds {
+    /// Any element, `if`, `match` or keyed `for`.
+    Any,
+    /// One keyed `for`.
+    Rows,
+    /// `Tab { .. }`, maybe under `if`.
+    Tabs,
 }
 
 const STACK: Props = &[
@@ -56,7 +67,7 @@ pub const ELEMENTS: &[Element] = &[
         sends: true,
         bare: false,
         infer: false,
-        rows_only: false,
+        holds: Holds::Any,
     },
     Element {
         name: "Row",
@@ -65,7 +76,7 @@ pub const ELEMENTS: &[Element] = &[
         sends: true,
         bare: false,
         infer: false,
-        rows_only: false,
+        holds: Holds::Any,
     },
     Element {
         name: "Scroll",
@@ -74,7 +85,7 @@ pub const ELEMENTS: &[Element] = &[
         sends: true,
         bare: false,
         infer: false,
-        rows_only: false,
+        holds: Holds::Any,
     },
     Element {
         name: "Text",
@@ -83,7 +94,7 @@ pub const ELEMENTS: &[Element] = &[
         sends: false,
         bare: false,
         infer: false,
-        rows_only: false,
+        holds: Holds::Any,
     },
     Element {
         name: "Button",
@@ -96,7 +107,7 @@ pub const ELEMENTS: &[Element] = &[
         sends: true,
         bare: false,
         infer: false,
-        rows_only: false,
+        holds: Holds::Any,
     },
     Element {
         name: "TextField",
@@ -110,7 +121,7 @@ pub const ELEMENTS: &[Element] = &[
         sends: true,
         bare: false,
         infer: false,
-        rows_only: false,
+        holds: Holds::Any,
     },
     Element {
         name: "Checkbox",
@@ -123,7 +134,7 @@ pub const ELEMENTS: &[Element] = &[
         sends: true,
         bare: false,
         infer: false,
-        rows_only: false,
+        holds: Holds::Any,
     },
     Element {
         name: "Switch",
@@ -136,7 +147,7 @@ pub const ELEMENTS: &[Element] = &[
         sends: true,
         bare: false,
         infer: false,
-        rows_only: false,
+        holds: Holds::Any,
     },
     Element {
         name: "Slider",
@@ -152,7 +163,7 @@ pub const ELEMENTS: &[Element] = &[
         sends: true,
         bare: false,
         infer: false,
-        rows_only: false,
+        holds: Holds::Any,
     },
     Element {
         name: "Select",
@@ -166,7 +177,7 @@ pub const ELEMENTS: &[Element] = &[
         sends: true,
         bare: false,
         infer: true,
-        rows_only: false,
+        holds: Holds::Any,
     },
     Element {
         name: "Radio",
@@ -180,7 +191,7 @@ pub const ELEMENTS: &[Element] = &[
         sends: true,
         bare: false,
         infer: true,
-        rows_only: false,
+        holds: Holds::Any,
     },
     Element {
         name: "Segmented",
@@ -194,7 +205,7 @@ pub const ELEMENTS: &[Element] = &[
         sends: true,
         bare: false,
         infer: true,
-        rows_only: false,
+        holds: Holds::Any,
     },
     Element {
         name: "Progress",
@@ -203,7 +214,7 @@ pub const ELEMENTS: &[Element] = &[
         sends: false,
         bare: false,
         infer: false,
-        rows_only: false,
+        holds: Holds::Any,
     },
     Element {
         name: "Spinner",
@@ -212,7 +223,7 @@ pub const ELEMENTS: &[Element] = &[
         sends: false,
         bare: false,
         infer: false,
-        rows_only: false,
+        holds: Holds::Any,
     },
     Element {
         name: "Image",
@@ -226,7 +237,7 @@ pub const ELEMENTS: &[Element] = &[
         sends: false,
         bare: false,
         infer: false,
-        rows_only: false,
+        holds: Holds::Any,
     },
     Element {
         name: "List",
@@ -244,7 +255,50 @@ pub const ELEMENTS: &[Element] = &[
         sends: true,
         bare: false,
         infer: false,
-        rows_only: true,
+        holds: Holds::Rows,
+    },
+    Element {
+        name: "TextArea",
+        first: Some("label"),
+        props: &[
+            ("value", Kind::Text),
+            ("placeholder", Kind::Text),
+            ("min_lines", Kind::Number),
+            ("max_lines", Kind::Number),
+            ("on_change", Kind::Send),
+        ],
+        sends: true,
+        bare: false,
+        infer: false,
+        holds: Holds::Any,
+    },
+    Element {
+        name: "Tabs",
+        first: None,
+        props: &[
+            ("label", Kind::Text),
+            ("selected", Kind::Plain),
+            ("enabled", Kind::Plain),
+            ("on_select", Kind::Send),
+        ],
+        sends: true,
+        bare: false,
+        infer: true,
+        holds: Holds::Tabs,
+    },
+    Element {
+        name: "Tab",
+        first: None,
+        props: &[
+            ("label", Kind::Text),
+            ("value", Kind::Plain),
+            ("gap", Kind::Number),
+            ("padding", Kind::Number),
+        ],
+        sends: true,
+        bare: false,
+        infer: false,
+        holds: Holds::Any,
     },
     Element {
         name: "Divider",
@@ -253,7 +307,7 @@ pub const ELEMENTS: &[Element] = &[
         sends: false,
         bare: true,
         infer: false,
-        rows_only: false,
+        holds: Holds::Any,
     },
     Element {
         name: "Spacer",
@@ -262,7 +316,7 @@ pub const ELEMENTS: &[Element] = &[
         sends: false,
         bare: true,
         infer: false,
-        rows_only: false,
+        holds: Holds::Any,
     },
 ];
 
@@ -278,6 +332,7 @@ pub const STYLE: Props = &[
 /// Names people bring from other toolkits.
 const ALIASES: &[(&str, &str)] = &[
     ("on_click", "on_press"),
+    ("on_change", "on_select"),
     ("on_tap", "on_press"),
     ("on_input", "on_change"),
     ("on_toggle", "on_change"),

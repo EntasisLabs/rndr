@@ -31,6 +31,9 @@ pub(crate) enum Element<Action> {
     List(List<Action>),
     Progress(Progress),
     Spinner(Spinner),
+    TextArea(TextArea<Action>),
+    Tabs(TabsNode<Action>),
+    Tab(TabBody<Action>),
 }
 
 impl<Action> Element<Action> {
@@ -38,6 +41,8 @@ impl<Action> Element<Action> {
         match self {
             Self::Column(s) | Self::Row(s) | Self::Scroll(s) => Some(&s.slots),
             Self::List(l) => Some(&l.slots),
+            Self::Tabs(t) => Some(&t.slots),
+            Self::Tab(t) => Some(&t.stack.slots),
             _ => None,
         }
     }
@@ -673,6 +678,288 @@ impl<Action> IntoView<Action> for Spinner {
     fn into_view(self) -> View<Action> {
         View::new(Element::Spinner(self))
     }
+}
+
+/// Text over several lines: notes, descriptions, messages. Enter starts a
+/// new line. It is `min_lines` tall, grows with its text to `max_lines`,
+/// then scrolls.
+///
+/// ```
+/// # use rndr_kit::{view, View};
+/// #[derive(Clone)]
+/// enum Act { Note(String) }
+///
+/// #[view]
+/// fn notes(text: &str) -> View<Act> {
+///     TextArea("Notes", value = text, placeholder = "Anything to add?", on_change = Note)
+/// }
+/// assert!(matches!(notes("").input("", "Hi"), Some(Act::Note(t)) if t == "Hi"));
+/// ```
+#[derive(Clone)]
+pub struct TextArea<Action> {
+    pub(crate) label: String,
+    pub(crate) value: Option<String>,
+    pub(crate) placeholder: String,
+    pub(crate) min_lines: u32,
+    pub(crate) max_lines: u32,
+    pub(crate) on_change: Option<Send<String, Action>>,
+}
+impl<Action> TextArea<Action> {
+    /// An empty area three lines tall, growing to eight. The label is its
+    /// accessible name.
+    pub fn new(label: impl IntoText) -> Self {
+        Self {
+            label: label.into_text(),
+            value: None,
+            placeholder: String::new(),
+            min_lines: 3,
+            max_lines: 8,
+            on_change: None,
+        }
+    }
+    /// The text the app has accepted; see [`TextField::value`].
+    pub fn value(mut self, value: impl IntoText) -> Self {
+        self.value = Some(value.into_text());
+        self
+    }
+    /// Shown while the area is empty.
+    pub fn placeholder(mut self, text: impl IntoText) -> Self {
+        self.placeholder = text.into_text();
+        self
+    }
+    /// Its height while short, in lines.
+    pub fn min_lines(mut self, lines: f32) -> Self {
+        self.min_lines = lines.max(1.0) as u32;
+        self
+    }
+    /// The lines it grows to before it scrolls.
+    pub fn max_lines(mut self, lines: f32) -> Self {
+        self.max_lines = lines.max(1.0) as u32;
+        self
+    }
+    /// Sent with the new text after each edit.
+    pub fn on_change(mut self, send: impl Fn(String) -> Action + 'static) -> Self {
+        self.on_change = Some(Rc::new(send));
+        self
+    }
+}
+impl<Action> IntoView<Action> for TextArea<Action> {
+    fn into_view(self) -> View<Action> {
+        View::new(Element::TextArea(self))
+    }
+}
+
+/// Panels under a row of tabs, one shown at a time. Each child is a
+/// [`Tab`] with a label and a value; `selected` and `on_select` speak in
+/// those values, like a [`Select`]. It fills the height it is given.
+///
+/// ```
+/// # use rndr_kit::{view, View};
+/// #[derive(Clone, Copy, PartialEq)]
+/// enum Page { General, About }
+/// #[derive(Clone)]
+/// enum Act { Show(Page) }
+///
+/// #[view]
+/// fn pages(now: Page) -> View<Act> {
+///     Tabs {
+///         selected: now,
+///         on_select: Show,
+///         general: Tab { label: "General", value: Page::General, hello: Text("Hello") },
+///         about: Tab { label: "About", value: Page::About, version: Text("1.0") },
+///     }
+/// }
+/// assert!(matches!(pages(Page::General).choose("", "About"), Some(Act::Show(Page::About))));
+/// ```
+pub struct Tabs<Action, T> {
+    label: String,
+    selected: Option<T>,
+    enabled: bool,
+    on_select: Option<Send<T, Action>>,
+    slots: Vec<Slot<Action>>,
+}
+impl<Action, T> Default for Tabs<Action, T> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl<Action, T> Tabs<Action, T> {
+    /// No tabs yet, named "Tabs" for assistive tech.
+    pub fn new() -> Self {
+        Self {
+            label: "Tabs".into(),
+            selected: None,
+            enabled: true,
+            on_select: None,
+            slots: Vec::new(),
+        }
+    }
+    /// The name assistive tech gives the row of tabs.
+    pub fn label(mut self, label: impl IntoText) -> Self {
+        self.label = label.into_text();
+        self
+    }
+    /// The value of the tab the app shows. Another value shows the first tab.
+    pub fn selected(mut self, value: impl Into<Option<T>>) -> Self {
+        self.selected = value.into();
+        self
+    }
+    /// Disabled tabs can't be focused or switched.
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+    /// Sent with the value of the tab the user picked.
+    pub fn on_select(mut self, send: impl Fn(T) -> Action + 'static) -> Self {
+        self.on_select = Some(Rc::new(send));
+        self
+    }
+    /// Append a [`Tab`] under a name that is unique in these tabs.
+    pub fn child(mut self, name: &'static str, view: impl IntoView<Action>) -> Self {
+        let content = Content::One(Box::new(view.into_view()));
+        self.slots.push(Slot { name, content });
+        self
+    }
+    /// Append a [`Tab`] when there is one.
+    pub fn maybe(self, name: &'static str, view: Option<View<Action>>) -> Self {
+        match view {
+            Some(view) => self.child(name, view),
+            None => self,
+        }
+    }
+}
+impl<Action: 'static, T: Clone + PartialEq + 'static> IntoView<Action> for Tabs<Action, T> {
+    fn into_view(self) -> View<Action> {
+        let mut values = Vec::new();
+        let mut valid = !self.slots.is_empty();
+        for slot in &self.slots {
+            let value = match &slot.content {
+                Content::One(view) => match &view.element {
+                    Element::Tab(tab) => tab.value.as_ref().and_then(|v| v.downcast_ref::<T>()),
+                    _ => None,
+                },
+                Content::Rows(_) => None,
+            };
+            valid &= value.is_some();
+            values.push(value.cloned());
+        }
+        let selected = self
+            .selected
+            .and_then(|now| values.iter().position(|v| v.as_ref() == Some(&now)));
+        let on_select = self.on_select.map(|send| -> Send<usize, Option<Action>> {
+            Rc::new(move |index| values.get(index).cloned().flatten().map(&*send))
+        });
+        View::new(Element::Tabs(TabsNode {
+            label: self.label,
+            selected,
+            enabled: self.enabled,
+            on_select,
+            valid,
+            slots: self.slots,
+        }))
+    }
+}
+
+/// [`Tabs`] once their values are put away: tabs by place.
+#[derive(Clone)]
+pub(crate) struct TabsNode<Action> {
+    pub label: String,
+    pub selected: Option<usize>,
+    pub enabled: bool,
+    pub on_select: Option<Send<usize, Option<Action>>>,
+    /// Every child is a [`Tab`] whose value has the tabs' type.
+    pub valid: bool,
+    pub slots: Vec<Slot<Action>>,
+}
+
+/// One tab of [`Tabs`]: its label, its value, and what its panel shows,
+/// top to bottom.
+pub struct Tab<Action> {
+    label: String,
+    value: Option<Rc<dyn std::any::Any>>,
+    stack: Stack<Action>,
+}
+impl<Action> Default for Tab<Action> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl<Action> Tab<Action> {
+    /// A tab with no label or value yet.
+    pub fn new() -> Self {
+        Self {
+            label: String::new(),
+            value: None,
+            stack: Stack {
+                gap: 0.0,     // design-lint: No spacing until the app sets a prop.
+                padding: 0.0, // design-lint: No spacing until the app sets a prop.
+                align: Items::default(),
+                justify: Justify::default(),
+                width: Size::Fill,
+                height: Size::Hug,
+                style: crate::style::Style::new(),
+                slots: Vec::new(),
+            },
+        }
+    }
+    /// What the tab says.
+    pub fn label(mut self, label: impl IntoText) -> Self {
+        self.label = label.into_text();
+        self
+    }
+    /// What [`Tabs`] selects it by: the same type as theirs.
+    pub fn value<T: 'static>(mut self, value: T) -> Self {
+        self.value = Some(Rc::new(value));
+        self
+    }
+    /// Space between children, in points.
+    pub fn gap(mut self, points: f32) -> Self {
+        self.stack.gap = points;
+        self
+    }
+    /// Space inside the panel's edges, in points.
+    pub fn padding(mut self, points: f32) -> Self {
+        self.stack.padding = points;
+        self
+    }
+    /// Append a child under a name that is unique in this tab.
+    pub fn child(mut self, name: &'static str, view: impl IntoView<Action>) -> Self {
+        let content = Content::One(Box::new(view.into_view()));
+        self.stack.slots.push(Slot { name, content });
+        self
+    }
+    /// Append a child when there is one.
+    pub fn maybe(self, name: &'static str, view: Option<View<Action>>) -> Self {
+        match view {
+            Some(view) => self.child(name, view),
+            None => self,
+        }
+    }
+    /// Append keyed rows.
+    pub fn rows(mut self, name: &'static str, rows: Rows<Action>) -> Self {
+        self.stack.slots.push(Slot {
+            name,
+            content: Content::Rows(rows),
+        });
+        self
+    }
+}
+impl<Action> IntoView<Action> for Tab<Action> {
+    fn into_view(self) -> View<Action> {
+        View::new(Element::Tab(TabBody {
+            label: self.label,
+            value: self.value,
+            stack: self.stack,
+        }))
+    }
+}
+
+/// A [`Tab`] as a view.
+#[derive(Clone)]
+pub(crate) struct TabBody<Action> {
+    pub label: String,
+    pub value: Option<Rc<dyn std::any::Any>>,
+    pub stack: Stack<Action>,
 }
 
 /// How a [`Choice`] is shown.
