@@ -472,6 +472,14 @@ pub(crate) fn pending<C: UiConsumer + 'static>(world: &World) -> usize {
 }
 
 /// Whether the mounted screen has a spawned task or stream still out.
+pub(crate) fn asked_file<C: UiConsumer + 'static>(world: &World) -> bool {
+    world
+        .local::<Option<Surface<C>>>()
+        .and_then(Option::as_ref)
+        .is_some_and(|surface| surface.running.asked_file())
+}
+
+/// Whether the mounted screen has a spawned task or stream still out.
 pub(crate) fn working<C: UiConsumer + 'static>(world: &World) -> bool {
     world
         .local::<Option<Surface<C>>>()

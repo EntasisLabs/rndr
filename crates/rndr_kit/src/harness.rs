@@ -1,13 +1,14 @@
 //! Drive a screen without a window: through core's own input, on a clock
 //! that moves 16 ms a frame, so every run is the same.
 
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
 use rndr_core::{
     request_focus, try_activate, try_apply_access, AccessCommand, AccessCommandResult,
-    ActivationResult, App, Entity, Focus, Input, KeyEvent, ManualClock, Modifiers, NamedKey, Rect,
-    Viewport, World,
+    ActivationResult, App, Entity, FileDialog, Focus, Input, KeyEvent, ManualClock, Modifiers,
+    NamedKey, Rect, Viewport, World,
 };
 use rndr_ui::desktop::{RadioHandle, SegmentedHandle};
 use rndr_ui::menu::MenuHandle;
@@ -174,6 +175,12 @@ where
             if self.pending() == 0 {
                 return Ok(());
             }
+            if surface::asked_file::<C>(self.app.world()) {
+                // Nothing but an answer comes back from a dialog.
+                return Err(
+                    "a file dialog is waiting: answer it with `file PATH` or `file cancel`".into(),
+                );
+            }
             if surface::working::<C>(self.app.world()) {
                 std::thread::sleep(std::time::Duration::from_millis(1));
             }
@@ -183,6 +190,20 @@ where
             "{} asks were still pending after 60 s",
             self.pending()
         ))
+    }
+
+    /// Answer the file dialog the screen asked for with
+    /// [`Cx::pick_file`](crate::Cx::pick_file): with `path`, as if the user
+    /// chose it, or with `None`, as if they cancelled. Returns the dialog
+    /// that was asked for, to check its kind, title and filters.
+    pub fn choose_file(&mut self, path: Option<&Path>) -> Result<FileDialog, String> {
+        let world = self.app.world_mut();
+        let dialog = rndr_core::take_file_dialog(world)
+            .ok_or("no file dialog was asked for, or it was answered already")?;
+        let path = path.map(Path::to_path_buf);
+        rndr_core::send(world, rndr_core::FileChosen { path });
+        self.frame();
+        Ok(dialog)
     }
 
     /// Click the button, checkbox or switch at `path`.
@@ -577,6 +598,7 @@ where
     /// | `key COMBO` | `enter`, `escape`, `tab`, `shift+tab`, `left`, `mod+s`, `shift+f10`, … |
     /// | `wait MS` | Lets time pass, such as for a fade |
     /// | `settle` | Runs until what `handle` asked for has come back |
+    /// | `file PATH` / `file cancel` | Answers the open or save dialog the screen asked for |
     /// | `clipboard TEXT` | Puts text on the clipboard |
     /// | `expect clipboard TEXT` | Fails unless the clipboard holds TEXT |
     /// | `expect focus PATH` | Fails unless PATH has keyboard focus |
@@ -632,6 +654,11 @@ where
                     Err(_) => Err(format!("`{rest}` is not a number of milliseconds")),
                 },
                 "settle" => self.settle(),
+                "file" => match unquote(rest) {
+                    "" => Err("write `file PATH` or `file cancel`".into()),
+                    "cancel" => self.choose_file(None).map(drop),
+                    path => self.choose_file(Some(Path::new(path))).map(drop),
+                },
                 "clipboard" => {
                     self.set_clipboard(unquote(rest));
                     Ok(())

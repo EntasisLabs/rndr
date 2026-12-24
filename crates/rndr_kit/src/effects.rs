@@ -1,6 +1,6 @@
 //! What [`handle`](crate::UiConsumer::handle) asks for besides changing
 //! state: work off the UI thread, streams of actions from it, actions that
-//! arrive later, focus and the clipboard.
+//! arrive later, focus, the clipboard and open and save dialogs.
 //!
 //! The asks are made on a [`Cx`] and carried out once `handle` returns.
 //! What they produce comes back to `handle` as an action, on the UI thread,
@@ -25,8 +25,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use std::path::PathBuf;
+
 use rndr_core::{
-    events, feed, Clipboard, Event, Feed, FeedConfig, FeedError, TaskHandle, TimerHandle, World,
+    events, feed, Clipboard, Event, Feed, FeedConfig, FeedError, FileChosen, FileDialog,
+    TaskHandle, TimerHandle, World,
 };
 
 use crate::UiConsumer;
@@ -217,6 +220,57 @@ impl<C: UiConsumer + ?Sized> Cx<C> {
         });
     }
 
+    /// Show the platform's open or save dialog, and send the path the user
+    /// chose to `handle` as `make(path)`. Cancelling sends nothing.
+    ///
+    /// One dialog shows at a time: asking again before the first is
+    /// answered replaces it, and only the second is sent. The native dialog
+    /// needs the `dialog` feature; without it nothing shows, and only
+    /// [`Harness::choose_file`](crate::Harness::choose_file) answers.
+    ///
+    /// ```
+    /// use std::path::PathBuf;
+    /// use rndr_kit::{Cx, FileDialog, FileFilter, UiConsumer, View};
+    /// # use rndr_kit::view;
+    ///
+    /// #[derive(Default)]
+    /// struct Viewer {
+    ///     file: Option<PathBuf>,
+    /// }
+    ///
+    /// #[derive(Clone)]
+    /// enum Act {
+    ///     Open,
+    ///     Opened(PathBuf),
+    /// }
+    ///
+    /// impl UiConsumer for Viewer {
+    ///     type Action = Act;
+    /// #   #[view]
+    /// #   fn view(&self) -> View<Act> { Button("Open…", on_press = Open) }
+    ///
+    ///     fn handle(&mut self, action: Act, cx: &mut Cx<Self>) {
+    ///         match action {
+    ///             Act::Open => {
+    ///                 let images = FileFilter::new("Images", ["png", "jpg"]);
+    ///                 cx.pick_file(FileDialog::open().filter(images), Act::Opened);
+    ///             }
+    ///             Act::Opened(path) => self.file = Some(path),
+    ///         }
+    ///     }
+    /// }
+    /// ```
+    pub fn pick_file(
+        &mut self,
+        dialog: FileDialog,
+        make: impl FnOnce(PathBuf) -> C::Action + 'static,
+    ) {
+        self.asks.push(Asked {
+            key: None,
+            work: Work::File(dialog, Box::new(make)),
+        });
+    }
+
     /// Whether nothing has been asked for.
     pub fn is_empty(&self) -> bool {
         self.asks.is_empty()
@@ -341,7 +395,15 @@ enum Work<A> {
     Unfocus,
     Copy(String),
     Paste(Box<dyn FnOnce(String) -> A>),
+    File(FileDialog, MakeFromPath<A>),
 }
+
+/// What makes a dialog's answer into an action.
+type MakeFromPath<A> = Box<dyn FnOnce(PathBuf) -> A>;
+
+/// Which ask the dialog on screen answers. Core shows one at a time, so
+/// the last ask, from any screen, is the one answered.
+struct Asker(u64);
 
 /// What a spawned task or a delay produced. One event type for every
 /// screen; each screen takes only its own ids.
@@ -376,6 +438,8 @@ pub(crate) struct Running<A> {
     /// Where focus goes once the view is synced: a path, or `None` for
     /// nowhere.
     focus: Option<Option<String>>,
+    /// The file dialog this screen asked for, by its ask's id.
+    file: Option<(u64, MakeFromPath<A>)>,
 }
 
 impl<A> Default for Running<A> {
@@ -384,6 +448,7 @@ impl<A> Default for Running<A> {
             live: HashMap::new(),
             keys: HashMap::new(),
             focus: None,
+            file: None,
         }
     }
 }
@@ -411,6 +476,12 @@ impl<A: 'static> Running<A> {
                 }
                 Work::Copy(text) => {
                     copy(world, text);
+                    continue;
+                }
+                Work::File(dialog, make) => {
+                    rndr_core::request_file_dialog(world, dialog);
+                    world.insert_local(Asker(id));
+                    self.file = Some((id, make));
                     continue;
                 }
                 Work::Paste(make) => {
@@ -490,6 +561,16 @@ impl<A: 'static> Running<A> {
             };
             out.push((done.id, action));
         }
+        // A dialog's answer, when it is to this screen's last ask.
+        let ours = |id| world.local::<Asker>().is_some_and(|a| a.0 == id);
+        for chosen in events::<FileChosen>(world) {
+            let Some((id, make)) = self.file.take_if(|(id, _)| ours(*id)) else {
+                continue;
+            };
+            if let Some(path) = chosen.path.clone() {
+                out.push((id, make(path)));
+            }
+        }
         out.sort_by_key(|(id, _)| *id);
         let mut out: Vec<A> = out.into_iter().map(|(_, action)| action).collect();
         // Streams after, each in the order it sent.
@@ -526,7 +607,12 @@ impl<A: 'static> Running<A> {
 
     /// How many asks have not come back.
     pub(crate) fn pending(&self) -> usize {
-        self.live.len()
+        self.live.len() + usize::from(self.file.is_some())
+    }
+
+    /// Whether a file dialog this screen asked for is still unanswered.
+    pub(crate) fn asked_file(&self) -> bool {
+        self.file.is_some()
     }
 
     /// Whether a spawned task or a stream is still out: work that may be

@@ -19,6 +19,8 @@ desktop = ["dep:rndr_render", "dep:rndr_paint"]
 # IO, timers and `tokio::spawn` work there. The app's own multi-threaded
 # runtime is used when one is current; otherwise the kit starts one.
 tokio = ["dep:tokio"]
+# The platform's open and save dialogs for `Cx::pick_file`. Off by default.
+dialog = ["desktop", "rndr_render/dialog"]
 
 [dependencies]
 rndr_core = { workspace = true }

@@ -23,6 +23,7 @@ usage: APP [--tree] [--script FILE|-] [--snap FILE.png] [--dark]
                      key COMBO          enter, escape, tab, shift+tab, left, mod+s, ...
                      wait MS            let time pass
                      settle             until background work is done
+                     file PATH          answer an open or save dialog (file cancel)
                      clipboard TEXT     put text on the clipboard
                      tree               print what is on screen
                      expect PATH [TEXT] fail unless PATH is there and shows TEXT
