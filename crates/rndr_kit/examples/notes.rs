@@ -62,28 +62,52 @@ impl UiConsumer for Notes {
 
     #[view]
     fn view(&self) -> View<Act> {
-        Row {
+        let open = self.shown().into_iter().find(|n| Some(n.id) == self.open);
+        let trashable = open.filter(|n| !n.trashed).map(|n| n.id);
+        Column {
             height: Fill,
-            nav: Sidebar {
-                title: "Notes",
-                selected: self.place,
-                on_select: Go,
-                all: SidebarItem("All notes", value = Place::All, icon = File),
-                starred: SidebarItem("Starred", value = Place::Starred, icon = Star),
-                tags: SidebarSection {
-                    title: "Tags",
-                    list: for (i, tag) in self.tags.iter().enumerate() {
-                        SidebarItem(tag, key = i, value = Place::Tag(i), icon = Tag)
-                    },
+            menus: MenuBar {
+                file: Menu {
+                    label: "File",
+                    new: MenuItem("New note", keys = "Mod+N", on_pick = New),
+                    line: Divider,
+                    trash: MenuItem(
+                        "Move to Trash",
+                        keys = "Mod+Backspace",
+                        enabled = trashable.is_some(),
+                        on_pick = Trash(trashable.unwrap_or_default()),
+                    ),
                 },
-                trash: SidebarItem("Trash", value = Place::Trash, icon = Trash2, pinned = true),
+                go: Menu {
+                    label: "Go",
+                    all: MenuItem("All notes", keys = "Mod+1", on_pick = Go(Place::All)),
+                    starred: MenuItem("Starred", keys = "Mod+2", on_pick = Go(Place::Starred)),
+                    trash: MenuItem("Trash", keys = "Mod+3", on_pick = Go(Place::Trash)),
+                },
             },
-            body: Split {
-                ratio: self.share,
-                min: 200,
-                on_resize: Resize,
-                list: self.list(),
-                note: self.note(),
+            main: Row {
+                height: Fill,
+                nav: Sidebar {
+                    title: "Notes",
+                    selected: self.place,
+                    on_select: Go,
+                    all: SidebarItem("All notes", value = Place::All, icon = File),
+                    starred: SidebarItem("Starred", value = Place::Starred, icon = Star),
+                    tags: SidebarSection {
+                        title: "Tags",
+                        list: for (i, tag) in self.tags.iter().enumerate() {
+                            SidebarItem(tag, key = i, value = Place::Tag(i), icon = Tag)
+                        },
+                    },
+                    trash: SidebarItem("Trash", value = Place::Trash, icon = Trash2, pinned = true),
+                },
+                body: Split {
+                    ratio: self.share,
+                    min: 200,
+                    on_resize: Resize,
+                    list: self.list(),
+                    note: self.note(),
+                },
             },
         }
     }
@@ -169,7 +193,7 @@ impl Notes {
                 align: Center,
                 title: Text(self.place_name(), role = Title),
                 push: Spacer,
-                new: Button("New note", keys = "Mod+N", on_press = New),
+                new: Button("New note", on_press = New),
             },
             notes: List {
                 label: "Notes",

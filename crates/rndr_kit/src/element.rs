@@ -56,6 +56,7 @@ pub(crate) enum Element<Action> {
     SidebarSection(SidebarSection<Action>),
     SidebarItem(SidebarItem),
     Split(Split<Action>),
+    MenuBar(MenuBar<Action>),
 }
 
 impl<Action> Element<Action> {
@@ -75,6 +76,7 @@ impl<Action> Element<Action> {
             Self::Sidebar(s) => Some(&s.slots),
             Self::SidebarSection(s) => Some(&s.slots),
             Self::Split(s) => Some(&s.slots),
+            Self::MenuBar(b) => Some(&b.slots),
             _ => None,
         }
     }
@@ -1837,6 +1839,8 @@ pub struct Menu<Action> {
     pub(crate) enabled: bool,
     pub(crate) tooltip: Option<String>,
     pub(crate) slots: Vec<Slot<Action>>,
+    /// A drawn menu bar's: a quiet button, like the bar's other menus.
+    pub(crate) quiet: bool,
 }
 impl<Action> Default for Menu<Action> {
     fn default() -> Self {
@@ -1851,6 +1855,7 @@ impl<Action> Menu<Action> {
             enabled: true,
             tooltip: None,
             slots: Vec::new(),
+            quiet: false,
         }
     }
     /// The button's text, and the submenu row's in a menu.
@@ -1893,6 +1898,69 @@ impl<Action> Menu<Action> {
 impl<Action> IntoView<Action> for Menu<Action> {
     fn into_view(self) -> View<Action> {
         View::new(Element::Menu(self))
+    }
+}
+
+/// The app's menu bar: a [`Menu`] for each of File, Edit, View and so on.
+/// On macOS and Windows it is the window's native menu bar, and takes no
+/// room in the view; on Linux, which has none, the menus are a row of
+/// quiet buttons where the bar is. Items' `keys` work on every platform,
+/// and the native bar shows them beside the items.
+///
+/// ```
+/// # use rndr_kit::{view, View};
+/// #[derive(Clone)]
+/// enum Act { New, Quit, Zoom(bool) }
+///
+/// #[view]
+/// fn menus(zoomed: bool) -> View<Act> {
+///     MenuBar {
+///         file: Menu {
+///             label: "File",
+///             new: MenuItem("New", keys = "Mod+N", on_pick = New),
+///             line: Divider,
+///             quit: MenuItem("Quit", keys = "Mod+Q", on_pick = Quit),
+///         },
+///         view: Menu {
+///             label: "View",
+///             zoom: MenuItem("Zoom", checked = zoomed, on_pick = Zoom(!zoomed)),
+///         },
+///     }
+/// }
+/// assert!(matches!(menus(false).press("file/new"), Some(Act::New)));
+/// assert!(matches!(menus(false).shortcut("Mod+Q"), Some(Act::Quit)));
+/// ```
+#[derive(Clone)]
+pub struct MenuBar<Action> {
+    pub(crate) slots: Vec<Slot<Action>>,
+}
+impl<Action> Default for MenuBar<Action> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl<Action> MenuBar<Action> {
+    /// A bar with no menus yet.
+    pub fn new() -> Self {
+        Self { slots: Vec::new() }
+    }
+    /// Append a [`Menu`] under a name that is unique in this bar.
+    pub fn child(mut self, name: &'static str, view: impl IntoView<Action>) -> Self {
+        let content = Content::One(Box::new(view.into_view()));
+        self.slots.push(Slot { name, content });
+        self
+    }
+    /// Append a menu when there is one.
+    pub fn maybe(self, name: &'static str, view: Option<View<Action>>) -> Self {
+        match view {
+            Some(view) => self.child(name, view),
+            None => self,
+        }
+    }
+}
+impl<Action> IntoView<Action> for MenuBar<Action> {
+    fn into_view(self) -> View<Action> {
+        View::new(Element::MenuBar(self))
     }
 }
 

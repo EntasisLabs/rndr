@@ -287,6 +287,7 @@ impl<Action> View<Action> {
                 }
                 flag(out, "pinned", i.pinned);
             }
+            Element::MenuBar(_) => out.push_str("MenuBar"),
             Element::Split(s) => {
                 put(out, format_args!("Split {:?} ratio={}", s.label, s.ratio));
                 flag(out, "vertical", s.vertical);

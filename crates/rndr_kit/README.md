@@ -94,7 +94,7 @@ cargo run -p rndr_kit --example inbox      # 10,000 streamed rows, menus, a page
 cargo run -p rndr_kit --example account    # tabs, a growing text area, a number field
 cargo run -p rndr_kit --example signup     # a form that checks itself when it is sent
 cargo run -p rndr_kit --example people     # a table the app sorts
-cargo run -p rndr_kit --example notes      # a sidebar beside a split
+cargo run -p rndr_kit --example notes      # a menu bar, and a sidebar beside a split
 cargo run -p rndr_kit --features tokio --example ticker  # live prices over tokio::net
 ```
 
@@ -171,6 +171,7 @@ thing.
 | `Pages` / `Page` | — | `on_back`; `pages: for .. { Page { key: .., .. } }` / `title`, `gap`, `padding`; children |
 | `Dialog` | — | `title`, `on_close`, `gap`; children |
 | `Toast` | message | `undo`, `seconds`, `on_undo`, `on_close` |
+| `MenuBar` | — | holds `Menu`s: the native bar on macOS and Windows, a row of menus on Linux |
 | `Menu` | — | `label`, `enabled`, `tooltip`; holds `MenuItem`, `Divider`, `Text` headings and nested `Menu`s |
 | `ContextMenu` | — | `enabled`; goes in the container it opens on; holds what a `Menu` holds |
 | `MenuItem` | label | `on_pick`, `keys`, `shortcut`, `checked`, `enabled`, `danger` |
@@ -563,6 +564,51 @@ chord: `"Mod+K Mod+F"`.
   and the other is a problem (below).
 - Keys inside `List` rows and `ContextMenu`s are refused, since every row would
   want them. Bind one `Shortcut` and show it with `shortcut = ".."`.
+
+## Menu bar
+
+`MenuBar` holds the app's menus: File, Edit, View and so on, each a `Menu`.
+Put it first in the view.
+
+```rust
+use rndr_kit::{view, View};
+
+#[derive(Clone)]
+enum Act { New, Save, Zoom(bool) }
+
+#[view]
+fn view(dirty: bool, zoomed: bool) -> View<Act> {
+    Column {
+        menus: MenuBar {
+            file: Menu {
+                label: "File",
+                new: MenuItem("New", keys = "Mod+N", on_pick = New),
+                save: MenuItem("Save", keys = "Mod+S", enabled = dirty, on_pick = Save),
+            },
+            view: Menu {
+                label: "View",
+                zoom: MenuItem("Zoom", checked = zoomed, on_pick = Zoom(!zoomed)),
+            },
+        },
+        body: Text("..."),
+    }
+}
+# assert!(matches!(view(true, false).press("menus/file/save"), Some(Act::Save)));
+```
+
+- On macOS and Windows it is the window's native menu bar and takes no room
+  in the view. macOS puts the usual application menu (About, Hide, Quit) in
+  front of it.
+- Linux has no native bar, so there the menus are a row of quiet buttons
+  where `MenuBar` is.
+- Items take what they take in any `Menu`: `keys`, `checked`, `enabled`,
+  nested menus, `Divider`s and `Text` headings. The kit binds `keys` on
+  every platform, and the native bar shows a one-step chord beside its item.
+- An item's path is under the bar's on every platform: `press menus/file/new`
+  picks it, as the platform would. Each change to the view changes the
+  native bar; a bar that leaves the view leaves the window.
+- The native bar is built for macOS and Windows but not yet checked on them
+  in this repository.
 
 ## Testing
 

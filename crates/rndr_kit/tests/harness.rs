@@ -2565,3 +2565,168 @@ fn a_split_resizes_and_tells_the_app_only_what_moved() {
     assert_eq!(ui.screen().resizes.len(), heard);
     assert!(width(&mut ui, "body/list") < before);
 }
+
+// ---- The menu bar ------------------------------------------------------------
+
+#[derive(Default)]
+struct Writer {
+    news: usize,
+    zoomed: bool,
+    dirty: bool,
+    no_bar: bool,
+}
+
+#[derive(Clone)]
+enum Wr {
+    New,
+    Save,
+    Zoom(bool),
+}
+
+impl UiConsumer for Writer {
+    type Action = Wr;
+
+    #[view]
+    fn view(&self) -> View<Wr> {
+        Column {
+            height: Fill,
+            menus: if !self.no_bar {
+                MenuBar {
+                    file: Menu {
+                        label: "File",
+                        new: MenuItem("New", keys = "Mod+N", on_pick = New),
+                        save: MenuItem(
+                            "Save",
+                            keys = "Mod+S",
+                            enabled = self.dirty,
+                            on_pick = Save,
+                        ),
+                        recent: Menu {
+                            label: "Recent",
+                            a: MenuItem("a.txt", on_pick = New),
+                        },
+                    },
+                    view: Menu {
+                        label: "View",
+                        heading: Text("Size"),
+                        zoom: MenuItem("Zoom", checked = self.zoomed, on_pick = Zoom(!self.zoomed)),
+                    },
+                }
+            },
+            body: Text("{self.news} new"),
+        }
+    }
+
+    fn handle(&mut self, action: Wr, _: &mut Cx<Self>) {
+        match action {
+            Wr::New => {
+                self.news += 1;
+                self.dirty = true;
+            }
+            Wr::Save => self.dirty = false,
+            Wr::Zoom(zoomed) => self.zoomed = zoomed,
+        }
+    }
+}
+
+fn writer_on(platform: rndr_core::Platform) -> Harness<Writer> {
+    let mut ui = Harness::build(Writer::default(), (480.0, 320.0), |world| {
+        world.insert_resource(platform);
+    });
+    ui.frame();
+    ui
+}
+
+#[test]
+fn without_a_native_bar_the_menus_are_drawn_in_a_row() {
+    let mut ui = writer_on(rndr_core::Platform::X11);
+    ui.run("press menus/file/new\nkey mod+n\nexpect body \"2 new\"")
+        .unwrap();
+    ui.run("press menus/view/zoom").unwrap();
+    assert!(ui.screen().zoomed);
+    let world = ui.app().world();
+    assert!(
+        rndr_core::app_menu(world).is_none(),
+        "nothing for the platform"
+    );
+    let rect = |path: &str| {
+        let entity = rndr_kit::entity::<Writer>(world, path).unwrap();
+        *world.get::<rndr_core::Rect>(entity).unwrap()
+    };
+    let (file, view, body) = (rect("menus/file"), rect("menus/view"), rect("body"));
+    assert!(view.x > file.x + file.w - 1.0, "{view:?} beside {file:?}");
+    assert!((view.y - file.y).abs() < 1.0);
+    assert!(body.y >= file.y + file.h - 1.0, "the bar is above the body");
+    assert!(rndr_kit::problems::<Writer>(world).is_empty());
+}
+
+#[test]
+fn a_native_bar_goes_to_the_platform_and_sends_what_is_picked() {
+    use rndr_core::tray::Entry;
+    let mut ui = writer_on(rndr_core::Platform::Mac);
+    let world = ui.app().world();
+    assert!(rndr_kit::problems::<Writer>(world).is_empty());
+    assert!(
+        rndr_kit::entity::<Writer>(world, "menus/file").is_none(),
+        "it takes no room in the window"
+    );
+    let menu = rndr_core::app_menu(world)
+        .expect("a bar for the platform")
+        .clone();
+    let titles: Vec<&str> = menu
+        .entries()
+        .iter()
+        .filter_map(|e| match e {
+            Entry::Submenu(s) => Some(s.label.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(titles, ["File", "View"]);
+    let Entry::Submenu(file) = &menu.entries()[0] else {
+        unreachable!()
+    };
+    let Entry::Item(new) = &file.menu.entries()[0] else {
+        panic!("{file:?}")
+    };
+    assert_eq!(
+        (new.label.as_str(), new.shortcut.as_str()),
+        ("New", "Cmd+N")
+    );
+    let Entry::Item(save) = &file.menu.entries()[1] else {
+        panic!("{file:?}")
+    };
+    assert!(!save.enabled, "nothing to save yet");
+
+    // A pick from the platform, and the keys, which the kit binds too.
+    ui.run("press menus/file/new\nkey mod+n\nexpect body \"2 new\"")
+        .unwrap();
+    let error = ui.run("press menus/file/nothing").unwrap_err();
+    assert!(error.to_string().contains("nothing at"), "{error}");
+    ui.run("press menus/file/save").unwrap();
+    assert!(!ui.screen().dirty);
+    let error = ui.run("press menus/file/save").unwrap_err();
+    assert!(error.to_string().contains("disabled"), "{error}");
+    ui.run("press menus/file/recent/a").unwrap();
+    assert_eq!(ui.screen().news, 3);
+
+    // A change in the view changes the platform's bar; one it already has does not.
+    let _ = rndr_core::take_app_menu_change(ui.app().world_mut());
+    ui.run("press menus/view/zoom").unwrap();
+    let world = ui.app().world_mut();
+    let menu = rndr_core::take_app_menu_change(world).expect("the check mark moved");
+    let Entry::Submenu(view) = &menu.entries()[1] else {
+        unreachable!()
+    };
+    assert!(matches!(&view.menu.entries()[1], Entry::Item(i) if i.checked));
+    ui.frame();
+    assert!(rndr_core::take_app_menu_change(ui.app().world_mut()).is_none());
+
+    // A bar that leaves the view leaves the window.
+    rndr_kit::update::<Writer, _>(ui.app().world_mut(), |e| e.no_bar = true);
+    ui.frame();
+    let world = ui.app().world();
+    assert!(rndr_core::app_menu(world).unwrap().entries().is_empty());
+    let news = ui.screen().news;
+    let _ = ui.run("key mod+n");
+    assert_eq!(ui.screen().news, news, "its keys went with it");
+}

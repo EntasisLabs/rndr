@@ -42,7 +42,10 @@ use crate::keys::Wanted;
 use crate::style::Style;
 use crate::tree::{Content, Key, Slot as TreeSlot, View};
 
+mod menubar;
 mod panes;
+
+pub(crate) use menubar::AppItem;
 
 /// How a removed node leaves.
 const EXIT: Transition = Transition::fade();
@@ -133,6 +136,13 @@ pub(crate) struct Tree<A> {
     tables: HashMap<u64, Cells<A>>,
     /// Last sync's tables, while this one mounts them again.
     carried_tables: HashMap<u64, Cells<A>>,
+    /// What each item of the native menu bar sends, by its id there.
+    pub app_picks: HashMap<rndr_core::TrayItemId, A>,
+    /// The native menu bar's items, by path.
+    app_items: HashMap<String, AppItem>,
+    /// Whether this sync gave the platform a menu bar, and the last did.
+    app_bar: bool,
+    had_app_bar: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -177,6 +187,7 @@ enum Kind {
     /// another kind.
     Split,
     SplitDown,
+    MenuBar,
 }
 
 struct Node {
@@ -212,7 +223,16 @@ impl<A> Tree<A> {
             form_errors: HashMap::new(),
             tables: HashMap::new(),
             carried_tables: HashMap::new(),
+            app_picks: HashMap::new(),
+            app_items: HashMap::new(),
+            app_bar: false,
+            had_app_bar: false,
         }
+    }
+
+    /// The native menu bar's item at `path`, when there is one.
+    pub fn app_item(&self, path: &str) -> Option<AppItem> {
+        self.app_items.get(path).copied()
     }
 
     /// The tree of one list row.
@@ -242,6 +262,8 @@ impl<A: Clone + 'static> Tree<A> {
         self.form_errors.clear();
         self.paths.clear();
         self.problems.clear();
+        self.app_items.clear();
+        self.app_bar = false;
         let old = self.root.take();
         let old_tips = std::mem::take(&mut self.tips);
         // Each table mounted takes its cells back; the rest went with theirs.
@@ -253,6 +275,14 @@ impl<A: Clone + 'static> Tree<A> {
         // The parent is the app's; its other children keep their order.
         self.root = self.node(world, parent, old, view, &mut path, false);
         self.mounted_once = true;
+        if !self.app_bar {
+            self.app_picks.clear();
+            // The bar left the view, so it leaves the window.
+            if std::mem::take(&mut self.had_app_bar) {
+                rndr_core::set_app_menu(world, rndr_core::tray::Menu::new());
+            }
+        }
+        self.had_app_bar |= self.app_bar;
         self.carried_tables.clear();
         for (target, tip) in old_tips {
             if !self.tips.contains_key(&target) {
@@ -328,6 +358,11 @@ impl<A: Clone + 'static> Tree<A> {
         self.wanted.clear();
         self.covered.clear();
         self.bound = crate::keys::install(world, &self.bound, Vec::new());
+        self.app_items.clear();
+        self.app_picks.clear();
+        if std::mem::take(&mut self.had_app_bar) {
+            rndr_core::set_app_menu(world, rndr_core::tray::Menu::new());
+        }
         if let Some(root) = self.root.take() {
             // Dialogs live outside the root's subtree.
             let mut stack = vec![&root];
@@ -472,6 +507,10 @@ impl<A: Clone + 'static> Tree<A> {
             // Rows and sections mean something only in a sidebar.
             Element::SidebarSection(_) | Element::SidebarItem(_) => Err(UiError::InvalidProps),
             Element::Split(split) => self.split(world, parent, id, &mut slots, split, path),
+            Element::MenuBar(bar) => {
+                let state = (&mut style, &mut slots);
+                self.menu_bar(world, parent, old, state, bar, path)
+            }
         };
         let (entity, target) = match mounted {
             Ok(entity) => (entity, self.targets.remove(&entity).unwrap_or(entity)),
@@ -805,6 +844,9 @@ impl<A: Clone + 'static> Tree<A> {
         }
         let mut props = ButtonProps::new(menu.label, HostIntent::Command(id.0));
         props.enabled = menu.enabled;
+        if menu.quiet {
+            props.variant = rndr_ui::controls::ButtonVariant::Quiet;
+        }
         let entity = UiButton::mount(world, parent, id, props)?.root;
         hug(world, entity);
         if menu.enabled {
@@ -2298,6 +2340,7 @@ fn kind<A>(element: &Element<A>) -> Kind {
         Element::SidebarItem(_) => Kind::SidebarItem,
         Element::Split(s) if s.vertical => Kind::SplitDown,
         Element::Split(_) => Kind::Split,
+        Element::MenuBar(_) => Kind::MenuBar,
     }
 }
 
