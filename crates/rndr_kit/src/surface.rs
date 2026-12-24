@@ -190,6 +190,7 @@ where
     let mut forms = Vec::new();
     remember_branches(world, &mut surface.tree);
     actions.extend(surface.tree.file_drags(world));
+    actions.extend(surface.tree.workspace_events(world));
     actions.extend(self::actions(world, &surface.tree, &mut forms));
     if !actions.is_empty() {
         let mut cx = Cx::new();
@@ -497,6 +498,12 @@ pub(crate) fn pending<C: UiConsumer + 'static>(world: &World) -> usize {
         .local::<Option<Surface<C>>>()
         .and_then(Option::as_ref)
         .map_or(0, |surface| surface.running.pending())
+}
+
+/// The content of the workspace document whose tab is `header`.
+pub(crate) fn doc_view<C: UiConsumer + 'static>(world: &World, header: Entity) -> Option<Entity> {
+    let surface = world.local::<Option<Surface<C>>>()?.as_ref()?;
+    surface.tree.doc_view(header)
 }
 
 /// Whether the mounted screen has a spawned task or stream still out.

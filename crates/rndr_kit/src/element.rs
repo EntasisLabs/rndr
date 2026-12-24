@@ -17,6 +17,7 @@ mod drop_zone;
 mod sidebar;
 mod split;
 mod tree_view;
+mod workspace;
 
 pub use drop_zone::DropZone;
 pub(crate) use sidebar::{for_each_item, only_items, SidebarNode};
@@ -24,6 +25,7 @@ pub use sidebar::{Sidebar, SidebarItem, SidebarSection};
 pub use split::Split;
 pub(crate) use tree_view::{for_each_node, only_nodes, Node as TreeNodeRef, TreeNode};
 pub use tree_view::{Tree, TreeBranch, TreeItem};
+pub use workspace::{Document, Workspace};
 
 #[derive(Clone)]
 pub(crate) enum Element<Action> {
@@ -67,6 +69,8 @@ pub(crate) enum Element<Action> {
     MenuBar(MenuBar<Action>),
     Palette(Palette<Action>),
     DropZone(DropZone<Action>),
+    Workspace(Workspace<Action>),
+    Document(Document<Action>),
 }
 
 impl<Action> Element<Action> {
@@ -82,6 +86,8 @@ impl<Action> Element<Action> {
             Self::Pages(p) => Some(&p.slots),
             Self::Form(f) => Some(&f.stack.slots),
             Self::DropZone(z) => Some(&z.stack.slots),
+            Self::Workspace(w) => Some(&w.slots),
+            Self::Document(d) => Some(&d.stack.slots),
             Self::Table(t) => Some(&t.slots),
             Self::Page(p) => Some(&p.stack.slots),
             Self::Sidebar(s) => Some(&s.slots),

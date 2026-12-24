@@ -47,6 +47,7 @@ mod menubar;
 mod palette;
 mod panes;
 mod tree_view;
+mod workspace;
 
 pub(crate) use menubar::AppItem;
 pub(crate) use tree_view::{node_id, TreeRoute};
@@ -110,6 +111,8 @@ pub(crate) enum Route<A> {
     },
     /// A zone that takes dropped files.
     Drop(drop_zone::DropRoute<A>),
+    /// Documents in tabbed panes.
+    Workspace(workspace::WorkspaceRoute<A>),
 }
 
 /// A widget that could not be mounted, and why.
@@ -168,11 +171,20 @@ pub(crate) struct Tree<A> {
     old_open: HashMap<String, tree_view::Open>,
     /// Files being dragged over the window, and the zone they are over.
     over: Option<drop_zone::Over>,
+    /// Where each workspace's documents are, by path, kept from sync to sync.
+    layouts: HashMap<String, workspace::Arrangement>,
+    /// Last sync's, while this one takes over the workspaces still in view.
+    old_layouts: HashMap<String, workspace::Arrangement>,
+    /// Each document's content, by its tab.
+    doc_views: HashMap<Entity, Entity>,
+    /// The workspace and tab each document's tab and content belong to.
+    doc_owners: HashMap<Entity, (String, rndr_ui::tabs::TabId)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Kind {
     DropZone,
+    Workspace,
     Table,
     TableColumn,
     Form,
@@ -261,6 +273,10 @@ impl<A> Tree<A> {
             bar_commands: Vec::new(),
             open: HashMap::new(),
             old_open: HashMap::new(),
+            layouts: HashMap::new(),
+            old_layouts: HashMap::new(),
+            doc_views: HashMap::new(),
+            doc_owners: HashMap::new(),
             over: None,
         }
     }
@@ -303,6 +319,10 @@ impl<A: Clone + 'static> Tree<A> {
         self.bar_commands.clear();
         // Branches that left the view forget whether they were open.
         self.old_open = std::mem::take(&mut self.open);
+        // Workspaces that left the view forget their layouts.
+        self.old_layouts = std::mem::take(&mut self.layouts);
+        self.doc_views.clear();
+        self.doc_owners.clear();
         let old = self.root.take();
         let old_tips = std::mem::take(&mut self.tips);
         // Each table mounted takes its cells back; the rest went with theirs.
@@ -477,6 +497,9 @@ impl<A: Clone + 'static> Tree<A> {
                 let state = (&mut style, &mut slots);
                 self.drop_zone(world, parent, old, state, zone, path)
             }
+            Element::Workspace(ws) => self.workspace(world, parent, old, id, &mut slots, ws, path),
+            // A document goes in a workspace, which mounts it as a column.
+            Element::Document(_) => Err(UiError::InvalidProps),
             // These show their own labels, but a segmented control; only the
             // note is added.
             Element::Checkbox(check) => {
@@ -2391,6 +2414,8 @@ fn kind<A>(element: &Element<A>) -> Kind {
         Element::Pages(_) => Kind::Pages,
         Element::Form(_) => Kind::Form,
         Element::DropZone(_) => Kind::DropZone,
+        Element::Workspace(_) => Kind::Workspace,
+        Element::Document(_) => Kind::Column,
         Element::Table(_) => Kind::Table,
         Element::TableColumn(_) => Kind::TableColumn,
         Element::Page(_) => Kind::Page,

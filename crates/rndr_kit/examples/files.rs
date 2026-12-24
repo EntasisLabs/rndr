@@ -1,5 +1,5 @@
-//! A file browser: the folder it is run in as a tree, and what is selected
-//! beside it.
+//! A file browser: the folder it is run in as a tree, and the files opened
+//! from it beside it, as tabs that can be dragged into panes side by side.
 //!
 //! ```text
 //! cargo run -p rndr_kit --example files                  # this folder
@@ -32,7 +32,10 @@ struct Entry {
 struct Files {
     entries: Vec<Entry>,
     shown: usize,
-    opened: Option<usize>,
+    /// Files opened, in the order they were.
+    open: Vec<usize>,
+    /// The open file in front.
+    front: Option<usize>,
     share: f64,
 }
 
@@ -40,6 +43,8 @@ struct Files {
 enum Act {
     Show(usize),
     Open(usize),
+    Front(usize),
+    Close(usize),
     Resize(f64),
 }
 
@@ -66,7 +71,20 @@ impl UiConsumer for Files {
     fn handle(&mut self, action: Act, _: &mut Cx<Self>) {
         match action {
             Act::Show(i) => self.shown = i,
-            Act::Open(i) => self.opened = Some(i),
+            Act::Open(i) if !self.entries[i].dir => {
+                if !self.open.contains(&i) {
+                    self.open.push(i);
+                }
+                self.front = Some(i);
+            }
+            Act::Open(_) => {}
+            Act::Front(i) => self.front = Some(i),
+            Act::Close(i) => {
+                self.open.retain(|&open| open != i);
+                if self.front == Some(i) {
+                    self.front = None;
+                }
+            }
             Act::Resize(share) => self.share = share,
         }
     }
@@ -110,21 +128,37 @@ impl Files {
             (true, n) => format!("Folder, {n} items"),
             (false, _) => format!("{} bytes", entry.size),
         };
-        let opened = self
-            .opened
-            .map(|i| self.entries[i].path.display().to_string());
         Column {
-            padding: 16,
-            gap: 8,
             height: Fill,
-            name: Text(&entry.name, role = Title),
-            what: Text(what, role = Secondary),
-            opened: if let Some(path) = opened {
-                Text("Opened {path}", role = Secondary)
+            about: Column {
+                padding: 16,
+                gap: 4,
+                name: Text(&entry.name, role = Title),
+                what: Text(what, role = Secondary),
             },
-            preview: Scroll {
-                height: Fill,
-                text: Text(preview(entry), role = Code),
+            hint: if self.open.is_empty() {
+                Column {
+                    padding: 16,
+                    text: Text("Press Enter on a file to open it.", role = Secondary),
+                }
+            },
+            open: Workspace {
+                label: "Open files",
+                selected: self.front,
+                on_select: Front,
+                on_close: Close,
+                rows: for &i in &self.open {
+                    Document {
+                        key: i,
+                        label: self.entries[i].name.as_str(),
+                        icon: File,
+                        preview: Scroll {
+                            height: Fill,
+                            padding: 12,
+                            text: Text(preview(&self.entries[i]), role = Code),
+                        },
+                    }
+                },
             },
         }
     }
@@ -195,7 +229,8 @@ fn main() {
     let app = Files {
         entries,
         shown: 0,
-        opened: None,
+        open: Vec::new(),
+        front: None,
         share: 0.4,
     };
     Shell::new(app)

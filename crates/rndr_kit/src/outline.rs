@@ -329,6 +329,27 @@ impl<Action> View<Action> {
                 number(out, "min", (s.min != 48.0).then_some(s.min));
                 flag(out, "on_resize", s.on_resize.is_some());
             }
+            Element::Workspace(w) => {
+                put(out, format_args!("Workspace {:?}", w.label));
+                if let Some(key) = &w.selected {
+                    put(out, format_args!(" selected={key}"));
+                }
+                flag(out, "on_select", w.on_select.is_some());
+                flag(out, "on_close", w.on_close.is_some());
+            }
+            Element::Document(d) => {
+                put(out, format_args!("Document {:?}", d.label));
+                if let Some(icon) = d.icon {
+                    put(out, format_args!(" icon={icon:?}"));
+                }
+                flag(out, "dirty", d.dirty);
+                number(out, "gap", (d.stack.gap != 0.0).then_some(d.stack.gap));
+                number(
+                    out,
+                    "padding",
+                    (d.stack.padding != 0.0).then_some(d.stack.padding),
+                );
+            }
             Element::Tab(t) => {
                 put(out, format_args!("Tab {:?}", t.label));
                 number(out, "gap", (t.stack.gap != 0.0).then_some(t.stack.gap));

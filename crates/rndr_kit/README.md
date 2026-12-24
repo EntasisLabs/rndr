@@ -95,7 +95,7 @@ cargo run -p rndr_kit --example account    # tabs, a growing text area, a number
 cargo run -p rndr_kit --example signup     # a form that checks itself when it is sent
 cargo run -p rndr_kit --example people     # a table the app sorts
 cargo run -p rndr_kit --example notes      # menus, a command palette, a sidebar beside a split
-cargo run -p rndr_kit --example files      # the folder it runs in as a tree
+cargo run -p rndr_kit --example files      # a folder as a tree, its files in tabbed panes
 cargo run -p rndr_kit --features tokio --example ticker  # live prices over tokio::net
 ```
 
@@ -173,6 +173,7 @@ thing.
 | `TreeBranch` | — | `label`, `value`, `icon`, `badge`, `enabled`, `open`; holds more nodes |
 | `TreeItem` | label | `value`, `icon`, `badge`, `enabled` |
 | `Split` | — | `ratio`, `min`, `vertical`, `label`, `on_resize`; two children |
+| `Workspace` / `Document` | — | `label`, `selected`, `on_select`, `on_close`; `rows: for .. { Document { key: .., .. } }` / `label`, `icon`, `dirty`, `gap`, `padding`; children |
 | `Pages` / `Page` | — | `on_back`; `pages: for .. { Page { key: .., .. } }` / `title`, `gap`, `padding`; children |
 | `Dialog` | — | `title`, `on_close`, `gap`; children |
 | `Toast` | message | `undo`, `seconds`, `on_undo`, `on_close` |
@@ -529,6 +530,53 @@ Act::Moved(moved) => moved.apply(&mut self.chores),
   with the pointer, and fails when the drop is refused. Scripts write
   `drag PATH before|after|into PATH`. Both rows have to be on screen.
 
+## Documents in panes
+
+A `Workspace` holds open documents as tabs, in panes the user arranges.
+Dragging a tab onto the edge of a pane splits it; onto another tab bar moves
+it there; along its own bar reorders it. The sashes between panes resize
+them.
+
+```rust,ignore
+Workspace {
+    selected: self.front,  // Option<u32>
+    on_select: Front,      // Front(u32)
+    on_close: Close,       // Close(u32)
+    rows: for file in &self.open {
+        Document {
+            key: file.id,
+            label: &file.name,
+            icon: File,
+            dirty: file.edited,
+            text: TextArea("Text", value = &file.text, on_change = Edit(file.id)),
+        }
+    },
+}
+```
+
+- The app owns which documents are open, and the workspace owns where each
+  one is. A new document opens beside the one shown, in the pane in use,
+  and is shown; when the workspace starts with several, the first is shown.
+- A document keeps its content, and the state in it, when it moves to
+  another pane. The layout holds from one view to the next without the app
+  storing it.
+- `selected` and `on_select` speak in the documents' keys. A new `selected`
+  is shown, in its pane; between changes the user's choice holds.
+  `on_select` hears each document the user brings to the front, by its tab
+  or by moving focus into its pane.
+- With `on_close`, tabs have a close button, and Ctrl+W (Cmd+W on macOS) or
+  Delete closes the focused one. The app hears the key and closes the
+  document by leaving it out of the view, after saving it, say. Without
+  `on_close`, tabs can't be closed. An emptied pane folds away.
+- Alt+Left and Alt+Right move the focused tab along its bar. A document can
+  also be named (`readme: Document { .. }`), keyed by its name.
+- With no documents the workspace shows nothing: put a placeholder beside
+  it, with `if`.
+- In tests, `ui.press("docs/rows/2")` picks a tab, `ui.key("Mod+W")` closes
+  the focused one, and `ui.split("docs/rows/2", Side::Right, "docs/rows/1")`
+  drags one onto another's pane. Scripts write
+  `drag PATH left|right|above|below PATH`.
+
 ## File drops
 
 A `DropZone` is a column that takes files dragged in from the desktop. A drop
@@ -874,6 +922,7 @@ The same commands drive any `Shell` app with `--script FILE`:
 | `press PATH` | Clicks a button, checkbox, switch or sidebar row, or picks a menu item, opening its menus |
 | `rightclick PATH` | Right-clicks, opening the context menu around `PATH` |
 | `drag PATH before\|after\|into PATH` | Drags a list row or tree node onto another, as for `on_move` |
+| `drag PATH left\|right\|above\|below PATH` | Drags a workspace document by its tab onto that edge of another's pane, splitting it |
 | `hover PATH FILE ..` / `hover off` | Drags files from the desktop over `PATH` / away again |
 | `drop PATH FILE ..` | Drags files from the desktop onto `PATH` and lets go |
 | `type PATH TEXT` | Focuses a field and types |

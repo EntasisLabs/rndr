@@ -24,6 +24,19 @@ use crate::tree::{UiConsumer, View};
 /// One frame of the fake clock.
 const FRAME: Duration = Duration::from_millis(16);
 
+/// The edge of a pane that [`Harness::split`] drops a document on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    /// The new pane goes to the left.
+    Left,
+    /// The new pane goes to the right.
+    Right,
+    /// The new pane goes on top.
+    Above,
+    /// The new pane goes below.
+    Below,
+}
+
 /// A screen in a headless app, driven by path.
 ///
 /// ```
@@ -235,6 +248,10 @@ where
         match try_activate(self.app.world_mut(), target) {
             ActivationResult::Accepted => {
                 self.frame();
+                // A workspace says what its tabs did a frame later.
+                if surface::doc_view::<C>(self.app.world(), target).is_some() {
+                    self.frame();
+                }
                 Ok(())
             }
             _ => Err(format!(
@@ -394,7 +411,7 @@ where
     /// on screen. Fails when the list or tree has no `on_move`, or refuses
     /// the drop, as it does into a node's own subtree or a `TreeItem`.
     pub fn drag(&mut self, from: &str, place: Place, onto: &str) -> Result<(), String> {
-        use rndr_ui::drag::{DragNotice, DragNoticeKind, DragSource, DropTarget};
+        use rndr_ui::drag::{DragSource, DropTarget};
         let source = self.row_of(from)?;
         let target = self.row_of(onto)?;
         let world = self.app.world();
@@ -414,6 +431,55 @@ where
             Place::After => 0.9,
         };
         let end = middle(rect(target), along);
+        if self.pointer_drag(start, end) {
+            Ok(())
+        } else {
+            Err(format!("`{onto}` refused `{from}` there"))
+        }
+    }
+
+    /// Drag the workspace document at `from` by its tab onto the `side`
+    /// edge of the pane showing `onto`, which splits that pane and puts
+    /// `from` in the new half. `onto` can be `from` itself, when its pane
+    /// has another document to keep.
+    pub fn split(&mut self, from: &str, side: Side, onto: &str) -> Result<(), String> {
+        let source = self.find(from)?;
+        let target = self.find(onto)?;
+        let world = self.app.world();
+        let not_doc = |path: &str| format!("`{path}` is not a document in a workspace");
+        surface::doc_view::<C>(world, source).ok_or_else(|| not_doc(from))?;
+        let body = surface::doc_view::<C>(world, target).ok_or_else(|| not_doc(onto))?;
+        // A document not shown is in a hidden panel: aim at what holds that.
+        let (mut at, mut area) = (body, body);
+        while let Some(parent) = world.get::<rndr_core::Parent>(at).map(|p| p.entity) {
+            if world.has::<rndr_core::Hidden>(at) {
+                area = parent;
+            }
+            at = parent;
+        }
+        let rect = |e| world.get::<Rect>(e).copied().unwrap_or_default();
+        let (tab, pane) = (rect(source), rect(area));
+        let start = [tab.x + tab.w / 2.0, tab.y + tab.h / 2.0];
+        // Just inside the edge, halfway along it.
+        const IN: f32 = 8.0;
+        let (mid_x, mid_y) = (pane.x + pane.w / 2.0, pane.y + pane.h / 2.0);
+        let end = match side {
+            Side::Left => [pane.x + IN, mid_y],
+            Side::Right => [pane.x + pane.w - IN, mid_y],
+            Side::Above => [mid_x, pane.y + IN],
+            Side::Below => [mid_x, pane.y + pane.h - IN],
+        };
+        if self.pointer_drag(start, end) {
+            Ok(())
+        } else {
+            Err(format!("`{onto}`'s pane refused `{from}` there"))
+        }
+    }
+
+    /// Press at `start`, drag past the slop and over `end`, and let go
+    /// there. Whether something took the drop.
+    fn pointer_drag(&mut self, start: [f32; 2], end: [f32; 2]) -> bool {
+        use rndr_ui::drag::{DragNotice, DragNoticeKind};
         let step = |ui: &mut Self, at: [f32; 2], pressed: bool, down: bool, released: bool| {
             if let Some(input) = ui.app.world_mut().resource_mut::<Input>() {
                 let pointer = &mut input.pointer;
@@ -425,25 +491,18 @@ where
             ui.frame();
         };
         step(self, start, true, true, false);
-        // Past the slop first, so the press becomes a drag, then over the target.
-        step(
-            self,
-            [start[0], start[1] + 1.0 + rndr_ui::drag::DRAG_THRESHOLD],
-            false,
-            true,
-            false,
-        );
+        // Past the slop first, so the press becomes a drag, then over the
+        // target for two frames, so a pane's drop cue settles.
+        let past = [start[0], start[1] + 1.0 + rndr_ui::drag::DRAG_THRESHOLD];
+        step(self, past, false, true, false);
+        step(self, end, false, true, false);
         step(self, end, false, true, false);
         step(self, end, false, false, true);
         let dropped = rndr_core::events::<DragNotice>(self.app.world())
             .iter()
             .any(|notice| matches!(notice.kind, DragNoticeKind::Dropped(_)));
         step(self, end, false, false, false);
-        if dropped {
-            Ok(())
-        } else {
-            Err(format!("`{onto}` refused `{from}` there"))
-        }
+        dropped
     }
 
     /// Drag `files` from the desktop over the middle of `path`, as the
@@ -774,9 +833,20 @@ where
                         Some(&"into") => Some(Place::Into),
                         _ => None,
                     };
-                    match (words.as_slice(), place) {
-                        ([from, _, onto], Some(place)) => self.drag(from, place, onto),
-                        _ => Err("write `drag PATH before|after|into PATH`".into()),
+                    let side = match words.get(1) {
+                        Some(&"left") => Some(Side::Left),
+                        Some(&"right") => Some(Side::Right),
+                        Some(&"above") => Some(Side::Above),
+                        Some(&"below") => Some(Side::Below),
+                        _ => None,
+                    };
+                    match (words.as_slice(), place, side) {
+                        ([from, _, onto], Some(place), _) => self.drag(from, place, onto),
+                        ([from, _, onto], _, Some(side)) => self.split(from, side, onto),
+                        _ => Err(
+                            "write `drag PATH before|after|into|left|right|above|below PATH`"
+                                .into(),
+                        ),
                     }
                 }
                 "wait" => match rest.parse() {

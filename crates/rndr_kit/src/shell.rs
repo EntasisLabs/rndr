@@ -23,6 +23,8 @@ usage: APP [--tree] [--script FILE|-] [--snap FILE.png] [--dark]
                      hover PATH FILE ..  drag them over it (hover off)
                      drag PATH before|after|into PATH
                                         drag a list row or tree node
+                     drag PATH left|right|above|below PATH
+                                        drag a document's tab onto a pane's edge
                      type PATH TEXT     focus a field and type
                      key COMBO          enter, escape, tab, shift+tab, left, mod+s, ...
                      wait MS            let time pass
