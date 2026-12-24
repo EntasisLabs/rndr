@@ -2,7 +2,9 @@
 //! selection pill glides between rows. Click a row, or use Tab and Enter.
 //!
 //! `--capture PATH` writes a 2x PNG; `--select N` picks row N first;
-//! `--reduced` uses the opaque fallback (reduced transparency).
+//! `--reduced` uses the opaque fallback (reduced transparency); `--focus N`
+//! gives row N keyboard focus with its ring shown; `--light` uses the light
+//! appearance.
 use rndr::ui::{
     self,
     controls::{host_intent, HostIntent},
@@ -81,16 +83,15 @@ fn update(w: &mut World) {
     }
 }
 
-fn build(selected: usize) -> (App, Screen) {
+fn build(selected: usize, appearance: ui::Appearance) -> (App, Screen) {
     let mut app = App::new();
     app.add_plugin(ui::UiPlugin);
     let w = app.world_mut();
     w.insert_resource(Viewport::new(W, H));
     #[cfg(feature = "parley")]
     w.insert_resource::<std::sync::Arc<dyn TextEngine>>(std::sync::Arc::new(ParleyText::bundled()));
-    // Light ink for a dark wallpaper.
     let theme = ui::UiTheme {
-        appearance: ui::Appearance::Dark,
+        appearance,
         ..Default::default()
     };
     ui::apply_theme_bridge(w, theme);
@@ -150,9 +151,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .and_then(|i| args.get(i + 1))
     };
     let selected = arg("--select").and_then(|n| n.parse().ok()).unwrap_or(0);
-    let (mut app, _) = build(selected);
+    // Light ink for a dark wallpaper, unless asked otherwise.
+    let appearance = if args.iter().any(|a| a == "--light") {
+        ui::Appearance::Light
+    } else {
+        ui::Appearance::Dark
+    };
+    let (mut app, screen) = build(selected, appearance);
     if args.iter().any(|a| a == "--reduced") {
         app.world_mut().insert_resource(Transparency::Reduced);
+    }
+    if let Some(n) = arg("--focus").and_then(|n| n.parse::<u64>().ok()) {
+        app.update();
+        let w = app.world_mut();
+        if let Some(row) = screen.sidebar.row(w, UiId(n + 1)).ok().flatten() {
+            request_focus(w, row);
+            w.insert_resource(FocusVisible(true));
+        }
     }
     if let Some(path) = arg("--capture") {
         // Two updates: the pill targets the selected row's laid-out rect.

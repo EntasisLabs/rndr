@@ -91,6 +91,11 @@ impl Component for QuietSelection {}
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct GlassRow;
 impl Component for GlassRow {}
+/// On a focused [`GlassRow`] root: the keyboard ring is a real stroke this
+/// refresh inserted, so it removes only its own [`Border`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct GlassFocusStroke;
+impl Component for GlassFocusStroke {}
 /// On a [`NavigationRow`] root: a glyph in a fixed-width cell before the
 /// label, so labels line up whatever each glyph's width. The accessible name
 /// stays the label.
@@ -1106,21 +1111,27 @@ pub(crate) fn resolve_controls(world: &mut World) {
         let glass_row = c.kind == Kind::Navigation
             && world.has::<GlassRow>(root)
             && theme.contrast != crate::Contrast::High;
-        if glass_row && !ring {
-            // On glass, hover and press are one soft tint over the whole row,
-            // shaped like the host's selection pill: a capsule with
-            // continuous corners. The inner layers stay clear.
-            let tint = if pressed && c.props.enabled {
-                0.10
-            } else if hover && c.props.enabled {
-                0.06
-            } else {
-                0.0
-            };
+        // On glass, hover and press are one soft tint shaped like the host's
+        // selection pill: a capsule with continuous corners.
+        let tint = if pressed && c.props.enabled {
+            0.10
+        } else if hover && c.props.enabled {
+            0.06
+        } else {
+            0.0
+        };
+        if glass_row {
+            let wash = if ring { 0.0 } else { tint };
+            // The glass host plane is clear, so a fill ring would show through
+            // the gap and the clear inside and turn the whole row blue. A
+            // focused row draws its outer ring as a real stroke instead; the
+            // gap stays clear (the glass is the host plane) and the tint moves
+            // inside the gap. Unfocused, the tint covers the whole row and the
+            // inner layers stay clear.
             world.insert(
                 root,
                 UiRecipe(UiStyle {
-                    background: Some(UiColor::Explicit(theme.color(Token::Text).with_alpha(tint))), // design-lint: Wash the row with Text ink at the computed hover/press coverage.
+                    background: Some(UiColor::Explicit(theme.color(Token::Text).with_alpha(wash))), // design-lint: Wash the row with Text ink at the computed hover/press coverage.
                     ..UiStyle::default()
                 }),
             );
@@ -1128,6 +1139,13 @@ pub(crate) fn resolve_controls(world: &mut World) {
                 world.insert(root, Radius(r.h * 0.5));
             }
             world.insert(root, CornerSmoothing::CONTINUOUS);
+            if ring {
+                let stroke = crate::style::keyboard_focus_ring(&theme);
+                if world.get::<Border>(root) != Some(&stroke) {
+                    world.insert(root, stroke);
+                }
+                world.insert(root, GlassFocusStroke);
+            }
         } else {
             // Leaving glass: drop the capsule so the focus-ring corner returns.
             if c.kind == Kind::Navigation && world.has::<CornerSmoothing>(root) {
@@ -1144,6 +1162,10 @@ pub(crate) fn resolve_controls(world: &mut World) {
                 },
                 Corner::FocusRing,
             );
+        }
+        if !(glass_row && ring) && world.has::<GlassFocusStroke>(root) {
+            world.remove::<GlassFocusStroke>(root);
+            world.remove::<Border>(root);
         }
         background(
             world,
@@ -1226,8 +1248,27 @@ pub(crate) fn resolve_controls(world: &mut World) {
             }
             (border, face)
         };
-        let border = if glass_row { face } else { border };
-        background(world, c.border, border, Corner::Control);
+        if glass_row && ring {
+            // The hover/press tint, inside the focus gap, as a capsule.
+            world.insert(
+                c.border,
+                UiRecipe(UiStyle {
+                    background: Some(UiColor::Explicit(theme.color(Token::Text).with_alpha(tint))), // design-lint: Wash the row with Text ink at the computed hover/press coverage.
+                    ..UiStyle::default()
+                }),
+            );
+            if let Some(r) = world.get::<Rect>(c.border).copied() {
+                world.insert(c.border, Radius(r.h * 0.5));
+            }
+            world.insert(c.border, CornerSmoothing::CONTINUOUS);
+        } else {
+            if world.has::<CornerSmoothing>(c.border) {
+                world.remove::<CornerSmoothing>(c.border);
+                world.remove::<Radius>(c.border);
+            }
+            let border = if glass_row { face } else { border };
+            background(world, c.border, border, Corner::Control);
+        }
         background(world, c.face, face, Corner::ControlFace);
         world.get_mut::<UiRecipe>(c.face).unwrap().0.padding =
             Some(if theme.density == crate::Density::Comfortable {

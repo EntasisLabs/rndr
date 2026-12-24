@@ -255,3 +255,117 @@ fn glass_hover_is_one_soft_capsule_tint_and_solid_rows_keep_their_corners() {
         Some(r.h * 0.5)
     );
 }
+
+fn descendants(w: &World, e: Entity) -> Vec<Entity> {
+    let mut all = children_of(w, e);
+    let mut i = 0;
+    while i < all.len() {
+        all.extend(children_of(w, all[i]));
+        i += 1;
+    }
+    all
+}
+
+#[test]
+fn a_focused_glass_row_is_an_outline_with_a_clear_gap_and_its_usual_inside() {
+    let (mut app, _, s) = setup(Some(1));
+    let projects = row(&app, s, 3);
+    app.world_mut().insert_resource(FocusVisible(true));
+    assert!(request_focus(app.world_mut(), projects));
+    app.update();
+    app.update();
+    let theme = UiTheme::default();
+    let focus = theme.color(Token::Focus);
+    let w = app.world();
+    // The outer ring is a Focus stroke over a clear row, not a Focus fill.
+    assert_eq!(
+        w.get::<Border>(projects).copied(),
+        Some(Border {
+            color: focus,
+            width: theme.focus_width()
+        })
+    );
+    assert_eq!(w.get::<Color>(projects).map(|c| c.a), Some(0.0));
+    let r = *w.get::<Rect>(projects).unwrap();
+    assert_eq!(w.get::<Radius>(projects).map(|r| r.0), Some(r.h * 0.5));
+    // The gap and the inside paint nothing: the glass shows, as at rest.
+    let inner = descendants(w, projects);
+    for e in &inner {
+        if let Some(c) = w.get::<Color>(*e) {
+            assert_eq!(c.a, 0.0, "gap and inside stay clear: {c:?}");
+        }
+    }
+    // The label keeps its usual ink.
+    let ink = theme.color(Token::Text);
+    let label = inner
+        .iter()
+        .filter_map(|e| w.get::<Label>(*e))
+        .find(|l| l.text == "Projects")
+        .unwrap();
+    assert_eq!(label.color, Some(ink));
+
+    // Hovered while focused: the tint sits inside the gap, the gap stays clear.
+    app.world_mut()
+        .resource_mut::<Input>()
+        .unwrap()
+        .pointer
+        .position = [r.x + 20., r.y + r.h / 2.];
+    app.update();
+    app.update();
+    let w = app.world();
+    assert_eq!(w.get::<Color>(projects).map(|c| c.a), Some(0.0));
+    let gap = children_of(w, projects)[0];
+    assert_eq!(w.get::<Color>(gap).map(|c| c.a), Some(0.0), "clear gap");
+    let tinted: Vec<_> = descendants(w, projects)
+        .into_iter()
+        .filter_map(|e| w.get::<Color>(e).map(|c| c.a))
+        .filter(|a| *a > 0.0)
+        .collect();
+    assert_eq!(tinted.len(), 1, "one soft tint inside: {tinted:?}");
+    assert!(tinted[0] < 0.1);
+
+    // Focus hidden: the stroke goes and the row is its glass self again.
+    app.world_mut().insert_resource(FocusVisible(false));
+    app.world_mut()
+        .resource_mut::<Input>()
+        .unwrap()
+        .pointer
+        .position = [-10., -10.];
+    app.update();
+    app.update();
+    let w = app.world();
+    assert!(w.get::<Border>(projects).is_none());
+    assert!(descendants(w, projects)
+        .iter()
+        .filter_map(|e| w.get::<Color>(*e))
+        .all(|c| c.a == 0.0));
+}
+
+#[test]
+fn high_contrast_and_solid_rows_keep_the_filled_focus_ring() {
+    for high_contrast in [true, false] {
+        let (mut app, _, s) = setup(Some(1));
+        let projects = row(&app, s, 3);
+        if high_contrast {
+            let theme = UiTheme {
+                contrast: Contrast::High,
+                ..Default::default()
+            };
+            apply_theme_bridge(app.world_mut(), theme);
+        } else {
+            app.world_mut().insert_resource(Transparency::Reduced);
+        }
+        app.world_mut().insert_resource(FocusVisible(true));
+        assert!(request_focus(app.world_mut(), projects));
+        app.update();
+        app.update();
+        let w = app.world();
+        let theme = w.resource::<UiTheme>().cloned().unwrap_or_default();
+        assert_eq!(
+            w.get::<Color>(projects).copied(),
+            Some(theme.color(Token::Focus)),
+            "high contrast: {high_contrast}"
+        );
+        assert!(w.get::<Border>(projects).is_none());
+    }
+}
