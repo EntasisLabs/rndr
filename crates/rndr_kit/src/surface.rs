@@ -188,6 +188,7 @@ where
     // What earlier asks produced, then what the user did this frame.
     let mut actions = surface.running.arrived(world);
     let mut forms = Vec::new();
+    remember_branches(world, &mut surface.tree);
     actions.extend(self::actions(world, &surface.tree, &mut forms));
     if !actions.is_empty() {
         let mut cx = Cx::new();
@@ -205,6 +206,25 @@ where
         focus_asked(world, &mut surface);
     }
     world.insert_local(Some(surface));
+}
+
+/// Keep which branches the user opened or closed, for the next sync.
+fn remember_branches<A: Clone + 'static>(world: &World, tree: &mut Tree<A>) {
+    use rndr_ui::tree::{TreeEvent, TreeEventKind};
+    let mut opened = Vec::new();
+    for event in events::<TreeEvent>(world) {
+        let TreeEventKind::Expanded(id, now) = event.kind else {
+            continue;
+        };
+        if let Some(Route::Tree(route)) = tree.routes.get(&event.tree) {
+            if let Some((_, path)) = route.nodes.get(&id) {
+                opened.push((path.clone(), now));
+            }
+        }
+    }
+    for (path, now) in opened {
+        tree.opened(&path, now);
+    }
 }
 
 /// Events are matched against the tree that was on screen when they happened.
@@ -258,6 +278,29 @@ fn actions<A: Clone + 'static>(
             }
             (Some(Route::Palette { picks, .. }), Some(item)) => {
                 actions.extend(picks.get(&item).cloned());
+            }
+            _ => {}
+        }
+    }
+    for event in events::<rndr_ui::tree::TreeEvent>(world) {
+        use rndr_ui::tree::TreeEventKind;
+        let Some(Route::Tree(route)) = routes.get(&event.tree) else {
+            continue;
+        };
+        let place = |id| route.nodes.get(&id).map(|(index, _)| *index);
+        match event.kind {
+            // Not the one the view selected, which is its own echo.
+            TreeEventKind::Selected(Some(id)) => {
+                if let (Some(index), Some(send)) = (place(id), &route.select) {
+                    if route.selected != Some(index) {
+                        actions.extend(send(index));
+                    }
+                }
+            }
+            TreeEventKind::Activated(id) => {
+                if let (Some(index), Some(send)) = (place(id), &route.activate) {
+                    actions.extend(send(index));
+                }
             }
             _ => {}
         }

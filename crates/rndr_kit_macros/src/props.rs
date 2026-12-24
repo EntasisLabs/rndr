@@ -57,6 +57,9 @@ pub enum Holds {
     Sidebar,
     /// `Menu { .. }`, maybe under `if` or `match`.
     MenuBar,
+    /// `TreeItem(..)`s and `TreeBranch { .. }`es, a `for` of them, or a
+    /// function that builds one.
+    Tree,
 }
 
 const STACK: Props = &[
@@ -517,6 +520,50 @@ pub const ELEMENTS: &[Element] = &[
             ("value", Kind::Plain),
             ("icon", Kind::Enum("Icon")),
             ("pinned", Kind::Plain),
+        ],
+        sends: false,
+        bare: false,
+        infer: false,
+        holds: Holds::Any,
+    },
+    Element {
+        name: "Tree",
+        first: None,
+        props: &[
+            ("label", Kind::Text),
+            ("selected", Kind::Plain),
+            ("on_select", Kind::Send),
+            ("on_activate", Kind::Send),
+        ],
+        sends: true,
+        bare: false,
+        infer: true,
+        holds: Holds::Tree,
+    },
+    Element {
+        name: "TreeBranch",
+        first: None,
+        props: &[
+            ("label", Kind::Text),
+            ("value", Kind::Plain),
+            ("icon", Kind::Enum("Icon")),
+            ("badge", Kind::Text),
+            ("enabled", Kind::Plain),
+            ("open", Kind::Plain),
+        ],
+        sends: true,
+        bare: false,
+        infer: false,
+        holds: Holds::Tree,
+    },
+    Element {
+        name: "TreeItem",
+        first: Some("label"),
+        props: &[
+            ("value", Kind::Plain),
+            ("icon", Kind::Enum("Icon")),
+            ("badge", Kind::Text),
+            ("enabled", Kind::Plain),
         ],
         sends: false,
         bare: false,

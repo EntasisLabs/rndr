@@ -2945,3 +2945,120 @@ fn a_palette_can_leave_the_menus_out_and_leaves_with_the_view() {
     let _ = ui.run("key mod+k\nkey mod+shift+t");
     assert!(ui.screen().picked.is_empty());
 }
+
+// ---- The outline tree --------------------------------------------------------
+
+#[derive(Default)]
+struct Outline {
+    shown: i32,
+    did: Vec<String>,
+    src_open: bool,
+}
+
+#[derive(Clone)]
+enum Ol {
+    Show(i32),
+    Edit(i32),
+}
+
+impl UiConsumer for Outline {
+    type Action = Ol;
+
+    #[view]
+    fn view(&self) -> View<Ol> {
+        Column {
+            height: Fill,
+            tree: Tree {
+                label: "Outline",
+                selected: self.shown,
+                on_select: Show,
+                on_activate: Edit,
+                src: TreeBranch {
+                    label: "src",
+                    value: 1,
+                    icon: Folder,
+                    open: self.src_open,
+                    main: TreeItem("main.rs", value = 2, icon = File),
+                    deep: TreeBranch {
+                        label: "deep",
+                        value: 3,
+                        inner: TreeItem("inner.rs", value = 4),
+                    },
+                    locked: TreeItem("locked.rs", value = 5, enabled = false),
+                },
+                readme: TreeItem("README.md", value = 6, badge = "new"),
+            },
+        }
+    }
+
+    fn handle(&mut self, action: Ol, _: &mut Cx<Self>) {
+        match action {
+            Ol::Show(id) => {
+                self.shown = id;
+                self.did.push(format!("show {id}"));
+            }
+            Ol::Edit(id) => self.did.push(format!("edit {id}")),
+        }
+    }
+}
+
+fn outline() -> Harness<Outline> {
+    let mut ui = Harness::build(Outline::default(), (360.0, 360.0), |_| {});
+    ui.frame();
+    ui
+}
+
+#[test]
+fn a_tree_selects_and_activates_by_value_and_opens_with_the_keys() {
+    let mut ui = outline();
+    assert_eq!(rndr_kit::problems::<Outline>(ui.app().world()), []);
+    ui.run("press tree/readme").unwrap();
+    assert_eq!(ui.screen().did, ["show 6"]);
+    let error = ui.press("tree/src/main").unwrap_err();
+    assert!(error.contains("closed"), "{error}");
+
+    // Select the branch, open it with the arrow key, then pick and activate.
+    ui.run("press tree/src\nkey right\npress tree/src/main\nkey enter")
+        .unwrap();
+    assert_eq!(ui.screen().did, ["show 6", "show 1", "show 2", "edit 2"]);
+    let error = ui.press("tree/src/locked").unwrap_err();
+    assert!(error.contains("disabled"), "{error}");
+    // Selecting the selected node sends nothing.
+    ui.run("press tree/src/main").unwrap();
+    assert_eq!(ui.screen().did.len(), 4);
+    // The arrow keys move focus and Space selects; Left goes up to the
+    // branch, then closes it.
+    ui.run("key down\nkey space\nkey left\nkey left").unwrap();
+    assert_eq!(ui.screen().did[4..], ["show 3"]);
+    assert!(ui.press("tree/src/main").is_err(), "closed again");
+}
+
+#[test]
+fn a_tree_remembers_its_branches_and_follows_the_app() {
+    let mut ui = outline();
+    ui.run("press tree/src\nkey right").unwrap();
+    // A sync for another reason keeps what the user opened.
+    ui.run("press tree/readme\npress tree/src/main").unwrap();
+    assert_eq!(ui.screen().shown, 2);
+
+    // A new `open` from the app wins; the same one again changes nothing.
+    rndr_kit::update::<Outline, _>(ui.app().world_mut(), |f| f.src_open = true);
+    ui.frame();
+    ui.press("tree/src/main").unwrap();
+    rndr_kit::update::<Outline, _>(ui.app().world_mut(), |f| f.src_open = false);
+    ui.frame();
+    assert!(ui.press("tree/src/main").is_err(), "the app closed it");
+
+    // Selecting a hidden node from the app shows it, and is not sent back.
+    let did = ui.screen().did.len();
+    rndr_kit::update::<Outline, _>(ui.app().world_mut(), |f| f.shown = 4);
+    ui.frame();
+    ui.frame();
+    assert_eq!(ui.screen().did.len(), did, "no echo");
+    ui.press("tree/src/deep/inner").unwrap();
+    assert_eq!(ui.screen().did.len(), did, "already selected");
+    // And what it opened on the way stays open across syncs.
+    ui.run("press tree/readme\npress tree/src/deep/inner")
+        .unwrap();
+    assert_eq!(ui.screen().shown, 4);
+}

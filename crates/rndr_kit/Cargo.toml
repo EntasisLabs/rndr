@@ -61,5 +61,9 @@ name = "notes"
 required-features = ["desktop"]
 
 [[example]]
+name = "files"
+required-features = ["desktop"]
+
+[[example]]
 name = "ticker"
 required-features = ["desktop", "tokio"]

@@ -15,10 +15,13 @@ use crate::tree::{Content, FromKey, IntoKey, IntoView, Key, Rows, Slot, View};
 
 mod sidebar;
 mod split;
+mod tree_view;
 
 pub(crate) use sidebar::{for_each_item, only_items, SidebarNode};
 pub use sidebar::{Sidebar, SidebarItem, SidebarSection};
 pub use split::Split;
+pub(crate) use tree_view::{for_each_node, only_nodes, Node as TreeNodeRef, TreeNode};
+pub use tree_view::{Tree, TreeBranch, TreeItem};
 
 #[derive(Clone)]
 pub(crate) enum Element<Action> {
@@ -55,6 +58,9 @@ pub(crate) enum Element<Action> {
     Sidebar(SidebarNode<Action>),
     SidebarSection(SidebarSection<Action>),
     SidebarItem(SidebarItem),
+    Tree(TreeNode<Action>),
+    TreeBranch(TreeBranch<Action>),
+    TreeItem(TreeItem),
     Split(Split<Action>),
     MenuBar(MenuBar<Action>),
     Palette(Palette<Action>),
@@ -76,6 +82,8 @@ impl<Action> Element<Action> {
             Self::Page(p) => Some(&p.stack.slots),
             Self::Sidebar(s) => Some(&s.slots),
             Self::SidebarSection(s) => Some(&s.slots),
+            Self::Tree(t) => Some(&t.slots),
+            Self::TreeBranch(b) => Some(&b.slots),
             Self::Split(s) => Some(&s.slots),
             Self::MenuBar(b) => Some(&b.slots),
             Self::Palette(p) => Some(&p.slots),
@@ -2632,6 +2640,9 @@ pub(crate) fn spoken<Action>(view: &View<Action>) -> String {
             Element::Sidebar(s) => Some(&s.title),
             Element::SidebarSection(s) => Some(&s.title),
             Element::SidebarItem(i) => Some(&i.label),
+            Element::Tree(t) => Some(&t.label),
+            Element::TreeBranch(b) => Some(&b.label),
+            Element::TreeItem(i) => Some(&i.label),
             _ => None,
         };
         out.extend(text.filter(|t| !t.trim().is_empty()).cloned());

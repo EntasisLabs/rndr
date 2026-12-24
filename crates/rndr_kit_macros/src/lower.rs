@@ -244,7 +244,30 @@ impl Lower {
                         || is_branch(expr)
                         || matches!(expr, Expr::ForLoop(_))
                 };
+                // A function or method that builds a node, as recursion needs.
+                let helper = |expr: &Expr| match expr {
+                    Expr::MethodCall(_) => true,
+                    Expr::Call(call) => matches!(&*call.func, Expr::Path(p)
+                        if p.path.segments.last().is_some_and(|s| s.ident.to_string().starts_with(|c: char| c.is_lowercase()))),
+                    _ => false,
+                };
+                let node = |expr: &Expr| {
+                    called(expr, "TreeItem")
+                        || names(expr, "TreeBranch")
+                        || is_branch(expr)
+                        || helper(expr)
+                        || matches!(expr, Expr::ForLoop(_))
+                };
                 let help = match element.holds {
+                    Holds::Tree if !node(&field.expr) => Some(format!(
+                        "a `{}` holds `TreeItem(\"..\", value = ..)`s and `TreeBranch {{ label: .., value: .., .. }}`es, maybe under `if`, in a keyed `for` or from a function",
+                        element.name
+                    )),
+                    Holds::Any | Holds::Rows | Holds::Tabs | Holds::Menu | Holds::Table | Holds::Sidebar
+                        if called(&field.expr, "TreeItem") || names(&field.expr, "TreeBranch") =>
+                    {
+                        Some("a tree's node goes inside `Tree { .. }` or a `TreeBranch { .. }`".to_string())
+                    }
                     Holds::MenuBar if !names(&field.expr, "Menu") && !is_branch(&field.expr) => Some(format!(
                         "a `{}` holds `Menu {{ label: \"File\", .. }}`s",
                         element.name
