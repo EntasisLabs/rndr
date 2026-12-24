@@ -42,6 +42,7 @@ use crate::keys::Wanted;
 use crate::style::Style;
 use crate::tree::{Content, Key, Slot as TreeSlot, View};
 
+mod drop_zone;
 mod menubar;
 mod palette;
 mod panes;
@@ -107,6 +108,8 @@ pub(crate) enum Route<A> {
         handle: rndr_ui::palette::PaletteHandle,
         picks: HashMap<u64, A>,
     },
+    /// A zone that takes dropped files.
+    Drop(drop_zone::DropRoute<A>),
 }
 
 /// A widget that could not be mounted, and why.
@@ -163,10 +166,13 @@ pub(crate) struct Tree<A> {
     open: HashMap<String, tree_view::Open>,
     /// Last sync's, while this one takes over the branches still in view.
     old_open: HashMap<String, tree_view::Open>,
+    /// Files being dragged over the window, and the zone they are over.
+    over: Option<drop_zone::Over>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Kind {
+    DropZone,
     Table,
     TableColumn,
     Form,
@@ -255,6 +261,7 @@ impl<A> Tree<A> {
             bar_commands: Vec::new(),
             open: HashMap::new(),
             old_open: HashMap::new(),
+            over: None,
         }
     }
 
@@ -393,6 +400,7 @@ impl<A: Clone + 'static> Tree<A> {
         self.bound = crate::keys::install(world, &self.bound, Vec::new());
         self.app_items.clear();
         self.app_picks.clear();
+        self.over = None;
         if std::mem::take(&mut self.had_app_bar) {
             rndr_core::set_app_menu(world, rndr_core::tray::Menu::new());
         }
@@ -464,6 +472,10 @@ impl<A: Clone + 'static> Tree<A> {
             Element::Form(form) => {
                 let state = (&mut style, &mut slots);
                 self.form(world, parent, old, state, form, path)
+            }
+            Element::DropZone(zone) => {
+                let state = (&mut style, &mut slots);
+                self.drop_zone(world, parent, old, state, zone, path)
             }
             // These show their own labels, but a segmented control; only the
             // note is added.
@@ -2378,6 +2390,7 @@ fn kind<A>(element: &Element<A>) -> Kind {
         Element::List(_) => Kind::List,
         Element::Pages(_) => Kind::Pages,
         Element::Form(_) => Kind::Form,
+        Element::DropZone(_) => Kind::DropZone,
         Element::Table(_) => Kind::Table,
         Element::TableColumn(_) => Kind::TableColumn,
         Element::Page(_) => Kind::Page,

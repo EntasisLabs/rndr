@@ -271,6 +271,7 @@ enum Act {
     Choose(u32),
     Shift(rndr_kit::Move<u32>),
     Nest(rndr_kit::TreeMove<f64>),
+    Took(Vec<std::path::PathBuf>),
 }
 
 /// Uses each prop in the macro's table. If one is missing from the builders
@@ -472,6 +473,19 @@ fn every_prop() -> View<Act> {
                 open: MenuItem("Open", keys = "Mod+O", on_pick = Go),
             },
         },
+        drop: DropZone {
+            accepts: ["png"],
+            on_drop: Took,
+            on_hover: Flag,
+            gap: 4,
+            padding: 8,
+            align: Center,
+            justify: Start,
+            width: Fill,
+            height: 80,
+            style: Style { radius: 6 },
+            hint: Text("Drop"),
+        },
         outline: Tree {
             label: "Outline",
             selected: 2.0,
@@ -566,6 +580,8 @@ fill=Raised color=Text size=13 radius=6 inset=4 opacity=0.5
   bar: MenuBar
     file: Menu \"File\"
       open: MenuItem \"Open\" keys=\"Mod+O\" [on_pick]
+  drop: DropZone gap=4 padding=8 align=Center height=Px(80.0) radius=6 accepts=[\"png\"] [on_drop] [on_hover]
+    hint: Text \"Drop\"
   outline: Tree \"Outline\" selected=1 [on_select] [on_activate] [on_move]
     top: TreeBranch \"Top\" icon=Folder badge=\"2\" [open]
       leaf: TreeItem \"Leaf\" [disabled]

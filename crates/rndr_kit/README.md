@@ -158,6 +158,7 @@ thing.
 | `TextArea` | label | `value`, `placeholder`, `min_lines`, `max_lines`, `error`, `help`, `on_change` |
 | `Table` / `TableColumn` | — / label | `label`, `empty`, `height`, `selected`, `sort`, `on_select`, `on_activate`, `on_sort`; `TableColumn`s, then `rows: for .. { Row { key: .., column: .. } }` / `width`, `align`, `sortable` |
 | `Form` | — | `submit`, `on_submit`, and what a `Column` takes; children |
+| `DropZone` | — | `accepts`, `on_drop`, `on_hover`, and what a `Column` takes; children |
 | `Checkbox`, `Switch` | label | `checked`, `enabled`, `error`, `help`, `on_change` |
 | `Slider`, `NumberField` | label | `value`, `min`, `max`, `step`, `enabled`, `error`, `help`, `on_change` |
 | `Select`, `Radio`, `Segmented` | label | `options`, `selected`, `enabled`, `error`, `help`, `on_change` |
@@ -528,6 +529,40 @@ Act::Moved(moved) => moved.apply(&mut self.chores),
   with the pointer, and fails when the drop is refused. Scripts write
   `drag PATH before|after|into PATH`. Both rows have to be on screen.
 
+## File drops
+
+A `DropZone` is a column that takes files dragged in from the desktop. A drop
+sends `on_drop` with the paths; with `accepts`, only those with one of its
+extensions, in any case.
+
+```rust,ignore
+DropZone {
+    accepts: ["png", "jpg"],
+    on_drop: Add,          // Add(Vec<PathBuf>)
+    on_hover: Over,        // Over(bool)
+    padding: 24,
+    hint: Text(if self.over { "Let go to add them" } else { "Drop images here" }),
+    browse: Button("Choose…", on_press = Browse),
+}
+```
+
+- While files it would take are over it, it has a dashed edge in the accent
+  colour, and `on_hover` hears `true`, then `false` when they leave, are
+  dropped, or the drag is called off.
+- A drop goes to the smallest zone under the pointer that takes the file, so a
+  zone for images can sit inside one for anything, which gets the rest. Where
+  the platform gives no point, it goes to the screen's only zone, and to none
+  when there are several.
+- A drop needs a pointer: give the same files a way in by keyboard too, such
+  as a button that asks `cx.pick_file`.
+- Reading the files is the app's work: do it in `cx.spawn`. The `notes`
+  example's list takes `.txt` and `.md` files this way.
+- The runner reports drops on macOS, Windows and X11; not on Wayland. None of
+  them has been tried on a real desktop yet.
+- In tests, `ui.drop_files("zone", &["a.png"])`, `ui.hover_files(..)` and
+  `ui.leave_files()` act as the platform would. Scripts write
+  `drop PATH FILE ..`, `hover PATH FILE ..` and `hover off`.
+
 ## Effects
 
 `handle` gets a `cx` for work that takes time or leaves the screen. What that
@@ -839,6 +874,8 @@ The same commands drive any `Shell` app with `--script FILE`:
 | `press PATH` | Clicks a button, checkbox, switch or sidebar row, or picks a menu item, opening its menus |
 | `rightclick PATH` | Right-clicks, opening the context menu around `PATH` |
 | `drag PATH before\|after\|into PATH` | Drags a list row or tree node onto another, as for `on_move` |
+| `hover PATH FILE ..` / `hover off` | Drags files from the desktop over `PATH` / away again |
+| `drop PATH FILE ..` | Drags files from the desktop onto `PATH` and lets go |
 | `type PATH TEXT` | Focuses a field and types |
 | `key COMBO` | `enter`, `escape`, `tab`, `shift+tab`, `mod+s`, `shift+f10`, … |
 | `set PATH NUMBER` / `choose PATH LABEL` | Moves a slider or a split's sash / picks an option, tab or sidebar row |

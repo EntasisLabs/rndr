@@ -1,7 +1,8 @@
 //! A notes app in the shape of most desktop apps: a sidebar of places down
 //! the left, then a split of the notes in that place and the open note,
 //! with a sash the user drags. Tags are rows the sidebar follows as they
-//! come and go. Drag notes to reorder them. File › Open… and Export… use the platform's dialogs with
+//! come and go. Drag notes to reorder them, and drop text files on the
+//! list to add them. File › Open… and Export… use the platform's dialogs with
 //! the `dialog` feature. Run with `--help` to drive it without a window.
 use std::path::PathBuf;
 
@@ -62,6 +63,7 @@ enum Act {
     Resize(f64),
     Import,
     Read(PathBuf),
+    ReadAll(Vec<PathBuf>),
     Imported(String),
     Export(u32),
     Write(u32, PathBuf),
@@ -154,6 +156,11 @@ impl UiConsumer for Notes {
                         Err(error) => Act::Say(format!("Couldn't open it: {error}")),
                     }
                 });
+            }
+            Act::ReadAll(paths) => {
+                for path in paths {
+                    self.handle(Act::Read(path), cx);
+                }
             }
             Act::Imported(body) => {
                 self.handle(Act::New, cx);
@@ -265,7 +272,10 @@ impl Notes {
     /// The notes in this place, and a button for a new one.
     #[view]
     fn list(&self) -> View<Act> {
-        Column {
+        // Text files dragged in from the desktop become notes.
+        DropZone {
+            accepts: ["txt", "md"],
+            on_drop: ReadAll,
             padding: 12,
             gap: 8,
             height: Fill,
