@@ -154,12 +154,18 @@ where
 
     /// Run frames until every ask on [`Cx`](crate::Cx) has come back,
     /// including those the results ask for in turn. Time passes as it
-    /// does, so a delay is waited out. An error after 60 s of app time.
+    /// does, so a delay is waited out. While a spawned task or stream is
+    /// out, each frame also waits a millisecond of real time, for work that
+    /// waits on the world, such as tokio's timers or a socket. An error
+    /// after 60 s of app time.
     pub fn settle(&mut self) -> Result<(), String> {
         let limit = 60_000 / FRAME.as_millis() as u64;
         for _ in 0..limit {
             if self.pending() == 0 {
                 return Ok(());
+            }
+            if surface::working::<C>(self.app.world()) {
+                std::thread::sleep(std::time::Duration::from_millis(1));
             }
             self.frame();
         }

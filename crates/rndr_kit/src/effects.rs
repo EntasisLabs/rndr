@@ -6,6 +6,15 @@
 //! What they produce comes back to `handle` as an action, on the UI thread,
 //! in the frame it is ready. The screen owns what it asked for: mounting
 //! another screen of its type cancels all of it.
+//!
+//! With the `tokio` feature, spawned tasks and streams are polled inside a
+//! tokio runtime, so futures from tokio and the crates built on it (an HTTP
+//! client, a database driver, `tokio::fs`, `tokio::time`) work in them, and
+//! so does `tokio::spawn`. The runtime is the app's own when `handle` runs
+//! inside a multi-threaded one, as under `#[tokio::main]`; otherwise the kit
+//! starts one, with two workers, the first time it is needed. The work is
+//! still polled on rndr's workers: [`rndr_core::sleep`], cancellation and a
+//! panic that sends nothing behave as they do without it.
 
 use std::any::Any;
 use std::collections::HashMap;
@@ -98,7 +107,8 @@ impl<C: UiConsumer + ?Sized> Cx<C> {
     /// It is polled on rndr's background workers, so a short blocking call,
     /// such as reading a file, is fine; a long one holds up other tasks.
     /// [`rndr_core::sleep`] waits on the app's clock. A task that panics
-    /// sends nothing.
+    /// sends nothing. With the `tokio` feature it is polled inside a tokio
+    /// runtime, so tokio's IO, timers and `tokio::spawn` work in it.
     pub fn spawn<F>(&mut self, task: F) -> Ask<'_, C::Action>
     where
         F: Future<Output = C::Action> + Send + 'static,
@@ -112,7 +122,9 @@ impl<C: UiConsumer + ?Sized> Cx<C> {
     /// Run `work` off the UI thread, sending actions to `handle` as it goes,
     /// in order, such as lines of a file or progress. A burst sent between
     /// two frames arrives in one. The stream is pending until `work`
-    /// returns; with a key, the next ask with that key stops it.
+    /// returns; with a key, the next ask with that key stops it. With the
+    /// `tokio` feature it is polled inside a tokio runtime, as
+    /// [`spawn`](Self::spawn)'s task is.
     ///
     /// ```
     /// # use rndr_kit::{Cx, UiConsumer, View};
@@ -416,10 +428,12 @@ impl<A: 'static> Running<A> {
                 }
                 Work::Stream(producer) => {
                     let (feed, tx) = feed::open::<Streamed>(world, FeedConfig::queue(64));
-                    let task = rndr_core::spawn_detached(world, producer(tx, id));
+                    let work = outside::wrap(producer(tx, id));
+                    let task = rndr_core::spawn_detached(world, work);
                     (Guard::Stream(feed, task), None)
                 }
                 Work::Task(task) => {
+                    let task = outside::wrap(task);
                     let handle = rndr_core::spawn(world, async move {
                         let value = task.await;
                         Done {
@@ -514,6 +528,14 @@ impl<A: 'static> Running<A> {
     pub(crate) fn pending(&self) -> usize {
         self.live.len()
     }
+
+    /// Whether a spawned task or a stream is still out: work that may be
+    /// waiting on the world rather than on the app's clock.
+    pub(crate) fn working(&self) -> bool {
+        self.live
+            .values()
+            .any(|live| matches!(live.guard, Guard::Task(_) | Guard::Stream(..)))
+    }
 }
 
 /// Write `text` as the clipboard's plain text, for the runner to push out.
@@ -526,4 +548,76 @@ fn copy(world: &mut World, text: String) {
     clipboard.html_text = text.clone();
     clipboard.text = text;
     clipboard.dirty = true;
+}
+
+/// Where spawned work is polled: in a tokio runtime's context with the
+/// `tokio` feature, as it is without.
+mod outside {
+    #[cfg(not(feature = "tokio"))]
+    pub(super) fn wrap<F: std::future::Future>(future: F) -> F {
+        future
+    }
+
+    #[cfg(feature = "tokio")]
+    pub(super) use in_tokio::wrap;
+
+    #[cfg(feature = "tokio")]
+    mod in_tokio {
+        use std::future::Future;
+        use std::pin::Pin;
+        use std::sync::OnceLock;
+        use std::task::{Context, Poll};
+
+        use tokio::runtime::{Builder, Handle, Runtime, RuntimeFlavor};
+
+        /// `future`, polled inside the runtime that is current here, or
+        /// else the kit's own.
+        pub(in super::super) fn wrap<F: Future>(future: F) -> InTokio<F> {
+            InTokio {
+                handle: handle(),
+                future: Box::pin(future),
+            }
+        }
+
+        /// The app's runtime when one is current and has workers of its own.
+        /// A current-thread runtime only drives its IO and timers while its
+        /// thread waits on it, and that thread is running the app, so the
+        /// kit's runtime is used instead.
+        fn handle() -> Handle {
+            match Handle::try_current() {
+                Ok(handle) if handle.runtime_flavor() != RuntimeFlavor::CurrentThread => handle,
+                _ => own().handle().clone(),
+            }
+        }
+
+        /// Started the first time it is needed; it lives as long as the
+        /// process.
+        fn own() -> &'static Runtime {
+            static OWN: OnceLock<Runtime> = OnceLock::new();
+            OWN.get_or_init(|| {
+                Builder::new_multi_thread()
+                    .worker_threads(2)
+                    .thread_name("rndr-kit-tokio")
+                    .enable_all()
+                    .build()
+                    .expect("rndr_kit could not start a tokio runtime")
+            })
+        }
+
+        /// A future each poll of which enters the runtime first.
+        pub(in super::super) struct InTokio<F> {
+            handle: Handle,
+            future: Pin<Box<F>>,
+        }
+
+        impl<F: Future> Future for InTokio<F> {
+            type Output = F::Output;
+
+            fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
+                let this = &mut *self;
+                let _entered = this.handle.enter();
+                this.future.as_mut().poll(cx)
+            }
+        }
+    }
 }
