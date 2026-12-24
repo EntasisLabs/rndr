@@ -346,6 +346,7 @@ pub(crate) fn sync(world: &mut World) {
             continue;
         };
         rove(world, group);
+        let invalid = world.has::<rndr_core::Invalid>(group);
         for r in &s.rows {
             let on = s.selected == Some(r.id);
             let available = access_details(world, r.row).activate;
@@ -370,6 +371,8 @@ pub(crate) fn sync(world: &mut World) {
                 theme.color(Token::Disabled)
             } else if on {
                 theme.color(Token::Accent)
+            } else if invalid {
+                theme.color(Token::DangerStroke)
             } else {
                 ink.with_alpha(0.45)
             };

@@ -2244,3 +2244,155 @@ fn a_table_row_selects_and_activates_by_its_key() {
     ui.run("key enter").unwrap();
     assert_eq!(ui.screen().opened, Some(3));
 }
+
+/// Every kind of control, each with an error while `bad` is set.
+struct Controls {
+    bad: bool,
+}
+
+#[derive(Clone)]
+enum Nothing {
+    Flip,
+    Changed,
+}
+
+impl UiConsumer for Controls {
+    type Action = Nothing;
+
+    #[view]
+    fn view(&self) -> View<Nothing> {
+        let e = self.bad.then_some("Needs fixing");
+        let options = [(0, "One"), (1, "Two")];
+        Column {
+            flip: Button("Flip", on_press = Nothing::Flip),
+            check: Checkbox(
+                "Check",
+                checked = false,
+                error = e,
+                on_change = |_| Nothing::Changed,
+            ),
+            switch: Switch(
+                "Switch",
+                checked = false,
+                error = e,
+                on_change = |_| Nothing::Changed,
+            ),
+            slider: Slider(
+                "Slider",
+                value = 30,
+                error = e,
+                on_change = |_| Nothing::Changed,
+            ),
+            number: NumberField(
+                "Number",
+                value = 3,
+                error = e,
+                on_change = |_| Nothing::Changed,
+            ),
+            select: Select(
+                "Select",
+                options = options,
+                selected = None,
+                error = e,
+                on_change = |_| Nothing::Changed,
+            ),
+            radio: Radio(
+                "Radio",
+                options = options,
+                selected = None,
+                error = e,
+                on_change = |_| Nothing::Changed,
+            ),
+            segmented: Segmented(
+                "Segmented",
+                options = options,
+                selected = 0,
+                error = e,
+                on_change = |_| Nothing::Changed,
+            ),
+        }
+    }
+
+    fn handle(&mut self, action: Nothing, _: &mut Cx<Self>) {
+        if let Nothing::Flip = action {
+            self.bad = !self.bad;
+        }
+    }
+}
+
+/// Whether the danger stroke is drawn anywhere in what the control at
+/// `path` is made of, as an edge or a fill, or on the frame it sits in (a
+/// number field's path names its field, framed by the row around it).
+fn edged_in_danger(ui: &mut Harness<Controls>, path: &str) -> bool {
+    let world = ui.app().world();
+    let danger = world
+        .resource::<rndr_ui::UiTheme>()
+        .cloned()
+        .unwrap_or_default()
+        .color(rndr_ui::Token::DangerStroke);
+    let control = rndr_kit::entity::<Controls>(world, path).unwrap();
+    let frame = world.get::<rndr_core::Parent>(control).map(|p| p.entity);
+    if let Some(frame) = frame {
+        if world.get::<rndr_core::Border>(frame).map(|b| b.color) == Some(danger) {
+            return true;
+        }
+    }
+    let mut stack = vec![control];
+    while let Some(entity) = stack.pop() {
+        let border = world.get::<rndr_core::Border>(entity).map(|b| b.color);
+        let fill = world.get::<rndr_core::Color>(entity).copied();
+        if border == Some(danger) || fill == Some(danger) {
+            return true;
+        }
+        stack.extend(rndr_core::children_of(world, entity));
+    }
+    false
+}
+
+#[test]
+fn every_control_with_an_error_is_edged_in_danger() {
+    let controls = [
+        "check",
+        "switch",
+        "slider",
+        "number",
+        "select",
+        "radio",
+        "segmented",
+    ];
+    let mut ui = Harness::new(Controls { bad: true });
+    ui.frame();
+    for path in controls {
+        assert!(edged_in_danger(&mut ui, path), "{path} shows no error");
+    }
+    // The number field shows its note once, in its own message line.
+    let world = ui.app().world();
+    let field = rndr_kit::entity::<Controls>(world, "number").unwrap();
+    let mut root = field;
+    while let Some(parent) = world.get::<rndr_core::Parent>(root).map(|p| p.entity) {
+        if rndr_kit::entity::<Controls>(world, "").is_some_and(|top| top == parent) {
+            break;
+        }
+        root = parent;
+    }
+    let mut said = 0;
+    let mut stack = vec![root];
+    while let Some(entity) = stack.pop() {
+        let text = world
+            .get::<rndr_core::Label>(entity)
+            .map(|l| l.text.as_str());
+        let shown = !world.has::<rndr_core::Hidden>(entity);
+        said += usize::from(shown && text == Some("Needs fixing"));
+        stack.extend(rndr_core::children_of(world, entity));
+    }
+    assert_eq!(said, 1, "the number field's note shows {said} times");
+
+    ui.run("press flip").unwrap();
+    ui.frame();
+    for path in controls {
+        assert!(
+            !edged_in_danger(&mut ui, path),
+            "{path} still shows an error"
+        );
+    }
+}

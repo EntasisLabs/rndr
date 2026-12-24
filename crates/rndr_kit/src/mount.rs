@@ -370,11 +370,7 @@ impl<A: Clone + 'static> Tree<A> {
             Element::Text(text) => self.text(world, parent, old, &mut style, text),
             Element::Button(button) => self.button(world, parent, id, button, path),
             Element::TextField(field) => {
-                let note = (
-                    Some(field.label.clone()),
-                    field.error.clone(),
-                    field.help.clone(),
-                );
+                let note = Note::under(Some(field.label.clone()), field.error.clone(), &field.help);
                 self.noted(world, parent, old, note, |tree, world, wrapper, inner| {
                     tree.field(world, wrapper, inner, field)
                 })
@@ -386,19 +382,23 @@ impl<A: Clone + 'static> Tree<A> {
             // These show their own labels, but a segmented control; only the
             // note is added.
             Element::Checkbox(check) => {
-                let note = (None, check.note.error.clone(), check.note.help.clone());
+                let note = Note::under(None, check.note.error.clone(), &check.note.help);
                 self.noted(world, parent, old, note, |tree, world, wrapper, _| {
                     tree.checkbox(world, wrapper, id, check)
                 })
             }
             Element::Switch(switch) => {
-                let note = (None, switch.note.error.clone(), switch.note.help.clone());
+                let note = Note::under(None, switch.note.error.clone(), &switch.note.help);
                 self.noted(world, parent, old, note, |tree, world, wrapper, inner| {
                     tree.switch(world, wrapper, inner, id, switch)
                 })
             }
             Element::Slider(slider) => {
-                let note = (None, slider.note.error.clone(), slider.note.help.clone());
+                // A number field shows its note in its own message line.
+                let note = Note {
+                    own: slider.stepper,
+                    ..Note::under(None, slider.note.error.clone(), &slider.note.help)
+                };
                 self.noted(world, parent, old, note, |tree, world, wrapper, _| {
                     tree.slider(world, wrapper, id, slider)
                 })
@@ -406,7 +406,7 @@ impl<A: Clone + 'static> Tree<A> {
             Element::Select(choice) => {
                 // A segmented control shows no label of its own.
                 let label = (choice.look == Look::Segmented).then(|| choice.label.clone());
-                let note = (label, choice.note.error.clone(), choice.note.help.clone());
+                let note = Note::under(label, choice.note.error.clone(), &choice.note.help);
                 self.noted(world, parent, old, note, |tree, world, wrapper, _| {
                     tree.select(world, wrapper, id, choice)
                 })
@@ -431,11 +431,7 @@ impl<A: Clone + 'static> Tree<A> {
                 UiSpinner::mount(world, parent, id, &p.label, p.size).map(|h| h.root)
             }
             Element::TextArea(area) => {
-                let note = (
-                    Some(area.label.clone()),
-                    area.error.clone(),
-                    area.help.clone(),
-                );
+                let note = Note::under(Some(area.label.clone()), area.error.clone(), &area.help);
                 self.noted(world, parent, old, note, |tree, world, wrapper, _| {
                     tree.text_area(world, wrapper, id, area)
                 })
@@ -885,27 +881,37 @@ impl<A: Clone + 'static> Tree<A> {
     }
 
     /// `mount` in a column with a note under it: the error, or else the
-    /// help; alone while there is neither. In a form, `label`, for a control that shows none of its own,
-    /// goes above it. Along a row the column hugs a control that hugs, so
-    /// it takes no more room than before. The column is the
-    /// node; its path names what `mount` made. The note is also the
-    /// description assistive tech reads, and an error marks it
-    /// [`rndr_core::Invalid`].
+    /// help; alone while there is nothing to show around it. In a form,
+    /// `label`, for a control that shows none of its own, goes above it. A
+    /// control that shows its own note (`own`) gets none from the kit. Along
+    /// a row the column hugs a control that hugs, so it takes no more room
+    /// than before. The column is the node; its path names what `mount`
+    /// made. The note is also the description assistive tech reads, and an
+    /// error marks the control [`rndr_core::Invalid`].
     fn noted(
         &mut self,
         world: &mut World,
         parent: Entity,
         old: Option<Entity>,
-        (label, error, help): (Option<String>, Option<String>, String),
+        note: Note,
         mount: impl FnOnce(&mut Self, &mut World, Entity, Option<Entity>) -> Result<Entity, UiError>,
     ) -> Result<Entity, UiError> {
+        let Note {
+            label,
+            error,
+            help,
+            own,
+        } = note;
         let label = label.filter(|_| self.form.is_some());
+        let invalid = error.is_some();
+        let said = error.unwrap_or(help);
+        let shown = if own { String::new() } else { said.clone() };
         let parts = old.and_then(|e| world.get::<Noted>(e).copied());
         // With nothing to show around it the control stands alone: core
         // clips each node to its rect, so a column around it would cut off a
         // shadow or focus ring. It moves in and out of the column, rather than
         // being made again, so it keeps its state and focus.
-        if label.is_none() && error.is_none() && help.is_empty() {
+        if label.is_none() && shown.is_empty() {
             let old_inner = match (old, parts) {
                 (Some(wrapper), Some(parts)) => {
                     set_parent(world, parts.inner, parent);
@@ -918,13 +924,8 @@ impl<A: Clone + 'static> Tree<A> {
                 (bare, _) => bare,
             };
             let inner = mount(self, world, parent, old_inner)?;
-            if parts.is_some() {
-                let target = self.targets.get(&inner).copied().unwrap_or(inner);
-                if let Some(semantics) = world.get_mut::<Semantics>(target) {
-                    semantics.description.clear();
-                }
-                world.remove::<rndr_core::Invalid>(target);
-            }
+            let target = self.targets.get(&inner).copied().unwrap_or(inner);
+            self.mark(world, target, &said, invalid);
             return Ok(inner);
         }
         let (wrapper, old_inner) = match (old, parts) {
@@ -969,31 +970,12 @@ impl<A: Clone + 'static> Tree<A> {
         let target = self.targets.remove(&inner).unwrap_or(inner);
         self.targets.insert(wrapper, target);
 
-        let text = error.clone().unwrap_or(help);
-        match world.get_mut::<Semantics>(target) {
-            Some(semantics) => semantics.description.clone_from(&text),
-            None => world.insert(
-                target,
-                Semantics {
-                    name: None,
-                    description: text.clone(),
-                    readonly: false,
-                },
-            ),
-        }
-        if error.is_some() {
-            world.insert(target, rndr_core::Invalid);
-            if let Some(form) = &mut self.form {
-                form.invalid.push(target);
-            }
-        } else {
-            world.remove::<rndr_core::Invalid>(target);
-        }
+        self.mark(world, target, &said, invalid);
 
         let old_heading = parts.and_then(|p| p.heading);
         let heading = caption(world, wrapper, old_heading, label, Typography::Label)?;
         let mut note = parts.and_then(|p| p.note).filter(|n| world.is_alive(*n));
-        if text.is_empty() {
+        if shown.is_empty() {
             if let Some(gone) = note.take() {
                 rndr_core::despawn(world, gone);
             }
@@ -1001,16 +983,16 @@ impl<A: Clone + 'static> Tree<A> {
             let entity = match note {
                 Some(entity) => {
                     if let Some(label) = world.get_mut::<Label>(entity) {
-                        if label.text != text {
-                            label.text = text;
+                        if label.text != shown {
+                            label.text = shown;
                         }
                     }
                     entity
                 }
-                None => rndr_ui::text(world, wrapper, &text, Typography::Caption)?,
+                None => rndr_ui::text(world, wrapper, &shown, Typography::Caption)?,
             };
             let mut recipe = text_recipe(Typography::Caption);
-            if error.is_some() {
+            if invalid {
                 recipe.0.foreground = Some(Token::DangerText.into());
             }
             world.insert(entity, recipe);
@@ -1027,6 +1009,35 @@ impl<A: Clone + 'static> Tree<A> {
             },
         );
         Ok(wrapper)
+    }
+
+    /// Tell assistive tech what `target`'s note says, and mark it invalid
+    /// while it has an error, for the form to focus.
+    fn mark(&mut self, world: &mut World, target: Entity, said: &str, invalid: bool) {
+        match world.get_mut::<Semantics>(target) {
+            Some(semantics) => {
+                if semantics.description != said {
+                    semantics.description = said.to_string();
+                }
+            }
+            None if !said.is_empty() => world.insert(
+                target,
+                Semantics {
+                    name: None,
+                    description: said.to_string(),
+                    readonly: false,
+                },
+            ),
+            None => {}
+        }
+        if invalid {
+            world.insert(target, rndr_core::Invalid);
+            if let Some(form) = &mut self.form {
+                form.invalid.push(target);
+            }
+        } else {
+            world.remove::<rndr_core::Invalid>(target);
+        }
     }
 
     /// A column of the form's children and its submit button. While its
@@ -1968,6 +1979,27 @@ impl rndr_core::Component for FieldChrome {}
 /// Marks the column a note's control sits in, before its parts are known.
 struct NoteWrapper;
 impl rndr_core::Component for NoteWrapper {}
+
+/// What [`Tree::noted`] shows around a control.
+struct Note {
+    /// Shown above it in a form.
+    label: Option<String>,
+    error: Option<String>,
+    help: String,
+    /// The control shows the note itself.
+    own: bool,
+}
+
+impl Note {
+    fn under(label: Option<String>, error: Option<String>, help: &str) -> Self {
+        Self {
+            label,
+            error,
+            help: help.to_string(),
+            own: false,
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 struct Noted {
