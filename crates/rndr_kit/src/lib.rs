@@ -77,7 +77,7 @@ pub use element::{
     IntoFraction, IntoImage, IntoText, List, Menu, MenuBar, MenuItem, NumberField, Page, Pages,
     Palette, Progress, Radio, Row, Scroll, Segmented, Select, Shortcut, Sidebar, SidebarItem,
     SidebarSection, Slider, Sort, Spacer, Spinner, Split, Switch, Tab, Table, TableColumn, Tabs,
-    Text, TextArea, TextField, Toast,
+    Text, TextArea, TextField, Toast, Tree, TreeBranch, TreeItem,
 };
 pub use harness::{Harness, ScriptError};
 pub use mount::Problem;

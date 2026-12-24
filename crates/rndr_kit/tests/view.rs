@@ -469,6 +469,21 @@ fn every_prop() -> View<Act> {
                 open: MenuItem("Open", keys = "Mod+O", on_pick = Go),
             },
         },
+        outline: Tree {
+            label: "Outline",
+            selected: 2.0,
+            on_select: Level,
+            on_activate: Level,
+            top: TreeBranch {
+                label: "Top",
+                value: 1.0,
+                icon: Folder,
+                badge: "2",
+                open: true,
+                leaf: TreeItem("Leaf", value = 2.0, enabled = false),
+            },
+            last: TreeItem("Last", value = 3.0, icon = File, badge = "x"),
+        },
         commands: Palette {
             keys: "Mod+Shift+P",
             placeholder: "Do something",
@@ -547,6 +562,10 @@ fill=Raised color=Text size=13 radius=6 inset=4 opacity=0.5
   bar: MenuBar
     file: Menu \"File\"
       open: MenuItem \"Open\" keys=\"Mod+O\" [on_pick]
+  outline: Tree \"Outline\" selected=1 [on_select] [on_activate]
+    top: TreeBranch \"Top\" icon=Folder badge=\"2\" [open]
+      leaf: TreeItem \"Leaf\" [disabled]
+    last: TreeItem \"Last\" icon=File badge=\"x\"
   commands: Palette keys=\"Mod+Shift+P\" placeholder=\"Do something\" menus=false
     back: MenuItem \"Go back\" keys=\"Mod+[\" [on_pick]
   panes: Split \"Panes\" ratio=0.25 [vertical] min=80 [on_resize]
@@ -562,6 +581,9 @@ fill=Raised color=Text size=13 radius=6 inset=4 opacity=0.5
     assert_eq!(view.press("bar/file/open"), Some(Act::Go));
     assert_eq!(view.shortcut("Mod+O"), Some(Act::Go));
     assert_eq!(view.press("commands/back"), Some(Act::Go));
+    assert_eq!(view.press("outline/last"), Some(Act::Level(3.0)));
+    assert_eq!(view.press("outline/top"), Some(Act::Level(1.0)));
+    assert_eq!(view.press("outline/top/leaf"), None, "disabled");
     assert_eq!(view.shortcut("Mod+["), Some(Act::Go));
     assert_eq!(view.slide("panes", 0.4), Some(Act::Level(0.4)));
     assert_eq!(view.slide("panes", 7.0), Some(Act::Level(1.0)), "clamped");

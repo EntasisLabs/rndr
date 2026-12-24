@@ -203,6 +203,9 @@ where
                 return self.pick_command(&view, path);
             }
             Some(Element::MenuItem(_)) => return self.pick(path),
+            Some(Element::TreeItem(_) | Element::TreeBranch(_)) => {
+                return self.click_node(&view, path);
+            }
             _ => {}
         }
         let target = self.find(path)?;
@@ -216,6 +219,30 @@ where
             _ => Err(format!(
                 "`{path}` can't be pressed: it is disabled or not a button"
             )),
+        }
+    }
+
+    /// Click the row of the tree node at `path`, which has to be showing.
+    fn click_node(&mut self, view: &View<C::Action>, path: &str) -> Result<(), String> {
+        let (_, node) = view
+            .tree_above(path)
+            .ok_or_else(|| format!("`{path}` is not in a tree"))?;
+        let tree_path = path[..path.len() - node.len()].trim_end_matches('/');
+        let root = self.find(tree_path)?;
+        let handle = rndr_ui::tree::TreeHandle { root };
+        let row = handle
+            .row(self.app.world(), crate::mount::node_id(node))
+            .ok_or_else(|| {
+                format!(
+                    "`{path}` is not showing: a branch it is in is closed, or it is scrolled away"
+                )
+            })?;
+        match try_activate(self.app.world_mut(), row) {
+            ActivationResult::Accepted => {
+                self.frame();
+                Ok(())
+            }
+            _ => Err(format!("`{path}` can't be selected: it is disabled")),
         }
     }
 

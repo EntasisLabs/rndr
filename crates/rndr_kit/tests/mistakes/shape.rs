@@ -53,6 +53,8 @@ fn shapes(items: &[Item], busy: bool) -> View<Act> {
         z: Sidebar { a: Text("x") }, //~ a `Sidebar` holds `SidebarItem("..", value = ..)`s and `SidebarSection { .. }`s
         aa: SidebarItem("x"), //~ a `SidebarItem` goes inside `Sidebar { .. }` or a `SidebarSection { .. }`
         ab: SidebarSection { title: "x" }, //~ a `SidebarSection` goes inside `Sidebar { .. }`
+        af: Tree { label: "t", a: Button("x") }, //~ a `Tree` holds `TreeItem("..", value = ..)`s and `TreeBranch { label: .., value: .., .. }`es, maybe under `if`, in a keyed `for` or from a function
+        ag: Column { a: TreeItem("x", value = 1) }, //~ a tree's node goes inside `Tree { .. }` or a `TreeBranch { .. }`
         ae: Palette { a: Button("x") }, //~ a `Palette` holds `MenuItem(..)`, `Divider`, `Text(..)` headings and nested `Menu { .. }`
         ad: MenuBar { a: Button("x") }, //~ a `MenuBar` holds `Menu { label: "File", .. }`s
         ac: Sidebar { s: SidebarSection { t: SidebarSection { title: "x" } } }, //~ a `SidebarSection` goes directly in a `Sidebar`, not in another section

@@ -45,8 +45,11 @@ use crate::tree::{Content, Key, Slot as TreeSlot, View};
 mod menubar;
 mod palette;
 mod panes;
+mod tree_view;
 
 pub(crate) use menubar::AppItem;
+pub(crate) use tree_view::{node_id, TreeRoute};
+
 pub(crate) use palette::{give_back as palette_closed, open as open_palette, PaletteOf};
 
 /// How a removed node leaves.
@@ -97,6 +100,8 @@ pub(crate) enum Route<A> {
         entries: Rc<[MenuEntry]>,
         picks: HashMap<u64, A>,
     },
+    /// An outline tree.
+    Tree(TreeRoute<A>),
     /// A command palette; a picked command sends `picks[id]`.
     Palette {
         handle: rndr_ui::palette::PaletteHandle,
@@ -154,6 +159,10 @@ pub(crate) struct Tree<A> {
     palette: Option<palette::Pending<A>>,
     /// The menu bar's items, for a palette.
     bar_commands: Vec<palette::Command<A>>,
+    /// Trees' branches, by path: which are open, kept from sync to sync.
+    open: HashMap<String, tree_view::Open>,
+    /// Last sync's, while this one takes over the branches still in view.
+    old_open: HashMap<String, tree_view::Open>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -200,6 +209,9 @@ enum Kind {
     SplitDown,
     MenuBar,
     Palette,
+    Tree,
+    /// A tree's node outside a tree, which is refused.
+    TreeNode,
 }
 
 struct Node {
@@ -241,6 +253,8 @@ impl<A> Tree<A> {
             had_app_bar: false,
             palette: None,
             bar_commands: Vec::new(),
+            open: HashMap::new(),
+            old_open: HashMap::new(),
         }
     }
 
@@ -280,6 +294,8 @@ impl<A: Clone + 'static> Tree<A> {
         self.app_bar = false;
         self.palette = None;
         self.bar_commands.clear();
+        // Branches that left the view forget whether they were open.
+        self.old_open = std::mem::take(&mut self.open);
         let old = self.root.take();
         let old_tips = std::mem::take(&mut self.tips);
         // Each table mounted takes its cells back; the rest went with theirs.
@@ -524,6 +540,9 @@ impl<A: Clone + 'static> Tree<A> {
             // A menu item means something only in a menu.
             Element::MenuItem(_) => Err(UiError::InvalidProps),
             Element::Sidebar(bar) => self.sidebar(world, parent, id, bar, path),
+            Element::Tree(tree) => self.tree_view(world, parent, id, tree, path),
+            // Nodes mean something only in a tree.
+            Element::TreeBranch(_) | Element::TreeItem(_) => Err(UiError::InvalidProps),
             // Rows and sections mean something only in a sidebar.
             Element::SidebarSection(_) | Element::SidebarItem(_) => Err(UiError::InvalidProps),
             Element::Split(split) => self.split(world, parent, id, &mut slots, split, path),
@@ -2363,6 +2382,8 @@ fn kind<A>(element: &Element<A>) -> Kind {
         Element::Split(_) => Kind::Split,
         Element::MenuBar(_) => Kind::MenuBar,
         Element::Palette(_) => Kind::Palette,
+        Element::Tree(_) => Kind::Tree,
+        Element::TreeBranch(_) | Element::TreeItem(_) => Kind::TreeNode,
     }
 }
 

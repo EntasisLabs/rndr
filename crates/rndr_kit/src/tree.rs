@@ -3,7 +3,7 @@
 use crate::effects::Cx;
 use std::rc::Rc;
 
-use crate::element::{Element, SidebarNode};
+use crate::element::{Element, SidebarNode, TreeNode};
 
 /// What is on screen, and which `Action` each event sends.
 ///
@@ -91,6 +91,25 @@ impl<Action> View<Action> {
                 let (bar, row) = self.sidebar_above(path)?;
                 pick_row(bar, |at, _| at == row)
             }
+            Element::TreeItem(_) | Element::TreeBranch(_) => {
+                let (tree, node) = self.tree_above(path)?;
+                pick_node(tree, node)
+            }
+            _ => None,
+        }
+    }
+
+    /// The tree that `path` is a node of, and the node's path below it.
+    pub(crate) fn tree_above<'a>(&self, path: &'a str) -> Option<(&TreeNode<Action>, &'a str)> {
+        let mut end = path.rfind('/');
+        while let Some(at) = end {
+            if let Some(Element::Tree(t)) = self.find(&path[..at]).map(|v| &v.element) {
+                return Some((t, &path[at + 1..]));
+            }
+            end = path[..at].rfind('/');
+        }
+        match &self.element {
+            Element::Tree(t) => Some((t, path)),
             _ => None,
         }
     }
@@ -289,6 +308,30 @@ fn pick_row<Action>(
     });
     let index = index.filter(|&i| bar.valid && bar.selected != Some(i))?;
     bar.on_select.as_ref()?(index)
+}
+
+/// What selecting the node at `wanted` in `tree` sends: nothing when it,
+/// or a branch it is in, is disabled, or it is already selected.
+fn pick_node<Action>(tree: &TreeNode<Action>, wanted: &str) -> Option<Action> {
+    use crate::element::TreeNodeRef;
+    let (mut index, mut count) = (None, 0);
+    let mut off: Vec<String> = Vec::new();
+    crate::element::for_each_node(&tree.slots, &mut |at, node, above| {
+        let enabled = match &node {
+            TreeNodeRef::Item(i) => i.enabled,
+            TreeNodeRef::Branch(b) => b.enabled,
+        };
+        let inside_off = above.is_some_and(|a| off.iter().any(|o| o == a));
+        if !enabled || inside_off {
+            off.push(at.to_string());
+        }
+        if index.is_none() && at == wanted && enabled && !inside_off {
+            index = Some(count);
+        }
+        count += 1;
+    });
+    let index = index.filter(|&i| tree.valid && tree.selected != Some(i))?;
+    tree.on_select.as_ref()?(index)
 }
 
 fn split(path: &str) -> Option<(&str, &str)> {

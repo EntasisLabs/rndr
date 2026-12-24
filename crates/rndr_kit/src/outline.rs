@@ -287,6 +287,23 @@ impl<Action> View<Action> {
                 }
                 flag(out, "pinned", i.pinned);
             }
+            Element::Tree(t) => {
+                put(out, format_args!("Tree {:?}", t.label));
+                if let Some(i) = t.selected {
+                    put(out, format_args!(" selected={i}"));
+                }
+                flag(out, "on_select", t.on_select.is_some());
+                flag(out, "on_activate", t.on_activate.is_some());
+            }
+            Element::TreeBranch(b) => {
+                put(out, format_args!("TreeBranch {:?}", b.label));
+                node_props(out, b.icon, &b.badge, b.enabled);
+                flag(out, "open", b.open);
+            }
+            Element::TreeItem(i) => {
+                put(out, format_args!("TreeItem {:?}", i.label));
+                node_props(out, i.icon, &i.badge, i.enabled);
+            }
             Element::MenuBar(_) => out.push_str("MenuBar"),
             Element::Palette(p) => {
                 put(out, format_args!("Palette keys={:?}", p.keys));
@@ -412,6 +429,17 @@ fn number(out: &mut String, name: &str, value: Option<f32>) {
     if let Some(value) = value {
         put(out, format_args!(" {name}={value}"));
     }
+}
+
+/// A tree node's icon, badge and whether it is disabled.
+fn node_props(out: &mut String, icon: Option<rndr_core::Icon>, badge: &str, enabled: bool) {
+    if let Some(icon) = icon {
+        put(out, format_args!(" icon={icon:?}"));
+    }
+    if !badge.is_empty() {
+        put(out, format_args!(" badge={badge:?}"));
+    }
+    flag(out, "disabled", !enabled);
 }
 
 fn flag(out: &mut String, name: &str, on: bool) {

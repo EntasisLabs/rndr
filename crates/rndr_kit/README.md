@@ -95,6 +95,7 @@ cargo run -p rndr_kit --example account    # tabs, a growing text area, a number
 cargo run -p rndr_kit --example signup     # a form that checks itself when it is sent
 cargo run -p rndr_kit --example people     # a table the app sorts
 cargo run -p rndr_kit --example notes      # menus, a command palette, a sidebar beside a split
+cargo run -p rndr_kit --example files      # the folder it runs in as a tree
 cargo run -p rndr_kit --features tokio --example ticker  # live prices over tokio::net
 ```
 
@@ -167,6 +168,9 @@ thing.
 | `Tabs` / `Tab` | — | `label`, `selected`, `enabled`, `on_select` / `label`, `value`, `gap`, `padding` |
 | `Sidebar` / `SidebarSection` | — | `title`, `width`, `selected`, `on_select` / `title`; both hold `SidebarItem`s |
 | `SidebarItem` | label | `value`, `icon`, `pinned` |
+| `Tree` | — | `label`, `selected`, `on_select`, `on_activate`; holds `TreeItem`s and `TreeBranch`es |
+| `TreeBranch` | — | `label`, `value`, `icon`, `badge`, `enabled`, `open`; holds more nodes |
+| `TreeItem` | label | `value`, `icon`, `badge`, `enabled` |
 | `Split` | — | `ratio`, `min`, `vertical`, `label`, `on_resize`; two children |
 | `Pages` / `Page` | — | `on_back`; `pages: for .. { Page { key: .., .. } }` / `title`, `gap`, `padding`; children |
 | `Dialog` | — | `title`, `on_close`, `gap`; children |
@@ -440,6 +444,58 @@ impl UiConsumer for Mail {
   A split holds exactly two children; anything else is a problem.
 - A split's path names its sash, so `set body 0.3` moves it, and its panes
   are under it: `body/list`, `body/detail`.
+
+## Trees
+
+`Tree` is an outline the user opens and closes, such as files and folders.
+Its nodes are `TreeItem`s and `TreeBranch`es, which hold more nodes. Like a
+sidebar's rows, each node has a value, and `selected`, `on_select` and
+`on_activate` speak in those values. Every value has the same type, the one
+`selected` has; a bare `2` is an `i32`.
+
+```rust
+use rndr_kit::{view, View};
+
+#[derive(Clone)]
+enum Act { Show(i32), Edit(i32) }
+
+#[view]
+fn files(now: i32) -> View<Act> {
+    Tree {
+        label: "Files",
+        selected: now,
+        on_select: Show,
+        on_activate: Edit,
+        src: TreeBranch {
+            label: "src",
+            value: 1,
+            icon: Folder,
+            open: true,
+            main: TreeItem("main.rs", value = 2, icon = File),
+        },
+        readme: TreeItem("README.md", value = 3, badge = "new"),
+    }
+}
+# assert!(matches!(files(2).press("src"), Some(Act::Show(1))));
+```
+
+- A click or Space selects; the arrow keys move between rows; Right and Left
+  open and close branches; Enter sends `on_activate`.
+- The tree remembers which branches the user opened, from one update to the
+  next. A branch's `open` is how it starts, and a new `open` from the app
+  opens or closes it. A branch that leaves the view forgets.
+- Selecting a node from the app opens the branches it is in and scrolls to
+  it, and that selection is not sent back.
+- It fills the room it is given and scrolls, and builds only the rows on
+  screen. A disabled node shows and can't be selected; nor can anything in a
+  disabled branch.
+- Nodes as deep as the data are built in a function with the builders:
+  `TreeBranch::new().label(..).value(i).rows("in", kids)`, where `kids` is a
+  `Rows` of more nodes. The view can then hold `root: self.node(0)`. The
+  `files` example works this way.
+- Paths go through branches: `press tree/src/main` clicks that row, which
+  has to be showing; `key right` opens the focused branch.
+- No tree in a `List` row.
 
 ## Effects
 
