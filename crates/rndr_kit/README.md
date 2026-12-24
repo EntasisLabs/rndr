@@ -70,6 +70,7 @@ cargo run -p rndr_kit --example todo       # text field, list, dialog, toast wit
 cargo run -p rndr_kit --example settings   # switches, slider, select, radios, progress, image
 cargo run -p rndr_kit --example inbox      # 10,000 streamed rows, menus, a page per message
 cargo run -p rndr_kit --example account    # tabs, a growing text area, a number field
+cargo run -p rndr_kit --example signup     # a form that checks itself when it is sent
 ```
 
 Every app built on `Shell` can also run without a window:
@@ -123,8 +124,9 @@ thing.
 | `Column`, `Row`, `Scroll` | — | `gap`, `padding`, `align`, `justify`, `width`, `height`, `style`; children |
 | `Text` | text | `role` (`Title`, `Secondary`, `Caption`, …), `style` |
 | `Button` | label | `enabled`, `on_press`, `tooltip`, `keys`, `variant` |
-| `TextField` | label | `value`, `placeholder`, `on_change`, `on_submit` |
-| `TextArea` | label | `value`, `placeholder`, `min_lines`, `max_lines`, `on_change` |
+| `TextField` | label | `value`, `placeholder`, `error`, `help`, `on_change`, `on_submit` |
+| `TextArea` | label | `value`, `placeholder`, `min_lines`, `max_lines`, `error`, `help`, `on_change` |
+| `Form` | — | `submit`, `on_submit`, and what a `Column` takes; children |
 | `Checkbox`, `Switch` | label | `checked`, `enabled`, `on_change` |
 | `Slider`, `NumberField` | label | `value`, `min`, `max`, `step`, `enabled`, `on_change` |
 | `Select`, `Radio`, `Segmented` | label | `options`, `selected`, `enabled`, `on_change` |
@@ -147,6 +149,75 @@ colours from the theme's tokens (`fill: Raised`, `color: Secondary`).
 
 `List` mounts only the rows in view, so ten thousand rows cost what fifty do.
 Its rows can hold anything a `Row` can, context menus included.
+
+## Forms
+
+Whether a value is acceptable is the app's to decide. The kit shows the
+answer: `error` on a `TextField` or `TextArea` puts the message under it in the
+danger colour, draws its border in that colour, and tells assistive tech the
+field is invalid, with the message as its description. `help` is shown and read
+the same way while there is no error. `error` takes an `Option`; `None` means
+nothing is wrong.
+
+`Form` holds the fields that are sent together. Each field's label is shown
+above it. `submit` names the primary button that goes last, and Enter in any
+of the form's text fields also sends `on_submit`, unless the field has its own.
+When a submit leaves errors in the form, focus moves to the first of them.
+
+```rust
+use rndr_kit::{view, Cx, UiConsumer, View};
+
+#[derive(Default)]
+struct Join { email: String, tried: bool, joined: bool }
+
+#[derive(Clone)]
+enum Act { Email(String), Submit }
+
+impl Join {
+    // Errors show once the form has been sent, not while it is filled in.
+    fn email_error(&self) -> Option<&'static str> {
+        (self.tried && !self.email.contains('@')).then_some("Enter an email address")
+    }
+}
+
+impl UiConsumer for Join {
+    type Action = Act;
+
+    #[view]
+    fn view(&self) -> View<Act> {
+        Form {
+            gap: 12,
+            submit: "Join",
+            on_submit: Submit,
+            email: TextField(
+                "Email",
+                value = &self.email,
+                help = "Only to sign in",
+                error = self.email_error(),
+                on_change = Email,
+            ),
+        }
+    }
+
+    fn handle(&mut self, action: Act, _: &mut Cx<Self>) {
+        match action {
+            Act::Email(email) => self.email = email,
+            Act::Submit => {
+                self.tried = true;
+                self.joined = self.email_error().is_none();
+            }
+        }
+    }
+}
+```
+
+- When errors show is up to the app. The example above waits for the first
+  submit; a length limit, like the signup example's, can show at once.
+- The form's button is `form/submit` in paths and scripts; its fields keep
+  their names.
+- A check that needs a server goes through `cx.spawn` and sets the error when
+  its answer comes back. Focus moves only on a submit whose errors are in the
+  view it produces.
 
 ## Pages
 

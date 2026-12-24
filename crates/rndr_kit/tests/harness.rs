@@ -1929,3 +1929,105 @@ fn the_back_keys_go_back_only_when_there_is_somewhere_to_go() {
     assert_eq!(ui.screen().stack, [Route::Inbox, Route::Message(7)]);
     ui.run("expect pages/message-7/next").unwrap();
 }
+
+#[derive(Default)]
+struct SignUp {
+    name: String,
+    email: String,
+    tried: bool,
+    joined: bool,
+}
+
+#[derive(Clone)]
+enum Join {
+    Name(String),
+    Email(String),
+    Submit,
+}
+
+impl SignUp {
+    fn name_error(&self) -> Option<&'static str> {
+        (self.tried && self.name.trim().is_empty()).then_some("Enter your name")
+    }
+    fn email_error(&self) -> Option<&'static str> {
+        (self.tried && !self.email.contains('@')).then_some("Enter an email address")
+    }
+}
+
+impl UiConsumer for SignUp {
+    type Action = Join;
+
+    #[view]
+    fn view(&self) -> View<Join> {
+        Form {
+            gap: 8,
+            submit: "Join",
+            on_submit: Submit,
+            name: TextField(
+                "Name",
+                value = &self.name,
+                error = self.name_error(),
+                on_change = Name,
+            ),
+            email: TextField(
+                "Email",
+                value = &self.email,
+                help = "We send one message a month",
+                error = self.email_error(),
+                on_change = Email,
+            ),
+        }
+    }
+
+    fn handle(&mut self, action: Join, _: &mut Cx<Self>) {
+        match action {
+            Join::Name(name) => self.name = name,
+            Join::Email(email) => self.email = email,
+            Join::Submit => {
+                self.tried = true;
+                self.joined = self.name_error().is_none() && self.email_error().is_none();
+            }
+        }
+    }
+}
+
+/// What assistive tech is told about the control at `path`.
+fn access(ui: &mut Harness<SignUp>, path: &str) -> rndr_core::AccessDetails {
+    let world = ui.app().world();
+    let entity = rndr_kit::entity::<SignUp>(world, path).unwrap();
+    rndr_core::access_details(world, entity)
+}
+
+#[test]
+fn a_submit_with_errors_focuses_the_first_and_marks_each_invalid() {
+    let mut ui = Harness::new(SignUp::default());
+    let email = access(&mut ui, "email");
+    assert_eq!(email.description, "We send one message a month");
+    assert!(!email.invalid);
+
+    ui.run("type email ada@example.com\npress submit").unwrap();
+    assert!(!ui.screen().joined);
+    ui.run("expect focus name").unwrap();
+    let name = access(&mut ui, "name");
+    assert_eq!(name.description, "Enter your name");
+    assert!(name.invalid);
+    assert!(!access(&mut ui, "email").invalid);
+    let tree = ui.tree();
+    assert!(tree.contains("error=\"Enter your name\""), "{tree}");
+
+    // Fixing it clears the error once the app says so.
+    ui.run("type name Ada\npress submit").unwrap();
+    assert!(ui.screen().joined);
+    assert!(!access(&mut ui, "name").invalid);
+}
+
+#[test]
+fn enter_in_a_field_submits_its_form() {
+    let mut ui = Harness::new(SignUp::default());
+    ui.run("type name Ada\ntype email nope\nkey enter").unwrap();
+    assert!(ui.screen().tried);
+    assert!(!ui.screen().joined);
+    ui.run("expect focus email").unwrap();
+    let email = access(&mut ui, "email");
+    assert_eq!(email.description, "Enter an email address");
+}

@@ -311,6 +311,9 @@ fn platform_node(world: &World, node: &rndr_core::AccessNode) -> Node {
     if !details.description.is_empty() {
         out.set_description(details.description);
     }
+    if details.invalid {
+        out.set_invalid(accesskit::Invalid::True);
+    }
     if details.panel {
         out.set_role(Role::TabPanel);
     }

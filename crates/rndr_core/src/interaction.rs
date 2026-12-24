@@ -61,6 +61,13 @@ pub struct Semantics {
 }
 impl Component for Semantics {}
 
+/// The control's value is not acceptable, as its [`Semantics::description`]
+/// should say. Assistive tech announces it as invalid; the control still
+/// takes focus and input so it can be corrected.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Invalid;
+impl Component for Invalid {}
+
 /// Real tab/panel relation, independent of the physical hierarchy.
 /// The tab also carries `Tab`; group carries `Tabs`, panel carries `TabPanel`.
 #[derive(Clone, Copy, Debug)]
@@ -106,6 +113,8 @@ pub struct AccessDetails {
     /// Access id of the combobox active descendant, when that option is alive
     /// and visible. Focus stays on the field.
     pub active_descendant: Option<u64>,
+    /// The value is not acceptable: the entity has [`Invalid`].
+    pub invalid: bool,
 }
 
 /// Validate generation and every ancestor's visibility.
@@ -178,6 +187,7 @@ pub fn access_details(world: &World, entity: Entity) -> AccessDetails {
     let selection = world.get::<crate::SelectionAccess>(entity);
     let valid_row = valid_list_row(world, entity);
     AccessDetails {
+        invalid: world.has::<Invalid>(entity),
         description: semantics.description,
         readonly: inherited_readonly,
         focus: enabled

@@ -71,7 +71,7 @@ mod tree;
 
 pub use effects::{Ask, Cx, Sink, Stopped};
 pub use element::{
-    Button, Checkbox, Column, ContextMenu, Dialog, Divider, Image, ImageId, ImageSource,
+    Button, Checkbox, Column, ContextMenu, Dialog, Divider, Form, Image, ImageId, ImageSource,
     IntoFraction, IntoImage, IntoText, List, Menu, MenuItem, NumberField, Page, Pages, Progress,
     Radio, Row, Scroll, Segmented, Select, Shortcut, Slider, Spacer, Spinner, Switch, Tab, Tabs,
     Text, TextArea, TextField, Toast,

@@ -233,6 +233,7 @@ available, but observation still requires an explicit application-session opt-in
 | Controls and themes | `cargo run -p rndr --example ui_gallery --features observe` |
 | Declarative screens: todo list, dialog, toast with undo | `cargo run -p rndr_kit --example todo` |
 | Declarative: 10,000 streamed rows, menus and shortcuts | `cargo run -p rndr_kit --example inbox` |
+| Declarative form: errors, help and focus on submit | `cargo run -p rndr_kit --example signup` |
 | Checkboxes and selection popups | `cargo run -p rndr --example selection_gallery --features observe` |
 | Context, popup and app menus | `cargo run -p rndr --example menus` |
 | Tables and property inspection | `cargo run -p rndr --example data_gallery --features observe` |

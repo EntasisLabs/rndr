@@ -108,10 +108,17 @@ pub(crate) struct Tree<A> {
     row: bool,
     /// What had focus in each page when another page covered it.
     covered: HashMap<Entity, Entity>,
+    /// The form being mounted, if any: what its fields' Enter sends.
+    form: Option<FormScope<A>>,
+    /// What submits a form: its button and its fields, to the form.
+    submits: HashMap<Entity, Entity>,
+    /// Each form's fields with errors, in view order.
+    form_errors: HashMap<Entity, Vec<Entity>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Kind {
+    Form,
     Pages,
     Page,
     Column,
@@ -172,6 +179,9 @@ impl<A> Tree<A> {
             bound: Vec::new(),
             row: false,
             covered: HashMap::new(),
+            form: None,
+            submits: HashMap::new(),
+            form_errors: HashMap::new(),
         }
     }
 
@@ -198,6 +208,8 @@ impl<A: Clone + 'static> Tree<A> {
     /// Make the screen under `parent` match `view`.
     pub fn sync(&mut self, world: &mut World, parent: Entity, view: View<A>) {
         self.routes.clear();
+        self.submits.clear();
+        self.form_errors.clear();
         self.paths.clear();
         self.problems.clear();
         let old = self.root.take();
@@ -215,6 +227,24 @@ impl<A: Clone + 'static> Tree<A> {
             }
         }
         self.bind_keys(world);
+    }
+
+    /// The form that `entity` submits, when it is a form's button or one of
+    /// its fields.
+    pub(crate) fn submits(&self, entity: Entity) -> Option<Entity> {
+        self.submits.get(&entity).copied()
+    }
+
+    /// After `forms` were submitted and the view synced, focus the first
+    /// field with an error in the first of them that has one.
+    pub(crate) fn focus_first_error(&self, world: &mut World, forms: &[Entity]) {
+        let first = forms
+            .iter()
+            .filter_map(|form| self.form_errors.get(form)?.first())
+            .find(|field| world.is_alive(**field));
+        if let Some(field) = first {
+            rndr_core::request_focus(world, *field);
+        }
     }
 
     /// Put this sync's shortcuts in the keymap in place of the last ones.
@@ -320,7 +350,16 @@ impl<A: Clone + 'static> Tree<A> {
             }
             Element::Text(text) => self.text(world, parent, old, &mut style, text),
             Element::Button(button) => self.button(world, parent, id, button, path),
-            Element::TextField(field) => self.field(world, parent, old, field),
+            Element::TextField(field) => {
+                let note = (field.label.clone(), field.error.clone(), field.help.clone());
+                self.noted(world, parent, old, note, |tree, world, wrapper, inner| {
+                    tree.field(world, wrapper, inner, field)
+                })
+            }
+            Element::Form(form) => {
+                let state = (&mut style, &mut slots);
+                self.form(world, parent, old, state, form, path)
+            }
             Element::Checkbox(check) => self.checkbox(world, parent, id, check),
             Element::Switch(switch) => self.switch(world, parent, old, id, switch),
             Element::Slider(slider) => self.slider(world, parent, id, slider),
@@ -341,7 +380,12 @@ impl<A: Clone + 'static> Tree<A> {
             Element::Spinner(p) => {
                 UiSpinner::mount(world, parent, id, &p.label, p.size).map(|h| h.root)
             }
-            Element::TextArea(area) => self.text_area(world, parent, id, area),
+            Element::TextArea(area) => {
+                let note = (area.label.clone(), area.error.clone(), area.help.clone());
+                self.noted(world, parent, old, note, |tree, world, wrapper, _| {
+                    tree.text_area(world, wrapper, id, area)
+                })
+            }
             Element::Tabs(tabs) => self.tabs(world, parent, id, &mut slots, tabs, path),
             // A tab means something only among tabs.
             Element::Tab(_) => Err(UiError::InvalidProps),
@@ -766,12 +810,167 @@ impl<A: Clone + 'static> Tree<A> {
         } else {
             world.insert(entity, Placeholder::new(field.placeholder));
         }
-        if field.on_change.is_some() || field.on_submit.is_some() {
+        // In a form, Enter sends the form's submit unless the field has its own.
+        let submit = match (field.on_submit, &mut self.form) {
+            (Some(own), _) => Some(own),
+            (None, Some(form)) => {
+                form.triggers.push(entity);
+                let action = form.submit.clone();
+                Some(Rc::new(move |_: String| action.clone()) as Send<String, A>)
+            }
+            (None, None) => None,
+        };
+        if field.on_change.is_some() || submit.is_some() {
             let route = Route::Field {
                 change: field.on_change,
-                submit: field.on_submit,
+                submit,
             };
             self.routes.insert(entity, route);
+        }
+        Ok(entity)
+    }
+
+    /// `mount` in a column with a note under it: the error, or else the
+    /// help. In a form its label is shown above it too. The column is the
+    /// node; its path names what `mount` made. The note is also the
+    /// description assistive tech reads, and an error marks it
+    /// [`rndr_core::Invalid`].
+    fn noted(
+        &mut self,
+        world: &mut World,
+        parent: Entity,
+        old: Option<Entity>,
+        (label, error, help): (String, Option<String>, String),
+        mount: impl FnOnce(&mut Self, &mut World, Entity, Option<Entity>) -> Result<Entity, UiError>,
+    ) -> Result<Entity, UiError> {
+        let parts = old.and_then(|e| world.get::<Noted>(e).copied());
+        let wrapper = match (old, parts) {
+            (Some(wrapper), Some(_)) => wrapper,
+            _ => {
+                if !world.is_alive(parent) || !world.has::<Layout>(parent) {
+                    return Err(UiError::Stale);
+                }
+                let wrapper = world.spawn((Layout {
+                    width: Size::Fill,
+                    gap: Space::X4.points(),
+                    ..Layout::column()
+                },));
+                set_parent(world, wrapper, parent);
+                wrapper
+            }
+        };
+        let inner = mount(self, world, wrapper, parts.map(|p| p.inner))?;
+        let target = self.targets.remove(&inner).unwrap_or(inner);
+        self.targets.insert(wrapper, target);
+
+        let text = error.clone().unwrap_or(help);
+        match world.get_mut::<Semantics>(target) {
+            Some(semantics) => semantics.description.clone_from(&text),
+            None => world.insert(
+                target,
+                Semantics {
+                    name: None,
+                    description: text.clone(),
+                    readonly: false,
+                },
+            ),
+        }
+        if error.is_some() {
+            world.insert(target, rndr_core::Invalid);
+            if let Some(form) = &mut self.form {
+                form.invalid.push(target);
+            }
+        } else {
+            world.remove::<rndr_core::Invalid>(target);
+        }
+
+        let label = self.form.is_some().then_some(label);
+        let old_heading = parts.and_then(|p| p.heading);
+        let heading = caption(world, wrapper, old_heading, label, Typography::Label)?;
+        let mut note = parts.and_then(|p| p.note).filter(|n| world.is_alive(*n));
+        if text.is_empty() {
+            if let Some(gone) = note.take() {
+                rndr_core::despawn(world, gone);
+            }
+        } else {
+            let entity = match note {
+                Some(entity) => {
+                    if let Some(label) = world.get_mut::<Label>(entity) {
+                        if label.text != text {
+                            label.text = text;
+                        }
+                    }
+                    entity
+                }
+                None => rndr_ui::text(world, wrapper, &text, Typography::Caption)?,
+            };
+            let mut recipe = text_recipe(Typography::Caption);
+            if error.is_some() {
+                recipe.0.foreground = Some(Token::DangerText.into());
+            }
+            world.insert(entity, recipe);
+            note = Some(entity);
+        }
+        let order: Vec<Entity> = heading.into_iter().chain([inner]).chain(note).collect();
+        place(world, wrapper, &order);
+        world.insert(
+            wrapper,
+            Noted {
+                heading,
+                inner,
+                note,
+            },
+        );
+        Ok(wrapper)
+    }
+
+    /// A column of the form's children and its submit button. While its
+    /// children mount, Enter in their text fields sends `on_submit`.
+    fn form(
+        &mut self,
+        world: &mut World,
+        parent: Entity,
+        old: Option<Entity>,
+        state: (&mut Style, &mut Vec<(&'static str, Slot)>),
+        form: crate::element::Form<A>,
+        path: &mut String,
+    ) -> Result<Entity, UiError> {
+        let has_button = form.has_button();
+        let crate::element::Form {
+            mut stack,
+            submit,
+            on_submit,
+        } = form;
+        if let (true, Some(action)) = (has_button, &on_submit) {
+            let button = Button::new(submit)
+                .variant(rndr_ui::controls::ButtonVariant::Primary)
+                .on_press(action.clone());
+            stack.slots.push(TreeSlot {
+                name: "submit",
+                content: Content::One(Box::new(crate::tree::IntoView::into_view(button))),
+            });
+        }
+        let scope = on_submit.map(|submit| FormScope {
+            submit,
+            triggers: Vec::new(),
+            invalid: Vec::new(),
+        });
+        // A form inside another sends its own submit.
+        let outer = std::mem::replace(&mut self.form, scope);
+        let mounted = self.stack(world, parent, old, Kind::Form, state, stack, path);
+        let scope = std::mem::replace(&mut self.form, outer);
+        let entity = mounted?;
+        if let Some(scope) = scope {
+            let button = if path.is_empty() {
+                "submit".to_string()
+            } else {
+                format!("{path}/submit")
+            };
+            let button = self.paths.get(&button).copied().filter(|_| has_button);
+            for trigger in scope.triggers.into_iter().chain(button) {
+                self.submits.insert(trigger, entity);
+            }
+            self.form_errors.insert(entity, scope.invalid);
         }
         Ok(entity)
     }
@@ -1417,20 +1616,69 @@ pub(crate) struct FieldChrome {
 }
 impl rndr_core::Component for FieldChrome {}
 
+/// A control with a note under it, in the column that is its node.
+#[derive(Clone, Copy)]
+struct Noted {
+    heading: Option<Entity>,
+    inner: Entity,
+    note: Option<Entity>,
+}
+impl rndr_core::Component for Noted {}
+
+/// A line of `text` in `parent`, kept in `old` when it is there; none, and
+/// `old` gone, without text.
+fn caption(
+    world: &mut World,
+    parent: Entity,
+    old: Option<Entity>,
+    text: Option<String>,
+    role: Typography,
+) -> Result<Option<Entity>, UiError> {
+    let old = old.filter(|e| world.is_alive(*e));
+    let Some(text) = text.filter(|t| !t.is_empty()) else {
+        if let Some(gone) = old {
+            rndr_core::despawn(world, gone);
+        }
+        return Ok(None);
+    };
+    match old {
+        Some(entity) => {
+            if let Some(label) = world.get_mut::<Label>(entity) {
+                if label.text != text {
+                    label.text = text;
+                }
+            }
+            Ok(Some(entity))
+        }
+        None => rndr_ui::text(world, parent, &text, role).map(Some),
+    }
+}
+
+/// A form while its children mount.
+struct FormScope<A> {
+    submit: A,
+    /// Its text fields that send `submit` on Enter.
+    triggers: Vec<Entity>,
+    /// Its fields with errors, in view order.
+    invalid: Vec<Entity>,
+}
+
 /// Bring each [`FieldChrome`] up to date with the theme and focus.
 pub(crate) fn field_chrome(world: &mut World) {
     let theme = world.resource::<UiTheme>().cloned().unwrap_or_default();
     let focus = world.resource::<rndr_core::Focus>().and_then(|f| f.entity);
     let fill = theme.color(Token::Text).with_alpha(0.05);
     for entity in world.entities_with::<FieldChrome>() {
-        let focused = world
-            .get::<FieldChrome>(entity)
-            .is_some_and(|chrome| focus == Some(chrome.focus));
+        let Some(chrome) = world.get::<FieldChrome>(entity).copied() else {
+            continue;
+        };
+        let focused = focus == Some(chrome.focus);
+        let invalid = world.has::<rndr_core::Invalid>(chrome.focus);
         let border = rndr_core::Border {
-            color: if focused {
-                theme.color(Token::Focus)
-            } else {
-                theme.color(Token::Text).with_alpha(0.14)
+            color: match (invalid, focused) {
+                (true, _) => theme.color(Token::DangerStroke),
+                (false, true) => theme.color(Token::Focus),
+                (false, false) => theme.color(Token::Text).with_alpha(0.14),
             },
             width: if focused { 2.0 } else { 1.0 },
         };
@@ -1612,6 +1860,7 @@ fn kind<A>(element: &Element<A>) -> Kind {
         Element::Image(_) => Kind::Image,
         Element::List(_) => Kind::List,
         Element::Pages(_) => Kind::Pages,
+        Element::Form(_) => Kind::Form,
         Element::Page(_) => Kind::Page,
     }
 }

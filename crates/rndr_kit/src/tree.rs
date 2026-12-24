@@ -65,6 +65,12 @@ impl<Action> View<Action> {
                 return t.on_undo.clone().filter(|_| t.undo.is_some());
             }
         }
+        // A form's button is `{form}/submit`.
+        if let Some(form) = path.strip_suffix("submit").map(|p| p.trim_end_matches('/')) {
+            if let Some(Element::Form(f)) = self.find(form).map(|v| &v.element) {
+                return f.on_submit.clone().filter(|_| f.has_button());
+            }
+        }
         // A back stack's button is `{pages}/back`.
         if let Some(stack) = path.strip_suffix("back").map(|p| p.trim_end_matches('/')) {
             if let Some(Element::Pages(p)) = self.find(stack).map(|v| &v.element) {
