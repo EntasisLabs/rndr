@@ -9,9 +9,18 @@ struct SignUp {
     name: String,
     email: String,
     about: String,
+    plan: Plan,
+    agreed: bool,
     /// Errors show once the form has been sent, not while it is filled in.
     tried: bool,
     joined: bool,
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Plan {
+    #[default]
+    Free,
+    Team,
 }
 
 #[derive(Clone)]
@@ -19,6 +28,8 @@ enum Act {
     Name(String),
     Email(String),
     About(String),
+    Plan(Plan),
+    Agree(bool),
     Join,
     Back,
 }
@@ -43,8 +54,15 @@ impl SignUp {
         (over > 0).then(|| format!("{over} characters too long"))
     }
 
+    fn terms_error(&self) -> Option<&'static str> {
+        (self.tried && !self.agreed).then_some("Agree to the terms to join")
+    }
+
     fn is_valid(&self) -> bool {
-        self.name_error().is_none() && self.email_error().is_none() && self.about_error().is_none()
+        self.name_error().is_none()
+            && self.email_error().is_none()
+            && self.about_error().is_none()
+            && self.terms_error().is_none()
     }
 }
 
@@ -103,6 +121,19 @@ impl UiConsumer for SignUp {
                                     error = self.about_error(),
                                     on_change = About,
                                 ),
+                                plan: Segmented(
+                                    "Plan",
+                                    options = [(Plan::Free, "Free"), (Plan::Team, "Team")],
+                                    selected = self.plan,
+                                    help = "You can change plans at any time.",
+                                    on_change = Act::Plan,
+                                ),
+                                terms: Checkbox(
+                                    "I agree to the terms",
+                                    checked = self.agreed,
+                                    error = self.terms_error(),
+                                    on_change = Agree,
+                                ),
                             },
                         }
                     }
@@ -116,6 +147,8 @@ impl UiConsumer for SignUp {
             Act::Name(name) => self.name = name,
             Act::Email(email) => self.email = email,
             Act::About(about) => self.about = about,
+            Act::Plan(plan) => self.plan = plan,
+            Act::Agree(agreed) => self.agreed = agreed,
             Act::Join => {
                 self.tried = true;
                 self.joined = self.is_valid();
@@ -128,6 +161,6 @@ impl UiConsumer for SignUp {
 fn main() {
     Shell::new(SignUp::default())
         .title("Join")
-        .size(420.0, 460.0)
+        .size(420.0, 600.0)
         .run();
 }

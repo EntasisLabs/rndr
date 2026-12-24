@@ -1934,6 +1934,7 @@ fn the_back_keys_go_back_only_when_there_is_somewhere_to_go() {
 struct SignUp {
     name: String,
     email: String,
+    agreed: bool,
     tried: bool,
     joined: bool,
 }
@@ -1942,6 +1943,7 @@ struct SignUp {
 enum Join {
     Name(String),
     Email(String),
+    Agree(bool),
     Submit,
 }
 
@@ -1951,6 +1953,9 @@ impl SignUp {
     }
     fn email_error(&self) -> Option<&'static str> {
         (self.tried && !self.email.contains('@')).then_some("Enter an email address")
+    }
+    fn terms_error(&self) -> Option<&'static str> {
+        (self.tried && !self.agreed).then_some("Agree to the terms to join")
     }
 }
 
@@ -1976,6 +1981,12 @@ impl UiConsumer for SignUp {
                 error = self.email_error(),
                 on_change = Email,
             ),
+            terms: Checkbox(
+                "I agree to the terms",
+                checked = self.agreed,
+                error = self.terms_error(),
+                on_change = Agree,
+            ),
         }
     }
 
@@ -1983,9 +1994,12 @@ impl UiConsumer for SignUp {
         match action {
             Join::Name(name) => self.name = name,
             Join::Email(email) => self.email = email,
+            Join::Agree(agreed) => self.agreed = agreed,
             Join::Submit => {
                 self.tried = true;
-                self.joined = self.name_error().is_none() && self.email_error().is_none();
+                self.joined = self.name_error().is_none()
+                    && self.email_error().is_none()
+                    && self.terms_error().is_none();
             }
         }
     }
@@ -2016,7 +2030,7 @@ fn a_submit_with_errors_focuses_the_first_and_marks_each_invalid() {
     assert!(tree.contains("error=\"Enter your name\""), "{tree}");
 
     // Fixing it clears the error once the app says so.
-    ui.run("type name Ada\npress submit").unwrap();
+    ui.run("type name Ada\npress terms\npress submit").unwrap();
     assert!(ui.screen().joined);
     assert!(!access(&mut ui, "name").invalid);
 }
@@ -2030,6 +2044,93 @@ fn enter_in_a_field_submits_its_form() {
     ui.run("expect focus email").unwrap();
     let email = access(&mut ui, "email");
     assert_eq!(email.description, "Enter an email address");
+}
+
+#[test]
+fn a_check_box_says_what_is_wrong_and_takes_focus_when_it_is_first() {
+    let mut ui = Harness::new(SignUp::default());
+    assert_eq!(access(&mut ui, "terms").description, "");
+    ui.run("type name Ada\ntype email ada@example.com\npress submit")
+        .unwrap();
+    assert!(!ui.screen().joined);
+    ui.run("expect focus terms\nexpect terms Agree to the terms to join")
+        .unwrap();
+    let terms = access(&mut ui, "terms");
+    assert_eq!(terms.description, "Agree to the terms to join");
+    assert!(terms.invalid);
+    let tree = ui.tree();
+    assert!(
+        tree.contains("error=\"Agree to the terms to join\""),
+        "{tree}"
+    );
+
+    ui.run("key space\npress submit").unwrap();
+    assert!(ui.screen().joined);
+    assert!(!access(&mut ui, "terms").invalid);
+}
+
+/// A switch the app says is wrong while it is off.
+#[derive(Default)]
+struct Backups {
+    on: bool,
+    complain: bool,
+}
+
+#[derive(Clone)]
+enum Backup {
+    Set(bool),
+}
+
+impl UiConsumer for Backups {
+    type Action = Backup;
+
+    #[view]
+    fn view(&self) -> View<Backup> {
+        let error = (self.complain && !self.on).then_some("Backups are off");
+        Column {
+            backups: Switch(
+                "Back up nightly",
+                checked = self.on,
+                error = error,
+                on_change = Backup::Set,
+            ),
+        }
+    }
+
+    fn handle(&mut self, action: Backup, _: &mut Cx<Self>) {
+        match action {
+            Backup::Set(on) => {
+                self.on = on;
+                self.complain = true;
+            }
+        }
+    }
+}
+
+#[test]
+fn a_control_keeps_its_focus_as_its_error_comes_and_goes() {
+    let mut ui = Harness::new(Backups::default());
+    let before = rndr_kit::entity::<Backups>(ui.app().world(), "backups").unwrap();
+    // On, then off: the error appears around the focused switch...
+    ui.run("press backups\npress backups\nexpect focus backups\nexpect backups Backups are off")
+        .unwrap();
+    let world = ui.app().world();
+    let switch = rndr_kit::entity::<Backups>(world, "backups").unwrap();
+    assert_eq!(switch, before, "the switch was made again");
+    let details = rndr_core::access_details(world, switch);
+    assert!(details.invalid);
+    assert_eq!(details.description, "Backups are off");
+
+    // ...and goes, leaving it where it was.
+    ui.run("press backups\nexpect focus backups").unwrap();
+    assert!(ui.screen().on);
+    let world = ui.app().world();
+    let switch = rndr_kit::entity::<Backups>(world, "backups").unwrap();
+    assert_eq!(switch, before, "the switch was made again");
+    let details = rndr_core::access_details(world, switch);
+    assert!(!details.invalid);
+    assert_eq!(details.description, "");
+    assert!(rndr_kit::problems::<Backups>(world).is_empty());
 }
 
 struct People {

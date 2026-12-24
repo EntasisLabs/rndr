@@ -129,9 +129,9 @@ thing.
 | `TextArea` | label | `value`, `placeholder`, `min_lines`, `max_lines`, `error`, `help`, `on_change` |
 | `Table` / `TableColumn` | — / label | `label`, `empty`, `height`, `selected`, `sort`, `on_select`, `on_activate`, `on_sort`; `TableColumn`s, then `rows: for .. { Row { key: .., column: .. } }` / `width`, `align`, `sortable` |
 | `Form` | — | `submit`, `on_submit`, and what a `Column` takes; children |
-| `Checkbox`, `Switch` | label | `checked`, `enabled`, `on_change` |
-| `Slider`, `NumberField` | label | `value`, `min`, `max`, `step`, `enabled`, `on_change` |
-| `Select`, `Radio`, `Segmented` | label | `options`, `selected`, `enabled`, `on_change` |
+| `Checkbox`, `Switch` | label | `checked`, `enabled`, `error`, `help`, `on_change` |
+| `Slider`, `NumberField` | label | `value`, `min`, `max`, `step`, `enabled`, `error`, `help`, `on_change` |
+| `Select`, `Radio`, `Segmented` | label | `options`, `selected`, `enabled`, `error`, `help`, `on_change` |
 | `Progress` | label | `value` (0 to 1; leave it out for "busy") |
 | `Spinner` | label | `size` |
 | `Image` | image | `width`, `height`, `radius`, `label` |
@@ -155,14 +155,15 @@ Its rows can hold anything a `Row` can, context menus included.
 ## Forms
 
 Whether a value is acceptable is the app's to decide. The kit shows the
-answer: `error` on a `TextField` or `TextArea` puts the message under it in the
-danger colour, draws its border in that colour, and tells assistive tech the
-field is invalid, with the message as its description. `help` is shown and read
-the same way while there is no error. `error` takes an `Option`; `None` means
-nothing is wrong.
+answer: `error` on any control puts the message under it in the danger colour
+and tells assistive tech the control is invalid, with the message as its
+description. A `TextField` or `TextArea` also draws its border in that colour.
+`help` is shown and read the same way while there is no error. `error` takes
+an `Option`; `None` means nothing is wrong. A control keeps its focus and state
+as its message comes and goes.
 
-`Form` holds the fields that are sent together. Each field's label is shown
-above it. `submit` names the primary button that goes last, and Enter in any
+`Form` holds the controls that are sent together. A text field's or a
+segmented control's label is shown above it; the others show their own. `submit` names the primary button that goes last, and Enter in any
 of the form's text fields also sends `on_submit`, unless the field has its own.
 When a submit leaves errors in the form, focus moves to the first of them.
 
