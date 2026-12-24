@@ -165,7 +165,8 @@ where
     };
     // What earlier asks produced, then what the user did this frame.
     let mut actions = surface.running.arrived(world);
-    actions.extend(self::actions(world, &surface.tree));
+    let mut forms = Vec::new();
+    actions.extend(self::actions(world, &surface.tree, &mut forms));
     if !actions.is_empty() {
         let mut cx = Cx::new();
         for action in actions {
@@ -176,13 +177,21 @@ where
         surface
             .tree
             .sync(world, surface.parent, surface.screen.view());
+        // A submit that left errors sends focus to the first; an ask from
+        // `handle` comes after, so it wins.
+        surface.tree.focus_first_error(world, &forms);
         focus_asked(world, &mut surface);
     }
     world.insert_local(Some(surface));
 }
 
 /// Events are matched against the tree that was on screen when they happened.
-fn actions<A: Clone + 'static>(world: &mut World, tree: &Tree<A>) -> Vec<A> {
+/// `forms` gets the forms they submitted.
+fn actions<A: Clone + 'static>(
+    world: &mut World,
+    tree: &Tree<A>,
+    forms: &mut Vec<Entity>,
+) -> Vec<A> {
     // What the rows of lists send, alongside the screen's own.
     let rows = crate::list::routes::<A>(world);
     let routes = Routes {
@@ -198,6 +207,7 @@ fn actions<A: Clone + 'static>(world: &mut World, tree: &Tree<A>) -> Vec<A> {
         )
     });
     for intent in pressed {
+        forms.extend(tree.submits(intent.entity));
         match routes.get(&intent.entity) {
             Some(Route::Press(action)) => actions.push(action.clone()),
             Some(Route::Menu { entries, .. }) => {
@@ -250,6 +260,7 @@ fn actions<A: Clone + 'static>(world: &mut World, tree: &Tree<A>) -> Vec<A> {
             submit: Some(send), ..
         }) = routes.get(&submit.entity)
         {
+            forms.extend(tree.submits(submit.entity));
             actions.push(send(submit.text.clone()));
         }
     }

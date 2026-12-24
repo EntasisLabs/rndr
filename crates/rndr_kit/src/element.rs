@@ -37,6 +37,7 @@ pub(crate) enum Element<Action> {
     Dialog(Dialog<Action>),
     Toast(Toast<Action>),
     Pages(Pages<Action>),
+    Form(Form<Action>),
     Page(PageBody<Action>),
     Menu(Menu<Action>),
     ContextMenu(ContextMenu<Action>),
@@ -55,6 +56,7 @@ impl<Action> Element<Action> {
             Self::Menu(m) => Some(&m.slots),
             Self::ContextMenu(m) => Some(&m.slots),
             Self::Pages(p) => Some(&p.slots),
+            Self::Form(f) => Some(&f.stack.slots),
             Self::Page(p) => Some(&p.stack.slots),
             _ => None,
         }
@@ -293,6 +295,8 @@ pub struct TextField<Action> {
     pub(crate) placeholder: String,
     pub(crate) on_change: Option<Send<String, Action>>,
     pub(crate) on_submit: Option<Send<String, Action>>,
+    pub(crate) error: Option<String>,
+    pub(crate) help: String,
 }
 impl<Action> TextField<Action> {
     /// An empty field. The label is its accessible name.
@@ -303,7 +307,21 @@ impl<Action> TextField<Action> {
             placeholder: String::new(),
             on_change: None,
             on_submit: None,
+            error: None,
+            help: String::new(),
         }
+    }
+    /// What is wrong with the value, shown under it in the danger colour,
+    /// read with it by assistive tech and marking it invalid. `None`, or
+    /// empty text, when nothing is.
+    pub fn error<T: IntoText>(mut self, error: Option<T>) -> Self {
+        self.error = error.map(IntoText::into_text).filter(|e| !e.is_empty());
+        self
+    }
+    /// A hint under it, shown and read while there is no error.
+    pub fn help(mut self, text: impl IntoText) -> Self {
+        self.help = text.into_text();
+        self
     }
     /// The text the app has accepted. While it matches what is in the field,
     /// the field is left alone, so typing, the caret and IME composition are
@@ -323,7 +341,8 @@ impl<Action> TextField<Action> {
         self.on_change = Some(Rc::new(send));
         self
     }
-    /// Sent with the text on Enter.
+    /// Sent with the text on Enter. In a [`Form`], Enter sends the form's
+    /// `on_submit` instead unless the field has its own.
     pub fn on_submit(mut self, send: impl Fn(String) -> Action + 'static) -> Self {
         self.on_submit = Some(Rc::new(send));
         self
@@ -792,6 +811,8 @@ pub struct TextArea<Action> {
     pub(crate) min_lines: u32,
     pub(crate) max_lines: u32,
     pub(crate) on_change: Option<Send<String, Action>>,
+    pub(crate) error: Option<String>,
+    pub(crate) help: String,
 }
 impl<Action> TextArea<Action> {
     /// An empty area three lines tall, growing to eight. The label is its
@@ -804,7 +825,21 @@ impl<Action> TextArea<Action> {
             min_lines: 3,
             max_lines: 8,
             on_change: None,
+            error: None,
+            help: String::new(),
         }
+    }
+    /// What is wrong with the value, shown under it in the danger colour,
+    /// read with it by assistive tech and marking it invalid. `None`, or
+    /// empty text, when nothing is.
+    pub fn error<T: IntoText>(mut self, error: Option<T>) -> Self {
+        self.error = error.map(IntoText::into_text).filter(|e| !e.is_empty());
+        self
+    }
+    /// A hint under it, shown and read while there is no error.
+    pub fn help(mut self, text: impl IntoText) -> Self {
+        self.help = text.into_text();
+        self
     }
     /// The text the app has accepted; see [`TextField::value`].
     pub fn value(mut self, value: impl IntoText) -> Self {
@@ -1040,6 +1075,144 @@ impl<Action> IntoView<Action> for Tab<Action> {
             value: self.value,
             stack: self.stack,
         }))
+    }
+}
+
+/// Fields that are filled in and sent together. Its children go top to
+/// bottom, like a [`Column`], and its submit button, labelled `submit`,
+/// goes last. Enter in any of its text fields sends `on_submit` too.
+///
+/// Whether the values are acceptable is the app's to decide, in `handle`:
+/// give each field an `error` when it is not. When a submit leaves the
+/// form with errors, focus moves to the first of them.
+///
+/// ```
+/// # use rndr_kit::{view, View};
+/// #[derive(Clone, Debug, PartialEq)]
+/// enum Act { Email(String), Join }
+///
+/// #[view]
+/// fn join(email: &str, tried: bool) -> View<Act> {
+///     let error = (tried && !email.contains('@')).then_some("Enter an email address");
+///     Form {
+///         gap: 8,
+///         submit: "Join",
+///         on_submit: Join,
+///         email: TextField(
+///             "Email",
+///             value = email,
+///             help = "We send one message a month",
+///             error = error,
+///             on_change = Email,
+///         ),
+///     }
+/// }
+/// assert_eq!(join("", false).press("submit"), Some(Act::Join));
+/// ```
+#[derive(Clone)]
+pub struct Form<Action> {
+    pub(crate) stack: Stack<Action>,
+    pub(crate) submit: String,
+    pub(crate) on_submit: Option<Action>,
+}
+impl<Action> Default for Form<Action> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl<Action> Form<Action> {
+    /// A form with no fields and no submit button yet.
+    pub fn new() -> Self {
+        Self {
+            stack: Stack {
+                gap: 0.0,     // design-lint: No spacing until the app sets a prop.
+                padding: 0.0, // design-lint: No spacing until the app sets a prop.
+                align: Items::default(),
+                justify: Justify::default(),
+                width: Size::Fill,
+                height: Size::Hug,
+                style: crate::style::Style::new(),
+                slots: Vec::new(),
+            },
+            submit: String::new(),
+            on_submit: None,
+        }
+    }
+    /// What the submit button says. Without it there is no button, and
+    /// only Enter submits.
+    pub fn submit(mut self, label: impl IntoText) -> Self {
+        self.submit = label.into_text();
+        self
+    }
+    /// Sent by the submit button and by Enter in the form's text fields.
+    pub fn on_submit(mut self, action: Action) -> Self {
+        self.on_submit = Some(action);
+        self
+    }
+    /// Space between children, in points.
+    pub fn gap(mut self, points: f32) -> Self {
+        self.stack.gap = points;
+        self
+    }
+    /// Space inside its edges, in points.
+    pub fn padding(mut self, points: f32) -> Self {
+        self.stack.padding = points;
+        self
+    }
+    /// How children line up across it.
+    pub fn align(mut self, items: Items) -> Self {
+        self.stack.align = items;
+        self
+    }
+    /// How children are spread along it.
+    pub fn justify(mut self, justify: Justify) -> Self {
+        self.stack.justify = justify;
+        self
+    }
+    /// Its width.
+    pub fn width(mut self, size: Size) -> Self {
+        self.stack.width = size;
+        self
+    }
+    /// Its height.
+    pub fn height(mut self, size: Size) -> Self {
+        self.stack.height = size;
+        self
+    }
+    /// Its fill, colour, radius and opacity.
+    pub fn style(mut self, style: impl IntoStyle) -> Self {
+        self.stack.style = style.into_style();
+        self
+    }
+    /// Append a child under a name that is unique in this form.
+    pub fn child(mut self, name: &'static str, view: impl IntoView<Action>) -> Self {
+        let content = Content::One(Box::new(view.into_view()));
+        self.stack.slots.push(Slot { name, content });
+        self
+    }
+    /// Append a child when there is one.
+    pub fn maybe(self, name: &'static str, view: Option<View<Action>>) -> Self {
+        match view {
+            Some(view) => self.child(name, view),
+            None => self,
+        }
+    }
+    /// Append keyed rows.
+    pub fn rows(mut self, name: &'static str, rows: Rows<Action>) -> Self {
+        self.stack.slots.push(Slot {
+            name,
+            content: Content::Rows(rows),
+        });
+        self
+    }
+    /// Whether it has a submit button.
+    pub(crate) fn has_button(&self) -> bool {
+        !self.submit.is_empty() && self.on_submit.is_some()
+    }
+}
+impl<Action> IntoView<Action> for Form<Action> {
+    fn into_view(self) -> View<Action> {
+        View::new(Element::Form(self))
     }
 }
 

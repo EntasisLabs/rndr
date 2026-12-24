@@ -175,7 +175,8 @@ impl TextAreaHandle {
     }
 }
 
-/// Size the field to its minimum lines and draw its chrome and focus ring.
+/// Size the field to its minimum lines and draw its chrome and focus ring,
+/// in the danger colour while the field is [`rndr_core::Invalid`].
 pub(crate) fn sync(world: &mut World) {
     let theme = world.resource::<UiTheme>().cloned().unwrap_or_default();
     let focus = world.resource::<Focus>().and_then(|f| f.entity);
@@ -195,14 +196,16 @@ pub(crate) fn sync(world: &mut World) {
             }
         }
         let focused = focus == Some(p.field);
+        // A field marked invalid keeps the danger colour, focused or not.
+        let invalid = world.has::<rndr_core::Invalid>(p.field);
         world.insert(root, theme.color(Token::Text).with_alpha(0.05));
         world.insert(
             root,
             Border {
-                color: if focused {
-                    theme.color(Token::Focus)
-                } else {
-                    theme.color(Token::Text).with_alpha(0.14)
+                color: match (invalid, focused) {
+                    (true, _) => theme.color(Token::DangerStroke),
+                    (false, true) => theme.color(Token::Focus),
+                    (false, false) => theme.color(Token::Text).with_alpha(0.14),
                 },
                 width: if focused { 2.0 } else { 1.0 },
             },

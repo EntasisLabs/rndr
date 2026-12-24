@@ -131,6 +131,7 @@ impl<Action> View<Action> {
                 }
                 flag(out, "on_change", f.on_change.is_some());
                 flag(out, "on_submit", f.on_submit.is_some());
+                note(out, f.error.as_deref(), &f.help);
             }
             Element::Checkbox(c) => {
                 put(out, format_args!("Checkbox {:?}", c.label));
@@ -158,6 +159,7 @@ impl<Action> View<Action> {
             Element::Divider => out.push_str("Divider"),
             Element::TextArea(a) => {
                 put(out, format_args!("TextArea {:?}", a.label));
+                note(out, a.error.as_deref(), &a.help);
                 if let Some(value) = &a.value {
                     put(out, format_args!(" value={value:?}"));
                 }
@@ -222,6 +224,13 @@ impl<Action> View<Action> {
                 put(out, format_args!("Dialog {:?}", d.title));
                 number(out, "gap", (d.stack.gap != 12.0).then_some(d.stack.gap));
                 flag(out, "on_close", d.on_close.is_some());
+            }
+            Element::Form(f) => {
+                stack(out, "Form", &f.stack, Size::Hug);
+                if f.has_button() {
+                    put(out, format_args!(" submit={:?}", f.submit));
+                }
+                flag(out, "on_submit", f.on_submit.is_some());
             }
             Element::Pages(p) => {
                 put(out, format_args!("Pages"));
@@ -358,4 +367,13 @@ fn flag(out: &mut String, name: &str, on: bool) {
 fn put(out: &mut String, text: std::fmt::Arguments<'_>) {
     out.write_fmt(text)
         .expect("writing to a String cannot fail");
+}
+
+/// A field's error, or else its help.
+fn note(out: &mut String, error: Option<&str>, help: &str) {
+    match error {
+        Some(error) => put(out, format_args!(" error={error:?}")),
+        None if !help.is_empty() => put(out, format_args!(" help={help:?}")),
+        None => {}
+    }
 }
