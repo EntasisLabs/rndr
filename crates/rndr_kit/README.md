@@ -72,6 +72,7 @@ cargo run -p rndr_kit --example inbox      # 10,000 streamed rows, menus, a page
 cargo run -p rndr_kit --example account    # tabs, a growing text area, a number field
 cargo run -p rndr_kit --example signup     # a form that checks itself when it is sent
 cargo run -p rndr_kit --example people     # a table the app sorts
+cargo run -p rndr_kit --features tokio --example ticker  # live prices over tokio::net
 ```
 
 Every app built on `Shell` can also run without a window:
@@ -435,6 +436,10 @@ Act::Load => {
 - The work is still polled on rndr's workers. Keys, `cx.cancel` and mounting
   again drop it as before, a panic sends nothing, and `rndr_core::sleep` and a
   stream's `send` keep working.
+- The `ticker` example is a whole app on it: `#[tokio::main]` starts a price
+  server on this machine, a `cx.stream` reads it with `tokio::net` into a
+  `Table`, Disconnect is `cx.cancel`, and Ping is a `cx.spawn` under
+  `tokio::time::timeout`.
 - `Harness::settle` gives real time to tasks and streams that are still out, so
   tests that wait on tokio's timers or a local server settle. Tokio's timers
   run on real time; the app's clock is still the harness's.

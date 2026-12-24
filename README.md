@@ -235,6 +235,7 @@ available, but observation still requires an explicit application-session opt-in
 | Declarative: 10,000 streamed rows, menus and shortcuts | `cargo run -p rndr_kit --example inbox` |
 | Declarative form: errors, help and focus on submit | `cargo run -p rndr_kit --example signup` |
 | Declarative table the app sorts | `cargo run -p rndr_kit --example people` |
+| Declarative live prices over tokio | `cargo run -p rndr_kit --features tokio --example ticker` |
 | Checkboxes and selection popups | `cargo run -p rndr --example selection_gallery --features observe` |
 | Context, popup and app menus | `cargo run -p rndr --example menus` |
 | Tables and property inspection | `cargo run -p rndr --example data_gallery --features observe` |
