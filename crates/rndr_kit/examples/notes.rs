@@ -85,6 +85,13 @@ impl UiConsumer for Notes {
                     trash: MenuItem("Trash", keys = "Mod+3", on_pick = Go(Place::Trash)),
                 },
             },
+            // Mod+K: every menu item, then a jump to any note.
+            palette: Palette {
+                heading: Text("Notes"),
+                notes: for note in self.notes.iter().filter(|n| !n.trashed) {
+                    MenuItem(note.title(), key = note.id, on_pick = Open(note.id))
+                },
+            },
             main: Row {
                 height: Fill,
                 nav: Sidebar {
@@ -118,7 +125,13 @@ impl UiConsumer for Notes {
                 self.place = place;
                 self.open = self.shown().first().map(|n| n.id);
             }
-            Act::Open(id) => self.open = Some(id),
+            Act::Open(id) => {
+                // The palette opens notes from anywhere; show where it is.
+                if !self.shown().iter().any(|n| n.id == id) {
+                    self.place = Place::All;
+                }
+                self.open = Some(id);
+            }
             Act::Edit(id, body) => {
                 if let Some(note) = self.notes.iter_mut().find(|n| n.id == id) {
                     note.body = body;

@@ -18,6 +18,7 @@ use crate::element::{Element, Look};
 use crate::outline::render;
 use crate::surface::{self, paths};
 use crate::tree::UiConsumer;
+use crate::tree::View;
 
 /// One frame of the fake clock.
 const FRAME: Duration = Duration::from_millis(16);
@@ -196,8 +197,13 @@ where
             return Ok(());
         }
         let view = self.screen().view();
-        if let Some(Element::MenuItem(_)) = view.find(path).map(|v| &v.element) {
-            return self.pick(path);
+        match view.find(path).map(|v| &v.element) {
+            Some(Element::Palette(_)) => return self.open_palette(path),
+            Some(Element::MenuItem(_)) if in_palette(&view, path) => {
+                return self.pick_command(&view, path);
+            }
+            Some(Element::MenuItem(_)) => return self.pick(path),
+            _ => {}
         }
         let target = self.find(path)?;
         // A click focuses what it lands on, when that can take focus.
@@ -211,6 +217,41 @@ where
                 "`{path}` can't be pressed: it is disabled or not a button"
             )),
         }
+    }
+
+    /// Open the palette at `path`, as its keys would.
+    fn open_palette(&mut self, path: &str) -> Result<(), String> {
+        let handle = crate::surface::palette::<C>(self.app.world())
+            .ok_or_else(|| format!("`{path}` is not on screen"))?;
+        if !crate::mount::open_palette(self.app.world_mut(), handle) {
+            return Err(format!("`{path}` did not open: a modal covers it"));
+        }
+        self.frame();
+        Ok(())
+    }
+
+    /// Open the palette, move to the command at `path` and press Enter.
+    fn pick_command(&mut self, view: &View<C::Action>, path: &str) -> Result<(), String> {
+        if view.press(path).is_none() {
+            return Err(format!(
+                "`{path}` can't be picked: it is disabled, or it sends nothing"
+            ));
+        }
+        let handle = crate::surface::palette::<C>(self.app.world())
+            .ok_or_else(|| format!("`{path}` is not on screen"))?;
+        if !handle.is_open(self.app.world()) {
+            self.open_palette(path)?;
+        }
+        let id = rndr_ui::collections::ItemId(crate::mount::item_id(path) & !(1 << 63));
+        let list = rndr_ui::collections::VirtualViewHandle { root: handle.list };
+        // Down from the top, as a person would, then Enter.
+        for _ in 0..=list.len(self.app.world()) {
+            if list.active(self.app.world()) == Some(id) {
+                return self.key("enter");
+            }
+            self.key("down")?;
+        }
+        Err(format!("`{path}` is not among the palette's matches"))
     }
 
     /// Open the menus on the way to the item at `path` and pick it.
@@ -747,4 +788,16 @@ fn parse_key(combo: &str, platform: rndr_core::Platform) -> Result<KeyEvent, Str
         }
     };
     Ok(KeyEvent::named(named, modifiers))
+}
+
+/// Whether the item at `path` is a command in a palette.
+fn in_palette<A>(view: &View<A>, path: &str) -> bool {
+    let mut end = path.rfind('/');
+    while let Some(at) = end {
+        if let Some(Element::Palette(_)) = view.find(&path[..at]).map(|v| &v.element) {
+            return true;
+        }
+        end = path[..at].rfind('/');
+    }
+    false
 }

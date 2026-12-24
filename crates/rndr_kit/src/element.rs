@@ -57,6 +57,7 @@ pub(crate) enum Element<Action> {
     SidebarItem(SidebarItem),
     Split(Split<Action>),
     MenuBar(MenuBar<Action>),
+    Palette(Palette<Action>),
 }
 
 impl<Action> Element<Action> {
@@ -77,6 +78,7 @@ impl<Action> Element<Action> {
             Self::SidebarSection(s) => Some(&s.slots),
             Self::Split(s) => Some(&s.slots),
             Self::MenuBar(b) => Some(&b.slots),
+            Self::Palette(p) => Some(&p.slots),
             _ => None,
         }
     }
@@ -1961,6 +1963,98 @@ impl<Action> MenuBar<Action> {
 impl<Action> IntoView<Action> for MenuBar<Action> {
     fn into_view(self) -> View<Action> {
         View::new(Element::MenuBar(self))
+    }
+}
+
+/// A command palette: a search field over the app's commands, opened from
+/// its `keys` (Mod+K unless you say otherwise) over the middle of the window.
+/// Typing filters, arrows move, Enter picks, Escape closes; either way
+/// focus goes back where it was.
+///
+/// It lists every item in the view's [`MenuBar`], grouped by menu, and
+/// then its own children, which are what a [`Menu`] holds: [`MenuItem`]s,
+/// `Text` headings that group the items after them, and nested `Menu`s
+/// whose label groups their items. `menus = false` leaves the bar out.
+///
+/// ```
+/// # use rndr_kit::{view, View};
+/// #[derive(Clone)]
+/// enum Act { Theme(bool), Go(usize) }
+///
+/// #[view]
+/// fn commands(dark: bool, recent: &[&str]) -> View<Act> {
+///     Palette {
+///         theme: MenuItem("Toggle dark mode", on_pick = Theme(!dark)),
+///         heading: Text("Recent"),
+///         recent: for (i, name) in recent.iter().enumerate() {
+///             MenuItem(*name, key = i, on_pick = Go(i))
+///         },
+///     }
+/// }
+/// assert!(matches!(commands(false, &["a"]).press("theme"), Some(Act::Theme(true))));
+/// ```
+#[derive(Clone)]
+pub struct Palette<Action> {
+    pub(crate) keys: String,
+    pub(crate) placeholder: String,
+    pub(crate) menus: bool,
+    pub(crate) slots: Vec<Slot<Action>>,
+}
+impl<Action> Default for Palette<Action> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl<Action> Palette<Action> {
+    /// A palette that opens on Mod+K and lists the menu bar's items.
+    pub fn new() -> Self {
+        Self {
+            keys: "Mod+K".into(),
+            placeholder: "Search commands".into(),
+            menus: true,
+            slots: Vec::new(),
+        }
+    }
+    /// The keys that open it, such as `"Mod+Shift+P"`.
+    pub fn keys(mut self, keys: impl IntoText) -> Self {
+        self.keys = keys.into_text();
+        self
+    }
+    /// The field's hint while it is empty.
+    pub fn placeholder(mut self, text: impl IntoText) -> Self {
+        self.placeholder = text.into_text();
+        self
+    }
+    /// Whether it lists the menu bar's items. It does unless told not to.
+    pub fn menus(mut self, menus: bool) -> Self {
+        self.menus = menus;
+        self
+    }
+    /// Append a command, heading or group under a name unique in the palette.
+    pub fn child(mut self, name: &'static str, view: impl IntoView<Action>) -> Self {
+        let content = Content::One(Box::new(view.into_view()));
+        self.slots.push(Slot { name, content });
+        self
+    }
+    /// Append one when there is one.
+    pub fn maybe(self, name: &'static str, view: Option<View<Action>>) -> Self {
+        match view {
+            Some(view) => self.child(name, view),
+            None => self,
+        }
+    }
+    /// Append keyed commands, such as recent files.
+    pub fn rows(mut self, name: &'static str, rows: Rows<Action>) -> Self {
+        self.slots.push(Slot {
+            name,
+            content: Content::Rows(rows),
+        });
+        self
+    }
+}
+impl<Action> IntoView<Action> for Palette<Action> {
+    fn into_view(self) -> View<Action> {
+        View::new(Element::Palette(self))
     }
 }
 

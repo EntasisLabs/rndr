@@ -469,6 +469,12 @@ fn every_prop() -> View<Act> {
                 open: MenuItem("Open", keys = "Mod+O", on_pick = Go),
             },
         },
+        commands: Palette {
+            keys: "Mod+Shift+P",
+            placeholder: "Do something",
+            menus: false,
+            back: MenuItem("Go back", keys = "Mod+[", on_pick = Go),
+        },
         panes: Split {
             label: "Panes",
             ratio: 0.25,
@@ -541,6 +547,8 @@ fill=Raised color=Text size=13 radius=6 inset=4 opacity=0.5
   bar: MenuBar
     file: Menu \"File\"
       open: MenuItem \"Open\" keys=\"Mod+O\" [on_pick]
+  commands: Palette keys=\"Mod+Shift+P\" placeholder=\"Do something\" menus=false
+    back: MenuItem \"Go back\" keys=\"Mod+[\" [on_pick]
   panes: Split \"Panes\" ratio=0.25 [vertical] min=80 [on_resize]
     top: Text \"top\"
     bottom: Text \"bottom\"
@@ -553,6 +561,8 @@ fill=Raised color=Text size=13 radius=6 inset=4 opacity=0.5
     assert_eq!(view.choose("nav", "Nowhere"), None);
     assert_eq!(view.press("bar/file/open"), Some(Act::Go));
     assert_eq!(view.shortcut("Mod+O"), Some(Act::Go));
+    assert_eq!(view.press("commands/back"), Some(Act::Go));
+    assert_eq!(view.shortcut("Mod+["), Some(Act::Go));
     assert_eq!(view.slide("panes", 0.4), Some(Act::Level(0.4)));
     assert_eq!(view.slide("panes", 7.0), Some(Act::Level(1.0)), "clamped");
     assert_eq!(view.check("switch", false), Some(Act::Flag(false)));
