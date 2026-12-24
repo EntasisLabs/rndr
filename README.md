@@ -236,7 +236,7 @@ available, but observation still requires an explicit application-session opt-in
 | Declarative form: errors, help and focus on submit | `cargo run -p rndr_kit --example signup` |
 | Declarative table the app sorts | `cargo run -p rndr_kit --example people` |
 | Declarative live prices over tokio | `cargo run -p rndr_kit --features tokio --example ticker` |
-| Declarative menus, command palette, and a sidebar beside a split | `cargo run -p rndr_kit --example notes` |
+| Declarative menus, command palette, file dialogs, drag to reorder, and a sidebar beside a split | `cargo run -p rndr_kit --example notes` |
 | Declarative file tree with a preview | `cargo run -p rndr_kit --example files` |
 | Checkboxes and selection popups | `cargo run -p rndr --example selection_gallery --features observe` |
 | Context, popup and app menus | `cargo run -p rndr --example menus` |

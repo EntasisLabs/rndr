@@ -34,6 +34,7 @@ pub(crate) struct TreeRoute<A> {
     pub selected: Option<usize>,
     pub select: Option<Send<usize, Option<A>>>,
     pub activate: Option<Send<usize, Option<A>>>,
+    pub moved: Option<Send<(usize, usize, crate::reorder::Place), Option<A>>>,
 }
 
 impl<A: Clone + 'static> Tree<A> {
@@ -96,7 +97,11 @@ impl<A: Clone + 'static> Tree<A> {
         if bad {
             return Err(UiError::InvalidProps);
         }
-        let props = TreeProps::new(tree.label);
+        let mut props = TreeProps::new(tree.label);
+        if tree.on_move.is_some() {
+            // Only a branch holds nodes; a TreeItem stays a leaf.
+            props = props.with_reorder().nest_in_branches();
+        }
         let handle = VirtualTree::mount(world, parent, id, props, &nodes, &expanded)?;
         if let Some(layout) = world.get_mut::<rndr_core::Layout>(handle.root) {
             layout.width = Size::Fill;
@@ -115,6 +120,7 @@ impl<A: Clone + 'static> Tree<A> {
             selected: tree.selected,
             select: tree.on_select,
             activate: tree.on_activate,
+            moved: tree.on_move,
         };
         self.routes.insert(handle.root, Route::Tree(route));
         Ok(handle.root)

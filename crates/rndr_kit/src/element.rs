@@ -2535,6 +2535,7 @@ pub struct List<Action> {
     pub(crate) selected: Option<Key>,
     pub(crate) on_select: Option<Send<Key, Option<Action>>>,
     pub(crate) on_activate: Option<Send<Key, Option<Action>>>,
+    pub(crate) on_move: Option<crate::list::MoveSend<Action>>,
     pub(crate) slots: Vec<Slot<Action>>,
 }
 impl<Action> Default for List<Action> {
@@ -2554,6 +2555,7 @@ impl<Action> List<Action> {
             selected: None,
             on_select: None,
             on_activate: None,
+            on_move: None,
             slots: Vec::new(),
         }
     }
@@ -2595,6 +2597,25 @@ impl<Action> List<Action> {
     /// Sent with the key of a row the user opens with Enter.
     pub fn on_activate<K: FromKey>(mut self, send: impl Fn(K) -> Action + 'static) -> Self {
         self.on_activate = Some(Rc::new(move |key: Key| K::from_key(&key).map(&send)));
+        self
+    }
+    /// Lets the user drag rows, and sends where one went as a
+    /// [`Move`](crate::Move) with keys of the type `send` takes. Alt+Up and
+    /// Alt+Down move the focused row. Nothing moves until `handle` changes
+    /// the rows, as with [`Move::apply`](crate::Move::apply).
+    pub fn on_move<K: FromKey>(
+        mut self,
+        send: impl Fn(crate::Move<K>) -> Action + 'static,
+    ) -> Self {
+        self.on_move = Some(Rc::new(move |(key, target, place, from, to)| {
+            Some(send(crate::Move {
+                key: K::from_key(&key)?,
+                target: K::from_key(&target)?,
+                place,
+                from,
+                to,
+            }))
+        }));
         self
     }
     /// The rows: one keyed `for`.

@@ -247,7 +247,13 @@ pub(crate) struct ListRoute<A> {
     pub selected: Option<ItemId>,
     /// A table's rows by id. A list looks its keys up in [`Lists`].
     pub keys: Option<Rc<HashMap<ItemId, Key>>>,
+    /// A list's rows in order, and what a move sends: the moved key, the
+    /// target's, where, and its positions before and after.
+    pub moved: Option<(Rc<Vec<ItemId>>, MoveSend<A>)>,
 }
+
+pub(crate) type MoveSend<A> =
+    crate::element::Send<(Key, Key, crate::reorder::Place, usize, usize), Option<A>>;
 impl<A> Clone for ListRoute<A> {
     fn clone(&self) -> Self {
         Self {
@@ -255,6 +261,7 @@ impl<A> Clone for ListRoute<A> {
             activate: self.activate.clone(),
             selected: self.selected,
             keys: self.keys.clone(),
+            moved: self.moved.clone(),
         }
     }
 }

@@ -1,11 +1,11 @@
 //! A notes app in the shape of most desktop apps: a sidebar of places down
 //! the left, then a split of the notes in that place and the open note,
 //! with a sash the user drags. Tags are rows the sidebar follows as they
-//! come and go. File › Open… and Export… use the platform's dialogs with
+//! come and go. Drag notes to reorder them. File › Open… and Export… use the platform's dialogs with
 //! the `dialog` feature. Run with `--help` to drive it without a window.
 use std::path::PathBuf;
 
-use rndr_kit::{view, Cx, FileDialog, FileFilter, Shell, UiConsumer, View};
+use rndr_kit::{view, Cx, FileDialog, FileFilter, Move, Shell, UiConsumer, View};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Place {
@@ -67,6 +67,7 @@ enum Act {
     Write(u32, PathBuf),
     Say(String),
     Hush,
+    Reorder(Move<u32>),
 }
 
 impl UiConsumer for Notes {
@@ -183,6 +184,10 @@ impl UiConsumer for Notes {
             }
             Act::Say(said) => self.said = Some(said),
             Act::Hush => self.said = None,
+            // The list shows some of the notes; their ids place the move among all.
+            Act::Reorder(moved) => {
+                moved.apply_by_key(&mut self.notes, |n| n.id);
+            }
             Act::Go(place) => {
                 self.place = place;
                 self.open = self.shown().first().map(|n| n.id);
@@ -277,6 +282,7 @@ impl Notes {
                 height: Fill,
                 selected: self.open,
                 on_select: Open,
+                on_move: Reorder,
                 rows: for note in self.shown() {
                     Column {
                         key: note.id,

@@ -164,11 +164,11 @@ thing.
 | `Progress` | label | `value` (0 to 1; leave it out for "busy") |
 | `Spinner` | label | `size` |
 | `Image` | image | `width`, `height`, `radius`, `label` |
-| `List` | — | `label`, `empty`, `row_height`, `width`, `height`, `selected`, `on_select`, `on_activate`; `rows: for .. { Row { key: .., .. } }` |
+| `List` | — | `label`, `empty`, `row_height`, `width`, `height`, `selected`, `on_select`, `on_activate`, `on_move`; `rows: for .. { Row { key: .., .. } }` |
 | `Tabs` / `Tab` | — | `label`, `selected`, `enabled`, `on_select` / `label`, `value`, `gap`, `padding` |
 | `Sidebar` / `SidebarSection` | — | `title`, `width`, `selected`, `on_select` / `title`; both hold `SidebarItem`s |
 | `SidebarItem` | label | `value`, `icon`, `pinned` |
-| `Tree` | — | `label`, `selected`, `on_select`, `on_activate`; holds `TreeItem`s and `TreeBranch`es |
+| `Tree` | — | `label`, `selected`, `on_select`, `on_activate`, `on_move`; holds `TreeItem`s and `TreeBranch`es |
 | `TreeBranch` | — | `label`, `value`, `icon`, `badge`, `enabled`, `open`; holds more nodes |
 | `TreeItem` | label | `value`, `icon`, `badge`, `enabled` |
 | `Split` | — | `ratio`, `min`, `vertical`, `label`, `on_resize`; two children |
@@ -497,6 +497,37 @@ fn files(now: i32) -> View<Act> {
   has to be showing; `key right` opens the focused branch.
 - No tree in a `List` row.
 
+## Reordering
+
+With `on_move`, the user drags a `List`'s rows or a `Tree`'s nodes to a new
+place, or moves the focused one with Alt and the arrows. The view moves
+nothing itself: it sends where the row went, `handle` changes the app's data,
+and the next view shows the new order. A move the app ignores springs back.
+
+```rust,ignore
+List { label: "Chores", on_move: Moved, rows: for c in &self.chores { Text(&c.name, key = c.id) } }
+
+Act::Moved(moved) => moved.apply(&mut self.chores),
+```
+
+- A list sends a `Move<K>`, with keys of the type the handler takes, like
+  `on_select`'s: `key` moved `place` (`Before` or `After`) `target`, and
+  went from position `from` to `to` among the rows shown.
+- `moved.apply(&mut vec)` moves by position, for a `Vec` the list shows whole
+  and in order. A list that shows some of the items, filtered or sorted,
+  uses `moved.apply_by_key(&mut vec, |item| item.id)`, which places it beside
+  its target wherever they are. The `notes` example's list works this way.
+- A tree sends a `TreeMove<T>` in its values: `value` went `Before` or
+  `After` `target`, keeping the target's parent, or `Into` it, a branch, as
+  its last child. It refuses a drop into a `TreeItem` or into the node's own
+  branch. Alt+Up and Alt+Down move past a neighbour, Alt+Right into the
+  branch above and Alt+Left out of its branch.
+- A move is announced to screen readers, and a drop where nothing would
+  change is refused, as is one onto another list or tree.
+- In tests, `ui.drag("list/rows/3", Place::Before, "list/rows/1")` drags
+  with the pointer, and fails when the drop is refused. Scripts write
+  `drag PATH before|after|into PATH`. Both rows have to be on screen.
+
 ## Effects
 
 `handle` gets a `cx` for work that takes time or leaves the screen. What that
@@ -807,6 +838,7 @@ The same commands drive any `Shell` app with `--script FILE`:
 | --- | --- |
 | `press PATH` | Clicks a button, checkbox, switch or sidebar row, or picks a menu item, opening its menus |
 | `rightclick PATH` | Right-clicks, opening the context menu around `PATH` |
+| `drag PATH before\|after\|into PATH` | Drags a list row or tree node onto another, as for `on_move` |
 | `type PATH TEXT` | Focuses a field and types |
 | `key COMBO` | `enter`, `escape`, `tab`, `shift+tab`, `mod+s`, `shift+f10`, … |
 | `set PATH NUMBER` / `choose PATH LABEL` | Moves a slider or a split's sash / picks an option, tab or sidebar row |

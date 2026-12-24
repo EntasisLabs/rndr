@@ -64,6 +64,7 @@ mod keys;
 mod list;
 mod mount;
 mod outline;
+mod reorder;
 #[cfg(feature = "desktop")]
 mod shell;
 mod style;
@@ -81,6 +82,7 @@ pub use element::{
 };
 pub use harness::{Harness, ScriptError};
 pub use mount::Problem;
+pub use reorder::{Move, Place, TreeMove};
 pub use rndr_core::{FileDialog, FileDialogKind, FileFilter, Icon, Items, Justify, Size};
 pub use rndr_kit_macros::view;
 pub use rndr_ui::{controls::ButtonVariant, Token, Typography};

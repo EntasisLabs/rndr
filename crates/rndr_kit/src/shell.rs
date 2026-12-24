@@ -19,6 +19,8 @@ usage: APP [--tree] [--script FILE|-] [--snap FILE.png] [--dark]
   --script FILE    run commands from FILE, or stdin for `-`, without a window:
                      press PATH         click a button or checkbox, or pick a menu item
                      rightclick PATH    right-click, opening a context menu
+                     drag PATH before|after|into PATH
+                                        drag a list row or tree node
                      type PATH TEXT     focus a field and type
                      key COMBO          enter, escape, tab, shift+tab, left, mod+s, ...
                      wait MS            let time pass
