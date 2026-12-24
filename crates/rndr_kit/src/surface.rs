@@ -322,6 +322,19 @@ fn actions<A: Clone + 'static>(
             }
         }
     }
+    for event in events::<rndr_ui::data::SortRequested>(world) {
+        let Some(Route::Sort { send, columns }) = routes.get(&event.table) else {
+            continue;
+        };
+        let column = columns
+            .iter()
+            .find(|(id, _)| *id == event.sort.column)
+            .map(|(_, name)| *name);
+        if let Some(column) = column {
+            let ascending = event.sort.direction == rndr_ui::data::SortDirection::Ascending;
+            actions.push(send(crate::element::Sort { column, ascending }));
+        }
+    }
     for event in events::<CollectionEvent>(world) {
         let Some(Route::List(list)) = routes.get(&event.view) else {
             continue;
@@ -334,7 +347,10 @@ fn actions<A: Clone + 'static>(
             CollectionEventKind::Activated(id) => (&list.activate, id),
             _ => continue,
         };
-        let key = crate::list::key::<A>(world, event.view, id);
+        let key = match &list.keys {
+            Some(keys) => keys.get(&id).cloned(),
+            None => crate::list::key::<A>(world, event.view, id),
+        };
         actions.extend(send.as_ref().zip(key).and_then(|(send, key)| send(key)));
     }
     actions

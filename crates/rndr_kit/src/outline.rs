@@ -225,6 +225,26 @@ impl<Action> View<Action> {
                 number(out, "gap", (d.stack.gap != 12.0).then_some(d.stack.gap));
                 flag(out, "on_close", d.on_close.is_some());
             }
+            Element::Table(t) => {
+                put(out, format_args!("Table {:?}", t.label));
+                if let Some(sort) = t.sort {
+                    let way = if sort.ascending { "up" } else { "down" };
+                    put(out, format_args!(" sort={}:{way}", sort.column));
+                }
+                flag(out, "on_select", t.on_select.is_some());
+                flag(out, "on_activate", t.on_activate.is_some());
+                flag(out, "on_sort", t.on_sort.is_some());
+            }
+            Element::TableColumn(c) => {
+                put(
+                    out,
+                    format_args!("TableColumn {:?} width={}", c.label, c.width),
+                );
+                if c.align != rndr_core::Items::Start {
+                    put(out, format_args!(" align={:?}", c.align));
+                }
+                flag(out, "sortable", c.sortable);
+            }
             Element::Form(f) => {
                 stack(out, "Form", &f.stack, Size::Hug);
                 if f.has_button() {

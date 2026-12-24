@@ -45,3 +45,7 @@ required-features = ["desktop"]
 [[example]]
 name = "signup"
 required-features = ["desktop"]
+
+[[example]]
+name = "people"
+required-features = ["desktop"]

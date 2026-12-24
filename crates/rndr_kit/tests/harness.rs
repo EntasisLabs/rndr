@@ -2031,3 +2031,115 @@ fn enter_in_a_field_submits_its_form() {
     let email = access(&mut ui, "email");
     assert_eq!(email.description, "Enter an email address");
 }
+
+struct People {
+    people: Vec<(u32, &'static str, u32)>,
+    sort: rndr_kit::Sort,
+    selected: Option<u32>,
+    opened: Option<u32>,
+}
+
+impl Default for People {
+    fn default() -> Self {
+        Self {
+            people: vec![(1, "Grace", 85), (2, "Ada", 36), (3, "Linus", 54)],
+            sort: rndr_kit::Sort {
+                column: "name",
+                ascending: true,
+            },
+            selected: None,
+            opened: None,
+        }
+    }
+}
+
+#[derive(Clone)]
+enum Pick {
+    Sort(rndr_kit::Sort),
+    Select(u32),
+    Open(u32),
+}
+
+impl UiConsumer for People {
+    type Action = Pick;
+
+    #[view]
+    fn view(&self) -> View<Pick> {
+        let mut people = self.people.clone();
+        people.sort_by(|a, b| match self.sort.column {
+            "age" => a.2.cmp(&b.2),
+            _ => a.1.cmp(b.1),
+        });
+        if !self.sort.ascending {
+            people.reverse();
+        }
+        Table {
+            label: "People",
+            sort: Some(self.sort),
+            selected: self.selected,
+            on_sort: Pick::Sort,
+            on_select: Select,
+            on_activate: Open,
+            name: TableColumn("Name", width = 160, sortable = true),
+            age: TableColumn("Age", width = 80, align = End, sortable = true),
+            rows: for (id, name, age) in people {
+                Row {
+                    key: id,
+                    name: Text(name),
+                    age: Text("{age}"),
+                }
+            },
+        }
+    }
+
+    fn handle(&mut self, action: Pick, _: &mut Cx<Self>) {
+        match action {
+            Pick::Sort(sort) => self.sort = sort,
+            Pick::Select(id) => self.selected = Some(id),
+            Pick::Open(id) => self.opened = Some(id),
+        }
+    }
+}
+
+#[test]
+fn a_table_header_asks_for_a_sort_and_the_app_orders_the_rows() {
+    let mut ui = Harness::new(People::default());
+    ui.run("expect rows/2/name Ada\nexpect rows/1/age 85")
+        .unwrap();
+    let ada = |ui: &mut Harness<People>| {
+        let world = ui.app().world();
+        let entity = rndr_kit::entity::<People>(world, "rows/2/name").unwrap();
+        world.get::<rndr_core::Rect>(entity).map(|r| r.y)
+    };
+    let first = ada(&mut ui);
+
+    ui.press("name").unwrap();
+    assert_eq!(
+        ui.screen().sort,
+        rndr_kit::Sort {
+            column: "name",
+            ascending: false
+        }
+    );
+    ui.wait(400);
+    assert!(ada(&mut ui) > first, "Ada went from first to last");
+
+    ui.press("age").unwrap();
+    assert_eq!(
+        ui.screen().sort,
+        rndr_kit::Sort {
+            column: "age",
+            ascending: true
+        }
+    );
+    assert!(rndr_kit::problems::<People>(ui.app().world()).is_empty());
+}
+
+#[test]
+fn a_table_row_selects_and_activates_by_its_key() {
+    let mut ui = Harness::new(People::default());
+    ui.press("rows/3").unwrap();
+    assert_eq!(ui.screen().selected, Some(3));
+    ui.run("key enter").unwrap();
+    assert_eq!(ui.screen().opened, Some(3));
+}

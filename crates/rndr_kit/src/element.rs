@@ -38,6 +38,8 @@ pub(crate) enum Element<Action> {
     Toast(Toast<Action>),
     Pages(Pages<Action>),
     Form(Form<Action>),
+    Table(Table<Action>),
+    TableColumn(TableColumn),
     Page(PageBody<Action>),
     Menu(Menu<Action>),
     ContextMenu(ContextMenu<Action>),
@@ -57,6 +59,7 @@ impl<Action> Element<Action> {
             Self::ContextMenu(m) => Some(&m.slots),
             Self::Pages(p) => Some(&p.slots),
             Self::Form(f) => Some(&f.stack.slots),
+            Self::Table(t) => Some(&t.slots),
             Self::Page(p) => Some(&p.stack.slots),
             _ => None,
         }
@@ -1213,6 +1216,223 @@ impl<Action> Form<Action> {
 impl<Action> IntoView<Action> for Form<Action> {
     fn into_view(self) -> View<Action> {
         View::new(Element::Form(self))
+    }
+}
+
+/// How a [`Table`] is sorted: by the column with this name, one way or
+/// the other. The table only shows it; the app orders its rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Sort {
+    /// The name the column has in the table, such as `"name"` for
+    /// `name: TableColumn("Name")`.
+    pub column: &'static str,
+    /// Smallest first.
+    pub ascending: bool,
+}
+
+/// Rows in columns under a header, up to 256 of them; a [`List`] shows
+/// more. Its children are [`TableColumn`]s, named, then one keyed `for` of
+/// [`Row`](crate::Row)s whose children have the same names: the cell for
+/// each column. A column a row leaves out is empty in that row.
+///
+/// Headers of `sortable` columns send `on_sort` with the [`Sort`] asked
+/// for, the other way round when the table is already sorted by that
+/// column. Order the rows and give it back as `sort`; the header shows it.
+///
+/// ```
+/// # use rndr_kit::{view, Sort, View};
+/// #[derive(Clone, Debug, PartialEq)]
+/// enum Act { Sort(Sort), Open(u32) }
+/// struct Person { id: u32, name: &'static str, age: u32 }
+///
+/// #[view]
+/// fn people(people: &[Person], sort: Sort) -> View<Act> {
+///     Table {
+///         label: "People",
+///         sort: Some(sort),
+///         on_sort: Act::Sort,
+///         on_activate: Open,
+///         name: TableColumn("Name", width = 160, sortable = true),
+///         age: TableColumn("Age", width = 80, align = End, sortable = true),
+///         rows: for p in people {
+///             Row {
+///                 key: p.id,
+///                 name: Text(p.name),
+///                 age: Text("{p.age}"),
+///             }
+///         },
+///     }
+/// }
+/// let by_name = Sort { column: "name", ascending: true };
+/// let view = people(&[Person { id: 1, name: "Ada", age: 36 }], by_name);
+/// assert_eq!(
+///     view.press("name"),
+///     Some(Act::Sort(Sort { column: "name", ascending: false })),
+/// );
+/// assert_eq!(
+///     view.press("age"),
+///     Some(Act::Sort(Sort { column: "age", ascending: true })),
+/// );
+/// ```
+#[derive(Clone)]
+pub struct Table<Action> {
+    pub(crate) label: String,
+    pub(crate) empty: String,
+    pub(crate) height: f32,
+    pub(crate) selected: Option<Key>,
+    pub(crate) on_select: Option<Send<Key, Option<Action>>>,
+    pub(crate) on_activate: Option<Send<Key, Option<Action>>>,
+    pub(crate) sort: Option<Sort>,
+    pub(crate) on_sort: Option<Send<Sort, Action>>,
+    pub(crate) slots: Vec<Slot<Action>>,
+}
+impl<Action> Default for Table<Action> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl<Action> Table<Action> {
+    /// A table with no columns or rows yet, 280 points tall.
+    pub fn new() -> Self {
+        Self {
+            label: String::new(),
+            empty: "Nothing here yet".to_string(),
+            height: 280.0,
+            selected: None,
+            on_select: None,
+            on_activate: None,
+            sort: None,
+            on_sort: None,
+            slots: Vec::new(),
+        }
+    }
+    /// What assistive tech calls it. Needed.
+    pub fn label(mut self, text: impl IntoText) -> Self {
+        self.label = text.into_text();
+        self
+    }
+    /// Shown when there are no rows.
+    pub fn empty(mut self, text: impl IntoText) -> Self {
+        self.empty = text.into_text();
+        self
+    }
+    /// The height of its rows' viewport, in points, from 80 to 2000. Rows
+    /// past it scroll.
+    pub fn height(mut self, points: f32) -> Self {
+        self.height = points;
+        self
+    }
+    /// The selected row's key.
+    pub fn selected<K: IntoKey>(mut self, key: Option<K>) -> Self {
+        self.selected = key.map(IntoKey::into_key);
+        self
+    }
+    /// Sent with a row's key when the user selects it.
+    pub fn on_select<K: FromKey>(mut self, send: impl Fn(K) -> Action + 'static) -> Self {
+        self.on_select = Some(Rc::new(move |key: Key| K::from_key(&key).map(&send)));
+        self
+    }
+    /// Sent with a row's key on a double click or Enter.
+    pub fn on_activate<K: FromKey>(mut self, send: impl Fn(K) -> Action + 'static) -> Self {
+        self.on_activate = Some(Rc::new(move |key: Key| K::from_key(&key).map(&send)));
+        self
+    }
+    /// How the rows are sorted, shown on that column's header.
+    pub fn sort(mut self, sort: Option<Sort>) -> Self {
+        self.sort = sort;
+        self
+    }
+    /// Sent with the sort a sortable column's header asks for.
+    pub fn on_sort(mut self, send: impl Fn(Sort) -> Action + 'static) -> Self {
+        self.on_sort = Some(Rc::new(send));
+        self
+    }
+    /// Append a column, or the rows, under a name.
+    pub fn child(mut self, name: &'static str, view: impl IntoView<Action>) -> Self {
+        let content = Content::One(Box::new(view.into_view()));
+        self.slots.push(Slot { name, content });
+        self
+    }
+    /// See [`Self::child`].
+    pub fn maybe(self, name: &'static str, view: Option<View<Action>>) -> Self {
+        match view {
+            Some(view) => self.child(name, view),
+            None => self,
+        }
+    }
+    /// The rows: one keyed `for` of rows.
+    pub fn rows(mut self, name: &'static str, rows: Rows<Action>) -> Self {
+        self.slots.push(Slot {
+            name,
+            content: Content::Rows(rows),
+        });
+        self
+    }
+    /// Its columns, by name, in order.
+    pub(crate) fn columns(&self) -> impl Iterator<Item = (&'static str, &TableColumn)> {
+        self.slots.iter().filter_map(|slot| match &slot.content {
+            Content::One(view) => match &view.element {
+                Element::TableColumn(column) => Some((slot.name, column)),
+                _ => None,
+            },
+            Content::Rows(_) => None,
+        })
+    }
+    /// What pressing column `name`'s header sends.
+    pub(crate) fn press_header(&self, name: &str) -> Option<Action> {
+        let (column, header) = self.columns().find(|(n, _)| *n == name)?;
+        let send = self.on_sort.as_ref().filter(|_| header.sortable)?;
+        let ascending = match self.sort {
+            Some(sort) if sort.column == column => !sort.ascending,
+            _ => true,
+        };
+        Some(send(Sort { column, ascending }))
+    }
+}
+impl<Action> IntoView<Action> for Table<Action> {
+    fn into_view(self) -> View<Action> {
+        View::new(Element::Table(self))
+    }
+}
+
+/// A column of a [`Table`]: its header's text, its width and how its cells
+/// line up.
+#[derive(Clone)]
+pub struct TableColumn {
+    pub(crate) label: String,
+    pub(crate) width: f32,
+    pub(crate) align: Items,
+    pub(crate) sortable: bool,
+}
+impl TableColumn {
+    /// A column 120 points wide, its cells at the start.
+    pub fn new(label: impl IntoText) -> Self {
+        Self {
+            label: label.into_text(),
+            width: 120.0,
+            align: Items::Start,
+            sortable: false,
+        }
+    }
+    /// Its width in points, from 48 to 2048.
+    pub fn width(mut self, points: f32) -> Self {
+        self.width = points;
+        self
+    }
+    /// Where its cells sit: `Start`, `Center` or `End`, for numbers.
+    pub fn align(mut self, items: Items) -> Self {
+        self.align = items;
+        self
+    }
+    /// Whether its header asks to sort by it.
+    pub fn sortable(mut self, sortable: bool) -> Self {
+        self.sortable = sortable;
+        self
+    }
+}
+impl<Action> IntoView<Action> for TableColumn {
+    fn into_view(self) -> View<Action> {
+        View::new(Element::TableColumn(self))
     }
 }
 

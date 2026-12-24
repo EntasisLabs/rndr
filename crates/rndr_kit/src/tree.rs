@@ -65,6 +65,13 @@ impl<Action> View<Action> {
                 return t.on_undo.clone().filter(|_| t.undo.is_some());
             }
         }
+        // A table column's header is `{table}/{column}`.
+        let (table, column) = path.rsplit_once('/').unwrap_or(("", path));
+        if let Some(Element::Table(t)) = self.find(table).map(|v| &v.element) {
+            if t.columns().any(|(name, _)| name == column) {
+                return t.press_header(column);
+            }
+        }
         // A form's button is `{form}/submit`.
         if let Some(form) = path.strip_suffix("submit").map(|p| p.trim_end_matches('/')) {
             if let Some(Element::Form(f)) = self.find(form).map(|v| &v.element) {
