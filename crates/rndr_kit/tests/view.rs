@@ -269,6 +269,8 @@ enum Act {
     Level(f64),
     Pick(u8),
     Choose(u32),
+    Shift(rndr_kit::Move<u32>),
+    Nest(rndr_kit::TreeMove<f64>),
 }
 
 /// Uses each prop in the macro's table. If one is missing from the builders
@@ -444,6 +446,7 @@ fn every_prop() -> View<Act> {
             selected: Some(2),
             on_select: Choose,
             on_activate: Choose,
+            on_move: Shift,
             rows: for n in [1u32, 2] {
                 Text("{n}", key = n)
             },
@@ -474,6 +477,7 @@ fn every_prop() -> View<Act> {
             selected: 2.0,
             on_select: Level,
             on_activate: Level,
+            on_move: Nest,
             top: TreeBranch {
                 label: "Top",
                 value: 1.0,
@@ -548,7 +552,7 @@ fill=Raised color=Text size=13 radius=6 inset=4 opacity=0.5
   pic: Image 20x10 label=\"A dot\" radius=5
   space: Spacer size=6
   push: Spacer
-  many: List \"Many\" row_height=24 selected=2 [on_select] [on_activate]
+  many: List \"Many\" row_height=24 selected=2 [on_select] [on_activate] [on_move]
     rows:
       [1] Text \"1\"
       [2] Text \"2\"
@@ -562,7 +566,7 @@ fill=Raised color=Text size=13 radius=6 inset=4 opacity=0.5
   bar: MenuBar
     file: Menu \"File\"
       open: MenuItem \"Open\" keys=\"Mod+O\" [on_pick]
-  outline: Tree \"Outline\" selected=1 [on_select] [on_activate]
+  outline: Tree \"Outline\" selected=1 [on_select] [on_activate] [on_move]
     top: TreeBranch \"Top\" icon=Folder badge=\"2\" [open]
       leaf: TreeItem \"Leaf\" [disabled]
     last: TreeItem \"Last\" icon=File badge=\"x\"

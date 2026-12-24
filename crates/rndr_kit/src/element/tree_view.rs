@@ -6,6 +6,7 @@ use std::rc::Rc;
 use rndr_core::Icon;
 
 use super::{Element, IntoText, Send};
+use crate::reorder::{Place, TreeMove};
 use crate::tree::{Content, IntoView, Rows, Slot, View};
 
 /// An outline the user opens and closes: files and folders, say. Each
@@ -19,6 +20,10 @@ use crate::tree::{Content, IntoView, Rows, Slot, View};
 /// branches, and a click on a branch's disclosure does too. The tree
 /// remembers which are open. A branch's `open` says
 /// how it starts, and changing it opens or closes it.
+///
+/// With `on_move`, the user drags nodes before, after or into a branch, or
+/// moves the focused one with Alt and the arrows, and the tree sends a
+/// [`TreeMove`] for `handle` to apply to the app's own data.
 ///
 /// ```
 /// # use rndr_kit::{view, View};
@@ -48,6 +53,7 @@ pub struct Tree<Action, T> {
     selected: Option<T>,
     on_select: Option<Send<T, Action>>,
     on_activate: Option<Send<T, Action>>,
+    on_move: Option<Send<TreeMove<T>, Action>>,
     slots: Vec<Slot<Action>>,
 }
 impl<Action, T> Default for Tree<Action, T> {
@@ -63,6 +69,7 @@ impl<Action, T> Tree<Action, T> {
             selected: None,
             on_select: None,
             on_activate: None,
+            on_move: None,
             slots: Vec::new(),
         }
     }
@@ -87,6 +94,14 @@ impl<Action, T> Tree<Action, T> {
     /// Sent with the value of the node the user pressed Enter on.
     pub fn on_activate(mut self, send: impl Fn(T) -> Action + 'static) -> Self {
         self.on_activate = Some(Rc::new(send));
+        self
+    }
+    /// Lets the user drag nodes, and sends where one went. Alt+Up and
+    /// Alt+Down move the focused node past its neighbour, Alt+Right into
+    /// the branch above it and Alt+Left out of its branch. Nothing moves
+    /// until `handle` changes the nodes.
+    pub fn on_move(mut self, send: impl Fn(TreeMove<T>) -> Action + 'static) -> Self {
+        self.on_move = Some(Rc::new(send));
         self
     }
     /// Append a node under a name that is unique among its siblings.
@@ -128,11 +143,26 @@ impl<Action: 'static, T: Clone + PartialEq + 'static> IntoView<Action> for Tree<
                 Rc::new(move |index| values.get(index).cloned().flatten().map(&*send))
             })
         };
+        let on_move = self
+            .on_move
+            .map(|send| -> Send<(usize, usize, Place), Option<Action>> {
+                let values = values.clone();
+                Rc::new(move |(from, to, place)| {
+                    let value = values.get(from).cloned().flatten()?;
+                    let target = values.get(to).cloned().flatten()?;
+                    Some(send(TreeMove {
+                        value,
+                        target,
+                        place,
+                    }))
+                })
+            });
         View::new(Element::Tree(TreeNode {
             label: self.label,
             selected,
             on_select: by_index(self.on_select),
             on_activate: by_index(self.on_activate),
+            on_move,
             valid,
             slots: self.slots,
         }))
@@ -147,6 +177,9 @@ pub(crate) struct TreeNode<Action> {
     pub selected: Option<usize>,
     pub on_select: Option<Send<usize, Option<Action>>>,
     pub on_activate: Option<Send<usize, Option<Action>>>,
+    /// Sent with the moved node's place in value order, its target's, and
+    /// where it went.
+    pub on_move: Option<Send<(usize, usize, Place), Option<Action>>>,
     /// Every node has a value of the tree's type.
     pub valid: bool,
     pub slots: Vec<Slot<Action>>,

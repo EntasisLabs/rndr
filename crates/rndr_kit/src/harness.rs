@@ -17,9 +17,9 @@ use rndr_ui::{apply_theme_bridge, UiPlugin, UiTheme};
 
 use crate::element::{Element, Look};
 use crate::outline::render;
+use crate::reorder::Place;
 use crate::surface::{self, paths};
-use crate::tree::UiConsumer;
-use crate::tree::View;
+use crate::tree::{UiConsumer, View};
 
 /// One frame of the fake clock.
 const FRAME: Duration = Duration::from_millis(16);
@@ -225,7 +225,7 @@ where
             }
             Some(Element::MenuItem(_)) => return self.pick(path),
             Some(Element::TreeItem(_) | Element::TreeBranch(_)) => {
-                return self.click_node(&view, path);
+                return self.click_node(path);
             }
             _ => {}
         }
@@ -244,20 +244,8 @@ where
     }
 
     /// Click the row of the tree node at `path`, which has to be showing.
-    fn click_node(&mut self, view: &View<C::Action>, path: &str) -> Result<(), String> {
-        let (_, node) = view
-            .tree_above(path)
-            .ok_or_else(|| format!("`{path}` is not in a tree"))?;
-        let tree_path = path[..path.len() - node.len()].trim_end_matches('/');
-        let root = self.find(tree_path)?;
-        let handle = rndr_ui::tree::TreeHandle { root };
-        let row = handle
-            .row(self.app.world(), crate::mount::node_id(node))
-            .ok_or_else(|| {
-                format!(
-                    "`{path}` is not showing: a branch it is in is closed, or it is scrolled away"
-                )
-            })?;
+    fn click_node(&mut self, path: &str) -> Result<(), String> {
+        let row = self.row_of(path)?;
         match try_activate(self.app.world_mut(), row) {
             ActivationResult::Accepted => {
                 self.frame();
@@ -399,6 +387,79 @@ where
         set(self, true, true, false);
         set(self, false, false, true);
         set(self, false, false, false);
+    }
+
+    /// Drag the row or tree node at `from` with the pointer and drop it
+    /// `place` the one at `onto`, in the same list or tree. Both have to be
+    /// on screen. Fails when the list or tree has no `on_move`, or refuses
+    /// the drop, as it does into a node's own subtree or a `TreeItem`.
+    pub fn drag(&mut self, from: &str, place: Place, onto: &str) -> Result<(), String> {
+        use rndr_ui::drag::{DragNotice, DragNoticeKind, DragSource, DropTarget};
+        let source = self.row_of(from)?;
+        let target = self.row_of(onto)?;
+        let world = self.app.world();
+        if rndr_core::ancestor_with::<DragSource>(world, source).is_none() {
+            return Err(format!(
+                "`{from}` can't be dragged: its list or tree has no `on_move`"
+            ));
+        }
+        let target = rndr_core::ancestor_with::<DropTarget>(world, target)
+            .ok_or_else(|| format!("nothing can be dropped on `{onto}`"))?;
+        let middle = |rect: Rect, along: f32| [rect.x + rect.w / 2.0, rect.y + rect.h * along];
+        let rect = |e| world.get::<Rect>(e).copied().unwrap_or_default();
+        let start = middle(rect(source), 0.5);
+        let along = match place {
+            Place::Before => 0.1,
+            Place::Into => 0.5,
+            Place::After => 0.9,
+        };
+        let end = middle(rect(target), along);
+        let step = |ui: &mut Self, at: [f32; 2], pressed: bool, down: bool, released: bool| {
+            if let Some(input) = ui.app.world_mut().resource_mut::<Input>() {
+                let pointer = &mut input.pointer;
+                pointer.position = at;
+                pointer.button = rndr_core::PointerButton::Left;
+                pointer.press_at = down.then_some(start);
+                (pointer.pressed, pointer.down, pointer.released) = (pressed, down, released);
+            }
+            ui.frame();
+        };
+        step(self, start, true, true, false);
+        // Past the slop first, so the press becomes a drag, then over the target.
+        step(
+            self,
+            [start[0], start[1] + 1.0 + rndr_ui::drag::DRAG_THRESHOLD],
+            false,
+            true,
+            false,
+        );
+        step(self, end, false, true, false);
+        step(self, end, false, false, true);
+        let dropped = rndr_core::events::<DragNotice>(self.app.world())
+            .iter()
+            .any(|notice| matches!(notice.kind, DragNoticeKind::Dropped(_)));
+        step(self, end, false, false, false);
+        if dropped {
+            Ok(())
+        } else {
+            Err(format!("`{onto}` refused `{from}` there"))
+        }
+    }
+
+    /// The row of a list, or node of a tree, at `path`.
+    fn row_of(&mut self, path: &str) -> Result<Entity, String> {
+        let view = self.screen().view();
+        if let Some((_, node)) = view.tree_above(path) {
+            let tree_path = path[..path.len() - node.len()].trim_end_matches('/');
+            let root = self.find(tree_path)?;
+            let handle = rndr_ui::tree::TreeHandle { root };
+            return handle
+                .row(self.app.world(), crate::mount::node_id(node))
+                .ok_or_else(|| {
+                    format!("`{path}` is not showing: a branch it is in is closed, or it is scrolled away")
+                });
+        }
+        self.find(path)
     }
 
     fn activate(&mut self, target: Entity, path: &str) -> Result<(), String> {
@@ -592,6 +653,7 @@ where
     /// | --- | --- |
     /// | `press PATH` | Clicks a button, checkbox or switch, or picks a menu item, opening its menus |
     /// | `rightclick PATH` | Right-clicks the middle of `PATH`, opening the context menu around it |
+    /// | `drag PATH before\|after\|into PATH` | Drags a list row or tree node onto another with the pointer |
     /// | `set PATH NUMBER` | Moves a slider, as a screen reader would |
     /// | `choose PATH LABEL` | Opens a select and picks the option with that label |
     /// | `type PATH TEXT` | Focuses a field and types the rest of the line |
@@ -646,6 +708,19 @@ where
                 },
                 "key" => self.key(rest),
                 "rightclick" => self.find(rest).map(|target| self.right_click(target)),
+                "drag" => {
+                    let words: Vec<&str> = rest.split_whitespace().collect();
+                    let place = match words.get(1) {
+                        Some(&"before") => Some(Place::Before),
+                        Some(&"after") => Some(Place::After),
+                        Some(&"into") => Some(Place::Into),
+                        _ => None,
+                    };
+                    match (words.as_slice(), place) {
+                        ([from, _, onto], Some(place)) => self.drag(from, place, onto),
+                        _ => Err("write `drag PATH before|after|into PATH`".into()),
+                    }
+                }
                 "wait" => match rest.parse() {
                     Ok(ms) => {
                         self.wait(ms);

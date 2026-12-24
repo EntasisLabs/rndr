@@ -294,6 +294,7 @@ impl<Action> View<Action> {
                 }
                 flag(out, "on_select", t.on_select.is_some());
                 flag(out, "on_activate", t.on_activate.is_some());
+                flag(out, "on_move", t.on_move.is_some());
             }
             Element::TreeBranch(b) => {
                 put(out, format_args!("TreeBranch {:?}", b.label));
@@ -344,6 +345,7 @@ impl<Action> View<Action> {
                 }
                 flag(out, "on_select", l.on_select.is_some());
                 flag(out, "on_activate", l.on_activate.is_some());
+                flag(out, "on_move", l.on_move.is_some());
             }
             Element::Image(i) => {
                 put(out, format_args!("Image {}x{}", i.width, i.height));

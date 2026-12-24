@@ -302,6 +302,14 @@ fn actions<A: Clone + 'static>(
                     actions.extend(send(index));
                 }
             }
+            TreeEventKind::Reordered(moved) => {
+                let to = crate::reorder::place(moved.place);
+                if let (Some(from), Some(target), Some(to), Some(send)) =
+                    (place(moved.id), place(moved.target), to, &route.moved)
+                {
+                    actions.extend(send((from, target, to)));
+                }
+            }
             _ => {}
         }
     }
@@ -435,6 +443,28 @@ fn actions<A: Clone + 'static>(
         let Some(Route::List(list)) = routes.get(&event.view) else {
             continue;
         };
+        let key_of = |id| match &list.keys {
+            Some(keys) => keys.get(&id).cloned(),
+            None => crate::list::key::<A>(world, event.view, id),
+        };
+        if let CollectionEventKind::Reordered(moved) = event.kind {
+            let Some((order, send)) = &list.moved else {
+                continue;
+            };
+            let at = |id| order.iter().position(|known| *known == id);
+            let place = crate::reorder::place(moved.place);
+            if let (Some(from), Some(target), Some(place), Some(key), Some(onto)) = (
+                at(moved.id),
+                at(moved.target),
+                place,
+                key_of(moved.id),
+                key_of(moved.target),
+            ) {
+                let to = crate::reorder::landing(from, target, place);
+                actions.extend(send((key, onto, place, from, to)));
+            }
+            continue;
+        }
         let (send, id) = match event.kind {
             // rndr_ui reports the selection the app set, too; only a new one is the user's.
             CollectionEventKind::Selected(Some(id)) if Some(id) != list.selected => {
@@ -443,10 +473,7 @@ fn actions<A: Clone + 'static>(
             CollectionEventKind::Activated(id) => (&list.activate, id),
             _ => continue,
         };
-        let key = match &list.keys {
-            Some(keys) => keys.get(&id).cloned(),
-            None => crate::list::key::<A>(world, event.view, id),
-        };
+        let key = key_of(id);
         actions.extend(send.as_ref().zip(key).and_then(|(send, key)| send(key)));
     }
     actions

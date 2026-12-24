@@ -476,6 +476,60 @@ fn alt_arrow_asks_the_host_to_move() {
 }
 
 #[test]
+fn nesting_in_branches_only_refuses_a_leaf_but_takes_a_branch() {
+    let (mut sim, parent) = boot(320.0, 240.0);
+    let nodes = vec![
+        TreeNode::new(1, "one"),
+        TreeNode::new(2, "two"),
+        TreeNode::new(3, "box").expandable(true),
+        TreeNode::new(4, "three"),
+    ];
+    let props = TreeProps::new("Files").with_reorder().row_height(32.0);
+    let tree = mount(
+        &mut sim,
+        parent,
+        props.clone().nest_in_branches(),
+        &nodes,
+        &[],
+    );
+    settle(&mut sim);
+    let alt = Modifiers {
+        alt: true,
+        ..Modifiers::default()
+    };
+    // Alt+Right asks to go inside the row above: a leaf, so it is refused.
+    tree.focus(sim.world(), NodeId(2)).unwrap();
+    key(&mut sim, KeyEvent::named(NamedKey::ArrowRight, alt));
+    assert!(!kinds(&mut sim, tree)
+        .iter()
+        .any(|kind| matches!(kind, TreeEventKind::Reordered(_))));
+    // Below a branch, the same key goes inside it.
+    tree.focus(sim.world(), NodeId(4)).unwrap();
+    key(&mut sim, KeyEvent::named(NamedKey::ArrowRight, alt));
+    assert!(
+        kinds(&mut sim, tree).contains(&TreeEventKind::Reordered(TreeMove {
+            id: NodeId(4),
+            target: NodeId(3),
+            place: DropPlace::Inside,
+        }))
+    );
+
+    // Without it, a leaf takes a child as before.
+    tree.unmount(sim.world()).unwrap();
+    let tree = mount(&mut sim, parent, props, &nodes, &[]);
+    settle(&mut sim);
+    tree.focus(sim.world(), NodeId(2)).unwrap();
+    key(&mut sim, KeyEvent::named(NamedKey::ArrowRight, alt));
+    assert!(
+        kinds(&mut sim, tree).contains(&TreeEventKind::Reordered(TreeMove {
+            id: NodeId(2),
+            target: NodeId(1),
+            place: DropPlace::Inside,
+        }))
+    );
+}
+
+#[test]
 fn context_menu_is_readable_on_the_next_frame() {
     let (mut sim, parent) = boot(320.0, 240.0);
     let nodes = vec![TreeNode::new(1, "one"), TreeNode::new(2, "two")];

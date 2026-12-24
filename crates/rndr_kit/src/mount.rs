@@ -851,7 +851,7 @@ impl<A: Clone + 'static> Tree<A> {
                 _ => continue,
             };
             if world.has::<Focusable>(button) {
-                self.paths.insert(format!("{path}/{name}"), button);
+                self.paths.insert(join(path, name), button);
             }
         }
         self.routes.insert(
@@ -1444,7 +1444,7 @@ impl<A: Clone + 'static> Tree<A> {
         let Content::Rows(rows) = slot.content else {
             return Err(UiError::InvalidProps);
         };
-        let rows_path = format!("{path}/{}", slot.name);
+        let rows_path = join(path, slot.name);
         let mut described = Vec::new();
         let mut by_id = HashMap::new();
         for (key, view) in rows.list {
@@ -1489,6 +1489,9 @@ impl<A: Clone + 'static> Tree<A> {
 
         let mut props = ViewProps::new(list.label);
         props.empty = list.empty;
+        if list.on_move.is_some() {
+            props = props.with_reorder();
+        }
         let mounted = ListView::mount_virtual(
             world,
             parent,
@@ -1522,12 +1525,14 @@ impl<A: Clone + 'static> Tree<A> {
         if handle.selected(world) != selected {
             handle.select(world, selected)?;
         }
-        if list.on_select.is_some() || list.on_activate.is_some() {
+        if list.on_select.is_some() || list.on_activate.is_some() || list.on_move.is_some() {
+            let order = Rc::new(described.iter().map(|(_, id, _)| *id).collect());
             let route = ListRoute {
                 select: list.on_select,
                 activate: list.on_activate,
                 selected,
                 keys: None,
+                moved: list.on_move.map(|send| (order, send)),
             };
             self.routes.insert(root, Route::List(route));
         }
@@ -1754,6 +1759,7 @@ impl<A: Clone + 'static> Tree<A> {
                 activate: table.on_activate,
                 selected,
                 keys: Some(Rc::new(keys)),
+                moved: None,
             };
             self.routes.insert(handle.rows.root, Route::List(route));
         }
