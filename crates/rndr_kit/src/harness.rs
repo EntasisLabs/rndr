@@ -92,6 +92,15 @@ where
         &mut self.app
     }
 
+    /// Show the screen light, dark, or as the desktop prefers, as
+    /// `Shell::appearance` does. A harness starts light, on a desktop with
+    /// no preference; `rndr_core::publish_system_appearance` changes that.
+    pub fn appearance(&mut self, appearance: crate::Appearance) -> &mut Self {
+        crate::appearance::install(&mut self.app, appearance);
+        self.frame();
+        self
+    }
+
     /// The size it is laid out at.
     pub fn size(&self) -> (f32, f32) {
         self.size

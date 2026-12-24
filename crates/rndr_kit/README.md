@@ -53,9 +53,31 @@ counter.handle(add, &mut Cx::new());
 assert!(counter.view().press("buttons/reset").is_some());
 ```
 
-`rndr_kit::run(Counter::default())` opens it in a window, and
-`Shell::new(screen).title("Counter").size(320.0, 200.0).run()` sets the window
-up first. The kit sits on [`rndr_ui`](../rndr_ui/README.md): every element is an
+`rndr_kit::run(Counter::default())` opens it in a window, and `Shell` sets the
+window up first:
+
+```rust,no_run
+# use rndr_kit::{view, Cx, UiConsumer, View};
+# #[derive(Default)] struct Counter;
+# impl UiConsumer for Counter {
+#     type Action = ();
+#     #[view] fn view(&self) -> View<()> { Text("0") }
+#     fn handle(&mut self, (): (), _: &mut Cx<Self>) {}
+# }
+# #[cfg(feature = "desktop")] fn main() {
+# use rndr_kit::{Appearance, Shell};
+Shell::new(Counter::default())
+    .title("Counter")
+    .size(320.0, 200.0)
+    .min_size(240.0, 160.0)          // the smallest the user can make it
+    .appearance(Appearance::System)  // the default: light or dark as the desktop prefers
+    .run();
+# }
+# #[cfg(not(feature = "desktop"))] fn main() {}
+```
+
+`Appearance::System` follows the desktop when it changes; `Light` and `Dark`
+stay put. The kit sits on [`rndr_ui`](../rndr_ui/README.md): every element is an
 `rndr_ui` widget, with its theme, focus ring, keyboard behaviour and
 accessibility. Underneath, a reconciler keeps the widgets you already have and
 changes only what differs between two views.
@@ -83,7 +105,11 @@ cargo run -p rndr_kit --example todo -- --help
 cargo run -p rndr_kit --example todo -- --tree              # every node, its path and its place
 cargo run -p rndr_kit --example todo -- --script steps.txt  # drive it (commands below)
 cargo run -p rndr_kit --example todo -- --snap todo.png     # draw it at 2x
+cargo run -p rndr_kit --example todo -- --dark --snap d.png # as on a desktop that prefers dark
 ```
+
+In a test, `Harness::appearance` does what `Shell::appearance` does, and
+`rndr_core::publish_system_appearance` plays the desktop changing its mind.
 
 ## Writing views
 
