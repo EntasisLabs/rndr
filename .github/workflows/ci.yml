@@ -158,6 +158,11 @@ jobs:
           cargo clippy -p rndr_core --features tokio --all-targets -- -D warnings
           cargo test -p rndr_core --features tokio
 
+      - name: Kit tokio feature
+        run: |
+          cargo clippy -p rndr_kit --no-default-features --features tokio --all-targets -- -D warnings
+          cargo test -p rndr_kit --no-default-features --features tokio
+
       - name: Test markdown code coloring
         run: cargo test -p rndr_core --features highlight
 

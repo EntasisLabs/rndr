@@ -402,8 +402,39 @@ impl UiConsumer for Search {
 
 The screen owns what it asked for: mounting it again cancels all of it. A task
 that panics sends nothing. On the desktop, tasks run on rndr_core's thread
-pool; in the harness they run on its clock, so timing tests are exact. Futures
-that need a tokio runtime, such as most HTTP clients, are not supported yet.
+pool; in the harness they run on its clock, so timing tests are exact.
+
+### Tokio
+
+Futures from tokio, and from the crates built on it (most HTTP clients and
+database drivers, `tokio::fs`, `tokio::time`), need a tokio runtime around them.
+Turn on the `tokio` feature and `cx.spawn` and `cx.stream` poll their work
+inside one, so those futures and `tokio::spawn` work there:
+
+```toml
+rndr_kit = { version = "..", features = ["tokio"] }
+```
+
+```rust,ignore
+Act::Load => {
+    cx.spawn(async {
+        let body = reqwest::get("https://example.com").await?.text().await?;
+        Act::Loaded(body)
+    })
+    .key("load");
+}
+```
+
+- The runtime is the app's own when `handle` runs inside a multi-threaded one,
+  as under `#[tokio::main]`. Otherwise the kit starts one, with two workers,
+  the first time it is needed. A current-thread runtime is passed over: its
+  thread is running the app, so it would never drive the task's IO.
+- The work is still polled on rndr's workers. Keys, `cx.cancel` and mounting
+  again drop it as before, a panic sends nothing, and `rndr_core::sleep` and a
+  stream's `send` keep working.
+- `Harness::settle` gives real time to tasks and streams that are still out, so
+  tests that wait on tokio's timers or a local server settle. Tokio's timers
+  run on real time; the app's clock is still the harness's.
 
 ## Keyboard shortcuts
 

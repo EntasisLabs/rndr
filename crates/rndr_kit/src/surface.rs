@@ -375,6 +375,14 @@ pub(crate) fn pending<C: UiConsumer + 'static>(world: &World) -> usize {
         .map_or(0, |surface| surface.running.pending())
 }
 
+/// Whether the mounted screen has a spawned task or stream still out.
+pub(crate) fn working<C: UiConsumer + 'static>(world: &World) -> bool {
+    world
+        .local::<Option<Surface<C>>>()
+        .and_then(Option::as_ref)
+        .is_some_and(|surface| surface.running.working())
+}
+
 /// Put focus where `handle` asked, or nowhere, now that its view is on
 /// screen. Nothing there, or nothing that takes focus, is a problem.
 fn focus_asked<C: UiConsumer>(world: &mut World, surface: &mut Surface<C>)
