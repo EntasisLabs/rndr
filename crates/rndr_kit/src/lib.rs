@@ -73,8 +73,8 @@ pub use effects::{Ask, Cx, Sink, Stopped};
 pub use element::{
     Button, Checkbox, Column, ContextMenu, Dialog, Divider, Form, Image, ImageId, ImageSource,
     IntoFraction, IntoImage, IntoText, List, Menu, MenuItem, NumberField, Page, Pages, Progress,
-    Radio, Row, Scroll, Segmented, Select, Shortcut, Slider, Spacer, Spinner, Switch, Tab, Tabs,
-    Text, TextArea, TextField, Toast,
+    Radio, Row, Scroll, Segmented, Select, Shortcut, Slider, Sort, Spacer, Spinner, Switch, Tab,
+    Table, TableColumn, Tabs, Text, TextArea, TextField, Toast,
 };
 pub use harness::{Harness, ScriptError};
 pub use mount::Problem;

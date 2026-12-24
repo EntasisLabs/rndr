@@ -245,6 +245,20 @@ impl Lower {
                             element.name
                         ))
                     }
+                    Holds::Table
+                        if !called(&field.expr, "TableColumn")
+                            && !matches!(field.expr, Expr::ForLoop(_)) =>
+                    {
+                        Some(format!(
+                            "a `{0}` holds `TableColumn(..)`s, then its rows: `{0} {{ name: TableColumn(\"Name\"), rows: for item in .. {{ Row {{ key: .., name: Text(..) }} }} }}`",
+                            element.name
+                        ))
+                    }
+                    Holds::Any | Holds::Rows | Holds::Tabs | Holds::Menu
+                        if called(&field.expr, "TableColumn") =>
+                    {
+                        Some("a `TableColumn` goes inside `Table { .. }`".to_string())
+                    }
                     Holds::Any | Holds::Rows if names(&field.expr, "Tab") => {
                         Some("a `Tab` goes inside `Tabs { .. }`".to_string())
                     }

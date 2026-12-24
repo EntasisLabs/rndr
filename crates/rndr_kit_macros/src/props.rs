@@ -47,6 +47,8 @@ pub enum Holds {
     Rows,
     /// `Tab { .. }`, maybe under `if`.
     Tabs,
+    /// `TableColumn(..)`s and one keyed `for` of rows.
+    Table,
     /// `MenuItem(..)`, `Divider`, `Text(..)` and `Menu { .. }`, maybe under
     /// `if`, `match` or a keyed `for`.
     Menu,
@@ -321,6 +323,37 @@ pub const ELEMENTS: &[Element] = &[
             ("padding", Kind::Number),
         ],
         sends: true,
+        bare: false,
+        infer: false,
+        holds: Holds::Any,
+    },
+    Element {
+        name: "Table",
+        first: None,
+        props: &[
+            ("label", Kind::Text),
+            ("empty", Kind::Text),
+            ("height", Kind::Number),
+            ("selected", Kind::Plain),
+            ("sort", Kind::Plain),
+            ("on_select", Kind::Send),
+            ("on_activate", Kind::Send),
+            ("on_sort", Kind::Send),
+        ],
+        sends: true,
+        bare: false,
+        infer: false,
+        holds: Holds::Table,
+    },
+    Element {
+        name: "TableColumn",
+        first: Some("label"),
+        props: &[
+            ("width", Kind::Number),
+            ("align", Kind::Enum("Items")),
+            ("sortable", Kind::Plain),
+        ],
+        sends: false,
         bare: false,
         infer: false,
         holds: Holds::Any,

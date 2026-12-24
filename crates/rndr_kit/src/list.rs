@@ -3,6 +3,7 @@
 //! one by its own small [`Tree`] when the list realizes it during layout.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use rndr_core::{Entity, Parent, World};
 use rndr_ui::collections::{Item, ItemId, RowSlot};
@@ -244,6 +245,8 @@ pub(crate) struct ListRoute<A> {
     pub activate: Option<crate::element::Send<Key, Option<A>>>,
     /// The selection the app gave; rndr_ui reports it back when it is set.
     pub selected: Option<ItemId>,
+    /// A table's rows by id. A list looks its keys up in [`Lists`].
+    pub keys: Option<Rc<HashMap<ItemId, Key>>>,
 }
 impl<A> Clone for ListRoute<A> {
     fn clone(&self) -> Self {
@@ -251,6 +254,7 @@ impl<A> Clone for ListRoute<A> {
             select: self.select.clone(),
             activate: self.activate.clone(),
             selected: self.selected,
+            keys: self.keys.clone(),
         }
     }
 }

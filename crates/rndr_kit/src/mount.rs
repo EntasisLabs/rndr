@@ -15,7 +15,9 @@ use rndr_core::{
     Focusable, Label, Layout, Opacity, Placeholder, Platform, Radius, Semantics, Size,
     TextField as CoreField, TextOverflow, TextStyle, World,
 };
+use rndr_ui::collections::{Item, ItemId};
 use rndr_ui::controls::{Button as UiButton, ButtonProps, HostIntent};
+use rndr_ui::data::ColumnId;
 use rndr_ui::desktop::{
     ProgressBar, RadioGroup, SegmentedControl, Spinner as UiSpinner, Switch as UiSwitch,
     TextArea as UiTextArea, TextAreaProps,
@@ -61,6 +63,11 @@ pub(crate) enum Route<A> {
     Slide(Send<f64, A>),
     Choose(Send<usize, Option<A>>),
     List(crate::list::ListRoute<A>),
+    /// A table whose headers ask for a sort, by column id.
+    Sort {
+        send: Send<crate::element::Sort, A>,
+        columns: Vec<(rndr_ui::data::ColumnId, &'static str)>,
+    },
     Tabs {
         send: Send<usize, Option<A>>,
         ids: Vec<TabId>,
@@ -114,10 +121,16 @@ pub(crate) struct Tree<A> {
     submits: HashMap<Entity, Entity>,
     /// Each form's fields with errors, in view order.
     form_errors: HashMap<Entity, Vec<Entity>>,
+    /// The cells of each table, by the id it was mounted under.
+    tables: HashMap<u64, Cells<A>>,
+    /// Last sync's tables, while this one mounts them again.
+    carried_tables: HashMap<u64, Cells<A>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Kind {
+    Table,
+    TableColumn,
     Form,
     Pages,
     Page,
@@ -182,6 +195,8 @@ impl<A> Tree<A> {
             form: None,
             submits: HashMap::new(),
             form_errors: HashMap::new(),
+            tables: HashMap::new(),
+            carried_tables: HashMap::new(),
         }
     }
 
@@ -214,12 +229,16 @@ impl<A: Clone + 'static> Tree<A> {
         self.problems.clear();
         let old = self.root.take();
         let old_tips = std::mem::take(&mut self.tips);
+        // Each table mounted takes its cells back; the rest went with theirs.
+        let old_tables = std::mem::take(&mut self.tables);
+        self.carried_tables = old_tables;
         // Pages that went with a whole stack have nothing to give focus back to.
         self.covered.retain(|page, _| world.is_alive(*page));
         let mut path = String::new();
         // The parent is the app's; its other children keep their order.
         self.root = self.node(world, parent, old, view, &mut path, false);
         self.mounted_once = true;
+        self.carried_tables.clear();
         for (target, tip) in old_tips {
             if !self.tips.contains_key(&target) {
                 // Stale when its target went first, taking the tip along.
@@ -368,6 +387,9 @@ impl<A: Clone + 'static> Tree<A> {
             Element::Spacer(size) => spacer(world, parent, old, size),
             Element::Image(image) => image_view(world, parent, old, image),
             Element::List(list) => self.list(world, parent, id, list, path),
+            Element::Table(table) => self.table(world, parent, id, table, path),
+            // A column goes in a table, which reads it there.
+            Element::TableColumn(_) => Err(UiError::InvalidProps),
             Element::Pages(pages) => {
                 let state = (&mut style, &mut slots);
                 self.pages(world, parent, old, state, pages, path)
@@ -1301,6 +1323,7 @@ impl<A: Clone + 'static> Tree<A> {
                 select: list.on_select,
                 activate: list.on_activate,
                 selected,
+                keys: None,
             };
             self.routes.insert(root, Route::List(route));
         }
@@ -1309,6 +1332,239 @@ impl<A: Clone + 'static> Tree<A> {
 }
 
 impl<A: Clone + 'static> Tree<A> {
+    /// rndr_ui's data table. Each cell is mounted by its own small tree,
+    /// as a list row is; their paths are `{rows}/{key}/{column}/..` and
+    /// their routes join the screen's. A column's header is at its name.
+    fn table(
+        &mut self,
+        world: &mut World,
+        parent: Entity,
+        id: UiId,
+        table: crate::element::Table<A>,
+        path: &str,
+    ) -> Result<Entity, UiError> {
+        use rndr_core::Items;
+        use rndr_ui::data::{CellAlignment, DataTable, SortDirection, SortState, TableProps};
+
+        let join = |name: &str| {
+            if path.is_empty() {
+                name.to_string()
+            } else {
+                format!("{path}/{name}")
+            }
+        };
+        let mut columns = Vec::new();
+        let mut names = Vec::new();
+        for (name, column) in table.columns() {
+            names.push((column_id(name), name));
+            columns.push(rndr_ui::data::Column {
+                id: column_id(name),
+                label: column.label.clone(),
+                width: column.width,
+                alignment: match column.align {
+                    Items::Center => CellAlignment::Center,
+                    Items::End => CellAlignment::End,
+                    Items::Start | Items::Stretch => CellAlignment::Start,
+                },
+                sortable: column.sortable && table.on_sort.is_some(),
+            });
+        }
+        let sort = match table.sort {
+            Some(sort) => {
+                let Some((id, _)) = names.iter().find(|(_, n)| *n == sort.column) else {
+                    return Err(UiError::InvalidProps);
+                };
+                Some(SortState {
+                    column: *id,
+                    direction: if sort.ascending {
+                        SortDirection::Ascending
+                    } else {
+                        SortDirection::Descending
+                    },
+                })
+            }
+            None => None,
+        };
+        let rows_slot = table.slots.iter().find_map(|slot| match &slot.content {
+            Content::Rows(rows) => Some((slot.name, rows.clone())),
+            Content::One(_) => None,
+        });
+        let slots_ok = table.slots.iter().all(|slot| match &slot.content {
+            Content::Rows(_) => true,
+            Content::One(view) => matches!(view.element, Element::TableColumn(_)),
+        });
+        let rows_count = table
+            .slots
+            .iter()
+            .filter(|s| matches!(s.content, Content::Rows(_)))
+            .count();
+        if !slots_ok || rows_count > 1 || columns.is_empty() {
+            return Err(UiError::InvalidProps);
+        }
+        let (rows_name, rows) =
+            rows_slot.unwrap_or(("rows", crate::tree::Rows { list: Vec::new() }));
+        let rows_path = join(rows_name);
+
+        // Each row's cells, by column name; a name that is no column is a problem.
+        let mut by_id: HashMap<ItemId, (Key, HashMap<&'static str, View<A>>)> = HashMap::new();
+        let mut items = Vec::new();
+        for (key, view) in rows.list {
+            let id = crate::list::item_id(&key);
+            if by_id.contains_key(&id) {
+                self.problems.push(Problem {
+                    path: format!("{rows_path}/{key}"),
+                    error: UiError::IdentityConflict,
+                });
+                continue;
+            }
+            let spoken = crate::element::spoken(&view);
+            let Element::Row(row) = view.element else {
+                self.problems.push(Problem {
+                    path: format!("{rows_path}/{key}"),
+                    error: UiError::InvalidProps,
+                });
+                continue;
+            };
+            let mut cells = HashMap::new();
+            for slot in row.slots {
+                match slot.content {
+                    Content::One(cell) if names.iter().any(|(_, n)| *n == slot.name) => {
+                        cells.insert(slot.name, *cell);
+                    }
+                    _ => self.problems.push(Problem {
+                        path: format!("{rows_path}/{key}/{}", slot.name),
+                        error: UiError::InvalidProps,
+                    }),
+                }
+            }
+            items.push(Item {
+                id,
+                name: if spoken.is_empty() {
+                    key.to_string()
+                } else {
+                    spoken
+                },
+                enabled: true,
+            });
+            by_id.insert(id, (key, cells));
+        }
+
+        let mut props = TableProps::new(table.label);
+        props.empty = table.empty;
+        props.body_height = table.height;
+        props.sort = sort;
+        props.enabled = true;
+        let mut cells = self.carried_tables.remove(&id.0).unwrap_or_default();
+        let mut seen = HashSet::new();
+        let handle = DataTable::mount(
+            world,
+            parent,
+            id,
+            props,
+            &columns,
+            &items,
+            |world, slot, item, column| {
+                let Some((_, row)) = by_id.get(&item.id) else {
+                    return;
+                };
+                seen.insert((item.id, column.id.0));
+                let tree = cells
+                    .trees
+                    .entry((item.id, column.id.0))
+                    .or_insert_with(Tree::row);
+                match names
+                    .iter()
+                    .find(|(id, _)| *id == column.id)
+                    .and_then(|(_, n)| row.get(n))
+                {
+                    Some(view) => tree.sync(world, slot.content, view.clone()),
+                    None => tree.clear(world),
+                }
+            },
+        )?;
+        // Cells of rows and columns that went went with them.
+        cells.trees.retain(|cell, _| seen.contains(cell));
+
+        // The cells' paths, routes and problems are the screen's.
+        for ((item, column), tree) in &cells.trees {
+            let (Some((key, _)), Some((_, name))) = (
+                by_id.get(item),
+                names.iter().find(|(id, _)| id.0 == *column),
+            ) else {
+                continue;
+            };
+            let base = format!("{rows_path}/{key}/{name}");
+            for at in tree.paths() {
+                let Some(entity) = tree.entity(at) else {
+                    continue;
+                };
+                let full = if at.is_empty() {
+                    base.clone()
+                } else {
+                    format!("{base}/{at}")
+                };
+                self.paths.insert(full, entity);
+            }
+            self.routes
+                .extend(tree.routes.iter().map(|(e, r)| (*e, r.clone())));
+            for problem in &tree.problems {
+                let path = if problem.path.is_empty() {
+                    base.clone()
+                } else {
+                    format!("{base}/{}", problem.path)
+                };
+                self.problems.push(Problem {
+                    path,
+                    error: problem.error,
+                });
+            }
+            // A row is at its key: the row a cell sits in.
+            if let Some(cell) = handle.cell(world, *item, ColumnId(*column)) {
+                if let Some(row) = row_of(world, cell.root) {
+                    self.paths.insert(format!("{rows_path}/{key}"), row);
+                }
+            }
+        }
+        for (id, name) in &names {
+            if let Some(header) = handle.header(world, *id) {
+                self.paths.insert(join(name), header);
+            }
+        }
+        self.tables.insert(id.0, cells);
+
+        let keys: HashMap<ItemId, Key> = by_id
+            .iter()
+            .map(|(id, (key, _))| (*id, key.clone()))
+            .collect();
+        let selected = table
+            .selected
+            .as_ref()
+            .map(crate::list::item_id)
+            .filter(|id| keys.contains_key(id));
+        if handle.rows.selected(world) != selected {
+            handle.rows.select(world, selected)?;
+        }
+        if table.on_select.is_some() || table.on_activate.is_some() {
+            let route = crate::list::ListRoute {
+                select: table.on_select,
+                activate: table.on_activate,
+                selected,
+                keys: Some(Rc::new(keys)),
+            };
+            self.routes.insert(handle.rows.root, Route::List(route));
+        }
+        if let Some(send) = table.on_sort {
+            self.routes.insert(
+                handle.root,
+                Route::Sort {
+                    send,
+                    columns: names,
+                },
+            );
+        }
+        Ok(handle.root)
+    }
+
     /// rndr_ui's text area. Its path names the field inside, which is what
     /// takes focus and text.
     fn text_area(
@@ -1654,6 +1910,25 @@ fn caption(
     }
 }
 
+/// The cells of one table: a small tree for each, as a list row has.
+struct Cells<A> {
+    trees: HashMap<(ItemId, u64), Tree<A>>,
+}
+impl<A> Default for Cells<A> {
+    fn default() -> Self {
+        Self {
+            trees: HashMap::new(),
+        }
+    }
+}
+
+/// A column's id in rndr_ui: its name's hash, never zero.
+fn column_id(name: &str) -> ColumnId {
+    let mut hash = std::hash::DefaultHasher::new();
+    std::hash::Hash::hash(name, &mut hash);
+    ColumnId(std::hash::Hasher::finish(&hash).max(1))
+}
+
 /// A form while its children mount.
 struct FormScope<A> {
     submit: A,
@@ -1861,6 +2136,8 @@ fn kind<A>(element: &Element<A>) -> Kind {
         Element::List(_) => Kind::List,
         Element::Pages(_) => Kind::Pages,
         Element::Form(_) => Kind::Form,
+        Element::Table(_) => Kind::Table,
+        Element::TableColumn(_) => Kind::TableColumn,
         Element::Page(_) => Kind::Page,
     }
 }
@@ -1929,6 +2206,19 @@ fn drop_now(world: &mut World, node: Node) {
         let _ = OverlayHandle { root }.destroy(world);
     }
     rndr_core::despawn(world, node.entity);
+}
+
+/// The table row that `cell` sits in: the nearest ancestor that selects
+/// and activates.
+fn row_of(world: &World, cell: Entity) -> Option<Entity> {
+    let mut at = cell;
+    for _ in 0..6 {
+        at = world.get::<rndr_core::Parent>(at)?.entity;
+        if rndr_core::access_details(world, at).activate {
+            return Some(at);
+        }
+    }
+    None
 }
 
 /// Whether `entity` is `ancestor` or under it.

@@ -71,6 +71,7 @@ cargo run -p rndr_kit --example settings   # switches, slider, select, radios, p
 cargo run -p rndr_kit --example inbox      # 10,000 streamed rows, menus, a page per message
 cargo run -p rndr_kit --example account    # tabs, a growing text area, a number field
 cargo run -p rndr_kit --example signup     # a form that checks itself when it is sent
+cargo run -p rndr_kit --example people     # a table the app sorts
 ```
 
 Every app built on `Shell` can also run without a window:
@@ -126,6 +127,7 @@ thing.
 | `Button` | label | `enabled`, `on_press`, `tooltip`, `keys`, `variant` |
 | `TextField` | label | `value`, `placeholder`, `error`, `help`, `on_change`, `on_submit` |
 | `TextArea` | label | `value`, `placeholder`, `min_lines`, `max_lines`, `error`, `help`, `on_change` |
+| `Table` / `TableColumn` | — / label | `label`, `empty`, `height`, `selected`, `sort`, `on_select`, `on_activate`, `on_sort`; `TableColumn`s, then `rows: for .. { Row { key: .., column: .. } }` / `width`, `align`, `sortable` |
 | `Form` | — | `submit`, `on_submit`, and what a `Column` takes; children |
 | `Checkbox`, `Switch` | label | `checked`, `enabled`, `on_change` |
 | `Slider`, `NumberField` | label | `value`, `min`, `max`, `step`, `enabled`, `on_change` |
@@ -218,6 +220,54 @@ impl UiConsumer for Join {
 - A check that needs a server goes through `cx.spawn` and sets the error when
   its answer comes back. Focus moves only on a submit whose errors are in the
   view it produces.
+
+## Tables
+
+A `Table`'s columns are named `TableColumn`s. Its rows are a keyed `for` of
+`Row`s whose children have the column names, one cell each:
+
+```rust
+use rndr_kit::{view, Sort, View};
+
+#[derive(Clone)]
+enum Act { Sort(Sort), Select(u32) }
+
+struct Person { id: u32, name: String, born: u32 }
+
+#[view]
+fn people(people: &[Person], sort: Sort, selected: Option<u32>) -> View<Act> {
+    Table {
+        label: "People",
+        sort: Some(sort),
+        selected: selected,
+        on_sort: Act::Sort,
+        on_select: Select,
+        name: TableColumn("Name", width = 180, sortable = true),
+        born: TableColumn("Born", width = 80, align = End, sortable = true),
+        rows: for person in people {
+            Row {
+                key: person.id,
+                name: Text(&person.name),
+                born: Text("{person.born}"),
+            }
+        },
+    }
+}
+```
+
+- The app sorts. A sortable column's header sends `on_sort` with a `Sort`
+  whose `column` is the column's name: ascending, or the other way when the
+  table is already sorted by that column. Order the rows and pass the `Sort`
+  back; the header shows an arrow.
+- `selected`, `on_select` and `on_activate` speak in row keys, as a `List`'s
+  do. Enter or a double click activates.
+- Paths: a header is at the column's name (`table/born`), a row at its key
+  (`table/rows/4`) and a cell at the column under it (`table/rows/4/born`).
+- A cell can hold any element; keys in cells are refused, as in list rows.
+  A cell that names no column is a problem, and a column a row leaves out
+  is empty.
+- A table shows up to 256 rows, all mounted; a `List` shows any number. Cells
+  are top-aligned, so keep one text size across a row.
 
 ## Pages
 

@@ -48,6 +48,8 @@ fn shapes(items: &[Item], busy: bool) -> View<Act> {
         u: Menu { label: "m", c: ContextMenu { a: MenuItem("a") } }, //~ a `ContextMenu` goes in the container it opens on, not in a `Menu`
         v: Page { title: "x" }, //~ a `Page` goes in the `for` of `Pages { pages: for .. { Page { .. } } }`
         w: Pages { page: Page { title: "x" } }, //~ a `Pages` holds one keyed `for`
+        x: Table { label: "t", a: Text("x") }, //~ a `Table` holds `TableColumn(..)`s, then its rows
+        y: TableColumn("Name"), //~ a `TableColumn` goes inside `Table { .. }`
     }
 }
 
