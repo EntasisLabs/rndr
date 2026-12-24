@@ -1,8 +1,11 @@
 //! A notes app in the shape of most desktop apps: a sidebar of places down
 //! the left, then a split of the notes in that place and the open note,
 //! with a sash the user drags. Tags are rows the sidebar follows as they
-//! come and go. Run with `--help` to drive it without a window.
-use rndr_kit::{view, Cx, Shell, UiConsumer, View};
+//! come and go. File › Open… and Export… use the platform's dialogs with
+//! the `dialog` feature. Run with `--help` to drive it without a window.
+use std::path::PathBuf;
+
+use rndr_kit::{view, Cx, FileDialog, FileFilter, Shell, UiConsumer, View};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Place {
@@ -20,6 +23,8 @@ struct Notes {
     /// The list's share of the split, which the app keeps.
     share: f64,
     next: u32,
+    /// What the last open or export said, until it is closed.
+    said: Option<String>,
 }
 
 struct Note {
@@ -55,6 +60,13 @@ enum Act {
     Trash(u32),
     New,
     Resize(f64),
+    Import,
+    Read(PathBuf),
+    Imported(String),
+    Export(u32),
+    Write(u32, PathBuf),
+    Say(String),
+    Hush,
 }
 
 impl UiConsumer for Notes {
@@ -70,6 +82,13 @@ impl UiConsumer for Notes {
                 file: Menu {
                     label: "File",
                     new: MenuItem("New note", keys = "Mod+N", on_pick = New),
+                    import: MenuItem("Open…", keys = "Mod+O", on_pick = Import),
+                    export: MenuItem(
+                        "Export…",
+                        keys = "Mod+E",
+                        enabled = open.is_some(),
+                        on_pick = Export(open.map_or(0, |n| n.id)),
+                    ),
                     line: Divider,
                     trash: MenuItem(
                         "Move to Trash",
@@ -91,6 +110,9 @@ impl UiConsumer for Notes {
                 notes: for note in self.notes.iter().filter(|n| !n.trashed) {
                     MenuItem(note.title(), key = note.id, on_pick = Open(note.id))
                 },
+            },
+            said: if let Some(said) = &self.said {
+                Toast(said, on_close = Hush)
             },
             main: Row {
                 height: Fill,
@@ -119,8 +141,48 @@ impl UiConsumer for Notes {
         }
     }
 
-    fn handle(&mut self, action: Act, _: &mut Cx<Self>) {
+    fn handle(&mut self, action: Act, cx: &mut Cx<Self>) {
+        let text = || FileFilter::new("Text", ["txt", "md"]);
         match action {
+            Act::Import => cx.pick_file(FileDialog::open().filter(text()), Act::Read),
+            // Files are read and written off the UI thread.
+            Act::Read(path) => {
+                cx.spawn(async move {
+                    match std::fs::read_to_string(&path) {
+                        Ok(body) => Act::Imported(body),
+                        Err(error) => Act::Say(format!("Couldn't open it: {error}")),
+                    }
+                });
+            }
+            Act::Imported(body) => {
+                self.handle(Act::New, cx);
+                if let Some(note) = self.notes.first_mut() {
+                    note.body = body;
+                }
+            }
+            Act::Export(id) => {
+                let Some(note) = self.notes.iter().find(|n| n.id == id) else {
+                    return;
+                };
+                let name = format!("{}.txt", note.title());
+                let dialog = FileDialog::save().filter(text()).file_name(name);
+                cx.pick_file(dialog, move |path| Act::Write(id, path));
+            }
+            Act::Write(id, path) => {
+                let Some(note) = self.notes.iter().find(|n| n.id == id) else {
+                    return;
+                };
+                let body = note.body.clone();
+                cx.spawn(async move {
+                    let name = path.file_name().unwrap_or_default().to_string_lossy();
+                    match std::fs::write(&path, body) {
+                        Ok(()) => Act::Say(format!("Exported to {name}")),
+                        Err(error) => Act::Say(format!("Couldn't export it: {error}")),
+                    }
+                });
+            }
+            Act::Say(said) => self.said = Some(said),
+            Act::Hush => self.said = None,
             Act::Go(place) => {
                 self.place = place;
                 self.open = self.shown().first().map(|n| n.id);
@@ -294,6 +356,7 @@ fn main() {
         open: Some(1),
         share: 0.38,
         next: 4,
+        said: None,
     };
     Shell::new(app)
         .title("Notes")

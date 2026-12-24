@@ -511,6 +511,7 @@ work produces comes back to `handle` as an ordinary action, on the UI thread.
 | `cx.cancel("search")` | Drops a keyed ask |
 | `cx.focus(path)` / `cx.unfocus()` | Moves keyboard focus once the new view is on screen |
 | `cx.copy(text)` / `cx.paste(make)` | Writes the clipboard / sends its text back as `make(text)` |
+| `cx.pick_file(dialog, make)` | Shows an open or save dialog; sends the chosen path back as `make(path)` |
 
 `start(&mut self, cx)` runs once when the screen is mounted, for loading data.
 A debounced search that never shows a stale result is two lines:
@@ -605,6 +606,37 @@ Act::Load => {
 - `Harness::settle` gives real time to tasks and streams that are still out, so
   tests that wait on tokio's timers or a local server settle. Tokio's timers
   run on real time; the app's clock is still the harness's.
+
+### Open and save dialogs
+
+`cx.pick_file` shows the platform's dialog and sends the path the user chose
+back to `handle`. Cancelling sends nothing.
+
+```rust,ignore
+Act::Open => {
+    let text = FileFilter::new("Text", ["txt", "md"]);
+    cx.pick_file(FileDialog::open().filter(text), Act::Read);
+}
+Act::Export => {
+    let dialog = FileDialog::save().title("Export").file_name("Note.txt");
+    cx.pick_file(dialog, Act::Write);
+}
+Act::Read(path) => {
+    cx.spawn(async move { Act::Loaded(std::fs::read_to_string(path).unwrap_or_default()) });
+}
+```
+
+- The native dialogs need the `dialog` feature, which is off by default like
+  rndr's own: `features = ["dialog"]`. Without it nothing shows, and only the
+  harness answers.
+- One dialog shows at a time. Asking again before the first is answered
+  replaces it, and only the second ask gets an answer.
+- The dialog is modal, so read and write the file in `cx.spawn` to keep the
+  window drawing. The `notes` example's File › Open… and Export… do this.
+- In tests, `Harness::choose_file(Some(path))` answers as the user would, or
+  `None` cancels, and returns the dialog that was asked for. Scripts write
+  `file PATH` or `file cancel`. `settle` fails at once while a dialog waits,
+  saying so.
 
 ## Keyboard shortcuts
 
@@ -779,6 +811,7 @@ The same commands drive any `Shell` app with `--script FILE`:
 | `key COMBO` | `enter`, `escape`, `tab`, `shift+tab`, `mod+s`, `shift+f10`, … |
 | `set PATH NUMBER` / `choose PATH LABEL` | Moves a slider or a split's sash / picks an option, tab or sidebar row |
 | `wait MS` / `settle` | Lets time pass / runs until every effect has come back |
+| `file PATH` / `file cancel` | Answers the open or save dialog the screen asked for |
 | `clipboard TEXT` | Puts text on the clipboard |
 | `expect PATH [TEXT]` / `gone PATH` | Fails unless `PATH` is there and shows `TEXT` / fails if it is there |
 | `expect focus PATH` / `expect clipboard TEXT` | Fails unless focus or the clipboard is as written |

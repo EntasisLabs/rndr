@@ -81,7 +81,7 @@ pub use element::{
 };
 pub use harness::{Harness, ScriptError};
 pub use mount::Problem;
-pub use rndr_core::{Icon, Items, Justify, Size};
+pub use rndr_core::{FileDialog, FileDialogKind, FileFilter, Icon, Items, Justify, Size};
 pub use rndr_kit_macros::view;
 pub use rndr_ui::{controls::ButtonVariant, Token, Typography};
 #[cfg(feature = "desktop")]
