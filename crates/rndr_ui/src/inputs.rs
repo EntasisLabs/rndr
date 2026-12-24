@@ -2057,6 +2057,7 @@ fn style_sliders(world: &mut World, theme: &UiTheme) {
                 hovered: hovered(world, root),
                 pressed: interaction_pressed(world, root),
                 enabled: state.props.enabled,
+                invalid: world.has::<rndr_core::Invalid>(root),
             },
             theme,
         );
@@ -2100,6 +2101,7 @@ fn style_ranges(world: &mut World, theme: &UiTheme) {
                     hovered: hovered(world, thumb_entity),
                     pressed: interaction_pressed(world, thumb_entity),
                     enabled: state.props.enabled,
+                    invalid: world.has::<rndr_core::Invalid>(root),
                 },
                 theme,
             );
@@ -2156,6 +2158,25 @@ fn style_numbers(world: &mut World, theme: &UiTheme) {
         } else {
             world.remove::<Hidden>(state.message);
             label_text(world, state.message, &message, true);
+            // A caption under the field: red while the draft is out of range
+            // or the field is marked invalid, as a text field's error is.
+            let marked = world.has::<rndr_core::Invalid>(root)
+                || world.has::<rndr_core::Invalid>(state.field);
+            world.insert(
+                state.message,
+                UiRecipe(UiStyle {
+                    foreground: Some(
+                        if state.invalid || marked {
+                            Token::DangerText
+                        } else {
+                            Token::Secondary
+                        }
+                        .into(),
+                    ),
+                    typography: Some(Typography::Caption),
+                    ..UiStyle::default()
+                }),
+            );
         }
         label_text(world, state.label, &state.props.label, state.props.enabled);
         semantics(
@@ -2439,6 +2460,8 @@ struct ThumbChrome {
     hovered: bool,
     pressed: bool,
     enabled: bool,
+    /// Edged in the danger colour, unless the focus ring is showing.
+    invalid: bool,
 }
 
 fn paint_thumb(
@@ -2453,6 +2476,7 @@ fn paint_thumb(
         hovered,
         pressed,
         enabled,
+        invalid,
     } = chrome;
     recipe(
         world,
@@ -2482,6 +2506,14 @@ fn paint_thumb(
     );
     if focused && enabled && crate::style::focus_visible(world) {
         world.insert(thumb, crate::style::keyboard_focus_ring(theme));
+    } else if invalid && enabled {
+        world.insert(
+            thumb,
+            Border {
+                color: theme.color(Token::DangerStroke),
+                width: 1.5,
+            },
+        );
     } else {
         world.remove::<Border>(thumb);
     }

@@ -155,10 +155,13 @@ Its rows can hold anything a `Row` can, context menus included.
 ## Forms
 
 Whether a value is acceptable is the app's to decide. The kit shows the
-answer: `error` on any control puts the message under it in the danger colour
-and tells assistive tech the control is invalid, with the message as its
-description. A `TextField` or `TextArea` also draws its border in that colour.
-`help` is shown and read the same way while there is no error. `error` takes
+answer: `error` on any control puts the message under it and edges the control
+in the danger colour, and tells assistive tech the control is invalid, with the
+message as its description. While a check box, switch, slider, radio or
+segmented control has keyboard focus its focus ring shows instead of the red
+edge; a text field keeps its red border while focused. A `NumberField` shows the
+message in its own line, where it also says when a typed number is out of
+range. `help` is shown and read the same way while there is no error. `error` takes
 an `Option`; `None` means nothing is wrong. A control keeps its focus and state
 as its message comes and goes.
 

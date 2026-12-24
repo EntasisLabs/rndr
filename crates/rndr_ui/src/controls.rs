@@ -1165,7 +1165,12 @@ pub(crate) fn resolve_controls(world: &mut World) {
             && theme.contrast != crate::Contrast::High
             && (c.props.variant == ButtonVariant::Quiet || c.kind == Kind::Tab);
         let idle_plane = host_plane(world, root, &theme);
-        let border: UiColor = if quiet_idle {
+        // A control marked invalid, such as a select's trigger, is edged in
+        // the danger colour.
+        let invalid = c.props.enabled && world.has::<rndr_core::Invalid>(root);
+        let border: UiColor = if invalid {
+            Token::DangerStroke.into()
+        } else if quiet_idle {
             idle_plane
         } else {
             (if theme.contrast == crate::Contrast::High {
@@ -1210,7 +1215,11 @@ pub(crate) fn resolve_controls(world: &mut World) {
                 VEIL[0]
             };
             let stroke = Border {
-                color: theme.color(Token::StrongStroke),
+                color: theme.color(if invalid {
+                    Token::DangerStroke
+                } else {
+                    Token::StrongStroke
+                }),
                 width: 1.0,
             };
             if world.get::<Border>(c.border) != Some(&stroke) {
