@@ -46,6 +46,8 @@ fn shapes(items: &[Item], busy: bool) -> View<Act> {
         s: ContextMenu { a: MenuItem("a") },
         t: ContextMenu { a: MenuItem("a") }, //~ a `Column` has one `ContextMenu`
         u: Menu { label: "m", c: ContextMenu { a: MenuItem("a") } }, //~ a `ContextMenu` goes in the container it opens on, not in a `Menu`
+        v: Page { title: "x" }, //~ a `Page` goes in the `for` of `Pages { pages: for .. { Page { .. } } }`
+        w: Pages { page: Page { title: "x" } }, //~ a `Pages` holds one keyed `for`
     }
 }
 

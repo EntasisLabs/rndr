@@ -63,10 +63,24 @@ impl<Action> View<Action> {
                         text: String::new(),
                     });
                     let list = path.len();
-                    for (key, view) in &rows.list {
+                    // Pages under the top one are mounted but not shown.
+                    let covered = match &self.element {
+                        Element::Pages(_) => rows.list.len().saturating_sub(1),
+                        _ => 0,
+                    };
+                    for (i, (key, view)) in rows.list.iter().enumerate() {
                         path.truncate(list);
                         path.push('/');
                         path.push_str(&key.to_string());
+                        if i < covered {
+                            lines.push(Line {
+                                path: path.clone(),
+                                depth: depth + 2,
+                                label: format!("[{key}] "),
+                                text: "covered".to_string(),
+                            });
+                            continue;
+                        }
                         view.collect(lines, path, depth + 2, format!("[{key}] "));
                     }
                     path.truncate(list);
@@ -208,6 +222,22 @@ impl<Action> View<Action> {
                 put(out, format_args!("Dialog {:?}", d.title));
                 number(out, "gap", (d.stack.gap != 12.0).then_some(d.stack.gap));
                 flag(out, "on_close", d.on_close.is_some());
+            }
+            Element::Pages(p) => {
+                put(out, format_args!("Pages"));
+                if let Some(back) = p.back_to() {
+                    put(out, format_args!(" back={back:?}"));
+                }
+                flag(out, "on_back", p.on_back.is_some());
+            }
+            Element::Page(p) => {
+                put(out, format_args!("Page {:?}", p.title));
+                number(out, "gap", (p.stack.gap != 0.0).then_some(p.stack.gap));
+                number(
+                    out,
+                    "padding",
+                    (p.stack.padding != 0.0).then_some(p.stack.padding),
+                );
             }
             Element::Tab(t) => {
                 put(out, format_args!("Tab {:?}", t.label));

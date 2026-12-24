@@ -322,6 +322,28 @@ pub const ELEMENTS: &[Element] = &[
         holds: Holds::Any,
     },
     Element {
+        name: "Pages",
+        first: None,
+        props: &[("on_back", Kind::Action)],
+        sends: true,
+        bare: false,
+        infer: false,
+        holds: Holds::Rows,
+    },
+    Element {
+        name: "Page",
+        first: None,
+        props: &[
+            ("title", Kind::Text),
+            ("gap", Kind::Number),
+            ("padding", Kind::Number),
+        ],
+        sends: true,
+        bare: false,
+        infer: false,
+        holds: Holds::Any,
+    },
+    Element {
         name: "Menu",
         first: None,
         props: &[

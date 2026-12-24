@@ -36,6 +36,8 @@ pub(crate) enum Element<Action> {
     Tab(TabBody<Action>),
     Dialog(Dialog<Action>),
     Toast(Toast<Action>),
+    Pages(Pages<Action>),
+    Page(PageBody<Action>),
     Menu(Menu<Action>),
     ContextMenu(ContextMenu<Action>),
     Shortcut(Shortcut<Action>),
@@ -52,6 +54,8 @@ impl<Action> Element<Action> {
             Self::Dialog(d) => Some(&d.stack.slots),
             Self::Menu(m) => Some(&m.slots),
             Self::ContextMenu(m) => Some(&m.slots),
+            Self::Pages(p) => Some(&p.slots),
+            Self::Page(p) => Some(&p.stack.slots),
             _ => None,
         }
     }
@@ -1037,6 +1041,208 @@ impl<Action> IntoView<Action> for Tab<Action> {
             stack: self.stack,
         }))
     }
+}
+
+/// What presses a back stack's back button.
+pub(crate) const BACK_KEYS: &str = if cfg!(target_os = "macos") {
+    "Cmd+["
+} else {
+    "Alt+Left"
+};
+
+/// A back stack: one [`Page`] per row of its keyed `for`, the last on
+/// screen. The pages under it stay mounted but hidden, so going back finds
+/// them as they were: scrolled, typed into and with the focus they had.
+///
+/// Above the page are its title and, when there is a page to go back to and
+/// `on_back` is set, a button named after that page. Cmd+[ on macOS and
+/// Alt+Left elsewhere press it too. The stack itself is the app's: keep the
+/// pages in a `Vec`, push in `handle` to go forward and pop on `on_back`.
+///
+/// ```
+/// # use rndr_kit::{view, View};
+/// #[derive(Clone, Debug, PartialEq)]
+/// enum Act { Open(u32), Back }
+/// enum Route { Inbox, Message(u32) }
+///
+/// #[view]
+/// fn screens(stack: &[Route]) -> View<Act> {
+///     Pages {
+///         on_back: Back,
+///         pages: for route in stack {
+///             match route {
+///                 Route::Inbox => Page {
+///                     key: "inbox",
+///                     title: "Inbox",
+///                     open: Button("Open 7", on_press = Open(7)),
+///                 },
+///                 Route::Message(id) => Page {
+///                     key: format!("message-{id}"),
+///                     title: "Message {id}",
+///                 },
+///             }
+///         },
+///     }
+/// }
+/// assert_eq!(screens(&[Route::Inbox]).press("pages/inbox/open"), Some(Act::Open(7)));
+/// assert_eq!(screens(&[Route::Inbox]).press("back"), None, "nothing to go back to");
+///
+/// let deeper = screens(&[Route::Inbox, Route::Message(7)]);
+/// assert_eq!(deeper.press("back"), Some(Act::Back));
+/// assert_eq!(deeper.press("pages/inbox/open"), None, "covered");
+/// ```
+#[derive(Clone)]
+pub struct Pages<Action> {
+    pub(crate) on_back: Option<Action>,
+    pub(crate) slots: Vec<Slot<Action>>,
+}
+impl<Action> Default for Pages<Action> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl<Action> Pages<Action> {
+    /// A stack with no pages yet.
+    pub fn new() -> Self {
+        Self {
+            on_back: None,
+            slots: Vec::new(),
+        }
+    }
+    /// Sent by the back button and the back keys, when there is a page to
+    /// go back to. Pop the last page when it comes.
+    pub fn on_back(mut self, action: Action) -> Self {
+        self.on_back = Some(action);
+        self
+    }
+    /// The pages, bottom first: one keyed `for` of [`Page`]s.
+    pub fn rows(mut self, name: &'static str, rows: Rows<Action>) -> Self {
+        self.slots.push(Slot {
+            name,
+            content: Content::Rows(rows),
+        });
+        self
+    }
+    /// Anything but rows is refused when the stack is mounted.
+    pub fn child(mut self, name: &'static str, view: impl IntoView<Action>) -> Self {
+        self.slots.push(Slot {
+            name,
+            content: Content::One(Box::new(view.into_view())),
+        });
+        self
+    }
+    /// See [`Self::child`].
+    pub fn maybe(self, name: &'static str, view: Option<View<Action>>) -> Self {
+        match view {
+            Some(view) => self.child(name, view),
+            None => self,
+        }
+    }
+    /// The pages, bottom first, when they are one keyed `for`.
+    pub(crate) fn pages(&self) -> Option<&Rows<Action>> {
+        match self.slots.as_slice() {
+            [Slot {
+                content: Content::Rows(rows),
+                ..
+            }] => Some(rows),
+            _ => None,
+        }
+    }
+    /// What the back button says: the page it goes back to.
+    pub(crate) fn back_to(&self) -> Option<String> {
+        let list = &self.pages()?.list;
+        let (_, under) = list.len().checked_sub(2).map(|i| &list[i])?;
+        Some(match &under.element {
+            Element::Page(page) if !page.title.is_empty() => page.title.clone(),
+            _ => "Back".to_string(),
+        })
+    }
+}
+impl<Action> IntoView<Action> for Pages<Action> {
+    fn into_view(self) -> View<Action> {
+        View::new(Element::Pages(self))
+    }
+}
+
+/// One page of [`Pages`], titled, its children top to bottom.
+pub struct Page<Action> {
+    title: String,
+    stack: Stack<Action>,
+}
+impl<Action> Default for Page<Action> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl<Action> Page<Action> {
+    /// A page with no title yet.
+    pub fn new() -> Self {
+        Self {
+            title: String::new(),
+            stack: Stack {
+                gap: 0.0,     // design-lint: No spacing until the app sets a prop.
+                padding: 0.0, // design-lint: No spacing until the app sets a prop.
+                align: Items::default(),
+                justify: Justify::default(),
+                width: Size::Fill,
+                height: Size::Fill,
+                style: crate::style::Style::new(),
+                slots: Vec::new(),
+            },
+        }
+    }
+    /// What the page is called, shown above it and on the back button of
+    /// the page after it.
+    pub fn title(mut self, title: impl IntoText) -> Self {
+        self.title = title.into_text();
+        self
+    }
+    /// Space between children, in points.
+    pub fn gap(mut self, points: f32) -> Self {
+        self.stack.gap = points;
+        self
+    }
+    /// Space inside the page's edges, in points.
+    pub fn padding(mut self, points: f32) -> Self {
+        self.stack.padding = points;
+        self
+    }
+    /// Append a child under a name that is unique in this page.
+    pub fn child(mut self, name: &'static str, view: impl IntoView<Action>) -> Self {
+        let content = Content::One(Box::new(view.into_view()));
+        self.stack.slots.push(Slot { name, content });
+        self
+    }
+    /// Append a child when there is one.
+    pub fn maybe(self, name: &'static str, view: Option<View<Action>>) -> Self {
+        match view {
+            Some(view) => self.child(name, view),
+            None => self,
+        }
+    }
+    /// Append keyed rows.
+    pub fn rows(mut self, name: &'static str, rows: Rows<Action>) -> Self {
+        self.stack.slots.push(Slot {
+            name,
+            content: Content::Rows(rows),
+        });
+        self
+    }
+}
+impl<Action> IntoView<Action> for Page<Action> {
+    fn into_view(self) -> View<Action> {
+        View::new(Element::Page(PageBody {
+            title: self.title,
+            stack: self.stack,
+        }))
+    }
+}
+
+/// A [`Page`] as a view.
+#[derive(Clone)]
+pub(crate) struct PageBody<Action> {
+    pub title: String,
+    pub stack: Stack<Action>,
 }
 
 /// A [`Tab`] as a view.

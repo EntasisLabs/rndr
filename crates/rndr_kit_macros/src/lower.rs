@@ -95,7 +95,7 @@ impl Lower {
                         let (attrs, pat) = (&arm.attrs, &arm.pat);
                         let guard = arm.guard.as_ref().map(|(_, g)| quote!(if #g));
                         let body = self.branches(&arm.body, empty, leaf);
-                        quote!(#(#attrs)* #pat #guard => #body,)
+                        quote!(#(#attrs)* #pat #guard => { #body })
                     })
                     .collect();
                 quote!(match #expr { #(#arms)* })
@@ -248,6 +248,10 @@ impl Lower {
                     Holds::Any | Holds::Rows if names(&field.expr, "Tab") => {
                         Some("a `Tab` goes inside `Tabs { .. }`".to_string())
                     }
+                    Holds::Any if names(&field.expr, "Page") => Some(
+                        "a `Page` goes in the `for` of `Pages { pages: for .. { Page { .. } } }`"
+                            .to_string(),
+                    ),
                     Holds::Menu if called(&field.expr, "ContextMenu") => Some(format!(
                         "a `ContextMenu` goes in the container it opens on, not in a `{}`",
                         element.name

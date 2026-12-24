@@ -68,7 +68,7 @@ workspace, but not part of the release set.
 ```sh
 cargo run -p rndr_kit --example todo       # text field, list, dialog, toast with undo
 cargo run -p rndr_kit --example settings   # switches, slider, select, radios, progress, image
-cargo run -p rndr_kit --example inbox      # 10,000 streamed rows, menus, context menus, shortcuts
+cargo run -p rndr_kit --example inbox      # 10,000 streamed rows, menus, a page per message
 cargo run -p rndr_kit --example account    # tabs, a growing text area, a number field
 ```
 
@@ -133,6 +133,7 @@ thing.
 | `Image` | image | `width`, `height`, `radius`, `label` |
 | `List` | — | `label`, `empty`, `row_height`, `width`, `height`, `selected`, `on_select`, `on_activate`; `rows: for .. { Row { key: .., .. } }` |
 | `Tabs` / `Tab` | — | `label`, `selected`, `enabled`, `on_select` / `label`, `value`, `gap`, `padding` |
+| `Pages` / `Page` | — | `on_back`; `pages: for .. { Page { key: .., .. } }` / `title`, `gap`, `padding`; children |
 | `Dialog` | — | `title`, `on_close`, `gap`; children |
 | `Toast` | message | `undo`, `seconds`, `on_undo`, `on_close` |
 | `Menu` | — | `label`, `enabled`, `tooltip`; holds `MenuItem`, `Divider`, `Text` headings and nested `Menu`s |
@@ -146,6 +147,67 @@ colours from the theme's tokens (`fill: Raised`, `color: Secondary`).
 
 `List` mounts only the rows in view, so ten thousand rows cost what fifty do.
 Its rows can hold anything a `Row` can, context menus included.
+
+## Pages
+
+`Pages` is a back stack. The stack itself is yours: keep the pages in a `Vec`,
+push in `handle` to go forward and pop on `on_back`. Only the last page is on
+screen. The ones under it stay mounted but hidden, so going back finds them as
+they were: scrolled, selected and typed into, with focus back where it was.
+
+```rust
+use rndr_kit::{view, Cx, UiConsumer, View};
+
+enum Route { Inbox, Message(u32) }
+
+struct Mail { stack: Vec<Route> }
+
+#[derive(Clone)]
+enum Act { Open(u32), Back }
+
+impl UiConsumer for Mail {
+    type Action = Act;
+
+    #[view]
+    fn view(&self) -> View<Act> {
+        Pages {
+            on_back: Back,
+            pages: for route in &self.stack {
+                match route {
+                    Route::Inbox => Page {
+                        key: "inbox",
+                        title: "Inbox",
+                        open: Button("Open 7", on_press = Open(7)),
+                    },
+                    Route::Message(id) => Page {
+                        key: format!("message-{id}"),
+                        title: "Message {id}",
+                    },
+                }
+            },
+        }
+    }
+
+    fn handle(&mut self, action: Act, _: &mut Cx<Self>) {
+        match action {
+            Act::Open(id) => self.stack.push(Route::Message(id)),
+            Act::Back => {
+                self.stack.pop();
+            }
+        }
+    }
+}
+```
+
+- Above the page are a back button, named after the page it goes back to and
+  shown only when there is one, and the page's title as a heading. Cmd+[ on
+  macOS and Alt+Left elsewhere press the back button.
+- A page's paths are under its key: `pages/inbox/open`, and the back button is
+  `back`. A covered page has no paths, so it can't be pressed or focused, and
+  `--tree` shows it as `covered`.
+- A page that is pushed fades in. A page that is popped goes at once, so the
+  page under it doesn't wait for a fade to take its place.
+- Each page's key names it: a new key is a new page, mounted fresh.
 
 ## Effects
 
@@ -336,8 +398,8 @@ path. `rndr_kit::problems::<Screen>(world)` lists them, and `--tree` and
 - Checked headlessly and by CI on Linux, macOS and Windows. Native interaction
   by hand, IME composition, screen readers, the macOS shortcut glyphs and the
   OS clipboard round trip have not been checked on real machines.
-- A screen is one window and one root view; navigation between screens is not
-  built in yet.
+- `Pages` slides nothing: a pushed page fades in, and a popped one goes at
+  once.
 - A node that leaves fades out in place, so what is below it moves up when the
   fade ends.
 - `Menu` draws no arrow: the `▾` glyph is missing from the default font.
