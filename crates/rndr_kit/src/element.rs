@@ -13,10 +13,12 @@ use rndr_ui::Typography;
 use crate::style::{IntoStyle, Style};
 use crate::tree::{Content, FromKey, IntoKey, IntoView, Key, Rows, Slot, View};
 
+mod drop_zone;
 mod sidebar;
 mod split;
 mod tree_view;
 
+pub use drop_zone::DropZone;
 pub(crate) use sidebar::{for_each_item, only_items, SidebarNode};
 pub use sidebar::{Sidebar, SidebarItem, SidebarSection};
 pub use split::Split;
@@ -64,6 +66,7 @@ pub(crate) enum Element<Action> {
     Split(Split<Action>),
     MenuBar(MenuBar<Action>),
     Palette(Palette<Action>),
+    DropZone(DropZone<Action>),
 }
 
 impl<Action> Element<Action> {
@@ -78,6 +81,7 @@ impl<Action> Element<Action> {
             Self::ContextMenu(m) => Some(&m.slots),
             Self::Pages(p) => Some(&p.slots),
             Self::Form(f) => Some(&f.stack.slots),
+            Self::DropZone(z) => Some(&z.stack.slots),
             Self::Table(t) => Some(&t.slots),
             Self::Page(p) => Some(&p.stack.slots),
             Self::Sidebar(s) => Some(&s.slots),

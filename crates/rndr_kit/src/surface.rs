@@ -189,6 +189,7 @@ where
     let mut actions = surface.running.arrived(world);
     let mut forms = Vec::new();
     remember_branches(world, &mut surface.tree);
+    actions.extend(surface.tree.file_drags(world));
     actions.extend(self::actions(world, &surface.tree, &mut forms));
     if !actions.is_empty() {
         let mut cx = Cx::new();

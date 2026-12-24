@@ -248,6 +248,14 @@ impl<Action> View<Action> {
                 }
                 flag(out, "sortable", c.sortable);
             }
+            Element::DropZone(z) => {
+                stack(out, "DropZone", &z.stack, Size::Hug);
+                if !z.accepts.is_empty() {
+                    put(out, format_args!(" accepts={:?}", z.accepts));
+                }
+                flag(out, "on_drop", z.on_drop.is_some());
+                flag(out, "on_hover", z.on_hover.is_some());
+            }
             Element::Form(f) => {
                 stack(out, "Form", &f.stack, Size::Hug);
                 if f.has_button() {

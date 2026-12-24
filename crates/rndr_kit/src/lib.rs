@@ -74,11 +74,11 @@ mod tree;
 pub use appearance::Appearance;
 pub use effects::{Ask, Cx, Sink, Stopped};
 pub use element::{
-    Button, Checkbox, Column, ContextMenu, Dialog, Divider, Form, Image, ImageId, ImageSource,
-    IntoFraction, IntoImage, IntoText, List, Menu, MenuBar, MenuItem, NumberField, Page, Pages,
-    Palette, Progress, Radio, Row, Scroll, Segmented, Select, Shortcut, Sidebar, SidebarItem,
-    SidebarSection, Slider, Sort, Spacer, Spinner, Split, Switch, Tab, Table, TableColumn, Tabs,
-    Text, TextArea, TextField, Toast, Tree, TreeBranch, TreeItem,
+    Button, Checkbox, Column, ContextMenu, Dialog, Divider, DropZone, Form, Image, ImageId,
+    ImageSource, IntoFraction, IntoImage, IntoText, List, Menu, MenuBar, MenuItem, NumberField,
+    Page, Pages, Palette, Progress, Radio, Row, Scroll, Segmented, Select, Shortcut, Sidebar,
+    SidebarItem, SidebarSection, Slider, Sort, Spacer, Spinner, Split, Switch, Tab, Table,
+    TableColumn, Tabs, Text, TextArea, TextField, Toast, Tree, TreeBranch, TreeItem,
 };
 pub use harness::{Harness, ScriptError};
 pub use mount::Problem;

@@ -446,6 +446,47 @@ where
         }
     }
 
+    /// Drag `files` from the desktop over the middle of `path`, as the
+    /// platform reports it, without dropping them.
+    pub fn hover_files(&mut self, path: &str, files: &[&str]) -> Result<(), String> {
+        let at = self.middle_of(path)?;
+        for file in files {
+            let hover = rndr_core::FileHover::from_report(*file, Some(at));
+            rndr_core::send(self.app.world_mut(), hover);
+        }
+        self.frame();
+        Ok(())
+    }
+
+    /// Drag `files` from the desktop onto the middle of `path` and let go.
+    pub fn drop_files(&mut self, path: &str, files: &[&str]) -> Result<(), String> {
+        self.hover_files(path, files)?;
+        let at = self.middle_of(path)?;
+        for file in files {
+            let drop = rndr_core::FileDrop::from_report(*file, Some(at));
+            rndr_core::send(self.app.world_mut(), drop);
+        }
+        self.frame();
+        Ok(())
+    }
+
+    /// The files being dragged leave the window, or the drag is called off.
+    pub fn leave_files(&mut self) {
+        rndr_core::send(self.app.world_mut(), rndr_core::FileHoverCancel);
+        self.frame();
+    }
+
+    fn middle_of(&self, path: &str) -> Result<[f32; 2], String> {
+        let entity = self.find(path)?;
+        let rect = self
+            .app
+            .world()
+            .get::<Rect>(entity)
+            .copied()
+            .unwrap_or_default();
+        Ok([rect.x + rect.w / 2.0, rect.y + rect.h / 2.0])
+    }
+
     /// The row of a list, or node of a tree, at `path`.
     fn row_of(&mut self, path: &str) -> Result<Entity, String> {
         let view = self.screen().view();
@@ -653,6 +694,8 @@ where
     /// | --- | --- |
     /// | `press PATH` | Clicks a button, checkbox or switch, or picks a menu item, opening its menus |
     /// | `rightclick PATH` | Right-clicks the middle of `PATH`, opening the context menu around it |
+    /// | `hover PATH FILE ..` / `hover off` | Drags files from the desktop over `PATH` / away |
+    /// | `drop PATH FILE ..` | Drags files from the desktop onto `PATH` and lets go |
     /// | `drag PATH before\|after\|into PATH` | Drags a list row or tree node onto another with the pointer |
     /// | `set PATH NUMBER` | Moves a slider, as a screen reader would |
     /// | `choose PATH LABEL` | Opens a select and picks the option with that label |
@@ -708,6 +751,21 @@ where
                 },
                 "key" => self.key(rest),
                 "rightclick" => self.find(rest).map(|target| self.right_click(target)),
+                "hover" if rest == "off" => {
+                    self.leave_files();
+                    Ok(())
+                }
+                "hover" | "drop" => match rest.split_once(' ') {
+                    Some((path, files)) => {
+                        let files: Vec<&str> = files.split_whitespace().collect();
+                        if command == "hover" {
+                            self.hover_files(path, &files)
+                        } else {
+                            self.drop_files(path, &files)
+                        }
+                    }
+                    None => Err(format!("write `{command} PATH FILE ..`")),
+                },
                 "drag" => {
                     let words: Vec<&str> = rest.split_whitespace().collect();
                     let place = match words.get(1) {
