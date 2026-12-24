@@ -42,6 +42,8 @@ use crate::keys::Wanted;
 use crate::style::Style;
 use crate::tree::{Content, Key, Slot as TreeSlot, View};
 
+mod panes;
+
 /// How a removed node leaves.
 const EXIT: Transition = Transition::fade();
 /// How a node added after the first mount arrives.
@@ -72,6 +74,12 @@ pub(crate) enum Route<A> {
         send: Send<usize, Option<A>>,
         ids: Vec<TabId>,
         shown: usize,
+    },
+    /// A split's sash, and the share the view asked for, which is not sent
+    /// back to it.
+    Resize {
+        send: Send<f64, A>,
+        ratio: f64,
     },
     Dialog(Option<A>),
     /// A toast: undo sends `undo` then `close`; any other going sends `close`.
@@ -162,6 +170,13 @@ enum Kind {
     ContextMenu,
     Shortcut,
     MenuItem,
+    Sidebar,
+    SidebarSection,
+    SidebarItem,
+    /// Side by side; `rndr_ui` can't turn a split, so the other way is
+    /// another kind.
+    Split,
+    SplitDown,
 }
 
 struct Node {
@@ -453,6 +468,10 @@ impl<A: Clone + 'static> Tree<A> {
             }
             // A menu item means something only in a menu.
             Element::MenuItem(_) => Err(UiError::InvalidProps),
+            Element::Sidebar(bar) => self.sidebar(world, parent, id, bar, path),
+            // Rows and sections mean something only in a sidebar.
+            Element::SidebarSection(_) | Element::SidebarItem(_) => Err(UiError::InvalidProps),
+            Element::Split(split) => self.split(world, parent, id, &mut slots, split, path),
         };
         let (entity, target) = match mounted {
             Ok(entity) => (entity, self.targets.remove(&entity).unwrap_or(entity)),
@@ -2274,6 +2293,11 @@ fn kind<A>(element: &Element<A>) -> Kind {
         Element::Table(_) => Kind::Table,
         Element::TableColumn(_) => Kind::TableColumn,
         Element::Page(_) => Kind::Page,
+        Element::Sidebar(_) => Kind::Sidebar,
+        Element::SidebarSection(_) => Kind::SidebarSection,
+        Element::SidebarItem(_) => Kind::SidebarItem,
+        Element::Split(s) if s.vertical => Kind::SplitDown,
+        Element::Split(_) => Kind::Split,
     }
 }
 

@@ -2396,3 +2396,172 @@ fn every_control_with_an_error_is_edged_in_danger() {
         );
     }
 }
+
+// ---- A window's frame: sidebar and split ------------------------------------
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Place {
+    Inbox,
+    Folder(u32),
+    Settings,
+}
+
+struct Frame {
+    place: Place,
+    folders: Vec<u32>,
+    share: f64,
+    picks: usize,
+    resizes: Vec<f64>,
+}
+
+#[derive(Clone)]
+enum Mb {
+    Go(Place),
+    Resize(f64),
+}
+
+impl UiConsumer for Frame {
+    type Action = Mb;
+
+    #[view]
+    fn view(&self) -> View<Mb> {
+        Row {
+            height: Fill,
+            nav: Sidebar {
+                title: "Frame",
+                selected: self.place,
+                on_select: Go,
+                inbox: SidebarItem("Inbox", value = Place::Inbox, icon = Mail),
+                folders: SidebarSection {
+                    title: "Folders",
+                    list: for &id in &self.folders {
+                        SidebarItem(
+                            "Folder {id}",
+                            key = id,
+                            value = Place::Folder(id),
+                            icon = Folder,
+                        )
+                    },
+                },
+                settings: SidebarItem(
+                    "Settings",
+                    value = Place::Settings,
+                    icon = Settings,
+                    pinned = true,
+                ),
+            },
+            body: Split {
+                ratio: self.share,
+                min: 100,
+                on_resize: Resize,
+                list: Column {
+                    padding: 8,
+                    title: Text(format!("{:?}", self.place)),
+                },
+                detail: Column {
+                    padding: 8,
+                    hello: Text("Nothing open"),
+                },
+            },
+        }
+    }
+
+    fn handle(&mut self, action: Mb, _: &mut Cx<Self>) {
+        match action {
+            Mb::Go(place) => {
+                self.picks += 1;
+                self.place = place;
+            }
+            Mb::Resize(share) => {
+                self.resizes.push(share);
+                self.share = share;
+            }
+        }
+    }
+}
+
+fn frame() -> Harness<Frame> {
+    let frame = Frame {
+        place: Place::Inbox,
+        folders: vec![1, 2],
+        share: 0.4,
+        picks: 0,
+        resizes: Vec::new(),
+    };
+    let mut ui = Harness::build(frame, (720.0, 400.0), |_| {});
+    ui.frame();
+    ui.frame();
+    ui
+}
+
+#[test]
+fn a_sidebar_picks_by_press_or_label_and_follows_its_rows() {
+    let mut ui = frame();
+    assert!(rndr_kit::problems::<Frame>(ui.app().world()).is_empty());
+    ui.run("press nav/folders/list/2\nexpect body/list/title \"Folder(2)\"")
+        .unwrap();
+    assert_eq!(ui.screen().place, Place::Folder(2));
+    ui.run("choose nav Settings").unwrap();
+    assert_eq!(ui.screen().place, Place::Settings);
+    let _ = ui.run("press nav/settings");
+    assert_eq!(ui.screen().picks, 2, "the selected row asks for nothing");
+    let error = ui.run("choose nav Drafts").unwrap_err();
+    assert!(error.to_string().contains("no row \"Drafts\""), "{error}");
+
+    // A folder that arrives is a row that can be picked; one that goes is gone.
+    rndr_kit::update::<Frame, _>(ui.app().world_mut(), |m| m.folders = vec![2, 3]);
+    ui.frame();
+    ui.run("press nav/folders/list/3").unwrap();
+    assert_eq!(ui.screen().place, Place::Folder(3));
+    let world = ui.app().world();
+    assert!(rndr_kit::entity::<Frame>(world, "nav/folders/list/1").is_none());
+    assert!(rndr_kit::problems::<Frame>(world).is_empty());
+
+    // The sidebar keeps its width beside the split, which takes the rest.
+    let mut rect = |path: &str| {
+        let world = ui.app().world();
+        let entity = rndr_kit::entity::<Frame>(world, path).unwrap();
+        *world.get::<rndr_core::Rect>(entity).unwrap()
+    };
+    let (nav, list, detail) = (rect("nav"), rect("body/list"), rect("body/detail"));
+    assert!((nav.w - 220.0).abs() < 1.0, "{nav:?}");
+    assert!(list.x >= nav.x + nav.w - 1.0, "{list:?} after {nav:?}");
+    assert!(detail.x > list.x + list.w, "{detail:?} after {list:?}");
+    assert!(detail.x + detail.w <= 721.0, "{detail:?}");
+}
+
+#[test]
+fn a_split_resizes_and_tells_the_app_only_what_moved() {
+    let mut ui = frame();
+    assert!(
+        ui.screen().resizes.is_empty(),
+        "the share the app gave is not sent back: {:?}",
+        ui.screen().resizes
+    );
+    let width = |ui: &mut Harness<Frame>, path: &str| {
+        let world = ui.app().world();
+        let entity = rndr_kit::entity::<Frame>(world, path).unwrap();
+        world.get::<rndr_core::Rect>(entity).unwrap().w
+    };
+    let before = width(&mut ui, "body/list");
+    ui.run("set body 0.7").unwrap();
+    ui.frame();
+    let share = ui.screen().share;
+    assert!((share - 0.7).abs() < 0.01, "{share}");
+    assert!(width(&mut ui, "body/list") > before + 50.0, "the list grew");
+
+    // The minimum holds: the app hears the share it can have.
+    ui.run("set body 0.99").unwrap();
+    ui.frame();
+    let share = ui.screen().share;
+    assert!(share < 0.99, "the detail keeps 100 points: {share}");
+    assert!(width(&mut ui, "body/detail") >= 99.0);
+
+    // A share from the app moves the sash and is not echoed.
+    let heard = ui.screen().resizes.len();
+    rndr_kit::update::<Frame, _>(ui.app().world_mut(), |m| m.share = 0.3);
+    ui.frame();
+    ui.frame();
+    assert_eq!(ui.screen().resizes.len(), heard);
+    assert!(width(&mut ui, "body/list") < before);
+}

@@ -271,6 +271,28 @@ impl<Action> View<Action> {
                     (p.stack.padding != 0.0).then_some(p.stack.padding),
                 );
             }
+            Element::Sidebar(s) => {
+                put(out, format_args!("Sidebar {:?} width={}", s.title, s.width));
+                if let Some(i) = s.selected {
+                    put(out, format_args!(" selected={i}"));
+                }
+                flag(out, "on_select", s.on_select.is_some());
+                flag(out, "invalid", !s.valid);
+            }
+            Element::SidebarSection(s) => put(out, format_args!("SidebarSection {:?}", s.title)),
+            Element::SidebarItem(i) => {
+                put(out, format_args!("SidebarItem {:?}", i.label));
+                if let Some(icon) = i.icon {
+                    put(out, format_args!(" icon={icon:?}"));
+                }
+                flag(out, "pinned", i.pinned);
+            }
+            Element::Split(s) => {
+                put(out, format_args!("Split {:?} ratio={}", s.label, s.ratio));
+                flag(out, "vertical", s.vertical);
+                number(out, "min", (s.min != 48.0).then_some(s.min));
+                flag(out, "on_resize", s.on_resize.is_some());
+            }
             Element::Tab(t) => {
                 put(out, format_args!("Tab {:?}", t.label));
                 number(out, "gap", (t.stack.gap != 0.0).then_some(t.stack.gap));

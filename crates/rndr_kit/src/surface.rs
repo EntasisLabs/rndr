@@ -12,6 +12,7 @@ use rndr_ui::inputs::{NumberChange, SliderChange, ToastEvent, ToastNotice};
 use rndr_ui::menu::{open_menu, MenuAt, MenuPicked};
 use rndr_ui::overlays::{OverlayClosed, OverlayHandle};
 use rndr_ui::selection::{SelectionChange, SelectionValue};
+use rndr_ui::split::SplitSashChange;
 use rndr_ui::tabs::{TabStripEvent, TabStripEventKind};
 use rndr_ui::UiError;
 
@@ -283,6 +284,13 @@ fn actions<A: Clone + 'static>(
     for change in events::<NumberChange>(world) {
         if let Some(Route::Slide(send)) = routes.get(&change.control) {
             actions.push(send(change.value));
+        }
+    }
+    for change in events::<SplitSashChange>(world) {
+        if let Some(Route::Resize { send, ratio }) = routes.get(&change.sash) {
+            if (change.ratio - ratio).abs() > 1e-6 {
+                actions.push(send(change.ratio));
+            }
         }
     }
     for change in events::<SliderChange>(world) {

@@ -13,6 +13,13 @@ use rndr_ui::Typography;
 use crate::style::{IntoStyle, Style};
 use crate::tree::{Content, FromKey, IntoKey, IntoView, Key, Rows, Slot, View};
 
+mod sidebar;
+mod split;
+
+pub(crate) use sidebar::{for_each_item, only_items, SidebarNode};
+pub use sidebar::{Sidebar, SidebarItem, SidebarSection};
+pub use split::Split;
+
 #[derive(Clone)]
 pub(crate) enum Element<Action> {
     Column(Stack<Action>),
@@ -45,6 +52,10 @@ pub(crate) enum Element<Action> {
     ContextMenu(ContextMenu<Action>),
     Shortcut(Shortcut<Action>),
     MenuItem(MenuItem<Action>),
+    Sidebar(SidebarNode<Action>),
+    SidebarSection(SidebarSection<Action>),
+    SidebarItem(SidebarItem),
+    Split(Split<Action>),
 }
 
 impl<Action> Element<Action> {
@@ -61,6 +72,9 @@ impl<Action> Element<Action> {
             Self::Form(f) => Some(&f.stack.slots),
             Self::Table(t) => Some(&t.slots),
             Self::Page(p) => Some(&p.stack.slots),
+            Self::Sidebar(s) => Some(&s.slots),
+            Self::SidebarSection(s) => Some(&s.slots),
+            Self::Split(s) => Some(&s.slots),
             _ => None,
         }
     }
@@ -2453,6 +2467,9 @@ pub(crate) fn spoken<Action>(view: &View<Action>) -> String {
             Element::Switch(s) => Some(&s.label),
             Element::Select(c) => Some(&c.label),
             Element::Image(i) => i.label.as_ref(),
+            Element::Sidebar(s) => Some(&s.title),
+            Element::SidebarSection(s) => Some(&s.title),
+            Element::SidebarItem(i) => Some(&i.label),
             _ => None,
         };
         out.extend(text.filter(|t| !t.trim().is_empty()).cloned());

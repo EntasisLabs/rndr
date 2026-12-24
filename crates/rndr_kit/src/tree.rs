@@ -3,7 +3,7 @@
 use crate::effects::Cx;
 use std::rc::Rc;
 
-use crate::element::Element;
+use crate::element::{Element, SidebarNode};
 
 /// What is on screen, and which `Action` each event sends.
 ///
@@ -87,6 +87,25 @@ impl<Action> View<Action> {
         match &self.find(path)?.element {
             Element::Button(b) if b.enabled => b.on_press.clone(),
             Element::MenuItem(i) if i.enabled && self.opens(path) => i.on_pick.clone(),
+            Element::SidebarItem(_) => {
+                let (bar, row) = self.sidebar_above(path)?;
+                pick_row(bar, |at, _| at == row)
+            }
+            _ => None,
+        }
+    }
+
+    /// The sidebar that `path` is a row of, and the row's path below it.
+    fn sidebar_above<'a>(&self, path: &'a str) -> Option<(&SidebarNode<Action>, &'a str)> {
+        let mut end = path.rfind('/');
+        while let Some(at) = end {
+            if let Some(Element::Sidebar(s)) = self.find(&path[..at]).map(|v| &v.element) {
+                return Some((s, &path[at + 1..]));
+            }
+            end = path[..at].rfind('/');
+        }
+        match &self.element {
+            Element::Sidebar(s) => Some((s, path)),
             _ => None,
         }
     }
@@ -213,11 +232,13 @@ impl<Action> View<Action> {
     }
 
     /// Pick the option labelled `label` in the select, radio group or
-    /// segmented control at `path`, or the tab labelled `label` in the tabs
-    /// there, and return its action. `None` when disabled, when there is no
-    /// such option, or when that tab is already shown.
+    /// segmented control at `path`, the tab labelled `label` in the tabs
+    /// there, or the row labelled `label` in the sidebar there, and return
+    /// its action. `None` when disabled, when there is no such option, or
+    /// when that tab or row is already selected.
     pub fn choose(&self, path: &str, label: &str) -> Option<Action> {
         match &self.find(path)?.element {
+            Element::Sidebar(bar) => pick_row(bar, |_, item| item.label == label),
             Element::Select(c) if c.enabled => {
                 let index = c.labels.iter().position(|l| l == label)?;
                 c.on_change.as_ref()?(index)
@@ -240,8 +261,10 @@ impl<Action> View<Action> {
 
     /// Move the slider at `path` to `value` and return its action. The value
     /// is clamped and snapped as the slider would. `None` when disabled.
+    /// At a [`Split`](crate::Split), moves its sash to the share `value`.
     pub fn slide(&self, path: &str, value: f64) -> Option<Action> {
         match &self.find(path)?.element {
+            Element::Split(s) => Some(s.on_resize.as_ref()?(value.clamp(0.0, 1.0))),
             Element::Slider(s) if s.enabled => {
                 let send = s.on_change.as_ref()?;
                 Some(send(crate::element::snap(s, value)?))
@@ -249,6 +272,23 @@ impl<Action> View<Action> {
             _ => None,
         }
     }
+}
+
+/// What picking the first row of `bar` that `wanted` accepts sends. `None`
+/// when there is none, it is selected, or the sidebar sends nothing.
+fn pick_row<Action>(
+    bar: &SidebarNode<Action>,
+    wanted: impl Fn(&str, &crate::element::SidebarItem) -> bool,
+) -> Option<Action> {
+    let (mut index, mut count) = (None, 0);
+    crate::element::for_each_item(&bar.slots, &mut |at, item| {
+        if index.is_none() && wanted(&at, item) {
+            index = Some(count);
+        }
+        count += 1;
+    });
+    let index = index.filter(|&i| bar.valid && bar.selected != Some(i))?;
+    bar.on_select.as_ref()?(index)
 }
 
 fn split(path: &str) -> Option<(&str, &str)> {
