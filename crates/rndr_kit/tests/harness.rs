@@ -2730,3 +2730,218 @@ fn a_native_bar_goes_to_the_platform_and_sends_what_is_picked() {
     let _ = ui.run("key mod+n");
     assert_eq!(ui.screen().news, news, "its keys went with it");
 }
+
+// ---- The command palette -----------------------------------------------------
+
+struct Desk {
+    picked: Vec<&'static str>,
+    recent: Vec<String>,
+    bar_in_palette: bool,
+    palette: bool,
+}
+
+impl Default for Desk {
+    fn default() -> Self {
+        Self {
+            picked: Vec::new(),
+            recent: vec!["a.txt".into(), "b.txt".into()],
+            bar_in_palette: true,
+            palette: true,
+        }
+    }
+}
+
+#[derive(Clone)]
+enum Dk {
+    Did(&'static str),
+    Open(usize),
+}
+
+impl UiConsumer for Desk {
+    type Action = Dk;
+
+    #[view]
+    fn view(&self) -> View<Dk> {
+        Column {
+            menus: MenuBar {
+                file: Menu {
+                    label: "File",
+                    new: MenuItem("New", keys = "Mod+N", on_pick = Did("new")),
+                    save: MenuItem("Save", enabled = false, on_pick = Did("save")),
+                },
+                view: Menu {
+                    label: "View",
+                    zoom: MenuItem("Zoom", on_pick = Did("zoom")),
+                },
+            },
+            palette: if self.palette {
+                Palette {
+                    menus: self.bar_in_palette,
+                    theme: MenuItem("Toggle theme", keys = "Mod+Shift+T", on_pick = Did("theme")),
+                    heading: Text("Recent"),
+                    recent: for (i, file) in self.recent.iter().enumerate() {
+                        MenuItem(file, key = i, on_pick = Open(i))
+                    },
+                }
+            },
+            name: TextField("Name"),
+        }
+    }
+
+    fn handle(&mut self, action: Dk, _: &mut Cx<Self>) {
+        let did = match action {
+            Dk::Did(what) => what,
+            Dk::Open(0) => "open a",
+            Dk::Open(_) => "open b",
+        };
+        self.picked.push(did);
+    }
+}
+
+fn desk_on(platform: rndr_core::Platform) -> Harness<Desk> {
+    let mut ui = Harness::build(Desk::default(), (720.0, 560.0), |world| {
+        world.insert_resource(platform);
+    });
+    ui.frame();
+    ui
+}
+
+/// The open palette's popup, and every text in it.
+fn palette_texts(world: &rndr_core::World) -> Option<Vec<String>> {
+    let popup = world
+        .entities_with::<rndr_core::AnchoredPopup>()
+        .into_iter()
+        .find(|e| !world.has::<rndr_core::Hidden>(*e) && has_field(world, *e))?;
+    let mut texts = Vec::new();
+    let mut stack = vec![popup];
+    while let Some(entity) = stack.pop() {
+        if world.has::<rndr_core::Hidden>(entity) {
+            continue;
+        }
+        if let Some(label) = world.get::<rndr_core::Label>(entity) {
+            texts.push(label.text.clone());
+        }
+        if let Some(children) = world.get::<rndr_core::Children>(entity) {
+            stack.extend(children.list.iter().copied());
+        }
+    }
+    Some(texts)
+}
+
+/// Whether a search field is in `entity`: a palette, not a menu.
+fn has_field(world: &rndr_core::World, entity: rndr_core::Entity) -> bool {
+    world.has::<rndr_core::TextField>(entity)
+        || world
+            .get::<rndr_core::Children>(entity)
+            .is_some_and(|c| c.list.iter().any(|child| has_field(world, *child)))
+}
+
+fn focused(ui: &mut Harness<Desk>) -> Option<rndr_core::Entity> {
+    ui.app()
+        .world()
+        .resource::<rndr_core::Focus>()
+        .and_then(|f| f.entity)
+}
+
+#[test]
+fn the_palette_lists_the_menus_and_its_own_commands_and_gives_focus_back() {
+    let mut ui = desk_on(rndr_core::Platform::X11);
+    assert!(rndr_kit::problems::<Desk>(ui.app().world()).is_empty());
+    // With nothing focused, a pick leaves nothing focused.
+    ui.run("key mod+k\ntype palette \"zoo\"\nkey enter")
+        .unwrap();
+    ui.frame();
+    assert_eq!(focused(&mut ui), None);
+    rndr_kit::update::<Desk, _>(ui.app().world_mut(), |d| d.picked.clear());
+    ui.frame();
+    let name = rndr_kit::entity::<Desk>(ui.app().world(), "name").unwrap();
+    rndr_core::request_focus(ui.app().world_mut(), name);
+    ui.frame();
+    assert_eq!(focused(&mut ui), Some(name));
+    assert!(
+        palette_texts(ui.app().world()).is_none(),
+        "closed until asked"
+    );
+
+    ui.run("key mod+k").unwrap();
+    let texts = palette_texts(ui.app().world()).expect("open");
+    for want in [
+        "File",
+        "New",
+        "Ctrl+N",
+        "Save",
+        "View",
+        "Zoom",
+        "Toggle theme",
+    ] {
+        assert!(texts.iter().any(|t| t == want), "{want} in {texts:?}");
+    }
+    for want in ["Recent", "a.txt", "b.txt", "Ctrl+Shift+T"] {
+        assert!(texts.iter().any(|t| t == want), "{want} in {texts:?}");
+    }
+    assert_ne!(focused(&mut ui), Some(name), "the search field has it");
+
+    // Typing filters, Enter picks and closes, and focus goes back.
+    ui.run("type palette \"zoo\"\nkey enter").unwrap();
+    assert_eq!(ui.screen().picked, ["zoom"]);
+    ui.frame();
+    assert!(palette_texts(ui.app().world()).is_none());
+    assert_eq!(focused(&mut ui), Some(name));
+
+    // Escape closes it too, picking nothing.
+    ui.run("key mod+k\nkey escape").unwrap();
+    ui.frame();
+    assert!(palette_texts(ui.app().world()).is_none());
+    assert_eq!(focused(&mut ui), Some(name));
+    assert_eq!(ui.screen().picked, ["zoom"]);
+
+    // A disabled menu item is listed but can't be picked.
+    ui.run("key mod+k\ntype palette \"save\"\nkey enter")
+        .unwrap();
+    assert_eq!(ui.screen().picked, ["zoom"]);
+    ui.run("key escape").unwrap();
+
+    // Its commands are paths, and its items' keys work without opening it.
+    ui.run("press palette/recent/1\nkey mod+shift+t").unwrap();
+    assert_eq!(ui.screen().picked, ["zoom", "open b", "theme"]);
+    let error = ui.press("palette/nothing").unwrap_err();
+    assert!(error.contains("nothing at"), "{error}");
+}
+
+#[test]
+fn a_palette_can_leave_the_menus_out_and_leaves_with_the_view() {
+    let mut ui = desk_on(rndr_core::Platform::Mac);
+    rndr_kit::update::<Desk, _>(ui.app().world_mut(), |d| d.bar_in_palette = false);
+    ui.frame();
+    ui.press("palette").unwrap();
+    let texts = palette_texts(ui.app().world()).expect("open");
+    assert!(!texts.iter().any(|t| t == "Zoom"), "{texts:?}");
+    assert!(texts.iter().any(|t| t == "Toggle theme"), "{texts:?}");
+    assert!(
+        texts.iter().any(|t| t == "⇧⌘T"),
+        "macOS writes keys its way: {texts:?}"
+    );
+
+    // Nothing had focus before it opened, so nothing has it after.
+    ui.run("key escape").unwrap();
+    ui.frame();
+    assert_eq!(focused(&mut ui), None);
+    ui.press("palette").unwrap();
+
+    // Leaving the view while open takes the popup and its keys along.
+    let popups = ui
+        .app()
+        .world()
+        .entities_with::<rndr_core::AnchoredPopup>()
+        .len();
+    rndr_kit::update::<Desk, _>(ui.app().world_mut(), |d| d.palette = false);
+    ui.frame();
+    let world = ui.app().world();
+    assert_eq!(
+        world.entities_with::<rndr_core::AnchoredPopup>().len(),
+        popups - 1
+    );
+    assert!(palette_texts(world).is_none());
+    let _ = ui.run("key mod+k\nkey mod+shift+t");
+    assert!(ui.screen().picked.is_empty());
+}

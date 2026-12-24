@@ -53,6 +53,7 @@ fn shapes(items: &[Item], busy: bool) -> View<Act> {
         z: Sidebar { a: Text("x") }, //~ a `Sidebar` holds `SidebarItem("..", value = ..)`s and `SidebarSection { .. }`s
         aa: SidebarItem("x"), //~ a `SidebarItem` goes inside `Sidebar { .. }` or a `SidebarSection { .. }`
         ab: SidebarSection { title: "x" }, //~ a `SidebarSection` goes inside `Sidebar { .. }`
+        ae: Palette { a: Button("x") }, //~ a `Palette` holds `MenuItem(..)`, `Divider`, `Text(..)` headings and nested `Menu { .. }`
         ad: MenuBar { a: Button("x") }, //~ a `MenuBar` holds `Menu { label: "File", .. }`s
         ac: Sidebar { s: SidebarSection { t: SidebarSection { title: "x" } } }, //~ a `SidebarSection` goes directly in a `Sidebar`, not in another section
     }

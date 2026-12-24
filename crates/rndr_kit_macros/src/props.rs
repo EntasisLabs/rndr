@@ -466,6 +466,19 @@ pub const ELEMENTS: &[Element] = &[
         holds: Holds::Any,
     },
     Element {
+        name: "Palette",
+        first: None,
+        props: &[
+            ("keys", Kind::Text),
+            ("placeholder", Kind::Text),
+            ("menus", Kind::Plain),
+        ],
+        sends: true,
+        bare: false,
+        infer: false,
+        holds: Holds::Menu,
+    },
+    Element {
         name: "MenuBar",
         first: None,
         props: &[],

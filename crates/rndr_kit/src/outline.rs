@@ -288,6 +288,15 @@ impl<Action> View<Action> {
                 flag(out, "pinned", i.pinned);
             }
             Element::MenuBar(_) => out.push_str("MenuBar"),
+            Element::Palette(p) => {
+                put(out, format_args!("Palette keys={:?}", p.keys));
+                if p.placeholder != crate::element::Palette::<()>::new().placeholder {
+                    put(out, format_args!(" placeholder={:?}", p.placeholder));
+                }
+                if !p.menus {
+                    out.push_str(" menus=false");
+                }
+            }
             Element::Split(s) => {
                 put(out, format_args!("Split {:?} ratio={}", s.label, s.ratio));
                 flag(out, "vertical", s.vertical);

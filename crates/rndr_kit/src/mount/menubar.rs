@@ -8,6 +8,7 @@ use rndr_core::{app_menu, app_menu_support, platform_of, set_app_menu};
 use rndr_core::{Entity, Items, Justify, Platform, Size, TrayItemId, World};
 use rndr_ui::UiError;
 
+use super::palette::{collect, Command};
 use super::{item_id, join, point, Kind, Route, Slot, Tree};
 use crate::element::{Element, MenuBar, Stack};
 use crate::style::Style;
@@ -46,6 +47,21 @@ impl<A: Clone + 'static> Tree<A> {
         path: &mut String,
     ) -> Result<Entity, UiError> {
         let platform = platform_of(world);
+        // A palette lists the bar's items, wherever it is in the view.
+        for slot in &bar.slots {
+            if let Content::One(view) = &slot.content {
+                if let Element::Menu(top) = &view.element {
+                    let at = join(path, slot.name);
+                    let mut found = Vec::new();
+                    let group = Some(top.label.as_str());
+                    if collect(&top.slots, &at, group, top.enabled, platform, &mut found).is_ok() {
+                        // Their keys are the bar's to bind.
+                        self.bar_commands
+                            .extend(found.into_iter().map(|c| Command { keys: None, ..c }));
+                    }
+                }
+            }
+        }
         if app_menu_support(platform).is_none() {
             return self.drawn_bar(world, parent, old, state, bar, path);
         }

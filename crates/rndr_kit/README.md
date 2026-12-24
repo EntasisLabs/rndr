@@ -94,7 +94,7 @@ cargo run -p rndr_kit --example inbox      # 10,000 streamed rows, menus, a page
 cargo run -p rndr_kit --example account    # tabs, a growing text area, a number field
 cargo run -p rndr_kit --example signup     # a form that checks itself when it is sent
 cargo run -p rndr_kit --example people     # a table the app sorts
-cargo run -p rndr_kit --example notes      # a menu bar, and a sidebar beside a split
+cargo run -p rndr_kit --example notes      # menus, a command palette, a sidebar beside a split
 cargo run -p rndr_kit --features tokio --example ticker  # live prices over tokio::net
 ```
 
@@ -171,6 +171,7 @@ thing.
 | `Pages` / `Page` | — | `on_back`; `pages: for .. { Page { key: .., .. } }` / `title`, `gap`, `padding`; children |
 | `Dialog` | — | `title`, `on_close`, `gap`; children |
 | `Toast` | message | `undo`, `seconds`, `on_undo`, `on_close` |
+| `Palette` | — | `keys`, `placeholder`, `menus`; holds what a `Menu` does, and lists the `MenuBar`'s items |
 | `MenuBar` | — | holds `Menu`s: the native bar on macOS and Windows, a row of menus on Linux |
 | `Menu` | — | `label`, `enabled`, `tooltip`; holds `MenuItem`, `Divider`, `Text` headings and nested `Menu`s |
 | `ContextMenu` | — | `enabled`; goes in the container it opens on; holds what a `Menu` holds |
@@ -609,6 +610,44 @@ fn view(dirty: bool, zoomed: bool) -> View<Act> {
   native bar; a bar that leaves the view leaves the window.
 - The native bar is built for macOS and Windows but not yet checked on them
   in this repository.
+
+## Command palette
+
+`Palette` is a search field over the app's commands. Its keys open it (Mod+K
+unless you say otherwise) over the middle of the window; typing filters,
+arrows move, Enter picks and Escape closes. Either way, focus goes back where
+it was.
+
+```rust
+use rndr_kit::{view, View};
+
+#[derive(Clone)]
+enum Act { Theme(bool), Open(usize) }
+
+#[view]
+fn commands(dark: bool, recent: &[String]) -> View<Act> {
+    Palette {
+        theme: MenuItem("Toggle dark mode", keys = "Mod+Shift+D", on_pick = Theme(!dark)),
+        heading: Text("Recent"),
+        recent: for (i, name) in recent.iter().enumerate() {
+            MenuItem(name, key = i, on_pick = Open(i))
+        },
+    }
+}
+# assert!(matches!(commands(false, &[]).press("theme"), Some(Act::Theme(true))));
+```
+
+- It lists every item in the view's `MenuBar` first, grouped by menu, so the
+  menus are searchable for free. `menus = false` leaves them out.
+- Its own children are what a `Menu` holds. A `Text` heading groups the items
+  after it, and a nested `Menu`'s label groups its items.
+- Disabled items are listed and can't be picked. Items' `keys` work without
+  opening it, and show beside them.
+- `keys = ".."` and `placeholder = ".."` change how it opens and what the
+  empty field says. One palette a window; not in a `List` row.
+- In scripts, `press palette` opens it, `type palette "zoo"` and `key enter`
+  pick the first match, and `press palette/theme` moves down to that command
+  and picks it.
 
 ## Testing
 

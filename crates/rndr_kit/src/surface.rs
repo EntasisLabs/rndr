@@ -139,6 +139,17 @@ pub(crate) fn app_item<C: UiConsumer + 'static>(
     surface.tree.app_item(path)
 }
 
+/// The screen's command palette, when it has one.
+pub(crate) fn palette<C: UiConsumer + 'static>(
+    world: &World,
+) -> Option<rndr_ui::palette::PaletteHandle> {
+    let surface = world.local::<Option<Surface<C>>>()?.as_ref()?;
+    surface.tree.routes.values().find_map(|route| match route {
+        crate::mount::Route::Palette { handle, .. } => Some(*handle),
+        _ => None,
+    })
+}
+
 /// Every path on screen, sorted.
 pub(crate) fn paths<C: UiConsumer + 'static>(world: &World) -> Vec<String> {
     let Some(Some(surface)) = world.local::<Option<Surface<C>>>() else {
@@ -241,8 +252,29 @@ fn actions<A: Clone + 'static>(
             (Some(Route::Menu { picks, .. }), Some(item)) => {
                 actions.extend(picks.get(&item).cloned());
             }
+            (Some(Route::Palette { handle, .. }), None) => {
+                // Refused only when a modal covers the window.
+                let _ = crate::mount::open_palette(world, *handle);
+            }
+            (Some(Route::Palette { picks, .. }), Some(item)) => {
+                actions.extend(picks.get(&item).cloned());
+            }
             _ => {}
         }
+    }
+    for picked in events::<rndr_ui::palette::PaletteActivated>(world).to_vec() {
+        let point = world
+            .get::<rndr_core::AnchoredPopup>(picked.palette)
+            .map(|p| p.anchor);
+        if let Some(Route::Palette { handle, picks }) = point.and_then(|p| routes.get(&p)) {
+            if let Some(action) = picks.get(&picked.id.0) {
+                actions.push(action.clone());
+                handle.close(world);
+            }
+        }
+    }
+    for gone in events::<rndr_ui::palette::PaletteDismissed>(world).to_vec() {
+        crate::mount::palette_closed(world, gone.palette);
     }
     for picked in events::<rndr_core::AppMenuPicked>(world) {
         actions.extend(tree.app_picks.get(&picked.item).cloned());

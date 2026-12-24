@@ -153,7 +153,7 @@ impl<Action> View<Action> {
             if hit.is_some() {
                 return hit;
             }
-            let in_menu = in_menu || matches!(view.element, Element::Menu(_));
+            let in_menu = in_menu || matches!(view.element, Element::Menu(_) | Element::Palette(_));
             view.element
                 .slots()?
                 .iter()

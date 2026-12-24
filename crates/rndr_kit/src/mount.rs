@@ -43,9 +43,11 @@ use crate::style::Style;
 use crate::tree::{Content, Key, Slot as TreeSlot, View};
 
 mod menubar;
+mod palette;
 mod panes;
 
 pub(crate) use menubar::AppItem;
+pub(crate) use palette::{give_back as palette_closed, open as open_palette, PaletteOf};
 
 /// How a removed node leaves.
 const EXIT: Transition = Transition::fade();
@@ -93,6 +95,11 @@ pub(crate) enum Route<A> {
     /// A button that opens `entries`; a picked item sends `picks[id]`.
     Menu {
         entries: Rc<[MenuEntry]>,
+        picks: HashMap<u64, A>,
+    },
+    /// A command palette; a picked command sends `picks[id]`.
+    Palette {
+        handle: rndr_ui::palette::PaletteHandle,
         picks: HashMap<u64, A>,
     },
 }
@@ -143,6 +150,10 @@ pub(crate) struct Tree<A> {
     /// Whether this sync gave the platform a menu bar, and the last did.
     app_bar: bool,
     had_app_bar: bool,
+    /// The palette this sync mounted, waiting for the menu bar's commands.
+    palette: Option<palette::Pending<A>>,
+    /// The menu bar's items, for a palette.
+    bar_commands: Vec<palette::Command<A>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -188,6 +199,7 @@ enum Kind {
     Split,
     SplitDown,
     MenuBar,
+    Palette,
 }
 
 struct Node {
@@ -227,6 +239,8 @@ impl<A> Tree<A> {
             app_items: HashMap::new(),
             app_bar: false,
             had_app_bar: false,
+            palette: None,
+            bar_commands: Vec::new(),
         }
     }
 
@@ -264,6 +278,8 @@ impl<A: Clone + 'static> Tree<A> {
         self.problems.clear();
         self.app_items.clear();
         self.app_bar = false;
+        self.palette = None;
+        self.bar_commands.clear();
         let old = self.root.take();
         let old_tips = std::mem::take(&mut self.tips);
         // Each table mounted takes its cells back; the rest went with theirs.
@@ -283,6 +299,7 @@ impl<A: Clone + 'static> Tree<A> {
             }
         }
         self.had_app_bar |= self.app_bar;
+        self.finish_palette(world);
         self.carried_tables.clear();
         for (target, tip) in old_tips {
             if !self.tips.contains_key(&target) {
@@ -364,12 +381,15 @@ impl<A: Clone + 'static> Tree<A> {
             rndr_core::set_app_menu(world, rndr_core::tray::Menu::new());
         }
         if let Some(root) = self.root.take() {
-            // Dialogs live outside the root's subtree.
+            // Dialogs and palettes live outside the root's subtree.
             let mut stack = vec![&root];
             let mut dialogs = Vec::new();
             while let Some(node) = stack.pop() {
                 if node.kind == Kind::Dialog {
                     dialogs.push(node.entity);
+                }
+                if node.kind == Kind::Palette {
+                    drop_palette(world, node.entity);
                 }
                 for (_, slot) in &node.slots {
                     match slot {
@@ -511,6 +531,7 @@ impl<A: Clone + 'static> Tree<A> {
                 let state = (&mut style, &mut slots);
                 self.menu_bar(world, parent, old, state, bar, path)
             }
+            Element::Palette(palette) => self.palette(world, parent, old, id, palette, path),
         };
         let (entity, target) = match mounted {
             Ok(entity) => (entity, self.targets.remove(&entity).unwrap_or(entity)),
@@ -2341,6 +2362,7 @@ fn kind<A>(element: &Element<A>) -> Kind {
         Element::Split(s) if s.vertical => Kind::SplitDown,
         Element::Split(_) => Kind::Split,
         Element::MenuBar(_) => Kind::MenuBar,
+        Element::Palette(_) => Kind::Palette,
     }
 }
 
@@ -2361,7 +2383,9 @@ fn hug(world: &mut World, entity: Entity) {
 
 /// Fade `node` out. Core despawns it when the fade ends.
 fn retire(world: &mut World, node: Node) {
-    if node.kind == Kind::Shortcut {
+    // A palette's popup is not in the subtree that fades out.
+    for_palettes(&node, &mut |entity| drop_palette(world, entity));
+    if node.kind == Kind::Shortcut || node.kind == Kind::Palette {
         rndr_core::despawn(world, node.entity);
         return;
     }
@@ -2391,6 +2415,7 @@ fn retire(world: &mut World, node: Node) {
 
 /// Take `node` off screen now, without fading, with any dialog in it.
 fn drop_now(world: &mut World, node: Node) {
+    for_palettes(&node, &mut |entity| drop_palette(world, entity));
     let mut stack = vec![&node];
     let mut dialogs = Vec::new();
     while let Some(node) = stack.pop() {
@@ -2433,6 +2458,30 @@ fn is_within(world: &World, mut entity: Entity, ancestor: Entity) -> bool {
             Some(parent) => entity = parent.entity,
             None => return false,
         }
+    }
+}
+
+/// Call `visit` with each palette in `node`, itself included.
+fn for_palettes(node: &Node, visit: &mut dyn FnMut(Entity)) {
+    if node.kind == Kind::Palette {
+        visit(node.entity);
+    }
+    for (_, slot) in &node.slots {
+        match slot {
+            Slot::One(n) => for_palettes(n, visit),
+            Slot::Rows(rows) => rows.iter().for_each(|(_, n)| for_palettes(n, visit)),
+        }
+    }
+}
+
+/// Take away the popup of the palette at `point`, giving focus back.
+fn drop_palette(world: &mut World, point: Entity) {
+    if let Some(PaletteOf(handle)) = world.get::<PaletteOf>(point).copied() {
+        if handle.is_open(world) {
+            palette::close(world, handle);
+        }
+        rndr_core::despawn(world, handle.root);
+        world.remove::<PaletteOf>(point);
     }
 }
 
