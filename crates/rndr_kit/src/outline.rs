@@ -138,12 +138,14 @@ impl<Action> View<Action> {
                 flag(out, "checked", c.checked);
                 flag(out, "disabled", !c.enabled);
                 flag(out, "on_change", c.on_change.is_some());
+                note(out, c.note.error.as_deref(), &c.note.help);
             }
             Element::Switch(c) => {
                 put(out, format_args!("Switch {:?}", c.label));
                 flag(out, "checked", c.checked);
                 flag(out, "disabled", !c.enabled);
                 flag(out, "on_change", c.on_change.is_some());
+                note(out, c.note.error.as_deref(), &c.note.help);
             }
             Element::Select(c) => {
                 put(
@@ -155,6 +157,7 @@ impl<Action> View<Action> {
                 }
                 flag(out, "disabled", !c.enabled);
                 flag(out, "on_change", c.on_change.is_some());
+                note(out, c.note.error.as_deref(), &c.note.help);
             }
             Element::Divider => out.push_str("Divider"),
             Element::TextArea(a) => {
@@ -315,6 +318,7 @@ impl<Action> View<Action> {
                 }
                 flag(out, "disabled", !c.enabled);
                 flag(out, "on_change", c.on_change.is_some());
+                note(out, c.note.error.as_deref(), &c.note.help);
             }
         }
     }
@@ -389,7 +393,7 @@ fn put(out: &mut String, text: std::fmt::Arguments<'_>) {
         .expect("writing to a String cannot fail");
 }
 
-/// A field's error, or else its help.
+/// A control's error, or else its help.
 fn note(out: &mut String, error: Option<&str>, help: &str) {
     match error {
         Some(error) => put(out, format_args!(" error={error:?}")),

@@ -409,11 +409,14 @@ where
         Ok(())
     }
 
-    /// Press a key, such as `enter`, `tab`, `left` or `shift+tab`, where focus is.
+    /// Press a key, such as `enter`, `tab`, `left` or `shift+tab`, where
+    /// focus is, and let it go a frame later, as a keyboard does: some
+    /// keys, such as space on a check box, act when they are let go.
     pub fn key(&mut self, combo: &str) -> Result<(), String> {
         let platform = rndr_core::platform_of(self.app.world());
         let event = parse_key(combo, platform)?;
-        self.keys(vec![event]);
+        self.keys(vec![event.clone()]);
+        self.keys(vec![event.released()]);
         Ok(())
     }
 

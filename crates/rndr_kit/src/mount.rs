@@ -370,7 +370,11 @@ impl<A: Clone + 'static> Tree<A> {
             Element::Text(text) => self.text(world, parent, old, &mut style, text),
             Element::Button(button) => self.button(world, parent, id, button, path),
             Element::TextField(field) => {
-                let note = (field.label.clone(), field.error.clone(), field.help.clone());
+                let note = (
+                    Some(field.label.clone()),
+                    field.error.clone(),
+                    field.help.clone(),
+                );
                 self.noted(world, parent, old, note, |tree, world, wrapper, inner| {
                     tree.field(world, wrapper, inner, field)
                 })
@@ -379,10 +383,34 @@ impl<A: Clone + 'static> Tree<A> {
                 let state = (&mut style, &mut slots);
                 self.form(world, parent, old, state, form, path)
             }
-            Element::Checkbox(check) => self.checkbox(world, parent, id, check),
-            Element::Switch(switch) => self.switch(world, parent, old, id, switch),
-            Element::Slider(slider) => self.slider(world, parent, id, slider),
-            Element::Select(choice) => self.select(world, parent, id, choice),
+            // These show their own labels, but a segmented control; only the
+            // note is added.
+            Element::Checkbox(check) => {
+                let note = (None, check.note.error.clone(), check.note.help.clone());
+                self.noted(world, parent, old, note, |tree, world, wrapper, _| {
+                    tree.checkbox(world, wrapper, id, check)
+                })
+            }
+            Element::Switch(switch) => {
+                let note = (None, switch.note.error.clone(), switch.note.help.clone());
+                self.noted(world, parent, old, note, |tree, world, wrapper, inner| {
+                    tree.switch(world, wrapper, inner, id, switch)
+                })
+            }
+            Element::Slider(slider) => {
+                let note = (None, slider.note.error.clone(), slider.note.help.clone());
+                self.noted(world, parent, old, note, |tree, world, wrapper, _| {
+                    tree.slider(world, wrapper, id, slider)
+                })
+            }
+            Element::Select(choice) => {
+                // A segmented control shows no label of its own.
+                let label = (choice.look == Look::Segmented).then(|| choice.label.clone());
+                let note = (label, choice.note.error.clone(), choice.note.help.clone());
+                self.noted(world, parent, old, note, |tree, world, wrapper, _| {
+                    tree.select(world, wrapper, id, choice)
+                })
+            }
             Element::Divider => divider(world, parent, old),
             Element::Spacer(size) => spacer(world, parent, old, size),
             Element::Image(image) => image_view(world, parent, old, image),
@@ -403,7 +431,11 @@ impl<A: Clone + 'static> Tree<A> {
                 UiSpinner::mount(world, parent, id, &p.label, p.size).map(|h| h.root)
             }
             Element::TextArea(area) => {
-                let note = (area.label.clone(), area.error.clone(), area.help.clone());
+                let note = (
+                    Some(area.label.clone()),
+                    area.error.clone(),
+                    area.help.clone(),
+                );
                 self.noted(world, parent, old, note, |tree, world, wrapper, _| {
                     tree.text_area(world, wrapper, id, area)
                 })
@@ -853,7 +885,9 @@ impl<A: Clone + 'static> Tree<A> {
     }
 
     /// `mount` in a column with a note under it: the error, or else the
-    /// help. In a form its label is shown above it too. The column is the
+    /// help; alone while there is neither. In a form, `label`, for a control that shows none of its own,
+    /// goes above it. Along a row the column hugs a control that hugs, so
+    /// it takes no more room than before. The column is the
     /// node; its path names what `mount` made. The note is also the
     /// description assistive tech reads, and an error marks it
     /// [`rndr_core::Invalid`].
@@ -862,26 +896,76 @@ impl<A: Clone + 'static> Tree<A> {
         world: &mut World,
         parent: Entity,
         old: Option<Entity>,
-        (label, error, help): (String, Option<String>, String),
+        (label, error, help): (Option<String>, Option<String>, String),
         mount: impl FnOnce(&mut Self, &mut World, Entity, Option<Entity>) -> Result<Entity, UiError>,
     ) -> Result<Entity, UiError> {
+        let label = label.filter(|_| self.form.is_some());
         let parts = old.and_then(|e| world.get::<Noted>(e).copied());
-        let wrapper = match (old, parts) {
-            (Some(wrapper), Some(_)) => wrapper,
-            _ => {
+        // With nothing to show around it the control stands alone: core
+        // clips each node to its rect, so a column around it would cut off a
+        // shadow or focus ring. It moves in and out of the column, rather than
+        // being made again, so it keeps its state and focus.
+        if label.is_none() && error.is_none() && help.is_empty() {
+            let old_inner = match (old, parts) {
+                (Some(wrapper), Some(parts)) => {
+                    set_parent(world, parts.inner, parent);
+                    for gone in [parts.heading, parts.note].into_iter().flatten() {
+                        rndr_core::despawn(world, gone);
+                    }
+                    rndr_core::despawn(world, wrapper);
+                    Some(parts.inner)
+                }
+                (bare, _) => bare,
+            };
+            let inner = mount(self, world, parent, old_inner)?;
+            if parts.is_some() {
+                let target = self.targets.get(&inner).copied().unwrap_or(inner);
+                if let Some(semantics) = world.get_mut::<Semantics>(target) {
+                    semantics.description.clear();
+                }
+                world.remove::<rndr_core::Invalid>(target);
+            }
+            return Ok(inner);
+        }
+        let (wrapper, old_inner) = match (old, parts) {
+            (Some(wrapper), Some(parts)) => (wrapper, Some(parts.inner)),
+            (bare, _) => {
                 if !world.is_alive(parent) || !world.has::<Layout>(parent) {
                     return Err(UiError::Stale);
                 }
-                let wrapper = world.spawn((Layout {
-                    width: Size::Fill,
-                    gap: Space::X4.points(),
-                    ..Layout::column()
-                },));
+                let wrapper = world.spawn((
+                    Layout {
+                        width: Size::Fill,
+                        gap: Space::X4.points(),
+                        ..Layout::column()
+                    },
+                    NoteWrapper,
+                ));
                 set_parent(world, wrapper, parent);
-                wrapper
+                let bare = bare.filter(|e| world.is_alive(*e));
+                if let Some(control) = bare {
+                    set_parent(world, control, wrapper);
+                }
+                (wrapper, bare)
             }
         };
-        let inner = mount(self, world, wrapper, parts.map(|p| p.inner))?;
+        let inner = mount(self, world, wrapper, old_inner)?;
+        // As narrow as a control that hugs its text along a row; otherwise
+        // filling. A fixed width is not copied: some controls measure
+        // themselves after mounting.
+        let hugs = world
+            .get::<Layout>(inner)
+            .is_some_and(|l| l.width == Size::Hug);
+        let width = if hugs && in_row(world, parent)? {
+            Size::Hug
+        } else {
+            Size::Fill
+        };
+        if let Some(layout) = world.get_mut::<Layout>(wrapper) {
+            if layout.width != width {
+                layout.width = width;
+            }
+        }
         let target = self.targets.remove(&inner).unwrap_or(inner);
         self.targets.insert(wrapper, target);
 
@@ -906,7 +990,6 @@ impl<A: Clone + 'static> Tree<A> {
             world.remove::<rndr_core::Invalid>(target);
         }
 
-        let label = self.form.is_some().then_some(label);
         let old_heading = parts.and_then(|p| p.heading);
         let heading = caption(world, wrapper, old_heading, label, Typography::Label)?;
         let mut note = parts.and_then(|p| p.note).filter(|n| world.is_alive(*n));
@@ -1006,6 +1089,7 @@ impl<A: Clone + 'static> Tree<A> {
     ) -> Result<Entity, UiError> {
         let mut props = SelectionProps::new(check.label);
         props.enabled = check.enabled && check.on_change.is_some();
+        props.description = check.note.said();
         let entity = UiCheckbox::mount(world, parent, id, props, check.checked)?.root;
         if let Some(send) = check.on_change.filter(|_| check.enabled) {
             self.routes.insert(entity, Route::Check(send));
@@ -1089,6 +1173,7 @@ impl<A: Clone + 'static> Tree<A> {
         let entity = if slider.stepper {
             let mut props = NumberProps::new(slider.label);
             props.enabled = enabled;
+            props.description = slider.note.said();
             props.range = range;
             let handle = UiNumber::mount(world, parent, id, props, slider.value)?;
             // Typing and set-value go to the spin button inside.
@@ -1118,6 +1203,7 @@ impl<A: Clone + 'static> Tree<A> {
         } else {
             let mut props = SliderProps::new(slider.label);
             props.enabled = enabled;
+            props.description = slider.note.said();
             props.range = range;
             UiSlider::mount(world, parent, id, props, slider.value)?.root
         };
@@ -1136,6 +1222,7 @@ impl<A: Clone + 'static> Tree<A> {
     ) -> Result<Entity, UiError> {
         let mut props = SelectionProps::new(choice.label);
         props.enabled = choice.enabled && choice.on_change.is_some();
+        props.description = choice.note.said();
         let options: Vec<SelectOption> = (0..)
             .zip(choice.labels)
             .map(|(index, label)| SelectOption::new(index, label))
@@ -1184,12 +1271,17 @@ fn give_room_to_spacers(world: &mut World, slots: &[(&'static str, Slot)]) {
     });
     let readable = |kind| matches!(kind, Kind::Text | Kind::Checkbox | Kind::Switch);
     for node in all.iter().filter(|n| readable(n.kind)) {
+        // A noted control is hugged along with its note.
+        let inner = world.get::<Noted>(node.entity).map(|n| n.inner);
+        let parts = [Some(node.entity), inner];
         if spacer {
-            hug_text(world, node.entity);
+            parts.into_iter().flatten().for_each(|e| hug_text(world, e));
             world.insert(node.entity, Hugged);
         } else if world.remove::<Hugged>(node.entity).is_some() {
-            if let Some(layout) = world.get_mut::<Layout>(node.entity) {
-                layout.width = Size::Fill;
+            for entity in parts.into_iter().flatten() {
+                if let Some(layout) = world.get_mut::<Layout>(entity) {
+                    layout.width = Size::Fill;
+                }
             }
         }
     }
@@ -1873,6 +1965,10 @@ pub(crate) struct FieldChrome {
 impl rndr_core::Component for FieldChrome {}
 
 /// A control with a note under it, in the column that is its node.
+/// Marks the column a note's control sits in, before its parts are known.
+struct NoteWrapper;
+impl rndr_core::Component for NoteWrapper {}
+
 #[derive(Clone, Copy)]
 struct Noted {
     heading: Option<Entity>,
@@ -1975,6 +2071,13 @@ impl rndr_core::Component for UiKeyOf {}
 fn in_row(world: &World, parent: Entity) -> Result<bool, UiError> {
     if !world.is_alive(parent) {
         return Err(UiError::Stale);
+    }
+    // A control under a note lays out where its note does.
+    if world.has::<NoteWrapper>(parent) {
+        let outer = world
+            .get::<rndr_core::Parent>(parent)
+            .ok_or(UiError::Stale)?;
+        return in_row(world, outer.entity);
     }
     let layout = world.get::<Layout>(parent).ok_or(UiError::Stale)?;
     Ok(layout.axis == rndr_core::Axis::Row)

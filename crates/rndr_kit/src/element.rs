@@ -357,6 +357,37 @@ impl<Action> IntoView<Action> for TextField<Action> {
     }
 }
 
+/// What is wrong with a control's value, or else a hint, shown under it.
+#[derive(Clone, Default)]
+pub(crate) struct Note {
+    pub error: Option<String>,
+    pub help: String,
+}
+impl Note {
+    /// What assistive tech reads with the control: the error, or else the help.
+    pub fn said(&self) -> String {
+        self.error.clone().unwrap_or_else(|| self.help.clone())
+    }
+}
+
+/// `error` and `help` for a builder with a `note`.
+macro_rules! note_methods {
+    () => {
+        /// What is wrong with the value, shown under it in the danger
+        /// colour, read with it by assistive tech and marking it invalid.
+        /// `None`, or empty text, when nothing is.
+        pub fn error<E: IntoText>(mut self, error: Option<E>) -> Self {
+            self.note.error = error.map(IntoText::into_text).filter(|e| !e.is_empty());
+            self
+        }
+        /// A hint under it, shown and read while there is no error.
+        pub fn help(mut self, text: impl IntoText) -> Self {
+            self.note.help = text.into_text();
+            self
+        }
+    };
+}
+
 /// A labelled check box.
 #[derive(Clone)]
 pub struct Checkbox<Action> {
@@ -364,6 +395,7 @@ pub struct Checkbox<Action> {
     pub(crate) checked: bool,
     pub(crate) enabled: bool,
     pub(crate) on_change: Option<Send<bool, Action>>,
+    pub(crate) note: Note,
 }
 impl<Action> Checkbox<Action> {
     /// An unchecked box.
@@ -373,6 +405,7 @@ impl<Action> Checkbox<Action> {
             checked: false,
             enabled: true,
             on_change: None,
+            note: Note::default(),
         }
     }
     /// The state the app has accepted.
@@ -390,6 +423,7 @@ impl<Action> Checkbox<Action> {
         self.on_change = Some(Rc::new(send));
         self
     }
+    note_methods!();
 }
 impl<Action> IntoView<Action> for Checkbox<Action> {
     fn into_view(self) -> View<Action> {
@@ -405,6 +439,7 @@ pub struct Switch<Action> {
     pub(crate) checked: bool,
     pub(crate) enabled: bool,
     pub(crate) on_change: Option<Send<bool, Action>>,
+    pub(crate) note: Note,
 }
 impl<Action> Switch<Action> {
     /// A switch that is off.
@@ -414,6 +449,7 @@ impl<Action> Switch<Action> {
             checked: false,
             enabled: true,
             on_change: None,
+            note: Note::default(),
         }
     }
     /// The state the app has accepted: `true` is on.
@@ -431,6 +467,7 @@ impl<Action> Switch<Action> {
         self.on_change = Some(Rc::new(send));
         self
     }
+    note_methods!();
 }
 impl<Action> IntoView<Action> for Switch<Action> {
     fn into_view(self) -> View<Action> {
@@ -450,6 +487,7 @@ pub struct Slider<Action> {
     pub(crate) on_change: Option<Send<f64, Action>>,
     /// Shown as a [`NumberField`].
     pub(crate) stepper: bool,
+    pub(crate) note: Note,
 }
 impl<Action> Slider<Action> {
     /// A slider from 0 to 100 in steps of 1, at 0.
@@ -463,6 +501,7 @@ impl<Action> Slider<Action> {
             enabled: true,
             on_change: None,
             stepper: false,
+            note: Note::default(),
         }
     }
     /// The value the app has accepted. It shows clamped to the range and
@@ -497,6 +536,7 @@ impl<Action> Slider<Action> {
         self.on_change = Some(Rc::new(send));
         self
     }
+    note_methods!();
 }
 impl<Action> IntoView<Action> for Slider<Action> {
     fn into_view(self) -> View<Action> {
@@ -553,6 +593,14 @@ impl<Action> NumberField<Action> {
     pub fn on_change(self, send: impl Fn(f64) -> Action + 'static) -> Self {
         Self(self.0.on_change(send))
     }
+    /// What is wrong with the number; see [`Slider::error`].
+    pub fn error<T: IntoText>(self, error: Option<T>) -> Self {
+        Self(self.0.error(error))
+    }
+    /// A hint under it; see [`Slider::help`].
+    pub fn help(self, text: impl IntoText) -> Self {
+        Self(self.0.help(text))
+    }
 }
 impl<Action> IntoView<Action> for NumberField<Action> {
     fn into_view(self) -> View<Action> {
@@ -589,8 +637,10 @@ macro_rules! choices {
             selected: Option<T>,
             enabled: bool,
             on_change: Option<Send<T, Action>>,
+            note: Note,
         }
         impl<Action, T> $name<Action, T> {
+            note_methods!();
             #[doc = concat!("A `", stringify!($name), "` with nothing to pick yet.")]
             pub fn new(label: impl IntoText) -> Self {
                 Self {
@@ -599,6 +649,7 @@ macro_rules! choices {
                     selected: None,
                     enabled: true,
                     on_change: None,
+                    note: Note::default(),
                 }
             }
             /// What can be picked: each value with its label, in order.
@@ -649,6 +700,7 @@ macro_rules! choices {
                     selected,
                     enabled: self.enabled,
                     on_change,
+                    note: self.note,
                 }))
             }
         }
@@ -706,6 +758,7 @@ pub(crate) struct Choice<Action> {
     pub selected: Option<usize>,
     pub enabled: bool,
     pub on_change: Option<Send<usize, Option<Action>>>,
+    pub note: Note,
 }
 
 /// How far along a task is: a bar that fills, or a busy bar when nothing
