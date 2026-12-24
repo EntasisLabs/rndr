@@ -448,6 +448,30 @@ fn every_prop() -> View<Act> {
                 Text("{n}", key = n)
             },
         },
+        nav: Sidebar {
+            title: "Mail",
+            width: 200,
+            selected: 1u32,
+            on_select: Choose,
+            inbox: SidebarItem("Inbox", value = 1u32, icon = Mail),
+            folders: SidebarSection {
+                title: "Folders",
+                work: SidebarItem("Work", value = 2u32),
+                tags: for n in [3u32] {
+                    SidebarItem("Tag {n}", key = n, value = n)
+                },
+            },
+            settings: SidebarItem("Settings", value = 9u32, icon = Settings, pinned = true),
+        },
+        panes: Split {
+            label: "Panes",
+            ratio: 0.25,
+            vertical: true,
+            min: 80,
+            on_resize: Level,
+            top: Text("top"),
+            bottom: Text("bottom"),
+        },
     }
 }
 
@@ -501,8 +525,25 @@ fill=Raised color=Text size=13 radius=6 inset=4 opacity=0.5
     rows:
       [1] Text \"1\"
       [2] Text \"2\"
+  nav: Sidebar \"Mail\" width=200 selected=0 [on_select]
+    inbox: SidebarItem \"Inbox\" icon=Mail
+    folders: SidebarSection \"Folders\"
+      work: SidebarItem \"Work\"
+      tags:
+        [3] SidebarItem \"Tag 3\"
+    settings: SidebarItem \"Settings\" icon=Settings [pinned]
+  panes: Split \"Panes\" ratio=0.25 [vertical] min=80 [on_resize]
+    top: Text \"top\"
+    bottom: Text \"bottom\"
 "
     );
+    assert_eq!(view.press("nav/inbox"), None, "already selected");
+    assert_eq!(view.press("nav/folders/tags/3"), Some(Act::Choose(3)));
+    assert_eq!(view.choose("nav", "Settings"), Some(Act::Choose(9)));
+    assert_eq!(view.choose("nav", "Work"), Some(Act::Choose(2)));
+    assert_eq!(view.choose("nav", "Nowhere"), None);
+    assert_eq!(view.slide("panes", 0.4), Some(Act::Level(0.4)));
+    assert_eq!(view.slide("panes", 7.0), Some(Act::Level(1.0)), "clamped");
     assert_eq!(view.check("switch", false), Some(Act::Flag(false)));
     assert_eq!(view.slide("slider", 3.3), Some(Act::Level(3.5)), "snapped");
     assert_eq!(

@@ -52,6 +52,9 @@ pub enum Holds {
     /// `MenuItem(..)`, `Divider`, `Text(..)` and `Menu { .. }`, maybe under
     /// `if`, `match` or a keyed `for`.
     Menu,
+    /// `SidebarItem(..)`, and in a `Sidebar` `SidebarSection { .. }`, maybe
+    /// under `if`, `match` or a keyed `for`.
+    Sidebar,
 }
 
 const STACK: Props = &[
@@ -454,6 +457,57 @@ pub const ELEMENTS: &[Element] = &[
             ("danger", Kind::Plain),
             ("on_pick", Kind::Action),
             ("keys", Kind::Text),
+        ],
+        sends: true,
+        bare: false,
+        infer: false,
+        holds: Holds::Any,
+    },
+    Element {
+        name: "Sidebar",
+        first: None,
+        props: &[
+            ("title", Kind::Text),
+            ("width", Kind::Number),
+            ("selected", Kind::Plain),
+            ("on_select", Kind::Send),
+        ],
+        sends: true,
+        bare: false,
+        infer: true,
+        holds: Holds::Sidebar,
+    },
+    Element {
+        name: "SidebarSection",
+        first: None,
+        props: &[("title", Kind::Text)],
+        sends: true,
+        bare: false,
+        infer: false,
+        holds: Holds::Sidebar,
+    },
+    Element {
+        name: "SidebarItem",
+        first: Some("label"),
+        props: &[
+            ("value", Kind::Plain),
+            ("icon", Kind::Enum("Icon")),
+            ("pinned", Kind::Plain),
+        ],
+        sends: false,
+        bare: false,
+        infer: false,
+        holds: Holds::Any,
+    },
+    Element {
+        name: "Split",
+        first: None,
+        props: &[
+            ("label", Kind::Text),
+            ("ratio", Kind::Number),
+            ("vertical", Kind::Plain),
+            ("min", Kind::Number),
+            ("on_resize", Kind::Send),
         ],
         sends: true,
         bare: false,

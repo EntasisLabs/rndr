@@ -72,6 +72,7 @@ cargo run -p rndr_kit --example inbox      # 10,000 streamed rows, menus, a page
 cargo run -p rndr_kit --example account    # tabs, a growing text area, a number field
 cargo run -p rndr_kit --example signup     # a form that checks itself when it is sent
 cargo run -p rndr_kit --example people     # a table the app sorts
+cargo run -p rndr_kit --example notes      # a sidebar beside a split
 cargo run -p rndr_kit --features tokio --example ticker  # live prices over tokio::net
 ```
 
@@ -138,6 +139,9 @@ thing.
 | `Image` | image | `width`, `height`, `radius`, `label` |
 | `List` | — | `label`, `empty`, `row_height`, `width`, `height`, `selected`, `on_select`, `on_activate`; `rows: for .. { Row { key: .., .. } }` |
 | `Tabs` / `Tab` | — | `label`, `selected`, `enabled`, `on_select` / `label`, `value`, `gap`, `padding` |
+| `Sidebar` / `SidebarSection` | — | `title`, `width`, `selected`, `on_select` / `title`; both hold `SidebarItem`s |
+| `SidebarItem` | label | `value`, `icon`, `pinned` |
+| `Split` | — | `ratio`, `min`, `vertical`, `label`, `on_resize`; two children |
 | `Pages` / `Page` | — | `on_back`; `pages: for .. { Page { key: .., .. } }` / `title`, `gap`, `padding`; children |
 | `Dialog` | — | `title`, `on_close`, `gap`; children |
 | `Toast` | message | `undo`, `seconds`, `on_undo`, `on_close` |
@@ -335,6 +339,80 @@ impl UiConsumer for Mail {
   page under it doesn't wait for a fade to take its place.
 - Each page's key names it: a new key is a new page, mounted fresh.
 
+## Sidebar and panes
+
+Most desktop apps are a `Sidebar` of places down the left and a `Split` of
+panes beside it. Both fill the height they are given, so put them in a row
+that does.
+
+```rust
+use rndr_kit::{view, Cx, UiConsumer, View};
+
+#[derive(Clone, Copy, PartialEq)]
+enum Place { Inbox, Folder(u32), Settings }
+
+struct Mail { place: Place, folders: Vec<u32>, share: f64 }
+
+#[derive(Clone)]
+enum Act { Go(Place), Resize(f64) }
+
+impl UiConsumer for Mail {
+    type Action = Act;
+
+    #[view]
+    fn view(&self) -> View<Act> {
+        Row {
+            height: Fill,
+            nav: Sidebar {
+                title: "Mail",
+                selected: self.place,
+                on_select: Go,
+                inbox: SidebarItem("Inbox", value = Place::Inbox, icon = Mail),
+                folders: SidebarSection {
+                    title: "Folders",
+                    list: for &id in &self.folders {
+                        SidebarItem("Folder {id}", key = id, value = Place::Folder(id), icon = Folder)
+                    },
+                },
+                settings: SidebarItem("Settings", value = Place::Settings, icon = Settings, pinned = true),
+            },
+            body: Split {
+                ratio: self.share,
+                min: 200,
+                on_resize: Resize,
+                list: Text("Messages"),
+                detail: Text("Nothing open"),
+            },
+        }
+    }
+
+    fn handle(&mut self, action: Act, _: &mut Cx<Self>) {
+        match action {
+            Act::Go(place) => self.place = place,
+            Act::Resize(share) => self.share = share,
+        }
+    }
+}
+```
+
+- A sidebar picks by value, like `Tabs`: each `SidebarItem` has a `value` of
+  one type, and `on_select` gets the value of the row the user picked.
+  Picking the selected row sends nothing.
+- Rows go in the sidebar or in a `SidebarSection` under a heading, by name or
+  in a keyed `for`. A `pinned` row stays at the bottom, like Settings.
+  `icon` takes an `Icon` by name, such as `Folder` or `Settings`.
+- A row's path is under the sidebar's: `nav/inbox`, `nav/folders/list/3`.
+  `press` picks a row there, and `choose nav "Inbox"` picks one by label.
+- `ratio` is the leading pane's share. The user moves the sash by dragging,
+  by the arrow keys, or back to `ratio` by double-clicking it. Without
+  `on_resize` the sash stays where the user leaves it until `ratio` changes;
+  with it, the app hears each new share and can keep it. The share the app
+  gave is not sent back.
+- `min` keeps both panes at least that wide, or tall with `vertical: true`.
+  A split holds exactly two children; anything else is a problem.
+- A split's path names its sash, so `set body 0.3` moves it, and its panes
+  are under it: `body/list`, `body/detail`.
+
 ## Effects
 
 `handle` gets a `cx` for work that takes time or leaves the screen. What that
@@ -528,11 +606,11 @@ The same commands drive any `Shell` app with `--script FILE`:
 
 | Command | Does |
 | --- | --- |
-| `press PATH` | Clicks a button, checkbox or switch, or picks a menu item, opening its menus |
+| `press PATH` | Clicks a button, checkbox, switch or sidebar row, or picks a menu item, opening its menus |
 | `rightclick PATH` | Right-clicks, opening the context menu around `PATH` |
 | `type PATH TEXT` | Focuses a field and types |
 | `key COMBO` | `enter`, `escape`, `tab`, `shift+tab`, `mod+s`, `shift+f10`, … |
-| `set PATH NUMBER` / `choose PATH LABEL` | Moves a slider / picks an option |
+| `set PATH NUMBER` / `choose PATH LABEL` | Moves a slider or a split's sash / picks an option, tab or sidebar row |
 | `wait MS` / `settle` | Lets time pass / runs until every effect has come back |
 | `clipboard TEXT` | Puts text on the clipboard |
 | `expect PATH [TEXT]` / `gone PATH` | Fails unless `PATH` is there and shows `TEXT` / fails if it is there |

@@ -50,6 +50,10 @@ fn shapes(items: &[Item], busy: bool) -> View<Act> {
         w: Pages { page: Page { title: "x" } }, //~ a `Pages` holds one keyed `for`
         x: Table { label: "t", a: Text("x") }, //~ a `Table` holds `TableColumn(..)`s, then its rows
         y: TableColumn("Name"), //~ a `TableColumn` goes inside `Table { .. }`
+        z: Sidebar { a: Text("x") }, //~ a `Sidebar` holds `SidebarItem("..", value = ..)`s and `SidebarSection { .. }`s
+        aa: SidebarItem("x"), //~ a `SidebarItem` goes inside `Sidebar { .. }` or a `SidebarSection { .. }`
+        ab: SidebarSection { title: "x" }, //~ a `SidebarSection` goes inside `Sidebar { .. }`
+        ac: Sidebar { s: SidebarSection { t: SidebarSection { title: "x" } } }, //~ a `SidebarSection` goes directly in a `Sidebar`, not in another section
     }
 }
 

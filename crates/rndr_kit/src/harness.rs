@@ -321,9 +321,23 @@ where
                 let tab = format!("{path}/{}", self.tab_named(path, label)?);
                 return self.press(&tab);
             }
+            Some(Element::Sidebar(bar)) => {
+                let mut row = None;
+                crate::element::for_each_item(&bar.slots, &mut |at, item| {
+                    if row.is_none() && item.label == label {
+                        row = Some(at);
+                    }
+                });
+                let row = row.ok_or_else(|| format!("`{path}` has no row {label:?}"))?;
+                let row = match path {
+                    "" => row,
+                    path => format!("{path}/{row}"),
+                };
+                return self.press(&row);
+            }
             _ => {
                 return Err(format!(
-                    "`{path}` is not a select, radio group, segmented control or tabs"
+                    "`{path}` is not a select, radio group, segmented control, tabs or sidebar"
                 ))
             }
         };

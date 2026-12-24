@@ -57,5 +57,9 @@ name = "people"
 required-features = ["desktop"]
 
 [[example]]
+name = "notes"
+required-features = ["desktop"]
+
+[[example]]
 name = "ticker"
 required-features = ["desktop", "tokio"]

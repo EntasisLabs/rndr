@@ -238,7 +238,31 @@ impl Lower {
                     self.hints.push(quote!(#out.#ident));
                 }
                 let names = |expr: &Expr, name: &str| matches!(expr, Expr::Struct(s) if s.path.is_ident(name));
+                let item = |expr: &Expr| {
+                    called(expr, "SidebarItem")
+                        || names(expr, "SidebarSection")
+                        || is_branch(expr)
+                        || matches!(expr, Expr::ForLoop(_))
+                };
                 let help = match element.holds {
+                    Holds::Sidebar if element.name == "SidebarSection" && names(&field.expr, "SidebarSection") => {
+                        Some("a `SidebarSection` goes directly in a `Sidebar`, not in another section".to_string())
+                    }
+                    Holds::Sidebar if !item(&field.expr) => Some(format!(
+                        "a `{}` holds `SidebarItem(\"..\", value = ..)`s{}, maybe under `if` or a keyed `for`",
+                        element.name,
+                        if element.name == "Sidebar" { " and `SidebarSection { .. }`s" } else { "" }
+                    )),
+                    Holds::Any | Holds::Rows | Holds::Tabs | Holds::Menu | Holds::Table
+                        if called(&field.expr, "SidebarItem") =>
+                    {
+                        Some("a `SidebarItem` goes inside `Sidebar { .. }` or a `SidebarSection { .. }`".to_string())
+                    }
+                    Holds::Any | Holds::Rows | Holds::Tabs | Holds::Menu | Holds::Table
+                        if names(&field.expr, "SidebarSection") =>
+                    {
+                        Some("a `SidebarSection` goes inside `Sidebar { .. }`".to_string())
+                    }
                     Holds::Tabs if !names(&field.expr, "Tab") && !is_branch(&field.expr) => {
                         Some(format!(
                             "each child of `{}` is a `Tab {{ label: .., value: .., .. }}`",
