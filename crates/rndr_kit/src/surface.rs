@@ -129,6 +129,16 @@ pub fn entity<C: UiConsumer + 'static>(world: &World, path: &str) -> Option<Enti
         .or_else(|| crate::list::entity::<C::Action>(world, path))
 }
 
+/// The item at `path` in the native menu bar, when the screen gave the
+/// platform one.
+pub(crate) fn app_item<C: UiConsumer + 'static>(
+    world: &World,
+    path: &str,
+) -> Option<crate::mount::AppItem> {
+    let surface = world.local::<Option<Surface<C>>>()?.as_ref()?;
+    surface.tree.app_item(path)
+}
+
 /// Every path on screen, sorted.
 pub(crate) fn paths<C: UiConsumer + 'static>(world: &World) -> Vec<String> {
     let Some(Some(surface)) = world.local::<Option<Surface<C>>>() else {
@@ -233,6 +243,9 @@ fn actions<A: Clone + 'static>(
             }
             _ => {}
         }
+    }
+    for picked in events::<rndr_core::AppMenuPicked>(world) {
+        actions.extend(tree.app_picks.get(&picked.item).cloned());
     }
     for press in events::<SecondaryPress>(world).to_vec() {
         if let Some(Route::Menu { entries, .. }) = routes.get(&press.entity) {

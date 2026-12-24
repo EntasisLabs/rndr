@@ -463,6 +463,12 @@ fn every_prop() -> View<Act> {
             },
             settings: SidebarItem("Settings", value = 9u32, icon = Settings, pinned = true),
         },
+        bar: MenuBar {
+            file: Menu {
+                label: "File",
+                open: MenuItem("Open", keys = "Mod+O", on_pick = Go),
+            },
+        },
         panes: Split {
             label: "Panes",
             ratio: 0.25,
@@ -532,6 +538,9 @@ fill=Raised color=Text size=13 radius=6 inset=4 opacity=0.5
       tags:
         [3] SidebarItem \"Tag 3\"
     settings: SidebarItem \"Settings\" icon=Settings [pinned]
+  bar: MenuBar
+    file: Menu \"File\"
+      open: MenuItem \"Open\" keys=\"Mod+O\" [on_pick]
   panes: Split \"Panes\" ratio=0.25 [vertical] min=80 [on_resize]
     top: Text \"top\"
     bottom: Text \"bottom\"
@@ -542,6 +551,8 @@ fill=Raised color=Text size=13 radius=6 inset=4 opacity=0.5
     assert_eq!(view.choose("nav", "Settings"), Some(Act::Choose(9)));
     assert_eq!(view.choose("nav", "Work"), Some(Act::Choose(2)));
     assert_eq!(view.choose("nav", "Nowhere"), None);
+    assert_eq!(view.press("bar/file/open"), Some(Act::Go));
+    assert_eq!(view.shortcut("Mod+O"), Some(Act::Go));
     assert_eq!(view.slide("panes", 0.4), Some(Act::Level(0.4)));
     assert_eq!(view.slide("panes", 7.0), Some(Act::Level(1.0)), "clamped");
     assert_eq!(view.check("switch", false), Some(Act::Flag(false)));

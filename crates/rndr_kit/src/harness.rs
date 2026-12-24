@@ -186,6 +186,15 @@ where
 
     /// Click the button, checkbox or switch at `path`.
     pub fn press(&mut self, path: &str) -> Result<(), String> {
+        // An item of the native menu bar is picked as the platform would.
+        if let Some(item) = crate::surface::app_item::<C>(self.app.world(), path) {
+            if !item.pickable {
+                return Err(format!("`{path}` can't be picked: it is disabled"));
+            }
+            rndr_core::push_app_menu_pick(self.app.world_mut(), item.id);
+            self.frame();
+            return Ok(());
+        }
         let view = self.screen().view();
         if let Some(Element::MenuItem(_)) = view.find(path).map(|v| &v.element) {
             return self.pick(path);

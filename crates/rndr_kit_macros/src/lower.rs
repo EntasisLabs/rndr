@@ -245,6 +245,10 @@ impl Lower {
                         || matches!(expr, Expr::ForLoop(_))
                 };
                 let help = match element.holds {
+                    Holds::MenuBar if !names(&field.expr, "Menu") && !is_branch(&field.expr) => Some(format!(
+                        "a `{}` holds `Menu {{ label: \"File\", .. }}`s",
+                        element.name
+                    )),
                     Holds::Sidebar if element.name == "SidebarSection" && names(&field.expr, "SidebarSection") => {
                         Some("a `SidebarSection` goes directly in a `Sidebar`, not in another section".to_string())
                     }

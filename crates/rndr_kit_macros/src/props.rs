@@ -55,6 +55,8 @@ pub enum Holds {
     /// `SidebarItem(..)`, and in a `Sidebar` `SidebarSection { .. }`, maybe
     /// under `if`, `match` or a keyed `for`.
     Sidebar,
+    /// `Menu { .. }`, maybe under `if` or `match`.
+    MenuBar,
 }
 
 const STACK: Props = &[
@@ -462,6 +464,15 @@ pub const ELEMENTS: &[Element] = &[
         bare: false,
         infer: false,
         holds: Holds::Any,
+    },
+    Element {
+        name: "MenuBar",
+        first: None,
+        props: &[],
+        sends: true,
+        bare: false,
+        infer: false,
+        holds: Holds::MenuBar,
     },
     Element {
         name: "Sidebar",
