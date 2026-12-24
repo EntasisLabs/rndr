@@ -56,6 +56,7 @@
 //! [`mount`] puts a screen in a [`World`](rndr_core::World) and keeps it there.
 #![deny(missing_docs)]
 
+mod appearance;
 mod effects;
 mod element;
 mod harness;
@@ -69,6 +70,7 @@ mod style;
 mod surface;
 mod tree;
 
+pub use appearance::Appearance;
 pub use effects::{Ask, Cx, Sink, Stopped};
 pub use element::{
     Button, Checkbox, Column, ContextMenu, Dialog, Divider, Form, Image, ImageId, ImageSource,

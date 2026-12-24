@@ -2,16 +2,17 @@
 
 use std::sync::Arc;
 
-use rndr_core::{LogicalSize, TextEngine, WindowConfig};
+use rndr_core::{LogicalSize, SystemAppearance, TextEngine, WindowConfig};
 use rndr_render::{encode_png, Exporter, ParleyText};
 
+use crate::appearance::{self, Appearance};
 use crate::harness::Harness;
 use crate::mount::ImageLoader;
 use crate::surface;
 use crate::tree::UiConsumer;
 
 const USAGE: &str = "\
-usage: APP [--tree] [--script FILE|-] [--snap FILE.png]
+usage: APP [--tree] [--script FILE|-] [--snap FILE.png] [--dark]
 
   (nothing)        open the window
   --tree           print what is on screen, with each node's path and place
@@ -29,6 +30,7 @@ usage: APP [--tree] [--script FILE|-] [--snap FILE.png]
                      gone PATH          fail if PATH is there
                      snap FILE.png      draw the screen to a PNG
   --snap FILE.png  draw the screen to a PNG at 2x, after any script
+  --dark           run as on a desktop that prefers dark
 
 Paths are field names and row keys joined by `/`, as --tree shows them.
 A failed command prints where and why and exits with status 1.
@@ -65,6 +67,8 @@ pub struct Shell<C> {
     screen: C,
     title: String,
     size: (f32, f32),
+    min_size: Option<(f32, f32)>,
+    appearance: Appearance,
 }
 
 impl<C> Shell<C>
@@ -72,7 +76,8 @@ where
     C: UiConsumer + 'static,
     C::Action: Clone + 'static,
 {
-    /// An 800 by 600 window titled after the screen's type.
+    /// An 800 by 600 window titled after the screen's type, light or dark
+    /// as the desktop prefers.
     pub fn new(screen: C) -> Self {
         let name = std::any::type_name::<C>();
         let title = name.rsplit("::").next().unwrap_or(name).to_owned();
@@ -80,6 +85,8 @@ where
             screen,
             title,
             size: (800.0, 600.0),
+            min_size: None,
+            appearance: Appearance::System,
         }
     }
 
@@ -92,6 +99,20 @@ where
     /// The window's size in logical points.
     pub fn size(mut self, width: f32, height: f32) -> Self {
         self.size = (width, height);
+        self
+    }
+
+    /// The smallest the user can make the window, in logical points.
+    pub fn min_size(mut self, width: f32, height: f32) -> Self {
+        self.min_size = Some((width, height));
+        self
+    }
+
+    /// Light, dark, or what the desktop prefers, which is the default and
+    /// follows the desktop when it changes. A headless run has no desktop:
+    /// `--dark` stands in for one that prefers dark.
+    pub fn appearance(mut self, appearance: Appearance) -> Self {
+        self.appearance = appearance;
         self
     }
 
@@ -126,8 +147,11 @@ where
         world.insert_resource(WindowConfig {
             title: self.title,
             size: LogicalSize::new(width, height),
+            min_size: self.min_size.map(|(w, h)| LogicalSize::new(w, h)),
             ..WindowConfig::default()
         });
+        appearance::install(&mut app, self.appearance);
+        let world = app.world_mut();
         let root = surface::window_root(world);
         surface::mount(&mut app, root, self.screen);
         rndr_render::run(app);
@@ -137,7 +161,15 @@ where
         let mut ui = Harness::build(self.screen, self.size, |world| {
             world.insert_resource(fonts());
             world.insert_local(ImageLoader(decode_now));
+            if plan.dark {
+                let dark = SystemAppearance {
+                    dark: Some(true),
+                    ..SystemAppearance::default()
+                };
+                rndr_core::publish_system_appearance(world, dark);
+            }
         });
+        ui.appearance(self.appearance);
         if plan.tree {
             print!("{}", ui.tree());
         }
@@ -212,6 +244,7 @@ struct Plan {
     tree: bool,
     script: Option<String>,
     snap: Option<String>,
+    dark: bool,
 }
 
 fn parse(args: &[String]) -> Result<Mode, String> {
@@ -228,12 +261,14 @@ fn parse(args: &[String]) -> Result<Mode, String> {
             "--tree" => plan.tree = true,
             "--script" => plan.script = Some(value("--script")?),
             "--snap" => plan.snap = Some(value("--snap")?),
+            "--dark" => plan.dark = true,
             // Window toolkits and test runners pass their own flags.
             other if !other.starts_with("--") => {}
             other => return Err(format!("unknown option `{other}`")),
         }
     }
-    if plan == Plan::default() {
+    // `--dark` only changes a headless run.
+    if !plan.tree && plan.script.is_none() && plan.snap.is_none() {
         Ok(Mode::Window)
     } else {
         Ok(Mode::Headless(plan))
@@ -252,12 +287,14 @@ mod tests {
     fn options_choose_the_mode() {
         assert_eq!(parse(&args(&[])), Ok(Mode::Window));
         assert_eq!(parse(&args(&["--help"])), Ok(Mode::Help));
+        assert_eq!(parse(&args(&["--dark"])), Ok(Mode::Window));
         let plan = Plan {
             tree: true,
             script: Some("-".into()),
             snap: Some("a.png".into()),
+            dark: true,
         };
-        let all = args(&["--tree", "--script", "-", "--snap", "a.png"]);
+        let all = args(&["--tree", "--script", "-", "--snap", "a.png", "--dark"]);
         assert_eq!(parse(&all), Ok(Mode::Headless(plan)));
         assert!(parse(&args(&["--snap"]))
             .unwrap_err()

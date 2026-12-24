@@ -258,5 +258,9 @@ fn main() {
         share: 0.38,
         next: 4,
     };
-    Shell::new(app).title("Notes").size(900.0, 560.0).run();
+    Shell::new(app)
+        .title("Notes")
+        .size(900.0, 560.0)
+        .min_size(640.0, 400.0)
+        .run();
 }
