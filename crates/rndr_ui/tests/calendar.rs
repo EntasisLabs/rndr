@@ -450,6 +450,8 @@ fn events_keep_their_bars_when_others_come_and_go() {
     }
     let bar = pick_of(&sim, month.root, 1).unwrap();
     assert_eq!(month.event(sim.app.world(), 1).unwrap(), Some(bar));
+    assert!(request_focus(sim.world(), bar));
+    sim.update();
     // Another event takes its row, and it moves a day.
     let moved = CalendarItem {
         first: date(12, 10),
@@ -460,6 +462,8 @@ fn events_keep_their_bars_when_others_come_and_go() {
     MonthView::mount(sim.world(), host, UiId(1), props(), &list).unwrap();
     sim.update();
     assert_eq!(pick_of(&sim, month.root, 1), Some(bar));
+    let focus = sim.app.world().resource::<Focus>().and_then(|f| f.entity);
+    assert_eq!(focus, Some(bar), "focus stays on the moved event");
     assert!(pick_of(&sim, month.root, 2).is_some());
     MonthView::mount(sim.world(), host, UiId(1), props(), &list[..1]).unwrap();
     sim.update();
