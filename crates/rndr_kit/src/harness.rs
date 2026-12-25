@@ -573,8 +573,8 @@ where
         }
     }
 
-    /// Pick the option labelled `label` in the select, radio group or
-    /// segmented control at `path`, opening a select first; or the tab
+    /// Pick the option labelled `label` in the select, combo box, radio
+    /// group or segmented control at `path`, opening it first; or the tab
     /// labelled `label` in the tabs there.
     pub fn choose(&mut self, path: &str, label: &str) -> Result<(), String> {
         let root = self.find(path)?;
@@ -585,6 +585,16 @@ where
                 c.enabled && c.on_change.is_some(),
                 c.labels.iter().position(|l| l == label),
             ),
+            Some(Element::ComboBox(c)) => {
+                let index = c.labels.iter().position(|l| l == label);
+                let Some(index) = index else {
+                    return Err(format!("`{path}` has no option {label:?}"));
+                };
+                if !c.live() {
+                    return Err(format!("`{path}` can't be changed: it is disabled"));
+                }
+                return self.choose_combo(path, label, root, index);
+            }
             // An inspector's choice: its options count from 1.
             Some(Element::Property(p)) => match &p.kind {
                 crate::element::PropKind::Choice(labels) => {
@@ -625,7 +635,7 @@ where
             }
             _ => {
                 return Err(format!(
-                    "`{path}` is not a select, radio group, segmented control, tabs or sidebar"
+                    "`{path}` is not a select, combo box, radio group, segmented control, tabs or sidebar"
                 ))
             }
         };
@@ -654,6 +664,47 @@ where
                 .flatten(),
         };
         self.pick_option(path, label, option)
+    }
+
+    /// Pick the option at `index`, labelled `label`, in the combo box
+    /// whose field is `field`, as a user would: put its label in the field,
+    /// which leaves it among the matches, arrow down to it and press Enter.
+    fn choose_combo(
+        &mut self,
+        path: &str,
+        label: &str,
+        field: rndr_core::Entity,
+        index: usize,
+    ) -> Result<(), String> {
+        let world = self.app.world();
+        let handle = world
+            .get::<rndr_core::Parent>(field)
+            .and_then(|p| world.get::<crate::mount::ComboOf>(p.entity))
+            .map(|c| c.0)
+            .ok_or_else(|| format!("`{path}` is not a combo box"))?;
+        if !request_focus(self.app.world_mut(), field) {
+            return Err(format!("`{path}` can't be opened"));
+        }
+        rndr_core::replace_field_text(self.app.world_mut(), field, label);
+        self.frame();
+        handle.open(self.app.world_mut());
+        self.frame();
+        let list = rndr_ui::collections::VirtualViewHandle { root: handle.list };
+        let id = rndr_ui::collections::ItemId(index as u64);
+        let down = KeyEvent::named(NamedKey::ArrowDown, Modifiers::new());
+        for _ in 0..list.len(self.app.world()) {
+            if list.active(self.app.world()) == Some(id) {
+                break;
+            }
+            self.keys(vec![down.clone()]);
+        }
+        if list.active(self.app.world()) != Some(id) {
+            return Err(format!("{label:?} in `{path}` is not on screen"));
+        }
+        self.keys(vec![KeyEvent::named(NamedKey::Enter, Modifiers::new())]);
+        // The pick is reported the frame after.
+        self.frame();
+        Ok(())
     }
 
     /// Press `option`, the one labelled `label` in the choice at `path`.

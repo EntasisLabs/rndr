@@ -377,6 +377,25 @@ fn actions<A: Clone + 'static>(
             _ => {}
         }
     }
+    for picked in events::<rndr_ui::desktop::ComboBoxChanged>(world) {
+        if let Some(Route::Combo(route)) = routes.get(&picked.root) {
+            let index = usize::try_from(picked.id.0).ok();
+            actions.extend(index.and_then(|index| route.pick(index)));
+        }
+    }
+    for edit in events::<TextChanged>(world) {
+        if let Some(Route::Combo(route)) = routes.get(&edit.entity) {
+            actions.extend(route.text.as_ref().map(|send| send(edit.text.clone())));
+        }
+    }
+    for submit in events::<Submitted>(world) {
+        if let Some(Route::Combo(route)) = routes.get(&submit.entity) {
+            if let Some(send) = &route.submit {
+                forms.extend(tree.submits(submit.entity));
+                actions.push(send(submit.text.clone()));
+            }
+        }
+    }
     for change in events::<SwitchChanged>(world) {
         if let Some(Route::Check(send)) = routes.get(&change.entity) {
             actions.push(send(change.checked));

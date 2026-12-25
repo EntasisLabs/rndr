@@ -43,6 +43,7 @@ use crate::style::Style;
 use crate::tree::{Content, Key, Slot as TreeSlot, View};
 
 mod code;
+mod combo;
 mod conversation;
 mod drop_zone;
 mod inspector;
@@ -54,6 +55,7 @@ mod tree_view;
 mod workspace;
 mod zoom;
 
+pub(crate) use combo::{ComboOf, ComboRoute};
 pub(crate) use menubar::AppItem;
 pub(crate) use tree_view::{node_id, TreeRoute};
 
@@ -79,6 +81,8 @@ pub(crate) enum Route<A> {
     Check(Send<bool, A>),
     Slide(Send<f64, A>),
     Choose(Send<usize, Option<A>>),
+    /// A combo box: its picks, by place, and its text.
+    Combo(ComboRoute<A>),
     List(crate::list::ListRoute<A>),
     /// A table whose headers ask for a sort, by column id.
     Sort {
@@ -245,6 +249,7 @@ enum Kind {
     Slider,
     Number,
     Select,
+    ComboBox,
     Radio,
     Segmented,
     Divider,
@@ -588,6 +593,14 @@ impl<A: Clone + 'static> Tree<A> {
                 let note = Note::under(label, choice.note.error.clone(), &choice.note.help);
                 self.noted(world, parent, old, note, |tree, world, wrapper, _| {
                     tree.select(world, wrapper, id, choice)
+                })
+            }
+            Element::ComboBox(combo) => {
+                // It shows no label of its own, like a text field.
+                let label = Some(combo.label.clone());
+                let note = Note::under(label, combo.note.error.clone(), &combo.note.help);
+                self.noted(world, parent, old, note, |tree, world, wrapper, _| {
+                    tree.combo_box(world, wrapper, id, combo)
                 })
             }
             Element::Divider => divider(world, parent, old),
@@ -2456,6 +2469,7 @@ fn kind<A>(element: &Element<A>) -> Kind {
             Look::Radio => Kind::Radio,
             Look::Segmented => Kind::Segmented,
         },
+        Element::ComboBox(_) => Kind::ComboBox,
         Element::Progress(_) => Kind::Progress,
         Element::Spinner(_) => Kind::Spinner,
         Element::TextArea(_) => Kind::TextArea,

@@ -223,6 +223,26 @@ pub const ELEMENTS: &[Element] = &[
         holds: Holds::Any,
     },
     Element {
+        name: "ComboBox",
+        first: Some("label"),
+        props: &[
+            ("options", Kind::Plain),
+            ("selected", Kind::Plain),
+            ("placeholder", Kind::Text),
+            ("enabled", Kind::Plain),
+            ("width", Kind::Number),
+            ("error", Kind::Plain),
+            ("help", Kind::Text),
+            ("on_change", Kind::Send),
+            ("on_text", Kind::Send),
+            ("on_submit", Kind::Send),
+        ],
+        sends: true,
+        bare: false,
+        infer: true,
+        holds: Holds::Any,
+    },
+    Element {
         name: "Radio",
         first: Some("label"),
         props: &[

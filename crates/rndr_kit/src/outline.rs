@@ -159,6 +159,26 @@ impl<Action> View<Action> {
                 flag(out, "on_change", c.on_change.is_some());
                 note(out, c.note.error.as_deref(), &c.note.help);
             }
+            Element::ComboBox(c) => {
+                put(
+                    out,
+                    format_args!("ComboBox {:?} options={:?}", c.label, c.labels),
+                );
+                if let Some(label) = c.selected.and_then(|i| c.labels.get(i)) {
+                    put(out, format_args!(" selected={label:?}"));
+                }
+                if !c.placeholder.is_empty() {
+                    put(out, format_args!(" placeholder={:?}", c.placeholder));
+                }
+                if c.width != 280.0 {
+                    put(out, format_args!(" width={}", c.width));
+                }
+                flag(out, "disabled", !c.enabled);
+                flag(out, "on_change", c.on_change.is_some());
+                flag(out, "on_text", c.on_text.is_some());
+                flag(out, "on_submit", c.on_submit.is_some());
+                note(out, c.note.error.as_deref(), &c.note.help);
+            }
             Element::Divider => out.push_str("Divider"),
             Element::TextArea(a) => {
                 put(out, format_args!("TextArea {:?}", a.label));
