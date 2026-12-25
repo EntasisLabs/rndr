@@ -15,6 +15,7 @@ use crate::tree::{Content, FromKey, IntoKey, IntoView, Key, Rows, Slot, View};
 
 mod code;
 mod drop_zone;
+mod pickers;
 mod sidebar;
 mod split;
 mod tree_view;
@@ -22,6 +23,8 @@ mod workspace;
 
 pub use code::{CodeEditor, Diff};
 pub use drop_zone::DropZone;
+pub(crate) use pickers::Colors;
+pub use pickers::{ColorPicker, ColorWell, DatePicker};
 pub(crate) use sidebar::{for_each_item, only_items, SidebarNode};
 pub use sidebar::{Sidebar, SidebarItem, SidebarSection};
 pub use split::Split;
@@ -75,6 +78,9 @@ pub(crate) enum Element<Action> {
     Document(Document<Action>),
     CodeEditor(CodeEditor<Action>),
     Diff(Diff),
+    DatePicker(DatePicker<Action>),
+    ColorPicker(ColorPicker<Action>),
+    ColorWell(ColorWell<Action>),
 }
 
 impl<Action> Element<Action> {

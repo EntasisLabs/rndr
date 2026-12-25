@@ -96,6 +96,7 @@ cargo run -p rndr_kit --example signup     # a form that checks itself when it i
 cargo run -p rndr_kit --example people     # a table the app sorts
 cargo run -p rndr_kit --example notes      # menus, a command palette, a sidebar beside a split
 cargo run -p rndr_kit --example files      # a folder as a tree; its files in tabbed editors, with diffs
+cargo run -p rndr_kit --example planner    # a date picker, and colour wells in a list
 cargo run -p rndr_kit --features tokio --example ticker  # live prices over tokio::net
 ```
 
@@ -158,6 +159,9 @@ thing.
 | `TextArea` | label | `value`, `placeholder`, `min_lines`, `max_lines`, `error`, `help`, `on_change` |
 | `CodeEditor` | label | `value`, `readonly`, `gutter`, `width`, `height`, `on_change` |
 | `Diff` | label | `before`, `after`, `context`, `empty` |
+| `DatePicker` | label | `selected`, `today`, `marked`, `enabled`, `width`, `on_select` |
+| `ColorPicker` | label | `value`, `swatches`, `on_change`, `on_commit` |
+| `ColorWell` | label | `value`, `swatches`, `on_change`, `on_commit` |
 | `Table` / `TableColumn` | — / label | `label`, `empty`, `height`, `selected`, `sort`, `on_select`, `on_activate`, `on_sort`; `TableColumn`s, then `rows: for .. { Row { key: .., column: .. } }` / `width`, `align`, `sortable` |
 | `Form` | — | `submit`, `on_submit`, and what a `Column` takes; children |
 | `DropZone` | — | `accepts`, `on_drop`, `on_hover`, and what a `Column` takes; children |
@@ -610,6 +614,40 @@ Column {
 - In tests, `ui.type_text("code", "fn")` types where the caret is, at the
   end of the text to begin with, and `ui.key("Mod+Z")` undoes. The editor
   says what changed a frame after the keys, and the harness waits for it.
+
+## Dates and colours
+
+A `DatePicker` is a month to choose a day from. A `ColorPicker` lays out a
+saturation and brightness square, a hue strip, a hex code and any swatches;
+a `ColorWell` is a dot and hex code that opens one in a popover.
+
+```rust,ignore
+Row {
+    due: DatePicker("Due", selected = self.due, today = Some(today), on_select = Due),
+    tint: ColorWell("Tint", value = self.tint, swatches = presets(), on_commit = Tint),
+}
+```
+
+- Dates are `CalendarDate`s and colours `Color`s, both re-exported.
+  `CalendarDate::new(2026, 12, 25)` is `None` for a day that doesn't exist.
+- Both are controlled: the view shows a day chosen, or a colour, by giving
+  back what `on_select`, `on_change` or `on_commit` heard. A day the view
+  already chose isn't sent again.
+- The date picker's header names the month and has buttons to the months
+  either side. They only look: nothing is chosen, so the app hears nothing.
+  Arrows move the chosen day, by day and week, Home and End to the ends of
+  the week and Page Up and Page Down by month, and the month shown follows
+  a newly chosen day. With nothing chosen it opens on `today`, or the
+  month the clock says. Days in `marked` carry a dot. It is 280 points
+  wide unless `width` says otherwise; `enabled = false` stops picks, but
+  the months can still be looked through.
+- `on_change` hears each colour change as it happens, during a drag too;
+  `on_commit` hears only finished ones: a drag let go, Enter in the hex
+  code, a swatch or a key. A well's popover closes with Escape or a press
+  outside it.
+- In tests and scripts, `date/prev`, `date/next` and `date/day/25` name the
+  header buttons and the days of the month shown, `tint/swatch/0` names a
+  swatch, and `well/swatch/0` a swatch in a well's popover once it is open.
 
 ## File drops
 

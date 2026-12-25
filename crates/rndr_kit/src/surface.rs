@@ -193,6 +193,7 @@ where
     actions.extend(surface.tree.workspace_events(world));
     actions.extend(surface.tree.code_changes(world));
     surface.tree.diff_keys(world);
+    surface.tree.date_nav(world);
     actions.extend(self::actions(world, &surface.tree, &mut forms));
     if !actions.is_empty() {
         let mut cx = Cx::new();
@@ -391,6 +392,30 @@ fn actions<A: Clone + 'static>(
             if (change.ratio - ratio).abs() > 1e-6 {
                 actions.push(send(change.ratio));
             }
+        }
+    }
+    for event in events::<rndr_ui::CalendarPicked>(world) {
+        let Some(Route::Date { send, selected }) = routes.get(&event.control) else {
+            continue;
+        };
+        if let (rndr_ui::CalendarPick::Day(day), Some(send)) = (event.pick, send) {
+            // The day the view chose is its own echo.
+            if *selected != Some(day) {
+                actions.push(send(day));
+            }
+        }
+    }
+    for change in events::<rndr_ui::ColorChanged>(world) {
+        let Some(Route::Color {
+            change: each,
+            commit,
+        }) = routes.get(&change.source)
+        else {
+            continue;
+        };
+        actions.extend(each.as_ref().map(|send| send(change.color)));
+        if change.committed {
+            actions.extend(commit.as_ref().map(|send| send(change.color)));
         }
     }
     for change in events::<SliderChange>(world) {

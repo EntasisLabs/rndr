@@ -271,6 +271,8 @@ enum Act {
     Choose(u32),
     Shift(rndr_kit::Move<u32>),
     Nest(rndr_kit::TreeMove<f64>),
+    Day(rndr_kit::CalendarDate),
+    Tint(rndr_kit::Color),
     Took(Vec<std::path::PathBuf>),
 }
 
@@ -489,6 +491,27 @@ fn every_prop() -> View<Act> {
             context = 2,
             empty = "Same",
         ),
+        date: DatePicker(
+            "When",
+            selected = rndr_kit::CalendarDate::new(2026, 12, 25),
+            today = rndr_kit::CalendarDate::new(2026, 12, 24),
+            marked = rndr_kit::CalendarDate::new(2026, 12, 31),
+            enabled = false,
+            width = 300,
+            on_select = Day,
+        ),
+        tint: ColorPicker(
+            "Tint",
+            value = rndr_kit::Color::rgb(1.0, 0.0, 0.0),
+            swatches = [rndr_kit::Color::rgb(0.0, 0.0, 1.0)],
+            on_change = Tint,
+            on_commit = Tint,
+        ),
+        accent: ColorWell(
+            "Accent",
+            value = rndr_kit::Color::rgb(0.0, 1.0, 0.0),
+            on_commit = Tint,
+        ),
         docs: Workspace {
             label: "Docs",
             selected: Some(1u32),
@@ -619,6 +642,9 @@ fill=Raised color=Text size=13 radius=6 inset=4 opacity=0.5
       open: MenuItem \"Open\" keys=\"Mod+O\" [on_pick]
   code: CodeEditor \"Code\" value=\"fn x() {}\" width=Px(200.0) height=Px(100.0) [readonly] gutter=false [on_change]
   changes: Diff \"Changes\" context=2 before=2L after=3L
+  date: DatePicker \"When\" width=Px(300.0) selected=2026-12-25 today=2026-12-24 marked=1 [disabled] [on_select]
+  tint: ColorPicker \"Tint\" value=#FF0000 swatches=1 [on_change] [on_commit]
+  accent: ColorWell \"Accent\" value=#00FF00 [on_commit]
   docs: Workspace \"Docs\" selected=1 [on_select] [on_close]
     readme: Document \"Readme\" icon=File [dirty] gap=2 padding=4
       a: Text \"a\"
