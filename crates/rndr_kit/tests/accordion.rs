@@ -170,7 +170,8 @@ fn the_same_open_again_leaves_the_users_choice() {
 
 #[test]
 fn single_opens_one_at_a_time() {
-    let mut ui = faq(true, true);
+    // The app ignores toggles, so this is the accordion's own doing.
+    let mut ui = faq(false, true);
     ui.press("faq/ship").unwrap();
     ui.press("faq/back").unwrap();
     assert!(is_open(&mut ui, "faq/back"));
@@ -180,6 +181,26 @@ fn single_opens_one_at_a_time() {
         "{}",
         ui.tree()
     );
+}
+
+#[test]
+fn single_tells_the_app_which_section_closed() {
+    // The app keeps `open` from what it hears: opening one closes the other.
+    let mut ui = faq(true, true);
+    ui.press("faq/ship").unwrap();
+    ui.press("faq/back").unwrap();
+    assert_eq!(
+        ui.screen().heard,
+        [("ship", true), ("ship", false), ("back", true)]
+    );
+    assert_eq!(ui.screen().open, [false, true]);
+    ui.press("bar/other").unwrap();
+    assert!(is_open(&mut ui, "faq/back"));
+    assert!(!is_open(&mut ui, "faq/ship"));
+    // Closing the open one closes only it.
+    ui.press("faq/back").unwrap();
+    assert_eq!(ui.screen().open, [false, false]);
+    assert_eq!(ui.screen().heard.len(), 4);
 }
 
 #[test]

@@ -97,7 +97,10 @@ impl UiConsumer for Faq {
 
     fn handle(&mut self, action: Act, _: &mut Cx<Self>) {
         match action {
-            Act::Toggle(i, open) => self.open = open.then_some(i),
+            Act::Toggle(i, true) => self.open = Some(i),
+            // Opening another closes this one first; it may already be gone.
+            Act::Toggle(i, false) if self.open == Some(i) => self.open = None,
+            Act::Toggle(..) => {}
             Act::Note(text) => self.note = text,
             Act::Ask => {
                 self.asked += 1;

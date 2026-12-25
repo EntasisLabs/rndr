@@ -481,7 +481,7 @@ fn actions<A: Clone + 'static>(
     }
     for event in events::<rndr_ui::AccordionToggled>(world) {
         if let Some(Route::Accordion(toggles)) = routes.get(&event.accordion) {
-            actions.extend(toggles.get(&event.section.0).map(|send| send(event.open)));
+            actions.extend(toggles.sent(event.section.0, event.open));
         }
     }
     for sent in events::<rndr_ui::ComposerSubmitted>(world) {

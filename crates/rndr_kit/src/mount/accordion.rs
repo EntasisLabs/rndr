@@ -16,8 +16,33 @@ use crate::tree::{Content, Key, View};
 struct Asked(Vec<(UiId, Option<bool>)>);
 impl Component for Asked {}
 
-/// What each section's header sends, by its id.
-pub(crate) type Toggles<A> = HashMap<u64, Send<bool, A>>;
+/// What an accordion's sections send.
+#[derive(Clone)]
+pub(crate) struct Toggles<A> {
+    /// What each section's header sends, by its id.
+    pub sends: HashMap<u64, Send<bool, A>>,
+    /// Opening one closes the others.
+    pub single: bool,
+    /// The sections open when it was mounted, by id. In a single
+    /// accordion, the ones rndr_ui closes without a word when another opens.
+    pub open: Vec<u64>,
+}
+
+impl<A> Toggles<A> {
+    /// What the user opening or closing `section` sends: in a single
+    /// accordion, opening one first closes each other open section that
+    /// sends, as rndr_ui did without saying.
+    pub fn sent(&self, section: u64, open: bool) -> Vec<A> {
+        let mut out = Vec::new();
+        if self.single && open {
+            for id in self.open.iter().filter(|id| **id != section) {
+                out.extend(self.sends.get(id).map(|send| send(false)));
+            }
+        }
+        out.extend(self.sends.get(&section).map(|send| send(open)));
+        out
+    }
+}
 
 /// A section's id in its accordion: its path there, hashed.
 fn section_id(at: &str) -> UiId {
@@ -118,7 +143,7 @@ impl<A: Clone + 'static> Tree<A> {
             };
             old.insert(name, before);
         }
-        let mut toggles = Toggles::new();
+        let mut sends = HashMap::new();
         let base = path.len();
         for (spec, (name, key, at, section)) in specs.iter().zip(sections) {
             let content = handle.content(world, spec.id)?;
@@ -149,7 +174,7 @@ impl<A: Clone + 'static> Tree<A> {
             }
             path.push_str(&at);
             if let Some(send) = section.on_toggle {
-                toggles.insert(spec.id.0, send);
+                sends.insert(spec.id.0, send);
             }
             let body = View::new(Element::Column(section.stack));
             if let Some(node) = self.node(world, content, previous, body, path, false) {
@@ -173,7 +198,17 @@ impl<A: Clone + 'static> Tree<A> {
                 Before::Rows(rows) => rows.into_values().for_each(|node| drop_now(world, node)),
             }
         }
-        if !toggles.is_empty() {
+        if !sends.is_empty() {
+            let open = specs
+                .iter()
+                .filter(|spec| handle.is_open(world, spec.id) == Ok(true))
+                .map(|spec| spec.id.0)
+                .collect();
+            let toggles = Toggles {
+                sends,
+                single: accordion.single,
+                open,
+            };
             self.routes.insert(handle.root, Route::Accordion(toggles));
         }
         Ok(handle.root)

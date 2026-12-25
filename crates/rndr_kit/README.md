@@ -420,9 +420,10 @@ faq: Accordion {
   open. `open` says how a section starts; a new `open` opens or closes it
   again, and the same one leaves the reader's choice alone, so a screen
   that doesn't need to know can leave both out.
-- With `single`, opening a section closes the others. Only the section
-  clicked sends `on_toggle`; the others close without a word, so a screen
-  that keeps `open` keeps one open section, as above.
+- With `single`, opening a section closes the others. Each section that
+  closes sends its `on_toggle(false)` first, then the one opened sends
+  `on_toggle(true)`, so a screen that keeps `open` from what it hears stays
+  in step.
 - A closed body stays mounted: a half-typed field in it is still there when
   it opens again, and keeps its state while sections come and go around
   it. A closed body can't be focused or pressed.

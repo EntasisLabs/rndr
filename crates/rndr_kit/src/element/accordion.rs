@@ -14,7 +14,8 @@ use crate::tree::{Content, IntoView, Rows, Slot, View};
 ///
 /// A closed body stays mounted, so what is in it, a half-typed field say,
 /// is there when it opens again. With `single`, opening one section closes
-/// the others.
+/// the others, and each that closes sends its `on_toggle(false)` before
+/// the opened one sends `on_toggle(true)`.
 ///
 /// Whether a section is open is the accordion's, like a switch's state:
 /// a click on its header opens or closes it and sends its `on_toggle`.
