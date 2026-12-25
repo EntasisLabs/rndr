@@ -282,6 +282,18 @@ fn combo_note_replaces_the_hint_and_invalid_takes_the_danger_stroke() {
     s.update();
     assert_eq!(access_details(s.app.world(), h.field).description, hint);
 }
+#[test]
+fn combo_disabled_by_its_owner_greys_its_text() {
+    let (mut s, root) = setup();
+    let h = combo(&mut s, root);
+    s.update();
+    let fg = |s: &Sim| s.app.world().get::<UiStyle>(h.field).unwrap().foreground;
+    assert_eq!(fg(&s), None);
+    s.world().insert(h.root, ControlDisabled);
+    s.update();
+    assert_eq!(fg(&s), Some(Token::Disabled.into()));
+    assert!(!access_details(s.app.world(), h.field).focus);
+}
 fn anchor(s: &mut Sim, root: Entity) -> Entity {
     let e = s.world().spawn((
         Layout {
