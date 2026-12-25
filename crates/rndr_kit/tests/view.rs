@@ -512,6 +512,32 @@ fn every_prop() -> View<Act> {
             value = rndr_kit::Color::rgb(0.0, 1.0, 0.0),
             on_commit = Tint,
         ),
+        props: Inspector {
+            label: "Props",
+            object: 7,
+            empty: "None",
+            main: Group {
+                label: "Main",
+                title: TextProperty(
+                    "Title",
+                    value = "T",
+                    max = 9,
+                    description = "D",
+                    error = Some("Bad"),
+                    readonly = true,
+                    enabled = false,
+                    on_commit = Say,
+                ),
+                level: NumberProperty("Level", value = 2.0, min = 1, max = 3, on_commit = Level),
+                on: BoolProperty("On", checked = true, on_commit = Flag),
+            },
+            pick: ChoiceProperty(
+                "Pick",
+                options = [(1u8, "One"), (2, "Two")],
+                selected = 2,
+                on_commit = Pick,
+            ),
+        },
         docs: Workspace {
             label: "Docs",
             selected: Some(1u32),
@@ -645,6 +671,12 @@ fill=Raised color=Text size=13 radius=6 inset=4 opacity=0.5
   date: DatePicker \"When\" width=Px(300.0) selected=2026-12-25 today=2026-12-24 marked=1 [disabled] [on_select]
   tint: ColorPicker \"Tint\" value=#FF0000 swatches=1 [on_change] [on_commit]
   accent: ColorWell \"Accent\" value=#00FF00 [on_commit]
+  props: Inspector \"Props\" object=7
+    main: Group \"Main\"
+      title: TextProperty \"Title\" value=\"T\" max=9 error=\"Bad\" [readonly] [disabled] [on_commit]
+      level: NumberProperty \"Level\" value=2 min=1 max=3 [on_commit]
+      on: BoolProperty \"On\" [checked] [on_commit]
+    pick: ChoiceProperty \"Pick\" options=2 selected=\"Two\" [on_commit]
   docs: Workspace \"Docs\" selected=1 [on_select] [on_close]
     readme: Document \"Readme\" icon=File [dirty] gap=2 padding=4
       a: Text \"a\"

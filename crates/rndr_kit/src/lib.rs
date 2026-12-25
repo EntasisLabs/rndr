@@ -75,11 +75,12 @@ mod tree;
 pub use appearance::Appearance;
 pub use effects::{Ask, Cx, Sink, Stopped};
 pub use element::{
-    Button, Checkbox, CodeEditor, ColorPicker, ColorWell, Column, ContextMenu, DatePicker, Dialog,
-    Diff, Divider, Document, DropZone, Form, Image, ImageId, ImageSource, IntoFraction, IntoImage,
-    IntoText, List, Menu, MenuBar, MenuItem, NumberField, Page, Pages, Palette, Progress, Radio,
-    Row, Scroll, Segmented, Select, Shortcut, Sidebar, SidebarItem, SidebarSection, Slider, Sort,
-    Spacer, Spinner, Split, Switch, Tab, Table, TableColumn, Tabs, Text, TextArea, TextField,
+    BoolProperty, Button, Checkbox, ChoiceProperty, CodeEditor, ColorPicker, ColorWell, Column,
+    ContextMenu, DatePicker, Dialog, Diff, Divider, Document, DropZone, Form, Group, Image,
+    ImageId, ImageSource, Inspector, IntoFraction, IntoImage, IntoText, List, Menu, MenuBar,
+    MenuItem, NumberField, NumberProperty, Page, Pages, Palette, Progress, Radio, Row, Scroll,
+    Segmented, Select, Shortcut, Sidebar, SidebarItem, SidebarSection, Slider, Sort, Spacer,
+    Spinner, Split, Switch, Tab, Table, TableColumn, Tabs, Text, TextArea, TextField, TextProperty,
     Toast, Tree, TreeBranch, TreeItem, Workspace,
 };
 pub use harness::{Harness, ScriptError, Side};

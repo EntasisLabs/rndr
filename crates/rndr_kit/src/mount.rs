@@ -44,6 +44,7 @@ use crate::tree::{Content, Key, Slot as TreeSlot, View};
 
 mod code;
 mod drop_zone;
+mod inspector;
 mod menubar;
 mod palette;
 mod panes;
@@ -132,6 +133,8 @@ pub(crate) enum Route<A> {
         host: Entity,
         step: i32,
     },
+    /// What each property of an inspector sends when committed.
+    Inspector(inspector::Commits<A>),
     /// A colour picker or well.
     Color {
         change: Option<Send<rndr_core::Color, A>>,
@@ -214,6 +217,7 @@ enum Kind {
     DatePicker,
     ColorPicker,
     ColorWell,
+    Inspector,
     Table,
     TableColumn,
     Form,
@@ -534,6 +538,9 @@ impl<A: Clone + 'static> Tree<A> {
             Element::DatePicker(date) => self.date_picker(world, parent, old, date, path),
             Element::ColorPicker(picker) => self.color_picker(world, parent, id, picker, path),
             Element::ColorWell(well) => self.color_well(world, parent, id, well, path),
+            Element::Inspector(ins) => self.inspector(world, parent, old, id, ins, path),
+            // Groups and properties go in an inspector, which mounts them.
+            Element::Group(_) | Element::Property(_) => Err(UiError::InvalidProps),
             // These show their own labels, but a segmented control; only the
             // note is added.
             Element::Checkbox(check) => {
@@ -2454,6 +2461,8 @@ fn kind<A>(element: &Element<A>) -> Kind {
         Element::DatePicker(_) => Kind::DatePicker,
         Element::ColorPicker(_) => Kind::ColorPicker,
         Element::ColorWell(_) => Kind::ColorWell,
+        Element::Inspector(_) => Kind::Inspector,
+        Element::Group(_) | Element::Property(_) => Kind::Column,
         Element::Document(_) => Kind::Column,
         Element::Table(_) => Kind::Table,
         Element::TableColumn(_) => Kind::TableColumn,
