@@ -42,7 +42,9 @@ use crate::keys::Wanted;
 use crate::style::Style;
 use crate::tree::{Content, Key, Slot as TreeSlot, View};
 
+mod accordion;
 mod code;
+mod composer;
 mod conversation;
 mod drop_zone;
 mod inspector;
@@ -90,6 +92,10 @@ pub(crate) enum Route<A> {
         ids: Vec<TabId>,
         shown: usize,
     },
+    /// An accordion: what each section's header sends.
+    Accordion(accordion::Toggles<A>),
+    /// A composer: what hears a sent draft.
+    Composer(Send<String, A>),
     /// A split's sash, and the share the view asked for, which is not sent
     /// back to it.
     Resize {
@@ -256,6 +262,8 @@ enum Kind {
     TextArea,
     Tabs,
     Tab,
+    Accordion,
+    Composer,
     Dialog,
     Toast,
     Menu,
@@ -618,6 +626,10 @@ impl<A: Clone + 'static> Tree<A> {
             Element::Tabs(tabs) => self.tabs(world, parent, id, &mut slots, tabs, path),
             // A tab means something only among tabs.
             Element::Tab(_) => Err(UiError::InvalidProps),
+            Element::Accordion(acc) => self.accordion(world, parent, id, &mut slots, acc, path),
+            // A section means something only in an accordion.
+            Element::AccordionSection(_) => Err(UiError::InvalidProps),
+            Element::Composer(composer) => self.composer(world, parent, id, composer, path),
             Element::Dialog(dialog) => self.dialog(world, parent, old, &mut slots, dialog, path),
             Element::Toast(toast) => self.toast(world, parent, id, toast, path),
             Element::Menu(menu) => self.menu(world, parent, id, menu, path),
@@ -2461,6 +2473,9 @@ fn kind<A>(element: &Element<A>) -> Kind {
         Element::TextArea(_) => Kind::TextArea,
         Element::Tabs(_) => Kind::Tabs,
         Element::Tab(_) => Kind::Tab,
+        Element::Accordion(_) => Kind::Accordion,
+        Element::AccordionSection(_) => Kind::Column,
+        Element::Composer(_) => Kind::Composer,
         Element::Dialog(_) => Kind::Dialog,
         Element::Toast(_) => Kind::Toast,
         Element::Menu(_) => Kind::Menu,

@@ -51,6 +51,10 @@ name = "account"
 required-features = ["desktop"]
 
 [[example]]
+name = "faq"
+required-features = ["desktop"]
+
+[[example]]
 name = "signup"
 required-features = ["desktop"]
 

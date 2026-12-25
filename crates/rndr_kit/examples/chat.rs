@@ -1,7 +1,8 @@
 //! A group chat: who is here as avatars, the conversation between them, and
-//! a field to write in. Messages one person sends close together form a
-//! run, each new day gets a heading, and the thread stays at the newest
-//! message. Run with `--help` to drive it without a window.
+//! a composer to write in, which Enter or its send button sends. Messages
+//! one person sends close together form a run, each new day gets a
+//! heading, and the thread stays at the newest message. Run with `--help`
+//! to drive it without a window.
 use rndr_kit::{view, AvatarStatus, Cx, Shell, UiConsumer, View};
 
 struct Said {
@@ -87,7 +88,7 @@ impl UiConsumer for Chat {
                 padding: 12,
                 align: Center,
                 me: Avatar("Ada", size = 28),
-                draft: TextField(
+                draft: Composer(
                     "Message",
                     value = &self.draft,
                     placeholder = "Write to the room",

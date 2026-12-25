@@ -13,7 +13,9 @@ use rndr_ui::Typography;
 use crate::style::{IntoStyle, Style};
 use crate::tree::{Content, FromKey, IntoKey, IntoView, Key, Rows, Slot, View};
 
+mod accordion;
 mod code;
+mod composer;
 mod conversation;
 mod drop_zone;
 mod inspector;
@@ -24,7 +26,9 @@ mod tree_view;
 mod workspace;
 mod zoom;
 
+pub use accordion::{Accordion, AccordionSection};
 pub use code::{CodeEditor, Diff};
+pub use composer::Composer;
 pub use conversation::{Avatar, Avatars, Conversation, Message};
 pub use drop_zone::DropZone;
 pub use inspector::{BoolProperty, ChoiceProperty, Group, Inspector, NumberProperty, TextProperty};
@@ -61,6 +65,9 @@ pub(crate) enum Element<Action> {
     TextArea(TextArea<Action>),
     Tabs(TabsNode<Action>),
     Tab(TabBody<Action>),
+    Accordion(Accordion<Action>),
+    AccordionSection(AccordionSection<Action>),
+    Composer(Composer<Action>),
     Dialog(Dialog<Action>),
     Toast(Toast<Action>),
     Pages(Pages<Action>),
@@ -106,6 +113,8 @@ impl<Action> Element<Action> {
             Self::List(l) => Some(&l.slots),
             Self::Tabs(t) => Some(&t.slots),
             Self::Tab(t) => Some(&t.stack.slots),
+            Self::Accordion(a) => Some(&a.slots),
+            Self::AccordionSection(s) => Some(&s.stack.slots),
             Self::Dialog(d) => Some(&d.stack.slots),
             Self::Menu(m) => Some(&m.slots),
             Self::ContextMenu(m) => Some(&m.slots),

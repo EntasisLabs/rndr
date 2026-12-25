@@ -384,6 +384,25 @@ fn every_prop() -> View<Act> {
                 b: Text("b"),
             },
         },
+        faq: Accordion {
+            single: true,
+            ship: AccordionSection {
+                title: "Ship",
+                open: true,
+                on_toggle: Flag,
+                gap: 2,
+                padding: 3,
+                a: Text("a"),
+            },
+        },
+        write: Composer(
+            "Message",
+            value = "v",
+            placeholder = "p",
+            enabled = false,
+            on_change = Say,
+            on_submit = Say,
+        ),
         ask: Dialog {
             title: "Sure?",
             on_close: Pick(9),
@@ -672,6 +691,10 @@ fill=Raised color=Text size=13 radius=6 inset=4 opacity=0.5
       a: Text \"a\"
     two: Tab \"Two\"
       b: Text \"b\"
+  faq: Accordion [single]
+    ship: AccordionSection \"Ship\" [open] [on_toggle] gap=2 padding=3
+      a: Text \"a\"
+  write: Composer \"Message\" value=\"v\" placeholder=\"p\" [disabled] [on_change] [on_submit]
   ask: Dialog \"Sure?\" gap=4 [on_close]
     ok: Text \"ok\"
   count: NumberField \"c\" value=2 range=1..=9 step=2 [on_change]
