@@ -191,6 +191,8 @@ where
     remember_branches(world, &mut surface.tree);
     actions.extend(surface.tree.file_drags(world));
     actions.extend(surface.tree.workspace_events(world));
+    actions.extend(surface.tree.code_changes(world));
+    surface.tree.diff_keys(world);
     actions.extend(self::actions(world, &surface.tree, &mut forms));
     if !actions.is_empty() {
         let mut cx = Cx::new();

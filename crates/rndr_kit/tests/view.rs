@@ -473,6 +473,22 @@ fn every_prop() -> View<Act> {
                 open: MenuItem("Open", keys = "Mod+O", on_pick = Go),
             },
         },
+        code: CodeEditor(
+            "Code",
+            value = "fn x() {{}}",
+            readonly = true,
+            gutter = false,
+            width = 200,
+            height = 100,
+            on_change = Say,
+        ),
+        changes: Diff(
+            "Changes",
+            before = "a\nb",
+            after = "a\nc\nd",
+            context = 2,
+            empty = "Same",
+        ),
         docs: Workspace {
             label: "Docs",
             selected: Some(1u32),
@@ -601,6 +617,8 @@ fill=Raised color=Text size=13 radius=6 inset=4 opacity=0.5
   bar: MenuBar
     file: Menu \"File\"
       open: MenuItem \"Open\" keys=\"Mod+O\" [on_pick]
+  code: CodeEditor \"Code\" value=\"fn x() {}\" width=Px(200.0) height=Px(100.0) [readonly] gutter=false [on_change]
+  changes: Diff \"Changes\" context=2 before=2L after=3L
   docs: Workspace \"Docs\" selected=1 [on_select] [on_close]
     readme: Document \"Readme\" icon=File [dirty] gap=2 padding=4
       a: Text \"a\"
