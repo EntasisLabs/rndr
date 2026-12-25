@@ -1,5 +1,7 @@
 //! A file browser: the folder it is run in as a tree, and the files opened
 //! from it beside it, as tabs that can be dragged into panes side by side.
+//! Each opens in a code editor; once edited, the changes show under it.
+//! Nothing is written back to disk.
 //!
 //! ```text
 //! cargo run -p rndr_kit --example files                  # this folder
@@ -29,11 +31,20 @@ struct Entry {
     kids: Vec<usize>,
 }
 
+/// A file opened from the tree: what it held, and what it holds now.
+struct Open {
+    entry: usize,
+    original: String,
+    text: String,
+    /// Whether it is small text that can be edited.
+    editable: bool,
+}
+
 struct Files {
     entries: Vec<Entry>,
     shown: usize,
     /// Files opened, in the order they were.
-    open: Vec<usize>,
+    open: Vec<Open>,
     /// The open file in front.
     front: Option<usize>,
     share: f64,
@@ -45,6 +56,7 @@ enum Act {
     Open(usize),
     Front(usize),
     Close(usize),
+    Edit(usize, String),
     Resize(f64),
 }
 
@@ -72,15 +84,27 @@ impl UiConsumer for Files {
         match action {
             Act::Show(i) => self.shown = i,
             Act::Open(i) if !self.entries[i].dir => {
-                if !self.open.contains(&i) {
-                    self.open.push(i);
+                if !self.open.iter().any(|open| open.entry == i) {
+                    let (text, editable) = preview(&self.entries[i]);
+                    let original = text.clone();
+                    self.open.push(Open {
+                        entry: i,
+                        original,
+                        text,
+                        editable,
+                    });
                 }
                 self.front = Some(i);
             }
             Act::Open(_) => {}
             Act::Front(i) => self.front = Some(i),
+            Act::Edit(i, text) => {
+                if let Some(open) = self.open.iter_mut().find(|open| open.entry == i) {
+                    open.text = text;
+                }
+            }
             Act::Close(i) => {
-                self.open.retain(|&open| open != i);
+                self.open.retain(|open| open.entry != i);
                 if self.front == Some(i) {
                     self.front = None;
                 }
@@ -147,15 +171,20 @@ impl Files {
                 selected: self.front,
                 on_select: Front,
                 on_close: Close,
-                rows: for &i in &self.open {
+                rows: for file in &self.open {
                     Document {
-                        key: i,
-                        label: self.entries[i].name.as_str(),
+                        key: file.entry,
+                        label: self.entries[file.entry].name.as_str(),
                         icon: File,
-                        preview: Scroll {
-                            height: Fill,
-                            padding: 12,
-                            text: Text(preview(&self.entries[i]), role = Code),
+                        dirty: file.text != file.original,
+                        code: CodeEditor(
+                            self.entries[file.entry].name.as_str(),
+                            value = &file.text,
+                            readonly = !file.editable,
+                            on_change = Edit(file.entry),
+                        ),
+                        changes: if file.text != file.original {
+                            Diff("Changes", before = &file.original, after = &file.text)
                         },
                     }
                 },
@@ -164,18 +193,15 @@ impl Files {
     }
 }
 
-/// The start of a small text file, or why there is none.
-fn preview(entry: &Entry) -> String {
-    if entry.dir {
-        return "Press Enter on a file to open it.".into();
-    }
+/// A small text file, and whether it can be edited; or why there is none.
+fn preview(entry: &Entry) -> (String, bool) {
     if entry.size > PREVIEW {
-        return "Too big to show.".into();
+        return ("Too big to show.".into(), false);
     }
     match fs::read(&entry.path).map(String::from_utf8) {
-        Ok(Ok(text)) => text.lines().take(200).collect::<Vec<_>>().join("\n"),
-        Ok(Err(_)) => "Not text.".into(),
-        Err(error) => format!("Can't read it: {error}"),
+        Ok(Ok(text)) => (text, true),
+        Ok(Err(_)) => ("Not text.".into(), false),
+        Err(error) => (format!("Can't read it: {error}"), false),
     }
 }
 

@@ -42,6 +42,7 @@ use crate::keys::Wanted;
 use crate::style::Style;
 use crate::tree::{Content, Key, Slot as TreeSlot, View};
 
+mod code;
 mod drop_zone;
 mod menubar;
 mod palette;
@@ -113,6 +114,13 @@ pub(crate) enum Route<A> {
     Drop(drop_zone::DropRoute<A>),
     /// Documents in tabbed panes.
     Workspace(workspace::WorkspaceRoute<A>),
+    /// A source editor, and what hears its text.
+    Code {
+        doc: rndr_core::editing::DocumentId,
+        send: Option<Send<String, A>>,
+    },
+    /// A diff, which moves between its changes by keyboard.
+    Diff,
 }
 
 /// A widget that could not be mounted, and why.
@@ -185,6 +193,8 @@ pub(crate) struct Tree<A> {
 enum Kind {
     DropZone,
     Workspace,
+    CodeEditor,
+    Diff,
     Table,
     TableColumn,
     Form,
@@ -500,6 +510,8 @@ impl<A: Clone + 'static> Tree<A> {
             Element::Workspace(ws) => self.workspace(world, parent, old, id, &mut slots, ws, path),
             // A document goes in a workspace, which mounts it as a column.
             Element::Document(_) => Err(UiError::InvalidProps),
+            Element::CodeEditor(code) => self.code_editor(world, parent, old, id, code),
+            Element::Diff(diff) => self.diff(world, parent, old, id, diff),
             // These show their own labels, but a segmented control; only the
             // note is added.
             Element::Checkbox(check) => {
@@ -2415,6 +2427,8 @@ fn kind<A>(element: &Element<A>) -> Kind {
         Element::Form(_) => Kind::Form,
         Element::DropZone(_) => Kind::DropZone,
         Element::Workspace(_) => Kind::Workspace,
+        Element::CodeEditor(_) => Kind::CodeEditor,
+        Element::Diff(_) => Kind::Diff,
         Element::Document(_) => Kind::Column,
         Element::Table(_) => Kind::Table,
         Element::TableColumn(_) => Kind::TableColumn,
@@ -2452,6 +2466,11 @@ fn retire(world: &mut World, node: Node) {
     for_palettes(&node, &mut |entity| drop_palette(world, entity));
     if node.kind == Kind::Shortcut || node.kind == Kind::Palette {
         rndr_core::despawn(world, node.entity);
+        return;
+    }
+    if node.kind == Kind::CodeEditor {
+        // Its document closes with it; nothing fades.
+        code::drop_editor(world, node.entity);
         return;
     }
     if node.kind == Kind::ContextMenu {

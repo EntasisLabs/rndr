@@ -421,6 +421,36 @@ pub const ELEMENTS: &[Element] = &[
         holds: Holds::Any,
     },
     Element {
+        name: "CodeEditor",
+        first: Some("label"),
+        props: &[
+            ("value", Kind::Text),
+            ("readonly", Kind::Plain),
+            ("gutter", Kind::Plain),
+            ("width", Kind::Size),
+            ("height", Kind::Size),
+            ("on_change", Kind::Send),
+        ],
+        sends: true,
+        bare: false,
+        infer: false,
+        holds: Holds::Any,
+    },
+    Element {
+        name: "Diff",
+        first: Some("label"),
+        props: &[
+            ("before", Kind::Text),
+            ("after", Kind::Text),
+            ("context", Kind::Number),
+            ("empty", Kind::Text),
+        ],
+        sends: false,
+        bare: false,
+        infer: false,
+        holds: Holds::Any,
+    },
+    Element {
         name: "Workspace",
         first: None,
         props: &[

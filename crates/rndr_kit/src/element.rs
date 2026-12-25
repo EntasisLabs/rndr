@@ -13,12 +13,14 @@ use rndr_ui::Typography;
 use crate::style::{IntoStyle, Style};
 use crate::tree::{Content, FromKey, IntoKey, IntoView, Key, Rows, Slot, View};
 
+mod code;
 mod drop_zone;
 mod sidebar;
 mod split;
 mod tree_view;
 mod workspace;
 
+pub use code::{CodeEditor, Diff};
 pub use drop_zone::DropZone;
 pub(crate) use sidebar::{for_each_item, only_items, SidebarNode};
 pub use sidebar::{Sidebar, SidebarItem, SidebarSection};
@@ -71,6 +73,8 @@ pub(crate) enum Element<Action> {
     DropZone(DropZone<Action>),
     Workspace(Workspace<Action>),
     Document(Document<Action>),
+    CodeEditor(CodeEditor<Action>),
+    Diff(Diff),
 }
 
 impl<Action> Element<Action> {

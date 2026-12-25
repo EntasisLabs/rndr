@@ -329,6 +329,33 @@ impl<Action> View<Action> {
                 number(out, "min", (s.min != 48.0).then_some(s.min));
                 flag(out, "on_resize", s.on_resize.is_some());
             }
+            Element::CodeEditor(c) => {
+                put(
+                    out,
+                    format_args!("CodeEditor {:?} value={:?}", c.label, c.value),
+                );
+                for (name, size) in [("width", c.width), ("height", c.height)] {
+                    if size != Size::Fill {
+                        put(out, format_args!(" {name}={size:?}"));
+                    }
+                }
+                flag(out, "readonly", c.readonly);
+                if !c.gutter {
+                    put(out, format_args!(" gutter=false"));
+                }
+                flag(out, "on_change", c.on_change.is_some());
+            }
+            Element::Diff(d) => {
+                put(
+                    out,
+                    format_args!("Diff {:?} context={}", d.label, d.context),
+                );
+                let count = |t: &str| t.lines().count();
+                put(
+                    out,
+                    format_args!(" before={}L after={}L", count(&d.before), count(&d.after)),
+                );
+            }
             Element::Workspace(w) => {
                 put(out, format_args!("Workspace {:?}", w.label));
                 if let Some(key) = &w.selected {

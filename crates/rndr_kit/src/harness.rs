@@ -684,16 +684,22 @@ where
     /// Focus the field at `path` and type `text` at its caret.
     pub fn type_text(&mut self, path: &str, text: &str) -> Result<(), String> {
         let field = self.find(path)?;
-        if !self.app.world().has::<rndr_core::TextField>(field) {
+        let world = self.app.world();
+        if !world.has::<rndr_core::TextField>(field) && !world.has::<rndr_core::Editor>(field) {
             return Err(format!("`{path}` is not a text field"));
         }
         self.app.world_mut().insert_resource(Focus {
             entity: Some(field),
         });
+        let editor = self.app.world().has::<rndr_core::Editor>(field);
         let keys = text
             .chars()
             .map(|c| KeyEvent::character(c, Modifiers::new()));
         self.keys(keys.collect());
+        // A source editor's document says what changed a frame later.
+        if editor {
+            self.frame();
+        }
         Ok(())
     }
 

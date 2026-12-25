@@ -57,6 +57,7 @@
 #![deny(missing_docs)]
 
 mod appearance;
+mod diff;
 mod effects;
 mod element;
 mod harness;
@@ -74,11 +75,12 @@ mod tree;
 pub use appearance::Appearance;
 pub use effects::{Ask, Cx, Sink, Stopped};
 pub use element::{
-    Button, Checkbox, Column, ContextMenu, Dialog, Divider, Document, DropZone, Form, Image,
-    ImageId, ImageSource, IntoFraction, IntoImage, IntoText, List, Menu, MenuBar, MenuItem,
-    NumberField, Page, Pages, Palette, Progress, Radio, Row, Scroll, Segmented, Select, Shortcut,
-    Sidebar, SidebarItem, SidebarSection, Slider, Sort, Spacer, Spinner, Split, Switch, Tab, Table,
-    TableColumn, Tabs, Text, TextArea, TextField, Toast, Tree, TreeBranch, TreeItem, Workspace,
+    Button, Checkbox, CodeEditor, Column, ContextMenu, Dialog, Diff, Divider, Document, DropZone,
+    Form, Image, ImageId, ImageSource, IntoFraction, IntoImage, IntoText, List, Menu, MenuBar,
+    MenuItem, NumberField, Page, Pages, Palette, Progress, Radio, Row, Scroll, Segmented, Select,
+    Shortcut, Sidebar, SidebarItem, SidebarSection, Slider, Sort, Spacer, Spinner, Split, Switch,
+    Tab, Table, TableColumn, Tabs, Text, TextArea, TextField, Toast, Tree, TreeBranch, TreeItem,
+    Workspace,
 };
 pub use harness::{Harness, ScriptError, Side};
 pub use mount::Problem;

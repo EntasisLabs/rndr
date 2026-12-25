@@ -95,7 +95,7 @@ cargo run -p rndr_kit --example account    # tabs, a growing text area, a number
 cargo run -p rndr_kit --example signup     # a form that checks itself when it is sent
 cargo run -p rndr_kit --example people     # a table the app sorts
 cargo run -p rndr_kit --example notes      # menus, a command palette, a sidebar beside a split
-cargo run -p rndr_kit --example files      # a folder as a tree, its files in tabbed panes
+cargo run -p rndr_kit --example files      # a folder as a tree; its files in tabbed editors, with diffs
 cargo run -p rndr_kit --features tokio --example ticker  # live prices over tokio::net
 ```
 
@@ -156,6 +156,8 @@ thing.
 | `Button` | label | `enabled`, `on_press`, `tooltip`, `keys`, `variant` |
 | `TextField` | label | `value`, `placeholder`, `error`, `help`, `on_change`, `on_submit` |
 | `TextArea` | label | `value`, `placeholder`, `min_lines`, `max_lines`, `error`, `help`, `on_change` |
+| `CodeEditor` | label | `value`, `readonly`, `gutter`, `width`, `height`, `on_change` |
+| `Diff` | label | `before`, `after`, `context`, `empty` |
 | `Table` / `TableColumn` | — / label | `label`, `empty`, `height`, `selected`, `sort`, `on_select`, `on_activate`, `on_sort`; `TableColumn`s, then `rows: for .. { Row { key: .., column: .. } }` / `width`, `align`, `sortable` |
 | `Form` | — | `submit`, `on_submit`, and what a `Column` takes; children |
 | `DropZone` | — | `accepts`, `on_drop`, `on_hover`, and what a `Column` takes; children |
@@ -576,6 +578,38 @@ Workspace {
   the focused one, and `ui.split("docs/rows/2", Side::Right, "docs/rows/1")`
   drags one onto another's pane. Scripts write
   `drag PATH left|right|above|below PATH`.
+
+## Code
+
+A `CodeEditor` edits source text in a monospaced face with line numbers. A
+`Diff` compares two versions of a text line by line.
+
+```rust,ignore
+Column {
+    code: CodeEditor("main.rs", value = &file.text, on_change = Edit(file.id)),
+    changes: if file.text != file.saved {
+        Diff("Changes", before = &file.saved, after = &file.text, context = 3)
+    },
+}
+```
+
+- The editor keeps its own undo history (Mod+Z, Mod+Shift+Z), selection and
+  scroll while the view changes around it. `on_change` hears the whole text
+  after each edit, undo or redo; giving it back as `value` changes nothing.
+  A new `value` replaces the text and starts the history afresh.
+- `readonly` lets the text be selected and copied but not changed, and
+  `gutter = false` hides the line numbers. It fills the space it is given.
+- The diff shows removed lines in the danger colour and added ones in the
+  success colour, each numbered as it was and as it is, with `context`
+  unchanged lines (3 unless set) around each run of changes, under a
+  `@@ -1,3 +1,4 @@` heading. Alt+Down and Alt+Up, with focus in it, go to
+  the next and previous run. Only the lines in view are drawn, and the diff
+  is worked out again only when one of its texts changes.
+- The diff is Myers' algorithm. Past a thousand differences it stops
+  searching and shows the rest of the middle as removed, then added.
+- In tests, `ui.type_text("code", "fn")` types where the caret is, at the
+  end of the text to begin with, and `ui.key("Mod+Z")` undoes. The editor
+  says what changed a frame after the keys, and the harness waits for it.
 
 ## File drops
 
