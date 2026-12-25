@@ -423,3 +423,67 @@ fn dragging_makes_moves_and_resizes_events() {
     HourGrid::mount(sim.world(), host, UiId(1), props, &list).unwrap();
     assert!(drag(&mut sim, [x, y(661.)], [x, y(715.)], false).is_empty());
 }
+
+#[test]
+fn events_keep_their_bars_when_others_come_and_go() {
+    let (mut sim, host) = setup();
+    // The button that picks event `id`, found by walking the calendar.
+    fn pick_of(sim: &Sim, root: Entity, id: u64) -> Option<Entity> {
+        let world = sim.app.world();
+        let mut stack = vec![root];
+        while let Some(e) = stack.pop() {
+            if world.has::<Button>(e) && world.has::<Focusable>(e) {
+                let named = world.get::<Semantics>(e).and_then(|s| s.name.clone());
+                if named.is_some_and(|n| n.starts_with(&format!("Event {id},"))) {
+                    return Some(e);
+                }
+            }
+            stack.extend(children_of(world, e));
+        }
+        None
+    }
+    let one = event(1, date(12, 9), date(12, 9), "09:00");
+    let list = [one.clone()];
+    let month = MonthView::mount(sim.world(), host, UiId(1), props(), &list).unwrap();
+    for _ in 0..3 {
+        sim.update();
+    }
+    let bar = pick_of(&sim, month.root, 1).unwrap();
+    assert_eq!(month.event(sim.app.world(), 1).unwrap(), Some(bar));
+    // Another event takes its row, and it moves a day.
+    let moved = CalendarItem {
+        first: date(12, 10),
+        last: date(12, 10),
+        ..one.clone()
+    };
+    let list = [event(2, date(12, 7), date(12, 12), ""), moved];
+    MonthView::mount(sim.world(), host, UiId(1), props(), &list).unwrap();
+    sim.update();
+    assert_eq!(pick_of(&sim, month.root, 1), Some(bar));
+    assert!(pick_of(&sim, month.root, 2).is_some());
+    MonthView::mount(sim.world(), host, UiId(1), props(), &list[..1]).unwrap();
+    sim.update();
+    assert!(!sim.app.world().is_alive(bar));
+    month.destroy(sim.world()).unwrap();
+
+    let grid = HourGrid::mount(
+        sim.world(),
+        host,
+        UiId(2),
+        hours(date(12, 6), 7),
+        std::slice::from_ref(&one),
+    );
+    let grid = grid.unwrap();
+    sim.update();
+    let block = pick_of(&sim, grid.root, 1).unwrap();
+    let later = CalendarItem {
+        minutes: Some([600, 690]),
+        ..one.clone()
+    };
+    let list = [event(3, date(12, 9), date(12, 9), "09:00"), later];
+    HourGrid::mount(sim.world(), host, UiId(2), hours(date(12, 6), 7), &list).unwrap();
+    sim.update();
+    assert_eq!(pick_of(&sim, grid.root, 1), Some(block));
+    assert_eq!(grid.event(sim.app.world(), 1).unwrap(), Some(block));
+    assert_eq!(grid.event(sim.app.world(), 9).unwrap(), None);
+}

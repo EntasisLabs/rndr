@@ -71,6 +71,10 @@ name = "planner"
 required-features = ["desktop"]
 
 [[example]]
+name = "calendar"
+required-features = ["desktop"]
+
+[[example]]
 name = "chat"
 required-features = ["desktop"]
 

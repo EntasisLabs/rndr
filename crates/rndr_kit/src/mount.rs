@@ -42,6 +42,7 @@ use crate::keys::Wanted;
 use crate::style::Style;
 use crate::tree::{Content, Key, Slot as TreeSlot, View};
 
+mod calendar;
 mod code;
 mod conversation;
 mod drop_zone;
@@ -54,6 +55,7 @@ mod tree_view;
 mod workspace;
 mod zoom;
 
+pub(crate) use calendar::{dragged as calendar_dragged, picked as calendar_picked};
 pub(crate) use menubar::AppItem;
 pub(crate) use tree_view::{node_id, TreeRoute};
 
@@ -135,6 +137,14 @@ pub(crate) enum Route<A> {
         host: Entity,
         step: i32,
     },
+    /// A month view or hour grid, and what hears its picks and drags.
+    Calendar(calendar::CalendarRoute<A>),
+    /// A calendar's button to the dates before (-1), after (1), or today (0).
+    CalendarNav {
+        host: Entity,
+        step: i32,
+        send: Option<Send<rndr_ui::CalendarDate, A>>,
+    },
     /// What each property of an inspector sends when committed.
     Inspector(inspector::Commits<A>),
     /// An image viewer, and what hears where it looks.
@@ -166,6 +176,9 @@ pub(crate) struct Tree<A> {
     paths: HashMap<String, Entity>,
     /// The part of a composite node that a path names, by the node's entity.
     targets: HashMap<Entity, Entity>,
+    /// Calendar events by path: their calendar and id, as their bars are
+    /// built after the calendar is mounted.
+    calendar_events: HashMap<String, (calendar::CalendarHandle, u64)>,
     pub problems: Vec<Problem>,
     mounted_once: bool,
     /// Tooltips on screen, by the entity they describe.
@@ -222,6 +235,8 @@ enum Kind {
     CodeEditor,
     Diff,
     DatePicker,
+    MonthView,
+    HourGrid,
     ColorPicker,
     ColorWell,
     Inspector,
@@ -297,6 +312,7 @@ impl<A> Tree<A> {
             routes: HashMap::new(),
             paths: HashMap::new(),
             targets: HashMap::new(),
+            calendar_events: HashMap::new(),
             problems: Vec::new(),
             mounted_once: false,
             tips: HashMap::new(),
@@ -347,6 +363,17 @@ impl<A> Tree<A> {
     pub fn entity(&self, path: &str) -> Option<Entity> {
         self.paths.get(path).copied()
     }
+
+    /// The bar of the calendar event at `path`, once it is laid out.
+    pub fn calendar_event(&self, world: &World, path: &str) -> Option<Entity> {
+        let (handle, id) = self.calendar_events.get(path)?;
+        handle.event(world, *id)
+    }
+
+    /// The paths of calendar events in view.
+    pub fn calendar_paths(&self) -> impl Iterator<Item = &str> {
+        self.calendar_events.keys().map(String::as_str)
+    }
 }
 
 impl<A: Clone + 'static> Tree<A> {
@@ -356,6 +383,7 @@ impl<A: Clone + 'static> Tree<A> {
         self.submits.clear();
         self.form_errors.clear();
         self.paths.clear();
+        self.calendar_events.clear();
         self.problems.clear();
         self.app_items.clear();
         self.app_bar = false;
@@ -493,6 +521,7 @@ impl<A: Clone + 'static> Tree<A> {
         }
         self.routes.clear();
         self.paths.clear();
+        self.calendar_events.clear();
     }
 
     fn node(
@@ -547,6 +576,10 @@ impl<A: Clone + 'static> Tree<A> {
             Element::CodeEditor(code) => self.code_editor(world, parent, old, id, code),
             Element::Diff(diff) => self.diff(world, parent, old, id, diff),
             Element::DatePicker(date) => self.date_picker(world, parent, old, date, path),
+            Element::MonthView(month) => self.month_view(world, parent, old, month, path),
+            Element::HourGrid(grid) => self.hour_grid(world, parent, old, grid, path),
+            // An event goes in a calendar, which mounts it.
+            Element::CalendarEvent(_) => Err(UiError::InvalidProps),
             Element::ColorPicker(picker) => self.color_picker(world, parent, id, picker, path),
             Element::ColorWell(well) => self.color_well(world, parent, id, well, path),
             Element::Inspector(ins) => self.inspector(world, parent, old, id, ins, path),
@@ -2478,6 +2511,9 @@ fn kind<A>(element: &Element<A>) -> Kind {
         Element::CodeEditor(_) => Kind::CodeEditor,
         Element::Diff(_) => Kind::Diff,
         Element::DatePicker(_) => Kind::DatePicker,
+        Element::MonthView(_) => Kind::MonthView,
+        Element::HourGrid(_) => Kind::HourGrid,
+        Element::CalendarEvent(_) => Kind::Column,
         Element::ColorPicker(_) => Kind::ColorPicker,
         Element::ColorWell(_) => Kind::ColorWell,
         Element::Inspector(_) => Kind::Inspector,

@@ -126,6 +126,7 @@ pub fn entity<C: UiConsumer + 'static>(world: &World, path: &str) -> Option<Enti
     surface
         .tree
         .entity(path)
+        .or_else(|| surface.tree.calendar_event(world, path))
         .or_else(|| crate::list::entity::<C::Action>(world, path))
 }
 
@@ -156,6 +157,7 @@ pub(crate) fn paths<C: UiConsumer + 'static>(world: &World) -> Vec<String> {
         return Vec::new();
     };
     let mut paths: Vec<String> = surface.tree.paths().map(str::to_owned).collect();
+    paths.extend(surface.tree.calendar_paths().map(str::to_owned));
     paths.extend(crate::list::paths::<C::Action>(world));
     paths.sort();
     paths
@@ -194,6 +196,7 @@ where
     actions.extend(surface.tree.code_changes(world));
     surface.tree.diff_keys(world);
     surface.tree.date_nav(world);
+    actions.extend(surface.tree.calendar_nav(world));
     actions.extend(self::actions(world, &surface.tree, &mut forms));
     if !actions.is_empty() {
         let mut cx = Cx::new();
@@ -405,6 +408,16 @@ fn actions<A: Clone + 'static>(
             }
         }
     }
+    for event in events::<rndr_ui::CalendarPicked>(world) {
+        if let Some(Route::Calendar(route)) = routes.get(&event.control) {
+            actions.extend(crate::mount::calendar_picked(world, route, event.pick));
+        }
+    }
+    for event in events::<rndr_ui::CalendarDragged>(world) {
+        if let Some(Route::Calendar(route)) = routes.get(&event.control) {
+            actions.extend(crate::mount::calendar_dragged(route, event));
+        }
+    }
     for event in events::<rndr_ui::data::PropertyEvent>(world) {
         use rndr_ui::data::PropertyEventKind;
         let Some(Route::Inspector(commits)) = routes.get(&event.inspector) else {
@@ -589,6 +602,7 @@ where
     let target = surface
         .tree
         .entity(&path)
+        .or_else(|| surface.tree.calendar_event(world, &path))
         .or_else(|| crate::list::entity::<C::Action>(world, &path));
     let error = match target {
         None => UiError::Stale,

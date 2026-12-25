@@ -84,6 +84,7 @@ pub use element::{
     TableColumn, Tabs, Text, TextArea, TextField, TextProperty, Toast, Tree, TreeBranch, TreeItem,
     Workspace,
 };
+pub use element::{CalendarEvent, CalendarSlot, CalendarSpan, EventMove, HourGrid, MonthView};
 pub use harness::{Harness, ScriptError, Side};
 pub use mount::Problem;
 pub use reorder::{Move, Place, TreeMove};

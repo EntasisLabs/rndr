@@ -13,6 +13,7 @@ use rndr_ui::Typography;
 use crate::style::{IntoStyle, Style};
 use crate::tree::{Content, FromKey, IntoKey, IntoView, Key, Rows, Slot, View};
 
+pub(crate) mod calendar;
 mod code;
 mod conversation;
 mod drop_zone;
@@ -24,6 +25,7 @@ mod tree_view;
 mod workspace;
 mod zoom;
 
+pub use calendar::{CalendarEvent, CalendarSlot, CalendarSpan, EventMove, HourGrid, MonthView};
 pub use code::{CodeEditor, Diff};
 pub use conversation::{Avatar, Avatars, Conversation, Message};
 pub use drop_zone::DropZone;
@@ -87,6 +89,9 @@ pub(crate) enum Element<Action> {
     CodeEditor(CodeEditor<Action>),
     Diff(Diff),
     DatePicker(DatePicker<Action>),
+    MonthView(MonthView<Action>),
+    HourGrid(HourGrid<Action>),
+    CalendarEvent(CalendarEvent),
     ColorPicker(ColorPicker<Action>),
     ColorWell(ColorWell<Action>),
     Inspector(Inspector<Action>),
@@ -113,6 +118,8 @@ impl<Action> Element<Action> {
             Self::Form(f) => Some(&f.stack.slots),
             Self::DropZone(z) => Some(&z.stack.slots),
             Self::Workspace(w) => Some(&w.slots),
+            Self::MonthView(m) => Some(&m.dates.slots),
+            Self::HourGrid(h) => Some(&h.dates.slots),
             Self::Inspector(i) => Some(&i.slots),
             Self::Group(g) => Some(&g.slots),
             Self::Avatars(a) => Some(&a.slots),
