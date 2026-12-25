@@ -390,6 +390,34 @@ impl<Action> View<Action> {
                 flag(out, "on_change", c.on_change.is_some());
                 flag(out, "on_commit", c.on_commit.is_some());
             }
+            Element::Avatar(a) => {
+                put(out, format_args!("Avatar {:?} size={}", a.name, a.size));
+                if let Some(status) = a.status {
+                    put(out, format_args!(" status={status:?}"));
+                }
+                flag(out, "image", a.image.is_some());
+            }
+            Element::Avatars(a) => put(out, format_args!("Avatars max={} size={}", a.max, a.size)),
+            Element::Conversation(c) => {
+                put(out, format_args!("Conversation {:?}", c.label));
+                flag(out, "names", c.names);
+                if c.max_width != 760.0 {
+                    put(out, format_args!(" max_width={}", c.max_width));
+                }
+            }
+            Element::Message(m) => {
+                put(out, format_args!("Message {:?}", m.text));
+                flag(out, "own", m.own);
+                if !m.sender.is_empty() {
+                    put(out, format_args!(" sender={:?}", m.sender));
+                }
+                put(out, format_args!(" at={}", m.at));
+                for (name, text) in [("day", &m.day), ("time", &m.time)] {
+                    if !text.is_empty() {
+                        put(out, format_args!(" {name}={text:?}"));
+                    }
+                }
+            }
             Element::Inspector(i) => {
                 put(out, format_args!("Inspector {:?}", i.label));
                 if let Some(object) = &i.object {

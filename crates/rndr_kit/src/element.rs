@@ -14,6 +14,7 @@ use crate::style::{IntoStyle, Style};
 use crate::tree::{Content, FromKey, IntoKey, IntoView, Key, Rows, Slot, View};
 
 mod code;
+mod conversation;
 mod drop_zone;
 mod inspector;
 mod pickers;
@@ -23,6 +24,7 @@ mod tree_view;
 mod workspace;
 
 pub use code::{CodeEditor, Diff};
+pub use conversation::{Avatar, Avatars, Conversation, Message};
 pub use drop_zone::DropZone;
 pub use inspector::{BoolProperty, ChoiceProperty, Group, Inspector, NumberProperty, TextProperty};
 pub(crate) use inspector::{Prop, PropKind};
@@ -87,6 +89,10 @@ pub(crate) enum Element<Action> {
     Inspector(Inspector<Action>),
     Group(Group<Action>),
     Property(Prop<Action>),
+    Avatar(Avatar),
+    Avatars(Avatars<Action>),
+    Conversation(Conversation<Action>),
+    Message(Message),
 }
 
 impl<Action> Element<Action> {
@@ -105,6 +111,8 @@ impl<Action> Element<Action> {
             Self::Workspace(w) => Some(&w.slots),
             Self::Inspector(i) => Some(&i.slots),
             Self::Group(g) => Some(&g.slots),
+            Self::Avatars(a) => Some(&a.slots),
+            Self::Conversation(c) => Some(&c.slots),
             Self::Document(d) => Some(&d.stack.slots),
             Self::Table(t) => Some(&t.slots),
             Self::Page(p) => Some(&p.stack.slots),
