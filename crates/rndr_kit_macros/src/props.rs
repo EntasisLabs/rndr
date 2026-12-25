@@ -635,6 +635,23 @@ pub const ELEMENTS: &[Element] = &[
         holds: Holds::Any,
     },
     Element {
+        name: "ImageZoom",
+        first: Some("image"),
+        props: &[
+            ("label", Kind::Text),
+            ("size", Kind::Plain),
+            ("view", Kind::Plain),
+            ("max_zoom", Kind::Number),
+            ("radius", Kind::Number),
+            ("on_change", Kind::Send),
+            ("on_commit", Kind::Send),
+        ],
+        sends: true,
+        bare: false,
+        infer: false,
+        holds: Holds::Any,
+    },
+    Element {
         name: "Workspace",
         first: None,
         props: &[

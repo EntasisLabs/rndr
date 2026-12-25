@@ -416,6 +416,19 @@ fn actions<A: Clone + 'static>(
             }
         }
     }
+    for change in events::<rndr_ui::ZoomChanged>(world) {
+        let Some(Route::Zoom {
+            change: each,
+            commit,
+        }) = routes.get(&change.source)
+        else {
+            continue;
+        };
+        actions.extend(each.as_ref().map(|send| send(change.view)));
+        if change.committed {
+            actions.extend(commit.as_ref().map(|send| send(change.view)));
+        }
+    }
     for change in events::<rndr_ui::ColorChanged>(world) {
         let Some(Route::Color {
             change: each,

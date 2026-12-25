@@ -418,6 +418,21 @@ impl<Action> View<Action> {
                     }
                 }
             }
+            Element::ImageZoom(z) => {
+                put(out, format_args!("ImageZoom {:?}", z.label));
+                if let Some([w, h]) = z.size {
+                    put(out, format_args!(" size={w}x{h}"));
+                }
+                let v = z.view;
+                if v != rndr_ui::ZoomPan::FIT {
+                    put(out, format_args!(" zoom={} center={:?}", v.zoom, v.center));
+                }
+                if z.max_zoom != 8.0 {
+                    put(out, format_args!(" max_zoom={}", z.max_zoom));
+                }
+                flag(out, "on_change", z.on_change.is_some());
+                flag(out, "on_commit", z.on_commit.is_some());
+            }
             Element::Inspector(i) => {
                 put(out, format_args!("Inspector {:?}", i.label));
                 if let Some(object) = &i.object {

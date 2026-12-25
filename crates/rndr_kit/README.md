@@ -98,6 +98,7 @@ cargo run -p rndr_kit --example notes      # menus, a command palette, a sidebar
 cargo run -p rndr_kit --example files      # a folder as a tree; its files in tabbed editors, with diffs
 cargo run -p rndr_kit --example planner    # a date picker, and colour wells in a list
 cargo run -p rndr_kit --example chat       # a group conversation, avatars and a field to write in
+cargo run -p rndr_kit --example viewer     # an image to zoom into and pan around
 cargo run -p rndr_kit --features tokio --example ticker  # live prices over tokio::net
 ```
 
@@ -163,6 +164,7 @@ thing.
 | `DatePicker` | label | `selected`, `today`, `marked`, `enabled`, `width`, `on_select` |
 | `ColorPicker` | label | `value`, `swatches`, `on_change`, `on_commit` |
 | `ColorWell` | label | `value`, `swatches`, `on_change`, `on_commit` |
+| `ImageZoom` | image | `label`, `size`, `view`, `max_zoom`, `radius`, `on_change`, `on_commit` |
 | `Avatar` | name | `size`, `image`, `status` |
 | `Avatars { .. }` | — | `max`, `size`; holds `Avatar`s |
 | `Conversation { .. }` | — | `label`, `names`, `max_width`; holds keyed `Message`s |
@@ -695,6 +697,33 @@ Column {
   it.
 - In tests and scripts each message's path, `chat/messages/3`, names its
   bubble.
+
+## Zooming into images
+
+`ImageZoom` shows an image whole and lets the reader look closer. Drag to
+pan, Ctrl/⌘ and the wheel or a pinch to zoom about the pointer, the wheel to
+pan once zoomed in, and a double-click to go between the whole image and
+twice as close. With focus, `+` and `-` zoom, `0` shows it whole, `1` shows
+actual pixels and the arrows pan.
+
+```rust,ignore
+photo: ImageZoom(PHOTO, label = "Dunes", view = self.view, on_change = Look),
+```
+
+- Where it looks is a `ZoomPan`: `zoom` over the whole image and the
+  `center` of the image, `0..=1` across, at the middle of the viewer.
+  `ZoomPan::FIT` is the whole image.
+- `view` moves it when it changes. Giving the same one again leaves the
+  reader's own view alone, so a screen that only wants to hear moves can
+  leave `view` out or keep it as it was.
+- `on_change` hears every move as it happens, which suits a readout;
+  `on_commit` hears finished ones (a drag let go, a wheel tick, a key),
+  which suits saving.
+- The kit reads the size of a PNG or JPEG from its bytes. For an `ImageId`
+  or another format give `size = (width, height)` in pixels, or the viewer
+  reports `InvalidProps`.
+- `max_zoom` (default 8) is the closest it goes. At the whole image the
+  wheel scrolls what it sits in.
 
 ## Properties
 
