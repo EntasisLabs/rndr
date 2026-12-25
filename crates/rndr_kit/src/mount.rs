@@ -52,6 +52,7 @@ mod panes;
 mod pickers;
 mod tree_view;
 mod workspace;
+mod zoom;
 
 pub(crate) use menubar::AppItem;
 pub(crate) use tree_view::{node_id, TreeRoute};
@@ -136,6 +137,11 @@ pub(crate) enum Route<A> {
     },
     /// What each property of an inspector sends when committed.
     Inspector(inspector::Commits<A>),
+    /// An image viewer, and what hears where it looks.
+    Zoom {
+        change: Option<Send<rndr_ui::ZoomPan, A>>,
+        commit: Option<Send<rndr_ui::ZoomPan, A>>,
+    },
     /// A colour picker or well.
     Color {
         change: Option<Send<rndr_core::Color, A>>,
@@ -222,6 +228,7 @@ enum Kind {
     Avatar,
     Avatars,
     Conversation,
+    ImageZoom,
     Table,
     TableColumn,
     Form,
@@ -548,6 +555,7 @@ impl<A: Clone + 'static> Tree<A> {
             Element::Conversation(conv) => self.conversation(world, parent, id, conv, path),
             // A message goes in a conversation, which mounts it.
             Element::Message(_) => Err(UiError::InvalidProps),
+            Element::ImageZoom(zoom) => self.image_zoom(world, parent, id, zoom),
             // Groups and properties go in an inspector, which mounts them.
             Element::Group(_) | Element::Property(_) => Err(UiError::InvalidProps),
             // These show their own labels, but a segmented control; only the
@@ -2477,6 +2485,7 @@ fn kind<A>(element: &Element<A>) -> Kind {
         Element::Avatars(_) => Kind::Avatars,
         Element::Conversation(_) => Kind::Conversation,
         Element::Message(_) => Kind::Column,
+        Element::ImageZoom(_) => Kind::ImageZoom,
         Element::Group(_) | Element::Property(_) => Kind::Column,
         Element::Document(_) => Kind::Column,
         Element::Table(_) => Kind::Table,

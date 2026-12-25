@@ -22,6 +22,7 @@ mod sidebar;
 mod split;
 mod tree_view;
 mod workspace;
+mod zoom;
 
 pub use code::{CodeEditor, Diff};
 pub use conversation::{Avatar, Avatars, Conversation, Message};
@@ -36,6 +37,8 @@ pub use split::Split;
 pub(crate) use tree_view::{for_each_node, only_nodes, Node as TreeNodeRef, TreeNode};
 pub use tree_view::{Tree, TreeBranch, TreeItem};
 pub use workspace::{Document, Workspace};
+pub(crate) use zoom::pixel_size;
+pub use zoom::ImageZoom;
 
 #[derive(Clone)]
 pub(crate) enum Element<Action> {
@@ -93,6 +96,7 @@ pub(crate) enum Element<Action> {
     Avatars(Avatars<Action>),
     Conversation(Conversation<Action>),
     Message(Message),
+    ImageZoom(ImageZoom<Action>),
 }
 
 impl<Action> Element<Action> {

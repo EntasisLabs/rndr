@@ -736,6 +736,7 @@ where
     /// Press a key, such as `enter`, `tab`, `left` or `shift+tab`, where
     /// focus is, and let it go a frame later, as a keyboard does: some
     /// keys, such as space on a check box, act when they are let go.
+    /// `+` joins keys, and a trailing one is the key itself: `+`, `Mod++`.
     pub fn key(&mut self, combo: &str) -> Result<(), String> {
         let platform = rndr_core::platform_of(self.app.world());
         let event = parse_key(combo, platform)?;
@@ -1031,8 +1032,21 @@ fn unquote(text: &str) -> &str {
 /// `mod` is Cmd on macOS and Ctrl elsewhere, as in a shortcut.
 fn parse_key(combo: &str, platform: rndr_core::Platform) -> Result<KeyEvent, String> {
     let mut modifiers = Modifiers::new();
-    let mut parts: Vec<&str> = combo.split('+').map(str::trim).collect();
-    let key = parts.pop().unwrap_or_default();
+    // A trailing `+` is the key itself: `+`, or `Mod++`.
+    let (combo, plus) = match combo.trim().strip_suffix('+') {
+        Some(rest) if rest.is_empty() || rest.ends_with('+') => (rest.trim_end_matches('+'), true),
+        _ => (combo, false),
+    };
+    let mut parts: Vec<&str> = combo
+        .split('+')
+        .map(str::trim)
+        .filter(|p| !p.is_empty() || !plus)
+        .collect();
+    let key = if plus {
+        "+"
+    } else {
+        parts.pop().unwrap_or_default()
+    };
     for part in parts {
         match part.to_ascii_lowercase().as_str() {
             "shift" => modifiers.shift = true,

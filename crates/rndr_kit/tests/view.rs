@@ -274,6 +274,7 @@ enum Act {
     Day(rndr_kit::CalendarDate),
     Tint(rndr_kit::Color),
     Took(Vec<std::path::PathBuf>),
+    Look(rndr_kit::ZoomPan),
 }
 
 /// Uses each prop in the macro's table. If one is missing from the builders
@@ -538,6 +539,19 @@ fn every_prop() -> View<Act> {
                 on_commit = Pick,
             ),
         },
+        zoom: ImageZoom(
+            rndr_kit::ImageId(9),
+            label = "Photo",
+            size = (1200, 800),
+            view = rndr_kit::ZoomPan {
+                zoom: 2.0,
+                center: [0.5, 0.5],
+            },
+            max_zoom = 4,
+            radius = 6,
+            on_change = Look,
+            on_commit = Look,
+        ),
         face: Avatar(
             "Ana",
             size = 24,
@@ -701,6 +715,7 @@ fill=Raised color=Text size=13 radius=6 inset=4 opacity=0.5
       level: NumberProperty \"Level\" value=2 min=1 max=3 [on_commit]
       on: BoolProperty \"On\" [checked] [on_commit]
     pick: ChoiceProperty \"Pick\" options=2 selected=\"Two\" [on_commit]
+  zoom: ImageZoom \"Photo\" size=1200x800 zoom=2 center=[0.5, 0.5] max_zoom=4 [on_change] [on_commit]
   face: Avatar \"Ana\" size=24 status=Busy [image]
   faces: Avatars max=2 size=20
     ana: Avatar \"Ana\" size=32

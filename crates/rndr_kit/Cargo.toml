@@ -75,5 +75,9 @@ name = "chat"
 required-features = ["desktop"]
 
 [[example]]
+name = "viewer"
+required-features = ["desktop"]
+
+[[example]]
 name = "ticker"
 required-features = ["desktop", "tokio"]
