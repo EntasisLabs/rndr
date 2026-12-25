@@ -43,6 +43,7 @@ use crate::style::Style;
 use crate::tree::{Content, Key, Slot as TreeSlot, View};
 
 mod code;
+mod conversation;
 mod drop_zone;
 mod inspector;
 mod menubar;
@@ -218,6 +219,9 @@ enum Kind {
     ColorPicker,
     ColorWell,
     Inspector,
+    Avatar,
+    Avatars,
+    Conversation,
     Table,
     TableColumn,
     Form,
@@ -539,6 +543,11 @@ impl<A: Clone + 'static> Tree<A> {
             Element::ColorPicker(picker) => self.color_picker(world, parent, id, picker, path),
             Element::ColorWell(well) => self.color_well(world, parent, id, well, path),
             Element::Inspector(ins) => self.inspector(world, parent, old, id, ins, path),
+            Element::Avatar(avatar) => self.avatar(world, parent, id, avatar),
+            Element::Avatars(group) => self.avatars(world, parent, id, group),
+            Element::Conversation(conv) => self.conversation(world, parent, id, conv, path),
+            // A message goes in a conversation, which mounts it.
+            Element::Message(_) => Err(UiError::InvalidProps),
             // Groups and properties go in an inspector, which mounts them.
             Element::Group(_) | Element::Property(_) => Err(UiError::InvalidProps),
             // These show their own labels, but a segmented control; only the
@@ -2353,6 +2362,21 @@ pub(crate) struct ImageLoader(pub fn(&mut World, u64, &[u8]));
 #[derive(Default)]
 struct Loaded(HashMap<u64, crate::element::Bytes>);
 
+/// Hand an image's bytes to the shell's loader the first time they are
+/// shown in this world.
+fn load_image(world: &mut World, source: &crate::element::ImageSource) {
+    if let (Some(bytes), Some(load)) = (&source.bytes, world.local::<ImageLoader>().copied()) {
+        if world.local::<Loaded>().is_none() {
+            world.insert_local(Loaded::default());
+        }
+        let loaded = &mut world.local_mut::<Loaded>().expect("inserted above").0;
+        if let std::collections::hash_map::Entry::Vacant(entry) = loaded.entry(source.id) {
+            entry.insert(bytes.clone());
+            (load.0)(world, source.id, bytes.get());
+        }
+    }
+}
+
 fn image_view(
     world: &mut World,
     parent: Entity,
@@ -2363,20 +2387,7 @@ fn image_view(
     if !valid(image.width) || !valid(image.height) || !image.radius.is_finite() {
         return Err(UiError::InvalidProps);
     }
-    let source = image.source;
-    if let (Some(bytes), Some(load)) = (&source.bytes, world.local::<ImageLoader>().copied()) {
-        if world.local::<Loaded>().is_none() {
-            world.insert_local(Loaded::default());
-        }
-        let loaded = &mut world.local_mut::<Loaded>().expect("inserted above").0;
-        let first = !loaded.contains_key(&source.id);
-        if first {
-            loaded.insert(source.id, bytes.clone());
-        }
-        if first {
-            (load.0)(world, source.id, bytes.get());
-        }
-    }
+    load_image(world, &image.source);
     let entity = match old {
         Some(entity) => entity,
         None => {
@@ -2398,7 +2409,7 @@ fn image_view(
     );
     world.insert(
         entity,
-        rndr_core::ImageView::new(source.id).with_radius(image.radius),
+        rndr_core::ImageView::new(image.source.id).with_radius(image.radius),
     );
     match image.label {
         Some(name) => {
@@ -2462,6 +2473,10 @@ fn kind<A>(element: &Element<A>) -> Kind {
         Element::ColorPicker(_) => Kind::ColorPicker,
         Element::ColorWell(_) => Kind::ColorWell,
         Element::Inspector(_) => Kind::Inspector,
+        Element::Avatar(_) => Kind::Avatar,
+        Element::Avatars(_) => Kind::Avatars,
+        Element::Conversation(_) => Kind::Conversation,
+        Element::Message(_) => Kind::Column,
         Element::Group(_) | Element::Property(_) => Kind::Column,
         Element::Document(_) => Kind::Column,
         Element::Table(_) => Kind::Table,

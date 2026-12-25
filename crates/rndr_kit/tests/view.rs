@@ -538,6 +538,30 @@ fn every_prop() -> View<Act> {
                 on_commit = Pick,
             ),
         },
+        face: Avatar(
+            "Ana",
+            size = 24,
+            image = rndr_kit::ImageId(5),
+            status = Busy,
+        ),
+        faces: Avatars {
+            max: 2,
+            size: 20,
+            ana: Avatar("Ana"),
+        },
+        chat: Conversation {
+            label: "Chat",
+            names: true,
+            max_width: 500,
+            hi: Message(
+                "Hi",
+                own = true,
+                sender = "Me",
+                at = 5,
+                day = "Today",
+                time = "9:00",
+            ),
+        },
         docs: Workspace {
             label: "Docs",
             selected: Some(1u32),
@@ -677,6 +701,11 @@ fill=Raised color=Text size=13 radius=6 inset=4 opacity=0.5
       level: NumberProperty \"Level\" value=2 min=1 max=3 [on_commit]
       on: BoolProperty \"On\" [checked] [on_commit]
     pick: ChoiceProperty \"Pick\" options=2 selected=\"Two\" [on_commit]
+  face: Avatar \"Ana\" size=24 status=Busy [image]
+  faces: Avatars max=2 size=20
+    ana: Avatar \"Ana\" size=32
+  chat: Conversation \"Chat\" [names] max_width=500
+    hi: Message \"Hi\" [own] sender=\"Me\" at=5 day=\"Today\" time=\"9:00\"
   docs: Workspace \"Docs\" selected=1 [on_select] [on_close]
     readme: Document \"Readme\" icon=File [dirty] gap=2 padding=4
       a: Text \"a\"

@@ -75,13 +75,13 @@ mod tree;
 pub use appearance::Appearance;
 pub use effects::{Ask, Cx, Sink, Stopped};
 pub use element::{
-    BoolProperty, Button, Checkbox, ChoiceProperty, CodeEditor, ColorPicker, ColorWell, Column,
-    ContextMenu, DatePicker, Dialog, Diff, Divider, Document, DropZone, Form, Group, Image,
-    ImageId, ImageSource, Inspector, IntoFraction, IntoImage, IntoText, List, Menu, MenuBar,
-    MenuItem, NumberField, NumberProperty, Page, Pages, Palette, Progress, Radio, Row, Scroll,
-    Segmented, Select, Shortcut, Sidebar, SidebarItem, SidebarSection, Slider, Sort, Spacer,
-    Spinner, Split, Switch, Tab, Table, TableColumn, Tabs, Text, TextArea, TextField, TextProperty,
-    Toast, Tree, TreeBranch, TreeItem, Workspace,
+    Avatar, Avatars, BoolProperty, Button, Checkbox, ChoiceProperty, CodeEditor, ColorPicker,
+    ColorWell, Column, ContextMenu, Conversation, DatePicker, Dialog, Diff, Divider, Document,
+    DropZone, Form, Group, Image, ImageId, ImageSource, Inspector, IntoFraction, IntoImage,
+    IntoText, List, Menu, MenuBar, MenuItem, Message, NumberField, NumberProperty, Page, Pages,
+    Palette, Progress, Radio, Row, Scroll, Segmented, Select, Shortcut, Sidebar, SidebarItem,
+    SidebarSection, Slider, Sort, Spacer, Spinner, Split, Switch, Tab, Table, TableColumn, Tabs,
+    Text, TextArea, TextField, TextProperty, Toast, Tree, TreeBranch, TreeItem, Workspace,
 };
 pub use harness::{Harness, ScriptError, Side};
 pub use mount::Problem;
@@ -89,8 +89,8 @@ pub use reorder::{Move, Place, TreeMove};
 pub use rndr_core::Color;
 pub use rndr_core::{FileDialog, FileDialogKind, FileFilter, Icon, Items, Justify, Size};
 pub use rndr_kit_macros::view;
-pub use rndr_ui::CalendarDate;
 pub use rndr_ui::{controls::ButtonVariant, Token, Typography};
+pub use rndr_ui::{AvatarStatus, CalendarDate};
 #[cfg(feature = "desktop")]
 pub use shell::{run, Shell};
 pub use style::{IntoStyle, Style};

@@ -97,6 +97,7 @@ cargo run -p rndr_kit --example people     # a table the app sorts, and an inspe
 cargo run -p rndr_kit --example notes      # menus, a command palette, a sidebar beside a split
 cargo run -p rndr_kit --example files      # a folder as a tree; its files in tabbed editors, with diffs
 cargo run -p rndr_kit --example planner    # a date picker, and colour wells in a list
+cargo run -p rndr_kit --example chat       # a group conversation, avatars and a field to write in
 cargo run -p rndr_kit --features tokio --example ticker  # live prices over tokio::net
 ```
 
@@ -162,6 +163,10 @@ thing.
 | `DatePicker` | label | `selected`, `today`, `marked`, `enabled`, `width`, `on_select` |
 | `ColorPicker` | label | `value`, `swatches`, `on_change`, `on_commit` |
 | `ColorWell` | label | `value`, `swatches`, `on_change`, `on_commit` |
+| `Avatar` | name | `size`, `image`, `status` |
+| `Avatars { .. }` | — | `max`, `size`; holds `Avatar`s |
+| `Conversation { .. }` | — | `label`, `names`, `max_width`; holds keyed `Message`s |
+| `Message` | text | `own`, `sender`, `at`, `day`, `time` |
 | `Inspector { .. }` | — | `label`, `object`, `empty`; holds `Group`s and properties |
 | `Group { .. }` | — | `label`; holds properties |
 | `TextProperty` | label | `value`, `max`, and every property's `description`, `error`, `readonly`, `enabled`, `on_commit` |
@@ -654,6 +659,42 @@ Row {
 - In tests and scripts, `date/prev`, `date/next` and `date/day/25` name the
   header buttons and the days of the month shown, `tint/swatch/0` names a
   swatch, and `well/swatch/0` a swatch in a well's popover once it is open.
+
+## People and conversations
+
+An `Avatar` is a person or agent as a circle with their initials, tinted by
+their name so they keep one colour everywhere, with an optional photo and a
+presence dot. `Avatars` overlaps several, with "+N" for the rest. A
+`Conversation` shows `Message`s as bubbles.
+
+```rust,ignore
+Column {
+    here: Avatars { max: 3, people: for p in &room { Avatar(&p.name, key = p.id, status = p.status) } },
+    chat: Conversation {
+        label: "Chat",
+        names: true,
+        messages: for m in &said {
+            Message(&m.text, key = m.id, own = m.mine, sender = &m.who, at = m.at, day = &m.day, time = &m.time)
+        },
+    },
+}
+```
+
+- `status` is an `AvatarStatus`: `Online`, `Away`, `Busy` or `Offline`.
+  Avatars read as their name and presence ("Ada, online"); a group reads as
+  "Ana, Ben and 2 others". `image` takes the same sources as `Image`, and
+  the initials show until it has loaded.
+- Messages go oldest first and need keys that stay with them: a message
+  keeps its bubble while others arrive or older history loads above it.
+- The reader's own messages sit on the right in the accent colour. Messages
+  from one sender less than five minutes apart (`at` is in seconds) form a
+  run with one `time` under it, and a change of `day` starts a heading.
+  `names` shows who is talking above each run from someone else.
+- The thread stays at the newest message until the reader scrolls up, and
+  then offers a way back. It sends nothing: write with a `TextField` under
+  it.
+- In tests and scripts each message's path, `chat/messages/3`, names its
+  bubble.
 
 ## Properties
 
