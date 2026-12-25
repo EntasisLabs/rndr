@@ -74,13 +74,13 @@ mod tree;
 pub use appearance::Appearance;
 pub use effects::{Ask, Cx, Sink, Stopped};
 pub use element::{
-    Button, Checkbox, Column, ContextMenu, Dialog, Divider, DropZone, Form, Image, ImageId,
-    ImageSource, IntoFraction, IntoImage, IntoText, List, Menu, MenuBar, MenuItem, NumberField,
-    Page, Pages, Palette, Progress, Radio, Row, Scroll, Segmented, Select, Shortcut, Sidebar,
-    SidebarItem, SidebarSection, Slider, Sort, Spacer, Spinner, Split, Switch, Tab, Table,
-    TableColumn, Tabs, Text, TextArea, TextField, Toast, Tree, TreeBranch, TreeItem,
+    Button, Checkbox, Column, ContextMenu, Dialog, Divider, Document, DropZone, Form, Image,
+    ImageId, ImageSource, IntoFraction, IntoImage, IntoText, List, Menu, MenuBar, MenuItem,
+    NumberField, Page, Pages, Palette, Progress, Radio, Row, Scroll, Segmented, Select, Shortcut,
+    Sidebar, SidebarItem, SidebarSection, Slider, Sort, Spacer, Spinner, Split, Switch, Tab, Table,
+    TableColumn, Tabs, Text, TextArea, TextField, Toast, Tree, TreeBranch, TreeItem, Workspace,
 };
-pub use harness::{Harness, ScriptError};
+pub use harness::{Harness, ScriptError, Side};
 pub use mount::Problem;
 pub use reorder::{Move, Place, TreeMove};
 pub use rndr_core::{FileDialog, FileDialogKind, FileFilter, Icon, Items, Justify, Size};

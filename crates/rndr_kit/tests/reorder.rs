@@ -254,7 +254,7 @@ fn without_on_move_nothing_drags_and_scripts_say_so() {
     ui.run("expect rows/2 \"Row 2\"").unwrap();
     let error = ui.drag("rows/1", Place::After, "rows/2").unwrap_err();
     assert!(error.contains("no `on_move`"), "{error}");
-    let error = ui.run("drag rows/1 below rows/2").unwrap_err();
+    let error = ui.run("drag rows/1 sideways rows/2").unwrap_err();
     assert!(error.message.contains("before|after|into"), "{error:?}");
 
     let mut ui = chores(false, true);

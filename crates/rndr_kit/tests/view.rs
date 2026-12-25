@@ -473,6 +473,27 @@ fn every_prop() -> View<Act> {
                 open: MenuItem("Open", keys = "Mod+O", on_pick = Go),
             },
         },
+        docs: Workspace {
+            label: "Docs",
+            selected: Some(1u32),
+            on_select: Choose,
+            on_close: Choose,
+            readme: Document {
+                label: "Readme",
+                icon: File,
+                dirty: true,
+                gap: 2,
+                padding: 4,
+                a: Text("a"),
+            },
+            rows: for id in [1u32] {
+                Document {
+                    key: id,
+                    label: "One",
+                    b: Text("b"),
+                }
+            },
+        },
         drop: DropZone {
             accepts: ["png"],
             on_drop: Took,
@@ -580,6 +601,12 @@ fill=Raised color=Text size=13 radius=6 inset=4 opacity=0.5
   bar: MenuBar
     file: Menu \"File\"
       open: MenuItem \"Open\" keys=\"Mod+O\" [on_pick]
+  docs: Workspace \"Docs\" selected=1 [on_select] [on_close]
+    readme: Document \"Readme\" icon=File [dirty] gap=2 padding=4
+      a: Text \"a\"
+    rows:
+      [1] Document \"One\"
+        b: Text \"b\"
   drop: DropZone gap=4 padding=8 align=Center height=Px(80.0) radius=6 accepts=[\"png\"] [on_drop] [on_hover]
     hint: Text \"Drop\"
   outline: Tree \"Outline\" selected=1 [on_select] [on_activate] [on_move]
