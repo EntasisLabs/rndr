@@ -15,6 +15,7 @@ use crate::tree::{Content, FromKey, IntoKey, IntoView, Key, Rows, Slot, View};
 
 mod code;
 mod drop_zone;
+mod inspector;
 mod pickers;
 mod sidebar;
 mod split;
@@ -23,6 +24,8 @@ mod workspace;
 
 pub use code::{CodeEditor, Diff};
 pub use drop_zone::DropZone;
+pub use inspector::{BoolProperty, ChoiceProperty, Group, Inspector, NumberProperty, TextProperty};
+pub(crate) use inspector::{Prop, PropKind};
 pub(crate) use pickers::Colors;
 pub use pickers::{ColorPicker, ColorWell, DatePicker};
 pub(crate) use sidebar::{for_each_item, only_items, SidebarNode};
@@ -81,6 +84,9 @@ pub(crate) enum Element<Action> {
     DatePicker(DatePicker<Action>),
     ColorPicker(ColorPicker<Action>),
     ColorWell(ColorWell<Action>),
+    Inspector(Inspector<Action>),
+    Group(Group<Action>),
+    Property(Prop<Action>),
 }
 
 impl<Action> Element<Action> {
@@ -97,6 +103,8 @@ impl<Action> Element<Action> {
             Self::Form(f) => Some(&f.stack.slots),
             Self::DropZone(z) => Some(&z.stack.slots),
             Self::Workspace(w) => Some(&w.slots),
+            Self::Inspector(i) => Some(&i.slots),
+            Self::Group(g) => Some(&g.slots),
             Self::Document(d) => Some(&d.stack.slots),
             Self::Table(t) => Some(&t.slots),
             Self::Page(p) => Some(&p.stack.slots),

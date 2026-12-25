@@ -405,6 +405,17 @@ fn actions<A: Clone + 'static>(
             }
         }
     }
+    for event in events::<rndr_ui::data::PropertyEvent>(world) {
+        use rndr_ui::data::PropertyEventKind;
+        let Some(Route::Inspector(commits)) = routes.get(&event.inspector) else {
+            continue;
+        };
+        if let PropertyEventKind::CommitRequested { after, .. } = &event.kind {
+            if let Some(send) = commits.get(&event.property.0) {
+                actions.extend(send(after.clone()));
+            }
+        }
+    }
     for change in events::<rndr_ui::ColorChanged>(world) {
         let Some(Route::Color {
             change: each,

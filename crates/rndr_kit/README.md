@@ -93,7 +93,7 @@ cargo run -p rndr_kit --example settings   # switches, slider, select, radios, p
 cargo run -p rndr_kit --example inbox      # 10,000 streamed rows, menus, a page per message
 cargo run -p rndr_kit --example account    # tabs, a growing text area, a number field
 cargo run -p rndr_kit --example signup     # a form that checks itself when it is sent
-cargo run -p rndr_kit --example people     # a table the app sorts
+cargo run -p rndr_kit --example people     # a table the app sorts, and an inspector to edit a row
 cargo run -p rndr_kit --example notes      # menus, a command palette, a sidebar beside a split
 cargo run -p rndr_kit --example files      # a folder as a tree; its files in tabbed editors, with diffs
 cargo run -p rndr_kit --example planner    # a date picker, and colour wells in a list
@@ -162,6 +162,12 @@ thing.
 | `DatePicker` | label | `selected`, `today`, `marked`, `enabled`, `width`, `on_select` |
 | `ColorPicker` | label | `value`, `swatches`, `on_change`, `on_commit` |
 | `ColorWell` | label | `value`, `swatches`, `on_change`, `on_commit` |
+| `Inspector { .. }` | — | `label`, `object`, `empty`; holds `Group`s and properties |
+| `Group { .. }` | — | `label`; holds properties |
+| `TextProperty` | label | `value`, `max`, and every property's `description`, `error`, `readonly`, `enabled`, `on_commit` |
+| `NumberProperty` | label | `value`, `min`, `max`, … |
+| `BoolProperty` | label | `checked`, … |
+| `ChoiceProperty` | label | `options`, `selected`, … |
 | `Table` / `TableColumn` | — / label | `label`, `empty`, `height`, `selected`, `sort`, `on_select`, `on_activate`, `on_sort`; `TableColumn`s, then `rows: for .. { Row { key: .., column: .. } }` / `width`, `align`, `sortable` |
 | `Form` | — | `submit`, `on_submit`, and what a `Column` takes; children |
 | `DropZone` | — | `accepts`, `on_drop`, `on_hover`, and what a `Column` takes; children |
@@ -648,6 +654,42 @@ Row {
 - In tests and scripts, `date/prev`, `date/next` and `date/day/25` name the
   header buttons and the days of the month shown, `tint/swatch/0` names a
   swatch, and `well/swatch/0` a swatch in a well's popover once it is open.
+
+## Properties
+
+An `Inspector` shows an object's properties in groups, each edited as a
+draft the user commits or cancels: the kind of panel beside a canvas or a
+table.
+
+```rust,ignore
+Inspector {
+    label: "Shape",
+    object: shape.id,
+    general: Group {
+        label: "General",
+        title: TextProperty("Title", value = &shape.title, max = 48, on_commit = Title),
+        visible: BoolProperty("Visible", checked = shape.visible, on_commit = Visible),
+    },
+    width: NumberProperty("Width", value = shape.width, min = 0, max = 2000, on_commit = Width),
+}
+```
+
+- Typing, toggling or picking only changes a draft. Enter (in text and
+  numbers) or the property's Commit button sends it to `on_commit`; Escape,
+  Cancel or leaving the property puts back the value the view gave.
+  Nothing changes until the view gives the new value back.
+- A number outside `min`..`max`, or text longer than `max`, can't be
+  committed, and says why under it. `error` is the app's own complaint
+  about the value it gave, and blocks committing until it is `None`.
+- `object` names whose properties they are. When it changes, drafts left on
+  the old object are dropped rather than committed to the new one.
+- Properties outside any `Group` go in one named after the inspector.
+  A `ChoiceProperty` sends back the app's own value, like `Select`.
+- It fills the space it is given, and scrolls.
+- In tests and scripts each property's path names its editor, so
+  `ui.type_text("props/general/title", "x")` types into it and
+  `ui.choose("props/align", "End")` picks; `…/commit` and `…/cancel` name
+  its buttons.
 
 ## File drops
 

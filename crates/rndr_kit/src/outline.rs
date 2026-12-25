@@ -390,6 +390,48 @@ impl<Action> View<Action> {
                 flag(out, "on_change", c.on_change.is_some());
                 flag(out, "on_commit", c.on_commit.is_some());
             }
+            Element::Inspector(i) => {
+                put(out, format_args!("Inspector {:?}", i.label));
+                if let Some(object) = &i.object {
+                    put(out, format_args!(" object={object}"));
+                }
+            }
+            Element::Group(g) => put(out, format_args!("Group {:?}", g.label)),
+            Element::Property(p) => {
+                use crate::element::PropKind;
+                use rndr_ui::data::PropertyValue;
+                let kind = match &p.kind {
+                    PropKind::Text { .. } => "TextProperty",
+                    PropKind::Number { .. } => "NumberProperty",
+                    PropKind::Bool => "BoolProperty",
+                    PropKind::Choice(_) => "ChoiceProperty",
+                };
+                put(out, format_args!("{kind} {:?}", p.label));
+                match (&p.kind, &p.value) {
+                    (_, PropertyValue::Text(t)) => put(out, format_args!(" value={t:?}")),
+                    (_, PropertyValue::Number(n)) => put(out, format_args!(" value={n}")),
+                    (_, PropertyValue::Boolean(b)) => flag(out, "checked", *b),
+                    (PropKind::Choice(labels), PropertyValue::Choice(id)) => {
+                        let label = labels.get((*id as usize).wrapping_sub(1));
+                        put(out, format_args!(" options={}", labels.len()));
+                        if let Some(label) = label {
+                            put(out, format_args!(" selected={label:?}"));
+                        }
+                    }
+                    _ => {}
+                }
+                match &p.kind {
+                    PropKind::Text { max } if *max != 1024 => put(out, format_args!(" max={max}")),
+                    PropKind::Number { min, max } => put(out, format_args!(" min={min} max={max}")),
+                    _ => {}
+                }
+                if let Some(error) = &p.error {
+                    put(out, format_args!(" error={error:?}"));
+                }
+                flag(out, "readonly", p.readonly);
+                flag(out, "disabled", !p.enabled);
+                flag(out, "on_commit", p.on_commit.is_some());
+            }
             Element::Workspace(w) => {
                 put(out, format_args!("Workspace {:?}", w.label));
                 if let Some(key) = &w.selected {

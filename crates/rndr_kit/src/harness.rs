@@ -585,6 +585,26 @@ where
                 c.enabled && c.on_change.is_some(),
                 c.labels.iter().position(|l| l == label),
             ),
+            // An inspector's choice: its options count from 1.
+            Some(Element::Property(p)) => match &p.kind {
+                crate::element::PropKind::Choice(labels) => {
+                    let index = labels.iter().position(|l| l == label);
+                    let Some(index) = index else {
+                        return Err(format!("`{path}` has no option {label:?}"));
+                    };
+                    if !p.enabled || p.readonly {
+                        return Err(format!("`{path}` can't be changed: it is disabled"));
+                    }
+                    if !request_focus(self.app.world_mut(), root) {
+                        return Err(format!("`{path}` can't be opened"));
+                    }
+                    self.keys(vec![KeyEvent::named(NamedKey::Enter, Modifiers::new())]);
+                    let id = OptionId(index as u64 + 1);
+                    let option = SelectionHandle { root }.option(self.app.world(), id);
+                    return self.pick_option(path, label, option);
+                }
+                _ => return Err(format!("`{path}` is not a choice")),
+            },
             Some(Element::Tabs(_)) => {
                 let tab = format!("{path}/{}", self.tab_named(path, label)?);
                 return self.press(&tab);
@@ -633,6 +653,16 @@ where
                 .ok()
                 .flatten(),
         };
+        self.pick_option(path, label, option)
+    }
+
+    /// Press `option`, the one labelled `label` in the choice at `path`.
+    fn pick_option(
+        &mut self,
+        path: &str,
+        label: &str,
+        option: Option<rndr_core::Entity>,
+    ) -> Result<(), String> {
         let option = option.ok_or_else(|| format!("{label:?} in `{path}` is not on screen"))?;
         // A click focuses the option it lands on.
         request_focus(self.app.world_mut(), option);
