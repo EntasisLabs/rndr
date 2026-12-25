@@ -440,7 +440,7 @@ fn every_prop() -> View<Act> {
         line: Divider,
         pic: Image(b"..", width = 20, height = 10, radius = 5, label = "A dot"),
         tag: Badge("New", tone = Success),
-        combo: Keybind("Mod+K"),
+        chord: Keybind("Mod+K"),
         peek: HoverCard {
             label: "More",
             width: 200,
@@ -697,7 +697,7 @@ fill=Raised color=Text size=13 radius=6 inset=4 opacity=0.5
   line: Divider
   pic: Image 20x10 label=\"A dot\" radius=5
   tag: Badge \"New\" tone=Success
-  combo: Keybind \"Mod+K\"
+  chord: Keybind \"Mod+K\"
   peek: HoverCard \"More\" width=200
     target: Text \"Here\"
     card: Text \"There\"
