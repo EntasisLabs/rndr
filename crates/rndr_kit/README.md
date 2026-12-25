@@ -99,6 +99,7 @@ cargo run -p rndr_kit --example files      # a folder as a tree; its files in ta
 cargo run -p rndr_kit --example planner    # a date picker, and colour wells in a list
 cargo run -p rndr_kit --example chat       # a group conversation, avatars and a field to write in
 cargo run -p rndr_kit --example viewer     # an image to zoom into and pan around
+cargo run -p rndr_kit --example badges     # badges on rows, a card on hover or focus, shortcut chips
 cargo run -p rndr_kit --features tokio --example ticker  # live prices over tokio::net
 ```
 
@@ -184,6 +185,9 @@ thing.
 | `Progress` | label | `value` (0 to 1; leave it out for "busy") |
 | `Spinner` | label | `size` |
 | `Image` | image | `width`, `height`, `radius`, `label` |
+| `Badge` | text | `tone` (`Neutral`, `Accent`, `Info`, `Success`, `Warning`, `Danger`) |
+| `Keybind` | keys | — |
+| `HoverCard` | — | `label`, `width`; two children: the target, then the card |
 | `List` | — | `label`, `empty`, `row_height`, `width`, `height`, `selected`, `on_select`, `on_activate`, `on_move`; `rows: for .. { Row { key: .., .. } }` |
 | `Tabs` / `Tab` | — | `label`, `selected`, `enabled`, `on_select` / `label`, `value`, `gap`, `padding` |
 | `Sidebar` / `SidebarSection` | — | `title`, `width`, `selected`, `on_select` / `title`; both hold `SidebarItem`s |
@@ -725,6 +729,44 @@ photo: ImageZoom(PHOTO, label = "Dunes", view = self.view, on_change = Look),
 - `max_zoom` (default 8) is the closest it goes. At the whole image the
   wheel scrolls what it sits in.
 
+## Badges, key chips and hover cards
+
+A `Badge` is a short capsule label, a state or a count, in a `tone`. A
+`Keybind` shows a shortcut as one chip per key. A `HoverCard` tells more
+about what it holds, in a card that floats beside it.
+
+```rust,ignore
+Row {
+    person: HoverCard {
+        label: &p.name,
+        who: Avatar(&p.name, status = p.status),
+        card: Column {
+            name: Text(&p.name, role = Heading),
+            about: Text(&p.about),
+        },
+    },
+    push: Spacer,
+    state: Badge(&p.state, tone = Warning),
+    keys: Keybind("Mod+Shift+D"),
+}
+```
+
+- A badge reads as its text. `tone` is a `BadgeTone`, quiet `Neutral` by
+  default.
+- `Keybind` takes keys written as for `keys` ("Mod+K", a chord such as
+  "Mod+K Mod+S") and shows them as menus and the palette do: `⇧ ⌘ D` on
+  macOS, `Ctrl Shift D` elsewhere. A key alone, such as "Escape", is fine,
+  since it only shows. It presses nothing; a `Shortcut` does that.
+- A `HoverCard` holds two children: the target, which sits in the layout
+  as it would alone, then the card's content. The card opens after the
+  pointer rests on the target, or at once when the target has focus, and
+  goes when both leave, on Escape or on a press elsewhere. A target that
+  takes focus, such as a button, keeps it and its path; any other is made
+  focusable, so the keyboard reaches the card too. The card is for reading;
+  actions go on the target or in a menu.
+- In tests and scripts, `point PATH` rests the pointer on `PATH` and
+  `point away` takes it off; the card's content is at `person/card/..`.
+
 ## Properties
 
 An `Inspector` shows an object's properties in groups, each edited as a
@@ -1105,6 +1147,7 @@ The same commands drive any `Shell` app with `--script FILE`:
 | --- | --- |
 | `press PATH` | Clicks a button, checkbox, switch or sidebar row, or picks a menu item, opening its menus |
 | `rightclick PATH` | Right-clicks, opening the context menu around `PATH` |
+| `point PATH` / `point away` | Rests the pointer on `PATH` without pressing, as for a hover card / takes it off the screen |
 | `drag PATH before\|after\|into PATH` | Drags a list row or tree node onto another, as for `on_move` |
 | `drag PATH left\|right\|above\|below PATH` | Drags a workspace document by its tab onto that edge of another's pane, splitting it |
 | `hover PATH FILE ..` / `hover off` | Drags files from the desktop over `PATH` / away again |

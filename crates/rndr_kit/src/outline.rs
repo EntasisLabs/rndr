@@ -529,6 +529,17 @@ impl<Action> View<Action> {
                 }
                 number(out, "radius", (i.radius != 0.0).then_some(i.radius));
             }
+            Element::Badge(b) => {
+                put(out, format_args!("Badge {:?}", b.text));
+                if b.tone != rndr_ui::BadgeTone::Neutral {
+                    put(out, format_args!(" tone={:?}", b.tone));
+                }
+            }
+            Element::Keybind(k) => put(out, format_args!("Keybind {:?}", k.keys)),
+            Element::HoverCard(h) => {
+                put(out, format_args!("HoverCard {:?}", h.label));
+                number(out, "width", (h.width != 300.0).then_some(h.width));
+            }
             Element::Spacer(size) => {
                 out.push_str("Spacer");
                 number(out, "size", *size);

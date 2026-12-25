@@ -241,6 +241,7 @@ available, but observation still requires an explicit application-session opt-in
 | Declarative date picker beside a day's plans, each with a colour well | `cargo run -p rndr_kit --example planner` |
 | Declarative group chat with avatars | `cargo run -p rndr_kit --example chat` |
 | Declarative image viewer with zoom and pan | `cargo run -p rndr_kit --example viewer` |
+| Declarative team list with status badges, hover cards and shortcut chips | `cargo run -p rndr_kit --example badges` |
 | Checkboxes and selection popups | `cargo run -p rndr --example selection_gallery --features observe` |
 | Context, popup and app menus | `cargo run -p rndr --example menus` |
 | Tables and property inspection | `cargo run -p rndr --example data_gallery --features observe` |

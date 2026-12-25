@@ -44,6 +44,7 @@ use crate::tree::{Content, Key, Slot as TreeSlot, View};
 
 mod code;
 mod conversation;
+mod display;
 mod drop_zone;
 mod inspector;
 mod menubar;
@@ -250,6 +251,9 @@ enum Kind {
     Divider,
     Spacer,
     Image,
+    Badge,
+    Keybind,
+    HoverCard,
     List,
     Progress,
     Spinner,
@@ -593,6 +597,9 @@ impl<A: Clone + 'static> Tree<A> {
             Element::Divider => divider(world, parent, old),
             Element::Spacer(size) => spacer(world, parent, old, size),
             Element::Image(image) => image_view(world, parent, old, image),
+            Element::Badge(badge) => self.badge(world, parent, id, badge),
+            Element::Keybind(keys) => self.keybind(world, parent, id, keys),
+            Element::HoverCard(card) => self.hover_card(world, parent, old, &mut slots, card, path),
             Element::List(list) => self.list(world, parent, id, list, path),
             Element::Table(table) => self.table(world, parent, id, table, path),
             // A column goes in a table, which reads it there.
@@ -2470,6 +2477,9 @@ fn kind<A>(element: &Element<A>) -> Kind {
         Element::Divider => Kind::Divider,
         Element::Spacer(_) => Kind::Spacer,
         Element::Image(_) => Kind::Image,
+        Element::Badge(_) => Kind::Badge,
+        Element::Keybind(_) => Kind::Keybind,
+        Element::HoverCard(_) => Kind::HoverCard,
         Element::List(_) => Kind::List,
         Element::Pages(_) => Kind::Pages,
         Element::Form(_) => Kind::Form,
@@ -2541,6 +2551,10 @@ fn retire(world: &mut World, node: Node) {
         }
         rndr_core::despawn(world, node.entity);
         return;
+    }
+    if node.kind == Kind::HoverCard {
+        // The card floats outside the subtree that fades; it goes now.
+        display::drop_card(world, node.entity);
     }
     if node.kind == Kind::Dialog {
         // Closing gives focus back; the dialog is not in its parent's
