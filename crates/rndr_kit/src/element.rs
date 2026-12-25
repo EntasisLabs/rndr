@@ -16,6 +16,7 @@ use crate::tree::{Content, FromKey, IntoKey, IntoView, Key, Rows, Slot, View};
 mod code;
 mod conversation;
 mod drop_zone;
+mod feedback;
 mod inspector;
 mod pickers;
 mod sidebar;
@@ -27,6 +28,7 @@ mod zoom;
 pub use code::{CodeEditor, Diff};
 pub use conversation::{Avatar, Avatars, Conversation, Message};
 pub use drop_zone::DropZone;
+pub use feedback::{ProgressRing, RollingNumber, Skeleton};
 pub use inspector::{BoolProperty, ChoiceProperty, Group, Inspector, NumberProperty, TextProperty};
 pub(crate) use inspector::{Prop, PropKind};
 pub(crate) use pickers::Colors;
@@ -58,6 +60,9 @@ pub(crate) enum Element<Action> {
     List(List<Action>),
     Progress(Progress),
     Spinner(Spinner),
+    ProgressRing(ProgressRing),
+    Skeleton(Skeleton),
+    RollingNumber(RollingNumber),
     TextArea(TextArea<Action>),
     Tabs(TabsNode<Action>),
     Tab(TabBody<Action>),
