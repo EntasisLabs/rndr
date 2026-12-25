@@ -47,6 +47,7 @@ mod drop_zone;
 mod menubar;
 mod palette;
 mod panes;
+mod pickers;
 mod tree_view;
 mod workspace;
 
@@ -121,6 +122,21 @@ pub(crate) enum Route<A> {
     },
     /// A diff, which moves between its changes by keyboard.
     Diff,
+    /// A date picker's month, and the day the view chose.
+    Date {
+        send: Option<Send<rndr_ui::CalendarDate, A>>,
+        selected: Option<rndr_ui::CalendarDate>,
+    },
+    /// A date picker's button to the month before or after.
+    DateNav {
+        host: Entity,
+        step: i32,
+    },
+    /// A colour picker or well.
+    Color {
+        change: Option<Send<rndr_core::Color, A>>,
+        commit: Option<Send<rndr_core::Color, A>>,
+    },
 }
 
 /// A widget that could not be mounted, and why.
@@ -195,6 +211,9 @@ enum Kind {
     Workspace,
     CodeEditor,
     Diff,
+    DatePicker,
+    ColorPicker,
+    ColorWell,
     Table,
     TableColumn,
     Form,
@@ -512,6 +531,9 @@ impl<A: Clone + 'static> Tree<A> {
             Element::Document(_) => Err(UiError::InvalidProps),
             Element::CodeEditor(code) => self.code_editor(world, parent, old, id, code),
             Element::Diff(diff) => self.diff(world, parent, old, id, diff),
+            Element::DatePicker(date) => self.date_picker(world, parent, old, date, path),
+            Element::ColorPicker(picker) => self.color_picker(world, parent, id, picker, path),
+            Element::ColorWell(well) => self.color_well(world, parent, id, well, path),
             // These show their own labels, but a segmented control; only the
             // note is added.
             Element::Checkbox(check) => {
@@ -2429,6 +2451,9 @@ fn kind<A>(element: &Element<A>) -> Kind {
         Element::Workspace(_) => Kind::Workspace,
         Element::CodeEditor(_) => Kind::CodeEditor,
         Element::Diff(_) => Kind::Diff,
+        Element::DatePicker(_) => Kind::DatePicker,
+        Element::ColorPicker(_) => Kind::ColorPicker,
+        Element::ColorWell(_) => Kind::ColorWell,
         Element::Document(_) => Kind::Column,
         Element::Table(_) => Kind::Table,
         Element::TableColumn(_) => Kind::TableColumn,

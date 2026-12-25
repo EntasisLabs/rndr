@@ -6,7 +6,7 @@ use rndr_core::{Items, Justify, Size};
 use rndr_ui::controls::ButtonVariant;
 use rndr_ui::UiColor;
 
-use crate::element::{Element, Stack};
+use crate::element::{ColorPicker, ColorWell, Element, Stack};
 use crate::style::Style;
 use crate::tree::{Content, View};
 
@@ -355,6 +355,40 @@ impl<Action> View<Action> {
                     out,
                     format_args!(" before={}L after={}L", count(&d.before), count(&d.after)),
                 );
+            }
+            Element::DatePicker(d) => {
+                put(out, format_args!("DatePicker {:?}", d.label));
+                if d.width != Size::Px(280.0) {
+                    put(out, format_args!(" width={:?}", d.width));
+                }
+                let day = |d: rndr_ui::CalendarDate| {
+                    let (y, m, d) = d.ymd();
+                    format!("{y:04}-{m:02}-{d:02}")
+                };
+                if let Some(selected) = d.selected {
+                    put(out, format_args!(" selected={}", day(selected)));
+                }
+                if let Some(today) = d.today {
+                    put(out, format_args!(" today={}", day(today)));
+                }
+                if !d.marked.is_empty() {
+                    put(out, format_args!(" marked={}", d.marked.len()));
+                }
+                flag(out, "disabled", !d.enabled);
+                flag(out, "on_select", d.on_select.is_some());
+            }
+            Element::ColorPicker(ColorPicker(c)) | Element::ColorWell(ColorWell(c)) => {
+                let name = match &self.element {
+                    Element::ColorPicker(_) => "ColorPicker",
+                    _ => "ColorWell",
+                };
+                let hex = rndr_ui::color_hex(c.value);
+                put(out, format_args!("{name} {:?} value={hex}", c.label));
+                if !c.swatches.is_empty() {
+                    put(out, format_args!(" swatches={}", c.swatches.len()));
+                }
+                flag(out, "on_change", c.on_change.is_some());
+                flag(out, "on_commit", c.on_commit.is_some());
             }
             Element::Workspace(w) => {
                 put(out, format_args!("Workspace {:?}", w.label));
