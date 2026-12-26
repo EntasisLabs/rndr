@@ -15,15 +15,76 @@
   <canvas id="rndr" tabindex="0"></canvas>
   <div id="status">Loading…</div>
   <script type="module">
+    // Query parameters:
+    //   demo=fx         the effects showcase instead of the hello app
+    //   backend=webgl   skip WebGPU and draw with the WebGL2 build
+    //
+    // pkg/ is the WebGPU build (scripts/web-build.sh). pkg/webgl/ is the
+    // build with the WebGL2 fallback (WEBGL=1 scripts/web-build.sh); it is
+    // loaded when the browser has no WebGPU adapter.
     const status = document.getElementById("status");
-    if (!navigator.gpu) {
-      status.textContent = "This browser has no WebGPU (navigator.gpu is missing).";
-    } else {
-      const { default: init } = await import("./pkg/web_hello.js");
-      init().then(
-        () => { status.textContent = "Running."; },
-        (err) => { status.textContent = "Failed: " + err; },
-      );
+    const params = new URLSearchParams(location.search);
+    const demo = params.get("demo") === "fx" ? "fx" : "hello";
+
+    // Record which context rndr takes on its canvas, so the page can say
+    // which backend runs. window.rndr is read by scripts/web-snap.mjs.
+    const state = { demo, build: null, backend: null, ready: false, error: null };
+    window.rndr = state;
+    const getContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function (kind, ...rest) {
+      const context = getContext.call(this, kind, ...rest);
+      if (context && this.id === "rndr" && !state.backend) {
+        state.backend = kind === "webgpu" ? "WebGPU" : kind === "webgl2" ? "WebGL2" : kind;
+      }
+      return context;
+    };
+
+    // A canvas holds one kind of context. The WebGL2 build asks for WebGPU
+    // first, and a WebGPU context taken on a browser that then has no adapter
+    // leaves the canvas unusable for WebGL2. With navigator.gpu hidden, wgpu
+    // goes straight to WebGL2.
+    function hideWebGpu() {
+      Object.defineProperty(Navigator.prototype, "gpu", { get: () => undefined, configurable: true });
+    }
+
+    async function hasWebGpu() {
+      if (params.get("backend") === "webgl" || !navigator.gpu) return false;
+      try {
+        return Boolean(await navigator.gpu.requestAdapter());
+      } catch {
+        return false;
+      }
+    }
+
+    function report() {
+      const backend = state.backend ?? "starting";
+      status.textContent = `Running ${demo} on ${backend} (${state.build} build).`;
+    }
+
+    try {
+      state.build = (await hasWebGpu()) ? "webgpu" : "webgl";
+      if (state.build === "webgl") hideWebGpu();
+      const path = state.build === "webgpu" ? "./pkg/web_hello.js" : "./pkg/webgl/web_hello.js";
+      let module;
+      try {
+        module = await import(path);
+      } catch (err) {
+        throw state.build === "webgl"
+          ? new Error("no WebGPU adapter, and no WebGL2 build at pkg/webgl/ (run WEBGL=1 scripts/web-build.sh)")
+          : err;
+      }
+      await module.default();
+      (demo === "fx" ? module.start_fx : module.start)();
+      state.ready = true;
+      report();
+      // The GPU setup is asynchronous: update the line once the context exists.
+      const poll = setInterval(() => {
+        report();
+        if (state.backend) clearInterval(poll);
+      }, 100);
+    } catch (err) {
+      state.error = String(err);
+      status.textContent = "Failed: " + err;
     }
   </script>
 </body>
