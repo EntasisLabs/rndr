@@ -1,6 +1,5 @@
 //! End-to-end host model wiring through public reusable components.
-#[path = "../examples/support/data_editors_gallery.rs"]
-mod gallery;
+use crate::data_editors_gallery_support as gallery;
 use rndr_core::*;
 use rndr_ui::{collections::ItemId, data::*, UiTheme};
 fn frame(a: &mut App) {
