@@ -8,14 +8,17 @@
 //! [`Prop::Wipe`].
 
 use std::f32::consts::{FRAC_PI_2, PI};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
+use rndr_core::clock::Clock;
 use rndr_core::filter::{Wipe, WipePattern};
 use rndr_core::motion::{self, Anim, Curve, Easing, Prop};
 use rndr_core::{
-    every, set_parent, Absolute, Align, App, Axis, Backface, Color, Corners, Entity, Event,
-    Gradient, Label, Layout, LogicalSize, Perspective, Schedule, Shadow, Shadows, Size, TextAlign,
-    TextStyle, Time, WindowConfig, World,
+    every, frame_wake, set_parent, Absolute, Align, App, Axis, Backface, Color, Corners, Entity,
+    Event, Gradient, Label, Layout, LogicalSize, Perspective, Schedule, Shadow, Shadows, Size,
+    TextAlign, TextStyle, Time, WindowConfig, World,
 };
 
 const INK: Color = Color::rgb(0.1, 0.11, 0.14);
@@ -104,8 +107,93 @@ pub struct Fx {
     pub wipes: u64,
 }
 
-/// The showcase app.
+/// The showcase on the wall clock.
 pub fn app() -> App {
+    build()
+}
+
+/// The showcase on a [`StepClock`] that advances `step` seconds a frame,
+/// stopping at `until` when it is given. For captures: `?t=1.25` in the
+/// page shows the demo exactly 1.25 seconds in, `?step=0.04` plays it at
+/// 0.04 seconds a frame however slowly the frames come.
+pub fn app_stepped(step: f64, until: Option<f64>) -> App {
+    let mut app = build();
+    let clock = Arc::new(StepClock::default());
+    app.set_clock(Arc::clone(&clock) as Arc<dyn Clock>);
+    app.world_mut().insert_resource(Stepper {
+        clock,
+        step: Duration::from_secs_f64(step.max(0.0)),
+        until: until.map(|t| Duration::from_secs_f64(t.max(0.0))),
+    });
+    app.add_system(Schedule::Update, advance);
+    app
+}
+
+/// Clock that only the demo's [`Stepper`] moves, one step per frame.
+#[derive(Debug, Default)]
+pub struct StepClock {
+    nanos: AtomicU64,
+}
+
+impl StepClock {
+    fn set(&self, at: Duration) {
+        let nanos = u64::try_from(at.as_nanos()).unwrap_or(u64::MAX);
+        self.nanos.store(nanos, Ordering::Relaxed);
+    }
+}
+
+impl Clock for StepClock {
+    fn elapsed(&self) -> Duration {
+        Duration::from_nanos(self.nanos.load(Ordering::Relaxed))
+    }
+
+    fn instant(&self, at: Duration) -> web_time::Instant {
+        // A timer ahead of the clock waits on the wall clock for as long;
+        // the steps, not the wall, decide when it fires.
+        let now = self.elapsed();
+        let wall = web_time::Instant::now();
+        wall + at.saturating_sub(now)
+    }
+}
+
+/// How the [`StepClock`] advances.
+struct Stepper {
+    clock: Arc<StepClock>,
+    step: Duration,
+    until: Option<Duration>,
+}
+
+/// Demo time the stepped clock has reached, in nanoseconds, for the page.
+static STEPPED_NANOS: AtomicU64 = AtomicU64::new(0);
+
+/// Seconds the stepped clock has reached; `index.html` exposes it so a
+/// capture can wait for `?t=`.
+pub fn stepped_seconds() -> f64 {
+    Duration::from_nanos(STEPPED_NANOS.load(Ordering::Relaxed)).as_secs_f64()
+}
+
+/// Move the stepped clock one step, until it reaches its stop, and ask for
+/// the next frame while it is still moving.
+fn advance(world: &mut World) {
+    let Some(stepper) = world.resource::<Stepper>() else {
+        return;
+    };
+    let now = stepper.clock.elapsed();
+    STEPPED_NANOS.store(
+        u64::try_from(now.as_nanos()).unwrap_or(u64::MAX),
+        Ordering::Relaxed,
+    );
+    let mut next = now + stepper.step;
+    if let Some(until) = stepper.until {
+        next = next.min(until);
+    }
+    if next > now {
+        stepper.clock.set(next);
+        frame_wake(world).wake();
+    }
+}
+
+fn build() -> App {
     let mut app = App::new();
     app.world_mut().insert_resource(WindowConfig {
         title: "rndr effects".into(),
@@ -552,6 +640,31 @@ mod tests {
 
     fn fx(world: &World) -> &Fx {
         world.resource::<Fx>().expect("fx state")
+    }
+
+    #[test]
+    fn the_stepped_clock_advances_a_step_a_frame_and_holds_at_its_stop() {
+        let mut app = app_stepped(0.25, Some(1.0));
+        let mut seen = Vec::new();
+        for _ in 0..7 {
+            app.update();
+            let now = app
+                .world_mut()
+                .resource::<rndr_core::Time>()
+                .expect("time")
+                .now;
+            seen.push(now.as_secs_f64());
+        }
+        assert_eq!(seen, [0.0, 0.25, 0.5, 0.75, 1.0, 1.0, 1.0]);
+        // The demo reads the stepped time: held at 1.0, no beat has come,
+        // and once the clock passes COUNT_PERIOD the counter steps.
+        let state = fx(app.world_mut());
+        assert_eq!((state.flips, state.count), (0, 0));
+        let mut app = app_stepped(0.4, Some(COUNT_PERIOD + 0.4));
+        for _ in 0..8 {
+            app.update();
+        }
+        assert_eq!(fx(app.world_mut()).count, 1);
     }
 
     #[test]

@@ -2099,12 +2099,31 @@ impl Handler {
     ) {
         #[cfg(all(target_arch = "wasm32", feature = "webgl"))]
         let window = shell.winit_arc();
+        // With the WebGL2 fallback, the surface waits until the backend is
+        // known: see `gpu::web_instance`.
+        #[cfg(not(all(target_arch = "wasm32", feature = "webgl")))]
         let (instance, surface) = shell.create_wgpu(event_loop.owned_display_handle());
+        #[cfg(all(target_arch = "wasm32", feature = "webgl"))]
+        let display = event_loop.owned_display_handle();
         let size = shell.inner_size();
         let transparent = self.config.transparent;
         let (tx, rx) = gpu::gpu_mailbox();
         let bus = self.bus.clone();
         let build = async move {
+            #[cfg(all(target_arch = "wasm32", feature = "webgl"))]
+            let opened = match window.clone() {
+                Some(window) => gpu::web_instance(display, window).await,
+                None => Err(gpu::GpuError::NoAdapter),
+            };
+            #[cfg(all(target_arch = "wasm32", feature = "webgl"))]
+            let (instance, surface) = match opened {
+                Ok(opened) => opened,
+                Err(err) => {
+                    tx.send(Err(err));
+                    bus.wake();
+                    return;
+                }
+            };
             let parts = Gpu::build_parts(
                 instance,
                 surface,

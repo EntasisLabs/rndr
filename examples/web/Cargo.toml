@@ -16,6 +16,7 @@ webgl = ["rndr_render/webgl"]
 
 [dependencies]
 rndr_core = { workspace = true }
+web-time = { workspace = true }
 rndr_render = { path = "../../crates/rndr_render", default-features = false, features = ["parley", "svg"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]

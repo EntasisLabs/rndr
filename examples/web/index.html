@@ -18,6 +18,8 @@
     // Query parameters:
     //   demo=fx         the effects showcase instead of the hello app
     //   backend=webgl   skip WebGPU and draw with the WebGL2 build
+    //   t=SECONDS       fx: fast-forward the demo clock to SECONDS and hold
+    //   step=SECONDS    fx: advance the demo clock SECONDS per frame
     //
     // pkg/ is the WebGPU build (scripts/web-build.sh). pkg/webgl/ is the
     // build with the WebGL2 fallback (WEBGL=1 scripts/web-build.sh); it is
@@ -39,10 +41,8 @@
       return context;
     };
 
-    // A canvas holds one kind of context. The WebGL2 build asks for WebGPU
-    // first, and a WebGPU context taken on a browser that then has no adapter
-    // leaves the canvas unusable for WebGL2. With navigator.gpu hidden, wgpu
-    // goes straight to WebGL2.
+    // ?backend=webgl hides WebGPU from the page, so the WebGL2 build, which
+    // tries WebGPU first, draws with WebGL2.
     function hideWebGpu() {
       Object.defineProperty(Navigator.prototype, "gpu", { get: () => undefined, configurable: true });
     }
@@ -63,7 +63,7 @@
 
     try {
       state.build = (await hasWebGpu()) ? "webgpu" : "webgl";
-      if (state.build === "webgl") hideWebGpu();
+      if (params.get("backend") === "webgl") hideWebGpu();
       const path = state.build === "webgpu" ? "./pkg/web_hello.js" : "./pkg/webgl/web_hello.js";
       let module;
       try {
@@ -74,7 +74,13 @@
           : err;
       }
       await module.default();
-      (demo === "fx" ? module.start_fx : module.start)();
+      if (demo === "fx") {
+        const number = (key) => (params.has(key) ? Number(params.get(key)) : undefined);
+        module.start_fx(number("step"), number("t"));
+        state.time = () => module.fx_time();
+      } else {
+        module.start();
+      }
       state.ready = true;
       report();
       // The GPU setup is asynchronous: update the line once the context exists.

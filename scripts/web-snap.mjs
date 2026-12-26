@@ -7,6 +7,7 @@
 //   node scripts/web-snap.mjs --demo fx --wait 2500    # effects showcase
 //   node scripts/web-snap.mjs --demo fx --backend webgl --out shots/gl.png
 //   node scripts/web-snap.mjs --demo fx --sequence 12 --interval 150 --out shots/fx
+//   node scripts/web-snap.mjs --demo fx --times 2.4,2.6,2.8,3.0 --sheet --out shots/flip
 //   node scripts/web-snap.mjs --build --demo fx        # build pkg/ first
 //
 // Options:
@@ -22,6 +23,14 @@
 //   --frames N         then wait N more animation frames (default 2)
 //   --sequence N       write N frames, NAME-000.png ... (default 0: one PNG)
 //   --interval MS      time between sequence frames (default 100)
+//   --times T1,T2,..   fx only: one PNG per demo time, NAME-tT.png. Each loads
+//                      the page with ?t=T, which fast-forwards the demo's
+//                      stepped clock to T and holds it, so frames are exact
+//   --step S           seconds per frame while fast-forwarding (default 1/30)
+//   --sheet            with --times, also write NAME-sheet.png, a contact
+//                      sheet of the frames with their times
+//   --columns N        contact sheet columns (default 4)
+//   --crop X,Y,W,H     capture only this rectangle of the canvas, in points
 //   --out PATH         PNG path, or the name prefix in sequence mode
 //                      (default local-captures/web-<demo>-<backend>)
 //   --full             capture the whole page instead of the canvas
@@ -32,7 +41,7 @@
 // Sequence frames are spaced in wall-clock time. A software-rendered
 // screenshot can take longer than --interval, and then frames land late:
 // the times each frame was taken are in the JSON as `times` (ms after the
-// first).
+// first). For exact frames of the fx demo use --times instead.
 //
 // It prints one JSON line: the backend the page reported, the build it
 // loaded, console errors and the files written. It exits non-zero when the
@@ -60,6 +69,11 @@ function parse(argv) {
     frames: 2,
     sequence: 0,
     interval: 100,
+    times: [],
+    step: 1 / 30,
+    sheet: false,
+    columns: 4,
+    crop: null,
     out: null,
     full: false,
     scale: 1,
@@ -76,6 +90,15 @@ function parse(argv) {
     switch (arg) {
       case "--build": opts.build = true; break;
       case "--full": opts.full = true; break;
+      case "--sheet": opts.sheet = true; break;
+      case "--times": opts.times = value().split(",").map(Number); break;
+      case "--step": opts.step = Number(value()); break;
+      case "--columns": opts.columns = Number(value()); break;
+      case "--crop": {
+        const [x, y, width, height] = value().split(",").map(Number);
+        opts.crop = { x, y, width, height };
+        break;
+      }
       case "--demo": opts.demo = value(); break;
       case "--backend": opts.backend = value(); break;
       case "--wait": opts.wait = Number(value()); break;
@@ -154,13 +177,17 @@ async function main() {
     : ["--disable-features=WebGPU", ...software];
   const browser = await chromium.launch({ args });
   const result = { url: String(url), backend: null, build: null, errors: [], files: [] };
-  try {
+
+  // Open the page (with extra query parameters) and wait until rndr runs.
+  const open = async (extra = {}) => {
     const page = await browser.newPage({ deviceScaleFactor: opts.scale, viewport: { width: 1100, height: 760 } });
     page.on("console", (msg) => {
       if (msg.type() === "error") result.errors.push(msg.text());
     });
     page.on("pageerror", (err) => result.errors.push(String(err)));
-    await page.goto(String(url));
+    const at = new URL(url);
+    for (const [key, value] of Object.entries(extra)) at.searchParams.set(key, value);
+    await page.goto(String(at));
     // Ready once the page has started rndr and the canvas has a context.
     const state = await page.waitForFunction(
       () => window.rndr && (window.rndr.error || (window.rndr.ready && window.rndr.backend)) && window.rndr,
@@ -170,36 +197,89 @@ async function main() {
     result.backend = state.backend;
     result.build = state.build;
     if (state.error) throw new Error(state.error);
-    await sleep(opts.wait);
-    await page.evaluate((n) => new Promise((ok) => {
-      const step = (left) => (left <= 0 ? ok() : requestAnimationFrame(() => step(left - 1)));
-      step(n);
-    }), opts.frames);
-
-    const target = opts.full ? page : page.locator("#rndr");
-    const shoot = async (path) => {
-      mkdirSync(dirname(resolve(root, path)), { recursive: true });
-      await target.screenshot({ path: resolve(root, path), fullPage: opts.full });
-      result.files.push(path);
-    };
-    if (opts.sequence > 0) {
-      const first = Date.now();
-      result.times = [];
-      for (let i = 0; i < opts.sequence; i++) {
-        const started = Date.now();
-        result.times.push(started - first);
-        await shoot(`${opts.out}-${String(i).padStart(3, "0")}.png`);
-        await sleep(Math.max(0, opts.interval - (Date.now() - started)));
-      }
+    return page;
+  };
+  const frames = (page, n) => page.evaluate((count) => new Promise((ok) => {
+    const step = (left) => (left <= 0 ? ok() : requestAnimationFrame(() => step(left - 1)));
+    step(count);
+  }), n);
+  const shoot = async (page, path) => {
+    mkdirSync(dirname(resolve(root, path)), { recursive: true });
+    if (opts.crop) {
+      const box = await page.locator("#rndr").boundingBox();
+      const clip = { ...opts.crop, x: box.x + opts.crop.x, y: box.y + opts.crop.y };
+      await page.screenshot({ path: resolve(root, path), clip });
     } else {
-      await shoot(opts.out.endsWith(".png") ? opts.out : `${opts.out}.png`);
+      const target = opts.full ? page : page.locator("#rndr");
+      await target.screenshot({ path: resolve(root, path), fullPage: opts.full });
     }
-    result.status = await page.locator("#status").textContent();
+    result.files.push(path);
+  };
+  const png = (path) => (path.endsWith(".png") ? path : `${path}.png`);
+  const stem = opts.out.replace(/\.png$/, "");
+
+  try {
+    if (opts.times.length > 0) {
+      // One fresh page per demo time: the stepped clock fast-forwards to it
+      // and holds, so each frame is exact.
+      const shots = [];
+      for (const t of opts.times) {
+        const page = await open({ t: String(t), step: String(opts.step) });
+        await page.waitForFunction((target) => window.rndr.time?.() >= target - 1e-6, t, { timeout: 120000 });
+        await frames(page, opts.frames + 2);
+        await sleep(200);
+        const path = `${stem}-t${t.toFixed(2)}.png`;
+        await shoot(page, path);
+        shots.push({ t, path });
+        result.status = await page.locator("#status").textContent();
+        await page.close();
+      }
+      if (opts.sheet) result.sheet = await sheet(browser, shots, `${stem}-sheet.png`, opts.columns, opts.crop ? 1 : 0.5);
+    } else {
+      const page = await open();
+      await sleep(opts.wait);
+      await frames(page, opts.frames);
+      if (opts.sequence > 0) {
+        const first = Date.now();
+        result.times = [];
+        for (let i = 0; i < opts.sequence; i++) {
+          const started = Date.now();
+          result.times.push(started - first);
+          await shoot(page, `${stem}-${String(i).padStart(3, "0")}.png`);
+          await sleep(Math.max(0, opts.interval - (Date.now() - started)));
+        }
+      } else {
+        await shoot(page, png(opts.out));
+      }
+      result.status = await page.locator("#status").textContent();
+    }
   } finally {
     await browser.close();
     server?.close();
   }
   console.log(JSON.stringify(result));
+}
+
+// Lay `shots` out in a grid with their times, at `zoom`, and write one
+// PNG. Drawn by the browser, so no image library is needed.
+async function sheet(browser, shots, path, columns, zoom) {
+  const page = await browser.newPage({ viewport: { width: 400, height: 300 } });
+  const cells = shots.map(({ t, path: file }) => {
+    const data = readFileSync(resolve(root, file)).toString("base64");
+    return `<figure><img src="data:image/png;base64,${data}"><figcaption>t = ${t.toFixed(2)} s</figcaption></figure>`;
+  }).join("");
+  await page.setContent(`<!doctype html><style>
+    body { margin: 0; padding: 12px; background: #d9dce3; font: 13px system-ui, sans-serif; display: inline-block; }
+    main { display: grid; grid-template-columns: repeat(${columns}, auto); gap: 10px; }
+    figure { margin: 0; background: #fff; padding: 4px; }
+    img { display: block; zoom: ${zoom}; }
+    figcaption { padding: 4px 2px 0; color: #333; }
+  </style><main>${cells}</main>`);
+  await page.waitForFunction(() => [...document.images].every((img) => img.complete));
+  mkdirSync(dirname(resolve(root, path)), { recursive: true });
+  await page.locator("body").screenshot({ path: resolve(root, path) });
+  await page.close();
+  return path;
 }
 
 main().catch((err) => {

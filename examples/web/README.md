@@ -22,6 +22,12 @@ demo, the backend that took the canvas (WebGPU or WebGL2) and the build.
 | --- | --- |
 | `?demo=fx` | The effects showcase instead of the hello app |
 | `?backend=webgl` | Skip WebGPU and draw with the WebGL2 build |
+| `?demo=fx&t=1.25` | Fast-forward the demo clock to 1.25 s and hold it there |
+| `?demo=fx&step=0.04` | Advance the demo clock 0.04 s a frame, however slowly frames come |
+
+`t` and `step` put the fx demo on a stepped clock (`fx::app_stepped`): it
+advances a fixed step each frame (1/30 s when only `t` is given) and stops at
+`t`, so a capture shows the same picture however fast the machine is.
 
 ## The demos
 
@@ -48,6 +54,7 @@ it loaded, console errors and the files written.
 node scripts/web-snap.mjs --demo fx --wait 2500 --out local-captures/fx.png
 node scripts/web-snap.mjs --demo fx --backend webgl --out local-captures/fx-gl.png
 node scripts/web-snap.mjs --demo fx --sequence 12 --interval 120 --out local-captures/fx
+node scripts/web-snap.mjs --demo fx --times 2.4,2.6,2.8,3.0 --sheet --crop 30,140,300,240 --out local-captures/flip
 node scripts/web-snap.mjs --build --demo fx      # run scripts/web-build.sh first
 node scripts/web-snap.mjs --help
 ```
@@ -59,14 +66,13 @@ without a GPU. With `--enable-unsafe-webgpu` alone, headless Chromium has an
 adapter but the frames never reach the screenshot. `--backend webgl` launches
 it with WebGPU off, so the page takes its WebGL2 fallback.
 
-Sequence mode writes `NAME-000.png`, `NAME-001.png`, ... `--interval`
-milliseconds apart in wall-clock time. On SwiftShader one screenshot of the fx
-demo takes about 3.5 seconds, so frames land later than asked; the JSON line
-lists when each was taken (`times`). Playwright's fake clock would give exact
-page times, but its screenshots then wait on animation frames that never
-come.
+`--times` takes exact frames of the fx demo: one fresh page per time, loaded
+with `?t=`, written as `NAME-tT.png`. `--sheet` also lays them out with their
+times in `NAME-sheet.png`, and `--crop X,Y,W,H` (canvas points) keeps one part
+of the canvas. Each frame fast-forwards from zero, at roughly ten seconds a
+frame on SwiftShader.
 
-Known gap: in headless Chromium on SwiftShader the WebGL2 build takes a
-`webgl2` context on the canvas but nothing appears in screenshots, for the
-hello app and the fx demo alike, with no error in the console. The WebGPU
-build renders there. WebGL2 on a real GPU is untested from this container.
+Sequence mode (`--sequence`) writes `NAME-000.png`, `NAME-001.png`, ...
+`--interval` milliseconds apart in wall-clock time. On SwiftShader one
+screenshot of the fx demo takes about 3 seconds, so frames land later than
+asked; the JSON line lists when each was taken (`times`).
