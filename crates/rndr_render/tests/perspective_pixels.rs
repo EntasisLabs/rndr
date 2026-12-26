@@ -30,7 +30,6 @@ const BLUE: Color = Color::rgb(0.0, 0.0, 1.0);
 
 pub(crate) struct Scene {
     pub sim: Sim,
-    pub root: Entity,
     pub card: Entity,
 }
 
@@ -97,7 +96,7 @@ pub(crate) fn scene(wrap: Wrap) -> (Scene, Option<Entity>) {
     block(w, card, Size::Px(BAND), BLUE);
     block(w, card, Size::Px(STRIPE), GREEN);
     block(w, card, Size::Fill, RED);
-    (Scene { sim, root, card }, wrapper)
+    (Scene { sim, card }, wrapper)
 }
 
 pub(crate) fn render(scene: &mut Scene, scale: f32) -> RgbaImage {
@@ -485,7 +484,7 @@ fn a_turned_card_wider_than_the_window_keeps_what_its_map_brings_in() {
     let scale = Transform::scale(0.4);
     w.insert(card, turn);
     w.insert(card, scale);
-    let mut scene = Scene { sim, root, card };
+    let mut scene = Scene { sim, card };
     let image = render(&mut scene, 1.0);
     let rect = *scene.sim.world().get::<Rect>(card).unwrap();
     assert!(
