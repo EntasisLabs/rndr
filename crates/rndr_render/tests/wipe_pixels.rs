@@ -23,6 +23,11 @@ const TOP: f32 = 13.0;
 /// A red 100×100 node at (LEFT, TOP) on a black 140×130 page, drawn at
 /// `scale` device pixels per point, after `content` has decorated it.
 fn render_at(scale: f32, content: impl FnOnce(&mut Sim, Entity)) -> RgbaImage {
+    render_sized(scale, [100.0, 100.0], content)
+}
+
+/// As [`render_at`], with the node `size` points large.
+fn render_sized(scale: f32, size: [f32; 2], content: impl FnOnce(&mut Sim, Entity)) -> RgbaImage {
     let mut sim = Sim::new();
     sim.world().insert_resource(Viewport::new(140.0, 130.0));
     let root = sim.world().spawn((
@@ -35,8 +40,8 @@ fn render_at(scale: f32, content: impl FnOnce(&mut Sim, Entity)) -> RgbaImage {
     ));
     let node = sim.world().spawn((
         Layout {
-            width: Size::Px(100.0),
-            height: Size::Px(100.0),
+            width: Size::Px(size[0]),
+            height: Size::Px(size[1]),
             ..Layout::column()
         },
         Absolute {
@@ -143,6 +148,64 @@ fn ends_and_middle(pattern: WipePattern, half: f32, tol: f32) -> RgbaImage {
     );
     assert_eq!(spill(&image), 0, "{pattern:?} drew off the node");
     image
+}
+
+/// Every pattern near each end of the wipe, on square and odd-sized nodes,
+/// with and without softness, at 1x and 2x: each pixel of the node is whole
+/// or gone to within 1/255, with no hairline seam or leftover dot.
+#[test]
+fn near_either_end_every_pattern_is_exactly_whole_or_gone() {
+    let patterns = [
+        WipePattern::Linear { angle: 0.3 },
+        WipePattern::Blinds {
+            count: 4,
+            angle: 0.0,
+        },
+        WipePattern::Blinds {
+            count: 7,
+            angle: 1.1,
+        },
+        WipePattern::Barn { vertical: true },
+        WipePattern::Barn { vertical: false },
+        WipePattern::Iris,
+        WipePattern::Clock,
+        WipePattern::Checker { cells: 4 },
+        WipePattern::Checker { cells: 1 },
+    ];
+    for size in [[100.0, 100.0], [101.0, 77.0]] {
+        for scale in [1.0, 2.0] {
+            for softness in [0.0, 1.0] {
+                for pattern in patterns {
+                    for (amount, want) in [(0.001, 255u8), (0.999, 0u8)] {
+                        let image = render_sized(scale, size, |s, n| {
+                            s.world().insert(
+                                n,
+                                Wipe {
+                                    pattern,
+                                    amount,
+                                    softness,
+                                },
+                            )
+                        });
+                        let (x0, y0) = ((LEFT * scale) as u32, (TOP * scale) as u32);
+                        let (w, h) = ((size[0] * scale) as u32, (size[1] * scale) as u32);
+                        let off = (y0..y0 + h)
+                            .flat_map(|y| (x0..x0 + w).map(move |x| (x, y)))
+                            .filter(|&(x, y)| red_at(&image, x, y).abs_diff(want) > 1)
+                            .collect::<Vec<_>>();
+                        assert!(
+                            off.is_empty(),
+                            "{pattern:?} at {amount}, {size:?} at {scale}x, softness \
+                             {softness}: {} pixels off, first {:?} red {}",
+                            off.len(),
+                            off[0],
+                            red_at(&image, off[0].0, off[0].1)
+                        );
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[test]
