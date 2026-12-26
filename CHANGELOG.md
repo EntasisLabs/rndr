@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- `NextPaint` hands the next painted frame to a callback once, before Render systems run, so an application can draw its own window again at another size for a screenshot.
+- Accessibility relations (controls, labelled by, described by, active descendant) name only nodes in the same published tree. One that pointed at a hidden, unmarked or folded entity named a node the platform never received.
+
 ## 0.9.1
 
 Compatible with 0.9.0. The twenty published crates use version 0.9.1 and still require Rust 1.95. Everything since 0.9.0 is additive, plus a bound relaxation on single-threaded wasm. Native `GpuEffect` still requires `Send` and does not require `Sync`. The upload order is unchanged. This tree does not upload.
