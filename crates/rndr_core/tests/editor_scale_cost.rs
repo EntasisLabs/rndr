@@ -1,5 +1,5 @@
 //! Headless fallback-engine characterization, not native/GPU/IME latency proof.
-//! cargo test -p rndr_core --release --test editor_scale_cost -- --ignored --nocapture
+//! cargo test -p rndr_core --release --test all -- editor_scale_cost:: --ignored --nocapture
 use rndr_core::editing::*;
 use rndr_core::*;
 use std::time::Instant;

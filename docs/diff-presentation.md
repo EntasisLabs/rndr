@@ -78,7 +78,7 @@ fixtures. Run it with:
 
 ```sh
 RNDR_DIFF_CAPTURE_DIR=/absolute/path/to/captures \
-  cargo test -p rndr --no-default-features --features parley --test diff_pixels
+  cargo test -p rndr --no-default-features --features parley --test all diff_pixels::
 ```
 
 These fixtures are component evidence, not installed-app certification.

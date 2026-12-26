@@ -481,7 +481,7 @@ native-platform acceptance are different things:
   next full frame measures the new text (`cargo run -p rndr --example live_text
   --features parley` drives a clock and colours from a thread). `LiveRect` moves and
   scales the laid-out box through `Transform`. In a headless CPU probe
-  (`cargo test -p rndr_paint --release --test live_cost -- --ignored --nocapture`)
+  (`cargo test -p rndr_paint --release --test all -- live_cost:: --ignored --nocapture`)
   a live-only frame cost about a sixth of a full frame.
 - **Video frames:** a `FrameSurface` is a cloneable latest-wins frame slot any
   thread can `push` a `VideoFrame` into: RGBA, BGRA or NV12 with BT.601/BT.709

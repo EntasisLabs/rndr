@@ -146,6 +146,6 @@ the detail column, and an Activity lens on the custom body.
 `-- --export file.png [--activity]` writes a capture.
 
 ```sh
-cargo test --offline --locked -p rndr_ui --test palette
+cargo test --offline --locked -p rndr_ui --test all palette::
 cargo test --offline --locked -p palette
 ```

@@ -1,6 +1,6 @@
 //! Headless CPU cost of a live-only frame against a full frame. Not a GPU or
 //! native latency measurement.
-//! cargo test -p rndr_paint --release --test live_cost -- --ignored --nocapture
+//! cargo test -p rndr_paint --release --test all -- live_cost:: --ignored --nocapture
 
 use std::time::Instant;
 
