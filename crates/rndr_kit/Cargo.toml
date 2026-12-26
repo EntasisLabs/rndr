@@ -76,6 +76,10 @@ name = "faq"
 required-features = ["desktop"]
 
 [[example]]
+name = "departures"
+required-features = ["desktop"]
+
+[[example]]
 name = "signup"
 required-features = ["desktop"]
 

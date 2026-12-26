@@ -133,7 +133,7 @@ impl<A: Clone + 'static> Tree<A> {
             padding: 0.0, // design-lint: The faces bring their own padding.
             align: rndr_core::Items::default(),
             justify: rndr_core::Justify::default(),
-            width: Size::Hug,
+            width: Size::Fill,
             height: Size::Hug,
             style: Style::new(),
             slots: card.slots,
@@ -284,7 +284,10 @@ fn cell_size(world: &World) -> [f32; 2] {
     let text = theme.typography(Typography::Title);
     let line = text.size * text.line_height.unwrap_or(1.25);
     let pad = rndr_ui::Space::X8.points();
-    [(text.size * 0.72 + pad).round(), (line + pad).round()]
+    // Odd, so the halves either side of the one-point split are whole.
+    let h = (line + pad).round();
+    let h = if h as i32 % 2 == 0 { h + 1.0 } else { h };
+    [(text.size * 0.72 + pad).round(), h]
 }
 
 /// A split-flap display's cards.
@@ -370,7 +373,8 @@ impl Cell {
                     width: Size::Hug,
                     ..Layout::column()
                 },
-                Label::new(ch.to_string()),
+                Label::new(ch.to_string()).overflow(rndr_core::TextOverflow::Visible),
+                rndr_core::LabelBox::CONTENT,
                 UiRecipe(UiStyle {
                     foreground: Some(Token::Text.into()),
                     typography: Some(Typography::Title),

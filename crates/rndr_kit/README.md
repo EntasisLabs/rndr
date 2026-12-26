@@ -98,6 +98,7 @@ cargo run -p rndr_kit --example search     # a list filtered by a search field a
 cargo run -p rndr_kit --example inbox      # 10,000 streamed rows, menus, a page per message
 cargo run -p rndr_kit --example account    # tabs, a growing text area, a number field
 cargo run -p rndr_kit --example faq        # questions in an accordion, and a note that waits in a closed section
+cargo run -p rndr_kit --example departures # split-flap departures, a ticket that flips over, pages that turn or wipe in
 cargo run -p rndr_kit --example signup     # a form that checks itself when it is sent
 cargo run -p rndr_kit --example people     # a table the app sorts, and an inspector to edit a row
 cargo run -p rndr_kit --example notes      # menus, a command palette, a sidebar beside a split
@@ -203,6 +204,8 @@ thing.
 | `ProgressRing` | label | `value`, `size` |
 | `Skeleton` | — | `width`, `height` |
 | `RollingNumber` | text | `role` |
+| `SplitFlap` | value | `cycle`, `cells` |
+| `FlipCard` | — | `flipped`, `axis` (`Horizontal`, `Vertical`); `front` and `back` children |
 | `Image` | image | `width`, `height`, `radius`, `label` |
 | `Badge` | text | `tone` (`Neutral`, `Accent`, `Info`, `Success`, `Warning`, `Danger`) |
 | `Keybind` | keys | — |
@@ -218,7 +221,7 @@ thing.
 | `TreeItem` | label | `value`, `icon`, `badge`, `enabled` |
 | `Split` | — | `ratio`, `min`, `vertical`, `label`, `on_resize`; two children |
 | `Workspace` / `Document` | — | `label`, `selected`, `on_select`, `on_close`; `rows: for .. { Document { key: .., .. } }` / `label`, `icon`, `dirty`, `gap`, `padding`; children |
-| `Pages` / `Page` | — | `on_back`; `pages: for .. { Page { key: .., .. } }` / `title`, `gap`, `padding`; children |
+| `Pages` / `Page` | — | `on_back`, `transition`; `pages: for .. { Page { key: .., .. } }` / `title`, `gap`, `padding`; children |
 | `Dialog` | — | `title`, `on_close`, `gap`; children |
 | `Card` | — | `title`, `width`, `gap`; children |
 | `Callout` | — | `tone` (`Info`, `Success`, `Warning`, `Danger`), `title`, `text`, `on_dismiss`, `gap`; children |
@@ -569,6 +572,12 @@ impl UiConsumer for Mail {
 - A pushed page slides in from the trailing edge. A popped page slides away
   over the page under it, which is back in place at once and comes forward
   from just behind. The page sliding away takes no clicks.
+- `transition` picks another way in and out: `Flip` turns the page in about
+  its vertical middle, `Fold` about its leading edge, `Blinds` shows it
+  through slats that open across it, `Iris` opens it out from its middle in
+  a circle, and `Fade` only fades. A popped page leaves the way it came,
+  over the page under it, which fades back. `Slide` is the default. Under
+  reduced motion turns jump and wipes are quick, and fades stay short.
 - Each page's key names it: a new key is a new page, mounted fresh.
 
 ## Accordions
@@ -1034,6 +1043,52 @@ Column {
   it (see [Writing messages](#writing-messages)).
 - In tests and scripts each message's path, `chat/messages/3`, names its
   bubble.
+
+## Flip cards and split-flap displays
+
+`FlipCard` holds a `front` and a `back` and turns over in perspective when
+`flipped` changes: about its vertical middle by default, or its horizontal
+middle with `axis: Vertical`.
+
+```rust,ignore
+card: FlipCard {
+    flipped: self.flipped,
+    front: Button("Show answer", on_press = Turn),
+    back: Text("Lima"),
+},
+```
+
+- It starts the way `flipped` says, without turning; a new value turns it
+  over, and the same one again leaves it be.
+- Only the side facing the viewer is there to use. The other side is out of
+  the tab order, the accessibility tree and hit testing, and its paths
+  (`card/back/..` while the front shows) press nothing. A side turning away
+  takes no clicks from the moment it starts, and focus in it is let go.
+- The card is as wide as it is given and as tall as the side it shows.
+
+`SplitFlap` shows a value as on a flip clock or a departure board, each
+character on its own card split across the middle.
+
+```rust,ignore
+gate: SplitFlap("GATE {self.gate}", cycle = true, cells = 8),
+```
+
+- When the value changes, the top half of each changed card folds down
+  about the split, showing the new top half, and the new bottom half lands
+  over the old one. Changed cards start one after another from the left.
+- `cycle` rolls a card through the characters between the old one and the
+  new one (a space, `A`–`Z`, then `0`–`9`, round again), at most eight of
+  them. Characters off that drum go straight there.
+- Every card is the same width, figures and capitals alike, and drawn from
+  theme tokens. `cells` pads the value on the left with blank cards, so a
+  shorter value keeps its place. A value that grows a card rolls each place
+  from what it showed.
+- Assistive tech reads the whole value as one label, the new value at once;
+  the cards are not read one by one.
+- Under reduced motion each card changes at once.
+- Both turn with `Perspective`, `Backface::Hidden` and `Prop::RotateX` or
+  `Prop::RotateY` from `rndr_core`. A renderer without the perspective
+  composite draws the turns flat.
 
 ## Zooming into images
 
