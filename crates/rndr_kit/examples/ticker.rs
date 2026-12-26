@@ -1,8 +1,9 @@
 //! Live prices over tokio. `main` starts a small price server on this
 //! machine, then the screen reads it with `tokio::net`: Connect streams its
 //! quotes into a table, Disconnect drops the stream, and Ping times a round
-//! trip with `tokio::time::timeout`. Run with `--help` to drive it without a
-//! window.
+//! trip with `tokio::time::timeout`. While it connects a ring spins and
+//! skeleton rows wait in the table; prices roll to each new figure.
+//! Run with `--help` to drive it without a window.
 //!
 //! Needs the `tokio` feature: `cargo run -p rndr_kit --features tokio
 //! --example ticker`.
@@ -55,6 +56,9 @@ impl UiConsumer for Ticker {
                 align: Center,
                 title: Text("Prices", role = Title),
                 fill: Spacer,
+                busy: if self.waiting() {
+                    ProgressRing("Connecting", size = 16)
+                },
                 status: Text(&self.status, role = Secondary),
             },
             controls: Row {
@@ -76,15 +80,27 @@ impl UiConsumer for Ticker {
                 symbol: TableColumn("Symbol", width = 140),
                 price: TableColumn("Price", width = 120, align = End),
                 change: TableColumn("Change", width = 120, align = End),
-                rows: for quote in &self.quotes {
+                rows: for (key, quote) in self.lines() {
                     Row {
-                        key: quote.symbol.as_str(),
-                        symbol: Text(&quote.symbol),
-                        price: Text(&quote.price),
-                        change: if quote.up {
-                            Text(&quote.change, style = Style { color: SuccessText })
+                        key: key,
+                        symbol: if let Some(quote) = quote {
+                            Text(&quote.symbol)
                         } else {
-                            Text(&quote.change, style = Style { color: DangerText })
+                            Skeleton(width = 72)
+                        },
+                        price: if let Some(quote) = quote {
+                            RollingNumber(&quote.price)
+                        } else {
+                            Skeleton(width = 56)
+                        },
+                        change: if let Some(quote) = quote {
+                            if quote.up {
+                                Text(&quote.change, style = Style { color: SuccessText })
+                            } else {
+                                Text(&quote.change, style = Style { color: DangerText })
+                            }
+                        } else {
+                            Skeleton(width = 48)
                         },
                     }
                 },
@@ -133,6 +149,23 @@ impl UiConsumer for Ticker {
 }
 
 impl Ticker {
+    /// Connected, or on the way, with no price yet.
+    fn waiting(&self) -> bool {
+        self.live && self.quotes.is_empty()
+    }
+
+    /// The table's rows by key: a quote each, or placeholders while the
+    /// first prices are on their way.
+    fn lines(&self) -> Vec<(String, Option<&Quote>)> {
+        if self.waiting() {
+            return (0..4).map(|row| (format!("waiting {row}"), None)).collect();
+        }
+        let quotes = self.quotes.iter();
+        quotes
+            .map(|quote| (quote.symbol.clone(), Some(quote)))
+            .collect()
+    }
+
     /// Show `symbol` at `cents`, with the change since its last price.
     fn price(&mut self, symbol: String, cents: i64) {
         let dollars = |cents: i64| format!("{}.{:02}", cents / 100, cents.rem_euclid(100));
@@ -223,6 +256,8 @@ async fn serve(listener: TcpListener) {
                 ("INITECH", 3_310),
                 ("UMBRELLA", 20_400),
             ];
+            // Take a moment over the first prices, as a distant server would.
+            tokio::time::sleep(Duration::from_millis(900)).await;
             let mut seed: u64 = 0x2545_f491_4f6c_dd1d;
             let mut tick = tokio::time::interval(Duration::from_millis(250));
             loop {
