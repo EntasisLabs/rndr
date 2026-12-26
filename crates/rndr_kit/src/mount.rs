@@ -35,8 +35,8 @@ use rndr_ui::tabs::{TabId, TabSpec, TabStrip, TabStripProps};
 use rndr_ui::{Corner, Space, Token, Typography, UiError, UiId, UiRecipe, UiStyle, UiTheme};
 
 use crate::element::{
-    Button, Checkbox, Choice, ContextMenu, Element, Look, Menu, Send, Slider, Stack, Switch, Text,
-    TextField, Toast,
+    Button, Checkbox, Choice, ContextMenu, Element, Look, Menu, PageTransition, Send, Slider,
+    Stack, Switch, Text, TextField, Toast,
 };
 use crate::keys::Wanted;
 use crate::style::Style;
@@ -50,6 +50,7 @@ mod composer;
 mod conversation;
 mod display;
 mod drop_zone;
+mod flip;
 mod inspector;
 mod menubar;
 mod month;
@@ -66,6 +67,7 @@ mod zoom;
 
 pub(crate) use calendar::{dragged as calendar_dragged, picked as calendar_picked};
 pub(crate) use combo::{ComboOf, ComboRoute};
+pub(crate) use flip::{turn_flaps, turn_sheets};
 pub(crate) use menubar::AppItem;
 pub(crate) use search::{FindCancel, FindRoute, MultiIds, MultiRoute};
 pub(crate) use tree_view::{node_id, TreeRoute};
@@ -332,6 +334,8 @@ enum Kind {
     Ring,
     Skeleton,
     Rolling,
+    FlipCard,
+    SplitFlap,
     TextArea,
     Tabs,
     Tab,
@@ -748,6 +752,11 @@ impl<A: Clone + 'static> Tree<A> {
             Element::RollingNumber(n) => {
                 rndr_ui::RollingNumber::mount(world, parent, id, &n.text, n.role).map(|h| h.root)
             }
+            Element::FlipCard(card) => {
+                let state = (&mut style, &mut slots);
+                self.flip_card(world, parent, old, state, card, path)
+            }
+            Element::SplitFlap(flap) => self.split_flap(world, parent, old, flap),
             Element::TextArea(area) => {
                 let note = Note::under(Some(area.label.clone()), area.error.clone(), &area.help);
                 self.noted(world, parent, old, note, |tree, world, wrapper, _| {
@@ -2147,6 +2156,7 @@ impl<A: Clone + 'static> Tree<A> {
             return Err(UiError::InvalidProps);
         }
         let back = pages.back_to().zip(pages.on_back.clone());
+        let transition = pages.transition;
         let crate::element::Pages {
             slots: mut given, ..
         } = pages;
@@ -2187,7 +2197,7 @@ impl<A: Clone + 'static> Tree<A> {
                     self.covered.remove(&gone.entity);
                     if Some(gone.entity) == top {
                         popped = true;
-                        slide_away(world, gone);
+                        slide_away(world, gone, transition);
                     } else {
                         drop_now(world, gone);
                     }
@@ -2238,11 +2248,15 @@ impl<A: Clone + 'static> Tree<A> {
         };
         if let Some((_, top)) = shown.last() {
             if !before.contains(&top.entity) && !before.is_empty() {
-                // Pushed: it comes in from the trailing edge.
-                motion::enter(world, top.entity, PUSH);
+                // Pushed: it comes in over the page it covers.
+                page_in(world, top.entity, transition);
             } else if popped {
                 // Back: the page under comes forward from just behind.
-                motion::enter(world, top.entity, REVEAL);
+                let back = match transition {
+                    PageTransition::Slide => REVEAL,
+                    _ => Transition::fade(),
+                };
+                motion::enter(world, top.entity, back);
             }
         }
         let focus = world.resource::<rndr_core::Focus>().and_then(|f| f.entity);
@@ -2651,6 +2665,8 @@ fn kind<A>(element: &Element<A>) -> Kind {
         Element::ProgressRing(_) => Kind::Ring,
         Element::Skeleton(_) => Kind::Skeleton,
         Element::RollingNumber(_) => Kind::Rolling,
+        Element::FlipCard(_) => Kind::FlipCard,
+        Element::SplitFlap(_) => Kind::SplitFlap,
         Element::TextArea(_) => Kind::TextArea,
         Element::Tabs(_) => Kind::Tabs,
         Element::Tab(_) => Kind::Tab,
@@ -2802,9 +2818,10 @@ fn lift(world: &mut World, entity: Entity) {
     }
 }
 
-/// Slide a popped page out over the page under it, then let core despawn it.
-/// Anything floating outside it (dialogs, palette popups) goes at once.
-fn slide_away(world: &mut World, node: Node) {
+/// Take a popped page out over the page under it, as `transition` says,
+/// then let core despawn it. Anything floating outside it (dialogs, palette
+/// popups) goes at once.
+fn slide_away(world: &mut World, node: Node, transition: PageTransition) {
     for_palettes(&node, &mut |entity| drop_palette(world, entity));
     let mut stack: Vec<&Node> = node
         .slots
@@ -2834,7 +2851,98 @@ fn slide_away(world: &mut World, node: Node) {
         rndr_core::release_focus(world);
     }
     lift(world, node.entity);
-    motion::exit(world, node.entity, PUSH);
+    page_out(world, node.entity, transition);
+}
+
+/// How long a page takes to turn or wipe in or out.
+const PAGE_TURN: Anim = Anim::new(Curve::tween(0.45, Easing::EaseInOut));
+
+/// The pattern a wiping page transition cuts along, if it wipes.
+fn page_wipe(transition: PageTransition) -> Option<rndr_core::filter::WipePattern> {
+    use rndr_core::filter::WipePattern;
+    match transition {
+        PageTransition::Blinds => Some(WipePattern::Blinds {
+            count: 8,
+            angle: 0.0,
+        }),
+        PageTransition::Iris => Some(WipePattern::Iris),
+        _ => None,
+    }
+}
+
+/// The turn a turning page transition starts a pushed page at, and the
+/// pivot it turns about: a flip about the middle, a fold about the leading
+/// edge.
+fn page_turn(transition: PageTransition) -> Option<(f32, [f32; 2])> {
+    use std::f32::consts::FRAC_PI_2;
+    match transition {
+        PageTransition::Flip => Some((FRAC_PI_2, [0.5, 0.5])),
+        PageTransition::Fold => Some((-FRAC_PI_2, [0.0, 0.5])),
+        _ => None,
+    }
+}
+
+/// Give `entity` a turn about the vertical axis at `angle`, about `origin`,
+/// its back hidden.
+fn set_turn(world: &mut World, entity: Entity, angle: f32, origin: [f32; 2]) {
+    let turn = rndr_core::Perspective::rotate_y(angle)
+        .with_origin(origin[0], origin[1])
+        .with_backface(rndr_core::Backface::Hidden);
+    world.insert(entity, turn);
+    motion::set(world, entity, motion::Prop::RotateY, angle);
+}
+
+/// Give `entity` a cut along `pattern`, `amount` of it away.
+fn set_wipe(
+    world: &mut World,
+    entity: Entity,
+    pattern: rndr_core::filter::WipePattern,
+    amount: f32,
+) {
+    world.insert(entity, rndr_core::filter::Wipe::new(pattern, amount));
+    motion::set(world, entity, motion::Prop::Wipe, amount);
+}
+
+/// Bring a pushed page in over the one it covers.
+fn page_in(world: &mut World, entity: Entity, transition: PageTransition) {
+    if let Some((angle, origin)) = page_turn(transition) {
+        set_turn(world, entity, angle, origin);
+        motion::animate(world, entity, motion::Prop::RotateY, 0.0, PAGE_TURN);
+        motion::enter(world, entity, Transition::fade().with_anim(PAGE_TURN));
+    } else if let Some(pattern) = page_wipe(transition) {
+        set_wipe(world, entity, pattern, 1.0);
+        motion::animate(world, entity, motion::Prop::Wipe, 0.0, PAGE_TURN);
+    } else {
+        let push = match transition {
+            PageTransition::Fade => Transition::fade(),
+            _ => PUSH,
+        };
+        motion::enter(world, entity, push);
+    }
+}
+
+/// Take a popped page out the way it came in, then let core despawn it.
+fn page_out(world: &mut World, entity: Entity, transition: PageTransition) {
+    if let Some((angle, origin)) = page_turn(transition) {
+        set_turn(world, entity, 0.0, origin);
+        motion::animate(world, entity, motion::Prop::RotateY, angle, PAGE_TURN);
+        motion::exit(world, entity, Transition::fade().with_anim(PAGE_TURN));
+    } else if let Some(pattern) = page_wipe(transition) {
+        set_wipe(world, entity, pattern, 0.0);
+        motion::animate(world, entity, motion::Prop::Wipe, 1.0, PAGE_TURN);
+        // It stays whole while the cut takes it away.
+        let stay = Transition {
+            opacity: 1.0,
+            ..Transition::fade()
+        };
+        motion::exit(world, entity, stay.with_anim(PAGE_TURN));
+    } else {
+        let push = match transition {
+            PageTransition::Fade => Transition::fade(),
+            _ => PUSH,
+        };
+        motion::exit(world, entity, push);
+    }
 }
 
 /// The nodes directly in `slot`.

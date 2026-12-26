@@ -79,6 +79,8 @@ where
         app.add_system(Schedule::Update, drive::<C>);
         if world_flag(app.world_mut()) {
             app.add_system(Schedule::Update, crate::mount::field_chrome);
+            app.add_system(Schedule::Update, crate::mount::turn_flaps);
+            app.add_system(Schedule::Update, crate::mount::turn_sheets);
         }
     }
     let world = app.world_mut();

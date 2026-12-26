@@ -1,0 +1,494 @@
+//! Flip cards and split-flap displays: content turned over in perspective.
+//!
+//! Each turning sheet carries a [`Perspective`] that motion animates with
+//! [`Prop::RotateX`] or [`Prop::RotateY`]. A sheet that faces away is
+//! [`Hidden`](rndr_core::Hidden): out of layout, paint, hit testing, the tab
+//! order and the accessibility tree. [`turn_sheets`] keeps that true each
+//! frame as the turns run, so a card's far side is inert while it is away
+//! and comes back as it turns to the viewer.
+
+use std::collections::VecDeque;
+use std::f32::consts::{FRAC_PI_2, PI};
+
+use rndr_core::motion::{self, Anim, Curve, Easing, Prop};
+use rndr_core::{
+    set_parent, Absolute, AccessMark, AccessRole, Align, Backface, Component, Entity, Hidden,
+    IgnorePointer, Label, Layout, Perspective, Semantics, Size, World,
+};
+use rndr_ui::{Corner, Token, Typography, UiError, UiRecipe, UiStyle, UiTheme};
+
+use super::{is_within_focus, Kind, Slot, Tree};
+use crate::element::{flap_steps, FlipAxis, FlipCard, SplitFlap, Stack};
+use crate::style::Style;
+use crate::tree::Content;
+
+/// A card turning over.
+const TURN: Anim = Anim::new(Curve::tween(0.5, Easing::EaseInOut));
+/// A split-flap card's top half folding down to the split.
+const FOLD: f32 = 0.11;
+/// Its new bottom half landing, once the top is down.
+const LAND: f32 = 0.11;
+/// Between one character and the next when a card rolls through them. A
+/// little under a whole flip, so a rolling card is always moving.
+const STEP: f64 = 0.15;
+/// Between neighbouring cards starting, left first.
+const STAGGER: f64 = 0.035;
+
+/// A sheet that turns: hidden while it faces away.
+#[derive(Clone, Copy, Debug)]
+struct Sheet;
+impl Component for Sheet {}
+
+/// Whether a flip card was last shown flipped, and about which axis.
+#[derive(Clone, Copy, Debug)]
+struct Flip {
+    flipped: bool,
+    axis: FlipAxis,
+}
+impl Component for Flip {}
+
+/// Hide each turning sheet that faces away, and show it again when it
+/// turns back. Focus in a sheet that turns away is let go.
+pub(crate) fn turn_sheets(world: &mut World) {
+    for entity in world.entities_with::<Sheet>() {
+        let shows = world
+            .get::<Perspective>(entity)
+            .is_none_or(Perspective::shows);
+        let hidden = world.has::<Hidden>(entity);
+        if shows && hidden {
+            world.remove::<Hidden>(entity);
+        } else if !shows && !hidden {
+            if is_within_focus(world, entity) {
+                rndr_core::release_focus(world);
+            }
+            world.insert(entity, Hidden);
+        }
+    }
+}
+
+/// The turn a sheet rests at, about `axis`.
+fn rest(face: bool, flipped: bool) -> f32 {
+    match (face, flipped) {
+        // The front turns away forward; the back comes round behind it.
+        (true, false) => 0.0,
+        (true, true) => PI,
+        (false, false) => -PI,
+        (false, true) => 0.0,
+    }
+}
+
+fn prop(axis: FlipAxis) -> Prop {
+    match axis {
+        FlipAxis::Horizontal => Prop::RotateY,
+        FlipAxis::Vertical => Prop::RotateX,
+    }
+}
+
+/// Put a sheet at `angle` about `axis` now, with no motion.
+fn place_sheet(world: &mut World, entity: Entity, axis: FlipAxis, angle: f32, origin: [f32; 2]) {
+    let mut turn = Perspective::FLAT
+        .with_origin(origin[0], origin[1])
+        .with_backface(Backface::Hidden);
+    match axis {
+        FlipAxis::Horizontal => turn.rotate_y = angle,
+        FlipAxis::Vertical => turn.rotate_x = angle,
+    }
+    motion::set(world, entity, Prop::RotateX, turn.rotate_x);
+    motion::set(world, entity, Prop::RotateY, turn.rotate_y);
+    world.insert(entity, turn);
+    world.insert(entity, Sheet);
+    if turn.shows() {
+        world.remove::<Hidden>(entity);
+    } else {
+        world.insert(entity, Hidden);
+    }
+}
+
+impl<A: Clone + 'static> Tree<A> {
+    /// A column of the two faces, of which only the one facing the viewer is
+    /// shown. A new `flipped` turns both; the far face's paths are dropped
+    /// at once, and it takes no pointer while it turns away.
+    pub(super) fn flip_card(
+        &mut self,
+        world: &mut World,
+        parent: Entity,
+        old: Option<Entity>,
+        (style, slots): (&mut Style, &mut Vec<(&'static str, Slot)>),
+        card: FlipCard<A>,
+        path: &mut String,
+    ) -> Result<Entity, UiError> {
+        let named = |name| {
+            card.slots
+                .iter()
+                .filter(|s| s.name == name && matches!(s.content, Content::One(_)))
+                .count()
+                == 1
+        };
+        if card.slots.len() != 2 || !named("front") || !named("back") {
+            return Err(UiError::InvalidProps);
+        }
+        let (flipped, axis) = (card.flipped, card.axis);
+        let stack = Stack {
+            gap: 0.0,     // design-lint: One face shows at a time.
+            padding: 0.0, // design-lint: The faces bring their own padding.
+            align: rndr_core::Items::default(),
+            justify: rndr_core::Justify::default(),
+            width: Size::Hug,
+            height: Size::Hug,
+            style: Style::new(),
+            slots: card.slots,
+        };
+        let entity = self.stack(
+            world,
+            parent,
+            old,
+            Kind::FlipCard,
+            (style, slots),
+            stack,
+            path,
+        )?;
+        let was = world.get::<Flip>(entity).copied();
+        world.insert(entity, Flip { flipped, axis });
+        let turn = was.is_some_and(|w| w.flipped != flipped && w.axis == axis);
+        for (name, slot) in slots.iter() {
+            let Slot::One(node) = slot else { continue };
+            let face = *name == "front";
+            let face_entity = node.entity;
+            let shown = face != flipped;
+            let target = rest(face, flipped);
+            let fresh = !world.has::<Sheet>(face_entity);
+            if turn && !fresh {
+                // The face turning in shows once it faces the viewer; the
+                // one turning away takes no pointer from now.
+                motion::animate(world, face_entity, prop(axis), target, TURN);
+            } else if fresh || was.is_none_or(|w| w.axis != axis || w.flipped != flipped) {
+                place_sheet(world, face_entity, axis, target, [0.5, 0.5]);
+            }
+            if shown {
+                world.remove::<IgnorePointer>(face_entity);
+            } else {
+                world.insert(face_entity, IgnorePointer);
+                if is_within_focus(world, face_entity) {
+                    rndr_core::release_focus(world);
+                }
+                // The far face's paths press nothing.
+                let at = super::accordion::join(path, name);
+                let under = format!("{at}/");
+                self.paths.retain(|p, _| p != &at && !p.starts_with(&under));
+            }
+        }
+        Ok(entity)
+    }
+
+    /// A row of split-flap cards showing `flap`'s value. A new value queues
+    /// each changed card's way to its new character; [`turn_flaps`] flips
+    /// them in turn.
+    pub(super) fn split_flap(
+        &mut self,
+        world: &mut World,
+        parent: Entity,
+        old: Option<Entity>,
+        flap: SplitFlap,
+    ) -> Result<Entity, UiError> {
+        let shown = flap.shown();
+        if shown.is_empty() {
+            return Err(UiError::InvalidProps);
+        }
+        let entity = match old {
+            Some(entity) => entity,
+            None => {
+                if !world.is_alive(parent) || !world.has::<Layout>(parent) {
+                    return Err(UiError::Stale);
+                }
+                let entity = world.spawn((
+                    Layout {
+                        gap: rndr_ui::Space::X4.points(),
+                        width: Size::Hug,
+                        height: Size::Hug,
+                        ..Layout::row()
+                    },
+                    AccessMark(AccessRole::Label),
+                ));
+                set_parent(world, entity, parent);
+                entity
+            }
+        };
+        let value: String = flap.value.clone();
+        world.insert(
+            entity,
+            Semantics {
+                name: Some(value),
+                ..Semantics::default()
+            },
+        );
+        let now = now(world);
+        let mut board = world.remove::<Board>(entity);
+        let size = cell_size(world);
+        match &mut board {
+            Some(board) if board.cells.len() == shown.len() && board.size == size => {
+                // Changed cards start one after another; still ones wait
+                // for nothing.
+                let mut k = 0.0;
+                for (cell, to) in board.cells.iter_mut().zip(&shown) {
+                    if cell.go(*to, flap.cycle, now + k * STAGGER) {
+                        k += 1.0;
+                    }
+                }
+            }
+            _ => {
+                // New cards, right-aligned on the old ones so a value that
+                // grows a figure rolls each place from what it showed.
+                let before: Vec<char> = board
+                    .take()
+                    .map(|b| {
+                        let chars = b.cells.iter().map(|c| c.target()).collect();
+                        b.cells.into_iter().for_each(|c| c.drop(world));
+                        chars
+                    })
+                    .unwrap_or_default();
+                let first = before.is_empty();
+                let mut cells = Vec::new();
+                let mut k = 0.0;
+                for (i, to) in shown.iter().enumerate() {
+                    let from = (before.len() + i)
+                        .checked_sub(shown.len())
+                        .and_then(|at| before.get(at).copied());
+                    let start = if first { *to } else { from.unwrap_or(' ') };
+                    let mut cell = Cell::build(world, entity, start, size);
+                    if cell.go(*to, flap.cycle, now + k * STAGGER) {
+                        k += 1.0;
+                    }
+                    cells.push(cell);
+                }
+                board = Some(Board { cells, size });
+            }
+        }
+        if let Some(board) = board {
+            world.insert(entity, board);
+        }
+        Ok(entity)
+    }
+}
+
+/// Motion time now, in seconds.
+fn now(world: &World) -> f64 {
+    world
+        .resource::<rndr_core::Time>()
+        .map_or(0.0, |t| t.now.as_secs_f64())
+}
+
+/// A card's width and height: wide enough for any figure or capital in the
+/// title type, so every card is the same width.
+fn cell_size(world: &World) -> [f32; 2] {
+    let theme = world.resource::<UiTheme>().cloned().unwrap_or_default();
+    let text = theme.typography(Typography::Title);
+    let line = text.size * text.line_height.unwrap_or(1.25);
+    let pad = rndr_ui::Space::X8.points();
+    [(text.size * 0.72 + pad).round(), (line + pad).round()]
+}
+
+/// A split-flap display's cards.
+#[derive(Clone, Debug)]
+struct Board {
+    cells: Vec<Cell>,
+    size: [f32; 2],
+}
+impl Component for Board {}
+
+/// One half of a card: a clipped box and the label in it.
+#[derive(Clone, Copy, Debug)]
+struct Half {
+    root: Entity,
+    label: Entity,
+}
+
+/// One card: the halves at rest, the two flaps that turn over them, what it
+/// shows and the characters still to come.
+#[derive(Clone, Debug)]
+struct Cell {
+    root: Entity,
+    top: Half,
+    bottom: Half,
+    /// The old top half, folding down about the split.
+    fold: Half,
+    /// The new bottom half, landing over the old one.
+    land: Half,
+    shows: char,
+    queue: VecDeque<char>,
+    next: f64,
+}
+
+impl Cell {
+    fn build(world: &mut World, board: Entity, ch: char, [w, h]: [f32; 2]) -> Self {
+        let root = world.spawn((Layout {
+            width: Size::Px(w),
+            height: Size::Px(h),
+            ..Layout::column()
+        },));
+        set_parent(world, root, board);
+        let cell_root = root;
+        // A hairline split between the halves.
+        let split = 1.0; // design-lint: The hairline between a card's halves.
+        let half_h = (h - split) / 2.0;
+        let bottom_at = half_h + split;
+        let half = |world: &mut World, top: f32, shift: f32| {
+            let root = world.spawn((
+                Layout {
+                    width: Size::Px(w),
+                    height: Size::Px(half_h),
+                    ..Layout::column()
+                },
+                Absolute {
+                    left: Some(0.0),
+                    top: Some(top),
+                    ..Absolute::default()
+                },
+                UiRecipe(UiStyle {
+                    background: Some(Token::Raised.into()),
+                    corner: Some(Corner::Compact),
+                    ..UiStyle::default()
+                }),
+            ));
+            set_parent(world, root, cell_root);
+            // The whole character, shifted so this half shows its half.
+            let frame = world.spawn((
+                Layout {
+                    width: Size::Px(w),
+                    height: Size::Px(h),
+                    ..Layout::column()
+                },
+                Absolute {
+                    left: Some(0.0),
+                    top: Some(shift),
+                    ..Absolute::default()
+                },
+                Align::center(),
+            ));
+            set_parent(world, frame, root);
+            let label = world.spawn((
+                Layout {
+                    width: Size::Hug,
+                    ..Layout::column()
+                },
+                Label::new(ch.to_string()),
+                UiRecipe(UiStyle {
+                    foreground: Some(Token::Text.into()),
+                    typography: Some(Typography::Title),
+                    ..UiStyle::default()
+                }),
+            ));
+            set_parent(world, label, frame);
+            Half { root, label }
+        };
+        let top = half(world, 0.0, 0.0);
+        let bottom = half(world, bottom_at, -bottom_at);
+        let land = half(world, bottom_at, -bottom_at);
+        let fold = half(world, 0.0, 0.0);
+        // At rest both flaps lie edge-on, out of sight.
+        place_sheet(world, fold.root, FlipAxis::Vertical, -FRAC_PI_2, [0.5, 1.0]);
+        place_sheet(world, land.root, FlipAxis::Vertical, 0.0, [0.5, 0.0]);
+        Self {
+            root,
+            top,
+            bottom,
+            fold,
+            land,
+            shows: ch,
+            queue: VecDeque::new(),
+            next: 0.0,
+        }
+    }
+
+    /// The character it ends on.
+    fn target(&self) -> char {
+        self.queue.back().copied().unwrap_or(self.shows)
+    }
+
+    /// Head for `to`, the first flip no sooner than `at`. Whether it had
+    /// somewhere new to go.
+    fn go(&mut self, to: char, cycle: bool, at: f64) -> bool {
+        if self.target() == to {
+            return false;
+        }
+        let from = self.target();
+        let idle = self.queue.is_empty();
+        self.queue.extend(flap_steps(from, to, cycle));
+        if idle {
+            self.next = self.next.max(at);
+        }
+        true
+    }
+
+    /// Flip from what it shows to `to`, or with `animate` false, show it.
+    fn flip(&mut self, world: &mut World, to: char, animate: bool) {
+        let from = std::mem::replace(&mut self.shows, to);
+        let text = |world: &mut World, half: Half, ch: char| {
+            if let Some(label) = world.get_mut::<Label>(half.label) {
+                label.text = ch.to_string();
+            }
+        };
+        text(world, self.top, to);
+        text(world, self.land, to);
+        if !animate {
+            text(world, self.bottom, to);
+            place_sheet(
+                world,
+                self.fold.root,
+                FlipAxis::Vertical,
+                -FRAC_PI_2,
+                [0.5, 1.0],
+            );
+            place_sheet(world, self.land.root, FlipAxis::Vertical, 0.0, [0.5, 0.0]);
+            return;
+        }
+        // The old top half stands over the new one, then folds down to the
+        // split; the new bottom half stands out from the split, then lands
+        // over the old one.
+        text(world, self.fold, from);
+        text(world, self.bottom, from);
+        place_sheet(world, self.fold.root, FlipAxis::Vertical, 0.0, [0.5, 1.0]);
+        place_sheet(
+            world,
+            self.land.root,
+            FlipAxis::Vertical,
+            FRAC_PI_2,
+            [0.5, 0.0],
+        );
+        let fold = Anim::new(Curve::tween(FOLD, Easing::EaseIn));
+        let land = Anim::new(Curve::tween(LAND, Easing::EaseOut)).delay(FOLD);
+        motion::animate(world, self.fold.root, Prop::RotateX, -FRAC_PI_2, fold);
+        motion::animate(world, self.land.root, Prop::RotateX, 0.0, land);
+    }
+
+    fn drop(self, world: &mut World) {
+        rndr_core::despawn(world, self.root);
+    }
+}
+
+/// Flip each split-flap card whose next character is due. Under reduced
+/// motion a card goes straight to its last character.
+pub(crate) fn turn_flaps(world: &mut World) {
+    let now = now(world);
+    let reduced = motion::reduced_motion(world);
+    for entity in world.entities_with::<Board>() {
+        let Some(mut board) = world.remove::<Board>(entity) else {
+            continue;
+        };
+        for cell in &mut board.cells {
+            if reduced {
+                if let Some(last) = cell.queue.drain(..).last() {
+                    cell.flip(world, last, false);
+                }
+                continue;
+            }
+            if now + 1e-6 < cell.next {
+                continue;
+            }
+            if let Some(next) = cell.queue.pop_front() {
+                cell.flip(world, next, true);
+                cell.next = now + STEP;
+            }
+        }
+        world.insert(entity, board);
+    }
+}

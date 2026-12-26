@@ -22,6 +22,7 @@ mod conversation;
 mod display;
 mod drop_zone;
 mod feedback;
+mod flip;
 mod inspector;
 mod month;
 mod pickers;
@@ -45,6 +46,8 @@ pub use conversation::{Avatar, Avatars, Conversation, Message};
 pub use display::{Badge, HoverCard, Keybind};
 pub use drop_zone::DropZone;
 pub use feedback::{ProgressRing, RollingNumber, Skeleton};
+pub(crate) use flip::steps as flap_steps;
+pub use flip::{FlipAxis, FlipCard, PageTransition, SplitFlap};
 pub use inspector::{BoolProperty, ChoiceProperty, Group, Inspector, NumberProperty, TextProperty};
 pub(crate) use inspector::{Prop, PropKind};
 pub use month::MonthPicker;
@@ -94,6 +97,8 @@ pub(crate) enum Element<Action> {
     ProgressRing(ProgressRing),
     Skeleton(Skeleton),
     RollingNumber(RollingNumber),
+    FlipCard(FlipCard<Action>),
+    SplitFlap(SplitFlap),
     TextArea(TextArea<Action>),
     Tabs(TabsNode<Action>),
     Tab(TabBody<Action>),
@@ -159,6 +164,7 @@ impl<Action> Element<Action> {
             Self::Tabs(t) => Some(&t.slots),
             Self::Tab(t) => Some(&t.stack.slots),
             Self::Accordion(a) => Some(&a.slots),
+            Self::FlipCard(c) => Some(&c.slots),
             Self::AccordionSection(s) => Some(&s.stack.slots),
             Self::Dialog(d) => Some(&d.stack.slots),
             Self::Card(c) => Some(&c.stack.slots),
@@ -1668,6 +1674,7 @@ pub(crate) const BACK_KEYS: &str = if cfg!(target_os = "macos") {
 #[derive(Clone)]
 pub struct Pages<Action> {
     pub(crate) on_back: Option<Action>,
+    pub(crate) transition: PageTransition,
     pub(crate) slots: Vec<Slot<Action>>,
 }
 impl<Action> Default for Pages<Action> {
@@ -1680,8 +1687,15 @@ impl<Action> Pages<Action> {
     pub fn new() -> Self {
         Self {
             on_back: None,
+            transition: PageTransition::Slide,
             slots: Vec::new(),
         }
+    }
+    /// How a pushed page arrives and a popped one goes: a slide, unless
+    /// this says otherwise. Under reduced motion each fades or jumps.
+    pub fn transition(mut self, transition: PageTransition) -> Self {
+        self.transition = transition;
+        self
     }
     /// Sent by the back button and the back keys, when there is a page to
     /// go back to. Pop the last page when it comes.

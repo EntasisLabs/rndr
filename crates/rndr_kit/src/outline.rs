@@ -405,6 +405,9 @@ impl<Action> View<Action> {
                 if let Some(back) = p.back_to() {
                     put(out, format_args!(" back={back:?}"));
                 }
+                if p.transition != crate::element::PageTransition::Slide {
+                    put(out, format_args!(" transition={:?}", p.transition));
+                }
                 flag(out, "on_back", p.on_back.is_some());
             }
             Element::Page(p) => {
@@ -738,6 +741,20 @@ impl<Action> View<Action> {
                 if s.height != 14.0 {
                     put(out, format_args!(" height={}", s.height));
                 }
+            }
+            Element::FlipCard(c) => {
+                out.push_str("FlipCard");
+                if c.axis != crate::element::FlipAxis::Horizontal {
+                    put(out, format_args!(" axis={:?}", c.axis));
+                }
+                flag(out, "flipped", c.flipped);
+            }
+            Element::SplitFlap(f) => {
+                put(out, format_args!("SplitFlap {:?}", f.value));
+                if f.cells > 0 {
+                    put(out, format_args!(" cells={}", f.cells));
+                }
+                flag(out, "cycle", f.cycle);
             }
             Element::RollingNumber(n) => put(
                 out,
