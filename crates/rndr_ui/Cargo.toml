@@ -12,6 +12,7 @@ readme = "README.md"
 keywords = ["gui", "ui", "components", "ecs", "desktop"]
 categories = ["gui"]
 exclude = ["**/*.snap.new"]
+autotests = false
 
 [dependencies]
 rndr_core = { workspace = true }
@@ -19,6 +20,10 @@ unicode-normalization = "0.1"
 
 [dev-dependencies]
 rndr_paint = { workspace = true }
+
+[[test]]
+name = "all"
+path = "tests/all/main.rs"
 
 [package.metadata.docs.rs]
 # GPU-free. No native libraries.

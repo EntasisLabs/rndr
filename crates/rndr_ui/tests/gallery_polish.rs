@@ -1,7 +1,6 @@
+use crate::operating_gallery as operating;
 use rndr_core::*;
 use rndr_ui::*;
-#[path = "../examples/support/operating.rs"]
-mod operating;
 
 #[test]
 fn responsive_modes_keep_keyboard_direction_and_lower_content_reachable() {

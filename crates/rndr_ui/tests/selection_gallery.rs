@@ -1,5 +1,4 @@
-#[path = "../examples/support/selection_gallery.rs"]
-mod gallery;
+use crate::selection_gallery_support as gallery;
 use rndr_core::*;
 use rndr_ui::{data::*, Appearance, Contrast, Density, UiTheme};
 fn frame(a: &mut App) {
