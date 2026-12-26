@@ -1,5 +1,5 @@
 //! Explicit opt-in model-only characterization, not a native frame benchmark.
-//! cargo test -p rndr_core --release --test source_session_cost -- --ignored --nocapture
+//! cargo test -p rndr_core --release --test all -- source_session_cost:: --ignored --nocapture
 use rndr_core::editing::*;
 use rndr_core::Buffer;
 use std::hint::black_box;

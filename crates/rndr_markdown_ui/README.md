@@ -74,7 +74,7 @@ host explicitly reenables it. Hosts own heading-slug and fragment resolution.
   payload/root identity, Markdown/wikilink/autolink forms, Unicode and nested
   formatting, task/table mapping, multiple surfaces, editing and drag behavior,
   stale source/overlay actions and unsafe-scheme event-only behavior.
-- `cargo test -p rndr_core --test markdown_scroll_request`: offscreen navigation,
+- `cargo test -p rndr_core --test all markdown_scroll_request::`: offscreen navigation,
   retained virtualization, selection/follow behavior, invalid and replaced source.
 - `cargo test -p rndr_render --lib a11y::`: native node actions, owner mapping,
   disabled/hidden/stale synthetic IDs and event-only activation.

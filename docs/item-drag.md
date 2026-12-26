@@ -165,9 +165,9 @@ The keyboard path names rows that are off screen.
 ## Evidence
 
 ```sh
-cargo test -p rndr_ui --test item_drag
-cargo test -p rndr_core --test layout ignore_pointer
-cargo test -p rndr_core --test layout pointer_drag_owner
+cargo test -p rndr_ui --test all item_drag::
+cargo test -p rndr_core --test all layout::ignore_pointer
+cargo test -p rndr_core --test all layout::pointer_drag_owner
 ```
 
 `item_drag` covers classify, the reorder helpers, a drop with a preview, Escape

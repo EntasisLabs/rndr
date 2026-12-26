@@ -141,7 +141,7 @@ construction:
 
 Headless, in this change:
 
-- `cargo test -p rndr_core --test file_drop` admits finite points, rejects
+- `cargo test -p rndr_core --test all file_drop::` admits finite points, rejects
   non-finite points, clears every hovered path on cancel, round-trips the
   events, and locks both tables.
 - `cargo test -p rndr_render --lib file_drop` checks the winit path mapping

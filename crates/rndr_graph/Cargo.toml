@@ -2,6 +2,7 @@
 name = "rndr_graph"
 version.workspace = true
 edition.workspace = true
+autotests = false
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
@@ -13,3 +14,7 @@ categories = ["visualization", "gui", "graphics"]
 [dependencies]
 rndr_core = { workspace = true }
 rndr_paint = { workspace = true }
+
+[[test]]
+name = "all"
+path = "tests/all/main.rs"

@@ -2,6 +2,7 @@
 name = "rndr_browser"
 version.workspace = true
 edition.workspace = true
+autotests = false
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
@@ -148,3 +149,11 @@ required-features = ["native-auth-harness"]
 # Linux docs.rs cannot link WebKit. The crate still documents the contract.
 default-target = "x86_64-unknown-linux-gnu"
 all-features = true
+
+[[test]]
+name = "all"
+path = "tests/all/main.rs"
+
+[[test]]
+name = "macos_smoke"
+path = "tests/macos_smoke.rs"

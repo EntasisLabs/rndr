@@ -48,6 +48,6 @@ While a tab is dragged over a pane, an accent cue shows where it would land: the
 ## Run
 
 ```sh
-cargo test -p rndr_ui --test workspace_panes
+cargo test -p rndr_ui --test all workspace_panes::
 cargo run -p rndr --example workspace_panes --features ui
 ```

@@ -1,7 +1,6 @@
+use crate::passive_gallery as gallery;
 use rndr_core::*;
 use rndr_ui::*;
-#[path = "support/gallery.rs"]
-mod gallery;
 
 #[test]
 fn actual_glyph_geometry_scales_and_device_scale_keeps_logical_layout() {

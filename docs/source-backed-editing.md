@@ -30,7 +30,7 @@ Current framework contracts:
 ### 1. External source operation bypasses keyboard history
 
 Red reproduction is local commit `778f8a5` (test-only, directly on baseline).
-Run `cargo test --offline --locked -p rndr_core --test source_edit` there:
+Run `cargo test --offline --locked -p rndr_core --test all source_edit::` there:
 
 1. A real `App` with `Chrome`, focused `Buffer`/`Editor`, and queued key input
    types `!` into `- [ ] task`.

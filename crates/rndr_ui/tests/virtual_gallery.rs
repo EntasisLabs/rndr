@@ -1,5 +1,4 @@
-#[path = "../examples/support/virtual_gallery.rs"]
-mod gallery;
+use crate::virtual_gallery_support as gallery;
 use rndr_core::*;
 use rndr_ui::{collections::ItemId, selection::*, *};
 #[test]

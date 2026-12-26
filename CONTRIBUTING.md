@@ -75,8 +75,8 @@ cargo test -p source-session
 cargo clippy -p rndr_core -p rndr_ui -p rndr_paint -p rndr_render -p source-session --lib --bins -- -D warnings
 cargo check --workspace
 cargo check -p rndr_core -p rndr_ui -p rndr_paint --no-default-features
-cargo test -p rndr --no-default-features --test editing_compatibility
-cargo test -p rndr --no-default-features --features ui --test editing_compatibility
+cargo test -p rndr --no-default-features --test all editing_compatibility::
+cargo test -p rndr --no-default-features --features ui --test all editing_compatibility::
 RUSTDOCFLAGS='-D warnings' cargo doc -p rndr_core -p rndr_ui --no-deps
 ```
 
@@ -93,7 +93,7 @@ samples springs, sequences, throws, coasts and contacts every 16 ms under a
 manual clock and compares them with `tests/motion_traces/*.tsv`. A change to
 how motion feels fails there even when every end state still passes. After an
 intended change, regenerate with
-`RNDR_UPDATE_TRACES=1 cargo test -p rndr_core --test motion_traces` and review
+`RNDR_UPDATE_TRACES=1 cargo test -p rndr_core --test all motion_traces::` and review
 the trace diff with the change.
 
 Complexity and argument-count warnings are review signals, not arbitrary line

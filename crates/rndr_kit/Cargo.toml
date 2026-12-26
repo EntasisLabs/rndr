@@ -9,6 +9,7 @@ description = "Declarative views and higher-level building blocks for rndr"
 readme = "README.md"
 # Not in the release set yet.
 publish = false
+autotests = false
 
 [features]
 default = ["desktop"]
@@ -113,3 +114,11 @@ required-features = ["desktop"]
 [[example]]
 name = "ticker"
 required-features = ["desktop", "tokio"]
+
+[[test]]
+name = "all"
+path = "tests/all/main.rs"
+
+[[test]]
+name = "mistakes"
+path = "tests/mistakes.rs"

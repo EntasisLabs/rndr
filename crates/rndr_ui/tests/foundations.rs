@@ -1,7 +1,6 @@
+use crate::passive_gallery as gallery;
 use rndr_core::*;
 use rndr_ui::*;
-#[path = "support/gallery.rs"]
-mod gallery;
 
 fn base() -> (App, Entity) {
     let mut app = App::new();

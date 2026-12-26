@@ -45,7 +45,7 @@ The viewport is a tree. Each realized row is a tree item with its level, expande
 ## Run
 
 ```sh
-cargo test -p rndr_ui --test tree
+cargo test -p rndr_ui --test all tree::
 cargo run -p rndr_ui --example tree
 ```
 

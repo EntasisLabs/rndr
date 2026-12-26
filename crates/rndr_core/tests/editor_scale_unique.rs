@@ -6,7 +6,7 @@
 //!
 //! Ignored on purpose: debug CI must not run an 80k-line release probe.
 //! ```text
-//! cargo test -p rndr_core --release --test editor_scale_unique -- --ignored --nocapture
+//! cargo test -p rndr_core --release --test all -- editor_scale_unique:: --ignored --nocapture
 //! ```
 //! Timings are evidence, not thresholds. `App::update` does not paint, so the
 //! scrollbar column is a direct `scrollbar_geometry` loop. That query is what

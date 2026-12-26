@@ -2,6 +2,7 @@
 name = "rndr_markdown_ui"
 version.workspace = true
 edition.workspace = true
+autotests = false
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
@@ -23,3 +24,7 @@ rndr_render = { path = "../rndr_render", version = "0.9.1", default-features = f
 [[bench]]
 name = "keystroke"
 harness = false
+
+[[test]]
+name = "all"
+path = "tests/all/main.rs"
