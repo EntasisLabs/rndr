@@ -480,7 +480,9 @@ pub(crate) fn turn_flaps(world: &mut World) {
         };
         for cell in &mut board.cells {
             if reduced {
-                if let Some(last) = cell.queue.drain(..).last() {
+                let last = cell.queue.back().copied();
+                cell.queue.clear();
+                if let Some(last) = last {
                     cell.flip(world, last, false);
                 }
                 continue;

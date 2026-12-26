@@ -177,7 +177,10 @@ fn focus_in_a_side_that_turns_away_is_let_go() {
     assert_eq!(ui.focused().as_deref(), Some("card/front/hint"));
     change(&mut ui, |quiz| quiz.flipped = true);
     ui.frame();
-    assert_eq!(ui.focused(), None);
+    // Let go at once, not only once the side has turned edge-on.
+    let world = ui.app().world();
+    let focus = world.resource::<rndr_core::Focus>().and_then(|f| f.entity);
+    assert_eq!(focus, None);
 }
 
 #[test]
