@@ -1,6 +1,6 @@
 //! All-World native protection through the *actual renderer-used* boundary.
 //! This is deterministic headless coverage, not a native event-loop run.
-mod f5_support;
+use crate::f5_support;
 #[path = "../../rndr_render/src/close.rs"]
 mod runner;
 use f5_support::Fixture;
