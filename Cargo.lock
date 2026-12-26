@@ -4111,6 +4111,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "rndr_space"
+version = "0.9.1"
+dependencies = [
+ "rndr_core",
+ "rndr_paint",
+ "rndr_render",
+]
+
+[[package]]
 name = "rndr_std"
 version = "0.9.1"
 dependencies = [
@@ -4556,6 +4565,19 @@ dependencies = [
  "rndr_paint",
  "rndr_render",
  "rndr_ui",
+]
+
+[[package]]
+name = "space-orb"
+version = "0.9.1"
+dependencies = [
+ "naga",
+ "rndr_core",
+ "rndr_paint",
+ "rndr_render",
+ "rndr_space",
+ "rndr_ui",
+ "wgpu",
 ]
 
 [[package]]
