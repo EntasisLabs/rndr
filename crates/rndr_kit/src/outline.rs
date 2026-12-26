@@ -673,6 +673,32 @@ impl<Action> View<Action> {
                 flag(out, "on_change", c.on_change.is_some());
                 note(out, c.note.error.as_deref(), &c.note.help);
             }
+            Element::Range(r) => {
+                put(
+                    out,
+                    format_args!("Range {:?} low={} high={}", r.label, r.low, r.high),
+                );
+                if (r.min, r.max, r.step) != (0.0, 100.0, 1.0) {
+                    put(
+                        out,
+                        format_args!(" range={}..={} step={}", r.min, r.max, r.step),
+                    );
+                }
+                flag(out, "disabled", !r.enabled);
+                flag(out, "on_change", r.on_change.is_some());
+            }
+            Element::MonthPicker(m) => {
+                put(out, format_args!("MonthPicker {:?}", m.label));
+                if let Some(value) = m.value {
+                    let (year, month, _) = value.ymd();
+                    put(out, format_args!(" value={year:04}-{month:02}"));
+                }
+                if m.width != Size::Px(280.0) {
+                    put(out, format_args!(" width={:?}", m.width));
+                }
+                flag(out, "disabled", !m.enabled);
+                flag(out, "on_change", m.on_change.is_some());
+            }
         }
     }
 }

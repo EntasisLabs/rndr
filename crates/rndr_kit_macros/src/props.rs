@@ -189,6 +189,37 @@ pub const ELEMENTS: &[Element] = &[
         holds: Holds::Any,
     },
     Element {
+        name: "Range",
+        first: Some("label"),
+        props: &[
+            ("low", Kind::Plain),
+            ("high", Kind::Plain),
+            ("min", Kind::Number),
+            ("max", Kind::Number),
+            ("step", Kind::Number),
+            ("enabled", Kind::Plain),
+            ("on_change", Kind::Send),
+        ],
+        sends: true,
+        bare: false,
+        infer: false,
+        holds: Holds::Any,
+    },
+    Element {
+        name: "MonthPicker",
+        first: Some("label"),
+        props: &[
+            ("value", Kind::Plain),
+            ("enabled", Kind::Plain),
+            ("width", Kind::Size),
+            ("on_change", Kind::Send),
+        ],
+        sends: true,
+        bare: false,
+        infer: false,
+        holds: Holds::Any,
+    },
+    Element {
         name: "NumberField",
         first: Some("label"),
         props: &[

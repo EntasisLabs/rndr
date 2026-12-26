@@ -23,7 +23,9 @@ mod display;
 mod drop_zone;
 mod feedback;
 mod inspector;
+mod month;
 mod pickers;
+mod range;
 mod sidebar;
 mod split;
 mod tree_view;
@@ -42,8 +44,10 @@ pub use drop_zone::DropZone;
 pub use feedback::{ProgressRing, RollingNumber, Skeleton};
 pub use inspector::{BoolProperty, ChoiceProperty, Group, Inspector, NumberProperty, TextProperty};
 pub(crate) use inspector::{Prop, PropKind};
+pub use month::MonthPicker;
 pub(crate) use pickers::Colors;
 pub use pickers::{ColorPicker, ColorWell, DatePicker};
+pub use range::Range;
 pub(crate) use sidebar::{for_each_item, only_items, SidebarNode};
 pub use sidebar::{Sidebar, SidebarItem, SidebarSection};
 pub use split::Split;
@@ -64,6 +68,8 @@ pub(crate) enum Element<Action> {
     Scroll(Stack<Action>),
     Switch(Switch<Action>),
     Slider(Slider<Action>),
+    Range(Range<Action>),
+    MonthPicker(MonthPicker<Action>),
     Select(Choice<Action>),
     ComboBox(Combo<Action>),
     Divider,

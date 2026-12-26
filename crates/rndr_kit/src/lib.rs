@@ -88,6 +88,7 @@ pub use element::{
 };
 pub use element::{Badge, HoverCard, Keybind};
 pub use element::{CalendarEvent, CalendarSlot, CalendarSpan, EventMove, HourGrid, MonthView};
+pub use element::{MonthPicker, Range};
 pub use element::{ProgressRing, RollingNumber, Skeleton};
 pub use harness::{Harness, ScriptError, Side};
 pub use mount::Problem;

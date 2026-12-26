@@ -28,7 +28,7 @@ struct DateState {
 }
 impl Component for DateState {}
 
-const MONTHS: [&str; 12] = [
+pub(super) const MONTHS: [&str; 12] = [
     "January",
     "February",
     "March",
@@ -50,7 +50,7 @@ fn month_name(date: CalendarDate) -> String {
 }
 
 /// Today by the system clock, in UTC.
-fn clock_today() -> CalendarDate {
+pub(super) fn clock_today() -> CalendarDate {
     let days = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() / 86_400);
