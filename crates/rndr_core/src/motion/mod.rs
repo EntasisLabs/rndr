@@ -27,7 +27,10 @@
 //! its own layout.
 //!
 //! [`replace`] swaps one element for another in place, blurring or
-//! dissolving between them; [`Prop::Radius`] morphs corners.
+//! dissolving between them; [`Prop::Radius`] morphs corners. Transitions
+//! also turn and wipe: [`Transition::flip_x`], [`Transition::fold`],
+//! [`Transition::iris`] and the other presets. [`flip`] turns two stacked
+//! faces of a card.
 //!
 //! [`Stagger`] offsets one motion across a group: [`stagger_enter`],
 //! [`stagger_exit`] and [`stagger_animate`] cascade a list in, out or to a
@@ -505,7 +508,7 @@ fn policy(world: &World, lanes: &[usize], anim: Anim) -> Anim {
     if lanes == [ELEVATION] {
         return anim;
     }
-    if lanes == [OPACITY] || lanes == [DISSOLVE] {
+    if lanes == [OPACITY] || lanes == [DISSOLVE] || lanes == [WIPE] {
         Anim {
             curve: Curve::tween(0.18, Easing::EaseInOut),
             velocity: None,
@@ -692,7 +695,21 @@ pub fn animating(world: &World) -> bool {
 }
 
 /// How an entity appears or leaves, relative to its resting values
-/// (opacity 1, no offset, scale 1).
+/// (opacity 1, no offset, scale 1, no turn, nothing wiped).
+///
+/// Turns and wipes join a transition only when it uses them: a transition
+/// with `rotate` `[0.0, 0.0]` and no `wipe` leaves an entity's own
+/// [`crate::Perspective`] and [`crate::filter::Wipe`] alone.
+///
+/// When an [`enter`] or [`exit`] starts, a set [`Self::pivot`] or
+/// [`Self::backface`] is written into the entity's [`crate::Perspective`]
+/// (inserted flat if it has none), and a set [`Self::wipe`] pattern into its
+/// [`crate::filter::Wipe`] (inserted whole if it has none). They stay there
+/// once it settles.
+///
+/// Under reduced motion offsets, scale and turns jump, and opacity,
+/// dissolve and wipes take a 0.18 s fade: a wipe becomes a fade of opacity
+/// and leaves the entity's `Wipe` alone.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Transition {
     /// Opacity at the hidden end.
@@ -707,8 +724,34 @@ pub struct Transition {
     /// [`crate::filter::Dissolve`] amount at the hidden end, `0..=1`; `0.0`
     /// does not dissolve.
     pub dissolve: f32,
+    /// Turn at the hidden end in radians, `[x, y]`: [`Prop::RotateX`] and
+    /// [`Prop::RotateY`]. `0.0` on an axis leaves it alone.
+    pub rotate: [f32; 2],
+    /// Pivot of the turn as a fraction of the layout rect, written into the
+    /// entity's [`crate::Perspective::origin`]. `None` keeps the entity's
+    /// own (the center by default).
+    pub pivot: Option<[f32; 2]>,
+    /// Backface rule written into the entity's [`crate::Perspective`].
+    /// `None` keeps the entity's own.
+    pub backface: Option<crate::Backface>,
+    /// Wipe the entity away along this pattern: [`Prop::Wipe`] is `1.0`
+    /// (gone) at the hidden end. `None` does not wipe.
+    pub wipe: Option<crate::filter::WipePattern>,
     /// Curve between the hidden end and rest.
     pub anim: Anim,
+}
+
+/// The edge a [`Transition::fold`] turns about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Hinge {
+    /// The top edge: a drop-down that unfolds downward toward the viewer.
+    Top,
+    /// The bottom edge.
+    Bottom,
+    /// The left edge, like a book cover.
+    Left,
+    /// The right edge.
+    Right,
 }
 
 impl Transition {
@@ -720,6 +763,10 @@ impl Transition {
             offset: [0.0, 0.0],
             blur: 0.0,
             dissolve: 0.0,
+            rotate: [0.0, 0.0],
+            pivot: None,
+            backface: None,
+            wipe: None,
             anim: Anim::new(Curve::Spring(Spring::new(0.3, 0.0))),
         }
     }
@@ -763,17 +810,131 @@ impl Transition {
         }
     }
 
+    /// Turn about the horizontal axis through the center: hidden at
+    /// `radians` [`Prop::RotateX`] (positive tips the top edge away).
+    /// Opacity stays full; at a quarter turn (`FRAC_PI_2`) the sheet is
+    /// edge-on and draws nothing. Add [`Self::faded`] for a smaller turn.
+    pub const fn flip_x(radians: f32) -> Self {
+        Self {
+            rotate: [radians, 0.0],
+            opacity: 1.0,
+            ..Self::fade()
+        }
+    }
+
+    /// Turn about the vertical axis through the center: hidden at
+    /// `radians` [`Prop::RotateY`] (positive turns the right edge away).
+    /// Opacity stays full, as for [`Self::flip_x`].
+    pub const fn flip_y(radians: f32) -> Self {
+        Self {
+            rotate: [0.0, radians],
+            opacity: 1.0,
+            ..Self::fade()
+        }
+    }
+
+    /// Fold about `hinge`: hidden turned `radians` about that edge, the
+    /// free edge away from the viewer for positive `radians`.
+    /// `fold(Hinge::Top, FRAC_PI_2)` is a drop-down that unfolds from its
+    /// top edge. Sets [`Self::pivot`] to the middle of the edge; opacity
+    /// stays full, as for [`Self::flip_x`].
+    pub const fn fold(hinge: Hinge, radians: f32) -> Self {
+        let (rotate, pivot) = match hinge {
+            Hinge::Top => ([-radians, 0.0], [0.5, 0.0]),
+            Hinge::Bottom => ([radians, 0.0], [0.5, 1.0]),
+            Hinge::Left => ([0.0, radians], [0.0, 0.5]),
+            Hinge::Right => ([0.0, -radians], [1.0, 0.5]),
+        };
+        Self {
+            rotate,
+            pivot: Some(pivot),
+            opacity: 1.0,
+            ..Self::fade()
+        }
+    }
+
+    /// Wipe along `pattern`: hidden fully wiped ([`Prop::Wipe`] `1.0`).
+    /// Opacity stays full, the pattern does it. Under reduced motion it is
+    /// a short fade instead.
+    pub const fn wipe(pattern: crate::filter::WipePattern) -> Self {
+        Self {
+            wipe: Some(pattern),
+            opacity: 1.0,
+            ..Self::fade()
+        }
+    }
+
+    /// [`Self::wipe`] with `count` horizontal slats closing top to bottom,
+    /// like venetian blinds.
+    pub const fn blinds(count: u32) -> Self {
+        Self::wipe(crate::filter::WipePattern::Blinds {
+            count,
+            angle: std::f32::consts::FRAC_PI_2,
+        })
+    }
+
+    /// [`Self::wipe`] with a circle closing on the center.
+    pub const fn iris() -> Self {
+        Self::wipe(crate::filter::WipePattern::Iris)
+    }
+
+    /// [`Self::wipe`] with a hand sweeping clockwise from 12 o'clock.
+    pub const fn clock() -> Self {
+        Self::wipe(crate::filter::WipePattern::Clock)
+    }
+
+    /// [`Self::wipe`] with two doors closing on the middle line, `vertical`
+    /// for a left and right pair.
+    pub const fn barn(vertical: bool) -> Self {
+        Self::wipe(crate::filter::WipePattern::Barn { vertical })
+    }
+
+    /// [`Self::wipe`] with `cells` by `cells` squares, each closing on its
+    /// own center in a staggered order.
+    pub const fn checker(cells: u32) -> Self {
+        Self::wipe(crate::filter::WipePattern::Checker { cells })
+    }
+
+    /// Same transition, also fading to transparent at the hidden end.
+    pub const fn faded(mut self) -> Self {
+        self.opacity = 0.0;
+        self
+    }
+
+    /// Same transition with the turn about `x`, `y`, fractions of the
+    /// layout rect.
+    pub const fn with_pivot(mut self, x: f32, y: f32) -> Self {
+        self.pivot = Some([x, y]);
+        self
+    }
+
+    /// Same transition, setting the entity's backface rule when it starts.
+    pub const fn with_backface(mut self, backface: crate::Backface) -> Self {
+        self.backface = Some(backface);
+        self
+    }
+
     /// Same transition with another curve.
     pub const fn with_anim(mut self, anim: Anim) -> Self {
         self.anim = anim;
         self
     }
 
-    /// Lanes and their hidden values. Blur and dissolve join only when
-    /// used, so a transition without them leaves those components alone.
-    fn hidden(&self) -> Vec<(usize, f32)> {
+    /// Same transition with the turn mirrored: what [`replace`] gives the
+    /// incoming element, so it turns in from the other side.
+    pub const fn mirrored(mut self) -> Self {
+        self.rotate = [-self.rotate[0], -self.rotate[1]];
+        self
+    }
+
+    /// Lanes and their hidden values. Blur, dissolve, turns and wipes join
+    /// only when used, so a transition without them leaves those
+    /// components alone. Under reduced motion a wipe fades opacity instead.
+    fn hidden(&self, reduced: bool) -> Vec<(usize, f32)> {
+        let wipes = self.wipe.is_some();
+        let opacity = if wipes && reduced { 0.0 } else { self.opacity };
         let mut lanes = vec![
-            (OPACITY, self.opacity),
+            (OPACITY, opacity),
             (X, self.offset[0]),
             (Y, self.offset[1]),
             (SCALE_X, self.scale),
@@ -785,7 +946,39 @@ impl Transition {
         if self.dissolve.is_finite() && self.dissolve > 0.0 {
             lanes.push((DISSOLVE, self.dissolve.min(1.0)));
         }
+        for (lane, turn) in [(ROTATE_X, self.rotate[0]), (ROTATE_Y, self.rotate[1])] {
+            if turn.is_finite() && turn != 0.0 {
+                lanes.push((lane, turn));
+            }
+        }
+        if wipes && !reduced {
+            lanes.push((WIPE, 1.0));
+        }
         lanes
+    }
+
+    /// Write the pivot, backface and wipe pattern the transition carries.
+    fn prepare(&self, world: &mut World, entity: Entity, reduced: bool) {
+        if self.pivot.is_some() || self.backface.is_some() {
+            let mut turn = world
+                .get::<crate::Perspective>(entity)
+                .copied()
+                .unwrap_or(crate::Perspective::FLAT);
+            if let Some(pivot) = self.pivot {
+                turn.origin = pivot;
+            }
+            if let Some(backface) = self.backface {
+                turn.backface = backface;
+            }
+            world.insert(entity, turn);
+        }
+        if let (Some(pattern), false) = (self.wipe, reduced) {
+            let wipe = world
+                .get::<crate::filter::Wipe>(entity)
+                .copied()
+                .unwrap_or_else(|| crate::filter::Wipe::new(pattern, 0.0));
+            world.insert(entity, crate::filter::Wipe { pattern, ..wipe });
+        }
     }
 }
 
@@ -794,18 +987,17 @@ impl Transition {
 pub fn enter(world: &mut World, entity: Entity, transition: Transition) {
     let now = now(world);
     let reduced = settings(world).reduced_motion;
+    if !world.is_alive(entity) {
+        return;
+    }
+    transition.prepare(world, entity, reduced);
     let Some(motion) = motion_mut(world, entity) else {
         return;
     };
     let revive = std::mem::take(&mut motion.exiting);
-    motion.cancel(
-        &transition
-            .hidden()
-            .iter()
-            .map(|(lane, _)| *lane)
-            .collect::<Vec<_>>(),
-    );
-    for (lane, hidden) in transition.hidden() {
+    let hidden = transition.hidden(reduced);
+    motion.cancel(&hidden.iter().map(|(lane, _)| *lane).collect::<Vec<_>>());
+    for (lane, hidden) in hidden {
         let rest = rest(lane);
         if hidden == rest && !revive {
             continue;
@@ -824,6 +1016,14 @@ pub fn enter(world: &mut World, entity: Entity, transition: Transition) {
 /// its parent, and [`exit`]s; `incoming` takes its slot and [`enter`]s. With
 /// [`Transition::blur`] this is a blur-replace crossfade; with
 /// [`Transition::dissolve`] the old content breaks up over the new.
+///
+/// `incoming` enters with the turn [`Transition::mirrored`], so it turns in
+/// from the side `outgoing` turns away to. With a half turn and a hidden
+/// backface, `Transition::flip_y(PI).with_backface(Backface::Hidden)`, the
+/// two read as the faces of one card: the outgoing face shows until it
+/// passes the quarter turn, at the same moment the incoming face passes
+/// minus a quarter turn and shows. [`flip`] does the same for two faces
+/// that both stay.
 pub fn replace(world: &mut World, outgoing: Entity, incoming: Entity, transition: Transition) {
     let placed = world.get::<Rect>(outgoing).copied().zip(
         world
@@ -847,7 +1047,7 @@ pub fn replace(world: &mut World, outgoing: Entity, incoming: Entity, transition
         // it stays on top while it leaves.
     }
     exit(world, outgoing, transition);
-    enter(world, incoming, transition);
+    enter(world, incoming, transition.mirrored());
 }
 
 /// Animate `entity` out to `transition`'s hidden values, then despawn it.
@@ -855,22 +1055,94 @@ pub fn replace(world: &mut World, outgoing: Entity, incoming: Entity, transition
 pub fn exit(world: &mut World, entity: Entity, transition: Transition) {
     let now = now(world);
     let reduced = settings(world).reduced_motion;
+    if !world.is_alive(entity) {
+        return;
+    }
+    transition.prepare(world, entity, reduced);
     let Some(motion) = motion_mut(world, entity) else {
         return;
     };
     motion.exiting = true;
-    motion.cancel(
-        &transition
-            .hidden()
-            .iter()
-            .map(|(lane, _)| *lane)
-            .collect::<Vec<_>>(),
-    );
-    for (lane, hidden) in transition.hidden() {
+    let hidden = transition.hidden(reduced);
+    motion.cancel(&hidden.iter().map(|(lane, _)| *lane).collect::<Vec<_>>());
+    for (lane, hidden) in hidden {
         let anim = enter_exit_anim(reduced, lane, transition.anim);
         motion.lanes[lane].animate(now, hidden, anim);
     }
     motion.active = true;
+}
+
+/// The axis a [`flip`] turns about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FlipAxis {
+    /// The horizontal axis, [`Prop::RotateX`]: a split-flap or a card
+    /// flipped top over bottom.
+    X,
+    /// The vertical axis, [`Prop::RotateY`]: a card flipped side to side.
+    Y,
+}
+
+/// Flip from `outgoing` to `incoming`, two faces of one card stacked in the
+/// same place (for example both [`crate::Absolute`] in one parent). Neither
+/// is despawned, so flipping back with the arguments swapped turns the card
+/// over again, the same way round.
+///
+/// It inserts [`crate::Backface::Hidden`] into both faces'
+/// [`crate::Perspective`] (inserted flat if absent, keeping any other
+/// setting), then animates both turns with `anim` on the `axis` lane:
+/// `outgoing` from where it is to a half turn on, and `incoming` from a
+/// half turn behind (`-PI`, set unless it is already mid-flip) to `0`. The
+/// two stay exactly a half turn apart, so `outgoing` shows until it passes
+/// a quarter turn and `incoming` shows from the same instant, as it passes
+/// minus a quarter turn. Flipping back while a flip is running reverses
+/// both from where they are. `forward` turns the right edge (for
+/// [`FlipAxis::Y`]) or the top edge (for [`FlipAxis::X`]) away first;
+/// `false` turns the other way.
+///
+/// Under reduced motion both turns jump: the faces swap at once.
+pub fn flip(
+    world: &mut World,
+    outgoing: Entity,
+    incoming: Entity,
+    axis: FlipAxis,
+    forward: bool,
+    anim: impl Into<Anim>,
+) {
+    use std::f32::consts::PI;
+    let anim = anim.into();
+    let prop = match axis {
+        FlipAxis::X => Prop::RotateX,
+        FlipAxis::Y => Prop::RotateY,
+    };
+    let lane = prop.lanes()[0];
+    if !world.is_alive(outgoing) || !world.is_alive(incoming) {
+        return;
+    }
+    for face in [outgoing, incoming] {
+        let turn = world
+            .get::<crate::Perspective>(face)
+            .copied()
+            .unwrap_or(crate::Perspective::FLAT);
+        world.insert(face, turn.with_backface(crate::Backface::Hidden));
+    }
+    let now = now(world);
+    let direction = if forward { PI } else { -PI };
+    let in_flight = |world: &mut World, face: Entity| {
+        motion_mut(world, face).is_some_and(|m| m.lanes[lane].is_moving(now))
+    };
+    let mid_flip = in_flight(world, incoming) && in_flight(world, outgoing);
+    let start = if mid_flip {
+        value(world, incoming, prop).unwrap_or(-direction)
+    } else {
+        -direction
+    };
+    let from = value(world, outgoing, prop).unwrap_or(0.0);
+    if !mid_flip {
+        set(world, incoming, prop, start);
+    }
+    // Keep the two a constant half turn apart: both lanes share the curve.
+    animate(world, outgoing, prop, from - start, anim);
+    animate(world, incoming, prop, 0.0, anim);
 }
 
 fn enter_exit_anim(reduced: bool, lane: usize, anim: Anim) -> Anim {
@@ -1071,6 +1343,7 @@ pub(crate) fn step(world: &mut World) {
             .get::<Transform>(entity)
             .map_or(Transform::IDENTITY.origin, |t| t.origin);
         let anchor = CropAnchor::of(world, entity);
+        let was_composited = crate::compose::composited(world, entity);
         let Some(motion) = world.get_mut::<Motion>(entity) else {
             continue;
         };
@@ -1182,13 +1455,10 @@ pub(crate) fn step(world: &mut World) {
             rotate: values[ROTATE],
             origin,
         };
-        let was_identity = world
-            .get::<Transform>(entity)
-            .is_none_or(|t| t.is_identity());
-        if was_identity != transform.is_identity() {
+        world.insert(entity, transform);
+        if was_composited != crate::compose::composited(world, entity) {
             reclipped.push(entity);
         }
-        world.insert(entity, transform);
     }
     for (entity, prop, color) in colors {
         match prop {
@@ -1209,7 +1479,8 @@ pub(crate) fn step(world: &mut World) {
         world.insert(entity, Corners(radii));
     }
     // Layout placed this frame's clips under the previous transform. A
-    // group that starts or stops transforming clips differently below it.
+    // group that starts or stops transforming or turning clips differently
+    // below it.
     for entity in reclipped {
         crate::layout::reclip(world, entity);
     }

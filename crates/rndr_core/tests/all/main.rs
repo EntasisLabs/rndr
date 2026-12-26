@@ -206,6 +206,8 @@ mod transformed_clip;
 mod transitions;
 #[path = "../tray.rs"]
 mod tray;
+#[path = "../turns.rs"]
+mod turns;
 #[path = "../unified_viewport.rs"]
 mod unified_viewport;
 #[path = "../window.rs"]
