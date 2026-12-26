@@ -337,6 +337,38 @@ fn wipe_is_anchored_to_the_node_in_points_at_any_scale() {
 }
 
 #[test]
+fn wipe_stays_on_the_node_when_more_than_the_node_is_drawn() {
+    // A hard blue shadow up and to the left widens what the layer draws, so
+    // the filter region no longer starts at the node.
+    let wipe = Wipe {
+        pattern: WipePattern::Linear { angle: 0.0 },
+        amount: 0.5,
+        softness: 0.0,
+    };
+    for scale in [1.0, 2.0] {
+        let image = render_at(scale, |s, n| {
+            s.world().insert(n, wipe);
+            s.world().insert(
+                n,
+                Shadows(vec![Shadow {
+                    offset: [-20.0, -10.0],
+                    blur: 0.0,
+                    spread: 0.0,
+                    color: Color::rgb(0.0, 0.0, 1.0),
+                    inset: false,
+                }]),
+            );
+        });
+        in_out(
+            &image,
+            "shadowed",
+            &[(53.0, 50.0), (95.0, 95.0)],
+            &[(47.0, 50.0), (5.0, 95.0)],
+        );
+    }
+}
+
+#[test]
 fn wipe_moves_and_scales_with_the_nodes_transform() {
     let wipe = Wipe::new(WipePattern::Barn { vertical: true }, 0.5);
     let image = render(|s, n| {

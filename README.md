@@ -48,6 +48,10 @@ Filters compose in order on a node's own pixels (`Filters`) or on whatever is
 behind it (`BackdropFilters`): duotone, halftone, Bayer dither, pixelate, CRT
 scanlines, chromatic aberration, desaturate and tint. Patterns are anchored to
 the node and follow its rounded corners.
+A `Wipe` cuts a node and its children away along a linear edge, blinds, barn
+doors, an iris, a clock hand or a two-phase checkerboard, with an antialiased
+edge as soft as you ask, measured in points on the node so it moves and scales
+with it; `Dissolve` breaks it up in fine noise. Both work under WebGL2.
 
 ![The same card through each filter, a duotone-then-halftone chain, and a CRT backdrop panel](docs/images/filters.png)
 
