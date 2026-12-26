@@ -49,6 +49,7 @@ impl UiConsumer for Board {
                     Download,
                     label = "Export",
                     enabled = false,
+                    keys = "Mod+E",
                     on_press = Export,
                 ),
                 filters: IconButton(Filter, label = "Filters", on_press = Filters),
@@ -227,6 +228,8 @@ fn icon_buttons_press_and_name_themselves_with_their_label() {
     assert_eq!(ui.screen().found, 1);
     let error = ui.press("bar/export").unwrap_err();
     assert!(error.contains("disabled"), "{error}");
+    // Its keys press nothing either; `Export` would panic in `handle`.
+    ui.key("Mod+E").unwrap();
 
     let find = at(&mut ui, "bar/find");
     let host = at(&mut ui, "bar");
@@ -424,6 +427,7 @@ fn views_press_and_close_without_a_window() {
     assert_eq!(view.press("bar/find"), Some(Act::Find));
     assert_eq!(view.press("bar/export"), None, "disabled");
     assert_eq!(view.shortcut("Mod+R"), Some(Act::Refresh));
+    assert_eq!(view.shortcut("Mod+E"), None, "disabled");
     assert_eq!(view.press("note/dismiss"), Some(Act::Dismiss));
     assert_eq!(view.close("note"), Some(Act::Dismiss));
     assert_eq!(view.press("filters/backdrop"), None, "closed");
@@ -458,4 +462,83 @@ fn problems_are_reported_at_their_path() {
         .collect();
     paths.sort();
     assert_eq!(paths, ["nameless", "sheet", "untitled"]);
+}
+
+#[test]
+fn escape_is_the_sheets_only_while_it_has_focus() {
+    let mut ui = board();
+    ui.press("bar/filters").unwrap();
+    // Focus goes back to the page, as a click on it would take it.
+    ui.press("bar/find").unwrap();
+    ui.key("escape").unwrap();
+    assert!(ui.screen().filters, "still open");
+    assert_eq!(ui.screen().closes, 0);
+    ui.press("filters/backdrop").unwrap();
+    assert!(!ui.screen().filters);
+}
+
+/// A toolbar in a column `width` wide, `padding` in from the window.
+struct Strip {
+    width: f32,
+}
+
+impl UiConsumer for Strip {
+    type Action = ();
+
+    #[view]
+    fn view(&self) -> View<()> {
+        Column {
+            padding: 16,
+            side: Column {
+                width: rndr_kit::Size::Px(self.width),
+                bar: Toolbar {
+                    a: IconButton(Plus, label = "Add"),
+                    b: IconButton(Minus, label = "Remove"),
+                    c: IconButton(Copy, label = "Copy"),
+                    d: IconButton(Trash, label = "Delete"),
+                },
+            },
+        }
+    }
+
+    fn handle(&mut self, (): (), _: &mut Cx<Self>) {}
+}
+
+fn strip_rects(width: f32) -> (Rect, Rect, Vec<Rect>) {
+    let mut ui = Harness::build(Strip { width }, (720.0, 480.0), |_| {});
+    ui.frame();
+    let world = ui.app().world();
+    let get = |path: &str| {
+        let entity = rndr_kit::entity::<Strip>(world, path).unwrap();
+        (entity, *world.get::<Rect>(entity).unwrap())
+    };
+    let (host, room) = get("side/bar");
+    let bar = *world.get::<Rect>(children_of(world, host)[0]).unwrap();
+    let buttons = ["a", "b", "c", "d"].map(|b| get(&format!("side/bar/{b}")).1);
+    (room, bar, buttons.into())
+}
+
+#[test]
+fn a_toolbar_takes_the_room_its_parent_gives_not_the_window() {
+    let (room, bar, buttons) = strip_rects(400.0);
+    assert_eq!(room.w, 400.0);
+    assert_eq!(bar.w, 400.0, "{bar:?}");
+    assert!(
+        buttons.windows(2).all(|p| p[0].y == p[1].y),
+        "a row: {buttons:?}"
+    );
+}
+
+#[test]
+fn a_toolbar_too_narrow_for_a_row_stacks_its_buttons_full_width() {
+    let (room, bar, buttons) = strip_rects(100.0);
+    assert_eq!((room.w, bar.w), (100.0, 100.0));
+    for pair in buttons.windows(2) {
+        assert_eq!(pair[0].x, pair[1].x, "a column: {buttons:?}");
+        assert!(pair[0].y < pair[1].y, "in order: {buttons:?}");
+    }
+    assert!(
+        buttons.iter().all(|b| b.w == 100.0),
+        "full width: {buttons:?}"
+    );
 }

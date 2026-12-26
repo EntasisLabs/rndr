@@ -552,7 +552,7 @@ fn dim(world: &mut World, backdrop: Entity) {
     let Some(scrim) = Elevation::Dialog.scrim(&theme) else {
         return;
     };
-    let wanted = Some(UiColor::Explicit(scrim));
+    let wanted = Some(UiColor::Explicit(scrim)); // design-lint: The theme's dialog scrim has no token.
     if world.get::<UiRecipe>(backdrop).map(|r| r.0.background) != Some(wanted) {
         world.insert(
             backdrop,
