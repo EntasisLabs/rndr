@@ -18,6 +18,7 @@ use crate::{Color, Entity};
 impl Component for Filters {}
 impl Component for BackdropFilters {}
 impl Component for Dissolve {}
+impl Component for Wipe {}
 
 /// Longest filter list a node runs; further filters are dropped.
 pub const MAX_FILTERS: usize = 8;
@@ -255,11 +256,110 @@ impl BackdropFilters {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Dissolve(pub f32);
 
+/// Shape a [`Wipe`] sweeps across a node.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum WipePattern {
+    /// One straight edge crossing the node at `angle` radians: `0.0`
+    /// travels left to right, `FRAC_PI_2` top to bottom.
+    Linear {
+        /// Direction of travel, clockwise from rightward.
+        angle: f32,
+    },
+    /// `count` parallel slats that close together, like venetian blinds.
+    Blinds {
+        /// Number of slats, at least 1.
+        count: u32,
+        /// Slat direction, as for [`WipePattern::Linear`].
+        angle: f32,
+    },
+    /// Two doors that close from the outer edges toward the middle line
+    /// through the node, `vertical` for a left and right pair.
+    Barn {
+        /// The doors meet on a vertical line.
+        vertical: bool,
+    },
+    /// A circle closing on the node's center.
+    Iris,
+    /// A hand sweeping clockwise from 12 o'clock.
+    Clock,
+    /// `cells` by `cells` squares, each closing on its own center, in a
+    /// staggered order.
+    Checker {
+        /// Squares per side, at least 1.
+        cells: u32,
+    },
+}
+
+impl Default for WipePattern {
+    fn default() -> Self {
+        Self::Linear { angle: 0.0 }
+    }
+}
+
+/// The node and its children are cut away along a [`WipePattern`]:
+/// [`Self::amount`] `0.0` whole, `1.0` gone. Usually driven by
+/// [`crate::motion::Prop::Wipe`] or a [`crate::motion::Transition`]; runs
+/// after the node's [`Filters`], with [`Dissolve`].
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Wipe {
+    /// Shape of the cut.
+    pub pattern: WipePattern,
+    /// Share cut away, `0.0..=1.0`.
+    pub amount: f32,
+    /// Width of the soft edge in logical points. `0.0` is a hard edge.
+    pub softness: f32,
+}
+
+impl Wipe {
+    /// `pattern` at `amount`, with a 1-point soft edge.
+    pub fn new(pattern: WipePattern, amount: f32) -> Self {
+        Self {
+            pattern,
+            amount,
+            softness: 1.0,
+        }
+    }
+}
+
 /// Wire data for a dissolve pass: mode 8, `[amount, grain points]`.
 pub fn dissolve_wire(amount: f32) -> (u32, [f32; 8]) {
     (
         8,
         [bounded(amount, 0.0, 1.0), 3.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    )
+}
+
+/// Wire data for a wipe pass: mode 9, `[pattern, amount, softness, p0, p1]`.
+///
+/// Patterns: `0` [`WipePattern::Linear`] (`p0` angle), `1`
+/// [`WipePattern::Blinds`] (`p0` count, `p1` angle), `2`
+/// [`WipePattern::Barn`] (`p0` `1.0` when vertical), `3`
+/// [`WipePattern::Iris`], `4` [`WipePattern::Clock`] and `5`
+/// [`WipePattern::Checker`] (`p0` cells). `amount` is clamped to
+/// `0.0..=1.0`, softness to `0.0..=256.0` points, counts to `1..=256` and
+/// non-finite values fall back to their lowest.
+pub fn wipe_wire(wipe: &Wipe) -> (u32, [f32; 8]) {
+    let angle = |a: f32| if a.is_finite() { a } else { 0.0 };
+    let (pattern, p0, p1) = match wipe.pattern {
+        WipePattern::Linear { angle: a } => (0.0, angle(a), 0.0),
+        WipePattern::Blinds { count, angle: a } => (1.0, count.clamp(1, 256) as f32, angle(a)),
+        WipePattern::Barn { vertical } => (2.0, if vertical { 1.0 } else { 0.0 }, 0.0),
+        WipePattern::Iris => (3.0, 0.0, 0.0),
+        WipePattern::Clock => (4.0, 0.0, 0.0),
+        WipePattern::Checker { cells } => (5.0, cells.clamp(1, 256) as f32, 0.0),
+    };
+    (
+        9,
+        [
+            pattern,
+            bounded(wipe.amount, 0.0, 1.0),
+            bounded(wipe.softness, 0.0, 256.0),
+            p0,
+            p1,
+            0.0,
+            0.0,
+            0.0,
+        ],
     )
 }
 
@@ -310,5 +410,33 @@ mod tests {
         let list = Filters::new((0..20).map(|i| Filter::pixelate(i as f32 + 1.0)));
         assert_eq!(list.0.len(), MAX_FILTERS);
         assert_eq!(list.0[0], Filter::pixelate(1.0));
+    }
+
+    #[test]
+    fn wipe_wire_encodes_pattern_amount_softness_and_parameters() {
+        let blinds = Wipe {
+            pattern: WipePattern::Blinds {
+                count: 0,
+                angle: 1.5,
+            },
+            amount: 2.0,
+            softness: 4.0,
+        };
+        assert_eq!(
+            wipe_wire(&blinds),
+            (9, [1.0, 1.0, 4.0, 1.0, 1.5, 0.0, 0.0, 0.0])
+        );
+        let barn = Wipe::new(WipePattern::Barn { vertical: true }, -1.0);
+        assert_eq!(wipe_wire(&barn).1[..4], [2.0, 0.0, 1.0, 1.0]);
+        let checker = Wipe {
+            pattern: WipePattern::Checker { cells: 9999 },
+            amount: f32::NAN,
+            softness: f32::INFINITY,
+        };
+        assert_eq!(wipe_wire(&checker).1[..4], [5.0, 0.0, 0.0, 256.0]);
+        let linear = Wipe::new(WipePattern::Linear { angle: f32::NAN }, 0.5);
+        assert_eq!(wipe_wire(&linear).1[..4], [0.0, 0.5, 1.0, 0.0]);
+        assert_eq!(wipe_wire(&Wipe::new(WipePattern::Iris, 0.0)).1[0], 3.0);
+        assert_eq!(wipe_wire(&Wipe::new(WipePattern::Clock, 0.0)).1[0], 4.0);
     }
 }

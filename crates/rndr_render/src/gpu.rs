@@ -70,6 +70,47 @@ pub(crate) fn webgl_fallback_enabled() -> bool {
     cfg!(all(target_arch = "wasm32", feature = "webgl"))
 }
 
+/// Instance and canvas surface for the browser with the WebGL2 fallback.
+///
+/// A canvas holds one kind of context, and creating a WebGPU surface takes a
+/// WebGPU context on it. On a browser that has `navigator.gpu` but no adapter,
+/// a surface created first would leave the canvas unusable for the WebGL2
+/// attempt, so the backend is chosen, by asking for an adapter, before the
+/// surface exists.
+#[cfg(all(target_arch = "wasm32", feature = "webgl"))]
+pub(crate) async fn web_instance(
+    display: OwnedDisplayHandle,
+    window: std::sync::Arc<dyn winit::window::Window>,
+) -> Result<(wgpu::Instance, wgpu::Surface<'static>), GpuError> {
+    let instance = wgpu::util::new_instance_with_webgpu_detection(
+        wgpu::InstanceDescriptor::new_with_display_handle(Box::new(display)),
+    )
+    .await;
+    let surface = instance
+        .create_surface(window)
+        .map_err(|_| GpuError::NoAdapter)?;
+    Ok((instance, surface))
+}
+
+/// What the renderer asks of a device. WebGPU's default limits assume
+/// storage buffers and compute, which a GL adapter (WebGL2 above all) does
+/// not have; the renderer uses neither, so a GL device asks for exactly what
+/// the adapter supports.
+fn device_descriptor(adapter: &wgpu::Adapter) -> wgpu::DeviceDescriptor<'static> {
+    device_descriptor_for(adapter.get_info().backend, adapter.limits())
+}
+
+fn device_descriptor_for(
+    backend: wgpu::Backend,
+    adapter_limits: wgpu::Limits,
+) -> wgpu::DeviceDescriptor<'static> {
+    let mut descriptor = wgpu::DeviceDescriptor::default();
+    if backend == wgpu::Backend::Gl {
+        descriptor.required_limits = adapter_limits;
+    }
+    descriptor
+}
+
 async fn request_surface_adapter(
     instance: &wgpu::Instance,
     surface: &wgpu::Surface<'_>,
@@ -636,7 +677,7 @@ impl Gpu {
         )
         .await?;
         let (device, queue) = adapter
-            .request_device(&wgpu::DeviceDescriptor::default())
+            .request_device(&device_descriptor(&adapter))
             .await
             .map_err(|_| GpuError::Device)?;
 
@@ -1850,6 +1891,16 @@ mod tests {
             Some(super::GpuError::NoAdapter)
         );
         assert_eq!(super::take_startup_error(), None);
+    }
+
+    #[test]
+    fn a_gl_device_asks_only_for_what_its_adapter_has() {
+        let webgl2 = wgpu::Limits::downlevel_webgl2_defaults();
+        let gl = super::device_descriptor_for(wgpu::Backend::Gl, webgl2.clone());
+        assert_eq!(gl.required_limits, webgl2);
+        assert_eq!(gl.required_limits.max_storage_buffers_per_shader_stage, 0);
+        let vulkan = super::device_descriptor_for(wgpu::Backend::Vulkan, webgl2);
+        assert_eq!(vulkan.required_limits, wgpu::Limits::default());
     }
 
     #[test]

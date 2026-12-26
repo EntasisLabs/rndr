@@ -5530,6 +5530,7 @@ dependencies = [
  "rndr_core",
  "rndr_render",
  "wasm-bindgen",
+ "web-time",
 ]
 
 [[package]]

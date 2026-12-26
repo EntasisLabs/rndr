@@ -208,7 +208,11 @@ pub use chrome::Chrome;
 pub use clipboard::{Clipboard, ClipboardImage};
 pub use clock::{ManualClock, SystemClock, Time};
 pub use close::{CloseGuard, CloseRequest, CloseState};
-pub use compose::{BackdropBlur, Blur, Opacity, Transform};
+pub use compose::{BackdropBlur, Backface, Blur, Opacity, Perspective, Transform};
+/// Row-major 3x3 homographies, as [`Perspective::homography`] returns them.
+pub mod homography {
+    pub use crate::compose::{invert3 as invert, mul3 as mul, project};
+}
 pub use cursor::{cursor_image, rotate_cursor, CursorImage};
 pub use decor::{
     ArcStroke, BorderGradient, BorderSides, ClipRounded, CornerSmoothing, Corners, Gradient,

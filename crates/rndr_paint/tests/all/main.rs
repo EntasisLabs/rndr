@@ -36,6 +36,8 @@ mod live_frame;
 mod painted_items;
 #[path = "../pan_zoom.rs"]
 mod pan_zoom;
+#[path = "../perspective.rs"]
+mod perspective;
 #[path = "../scroll_indicator_review.rs"]
 mod scroll_indicator_review;
 #[path = "../slot.rs"]
@@ -52,3 +54,5 @@ mod subtree;
 mod text_marks;
 #[path = "../uncolored_text.rs"]
 mod uncolored_text;
+#[path = "../wipe.rs"]
+mod wipe;

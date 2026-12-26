@@ -9,7 +9,7 @@ struct F {
     dims: vec4<f32>,
     // Node origin (px, in destination space) and node size (px).
     node: vec4<f32>,
-    // Mode; see rndr_core::Filter::wire.
+    // Mode; see rndr_core::Filter::wire and rndr_core::filter::wipe_wire.
     mode: vec4<f32>,
     a: vec4<f32>,
     b: vec4<f32>,
@@ -71,6 +71,102 @@ fn bayer(p: vec2<u32>) -> f32 {
     let m = ((v & 1u) << 5u) | ((x & 1u) << 4u) | ((v & 2u) << 2u) | ((x & 2u) << 1u)
         | ((v & 4u) >> 1u) | ((x & 4u) >> 2u);
     return (f32(m) + 0.5) / 64.0;
+}
+
+// Wipe (mode 9). Every edge starts and ends half its width plus half a
+// device pixel beyond where it can touch the node, so amounts within half a
+// pixel of either end mask nothing or everything, exactly.
+//
+// Coverage `d` points inside an edge `w` points wide: a box filter at the
+// antialiasing width, an eased ramp for a softer edge.
+fn wipe_ease(t: f32, w: f32, aa: f32) -> f32 {
+    return select(t, t * t * (3.0 - 2.0 * t), w > aa * 1.01);
+}
+fn wipe_edge(d: f32, w: f32, aa: f32) -> f32 {
+    return wipe_ease(clamp(d / w + 0.5, 0.0, 1.0), w, aa);
+}
+// Share of a box `w` wide at `m` that covers `-h..h`.
+fn wipe_box(m: f32, h: f32, w: f32) -> f32 {
+    return max(min(m + w * 0.5, h) - max(m - w * 0.5, -h), 0.0) / w;
+}
+// Share cut by bands `2h` wide repeating every `period`, `m` from the
+// nearest band's middle. A band grows from nothing, so an edge only shows
+// once there is a band, and full bands meet without a seam.
+fn wipe_bands(m: f32, h: f32, period: f32, w: f32, aa: f32) -> f32 {
+    let c = wipe_box(m, h, w) + wipe_box(m - period, h, w) + wipe_box(m + period, h, w);
+    return wipe_ease(clamp(c, 0.0, 1.0), w, aa);
+}
+// Kept share at `pt`, node-local points in a node `size` points large.
+fn wipe_keep(pt: vec2<f32>, size: vec2<f32>, amount: f32, w: f32, aa: f32) -> f32 {
+    let pattern = u32(f.a.x + 0.5);
+    let c = size * 0.5;
+    let v = pt - c;
+    // How far past the node an edge starts and ends.
+    let ext = (w + aa) * 0.5;
+    if (pattern == 0u || pattern == 1u) {
+        // Linear and blinds: distance along the direction of travel.
+        let angle = select(f.a.w, f.b.x, pattern == 1u);
+        let u = vec2<f32>(cos(angle), sin(angle));
+        let e = 0.5 * (abs(size.x * u.x) + abs(size.y * u.y));
+        let along = dot(v, u);
+        if (pattern == 0u) {
+            return wipe_edge(along - mix(-e - ext, e + ext, amount), w, aa);
+        }
+        // Each slat is cut from its leading side by a band that grows from
+        // nothing to the whole slat.
+        let slat = 2.0 * e / max(f.a.w, 1.0);
+        let cut = clamp(mix(-ext, slat + ext, amount), 0.0, slat);
+        var m = along + e - cut * 0.5;
+        m = m - slat * round(m / slat);
+        return 1.0 - wipe_bands(m, cut * 0.5, slat, w, aa);
+    }
+    if (pattern == 2u) {
+        // Barn doors closing from the outer edges onto the middle line.
+        let vertical = f.a.w > 0.5;
+        let off = abs(select(v.y, v.x, vertical));
+        let half = select(c.y, c.x, vertical);
+        return wipe_edge(mix(half + ext, -ext, amount) - off, w, aa);
+    }
+    if (pattern == 3u) {
+        // Iris closing on the centre from the corners.
+        return wipe_edge(mix(length(c) + ext, -ext, amount) - length(v), w, aa);
+    }
+    if (pattern == 4u) {
+        // Clock: the wedge from 12 o'clock clockwise to the hand is cut, as a
+        // band along the circle at this radius that wraps without a seam.
+        let r = max(length(v), 1.0e-4);
+        var theta = atan2(v.x, -v.y);
+        theta = select(theta, theta + TAU, theta < 0.0);
+        let lead = ext / r;
+        let sweep = clamp(mix(-lead, TAU + lead, amount), 0.0, TAU);
+        if (sweep <= 0.0) {
+            return 1.0;
+        }
+        if (sweep >= TAU) {
+            return 0.0;
+        }
+        let period = TAU * r;
+        var m = (theta - sweep * 0.5) * r;
+        m = m - period * round(m / period);
+        return 1.0 - wipe_bands(m, sweep * r * 0.5, period, w, aa);
+    }
+    // Checker: a checkerboard in two phases. The squares of one colour close
+    // on their centres first, then the others, each phase led gently from
+    // the top left, with an eased close.
+    let n = max(f.a.w, 1.0);
+    let cs = size / n;
+    let cell = clamp(floor(pt / cs), vec2<f32>(0.0), vec2<f32>(n - 1.0));
+    let q = abs(pt - (cell + 0.5) * cs);
+    let parity = (u32(cell.x) + u32(cell.y)) & 1u;
+    let diag = (cell.x + cell.y) / max(2.0 * (n - 1.0), 1.0);
+    // One square takes the whole wipe.
+    let single = n < 1.5;
+    let start = select(select(0.0, 0.4, parity == 1u) + 0.2 * diag, 0.0, single);
+    let la = clamp((amount - start) / select(0.4, 1.0, single), 0.0, 1.0);
+    let k = la * la * (3.0 - 2.0 * la);
+    let half = mix(cs * 0.5 + vec2<f32>(ext), vec2<f32>(-ext), k);
+    let d = half - q;
+    return wipe_edge(min(d.x, d.y), w, aa);
 }
 
 @fragment
@@ -164,6 +260,21 @@ fn fs(in: Vout) -> @location(0) vec4<f32> {
         let rim = (1.0 - smoothstep(0.0, 0.08, n - edge)) * keep * step(0.001, amount);
         let rgb = mix(here.rgb, vec3<f32>(1.0), rim * 0.6);
         return write(rgb, here.a * keep);
+    }
+    if (mode == 9u) {
+        // Wipe: a mask on the finished group along its pattern, anchored to
+        // the node in points so it stays crisp at any scale.
+        let amount = clamp(f.a.y, 0.0, 1.0);
+        let c = raw(p);
+        if (amount <= 0.0) {
+            return c;
+        }
+        if (amount >= 1.0) {
+            return vec4<f32>(0.0);
+        }
+        let aa = 1.0 / scale;
+        let w = max(f.a.z, aa);
+        return c * clamp(wipe_keep(pt, f.node.zw / scale, amount, w, aa), 0.0, 1.0);
     }
     // Tint, keeping brightness.
     let lum = dot(here.rgb, LUMA);

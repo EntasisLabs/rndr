@@ -35,8 +35,8 @@ use rndr_ui::tabs::{TabId, TabSpec, TabStrip, TabStripProps};
 use rndr_ui::{Corner, Space, Token, Typography, UiError, UiId, UiRecipe, UiStyle, UiTheme};
 
 use crate::element::{
-    Button, Checkbox, Choice, ContextMenu, Element, Look, Menu, Send, Slider, Stack, Switch, Text,
-    TextField, Toast,
+    Button, Checkbox, Choice, ContextMenu, Element, Look, Menu, PageTransition, Send, Slider,
+    Stack, Switch, Text, TextField, Toast,
 };
 use crate::keys::Wanted;
 use crate::style::Style;
@@ -50,6 +50,7 @@ mod composer;
 mod conversation;
 mod display;
 mod drop_zone;
+mod flip;
 mod inspector;
 mod menubar;
 mod month;
@@ -66,6 +67,7 @@ mod zoom;
 
 pub(crate) use calendar::{dragged as calendar_dragged, picked as calendar_picked};
 pub(crate) use combo::{ComboOf, ComboRoute};
+pub(crate) use flip::{turn_flaps, turn_sheets};
 pub(crate) use menubar::AppItem;
 pub(crate) use search::{FindCancel, FindRoute, MultiIds, MultiRoute};
 pub(crate) use tree_view::{node_id, TreeRoute};
@@ -332,6 +334,8 @@ enum Kind {
     Ring,
     Skeleton,
     Rolling,
+    FlipCard,
+    SplitFlap,
     TextArea,
     Tabs,
     Tab,
@@ -748,6 +752,11 @@ impl<A: Clone + 'static> Tree<A> {
             Element::RollingNumber(n) => {
                 rndr_ui::RollingNumber::mount(world, parent, id, &n.text, n.role).map(|h| h.root)
             }
+            Element::FlipCard(card) => {
+                let state = (&mut style, &mut slots);
+                self.flip_card(world, parent, old, state, card, path)
+            }
+            Element::SplitFlap(flap) => self.split_flap(world, parent, old, flap),
             Element::TextArea(area) => {
                 let note = Note::under(Some(area.label.clone()), area.error.clone(), &area.help);
                 self.noted(world, parent, old, note, |tree, world, wrapper, _| {
@@ -2147,6 +2156,7 @@ impl<A: Clone + 'static> Tree<A> {
             return Err(UiError::InvalidProps);
         }
         let back = pages.back_to().zip(pages.on_back.clone());
+        let transition = pages.transition;
         let crate::element::Pages {
             slots: mut given, ..
         } = pages;
@@ -2187,7 +2197,7 @@ impl<A: Clone + 'static> Tree<A> {
                     self.covered.remove(&gone.entity);
                     if Some(gone.entity) == top {
                         popped = true;
-                        slide_away(world, gone);
+                        slide_away(world, gone, transition);
                     } else {
                         drop_now(world, gone);
                     }
@@ -2238,11 +2248,15 @@ impl<A: Clone + 'static> Tree<A> {
         };
         if let Some((_, top)) = shown.last() {
             if !before.contains(&top.entity) && !before.is_empty() {
-                // Pushed: it comes in from the trailing edge.
-                motion::enter(world, top.entity, PUSH);
+                // Pushed: it comes in over the page it covers. A turning
+                // page keeps inside the stack's room.
+                if matches!(transition, PageTransition::Flip | PageTransition::Fold) {
+                    world.insert(top.entity, flip::Fit);
+                }
+                motion::enter(world, top.entity, page_transition(transition).0);
             } else if popped {
-                // Back: the page under comes forward from just behind.
-                motion::enter(world, top.entity, REVEAL);
+                // Back: the page under comes back from just behind it.
+                motion::enter(world, top.entity, page_transition(transition).2);
             }
         }
         let focus = world.resource::<rndr_core::Focus>().and_then(|f| f.entity);
@@ -2651,6 +2665,8 @@ fn kind<A>(element: &Element<A>) -> Kind {
         Element::ProgressRing(_) => Kind::Ring,
         Element::Skeleton(_) => Kind::Skeleton,
         Element::RollingNumber(_) => Kind::Rolling,
+        Element::FlipCard(_) => Kind::FlipCard,
+        Element::SplitFlap(_) => Kind::SplitFlap,
         Element::TextArea(_) => Kind::TextArea,
         Element::Tabs(_) => Kind::Tabs,
         Element::Tab(_) => Kind::Tab,
@@ -2802,9 +2818,10 @@ fn lift(world: &mut World, entity: Entity) {
     }
 }
 
-/// Slide a popped page out over the page under it, then let core despawn it.
-/// Anything floating outside it (dialogs, palette popups) goes at once.
-fn slide_away(world: &mut World, node: Node) {
+/// Take a popped page out over the page under it, as `transition` says,
+/// then let core despawn it. Anything floating outside it (dialogs, palette
+/// popups) goes at once.
+fn slide_away(world: &mut World, node: Node, transition: PageTransition) {
     for_palettes(&node, &mut |entity| drop_palette(world, entity));
     let mut stack: Vec<&Node> = node
         .slots
@@ -2834,7 +2851,36 @@ fn slide_away(world: &mut World, node: Node) {
         rndr_core::release_focus(world);
     }
     lift(world, node.entity);
-    motion::exit(world, node.entity, PUSH);
+    if matches!(transition, PageTransition::Flip | PageTransition::Fold) {
+        world.insert(node.entity, flip::Fit);
+    }
+    motion::exit(world, node.entity, page_transition(transition).1);
+}
+
+/// How long a page takes to turn or wipe in or out.
+const PAGE_TURN: Anim = Anim::new(Curve::tween(0.45, Easing::EaseInOut));
+
+/// How a pushed page comes in, how a popped one goes, and how the page
+/// under a popped one comes back, for each [`PageTransition`]. Turns and
+/// wipes keep the page opaque; the turn or the cut does the work.
+fn page_transition(transition: PageTransition) -> (Transition, Transition, Transition) {
+    use std::f32::consts::FRAC_PI_2;
+    let turned = |t: Transition| {
+        let t = t
+            .with_backface(rndr_core::Backface::Hidden)
+            .with_anim(PAGE_TURN);
+        (t, t, Transition::fade())
+    };
+    match transition {
+        PageTransition::Slide => (PUSH, PUSH, REVEAL),
+        PageTransition::Fade => (Transition::fade(), Transition::fade(), Transition::fade()),
+        // About the vertical middle, the right edge coming round.
+        PageTransition::Flip => turned(Transition::flip_y(FRAC_PI_2)),
+        // About the leading edge, like a book cover.
+        PageTransition::Fold => turned(Transition::fold(motion::Hinge::Left, FRAC_PI_2)),
+        PageTransition::Blinds => turned(Transition::blinds(8)),
+        PageTransition::Iris => turned(Transition::iris()),
+    }
 }
 
 /// The nodes directly in `slot`.
