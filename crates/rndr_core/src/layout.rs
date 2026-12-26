@@ -362,6 +362,14 @@ fn layout_once(world: &mut World) {
 }
 
 /// Topmost (deepest, then later sibling) entity whose visible clip contains the point.
+///
+/// The point is mapped into each entity's layout space through what draws
+/// it: a [`crate::Perspective`] turn first, then its [`crate::Transform`],
+/// so a turned or transformed entity and its descendants are hit where they
+/// are drawn. An edge-on sheet, a [`crate::Backface::Hidden`] entity facing
+/// away, and the part of a sheet behind the viewer are not hit, nor
+/// anything inside them. Popup anchors, caret and IME rects stay in layout
+/// space: neither a turn nor a transform moves them.
 pub fn hit_test(world: &World, x: f32, y: f32) -> Option<Entity> {
     let mut hit = None;
     let floor = crate::overlay::modal_floor(world);
@@ -375,8 +383,9 @@ pub fn hit_test(world: &World, x: f32, y: f32) -> Option<Entity> {
 }
 
 // Paint order with the point mapped into each entity's layout space. A
-// transformed group is composited inside its parent's clip, so a point outside
-// that clip misses the whole group; a collapsed transform draws nothing.
+// transformed or turned group is composited inside its parent's clip, so a
+// point outside that clip misses the whole group; a collapsed map, an
+// edge-on sheet, or a hidden backface facing away draws nothing.
 fn hit_walk(world: &World, entity: Entity, point: [f32; 2], hit: &mut Option<Entity>) {
     if !world.is_alive(entity)
         || world.has::<crate::tabs::Hidden>(entity)
@@ -385,22 +394,32 @@ fn hit_walk(world: &World, entity: Entity, point: [f32; 2], hit: &mut Option<Ent
         return;
     }
     let mut point = point;
-    if let (Some(transform), Some(rect)) = (
-        world
-            .get::<crate::Transform>(entity)
-            .filter(|t| !t.is_identity()),
-        world.get::<Rect>(entity).copied(),
-    ) {
-        let parent_clip = world
-            .get::<Parent>(entity)
-            .and_then(|parent| world.get::<Clip>(parent.entity).copied());
-        if parent_clip.is_some_and(|clip| !clip.contains(point[0], point[1])) {
-            return;
+    match crate::compose::drawn_map(world, entity) {
+        crate::compose::DrawnMap::Identity => {}
+        crate::compose::DrawnMap::Hidden => return,
+        crate::compose::DrawnMap::Affine(matrix) => {
+            if outside_parent_clip(world, entity, point) {
+                return;
+            }
+            let Some(inverse) = crate::compose::invert(matrix) else {
+                return;
+            };
+            point = crate::compose::apply(inverse, point);
         }
-        let Some(inverse) = crate::compose::invert(transform.matrix(rect)) else {
-            return;
-        };
-        point = crate::compose::apply(inverse, point);
+        crate::compose::DrawnMap::Map(map) => {
+            if outside_parent_clip(world, entity, point) {
+                return;
+            }
+            let Some(inverse) = crate::compose::invert3(map) else {
+                return;
+            };
+            // The preimage lies in front of the viewer exactly when the
+            // inverse keeps w positive.
+            let Some(mapped) = crate::compose::project(inverse, point) else {
+                return;
+            };
+            point = mapped;
+        }
     }
     let [x, y] = point;
     let solid = !world.has::<PointerPassThrough>(entity);
@@ -416,6 +435,13 @@ fn hit_walk(world: &World, entity: Entity, point: [f32; 2], hit: &mut Option<Ent
     for child in flex::paint_children(world, entity) {
         hit_walk(world, child, point, hit);
     }
+}
+
+fn outside_parent_clip(world: &World, entity: Entity, point: [f32; 2]) -> bool {
+    world
+        .get::<Parent>(entity)
+        .and_then(|parent| world.get::<Clip>(parent.entity).copied())
+        .is_some_and(|clip| !clip.contains(point[0], point[1]))
 }
 
 /// Apply the wheel, then a held contact.
@@ -962,14 +988,11 @@ fn child_size(world: &World, child: Entity, w: f32, h: f32) -> (f32, f32) {
     }
 }
 
-// A transformed group is drawn and hit inside its parent's clip after the
-// transform (see `hit_walk` and paint's group layer), so its own subtree clips
+// A transformed or turned group is drawn and hit inside its parent's clip
+// after the transform (see `hit_walk` and paint's group layer), so its own subtree clips
 // in untransformed space from its own rect alone.
 fn own_clip(world: &World, entity: Entity, parent_clip: Clip, rect: Rect) -> Clip {
-    let transformed = world
-        .get::<crate::Transform>(entity)
-        .is_some_and(|transform| !transform.is_identity());
-    if transformed {
+    if crate::compose::composited(world, entity) {
         Clip::from_rect(rect)
     } else {
         parent_clip.intersect(Clip::from_rect(rect))

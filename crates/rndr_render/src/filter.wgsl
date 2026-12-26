@@ -9,7 +9,7 @@ struct F {
     dims: vec4<f32>,
     // Node origin (px, in destination space) and node size (px).
     node: vec4<f32>,
-    // Mode; see rndr_core::Filter::wire.
+    // Mode; see rndr_core::Filter::wire and rndr_core::filter::wipe_wire.
     mode: vec4<f32>,
     a: vec4<f32>,
     b: vec4<f32>,
@@ -71,6 +71,79 @@ fn bayer(p: vec2<u32>) -> f32 {
     let m = ((v & 1u) << 5u) | ((x & 1u) << 4u) | ((v & 2u) << 2u) | ((x & 2u) << 1u)
         | ((v & 4u) >> 1u) | ((x & 4u) >> 2u);
     return (f32(m) + 0.5) / 64.0;
+}
+
+// Wipe (mode 9). Coverage `d` points inside an edge `w` points wide: a box
+// filter at the antialiasing width, an eased ramp for a softer edge.
+fn wipe_edge(d: f32, w: f32, aa: f32) -> f32 {
+    let t = clamp(d / w + 0.5, 0.0, 1.0);
+    return select(t, t * t * (3.0 - 2.0 * t), w > aa * 1.01);
+}
+// Kept share at `pt`, node-local points in a node `size` points large.
+fn wipe_keep(pt: vec2<f32>, size: vec2<f32>, amount: f32, w: f32, aa: f32) -> f32 {
+    let pattern = u32(f.a.x + 0.5);
+    let c = size * 0.5;
+    let v = pt - c;
+    if (pattern == 0u || pattern == 1u) {
+        // Linear and blinds: distance along the direction of travel.
+        let angle = select(f.a.w, f.b.x, pattern == 1u);
+        let u = vec2<f32>(cos(angle), sin(angle));
+        let e = 0.5 * (abs(size.x * u.x) + abs(size.y * u.y));
+        let along = dot(v, u);
+        if (pattern == 0u) {
+            let t = mix(-e - w * 0.5, e + w * 0.5, amount);
+            return wipe_edge(along - t, w, aa);
+        }
+        // Each slat is cut from its leading side; the cut band is measured
+        // from its middle so neighbouring slats meet without a seam.
+        let slat = 2.0 * e / max(f.a.w, 1.0);
+        let cut = amount * slat;
+        var m = along + e - cut * 0.5;
+        m = m - slat * round(m / slat);
+        let gone = min(wipe_edge(cut * 0.5 - abs(m), w, aa), clamp(cut / w, 0.0, 1.0));
+        return min(1.0 - gone, clamp((slat - cut) / w, 0.0, 1.0));
+    }
+    if (pattern == 2u) {
+        // Barn doors closing from the outer edges onto the middle line.
+        let vertical = f.a.w > 0.5;
+        let off = abs(select(v.y, v.x, vertical));
+        let half = select(c.y, c.x, vertical);
+        return wipe_edge(mix(half + w * 0.5, -w * 0.5, amount) - off, w, aa);
+    }
+    if (pattern == 3u) {
+        // Iris closing on the centre from the corners.
+        return wipe_edge(mix(length(c) + w * 0.5, -w * 0.5, amount) - length(v), w, aa);
+    }
+    if (pattern == 4u) {
+        // Clock: the wedge from 12 o'clock clockwise to the hand is cut. The
+        // angular distance to its nearer side becomes points at this radius.
+        let r = length(v);
+        var theta = atan2(v.x, -v.y);
+        theta = select(theta, theta + TAU, theta < 0.0);
+        let sweep = amount * TAU;
+        let inside = theta <= sweep;
+        let gap = select(-min(theta - sweep, TAU - theta), min(theta, sweep - theta), inside);
+        let d = sign(gap) * r * sin(min(abs(gap), 1.5707963));
+        let gone = min(wipe_edge(d, w, aa), clamp(sweep * r / w, 0.0, 1.0));
+        return min(1.0 - gone, clamp((TAU - sweep) * r / w, 0.0, 1.0));
+    }
+    // Checker: a checkerboard in two phases. The squares of one colour close
+    // on their centres first, then the others, each phase led gently from
+    // the top left, with an eased close.
+    let n = max(f.a.w, 1.0);
+    let cs = size / n;
+    let cell = clamp(floor(pt / cs), vec2<f32>(0.0), vec2<f32>(n - 1.0));
+    let q = abs(pt - (cell + 0.5) * cs);
+    let parity = (u32(cell.x) + u32(cell.y)) & 1u;
+    let diag = (cell.x + cell.y) / max(2.0 * (n - 1.0), 1.0);
+    // One square takes the whole wipe.
+    let single = n < 1.5;
+    let start = select(select(0.0, 0.4, parity == 1u) + 0.2 * diag, 0.0, single);
+    let la = clamp((amount - start) / select(0.4, 1.0, single), 0.0, 1.0);
+    let k = la * la * (3.0 - 2.0 * la);
+    let half = mix(cs * 0.5 + vec2<f32>(w * 0.5), vec2<f32>(-w * 0.5), k);
+    let d = half - q;
+    return wipe_edge(min(d.x, d.y), w, aa);
 }
 
 @fragment
@@ -164,6 +237,21 @@ fn fs(in: Vout) -> @location(0) vec4<f32> {
         let rim = (1.0 - smoothstep(0.0, 0.08, n - edge)) * keep * step(0.001, amount);
         let rgb = mix(here.rgb, vec3<f32>(1.0), rim * 0.6);
         return write(rgb, here.a * keep);
+    }
+    if (mode == 9u) {
+        // Wipe: a mask on the finished group along its pattern, anchored to
+        // the node in points so it stays crisp at any scale.
+        let amount = clamp(f.a.y, 0.0, 1.0);
+        let c = raw(p);
+        if (amount <= 0.0) {
+            return c;
+        }
+        if (amount >= 1.0) {
+            return vec4<f32>(0.0);
+        }
+        let aa = 1.0 / scale;
+        let w = max(f.a.z, aa);
+        return c * clamp(wipe_keep(pt, f.node.zw / scale, amount, w, aa), 0.0, 1.0);
     }
     // Tint, keeping brightness.
     let lum = dot(here.rgb, LUMA);

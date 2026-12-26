@@ -205,6 +205,11 @@ pub enum Backface {
 ///
 /// [`Self::homography`] is the one map for drawing and hit testing, so a
 /// turned control is pressed where it is drawn.
+///
+/// The backface rule reads the entity's own turn, not its ancestors'. Like
+/// a transformed group, a turned group is composited inside its parent's
+/// clip and clips its own subtree in its layout space. Popup anchors and
+/// caret and IME rects are reported in layout space, unturned.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Perspective {
     /// Turn about the horizontal axis, in radians. Positive tips the top
@@ -375,6 +380,65 @@ pub fn invert3(h: [f32; 9]) -> Option<[f32; 9]> {
         return None;
     }
     Some(co.map(|v| v / det))
+}
+
+/// How an entity's layout space maps to where it is drawn.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum DrawnMap {
+    /// Drawn where it is laid out.
+    Identity,
+    /// Only a [`Transform`]: its column-vector matrix.
+    Affine([f32; 6]),
+    /// Turned, and maybe transformed: row-major homography from layout points
+    /// to drawn points, the [`Perspective`] first and the [`Transform`] on
+    /// the result.
+    Map([f32; 9]),
+    /// Neither drawn nor hit, nor anything inside it: edge-on, or a
+    /// [`Backface::Hidden`] sheet facing away.
+    Hidden,
+}
+
+/// The entity has a non-identity [`Transform`] or [`Perspective`], so it
+/// is composited as a group inside its parent's clip and clips its own
+/// subtree in its layout space.
+pub(crate) fn composited(world: &crate::World, entity: crate::Entity) -> bool {
+    world
+        .get::<Transform>(entity)
+        .is_some_and(|t| !t.is_identity())
+        || world
+            .get::<Perspective>(entity)
+            .is_some_and(|p| !p.is_identity())
+}
+
+/// The map hit testing uses for `entity`: the same one drawing uses.
+pub(crate) fn drawn_map(world: &crate::World, entity: crate::Entity) -> DrawnMap {
+    let Some(rect) = world.get::<Rect>(entity).copied() else {
+        return DrawnMap::Identity;
+    };
+    let transform = world
+        .get::<Transform>(entity)
+        .copied()
+        .filter(|t| !t.is_identity());
+    let turn = world
+        .get::<Perspective>(entity)
+        .copied()
+        .filter(|p| !p.is_identity());
+    let Some(turn) = turn else {
+        return transform.map_or(DrawnMap::Identity, |t| DrawnMap::Affine(t.matrix(rect)));
+    };
+    let finite = |v: f32| if v.is_finite() { v } else { 0.0 };
+    let facing = finite(turn.rotate_x).cos() * finite(turn.rotate_y).cos();
+    if !turn.shows() || facing.abs() <= 1.0e-6 {
+        return DrawnMap::Hidden;
+    }
+    let turned = turn.homography(rect);
+    DrawnMap::Map(match transform {
+        Some(transform) => {
+            let [a, b, c, d, tx, ty] = transform.matrix(rect);
+            mul3([a, c, tx, b, d, ty, 0.0, 0.0, 1.0], turned)
+        }
+        None => turned,
+    })
 }
 
 /// Map `p` through the column-vector matrix `m`.
