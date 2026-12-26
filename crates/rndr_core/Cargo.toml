@@ -12,12 +12,22 @@ readme = "README.md"
 keywords = ["ecs", "gui", "layout", "desktop", "ui"]
 categories = ["gui"]
 exclude = ["**/*.snap.new"]
+autotests = false
 
 [dependencies]
 web-time = { workspace = true }
 pulldown-cmark = { version = "0.13.6", default-features = false }
 unicode-segmentation = "1.13"
 tokio = { version = "1", optional = true, default-features = false, features = ["rt"] }
+
+[[test]]
+name = "all"
+path = "tests/all/main.rs"
+
+# Counts allocations with a global allocator, so it runs in a process of its own.
+[[test]]
+name = "traversal_allocations"
+path = "tests/traversal_allocations.rs"
 
 [features]
 default = []
