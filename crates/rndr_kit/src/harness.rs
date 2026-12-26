@@ -529,6 +529,29 @@ where
         Ok(())
     }
 
+    /// Rest the pointer on the middle of `path` without pressing, as the
+    /// user does to open a hover card or a tooltip.
+    pub fn point(&mut self, path: &str) -> Result<(), String> {
+        let at = self.middle_of(path)?;
+        self.move_pointer(at);
+        Ok(())
+    }
+
+    /// Take the pointer off everything on screen.
+    pub fn point_away(&mut self) {
+        self.move_pointer([-1.0, -1.0]);
+    }
+
+    fn move_pointer(&mut self, at: [f32; 2]) {
+        if let Some(input) = self.app.world_mut().resource_mut::<Input>() {
+            let pointer = &mut input.pointer;
+            pointer.position = at;
+            pointer.press_at = None;
+            (pointer.pressed, pointer.down, pointer.released) = (false, false, false);
+        }
+        self.frame();
+    }
+
     /// The files being dragged leave the window, or the drag is called off.
     pub fn leave_files(&mut self) {
         rndr_core::send(self.app.world_mut(), rndr_core::FileHoverCancel);
@@ -841,6 +864,7 @@ where
     /// | --- | --- |
     /// | `press PATH` | Clicks a button, checkbox or switch, or picks a menu item, opening its menus |
     /// | `rightclick PATH` | Right-clicks the middle of `PATH`, opening the context menu around it |
+    /// | `point PATH` / `point away` | Rests the pointer on `PATH` without pressing / takes it off the screen |
     /// | `hover PATH FILE ..` / `hover off` | Drags files from the desktop over `PATH` / away |
     /// | `drop PATH FILE ..` | Drags files from the desktop onto `PATH` and lets go |
     /// | `drag PATH before\|after\|into PATH` | Drags a list row or tree node onto another with the pointer |
@@ -898,6 +922,11 @@ where
                 },
                 "key" => self.key(rest),
                 "rightclick" => self.find(rest).map(|target| self.right_click(target)),
+                "point" if rest == "away" => {
+                    self.point_away();
+                    Ok(())
+                }
+                "point" => self.point(rest),
                 "hover" if rest == "off" => {
                     self.leave_files();
                     Ok(())
@@ -965,7 +994,7 @@ where
                 },
                 "snap" => snap(self, rest),
                 other => Err(format!(
-                    "no command `{other}`; use press, rightclick, set, choose, type, key, wait, settle, clipboard, tree, expect, gone or snap"
+                    "no command `{other}`; use press, rightclick, point, set, choose, type, key, wait, settle, clipboard, tree, expect, gone or snap"
                 )),
             };
             done.map_err(|message| ScriptError {

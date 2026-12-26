@@ -42,9 +42,12 @@ use crate::keys::Wanted;
 use crate::style::Style;
 use crate::tree::{Content, Key, Slot as TreeSlot, View};
 
+mod accordion;
 mod code;
 mod combo;
+mod composer;
 mod conversation;
+mod display;
 mod drop_zone;
 mod inspector;
 mod menubar;
@@ -94,6 +97,10 @@ pub(crate) enum Route<A> {
         ids: Vec<TabId>,
         shown: usize,
     },
+    /// An accordion: what each section's header sends.
+    Accordion(accordion::Toggles<A>),
+    /// A composer: what hears a sent draft.
+    Composer(Send<String, A>),
     /// A split's sash, and the share the view asked for, which is not sent
     /// back to it.
     Resize {
@@ -255,12 +262,20 @@ enum Kind {
     Divider,
     Spacer,
     Image,
+    Badge,
+    Keybind,
+    HoverCard,
     List,
     Progress,
     Spinner,
+    Ring,
+    Skeleton,
+    Rolling,
     TextArea,
     Tabs,
     Tab,
+    Accordion,
+    Composer,
     Dialog,
     Toast,
     Menu,
@@ -606,6 +621,9 @@ impl<A: Clone + 'static> Tree<A> {
             Element::Divider => divider(world, parent, old),
             Element::Spacer(size) => spacer(world, parent, old, size),
             Element::Image(image) => image_view(world, parent, old, image),
+            Element::Badge(badge) => self.badge(world, parent, id, badge),
+            Element::Keybind(keys) => self.keybind(world, parent, id, keys),
+            Element::HoverCard(card) => self.hover_card(world, parent, old, &mut slots, card, path),
             Element::List(list) => self.list(world, parent, id, list, path),
             Element::Table(table) => self.table(world, parent, id, table, path),
             // A column goes in a table, which reads it there.
@@ -622,6 +640,16 @@ impl<A: Clone + 'static> Tree<A> {
             Element::Spinner(p) => {
                 UiSpinner::mount(world, parent, id, &p.label, p.size).map(|h| h.root)
             }
+            Element::ProgressRing(p) => {
+                rndr_ui::ProgressRing::mount(world, parent, id, &p.label, p.value, p.size)
+                    .map(|h| h.root)
+            }
+            Element::Skeleton(s) => {
+                rndr_ui::Skeleton::mount(world, parent, id, s.width, s.height).map(|h| h.root)
+            }
+            Element::RollingNumber(n) => {
+                rndr_ui::RollingNumber::mount(world, parent, id, &n.text, n.role).map(|h| h.root)
+            }
             Element::TextArea(area) => {
                 let note = Note::under(Some(area.label.clone()), area.error.clone(), &area.help);
                 self.noted(world, parent, old, note, |tree, world, wrapper, _| {
@@ -631,6 +659,10 @@ impl<A: Clone + 'static> Tree<A> {
             Element::Tabs(tabs) => self.tabs(world, parent, id, &mut slots, tabs, path),
             // A tab means something only among tabs.
             Element::Tab(_) => Err(UiError::InvalidProps),
+            Element::Accordion(acc) => self.accordion(world, parent, id, &mut slots, acc, path),
+            // A section means something only in an accordion.
+            Element::AccordionSection(_) => Err(UiError::InvalidProps),
+            Element::Composer(composer) => self.composer(world, parent, id, composer, path),
             Element::Dialog(dialog) => self.dialog(world, parent, old, &mut slots, dialog, path),
             Element::Toast(toast) => self.toast(world, parent, id, toast, path),
             Element::Menu(menu) => self.menu(world, parent, id, menu, path),
@@ -2472,9 +2504,15 @@ fn kind<A>(element: &Element<A>) -> Kind {
         Element::ComboBox(_) => Kind::ComboBox,
         Element::Progress(_) => Kind::Progress,
         Element::Spinner(_) => Kind::Spinner,
+        Element::ProgressRing(_) => Kind::Ring,
+        Element::Skeleton(_) => Kind::Skeleton,
+        Element::RollingNumber(_) => Kind::Rolling,
         Element::TextArea(_) => Kind::TextArea,
         Element::Tabs(_) => Kind::Tabs,
         Element::Tab(_) => Kind::Tab,
+        Element::Accordion(_) => Kind::Accordion,
+        Element::AccordionSection(_) => Kind::Column,
+        Element::Composer(_) => Kind::Composer,
         Element::Dialog(_) => Kind::Dialog,
         Element::Toast(_) => Kind::Toast,
         Element::Menu(_) => Kind::Menu,
@@ -2484,6 +2522,9 @@ fn kind<A>(element: &Element<A>) -> Kind {
         Element::Divider => Kind::Divider,
         Element::Spacer(_) => Kind::Spacer,
         Element::Image(_) => Kind::Image,
+        Element::Badge(_) => Kind::Badge,
+        Element::Keybind(_) => Kind::Keybind,
+        Element::HoverCard(_) => Kind::HoverCard,
         Element::List(_) => Kind::List,
         Element::Pages(_) => Kind::Pages,
         Element::Form(_) => Kind::Form,
@@ -2555,6 +2596,10 @@ fn retire(world: &mut World, node: Node) {
         }
         rndr_core::despawn(world, node.entity);
         return;
+    }
+    if node.kind == Kind::HoverCard {
+        // The card floats outside the subtree that fades; it goes now.
+        display::drop_card(world, node.entity);
     }
     if node.kind == Kind::Dialog {
         // Closing gives focus back; the dialog is not in its parent's

@@ -9,9 +9,19 @@ use rndr_core::{Entity, KeyBinding, Keymap, Keystroke, NamedKey, Platform, World
 /// macOS and Ctrl elsewhere. Each step needs Mod, Ctrl, Alt or Cmd, unless
 /// its key is F1 to F24, so a shortcut never takes a key away from typing.
 pub(crate) fn parse(text: &str) -> Result<Vec<Keystroke>, String> {
+    strokes(text, false)
+}
+
+/// [`parse`] for keys that are only shown, such as a `Keybind`'s, where a
+/// plain `"Escape"` or `"Shift+Enter"` is fine.
+pub(crate) fn read(text: &str) -> Result<Vec<Keystroke>, String> {
+    strokes(text, true)
+}
+
+fn strokes(text: &str, typing: bool) -> Result<Vec<Keystroke>, String> {
     let strokes = text
         .split_whitespace()
-        .map(stroke)
+        .map(|step| stroke(step, typing))
         .collect::<Result<Vec<_>, _>>()?;
     if strokes.is_empty() {
         return Err("no keys".into());
@@ -19,7 +29,7 @@ pub(crate) fn parse(text: &str) -> Result<Vec<Keystroke>, String> {
     Ok(strokes)
 }
 
-fn stroke(text: &str) -> Result<Keystroke, String> {
+fn stroke(text: &str, typing: bool) -> Result<Keystroke, String> {
     let parts: Vec<&str> = text.split('+').collect();
     let (key, mods) = parts
         .split_last()
@@ -61,7 +71,7 @@ fn stroke(text: &str) -> Result<Keystroke, String> {
         };
     }
     let held = stroke.primary || stroke.ctrl || stroke.alt || stroke.super_key;
-    if !held && function(&lower).is_none() {
+    if !typing && !held && function(&lower).is_none() {
         return Err(format!(
             "`{text}` would take a key from typing; add Mod, Ctrl, Alt or Cmd"
         ));
@@ -81,6 +91,37 @@ pub(crate) fn shown(strokes: &[Keystroke], platform: Platform) -> String {
         .map(|s| s.display(platform))
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// How `strokes` read on `platform`, as [`shown`] has them, a key at a
+/// time: `["⇧", "⌘", "R"]` on macOS, `["Ctrl", "Shift", "R"]` elsewhere.
+pub(crate) fn chips(strokes: &[Keystroke], platform: Platform) -> Vec<String> {
+    let mut chips = Vec::new();
+    for stroke in strokes {
+        let shown = stroke.display(platform);
+        let mut rest = shown.as_str();
+        if platform.primary_is_super() {
+            // The modifier glyphs lead, then the key.
+            while let Some(glyph) = rest
+                .chars()
+                .next()
+                .filter(|c| matches!(c, '\u{2303}' | '\u{2325}' | '\u{21E7}' | '\u{2318}'))
+            {
+                chips.push(glyph.to_string());
+                rest = &rest[glyph.len_utf8()..];
+            }
+        } else {
+            // `Ctrl+Shift+R`; a `+` key, `Ctrl++`, keeps its plus.
+            while let Some((held, tail)) = rest.split_once('+').filter(|(held, tail)| {
+                !tail.is_empty() && matches!(*held, "Ctrl" | "Cmd" | "Alt" | "Shift")
+            }) {
+                chips.push(held.to_string());
+                rest = tail;
+            }
+        }
+        chips.push(rest.to_string());
+    }
+    chips
 }
 
 /// One shortcut a tree wants: pressing `entity`, or picking item `item` in

@@ -215,6 +215,7 @@ impl<Action> View<Action> {
     pub fn input(&self, path: &str, text: impl Into<String>) -> Option<Action> {
         match &self.find(path)?.element {
             Element::TextField(f) => f.on_change.as_ref().map(|send| send(text.into())),
+            Element::Composer(c) if c.enabled => c.on_change.as_ref().map(|send| send(text.into())),
             Element::TextArea(a) => a.on_change.as_ref().map(|send| send(text.into())),
             Element::ComboBox(c) if c.enabled => c.on_text.as_ref().map(|send| send(text.into())),
             _ => None,
@@ -226,6 +227,11 @@ impl<Action> View<Action> {
         match &self.find(path)?.element {
             Element::TextField(f) => f.on_submit.as_ref().map(|send| send(text.into())),
             Element::ComboBox(c) if c.enabled => c.on_submit.as_ref().map(|send| send(text.into())),
+            Element::Composer(c) if c.enabled => {
+                let text = text.into();
+                let send = c.on_submit.as_ref()?;
+                (!text.trim().is_empty()).then(|| send(text))
+            }
             _ => None,
         }
     }

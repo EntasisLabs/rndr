@@ -13,10 +13,14 @@ use rndr_ui::Typography;
 use crate::style::{IntoStyle, Style};
 use crate::tree::{Content, FromKey, IntoKey, IntoView, Key, Rows, Slot, View};
 
+mod accordion;
 mod code;
 mod combo;
+mod composer;
 mod conversation;
+mod display;
 mod drop_zone;
+mod feedback;
 mod inspector;
 mod pickers;
 mod sidebar;
@@ -25,11 +29,15 @@ mod tree_view;
 mod workspace;
 mod zoom;
 
+pub use accordion::{Accordion, AccordionSection};
 pub use code::{CodeEditor, Diff};
 pub(crate) use combo::Combo;
 pub use combo::ComboBox;
+pub use composer::Composer;
 pub use conversation::{Avatar, Avatars, Conversation, Message};
+pub use display::{Badge, HoverCard, Keybind};
 pub use drop_zone::DropZone;
+pub use feedback::{ProgressRing, RollingNumber, Skeleton};
 pub use inspector::{BoolProperty, ChoiceProperty, Group, Inspector, NumberProperty, TextProperty};
 pub(crate) use inspector::{Prop, PropKind};
 pub(crate) use pickers::Colors;
@@ -59,12 +67,21 @@ pub(crate) enum Element<Action> {
     Divider,
     Spacer(Option<f32>),
     Image(Image),
+    Badge(Badge),
+    Keybind(Keybind),
+    HoverCard(HoverCard<Action>),
     List(List<Action>),
     Progress(Progress),
     Spinner(Spinner),
+    ProgressRing(ProgressRing),
+    Skeleton(Skeleton),
+    RollingNumber(RollingNumber),
     TextArea(TextArea<Action>),
     Tabs(TabsNode<Action>),
     Tab(TabBody<Action>),
+    Accordion(Accordion<Action>),
+    AccordionSection(AccordionSection<Action>),
+    Composer(Composer<Action>),
     Dialog(Dialog<Action>),
     Toast(Toast<Action>),
     Pages(Pages<Action>),
@@ -107,9 +124,12 @@ impl<Action> Element<Action> {
     pub fn slots(&self) -> Option<&[Slot<Action>]> {
         match self {
             Self::Column(s) | Self::Row(s) | Self::Scroll(s) => Some(&s.slots),
+            Self::HoverCard(h) => Some(&h.slots),
             Self::List(l) => Some(&l.slots),
             Self::Tabs(t) => Some(&t.slots),
             Self::Tab(t) => Some(&t.stack.slots),
+            Self::Accordion(a) => Some(&a.slots),
+            Self::AccordionSection(s) => Some(&s.stack.slots),
             Self::Dialog(d) => Some(&d.stack.slots),
             Self::Menu(m) => Some(&m.slots),
             Self::ContextMenu(m) => Some(&m.slots),

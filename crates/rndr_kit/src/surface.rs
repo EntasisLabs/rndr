@@ -498,6 +498,16 @@ fn actions<A: Clone + 'static>(
             }
         }
     }
+    for event in events::<rndr_ui::AccordionToggled>(world) {
+        if let Some(Route::Accordion(toggles)) = routes.get(&event.accordion) {
+            actions.extend(toggles.sent(event.section.0, event.open));
+        }
+    }
+    for sent in events::<rndr_ui::ComposerSubmitted>(world) {
+        if let Some(Route::Composer(send)) = routes.get(&sent.composer) {
+            actions.push(send(sent.text.clone()));
+        }
+    }
     for event in events::<rndr_ui::data::SortRequested>(world) {
         let Some(Route::Sort { send, columns }) = routes.get(&event.table) else {
             continue;

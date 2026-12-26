@@ -371,6 +371,9 @@ fn every_prop() -> View<Act> {
         done: Progress("d", value = 0.5),
         busy: Progress("w", value = None::<f32>),
         spin: Spinner("s", size = 12),
+        ring: ProgressRing("r", value = 0.5, size = 16),
+        block: Skeleton(width = 40, height = 10),
+        figure: RollingNumber("1,284", role = Title),
         notes: TextArea(
             "n",
             value = "v",
@@ -397,6 +400,25 @@ fn every_prop() -> View<Act> {
                 b: Text("b"),
             },
         },
+        faq: Accordion {
+            single: true,
+            ship: AccordionSection {
+                title: "Ship",
+                open: true,
+                on_toggle: Flag,
+                gap: 2,
+                padding: 3,
+                a: Text("a"),
+            },
+        },
+        write: Composer(
+            "Message",
+            value = "v",
+            placeholder = "p",
+            enabled = false,
+            on_change = Say,
+            on_submit = Say,
+        ),
         ask: Dialog {
             title: "Sure?",
             on_close: Pick(9),
@@ -452,6 +474,14 @@ fn every_prop() -> View<Act> {
         },
         line: Divider,
         pic: Image(b"..", width = 20, height = 10, radius = 5, label = "A dot"),
+        tag: Badge("New", tone = Success),
+        chord: Keybind("Mod+K"),
+        peek: HoverCard {
+            label: "More",
+            width: 200,
+            target: Text("Here"),
+            card: Text("There"),
+        },
         space: Spacer(size = 6),
         push: Spacer,
         many: List {
@@ -680,12 +710,19 @@ fill=Raised color=Text size=13 radius=6 inset=4 opacity=0.5
   done: Progress \"d\" value=0.5
   busy: Progress \"w\" busy
   spin: Spinner \"s\" size=12
+  ring: ProgressRing \"r\" size=16 value=0.5
+  block: Skeleton width=Px(40.0) height=10
+  figure: RollingNumber \"1,284\" role=Title
   notes: TextArea \"n\" value=\"v\" placeholder=\"p\" lines=2..=4 [on_change]
   pages: Tabs \"Pages\" selected=1 [on_select]
     one: Tab \"One\" gap=2 padding=3
       a: Text \"a\"
     two: Tab \"Two\"
       b: Text \"b\"
+  faq: Accordion [single]
+    ship: AccordionSection \"Ship\" [open] [on_toggle] gap=2 padding=3
+      a: Text \"a\"
+  write: Composer \"Message\" value=\"v\" placeholder=\"p\" [disabled] [on_change] [on_submit]
   ask: Dialog \"Sure?\" gap=4 [on_close]
     ok: Text \"ok\"
   count: NumberField \"c\" value=2 range=1..=9 step=2 [on_change]
@@ -702,6 +739,11 @@ fill=Raised color=Text size=13 radius=6 inset=4 opacity=0.5
     here: MenuItem \"Here\" [on_pick]
   line: Divider
   pic: Image 20x10 label=\"A dot\" radius=5
+  tag: Badge \"New\" tone=Success
+  chord: Keybind \"Mod+K\"
+  peek: HoverCard \"More\" width=200
+    target: Text \"Here\"
+    card: Text \"There\"
   space: Spacer size=6
   push: Spacer
   many: List \"Many\" row_height=24 selected=2 [on_select] [on_activate] [on_move]

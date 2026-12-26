@@ -525,11 +525,64 @@ impl<Action> View<Action> {
                     (t.stack.padding != 0.0).then_some(t.stack.padding),
                 );
             }
+            Element::Accordion(a) => {
+                out.push_str("Accordion");
+                flag(out, "single", a.single);
+            }
+            Element::AccordionSection(s) => {
+                put(out, format_args!("AccordionSection {:?}", s.title));
+                match s.open {
+                    Some(true) => out.push_str(" [open]"),
+                    Some(false) => out.push_str(" [closed]"),
+                    None => {}
+                }
+                flag(out, "on_toggle", s.on_toggle.is_some());
+                number(out, "gap", (s.stack.gap != 0.0).then_some(s.stack.gap));
+                number(
+                    out,
+                    "padding",
+                    (s.stack.padding != 0.0).then_some(s.stack.padding),
+                );
+            }
+            Element::Composer(c) => {
+                put(out, format_args!("Composer {:?}", c.label));
+                if let Some(value) = &c.value {
+                    put(out, format_args!(" value={value:?}"));
+                }
+                if !c.placeholder.is_empty() {
+                    put(out, format_args!(" placeholder={:?}", c.placeholder));
+                }
+                flag(out, "disabled", !c.enabled);
+                flag(out, "on_change", c.on_change.is_some());
+                flag(out, "on_submit", c.on_submit.is_some());
+            }
             Element::Progress(p) => match p.value {
                 Some(v) => put(out, format_args!("Progress {:?} value={v}", p.label)),
                 None => put(out, format_args!("Progress {:?} busy", p.label)),
             },
             Element::Spinner(p) => put(out, format_args!("Spinner {:?} size={}", p.label, p.size)),
+            Element::ProgressRing(p) => {
+                put(
+                    out,
+                    format_args!("ProgressRing {:?} size={}", p.label, p.size),
+                );
+                if let Some(value) = p.value {
+                    put(out, format_args!(" value={value}"));
+                }
+            }
+            Element::Skeleton(s) => {
+                put(out, format_args!("Skeleton"));
+                if s.width != Size::Fill {
+                    put(out, format_args!(" width={:?}", s.width));
+                }
+                if s.height != 14.0 {
+                    put(out, format_args!(" height={}", s.height));
+                }
+            }
+            Element::RollingNumber(n) => put(
+                out,
+                format_args!("RollingNumber {:?} role={:?}", n.text, n.role),
+            ),
             Element::List(l) => {
                 put(
                     out,
@@ -548,6 +601,17 @@ impl<Action> View<Action> {
                     put(out, format_args!(" label={label:?}"));
                 }
                 number(out, "radius", (i.radius != 0.0).then_some(i.radius));
+            }
+            Element::Badge(b) => {
+                put(out, format_args!("Badge {:?}", b.text));
+                if b.tone != rndr_ui::BadgeTone::Neutral {
+                    put(out, format_args!(" tone={:?}", b.tone));
+                }
+            }
+            Element::Keybind(k) => put(out, format_args!("Keybind {:?}", k.keys)),
+            Element::HoverCard(h) => {
+                put(out, format_args!("HoverCard {:?}", h.label));
+                number(out, "width", (h.width != 300.0).then_some(h.width));
             }
             Element::Spacer(size) => {
                 out.push_str("Spacer");

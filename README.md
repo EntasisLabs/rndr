@@ -236,12 +236,14 @@ available, but observation still requires an explicit application-session opt-in
 | Declarative form: errors, help and focus on submit | `cargo run -p rndr_kit --example signup` |
 | Declarative combo boxes: type to filter a city, or name any typeface | `cargo run -p rndr_kit --example combo` |
 | Declarative table the app sorts, with an inspector that edits the selected row | `cargo run -p rndr_kit --example people` |
-| Declarative live prices over tokio | `cargo run -p rndr_kit --features tokio --example ticker` |
+| Declarative live prices over tokio, with skeletons and rolling figures | `cargo run -p rndr_kit --features tokio --example ticker` |
 | Declarative menus, command palette, file dialogs, drag to reorder, file drops, and a sidebar beside a split | `cargo run -p rndr_kit --example notes` |
 | Declarative file tree with its files in tabbed, splittable code editors, and diffs of their edits | `cargo run -p rndr_kit --example files` |
 | Declarative date picker beside a day's plans, each with a colour well | `cargo run -p rndr_kit --example planner` |
-| Declarative group chat with avatars | `cargo run -p rndr_kit --example chat` |
+| Declarative group chat with avatars and a message composer | `cargo run -p rndr_kit --example chat` |
+| Declarative accordion of questions, one open at a time | `cargo run -p rndr_kit --example faq` |
 | Declarative image viewer with zoom and pan | `cargo run -p rndr_kit --example viewer` |
+| Declarative team list with status badges, hover cards and shortcut chips | `cargo run -p rndr_kit --example badges` |
 | Checkboxes and selection popups | `cargo run -p rndr --example selection_gallery --features observe` |
 | Context, popup and app menus | `cargo run -p rndr --example menus` |
 | Tables and property inspection | `cargo run -p rndr --example data_gallery --features observe` |
