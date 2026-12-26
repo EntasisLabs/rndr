@@ -91,6 +91,7 @@ workspace, but not part of the release set.
 cargo run -p rndr_kit --example todo       # text field, list, dialog, toast with undo
 cargo run -p rndr_kit --example settings   # switches, slider, select, radios, progress, image
 cargo run -p rndr_kit --example combo      # fields that filter a list as you type, in a form
+cargo run -p rndr_kit --example search     # a list filtered by a search field and tags, and a find bar over a note
 cargo run -p rndr_kit --example inbox      # 10,000 streamed rows, menus, a page per message
 cargo run -p rndr_kit --example account    # tabs, a growing text area, a number field
 cargo run -p rndr_kit --example faq        # questions in an accordion, and a note that waits in a closed section
@@ -162,6 +163,9 @@ thing.
 | `Text` | text | `role` (`Title`, `Secondary`, `Caption`, …), `style` |
 | `Button` | label | `enabled`, `on_press`, `tooltip`, `keys`, `variant` |
 | `TextField` | label | `value`, `placeholder`, `error`, `help`, `on_change`, `on_submit` |
+| `SearchField` | label | `value`, `placeholder`, `enabled`, `on_change`, `on_submit` |
+| `FindBar` | label | `query`, `placeholder`, `matches`, `current`, `on_change`, `on_next`, `on_previous`, `on_close` |
+| `MultiSelect` | label | `options`, `selected`, `enabled`, `error`, `help`, `on_change` |
 | `TextArea` | label | `value`, `placeholder`, `min_lines`, `max_lines`, `error`, `help`, `on_change` |
 | `CodeEditor` | label | `value`, `readonly`, `gutter`, `width`, `height`, `on_change` |
 | `Diff` | label | `before`, `after`, `context`, `empty` |
@@ -382,6 +386,66 @@ fn trip(city: Option<u32>) -> View<Act> {
 - In tests, `ui.choose("city", "Oslo")` picks as a user would, and
   `ui.type_text("city", "os")` types and filters. `View::choose`, `input` and
   `submit` answer without a window.
+
+## Searching and finding
+
+A `SearchField` is a field with a magnifier and a button that clears it. A
+`FindBar` finds text in what the app shows: the app hears the query, counts
+the matches, and says which is current. A `MultiSelect` picks any number of
+options from a pop-up list, each option keyed by its value.
+
+```rust
+use rndr_kit::{view, View};
+
+#[derive(Clone)]
+enum Act { Query(String), Tags(Vec<u32>), Find(String), Next, Previous, Close }
+
+#[view]
+fn recipes(query: &str, tags: &[u32], find: &str, found: usize, at: Option<usize>) -> View<Act> {
+    Column {
+        gap: 12,
+        search: SearchField("Search recipes", value = query, placeholder = "By name", on_change = Query),
+        tags: MultiSelect(
+            "Tags",
+            options = [(1, "Quick"), (2, "Vegetarian"), (3, "Spicy")],
+            selected = tags.iter().copied(),
+            on_change = Tags,
+        ),
+        find: FindBar(
+            "Find in note",
+            query = find,
+            matches = found,
+            current = at,
+            on_change = Find,
+            on_next = Next,
+            on_previous = Previous,
+            on_close = Close,
+        ),
+    }
+}
+# let _ = recipes("", &[], "", 0, None);
+```
+
+- A search field's `value` works as a `TextField`'s. Its clear button shows
+  while there is text, and clearing sends `on_change` with empty text, as
+  deleting it all would. `on_submit` hears Enter, and in a `Form` Enter sends
+  the form unless the field has its own.
+- A find bar's `current` counts from 0 and shows as "2 of 5"; without one it
+  says "5 matches", and "No matches" once there is a query. Previous and next
+  are disabled while nothing matches. Enter in the field sends `on_next` and
+  Escape sends `on_close`. The bar finds nothing itself: the app searches its
+  own text, a `CodeEditor`'s included. `rndr_ui`'s `source_tools::FindBar`
+  searches and replaces in a source document on its own, which is not what
+  the kit's bar is for.
+- A multiple choice's list stays open while options are checked; the button
+  shows what is picked. `on_change` sends the whole new set, in the options'
+  order. Options are told apart by key, as rows are, so one that moves or is
+  filtered out keeps its identity, and a set the app refuses is not shown.
+- Paths: `{search}/clear`; `{find}/clear`, `{find}/previous`, `{find}/next`
+  and `{find}/close`. Typing goes to the search or find path itself.
+- In tests, `ui.choose("tags", "Spicy")` checks or unchecks an option as a
+  user would. `View::input`, `submit`, `press`, `close` and `choose` answer
+  without a window.
 
 ## Tables
 

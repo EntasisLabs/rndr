@@ -369,6 +369,28 @@ fn actions<A: Clone + 'static>(
             actions.push(send(submit.text.clone()));
         }
     }
+    for edit in events::<TextChanged>(world) {
+        if let Some(Route::Find(route)) = routes.get(&edit.entity) {
+            actions.extend(route.change.as_ref().map(|send| send(edit.text.clone())));
+        }
+    }
+    for submit in events::<Submitted>(world) {
+        if let Some(Route::Find(route)) = routes.get(&submit.entity) {
+            actions.extend(route.next.clone());
+        }
+    }
+    for cancel in events::<crate::mount::FindCancel>(world) {
+        if let Some(Route::Find(route)) = routes.get(&cancel.field) {
+            actions.extend(route.close.clone());
+        }
+    }
+    for change in events::<SelectionChange>(world) {
+        if let (Some(Route::Multi(route)), SelectionValue::Selected(ids)) =
+            (routes.get(&change.control), &change.value)
+        {
+            actions.extend(route.change(ids));
+        }
+    }
     for change in events::<SelectionChange>(world) {
         match (routes.get(&change.control), &change.value) {
             (Some(Route::Check(send)), SelectionValue::Checked(on)) => actions.push(send(*on)),

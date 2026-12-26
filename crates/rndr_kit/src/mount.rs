@@ -55,6 +55,7 @@ mod menubar;
 mod palette;
 mod panes;
 mod pickers;
+mod search;
 mod tree_view;
 mod workspace;
 mod zoom;
@@ -62,6 +63,7 @@ mod zoom;
 pub(crate) use calendar::{dragged as calendar_dragged, picked as calendar_picked};
 pub(crate) use combo::{ComboOf, ComboRoute};
 pub(crate) use menubar::AppItem;
+pub(crate) use search::{FindCancel, FindRoute, MultiIds, MultiRoute};
 pub(crate) use tree_view::{node_id, TreeRoute};
 
 pub(crate) use palette::{give_back as palette_closed, open as open_palette, PaletteOf};
@@ -83,6 +85,10 @@ pub(crate) enum Route<A> {
         change: Option<Send<String, A>>,
         submit: Option<Send<String, A>>,
     },
+    /// A find bar's field: its query, Enter and Escape.
+    Find(FindRoute<A>),
+    /// A multiple choice: the set it asks for, by its options' ids.
+    Multi(MultiRoute<A>),
     Check(Send<bool, A>),
     Slide(Send<f64, A>),
     Choose(Send<usize, Option<A>>),
@@ -265,6 +271,9 @@ enum Kind {
     Text,
     Button,
     TextField,
+    SearchField,
+    FindBar,
+    MultiSelect,
     Checkbox,
     Scroll,
     Switch,
@@ -580,6 +589,14 @@ impl<A: Clone + 'static> Tree<A> {
                 let note = Note::under(Some(field.label.clone()), field.error.clone(), &field.help);
                 self.noted(world, parent, old, note, |tree, world, wrapper, inner| {
                     tree.field(world, wrapper, inner, field)
+                })
+            }
+            Element::SearchField(field) => self.search_field(world, parent, id, field, path),
+            Element::FindBar(bar) => self.find_bar(world, parent, old, bar, path),
+            Element::MultiSelect(multi) => {
+                let note = Note::under(None, multi.note.error.clone(), &multi.note.help);
+                self.noted(world, parent, old, note, |tree, world, wrapper, inner| {
+                    tree.multi_select(world, wrapper, inner, id, multi)
                 })
             }
             Element::Form(form) => {
@@ -2524,6 +2541,9 @@ fn kind<A>(element: &Element<A>) -> Kind {
         Element::Text(_) => Kind::Text,
         Element::Button(_) => Kind::Button,
         Element::TextField(_) => Kind::TextField,
+        Element::SearchField(_) => Kind::SearchField,
+        Element::FindBar(_) => Kind::FindBar,
+        Element::MultiSelect(_) => Kind::MultiSelect,
         Element::Checkbox(_) => Kind::Checkbox,
         Element::Scroll(_) => Kind::Scroll,
         Element::Switch(_) => Kind::Switch,

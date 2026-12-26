@@ -24,6 +24,7 @@ mod drop_zone;
 mod feedback;
 mod inspector;
 mod pickers;
+mod search;
 mod sidebar;
 mod split;
 mod tree_view;
@@ -44,6 +45,8 @@ pub use inspector::{BoolProperty, ChoiceProperty, Group, Inspector, NumberProper
 pub(crate) use inspector::{Prop, PropKind};
 pub(crate) use pickers::Colors;
 pub use pickers::{ColorPicker, ColorWell, DatePicker};
+pub(crate) use search::Multi;
+pub use search::{FindBar, MultiSelect, SearchField};
 pub(crate) use sidebar::{for_each_item, only_items, SidebarNode};
 pub use sidebar::{Sidebar, SidebarItem, SidebarSection};
 pub use split::Split;
@@ -60,6 +63,9 @@ pub(crate) enum Element<Action> {
     Text(Text),
     Button(Button<Action>),
     TextField(TextField<Action>),
+    SearchField(SearchField<Action>),
+    FindBar(FindBar<Action>),
+    MultiSelect(Multi<Action>),
     Checkbox(Checkbox<Action>),
     Scroll(Stack<Action>),
     Switch(Switch<Action>),
@@ -2728,6 +2734,7 @@ pub(crate) fn spoken<Action>(view: &View<Action>) -> String {
             Element::Checkbox(c) => Some(&c.label),
             Element::Switch(s) => Some(&s.label),
             Element::Select(c) => Some(&c.label),
+            Element::MultiSelect(m) => Some(&m.label),
             Element::ComboBox(c) => Some(&c.label),
             Element::Image(i) => i.label.as_ref(),
             Element::Sidebar(s) => Some(&s.title),
