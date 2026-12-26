@@ -111,6 +111,8 @@ const NOW: f32 = 2.0;
 const NOW_DOT: f32 = 8.0;
 /// Blocks at least this tall show their time under the title.
 const TALL: f32 = 38.0;
+/// The place of an event's bar above the hours, past any day's.
+const ALL_DAY: usize = 7;
 
 fn points(minutes: u16) -> f32 {
     f32::from(minutes) / 60.0 * HOUR
@@ -219,6 +221,13 @@ impl HourHandle {
     /// it to hang one menu from the grid: events are rebuilt when they change.
     pub fn pick_at(self, world: &World, entity: Entity) -> Option<CalendarPick> {
         pick_at(world, self.root, entity)
+    }
+    /// The bar or block showing event `id`, above the hours or on the first
+    /// day it shows on, once the grid has been laid out. It keeps its entity
+    /// while its event stays there, whatever else changes.
+    pub fn event(self, world: &World, id: u64) -> Result<Option<Entity>, UiError> {
+        let s = self.state(world)?;
+        Ok(first_bar(&s.bars, id))
     }
     /// The day and the minutes after midnight under a point, to the hour or
     /// half hour. `None` outside the hours.
@@ -517,26 +526,37 @@ fn navigate(world: &mut World, day: Entity, key: &KeyEvent) -> bool {
 
 fn rebuild(world: &mut World, root: Entity, s: &mut HourState) -> Result<(), UiError> {
     let (first, days) = (s.props.first, s.props.days);
+    let mut pool = Pool::lift(world, &s.bars);
     clear(world, s.lanes);
     let long: Vec<_> = s.events.iter().filter(|e| above(e)).cloned().collect();
     let rows = plan(first, days, &long, LANES);
     set_hidden(world, s.all_day, rows.is_empty());
-    s.bars = build_rows(world, root, s.lanes, (first, days), &long, rows, false);
+    // All-day bars by a place no day column has.
+    let at = (root, &mut pool, ALL_DAY);
+    s.bars = build_rows(world, at, s.lanes, (first, days), &long, rows, false);
+    let mut built = Ok(());
     for (i, c) in s.columns.iter().enumerate() {
         clear(world, c.blocks);
-        if i < days {
+        if i < days && built.is_ok() {
             for block in place(first.add_days(i as i32), &s.events) {
-                let bar = build_block(world, root, c.blocks, &s.events[block.index], block)?;
-                s.bars.push(bar);
+                let at = (root, &mut pool, i);
+                match build_block(world, at, c.blocks, &s.events[block.index], block) {
+                    Ok(bar) => s.bars.push(bar),
+                    Err(e) => {
+                        built = Err(e);
+                        break;
+                    }
+                }
             }
         }
     }
-    Ok(())
+    pool.drain(world);
+    built
 }
 
 fn build_block(
     world: &mut World,
-    control: Entity,
+    (control, pool, at): (Entity, &mut Pool, usize),
     day: Entity,
     e: &CalendarItem,
     block: Block,
@@ -577,7 +597,8 @@ fn build_block(
             bottom: 1.0,
         },
     );
-    let root = part(world, control, slot, fill(Layout::column()));
+    let pick = CalendarPick::Event(e.id);
+    let root = pool.take(world, control, slot, fill(Layout::column()), (pick, at));
     let tall = height >= TALL;
     world.insert(
         root,
@@ -608,7 +629,6 @@ fn build_block(
     button(world, root, "rndr-ui:hour-event", pick_bar);
     world.insert(root, Focusable);
     name(world, root, &spoken(e));
-    let pick = CalendarPick::Event(e.id);
     world.insert(root, PickOf { control, pick });
     world.insert(
         root,
@@ -632,6 +652,7 @@ fn build_block(
         root,
         label,
         pick,
+        place: at,
         filled: true,
     })
 }
@@ -663,7 +684,8 @@ fn build_ghost(world: &mut World, root: Entity, s: &HourState) -> Result<(), UiE
             s.props.first.add_days(i as i32),
             std::slice::from_ref(&item),
         ) {
-            let bar = build_block(world, root, c.ghost, &item, block)?;
+            let at = (root, &mut Pool::default(), i);
+            let bar = build_block(world, at, c.ghost, &item, block)?;
             world.remove::<Button>(bar.root);
             world.remove::<Focusable>(bar.root);
             wash(world, bar.root, accent.with_alpha(0.5));

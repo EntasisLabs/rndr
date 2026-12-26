@@ -397,6 +397,49 @@ impl<Action> View<Action> {
                 flag(out, "disabled", !d.enabled);
                 flag(out, "on_select", d.on_select.is_some());
             }
+            Element::MonthView(m) => {
+                put(out, format_args!("MonthView {:?}", m.dates.label));
+                if let Some(month) = m.month {
+                    put(out, format_args!(" month={}", iso(month)));
+                }
+                dates(out, &m.dates);
+                flag(out, "on_day", m.on_day.is_some());
+                flag(out, "on_more", m.on_more.is_some());
+            }
+            Element::HourGrid(h) => {
+                put(
+                    out,
+                    format_args!("HourGrid {:?} days={}", h.dates.label, h.days),
+                );
+                if let Some(first) = h.first {
+                    put(out, format_args!(" first={}", iso(first)));
+                }
+                if let Some(now) = h.now {
+                    put(out, format_args!(" now={now}"));
+                }
+                dates(out, &h.dates);
+                flag(out, "on_slot", h.on_slot.is_some());
+                flag(out, "on_move", h.on_move.is_some());
+                flag(out, "on_create", h.on_create.is_some());
+            }
+            Element::CalendarEvent(e) => {
+                put(out, format_args!("CalendarEvent {:?}", e.title));
+                if let Some(day) = e.day {
+                    put(out, format_args!(" day={}", iso(day)));
+                }
+                if let Some(last) = e.last {
+                    put(out, format_args!(" last={}", iso(last)));
+                }
+                for (name, minute) in [("start", e.start), ("end", e.end)] {
+                    if let Some(minute) = minute {
+                        put(out, format_args!(" {name}={minute}"));
+                    }
+                }
+                if let Some(time) = &e.time {
+                    put(out, format_args!(" time={time:?}"));
+                }
+                flag(out, "fixed", e.fixed);
+            }
             Element::ColorPicker(ColorPicker(c)) | Element::ColorWell(ColorWell(c)) => {
                 let name = match &self.element {
                     Element::ColorPicker(_) => "ColorPicker",
@@ -701,6 +744,28 @@ fn node_props(out: &mut String, icon: Option<rndr_core::Icon>, badge: &str, enab
         put(out, format_args!(" badge={badge:?}"));
     }
     flag(out, "disabled", !enabled);
+}
+
+/// A day as `2026-12-25`.
+fn iso(day: rndr_ui::CalendarDate) -> String {
+    let (y, m, d) = day.ymd();
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// What a month view and an hour grid share.
+fn dates<A>(out: &mut String, d: &crate::element::calendar::Dates<A>) {
+    if d.height != Size::Fill {
+        put(out, format_args!(" height={:?}", d.height));
+    }
+    if let Some(selected) = d.selected {
+        put(out, format_args!(" selected={}", iso(selected)));
+    }
+    if let Some(today) = d.today {
+        put(out, format_args!(" today={}", iso(today)));
+    }
+    flag(out, "disabled", !d.enabled);
+    flag(out, "on_select", d.on_select.is_some());
+    flag(out, "on_navigate", d.on_navigate.is_some());
 }
 
 fn flag(out: &mut String, name: &str, on: bool) {

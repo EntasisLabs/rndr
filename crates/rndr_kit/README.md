@@ -99,6 +99,7 @@ cargo run -p rndr_kit --example people     # a table the app sorts, and an inspe
 cargo run -p rndr_kit --example notes      # menus, a command palette, a sidebar beside a split
 cargo run -p rndr_kit --example files      # a folder as a tree; its files in tabbed editors, with diffs
 cargo run -p rndr_kit --example planner    # a date picker, and colour wells in a list
+cargo run -p rndr_kit --example calendar   # a month of events, or a week hour by hour to drag them in
 cargo run -p rndr_kit --example chat       # a group conversation, avatars and a composer to write in
 cargo run -p rndr_kit --example viewer     # an image to zoom into and pan around
 cargo run -p rndr_kit --example badges     # badges on rows, a card on hover or focus, shortcut chips
@@ -165,6 +166,9 @@ thing.
 | `CodeEditor` | label | `value`, `readonly`, `gutter`, `width`, `height`, `on_change` |
 | `Diff` | label | `before`, `after`, `context`, `empty` |
 | `DatePicker` | label | `selected`, `today`, `marked`, `enabled`, `width`, `on_select` |
+| `MonthView { .. }` | — | `label`, `month`, `selected`, `today`, `enabled`, `height`, `on_select`, `on_day`, `on_more`, `on_navigate`; holds keyed `CalendarEvent`s |
+| `HourGrid { .. }` | — | `label`, `first`, `days`, `now`, `selected`, `today`, `enabled`, `height`, `on_select`, `on_slot`, `on_move`, `on_create`, `on_navigate`; holds keyed `CalendarEvent`s |
+| `CalendarEvent` | title | `day`, `last`, `start`, `end`, `time`, `fixed` |
 | `ColorPicker` | label | `value`, `swatches`, `on_change`, `on_commit` |
 | `ColorWell` | label | `value`, `swatches`, `on_change`, `on_commit` |
 | `ImageZoom` | image | `label`, `size`, `view`, `max_zoom`, `radius`, `on_change`, `on_commit` |
@@ -817,6 +821,68 @@ Row {
   `on_commit` hears only finished ones: a drag let go, Enter in the hex
   code, a swatch or a key. A well's popover closes with Escape or a press
   outside it.
+
+## Calendars
+
+A `MonthView` is a month of events; an `HourGrid` is one to seven days
+hour by hour, a week from Sunday unless `days` and `first` say otherwise.
+Both hold keyed `CalendarEvent`s and sit under a header with the dates'
+name, a Today button and buttons to the dates either side.
+
+```rust,ignore
+Column {
+    month: MonthView {
+        label: "Plans",
+        selected: Some(self.day),
+        today: Some(today),
+        on_select: Open,
+        on_day: Day,
+        events: for e in &self.events {
+            CalendarEvent(&e.title, key = e.id, day = e.day, start = e.start, end = e.end)
+        },
+    },
+    week: HourGrid {
+        label: "Week",
+        today: Some(today),
+        now: self.minutes,
+        on_select: Open,
+        on_slot: Slot,
+        on_move: Moved,
+        on_create: Create,
+        events: for e in &self.events {
+            CalendarEvent(&e.title, key = e.id, day = e.day, start = e.start, end = e.end)
+        },
+    },
+}
+```
+
+- An event runs from `day` to `last`, or just `day`. With `start` and
+  `end`, minutes after midnight on its first and last day, it is timed
+  and reads as its start, such as "09:00", unless `time` says otherwise;
+  without, it lasts all day. A row that isn't a `CalendarEvent`, or has no
+  `day`, is a [problem](#when-something-cant-be-shown) and left out.
+- Keys tell events apart: `on_select` hears the key of the event picked,
+  and an event keeps its entity, and its focus, while others are added,
+  removed or moved around it. Its path is the calendar's, the rows' name
+  and its key, such as `month/events/7`.
+- A month's `on_day` hears a day picked, and `on_more` the day whose
+  "3 more" was. An hour grid's `on_slot` hears a `CalendarSlot`: the day
+  and, when the click was among the hours, the half hour under it.
+- With `on_move`, an hour grid's events can be dragged to another time
+  or day, or by an edge to change their length, and it hears an
+  `EventMove` with the event's key and where it would be. With
+  `on_create`, a drag across empty hours sends the `CalendarSpan` asked
+  for. Nothing moves until `handle` changes the events; Escape cancels a
+  drag. Without `on_move`, events stay put.
+- The header's buttons only look: nothing is chosen, and `on_navigate`
+  hears the first day now shown, such as to load its events. The dates
+  shown follow a new `month` or `first`, or a newly chosen day off the
+  page shown; otherwise they stay where the buttons left them. Paths
+  `month/prev`, `month/today` and `month/next` press them, and
+  `month/day/9` the 9th.
+- Both fill the room they are given unless `height` says otherwise.
+  Every event has the accent colour: `rndr_ui`'s calendars have no colour
+  per event yet.
 - In tests and scripts, `date/prev`, `date/next` and `date/day/25` name the
   header buttons and the days of the month shown, `tint/swatch/0` names a
   swatch, and `well/swatch/0` a swatch in a well's popover once it is open.

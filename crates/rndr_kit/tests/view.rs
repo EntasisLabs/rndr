@@ -272,6 +272,9 @@ enum Act {
     Shift(rndr_kit::Move<u32>),
     Nest(rndr_kit::TreeMove<f64>),
     Day(rndr_kit::CalendarDate),
+    Slot(rndr_kit::CalendarSlot),
+    Moved(rndr_kit::EventMove<u32>),
+    Span(rndr_kit::CalendarSpan),
     Tint(rndr_kit::Color),
     Took(Vec<std::path::PathBuf>),
     Look(rndr_kit::ZoomPan),
@@ -544,6 +547,52 @@ fn every_prop() -> View<Act> {
             width = 300,
             on_select = Day,
         ),
+        month: MonthView {
+            label: "Plans",
+            month: rndr_kit::CalendarDate::new(2026, 11, 2),
+            selected: rndr_kit::CalendarDate::new(2026, 12, 25),
+            today: rndr_kit::CalendarDate::new(2026, 12, 24),
+            enabled: false,
+            height: 400,
+            on_select: Choose,
+            on_day: Day,
+            on_more: Day,
+            on_navigate: Day,
+            events: for n in [1u32] {
+                CalendarEvent(
+                    "Trip",
+                    key = n,
+                    day = rndr_kit::CalendarDate::new(2026, 12, 1).unwrap(),
+                    last = rndr_kit::CalendarDate::new(2026, 12, 3).unwrap(),
+                    start = 540,
+                    end = 600,
+                    time = "9 am",
+                    fixed = true,
+                )
+            },
+        },
+        hours: HourGrid {
+            label: "Days",
+            first: rndr_kit::CalendarDate::new(2026, 12, 21),
+            days: 3,
+            now: 600,
+            selected: rndr_kit::CalendarDate::new(2026, 12, 22),
+            today: rndr_kit::CalendarDate::new(2026, 12, 22),
+            enabled: true,
+            height: 500,
+            on_select: Choose,
+            on_slot: Slot,
+            on_move: Moved,
+            on_create: Span,
+            on_navigate: Day,
+            events: for n in [2u32] {
+                CalendarEvent(
+                    "Call",
+                    key = n,
+                    day = rndr_kit::CalendarDate::new(2026, 12, 22).unwrap(),
+                )
+            },
+        },
         tint: ColorPicker(
             "Tint",
             value = rndr_kit::Color::rgb(1.0, 0.0, 0.0),
@@ -763,6 +812,12 @@ fill=Raised color=Text size=13 radius=6 inset=4 opacity=0.5
   code: CodeEditor \"Code\" value=\"fn x() {}\" width=Px(200.0) height=Px(100.0) [readonly] gutter=false [on_change]
   changes: Diff \"Changes\" context=2 before=2L after=3L
   date: DatePicker \"When\" width=Px(300.0) selected=2026-12-25 today=2026-12-24 marked=1 [disabled] [on_select]
+  month: MonthView \"Plans\" month=2026-11-02 height=Px(400.0) selected=2026-12-25 today=2026-12-24 [disabled] [on_select] [on_navigate] [on_day] [on_more]
+    events:
+      [1] CalendarEvent \"Trip\" day=2026-12-01 last=2026-12-03 start=540 end=600 time=\"9 am\" [fixed]
+  hours: HourGrid \"Days\" days=3 first=2026-12-21 now=600 height=Px(500.0) selected=2026-12-22 today=2026-12-22 [on_select] [on_navigate] [on_slot] [on_move] [on_create]
+    events:
+      [2] CalendarEvent \"Call\" day=2026-12-22
   tint: ColorPicker \"Tint\" value=#FF0000 swatches=1 [on_change] [on_commit]
   accent: ColorWell \"Accent\" value=#00FF00 [on_commit]
   props: Inspector \"Props\" object=7
