@@ -505,6 +505,37 @@ impl<Action> View<Action> {
                     (t.stack.padding != 0.0).then_some(t.stack.padding),
                 );
             }
+            Element::Accordion(a) => {
+                out.push_str("Accordion");
+                flag(out, "single", a.single);
+            }
+            Element::AccordionSection(s) => {
+                put(out, format_args!("AccordionSection {:?}", s.title));
+                match s.open {
+                    Some(true) => out.push_str(" [open]"),
+                    Some(false) => out.push_str(" [closed]"),
+                    None => {}
+                }
+                flag(out, "on_toggle", s.on_toggle.is_some());
+                number(out, "gap", (s.stack.gap != 0.0).then_some(s.stack.gap));
+                number(
+                    out,
+                    "padding",
+                    (s.stack.padding != 0.0).then_some(s.stack.padding),
+                );
+            }
+            Element::Composer(c) => {
+                put(out, format_args!("Composer {:?}", c.label));
+                if let Some(value) = &c.value {
+                    put(out, format_args!(" value={value:?}"));
+                }
+                if !c.placeholder.is_empty() {
+                    put(out, format_args!(" placeholder={:?}", c.placeholder));
+                }
+                flag(out, "disabled", !c.enabled);
+                flag(out, "on_change", c.on_change.is_some());
+                flag(out, "on_submit", c.on_submit.is_some());
+            }
             Element::Progress(p) => match p.value {
                 Some(v) => put(out, format_args!("Progress {:?} value={v}", p.label)),
                 None => put(out, format_args!("Progress {:?} busy", p.label)),

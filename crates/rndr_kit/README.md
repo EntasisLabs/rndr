@@ -92,12 +92,13 @@ cargo run -p rndr_kit --example todo       # text field, list, dialog, toast wit
 cargo run -p rndr_kit --example settings   # switches, slider, select, radios, progress, image
 cargo run -p rndr_kit --example inbox      # 10,000 streamed rows, menus, a page per message
 cargo run -p rndr_kit --example account    # tabs, a growing text area, a number field
+cargo run -p rndr_kit --example faq        # questions in an accordion, and a note that waits in a closed section
 cargo run -p rndr_kit --example signup     # a form that checks itself when it is sent
 cargo run -p rndr_kit --example people     # a table the app sorts, and an inspector to edit a row
 cargo run -p rndr_kit --example notes      # menus, a command palette, a sidebar beside a split
 cargo run -p rndr_kit --example files      # a folder as a tree; its files in tabbed editors, with diffs
 cargo run -p rndr_kit --example planner    # a date picker, and colour wells in a list
-cargo run -p rndr_kit --example chat       # a group conversation, avatars and a field to write in
+cargo run -p rndr_kit --example chat       # a group conversation, avatars and a composer to write in
 cargo run -p rndr_kit --example viewer     # an image to zoom into and pan around
 cargo run -p rndr_kit --example badges     # badges on rows, a card on hover or focus, shortcut chips
 cargo run -p rndr_kit --features tokio --example ticker  # live prices over tokio::net, rolling as they change
@@ -193,6 +194,8 @@ thing.
 | `HoverCard` | — | `label`, `width`; two children: the target, then the card |
 | `List` | — | `label`, `empty`, `row_height`, `width`, `height`, `selected`, `on_select`, `on_activate`, `on_move`; `rows: for .. { Row { key: .., .. } }` |
 | `Tabs` / `Tab` | — | `label`, `selected`, `enabled`, `on_select` / `label`, `value`, `gap`, `padding` |
+| `Accordion` / `AccordionSection` | — | `single`; holds `AccordionSection`s, named or `rows: for .. { AccordionSection { key: .., .. } }` / `title`, `open`, `on_toggle`, `gap`, `padding`; children |
+| `Composer` | label | `value`, `placeholder`, `enabled`, `on_change`, `on_submit` |
 | `Sidebar` / `SidebarSection` | — | `title`, `width`, `selected`, `on_select` / `title`; both hold `SidebarItem`s |
 | `SidebarItem` | label | `value`, `icon`, `pinned` |
 | `Tree` | — | `label`, `selected`, `on_select`, `on_activate`, `on_move`; holds `TreeItem`s and `TreeBranch`es |
@@ -430,6 +433,69 @@ impl UiConsumer for Mail {
 - A page that is pushed fades in. A page that is popped goes at once, so the
   page under it doesn't wait for a fade to take its place.
 - Each page's key names it: a new key is a new page, mounted fresh.
+
+## Accordions
+
+An `Accordion` stacks titled sections; a click on a section's header, or
+Enter or Space with it focused, opens or closes the body under it.
+
+```rust,ignore
+faq: Accordion {
+    single: true,
+    rows: for q in &questions {
+        AccordionSection {
+            key: q.id,
+            title: &q.question,
+            open: self.open == Some(q.id),
+            on_toggle: Toggle(q.id),
+            answer: Text(&q.answer),
+        }
+    },
+},
+```
+
+- Whether a section is open is the accordion's, as a switch's state is: a
+  click opens or closes it and sends its `on_toggle` with whether it is now
+  open. `open` says how a section starts; a new `open` opens or closes it
+  again, and the same one leaves the reader's choice alone, so a screen
+  that doesn't need to know can leave both out.
+- With `single`, opening a section closes the others. Each section that
+  closes sends its `on_toggle(false)` first, then the one opened sends
+  `on_toggle(true)`, so a screen that keeps `open` from what it hears stays
+  in step.
+- A closed body stays mounted: a half-typed field in it is still there when
+  it opens again, and keeps its state while sections come and go around
+  it. A closed body can't be focused or pressed.
+- A section's path names its header, which `press` toggles: `faq/ship`, or
+  `faq/rows/3` in a `for`. What it holds is under it: `faq/ship/answer`.
+- A section's key is its identity, so keep keys unique; a repeated one is
+  reported as `IdentityConflict`. An accordion needs at least one section
+  and every child to be an `AccordionSection`, or it reports `InvalidProps`.
+
+## Writing messages
+
+A `Composer` is a field to write a message in and a round send button, in a
+capsule that grows to six lines as the draft does. Enter or the button sends
+`on_submit` with the draft and empties the field; Shift+Enter starts a new
+line, and a blank draft can't be sent.
+
+```rust,ignore
+draft: Composer(
+    "Message",
+    value = &self.draft,
+    placeholder = "Write to the room",
+    on_change = Draft,
+    on_submit = Send,
+),
+```
+
+- `value` works as a `TextField`'s does: while it matches the field, typing
+  is left alone, and when it differs the field takes it. With a `value`,
+  clear it in `on_submit`, or the sent draft comes back.
+- A disabled composer (`enabled = false`) can't be focused, typed in or
+  sent.
+- Its path names the field, which takes `type` in tests and scripts:
+  `type write/draft Hello`. `write/draft/send` names the send button.
 
 ## Sidebar and panes
 
@@ -732,8 +798,8 @@ Column {
   run with one `time` under it, and a change of `day` starts a heading.
   `names` shows who is talking above each run from someone else.
 - The thread stays at the newest message until the reader scrolls up, and
-  then offers a way back. It sends nothing: write with a `TextField` under
-  it.
+  then offers a way back. It sends nothing: write with a `Composer` under
+  it (see [Writing messages](#writing-messages)).
 - In tests and scripts each message's path, `chat/messages/3`, names its
   bubble.
 
