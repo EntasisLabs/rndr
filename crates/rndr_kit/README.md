@@ -90,16 +90,19 @@ workspace, but not part of the release set.
 ```sh
 cargo run -p rndr_kit --example todo       # text field, list, dialog, toast with undo
 cargo run -p rndr_kit --example settings   # switches, slider, select, radios, progress, image
+cargo run -p rndr_kit --example combo      # fields that filter a list as you type, in a form
 cargo run -p rndr_kit --example inbox      # 10,000 streamed rows, menus, a page per message
 cargo run -p rndr_kit --example account    # tabs, a growing text area, a number field
+cargo run -p rndr_kit --example faq        # questions in an accordion, and a note that waits in a closed section
 cargo run -p rndr_kit --example signup     # a form that checks itself when it is sent
 cargo run -p rndr_kit --example people     # a table the app sorts, and an inspector to edit a row
 cargo run -p rndr_kit --example notes      # menus, a command palette, a sidebar beside a split
 cargo run -p rndr_kit --example files      # a folder as a tree; its files in tabbed editors, with diffs
 cargo run -p rndr_kit --example planner    # a date picker, and colour wells in a list
 cargo run -p rndr_kit --example calendar   # a month of events, or a week hour by hour to drag them in
-cargo run -p rndr_kit --example chat       # a group conversation, avatars and a field to write in
+cargo run -p rndr_kit --example chat       # a group conversation, avatars and a composer to write in
 cargo run -p rndr_kit --example viewer     # an image to zoom into and pan around
+cargo run -p rndr_kit --example badges     # badges on rows, a card on hover or focus, shortcut chips
 cargo run -p rndr_kit --features tokio --example ticker  # live prices over tokio::net, rolling as they change
 ```
 
@@ -185,14 +188,20 @@ thing.
 | `Checkbox`, `Switch` | label | `checked`, `enabled`, `error`, `help`, `on_change` |
 | `Slider`, `NumberField` | label | `value`, `min`, `max`, `step`, `enabled`, `error`, `help`, `on_change` |
 | `Select`, `Radio`, `Segmented` | label | `options`, `selected`, `enabled`, `error`, `help`, `on_change` |
+| `ComboBox` | label | `options`, `selected`, `placeholder`, `enabled`, `width`, `error`, `help`, `on_change`, `on_text`, `on_submit` |
 | `Progress` | label | `value` (0 to 1; leave it out for "busy") |
 | `Spinner` | label | `size` |
 | `ProgressRing` | label | `value`, `size` |
 | `Skeleton` | — | `width`, `height` |
 | `RollingNumber` | text | `role` |
 | `Image` | image | `width`, `height`, `radius`, `label` |
+| `Badge` | text | `tone` (`Neutral`, `Accent`, `Info`, `Success`, `Warning`, `Danger`) |
+| `Keybind` | keys | — |
+| `HoverCard` | — | `label`, `width`; two children: the target, then the card |
 | `List` | — | `label`, `empty`, `row_height`, `width`, `height`, `selected`, `on_select`, `on_activate`, `on_move`; `rows: for .. { Row { key: .., .. } }` |
 | `Tabs` / `Tab` | — | `label`, `selected`, `enabled`, `on_select` / `label`, `value`, `gap`, `padding` |
+| `Accordion` / `AccordionSection` | — | `single`; holds `AccordionSection`s, named or `rows: for .. { AccordionSection { key: .., .. } }` / `title`, `open`, `on_toggle`, `gap`, `padding`; children |
+| `Composer` | label | `value`, `placeholder`, `enabled`, `on_change`, `on_submit` |
 | `Sidebar` / `SidebarSection` | — | `title`, `width`, `selected`, `on_select` / `title`; both hold `SidebarItem`s |
 | `SidebarItem` | label | `value`, `icon`, `pinned` |
 | `Tree` | — | `label`, `selected`, `on_select`, `on_activate`, `on_move`; holds `TreeItem`s and `TreeBranch`es |
@@ -262,9 +271,9 @@ range. `help` is shown and read the same way while there is no error. `error` ta
 an `Option`; `None` means nothing is wrong. A control keeps its focus and state
 as its message comes and goes.
 
-`Form` holds the controls that are sent together. A text field's or a
-segmented control's label is shown above it; the others show their own. `submit` names the primary button that goes last, and Enter in any
-of the form's text fields also sends `on_submit`, unless the field has its own.
+`Form` holds the controls that are sent together. A text field's, combo
+box's or segmented control's label is shown above it; the others show their own. `submit` names the primary button that goes last, and Enter in any
+of the form's text fields or combo boxes also sends `on_submit`, unless the field has its own.
 When a submit leaves errors in the form, focus moves to the first of them.
 
 ```rust
@@ -321,6 +330,58 @@ impl UiConsumer for Join {
 - A check that needs a server goes through `cx.spawn` and sets the error when
   its answer comes back. Focus moves only on a submit whose errors are in the
   view it produces.
+
+## Choosing as you type
+
+A `ComboBox` is a field over a list of `options`, built like a `Select`: each
+option is the app's own value with a label, `selected` is the value the app
+has accepted, and `on_change` sends back the value the user picked. Typing
+filters the list with the command palette's matcher, so `kto` finds Kyoto;
+the arrows move through the matches, and Enter or a click picks one.
+
+```rust
+use rndr_kit::{view, View};
+
+#[derive(Clone)]
+enum Act { City(u32), Font(String) }
+
+#[view]
+fn trip(city: Option<u32>) -> View<Act> {
+    Column {
+        gap: 12,
+        city: ComboBox(
+            "City",
+            options = [(1, "Lisbon"), (2, "Oslo"), (3, "Kyoto")],
+            selected = city,
+            placeholder = "Type to find a city",
+            on_change = City,
+        ),
+        font: ComboBox(
+            "Typeface",
+            options = [("georgia", "Georgia"), ("menlo", "Menlo")],
+            on_text = Font,
+        ),
+    }
+}
+# let _ = trip(None);
+```
+
+- What is typed is a draft. Escape puts the picked label back, and leaving
+  the field keeps the draft without picking anything.
+- A pick the app does not take goes back to the app's `selected`, as with a
+  `Select`. A new `selected` from the app replaces the field's text; the
+  same one again leaves the user's typing alone.
+- For text that need not be an option, `on_text` hears every edit, and
+  `on_submit` hears Enter while nothing in the list matches. A box with
+  `on_text` and no `on_change` hears a pick as its label's text, and keeps it
+  in the field.
+- In a `Form` its label shows above it, `error` edges it in the danger
+  colour, and Enter with the list closed sends the form.
+- `width` sets the field and its list, 280 points unless given; `placeholder`
+  is "Type to filter" unless given.
+- In tests, `ui.choose("city", "Oslo")` picks as a user would, and
+  `ui.type_text("city", "os")` types and filters. `View::choose`, `input` and
+  `submit` answer without a window.
 
 ## Tables
 
@@ -430,6 +491,69 @@ impl UiConsumer for Mail {
 - A page that is pushed fades in. A page that is popped goes at once, so the
   page under it doesn't wait for a fade to take its place.
 - Each page's key names it: a new key is a new page, mounted fresh.
+
+## Accordions
+
+An `Accordion` stacks titled sections; a click on a section's header, or
+Enter or Space with it focused, opens or closes the body under it.
+
+```rust,ignore
+faq: Accordion {
+    single: true,
+    rows: for q in &questions {
+        AccordionSection {
+            key: q.id,
+            title: &q.question,
+            open: self.open == Some(q.id),
+            on_toggle: Toggle(q.id),
+            answer: Text(&q.answer),
+        }
+    },
+},
+```
+
+- Whether a section is open is the accordion's, as a switch's state is: a
+  click opens or closes it and sends its `on_toggle` with whether it is now
+  open. `open` says how a section starts; a new `open` opens or closes it
+  again, and the same one leaves the reader's choice alone, so a screen
+  that doesn't need to know can leave both out.
+- With `single`, opening a section closes the others. Each section that
+  closes sends its `on_toggle(false)` first, then the one opened sends
+  `on_toggle(true)`, so a screen that keeps `open` from what it hears stays
+  in step.
+- A closed body stays mounted: a half-typed field in it is still there when
+  it opens again, and keeps its state while sections come and go around
+  it. A closed body can't be focused or pressed.
+- A section's path names its header, which `press` toggles: `faq/ship`, or
+  `faq/rows/3` in a `for`. What it holds is under it: `faq/ship/answer`.
+- A section's key is its identity, so keep keys unique; a repeated one is
+  reported as `IdentityConflict`. An accordion needs at least one section
+  and every child to be an `AccordionSection`, or it reports `InvalidProps`.
+
+## Writing messages
+
+A `Composer` is a field to write a message in and a round send button, in a
+capsule that grows to six lines as the draft does. Enter or the button sends
+`on_submit` with the draft and empties the field; Shift+Enter starts a new
+line, and a blank draft can't be sent.
+
+```rust,ignore
+draft: Composer(
+    "Message",
+    value = &self.draft,
+    placeholder = "Write to the room",
+    on_change = Draft,
+    on_submit = Send,
+),
+```
+
+- `value` works as a `TextField`'s does: while it matches the field, typing
+  is left alone, and when it differs the field takes it. With a `value`,
+  clear it in `on_submit`, or the sent draft comes back.
+- A disabled composer (`enabled = false`) can't be focused, typed in or
+  sent.
+- Its path names the field, which takes `type` in tests and scripts:
+  `type write/draft Hello`. `write/draft/send` names the send button.
 
 ## Sidebar and panes
 
@@ -794,8 +918,8 @@ Column {
   run with one `time` under it, and a change of `day` starts a heading.
   `names` shows who is talking above each run from someone else.
 - The thread stays at the newest message until the reader scrolls up, and
-  then offers a way back. It sends nothing: write with a `TextField` under
-  it.
+  then offers a way back. It sends nothing: write with a `Composer` under
+  it (see [Writing messages](#writing-messages)).
 - In tests and scripts each message's path, `chat/messages/3`, names its
   bubble.
 
@@ -825,6 +949,44 @@ photo: ImageZoom(PHOTO, label = "Dunes", view = self.view, on_change = Look),
   reports `InvalidProps`.
 - `max_zoom` (default 8) is the closest it goes. At the whole image the
   wheel scrolls what it sits in.
+
+## Badges, key chips and hover cards
+
+A `Badge` is a short capsule label, a state or a count, in a `tone`. A
+`Keybind` shows a shortcut as one chip per key. A `HoverCard` tells more
+about what it holds, in a card that floats beside it.
+
+```rust,ignore
+Row {
+    person: HoverCard {
+        label: &p.name,
+        who: Avatar(&p.name, status = p.status),
+        card: Column {
+            name: Text(&p.name, role = Heading),
+            about: Text(&p.about),
+        },
+    },
+    push: Spacer,
+    state: Badge(&p.state, tone = Warning),
+    keys: Keybind("Mod+Shift+D"),
+}
+```
+
+- A badge reads as its text. `tone` is a `BadgeTone`, quiet `Neutral` by
+  default.
+- `Keybind` takes keys written as for `keys` ("Mod+K", a chord such as
+  "Mod+K Mod+S") and shows them as menus and the palette do: `⇧ ⌘ D` on
+  macOS, `Ctrl Shift D` elsewhere. A key alone, such as "Escape", is fine,
+  since it only shows. It presses nothing; a `Shortcut` does that.
+- A `HoverCard` holds two children: the target, which sits in the layout
+  as it would alone, then the card's content. The card opens after the
+  pointer rests on the target, or at once when the target has focus, and
+  goes when both leave, on Escape or on a press elsewhere. A target that
+  takes focus, such as a button, keeps it and its path; any other is made
+  focusable, so the keyboard reaches the card too. The card is for reading;
+  actions go on the target or in a menu.
+- In tests and scripts, `point PATH` rests the pointer on `PATH` and
+  `point away` takes it off; the card's content is at `person/card/..`.
 
 ## Properties
 
@@ -1206,6 +1368,7 @@ The same commands drive any `Shell` app with `--script FILE`:
 | --- | --- |
 | `press PATH` | Clicks a button, checkbox, switch or sidebar row, or picks a menu item, opening its menus |
 | `rightclick PATH` | Right-clicks, opening the context menu around `PATH` |
+| `point PATH` / `point away` | Rests the pointer on `PATH` without pressing, as for a hover card / takes it off the screen |
 | `drag PATH before\|after\|into PATH` | Drags a list row or tree node onto another, as for `on_move` |
 | `drag PATH left\|right\|above\|below PATH` | Drags a workspace document by its tab onto that edge of another's pane, splitting it |
 | `hover PATH FILE ..` / `hover off` | Drags files from the desktop over `PATH` / away again |

@@ -19,6 +19,7 @@ usage: APP [--tree] [--script FILE|-] [--snap FILE.png] [--dark]
   --script FILE    run commands from FILE, or stdin for `-`, without a window:
                      press PATH         click a button or checkbox, or pick a menu item
                      rightclick PATH    right-click, opening a context menu
+                     point PATH         rest the pointer on PATH (point away)
                      drop PATH FILE ..  drag files from the desktop onto PATH
                      hover PATH FILE ..  drag them over it (hover off)
                      drag PATH before|after|into PATH

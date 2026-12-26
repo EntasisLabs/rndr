@@ -74,6 +74,8 @@ mod tree;
 
 pub use appearance::Appearance;
 pub use effects::{Ask, Cx, Sink, Stopped};
+pub use element::ComboBox;
+pub use element::{Accordion, AccordionSection, Composer};
 pub use element::{
     Avatar, Avatars, BoolProperty, Button, Checkbox, ChoiceProperty, CodeEditor, ColorPicker,
     ColorWell, Column, ContextMenu, Conversation, DatePicker, Dialog, Diff, Divider, Document,
@@ -84,6 +86,7 @@ pub use element::{
     TableColumn, Tabs, Text, TextArea, TextField, TextProperty, Toast, Tree, TreeBranch, TreeItem,
     Workspace,
 };
+pub use element::{Badge, HoverCard, Keybind};
 pub use element::{CalendarEvent, CalendarSlot, CalendarSpan, EventMove, HourGrid, MonthView};
 pub use element::{ProgressRing, RollingNumber, Skeleton};
 pub use harness::{Harness, ScriptError, Side};
@@ -92,6 +95,7 @@ pub use reorder::{Move, Place, TreeMove};
 pub use rndr_core::Color;
 pub use rndr_core::{FileDialog, FileDialogKind, FileFilter, Icon, Items, Justify, Size};
 pub use rndr_kit_macros::view;
+pub use rndr_ui::BadgeTone;
 pub use rndr_ui::{controls::ButtonVariant, Token, Typography};
 pub use rndr_ui::{AvatarStatus, CalendarDate, ZoomPan};
 #[cfg(feature = "desktop")]

@@ -344,6 +344,19 @@ fn every_prop() -> View<Act> {
             enabled = true,
             on_change = Pick,
         ),
+        combo: ComboBox(
+            "cb",
+            options = [(1, "one"), (2, "two")],
+            selected = 1,
+            placeholder = "p",
+            enabled = false,
+            width = 200,
+            help = "h",
+            error = Some("e"),
+            on_change = Pick,
+            on_text = Say,
+            on_submit = Say,
+        ),
         radio: Radio(
             "r",
             options = [(1, "one"), (2, "two")],
@@ -390,6 +403,25 @@ fn every_prop() -> View<Act> {
                 b: Text("b"),
             },
         },
+        faq: Accordion {
+            single: true,
+            ship: AccordionSection {
+                title: "Ship",
+                open: true,
+                on_toggle: Flag,
+                gap: 2,
+                padding: 3,
+                a: Text("a"),
+            },
+        },
+        write: Composer(
+            "Message",
+            value = "v",
+            placeholder = "p",
+            enabled = false,
+            on_change = Say,
+            on_submit = Say,
+        ),
         ask: Dialog {
             title: "Sure?",
             on_close: Pick(9),
@@ -445,6 +477,14 @@ fn every_prop() -> View<Act> {
         },
         line: Divider,
         pic: Image(b"..", width = 20, height = 10, radius = 5, label = "A dot"),
+        tag: Badge("New", tone = Success),
+        chord: Keybind("Mod+K"),
+        peek: HoverCard {
+            label: "More",
+            width: 200,
+            target: Text("Here"),
+            card: Text("There"),
+        },
         space: Spacer(size = 6),
         push: Spacer,
         many: List {
@@ -713,6 +753,7 @@ fill=Raised color=Text size=13 radius=6 inset=4 opacity=0.5
   switch: Switch \"s\" [checked] [on_change]
   slider: Slider \"l\" value=7 range=0..=10 step=0.5 [on_change]
   select: Select \"p\" options=[\"one\", \"two\"] selected=\"two\" [on_change]
+  combo: ComboBox \"cb\" options=[\"one\", \"two\"] selected=\"one\" placeholder=\"p\" width=200 [disabled] [on_change] [on_text] [on_submit] error=\"e\"
   radio: Radio \"r\" options=[\"one\", \"two\"] selected=\"one\" [disabled] [on_change]
   mode: Segmented \"m\" options=[\"one\"] [on_change]
   done: Progress \"d\" value=0.5
@@ -727,6 +768,10 @@ fill=Raised color=Text size=13 radius=6 inset=4 opacity=0.5
       a: Text \"a\"
     two: Tab \"Two\"
       b: Text \"b\"
+  faq: Accordion [single]
+    ship: AccordionSection \"Ship\" [open] [on_toggle] gap=2 padding=3
+      a: Text \"a\"
+  write: Composer \"Message\" value=\"v\" placeholder=\"p\" [disabled] [on_change] [on_submit]
   ask: Dialog \"Sure?\" gap=4 [on_close]
     ok: Text \"ok\"
   count: NumberField \"c\" value=2 range=1..=9 step=2 [on_change]
@@ -743,6 +788,11 @@ fill=Raised color=Text size=13 radius=6 inset=4 opacity=0.5
     here: MenuItem \"Here\" [on_pick]
   line: Divider
   pic: Image 20x10 label=\"A dot\" radius=5
+  tag: Badge \"New\" tone=Success
+  chord: Keybind \"Mod+K\"
+  peek: HoverCard \"More\" width=200
+    target: Text \"Here\"
+    card: Text \"There\"
   space: Spacer size=6
   push: Spacer
   many: List \"Many\" row_height=24 selected=2 [on_select] [on_activate] [on_move]

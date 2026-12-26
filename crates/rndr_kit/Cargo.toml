@@ -43,11 +43,19 @@ name = "settings"
 required-features = ["desktop"]
 
 [[example]]
+name = "combo"
+required-features = ["desktop"]
+
+[[example]]
 name = "inbox"
 required-features = ["desktop"]
 
 [[example]]
 name = "account"
+required-features = ["desktop"]
+
+[[example]]
+name = "faq"
 required-features = ["desktop"]
 
 [[example]]
@@ -80,6 +88,10 @@ required-features = ["desktop"]
 
 [[example]]
 name = "viewer"
+required-features = ["desktop"]
+
+[[example]]
+name = "badges"
 required-features = ["desktop"]
 
 [[example]]

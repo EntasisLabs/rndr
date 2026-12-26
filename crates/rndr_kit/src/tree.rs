@@ -215,7 +215,9 @@ impl<Action> View<Action> {
     pub fn input(&self, path: &str, text: impl Into<String>) -> Option<Action> {
         match &self.find(path)?.element {
             Element::TextField(f) => f.on_change.as_ref().map(|send| send(text.into())),
+            Element::Composer(c) if c.enabled => c.on_change.as_ref().map(|send| send(text.into())),
             Element::TextArea(a) => a.on_change.as_ref().map(|send| send(text.into())),
+            Element::ComboBox(c) if c.enabled => c.on_text.as_ref().map(|send| send(text.into())),
             _ => None,
         }
     }
@@ -224,6 +226,12 @@ impl<Action> View<Action> {
     pub fn submit(&self, path: &str, text: impl Into<String>) -> Option<Action> {
         match &self.find(path)?.element {
             Element::TextField(f) => f.on_submit.as_ref().map(|send| send(text.into())),
+            Element::ComboBox(c) if c.enabled => c.on_submit.as_ref().map(|send| send(text.into())),
+            Element::Composer(c) if c.enabled => {
+                let text = text.into();
+                let send = c.on_submit.as_ref()?;
+                (!text.trim().is_empty()).then(|| send(text))
+            }
             _ => None,
         }
     }
@@ -250,8 +258,8 @@ impl<Action> View<Action> {
         }
     }
 
-    /// Pick the option labelled `label` in the select, radio group or
-    /// segmented control at `path`, the tab labelled `label` in the tabs
+    /// Pick the option labelled `label` in the select, combo box, radio
+    /// group or segmented control at `path`, the tab labelled `label` in the tabs
     /// there, or the row labelled `label` in the sidebar there, and return
     /// its action. `None` when disabled, when there is no such option, or
     /// when that tab or row is already selected.
@@ -261,6 +269,14 @@ impl<Action> View<Action> {
             Element::Select(c) if c.enabled => {
                 let index = c.labels.iter().position(|l| l == label)?;
                 c.on_change.as_ref()?(index)
+            }
+            Element::ComboBox(c) if c.enabled => {
+                let index = c.labels.iter().position(|l| l == label)?;
+                match (&c.on_change, &c.on_text) {
+                    (Some(send), _) => send(index),
+                    (None, Some(send)) => Some(send(label.to_string())),
+                    (None, None) => None,
+                }
             }
             Element::Tabs(t) if t.enabled && t.valid => {
                 let index = t.slots.iter().position(|slot| match &slot.content {
