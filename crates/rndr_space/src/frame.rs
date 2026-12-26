@@ -9,6 +9,9 @@ use rndr_paint::items::{Item, Shape};
 use std::cmp::Ordering;
 use std::sync::Arc;
 
+/// The light of a point on no strand, unless it is given one.
+const LONE: Color = Color::rgb(0.6, 0.66, 1.0); // design-lint: Light in the scene.
+
 /// How far from a point, in logical points, the pointer still finds it.
 pub const REACH: f32 = 20.0;
 /// A point dimmer than this is there to see but not to choose.
@@ -155,7 +158,7 @@ impl Frame {
                     placed
                         .strands
                         .first()
-                        .map_or(Color::rgb(0.6, 0.66, 1.0), |&n| scene.strands[n].color)
+                        .map_or(LONE, |&n| scene.strands[n].color)
                 });
                 Some(Seen {
                     id: point.id.clone(),
@@ -185,7 +188,7 @@ impl Frame {
                     let light = 1.35 * through * inside * swayed.emphasis;
                     Some(Bead {
                         at: seen.at,
-                        radius: 3.0 * projection.scale,
+                        radius: 3.0 * projection.scale, // design-lint: A glint drawn in the scene.
                         light: emitted(strand.color, light),
                     })
                 })

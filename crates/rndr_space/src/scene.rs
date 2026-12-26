@@ -108,7 +108,7 @@ impl Strand {
         Self {
             id,
             course,
-            color: Color::rgb(0.32, 0.34, 1.0),
+            color: Color::rgb(0.32, 0.34, 1.0), // design-lint: Light a strand gives off.
             fibers: 72,
             spread: 0.039,
             brightness: 1.0,
@@ -248,7 +248,7 @@ impl Point {
             id,
             place,
             name: None,
-            radius: 9.0,
+            radius: 9.0, // design-lint: A point drawn in the scene.
             color: None,
             beacon: false,
         }
@@ -325,11 +325,11 @@ pub struct Shell {
 impl Default for Shell {
     fn default() -> Self {
         Self {
-            radius: 1.0,
+            radius: 1.0, // design-lint: World units.
             rings: 432,
             brightness: 1.0,
-            colors: [Color::rgb(0.165, 0.36, 1.0), Color::rgb(0.568, 0.345, 1.01)],
-            warm: Color::rgb(1.75, 0.85, 0.67),
+            colors: [Color::rgb(0.165, 0.36, 1.0), Color::rgb(0.568, 0.345, 1.01)], // design-lint: Light the shell gives off.
+            warm: Color::rgb(1.75, 0.85, 0.67), // design-lint: Light, brighter than white.
         }
     }
 }
@@ -350,8 +350,8 @@ pub struct Backdrop {
 impl Default for Backdrop {
     fn default() -> Self {
         Self {
-            center: Color::rgb(7.0 / 255.0, 10.0 / 255.0, 35.0 / 255.0),
-            edge: Color::rgb(3.0 / 255.0, 4.0 / 255.0, 21.0 / 255.0),
+            center: Color::rgb(7.0 / 255.0, 10.0 / 255.0, 35.0 / 255.0), // design-lint: The dark behind the light.
+            edge: Color::rgb(3.0 / 255.0, 4.0 / 255.0, 21.0 / 255.0), // design-lint: The dark behind the light.
             bloom: 1.0,
             exposure: 1.0,
         }
