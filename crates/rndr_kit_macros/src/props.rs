@@ -544,6 +544,24 @@ pub const ELEMENTS: &[Element] = &[
         holds: Holds::Any,
     },
     Element {
+        name: "FlipCard",
+        first: None,
+        props: &[("flipped", Kind::Plain), ("axis", Kind::Enum("FlipAxis"))],
+        sends: true,
+        bare: false,
+        infer: false,
+        holds: Holds::Any,
+    },
+    Element {
+        name: "SplitFlap",
+        first: Some("value"),
+        props: &[("cycle", Kind::Plain), ("cells", Kind::Number)],
+        sends: false,
+        bare: false,
+        infer: false,
+        holds: Holds::Any,
+    },
+    Element {
         name: "Table",
         first: None,
         props: &[
@@ -935,7 +953,10 @@ pub const ELEMENTS: &[Element] = &[
     Element {
         name: "Pages",
         first: None,
-        props: &[("on_back", Kind::Action)],
+        props: &[
+            ("on_back", Kind::Action),
+            ("transition", Kind::Enum("PageTransition")),
+        ],
         sends: true,
         bare: false,
         infer: false,

@@ -90,6 +90,7 @@ pub use element::{Badge, HoverCard, Keybind};
 pub use element::{CalendarEvent, CalendarSlot, CalendarSpan, EventMove, HourGrid, MonthView};
 pub use element::{Callout, Card, IconButton, Sheet, Toolbar};
 pub use element::{FindBar, MultiSelect, SearchField};
+pub use element::{FlipAxis, FlipCard, PageTransition, SplitFlap};
 pub use element::{IntoKeys, NavigationRow, SettingsRow, SettingsSection, ShortcutRecorder};
 pub use element::{MonthPicker, Range};
 pub use element::{ProgressRing, RollingNumber, Skeleton};

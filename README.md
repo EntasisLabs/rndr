@@ -250,6 +250,7 @@ available, but observation still requires an explicit application-session opt-in
 | Declarative month of events and a week hour grid to drag them in | `cargo run -p rndr_kit --example calendar` |
 | Declarative group chat with avatars and a message composer | `cargo run -p rndr_kit --example chat` |
 | Declarative accordion of questions, one open at a time | `cargo run -p rndr_kit --example faq` |
+| Split-flap departures, a ticket that flips over in perspective, pages that turn or wipe in | `cargo run -p rndr_kit --example departures` |
 | Declarative image viewer with zoom and pan | `cargo run -p rndr_kit --example viewer` |
 | Declarative team list with status badges, hover cards and shortcut chips | `cargo run -p rndr_kit --example badges` |
 | Declarative preferences: settings sections, a row that pushes a page, shortcut recorders | `cargo run -p rndr_kit --example preferences` |

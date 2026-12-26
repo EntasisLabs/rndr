@@ -423,6 +423,20 @@ fn every_prop() -> View<Act> {
         ring: ProgressRing("r", value = 0.5, size = 16),
         block: Skeleton(width = 40, height = 10),
         figure: RollingNumber("1,284", role = Title),
+        flap: SplitFlap("12:{{30}}", cycle = true, cells = 6),
+        card: FlipCard {
+            flipped: true,
+            axis: Vertical,
+            front: Text("f"),
+            back: Text("b"),
+        },
+        stack: Pages {
+            transition: Iris,
+            on_back: Go,
+            list: for n in [1u8] {
+                Page { key: n, title: "P" }
+            },
+        },
         notes: TextArea(
             "n",
             value = "v",
@@ -863,6 +877,13 @@ fill=Raised color=Text size=13 radius=6 inset=4 opacity=0.5
   ring: ProgressRing \"r\" size=16 value=0.5
   block: Skeleton width=Px(40.0) height=10
   figure: RollingNumber \"1,284\" role=Title
+  flap: SplitFlap \"12:{30}\" cells=6 [cycle]
+  card: FlipCard axis=Vertical [flipped]
+    front: Text \"f\"
+    back: Text \"b\"
+  stack: Pages transition=Iris [on_back]
+    list:
+      [1] Page \"P\"
   notes: TextArea \"n\" value=\"v\" placeholder=\"p\" lines=2..=4 [on_change]
   pages: Tabs \"Pages\" selected=1 [on_select]
     one: Tab \"One\" gap=2 padding=3

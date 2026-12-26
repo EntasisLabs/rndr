@@ -33,6 +33,9 @@ mod drop;
 #[path = "../feedback.rs"]
 mod feedback;
 
+#[path = "../flip.rs"]
+mod flip;
+
 #[path = "../harness.rs"]
 mod harness;
 

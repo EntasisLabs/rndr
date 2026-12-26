@@ -25,6 +25,12 @@ impl<Action> View<Action> {
         let Some((name, rest)) = split(path) else {
             return Some(self);
         };
+        // Only the side of a flip card facing the viewer is there.
+        if let Element::FlipCard(card) = &self.element {
+            if card.away(name) {
+                return None;
+            }
+        }
         match &self
             .element
             .slots()?
@@ -211,6 +217,10 @@ impl<Action> View<Action> {
             view.element
                 .slots()?
                 .iter()
+                .filter(|slot| match &view.element {
+                    Element::FlipCard(card) => !card.away(slot.name),
+                    _ => true,
+                })
                 .find_map(|slot| match &slot.content {
                     Content::One(v) => walk(v, want, in_menu, on),
                     Content::Rows(rows) => {
