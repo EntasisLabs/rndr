@@ -395,11 +395,18 @@ impl Frame {
     pub fn texts(&self) -> Vec<DrawnText> {
         let mut transforms = vec![Affine::IDENTITY];
         // What each open layer does to its finished group, and its alpha.
-        let mut layers = vec![(Affine::IDENTITY, 1.0_f32)];
+        // Row-major 3x3 maps, so a layer's projection composes like its
+        // transform does.
+        let homography = |a: Affine| {
+            let [a, b, c, d, tx, ty] = a.m;
+            [a, c, tx, b, d, ty, 0.0, 0.0, 1.0]
+        };
+        const ID: [f32; 9] = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+        let mut layers = vec![(ID, 1.0_f32)];
         let mut out = Vec::new();
         for placed in &self.draws {
             let current = *transforms.last().unwrap_or(&Affine::IDENTITY);
-            let (after, opacity) = *layers.last().unwrap_or(&(Affine::IDENTITY, 1.0));
+            let (after, opacity) = *layers.last().unwrap_or(&(ID, 1.0));
             match &placed.op {
                 // As the renderer composes them: the pushed transform first.
                 Op::PushTransform(affine) => transforms.push(affine.then(current)),
@@ -407,22 +414,34 @@ impl Frame {
                     transforms.pop();
                 }
                 Op::PushLayer(layer) => {
-                    layers.push((layer.transform.then(after), opacity * layer.opacity));
+                    let own = layer
+                        .projection
+                        .unwrap_or_else(|| homography(layer.transform));
+                    layers.push((
+                        rndr_core::homography::mul(after, own),
+                        opacity * layer.opacity,
+                    ));
                 }
                 Op::PopLayer if layers.len() > 1 => {
                     layers.pop();
                 }
                 Op::Glyphs(glyphs) if opacity > 0.0 && !glyphs.sprites.is_empty() => {
-                    let map = current.then(after);
+                    let map = rndr_core::homography::mul(after, homography(current));
                     let mut lo = [f32::INFINITY; 2];
                     let mut hi = [f32::NEG_INFINITY; 2];
                     for s in glyphs.sprites.iter() {
                         let (x1, y1) = (s.x + s.w, s.y + s.h);
                         for corner in [[s.x, s.y], [x1, s.y], [s.x, y1], [x1, y1]] {
-                            let [x, y] = map.transform_point(corner);
+                            // Corners behind the viewer are not drawn.
+                            let Some([x, y]) = rndr_core::homography::project(map, corner) else {
+                                continue;
+                            };
                             lo = [lo[0].min(x), lo[1].min(y)];
                             hi = [hi[0].max(x), hi[1].max(y)];
                         }
+                    }
+                    if !(lo[0] <= hi[0] && lo[1] <= hi[1]) {
+                        continue;
                     }
                     out.push(DrawnText {
                         text: glyphs
@@ -977,9 +996,21 @@ fn walk_group(
     if layer.opacity <= 0.0 || wipe_amount(world, entity) >= 1.0 {
         return;
     }
+    // A hidden backface facing away draws nothing, its subtree included.
+    if world
+        .get::<rndr_core::Perspective>(entity)
+        .is_some_and(|turn| !turn.shows())
+    {
+        return;
+    }
     // The entity's own layer starts empty, so its backdrop is read outside
-    // it, where the entity is drawn, and fades with it.
-    if let Some(rect) = world.get::<Rect>(entity).copied() {
+    // it, where the entity is drawn, and fades with it. A turned entity's
+    // glass and backdrop would be read flat, so they are not drawn.
+    if let Some(rect) = world
+        .get::<Rect>(entity)
+        .copied()
+        .filter(|_| layer.projection.is_none())
+    {
         let corners = world.get::<rndr_core::Corners>(entity).map(|c| c.0);
         let radius = world.get::<Radius>(entity).map_or(0.0, |r| r.0);
         // Glass is drawn outside the group, so a dissolve or a wipe fades it
@@ -1071,6 +1102,9 @@ fn wipe_amount(world: &World, entity: rndr_core::Entity) -> f32 {
 /// layer's transform and its opacity scaled by the layer's. `None` when the
 /// transform rotates or skews, which the rounded glass surface cannot follow.
 fn hoist_material(m: &MaterialOp, layer: &SceneLayer) -> Option<MaterialOp> {
+    if layer.projection.is_some() {
+        return None;
+    }
     let [a, b, c, d, _, _] = layer.transform.m;
     if b != 0.0 || c != 0.0 || a != d || a <= 0.0 || !a.is_finite() {
         return None;
@@ -1125,7 +1159,17 @@ fn group_layer(world: &World, entity: rndr_core::Entity) -> Option<SceneLayer> {
     );
     let smear = rndr_core::fx::smear(world, entity);
     let smearing = smear != [0.0; 2];
-    if opacity >= 1.0 && transform.is_none() && blur <= 0.0 && filters.is_none() && !smearing {
+    let turn = world
+        .get::<rndr_core::Perspective>(entity)
+        .filter(|turn| !turn.is_identity())
+        .zip(world.get::<Rect>(entity).copied());
+    if opacity >= 1.0
+        && transform.is_none()
+        && turn.is_none()
+        && blur <= 0.0
+        && filters.is_none()
+        && !smearing
+    {
         return None;
     }
     let mut layer = SceneLayer::opacity(opacity).with_blur(blur);
@@ -1137,7 +1181,16 @@ fn group_layer(world: &World, entity: rndr_core::Entity) -> Option<SceneLayer> {
             m: transform.matrix(rect),
         };
     }
-    if transform.is_some() || blur > 0.0 || filtered || smearing {
+    if let Some((turn, rect)) = turn {
+        // The turn applies in layout space first, then the Transform. Like
+        // `transform`, the map is in the space the group is composited in:
+        // an enclosing layer's own map applies to the finished group.
+        let [a, b, c, d, tx, ty] = layer.transform.m;
+        let affine = [a, c, tx, b, d, ty, 0.0, 0.0, 1.0];
+        layer.projection = Some(rndr_core::homography::mul(affine, turn.homography(rect)));
+        layer.transform = Affine::IDENTITY;
+    }
+    if transform.is_some() || turn.is_some() || blur > 0.0 || filtered || smearing {
         layer.clip = world
             .get::<Parent>(entity)
             .and_then(|parent| world.get::<Clip>(parent.entity))

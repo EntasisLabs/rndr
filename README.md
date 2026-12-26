@@ -393,6 +393,18 @@ native-platform acceptance are different things:
   draws only the fill. Neither blurs the desktop behind a transparent window.
   `cargo run -p rndr --example ui_compositing -- out.png` renders headless pixels;
   `cargo run -p rndr --example blur --features parley` shows a sliding frosted panel.
+- **3D turns:** `Perspective` (`rotate_x`, `rotate_y`, viewer `distance`, pivot
+  `origin`, `Backface`) turns an entity and its subtree as a flat sheet seen in
+  perspective. The group is baked flat in layout space and composited through
+  `Perspective::homography` (then the entity's `Transform`) with a per-pixel
+  divide, cut at the viewer plane and antialiased at its edges; nested turns
+  compose like nested transforms (each card flattens, as CSS does without
+  `preserve-3d`). A `Backface::Hidden` entity turned away draws nothing, so two
+  back-to-back entities make a two-sided card. Opacity, blur, filters and the
+  group's shadow apply to the flat group before the turn; the parent's clip cuts
+  the turned result. The turned layer is sampled linearly without mipmaps, so very
+  steep angles soften rather than shimmer, and glass or backdrop materials on the
+  turned entity itself are not drawn.
 - **Motion:** `rndr_core::motion` animates opacity, offset, scale, rotation, blur
   and backdrop blur with closed-form springs and tweens sampled at the frame time. Retargeting keeps
   velocity; enter/exit transitions keep an exiting entity until it settles;

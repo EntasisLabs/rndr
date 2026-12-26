@@ -36,6 +36,10 @@ mod markdown_reader;
 mod motion_blur_pixels;
 #[path = "../motion_pixels.rs"]
 mod motion_pixels;
+#[path = "../perspective_card_pixels.rs"]
+mod perspective_card_pixels;
+#[path = "../perspective_pixels.rs"]
+mod perspective_pixels;
 #[path = "../polish_review_privacy.rs"]
 mod polish_review_privacy;
 #[path = "../source_edit.rs"]

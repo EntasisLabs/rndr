@@ -376,8 +376,11 @@ pub struct SceneLayer {
     /// sharp. Its spread is cut by a [`ClipShape::Scissor`] like a blur's.
     pub smear: [f32; 2],
     /// Screen-space homography, row-major 3x3 in logical points, that
-    /// composites the finished group in perspective. When set it is the
-    /// whole map and [`Self::transform`] is [`Affine::IDENTITY`]: see
+    /// composites the finished group in perspective. Like
+    /// [`Self::transform`] it maps into the space the group is composited
+    /// in: an enclosing layer's own map applies after it, so the product of
+    /// the open layers' maps is the map to the window. When set it is the
+    /// group's whole map and [`Self::transform`] is [`Affine::IDENTITY`]: see
     /// [`rndr_core::Perspective::homography`] and [`rndr_core::homography`].
     /// `None` composites through [`Self::transform`].
     pub projection: Option<[f32; 9]>,
