@@ -291,7 +291,10 @@ fn a_hidden_backface_turned_away_draws_nothing() {
     let (hidden, _) = turned(away.with_backface(Backface::Hidden));
     assert_eq!(lit_count(&hidden), 0, "the hidden backface drew");
     let (front, _) = turned(Perspective::rotate_y(0.5).with_backface(Backface::Hidden));
-    assert!(lit_count(&front) > 2000, "a hidden backface facing the viewer draws");
+    assert!(
+        lit_count(&front) > 2000,
+        "a hidden backface facing the viewer draws"
+    );
 }
 
 #[test]
@@ -320,8 +323,14 @@ fn a_sheet_that_crosses_the_viewer_is_cut_not_wrapped() {
     let (image, _) = turned(turn);
     // The part in front draws, out to the window's right edge; nothing
     // wraps around past the card's own left edge.
-    assert!(lit_count(&image) > 500, "the part in front of the viewer draws");
-    assert!(lit(pixel(&image, W - 1, 130)), "the near part reaches the edge");
+    assert!(
+        lit_count(&image) > 500,
+        "the part in front of the viewer draws"
+    );
+    assert!(
+        lit(pixel(&image, W - 1, 130)),
+        "the near part reaches the edge"
+    );
     for y in 0..H {
         for x in 0..(left as u32).saturating_sub(3) {
             assert!(!lit(pixel(&image, x, y)), "wrapped geometry at {x},{y}");
@@ -374,7 +383,11 @@ fn a_turned_card_inside_a_turned_parent_composes_both() {
         let (t, b) = column_span(&image, p[0].round() as u32).expect("drawn");
         let got = (b - t + 1) as f32;
         let want = height_at(h, local);
-        assert!((got - want).abs() <= 2.0, "column {}: {got} vs {want}", p[0]);
+        assert!(
+            (got - want).abs() <= 2.0,
+            "column {}: {got} vs {want}",
+            p[0]
+        );
     }
     // Each turn alone would leave the composed corners elsewhere.
     let alone = inner.homography(card_rect());

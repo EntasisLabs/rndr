@@ -417,7 +417,10 @@ impl Frame {
                     let own = layer
                         .projection
                         .unwrap_or_else(|| homography(layer.transform));
-                    layers.push((rndr_core::homography::mul(after, own), opacity * layer.opacity));
+                    layers.push((
+                        rndr_core::homography::mul(after, own),
+                        opacity * layer.opacity,
+                    ));
                 }
                 Op::PopLayer if layers.len() > 1 => {
                     layers.pop();
@@ -1171,10 +1174,7 @@ fn group_layer(world: &World, entity: rndr_core::Entity) -> Option<SceneLayer> {
         // an enclosing layer's own map applies to the finished group.
         let [a, b, c, d, tx, ty] = layer.transform.m;
         let affine = [a, c, tx, b, d, ty, 0.0, 0.0, 1.0];
-        layer.projection = Some(rndr_core::homography::mul(
-            affine,
-            turn.homography(rect),
-        ));
+        layer.projection = Some(rndr_core::homography::mul(affine, turn.homography(rect)));
         layer.transform = Affine::IDENTITY;
     }
     if transform.is_some() || turn.is_some() || blur > 0.0 || filtered || smearing {
