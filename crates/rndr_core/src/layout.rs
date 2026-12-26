@@ -362,6 +362,14 @@ fn layout_once(world: &mut World) {
 }
 
 /// Topmost (deepest, then later sibling) entity whose visible clip contains the point.
+///
+/// The point is mapped into each entity's layout space through what draws
+/// it: a [`crate::Perspective`] turn first, then its [`crate::Transform`],
+/// so a turned or transformed entity and its descendants are hit where they
+/// are drawn. An edge-on sheet, a [`crate::Backface::Hidden`] entity facing
+/// away, and the part of a sheet behind the viewer are not hit, nor
+/// anything inside them. Popup anchors, caret and IME rects stay in layout
+/// space: neither a turn nor a transform moves them.
 pub fn hit_test(world: &World, x: f32, y: f32) -> Option<Entity> {
     let mut hit = None;
     let floor = crate::overlay::modal_floor(world);

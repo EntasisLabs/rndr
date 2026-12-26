@@ -177,6 +177,17 @@ fn an_edge_on_sheet_is_not_hit() {
         for x in [79.0, 80.0, 81.0] {
             assert_eq!(hit_test(s.world(), x, 60.0), Some(root), "{turn:?}");
         }
+        // Not even exactly on the line the sheet collapses to.
+        let h = turn.homography(rect(&mut s, b));
+        for p in [[30.0, 30.0], [50.0, 60.0], [130.0, 90.0]] {
+            if let Some(at) = homography::project(h, p) {
+                assert_eq!(
+                    hit_test(s.world(), at[0], at[1]),
+                    Some(root),
+                    "{turn:?} {p:?}"
+                );
+            }
+        }
     }
 }
 
@@ -605,4 +616,29 @@ fn under_reduced_motion_turns_jump_and_wipes_fade() {
     assert!(w > 0.1 && w < 0.9, "{w}");
     step(&mut s, 120);
     assert_eq!(s.world().get::<Wipe>(a).unwrap().amount, 1.0);
+}
+
+#[test]
+fn the_part_of_a_sheet_behind_the_viewer_is_not_hit() {
+    let (mut s, root) = sim();
+    let b = button(&mut s, root);
+    // At 40 points the left edge swings past the viewer.
+    let turn = Perspective::rotate_y(1.3).with_distance(40.0);
+    s.world().insert(b, turn);
+    s.update();
+    let h = turn.homography(rect(&mut s, b));
+    let behind = [25.0, 60.0];
+    assert!(homography::project(h, behind).is_none());
+    // Dividing by the negative w anyway lands to the right, where nothing
+    // in front of the viewer is drawn.
+    let w = h[6] * behind[0] + h[7] * behind[1] + h[8];
+    let ghost = [
+        (h[0] * behind[0] + h[1] * behind[1] + h[2]) / w,
+        (h[3] * behind[0] + h[4] * behind[1] + h[5]) / w,
+    ];
+    assert!(ghost[0] > 100.0, "{ghost:?}");
+    assert_eq!(hit_test(s.world(), ghost[0], ghost[1]), Some(root));
+    // The far part is in front and hit.
+    let far = homography::project(h, [130.0, 60.0]).unwrap();
+    assert_eq!(hit_test(s.world(), far[0], far[1]), Some(b));
 }

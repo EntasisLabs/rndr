@@ -27,7 +27,10 @@
 //! its own layout.
 //!
 //! [`replace`] swaps one element for another in place, blurring or
-//! dissolving between them; [`Prop::Radius`] morphs corners.
+//! dissolving between them; [`Prop::Radius`] morphs corners. Transitions
+//! also turn and wipe: [`Transition::flip_x`], [`Transition::fold`],
+//! [`Transition::iris`] and the other presets. [`flip`] turns two stacked
+//! faces of a card.
 //!
 //! [`Stagger`] offsets one motion across a group: [`stagger_enter`],
 //! [`stagger_exit`] and [`stagger_animate`] cascade a list in, out or to a
