@@ -2,6 +2,7 @@
 name = "rndr_canvas_ui"
 version.workspace = true
 edition.workspace = true
+autotests = false
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
@@ -17,3 +18,7 @@ rndr_canvas = { workspace = true }
 rndr_core = { workspace = true }
 rndr_paint = { workspace = true }
 rndr_ui = { workspace = true }
+
+[[test]]
+name = "all"
+path = "tests/all/main.rs"
