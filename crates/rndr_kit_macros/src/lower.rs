@@ -478,8 +478,11 @@ impl Lower {
         };
         let func = &call.func;
         let mut args = call.args.iter().peekable();
+        // The first value is text, unless the element also takes it as a
+        // prop by that name, which says how to read it.
+        let first_kind = props::kind(element.props, first);
         let content = match args.next_if(|a| named(a).is_none() && !element.bare) {
-            Some(content) => self.value(Kind::Text, content),
+            Some(content) => self.value(first_kind.unwrap_or(Kind::Text), content),
             None if element.bare => TokenStream::new(),
             None => {
                 let name = element.name;
@@ -491,7 +494,7 @@ impl Lower {
         };
         let mut out = self.new_element(element, func, &content);
         let mut key = None;
-        let mut seen: Vec<String> = Vec::new();
+        let mut seen: Vec<String> = first_kind.map(|_| first.to_string()).into_iter().collect();
         for arg in args {
             let Some((ident, value)) = named(arg) else {
                 let help = if element.bare {

@@ -248,6 +248,51 @@ impl<Action> View<Action> {
                 number(out, "gap", (d.stack.gap != 12.0).then_some(d.stack.gap));
                 flag(out, "on_close", d.on_close.is_some());
             }
+            Element::Card(c) => {
+                out.push_str("Card");
+                if !c.title.is_empty() {
+                    put(out, format_args!(" {:?}", c.title));
+                }
+                if !matches!(c.width, Size::Fill) {
+                    put(out, format_args!(" width={:?}", c.width));
+                }
+                number(out, "gap", (c.stack.gap != 8.0).then_some(c.stack.gap));
+            }
+            Element::Callout(c) => {
+                put(out, format_args!("Callout {:?}", c.title));
+                if c.tone != rndr_ui::Feedback::Info {
+                    put(out, format_args!(" tone={:?}", c.tone));
+                }
+                if !c.text.is_empty() {
+                    put(out, format_args!(" text={:?}", c.text));
+                }
+                number(out, "gap", (c.stack.gap != 8.0).then_some(c.stack.gap));
+                flag(out, "on_dismiss", c.on_dismiss.is_some());
+            }
+            Element::Sheet(s) => {
+                put(out, format_args!("Sheet {:?}", s.title));
+                flag(out, "open", s.open);
+                if s.edge != rndr_ui::sheet::SheetEdge::Bottom {
+                    put(out, format_args!(" edge={:?}", s.edge));
+                }
+                number(out, "size", (s.size != 320.0).then_some(s.size));
+                number(out, "gap", (s.stack.gap != 12.0).then_some(s.stack.gap));
+                flag(out, "on_close", s.on_close.is_some());
+            }
+            Element::Toolbar(t) => {
+                out.push_str("Toolbar");
+                if !t.label.is_empty() {
+                    put(out, format_args!(" {:?}", t.label));
+                }
+            }
+            Element::IconButton(b) => {
+                put(out, format_args!("IconButton {:?} {:?}", b.icon, b.label));
+                if let Some(keys) = &b.keys {
+                    put(out, format_args!(" keys={keys:?}"));
+                }
+                flag(out, "disabled", !b.enabled);
+                flag(out, "on_press", b.on_press.is_some());
+            }
             Element::Table(t) => {
                 put(out, format_args!("Table {:?}", t.label));
                 if let Some(sort) = t.sort {

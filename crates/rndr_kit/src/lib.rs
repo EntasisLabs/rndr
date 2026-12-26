@@ -88,6 +88,7 @@ pub use element::{
 };
 pub use element::{Badge, HoverCard, Keybind};
 pub use element::{CalendarEvent, CalendarSlot, CalendarSpan, EventMove, HourGrid, MonthView};
+pub use element::{Callout, Card, IconButton, Sheet, Toolbar};
 pub use element::{ProgressRing, RollingNumber, Skeleton};
 pub use harness::{Harness, ScriptError, Side};
 pub use mount::Problem;
@@ -97,6 +98,7 @@ pub use rndr_core::{FileDialog, FileDialogKind, FileFilter, Icon, Items, Justify
 pub use rndr_kit_macros::view;
 pub use rndr_ui::BadgeTone;
 pub use rndr_ui::{controls::ButtonVariant, Token, Typography};
+pub use rndr_ui::{sheet::SheetEdge, Feedback};
 pub use rndr_ui::{AvatarStatus, CalendarDate, ZoomPan};
 #[cfg(feature = "desktop")]
 pub use shell::{run, Shell};

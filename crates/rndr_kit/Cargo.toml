@@ -39,6 +39,10 @@ name = "todo"
 required-features = ["desktop"]
 
 [[example]]
+name = "dashboard"
+required-features = ["desktop"]
+
+[[example]]
 name = "settings"
 required-features = ["desktop"]
 
