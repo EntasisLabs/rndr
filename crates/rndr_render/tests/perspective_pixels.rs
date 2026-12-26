@@ -453,3 +453,58 @@ fn a_turned_card_draws_at_the_device_scale() {
     let want = height_at(h, local) * 2.0;
     assert!((got - want).abs() <= 3.0, "{got} vs {want}");
 }
+
+#[test]
+fn a_turned_card_wider_than_the_window_keeps_what_its_map_brings_in() {
+    // A 400-wide card from x 80 runs past the 360-wide window in layout.
+    // Scaled down about its center and turned, its right end lands
+    // inside the window, so the layer must keep local content beyond the
+    // window edge.
+    let mut sim = Sim::new();
+    let w = sim.world();
+    w.insert_resource(Viewport::new(W as f32, H as f32));
+    let root = w.spawn((
+        Layout {
+            width: Size::Fill,
+            height: Size::Fill,
+            padding: PAD,
+            ..Layout::column()
+        },
+        PAGE,
+    ));
+    let card = w.spawn((
+        Layout {
+            width: Size::Px(400.0),
+            height: Size::Px(CARD_H),
+            ..Layout::row()
+        },
+        RED,
+    ));
+    set_parent(w, card, root);
+    let turn = Perspective::rotate_y(35f32.to_radians());
+    let scale = Transform::scale(0.4);
+    w.insert(card, turn);
+    w.insert(card, scale);
+    let mut scene = Scene { sim, root, card };
+    let image = render(&mut scene, 1.0);
+    let rect = *scene.sim.world().get::<Rect>(card).unwrap();
+    assert!(
+        rect.x + rect.w > W as f32,
+        "laid out past the window: {rect:?}"
+    );
+    let m = scale.matrix(rect);
+    let h = mul(
+        [m[0], m[2], m[4], m[1], m[3], m[5], 0.0, 0.0, 1.0],
+        turn.homography(rect),
+    );
+    let right = project(h, [rect.x + rect.w, rect.y + rect.h / 2.0]).unwrap()[0];
+    assert!(
+        right < W as f32 - 5.0,
+        "the right end must land inside: {right}"
+    );
+    let (_, r) = row_span(&image, 130, lit).expect("drawn");
+    assert!(
+        (r as f32 + 1.0 - right).abs() <= 1.5,
+        "the card ends at {r}, its map puts the end at {right}"
+    );
+}
