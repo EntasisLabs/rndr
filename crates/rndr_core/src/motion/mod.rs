@@ -136,6 +136,18 @@ pub enum Prop {
     /// shadow lengthens and softens as it rises. Animates under reduced
     /// motion too: it moves nothing.
     Elevation,
+    /// [`crate::Perspective::rotate_x`] in radians: the top edge tips away.
+    /// Keeps the entity's own distance, pivot and backface. Jumps under
+    /// reduced motion.
+    RotateX,
+    /// [`crate::Perspective::rotate_y`] in radians: the right edge turns
+    /// away. Keeps the entity's own distance, pivot and backface. Jumps
+    /// under reduced motion.
+    RotateY,
+    /// [`crate::filter::Wipe::amount`], `0.0` whole to `1.0` gone, along the
+    /// entity's own [`crate::filter::WipePattern`] (a left-to-right edge
+    /// when it has none). A short fade under reduced motion.
+    Wipe,
 }
 
 const OPACITY: usize = 0;
@@ -155,7 +167,10 @@ const PRESENCE: usize = 13;
 const RADIUS: usize = 14;
 const DISSOLVE: usize = 15;
 const ELEVATION: usize = 16;
-const LANES: usize = 17;
+const ROTATE_X: usize = 17;
+const ROTATE_Y: usize = 18;
+const WIPE: usize = 19;
+const LANES: usize = 20;
 
 /// The value an enter transition returns `lane` to.
 fn rest(lane: usize) -> f32 {
@@ -181,13 +196,16 @@ impl Prop {
             Self::Radius => &[RADIUS],
             Self::Dissolve => &[DISSOLVE],
             Self::Elevation => &[ELEVATION],
+            Self::RotateX => &[ROTATE_X],
+            Self::RotateY => &[ROTATE_Y],
+            Self::Wipe => &[WIPE],
         }
     }
 }
 
 fn eps(lane: usize) -> Eps {
     match lane {
-        OPACITY | PRESENCE | DISSOLVE => Eps {
+        OPACITY | PRESENCE | DISSOLVE | WIPE => Eps {
             pos: 1.0e-3,
             vel: 1.0e-2,
         },
@@ -240,6 +258,10 @@ impl Motion {
     fn from_world(world: &World, entity: Entity) -> Self {
         let opacity = world.get::<Opacity>(entity).map_or(1.0, |o| o.0);
         let t = world.get::<Transform>(entity).copied().unwrap_or_default();
+        let turn = world
+            .get::<crate::Perspective>(entity)
+            .copied()
+            .unwrap_or(crate::Perspective::FLAT);
         let values = [
             opacity,
             t.translate[0],
@@ -264,6 +286,11 @@ impl Motion {
             world
                 .get::<crate::light::Elevation>(entity)
                 .map_or(0.0, |e| e.points()),
+            turn.rotate_x,
+            turn.rotate_y,
+            world
+                .get::<crate::filter::Wipe>(entity)
+                .map_or(0.0, |w| w.amount),
         ];
         Self {
             lanes: std::array::from_fn(|lane| Lane::new(values[lane], eps(lane))),
@@ -849,7 +876,7 @@ pub fn exit(world: &mut World, entity: Entity, transition: Transition) {
 fn enter_exit_anim(reduced: bool, lane: usize, anim: Anim) -> Anim {
     if !reduced {
         anim
-    } else if lane == OPACITY || lane == DISSOLVE {
+    } else if lane == OPACITY || lane == DISSOLVE || lane == WIPE {
         Anim {
             curve: Curve::tween(0.18, Easing::EaseInOut),
             velocity: None,
@@ -1116,6 +1143,30 @@ pub(crate) fn step(world: &mut World) {
             } else {
                 world.remove::<crate::filter::Dissolve>(entity);
             }
+        }
+        if targeted & (1 << WIPE) != 0 {
+            let amount = values[WIPE].clamp(0.0, 1.0);
+            let wipe = world.get::<crate::filter::Wipe>(entity).copied();
+            if amount > 0.0 || wipe.is_some() {
+                let wipe = wipe.unwrap_or_else(|| {
+                    crate::filter::Wipe::new(crate::filter::WipePattern::default(), 0.0)
+                });
+                world.insert(entity, crate::filter::Wipe { amount, ..wipe });
+            }
+        }
+        if targeted & ((1 << ROTATE_X) | (1 << ROTATE_Y)) != 0 {
+            let turn = world
+                .get::<crate::Perspective>(entity)
+                .copied()
+                .unwrap_or(crate::Perspective::FLAT);
+            world.insert(
+                entity,
+                crate::Perspective {
+                    rotate_x: values[ROTATE_X],
+                    rotate_y: values[ROTATE_Y],
+                    ..turn
+                },
+            );
         }
         let transform = Transform {
             // An anchored crop shifts the presented frame inside the final

@@ -18,6 +18,7 @@ use crate::{Color, Entity};
 impl Component for Filters {}
 impl Component for BackdropFilters {}
 impl Component for Dissolve {}
+impl Component for Wipe {}
 
 /// Longest filter list a node runs; further filters are dropped.
 pub const MAX_FILTERS: usize = 8;
@@ -254,6 +255,71 @@ impl BackdropFilters {
 /// runs after the node's [`Filters`].
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Dissolve(pub f32);
+
+/// Shape a [`Wipe`] sweeps across a node.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum WipePattern {
+    /// One straight edge crossing the node at `angle` radians: `0.0`
+    /// travels left to right, `FRAC_PI_2` top to bottom.
+    Linear {
+        /// Direction of travel, clockwise from rightward.
+        angle: f32,
+    },
+    /// `count` parallel slats that close together, like venetian blinds.
+    Blinds {
+        /// Number of slats, at least 1.
+        count: u32,
+        /// Slat direction, as for [`WipePattern::Linear`].
+        angle: f32,
+    },
+    /// Two doors that close from the outer edges toward the middle line
+    /// through the node, `vertical` for a left and right pair.
+    Barn {
+        /// The doors meet on a vertical line.
+        vertical: bool,
+    },
+    /// A circle closing on the node's center.
+    Iris,
+    /// A hand sweeping clockwise from 12 o'clock.
+    Clock,
+    /// `cells` by `cells` squares, each closing on its own center, in a
+    /// staggered order.
+    Checker {
+        /// Squares per side, at least 1.
+        cells: u32,
+    },
+}
+
+impl Default for WipePattern {
+    fn default() -> Self {
+        Self::Linear { angle: 0.0 }
+    }
+}
+
+/// The node and its children are cut away along a [`WipePattern`]:
+/// [`Self::amount`] `0.0` whole, `1.0` gone. Usually driven by
+/// [`crate::motion::Prop::Wipe`] or a [`crate::motion::Transition`]; runs
+/// after the node's [`Filters`], with [`Dissolve`].
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Wipe {
+    /// Shape of the cut.
+    pub pattern: WipePattern,
+    /// Share cut away, `0.0..=1.0`.
+    pub amount: f32,
+    /// Width of the soft edge in logical points. `0.0` is a hard edge.
+    pub softness: f32,
+}
+
+impl Wipe {
+    /// `pattern` at `amount`, with a 1-point soft edge.
+    pub fn new(pattern: WipePattern, amount: f32) -> Self {
+        Self {
+            pattern,
+            amount,
+            softness: 1.0,
+        }
+    }
+}
 
 /// Wire data for a dissolve pass: mode 8, `[amount, grain points]`.
 pub fn dissolve_wire(amount: f32) -> (u32, [f32; 8]) {

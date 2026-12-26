@@ -375,6 +375,12 @@ pub struct SceneLayer {
     /// this vector, as if it moved by it during the exposure. Zero draws it
     /// sharp. Its spread is cut by a [`ClipShape::Scissor`] like a blur's.
     pub smear: [f32; 2],
+    /// Screen-space homography, row-major 3x3 in logical points, that
+    /// composites the finished group in perspective. When set it is the
+    /// whole map and [`Self::transform`] is [`Affine::IDENTITY`]: see
+    /// [`rndr_core::Perspective::homography`] and [`rndr_core::homography`].
+    /// `None` composites through [`Self::transform`].
+    pub projection: Option<[f32; 9]>,
 }
 
 impl Default for SceneLayer {
@@ -387,6 +393,7 @@ impl Default for SceneLayer {
             blur: 0.0,
             smear: [0.0; 2],
             filters: None,
+            projection: None,
         }
     }
 }
