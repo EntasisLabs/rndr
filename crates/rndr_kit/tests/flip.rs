@@ -595,3 +595,71 @@ fn under_reduced_motion_turning_pages_jump() {
     // A wipe under reduced motion is a short fade, with no cut at all.
     assert!(world.get::<Wipe>(page).is_none_or(|w| w.amount < 1e-3));
 }
+
+/// Click the pointer at `at`, in window points, as a mouse would.
+fn click_at<C>(ui: &mut Harness<C>, at: [f32; 2])
+where
+    C: UiConsumer + 'static,
+    C::Action: Clone + 'static,
+{
+    for (pressed, down, released) in [
+        (true, true, false),
+        (false, false, true),
+        (false, false, false),
+    ] {
+        if let Some(input) = ui.app().world_mut().resource_mut::<rndr_core::Input>() {
+            let pointer = &mut input.pointer;
+            pointer.position = at;
+            pointer.button = rndr_core::PointerButton::Left;
+            pointer.press_at = down.then_some(at);
+            (pointer.pressed, pointer.down, pointer.released) = (pressed, down, released);
+        }
+        ui.frame();
+    }
+}
+
+#[test]
+fn mid_turn_a_control_on_the_near_face_is_pressed_where_it_is_drawn() {
+    let mut ui = quiz(false, false);
+    ui.frame();
+    ui.press("turn").unwrap();
+    // On into the second half, where the back has come round to face the
+    // viewer but is still turned; then hold it there.
+    let mut angle = f32::NAN;
+    for _ in 0..40 {
+        ui.frame();
+        let world = ui.app().world();
+        let (_, back) = faces(world);
+        angle = turn(world, back).rotate_y;
+        if !world.has::<Hidden>(back) && angle > -0.9 && angle < -0.4 {
+            break;
+        }
+    }
+    assert!(angle > -0.9 && angle < -0.4, "{angle}");
+    ui.app().world_mut().insert_resource(MotionSettings {
+        time_scale: 0.0,
+        ..MotionSettings::default()
+    });
+    ui.frame();
+
+    let world = ui.app().world();
+    let (_, back) = faces(world);
+    let face = *world.get::<rndr_core::Rect>(back).unwrap();
+    let button = *world
+        .get::<rndr_core::Rect>(at::<Quiz>(world, "card/back/next"))
+        .unwrap();
+    let h = turn(world, back).homography(face);
+    let mid = [button.x + button.w / 2.0, button.y + button.h / 2.0];
+    let drawn = rndr_core::homography::project(h, mid).unwrap();
+    let left = rndr_core::homography::project(h, [button.x, mid[1]]).unwrap();
+    // The turn has moved the button: its left edge is drawn well inside
+    // where it is laid out.
+    assert!(left[0] > button.x + 6.0, "{left:?} vs {button:?}");
+
+    // Where it was laid out, but no longer drawn, presses nothing.
+    click_at(&mut ui, [button.x + 2.0, mid[1]]);
+    assert!(ui.screen().heard.is_empty(), "{:?}", ui.screen().heard);
+    // Where it is drawn presses it.
+    click_at(&mut ui, drawn);
+    assert_eq!(ui.screen().heard, ["next"]);
+}
