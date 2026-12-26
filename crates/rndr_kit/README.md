@@ -100,7 +100,7 @@ cargo run -p rndr_kit --example planner    # a date picker, and colour wells in 
 cargo run -p rndr_kit --example chat       # a group conversation, avatars and a field to write in
 cargo run -p rndr_kit --example viewer     # an image to zoom into and pan around
 cargo run -p rndr_kit --example badges     # badges on rows, a card on hover or focus, shortcut chips
-cargo run -p rndr_kit --features tokio --example ticker  # live prices over tokio::net
+cargo run -p rndr_kit --features tokio --example ticker  # live prices over tokio::net, rolling as they change
 ```
 
 Every app built on `Shell` can also run without a window:
@@ -184,6 +184,9 @@ thing.
 | `Select`, `Radio`, `Segmented` | label | `options`, `selected`, `enabled`, `error`, `help`, `on_change` |
 | `Progress` | label | `value` (0 to 1; leave it out for "busy") |
 | `Spinner` | label | `size` |
+| `ProgressRing` | label | `value`, `size` |
+| `Skeleton` | — | `width`, `height` |
+| `RollingNumber` | text | `role` |
 | `Image` | image | `width`, `height`, `radius`, `label` |
 | `Badge` | text | `tone` (`Neutral`, `Accent`, `Info`, `Success`, `Warning`, `Danger`) |
 | `Keybind` | keys | — |
@@ -213,6 +216,38 @@ colours from the theme's tokens (`fill: Raised`, `color: Secondary`).
 
 `List` mounts only the rows in view, so ten thousand rows cost what fifty do.
 Its rows can hold anything a `Row` can, context menus included.
+
+## Progress and loading
+
+`Progress` is a bar and `ProgressRing` its round form for small places; both
+fill as `value` goes from 0 to 1, and with no value they show the task is
+busy. `Spinner` is a busy ring. `Skeleton` is a shimmering block that holds
+the place of content still on its way, and `RollingNumber` is a figure whose
+digits roll to each new value.
+
+```rust,ignore
+header: Row {
+    title: Text("Prices", role = Title),
+    busy: if self.waiting() { ProgressRing("Connecting", size = 16) },
+},
+rows: for (key, quote) in self.lines() {
+    Row {
+        key: key,
+        price: if let Some(q) = quote { RollingNumber(&q.price) } else { Skeleton(width = 56) },
+    }
+},
+```
+
+- A ring keeps its place as it goes from busy to filling, and eases to
+  each new value. Name what is running in its label for assistive tech.
+- A skeleton fills its place's width unless given one, and is as tall as
+  body text unless given a `height`. It isn't read out, so say what is
+  loading another way, such as a ring with a label. Under reduced motion it
+  stops shimmering.
+- Give a rolling number its text already formatted (`"1,284"`, `"$12.40"`,
+  `"98%"`): its digits roll, rightmost first, and everything else stays put.
+  It shows its first value as is and rolls only on changes; its digits are
+  tabular, so it doesn't change width as it counts. `role` sets its type.
 
 ## Forms
 

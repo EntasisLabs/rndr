@@ -85,6 +85,7 @@ pub use element::{
     Workspace,
 };
 pub use element::{Badge, HoverCard, Keybind};
+pub use element::{ProgressRing, RollingNumber, Skeleton};
 pub use harness::{Harness, ScriptError, Side};
 pub use mount::Problem;
 pub use reorder::{Move, Place, TreeMove};
