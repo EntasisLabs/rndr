@@ -8,7 +8,7 @@ use rndr_core::{
 };
 use rndr_ui::collections::{CollectionEvent, CollectionEventKind};
 use rndr_ui::desktop::SwitchChanged;
-use rndr_ui::inputs::{NumberChange, SliderChange, ToastEvent, ToastNotice};
+use rndr_ui::inputs::{NumberChange, RangeChange, SliderChange, ToastEvent, ToastNotice};
 use rndr_ui::menu::{open_menu, MenuAt, MenuPicked};
 use rndr_ui::overlays::{OverlayClosed, OverlayHandle};
 use rndr_ui::selection::{SelectionChange, SelectionValue};
@@ -196,7 +196,10 @@ where
     actions.extend(surface.tree.code_changes(world));
     surface.tree.diff_keys(world);
     surface.tree.date_nav(world);
+    actions.extend(surface.tree.month_picks(world));
     actions.extend(surface.tree.calendar_nav(world));
+    actions.extend(surface.tree.sheet_events(world));
+    surface.tree.toolbar_widths(world);
     actions.extend(self::actions(world, &surface.tree, &mut forms));
     if !actions.is_empty() {
         let mut cx = Cx::new();
@@ -290,6 +293,29 @@ fn actions<A: Clone + 'static>(
             _ => {}
         }
     }
+    for recorded in events::<rndr_ui::ShortcutRecorded>(world) {
+        let Some(Route::Recorder {
+            keys,
+            change,
+            clear,
+        }) = routes.get(&recorded.recorder)
+        else {
+            continue;
+        };
+        match recorded.shortcut.as_ref() {
+            Some(stroke) => {
+                // The keys the view already shows are its own echo.
+                let shown = keys.as_deref().and_then(|k| crate::keys::read(k).ok());
+                let same = shown.is_some_and(|s| s.as_slice() == std::slice::from_ref(stroke));
+                if let (Some(text), Some(send), false) =
+                    (crate::keys::written(stroke), change, same)
+                {
+                    actions.push(send(text));
+                }
+            }
+            None => actions.extend(clear.clone().filter(|_| keys.is_some())),
+        }
+    }
     for event in events::<rndr_ui::tree::TreeEvent>(world) {
         use rndr_ui::tree::TreeEventKind;
         let Some(Route::Tree(route)) = routes.get(&event.tree) else {
@@ -367,6 +393,28 @@ fn actions<A: Clone + 'static>(
         {
             forms.extend(tree.submits(submit.entity));
             actions.push(send(submit.text.clone()));
+        }
+    }
+    for edit in events::<TextChanged>(world) {
+        if let Some(Route::Find(route)) = routes.get(&edit.entity) {
+            actions.extend(route.change.as_ref().map(|send| send(edit.text.clone())));
+        }
+    }
+    for submit in events::<Submitted>(world) {
+        if let Some(Route::Find(route)) = routes.get(&submit.entity) {
+            actions.extend(route.next.clone());
+        }
+    }
+    for cancel in events::<crate::mount::FindCancel>(world) {
+        if let Some(Route::Find(route)) = routes.get(&cancel.field) {
+            actions.extend(route.close.clone());
+        }
+    }
+    for change in events::<SelectionChange>(world) {
+        if let (Some(Route::Multi(route)), SelectionValue::Selected(ids)) =
+            (routes.get(&change.control), &change.value)
+        {
+            actions.extend(route.change(ids));
         }
     }
     for change in events::<SelectionChange>(world) {
@@ -477,6 +525,11 @@ fn actions<A: Clone + 'static>(
     for change in events::<SliderChange>(world) {
         if let Some(Route::Slide(send)) = routes.get(&change.control) {
             actions.push(send(change.value));
+        }
+    }
+    for change in events::<RangeChange>(world) {
+        if let Some(Route::Range(send)) = routes.get(&change.control) {
+            actions.push(send((change.start, change.end)));
         }
     }
     for event in events::<ToastEvent>(world) {

@@ -78,15 +78,49 @@ impl<Action> View<Action> {
                 return f.on_submit.clone().filter(|_| f.has_button());
             }
         }
+        // A search field's clear button is `{field}/clear`, and a find
+        // bar's are `{bar}/clear`, `{bar}/previous`, `{bar}/next` and
+        // `{bar}/close`.
+        let (at, button) = path.rsplit_once('/').unwrap_or(("", path));
+        match (self.find(at).map(|v| &v.element), button) {
+            (Some(Element::SearchField(f)), "clear") => {
+                let full = f.value.as_deref().is_some_and(|v| !v.is_empty());
+                let send = f.on_change.as_ref().filter(|_| f.enabled && full)?;
+                return Some(send(String::new()));
+            }
+            (Some(Element::FindBar(f)), "previous") => {
+                return f.on_previous.clone().filter(|_| f.matches > 0);
+            }
+            (Some(Element::FindBar(f)), "next") => {
+                return f.on_next.clone().filter(|_| f.matches > 0);
+            }
+            (Some(Element::FindBar(f)), "close") => return f.on_close.clone(),
+            (Some(Element::FindBar(f)), "clear") => {
+                let full = f.query.as_deref().is_some_and(|q| !q.is_empty());
+                let send = f.on_change.as_ref().filter(|_| full)?;
+                return Some(send(String::new()));
+            }
+            _ => {}
+        }
         // A back stack's button is `{pages}/back`.
         if let Some(stack) = path.strip_suffix("back").map(|p| p.trim_end_matches('/')) {
             if let Some(Element::Pages(p)) = self.find(stack).map(|v| &v.element) {
                 return p.on_back.clone().filter(|_| p.back_to().is_some());
             }
         }
+        // A sheet's backdrop is `{sheet}/backdrop`; a callout's close
+        // button is `{callout}/dismiss`.
+        let (at, part) = path.rsplit_once('/').unwrap_or(("", path));
+        match (self.find(at).map(|v| &v.element), part) {
+            (Some(Element::Sheet(s)), "backdrop") => return s.on_close.clone().filter(|_| s.open),
+            (Some(Element::Callout(c)), "dismiss") => return c.on_dismiss.clone(),
+            _ => {}
+        }
         match &self.find(path)?.element {
             Element::Button(b) if b.enabled => b.on_press.clone(),
+            Element::IconButton(b) if b.enabled => b.on_press.clone(),
             Element::MenuItem(i) if i.enabled && self.opens(path) => i.on_pick.clone(),
+            Element::NavigationRow(n) if n.enabled => n.on_press.clone(),
             Element::SidebarItem(_) => {
                 let (bar, row) = self.sidebar_above(path)?;
                 pick_row(bar, |at, _| at == row)
@@ -150,6 +184,7 @@ impl<Action> View<Action> {
             };
             let (hit, on) = match &view.element {
                 Element::Button(b) if bound(&b.keys) && b.enabled => (b.on_press.clone(), on),
+                Element::IconButton(b) if bound(&b.keys) && b.enabled => (b.on_press.clone(), on),
                 Element::Shortcut(s) if s.enabled => {
                     let same = crate::keys::parse(&s.keys).ok().as_deref() == Some(want);
                     (s.on_press.clone().filter(|_| same), on)
@@ -215,6 +250,10 @@ impl<Action> View<Action> {
     pub fn input(&self, path: &str, text: impl Into<String>) -> Option<Action> {
         match &self.find(path)?.element {
             Element::TextField(f) => f.on_change.as_ref().map(|send| send(text.into())),
+            Element::SearchField(f) if f.enabled => {
+                f.on_change.as_ref().map(|send| send(text.into()))
+            }
+            Element::FindBar(f) => f.on_change.as_ref().map(|send| send(text.into())),
             Element::Composer(c) if c.enabled => c.on_change.as_ref().map(|send| send(text.into())),
             Element::TextArea(a) => a.on_change.as_ref().map(|send| send(text.into())),
             Element::ComboBox(c) if c.enabled => c.on_text.as_ref().map(|send| send(text.into())),
@@ -226,6 +265,9 @@ impl<Action> View<Action> {
     pub fn submit(&self, path: &str, text: impl Into<String>) -> Option<Action> {
         match &self.find(path)?.element {
             Element::TextField(f) => f.on_submit.as_ref().map(|send| send(text.into())),
+            Element::SearchField(f) if f.enabled => {
+                f.on_submit.as_ref().map(|send| send(text.into()))
+            }
             Element::ComboBox(c) if c.enabled => c.on_submit.as_ref().map(|send| send(text.into())),
             Element::Composer(c) if c.enabled => {
                 let text = text.into();
@@ -236,15 +278,18 @@ impl<Action> View<Action> {
         }
     }
 
-    /// Close the dialog or toast at `path`, as Escape would, and return its
-    /// action.
+    /// Close the dialog, toast or open sheet at `path`, as Escape would, or
+    /// dismiss the callout there, and return its action.
     pub fn close(&self, path: &str) -> Option<Action>
     where
         Action: Clone,
     {
         match &self.find(path)?.element {
             Element::Dialog(d) => d.on_close.clone(),
+            Element::Sheet(s) if s.open => s.on_close.clone(),
+            Element::Callout(c) => c.on_dismiss.clone(),
             Element::Toast(t) => t.on_close.clone(),
+            Element::FindBar(f) => f.on_close.clone(),
             _ => None,
         }
     }
@@ -263,6 +308,8 @@ impl<Action> View<Action> {
     /// there, or the row labelled `label` in the sidebar there, and return
     /// its action. `None` when disabled, when there is no such option, or
     /// when that tab or row is already selected.
+    /// In a [`MultiSelect`](crate::MultiSelect), checks or unchecks it and
+    /// returns the new set.
     pub fn choose(&self, path: &str, label: &str) -> Option<Action> {
         match &self.find(path)?.element {
             Element::Sidebar(bar) => pick_row(bar, |_, item| item.label == label),
@@ -270,6 +317,7 @@ impl<Action> View<Action> {
                 let index = c.labels.iter().position(|l| l == label)?;
                 c.on_change.as_ref()?(index)
             }
+            Element::MultiSelect(m) => m.toggle(label),
             Element::ComboBox(c) if c.enabled => {
                 let index = c.labels.iter().position(|l| l == label)?;
                 match (&c.on_change, &c.on_text) {

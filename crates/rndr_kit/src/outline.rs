@@ -121,6 +121,36 @@ impl<Action> View<Action> {
                 flag(out, "disabled", !s.enabled);
                 flag(out, "on_press", s.on_press.is_some());
             }
+            Element::SettingsSection(s) => {
+                put(out, format_args!("SettingsSection {:?}", s.title));
+                if !s.detail.is_empty() {
+                    put(out, format_args!(" detail={:?}", s.detail));
+                }
+                number(out, "gap", (s.stack.gap != 0.0).then_some(s.stack.gap));
+            }
+            Element::SettingsRow(r) => {
+                put(out, format_args!("SettingsRow {:?}", r.title));
+                if !r.detail.is_empty() {
+                    put(out, format_args!(" detail={:?}", r.detail));
+                }
+            }
+            Element::NavigationRow(n) => {
+                put(out, format_args!("NavigationRow {:?}", n.title));
+                if let Some(value) = &n.value {
+                    put(out, format_args!(" value={value:?}"));
+                }
+                flag(out, "disabled", !n.enabled);
+                flag(out, "on_press", n.on_press.is_some());
+            }
+            Element::ShortcutRecorder(r) => {
+                put(out, format_args!("ShortcutRecorder {:?}", r.label));
+                if let Some(keys) = &r.keys {
+                    put(out, format_args!(" keys={keys:?}"));
+                }
+                flag(out, "disabled", !r.enabled);
+                flag(out, "on_change", r.on_change.is_some());
+                flag(out, "on_clear", r.on_clear.is_some());
+            }
             Element::TextField(f) => {
                 put(out, format_args!("TextField {:?}", f.label));
                 if let Some(value) = &f.value {
@@ -132,6 +162,48 @@ impl<Action> View<Action> {
                 flag(out, "on_change", f.on_change.is_some());
                 flag(out, "on_submit", f.on_submit.is_some());
                 note(out, f.error.as_deref(), &f.help);
+            }
+            Element::SearchField(f) => {
+                put(out, format_args!("SearchField {:?}", f.label));
+                if let Some(value) = &f.value {
+                    put(out, format_args!(" value={value:?}"));
+                }
+                if !f.placeholder.is_empty() {
+                    put(out, format_args!(" placeholder={:?}", f.placeholder));
+                }
+                flag(out, "disabled", !f.enabled);
+                flag(out, "on_change", f.on_change.is_some());
+                flag(out, "on_submit", f.on_submit.is_some());
+            }
+            Element::FindBar(f) => {
+                put(out, format_args!("FindBar {:?}", f.label));
+                if let Some(query) = &f.query {
+                    put(out, format_args!(" query={query:?}"));
+                }
+                if !f.placeholder.is_empty() {
+                    put(out, format_args!(" placeholder={:?}", f.placeholder));
+                }
+                put(out, format_args!(" matches={}", f.matches));
+                if let Some(current) = f.at() {
+                    put(out, format_args!(" current={current}"));
+                }
+                flag(out, "on_change", f.on_change.is_some());
+                flag(out, "on_next", f.on_next.is_some());
+                flag(out, "on_previous", f.on_previous.is_some());
+                flag(out, "on_close", f.on_close.is_some());
+            }
+            Element::MultiSelect(m) => {
+                put(
+                    out,
+                    format_args!("MultiSelect {:?} options={:?}", m.label, m.labels),
+                );
+                let picked: Vec<&String> = (m.labels.iter().zip(&m.selected))
+                    .filter_map(|(label, on)| on.then_some(label))
+                    .collect();
+                put(out, format_args!(" selected={picked:?}"));
+                flag(out, "disabled", !m.enabled);
+                flag(out, "on_change", m.on_change.is_some());
+                note(out, m.note.error.as_deref(), &m.note.help);
             }
             Element::Checkbox(c) => {
                 put(out, format_args!("Checkbox {:?}", c.label));
@@ -247,6 +319,51 @@ impl<Action> View<Action> {
                 put(out, format_args!("Dialog {:?}", d.title));
                 number(out, "gap", (d.stack.gap != 12.0).then_some(d.stack.gap));
                 flag(out, "on_close", d.on_close.is_some());
+            }
+            Element::Card(c) => {
+                out.push_str("Card");
+                if !c.title.is_empty() {
+                    put(out, format_args!(" {:?}", c.title));
+                }
+                if !matches!(c.width, Size::Fill) {
+                    put(out, format_args!(" width={:?}", c.width));
+                }
+                number(out, "gap", (c.stack.gap != 8.0).then_some(c.stack.gap));
+            }
+            Element::Callout(c) => {
+                put(out, format_args!("Callout {:?}", c.title));
+                if c.tone != rndr_ui::Feedback::Info {
+                    put(out, format_args!(" tone={:?}", c.tone));
+                }
+                if !c.text.is_empty() {
+                    put(out, format_args!(" text={:?}", c.text));
+                }
+                number(out, "gap", (c.stack.gap != 8.0).then_some(c.stack.gap));
+                flag(out, "on_dismiss", c.on_dismiss.is_some());
+            }
+            Element::Sheet(s) => {
+                put(out, format_args!("Sheet {:?}", s.title));
+                flag(out, "open", s.open);
+                if s.edge != rndr_ui::sheet::SheetEdge::Bottom {
+                    put(out, format_args!(" edge={:?}", s.edge));
+                }
+                number(out, "size", (s.size != 320.0).then_some(s.size));
+                number(out, "gap", (s.stack.gap != 12.0).then_some(s.stack.gap));
+                flag(out, "on_close", s.on_close.is_some());
+            }
+            Element::Toolbar(t) => {
+                out.push_str("Toolbar");
+                if !t.label.is_empty() {
+                    put(out, format_args!(" {:?}", t.label));
+                }
+            }
+            Element::IconButton(b) => {
+                put(out, format_args!("IconButton {:?} {:?}", b.icon, b.label));
+                if let Some(keys) = &b.keys {
+                    put(out, format_args!(" keys={keys:?}"));
+                }
+                flag(out, "disabled", !b.enabled);
+                flag(out, "on_press", b.on_press.is_some());
             }
             Element::Table(t) => {
                 put(out, format_args!("Table {:?}", t.label));
@@ -672,6 +789,32 @@ impl<Action> View<Action> {
                 flag(out, "disabled", !c.enabled);
                 flag(out, "on_change", c.on_change.is_some());
                 note(out, c.note.error.as_deref(), &c.note.help);
+            }
+            Element::Range(r) => {
+                put(
+                    out,
+                    format_args!("Range {:?} low={} high={}", r.label, r.low, r.high),
+                );
+                if (r.min, r.max, r.step) != (0.0, 100.0, 1.0) {
+                    put(
+                        out,
+                        format_args!(" range={}..={} step={}", r.min, r.max, r.step),
+                    );
+                }
+                flag(out, "disabled", !r.enabled);
+                flag(out, "on_change", r.on_change.is_some());
+            }
+            Element::MonthPicker(m) => {
+                put(out, format_args!("MonthPicker {:?}", m.label));
+                if let Some(value) = m.value {
+                    let (year, month, _) = value.ymd();
+                    put(out, format_args!(" value={year:04}-{month:02}"));
+                }
+                if m.width != Size::Px(280.0) {
+                    put(out, format_args!(" width={:?}", m.width));
+                }
+                flag(out, "disabled", !m.enabled);
+                flag(out, "on_change", m.on_change.is_some());
             }
         }
     }

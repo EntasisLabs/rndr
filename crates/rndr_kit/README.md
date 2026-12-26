@@ -89,8 +89,12 @@ workspace, but not part of the release set.
 
 ```sh
 cargo run -p rndr_kit --example todo       # text field, list, dialog, toast with undo
+cargo run -p rndr_kit --example dashboard  # a toolbar of icons, figures in cards, a callout, filters in a sheet
 cargo run -p rndr_kit --example settings   # switches, slider, select, radios, progress, image
+cargo run -p rndr_kit --example preferences  # settings sections, a row that pushes a page, shortcut recorders
+cargo run -p rndr_kit --example filters    # a two-handle price range, a month picker and a segmented view
 cargo run -p rndr_kit --example combo      # fields that filter a list as you type, in a form
+cargo run -p rndr_kit --example search     # a list filtered by a search field and tags, and a find bar over a note
 cargo run -p rndr_kit --example inbox      # 10,000 streamed rows, menus, a page per message
 cargo run -p rndr_kit --example account    # tabs, a growing text area, a number field
 cargo run -p rndr_kit --example faq        # questions in an accordion, and a note that waits in a closed section
@@ -162,6 +166,9 @@ thing.
 | `Text` | text | `role` (`Title`, `Secondary`, `Caption`, …), `style` |
 | `Button` | label | `enabled`, `on_press`, `tooltip`, `keys`, `variant` |
 | `TextField` | label | `value`, `placeholder`, `error`, `help`, `on_change`, `on_submit` |
+| `SearchField` | label | `value`, `placeholder`, `enabled`, `on_change`, `on_submit` |
+| `FindBar` | label | `query`, `placeholder`, `matches`, `current`, `on_change`, `on_next`, `on_previous`, `on_close` |
+| `MultiSelect` | label | `options`, `selected`, `enabled`, `error`, `help`, `on_change` |
 | `TextArea` | label | `value`, `placeholder`, `min_lines`, `max_lines`, `error`, `help`, `on_change` |
 | `CodeEditor` | label | `value`, `readonly`, `gutter`, `width`, `height`, `on_change` |
 | `Diff` | label | `before`, `after`, `context`, `empty` |
@@ -187,6 +194,8 @@ thing.
 | `DropZone` | — | `accepts`, `on_drop`, `on_hover`, and what a `Column` takes; children |
 | `Checkbox`, `Switch` | label | `checked`, `enabled`, `error`, `help`, `on_change` |
 | `Slider`, `NumberField` | label | `value`, `min`, `max`, `step`, `enabled`, `error`, `help`, `on_change` |
+| `Range` | label | `low`, `high`, `min`, `max`, `step`, `enabled`, `on_change` |
+| `MonthPicker` | label | `value`, `enabled`, `width`, `on_change` |
 | `Select`, `Radio`, `Segmented` | label | `options`, `selected`, `enabled`, `error`, `help`, `on_change` |
 | `ComboBox` | label | `options`, `selected`, `placeholder`, `enabled`, `width`, `error`, `help`, `on_change`, `on_text`, `on_submit` |
 | `Progress` | label | `value` (0 to 1; leave it out for "busy") |
@@ -211,6 +220,11 @@ thing.
 | `Workspace` / `Document` | — | `label`, `selected`, `on_select`, `on_close`; `rows: for .. { Document { key: .., .. } }` / `label`, `icon`, `dirty`, `gap`, `padding`; children |
 | `Pages` / `Page` | — | `on_back`; `pages: for .. { Page { key: .., .. } }` / `title`, `gap`, `padding`; children |
 | `Dialog` | — | `title`, `on_close`, `gap`; children |
+| `Card` | — | `title`, `width`, `gap`; children |
+| `Callout` | — | `tone` (`Info`, `Success`, `Warning`, `Danger`), `title`, `text`, `on_dismiss`, `gap`; children |
+| `Sheet` | — | `title`, `open`, `on_close`, `edge` (`Bottom`, `Left`, `Right`), `size`, `gap`; children |
+| `Toolbar` | — | `label`; holds `IconButton`s |
+| `IconButton` | icon | `label`, `enabled`, `keys`, `on_press` |
 | `Toast` | message | `undo`, `seconds`, `on_undo`, `on_close` |
 | `Palette` | — | `keys`, `placeholder`, `menus`; holds what a `Menu` does, and lists the `MenuBar`'s items |
 | `MenuBar` | — | holds `Menu`s: the native bar on macOS and Windows, a row of menus on Linux |
@@ -218,6 +232,10 @@ thing.
 | `ContextMenu` | — | `enabled`; goes in the container it opens on; holds what a `Menu` holds |
 | `MenuItem` | label | `on_pick`, `keys`, `shortcut`, `checked`, `enabled`, `danger` |
 | `Shortcut` | keys | `enabled`, `on_press` |
+| `SettingsSection { .. }` | — | `title`, `detail`, `gap`; children, most often `SettingsRow`s, named or keyed |
+| `SettingsRow { .. }` | — | `title`, `detail`; children: its control at the trailing edge |
+| `NavigationRow` | title | `value`, `enabled`, `on_press` |
+| `ShortcutRecorder` | label | `keys`, `enabled`, `on_change`, `on_clear` |
 | `Divider`, `Spacer` | — | `Spacer` takes `size`; both can be written bare |
 
 `style` takes `fill`, `color`, `size`, `radius`, `padding` and `opacity`, with
@@ -383,6 +401,66 @@ fn trip(city: Option<u32>) -> View<Act> {
   `ui.type_text("city", "os")` types and filters. `View::choose`, `input` and
   `submit` answer without a window.
 
+## Searching and finding
+
+A `SearchField` is a field with a magnifier and a button that clears it. A
+`FindBar` finds text in what the app shows: the app hears the query, counts
+the matches, and says which is current. A `MultiSelect` picks any number of
+options from a pop-up list, each option keyed by its value.
+
+```rust
+use rndr_kit::{view, View};
+
+#[derive(Clone)]
+enum Act { Query(String), Tags(Vec<u32>), Find(String), Next, Previous, Close }
+
+#[view]
+fn recipes(query: &str, tags: &[u32], find: &str, found: usize, at: Option<usize>) -> View<Act> {
+    Column {
+        gap: 12,
+        search: SearchField("Search recipes", value = query, placeholder = "By name", on_change = Query),
+        tags: MultiSelect(
+            "Tags",
+            options = [(1, "Quick"), (2, "Vegetarian"), (3, "Spicy")],
+            selected = tags.iter().copied(),
+            on_change = Tags,
+        ),
+        find: FindBar(
+            "Find in note",
+            query = find,
+            matches = found,
+            current = at,
+            on_change = Find,
+            on_next = Next,
+            on_previous = Previous,
+            on_close = Close,
+        ),
+    }
+}
+# let _ = recipes("", &[], "", 0, None);
+```
+
+- A search field's `value` works as a `TextField`'s. Its clear button shows
+  while there is text, and clearing sends `on_change` with empty text, as
+  deleting it all would. `on_submit` hears Enter, and in a `Form` Enter sends
+  the form unless the field has its own.
+- A find bar's `current` counts from 0 and shows as "2 of 5"; without one it
+  says "5 matches", and "No matches" once there is a query. Previous and next
+  are disabled while nothing matches. Enter in the field sends `on_next` and
+  Escape sends `on_close`. The bar finds nothing itself: the app searches its
+  own text, a `CodeEditor`'s included. `rndr_ui`'s `source_tools::FindBar`
+  searches and replaces in a source document on its own, which is not what
+  the kit's bar is for.
+- A multiple choice's list stays open while options are checked; the button
+  shows what is picked. `on_change` sends the whole new set, in the options'
+  order. Options are told apart by key, as rows are, so one that moves or is
+  filtered out keeps its identity, and a set the app refuses is not shown.
+- Paths: `{search}/clear`; `{find}/clear`, `{find}/previous`, `{find}/next`
+  and `{find}/close`. Typing goes to the search or find path itself.
+- In tests, `ui.choose("tags", "Spicy")` checks or unchecks an option as a
+  user would. `View::input`, `submit`, `press`, `close` and `choose` answer
+  without a window.
+
 ## Tables
 
 A `Table`'s columns are named `TableColumn`s. Its rows are a keyed `for` of
@@ -488,8 +566,9 @@ impl UiConsumer for Mail {
 - A page's paths are under its key: `pages/inbox/open`, and the back button is
   `back`. A covered page has no paths, so it can't be pressed or focused, and
   `--tree` shows it as `covered`.
-- A page that is pushed fades in. A page that is popped goes at once, so the
-  page under it doesn't wait for a fade to take its place.
+- A pushed page slides in from the trailing edge. A popped page slides away
+  over the page under it, which is back in place at once and comes forward
+  from just behind. The page sliding away takes no clicks.
 - Each page's key names it: a new key is a new page, mounted fresh.
 
 ## Accordions
@@ -821,6 +900,39 @@ Row {
   `on_commit` hears only finished ones: a drag let go, Enter in the hex
   code, a swatch or a key. A well's popover closes with Escape or a press
   outside it.
+
+## Ranges and months
+
+A `Range` is a slider with two handles, for a span such as a price from
+and to. A `MonthPicker` is a year's months, to pick one, as a report or
+billing period would want.
+
+```rust,ignore
+Column {
+    price: Range("Price", low = self.low, high = self.high, max = 500, step = 10, on_change = Price),
+    month: MonthPicker("Report month", value = self.month, on_change = Month),
+}
+```
+
+- `on_change` on a range hears `(low, high)` when either handle moves, so
+  its action holds a pair: `Price((f64, f64))`. Both are clamped to `min`
+  and `max` (0 and 100 unless set), snapped to `step` and in order: the
+  handles can meet but not pass.
+- Each handle is a slider of its own for the keyboard and assistive tech,
+  named for the range with "start" or "end". With focus, the arrows move
+  it a step, Page Up and Page Down ten, and Home and End as far as it can
+  go. Their paths are `low` and `high` under the range's: `set price/low 20`.
+- A month is a `CalendarDate`, as for the date picker: `on_change` hears
+  the first of the month, and `value` takes any day in it. The month the
+  view gave isn't sent again.
+- The header names the year and has buttons to the years either side.
+  They only look, and a newly given `value` shows its own year. The arrows
+  move between months, a row at a time up and down. A month's path is its
+  number under the picker's, and the year's buttons are `prev` and `next`:
+  `press month/3`. It is 280 points wide unless `width` says otherwise;
+  `enabled = false` stops picks, but the years can still be looked through.
+- Both are controlled: without `on_change`, or with `enabled = false`,
+  neither can change.
 
 ## Calendars
 
@@ -1215,6 +1327,56 @@ chord: `"Mod+K Mod+F"`.
 - Keys inside `List` rows and `ContextMenu`s are refused, since every row would
   want them. Bind one `Shortcut` and show it with `shortcut = ".."`.
 
+## Settings screens
+
+A preferences screen is `SettingsSection`s of `SettingsRow`s. A row has a
+title, an optional `detail` line under it, and its control at the trailing
+edge: a `Switch`, a `Select`, a `Button`, a `ShortcutRecorder`, anything.
+
+```rust,ignore
+general: SettingsSection {
+    title: "General",
+    gap: 12,
+    launch: SettingsRow {
+        title: "Open at login",
+        detail: "Start when you sign in.",
+        control: Switch("Open at login", checked = self.launch, on_change = Launch),
+    },
+    privacy: NavigationRow("Privacy", value = self.shared(), on_press = Open(Screen::Privacy)),
+},
+shortcuts: SettingsSection {
+    title: "Shortcuts",
+    search: SettingsRow {
+        title: "Search",
+        keys: ShortcutRecorder(
+            "Search",
+            keys = self.search.as_deref(),
+            on_change = BindSearch,
+            on_clear = ClearSearch,
+        ),
+    },
+},
+search: if let Some(keys) = &self.search {
+    Shortcut(keys, on_press = Search)
+},
+```
+
+- Paths nest: the switch above is `general/launch/control`. Rows from a keyed
+  `for` keep their widgets by key.
+- A switch in a row shows no label of its own, since the row's title names
+  it; the label stays its name for assistive tech.
+- `NavigationRow` is a row that goes somewhere: its title, a `value` before a
+  chevron, and `on_press`. In `Pages`, push the page under it in `handle`.
+  Assistive tech hears the title and the value.
+- `ShortcutRecorder` shows `keys` as key caps, or "Record shortcut". A click,
+  Enter or Space starts recording; the next key with Mod, Ctrl, Alt or Cmd,
+  or a lone F1–F24, goes to `on_change` written the way `Shortcut` takes it
+  (`"Mod+Shift+K"`). Escape stops, Backspace or Delete sends `on_clear`, and
+  Tab or a click elsewhere stops. While it records, the window's shortcuts
+  stand down. Recording the keys it already shows sends nothing.
+- `keys` takes text or an `Option` of it. It records one step; a chord such as
+  `"Mod+K Mod+S"` in `keys` is a problem.
+
 ## Menu bar
 
 `MenuBar` holds the app's menus: File, Edit, View and so on, each a `Menu`.
@@ -1297,6 +1459,78 @@ fn commands(dark: bool, recent: &[String]) -> View<Act> {
 - In scripts, `press palette` opens it, `type palette "zoo"` and `key enter`
   pick the first match, and `press palette/theme` moves down to that command
   and picks it.
+
+## Cards, callouts, sheets and toolbars
+
+A `Card` groups what is in it on a raised panel under an optional title. A
+`Callout` tells the user something in a `tone`. A `Sheet` slides in from an
+edge over a dimmed backdrop while `open` is true. A `Toolbar` is a row of
+`IconButton`s.
+
+```rust
+use rndr_kit::{view, View};
+
+#[derive(Clone)]
+enum Act { Refresh, Filters, Close, Hide }
+
+#[view]
+fn dashboard(filters: bool, warn: bool) -> View<Act> {
+    Column {
+        height: Fill,
+        tools: Toolbar {
+            label: "Dashboard",
+            refresh: IconButton(RefreshCw, label = "Refresh", keys = "Mod+R", on_press = Refresh),
+            filters: IconButton(SlidersHorizontal, label = "Filters", on_press = Filters),
+        },
+        note: if warn {
+            Callout {
+                tone: Warning,
+                title: "Reports are 2 days behind",
+                text: "Figures after Tuesday are estimates.",
+                on_dismiss: Hide,
+            }
+        },
+        revenue: Card {
+            title: "Revenue",
+            figure: Text("$48,200", role = Title),
+        },
+        filters: Sheet {
+            title: "Filters",
+            open: filters,
+            edge: Right,
+            on_close: Close,
+            unread: Text("Only unread"),
+        },
+    }
+}
+# assert!(matches!(dashboard(false, true).press("note/dismiss"), Some(Act::Hide)));
+# assert!(matches!(dashboard(true, false).press("filters/backdrop"), Some(Act::Close)));
+# assert!(matches!(dashboard(false, false).shortcut("Mod+R"), Some(Act::Refresh)));
+```
+
+- A card fills the width it is given, so cards in a `Row` share it; `width`
+  sets its own. Its title is a heading, and none shows when it is empty. A
+  card is not a button: put a `Button` in it.
+- A callout's title starts with what its tone means, `"Warning: "`, so it
+  never relies on colour. `text` is its message; children go under it. With
+  `on_dismiss` it has a close button at `note/dismiss`, and the app takes it
+  out of the view.
+- A sheet covers its parent, so put it in a container that fills the window,
+  not in a `Scroll`. It comes from the `Bottom` (the default), `Left` or
+  `Right`, `size` points out (320 by default). Opening it moves focus in;
+  closing it gives focus back.
+- Escape while the sheet has focus, a press on its backdrop
+  (`filters/backdrop`) or a drag that shuts it sends `on_close`, and the app
+  sets `open` to false. Without `on_close` it stays out until the app closes
+  it, as a `Dialog` does.
+- A toolbar is one row while every button fits the room its parent gives
+  it, and stacks them, full width, when they don't; none is hidden. `label`
+  names it for assistive tech ("Commands" otherwise).
+- An `IconButton` starts with a Lucide `Icon` variant, `IconButton(Plus,
+  ..)`. Its `label` is required: assistive tech reads it and its tooltip
+  shows it. Outside a toolbar it is as wide as its icon. `rndr_ui` has no
+  toggled state for it yet, so a button that switches something shows that
+  elsewhere, such as in a `Badge`.
 
 ## Testing
 
@@ -1403,8 +1637,6 @@ path. `rndr_kit::problems::<Screen>(world)` lists them, and `--tree` and
 - Checked headlessly and by CI on Linux, macOS and Windows. Native interaction
   by hand, IME composition, screen readers, the macOS shortcut glyphs and the
   OS clipboard round trip have not been checked on real machines.
-- `Pages` slides nothing: a pushed page fades in, and a popped one goes at
-  once.
-- A node that leaves fades out in place, so what is below it moves up when the
-  fade ends.
-- `Menu` draws no arrow: the `▾` glyph is missing from the default font.
+- A keyed row that leaves fades out where it was, lifted out of the list so the
+  rows after it glide into its place. Any other node that leaves fades in
+  place, and what is below it moves up when the fade ends.

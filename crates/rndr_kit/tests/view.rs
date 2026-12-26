@@ -278,6 +278,7 @@ enum Act {
     Tint(rndr_kit::Color),
     Took(Vec<std::path::PathBuf>),
     Look(rndr_kit::ZoomPan),
+    Span2((f64, f64)),
 }
 
 /// Uses each prop in the macro's table. If one is missing from the builders
@@ -317,6 +318,34 @@ fn every_prop() -> View<Act> {
             on_change = Say,
             on_submit = |first| Name { first },
         ),
+        search_field: SearchField(
+            "sf",
+            value = "v",
+            placeholder = "p",
+            enabled = false,
+            on_change = Say,
+            on_submit = Say,
+        ),
+        search_find: FindBar(
+            "fb",
+            query = "q",
+            placeholder = "p",
+            matches = 3,
+            current = 1,
+            on_change = Say,
+            on_next = Go,
+            on_previous = Go,
+            on_close = Go,
+        ),
+        search_multi: MultiSelect(
+            "ms",
+            options = [(1u32, "one"), (2, "two")],
+            selected = [2],
+            enabled = false,
+            error = Some("e"),
+            help = "h",
+            on_change = |set: Vec<u32>| Choose(set.len() as u32),
+        ),
         check: Checkbox("c", checked = true, enabled = false, on_change = Flag),
         list: Scroll {
             gap: 3,
@@ -336,6 +365,23 @@ fn every_prop() -> View<Act> {
             step = 0.5,
             enabled = true,
             on_change = Level,
+        ),
+        input_range: Range(
+            "Price",
+            low = 20,
+            high = 80,
+            min = 10,
+            max = 90,
+            step = 5,
+            enabled = false,
+            on_change = Span2,
+        ),
+        input_month: MonthPicker(
+            "Month",
+            value = rndr_kit::CalendarDate::new(2026, 3, 9).unwrap(),
+            enabled = true,
+            width = 240,
+            on_change = Day,
         ),
         select: Select(
             "p",
@@ -428,6 +474,38 @@ fn every_prop() -> View<Act> {
             gap: 4,
             ok: Text("ok"),
         },
+        surface_card: Card {
+            title: "Sales",
+            width: 120,
+            gap: 4,
+            n: Text("9"),
+        },
+        surface_callout: Callout {
+            tone: Danger,
+            title: "Stop",
+            text: "Why",
+            on_dismiss: Pick(8),
+            gap: 2,
+        },
+        surface_sheet: Sheet {
+            title: "More",
+            open: true,
+            on_close: Pick(7),
+            edge: Left,
+            size: 200,
+            gap: 6,
+            x: Text("x"),
+        },
+        surface_bar: Toolbar {
+            label: "Tools",
+            add: IconButton(
+                Plus,
+                label = "Add",
+                enabled = false,
+                keys = "Mod+Shift+A",
+                on_press = Pick(6),
+            ),
+        },
         count: NumberField(
             "c",
             value = 2,
@@ -464,6 +542,24 @@ fn every_prop() -> View<Act> {
             on_press = Pick(5),
         ),
         keys: Shortcut("Mod+K", enabled = true, on_press = Pick(7)),
+        settings_section: SettingsSection {
+            title: "General",
+            detail: "D",
+            gap: 8,
+            settings_row: SettingsRow {
+                title: "Sync",
+                detail: "Everywhere",
+                control: Switch("Sync", checked = true, on_change = Flag),
+            },
+            settings_nav: NavigationRow("More", value = "On", enabled = false, on_press = Go),
+            settings_keys: ShortcutRecorder(
+                "Search",
+                keys = "Mod+J",
+                enabled = false,
+                on_change = Say,
+                on_clear = Go,
+            ),
+        },
         toast: Toast(
             "Saved",
             undo = "Undo",
@@ -748,10 +844,15 @@ fill=Raised color=Text size=13 radius=6 inset=4 opacity=0.5
   text: Text \"t\" role=Code size=9
   button: Button \"b\" variant=Primary [disabled] [on_press]
   field: TextField \"f\" value=\"v\" placeholder=\"p\" [on_change] [on_submit]
+  search_field: SearchField \"sf\" value=\"v\" placeholder=\"p\" [disabled] [on_change] [on_submit]
+  search_find: FindBar \"fb\" query=\"q\" placeholder=\"p\" matches=3 current=1 [on_change] [on_next] [on_previous] [on_close]
+  search_multi: MultiSelect \"ms\" options=[\"one\", \"two\"] selected=[\"two\"] [disabled] [on_change] error=\"e\"
   check: Checkbox \"c\" [checked] [disabled] [on_change]
   list: Scroll gap=3 padding=1 align=Center justify=End width=Px(200.0) height=Px(90.0) fill=Panel
   switch: Switch \"s\" [checked] [on_change]
   slider: Slider \"l\" value=7 range=0..=10 step=0.5 [on_change]
+  input_range: Range \"Price\" low=20 high=80 range=10..=90 step=5 [disabled] [on_change]
+  input_month: MonthPicker \"Month\" value=2026-03 width=Px(240.0) [on_change]
   select: Select \"p\" options=[\"one\", \"two\"] selected=\"two\" [on_change]
   combo: ComboBox \"cb\" options=[\"one\", \"two\"] selected=\"one\" placeholder=\"p\" width=200 [disabled] [on_change] [on_text] [on_submit] error=\"e\"
   radio: Radio \"r\" options=[\"one\", \"two\"] selected=\"one\" [disabled] [on_change]
@@ -774,6 +875,13 @@ fill=Raised color=Text size=13 radius=6 inset=4 opacity=0.5
   write: Composer \"Message\" value=\"v\" placeholder=\"p\" [disabled] [on_change] [on_submit]
   ask: Dialog \"Sure?\" gap=4 [on_close]
     ok: Text \"ok\"
+  surface_card: Card \"Sales\" width=Px(120.0) gap=4
+    n: Text \"9\"
+  surface_callout: Callout \"Stop\" tone=Danger text=\"Why\" gap=2 [on_dismiss]
+  surface_sheet: Sheet \"More\" [open] edge=Left size=200 gap=6 [on_close]
+    x: Text \"x\"
+  surface_bar: Toolbar \"Tools\"
+    add: IconButton Plus \"Add\" keys=\"Mod+Shift+A\" [disabled] [on_press]
   count: NumberField \"c\" value=2 range=1..=9 step=2 [on_change]
   more: Menu \"More\" tooltip=\"Other things\"
     head: Text \"Group\"
@@ -783,6 +891,11 @@ fill=Raised color=Text size=13 radius=6 inset=4 opacity=0.5
       deep: MenuItem \"Deep\" [on_pick]
   tip: Button \"Tip\" [on_press] tooltip=\"Says more\" keys=\"Mod+T\"
   keys: Shortcut \"Mod+K\" [on_press]
+  settings_section: SettingsSection \"General\" detail=\"D\" gap=8
+    settings_row: SettingsRow \"Sync\" detail=\"Everywhere\"
+      control: Switch \"Sync\" [checked] [on_change]
+    settings_nav: NavigationRow \"More\" value=\"On\" [disabled] [on_press]
+    settings_keys: ShortcutRecorder \"Search\" keys=\"Mod+J\" [disabled] [on_change] [on_clear]
   toast: Toast \"Saved\" undo=\"Undo\" seconds=2 [on_undo] [on_close]
   context: ContextMenu
     here: MenuItem \"Here\" [on_pick]

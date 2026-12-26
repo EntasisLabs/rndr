@@ -52,9 +52,14 @@ mod display;
 mod drop_zone;
 mod inspector;
 mod menubar;
+mod month;
 mod palette;
 mod panes;
 mod pickers;
+mod range;
+mod search;
+mod settings;
+mod surfaces;
 mod tree_view;
 mod workspace;
 mod zoom;
@@ -62,6 +67,7 @@ mod zoom;
 pub(crate) use calendar::{dragged as calendar_dragged, picked as calendar_picked};
 pub(crate) use combo::{ComboOf, ComboRoute};
 pub(crate) use menubar::AppItem;
+pub(crate) use search::{FindCancel, FindRoute, MultiIds, MultiRoute};
 pub(crate) use tree_view::{node_id, TreeRoute};
 
 pub(crate) use palette::{give_back as palette_closed, open as open_palette, PaletteOf};
@@ -70,6 +76,10 @@ pub(crate) use palette::{give_back as palette_closed, open as open_palette, Pale
 const EXIT: Transition = Transition::fade();
 /// How a node added after the first mount arrives.
 const ENTER: Transition = Transition::fade();
+/// How a pushed page arrives, and a popped one leaves.
+const PUSH: Transition = Transition::slide(48.0, 0.0);
+/// How the page under a popped one comes back.
+const REVEAL: Transition = Transition::slide(-16.0, 0.0);
 /// How rows glide when their neighbours come and go.
 const GLIDE: Anim = Anim::new(Curve::tween(0.2, Easing::EaseInOut));
 /// Ids handed to `rndr_ui`, kept away from small numbers an app might use.
@@ -83,8 +93,24 @@ pub(crate) enum Route<A> {
         change: Option<Send<String, A>>,
         submit: Option<Send<String, A>>,
     },
+    /// A find bar's field: its query, Enter and Escape.
+    Find(FindRoute<A>),
+    /// A multiple choice: the set it asks for, by its options' ids.
+    Multi(MultiRoute<A>),
     Check(Send<bool, A>),
     Slide(Send<f64, A>),
+    /// A two-handle slider: what hears both ends.
+    Range(Send<(f64, f64), A>),
+    /// A month picker's month, which picks it in the year shown there.
+    Month {
+        host: Entity,
+        send: Send<rndr_ui::CalendarDate, A>,
+    },
+    /// A month picker's button to the year before (-1) or after (1).
+    MonthNav {
+        host: Entity,
+        step: i32,
+    },
     Choose(Send<usize, Option<A>>),
     /// A combo box: its picks, by place, and its text.
     Combo(ComboRoute<A>),
@@ -110,6 +136,14 @@ pub(crate) enum Route<A> {
         ratio: f64,
     },
     Dialog(Option<A>),
+    /// A sheet: whether the view has it open, and what asks to close it.
+    Sheet {
+        sheet: rndr_ui::sheet::SheetHandle,
+        open: bool,
+        close: Option<A>,
+    },
+    /// A toolbar's host, which gives the toolbar its width.
+    Toolbar,
     /// A toast: undo sends `undo` then `close`; any other going sends `close`.
     Toast {
         undo: Option<A>,
@@ -119,6 +153,13 @@ pub(crate) enum Route<A> {
     Menu {
         entries: Rc<[MenuEntry]>,
         picks: HashMap<u64, A>,
+    },
+    /// A shortcut recorder, the keys the view gave it, and what hears new
+    /// ones and a clear.
+    Recorder {
+        keys: Option<String>,
+        change: Option<Send<String, A>>,
+        clear: Option<A>,
     },
     /// An outline tree.
     Tree(TreeRoute<A>),
@@ -265,10 +306,15 @@ enum Kind {
     Text,
     Button,
     TextField,
+    SearchField,
+    FindBar,
+    MultiSelect,
     Checkbox,
     Scroll,
     Switch,
     Slider,
+    Range,
+    MonthPicker,
     Number,
     Select,
     ComboBox,
@@ -292,10 +338,19 @@ enum Kind {
     Accordion,
     Composer,
     Dialog,
+    Card,
+    Callout,
+    Sheet,
+    Toolbar,
+    IconButton,
     Toast,
     Menu,
     ContextMenu,
     Shortcut,
+    SettingsSection,
+    SettingsRow,
+    NavigationRow,
+    ShortcutRecorder,
     MenuItem,
     Sidebar,
     SidebarSection,
@@ -582,6 +637,14 @@ impl<A: Clone + 'static> Tree<A> {
                     tree.field(world, wrapper, inner, field)
                 })
             }
+            Element::SearchField(field) => self.search_field(world, parent, id, field, path),
+            Element::FindBar(bar) => self.find_bar(world, parent, old, bar, path),
+            Element::MultiSelect(multi) => {
+                let note = Note::under(None, multi.note.error.clone(), &multi.note.help);
+                self.noted(world, parent, old, note, |tree, world, wrapper, inner| {
+                    tree.multi_select(world, wrapper, inner, id, multi)
+                })
+            }
             Element::Form(form) => {
                 let state = (&mut style, &mut slots);
                 self.form(world, parent, old, state, form, path)
@@ -635,6 +698,8 @@ impl<A: Clone + 'static> Tree<A> {
                     tree.slider(world, wrapper, id, slider)
                 })
             }
+            Element::Range(range) => self.range(world, parent, id, range, path),
+            Element::MonthPicker(picker) => self.month_picker(world, parent, old, picker, path),
             Element::Select(choice) => {
                 // A segmented control shows no label of its own.
                 let label = (choice.look == Look::Segmented).then(|| choice.label.clone());
@@ -697,6 +762,11 @@ impl<A: Clone + 'static> Tree<A> {
             Element::AccordionSection(_) => Err(UiError::InvalidProps),
             Element::Composer(composer) => self.composer(world, parent, id, composer, path),
             Element::Dialog(dialog) => self.dialog(world, parent, old, &mut slots, dialog, path),
+            Element::Card(card) => self.card(world, parent, id, &mut slots, card, path),
+            Element::Callout(note) => self.callout(world, parent, id, &mut slots, note, path),
+            Element::Sheet(sheet) => self.sheet(world, parent, old, &mut slots, sheet, path),
+            Element::Toolbar(bar) => self.toolbar(world, parent, old, &mut slots, bar, path),
+            Element::IconButton(button) => self.icon_button(world, parent, id, button, path),
             Element::Toast(toast) => self.toast(world, parent, id, toast, path),
             Element::Menu(menu) => self.menu(world, parent, id, menu, path),
             Element::ContextMenu(menu) => self.context_menu(world, parent, old, menu, path),
@@ -708,6 +778,14 @@ impl<A: Clone + 'static> Tree<A> {
                 }
                 Ok(entity)
             }
+            Element::SettingsSection(section) => {
+                self.settings_section(world, parent, id, &mut slots, section, path)
+            }
+            Element::SettingsRow(row) => {
+                self.settings_row(world, parent, id, &mut slots, row, path)
+            }
+            Element::NavigationRow(row) => self.navigation_row(world, parent, id, row),
+            Element::ShortcutRecorder(rec) => self.shortcut_recorder(world, parent, id, rec),
             // A menu item means something only in a menu.
             Element::MenuItem(_) => Err(UiError::InvalidProps),
             Element::Sidebar(bar) => self.sidebar(world, parent, id, bar, path),
@@ -1053,7 +1131,10 @@ impl<A: Clone + 'static> Tree<A> {
         if menu.label.trim().is_empty() || entries.is_empty() {
             return Err(UiError::InvalidProps);
         }
-        let mut props = ButtonProps::new(menu.label, HostIntent::Command(id.0));
+        // A chevron says it opens a menu; it is drawn, not announced.
+        let shown = format!("{}  {}", menu.label, rndr_core::Icon::ChevronDown.scalar());
+        let mut props = ButtonProps::new(shown, HostIntent::Command(id.0));
+        props.name = Some(menu.label);
         props.enabled = menu.enabled;
         if menu.quiet {
             props.variant = rndr_ui::controls::ButtonVariant::Quiet;
@@ -2086,9 +2167,11 @@ impl<A: Clone + 'static> Tree<A> {
             list.push((key, View::new(Element::Column(page.stack))));
         }
 
-        // A page that was popped goes at once: fading out where it was would
-        // push the page under it down until it had gone.
+        // A popped page slides away over the one under it, lifted out of the
+        // flow so that page takes its place at once. Pages popped from under
+        // it go at once.
         let keep: HashSet<&Key> = list.iter().map(|(key, _)| key).collect();
+        let mut popped = false;
         // So does the back button when there is nowhere left to go back to.
         if back.is_none() {
             if let Some(at) = slots.iter().position(|(slot, _)| *slot == "back") {
@@ -2099,9 +2182,15 @@ impl<A: Clone + 'static> Tree<A> {
         }
         for (slot, held) in slots.iter_mut() {
             if let (true, Slot::Rows(rows)) = (*slot == name, held) {
+                let top = rows.last().map(|(_, page)| page.entity);
                 for (_, gone) in rows.extract_if(.., |(key, _)| !keep.contains(key)) {
                     self.covered.remove(&gone.entity);
-                    drop_now(world, gone);
+                    if Some(gone.entity) == top {
+                        popped = true;
+                        slide_away(world, gone);
+                    } else {
+                        drop_now(world, gone);
+                    }
                 }
             }
         }
@@ -2134,11 +2223,28 @@ impl<A: Clone + 'static> Tree<A> {
             name,
             content: Content::Rows(crate::tree::Rows { list }),
         });
+        let before: HashSet<Entity> = slots
+            .iter()
+            .filter(|(slot, _)| *slot == name)
+            .flat_map(|(_, held)| match held {
+                Slot::Rows(rows) => rows.iter().map(|(_, page)| page.entity).collect(),
+                Slot::One(page) => vec![page.entity],
+            })
+            .collect();
         let entity = self.stack(world, parent, old, Kind::Pages, (style, slots), stack, path)?;
 
         let Some((_, Slot::Rows(shown))) = slots.iter().find(|(slot, _)| *slot == name) else {
             return Ok(entity);
         };
+        if let Some((_, top)) = shown.last() {
+            if !before.contains(&top.entity) && !before.is_empty() {
+                // Pushed: it comes in from the trailing edge.
+                motion::enter(world, top.entity, PUSH);
+            } else if popped {
+                // Back: the page under comes forward from just behind.
+                motion::enter(world, top.entity, REVEAL);
+            }
+        }
         let focus = world.resource::<rndr_core::Focus>().and_then(|f| f.entity);
         let last = shown.len().saturating_sub(1);
         // A covered page has no paths: it can't be pressed, typed into or
@@ -2524,11 +2630,16 @@ fn kind<A>(element: &Element<A>) -> Kind {
         Element::Text(_) => Kind::Text,
         Element::Button(_) => Kind::Button,
         Element::TextField(_) => Kind::TextField,
+        Element::SearchField(_) => Kind::SearchField,
+        Element::FindBar(_) => Kind::FindBar,
+        Element::MultiSelect(_) => Kind::MultiSelect,
         Element::Checkbox(_) => Kind::Checkbox,
         Element::Scroll(_) => Kind::Scroll,
         Element::Switch(_) => Kind::Switch,
         Element::Slider(s) if s.stepper => Kind::Number,
         Element::Slider(_) => Kind::Slider,
+        Element::Range(_) => Kind::Range,
+        Element::MonthPicker(_) => Kind::MonthPicker,
         Element::Select(c) => match c.look {
             Look::Popup => Kind::Select,
             Look::Radio => Kind::Radio,
@@ -2547,10 +2658,19 @@ fn kind<A>(element: &Element<A>) -> Kind {
         Element::AccordionSection(_) => Kind::Column,
         Element::Composer(_) => Kind::Composer,
         Element::Dialog(_) => Kind::Dialog,
+        Element::Card(_) => Kind::Card,
+        Element::Callout(_) => Kind::Callout,
+        Element::Sheet(_) => Kind::Sheet,
+        Element::Toolbar(_) => Kind::Toolbar,
+        Element::IconButton(_) => Kind::IconButton,
         Element::Toast(_) => Kind::Toast,
         Element::Menu(_) => Kind::Menu,
         Element::ContextMenu(_) => Kind::ContextMenu,
         Element::Shortcut(_) => Kind::Shortcut,
+        Element::SettingsSection(_) => Kind::SettingsSection,
+        Element::SettingsRow(_) => Kind::SettingsRow,
+        Element::NavigationRow(_) => Kind::NavigationRow,
+        Element::ShortcutRecorder(_) => Kind::ShortcutRecorder,
         Element::MenuItem(_) => Kind::MenuItem,
         Element::Divider => Kind::Divider,
         Element::Spacer(_) => Kind::Spacer,
@@ -2646,8 +2766,91 @@ fn retire(world: &mut World, node: Node) {
     if world.is_alive(node.entity) {
         // Out of the tab order and the accessibility tree while it leaves.
         world.remove::<Focusable>(node.entity);
+        if world.get::<LayoutMotion>(node.entity).is_some() {
+            lift(world, node.entity);
+        }
         motion::exit(world, node.entity, EXIT);
     }
+}
+
+/// Take a leaving row out of the flow where it is drawn, so the rows after it
+/// glide into its place while it fades over them. Pointers pass through it.
+fn lift(world: &mut World, entity: Entity) {
+    let Some(parent) = world.get::<rndr_core::Parent>(entity).map(|p| p.entity) else {
+        return;
+    };
+    let (Some(r), Some(p)) = (
+        world.get::<rndr_core::Rect>(entity).copied(),
+        world.get::<rndr_core::Rect>(parent).copied(),
+    ) else {
+        return;
+    };
+    world.insert(
+        entity,
+        rndr_core::Absolute {
+            left: Some(r.x - p.x),
+            top: Some(r.y - p.y),
+            ..rndr_core::Absolute::default()
+        },
+    );
+    world.remove::<LayoutMotion>(entity);
+    // Clicks reach what moved in under it, not the ghost on top.
+    world.insert(entity, rndr_core::IgnorePointer);
+    if let Some(layout) = world.get_mut::<Layout>(entity) {
+        layout.width = Size::Px(r.w);
+        layout.height = Size::Px(r.h);
+    }
+}
+
+/// Slide a popped page out over the page under it, then let core despawn it.
+/// Anything floating outside it (dialogs, palette popups) goes at once.
+fn slide_away(world: &mut World, node: Node) {
+    for_palettes(&node, &mut |entity| drop_palette(world, entity));
+    let mut stack: Vec<&Node> = node
+        .slots
+        .iter()
+        .flat_map(|(_, slot)| slot_nodes(slot))
+        .collect();
+    while let Some(inner) = stack.pop() {
+        if inner.kind == Kind::Dialog {
+            let _ = OverlayHandle { root: inner.entity }.destroy(world);
+        }
+        if inner.kind == Kind::HoverCard {
+            display::drop_card(world, inner.entity);
+        }
+        stack.extend(inner.slots.iter().flat_map(|(_, slot)| slot_nodes(slot)));
+    }
+    if !world.is_alive(node.entity) {
+        return;
+    }
+    if world.has::<rndr_core::Hidden>(node.entity)
+        || world.get::<rndr_core::Rect>(node.entity).is_none()
+    {
+        rndr_core::despawn(world, node.entity);
+        return;
+    }
+    world.remove::<Focusable>(node.entity);
+    if is_within_focus(world, node.entity) {
+        rndr_core::release_focus(world);
+    }
+    lift(world, node.entity);
+    motion::exit(world, node.entity, PUSH);
+}
+
+/// The nodes directly in `slot`.
+fn slot_nodes(slot: &Slot) -> Vec<&Node> {
+    match slot {
+        Slot::One(n) => vec![n],
+        Slot::Rows(rows) => rows.iter().map(|(_, n)| n).collect(),
+    }
+}
+
+/// Whether focus is in `entity`'s subtree.
+fn is_within_focus(world: &World, entity: Entity) -> bool {
+    world
+        .resource::<rndr_core::Focus>()
+        .and_then(|f| f.entity)
+        .is_some_and(|f| is_within(world, f, entity))
 }
 
 /// Take `node` off screen now, without fading, with any dialog in it.

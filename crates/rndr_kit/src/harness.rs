@@ -390,7 +390,16 @@ where
             .get::<rndr_core::Rect>(target)
             .copied()
             .unwrap_or_default();
-        let at = [rect.x + rect.w / 2.0, rect.y + rect.h / 2.0];
+        // Where it is drawn: a row gliding into place is hit where it is on
+        // its way, not where it will end up.
+        let mut at = [rect.x + rect.w / 2.0, rect.y + rect.h / 2.0];
+        if let Some(t) = self.app.world().get::<rndr_core::Transform>(target) {
+            let m = t.matrix(rect);
+            at = [
+                m[0] * at[0] + m[2] * at[1] + m[4],
+                m[1] * at[0] + m[3] * at[1] + m[5],
+            ];
+        }
         let set = |ui: &mut Self, pressed: bool, down: bool, released: bool| {
             if let Some(input) = ui.app.world_mut().resource_mut::<Input>() {
                 let pointer = &mut input.pointer;
@@ -599,6 +608,7 @@ where
     /// Pick the option labelled `label` in the select, combo box, radio
     /// group or segmented control at `path`, opening it first; or the tab
     /// labelled `label` in the tabs there.
+    /// In a [`MultiSelect`](crate::MultiSelect), check or uncheck it.
     pub fn choose(&mut self, path: &str, label: &str) -> Result<(), String> {
         let root = self.find(path)?;
         let view = self.screen().view();
@@ -608,6 +618,17 @@ where
                 c.enabled && c.on_change.is_some(),
                 c.labels.iter().position(|l| l == label),
             ),
+            Some(Element::MultiSelect(m)) => {
+                let index = m.labels.iter().position(|l| l == label);
+                let Some(index) = index else {
+                    return Err(format!("`{path}` has no option {label:?}"));
+                };
+                if !m.live() {
+                    return Err(format!("`{path}` can't be changed: it is disabled"));
+                }
+                let key = m.keys[index].clone();
+                return self.choose_multi(path, label, root, &key);
+            }
             Some(Element::ComboBox(c)) => {
                 let index = c.labels.iter().position(|l| l == label);
                 let Some(index) = index else {
@@ -658,7 +679,7 @@ where
             }
             _ => {
                 return Err(format!(
-                    "`{path}` is not a select, combo box, radio group, segmented control, tabs or sidebar"
+                    "`{path}` is not a select, multiple choice, combo box, radio group, segmented control, tabs or sidebar"
                 ))
             }
         };
@@ -726,6 +747,39 @@ where
         }
         self.keys(vec![KeyEvent::named(NamedKey::Enter, Modifiers::new())]);
         // The pick is reported the frame after.
+        self.frame();
+        Ok(())
+    }
+
+    /// Check or uncheck the option keyed `key`, labelled `label`, in the
+    /// multiple choice whose button is `root`, as a user would: open its
+    /// list unless it is open, click the option, and click away.
+    fn choose_multi(
+        &mut self,
+        path: &str,
+        label: &str,
+        root: rndr_core::Entity,
+        key: &crate::tree::Key,
+    ) -> Result<(), String> {
+        let handle = SelectionHandle { root };
+        let id = self
+            .app
+            .world()
+            .get::<crate::mount::MultiIds>(root)
+            .and_then(|ids| ids.get(key))
+            .ok_or_else(|| format!("`{path}` is not a multiple choice"))?;
+        let open = handle
+            .popup(self.app.world())
+            .is_some_and(|p| !self.app.world().has::<rndr_core::Hidden>(p));
+        if !open {
+            if !request_focus(self.app.world_mut(), root) {
+                return Err(format!("`{path}` can't be opened"));
+            }
+            self.keys(vec![KeyEvent::named(NamedKey::Enter, Modifiers::new())]);
+        }
+        let option = handle.option(self.app.world(), id);
+        self.pick_option(path, label, option)?;
+        handle.close(self.app.world_mut());
         self.frame();
         Ok(())
     }

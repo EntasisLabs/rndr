@@ -232,9 +232,12 @@ available, but observation still requires an explicit application-session opt-in
 | --- | --- |
 | Controls and themes | `cargo run -p rndr --example ui_gallery --features observe` |
 | Declarative screens: todo list, dialog, toast with undo | `cargo run -p rndr_kit --example todo` |
+| Declarative dashboard: a toolbar of icon buttons, cards, a dismissible callout and a sheet | `cargo run -p rndr_kit --example dashboard` |
 | Declarative: 10,000 streamed rows, menus and shortcuts | `cargo run -p rndr_kit --example inbox` |
 | Declarative form: errors, help and focus on submit | `cargo run -p rndr_kit --example signup` |
 | Declarative combo boxes: type to filter a city, or name any typeface | `cargo run -p rndr_kit --example combo` |
+| Declarative report filters: a two-handle price range and a month picker | `cargo run -p rndr_kit --example filters` |
+| Declarative search field, multiple-choice tags and a find bar that counts matches | `cargo run -p rndr_kit --example search` |
 | Declarative table the app sorts, with an inspector that edits the selected row | `cargo run -p rndr_kit --example people` |
 | Declarative live prices over tokio, with skeletons and rolling figures | `cargo run -p rndr_kit --features tokio --example ticker` |
 | Declarative menus, command palette, file dialogs, drag to reorder, file drops, and a sidebar beside a split | `cargo run -p rndr_kit --example notes` |
@@ -245,6 +248,7 @@ available, but observation still requires an explicit application-session opt-in
 | Declarative accordion of questions, one open at a time | `cargo run -p rndr_kit --example faq` |
 | Declarative image viewer with zoom and pan | `cargo run -p rndr_kit --example viewer` |
 | Declarative team list with status badges, hover cards and shortcut chips | `cargo run -p rndr_kit --example badges` |
+| Declarative preferences: settings sections, a row that pushes a page, shortcut recorders | `cargo run -p rndr_kit --example preferences` |
 | Checkboxes and selection popups | `cargo run -p rndr --example selection_gallery --features observe` |
 | Context, popup and app menus | `cargo run -p rndr --example menus` |
 | Tables and property inspection | `cargo run -p rndr --example data_gallery --features observe` |

@@ -1893,7 +1893,7 @@ fn a_page_on_top_covers_the_ones_under_it() {
 }
 
 #[test]
-fn back_pops_at_once_and_the_page_under_is_as_it_was() {
+fn back_takes_the_page_away_and_the_one_under_is_as_it_was() {
     let mut ui = Harness::new(Mailbox::default());
     ui.run("type pages/inbox/search hello\nexpect focus pages/inbox/search")
         .unwrap();
@@ -1902,12 +1902,48 @@ fn back_pops_at_once_and_the_page_under_is_as_it_was() {
 
     ui.run("press back").unwrap();
     assert_eq!(ui.screen().stack, [Route::Inbox]);
-    // Gone without waiting for a fade, and focus is back on the button
-    // that opened it.
+    // Its paths go at once, and focus is back on the button that opened it.
     ui.run("gone pages/message-7/reply\nexpect focus pages/inbox/open")
         .unwrap();
     ui.run("gone back").unwrap();
     assert_eq!(ui.screen().query, "hello");
+}
+
+#[test]
+fn pages_slide_in_and_a_popped_one_slides_away_over_the_page_under() {
+    use rndr_core::motion::{target, value, Prop};
+    let mut ui = Harness::new(Mailbox::default());
+    let inbox = rndr_kit::entity::<Mailbox>(ui.app().world(), "pages/inbox").unwrap();
+    ui.run("press pages/inbox/open").unwrap();
+    let message = rndr_kit::entity::<Mailbox>(ui.app().world(), "pages/message-7").unwrap();
+    let world = ui.app().world();
+    let x = value(world, message, Prop::X).unwrap();
+    assert!(
+        x > 0.0,
+        "a pushed page comes in from the trailing edge: {x}"
+    );
+    assert_eq!(target(world, message, Prop::X), Some(0.0));
+    ui.wait(600);
+
+    let inbox_at = ui.app().world().get::<rndr_core::Rect>(inbox).copied();
+    ui.run("press back").unwrap();
+    let world = ui.app().world();
+    assert!(world.is_alive(message), "still sliding away");
+    assert!(world.has::<rndr_core::IgnorePointer>(message));
+    assert!(
+        target(world, message, Prop::X).unwrap() > 0.0,
+        "towards the trailing edge"
+    );
+    assert_eq!(target(world, message, Prop::Opacity), Some(0.0));
+    // The page under is back in place at once, coming forward.
+    assert_eq!(world.get::<rndr_core::Rect>(inbox).copied(), inbox_at);
+    assert!(value(world, inbox, Prop::X).unwrap() < 0.0);
+    ui.wait(600);
+    assert!(
+        !ui.app().world().is_alive(message),
+        "gone once it has slid away"
+    );
+    assert_eq!(value(ui.app().world(), inbox, Prop::X), Some(0.0));
 }
 
 #[test]
