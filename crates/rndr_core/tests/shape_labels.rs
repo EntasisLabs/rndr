@@ -360,7 +360,7 @@ fn label_layouts(app: &App) -> Vec<(String, TextLayout)> {
 /// samples, so it is the key check and not a full frame.
 ///
 /// ```text
-/// cargo test -p rndr_core --release --test shape_labels -- --ignored --nocapture markdown_idle_shape_cost
+/// cargo test -p rndr_core --release --test all -- --ignored --nocapture shape_labels::markdown_idle_shape_cost
 /// ```
 #[test]
 #[ignore = "opt-in release characterization of markdown idle shaping; no timing threshold"]

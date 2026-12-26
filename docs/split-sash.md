@@ -48,7 +48,7 @@ The access tree reports `AccessRole::Slider`, the label, the ratio text, and whe
 ## Run
 
 ```sh
-cargo test --offline --locked -p rndr_ui --test split_sash
-cargo test --offline --locked -p rndr_core --test split
+cargo test --offline --locked -p rndr_ui --test all split_sash::
+cargo test --offline --locked -p rndr_core --test all split::
 cargo run -p rndr_ui --example split_gallery
 ```

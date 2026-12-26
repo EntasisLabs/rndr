@@ -2,7 +2,7 @@
 //! Paragraphs are unique. No timing threshold.
 //!
 //! ```text
-//! cargo test -p rndr_core --release --test markdown_virtual_cost -- --ignored --nocapture
+//! cargo test -p rndr_core --release --test all -- markdown_virtual_cost:: --ignored --nocapture
 //! ```
 use std::time::Instant;
 

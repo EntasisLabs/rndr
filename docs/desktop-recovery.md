@@ -40,7 +40,7 @@ Verified locally on macOS. Generated logs and captures live under ignored
   including queued Unicode + Tab + save, cancel/discard undo isolation,
   persistence, invalid drafts, async cancellation/retry/stale completion,
   structural scrolling/accessibility and static-text paint.
-- `cargo test -p rndr_core --test field_form_chronology --locked --offline`:
+- `cargo test -p rndr_core --test all field_form_chronology:: --locked --offline`:
   **4 tests passed**, covering text/publication before blur, existing-history
   undo/redo, readonly discard, and legacy/rich IME preedit/commit with Tab.
 
@@ -50,7 +50,7 @@ Additional checks:
   desktop targets, and the new core regression target:
   `cargo clippy -p rndr_core -p rndr_ui --lib --locked --offline -- -D warnings`,
   `cargo clippy -p rndr_app -p desktop --all-targets --locked --offline -- -D warnings`,
-  and `cargo clippy -p rndr_core --test field_form_chronology --locked --offline -- -D warnings`.
+  and `cargo clippy -p rndr_core --test all --locked --offline -- -D warnings`.
 - `python3 scripts/check-desktop-packaging.py`: **2 tests passed**, using mocked
   build/platform tools. This tests artifact selection/control flow, not native
   packaging or release acceptance. CI runs this portable check on Linux.

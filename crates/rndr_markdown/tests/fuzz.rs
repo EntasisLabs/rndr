@@ -5,7 +5,7 @@
 //!
 //! ```text
 //! RNDR_FUZZ_SEED=1 RNDR_FUZZ_FRAMES=20000 \
-//!   cargo test -p rndr_markdown --test fuzz -- --ignored fuzz_soak --exact
+//!   cargo test -p rndr_markdown --test all -- --ignored fuzz::fuzz_soak --exact
 //! ```
 
 use rndr_markdown::{apply_text, apply_view, parse, Command, Green, Session};

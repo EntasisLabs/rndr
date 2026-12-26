@@ -1,5 +1,5 @@
 //! Independent F5 review reproductions; desired safety assertions, no production edits.
-mod f5_support;
+use crate::f5_support;
 #[path = "../../rndr_render/src/close.rs"]
 mod runner;
 use f5_support::*;

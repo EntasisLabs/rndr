@@ -162,8 +162,8 @@ source scripts/data-gallery-env.sh
 export CARGO_BUILD_JOBS=1
 cargo run --offline --locked -p rndr --example markdown_gallery --features observe
 # Optional -- --dark --narrow; --complete starts with the whole streamed tail.
-cargo test --offline --locked -p rndr_ui --test markdown_slots --test markdown_gallery
-cargo test --offline --locked -p rndr_core --test markdown --test pane --test text_engine
+cargo test --offline --locked -p rndr_ui --test all -- markdown_slots:: markdown_gallery:: 
+cargo test --offline --locked -p rndr_core --test all -- markdown:: pane:: text_engine:: 
 cargo test --offline --locked -p rndr_render --features observe --lib capture::tests
 ```
 

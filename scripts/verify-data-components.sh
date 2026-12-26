@@ -39,7 +39,7 @@ run formatting rustfmt --edition 2021 --config skip_children=true --check \
     crates/rndr_ui/examples/support/data_gallery.rs \
     crates/rndr/examples/data_gallery.rs
 run core-paint-ui cargo test --offline --locked -p rndr_core -p rndr_paint -p rndr_ui
-run collection-metrics cargo test --offline --locked -p rndr_ui --test collections -- --nocapture
+run collection-metrics cargo test --offline --locked -p rndr_ui --test all -- collections:: --nocapture
 run native-observe cargo test --offline --locked -p rndr_render --lib --features observe
 run fallback-renderer cargo test --offline --locked -p rndr_render --lib --no-default-features
 run facade cargo test --offline --locked -p rndr --lib --features observe

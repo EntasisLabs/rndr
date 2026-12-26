@@ -30,9 +30,9 @@ run() {
     fi
 }
 run ui cargo test --offline --locked -p rndr_ui --tests
-run core cargo test --offline --locked -p rndr_core --test markdown --test layout --test text_engine --test editor --test editor_navigation --test editor_drag --test a1_interaction --test pane
+run core cargo test --offline --locked -p rndr_core --test all -- markdown:: layout:: text_engine:: editor:: editor_navigation:: editor_drag:: a1_interaction:: pane:: 
 run parser cargo test --offline --locked -p rndr_core --lib markdown
-run highlight cargo test --offline --locked -p rndr_core --features highlight --test markdown
+run highlight cargo test --offline --locked -p rndr_core --features highlight --test all markdown::
 run paint cargo test --offline --locked -p rndr_paint --tests
 run capture cargo test --offline --locked -p rndr_render --features observe --lib capture::tests
 run gallery cargo build --offline --locked -p rndr --example markdown_gallery --features observe
