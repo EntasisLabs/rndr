@@ -1340,6 +1340,7 @@ pub(crate) fn step(world: &mut World) {
             .get::<Transform>(entity)
             .map_or(Transform::IDENTITY.origin, |t| t.origin);
         let anchor = CropAnchor::of(world, entity);
+        let was_composited = crate::compose::composited(world, entity);
         let Some(motion) = world.get_mut::<Motion>(entity) else {
             continue;
         };
@@ -1451,13 +1452,10 @@ pub(crate) fn step(world: &mut World) {
             rotate: values[ROTATE],
             origin,
         };
-        let was_identity = world
-            .get::<Transform>(entity)
-            .is_none_or(|t| t.is_identity());
-        if was_identity != transform.is_identity() {
+        world.insert(entity, transform);
+        if was_composited != crate::compose::composited(world, entity) {
             reclipped.push(entity);
         }
-        world.insert(entity, transform);
     }
     for (entity, prop, color) in colors {
         match prop {
@@ -1478,7 +1476,8 @@ pub(crate) fn step(world: &mut World) {
         world.insert(entity, Corners(radii));
     }
     // Layout placed this frame's clips under the previous transform. A
-    // group that starts or stops transforming clips differently below it.
+    // group that starts or stops transforming or turning clips differently
+    // below it.
     for entity in reclipped {
         crate::layout::reclip(world, entity);
     }
