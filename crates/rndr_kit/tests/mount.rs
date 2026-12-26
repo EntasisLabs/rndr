@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use rndr_core::{
     children_of, try_activate, Caret, Entity, Focus, Input, KeyEvent, Label, Layout, Modifiers,
-    NamedKey, Platform, Sim, Size, Viewport, World,
+    NamedKey, Platform, Rect, Sim, Size, Viewport, World,
 };
 use rndr_kit::{entity, mount, problems, screen, update, view, Cx, UiConsumer, View};
 
@@ -187,6 +187,9 @@ fn rows_keep_their_entities_and_removed_ones_fade_out() {
     assert!(todos(&mut sim).items[1].2, "checked through handle");
     assert_eq!(at(&mut sim, "items/2"), eggs);
 
+    let milk = at(&mut sim, "items/1");
+    let milk_was = sim.world().get::<Rect>(milk).unwrap().y;
+    let eggs_was = sim.world().get::<Rect>(eggs).unwrap().y;
     press(&mut sim, "items/1/remove");
     let milk_gone = entity::<Todos>(sim.world(), "items/1").is_none();
     assert!(milk_gone);
@@ -208,6 +211,21 @@ fn rows_keep_their_entities_and_removed_ones_fade_out() {
     try_activate(sim.world(), remove);
     frame(&mut sim);
     assert_eq!(todos(&mut sim).items.len(), 2);
+
+    // The rows after it take its place at once; it fades where it was.
+    frame(&mut sim);
+    let world = sim.world();
+    assert!(eggs_was > milk_was);
+    assert_eq!(
+        world.get::<Rect>(eggs).unwrap().y,
+        milk_was,
+        "Eggs moved up"
+    );
+    assert_eq!(
+        world.get::<Rect>(leaving).unwrap().y,
+        milk_was,
+        "Milk stays put"
+    );
 
     for _ in 0..40 {
         frame(&mut sim);

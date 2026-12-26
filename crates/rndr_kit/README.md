@@ -488,8 +488,9 @@ impl UiConsumer for Mail {
 - A page's paths are under its key: `pages/inbox/open`, and the back button is
   `back`. A covered page has no paths, so it can't be pressed or focused, and
   `--tree` shows it as `covered`.
-- A page that is pushed fades in. A page that is popped goes at once, so the
-  page under it doesn't wait for a fade to take its place.
+- A pushed page slides in from the trailing edge. A popped page slides away
+  over the page under it, which is back in place at once and comes forward
+  from just behind. The page sliding away takes no clicks.
 - Each page's key names it: a new key is a new page, mounted fresh.
 
 ## Accordions
@@ -1403,8 +1404,6 @@ path. `rndr_kit::problems::<Screen>(world)` lists them, and `--tree` and
 - Checked headlessly and by CI on Linux, macOS and Windows. Native interaction
   by hand, IME composition, screen readers, the macOS shortcut glyphs and the
   OS clipboard round trip have not been checked on real machines.
-- `Pages` slides nothing: a pushed page fades in, and a popped one goes at
-  once.
-- A node that leaves fades out in place, so what is below it moves up when the
-  fade ends.
-- `Menu` draws no arrow: the `▾` glyph is missing from the default font.
+- A keyed row that leaves fades out where it was, lifted out of the list so the
+  rows after it glide into its place. Any other node that leaves fades in
+  place, and what is below it moves up when the fade ends.

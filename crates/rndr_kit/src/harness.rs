@@ -390,7 +390,16 @@ where
             .get::<rndr_core::Rect>(target)
             .copied()
             .unwrap_or_default();
-        let at = [rect.x + rect.w / 2.0, rect.y + rect.h / 2.0];
+        // Where it is drawn: a row gliding into place is hit where it is on
+        // its way, not where it will end up.
+        let mut at = [rect.x + rect.w / 2.0, rect.y + rect.h / 2.0];
+        if let Some(t) = self.app.world().get::<rndr_core::Transform>(target) {
+            let m = t.matrix(rect);
+            at = [
+                m[0] * at[0] + m[2] * at[1] + m[4],
+                m[1] * at[0] + m[3] * at[1] + m[5],
+            ];
+        }
         let set = |ui: &mut Self, pressed: bool, down: bool, released: bool| {
             if let Some(input) = ui.app.world_mut().resource_mut::<Input>() {
                 let pointer = &mut input.pointer;

@@ -70,6 +70,10 @@ pub(crate) use palette::{give_back as palette_closed, open as open_palette, Pale
 const EXIT: Transition = Transition::fade();
 /// How a node added after the first mount arrives.
 const ENTER: Transition = Transition::fade();
+/// How a pushed page arrives, and a popped one leaves.
+const PUSH: Transition = Transition::slide(48.0, 0.0);
+/// How the page under a popped one comes back.
+const REVEAL: Transition = Transition::slide(-16.0, 0.0);
 /// How rows glide when their neighbours come and go.
 const GLIDE: Anim = Anim::new(Curve::tween(0.2, Easing::EaseInOut));
 /// Ids handed to `rndr_ui`, kept away from small numbers an app might use.
@@ -1053,7 +1057,10 @@ impl<A: Clone + 'static> Tree<A> {
         if menu.label.trim().is_empty() || entries.is_empty() {
             return Err(UiError::InvalidProps);
         }
-        let mut props = ButtonProps::new(menu.label, HostIntent::Command(id.0));
+        // A chevron says it opens a menu; it is drawn, not announced.
+        let shown = format!("{}  {}", menu.label, rndr_core::Icon::ChevronDown.scalar());
+        let mut props = ButtonProps::new(shown, HostIntent::Command(id.0));
+        props.name = Some(menu.label);
         props.enabled = menu.enabled;
         if menu.quiet {
             props.variant = rndr_ui::controls::ButtonVariant::Quiet;
@@ -2086,9 +2093,11 @@ impl<A: Clone + 'static> Tree<A> {
             list.push((key, View::new(Element::Column(page.stack))));
         }
 
-        // A page that was popped goes at once: fading out where it was would
-        // push the page under it down until it had gone.
+        // A popped page slides away over the one under it, lifted out of the
+        // flow so that page takes its place at once. Pages popped from under
+        // it go at once.
         let keep: HashSet<&Key> = list.iter().map(|(key, _)| key).collect();
+        let mut popped = false;
         // So does the back button when there is nowhere left to go back to.
         if back.is_none() {
             if let Some(at) = slots.iter().position(|(slot, _)| *slot == "back") {
@@ -2099,9 +2108,15 @@ impl<A: Clone + 'static> Tree<A> {
         }
         for (slot, held) in slots.iter_mut() {
             if let (true, Slot::Rows(rows)) = (*slot == name, held) {
+                let top = rows.last().map(|(_, page)| page.entity);
                 for (_, gone) in rows.extract_if(.., |(key, _)| !keep.contains(key)) {
                     self.covered.remove(&gone.entity);
-                    drop_now(world, gone);
+                    if Some(gone.entity) == top {
+                        popped = true;
+                        slide_away(world, gone);
+                    } else {
+                        drop_now(world, gone);
+                    }
                 }
             }
         }
@@ -2134,11 +2149,28 @@ impl<A: Clone + 'static> Tree<A> {
             name,
             content: Content::Rows(crate::tree::Rows { list }),
         });
+        let before: HashSet<Entity> = slots
+            .iter()
+            .filter(|(slot, _)| *slot == name)
+            .flat_map(|(_, held)| match held {
+                Slot::Rows(rows) => rows.iter().map(|(_, page)| page.entity).collect(),
+                Slot::One(page) => vec![page.entity],
+            })
+            .collect();
         let entity = self.stack(world, parent, old, Kind::Pages, (style, slots), stack, path)?;
 
         let Some((_, Slot::Rows(shown))) = slots.iter().find(|(slot, _)| *slot == name) else {
             return Ok(entity);
         };
+        if let Some((_, top)) = shown.last() {
+            if !before.contains(&top.entity) && !before.is_empty() {
+                // Pushed: it comes in from the trailing edge.
+                motion::enter(world, top.entity, PUSH);
+            } else if popped {
+                // Back: the page under comes forward from just behind.
+                motion::enter(world, top.entity, REVEAL);
+            }
+        }
         let focus = world.resource::<rndr_core::Focus>().and_then(|f| f.entity);
         let last = shown.len().saturating_sub(1);
         // A covered page has no paths: it can't be pressed, typed into or
@@ -2646,8 +2678,91 @@ fn retire(world: &mut World, node: Node) {
     if world.is_alive(node.entity) {
         // Out of the tab order and the accessibility tree while it leaves.
         world.remove::<Focusable>(node.entity);
+        if world.get::<LayoutMotion>(node.entity).is_some() {
+            lift(world, node.entity);
+        }
         motion::exit(world, node.entity, EXIT);
     }
+}
+
+/// Take a leaving row out of the flow where it is drawn, so the rows after it
+/// glide into its place while it fades over them. Pointers pass through it.
+fn lift(world: &mut World, entity: Entity) {
+    let Some(parent) = world.get::<rndr_core::Parent>(entity).map(|p| p.entity) else {
+        return;
+    };
+    let (Some(r), Some(p)) = (
+        world.get::<rndr_core::Rect>(entity).copied(),
+        world.get::<rndr_core::Rect>(parent).copied(),
+    ) else {
+        return;
+    };
+    world.insert(
+        entity,
+        rndr_core::Absolute {
+            left: Some(r.x - p.x),
+            top: Some(r.y - p.y),
+            ..rndr_core::Absolute::default()
+        },
+    );
+    world.remove::<LayoutMotion>(entity);
+    // Clicks reach what moved in under it, not the ghost on top.
+    world.insert(entity, rndr_core::IgnorePointer);
+    if let Some(layout) = world.get_mut::<Layout>(entity) {
+        layout.width = Size::Px(r.w);
+        layout.height = Size::Px(r.h);
+    }
+}
+
+/// Slide a popped page out over the page under it, then let core despawn it.
+/// Anything floating outside it (dialogs, palette popups) goes at once.
+fn slide_away(world: &mut World, node: Node) {
+    for_palettes(&node, &mut |entity| drop_palette(world, entity));
+    let mut stack: Vec<&Node> = node
+        .slots
+        .iter()
+        .flat_map(|(_, slot)| slot_nodes(slot))
+        .collect();
+    while let Some(inner) = stack.pop() {
+        if inner.kind == Kind::Dialog {
+            let _ = OverlayHandle { root: inner.entity }.destroy(world);
+        }
+        if inner.kind == Kind::HoverCard {
+            display::drop_card(world, inner.entity);
+        }
+        stack.extend(inner.slots.iter().flat_map(|(_, slot)| slot_nodes(slot)));
+    }
+    if !world.is_alive(node.entity) {
+        return;
+    }
+    if world.has::<rndr_core::Hidden>(node.entity)
+        || world.get::<rndr_core::Rect>(node.entity).is_none()
+    {
+        rndr_core::despawn(world, node.entity);
+        return;
+    }
+    world.remove::<Focusable>(node.entity);
+    if is_within_focus(world, node.entity) {
+        rndr_core::release_focus(world);
+    }
+    lift(world, node.entity);
+    motion::exit(world, node.entity, PUSH);
+}
+
+/// The nodes directly in `slot`.
+fn slot_nodes(slot: &Slot) -> Vec<&Node> {
+    match slot {
+        Slot::One(n) => vec![n],
+        Slot::Rows(rows) => rows.iter().map(|(_, n)| n).collect(),
+    }
+}
+
+/// Whether focus is in `entity`'s subtree.
+fn is_within_focus(world: &World, entity: Entity) -> bool {
+    world
+        .resource::<rndr_core::Focus>()
+        .and_then(|f| f.entity)
+        .is_some_and(|f| is_within(world, f, entity))
 }
 
 /// Take `node` off screen now, without fading, with any dialog in it.
