@@ -2248,7 +2248,11 @@ impl<A: Clone + 'static> Tree<A> {
         };
         if let Some((_, top)) = shown.last() {
             if !before.contains(&top.entity) && !before.is_empty() {
-                // Pushed: it comes in over the page it covers.
+                // Pushed: it comes in over the page it covers. A turning
+                // page keeps inside the stack's room.
+                if matches!(transition, PageTransition::Flip | PageTransition::Fold) {
+                    world.insert(top.entity, flip::Fit);
+                }
                 motion::enter(world, top.entity, page_transition(transition).0);
             } else if popped {
                 // Back: the page under comes back from just behind it.
@@ -2847,6 +2851,9 @@ fn slide_away(world: &mut World, node: Node, transition: PageTransition) {
         rndr_core::release_focus(world);
     }
     lift(world, node.entity);
+    if matches!(transition, PageTransition::Flip | PageTransition::Fold) {
+        world.insert(node.entity, flip::Fit);
+    }
     motion::exit(world, node.entity, page_transition(transition).1);
 }
 

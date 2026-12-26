@@ -24,15 +24,19 @@ use crate::tree::Content;
 
 /// A card turning over.
 const TURN: Anim = Anim::new(Curve::tween(0.5, Easing::EaseInOut));
-/// A split-flap card's top half folding down to the split.
-const FOLD: f32 = 0.11;
-/// Its new bottom half landing, once the top is down.
-const LAND: f32 = 0.11;
+/// A split-flap card's top half folding down to the split: long enough to
+/// see it swing about the hinge.
+const FOLD: f32 = 0.2;
+/// Its new bottom half landing over the old one.
+const LAND: f32 = 0.2;
+/// How far into the fold the land starts, so the two overlap as on a real
+/// board.
+const LAND_AFTER: f32 = 0.12;
 /// Between one character and the next when a card rolls through them. A
 /// little under a whole flip, so a rolling card is always moving.
-const STEP: f64 = 0.15;
-/// Between neighbouring cards starting, left first.
-const STAGGER: f64 = 0.035;
+const STEP: f64 = 0.26;
+/// Between neighbouring changed cards starting, left first.
+const STAGGER: f64 = 0.05;
 
 /// A sheet that turns: hidden while it faces away.
 #[derive(Clone, Copy, Debug)]
@@ -50,6 +54,7 @@ impl Component for Flip {}
 /// Hide each turning sheet that faces away, and show it again when it
 /// turns back. Focus in a sheet that turns away is let go.
 pub(crate) fn turn_sheets(world: &mut World) {
+    fit_turns(world);
     for entity in world.entities_with::<Sheet>() {
         let shows = world
             .get::<Perspective>(entity)
@@ -62,6 +67,67 @@ pub(crate) fn turn_sheets(world: &mut World) {
                 rndr_core::release_focus(world);
             }
             world.insert(entity, Hidden);
+        }
+    }
+}
+
+/// A turning entity that must never draw past its own layout rect: each
+/// frame it is scaled about its middle just enough that its turned
+/// corners stay inside. A parent's clip would otherwise cut the near edge,
+/// which grows as it comes toward the viewer.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Fit;
+impl Component for Fit {}
+
+/// The scale about its middle that keeps `rect`, turned by `turn`, inside
+/// `rect`: `1.0` when it already fits. A corner at or behind the viewer
+/// cannot be placed, so nothing is drawn there to fit.
+pub(super) fn fit_scale(rect: rndr_core::Rect, turn: &Perspective) -> f32 {
+    if turn.is_identity() || rect.w <= 0.0 || rect.h <= 0.0 {
+        return 1.0;
+    }
+    let h = turn.homography(rect);
+    let (cx, cy) = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
+    let (mut dx, mut dy) = (0.0_f32, 0.0_f32);
+    for corner in [
+        [rect.x, rect.y],
+        [rect.x + rect.w, rect.y],
+        [rect.x, rect.y + rect.h],
+        [rect.x + rect.w, rect.y + rect.h],
+    ] {
+        let Some([x, y]) = rndr_core::homography::project(h, corner) else {
+            continue;
+        };
+        dx = dx.max((x - cx).abs());
+        dy = dy.max((y - cy).abs());
+    }
+    let fit = |half: f32, reach: f32| if reach > half { half / reach } else { 1.0 };
+    fit(rect.w / 2.0, dx).min(fit(rect.h / 2.0, dy))
+}
+
+/// Scale each [`Fit`] entity for the turn it is drawn at this frame.
+fn fit_turns(world: &mut World) {
+    for entity in world.entities_with::<Fit>() {
+        // A face hidden while it faced away has no rect of its own yet as
+        // it comes round; it has its card's.
+        let rect = world.get::<rndr_core::Rect>(entity).copied().or_else(|| {
+            let parent = world.get::<rndr_core::Parent>(entity)?.entity;
+            world.get::<rndr_core::Rect>(parent).copied()
+        });
+        let (Some(rect), Some(mut turn)) = (rect, world.get::<Perspective>(entity).copied()) else {
+            continue;
+        };
+        // The turn as motion presents it this frame, not as last drawn.
+        if let Some(x) = motion::value(world, entity, Prop::RotateX) {
+            turn.rotate_x = x;
+        }
+        if let Some(y) = motion::value(world, entity, Prop::RotateY) {
+            turn.rotate_y = y;
+        }
+        let scale = fit_scale(rect, &turn);
+        let now = motion::value(world, entity, Prop::Scale).unwrap_or(1.0);
+        if (now - scale).abs() > 1.0e-4 {
+            motion::set(world, entity, Prop::Scale, scale);
         }
     }
 }
@@ -181,6 +247,7 @@ impl<A: Clone + 'static> Tree<A> {
             if !turn && (fresh || changed) {
                 place_sheet(world, face_entity, axis, rest(face, flipped), [0.5, 0.5]);
             }
+            world.insert(face_entity, Fit);
             if shown {
                 world.remove::<IgnorePointer>(face_entity);
             } else {
@@ -476,7 +543,7 @@ impl Cell {
             [0.5, 0.0],
         );
         let fold = Anim::new(Curve::tween(FOLD, Easing::EaseIn));
-        let land = Anim::new(Curve::tween(LAND, Easing::EaseOut)).delay(FOLD);
+        let land = Anim::new(Curve::tween(LAND, Easing::EaseOut)).delay(LAND_AFTER);
         motion::animate(world, self.fold.root, Prop::RotateX, -FRAC_PI_2, fold);
         motion::animate(world, self.land.root, Prop::RotateX, 0.0, land);
     }
@@ -513,5 +580,74 @@ pub(crate) fn turn_flaps(world: &mut World) {
             }
         }
         world.insert(entity, board);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{fit_scale, Perspective};
+    use rndr_core::{homography::project, Rect, Transform};
+
+    /// Every corner of `rect` turned by `turn`, then scaled by the fit,
+    /// lands inside `rect`, at every angle from flat to a half turn, about
+    /// either axis and from the middle or an edge.
+    #[test]
+    fn a_fitted_turn_stays_inside_its_rect_at_every_angle() {
+        let rects = [
+            Rect {
+                x: 16.0,
+                y: 164.0,
+                w: 608.0,
+                h: 136.0,
+            },
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                w: 120.0,
+                h: 480.0,
+            },
+            Rect {
+                x: 10.0,
+                y: 20.0,
+                w: 24.0,
+                h: 17.0,
+            },
+        ];
+        for rect in rects {
+            for origin in [[0.5, 0.5], [0.0, 0.5], [0.5, 1.0]] {
+                for step in 0..=64 {
+                    let angle = std::f32::consts::PI * step as f32 / 64.0;
+                    for turn in [Perspective::rotate_x(angle), Perspective::rotate_y(angle)] {
+                        let turn = turn.with_origin(origin[0], origin[1]);
+                        let s = fit_scale(rect, &turn);
+                        assert!(s > 0.0 && s <= 1.0, "{s}");
+                        let m = Transform {
+                            scale: [s, s],
+                            ..Transform::IDENTITY
+                        }
+                        .matrix(rect);
+                        let h = turn.homography(rect);
+                        for corner in [
+                            [rect.x, rect.y],
+                            [rect.x + rect.w, rect.y],
+                            [rect.x, rect.y + rect.h],
+                            [rect.x + rect.w, rect.y + rect.h],
+                        ] {
+                            let Some([x, y]) = project(h, corner) else {
+                                continue;
+                            };
+                            let (x, y) = (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]);
+                            let ok = x >= rect.x - 1e-2
+                                && x <= rect.x + rect.w + 1e-2
+                                && y >= rect.y - 1e-2
+                                && y <= rect.y + rect.h + 1e-2;
+                            assert!(ok, "{rect:?} {turn:?}: ({x}, {y})");
+                        }
+                    }
+                }
+            }
+        }
+        // Flat, nothing is scaled.
+        assert_eq!(fit_scale(rects[0], &Perspective::FLAT), 1.0);
     }
 }

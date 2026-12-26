@@ -374,7 +374,7 @@ fn cards_start_one_after_another_from_the_left() {
     ui.wait(16);
     let world = ui.app().world();
     assert_eq!(tops(world), "1000", "only the first has started");
-    ui.wait(150);
+    ui.wait(250);
     assert_eq!(tops(ui.app().world()), "1111");
 }
 
@@ -648,10 +648,21 @@ fn mid_turn_a_control_on_the_near_face_is_pressed_where_it_is_drawn() {
     let button = *world
         .get::<rndr_core::Rect>(at::<Quiz>(world, "card/back/next"))
         .unwrap();
+    // Turned by the face's Perspective, then scaled by its Transform to
+    // stay inside the card, as paint draws it.
     let h = turn(world, back).homography(face);
+    let m = world
+        .get::<rndr_core::Transform>(back)
+        .copied()
+        .unwrap_or_default()
+        .matrix(face);
+    let draw = |p: [f32; 2]| {
+        let [x, y] = rndr_core::homography::project(h, p).unwrap();
+        [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]]
+    };
     let mid = [button.x + button.w / 2.0, button.y + button.h / 2.0];
-    let drawn = rndr_core::homography::project(h, mid).unwrap();
-    let left = rndr_core::homography::project(h, [button.x, mid[1]]).unwrap();
+    let drawn = draw(mid);
+    let left = draw([button.x, mid[1]]);
     // The turn has moved the button: its left edge is drawn well inside
     // where it is laid out.
     assert!(left[0] > button.x + 6.0, "{left:?} vs {button:?}");
@@ -662,4 +673,96 @@ fn mid_turn_a_control_on_the_near_face_is_pressed_where_it_is_drawn() {
     // Where it is drawn presses it.
     click_at(&mut ui, drawn);
     assert_eq!(ui.screen().heard, ["next"]);
+}
+
+/// Where `entity`'s layout corners are drawn: turned by its `Perspective`,
+/// then moved by its `Transform`, as paint draws it.
+fn drawn_corners(world: &World, entity: Entity) -> Vec<[f32; 2]> {
+    let rect = *world.get::<rndr_core::Rect>(entity).unwrap();
+    let h = world
+        .get::<Perspective>(entity)
+        .copied()
+        .unwrap_or_default()
+        .homography(rect);
+    let m = world
+        .get::<rndr_core::Transform>(entity)
+        .copied()
+        .unwrap_or_default()
+        .matrix(rect);
+    [
+        [rect.x, rect.y],
+        [rect.x + rect.w, rect.y],
+        [rect.x, rect.y + rect.h],
+        [rect.x + rect.w, rect.y + rect.h],
+    ]
+    .into_iter()
+    .filter_map(|p| rndr_core::homography::project(h, p))
+    .map(|[x, y]| [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]])
+    .collect()
+}
+
+fn inside(rect: rndr_core::Rect, p: [f32; 2]) -> bool {
+    let slack = 0.5;
+    p[0] >= rect.x - slack
+        && p[0] <= rect.x + rect.w + slack
+        && p[1] >= rect.y - slack
+        && p[1] <= rect.y + rect.h + slack
+}
+
+#[test]
+fn a_turning_card_never_draws_past_its_own_rect() {
+    for vertical in [false, true] {
+        let mut ui = quiz(false, false);
+        change(&mut ui, |quiz| quiz.vertical = vertical);
+        ui.frame();
+        ui.press("turn").unwrap();
+        let mut turned = 0;
+        for _ in 0..45 {
+            ui.frame();
+            let world = ui.app().world();
+            let card = *world
+                .get::<rndr_core::Rect>(at::<Quiz>(world, "card"))
+                .unwrap();
+            let (front, back) = faces(world);
+            for face in [front, back] {
+                if world.has::<Hidden>(face) {
+                    continue;
+                }
+                let p = turn(world, face);
+                if !p.is_identity() {
+                    turned += 1;
+                }
+                for corner in drawn_corners(world, face) {
+                    assert!(inside(card, corner), "{corner:?} outside {card:?} at {p:?}");
+                }
+            }
+        }
+        assert!(turned > 10, "it turned in view: {turned}");
+    }
+}
+
+#[test]
+fn a_flipping_page_stays_inside_the_stack() {
+    for transition in [PageTransition::Flip, PageTransition::Fold] {
+        let mut ui = stack(transition, false);
+        ui.frame();
+        ui.press("pages/1/more").unwrap();
+        let mut seen = 0;
+        for _ in 0..40 {
+            ui.frame();
+            let world = ui.app().world();
+            let page = at::<Stack>(world, "pages/2");
+            let room = *world.get::<rndr_core::Rect>(page).unwrap();
+            if !turn(world, page).is_identity() {
+                seen += 1;
+            }
+            for corner in drawn_corners(world, page) {
+                assert!(
+                    inside(room, corner),
+                    "{transition:?}: {corner:?} outside {room:?}"
+                );
+            }
+        }
+        assert!(seen > 5, "{transition:?} turned: {seen}");
+    }
 }
