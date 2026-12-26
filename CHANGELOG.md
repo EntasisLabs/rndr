@@ -5,6 +5,8 @@
 - `NextPaint` hands the next painted frame to a callback once, before Render systems run, so an application can draw its own window again at another size for a screenshot.
 - Accessibility relations (controls, labelled by, described by, active descendant) name only nodes in the same published tree. One that pointed at a hidden, unmarked or folded entity named a node the platform never received.
 
+- `filter::Wipe` draws. Paint adds a mask pass to the node's group after its `Filters` and `Dissolve` while `amount` is above 0, draws nothing of the node at 1, and fades the node's glass as a dissolve does. Linear, blinds, barn, iris, clock and checker patterns are measured in points from the node's layout rect, so they stay crisp at any scale and move with the node's `Transform`, with an antialiased edge `softness` points wide. `filter::wipe_wire` encodes it as filter mode 9.
+
 ## 0.9.1
 
 Compatible with 0.9.0. The twenty published crates use version 0.9.1 and still require Rust 1.95. Everything since 0.9.0 is additive, plus a bound relaxation on single-threaded wasm. Native `GpuEffect` still requires `Send` and does not require `Sync`. The upload order is unchanged. This tree does not upload.

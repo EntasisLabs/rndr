@@ -329,6 +329,40 @@ pub fn dissolve_wire(amount: f32) -> (u32, [f32; 8]) {
     )
 }
 
+/// Wire data for a wipe pass: mode 9, `[pattern, amount, softness, p0, p1]`.
+///
+/// Patterns: `0` [`WipePattern::Linear`] (`p0` angle), `1`
+/// [`WipePattern::Blinds`] (`p0` count, `p1` angle), `2`
+/// [`WipePattern::Barn`] (`p0` `1.0` when vertical), `3`
+/// [`WipePattern::Iris`], `4` [`WipePattern::Clock`] and `5`
+/// [`WipePattern::Checker`] (`p0` cells). `amount` is clamped to
+/// `0.0..=1.0`, softness to `0.0..=256.0` points, counts to `1..=256` and
+/// non-finite values fall back to their lowest.
+pub fn wipe_wire(wipe: &Wipe) -> (u32, [f32; 8]) {
+    let angle = |a: f32| if a.is_finite() { a } else { 0.0 };
+    let (pattern, p0, p1) = match wipe.pattern {
+        WipePattern::Linear { angle: a } => (0.0, angle(a), 0.0),
+        WipePattern::Blinds { count, angle: a } => (1.0, count.clamp(1, 256) as f32, angle(a)),
+        WipePattern::Barn { vertical } => (2.0, if vertical { 1.0 } else { 0.0 }, 0.0),
+        WipePattern::Iris => (3.0, 0.0, 0.0),
+        WipePattern::Clock => (4.0, 0.0, 0.0),
+        WipePattern::Checker { cells } => (5.0, cells.clamp(1, 256) as f32, 0.0),
+    };
+    (
+        9,
+        [
+            pattern,
+            bounded(wipe.amount, 0.0, 1.0),
+            bounded(wipe.softness, 0.0, 256.0),
+            p0,
+            p1,
+            0.0,
+            0.0,
+            0.0,
+        ],
+    )
+}
+
 /// Some shown node has a filter that animates on its own.
 pub(crate) fn animating(world: &World) -> bool {
     if crate::motion::reduced_motion(world) {
@@ -376,5 +410,33 @@ mod tests {
         let list = Filters::new((0..20).map(|i| Filter::pixelate(i as f32 + 1.0)));
         assert_eq!(list.0.len(), MAX_FILTERS);
         assert_eq!(list.0[0], Filter::pixelate(1.0));
+    }
+
+    #[test]
+    fn wipe_wire_encodes_pattern_amount_softness_and_parameters() {
+        let blinds = Wipe {
+            pattern: WipePattern::Blinds {
+                count: 0,
+                angle: 1.5,
+            },
+            amount: 2.0,
+            softness: 4.0,
+        };
+        assert_eq!(
+            wipe_wire(&blinds),
+            (9, [1.0, 1.0, 4.0, 1.0, 1.5, 0.0, 0.0, 0.0])
+        );
+        let barn = Wipe::new(WipePattern::Barn { vertical: true }, -1.0);
+        assert_eq!(wipe_wire(&barn).1[..4], [2.0, 0.0, 1.0, 1.0]);
+        let checker = Wipe {
+            pattern: WipePattern::Checker { cells: 9999 },
+            amount: f32::NAN,
+            softness: f32::INFINITY,
+        };
+        assert_eq!(wipe_wire(&checker).1[..4], [5.0, 0.0, 0.0, 256.0]);
+        let linear = Wipe::new(WipePattern::Linear { angle: f32::NAN }, 0.5);
+        assert_eq!(wipe_wire(&linear).1[..4], [0.0, 0.5, 1.0, 0.0]);
+        assert_eq!(wipe_wire(&Wipe::new(WipePattern::Iris, 0.0)).1[0], 3.0);
+        assert_eq!(wipe_wire(&Wipe::new(WipePattern::Clock, 0.0)).1[0], 4.0);
     }
 }
