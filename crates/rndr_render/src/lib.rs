@@ -84,6 +84,7 @@ mod hotkey;
 mod images;
 mod lifecycle;
 mod native_host;
+mod next_paint;
 /// Opt-in post chain. Reads a stage frame and its linear depth.
 #[cfg(feature = "capture")]
 pub mod post;
@@ -98,6 +99,7 @@ mod shader_effect;
 #[cfg(feature = "capture")]
 pub mod stage;
 pub use native_host::{NativeHost, NativeHostContext};
+pub use next_paint::NextPaint;
 #[cfg(target_os = "macos")]
 mod native_quit;
 mod notify;
@@ -143,8 +145,6 @@ use rndr_core::{
     PointerKind, Pointers, Rect, TextLayout, Viewport, Wake, WindowConfig, WindowEffect, WindowHub,
     WindowKind, MOUSE_ID, PEN_ID, TEXT_ORIGIN_X, TEXT_ORIGIN_Y,
 };
-#[cfg(not(feature = "observe"))]
-use rndr_paint::frame;
 use rndr_paint::{atlas_r8, ATLAS_H, ATLAS_W};
 use winit::application::ApplicationHandler;
 use winit::cursor::{CursorIcon, CustomCursor, CustomCursorSource};
@@ -1069,7 +1069,7 @@ impl Handler {
         let painted = if live_only {
             rndr_paint::frame_live(&mut self.app)
         } else {
-            frame(&mut self.app)
+            rndr_paint::frame_with_snapshot_frame(&mut self.app, NextPaint::consume).0
         };
         #[cfg(feature = "observe")]
         let begin = |world: &rndr_core::World| {
@@ -1083,7 +1083,10 @@ impl Handler {
         let (painted, observation) = if live_only {
             rndr_paint::frame_live_with_snapshot(&mut self.app, begin)
         } else {
-            rndr_paint::frame_with_snapshot(&mut self.app, begin)
+            rndr_paint::frame_with_snapshot_frame(&mut self.app, |world, frame| {
+                NextPaint::consume(world, frame);
+                begin(world)
+            })
         };
         {
             let board = &mut self.os_clipboard;
