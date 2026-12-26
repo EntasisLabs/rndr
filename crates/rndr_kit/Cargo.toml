@@ -79,5 +79,9 @@ name = "viewer"
 required-features = ["desktop"]
 
 [[example]]
+name = "badges"
+required-features = ["desktop"]
+
+[[example]]
 name = "ticker"
 required-features = ["desktop", "tokio"]

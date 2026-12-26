@@ -15,6 +15,7 @@ use crate::tree::{Content, FromKey, IntoKey, IntoView, Key, Rows, Slot, View};
 
 mod code;
 mod conversation;
+mod display;
 mod drop_zone;
 mod feedback;
 mod inspector;
@@ -27,6 +28,7 @@ mod zoom;
 
 pub use code::{CodeEditor, Diff};
 pub use conversation::{Avatar, Avatars, Conversation, Message};
+pub use display::{Badge, HoverCard, Keybind};
 pub use drop_zone::DropZone;
 pub use feedback::{ProgressRing, RollingNumber, Skeleton};
 pub use inspector::{BoolProperty, ChoiceProperty, Group, Inspector, NumberProperty, TextProperty};
@@ -57,6 +59,9 @@ pub(crate) enum Element<Action> {
     Divider,
     Spacer(Option<f32>),
     Image(Image),
+    Badge(Badge),
+    Keybind(Keybind),
+    HoverCard(HoverCard<Action>),
     List(List<Action>),
     Progress(Progress),
     Spinner(Spinner),
@@ -108,6 +113,7 @@ impl<Action> Element<Action> {
     pub fn slots(&self) -> Option<&[Slot<Action>]> {
         match self {
             Self::Column(s) | Self::Row(s) | Self::Scroll(s) => Some(&s.slots),
+            Self::HoverCard(h) => Some(&h.slots),
             Self::List(l) => Some(&l.slots),
             Self::Tabs(t) => Some(&t.slots),
             Self::Tab(t) => Some(&t.stack.slots),

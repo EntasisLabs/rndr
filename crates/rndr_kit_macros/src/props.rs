@@ -314,6 +314,33 @@ pub const ELEMENTS: &[Element] = &[
         holds: Holds::Any,
     },
     Element {
+        name: "Badge",
+        first: Some("text"),
+        props: &[("tone", Kind::Enum("BadgeTone"))],
+        sends: false,
+        bare: false,
+        infer: false,
+        holds: Holds::Any,
+    },
+    Element {
+        name: "Keybind",
+        first: Some("keys"),
+        props: &[],
+        sends: false,
+        bare: false,
+        infer: false,
+        holds: Holds::Any,
+    },
+    Element {
+        name: "HoverCard",
+        first: None,
+        props: &[("label", Kind::Text), ("width", Kind::Number)],
+        sends: true,
+        bare: false,
+        infer: false,
+        holds: Holds::Any,
+    },
+    Element {
         name: "List",
         first: None,
         props: &[
