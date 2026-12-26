@@ -55,6 +55,10 @@ name = "combo"
 required-features = ["desktop"]
 
 [[example]]
+name = "search"
+required-features = ["desktop"]
+
+[[example]]
 name = "inbox"
 required-features = ["desktop"]
 

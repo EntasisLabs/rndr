@@ -26,6 +26,7 @@ mod inspector;
 mod month;
 mod pickers;
 mod range;
+mod search;
 mod settings;
 mod sidebar;
 mod split;
@@ -49,6 +50,8 @@ pub use month::MonthPicker;
 pub(crate) use pickers::Colors;
 pub use pickers::{ColorPicker, ColorWell, DatePicker};
 pub use range::Range;
+pub(crate) use search::Multi;
+pub use search::{FindBar, MultiSelect, SearchField};
 pub use settings::{IntoKeys, NavigationRow, SettingsRow, SettingsSection, ShortcutRecorder};
 pub(crate) use sidebar::{for_each_item, only_items, SidebarNode};
 pub use sidebar::{Sidebar, SidebarItem, SidebarSection};
@@ -66,6 +69,9 @@ pub(crate) enum Element<Action> {
     Text(Text),
     Button(Button<Action>),
     TextField(TextField<Action>),
+    SearchField(SearchField<Action>),
+    FindBar(FindBar<Action>),
+    MultiSelect(Multi<Action>),
     Checkbox(Checkbox<Action>),
     Scroll(Stack<Action>),
     Switch(Switch<Action>),
@@ -2742,6 +2748,7 @@ pub(crate) fn spoken<Action>(view: &View<Action>) -> String {
             Element::Checkbox(c) => Some(&c.label),
             Element::Switch(s) => Some(&s.label),
             Element::Select(c) => Some(&c.label),
+            Element::MultiSelect(m) => Some(&m.label),
             Element::ComboBox(c) => Some(&c.label),
             Element::Image(i) => i.label.as_ref(),
             Element::Sidebar(s) => Some(&s.title),

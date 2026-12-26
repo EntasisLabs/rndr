@@ -163,6 +163,48 @@ impl<Action> View<Action> {
                 flag(out, "on_submit", f.on_submit.is_some());
                 note(out, f.error.as_deref(), &f.help);
             }
+            Element::SearchField(f) => {
+                put(out, format_args!("SearchField {:?}", f.label));
+                if let Some(value) = &f.value {
+                    put(out, format_args!(" value={value:?}"));
+                }
+                if !f.placeholder.is_empty() {
+                    put(out, format_args!(" placeholder={:?}", f.placeholder));
+                }
+                flag(out, "disabled", !f.enabled);
+                flag(out, "on_change", f.on_change.is_some());
+                flag(out, "on_submit", f.on_submit.is_some());
+            }
+            Element::FindBar(f) => {
+                put(out, format_args!("FindBar {:?}", f.label));
+                if let Some(query) = &f.query {
+                    put(out, format_args!(" query={query:?}"));
+                }
+                if !f.placeholder.is_empty() {
+                    put(out, format_args!(" placeholder={:?}", f.placeholder));
+                }
+                put(out, format_args!(" matches={}", f.matches));
+                if let Some(current) = f.at() {
+                    put(out, format_args!(" current={current}"));
+                }
+                flag(out, "on_change", f.on_change.is_some());
+                flag(out, "on_next", f.on_next.is_some());
+                flag(out, "on_previous", f.on_previous.is_some());
+                flag(out, "on_close", f.on_close.is_some());
+            }
+            Element::MultiSelect(m) => {
+                put(
+                    out,
+                    format_args!("MultiSelect {:?} options={:?}", m.label, m.labels),
+                );
+                let picked: Vec<&String> = (m.labels.iter().zip(&m.selected))
+                    .filter_map(|(label, on)| on.then_some(label))
+                    .collect();
+                put(out, format_args!(" selected={picked:?}"));
+                flag(out, "disabled", !m.enabled);
+                flag(out, "on_change", m.on_change.is_some());
+                note(out, m.note.error.as_deref(), &m.note.help);
+            }
             Element::Checkbox(c) => {
                 put(out, format_args!("Checkbox {:?}", c.label));
                 flag(out, "checked", c.checked);
