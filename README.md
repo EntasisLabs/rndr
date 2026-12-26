@@ -245,6 +245,7 @@ available, but observation still requires an explicit application-session opt-in
 | Declarative accordion of questions, one open at a time | `cargo run -p rndr_kit --example faq` |
 | Declarative image viewer with zoom and pan | `cargo run -p rndr_kit --example viewer` |
 | Declarative team list with status badges, hover cards and shortcut chips | `cargo run -p rndr_kit --example badges` |
+| Declarative preferences: settings sections, a row that pushes a page, shortcut recorders | `cargo run -p rndr_kit --example preferences` |
 | Checkboxes and selection popups | `cargo run -p rndr --example selection_gallery --features observe` |
 | Context, popup and app menus | `cargo run -p rndr --example menus` |
 | Tables and property inspection | `cargo run -p rndr --example data_gallery --features observe` |

@@ -87,6 +87,7 @@ impl<Action> View<Action> {
         match &self.find(path)?.element {
             Element::Button(b) if b.enabled => b.on_press.clone(),
             Element::MenuItem(i) if i.enabled && self.opens(path) => i.on_pick.clone(),
+            Element::NavigationRow(n) if n.enabled => n.on_press.clone(),
             Element::SidebarItem(_) => {
                 let (bar, row) = self.sidebar_above(path)?;
                 pick_row(bar, |at, _| at == row)
