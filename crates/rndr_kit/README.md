@@ -90,6 +90,7 @@ workspace, but not part of the release set.
 ```sh
 cargo run -p rndr_kit --example todo       # text field, list, dialog, toast with undo
 cargo run -p rndr_kit --example settings   # switches, slider, select, radios, progress, image
+cargo run -p rndr_kit --example preferences  # settings sections, a row that pushes a page, shortcut recorders
 cargo run -p rndr_kit --example combo      # fields that filter a list as you type, in a form
 cargo run -p rndr_kit --example inbox      # 10,000 streamed rows, menus, a page per message
 cargo run -p rndr_kit --example account    # tabs, a growing text area, a number field
@@ -218,6 +219,10 @@ thing.
 | `ContextMenu` | — | `enabled`; goes in the container it opens on; holds what a `Menu` holds |
 | `MenuItem` | label | `on_pick`, `keys`, `shortcut`, `checked`, `enabled`, `danger` |
 | `Shortcut` | keys | `enabled`, `on_press` |
+| `SettingsSection { .. }` | — | `title`, `detail`, `gap`; children, most often `SettingsRow`s, named or keyed |
+| `SettingsRow { .. }` | — | `title`, `detail`; children: its control at the trailing edge |
+| `NavigationRow` | title | `value`, `enabled`, `on_press` |
+| `ShortcutRecorder` | label | `keys`, `enabled`, `on_change`, `on_clear` |
 | `Divider`, `Spacer` | — | `Spacer` takes `size`; both can be written bare |
 
 `style` takes `fill`, `color`, `size`, `radius`, `padding` and `opacity`, with
@@ -1215,6 +1220,56 @@ chord: `"Mod+K Mod+F"`.
   and the other is a problem (below).
 - Keys inside `List` rows and `ContextMenu`s are refused, since every row would
   want them. Bind one `Shortcut` and show it with `shortcut = ".."`.
+
+## Settings screens
+
+A preferences screen is `SettingsSection`s of `SettingsRow`s. A row has a
+title, an optional `detail` line under it, and its control at the trailing
+edge: a `Switch`, a `Select`, a `Button`, a `ShortcutRecorder`, anything.
+
+```rust,ignore
+general: SettingsSection {
+    title: "General",
+    gap: 12,
+    launch: SettingsRow {
+        title: "Open at login",
+        detail: "Start when you sign in.",
+        control: Switch("Open at login", checked = self.launch, on_change = Launch),
+    },
+    privacy: NavigationRow("Privacy", value = self.shared(), on_press = Open(Screen::Privacy)),
+},
+shortcuts: SettingsSection {
+    title: "Shortcuts",
+    search: SettingsRow {
+        title: "Search",
+        keys: ShortcutRecorder(
+            "Search",
+            keys = self.search.as_deref(),
+            on_change = BindSearch,
+            on_clear = ClearSearch,
+        ),
+    },
+},
+search: if let Some(keys) = &self.search {
+    Shortcut(keys, on_press = Search)
+},
+```
+
+- Paths nest: the switch above is `general/launch/control`. Rows from a keyed
+  `for` keep their widgets by key.
+- A switch in a row shows no label of its own, since the row's title names
+  it; the label stays its name for assistive tech.
+- `NavigationRow` is a row that goes somewhere: its title, a `value` before a
+  chevron, and `on_press`. In `Pages`, push the page under it in `handle`.
+  Assistive tech hears the title and the value.
+- `ShortcutRecorder` shows `keys` as key caps, or "Record shortcut". A click,
+  Enter or Space starts recording; the next key with Mod, Ctrl, Alt or Cmd,
+  or a lone F1–F24, goes to `on_change` written the way `Shortcut` takes it
+  (`"Mod+Shift+K"`). Escape stops, Backspace or Delete sends `on_clear`, and
+  Tab or a click elsewhere stops. While it records, the window's shortcuts
+  stand down. Recording the keys it already shows sends nothing.
+- `keys` takes text or an `Option` of it. It records one step; a chord such as
+  `"Mod+K Mod+S"` in `keys` is a problem.
 
 ## Menu bar
 

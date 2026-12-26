@@ -121,6 +121,36 @@ impl<Action> View<Action> {
                 flag(out, "disabled", !s.enabled);
                 flag(out, "on_press", s.on_press.is_some());
             }
+            Element::SettingsSection(s) => {
+                put(out, format_args!("SettingsSection {:?}", s.title));
+                if !s.detail.is_empty() {
+                    put(out, format_args!(" detail={:?}", s.detail));
+                }
+                number(out, "gap", (s.stack.gap != 0.0).then_some(s.stack.gap));
+            }
+            Element::SettingsRow(r) => {
+                put(out, format_args!("SettingsRow {:?}", r.title));
+                if !r.detail.is_empty() {
+                    put(out, format_args!(" detail={:?}", r.detail));
+                }
+            }
+            Element::NavigationRow(n) => {
+                put(out, format_args!("NavigationRow {:?}", n.title));
+                if let Some(value) = &n.value {
+                    put(out, format_args!(" value={value:?}"));
+                }
+                flag(out, "disabled", !n.enabled);
+                flag(out, "on_press", n.on_press.is_some());
+            }
+            Element::ShortcutRecorder(r) => {
+                put(out, format_args!("ShortcutRecorder {:?}", r.label));
+                if let Some(keys) = &r.keys {
+                    put(out, format_args!(" keys={keys:?}"));
+                }
+                flag(out, "disabled", !r.enabled);
+                flag(out, "on_change", r.on_change.is_some());
+                flag(out, "on_clear", r.on_clear.is_some());
+            }
             Element::TextField(f) => {
                 put(out, format_args!("TextField {:?}", f.label));
                 if let Some(value) = &f.value {

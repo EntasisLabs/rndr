@@ -55,6 +55,7 @@ mod menubar;
 mod palette;
 mod panes;
 mod pickers;
+mod settings;
 mod tree_view;
 mod workspace;
 mod zoom;
@@ -123,6 +124,13 @@ pub(crate) enum Route<A> {
     Menu {
         entries: Rc<[MenuEntry]>,
         picks: HashMap<u64, A>,
+    },
+    /// A shortcut recorder, the keys the view gave it, and what hears new
+    /// ones and a clear.
+    Recorder {
+        keys: Option<String>,
+        change: Option<Send<String, A>>,
+        clear: Option<A>,
     },
     /// An outline tree.
     Tree(TreeRoute<A>),
@@ -300,6 +308,10 @@ enum Kind {
     Menu,
     ContextMenu,
     Shortcut,
+    SettingsSection,
+    SettingsRow,
+    NavigationRow,
+    ShortcutRecorder,
     MenuItem,
     Sidebar,
     SidebarSection,
@@ -712,6 +724,14 @@ impl<A: Clone + 'static> Tree<A> {
                 }
                 Ok(entity)
             }
+            Element::SettingsSection(section) => {
+                self.settings_section(world, parent, id, &mut slots, section, path)
+            }
+            Element::SettingsRow(row) => {
+                self.settings_row(world, parent, id, &mut slots, row, path)
+            }
+            Element::NavigationRow(row) => self.navigation_row(world, parent, id, row),
+            Element::ShortcutRecorder(rec) => self.shortcut_recorder(world, parent, id, rec),
             // A menu item means something only in a menu.
             Element::MenuItem(_) => Err(UiError::InvalidProps),
             Element::Sidebar(bar) => self.sidebar(world, parent, id, bar, path),
@@ -2583,6 +2603,10 @@ fn kind<A>(element: &Element<A>) -> Kind {
         Element::Menu(_) => Kind::Menu,
         Element::ContextMenu(_) => Kind::ContextMenu,
         Element::Shortcut(_) => Kind::Shortcut,
+        Element::SettingsSection(_) => Kind::SettingsSection,
+        Element::SettingsRow(_) => Kind::SettingsRow,
+        Element::NavigationRow(_) => Kind::NavigationRow,
+        Element::ShortcutRecorder(_) => Kind::ShortcutRecorder,
         Element::MenuItem(_) => Kind::MenuItem,
         Element::Divider => Kind::Divider,
         Element::Spacer(_) => Kind::Spacer,

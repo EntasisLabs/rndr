@@ -79,6 +79,54 @@ fn stroke(text: &str, typing: bool) -> Result<Keystroke, String> {
     Ok(stroke)
 }
 
+/// `stroke` written the way [`parse`] reads it, such as `"Mod+Shift+K"`.
+/// `None` for a key it has no name for.
+pub(crate) fn written(stroke: &Keystroke) -> Option<String> {
+    use rndr_core::{LogicalKey, Trigger};
+    let Trigger::Logical(key) = stroke.trigger else {
+        return None;
+    };
+    let key = match key {
+        // A `+` would read as a separator.
+        LogicalKey::Character('+') => return None,
+        LogicalKey::Character(c) if !c.is_whitespace() => c.to_uppercase().to_string(),
+        LogicalKey::Named(named) => match named {
+            NamedKey::Enter => "Enter".into(),
+            NamedKey::Escape => "Escape".into(),
+            NamedKey::Tab => "Tab".into(),
+            NamedKey::Space => "Space".into(),
+            NamedKey::Backspace => "Backspace".into(),
+            NamedKey::Delete => "Delete".into(),
+            NamedKey::ArrowUp => "Up".into(),
+            NamedKey::ArrowDown => "Down".into(),
+            NamedKey::ArrowLeft => "Left".into(),
+            NamedKey::ArrowRight => "Right".into(),
+            NamedKey::Home => "Home".into(),
+            NamedKey::End => "End".into(),
+            NamedKey::PageUp => "PageUp".into(),
+            NamedKey::PageDown => "PageDown".into(),
+            NamedKey::F(n) => format!("F{n}"),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let mut out = String::new();
+    for (held, name) in [
+        (stroke.primary, "Mod"),
+        (stroke.ctrl, "Ctrl"),
+        (stroke.alt, "Alt"),
+        (stroke.super_key, "Cmd"),
+        (stroke.shift, "Shift"),
+    ] {
+        if held {
+            out.push_str(name);
+            out.push('+');
+        }
+    }
+    out.push_str(&key);
+    Some(out)
+}
+
 fn function(key: &str) -> Option<u8> {
     let n: u8 = key.strip_prefix('f')?.parse().ok()?;
     (1..=24).contains(&n).then_some(n)
@@ -169,4 +217,26 @@ pub(crate) fn install(world: &mut World, old: &[String], wanted: Vec<Wanted>) ->
 /// The press or pick a fired binding named `name` stands for.
 pub(crate) fn target(world: &World, name: &str) -> Option<(Entity, Option<u64>)> {
     world.local::<Targets>()?.0.get(name).copied()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{read, written};
+
+    #[test]
+    fn written_keys_read_back_the_same() {
+        for keys in [
+            "Mod+K",
+            "Mod+Shift+K",
+            "Ctrl+Alt+Delete",
+            "Cmd+Up",
+            "F5",
+            "Shift+F12",
+        ] {
+            let strokes = read(keys).unwrap();
+            assert_eq!(written(&strokes[0]).as_deref(), Some(keys));
+        }
+        let plus = rndr_core::Keystroke::character('+').primary();
+        assert_eq!(written(&plus), None, "a plus would read as a separator");
+    }
 }

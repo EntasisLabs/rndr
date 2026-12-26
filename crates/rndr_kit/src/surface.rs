@@ -290,6 +290,29 @@ fn actions<A: Clone + 'static>(
             _ => {}
         }
     }
+    for recorded in events::<rndr_ui::ShortcutRecorded>(world) {
+        let Some(Route::Recorder {
+            keys,
+            change,
+            clear,
+        }) = routes.get(&recorded.recorder)
+        else {
+            continue;
+        };
+        match recorded.shortcut.as_ref() {
+            Some(stroke) => {
+                // The keys the view already shows are its own echo.
+                let shown = keys.as_deref().and_then(|k| crate::keys::read(k).ok());
+                let same = shown.is_some_and(|s| s.as_slice() == std::slice::from_ref(stroke));
+                if let (Some(text), Some(send), false) =
+                    (crate::keys::written(stroke), change, same)
+                {
+                    actions.push(send(text));
+                }
+            }
+            None => actions.extend(clear.clone().filter(|_| keys.is_some())),
+        }
+    }
     for event in events::<rndr_ui::tree::TreeEvent>(world) {
         use rndr_ui::tree::TreeEventKind;
         let Some(Route::Tree(route)) = routes.get(&event.tree) else {

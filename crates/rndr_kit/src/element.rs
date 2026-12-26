@@ -24,6 +24,7 @@ mod drop_zone;
 mod feedback;
 mod inspector;
 mod pickers;
+mod settings;
 mod sidebar;
 mod split;
 mod tree_view;
@@ -44,6 +45,7 @@ pub use inspector::{BoolProperty, ChoiceProperty, Group, Inspector, NumberProper
 pub(crate) use inspector::{Prop, PropKind};
 pub(crate) use pickers::Colors;
 pub use pickers::{ColorPicker, ColorWell, DatePicker};
+pub use settings::{IntoKeys, NavigationRow, SettingsRow, SettingsSection, ShortcutRecorder};
 pub(crate) use sidebar::{for_each_item, only_items, SidebarNode};
 pub use sidebar::{Sidebar, SidebarItem, SidebarSection};
 pub use split::Split;
@@ -94,6 +96,10 @@ pub(crate) enum Element<Action> {
     Menu(Menu<Action>),
     ContextMenu(ContextMenu<Action>),
     Shortcut(Shortcut<Action>),
+    SettingsSection(SettingsSection<Action>),
+    SettingsRow(SettingsRow<Action>),
+    NavigationRow(NavigationRow<Action>),
+    ShortcutRecorder(ShortcutRecorder<Action>),
     MenuItem(MenuItem<Action>),
     Sidebar(SidebarNode<Action>),
     SidebarSection(SidebarSection<Action>),
@@ -138,6 +144,8 @@ impl<Action> Element<Action> {
             Self::Dialog(d) => Some(&d.stack.slots),
             Self::Menu(m) => Some(&m.slots),
             Self::ContextMenu(m) => Some(&m.slots),
+            Self::SettingsSection(s) => Some(&s.stack.slots),
+            Self::SettingsRow(r) => Some(&r.stack.slots),
             Self::Pages(p) => Some(&p.slots),
             Self::Form(f) => Some(&f.stack.slots),
             Self::DropZone(z) => Some(&z.stack.slots),

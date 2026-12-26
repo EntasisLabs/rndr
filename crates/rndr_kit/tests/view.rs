@@ -464,6 +464,24 @@ fn every_prop() -> View<Act> {
             on_press = Pick(5),
         ),
         keys: Shortcut("Mod+K", enabled = true, on_press = Pick(7)),
+        settings_section: SettingsSection {
+            title: "General",
+            detail: "D",
+            gap: 8,
+            settings_row: SettingsRow {
+                title: "Sync",
+                detail: "Everywhere",
+                control: Switch("Sync", checked = true, on_change = Flag),
+            },
+            settings_nav: NavigationRow("More", value = "On", enabled = false, on_press = Go),
+            settings_keys: ShortcutRecorder(
+                "Search",
+                keys = "Mod+J",
+                enabled = false,
+                on_change = Say,
+                on_clear = Go,
+            ),
+        },
         toast: Toast(
             "Saved",
             undo = "Undo",
@@ -783,6 +801,11 @@ fill=Raised color=Text size=13 radius=6 inset=4 opacity=0.5
       deep: MenuItem \"Deep\" [on_pick]
   tip: Button \"Tip\" [on_press] tooltip=\"Says more\" keys=\"Mod+T\"
   keys: Shortcut \"Mod+K\" [on_press]
+  settings_section: SettingsSection \"General\" detail=\"D\" gap=8
+    settings_row: SettingsRow \"Sync\" detail=\"Everywhere\"
+      control: Switch \"Sync\" [checked] [on_change]
+    settings_nav: NavigationRow \"More\" value=\"On\" [disabled] [on_press]
+    settings_keys: ShortcutRecorder \"Search\" keys=\"Mod+J\" [disabled] [on_change] [on_clear]
   toast: Toast \"Saved\" undo=\"Undo\" seconds=2 [on_undo] [on_close]
   context: ContextMenu
     here: MenuItem \"Here\" [on_pick]
