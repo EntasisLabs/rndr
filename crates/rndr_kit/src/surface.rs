@@ -198,6 +198,8 @@ where
     surface.tree.date_nav(world);
     actions.extend(surface.tree.month_picks(world));
     actions.extend(surface.tree.calendar_nav(world));
+    actions.extend(surface.tree.sheet_events(world));
+    surface.tree.toolbar_widths(world);
     actions.extend(self::actions(world, &surface.tree, &mut forms));
     if !actions.is_empty() {
         let mut cx = Cx::new();

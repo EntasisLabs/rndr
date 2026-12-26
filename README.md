@@ -232,6 +232,7 @@ available, but observation still requires an explicit application-session opt-in
 | --- | --- |
 | Controls and themes | `cargo run -p rndr --example ui_gallery --features observe` |
 | Declarative screens: todo list, dialog, toast with undo | `cargo run -p rndr_kit --example todo` |
+| Declarative dashboard: a toolbar of icon buttons, cards, a dismissible callout and a sheet | `cargo run -p rndr_kit --example dashboard` |
 | Declarative: 10,000 streamed rows, menus and shortcuts | `cargo run -p rndr_kit --example inbox` |
 | Declarative form: errors, help and focus on submit | `cargo run -p rndr_kit --example signup` |
 | Declarative combo boxes: type to filter a city, or name any typeface | `cargo run -p rndr_kit --example combo` |

@@ -59,6 +59,7 @@ mod pickers;
 mod range;
 mod search;
 mod settings;
+mod surfaces;
 mod tree_view;
 mod workspace;
 mod zoom;
@@ -135,6 +136,14 @@ pub(crate) enum Route<A> {
         ratio: f64,
     },
     Dialog(Option<A>),
+    /// A sheet: whether the view has it open, and what asks to close it.
+    Sheet {
+        sheet: rndr_ui::sheet::SheetHandle,
+        open: bool,
+        close: Option<A>,
+    },
+    /// A toolbar's host, which gives the toolbar its width.
+    Toolbar,
     /// A toast: undo sends `undo` then `close`; any other going sends `close`.
     Toast {
         undo: Option<A>,
@@ -329,6 +338,11 @@ enum Kind {
     Accordion,
     Composer,
     Dialog,
+    Card,
+    Callout,
+    Sheet,
+    Toolbar,
+    IconButton,
     Toast,
     Menu,
     ContextMenu,
@@ -748,6 +762,11 @@ impl<A: Clone + 'static> Tree<A> {
             Element::AccordionSection(_) => Err(UiError::InvalidProps),
             Element::Composer(composer) => self.composer(world, parent, id, composer, path),
             Element::Dialog(dialog) => self.dialog(world, parent, old, &mut slots, dialog, path),
+            Element::Card(card) => self.card(world, parent, id, &mut slots, card, path),
+            Element::Callout(note) => self.callout(world, parent, id, &mut slots, note, path),
+            Element::Sheet(sheet) => self.sheet(world, parent, old, &mut slots, sheet, path),
+            Element::Toolbar(bar) => self.toolbar(world, parent, old, &mut slots, bar, path),
+            Element::IconButton(button) => self.icon_button(world, parent, id, button, path),
             Element::Toast(toast) => self.toast(world, parent, id, toast, path),
             Element::Menu(menu) => self.menu(world, parent, id, menu, path),
             Element::ContextMenu(menu) => self.context_menu(world, parent, old, menu, path),
@@ -2639,6 +2658,11 @@ fn kind<A>(element: &Element<A>) -> Kind {
         Element::AccordionSection(_) => Kind::Column,
         Element::Composer(_) => Kind::Composer,
         Element::Dialog(_) => Kind::Dialog,
+        Element::Card(_) => Kind::Card,
+        Element::Callout(_) => Kind::Callout,
+        Element::Sheet(_) => Kind::Sheet,
+        Element::Toolbar(_) => Kind::Toolbar,
+        Element::IconButton(_) => Kind::IconButton,
         Element::Toast(_) => Kind::Toast,
         Element::Menu(_) => Kind::Menu,
         Element::ContextMenu(_) => Kind::ContextMenu,

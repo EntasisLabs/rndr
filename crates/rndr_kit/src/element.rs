@@ -30,6 +30,7 @@ mod search;
 mod settings;
 mod sidebar;
 mod split;
+mod surfaces;
 mod tree_view;
 mod workspace;
 mod zoom;
@@ -56,6 +57,7 @@ pub use settings::{IntoKeys, NavigationRow, SettingsRow, SettingsSection, Shortc
 pub(crate) use sidebar::{for_each_item, only_items, SidebarNode};
 pub use sidebar::{Sidebar, SidebarItem, SidebarSection};
 pub use split::Split;
+pub use surfaces::{Callout, Card, IconButton, Sheet, Toolbar};
 pub(crate) use tree_view::{for_each_node, only_nodes, Node as TreeNodeRef, TreeNode};
 pub use tree_view::{Tree, TreeBranch, TreeItem};
 pub use workspace::{Document, Workspace};
@@ -99,6 +101,11 @@ pub(crate) enum Element<Action> {
     AccordionSection(AccordionSection<Action>),
     Composer(Composer<Action>),
     Dialog(Dialog<Action>),
+    Card(Card<Action>),
+    Callout(Callout<Action>),
+    Sheet(Sheet<Action>),
+    Toolbar(Toolbar<Action>),
+    IconButton(IconButton<Action>),
     Toast(Toast<Action>),
     Pages(Pages<Action>),
     Form(Form<Action>),
@@ -154,6 +161,10 @@ impl<Action> Element<Action> {
             Self::Accordion(a) => Some(&a.slots),
             Self::AccordionSection(s) => Some(&s.stack.slots),
             Self::Dialog(d) => Some(&d.stack.slots),
+            Self::Card(c) => Some(&c.stack.slots),
+            Self::Callout(c) => Some(&c.stack.slots),
+            Self::Sheet(s) => Some(&s.stack.slots),
+            Self::Toolbar(t) => Some(&t.stack.slots),
             Self::Menu(m) => Some(&m.slots),
             Self::ContextMenu(m) => Some(&m.slots),
             Self::SettingsSection(s) => Some(&s.stack.slots),

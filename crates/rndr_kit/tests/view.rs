@@ -474,6 +474,38 @@ fn every_prop() -> View<Act> {
             gap: 4,
             ok: Text("ok"),
         },
+        surface_card: Card {
+            title: "Sales",
+            width: 120,
+            gap: 4,
+            n: Text("9"),
+        },
+        surface_callout: Callout {
+            tone: Danger,
+            title: "Stop",
+            text: "Why",
+            on_dismiss: Pick(8),
+            gap: 2,
+        },
+        surface_sheet: Sheet {
+            title: "More",
+            open: true,
+            on_close: Pick(7),
+            edge: Left,
+            size: 200,
+            gap: 6,
+            x: Text("x"),
+        },
+        surface_bar: Toolbar {
+            label: "Tools",
+            add: IconButton(
+                Plus,
+                label = "Add",
+                enabled = false,
+                keys = "Mod+Shift+A",
+                on_press = Pick(6),
+            ),
+        },
         count: NumberField(
             "c",
             value = 2,
@@ -843,6 +875,13 @@ fill=Raised color=Text size=13 radius=6 inset=4 opacity=0.5
   write: Composer \"Message\" value=\"v\" placeholder=\"p\" [disabled] [on_change] [on_submit]
   ask: Dialog \"Sure?\" gap=4 [on_close]
     ok: Text \"ok\"
+  surface_card: Card \"Sales\" width=Px(120.0) gap=4
+    n: Text \"9\"
+  surface_callout: Callout \"Stop\" tone=Danger text=\"Why\" gap=2 [on_dismiss]
+  surface_sheet: Sheet \"More\" [open] edge=Left size=200 gap=6 [on_close]
+    x: Text \"x\"
+  surface_bar: Toolbar \"Tools\"
+    add: IconButton Plus \"Add\" keys=\"Mod+Shift+A\" [disabled] [on_press]
   count: NumberField \"c\" value=2 range=1..=9 step=2 [on_change]
   more: Menu \"More\" tooltip=\"Other things\"
     head: Text \"Group\"

@@ -89,6 +89,7 @@ workspace, but not part of the release set.
 
 ```sh
 cargo run -p rndr_kit --example todo       # text field, list, dialog, toast with undo
+cargo run -p rndr_kit --example dashboard  # a toolbar of icons, figures in cards, a callout, filters in a sheet
 cargo run -p rndr_kit --example settings   # switches, slider, select, radios, progress, image
 cargo run -p rndr_kit --example preferences  # settings sections, a row that pushes a page, shortcut recorders
 cargo run -p rndr_kit --example filters    # a two-handle price range, a month picker and a segmented view
@@ -219,6 +220,11 @@ thing.
 | `Workspace` / `Document` | — | `label`, `selected`, `on_select`, `on_close`; `rows: for .. { Document { key: .., .. } }` / `label`, `icon`, `dirty`, `gap`, `padding`; children |
 | `Pages` / `Page` | — | `on_back`; `pages: for .. { Page { key: .., .. } }` / `title`, `gap`, `padding`; children |
 | `Dialog` | — | `title`, `on_close`, `gap`; children |
+| `Card` | — | `title`, `width`, `gap`; children |
+| `Callout` | — | `tone` (`Info`, `Success`, `Warning`, `Danger`), `title`, `text`, `on_dismiss`, `gap`; children |
+| `Sheet` | — | `title`, `open`, `on_close`, `edge` (`Bottom`, `Left`, `Right`), `size`, `gap`; children |
+| `Toolbar` | — | `label`; holds `IconButton`s |
+| `IconButton` | icon | `label`, `enabled`, `keys`, `on_press` |
 | `Toast` | message | `undo`, `seconds`, `on_undo`, `on_close` |
 | `Palette` | — | `keys`, `placeholder`, `menus`; holds what a `Menu` does, and lists the `MenuBar`'s items |
 | `MenuBar` | — | holds `Menu`s: the native bar on macOS and Windows, a row of menus on Linux |
@@ -1453,6 +1459,78 @@ fn commands(dark: bool, recent: &[String]) -> View<Act> {
 - In scripts, `press palette` opens it, `type palette "zoo"` and `key enter`
   pick the first match, and `press palette/theme` moves down to that command
   and picks it.
+
+## Cards, callouts, sheets and toolbars
+
+A `Card` groups what is in it on a raised panel under an optional title. A
+`Callout` tells the user something in a `tone`. A `Sheet` slides in from an
+edge over a dimmed backdrop while `open` is true. A `Toolbar` is a row of
+`IconButton`s.
+
+```rust
+use rndr_kit::{view, View};
+
+#[derive(Clone)]
+enum Act { Refresh, Filters, Close, Hide }
+
+#[view]
+fn dashboard(filters: bool, warn: bool) -> View<Act> {
+    Column {
+        height: Fill,
+        tools: Toolbar {
+            label: "Dashboard",
+            refresh: IconButton(RefreshCw, label = "Refresh", keys = "Mod+R", on_press = Refresh),
+            filters: IconButton(SlidersHorizontal, label = "Filters", on_press = Filters),
+        },
+        note: if warn {
+            Callout {
+                tone: Warning,
+                title: "Reports are 2 days behind",
+                text: "Figures after Tuesday are estimates.",
+                on_dismiss: Hide,
+            }
+        },
+        revenue: Card {
+            title: "Revenue",
+            figure: Text("$48,200", role = Title),
+        },
+        filters: Sheet {
+            title: "Filters",
+            open: filters,
+            edge: Right,
+            on_close: Close,
+            unread: Text("Only unread"),
+        },
+    }
+}
+# assert!(matches!(dashboard(false, true).press("note/dismiss"), Some(Act::Hide)));
+# assert!(matches!(dashboard(true, false).press("filters/backdrop"), Some(Act::Close)));
+# assert!(matches!(dashboard(false, false).shortcut("Mod+R"), Some(Act::Refresh)));
+```
+
+- A card fills the width it is given, so cards in a `Row` share it; `width`
+  sets its own. Its title is a heading, and none shows when it is empty. A
+  card is not a button: put a `Button` in it.
+- A callout's title starts with what its tone means, `"Warning: "`, so it
+  never relies on colour. `text` is its message; children go under it. With
+  `on_dismiss` it has a close button at `note/dismiss`, and the app takes it
+  out of the view.
+- A sheet covers its parent, so put it in a container that fills the window,
+  not in a `Scroll`. It comes from the `Bottom` (the default), `Left` or
+  `Right`, `size` points out (320 by default). Opening it moves focus in;
+  closing it gives focus back.
+- Escape while the sheet has focus, a press on its backdrop
+  (`filters/backdrop`) or a drag that shuts it sends `on_close`, and the app
+  sets `open` to false. Without `on_close` it stays out until the app closes
+  it, as a `Dialog` does.
+- A toolbar is one row while every button fits the room its parent gives
+  it, and stacks them, full width, when they don't; none is hidden. `label`
+  names it for assistive tech ("Commands" otherwise).
+- An `IconButton` starts with a Lucide `Icon` variant, `IconButton(Plus,
+  ..)`. Its `label` is required: assistive tech reads it and its tooltip
+  shows it. Outside a toolbar it is as wide as its icon. `rndr_ui` has no
+  toggled state for it yet, so a button that switches something shows that
+  elsewhere, such as in a `Badge`.
 
 ## Testing
 
