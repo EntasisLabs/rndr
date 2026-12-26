@@ -91,6 +91,7 @@ workspace, but not part of the release set.
 cargo run -p rndr_kit --example todo       # text field, list, dialog, toast with undo
 cargo run -p rndr_kit --example settings   # switches, slider, select, radios, progress, image
 cargo run -p rndr_kit --example preferences  # settings sections, a row that pushes a page, shortcut recorders
+cargo run -p rndr_kit --example filters    # a two-handle price range, a month picker and a segmented view
 cargo run -p rndr_kit --example combo      # fields that filter a list as you type, in a form
 cargo run -p rndr_kit --example inbox      # 10,000 streamed rows, menus, a page per message
 cargo run -p rndr_kit --example account    # tabs, a growing text area, a number field
@@ -188,6 +189,8 @@ thing.
 | `DropZone` | — | `accepts`, `on_drop`, `on_hover`, and what a `Column` takes; children |
 | `Checkbox`, `Switch` | label | `checked`, `enabled`, `error`, `help`, `on_change` |
 | `Slider`, `NumberField` | label | `value`, `min`, `max`, `step`, `enabled`, `error`, `help`, `on_change` |
+| `Range` | label | `low`, `high`, `min`, `max`, `step`, `enabled`, `on_change` |
+| `MonthPicker` | label | `value`, `enabled`, `width`, `on_change` |
 | `Select`, `Radio`, `Segmented` | label | `options`, `selected`, `enabled`, `error`, `help`, `on_change` |
 | `ComboBox` | label | `options`, `selected`, `placeholder`, `enabled`, `width`, `error`, `help`, `on_change`, `on_text`, `on_submit` |
 | `Progress` | label | `value` (0 to 1; leave it out for "busy") |
@@ -827,6 +830,39 @@ Row {
   `on_commit` hears only finished ones: a drag let go, Enter in the hex
   code, a swatch or a key. A well's popover closes with Escape or a press
   outside it.
+
+## Ranges and months
+
+A `Range` is a slider with two handles, for a span such as a price from
+and to. A `MonthPicker` is a year's months, to pick one, as a report or
+billing period would want.
+
+```rust,ignore
+Column {
+    price: Range("Price", low = self.low, high = self.high, max = 500, step = 10, on_change = Price),
+    month: MonthPicker("Report month", value = self.month, on_change = Month),
+}
+```
+
+- `on_change` on a range hears `(low, high)` when either handle moves, so
+  its action holds a pair: `Price((f64, f64))`. Both are clamped to `min`
+  and `max` (0 and 100 unless set), snapped to `step` and in order: the
+  handles can meet but not pass.
+- Each handle is a slider of its own for the keyboard and assistive tech,
+  named for the range with "start" or "end". With focus, the arrows move
+  it a step, Page Up and Page Down ten, and Home and End as far as it can
+  go. Their paths are `low` and `high` under the range's: `set price/low 20`.
+- A month is a `CalendarDate`, as for the date picker: `on_change` hears
+  the first of the month, and `value` takes any day in it. The month the
+  view gave isn't sent again.
+- The header names the year and has buttons to the years either side.
+  They only look, and a newly given `value` shows its own year. The arrows
+  move between months, a row at a time up and down. A month's path is its
+  number under the picker's, and the year's buttons are `prev` and `next`:
+  `press month/3`. It is 280 points wide unless `width` says otherwise;
+  `enabled = false` stops picks, but the years can still be looked through.
+- Both are controlled: without `on_change`, or with `enabled = false`,
+  neither can change.
 
 ## Calendars
 

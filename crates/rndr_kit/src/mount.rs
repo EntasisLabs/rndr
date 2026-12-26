@@ -52,9 +52,11 @@ mod display;
 mod drop_zone;
 mod inspector;
 mod menubar;
+mod month;
 mod palette;
 mod panes;
 mod pickers;
+mod range;
 mod settings;
 mod tree_view;
 mod workspace;
@@ -90,6 +92,18 @@ pub(crate) enum Route<A> {
     },
     Check(Send<bool, A>),
     Slide(Send<f64, A>),
+    /// A two-handle slider: what hears both ends.
+    Range(Send<(f64, f64), A>),
+    /// A month picker's month, which picks it in the year shown there.
+    Month {
+        host: Entity,
+        send: Send<rndr_ui::CalendarDate, A>,
+    },
+    /// A month picker's button to the year before (-1) or after (1).
+    MonthNav {
+        host: Entity,
+        step: i32,
+    },
     Choose(Send<usize, Option<A>>),
     /// A combo box: its picks, by place, and its text.
     Combo(ComboRoute<A>),
@@ -281,6 +295,8 @@ enum Kind {
     Scroll,
     Switch,
     Slider,
+    Range,
+    MonthPicker,
     Number,
     Select,
     ComboBox,
@@ -651,6 +667,8 @@ impl<A: Clone + 'static> Tree<A> {
                     tree.slider(world, wrapper, id, slider)
                 })
             }
+            Element::Range(range) => self.range(world, parent, id, range, path),
+            Element::MonthPicker(picker) => self.month_picker(world, parent, old, picker, path),
             Element::Select(choice) => {
                 // A segmented control shows no label of its own.
                 let label = (choice.look == Look::Segmented).then(|| choice.label.clone());
@@ -2581,6 +2599,8 @@ fn kind<A>(element: &Element<A>) -> Kind {
         Element::Switch(_) => Kind::Switch,
         Element::Slider(s) if s.stepper => Kind::Number,
         Element::Slider(_) => Kind::Slider,
+        Element::Range(_) => Kind::Range,
+        Element::MonthPicker(_) => Kind::MonthPicker,
         Element::Select(c) => match c.look {
             Look::Popup => Kind::Select,
             Look::Radio => Kind::Radio,

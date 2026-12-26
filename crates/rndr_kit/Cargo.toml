@@ -47,6 +47,10 @@ name = "preferences"
 required-features = ["desktop"]
 
 [[example]]
+name = "filters"
+required-features = ["desktop"]
+
+[[example]]
 name = "combo"
 required-features = ["desktop"]
 

@@ -278,6 +278,7 @@ enum Act {
     Tint(rndr_kit::Color),
     Took(Vec<std::path::PathBuf>),
     Look(rndr_kit::ZoomPan),
+    Span2((f64, f64)),
 }
 
 /// Uses each prop in the macro's table. If one is missing from the builders
@@ -336,6 +337,23 @@ fn every_prop() -> View<Act> {
             step = 0.5,
             enabled = true,
             on_change = Level,
+        ),
+        input_range: Range(
+            "Price",
+            low = 20,
+            high = 80,
+            min = 10,
+            max = 90,
+            step = 5,
+            enabled = false,
+            on_change = Span2,
+        ),
+        input_month: MonthPicker(
+            "Month",
+            value = rndr_kit::CalendarDate::new(2026, 3, 9).unwrap(),
+            enabled = true,
+            width = 240,
+            on_change = Day,
         ),
         select: Select(
             "p",
@@ -770,6 +788,8 @@ fill=Raised color=Text size=13 radius=6 inset=4 opacity=0.5
   list: Scroll gap=3 padding=1 align=Center justify=End width=Px(200.0) height=Px(90.0) fill=Panel
   switch: Switch \"s\" [checked] [on_change]
   slider: Slider \"l\" value=7 range=0..=10 step=0.5 [on_change]
+  input_range: Range \"Price\" low=20 high=80 range=10..=90 step=5 [disabled] [on_change]
+  input_month: MonthPicker \"Month\" value=2026-03 width=Px(240.0) [on_change]
   select: Select \"p\" options=[\"one\", \"two\"] selected=\"two\" [on_change]
   combo: ComboBox \"cb\" options=[\"one\", \"two\"] selected=\"one\" placeholder=\"p\" width=200 [disabled] [on_change] [on_text] [on_submit] error=\"e\"
   radio: Radio \"r\" options=[\"one\", \"two\"] selected=\"one\" [disabled] [on_change]

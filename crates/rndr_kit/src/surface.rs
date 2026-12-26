@@ -8,7 +8,7 @@ use rndr_core::{
 };
 use rndr_ui::collections::{CollectionEvent, CollectionEventKind};
 use rndr_ui::desktop::SwitchChanged;
-use rndr_ui::inputs::{NumberChange, SliderChange, ToastEvent, ToastNotice};
+use rndr_ui::inputs::{NumberChange, RangeChange, SliderChange, ToastEvent, ToastNotice};
 use rndr_ui::menu::{open_menu, MenuAt, MenuPicked};
 use rndr_ui::overlays::{OverlayClosed, OverlayHandle};
 use rndr_ui::selection::{SelectionChange, SelectionValue};
@@ -196,6 +196,7 @@ where
     actions.extend(surface.tree.code_changes(world));
     surface.tree.diff_keys(world);
     surface.tree.date_nav(world);
+    actions.extend(surface.tree.month_picks(world));
     actions.extend(surface.tree.calendar_nav(world));
     actions.extend(self::actions(world, &surface.tree, &mut forms));
     if !actions.is_empty() {
@@ -500,6 +501,11 @@ fn actions<A: Clone + 'static>(
     for change in events::<SliderChange>(world) {
         if let Some(Route::Slide(send)) = routes.get(&change.control) {
             actions.push(send(change.value));
+        }
+    }
+    for change in events::<RangeChange>(world) {
+        if let Some(Route::Range(send)) = routes.get(&change.control) {
+            actions.push(send((change.start, change.end)));
         }
     }
     for event in events::<ToastEvent>(world) {
