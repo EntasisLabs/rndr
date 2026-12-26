@@ -54,3 +54,5 @@ mod subtree;
 mod text_marks;
 #[path = "../uncolored_text.rs"]
 mod uncolored_text;
+#[path = "../wipe.rs"]
+mod wipe;

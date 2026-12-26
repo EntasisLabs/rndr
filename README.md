@@ -48,6 +48,10 @@ Filters compose in order on a node's own pixels (`Filters`) or on whatever is
 behind it (`BackdropFilters`): duotone, halftone, Bayer dither, pixelate, CRT
 scanlines, chromatic aberration, desaturate and tint. Patterns are anchored to
 the node and follow its rounded corners.
+A `Wipe` cuts a node and its children away along a linear edge, blinds, barn
+doors, an iris, a clock hand or a two-phase checkerboard, with an antialiased
+edge as soft as you ask, measured in points on the node so it moves and scales
+with it; `Dissolve` breaks it up in fine noise. Both work under WebGL2.
 
 ![The same card through each filter, a duotone-then-halftone chain, and a CRT backdrop panel](docs/images/filters.png)
 
@@ -413,6 +417,11 @@ native-platform acceptance are different things:
   fling and rubber-banding to pointer drags (wheel scrolling is unchanged).
   `fly(from, to, anim)` starts `to` at `from`'s drawn position, size, fill and corners
   and moves it to its own layout. The desktop runner redraws while anything moves.
+  Transitions can turn and wipe: `Transition::flip_x`, `flip_y`, `fold(Hinge, radians)`,
+  `wipe(pattern)`, `blinds`, `iris`, `clock`, `barn` and `checker`; `replace` turns the
+  incoming element in from the other side, and `motion::flip` turns two stacked faces of a
+  card. A turned `Perspective` entity is hit where it is drawn, and a hidden backface facing
+  away is not hit. Under reduced motion turns jump and wipes fade.
   Not yet: off-thread animation.
   `cargo run -p rndr --example motion_strip -- out.png` renders a frame strip;
   `cargo run -p rndr --example motion_depth --features parley` shows colour,

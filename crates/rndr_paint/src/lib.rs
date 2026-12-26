@@ -992,7 +992,8 @@ fn walk_group(
         walk_entity(world, entity, quads, draws, scale, solid, theme);
         return;
     };
-    if layer.opacity <= 0.0 {
+    // A finished wipe leaves nothing of the node to draw.
+    if layer.opacity <= 0.0 || wipe_amount(world, entity) >= 1.0 {
         return;
     }
     // A hidden backface facing away draws nothing, its subtree included.
@@ -1012,10 +1013,12 @@ fn walk_group(
     {
         let corners = world.get::<rndr_core::Corners>(entity).map(|c| c.0);
         let radius = world.get::<Radius>(entity).map_or(0.0, |r| r.0);
-        // Glass is drawn outside the group, so a dissolve fades it instead.
+        // Glass is drawn outside the group, so a dissolve or a wipe fades it
+        // instead.
         let dissolve = world
             .get::<rndr_core::filter::Dissolve>(entity)
             .map_or(0.0, |d| d.0.clamp(0.0, 1.0));
+        let dissolve = 1.0 - (1.0 - dissolve) * (1.0 - wipe_amount(world, entity));
         record_material(
             world,
             entity,
@@ -1086,6 +1089,15 @@ fn walk_group(
         .extend(ops.into_iter().map(|op| Placed { z, op }));
 }
 
+/// How much of `entity` a [`rndr_core::filter::Wipe`] has cut away,
+/// `0.0..=1.0`; `0.0` without one.
+fn wipe_amount(world: &World, entity: rndr_core::Entity) -> f32 {
+    world
+        .get::<rndr_core::filter::Wipe>(entity)
+        .map_or(0.0, |w| w.amount)
+        .clamp(0.0, 1.0)
+}
+
 /// `m` as drawn outside `layer`: its geometry and clip mapped through the
 /// layer's transform and its opacity scaled by the layer's. `None` when the
 /// transform rotates or skews, which the rounded glass surface cannot follow.
@@ -1143,6 +1155,7 @@ fn group_layer(world: &World, entity: rndr_core::Entity) -> Option<SceneLayer> {
         world
             .get::<rndr_core::filter::Dissolve>(entity)
             .map_or(0.0, |d| d.0),
+        world.get::<rndr_core::filter::Wipe>(entity).copied(),
     );
     let smear = rndr_core::fx::smear(world, entity);
     let smearing = smear != [0.0; 2];
@@ -1218,6 +1231,7 @@ fn chain(
     entity: rndr_core::Entity,
     filters: &[rndr_core::Filter],
     dissolve: f32,
+    wipe: Option<rndr_core::filter::Wipe>,
 ) -> Option<FilterChain> {
     let rect = world.get::<Rect>(entity).copied()?;
     let still = rndr_core::motion::reduced_motion(world);
@@ -1238,6 +1252,11 @@ fn chain(
         // A dissolve runs last, over what the filters made.
         .chain((dissolve > 0.0).then(|| {
             let (mode, data) = rndr_core::filter::dissolve_wire(dissolve);
+            FilterStep { mode, data }
+        }))
+        // A wipe masks the finished group, after the dissolve.
+        .chain(wipe.filter(|w| w.amount > 0.0).map(|w| {
+            let (mode, data) = rndr_core::filter::wipe_wire(&w);
             FilterStep { mode, data }
         }))
         .collect();
@@ -1781,7 +1800,7 @@ fn record_backdrop(
         .map_or(0.0, |blur| blur.sigma());
     let filters = world
         .get::<rndr_core::BackdropFilters>(entity)
-        .and_then(|f| chain(world, entity, &f.0, 0.0));
+        .and_then(|f| chain(world, entity, &f.0, 0.0, None));
     // NaN or non-positive sigma means no blur.
     let blurred = sigma > 0.0;
     if !blurred && filters.is_none() {
