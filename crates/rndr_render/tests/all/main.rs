@@ -48,3 +48,5 @@ mod transformed_pixels;
 mod translucent_pixels;
 #[path = "../triangle_pixels.rs"]
 mod triangle_pixels;
+#[path = "../wipe_pixels.rs"]
+mod wipe_pixels;
