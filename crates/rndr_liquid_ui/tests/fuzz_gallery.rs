@@ -10,7 +10,7 @@
 //!
 //! ```text
 //! RNDR_FUZZ_SEED=1 RNDR_FUZZ_FRAMES=20000 \
-//!   cargo test -p rndr_liquid_ui --test fuzz_gallery -- --ignored fuzz_gallery_soak --exact
+//!   cargo test -p rndr_liquid_ui --test all -- --ignored fuzz_gallery::fuzz_gallery_soak --exact
 //! ```
 //!
 //! Input mapping is pinned to [`Platform::X11`] so macOS, Windows, and Linux
