@@ -507,3 +507,57 @@ fn a_turned_card_wider_than_the_window_keeps_what_its_map_brings_in() {
         "the card ends at {r}, its map puts the end at {right}"
     );
 }
+
+#[test]
+fn a_wipe_on_a_turned_card_turns_with_it() {
+    // Blinds cut in layer space before the composite, so the slat edges sit
+    // where the turn puts the card's local slat lines, not where a flat
+    // wipe of the screen would.
+    use rndr_core::filter::{Wipe, WipePattern};
+    let turn = Perspective::rotate_y(50f32.to_radians()).with_distance(500.0);
+    let (mut scene, _) = scene(Wrap::None);
+    let card = scene.card;
+    let w = scene.sim.world();
+    w.insert(card, turn);
+    w.insert(
+        card,
+        Wipe {
+            pattern: WipePattern::Blinds {
+                count: 4,
+                angle: 0.0,
+            },
+            amount: 0.5,
+            softness: 0.0,
+        },
+    );
+    let image = render(&mut scene, 1.0);
+    let h = turn.homography(card_rect());
+    let y = PAD + CARD_H / 2.0;
+    // Lit/unlit changes along the middle row, inside the drawn card.
+    let left = project(h, [PAD, y]).unwrap()[0];
+    let right = project(h, [PAD + CARD_W, y]).unwrap()[0];
+    let row = y.round() as u32;
+    let edges: Vec<f32> = ((left.ceil() as u32 + 2)..(right.floor() as u32 - 2))
+        .filter(|&x| lit(pixel(&image, x, row)) != lit(pixel(&image, x + 1, row)))
+        .map(|x| x as f32 + 1.0)
+        .collect();
+    // Slat edges are the local lines every 25 points: four slats, each half cut.
+    let lines: Vec<f32> = (1..8)
+        .map(|k| project(h, [PAD + 25.0 * k as f32, y]).unwrap()[0])
+        .collect();
+    assert!(
+        edges.len() >= 6,
+        "expected the slat edges, found {edges:?} (lines {lines:?})"
+    );
+    for e in &edges {
+        assert!(
+            lines.iter().any(|l| (l - e).abs() <= 1.5),
+            "a slat edge at {e} is not on a turned slat line {lines:?}"
+        );
+    }
+    // A flat, screen-space cut would put them evenly apart; the turned ones
+    // narrow toward the far edge.
+    let first = lines[1] - lines[0];
+    let last = lines[6] - lines[5];
+    assert!(first > last + 3.0, "{first} vs {last}");
+}
