@@ -341,6 +341,19 @@ fn every_prop() -> View<Act> {
             enabled = true,
             on_change = Pick,
         ),
+        combo: ComboBox(
+            "cb",
+            options = [(1, "one"), (2, "two")],
+            selected = 1,
+            placeholder = "p",
+            enabled = false,
+            width = 200,
+            help = "h",
+            error = Some("e"),
+            on_change = Pick,
+            on_text = Say,
+            on_submit = Say,
+        ),
         radio: Radio(
             "r",
             options = [(1, "one"), (2, "two")],
@@ -691,6 +704,7 @@ fill=Raised color=Text size=13 radius=6 inset=4 opacity=0.5
   switch: Switch \"s\" [checked] [on_change]
   slider: Slider \"l\" value=7 range=0..=10 step=0.5 [on_change]
   select: Select \"p\" options=[\"one\", \"two\"] selected=\"two\" [on_change]
+  combo: ComboBox \"cb\" options=[\"one\", \"two\"] selected=\"one\" placeholder=\"p\" width=200 [disabled] [on_change] [on_text] [on_submit] error=\"e\"
   radio: Radio \"r\" options=[\"one\", \"two\"] selected=\"one\" [disabled] [on_change]
   mode: Segmented \"m\" options=[\"one\"] [on_change]
   done: Progress \"d\" value=0.5

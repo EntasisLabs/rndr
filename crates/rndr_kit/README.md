@@ -90,6 +90,7 @@ workspace, but not part of the release set.
 ```sh
 cargo run -p rndr_kit --example todo       # text field, list, dialog, toast with undo
 cargo run -p rndr_kit --example settings   # switches, slider, select, radios, progress, image
+cargo run -p rndr_kit --example combo      # fields that filter a list as you type, in a form
 cargo run -p rndr_kit --example inbox      # 10,000 streamed rows, menus, a page per message
 cargo run -p rndr_kit --example account    # tabs, a growing text area, a number field
 cargo run -p rndr_kit --example faq        # questions in an accordion, and a note that waits in a closed section
@@ -183,6 +184,7 @@ thing.
 | `Checkbox`, `Switch` | label | `checked`, `enabled`, `error`, `help`, `on_change` |
 | `Slider`, `NumberField` | label | `value`, `min`, `max`, `step`, `enabled`, `error`, `help`, `on_change` |
 | `Select`, `Radio`, `Segmented` | label | `options`, `selected`, `enabled`, `error`, `help`, `on_change` |
+| `ComboBox` | label | `options`, `selected`, `placeholder`, `enabled`, `width`, `error`, `help`, `on_change`, `on_text`, `on_submit` |
 | `Progress` | label | `value` (0 to 1; leave it out for "busy") |
 | `Spinner` | label | `size` |
 | `ProgressRing` | label | `value`, `size` |
@@ -265,9 +267,9 @@ range. `help` is shown and read the same way while there is no error. `error` ta
 an `Option`; `None` means nothing is wrong. A control keeps its focus and state
 as its message comes and goes.
 
-`Form` holds the controls that are sent together. A text field's or a
-segmented control's label is shown above it; the others show their own. `submit` names the primary button that goes last, and Enter in any
-of the form's text fields also sends `on_submit`, unless the field has its own.
+`Form` holds the controls that are sent together. A text field's, combo
+box's or segmented control's label is shown above it; the others show their own. `submit` names the primary button that goes last, and Enter in any
+of the form's text fields or combo boxes also sends `on_submit`, unless the field has its own.
 When a submit leaves errors in the form, focus moves to the first of them.
 
 ```rust
@@ -324,6 +326,58 @@ impl UiConsumer for Join {
 - A check that needs a server goes through `cx.spawn` and sets the error when
   its answer comes back. Focus moves only on a submit whose errors are in the
   view it produces.
+
+## Choosing as you type
+
+A `ComboBox` is a field over a list of `options`, built like a `Select`: each
+option is the app's own value with a label, `selected` is the value the app
+has accepted, and `on_change` sends back the value the user picked. Typing
+filters the list with the command palette's matcher, so `kto` finds Kyoto;
+the arrows move through the matches, and Enter or a click picks one.
+
+```rust
+use rndr_kit::{view, View};
+
+#[derive(Clone)]
+enum Act { City(u32), Font(String) }
+
+#[view]
+fn trip(city: Option<u32>) -> View<Act> {
+    Column {
+        gap: 12,
+        city: ComboBox(
+            "City",
+            options = [(1, "Lisbon"), (2, "Oslo"), (3, "Kyoto")],
+            selected = city,
+            placeholder = "Type to find a city",
+            on_change = City,
+        ),
+        font: ComboBox(
+            "Typeface",
+            options = [("georgia", "Georgia"), ("menlo", "Menlo")],
+            on_text = Font,
+        ),
+    }
+}
+# let _ = trip(None);
+```
+
+- What is typed is a draft. Escape puts the picked label back, and leaving
+  the field keeps the draft without picking anything.
+- A pick the app does not take goes back to the app's `selected`, as with a
+  `Select`. A new `selected` from the app replaces the field's text; the
+  same one again leaves the user's typing alone.
+- For text that need not be an option, `on_text` hears every edit, and
+  `on_submit` hears Enter while nothing in the list matches. A box with
+  `on_text` and no `on_change` hears a pick as its label's text, and keeps it
+  in the field.
+- In a `Form` its label shows above it, `error` edges it in the danger
+  colour, and Enter with the list closed sends the form.
+- `width` sets the field and its list, 280 points unless given; `placeholder`
+  is "Type to filter" unless given.
+- In tests, `ui.choose("city", "Oslo")` picks as a user would, and
+  `ui.type_text("city", "os")` types and filters. `View::choose`, `input` and
+  `submit` answer without a window.
 
 ## Tables
 

@@ -231,6 +231,69 @@ fn combo_ime_does_not_navigate_commit_or_cancel_and_destroy_has_no_detached_leak
     assert!(!s.app.world().is_alive(h.popup));
     assert!(!s.app.world().is_alive(h.field));
 }
+#[test]
+fn combo_enter_without_a_match_lets_the_field_submit_free_text() {
+    let (mut s, root) = setup();
+    let h = combo(&mut s, root);
+    s.update();
+    request_focus(s.world(), h.field);
+    s.update();
+    type_text(&mut s, "zzz");
+    s.update();
+    assert!(!s.app.world().has::<Hidden>(h.popup));
+    assert_eq!(
+        VirtualViewHandle { root: h.list }.active(s.app.world()),
+        None
+    );
+    press(&mut s, NamedKey::Enter);
+    let submitted = events::<Submitted>(s.app.world())
+        .iter()
+        .any(|e| e.entity == h.field && e.text == "zzz");
+    assert!(submitted, "the field hears Enter");
+    assert!(s.app.world().has::<Hidden>(h.popup));
+    assert_eq!(h.selected(s.app.world()), None);
+    assert_eq!(h.text(s.app.world()).as_deref(), Some("zzz"));
+    s.update();
+    assert!(events::<ComboBoxChanged>(s.app.world()).is_empty());
+}
+#[test]
+fn combo_note_replaces_the_hint_and_invalid_takes_the_danger_stroke() {
+    let (mut s, root) = setup();
+    let h = combo(&mut s, root);
+    s.update();
+    let hint = access_details(s.app.world(), h.field).description;
+    assert!(hint.starts_with("Type to filter"), "{hint}");
+    h.set_description(s.world(), "Pick where it runs").unwrap();
+    s.update();
+    // Opening re-projects the palette; the note stays.
+    request_focus(s.world(), h.field);
+    s.update();
+    assert_eq!(
+        access_details(s.app.world(), h.field).description,
+        "Pick where it runs"
+    );
+    // A keyboard focus ring wins while focused; away from it, the danger stroke.
+    s.world().insert(h.field, Invalid);
+    request_focus(s.world(), root);
+    s.update();
+    let danger = UiTheme::default().color(Token::DangerStroke);
+    assert_eq!(s.app.world().get::<Border>(h.field).unwrap().color, danger);
+    h.set_description(s.world(), "").unwrap();
+    s.update();
+    assert_eq!(access_details(s.app.world(), h.field).description, hint);
+}
+#[test]
+fn combo_disabled_by_its_owner_greys_its_text() {
+    let (mut s, root) = setup();
+    let h = combo(&mut s, root);
+    s.update();
+    let fg = |s: &Sim| s.app.world().get::<UiStyle>(h.field).unwrap().foreground;
+    assert_eq!(fg(&s), None);
+    s.world().insert(h.root, ControlDisabled);
+    s.update();
+    assert_eq!(fg(&s), Some(Token::Disabled.into()));
+    assert!(!access_details(s.app.world(), h.field).focus);
+}
 fn anchor(s: &mut Sim, root: Entity) -> Entity {
     let e = s.world().spawn((
         Layout {

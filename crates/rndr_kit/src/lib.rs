@@ -74,6 +74,7 @@ mod tree;
 
 pub use appearance::Appearance;
 pub use effects::{Ask, Cx, Sink, Stopped};
+pub use element::ComboBox;
 pub use element::{Accordion, AccordionSection, Composer};
 pub use element::{
     Avatar, Avatars, BoolProperty, Button, Checkbox, ChoiceProperty, CodeEditor, ColorPicker,

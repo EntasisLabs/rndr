@@ -15,6 +15,7 @@ use crate::tree::{Content, FromKey, IntoKey, IntoView, Key, Rows, Slot, View};
 
 mod accordion;
 mod code;
+mod combo;
 mod composer;
 mod conversation;
 mod display;
@@ -30,6 +31,8 @@ mod zoom;
 
 pub use accordion::{Accordion, AccordionSection};
 pub use code::{CodeEditor, Diff};
+pub(crate) use combo::Combo;
+pub use combo::ComboBox;
 pub use composer::Composer;
 pub use conversation::{Avatar, Avatars, Conversation, Message};
 pub use display::{Badge, HoverCard, Keybind};
@@ -60,6 +63,7 @@ pub(crate) enum Element<Action> {
     Switch(Switch<Action>),
     Slider(Slider<Action>),
     Select(Choice<Action>),
+    ComboBox(Combo<Action>),
     Divider,
     Spacer(Option<f32>),
     Image(Image),
@@ -2717,6 +2721,7 @@ pub(crate) fn spoken<Action>(view: &View<Action>) -> String {
             Element::Checkbox(c) => Some(&c.label),
             Element::Switch(s) => Some(&s.label),
             Element::Select(c) => Some(&c.label),
+            Element::ComboBox(c) => Some(&c.label),
             Element::Image(i) => i.label.as_ref(),
             Element::Sidebar(s) => Some(&s.title),
             Element::SidebarSection(s) => Some(&s.title),
