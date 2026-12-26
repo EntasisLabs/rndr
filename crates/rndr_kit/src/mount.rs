@@ -2249,14 +2249,10 @@ impl<A: Clone + 'static> Tree<A> {
         if let Some((_, top)) = shown.last() {
             if !before.contains(&top.entity) && !before.is_empty() {
                 // Pushed: it comes in over the page it covers.
-                page_in(world, top.entity, transition);
+                motion::enter(world, top.entity, page_transition(transition).0);
             } else if popped {
-                // Back: the page under comes forward from just behind.
-                let back = match transition {
-                    PageTransition::Slide => REVEAL,
-                    _ => Transition::fade(),
-                };
-                motion::enter(world, top.entity, back);
+                // Back: the page under comes back from just behind it.
+                motion::enter(world, top.entity, page_transition(transition).2);
             }
         }
         let focus = world.resource::<rndr_core::Focus>().and_then(|f| f.entity);
@@ -2851,97 +2847,32 @@ fn slide_away(world: &mut World, node: Node, transition: PageTransition) {
         rndr_core::release_focus(world);
     }
     lift(world, node.entity);
-    page_out(world, node.entity, transition);
+    motion::exit(world, node.entity, page_transition(transition).1);
 }
 
 /// How long a page takes to turn or wipe in or out.
 const PAGE_TURN: Anim = Anim::new(Curve::tween(0.45, Easing::EaseInOut));
 
-/// The pattern a wiping page transition cuts along, if it wipes.
-fn page_wipe(transition: PageTransition) -> Option<rndr_core::filter::WipePattern> {
-    use rndr_core::filter::WipePattern;
-    match transition {
-        PageTransition::Blinds => Some(WipePattern::Blinds {
-            count: 8,
-            angle: 0.0,
-        }),
-        PageTransition::Iris => Some(WipePattern::Iris),
-        _ => None,
-    }
-}
-
-/// The turn a turning page transition starts a pushed page at, and the
-/// pivot it turns about: a flip about the middle, a fold about the leading
-/// edge.
-fn page_turn(transition: PageTransition) -> Option<(f32, [f32; 2])> {
+/// How a pushed page comes in, how a popped one goes, and how the page
+/// under a popped one comes back, for each [`PageTransition`]. Turns and
+/// wipes keep the page opaque; the turn or the cut does the work.
+fn page_transition(transition: PageTransition) -> (Transition, Transition, Transition) {
     use std::f32::consts::FRAC_PI_2;
+    let turned = |t: Transition| {
+        let t = t
+            .with_backface(rndr_core::Backface::Hidden)
+            .with_anim(PAGE_TURN);
+        (t, t, Transition::fade())
+    };
     match transition {
-        PageTransition::Flip => Some((FRAC_PI_2, [0.5, 0.5])),
-        PageTransition::Fold => Some((-FRAC_PI_2, [0.0, 0.5])),
-        _ => None,
-    }
-}
-
-/// Give `entity` a turn about the vertical axis at `angle`, about `origin`,
-/// its back hidden.
-fn set_turn(world: &mut World, entity: Entity, angle: f32, origin: [f32; 2]) {
-    let turn = rndr_core::Perspective::rotate_y(angle)
-        .with_origin(origin[0], origin[1])
-        .with_backface(rndr_core::Backface::Hidden);
-    world.insert(entity, turn);
-    motion::set(world, entity, motion::Prop::RotateY, angle);
-}
-
-/// Give `entity` a cut along `pattern`, `amount` of it away.
-fn set_wipe(
-    world: &mut World,
-    entity: Entity,
-    pattern: rndr_core::filter::WipePattern,
-    amount: f32,
-) {
-    world.insert(entity, rndr_core::filter::Wipe::new(pattern, amount));
-    motion::set(world, entity, motion::Prop::Wipe, amount);
-}
-
-/// Bring a pushed page in over the one it covers.
-fn page_in(world: &mut World, entity: Entity, transition: PageTransition) {
-    if let Some((angle, origin)) = page_turn(transition) {
-        set_turn(world, entity, angle, origin);
-        motion::animate(world, entity, motion::Prop::RotateY, 0.0, PAGE_TURN);
-        motion::enter(world, entity, Transition::fade().with_anim(PAGE_TURN));
-    } else if let Some(pattern) = page_wipe(transition) {
-        set_wipe(world, entity, pattern, 1.0);
-        motion::animate(world, entity, motion::Prop::Wipe, 0.0, PAGE_TURN);
-    } else {
-        let push = match transition {
-            PageTransition::Fade => Transition::fade(),
-            _ => PUSH,
-        };
-        motion::enter(world, entity, push);
-    }
-}
-
-/// Take a popped page out the way it came in, then let core despawn it.
-fn page_out(world: &mut World, entity: Entity, transition: PageTransition) {
-    if let Some((angle, origin)) = page_turn(transition) {
-        set_turn(world, entity, 0.0, origin);
-        motion::animate(world, entity, motion::Prop::RotateY, angle, PAGE_TURN);
-        motion::exit(world, entity, Transition::fade().with_anim(PAGE_TURN));
-    } else if let Some(pattern) = page_wipe(transition) {
-        set_wipe(world, entity, pattern, 0.0);
-        motion::animate(world, entity, motion::Prop::Wipe, 1.0, PAGE_TURN);
-        // It stays whole while the cut takes it away.
-        let stay = Transition {
-            opacity: 1.0,
-            ..Transition::fade()
-        };
-        motion::exit(world, entity, stay.with_anim(PAGE_TURN));
-    } else {
-        let push = match transition {
-            PageTransition::Fade => Transition::fade(),
-            _ => PUSH,
-        };
-        motion::exit(world, entity, push);
+        PageTransition::Slide => (PUSH, PUSH, REVEAL),
+        PageTransition::Fade => (Transition::fade(), Transition::fade(), Transition::fade()),
+        // About the vertical middle, the right edge coming round.
+        PageTransition::Flip => turned(Transition::flip_y(FRAC_PI_2)),
+        // About the leading edge, like a book cover.
+        PageTransition::Fold => turned(Transition::fold(motion::Hinge::Left, FRAC_PI_2)),
+        PageTransition::Blinds => turned(Transition::blinds(8)),
+        PageTransition::Iris => turned(Transition::iris()),
     }
 }
 

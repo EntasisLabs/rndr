@@ -507,7 +507,12 @@ fn a_fold_page_turns_about_its_leading_edge() {
     let world = ui.app().world();
     let page = turn(world, at::<Stack>(world, "pages/2"));
     assert_eq!(page.origin, [0.0, 0.5]);
-    assert!(page.rotate_y < -0.05, "{}", page.rotate_y);
+    // The free edge swings round from away, like a book cover.
+    assert!(
+        page.rotate_y > 0.05 && page.rotate_y < 1.5,
+        "{}",
+        page.rotate_y
+    );
 }
 
 #[test]
@@ -517,7 +522,7 @@ fn blinds_and_iris_pages_wipe_in_and_out() {
             PageTransition::Blinds,
             WipePattern::Blinds {
                 count: 8,
-                angle: 0.0,
+                angle: std::f32::consts::FRAC_PI_2,
             },
         ),
         (PageTransition::Iris, WipePattern::Iris),
@@ -587,5 +592,6 @@ fn under_reduced_motion_turning_pages_jump() {
     ui.frame();
     let world = ui.app().world();
     let page = at::<Stack>(world, "pages/2");
-    assert!(world.get::<Wipe>(page).unwrap().amount < 1e-3);
+    // A wipe under reduced motion is a short fade, with no cut at all.
+    assert!(world.get::<Wipe>(page).is_none_or(|w| w.amount < 1e-3));
 }

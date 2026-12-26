@@ -77,11 +77,15 @@ fn rest(face: bool, flipped: bool) -> f32 {
     }
 }
 
-fn prop(axis: FlipAxis) -> Prop {
-    match axis {
-        FlipAxis::Horizontal => Prop::RotateY,
-        FlipAxis::Vertical => Prop::RotateX,
-    }
+/// A flip card's front and back, as mounted.
+fn faces(slots: &[(&'static str, Slot)]) -> Option<(Entity, Entity)> {
+    let find = |name| {
+        slots.iter().find_map(|(n, s)| match s {
+            Slot::One(node) if *n == name => Some(node.entity),
+            _ => None,
+        })
+    };
+    Some((find("front")?, find("back")?))
 }
 
 /// Put a sheet at `angle` about `axis` now, with no motion.
@@ -149,20 +153,33 @@ impl<A: Clone + 'static> Tree<A> {
         )?;
         let was = world.get::<Flip>(entity).copied();
         world.insert(entity, Flip { flipped, axis });
-        let turn = was.is_some_and(|w| w.flipped != flipped && w.axis == axis);
+        let changed = was.is_none_or(|w| w.axis != axis || w.flipped != flipped);
+        // Both faces turn together, kept half a turn apart, when both were
+        // there before; a face new to the card is put in place at once.
+        let (front, back) = faces(slots).ok_or(UiError::InvalidProps)?;
+        let turn = was.is_some_and(|w| w.flipped != flipped && w.axis == axis)
+            && world.has::<Sheet>(front)
+            && world.has::<Sheet>(back);
+        if turn {
+            let (out, inc) = if flipped {
+                (front, back)
+            } else {
+                (back, front)
+            };
+            let about = match axis {
+                FlipAxis::Horizontal => motion::FlipAxis::Y,
+                FlipAxis::Vertical => motion::FlipAxis::X,
+            };
+            motion::flip(world, out, inc, about, flipped, TURN);
+        }
         for (name, slot) in slots.iter() {
             let Slot::One(node) = slot else { continue };
             let face = *name == "front";
             let face_entity = node.entity;
             let shown = face != flipped;
-            let target = rest(face, flipped);
             let fresh = !world.has::<Sheet>(face_entity);
-            if turn && !fresh {
-                // The face turning in shows once it faces the viewer; the
-                // one turning away takes no pointer from now.
-                motion::animate(world, face_entity, prop(axis), target, TURN);
-            } else if fresh || was.is_none_or(|w| w.axis != axis || w.flipped != flipped) {
-                place_sheet(world, face_entity, axis, target, [0.5, 0.5]);
+            if !turn && (fresh || changed) {
+                place_sheet(world, face_entity, axis, rest(face, flipped), [0.5, 0.5]);
             }
             if shown {
                 world.remove::<IgnorePointer>(face_entity);
