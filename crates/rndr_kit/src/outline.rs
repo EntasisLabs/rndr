@@ -553,6 +553,28 @@ impl<Action> View<Action> {
                 None => put(out, format_args!("Progress {:?} busy", p.label)),
             },
             Element::Spinner(p) => put(out, format_args!("Spinner {:?} size={}", p.label, p.size)),
+            Element::ProgressRing(p) => {
+                put(
+                    out,
+                    format_args!("ProgressRing {:?} size={}", p.label, p.size),
+                );
+                if let Some(value) = p.value {
+                    put(out, format_args!(" value={value}"));
+                }
+            }
+            Element::Skeleton(s) => {
+                put(out, format_args!("Skeleton"));
+                if s.width != Size::Fill {
+                    put(out, format_args!(" width={:?}", s.width));
+                }
+                if s.height != 14.0 {
+                    put(out, format_args!(" height={}", s.height));
+                }
+            }
+            Element::RollingNumber(n) => put(
+                out,
+                format_args!("RollingNumber {:?} role={:?}", n.text, n.role),
+            ),
             Element::List(l) => {
                 put(
                     out,

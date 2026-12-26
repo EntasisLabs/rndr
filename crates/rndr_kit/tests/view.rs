@@ -361,6 +361,9 @@ fn every_prop() -> View<Act> {
         done: Progress("d", value = 0.5),
         busy: Progress("w", value = None::<f32>),
         spin: Spinner("s", size = 12),
+        ring: ProgressRing("r", value = 0.5, size = 16),
+        block: Skeleton(width = 40, height = 10),
+        figure: RollingNumber("1,284", role = Title),
         notes: TextArea(
             "n",
             value = "v",
@@ -715,6 +718,9 @@ fill=Raised color=Text size=13 radius=6 inset=4 opacity=0.5
   done: Progress \"d\" value=0.5
   busy: Progress \"w\" busy
   spin: Spinner \"s\" size=12
+  ring: ProgressRing \"r\" size=16 value=0.5
+  block: Skeleton width=Px(40.0) height=10
+  figure: RollingNumber \"1,284\" role=Title
   notes: TextArea \"n\" value=\"v\" placeholder=\"p\" lines=2..=4 [on_change]
   pages: Tabs \"Pages\" selected=1 [on_select]
     one: Tab \"One\" gap=2 padding=3

@@ -273,6 +273,33 @@ pub const ELEMENTS: &[Element] = &[
         holds: Holds::Any,
     },
     Element {
+        name: "ProgressRing",
+        first: Some("label"),
+        props: &[("value", Kind::Plain), ("size", Kind::Number)],
+        sends: false,
+        bare: false,
+        infer: false,
+        holds: Holds::Any,
+    },
+    Element {
+        name: "Skeleton",
+        first: None,
+        props: &[("width", Kind::Size), ("height", Kind::Number)],
+        sends: false,
+        bare: true,
+        infer: false,
+        holds: Holds::Any,
+    },
+    Element {
+        name: "RollingNumber",
+        first: Some("text"),
+        props: &[("role", Kind::Enum("Typography"))],
+        sends: false,
+        bare: false,
+        infer: false,
+        holds: Holds::Any,
+    },
+    Element {
         name: "Image",
         first: Some("image"),
         props: &[

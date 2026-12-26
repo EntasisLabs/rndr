@@ -268,6 +268,9 @@ enum Kind {
     List,
     Progress,
     Spinner,
+    Ring,
+    Skeleton,
+    Rolling,
     TextArea,
     Tabs,
     Tab,
@@ -641,6 +644,16 @@ impl<A: Clone + 'static> Tree<A> {
             }
             Element::Spinner(p) => {
                 UiSpinner::mount(world, parent, id, &p.label, p.size).map(|h| h.root)
+            }
+            Element::ProgressRing(p) => {
+                rndr_ui::ProgressRing::mount(world, parent, id, &p.label, p.value, p.size)
+                    .map(|h| h.root)
+            }
+            Element::Skeleton(s) => {
+                rndr_ui::Skeleton::mount(world, parent, id, s.width, s.height).map(|h| h.root)
+            }
+            Element::RollingNumber(n) => {
+                rndr_ui::RollingNumber::mount(world, parent, id, &n.text, n.role).map(|h| h.root)
             }
             Element::TextArea(area) => {
                 let note = Note::under(Some(area.label.clone()), area.error.clone(), &area.help);
@@ -2491,6 +2504,9 @@ fn kind<A>(element: &Element<A>) -> Kind {
         },
         Element::Progress(_) => Kind::Progress,
         Element::Spinner(_) => Kind::Spinner,
+        Element::ProgressRing(_) => Kind::Ring,
+        Element::Skeleton(_) => Kind::Skeleton,
+        Element::RollingNumber(_) => Kind::Rolling,
         Element::TextArea(_) => Kind::TextArea,
         Element::Tabs(_) => Kind::Tabs,
         Element::Tab(_) => Kind::Tab,
