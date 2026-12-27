@@ -15,7 +15,7 @@
 //! A [`Model`] is read from a glTF file. [`Project::add_model`] makes each of its
 //! bones an object, so it is posed and animated as a figure is, and its skin
 //! bends with them. [`Edit::Perform`] makes keys of an animation that is in the
-//! file.
+//! file, or in another one read as [`Motions`].
 //!
 //! [`Document::scene`] gives the scene at any frame. [`Gizmo`] is the maths of
 //! moving, turning and scaling with a pointer. None of it needs a GPU.
@@ -36,6 +36,7 @@
 //! ```
 #![deny(missing_docs)]
 
+mod borrow;
 mod clip;
 mod document;
 mod gizmo;
@@ -54,6 +55,7 @@ mod track;
 #[cfg(feature = "viewport")]
 mod viewport;
 
+pub use borrow::Motions;
 pub use clip::Clip;
 pub use document::{
     Camera, CameraPart, Document, Drawing, Edit, EditError, Ink, Object, ObjectId, Placed,

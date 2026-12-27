@@ -79,16 +79,33 @@ impl Mesh {
     }
 }
 
+/// How to write the file.
+struct Kind {
+    /// Where the joint of a bone is.
+    joint: fn(usize) -> Vec3,
+    /// From the scene of [`BONES`] to that of the file.
+    scene: Mat4,
+    /// What the names start with.
+    prefix: &'static str,
+    /// Whether there is a person in it, or only bones.
+    mesh: bool,
+    /// Whether the hips are on another bone, which stays behind.
+    root: bool,
+    /// Whether it rests with the hips in the middle of the scene, where recorded
+    /// movements often do.
+    hangs: bool,
+}
+
 /// What `Wave` does in its second: a bone, when, how it gets there, and how it has
 /// moved in the scene by then. The person walks a metre forward, swings the left
 /// arm down, bends the right elbow along a curve, and looks aside half way.
-fn wave() -> Vec<(usize, [f32; 2], &'static str, Mat4)> {
+fn wave(kind: &Kind) -> Vec<(usize, [f32; 2], &'static str, Mat4)> {
     let about = |bone: usize, turn: Quat| {
-        let joint = Vec3::from(BONES[bone].2);
+        let joint = (kind.joint)(bone);
         Mat4::from_translation(joint) * Mat4::from_quat(turn) * Mat4::from_translation(-joint)
     };
     let elbow = Quat::from_rotation_y(-1.2);
-    vec![
+    let mut all = vec![
         (0, [0.0, 1.0], "LINEAR", Mat4::from_translation(Vec3::Z)),
         (
             4,
@@ -98,12 +115,69 @@ fn wave() -> Vec<(usize, [f32; 2], &'static str, Mat4)> {
         ),
         (9, [0.0, 1.0], "CUBICSPLINE", about(9, elbow)),
         (2, [0.0, 0.5], "STEP", about(2, Quat::from_rotation_y(0.5))),
-    ]
+    ];
+    for (_, _, _, moved) in &mut all {
+        *moved = kind.scene * *moved * kind.scene.inverse();
+    }
+    all
+}
+
+fn arms_out(bone: usize) -> Vec3 {
+    BONES[bone].2.into()
+}
+
+/// The arms rest 0.8 radians lower.
+fn arms_down(bone: usize) -> Vec3 {
+    let (shoulder, turn) = match bone {
+        4..=6 | 17..=20 => (arms_out(4), -0.8),
+        8..=10 => (arms_out(8), 0.8),
+        _ => return arms_out(bone),
+    };
+    shoulder + Quat::from_rotation_z(turn) * (arms_out(bone) - shoulder)
 }
 
 /// The file.
 pub fn glb() -> Vec<u8> {
-    let joint = |bone: usize| Vec3::from(BONES[bone].2);
+    file(&Kind {
+        joint: arms_out,
+        scene: Mat4::IDENTITY,
+        prefix: "rig:",
+        mesh: true,
+        root: false,
+        hangs: false,
+    })
+}
+
+/// The same person, whose hips are on another bone.
+#[allow(dead_code, reason = "not every test needs each file")]
+pub fn on_a_root() -> Vec<u8> {
+    file(&Kind {
+        joint: arms_out,
+        scene: Mat4::IDENTITY,
+        prefix: "rig:",
+        mesh: true,
+        root: true,
+        hangs: false,
+    })
+}
+
+/// Only `Wave`, for someone twice as big who faces -Z and rests with the arms
+/// down.
+#[allow(dead_code, reason = "not every test needs each file")]
+pub fn moves(hangs: bool) -> Vec<u8> {
+    let turn = Quat::from_rotation_y(std::f32::consts::PI);
+    file(&Kind {
+        joint: arms_down,
+        scene: Mat4::from_scale_rotation_translation(Vec3::splat(2.0), turn, Vec3::ZERO),
+        prefix: "mixamorig1:",
+        mesh: false,
+        root: false,
+        hangs,
+    })
+}
+
+fn file(kind: &Kind) -> Vec<u8> {
+    let joint = |bone: usize| kind.scene.transform_point3((kind.joint)(bone));
     let mut mesh = Mesh::default();
     let whole = |bone: u8| move |_| (bone, bone, 0.0);
     // Where a limb bends, both of its parts have a say.
@@ -145,7 +219,11 @@ pub fn glb() -> Vec<u8> {
     let mut nodes = Vec::new();
     for (bone, (name, on, _)) in BONES.iter().enumerate() {
         let on = if bone == 0 { armature } else { global(*on) };
-        let local = (on.inverse() * global(bone)).to_cols_array();
+        let mut rest = global(bone);
+        if bone == 0 && kind.hangs {
+            rest = Mat4::from_translation(-joint(0)) * rest;
+        }
+        let local = (on.inverse() * rest).to_cols_array();
         let children: Vec<String> = (1..BONES.len())
             .filter(|part| BONES[*part].1 == bone)
             .map(|part| part.to_string())
@@ -155,6 +233,7 @@ pub fn glb() -> Vec<u8> {
             false => format!(r#","children":[{}]"#, children.join(",")),
         };
         let matrix = list(&local);
+        let name = name.replace("rig:", kind.prefix);
         nodes.push(format!(
             r#"{{"name":"{name}","matrix":{matrix}{children}}}"#
         ));
@@ -164,7 +243,8 @@ pub fn glb() -> Vec<u8> {
         r#"{{"name":"Armature","matrix":{matrix},"children":[0]}}"#
     ));
     // Where a mesh with a skin is makes no difference.
-    nodes.push(r#"{"mesh":0,"skin":0,"translation":[9,9,9]}"#.into());
+    let person = r#"{"mesh":0,"skin":0,"translation":[9,9,9]}"#;
+    nodes.push(if kind.mesh { person } else { "{}" }.into());
 
     let mut bin: Vec<u8> = Vec::new();
     let mut views = Vec::new();
@@ -191,7 +271,7 @@ pub fn glb() -> Vec<u8> {
     let mut samplers = Vec::new();
     let mut channels = Vec::new();
     let mut accessors = String::new();
-    for (bone, times, way, moved) in wave() {
+    for (bone, times, way, moved) in wave(kind) {
         let on = if bone == 0 {
             armature
         } else {
@@ -250,13 +330,34 @@ pub fn glb() -> Vec<u8> {
     let high = mesh.places.iter().copied().reduce(Vec3::max).unwrap();
     let (low, high) = (list(&low.to_array()), list(&high.to_array()));
     let (count, corners, bones) = (mesh.places.len(), mesh.corners.len(), BONES.len());
-    let joints: Vec<String> = (0..bones).map(|i| i.to_string()).collect();
+    let mut joints: Vec<String> = (0..bones).map(|i| i.to_string()).collect();
+    let mut inverses = String::from(r#","inverseBindMatrices":4"#);
+    if kind.root {
+        // Without them they are all in the same place, so there is one more.
+        joints.push(bones.to_string());
+        inverses = format!(r#","inverseBindMatrices":{}"#, times + 1);
+        let mut all: Vec<f32> = (0..bones).flat_map(inverse).collect();
+        all.extend(armature.inverse().to_cols_array());
+        put(floats(all));
+        accessors += &format!(
+            r#",{{"bufferView":{},"componentType":5126,"count":{},"type":"MAT4"}}"#,
+            times + 1,
+            bones + 1
+        );
+    }
+    let person = match kind.mesh {
+        true => format!(
+            r#""skins":[{{"joints":[{}]{inverses}}}],
+            "materials":[{{"pbrMetallicRoughness":{{"baseColorFactor":[1,0,0,1]}}}}],
+            "meshes":[{{"primitives":[{{"attributes":{{"POSITION":0,"JOINTS_0":1,"WEIGHTS_0":2}},
+                "indices":3,"material":0}}]}}],"#,
+            joints.join(",")
+        ),
+        false => String::new(),
+    };
     let json = format!(
         r#"{{"asset":{{"version":"2.0"}},"scene":0,"scenes":[{{"nodes":[{bones},{}]}}],
-        "animations":{animations},"nodes":[{}],"skins":[{{"joints":[{}],"inverseBindMatrices":4}}],
-        "materials":[{{"pbrMetallicRoughness":{{"baseColorFactor":[1,0,0,1]}}}}],
-        "meshes":[{{"primitives":[{{"attributes":{{"POSITION":0,"JOINTS_0":1,"WEIGHTS_0":2}},
-            "indices":3,"material":0}}]}}],
+        "animations":{animations},"nodes":[{}],{person}
         "accessors":[
             {{"bufferView":0,"componentType":5126,"count":{count},"type":"VEC3","min":{low},"max":{high}}},
             {{"bufferView":1,"componentType":5121,"count":{count},"type":"VEC4"}},
@@ -266,7 +367,6 @@ pub fn glb() -> Vec<u8> {
         "bufferViews":[{}],"buffers":[{{"byteLength":{}}}]}}"#,
         bones + 1,
         nodes.join(","),
-        joints.join(","),
         views.join(","),
         bin.len(),
     );

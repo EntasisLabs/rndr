@@ -3,11 +3,12 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
-use glam::{EulerRot, Quat, Vec2, Vec3};
+use glam::{EulerRot, Mat4, Quat, Vec2, Vec3};
 use rndr_core::Color;
 use rndr_paint::{Canvas, Cap, Join, Path, Scene, Stroke};
 use serde::{Deserialize, Serialize};
 
+use crate::borrow::{Fit, Motions};
 use crate::clip::{thin, Clip};
 use crate::model::Model;
 use crate::reach;
@@ -57,22 +58,92 @@ struct Character {
     #[serde(with = "packed")]
     model: Arc<Model>,
     bones: Vec<ObjectId>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    borrowed: Vec<Borrowed>,
 }
 
+/// Animations from another file.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Borrowed {
+    name: String,
+    #[serde(with = "packed")]
+    motions: Arc<Motions>,
+}
+
+/// An animation that a character can do, and how it fits when it was borrowed.
+struct Performance<'a> {
+    model: &'a Model,
+    clip: &'a Clip,
+    borrowed: Option<(&'a Motions, Fit)>,
+}
+
+impl Performance<'_> {
+    fn motion(&self, seconds: f32) -> Vec<Mat4> {
+        match &self.borrowed {
+            Some((motions, fit)) => motions.motion(fit, self.model, self.clip, seconds),
+            None => self.model.motion(self.clip, seconds),
+        }
+    }
+}
+
+impl Character {
+    /// Every animation, its own first, with what to call it.
+    fn clips(&self) -> impl Iterator<Item = (&str, &Clip, Option<&Motions>)> {
+        let own = self.model.clips().iter().map(|c| (c.name(), c, None));
+        let borrowed = self.borrowed.iter().flat_map(|from| {
+            let clips = from.motions.clips();
+            clips.iter().map(move |clip| {
+                // Every file from some places calls its only one the same.
+                let name = if clips.len() == 1 {
+                    &from.name
+                } else {
+                    clip.name()
+                };
+                (name, clip, Some(&*from.motions))
+            })
+        });
+        own.chain(borrowed)
+    }
+}
+
+/// Files inside the document's own.
 mod packed {
     use base64::prelude::{Engine, BASE64_STANDARD};
     use serde::{de::Error, Deserialize, Deserializer, Serializer};
 
-    use super::{Arc, Model};
+    use super::{Arc, Model, Motions};
 
-    pub fn serialize<S: Serializer>(model: &Arc<Model>, to: S) -> Result<S::Ok, S::Error> {
-        to.serialize_str(&BASE64_STANDARD.encode(model.file()))
+    pub trait Packed: Sized {
+        fn file(&self) -> &[u8];
+        fn read(file: Vec<u8>) -> Result<Self, String>;
     }
 
-    pub fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Arc<Model>, D::Error> {
+    impl Packed for Model {
+        fn file(&self) -> &[u8] {
+            self.file()
+        }
+        fn read(file: Vec<u8>) -> Result<Self, String> {
+            Self::read(file)
+        }
+    }
+
+    impl Packed for Motions {
+        fn file(&self) -> &[u8] {
+            self.file()
+        }
+        fn read(file: Vec<u8>) -> Result<Self, String> {
+            Self::read(file)
+        }
+    }
+
+    pub fn serialize<T: Packed, S: Serializer>(it: &Arc<T>, to: S) -> Result<S::Ok, S::Error> {
+        to.serialize_str(&BASE64_STANDARD.encode(it.file()))
+    }
+
+    pub fn deserialize<'de, T: Packed, D: Deserializer<'de>>(from: D) -> Result<Arc<T>, D::Error> {
         let text = String::deserialize(from)?;
         let file = BASE64_STANDARD.decode(text).map_err(D::Error::custom)?;
-        Model::read(file).map(Arc::new).map_err(D::Error::custom)
+        T::read(file).map(Arc::new).map_err(D::Error::custom)
     }
 }
 
@@ -638,7 +709,17 @@ pub enum Edit {
         /// Where the middle of it goes on the floor.
         at: Vec3,
     },
-    /// Make keys of an animation that came with a model, for every bone it moves,
+    /// Give a model the animations of another file, after those it has. They have
+    /// to be for bones with the same names.
+    Borrow {
+        /// Any bone of the model.
+        id: ObjectId,
+        /// What to call the animation, when there is one.
+        name: String,
+        /// The animations.
+        motions: Arc<Motions>,
+    },
+    /// Make keys of an animation of a model, for every bone it moves,
     /// in place of those they have on the same frames. It starts on `frame`,
     /// from where the model is and the way that faces, and the document gets
     /// longer if it has to. Feet are let go of.
@@ -799,6 +880,8 @@ pub enum EditError {
     Bone,
     /// There is no such animation.
     NoClip,
+    /// The bones of an animation aren't the ones of the model.
+    OtherBones,
     /// There is nothing to draw on.
     NoFace,
     /// There is no camera.
@@ -836,7 +919,8 @@ impl std::fmt::Display for EditError {
             Self::Bone => {
                 "A bone can't be deleted by itself. Delete the first one to delete them all"
             }
-            Self::NoClip => "That animation isn't in the character's file",
+            Self::NoClip => "That character has no such animation",
+            Self::OtherBones => "Its bones have other names than this character's",
             Self::NoFace => "A character's skin can't be drawn on yet",
             Self::NoCamera => "There is no camera",
             Self::NoKey => "There is no key on that frame",
@@ -964,11 +1048,15 @@ impl Document {
         })
     }
 
-    /// The animations that came with the model that `id` is a bone of.
-    pub fn clips(&self, id: ObjectId) -> &[Clip] {
+    /// The animations of the model that `id` is a bone of: their names, and how
+    /// many seconds they take. First those that came with it, then borrowed ones.
+    pub fn clips(&self, id: ObjectId) -> Vec<(&str, f32)> {
         let mut characters = self.characters.iter();
         let character = characters.find(|c| c.bones.contains(&id));
-        character.map_or(&[], |c| c.model.clips())
+        let clips = character.into_iter().flat_map(Character::clips);
+        clips
+            .map(|(name, clip, _)| (name, clip.seconds()))
+            .collect()
     }
 
     /// Whether [`Edit::Plant`] can plant it, or it already is.
@@ -1117,6 +1205,9 @@ impl Document {
             {
                 return Err("a character in it has lost some of its bones".into());
             }
+            for borrowed in &character.borrowed {
+                check_name(&borrowed.name).map_err(|e| e.to_string())?;
+            }
         }
         document.objects.iter_mut().for_each(Object::record);
         Ok(document)
@@ -1155,6 +1246,17 @@ impl Document {
                 }
             }
             Edit::AddModel { model, name, at } => self.add_model(&model, name, at)?,
+            Edit::Borrow { id, name, motions } => {
+                check_name(&name)?;
+                let mut all = self.characters.iter_mut();
+                let character = all.find(|c| c.bones.contains(&id));
+                let character = character.ok_or(EditError::NoObject)?;
+                motions.fit(&character.model).ok_or(EditError::OtherBones)?;
+                let has = character.borrowed.iter().any(|b| b.motions == motions);
+                if !has {
+                    character.borrowed.push(Borrowed { name, motions });
+                }
+            }
             Edit::Perform {
                 id,
                 clip,
@@ -1366,6 +1468,7 @@ impl Document {
         self.characters.push(Character {
             model: Arc::clone(model),
             bones: ids.clone(),
+            borrowed: Vec::new(),
         });
 
         // Knees bend forward and elbows back. Arms start above where the legs do.
@@ -1420,8 +1523,18 @@ impl Document {
         self.check_frame(frame)?;
         let character = self.characters.iter().find(|c| c.bones.contains(&id));
         let character = character.ok_or(EditError::NoClip)?.clone();
-        let clips = character.model.clips();
-        let clip = clips.get(clip).ok_or(EditError::NoClip)?;
+        let (_, clip, from) = character.clips().nth(clip).ok_or(EditError::NoClip)?;
+        let model = &*character.model;
+        let fit = |from: &'_ Motions| from.fit(model).ok_or(EditError::OtherBones);
+        let borrowed = match from {
+            Some(from) => Some((from, fit(from)?)),
+            None => None,
+        };
+        let performance = Performance {
+            model,
+            clip,
+            borrowed,
+        };
         // The turns of a clip are all there is to its limbs.
         let bones: HashSet<ObjectId> = character.bones.iter().copied().collect();
         let planted = self.objects.iter().filter(|o| o.is_planted());
@@ -1433,10 +1546,10 @@ impl Document {
         for end in planted {
             self.let_go(end, frame)?;
         }
-        let mut end = self.perform_once(&character, clip, frame)?;
+        let mut end = self.perform_once(&character, &performance, frame)?;
         self.last_frame = self.last_frame.max(end);
         while repeat && end < self.last_frame {
-            end = self.perform_once(&character, clip, end)?;
+            end = self.perform_once(&character, &performance, end)?;
         }
         for id in &character.bones {
             self.find(*id)?.check()?;
@@ -1448,10 +1561,13 @@ impl Document {
     fn perform_once(
         &mut self,
         character: &Character,
-        clip: &Clip,
+        performance: &Performance<'_>,
         frame: u32,
     ) -> Result<u32, EditError> {
-        let Character { model, bones: ids } = character;
+        let Character {
+            model, bones: ids, ..
+        } = character;
+        let clip = performance.clip;
         let count = (clip.seconds() * self.fps as f32).round().max(1.0) as u32;
         let end = frame.checked_add(count).filter(|end| *end <= LONGEST);
         let end = end.ok_or(EditError::Length)?;
@@ -1468,7 +1584,7 @@ impl Document {
         let mut poses: Vec<Vec<(Place, Vec3)>> = vec![Vec::new(); ids.len()];
         for sample in 0..=count {
             let seconds = clip.seconds() * sample as f32 / count as f32;
-            for (bone, moved) in model.motion(clip, seconds).iter().enumerate() {
+            for (bone, moved) in performance.motion(seconds).iter().enumerate() {
                 let (scale, turn, _) = moved.to_scale_rotation_translation();
                 let last = poses[bone].last().map_or(Quat::IDENTITY, |(p, _)| p.turn);
                 // Things are hidden by giving them no size, which has no turn.
@@ -1479,6 +1595,41 @@ impl Document {
                 };
                 let size = model.bones[bone].size * scale.abs();
                 poses[bone].push((place, size.max(Vec3::splat(SMALLEST))));
+            }
+        }
+
+        // Legs of another build don't quite get to the floor, or go into it. Most
+        // of the time something is on it, so go by a moment that is lower than
+        // most, but not by one where a toe digs in.
+        if performance.borrowed.is_some() {
+            let low = |sample: usize| {
+                let bones = poses.iter().map(|bone| bone[sample].0.at.y);
+                bones.fold(f32::INFINITY, f32::min)
+            };
+            let mut lows: Vec<f32> = (0..=count as usize).map(low).collect();
+            lows.sort_by(f32::total_cmp);
+            let rest = joints.iter().map(|at| at.y).fold(f32::INFINITY, f32::min);
+            let off = lows[lows.len() / 4] - rest;
+            if off.abs() < model.size().y * 0.08 {
+                for (place, _) in poses.iter_mut().flatten() {
+                    place.at.y -= off;
+                }
+            }
+        }
+
+        // Some skeletons stand on a bone that stays behind when the hips walk off.
+        // Take it along, or the next clip would start back there.
+        if let Some(hips) = model.hips().filter(|_| model.bones[0].reach.is_none()) {
+            let far = |bone: usize| {
+                let [first, last] = [0, count as usize].map(|i| poses[bone][i].0.at);
+                (last - first).with_y(0.0).length() / model.size().max_element()
+            };
+            if far(0) < 0.001 && far(hips) > 0.05 {
+                let start = poses[hips][0].0.at;
+                for sample in 0..=count as usize {
+                    let by = (poses[hips][sample].0.at - start).with_y(0.0);
+                    poses[0][sample].0.at += by;
+                }
             }
         }
 

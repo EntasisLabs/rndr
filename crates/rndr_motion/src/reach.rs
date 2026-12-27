@@ -18,7 +18,7 @@ pub fn swing(joint: Vec3, from: Vec3, to: Vec3) -> Quat {
 
 /// The least turn from one direction to another. `Quat::from_rotation_arc`
 /// leaves out turns of less than 0.04 degrees, and a planted foot would shake.
-fn arc(from: Vec3, to: Vec3) -> Quat {
+pub fn arc(from: Vec3, to: Vec3) -> Quat {
     let along = from.dot(to);
     if along < -0.9999 {
         return Quat::from_rotation_arc(from, to);

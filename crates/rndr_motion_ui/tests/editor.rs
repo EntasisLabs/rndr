@@ -863,4 +863,21 @@ fn an_animation_in_a_models_file_is_added_at_the_playhead() {
     // The list is for the whole of it.
     ui.press("middle/scene/list/3/name").unwrap();
     ui.run(&format!("gone {clips}")).unwrap();
+
+    // More of them come from another file.
+    ui.press("middle/scene/list/2/name").unwrap();
+    ui.run(&format!("expect {clips}/head/borrow From a file"))
+        .unwrap();
+    let id = ui.screen().document().objects()[1].id();
+    let count = ui.screen().document().clips(id).len();
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("Hello.glb");
+    std::fs::write(&path, person::moves(false)).unwrap();
+    rndr_kit::update(ui.app().world_mut(), |e: &mut Editor| e.borrow(id, &path));
+    std::fs::remove_dir_all(&folder).unwrap();
+    ui.frame();
+    ui.run("expect toolbar/message/status Got an animation from Hello")
+        .unwrap();
+    ui.run(&format!("expect {clips}/clip/{count}/name Hello"))
+        .unwrap();
 }

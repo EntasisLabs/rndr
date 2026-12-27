@@ -8,9 +8,9 @@ use rndr_core::{Color, NopWake, Wake};
 use rndr_kit::{PointerButton, PointerEvent, PointerKind};
 use rndr_motion::glam::Vec3;
 use rndr_motion::{
-    CameraPart, Document, Edit, EditError, Face, Gizmo, Grab, Ink, Light, Model, Object, ObjectId,
-    OrbitCamera, Placed, Project, Property, Rub, Scene3d, Shape, SharedScene, Tool, Track,
-    TrackEdit, View,
+    CameraPart, Document, Edit, EditError, Face, Gizmo, Grab, Ink, Light, Model, Motions, Object,
+    ObjectId, OrbitCamera, Placed, Project, Property, Rub, Scene3d, Shape, SharedScene, Tool,
+    Track, TrackEdit, View,
 };
 
 use crate::export::{Export, Exported, Shot};
@@ -144,6 +144,8 @@ pub enum Act {
     AddFigure,
     /// Ask for a model to add.
     Import,
+    /// Ask for a file with animations for the selected character.
+    Borrow,
     /// Attach the selected object to the next one that is picked.
     Attach,
     /// Attach the selected object to nothing.
@@ -292,8 +294,10 @@ pub struct Editor {
     /// Text in a field that hasn't been accepted.
     pub(crate) draft: Option<(Field, String)>,
     pub(crate) status: String,
-    /// A window to choose a model in is wanted.
+    /// A window to choose a file in is wanted.
     pub(crate) choosing: bool,
+    /// What the file is for: animations for this character, or else a model.
+    pub(crate) borrower: Option<ObjectId>,
     pub(crate) export: Option<Export>,
     /// The export's progress as last shown.
     percent: u32,
@@ -339,6 +343,7 @@ impl Editor {
             draft: None,
             status: String::new(),
             choosing: false,
+            borrower: None,
             export: None,
             percent: 0,
             wake: Arc::new(NopWake),
@@ -656,10 +661,11 @@ impl Editor {
         match act {
             Act::Add(shape) => self.add(shape),
             Act::AddFigure => self.add_figure(),
-            Act::Import => {
-                self.pause();
-                self.choosing = true;
-                self.wake.wake();
+            Act::Import => self.choose(None),
+            Act::Borrow => {
+                if let Some(id) = self.object().map(Object::id) {
+                    self.choose(Some(id));
+                }
             }
             Act::Attach => {
                 self.pause();
@@ -868,12 +874,28 @@ impl Editor {
     /// The animations of the character that is selected, with how long they are.
     /// Its first bone stands for all of it.
     pub(crate) fn clips(&self) -> Vec<(String, f32)> {
-        let on = |o: &Object| o.parent().and_then(|on| self.document().object(on));
-        let whole = self.object();
-        let whole = whole.filter(|o| on(o).is_none_or(|on| on.shape != Shape::Bone));
-        let clips = whole.map_or(&[][..], |o| self.document().clips(o.id()));
-        let clips = clips.iter().map(|c| (c.name().to_owned(), c.seconds()));
+        let whole = self.object().filter(|o| {
+            let on = o.parent().and_then(|on| self.document().object(on));
+            on.is_none_or(|on| on.shape != Shape::Bone)
+        });
+        let clips = whole.map_or(Vec::new(), |o| self.document().clips(o.id()));
+        let clips = clips
+            .into_iter()
+            .map(|(name, long)| (name.to_owned(), long));
         clips.collect()
+    }
+
+    /// Whether the first bone of a character is selected, which stands for all of
+    /// it. One bone alone can't do what another character does.
+    pub(crate) fn is_character(&self) -> bool {
+        let objects = self.document().objects();
+        self.object().is_some_and(|object| {
+            let on = object.parent().and_then(|on| self.document().object(on));
+            let mut bones = objects.iter().filter(|o| o.shape == Shape::Bone);
+            object.shape == Shape::Bone
+                && on.is_none_or(|on| on.shape != Shape::Bone)
+                && bones.any(|o| o.parent() == Some(object.id()))
+        })
     }
 
     /// Objects that aren't part of another.
@@ -924,6 +946,44 @@ impl Editor {
         let parts = figure::parts(self.free_name("Figure"), self.free_side(), &colors);
         let added = self.project.add_group(parts);
         self.show_added(added);
+    }
+
+    fn choose(&mut self, borrower: Option<ObjectId>) {
+        self.pause();
+        self.choosing = true;
+        self.borrower = borrower;
+        self.wake.wake();
+    }
+
+    /// What was chosen, or `None` when it was called off.
+    pub(crate) fn chosen(&mut self, path: Option<&Path>) {
+        match (self.borrower.take(), path) {
+            (Some(id), Some(path)) => self.borrow(id, path),
+            (None, Some(path)) => self.import(path),
+            (_, None) => {}
+        }
+    }
+
+    /// Give the character that `id` is a bone of the animations in the `.glb` file
+    /// at `path`. The status line says when that can't be done.
+    pub fn borrow(&mut self, id: ObjectId, path: &Path) {
+        let name = path.file_stem().unwrap_or_default().to_string_lossy();
+        let name: String = name.chars().take(80).collect();
+        let read = std::fs::read(path).map_err(|e| e.to_string());
+        let before = self.document().clips(id).len();
+        let added = read.and_then(Motions::read).and_then(|motions| {
+            let motions = Arc::new(motions);
+            let name = name.clone();
+            let borrow = Edit::Borrow { id, name, motions };
+            self.project.edit(borrow).map_err(|e| e.to_string())
+        });
+        self.status = match (added, self.document().clips(id).len() - before) {
+            (Err(error), _) => format!("Can't use {name}: {error}"),
+            (Ok(()), 0) => format!("{name} was there already"),
+            (Ok(()), 1) => format!("Got an animation from {name}"),
+            (Ok(()), count) => format!("Got {count} animations from {name}"),
+        };
+        self.show();
     }
 
     /// Add the model in the `.glb` file at `path`. The status line says when that

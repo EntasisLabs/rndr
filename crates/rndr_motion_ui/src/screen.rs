@@ -276,7 +276,7 @@ impl Editor {
             name: if object {
                 self.field("Name", Field::Name)
             },
-            clips: if !drawing && !self.clips().is_empty() {
+            clips: if !drawing && (self.is_character() || !self.clips().is_empty()) {
                 self.animations()
             },
             // A model has the colours it came with.
@@ -398,7 +398,14 @@ impl Editor {
     fn animations(&self) -> View<Act> {
         Column {
             gap: style::SMALL,
-            title: Text("Animations", role = Label),
+            head: Row {
+                align: Center,
+                justify: SpaceBetween,
+                title: Text("Animations", role = Label),
+                borrow: if self.is_character() {
+                    Button("From a file", variant = Quiet, on_press = Borrow)
+                },
+            },
             clip: for (clip, (name, seconds)) in self.clips().into_iter().enumerate() {
                 Row {
                     key: clip,
@@ -423,10 +430,12 @@ impl Editor {
                     },
                 }
             },
-            note: Text(
-                "Starts at the playhead. Repeat goes on to the end.",
-                role = Caption,
-            ),
+            note: if !self.clips().is_empty() {
+                Text(
+                    "Starts at the playhead. Repeat goes on to the end.",
+                    role = Caption,
+                )
+            },
         }
     }
 

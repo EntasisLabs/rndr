@@ -39,7 +39,7 @@ pub(crate) struct Bone {
     pub middle: Vec3,
     pub size: Vec3,
     /// The corners of everything it has a part in moving, in its box.
-    reach: Option<[Vec3; 2]>,
+    pub reach: Option<[Vec3; 2]>,
     /// What it is in the file. One that was made for a model can be nothing.
     node: Option<usize>,
 }
@@ -95,24 +95,14 @@ impl Model {
     /// Read the contents of a `.glb` file, or of a `.gltf` file that has
     /// everything in it.
     pub fn read(file: Vec<u8>) -> Result<Self, String> {
-        // Some damaged files make the glTF reader panic, and a file must not be
-        // able to end the app.
-        let read = std::panic::catch_unwind(|| Self::parse(&file));
-        let mut model = read.unwrap_or_else(|_| Err("it is damaged".into()))?;
+        let mut model = guarded(|| Self::parse(&file))?;
         model.file = file;
         Ok(model)
     }
 
     /// All but the file.
     fn parse(file: &[u8]) -> Result<Self, String> {
-        let gltf = gltf::Gltf::from_slice(file).map_err(|error| match error {
-            gltf::Error::Validation(_) => {
-                format!("it uses something that isn't supported ({error})")
-            }
-            _ => "it isn't a glTF file, or it is damaged".to_owned(),
-        })?;
-        let buffers = buffers(&gltf)?;
-        check_bounds(&gltf, &buffers)?;
+        let (gltf, buffers) = open(file)?;
         let nodes = Nodes::new(&gltf)?;
         let mut reader = Reader {
             buffers: &buffers,
@@ -154,7 +144,10 @@ impl Model {
             }
         }
         if pieces.is_empty() {
-            return Err("there is no mesh in it".into());
+            return Err(match gltf.animations().len() {
+                0 => "there is no mesh in it".into(),
+                _ => "it only has animations. Select a character to give them to".into(),
+            });
         }
         let pictures = gltf
             .images()
@@ -210,27 +203,29 @@ impl Model {
         &self.clips
     }
 
+    /// The first bone with more than one on it, when it isn't the first of all.
+    pub(crate) fn hips(&self) -> Option<usize> {
+        let mut at = 0;
+        loop {
+            let bones = self.bones.iter().enumerate();
+            let mut on = bones.filter(|(_, b)| b.parent == Some(at)).map(|(i, _)| i);
+            let next = on.next()?;
+            if on.next().is_some() {
+                return (at > 0).then_some(at);
+            }
+            at = next;
+        }
+    }
+
     /// How each bone has moved, from where it is before it is posed, `seconds`
     /// into a clip.
     pub(crate) fn motion(&self, clip: &Clip, seconds: f32) -> Vec<Mat4> {
         let nodes = &self.nodes;
-        let mut parts: Vec<Option<Parts>> = vec![None; nodes.local.len()];
-        for part in &clip.moves {
-            let rest = nodes.local[part.node].to_scale_rotation_translation();
-            parts[part.node] = Some(rest);
-        }
-        clip.pose(seconds, &mut parts);
-        let local = |node: usize| {
-            parts[node].map_or(nodes.local[node], |(size, turn, place)| {
-                Mat4::from_scale_rotation_translation(size, turn, place)
-            })
-        };
+        let globals = nodes.globals(clip, seconds);
         let out = self.fit.inverse();
         let moved = |bone: &Bone| {
             let node = bone.node?;
-            let up = nodes.up(Some(node));
-            let global = up.fold(Mat4::IDENTITY, |to, up| local(up) * to);
-            let moved = self.fit * global * nodes.global[node].inverse() * out;
+            let moved = self.fit * globals[node] * nodes.global[node].inverse() * out;
             // What has no size in the file can't be told apart from its start.
             moved.is_finite().then_some(moved)
         };
@@ -467,17 +462,17 @@ fn meet([a, b, c]: [Vec3; 3], origin: Vec3, way: Vec3) -> Option<(f32, usize)> {
 }
 
 /// How the nodes of the file hang together.
-struct Nodes {
+pub(crate) struct Nodes {
     parents: Vec<Option<usize>>,
-    names: Vec<Option<String>>,
+    pub names: Vec<Option<String>>,
     /// From each node to the one it is in.
     local: Vec<Mat4>,
     /// From each node to the file's scene.
-    global: Vec<Mat4>,
+    pub global: Vec<Mat4>,
 }
 
 impl Nodes {
-    fn new(gltf: &gltf::Gltf) -> Result<Self, String> {
+    pub fn new(gltf: &gltf::Gltf) -> Result<Self, String> {
         let count = gltf.nodes().count();
         let mut nodes = Self {
             parents: vec![None; count],
@@ -505,6 +500,26 @@ impl Nodes {
             nodes.global.push(global);
         }
         Ok(nodes)
+    }
+
+    /// From each node to the file's scene, `seconds` into a clip.
+    pub fn globals(&self, clip: &Clip, seconds: f32) -> Vec<Mat4> {
+        let mut parts: Vec<Option<Parts>> = vec![None; self.local.len()];
+        for part in &clip.moves {
+            let rest = self.local[part.node].to_scale_rotation_translation();
+            parts[part.node] = Some(rest);
+        }
+        clip.pose(seconds, &mut parts);
+        let local = |node: usize| {
+            parts[node].map_or(self.local[node], |(size, turn, place)| {
+                Mat4::from_scale_rotation_translation(size, turn, place)
+            })
+        };
+        let global = |node| {
+            let up = self.up(Some(node));
+            up.fold(Mat4::IDENTITY, |to, up| local(up) * to)
+        };
+        (0..self.local.len()).map(global).collect()
     }
 
     /// `from`, what it is in, and so on up.
@@ -709,6 +724,28 @@ fn round_off(vertices: &mut [Vertex], indices: &[u32]) {
     for vertex in vertices {
         vertex.normal = vertex.normal.try_normalize().unwrap_or(Vec3::Y);
     }
+}
+
+/// Some damaged files make the glTF reader panic, and a file must not be able to
+/// end the app.
+pub(crate) fn guarded<T>(
+    read: impl FnOnce() -> Result<T, String> + std::panic::UnwindSafe,
+) -> Result<T, String> {
+    let read = std::panic::catch_unwind(read);
+    read.unwrap_or_else(|_| Err("it is damaged".into()))
+}
+
+/// A file, and what it keeps its numbers in.
+pub(crate) fn open(file: &[u8]) -> Result<(gltf::Gltf, Vec<Vec<u8>>), String> {
+    let gltf = gltf::Gltf::from_slice(file).map_err(|error| match error {
+        gltf::Error::Validation(_) => {
+            format!("it uses something that isn't supported ({error})")
+        }
+        _ => "it isn't a glTF file, or it is damaged".to_owned(),
+    })?;
+    let buffers = buffers(&gltf)?;
+    check_bounds(&gltf, &buffers)?;
+    Ok((gltf, buffers))
 }
 
 fn buffers(gltf: &gltf::Gltf) -> Result<Vec<Vec<u8>>, String> {
@@ -1061,7 +1098,7 @@ mod tests {
         let before = project.document().clone();
         let clips = before.clips(ObjectId(1));
         assert_eq!(clips.len(), 1, "one that is still is left out");
-        assert_eq!((clips[0].name(), clips[0].seconds()), ("Wave", 1.0));
+        assert_eq!(clips[0], ("Wave", 1.0));
         perform(&mut project, 0, false).unwrap();
         let document = project.document();
         let model = Model::read(person::glb()).unwrap();
@@ -1232,5 +1269,98 @@ mod tests {
             moved[3..].iter().all(|up| (up - 2.0).abs() < 2e-3),
             "{moved:?}"
         );
+    }
+
+    fn borrow(project: &mut Project, file: Vec<u8>) -> Result<(), EditError> {
+        project.edit(Edit::Borrow {
+            id: ObjectId(1),
+            name: "Hello".into(),
+            motions: Arc::new(crate::Motions::read(file).unwrap()),
+        })
+    }
+
+    #[test]
+    fn a_borrowed_animation_fits_who_borrows_it() {
+        for hangs in [false, true] {
+            fits_who_borrows_it(person::moves(hangs));
+        }
+    }
+
+    fn fits_who_borrows_it(moves: Vec<u8>) {
+        let error = Model::read(moves.clone()).unwrap_err();
+        assert!(error.contains("only has animations"), "{error}");
+        let mut own = person();
+        perform(&mut own, 0, false).unwrap();
+        let mut project = person();
+        borrow(&mut project, moves.clone()).unwrap();
+        let before = project.document().clone();
+        let clips = before.clips(ObjectId(1));
+        assert_eq!(clips, [("Wave", 1.0), ("Hello", 1.0)]);
+        borrow(&mut project, moves).unwrap();
+        assert_eq!(project.document(), &before, "it is there once");
+        let hello = Edit::Perform {
+            id: ObjectId(1),
+            clip: 1,
+            frame: 0,
+            repeat: false,
+        };
+        project.edit(hello).unwrap();
+
+        // The other is twice as big and goes two metres, the other way. The
+        // arms are where the other's are, and the rest is as in their own.
+        for frame in 0..=30 {
+            for name in ["Ann", "LeftFoot", "RightLeg", "Spine", "Head"] {
+                let [at, same] = [&project, &own].map(|p| joint_at(p, name, frame));
+                assert!(at.distance(same) < 5e-3, "{name} {frame}: {at}, {same}");
+            }
+            let limb = |from: &str, to: &str| {
+                joint_at(&project, to, frame) - joint_at(&project, from, frame)
+            };
+            let along = frame as f32 / 30.0;
+            let low = -0.8 - 1.4 * along;
+            let arm = Vec3::new(low.cos(), low.sin(), 0.0) * 0.5;
+            let hand = limb("LeftArm", "LeftHand");
+            assert!(hand.distance(arm) < 5e-3, "{frame}: {hand}, {arm}");
+            let other = Vec3::new(-(0.8f32.cos()), -(0.8f32.sin()), 0.0) * 0.25;
+            let upper = limb("RightArm", "RightForeArm");
+            assert!(upper.distance(other) < 5e-3, "{frame}: {upper}");
+        }
+        let elbow = joint_at(&project, "RightHand", 30) - joint_at(&project, "RightForeArm", 30);
+        let rest = Vec3::new(-(0.8f32.cos()), -(0.8f32.sin()), 0.0) * 0.25;
+        let bent = glam::Quat::from_rotation_y(-1.2) * rest;
+        assert!(elbow.distance(bent) < 5e-3, "{elbow}, {bent}");
+
+        let saved = Document::from_json(&project.document().to_json()).unwrap();
+        assert_eq!(&saved, project.document());
+        assert_eq!(saved.clips(ObjectId(1)).len(), 2);
+    }
+
+    #[test]
+    fn only_a_file_for_the_same_bones_can_be_borrowed_from() {
+        let mut project = person();
+        let before = project.document().clone();
+        let mut other = person::moves(false);
+        // As long as before, so the file stays whole.
+        for at in 0..other.len() - 11 {
+            if &other[at..at + 11] == b"mixamorig1:" {
+                other[at + 11..at + 14].copy_from_slice(b"zzz");
+            }
+        }
+        assert_eq!(borrow(&mut project, other), Err(EditError::OtherBones));
+        assert_eq!(project.document(), &before);
+        assert!(crate::Motions::read(b"glTF".to_vec()).is_err());
+    }
+
+    #[test]
+    fn a_skeleton_whose_first_bone_stays_behind_still_gets_ahead() {
+        let model = Arc::new(Model::read(person::on_a_root()).unwrap());
+        let mut project = Project::default();
+        project.add_model(model, "Ann", Vec3::ZERO).unwrap();
+        let start = joint_at(&project, "Hips", 0);
+        perform(&mut project, 0, true).unwrap();
+        for (frame, far) in [(15, 0.5), (45, 1.5), (120, 4.0)] {
+            let at = joint_at(&project, "Hips", frame);
+            assert!(at.distance(start + Vec3::Z * far) < 5e-3, "{frame}: {at}");
+        }
     }
 }

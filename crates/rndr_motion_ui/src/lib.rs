@@ -29,6 +29,8 @@
 //! **Import** adds a model from a `.glb` file. Its bones are objects, so it is
 //! posed and animated as a figure is. The animations in the file are in the
 //! inspector, and adding one makes keys that can be changed like any others.
+//! **From a file** gets more of them, made for a character whose bones have the
+//! same names.
 //!
 //! Closing the window asks first when there are changes that aren't saved.
 #![deny(missing_docs)]
@@ -165,11 +167,19 @@ fn step(world: &mut World) {
         .filter_map(|key| shortcut(key, pressed.typing, pressed.on_control))
         .collect();
     let chosen = rndr_core::events::<FileChosen>(world).iter();
-    let chosen: Vec<_> = chosen.filter_map(|file| file.path.clone()).collect();
-    let choosing = rndr_kit::screen::<Editor>(world).is_some_and(|editor| editor.choosing);
+    let chosen: Vec<_> = chosen.map(|file| file.path.clone()).collect();
+    let editor = rndr_kit::screen::<Editor>(world);
+    let (choosing, borrows) = editor.map_or((false, false), |editor| {
+        (editor.choosing, editor.borrower.is_some())
+    });
     if choosing {
+        let title = if borrows {
+            "Choose a file with animations"
+        } else {
+            "Import a model"
+        };
         let kind = FileFilter::new("glTF model", ["glb", "gltf"]);
-        let dialog = FileDialog::open().title("Import a model").filter(kind);
+        let dialog = FileDialog::open().title(title).filter(kind);
         request_file_dialog(world, dialog);
     }
     if choosing || !chosen.is_empty() {
@@ -178,7 +188,9 @@ fn step(world: &mut World) {
                 // The window opens it when the next frame starts.
                 editor.wake.wake();
             }
-            chosen.iter().for_each(|path| editor.import(path));
+            chosen
+                .iter()
+                .for_each(|path| editor.chosen(path.as_deref()));
         });
     }
     let busy = rndr_kit::screen::<Editor>(world)
@@ -281,6 +293,12 @@ mod tests {
         }
         assert!(dialog.is_some());
 
+        // Calling it off forgets who it was for.
+        rndr_kit::update(ui.app().world_mut(), |e: &mut Editor| {
+            e.borrower = Some(e.document().objects()[0].id());
+        });
+        send(ui.app().world_mut(), FileChosen { path: None });
+        ui.frame();
         let path = Some("nobody.glb".into());
         send(ui.app().world_mut(), FileChosen { path });
         ui.frame();
