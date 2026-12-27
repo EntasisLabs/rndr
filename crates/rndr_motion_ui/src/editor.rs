@@ -9,7 +9,7 @@ use rndr_kit::{PointerButton, PointerEvent, PointerKind};
 use rndr_motion::glam::Vec3;
 use rndr_motion::{
     CameraPart, Document, Edit, EditError, Face, Gizmo, Grab, Ink, Light, Object, ObjectId,
-    OrbitCamera, Project, Property, Scene3d, Shape, SharedScene, Tool, Track, TrackEdit, View,
+    OrbitCamera, Project, Property, Rub, Scene3d, Shape, SharedScene, Tool, Track, TrackEdit, View,
 };
 
 use crate::export::{Export, Exported, Shot};
@@ -21,8 +21,17 @@ use crate::timeline::{Row, Span, Timeline};
 const COLORS: [&str; 6] = [
     "#7a86c8", "#e0785a", "#4fb39a", "#d9a441", "#b06fc4", "#6aa5d8",
 ];
-const PEN: &str = "#16161f";
-const PEN_WIDTH: f32 = 9.0;
+/// Colours beside the pen. It starts with the first.
+pub(crate) const PENS: [&str; 14] = [
+    "#16161f", "#5c6070", "#a9adba", "#ffffff", "#7a4a2b", "#c98a5a", "#f2d3b0", //
+    "#e0483e", "#f0883a", "#f6cf45", "#4cae5b", "#3f9fd8", "#5560d0", "#c25bb0",
+];
+const PEN_WIDTHS: std::ops::RangeInclusive<f32> = 1.0..=200.0;
+/// How far from the pointer the eraser reaches, in drawing units.
+const ERASER: f32 = 8.0;
+/// Points between two places the eraser looks at in a quick drag.
+const ERASER_STEP: f32 = 3.0;
+const NOT_A_COLOR: &str = "Write a colour like #7a86c8";
 /// Radians for each point the pointer moves.
 const ORBIT: f32 = 0.008;
 /// A press that moves less than this is a click.
@@ -35,6 +44,16 @@ pub enum Mode {
     Handles(Tool),
     /// Draw on the faces of objects.
     Draw,
+    /// Erase strokes.
+    Erase,
+}
+
+impl Mode {
+    /// Whether `tool` in the toolbar stands for this. The eraser is with the
+    /// pen.
+    pub(crate) fn is_under(self, tool: Self) -> bool {
+        self == tool || (self, tool) == (Self::Erase, Self::Draw)
+    }
 }
 
 /// What the inspector shows.
@@ -97,6 +116,10 @@ pub enum Field {
     Color,
     /// One axis: 0 for X, 1 for Y, 2 for Z.
     Number(Channel, usize),
+    /// The pen's colour.
+    PenColor,
+    /// The pen's width, in drawing units.
+    PenWidth,
     /// A number of the light.
     Light(LightNumber),
     /// A number of the video.
@@ -147,6 +170,10 @@ pub enum Act {
     Aim(PointerEvent),
     /// Change the video's width and height.
     Size([u32; 2]),
+    /// The pointer on the pen's colours.
+    Swatch(PointerEvent),
+    /// Make the pen this many times as wide.
+    Widen(f32),
     /// Clear the drawings off the selected object.
     EraseDrawings,
     /// Play, or stop.
@@ -185,6 +212,11 @@ enum Drag {
         face: Face,
         ink: Ink,
     },
+    /// `last` is where the pointer was.
+    Rub {
+        last: [f32; 2],
+        rubs: Vec<Rub>,
+    },
     Scrub,
     /// Sliding the timeline. The pointer was last here.
     Slide(f32),
@@ -203,6 +235,8 @@ pub struct Editor {
     pub(crate) selected: Option<Pick>,
     pub(crate) key: Option<(Channel, u32)>,
     pub(crate) mode: Mode,
+    pub(crate) pen: Color,
+    pen_width: f32,
     /// Between frames only while playing.
     pub(crate) frame: f32,
     /// The frame rate `frame` counts in.
@@ -248,6 +282,8 @@ impl Editor {
             selected,
             key: None,
             mode: Mode::Handles(Tool::Move),
+            pen: read_color(PENS[0]).unwrap_or(Color::BLACK),
+            pen_width: 9.0,
             frame: 0.0,
             playing: false,
             zoom: None,
@@ -397,7 +433,7 @@ impl Editor {
     }
 
     pub(crate) fn is_drawing(&self) -> bool {
-        matches!(self.drag, Some(Drag::Ink { .. }))
+        matches!(self.drag, Some(Drag::Ink { .. } | Drag::Rub { .. }))
     }
 
     pub(crate) fn held_axis(&self) -> Option<usize> {
@@ -411,6 +447,11 @@ impl Editor {
     pub(crate) fn text(&self, field: Field) -> String {
         if let Some((_, draft)) = self.draft.as_ref().filter(|(f, _)| *f == field) {
             return draft.clone();
+        }
+        match field {
+            Field::PenColor => return write_color(self.pen),
+            Field::PenWidth => return number(self.pen_width),
+            _ => {}
         }
         let document = self.document();
         if let Field::Video(which) = field {
@@ -446,7 +487,7 @@ impl Editor {
         match field {
             Field::Name => object.name.clone(),
             Field::Color => write_color(object.color),
-            Field::Number(..) | Field::Light(_) | Field::Video(_) => String::new(),
+            _ => String::new(),
         }
     }
 
@@ -501,7 +542,7 @@ impl Editor {
     /// Do one thing.
     pub fn act(&mut self, act: Act) {
         let typing = matches!(act, Act::Type(..) | Act::Submit(..));
-        let hovering = matches!(&act, Act::Viewport(e) | Act::Timeline(e) | Act::Aim(e) if e.kind == PointerKind::Hover);
+        let hovering = matches!(&act, Act::Viewport(e) | Act::Timeline(e) | Act::Aim(e) | Act::Swatch(e) if e.kind == PointerKind::Hover);
         if !typing && !hovering {
             self.status.clear();
             // Clicking away from a field accepts it, as Enter does.
@@ -559,6 +600,18 @@ impl Editor {
             Act::ResetLight => self.edit(Edit::SetLight(Light::default())),
             Act::Aim(event) => self.aim(event),
             Act::Size(size) => self.edit(Edit::SetSize(size)),
+            Act::Swatch(event) => {
+                let index = crate::palette::at(event.at, PENS.len());
+                let color = index.and_then(|i| read_color(PENS[i]));
+                if let (Some(color), PointerKind::Press) = (color, event.kind) {
+                    self.pen = color;
+                    self.mode = Mode::Draw;
+                }
+            }
+            Act::Widen(times) => {
+                let width = (self.pen_width * times).round();
+                self.pen_width = width.clamp(*PEN_WIDTHS.start(), *PEN_WIDTHS.end());
+            }
             Act::EraseDrawings => self.erase(),
             Act::Play => {
                 if self.playing {
@@ -850,7 +903,25 @@ impl Editor {
         Some(match field {
             Field::Name => Edit::Rename(id, text.to_owned()),
             Field::Color => Edit::Recolor(id, read_color(text)?),
-            Field::Number(..) | Field::Light(_) | Field::Video(_) => return None,
+            _ => return None,
+        })
+    }
+
+    /// Take what was typed about the pen. It isn't part of the document.
+    fn set_pen(&mut self, field: Field, text: &str) -> Option<Result<(), String>> {
+        let text = text.trim();
+        Some(match field {
+            Field::PenColor => read_color(text)
+                .map(|color| self.pen = color)
+                .ok_or(NOT_A_COLOR.into()),
+            Field::PenWidth => {
+                let typed = text.parse().ok();
+                typed
+                    .filter(|width| PEN_WIDTHS.contains(width))
+                    .map(|width| self.pen_width = width)
+                    .ok_or("The pen's width goes from 1 to 200".into())
+            }
+            _ => return None,
         })
     }
 
@@ -862,10 +933,11 @@ impl Editor {
         if self.text(field) == text {
             return;
         }
-        let result = match edit {
-            Some(edit) => self.project.edit(edit).map_err(|e| e.to_string()),
-            None if field == Field::Color => Err("Write a colour like #7a86c8".into()),
-            None => Err(format!("`{}` is not a number", text.trim())),
+        let result = match (self.set_pen(field, &text), edit) {
+            (Some(result), _) => result,
+            (None, Some(edit)) => self.project.edit(edit).map_err(|e| e.to_string()),
+            (None, None) if field == Field::Color => Err(NOT_A_COLOR.into()),
+            (None, None) => Err(format!("`{}` is not a number", text.trim())),
         };
         self.status.clear();
         if let Err(error) = result {
@@ -1024,12 +1096,29 @@ impl Editor {
                 self.project.begin();
                 let ink = Ink {
                     points: vec![start],
-                    color: read_color(PEN).unwrap_or(Color::WHITE),
-                    width: PEN_WIDTH,
+                    color: self.pen,
+                    width: self.pen_width,
                 };
                 self.preview(Edit::Draw(id, hit.face, ink.clone()));
                 let face = hit.face;
                 self.drag = Some(Drag::Ink { id, face, ink });
+            }
+            return;
+        }
+        if self.mode == Mode::Erase {
+            // As with the pen, a press beside everything turns the view.
+            if self
+                .scene()
+                .pick(view.share(event.at), view.aspect())
+                .is_some()
+            {
+                self.pause();
+                self.project.begin();
+                self.drag = Some(Drag::Rub {
+                    last: event.at,
+                    rubs: Vec::new(),
+                });
+                self.pull(event.at, view);
             }
             return;
         }
@@ -1078,6 +1167,34 @@ impl Editor {
                     value: grab.drag(at),
                 };
                 self.preview(edit);
+            }
+            Some(Drag::Rub { last, rubs }) => {
+                let from = std::mem::replace(last, at);
+                let way = [at[0] - from[0], at[1] - from[1]];
+                let steps = (way[0].hypot(way[1]) / ERASER_STEP).ceil().max(1.0) as u32;
+                let count = rubs.len();
+                for step in 1..=steps {
+                    let along = step as f32 / steps as f32;
+                    let at = [from[0] + way[0] * along, from[1] + way[1] * along];
+                    let Some(hit) = scene.pick(view.share(at), view.aspect()) else {
+                        continue;
+                    };
+                    let object = self.project.document().objects().get(hit.cube);
+                    rubs.extend(object.and_then(|object| {
+                        let at = object.pen(hit.face, hit.uv, None);
+                        let touches = object.is_drawn(hit.face, at, ERASER);
+                        touches.then(|| Rub {
+                            id: object.id(),
+                            face: hit.face,
+                            at,
+                            reach: ERASER,
+                        })
+                    }));
+                }
+                if rubs.len() > count {
+                    let edit = Edit::Rub(rubs.clone());
+                    self.preview(edit);
+                }
             }
             Some(Drag::Ink { id, face, ink }) => {
                 // Off the face, the pen is up until it comes back.
@@ -1197,7 +1314,7 @@ fn number(value: f32) -> String {
 }
 
 /// `#rrggbb`, with or without the `#`.
-fn read_color(text: &str) -> Option<Color> {
+pub(crate) fn read_color(text: &str) -> Option<Color> {
     let text = text.trim();
     let digits = text.strip_prefix('#').unwrap_or(text);
     if digits.len() != 6 || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {

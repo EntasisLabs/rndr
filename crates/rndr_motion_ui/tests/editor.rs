@@ -224,6 +224,52 @@ fn drawing_stays_on_the_face_it_started_on() {
 }
 
 #[test]
+fn the_pen_has_a_colour_and_a_width_and_the_eraser_takes_strokes() {
+    let mut ui = editor();
+    let pen = |rest: &str| format!("middle/inspector/pen/{rest}");
+    ui.press("toolbar/tools/tool/Draw").unwrap();
+    ui.run("gone middle/inspector/property\ngone middle/inspector/name")
+        .unwrap();
+    // The last on the first row, then the fourth on the second.
+    ui.drag(&pen("swatches"), &[[221.0, 17.0]]).unwrap();
+    ui.run("expect middle/inspector/pen/color/value #f2d3b0")
+        .unwrap();
+    ui.drag(&pen("swatches"), &[[119.0, 51.0]]).unwrap();
+    fill(&mut ui, &pen("size/value"), "20");
+    let top = object(&mut ui, 0).position.at(0.0) + Vec3::Y * 0.5;
+    let at = view(&mut ui).project(top).unwrap();
+    let across = |y: f32| [[at[0] - 40.0, at[1] + y], [at[0] + 40.0, at[1] + y]];
+    ui.drag("middle/viewport", &across(-15.0)).unwrap();
+    ui.key("]").unwrap();
+    fill(&mut ui, &pen("color/value"), "#112233");
+    fill(&mut ui, &pen("size/value"), "500");
+    ui.run("expect toolbar/status from 1 to 200").unwrap();
+    ui.key("escape").unwrap();
+    ui.drag("middle/viewport", &across(15.0)).unwrap();
+    let inks = object(&mut ui, 0).drawings[&Face::Top].inks().to_vec();
+    assert_eq!(inks.len(), 2);
+    assert_eq!((inks[0].width, inks[0].color.g > 0.6), (20.0, true));
+    assert_eq!((inks[1].width, inks[1].color.b), (25.0, 51.0 / 255.0));
+
+    // Quickly down the middle, over both.
+    let before = ui.screen().document().clone();
+    ui.key("e").unwrap();
+    let down = [[at[0], at[1] - 26.0], [at[0], at[1] + 26.0]];
+    ui.drag("middle/viewport", &down).unwrap();
+    assert!(object(&mut ui, 0).drawings.is_empty());
+    ui.key("ctrl+z").unwrap();
+    assert_eq!(ui.screen().document(), &before, "one step");
+    // A press beside everything still turns the view.
+    let yaw = view(&mut ui).camera.yaw;
+    drag(&mut ui, [20.0, 20.0], [60.0, 0.0]);
+    assert_ne!(view(&mut ui).camera.yaw, yaw);
+    assert_eq!(ui.screen().document(), &before);
+    ui.press("toolbar/tools/tool/Move").unwrap();
+    ui.run("expect middle/inspector/name/value Cube\ngone middle/inspector/pen")
+        .unwrap();
+}
+
+#[test]
 fn a_saved_file_opens_as_it_was() {
     let folder = std::env::temp_dir().join(format!("rndr-motion-{}", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();

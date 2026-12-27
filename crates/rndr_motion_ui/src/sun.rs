@@ -36,7 +36,7 @@ fn place([around, up]: [f32; 2], size: [f32; 2], yaw: f32) -> [f32; 2] {
     [centre[0] + sin * out, centre[1] + cos * out]
 }
 
-fn circle(centre: [f32; 2], radius: f32) -> Path {
+pub fn circle(centre: [f32; 2], radius: f32) -> Path {
     Path::ellipse(centre, [radius; 2])
 }
 

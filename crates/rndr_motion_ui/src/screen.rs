@@ -3,8 +3,10 @@
 use rndr_kit::{view, Size, Style, UiConsumer, View};
 use rndr_motion::{Ease, Light, Shape, Tool};
 
-use crate::editor::{shape_name, Act, Editor, Field, LightNumber, Mode, Pick, VideoNumber};
-use crate::{overlay, style, sun, timeline, VIEWPORT_EFFECT};
+use crate::editor::{
+    read_color, shape_name, Act, Editor, Field, LightNumber, Mode, Pick, VideoNumber, PENS,
+};
+use crate::{overlay, palette, style, sun, timeline, VIEWPORT_EFFECT};
 
 const TOOLS: [(&str, Mode); 4] = [
     ("Move", Mode::Handles(Tool::Move)),
@@ -93,7 +95,11 @@ impl Editor {
                     Button(
                         name,
                         key = name,
-                        variant = if self.mode == mode { Secondary } else { Quiet },
+                        variant = if self.mode.is_under(mode) {
+                            Secondary
+                        } else {
+                            Quiet
+                        },
                         on_press = Act::Mode(mode),
                     )
                 },
@@ -189,7 +195,7 @@ impl Editor {
         let cube = self.object().map(|o| o.cube_at(self.frame));
         let tool = match self.mode {
             Mode::Handles(tool) => Some(tool),
-            Mode::Draw => None,
+            Mode::Draw | Mode::Erase => None,
         };
         let active = self.held_axis().or(self.hover);
         // An outline under the pen gets in the way.
@@ -218,6 +224,10 @@ impl Editor {
     #[view]
     fn inspector(&self) -> View<Act> {
         let drawn = self.object().is_some_and(|o| !o.drawings.is_empty());
+        // The pen's settings take the place of the object's.
+        let drawing = matches!(self.mode, Mode::Draw | Mode::Erase)
+            && matches!(self.selected, None | Some(Pick::Object(_)));
+        let object = self.object().is_some() && !drawing;
         Column {
             width: 268,
             height: Fill,
@@ -226,7 +236,10 @@ impl Editor {
             gap: style::PANEL,
             style: PANEL,
             title: Text("Inspector", role = Overline),
-            empty: if self.selected.is_none() {
+            pen: if drawing {
+                self.pen()
+            },
+            empty: if self.selected.is_none() && !drawing {
                 Text("Select something in the scene to edit it.", role = Caption)
             },
             light: if self.selected == Some(Pick::Light) {
@@ -235,14 +248,14 @@ impl Editor {
             video: if self.selected == Some(Pick::Video) {
                 self.video()
             },
-            name: if self.object().is_some() {
+            name: if object {
                 self.field("Name", Field::Name)
             },
-            color: if self.object().is_some() {
+            color: if object {
                 self.field("Color", Field::Color)
             },
             property: for channel in self.channels() {
-                if self.track(channel).is_some() {
+                if self.track(channel).is_some() && !drawing {
                     Column {
                         key: timeline::name(channel),
                         gap: style::SMALL,
@@ -287,6 +300,61 @@ impl Editor {
             },
             erase: if drawn {
                 Button("Erase drawings", variant = Quiet, on_press = EraseDrawings)
+            },
+        }
+    }
+
+    #[view]
+    fn pen(&self) -> View<Act> {
+        let colors: Vec<_> = PENS.iter().filter_map(|c| read_color(c)).collect();
+        let picked = self.pen;
+        Column {
+            gap: style::PANEL,
+            tool: Row {
+                gap: style::SMALL,
+                draw: Button(
+                    "Pen",
+                    variant = if self.mode == Mode::Draw {
+                        Secondary
+                    } else {
+                        Quiet
+                    },
+                    on_press = Act::Mode(Mode::Draw),
+                ),
+                erase: Button(
+                    "Eraser",
+                    variant = if self.mode == Mode::Erase {
+                        Secondary
+                    } else {
+                        Quiet
+                    },
+                    on_press = Act::Mode(Mode::Erase),
+                ),
+            },
+            swatches: Canvas(
+                "Pen colors",
+                height = Size::Px(palette::height(PENS.len())),
+                draw = move |world, canvas, _| palette::draw(world, canvas, &colors, picked),
+                on_pointer = Swatch,
+            ),
+            color: self.field("Pen color", Field::PenColor),
+            size: Row {
+                align: Center,
+                justify: SpaceBetween,
+                name: Text("Pen width", role = Label),
+                value: TextField(
+                    "Pen width",
+                    value = self.text(Field::PenWidth),
+                    width = 84,
+                    on_change = Type(Field::PenWidth),
+                    on_submit = Submit(Field::PenWidth),
+                ),
+            },
+            note: if self.mode == Mode::Erase {
+                Text(
+                    "The eraser removes every stroke it touches.",
+                    role = Caption,
+                )
             },
         }
     }

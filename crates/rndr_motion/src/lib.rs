@@ -37,7 +37,7 @@ mod track;
 mod viewport;
 
 pub use document::{
-    Camera, CameraPart, Document, Drawing, Edit, EditError, Ink, Object, ObjectId, Property,
+    Camera, CameraPart, Document, Drawing, Edit, EditError, Ink, Object, ObjectId, Property, Rub,
     DRAWING_SIZE,
 };
 pub use gizmo::{Gizmo, Grab, Tool, View};

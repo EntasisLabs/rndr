@@ -9,6 +9,8 @@
 //! | --- | --- |
 //! | Space | Plays or stops |
 //! | G, R, S, D | Move, rotate, scale, draw |
+//! | E | Erases strokes |
+//! | `[` and `]` | Narrow and widen the pen |
 //! | F | Looks at the selected object |
 //! | K | Adds a key for everything on this frame |
 //! | Left, Right | Steps a frame. Home goes to the start |
@@ -27,6 +29,7 @@ mod editor;
 mod export;
 mod file;
 mod overlay;
+mod palette;
 mod screen;
 mod style;
 mod sun;
@@ -197,6 +200,9 @@ fn shortcut(key: &KeyEvent, typing: bool, on_control: bool) -> Option<Act> {
             'r' => Some(Act::Mode(Mode::Handles(Tool::Rotate))),
             's' => Some(Act::Mode(Mode::Handles(Tool::Scale))),
             'd' => Some(Act::Mode(Mode::Draw)),
+            'e' => Some(Act::Mode(Mode::Erase)),
+            '[' => Some(Act::Widen(0.8)),
+            ']' => Some(Act::Widen(1.25)),
             'f' => Some(Act::Look),
             'k' => Some(Act::KeyAll),
             _ => None,

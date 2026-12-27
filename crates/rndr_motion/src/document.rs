@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use glam::{EulerRot, Quat, Vec3};
+use glam::{EulerRot, Quat, Vec2, Vec3};
 use rndr_core::Color;
 use rndr_paint::{Canvas, Cap, Join, Path, Scene, Stroke};
 use serde::{Deserialize, Serialize};
@@ -128,6 +128,12 @@ impl Object {
             x += ((last[0] - x) / width).round() * width;
         }
         [x, y]
+    }
+
+    /// Whether an eraser at `at`, a place [`Self::pen`] gives, touches a stroke.
+    pub fn is_drawn(&self, face: Face, at: [f32; 2], reach: f32) -> bool {
+        let drawing = self.drawings.get(&face);
+        drawing.is_some_and(|d| d.inks().iter().any(|ink| d.touches(ink, at, reach)))
     }
 
     /// Record drawings again that were made without knowing the shape.
@@ -346,6 +352,26 @@ impl From<Drawing> for Vec<Ink> {
 }
 
 impl Drawing {
+    /// Whether any of `ink` is within `reach` of `at`.
+    fn touches(&self, ink: &Ink, at: [f32; 2], reach: f32) -> bool {
+        let at = Vec2::from(at);
+        let reach = reach + ink.width / 2.0;
+        let [width, height] = self.size;
+        let first = ink.points.first().map(|p| [*p, *p]);
+        let lines = ink.points.windows(2).map(|p| [p[0], p[1]]);
+        first.into_iter().chain(lines).any(|line| {
+            let [from, to] = line.map(Vec2::from);
+            let mut at = at;
+            if width > height {
+                // A stroke that went round is past the edge, at the same place.
+                at.x += ((from.x + to.x - 2.0 * at.x) / (2.0 * width)).round() * width;
+            }
+            let way = to - from;
+            let along = (at - from).dot(way) / way.length_squared().max(1e-6);
+            at.distance(from + way * along.clamp(0.0, 1.0)) <= reach
+        })
+    }
+
     /// A drawing wider than it is high goes round its shape, so what is past one
     /// edge shows at the other.
     fn new(inks: Vec<Ink>, size: [f32; 2]) -> Self {
@@ -403,6 +429,19 @@ fn turns(ink: &Ink, [width, height]: [f32; 2]) -> impl Iterator<Item = f32> {
     range.map(move |turn| turn as f32 * -width)
 }
 
+/// A place an eraser was. See [`Edit::Rub`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rub {
+    /// The object.
+    pub id: ObjectId,
+    /// The face of it.
+    pub face: Face,
+    /// Where on the drawing, as [`Object::pen`] gives it.
+    pub at: [f32; 2],
+    /// How far from there it erases.
+    pub reach: f32,
+}
+
 /// One change to a [`Document`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum Edit {
@@ -447,6 +486,8 @@ pub enum Edit {
     SetEase(ObjectId, Property, u32, Ease),
     /// Add a stroke to a face.
     Draw(ObjectId, Face, Ink),
+    /// Take out every stroke that an eraser touched.
+    Rub(Vec<Rub>),
     /// Take the drawing off a face.
     Erase(ObjectId, Face),
     /// Take every drawing off an object.
@@ -696,6 +737,28 @@ impl Document {
                 let mut inks = Vec::from(std::mem::take(drawing));
                 inks.push(ink);
                 *drawing = Drawing::new(inks, size);
+            }
+            Edit::Rub(rubs) => {
+                for Rub {
+                    id,
+                    face,
+                    at,
+                    reach,
+                } in rubs
+                {
+                    let object = self.find(id)?;
+                    if !object.is_drawn(face, at, reach) {
+                        continue;
+                    }
+                    if let Some(drawing) = object.drawings.remove(&face) {
+                        let mut left = drawing.inks().to_vec();
+                        left.retain(|ink| !drawing.touches(ink, at, reach));
+                        if !left.is_empty() {
+                            let drawing = Drawing::new(left, drawing.size);
+                            object.drawings.insert(face, drawing);
+                        }
+                    }
+                }
             }
             Edit::Erase(id, face) => {
                 self.find(id)?.drawings.remove(&face);

@@ -424,6 +424,52 @@ mod tests {
     }
 
     #[test]
+    fn an_eraser_takes_whole_strokes_it_touches() {
+        let mut project = Project::default();
+        let ball = Object::new(crate::Shape::Sphere, "Ball", Color::WHITE);
+        let id = project.add(ball).unwrap();
+        // The second goes past the edge where the drawing meets itself.
+        let strokes = [
+            vec![[100.0, 100.0], [300.0, 100.0]],
+            vec![[780.0, 200.0], [840.0, 200.0]],
+            vec![[400.0, 300.0]],
+        ];
+        for points in strokes {
+            let ink = Ink {
+                points,
+                color: Color::WHITE,
+                width: 10.0,
+            };
+            project.edit(Edit::Draw(id, Face::Front, ink)).unwrap();
+        }
+        let before = project.document().clone();
+        let rub = |x, y| crate::Rub {
+            id,
+            face: Face::Front,
+            at: [x, y],
+            reach: 8.0,
+        };
+        let left = |project: &Project| {
+            let object = project.document().object(id).unwrap();
+            object.drawings.get(&Face::Front).map(|d| d.inks().len())
+        };
+        project
+            .edit(Edit::Rub(vec![rub(200.0, 114.0), rub(400.0, 100.0)]))
+            .unwrap();
+        assert_eq!(project.document(), &before, "just out of reach");
+        project.edit(Edit::Rub(vec![rub(200.0, 112.0)])).unwrap();
+        assert_eq!(left(&project), Some(2), "the middle of a line counts");
+        project.edit(Edit::Rub(vec![rub(30.0, 200.0)])).unwrap();
+        assert_eq!(left(&project), Some(1), "so does the far side");
+        project.edit(Edit::Rub(vec![rub(405.0, 300.0)])).unwrap();
+        assert_eq!(left(&project), None, "and a dot");
+        for _ in 0..3 {
+            project.undo();
+        }
+        assert_eq!(project.document(), &before);
+    }
+
+    #[test]
     fn an_unchanged_drawing_keeps_its_recording() {
         let (mut project, id) = project();
         let ink = Ink {
