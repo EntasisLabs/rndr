@@ -3,19 +3,25 @@
 
 mod level;
 
-pub use level::Level;
-pub use rndr_core::Color;
-pub use rndr_motion::glam::Vec3;
+pub use level::{Hand, Level};
+pub use rndr_core::{Color, KeyCode};
+pub use rndr_motion::glam::{Vec2, Vec3};
 pub use rndr_motion::{
-    Edit, Look, Moment, Object, ObjectId, Phase, Play, PlayEvent, Project, Role, Score, Shape,
-    SkyKind,
+    Attack, Edit, Happening, Look, Moment, Object, ObjectId, Phase, Play, PlayEvent, Project,
+    Question, Role, Score, Shape, SkyKind, Strength, Track,
 };
-pub use rndr_motion_ui::{Piece, Player};
+#[cfg(not(target_arch = "wasm32"))]
+pub use rndr_motion_ui::Rehearsal;
+pub use rndr_motion_ui::{PadButton, Piece, Player, Stage};
+
+#[doc = include_str!("../GUIDE.md")]
+pub mod guide {}
 
 /// All that most games need, for `use rndr_game::prelude::*`.
 pub mod prelude {
     pub use crate::{
-        Color, Level, Moment, Object, ObjectId, Phase, Piece, PlayEvent, Player, Role, Shape,
-        SkyKind, Vec3,
+        Attack, Color, Hand, Happening, KeyCode, Level, Look, Moment, Object, ObjectId, PadButton,
+        Phase, Piece, Play, PlayEvent, Player, Question, Role, Shape, SkyKind, Strength, Track,
+        Vec3,
     };
 }

@@ -488,13 +488,17 @@ fn a_person_falls_limp_in_one_piece_and_gets_up_again() {
         }
         let lies = joints(&play);
         let high = lies.iter().map(|at| at.y).fold(0.0, f32::max);
-        assert!(high < play.tall * 0.4, "it lies: {high} of {}", play.tall);
+        assert!(
+            high < play.heroes[0].tall * 0.4,
+            "it lies: {high} of {}",
+            play.heroes[0].tall
+        );
         go(&mut play, 1.0, AHEAD);
         let rests = joints(&play);
         let moves = lies.iter().zip(&rests).map(|(a, b)| a.distance(*b));
         let moves = moves.fold(0.0, f32::max);
         assert!(moves < 0.05, "the controls do nothing: {moves}");
-        assert!(play.feet().distance(rests[0]) < play.tall * 0.3);
+        assert!(play.feet().distance(rests[0]) < play.heroes[0].tall * 0.3);
 
         // It gets up from how it lies, where it lies.
         let feet = play.feet();
@@ -519,7 +523,7 @@ fn knees_and_elbows_dont_fold_back() {
     for turn in 0..6 {
         let mut play = play(&project);
         go(&mut play, 0.2 * turn as f32, AHEAD);
-        play.speed = Quat::from_rotation_y(turn as f32) * Vec3::new(0.0, 2.0, 4.0);
+        play.heroes[0].speed = Quat::from_rotation_y(turn as f32) * Vec3::new(0.0, 2.0, 4.0);
         play.collapse();
         for _ in 0..180 {
             go(&mut play, 1.0 / 60.0, STILL);
@@ -549,12 +553,12 @@ fn it_gets_up_where_it_is_put() {
     play.collapse();
     go(&mut play, 1.0, STILL);
     let there = Vec3::new(20.0, 0.0, -7.0);
-    play.feet = there;
+    play.heroes[0].feet = there;
     play.recover();
     go(&mut play, 1.0, STILL);
     assert!(play.feet().distance(there) < 0.05, "{}", play.feet());
     for joint in joints(&play) {
-        assert!((joint - there).with_y(0.0).length() < play.tall);
+        assert!((joint - there).with_y(0.0).length() < play.heroes[0].tall);
     }
     // Neither does anything twice.
     play.recover();
@@ -575,7 +579,7 @@ fn what_isnt_a_person_tumbles_whole() {
     project.edit(attach).unwrap();
     let mut play = play(&project);
     go(&mut play, 0.5, AHEAD);
-    play.speed = Vec3::new(1.0, 3.0, 9.0);
+    play.heroes[0].speed = Vec3::new(1.0, 3.0, 9.0);
     play.collapse();
     for _ in 0..240 {
         go(&mut play, 1.0 / 60.0, STILL);
@@ -597,7 +601,7 @@ fn a_limp_person_falls_onto_loose_things() {
     let crates = (0..4).map(|i| Vec3::new(i as f32 * 0.45 - 0.7, 0.2, 1.2));
     let ids: Vec<ObjectId> = crates.map(|at| crate_at(&mut project, at, 0.4)).collect();
     let mut play = play(&project);
-    play.speed = Vec3::Z * 4.0;
+    play.heroes[0].speed = Vec3::Z * 4.0;
     play.collapse();
     go(&mut play, 3.0, STILL);
     assert!(
@@ -614,7 +618,7 @@ fn a_limp_person_falls_onto_loose_things() {
 fn who_is_thrown_goes_head_over_heels() {
     let project = character("Rig|Walk");
     let mut play = play(&project);
-    play.speed = Vec3::new(0.0, 1.9, -2.2) * play.tall;
+    play.heroes[0].speed = Vec3::new(0.0, 1.9, -2.2) * play.heroes[0].tall;
     play.collapse();
     let head = |play: &Play| {
         let up = joints(play).into_iter().max_by(|a, b| a.y.total_cmp(&b.y));

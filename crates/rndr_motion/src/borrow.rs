@@ -8,7 +8,9 @@ use crate::body::{Body, Skeleton};
 use crate::clip::Clip;
 use crate::fbx;
 use crate::model::{self, Bone, Model, Nodes};
+use crate::quantized;
 use crate::reach;
+use crate::sides;
 
 /// Resting limbs that point this much apart, in radians, are in another pose, as
 /// arms that hang are from arms held out. Less is only another build.
@@ -43,6 +45,7 @@ impl Motions {
     /// Read the contents of a file, whatever else is in it.
     pub fn read(file: Vec<u8>) -> Result<Self, String> {
         let file = model::guarded(|| Ok(fbx::to_glb(&file, false)?.into_owned()))?;
+        let file = quantized::to_plain(&file)?.into_owned();
         let (clips, nodes) = model::guarded(|| {
             let (gltf, buffers) = model::open(&file)?;
             let clips = gltf.animations();
@@ -53,6 +56,11 @@ impl Motions {
             return Err("there is no animation in it".into());
         }
         Ok(Self { file, clips, nodes })
+    }
+
+    /// Read the file at `path`, and the `.bin` files it names.
+    pub fn open(path: impl AsRef<std::path::Path>) -> Result<Self, String> {
+        Self::read(sides::open(path.as_ref(), false)?)
     }
 
     /// What [`Self::read`] read. It is a `.glb` file when that was an `.fbx` file.

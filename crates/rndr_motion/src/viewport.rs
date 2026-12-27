@@ -819,8 +819,10 @@ impl Depth {
             depth_compare: Some(compare),
             stencil: Default::default(),
             bias: wgpu::DepthBiasState {
-                constant: if self == Self::Beneath { 8 } else { 0 },
-                ..Default::default()
+                // Enough for a tile that lies level with it, made of other triangles.
+                constant: if self == Self::Beneath { 64 } else { 0 },
+                slope_scale: if self == Self::Beneath { 2.0 } else { 0.0 },
+                clamp: 0.0,
             },
         })
     }

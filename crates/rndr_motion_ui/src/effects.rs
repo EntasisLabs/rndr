@@ -88,6 +88,19 @@ const BEAT: &[Layer] = &[
     layer(Tone(0.4), 0.0, 0.34, [200.0, 42.0], 0.34),
     layer(Tone(0.3), 0.08, 0.45, [520.0, 130.0], 0.1),
 ];
+const HIT: &[Layer] = &[
+    layer(Hiss, 0.0, 0.07, [2700.0, 700.0], 0.28),
+    layer(Tone(0.5), 0.0, 0.2, [230.0, 70.0], 0.3),
+];
+const GUARD: &[Layer] = &[
+    layer(Hiss, 0.0, 0.05, [1500.0, 500.0], 0.24),
+    layer(Tone(0.2), 0.0, 0.12, [130.0, 80.0], 0.26),
+];
+const RISE: &[Layer] = &[
+    layer(Tone(0.2), 0.0, 0.2, [392.0; 2], 0.16),
+    layer(Tone(0.2), 0.1, 0.2, [523.0; 2], 0.16),
+    layer(Tone(0.2), 0.2, 0.4, [784.0; 2], 0.18),
+];
 const NOTICE: &[Layer] = &[
     layer(Tone(0.4), 0.0, 0.09, [440.0; 2], 0.13),
     layer(Tone(0.4), 0.09, 0.2, [659.0; 2], 0.15),
@@ -120,6 +133,9 @@ pub fn at(event: PlayEvent, turn: u32, seconds: f64) -> Option<f32> {
         PlayEvent::Struck => STRIKE,
         PlayEvent::Beaten => BEAT,
         PlayEvent::Noticed => NOTICE,
+        PlayEvent::Hit => HIT,
+        PlayEvent::Blocked => GUARD,
+        PlayEvent::Revived => RISE,
         PlayEvent::Stepped => STEP,
         PlayEvent::Bumped => BUMP,
         PlayEvent::Swung => SWING,
@@ -130,6 +146,8 @@ pub fn at(event: PlayEvent, turn: u32, seconds: f64) -> Option<f32> {
         PlayEvent::Bumped,
         PlayEvent::Punched,
         PlayEvent::Struck,
+        PlayEvent::Hit,
+        PlayEvent::Blocked,
         PlayEvent::Swung,
     ];
     let pitch = if varies.contains(&event) {

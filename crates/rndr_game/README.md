@@ -32,7 +32,12 @@ rndr_game = { git = "https://github.com/EntasisLabs/rndr" }
 On Linux, building it needs the headers of ALSA and udev:
 `apt install libasound2-dev libudev-dev`.
 
-See a longer one with `cargo run --release -p rndr_game --example coin_rush`.
+See longer ones with `cargo run --release -p rndr_game --example coin_rush`, and
+`co_op_brawl` for two people at one computer.
+
+**[The guide](GUIDE.md)** goes from an empty folder to a co-op fighting game, with characters
+from files, attacks and keys of your own, waves of enemies, and tests that play it. Read it
+first if you have never used this.
 
 ## Places
 
@@ -55,6 +60,8 @@ can have one:
 | `Checkpoint` | Is where to go on from |
 | `Door` | Is shut until all coins are taken |
 | `Goal` | Wins. Without one the last coin does |
+| `Hero` | Is played by someone, each with their own keys or gamepad |
+| `Scenery` | Is only seen |
 
 ```rust
 use rndr_game::prelude::*;
@@ -118,7 +125,8 @@ fn main() -> Result<(), String> {
 ```
 
 Animations are found by their names: idle, walk, run and jump, and one with punch, attack
-or hit in it. A file with a single unnamed one goes by the name of the file. The hero
+or hit in it. A file with a single unnamed one goes by the name of the file. `add_hero_from`
+adds another player, `prop` a wall or a tree, and `give` puts a sword in a hand. The hero
 and the enemies made of shapes need none: they walk, run, jump and punch by themselves.
 
 ## The editor

@@ -376,8 +376,12 @@ impl Voice {
             });
         }
         self.music = desk.music.as_ref().map_or(0.0, |music| music.at);
+        Self::make(play, &mut desk);
         let mut bumps = 0;
-        for Happening { event, at, hard } in play.happened().iter().copied() {
+        for Happening {
+            event, at, hard, ..
+        } in play.happened().iter().copied()
+        {
             bumps += usize::from(event == PlayEvent::Bumped);
             if event == PlayEvent::Bumped && bumps > BUMPS {
                 continue;
@@ -391,6 +395,23 @@ impl Voice {
                 self.turn = self.turn.wrapping_add(1);
                 let own = play.sound_of(Moment::On(event));
                 desk.add(Effect::of(event, own, self.turn, sides));
+            }
+        }
+    }
+
+    /// What the rules made since the last step.
+    fn make(play: &Play, desk: &mut Desk) {
+        for (name, from) in play.made_sounds() {
+            let Some(track) = play.sound_called(name) else {
+                continue;
+            };
+            let sides = from.map_or([1.0; 2], |from| play.ears(from));
+            if sides[0].max(sides[1]) > FAINT {
+                desk.add(Effect {
+                    noise: Noise::Own(Arc::clone(track.sound()), track.cue()),
+                    at: 0.0,
+                    sides,
+                });
             }
         }
     }

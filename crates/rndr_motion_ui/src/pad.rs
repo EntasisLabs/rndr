@@ -1,19 +1,17 @@
-//! Playing with a gamepad.
+//! Playing with gamepads.
 //!
 //! The left stick goes, and runs when it is pushed all the way. The right one looks
 //! around. Buttons are called by where they are, since each maker has other names for
-//! them: the lowest one jumps, and the left one punches.
+//! them: the lowest one jumps, and the left one punches. What each of them does is up to
+//! [`Actions`](crate::input::Actions).
 
 use std::time::Duration;
 
-use gilrs::{Axis, Button, EventType, Gilrs};
+use gilrs::{Axis, EventType, Gilrs};
 use rndr_core::{events, WindowConfig, WindowFocus, World};
 use rndr_motion::glam::Vec2;
-use rndr_motion::Controls;
 
-/// How to play with one, for people.
-pub(crate) const BUTTONS: &str =
-    "Left stick to move, all the way to run  ·  A or Cross to jump  ·  X or Square to punch  ·  Right stick to look";
+pub use gilrs::Button as PadButton;
 
 /// How far a stick is moved before it counts, and before it runs.
 const REST: f32 = 0.15;
@@ -21,129 +19,181 @@ const RUNS: f32 = 0.8;
 /// Radians a second that the view turns by, to the side and up or down.
 const TURN: Vec2 = Vec2::new(3.2, 1.9);
 
-/// What a gamepad did since the last time.
+/// What one gamepad did since the last time.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Reading {
     /// The left stick and the right one, to the right along X and up along Y.
     pub sticks: [Vec2; 2],
     /// Buttons that are down.
-    pub held: Vec<Button>,
+    pub held: Vec<PadButton>,
     /// Buttons that went down, even when they are up again.
-    pub pressed: Vec<Button>,
+    pub pressed: Vec<PadButton>,
 }
 
-/// Where readings come from. `None` is no gamepad.
+/// Where readings come from, one for each gamepad.
 pub(crate) trait Source {
-    fn read(&mut self) -> Option<Reading>;
+    fn read(&mut self) -> Vec<Reading>;
 }
 
-/// Those of this computer, or the browser's. All of them play together.
+/// Those of this computer, or the browser's.
 struct Real(Gilrs);
 
 impl Source for Real {
-    fn read(&mut self) -> Option<Reading> {
-        let mut reading = Reading::default();
+    fn read(&mut self) -> Vec<Reading> {
+        let mut pressed = Vec::new();
         while let Some(event) = self.0.next_event() {
             if let EventType::ButtonPressed(button, _) = event.event {
-                reading.pressed.push(button);
+                pressed.push((event.id, button));
             }
         }
-        let mut found = false;
-        for (_, pad) in self.0.gamepads() {
-            found = true;
+        let read = |(id, pad): (gilrs::GamepadId, gilrs::Gamepad<'_>)| {
             let sticks = [
                 [Axis::LeftStickX, Axis::LeftStickY],
                 [Axis::RightStickX, Axis::RightStickY],
             ];
-            for (all, axes) in reading.sticks.iter_mut().zip(sticks) {
-                *all += Vec2::from(axes.map(|axis| pad.value(axis)));
+            let own = pressed.iter().filter(|(by, _)| *by == id);
+            Reading {
+                sticks: sticks.map(|axes| Vec2::from(axes.map(|axis| pad.value(axis)))),
+                held: ALL.into_iter().filter(|b| pad.is_pressed(*b)).collect(),
+                pressed: own.map(|(_, button)| *button).collect(),
             }
-            let held = USED.into_iter().filter(|button| pad.is_pressed(*button));
-            reading.held.extend(held);
-        }
-        found.then_some(reading)
+        };
+        self.0.gamepads().map(read).collect()
     }
 }
 
-const RUN: [Button; 4] = [
-    Button::LeftTrigger,
-    Button::LeftTrigger2,
-    Button::RightTrigger,
-    Button::LeftThumb,
-];
-const PUNCH: [Button; 2] = [Button::West, Button::RightTrigger2];
-const ARROWS: [(Button, Vec2); 4] = [
-    (Button::DPadUp, Vec2::Y),
-    (Button::DPadDown, Vec2::NEG_Y),
-    (Button::DPadLeft, Vec2::NEG_X),
-    (Button::DPadRight, Vec2::X),
-];
-/// What does something for as long as it is down.
-const USED: [Button; 8] = [
-    RUN[0],
-    RUN[1],
-    RUN[2],
-    RUN[3],
-    ARROWS[0].0,
-    ARROWS[1].0,
-    ARROWS[2].0,
-    ARROWS[3].0,
+/// Every button there is a name for.
+const ALL: [PadButton; 16] = [
+    PadButton::South,
+    PadButton::East,
+    PadButton::West,
+    PadButton::North,
+    PadButton::LeftTrigger,
+    PadButton::RightTrigger,
+    PadButton::LeftTrigger2,
+    PadButton::RightTrigger2,
+    PadButton::LeftThumb,
+    PadButton::RightThumb,
+    PadButton::DPadUp,
+    PadButton::DPadDown,
+    PadButton::DPadLeft,
+    PadButton::DPadRight,
+    PadButton::Select,
+    PadButton::Start,
 ];
 
-/// The gamepad, and what it asks for in this frame.
-#[derive(Default)]
-struct Pad {
-    /// None before it is needed, and when the system has no such thing.
-    source: Option<Box<dyn Source>>,
-    opened: bool,
-    /// Another window is in front, and has it.
-    away: bool,
-    now: Option<Asked>,
+/// What is on a button, for people.
+pub(crate) fn name(button: PadButton) -> &'static str {
+    match button {
+        PadButton::South => "A or Cross",
+        PadButton::East => "B or Circle",
+        PadButton::West => "X or Square",
+        PadButton::North => "Y or Triangle",
+        PadButton::LeftTrigger => "Left bumper",
+        PadButton::RightTrigger => "Right bumper",
+        PadButton::LeftTrigger2 => "Left trigger",
+        PadButton::RightTrigger2 => "Right trigger",
+        PadButton::LeftThumb => "Left stick",
+        PadButton::RightThumb => "Right stick",
+        PadButton::DPadUp => "Up",
+        PadButton::DPadDown => "Down",
+        PadButton::DPadLeft => "Left",
+        PadButton::DPadRight => "Right",
+        PadButton::Select => "Select",
+        PadButton::Start => "Start",
+        _ => "A button",
+    }
 }
 
-/// What the gamepad asks for.
+/// The gamepads, and what they did in this frame.
+#[derive(Default)]
+struct Pads {
+    /// None before one is needed, and when the system has no such thing.
+    source: Option<Box<dyn Source>>,
+    opened: bool,
+    /// Another window is in front, and has them.
+    away: bool,
+    now: Vec<Reading>,
+    /// Which way a stick was held in a menu, which moves on once each time.
+    leaned: i32,
+    menu: Menu,
+}
+
+/// What any of them does that isn't playing.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(crate) struct Asked {
-    pub controls: Controls,
+pub(crate) struct Menu {
+    /// There is one.
+    pub is_there: bool,
+    /// Someone does something with one.
+    pub is_used: bool,
     /// Radians a second to turn the view by.
     look: Vec2,
     /// Start was pressed.
     pub pause: bool,
     /// The button that says yes was pressed.
     pub yes: bool,
+    /// To the next choice, or back with -1.
+    pub moves: i32,
 }
 
-impl Asked {
-    fn new(reading: &Reading) -> Self {
-        let [go, look] = reading.sticks.map(past_rest);
-        let is_held = |buttons: &[Button]| buttons.iter().any(|b| reading.held.contains(b));
-        let pressed = |buttons: &[Button]| buttons.iter().any(|b| reading.pressed.contains(b));
-        let arrows = ARROWS.iter().filter(|(button, _)| is_held(&[*button]));
-        let arrows: Vec2 = arrows.map(|(_, way)| *way).sum();
-        // Walking slower than a walk is for a stick that isn't pushed far.
-        let stick = (go / RUNS).clamp_length_max(1.0);
-        Self {
-            controls: Controls {
-                go: (stick + arrows).clamp_length_max(1.0),
-                run: go.length() > RUNS || is_held(&RUN),
-                jump: pressed(&[Button::South]),
-                punch: pressed(&PUNCH),
-            },
-            // Small turns are for aiming.
-            look: look * look.length() * TURN,
-            pause: pressed(&[Button::Start]),
-            yes: pressed(&[Button::South]),
-        }
-    }
-
+impl Menu {
     /// How far to turn the view in `passed`, for [`Play::look`](rndr_motion::Play::look).
     pub fn turn(&self, passed: Duration) -> Vec2 {
         Vec2::new(-self.look.x, -self.look.y) * passed.as_secs_f32()
     }
+}
 
-    /// Whether anyone does anything with it.
-    pub fn is_used(&self) -> bool {
-        *self != Self::default()
+impl Reading {
+    /// Where the left stick goes, and whether that is far enough to run.
+    pub fn goes(&self) -> (Vec2, bool) {
+        let go = past_rest(self.sticks[0]);
+        // Walking slower than a walk is for a stick that isn't pushed far.
+        ((go / RUNS).clamp_length_max(1.0), go.length() > RUNS)
+    }
+
+    fn is_used(&self) -> bool {
+        let sticks = self.sticks.map(past_rest);
+        sticks != [Vec2::ZERO; 2] || !self.held.is_empty() || !self.pressed.is_empty()
+    }
+}
+
+impl Pads {
+    fn menu(&mut self) -> Menu {
+        let pressed = |wanted: &[PadButton]| {
+            let mut all = self.now.iter().flat_map(|reading| &reading.pressed);
+            all.any(|button| wanted.contains(button))
+        };
+        let looks = self.now.iter().map(|reading| {
+            let look = past_rest(reading.sticks[1]);
+            // Small turns are for aiming.
+            look * look.length() * TURN
+        });
+        let leans = self.now.iter().map(|reading| reading.sticks[0]);
+        let leans = leans.map(|stick| {
+            if stick.x.abs() > stick.y.abs() {
+                stick.x
+            } else {
+                -stick.y
+            }
+        });
+        let lean: f32 = leans.sum();
+        let lean = if lean.abs() < 0.5 {
+            0
+        } else {
+            lean.signum() as i32
+        };
+        let moves = if lean == self.leaned { 0 } else { lean };
+        let menu = Menu {
+            is_there: !self.now.is_empty(),
+            is_used: self.now.iter().any(Reading::is_used),
+            look: looks.sum(),
+            pause: pressed(&[PadButton::Start]),
+            yes: pressed(&[PadButton::South]),
+            moves: moves + i32::from(pressed(&[PadButton::DPadDown, PadButton::DPadRight]))
+                - i32::from(pressed(&[PadButton::DPadUp, PadButton::DPadLeft])),
+        };
+        self.leaned = lean;
+        menu
     }
 }
 
@@ -157,19 +207,19 @@ fn past_rest(stick: Vec2) -> Vec2 {
 /// Use `source` from now on.
 #[cfg(all(test, feature = "editor"))]
 pub(crate) fn plug_in(world: &mut World, source: Box<dyn Source>) {
-    world.insert_local(Pad {
+    world.insert_local(Pads {
         source: Some(source),
         opened: true,
-        ..Pad::default()
+        ..Pads::default()
     });
 }
 
-/// Take in what the gamepad did. It is looked for once it is `needed`.
+/// Take in what gamepads did. They are looked for once they are `needed`.
 pub(crate) fn listen(world: &mut World, needed: bool) {
     // A script has no window, and nobody in front of it.
     let has_window = world.resource::<WindowConfig>().is_some();
     let mut pad = world
-        .local_mut::<Pad>()
+        .local_mut::<Pads>()
         .map(std::mem::take)
         .unwrap_or_default();
     for focus in events::<WindowFocus>(world) {
@@ -179,15 +229,25 @@ pub(crate) fn listen(world: &mut World, needed: bool) {
         pad.opened = true;
         pad.source = Gilrs::new().ok().map(|all| Box::new(Real(all)) as _);
     }
-    let reading = pad.source.as_mut().and_then(|source| source.read());
-    let reading = reading.map(|r| if pad.away { Reading::default() } else { r });
-    pad.now = reading.map(|reading| Asked::new(&reading));
+    let readings = pad.source.as_mut().map(|source| source.read());
+    pad.now = readings.unwrap_or_default();
+    if pad.away {
+        pad.now.fill(Reading::default());
+    }
+    pad.menu = pad.menu();
     world.insert_local(pad);
 }
 
-/// What the gamepad asks for now. `None` is no gamepad.
-pub(crate) fn asked(world: &World) -> Option<Asked> {
-    world.local::<Pad>()?.now
+/// What each gamepad does now.
+pub(crate) fn all(world: &World) -> &[Reading] {
+    world.local::<Pads>().map_or(&[], |pads| &pads.now)
+}
+
+/// What they do that isn't playing.
+pub(crate) fn menu(world: &World) -> Menu {
+    world
+        .local::<Pads>()
+        .map_or(Menu::default(), |pads| pads.menu)
 }
 
 #[cfg(all(test, feature = "editor"))]
@@ -204,13 +264,13 @@ mod tests {
 
     /// A gamepad to push buttons on. Presses are seen once.
     #[derive(Clone, Default)]
-    struct Pretend(Arc<Mutex<Option<Reading>>>);
+    struct Pretend(Arc<Mutex<Vec<Reading>>>);
 
     impl Source for Pretend {
-        fn read(&mut self) -> Option<Reading> {
+        fn read(&mut self) -> Vec<Reading> {
             let mut now = self.0.lock().unwrap();
             let seen = now.clone();
-            if let Some(now) = &mut *now {
+            for now in &mut *now {
                 now.pressed.clear();
             }
             seen
@@ -218,12 +278,18 @@ mod tests {
     }
 
     impl Pretend {
-        fn sticks(&self, go: Vec2, look: Vec2) {
-            self.0.lock().unwrap().get_or_insert_default().sticks = [go, look];
-        }
-        fn press(&self, button: Button) {
+        /// Do something with one of them, which is there from then on.
+        fn of(&self, at: usize, does: impl FnOnce(&mut Reading)) {
             let mut now = self.0.lock().unwrap();
-            now.get_or_insert_default().pressed.push(button);
+            let count = now.len().max(at + 1);
+            now.resize_with(count, Reading::default);
+            does(&mut now[at]);
+        }
+        fn sticks(&self, go: Vec2, look: Vec2) {
+            self.of(0, |pad| pad.sticks = [go, look]);
+        }
+        fn press(&self, button: PadButton) {
+            self.of(0, |pad| pad.pressed.push(button));
         }
     }
 
@@ -251,7 +317,7 @@ mod tests {
     /// What the pause says about how to play.
     fn told(ui: &mut Harness<Player>) -> String {
         let world = ui.app().world();
-        let keys = rndr_kit::entity::<crate::player::Pause>(world, "keys").unwrap();
+        let keys = rndr_kit::entity::<crate::player::Pause>(world, "keys/0").unwrap();
         world
             .get::<rndr_core::Label>(keys)
             .unwrap()
@@ -293,11 +359,56 @@ mod tests {
         let right = camera(&mut ui).yaw - before;
         pad.sticks(Vec2::ZERO, Vec2::ZERO);
         let from = hero(&mut ui).y;
-        pad.press(Button::South);
+        pad.press(PadButton::South);
         ui.wait(250);
         assert!(hero(&mut ui).y > from + 0.5);
         // As dragging to the left does, which turns the world to the left.
         assert!(right < -1.0, "{right}");
+    }
+
+    #[test]
+    fn gamepads_go_to_the_last_players_and_buttons_can_be_given_away() {
+        let mut project = Project::default();
+        for (name, x) in [("Ann", 1.0), ("Bo", -1.0)] {
+            let mut cube = Object::cube(name, Color::WHITE).at(Vec3::new(x, 0.5, 0.0));
+            cube.role = rndr_motion::Role::Hero;
+            project.add(cube).unwrap();
+        }
+        let who = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&who);
+        let player = Player::new("Two", project.document(), None)
+            .action("kick", [], PadButton::West)
+            .on_press("kick", move |_, who| seen.lock().unwrap().push(who.0));
+        let mut ui = Harness::build(player, (1280.0, 800.0), |_| {});
+        Player::install(ui.app());
+        let pad = Pretend::default();
+        plug_in(ui.app().world_mut(), Box::new(pad.clone()));
+        let places = |ui: &mut Harness<Player>| {
+            let shown = ui.screen().shown();
+            let cubes = &shown.lock().unwrap().cubes;
+            [cubes[0].position, cubes[1].position]
+        };
+        let from = places(&mut ui);
+        let went = |ui: &mut Harness<Player>, from: [Vec3; 2]| {
+            let now = places(ui);
+            [0, 1].map(|at| now[at].distance(from[at]) > 0.4)
+        };
+        // One goes to the second, and leaves the keys to the first.
+        pad.sticks(Vec2::Y, Vec2::ZERO);
+        pad.press(PadButton::West);
+        ui.wait(600);
+        assert_eq!(went(&mut ui, from), [false, true]);
+        assert_eq!(*who.lock().unwrap(), [2]);
+        // With two, each has their own.
+        pad.sticks(Vec2::ZERO, Vec2::ZERO);
+        pad.of(1, |_| ());
+        ui.wait(500);
+        let from = places(&mut ui);
+        pad.sticks(Vec2::Y, Vec2::ZERO);
+        pad.press(PadButton::West);
+        ui.wait(600);
+        assert_eq!(went(&mut ui, from), [true, false]);
+        assert_eq!(*who.lock().unwrap(), [2, 1]);
     }
 
     #[test]
@@ -306,8 +417,8 @@ mod tests {
         pad.sticks(Vec2::ZERO, Vec2::ZERO);
         ui.frame();
         assert!(texts(&mut ui).contains("Left stick"), "it is there");
-        for by in [Button::Start, Button::South] {
-            pad.press(Button::Start);
+        for by in [PadButton::Start, PadButton::South] {
+            pad.press(PadButton::Start);
             ui.wait(100);
             assert!(ui.screen().is_paused());
             assert!(told(&mut ui).contains("Right stick to look"));
@@ -349,7 +460,7 @@ mod tests {
         rndr_kit::update(ui.app().world_mut(), |e: &mut Editor| e.act(Act::PlayMode));
         ui.wait(500);
         assert!(hero(&mut ui).distance(from) > 0.3);
-        pad.press(Button::Start);
+        pad.press(PadButton::Start);
         ui.wait(100);
         assert!(!ui.screen().is_in_play_mode());
     }

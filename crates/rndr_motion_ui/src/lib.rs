@@ -88,7 +88,8 @@
 //! last **Checkpoint**, or from the start. An **Enemy**, which can be a character or
 //! anything else, does what the timeline has it do, or stands about, until it sees the
 //! player. Then it goes after them, and draws back before it hits, which costs a life
-//! too. Two punches beat it. The **Goal** wins. Without one the last coin does, and
+//! too. Two punches beat it. Each **Hero** is played by someone of their own, with keys
+//! or a gamepad of their own. The **Goal** wins. Without one the last coin does, and
 //! without coins the last enemy. The sound on the timeline
 //! plays along. Once it is won or lost, Enter plays again.
 //!
@@ -141,6 +142,7 @@ mod figure;
 mod file;
 mod game;
 mod hud;
+mod input;
 #[cfg(feature = "editor")]
 mod level;
 #[cfg(feature = "editor")]
@@ -155,6 +157,8 @@ mod palette;
 mod pieces;
 mod playback;
 mod player;
+#[cfg(not(target_arch = "wasm32"))]
+mod rehearsal;
 #[cfg(feature = "editor")]
 mod screen;
 #[cfg(feature = "editor")]
@@ -171,8 +175,11 @@ pub use editor::{Act, Channel, Editor, Field, LightNumber, Mode, Pick, VideoNumb
 pub use figure::figure;
 #[cfg(feature = "editor")]
 pub use looks::{LookNumber, SkyColor};
+pub use pad::PadButton;
 pub use pieces::Piece;
-pub use player::{Player, PlayerAct};
+pub use player::{Player, PlayerAct, Stage};
+#[cfg(not(target_arch = "wasm32"))]
+pub use rehearsal::Rehearsal;
 
 #[cfg(feature = "editor")]
 use std::time::Duration;
@@ -271,7 +278,7 @@ struct Pressed {
 fn look(world: &mut World) {
     let focused = world.resource::<Focus>().and_then(|f| f.entity);
     let typing = focused.is_some_and(|e| world.has::<CapturesKeys>(e));
-    game::listen(world);
+    input::listen(world);
     hud::listen(world);
     let plays = rndr_kit::screen::<Editor>(world).is_some_and(Editor::is_in_play_mode);
     pad::listen(world, plays);

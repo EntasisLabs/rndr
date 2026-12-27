@@ -13,10 +13,18 @@ impl Play {
     /// Fade what hides a part of the player, and bring back what doesn't any more.
     pub(super) fn fade(&mut self, passed: f32) {
         let eye = self.camera.eye();
-        let feet = self.stands();
-        let side = Vec3::Y.cross(eye - feet).normalize_or_zero() * self.wide * 0.8;
-        let places = [0.1, 0.5, 0.9].map(|up| feet + Vec3::Y * self.tall * up);
-        let seen = places.map(|at| [at - side, at + side]);
+        let seen: Vec<([Vec3; 2], f32)> = self
+            .here()
+            .into_iter()
+            .flat_map(|at| {
+                let (feet, hero) = (self.stands(at), &self.heroes[at]);
+                let side = Vec3::Y.cross(eye - feet).normalize_or_zero() * hero.wide * 0.8;
+                [0.1, 0.5, 0.9].map(|up| {
+                    let at = feet + Vec3::Y * hero.tall * up;
+                    ([at - side, at + side], hero.wide)
+                })
+            })
+            .collect();
         let frame = self.shown();
         let places = self.stage.places(frame);
         let near = 1.0 - (-SOON * passed).exp();
@@ -27,11 +35,13 @@ impl Play {
                 continue;
             }
             let cube = self.stage.place(object, frame, &places).cube;
-            let hides = seen.iter().flatten().any(|at| {
-                let way = *at - eye;
+            let ways = seen
+                .iter()
+                .flat_map(|(sides, wide)| sides.map(|at| (at - eye, *wide)));
+            let hides = ways.into_iter().any(|(way, wide)| {
                 let hit = cube.hit(eye, way.normalize_or_zero());
                 // Not what the player only touches.
-                hit.is_some_and(|(_, _, far)| far < way.length() - self.wide)
+                hit.is_some_and(|(_, _, far)| far < way.length() - wide)
             });
             let now = self.faded.get(&object.id).copied().unwrap_or(1.0);
             let new = now + (if hides { LEFT } else { 1.0 } - now) * near;

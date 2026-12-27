@@ -196,10 +196,10 @@ fn rules_of_an_application_are_asked() {
     ui.key("escape").unwrap();
     assert_eq!(told.borrow().len(), 2);
     ui.wait(1000);
-    // What a rule did itself isn't asked about.
-    assert_eq!(*told.borrow(), ["start", "coin", "time is up"]);
+    // What a rule did itself is for the next step.
+    assert_eq!(*told.borrow(), ["start", "coin", "time is up", "lost"]);
     ui.run("expect hud/middle/card/title Game over").unwrap();
     ui.key("enter").unwrap();
     ui.wait(200);
-    assert_eq!(told.borrow()[3..], ["start", "coin"]);
+    assert_eq!(told.borrow()[4..], ["start", "coin"]);
 }

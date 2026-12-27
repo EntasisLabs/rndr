@@ -19,7 +19,12 @@ viewport = ["dep:rndr_render"]
 base64 = "0.22"
 glam = { version = "0.30", default-features = false, features = ["std", "serde"] }
 # Reads models. Decoding their pictures is up to the viewport.
-gltf = { version = "1.4", default-features = false, features = ["utils", "names", "extras"] }
+gltf = { version = "1.4", default-features = false, features = [
+    "utils", "names", "extras",
+    # Only the first and the last change anything here. Files that ask for the others are read.
+    "KHR_texture_transform", "KHR_materials_emissive_strength", "KHR_materials_ior",
+    "KHR_materials_specular", "KHR_materials_unlit", "KHR_materials_pbrSpecularGlossiness",
+] }
 # What falls and gets pushed around in play mode. In Rust alone.
 rapier3d = { version = "0.36", default-features = false, features = ["dim3", "f32", "std"] }
 rndr_core = { workspace = true }

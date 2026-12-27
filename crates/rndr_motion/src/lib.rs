@@ -62,10 +62,12 @@ mod morph;
 #[cfg(test)]
 #[path = "../tests/person/mod.rs"]
 mod person;
+mod quantized;
 mod reach;
 mod scene;
 #[cfg(feature = "viewport")]
 mod shadow;
+mod sides;
 #[cfg(feature = "viewport")]
 mod skin;
 #[cfg(feature = "viewport")]
@@ -78,9 +80,9 @@ mod viewport;
 pub use borrow::Motions;
 pub use clip::Clip;
 pub use document::{
-    Block, BlockId, Camera, CameraPart, Controls, Copied, Document, Drawing, Edit, EditError,
-    Happening, Ink, Look, Moment, Object, ObjectId, Phase, Placed, Play, PlayEvent, Property, Role,
-    Rub, Score, Shift, Sky, SkyKind, DRAWING_SIZE,
+    Attack, Block, BlockId, Camera, CameraPart, Controls, Copied, Document, Drawing, Edit,
+    EditError, Happening, Ink, Look, Moment, Object, ObjectId, Phase, Placed, Play, PlayEvent,
+    Property, Question, Role, Rub, Score, Shift, Sky, SkyKind, Strength, DRAWING_SIZE,
 };
 pub use gizmo::{Gizmo, Grab, Tool, View};
 pub use glam;

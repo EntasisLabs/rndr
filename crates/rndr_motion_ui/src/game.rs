@@ -3,13 +3,10 @@
 
 use std::time::Duration;
 
-use rndr_core::{
-    Color, Focus, HeldKeys, Input, KeyCode, KeyEvent, LogicalKey, NamedKey, PointerButton, Rect,
-    TextAlign, TextStyle, World,
-};
+use rndr_core::{Color, Focus, Input, PointerButton, Rect, TextAlign, TextStyle, World};
 use rndr_kit::{Canvas, IntoView, PointerEvent, PointerKind, View};
-use rndr_motion::glam::Vec2;
-use rndr_motion::{Controls, Document, ObjectId, Play, Scene3d};
+use rndr_motion::glam::{Vec2, Vec3};
+use rndr_motion::{Document, ObjectId, OrbitCamera, Play, Question, Scene3d};
 use rndr_paint::{FillRule, Path, TextSource};
 use rndr_ui::{Token, UiTheme};
 #[cfg(feature = "editor")]
@@ -20,17 +17,16 @@ use crate::editor::{Act, Editor};
 #[cfg(feature = "editor")]
 use crate::hud;
 use crate::hud::Hud;
-use crate::pad::{self, Asked};
+use crate::input::{Actions, Asked};
+#[cfg(feature = "editor")]
+use crate::pad;
+use crate::pad::Menu;
 use crate::VIEWPORT_EFFECT;
 #[cfg(feature = "editor")]
 use crate::{close, style};
 
 /// Radians for each point the pointer moves.
 pub(crate) const ORBIT: f32 = 0.008;
-
-/// How to play, for people.
-pub(crate) const KEYS: &str =
-    "WASD or arrows to move  ·  Shift to run  ·  Space to jump  ·  F or click to punch  ·  Drag to look";
 
 /// The most time that passes in one step. A stall shouldn't get anyone through a wall.
 pub(crate) const LONGEST: Duration = Duration::from_millis(100);
@@ -51,71 +47,22 @@ pub(crate) struct Game {
     clicked: bool,
     /// There is a gamepad, and whether it was used after the keys were.
     pad: Option<bool>,
+    /// Which answer to a question would be given.
+    chosen: usize,
+    /// What is taken out at the start.
+    held: Vec<ObjectId>,
 }
 
 /// How many points a hand moves in a click that isn't meant to turn the view.
 const SLIPS: f32 = 6.0;
 
-/// Whether Space and F went down since the last step.
-#[derive(Default)]
-struct Presses {
-    jump: bool,
-    punch: bool,
-}
-
-/// Take in the presses of this frame, before a button gets them.
-pub(crate) fn listen(world: &mut World) {
-    let space = [
-        LogicalKey::Named(NamedKey::Space),
-        LogicalKey::Character(' '),
-    ];
-    let went_down = |is: &dyn Fn(&KeyEvent) -> bool| {
-        world.resource::<Input>().is_some_and(|input| {
-            let mut keys = input.keys.iter();
-            keys.any(|key| is(key) && !key.repeat && !key.released)
-        })
-    };
-    let presses = Presses {
-        jump: went_down(&|key| space.contains(&key.logical)),
-        // With Ctrl it is a shortcut.
-        punch: went_down(&|key| {
-            let held = key.modifiers;
-            key.code == Some(KeyCode::Letter('f')) && !held.ctrl && !held.super_key
-        }),
-    };
-    world.insert_local(presses);
-}
-
-/// What the keys ask for now. Space is for jumping then, and not for a button.
-pub(crate) fn take_keys(world: &mut World) -> Controls {
+/// Take the focus from whatever has it, since Space is for jumping and not for a button.
+pub(crate) fn take_keys(world: &mut World) {
     // Without its focus a click in progress would be called off.
     let clicking = world.resource::<Input>().is_some_and(|i| i.pointer.down);
     let focus = world.resource::<Focus>().and_then(|f| f.entity);
     if focus.is_some() && !clicking {
         world.insert_resource(Focus { entity: None });
-    }
-    controls(world)
-}
-
-/// What the keys that are down ask for. W, A, S and D are places on the keyboard.
-fn controls(world: &World) -> Controls {
-    let (Some(input), Some(held)) = (world.resource::<Input>(), world.resource::<HeldKeys>())
-    else {
-        return Controls::default();
-    };
-    let on = |letter, arrow| {
-        // With Ctrl it is a shortcut.
-        let held = held.contains(KeyCode::Letter(letter)) && !input.ctrl || held.contains(arrow);
-        f32::from(u8::from(held))
-    };
-    let right = on('d', KeyCode::ArrowRight) - on('a', KeyCode::ArrowLeft);
-    let ahead = on('w', KeyCode::ArrowUp) - on('s', KeyCode::ArrowDown);
-    let presses = world.local::<Presses>();
-    Controls {
-        go: Vec2::new(right, ahead),
-        run: input.shift,
-        jump: presses.is_some_and(|presses| presses.jump),
-        punch: presses.is_some_and(|presses| presses.punch),
     }
 }
 
@@ -129,19 +76,20 @@ pub(crate) fn step(world: &mut World, passed: Duration, acts: &mut Vec<Act>) {
     if close::is_asking(world) {
         return;
     }
-    let controls = take_keys(world);
-    let pad = pad::asked(world);
-    let over = rndr_kit::screen::<Editor>(world)
-        .and_then(|editor| editor.game.as_ref())
-        .is_some_and(|game| game.hud.is_over());
-    let start = pad.is_some_and(|pad| pad.pause);
+    take_keys(world);
+    let menu = pad::menu(world);
+    let game = rndr_kit::screen::<Editor>(world).and_then(|editor| editor.game.as_ref());
+    let over = game.is_some_and(|game| game.hud.is_over());
+    let heroes = game.map_or(0, |game| game.play.heroes().len());
+    let asked = Actions::default().asked(world, heroes);
+    let start = menu.pause;
     if hud::is_enter(world) || start && over {
         acts.push(Act::PlayAgain);
     } else if start {
         acts.push(Act::Cancel);
     }
     rndr_kit::update(world, |editor: &mut Editor| {
-        editor.go_on(passed, controls, pad);
+        editor.go_on(passed, asked, menu);
     });
 }
 
@@ -194,9 +142,9 @@ impl Editor {
         self.show();
     }
 
-    fn go_on(&mut self, passed: Duration, controls: Controls, pad: Option<Asked>) {
+    fn go_on(&mut self, passed: Duration, asked: Asked, menu: Menu) {
         if let Some(game) = &mut self.game {
-            game.step(passed, controls, pad, |_| ());
+            game.step(passed, asked, menu, |_| ());
             if let Some(trouble) = self.voice.trouble() {
                 // Without a sound of its own, nobody waits to hear something.
                 if game.play().sound().is_some() {
@@ -222,39 +170,63 @@ impl Editor {
                 style: Style { fill: Navigation },
                 stop: Button("Stop", on_press = PlayMode),
                 keys: Text(
-                    match &self.game {
-                        Some(game) if game.is_by_pad() => {
-                            format!("{}  ·  Start to stop", game.keys())
-                        }
-                        _ => format!("{KEYS}  ·  Esc to stop"),
-                    },
+                    self.game.as_ref().map_or_else(String::new, |game| {
+                        let stop = if game.is_by_pad() { "Start" } else { "Esc" };
+                        format!(
+                            "{}  ·  {stop} to stop",
+                            game.keys(&Actions::default()).join("  ·  ")
+                        )
+                    }),
                     role = Caption,
                 ),
                 status: Text(self.status(), role = Caption),
             },
             stage: Column {
                 height: Fill,
-                viewport: viewport("Play mode", true, "", Act::Viewport),
+                viewport: viewport(
+                    "Play mode",
+                    true,
+                    self.game.as_ref().map(Game::marks).unwrap_or_default(),
+                    Act::Viewport,
+                ),
                 hud: if let Some(game) = &self.game {
-                    game.hud().view(Act::PlayAgain)
+                    game.hud().view(Act::PlayAgain, |_| Act::PlayAgain)
                 },
             },
         }
     }
 }
 
-/// Where a [`Game`] shows, at [`VIEWPORT_EFFECT`], with a `hint` at the bottom. The
+/// What is drawn over the picture of a game.
+#[derive(Default)]
+pub(crate) struct Marks {
+    camera: OrbitCamera,
+    /// Above the heads of who is hurt, and of heroes when there are several.
+    heads: Vec<Head>,
+    /// Lines along the bottom.
+    pub hints: Vec<String>,
+}
+
+struct Head {
+    at: Vec3,
+    /// How much of their health is left, when that isn't all.
+    left: Option<f32>,
+    /// Which player it is.
+    player: Option<usize>,
+}
+
+/// Where a [`Game`] shows, at [`VIEWPORT_EFFECT`], with its `marks` over it. The
 /// pointer goes to [`Game::turn`], by way of an action of the screen it is on.
 pub(crate) fn viewport<A>(
     name: &str,
     moving: bool,
-    hint: &'static str,
+    marks: Marks,
     send: impl Fn(PointerEvent) -> A + 'static,
 ) -> View<A> {
     let canvas = Canvas::new(name)
         .effect(VIEWPORT_EFFECT)
         .animated(moving)
-        .draw(move |world, canvas, size| say(world, canvas, size, hint))
+        .draw(move |world, canvas, size| marks.draw(world, canvas, size))
         .on_pointer(send);
     canvas.into_view()
 }
@@ -271,7 +243,23 @@ impl Game {
             dragged: None,
             clicked: false,
             pad: None,
+            chosen: 0,
+            held: Vec::new(),
         })
+    }
+
+    /// Take these out at each start.
+    pub fn without(mut self, held: &[ObjectId]) -> Self {
+        self.held = held.to_vec();
+        self.take_out();
+        self.hud = Hud::new(&self.play);
+        self
+    }
+
+    fn take_out(&mut self) {
+        for id in &self.held {
+            self.play.remove(*id);
+        }
     }
 
     /// Who is played.
@@ -284,35 +272,56 @@ impl Game {
         self.play.scene()
     }
 
-    /// Go on, with what the keys and the gamepad ask for.
-    /// `rules` come after that, and before it is shown.
+    /// Go on, with what everyone asks for. `rules` come after that, and before it is
+    /// shown. While there is a question it waits.
     pub fn step(
         &mut self,
         passed: Duration,
-        keys: Controls,
-        pad: Option<Asked>,
+        mut asked: Asked,
+        menu: Menu,
         rules: impl FnOnce(&mut Play),
     ) {
         let clicked = std::mem::take(&mut self.clicked);
-        self.pad = pad.map(|pad| {
-            let by_keys = clicked || keys != Controls::default();
-            pad.is_used() || !by_keys && self.pad.unwrap_or(true)
-        });
-        let pad = pad.unwrap_or_default();
-        let turn = pad.turn(passed);
-        if turn != Vec2::ZERO {
-            self.play.look(turn.x, turn.y);
+        self.pad = menu
+            .is_there
+            .then(|| menu.is_used || !(clicked || asked.by_keys) && self.pad.unwrap_or(true));
+        if self.play.question().is_some() {
+            self.play.step_all(Duration::ZERO, &[]);
+        } else {
+            let turn = menu.turn(passed);
+            if turn != Vec2::ZERO {
+                self.play.look(turn.x, turn.y);
+            }
+            if let Some(first) = asked.controls.first_mut() {
+                first.punch |= clicked;
+            }
+            self.play.set_keys(asked.pressed, asked.held);
+            self.play.step_all(passed, &asked.controls);
+            rules(&mut self.play);
+            if self.play.question().is_some() {
+                self.chosen = 0;
+            }
         }
-        let controls = Controls {
-            go: (keys.go + pad.controls.go).clamp_length_max(keys.go.length().max(1.0)),
-            run: keys.run || pad.controls.run,
-            jump: keys.jump || pad.controls.jump,
-            punch: keys.punch || pad.controls.punch || clicked,
-        };
-        self.play.step(passed, controls);
-        rules(&mut self.play);
         self.hud.follow(&self.play, passed);
+        self.hud.choose(self.chosen);
         self.hud.by_pad(self.is_by_pad());
+    }
+
+    /// Go to another answer of the question, which goes around.
+    pub fn choose(&mut self, moves: i32) {
+        let count = self.play.question().map_or(0, |asks| asks.options.len());
+        if let Ok(count) = i32::try_from(count) {
+            self.chosen = (self.chosen as i32 + moves).rem_euclid(count.max(1)) as usize;
+        }
+    }
+
+    /// The question is answered with `at`, or with what is chosen.
+    pub fn answer(&mut self, at: Option<usize>) -> Option<(Question, usize)> {
+        let at = at.unwrap_or(self.chosen);
+        let count = self.play.question()?.options.len();
+        let question = (at < count).then(|| self.play.take_question())??;
+        self.chosen = 0;
+        Some((question, at))
     }
 
     /// Whether it is played with a gamepad.
@@ -326,11 +335,36 @@ impl Game {
     }
 
     /// How to play, for people.
-    pub fn keys(&self) -> &'static str {
-        if self.is_by_pad() {
-            pad::BUTTONS
-        } else {
-            KEYS
+    pub fn keys(&self, actions: &Actions) -> Vec<String> {
+        actions.told(self.play.heroes().len(), self.is_by_pad())
+    }
+
+    /// What to draw over the picture.
+    pub fn marks(&self) -> Marks {
+        let play = &self.play;
+        let heroes = play.heroes();
+        let several = heroes.len() > 1;
+        let players = heroes.iter().enumerate().map(|(n, id)| (*id, Some(n)));
+        let enemies = play.enemies().into_iter().map(|id| (id, None));
+        let at_top = play.healths();
+        let heads = players.chain(enemies).filter_map(|(id, player)| {
+            let most = play.strength(id)?.health;
+            let part = play.health(id) / most;
+            // Heroes have a bar in a corner, and so can a boss.
+            let has_bar = player.is_some() || at_top.iter().any(|(of, ..)| *of == id);
+            let left = (!has_bar && part < 1.0).then_some(part);
+            let player = player.filter(|_| several && !play.is_down(id));
+            (left.is_some() || player.is_some()).then_some(())?;
+            Some(Head {
+                at: play.feet_of(id)? + Vec3::Y * play.tall_of(id)? * 1.15,
+                left,
+                player,
+            })
+        });
+        Marks {
+            camera: play.camera(),
+            heads: heads.collect(),
+            hints: Vec::new(),
         }
     }
 
@@ -340,16 +374,25 @@ impl Game {
         let over = self.hud.is_over();
         if over {
             self.play.start_over();
-            self.hud = Hud::new(&self.play);
-            self.hud.by_pad(self.is_by_pad());
+            self.take_out();
+            self.hud = self.hud.again(&self.play);
             self.clicked = false;
         }
         over
     }
 
-    /// For its sound.
     pub fn play(&self) -> &Play {
         &self.play
+    }
+
+    /// For its rules.
+    pub fn play_mut(&mut self) -> &mut Play {
+        &mut self.play
+    }
+
+    /// Say whether another level comes after this one.
+    pub fn has_next(&mut self, next: bool) {
+        self.hud.has_next(next);
     }
 
     pub fn hud(&self) -> &Hud {
@@ -383,35 +426,76 @@ impl Game {
     }
 }
 
-/// Say something along the bottom.
-fn say(world: &World, canvas: &mut rndr_paint::Canvas, [width, height]: [f32; 2], words: &str) {
-    if words.is_empty() {
-        return;
+impl Marks {
+    fn draw(&self, world: &World, canvas: &mut rndr_paint::Canvas, size: [f32; 2]) {
+        let theme = world.resource::<UiTheme>().cloned().unwrap_or_default();
+        let view = rndr_motion::View {
+            camera: self.camera,
+            size,
+        };
+        let shade = Color {
+            a: 0.75,
+            ..theme.color(Token::Canvas)
+        };
+        let write = |canvas: &mut rndr_paint::Canvas, text: &str, at: [f32; 2], wide: f32| {
+            let text = TextSource {
+                text: text.into(),
+                style: TextStyle {
+                    family: theme.ui_family.clone(),
+                    size: 13.0,
+                    align: TextAlign::Center,
+                    ..TextStyle::default()
+                },
+                spans: Vec::new(),
+                max_width: wide,
+                origin: at,
+                color: theme.color(Token::Text),
+            };
+            canvas.text(world, text);
+        };
+        for head in &self.heads {
+            let Some([x, y]) = view.project(head.at) else {
+                continue;
+            };
+            let [across, up] = [x, y].map(f32::round);
+            let mut fill = |x: f32, y: f32, w: f32, h: f32, color: Color| {
+                let rect = Rect { x, y, w, h };
+                canvas.fill(Path::round_rect(rect, h / 2.0), color, FillRule::NonZero);
+            };
+            if let Some(left) = head.left {
+                fill(across - 25.0, up - 4.0, 50.0, 8.0, shade);
+                if left > 0.0 {
+                    let wide = (46.0 * left).max(4.0);
+                    fill(
+                        across - 23.0,
+                        up - 2.0,
+                        wide,
+                        4.0,
+                        theme.color(Token::HueRed),
+                    );
+                }
+            }
+            if let Some(player) = head.player {
+                fill(across - 15.0, up - 20.0, 30.0, 20.0, shade);
+                let name = format!("P{}", player + 1);
+                write(canvas, &name, [across - 15.0, up - 18.0], 30.0);
+            }
+        }
+        let [width, height] = size;
+        const LINE: f32 = 20.0;
+        let tall = self.hints.len() as f32 * LINE + 14.0;
+        if self.hints.is_empty() {
+            return;
+        }
+        let band = Rect {
+            x: 0.0,
+            y: height - tall,
+            w: width,
+            h: tall,
+        };
+        canvas.fill(Path::round_rect(band, 0.0), shade, FillRule::NonZero);
+        for (n, hint) in self.hints.iter().enumerate() {
+            write(canvas, hint, [0.0, band.y + 9.0 + n as f32 * LINE], width);
+        }
     }
-    let theme = world.resource::<UiTheme>().cloned().unwrap_or_default();
-    let band = Rect {
-        x: 0.0,
-        y: height - 34.0,
-        w: width,
-        h: 34.0,
-    };
-    let shade = Color {
-        a: 0.75,
-        ..theme.color(Token::Canvas)
-    };
-    canvas.fill(Path::round_rect(band, 0.0), shade, FillRule::NonZero);
-    let text = TextSource {
-        text: words.into(),
-        style: TextStyle {
-            family: theme.ui_family.clone(),
-            size: 13.0,
-            align: TextAlign::Center,
-            ..TextStyle::default()
-        },
-        spans: Vec::new(),
-        max_width: width,
-        origin: [0.0, band.y + 9.0],
-        color: theme.color(Token::Text),
-    };
-    canvas.text(world, text);
 }

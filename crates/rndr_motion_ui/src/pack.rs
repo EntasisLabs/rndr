@@ -14,7 +14,7 @@ use rndr_motion::{Document, ObjectId};
 use serde::Serialize;
 
 use crate::export::numbered;
-use crate::game::KEYS;
+use crate::input::Actions;
 
 /// What the scene is called in an exported game.
 const GAME: &str = "game.motion.json";
@@ -396,7 +396,8 @@ fn note(system: System, name: &str, file: &str) -> String {
         _ => "If nothing happens, right-click it, choose Properties, and allow it to run as a program.",
     };
     let computers = system.computers();
-    let keys = KEYS.replace("  ·  ", "\n");
+    let keys = Actions::default().told(1, false).concat();
+    let keys = keys.replace("  ·  ", "\n");
     format!(
         "{name}\n\nOpen \"{file}\" to play. {start}\nKeep all the files together. It runs on {computers}.\n\n{keys}\nEsc to pause\n"
     )

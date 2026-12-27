@@ -219,10 +219,10 @@ impl Limbs {
         trod.then_some(0.5 + 0.5 * self.runs)
     }
 
-    /// Pose its objects, once the first one is where it goes. `swing` is how far it is
-    /// in a punch, as [`Cast::punch`] has it.
-    pub fn show(&self, objects: &mut [Object], swing: Option<f32>) {
-        let (turns, up) = self.pose(swing);
+    /// Pose its objects, once the first one is where it goes. `swing` is what
+    /// it hits with, and `guards` whether it holds its arms up.
+    pub fn show(&self, objects: &mut [Object], swing: Option<Swing>, guards: bool) {
+        let (turns, up) = self.pose(swing, guards);
         for object in objects {
             if object.id == self.root {
                 let at = object.position.at(0.0);
@@ -234,14 +234,34 @@ impl Limbs {
     }
 
     /// The turn of each part, and how much higher the first is.
-    fn pose(&self, swing: Option<f32>) -> (Vec<(ObjectId, Quat)>, f32) {
+    fn pose(&self, swing: Option<Swing>, guards: bool) -> (Vec<(ObjectId, Quat)>, f32) {
         let air = smooth(self.air);
         let mut turns = Vec::with_capacity(11);
         let high = (self.legs[0].ankle.y + self.legs[1].ankle.y) * 0.5;
         // It is over the left foot in the middle of that one's step.
+        let kicks = matches!(swing, Some(("kick", _)));
+        let spins = matches!(swing, Some(("spin", _)));
+        let swing = swing.map(|(_, along)| along.clamp(0.0, 3.0));
         let over = (2.0 * TAU * (self.stride - self.mix(|g| g.stands) * 0.5)).cos();
         let down = self.mix(|g| g.low) - self.mix(|g| g.bob) * over;
         let down = down * high * self.moves * (1.0 - air);
+        // The right arm is drawn back, and then goes ahead with the shoulder.
+        let stop = |stops: [[f32; 3]; 4]| {
+            swing.map_or([0.0; 3], |along| {
+                let from = (along as usize).min(2);
+                let part = smooth(along - from as f32);
+                [0, 1, 2].map(|i| stops[from][i] + (stops[from + 1][i] - stops[from][i]) * part)
+            })
+        };
+        let blow = if kicks {
+            stop([[0.0; 3], [-0.5, -1.4, 0.3], [0.5, -0.8, -0.3], [0.0; 3]])
+        } else {
+            stop([[0.0; 3], [0.8, -1.9, -0.35], [-1.55, -0.05, 0.5], [0.0; 3]])
+        };
+        let leg_goes = stop([[0.0; 3], [-0.7, 1.9, 0.2], [-1.6, 0.1, 0.1], [0.0; 3]]);
+        let hits = swing.map_or(0.0, |along| {
+            smooth((along * 3.0).clamp(0.0, 1.0)) * smooth((3.0 - along).clamp(0.0, 1.0))
+        });
         for (leg, off) in self.legs.iter().zip([0.0, 0.5]) {
             let (ahead, lift, toes) = self.step((self.stride + off).fract());
             let ankle = Vec2::new(
@@ -259,32 +279,33 @@ impl Limbs {
             let goes = (self.moves * 4.0).min(1.0);
             for (at, part) in [leg.thigh, leg.shin, leg.foot].into_iter().enumerate() {
                 let turn = part.turn.slerp(on_foot[at], goes).slerp(leaps[at], air);
+                // The right leg kicks, from the knee.
+                let own = if kicks && off > 0.0 { hits } else { 0.0 };
+                let turn = turn.slerp(turn_x(leg_goes[at]), own);
                 turns.push((part.id, turn));
             }
         }
 
-        // The right arm is drawn back, and then goes ahead with the shoulder.
-        let blow = swing.map_or([0.0; 3], |along| {
-            const STOPS: [[f32; 3]; 4] =
-                [[0.0; 3], [0.8, -1.9, -0.35], [-1.55, -0.05, 0.5], [0.0; 3]];
-            let along = along.clamp(0.0, 3.0);
-            let from = (along as usize).min(2);
-            let part = smooth(along - from as f32);
-            [0, 1, 2].map(|i| STOPS[from][i] + (STOPS[from + 1][i] - STOPS[from][i]) * part)
-        });
-        let hits = swing.map_or(0.0, |along| {
-            smooth((along * 3.0).clamp(0.0, 1.0)) * smooth((3.0 - along).clamp(0.0, 1.0))
-        });
         let ahead = (TAU * self.stride).cos() * self.moves * (1.0 - air);
         let breath = (self.rests * 2.0).sin() * (1.0 - self.moves);
         for arm in &self.arms {
             // Each goes against the leg on its side.
             let swings = ahead * arm.side * self.mix(|g| g.arms) + breath * 0.03;
             let bent = -self.mix(|g| g.elbows) * self.moves - 0.5 * air;
-            let own = if arm.side < 0.0 { hits } else { 0.0 };
+            let own = if arm.side < 0.0 && !spins { hits } else { 0.0 };
             let upper = swings * (1.0 - own) + blow[0] * own - 0.4 * air * (1.0 - own);
             let lower = bent * (1.0 - own) + blow[1] * own;
-            let out = Quat::from_rotation_z(arm.side * 0.6 * air * (1.0 - own));
+            let out = 0.6 * air * (1.0 - own);
+            // Both arms go out in a spin, and up before the face in a guard.
+            let (upper, lower, out) = if guards {
+                (-0.75, -2.0, -0.25)
+            } else if spins {
+                let rest = 1.0 - hits;
+                (upper * rest, lower * rest, out * rest + 1.45 * hits)
+            } else {
+                (upper, lower, out)
+            };
+            let out = Quat::from_rotation_z(arm.side * out);
             turns.push((arm.upper.id, out * turn_x(upper) * arm.upper.turn));
             turns.push((arm.lower.id, turn_x(lower) * arm.lower.turn));
         }

@@ -23,15 +23,23 @@ const STARTLED: f32 = 0.35;
 /// steps ahead then.
 const REACH: f32 = 0.4;
 const STRETCH: f32 = 0.15;
-/// Seconds it draws back before it hits, in the last of which it doesn't turn any
-/// more, and how long it takes to be ready again.
-const WINDS_UP: f32 = 0.6;
+/// The last seconds before it hits, in which it doesn't turn any more, and how long it
+/// takes to be ready again.
 const AIMED: f32 = 0.2;
 const RESTS: f32 = 0.8;
+/// What it hits with when nobody says.
+const HIT: Attack = Attack {
+    starts: 0.6,
+    lasts: 1.0,
+    reach: REACH + STRETCH,
+    ..Attack::punch()
+};
 /// Two of them don't hit at the same time. It couldn't be dodged.
 const APART: f32 = 0.45;
-/// Hits from the player until it is beaten.
-const HITS: u32 = 2;
+/// How many punches it takes until it is beaten.
+const HITS: f32 = 2.0;
+/// Another hero has to be this much nearer for it to go after that one instead.
+const RATHER: f32 = 0.7;
 /// Seconds that it can't do anything after a hit.
 const REELS: f32 = 0.5;
 /// How fast it goes back when it is hit, in heights a second. And when it is beaten,
@@ -95,7 +103,16 @@ pub struct Enemy {
     looks: f32,
     /// Where it saw the player last, and how many seconds ago.
     seen: (Vec3, f32),
-    hits: u32,
+    strength: Strength,
+    /// What is left of [`Strength::health`].
+    left: f32,
+    /// What it hits with, and with what it does now.
+    usual: Attack,
+    attack: Attack,
+    /// Which hero it goes after.
+    after: usize,
+    /// It knows where they are, wherever that is.
+    hunts: bool,
     /// How it was, in the scene, and how long ago it began to do something else.
     before: Option<(Pose, f32)>,
     /// For what is up to chance, and the same each time.
@@ -123,15 +140,17 @@ pub struct Target {
     pub paces: [f32; 2],
     /// Whether it can be hurt now.
     pub is_well: bool,
-    /// Whether the game goes on.
+    /// Whether it is up.
+    pub is_up: bool,
+    /// Whether the game goes on for it.
     pub plays: bool,
 }
 
 /// What came of a step.
 pub enum Did {
     Noticed(Vec3),
-    /// It hit the player, who goes this way.
-    Hit(Vec3),
+    /// It hit this hero, who goes this way.
+    Hit(usize, Vec3),
 }
 
 /// All of them.
@@ -232,7 +251,15 @@ impl Enemy {
             way: Way::default(),
             looks: 0.0,
             seen: (figure.feet, 0.0),
-            hits: 0,
+            strength: Strength {
+                health: HITS,
+                ..Strength::default()
+            },
+            left: HITS,
+            usual: HIT,
+            attack: HIT,
+            after: 0,
+            hunts: false,
             before: None,
             chance,
             figure,
@@ -286,7 +313,7 @@ impl Enemy {
     /// Whether it sees the player, and not a wall.
     fn sees(&self, target: &Target, solids: &[Solid]) -> bool {
         let far = self.figure.feet.distance(target.feet);
-        if !target.plays || far > LOSES * target.tall {
+        if !target.plays || !self.hunts && far > LOSES * target.tall {
             return false;
         }
         let eyes = self.figure.feet + Vec3::Y * self.figure.tall * 0.85;
@@ -297,8 +324,37 @@ impl Enemy {
 
     /// Whether it sees the player for the first time.
     fn notices(&self, target: &Target, solids: &[Solid]) -> bool {
+        if self.hunts {
+            return target.plays;
+        }
         let far = self.figure.feet.distance(target.feet);
         target.is_well && far < SIGHT * target.tall && self.sees(target, solids)
+    }
+
+    /// Pick which of the heroes to go after: the nearest one who stands, but not
+    /// another each moment.
+    fn choose(&mut self, targets: &[Target]) {
+        if matches!(self.mood, Mood::Hits(_)) {
+            return;
+        }
+        let far = |target: &Target| self.figure.feet.distance(target.feet);
+        let any_up = targets.iter().any(|t| t.is_up);
+        let is_one = |t: &Target| t.plays && (t.is_up || !any_up);
+        let all = targets.iter().enumerate().filter(|(_, t)| is_one(t));
+        let nearest = all.min_by(|a, b| far(a.1).total_cmp(&far(b.1)));
+        let Some((at, nearest)) = nearest else {
+            return;
+        };
+        let now = targets.get(self.after).filter(|now| is_one(now));
+        if now.is_none_or(|now| far(nearest) < far(now) * RATHER) {
+            self.after = at;
+        }
+    }
+
+    /// Hit with `attack` from now on, until that is over.
+    fn begins(&mut self, attack: Attack) {
+        self.attack = attack;
+        self.mood = Mood::Hits(0.0);
     }
 
     /// Let a step go by. Whether it looks for a way, which takes a while, is up to
@@ -306,12 +362,14 @@ impl Enemy {
     fn step(
         &mut self,
         frame: f32,
-        target: &Target,
+        targets: &[Target],
         solids: &[Solid],
         may_look: bool,
         may_hit: bool,
     ) -> Option<Did> {
         let mut did = None;
+        self.choose(targets);
+        let target = &targets[self.after];
         self.was = self.figure.feet;
         if let Some((_, passed)) = &mut self.before {
             *passed += STEP;
@@ -320,7 +378,7 @@ impl Enemy {
             }
         }
         self.looks -= STEP;
-        let [walk, run] = target.paces;
+        let [walk, run] = target.paces.map(|pace| pace * self.strength.speed);
         let mut wants = Vec3::ZERO;
         let mut faces = None;
         match &mut self.mood {
@@ -352,17 +410,21 @@ impl Enemy {
                     self.seen.1 += STEP;
                 }
                 let far = self.figure.feet.distance(target.feet);
-                if self.seen.1 > FORGETS || far > LOSES * target.tall || !target.plays {
+                if self.hunts {
+                    self.seen = (target.feet, self.seen.1.min(STEP));
+                }
+                let lost = !self.hunts && (self.seen.1 > FORGETS || far > LOSES * target.tall);
+                if lost || !target.plays {
                     self.becomes(Mood::Calm(0.0), frame);
                     self.to = Some(self.home.0);
                 } else {
                     let gap = self.gap(target);
-                    let reach = REACH * self.figure.tall;
+                    let reach = (self.usual.reach - STRETCH).max(0.1) * self.figure.tall;
                     let near = gap < reach && self.seen.1 == 0.0 && self.is_level(target);
                     // It waits a little way off for who can't be hurt.
                     let stops = if target.is_well { 0.6 } else { 2.0 };
                     if near && target.is_well && may_hit {
-                        self.mood = Mood::Hits(0.0);
+                        self.begins(self.usual);
                     } else if !(near || gap < reach * stops && self.is_level(target)) {
                         let to = self.seen.0;
                         let [slow, fast] = [walk * SPEEDS[0], run * SPEEDS[1]];
@@ -377,24 +439,26 @@ impl Enemy {
                 let was = *passed;
                 *passed += STEP;
                 let now = *passed;
-                if now < WINDS_UP - AIMED {
+                let Attack { starts, lasts, .. } = self.attack;
+                if now < starts - AIMED {
                     faces = Some(target.feet);
                 }
                 let ahead = Quat::from_rotation_y(self.figure.facing) * Vec3::Z;
-                if (WINDS_UP - 0.1..WINDS_UP).contains(&now) {
+                if (starts - 0.1..starts).contains(&now) {
                     wants = ahead * self.figure.tall * 1.5;
                 }
-                if was < WINDS_UP && now >= WINDS_UP {
+                if was < starts && now >= starts {
                     let off = (target.feet - self.figure.feet).with_y(0.0);
                     let off = off.normalize_or(ahead);
                     let gap = self.gap(target);
-                    let hits = gap < (REACH + STRETCH) * self.figure.tall && off.dot(ahead) > 0.5;
+                    let is_ahead = self.attack.all_around || off.dot(ahead) > 0.5;
+                    let hits = gap < self.attack.reach * self.figure.tall && is_ahead;
                     if hits && target.is_well && self.is_level(target) && self.sees(target, solids)
                     {
-                        did = Some(Did::Hit(off));
+                        did = Some(Did::Hit(self.after, off));
                     }
                 }
-                if now > WINDS_UP + RESTS {
+                if now > lasts.max(starts + RESTS) {
                     self.mood = Mood::Chases;
                 }
             }
@@ -599,19 +663,12 @@ impl Enemy {
         self.home.0 = self.figure.feet;
     }
 
-    /// How far it is in a hit, as [`Cast::punch`] has it.
-    fn swing(&self) -> Option<f32> {
+    /// What it hits with, and how far it is, as [`Cast::strike`] has it.
+    fn swing(&self) -> Option<Swing> {
         let Mood::Hits(passed) = self.mood else {
             return None;
         };
-        // It is ready soon, and stays that way for a moment that anyone can see.
-        let along = if passed < WINDS_UP {
-            let draws = (passed / (WINDS_UP * 0.5)).min(1.0);
-            draws + ((passed - WINDS_UP) / 0.1 + 1.0).clamp(0.0, 1.0)
-        } else {
-            2.0 + (passed - WINDS_UP) / 0.4
-        };
-        (along < 3.0).then_some(along)
+        Some((self.attack.animation, self.attack.swing(passed)?))
     }
 
     /// Where its first bone and all others are, or what isn't a character is, the
@@ -627,14 +684,17 @@ impl Enemy {
             let figure = &self.figure;
             let swing = self.swing();
             let has_punch = match (&figure.cast, &figure.limbs) {
-                (Some(cast), _) => cast.can_punch(),
+                (Some(cast), _) => cast.can_strike(),
                 (None, limbs) => limbs.as_ref().is_some_and(Limbs::can_punch),
             };
-            let (mut tilt, ahead) = swing.map_or((0.0, 0.0), |swing| lunge(swing, has_punch));
-            if let Mood::Reels(passed) = self.mood {
+            let lunges = swing.map(|(_, along)| lunge(along, has_punch));
+            let (mut tilt, ahead) = lunges.unwrap_or_default();
+            let flinches = figure.cast.as_ref().is_some_and(Cast::performs);
+            if let (Mood::Reels(passed), false) = (self.mood, flinches) {
                 tilt -= 0.35 * (passed / REELS * std::f32::consts::PI).sin();
             }
-            let turn = Quat::from_rotation_y(figure.facing) * Quat::from_rotation_x(tilt);
+            let spins = swing.map_or(0.0, |swing| figure.spins(swing));
+            let turn = Quat::from_rotation_y(figure.facing + spins) * Quat::from_rotation_x(tilt);
             let on = Place {
                 at: self.was.lerp(figure.feet, along) + turn * Vec3::Z * ahead * figure.tall,
                 turn,
@@ -654,7 +714,7 @@ impl Enemy {
 
 /// How far someone who hits leans ahead, in radians, and goes ahead, in heights.
 /// Without an animation for it that is all there is to see. `along` is as
-/// [`Cast::punch`] has it.
+/// [`Cast::strike`] has it.
 pub fn lunge(along: f32, has_punch: bool) -> (f32, f32) {
     let [back, ahead, far] = if has_punch {
         [-0.2, 0.14, 0.0]
@@ -672,15 +732,34 @@ pub fn lunge(along: f32, has_punch: bool) -> (f32, f32) {
     }
 }
 
+/// How far someone has turned round in a spin that is so far along.
+pub fn spins((animation, along): Swing) -> f32 {
+    if animation == "spin" {
+        std::f32::consts::TAU * smooth(((along - 0.6) / 1.9).clamp(0.0, 1.0))
+    } else {
+        0.0
+    }
+}
+
 impl Figure {
+    /// The same, unless an animation shows it.
+    fn spins(&self, swing: Swing) -> f32 {
+        let is_shown = self.cast.as_ref().is_some_and(|cast| cast.knows(swing.0));
+        if is_shown {
+            0.0
+        } else {
+            spins(swing)
+        }
+    }
+
     /// Its bones when it is at `on`, the first in the scene. What isn't a character
     /// only has the first.
-    pub fn pose(&self, on: Place, swing: Option<f32>) -> Pose {
+    pub fn pose(&self, on: Place, swing: Option<Swing>) -> Pose {
         let mut pose = match &self.cast {
             Some(cast) => {
                 let mut pose = cast.pose();
                 if let Some(swing) = swing {
-                    cast.punch(&mut pose, swing);
+                    cast.strike(&mut pose, swing);
                 }
                 pose
             }
@@ -710,37 +789,135 @@ impl Enemies {
                 ids.push(whole);
             }
         }
-        let mut all: Vec<Enemy> = Vec::new();
-        for id in ids {
-            let mut characters = stage.characters.iter();
-            let character = characters.find(|c| c.bones[0] == id).cloned();
-            let mut patrol = Patrol::new(stage, id, character.as_ref());
-            if let Some(figure) = Figure::free(stage, id, character.as_ref(), frame) {
-                if let Some(patrol) = &mut patrol {
-                    patrol.stand(&figure, frame);
-                }
-                all.push(Enemy::new(figure, patrol));
-            }
-        }
-        let mut parts = HashMap::new();
-        for (at, enemy) in all.iter().enumerate() {
-            let figure = &enemy.figure;
-            // What has another role than it is a coin, say, that it carries.
-            let own = figure.own.iter();
-            for id in own.filter(|id| stage.role(**id) == Role::Enemy) {
-                let bone = match &figure.cast {
-                    Some(cast) => cast.bone(*id),
-                    None => (*id == figure.id).then_some(0),
-                };
-                parts.insert(*id, (at, bone));
-            }
-        }
-        Self {
-            all,
-            parts,
+        let mut enemies = Self {
+            all: Vec::new(),
+            parts: HashMap::new(),
             turn: 0,
             hit: APART,
+        };
+        for id in ids {
+            enemies.take(stage, id, frame);
         }
+        enemies
+    }
+
+    /// Take one out of `stage`. Which it is now.
+    pub fn take(&mut self, stage: &mut Document, id: ObjectId, frame: f32) -> Option<usize> {
+        let mut characters = stage.characters.iter();
+        let character = characters.find(|c| c.bones[0] == id).cloned();
+        let mut patrol = Patrol::new(stage, id, character.as_ref());
+        let figure = Figure::free(stage, id, character.as_ref(), frame)?;
+        if let Some(patrol) = &mut patrol {
+            patrol.stand(&figure, frame);
+        }
+        let at = self.all.len();
+        // What has another role than it is a coin, say, that it carries.
+        let own = figure.own.iter();
+        for id in own.filter(|id| stage.role(**id) == Role::Enemy) {
+            let bone = match &figure.cast {
+                Some(cast) => cast.bone(*id),
+                None => (*id == figure.id).then_some(0),
+            };
+            self.parts.insert(*id, (at, bone));
+        }
+        self.all.push(Enemy::new(figure, patrol));
+        Some(at)
+    }
+
+    pub fn figure(&self, at: usize) -> &Figure {
+        &self.all[at].figure
+    }
+
+    pub fn figure_mut(&mut self, at: usize) -> &mut Figure {
+        &mut self.all[at].figure
+    }
+
+    /// Which one `id` is a part of, unless that is gone.
+    pub fn which(&self, id: ObjectId) -> Option<usize> {
+        let (at, _) = self.parts.get(&id)?;
+        (self.all[*at].mood != Mood::Gone).then_some(*at)
+    }
+
+    /// Those that aren't beaten.
+    pub fn standing(&self) -> impl Iterator<Item = ObjectId> + '_ {
+        let standing = self.all.iter().filter(|enemy| enemy.stands());
+        standing.map(|enemy| enemy.figure.id)
+    }
+
+    pub fn stands(&self, at: usize) -> bool {
+        self.all[at].stands()
+    }
+
+    pub fn strength(&self, at: usize) -> Strength {
+        self.all[at].strength
+    }
+
+    pub fn set_strength(&mut self, at: usize, strength: Strength) {
+        let enemy = &mut self.all[at];
+        enemy.strength = strength;
+        if enemy.stands() {
+            enemy.left = strength.health;
+        }
+    }
+
+    pub fn health(&self, at: usize) -> f32 {
+        self.all[at].left
+    }
+
+    pub fn heal(&mut self, at: usize, health: f32) {
+        let enemy = &mut self.all[at];
+        if enemy.stands() {
+            enemy.left = (enemy.left + health).min(enemy.strength.health);
+        }
+    }
+
+    pub fn set_punch(&mut self, at: usize, attack: Attack) {
+        self.all[at].usual = attack;
+    }
+
+    /// Have one hit now, whoever is there.
+    pub fn attack(&mut self, at: usize, attack: Attack, frame: f32) -> bool {
+        let enemy = &mut self.all[at];
+        let can = matches!(enemy.mood, Mood::Calm(_) | Mood::Startled(_) | Mood::Chases);
+        if can {
+            enemy.becomes(Mood::Chases, frame);
+            enemy.begins(attack);
+        }
+        can
+    }
+
+    /// The hit one is in the middle of, and what it takes.
+    pub fn blow(&self, at: usize) -> (f32, f32, ObjectId) {
+        let enemy = &self.all[at];
+        let damage = enemy.attack.damage * enemy.strength.damage;
+        (damage, enemy.attack.push, enemy.figure.id)
+    }
+
+    /// Have one go after the heroes from wherever it is.
+    pub fn rouse(&mut self, at: usize) {
+        self.all[at].hunts = true;
+    }
+
+    pub fn place(&mut self, at: usize, feet: Vec3, frame: f32) -> bool {
+        let enemy = &mut self.all[at];
+        if !enemy.stands() {
+            return false;
+        }
+        if enemy.patrols {
+            enemy.becomes(Mood::Calm(0.0), frame);
+        }
+        enemy.before = None;
+        enemy.speed = Vec3::ZERO;
+        enemy.ground = None;
+        (enemy.figure.feet, enemy.was, enemy.shown) = (feet, feet, feet);
+        enemy.home.0 = feet;
+        (enemy.to, enemy.looks) = (None, 0.0);
+        true
+    }
+
+    /// Have one be gone at once.
+    pub fn drop(&mut self, at: usize) {
+        self.all[at].mood = Mood::Gone;
     }
 
     pub fn is_empty(&self) -> bool {
@@ -777,8 +954,8 @@ impl Enemies {
         }
     }
 
-    /// Let a step go by.
-    pub fn step(&mut self, frame: f32, target: &Target, solids: &[Solid]) -> Vec<Did> {
+    /// Let a step go by. What each did comes with which it is.
+    pub fn step(&mut self, frame: f32, targets: &[Target], solids: &[Solid]) -> Vec<(usize, Did)> {
         let mut did = Vec::new();
         self.hit += STEP;
         let count = self.all.len();
@@ -789,17 +966,18 @@ impl Enemies {
         for (at, enemy) in self.all.iter_mut().enumerate() {
             let is_ready = !matches!(enemy.mood, Mood::Hits(_));
             let may_hit = self.hit >= APART;
-            did.extend(enemy.step(frame, target, solids, looks == Some(at), may_hit));
+            let does = enemy.step(frame, targets, solids, looks == Some(at), may_hit);
+            did.extend(does.map(|does| (at, does)));
             if is_ready && matches!(enemy.mood, Mood::Hits(_)) {
                 self.hit = 0.0;
             }
         }
-        self.keep_apart(target, solids);
+        self.keep_apart(targets, solids);
         did
     }
 
     /// Have none of them stand inside another, or inside the player.
-    fn keep_apart(&mut self, target: &Target, solids: &[Solid]) {
+    fn keep_apart(&mut self, targets: &[Target], solids: &[Solid]) {
         for at in 0..self.all.len() {
             let (before, rest) = self.all.split_at_mut(at);
             let own = &mut rest[0];
@@ -808,7 +986,7 @@ impl Enemies {
             }
             let from = own.figure.feet;
             let [tall, wide] = [own.figure.tall, own.figure.wide];
-            if target.plays {
+            for target in targets.iter().filter(|target| target.plays) {
                 let player = (target.feet, target.tall, target.wide);
                 own.figure.feet += apart((from, tall, wide), player);
             }
@@ -845,46 +1023,22 @@ impl Enemies {
         .sum()
     }
 
-    /// The nearest that a punch from `feet` gets to when it reaches as far as `far`
-    /// from the side of who punches, and `front` is the way.
-    pub fn nearest(
-        &self,
-        feet: Vec3,
-        wide: f32,
-        far: f32,
-        front: Vec3,
-        tall: f32,
-    ) -> Option<usize> {
-        let near = self.all.iter().enumerate().filter(|(_, enemy)| {
-            let up = enemy.figure.feet.y - feet.y;
-            enemy.stands() && up < tall * 0.8 && -up < enemy.figure.tall * 0.8
-        });
-        let near = near.filter_map(|(at, enemy)| {
-            let off = (enemy.figure.feet - feet).with_y(0.0);
-            let gap = off.length() - wide - enemy.figure.wide;
-            let is_ahead = off.normalize_or(front).dot(front) > 0.25;
-            (gap < far && is_ahead).then_some((at, gap))
-        });
-        let nearest = near.min_by(|a, b| a.1.total_cmp(&b.1));
-        nearest.map(|(at, _)| at)
-    }
-
     /// Where the middle of one is.
     pub fn middle(&self, at: usize) -> Vec3 {
         let figure = &self.all[at].figure;
         figure.feet + Vec3::Y * figure.tall * 0.6
     }
 
-    /// Have one take a hit that goes `way`. Whether that was the last, and whether
-    /// it hadn't noticed anything yet.
-    pub fn strike(&mut self, at: usize, way: Vec3, frame: f32) -> (bool, bool) {
+    /// Have one take a hit that goes `way`, as hard as that is long. Whether that was the
+    /// last, and whether it hadn't noticed anything yet.
+    pub fn strike(&mut self, at: usize, way: Vec3, damage: f32, frame: f32) -> (bool, bool) {
         let enemy = &mut self.all[at];
         let is_new = matches!(enemy.mood, Mood::Calm(_));
         enemy.becomes(Mood::Reels(0.0), frame);
-        enemy.hits += 1;
+        enemy.left = (enemy.left - damage).max(0.0);
         enemy.speed = way * SHOVED * enemy.figure.tall;
         enemy.seen.1 = 0.0;
-        (enemy.hits >= HITS, is_new)
+        (enemy.left <= 1e-4, is_new)
     }
 
     /// Have one be beaten. All of it, what the rest is attached to, and how fast it
@@ -892,6 +1046,7 @@ impl Enemies {
     pub fn beat(&mut self, at: usize, way: Vec3) -> (&HashSet<ObjectId>, ObjectId, Vec3) {
         let enemy = &mut self.all[at];
         enemy.mood = Mood::Beaten(0.0);
+        enemy.left = 0.0;
         let [back, up] = THROWN;
         let speed = (way * back + Vec3::Y * up) * enemy.figure.tall;
         (&enemy.figure.own, enemy.figure.id, speed)
@@ -930,8 +1085,8 @@ impl Enemies {
         hidden.flat_map(|e| e.figure.own.iter().copied())
     }
 
-    /// Have their animations go on. Where a foot came down, and how hard.
-    pub fn go_on(&mut self, passed: f32) -> Vec<(Vec3, f32)> {
+    /// Have their animations go on. Where a foot came down, how hard, and whose.
+    pub fn go_on(&mut self, passed: f32) -> Vec<(Vec3, f32, ObjectId)> {
         let mut trod = Vec::new();
         for enemy in self.all.iter_mut().filter(|e| e.stands()) {
             // On a patrol the timeline moves it, and may have it start over somewhere else.
@@ -952,7 +1107,7 @@ impl Enemies {
                 (None, Some(limbs)) => limbs.go_on(passed, speed, None),
                 _ => None,
             };
-            trod.extend(hard.map(|hard| (enemy.figure.feet, hard)));
+            trod.extend(hard.map(|hard| (enemy.figure.feet, hard, enemy.figure.id)));
         }
         trod
     }
@@ -983,58 +1138,77 @@ impl Enemies {
         }
         for enemy in self.all.iter().filter(|e| e.stands()) {
             if let Some(limbs) = &enemy.figure.limbs {
-                limbs.show(&mut stage.objects, enemy.swing());
+                limbs.show(&mut stage.objects, enemy.swing(), false);
             }
         }
     }
 }
 
 impl Play {
-    /// Have the enemies go on for a step, and the player get out of their way.
+    /// Have the enemies go on for a step, and the heroes get out of their way.
     pub(super) fn fight(&mut self, solids: &[Solid]) {
         if self.enemies.is_empty() {
             return;
         }
-        if !self.is_limp() {
-            let off = self.enemies.push(self.feet, self.tall, self.wide);
-            if off != Vec3::ZERO {
-                self.feet += off;
-                let way = off.normalize();
-                self.speed -= way * self.speed.dot(way).min(0.0);
-                self.push(solids);
+        let over = self.rules.is_over();
+        for at in self.here() {
+            if self.limp(at) {
+                continue;
             }
+            let hero = &self.heroes[at];
+            let off = self.enemies.push(hero.feet, hero.tall, hero.wide);
+            self.shift(at, off, solids);
         }
-        let target = Target {
-            feet: self.feet,
-            tall: self.tall,
-            wide: self.wide,
-            paces: self.paces(),
-            is_well: self.rules.can_be_hurt(),
-            plays: !self.rules.is_over(),
-        };
-        for did in self.enemies.step(self.frame, &target, solids) {
+        let targets = self.heroes.iter().enumerate().map(|(at, hero)| Target {
+            feet: hero.feet,
+            tall: hero.tall,
+            wide: hero.wide,
+            paces: self.usual_paces(at),
+            is_well: self.can_be_hurt(at),
+            is_up: hero.is_up(),
+            plays: !hero.gone && hero.health != Health::Out && !over,
+        });
+        let targets: Vec<Target> = targets.collect();
+        for (at, did) in self.enemies.step(self.frame, &targets, solids) {
+            let (damage, push, id) = self.enemies.blow(at);
             match did {
-                Did::Noticed(at) => self.tell(PlayEvent::Noticed, at),
+                Did::Noticed(feet) => {
+                    self.tell_of(PlayEvent::Noticed, feet, 1.0, Some(id));
+                }
                 // Only the first of two that hit at once.
-                Did::Hit(way) if self.rules.can_be_hurt() => self.hurt(way),
-                Did::Hit(_) => {}
+                Did::Hit(hero, way) if self.can_be_hurt(hero) => {
+                    self.hit_hero(hero, damage, way, push, Some(id));
+                }
+                Did::Hit(..) => {}
             }
         }
     }
 
     /// Have those who are beaten be gone after a while.
     pub(super) fn clear_away(&mut self) {
+        let first = self.heroes.len();
         let bodies = self.bodies.as_ref();
-        let gone = self.enemies.fade(|at| bodies?.lies(at + 1));
+        let gone = self.enemies.fade(|at| bodies?.lies(first + at));
         for (at, id) in gone {
-            if let Some(bodies) = &mut self.bodies {
-                bodies.recover(at + 1);
-                bodies.stop_things(at + 1, false);
-            }
-            self.drop_things(id);
-            self.take_away(id);
+            self.dismiss(first + at, id);
         }
         self.bodies.take_if(|bodies| !bodies.are_needed());
+    }
+
+    /// Take someone out of the scene, who is that walker.
+    pub(super) fn dismiss(&mut self, walker: usize, id: ObjectId) {
+        if let Some(bodies) = &mut self.bodies {
+            bodies.recover(walker);
+            bodies.stop_things(walker, false);
+        }
+        self.drop_things(id);
+        self.take_away(id);
+    }
+
+    /// Have an enemy go after the heroes from wherever it is, and never lose them.
+    pub fn rouse(&mut self, enemy: ObjectId) -> bool {
+        let at = self.enemies.which(enemy);
+        at.map(|at| self.enemies.rouse(at)).is_some()
     }
 
     /// Leave behind what someone carries that a game may need.
@@ -1057,7 +1231,7 @@ impl Play {
 /// How far one of two who stand has to go to be beside the other. Each is where its
 /// feet are, how tall it is and half as wide. Their heads are round, so that nobody
 /// stays on top of one.
-fn apart(one: (Vec3, f32, f32), other: (Vec3, f32, f32)) -> Vec3 {
+pub fn apart(one: (Vec3, f32, f32), other: (Vec3, f32, f32)) -> Vec3 {
     let (feet, tall, wide) = one;
     let (at, high, broad) = other;
     let off = feet - at;

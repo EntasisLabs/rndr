@@ -7,6 +7,7 @@ pub(super) const AHEAD: Controls = Controls {
     run: false,
     jump: false,
     punch: false,
+    block: false,
 };
 pub(super) const LEAP: Controls = Controls {
     jump: true,
@@ -84,7 +85,7 @@ fn it_goes_where_the_camera_looks_and_stops_when_let_go() {
         ..STILL
     };
     go(&mut play, 0.5, to_right);
-    let faces = Quat::from_rotation_y(play.facing) * Vec3::Z;
+    let faces = Quat::from_rotation_y(play.heroes[0].facing) * Vec3::Z;
     assert!(faces.dot(right) > 0.9, "{faces}");
     assert_eq!(project.document().objects()[0].position.at(0.0).z, 0.0);
 }
@@ -181,11 +182,11 @@ fn a_jump_is_as_high_as_it_says_and_isnt_missed() {
     let mut jumps = 0;
     for frame in 0..120 {
         // The second is asked for just before it lands.
-        let near = play.speed.y < 0.0 && play.feet().y < 0.15 && jumps < 2;
+        let near = play.heroes[0].speed.y < 0.0 && play.feet().y < 0.15 && jumps < 2;
         let jump = frame == 0 || near;
-        let was = play.speed.y;
+        let was = play.heroes[0].speed.y;
         play.step(Duration::from_millis(16), Controls { jump, ..STILL });
-        jumps += u32::from(play.speed.y > was + 1.0 && play.speed.y > 0.0);
+        jumps += u32::from(play.heroes[0].speed.y > was + 1.0 && play.heroes[0].speed.y > 0.0);
         top = top.max(play.feet().y);
     }
     assert!((top - HOP).abs() < 0.03, "{top}");
@@ -271,7 +272,7 @@ fn a_character_walks_as_fast_as_its_animation_does() {
     let project = character("Rig|Walk");
     let mut play = play(&project);
     assert_eq!(play.missing(), ["idle", "run", "jump"]);
-    let [walk, run] = play.paces();
+    let [walk, run] = play.paces(0);
     // It goes a metre in a second, on the spot here.
     assert!((walk - 1.0).abs() < 0.03 && (run - walk * 1.8).abs() < 1e-3);
     let hips = |play: &Play| play.stage.placed(play.player(), 0.0).unwrap().joint;
@@ -308,7 +309,7 @@ fn it_stands_as_it_was_posed_when_nothing_else_is_known() {
     project.edit(turn).unwrap();
     let play = play(&project);
     assert_eq!(play.missing().len(), 4);
-    assert!((play.facing - std::f32::consts::FRAC_PI_2).abs() < 1e-3);
+    assert!((play.heroes[0].facing - std::f32::consts::FRAC_PI_2).abs() < 1e-3);
     for object in project.document().objects() {
         let [was, now] = [project.document(), &play.stage].map(|d| {
             let placed = d.placed(object.id(), 0.0).unwrap();
@@ -335,7 +336,7 @@ fn the_player_is_what_was_picked_or_a_character() {
     for picked in [None, Some(crate_), Some(hat), Some(head)] {
         let play = Play::new(project.document(), picked, 0.0).unwrap();
         assert_eq!(play.player(), ann);
-        assert!(play.own.contains(&hat) && !play.own.contains(&crate_));
+        assert!(play.heroes[0].own.contains(&hat) && !play.heroes[0].own.contains(&crate_));
     }
     let boxes = stage(&[(Vec3::ONE, Vec3::ONE)]);
     let second = boxes.document().objects()[1].id();
@@ -358,7 +359,7 @@ fn another_character_is_in_the_way() {
 fn one_that_was_made_facing_back_is_turned_around() {
     let project = read(person::faces_back(), "Rig|Walk");
     let mut play = play(&project);
-    assert!(play.facing.cos() < -0.99 && play.ways()[0].z < -0.99);
+    assert!(play.heroes[0].facing.cos() < -0.99 && play.ways()[0].z < -0.99);
     let hips = |play: &Play| {
         let hips = play.stage.placed(play.player(), 0.0).unwrap().cube.model();
         hips.transform_vector3(Vec3::Z).normalize()

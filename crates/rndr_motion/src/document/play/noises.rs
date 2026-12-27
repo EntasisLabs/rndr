@@ -48,7 +48,7 @@ impl Play {
             }
             let was = self.swings.places.insert(solid.id, solid.at);
             let far = was.map_or(0.0, |was| was.distance(solid.at));
-            let speed = far / passed / self.tall;
+            let speed = far / passed / self.lead().tall;
             let whole = whole(&self.stage, solid.id, Role::Danger);
             let part = fastest.entry(whole).or_insert((solid.at, speed));
             if part.1 < speed {
@@ -60,7 +60,7 @@ impl Play {
             match *most {
                 Some(top) if top > FAST && speed < top * PAST => {
                     *most = None;
-                    self.tell_how(PlayEvent::Swung, at, top / (FAST * 4.0));
+                    self.tell_of(PlayEvent::Swung, at, top / (FAST * 4.0), None);
                 }
                 Some(top) => *most = Some(top.max(speed)),
                 None if speed < FAST * 0.5 => *most = Some(speed),
@@ -70,11 +70,14 @@ impl Play {
     }
 
     /// How loud something at a place is on the left and on the right, from 0 to 1. It is
-    /// heard from where the player is, and as the camera is turned.
+    /// heard from where the nearest hero is, and as the camera is turned.
     pub fn ears(&self, at: Vec3) -> [f32; 2] {
         let [_, right] = self.ways();
-        let from = at - (self.stands() + Vec3::Y * self.tall * 0.5);
-        let far = from.length() / self.tall;
+        let middle = |who: usize| self.stands(who) + Vec3::Y * self.lead().tall * 0.5;
+        let ways = self.here().into_iter().map(|who| at - middle(who));
+        let near = |a: &Vec3, b: &Vec3| a.length().total_cmp(&b.length());
+        let from = ways.min_by(near).unwrap_or_default();
+        let far = from.length() / self.lead().tall;
         let past = (far - NEAR).max(0.0) / HALF;
         let loud = 1.0 / (1.0 + past * past);
         let side = from.normalize_or_zero().dot(right) * (far / NEAR).min(1.0) * ASIDE;
@@ -84,6 +87,12 @@ impl Play {
     /// The sound that the game has for a moment, in place of the usual one.
     pub fn sound_of(&self, moment: Moment) -> Option<&SoundTrack> {
         self.stage.sound_of(moment)
+    }
+
+    /// The sound for its rules that has this name, which [`make_sound`](Self::make_sound)
+    /// makes.
+    pub fn sound_called(&self, name: &str) -> Option<&SoundTrack> {
+        self.stage.sound_called(name)
     }
 }
 
@@ -97,6 +106,7 @@ mod tests {
         run: false,
         jump: false,
         punch: false,
+        block: false,
     };
 
     /// What happens in so many seconds, with when.

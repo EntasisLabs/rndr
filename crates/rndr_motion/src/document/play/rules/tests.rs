@@ -6,6 +6,7 @@ const STILL: Controls = Controls {
     run: false,
     jump: false,
     punch: false,
+    block: false,
 };
 
 /// A hero one unit high at the start, and things that are half as wide.
@@ -234,12 +235,12 @@ fn a_danger_cant_be_walked_through_while_nothing_hurts() {
     let mut play = start(&project);
     let events = go(&mut play, Some(Vec3::Z * 9.0), 1.5);
     assert!(events.contains(&PlayEvent::Hurt));
-    while matches!(play.rules.health, Health::Hurt(_)) {
+    while matches!(play.heroes[0].health, Health::Hurt(_)) {
         go(&mut play, None, 1.0 / 60.0);
     }
     let mut hidden = 0;
     let mut frames = 0;
-    while matches!(play.rules.health, Health::Safe(_)) {
+    while matches!(play.heroes[0].health, Health::Safe(_)) {
         let events = go(&mut play, Some(Vec3::Z * 9.0), 1.0 / 60.0);
         assert!(!events.contains(&PlayEvent::Hurt));
         assert!(play.feet().z < 0.76, "{}", play.feet());
@@ -301,7 +302,7 @@ fn it_goes_on_from_the_last_checkpoint_wherever_that_is_now() {
     play.stage.apply(set(120, 5.0)).unwrap();
     let events = go(&mut play, Some(Vec3::new(3.0, 0.0, 4.0)), 2.2);
     assert!(events.contains(&PlayEvent::Hurt));
-    while !matches!(play.rules.health, Health::Safe(_)) {
+    while !matches!(play.heroes[0].health, Health::Safe(_)) {
         go(&mut play, None, 1.0 / 60.0);
     }
     let off = play.feet() - saved;
@@ -313,8 +314,8 @@ fn it_goes_on_from_the_last_checkpoint_wherever_that_is_now() {
 fn a_checkpoint_passed_in_the_air_puts_it_in_its_middle() {
     let (project, _) = level(&[(Role::Checkpoint, Vec3::new(0.0, 1.0, 1.5))]);
     let mut play = start(&project);
-    play.feet = Vec3::new(0.0, 2.0, 1.3);
-    play.ground = None;
+    play.heroes[0].feet = Vec3::new(0.0, 2.0, 1.3);
+    play.heroes[0].ground = None;
     assert!(go(&mut play, None, 0.5).contains(&PlayEvent::Checkpoint));
     let spot = play.rules.spot;
     assert!(!spot.stood && (spot.feet.z - 1.5).abs() < 1e-3);
@@ -435,10 +436,10 @@ fn a_character_that_blinks_is_left_out_whole() {
     let model = Arc::new(Model::read(person::glb()).unwrap());
     project.add_model(model, "Ann", Vec3::X * 5.0).unwrap();
     let mut play = Play::new(project.document(), None, 0.0).unwrap();
-    assert!(!play.own.contains(&ids[0]));
-    play.rules.health = Health::Safe(SAFE - BLINK * 1.5);
+    assert!(!play.heroes[0].own.contains(&ids[0]));
+    play.heroes[0].health = Health::Safe(SAFE - BLINK * 1.5);
     assert!(play.scene().skins.is_empty());
-    play.rules.health = Health::Safe(SAFE - BLINK * 0.5);
+    play.heroes[0].health = Health::Safe(SAFE - BLINK * 0.5);
     assert_eq!(play.scene().skins.len(), 1);
 }
 
@@ -466,7 +467,7 @@ fn it_falls_limp_when_hurt_and_gets_up_at_the_checkpoint() {
 
     // With no lives left it stays down.
     play.rules.score.lives = Some(1);
-    play.rules.health = Health::Well;
+    play.heroes[0].health = Health::Well;
     while !go(&mut play, ahead, 1.0 / 60.0).contains(&PlayEvent::Lost) {}
     go(&mut play, ahead, 2.0);
     assert!(play.is_limp() && play.score().phase == Phase::Lost);

@@ -26,11 +26,13 @@ pub enum Role {
     Door,
     /// A character that goes after the player.
     Enemy,
+    /// Someone to play as. Several play together.
+    Hero,
 }
 
 impl Role {
     /// Every role.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Solid,
         Self::Scenery,
         Self::Loose,
@@ -40,6 +42,7 @@ impl Role {
         Self::Checkpoint,
         Self::Door,
         Self::Enemy,
+        Self::Hero,
     ];
 
     /// What people call it.
@@ -54,12 +57,13 @@ impl Role {
             Self::Checkpoint => "Checkpoint",
             Self::Door => "Door",
             Self::Enemy => "Enemy",
+            Self::Hero => "Hero",
         }
     }
 
     /// Whether it is in the way.
     pub fn is_solid(self) -> bool {
-        matches!(self, Self::Solid | Self::Loose | Self::Door)
+        matches!(self, Self::Solid | Self::Loose | Self::Door | Self::Hero)
     }
 }
 

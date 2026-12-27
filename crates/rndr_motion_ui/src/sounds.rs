@@ -10,7 +10,7 @@ use crate::editor::{Act, Editor, Field};
 use crate::style;
 
 /// Each moment with a sound, in the order that people meet them.
-const MOMENTS: [(&str, Moment); 16] = [
+const MOMENTS: [(&str, Moment); 19] = [
     ("Music", Moment::Music),
     ("Step", Moment::On(PlayEvent::Stepped)),
     ("Jump", Moment::On(PlayEvent::Jumped)),
@@ -25,6 +25,9 @@ const MOMENTS: [(&str, Moment); 16] = [
     ("Punch hits", Moment::On(PlayEvent::Struck)),
     ("Enemy beaten", Moment::On(PlayEvent::Beaten)),
     ("Getting hurt", Moment::On(PlayEvent::Hurt)),
+    ("Losing health", Moment::On(PlayEvent::Hit)),
+    ("Hit is blocked", Moment::On(PlayEvent::Blocked)),
+    ("Getting up again", Moment::On(PlayEvent::Revived)),
     ("Winning", Moment::On(PlayEvent::Won)),
     ("Losing", Moment::On(PlayEvent::Lost)),
 ];

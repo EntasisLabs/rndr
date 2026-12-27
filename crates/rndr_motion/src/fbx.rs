@@ -546,8 +546,12 @@ impl Writer {
             content => content,
         };
         let image = if content.is_empty() {
-            // Not in the file, which has only a place on someone's disk.
-            json!({"uri": "missing"})
+            // Not in the file, which has only a place on someone's disk. Where exactly
+            // that was is nobody's business.
+            let name = texture.relative_filename.replace('\\', "/");
+            let name = name.rsplit('/').next().unwrap_or_default();
+            let name = if name.is_empty() { "missing" } else { name };
+            json!({"uri": name})
         } else {
             let kind = match content {
                 [0x89, b'P', b'N', b'G', ..] => "image/png",

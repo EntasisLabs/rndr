@@ -50,8 +50,8 @@ const HARD: f32 = 4.0;
 /// How many steps what has hit something isn't heard again.
 const QUIET: u32 = 14;
 
-/// Which of the walkers the player is.
-pub const PLAYER: usize = 0;
+/// The first hero, who is as strong as all others.
+const PLAYER: usize = 0;
 
 /// Everything loose in a scene, and what stops it. There is none without anything
 /// loose, since it would cost time for nothing.
@@ -62,7 +62,7 @@ pub struct Bodies {
     goes: HashMap<ObjectId, usize>,
     /// What isn't loose.
     firm: BTreeMap<ObjectId, Firm>,
-    /// The player, and then the enemies.
+    /// The heroes, and then the enemies.
     walkers: Vec<Walker>,
     /// The shapes of everything loose now.
     solids: Vec<Solid>,
@@ -256,9 +256,29 @@ impl Bodies {
         bodies
     }
 
-    fn take(&mut self, stage: &mut Document, own: &HashSet<ObjectId>, frame: f32) {
+    /// Have one more walker, who is as tall and half as wide as `size` says.
+    pub fn join(&mut self, size: [f32; 2]) {
+        self.walkers.push(Walker::new(&mut self.world, size));
+    }
+
+    /// Have what is loose with one of these be gone.
+    pub fn forget(&mut self, ids: &HashSet<ObjectId>) {
+        for loose in &mut self.loose {
+            if ids.contains(&loose.id) {
+                self.world.remove_body_with_colliders(loose.body, true);
+                loose.parts.clear();
+            }
+        }
+        self.goes.retain(|id, _| !ids.contains(id));
+        self.look();
+    }
+
+    /// Take over what is loose in `stage` and wasn't yet.
+    pub fn take(&mut self, stage: &mut Document, own: &HashSet<ObjectId>, frame: f32) {
+        let before = self.loose.len();
         let places = stage.places(frame);
         let others = stage.objects.iter().filter(|o| !own.contains(&o.id));
+        let others = others.filter(|o| !self.goes.contains_key(&o.id));
         let pairs = others.filter_map(|o| Some((o.id, stage.tumbles_with(o.id)?)));
         let pairs: Vec<(ObjectId, ObjectId)> = pairs.collect();
         for (id, first) in &pairs {
@@ -279,7 +299,8 @@ impl Bodies {
         let solids = everything(stage, own, frame, &places);
         let mut firm = Vec::new();
         for solid in solids.filter(|solid| stage.role(solid.id).is_solid()) {
-            if let Some(at) = self.goes.get(&solid.id) {
+            let new = self.goes.get(&solid.id).filter(|at| **at >= before);
+            if let Some(at) = new {
                 let loose = &mut self.loose[*at];
                 let from = loose.now.to(solid.place());
                 loose.parts.push(solid.put(from));
@@ -289,7 +310,7 @@ impl Bodies {
         }
         // What is in the middle of something would be stuck there, and starts on
         // top of that.
-        for loose in &mut self.loose {
+        for loose in &mut self.loose[before..] {
             let is_in =
                 |at: Vec3| at.y < 0.0 || firm.iter().any(|f| f.nearest(at).distance(at) < 1e-3);
             let is_stuck = |loose: &Loose| {
@@ -319,9 +340,11 @@ impl Bodies {
             object.rotation = Track::new(degrees_near(from.turn, Vec3::ZERO));
             object.scale = Track::new(object.scale.at(frame));
         }
-        self.lay_floor();
+        if before == 0 {
+            self.lay_floor();
+        }
         let least = self.tall * 0.005;
-        for loose in &mut self.loose {
+        for loose in &mut self.loose[before..] {
             // What isn't quite round would rock on its flat sides for long.
             let rocks = |part: &Solid| part.shape == Shape::Sphere && !part.is_even();
             let damping = if loose.parts.iter().any(rocks) {

@@ -219,11 +219,12 @@ fn who_hides_is_forgotten() {
         wide: 0.5,
         paces: [WALK, RUN],
         is_well: true,
+        is_up: true,
         plays: true,
     };
     let mut passed = 0.0;
     while enemy.mood == Mood::Chases && passed < 9.0 {
-        enemy.step(0.0, &target, &walls, true, true);
+        enemy.step(0.0, &[target], &walls, true, true);
         passed += STEP;
     }
     assert!((passed - FORGETS).abs() < 0.05, "{passed}");
@@ -237,7 +238,7 @@ fn a_hit_costs_one_life_and_nobody_hits_who_is_down_or_safe() {
     }
     let mut play = play(&project);
     let first = until(&mut play, PlayEvent::Hurt, 4.0);
-    assert!(first > WINDS_UP + STARTLED);
+    assert!(first > HIT.starts + STARTLED);
     assert_eq!(play.score().lives, Some(2));
     assert!(play.is_limp());
     let happened = count(&mut play, 3.9, STILL);
@@ -259,7 +260,7 @@ fn who_steps_back_in_time_isnt_hit() {
     let mut dodged = 0;
     let mut was = false;
     for _ in 0..(12.0 / FRAME) as u32 {
-        let draws = matches!(mood(&play, 0), Mood::Hits(passed) if passed < WINDS_UP);
+        let draws = matches!(mood(&play, 0), Mood::Hits(passed) if passed < HIT.starts);
         if draws {
             let away = play.feet() * 2.0 - feet(&play, 0);
             head(&mut play, away, FRAME * 1.5, false);
@@ -364,11 +365,12 @@ fn two_punches_beat_it_and_that_wins() {
 
 fn target(play: &Play) -> Target {
     Target {
-        feet: play.feet,
-        tall: play.tall,
-        wide: play.wide,
-        paces: play.paces(),
+        feet: play.heroes[0].feet,
+        tall: play.heroes[0].tall,
+        wide: play.heroes[0].wide,
+        paces: play.paces(0),
         is_well: true,
+        is_up: true,
         plays: true,
     }
 }
@@ -382,8 +384,8 @@ fn with_a_goal_or_coins_beating_them_isnt_the_end() {
         other.role = role;
         project.add(other).unwrap();
         let mut play = play(&project);
-        play.strike(0, Vec3::Z);
-        play.strike(0, Vec3::Z);
+        play.strike(0, Vec3::Z, 1.0, 1.0);
+        play.strike(0, Vec3::Z, 1.0, 1.0);
         assert_eq!(play.score().beaten, 1);
         go(&mut play, 3.0, STILL);
         assert_eq!(play.score().phase, Phase::Playing);
@@ -396,15 +398,15 @@ fn two_people_fall_limp_at_once_and_the_player_too() {
     let mut play = play(&people("Punch__1", &at));
     go(&mut play, 0.5, STILL);
     for at in 0..2 {
-        play.strike(at, Vec3::Z);
-        play.strike(at, Vec3::Z);
+        play.strike(at, Vec3::Z, 1.0, 1.0);
+        play.strike(at, Vec3::Z, 1.0, 1.0);
     }
     play.collapse();
     let from = [feet(&play, 0), feet(&play, 1)];
     go(&mut play, 2.5, STILL);
     let bodies = play.bodies.as_ref().unwrap();
     assert!((0..3).all(|who| bodies.is_limp(who)));
-    let tall = play.tall;
+    let tall = play.heroes[0].tall;
     let places = play.stage.places(play.frame);
     for (at, from) in from.into_iter().enumerate() {
         let enemy = &play.enemies.all[at];
@@ -437,11 +439,14 @@ fn a_punch_reaches_out_and_so_does_the_enemy() {
     };
     for clip in ["Punch__1", "Nothing_"] {
         let mut play = play(&people(clip, &[Vec3::Z * 6.0]));
-        assert_eq!(play.cast.as_ref().unwrap().can_punch(), clip != "Nothing_");
+        assert_eq!(
+            play.heroes[0].cast.as_ref().unwrap().can_strike(),
+            clip != "Nothing_"
+        );
         play.step(Duration::from_secs_f32(0.1), PUNCH);
         assert_eq!(play.events(), [PlayEvent::Punched, PlayEvent::Noticed]);
-        let swings = play.fists.swing().unwrap();
-        assert!((1.5..2.5).contains(&swings), "{swings}");
+        let swings = play.heroes[0].fists.swing().unwrap();
+        assert!((1.5..2.5).contains(&swings.1), "{swings:?}");
         go(&mut play, OVER_BY_THEN, STILL);
         let [low, high] = reach(&play, 0);
         assert!(low > -1.5 && high < 1.5, "{low} {high}");
@@ -537,8 +542,8 @@ fn what_it_carries_is_what_it_is() {
     project.edit(attach).unwrap();
     let mut play = Play::new(project.document(), Some(id), 0.0).unwrap();
     assert!(play.player() != id);
-    play.strike(0, Vec3::Z);
-    play.strike(0, Vec3::Z);
+    play.strike(0, Vec3::Z, 1.0, 1.0);
+    play.strike(0, Vec3::Z, 1.0, 1.0);
     go(&mut play, LIES + FADES + 0.1, STILL);
     assert!(play.stage.object(id).is_none());
     let lies = play.stage.placed(coin, 0.0).unwrap().cube.position;

@@ -3,16 +3,211 @@
 use super::rules::whole;
 use super::*;
 
+/// Something to choose from, which a game waits for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Question {
+    /// What it is about.
+    pub title: String,
+    /// What there is to choose from.
+    pub options: Vec<String>,
+}
+
+/// What the rules want an application to show or do.
+#[derive(Default)]
+pub struct Told {
+    said: Option<String>,
+    banner: Option<String>,
+    shown: Vec<(String, String)>,
+    watched: Vec<(ObjectId, String)>,
+    asks: Option<Question>,
+    noises: Vec<(String, Option<Vec3>)>,
+    goes_to: Option<usize>,
+    level: usize,
+    numbers: HashMap<String, f32>,
+    pressed: Vec<(String, usize)>,
+    held: Vec<(String, usize)>,
+}
+
+impl Told {
+    /// Forget what was only for the last step.
+    pub fn begin(&mut self) {
+        self.said = None;
+        self.banner = None;
+        self.noises.clear();
+    }
+}
+
 impl Play {
     /// Tell the player something. An application shows it for a while, and a
     /// [`step`](Self::step) forgets it.
     pub fn say(&mut self, words: impl Into<String>) {
-        self.said = Some(words.into());
+        self.told.said = Some(words.into());
     }
 
     /// What was said last since the last [`step`](Self::step).
     pub fn said(&self) -> Option<&str> {
-        self.said.as_deref()
+        self.told.said.as_deref()
+    }
+
+    /// What had this name when the game started, even if it is gone, to
+    /// [`spawn`](Self::spawn) others like it.
+    pub fn original(&self, name: &str) -> Option<ObjectId> {
+        let mut all = self.rules.start().0.objects().iter();
+        all.find(|object| object.name == name).map(Object::id)
+    }
+
+    /// What something is called, which [`find`](Self::find) finds it by.
+    pub fn name_of(&self, id: ObjectId) -> Option<&str> {
+        self.stage.object(id).map(|object| object.name.as_str())
+    }
+
+    /// Tell everyone something in large letters in the middle, such as "Round 2". An
+    /// application shows it for a while.
+    pub fn banner(&mut self, words: impl Into<String>) {
+        self.told.banner = Some(words.into());
+    }
+
+    /// The banner since the last [`step`](Self::step).
+    pub fn bannered(&self) -> Option<&str> {
+        self.told.banner.as_deref()
+    }
+
+    /// Show a count of your own next to the others, until it is set to something else, or
+    /// to nothing with an empty `value`.
+    pub fn show(&mut self, name: impl Into<String>, value: impl ToString) {
+        let (name, value) = (name.into(), value.to_string());
+        let shown = &mut self.told.shown;
+        let at = shown.iter().position(|(other, _)| *other == name);
+        match at {
+            Some(at) if value.is_empty() => {
+                shown.remove(at);
+            }
+            Some(at) => shown[at].1 = value,
+            None if value.is_empty() => {}
+            None => shown.push((name, value)),
+        }
+    }
+
+    /// What [`show`](Self::show) shows now, each with its name.
+    pub fn shown_counts(&self) -> &[(String, String)] {
+        &self.told.shown
+    }
+
+    /// Remember a number by a name, such as which wave it is. A game that starts over has
+    /// forgotten all of them, which what a closure remembers by itself isn't.
+    pub fn set_number(&mut self, name: impl Into<String>, number: f32) {
+        self.told.numbers.insert(name.into(), number);
+    }
+
+    /// The number with this name, or 0 when there is none.
+    pub fn number(&self, name: &str) -> f32 {
+        self.told.numbers.get(name).copied().unwrap_or(0.0)
+    }
+
+    /// Show the health of an enemy at the top until it is beaten, as for a boss. `name`
+    /// is what it is called there.
+    pub fn show_health(&mut self, who: ObjectId, name: impl Into<String>) {
+        self.told.watched.retain(|(id, _)| *id != who);
+        self.told.watched.push((who, name.into()));
+    }
+
+    /// Whose health shows, their names and which part of it is left: heroes who take more
+    /// than one hit, and those from [`show_health`](Self::show_health).
+    pub fn healths(&self) -> Vec<(ObjectId, String, f32)> {
+        let part = |id: ObjectId| {
+            let most = self.strength(id).map_or(1.0, |s| s.health);
+            (self.health(id) / most).clamp(0.0, 1.0)
+        };
+        let watched = &self.told.watched;
+        let heroes = self.heroes().into_iter().filter(|id| {
+            let is_watched = watched.iter().any(|(other, _)| other == id);
+            !is_watched && self.strength(*id).is_some_and(|s| s.health > 1.0)
+        });
+        let heroes = heroes.filter_map(|id| {
+            let name = self.stage.object(id)?.name.clone();
+            Some((id, name, part(id)))
+        });
+        let others = watched
+            .iter()
+            .filter(|(id, _)| self.strength(*id).is_some());
+        let others = others.filter(|(id, _)| self.health(*id) > 0.0 || self.is_down(*id));
+        heroes
+            .chain(others.map(|(id, name)| (*id, name.clone(), part(*id))))
+            .collect()
+    }
+
+    /// Have the game wait until someone has chosen one of `options`. An application gets
+    /// the number of it, from 0, and tells the rules.
+    pub fn ask(&mut self, title: impl Into<String>, options: &[&str]) {
+        let options: Vec<String> = options.iter().map(ToString::to_string).collect();
+        if !options.is_empty() {
+            let title = title.into();
+            self.told.asks = Some(Question { title, options });
+        }
+    }
+
+    /// What the game waits for.
+    pub fn question(&self) -> Option<&Question> {
+        self.told.asks.as_ref()
+    }
+
+    /// The question was answered, or doesn't matter any more.
+    pub fn take_question(&mut self) -> Option<Question> {
+        self.told.asks.take()
+    }
+
+    /// Make a sound that the level [has by that name](Self::sound_called), from a place,
+    /// or for everyone.
+    pub fn make_sound(&mut self, name: impl Into<String>, from: Option<Vec3>) {
+        self.told.noises.push((name.into(), from));
+    }
+
+    /// Those since the last [`step`](Self::step).
+    pub fn made_sounds(&self) -> &[(String, Option<Vec3>)] {
+        &self.told.noises
+    }
+
+    /// Go to another level of an application that has several, by its number from 0. This
+    /// one again starts it over.
+    pub fn go_to(&mut self, level: usize) {
+        self.told.goes_to = Some(level);
+    }
+
+    /// Where [`go_to`](Self::go_to) said to go.
+    pub fn goes_to(&self) -> Option<usize> {
+        self.told.goes_to
+    }
+
+    /// Which level of an application that has several this is, from 0.
+    pub fn level(&self) -> usize {
+        self.told.level
+    }
+
+    /// Say which level this is.
+    pub fn set_level(&mut self, level: usize) {
+        self.told.level = level;
+    }
+
+    /// Say which keys or buttons of an application's own went down and which are down,
+    /// each with who did it: their place in [`heroes`](Self::heroes). That is for
+    /// [`pressed`](Self::pressed) and [`is_held`](Self::is_held).
+    pub fn set_keys(&mut self, pressed: Vec<(String, usize)>, held: Vec<(String, usize)>) {
+        self.told.pressed = pressed;
+        self.told.held = held;
+    }
+
+    /// The heroes whose players pressed what is called `key` since the last step.
+    pub fn pressed(&self, key: &str) -> Vec<ObjectId> {
+        let heroes = self.heroes();
+        let all = self.told.pressed.iter().filter(|(name, _)| name == key);
+        all.filter_map(|(_, at)| heroes.get(*at).copied()).collect()
+    }
+
+    /// Whether the player of a hero holds down what is called `key`.
+    pub fn is_held(&self, who: ObjectId, key: &str) -> bool {
+        let at = self.heroes().iter().position(|hero| *hero == who);
+        let mut all = self.told.held.iter();
+        at.is_some_and(|at| all.any(|(name, by)| name == key && *by == at))
     }
 
     /// How long the last [`step`](Self::step) was.
@@ -75,12 +270,23 @@ impl Play {
         object.map(|object| object.color = color).is_some()
     }
 
-    /// Take an object away, with all that is attached to it. A coin doesn't count any
-    /// more then. Returns whether it could be: people and loose things stay.
+    /// Take an object away, with all that is attached to it. A coin or an enemy doesn't
+    /// count any more then. A hero leaves the game, but the last one can't. Returns whether
+    /// it could be: nothing takes an arm off someone.
     pub fn remove(&mut self, id: ObjectId) -> bool {
+        if self.walkers.contains(&id) {
+            return self.leave(id);
+        }
         let group = self.stage.group(id);
-        if group.is_empty() || !group.iter().all(|id| self.is_free(*id)) {
+        if group.is_empty() || group.iter().any(|id| self.walkers.contains(id)) {
             return false;
+        }
+        if let Some(bodies) = &mut self.bodies {
+            // A part of something loose goes only with all of it.
+            if bodies.has(id) && bodies.whole(id) != id {
+                return false;
+            }
+            bodies.forget(&group);
         }
         let coins = group.iter();
         let coins = coins.filter(|id| self.stage.role(**id) == Role::Coin);
@@ -138,8 +344,11 @@ mod tests {
         let at = play.place_of(shelf).unwrap();
         assert!(at.distance(Vec3::new(0.0, 3.0, 5.0)) < 1e-3, "{at}");
         for own in [hero, crate_] {
-            assert!(!play.move_to(own, Vec3::ZERO) && !play.remove(own));
+            assert!(!play.move_to(own, Vec3::ZERO));
         }
+        assert!(!play.remove(hero), "nobody would be left");
+        assert!(play.remove(crate_) && play.place_of(crate_).is_none());
+        wait(&mut play, 0.1);
         assert!(play.paint(wall, Color::BLACK));
         assert!(play.remove(wall));
         assert_eq!((play.place_of(wall), play.place_of(shelf)), (None, None));

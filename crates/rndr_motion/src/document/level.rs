@@ -294,13 +294,18 @@ impl Document {
         let places = self.places(shift.frame as f32);
         let (turn, grow) = (quat(shift.turn), shift.grow);
         let turns = shift.turn != Vec3::ZERO;
+        let models: Vec<_> = self
+            .characters
+            .iter()
+            .map(|c| Arc::clone(&c.model))
+            .collect();
         for id in self.tops(&shift.ids) {
             let object = self.find(id)?;
             let on = base(object, &places);
             let group = self.group(id);
             let theirs = |c: &&mut Character| group.contains(&c.bones[0]);
             for character in self.characters.iter_mut().filter(theirs) {
-                character.resize(character.grown * grow)?;
+                character.resize(character.grown * grow, &models)?;
             }
             let moved = |on: Place, at: Vec3| {
                 let back = on.turn.inverse();

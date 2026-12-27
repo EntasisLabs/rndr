@@ -14,6 +14,9 @@ const BACK: f32 = 0.2;
 const DRAW: f32 = 0.7;
 const AFTER: f32 = 0.35;
 
+/// What [`Cast::perform`] shows for who is hit.
+pub const FLINCH: &str = "flinch";
+
 /// Words in the names of animations that go another way than ahead, or that only
 /// get from one to the next.
 const OTHERS: [&str; 14] = [
@@ -46,7 +49,14 @@ pub struct Cast {
     walk: Option<Cycle>,
     run: Option<Cycle>,
     jump: Option<Cycle>,
-    punch: Option<Blow>,
+    /// By a word in their names. `None` was looked for and isn't there.
+    blows: HashMap<&'static str, Option<Blow>>,
+    /// How it holds its arms up, and how much it does now.
+    guard: Option<Cycle>,
+    guards: f32,
+    /// What else it can show, and which of it goes on, for how many seconds already.
+    acts: HashMap<String, Option<Cycle>>,
+    act: Option<(String, f32)>,
     /// Whether each bone is above the waist, and goes along with a punch on the way.
     upper: Vec<bool>,
     /// Where in `idle` it is, and in its stride, both from 0 to 1.
@@ -98,15 +108,8 @@ impl Cast {
 
         let mut slow = stage.clone();
         slow.fps = RATE;
-        let find = |word: &str| {
-            let names = character.clips().enumerate();
-            let fits = names.filter_map(|(at, (name, _, _))| Some((rank(name, word)?, at)));
-            let mut fits: Vec<(usize, usize)> = fits.collect();
-            fits.sort_unstable();
-            let mut reels = fits.into_iter();
-            reels.find_map(|(_, clip)| Cycle::new(&slow, &character, clip, word == "jump"))
-        };
-        let mut cycles = ["idle", "walk", "run", "jump", "punch"].map(find);
+        let words = ["idle", "walk", "run", "jump", "punch", "block"];
+        let mut cycles = words.map(|word| find(&slow, &character, word));
         // Some are made facing another way, which their steps tell.
         let ways = [1, 2].map(|at| cycles[at].as_ref().and_then(Cycle::front));
         let front = ways[0].or(ways[1]).unwrap_or(0.0);
@@ -116,7 +119,7 @@ impl Cast {
             pose[0].at = back * pose[0].at;
             pose[0].turn = back * pose[0].turn;
         }
-        let [idle, walk, mut run, jump, punch] = cycles;
+        let [idle, walk, mut run, jump, punch, guard] = cycles;
         if let (Some(walk), Some(run)) = (&walk, &mut run) {
             run.keep_step(walk, &character);
         }
@@ -140,7 +143,11 @@ impl Cast {
             walk,
             run,
             jump,
-            punch,
+            blows: HashMap::from([("punch", punch)]),
+            guard,
+            guards: 0.0,
+            acts: HashMap::new(),
+            act: None,
             upper,
             rests: 0.0,
             stride: 0.0,
@@ -196,6 +203,15 @@ impl Cast {
         if let Some(idle) = &self.idle {
             self.rests = (self.rests + passed / idle.seconds).fract();
         }
+        if let Some((name, at)) = &mut self.act {
+            *at += passed;
+            let long = self.acts.get(name).and_then(Option::as_ref);
+            let is_over = long.is_none_or(|act| *at >= act.seconds);
+            let tall = self.character.model.size().y;
+            if is_over || speed > tall * 0.3 || flight.is_some() {
+                self.act = None;
+            }
+        }
         match flight {
             Some(flight) => {
                 self.flight = flight;
@@ -228,21 +244,79 @@ impl Cast {
         }
     }
 
-    pub fn can_punch(&self) -> bool {
-        self.punch.is_some()
+    /// Whether an animation shows its hits.
+    pub fn can_strike(&self) -> bool {
+        self.blows.values().any(Option::is_some)
     }
 
-    /// Mix a punch into `pose`. `along` goes from 0 to 1 while the fist is drawn
+    /// Whether it has a hit of its own by that word.
+    pub fn knows(&self, word: &str) -> bool {
+        self.blows.get(word).is_some_and(Option::is_some)
+    }
+
+    /// Turn an animation to the way it goes.
+    fn turned(&self, mut cycle: Cycle) -> Cycle {
+        let back = Quat::from_rotation_y(-self.front);
+        for pose in &mut cycle.poses {
+            pose[0].at = back * pose[0].at;
+            pose[0].turn = back * pose[0].turn;
+        }
+        cycle
+    }
+
+    fn look_for(&self, stage: &Document, word: &str) -> Option<Cycle> {
+        let mut slow = stage.clone();
+        slow.fps = RATE;
+        Some(self.turned(find(&slow, &self.character, word)?))
+    }
+
+    /// Get ready to hit by the animation with `word` in its name.
+    pub fn learn(&mut self, stage: &Document, word: &'static str) {
+        if !self.blows.contains_key(word) {
+            let cycle = self.look_for(stage, word);
+            let blow = cycle.map(|cycle| Blow::new(cycle, &self.character.model));
+            self.blows.insert(word, blow);
+        }
+    }
+
+    /// Show the animation with `word` in its name once. Whether there is one.
+    pub fn perform(&mut self, stage: &Document, word: &str) -> bool {
+        if !self.acts.contains_key(word) {
+            let cycle = self.look_for(stage, word);
+            self.acts.insert(word.to_owned(), cycle);
+        }
+        let has = self.acts[word].is_some();
+        if has {
+            self.act = Some((word.to_owned(), 0.0));
+        }
+        has
+    }
+
+    /// Whether it shows one now.
+    pub fn performs(&self) -> bool {
+        self.act.is_some()
+    }
+
+    /// Hold the arms up, or not any more.
+    pub fn guard(&mut self, guards: bool, passed: f32) {
+        let to = if guards { 1.0 } else { 0.0 };
+        self.guards += (to - self.guards).clamp(-passed * 8.0, passed * 8.0);
+    }
+
+    /// Mix a hit into `pose`. How far it is goes from 0 to 1 while the fist is drawn
     /// back, is 2 when it hits, and 3 at the end. On the way somewhere, the legs go
-    /// on walking.
-    pub fn punch(&self, pose: &mut Pose, along: f32) {
-        let (Some(punch), Some(limbs)) = (&self.punch, self.upper.get(..pose.len())) else {
+    /// on walking, unless it is a kick.
+    pub fn strike(&self, pose: &mut Pose, (word, along): Swing) {
+        let own = self.blows.get(word).and_then(Option::as_ref);
+        let blow = own.or_else(|| self.blows.get("punch")?.as_ref());
+        let (Some(blow), Some(limbs)) = (blow, self.upper.get(..pose.len())) else {
             return;
         };
         let much = smooth((along * 2.5).clamp(0.0, 1.0)) * smooth((3.0 - along).clamp(0.0, 1.0));
         let walks = self.paces().map_or(0.0, |[walk, _]| self.speed / walk);
+        let walks = if word == "punch" { walks } else { 0.0 };
         let legs = much * (1.0 - walks.max(self.air)).clamp(0.0, 1.0);
-        let blow = punch.at(along, &self.character);
+        let blow = blow.at(along, &self.character);
         for ((limb, blow), upper) in pose.iter_mut().zip(&blow).zip(limbs) {
             *limb = limb.to(*blow, if *upper { much } else { legs });
         }
@@ -277,6 +351,23 @@ impl Cast {
             let [from, to] = jump.flies;
             let leap = jump.at(from + (to - from) * self.flight.min(0.999), character);
             pose = mix(&pose, &leap, smooth(self.air));
+        }
+        if let Some((name, at)) = &self.act {
+            if let Some(act) = self.acts.get(name).and_then(Option::as_ref) {
+                let soon = BLEND.min(act.seconds * 0.3).max(1e-3);
+                let much = (at / soon).min((act.seconds - at) / soon).clamp(0.0, 1.0);
+                let shown = act.plain((at / act.seconds).clamp(0.0, 1.0), character);
+                pose = mix(&pose, &shown, smooth(much));
+            }
+        }
+        if let Some(guard) = self.guard.as_ref().filter(|_| self.guards > 0.0) {
+            // Once they are up in it.
+            let held = guard.plain(0.4, character);
+            for ((limb, held), upper) in pose.iter_mut().zip(&held).zip(&self.upper) {
+                if *upper {
+                    *limb = limb.to(*held, smooth(self.guards));
+                }
+            }
         }
         pose
     }
@@ -497,6 +588,16 @@ fn joints(model: &Model, pose: &Pose) -> Vec<Vec3> {
     places.into_iter().map(|place| place.at).collect()
 }
 
+/// The animation that does best for `word`.
+fn find(stage: &Document, character: &Character, word: &str) -> Option<Cycle> {
+    let names = character.clips().enumerate();
+    let fits = names.filter_map(|(at, (name, _, _))| Some((rank(name, word)?, at)));
+    let mut fits: Vec<(usize, usize)> = fits.collect();
+    fits.sort_unstable();
+    let mut reels = fits.into_iter();
+    reels.find_map(|(_, clip)| Cycle::new(stage, character, clip, word == "jump"))
+}
+
 /// How well an animation called `name` does for `word`. Less is better.
 fn rank(name: &str, word: &str) -> Option<usize> {
     let mut words: Vec<String> = vec![String::new()];
@@ -512,14 +613,35 @@ fn rank(name: &str, word: &str) -> Option<usize> {
         last = c;
     }
     words.retain(|word| !word.is_empty());
+    // Those of who is hit are something else.
+    let gets = |w: &String| {
+        w.contains("react") || ["get", "receive", "recieve", "hurt"].contains(&w.as_str())
+    };
+    let is_hit = words.iter().any(gets);
     if word == "punch" {
         let known = ["punch", "attack", "hit"];
         let which = known
             .iter()
             .position(|k| words.iter().any(|w| w.starts_with(k)))?;
-        // Those of who is hit are something else.
-        let gets = |w: &String| w.contains("react") || ["get", "receive"].contains(&w.as_str());
-        return (!words.iter().any(gets)).then_some(which * 100 + words.len());
+        return (!is_hit).then_some(which * 100 + words.len());
+    }
+    if word == FLINCH {
+        // One that is only called "Hit" can be either.
+        let only = words.first().is_some_and(|w| w == "hit") && {
+            words[1..].iter().all(|w| w.len() == 1)
+        };
+        return is_hit
+            .then_some(words.len())
+            .or(only.then_some(100 + words.len()));
+    }
+    if !["idle", "walk", "run", "jump"].contains(&word) {
+        let word = word.trim().to_lowercase().replace(['_', '-'], " ");
+        let known = [word.as_str(), if word == "block" { "guard" } else { &word }];
+        let which = known.iter().position(|k| {
+            let is_one = words.iter().any(|w| w.starts_with(k));
+            !k.is_empty() && (is_one || words.join(" ").contains(k))
+        })?;
+        return Some(which * 100 + words.len());
     }
     let known: &[&str] = match word {
         "idle" => &["idle", "stand", "standing", "breathing"],
@@ -536,7 +658,7 @@ fn rank(name: &str, word: &str) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
-    use super::rank;
+    use super::{rank, FLINCH};
 
     #[test]
     fn animations_are_known_by_the_words_in_their_names() {
@@ -566,7 +688,26 @@ mod tests {
         assert_eq!(best("punch", &names), Some("Sword_Attack1"));
         let names = ["Attack", "Punch_Left", "Robot|Punch"];
         assert_eq!(best("punch", &names[..2]), Some("Punch_Left"));
+        // As one free pack has them.
+        let names = [
+            "Hit_A",
+            "Melee_1H_Attack_Slice_Horizontal",
+            "Melee_Unarmed_Attack_Punch_A",
+        ];
+        assert_eq!(best("punch", &names), Some(names[2]));
+        assert_eq!(best("slice_horizontal", &names), Some(names[1]));
+        assert_eq!(best(FLINCH, &names), Some("Hit_A"));
+        assert_eq!(
+            best(FLINCH, &["Hit_A", "Hit React", "01"]),
+            Some("Hit React")
+        );
         assert_eq!(best("run", &["Trunk", "Prune", "Dying"]), None);
+        let names = ["Roundhouse Kick", "SwordSlash", "RecieveHit", "Guard_Up"];
+        assert_eq!(best("kick", &names), Some("Roundhouse Kick"));
+        assert_eq!(best("sword slash", &names), Some("SwordSlash"));
+        assert_eq!(best("block", &names), Some("Guard_Up"));
+        assert_eq!(best(FLINCH, &names), Some("RecieveHit"));
+        assert_eq!(best("dance", &names), None);
         assert_eq!(
             best("walk", &["CharacterArmature|Walk"]),
             Some("CharacterArmature|Walk")

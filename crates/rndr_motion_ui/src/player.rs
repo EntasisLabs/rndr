@@ -4,20 +4,23 @@ use std::path::Path;
 use std::time::Duration;
 
 use rndr_core::{
-    request_window_action, App, HeldKeys, Input, LogicalKey, NamedKey, Schedule, Time,
+    request_window_action, App, HeldKeys, Input, KeyCode, LogicalKey, NamedKey, Schedule, Time,
     WindowAction, World,
 };
 use rndr_kit::{view, PointerEvent, Shell, UiConsumer, View};
 use rndr_motion::glam::Vec2;
-use rndr_motion::{Controls, Document, ObjectId, Play, PlayEvent, SharedScene, Viewport};
+use rndr_motion::{
+    Document, Happening, ObjectId, Phase, Play, PlayEvent, Question, SharedScene, Viewport,
+};
 use rndr_ui::{apply_theme_bridge, Dialog, OverlayHandle};
 use serde::Deserialize;
 
 use crate::game::{self, Game};
 use crate::hud;
+use crate::input::{self, Actions};
 #[cfg(feature = "editor")]
 use crate::pack;
-use crate::pad;
+use crate::pad::{self, PadButton};
 use crate::playback::Voice;
 use crate::speakers::Speakers;
 use crate::{style, theme};
@@ -26,12 +29,6 @@ use crate::{style, theme};
 const CAN_QUIT: bool = !cfg!(target_arch = "wasm32");
 const PAUSED: &str = "Paused";
 const NOBODY: &str = "nobody is in it";
-/// Shown until the player goes somewhere.
-const HINTS: [&str; 2] = [
-    "WASD or arrows to move  ·  Shift to run  ·  Space to jump  ·  F or click to punch  ·  Drag to look  ·  Esc to pause",
-    "Left stick to move, all the way to run  ·  A or Cross to jump  ·  X or Square to punch  ·  Right stick to look  ·  Start to pause",
-];
-
 /// What [`Document::from_json`] leaves out of the file of a game.
 #[derive(Deserialize)]
 struct Extra {
@@ -49,7 +46,8 @@ pub(crate) fn read(text: &str) -> Result<(Document, Option<ObjectId>), String> {
 ///
 /// It plays by the [roles](rndr_motion::Role) of what is in its scene. An application
 /// adds rules of its own with [`on`](Self::on), [`each_step`](Self::each_step) and
-/// [`on_start`](Self::on_start).
+/// [`on_start`](Self::on_start), things to do of its own with [`action`](Self::action),
+/// and more levels with [`then`](Self::then).
 pub struct Player {
     title: String,
     /// Or why there is none.
@@ -64,34 +62,100 @@ pub struct Player {
     /// It has one, and waits for the first key or click where that is needed.
     silent: bool,
     rules: Vec<Rule>,
+    /// What they did themselves in the last step.
+    late: Vec<Happening>,
+    actions: Actions,
+    /// All of its levels, and which one is played.
+    stages: Vec<Stage>,
+    level: usize,
+    /// Which answer to a question was clicked.
+    clicked: Option<usize>,
     /// Those for the start haven't been asked yet.
     fresh: bool,
 }
 
-/// A rule of an application, and when to ask it.
-struct Rule {
-    when: When,
-    does: Box<dyn FnMut(&mut Play)>,
+/// A level of a [`Player`]: a scene, and who is played in it.
+#[derive(Clone, Debug)]
+pub struct Stage {
+    document: Document,
+    hero: Option<ObjectId>,
+    held: Vec<ObjectId>,
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum When {
-    Start,
-    Step,
-    On(PlayEvent),
-}
-
-/// Ask the rules after a step of `play`.
-fn ask(rules: &mut [Rule], fresh: bool, play: &mut Play) {
-    // What the rules do themselves isn't asked about, or two could go on forever.
-    let events = play.events().to_vec();
-    let start = fresh.then_some(When::Start);
-    let events = events.into_iter().map(When::On);
-    for now in start.into_iter().chain(events).chain([When::Step]) {
-        for rule in rules.iter_mut().filter(|rule| rule.when == now) {
-            (rule.does)(play);
+impl Stage {
+    /// The scene, and who is played, or else as [`Play::new`] says.
+    pub fn new(document: Document, hero: Option<ObjectId>) -> Self {
+        Self {
+            document,
+            hero,
+            held: Vec::new(),
         }
     }
+
+    /// Take some out as soon as it starts, which are only there to
+    /// [`spawn`](Play::spawn) others like them.
+    pub fn hold(mut self, ids: impl IntoIterator<Item = ObjectId>) -> Self {
+        self.held.extend(ids);
+        self
+    }
+}
+
+/// What a rule does with what happened, who pressed something, or an answer.
+type Told = Box<dyn FnMut(&mut Play, Happening)>;
+type Pressed = Box<dyn FnMut(&mut Play, ObjectId)>;
+type Chosen = Box<dyn FnMut(&mut Play, &Question, usize)>;
+
+/// A rule of an application, by when to ask it.
+enum Rule {
+    Start(Box<dyn FnMut(&mut Play)>),
+    Step(Box<dyn FnMut(&mut Play)>),
+    On(PlayEvent, Box<dyn FnMut(&mut Play)>),
+    When(PlayEvent, Told),
+    Press(String, Pressed),
+    Choice(Chosen),
+}
+
+/// Ask the rules after a step of `play`: those for the start, for what happened, for what
+/// was pressed, and for each step. What the rules do themselves is for the next time, in
+/// `late`, or two could go on forever.
+fn ask(rules: &mut [Rule], late: &mut Vec<Happening>, fresh: bool, play: &mut Play) {
+    let mut all = std::mem::take(late);
+    let own = play.happened().len();
+    all.extend_from_slice(play.happened());
+    if fresh {
+        for rule in rules.iter_mut() {
+            if let Rule::Start(does) = rule {
+                does(play);
+            }
+        }
+    }
+    for happening in all {
+        for rule in rules.iter_mut() {
+            match rule {
+                Rule::On(event, does) if *event == happening.event => does(play),
+                Rule::When(event, does) if *event == happening.event => does(play, happening),
+                _ => {}
+            }
+        }
+    }
+    if play.score().phase == Phase::Playing {
+        for rule in rules.iter_mut() {
+            if let Rule::Press(name, does) = rule {
+                for who in play.pressed(name) {
+                    if !play.is_down(who) {
+                        does(play, who);
+                    }
+                }
+            }
+        }
+    }
+    for rule in rules {
+        if let Rule::Step(does) = rule {
+            does(play);
+        }
+    }
+    let new = play.happened().get(own..);
+    late.extend_from_slice(new.unwrap_or_default());
 }
 
 /// What can happen in a [`Player`].
@@ -99,8 +163,10 @@ fn ask(rules: &mut [Rule], fresh: bool, play: &mut Play) {
 pub enum PlayerAct {
     /// The pointer in the picture.
     Look(PointerEvent),
-    /// Play again from the start, once the game is won or lost.
+    /// Play again from the start, once the game is won or lost, or go to the next level.
     Again,
+    /// Answer the question with one of its options.
+    Choose(usize),
     /// Close the window.
     Quit,
 }
@@ -126,20 +192,23 @@ impl Player {
 
     /// The game in a file with this `text`.
     pub fn read(title: impl Into<String>, text: Result<String, String>) -> Self {
-        let game = text.and_then(|text| {
-            let (document, player) = read(&text)?;
-            Game::new(&document, player, 0.0).ok_or_else(|| NOBODY.into())
-        });
-        Self::with(title.into(), game)
+        let stage = text.and_then(|text| read(&text));
+        let stage = stage.map(|(document, hero)| Stage::new(document, hero));
+        Self::with(title.into(), stage)
     }
 
     /// The game in `document`, played as `hero`, or else as [`Play::new`] says.
     pub fn new(title: impl Into<String>, document: &Document, hero: Option<ObjectId>) -> Self {
-        let game = Game::new(document, hero, 0.0).ok_or_else(|| NOBODY.into());
-        Self::with(title.into(), game)
+        Self::of(title, Stage::new(document.clone(), hero))
     }
 
-    fn with(title: String, game: Result<Game, String>) -> Self {
+    /// The game that starts with this level.
+    pub fn of(title: impl Into<String>, level: impl Into<Stage>) -> Self {
+        Self::with(title.into(), Ok(level.into()))
+    }
+
+    fn with(title: String, stage: Result<Stage, String>) -> Self {
+        let game = stage.as_ref().map_err(String::clone).and_then(start);
         let player = Self {
             title,
             game,
@@ -150,34 +219,154 @@ impl Player {
             voice: Voice::default(),
             silent: false,
             rules: Vec::new(),
+            late: Vec::new(),
+            actions: Actions::default(),
+            stages: stage.into_iter().collect(),
+            level: 0,
+            clicked: None,
             fresh: true,
         };
         player.show();
         player
     }
 
-    fn rule(mut self, when: When, does: impl FnMut(&mut Play) + 'static) -> Self {
-        let does = Box::new(does);
-        self.rules.push(Rule { when, does });
+    /// Have another level, which comes after winning the one before. The last one starts
+    /// from the first again. [`Play::go_to`] goes to any of them, and [`Play::level`]
+    /// says which one it is. All rules go for every level.
+    pub fn then(mut self, level: impl Into<Stage>) -> Self {
+        self.stages.push(level.into());
+        if let Ok(game) = &mut self.game {
+            game.has_next(true);
+        }
         self
     }
 
-    /// Do something each time `event` happens. What a rule does itself isn't told to
-    /// others, so none goes on forever.
-    pub fn on(self, event: PlayEvent, does: impl FnMut(&mut Play) + 'static) -> Self {
-        self.rule(When::On(event), does)
+    /// Something that players can do, called by a verb such as `"open"`, which is told
+    /// with the other keys. `keys` has one for each player: `[KeyCode::Letter('e')]`. A
+    /// lone player can use any of them. The button is on every gamepad.
+    ///
+    /// The rules get it from [`on_press`](Self::on_press), and [`Play::is_held`] says
+    /// whether it is held down. A key or a button that did something else doesn't any
+    /// more.
+    ///
+    /// These are there already, and can be given other keys the same way: `"up"`,
+    /// `"left"`, `"down"`, `"right"`, `"run"`, `"jump"`, `"punch"` and `"block"`.
+    ///
+    /// | | Alone | Player 1 of 2 | Player 2 of 2 | Gamepad |
+    /// | --- | --- | --- | --- | --- |
+    /// | go | WASD, arrows | WASD | arrows | left stick, arrows |
+    /// | jump | Space, J | Space | J | `South` |
+    /// | punch | F, K, click | F, click | K | `West`, `RightTrigger2` |
+    /// | block | Q, L | Q | L | `LeftTrigger`, `LeftTrigger2` |
+    /// | run | Shift, H | Shift | H | stick all the way, `RightTrigger` |
+    pub fn action(
+        mut self,
+        name: &str,
+        keys: impl AsRef<[KeyCode]>,
+        button: impl Into<Option<PadButton>>,
+    ) -> Self {
+        self.actions.set(name, keys.as_ref(), button.into());
+        self
+    }
+
+    /// Do something each time a player presses what is called `name`. The hero they play
+    /// comes with it. It isn't asked for who is down, or once the game is over.
+    pub fn on_press(
+        mut self,
+        name: impl Into<String>,
+        does: impl FnMut(&mut Play, ObjectId) + 'static,
+    ) -> Self {
+        self.rules.push(Rule::Press(name.into(), Box::new(does)));
+        self
+    }
+
+    /// Do something each time `event` happens. When a rule makes it happen, the others
+    /// are asked in the next step.
+    pub fn on(mut self, event: PlayEvent, does: impl FnMut(&mut Play) + 'static) -> Self {
+        self.rules.push(Rule::On(event, Box::new(does)));
+        self
+    }
+
+    /// The same, with where it happened, how hard, and to whom.
+    pub fn when(
+        mut self,
+        event: PlayEvent,
+        does: impl FnMut(&mut Play, Happening) + 'static,
+    ) -> Self {
+        self.rules.push(Rule::When(event, Box::new(does)));
+        self
+    }
+
+    /// Do something once someone has answered a question from [`Play::ask`], with the
+    /// number of their answer, from 0.
+    pub fn on_choice(mut self, does: impl FnMut(&mut Play, &Question, usize) + 'static) -> Self {
+        self.rules.push(Rule::Choice(Box::new(does)));
+        self
     }
 
     /// Do something after each step of the game, which are as many as there are
-    /// pictures. It isn't asked while the game is paused.
-    pub fn each_step(self, does: impl FnMut(&mut Play) + 'static) -> Self {
-        self.rule(When::Step, does)
+    /// pictures. It isn't asked while the game is paused, or waits for an answer.
+    pub fn each_step(mut self, does: impl FnMut(&mut Play) + 'static) -> Self {
+        self.rules.push(Rule::Step(Box::new(does)));
+        self
     }
 
-    /// Do something when the game starts, and each time it starts over. This is where to
+    /// Do something when a level starts, and each time it starts over. This is where to
     /// reset what other rules remember.
-    pub fn on_start(self, does: impl FnMut(&mut Play) + 'static) -> Self {
-        self.rule(When::Start, does)
+    pub fn on_start(mut self, does: impl FnMut(&mut Play) + 'static) -> Self {
+        self.rules.push(Rule::Start(Box::new(does)));
+        self
+    }
+
+    /// Start the level at `at`, if there is one.
+    fn enter(&mut self, at: usize) {
+        let Some(stage) = self.stages.get(at) else {
+            return;
+        };
+        self.game = start(stage);
+        if let Ok(game) = &mut self.game {
+            game.play_mut().set_level(at);
+            game.has_next(at + 1 < self.stages.len());
+        }
+        self.level = at;
+        self.fresh = true;
+        self.clicked = None;
+        self.voice.stop();
+    }
+
+    /// Go to another answer of the question, or give one.
+    fn choose(&mut self, moves: i32, at: Option<usize>, yes: bool) {
+        let Ok(game) = &mut self.game else {
+            return;
+        };
+        game.choose(moves);
+        if !yes && at.is_none() {
+            return;
+        }
+        let Some((question, at)) = game.answer(at) else {
+            return;
+        };
+        for rule in &mut self.rules {
+            if let Rule::Choice(does) = rule {
+                does(game.play_mut(), &question, at);
+            }
+        }
+    }
+
+    /// After it is over: the next level, or this one again.
+    fn go_on(&mut self) {
+        let Ok(game) = &mut self.game else {
+            return;
+        };
+        let won = game.play().score().phase == Phase::Won;
+        if !game.hud().is_over() {
+            return;
+        }
+        if won && self.stages.len() > 1 {
+            self.enter((self.level + 1) % self.stages.len());
+        } else {
+            self.fresh |= game.again();
+        }
     }
 
     /// Open its window, and return when that is closed.
@@ -239,11 +428,35 @@ impl Player {
         self.game.as_ref().err().map(String::as_str)
     }
 
+    /// For a rehearsal.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn game(&self) -> Result<&Play, &str> {
+        self.game.as_ref().map(Game::play).map_err(String::as_str)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn game_mut(&mut self) -> Option<&mut Play> {
+        self.game.as_mut().ok().map(Game::play_mut)
+    }
+
     fn show(&self) {
         if let Ok(game) = &self.game {
             // The scene is plain data, so a panic elsewhere can't leave it broken.
             *self.shown.lock().unwrap_or_else(|e| e.into_inner()) = game.scene();
         }
+    }
+
+    /// How to play shows until someone goes somewhere.
+    fn marks(&self, game: &Game) -> game::Marks {
+        let mut marks = game.marks();
+        if !self.moved {
+            marks.hints = game.keys(&self.actions);
+            if let Some(last) = marks.hints.last_mut() {
+                let key = if game.is_by_pad() { "Start" } else { "Esc" };
+                *last += &format!("  ·  {key} to pause");
+            }
+        }
+        marks
     }
 
     #[view]
@@ -256,14 +469,10 @@ impl Player {
                 &self.title,
                 // Frames go on for a gamepad, which can't wake the window.
                 !self.paused || game.has_pad(),
-                if self.moved {
-                    ""
-                } else {
-                    HINTS[usize::from(game.is_by_pad())]
-                },
+                self.marks(game),
                 PlayerAct::Look,
             ),
-            hud: game.hud().view(PlayerAct::Again),
+            hud: game.hud().view(PlayerAct::Again, PlayerAct::Choose),
         }
     }
 
@@ -291,6 +500,12 @@ impl Player {
     }
 }
 
+fn start(stage: &Stage) -> Result<Game, String> {
+    let game = Game::new(&stage.document, stage.hero, 0.0);
+    game.map(|game| game.without(&stage.held))
+        .ok_or_else(|| NOBODY.into())
+}
+
 impl UiConsumer for Player {
     type Action = PlayerAct;
 
@@ -307,11 +522,12 @@ impl UiConsumer for Player {
                 game.turn(event);
                 self.show();
             }
-            (PlayerAct::Again, Ok(game)) if !self.paused => {
-                self.fresh |= game.again();
+            (PlayerAct::Again, Ok(_)) if !self.paused => {
+                self.go_on();
                 self.show();
             }
-            (PlayerAct::Look(_) | PlayerAct::Again, _) => {}
+            (PlayerAct::Choose(at), Ok(_)) if !self.paused => self.clicked = Some(at),
+            (PlayerAct::Look(_) | PlayerAct::Again | PlayerAct::Choose(_), _) => {}
             // `step` can reach the window.
             (PlayerAct::Quit, _) => self.quitting = true,
         }
@@ -329,7 +545,7 @@ pub(crate) enum Answer {
 pub(crate) struct Pause {
     answer: Option<Answer>,
     /// How to play.
-    keys: &'static str,
+    keys: Vec<String>,
 }
 
 impl UiConsumer for Pause {
@@ -341,7 +557,9 @@ impl UiConsumer for Pause {
             gap: style::PANEL,
             instant: true,
             title: Text(PAUSED, role = Title),
-            keys: Text(self.keys, role = Secondary),
+            keys: for (at, line) in self.keys.iter().enumerate() {
+                Text(line.clone(), key = at, role = Secondary)
+            },
             answers: Row {
                 gap: style::BAR,
                 resume: Button("Resume", variant = Primary, on_press = Resume),
@@ -364,7 +582,7 @@ struct Escape(bool);
 
 /// Take in the presses of this frame, before a button gets them.
 fn look(world: &mut World) {
-    game::listen(world);
+    input::listen(world);
     hud::listen(world);
     let playable = rndr_kit::screen::<Player>(world).is_some_and(|player| player.game.is_ok());
     pad::listen(world, playable);
@@ -387,7 +605,8 @@ fn step(world: &mut World) {
         return;
     };
     let (paused, playable) = (player.paused, player.game.is_ok());
-    let keys = player.game.as_ref().map_or("", Game::keys);
+    let keys = player.game.as_ref().map(|game| game.keys(&player.actions));
+    let keys = keys.unwrap_or_default();
     let over = player.game.as_ref().is_ok_and(|game| game.hud().is_over());
     if player.quitting {
         return request_window_action(world, WindowAction::Close);
@@ -396,11 +615,11 @@ fn step(world: &mut World) {
         return;
     }
     let dialog = world.local::<Pausing>().map(|pausing| pausing.0);
-    let pad = pad::asked(world);
+    let menu = pad::menu(world);
     if let Some(dialog) = dialog.filter(|_| paused) {
-        return wait(world, dialog, pad.is_some_and(|pad| pad.pause || pad.yes));
+        return wait(world, dialog, menu.pause || menu.yes);
     }
-    let start = pad.is_some_and(|pad| pad.pause);
+    let start = menu.pause;
     let escape = world.local::<Escape>().is_some_and(|escape| escape.0) || start && !over;
     if let Some(dialog) = dialog.filter(|_| escape) {
         let resume = rndr_kit::entity::<Pause>(world, "answers/resume");
@@ -416,28 +635,56 @@ fn step(world: &mut World) {
     let clicked = world
         .resource::<Input>()
         .is_some_and(|i| i.pointer.released);
-    let controls = game::take_keys(world);
-    let again = hud::is_enter(world) || start;
+    game::take_keys(world);
+    let Some(player) = rndr_kit::screen::<Player>(world) else {
+        return;
+    };
+    let play = player.game.as_ref().ok().map(Game::play);
+    let asked = player
+        .actions
+        .asked(world, play.map_or(0, |p| p.heroes().len()));
+    let asks = play.is_some_and(|play| play.question().is_some());
+    let enter = hud::is_enter(world);
+    input::seen(world);
+    let digit = input::digit(world).and_then(|digit| digit.checked_sub(1));
     let passed = world.resource::<Time>().map_or(Duration::ZERO, |t| t.delta);
-    let may_play = !cfg!(target_arch = "wasm32") || controls != Controls::default() || clicked;
+    let may_play = !cfg!(target_arch = "wasm32") || asked.by_keys || clicked;
     rndr_kit::update(world, |player: &mut Player| {
+        if asks {
+            let moves = |ways: [&str; 2]| {
+                let mut all = asked.pressed.iter();
+                let used = all.any(|(name, _)| ways.contains(&name.as_str()));
+                i32::from(used && !menu.is_used)
+            };
+            let moves = menu.moves + moves(["down", "right"]) - moves(["up", "left"]);
+            let digit = player.clicked.take().or(digit);
+            player.choose(moves, digit, enter || menu.yes);
+        } else if enter || start {
+            player.go_on();
+        }
+        let fresh = !asks && std::mem::take(&mut player.fresh);
+        let went = asked
+            .controls
+            .iter()
+            .any(|controls| controls.go != Vec2::ZERO);
         if let Ok(game) = &mut player.game {
-            if again {
-                player.fresh |= game.again();
+            let (rules, late) = (&mut player.rules, &mut player.late);
+            if fresh {
+                late.clear();
             }
-            let fresh = std::mem::take(&mut player.fresh);
-            let rules = &mut player.rules;
             let passed = passed.min(game::LONGEST);
-            game.step(passed, controls, pad, |play| ask(rules, fresh, play));
+            game.step(passed, asked, menu, |play| ask(rules, late, fresh, play));
             if player.silent && may_play {
                 player.voice = Voice::new(Box::new(Speakers));
                 player.silent = false;
             }
             player.voice.play_along(game.play());
-            player.moved |=
-                controls.go != Vec2::ZERO || pad.is_some_and(|pad| pad.controls.go != Vec2::ZERO);
-            player.show();
+            player.moved |= went && !asks;
+            if let Some(level) = game.play().goes_to() {
+                player.enter(level);
+            }
         }
+        player.show();
     });
 }
 

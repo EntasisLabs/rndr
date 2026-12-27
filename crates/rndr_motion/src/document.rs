@@ -30,7 +30,9 @@ mod role;
 pub use blocks::{Block, BlockId};
 pub use level::{Copied, Shift};
 pub use look::{Look, Sky, SkyKind};
-pub use play::{Controls, Happening, Moment, Phase, Play, PlayEvent, Score};
+pub use play::{
+    Attack, Controls, Happening, Moment, Phase, Play, PlayEvent, Question, Score, Strength,
+};
 pub use role::Role;
 
 const VERSION: u32 = 1;
@@ -70,6 +72,9 @@ pub struct Document {
     /// What is heard in a game, where that isn't the usual.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     sounds: Vec<(Moment, SoundTrack)>,
+    /// What the rules of a game make a sound with, each by its name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    called: Vec<(String, SoundTrack)>,
     /// Ids are never used twice, so an old one can't name a new object.
     next_id: u64,
 }
@@ -99,11 +104,15 @@ struct Character {
 
 impl Character {
     /// Make its model this many times as large as its file has it.
-    fn resize(&mut self, grown: f32) -> Result<(), EditError> {
+    /// One of `known` that is just that is shared.
+    fn resize(&mut self, grown: f32, known: &[Arc<Model>]) -> Result<(), EditError> {
         if !SIZES.contains(&grown) {
             return Err(EditError::Value(Property::Scale));
         }
-        if grown != self.model.grown() {
+        let mut known = known.iter();
+        if let Some(same) = known.find(|m| m.is_from(&self.model) && m.grown() == grown) {
+            self.model = Arc::clone(same);
+        } else if grown != self.model.grown() {
             let model = self.model.resized(grown);
             self.model = Arc::new(model.map_err(|_| EditError::Value(Property::Scale))?);
         }
@@ -233,6 +242,7 @@ impl Default for Document {
             characters: Vec::new(),
             sound: None,
             sounds: Vec::new(),
+            called: Vec::new(),
             next_id: 1,
         }
     }
@@ -981,6 +991,9 @@ pub enum Edit {
     RemoveSound,
     /// Have a game sound like this at a moment, or as usual with `None`.
     SetSoundOf(Moment, Option<SoundTrack>),
+    /// Have a sound for the rules of a game, by a name that no other has. `None` takes
+    /// it out.
+    SetSoundCalled(String, Option<SoundTrack>),
     /// Change how strong a shape of a model's face is. The first number of the value
     /// goes from 0 to 1, and the others are 0.
     Morph {
@@ -1151,6 +1164,12 @@ impl Document {
     pub fn sound_of(&self, moment: Moment) -> Option<&SoundTrack> {
         let mut all = self.sounds.iter();
         all.find(|(of, _)| *of == moment).map(|(_, track)| track)
+    }
+
+    /// The sound for the rules of a game that has this name.
+    pub fn sound_called(&self, name: &str) -> Option<&SoundTrack> {
+        let mut all = self.called.iter();
+        all.find(|(of, _)| of == name).map(|(_, track)| track)
     }
 
     /// Every object, oldest first.
@@ -1371,6 +1390,13 @@ impl Document {
                 return Err("two sounds are for the same moment".into());
             }
         }
+        let mut names = HashSet::new();
+        for (name, track) in &document.called {
+            check_sound(track).map_err(|e| format!("a sound of the game: {e}"))?;
+            if !names.insert(name) {
+                return Err("two sounds have the same name".into());
+            }
+        }
         if document.next_id > u64::MAX / 2 {
             return Err("it has run out of object ids".into());
         }
@@ -1400,9 +1426,13 @@ impl Document {
         }
         let mut bones = HashSet::new();
         let mut blocks = HashSet::new();
+        let mut models = Vec::new();
         for character in &mut document.characters {
             let grown = character.grown;
-            character.resize(grown).map_err(|e| e.to_string())?;
+            character
+                .resize(grown, &models)
+                .map_err(|e| e.to_string())?;
+            models.push(Arc::clone(&character.model));
             if !character.check_face() {
                 return Err("a character in it has a face that doesn't fit".into());
             }
@@ -1706,6 +1736,11 @@ impl Document {
                     }
                     (None, None) => {}
                 }
+            }
+            Edit::SetSoundCalled(name, track) => {
+                track.as_ref().map_or(Ok(()), check_sound)?;
+                self.called.retain(|(of, _)| *of != name);
+                self.called.extend(track.map(|track| (name, track)));
             }
             Edit::Morph { id, shape, edit } => self.edit_morph(id, shape, edit)?,
             Edit::Shift(shift) => self.shift(&shift)?,

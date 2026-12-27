@@ -144,7 +144,14 @@ pub fn everything<'a>(
     // Other characters are as wide as this one would be.
     let characters = stage.characters.iter();
     let characters = characters.filter(|c| !own.contains(&c.bones[0]));
-    others.chain(characters.map(|character| {
+    others.chain(characters.map(move |character| {
+        // A tree or a rock is as wide as it is.
+        if let [only] = character.bones[..] {
+            let all = stage.objects.iter();
+            if let Some(still) = all.into_iter().find(|o| o.id == only) {
+                return Solid::new(only, &stage.place(still, frame, places).cube);
+            }
+        }
         let ups = character.bones.iter().map(|id| places[id].at.y);
         let low = ups.clone().fold(f32::INFINITY, f32::min);
         let high = ups.fold(f32::NEG_INFINITY, f32::max);

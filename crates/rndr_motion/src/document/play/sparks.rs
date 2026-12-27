@@ -92,14 +92,27 @@ pub(super) struct Sparks {
     now: f32,
     flecks: VecDeque<Fleck>,
     dice: u32,
-    /// How far it ran since the last puff.
-    ran: f32,
     dressed: HashMap<ObjectId, Dress>,
 }
 
 impl Sparks {
     pub fn new(stage: &Document, own: &HashSet<ObjectId>) -> Self {
-        let mut dressed = HashMap::new();
+        let mut sparks = Self {
+            now: 0.0,
+            flecks: VecDeque::new(),
+            dice: 0x9e37_79b9,
+            dressed: HashMap::new(),
+        };
+        sparks.dress_up(stage, own);
+        sparks
+    }
+
+    pub fn now(&self) -> f32 {
+        self.now
+    }
+
+    /// Give a look to everything that needs one and has none yet.
+    pub fn dress_up(&mut self, stage: &Document, own: &HashSet<ObjectId>) {
         for object in stage.objects.iter().filter(|o| !own.contains(&o.id)) {
             let role = stage.role(object.id);
             let look = Look::of(role);
@@ -111,14 +124,7 @@ impl Sparks {
             // One that turns by itself does so as it was made to.
             let turns = coin.filter(|o| o.look.is_none() && o.rotation.keys().is_empty());
             let turns = turns.map(|o| o.id);
-            dressed.insert(object.id, Dress { look, turns });
-        }
-        Self {
-            now: 0.0,
-            flecks: VecDeque::new(),
-            dice: 0x9e37_79b9,
-            ran: 0.0,
-            dressed,
+            self.dressed.insert(object.id, Dress { look, turns });
         }
     }
 
@@ -294,8 +300,9 @@ impl Play {
         let now = self.sparks.now;
         self.sparks.flecks.retain(|f| now - f.born < f.life);
 
-        let tall = self.tall;
+        let tall = self.lead().tall;
         let on = self
+            .lead()
             .ground
             .flatten()
             .and_then(|on| self.stage.object(on.id));
@@ -318,7 +325,7 @@ impl Play {
                     sparks.flash(middle, tall * 0.42, EMBER, Speck::Soft);
                     sparks.lights(middle, 18, tall, EMBER, 2.6);
                 }
-                PlayEvent::Struck => {
+                PlayEvent::Struck | PlayEvent::Hit => {
                     sparks.flash(at, tall * 0.5, FLASH, Speck::Star);
                     sparks.lights(at, 14, tall, FLASH, 2.8);
                 }
@@ -328,6 +335,10 @@ impl Play {
                     sparks.lights(at, 34, tall, GOLD, 4.2);
                     sparks.lights(at, 18, tall, EMBER, 2.6);
                     sparks.dust(at, 12, tall, dust, 2.0);
+                }
+                PlayEvent::Blocked => sparks.lights(at, 6, tall, FLASH, 1.8),
+                PlayEvent::Revived => {
+                    sparks.rise(at, tall, Color::rgb(0.55, 0.8, 1.0), 14);
                 }
                 PlayEvent::Checkpoint => {
                     sparks.rise(at, tall, Color::rgb(0.45, 0.95, 0.85), 22);
@@ -342,18 +353,17 @@ impl Play {
             }
         }
 
-        let flat = self.speed.with_y(0.0).length();
-        let [walk, run] = self.paces();
-        let runs = self.ground.is_some() && !self.is_limp() && flat > (walk + run) * 0.5;
-        if !runs {
-            self.sparks.ran = 0.0;
-            return;
-        }
-        self.sparks.ran += flat * passed;
-        if self.sparks.ran > tall * STRIDE {
-            self.sparks.ran = 0.0;
-            let feet = self.feet - self.speed.with_y(0.0) * 0.05;
-            self.sparks.dust(feet, 2, tall, dust, 0.35);
+        for at in self.here() {
+            let [walk, run] = self.usual_paces(at);
+            let hero = &mut self.heroes[at];
+            let flat = hero.speed.with_y(0.0).length();
+            let runs = hero.is_up() && hero.ground.is_some() && flat > (walk + run) * 0.5;
+            hero.ran = if runs { hero.ran + flat * passed } else { 0.0 };
+            if hero.ran > hero.tall * STRIDE {
+                hero.ran = 0.0;
+                let feet = hero.feet - hero.speed.with_y(0.0) * 0.05;
+                self.sparks.dust(feet, 2, hero.tall, dust, 0.35);
+            }
         }
     }
 
@@ -418,13 +428,13 @@ impl Play {
                 let share = |by: f32| (one as f32 * by + 0.13).fract();
                 let part = (self.sparks.now * (0.22 + 0.1 * share(0.37)) + share(0.618)).fract();
                 let around = one as f32 * 2.4 + self.sparks.now * 0.35;
-                let out =
-                    half.with_y(0.0) * (0.75 + 0.5 * share(0.27)) + Vec3::splat(self.tall * 0.05);
-                let up = -half.y + part * (half.y * 2.0 + self.tall * 0.45);
+                let out = half.with_y(0.0) * (0.75 + 0.5 * share(0.27))
+                    + Vec3::splat(self.lead().tall * 0.05);
+                let up = -half.y + part * (half.y * 2.0 + self.lead().tall * 0.45);
                 let fades = (part * PI).sin();
                 scene.sparks.push(Spark {
                     at: solid.at + Vec3::new(around.cos() * out.x, up, around.sin() * out.z),
-                    size: self.tall * (0.022 + 0.03 * share(0.71)),
+                    size: self.lead().tall * (0.022 + 0.03 * share(0.71)),
                     color: Color { a: fades, ..color },
                     glow: 1.8,
                     speck: if one % 2 == 0 {
@@ -464,6 +474,7 @@ mod tests {
         run: false,
         jump: false,
         punch: false,
+        block: false,
     };
 
     fn go(play: &mut Play, controls: Controls, seconds: f32) {
@@ -542,7 +553,7 @@ mod tests {
         for _ in 0..40 {
             let feet = play.feet();
             // As if a whole crowd was beaten at once.
-            play.rules.begin(GO);
+            play.rules.begin();
             play.tell(PlayEvent::Beaten, feet);
             play.tell(PlayEvent::Won, feet);
             play.sparkle(0.01);

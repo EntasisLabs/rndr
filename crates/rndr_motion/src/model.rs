@@ -10,6 +10,8 @@ use crate::body::{Body, Skeleton};
 use crate::clip::{Clip, Parts};
 use crate::fbx;
 use crate::morph::{self, Morph, Offsets, Shapes};
+use crate::quantized;
+use crate::sides;
 
 /// A mesh with bones, from a `.glb` or `.fbx` file. Without a skeleton it has one bone,
 /// which moves all of it.
@@ -104,12 +106,12 @@ impl Model {
     /// everything in it.
     pub fn read(file: Vec<u8>) -> Result<Self, String> {
         let file = guarded(|| Ok(fbx::to_glb(&file, true)?.into_owned()))?;
+        let file = quantized::to_plain(&file)?.into_owned();
         let mut model = guarded(|| Self::parse(&file, 1.0))?;
         model.file = file;
         Ok(model)
     }
 
-    /// All but the file.
     /// The same, but `grown` times as large as when it was read.
     pub(crate) fn resized(&self, grown: f32) -> Result<Self, String> {
         let mut model = Self::parse(&self.file, grown)?;
@@ -117,11 +119,24 @@ impl Model {
         Ok(model)
     }
 
+    /// Whether both were read from the same file.
+    pub(crate) fn is_from(&self, other: &Self) -> bool {
+        std::ptr::eq(self, other) || self.file == other.file
+    }
+
     /// How many times as large it is as when it was read.
     pub(crate) fn grown(&self) -> f32 {
         self.grown
     }
 
+    /// Read the file at `path`, and the pictures and `.bin` files it names. They are
+    /// looked for where it says, and next to it.
+    pub fn open(path: impl AsRef<std::path::Path>) -> Result<Self, String> {
+        let file = sides::open(path.as_ref(), true)?;
+        Self::read(file)
+    }
+
+    /// All but the file.
     fn parse(file: &[u8], grown: f32) -> Result<Self, String> {
         let (gltf, buffers) = open(file)?;
         let nodes = Nodes::new(&gltf)?;
@@ -552,7 +567,23 @@ impl Nodes {
             nodes
                 .local
                 .push(Mat4::from_cols_array_2d(&node.transform().matrix()));
+        }
+        // Some exporters leave a second parent behind that isn't in the scene.
+        let mut seen = vec![false; count];
+        let scene = gltf.default_scene().or_else(|| gltf.scenes().next());
+        let mut next: Vec<_> = scene.iter().flat_map(|scene| scene.nodes()).collect();
+        next.iter().for_each(|node| seen[node.index()] = true);
+        while let Some(node) = next.pop() {
             for child in node.children() {
+                if std::mem::replace(&mut seen[child.index()], true) {
+                    return Err("a node in it has two parents".into());
+                }
+                nodes.parents[child.index()] = Some(node.index());
+                next.push(child);
+            }
+        }
+        for node in gltf.nodes().filter(|node| !seen[node.index()]) {
+            for child in node.children().filter(|child| !seen[child.index()]) {
                 if nodes.parents[child.index()].replace(node.index()).is_some() {
                     return Err("a node in it has two parents".into());
                 }
@@ -708,11 +739,23 @@ impl Reader<'_> {
         }
         let material = part.material();
         let look = material.pbr_metallic_roughness();
-        let texture = look.base_color_texture();
+        // Older files have their colour elsewhere.
+        let old = material.pbr_specular_glossiness();
+        let (texture, color) = match &old {
+            Some(old) => (old.diffuse_texture(), old.diffuse_factor()),
+            None => (look.base_color_texture(), look.base_color_factor()),
+        };
+        let part_of = texture.as_ref().and_then(|t| t.texture_transform());
         let set = texture.as_ref().map_or(0, |t| t.tex_coord());
+        let set = part_of.as_ref().and_then(|p| p.tex_coord()).unwrap_or(set);
         if let Some(all) = reader.read_tex_coords(set) {
             for (vertex, uv) in vertices.iter_mut().zip(all.into_f32()) {
                 vertex.uv = uv.into();
+                if let Some(part) = &part_of {
+                    let at = vertex.uv * Vec2::from(part.scale());
+                    let turned = Vec2::from_angle(-part.rotation()).rotate(at);
+                    vertex.uv = turned + Vec2::from(part.offset());
+                }
             }
         }
         if let Some(all) = reader.read_colors(0) {
@@ -757,7 +800,7 @@ impl Reader<'_> {
         self.pieces.push(Piece {
             vertices,
             indices,
-            color: look.base_color_factor().into(),
+            color: color.into(),
             picture: texture.map(|t| t.texture().source().index()),
             cutoff,
             two_sided: material.double_sided(),
@@ -845,7 +888,7 @@ fn buffers(gltf: &gltf::Gltf) -> Result<Vec<Vec<u8>>, String> {
 }
 
 /// What a `data:` address holds.
-fn inline(uri: &str) -> Option<Vec<u8>> {
+pub(crate) fn inline(uri: &str) -> Option<Vec<u8>> {
     let (kind, data) = uri.strip_prefix("data:")?.split_once(',')?;
     kind.ends_with(";base64").then_some(())?;
     BASE64_STANDARD.decode(data).ok()

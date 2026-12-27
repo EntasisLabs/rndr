@@ -139,7 +139,7 @@ fn a_punch_reaches_out() {
             ..Controls::default()
         };
         play.step(FRAME, controls);
-        let way = Quat::from_rotation_y(play.facing) * Vec3::Z;
+        let way = Quat::from_rotation_y(play.heroes[0].facing) * Vec3::Z;
         far = far.max((at(&play, "Right forearm") - play.feet()).dot(way));
     }
     assert!(far > 0.25, "{far}");
@@ -157,7 +157,7 @@ fn limbs_that_the_timeline_moves_are_left_to_it() {
         let mut project = Project::default();
         project.add_group(parts).unwrap();
         let play = Play::new(project.document(), None, 0.0).unwrap();
-        play.limbs.is_some()
+        play.heroes[0].limbs.is_some()
     };
     assert!(has(false, "Left thigh"));
     assert!(has(false, "left thigh 2"));
