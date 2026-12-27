@@ -70,8 +70,9 @@ mod viewport;
 pub use borrow::Motions;
 pub use clip::Clip;
 pub use document::{
-    Block, BlockId, Camera, CameraPart, Controls, Document, Drawing, Edit, EditError, Ink, Object,
-    ObjectId, Phase, Placed, Play, PlayEvent, Property, Role, Rub, Score, DRAWING_SIZE,
+    Block, BlockId, Camera, CameraPart, Controls, Copied, Document, Drawing, Edit, EditError, Ink,
+    Object, ObjectId, Phase, Placed, Play, PlayEvent, Property, Role, Rub, Score, Shift,
+    DRAWING_SIZE,
 };
 pub use gizmo::{Gizmo, Grab, Tool, View};
 pub use glam;

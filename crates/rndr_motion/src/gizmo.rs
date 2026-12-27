@@ -9,6 +9,10 @@ use crate::scene::{OrbitCamera, Shape};
 const REACH: f32 = 9.0;
 /// Handle length as a share of the viewport's height.
 const LENGTH: f32 = 0.16;
+/// The same for the middle, which wins over the others there.
+const MIDDLE: f32 = 7.0;
+/// Points the pointer goes for something to get as large again from its middle.
+const GROWS: f32 = 90.0;
 /// Points along a drawn ring.
 const RING: usize = 48;
 
@@ -94,6 +98,9 @@ pub struct Gizmo {
 }
 
 impl Gizmo {
+    /// The handle in the middle. See [`Self::at`].
+    pub const MIDDLE: usize = 3;
+
     /// Handles for `tool` at the joint of an object.
     pub fn new(tool: Tool, placed: &Placed, view: View) -> Self {
         let Placed { cube, joint, base } = placed;
@@ -132,8 +139,14 @@ impl Gizmo {
         })
     }
 
-    /// The handle under `point`: 0 for X, 1 for Y, 2 for Z.
+    /// The handle under `point`: 0 for X, 1 for Y, 2 for Z, and [`Self::MIDDLE`]
+    /// where they meet. The middle moves over the ground, or scales every way alike.
     pub fn at(&self, point: [f32; 2]) -> Option<usize> {
+        let middle = self.view.project(self.centre);
+        let near = middle.is_some_and(|middle| length(middle, point) <= MIDDLE);
+        if near && self.tool != Tool::Rotate {
+            return Some(Self::MIDDLE);
+        }
         let lines = self.lines();
         (0..3)
             .filter_map(|axis| {
@@ -152,6 +165,7 @@ impl Gizmo {
     pub fn grab(&self, point: [f32; 2], value: Vec3) -> Option<Grab> {
         let axis = self.at(point)?;
         let start = match self.tool {
+            _ if axis == Self::MIDDLE => 0.0,
             Tool::Move | Tool::Scale => self.along(axis, point)?,
             Tool::Rotate => 0.0,
         };
@@ -208,6 +222,20 @@ impl Gizmo {
             .collect()
     }
 
+    /// How far the pointer went over the ground from `from` to `to`, along the axes
+    /// that numbers count along.
+    fn over_ground(&self, from: [f32; 2], to: [f32; 2]) -> Option<Vec3> {
+        let [from, to] = [from, to].map(|point| {
+            let (eye, ray) = self.view.ray(point);
+            let far = (self.centre.y - eye.y) / ray.y;
+            // Near the horizon it would be gone at once.
+            let near = self.view.camera.distance * 20.0;
+            (far > 0.0 && far < near).then(|| eye + ray * far)
+        });
+        let moved = (to? - from?).with_y(0.0);
+        Some(Vec3::from(self.axes.map(|axis| axis.dot(moved))))
+    }
+
     /// How far along an axis the pointer is, in the world.
     fn along(&self, axis: usize, point: [f32; 2]) -> Option<f32> {
         let along = self.axes[axis];
@@ -234,7 +262,7 @@ pub struct Grab {
 }
 
 impl Grab {
-    /// The handle: 0 for X, 1 for Y, 2 for Z.
+    /// The handle: 0 for X, 1 for Y, 2 for Z, or [`Gizmo::MIDDLE`].
     pub fn axis(&self) -> usize {
         self.axis
     }
@@ -242,11 +270,35 @@ impl Grab {
     /// The property's value with the pointer at `point`. It depends only on
     /// where the pointer is now, not on how it got there.
     pub fn drag(&self, point: [f32; 2]) -> Vec3 {
+        self.drag_by(point, None)
+    }
+
+    /// [`Self::drag`] to whole multiples of `step`, which is in degrees when it
+    /// turns. A turn that is about more than one axis goes in steps of that from
+    /// where it was.
+    pub fn drag_by(&self, point: [f32; 2], step: Option<f32>) -> Vec3 {
+        let step = step.filter(|step| *step > 0.0);
+        let whole = |v: f32| step.map_or(v, |step| (v / step).round() * step);
+        let size = |v: f32| step.map_or(v, |step| whole(v).max(step));
         let mut value = self.value;
         match self.gizmo.tool {
+            Tool::Move if self.axis == Gizmo::MIDDLE => {
+                if let Some(moved) = self.gizmo.over_ground(self.point, point) {
+                    for axis in 0..3 {
+                        if moved[axis].abs() > 1e-4 {
+                            value[axis] = whole(value[axis] + moved[axis]);
+                        }
+                    }
+                }
+            }
+            Tool::Scale if self.axis == Gizmo::MIDDLE => {
+                let [x, y] = [0, 1].map(|i| point[i] - self.point[i]);
+                let grown = ((x - y) / GROWS).exp2();
+                value *= size(value.x * grown).max(0.01) / value.x;
+            }
             Tool::Move => {
                 if let Some(now) = self.gizmo.along(self.axis, point) {
-                    value[self.axis] += now - self.start;
+                    value[self.axis] = whole(value[self.axis] + now - self.start);
                 }
             }
             Tool::Scale => {
@@ -254,30 +306,45 @@ impl Grab {
                     // Grabbing right at the centre would scale without end.
                     let start = self.start.max(self.gizmo.length * 0.2);
                     let grown = 1.0 + (now - self.start) / start;
-                    value[self.axis] = (value[self.axis] * grown).max(0.01);
+                    value[self.axis] = size(value[self.axis] * grown).max(0.01);
                 }
             }
             Tool::Rotate => {
                 let [x, y] = self.turning;
                 let moved = [point[0] - self.point[0], point[1] - self.point[1]];
                 let angle = (moved[0] * x + moved[1] * y) / (x * x + y * y).max(1.0);
-                value = turned(value, self.axis, angle);
+                let to = whole(value[self.axis] + angle.to_degrees());
+                let by = (to - value[self.axis]).to_radians();
+                value = match step {
+                    None => turned(value, self.axis, angle),
+                    Some(_) if is_plain(value, self.axis, by) => turned(value, self.axis, by),
+                    Some(_) => turned(value, self.axis, whole(angle.to_degrees()).to_radians()),
+                };
             }
         }
         value
     }
 }
 
+/// Whether a turn by `angle` radians about one of the axes that `degrees` count
+/// along only changes that one number.
+fn is_plain(degrees: Vec3, axis: usize, angle: f32) -> bool {
+    let after = Quat::from_axis_angle(Vec3::AXES[axis], angle) * quat(degrees);
+    let mut added = degrees;
+    added[axis] += angle.to_degrees();
+    quat(added).dot(after).abs() > 1.0 - 1e-6
+}
+
 /// Degrees after turning by `angle` radians about one of the axes they count
 /// along.
 fn turned(degrees: Vec3, axis: usize, angle: f32) -> Vec3 {
-    let after = Quat::from_axis_angle(Vec3::AXES[axis], angle) * quat(degrees);
     // Often one number is the whole change, and adding to it keeps full turns.
-    let mut added = degrees;
-    added[axis] += angle.to_degrees();
-    if quat(added).dot(after).abs() > 1.0 - 1e-6 {
+    if is_plain(degrees, axis, angle) {
+        let mut added = degrees;
+        added[axis] += angle.to_degrees();
         return added;
     }
+    let after = Quat::from_axis_angle(Vec3::AXES[axis], angle) * quat(degrees);
     // Otherwise take whichever way of writing the rotation is nearest.
     degrees_near(after, degrees)
 }
@@ -306,6 +373,59 @@ mod tests {
             base: Quat::IDENTITY,
             cube: cube.clone(),
         }
+    }
+
+    #[test]
+    fn a_drag_can_go_in_steps() {
+        let placed = alone(&cube());
+        let start = Vec3::new(1.1, 2.1, 3.1);
+        let tip = |gizmo: &Gizmo, axis: usize| match gizmo.lines()[axis][..] {
+            [_, tip] => tip,
+            ref ring => ring[ring.len() / 2],
+        };
+        for (tool, step) in [(Tool::Move, 0.5), (Tool::Scale, 0.25), (Tool::Rotate, 15.0)] {
+            let gizmo = Gizmo::new(tool, &placed, view());
+            for axis in 0..3 {
+                let at = tip(&gizmo, axis);
+                let grab = gizmo.grab(at, start).unwrap();
+                let to = [at[0] + 31.0, at[1] + 47.0];
+                let (free, stepped) = (grab.drag(to), grab.drag_by(to, Some(step)));
+                let share = stepped[axis] / step;
+                if tool != Tool::Rotate {
+                    assert!((share - share.round()).abs() < 1e-3, "{tool:?} {stepped}");
+                }
+                assert!((free - stepped).abs().max_element() <= step * 0.51 + 1e-3);
+                let same = |i: usize| i == axis || stepped[i] == start[i];
+                assert!(tool == Tool::Rotate || (0..3).all(same));
+            }
+        }
+        // About one axis, the number itself is a whole step.
+        let gizmo = Gizmo::new(Tool::Rotate, &placed, view());
+        let at = tip(&gizmo, 1);
+        let grab = gizmo.grab(at, Vec3::Y * 7.0).unwrap();
+        let turned = grab.drag_by([at[0] + 40.0, at[1]], Some(15.0));
+        assert!(
+            (turned.y / 15.0).fract().abs() < 1e-3 && turned.y != 0.0,
+            "{turned}"
+        );
+        assert_eq!((turned.x, turned.z), (0.0, 0.0));
+    }
+
+    #[test]
+    fn the_middle_moves_over_the_ground_and_scales_every_way() {
+        let placed = alone(&cube());
+        let middle = view().project(placed.joint).unwrap();
+        let gizmo = Gizmo::new(Tool::Move, &placed, view());
+        let grab = gizmo.grab(middle, placed.joint).unwrap();
+        assert_eq!(grab.axis(), Gizmo::MIDDLE);
+        let to = placed.joint + Vec3::new(0.7, 0.0, -0.4);
+        let went = grab.drag(view().project(to).unwrap());
+        assert!(went.distance(to) < 1e-2, "{went}");
+        let gizmo = Gizmo::new(Tool::Scale, &placed, view());
+        let grab = gizmo.grab(middle, Vec3::new(1.0, 2.0, 3.0)).unwrap();
+        let grown = grab.drag([middle[0] + GROWS, middle[1]]);
+        assert!(grown.distance(Vec3::new(2.0, 4.0, 6.0)) < 1e-3, "{grown}");
+        assert!(Gizmo::new(Tool::Rotate, &placed, view()).at(middle) != Some(Gizmo::MIDDLE));
     }
 
     #[test]
@@ -424,7 +544,8 @@ mod tests {
         view.camera.pitch = 0.0;
         let gizmo = Gizmo::new(Tool::Move, &alone(&Cube::default()), view);
         assert!(gizmo.lines()[2].is_empty());
-        assert_eq!(gizmo.at([400.0, 300.0]), Some(0));
+        assert_eq!(gizmo.at([425.0, 300.0]), Some(0));
+        assert_eq!(gizmo.at([400.0, 300.0]), Some(Gizmo::MIDDLE));
         assert_eq!(gizmo.at([10.0, 10.0]), None);
     }
 

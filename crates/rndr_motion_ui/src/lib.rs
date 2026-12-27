@@ -94,11 +94,15 @@ mod file;
 mod game;
 mod hud;
 #[cfg(feature = "editor")]
+mod level;
+#[cfg(feature = "editor")]
 mod overlay;
 #[cfg(feature = "editor")]
 mod pack;
 #[cfg(feature = "editor")]
 mod palette;
+#[cfg(feature = "editor")]
+mod pieces;
 #[cfg(feature = "editor")]
 mod playback;
 mod player;
@@ -114,6 +118,8 @@ mod timeline;
 
 #[cfg(feature = "editor")]
 pub use editor::{Act, Channel, Editor, Field, LightNumber, Mode, Pick, VideoNumber};
+#[cfg(feature = "editor")]
+pub use pieces::Piece;
 pub use player::{Player, PlayerAct};
 
 #[cfg(feature = "editor")]
@@ -123,7 +129,8 @@ use rndr_core::App;
 #[cfg(feature = "editor")]
 use rndr_core::{
     frame_wake, request_file_dialog, CapturesKeys, FileChosen, FileDialog, FileFilter, Focus,
-    HeldKeys, Input, KeyEvent, LogicalKey, NamedKey, Schedule, Time, WindowConfig, World,
+    HeldKeys, Input, KeyEvent, LogicalKey, Modifiers, NamedKey, Schedule, Time, WindowConfig,
+    World,
 };
 #[cfg(feature = "editor")]
 use rndr_kit::Shell;
@@ -226,7 +233,17 @@ fn look(world: &mut World) {
         on_control: focused.is_some() && !typing,
         asking: close::is_asking(world),
     };
+    // A click doesn't say what was held down.
+    let held = input.map_or(Modifiers::new(), |i| Modifiers {
+        shift: i.shift,
+        ctrl: i.ctrl,
+        alt: i.alt,
+        super_key: i.super_key,
+    });
     world.insert_local(pressed);
+    if rndr_kit::screen::<Editor>(world).is_some_and(|editor| editor.level.held != held) {
+        rndr_kit::update(world, |editor: &mut Editor| editor.level.held = held);
+    }
 }
 
 #[cfg(feature = "editor")]
@@ -325,6 +342,11 @@ fn shortcut(key: &KeyEvent, typing: bool, on_control: bool) -> Option<Act> {
             LogicalKey::Character('s' | 'S') => Some(Act::Save),
             LogicalKey::Character('z' | 'Z') if !typing && held.shift => Some(Act::Redo),
             LogicalKey::Character('z' | 'Z') if !typing => Some(Act::Undo),
+            // In a field these are for its text.
+            LogicalKey::Character('a' | 'A') if !typing => Some(Act::SelectAll),
+            LogicalKey::Character('c' | 'C') if !typing => Some(Act::Copy),
+            LogicalKey::Character('v' | 'V') if !typing => Some(Act::Paste),
+            LogicalKey::Character('d' | 'D') if !typing => Some(Act::Duplicate),
             _ => None,
         };
     }
@@ -355,6 +377,8 @@ fn shortcut(key: &KeyEvent, typing: bool, on_control: bool) -> Option<Act> {
             ']' => Some(Act::Widen(1.25)),
             'f' => Some(Act::Look),
             'k' => Some(Act::KeyAll),
+            't' => Some(Act::Drop),
+            'n' => Some(Act::Snap),
             _ => None,
         },
         _ => None,

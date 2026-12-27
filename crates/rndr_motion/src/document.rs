@@ -22,10 +22,12 @@ pub const DRAWING_SIZE: f32 = 400.0;
 
 mod blocks;
 mod face;
+mod level;
 mod play;
 mod role;
 
 pub use blocks::{Block, BlockId};
+pub use level::{Copied, Shift};
 pub use play::{Controls, Phase, Play, PlayEvent, Score};
 pub use role::Role;
 
@@ -934,6 +936,30 @@ pub enum Edit {
         /// The change to its track.
         edit: TrackEdit,
     },
+    /// Move, turn or grow several objects together, with what is attached to them.
+    /// Where they have keys, all of those change, so they go on moving as they did.
+    /// Growing doesn't change the size of a model.
+    Shift(Shift),
+    /// Put each of these down on what is under it, or on top of what it is in the
+    /// middle of. As with [`Self::Shift`], all of its keys change.
+    Drop {
+        /// The objects. What is attached to them comes along.
+        ids: Vec<ObjectId>,
+        /// The frame that things are where they are on.
+        frame: u32,
+    },
+    /// Put copies of objects at the end, with new ids and names. They stay attached
+    /// to what the first ones were on, if that is there.
+    Paste {
+        /// What [`Document::copy`] gave.
+        copied: Arc<Copied>,
+        /// How far from the first ones they go.
+        by: Vec3,
+        /// The frame that things are where they are on.
+        frame: u32,
+    },
+    /// Several changes as one step, in order. One that is refused refuses them all.
+    All(Vec<Edit>),
 }
 
 /// Why a change was refused. The document is as it was.
@@ -1581,6 +1607,10 @@ impl Document {
                 self.sound.take().ok_or(EditError::NoSound)?;
             }
             Edit::Morph { id, shape, edit } => self.edit_morph(id, shape, edit)?,
+            Edit::Shift(shift) => self.shift(&shift)?,
+            Edit::Drop { ids, frame } => self.put_down(&ids, frame)?,
+            Edit::Paste { copied, by, frame } => self.paste(&copied, by, frame)?,
+            Edit::All(edits) => edits.into_iter().try_for_each(|edit| self.apply(edit))?,
         }
         Ok(())
     }

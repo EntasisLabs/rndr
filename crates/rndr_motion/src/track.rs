@@ -105,6 +105,16 @@ impl Track {
         }
     }
 
+    /// Follows `keys`, in any order. Of two on one frame the last counts.
+    pub fn with_keys(keys: impl IntoIterator<Item = Key>) -> Self {
+        let mut track = Self::new(Vec3::ZERO);
+        for key in keys {
+            track.set_key(key.frame, key.value);
+            track.set_ease(key.frame, key.ease);
+        }
+        track
+    }
+
     /// The keys, in frame order.
     pub fn keys(&self) -> &[Key] {
         &self.keys
