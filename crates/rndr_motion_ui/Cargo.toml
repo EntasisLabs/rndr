@@ -27,6 +27,10 @@ name = "face"
 required-features = ["editor"]
 
 [[test]]
+name = "level"
+required-features = ["editor"]
+
+[[test]]
 name = "play"
 required-features = ["editor"]
 
