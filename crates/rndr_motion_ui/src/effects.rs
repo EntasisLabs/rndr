@@ -56,7 +56,7 @@ const LOSE: &[Tone] = &[
 ];
 
 // Through the air, on something, and down.
-const PUNCH: &[Tone] = &[tone(0.0, 0.13, [420.0, 170.0], 0.1, 0.1)];
+const PUNCH: &[Tone] = &[tone(0.0, 0.13, [420.0, 170.0], 0.13, 0.1)];
 const STRIKE: &[Tone] = &[
     tone(0.0, 0.14, [210.0, 70.0], 0.34, 0.5),
     tone(0.0, 0.06, [900.0, 300.0], 0.12, 0.6),
