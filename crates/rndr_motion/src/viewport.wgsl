@@ -27,18 +27,21 @@ fn to_srgb(c: vec3<f32>) -> vec3<f32> {
     return select(1.055 * pow(c, vec3<f32>(1.0 / 2.4)) - 0.055, c * 12.92, c <= vec3<f32>(0.0031308));
 }
 
-// The share of the light that reaches a point on a surface facing `n`.
-fn sunlight(world: vec3<f32>, n: vec3<f32>) -> f32 {
+// The share of the light that reaches a point on a surface facing `n`. `dip` is
+// how far a round surface's triangles sink below it, and 0 for a flat one.
+// `near` is the least depth in the map its shape can have.
+fn sunlight(world: vec3<f32>, n: vec3<f32>, dip: f32, near: f32) -> f32 {
     if (frame.shadow.x < 0.5) {
         return 1.0;
     }
     let facing = dot(n, frame.light.xyz);
-    if (facing < 0.01) {
+    // A round surface darkens little by little, so any cut would show.
+    if (facing < select(0.01, 1e-4, dip > 0.0)) {
         // Light doesn't reach this side at all, or as good as.
         return 0.0;
     }
     // Lift the point off the texel it is in, which may hold its own surface.
-    let lifted = world + n * (frame.shadow.z * 1.5 * sqrt(max(1.0 - facing * facing, 0.0)) + 0.0005);
+    let lifted = world + n * (frame.shadow.z * 1.5 * sqrt(max(1.0 - facing * facing, 0.0)) + 0.0005 + dip);
     let at = frame.shadow_projection * vec4(lifted, 1.0);
     if (max(abs(at.x), abs(at.y)) >= 1.0) {
         return 1.0;
@@ -53,19 +56,27 @@ fn sunlight(world: vec3<f32>, n: vec3<f32>) -> f32 {
         for (var x = -2; x <= 2; x++) {
             let weight = f32((3 - abs(x)) * (3 - abs(y)));
             let offset = vec2(f32(x), f32(y)) * frame.shadow.y;
+            var depth = at.z + dot(slope, offset);
+            if (dip > 0.0) {
+                // It bends away from its tilt. Going all the way along that
+                // would run into what is behind, or pass over what shades it.
+                depth = max(min(depth, at.z), min(near, at.z));
+            }
             // Past the last caster, everything is as far as the map goes.
-            lit += weight * textureSampleCompareLevel(shadow_map, shadow_sampler, uv + offset, saturate(at.z + dot(slope, offset)));
+            lit += weight * textureSampleCompareLevel(shadow_map, shadow_sampler, uv + offset, saturate(depth));
         }
     }
     return lit / 81.0;
 }
 
 struct FaceIn {
-    // Face space (x right, y up, z out) to the world.
+    // To the world, from face space (x right, y up, z out) for a square and
+    // from the shape's own for the rest.
     @location(0) m0: vec4<f32>,
     @location(1) m1: vec4<f32>,
     @location(2) m2: vec4<f32>,
     @location(3) m3: vec4<f32>,
+    // w: which part it is.
     @location(4) normal: vec4<f32>,
     @location(5) color: vec4<f32>,
 }
@@ -74,8 +85,24 @@ struct FaceOut {
     @location(0) world: vec3<f32>,
     @location(1) uv: vec2<f32>,
     @location(2) @interpolate(flat) normal: vec3<f32>,
-    @location(3) @interpolate(flat) color: vec3<f32>,
+    // w: 0 when flat, -1 when flat and seen from both sides. When round, how
+    // far its triangles sink below the real surface, in the world.
+    @location(3) @interpolate(flat) color: vec4<f32>,
+    @location(4) bent: vec3<f32>,
+    // Least depth in the shadow map, when round.
+    @location(5) @interpolate(flat) near: f32,
 }
+
+// Parts of shapes. `Part` in viewport.rs has the same numbers.
+const SHEET = 1u;
+const TOP = 2u;
+const BOTTOM = 3u;
+const SIDE = 4u;
+const BALL = 5u;
+// Steps around a round part, and from pole to pole.
+const AROUND = 128u;
+const DOWN = 64u;
+const PI = 3.14159265;
 
 fn corner(i: u32) -> vec2<f32> {
     var corners = array<vec2<f32>, 6>(
@@ -85,17 +112,64 @@ fn corner(i: u32) -> vec2<f32> {
     return corners[i];
 }
 
+struct Spot { at: vec3<f32>, normal: vec3<f32>, uv: vec2<f32> }
+
+// A vertex of a part. `Shape::uv` in scene.rs has to agree on `uv`.
+fn spot(part: u32, i: u32) -> Spot {
+    if (part <= SHEET) {
+        let uv = corner(i);
+        return Spot(vec3(uv.x - 0.5, 0.5 - uv.y, select(0.5, 0.0, part == SHEET)), vec3(0.0), uv);
+    }
+    if (part == TOP || part == BOTTOM) {
+        let side = select(-1.0, 1.0, part == TOP);
+        let rim = around(i / 3u + i % 3u) * select(0.5, 0.0, i % 3u == 0u);
+        return Spot(vec3(rim.x, 0.5 * side, rim.y), vec3(0.0, side, 0.0), vec2(0.5 + rim.x, 0.5 + rim.y * side));
+    }
+    let square = i / 6u;
+    let c = vec2<u32>(corner(i % 6u));
+    let column = square % AROUND + c.x;
+    let out = around(column);
+    let u = f32(column) / f32(AROUND);
+    if (part == SIDE) {
+        return Spot(vec3(out.x * 0.5, 0.5 - f32(c.y), out.y * 0.5), vec3(out.x, 0.0, out.y), vec2(u, f32(c.y)));
+    }
+    let row = square / AROUND + c.y;
+    let v = f32(row) / f32(DOWN);
+    let n = vec3(out.x * sin(v * PI), cos(v * PI), out.y * sin(v * PI));
+    // A pole is one point, midway for each triangle that meets there.
+    let middle = (f32(square % AROUND) + 0.5) / f32(AROUND);
+    return Spot(n * 0.5, n, vec2(select(u, middle, row == 0u || row == DOWN), v));
+}
+
+// x and z on the unit circle, from -Z by way of -X. The last is the first.
+fn around(step: u32) -> vec2<f32> {
+    let angle = f32(step % AROUND) / f32(AROUND) * 2.0 * PI - PI;
+    return vec2(sin(angle), cos(angle));
+}
+
 @vertex
 fn face_vs(@builtin(vertex_index) i: u32, in: FaceIn) -> FaceOut {
-    let uv = corner(i);
-    let world = mat4x4<f32>(in.m0, in.m1, in.m2, in.m3) * vec4(uv.x - 0.5, 0.5 - uv.y, 0.5, 1.0);
-    return FaceOut(frame.view_projection * world, world.xyz, uv, in.normal.xyz, in.color.rgb);
+    let part = u32(in.normal.w);
+    let spot = spot(part, i);
+    let world = mat4x4<f32>(in.m0, in.m1, in.m2, in.m3) * vec4(spot.at, 1.0);
+    // Squashing a shape turns its normals the other way.
+    let size = vec3(length(in.m0.xyz), length(in.m1.xyz), length(in.m2.xyz));
+    let n = spot.normal / (size * size);
+    let bent = in.m0.xyz * n.x + in.m1.xyz * n.y + in.m2.xyz * n.z;
+    var kind = select(0.0, -1.0, part == SHEET);
+    if (part >= SIDE) {
+        kind = max(size.x, max(size.y, size.z)) * 0.0004;
+    }
+    let color = vec4(in.color.rgb, kind);
+    let deep = transpose(frame.shadow_projection)[2];
+    let reach = vec3(dot(deep, in.m0), dot(deep, in.m1), dot(deep, in.m2));
+    let half = 0.5 * select(length(reach.xz) + abs(reach.y), length(reach), part == BALL);
+    return FaceOut(frame.view_projection * world, world.xyz, spot.uv, in.normal.xyz, color, bent, dot(deep, in.m3) - half);
 }
 
 @vertex
 fn shadow_vs(@builtin(vertex_index) i: u32, in: FaceIn) -> @builtin(position) vec4<f32> {
-    let uv = corner(i);
-    let world = mat4x4<f32>(in.m0, in.m1, in.m2, in.m3) * vec4(uv.x - 0.5, 0.5 - uv.y, 0.5, 1.0);
+    let world = mat4x4<f32>(in.m0, in.m1, in.m2, in.m3) * vec4(spot(u32(in.normal.w), i).at, 1.0);
     return frame.shadow_projection * world;
 }
 
@@ -105,14 +179,22 @@ fn face_fs(in: FaceOut) -> @location(0) vec4<f32> {
     if (frame.light_color.w > 0.5) {
         texel = vec4(to_linear(texel.rgb), texel.a);
     }
-    let albedo = texel.rgb + in.color * (1.0 - texel.a);
-    let n = in.normal;
+    let albedo = texel.rgb + in.color.rgb * (1.0 - texel.a);
     let l = frame.light.xyz;
     let v = normalize(frame.eye.xyz - in.world);
+    let round = in.color.w > 0.0;
+    var n = in.normal;
+    if (round) {
+        n = normalize(in.bent);
+    } else if (in.color.w < 0.0 && dot(n, v) < 0.0) {
+        n = -n;
+    }
     let diffuse = max(dot(n, l), 0.0);
-    let shine = pow(max(dot(n, normalize(l + v)), 0.0), 60.0) * 0.12 * step(0.0, dot(n, l));
+    // On a round surface the shine fades out where the light ends.
+    let lit = select(step(0.0, dot(n, l)), smoothstep(0.0, 0.2, dot(n, l)), round);
+    let shine = pow(max(dot(n, normalize(l + v)), 0.0), 60.0) * 0.12 * lit;
     // The sky is a little brighter than the floor.
-    let direct = frame.light_color.rgb * sunlight(in.world, n);
+    let direct = frame.light_color.rgb * sunlight(in.world, n, max(in.color.w, 0.0), in.near);
     let ambient = frame.light.w * (0.8 + 0.2 * n.y);
     return vec4(albedo * (ambient + diffuse * direct) + shine * direct, 1.0);
 }
@@ -152,7 +234,7 @@ fn grid_fs(in: GridOut) -> @location(0) vec4<f32> {
     // light can't reach is darker by the share of brightness it would add.
     let up = max(frame.light.y, 0.0) * dot(frame.light_color.rgb, vec3(0.2126, 0.7152, 0.0722));
     let share = up / max(up + frame.light.w, 1e-4);
-    let dark = share * (1.0 - sunlight(vec3(in.at.x, 0.0, in.at.y), vec3(0.0, 1.0, 0.0)));
+    let dark = share * (1.0 - sunlight(vec3(in.at.x, 0.0, in.at.y), vec3(0.0, 1.0, 0.0), 0.0, 0.0));
     let floor_ink = min(line + 0.045 * near * share, 1.0);
     let kept = floor_ink * (1.0 - dark);
     return vec4(hue * kept, kept + 0.85 * dark * (1.0 - kept));

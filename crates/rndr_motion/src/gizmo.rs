@@ -3,7 +3,7 @@
 use glam::{EulerRot, Quat, Vec3};
 
 use crate::document::quat;
-use crate::scene::{Cube, OrbitCamera};
+use crate::scene::{Cube, OrbitCamera, Shape};
 
 /// How near the pointer has to be to a handle, in points.
 const REACH: f32 = 9.0;
@@ -70,6 +70,8 @@ pub struct Gizmo {
     view: View,
     centre: Vec3,
     axes: [Vec3; 3],
+    /// Whether there is nothing to scale along Y.
+    flat: bool,
     /// How long the handles are in the world, so they look one size on screen.
     length: f32,
 }
@@ -89,13 +91,14 @@ impl Gizmo {
             view,
             centre: cube.position,
             axes: Vec3::AXES.map(|axis| turn * axis),
+            flat: cube.shape == Shape::Plane,
             length: depth * camera.half_height(view.aspect()) * 2.0 * LENGTH,
         }
     }
 
     /// Each handle as a line to draw, in viewport points: X, Y, then Z. A
-    /// handle that points at the viewer can't be dragged and is empty. A
-    /// straight handle ends at its last point.
+    /// handle that points at the viewer can't be dragged and is empty, and so
+    /// is one that would scale a plane's missing thickness. A straight handle ends at its last point.
     pub fn lines(&self) -> [Vec<[f32; 2]>; 3] {
         [0, 1, 2].map(|axis| {
             let points = self.points(axis);
@@ -163,6 +166,9 @@ impl Gizmo {
         let along = self.axes[axis];
         let toward = (self.view.camera.eye() - self.centre).normalize_or_zero();
         let facing = along.dot(toward).abs();
+        if self.tool == Tool::Scale && self.flat && axis == 1 {
+            return Vec::new();
+        }
         if self.tool != Tool::Rotate {
             if facing > 0.97 {
                 return Vec::new();
@@ -375,5 +381,20 @@ mod tests {
         assert!(gizmo.lines()[2].is_empty());
         assert_eq!(gizmo.at([400.0, 300.0]), Some(0));
         assert_eq!(gizmo.at([10.0, 10.0]), None);
+    }
+
+    #[test]
+    fn a_plane_scales_along_the_two_ways_it_has() {
+        let plane = Cube {
+            shape: Shape::Plane,
+            ..cube()
+        };
+        let gizmo = Gizmo::new(Tool::Scale, &plane, view());
+        assert_eq!(gizmo.lines().map(|l| l.is_empty()), [false, true, false]);
+        let tip = *gizmo.lines()[2].last().unwrap();
+        let grab = gizmo.grab(tip, Vec3::ONE).unwrap();
+        assert!(grab.drag([tip[0] - 30.0, tip[1] + 20.0]).z != 1.0);
+        let gizmo = Gizmo::new(Tool::Move, &plane, view());
+        assert!(gizmo.lines().iter().all(|l| !l.is_empty()));
     }
 }

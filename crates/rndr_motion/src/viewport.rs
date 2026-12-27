@@ -8,11 +8,11 @@ use rndr_core::{Color, Rect};
 use rndr_paint::Scene;
 use rndr_render::{wgpu, EffectContext, GpuEffect, ScenePainter};
 
-use crate::scene::{Face, Floor, Scene3d};
+use crate::scene::{Cube, Face, Floor, Scene3d, Shape};
 use crate::shadow::ShadowView;
 
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
-/// Four columns, a normal and a colour.
+/// Four columns, a normal with a [`Part`], and a colour.
 const FACE_FLOATS: usize = 24;
 /// Most texels along each side of the shadow map.
 const SHADOW_SIZE: u32 = 2048;
@@ -28,13 +28,77 @@ pub type SharedScene = Arc<Mutex<Scene3d>>;
 /// [`EffectSlot`](rndr_core::EffectSlot) with the same id where it should
 /// show. It has its own depth buffer and draws multisampled when the device
 /// can, then places the finished picture in the slot. The light casts shadows
-/// from cube to cube, and onto the floor when the scene has one.
+/// from shape to shape, and onto the floor when the scene has one.
 ///
 /// Give each viewport one slot. Two views of a scene are two viewports.
 pub struct Viewport {
     scene: SharedScene,
     gpu: Option<Gpu>,
     canvases: HashMap<(usize, Face), Painted>,
+}
+
+/// A piece of a shape that has a canvas of its own. The numbers and the counts
+/// match `spot` in viewport.wgsl, which makes the vertices.
+#[derive(Clone, Copy)]
+enum Part {
+    /// A side of a cube.
+    Square,
+    /// A plane, seen from both sides.
+    Sheet,
+    /// The ends of a cylinder.
+    Top,
+    Bottom,
+    /// Round a cylinder.
+    Side,
+    Ball,
+}
+
+impl Part {
+    fn of(shape: Shape) -> &'static [(Face, Self)] {
+        match shape {
+            Shape::Cube => &[
+                (Face::Front, Self::Square),
+                (Face::Back, Self::Square),
+                (Face::Right, Self::Square),
+                (Face::Left, Self::Square),
+                (Face::Top, Self::Square),
+                (Face::Bottom, Self::Square),
+            ],
+            Shape::Sphere => &[(Face::Front, Self::Ball)],
+            Shape::Cylinder => &[
+                (Face::Front, Self::Side),
+                (Face::Top, Self::Top),
+                (Face::Bottom, Self::Bottom),
+            ],
+            Shape::Plane => &[(Face::Top, Self::Sheet)],
+        }
+    }
+
+    fn vertices(self) -> u32 {
+        match self {
+            Self::Square | Self::Sheet => 6,
+            Self::Top | Self::Bottom => 128 * 3,
+            Self::Side => 128 * 6,
+            Self::Ball => 128 * 64 * 6,
+        }
+    }
+
+    /// What `FaceIn` in viewport.wgsl reads.
+    fn instance(self, face: Face, cube: &Cube) -> impl Iterator<Item = f32> {
+        let model = cube.model();
+        let [right, up, out] = face.axes();
+        let place = match self {
+            Self::Square | Self::Sheet => {
+                model * Mat4::from_cols(right.extend(0.0), up.extend(0.0), out.extend(0.0), Vec4::W)
+            }
+            _ => model,
+        };
+        let normals = model.inverse().transpose();
+        let normal = normals.transform_vector3(out).normalize_or_zero();
+        let normal = normal.extend(f32::from(self as u8)).to_array();
+        let color = linear(cube.color).to_array();
+        place.to_cols_array().into_iter().chain(normal).chain(color)
+    }
 }
 
 struct Painted {
@@ -367,25 +431,16 @@ impl Gpu {
         };
         let layout = self.faces.get_bind_group_layout(1);
         let mut instances = Vec::with_capacity(scene.cubes.len() * 6 * FACE_FLOATS);
-        let mut binds = Vec::with_capacity(scene.cubes.len() * 6);
+        let mut parts = Vec::with_capacity(scene.cubes.len() * 6);
         for (index, cube) in scene.cubes.iter().enumerate() {
-            let model = cube.model();
-            let normals = model.inverse().transpose();
-            let color = linear(cube.color);
-            for face in Face::ALL {
-                let [right, up, out] = face.axes();
-                let turned =
-                    Mat4::from_cols(right.extend(0.0), up.extend(0.0), out.extend(0.0), Vec4::W);
-                instances.extend((model * turned).to_cols_array());
-                let normal = normals.transform_vector3(out).normalize_or_zero();
-                instances.extend(normal.extend(0.0).to_array());
-                instances.extend(color.to_array());
+            for &(face, part) in Part::of(cube.shape) {
+                instances.extend(part.instance(face, cube));
                 let view = canvases
                     .get(&(index, face))
                     .filter(|painted| painted.source.is_some())
                     .and_then(|painted| painted.painter.view())
                     .unwrap_or(&self.blank);
-                binds.push(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("motion-canvas"),
                     layout: &layout,
                     entries: &[
@@ -398,7 +453,8 @@ impl Gpu {
                             resource: wgpu::BindingResource::Sampler(&self.canvas_sampler),
                         },
                     ],
-                }));
+                });
+                parts.push((part.vertices(), bind));
             }
         }
         let instances = bytes(&instances);
@@ -428,7 +484,9 @@ impl Gpu {
             pass.set_pipeline(&self.shadow);
             pass.set_bind_group(0, &self.shadow_frame, &[]);
             pass.set_vertex_buffer(0, buffer.slice(..));
-            pass.draw(0..6, 0..binds.len() as u32);
+            for (at, (vertices, _)) in (0u32..).zip(&parts) {
+                pass.draw(0..*vertices, at..at + 1);
+            }
         }
         let (view, resolve_target) = match &picture.multisampled {
             Some(view) => (view, Some(&picture.resolved)),
@@ -457,13 +515,13 @@ impl Gpu {
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        if !binds.is_empty() {
+        if !parts.is_empty() {
             pass.set_pipeline(&self.faces);
             pass.set_bind_group(0, &self.shadow_map.face_frame, &[]);
             pass.set_vertex_buffer(0, buffer.slice(..));
-            for (at, bind) in (0u32..).zip(&binds) {
+            for (at, (vertices, bind)) in (0u32..).zip(&parts) {
                 pass.set_bind_group(1, bind, &[]);
-                pass.draw(0..6, at..at + 1);
+                pass.draw(0..*vertices, at..at + 1);
             }
         }
         if scene.floor != Floor::None {

@@ -312,7 +312,7 @@ mod tests {
         close(&mut ui);
         assert!(closes(&mut ui) && !is_asking(ui.app().world()));
         // Something else held the close up, and work went on.
-        ui.press("toolbar/add").unwrap();
+        ui.press("toolbar/add/shape/Cube").unwrap();
         assert!(asks(&mut ui));
     }
 
@@ -321,7 +321,7 @@ mod tests {
         let folder = Folder::new("save");
         let path = folder.0.join("a.json");
         let mut ui = open(&path);
-        ui.press("toolbar/add").unwrap();
+        ui.press("toolbar/add/shape/Cube").unwrap();
         close(&mut ui);
         assert!(asks(&mut ui) && !path.exists());
         answer(&mut ui, "save");
@@ -334,7 +334,7 @@ mod tests {
         let folder = Folder::new("discard");
         let path = folder.0.join("a.json");
         let mut ui = open(&path);
-        ui.press("toolbar/add").unwrap();
+        ui.press("toolbar/add/shape/Cube").unwrap();
         close(&mut ui);
         answer(&mut ui, "discard");
         assert!(closes(&mut ui) && !path.exists());
@@ -372,7 +372,7 @@ mod tests {
         let inside = folder.0.join("missing");
         let path = inside.join("a.json");
         let mut ui = open(&path);
-        ui.press("toolbar/add").unwrap();
+        ui.press("toolbar/add/shape/Cube").unwrap();
         close(&mut ui);
         answer(&mut ui, "save");
         assert!(asks(&mut ui));
@@ -412,7 +412,7 @@ mod tests {
         let folder = Folder::new("twice");
         let path = folder.0.join("a.json");
         let mut ui = open(&path);
-        ui.press("toolbar/add").unwrap();
+        ui.press("toolbar/add/shape/Cube").unwrap();
         close(&mut ui);
         close(&mut ui);
         assert!(asks(&mut ui) && !path.exists() && objects(&ui) == 2);
@@ -427,7 +427,7 @@ mod tests {
         let folder = Folder::new("modal");
         let path = folder.0.join("a.json");
         let mut ui = open(&path);
-        ui.press("toolbar/add").unwrap();
+        ui.press("toolbar/add/shape/Cube").unwrap();
         close(&mut ui);
         for key in ["ctrl+z", "delete", "k", "ctrl+s"] {
             ui.key(key).unwrap();
@@ -447,7 +447,7 @@ mod tests {
         let folder = Folder::new("keys");
         let path = folder.0.join("a.json");
         let mut ui = open(&path);
-        ui.press("toolbar/add").unwrap();
+        ui.press("toolbar/add/shape/Cube").unwrap();
         close(&mut ui);
         let tree = access_tree(ui.app().world());
         let dialog = tree.nodes.iter().find(|n| n.role == AccessRole::Dialog);

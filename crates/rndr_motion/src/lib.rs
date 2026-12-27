@@ -1,7 +1,7 @@
 //! 3D scenes whose surfaces are live 2D canvases.
 //!
-//! [`Scene3d`] is plain data: a camera, a light, and cubes. Any face of a cube
-//! can carry a [`FaceCanvas`], which is an ordinary recorded
+//! [`Scene3d`] is plain data: a camera, a light, and solid shapes: cubes, spheres,
+//! cylinders and planes. Any face of one can carry a [`FaceCanvas`], which is an ordinary recorded
 //! [`rndr_paint::Canvas`]. [`Scene3d::pick`] goes the other way, from a point
 //! in the viewport to a point on that canvas, so a face can be drawn on.
 //!
@@ -43,7 +43,7 @@ pub use document::{
 pub use gizmo::{Gizmo, Grab, Tool, View};
 pub use glam;
 pub use history::Project;
-pub use scene::{Cube, Face, FaceCanvas, Floor, Hit, Light, OrbitCamera, Scene3d};
+pub use scene::{Cube, Face, FaceCanvas, Floor, Hit, Light, OrbitCamera, Scene3d, Shape};
 pub use track::{Ease, Key, Track, TrackEdit};
 #[cfg(feature = "viewport")]
 pub use viewport::{SharedScene, Viewport};
