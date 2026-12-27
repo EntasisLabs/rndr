@@ -64,44 +64,71 @@
 //! A game that was exported there before is replaced, and anything else is left
 //! alone.
 //!
+//! Without the `editor` feature there is only the [`Player`], which also runs in a
+//! browser. See `examples/web-game`.
+//!
 //! Closing the window asks first when there are changes that aren't saved.
 #![deny(missing_docs)]
 
+#[cfg(feature = "editor")]
 mod close;
+#[cfg(feature = "editor")]
 mod editor;
+#[cfg(feature = "editor")]
 mod export;
+#[cfg(feature = "editor")]
 mod face;
+#[cfg(feature = "editor")]
 mod figure;
+#[cfg(feature = "editor")]
 mod file;
 mod game;
+#[cfg(feature = "editor")]
 mod overlay;
+#[cfg(feature = "editor")]
 mod pack;
+#[cfg(feature = "editor")]
 mod palette;
+#[cfg(feature = "editor")]
 mod playback;
 mod player;
+#[cfg(feature = "editor")]
 mod screen;
+#[cfg(feature = "editor")]
 mod speakers;
 mod style;
+#[cfg(feature = "editor")]
 mod sun;
+#[cfg(feature = "editor")]
 mod timeline;
 
+#[cfg(feature = "editor")]
 pub use editor::{Act, Channel, Editor, Field, LightNumber, Mode, Pick, VideoNumber};
 pub use player::{Player, PlayerAct};
 
+#[cfg(feature = "editor")]
 use std::time::Duration;
 
+use rndr_core::App;
+#[cfg(feature = "editor")]
 use rndr_core::{
-    frame_wake, request_file_dialog, App, CapturesKeys, FileChosen, FileDialog, FileFilter, Focus,
+    frame_wake, request_file_dialog, CapturesKeys, FileChosen, FileDialog, FileFilter, Focus,
     HeldKeys, Input, KeyEvent, LogicalKey, NamedKey, Schedule, Time, WindowConfig, World,
 };
+#[cfg(feature = "editor")]
 use rndr_kit::Shell;
-use rndr_motion::{Tool, Viewport};
+#[cfg(feature = "editor")]
+use rndr_motion::Tool;
+use rndr_motion::Viewport;
 use rndr_render::GpuEffects;
-use rndr_ui::{apply_theme_bridge, Appearance, Density, UiTheme};
+#[cfg(feature = "editor")]
+use rndr_ui::apply_theme_bridge;
+use rndr_ui::{Appearance, Density, UiTheme};
 
 /// The effect id the 3D viewport draws at.
 pub const VIEWPORT_EFFECT: u64 = 0x6d6f_7469_6f6e;
 
+#[cfg(feature = "editor")]
 /// The editor's window. Run it to open it or, from the command line, to
 /// script it.
 pub fn shell(editor: Editor) -> Shell<Editor> {
@@ -126,6 +153,7 @@ fn add_viewport(app: &mut App, viewport: Viewport) {
     }
 }
 
+#[cfg(feature = "editor")]
 /// The dark theme, shortcuts, playback and the question before closing, for an app that mounted an
 /// [`Editor`] itself. The viewport also needs its effect registered at
 /// [`VIEWPORT_EFFECT`], which [`shell`] does.
@@ -155,6 +183,7 @@ fn theme() -> UiTheme {
     }
 }
 
+#[cfg(feature = "editor")]
 /// What was pressed this frame, and where. A focused field or button takes the
 /// keys it sees out of [`Input`], so this looks first.
 #[derive(Default)]
@@ -166,6 +195,7 @@ struct Pressed {
     asking: bool,
 }
 
+#[cfg(feature = "editor")]
 fn look(world: &mut World) {
     let focused = world.resource::<Focus>().and_then(|f| f.entity);
     let typing = focused.is_some_and(|e| world.has::<CapturesKeys>(e));
@@ -185,6 +215,7 @@ fn look(world: &mut World) {
     world.insert_local(pressed);
 }
 
+#[cfg(feature = "editor")]
 /// Shortcuts, then playback.
 fn step(world: &mut World) {
     let passed = world.resource::<Time>().map_or(Duration::ZERO, |t| t.delta);
@@ -272,6 +303,7 @@ fn step(world: &mut World) {
     }
 }
 
+#[cfg(feature = "editor")]
 fn shortcut(key: &KeyEvent, typing: bool, on_control: bool) -> Option<Act> {
     let held = key.modifiers;
     if held.ctrl || held.super_key {
@@ -315,7 +347,7 @@ fn shortcut(key: &KeyEvent, typing: bool, on_control: bool) -> Option<Act> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "editor"))]
 mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;

@@ -1,0 +1,15 @@
+[package]
+name = "web-game"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "A game made in the motion editor, in a browser. Built by build.sh"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+console_error_panic_hook = "0.1"
+rndr_motion_ui = { path = "../../crates/rndr_motion_ui", default-features = false }
+wasm-bindgen = "0.2"

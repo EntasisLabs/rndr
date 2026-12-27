@@ -1,5 +1,6 @@
 //! A game on its own, in a window without the editor.
 
+#[cfg(feature = "editor")]
 use std::path::Path;
 use std::time::Duration;
 
@@ -9,15 +10,33 @@ use rndr_core::{
 };
 use rndr_kit::{view, PointerEvent, Shell, UiConsumer, View};
 use rndr_motion::glam::Vec2;
-use rndr_motion::{SharedScene, Viewport};
+use rndr_motion::{Document, ObjectId, SharedScene, Viewport};
 use rndr_ui::{apply_theme_bridge, Dialog, OverlayHandle};
+use serde::Deserialize;
 
 use crate::game::{self, Game};
-use crate::{pack, style, theme};
+#[cfg(feature = "editor")]
+use crate::pack;
+use crate::{style, theme};
 
+/// A page in a browser is for the browser to close.
+const CAN_QUIT: bool = !cfg!(target_arch = "wasm32");
 const PAUSED: &str = "Paused";
 /// Shown until the player goes somewhere.
 const HINT: &str = "WASD or arrows to move  ·  Shift to run  ·  Space to jump  ·  Drag to look around  ·  Esc to pause";
+
+/// What [`Document::from_json`] leaves out of the file of a game.
+#[derive(Deserialize)]
+struct Extra {
+    play_as: Option<ObjectId>,
+}
+
+/// The scene in the file of a game, and who is played.
+pub(crate) fn read(text: &str) -> Result<(Document, Option<ObjectId>), String> {
+    let document = Document::from_json(text)?;
+    let extra: Extra = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    Ok((document, extra.play_as))
+}
 
 /// The screen of a game that was exported.
 pub struct Player {
@@ -44,6 +63,7 @@ impl Player {
     /// The game that this program is a copy for, when **Export game** made it. An
     /// app with an [`Editor`](crate::Editor) shows this first, or its exported games
     /// would open the editor.
+    #[cfg(feature = "editor")]
     pub fn here() -> Option<Self> {
         let program = std::env::current_exe().ok()?;
         let program = program.canonicalize().unwrap_or(program);
@@ -52,6 +72,7 @@ impl Player {
     }
 
     /// The game in the file at `path`. One that can't be read says so on screen.
+    #[cfg(feature = "editor")]
     pub fn open(title: impl Into<String>, path: &Path) -> Self {
         let text = std::fs::read_to_string(path).map_err(|e| e.to_string());
         Self::read(title, text)
@@ -60,7 +81,7 @@ impl Player {
     /// The game in a file with this `text`.
     pub fn read(title: impl Into<String>, text: Result<String, String>) -> Self {
         let game = text.and_then(|text| {
-            let (document, player) = pack::read(&text)?;
+            let (document, player) = read(&text)?;
             Game::new(&document, player, 0.0).ok_or_else(|| "nobody is in it".into())
         });
         let player = Self {
@@ -145,7 +166,9 @@ impl Player {
                     role = Secondary,
                 ),
                 why: Text(why, role = Caption),
-                quit: Button("Quit", variant = Primary, on_press = Quit),
+                quit: if CAN_QUIT {
+                    Button("Quit", variant = Primary, on_press = Quit)
+                },
             },
         }
     }
@@ -200,7 +223,9 @@ impl UiConsumer for Pause {
             answers: Row {
                 gap: style::BAR,
                 resume: Button("Resume", variant = Primary, on_press = Resume),
-                quit: Button("Quit", on_press = Quit),
+                quit: if CAN_QUIT {
+                    Button("Quit", on_press = Quit)
+                },
             },
         }
     }

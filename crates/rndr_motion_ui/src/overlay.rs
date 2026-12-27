@@ -1,10 +1,10 @@
 //! What is drawn over the 3D picture: the selection's outline, its handles, and
 //! what a video leaves out.
 
-use rndr_core::{Color, Rect, TextAlign, TextStyle, World};
+use rndr_core::{Color, Rect, World};
 use rndr_motion::glam::Vec3;
 use rndr_motion::{Cube, Gizmo, Placed, Shape, Tool, View};
-use rndr_paint::{Canvas, Cap, FillRule, Join, Path, Stroke, TextSource};
+use rndr_paint::{Canvas, Cap, FillRule, Join, Path, Stroke};
 use rndr_ui::{Token, UiTheme};
 
 pub fn draw(
@@ -207,37 +207,4 @@ fn hull(mut points: Vec<[f32; 2]>) -> Vec<[f32; 2]> {
     let mut around = half(&mut points.iter().copied());
     around.extend(half(&mut points.iter().rev().copied()));
     around
-}
-
-/// Say something along the bottom.
-pub fn hint(world: &World, canvas: &mut Canvas, [width, height]: [f32; 2], words: &str) {
-    if words.is_empty() {
-        return;
-    }
-    let theme = world.resource::<UiTheme>().cloned().unwrap_or_default();
-    let band = Rect {
-        x: 0.0,
-        y: height - 34.0,
-        w: width,
-        h: 34.0,
-    };
-    let shade = Color {
-        a: 0.75,
-        ..theme.color(Token::Canvas)
-    };
-    canvas.fill(Path::round_rect(band, 0.0), shade, FillRule::NonZero);
-    let text = TextSource {
-        text: words.into(),
-        style: TextStyle {
-            family: theme.ui_family.clone(),
-            size: 13.0,
-            align: TextAlign::Center,
-            ..TextStyle::default()
-        },
-        spans: Vec::new(),
-        max_width: width,
-        origin: [0.0, band.y + 9.0],
-        color: theme.color(Token::Text),
-    };
-    canvas.text(world, text);
 }

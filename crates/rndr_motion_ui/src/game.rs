@@ -3,13 +3,25 @@
 
 use std::time::Duration;
 
-use rndr_core::{Focus, HeldKeys, Input, KeyCode, LogicalKey, NamedKey, World};
-use rndr_kit::{view, Canvas, IntoView, PointerEvent, PointerKind, View};
+use rndr_core::{
+    Color, Focus, HeldKeys, Input, KeyCode, LogicalKey, NamedKey, Rect, TextAlign, TextStyle, World,
+};
+use rndr_kit::{Canvas, IntoView, PointerEvent, PointerKind, View};
 use rndr_motion::glam::Vec2;
-use rndr_motion::{Controls, Document, Object, ObjectId, Play, Scene3d};
+use rndr_motion::{Controls, Document, ObjectId, Play, Scene3d};
+use rndr_paint::{FillRule, Path, TextSource};
+use rndr_ui::{Token, UiTheme};
+#[cfg(feature = "editor")]
+use {rndr_kit::view, rndr_motion::Object};
 
-use crate::editor::{Act, Editor, ORBIT};
-use crate::{close, overlay, style, VIEWPORT_EFFECT};
+#[cfg(feature = "editor")]
+use crate::editor::{Act, Editor};
+use crate::VIEWPORT_EFFECT;
+#[cfg(feature = "editor")]
+use crate::{close, style};
+
+/// Radians for each point the pointer moves.
+pub(crate) const ORBIT: f32 = 0.008;
 
 /// How to play, for people.
 pub(crate) const KEYS: &str =
@@ -18,6 +30,7 @@ pub(crate) const KEYS: &str =
 /// The most time that passes in one step. A stall shouldn't get anyone through a wall.
 pub(crate) const LONGEST: Duration = Duration::from_millis(100);
 
+#[cfg(feature = "editor")]
 /// Why there is no game.
 pub(crate) const NOBODY: &str = "Add something to play as first";
 
@@ -76,6 +89,7 @@ fn controls(world: &World) -> Controls {
     }
 }
 
+#[cfg(feature = "editor")]
 /// Go on with play mode when it is on, and leave only the shortcuts it has.
 pub(crate) fn step(world: &mut World, passed: Duration, acts: &mut Vec<Act>) {
     if !rndr_kit::screen::<Editor>(world).is_some_and(Editor::is_in_play_mode) {
@@ -91,6 +105,7 @@ pub(crate) fn step(world: &mut World, passed: Duration, acts: &mut Vec<Act>) {
     });
 }
 
+#[cfg(feature = "editor")]
 impl Editor {
     /// Whether play mode is on.
     pub fn is_in_play_mode(&self) -> bool {
@@ -174,7 +189,7 @@ pub(crate) fn viewport<A>(
     let canvas = Canvas::new(name)
         .effect(VIEWPORT_EFFECT)
         .animated(moving)
-        .draw(move |world, canvas, size| overlay::hint(world, canvas, size, hint))
+        .draw(move |world, canvas, size| say(world, canvas, size, hint))
         .on_pointer(send);
     canvas.into_view()
 }
@@ -190,6 +205,7 @@ impl Game {
     }
 
     /// Who is played.
+    #[cfg(feature = "editor")]
     pub fn player(&self) -> ObjectId {
         self.play.player()
     }
@@ -218,4 +234,37 @@ impl Game {
             PointerKind::Hover => {}
         }
     }
+}
+
+/// Say something along the bottom.
+fn say(world: &World, canvas: &mut rndr_paint::Canvas, [width, height]: [f32; 2], words: &str) {
+    if words.is_empty() {
+        return;
+    }
+    let theme = world.resource::<UiTheme>().cloned().unwrap_or_default();
+    let band = Rect {
+        x: 0.0,
+        y: height - 34.0,
+        w: width,
+        h: 34.0,
+    };
+    let shade = Color {
+        a: 0.75,
+        ..theme.color(Token::Canvas)
+    };
+    canvas.fill(Path::round_rect(band, 0.0), shade, FillRule::NonZero);
+    let text = TextSource {
+        text: words.into(),
+        style: TextStyle {
+            family: theme.ui_family.clone(),
+            size: 13.0,
+            align: TextAlign::Center,
+            ..TextStyle::default()
+        },
+        spans: Vec::new(),
+        max_width: width,
+        origin: [0.0, band.y + 9.0],
+        color: theme.color(Token::Text),
+    };
+    canvas.text(world, text);
 }

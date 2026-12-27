@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use rndr_motion::{Document, ObjectId};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 use crate::export::numbered;
 use crate::game::KEYS;
@@ -67,24 +67,12 @@ impl System {
 }
 
 /// The file of a game. It is one that the editor opens too, and says who is played.
+/// [`Player::read`](crate::Player::read) reads it.
 #[derive(Serialize)]
 struct Written<'a> {
     play_as: ObjectId,
     #[serde(flatten)]
     document: &'a Document,
-}
-
-/// What [`Document::from_json`] leaves out.
-#[derive(Deserialize)]
-struct Extra {
-    play_as: Option<ObjectId>,
-}
-
-/// The scene in the file of a game, and who is played.
-pub fn read(text: &str) -> Result<(Document, Option<ObjectId>), String> {
-    let document = Document::from_json(text)?;
-    let extra: Extra = serde_json::from_str(text).map_err(|e| e.to_string())?;
-    Ok((document, extra.play_as))
 }
 
 /// Where `program` has its game, if it is an exported one. The file can be missing.
@@ -417,6 +405,7 @@ fn note(system: System, name: &str, file: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::player::read;
     use rndr_core::Color;
     use rndr_motion::{Object, Project};
 

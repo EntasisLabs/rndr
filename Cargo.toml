@@ -45,6 +45,7 @@ members = [
     "examples/canvas-editor",
     "examples/create-view",
     "examples/web",
+    "examples/web-game",
     "examples/source-session",
     "examples/live-markdown",
     "examples/investigation",

@@ -5831,6 +5831,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "web-game"
+version = "0.9.1"
+dependencies = [
+ "console_error_panic_hook",
+ "rndr_motion_ui",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "web-hello"
 version = "0.9.1"
 dependencies = [

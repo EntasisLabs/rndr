@@ -17,7 +17,7 @@ use crate::export::{Export, Exported, Shot};
 use crate::face;
 use crate::figure;
 use crate::file;
-use crate::game::{Game, NOBODY};
+use crate::game::{Game, NOBODY, ORBIT};
 use crate::pack::{Package, System};
 use crate::playback::Voice;
 use crate::sun;
@@ -41,8 +41,6 @@ const ERASER: f32 = 8.0;
 /// Points between two places the eraser looks at in a quick drag.
 const ERASER_STEP: f32 = 3.0;
 const NOT_A_COLOR: &str = "Write a colour like #7a86c8";
-/// Radians for each point the pointer moves.
-pub(crate) const ORBIT: f32 = 0.008;
 /// A press that moves less than this is a click.
 const CLICK: f32 = 3.0;
 
