@@ -3,7 +3,7 @@
 use super::*;
 
 /// Something that is this much as high as it is wide lies flat, like a floor.
-const FLAT: f32 = 0.05;
+const FLAT: f32 = 0.02;
 /// Room to leave around something that is put in a free place.
 const ROOM: f32 = 0.2;
 /// Two heights that are as good as the same.
@@ -226,7 +226,7 @@ impl Document {
             }
         }
         let half = (size * 0.5).with_y(0.0);
-        let is_flat = |size: Vec3| size.y <= FLAT * size.x.max(size.z);
+        let is_flat = |size: Vec3| size.y <= FLAT * size.x.min(size.z);
         let flat = is_flat(size);
         let place = |at: Vec3| {
             let room = if flat { 0.0 } else { ROOM };

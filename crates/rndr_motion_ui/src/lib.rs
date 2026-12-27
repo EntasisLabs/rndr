@@ -12,15 +12,36 @@
 //! | P | Poses a figure: pull on a hand and the arm follows |
 //! | E | Erases strokes |
 //! | `[` and `]` | Narrow and widen the pen |
-//! | F | Looks at the selected object |
+//! | F | Looks at what is selected |
+//! | T | Drops what is selected onto what is under it |
+//! | N | Turns snapping on or off |
 //! | K | Adds a key for the object and its parts on this frame |
 //! | Left, Right | Steps a frame. Home goes to the start |
-//! | Delete | Deletes the selected key, animation or sound, or the object |
+//! | Delete | Deletes the selected key, animation or sound, or the objects |
 //! | Escape | Cancels a drag, or what was typed in a field |
 //! | Ctrl or Cmd with Z, Shift+Z, S | Undo, redo, save |
+//! | Ctrl or Cmd with A, D | Selects all, duplicates |
+//! | Ctrl or Cmd with C, V | Copies, and pastes in the middle of the view |
 //!
 //! Drag empty space to turn the view, or with the right button to slide it.
 //! Scroll to zoom. The timeline slides and zooms the same way. Shortcuts wait while a text field has focus.
+//!
+//! A click takes the whole of what is attached together, and the next click a part of
+//! it. Shift and a click selects another one too, or not any more, and Shift and a drag
+//! draws a box around what to select. Several move, turn and grow as one, about their
+//! middle. All of their keys change then, while one alone gets a key on this frame.
+//! The dot in the middle of the handles moves over the ground, or grows all of a thing
+//! evenly.
+//!
+//! **Duplicate** puts a copy right beside. Once that has been moved, the next one goes
+//! as far again, which makes rows and stairs. Pulling an arrow with Alt pulls off a
+//! copy. **Snap** has things go in steps of the size next to it, and turn by 15
+//! degrees. Holding Ctrl or Cmd is the other way round.
+//!
+//! **Pieces** has parts for a level: a [`Piece`] is made of ordinary objects, and goes
+//! where the view looks, or as near as there is room. They fit the size of the
+//! character that is there first, which gets up the stairs and onto a platform.
+//! Moving the rail of a **Mover** moves all of it.
 //!
 //! An object can be attached to another, and then it moves and turns with it. It
 //! turns about its joint. **Figure** adds a person made that way, and **Pose**

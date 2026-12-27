@@ -188,14 +188,10 @@ fn a_shape_is_found_among_many() {
     assert!(before > 780.0);
     let slider = rect(&mut ui, &format!("{}/set/slider", shape(0)));
     let input = ui.app().world_mut().resource_mut::<Input>().unwrap();
-    input.pointer.position = [slider.x + 20.0, slider.y + 16.0];
+    input.pointer.position = [slider.x + 20.0, slider.y - 16.0];
     input.scroll = [0.0, -300.0];
     ui.wait(400);
-    assert!(
-        rect(&mut ui, &last).y < before - 200.0,
-        "{slider:?} {}",
-        ui.tree()
-    );
+    assert!(rect(&mut ui, &last).y < before - 200.0);
 
     ui.type_text("middle/inspector/face/find", "JAW").unwrap();
     ui.run(&format!("gone {}", shape(0))).unwrap();
