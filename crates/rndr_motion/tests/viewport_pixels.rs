@@ -6,7 +6,7 @@ use rndr_core::{App, Color, EffectSlot, Layout, Rect, Size, Viewport as WindowAr
 use rndr_motion::glam::{self, EulerRot, Quat, Vec3};
 use rndr_motion::{
     Cube, Edit, Face, FaceCanvas, Floor, Hit, Light, Model, OrbitCamera, Project, Scene3d, Shape,
-    SharedScene, Viewport,
+    SharedScene, TrackEdit, Viewport,
 };
 use rndr_paint::{Canvas, FillRule, Path};
 use rndr_render::{Exporter, GpuEffects, RgbaImage};
@@ -576,4 +576,60 @@ fn a_models_skin_shows_where_its_bones_take_it() {
     assert!(placed(&project).position.distance(to) < 0.01);
     let shaded = red(&show(&project, Some(light)), at(chest));
     assert!(lit > 180 && shaded < 90, "{lit} {shaded}");
+}
+
+/// A face takes its shapes in the picture and the shadow.
+#[test]
+fn a_shape_moves_the_skin_and_its_shadow() {
+    let mut stage = Stage::new();
+    let mut project = Project::default();
+    let model = Arc::new(Model::read(person::face::glb()).unwrap());
+    let ann = project.add_model(model, "Ann", Vec3::ZERO).unwrap();
+    let camera = OrbitCamera {
+        target: Vec3::new(0.0, 0.9, -0.5),
+        yaw: 0.0,
+        pitch: 0.3,
+        distance: 5.0,
+        ..OrbitCamera::default()
+    };
+    // The light comes from the front and above, so the head shades the floor behind.
+    let light = Light {
+        toward: Vec3::new(0.0, 1.0, 1.0).normalize(),
+        intensity: 1.0,
+        ambient: 0.1,
+        ..Light::default()
+    };
+    let mut show = |project: &Project| {
+        *stage.scene.lock().unwrap() = Scene3d {
+            light,
+            floor: Floor::Plain,
+            ..project.document().scene(0.0, camera)
+        };
+        let image = stage.draw();
+        let at = |place: Vec3| {
+            let at = camera.view_projection(1.0).project_point3(place);
+            let [x, y] = [0.5 + at.x / 2.0, 0.5 - at.y / 2.0].map(|v| (v * SIZE as f32) as u32);
+            let at = ((y * SIZE + x) * 4) as usize;
+            [0, 1, 2, 3].map(|channel| image.rgba[at + channel])
+        };
+        // Where the left of the head gets, and the floor behind that.
+        [
+            at(Vec3::new(0.3, 1.65, 0.08)),
+            at(Vec3::new(0.3, 0.0, -1.68)),
+        ]
+    };
+    let [skin, floor] = show(&project);
+    for weight in [0.0, 1.0, 0.0] {
+        let value = Vec3::X * weight;
+        let edit = TrackEdit::Set { frame: 0, value };
+        let (id, shape) = (ann, 0);
+        project.edit(Edit::Morph { id, shape, edit }).unwrap();
+        let [now_skin, now_floor] = show(&project);
+        if weight == 0.0 {
+            assert_eq!([now_skin, now_floor], [skin, floor]);
+        } else {
+            assert!(skin[0] < 60 && now_skin[0] > 90, "{skin:?} {now_skin:?}");
+            assert!(floor[3] + 40 < now_floor[3], "{floor:?} {now_floor:?}");
+        }
+    }
 }

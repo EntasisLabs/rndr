@@ -96,6 +96,19 @@ pub const ELEMENTS: &[Element] = &[
         sends: true,
     },
     Element {
+        name: "Slider",
+        first: Some("label"),
+        props: &[
+            ("value", Kind::Number),
+            ("min", Kind::Number),
+            ("max", Kind::Number),
+            ("enabled", Kind::Plain),
+            ("on_change", Kind::Send),
+            ("on_release", Kind::Action),
+        ],
+        sends: true,
+    },
+    Element {
         name: "Canvas",
         first: Some("label"),
         props: &[

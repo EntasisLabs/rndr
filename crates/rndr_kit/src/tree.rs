@@ -81,6 +81,14 @@ impl<Action> View<Action> {
             _ => None,
         }
     }
+
+    /// Set the slider at `path` and return its action. `None` when disabled.
+    pub fn slide(&self, path: &str, value: f32) -> Option<Action> {
+        match &self.find(path)?.element {
+            Element::Slider(s) if s.enabled => s.on_change.as_ref().map(|send| send(value)),
+            _ => None,
+        }
+    }
 }
 
 fn split(path: &str) -> Option<(&str, &str)> {

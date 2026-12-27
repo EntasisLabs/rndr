@@ -2,6 +2,8 @@
 //! centimetres, and the axes of each bone point their own way. It has an
 //! animation, `Wave`, and one where nothing moves.
 
+pub mod face;
+
 use super::glam::{Mat4, Quat, Vec3};
 
 /// Name, what it is attached to, and where its joint is in metres. It stands

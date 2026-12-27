@@ -224,7 +224,7 @@ where
     /// | `press PATH` | Clicks a button or checkbox |
     /// | `type PATH TEXT` | Focuses a field and types the rest of the line |
     /// | `key COMBO` | `enter`, `escape`, `tab`, `shift+tab`, `left`, `ctrl+a`, … |
-    /// | `drag PATH X,Y …` | Drags on a canvas, in points from its top left |
+    /// | `drag PATH X,Y …` | Drags on a canvas or slider, in points from its top left |
     /// | `wait MS` | Lets time pass, such as for a fade |
     /// | `tree` | Prints [`Self::tree`] |
     /// | `expect PATH [TEXT]` | Fails unless `PATH` is on screen and its line has `TEXT` |

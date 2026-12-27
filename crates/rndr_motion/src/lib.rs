@@ -45,6 +45,7 @@ mod fbx;
 mod gizmo;
 mod history;
 mod model;
+mod morph;
 #[cfg(test)]
 #[path = "../tests/person/mod.rs"]
 mod person;

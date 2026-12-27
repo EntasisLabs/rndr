@@ -33,8 +33,18 @@ pub(crate) struct Skins {
 
 struct Shown {
     model: usize,
+    face: Face,
     faces: wgpu::BindGroup,
     shadow: wgpu::BindGroup,
+}
+
+/// The pieces of a model whose face isn't as it was made.
+struct Face {
+    model: Arc<Model>,
+    /// How strong each shape is.
+    weights: Vec<f32>,
+    /// In place of the vertices of each piece that a shape changes.
+    pieces: Vec<Option<wgpu::Buffer>>,
 }
 
 struct Loaded {
@@ -43,6 +53,8 @@ struct Loaded {
 }
 
 struct LoadedPiece {
+    /// What is in `vertices`, when shapes can change it.
+    plain: Vec<u8>,
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
     look: wgpu::Buffer,
@@ -104,7 +116,7 @@ impl Skins {
     pub fn load(&mut self, cx: &EffectContext<'_>, scene: &Scene3d) {
         let used = |model: &Arc<Model>| scene.skins.iter().any(|s| Arc::ptr_eq(&s.model, model));
         self.loaded.retain(|loaded| used(&loaded.model));
-        self.shown.clear();
+        let mut last: Vec<Face> = self.shown.drain(..).map(|shown| shown.face).collect();
         for skin in &scene.skins {
             let Some(boxes) = skin.boxes(&scene.cubes) else {
                 continue;
@@ -114,6 +126,14 @@ impl Skins {
                 let loaded = self.upload(cx, &skin.model);
                 self.loaded.push(loaded);
                 self.loaded.len() - 1
+            });
+            // Most of the time a face is as it was the last time.
+            let same = |f: &Face| Arc::ptr_eq(&f.model, &skin.model) && f.weights == skin.morphs;
+            let face = last.iter().position(same).map(|at| last.swap_remove(at));
+            let face = face.unwrap_or_else(|| Face {
+                model: Arc::clone(&skin.model),
+                weights: skin.morphs.clone(),
+                pieces: self.loaded[model].shaped(cx, &skin.morphs),
             });
             let pose = skin.model.pose(&boxes);
             let pose: Vec<f32> = pose.iter().flat_map(|m| m.to_cols_array()).collect();
@@ -131,6 +151,7 @@ impl Skins {
             };
             self.shown.push(Shown {
                 model,
+                face,
                 faces: bind(&self.faces),
                 shadow: bind(&self.shadow),
             });
@@ -145,9 +166,10 @@ impl Skins {
         pass.set_bind_group(0, frame, &[]);
         for shown in &self.shown {
             pass.set_bind_group(1, &shown.faces, &[]);
-            for piece in &self.loaded[shown.model].pieces {
+            let pieces = self.loaded[shown.model].pieces.iter();
+            for (piece, shaped) in pieces.zip(&shown.face.pieces) {
                 pass.set_bind_group(2, &piece.picture, &[]);
-                piece.draw(pass);
+                piece.draw(pass, shaped.as_ref());
             }
         }
     }
@@ -160,8 +182,9 @@ impl Skins {
         pass.set_bind_group(0, &self.shadow_frame, &[]);
         for shown in &self.shown {
             pass.set_bind_group(1, &shown.shadow, &[]);
-            for piece in &self.loaded[shown.model].pieces {
-                piece.draw(pass);
+            let pieces = self.loaded[shown.model].pieces.iter();
+            for (piece, shaped) in pieces.zip(&shown.face.pieces) {
+                piece.draw(pass, shaped.as_ref());
             }
         }
     }
@@ -221,13 +244,39 @@ impl Skins {
             look: buffer(cx, "motion-skin", &bytes(&look), vertex),
             count: piece.indices.len() as u32,
             picture,
+            plain: if piece.morphs.is_empty() {
+                Vec::new()
+            } else {
+                vertices
+            },
         }
     }
 }
 
+impl Loaded {
+    /// The vertices of each piece that shapes as strong as `weights` change.
+    fn shaped(&self, cx: &EffectContext<'_>, weights: &[f32]) -> Vec<Option<wgpu::Buffer>> {
+        let pieces = self.model.pieces.iter().zip(&self.pieces);
+        let shaped = pieces.map(|(piece, loaded)| {
+            let shaped = piece.shaped(weights)?;
+            let mut vertices = loaded.plain.clone();
+            let all = vertices.as_chunks_mut::<VERTEX_BYTES>().0;
+            for (vertex, shaped) in all.iter_mut().zip(shaped) {
+                let numbers = shaped.iter().flat_map(|v| v.to_array());
+                for (into, number) in vertex.as_chunks_mut::<4>().0.iter_mut().zip(numbers) {
+                    *into = number.to_le_bytes();
+                }
+            }
+            let usage = wgpu::BufferUsages::VERTEX;
+            Some(buffer(cx, "motion-face", &vertices, usage))
+        });
+        shaped.collect()
+    }
+}
+
 impl LoadedPiece {
-    fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
-        pass.set_vertex_buffer(0, self.vertices.slice(..));
+    fn draw(&self, pass: &mut wgpu::RenderPass<'_>, shaped: Option<&wgpu::Buffer>) {
+        pass.set_vertex_buffer(0, shaped.unwrap_or(&self.vertices).slice(..));
         pass.set_vertex_buffer(1, self.look.slice(..));
         pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
         pass.draw_indexed(0..self.count, 0, 0..1);

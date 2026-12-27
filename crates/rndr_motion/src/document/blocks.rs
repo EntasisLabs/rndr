@@ -5,6 +5,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use super::face::Pace;
 use super::*;
 use crate::clip::thin;
 
@@ -68,6 +69,14 @@ struct Reel {
     seamless: bool,
 }
 
+/// What an animation has a say in. Two blocks only get in each other's way when
+/// they share something.
+#[derive(Clone, Copy)]
+struct Says {
+    bones: bool,
+    face: bool,
+}
+
 /// By which of [`Document::clips`] they are.
 type Reels = HashMap<usize, Reel>;
 
@@ -127,13 +136,49 @@ impl Character {
         })
     }
 
-    /// Put them in order, and end what is still going on when the next one ends.
+    /// What each of its animations has a say in.
+    fn says(&self) -> Vec<Says> {
+        let says = |(_, clip, from): (&str, &Clip, Option<&Motions>)| {
+            let face = clip.has_face(&self.model.morphs);
+            let fits = |from: &Motions| from.fit(&self.model).is_some();
+            let bones = !face || !clip.moves.is_empty() && from.is_none_or(fits);
+            Says { bones, face }
+        };
+        self.clips().map(says).collect()
+    }
+
+    fn blocks_that(&self, say: impl Fn(Says) -> bool) -> Vec<Block> {
+        let says = self.says();
+        let blocks = self.blocks.iter().copied();
+        blocks.filter(|b| say(says[b.clip])).collect()
+    }
+
+    /// The blocks that move bones.
+    fn bodies(&self) -> Vec<Block> {
+        self.blocks_that(|says| says.bones)
+    }
+
+    /// The blocks that move the face.
+    pub(super) fn faces(&self) -> Vec<Block> {
+        self.blocks_that(|says| says.face)
+    }
+
+    /// Put them in order, and end what is still going on when the next one ends. What
+    /// moves the bones goes on when the next one only moves the face.
     pub(super) fn arrange(&mut self) {
+        let says = self.says();
         self.blocks.sort_by_key(|b| (b.frame, b.id.0));
-        let mut end = u32::MAX;
+        let (mut bones, mut face) = (u32::MAX, u32::MAX);
         for block in self.blocks.iter_mut().rev() {
+            let says = says[block.clip];
+            let end = if says.bones { bones } else { face };
             block.frames = block.end().min(end) - block.frame;
-            end = block.end();
+            if says.bones {
+                bones = bones.min(block.end());
+            }
+            if says.face {
+                face = face.min(block.end());
+            }
         }
     }
 
@@ -163,12 +208,19 @@ impl Document {
 
     /// How many frames an animation that takes `seconds` has.
     pub fn frames_in(&self, seconds: f32) -> u32 {
-        (seconds * self.fps as f32).round().max(1.0) as u32
+        frames_in(seconds, self.fps)
     }
 
     /// How many frames it takes to get from one pose to another.
     fn blend(&self) -> u32 {
         (BLEND * self.fps as f32).ceil() as u32
+    }
+
+    fn pace(&self) -> Pace {
+        Pace {
+            fps: self.fps,
+            blend: self.blend(),
+        }
     }
 
     pub(super) fn perform(
@@ -198,17 +250,29 @@ impl Document {
         let blend = self.blend();
         let mut blocks = character.blocks.clone();
         // It is in place of what it covers.
-        blocks.retain(|b| b.frame < frame || b.end() > block.end());
-        if let Some(last) = blocks.iter_mut().rfind(|b| b.frame < frame) {
+        let says = character.says();
+        let new = says[clip];
+        let shares = |b: &Block| match says[b.clip].bones {
+            true => new.bones,
+            false => new.face,
+        };
+        blocks.retain(|b| b.frame < frame || b.end() > block.end() || !shares(b));
+        let last = blocks.iter_mut().rfind(|b| b.frame < frame && shares(b));
+        if let Some(last) = last {
             if last.end() > frame {
                 last.frames = last.frames.min(frame + blend - last.frame);
             } else if frame - last.end() < blend {
                 // Right after another, they need some time for one to turn into the
                 // other, unless they fit as they are.
-                let reels = self.reels(&character, [&*last, &block])?;
-                let [ends, starts] = [&reels[&last.clip], &reels[&clip]];
-                let ends = ends.at(last.skip + last.frames, true);
-                let fits = character.is_near(&ends, &starts.poses[0], false);
+                let fits = if new.bones && says[last.clip].bones {
+                    let reels = self.reels(&character, [&*last, &block])?;
+                    let [ends, starts] = [&reels[&last.clip], &reels[&clip]];
+                    let ends = ends.at(last.skip + last.frames, true);
+                    character.is_near(&ends, &starts.poses[0], false)
+                } else {
+                    let reels = character.face_reels([&*last, &block], self.fps)?;
+                    character.is_face_near(&reels, last, &block)
+                };
                 let overlap = if fits { 0 } else { blend.min(last.frames - 1) };
                 block.frame = last.end() - overlap;
             }
@@ -245,16 +309,38 @@ impl Document {
         next.blocks = blocks;
         next.check_blocks()?;
         next.arrange();
+        self.set_face_blocks(at, &mut next)?;
+        let (was, now) = (self.characters[at].bodies(), next.bodies());
+        if was == now {
+            self.characters[at] = next;
+            return Ok(());
+        }
         // It takes a while to get the poses, and the same ones do for both.
-        let blocks = self.characters[at].blocks.iter().chain(&next.blocks);
+        let blocks = was.iter().chain(&now);
         let reels = self.reels(&next, blocks)?;
         let touches = self.touches(at, &reels)?;
         // The turns of an animation are all there is to its limbs.
-        let first = next.blocks.first().map_or(0, |b| b.frame);
+        let first = now.first().map_or(0, |b| b.frame);
         self.let_go_all(&next, first.min(self.last_frame))?;
         self.strip(at);
         self.characters[at] = next;
         self.bake(at, &reels, &touches)
+    }
+
+    /// Make the keys for the face of `next`, which is the character that is `at` with
+    /// other blocks.
+    fn set_face_blocks(&self, at: usize, next: &mut Character) -> Result<(), EditError> {
+        let last = &self.characters[at];
+        let (was, now) = (last.faces(), next.faces());
+        if was != now {
+            let reels = next.face_reels(was.iter().chain(&now), self.fps)?;
+            let touches = last.face_touches(&reels, self.pace());
+            let mut face = last.clone();
+            face.strip_face();
+            next.morphs = face.morphs;
+            next.bake_face(&reels, &touches, self.pace());
+        }
+        Ok(())
     }
 
     /// Let go of the feet of a character.
@@ -275,9 +361,13 @@ impl Document {
     pub(super) fn strip_all(&mut self, fps: u32) -> Result<Touches, EditError> {
         let mut touches = Vec::new();
         for at in 0..self.characters.len() {
-            let reels = self.reels(&self.characters[at], &self.characters[at].blocks)?;
-            touches.push(self.touches(at, &reels)?);
+            let character = &self.characters[at];
+            let reels = self.reels(character, &character.bodies())?;
+            let faces = character.face_reels(&character.faces(), self.fps)?;
+            let face = character.face_touches(&faces, self.pace());
+            touches.push((self.touches(at, &reels)?, face));
             self.strip(at);
+            self.characters[at].strip_face();
             let was = self.fps;
             let long: Vec<f32> = self.characters[at]
                 .clips()
@@ -305,8 +395,12 @@ impl Document {
     }
 
     pub(super) fn bake_all(&mut self, touches: &Touches) -> Result<(), EditError> {
-        for (at, touches) in touches.0.iter().enumerate() {
-            let reels = self.reels(&self.characters[at], &self.characters[at].blocks)?;
+        let pace = self.pace();
+        for (at, (touches, face)) in touches.0.iter().enumerate() {
+            let character = &mut self.characters[at];
+            let faces = character.face_reels(&character.faces(), pace.fps)?;
+            character.bake_face(&faces, face, pace);
+            let reels = self.reels(&self.characters[at], &self.characters[at].bodies())?;
             self.bake(at, &reels, touches)?;
         }
         Ok(())
@@ -315,6 +409,7 @@ impl Document {
     /// Take away every key in a block.
     fn strip(&mut self, at: usize) {
         let character = self.characters[at].clone();
+        let blocks = character.bodies();
         for bone in 0..character.bones.len() {
             if !character.holds(self, bone) {
                 continue;
@@ -322,7 +417,7 @@ impl Document {
             let id = character.bones[bone];
             for object in self.objects.iter_mut().filter(|o| o.id == id) {
                 for property in Property::ALL {
-                    for block in &character.blocks {
+                    for block in &blocks {
                         let track = object.track_mut(property);
                         track.replace(block.frame, block.end(), []);
                     }
@@ -335,7 +430,8 @@ impl Document {
     fn touches(&self, at: usize, reels: &Reels) -> Result<HashMap<BlockId, Touch>, EditError> {
         let character = &self.characters[at];
         let mut touches = HashMap::new();
-        if character.blocks.is_empty() {
+        let blocks = character.bodies();
+        if blocks.is_empty() {
             return Ok(touches);
         }
         let mut plain = self.clone();
@@ -353,7 +449,7 @@ impl Document {
         if character.bones.iter().all(same) {
             return Ok(touches);
         }
-        for block in &character.blocks {
+        for block in &blocks {
             let change = |frame: u32| {
                 let [now, was] = [self, &plain].map(|d| d.held(character, frame));
                 let limbs = now.iter().zip(&was).enumerate();
@@ -421,7 +517,7 @@ impl Document {
     ) -> Result<(), EditError> {
         let character = self.characters[at].clone();
         let mut run: Option<Run> = None;
-        for block in &character.blocks {
+        for block in &character.bodies() {
             if let Some(done) = run.take_if(|run| run.end() < block.frame) {
                 self.write(&character, done)?;
             }
@@ -701,7 +797,7 @@ impl Document {
 }
 
 /// For each character, what was done by hand to its blocks.
-pub(super) struct Touches(Vec<HashMap<BlockId, Touch>>);
+pub(super) struct Touches(Vec<(HashMap<BlockId, Touch>, face::Touches)>);
 
 impl Reel {
     /// The pose on a frame, which can be after it has started over. With `last`,
@@ -741,7 +837,12 @@ impl Touch {
     }
 }
 
+/// How many frames an animation that takes `seconds` has.
+pub(super) fn frames_in(seconds: f32, fps: u32) -> u32 {
+    (seconds * fps as f32).round().max(1.0) as u32
+}
+
 /// Slow at both ends.
-fn smooth(along: f32) -> f32 {
+pub(super) fn smooth(along: f32) -> f32 {
     along * along * (3.0 - 2.0 * along)
 }

@@ -19,7 +19,7 @@ viewport = ["dep:rndr_render"]
 base64 = "0.22"
 glam = { version = "0.30", default-features = false, features = ["std", "serde"] }
 # Reads models. Decoding their pictures is up to the viewport.
-gltf = { version = "1.4", default-features = false, features = ["utils", "names"] }
+gltf = { version = "1.4", default-features = false, features = ["utils", "names", "extras"] }
 rndr_core = { workspace = true }
 rndr_paint = { workspace = true }
 serde = { version = "1", features = ["derive"] }

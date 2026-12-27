@@ -20,6 +20,7 @@ use crate::track::{Ease, Key, Track, TrackEdit};
 pub const DRAWING_SIZE: f32 = 400.0;
 
 mod blocks;
+mod face;
 
 pub use blocks::{Block, BlockId};
 
@@ -67,6 +68,9 @@ struct Character {
     /// In the order they start.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     blocks: Vec<Block>,
+    /// How strong each shape of the model is.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    morphs: Vec<Track>,
 }
 
 /// Animations from another file.
@@ -717,7 +721,7 @@ pub enum Edit {
         at: Vec3,
     },
     /// Give a model the animations of another file, after those it has. They have
-    /// to be for bones with the same names.
+    /// to be for bones with the same names, or for shapes with the same names.
     Borrow {
         /// Any bone of the model.
         id: ObjectId,
@@ -829,7 +833,7 @@ pub enum Edit {
     /// Put a key on `frame` with the value the property has there.
     AddKey(ObjectId, Property, u32),
     /// [`Self::AddKey`] for every property of an object, and of everything
-    /// attached to it.
+    /// attached to it. The first bone of a model takes its face along.
     AddKeys(ObjectId, u32),
     /// Take the key on a frame out.
     RemoveKey(ObjectId, Property, u32),
@@ -880,6 +884,16 @@ pub enum Edit {
     SetFps(u32),
     /// Change the width and height of the video.
     SetSize([u32; 2]),
+    /// Change how strong a shape of a model's face is. The first number of the value
+    /// goes from 0 to 1, and the others are 0.
+    Morph {
+        /// Any bone of the model.
+        id: ObjectId,
+        /// Which of [`Document::morphs`].
+        shape: usize,
+        /// The change to its track.
+        edit: TrackEdit,
+    },
 }
 
 /// Why a change was refused. The document is as it was.
@@ -926,6 +940,10 @@ pub enum EditError {
     KeysMeet,
     /// The video would be too small or too large, or a side is odd.
     Size,
+    /// There is no such shape of a face.
+    NoMorph,
+    /// A shape of a face would be stronger than it can be, or less than nothing.
+    Morph,
 }
 
 impl std::fmt::Display for EditError {
@@ -954,6 +972,8 @@ impl std::fmt::Display for EditError {
             Self::Fps => "The frame rate is a whole number from 1 to 240",
             Self::KeysMeet => "Some keys are too close together for that frame rate",
             Self::Size => "Width and height are even numbers from 16 to 4096",
+            Self::NoMorph => "That character's face has no such shape",
+            Self::Morph => "A shape of a face goes from 0 to 1",
         })
     }
 }
@@ -1142,12 +1162,12 @@ impl Document {
                 let placed = |o| self.place(o, frame, &places).cube;
                 self.objects.iter().map(placed).collect()
             },
-            skins: self.skins(),
+            skins: self.skins(frame),
             floor: Floor::Grid,
         }
     }
 
-    fn skins(&self) -> Vec<Skin> {
+    fn skins(&self, frame: f32) -> Vec<Skin> {
         if self.characters.is_empty() {
             return Vec::new();
         }
@@ -1158,6 +1178,7 @@ impl Document {
             Some(Skin {
                 model: Arc::clone(&character.model),
                 bones: bones.collect::<Option<_>>()?,
+                morphs: character.morphs.iter().map(|t| t.at(frame).x).collect(),
             })
         };
         self.characters.iter().filter_map(skin).collect()
@@ -1215,6 +1236,11 @@ impl Document {
         }
         let mut bones = HashSet::new();
         let mut blocks = HashSet::new();
+        for character in &mut document.characters {
+            if !character.check_face() {
+                return Err("a character in it has a face that doesn't fit".into());
+            }
+        }
         for character in &document.characters {
             let bone = |id: &ObjectId| {
                 let object = document.object(*id);
@@ -1279,7 +1305,9 @@ impl Document {
                 let mut all = self.characters.iter_mut();
                 let character = all.find(|c| c.bones.contains(&id));
                 let character = character.ok_or(EditError::NoObject)?;
-                motions.fit(&character.model).ok_or(EditError::OtherBones)?;
+                if motions.fit(&character.model).is_none() && !character.has_face_for(&motions) {
+                    return Err(EditError::OtherBones);
+                }
                 let has = character.borrowed.iter().any(|b| b.motions == motions);
                 if !has {
                     character.borrowed.push(Borrowed { name, motions });
@@ -1367,6 +1395,12 @@ impl Document {
                 for object in self.objects.iter_mut().filter(|o| group.contains(&o.id)) {
                     for property in Property::ALL {
                         let track = object.track_mut(property);
+                        track.set_key(frame, track.at(frame as f32));
+                    }
+                }
+                let whole = |c: &&mut Character| c.bones.first().is_some_and(|b| group.contains(b));
+                for character in self.characters.iter_mut().filter(whole) {
+                    for track in &mut character.morphs {
                         track.set_key(frame, track.at(frame as f32));
                     }
                 }
@@ -1474,6 +1508,7 @@ impl Document {
                 self.size = size;
             }
             Edit::EraseAll(id) => self.find(id)?.drawings.clear(),
+            Edit::Morph { id, shape, edit } => self.edit_morph(id, shape, edit)?,
         }
         Ok(())
     }
@@ -1500,6 +1535,7 @@ impl Document {
             bones: ids.clone(),
             borrowed: Vec::new(),
             blocks: Vec::new(),
+            morphs: model.morphs.iter().map(|m| face::still(m.rest)).collect(),
         });
 
         // Knees bend forward and elbows back. Arms start above where the legs do.
@@ -1984,6 +2020,9 @@ impl Document {
             for part in CameraPart::ALL {
                 retime(camera.track_mut(part), false)?;
             }
+        }
+        for track in self.characters.iter_mut().flat_map(|c| &mut c.morphs) {
+            retime(track, true)?;
         }
         self.objects = objects;
         self.camera = camera;

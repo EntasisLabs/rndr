@@ -22,6 +22,7 @@ pub(crate) enum Element<Action> {
     TextField(TextField<Action>),
     Checkbox(Checkbox<Action>),
     Canvas(Canvas<Action>),
+    Slider(Slider<Action>),
 }
 
 impl<Action> Element<Action> {
@@ -347,6 +348,68 @@ impl<Action> Checkbox<Action> {
 impl<Action> IntoView<Action> for Checkbox<Action> {
     fn into_view(self) -> View<Action> {
         View::new(Element::Checkbox(self))
+    }
+}
+
+/// A number between two others, set by dragging. The label is what a screen reader
+/// calls it, and doesn't show.
+#[derive(Clone)]
+pub struct Slider<Action> {
+    pub(crate) label: String,
+    pub(crate) value: f32,
+    pub(crate) min: f32,
+    pub(crate) max: f32,
+    pub(crate) enabled: bool,
+    pub(crate) on_change: Option<Send<f32, Action>>,
+    pub(crate) on_release: Option<Action>,
+}
+impl<Action> Slider<Action> {
+    /// A slider from 0 to 1, at 0.
+    pub fn new(label: impl IntoText) -> Self {
+        Self {
+            label: label.into_text(),
+            value: 0.0,
+            min: 0.0,
+            max: 1.0,
+            enabled: true,
+            on_change: None,
+            on_release: None,
+        }
+    }
+    /// The number the app has accepted.
+    pub fn value(mut self, value: f32) -> Self {
+        self.value = value;
+        self
+    }
+    /// The number at the left end.
+    pub fn min(mut self, min: f32) -> Self {
+        self.min = min;
+        self
+    }
+    /// The number at the right end.
+    pub fn max(mut self, max: f32) -> Self {
+        self.max = max;
+        self
+    }
+    /// A disabled slider can't be focused or changed.
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+    /// Sent with the number the user asked for, again and again in a drag.
+    pub fn on_change(mut self, send: impl Fn(f32) -> Action + 'static) -> Self {
+        self.on_change = Some(Rc::new(send));
+        self
+    }
+    /// Sent when a drag that changed it ends, or right after a key did.
+    pub fn on_release(mut self, action: Action) -> Self {
+        self.on_release = Some(action);
+        self
+    }
+}
+impl<Action> IntoView<Action> for Slider<Action> {
+    fn into_view(self) -> View<Action> {
+        View::new(Element::Slider(self))
     }
 }
 

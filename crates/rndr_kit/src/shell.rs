@@ -18,7 +18,7 @@ usage: APP [--tree] [--script FILE|-] [--snap FILE.png]
                      press PATH         click a button or checkbox
                      type PATH TEXT     focus a field and type
                      key COMBO          enter, escape, tab, shift+tab, left, ctrl+a, ...
-                     drag PATH X,Y ...  drag on a canvas, in points from its top left
+                     drag PATH X,Y ...  drag on a canvas or slider, in points from its top left
                      wait MS            let time pass
                      tree               print what is on screen
                      expect PATH [TEXT] fail unless PATH is there and shows TEXT

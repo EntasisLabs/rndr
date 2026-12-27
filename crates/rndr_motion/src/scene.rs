@@ -42,6 +42,9 @@ pub struct Skin {
     /// The index in [`Scene3d::cubes`] of each of its bones. One that is
     /// missing leaves the model out.
     pub bones: Vec<usize>,
+    /// How strong each shape of the model is, as [`Document::morphs`](crate::Document::morphs)
+    /// lists them, from 0 to 1. One that is missing is 0.
+    pub morphs: Vec<f32>,
 }
 
 impl Skin {
@@ -74,7 +77,7 @@ impl Scene3d {
         let (origin, direction) = self.camera.ray(point, aspect);
         let skins = self.skins.iter().filter_map(|skin| {
             let boxes = skin.boxes(&self.cubes)?;
-            let (bone, distance) = skin.model.hit(&boxes, origin, direction)?;
+            let (bone, distance) = skin.model.hit((&boxes, &skin.morphs), origin, direction)?;
             Some(Hit {
                 cube: skin.bones[bone],
                 face: Face::Front,
