@@ -16,6 +16,8 @@
 //! bones an object, so it is posed and animated as a figure is, and its skin
 //! bends with them. [`Edit::Perform`] makes keys of an animation that is in the
 //! file, or in another one read as [`Motions`].
+//! Each is a [`Block`] on the timeline, and where two overlap, one turns into the
+//! other.
 //!
 //! [`Document::scene`] gives the scene at any frame. [`Gizmo`] is the maths of
 //! moving, turning and scaling with a pointer. None of it needs a GPU.
@@ -59,8 +61,8 @@ mod viewport;
 pub use borrow::Motions;
 pub use clip::Clip;
 pub use document::{
-    Camera, CameraPart, Document, Drawing, Edit, EditError, Ink, Object, ObjectId, Placed,
-    Property, Rub, DRAWING_SIZE,
+    Block, BlockId, Camera, CameraPart, Document, Drawing, Edit, EditError, Ink, Object, ObjectId,
+    Placed, Property, Rub, DRAWING_SIZE,
 };
 pub use gizmo::{Gizmo, Grab, Tool, View};
 pub use glam;

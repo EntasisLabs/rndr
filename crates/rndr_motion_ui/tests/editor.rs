@@ -11,7 +11,7 @@ mod person;
 type Ui = Harness<Editor>;
 
 /// The viewport's size in this window.
-const VIEWPORT: [f32; 2] = [788.0, 572.0];
+const VIEWPORT: [f32; 2] = [788.0, 546.0];
 
 fn open(editor: Editor) -> Ui {
     let mut ui = Harness::build(editor, (1240.0, 780.0), |_| {});
@@ -265,7 +265,7 @@ fn the_pen_has_a_colour_and_a_width_and_the_eraser_takes_strokes() {
     // Quickly down the middle, over both.
     let before = ui.screen().document().clone();
     ui.key("e").unwrap();
-    let down = [[at[0], at[1] - 26.0], [at[0], at[1] + 26.0]];
+    let down = [[at[0], at[1] - 24.0], [at[0], at[1] + 24.0]];
     ui.drag("middle/viewport", &down).unwrap();
     assert!(object(&mut ui, 0).drawings.is_empty());
     ui.key("ctrl+z").unwrap();
@@ -880,4 +880,64 @@ fn an_animation_in_a_models_file_is_added_at_the_playhead() {
         .unwrap();
     ui.run(&format!("expect {clips}/clip/{count}/name Hello"))
         .unwrap();
+}
+
+#[test]
+fn animations_are_moved_trimmed_and_blended_in_the_timeline() {
+    let folder = std::env::temp_dir().join(format!("rndr-motion-block-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("Ann.glb");
+    std::fs::write(&path, person::glb()).unwrap();
+    let mut editor = Editor::default();
+    editor.import(&path);
+    std::fs::remove_dir_all(&folder).unwrap();
+    let mut ui = open(editor);
+    let id = ui.screen().document().objects()[1].id();
+    let blocks = |ui: &mut Ui| -> Vec<(u32, u32, u32)> {
+        let blocks = ui.screen().document().blocks(id).iter();
+        blocks.map(|b| (b.frame, b.end(), b.skip)).collect()
+    };
+    let once = "middle/inspector/clips/clip/0/add/once";
+    ui.press(once).unwrap();
+    assert_eq!(blocks(&mut ui), [(0, 30, 0)]);
+    let plain = ui.screen().document().clone();
+
+    // Their row is under those of the keys.
+    let drag = |ui: &mut Ui, from: f32, to: f32| {
+        ui.drag("timeline", &[at_point(from, 3.0), at_point(to, 3.0)])
+            .unwrap();
+    };
+    drag(&mut ui, 15.0, 55.0);
+    assert_eq!(blocks(&mut ui), [(40, 70, 0)]);
+    drag(&mut ui, 70.0, 100.0);
+    assert_eq!(blocks(&mut ui), [(40, 100, 0)], "it goes round twice");
+    drag(&mut ui, 40.0, 50.0);
+    assert_eq!(blocks(&mut ui), [(50, 100, 10)]);
+    drag(&mut ui, 50.0, 0.0);
+    assert_eq!(blocks(&mut ui), [(40, 100, 0)], "there is no more of it");
+
+    // Another one at the start, pulled over it.
+    ui.press(once).unwrap();
+    assert_eq!(blocks(&mut ui), [(0, 30, 0), (40, 100, 0)]);
+    drag(&mut ui, 15.0, 35.0);
+    assert_eq!(blocks(&mut ui), [(20, 50, 0), (40, 100, 0)]);
+    ui.press("toolbar/undo").unwrap();
+    assert_eq!(blocks(&mut ui), [(0, 30, 0), (40, 100, 0)], "one step");
+
+    // Delete takes the one that was clicked, and not the character.
+    ui.drag("timeline", &[at_point(80.0, 3.0)]).unwrap();
+    ui.key("delete").unwrap();
+    assert_eq!(blocks(&mut ui), [(0, 30, 0)]);
+    let bones = |document: &rndr_motion::Document| -> Vec<_> {
+        let bones = document.objects().iter();
+        bones
+            .map(|o| Property::ALL.map(|p| o.track(p).clone()))
+            .collect()
+    };
+    assert_eq!(bones(ui.screen().document()), bones(&plain));
+    ui.drag("timeline", &[at_point(10.0, 3.0)]).unwrap();
+    ui.press("transport/block").unwrap();
+    assert!(blocks(&mut ui).is_empty());
+    ui.run("gone transport/block").unwrap();
+    assert!(ui.screen().document().object(id).is_some());
 }

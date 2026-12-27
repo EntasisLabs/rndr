@@ -8,16 +8,16 @@ use rndr_core::{Color, NopWake, Wake};
 use rndr_kit::{PointerButton, PointerEvent, PointerKind};
 use rndr_motion::glam::Vec3;
 use rndr_motion::{
-    CameraPart, Document, Edit, EditError, Face, Gizmo, Grab, Ink, Light, Model, Motions, Object,
-    ObjectId, OrbitCamera, Placed, Project, Property, Rub, Scene3d, Shape, SharedScene, Tool,
-    Track, TrackEdit, View,
+    Block, BlockId, CameraPart, Document, Edit, EditError, Face, Gizmo, Grab, Ink, Light, Model,
+    Motions, Object, ObjectId, OrbitCamera, Placed, Project, Property, Rub, Scene3d, Shape,
+    SharedScene, Tool, Track, TrackEdit, View,
 };
 
 use crate::export::{Export, Exported, Shot};
 use crate::figure;
 use crate::file;
 use crate::sun;
-use crate::timeline::{Row, Span, Timeline};
+use crate::timeline::{Hold, Row, Span, Strip, Timeline};
 
 /// Colours new objects take in turn.
 const COLORS: [&str; 6] = [
@@ -162,8 +162,11 @@ pub enum Act {
     },
     /// Change the point the selected object turns about.
     Joint(Vec3),
-    /// Delete the selected key, or else the selected object or camera.
+    /// Delete the selected key or animation, or else the selected object or
+    /// camera.
     Delete,
+    /// Take the selected animation off the timeline.
+    RemoveBlock,
     /// Stop the drag in progress and put things back.
     Cancel,
     /// Go back a step.
@@ -263,6 +266,12 @@ enum Drag {
         channel: Channel,
         from: u32,
     },
+    /// `block` is how it was, and the pointer went down at `from`.
+    Block {
+        block: Block,
+        hold: Hold,
+        from: f32,
+    },
 }
 
 /// The editor's screen.
@@ -272,6 +281,8 @@ pub struct Editor {
     pub(crate) path: Option<PathBuf>,
     pub(crate) selected: Option<Pick>,
     pub(crate) key: Option<(Channel, u32)>,
+    /// The animation on the timeline that is selected, which a key isn't then.
+    pub(crate) block: Option<BlockId>,
     /// The next object picked is what the selected one is attached to.
     pub(crate) attaching: bool,
     pub(crate) mode: Mode,
@@ -325,6 +336,7 @@ impl Editor {
             path,
             selected,
             key: None,
+            block: None,
             attaching: false,
             mode: Mode::Handles(Tool::Move),
             pen: read_color(PENS[0]).unwrap_or(Color::BLACK),
@@ -696,9 +708,17 @@ impl Editor {
                         frame,
                         repeat,
                     });
+                    self.key = None;
+                    let blocks = self.document().blocks(id).iter();
+                    self.block = blocks.map(|b| b.id).max_by_key(|id| id.0);
                 }
             }
             Act::Delete => self.delete(),
+            Act::RemoveBlock => {
+                if let Some(id) = self.block {
+                    self.edit(Edit::RemoveBlock(id));
+                }
+            }
             Act::Cancel => self.cancel_drag(),
             Act::Undo => {
                 // Undo in a drag gives the drag up.
@@ -810,6 +830,8 @@ impl Editor {
             self.selected = None;
         }
         self.attaching &= self.object().is_some();
+        let blocks = self.blocks().iter().map(|b| b.id);
+        self.block = self.block.filter(|id| blocks.clone().any(|b| b == *id));
         self.through &= self.document().camera().is_some();
         self.key = self.key.filter(|(channel, frame)| {
             *frame <= self.document().last_frame()
@@ -842,6 +864,7 @@ impl Editor {
         self.selected = pick;
         // Or Delete would take a key when the object was picked last.
         self.key = None;
+        self.block = None;
         self.hover = None;
     }
 
@@ -883,6 +906,26 @@ impl Editor {
             .into_iter()
             .map(|(name, long)| (name.to_owned(), long));
         clips.collect()
+    }
+
+    /// The animations on the timeline of the character that a selected bone is of.
+    pub(crate) fn blocks(&self) -> &[Block] {
+        let id = self.object().map(Object::id);
+        id.map_or(&[], |id| self.document().blocks(id))
+    }
+
+    pub(crate) fn strips(&self) -> Vec<Strip> {
+        let id = self.object().map(Object::id);
+        let clips = id.map_or(Vec::new(), |id| self.document().clips(id));
+        let strip = |block: &Block| {
+            let (name, seconds) = clips.get(block.clip)?;
+            Some(Strip {
+                block: *block,
+                name: (*name).to_owned(),
+                long: self.document().frames_in(*seconds),
+            })
+        };
+        self.blocks().iter().filter_map(strip).collect()
     }
 
     /// Whether the first bone of a character is selected, which stands for all of
@@ -1054,6 +1097,9 @@ impl Editor {
     }
 
     fn delete(&mut self) {
+        if let (None, Some(id)) = (self.key, self.block) {
+            return self.edit(Edit::RemoveBlock(id));
+        }
         let edit = match (self.key, self.selected) {
             (Some((channel, frame)), _) => self.track_edit(channel, TrackEdit::RemoveKey(frame)),
             (None, Some(Pick::Object(id))) => Some(Edit::Remove(id)),
@@ -1586,11 +1632,20 @@ impl Editor {
                     self.drag = Some(Drag::Slide(event.at[0]));
                 } else if let Some((channel, from)) = timeline.key_at(&self.rows(), event.at) {
                     self.key = Some((channel, from));
+                    self.block = None;
                     self.go_to(from);
                     self.project.begin();
                     self.drag = Some(Drag::Key { channel, from });
+                } else if let Some((block, hold)) = timeline.block_at(self.blocks(), event.at) {
+                    self.pause();
+                    self.key = None;
+                    self.block = Some(block.id);
+                    self.project.begin();
+                    let from = event.at[0];
+                    self.drag = Some(Drag::Block { block, hold, from });
                 } else {
                     self.key = None;
+                    self.block = None;
                     // The names are left of the first frame that shows.
                     let first = self.span().from.ceil() as u32;
                     self.go_to(timeline.frame_at(event.at[0]).max(first));
@@ -1608,6 +1663,11 @@ impl Editor {
                         self.go_to(to);
                         self.follow();
                     }
+                    Some(Drag::Block { block, hold, from }) => {
+                        let by = timeline.frames(event.at[0] - from);
+                        let last = self.document().last_frame();
+                        self.preview(Edit::SetBlock(hold.drag(block, by, last)));
+                    }
                     Some(Drag::Key { channel, from }) => {
                         let edit = TrackEdit::MoveKey { from, to };
                         if let Some(edit) = self.track_edit(channel, edit) {
@@ -1620,7 +1680,17 @@ impl Editor {
                     _ => {}
                 }
             }
-            PointerKind::Release => self.finish_drag(),
+            PointerKind::Release => {
+                let block = match self.drag {
+                    Some(Drag::Block { block, .. }) => Some(block.id),
+                    _ => None,
+                };
+                self.finish_drag();
+                let block = self.blocks().iter().find(|b| Some(b.id) == block);
+                if block.is_some_and(|b| b.end() > self.document().last_frame()) {
+                    self.status = "It goes on after the video ends".into();
+                }
+            }
             PointerKind::Scroll([x, y]) if x.abs() > y.abs() => self.slide(timeline.frames(x)),
             PointerKind::Scroll([_, y]) => {
                 let at = timeline.frame_at(event.at[0]) as f32;

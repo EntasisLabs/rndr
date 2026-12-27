@@ -432,7 +432,7 @@ impl Editor {
             },
             note: if !self.clips().is_empty() {
                 Text(
-                    "Starts at the playhead. Repeat goes on to the end.",
+                    "Starts at the playhead. In the timeline, drag it to move it, an end to trim or repeat it, and over another to blend them.",
                     role = Caption,
                 )
             },
@@ -701,6 +701,9 @@ impl Editor {
             ease: if let Some(ease) = ease {
                 Button("Ease: {ease}", variant = Quiet, on_press = NextEase)
             },
+            block: if self.block.is_some() {
+                Button("Remove animation", variant = Quiet, on_press = RemoveBlock)
+            },
             time: Text(
                 "Frame {self.on_frame()} of {document.last_frame()}  ·  {seconds:.2}s",
                 role = Caption,
@@ -736,6 +739,8 @@ impl Editor {
             frame: self.frame,
             rows: self.rows(),
             key: self.key,
+            strips: self.strips(),
+            block: self.block,
         };
         Canvas(
             "Timeline",

@@ -1,8 +1,8 @@
-//! The timeline: a ruler, a playhead and a row of keys for each
-//! thing that can be animated.
+//! The timeline: a ruler, a playhead, a row of keys for each thing that can be
+//! animated, and one for the animations of a character.
 
 use rndr_core::{Color, Rect, TextStyle, World};
-use rndr_motion::{CameraPart, Key, Property};
+use rndr_motion::{Block, BlockId, CameraPart, Key, Property};
 use rndr_paint::{Canvas, Cap, FillRule, Path, Stroke, TextSource};
 use rndr_ui::{Token, UiTheme};
 
@@ -18,8 +18,13 @@ const KEY: f32 = 5.5;
 /// How near the pointer has to be to a key.
 const REACH: f32 = 9.0;
 
-/// The height it needs for an object, which has the most rows.
-pub const HEIGHT: f32 = RULER + ROW * Property::ALL.len() as f32 + 8.0;
+/// How near the pointer has to be to an end of an animation.
+const END: f32 = 7.0;
+/// The row of the animations, under the most rows of keys there are.
+const BLOCKS: usize = Property::ALL.len();
+
+/// The height it needs for a character, which has the most rows.
+pub const HEIGHT: f32 = RULER + ROW * (BLOCKS + 1) as f32 + 8.0;
 
 /// The fewest frames it zooms in to.
 const CLOSEST: f32 = 10.0;
@@ -83,6 +88,59 @@ pub struct Shown {
     pub frame: f32,
     pub rows: Vec<Row>,
     pub key: Option<(Channel, u32)>,
+    pub strips: Vec<Strip>,
+    pub block: Option<BlockId>,
+}
+
+/// An animation on the timeline.
+pub struct Strip {
+    pub block: Block,
+    pub name: String,
+    /// How many frames it takes before it starts over.
+    pub long: u32,
+}
+
+/// What a drag on an animation does.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Hold {
+    Start,
+    Middle,
+    End,
+}
+
+impl Hold {
+    /// `block` after a drag of `by` frames. It doesn't go past `last`, unless it
+    /// was there already.
+    pub fn drag(self, block: Block, by: f32, last: u32) -> Block {
+        let by = by.round() as i64;
+        let [frame, frames, skip] = [block.frame, block.frames, block.skip].map(i64::from);
+        let whole = |n: i64| u32::try_from(n).unwrap_or(0);
+        match self {
+            Self::Start => {
+                let by = by.max(-frame.min(skip)).min(frames - 1);
+                Block {
+                    frame: whole(frame + by),
+                    frames: whole(frames - by),
+                    skip: whole(skip + by),
+                    ..block
+                }
+            }
+            Self::Middle => {
+                let last = (i64::from(last) - 1).max(frame);
+                Block {
+                    frame: whole((frame + by).clamp(0, last)),
+                    ..block
+                }
+            }
+            Self::End => {
+                let last = i64::from(last).max(frame + frames);
+                Block {
+                    frames: whole((frames + by).clamp(1, last - frame)),
+                    ..block
+                }
+            }
+        }
+    }
 }
 
 pub struct Row {
@@ -132,6 +190,33 @@ impl Timeline {
         let keys = keys.filter(|frame| self.shows(*frame as f32));
         let near = keys.min_by(|a, b| off(*a).total_cmp(&off(*b)))?;
         (off(near) <= REACH).then_some((row.channel, near))
+    }
+
+    /// The animation under `at`, and what a drag there does. An end comes before
+    /// what it is on, and a later one is on top.
+    pub fn block_at(&self, blocks: &[Block], at: [f32; 2]) -> Option<(Block, Hold)> {
+        let off = (at[1] - Self::row(BLOCKS)).abs();
+        if off > ROW * 0.5 || at[0] < NAMES {
+            return None;
+        }
+        let spans = blocks.iter().rev().map(|block| {
+            let [from, to] = [block.frame, block.end()].map(|f| self.x(f as f32));
+            (block, from, to)
+        });
+        let mut nearest: Option<(Block, Hold, f32)> = None;
+        for (block, from, to) in spans.clone() {
+            // A short one can still be moved.
+            let reach = END.min((to - from) / 4.0);
+            for (hold, x) in [(Hold::Start, from), (Hold::End, to)] {
+                let off = (at[0] - x).abs();
+                if off <= reach && nearest.is_none_or(|(_, _, best)| off < best) {
+                    nearest = Some((*block, hold, off));
+                }
+            }
+        }
+        let mut under = spans.filter(|(_, from, to)| (*from..=*to).contains(&at[0]));
+        let end = nearest.map(|(block, hold, _)| (block, hold));
+        end.or_else(|| under.next().map(|(block, ..)| (*block, Hold::Middle)))
     }
 
     fn row(row: usize) -> f32 {
@@ -237,6 +322,8 @@ pub fn draw(world: &World, canvas: &mut Canvas, size: [f32; 2], shown: &Shown) {
         }
     }
 
+    strips(canvas, &line, shown, &color, &text);
+
     if shown.span != Span::all(shown.last) {
         // Which part of the whole this is.
         let along = |frame: f32| NAMES + frame / shown.last as f32 * line.width();
@@ -277,6 +364,68 @@ pub fn draw(world: &World, canvas: &mut Canvas, size: [f32; 2], shown: &Shown) {
     );
     let inset = label.len() as f32 * 3.4;
     text(canvas, label, x - inset, 6.0, color(Token::OnAccent));
+}
+
+/// The animations of a character. Where one turns into the next, a line goes up.
+fn strips(
+    canvas: &mut Canvas,
+    line: &Timeline,
+    shown: &Shown,
+    color: &impl Fn(Token) -> Color,
+    text: &impl Fn(&mut Canvas, String, f32, f32, Color),
+) {
+    if shown.strips.is_empty() {
+        return;
+    }
+    let y = Timeline::row(BLOCKS);
+    let (top, bottom) = (y - ROW * 0.5 + 2.0, y + ROW * 0.5 - 2.0);
+    let edge = line.size[0];
+    text(
+        canvas,
+        "Animations".into(),
+        14.0,
+        y - 7.0,
+        color(Token::Text),
+    );
+    let x = |frame: u32| line.x(frame as f32).clamp(NAMES, edge);
+    let mut before = 0;
+    for Strip { block, name, long } in &shown.strips {
+        let (from, to) = (x(block.frame), x(block.end()));
+        let mixed = x(before.max(block.frame));
+        before = block.end();
+        if to - from < 0.5 {
+            continue;
+        }
+        let selected = shown.block == Some(block.id);
+        let (fill, ink) = if selected {
+            (Token::Accent, Token::OnAccent)
+        } else {
+            (Token::ControlPressed, Token::Text)
+        };
+        let shape = Path::polygon(&[[from, bottom], [mixed, top], [to, top], [to, bottom]]);
+        canvas.fill(shape.clone(), color(fill), FillRule::NonZero);
+        canvas.stroke(shape, color(Token::StrongStroke), Stroke::solid(1.0));
+        // Where it starts over.
+        let first = (block.skip / long + 1) * long - block.skip;
+        for start in (first..block.frames).step_by(*long as usize) {
+            let at = line.x((block.frame + start) as f32);
+            if at > from && at < to {
+                rule(canvas, [at, bottom - 6.0], [at, bottom], color(ink), 1.0);
+            }
+        }
+        let fits = ((to - mixed - 12.0) / 7.0).max(0.0) as usize;
+        let name = if name.chars().count() > fits {
+            let short: String = name.chars().take(fits.saturating_sub(1)).collect();
+            if short.is_empty() {
+                short
+            } else {
+                short + "…"
+            }
+        } else {
+            name.clone()
+        };
+        text(canvas, name, mixed + 6.0, y - 7.0, color(ink));
+    }
 }
 
 fn rule(canvas: &mut Canvas, from: [f32; 2], to: [f32; 2], color: Color, width: f32) {

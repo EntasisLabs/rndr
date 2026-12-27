@@ -15,7 +15,7 @@
 //! | F | Looks at the selected object |
 //! | K | Adds a key for the object and its parts on this frame |
 //! | Left, Right | Steps a frame. Home goes to the start |
-//! | Delete | Deletes the selected key, or the object |
+//! | Delete | Deletes the selected key or animation, or the object |
 //! | Escape | Cancels a drag, or what was typed in a field |
 //! | Ctrl or Cmd with Z, Shift+Z, S | Undo, redo, save |
 //!
@@ -29,6 +29,9 @@
 //! **Import** adds a model from a `.glb` or `.fbx` file. Its bones are objects, so it is
 //! posed and animated as a figure is. The animations in the file are in the
 //! inspector, and adding one makes keys that can be changed like any others.
+//! It is a block in the timeline too. Drag that to move it, or an end of it to
+//! trim it or have it start over. Where two of them overlap, one turns into the
+//! other. What was posed by hand moves along.
 //! **From a file** gets more of them, made for a character whose bones have the
 //! same names.
 //!

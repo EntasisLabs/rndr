@@ -837,7 +837,9 @@ mod tests {
 
     use super::*;
     use crate::person;
-    use crate::{Document, Edit, EditError, ObjectId, OrbitCamera, Project, Property, Shape};
+    use crate::{
+        Block, Document, Edit, EditError, ObjectId, OrbitCamera, Project, Property, Shape,
+    };
 
     fn person() -> Project {
         let model = Arc::new(Model::read(person::glb()).unwrap());
@@ -1179,10 +1181,10 @@ mod tests {
         let low = joint_at(&project, "Ann", 0);
         perform(&mut project, 100, false).unwrap();
         assert_eq!(project.document().last_frame(), 130, "there is room for it");
-        assert!(joint_at(&project, "Ann", 94).distance(low) < 1e-3);
-        let up = joint_at(&project, "Ann", 100).y;
+        assert!(joint_at(&project, "Ann", 100).distance(low) < 1e-3);
+        let up = joint_at(&project, "Ann", 106).y;
         assert!((up - low.y - 0.3).abs() < 1e-3, "it stands on the floor");
-        let between = joint_at(&project, "Ann", 97).y;
+        let between = joint_at(&project, "Ann", 103).y;
         assert!(between > low.y + 0.05 && between < up - 0.05);
 
         let refused = |project: &mut Project, clip, frame| {
@@ -1432,5 +1434,238 @@ mod tests {
         assert_eq!(error, "it is damaged");
         let error = Model::read(person::fbx(false)).unwrap_err();
         assert!(error.contains("only has animations"), "{error}");
+    }
+
+    fn blocks(project: &Project) -> Vec<(u32, u32)> {
+        let blocks = project.document().blocks(ObjectId(1)).iter();
+        blocks.map(|b| (b.frame, b.end())).collect()
+    }
+
+    fn block(project: &Project, at: usize) -> Block {
+        project.document().blocks(ObjectId(1))[at]
+    }
+
+    /// The furthest any joint goes from one frame to the next.
+    fn fastest(project: &Project, last: u32) -> f32 {
+        let document = project.document();
+        let joints = |frame: u32| -> Vec<Vec3> {
+            let ids = document.objects().iter().map(|o| o.id());
+            ids.map(|id| document.placed(id, frame as f32).unwrap().joint)
+                .collect()
+        };
+        let mut most = 0.0f32;
+        for frame in 0..last {
+            let (from, to) = (joints(frame), joints(frame + 1));
+            let far = from.iter().zip(&to).map(|(a, b)| a.distance(*b));
+            most = far.fold(most, f32::max);
+        }
+        most
+    }
+
+    #[test]
+    fn animations_that_overlap_turn_into_each_other() {
+        let mut project = person();
+        let start = joint_at(&project, "Ann", 0);
+        perform(&mut project, 0, false).unwrap();
+        let alone = fastest(&project, 30);
+        // One right after another overlaps it a little, for the arm is down there
+        // and starts out.
+        perform(&mut project, 30, false).unwrap();
+        assert_eq!(blocks(&project), [(0, 30), (24, 54)]);
+        let ahead = |project: &Project, frame| joint_at(project, "Ann", frame).z - start.z;
+        assert!((ahead(&project, 24) - 0.8).abs() < 5e-3);
+        assert!((ahead(&project, 54) - 1.8).abs() < 5e-3);
+
+        // Over a longer time it is smoother.
+        let later = block(&project, 1);
+        project
+            .edit(Edit::SetBlock(Block { frame: 12, ..later }))
+            .unwrap();
+        assert_eq!(blocks(&project), [(0, 30), (12, 42)]);
+        assert!((ahead(&project, 42) - 1.4).abs() < 5e-3);
+        let both = fastest(&project, 42);
+        assert!(both < alone * 1.5, "{both} is a jump, next to {alone}");
+        let arm = |project: &Project, frame| {
+            let [from, to] = ["LeftArm", "LeftHand"].map(|n| joint_at(project, n, frame));
+            (to - from).angle_between(Vec3::X)
+        };
+        // Half way, one is at 0.98 and the other at 0.42.
+        assert!(
+            (arm(&project, 21) - 0.7).abs() < 0.02,
+            "{}",
+            arm(&project, 21)
+        );
+        assert!((arm(&project, 42) - 1.4).abs() < 0.02);
+
+        // One in the middle of another ends it, and one that covers another is in
+        // its place.
+        project.edit(Edit::RemoveBlock(later.id)).unwrap();
+        perform(&mut project, 10, false).unwrap();
+        assert_eq!(blocks(&project), [(0, 16), (10, 40)]);
+        perform(&mut project, 0, true).unwrap();
+        assert_eq!(blocks(&project), [(0, 120)]);
+        assert!((ahead(&project, 120) - 4.0).abs() < 5e-3);
+        // The arm goes 0.7 metres back each time, not all at once.
+        let back = fastest(&project, 120);
+        assert!(back < 0.2, "{back}");
+    }
+
+    #[test]
+    fn a_block_can_be_moved_trimmed_and_taken_out() {
+        let mut project = person();
+        pull(&mut project, "LeftHand", Vec3::new(-0.2, 0.3, 0.1));
+        let before = project.document().clone();
+        perform(&mut project, 20, false).unwrap();
+        let first = block(&project, 0);
+        let set = |project: &mut Project, block| project.edit(Edit::SetBlock(block));
+
+        // It starts over past its end, and part of its start can go.
+        let long = Block {
+            frame: 40,
+            frames: 50,
+            skip: 15,
+            ..first
+        };
+        set(&mut project, long).unwrap();
+        let far = |project: &Project, from, to| {
+            joint_at(project, "Ann", to).z - joint_at(project, "Ann", from).z
+        };
+        assert!(far(&project, 0, 40).abs() < 1e-3);
+        assert!((far(&project, 50, 90) - 4.0 / 3.0).abs() < 5e-3);
+
+        // Where it was before, nothing is left.
+        set(&mut project, first).unwrap();
+        let mut again = Project::new(before.clone());
+        perform(&mut again, 20, false).unwrap();
+        let same = |a: &Document, b: &Document, frame: u32| {
+            a.objects().iter().all(|object| {
+                let [a, b] = [a, b].map(|d| d.placed(object.id(), frame as f32).unwrap());
+                a.joint.distance(b.joint) < 5e-3
+            })
+        };
+        for frame in [0, 25, 40, 50, 70] {
+            assert!(same(project.document(), again.document(), frame), "{frame}");
+        }
+        project.edit(Edit::RemoveBlock(first.id)).unwrap();
+        assert!(same(project.document(), &before, 0));
+        let bones = project.document().objects().iter();
+        let tracks = bones.flat_map(|o| Property::ALL.map(|p| o.track(p)));
+        assert_eq!(tracks.filter(|track| !track.keys().is_empty()).count(), 0);
+
+        assert_eq!(set(&mut project, first), Err(EditError::NoBlock));
+        let gone = project.edit(Edit::RemoveBlock(first.id));
+        assert_eq!(gone, Err(EditError::NoBlock));
+        perform(&mut project, 0, false).unwrap();
+        let block = block(&project, 0);
+        for (bad, error) in [
+            (Block { frames: 0, ..block }, EditError::Length),
+            (
+                Block {
+                    frame: u32::MAX,
+                    ..block
+                },
+                EditError::Length,
+            ),
+            (Block { clip: 1, ..block }, EditError::NoClip),
+        ] {
+            assert_eq!(set(&mut project, bad), Err(error));
+        }
+    }
+
+    #[test]
+    fn what_is_posed_by_hand_goes_with_its_animation() {
+        let mut project = person();
+        perform(&mut project, 10, false).unwrap();
+        // Where the head looks, and where all of it is, for a moment.
+        for (name, property, by) in [
+            ("Head", Property::Rotation, Vec3::X * 30.0),
+            ("Ann", Property::Position, Vec3::Y * 0.25),
+        ] {
+            let id = id(&project, name);
+            let track = project.document().object(id).unwrap().track(property);
+            let value = track.at(20.0) + by;
+            project
+                .edit(Edit::Set {
+                    id,
+                    property,
+                    frame: 20,
+                    value,
+                })
+                .unwrap();
+        }
+        let names = ["Ann", "Head", "LeftHand", "RightHand", "LeftFoot"];
+        let at = |project: &Project, first: u32| -> Vec<Vec3> {
+            let frames = (6..=30).flat_map(|f| names.map(|n| (n, first + f)));
+            frames.map(|(n, f)| joint_at(project, n, f)).collect()
+        };
+        let head = |project: &Project, frame: f32| {
+            let head = project.document().object(id(project, "Head")).unwrap();
+            head.rotation.at(frame)
+        };
+        let was = at(&project, 10);
+        let looks = head(&project, 20.0);
+        assert!(looks.x > 25.0);
+        let moved = Block {
+            frame: 60,
+            ..block(&project, 0)
+        };
+        project.edit(Edit::SetBlock(moved)).unwrap();
+        for (at, was) in at(&project, 60).iter().zip(&was) {
+            assert!(at.distance(*was) < 5e-3, "{at} {was}");
+        }
+        assert!(head(&project, 70.0).distance(looks) < 0.5);
+
+        // Another frame rate, and back.
+        for fps in [60, 30] {
+            project.edit(Edit::SetFps(fps)).unwrap();
+            let block = block(&project, 0);
+            assert_eq!((block.frame, block.frames), (fps * 2, fps));
+            let time = 70.0 * fps as f32 / 30.0;
+            assert!(head(&project, time).distance(looks) < 0.5, "{fps}");
+        }
+        let saved = Document::from_json(&project.document().to_json()).unwrap();
+        assert_eq!(&saved, project.document());
+        let mut project = Project::new(saved);
+        project
+            .edit(Edit::SetBlock(Block { frame: 10, ..moved }))
+            .unwrap();
+        for (at, was) in at(&project, 10).iter().zip(&was) {
+            assert!(at.distance(*was) < 5e-3, "{at} {was}");
+        }
+    }
+
+    #[test]
+    fn a_planted_foot_stays_put_when_its_animation_moves() {
+        let mut project = person();
+        perform(&mut project, 0, false).unwrap();
+        let foot = id(&project, "LeftFoot");
+        let plant = Edit::Plant {
+            id: foot,
+            planted: true,
+            frame: 10,
+        };
+        project.edit(plant).unwrap();
+        let steps = |project: &Project, first: u32| -> Vec<Vec3> {
+            let frames = (6..=30).map(|f| joint_at(project, "LeftFoot", first + f));
+            frames.collect()
+        };
+        let was = steps(&project, 0);
+        // At another frame rate it is planted still.
+        for fps in [60, 30] {
+            project.edit(Edit::SetFps(fps)).unwrap();
+            assert!(project.document().object(foot).unwrap().is_planted());
+        }
+        for (at, was) in steps(&project, 0).iter().zip(&was) {
+            assert!(at.distance(*was) < 5e-3, "{at} {was}");
+        }
+        let moved = Block {
+            frame: 40,
+            ..block(&project, 0)
+        };
+        project.edit(Edit::SetBlock(moved)).unwrap();
+        assert!(!project.document().object(foot).unwrap().is_planted());
+        for (at, was) in steps(&project, 40).iter().zip(&was) {
+            assert!(at.distance(*was) < 0.02, "{at} {was}");
+        }
     }
 }

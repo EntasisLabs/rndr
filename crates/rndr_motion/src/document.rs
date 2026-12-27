@@ -9,7 +9,7 @@ use rndr_paint::{Canvas, Cap, Join, Path, Scene, Stroke};
 use serde::{Deserialize, Serialize};
 
 use crate::borrow::{Fit, Motions};
-use crate::clip::{thin, Clip};
+use crate::clip::Clip;
 use crate::model::Model;
 use crate::reach;
 use crate::scene::{Cube, Face, FaceCanvas, Floor, Light, OrbitCamera, Scene3d, Shape, Skin};
@@ -18,6 +18,10 @@ use crate::track::{Ease, Key, Track, TrackEdit};
 /// Width and height of a face's drawing, in its own units. A face that goes all
 /// the way round a shape is wider, or pen strokes would come out stretched.
 pub const DRAWING_SIZE: f32 = 400.0;
+
+mod blocks;
+
+pub use blocks::{Block, BlockId};
 
 const VERSION: u32 = 1;
 /// How long it takes to get from a pose to the start of a clip.
@@ -60,6 +64,9 @@ struct Character {
     bones: Vec<ObjectId>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     borrowed: Vec<Borrowed>,
+    /// In the order they start.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    blocks: Vec<Block>,
 }
 
 /// Animations from another file.
@@ -719,10 +726,14 @@ pub enum Edit {
         /// The animations.
         motions: Arc<Motions>,
     },
-    /// Make keys of an animation of a model, for every bone it moves,
-    /// in place of those they have on the same frames. It starts on `frame`,
-    /// from where the model is and the way that faces, and the document gets
-    /// longer if it has to. Feet are let go of.
+    /// Put an animation of a model on its timeline, as a [`Block`]. That makes
+    /// keys, for every bone it moves, in place of those they have on the same
+    /// frames. It starts on `frame`, from where the model is and the way that
+    /// faces, and the document gets longer if it has to. Feet are let go of.
+    ///
+    /// Another block that is still going on there ends a moment later. One that
+    /// ends right there overlaps it a little, unless the poses fit as they are.
+    /// One that is covered is gone.
     Perform {
         /// Any bone of the model.
         id: ObjectId,
@@ -733,6 +744,11 @@ pub enum Edit {
         /// Do it again and again, until the last frame.
         repeat: bool,
     },
+    /// Change a block, with the keys it makes. What was changed in those by hand
+    /// stays changed, and feet are let go of. One that ends after the next one does ends with that.
+    SetBlock(Block),
+    /// Take a block out, with its keys.
+    RemoveBlock(BlockId),
     /// Take an object out, with everything attached to it. A model goes when its
     /// first bone does. The others can't be taken out alone.
     Remove(ObjectId),
@@ -880,6 +896,8 @@ pub enum EditError {
     Bone,
     /// There is no such animation.
     NoClip,
+    /// There is no such block.
+    NoBlock,
     /// The bones of an animation aren't the ones of the model.
     OtherBones,
     /// There is nothing to draw on.
@@ -920,6 +938,7 @@ impl std::fmt::Display for EditError {
                 "A bone can't be deleted by itself. Delete the first one to delete them all"
             }
             Self::NoClip => "That character has no such animation",
+            Self::NoBlock => "That animation isn't on the timeline any more",
             Self::OtherBones => "Its bones have other names than this character's",
             Self::NoFace => "A character's skin can't be drawn on yet",
             Self::NoCamera => "There is no camera",
@@ -1195,6 +1214,7 @@ impl Document {
             }
         }
         let mut bones = HashSet::new();
+        let mut blocks = HashSet::new();
         for character in &document.characters {
             let bone = |id: &ObjectId| {
                 let object = document.object(*id);
@@ -1208,8 +1228,16 @@ impl Document {
             for borrowed in &character.borrowed {
                 check_name(&borrowed.name).map_err(|e| e.to_string())?;
             }
+            character.check_blocks().map_err(|e| e.to_string())?;
+            for block in &character.blocks {
+                let id = block.id.0;
+                if id >= document.next_id || !blocks.insert(id) {
+                    return Err(format!("animation id {id} can't be used"));
+                }
+            }
         }
         document.objects.iter_mut().for_each(Object::record);
+        document.characters.iter_mut().for_each(Character::arrange);
         Ok(document)
     }
 
@@ -1263,6 +1291,8 @@ impl Document {
                 frame,
                 repeat,
             } => self.perform(id, clip, frame, repeat)?,
+            Edit::SetBlock(block) => self.set_block(block)?,
+            Edit::RemoveBlock(id) => self.remove_block(id)?,
             Edit::Remove(id) => {
                 self.find(id)?;
                 let mut gone = self.group(id);
@@ -1469,6 +1499,7 @@ impl Document {
             model: Arc::clone(model),
             bones: ids.clone(),
             borrowed: Vec::new(),
+            blocks: Vec::new(),
         });
 
         // Knees bend forward and elbows back. Arms start above where the legs do.
@@ -1510,232 +1541,6 @@ impl Document {
             }
         }
         Ok(())
-    }
-
-    fn perform(
-        &mut self,
-        id: ObjectId,
-        clip: usize,
-        frame: u32,
-        repeat: bool,
-    ) -> Result<(), EditError> {
-        self.find(id)?;
-        self.check_frame(frame)?;
-        let character = self.characters.iter().find(|c| c.bones.contains(&id));
-        let character = character.ok_or(EditError::NoClip)?.clone();
-        let (_, clip, from) = character.clips().nth(clip).ok_or(EditError::NoClip)?;
-        let model = &*character.model;
-        let fit = |from: &'_ Motions| from.fit(model).ok_or(EditError::OtherBones);
-        let borrowed = match from {
-            Some(from) => Some((from, fit(from)?)),
-            None => None,
-        };
-        let performance = Performance {
-            model,
-            clip,
-            borrowed,
-        };
-        // The turns of a clip are all there is to its limbs.
-        let bones: HashSet<ObjectId> = character.bones.iter().copied().collect();
-        let planted = self.objects.iter().filter(|o| o.is_planted());
-        let planted = planted.filter(|end| {
-            let mut limb = self.chain(Some(end.id)).take(3);
-            limb.any(|part| bones.contains(&part.id))
-        });
-        let planted: Vec<ObjectId> = planted.map(|o| o.id).collect();
-        for end in planted {
-            self.let_go(end, frame)?;
-        }
-        let mut end = self.perform_once(&character, &performance, frame)?;
-        self.last_frame = self.last_frame.max(end);
-        while repeat && end < self.last_frame {
-            end = self.perform_once(&character, &performance, end)?;
-        }
-        for id in &character.bones {
-            self.find(*id)?.check()?;
-        }
-        Ok(())
-    }
-
-    /// Returns the frame it ends on.
-    fn perform_once(
-        &mut self,
-        character: &Character,
-        performance: &Performance<'_>,
-        frame: u32,
-    ) -> Result<u32, EditError> {
-        let Character {
-            model, bones: ids, ..
-        } = character;
-        let clip = performance.clip;
-        let count = (clip.seconds() * self.fps as f32).round().max(1.0) as u32;
-        let end = frame.checked_add(count).filter(|end| *end <= LONGEST);
-        let end = end.ok_or(EditError::Length)?;
-        let at = frame as f32;
-
-        // Where each joint is before it is posed. It can have been moved.
-        let joints: Option<Vec<Vec3>> = model
-            .bones
-            .iter()
-            .zip(ids)
-            .map(|(bone, id)| Some(bone.middle + bone.size * self.object(*id)?.joint))
-            .collect();
-        let joints = joints.ok_or(EditError::NoObject)?;
-        let mut poses: Vec<Vec<(Place, Vec3)>> = vec![Vec::new(); ids.len()];
-        for sample in 0..=count {
-            let seconds = clip.seconds() * sample as f32 / count as f32;
-            for (bone, moved) in performance.motion(seconds).iter().enumerate() {
-                let (scale, turn, _) = moved.to_scale_rotation_translation();
-                let last = poses[bone].last().map_or(Quat::IDENTITY, |(p, _)| p.turn);
-                // Things are hidden by giving them no size, which has no turn.
-                let turn = turn.is_finite().then(|| turn.normalize());
-                let place = Place {
-                    at: moved.transform_point3(joints[bone]),
-                    turn: turn.filter(|t| t.is_finite()).unwrap_or(last),
-                };
-                let size = model.bones[bone].size * scale.abs();
-                poses[bone].push((place, size.max(Vec3::splat(SMALLEST))));
-            }
-        }
-
-        // Legs of another build don't quite get to the floor, or go into it. Most
-        // of the time something is on it, so go by a moment that is lower than
-        // most, but not by one where a toe digs in.
-        if performance.borrowed.is_some() {
-            let low = |sample: usize| {
-                let bones = poses.iter().map(|bone| bone[sample].0.at.y);
-                bones.fold(f32::INFINITY, f32::min)
-            };
-            let mut lows: Vec<f32> = (0..=count as usize).map(low).collect();
-            lows.sort_by(f32::total_cmp);
-            let rest = joints.iter().map(|at| at.y).fold(f32::INFINITY, f32::min);
-            let off = lows[lows.len() / 4] - rest;
-            if off.abs() < model.size().y * 0.08 {
-                for (place, _) in poses.iter_mut().flatten() {
-                    place.at.y -= off;
-                }
-            }
-        }
-
-        // Some skeletons stand on a bone that stays behind when the hips walk off.
-        // Take it along, or the next clip would start back there.
-        if let Some(hips) = model.hips().filter(|_| model.bones[0].reach.is_none()) {
-            let far = |bone: usize| {
-                let [first, last] = [0, count as usize].map(|i| poses[bone][i].0.at);
-                (last - first).with_y(0.0).length() / model.size().max_element()
-            };
-            if far(0) < 0.001 && far(hips) > 0.05 {
-                let start = poses[hips][0].0.at;
-                for sample in 0..=count as usize {
-                    let by = (poses[hips][sample].0.at - start).with_y(0.0);
-                    poses[0][sample].0.at += by;
-                }
-            }
-        }
-
-        // Start from where it is.
-        let root = self.object(ids[0]).ok_or(EditError::NoObject)?;
-        let now = Place::SCENE.on(root.position.at(at), quat(root.rotation.at(at)));
-        let first = poses[0][0].0;
-        let mut turn = heading(now.turn);
-        let keys = root.rotation.keys();
-        if keys.first().is_some_and(|key| key.frame < frame) {
-            // It carries on from another clip, which could have turned it.
-            turn *= heading(first.turn).inverse();
-        }
-        let mut by = now.at - turn * first.at;
-        by.y = self.floor(character, frame);
-        for (place, _) in poses.iter_mut().flatten() {
-            *place = Place { at: by, turn }.on(place.at, place.turn);
-        }
-
-        // As the numbers of each bone, which count from what it is attached to.
-        let near = model.size().max_element();
-        let mut tracks: Vec<(ObjectId, Property, Vec<Vec3>)> = Vec::new();
-        for (bone, id) in ids.iter().enumerate() {
-            let on = model.bones[bone].parent;
-            let object = self.object(*id).ok_or(EditError::NoObject)?;
-            if on.is_some_and(|on| object.parent != Some(ids[on])) {
-                // It was attached to something else, and goes with that.
-                continue;
-            }
-            let mut degrees = object.rotation.at(at);
-            let (mut places, mut turns, mut sizes) = (Vec::new(), Vec::new(), Vec::new());
-            for (sample, (place, size)) in poses[bone].iter().enumerate() {
-                let on = on.map_or(Place::SCENE, |on| poses[on][sample].0);
-                let back = on.turn.inverse();
-                degrees = degrees_near(back * place.turn, degrees);
-                places.push(back * (place.at - on.at));
-                turns.push(degrees);
-                sizes.push(*size);
-            }
-            let still = |property: Property, values: &[Vec3], rest: Vec3| {
-                let track = object.track(property);
-                let mut values = values.iter();
-                track.keys().is_empty() && values.all(|v| miss(property, *v, rest, near) <= 1.0)
-            };
-            let rest = joints[bone] - on.map_or(Vec3::ZERO, |on| joints[on]);
-            // What the clip leaves alone stays as it was made.
-            if on.is_none() || !still(Property::Position, &places, rest) {
-                tracks.push((*id, Property::Position, places));
-            }
-            if !still(Property::Scale, &sizes, model.bones[bone].size) {
-                tracks.push((*id, Property::Scale, sizes));
-            }
-            if !still(Property::Rotation, &turns, object.rotation.at(at)) {
-                tracks.push((*id, Property::Rotation, turns));
-            }
-        }
-
-        // When it isn't in the first pose of the clip yet, it gets there smoothly.
-        let there = tracks.iter().all(|(id, property, values)| {
-            let track = self.object(*id).map(|o| o.track(*property));
-            track.is_some_and(|t| miss(*property, t.at(at), values[0], near) < 10.0)
-        });
-        let blend = (BLEND * self.fps as f32).ceil() as u32;
-        let blend = if there { 0 } else { blend.min(frame) };
-        for (id, property, values) in tracks {
-            let keep = thin(count as usize, |from, to, i| {
-                let along = (i - from) as f32 / (to - from) as f32;
-                miss(
-                    property,
-                    values[from].lerp(values[to], along),
-                    values[i],
-                    near,
-                )
-            });
-            let keys = keep.into_iter().map(|i| Key {
-                frame: frame + i as u32,
-                value: values[i],
-                ease: Ease::Linear,
-            });
-            let track = self.find(id)?.track_mut(property);
-            let from = frame - blend;
-            if blend > 0 {
-                track.set_key(from, track.at(from as f32));
-                track.set_ease(from, Ease::Smooth);
-            }
-            track.replace(from + u32::from(blend > 0), end, keys);
-        }
-        Ok(end)
-    }
-
-    /// How far a character has been lifted from where it stood, going by the
-    /// lowest of its joints. A foot is off the floor a little in many poses.
-    fn floor(&self, character: &Character, frame: u32) -> f32 {
-        let places = self.places(frame as f32);
-        let root = self.object(character.bones[0]);
-        let on = root.and_then(|root| root.parent);
-        let on = on.map_or(Place::SCENE, |on| places[&on]);
-        let up = |id: &ObjectId| (on.turn.inverse() * (places[id].at - on.at)).y;
-        let low = character.bones.iter().map(up).fold(f32::INFINITY, f32::min);
-        let rest = character.model.bones.iter().map(|bone| bone.joint.y);
-        let lifted = low - rest.fold(f32::INFINITY, f32::min);
-        if lifted.abs() < character.model.size().y * 0.05 {
-            0.0
-        } else {
-            lifted
-        }
     }
 
     fn push(&mut self, object: Object, parent: Option<ObjectId>) -> ObjectId {
@@ -2147,9 +1952,9 @@ impl Document {
 
     fn set_fps(&mut self, fps: u32) -> Result<(), EditError> {
         check_fps(fps)?;
-        let (from, to) = (u64::from(self.fps), u64::from(fps));
-        // To the nearest frame. No frame is large enough to overflow.
-        let retime = |frame: u32| ((u64::from(frame) * to * 2 + from) / (from * 2)) as u32;
+        let touches = self.strip_all(fps)?;
+        let from = self.fps;
+        let retime = |frame: u32| retime(frame, from, fps);
         let last_frame = retime(self.last_frame).max(1);
         check_length(last_frame)?;
         let retime = |track: &mut Track, merge: bool| {
@@ -2184,7 +1989,7 @@ impl Document {
         self.camera = camera;
         self.last_frame = last_frame;
         self.fps = fps;
-        Ok(())
+        self.bake_all(&touches)
     }
 
     fn check_frame(&self, frame: u32) -> Result<(), EditError> {
@@ -2210,6 +2015,12 @@ impl Document {
         }
         Ok(object.track_mut(property))
     }
+}
+
+/// The nearest frame at another rate. No frame is large enough to overflow.
+fn retime(frame: u32, from: u32, to: u32) -> u32 {
+    let [frame, from, to] = [frame, from, to].map(u64::from);
+    ((frame * to * 2 + from) / (from * 2)) as u32
 }
 
 /// What the numbers of `object` count from.
