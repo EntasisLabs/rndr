@@ -2,11 +2,14 @@
 
 use std::sync::Arc;
 
+use glam::Vec3;
 use rndr_render::{wgpu, EffectContext};
 
 use crate::model::{Model, Piece};
 use crate::scene::Scene3d;
-use crate::viewport::{bytes, pipeline, shadow_pipeline};
+use crate::viewport::{
+    bytes, is_clear, is_gone, look_of, pipeline, shadow_pipeline, Depth, Layouts,
+};
 
 /// `SkinIn` in viewport.wgsl.
 const VERTEX: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![
@@ -16,14 +19,22 @@ const VERTEX: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![
 const VERTEX_BYTES: usize = 72;
 const LOOK: [wgpu::VertexAttribute; 2] = wgpu::vertex_attr_array![6 => Float32x4, 7 => Float32x4];
 const LOOK_BYTES: usize = 32;
+/// What all of a model is like.
+const WHOLE: [wgpu::VertexAttribute; 1] = wgpu::vertex_attr_array![8 => Float32x4];
+const WHOLE_BYTES: usize = 16;
 /// How far triangles sink below the surface they stand for, in the world.
 const DIP: f32 = 0.004;
 
 /// Everything that draws models.
 pub(crate) struct Skins {
-    pub faces: wgpu::RenderPipeline,
+    faces: wgpu::RenderPipeline,
+    /// For what is see-through: first only its depth, or what is inside it and
+    /// behind it would show through too.
+    nearest: wgpu::RenderPipeline,
+    clear: wgpu::RenderPipeline,
     shadow: wgpu::RenderPipeline,
-    shadow_frame: wgpu::BindGroup,
+    thin_shadow: wgpu::RenderPipeline,
+    picture: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     /// The models in the scene, uploaded once.
     loaded: Vec<Loaded>,
@@ -34,8 +45,13 @@ pub(crate) struct Skins {
 struct Shown {
     model: usize,
     face: Face,
-    faces: wgpu::BindGroup,
-    shadow: wgpu::BindGroup,
+    pose: wgpu::BindGroup,
+    /// `SkinIn.whole` in viewport.wgsl.
+    whole: wgpu::Buffer,
+    is_clear: bool,
+    is_gone: bool,
+    /// About where it is.
+    middle: Vec3,
 }
 
 /// The pieces of a model whose face isn't as it was made.
@@ -66,8 +82,8 @@ impl Skins {
     pub fn new(
         device: &wgpu::Device,
         shader: &wgpu::ShaderModule,
+        layouts: &Layouts,
         target: (wgpu::TextureFormat, u32),
-        frame: &wgpu::Buffer,
     ) -> Self {
         let buffers = [
             Some(wgpu::VertexBufferLayout {
@@ -80,18 +96,17 @@ impl Skins {
                 step_mode: wgpu::VertexStepMode::Instance,
                 attributes: &LOOK,
             }),
+            Some(wgpu::VertexBufferLayout {
+                array_stride: WHOLE_BYTES as u64,
+                step_mode: wgpu::VertexStepMode::Instance,
+                attributes: &WHOLE,
+            }),
         ];
         let entries = ["skin_vs", "skin_fs"];
-        let faces = pipeline(device, shader, entries, &buffers, target, Some(true));
-        let shadow = shadow_pipeline(device, shader, "skin_shadow_vs", &buffers);
-        let shadow_frame = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("motion-frame"),
-            layout: &shadow.get_bind_group_layout(0),
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: frame.as_entire_binding(),
-            }],
-        });
+        let groups = [&layouts.shaded, &layouts.pose, &layouts.picture];
+        let draw = |depth| pipeline(device, shader, entries, &groups, &buffers, target, depth);
+        let groups = [&layouts.frame, &layouts.pose];
+        let shadow = |entries| shadow_pipeline(device, shader, entries, &groups, &buffers);
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("motion-skin"),
             address_mode_u: wgpu::AddressMode::Repeat,
@@ -103,9 +118,12 @@ impl Skins {
             ..Default::default()
         });
         Self {
-            faces,
-            shadow,
-            shadow_frame,
+            faces: draw(Depth::Solid),
+            nearest: draw(Depth::Unseen),
+            clear: draw(Depth::Clear),
+            shadow: shadow(("skin_shadow_vs", None)),
+            thin_shadow: shadow(("skin_thin_vs", Some("thin_fs"))),
+            picture: layouts.picture.clone(),
             sampler,
             loaded: Vec::new(),
             shown: Vec::new(),
@@ -113,7 +131,7 @@ impl Skins {
     }
 
     /// Get ready to draw the models of `scene`, and forget those that are gone.
-    pub fn load(&mut self, cx: &EffectContext<'_>, scene: &Scene3d) {
+    pub fn load(&mut self, cx: &EffectContext<'_>, layouts: &Layouts, scene: &Scene3d) {
         let used = |model: &Arc<Model>| scene.skins.iter().any(|s| Arc::ptr_eq(&s.model, model));
         self.loaded.retain(|loaded| used(&loaded.model));
         let mut last: Vec<Face> = self.shown.drain(..).map(|shown| shown.face).collect();
@@ -121,6 +139,9 @@ impl Skins {
             let Some(boxes) = skin.boxes(&scene.cubes) else {
                 continue;
             };
+            // Its first bone says what all of it is like.
+            let whole = skin.bones.first().and_then(|at| scene.cubes.get(*at));
+            let look = whole.map_or_else(Default::default, |cube| cube.look);
             let known = |l: &Loaded| Arc::ptr_eq(&l.model, &skin.model);
             let model = self.loaded.iter().position(known).unwrap_or_else(|| {
                 let loaded = self.upload(cx, &skin.model);
@@ -139,53 +160,79 @@ impl Skins {
             let pose: Vec<f32> = pose.iter().flat_map(|m| m.to_cols_array()).collect();
             let usage = wgpu::BufferUsages::STORAGE;
             let pose = buffer(cx, "motion-pose", &bytes(&pose), usage);
-            let bind = |pipeline: &wgpu::RenderPipeline| {
-                cx.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("motion-pose"),
-                    layout: &pipeline.get_bind_group_layout(1),
-                    entries: &[wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: pose.as_entire_binding(),
-                    }],
-                })
-            };
+            let pose = cx.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("motion-pose"),
+                layout: &layouts.pose,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: pose.as_entire_binding(),
+                }],
+            });
+            let vertex = wgpu::BufferUsages::VERTEX;
             self.shown.push(Shown {
                 model,
                 face,
-                faces: bind(&self.faces),
-                shadow: bind(&self.shadow),
+                pose,
+                whole: buffer(cx, "motion-whole", &bytes(&look_of(look)), vertex),
+                is_clear: is_clear(look),
+                is_gone: is_gone(look),
+                middle: whole.map_or(Vec3::ZERO, |cube| cube.position),
             });
         }
     }
 
-    pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>, frame: &wgpu::BindGroup) {
-        if self.shown.is_empty() {
-            return;
+    /// Draw what is solid. The frame is bound already.
+    pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
+        let mut solid = self.shown.iter().filter(|shown| !shown.is_clear).peekable();
+        if solid.peek().is_some() {
+            pass.set_pipeline(&self.faces);
         }
-        pass.set_pipeline(&self.faces);
-        pass.set_bind_group(0, frame, &[]);
-        for shown in &self.shown {
-            pass.set_bind_group(1, &shown.faces, &[]);
-            let pieces = self.loaded[shown.model].pieces.iter();
-            for (piece, shaped) in pieces.zip(&shown.face.pieces) {
-                pass.set_bind_group(2, &piece.picture, &[]);
-                piece.draw(pass, shaped.as_ref());
-            }
+        for shown in solid {
+            self.draw_one(pass, shown, true);
         }
     }
 
-    pub fn draw_shadows(&self, pass: &mut wgpu::RenderPass<'_>) {
-        if self.shown.is_empty() {
-            return;
+    /// Which are see-through.
+    pub fn clear(&self) -> impl Iterator<Item = usize> + '_ {
+        let all = self.shown.iter().enumerate();
+        let clear = all.filter(|(_, shown)| shown.is_clear && !shown.is_gone);
+        clear.map(|(at, _)| at)
+    }
+
+    /// About where one of them is.
+    pub fn middle(&self, at: usize) -> Vec3 {
+        self.shown[at].middle
+    }
+
+    /// Draw one that is see-through.
+    pub fn draw_clear(&self, pass: &mut wgpu::RenderPass<'_>, at: usize) {
+        for pipeline in [&self.nearest, &self.clear] {
+            pass.set_pipeline(pipeline);
+            self.draw_one(pass, &self.shown[at], true);
         }
-        pass.set_pipeline(&self.shadow);
-        pass.set_bind_group(0, &self.shadow_frame, &[]);
-        for shown in &self.shown {
-            pass.set_bind_group(1, &shown.shadow, &[]);
-            let pieces = self.loaded[shown.model].pieces.iter();
-            for (piece, shaped) in pieces.zip(&shown.face.pieces) {
-                piece.draw(pass, shaped.as_ref());
+    }
+
+    pub fn draw_shadows(&self, pass: &mut wgpu::RenderPass<'_>, frame: &wgpu::BindGroup) {
+        for shown in self.shown.iter().filter(|shown| !shown.is_gone) {
+            pass.set_pipeline(if shown.is_clear {
+                &self.thin_shadow
+            } else {
+                &self.shadow
+            });
+            pass.set_bind_group(0, frame, &[]);
+            self.draw_one(pass, shown, false);
+        }
+    }
+
+    fn draw_one(&self, pass: &mut wgpu::RenderPass<'_>, shown: &Shown, pictures: bool) {
+        pass.set_bind_group(1, &shown.pose, &[]);
+        pass.set_vertex_buffer(2, shown.whole.slice(..));
+        let pieces = self.loaded[shown.model].pieces.iter();
+        for (piece, shaped) in pieces.zip(&shown.face.pieces) {
+            if pictures {
+                pass.set_bind_group(2, &piece.picture, &[]);
             }
+            piece.draw(pass, shaped.as_ref());
         }
     }
 
@@ -225,7 +272,7 @@ impl Skins {
         look.extend([piece.cutoff, two_sided, DIP, 0.0]);
         let picture = cx.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("motion-skin"),
-            layout: &self.faces.get_bind_group_layout(2),
+            layout: &self.picture,
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,

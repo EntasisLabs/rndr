@@ -10,6 +10,7 @@ mod bodies;
 mod gait;
 mod rules;
 mod solid;
+mod sparks;
 #[cfg(test)]
 mod tests;
 
@@ -18,6 +19,7 @@ use gait::Cast;
 use rules::Rules;
 pub use rules::{Phase, PlayEvent, Score};
 use solid::{everything, Solid};
+use sparks::Sparks;
 
 /// The longest a step takes. One this short can't get through a wall. When things
 /// are loose, every step takes this long.
@@ -68,6 +70,9 @@ pub struct Controls {
 /// `jump`. Everything else goes on as the timeline has it, again and again, and is
 /// solid. What the character stands on takes it along. What is
 /// [loose](Role::Loose) falls, and goes where it is pushed.
+///
+/// What happens throws up [sparks](crate::Spark) and dust, and coins and the goal
+/// glow, unless they were given a [`Look`].
 ///
 /// The [`Role`]s of its objects make it a game. Coins are taken, and the last one
 /// opens the doors. A danger costs a life, and then it goes on from the last
@@ -128,6 +133,7 @@ pub struct Play {
     stood: f32,
     /// How it gets up after it was limp, until it stands.
     rising: Option<Rising>,
+    sparks: Sparks,
 }
 
 /// Getting up.
@@ -223,6 +229,7 @@ impl Play {
         };
         let start = (document.clone(), picked, frame);
         let rules = Rules::new(start, &own, feet, facing);
+        let sparks = Sparks::new(&stage, &own);
         let mut play = Self {
             root: Place {
                 at: back * (place.at - feet),
@@ -251,6 +258,7 @@ impl Play {
             was: feet,
             stood: 0.0,
             rising: None,
+            sparks,
         };
         if Bodies::are_in(&play.stage, &play.own) {
             play.bodies = Some(play.make_bodies());
@@ -304,12 +312,18 @@ impl Play {
     /// The scene now, seen from behind the player.
     pub fn scene(&self) -> Scene3d {
         let mut scene = self.stage.scene(self.shown(), self.camera);
+        self.dress(&mut scene);
         self.blink(&mut scene);
         scene
     }
 
     /// Let time go by.
     pub fn step(&mut self, passed: Duration, controls: Controls) {
+        self.go_on(passed, controls);
+        self.sparkle(passed.as_secs_f32());
+    }
+
+    fn go_on(&mut self, passed: Duration, controls: Controls) {
         let passed = passed.as_secs_f32();
         let controls = self.rules.begin(controls);
         if controls.jump {

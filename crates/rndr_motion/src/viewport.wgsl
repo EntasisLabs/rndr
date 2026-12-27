@@ -12,6 +12,23 @@ struct Frame {
     // x: 1 when there are shadows. y: between samples, in map uv.
     // z: a texel's size in the world. w: turns tilt into slope across the map.
     shadow: vec4<f32>,
+    // Half of what is seen one unit ahead, to the right and up, and the way ahead.
+    // w: how bright the sun's disc is, how much light is around it, and how fast
+    // things fade into the air.
+    right: vec4<f32>,
+    up: vec4<f32>,
+    ahead: vec4<f32>,
+    // Colours of the sky. w: stars, and clouds.
+    top: vec4<f32>,
+    horizon: vec4<f32>,
+    // w: 1 when it goes on to the horizon, and 0 out in space.
+    ground: vec4<f32>,
+    // w: the cosine of how far the sun's edge is from its middle.
+    sun: vec4<f32>,
+    // The ambient light from above and from below. w: 1 when there is a sky,
+    // and how soon its colour changes above the horizon.
+    sky_light: vec4<f32>,
+    ground_light: vec4<f32>,
 }
 @group(0) @binding(0) var<uniform> frame: Frame;
 @group(0) @binding(1) var shadow_map: texture_depth_2d;
@@ -79,6 +96,8 @@ struct FaceIn {
     // w: which part it is.
     @location(4) normal: vec4<f32>,
     @location(5) color: vec4<f32>,
+    // How solid it is, how much it glows and how much it shines.
+    @location(6) look: vec4<f32>,
 }
 struct FaceOut {
     @builtin(position) clip: vec4<f32>,
@@ -91,6 +110,7 @@ struct FaceOut {
     @location(4) bent: vec3<f32>,
     // Least depth in the shadow map, when round.
     @location(5) @interpolate(flat) near: f32,
+    @location(6) @interpolate(flat) look: vec3<f32>,
 }
 
 // Parts of shapes. `Part` in viewport.rs has the same numbers.
@@ -164,13 +184,39 @@ fn face_vs(@builtin(vertex_index) i: u32, in: FaceIn) -> FaceOut {
     let deep = transpose(frame.shadow_projection)[2];
     let reach = vec3(dot(deep, in.m0), dot(deep, in.m1), dot(deep, in.m2));
     let half = 0.5 * select(length(reach.xz) + abs(reach.y), length(reach), part == BALL);
-    return FaceOut(frame.view_projection * world, world.xyz, spot.uv, in.normal.xyz, color, bent, dot(deep, in.m3) - half);
+    return FaceOut(frame.view_projection * world, world.xyz, spot.uv, in.normal.xyz, color, bent, dot(deep, in.m3) - half, in.look.xyz);
+}
+
+fn on_map(i: u32, in: FaceIn) -> vec4<f32> {
+    let world = mat4x4<f32>(in.m0, in.m1, in.m2, in.m3) * vec4(spot(u32(in.normal.w), i).at, 1.0);
+    return frame.shadow_projection * world;
 }
 
 @vertex
 fn shadow_vs(@builtin(vertex_index) i: u32, in: FaceIn) -> @builtin(position) vec4<f32> {
-    let world = mat4x4<f32>(in.m0, in.m1, in.m2, in.m3) * vec4(spot(u32(in.normal.w), i).at, 1.0);
-    return frame.shadow_projection * world;
+    return on_map(i, in);
+}
+
+struct ThinOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) @interpolate(flat) solid: f32,
+}
+
+@vertex
+fn thin_vs(@builtin(vertex_index) i: u32, in: FaceIn) -> ThinOut {
+    return ThinOut(on_map(i, in), in.look.x);
+}
+
+// What is see-through lets some of the light by. The map can't say how much, so
+// it has holes, which are blurred like the shadow's edge.
+@fragment
+fn thin_fs(in: ThinOut) {
+    let at = vec2<u32>(in.clip.xy) % 4u;
+    let mixed = at.x ^ at.y;
+    let order = ((mixed & 1u) << 3u) | ((at.y & 1u) << 2u) | (mixed & 2u) | ((at.y & 2u) >> 1u);
+    if (in.solid <= (f32(order) + 0.5) / 16.0) {
+        discard;
+    }
 }
 
 @fragment
@@ -188,22 +234,44 @@ fn face_fs(in: FaceOut) -> @location(0) vec4<f32> {
     } else if (in.color.w < 0.0 && dot(n, v) < 0.0) {
         n = -n;
     }
-    return vec4(shade(albedo, in.world, n, max(in.color.w, 0.0), in.near), 1.0);
+    // The far side of something see-through would show through the near one.
+    if (in.look.x < 1.0 && in.color.w >= 0.0 && dot(n, v) < 0.0) {
+        discard;
+    }
+    return surface(albedo, in.world, n, max(in.color.w, 0.0), in.near, in.look);
 }
 
-// What light makes of a surface. See `sunlight` for `dip` and `near`.
-fn shade(albedo: vec3<f32>, world: vec3<f32>, n: vec3<f32>, dip: f32, near: f32) -> vec3<f32> {
+// What light and air make of a surface, premultiplied. See `sunlight` for `dip`
+// and `near`, and `FaceIn` for `look`.
+fn surface(albedo: vec3<f32>, world: vec3<f32>, n: vec3<f32>, dip: f32, near: f32, look: vec3<f32>) -> vec4<f32> {
     let l = frame.light.xyz;
     let v = normalize(frame.eye.xyz - world);
     let diffuse = max(dot(n, l), 0.0);
     // On a round surface the shine fades out where the light ends.
     let lit = select(step(0.0, dot(n, l)), smoothstep(0.0, 0.2, dot(n, l)), dip > 0.0);
-    let shine = pow(max(dot(n, normalize(l + v)), 0.0), 60.0) * 0.12 * lit;
+    let sharp = pow(max(dot(n, normalize(l + v)), 0.0), 60.0 + 340.0 * look.z);
+    var shine = sharp * (0.12 + 1.6 * look.z) * lit * frame.light_color.rgb;
     // The sky is a little brighter than the floor.
-    let direct = frame.light_color.rgb * sunlight(world, n, dip, near);
-    let ambient = frame.light.w * (0.8 + 0.2 * n.y);
-    return albedo * (ambient + diffuse * direct) + shine * direct;
+    let reaches = sunlight(world, n, dip, near);
+    let direct = frame.light_color.rgb * reaches;
+    let ambient = frame.light.w * mix(frame.ground_light.rgb, frame.sky_light.rgb, 0.5 + 0.5 * n.y);
+    var color = albedo * (ambient + diffuse * direct);
+    shine *= reaches;
+    if (look.z > 0.0 && frame.sky_light.w > 0.5) {
+        let back = reflect(-v, n);
+        let edge = pow(1.0 - max(dot(n, v), 0.0), 5.0);
+        let seen = mix(frame.ground.rgb * ambient, air(back), smoothstep(-0.15, 0.1, back.y));
+        shine += seen * look.z * (0.12 + 0.6 * edge);
+    }
+    // Weaker toward its edges, or a ball would look like a disc.
+    color += albedo * look.y * GLOW * (0.3 + 0.7 * max(dot(n, v), 0.0));
+    // Something that is all but gone doesn't shine either.
+    color = color * look.x + shine * smoothstep(0.0, 0.3, look.x);
+    return vec4(fogged(color, world, look.x), look.x);
 }
+
+// How bright what glows as much as it can is, where 1 is white.
+const GLOW = 3.2;
 
 // From each mesh to the world, for every bone that moves it.
 @group(1) @binding(0) var<storage, read> pose: array<mat4x4<f32>>;
@@ -222,14 +290,18 @@ struct SkinIn {
     // x: less of the picture than this is a hole. y: 1 when seen from behind.
     // z: how far the triangles sink below the real surface, in the world.
     @location(7) look: vec4<f32>,
+    // `FaceIn.look`, for all of it.
+    @location(8) whole: vec4<f32>,
 }
 struct SkinOut {
-    @builtin(position) clip: vec4<f32>,
+    // Drawn twice when it is see-through, in the very same place.
+    @builtin(position) @invariant clip: vec4<f32>,
     @location(0) world: vec3<f32>,
     @location(1) normal: vec3<f32>,
     @location(2) uv: vec2<f32>,
     @location(3) color: vec4<f32>,
     @location(4) @interpolate(flat) look: vec4<f32>,
+    @location(5) @interpolate(flat) whole: vec3<f32>,
 }
 
 fn blend(binds: vec4<u32>, shares: vec4<f32>) -> mat4x4<f32> {
@@ -246,12 +318,21 @@ fn skin_vs(in: SkinIn) -> SkinOut {
         + cross(m[2].xyz, m[0].xyz) * in.normal.y
         + cross(m[0].xyz, m[1].xyz) * in.normal.z;
     let longest = max(max(abs(n.x), abs(n.y)), max(abs(n.z), 1e-30));
-    return SkinOut(frame.view_projection * world, world.xyz, normalize(n / longest), in.uv, in.color * in.tint, in.look);
+    return SkinOut(frame.view_projection * world, world.xyz, normalize(n / longest), in.uv, in.color * in.tint, in.look, in.whole.xyz);
+}
+
+fn skin_on_map(in: SkinIn) -> vec4<f32> {
+    return frame.shadow_projection * (blend(in.binds, in.shares) * vec4(in.at, 1.0));
 }
 
 @vertex
 fn skin_shadow_vs(in: SkinIn) -> @builtin(position) vec4<f32> {
-    return frame.shadow_projection * (blend(in.binds, in.shares) * vec4(in.at, 1.0));
+    return skin_on_map(in);
+}
+
+@vertex
+fn skin_thin_vs(in: SkinIn) -> ThinOut {
+    return ThinOut(skin_on_map(in), in.whole.x);
 }
 
 @fragment
@@ -264,7 +345,7 @@ fn skin_fs(in: SkinOut, @builtin(front_facing) front: bool) -> @location(0) vec4
     if (in.look.y > 0.5 && !front) {
         n = -n;
     }
-    return vec4(shade(texel.rgb, in.world, n, in.look.z, 0.0), 1.0);
+    return surface(texel.rgb, in.world, n, in.look.z, 0.0, in.whole);
 }
 
 struct GridOut {
@@ -312,11 +393,14 @@ struct Placed {
     // Slot rect in target pixels.
     rect: vec4<f32>,
     // xy target size, z: 1 to encode sRGB in the shader.
+    // w: 1 when it can be brighter than white and has light that spills over, and
+    // 2 when it also has a sky.
     size: vec4<f32>,
 }
 @group(0) @binding(0) var<uniform> placed: Placed;
 @group(0) @binding(1) var picture: texture_2d<f32>;
 @group(0) @binding(2) var picture_sampler: sampler;
+@group(0) @binding(3) var spilled: texture_2d<f32>;
 struct PlaceOut { @builtin(position) clip: vec4<f32>, @location(0) uv: vec2<f32> }
 
 @vertex
@@ -328,9 +412,37 @@ fn place_vs(@builtin(vertex_index) i: u32) -> PlaceOut {
 
 @fragment
 fn place_fs(in: PlaceOut) -> @location(0) vec4<f32> {
-    let c = clamp(textureSample(picture, picture_sampler, in.uv), vec4(0.0), vec4(1.0));
+    let raw = textureSample(picture, picture_sampler, in.uv);
+    if (placed.size.w > 0.5) {
+        return finished(raw, in);
+    }
+    let c = clamp(raw, vec4(0.0), vec4(1.0));
     if (placed.size.z > 0.5) {
         return vec4(to_srgb(c.rgb), c.a);
     }
     return c;
+}
+
+// With the light that spills over, and what is brighter than white made to fit.
+fn finished(raw: vec4<f32>, in: PlaceOut) -> vec4<f32> {
+    let d = vec2(0.5) / vec2<f32>(textureDimensions(spilled));
+    let spill = (textureSampleLevel(spilled, picture_sampler, in.uv + vec2(-d.x, -d.y), 0.0).rgb
+        + textureSampleLevel(spilled, picture_sampler, in.uv + vec2(d.x, -d.y), 0.0).rgb
+        + textureSampleLevel(spilled, picture_sampler, in.uv + vec2(-d.x, d.y), 0.0).rgb
+        + textureSampleLevel(spilled, picture_sampler, in.uv + d, 0.0).rgb) * 0.25;
+    let sum = max(raw.rgb, vec3(0.0)) + spill;
+    let most = max(sum.r, max(sum.g, sum.b));
+    // Up to here colours stay as they are.
+    let knee = 0.8;
+    let curve = 1.0 - (1.0 - knee) * exp(-(most - knee) / (1.0 - knee));
+    let bent = placed.size.w > 1.5 && most > knee;
+    let fits = select(min(most, 1.0), curve, bent);
+    var color = sum * (fits / max(most, 1e-4));
+    // Very bright colours turn white, as they do for an eye or a camera.
+    color = mix(color, vec3(fits), 1.0 - exp(-max(most - 1.0, 0.0) * 0.3));
+    let alpha = clamp(max(raw.a, max(spill.r, max(spill.g, spill.b))), 0.0, 1.0);
+    // Less than one step of a screen's, or a dark sky would have stripes.
+    let grain = fract(52.9829189 * fract(dot(floor(in.clip.xy), vec2(0.06711056, 0.00583715)))) - 0.5;
+    let shown = max(to_srgb(min(color, vec3(1.0))) + grain / 255.0 * alpha, vec3(0.0));
+    return vec4(select(to_linear(shown), shown, placed.size.z > 0.5), alpha);
 }

@@ -8,7 +8,7 @@ use rndr_core::Color;
 use rndr_paint::Scene;
 use serde::{Deserialize, Serialize};
 
-use crate::document::color;
+use crate::document::{color, Look, Sky};
 use crate::model::Model;
 
 /// Straight up or down has no yaw, so the camera stops just short of it.
@@ -32,6 +32,40 @@ pub struct Scene3d {
     pub skins: Vec<Skin>,
     /// What the shapes stand on and cast shadows on.
     pub floor: Floor,
+    /// What is behind everything. Without one, nothing is.
+    pub sky: Option<Sky>,
+    /// Small lights and dust in the air, in no particular order.
+    pub sparks: Vec<Spark>,
+}
+
+/// Something small in the air, which always faces the camera.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Spark {
+    /// Its middle.
+    pub at: Vec3,
+    /// How far it reaches from there.
+    pub size: f32,
+    /// Its colour, and how much of it there is.
+    pub color: Color,
+    /// How bright it is as a light, where 1 is as bright as its colour. At 0 it is
+    /// a thing that the light of the scene falls on.
+    pub glow: f32,
+    /// What it looks like.
+    pub speck: Speck,
+    /// Radians it is turned by.
+    pub turn: f32,
+}
+
+/// What a [`Spark`] looks like. The numbers match viewport.wgsl.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Speck {
+    /// A round spot without an edge.
+    #[default]
+    Soft,
+    /// With four points.
+    Star,
+    /// A scrap of paper. It tumbles as it turns.
+    Flake,
 }
 
 /// A model in a scene.
@@ -319,6 +353,9 @@ pub struct Cube {
     pub scale: Vec3,
     /// Colour of the bare surface, which also shows through a canvas.
     pub color: Color,
+    /// What the surface is like. That of the first bone of a [`Skin`] is for all of
+    /// it. It can be faded here for a single frame, without changing any document.
+    pub look: Look,
     /// Canvases, by the face they cover.
     pub canvases: BTreeMap<Face, FaceCanvas>,
 }
@@ -331,6 +368,7 @@ impl Default for Cube {
             rotation: Quat::IDENTITY,
             scale: Vec3::ONE,
             color: Color::WHITE,
+            look: Look::default(),
             canvases: BTreeMap::new(),
         }
     }

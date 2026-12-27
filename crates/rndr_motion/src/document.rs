@@ -22,10 +22,12 @@ pub const DRAWING_SIZE: f32 = 400.0;
 
 mod blocks;
 mod face;
+mod look;
 mod play;
 mod role;
 
 pub use blocks::{Block, BlockId};
+pub use look::{Look, Sky, SkyKind};
 pub use play::{Controls, Phase, Play, PlayEvent, Score};
 pub use role::Role;
 
@@ -51,6 +53,9 @@ pub struct Document {
     size: [u32; 2],
     /// The key light.
     light: Light,
+    /// What is behind everything.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sky: Option<Sky>,
     /// What films the video.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     camera: Option<Camera>,
@@ -188,6 +193,7 @@ impl Default for Document {
             last_frame: 120,
             size: default_size(),
             light: Light::default(),
+            sky: None,
             camera: None,
             objects: Vec::new(),
             characters: Vec::new(),
@@ -214,6 +220,9 @@ pub struct Object {
     /// Colour of the bare surface.
     #[serde(with = "color")]
     pub color: Color,
+    /// What its surface is like, once someone said. See [`Document::look`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub look: Option<Look>,
     /// What it is in a game. See [`Document::role`].
     #[serde(default, skip_serializing_if = "role::is_plain")]
     pub role: Role,
@@ -264,6 +273,7 @@ impl Object {
             name: name.into(),
             shape,
             color,
+            look: None,
             role: Role::default(),
             parent: None,
             planted: None,
@@ -371,6 +381,7 @@ impl Object {
             rotation,
             scale,
             color: self.color,
+            look: self.look.unwrap_or_default(),
             canvases: self
                 .drawings
                 .iter()
@@ -409,6 +420,7 @@ impl Object {
         check_place(self.bends)?;
         check_name(&self.name)?;
         check_color(self.color)?;
+        self.look.as_ref().map_or(Ok(()), look::check_look)?;
         let mut inks = self.drawings.values().flat_map(Drawing::inks);
         inks.try_for_each(Ink::check)
     }
@@ -805,6 +817,9 @@ pub enum Edit {
     Rename(ObjectId, String),
     /// Change its colour.
     Recolor(ObjectId, Color),
+    /// Change what its surface is like, or go back to what it is by itself. All
+    /// bones of a model have the same.
+    SetLook(ObjectId, Option<Look>),
     /// Change what it is in a game.
     SetRole(ObjectId, Role),
     /// Change a property. If it has keys, this changes or makes the one on
@@ -886,6 +901,11 @@ pub enum Edit {
     EraseAll(ObjectId),
     /// Change the light.
     SetLight(Light),
+    /// Put a sky behind everything as it comes, or take it away. The light goes with
+    /// it, unless someone changed that.
+    PickSky(Option<SkyKind>),
+    /// Change the sky.
+    SetSky(Option<Sky>),
     /// Put the camera somewhere, making one if there is none. A part that has
     /// keys gets one on `frame`.
     PlaceCamera {
@@ -972,6 +992,10 @@ pub enum EditError {
     Ink,
     /// A number of the light is out of range.
     Light,
+    /// The fog of the sky is out of range.
+    Fog,
+    /// A number of a surface is out of range.
+    Look,
     /// There would be too few or too many frames.
     Length,
     /// The frame rate is out of range.
@@ -1014,6 +1038,8 @@ impl std::fmt::Display for EditError {
             Self::Color => "That colour is out of range",
             Self::Ink => "That stroke can't be drawn",
             Self::Light => "Strength and fill go from 0 to 100, softness from 0 to 1",
+            Self::Fog => "Fog goes from 0 to 100",
+            Self::Look => "Glow, see-through and shine go from 0 to 100",
             Self::Length => "The length goes from 1 to 100000 frames",
             Self::Fps => "The frame rate is a whole number from 1 to 240",
             Self::KeysMeet => "Some keys are too close together for that frame rate",
@@ -1211,6 +1237,8 @@ impl Document {
         Scene3d {
             camera,
             light: self.light,
+            sky: self.sky,
+            sparks: Vec::new(),
             cubes: {
                 let places = self.places(frame);
                 let placed = |o| self.place(o, frame, &places).cube;
@@ -1253,6 +1281,7 @@ impl Document {
             .and_then(|()| check_length(document.last_frame))
             .and_then(|()| check_size(document.size))
             .and_then(|()| check_light(&document.light))
+            .and_then(|()| document.sky.as_ref().map_or(Ok(()), look::check_sky))
             .map_err(|e| e.to_string())?;
         for part in CameraPart::ALL {
             let track = document.camera.as_ref().map(|c| c.track(part));
@@ -1420,6 +1449,7 @@ impl Document {
                 check_color(color)?;
                 object.color = color;
             }
+            Edit::SetLook(id, look) => self.set_look(id, look)?,
             Edit::SetRole(id, role) => self.find(id)?.role = role,
             Edit::Set {
                 id,
@@ -1520,6 +1550,11 @@ impl Document {
             Edit::SetLight(light) => {
                 check_light(&light)?;
                 self.light = light;
+            }
+            Edit::PickSky(kind) => self.pick_sky(kind),
+            Edit::SetSky(sky) => {
+                sky.as_ref().map_or(Ok(()), look::check_sky)?;
+                self.sky = sky;
             }
             Edit::PlaceCamera {
                 frame,

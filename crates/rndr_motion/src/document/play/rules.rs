@@ -196,7 +196,7 @@ fn is_body(stage: &Document, id: ObjectId) -> bool {
 }
 
 /// All that is one coin or one door with `id` is attached to this.
-fn whole(stage: &Document, id: ObjectId, role: Role) -> ObjectId {
+pub(super) fn whole(stage: &Document, id: ObjectId, role: Role) -> ObjectId {
     // A bone can't go without the rest of its character.
     let free = |o: &&Object| o.shape != Shape::Bone || is_body(stage, o.id);
     let own = stage.chain(Some(id)).filter(|o| o.role == role);

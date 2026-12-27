@@ -25,6 +25,10 @@
 //! [`Play`] walks around in a document as one of its characters. What each object
 //! is in it, its [`Role`], makes that a game to win or lose.
 //!
+//! A document can have a [`Sky`], and each object a [`Look`]: how much it glows,
+//! shines and lets through. In a game coins and goals glow without one, and what
+//! happens throws up [`Spark`]s.
+//!
 //! [`Document::scene`] gives the scene at any frame. [`Gizmo`] is the maths of
 //! moving, turning and scaling with a pointer. None of it needs a GPU.
 //!
@@ -44,6 +48,8 @@
 //! ```
 #![deny(missing_docs)]
 
+#[cfg(feature = "viewport")]
+mod bloom;
 mod body;
 mod borrow;
 mod clip;
@@ -62,6 +68,8 @@ mod scene;
 mod shadow;
 #[cfg(feature = "viewport")]
 mod skin;
+#[cfg(feature = "viewport")]
+mod sky;
 mod sound;
 mod track;
 #[cfg(feature = "viewport")]
@@ -70,14 +78,17 @@ mod viewport;
 pub use borrow::Motions;
 pub use clip::Clip;
 pub use document::{
-    Block, BlockId, Camera, CameraPart, Controls, Document, Drawing, Edit, EditError, Ink, Object,
-    ObjectId, Phase, Placed, Play, PlayEvent, Property, Role, Rub, Score, DRAWING_SIZE,
+    Block, BlockId, Camera, CameraPart, Controls, Document, Drawing, Edit, EditError, Ink, Look,
+    Object, ObjectId, Phase, Placed, Play, PlayEvent, Property, Role, Rub, Score, Sky, SkyKind,
+    DRAWING_SIZE,
 };
 pub use gizmo::{Gizmo, Grab, Tool, View};
 pub use glam;
 pub use history::Project;
 pub use model::Model;
-pub use scene::{Cube, Face, FaceCanvas, Floor, Hit, Light, OrbitCamera, Scene3d, Shape, Skin};
+pub use scene::{
+    Cube, Face, FaceCanvas, Floor, Hit, Light, OrbitCamera, Scene3d, Shape, Skin, Spark, Speck,
+};
 pub use sound::{Cue, Sound, SoundTrack};
 pub use track::{Ease, Key, Track, TrackEdit};
 #[cfg(feature = "viewport")]
