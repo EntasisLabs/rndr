@@ -37,12 +37,13 @@ mod track;
 mod viewport;
 
 pub use document::{
-    Document, Drawing, Edit, EditError, Ink, Object, ObjectId, Property, DRAWING_SIZE,
+    Camera, CameraPart, Document, Drawing, Edit, EditError, Ink, Object, ObjectId, Property,
+    DRAWING_SIZE,
 };
 pub use gizmo::{Gizmo, Grab, Tool, View};
 pub use glam;
 pub use history::Project;
 pub use scene::{Cube, Face, FaceCanvas, Floor, Hit, Light, OrbitCamera, Scene3d};
-pub use track::{Ease, Key, Track};
+pub use track::{Ease, Key, Track, TrackEdit};
 #[cfg(feature = "viewport")]
 pub use viewport::{SharedScene, Viewport};

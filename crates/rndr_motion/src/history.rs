@@ -133,7 +133,7 @@ impl Project {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Ease, Face, Ink, Object, Property};
+    use crate::{CameraPart, Ease, Face, Ink, Object, Property, TrackEdit};
     use glam::Vec3;
     use rndr_core::Color;
 
@@ -292,6 +292,113 @@ mod tests {
         assert_eq!(project.document(), &before);
         project.edit(Edit::SetFps(24)).unwrap();
         assert_eq!(frames(&project), [0, 1, 36, 96]);
+    }
+
+    /// A camera with keys on both parts at each of `frames`.
+    fn filmed(frames: &[u32]) -> Project {
+        let (mut project, _) = project();
+        for frame in frames {
+            let place = Edit::PlaceCamera {
+                frame: *frame,
+                position: Vec3::new(*frame as f32, 2.0, 5.0),
+                target: Vec3::Y,
+            };
+            project.edit(place).unwrap();
+            project.edit(Edit::AddCameraKeys(*frame)).unwrap();
+        }
+        project
+    }
+
+    fn camera_frames(project: &Project, part: CameraPart) -> Vec<u32> {
+        let keys = project.document().camera().unwrap().track(part).keys();
+        keys.iter().map(|k| k.frame).collect()
+    }
+
+    #[test]
+    fn every_change_to_the_camera_can_be_undone() {
+        let part = CameraPart::Position;
+        let set = |frame, value| Edit::Camera(part, TrackEdit::Set { frame, value });
+        let mut project = filmed(&[0, 60]);
+        for edit in [
+            set(30, Vec3::X),
+            Edit::Camera(part, TrackEdit::AddKey(20)),
+            Edit::Camera(part, TrackEdit::MoveKey { from: 60, to: 90 }),
+            Edit::Camera(part, TrackEdit::SetEase(0, Ease::Hold)),
+            Edit::Camera(part, TrackEdit::RemoveKey(0)),
+            Edit::AddCameraKeys(100),
+            Edit::RemoveCamera,
+        ] {
+            let before = project.document().clone();
+            project.edit(edit).unwrap();
+            let after = project.document().clone();
+            assert_ne!(before, after);
+            project.undo();
+            assert_eq!(project.document(), &before);
+            project.redo();
+            assert_eq!(project.document(), &after);
+        }
+        assert_eq!(project.document().camera(), None);
+        for edit in [Edit::RemoveCamera, set(0, Vec3::X), Edit::AddCameraKeys(0)] {
+            assert_eq!(project.edit(edit), Err(EditError::NoCamera));
+        }
+
+        let mut project = filmed(&[0, 60]);
+        let before = project.document().clone();
+        let value = EditError::Value(Property::Position);
+        let place = |frame, position| Edit::PlaceCamera {
+            frame,
+            position,
+            target: Vec3::ZERO,
+        };
+        for (edit, error) in [
+            (set(121, Vec3::X), EditError::Frame),
+            (place(121, Vec3::X), EditError::Frame),
+            (set(0, Vec3::NAN), value),
+            (place(0, Vec3::X * 1e6), value),
+            (
+                Edit::Camera(part, TrackEdit::RemoveKey(5)),
+                EditError::NoKey,
+            ),
+            (
+                Edit::Camera(part, TrackEdit::MoveKey { from: 0, to: 121 }),
+                EditError::Frame,
+            ),
+        ] {
+            assert_eq!(project.edit(edit), Err(error));
+        }
+        assert_eq!(project.document(), &before);
+    }
+
+    #[test]
+    fn a_camera_survives_a_file_and_older_files_have_none() {
+        let mut project = filmed(&[0, 60]);
+        project.edit(Edit::SetLastFrame(50)).unwrap();
+        let text = project.document().to_json();
+        assert_eq!(&Document::from_json(&text).unwrap(), project.document());
+        for (from, to) in [("60.0", "1e9"), ("\"frame\": 60", "\"frame\": 0")] {
+            assert!(text.contains(from), "{from}");
+            assert!(
+                Document::from_json(&text.replace(from, to)).is_err(),
+                "{to}"
+            );
+        }
+        project.edit(Edit::RemoveCamera).unwrap();
+        let old = project.document().to_json();
+        assert!(!old.contains("camera"));
+        assert_eq!(&Document::from_json(&old).unwrap(), project.document());
+    }
+
+    #[test]
+    fn a_new_frame_rate_keeps_the_cameras_timing() {
+        let mut project = filmed(&[0, 1, 45, 120]);
+        project.edit(Edit::SetLastFrame(60)).unwrap();
+        project.edit(Edit::SetFps(60)).unwrap();
+        for part in CameraPart::ALL {
+            assert_eq!(camera_frames(&project, part), [0, 2, 90, 240]);
+        }
+        let before = project.document().clone();
+        assert_eq!(project.edit(Edit::SetFps(10)), Err(EditError::KeysMeet));
+        assert_eq!(project.document(), &before);
     }
 
     #[test]

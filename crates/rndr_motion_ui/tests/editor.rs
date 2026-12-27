@@ -2,7 +2,7 @@
 
 use rndr_kit::Harness;
 use rndr_motion::glam::Vec3;
-use rndr_motion::{Ease, Face, Gizmo, Object, Property, Tool, View};
+use rndr_motion::{CameraPart, Ease, Face, Gizmo, Object, Property, Tool, View};
 use rndr_motion_ui::Editor;
 
 type Ui = Harness<Editor>;
@@ -335,4 +335,148 @@ fn export_writes_beside_the_scene_and_can_be_cancelled() {
     }
     assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
     std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// Where the camera is and what it looks at.
+fn pose(ui: &mut Ui, frame: f32) -> [Vec3; 2] {
+    let camera = ui.screen().document().camera().unwrap();
+    [camera.position.at(frame), camera.target.at(frame)]
+}
+
+fn camera_keys(ui: &mut Ui, part: CameraPart) -> Vec<(u32, Ease)> {
+    let camera = ui.screen().document().camera().unwrap();
+    let keys = camera.track(part).keys();
+    keys.iter().map(|k| (k.frame, k.ease)).collect()
+}
+
+const CAMERA: &str = "middle/inspector/camera";
+
+/// A camera at one place on frame 0, and at another on frame 60, where the
+/// playhead is.
+fn filmed() -> Ui {
+    let mut ui = editor();
+    ui.press("middle/scene/camera").unwrap();
+    ui.run("gone middle/inspector/property\ngone middle/inspector/camera/remove")
+        .unwrap();
+    ui.press(&format!("{CAMERA}/place")).unwrap();
+    ui.press("transport/key_all").unwrap();
+    ui.drag("timeline", &[at_point(60.0, 1.0)]).unwrap();
+    drag(&mut ui, [20.0, 20.0], [150.0, 30.0]);
+    ui.press(&format!("{CAMERA}/place")).unwrap();
+    ui
+}
+
+fn at_point(frame: f32, row: f32) -> [f32; 2] {
+    let at = at(frame, row);
+    let (x, y) = at.split_once(',').unwrap();
+    [x.parse().unwrap(), y.parse().unwrap()]
+}
+
+#[test]
+fn a_camera_is_made_from_the_view_and_follows_its_keys() {
+    let mut ui = editor();
+    let first = view(&mut ui).camera;
+    ui.press("middle/scene/camera").unwrap();
+    ui.press(&format!("{CAMERA}/place")).unwrap();
+    assert_eq!(pose(&mut ui, 0.0), [first.eye(), first.target]);
+    assert!(camera_keys(&mut ui, CameraPart::Target).is_empty());
+    ui.key("ctrl+z").unwrap();
+    assert!(ui.screen().document().camera().is_none(), "one step");
+
+    let mut ui = filmed();
+    let second = view(&mut ui).camera;
+    assert_eq!(pose(&mut ui, 0.0)[0], first.eye());
+    assert_eq!(pose(&mut ui, 60.0)[0], second.eye());
+    let smooth = [(0, Ease::Smooth), (60, Ease::Smooth)];
+    for part in CameraPart::ALL {
+        assert_eq!(camera_keys(&mut ui, part), smooth);
+    }
+    // The numbers and keys work as an object's do.
+    let x = "middle/inspector/property/Target/axes/axis/X/value";
+    fill(&mut ui, x, "1.5");
+    assert_eq!(pose(&mut ui, 60.0)[1].x, 1.5);
+    ui.press("middle/inspector/property/Target/head/keyed")
+        .unwrap();
+    assert_eq!(camera_keys(&mut ui, CameraPart::Target).len(), 1);
+    ui.run(&format!(
+        "drag timeline {} {}",
+        at(60.0, 0.0),
+        at(90.0, 0.0)
+    ))
+    .unwrap();
+    ui.press("transport/ease").unwrap();
+    let keys = camera_keys(&mut ui, CameraPart::Position);
+    assert_eq!(keys, [(0, Ease::Smooth), (90, Ease::Linear)]);
+    // An object has a third row, the camera doesn't.
+    ui.drag("timeline", &[at_point(0.0, 2.0)]).unwrap();
+    ui.drag("timeline", &[at_point(90.0, 0.0)]).unwrap();
+    ui.key("delete").unwrap();
+    assert_eq!(camera_keys(&mut ui, CameraPart::Position).len(), 1);
+    ui.key("delete").unwrap();
+    assert!(ui.screen().document().camera().is_none());
+    assert_eq!(ui.screen().document().objects().len(), 1);
+}
+
+#[test]
+fn looking_through_the_camera_shows_the_whole_video() {
+    let mut ui = filmed();
+    let own = view(&mut ui).camera;
+    ui.drag("timeline", &[at_point(30.0, 1.0)]).unwrap();
+    assert_eq!(view(&mut ui).camera, own, "scrubbing leaves the view alone");
+    ui.press(&format!("{CAMERA}/through")).unwrap();
+    let shown = view(&mut ui);
+    let [eye, _] = pose(&mut ui, 30.0);
+    assert!(shown.camera.eye().distance(eye) < 1e-4);
+    // The video is wider than the viewport, so all of its width is there: a
+    // point on its edge is on the viewport's.
+    let film = ui.screen().document().camera().unwrap().at(30.0);
+    let (from, way) = film.ray([1.0, 0.5], 1920.0 / 1080.0);
+    let edge = shown.project(from + way * 5.0).unwrap();
+    let [width, height] = VIEWPORT;
+    assert!((edge[0] - width).abs() < 0.1, "{edge:?}");
+    assert!((edge[1] - height / 2.0).abs() < 0.1, "{edge:?}");
+
+    // What is clicked is what is seen.
+    let cube = object(&mut ui, 0).position.at(30.0);
+    let on_cube = shown.project(cube).unwrap();
+    ui.drag("middle/viewport", &[on_cube]).unwrap();
+    ui.run("expect middle/inspector/name/value Cube").unwrap();
+    let tip = tip(&mut ui, Tool::Move, 1);
+    drag(&mut ui, tip, [0.0, -30.0]);
+    let moved = object(&mut ui, 0).position.at(30.0) - cube;
+    assert!(moved.y > 0.0 && moved.x == 0.0, "{moved}");
+    assert_eq!(view(&mut ui).camera, shown.camera, "still looking through");
+
+    ui.press("transport/play").unwrap();
+    ui.wait(300);
+    ui.press("transport/play").unwrap();
+    assert_ne!(view(&mut ui).camera.eye(), shown.camera.eye());
+
+    // Turning goes on from there, and leaves the camera where it was.
+    let document = ui.screen().document().clone();
+    let last = view(&mut ui).camera;
+    drag(&mut ui, [20.0, 20.0], [40.0, 0.0]);
+    let now = view(&mut ui).camera;
+    assert!((now.yaw - last.yaw + 0.32).abs() < 1e-4, "{now:?} {last:?}");
+    assert_eq!((now.target, now.fit), (last.target, 0.0));
+    assert_eq!(ui.screen().document(), &document);
+
+    ui.press("middle/scene/camera").unwrap();
+    ui.press(&format!("{CAMERA}/through")).unwrap();
+    ui.press(&format!("{CAMERA}/remove")).unwrap();
+    assert_eq!(view(&mut ui).camera, now, "back to the editor's own view");
+    ui.press("toolbar/undo").unwrap();
+    assert_eq!(view(&mut ui).camera, now);
+}
+
+#[test]
+fn the_video_panel_says_what_films() {
+    let mut ui = editor();
+    let note = "expect middle/inspector/video/note";
+    ui.press("middle/scene/video").unwrap();
+    ui.run(&format!("{note} the current view")).unwrap();
+    ui.press("middle/scene/camera").unwrap();
+    ui.press(&format!("{CAMERA}/place")).unwrap();
+    ui.press("middle/scene/video").unwrap();
+    ui.run(&format!("{note} films the camera")).unwrap();
 }

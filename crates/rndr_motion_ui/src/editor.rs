@@ -8,14 +8,15 @@ use rndr_core::{Color, NopWake, Wake};
 use rndr_kit::{PointerButton, PointerEvent, PointerKind};
 use rndr_motion::glam::Vec3;
 use rndr_motion::{
-    Document, Edit, EditError, Face, Gizmo, Grab, Ink, Light, Object, ObjectId, OrbitCamera,
-    Project, Property, Scene3d, SharedScene, Tool, View, DRAWING_SIZE,
+    CameraPart, Document, Edit, EditError, Face, Gizmo, Grab, Ink, Light, Object, ObjectId,
+    OrbitCamera, Project, Property, Scene3d, SharedScene, Tool, Track, TrackEdit, View,
+    DRAWING_SIZE,
 };
 
 use crate::export::{Export, Exported, Shot};
 use crate::file;
 use crate::sun;
-use crate::timeline::Timeline;
+use crate::timeline::{Row, Timeline};
 
 /// Colours new objects take in turn.
 const COLORS: [&str; 6] = [
@@ -46,6 +47,18 @@ pub enum Pick {
     Light,
     /// The video's length and size.
     Video,
+    /// What films the video.
+    Camera,
+}
+
+/// Something with keys. It has a row in the timeline, and three numbers in
+/// the inspector.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Channel {
+    /// Of the selected object.
+    Object(Property),
+    /// Of the camera.
+    Camera(CameraPart),
 }
 
 /// A number of the light.
@@ -83,8 +96,8 @@ pub enum Field {
     Name,
     /// The colour of the object or the light, such as `#7a86c8`.
     Color,
-    /// One axis of a property: 0 for X, 1 for Y, 2 for Z.
-    Number(Property, usize),
+    /// One axis: 0 for X, 1 for Y, 2 for Z.
+    Number(Channel, usize),
     /// A number of the light.
     Light(LightNumber),
     /// A number of the video.
@@ -96,7 +109,7 @@ pub enum Field {
 pub enum Act {
     /// Add a cube.
     Add,
-    /// Delete the selected key, or else the selected object.
+    /// Delete the selected key, or else the selected object or camera.
     Delete,
     /// Stop the drag in progress and put things back.
     Cancel,
@@ -106,20 +119,26 @@ pub enum Act {
     Redo,
     /// Write the file.
     Save,
-    /// Write a video of the animation from the current view, or stop writing
-    /// it.
+    /// Write a video of the animation, or stop writing it. The document's
+    /// camera films it, or without one, the current view.
     Export,
     /// Change what dragging does.
     Mode(Mode),
-    /// Select an object or the light.
+    /// Select something in the scene.
     Select(Pick),
     /// Text typed so far in a field.
     Type(Field, String),
     /// Enter in a field.
     Submit(Field, String),
     /// Add a key on this frame, or remove the one there.
-    ToggleKey(Property),
-    /// Add a key for every property on this frame.
+    ToggleKey(Channel),
+    /// Put the camera where the current view is, making it if there is none.
+    PlaceCamera,
+    /// Take the camera out.
+    RemoveCamera,
+    /// Show what the camera films, or go back to the editor's own view.
+    LookThrough,
+    /// Add a key on this frame for everything that can have one.
     KeyAll,
     /// Change how the selected key leaves for the next.
     NextEase,
@@ -165,8 +184,7 @@ enum Drag {
     Scrub,
     Aim,
     Key {
-        id: ObjectId,
-        property: Property,
+        channel: Channel,
         from: u32,
     },
 }
@@ -177,14 +195,17 @@ pub struct Editor {
     saved: Document,
     pub(crate) path: Option<PathBuf>,
     pub(crate) selected: Option<Pick>,
-    pub(crate) key: Option<(Property, u32)>,
+    pub(crate) key: Option<(Channel, u32)>,
     pub(crate) mode: Mode,
     /// Between frames only while playing.
     pub(crate) frame: f32,
     /// The frame rate `frame` counts in.
     fps: u32,
     pub(crate) playing: bool,
-    pub(crate) camera: OrbitCamera,
+    /// The editor's own view.
+    camera: OrbitCamera,
+    /// Whether the document's camera is shown in place of it.
+    pub(crate) through: bool,
     /// The handle under the pointer.
     pub(crate) hover: Option<usize>,
     drag: Option<Drag>,
@@ -226,6 +247,7 @@ impl Editor {
                 distance: 5.0,
                 ..OrbitCamera::default()
             },
+            through: false,
             hover: None,
             drag: None,
             draft: None,
@@ -283,8 +305,77 @@ impl Editor {
     pub(crate) fn object(&self) -> Option<&Object> {
         match self.selected? {
             Pick::Object(id) => self.document().object(id),
-            Pick::Light | Pick::Video => None,
+            Pick::Light | Pick::Video | Pick::Camera => None,
         }
+    }
+
+    /// What the document's camera films now, while looking through it.
+    fn filmed(&self) -> Option<OrbitCamera> {
+        let camera = self.document().camera().filter(|_| self.through)?;
+        Some(camera.at(self.frame))
+    }
+
+    /// The view on screen. Looking through the camera, the whole video fits.
+    pub(crate) fn seen(&self) -> OrbitCamera {
+        let [width, height] = self.document().size();
+        self.filmed().map_or(self.camera, |camera| OrbitCamera {
+            fit: width as f32 / height as f32,
+            ..camera
+        })
+    }
+
+    /// What has keys in the selection. The timeline always has rows.
+    pub(crate) fn channels(&self) -> Vec<Channel> {
+        match self.selected {
+            Some(Pick::Camera) => CameraPart::ALL.map(Channel::Camera).into(),
+            _ => Property::ALL.map(Channel::Object).into(),
+        }
+    }
+
+    /// The track behind `channel`, if what it belongs to is selected.
+    pub(crate) fn track(&self, channel: Channel) -> Option<&Track> {
+        match channel {
+            Channel::Object(property) => Some(self.object()?.track(property)),
+            Channel::Camera(part) => {
+                let camera = self.document().camera()?;
+                (self.selected == Some(Pick::Camera)).then(|| camera.track(part))
+            }
+        }
+    }
+
+    pub(crate) fn rows(&self) -> Vec<Row> {
+        let keys = |channel| self.track(channel).map(|t| t.keys().to_vec());
+        let row = |channel| Row {
+            channel,
+            keys: keys(channel).unwrap_or_default(),
+        };
+        self.channels().into_iter().map(row).collect()
+    }
+
+    /// `edit` of the track behind `channel`, for the document.
+    fn track_edit(&self, channel: Channel, edit: TrackEdit) -> Option<Edit> {
+        let property = match channel {
+            Channel::Camera(part) => return Some(Edit::Camera(part, edit)),
+            Channel::Object(property) => property,
+        };
+        let id = self.object()?.id();
+        Some(match edit {
+            TrackEdit::Set { frame, value } => Edit::Set {
+                id,
+                property,
+                frame,
+                value,
+            },
+            TrackEdit::AddKey(frame) => Edit::AddKey(id, property, frame),
+            TrackEdit::RemoveKey(frame) => Edit::RemoveKey(id, property, frame),
+            TrackEdit::MoveKey { from, to } => Edit::MoveKey {
+                id,
+                property,
+                from,
+                to,
+            },
+            TrackEdit::SetEase(frame, ease) => Edit::SetEase(id, property, frame, ease),
+        })
     }
 
     /// The whole frame the playhead is on.
@@ -336,14 +427,17 @@ impl Editor {
         if (field, self.selected) == (Field::Color, Some(Pick::Light)) {
             return write_color(light.color);
         }
+        if let Field::Number(channel, axis) = field {
+            let track = self.track(channel);
+            return track.map_or_else(String::new, |t| number(t.at(self.frame)[axis]));
+        }
         let Some(object) = self.object() else {
             return String::new();
         };
         match field {
             Field::Name => object.name.clone(),
             Field::Color => write_color(object.color),
-            Field::Number(property, axis) => number(object.track(property).at(self.frame)[axis]),
-            Field::Light(_) | Field::Video(_) => String::new(),
+            Field::Number(..) | Field::Light(_) | Field::Video(_) => String::new(),
         }
     }
 
@@ -409,7 +503,10 @@ impl Editor {
                 self.draft = Some((field, text));
             }
             Act::Submit(field, text) => self.submit(field, text),
-            Act::ToggleKey(property) => self.toggle_key(property),
+            Act::ToggleKey(channel) => self.toggle_key(channel),
+            Act::PlaceCamera => self.place_camera(),
+            Act::RemoveCamera => self.edit(Edit::RemoveCamera),
+            Act::LookThrough => self.through = !self.through,
             Act::KeyAll => self.key_all(),
             Act::NextEase => self.next_ease(),
             Act::ResetLight => self.edit(Edit::SetLight(Light::default())),
@@ -425,8 +522,9 @@ impl Editor {
             }
             Act::Start => self.go_to(0),
             Act::Look => {
-                if let Some(object) = self.object() {
-                    self.camera.target = object.position.at(self.frame);
+                if let Some(target) = self.object().map(|o| o.position.at(self.frame)) {
+                    self.step_out();
+                    self.camera.target = target;
                 }
             }
             Act::Step(by) => {
@@ -442,7 +540,7 @@ impl Editor {
     }
 
     fn show(&self) {
-        let scene = self.document().scene(self.frame, self.camera);
+        let scene = self.scene();
         // The scene is plain data, so a panic elsewhere can't leave it broken.
         *self.shown.lock().unwrap_or_else(|e| e.into_inner()) = scene;
     }
@@ -465,10 +563,12 @@ impl Editor {
         if matches!(self.selected, Some(Pick::Object(_))) && self.object().is_none() {
             self.selected = None;
         }
-        self.key = self.key.filter(|(property, frame)| {
-            let object = self.object();
+        self.through &= self.document().camera().is_some();
+        self.key = self.key.filter(|(channel, frame)| {
             *frame <= self.document().last_frame()
-                && object.is_some_and(|o| o.track(*property).key(*frame).is_some())
+                && self
+                    .track(*channel)
+                    .is_some_and(|t| t.key(*frame).is_some())
         });
     }
 
@@ -535,13 +635,15 @@ impl Editor {
     }
 
     fn delete(&mut self) {
-        let Some(id) = self.object().map(Object::id) else {
-            return;
+        let edit = match (self.key, self.selected) {
+            (Some((channel, frame)), _) => self.track_edit(channel, TrackEdit::RemoveKey(frame)),
+            (None, Some(Pick::Object(id))) => Some(Edit::Remove(id)),
+            (None, Some(Pick::Camera)) => self.document().camera().map(|_| Edit::RemoveCamera),
+            (None, _) => None,
         };
-        self.edit(match self.key {
-            Some((property, frame)) => Edit::RemoveKey(id, property, frame),
-            None => Edit::Remove(id),
-        });
+        if let Some(edit) = edit {
+            self.edit(edit);
+        }
     }
 
     fn save(&mut self) {
@@ -574,7 +676,7 @@ impl Editor {
         let name = name.strip_suffix(".motion").unwrap_or(name);
         let shot = Shot {
             document: self.document().clone(),
-            camera: self.camera,
+            view: self.seen(),
             background: crate::theme().color(rndr_ui::Token::Canvas),
         };
         self.percent = 0;
@@ -662,22 +764,18 @@ impl Editor {
             let color = read_color(text)?;
             return Some(Edit::SetLight(Light { color, ..light }));
         }
+        if let Field::Number(channel, axis) = field {
+            let mut value = self.track(channel)?.at(self.frame);
+            value[axis] = text.parse().ok()?;
+            let frame = self.on_frame();
+            return self.track_edit(channel, TrackEdit::Set { frame, value });
+        }
         let object = self.object()?;
         let id = object.id();
         Some(match field {
             Field::Name => Edit::Rename(id, text.to_owned()),
             Field::Color => Edit::Recolor(id, read_color(text)?),
-            Field::Number(property, axis) => {
-                let mut value = object.track(property).at(self.frame);
-                value[axis] = text.parse().ok()?;
-                Edit::Set {
-                    id,
-                    property,
-                    frame: self.on_frame(),
-                    value,
-                }
-            }
-            Field::Light(_) | Field::Video(_) => return None,
+            Field::Number(..) | Field::Light(_) | Field::Video(_) => return None,
         })
     }
 
@@ -701,35 +799,71 @@ impl Editor {
         }
     }
 
-    fn toggle_key(&mut self, property: Property) {
+    fn toggle_key(&mut self, channel: Channel) {
         self.pause();
-        let Some(object) = self.object() else {
-            return;
-        };
-        let (id, frame) = (object.id(), self.on_frame());
-        if object.track(property).key(frame).is_some() {
-            self.edit(Edit::RemoveKey(id, property, frame));
+        let frame = self.on_frame();
+        let keyed = self.has_key(channel);
+        let edit = if keyed {
+            TrackEdit::RemoveKey(frame)
         } else {
-            self.edit(Edit::AddKey(id, property, frame));
-            self.key = Some((property, frame));
+            TrackEdit::AddKey(frame)
+        };
+        if let Some(edit) = self.track_edit(channel, edit) {
+            self.edit(edit);
+            if !keyed {
+                self.key = Some((channel, frame));
+            }
         }
     }
 
+    pub(crate) fn has_key(&self, channel: Channel) -> bool {
+        let track = self.track(channel);
+        track.is_some_and(|t| t.key(self.on_frame()).is_some())
+    }
+
+    fn place_camera(&mut self) {
+        self.pause();
+        let view = self.seen();
+        self.edit(Edit::PlaceCamera {
+            frame: self.on_frame(),
+            position: view.eye(),
+            target: view.target,
+        });
+    }
+
+    /// Go on in the editor's own view from where the camera is.
+    fn step_out(&mut self) {
+        if let Some(camera) = self.filmed() {
+            self.camera = camera;
+            self.through = false;
+        }
+    }
+
+    /// Whether [`Act::KeyAll`] has something to add keys to.
+    pub(crate) fn can_key(&self) -> bool {
+        let first = self.channels().first().copied();
+        first.is_some_and(|channel| self.track(channel).is_some())
+    }
+
     fn key_all(&mut self) {
-        let Some(id) = self.object().map(Object::id) else {
+        if !self.can_key() {
             return;
-        };
+        }
         self.pause();
         let frame = self.on_frame();
-        self.edit(Edit::AddKeys(id, frame));
+        self.edit(match self.object().map(Object::id) {
+            Some(id) => Edit::AddKeys(id, frame),
+            None => Edit::AddCameraKeys(frame),
+        });
     }
 
     fn next_ease(&mut self) {
-        let (Some(object), Some((property, frame))) = (self.object(), self.key) else {
+        let Some((channel, frame)) = self.key else {
             return;
         };
-        if let Some(key) = object.track(property).key(frame) {
-            let edit = Edit::SetEase(object.id(), property, frame, key.ease.next());
+        let key = self.track(channel).and_then(|t| t.key(frame));
+        let ease = key.map(|key| TrackEdit::SetEase(frame, key.ease.next()));
+        if let Some(edit) = ease.and_then(|ease| self.track_edit(channel, ease)) {
             self.edit(edit);
         }
     }
@@ -751,12 +885,12 @@ impl Editor {
     }
 
     fn scene(&self) -> Scene3d {
-        self.document().scene(self.frame, self.camera)
+        self.document().scene(self.frame, self.seen())
     }
 
     fn viewport(&mut self, event: PointerEvent) {
         let view = View {
-            camera: self.camera,
+            camera: self.seen(),
             size: event.size,
         };
         let at = event.at;
@@ -774,7 +908,10 @@ impl Editor {
                 }
                 self.finish_drag();
             }
-            PointerKind::Scroll([_, y]) => self.camera.zoom((-y * 0.002).exp()),
+            PointerKind::Scroll([_, y]) => {
+                self.step_out();
+                self.camera.zoom((-y * 0.002).exp());
+            }
         }
     }
 
@@ -836,6 +973,7 @@ impl Editor {
 
     fn pull(&mut self, at: [f32; 2], view: View) {
         let frame = self.on_frame();
+        let scene = self.scene();
         match &mut self.drag {
             Some(Drag::Orbit { last, from, slide }) => {
                 if let Some(start) = *from {
@@ -846,7 +984,9 @@ impl Editor {
                 }
                 let moved = [at[0] - last[0], at[1] - last[1]];
                 *last = at;
-                if *slide {
+                let slide = *slide;
+                self.step_out();
+                if slide {
                     let height = view.size[1].max(1.0);
                     self.camera.pan(moved[0] / height, moved[1] / height);
                 } else {
@@ -864,7 +1004,6 @@ impl Editor {
             }
             Some(Drag::Ink { id, face, ink }) => {
                 // Off the face, the pen is up until it comes back.
-                let scene = self.project.document().scene(self.frame, self.camera);
                 let hit = scene.pick(view.share(at), view.aspect());
                 let on = hit.filter(|h| {
                     let objects = self.project.document().objects();
@@ -893,7 +1032,7 @@ impl Editor {
         }
         // Escape can end the drag while the button is still down.
         if matches!(self.drag, Some(Drag::Aim)) {
-            let angles = sun::aim(event.at, event.size, self.camera.yaw);
+            let angles = sun::aim(event.at, event.size, self.seen().yaw);
             let light = self.document().light().at_angles(angles);
             self.preview(Edit::SetLight(light));
         }
@@ -904,13 +1043,11 @@ impl Editor {
         match event.kind {
             PointerKind::Press => {
                 self.finish_drag();
-                let object = self.object();
-                let hit = object.and_then(|o| Some((o.id(), timeline.key_at(o, event.at)?)));
-                if let Some((id, (property, from))) = hit {
-                    self.key = Some((property, from));
+                if let Some((channel, from)) = timeline.key_at(&self.rows(), event.at) {
+                    self.key = Some((channel, from));
                     self.go_to(from);
                     self.project.begin();
-                    self.drag = Some(Drag::Key { id, property, from });
+                    self.drag = Some(Drag::Key { channel, from });
                 } else {
                     self.key = None;
                     self.go_to(timeline.frame_at(event.at[0]));
@@ -921,14 +1058,12 @@ impl Editor {
                 let to = timeline.frame_at(event.at[0]);
                 match self.drag {
                     Some(Drag::Scrub) => self.go_to(to),
-                    Some(Drag::Key { id, property, from }) => {
-                        self.preview(Edit::MoveKey {
-                            id,
-                            property,
-                            from,
-                            to,
-                        });
-                        self.key = Some((property, to));
+                    Some(Drag::Key { channel, from }) => {
+                        let edit = TrackEdit::MoveKey { from, to };
+                        if let Some(edit) = self.track_edit(channel, edit) {
+                            self.preview(edit);
+                        }
+                        self.key = Some((channel, to));
                         self.go_to(to);
                     }
                     _ => {}

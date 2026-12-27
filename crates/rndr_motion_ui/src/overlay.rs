@@ -1,4 +1,5 @@
-//! What is drawn over the 3D picture: the selection's outline and its handles.
+//! What is drawn over the 3D picture: the selection's outline, its handles, and
+//! what a video leaves out.
 
 use rndr_core::{Color, Rect, World};
 use rndr_motion::glam::Vec3;
@@ -30,28 +31,40 @@ pub fn draw(
     }
 }
 
-/// Shade what a video of this size leaves out. It has the view's full height.
-pub fn frame(world: &World, canvas: &mut Canvas, view: [f32; 2], video: [u32; 2]) {
+/// Shade what a video of this size leaves out. It has the view's full height,
+/// unless `fit` makes all of its width fit too.
+pub fn frame(world: &World, canvas: &mut Canvas, view: [f32; 2], video: [u32; 2], fit: bool) {
     let theme = world.resource::<UiTheme>().cloned().unwrap_or_default();
     let [width, height] = view;
-    let side = (width - height * video[0] as f32 / video[1] as f32) / 2.0;
-    if side <= 0.0 {
+    let aspect = video[0] as f32 / video[1] as f32;
+    let side = (width - height * aspect) / 2.0;
+    let above = (height - width / aspect) / 2.0;
+    // What is left out, and its edge along the video.
+    let parts = if side > 0.0 {
+        [0.0, width - side].map(|x| {
+            let edge = if x > 0.0 { x } else { side };
+            ([x, 0.0, side, height], [[edge, 0.0], [edge, height]])
+        })
+    } else if fit && above > 0.0 {
+        [0.0, height - above].map(|y| {
+            let edge = if y > 0.0 { y } else { above };
+            ([0.0, y, width, above], [[0.0, edge], [width, edge]])
+        })
+    } else {
         return;
-    }
+    };
     let shade = Color {
         a: 0.75,
         ..theme.color(Token::Canvas)
     };
-    for (x, edge) in [(0.0, side), (width - side, width - side)] {
-        let out = Rect {
-            x,
-            y: 0.0,
-            w: side,
-            h: height,
-        };
+    for ([x, y, w, h], [from, to]) in parts {
+        let out = Rect { x, y, w, h };
         canvas.fill(Path::round_rect(out, 0.0), shade, FillRule::NonZero);
-        let line = Path::line([edge, 0.0], [edge, height]);
-        canvas.stroke(line, theme.color(Token::Secondary), Stroke::solid(1.0));
+        canvas.stroke(
+            Path::line(from, to),
+            theme.color(Token::Secondary),
+            Stroke::solid(1.0),
+        );
     }
 }
 

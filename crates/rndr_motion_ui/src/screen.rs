@@ -1,7 +1,7 @@
 //! What the editor looks like.
 
 use rndr_kit::{view, Size, Style, UiConsumer, View};
-use rndr_motion::{Ease, Light, Property, Tool};
+use rndr_motion::{Ease, Light, Tool};
 
 use crate::editor::{Act, Editor, Field, LightNumber, Mode, Pick, VideoNumber};
 use crate::{overlay, style, sun, timeline, VIEWPORT_EFFECT};
@@ -140,6 +140,15 @@ impl Editor {
                 },
                 on_press = Select(Pick::Video),
             ),
+            camera: Button(
+                "Camera",
+                variant = if self.selected == Some(Pick::Camera) {
+                    Secondary
+                } else {
+                    Quiet
+                },
+                on_press = Select(Pick::Camera),
+            ),
             list: for object in self.document().objects() {
                 Button(
                     &object.name,
@@ -160,7 +169,7 @@ impl Editor {
 
     #[view]
     fn viewport_panel(&self) -> View<Act> {
-        let camera = self.camera;
+        let camera = self.seen();
         let cube = self.object().map(|o| o.cube_at(self.frame));
         let tool = match self.mode {
             Mode::Handles(tool) => Some(tool),
@@ -169,7 +178,10 @@ impl Editor {
         let active = self.held_axis().or(self.hover);
         // An outline under the pen gets in the way.
         let cube = cube.filter(|_| !self.is_drawing());
-        let video = (self.selected == Some(Pick::Video)).then(|| self.document().size());
+        // The editor's own view is only filmed when there is no camera.
+        let through = self.through;
+        let films = self.selected == Some(Pick::Video) && self.document().camera().is_none();
+        let video = (through || films).then(|| self.document().size());
         Canvas(
             "Viewport",
             effect = VIEWPORT_EFFECT,
@@ -180,7 +192,7 @@ impl Editor {
                     overlay::draw(world, canvas, view, cube, tool, active);
                 }
                 if let Some(video) = video {
-                    overlay::frame(world, canvas, size, video);
+                    overlay::frame(world, canvas, size, video, through);
                 }
             },
             on_pointer = Viewport,
@@ -213,23 +225,23 @@ impl Editor {
             color: if self.object().is_some() {
                 self.field("Color", Field::Color)
             },
-            property: for property in Property::ALL {
-                if self.object().is_some() {
+            property: for channel in self.channels() {
+                if self.track(channel).is_some() {
                     Column {
-                        key: timeline::name(property),
+                        key: timeline::name(channel),
                         gap: style::SMALL,
                         head: Row {
                             align: Center,
                             justify: SpaceBetween,
-                            name: Text(timeline::name(property), role = Label),
+                            name: Text(timeline::name(channel), role = Label),
                             keyed: Button(
-                                if self.has_key(property) {
+                                if self.has_key(channel) {
                                     "Remove key"
                                 } else {
                                     "Add key"
                                 },
                                 variant = Quiet,
-                                on_press = ToggleKey(property),
+                                on_press = ToggleKey(channel),
                             ),
                         },
                         axes: Row {
@@ -242,17 +254,20 @@ impl Editor {
                                     align: Center,
                                     name: Text(name, role = Caption),
                                     value: TextField(
-                                        "{timeline::name(property)} {name}",
-                                        value = self.text(Field::Number(property, axis)),
+                                        "{timeline::name(channel)} {name}",
+                                        value = self.text(Field::Number(channel, axis)),
                                         width = 64,
-                                        on_change = Type(Field::Number(property, axis)),
-                                        on_submit = Submit(Field::Number(property, axis)),
+                                        on_change = Type(Field::Number(channel, axis)),
+                                        on_submit = Submit(Field::Number(channel, axis)),
                                     ),
                                 }
                             },
                         },
                     }
                 }
+            },
+            camera: if self.selected == Some(Pick::Camera) {
+                self.camera_actions()
             },
             erase: if drawn {
                 Button("Erase drawings", variant = Quiet, on_press = EraseDrawings)
@@ -261,9 +276,42 @@ impl Editor {
     }
 
     #[view]
+    fn camera_actions(&self) -> View<Act> {
+        let made = self.document().camera().is_some();
+        Column {
+            gap: style::SMALL,
+            note: if !made {
+                Text(
+                    "Export films the current view. Make a camera to film from a place of its own.",
+                    role = Caption,
+                )
+            },
+            place: Button(
+                if made {
+                    "Set from view"
+                } else {
+                    "Make from view"
+                },
+                variant = if made { Quiet } else { Primary },
+                on_press = PlaceCamera,
+            ),
+            through: if made {
+                Button(
+                    "Look through",
+                    variant = if self.through { Secondary } else { Quiet },
+                    on_press = LookThrough,
+                )
+            },
+            remove: if made {
+                Button("Remove camera", variant = Quiet, on_press = RemoveCamera)
+            },
+        }
+    }
+
+    #[view]
     fn light(&self) -> View<Act> {
         let light = self.document().light();
-        let yaw = self.camera.yaw;
+        let yaw = self.seen().yaw;
         Column {
             gap: style::PANEL,
             aim: Column {
@@ -338,7 +386,11 @@ impl Editor {
                 }
             },
             note: Text(
-                "Export films the current view at its full height. Shaded parts are left out.",
+                if self.document().camera().is_some() {
+                    "Export films the camera. Look through it to see what fits."
+                } else {
+                    "Export films the current view at its full height. Shaded parts are left out."
+                },
                 role = Caption,
             ),
         }
@@ -362,8 +414,8 @@ impl Editor {
     fn transport(&self) -> View<Act> {
         let document = self.document();
         let seconds = self.frame / document.fps() as f32;
-        let ease = self.key.and_then(|(property, frame)| {
-            let key = self.object()?.track(property).key(frame)?;
+        let ease = self.key.and_then(|(channel, frame)| {
+            let key = self.track(channel)?.key(frame)?;
             Some(match key.ease {
                 Ease::Smooth => "Smooth",
                 Ease::Linear => "Linear",
@@ -380,7 +432,7 @@ impl Editor {
             key_all: Button(
                 "Key all",
                 variant = Quiet,
-                enabled = self.object().is_some(),
+                enabled = self.can_key(),
                 on_press = KeyAll,
             ),
             ease: if let Some(ease) = ease {
@@ -398,7 +450,7 @@ impl Editor {
         let shown = timeline::Shown {
             last: self.document().last_frame(),
             frame: self.frame,
-            object: self.object().cloned(),
+            rows: self.rows(),
             key: self.key,
         };
         Canvas(
@@ -407,11 +459,5 @@ impl Editor {
             draw = move |world, canvas, size| timeline::draw(world, canvas, size, &shown),
             on_pointer = Timeline,
         )
-    }
-
-    fn has_key(&self, property: Property) -> bool {
-        let frame = self.on_frame();
-        self.object()
-            .is_some_and(|o| o.track(property).key(frame).is_some())
     }
 }

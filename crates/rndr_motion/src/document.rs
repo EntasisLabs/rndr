@@ -9,7 +9,7 @@ use rndr_paint::{Canvas, Cap, Join, Path, Scene, Stroke};
 use serde::{Deserialize, Serialize};
 
 use crate::scene::{Cube, Face, FaceCanvas, Floor, Light, OrbitCamera, Scene3d};
-use crate::track::{Ease, Track};
+use crate::track::{Ease, Track, TrackEdit};
 
 /// Width and height of a face's drawing, in its own units.
 pub const DRAWING_SIZE: f32 = 400.0;
@@ -34,6 +34,9 @@ pub struct Document {
     size: [u32; 2],
     /// The key light.
     light: Light,
+    /// What films the video.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    camera: Option<Camera>,
     objects: Vec<Object>,
     /// Ids are never used twice, so an old one can't name a new object.
     next_id: u64,
@@ -51,6 +54,7 @@ impl Default for Document {
             last_frame: 120,
             size: default_size(),
             light: Light::default(),
+            camera: None,
             objects: Vec::new(),
             next_id: 1,
         }
@@ -174,6 +178,51 @@ impl Property {
             && value.abs().max_element() <= FARTHEST
             && (self != Self::Scale || value.min_element() >= SMALLEST)
     }
+}
+
+/// What films the video. It can move, and look at something that moves.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Camera {
+    /// Where it is.
+    pub position: Track,
+    /// The point it looks at.
+    pub target: Track,
+}
+
+impl Camera {
+    /// The track behind `part`.
+    pub fn track(&self, part: CameraPart) -> &Track {
+        match part {
+            CameraPart::Position => &self.position,
+            CameraPart::Target => &self.target,
+        }
+    }
+
+    fn track_mut(&mut self, part: CameraPart) -> &mut Track {
+        match part {
+            CameraPart::Position => &mut self.position,
+            CameraPart::Target => &mut self.target,
+        }
+    }
+
+    /// The view it has at `frame`.
+    pub fn at(&self, frame: f32) -> OrbitCamera {
+        OrbitCamera::looking(self.position.at(frame), self.target.at(frame))
+    }
+}
+
+/// What about the camera can be animated.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum CameraPart {
+    /// [`Camera::position`].
+    Position,
+    /// [`Camera::target`].
+    Target,
+}
+
+impl CameraPart {
+    /// Every part.
+    pub const ALL: [Self; 2] = [Self::Position, Self::Target];
 }
 
 /// Turns [`Object::rotation`] degrees into a rotation.
@@ -318,6 +367,22 @@ pub enum Edit {
     EraseAll(ObjectId),
     /// Change the light.
     SetLight(Light),
+    /// Put the camera somewhere, making one if there is none. A part that has
+    /// keys gets one on `frame`.
+    PlaceCamera {
+        /// The frame it is being placed on.
+        frame: u32,
+        /// Where it is.
+        position: Vec3,
+        /// The point it looks at.
+        target: Vec3,
+    },
+    /// Take the camera out.
+    RemoveCamera,
+    /// Change one part of the camera.
+    Camera(CameraPart, TrackEdit),
+    /// [`TrackEdit::AddKey`] for every part of the camera.
+    AddCameraKeys(u32),
     /// Change the last frame. Keys after it are kept, for when it is moved
     /// back.
     SetLastFrame(u32),
@@ -333,6 +398,8 @@ pub enum Edit {
 pub enum EditError {
     /// No object has that id.
     NoObject,
+    /// There is no camera.
+    NoCamera,
     /// There is no key on that frame.
     NoKey,
     /// The frame is after the last one.
@@ -361,6 +428,7 @@ impl std::fmt::Display for EditError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::NoObject => "That object is gone",
+            Self::NoCamera => "There is no camera",
             Self::NoKey => "There is no key on that frame",
             Self::Frame => "That frame is after the end",
             Self::Value(Property::Scale) => "Scale must be above 0 and at most 10000",
@@ -400,6 +468,11 @@ impl Document {
         self.light
     }
 
+    /// What films the video, if there is one.
+    pub fn camera(&self) -> Option<&Camera> {
+        self.camera.as_ref()
+    }
+
     /// Every object, oldest first.
     pub fn objects(&self) -> &[Object] {
         &self.objects
@@ -437,6 +510,13 @@ impl Document {
             .and_then(|()| check_size(document.size))
             .and_then(|()| check_light(&document.light))
             .map_err(|e| e.to_string())?;
+        for part in CameraPart::ALL {
+            let track = document.camera.as_ref().map(|c| c.track(part));
+            // Its numbers can be what an object's position can.
+            if !track.is_none_or(|t| t.check(LONGEST, |v| Property::Position.allows(v))) {
+                return Err("the camera has a number or a key that can't be used".into());
+            }
+        }
         if document.next_id > u64::MAX / 2 {
             return Err("it has run out of object ids".into());
         }
@@ -534,6 +614,41 @@ impl Document {
                 check_light(&light)?;
                 self.light = light;
             }
+            Edit::PlaceCamera {
+                frame,
+                position,
+                target,
+            } => {
+                self.check_frame(frame)?;
+                check_place(position)?;
+                check_place(target)?;
+                let camera = self.camera.get_or_insert_with(|| Camera {
+                    position: Track::new(position),
+                    target: Track::new(target),
+                });
+                camera.position.set(frame, position);
+                camera.target.set(frame, target);
+            }
+            Edit::RemoveCamera => {
+                self.camera.take().ok_or(EditError::NoCamera)?;
+            }
+            Edit::Camera(part, edit) => {
+                let last = self.last_frame;
+                let camera = self.camera.as_mut().ok_or(EditError::NoCamera)?;
+                if edit.frame() > last {
+                    return Err(EditError::Frame);
+                }
+                if let TrackEdit::Set { value, .. } = edit {
+                    check_place(value)?;
+                }
+                let track = camera.track_mut(part);
+                track.edit(edit).ok_or(EditError::NoKey)?;
+            }
+            Edit::AddCameraKeys(frame) => {
+                for part in CameraPart::ALL {
+                    self.apply(Edit::Camera(part, TrackEdit::AddKey(frame)))?;
+                }
+            }
             Edit::SetLastFrame(last) => {
                 check_length(last)?;
                 self.last_frame = last;
@@ -555,23 +670,38 @@ impl Document {
         let retime = |frame: u32| ((u64::from(frame) * to * 2 + from) / (from * 2)) as u32;
         let last_frame = retime(self.last_frame).max(1);
         check_length(last_frame)?;
+        let retime = |track: &mut Track| {
+            track.retime(retime);
+            if track.keys().last().is_some_and(|key| key.frame > LONGEST) {
+                return Err(EditError::Length);
+            }
+            if track.keys().windows(2).any(|k| k[0].frame == k[1].frame) {
+                return Err(EditError::KeysMeet);
+            }
+            Ok(())
+        };
         let mut objects = self.objects.clone();
         for object in &mut objects {
             for property in Property::ALL {
-                let track = object.track_mut(property);
-                track.retime(retime);
-                if track.keys().last().is_some_and(|key| key.frame > LONGEST) {
-                    return Err(EditError::Length);
-                }
-                if track.keys().windows(2).any(|k| k[0].frame == k[1].frame) {
-                    return Err(EditError::KeysMeet);
-                }
+                retime(object.track_mut(property))?;
+            }
+        }
+        let mut camera = self.camera.clone();
+        if let Some(camera) = &mut camera {
+            for part in CameraPart::ALL {
+                retime(camera.track_mut(part))?;
             }
         }
         self.objects = objects;
+        self.camera = camera;
         self.last_frame = last_frame;
         self.fps = fps;
         Ok(())
+    }
+
+    fn check_frame(&self, frame: u32) -> Result<(), EditError> {
+        let fits = frame <= self.last_frame;
+        fits.then_some(()).ok_or(EditError::Frame)
     }
 
     fn find(&mut self, id: ObjectId) -> Result<&mut Object, EditError> {
@@ -592,6 +722,13 @@ impl Document {
         }
         Ok(object.track_mut(property))
     }
+}
+
+/// Whether the camera, or what it looks at, can be at `place`.
+fn check_place(place: Vec3) -> Result<(), EditError> {
+    let fits = Property::Position.allows(place);
+    fits.then_some(())
+        .ok_or(EditError::Value(Property::Position))
 }
 
 fn check_name(name: &str) -> Result<(), EditError> {
