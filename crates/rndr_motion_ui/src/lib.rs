@@ -48,16 +48,24 @@
 //! and what the timeline moves takes along who stands on it. Escape stops, and
 //! the document is as it was.
 //!
+//! Roles make it a game. A **Coin** is taken by touching it, and the last one opens
+//! every **Door**. A **Danger** costs one of three lives, and then it goes on from the
+//! last **Checkpoint**, or from the start. The **Goal** wins. The sound on the timeline
+//! plays along, and what happens is heard too. Once it is won or lost, Enter plays
+//! again.
+//!
 //! Closing the window asks first when there are changes that aren't saved.
 #![deny(missing_docs)]
 
 mod close;
 mod editor;
+mod effects;
 mod export;
 mod face;
 mod figure;
 mod file;
 mod game;
+mod hud;
 mod overlay;
 mod palette;
 mod playback;
@@ -121,6 +129,9 @@ pub fn install(app: &mut App) {
     });
     app.add_system_front(Schedule::Input, look);
     app.add_system(Schedule::Update, step);
+    app.add_system(Schedule::PostUpdate, |world| {
+        hud::lay_over::<Editor>(world, "stage/hud");
+    });
     close::install(app);
 }
 
@@ -147,6 +158,7 @@ fn look(world: &mut World) {
     let focused = world.resource::<Focus>().and_then(|f| f.entity);
     let typing = focused.is_some_and(|e| world.has::<CapturesKeys>(e));
     game::listen(world);
+    hud::listen(world);
     let input = world.resource::<Input>();
     // While text is being composed, Enter and Escape are for the composition.
     let input = input.filter(|i| i.ime_preedit.is_empty() && i.ime_commit.is_empty());

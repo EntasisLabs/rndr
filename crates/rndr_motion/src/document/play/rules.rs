@@ -1,0 +1,478 @@
+//! What makes a scene a game: coins to take, dangers to avoid, and a goal.
+
+use super::*;
+
+#[cfg(test)]
+mod tests;
+
+/// How often it can get hurt before the game is lost.
+const LIVES: u32 = 3;
+/// Seconds from getting hurt to going on, and how long nothing hurts then.
+const DOWN: f32 = 1.2;
+const SAFE: f32 = 2.0;
+/// How long a door takes to get out of the way.
+const OPENING: f32 = 0.8;
+/// Seconds between showing and not showing who can't be hurt. More than three
+/// flashes a second can harm people.
+const BLINK: f32 = 0.18;
+/// How fast it is thrown back and up by what hurts, in heights a second.
+const BACK: f32 = 2.2;
+const UP: f32 = 2.6;
+/// Seconds in the air that are a fall, and not a step down.
+const FALL: f32 = 0.12;
+
+/// Whether a game still goes on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Phase {
+    /// It does.
+    #[default]
+    Playing,
+    /// The goal was reached.
+    Won,
+    /// No lives are left.
+    Lost,
+}
+
+/// Something that happened in a [`Play::step`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlayEvent {
+    /// A coin was taken.
+    Coin,
+    /// A danger was touched, which cost a life.
+    Hurt,
+    /// A checkpoint was reached that wasn't the last one already.
+    Checkpoint,
+    /// The last coin opened a door, or several.
+    Door,
+    /// The goal was reached.
+    Won,
+    /// The last life was lost, a moment ago.
+    Lost,
+    /// The player jumped.
+    Jumped,
+    /// The player came down on something.
+    Landed,
+}
+
+/// How a game stands.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Score {
+    /// How many coins were taken.
+    pub coins: u32,
+    /// How many there were at the start.
+    pub all_coins: u32,
+    /// Lives that are left. A scene without dangers has none to lose.
+    pub lives: Option<u32>,
+    /// Whether it is won or lost.
+    pub phase: Phase,
+    /// How long it took until now, or until it ended.
+    pub seconds: f32,
+    /// Whether there is anything to take, avoid or reach. If not, the scene is
+    /// only for walking around in.
+    pub is_game: bool,
+}
+
+/// Where to go on from.
+#[derive(Clone, Copy)]
+struct Spot {
+    /// Where its feet were.
+    feet: Vec3,
+    facing: f32,
+    /// What that was at, and how far from its middle. It may have moved since.
+    by: Option<(ObjectId, Vec3)>,
+    /// It could stand there. Otherwise a better place may come.
+    stood: bool,
+}
+
+/// Whether it can be hurt.
+#[derive(Clone, Copy, PartialEq)]
+enum Health {
+    Well,
+    /// It is, for this many more seconds.
+    Hurt(f32),
+    /// Not yet again, for this many more seconds.
+    Safe(f32),
+}
+
+pub(super) struct Rules {
+    /// The document, what was picked and the frame, to start over from.
+    start: (Document, Option<ObjectId>, f32),
+    score: Score,
+    events: Vec<PlayEvent>,
+    /// The coins that are left, each as what the rest of it is attached to.
+    coins: HashSet<ObjectId>,
+    doors: Vec<ObjectId>,
+    /// Doors on their way down, with how far they still go.
+    opening: Vec<(ObjectId, f32)>,
+    /// How far down each door goes in a second.
+    speeds: HashMap<ObjectId, f32>,
+    checkpoint: Option<ObjectId>,
+    spot: Spot,
+    health: Health,
+    /// Seconds in the air.
+    air: f32,
+}
+
+impl Rules {
+    pub fn new(
+        start: (Document, Option<ObjectId>, f32),
+        own: &HashSet<ObjectId>,
+        feet: Vec3,
+        facing: f32,
+    ) -> Self {
+        let stage = &start.0;
+        let all = |role: Role| -> HashSet<ObjectId> {
+            let there = stage.objects.iter().map(|o| o.id);
+            let there = there.filter(|id| !own.contains(id) && is_body(stage, *id));
+            let such = there.filter(|id| stage.role(*id) == role);
+            such.map(|id| whole(stage, id, role)).collect()
+        };
+        let coins = all(Role::Coin);
+        let dangers = !all(Role::Danger).is_empty();
+        let score = Score {
+            all_coins: coins.len() as u32,
+            lives: dangers.then_some(LIVES),
+            is_game: dangers || !coins.is_empty() || !all(Role::Goal).is_empty(),
+            ..Score::default()
+        };
+        Self {
+            score,
+            events: Vec::new(),
+            doors: all(Role::Door).into_iter().collect(),
+            coins,
+            opening: Vec::new(),
+            speeds: HashMap::new(),
+            checkpoint: None,
+            spot: Spot {
+                feet,
+                facing,
+                by: None,
+                stood: true,
+            },
+            health: Health::Well,
+            air: 0.0,
+            start,
+        }
+    }
+
+    pub fn tell(&mut self, event: PlayEvent) {
+        self.events.push(event);
+    }
+
+    /// Forget what happened in the last step. The controls it does now: none, when
+    /// it is hurt or the game is over.
+    pub fn begin(&mut self, controls: Controls) -> Controls {
+        self.events.clear();
+        let hurt = matches!(self.health, Health::Hurt(_));
+        if hurt || self.score.phase != Phase::Playing {
+            return Controls::default();
+        }
+        controls
+    }
+
+    /// Whether a danger would hurt now.
+    fn can_be_hurt(&self) -> bool {
+        self.health == Health::Well && self.score.phase == Phase::Playing
+    }
+}
+
+/// Whether the player can touch it. The body of a character is found by its first
+/// bone.
+fn is_body(stage: &Document, id: ObjectId) -> bool {
+    let bone = stage.object(id).is_none_or(|o| o.shape == Shape::Bone);
+    !bone || stage.characters.iter().any(|c| c.bones[0] == id)
+}
+
+/// All that is one coin or one door with `id` is attached to this.
+fn whole(stage: &Document, id: ObjectId, role: Role) -> ObjectId {
+    // A bone can't go without the rest of its character.
+    let free = |o: &&Object| o.shape != Shape::Bone || is_body(stage, o.id);
+    let own = stage.chain(Some(id)).filter(|o| o.role == role);
+    let held = stage.chain(Some(id)).take_while(free);
+    let top = own.filter(free).last().or(held.last());
+    top.map_or(id, |o| o.id)
+}
+
+impl Play {
+    /// How the game stands.
+    pub fn score(&self) -> Score {
+        self.rules.score
+    }
+
+    /// What happened in the last [`step`](Self::step), in order.
+    pub fn events(&self) -> &[PlayEvent] {
+        &self.rules.events
+    }
+
+    /// Play again from the start, with everything back where it was.
+    pub fn start_over(&mut self) {
+        let (document, picked, frame) = &self.rules.start;
+        // It is what it was made from, so it can be made again.
+        if let Some(mut new) = Self::new(document, *picked, *frame) {
+            new.away = self.away;
+            *self = new;
+        }
+    }
+
+    /// The sound on the timeline.
+    pub fn sound(&self) -> Option<&SoundTrack> {
+        self.stage.sound()
+    }
+
+    /// The second of the timeline that it is, and the one at which that starts
+    /// over.
+    pub fn playhead(&self) -> [f64; 2] {
+        let fps = f64::from(self.stage.fps);
+        [f64::from(self.frame), f64::from(self.stage.last_frame)].map(|frame| frame / fps)
+    }
+
+    /// Without a checkpoint it goes on from here, on what it stands on.
+    pub(super) fn mark_start(&mut self) {
+        self.rules.spot.feet = self.feet;
+        let on = self.ground.flatten().map(|on| on.id);
+        let placed = on.and_then(|on| self.stage.placed(on, self.frame));
+        let by = on.zip(placed.map(|on| self.feet - on.cube.position));
+        self.rules.spot.by = by;
+    }
+
+    /// While nothing can hurt, a danger is as solid as it looks. Otherwise it
+    /// could be walked through then.
+    pub(super) fn fence(&self, solids: &mut Vec<Solid>, others: &[Solid]) {
+        if !self.rules.can_be_hurt() {
+            let dangers = others.iter().filter(|o| self.is(o.id, Role::Danger));
+            solids.extend(dangers);
+        }
+    }
+
+    fn is(&self, id: ObjectId, role: Role) -> bool {
+        self.stage.role(id) == role
+    }
+
+    /// What follows from where the player is now, `passed` seconds after the last
+    /// time. `others` is all that isn't solid.
+    pub(super) fn judge(&mut self, passed: f32, others: &[Solid]) {
+        // Nothing happens before the first step.
+        if passed <= 0.0 {
+            return;
+        }
+        if self.ground.is_none() {
+            self.rules.air += passed;
+        } else if std::mem::take(&mut self.rules.air) > FALL {
+            self.rules.tell(PlayEvent::Landed);
+        }
+        self.open_doors(passed);
+        if self.rules.score.phase != Phase::Playing {
+            return;
+        }
+        self.rules.score.seconds += passed;
+        match &mut self.rules.health {
+            Health::Hurt(left) => {
+                *left -= passed;
+                if *left <= 0.0 {
+                    self.get_up();
+                }
+                return;
+            }
+            Health::Safe(left) => {
+                *left -= passed;
+                if *left <= 0.0 {
+                    self.rules.health = Health::Well;
+                }
+            }
+            Health::Well => {}
+        }
+
+        let touching = self.touching.clone();
+        let coins = touching.iter().filter(|id| self.is(**id, Role::Coin));
+        let coins: Vec<_> = coins
+            .map(|id| whole(&self.stage, *id, Role::Coin))
+            .collect();
+        for coin in coins {
+            // Two parts of it can be touched at once.
+            if self.rules.coins.remove(&coin) {
+                self.take_away(coin);
+                self.rules.score.coins += 1;
+                self.rules.tell(PlayEvent::Coin);
+                if self.rules.coins.is_empty() {
+                    self.unlock();
+                }
+            }
+        }
+        for id in touching {
+            match self.stage.role(id) {
+                Role::Checkpoint => self.remember(id),
+                Role::Goal if self.rules.score.phase == Phase::Playing => {
+                    self.rules.score.phase = Phase::Won;
+                    self.rules.tell(PlayEvent::Won);
+                }
+                _ => {}
+            }
+        }
+        if self.rules.can_be_hurt() {
+            let hurts = self.touching.iter().find(|id| self.is(**id, Role::Danger));
+            let danger = others.iter().find(|o| Some(&o.id) == hurts);
+            if let Some(danger) = danger.copied() {
+                self.hurt(danger);
+            }
+        }
+    }
+
+    /// Out of the picture, the shadows and the way, with all that is attached.
+    fn take_away(&mut self, id: ObjectId) {
+        // It fails only for what isn't there, or for a bone of someone else.
+        let _ = self.stage.apply(Edit::Remove(id));
+    }
+
+    fn remember(&mut self, id: ObjectId) {
+        let whole = whole(&self.stage, id, Role::Checkpoint);
+        let new = self.rules.checkpoint != Some(whole);
+        if new {
+            self.rules.checkpoint = Some(whole);
+            self.rules.tell(PlayEvent::Checkpoint);
+        }
+        if !new && self.rules.spot.stood {
+            return;
+        }
+        let Some(placed) = self.stage.placed(id, self.frame) else {
+            return;
+        };
+        let middle = placed.cube.position;
+        let stood = self.ground.is_some();
+        // Passing it in the air, the way down from its middle is best.
+        let feet = if stood {
+            self.feet
+        } else {
+            middle.with_y(self.feet.y)
+        };
+        self.rules.spot = Spot {
+            feet,
+            facing: self.facing,
+            by: Some((id, feet - middle)),
+            stood,
+        };
+    }
+
+    fn hurt(&mut self, by: Solid) {
+        let ends = [self.wide, self.tall - self.wide].map(|up| self.feet.y + up);
+        let out = by.away_from(self.feet, ends, self.wide);
+        let back = Quat::from_rotation_y(self.facing) * Vec3::NEG_Z;
+        let out = out.unwrap_or_default().with_y(0.0).try_normalize();
+        self.speed = (out.unwrap_or(back) * BACK).with_y(UP) * self.tall;
+        self.ground = None;
+        self.rules.health = Health::Hurt(DOWN);
+        if let Some(lives) = &mut self.rules.score.lives {
+            *lives = lives.saturating_sub(1);
+        }
+        self.rules.tell(PlayEvent::Hurt);
+    }
+
+    /// The moment after getting hurt is over.
+    fn get_up(&mut self) {
+        if self.rules.score.lives == Some(0) {
+            self.rules.score.phase = Phase::Lost;
+            self.rules.tell(PlayEvent::Lost);
+            return;
+        }
+        self.rules.health = Health::Safe(SAFE);
+        self.rules.air = 0.0;
+        let spot = self.rules.spot;
+        let by = spot.by.and_then(|(id, off)| {
+            let placed = self.stage.placed(id, self.frame)?;
+            Some(placed.cube.position + off)
+        });
+        let feet = by.unwrap_or(spot.feet);
+        self.feet = feet.with_y(feet.y.max(0.0));
+        self.speed = Vec3::ZERO;
+        self.facing = spot.facing;
+        self.ground = None;
+        self.asked = f32::INFINITY;
+        self.off_ground = 0.0;
+        self.touching.clear();
+        let (mut solids, others) = self.shapes();
+        self.fence(&mut solids, &others);
+        // As at the start, something can be there now.
+        let mut tries = 0..1000;
+        while tries.next().is_some() && !self.push(&solids) {}
+        self.camera.yaw = self.facing + std::f32::consts::PI;
+        self.camera.target = self.feet + Vec3::Y * self.tall * EYES;
+        self.turned = f32::INFINITY;
+    }
+
+    /// Have every door go down into the floor.
+    fn unlock(&mut self) {
+        let doors = std::mem::take(&mut self.rules.doors);
+        if doors.is_empty() {
+            return;
+        }
+        self.rules.tell(PlayEvent::Door);
+        let places = self.stage.places(self.frame);
+        for door in doors {
+            let parts = self.stage.group(door);
+            let [mut low, mut high] = [f32::INFINITY, f32::NEG_INFINITY];
+            for object in &mut self.stage.objects {
+                if !parts.contains(&object.id) {
+                    continue;
+                }
+                let cube = object.placed(self.frame, places[&object.id], Quat::IDENTITY);
+                let solid = Solid::new(object.id, &cube.cube);
+                low = low.min(solid.at.y - solid.reach().y);
+                high = high.max(solid.at.y + solid.reach().y);
+                // It neither takes anyone along nor lands on them.
+                if object.role == Role::Door {
+                    object.role = Role::Scenery;
+                }
+            }
+            let far = (high - low).max(0.01);
+            self.rules.speeds.insert(door, far / OPENING);
+            self.rules.opening.push((door, far));
+        }
+    }
+
+    fn open_doors(&mut self, passed: f32) {
+        if self.rules.opening.is_empty() {
+            return;
+        }
+        let places = self.stage.places(self.frame);
+        for (id, left) in std::mem::take(&mut self.rules.opening) {
+            let by = passed * self.rules.speeds[&id];
+            if by >= left {
+                self.take_away(id);
+                continue;
+            }
+            let door = self.stage.objects.iter_mut().find(|o| o.id == id);
+            if let Some(door) = door {
+                // Its numbers count along what it is attached to.
+                let on = door.parent.map_or(Place::SCENE, |p| places[&p]);
+                let down = on.turn.inverse() * Vec3::NEG_Y * by;
+                door.position.map(|at| at + down);
+                self.rules.opening.push((id, left - by));
+            }
+        }
+    }
+
+    /// Whether the player is seen, which goes on and off while nothing hurts it.
+    fn is_shown(&self) -> bool {
+        match self.rules.health {
+            Health::Safe(left) if self.rules.score.phase == Phase::Playing => {
+                (((SAFE - left) / BLINK) as u32).is_multiple_of(2)
+            }
+            _ => true,
+        }
+    }
+
+    /// Leave the player out of the picture for a moment, when it blinks.
+    pub(super) fn blink(&self, scene: &mut Scene3d) {
+        if self.is_shown() {
+            return;
+        }
+        let mut own = Vec::new();
+        for (at, object) in self.stage.objects.iter().enumerate() {
+            if self.own.contains(&object.id) {
+                // A bone itself is never seen.
+                scene.cubes[at].shape = Shape::Bone;
+                own.push(at);
+            }
+        }
+        scene.skins.retain(|skin| !own.contains(&skin.bones[0]));
+    }
+}

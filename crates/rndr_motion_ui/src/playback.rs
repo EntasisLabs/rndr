@@ -8,12 +8,17 @@
 //!
 //! Without a device there is no clock, and the picture plays as it does without
 //! a sound.
+//!
+//! In a game it is the other way round. That goes on by itself, the sound follows
+//! it, and the [`effects`] are mixed in.
 
 use std::any::Any;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use rndr_motion::{Cue, Sound, SoundTrack};
+use rndr_motion::{Cue, Play, PlayEvent, Sound, SoundTrack};
+
+use crate::effects;
 
 /// How long the picture waits for the sound. After that the sound joins in when
 /// it can, at the right place.
@@ -21,6 +26,10 @@ const PATIENCE: Duration = Duration::from_secs(1);
 /// How many seconds the sound can be from the clock. Jumping can be heard, and
 /// less than this can't be seen.
 const SLIP: f64 = 0.05;
+/// How far it can be from a game, which has a hard time saying exactly when it is.
+const LAG: f64 = 0.12;
+/// How many effects are heard at once.
+const EFFECTS: usize = 6;
 
 /// What time of the video it is, in seconds.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -37,6 +46,13 @@ impl Clock {
         let passed = self.since.map(|since| now.saturating_duration_since(since));
         (self.from + passed.unwrap_or_default().as_secs_f64()) % self.end
     }
+
+    /// How far two times are from each other. Near the end, one can have started
+    /// over when the other hasn't.
+    fn apart(&self, a: f64, b: f64) -> f64 {
+        let far = (a - b).abs();
+        far.min(self.end - far)
+    }
 }
 
 /// What is playing.
@@ -47,11 +63,25 @@ struct Part {
     clock: Clock,
 }
 
+impl Part {
+    fn new(track: &SoundTrack, clock: Clock) -> Self {
+        Self {
+            sound: Arc::clone(track.sound()),
+            cue: track.cue(),
+            clock,
+        }
+    }
+}
+
+/// What is heard of a game, and for how many seconds already.
+type Effect = (PlayEvent, f64);
+
 /// What the editor and the device's own thread share.
 #[derive(Default)]
 struct Desk {
     /// None is silence.
     part: Option<Part>,
+    effects: [Option<Effect>; EFFECTS],
     /// Why nothing can be heard.
     trouble: Option<String>,
 }
@@ -76,33 +106,46 @@ impl Mixer {
     /// heard from `heard` on.
     pub fn fill(&mut self, out: &mut [f32], channels: usize, rate: u32, heard: Instant) {
         out.fill(0.0);
-        let part = {
+        let channels = channels.max(1);
+        let step = 1.0 / f64::from(rate);
+        let (part, effects) = {
             let mut desk = open(&self.desk);
             if let Some(part) = &mut desk.part {
                 part.clock.since.get_or_insert(heard);
             }
-            desk.part.clone()
+            let effects = desk.effects;
+            let passed = (out.len() / channels) as f64 * step;
+            desk.effects = effects.map(|effect| {
+                let (event, at) = effect?;
+                effects::at(event, at + passed).map(|_| (event, at + passed))
+            });
+            (desk.part.clone(), effects)
         };
-        let Some(Part { sound, cue, clock }) = part else {
-            self.next = None;
-            return;
-        };
-        let end = clock.end;
-        let due = clock.at(heard);
-        // Near the end, it can have started over when the other hasn't.
-        let off = |at: f64| (at - due).abs().min(end - (at - due).abs());
-        let mut at = self.next.filter(|at| off(*at) < SLIP).unwrap_or(due);
-        for sample in out.chunks_exact_mut(channels.max(1)) {
-            let [left, right] = sound.at(&cue, at).map(|s| s.clamp(-1.0, 1.0));
+        let mut at = part.as_ref().map(|Part { clock, .. }| {
+            let due = clock.at(heard);
+            let next = self.next.filter(|at| clock.apart(*at, due) < SLIP);
+            next.unwrap_or(due)
+        });
+        for (n, sample) in out.chunks_exact_mut(channels).enumerate() {
+            let passed = n as f64 * step;
+            let effects = effects.iter().flatten();
+            let effects = effects.filter_map(|(event, at)| effects::at(*event, at + passed));
+            let effects: f32 = effects.sum();
+            let mut both = [effects; 2];
+            if let (Some(Part { sound, cue, clock }), Some(at)) = (&part, &mut at) {
+                let [left, right] = sound.at(cue, *at);
+                both = [left + effects, right + effects];
+                *at = (*at + step) % clock.end;
+            }
+            let [left, right] = both.map(|s| s.clamp(-1.0, 1.0));
             match sample {
                 [one] => *one = (left + right) / 2.0,
                 // Others, such as one behind, stay silent.
                 [l, r, ..] => [*l, *r] = [left, right],
                 [] => {}
             }
-            at = (at + 1.0 / f64::from(rate)) % end;
         }
-        self.next = Some(at);
+        self.next = at;
     }
 
     /// Says why nothing can be heard, from anywhere.
@@ -129,6 +172,24 @@ struct Playing {
     asked: Instant,
     /// Keeps the device going.
     _stream: Box<dyn Any + Send>,
+}
+
+impl Playing {
+    fn new(device: &mut dyn Device, part: Option<Part>) -> Self {
+        let desk = Arc::new(Mutex::new(Desk {
+            part,
+            ..Desk::default()
+        }));
+        let mixer = Mixer {
+            desk: Arc::clone(&desk),
+            next: None,
+        };
+        Self {
+            desk,
+            asked: device.now(),
+            _stream: device.play(mixer),
+        }
+    }
 }
 
 /// The editor's side.
@@ -159,11 +220,6 @@ impl Voice {
         if self.broken {
             return;
         }
-        let part = |clock| Part {
-            sound: Arc::clone(track.sound()),
-            cue: track.cue(),
-            clock,
-        };
         if let Some(playing) = &self.playing {
             let now = device.now();
             let mut desk = open(&playing.desk);
@@ -177,7 +233,7 @@ impl Voice {
                         end,
                     }
                 };
-                desk.part = Some(part(clock));
+                desk.part = Some(Part::new(track, clock));
             }
             return;
         }
@@ -186,25 +242,52 @@ impl Voice {
             since: None,
             end,
         };
-        let desk = Arc::new(Mutex::new(Desk {
-            part: Some(part(clock)),
-            trouble: None,
-        }));
-        let mixer = Mixer {
-            desk: Arc::clone(&desk),
-            next: None,
+        let part = Part::new(track, clock);
+        self.playing = Some(Playing::new(&mut **device, Some(part)));
+    }
+
+    /// After a step of `play`, have its sound go along, and make those of what
+    /// happened in it. The first time, this opens the device.
+    pub fn play_along(&mut self, play: &Play) {
+        let Some(device) = self.device.as_mut().filter(|_| !self.broken) else {
+            return;
         };
-        self.playing = Some(Playing {
-            desk,
-            asked: device.now(),
-            _stream: device.play(mixer),
+        let now = device.now();
+        let [at, end] = play.playhead();
+        let playing = self.playing.get_or_insert_with(|| {
+            let clock = Clock {
+                from: at,
+                since: None,
+                end,
+            };
+            let part = play.sound().map(|track| Part::new(track, clock));
+            Playing::new(&mut **device, part)
         });
+        let mut desk = open(&playing.desk);
+        if let Some(Part { clock, .. }) = &mut desk.part {
+            let heard = clock.since.is_some();
+            // A slow device joins in where the game is by then, and so does it after
+            // a stall, which the game leaves out.
+            if !heard || clock.apart(clock.at(now), at) > LAG {
+                clock.from = at;
+                clock.since = heard.then_some(now);
+            }
+        }
+        for event in play.events() {
+            // The one that has been heard for longest makes room.
+            let age = |effect: &Option<Effect>| effect.map_or(f64::INFINITY, |(_, at)| at);
+            let places = desk.effects.iter_mut();
+            let place = places.max_by(|a, b| age(a).total_cmp(&age(b)));
+            if let Some(place) = place.filter(|_| effects::at(*event, 0.0).is_some()) {
+                *place = Some((*event, 0.0));
+            }
+        }
     }
 
     pub fn stop(&mut self) {
         // The device may still ask for a moment.
         if let Some(playing) = self.playing.take() {
-            open(&playing.desk).part = None;
+            *open(&playing.desk) = Desk::default();
         }
         self.broken = false;
     }
@@ -235,8 +318,10 @@ pub mod tests {
     use super::*;
     use crate::editor::{Act, Editor, Field};
     use crate::timeline::{Span, Timeline};
+    use rndr_core::Color;
     use rndr_kit::{PointerButton, PointerEvent, PointerKind};
-    use rndr_motion::{Edit, Project};
+    use rndr_motion::glam::{Vec2, Vec3};
+    use rndr_motion::{Controls, Edit, Object, Project, Role};
 
     /// A device that plays only when time is let pass, and keeps what it played.
     #[derive(Clone)]
@@ -432,6 +517,94 @@ pub mod tests {
         near(&tape.clicks()[3..], &[5.75]);
         voice.play(None, 0.0, 3.0);
         assert!(!tape.is_playing() && voice.at().is_none());
+    }
+
+    /// A hero with a coin right in front, and four seconds of clicks.
+    fn game(clicks: &[f64]) -> Play {
+        let mut project = Project::default();
+        let hero = Object::cube("Hero", Color::WHITE);
+        project.add(hero).unwrap();
+        let mut coin = Object::cube("Coin", Color::WHITE).at(Vec3::Z * 1.2);
+        coin.role = Role::Coin;
+        project.add(coin).unwrap();
+        if !clicks.is_empty() {
+            let sound = Arc::new(Sound::read(wav(4.0, clicks)).unwrap());
+            let (name, start) = ("Clicks".into(), 0.0);
+            project.edit(Edit::AddSound { name, sound, start }).unwrap();
+        }
+        Play::new(project.document(), None, 0.0).unwrap()
+    }
+
+    /// Play as a window does. `ahead` walks to the coin.
+    fn walk(voice: &mut Voice, tape: &Tape, play: &mut Play, seconds: f64, ahead: bool) {
+        let go = Vec2::Y * f32::from(u8::from(ahead));
+        let controls = Controls {
+            go,
+            ..Controls::default()
+        };
+        for _ in 0..(seconds * 50.0).round() as u32 {
+            play.step(Duration::from_millis(20), controls);
+            voice.play_along(play);
+            tape.run(Duration::from_millis(20), 1.0);
+        }
+    }
+
+    #[test]
+    fn a_game_has_the_sound_of_its_timeline_again_and_again() {
+        let tape = Tape::new(LATE);
+        let mut voice = Voice::new(Box::new(tape.clone()));
+        let mut play = game(&[1.0, 3.0]);
+        tape.open_slowly(true);
+        walk(&mut voice, &tape, &mut play, 0.5, false);
+        tape.open_slowly(false);
+        walk(&mut voice, &tape, &mut play, 8.0, false);
+        let heard = tape.clicks();
+        assert_eq!(heard.len(), 4, "{heard:?}");
+        for (heard, due) in heard.iter().zip([1.0, 3.0, 5.0, 7.0]) {
+            assert!((heard - due).abs() < LAG, "{heard} and not {due}");
+        }
+        // The game stood still for a second, and the sound goes back to it.
+        tape.run(Duration::from_secs(1), 1.0);
+        walk(&mut voice, &tape, &mut play, 1.5, false);
+        let heard = *tape.clicks().last().unwrap();
+        assert!((heard - 10.0).abs() < LAG, "{heard}");
+    }
+
+    #[test]
+    fn a_coin_is_heard_without_any_sound_on_the_timeline() {
+        let tape = Tape::new(Duration::ZERO);
+        let mut voice = Voice::new(Box::new(tape.clone()));
+        let mut play = game(&[]);
+        walk(&mut voice, &tape, &mut play, 0.2, false);
+        assert!(tape.is_playing() && tape.clicks().is_empty());
+        walk(&mut voice, &tape, &mut play, 0.6, true);
+        assert_eq!(play.score().coins, 1);
+        let heard = tape.clicks();
+        assert!(!heard.is_empty());
+        walk(&mut voice, &tape, &mut play, 2.0, false);
+        let last = *tape.clicks().last().unwrap();
+        assert!(last < 1.3, "it is over: {last}");
+        // More at once than there is room for.
+        for _ in 0..20 {
+            play.start_over();
+            walk(&mut voice, &tape, &mut play, 0.6, true);
+        }
+        voice.stop();
+        assert!(!tape.is_playing());
+    }
+
+    #[test]
+    fn a_game_goes_on_without_a_device() {
+        let mut silent = Voice::default();
+        let tape = Tape::new(LATE);
+        let mut voice = Voice::new(Box::new(tape.clone()));
+        let mut play = game(&[1.0]);
+        walk(&mut silent, &tape, &mut play, 0.1, true);
+        walk(&mut voice, &tape, &mut play, 0.1, true);
+        tape.fail("it is gone");
+        assert!(voice.trouble().is_some());
+        walk(&mut voice, &tape, &mut play, 0.6, true);
+        assert!(!tape.is_playing() && play.score().coins == 1);
     }
 
     #[test]

@@ -430,6 +430,31 @@ impl Editor {
                     },
                 }
             },
+            does: Text(self.role_does(), role = Caption),
+        }
+    }
+
+    /// What the role of the selected object does, for someone who has never made a
+    /// game.
+    fn role_does(&self) -> &'static str {
+        let document = self.document();
+        let role = self.object().map(|o| document.role(o.id()));
+        match role.unwrap_or_default() {
+            Role::Solid => "In the way, and can be stood on.",
+            Role::Scenery => "Only to look at. You walk through it.",
+            Role::Loose => "Solid, and can be pushed around.",
+            Role::Coin => "Touch it to take it. All coins open the doors.",
+            Role::Danger => "Touching it costs one of 3 lives.",
+            Role::Goal => "Reach it to win.",
+            Role::Checkpoint => "After getting hurt, you go on from the last one.",
+            Role::Door => {
+                let mut objects = document.objects().iter();
+                if objects.any(|o| document.role(o.id()) == Role::Coin) {
+                    "Opens when all coins are taken."
+                } else {
+                    "Opens when all coins are taken. Add a coin first."
+                }
+            }
         }
     }
 

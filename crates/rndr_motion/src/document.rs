@@ -26,7 +26,7 @@ mod play;
 mod role;
 
 pub use blocks::{Block, BlockId};
-pub use play::{Controls, Play};
+pub use play::{Controls, Phase, Play, PlayEvent, Score};
 pub use role::Role;
 
 const VERSION: u32 = 1;

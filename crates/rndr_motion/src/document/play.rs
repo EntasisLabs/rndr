@@ -6,11 +6,14 @@ use std::time::Duration;
 use super::*;
 
 mod gait;
+mod rules;
 mod solid;
 #[cfg(test)]
 mod tests;
 
 use gait::Cast;
+use rules::Rules;
+pub use rules::{Phase, PlayEvent, Score};
 use solid::Solid;
 
 /// The longest a step takes. One this short can't get through a wall.
@@ -33,6 +36,8 @@ const LENIENT: f32 = 0.12;
 const STAIR: f32 = 0.12;
 /// How long the view stays where it was turned to by hand.
 const HANDS_OFF: f32 = 1.5;
+/// In heights: how far below its feet it still touches what is flat on the floor.
+const SOLE: f32 = 0.02;
 
 /// What the player does with the controls.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -52,6 +57,10 @@ pub struct Controls {
 /// Its animations are found by their names: one for `idle`, `walk`, `run` and
 /// `jump`. Everything else goes on as the timeline has it, again and again, and is
 /// solid. What the character stands on takes it along.
+///
+/// The [`Role`]s of its objects make it a game. Coins are taken, and the last one
+/// opens the doors. A danger costs a life, and then it goes on from the last
+/// checkpoint. The goal wins. [`Self::score`] says how it stands.
 ///
 /// ```
 /// use std::time::Duration;
@@ -97,6 +106,7 @@ pub struct Play {
     away: f32,
     /// Seconds since the view was turned by hand.
     turned: f32,
+    rules: Rules,
 }
 
 impl Play {
@@ -174,6 +184,8 @@ impl Play {
             target: feet + Vec3::Y * tall * EYES,
             ..OrbitCamera::default()
         };
+        let start = (document.clone(), picked, frame);
+        let rules = Rules::new(start, &own, feet, facing);
         let mut play = Self {
             root: Place {
                 at: back * (place.at - feet),
@@ -196,12 +208,14 @@ impl Play {
             away: camera.distance,
             camera,
             turned: f32::INFINITY,
+            rules,
         };
         let (solids, _) = play.shapes();
         // It can be in the middle of something, and starts on top of that.
         let mut tries = 0..1000;
         while tries.next().is_some() && !play.push(&solids) {}
         play.camera.target.y += play.feet.y - feet.y;
+        play.mark_start();
         play.step(Duration::ZERO, Controls::default());
         Some(play)
     }
@@ -222,7 +236,7 @@ impl Play {
     }
 
     /// What the player touches that isn't [solid](Role::is_solid). Of another
-    /// character it is the first bone.
+    /// character it is the first bone. A coin is touched once, and then gone.
     pub fn touching(&self) -> &[ObjectId] {
         &self.touching
     }
@@ -246,17 +260,21 @@ impl Play {
 
     /// The scene now, seen from behind the player.
     pub fn scene(&self) -> Scene3d {
-        self.stage.scene(self.frame, self.camera)
+        let mut scene = self.stage.scene(self.frame, self.camera);
+        self.blink(&mut scene);
+        scene
     }
 
     /// Let time go by.
     pub fn step(&mut self, passed: Duration, controls: Controls) {
         let passed = passed.as_secs_f32();
+        let controls = self.rules.begin(controls);
         self.frame += passed * self.stage.fps as f32;
         if self.frame > self.stage.last_frame as f32 {
             self.frame %= self.stage.last_frame as f32;
         }
-        let (solids, others) = self.shapes();
+        let (mut solids, others) = self.shapes();
+        self.fence(&mut solids, &others);
         self.ride(&solids);
         if controls.jump {
             self.asked = 0.0;
@@ -265,12 +283,14 @@ impl Play {
         for _ in 0..steps as u32 {
             self.walk(passed / steps, controls, &solids);
         }
-        let ends = [self.wide, self.tall - self.wide].map(|up| self.feet.y + up);
+        let sole = self.feet.y - self.tall * SOLE;
+        let ends = [self.wide, self.tall - self.wide].map(|up| sole + up);
         let near = others.iter().filter(|other| {
             let out = other.away_from(self.feet, ends, self.wide);
             out.is_some()
         });
         self.touching = near.map(|other| other.id).collect();
+        self.judge(passed, &others);
         let (flat, up) = (self.speed.with_y(0.0).length(), self.speed.y);
         if let Some(cast) = &mut self.cast {
             // Nobody sees the moment between two stairs.
@@ -370,6 +390,7 @@ impl Play {
             let jump = if self.cast.is_some() { JUMP } else { HOP };
             up = (2.0 * GRAVITY * jump).sqrt() * self.tall;
             (self.asked, self.off_ground, stays) = (f32::INFINITY, f32::INFINITY, false);
+            self.rules.tell(PlayEvent::Jumped);
         }
         // Falling faster, it could get through something thin.
         let most = self.wide / STEP;

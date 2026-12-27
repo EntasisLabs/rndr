@@ -8,11 +8,13 @@ use rndr_motion::glam::Vec2;
 use rndr_motion::{Controls, Object, Play};
 
 use crate::editor::{Act, Editor, ORBIT};
+use crate::hud::{self, Hud};
 use crate::{close, style, VIEWPORT_EFFECT};
 
 /// Play mode, while it is on.
 pub(crate) struct Game {
     play: Play,
+    hud: Hud,
     /// Where the pointer was last, while the view is being turned.
     turning: Option<[f32; 2]>,
 }
@@ -63,14 +65,19 @@ pub(crate) fn step(world: &mut World, passed: Duration, acts: &mut Vec<Act>) {
     if close::is_asking(world) {
         return;
     }
-    // Space is for jumping, not for a button.
-    if world
+    // Space is for jumping, not for a button. Without its focus a click in progress
+    // would be called off.
+    let focused = world
         .resource::<Focus>()
-        .is_some_and(|f| f.entity.is_some())
-    {
+        .is_some_and(|f| f.entity.is_some());
+    let clicking = world.resource::<Input>().is_some_and(|i| i.pointer.down);
+    if focused && !clicking {
         world.insert_resource(Focus { entity: None });
     }
     let controls = controls(world);
+    if hud::is_enter(world) {
+        acts.push(Act::PlayAgain);
+    }
     rndr_kit::update(world, |editor: &mut Editor| {
         editor.go_on(passed, controls);
     });
@@ -100,6 +107,7 @@ impl Editor {
             );
         }
         self.game = Some(Game {
+            hud: Hud::new(&play),
             play,
             turning: None,
         });
@@ -115,6 +123,11 @@ impl Editor {
                 self.game = None;
                 self.returned = true;
                 self.status.clear();
+                self.voice.stop();
+            }
+            Act::PlayAgain if game.hud.is_over() => {
+                game.play.start_over();
+                game.hud = Hud::new(&game.play);
             }
             Act::Save => self.save(),
             Act::Viewport(event) => game.turn(event),
@@ -126,6 +139,14 @@ impl Editor {
     fn go_on(&mut self, passed: Duration, controls: Controls) {
         if let Some(game) = &mut self.game {
             game.play.step(passed, controls);
+            game.hud.follow(&game.play, passed);
+            if let Some(trouble) = self.voice.trouble() {
+                // Without a sound of its own, nobody waits to hear something.
+                if game.play.sound().is_some() {
+                    self.status = format!("Can't play the sound: {trouble}");
+                }
+            }
+            self.voice.play_along(&game.play);
             self.show();
         }
     }
@@ -149,13 +170,19 @@ impl Editor {
                 ),
                 status: Text(self.status(), role = Caption),
             },
-            viewport: Canvas(
-                "Play mode",
-                effect = VIEWPORT_EFFECT,
-                animated = true,
-                draw = |_, _, _| {},
-                on_pointer = Viewport,
-            ),
+            stage: Column {
+                height: Fill,
+                viewport: Canvas(
+                    "Play mode",
+                    effect = VIEWPORT_EFFECT,
+                    animated = true,
+                    draw = |_, _, _| {},
+                    on_pointer = Viewport,
+                ),
+                hud: if let Some(game) = &self.game {
+                    game.hud.view(Act::PlayAgain)
+                },
+            },
         }
     }
 }

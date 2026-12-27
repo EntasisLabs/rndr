@@ -375,7 +375,8 @@ fn only_what_is_solid_is_in_the_way() {
         let id = project.document().objects()[1].id();
         project.edit(Edit::SetRole(id, role)).unwrap();
         // What is on it is the same.
-        let on = project.add(Object::cube("On", Color::WHITE)).unwrap();
+        let on = Object::cube("On", Color::WHITE).at(Vec3::Y * 9.0);
+        let on = project.add(on).unwrap();
         let attach = Edit::Attach {
             id: on,
             to: Some(id),
@@ -393,9 +394,11 @@ fn only_what_is_solid_is_in_the_way() {
             go(&mut play, 1.0 / 60.0, AHEAD);
             touched |= play.touching().contains(&id);
         }
-        assert_eq!(play.feet().z > 3.0, !role.is_solid(), "{role:?}");
+        // A danger throws it back, and the goal is the end.
+        let stops = role.is_solid() || matches!(role, Role::Danger | Role::Goal);
+        assert_eq!(play.feet().z > 3.0, !stops, "{role:?}");
         assert_eq!(touched, !role.is_solid(), "{role:?}");
-        assert!(!play.touching().contains(&id));
+        assert!(role == Role::Goal || !play.touching().contains(&id));
         project.undo();
         project.undo();
         project.undo();

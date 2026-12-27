@@ -225,6 +225,8 @@ pub enum Act {
     Play,
     /// Walk around in the scene, or stop that.
     PlayMode,
+    /// Play again from the start, once the game is won or lost.
+    PlayAgain,
     /// Go to the first frame.
     Start,
     /// Look at the selected object.
@@ -863,6 +865,8 @@ impl Editor {
                 }
             }
             Act::PlayMode => self.start_game(),
+            // There is no game now.
+            Act::PlayAgain => {}
             Act::Start => {
                 self.go_to(0);
                 self.follow();
