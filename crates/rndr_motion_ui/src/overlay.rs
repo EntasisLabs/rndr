@@ -3,7 +3,7 @@
 
 use rndr_core::{Color, Rect, World};
 use rndr_motion::glam::Vec3;
-use rndr_motion::{Cube, Gizmo, Shape, Tool, View};
+use rndr_motion::{Cube, Gizmo, Placed, Shape, Tool, View};
 use rndr_paint::{Canvas, Cap, FillRule, Join, Path, Stroke};
 use rndr_ui::{Token, UiTheme};
 
@@ -11,12 +11,12 @@ pub fn draw(
     world: &World,
     canvas: &mut Canvas,
     view: View,
-    cube: &Cube,
+    placed: &Placed,
     tool: Option<Tool>,
     active: Option<usize>,
 ) {
     let theme = world.resource::<UiTheme>().cloned().unwrap_or_default();
-    for [from, to] in outline(cube, view) {
+    for [from, to] in outline(&placed.cube, view) {
         let pen = Stroke::solid(2.0).with_cap(Cap::Round);
         canvas.stroke(Path::line(from, to), theme.color(Token::Focus), pen);
     }
@@ -24,10 +24,16 @@ pub fn draw(
         return;
     };
     let hues = [Token::HueRed, Token::HueGreen, Token::HueBlue];
-    for (axis, points) in Gizmo::new(tool, cube, view).lines().iter().enumerate() {
+    for (axis, points) in Gizmo::new(tool, placed, view).lines().iter().enumerate() {
         let color = theme.color(hues[axis]);
         let width = if active == Some(axis) { 5.0 } else { 3.0 };
         handle(canvas, points, color, width, tool);
+    }
+    // The point it turns about.
+    if let Some(joint) = view.project(placed.joint) {
+        let dot = crate::sun::circle(joint, 4.5);
+        canvas.fill(dot.clone(), theme.color(Token::Canvas), FillRule::NonZero);
+        canvas.stroke(dot, theme.color(Token::Focus), Stroke::solid(2.0));
     }
 }
 

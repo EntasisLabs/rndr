@@ -1,9 +1,9 @@
 //! Handles that move, turn and scale an object under the pointer.
 
-use glam::{EulerRot, Quat, Vec3};
+use glam::{Quat, Vec3};
 
-use crate::document::quat;
-use crate::scene::{Cube, OrbitCamera, Shape};
+use crate::document::{degrees_near, quat, Placed};
+use crate::scene::{OrbitCamera, Shape};
 
 /// How near the pointer has to be to a handle, in points.
 const REACH: f32 = 9.0;
@@ -15,10 +15,11 @@ const RING: usize = 48;
 /// What the handles change.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Tool {
-    /// Arrows along the world's axes.
+    /// Arrows along the axes of what the object is attached to, or else the
+    /// world's.
     #[default]
     Move,
-    /// Rings about the world's axes.
+    /// Rings about the same axes as the arrows.
     Rotate,
     /// Handles along the object's own axes.
     Scale,
@@ -77,19 +78,20 @@ pub struct Gizmo {
 }
 
 impl Gizmo {
-    /// Handles for `tool` on `cube`.
-    pub fn new(tool: Tool, cube: &Cube, view: View) -> Self {
+    /// Handles for `tool` at the joint of an object.
+    pub fn new(tool: Tool, placed: &Placed, view: View) -> Self {
+        let Placed { cube, joint, base } = placed;
         let camera = view.camera;
         let forward = (camera.target - camera.eye()).normalize_or_zero();
-        let depth = (cube.position - camera.eye()).dot(forward).max(0.1);
+        let depth = (*joint - camera.eye()).dot(forward).max(0.1);
         let turn = match tool {
             Tool::Scale => cube.rotation,
-            Tool::Move | Tool::Rotate => Quat::IDENTITY,
+            Tool::Move | Tool::Rotate => *base,
         };
         Self {
             tool,
             view,
-            centre: cube.position,
+            centre: *joint,
             axes: Vec3::AXES.map(|axis| turn * axis),
             flat: cube.shape == Shape::Plane,
             length: depth * camera.half_height(view.aspect()) * 2.0 * LENGTH,
@@ -228,7 +230,7 @@ impl Grab {
         match self.gizmo.tool {
             Tool::Move => {
                 if let Some(now) = self.gizmo.along(self.axis, point) {
-                    value += self.gizmo.axes[self.axis] * (now - self.start);
+                    value[self.axis] += now - self.start;
                 }
             }
             Tool::Scale => {
@@ -250,7 +252,8 @@ impl Grab {
     }
 }
 
-/// Degrees after turning by `angle` radians about a world axis.
+/// Degrees after turning by `angle` radians about one of the axes they count
+/// along.
 fn turned(degrees: Vec3, axis: usize, angle: f32) -> Vec3 {
     let after = Quat::from_axis_angle(Vec3::AXES[axis], angle) * quat(degrees);
     // Often one number is the whole change, and adding to it keeps full turns.
@@ -260,16 +263,7 @@ fn turned(degrees: Vec3, axis: usize, angle: f32) -> Vec3 {
         return added;
     }
     // Otherwise take whichever way of writing the rotation is nearest.
-    let (z, y, x) = after.to_euler(EulerRot::ZYX);
-    let one = Vec3::new(x, y, z) * (180.0 / std::f32::consts::PI);
-    let other = Vec3::new(one.x + 180.0, 180.0 - one.y, one.z + 180.0);
-    let near = |v: Vec3| v - ((v - degrees) / 360.0).round() * 360.0;
-    let (one, other) = (near(one), near(other));
-    if one.distance(degrees) <= other.distance(degrees) {
-        one
-    } else {
-        other
-    }
+    degrees_near(after, degrees)
 }
 
 fn length(a: [f32; 2], b: [f32; 2]) -> f32 {
@@ -287,6 +281,41 @@ fn distance(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scene::Cube;
+
+    /// Attached to nothing, and turning about its centre.
+    fn alone(cube: &Cube) -> Placed {
+        Placed {
+            joint: cube.position,
+            base: Quat::IDENTITY,
+            cube: cube.clone(),
+        }
+    }
+
+    #[test]
+    fn handles_follow_what_an_object_is_attached_to() {
+        let base = quat(Vec3::new(20.0, 50.0, 10.0));
+        let placed = Placed {
+            joint: Vec3::new(0.2, 0.8, 0.1),
+            base,
+            cube: cube(),
+        };
+        let start = Vec3::new(1.0, 2.0, 3.0);
+        for axis in 0..3 {
+            let gizmo = Gizmo::new(Tool::Move, &placed, view());
+            let tip = *gizmo.lines()[axis].last().unwrap();
+            let grab = gizmo.grab(tip, start).unwrap();
+            let along = base * Vec3::AXES[axis];
+            let to = placed.joint + along * (gizmo.length + 0.3);
+            let moved = grab.drag(view().project(to).unwrap()) - start;
+            let want = Vec3::AXES[axis] * 0.3;
+            assert!(moved.distance(want) < 1e-2, "{moved} {want}");
+        }
+        // The turn a ring makes in the scene is about the axis it is drawn on.
+        let turn = base * quat(turned(start, 1, 0.4));
+        let want = Quat::from_axis_angle(base * Vec3::Y, 0.4) * base * quat(start);
+        assert!(turn.dot(want).abs() > 0.9999);
+    }
 
     fn view() -> View {
         View {
@@ -307,7 +336,7 @@ mod tests {
     fn a_dragged_arrow_keeps_up_with_the_pointer() {
         let cube = cube();
         for axis in 0..3 {
-            let gizmo = Gizmo::new(Tool::Move, &cube, view());
+            let gizmo = Gizmo::new(Tool::Move, &alone(&cube), view());
             let tip = *gizmo.lines()[axis].last().unwrap();
             let grab = gizmo.grab(tip, cube.position).unwrap();
             assert_eq!(grab.axis(), axis);
@@ -334,7 +363,7 @@ mod tests {
     #[test]
     fn scaling_follows_the_objects_own_axis() {
         let cube = cube();
-        let gizmo = Gizmo::new(Tool::Scale, &cube, view());
+        let gizmo = Gizmo::new(Tool::Scale, &alone(&cube), view());
         let tip = *gizmo.lines()[0].last().unwrap();
         let grab = gizmo.grab(tip, Vec3::ONE).unwrap();
         let along = cube.position + cube.rotation * Vec3::X * gizmo.length * 2.0;
@@ -349,7 +378,7 @@ mod tests {
     fn a_ring_turns_the_way_it_is_pulled() {
         let start = Vec3::ZERO;
         let flat = Cube::default();
-        let gizmo = Gizmo::new(Tool::Rotate, &flat, view());
+        let gizmo = Gizmo::new(Tool::Rotate, &alone(&flat), view());
         let ring = &gizmo.lines()[1];
         let at = ring[RING / 2];
         let grab = gizmo.grab(at, start).unwrap();
@@ -377,7 +406,7 @@ mod tests {
         let mut view = view();
         view.camera.yaw = 0.0;
         view.camera.pitch = 0.0;
-        let gizmo = Gizmo::new(Tool::Move, &Cube::default(), view);
+        let gizmo = Gizmo::new(Tool::Move, &alone(&Cube::default()), view);
         assert!(gizmo.lines()[2].is_empty());
         assert_eq!(gizmo.at([400.0, 300.0]), Some(0));
         assert_eq!(gizmo.at([10.0, 10.0]), None);
@@ -389,12 +418,12 @@ mod tests {
             shape: Shape::Plane,
             ..cube()
         };
-        let gizmo = Gizmo::new(Tool::Scale, &plane, view());
+        let gizmo = Gizmo::new(Tool::Scale, &alone(&plane), view());
         assert_eq!(gizmo.lines().map(|l| l.is_empty()), [false, true, false]);
         let tip = *gizmo.lines()[2].last().unwrap();
         let grab = gizmo.grab(tip, Vec3::ONE).unwrap();
         assert!(grab.drag([tip[0] - 30.0, tip[1] + 20.0]).z != 1.0);
-        let gizmo = Gizmo::new(Tool::Move, &plane, view());
+        let gizmo = Gizmo::new(Tool::Move, &alone(&plane), view());
         assert!(gizmo.lines().iter().all(|l| !l.is_empty()));
     }
 }

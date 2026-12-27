@@ -1,6 +1,7 @@
 //! What the editor looks like.
 
 use rndr_kit::{view, Size, Style, UiConsumer, View};
+use rndr_motion::glam::Vec3;
 use rndr_motion::{Ease, Light, Shape, Tool};
 
 use crate::editor::{
@@ -32,6 +33,12 @@ const SIZES: [[(&str, [u32; 2]); 2]; 2] = [
     [("Square", [1080, 1080]), ("Portrait", [1080, 1920])],
 ];
 const AXES: [&str; 3] = ["X", "Y", "Z"];
+/// Places for a joint, as [`rndr_motion::Object::joint`] has them.
+const JOINTS: [(&str, Vec3); 3] = [
+    ("Top", Vec3::new(0.0, 0.5, 0.0)),
+    ("Middle", Vec3::ZERO),
+    ("Bottom", Vec3::new(0.0, -0.5, 0.0)),
+];
 
 const PANEL: Style = Style::new().fill(rndr_kit::Token::Navigation);
 
@@ -86,6 +93,7 @@ impl Editor {
                         on_press = Act::Add(shape),
                     )
                 },
+                figure: Button("Figure", variant = Quiet, on_press = AddFigure),
             },
             tools: Row {
                 gap: style::TIGHT,
@@ -140,6 +148,7 @@ impl Editor {
         Column {
             width: 184,
             height: Fill,
+            scroll: true,
             padding: style::PANEL,
             gap: style::TIGHT,
             style: PANEL,
@@ -171,17 +180,23 @@ impl Editor {
                 },
                 on_press = Select(Pick::Camera),
             ),
-            list: for object in self.document().objects() {
-                Button(
-                    &object.name,
-                    key = object.id().0,
-                    variant = if self.selected == Some(Pick::Object(object.id())) {
-                        Secondary
-                    } else {
-                        Quiet
+            list: for (object, depth) in self.document().tree() {
+                Row {
+                    key: object.id().0,
+                    // Parts are further in than what they are attached to.
+                    indent: Row {
+                        width: Size::Px(depth as f32 * style::PANEL),
                     },
-                    on_press = Select(Pick::Object(object.id())),
-                )
+                    name: Button(
+                        &object.name,
+                        variant = if self.selected == Some(Pick::Object(object.id())) {
+                            Secondary
+                        } else {
+                            Quiet
+                        },
+                        on_press = Select(Pick::Object(object.id())),
+                    ),
+                }
             },
             empty: if self.document().objects().is_empty() {
                 Text("Add a shape to begin.", role = Caption)
@@ -192,14 +207,14 @@ impl Editor {
     #[view]
     fn viewport_panel(&self) -> View<Act> {
         let camera = self.seen();
-        let cube = self.object().map(|o| o.cube_at(self.frame));
+        let placed = self.placed();
         let tool = match self.mode {
-            Mode::Handles(tool) => Some(tool),
-            Mode::Draw | Mode::Erase => None,
+            Mode::Handles(tool) if !self.attaching => Some(tool),
+            _ => None,
         };
         let active = self.held_axis().or(self.hover);
         // An outline under the pen gets in the way.
-        let cube = cube.filter(|_| !self.is_drawing());
+        let placed = placed.filter(|_| !self.is_drawing());
         // The editor's own view is only filmed when there is no camera.
         let through = self.through;
         let films = self.selected == Some(Pick::Video) && self.document().camera().is_none();
@@ -209,9 +224,9 @@ impl Editor {
             effect = VIEWPORT_EFFECT,
             animated = self.playing,
             draw = move |world, canvas, size| {
-                if let Some(cube) = &cube {
+                if let Some(placed) = &placed {
                     let view = rndr_motion::View { camera, size };
-                    overlay::draw(world, canvas, view, cube, tool, active);
+                    overlay::draw(world, canvas, view, placed, tool, active);
                 }
                 if let Some(video) = video {
                     overlay::frame(world, canvas, size, video, through);
@@ -232,6 +247,7 @@ impl Editor {
             width: 268,
             height: Fill,
             instant: true,
+            scroll: true,
             padding: style::PANEL,
             gap: style::PANEL,
             style: PANEL,
@@ -295,6 +311,12 @@ impl Editor {
                     }
                 }
             },
+            joint: if object {
+                self.joint()
+            },
+            attached: if object {
+                self.attached()
+            },
             camera: if self.selected == Some(Pick::Camera) {
                 self.camera_actions()
             },
@@ -353,6 +375,79 @@ impl Editor {
             note: if self.mode == Mode::Erase {
                 Text(
                     "The eraser removes every stroke it touches.",
+                    role = Caption,
+                )
+            },
+        }
+    }
+
+    #[view]
+    fn joint(&self) -> View<Act> {
+        Column {
+            gap: style::SMALL,
+            head: Row {
+                align: Center,
+                justify: SpaceBetween,
+                name: Text("Joint", role = Label),
+                places: Row {
+                    width: Hug,
+                    place: for (name, joint) in JOINTS {
+                        Button(
+                            name,
+                            key = name,
+                            variant = Quiet,
+                            on_press = Act::Joint(joint),
+                        )
+                    },
+                },
+            },
+            axes: Row {
+                gap: style::SMALL,
+                axis: for (axis, name) in AXES.into_iter().enumerate() {
+                    Row {
+                        key: name,
+                        gap: style::SMALL,
+                        width: 78,
+                        align: Center,
+                        name: Text(name, role = Caption),
+                        value: TextField(
+                            "Joint {name}",
+                            value = self.text(Field::Joint(axis)),
+                            width = 64,
+                            on_change = Type(Field::Joint(axis)),
+                            on_submit = Submit(Field::Joint(axis)),
+                        ),
+                    }
+                },
+            },
+        }
+    }
+
+    #[view]
+    fn attached(&self) -> View<Act> {
+        let to = self.attached_to();
+        Column {
+            gap: style::SMALL,
+            head: Row {
+                align: Center,
+                justify: SpaceBetween,
+                name: Text(
+                    match to {
+                        Some(name) => format!("Attached to {name}"),
+                        None => String::from("Not attached"),
+                    },
+                    role = Label,
+                ),
+                change: if to.is_some() {
+                    Button("Detach", variant = Quiet, on_press = Detach)
+                },
+                attach: if to.is_none() {
+                    Button("Attach", variant = Quiet, on_press = Attach)
+                },
+            },
+            note: if self.attaching {
+                Text(
+                    "Click what it should move with, here or in the list. Escape cancels.",
                     role = Caption,
                 )
             },

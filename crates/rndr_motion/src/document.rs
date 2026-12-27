@@ -1,6 +1,6 @@
 //! What a project holds, and every way to change it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use glam::{EulerRot, Quat, Vec2, Vec3};
@@ -79,9 +79,19 @@ pub struct Object {
     /// Colour of the bare surface.
     #[serde(with = "color")]
     pub color: Color,
-    /// Its centre.
+    /// What it is attached to, and moves and turns with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    parent: Option<ObjectId>,
+    /// The point it turns and grows about, from its centre along its own axes,
+    /// as a share of its size. The top is 0.5 along Y. A new object's is its
+    /// centre.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub joint: Vec3,
+    /// Where its joint is. When it is attached, that is from the joint of what
+    /// it is attached to, along that object's axes.
     pub position: Track,
-    /// Degrees about X, then Y, then Z. A whole turn is 360, not 0.
+    /// Degrees about X, then Y, then Z. A whole turn is 360, not 0. When it is
+    /// attached, this is on top of the turn of what it is attached to.
     pub rotation: Track,
     /// Size along each of its own axes.
     pub scale: Track,
@@ -108,6 +118,8 @@ impl Object {
             name: name.into(),
             shape,
             color,
+            parent: None,
+            joint: Vec3::ZERO,
             position: Track::new(Vec3::Y * height),
             rotation: Track::new(Vec3::ZERO),
             scale: Track::new(scale),
@@ -159,6 +171,11 @@ impl Object {
         self.id
     }
 
+    /// What it is attached to.
+    pub fn parent(&self) -> Option<ObjectId> {
+        self.parent
+    }
+
     /// The track behind `property`.
     pub fn track(&self, property: Property) -> &Track {
         match property {
@@ -176,19 +193,27 @@ impl Object {
         }
     }
 
-    /// The shape it is at `frame`.
-    pub fn cube_at(&self, frame: f32) -> Cube {
-        Cube {
+    /// Where it is at `frame`, when its numbers count from `base`.
+    fn placed(&self, frame: f32, base: Base) -> Placed {
+        let joint = base.at + base.turn * self.position.at(frame);
+        let rotation = base.turn * quat(self.rotation.at(frame));
+        let scale = self.scale.at(frame);
+        let cube = Cube {
             shape: self.shape,
-            position: self.position.at(frame),
-            rotation: quat(self.rotation.at(frame)),
-            scale: self.scale.at(frame),
+            position: joint - rotation * (scale * self.joint),
+            rotation,
+            scale,
             color: self.color,
             canvases: self
                 .drawings
                 .iter()
                 .map(|(face, drawing)| (*face, drawing.canvas()))
                 .collect(),
+        };
+        Placed {
+            cube,
+            joint,
+            base: base.turn,
         }
     }
 
@@ -198,11 +223,35 @@ impl Object {
                 return Err(EditError::Value(property));
             }
         }
+        check_place(self.joint)?;
         check_name(&self.name)?;
         check_color(self.color)?;
         let mut inks = self.drawings.values().flat_map(Drawing::inks);
         inks.try_for_each(Ink::check)
     }
+}
+
+/// Where an object is on some frame. See [`Document::placed`].
+#[derive(Clone, Debug)]
+pub struct Placed {
+    /// Its shape in the scene.
+    pub cube: Cube,
+    /// Where the point it turns about is in the scene.
+    pub joint: Vec3,
+    /// The turn of what it is attached to. Its own numbers count along these
+    /// axes.
+    pub base: Quat,
+}
+
+/// What an object's numbers count from.
+#[derive(Clone, Copy)]
+struct Base {
+    at: Vec3,
+    turn: Quat,
+}
+
+fn is_zero(joint: &Vec3) -> bool {
+    *joint == Vec3::ZERO
 }
 
 fn is_cube(shape: &Shape) -> bool {
@@ -290,6 +339,20 @@ impl CameraPart {
 pub(crate) fn quat(degrees: Vec3) -> Quat {
     let r = degrees * std::f32::consts::PI / 180.0;
     Quat::from_euler(EulerRot::ZYX, r.z, r.y, r.x)
+}
+
+/// The degrees nearest to `degrees` that turn by `rotation`.
+pub(crate) fn degrees_near(rotation: Quat, degrees: Vec3) -> Vec3 {
+    let (z, y, x) = rotation.to_euler(EulerRot::ZYX);
+    let one = Vec3::new(x, y, z) * (180.0 / std::f32::consts::PI);
+    let other = Vec3::new(one.x + 180.0, 180.0 - one.y, one.z + 180.0);
+    let near = |v: Vec3| v - ((v - degrees) / 360.0).round() * 360.0;
+    let (one, other) = (near(one), near(other));
+    if one.distance(degrees) <= other.distance(degrees) {
+        one
+    } else {
+        other
+    }
 }
 
 /// One stroke of a pen.
@@ -445,10 +508,34 @@ pub struct Rub {
 /// One change to a [`Document`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum Edit {
-    /// Put an object at the end. It gets a new id.
+    /// Put an object at the end, attached to nothing. It gets a new id.
     Add(Object),
-    /// Take an object out.
+    /// [`Self::Add`] several. Each can be attached to one before it in the
+    /// list, counted from 0, and its position and rotation are from there.
+    AddGroup(Vec<(Object, Option<usize>)>),
+    /// Take an object out, with everything attached to it.
     Remove(ObjectId),
+    /// Attach an object to another, or to nothing. It stays where it is on
+    /// `frame`, and its keys change to fit. On other frames it can end up
+    /// elsewhere, as the other object moves there.
+    Attach {
+        /// The object.
+        id: ObjectId,
+        /// What it moves with from now on.
+        to: Option<ObjectId>,
+        /// The frame to stay put on.
+        frame: u32,
+    },
+    /// Change [`Object::joint`]. The object, and what is attached to it, stay
+    /// where they are on `frame`.
+    SetJoint {
+        /// The object.
+        id: ObjectId,
+        /// The new joint.
+        joint: Vec3,
+        /// The frame to stay put on.
+        frame: u32,
+    },
     /// Change its name.
     Rename(ObjectId, String),
     /// Change its colour.
@@ -467,7 +554,8 @@ pub enum Edit {
     },
     /// Put a key on `frame` with the value the property has there.
     AddKey(ObjectId, Property, u32),
-    /// [`Self::AddKey`] for every property.
+    /// [`Self::AddKey`] for every property of an object, and of everything
+    /// attached to it.
     AddKeys(ObjectId, u32),
     /// Take the key on a frame out.
     RemoveKey(ObjectId, Property, u32),
@@ -525,6 +613,8 @@ pub enum Edit {
 pub enum EditError {
     /// No object has that id.
     NoObject,
+    /// An object would be attached to itself, or to something attached to it.
+    Loop,
     /// There is no camera.
     NoCamera,
     /// There is no key on that frame.
@@ -555,6 +645,7 @@ impl std::fmt::Display for EditError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::NoObject => "That object is gone",
+            Self::Loop => "It can't be attached to itself or to its own parts",
             Self::NoCamera => "There is no camera",
             Self::NoKey => "There is no key on that frame",
             Self::Frame => "That frame is after the end",
@@ -610,13 +701,72 @@ impl Document {
         self.objects.iter().find(|o| o.id == id)
     }
 
+    /// Where the object called `id` is at `frame`.
+    pub fn placed(&self, id: ObjectId, frame: f32) -> Option<Placed> {
+        Some(self.place(self.object(id)?, frame))
+    }
+
+    fn place(&self, object: &Object, frame: f32) -> Placed {
+        object.placed(frame, self.base(object.parent, frame))
+    }
+
+    /// Every object with how many it is attached through. Each comes after
+    /// what it is attached to, and the oldest come first.
+    pub fn tree(&self) -> Vec<(&Object, usize)> {
+        let mut attached: HashMap<Option<ObjectId>, Vec<&Object>> = HashMap::new();
+        for object in self.objects.iter().rev() {
+            attached.entry(object.parent).or_default().push(object);
+        }
+        let mut found = Vec::new();
+        let first = attached.remove(&None).unwrap_or_default();
+        let mut next: Vec<_> = first.into_iter().map(|o| (o, 0)).collect();
+        while let Some((object, depth)) = next.pop() {
+            found.push((object, depth));
+            let parts = attached.remove(&Some(object.id)).unwrap_or_default();
+            next.extend(parts.into_iter().map(|o| (o, depth + 1)));
+        }
+        found
+    }
+
+    /// `from`, what it is attached to, and so on up.
+    fn chain(&self, from: Option<ObjectId>) -> impl Iterator<Item = &Object> {
+        let find = |id: Option<ObjectId>| self.object(id?);
+        std::iter::successors(find(from), move |object| find(object.parent))
+    }
+
+    /// What the numbers of something attached to `parent` count from.
+    fn base(&self, parent: Option<ObjectId>, frame: f32) -> Base {
+        let mut base = Base {
+            at: Vec3::ZERO,
+            turn: Quat::IDENTITY,
+        };
+        for object in self.chain(parent) {
+            let turn = quat(object.rotation.at(frame));
+            base.at = object.position.at(frame) + turn * base.at;
+            base.turn = turn * base.turn;
+        }
+        base.turn = base.turn.normalize();
+        base
+    }
+
+    /// `id` and everything attached to it.
+    fn group(&self, id: ObjectId) -> HashSet<ObjectId> {
+        let all = self.objects.iter().map(|o| o.id);
+        all.filter(|part| self.chain(Some(*part)).any(|o| o.id == id))
+            .collect()
+    }
+
     /// The scene at `frame`, seen from `camera`. Its cubes are in the order of
     /// [`Self::objects`].
     pub fn scene(&self, frame: f32, camera: OrbitCamera) -> Scene3d {
         Scene3d {
             camera,
             light: self.light,
-            cubes: self.objects.iter().map(|o| o.cube_at(frame)).collect(),
+            cubes: self
+                .objects
+                .iter()
+                .map(|o| self.place(o, frame).cube)
+                .collect(),
             floor: Floor::Grid,
         }
     }
@@ -647,7 +797,7 @@ impl Document {
         if document.next_id > u64::MAX / 2 {
             return Err("it has run out of object ids".into());
         }
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = HashSet::new();
         for object in &document.objects {
             if object.id.0 == 0 || object.id.0 >= document.next_id || !seen.insert(object.id) {
                 return Err(format!("object id {} can't be used", object.id.0));
@@ -655,6 +805,16 @@ impl Document {
             object
                 .check()
                 .map_err(|e| format!("{}: {e}", object.name))?;
+        }
+        for object in &document.objects {
+            if object.parent.is_some_and(|p| !seen.contains(&p)) {
+                return Err(format!("{}: {}", object.name, EditError::NoObject));
+            }
+            // A loop would go on for ever.
+            let count = document.objects.len();
+            if document.chain(Some(object.id)).take(count + 1).count() > count {
+                return Err(format!("{}: {}", object.name, EditError::Loop));
+            }
         }
         document.objects.iter_mut().for_each(Object::record);
         Ok(document)
@@ -670,16 +830,28 @@ impl Document {
         match edit {
             Edit::Add(object) => {
                 object.check()?;
-                let id = self.next_id();
-                self.next_id += 1;
-                let mut object = Object { id, ..object };
-                object.record();
-                self.objects.push(object);
+                self.push(object, None);
+            }
+            Edit::AddGroup(parts) => {
+                for (index, (object, parent)) in parts.iter().enumerate() {
+                    object.check()?;
+                    if parent.is_some_and(|p| p >= index) {
+                        return Err(EditError::NoObject);
+                    }
+                }
+                let mut ids = Vec::new();
+                for (object, parent) in parts {
+                    let parent = parent.map(|p| ids[p]);
+                    ids.push(self.push(object, parent));
+                }
             }
             Edit::Remove(id) => {
                 self.find(id)?;
-                self.objects.retain(|o| o.id != id);
+                let gone = self.group(id);
+                self.objects.retain(|o| !gone.contains(&o.id));
             }
+            Edit::Attach { id, to, frame } => self.attach(id, to, frame)?,
+            Edit::SetJoint { id, joint, frame } => self.set_joint(id, joint, frame)?,
             Edit::Rename(id, name) => {
                 let object = self.find(id)?;
                 check_name(&name)?;
@@ -707,9 +879,14 @@ impl Document {
                 track.set_key(frame, track.at(frame as f32));
             }
             Edit::AddKeys(id, frame) => {
-                for property in Property::ALL {
-                    let track = self.find_track(id, property, frame)?;
-                    track.set_key(frame, track.at(frame as f32));
+                self.check_frame(frame)?;
+                self.find(id)?;
+                let group = self.group(id);
+                for object in self.objects.iter_mut().filter(|o| group.contains(&o.id)) {
+                    for property in Property::ALL {
+                        let track = object.track_mut(property);
+                        track.set_key(frame, track.at(frame as f32));
+                    }
                 }
             }
             Edit::RemoveKey(id, property, frame) => {
@@ -812,6 +989,67 @@ impl Document {
                 self.size = size;
             }
             Edit::EraseAll(id) => self.find(id)?.drawings.clear(),
+        }
+        Ok(())
+    }
+
+    fn push(&mut self, object: Object, parent: Option<ObjectId>) -> ObjectId {
+        let id = self.next_id();
+        self.next_id += 1;
+        let mut object = Object {
+            id,
+            parent,
+            ..object
+        };
+        object.record();
+        self.objects.push(object);
+        id
+    }
+
+    fn attach(&mut self, id: ObjectId, to: Option<ObjectId>, frame: u32) -> Result<(), EditError> {
+        self.check_frame(frame)?;
+        let from = self.find(id)?.parent;
+        if let Some(to) = to {
+            self.find(to)?;
+        }
+        if from == to {
+            return Ok(());
+        }
+        if self.chain(to).any(|o| o.id == id) {
+            return Err(EditError::Loop);
+        }
+        let old = self.base(from, frame as f32);
+        let new = self.base(to, frame as f32);
+        let back = new.turn.inverse();
+        let turn = back * old.turn;
+        let shift = back * (old.at - new.at);
+        // Numbers that can stay as they are keep their full turns.
+        let turns = turn.w.abs() < 1.0 - 1e-6;
+        let object = self.find(id)?;
+        object.parent = to;
+        object.position.map(|at| shift + turn * at);
+        if turns {
+            object
+                .rotation
+                .map(|degrees| degrees_near(turn * quat(degrees), degrees));
+        }
+        object.check()
+    }
+
+    fn set_joint(&mut self, id: ObjectId, joint: Vec3, frame: u32) -> Result<(), EditError> {
+        self.check_frame(frame)?;
+        check_place(joint)?;
+        let object = self.find(id)?;
+        let frame = frame as f32;
+        // How far the joint goes, along the object's own axes.
+        let moved = object.scale.at(frame) * (joint - object.joint);
+        let shift = quat(object.rotation.at(frame)) * moved;
+        object.joint = joint;
+        object.position.map(|at| at + shift);
+        object.check()?;
+        for part in self.objects.iter_mut().filter(|o| o.parent == Some(id)) {
+            part.position.map(|at| at - moved);
+            part.check()?;
         }
         Ok(())
     }

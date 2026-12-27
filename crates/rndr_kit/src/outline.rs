@@ -169,6 +169,7 @@ fn stack<Action>(out: &mut String, name: &str, s: &Stack<Action>) {
         put(out, format_args!(" height={:?}", s.height));
     }
     flag(out, "instant", s.instant);
+    flag(out, "scroll", s.scroll);
     style(out, &s.style);
 }
 

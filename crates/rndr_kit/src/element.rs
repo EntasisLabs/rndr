@@ -63,6 +63,7 @@ pub(crate) struct Stack<Action> {
     pub width: Size,
     pub height: Size,
     pub instant: bool,
+    pub scroll: bool,
     pub style: Style,
     pub slots: Vec<Slot<Action>>,
 }
@@ -89,6 +90,7 @@ macro_rules! containers {
                     width: Size::Fill,
                     height: Size::Hug,
                     instant: false,
+                    scroll: false,
                     style: Style::new(),
                     slots: Vec::new(),
                 })
@@ -113,6 +115,12 @@ macro_rules! containers {
             /// swaps its contents.
             pub fn instant(mut self, instant: bool) -> Self {
                 self.0.instant = instant;
+                self
+            }
+            /// Scroll when what is inside is higher than this. It needs a
+            /// height of its own: `Fill`, or points.
+            pub fn scroll(mut self, scroll: bool) -> Self {
+                self.0.scroll = scroll;
                 self
             }
             /// How leftover space is shared along the stack.

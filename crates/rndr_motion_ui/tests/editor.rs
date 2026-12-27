@@ -2,7 +2,7 @@
 
 use rndr_kit::Harness;
 use rndr_motion::glam::Vec3;
-use rndr_motion::{CameraPart, Ease, Face, Gizmo, Object, Property, Shape, Tool, View};
+use rndr_motion::{CameraPart, Ease, Face, Gizmo, Object, Placed, Property, Shape, Tool, View};
 use rndr_motion_ui::Editor;
 
 type Ui = Harness<Editor>;
@@ -37,10 +37,16 @@ fn object(ui: &mut Ui, index: usize) -> Object {
     ui.screen().document().objects()[index].clone()
 }
 
+fn placed(ui: &mut Ui, index: usize) -> Placed {
+    let document = ui.screen().document();
+    document
+        .placed(document.objects()[index].id(), 0.0)
+        .unwrap()
+}
+
 /// The end of a handle on the first object.
 fn tip(ui: &mut Ui, tool: Tool, axis: usize) -> [f32; 2] {
-    let cube = object(ui, 0).cube_at(0.0);
-    let gizmo = Gizmo::new(tool, &cube, view(ui));
+    let gizmo = Gizmo::new(tool, &placed(ui, 0), view(ui));
     let line = &gizmo.lines()[axis];
     match tool {
         Tool::Rotate => line[line.len() / 2],
@@ -267,6 +273,100 @@ fn the_pen_has_a_colour_and_a_width_and_the_eraser_takes_strokes() {
     ui.press("toolbar/tools/tool/Move").unwrap();
     ui.run("expect middle/inspector/name/value Cube\ngone middle/inspector/pen")
         .unwrap();
+}
+
+#[test]
+fn a_figure_is_posed_by_its_joints() {
+    let mut ui = editor();
+    ui.press("toolbar/add/figure").unwrap();
+    let find = |ui: &mut Ui, name: &str| {
+        let mut objects = ui.screen().document().objects().iter();
+        objects.position(|o| o.name == name).unwrap()
+    };
+    let list = |name: usize| format!("middle/scene/list/{}/name", name + 1);
+    let root = find(&mut ui, "Figure");
+    let [upper, hand, chest] =
+        ["Left upper arm", "Left hand", "Chest"].map(|name| find(&mut ui, name));
+    assert_eq!(ui.screen().document().objects().len(), 16);
+    ui.run("expect middle/inspector/name/value Figure").unwrap();
+    // The whole pose at once.
+    ui.key("k").unwrap();
+    for part in root..16 {
+        assert_eq!(object(&mut ui, part).rotation.keys().len(), 1);
+    }
+
+    ui.press(&list(upper)).unwrap();
+    ui.press("toolbar/tools/tool/Rotate").unwrap();
+    let before = [upper, hand, chest].map(|i| placed(&mut ui, i));
+    let gizmo = Gizmo::new(Tool::Rotate, &before[0], view(&mut ui));
+    let ring = &gizmo.lines()[2];
+    drag(&mut ui, ring[ring.len() / 2], [25.0, 25.0]);
+    let after = [upper, hand, chest].map(|i| placed(&mut ui, i));
+    assert!(before[0].joint.distance(after[0].joint) < 1e-4, "shoulder");
+    assert!(before[1].joint.distance(after[1].joint) > 0.05, "hand");
+    assert_eq!(before[2].cube.position, after[2].cube.position);
+    let reach = |p: &[Placed; 3]| p[0].joint.distance(p[1].joint);
+    assert!((reach(&before) - reach(&after)).abs() < 1e-4);
+
+    ui.press(&list(root)).unwrap();
+    ui.press("toolbar/add/figure").unwrap();
+    ui.run("expect middle/inspector/name/value Figure 2")
+        .unwrap();
+    ui.key("delete").unwrap();
+    assert_eq!(ui.screen().document().objects().len(), 16);
+}
+
+#[test]
+fn an_object_is_attached_to_the_next_one_picked() {
+    let mut ui = editor();
+    ui.press("toolbar/add/shape/Cube").unwrap();
+    let attached = "middle/inspector/attached";
+    let head = |rest: &str| format!("{attached}/head/{rest}");
+    let first = placed(&mut ui, 0).cube.position;
+    let before = placed(&mut ui, 1);
+    let start = ui.screen().document().clone();
+
+    ui.press(&head("attach")).unwrap();
+    ui.run(&format!("expect {attached}/note Escape")).unwrap();
+    ui.key("escape").unwrap();
+    ui.run(&format!("gone {attached}/note")).unwrap();
+
+    // Turning the view and missing don't give up.
+    ui.press(&head("attach")).unwrap();
+    drag(&mut ui, [20.0, 20.0], [40.0, 0.0]);
+    ui.drag("middle/viewport", &[[5.0, 5.0]]).unwrap();
+    ui.press("middle/scene/list/2/name").unwrap();
+    ui.run("expect toolbar/status to itself").unwrap();
+    assert_eq!(ui.screen().document(), &start);
+    ui.press(&head("attach")).unwrap();
+    let on_first = view(&mut ui).project(first).unwrap();
+    ui.drag("middle/viewport", &[on_first]).unwrap();
+    ui.run(&format!("expect {attached}/head/name Attached to Cube"))
+        .unwrap();
+    let after = placed(&mut ui, 1);
+    assert!(after.cube.position.distance(before.cube.position) < 1e-5);
+
+    ui.press("middle/scene/list/1/name").unwrap();
+    fill(
+        &mut ui,
+        "middle/inspector/property/Position/axes/axis/Y/value",
+        "2.5",
+    );
+    let lifted = placed(&mut ui, 1).cube.position - before.cube.position;
+    assert!(lifted.distance(Vec3::Y * 2.0) < 1e-4, "{lifted}");
+
+    ui.press("middle/scene/list/2/name").unwrap();
+    ui.press("middle/inspector/joint/head/places/place/Top")
+        .unwrap();
+    ui.run("expect middle/inspector/joint/axes/axis/Y/value 0.5")
+        .unwrap();
+    let now = placed(&mut ui, 1);
+    assert!((now.joint - now.cube.position).distance(Vec3::Y * 0.5) < 1e-5);
+    ui.press(&head("change")).unwrap();
+    ui.run(&format!("expect {attached}/head/name Not attached"))
+        .unwrap();
+    let left = placed(&mut ui, 1).cube.position;
+    assert!(left.distance(now.cube.position) < 1e-5);
 }
 
 #[test]
@@ -542,9 +642,9 @@ fn every_shape_can_be_added_picked_and_drawn_on() {
     for i in [0, 1, 2] {
         assert!((at(i).x - at(4).x).abs() > 1.0, "nor do others meet");
     }
-    ui.press("middle/scene/list/6").unwrap();
+    ui.press("middle/scene/list/6/name").unwrap();
     ui.press("toolbar/tools/tool/Scale").unwrap();
-    let plane = objects[5].cube_at(0.0);
+    let plane = placed(&mut ui, 5);
     let gizmo = Gizmo::new(Tool::Scale, &plane, view(&mut ui));
     let tip = *gizmo.lines()[0].last().unwrap();
     drag(&mut ui, tip, [30.0, 10.0]);

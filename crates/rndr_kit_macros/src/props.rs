@@ -40,6 +40,7 @@ const STACK: Props = &[
     ("width", Kind::Size),
     ("height", Kind::Size),
     ("instant", Kind::Plain),
+    ("scroll", Kind::Plain),
     ("style", Kind::Style),
 ];
 

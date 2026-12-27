@@ -133,6 +133,14 @@ impl Track {
         }
     }
 
+    /// Change every value it has.
+    pub(crate) fn map(&mut self, to: impl Fn(Vec3) -> Vec3) {
+        self.value = to(self.value);
+        for key in &mut self.keys {
+            key.value = to(key.value);
+        }
+    }
+
     /// `None` when it needs a key that isn't there.
     pub(crate) fn edit(&mut self, edit: TrackEdit) -> Option<()> {
         match edit {

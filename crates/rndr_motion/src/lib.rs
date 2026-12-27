@@ -6,7 +6,9 @@
 //! in the viewport to a point on that canvas, so a face can be drawn on.
 //!
 //! A [`Project`] is what an editor works on: a [`Document`] of named objects
-//! whose position, rotation and scale can have keyframes, with undo.
+//! whose position, rotation and scale can have keyframes, with undo. An object
+//! can be attached to another, so that it moves and turns with it, and has a
+//! joint that it turns about. Enough of them make a figure.
 //! [`Document::scene`] gives the scene at any frame. [`Gizmo`] is the maths of
 //! moving, turning and scaling with a pointer. None of it needs a GPU.
 //!
@@ -37,8 +39,8 @@ mod track;
 mod viewport;
 
 pub use document::{
-    Camera, CameraPart, Document, Drawing, Edit, EditError, Ink, Object, ObjectId, Property, Rub,
-    DRAWING_SIZE,
+    Camera, CameraPart, Document, Drawing, Edit, EditError, Ink, Object, ObjectId, Placed,
+    Property, Rub, DRAWING_SIZE,
 };
 pub use gizmo::{Gizmo, Grab, Tool, View};
 pub use glam;

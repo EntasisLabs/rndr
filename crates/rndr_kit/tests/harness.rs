@@ -240,3 +240,58 @@ fn an_instant_panel_swaps_without_holding_the_old_place() {
     ui.press("swap").unwrap();
     assert_eq!(place(&mut ui, "\"Two\""), one);
 }
+
+struct Long(usize);
+
+impl UiConsumer for Long {
+    type Action = Swap;
+
+    #[view]
+    fn view(&self) -> View<Swap> {
+        Column {
+            list: Column {
+                height: 100,
+                scroll: true,
+                row: for row in 0..self.0 {
+                    Row {
+                        key: row,
+                        height: 20,
+                        name: Button("Add", on_press = Swap),
+                    }
+                },
+            },
+        }
+    }
+
+    fn handle(&mut self, _: Swap) {
+        self.0 += 1;
+    }
+}
+
+#[test]
+fn a_scrolling_column_keeps_its_place_when_the_view_changes() {
+    let mut ui = Harness::build(Long(10), (320.0, 240.0), |_| {});
+    let top = |ui: &mut Harness<Long>, path: &str| {
+        let tree = ui.tree();
+        let line = tree.lines().find(|l| l.trim().starts_with(path)).unwrap();
+        let at = line.split_once('@').unwrap().1;
+        at.split([',', ' ']).nth(1).unwrap().parse::<f32>().unwrap()
+    };
+    let wheel = |ui: &mut Harness<Long>, y: f32| {
+        let input = ui.app().world_mut().resource_mut::<rndr_core::Input>();
+        let input = input.unwrap();
+        input.pointer.position = [50.0, 50.0];
+        input.scroll = [0.0, y];
+        ui.frame();
+        ui.wait(500);
+    };
+    let start = top(&mut ui, "[0] Row");
+    wheel(&mut ui, -60.0);
+    assert_eq!(top(&mut ui, "[0] Row"), start - 60.0);
+    ui.press("list/row/5/name").unwrap();
+    ui.wait(500);
+    assert_eq!(top(&mut ui, "[0] Row"), start - 60.0);
+    // Eleven rows now, and room for five.
+    wheel(&mut ui, -1000.0);
+    assert_eq!(top(&mut ui, "[0] Row"), start - 120.0);
+}

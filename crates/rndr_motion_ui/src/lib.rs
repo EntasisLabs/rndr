@@ -12,7 +12,7 @@
 //! | E | Erases strokes |
 //! | `[` and `]` | Narrow and widen the pen |
 //! | F | Looks at the selected object |
-//! | K | Adds a key for everything on this frame |
+//! | K | Adds a key for the object and its parts on this frame |
 //! | Left, Right | Steps a frame. Home goes to the start |
 //! | Delete | Deletes the selected key, or the object |
 //! | Escape | Cancels a drag, or what was typed in a field |
@@ -21,12 +21,16 @@
 //! Drag empty space to turn the view, or with the right button to slide it.
 //! Scroll to zoom. The timeline slides and zooms the same way. Shortcuts wait while a text field has focus.
 //!
+//! An object can be attached to another, and then it moves and turns with it. It
+//! turns about its joint. **Figure** adds a person made that way.
+//!
 //! Closing the window asks first when there are changes that aren't saved.
 #![deny(missing_docs)]
 
 mod close;
 mod editor;
 mod export;
+mod figure;
 mod file;
 mod overlay;
 mod palette;

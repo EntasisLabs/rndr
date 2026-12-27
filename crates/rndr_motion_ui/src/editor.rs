@@ -9,10 +9,12 @@ use rndr_kit::{PointerButton, PointerEvent, PointerKind};
 use rndr_motion::glam::Vec3;
 use rndr_motion::{
     CameraPart, Document, Edit, EditError, Face, Gizmo, Grab, Ink, Light, Object, ObjectId,
-    OrbitCamera, Project, Property, Rub, Scene3d, Shape, SharedScene, Tool, Track, TrackEdit, View,
+    OrbitCamera, Placed, Project, Property, Rub, Scene3d, Shape, SharedScene, Tool, Track,
+    TrackEdit, View,
 };
 
 use crate::export::{Export, Exported, Shot};
+use crate::figure;
 use crate::file;
 use crate::sun;
 use crate::timeline::{Row, Span, Timeline};
@@ -21,6 +23,9 @@ use crate::timeline::{Row, Span, Timeline};
 const COLORS: [&str; 6] = [
     "#7a86c8", "#e0785a", "#4fb39a", "#d9a441", "#b06fc4", "#6aa5d8",
 ];
+/// A figure's legs, and its head and hands.
+const LEGS: &str = "#3d4460";
+const SKIN: &str = "#e3c29b";
 /// Colours beside the pen. It starts with the first.
 pub(crate) const PENS: [&str; 14] = [
     "#16161f", "#5c6070", "#a9adba", "#ffffff", "#7a4a2b", "#c98a5a", "#f2d3b0", //
@@ -116,6 +121,8 @@ pub enum Field {
     Color,
     /// One axis: 0 for X, 1 for Y, 2 for Z.
     Number(Channel, usize),
+    /// One axis of the object's joint.
+    Joint(usize),
     /// The pen's colour.
     PenColor,
     /// The pen's width, in drawing units.
@@ -131,6 +138,14 @@ pub enum Field {
 pub enum Act {
     /// Add an object.
     Add(Shape),
+    /// Add a figure to pose.
+    AddFigure,
+    /// Attach the selected object to the next one that is picked.
+    Attach,
+    /// Attach the selected object to nothing.
+    Detach,
+    /// Change the point the selected object turns about.
+    Joint(Vec3),
     /// Delete the selected key, or else the selected object or camera.
     Delete,
     /// Stop the drag in progress and put things back.
@@ -234,6 +249,8 @@ pub struct Editor {
     pub(crate) path: Option<PathBuf>,
     pub(crate) selected: Option<Pick>,
     pub(crate) key: Option<(Channel, u32)>,
+    /// The next object picked is what the selected one is attached to.
+    pub(crate) attaching: bool,
     pub(crate) mode: Mode,
     pub(crate) pen: Color,
     pen_width: f32,
@@ -281,6 +298,7 @@ impl Editor {
             path,
             selected,
             key: None,
+            attaching: false,
             mode: Mode::Handles(Tool::Move),
             pen: read_color(PENS[0]).unwrap_or(Color::BLACK),
             pen_width: 9.0,
@@ -352,6 +370,17 @@ impl Editor {
             Pick::Object(id) => self.document().object(id),
             Pick::Light | Pick::Video | Pick::Camera => None,
         }
+    }
+
+    /// Where the selected object is now.
+    pub(crate) fn placed(&self) -> Option<Placed> {
+        self.document().placed(self.object()?.id(), self.frame)
+    }
+
+    /// The name of what the selected object is attached to.
+    pub(crate) fn attached_to(&self) -> Option<&str> {
+        let parent = self.document().object(self.object()?.parent()?)?;
+        Some(&parent.name)
     }
 
     /// What the document's camera films now, while looking through it.
@@ -487,6 +516,7 @@ impl Editor {
         match field {
             Field::Name => object.name.clone(),
             Field::Color => write_color(object.color),
+            Field::Joint(axis) => number(object.joint[axis]),
             _ => String::new(),
         }
     }
@@ -554,6 +584,10 @@ impl Editor {
                 }
             }
         }
+        // Turning the view or scrubbing to find the other object is fine.
+        if !hovering && !matches!(act, Act::Viewport(_) | Act::Timeline(_) | Act::Select(_)) {
+            self.attaching = false;
+        }
         // A shortcut can arrive in the middle of a drag.
         if !hovering
             && !matches!(
@@ -565,6 +599,19 @@ impl Editor {
         }
         match act {
             Act::Add(shape) => self.add(shape),
+            Act::AddFigure => self.add_figure(),
+            Act::Attach => {
+                self.pause();
+                self.attaching = self.object().is_some();
+            }
+            Act::Detach => self.attach(None),
+            Act::Joint(joint) => {
+                self.pause();
+                let frame = self.on_frame();
+                if let Some(id) = self.object().map(Object::id) {
+                    self.edit(Edit::SetJoint { id, joint, frame });
+                }
+            }
             Act::Delete => self.delete(),
             Act::Cancel => self.cancel_drag(),
             Act::Undo => {
@@ -582,7 +629,7 @@ impl Editor {
                 self.mode = mode;
                 self.hover = None;
             }
-            Act::Select(pick) => self.select(Some(pick)),
+            Act::Select(pick) => self.pick(Some(pick)),
             Act::Type(field, text) => {
                 // Moving on to another field accepts the last one.
                 if let Some((last, text)) = self.draft.take().filter(|(f, _)| *f != field) {
@@ -627,7 +674,7 @@ impl Editor {
             Act::Zoom(times) => self.zoom_by(times),
             Act::ShowAll => self.zoom = None,
             Act::Look => {
-                if let Some(target) = self.object().map(|o| o.position.at(self.frame)) {
+                if let Some(target) = self.placed().map(|p| p.cube.position) {
                     self.step_out();
                     self.camera.target = target;
                 }
@@ -676,6 +723,7 @@ impl Editor {
         if matches!(self.selected, Some(Pick::Object(_))) && self.object().is_none() {
             self.selected = None;
         }
+        self.attaching &= self.object().is_some();
         self.through &= self.document().camera().is_some();
         self.key = self.key.filter(|(channel, frame)| {
             *frame <= self.document().last_frame()
@@ -683,6 +731,25 @@ impl Editor {
                     .track(*channel)
                     .is_some_and(|t| t.key(*frame).is_some())
         });
+    }
+
+    /// Select it, or attach the selected object to it when that is what the
+    /// pick is for.
+    fn pick(&mut self, pick: Option<Pick>) {
+        match (std::mem::take(&mut self.attaching), pick) {
+            (true, Some(Pick::Object(to))) => self.attach(Some(to)),
+            // A click beside everything doesn't lose the selection.
+            (true, None) => self.attaching = true,
+            _ => self.select(pick),
+        }
+    }
+
+    fn attach(&mut self, to: Option<ObjectId>) {
+        self.pause();
+        let frame = self.on_frame();
+        if let Some(id) = self.object().map(Object::id) {
+            self.edit(Edit::Attach { id, to, frame });
+        }
     }
 
     fn select(&mut self, pick: Option<Pick>) {
@@ -718,16 +785,33 @@ impl Editor {
         self.report(result);
     }
 
-    fn add(&mut self, shape: Shape) {
-        let count = self.document().objects().len();
+    /// Objects that aren't part of another.
+    fn whole(&self) -> impl Iterator<Item = &Object> {
+        let objects = self.document().objects().iter();
+        objects.filter(|o| o.parent().is_none())
+    }
+
+    fn next_color(&self) -> Color {
+        let color = COLORS[self.whole().count() % COLORS.len()];
+        read_color(color).unwrap_or(Color::WHITE)
+    }
+
+    /// Where to stand beside the others, so as not to land inside one.
+    fn free_side(&self) -> f32 {
+        let standing = self.whole().filter(|o| o.shape != Shape::Plane).count();
+        let side = if standing % 2 == 1 { 1.0 } else { -1.0 };
+        side * 1.4 * standing.div_ceil(2) as f32
+    }
+
+    /// `kind`, with a number after it when something is called that.
+    fn free_name(&self, kind: &str) -> String {
         let names: Vec<&str> = self
             .document()
             .objects()
             .iter()
             .map(|o| o.name.as_str())
             .collect();
-        let kind = shape_name(shape);
-        let name = (1..)
+        (1..)
             .map(|n| {
                 if n == 1 {
                     kind.into()
@@ -736,30 +820,48 @@ impl Editor {
                 }
             })
             .find(|name: &String| !names.contains(&name.as_str()))
-            .unwrap_or_default();
-        let color = read_color(COLORS[count % COLORS.len()]).unwrap_or(Color::WHITE);
-        let mut object = Object::new(shape, name, color);
+            .unwrap_or_default()
+    }
+
+    fn add_figure(&mut self) {
+        let color = |text| read_color(text).unwrap_or(Color::WHITE);
+        let colors = figure::Colors {
+            top: self.next_color(),
+            legs: color(LEGS),
+            skin: color(SKIN),
+        };
+        let parts = figure::parts(self.free_name("Figure"), self.free_side(), &colors);
+        let added = self.project.add_group(parts);
+        self.show_added(added);
+    }
+
+    fn show_added(&mut self, added: Result<ObjectId, EditError>) {
+        match added {
+            Ok(id) => self.select(Some(Pick::Object(id))),
+            Err(error) => self.report(Err(error)),
+        }
+    }
+
+    fn add(&mut self, shape: Shape) {
+        let name = self.free_name(shape_name(shape));
+        let mut object = Object::new(shape, name, self.next_color());
         let middle = object.position.at(0.0);
         object = object.at(if shape == Shape::Plane {
             // Under the others, and above any plane still where it was added.
             let mut at = middle;
-            let mut others = self.document().objects().iter();
-            while others.any(|o| o.shape == shape && o.position.at(self.frame).y == at.y) {
+            let frame = self.frame;
+            while self
+                .whole()
+                .any(|o| o.shape == shape && o.position.at(frame).y == at.y)
+            {
                 at.y += middle.y;
-                others = self.document().objects().iter();
             }
             at
         } else {
-            // Beside the others, so it doesn't land inside one.
-            let standing = self.document().objects().iter();
-            let standing = standing.filter(|o| o.shape != Shape::Plane).count();
-            let side = if standing % 2 == 1 { 1.0 } else { -1.0 };
-            middle.with_x(side * 1.4 * standing.div_ceil(2) as f32)
+            middle.with_x(self.free_side())
         });
-        match self.project.add(object) {
-            Ok(id) => self.select(Some(Pick::Object(id))),
-            Err(error) => self.report(Err(error)),
-        }
+        let added = self.project.add(object);
+        self.show_added(added);
     }
 
     fn delete(&mut self) {
@@ -903,6 +1005,12 @@ impl Editor {
         Some(match field {
             Field::Name => Edit::Rename(id, text.to_owned()),
             Field::Color => Edit::Recolor(id, read_color(text)?),
+            Field::Joint(axis) => {
+                let mut joint = object.joint;
+                joint[axis] = text.parse().ok()?;
+                let frame = self.on_frame();
+                Edit::SetJoint { id, joint, frame }
+            }
             _ => return None,
         })
     }
@@ -1050,7 +1158,7 @@ impl Editor {
                     if event.button == PointerButton::Left {
                         let hit = self.scene().pick(view.share(at), view.aspect());
                         let object = hit.and_then(|h| self.document().objects().get(h.cube));
-                        self.select(object.map(|o| Pick::Object(o.id())));
+                        self.pick(object.map(|o| Pick::Object(o.id())));
                     }
                 }
                 self.finish_drag();
@@ -1066,13 +1174,16 @@ impl Editor {
         let Mode::Handles(tool) = self.mode else {
             return None;
         };
+        // They would be in front of what is being picked.
+        if self.attaching {
+            return None;
+        }
         let property = match tool {
             Tool::Move => Property::Position,
             Tool::Rotate => Property::Rotation,
             Tool::Scale => Property::Scale,
         };
-        let cube = self.object()?.cube_at(self.frame);
-        Some((property, Gizmo::new(tool, &cube, view)))
+        Some((property, Gizmo::new(tool, &self.placed()?, view)))
     }
 
     fn press(&mut self, event: PointerEvent, view: View) {

@@ -11,8 +11,8 @@ use std::collections::{HashMap, HashSet};
 use rndr_core::motion::{self, Anim, Curve, Easing, LayoutMotion, Transition};
 use rndr_core::{
     children_of, replace_field_text, set_parent, Absolute, CapturesKeys, Children, EffectSlot,
-    Entity, Focusable, Label, Layout, Opacity, OwnsDrag, Placeholder, Radius, Semantics, Size,
-    SurfaceSlot, TextField as CoreField, TextOverflow, TextStyle, World,
+    Entity, Focusable, Label, Layout, Opacity, OwnsDrag, Placeholder, Radius, Scroll, Semantics,
+    Size, SurfaceSlot, TextField as CoreField, TextOverflow, TextStyle, World,
 };
 use rndr_paint::{Affine, CanvasPainter, CanvasRegistry};
 use rndr_ui::controls::{Button as UiButton, ButtonProps, HostIntent};
@@ -268,6 +268,12 @@ impl<A> Tree<A> {
                 entity
             }
         };
+        if !stack.scroll {
+            world.remove::<Scroll>(entity);
+        } else if !world.has::<Scroll>(entity) {
+            // Later, or it would jump back to the top.
+            world.insert(entity, Scroll::default());
+        }
         apply_style(world, entity, style, &stack.style, None);
         *style = stack.style;
 

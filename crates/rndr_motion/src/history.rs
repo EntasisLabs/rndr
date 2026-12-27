@@ -50,6 +50,18 @@ impl Project {
         Ok(id)
     }
 
+    /// Add `parts` as one step, and return the id of the first. See
+    /// [`Edit::AddGroup`].
+    pub fn add_group(
+        &mut self,
+        parts: Vec<(crate::Object, Option<usize>)>,
+    ) -> Result<ObjectId, EditError> {
+        self.commit();
+        let id = self.document.next_id();
+        self.edit(Edit::AddGroup(parts))?;
+        Ok(id)
+    }
+
     /// Start a drag. One already in progress is committed.
     pub fn begin(&mut self) {
         self.commit();
@@ -423,6 +435,165 @@ mod tests {
         }
     }
 
+    fn near(a: &crate::Placed, b: &crate::Placed) {
+        let far = a.cube.position.distance(b.cube.position);
+        let turn = a.cube.rotation.dot(b.cube.rotation).abs();
+        assert!(far < 1e-4 && turn > 0.99999, "{far} {turn}");
+    }
+
+    /// An arm that is turned, with a hand at its end that is too.
+    fn arm() -> (Project, [ObjectId; 2]) {
+        let mut project = Project::default();
+        let mut arm = Object::cube("Arm", Color::WHITE).at(Vec3::new(1.0, 2.0, 0.5));
+        arm.joint = Vec3::Y * 0.5;
+        arm.scale = crate::Track::new(Vec3::new(0.2, 2.0, 0.2));
+        arm.rotation = crate::Track::new(Vec3::new(30.0, 40.0, -20.0));
+        let mut hand = Object::cube("Hand", Color::WHITE).at(Vec3::Y * -2.0);
+        hand.rotation = crate::Track::new(Vec3::new(0.0, 15.0, 70.0));
+        let id = project.add_group(vec![(arm, None), (hand, Some(0))]);
+        let id = id.unwrap();
+        (project, [id, ObjectId(id.0 + 1)])
+    }
+
+    #[test]
+    fn what_is_attached_moves_and_turns_with_it() {
+        let (mut project, [arm, hand]) = arm();
+        let at = |p: &Project, id| p.document().placed(id, 0.0).unwrap();
+        let shoulder = Vec3::new(1.0, 2.0, 0.5);
+        assert!(at(&project, arm).joint.distance(shoulder) < 1e-5);
+        for turn in [Vec3::ZERO, Vec3::X * 90.0] {
+            let turn = Edit::Set {
+                id: arm,
+                property: Property::Rotation,
+                frame: 0,
+                value: turn,
+            };
+            project.edit(turn).unwrap();
+            // The hand is at the end that is away from the joint.
+            let (arm, hand) = (at(&project, arm), at(&project, hand));
+            let end = arm.cube.position * 2.0 - arm.joint;
+            assert!(end.distance(hand.joint) < 1e-5);
+            assert!(arm.joint.distance(shoulder) < 1e-5, "it turns about this");
+        }
+        assert!(at(&project, hand).joint.distance(shoulder - Vec3::Z * 2.0) < 1e-5);
+        let parts: Vec<_> = project
+            .document()
+            .tree()
+            .iter()
+            .map(|(o, depth)| (o.id(), *depth))
+            .collect();
+        assert_eq!(parts, [(arm, 0), (hand, 1)]);
+    }
+
+    #[test]
+    fn attaching_and_moving_a_joint_leave_things_where_they_are() {
+        let (mut project, [arm, hand]) = arm();
+        let ids = [arm, hand];
+        let places = |p: &Project| ids.map(|id| p.document().placed(id, 0.0).unwrap());
+        let before = places(&project);
+        let start = project.document().clone();
+        let edits = [
+            Edit::SetJoint {
+                id: arm,
+                joint: Vec3::new(0.1, -0.5, 0.3),
+                frame: 0,
+            },
+            Edit::SetJoint {
+                id: hand,
+                joint: Vec3::X * 0.5,
+                frame: 0,
+            },
+            Edit::Attach {
+                id: hand,
+                to: None,
+                frame: 0,
+            },
+            Edit::Attach {
+                id: arm,
+                to: Some(hand),
+                frame: 0,
+            },
+        ];
+        for edit in edits {
+            project.edit(edit).unwrap();
+            for (now, before) in places(&project).iter().zip(&before) {
+                near(now, before);
+            }
+        }
+        assert_eq!(project.document().object(arm).unwrap().parent(), Some(hand));
+        for _ in 0..4 {
+            project.undo();
+        }
+        assert_eq!(project.document(), &start);
+    }
+
+    #[test]
+    fn attaching_keeps_full_turns_and_refuses_loops() {
+        let (mut project, [arm, hand]) = arm();
+        let spin = project.add(Object::cube("Fan", Color::WHITE)).unwrap();
+        project
+            .edit(Edit::AddKey(spin, Property::Rotation, 0))
+            .unwrap();
+        let round = Edit::Set {
+            id: spin,
+            property: Property::Rotation,
+            frame: 60,
+            value: Vec3::Y * 720.0,
+        };
+        project.edit(round).unwrap();
+        let attach = |id, to| Edit::Attach { id, to, frame: 0 };
+        let base = project.add(Object::cube("Stand", Color::WHITE)).unwrap();
+        project.edit(attach(spin, Some(base))).unwrap();
+        let turned = project.document().object(spin).unwrap().rotation.at(60.0);
+        assert_eq!(turned, Vec3::Y * 720.0);
+
+        let before = project.document().clone();
+        for (id, to) in [(arm, arm), (arm, hand)] {
+            assert_eq!(project.edit(attach(id, Some(to))), Err(EditError::Loop));
+        }
+        let gone = Some(ObjectId(99));
+        assert_eq!(project.edit(attach(arm, gone)), Err(EditError::NoObject));
+        let bad = vec![(Object::cube("Part", Color::WHITE), Some(0))];
+        assert_eq!(project.add_group(bad), Err(EditError::NoObject));
+        assert_eq!(project.document(), &before);
+    }
+
+    #[test]
+    fn keys_and_delete_reach_what_is_attached() {
+        let (mut project, [arm, hand]) = arm();
+        let other = project.add(Object::cube("Other", Color::WHITE)).unwrap();
+        project.edit(Edit::AddKeys(arm, 10)).unwrap();
+        let keys = |id| {
+            let object = project.document().object(id).unwrap();
+            Property::ALL.map(|p| object.track(p).keys().len())
+        };
+        assert_eq!([arm, hand, other].map(keys), [[1; 3], [1; 3], [0; 3]]);
+        project.edit(Edit::Remove(arm)).unwrap();
+        let left: Vec<_> = project
+            .document()
+            .objects()
+            .iter()
+            .map(Object::id)
+            .collect();
+        assert_eq!(left, [other]);
+        project.undo();
+        assert_eq!(project.document().objects().len(), 3);
+    }
+
+    #[test]
+    fn a_file_keeps_what_is_attached_and_is_checked_for_loops() {
+        let (project, _) = arm();
+        let text = project.document().to_json();
+        assert_eq!(&Document::from_json(&text).unwrap(), project.document());
+        assert_eq!(text.matches("\"parent\"").count(), 1);
+        assert_eq!(text.matches("\"joint\"").count(), 1);
+        for to in ["2", "9"] {
+            let bad = text.replace("\"parent\": 1", &format!("\"parent\": {to}"));
+            assert_ne!(bad, text);
+            assert!(Document::from_json(&bad).unwrap_err().contains("Hand"));
+        }
+    }
+
     #[test]
     fn an_eraser_takes_whole_strokes_it_touches() {
         let mut project = Project::default();
@@ -479,7 +650,7 @@ mod tests {
         };
         project.edit(Edit::Draw(id, Face::Front, ink)).unwrap();
         let shown = |p: &Project, frame| {
-            let cube = p.document().object(id).unwrap().cube_at(frame);
+            let cube = p.document().placed(id, frame).unwrap().cube;
             std::sync::Arc::as_ptr(&cube.canvases[&Face::Front].scene)
         };
         let first = shown(&project, 0.0);
