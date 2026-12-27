@@ -741,7 +741,7 @@ pub struct Rub {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Edit {
     /// Put an object at the end, attached to nothing. It gets a new id.
-    Add(Object),
+    Add(Box<Object>),
     /// [`Self::Add`] several. Each can be attached to one before it in the
     /// list, counted from 0, and its position and rotation are from there.
     AddGroup(Vec<(Object, Option<usize>)>),
@@ -1363,7 +1363,7 @@ impl Document {
         match edit {
             Edit::Add(object) => {
                 object.check()?;
-                self.push(object, None);
+                self.push(*object, None);
             }
             Edit::AddGroup(parts) => {
                 for (index, (object, parent)) in parts.iter().enumerate() {
@@ -2260,7 +2260,7 @@ mod tests {
         let mut document = Document::default();
         for shape in Shape::ALL {
             let object = Object::new(shape, "Thing", Color::WHITE);
-            document.apply(Edit::Add(object)).unwrap();
+            document.apply(Edit::Add(Box::new(object))).unwrap();
             let id = document.objects.last().unwrap().id;
             let stroke = ink(vec![[10.0, 200.0], [-30.0, 210.0]]);
             document.apply(Edit::Draw(id, Face::Front, stroke)).unwrap();

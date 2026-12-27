@@ -100,8 +100,8 @@ impl Scene3d {
             }
         };
         let mut floats = [0.0; FLOATS];
-        for (into, row) in floats.chunks_exact_mut(4).zip(rows) {
-            into.copy_from_slice(&row.to_array());
+        for (into, row) in floats.as_chunks_mut::<4>().0.iter_mut().zip(rows) {
+            *into = row.to_array();
         }
         floats
     }
