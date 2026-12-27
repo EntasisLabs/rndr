@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use rndr_core::{Color, NopWake, Wake};
+use rndr_core::{Color, FileDialog, NopWake, Wake};
 use rndr_kit::{PointerButton, PointerEvent, PointerKind};
 use rndr_motion::glam::Vec3;
 use rndr_motion::{
@@ -17,7 +17,8 @@ use crate::export::{Export, Exported, Shot};
 use crate::face;
 use crate::figure;
 use crate::file;
-use crate::game::Game;
+use crate::game::{Game, NOBODY, ORBIT};
+use crate::pack::{Package, System};
 use crate::playback::Voice;
 use crate::sun;
 use crate::timeline::{Hold, Row, Span, Strip, Timeline};
@@ -40,8 +41,6 @@ const ERASER: f32 = 8.0;
 /// Points between two places the eraser looks at in a quick drag.
 const ERASER_STEP: f32 = 3.0;
 const NOT_A_COLOR: &str = "Write a colour like #7a86c8";
-/// Radians for each point the pointer moves.
-pub(crate) const ORBIT: f32 = 0.008;
 /// A press that moves less than this is a click.
 const CLICK: f32 = 3.0;
 
@@ -227,6 +226,10 @@ pub enum Act {
     PlayMode,
     /// Play again from the start, once the game is won or lost.
     PlayAgain,
+    /// Ask where to put a game that can be played without the editor.
+    ExportGame,
+    /// Hide what the last game that was exported needs.
+    Heard,
     /// Go to the first frame.
     Start,
     /// Look at the selected object.
@@ -350,6 +353,10 @@ pub struct Editor {
     pub(crate) borrower: Option<ObjectId>,
     /// Or a sound.
     pub(crate) for_sound: bool,
+    /// Or it is where a game goes.
+    pub(crate) for_game: bool,
+    /// What to know about the game that was exported, until it is read.
+    pub(crate) told: Option<String>,
     pub(crate) voice: Voice,
     pub(crate) export: Option<Export>,
     /// The export's progress as last shown.
@@ -404,6 +411,8 @@ impl Editor {
             choosing: false,
             borrower: None,
             for_sound: false,
+            for_game: false,
+            told: None,
             voice: Voice::default(),
             export: None,
             percent: 0,
@@ -817,6 +826,8 @@ impl Editor {
             Act::Redo => self.project.redo(),
             Act::Save => self.save(),
             Act::Export => self.export(),
+            Act::ExportGame => self.ask_for_game(),
+            Act::Heard => self.told = None,
             Act::Mode(mode) => {
                 self.mode = mode;
                 self.hover = None;
@@ -1133,11 +1144,18 @@ impl Editor {
         self.choosing = true;
         self.borrower = borrower;
         self.for_sound = false;
+        self.for_game = false;
         self.wake.wake();
     }
 
     /// What was chosen, or `None` when it was called off.
     pub(crate) fn chosen(&mut self, path: Option<&Path>) {
+        if std::mem::take(&mut self.for_game) {
+            if let Some(path) = path {
+                self.export_game(path);
+            }
+            return;
+        }
         if std::mem::take(&mut self.for_sound) {
             if let Some(path) = path {
                 self.add_sound(path);
@@ -1321,24 +1339,83 @@ impl Editor {
             export.cancel();
             return;
         }
-        let path = self.path.as_deref().unwrap_or(Path::new("untitled"));
-        let folder = match path.parent() {
-            Some(folder) if folder != Path::new("") => folder,
-            _ => Path::new("."),
-        };
-        let name = path.file_name().unwrap_or_default().to_string_lossy();
-        let name = name.strip_suffix(".json").unwrap_or(&name);
-        let name = name.strip_suffix(".motion").unwrap_or(name);
+        let (folder, name) = self.beside();
+        let name = name.unwrap_or_else(|| "untitled".into());
         let shot = Shot {
             document: self.document().clone(),
             view: self.seen(),
             background: crate::theme().color(rndr_ui::Token::Canvas),
         };
         self.percent = 0;
-        // The whole path, since the message is how to find it.
-        let folder = std::path::absolute(folder).unwrap_or_else(|_| folder.to_owned());
         let wake = Arc::clone(&self.wake);
-        self.export = Some(Export::start(shot, folder, name.to_owned(), wake));
+        self.export = Some(Export::start(shot, folder, name, wake));
+    }
+
+    /// Where exports go: the whole path of the file's folder, since a message is how
+    /// to find them. And what they are called, when there is a file.
+    fn beside(&self) -> (PathBuf, Option<String>) {
+        let path = self.path.as_deref();
+        let folder = match path.and_then(Path::parent) {
+            Some(folder) if folder != Path::new("") => folder,
+            _ => Path::new("."),
+        };
+        let folder = std::path::absolute(folder).unwrap_or_else(|_| folder.to_owned());
+        let name = path.and_then(Path::file_name).map(|name| {
+            let name = name.to_string_lossy();
+            let name = name.strip_suffix(".json").unwrap_or(&name);
+            name.strip_suffix(".motion").unwrap_or(name).to_owned()
+        });
+        (folder, name)
+    }
+
+    /// Who is played in this scene, as play mode has it.
+    fn played(&self) -> Option<ObjectId> {
+        let picked = self.object().map(Object::id);
+        Some(Game::new(self.document(), picked, 0.0)?.player())
+    }
+
+    fn ask_for_game(&mut self) {
+        self.told = None;
+        if self.export.is_some() {
+            return;
+        }
+        if self.played().is_none() {
+            self.status = NOBODY.into();
+            return;
+        }
+        self.choose(None);
+        self.for_game = true;
+    }
+
+    /// The question where a game goes.
+    pub(crate) fn game_dialog(&self) -> FileDialog {
+        let (folder, name) = self.beside();
+        let name = name.unwrap_or_else(|| "My game".into());
+        FileDialog::save()
+            .title("Export a game that plays without the editor")
+            .file_name(System::HERE.file_name(&name))
+            .directory(folder)
+    }
+
+    /// Make a game of the scene as it is now, at `path`. What came of it shows when
+    /// it is done.
+    pub fn export_game(&mut self, path: &Path) {
+        if self.export.is_some() {
+            return;
+        }
+        let package = self
+            .played()
+            .ok_or_else(|| NOBODY.to_owned())
+            .and_then(|player| Package::new(path, self.document().clone(), player));
+        match package {
+            Ok(package) => {
+                self.status = "Making the game…".into();
+                self.percent = 0;
+                let wake = Arc::clone(&self.wake);
+                self.export = Some(Export::game(package, wake));
+            }
+            Err(error) => self.told = Some(format!("Can't export the game. {error}")),
+        }
     }
 
     /// Whether [`Self::follow_export`] would change what is shown.
@@ -1354,6 +1431,10 @@ impl Editor {
         };
         let cancelled = export.is_cancelled();
         self.status = match export.join() {
+            Ok(Exported::Game(told)) => {
+                self.told = Some(told);
+                String::new()
+            }
             Ok(Exported::Video(path)) => format!("Exported {}", path.display()),
             Ok(Exported::Pictures(path)) => format!(
                 "Exported pictures{} to {}. Install ffmpeg to get a video",

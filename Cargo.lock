@@ -4469,6 +4469,7 @@ dependencies = [
  "rndr_paint",
  "rndr_render",
  "rndr_ui",
+ "serde",
  "serde_json",
 ]
 
@@ -6079,6 +6080,15 @@ dependencies = [
  "log",
  "once_cell",
  "pkg-config",
+]
+
+[[package]]
+name = "web-game"
+version = "0.9.1"
+dependencies = [
+ "console_error_panic_hook",
+ "rndr_motion_ui",
+ "wasm-bindgen",
 ]
 
 [[package]]

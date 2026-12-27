@@ -601,3 +601,27 @@ fn a_limp_person_falls_onto_loose_things() {
     go(&mut play, 1.0, STILL);
     assert!(play.is_on_ground());
 }
+
+#[test]
+fn who_is_thrown_goes_head_over_heels() {
+    let project = character("Rig|Walk");
+    let mut play = play(&project);
+    play.speed = Vec3::new(0.0, 1.9, -2.2) * play.tall;
+    play.collapse();
+    let head = |play: &Play| {
+        let up = joints(play).into_iter().max_by(|a, b| a.y.total_cmp(&b.y));
+        up.unwrap() - joints(play)[0]
+    };
+    let was = head(&play);
+    let top = joints(&play)
+        .iter()
+        .position(|at| (*at - joints(&play)[0] - was).length() < 1e-4)
+        .unwrap();
+    let mut least = f32::INFINITY;
+    for _ in 0..60 {
+        go(&mut play, 1.0 / 60.0, STILL);
+        let now = joints(&play);
+        least = least.min((now[top] - now[0]).normalize().y);
+    }
+    assert!(least < -0.3, "its head was below its hips: {least}");
+}

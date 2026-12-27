@@ -194,7 +194,7 @@ fn three_dangers_lose_and_it_goes_on_from_the_start_until_then() {
         // For a moment it can't do anything, and is thrown back.
         go(&mut play, Some(Vec3::Z * 9.0), 1.0);
         assert!(play.feet().z < hurt.z && play.feet().z > -2.0);
-        go(&mut play, None, 0.3);
+        go(&mut play, None, DOWN - 0.7);
         assert!(play.feet().distance(Vec3::ZERO) < 1e-3);
         // What was taken stays taken.
         assert_eq!((play.score().coins, play.score().all_coins), (1, 1));

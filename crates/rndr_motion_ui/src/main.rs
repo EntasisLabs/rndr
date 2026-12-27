@@ -1,8 +1,12 @@
 //! `cargo run --release -p rndr_motion_ui -- [FILE] [MODEL.glb|fbx|vrm] [SOUND.wav|mp3|m4a]`.
 //! Run with `--help` to drive the editor without a window.
-use rndr_motion_ui::Editor;
+//! A copy of it with a game is that game.
+use rndr_motion_ui::{Editor, Player};
 
 fn main() {
+    if let Some(player) = Player::here() {
+        return player.shell().run();
+    }
     let files = |ends: &'static [&str]| {
         let mut all = std::env::args().skip(1);
         all.find(|a| ends.iter().any(|end| a.to_lowercase().ends_with(end)))

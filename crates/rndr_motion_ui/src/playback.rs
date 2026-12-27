@@ -527,6 +527,10 @@ pub mod tests {
         let mut coin = Object::cube("Coin", Color::WHITE).at(Vec3::Z * 1.2);
         coin.role = Role::Coin;
         project.add(coin).unwrap();
+        // Without a goal, the coin would win.
+        let mut goal = Object::cube("Goal", Color::WHITE).at(Vec3::Z * 90.0);
+        goal.role = Role::Goal;
+        project.add(goal).unwrap();
         if !clicks.is_empty() {
             let sound = Arc::new(Sound::read(wav(4.0, clicks)).unwrap());
             let (name, start) = ("Clicks".into(), 0.0);

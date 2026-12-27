@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Game</title>
+  <link rel="icon" href="data:,">
+  <style>
+    html, body { margin: 0; height: 100%; overflow: hidden; background: #16171b; }
+    /* The program sets a size of its own. */
+    #rndr { display: block; outline: none; touch-action: none; width: 100vw !important; height: 100vh !important; }
+    #status { position: fixed; inset: 0; display: grid; place-items: center; font: 16px system-ui, sans-serif; color: #ccc; }
+    #status:empty { display: none; }
+  </style>
+</head>
+<body>
+  <canvas id="rndr" tabindex="0"></canvas>
+  <div id="status">Loading…</div>
+  <script type="module">
+    const status = document.getElementById("status");
+    const text = async (name) => {
+      const got = await fetch(name);
+      if (!got.ok) throw new Error(`${name} is missing`);
+      return got.text();
+    };
+    try {
+      if (!await navigator.gpu?.requestAdapter()) {
+        // The bones of characters are in storage buffers, which WebGL2 hasn't got.
+        throw new Error("it needs WebGPU, which a recent Chrome, Edge, Safari or Firefox has on most computers.");
+      }
+      const { default: init, play } = await import("./web_game.js");
+      const [title, scene] = await Promise.all([text("title.txt"), text("game.motion.json"), init()]);
+      document.title = title;
+      status.textContent = "";
+      document.getElementById("rndr").focus();
+      play(title, scene);
+    } catch (error) {
+      status.textContent = `This game can't be played here: ${error.message ?? error}`;
+    }
+  </script>
+</body>
+</html>

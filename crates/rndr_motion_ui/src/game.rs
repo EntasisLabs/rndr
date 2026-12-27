@@ -1,17 +1,43 @@
-//! Play mode: walking around in the scene.
+//! Walking around in a scene: [`Game`], its keys and its view, which play mode and
+//! the [`Player`](crate::Player) share, and then play mode itself.
 
 use std::time::Duration;
 
-use rndr_core::{Focus, HeldKeys, Input, KeyCode, LogicalKey, NamedKey, World};
-use rndr_kit::{view, PointerEvent, PointerKind, View};
+use rndr_core::{
+    Color, Focus, HeldKeys, Input, KeyCode, LogicalKey, NamedKey, Rect, TextAlign, TextStyle, World,
+};
+use rndr_kit::{Canvas, IntoView, PointerEvent, PointerKind, View};
 use rndr_motion::glam::Vec2;
-use rndr_motion::{Controls, Object, Play};
+use rndr_motion::{Controls, Document, ObjectId, Play, Scene3d};
+use rndr_paint::{FillRule, Path, TextSource};
+use rndr_ui::{Token, UiTheme};
+#[cfg(feature = "editor")]
+use {rndr_kit::view, rndr_motion::Object};
 
-use crate::editor::{Act, Editor, ORBIT};
-use crate::hud::{self, Hud};
-use crate::{close, style, VIEWPORT_EFFECT};
+#[cfg(feature = "editor")]
+use crate::editor::{Act, Editor};
+#[cfg(feature = "editor")]
+use crate::hud;
+use crate::hud::Hud;
+use crate::VIEWPORT_EFFECT;
+#[cfg(feature = "editor")]
+use crate::{close, style};
 
-/// Play mode, while it is on.
+/// Radians for each point the pointer moves.
+pub(crate) const ORBIT: f32 = 0.008;
+
+/// How to play, for people.
+pub(crate) const KEYS: &str =
+    "WASD or arrows to move  ·  Shift to run  ·  Space to jump  ·  Drag to look around";
+
+/// The most time that passes in one step. A stall shouldn't get anyone through a wall.
+pub(crate) const LONGEST: Duration = Duration::from_millis(100);
+
+#[cfg(feature = "editor")]
+/// Why there is no game.
+pub(crate) const NOBODY: &str = "Add something to play as first";
+
+/// A game that is being played.
 pub(crate) struct Game {
     play: Play,
     hud: Hud,
@@ -36,6 +62,17 @@ pub(crate) fn listen(world: &mut World) {
     world.insert_local(Jump(jump));
 }
 
+/// What the keys ask for now. Space is for jumping then, and not for a button.
+pub(crate) fn take_keys(world: &mut World) -> Controls {
+    // Without its focus a click in progress would be called off.
+    let clicking = world.resource::<Input>().is_some_and(|i| i.pointer.down);
+    let focus = world.resource::<Focus>().and_then(|f| f.entity);
+    if focus.is_some() && !clicking {
+        world.insert_resource(Focus { entity: None });
+    }
+    controls(world)
+}
+
 /// What the keys that are down ask for. W, A, S and D are places on the keyboard.
 fn controls(world: &World) -> Controls {
     let (Some(input), Some(held)) = (world.resource::<Input>(), world.resource::<HeldKeys>())
@@ -56,6 +93,7 @@ fn controls(world: &World) -> Controls {
     }
 }
 
+#[cfg(feature = "editor")]
 /// Go on with play mode when it is on, and leave only the shortcuts it has.
 pub(crate) fn step(world: &mut World, passed: Duration, acts: &mut Vec<Act>) {
     if !rndr_kit::screen::<Editor>(world).is_some_and(Editor::is_in_play_mode) {
@@ -65,16 +103,7 @@ pub(crate) fn step(world: &mut World, passed: Duration, acts: &mut Vec<Act>) {
     if close::is_asking(world) {
         return;
     }
-    // Space is for jumping, not for a button. Without its focus a click in progress
-    // would be called off.
-    let focused = world
-        .resource::<Focus>()
-        .is_some_and(|f| f.entity.is_some());
-    let clicking = world.resource::<Input>().is_some_and(|i| i.pointer.down);
-    if focused && !clicking {
-        world.insert_resource(Focus { entity: None });
-    }
-    let controls = controls(world);
+    let controls = take_keys(world);
     if hud::is_enter(world) {
         acts.push(Act::PlayAgain);
     }
@@ -83,6 +112,7 @@ pub(crate) fn step(world: &mut World, passed: Duration, acts: &mut Vec<Act>) {
     });
 }
 
+#[cfg(feature = "editor")]
 impl Editor {
     /// Whether play mode is on.
     pub fn is_in_play_mode(&self) -> bool {
@@ -93,24 +123,20 @@ impl Editor {
     pub(crate) fn start_game(&mut self) {
         self.pause();
         let picked = self.object().map(Object::id);
-        let Some(play) = Play::new(self.document(), picked, self.frame) else {
-            self.status = "Add something to play as first".into();
+        let Some(game) = Game::new(self.document(), picked, self.frame) else {
+            self.status = NOBODY.into();
             return;
         };
-        let missing = play.missing();
+        let missing = game.play.missing();
         if !missing.is_empty() {
-            let name = self.document().object(play.player());
+            let name = self.document().object(game.player());
             let name = name.map_or("It", |o| &o.name);
             self.status = format!(
                 "{name} has no animation with {} in its name. Add one with From a file",
                 missing.join(" or ")
             );
         }
-        self.game = Some(Game {
-            hud: Hud::new(&play),
-            play,
-            turning: None,
-        });
+        self.game = Some(game);
     }
 
     /// What can be done in play mode.
@@ -125,10 +151,7 @@ impl Editor {
                 self.status.clear();
                 self.voice.stop();
             }
-            Act::PlayAgain if game.hud.is_over() => {
-                game.play.start_over();
-                game.hud = Hud::new(&game.play);
-            }
+            Act::PlayAgain => game.again(),
             Act::Save => self.save(),
             Act::Viewport(event) => game.turn(event),
             _ => {}
@@ -138,15 +161,14 @@ impl Editor {
 
     fn go_on(&mut self, passed: Duration, controls: Controls) {
         if let Some(game) = &mut self.game {
-            game.play.step(passed, controls);
-            game.hud.follow(&game.play, passed);
+            game.step(passed, controls);
             if let Some(trouble) = self.voice.trouble() {
                 // Without a sound of its own, nobody waits to hear something.
-                if game.play.sound().is_some() {
+                if game.play().sound().is_some() {
                     self.status = format!("Can't play the sound: {trouble}");
                 }
             }
-            self.voice.play_along(&game.play);
+            self.voice.play_along(game.play());
             self.show();
         }
     }
@@ -164,35 +186,83 @@ impl Editor {
                 align: Center,
                 style: Style { fill: Navigation },
                 stop: Button("Stop", on_press = PlayMode),
-                keys: Text(
-                    "WASD or arrows to move  ·  Shift to run  ·  Space to jump  ·  Drag to look around  ·  Esc to stop",
-                    role = Caption,
-                ),
+                keys: Text("{KEYS}  ·  Esc to stop", role = Caption),
                 status: Text(self.status(), role = Caption),
             },
             stage: Column {
                 height: Fill,
-                viewport: Canvas(
-                    "Play mode",
-                    effect = VIEWPORT_EFFECT,
-                    animated = true,
-                    draw = |_, _, _| {},
-                    on_pointer = Viewport,
-                ),
+                viewport: viewport("Play mode", true, "", Act::Viewport),
                 hud: if let Some(game) = &self.game {
-                    game.hud.view(Act::PlayAgain)
+                    game.hud().view(Act::PlayAgain)
                 },
             },
         }
     }
 }
 
+/// Where a [`Game`] shows, at [`VIEWPORT_EFFECT`], with a `hint` at the bottom. The
+/// pointer goes to [`Game::turn`], by way of an action of the screen it is on.
+pub(crate) fn viewport<A>(
+    name: &str,
+    moving: bool,
+    hint: &'static str,
+    send: impl Fn(PointerEvent) -> A + 'static,
+) -> View<A> {
+    let canvas = Canvas::new(name)
+        .effect(VIEWPORT_EFFECT)
+        .animated(moving)
+        .draw(move |world, canvas, size| say(world, canvas, size, hint))
+        .on_pointer(send);
+    canvas.into_view()
+}
+
 impl Game {
-    pub fn scene(&self) -> rndr_motion::Scene3d {
+    /// Start in `document` where things are on `frame`, as `picked` or else the
+    /// first character. `None` when there is nothing to play as.
+    pub fn new(document: &Document, picked: Option<ObjectId>, frame: f32) -> Option<Self> {
+        let play = Play::new(document, picked, frame)?;
+        Some(Self {
+            hud: Hud::new(&play),
+            play,
+            turning: None,
+        })
+    }
+
+    /// Who is played.
+    #[cfg(feature = "editor")]
+    pub fn player(&self) -> ObjectId {
+        self.play.player()
+    }
+
+    pub fn scene(&self) -> Scene3d {
         self.play.scene()
     }
 
-    fn turn(&mut self, event: PointerEvent) {
+    pub fn step(&mut self, passed: Duration, controls: Controls) {
+        self.play.step(passed, controls);
+        self.hud.follow(&self.play, passed);
+    }
+
+    /// Start over, once it is won or lost.
+    pub fn again(&mut self) {
+        if self.hud.is_over() {
+            self.play.start_over();
+            self.hud = Hud::new(&self.play);
+        }
+    }
+
+    /// For its sound.
+    #[cfg(feature = "editor")]
+    pub fn play(&self) -> &Play {
+        &self.play
+    }
+
+    pub fn hud(&self) -> &Hud {
+        &self.hud
+    }
+
+    /// Look around by dragging, and zoom by scrolling.
+    pub fn turn(&mut self, event: PointerEvent) {
         let at = event.at;
         match event.kind {
             PointerKind::Press => self.turning = Some(at),
@@ -207,4 +277,37 @@ impl Game {
             PointerKind::Hover => {}
         }
     }
+}
+
+/// Say something along the bottom.
+fn say(world: &World, canvas: &mut rndr_paint::Canvas, [width, height]: [f32; 2], words: &str) {
+    if words.is_empty() {
+        return;
+    }
+    let theme = world.resource::<UiTheme>().cloned().unwrap_or_default();
+    let band = Rect {
+        x: 0.0,
+        y: height - 34.0,
+        w: width,
+        h: 34.0,
+    };
+    let shade = Color {
+        a: 0.75,
+        ..theme.color(Token::Canvas)
+    };
+    canvas.fill(Path::round_rect(band, 0.0), shade, FillRule::NonZero);
+    let text = TextSource {
+        text: words.into(),
+        style: TextStyle {
+            family: theme.ui_family.clone(),
+            size: 13.0,
+            align: TextAlign::Center,
+            ..TextStyle::default()
+        },
+        spans: Vec::new(),
+        max_width: width,
+        origin: [0.0, band.y + 9.0],
+        color: theme.color(Token::Text),
+    };
+    canvas.text(world, text);
 }

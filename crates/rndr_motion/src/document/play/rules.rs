@@ -8,7 +8,7 @@ mod tests;
 /// How often it can get hurt before the game is lost.
 const LIVES: u32 = 3;
 /// Seconds from getting hurt to going on, and how long nothing hurts then.
-const DOWN: f32 = 1.2;
+const DOWN: f32 = 2.0;
 const SAFE: f32 = 2.0;
 /// How long a door takes to get out of the way.
 const OPENING: f32 = 0.8;
@@ -17,7 +17,7 @@ const OPENING: f32 = 0.8;
 const BLINK: f32 = 0.18;
 /// How fast it is thrown back and up by what hurts, in heights a second.
 const BACK: f32 = 2.2;
-const UP: f32 = 2.6;
+const UP: f32 = 1.9;
 /// Seconds in the air that are a fall, and not a step down.
 const FALL: f32 = 0.12;
 

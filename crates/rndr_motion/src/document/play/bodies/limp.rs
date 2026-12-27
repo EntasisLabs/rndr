@@ -18,6 +18,8 @@ const CALM: f32 = 6.0;
 /// How fast something without joints turns at least when it falls over, in radians
 /// a second.
 const TIPS: f32 = 2.5;
+/// How many radians someone who is thrown turns in the time of flying its height.
+const TUMBLES: f32 = 2.2;
 const TURNS: [JointAxis; 3] = [JointAxis::AngX, JointAxis::AngY, JointAxis::AngZ];
 
 /// A limb, or all of what isn't a person.
@@ -219,22 +221,28 @@ impl Bodies {
             part.unwrap_or(0)
         };
 
-        // What has no joints to give way is tipped over.
+        // What has no joints to give way is tipped over, and who is thrown up tumbles.
         let ahead = speed.with_y(0.0);
-        let spin = if joints.is_empty() {
-            let way = ahead.normalize_or(Vec3::Z);
-            Vec3::Y.cross(way) * (ahead.length() / self.tall).max(TIPS)
+        let fast = ahead.length() / self.tall;
+        let turns = if joints.is_empty() {
+            fast.max(TIPS)
+        } else if speed.y > 0.0 {
+            fast * TUMBLES
         } else {
-            Vec3::ZERO
+            0.0
         };
+        let spin = Vec3::Y.cross(ahead.normalize_or(Vec3::Z)) * turns;
+        let middle = places[&player].at;
 
         let mut parts: Vec<Part> = Vec::new();
         for id in &ids {
             let now = places[id];
+            // The limbs don't turn by themselves yet, so they trail behind.
+            let turns = if *id == player { spin } else { Vec3::ZERO };
             let body = RigidBodyBuilder::dynamic()
                 .pose(spot(now.at, now.turn))
-                .linvel(vector(speed))
-                .angvel(vector(spin))
+                .linvel(vector(speed + spin.cross(now.at - middle)))
+                .angvel(vector(turns))
                 .linear_damping(0.05)
                 .angular_damping(LOOSE)
                 .additional_solver_iterations(4)
