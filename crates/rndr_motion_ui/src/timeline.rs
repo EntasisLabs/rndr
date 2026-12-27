@@ -1,9 +1,12 @@
-//! The timeline: a ruler, a playhead and a row of keys for each property.
+//! The timeline: a ruler, a playhead and a row of keys for each
+//! thing that can be animated.
 
 use rndr_core::{Color, Rect, TextStyle, World};
-use rndr_motion::{Object, Property};
+use rndr_motion::{CameraPart, Key, Property};
 use rndr_paint::{Canvas, FillRule, Path, Stroke, TextSource};
 use rndr_ui::{Token, UiTheme};
+
+use crate::editor::Channel;
 
 /// Space for the row names.
 const NAMES: f32 = 92.0;
@@ -15,7 +18,7 @@ const KEY: f32 = 5.5;
 /// How near the pointer has to be to a key.
 const REACH: f32 = 9.0;
 
-/// The height it needs.
+/// The height it needs for an object, which has the most rows.
 pub const HEIGHT: f32 = RULER + ROW * Property::ALL.len() as f32 + 8.0;
 
 /// Frames to points and back, at one size.
@@ -29,8 +32,13 @@ pub struct Timeline {
 pub struct Shown {
     pub last: u32,
     pub frame: f32,
-    pub object: Option<Object>,
-    pub key: Option<(Property, u32)>,
+    pub rows: Vec<Row>,
+    pub key: Option<(Channel, u32)>,
+}
+
+pub struct Row {
+    pub channel: Channel,
+    pub keys: Vec<Key>,
 }
 
 impl Timeline {
@@ -53,27 +61,28 @@ impl Timeline {
     }
 
     /// The key under `at`.
-    pub fn key_at(&self, object: &Object, at: [f32; 2]) -> Option<(Property, u32)> {
+    pub fn key_at(&self, rows: &[Row], at: [f32; 2]) -> Option<(Channel, u32)> {
         let row = (at[1] - RULER) / ROW;
-        let property = *Property::ALL.get((row >= 0.0).then_some(row as usize)?)?;
+        let row = rows.get((row >= 0.0).then_some(row as usize)?)?;
         let off = |frame: u32| (self.x(frame as f32) - at[0]).abs();
-        let keys = object.track(property).keys().iter().map(|k| k.frame);
+        let keys = row.keys.iter().map(|k| k.frame);
         // Keys after the end aren't shown.
         let keys = keys.filter(|frame| *frame <= self.last);
         let near = keys.min_by(|a, b| off(*a).total_cmp(&off(*b)))?;
-        (off(near) <= REACH).then_some((property, near))
+        (off(near) <= REACH).then_some((row.channel, near))
     }
 
-    fn row(property: usize) -> f32 {
-        RULER + ROW * (property as f32 + 0.5)
+    fn row(row: usize) -> f32 {
+        RULER + ROW * (row as f32 + 0.5)
     }
 }
 
-pub fn name(property: Property) -> &'static str {
-    match property {
-        Property::Position => "Position",
-        Property::Rotation => "Rotation",
-        Property::Scale => "Scale",
+pub fn name(channel: Channel) -> &'static str {
+    match channel {
+        Channel::Object(Property::Position) | Channel::Camera(CameraPart::Position) => "Position",
+        Channel::Object(Property::Rotation) => "Rotation",
+        Channel::Object(Property::Scale) => "Scale",
+        Channel::Camera(CameraPart::Target) => "Target",
     }
 }
 
@@ -133,17 +142,15 @@ pub fn draw(world: &World, canvas: &mut Canvas, size: [f32; 2], shown: &Shown) {
         1.0,
     );
 
-    for (row, property) in Property::ALL.into_iter().enumerate() {
+    for (row, Row { channel, keys }) in shown.rows.iter().enumerate() {
         let y = Timeline::row(row);
-        let track = shown.object.as_ref().map(|o| o.track(property));
-        let keys = track.map(|t| t.keys()).unwrap_or_default();
         let ink = if keys.is_empty() {
             Token::Quiet
         } else {
             Token::Text
         };
-        text(canvas, name(property).into(), 14.0, y - 7.0, color(ink));
-        if let [first, .., last] = keys {
+        text(canvas, name(*channel).into(), 14.0, y - 7.0, color(ink));
+        if let [first, .., last] = &keys[..] {
             // It runs off the end when there are keys there.
             let x = |frame: u32| line.x(frame.min(shown.last) as f32);
             let (from, to) = (x(first.frame), x(last.frame));
@@ -151,7 +158,7 @@ pub fn draw(world: &World, canvas: &mut Canvas, size: [f32; 2], shown: &Shown) {
         }
         for key in keys.iter().filter(|key| key.frame <= shown.last) {
             let x = line.x(key.frame as f32);
-            let selected = shown.key == Some((property, key.frame));
+            let selected = shown.key == Some((*channel, key.frame));
             let (half, fill) = if selected {
                 (KEY + 1.5, Token::Accent)
             } else {

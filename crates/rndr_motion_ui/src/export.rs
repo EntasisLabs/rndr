@@ -20,7 +20,8 @@ const EFFECT: u64 = 1;
 /// What to film.
 pub struct Shot {
     pub document: Document,
-    pub camera: OrbitCamera,
+    /// Where it is filmed from when the document has no camera.
+    pub view: OrbitCamera,
     /// Behind everything.
     pub background: Color,
 }
@@ -221,7 +222,9 @@ fn roll(shot: &Shot, sink: &mut impl FrameSink, watch: &Watch) -> Result<(), Seq
             frames,
             &mut sink,
             |frame, _, _| {
-                let mut now = shot.document.scene(frame as f32, shot.camera);
+                let frame = frame as f32;
+                let camera = shot.document.camera().map_or(shot.view, |c| c.at(frame));
+                let mut now = shot.document.scene(frame, camera);
                 now.floor = Floor::Plain;
                 *scene.lock().unwrap_or_else(|e| e.into_inner()) = now;
             },
@@ -312,7 +315,7 @@ mod tests {
         }
         Shot {
             document: project.document().clone(),
-            camera: OrbitCamera {
+            view: OrbitCamera {
                 target: Vec3::Y * 0.5,
                 yaw: 0.0,
                 pitch: 0.2,
@@ -381,6 +384,40 @@ mod tests {
         assert!(!bright(last, 40) && bright(last, 120));
         assert!(first.rgba.chunks(4).all(|p| p[3] == 255), "no holes");
         assert_eq!(first.rgba[..4], [0, 0, 255, 255], "the background shows");
+    }
+
+    #[test]
+    fn the_documents_camera_films_when_there_is_one() {
+        let mut shot = shot();
+        let mut project = Project::new(shot.document);
+        project.edit(Edit::SetLastFrame(1)).unwrap();
+        // It starts where the view is, then looks away from the cube.
+        for (frame, target) in [(0, shot.view.target), (1, Vec3::Z * 100.0)] {
+            let position = shot.view.eye();
+            let place = Edit::PlaceCamera {
+                frame,
+                position,
+                target,
+            };
+            project.edit(place).unwrap();
+            project.edit(Edit::AddCameraKeys(frame)).unwrap();
+        }
+        let film = |shot: &Shot| {
+            let mut reel = Reel::default();
+            roll(shot, &mut reel, &watch()).unwrap();
+            reel.0
+        };
+        let cube = |image: &RgbaImage| image.rgba.chunks(4).any(|p| p[0] > 60);
+        shot.document = project.document().clone();
+        let filmed = film(&shot);
+        assert!(cube(&filmed[0]) && !cube(&filmed[1]));
+        // Where the editor looks from makes no difference.
+        shot.view.orbit(2.0, 0.5);
+        assert_eq!(film(&shot)[0].rgba, filmed[0].rgba);
+        project.edit(Edit::RemoveCamera).unwrap();
+        shot.document = project.document().clone();
+        let viewed = film(&shot);
+        assert!(cube(&viewed[1]) && viewed[0].rgba != filmed[0].rgba);
     }
 
     #[test]
