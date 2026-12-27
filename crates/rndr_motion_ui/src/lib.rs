@@ -17,7 +17,7 @@
 //! | Ctrl or Cmd with Z, Shift+Z, S | Undo, redo, save |
 //!
 //! Drag empty space to turn the view, or with the right button to slide it.
-//! Scroll to zoom. Shortcuts wait while a text field has focus.
+//! Scroll to zoom. The timeline slides and zooms the same way. Shortcuts wait while a text field has focus.
 //!
 //! Closing the window asks first when there are changes that aren't saved.
 #![deny(missing_docs)]

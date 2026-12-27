@@ -430,6 +430,8 @@ impl Editor {
     fn transport(&self) -> View<Act> {
         let document = self.document();
         let seconds = self.frame / document.fps() as f32;
+        let span = self.span();
+        let zoomed = span != timeline::Span::all(document.last_frame());
         let ease = self.key.and_then(|(channel, frame)| {
             let key = self.track(channel)?.key(frame)?;
             Some(match key.ease {
@@ -458,6 +460,26 @@ impl Editor {
                 "Frame {self.on_frame()} of {document.last_frame()}  ·  {seconds:.2}s",
                 role = Caption,
             ),
+            zoom: Row {
+                width: Fill,
+                justify: End,
+                gap: style::TIGHT,
+                all: if zoomed {
+                    Button("Show all", variant = Quiet, on_press = ShowAll)
+                },
+                out: Button(
+                    "Zoom out",
+                    variant = Quiet,
+                    enabled = zoomed,
+                    on_press = Zoom(2.0),
+                ),
+                closer: Button(
+                    "Zoom in",
+                    variant = Quiet,
+                    enabled = !span.is_closest(),
+                    on_press = Zoom(0.5),
+                ),
+            },
         }
     }
 
@@ -465,6 +487,7 @@ impl Editor {
     fn timeline_panel(&self) -> View<Act> {
         let shown = timeline::Shown {
             last: self.document().last_frame(),
+            span: self.span(),
             frame: self.frame,
             rows: self.rows(),
             key: self.key,

@@ -3,7 +3,7 @@
 
 use rndr_core::{Color, Rect, TextStyle, World};
 use rndr_motion::{CameraPart, Key, Property};
-use rndr_paint::{Canvas, FillRule, Path, Stroke, TextSource};
+use rndr_paint::{Canvas, Cap, FillRule, Path, Stroke, TextSource};
 use rndr_ui::{Token, UiTheme};
 
 use crate::editor::Channel;
@@ -21,16 +21,65 @@ const REACH: f32 = 9.0;
 /// The height it needs for an object, which has the most rows.
 pub const HEIGHT: f32 = RULER + ROW * Property::ALL.len() as f32 + 8.0;
 
+/// The fewest frames it zooms in to.
+const CLOSEST: f32 = 10.0;
+
+/// The part of the animation that the timeline shows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Span {
+    pub from: f32,
+    pub frames: f32,
+}
+
+impl Span {
+    pub fn all(last: u32) -> Self {
+        Self {
+            from: 0.0,
+            frames: last as f32,
+        }
+    }
+
+    pub fn to(self) -> f32 {
+        self.from + self.frames
+    }
+
+    /// Show `times` as many frames, with `at` staying where it is.
+    pub fn zoom(self, times: f32, at: f32, last: u32) -> Self {
+        let frames = self.frames * times;
+        let frames = frames.max(CLOSEST).min(last as f32);
+        Self {
+            from: at - (at - self.from) * frames / self.frames,
+            frames,
+        }
+        .inside(last)
+    }
+
+    /// The nearest that has nothing before the start or after the end.
+    pub fn inside(self, last: u32) -> Self {
+        let frames = self.frames.min(last as f32);
+        Self {
+            from: self.from.clamp(0.0, last as f32 - frames),
+            frames,
+        }
+    }
+
+    pub fn is_closest(self) -> bool {
+        self.frames <= CLOSEST
+    }
+}
+
 /// Frames to points and back, at one size.
 #[derive(Clone, Copy)]
 pub struct Timeline {
     last: u32,
+    span: Span,
     size: [f32; 2],
 }
 
 /// What the timeline shows.
 pub struct Shown {
     pub last: u32,
+    pub span: Span,
     pub frame: f32,
     pub rows: Vec<Row>,
     pub key: Option<(Channel, u32)>,
@@ -42,8 +91,8 @@ pub struct Row {
 }
 
 impl Timeline {
-    pub fn new(last: u32, size: [f32; 2]) -> Self {
-        Self { last, size }
+    pub fn new(last: u32, span: Span, size: [f32; 2]) -> Self {
+        Self { last, span, size }
     }
 
     fn width(&self) -> f32 {
@@ -51,13 +100,27 @@ impl Timeline {
     }
 
     pub fn x(&self, frame: f32) -> f32 {
-        NAMES + frame / self.last as f32 * self.width()
+        NAMES + (frame - self.span.from) * self.width() / self.span.frames
     }
 
-    /// The nearest frame to `x`, from the first to the last.
+    /// The nearest frame to `x`, from the first to the last. It isn't always
+    /// in the span: a drag can go past either side.
     pub fn frame_at(&self, x: f32) -> u32 {
-        let along = ((x - NAMES) / self.width()).clamp(0.0, 1.0);
-        (along * self.last as f32).round() as u32
+        let frame = self.span.from + self.frames(x - NAMES);
+        frame.round().clamp(0.0, self.last as f32) as u32
+    }
+
+    /// How many frames are as wide as `points`.
+    pub fn frames(&self, points: f32) -> f32 {
+        points * self.span.frames / self.width()
+    }
+
+    /// Whether a frame is beside the names and not under them, or out of view.
+    /// Keys after the end aren't shown either.
+    fn shows(&self, frame: f32) -> bool {
+        let x = self.x(frame);
+        // A frame that sits right on the edge can round to either side.
+        frame <= self.last as f32 && x >= NAMES - 0.01 && x <= self.size[0]
     }
 
     /// The key under `at`.
@@ -66,8 +129,7 @@ impl Timeline {
         let row = rows.get((row >= 0.0).then_some(row as usize)?)?;
         let off = |frame: u32| (self.x(frame as f32) - at[0]).abs();
         let keys = row.keys.iter().map(|k| k.frame);
-        // Keys after the end aren't shown.
-        let keys = keys.filter(|frame| *frame <= self.last);
+        let keys = keys.filter(|frame| self.shows(*frame as f32));
         let near = keys.min_by(|a, b| off(*a).total_cmp(&off(*b)))?;
         (off(near) <= REACH).then_some((row.channel, near))
     }
@@ -89,7 +151,7 @@ pub fn name(channel: Channel) -> &'static str {
 pub fn draw(world: &World, canvas: &mut Canvas, size: [f32; 2], shown: &Shown) {
     let theme = world.resource::<UiTheme>().cloned().unwrap_or_default();
     let color = |token| theme.color(token);
-    let line = Timeline::new(shown.last, size);
+    let line = Timeline::new(shown.last, shown.span, size);
     let [width, height] = size;
 
     let text = |canvas: &mut Canvas, words: String, x: f32, y: f32, ink: Color| {
@@ -108,16 +170,20 @@ pub fn draw(world: &World, canvas: &mut Canvas, size: [f32; 2], shown: &Shown) {
         canvas.text(world, source);
     };
 
-    let playhead = line.x(shown.frame);
+    let playhead = line.shows(shown.frame).then(|| line.x(shown.frame));
     // The ruler counts in steps that leave room for the numbers.
     let step = [1, 2, 5, 10, 15, 30, 60, 150, 300, 600, 1500, 3000]
         .into_iter()
-        .find(|step| line.width() * *step as f32 / shown.last as f32 >= 44.0)
+        .find(|step| line.width() * *step as f32 / shown.span.frames >= 44.0)
         .unwrap_or(shown.last);
-    for frame in (0..=shown.last).step_by(step as usize) {
+    let first = (shown.span.from as u32).next_multiple_of(step);
+    let marks = (first..=shown.last).step_by(step as usize);
+    for frame in marks.take_while(|frame| line.shows(*frame as f32)) {
         let x = line.x(frame as f32);
-        // The playhead's tag would cover part of a number near it.
-        if !(-30.0..22.0).contains(&(x - playhead)) {
+        // The playhead's tag would cover part of a number near it, and one past
+        // the span would be cut off.
+        let fits = x <= width - RIGHT + 0.01;
+        if fits && !playhead.is_some_and(|p| (-30.0..22.0).contains(&(x - p))) {
             text(
                 canvas,
                 frame.to_string(),
@@ -152,11 +218,13 @@ pub fn draw(world: &World, canvas: &mut Canvas, size: [f32; 2], shown: &Shown) {
         text(canvas, name(*channel).into(), 14.0, y - 7.0, color(ink));
         if let [first, .., last] = &keys[..] {
             // It runs off the end when there are keys there.
-            let x = |frame: u32| line.x(frame.min(shown.last) as f32);
+            let x = |frame: u32| line.x(frame.min(shown.last) as f32).clamp(NAMES, width);
             let (from, to) = (x(first.frame), x(last.frame));
-            rule(canvas, [from, y], [to, y], color(Token::StrongStroke), 2.0);
+            if from < to {
+                rule(canvas, [from, y], [to, y], color(Token::StrongStroke), 2.0);
+            }
         }
-        for key in keys.iter().filter(|key| key.frame <= shown.last) {
+        for key in keys.iter().filter(|key| line.shows(key.frame as f32)) {
             let x = line.x(key.frame as f32);
             let selected = shown.key == Some((*channel, key.frame));
             let (half, fill) = if selected {
@@ -169,7 +237,24 @@ pub fn draw(world: &World, canvas: &mut Canvas, size: [f32; 2], shown: &Shown) {
         }
     }
 
-    let x = playhead;
+    if shown.span != Span::all(shown.last) {
+        // Which part of the whole this is.
+        let along = |frame: f32| NAMES + frame / shown.last as f32 * line.width();
+        let y = height - 3.0;
+        let mut bar = |from, to, ink| {
+            canvas.stroke(
+                Path::line([along(from), y], [along(to), y]),
+                color(ink),
+                Stroke::solid(3.0).with_cap(Cap::Round),
+            );
+        };
+        bar(0.0, shown.last as f32, Token::SubtleStroke);
+        bar(shown.span.from, shown.span.to(), Token::Secondary);
+    }
+
+    let Some(x) = playhead else {
+        return;
+    };
     rule(
         canvas,
         [x, RULER - 6.0],
@@ -204,11 +289,35 @@ mod tests {
 
     #[test]
     fn frames_and_points_agree() {
-        let line = Timeline::new(120, [900.0, HEIGHT]);
-        for frame in 0..=120 {
-            assert_eq!(line.frame_at(line.x(frame as f32)), frame);
+        let zoomed = Span {
+            from: 33.3,
+            frames: 20.0,
+        };
+        for span in [Span::all(120), zoomed] {
+            let line = Timeline::new(120, span, [900.0, HEIGHT]);
+            for frame in 0..=120 {
+                assert_eq!(line.frame_at(line.x(frame as f32)), frame);
+            }
         }
+        let line = Timeline::new(120, Span::all(120), [900.0, HEIGHT]);
         assert_eq!(line.frame_at(-50.0), 0);
         assert_eq!(line.frame_at(5000.0), 120);
+    }
+
+    #[test]
+    fn zooming_keeps_the_frame_under_the_pointer_and_stays_inside() {
+        let size = [900.0, HEIGHT];
+        let all = Span::all(1800);
+        let near = all.zoom(0.1, 600.0, 1800);
+        assert_eq!(near.frames, 180.0);
+        let x = |span| Timeline::new(1800, span, size).x(600.0);
+        assert!((x(all) - x(near)).abs() < 0.01);
+        assert!(near.zoom(1e-6, 600.0, 1800).is_closest());
+        assert_eq!(near.zoom(1e6, 600.0, 1800), all);
+        let end = near.zoom(1.0, 600.0, 1800);
+        let end = Span { from: 1e6, ..end }.inside(1800);
+        assert_eq!(end.to(), 1800.0);
+        // Shorter than the closest it goes.
+        assert_eq!(Span::all(4).zoom(0.5, 2.0, 4), Span::all(4));
     }
 }

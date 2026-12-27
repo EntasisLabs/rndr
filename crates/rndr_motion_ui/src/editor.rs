@@ -15,7 +15,7 @@ use rndr_motion::{
 use crate::export::{Export, Exported, Shot};
 use crate::file;
 use crate::sun;
-use crate::timeline::{Row, Timeline};
+use crate::timeline::{Row, Span, Timeline};
 
 /// Colours new objects take in turn.
 const COLORS: [&str; 6] = [
@@ -159,6 +159,11 @@ pub enum Act {
     Step(i32),
     /// The pointer in the viewport.
     Viewport(PointerEvent),
+    /// Show this many times as many frames in the timeline, around the
+    /// playhead.
+    Zoom(f32),
+    /// Show the whole animation in the timeline.
+    ShowAll,
     /// The pointer in the timeline.
     Timeline(PointerEvent),
 }
@@ -181,6 +186,8 @@ enum Drag {
         ink: Ink,
     },
     Scrub,
+    /// Sliding the timeline. The pointer was last here.
+    Slide(f32),
     Aim,
     Key {
         channel: Channel,
@@ -201,6 +208,8 @@ pub struct Editor {
     /// The frame rate `frame` counts in.
     fps: u32,
     pub(crate) playing: bool,
+    /// The part of the timeline that shows, when it isn't all of it.
+    zoom: Option<Span>,
     /// The editor's own view.
     camera: OrbitCamera,
     /// Whether the document's camera is shown in place of it.
@@ -241,6 +250,7 @@ impl Editor {
             mode: Mode::Handles(Tool::Move),
             frame: 0.0,
             playing: false,
+            zoom: None,
             camera: OrbitCamera {
                 target: Vec3::Y * 0.5,
                 distance: 5.0,
@@ -446,8 +456,46 @@ impl Editor {
             let last = self.document().last_frame() as f32;
             let on = self.frame + passed.as_secs_f32() * self.document().fps() as f32;
             self.frame = on % last;
+            // A page at a time, so that it isn't always moving.
+            if self.frame > self.span().to() {
+                self.look_at(Span {
+                    from: self.frame,
+                    ..self.span()
+                });
+            }
+            self.follow();
             self.show();
         }
+    }
+
+    /// The part of the animation that the timeline shows.
+    pub(crate) fn span(&self) -> Span {
+        let last = self.document().last_frame();
+        self.zoom.unwrap_or(Span::all(last))
+    }
+
+    fn look_at(&mut self, span: Span) {
+        let last = self.document().last_frame();
+        let span = span.inside(last);
+        self.zoom = (span != Span::all(last)).then_some(span);
+    }
+
+    /// Slide the timeline just far enough to show the playhead.
+    fn follow(&mut self) {
+        let span = self.span();
+        let from = span.from.min(self.frame).max(self.frame - span.frames);
+        self.look_at(Span { from, ..span });
+    }
+
+    fn zoom_by(&mut self, times: f32) {
+        let span = self.span();
+        let seen = (span.from..=span.to()).contains(&self.frame);
+        let at = if seen {
+            self.frame
+        } else {
+            span.from + span.frames / 2.0
+        };
+        self.look_at(span.zoom(times, at, self.document().last_frame()));
     }
 
     /// Do one thing.
@@ -519,7 +567,12 @@ impl Editor {
                     self.playing = true;
                 }
             }
-            Act::Start => self.go_to(0),
+            Act::Start => {
+                self.go_to(0);
+                self.follow();
+            }
+            Act::Zoom(times) => self.zoom_by(times),
+            Act::ShowAll => self.zoom = None,
             Act::Look => {
                 if let Some(target) = self.object().map(|o| o.position.at(self.frame)) {
                     self.step_out();
@@ -529,6 +582,7 @@ impl Editor {
             Act::Step(by) => {
                 let to = self.on_frame().saturating_add_signed(by);
                 self.go_to(to);
+                self.follow();
             }
             Act::Viewport(event) => self.viewport(event),
             Act::Timeline(event) => self.timeline(event),
@@ -548,13 +602,20 @@ impl Editor {
     fn keep_playhead(&mut self) {
         let fps = self.document().fps();
         if fps != self.fps {
-            self.frame *= fps as f32 / self.fps as f32;
+            let times = fps as f32 / self.fps as f32;
+            self.frame *= times;
+            self.zoom = self.zoom.map(|span| Span {
+                from: span.from * times,
+                frames: span.frames * times,
+            });
             if !self.playing {
                 self.frame = self.frame.round();
             }
             self.fps = fps;
         }
         self.frame = self.frame.min(self.document().last_frame() as f32);
+        // A new length can leave it past the end.
+        self.look_at(self.span());
     }
 
     /// Undo, delete and a new length can take away what was selected.
@@ -1056,25 +1117,36 @@ impl Editor {
     }
 
     fn timeline(&mut self, event: PointerEvent) {
-        let timeline = Timeline::new(self.document().last_frame(), event.size);
+        let timeline = Timeline::new(self.document().last_frame(), self.span(), event.size);
         match event.kind {
             PointerKind::Press => {
                 self.finish_drag();
-                if let Some((channel, from)) = timeline.key_at(&self.rows(), event.at) {
+                if event.button != PointerButton::Left {
+                    self.drag = Some(Drag::Slide(event.at[0]));
+                } else if let Some((channel, from)) = timeline.key_at(&self.rows(), event.at) {
                     self.key = Some((channel, from));
                     self.go_to(from);
                     self.project.begin();
                     self.drag = Some(Drag::Key { channel, from });
                 } else {
                     self.key = None;
-                    self.go_to(timeline.frame_at(event.at[0]));
+                    // The names are left of the first frame that shows.
+                    let first = self.span().from.ceil() as u32;
+                    self.go_to(timeline.frame_at(event.at[0]).max(first));
                     self.drag = Some(Drag::Scrub);
                 }
             }
             PointerKind::Drag => {
                 let to = timeline.frame_at(event.at[0]);
                 match self.drag {
-                    Some(Drag::Scrub) => self.go_to(to),
+                    Some(Drag::Slide(last)) => {
+                        self.drag = Some(Drag::Slide(event.at[0]));
+                        self.slide(timeline.frames(event.at[0] - last));
+                    }
+                    Some(Drag::Scrub) => {
+                        self.go_to(to);
+                        self.follow();
+                    }
                     Some(Drag::Key { channel, from }) => {
                         let edit = TrackEdit::MoveKey { from, to };
                         if let Some(edit) = self.track_edit(channel, edit) {
@@ -1082,13 +1154,29 @@ impl Editor {
                         }
                         self.key = Some((channel, to));
                         self.go_to(to);
+                        self.follow();
                     }
                     _ => {}
                 }
             }
             PointerKind::Release => self.finish_drag(),
-            PointerKind::Hover | PointerKind::Scroll(_) => {}
+            PointerKind::Scroll([x, y]) if x.abs() > y.abs() => self.slide(timeline.frames(x)),
+            PointerKind::Scroll([_, y]) => {
+                let at = timeline.frame_at(event.at[0]) as f32;
+                let last = self.document().last_frame();
+                self.look_at(self.span().zoom((-y * 0.002).exp(), at, last));
+            }
+            PointerKind::Hover => {}
         }
+    }
+
+    /// Move what the timeline shows to the right.
+    fn slide(&mut self, frames: f32) {
+        let span = self.span();
+        self.look_at(Span {
+            from: span.from - frames,
+            ..span
+        });
     }
 }
 
@@ -1128,6 +1216,135 @@ fn write_color(color: Color) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const SIZE: [f32; 2] = [1240.0, crate::timeline::HEIGHT];
+
+    fn point(editor: &mut Editor, kind: PointerKind, x: f32, button: PointerButton) {
+        editor.act(Act::Timeline(PointerEvent {
+            kind,
+            at: [x, 10.0],
+            size: SIZE,
+            button,
+        }));
+    }
+
+    /// A minute long, with a tenth of it showing.
+    fn zoomed() -> Editor {
+        let mut editor = Editor::default();
+        editor.project.edit(Edit::SetLastFrame(1800)).unwrap();
+        editor.act(Act::Zoom(0.1));
+        assert_eq!(editor.span().frames, 180.0);
+        editor
+    }
+
+    #[test]
+    fn the_wheel_zooms_the_timeline_and_the_pointer_slides_it() {
+        let mut editor = zoomed();
+        editor.act(Act::ShowAll);
+        let x = 700.0;
+        let line = |editor: &Editor| Timeline::new(1800, editor.span(), SIZE);
+        let under = line(&editor).frame_at(x);
+        point(
+            &mut editor,
+            PointerKind::Scroll([0.0, 900.0]),
+            x,
+            PointerButton::Left,
+        );
+        assert!(editor.span().frames < 400.0);
+        assert_eq!(line(&editor).frame_at(x), under);
+        assert_eq!(editor.frame, 0.0, "the playhead stays");
+
+        let from = editor.span().from;
+        point(
+            &mut editor,
+            PointerKind::Scroll([-100.0, 3.0]),
+            x,
+            PointerButton::Left,
+        );
+        assert!(editor.span().from > from, "the content went left");
+        let right = PointerButton::Right;
+        point(&mut editor, PointerKind::Press, x, right);
+        point(&mut editor, PointerKind::Drag, x + 100.0, right);
+        point(&mut editor, PointerKind::Release, x + 100.0, right);
+        assert!((editor.span().from - from).abs() < 0.01, "and back");
+        assert_eq!(editor.frame, 0.0);
+        assert!(!editor.project.can_redo() && editor.span().frames < 400.0);
+        point(
+            &mut editor,
+            PointerKind::Scroll([0.0, -9000.0]),
+            x,
+            PointerButton::Left,
+        );
+        assert_eq!(editor.span(), Span::all(1800));
+    }
+
+    #[test]
+    fn a_key_can_be_dragged_past_the_edge_of_a_zoomed_timeline() {
+        let mut editor = zoomed();
+        editor.act(Act::KeyAll);
+        let row = |editor: &mut Editor, kind, x| {
+            editor.act(Act::Timeline(PointerEvent {
+                kind,
+                at: [x, 39.0],
+                size: SIZE,
+                button: PointerButton::Left,
+            }));
+        };
+        row(&mut editor, PointerKind::Press, 92.0);
+        for x in [600.0, 1239.0, 1239.0] {
+            row(&mut editor, PointerKind::Drag, x);
+        }
+        row(&mut editor, PointerKind::Release, 1239.0);
+        let frame = editor.on_frame();
+        assert!(frame > 185, "it went on while held outside: {frame}");
+        let keys = editor.object().unwrap().position.keys();
+        assert_eq!(keys.iter().map(|k| k.frame).collect::<Vec<_>>(), [frame]);
+        assert_eq!(editor.span().to(), editor.frame);
+        editor.act(Act::Undo);
+        assert!(editor.object().unwrap().position.key(0).is_some());
+    }
+
+    #[test]
+    fn a_zoomed_timeline_follows_the_playhead() {
+        let mut editor = zoomed();
+        // Past the right edge it goes on, and a click on a name doesn't move it.
+        point(&mut editor, PointerKind::Press, 600.0, PointerButton::Left);
+        point(&mut editor, PointerKind::Drag, 1239.0, PointerButton::Left);
+        point(
+            &mut editor,
+            PointerKind::Release,
+            1239.0,
+            PointerButton::Left,
+        );
+        assert!(editor.frame > 180.0);
+        assert_eq!(editor.span().to(), editor.frame);
+        let span = editor.span();
+        point(&mut editor, PointerKind::Press, 20.0, PointerButton::Left);
+        point(&mut editor, PointerKind::Release, 20.0, PointerButton::Left);
+        assert_eq!((editor.span(), editor.frame), (span, span.from.ceil()));
+        editor.act(Act::Step(-3));
+        assert_eq!(editor.span().from, editor.frame);
+        editor.act(Act::Start);
+        assert_eq!(editor.span().from, 0.0);
+
+        editor.act(Act::Play);
+        editor.advance(Duration::from_millis(6500));
+        assert_eq!(editor.span().from, editor.frame, "a new page");
+        editor.advance(Duration::from_millis(1000));
+        assert!(editor.span().from < editor.frame);
+        editor.advance(Duration::from_secs(53));
+        assert!(editor.frame < 20.0 && editor.span().from <= editor.frame);
+        editor.act(Act::Play);
+
+        // The same seconds show at another frame rate, and never past the end.
+        editor.act(Act::Submit(
+            Field::Video(VideoNumber::FrameRate),
+            "60".into(),
+        ));
+        assert_eq!(editor.span().frames, 360.0);
+        editor.act(Act::Submit(Field::Video(VideoNumber::Length), "2".into()));
+        assert_eq!(editor.span(), Span::all(120));
+    }
 
     #[test]
     fn colours_and_numbers_read_back() {
