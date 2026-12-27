@@ -1,4 +1,6 @@
-//! Loose things between the camera and the player let the player be seen.
+//! What is between the camera and the player lets the player be seen.
+//!
+//! Walls don't need it, since the camera stays on this side of them.
 
 use super::*;
 
@@ -10,10 +12,6 @@ const SOON: f32 = 9.0;
 impl Play {
     /// Fade what hides a part of the player, and bring back what doesn't any more.
     pub(super) fn fade(&mut self, passed: f32) {
-        let Some(bodies) = &self.bodies else {
-            self.faded.clear();
-            return;
-        };
         let eye = self.camera.eye();
         let feet = self.stands();
         let side = Vec3::Y.cross(eye - feet).normalize_or_zero() * self.wide * 0.8;
@@ -23,7 +21,9 @@ impl Play {
         let places = self.stage.places(frame);
         let near = 1.0 - (-SOON * passed).exp();
         for object in &self.stage.objects {
-            if !bodies.has(object.id) {
+            let is_loose = self.bodies.as_ref().is_some_and(|b| b.has(object.id));
+            let is_wall = !is_loose && self.stage.role(object.id).is_solid();
+            if is_wall || self.walkers.contains(&object.id) {
                 continue;
             }
             let cube = self.stage.place(object, frame, &places).cube;
@@ -59,14 +59,20 @@ impl Play {
 mod tests {
     use super::super::tests::{stage, STILL};
     use super::*;
+    use crate::Project;
 
     #[test]
-    fn a_crate_before_the_camera_fades_and_comes_back() {
+    fn what_is_before_the_camera_fades_and_comes_back() {
         let at = |z| (Vec3::new(0.0, 0.7, z), Vec3::splat(1.4));
-        let mut project = stage(&[at(-1.8), at(1.8)]);
+        for role in [Role::Loose, Role::Scenery] {
+            check(stage(&[at(-1.8), at(1.8)]), role);
+        }
+    }
+
+    fn check(mut project: Project, role: Role) {
         let ids: Vec<_> = project.document().objects().iter().map(|o| o.id).collect();
         for id in &ids[1..] {
-            project.edit(Edit::SetRole(*id, Role::Loose)).unwrap();
+            project.edit(Edit::SetRole(*id, role)).unwrap();
         }
         let mut play = Play::new(project.document(), None, 0.0).unwrap();
         let wait = |play: &mut Play| {

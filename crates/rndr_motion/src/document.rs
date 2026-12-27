@@ -22,11 +22,13 @@ pub const DRAWING_SIZE: f32 = 400.0;
 
 mod blocks;
 mod face;
+mod level;
 mod look;
 mod play;
 mod role;
 
 pub use blocks::{Block, BlockId};
+pub use level::{Copied, Shift};
 pub use look::{Look, Sky, SkyKind};
 pub use play::{Controls, Phase, Play, PlayEvent, Score};
 pub use role::Role;
@@ -75,6 +77,9 @@ struct Character {
     /// In a file, this is all of the model's own file.
     #[serde(with = "packed")]
     model: Arc<Model>,
+    /// How many times as large as that it is.
+    #[serde(default = "one", skip_serializing_if = "is_one")]
+    grown: f32,
     /// What it was called when it was added, which is what its file is called.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     name: String,
@@ -88,6 +93,24 @@ struct Character {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     morphs: Vec<Track>,
 }
+
+impl Character {
+    /// Make its model this many times as large as its file has it.
+    fn resize(&mut self, grown: f32) -> Result<(), EditError> {
+        if !SIZES.contains(&grown) {
+            return Err(EditError::Value(Property::Scale));
+        }
+        if grown != self.model.grown() {
+            let model = self.model.resized(grown);
+            self.model = Arc::new(model.map_err(|_| EditError::Value(Property::Scale))?);
+        }
+        self.grown = grown;
+        Ok(())
+    }
+}
+
+/// How many times as large as in its file a character can be.
+const SIZES: std::ops::RangeInclusive<f32> = 0.001..=1000.0;
 
 /// Animations from another file.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -179,6 +202,14 @@ pub(crate) mod packed {
         let file = BASE64_STANDARD.decode(text).map_err(D::Error::custom)?;
         T::read(file).map(Arc::new).map_err(D::Error::custom)
     }
+}
+
+fn one() -> f32 {
+    1.0
+}
+
+fn is_one(number: &f32) -> bool {
+    *number == 1.0
 }
 
 fn default_size() -> [u32; 2] {
@@ -954,6 +985,30 @@ pub enum Edit {
         /// The change to its track.
         edit: TrackEdit,
     },
+    /// Move, turn or grow several objects together, with what is attached to them.
+    /// Where they have keys, all of those change, so they go on moving as they did.
+    /// Growing doesn't change the size of a model.
+    Shift(Shift),
+    /// Put each of these down on what is under it, or on top of what it is in the
+    /// middle of. As with [`Self::Shift`], all of its keys change.
+    Drop {
+        /// The objects. What is attached to them comes along.
+        ids: Vec<ObjectId>,
+        /// The frame that things are where they are on.
+        frame: u32,
+    },
+    /// Put copies of objects at the end, with new ids and names. They stay attached
+    /// to what the first ones were on, if that is there.
+    Paste {
+        /// What [`Document::copy`] gave.
+        copied: Arc<Copied>,
+        /// How far from the first ones they go.
+        by: Vec3,
+        /// The frame that things are where they are on.
+        frame: u32,
+    },
+    /// Several changes as one step, in order. One that is refused refuses them all.
+    All(Vec<Edit>),
 }
 
 /// Why a change was refused. The document is as it was.
@@ -1327,6 +1382,8 @@ impl Document {
         let mut bones = HashSet::new();
         let mut blocks = HashSet::new();
         for character in &mut document.characters {
+            let grown = character.grown;
+            character.resize(grown).map_err(|e| e.to_string())?;
             if !character.check_face() {
                 return Err("a character in it has a face that doesn't fit".into());
             }
@@ -1620,6 +1677,10 @@ impl Document {
                 self.sound.take().ok_or(EditError::NoSound)?;
             }
             Edit::Morph { id, shape, edit } => self.edit_morph(id, shape, edit)?,
+            Edit::Shift(shift) => self.shift(&shift)?,
+            Edit::Drop { ids, frame } => self.put_down(&ids, frame)?,
+            Edit::Paste { copied, by, frame } => self.paste(&copied, by, frame)?,
+            Edit::All(edits) => edits.into_iter().try_for_each(|edit| self.apply(edit))?,
         }
         Ok(())
     }
@@ -1642,6 +1703,7 @@ impl Document {
             ids.push(self.push(object, bone.parent.map(|p| ids[p])));
         }
         self.characters.push(Character {
+            grown: model.grown(),
             model: Arc::clone(model),
             name,
             bones: ids.clone(),

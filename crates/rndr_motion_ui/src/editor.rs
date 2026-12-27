@@ -1,5 +1,6 @@
 //! What the editor is doing, and what each action changes.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -10,7 +11,7 @@ use rndr_motion::glam::Vec3;
 use rndr_motion::{
     Block, BlockId, CameraPart, Cue, Document, Edit, EditError, Face, Gizmo, Grab, Ink, Light,
     Model, Motions, Object, ObjectId, OrbitCamera, Placed, Project, Property, Role, Rub, Scene3d,
-    Shape, SharedScene, SkyKind, Sound, SoundTrack, Tool, Track, TrackEdit, View,
+    Shape, SharedScene, Shift, SkyKind, Sound, SoundTrack, Tool, Track, TrackEdit, View,
 };
 
 use crate::export::{Export, Exported, Shot};
@@ -18,8 +19,10 @@ use crate::face;
 use crate::figure;
 use crate::file;
 use crate::game::{Game, NOBODY, ORBIT};
+use crate::level::{Level, Pull};
 use crate::looks::{LookNumber, SkyColor};
 use crate::pack::{Package, System};
+use crate::pieces::Piece;
 use crate::playback::Voice;
 use crate::sun;
 use crate::timeline::{Hold, Row, Span, Strip, Timeline};
@@ -124,6 +127,8 @@ pub enum VideoNumber {
 pub enum Field {
     /// The object's name.
     Name,
+    /// How high the selected character is.
+    Tall,
     /// The colour of the object or the light, such as `#7a86c8`.
     Color,
     /// One axis: 0 for X, 1 for Y, 2 for Z.
@@ -155,6 +160,27 @@ pub enum Act {
     Add(Shape),
     /// Add a figure to pose.
     AddFigure,
+    /// Add a ready-made piece of a level.
+    AddPiece(Piece),
+    /// Show the pieces, or hide them.
+    ShowPieces,
+    /// Select an object too, or not any more.
+    AlsoSelect(ObjectId),
+    /// Select every object.
+    SelectAll,
+    /// Put a copy of what is selected beside it, or as far away as the last copy
+    /// was moved.
+    Duplicate,
+    /// Keep a copy of what is selected.
+    Copy,
+    /// Add what was copied, in the middle of the view.
+    Paste,
+    /// Put what is selected down on what is under it.
+    Drop,
+    /// Have things move, turn and grow in steps, or stop that.
+    Snap,
+    /// Change how large the steps are.
+    NextStep,
     /// Ask for a model to add.
     Import,
     /// Ask for a file with animations for the selected character.
@@ -175,7 +201,7 @@ pub enum Act {
     },
     /// Change the point the selected object turns about.
     Joint(Vec3),
-    /// Delete the selected key, animation or sound, or else the selected object
+    /// Delete the selected key, animation or sound, or else the selected objects
     /// or camera.
     Delete,
     /// Take the selected animation off the timeline.
@@ -283,6 +309,13 @@ pub(crate) enum Drag {
         property: Property,
         grab: Grab,
     },
+    /// Pulling on everything that is selected, or on a copy.
+    Several(Pull),
+    /// Drawing a box around things to select them, from one corner to another.
+    Band {
+        from: [f32; 2],
+        to: Option<[f32; 2]>,
+    },
     /// Pulling on a part. `press` is where, until it moves, and `from` is that
     /// place on the part.
     Pose {
@@ -334,6 +367,7 @@ pub struct Editor {
     saved: Document,
     pub(crate) path: Option<PathBuf>,
     pub(crate) selected: Option<Pick>,
+    pub(crate) level: Level,
     pub(crate) key: Option<(Channel, u32)>,
     /// The animation on the timeline that is selected, which a key isn't then.
     pub(crate) block: Option<BlockId>,
@@ -352,7 +386,7 @@ pub struct Editor {
     /// The part of the timeline that shows, when it isn't all of it.
     zoom: Option<Span>,
     /// The editor's own view.
-    camera: OrbitCamera,
+    pub(crate) camera: OrbitCamera,
     /// Whether the document's camera is shown in place of it.
     pub(crate) through: bool,
     /// The handle under the pointer.
@@ -402,6 +436,7 @@ impl Editor {
             project,
             path,
             selected,
+            level: Level::default(),
             key: None,
             block: None,
             on_sound: false,
@@ -618,6 +653,7 @@ impl Editor {
     pub(crate) fn held_axis(&self) -> Option<usize> {
         match &self.drag {
             Some(Drag::Handle { grab, .. }) => Some(grab.axis()),
+            Some(Drag::Several(pull)) => Some(pull.grab.axis()),
             _ => None,
         }
     }
@@ -674,6 +710,9 @@ impl Editor {
         };
         match field {
             Field::Name => object.name.clone(),
+            Field::Tall => self
+                .tall()
+                .map_or_else(String::new, |[low, high]| number(high.y - low.y)),
             Field::Color => write_color(object.color),
             Field::Joint(axis) => number(object.joint[axis]),
             _ => String::new(),
@@ -784,6 +823,16 @@ impl Editor {
         match act {
             Act::Add(shape) => self.add(shape),
             Act::AddFigure => self.add_figure(),
+            Act::AddPiece(piece) => self.add_piece(piece),
+            Act::ShowPieces => self.level.open = !self.level.open,
+            Act::AlsoSelect(id) => self.toggle(id),
+            Act::SelectAll => self.select_everything(),
+            Act::Duplicate => self.duplicate(),
+            Act::Copy => self.copy(),
+            Act::Paste => self.paste(),
+            Act::Drop => self.put_down(),
+            Act::Snap => self.toggle_snap(),
+            Act::NextStep => self.next_step(),
             Act::Import => self.choose(None),
             Act::Borrow => {
                 if let Some(id) = self.object().map(Object::id) {
@@ -849,6 +898,9 @@ impl Editor {
                 self.mode = mode;
                 self.hover = None;
             }
+            Act::Select(Pick::Object(id)) if self.level.held.shift && !self.attaching => {
+                self.toggle(id);
+            }
             Act::Select(pick) => self.pick(Some(pick)),
             Act::Type(field, text) => {
                 // Moving on to another field accepts the last one.
@@ -859,11 +911,7 @@ impl Editor {
             }
             Act::Submit(field, text) => self.submit(field, text),
             Act::ToggleKey(channel) => self.toggle_key(channel),
-            Act::Role(role) => {
-                if let Some(id) = self.object().map(Object::id) {
-                    self.edit(Edit::SetRole(id, role));
-                }
-            }
+            Act::Role(role) => self.edit_each(|id| Edit::SetRole(id, role)),
             Act::PlaceCamera => self.place_camera(),
             Act::RemoveCamera => self.edit(Edit::RemoveCamera),
             Act::LookThrough => self.through = !self.through,
@@ -905,7 +953,7 @@ impl Editor {
             Act::Zoom(times) => self.zoom_by(times),
             Act::ShowAll => self.zoom = None,
             Act::Look => {
-                if let Some(target) = self.placed().map(|p| p.cube.position) {
+                if let Some(target) = self.handled().map(|p| p.cube.position) {
                     self.step_out();
                     self.camera.target = target;
                 }
@@ -977,9 +1025,7 @@ impl Editor {
 
     /// Undo, delete and a new length can take away what was selected.
     fn keep_selection_real(&mut self) {
-        if matches!(self.selected, Some(Pick::Object(_))) && self.object().is_none() {
-            self.selected = None;
-        }
+        self.keep_several_real();
         self.attaching &= self.object().is_some();
         let blocks = self.blocks().iter().map(|b| b.id);
         self.block = self.block.filter(|id| blocks.clone().any(|b| b == *id));
@@ -1009,13 +1055,12 @@ impl Editor {
     fn attach(&mut self, to: Option<ObjectId>) {
         self.pause();
         let frame = self.on_frame();
-        if let Some(id) = self.object().map(Object::id) {
-            self.edit(Edit::Attach { id, to, frame });
-        }
+        self.edit_tops(|id| Edit::Attach { id, to, frame });
     }
 
-    fn select(&mut self, pick: Option<Pick>) {
+    pub(crate) fn select(&mut self, pick: Option<Pick>) {
         self.selected = pick;
+        self.select_one();
         // Or Delete would take a key when the object was picked last.
         self.key = None;
         self.block = None;
@@ -1034,7 +1079,7 @@ impl Editor {
         self.frame = frame.min(self.document().last_frame()) as f32;
     }
 
-    fn report(&mut self, result: Result<(), EditError>) {
+    pub(crate) fn report(&mut self, result: Result<(), EditError>) {
         if let Err(error) = result {
             self.status = error.to_string();
         }
@@ -1127,8 +1172,9 @@ impl Editor {
         side * 1.4 * standing.div_ceil(2) as f32
     }
 
-    /// `kind`, with a number after it when something is called that.
-    fn free_name(&self, kind: &str) -> String {
+    /// `kind`, with a number after it when something is called that, or is going to
+    /// be.
+    pub(crate) fn free_name(&self, kind: &str, taken: &HashSet<String>) -> String {
         let names: Vec<&str> = self
             .document()
             .objects()
@@ -1143,7 +1189,7 @@ impl Editor {
                     format!("{kind} {n}")
                 }
             })
-            .find(|name: &String| !names.contains(&name.as_str()))
+            .find(|name: &String| !names.contains(&name.as_str()) && !taken.contains(name))
             .unwrap_or_default()
     }
 
@@ -1154,9 +1200,8 @@ impl Editor {
             legs: color(LEGS),
             skin: color(SKIN),
         };
-        let parts = figure::parts(self.free_name("Figure"), self.free_side(), &colors);
-        let added = self.project.add_group(parts);
-        self.show_added(added);
+        let parts = figure::parts("Figure".into(), 0.0, &colors);
+        self.add_parts(parts, Some(self.free_side()));
     }
 
     fn choose(&mut self, borrower: Option<ObjectId>) {
@@ -1286,7 +1331,7 @@ impl Editor {
             1 => format!("{name} came with an animation. Add it in the inspector"),
             count => format!("{name} came with {count} animations. Add them in the inspector"),
         };
-        let name = self.free_name(&name);
+        let name = self.free_name(&name, &HashSet::new());
         let added = self.project.add_model(model, name, Vec3::X * at);
         self.show_added(added);
         self.show();
@@ -1300,10 +1345,13 @@ impl Editor {
     }
 
     fn add(&mut self, shape: Shape) {
-        let name = self.free_name(shape_name(shape));
-        let mut object = Object::new(shape, name, self.next_color());
+        let mut object = Object::new(shape, shape_name(shape), self.next_color());
+        if shape != Shape::Plane {
+            return self.add_parts(vec![(object, None)], Some(self.free_side()));
+        }
         let middle = object.position.at(0.0);
-        object = object.at(if shape == Shape::Plane {
+        object.name = self.free_name(&object.name, &HashSet::new());
+        let object = object.at({
             // Under the others, and above any plane still where it was added.
             let mut at = middle;
             let frame = self.frame;
@@ -1314,8 +1362,6 @@ impl Editor {
                 at.y += middle.y;
             }
             at
-        } else {
-            middle.with_x(self.free_side())
         });
         let added = self.project.add(object);
         self.show_added(added);
@@ -1330,7 +1376,7 @@ impl Editor {
         }
         let edit = match (self.key, self.selected) {
             (Some((channel, frame)), _) => self.track_edit(channel, TrackEdit::RemoveKey(frame)),
-            (None, Some(Pick::Object(id))) => Some(Edit::Remove(id)),
+            (None, Some(Pick::Object(_))) => return self.edit_tops(Edit::Remove),
             (None, Some(Pick::Camera)) => self.document().camera().map(|_| Edit::RemoveCamera),
             (None, _) => None,
         };
@@ -1548,7 +1594,17 @@ impl Editor {
         let id = object.id();
         Some(match field {
             Field::Name => Edit::Rename(id, text.to_owned()),
-            Field::Color => Edit::Recolor(id, read_color(text)?),
+            Field::Tall => {
+                let [low, high] = self.tall()?;
+                let typed: f32 = text.parse().ok()?;
+                let at = self.placed()?.joint;
+                Edit::Shift(Shift {
+                    grow: typed / (high.y - low.y),
+                    about: at.with_y(low.y),
+                    ..Shift::by(vec![id], Vec3::ZERO, self.on_frame())
+                })
+            }
+            Field::Color => self.recolor(read_color(text)?),
             Field::Joint(axis) => {
                 let mut joint = object.joint;
                 joint[axis] = text.parse().ok()?;
@@ -1577,12 +1633,18 @@ impl Editor {
         })
     }
 
+    /// The lowest and highest corner of the character that is selected.
+    pub(crate) fn tall(&self) -> Option<[Vec3; 2]> {
+        let id = self.object().filter(|_| self.is_character())?.id();
+        self.document().bounds(&[id], self.frame)
+    }
+
     fn submit(&mut self, field: Field, text: String) {
         let edit = self.read(field, &text);
         // The field already shows this, so there is nothing to change. Editing
         // would round a value whose later digits aren't shown.
         self.draft = None;
-        if self.text(field) == text {
+        if self.text(field) == text && !(field == Field::Color && self.is_several()) {
             return;
         }
         let result = match (self.set_pen(field, &text), edit) {
@@ -1639,7 +1701,7 @@ impl Editor {
     }
 
     /// Go on in the editor's own view from where the camera is.
-    fn step_out(&mut self) {
+    pub(crate) fn step_out(&mut self) {
         if let Some(camera) = self.filmed() {
             self.camera = camera;
             self.through = false;
@@ -1658,10 +1720,11 @@ impl Editor {
         }
         self.pause();
         let frame = self.on_frame();
-        self.edit(match self.object().map(Object::id) {
-            Some(id) => Edit::AddKeys(id, frame),
-            None => Edit::AddCameraKeys(frame),
-        });
+        if self.object().is_some() {
+            self.edit_tops(|id| Edit::AddKeys(id, frame));
+        } else {
+            self.edit(Edit::AddCameraKeys(frame));
+        }
     }
 
     fn next_ease(&mut self) {
@@ -1676,12 +1739,11 @@ impl Editor {
     }
 
     fn erase(&mut self) {
-        if let Some(id) = self.object().map(Object::id) {
-            self.edit(Edit::EraseAll(id));
-        }
+        self.edit_each(Edit::EraseAll);
     }
 
     fn cancel_drag(&mut self) {
+        self.give_up_copy();
         let slides = matches!(
             self.drag,
             Some(Drag::Morph(_) | Drag::Look(_) | Drag::GivenUp)
@@ -1710,12 +1772,25 @@ impl Editor {
             PointerKind::Press => self.press(event, view),
             PointerKind::Drag => self.pull(at, view),
             PointerKind::Release => {
-                if let Some(Drag::Orbit { from: Some(_), .. }) = self.drag {
-                    if event.button == PointerButton::Left {
-                        let hit = self.scene().pick(view.share(at), view.aspect());
-                        let object = hit.and_then(|h| self.document().objects().get(h.cube));
-                        self.pick(object.map(|o| Pick::Object(o.id())));
+                let under = |editor: &Self| {
+                    let hit = editor.scene().pick(view.share(at), view.aspect())?;
+                    let object = editor.document().objects().get(hit.cube)?;
+                    Some(object.id())
+                };
+                match self.drag {
+                    Some(Drag::Orbit { from: Some(_), .. })
+                        if event.button == PointerButton::Left =>
+                    {
+                        let object = under(self).map(|id| self.clicked(id));
+                        self.pick(object.map(Pick::Object));
                     }
+                    Some(Drag::Band { from, to: Some(to) }) => self.select_in([from, to], view),
+                    Some(Drag::Band { to: None, .. }) => {
+                        if let Some(id) = under(self) {
+                            self.toggle(self.document().whole(id));
+                        }
+                    }
+                    _ => {}
                 }
                 self.finish_drag();
             }
@@ -1740,10 +1815,10 @@ impl Editor {
             Tool::Scale => Property::Scale,
         };
         // Its limb decides how it is turned.
-        if tool == Tool::Rotate && self.held_by().is_some() {
+        if tool == Tool::Rotate && self.held_by().is_some() && !self.is_several() {
             return None;
         }
-        Some((property, Gizmo::new(tool, &self.placed()?, view)))
+        Some((property, Gizmo::new(tool, &self.handled()?, view)))
     }
 
     fn press(&mut self, event: PointerEvent, view: View) {
@@ -1754,6 +1829,11 @@ impl Editor {
             slide: event.button != PointerButton::Left,
         });
         if event.button != PointerButton::Left {
+            return;
+        }
+        if self.level.held.shift && matches!(self.mode, Mode::Handles(_)) && !self.attaching {
+            let from = event.at;
+            self.drag = Some(Drag::Band { from, to: None });
             return;
         }
         if self.mode == Mode::Draw {
@@ -1826,9 +1906,14 @@ impl Editor {
         let Some(object) = self.object() else {
             return;
         };
+        let id = object.id();
         let value = object.track(property).at(self.frame);
+        if let Mode::Handles(tool) = self.mode {
+            if self.press_several(event.at, tool, gizmo) {
+                return;
+            }
+        }
         if let Some(grab) = gizmo.grab(event.at, value) {
-            let id = object.id();
             self.pause();
             self.project.begin();
             self.drag = Some(Drag::Handle { id, property, grab });
@@ -1838,7 +1923,17 @@ impl Editor {
     fn pull(&mut self, at: [f32; 2], view: View) {
         let frame = self.on_frame();
         let scene = self.scene();
+        let step = match self.mode {
+            Mode::Handles(tool) => self.step(tool),
+            _ => None,
+        };
         match &mut self.drag {
+            Some(Drag::Several(_)) => self.pull_several(at),
+            Some(Drag::Band { from, to }) => {
+                if to.is_some() || (at[0] - from[0]).hypot(at[1] - from[1]) >= CLICK {
+                    *to = Some(at);
+                }
+            }
             Some(Drag::Orbit { last, from, slide }) => {
                 if let Some(start) = *from {
                     if (at[0] - start[0]).hypot(at[1] - start[1]) < CLICK {
@@ -1875,7 +1970,7 @@ impl Editor {
                     id: *id,
                     property: *property,
                     frame,
-                    value: grab.drag(at),
+                    value: grab.drag_by(at, step),
                 };
                 self.preview(edit);
             }

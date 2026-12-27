@@ -32,6 +32,8 @@ pub struct Model {
     nodes: Nodes,
     /// From the file's scene to where the model stands.
     fit: Mat4,
+    /// How many times as large it was made.
+    grown: f32,
 }
 
 /// A joint, and the box around what it moves. Its axes are the scene's.
@@ -93,7 +95,7 @@ impl std::fmt::Debug for Model {
 
 impl PartialEq for Model {
     fn eq(&self, other: &Self) -> bool {
-        std::ptr::eq(self, other) || self.file == other.file
+        std::ptr::eq(self, other) || (self.file == other.file && self.grown == other.grown)
     }
 }
 
@@ -102,13 +104,25 @@ impl Model {
     /// everything in it.
     pub fn read(file: Vec<u8>) -> Result<Self, String> {
         let file = guarded(|| Ok(fbx::to_glb(&file, true)?.into_owned()))?;
-        let mut model = guarded(|| Self::parse(&file))?;
+        let mut model = guarded(|| Self::parse(&file, 1.0))?;
         model.file = file;
         Ok(model)
     }
 
     /// All but the file.
-    fn parse(file: &[u8]) -> Result<Self, String> {
+    /// The same, but `grown` times as large as when it was read.
+    pub(crate) fn resized(&self, grown: f32) -> Result<Self, String> {
+        let mut model = Self::parse(&self.file, grown)?;
+        model.file.clone_from(&self.file);
+        Ok(model)
+    }
+
+    /// How many times as large it is as when it was read.
+    pub(crate) fn grown(&self) -> f32 {
+        self.grown
+    }
+
+    fn parse(file: &[u8], grown: f32) -> Result<Self, String> {
         let (gltf, buffers) = open(file)?;
         let nodes = Nodes::new(&gltf)?;
         let mut reader = Reader {
@@ -174,6 +188,7 @@ impl Model {
             morphs,
             nodes,
             fit: Mat4::IDENTITY,
+            grown,
         };
         // Without a skeleton, what no moving part carries stays where it is.
         let still = skins.is_empty() && binds.iter().any(|(joint, _)| joint.is_none());
@@ -323,7 +338,7 @@ impl Model {
             1.0
         } else {
             HEIGHT / long
-        };
+        } * self.grown;
         self.size = (high - low) * grow;
         let floor = Vec3::new((low.x + high.x) * 0.5, low.y, (low.z + high.z) * 0.5);
         let fit = Mat4::from_scale(Vec3::splat(grow)) * Mat4::from_translation(-floor);

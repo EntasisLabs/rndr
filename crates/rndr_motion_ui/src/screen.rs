@@ -5,8 +5,9 @@ use rndr_motion::glam::Vec3;
 use rndr_motion::{Ease, Role, Shape, Tool};
 
 use crate::editor::{
-    read_color, shape_name, Act, Editor, Field, LightNumber, Mode, Pick, VideoNumber, PENS,
+    read_color, shape_name, Act, Drag, Editor, Field, LightNumber, Mode, Pick, VideoNumber, PENS,
 };
+use crate::pieces::Piece;
 use crate::{overlay, palette, style, sun, timeline, VIEWPORT_EFFECT};
 
 const TOOLS: [(&str, Mode); 5] = [
@@ -40,6 +41,41 @@ const JOINTS: [(&str, Vec3); 3] = [
     ("Middle", Vec3::ZERO),
     ("Bottom", Vec3::new(0.0, -0.5, 0.0)),
 ];
+
+/// What the keyboard and the pointer do, for when nothing is selected.
+const HINTS: [(&str, &str); 15] = [
+    ("Shift click", "select several"),
+    ("Shift drag", "select in a box"),
+    (ALL_KEY, "select all"),
+    (COPY_KEY, "copy, paste"),
+    (DUPLICATE_KEY, "duplicate"),
+    ("Alt drag arrow", "pull off a copy"),
+    (HOLD_KEY, "snap, or don't"),
+    ("G  R  S", "move, rotate, scale"),
+    ("T", "drop on what is under"),
+    ("N", "snap on or off"),
+    ("F", "look at it"),
+    ("K", "add keys"),
+    ("Delete", "delete"),
+    ("Space", "play the timeline"),
+    ("Right drag", "slide the view"),
+];
+#[cfg(target_os = "macos")]
+const DUPLICATE_KEY: &str = "Cmd D";
+#[cfg(not(target_os = "macos"))]
+const DUPLICATE_KEY: &str = "Ctrl D";
+#[cfg(target_os = "macos")]
+const ALL_KEY: &str = "Cmd A";
+#[cfg(not(target_os = "macos"))]
+const ALL_KEY: &str = "Ctrl A";
+#[cfg(target_os = "macos")]
+const COPY_KEY: &str = "Cmd C, V";
+#[cfg(not(target_os = "macos"))]
+const COPY_KEY: &str = "Ctrl C, V";
+#[cfg(target_os = "macos")]
+const HOLD_KEY: &str = "Hold Cmd";
+#[cfg(not(target_os = "macos"))]
+const HOLD_KEY: &str = "Hold Ctrl";
 
 const PANEL: Style = Style::new().fill(rndr_kit::Token::Navigation);
 
@@ -178,6 +214,18 @@ impl Editor {
             padding: style::PANEL,
             gap: style::TIGHT,
             style: PANEL,
+            pieces: Button(
+                if self.level.open {
+                    "Hide pieces"
+                } else {
+                    "Pieces"
+                },
+                variant = if self.level.open { Secondary } else { Quiet },
+                on_press = ShowPieces,
+            ),
+            piece: if self.level.open {
+                self.pieces()
+            },
             title: Text("Scene", role = Overline),
             light: Button(
                 "Light",
@@ -215,7 +263,7 @@ impl Editor {
                     },
                     name: Button(
                         &object.name,
-                        variant = if self.selected == Some(Pick::Object(object.id())) {
+                        variant = if self.is_selected(object.id()) {
                             Secondary
                         } else {
                             Quiet
@@ -230,10 +278,35 @@ impl Editor {
         }
     }
 
+    /// What a level is made of, two to a row.
+    #[view]
+    fn pieces(&self) -> View<Act> {
+        Column {
+            gap: style::TIGHT,
+            rows: for (at, pieces) in Piece::ALL.chunks(2).enumerate() {
+                Row {
+                    key: at,
+                    // The longest name is on the left.
+                    piece: for (piece, width) in pieces.iter().copied().zip([91.0, 71.0]) {
+                        Row {
+                            key: piece.name(),
+                            width: Size::Px(width),
+                            add: Button(
+                                piece.name(),
+                                variant = Quiet,
+                                on_press = Act::AddPiece(piece),
+                            ),
+                        }
+                    },
+                }
+            },
+        }
+    }
+
     #[view]
     fn viewport_panel(&self) -> View<Act> {
         let camera = self.seen();
-        let placed = self.placed();
+        let placed = self.handled();
         let tool = match self.mode {
             Mode::Handles(Tool::Rotate) if self.held_by().is_some() => None,
             Mode::Handles(tool) if !self.attaching => Some(tool),
@@ -242,6 +315,15 @@ impl Editor {
         let active = self.held_axis().or(self.hover);
         // An outline under the pen gets in the way.
         let placed = placed.filter(|_| !self.is_drawing());
+        let outlined = if self.is_drawing() {
+            Vec::new()
+        } else {
+            self.outlined()
+        };
+        let band = match self.drag {
+            Some(Drag::Band { from, to: Some(to) }) => Some([from, to]),
+            _ => None,
+        };
         // The editor's own view is only filmed when there is no camera.
         let through = self.through;
         let films = self.selected == Some(Pick::Video) && self.document().camera().is_none();
@@ -251,9 +333,13 @@ impl Editor {
             effect = VIEWPORT_EFFECT,
             animated = self.playing,
             draw = move |world, canvas, size| {
+                let view = rndr_motion::View { camera, size };
+                overlay::selection(world, canvas, view, &outlined);
                 if let Some(placed) = &placed {
-                    let view = rndr_motion::View { camera, size };
-                    overlay::draw(world, canvas, view, placed, tool, active);
+                    overlay::handles(world, canvas, view, placed, tool, active);
+                }
+                if let Some(band) = band {
+                    overlay::band(world, canvas, band);
                 }
                 if let Some(video) = video {
                     overlay::frame(world, canvas, size, video, through);
@@ -270,7 +356,10 @@ impl Editor {
         let drawing = matches!(self.mode, Mode::Draw | Mode::Erase)
             && matches!(self.selected, None | Some(Pick::Object(_)));
         let object = self.object().is_some() && !drawing;
-        let bone = self.object().is_some_and(|o| o.shape == Shape::Bone);
+        let several = self.is_several();
+        let one = object && !several;
+        let bone = !several && self.object().is_some_and(|o| o.shape == Shape::Bone);
+        let count = self.selection().len();
         Column {
             width: 268,
             height: Fill,
@@ -279,7 +368,18 @@ impl Editor {
             padding: style::PANEL,
             gap: style::PANEL,
             style: PANEL,
-            title: Text("Inspector", role = Overline),
+            // What can be done with an object takes the place of the title.
+            title: if !object {
+                Text("Inspector", role = Overline)
+            },
+            actions: if object {
+                Row {
+                    gap: style::SMALL,
+                    duplicate: Button("Duplicate", variant = Quiet, on_press = Duplicate),
+                    drop: Button("Drop", variant = Quiet, on_press = Drop),
+                    delete: Button("Delete", variant = Quiet, on_press = Delete),
+                }
+            },
             pen: if drawing {
                 self.pen()
             },
@@ -288,6 +388,9 @@ impl Editor {
             },
             sky: if self.selected == Some(Pick::Light) {
                 self.sky()
+            },
+            hints: if self.selected.is_none() && !drawing {
+                self.hints()
             },
             light: if self.selected == Some(Pick::Light) {
                 self.light()
@@ -298,14 +401,24 @@ impl Editor {
             video: if self.selected == Some(Pick::Video) {
                 self.video()
             },
-            name: if object {
+            name: if one {
                 self.field("Name", Field::Name)
             },
-            clips: if !drawing && (self.is_character() || !self.clips().is_empty()) {
+            several: if object && several {
+                Column {
+                    gap: style::SMALL,
+                    count: Text("{count} selected", role = Label),
+                    names: Text(self.names(), role = Caption),
+                }
+            },
+            clips: if !drawing && !several && (self.is_character() || !self.clips().is_empty()) {
                 self.animations()
             },
-            face: if !drawing && !self.morphs().is_empty() {
+            face: if !drawing && !several && !self.morphs().is_empty() {
                 self.face()
+            },
+            tall: if one && self.is_character() {
+                self.field("Height", Field::Tall)
             },
             // A model has the colours it came with.
             color: if object && !bone {
@@ -315,7 +428,7 @@ impl Editor {
                 self.surface()
             },
             property: for channel in self.channels() {
-                if self.track(channel).is_some() && !drawing {
+                if self.track(channel).is_some() && !drawing && !several {
                     Column {
                         key: timeline::name(channel),
                         gap: style::SMALL,
@@ -358,7 +471,7 @@ impl Editor {
             role: if object {
                 self.role()
             },
-            joint: if object {
+            joint: if one {
                 self.joint()
             },
             attached: if object {
@@ -369,6 +482,23 @@ impl Editor {
             },
             erase: if drawn {
                 Button("Erase drawings", variant = Quiet, on_press = EraseDrawings)
+            },
+        }
+    }
+
+    #[view]
+    fn hints(&self) -> View<Act> {
+        Column {
+            gap: style::BAR,
+            hint: for (keys, does) in HINTS {
+                Row {
+                    key: keys,
+                    keys: Row {
+                        width: 92,
+                        name: Text(keys, role = Label),
+                    },
+                    does: Text(does, role = Caption),
+                }
             },
         }
     }
@@ -431,7 +561,7 @@ impl Editor {
     /// What it is in play mode.
     #[view]
     fn role(&self) -> View<Act> {
-        let own = self.object().map_or(Role::default(), |o| o.role);
+        let own = self.own_role();
         Column {
             gap: style::SMALL,
             title: Text("In the game", role = Label),
@@ -443,13 +573,15 @@ impl Editor {
                         Button(
                             role.name(),
                             key = role.name(),
-                            variant = if role == own { Secondary } else { Quiet },
+                            variant = if Some(role) == own { Secondary } else { Quiet },
                             on_press = Act::Role(role),
                         )
                     },
                 }
             },
-            does: Text(self.role_does(), role = Caption),
+            does: if own.is_some() {
+                Text(self.role_does(), role = Caption)
+            },
         }
     }
 
@@ -569,10 +701,11 @@ impl Editor {
 
     #[view]
     fn attached(&self) -> View<Act> {
-        let to = self.attached_to();
+        let several = self.is_several();
+        let to = self.attached_to().filter(|_| !several);
         let object = self.object();
         let planted = object.is_some_and(|o| o.is_planted());
-        let can_plant = object.is_some_and(|o| self.document().can_plant(o.id()));
+        let can_plant = !several && object.is_some_and(|o| self.document().can_plant(o.id()));
         Column {
             gap: style::SMALL,
             head: Row {
@@ -580,6 +713,7 @@ impl Editor {
                 justify: SpaceBetween,
                 name: Text(
                     match to {
+                        None if several => String::from("Attach them all"),
                         Some(name) => format!("Attached to {name}"),
                         None => String::from("Not attached"),
                     },
@@ -607,7 +741,7 @@ impl Editor {
                     ),
                 }
             },
-            held: if let Some(end) = self.held_by() {
+            held: if let Some(end) = self.held_by().filter(|_| !several) {
                 Text(
                     "{end} is planted, so this bends to reach it. Pose pulls it to a side.",
                     role = Caption,
@@ -827,6 +961,20 @@ impl Editor {
                 width: Fill,
                 justify: End,
                 gap: style::TIGHT,
+                snap: Button(
+                    if self.level.snaps {
+                        "Snap on"
+                    } else {
+                        "Snap off"
+                    },
+                    variant = if self.level.snaps { Secondary } else { Quiet },
+                    on_press = Snap,
+                ),
+                step: Button(
+                    "Step {self.level.step}",
+                    variant = Quiet,
+                    on_press = NextStep,
+                ),
                 all: if zoomed {
                     Button("Show all", variant = Quiet, on_press = ShowAll)
                 },

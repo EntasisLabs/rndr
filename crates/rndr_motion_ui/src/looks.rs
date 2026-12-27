@@ -2,7 +2,7 @@
 
 use rndr_core::Color;
 use rndr_kit::{view, View};
-use rndr_motion::{Edit, Look, Object, Role, Sky, SkyKind};
+use rndr_motion::{Edit, Look, Object, ObjectId, Role, Sky, SkyKind};
 
 use crate::editor::{read_color, write_color, Act, Drag, Editor, Field};
 use crate::style;
@@ -55,12 +55,14 @@ impl SkyColor {
 impl Editor {
     /// What the selected object looks like when it is played.
     fn look(&self) -> Look {
+        let id = self.object().map(Object::id);
+        id.map_or_else(Look::default, |id| self.look_of(id))
+    }
+
+    fn look_of(&self, id: ObjectId) -> Look {
         let document = self.document();
-        self.object().map_or_else(Look::default, |object| {
-            let id = object.id();
-            let own = document.look(id);
-            own.unwrap_or_else(|| document.first_look(id, true))
-        })
+        let own = document.look(id);
+        own.unwrap_or_else(|| document.first_look(id, true))
     }
 
     /// From 0 to 1.
@@ -89,13 +91,21 @@ impl Editor {
             let sky = self.document().sky()?;
             return Some(Edit::SetSky(Some(Sky { fog: amount, ..sky })));
         }
-        let mut look = self.look();
-        match which {
-            LookNumber::Glow => look.glow = amount,
-            LookNumber::SeeThrough => look.opacity = 1.0 - amount,
-            LookNumber::Shine | LookNumber::Fog => look.shine = amount,
+        // Each that is selected keeps what else it looks like.
+        let edit = |id| {
+            let mut look = self.look_of(id);
+            match which {
+                LookNumber::Glow => look.glow = amount,
+                LookNumber::SeeThrough => look.opacity = 1.0 - amount,
+                LookNumber::Shine | LookNumber::Fog => look.shine = amount,
+            }
+            Edit::SetLook(id, Some(look))
+        };
+        let mut edits: Vec<Edit> = self.selection().into_iter().map(edit).collect();
+        match edits.len() {
+            0 | 1 => edits.pop(),
+            _ => Some(Edit::All(edits)),
         }
-        Some(Edit::SetLook(self.object()?.id(), Some(look)))
     }
 
     /// What typing a percentage asks for.
@@ -128,9 +138,7 @@ impl Editor {
     }
 
     pub(crate) fn reset_look(&mut self) {
-        if let Some(id) = self.object().map(Object::id) {
-            self.edit(Edit::SetLook(id, None));
-        }
+        self.edit_each(|id| Edit::SetLook(id, None));
     }
 
     #[view]

@@ -815,6 +815,11 @@ impl Play {
     }
 }
 
+/// How far a shape goes from its middle along each axis of the scene.
+pub(super) fn reach(cube: &Cube) -> Vec3 {
+    Solid::new(ObjectId(0), cube).reach()
+}
+
 /// How high the camera looks, in heights.
 const EYES: f32 = 0.75;
 

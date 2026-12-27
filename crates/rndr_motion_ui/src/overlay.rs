@@ -7,7 +7,36 @@ use rndr_motion::{Cube, Gizmo, Placed, Shape, Tool, View};
 use rndr_paint::{Canvas, Cap, FillRule, Join, Path, Stroke};
 use rndr_ui::{Token, UiTheme};
 
-pub fn draw(
+/// The outlines of what is selected. What only comes along has a faint one.
+pub fn selection(world: &World, canvas: &mut Canvas, view: View, cubes: &[(Cube, bool)]) {
+    let theme = world.resource::<UiTheme>().cloned().unwrap_or_default();
+    let color = theme.color(Token::Focus);
+    for (cube, own) in cubes {
+        let (width, a) = if *own { (2.0, color.a) } else { (1.0, 0.55) };
+        for [from, to] in outline(cube, view) {
+            let pen = Stroke::solid(width).with_cap(Cap::Round);
+            canvas.stroke(Path::line(from, to), Color { a, ..color }, pen);
+        }
+    }
+}
+
+/// The box that is being drawn around things to select them.
+pub fn band(world: &World, canvas: &mut Canvas, [from, to]: [[f32; 2]; 2]) {
+    let theme = world.resource::<UiTheme>().cloned().unwrap_or_default();
+    let color = theme.color(Token::Focus);
+    let inside = Rect {
+        x: from[0].min(to[0]),
+        y: from[1].min(to[1]),
+        w: (to[0] - from[0]).abs(),
+        h: (to[1] - from[1]).abs(),
+    };
+    let path = Path::round_rect(inside, 0.0);
+    canvas.fill(path.clone(), Color { a: 0.15, ..color }, FillRule::NonZero);
+    canvas.stroke(path, color, Stroke::solid(1.0));
+}
+
+/// The handles, and the point that things turn about.
+pub fn handles(
     world: &World,
     canvas: &mut Canvas,
     view: View,
@@ -16,10 +45,6 @@ pub fn draw(
     active: Option<usize>,
 ) {
     let theme = world.resource::<UiTheme>().cloned().unwrap_or_default();
-    for [from, to] in outline(&placed.cube, view) {
-        let pen = Stroke::solid(2.0).with_cap(Cap::Round);
-        canvas.stroke(Path::line(from, to), theme.color(Token::Focus), pen);
-    }
     let Some(tool) = tool else {
         return;
     };
@@ -31,8 +56,11 @@ pub fn draw(
     }
     // The point it turns about.
     if let Some(joint) = view.project(placed.joint) {
-        let dot = crate::sun::circle(joint, 4.5);
-        canvas.fill(dot.clone(), theme.color(Token::Canvas), FillRule::NonZero);
+        // It can be pulled too.
+        let held = active == Some(Gizmo::MIDDLE);
+        let dot = crate::sun::circle(joint, if held { 7.0 } else { 5.0 });
+        let inside = theme.color(if held { Token::Focus } else { Token::Canvas });
+        canvas.fill(dot.clone(), inside, FillRule::NonZero);
         canvas.stroke(dot, theme.color(Token::Focus), Stroke::solid(2.0));
     }
 }

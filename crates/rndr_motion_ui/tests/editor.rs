@@ -1127,4 +1127,12 @@ fn an_object_gets_a_look_and_loses_it_again() {
     assert!(look(&mut ui).unwrap().glow > 0.1);
     ui.key("ctrl+z").unwrap();
     assert_eq!(look(&mut ui), None);
+
+    // It is for all that is selected.
+    ui.key("ctrl+d").unwrap();
+    ui.key("ctrl+a").unwrap();
+    fill(&mut ui, &amount("Shine"), "60");
+    assert!([0, 1]
+        .iter()
+        .all(|at| object(&mut ui, *at).look.unwrap().shine == 0.6));
 }
