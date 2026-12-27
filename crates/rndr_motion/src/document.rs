@@ -8,10 +8,11 @@ use rndr_core::Color;
 use rndr_paint::{Canvas, Cap, Join, Path, Scene, Stroke};
 use serde::{Deserialize, Serialize};
 
-use crate::scene::{Cube, Face, FaceCanvas, Floor, Light, OrbitCamera, Scene3d};
+use crate::scene::{Cube, Face, FaceCanvas, Floor, Light, OrbitCamera, Scene3d, Shape};
 use crate::track::{Ease, Track};
 
-/// Width and height of a face's drawing, in its own units.
+/// Width and height of a face's drawing, in its own units. A face that goes all
+/// the way round a shape is wider, or pen strokes would come out stretched.
 pub const DRAWING_SIZE: f32 = 400.0;
 
 const VERSION: u32 = 1;
@@ -62,12 +63,15 @@ impl Default for Document {
 #[serde(transparent)]
 pub struct ObjectId(pub u64);
 
-/// A cube with a name, a place in time, and drawings on its faces.
+/// A shape with a name, a place in time, and drawings on its faces.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Object {
     id: ObjectId,
     /// What people call it.
     pub name: String,
+    /// What it looks like.
+    #[serde(default, skip_serializing_if = "is_cube")]
+    pub shape: Shape,
     /// Colour of the bare surface.
     #[serde(with = "color")]
     pub color: Color,
@@ -85,14 +89,50 @@ pub struct Object {
 impl Object {
     /// A unit cube sitting on the floor.
     pub fn cube(name: impl Into<String>, color: Color) -> Self {
+        Self::new(Shape::Cube, name, color)
+    }
+
+    /// A shape one unit in size, sitting on the floor. A plane is three wide,
+    /// and just above the floor so that the two don't flicker.
+    pub fn new(shape: Shape, name: impl Into<String>, color: Color) -> Self {
+        let (height, scale) = match shape {
+            Shape::Plane => (0.01, Vec3::new(3.0, 1.0, 3.0)),
+            Shape::Cube | Shape::Sphere | Shape::Cylinder => (0.5, Vec3::ONE),
+        };
         Self {
             id: ObjectId(0),
             name: name.into(),
+            shape,
             color,
-            position: Track::new(Vec3::Y * 0.5),
+            position: Track::new(Vec3::Y * height),
             rotation: Track::new(Vec3::ZERO),
-            scale: Track::new(Vec3::ONE),
+            scale: Track::new(scale),
             drawings: BTreeMap::new(),
+        }
+    }
+
+    /// Where a pen is on the drawing of `face`, from where
+    /// [`Scene3d::pick`] says it is on the face.
+    ///
+    /// `last` is the stroke's point before. Going over the line where the
+    /// edges of a drawing meet carries on past the edge, and shows on the other
+    /// side.
+    pub fn pen(&self, face: Face, uv: [f32; 2], last: Option<[f32; 2]>) -> [f32; 2] {
+        let [width, height] = drawing_size(self.shape, face);
+        let (mut x, y) = (uv[0] * width, uv[1] * height);
+        if let Some(last) = last.filter(|_| self.shape.wraps(face)) {
+            x += ((last[0] - x) / width).round() * width;
+        }
+        [x, y]
+    }
+
+    /// Record drawings again that were made without knowing the shape.
+    fn record(&mut self) {
+        for (face, drawing) in &mut self.drawings {
+            if self.shape.wraps(*face) {
+                let inks = Vec::from(std::mem::take(drawing));
+                *drawing = Drawing::new(inks, drawing_size(self.shape, *face));
+            }
         }
     }
 
@@ -126,9 +166,10 @@ impl Object {
         }
     }
 
-    /// The cube it is at `frame`.
+    /// The shape it is at `frame`.
     pub fn cube_at(&self, frame: f32) -> Cube {
         Cube {
+            shape: self.shape,
             position: self.position.at(frame),
             rotation: quat(self.rotation.at(frame)),
             scale: self.scale.at(frame),
@@ -152,6 +193,20 @@ impl Object {
         let mut inks = self.drawings.values().flat_map(Drawing::inks);
         inks.try_for_each(Ink::check)
     }
+}
+
+fn is_cube(shape: &Shape) -> bool {
+    *shape == Shape::Cube
+}
+
+fn drawing_size(shape: Shape, face: Face) -> [f32; 2] {
+    // How far round it is, for each unit of height.
+    let around = match shape {
+        Shape::Sphere if shape.wraps(face) => 2.0,
+        Shape::Cylinder if shape.wraps(face) => std::f32::consts::PI,
+        _ => 1.0,
+    };
+    [DRAWING_SIZE * around, DRAWING_SIZE]
 }
 
 /// What about an object can be animated.
@@ -206,13 +261,21 @@ impl Ink {
     }
 }
 
-/// Strokes on a face, [`DRAWING_SIZE`] units square.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+/// Strokes on a face, [`DRAWING_SIZE`] units square unless the face goes round
+/// its shape. [`Object::pen`] says where on it a point is.
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(from = "Vec<Ink>", into = "Vec<Ink>")]
 pub struct Drawing {
     inks: Arc<Vec<Ink>>,
     /// Recorded once for each change, so an unchanged drawing isn't repainted.
     recorded: Arc<Scene>,
+    size: [f32; 2],
+}
+
+impl Default for Drawing {
+    fn default() -> Self {
+        Self::from(Vec::new())
+    }
 }
 
 impl PartialEq for Drawing {
@@ -223,27 +286,7 @@ impl PartialEq for Drawing {
 
 impl From<Vec<Ink>> for Drawing {
     fn from(inks: Vec<Ink>) -> Self {
-        let mut canvas = Canvas::new();
-        for ink in &inks {
-            let Some(first) = ink.points.first() else {
-                continue;
-            };
-            let mut path = Path::builder();
-            path.move_to(*first);
-            // A tap is a dot, and a path of one point draws nothing.
-            path.line_to([first[0] + 0.01, first[1]]);
-            for point in &ink.points[1..] {
-                path.line_to(*point);
-            }
-            let stroke = Stroke::solid(ink.width)
-                .with_cap(Cap::Round)
-                .with_join(Join::Round);
-            canvas.stroke(path.build(), ink.color, stroke);
-        }
-        Self {
-            inks: Arc::new(inks),
-            recorded: Arc::new(canvas.into_scene()),
-        }
+        Self::new(inks, [DRAWING_SIZE; 2])
     }
 }
 
@@ -254,6 +297,36 @@ impl From<Drawing> for Vec<Ink> {
 }
 
 impl Drawing {
+    /// A drawing wider than it is high goes round its shape, so what is past one
+    /// edge shows at the other.
+    fn new(inks: Vec<Ink>, size: [f32; 2]) -> Self {
+        let mut canvas = Canvas::new();
+        for ink in &inks {
+            for shift in turns(ink, size) {
+                let place = |at: &[f32; 2]| [at[0] + shift, at[1]];
+                let Some(first) = ink.points.first().map(place) else {
+                    continue;
+                };
+                let mut path = Path::builder();
+                path.move_to(first);
+                // A tap is a dot, and a path of one point draws nothing.
+                path.line_to([first[0] + 0.01, first[1]]);
+                for point in &ink.points[1..] {
+                    path.line_to(place(point));
+                }
+                let stroke = Stroke::solid(ink.width)
+                    .with_cap(Cap::Round)
+                    .with_join(Join::Round);
+                canvas.stroke(path.build(), ink.color, stroke);
+            }
+        }
+        Self {
+            inks: Arc::new(inks),
+            recorded: Arc::new(canvas.into_scene()),
+            size,
+        }
+    }
+
     /// The strokes, oldest first.
     pub fn inks(&self) -> &[Ink] {
         &self.inks
@@ -262,10 +335,23 @@ impl Drawing {
     fn canvas(&self) -> FaceCanvas {
         FaceCanvas {
             scene: Arc::clone(&self.recorded),
-            size: [DRAWING_SIZE; 2],
+            size: self.size,
             scale: 2.0,
         }
     }
+}
+
+/// How far to move a stroke along, once for each time it shows on the drawing.
+fn turns(ink: &Ink, [width, height]: [f32; 2]) -> impl Iterator<Item = f32> {
+    let across = ink.points.iter().map(|p| p[0]);
+    let low = across.clone().fold(f32::INFINITY, f32::min) - ink.width;
+    let high = across.fold(f32::NEG_INFINITY, f32::max) + ink.width;
+    let range = if width > height {
+        (low / width).floor() as i32..=(high / width).floor() as i32
+    } else {
+        0..=0
+    };
+    range.map(move |turn| turn as f32 * -width)
 }
 
 /// One change to a [`Document`].
@@ -428,7 +514,7 @@ impl Document {
 
     /// Read [`Self::to_json`]. What it says is checked as edits are.
     pub fn from_json(text: &str) -> Result<Self, String> {
-        let document: Self = serde_json::from_str(text).map_err(|e| e.to_string())?;
+        let mut document: Self = serde_json::from_str(text).map_err(|e| e.to_string())?;
         if document.version != VERSION {
             return Err(format!("version {} is not supported", document.version));
         }
@@ -449,6 +535,7 @@ impl Document {
                 .check()
                 .map_err(|e| format!("{}: {e}", object.name))?;
         }
+        document.objects.iter_mut().for_each(Object::record);
         Ok(document)
     }
 
@@ -464,7 +551,9 @@ impl Document {
                 object.check()?;
                 let id = self.next_id();
                 self.next_id += 1;
-                self.objects.push(Object { id, ..object });
+                let mut object = Object { id, ..object };
+                object.record();
+                self.objects.push(object);
             }
             Edit::Remove(id) => {
                 self.find(id)?;
@@ -522,10 +611,11 @@ impl Document {
             Edit::Draw(id, face, ink) => {
                 let object = self.find(id)?;
                 ink.check()?;
+                let size = drawing_size(object.shape, face);
                 let drawing = object.drawings.entry(face).or_default();
                 let mut inks = Vec::from(std::mem::take(drawing));
                 inks.push(ink);
-                *drawing = inks.into();
+                *drawing = Drawing::new(inks, size);
             }
             Edit::Erase(id, face) => {
                 self.find(id)?.drawings.remove(&face);
@@ -643,5 +733,86 @@ pub(crate) mod color {
     pub fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Color, D::Error> {
         let [r, g, b, a] = <[f32; 4]>::deserialize(from)?;
         Ok(Color { r, g, b, a })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ink(points: Vec<[f32; 2]>) -> Ink {
+        Ink {
+            points,
+            color: Color::WHITE,
+            width: 9.0,
+        }
+    }
+
+    #[test]
+    fn shapes_are_kept_in_a_file_and_a_cube_is_written_as_before() {
+        let mut document = Document::default();
+        for shape in Shape::ALL {
+            let object = Object::new(shape, "Thing", Color::WHITE);
+            document.apply(Edit::Add(object)).unwrap();
+            let id = document.objects.last().unwrap().id;
+            let stroke = ink(vec![[10.0, 200.0], [-30.0, 210.0]]);
+            document.apply(Edit::Draw(id, Face::Front, stroke)).unwrap();
+        }
+        let text = document.to_json();
+        assert_eq!(text.matches("\"shape\"").count(), 3, "{text}");
+        assert!(text.contains("\"shape\": \"cylinder\""), "{text}");
+        let read = Document::from_json(&text).unwrap();
+        assert_eq!(read, document);
+        // Shown the same too, on both sides of where a drawing meets itself.
+        for (read, was) in read.objects.iter().zip(&document.objects) {
+            let [read, was] = [read, was].map(|o| &o.drawings[&Face::Front]);
+            assert_eq!(read.size, was.size);
+            assert_eq!(read.recorded.commands.len(), was.recorded.commands.len());
+        }
+        assert!(Document::from_json(&text.replace("cylinder", "torus")).is_err());
+    }
+
+    #[test]
+    fn a_file_from_before_shapes_opens_with_cubes() {
+        let old = r#"{
+            "version": 1, "fps": 30, "last_frame": 120, "size": [1920, 1080],
+            "light": {
+                "toward": [-0.6, 0.9, 0.6], "color": [1.0, 1.0, 1.0, 1.0],
+                "intensity": 0.8, "ambient": 0.25, "softness": 0.02
+            },
+            "objects": [{
+                "id": 1, "name": "Cube", "color": [1.0, 0.5, 0.0, 1.0],
+                "position": {"value": [0.0, 0.5, 0.0]},
+                "rotation": {"value": [0.0, 0.0, 0.0]},
+                "scale": {"value": [1.0, 1.0, 1.0]},
+                "drawings": {"top": [{
+                    "points": [[10.0, 20.0]], "color": [0.0, 0.0, 0.0, 1.0], "width": 9.0
+                }]}
+            }],
+            "next_id": 2
+        }"#;
+        let document = Document::from_json(old).unwrap();
+        assert_eq!(document.objects[0].shape, Shape::Cube);
+        let value = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap();
+        assert_eq!(value(&document.to_json()), value(old), "written as it was");
+    }
+
+    #[test]
+    fn a_stroke_carries_on_round_a_shape() {
+        let ball = Object::new(Shape::Sphere, "Ball", Color::WHITE);
+        let start = ball.pen(Face::Front, [0.98, 0.5], None);
+        assert_eq!(start, [784.0, 200.0]);
+        let over = ball.pen(Face::Front, [0.03, 0.5], Some(start));
+        assert!((over[0] - 824.0).abs() < 1e-3, "{over:?}");
+        let back = ball.pen(Face::Front, [0.99, 0.5], Some(over));
+        assert!((back[0] - 792.0).abs() < 1e-3, "{back:?}");
+        let turns = |points| turns(&ink(points), [800.0, 400.0]).collect::<Vec<_>>();
+        assert_eq!(turns(vec![start, over]), [0.0, -800.0]);
+        assert_eq!(turns(vec![[400.0, 0.0]]), [0.0]);
+        assert_eq!(turns(vec![[2.0, 0.0]]), [800.0, 0.0], "its edge shows");
+
+        let cube = Object::cube("Cube", Color::WHITE);
+        let far = cube.pen(Face::Front, [0.03, 0.5], Some([390.0, 200.0]));
+        assert_eq!(far, [12.0, 200.0]);
     }
 }

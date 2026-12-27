@@ -15,7 +15,7 @@ const PITCH_LIMIT: f32 = 1.55;
 const NEAR: f32 = 0.05;
 const FAR: f32 = 200.0;
 
-/// A camera, one light, and cubes. Right-handed, Y up, with the floor at
+/// A camera, one light, and solid shapes. Right-handed, Y up, with the floor at
 /// `y = 0`.
 #[derive(Clone, Debug, Default)]
 pub struct Scene3d {
@@ -23,9 +23,9 @@ pub struct Scene3d {
     pub camera: OrbitCamera,
     /// The key light.
     pub light: Light,
-    /// Every cube, in no particular order.
+    /// Every shape, in no particular order.
     pub cubes: Vec<Cube>,
-    /// What the cubes stand on and cast shadows on.
+    /// What the shapes stand on and cast shadows on.
     pub floor: Floor,
 }
 
@@ -42,7 +42,7 @@ pub enum Floor {
 }
 
 impl Scene3d {
-    /// The nearest cube under `point`.
+    /// The nearest shape under `point`.
     ///
     /// `point` runs from `[0, 0]` at the viewport's top left to `[1, 1]` at
     /// its bottom right. `aspect` is its width over its height.
@@ -64,7 +64,7 @@ impl Scene3d {
     }
 }
 
-/// Where a ray met a cube.
+/// Where a ray met a shape.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Hit {
     /// Index in [`Scene3d::cubes`].
@@ -207,9 +207,40 @@ impl Default for Light {
     }
 }
 
-/// A box, one unit on each side before [`Self::scale`].
+/// What a [`Cube`] looks like. Each fits a box one unit on each side.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Shape {
+    /// The whole box. It has all six faces.
+    #[default]
+    Cube,
+    /// [`Face::Front`] goes all the way round it, with its middle at +Z and
+    /// its top and bottom edges drawn together at the poles.
+    Sphere,
+    /// Standing on Y. [`Face::Front`] goes all the way round its side, with
+    /// its middle at +Z. The ends are the round part of [`Face::Top`] and
+    /// [`Face::Bottom`].
+    Cylinder,
+    /// Flat at `y = 0`, with no thickness. [`Face::Top`] is all of it, and
+    /// shows through from below.
+    Plane,
+}
+
+impl Shape {
+    /// Every shape.
+    pub const ALL: [Self; 4] = [Self::Cube, Self::Sphere, Self::Cylinder, Self::Plane];
+
+    /// Whether `face` goes all the way round, so its left and right edges meet.
+    pub fn wraps(self, face: Face) -> bool {
+        matches!(self, Self::Sphere | Self::Cylinder) && face == Face::Front
+    }
+}
+
+/// A solid shape. It is a box unless [`Self::shape`] says otherwise.
 #[derive(Clone, Debug)]
 pub struct Cube {
+    /// What it looks like.
+    pub shape: Shape,
     /// Its centre.
     pub position: Vec3,
     /// Turn about its centre.
@@ -225,6 +256,7 @@ pub struct Cube {
 impl Default for Cube {
     fn default() -> Self {
         Self {
+            shape: Shape::Cube,
             position: Vec3::ZERO,
             rotation: Quat::IDENTITY,
             scale: Vec3::ONE,
@@ -240,7 +272,7 @@ impl Cube {
         Mat4::from_scale_rotation_translation(self.scale, self.rotation, self.position)
     }
 
-    /// Enter the cube's own space and find the nearest slab the ray enters by.
+    /// Where a ray meets its outside, found in its own space.
     fn hit(&self, origin: Vec3, direction: Vec3) -> Option<(Face, [f32; 2], f32)> {
         if self.scale.min_element() <= 0.0 {
             return None;
@@ -249,27 +281,93 @@ impl Cube {
         // Not normalized, so distances along it are still world distances.
         let start = inverse.transform_point3(origin);
         let step = inverse.transform_vector3(direction);
-        let (face, distance) = Face::ALL
-            .into_iter()
-            .filter_map(|face| {
-                let [right, up, normal] = face.axes();
-                let toward = step.dot(normal);
-                if toward >= 0.0 {
-                    return None;
-                }
-                let distance = (0.5 - start.dot(normal)) / toward;
+        let (face, distance) = match self.shape {
+            Shape::Cube => box_hit(start, step)?,
+            Shape::Sphere => (Face::Front, round_hit(start, step)?),
+            Shape::Cylinder => {
+                let flat = Vec3::new(1.0, 0.0, 1.0);
+                let side = round_hit(start * flat, step * flat)
+                    .filter(|distance| (start.y + step.y * distance).abs() <= 0.5);
+                let end = if step.y < 0.0 {
+                    Face::Top
+                } else {
+                    Face::Bottom
+                };
+                let y = if step.y < 0.0 { 0.5 } else { -0.5 };
+                let cap = level_hit(start, step, y)
+                    .filter(|distance| ((start + step * distance) * flat).length() <= 0.5);
+                // The ray is outside until it enters, so only one can be met.
+                side.map(|distance| (Face::Front, distance))
+                    .or(cap.map(|distance| (end, distance)))?
+            }
+            Shape::Plane => {
+                let distance = level_hit(start, step, 0.0)?;
                 let at = start + step * distance;
-                let inside = at.dot(right).abs() <= 0.5 && at.dot(up).abs() <= 0.5;
-                (distance > 0.0 && inside).then_some((face, distance))
-            })
-            .min_by(|a, b| a.1.total_cmp(&b.1))?;
+                (at.x.abs().max(at.z.abs()) <= 0.5).then_some((Face::Top, distance))?
+            }
+        };
         let at = start + step * distance;
-        let [right, up, _] = face.axes();
-        Some((face, [0.5 + at.dot(right), 0.5 - at.dot(up)], distance))
+        Some((face, self.shape.uv(face, at), distance))
     }
 }
 
-/// A side of a [`Cube`], named as seen from +Z before it is turned.
+/// The side of the box a ray enters by.
+fn box_hit(start: Vec3, step: Vec3) -> Option<(Face, f32)> {
+    Face::ALL
+        .into_iter()
+        .filter_map(|face| {
+            let [right, up, normal] = face.axes();
+            let toward = step.dot(normal);
+            if toward >= 0.0 {
+                return None;
+            }
+            let distance = (0.5 - start.dot(normal)) / toward;
+            let at = start + step * distance;
+            let inside = at.dot(right).abs() <= 0.5 && at.dot(up).abs() <= 0.5;
+            (distance > 0.0 && inside).then_some((face, distance))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+}
+
+/// Where a ray enters the ball about the origin that is one unit across.
+fn round_hit(start: Vec3, step: Vec3) -> Option<f32> {
+    let speed = step.length_squared();
+    if speed <= 0.0 {
+        return None;
+    }
+    // From the point nearest the middle, since squares of far starts would
+    // lose too many digits.
+    let nearest = -start.dot(step) / speed;
+    let room = 0.25 - (start + step * nearest).length_squared();
+    let distance = nearest - (room.max(0.0) / speed).sqrt();
+    (room >= 0.0 && distance > 0.0).then_some(distance)
+}
+
+/// Where a ray comes to a height.
+fn level_hit(start: Vec3, step: Vec3, y: f32) -> Option<f32> {
+    let distance = (y - start.y) / step.y;
+    (distance.is_finite() && distance > 0.0).then_some(distance)
+}
+
+impl Shape {
+    /// The place on `face` of a point on the surface, in the shape's own space.
+    /// The viewport's shader puts canvases where this says.
+    fn uv(self, face: Face, at: Vec3) -> [f32; 2] {
+        if self.wraps(face) {
+            let around = 0.5 + at.x.atan2(at.z) / std::f32::consts::TAU;
+            let down = match self {
+                Self::Sphere => (at.y * 2.0).clamp(-1.0, 1.0).acos() / std::f32::consts::PI,
+                _ => 0.5 - at.y,
+            };
+            return [around, down];
+        }
+        let [right, up, _] = face.axes();
+        [0.5 + at.dot(right), 0.5 - at.dot(up)]
+    }
+}
+
+/// A side of a [`Cube`], named as seen from +Z before it is turned. A
+/// [`Shape`] says which it has, and where.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Face {
@@ -424,5 +522,108 @@ mod tests {
             }
         }
         assert!(light.at_angles([90.0, 0.0]).toward.x > 0.99);
+    }
+
+    /// A point on a face, in the shape's own space.
+    fn spot(shape: Shape, face: Face, [u, v]: [f32; 2]) -> Vec3 {
+        let [right, up, out] = face.axes();
+        let flat = right * (u - 0.5) + up * (0.5 - v);
+        let (sin, cos) = ((u - 0.5) * std::f32::consts::TAU).sin_cos();
+        match (shape, face) {
+            (Shape::Sphere, _) => {
+                let (r, y) = (v * std::f32::consts::PI).sin_cos();
+                Vec3::new(sin * r, y, cos * r) * 0.5
+            }
+            (Shape::Cylinder, Face::Front) => Vec3::new(sin * 0.5, 0.5 - v, cos * 0.5),
+            (Shape::Plane, _) => flat,
+            _ => flat + out * 0.5,
+        }
+    }
+
+    /// Whether a point is inside, grown or shrunk a little.
+    fn holds(shape: Shape, at: Vec3, grown: f32) -> bool {
+        let half = 0.5 + grown;
+        let boxed = at.abs().max_element() <= half;
+        match shape {
+            Shape::Cube => boxed,
+            Shape::Sphere => at.length() <= half,
+            Shape::Cylinder => at.y.abs() <= half && at.x.hypot(at.z) <= half,
+            Shape::Plane => boxed && at.y.abs() <= grown.max(0.0),
+        }
+    }
+
+    #[test]
+    fn every_shape_is_hit_where_it_is_and_not_where_its_box_is() {
+        let aspect = 1.4;
+        for shape in [Shape::Sphere, Shape::Cylinder, Shape::Plane] {
+            let cube = Cube {
+                shape,
+                position: Vec3::new(0.2, -0.1, 0.3),
+                rotation: Quat::from_euler(glam::EulerRot::YXZ, 0.5, 0.6, -0.4),
+                scale: Vec3::new(1.8, 0.7, 1.1),
+                ..Cube::default()
+            };
+            let (model, into) = (cube.model(), cube.model().inverse());
+            let mut scene = Scene3d::default();
+            scene.camera.target = cube.position;
+            scene.cubes.push(cube);
+            let mut faces = std::collections::BTreeSet::new();
+            let (mut hits, mut misses) = (0, 0);
+            for turn in 0..10 {
+                scene.camera.yaw = turn as f32 * 0.65;
+                scene.camera.pitch = (turn as f32 - 4.5) * 0.3;
+                for i in 0..400 {
+                    let point = [
+                        0.25 + (i % 20) as f32 * 0.025,
+                        0.25 + (i / 20) as f32 * 0.025,
+                    ];
+                    let (eye, along) = scene.camera.ray(point, aspect);
+                    let on_ray = |d: f32| into.transform_point3(eye + along * d);
+                    if let Some(hit) = scene.pick(point, aspect) {
+                        hits += 1;
+                        faces.insert(hit.face);
+                        let at = spot(shape, hit.face, hit.uv);
+                        assert!(
+                            at.distance(on_ray(hit.distance)) < 2e-3,
+                            "{shape:?} {hit:?}"
+                        );
+                        let clip = scene.camera.view_projection(aspect) * model * at.extend(1.0);
+                        assert!((clip.x / clip.w * 0.5 + 0.5 - point[0]).abs() < 2e-3);
+                        assert!((0.5 - clip.y / clip.w * 0.5 - point[1]).abs() < 2e-3);
+                        // Nothing of it is nearer.
+                        assert!(!holds(shape, on_ray(hit.distance - 0.02), -1e-3));
+                    } else if shape == Shape::Plane {
+                        let at = on_ray(-on_ray(0.0).y / (on_ray(1.0).y - on_ray(0.0).y));
+                        misses += 1;
+                        assert!(!holds(shape, at.with_y(0.0), -1e-3), "{at}");
+                    } else {
+                        misses += 1;
+                        let inside = (0..800).any(|d| holds(shape, on_ray(d as f32 * 0.01), -2e-3));
+                        assert!(!inside, "{shape:?} {point:?}");
+                    }
+                }
+            }
+            assert!(hits > 300 && misses > 300, "{shape:?} {hits} {misses}");
+            let want: &[Face] = match shape {
+                Shape::Cylinder => &[Face::Front, Face::Top, Face::Bottom],
+                Shape::Plane => &[Face::Top],
+                _ => &[Face::Front],
+            };
+            assert_eq!(faces.into_iter().collect::<Vec<_>>(), want, "{shape:?}");
+        }
+    }
+
+    #[test]
+    fn a_shape_squashed_almost_flat_is_still_hit() {
+        for shape in Shape::ALL {
+            let mut scene = Scene3d::default();
+            scene.cubes.push(Cube {
+                shape,
+                scale: Vec3::new(1.0, 0.001, 1.0),
+                ..Cube::default()
+            });
+            let hit = scene.pick([0.5, 0.5], 1.0).expect("it is in the middle");
+            assert!((hit.distance - 4.0).abs() < 0.01, "{shape:?} {hit:?}");
+        }
     }
 }

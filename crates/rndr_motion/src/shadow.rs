@@ -2,7 +2,7 @@
 
 use glam::{Mat4, Vec3, Vec4};
 
-use crate::scene::Scene3d;
+use crate::scene::{Scene3d, Shape};
 
 /// The scene seen from the light, for a square shadow map.
 #[derive(Clone, Copy, Debug)]
@@ -24,7 +24,7 @@ pub(crate) struct ShadowView {
 const LEAST: u32 = 64;
 
 impl Scene3d {
-    /// Fitted around the cubes, since nothing outside them can cast. `None`
+    /// Fitted around the shapes, since nothing outside them can cast. `None`
     /// when nothing does. The map has at most `most` texels to a side.
     pub(crate) fn shadow_view(&self, most: u32) -> Option<ShadowView> {
         let toward = self.light.toward.try_normalize()?;
@@ -45,7 +45,8 @@ impl Scene3d {
             let model = to_light * cube.model();
             for corner in 0..8 {
                 let side = |bit: u32| if corner >> bit & 1 == 1 { 0.5 } else { -0.5 };
-                let at = model.transform_point3(Vec3::new(side(0), side(1), side(2)));
+                let thick = f32::from(u8::from(cube.shape != Shape::Plane));
+                let at = model.transform_point3(Vec3::new(side(0), side(1) * thick, side(2)));
                 low = low.min(at);
                 high = high.max(at);
             }

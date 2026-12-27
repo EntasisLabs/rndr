@@ -3,8 +3,10 @@
 use std::sync::Arc;
 
 use rndr_core::{App, Color, EffectSlot, Layout, Rect, Size, Viewport as WindowArea};
-use rndr_motion::glam::Vec3;
-use rndr_motion::{Cube, Face, FaceCanvas, Floor, Light, Scene3d, SharedScene, Viewport};
+use rndr_motion::glam::{EulerRot, Quat, Vec3};
+use rndr_motion::{
+    Cube, Face, FaceCanvas, Floor, Hit, Light, Scene3d, Shape, SharedScene, Viewport,
+};
 use rndr_paint::{Canvas, FillRule, Path};
 use rndr_render::{Exporter, GpuEffects, RgbaImage};
 
@@ -292,4 +294,206 @@ fn light_brightens_the_side_it_comes_from() {
     let lit = center(Vec3::new(0.3, 0.3, 1.0));
     let unlit = center(Vec3::NEG_Z);
     assert!(lit > unlit + 60, "lit {lit}, unlit {unlit}");
+}
+
+/// What is under the middle of a pixel, when it is under all of the pixel.
+fn picked(scene: &Scene3d, x: u32, y: u32) -> Result<Option<Hit>, ()> {
+    // The middle first, then all around.
+    let hits = [4, 0, 1, 2, 3, 5, 6, 7, 8].map(|i| {
+        let [dx, dy] = [i % 3, i / 3].map(|v| v as f32 * 1.2 - 0.7);
+        let point = [(x as f32 + dx) / SIZE as f32, (y as f32 + dy) / SIZE as f32];
+        scene.pick(point, 1.0)
+    });
+    let same = |h: &Option<Hit>| h.map(|h| (h.cube, h.face)) == hits[0].map(|h| (h.cube, h.face));
+    hits.iter().all(same).then_some(hits[0]).ok_or(())
+}
+
+fn squashed(shape: Shape) -> Cube {
+    Cube {
+        shape,
+        rotation: Quat::from_euler(EulerRot::YXZ, 0.4, 0.7, -0.5),
+        scale: Vec3::new(1.7, 0.8, 1.1),
+        ..Cube::default()
+    }
+}
+
+#[test]
+fn a_click_lands_on_what_is_drawn_there() {
+    let mut stage = Stage::new();
+    for shape in Shape::ALL {
+        let mut seen = [0; 3];
+        for yaw in [0.3, 2.4, 4.0] {
+            let mut cube = squashed(shape);
+            for face in Face::ALL {
+                cube.canvases.insert(face, canvas());
+            }
+            let scene = {
+                let mut scene = stage.scene.lock().unwrap();
+                scene.cubes = vec![cube];
+                scene.camera.yaw = yaw;
+                scene.camera.pitch = 0.5 - yaw * 0.3;
+                scene.clone()
+            };
+            let image = stage.draw();
+            for y in 0..SIZE {
+                for x in 0..SIZE {
+                    let Ok(hit) = picked(&scene, x, y) else {
+                        continue;
+                    };
+                    let Some(hit) = hit else {
+                        assert_eq!(alpha(&image, x, y), 0, "{shape:?} {x} {y}");
+                        continue;
+                    };
+                    assert_eq!(alpha(&image, x, y), 255, "{shape:?} {x} {y}");
+                    // Colours mix where they meet, and at the back of a round
+                    // shape the last meets the first. All do at a pole.
+                    let [u, v] = hit.uv;
+                    let edge = (u - 0.5).abs().min(u).min(1.0 - u);
+                    let shown = channel(&image, x, y);
+                    let want = match (u < 0.5, v < 0.75) {
+                        (_, false) => 2,
+                        (true, true) => 0,
+                        (false, true) => 1,
+                    };
+                    let clear = want == 2 || (edge > 0.08 && v > 0.1);
+                    if (v - 0.75).abs() > 0.06 && clear {
+                        seen[want] += 1;
+                        assert_eq!(shown, Some(want), "{shape:?} {hit:?}");
+                    }
+                }
+            }
+        }
+        assert!(seen.iter().all(|n| *n > 300), "{shape:?} {seen:?}");
+    }
+}
+
+/// The way a point on a shape faces, toward the viewer if it has two sides.
+fn normal(cube: &Cube, hit: Hit, at: Vec3, eye: Vec3) -> Vec3 {
+    let own = cube.model().inverse().transform_point3(at);
+    let facing = match (cube.shape, hit.face) {
+        (Shape::Sphere, _) => own,
+        (Shape::Cylinder, Face::Front) => Vec3::new(own.x, 0.0, own.z),
+        (_, Face::Front) => Vec3::Z,
+        (_, Face::Back) => Vec3::NEG_Z,
+        (_, Face::Right) => Vec3::X,
+        (_, Face::Left) => Vec3::NEG_X,
+        (_, Face::Top) => Vec3::Y,
+        (_, Face::Bottom) => Vec3::NEG_Y,
+    };
+    let n = (cube.rotation * (facing / cube.scale)).normalize();
+    if cube.shape == Shape::Plane && n.dot(eye - at) < 0.0 {
+        return -n;
+    }
+    n
+}
+
+#[test]
+fn nothing_shades_itself_and_round_shapes_are_smooth() {
+    let mut stage = Stage::new();
+    for shape in Shape::ALL {
+        for (yaw, pitch) in [(0.5, 0.6), (3.5, -0.7)] {
+            // High, skimming, and from below.
+            for toward in [
+                Vec3::new(-0.6, 0.9, 0.6),
+                Vec3::new(-1.0, 0.15, 0.1),
+                Vec3::new(0.3, -0.8, -0.4),
+            ] {
+                for softness in [0.0, 0.02, 0.3] {
+                    let scene = {
+                        let mut scene = stage.scene.lock().unwrap();
+                        scene.cubes = vec![squashed(shape)];
+                        scene.camera.yaw = yaw;
+                        scene.camera.pitch = pitch;
+                        scene.light = Light {
+                            toward,
+                            softness,
+                            ambient: 0.1,
+                            intensity: 0.6,
+                            ..Light::default()
+                        };
+                        scene.clone()
+                    };
+                    let image = stage.draw();
+                    let (light, eye) = (toward.normalize(), scene.camera.eye());
+                    for y in 0..SIZE {
+                        for x in 0..SIZE {
+                            let Ok(Some(hit)) = picked(&scene, x, y) else {
+                                continue;
+                            };
+                            let middle = [x, y].map(|v| (v as f32 + 0.5) / SIZE as f32);
+                            let at = eye + scene.camera.ray(middle, 1.0).1 * hit.distance;
+                            let n = normal(&scene.cubes[0], hit, at, eye);
+                            let direct = 0.6 * n.dot(light).max(0.0);
+                            let half = (light + (eye - at).normalize()).normalize();
+                            // Highlights are for the eye to judge.
+                            if direct > 0.0 && n.dot(half) > 0.9 {
+                                continue;
+                            }
+                            let linear = 0.1 * (0.8 + 0.2 * n.y) + direct;
+                            let want = 255.0 * (1.055 * linear.powf(1.0 / 2.4) - 0.055);
+                            let got = f32::from(brightness(&image, x, y));
+                            assert!(
+                                (got - want).abs() < 6.0,
+                                "{shape:?} {softness} {toward} at {x}, {y}: {got} {want}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn every_shape_casts_its_own_shadow_on_a_plane() {
+    let mut stage = Stage::new();
+    for shape in Shape::ALL {
+        for softness in [0.0, 0.02, 0.3] {
+            let scene = {
+                let mut scene = stage.scene.lock().unwrap();
+                scene.cubes = vec![
+                    Cube {
+                        shape: Shape::Plane,
+                        scale: Vec3::new(6.0, 1.0, 6.0),
+                        ..Cube::default()
+                    },
+                    Cube {
+                        shape,
+                        position: Vec3::Y * 0.5,
+                        ..Cube::default()
+                    },
+                ];
+                scene.camera.pitch = 0.9;
+                scene.camera.distance = 5.0;
+                scene.light = Light {
+                    toward: Vec3::new(-1.0, 1.0, 0.0),
+                    softness,
+                    ..Light::default()
+                };
+                scene.clone()
+            };
+            let image = stage.draw();
+            let view = rndr_motion::View {
+                camera: scene.camera,
+                size: [SIZE as f32; 2],
+            };
+            let at = |x, z| {
+                let [x, y] = view.project(Vec3::new(x, 0.0, z)).unwrap();
+                i32::from(brightness(&image, x as u32, y as u32))
+            };
+            // The light falls at 45 degrees, so the middle of the shadow is as
+            // far along as the shape is high.
+            let (shade, open) = (at(0.7, 0.0), at(-1.5, 0.0));
+            assert!(shade + 50 < open, "{shape:?} {softness}: {shade} {open}");
+            for (x, z) in [(-1.0, 0.0), (0.7, 1.0), (0.7, -1.2), (2.2, 0.0)] {
+                assert!((at(x, z) - open).abs() <= 3, "{shape:?} {softness} {x} {z}");
+            }
+            // Past the corners of the shape's box, but not past the ball.
+            if softness < 0.1 {
+                let corner = at(0.95, 0.42);
+                let round = shape == Shape::Sphere;
+                assert_eq!(corner + 50 < open, !round, "{shape:?} {corner}");
+            }
+        }
+    }
 }
