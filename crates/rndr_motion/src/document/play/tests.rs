@@ -389,6 +389,11 @@ fn only_what_is_solid_is_in_the_way() {
         assert_eq!(text.contains("\"role\""), role != Role::Solid);
         assert!(Document::from_json(&text).unwrap() == *project.document());
 
+        if role == Role::Enemy {
+            // It doesn't stay where it is.
+            project.edit(Edit::SetRole(id, Role::Solid)).unwrap();
+            continue;
+        }
         let mut play = play(&project);
         let mut touched = false;
         for _ in 0..240 {

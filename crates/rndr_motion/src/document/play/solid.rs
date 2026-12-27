@@ -49,6 +49,36 @@ impl Solid {
         }
     }
 
+    /// How far a ray goes until it meets the outside, when that is before `far`.
+    /// `way` is one unit long.
+    pub fn meets(&self, from: Vec3, way: Vec3, far: f32) -> Option<f32> {
+        let off = self.at - from;
+        let along = off.dot(way).clamp(0.0, far);
+        let round = self.half.length();
+        // Most things are nowhere near.
+        if off.distance_squared(way * along) > round * round {
+            return None;
+        }
+        let flat = self.shape == Shape::Plane;
+        let cube = Cube {
+            shape: self.shape,
+            position: self.at,
+            rotation: self.turn,
+            scale: self.half * 2.0 + if flat { Vec3::Y } else { Vec3::ZERO },
+            ..Cube::default()
+        };
+        let (_, _, met) = cube.hit(from, way)?;
+        (met < far).then_some(met)
+    }
+
+    /// Where something at `at` is once this, which it stands on, is as `now`. Also
+    /// how far that has turned about the Y axis.
+    pub fn carries(&self, now: &Self, at: Vec3) -> (Vec3, f32) {
+        let turn = now.turn * self.turn.inverse();
+        let ahead = turn * Vec3::Z;
+        (now.at + turn * (at - self.at), ahead.x.atan2(ahead.z))
+    }
+
     /// How far its box goes from its middle along each axis of the scene.
     pub fn reach(&self) -> Vec3 {
         let sides = [Vec3::X, Vec3::Y, Vec3::Z];
@@ -101,7 +131,7 @@ impl Solid {
     }
 }
 
-/// The shape of everything in `stage` that isn't a part of the player.
+/// The shape of everything in `stage` that isn't a part of someone who walks.
 pub fn everything<'a>(
     stage: &'a Document,
     own: &'a HashSet<ObjectId>,

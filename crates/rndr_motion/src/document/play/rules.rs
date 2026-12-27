@@ -14,10 +14,12 @@ const SAFE: f32 = 2.0;
 const OPENING: f32 = 0.8;
 /// Seconds between showing and not showing who can't be hurt. More than three
 /// flashes a second can harm people.
-const BLINK: f32 = 0.18;
+pub const BLINK: f32 = 0.18;
 /// How fast it is thrown back and up by what hurts, in heights a second.
 const BACK: f32 = 2.2;
 const UP: f32 = 1.9;
+/// Seconds from beating the last enemy to having won by that. It is worth seeing.
+const SAVOUR: f32 = 1.4;
 /// Seconds in the air that are a fall, and not a step down.
 const FALL: f32 = 0.12;
 
@@ -27,18 +29,19 @@ pub enum Phase {
     /// It does.
     #[default]
     Playing,
-    /// The goal was reached, or, without one, the last coin was taken.
+    /// The goal was reached. Without one, the last coin was taken, and without coins
+    /// the last enemy was beaten.
     Won,
     /// No lives are left.
     Lost,
 }
 
 /// Something that happened in a [`Play::step`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PlayEvent {
     /// A coin was taken.
     Coin,
-    /// A danger was touched, which cost a life.
+    /// A danger was touched, or an enemy hit the player, which cost a life.
     Hurt,
     /// A checkpoint was reached that wasn't the last one already.
     Checkpoint,
@@ -69,13 +72,17 @@ pub struct Score {
     pub coins: u32,
     /// How many there were at the start.
     pub all_coins: u32,
-    /// Lives that are left. A scene without dangers has none to lose.
+    /// How many enemies were beaten.
+    pub beaten: u32,
+    /// How many there were at the start.
+    pub all_enemies: u32,
+    /// Lives that are left. A scene without dangers and enemies has none to lose.
     pub lives: Option<u32>,
     /// Whether it is won or lost.
     pub phase: Phase,
     /// How long it took until now, or until it ended.
     pub seconds: f32,
-    /// Whether there is anything to take, avoid or reach. If not, the scene is
+    /// Whether there is anything to take, beat, avoid or reach. If not, the scene is
     /// only for walking around in.
     pub is_game: bool,
 }
@@ -123,12 +130,15 @@ pub(super) struct Rules {
     health: Health,
     /// Seconds in the air.
     air: f32,
+    /// Seconds until it is won.
+    wins: Option<f32>,
 }
 
 impl Rules {
     pub fn new(
         start: (Document, Option<ObjectId>, f32),
         own: &HashSet<ObjectId>,
+        enemies: usize,
         feet: Vec3,
         facing: f32,
     ) -> Self {
@@ -140,10 +150,11 @@ impl Rules {
             such.map(|id| whole(stage, id, role)).collect()
         };
         let coins = all(Role::Coin);
-        let dangers = !all(Role::Danger).is_empty();
+        let dangers = enemies > 0 || !all(Role::Danger).is_empty();
         let has_goal = !all(Role::Goal).is_empty();
         let score = Score {
             all_coins: coins.len() as u32,
+            all_enemies: enemies as u32,
             lives: dangers.then_some(LIVES),
             is_game: dangers || !coins.is_empty() || has_goal,
             ..Score::default()
@@ -166,6 +177,7 @@ impl Rules {
             },
             health: Health::Well,
             air: 0.0,
+            wins: None,
             start,
         }
     }
@@ -183,20 +195,25 @@ impl Rules {
     }
 
     /// Whether a danger would hurt now.
-    fn can_be_hurt(&self) -> bool {
-        self.health == Health::Well && self.score.phase == Phase::Playing
+    pub fn can_be_hurt(&self) -> bool {
+        self.health == Health::Well && !self.is_over()
+    }
+
+    /// Whether it is won or lost, or will be in a moment.
+    pub fn is_over(&self) -> bool {
+        self.score.phase != Phase::Playing || self.wins.is_some()
     }
 }
 
 /// Whether the player can touch it. The body of a character is found by its first
 /// bone.
-fn is_body(stage: &Document, id: ObjectId) -> bool {
+pub fn is_body(stage: &Document, id: ObjectId) -> bool {
     let bone = stage.object(id).is_none_or(|o| o.shape == Shape::Bone);
     !bone || stage.characters.iter().any(|c| c.bones[0] == id)
 }
 
 /// All that is one coin or one door with `id` is attached to this.
-fn whole(stage: &Document, id: ObjectId, role: Role) -> ObjectId {
+pub fn whole(stage: &Document, id: ObjectId, role: Role) -> ObjectId {
     // A bone can't go without the rest of its character.
     let free = |o: &&Object| o.shape != Shape::Bone || is_body(stage, o.id);
     let own = stage.chain(Some(id)).filter(|o| o.role == role);
@@ -288,6 +305,13 @@ impl Play {
         if self.rules.score.phase != Phase::Playing {
             return;
         }
+        if let Some(left) = &mut self.rules.wins {
+            *left -= passed;
+            if *left <= 0.0 {
+                self.win();
+            }
+            return;
+        }
         self.rules.score.seconds += passed;
         match &mut self.rules.health {
             Health::Hurt(left) => {
@@ -339,14 +363,16 @@ impl Play {
         if self.rules.can_be_hurt() {
             let hurts = self.touching.iter().find(|id| self.is(**id, Role::Danger));
             let danger = others.iter().find(|o| Some(&o.id) == hurts);
-            if let Some(danger) = danger.copied() {
-                self.hurt(danger);
+            if let Some(danger) = danger {
+                let ends = [self.wide, self.tall - self.wide].map(|up| self.feet.y + up);
+                let out = danger.away_from(self.feet, ends, self.wide);
+                self.hurt(out.unwrap_or_default());
             }
         }
     }
 
     /// Out of the picture, the shadows and the way, with all that is attached.
-    fn take_away(&mut self, id: ObjectId) {
+    pub(super) fn take_away(&mut self, id: ObjectId) {
         // It fails only for what isn't there, or for a bone of someone else.
         let _ = self.stage.apply(Edit::Remove(id));
     }
@@ -385,11 +411,21 @@ impl Play {
         };
     }
 
-    fn hurt(&mut self, by: Solid) {
-        let ends = [self.wide, self.tall - self.wide].map(|up| self.feet.y + up);
-        let out = by.away_from(self.feet, ends, self.wide);
+    /// An enemy at `at` was hit for the last time.
+    pub(super) fn beaten(&mut self, at: Vec3) {
+        self.tell(PlayEvent::Beaten, at);
+        let rules = &mut self.rules;
+        rules.score.beaten += 1;
+        let is_last = rules.score.beaten == rules.score.all_enemies;
+        if is_last && !rules.has_goal && rules.score.all_coins == 0 && !rules.is_over() {
+            rules.wins = Some(SAVOUR);
+        }
+    }
+
+    /// Throw the player `out`, or back when that is no way at all.
+    pub(super) fn hurt(&mut self, out: Vec3) {
         let back = Quat::from_rotation_y(self.facing) * Vec3::NEG_Z;
-        let out = out.unwrap_or_default().with_y(0.0).try_normalize();
+        let out = out.with_y(0.0).try_normalize();
         self.speed = (out.unwrap_or(back) * BACK).with_y(UP) * self.tall;
         self.ground = None;
         self.rules.health = Health::Hurt(DOWN);
@@ -488,13 +524,18 @@ impl Play {
     }
 
     /// Leave the player out of the picture for a moment, when it blinks.
+    /// The same goes for enemies that are about to be gone.
     pub(super) fn blink(&self, scene: &mut Scene3d) {
-        if self.is_shown() {
+        let mut hidden: HashSet<ObjectId> = self.enemies.hidden().collect();
+        if !self.is_shown() {
+            hidden.extend(&self.own);
+        }
+        if hidden.is_empty() {
             return;
         }
         let mut own = Vec::new();
         for (at, object) in self.stage.objects.iter().enumerate() {
-            if self.own.contains(&object.id) {
+            if hidden.contains(&object.id) {
                 // A bone itself is never seen.
                 scene.cubes[at].shape = Shape::Bone;
                 own.push(at);

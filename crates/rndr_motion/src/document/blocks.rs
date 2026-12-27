@@ -49,7 +49,7 @@ pub(super) struct Limb {
 }
 
 impl Limb {
-    fn to(self, other: Self, along: f32) -> Self {
+    pub fn to(self, other: Self, along: f32) -> Self {
         Self {
             at: self.at.lerp(other.at, along),
             turn: self.turn.slerp(other.turn, along),

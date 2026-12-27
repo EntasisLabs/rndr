@@ -43,6 +43,9 @@ const FAR_FLOOR: f32 = 5000.0;
 /// How many flat sides a shape has that is round, but wider one way than another.
 const SIDES_AROUND: usize = 20;
 
+/// Which of the walkers the player is.
+pub const PLAYER: usize = 0;
+
 /// Everything loose in a scene, and what stops it. There is none without anything
 /// loose, since it would cost time for nothing.
 pub struct Bodies {
@@ -52,15 +55,22 @@ pub struct Bodies {
     goes: HashMap<ObjectId, usize>,
     /// What isn't loose.
     firm: BTreeMap<ObjectId, Firm>,
-    player: RigidBodyHandle,
+    /// The player, and then the enemies.
+    walkers: Vec<Walker>,
     /// The shapes of everything loose now.
     solids: Vec<Solid>,
-    /// How much the player weighs against what it pushes.
-    weight: f32,
+    /// How tall the player is.
     tall: f32,
-    /// The limbs of a player that is limp.
-    limp: Vec<limp::Part>,
-    strays: Vec<limp::Stray>,
+}
+
+/// Someone who walks by themselves, and only stops things, until they go limp.
+struct Walker {
+    /// What stops things.
+    body: RigidBodyHandle,
+    tall: f32,
+    /// How much it weighs against what it pushes.
+    weight: f32,
+    limp: Option<limp::Limp>,
 }
 
 /// A loose object with everything on it.
@@ -172,28 +182,8 @@ impl Document {
     }
 }
 
-impl Bodies {
-    /// Whether anything in a scene is loose, but for the player.
-    pub fn are_in(stage: &Document, own: &HashSet<ObjectId>) -> bool {
-        let mut others = stage.objects.iter().filter(|o| !own.contains(&o.id));
-        others.any(|o| o.role == Role::Loose)
-    }
-
-    /// Take over what is loose in `stage`, from where it is on `frame`.
-    pub fn new(
-        stage: &mut Document,
-        own: &HashSet<ObjectId>,
-        frame: f32,
-        [tall, wide]: [f32; 2],
-    ) -> Self {
-        let mut world = PhysicsWorld::new();
-        world.gravity = vector(Vec3::NEG_Y * FALLS * tall);
-        let steps = &mut world.integration_parameters;
-        steps.dt = STEP;
-        steps.length_unit = tall;
-        steps.normalized_max_linear_velocity = FASTEST;
-        // What starts inside something is let out slowly.
-        steps.normalized_max_corrective_velocity = 1.5;
+impl Walker {
+    fn new(world: &mut PhysicsWorld, [tall, wide]: [f32; 2]) -> Self {
         // It only stops things. Pushing them is up to `shove`, which gets tired.
         // What it stands on doesn't touch it, or that couldn't tip over.
         let low = (wide + tall * 0.1).min(tall * 0.5);
@@ -204,17 +194,50 @@ impl Bodies {
                 .friction(0.0)
                 .friction_combine_rule(rapier3d::prelude::CoefficientCombineRule::Multiply),
         );
+        Self {
+            body,
+            tall,
+            weight: STRONG * std::f32::consts::PI * wide * wide * (tall - wide * 0.7),
+            limp: None,
+        }
+    }
+}
+
+impl Bodies {
+    /// Whether anything in a scene is loose, but for the player.
+    pub fn are_in(stage: &Document, own: &HashSet<ObjectId>) -> bool {
+        let mut others = stage.objects.iter().filter(|o| !own.contains(&o.id));
+        others.any(|o| o.role == Role::Loose)
+    }
+
+    /// Take over what is loose in `stage`, from where it is on `frame`. `own` is
+    /// all that is a part of the walkers. Those are as tall and half as wide as
+    /// `sizes` says, with the player first.
+    pub fn new(
+        stage: &mut Document,
+        own: &HashSet<ObjectId>,
+        frame: f32,
+        sizes: &[[f32; 2]],
+    ) -> Self {
+        let tall = sizes[PLAYER][0];
+        let mut world = PhysicsWorld::new();
+        world.gravity = vector(Vec3::NEG_Y * FALLS * tall);
+        let steps = &mut world.integration_parameters;
+        steps.dt = STEP;
+        steps.length_unit = tall;
+        steps.normalized_max_linear_velocity = FASTEST;
+        // What starts inside something is let out slowly.
+        steps.normalized_max_corrective_velocity = 1.5;
+        let walkers = sizes.iter().map(|size| Walker::new(&mut world, *size));
+        let walkers = walkers.collect();
         let mut bodies = Self {
             world,
             loose: Vec::new(),
             goes: HashMap::new(),
             firm: BTreeMap::new(),
-            player: body,
+            walkers,
             solids: Vec::new(),
-            weight: STRONG * std::f32::consts::PI * wide * wide * (tall - wide * 0.7),
             tall,
-            limp: Vec::new(),
-            strays: Vec::new(),
         };
         bodies.take(stage, own, frame);
         bodies
@@ -325,6 +348,11 @@ impl Bodies {
         self.goes.contains_key(&id)
     }
 
+    /// What `id` moves with, when it does.
+    pub fn whole(&self, id: ObjectId) -> ObjectId {
+        self.goes.get(&id).map_or(id, |at| self.loose[*at].id)
+    }
+
     /// The shapes of everything loose.
     pub fn solids(&self) -> &[Solid] {
         &self.solids
@@ -390,10 +418,22 @@ impl Bodies {
         Some(self.loose[*self.goes.get(&id)?].body)
     }
 
+    /// Have a punch hit something loose at `at`, which goes `way` at `speed` when it
+    /// is light enough.
+    pub fn punch(&mut self, id: ObjectId, at: Vec3, way: Vec3, speed: f32) {
+        let weight = self.walkers[PLAYER].weight;
+        let body = self.body(id).and_then(|b| self.world.bodies.get_mut(b));
+        if let Some(body) = body {
+            let push = speed / (1.0 / body.mass() + 1.0 / weight);
+            body.apply_impulse_at_point(vector(way * push), vector(at), true);
+        }
+    }
+
     /// Have the player at `feet` run into something loose at `at`. It goes `way`,
     /// which is one unit long, at `speed`. Returns how fast it still can, which is
     /// `speed` for what isn't loose or gives way.
     pub fn shove(&mut self, id: ObjectId, at: Vec3, way: Vec3, speed: f32) -> Option<f32> {
+        let weight = self.walkers[PLAYER].weight;
         let body = self.body(id)?;
         let body = self.world.bodies.get_mut(body)?;
         let gives = vec3(body.velocity_at_point(vector(at))).dot(way);
@@ -408,9 +448,9 @@ impl Bodies {
         } else {
             (1.0, way)
         };
-        let push = more * (speed - gives) / (1.0 / mass + 1.0 / self.weight);
+        let push = more * (speed - gives) / (1.0 / mass + 1.0 / weight);
         body.apply_impulse_at_point(vector(way * push), vector(at), true);
-        Some(speed - push / self.weight)
+        Some(speed - push / weight)
     }
 
     /// Have the player land on something loose at `speed`. One who stands there
@@ -435,26 +475,30 @@ impl Bodies {
     }
 
     fn press(&mut self, id: ObjectId, at: Vec3, speed: f32) {
+        let weight = self.walkers[PLAYER].weight;
         let Some(body) = self.body(id).and_then(|b| self.world.bodies.get_mut(b)) else {
             return;
         };
         if !body.is_sleeping() {
             // Something light would be squeezed through the floor.
-            let press = self.weight.min(body.mass() * 2.0) * speed;
+            let press = weight.min(body.mass() * 2.0) * speed;
             body.apply_impulse_at_point(vector(Vec3::NEG_Y * press), vector(at), false);
         }
     }
 
-    /// Let a step go by, with the player at `feet`.
-    pub fn step(&mut self, feet: Vec3) {
-        if let Some(player) = self.world.bodies.get_mut(self.player) {
-            player.set_position(spot(feet, Quat::IDENTITY), false);
+    /// Let a step go by, with the walkers at these places.
+    pub fn step(&mut self, feet: impl IntoIterator<Item = Vec3>) {
+        for (walker, feet) in self.walkers.iter().zip(feet) {
+            if let Some(body) = self.world.bodies.get_mut(walker.body) {
+                body.set_position(spot(feet, Quat::IDENTITY), false);
+            }
         }
         self.calm_down();
         self.world.step();
         let loose = self.loose.iter_mut();
         let loose = loose.map(|loose| (loose.body, &mut loose.now, &mut loose.was));
-        let limp = self.limp.iter_mut();
+        let limp = self.walkers.iter_mut().filter_map(|w| w.limp.as_mut());
+        let limp = limp.flat_map(|limp| &mut limp.parts);
         let limp = limp.map(|part| (part.body, &mut part.now, &mut part.was));
         for (body, now, was) in loose.chain(limp) {
             *was = *now;

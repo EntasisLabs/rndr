@@ -469,7 +469,15 @@ fn a_person_falls_limp_in_one_piece_and_gets_up_again() {
         // Where it was is where it starts to fall.
         let begun = joints(&play);
         assert!(was.iter().zip(&begun).all(|(a, b)| a.distance(*b) < 1e-3));
-        assert!(play.bodies.as_ref().unwrap().limp.len() >= 9);
+        assert!(
+            play.bodies.as_ref().unwrap().walkers[0]
+                .limp
+                .as_ref()
+                .unwrap()
+                .parts
+                .len()
+                >= 9
+        );
         for _ in 0..240 {
             go(&mut play, 1.0 / 60.0, AHEAD);
             let off = stretched(&play, &was);

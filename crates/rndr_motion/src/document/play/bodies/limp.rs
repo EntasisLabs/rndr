@@ -1,4 +1,4 @@
-//! A player that has gone limp: a body for each of its main limbs, held together
+//! A player or an enemy that has gone limp: a body for each of its main limbs, held together
 //! by joints that only bend as far as those of a person do.
 
 use rapier3d::prelude::{GenericJointBuilder, Group, InteractionGroups, JointAxesMask, JointAxis};
@@ -22,6 +22,12 @@ const TIPS: f32 = 2.5;
 const TUMBLES: f32 = 2.2;
 const TURNS: [JointAxis; 3] = [JointAxis::AngX, JointAxis::AngY, JointAxis::AngZ];
 
+/// Someone limp.
+pub(super) struct Limp {
+    pub parts: Vec<Part>,
+    strays: Vec<Stray>,
+}
+
 /// A limb, or all of what isn't a person.
 pub(super) struct Part {
     /// The object that the rest of it is attached to.
@@ -35,7 +41,7 @@ pub(super) struct Part {
 
 /// A hand or a foot that isn't attached to its limb, as when it was made for one
 /// that reaches for it.
-pub(super) struct Stray {
+struct Stray {
     id: ObjectId,
     /// The limb it goes with, and where it is on that.
     limb: (usize, Place),
@@ -178,16 +184,19 @@ impl Person<'_> {
 }
 
 impl Bodies {
-    /// Have the player fall limp from how it is in `stage` now, at `speed`.
+    /// Have a walker fall limp from how it is in `stage` now, at `speed`. All of it
+    /// is `own`, attached to `player`.
     pub fn collapse(
         &mut self,
+        who: usize,
         stage: &Document,
         own: &HashSet<ObjectId>,
         player: ObjectId,
         frame: f32,
         speed: Vec3,
     ) {
-        self.recover();
+        self.recover(who);
+        let Walker { tall, weight, .. } = self.walkers[who];
         let places = stage.places(frame);
         let mut characters = stage.characters.iter();
         let character = characters.find(|c| c.bones.first() == Some(&player));
@@ -223,7 +232,7 @@ impl Bodies {
 
         // What has no joints to give way is tipped over, and who is thrown up tumbles.
         let ahead = speed.with_y(0.0);
-        let fast = ahead.length() / self.tall;
+        let fast = ahead.length() / tall;
         let turns = if joints.is_empty() {
             fast.max(TIPS)
         } else if speed.y > 0.0 {
@@ -280,7 +289,7 @@ impl Bodies {
         let limbs = InteractionGroups::all()
             .with_memberships(Group::GROUP_2)
             .with_filter(!Group::GROUP_2);
-        let least = self.tall * 0.02;
+        let least = tall * 0.02;
         let mut has = vec![false; parts.len()];
         let mut add = |bodies: &mut Self, at: usize, shape: ColliderBuilder| {
             let shape = shape.friction(GRIP).collision_groups(limbs);
@@ -306,8 +315,8 @@ impl Bodies {
                 add(self, at, limb);
             } else if object.shape == Shape::Bone {
                 let size = cube.scale;
-                let is_small = size.max_element() < SMALL * self.tall;
-                if is_small || size.min_element() < THIN * self.tall {
+                let is_small = size.max_element() < SMALL * tall;
+                if is_small || size.min_element() < THIN * tall {
                     continue;
                 }
                 let half = size * 0.44;
@@ -324,7 +333,7 @@ impl Bodies {
             }
         }
         for at in (0..has.len()).filter(|at| !has[*at]) {
-            let ball = ColliderBuilder::ball(self.tall * 0.06).collision_groups(limbs);
+            let ball = ColliderBuilder::ball(tall * 0.06).collision_groups(limbs);
             self.world.insert_collider(ball, Some(parts[at].body));
         }
 
@@ -340,7 +349,7 @@ impl Bodies {
             let size: f32 = sizes.map(|collider| collider.volume()).sum();
             for at in colliders.iter().filter(|_| !joints.is_empty()) {
                 if let Some(collider) = self.world.colliders.get_mut(*at) {
-                    collider.set_density(share * self.weight / STRONG / size.max(1e-9));
+                    collider.set_density(share * weight / STRONG / size.max(1e-9));
                 }
             }
         }
@@ -385,74 +394,87 @@ impl Bodies {
             let bodies = &mut self.world;
             bodies.impulse_joints.insert(from, own, holds, true);
         }
-        self.limp = parts;
-        self.strays = strays;
-        self.stop_player(false);
+        self.walkers[who].limp = Some(Limp { parts, strays });
+        self.stop_things(who, false);
     }
 
     /// Have the limbs come to rest when the middle has.
     pub(super) fn calm_down(&mut self) {
-        let Some(middle) = self.limp.first() else {
-            return;
-        };
-        let speed = self.world.bodies.get(middle.body);
-        let speed = speed.map_or(0.0, |body| vec3(body.linvel()).length());
-        let calm = if speed < self.tall * 0.15 {
-            CALM
-        } else {
-            LOOSE
-        };
-        for part in &self.limp {
-            if let Some(body) = self.world.bodies.get_mut(part.body) {
-                body.set_angular_damping(calm);
+        for walker in &self.walkers {
+            let Some(limp) = &walker.limp else { continue };
+            let speed = self.world.bodies.get(limp.parts[0].body);
+            let speed = speed.map_or(0.0, |body| vec3(body.linvel()).length());
+            let calm = if speed < walker.tall * 0.15 {
+                CALM
+            } else {
+                LOOSE
+            };
+            for part in &limp.parts {
+                if let Some(body) = self.world.bodies.get_mut(part.body) {
+                    body.set_angular_damping(calm);
+                }
             }
         }
     }
 
-    fn stop_player(&mut self, solid: bool) {
-        if let Some(player) = self.world.bodies.get_mut(self.player) {
-            player.set_enabled(solid);
+    /// Whether loose things stop at a walker.
+    pub fn stop_things(&mut self, who: usize, stops: bool) {
+        if let Some(body) = self.world.bodies.get_mut(self.walkers[who].body) {
+            body.set_enabled(stops);
         }
     }
 
-    pub fn is_limp(&self) -> bool {
-        !self.limp.is_empty()
+    pub fn is_limp(&self, who: usize) -> bool {
+        self.walkers[who].limp.is_some()
     }
 
-    /// Take the limp player away. Whether anything else is left to work out.
-    pub fn recover(&mut self) -> bool {
-        for part in std::mem::take(&mut self.limp) {
+    /// Whether there is anything to work out.
+    pub fn are_needed(&self) -> bool {
+        !self.loose.is_empty() || self.walkers.iter().any(|walker| walker.limp.is_some())
+    }
+
+    /// Have a walker not be limp any more.
+    pub fn recover(&mut self, who: usize) {
+        let limp = self.walkers[who].limp.take();
+        for part in limp.into_iter().flat_map(|limp| limp.parts) {
             self.world.remove_body_with_colliders(part.body, true);
         }
-        self.strays.clear();
-        self.stop_player(true);
-        !self.loose.is_empty()
+        self.stop_things(who, true);
     }
 
-    /// Where the limp player lies: under its middle.
-    pub fn lies(&self) -> Option<Vec3> {
-        let bodies = self.limp.iter().map(|part| part.body);
+    /// Where a limp walker lies: under its middle.
+    pub fn lies(&self, who: usize) -> Option<Vec3> {
+        let parts = &self.walkers[who].limp.as_ref()?.parts;
+        let bodies = parts.iter().map(|part| part.body);
         let colliders = bodies.filter_map(|body| Some(self.world.bodies.get(body)?.colliders()));
         let boxes = colliders.flatten().filter_map(|at| {
             let collider = self.world.colliders.get(*at)?;
             Some(collider.compute_aabb().mins.y)
         });
         let low = boxes.fold(f32::INFINITY, f32::min);
-        let middle = self.world.bodies.get(self.limp.first()?.body)?;
+        let middle = self.world.bodies.get(parts.first()?.body)?;
         Some(vec3(middle.center_of_mass()).with_y(low.max(0.0)))
     }
 
-    /// Pose the limp player in `stage`, like [`Self::show`].
+    /// Pose who is limp in `stage`, like [`Self::show`].
     pub(super) fn show_limp(&self, stage: &mut Document, along: f32) {
+        for limp in self.walkers.iter().filter_map(|w| w.limp.as_ref()) {
+            limp.show(stage, along);
+        }
+    }
+}
+
+impl Limp {
+    fn show(&self, stage: &mut Document, along: f32) {
         let now = |part: &Part| part.was.mix(part.now, along);
-        for part in &self.limp {
+        for part in &self.parts {
             let Ok(object) = stage.find(part.id) else {
                 continue;
             };
             let place = now(part);
             let turn = match part.on {
                 // It stays as long as it was, whatever the joints give.
-                Some((on, base)) => (now(&self.limp[on]).turn * base).inverse() * place.turn,
+                Some((on, base)) => (now(&self.parts[on]).turn * base).inverse() * place.turn,
                 None => {
                     object.position = Track::new(place.at);
                     place.turn
@@ -462,7 +484,7 @@ impl Bodies {
         }
         for stray in &self.strays {
             let [place, on] = [stray.limb, stray.on].map(|(at, from)| {
-                let part = now(&self.limp[at]);
+                let part = now(&self.parts[at]);
                 part.on(from.at, from.turn)
             });
             if let Ok(object) = stage.find(stray.id) {

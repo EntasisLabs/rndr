@@ -1,4 +1,4 @@
-//! The animations of a player, mixed by how fast it goes.
+//! The animations of a player or an enemy, mixed by how fast it goes.
 
 use super::blocks::{smooth, Limb, Pose, Reel};
 use super::*;
@@ -8,6 +8,11 @@ const RATE: u32 = 30;
 /// How long it takes to get into a jump, and out of it.
 const LIFT: f32 = 0.1;
 const LAND: f32 = 0.16;
+/// Seconds of a punch that are used before the fist is drawn back, at most between
+/// that and hitting, and after it.
+const BACK: f32 = 0.2;
+const DRAW: f32 = 0.7;
+const AFTER: f32 = 0.35;
 
 /// Words in the names of animations that go another way than ahead, or that only
 /// get from one to the next.
@@ -41,6 +46,9 @@ pub struct Cast {
     walk: Option<Cycle>,
     run: Option<Cycle>,
     jump: Option<Cycle>,
+    punch: Option<Blow>,
+    /// Whether each bone is above the waist, and goes along with a punch on the way.
+    upper: Vec<bool>,
     /// Where in `idle` it is, and in its stride, both from 0 to 1.
     rests: f32,
     stride: f32,
@@ -49,6 +57,13 @@ pub struct Cast {
     /// How much it is in the air, and where in the jump.
     air: f32,
     flight: f32,
+}
+
+/// A punch, and where in it the fist is furthest back and furthest ahead.
+struct Blow {
+    cycle: Cycle,
+    draws: f32,
+    hits: f32,
 }
 
 /// An animation on the spot.
@@ -89,7 +104,7 @@ impl Cast {
             let mut reels = fits.into_iter();
             reels.find_map(|(_, clip)| Cycle::new(&slow, &character, clip, word == "jump"))
         };
-        let mut cycles = ["idle", "walk", "run", "jump"].map(find);
+        let mut cycles = ["idle", "walk", "run", "jump", "punch"].map(find);
         // Some are made facing another way, which their steps tell.
         let ways = [1, 2].map(|at| cycles[at].as_ref().and_then(Cycle::front));
         let front = ways[0].or(ways[1]).unwrap_or(0.0);
@@ -99,10 +114,19 @@ impl Cast {
             pose[0].at = back * pose[0].at;
             pose[0].turn = back * pose[0].turn;
         }
-        let [idle, walk, mut run, jump] = cycles;
+        let [idle, walk, mut run, jump, punch] = cycles;
         if let (Some(walk), Some(run)) = (&walk, &mut run) {
             run.keep_step(walk, &character);
         }
+        let model = &character.model;
+        let waist = model.body().and_then(|body| body.spine.first().copied());
+        // Bones come after what they are on.
+        let mut upper = vec![waist.is_none(); model.bones.len()];
+        for bone in 0..upper.len() {
+            let on = model.bones[bone].parent;
+            upper[bone] |= Some(bone) == waist || on.is_some_and(|on| upper[on]);
+        }
+        let punch = punch.map(|cycle| Blow::new(cycle, model));
         let bones = character.bones.iter().enumerate();
         let held = bones.filter(|(bone, _)| character.holds(stage, *bone));
         Self {
@@ -114,6 +138,8 @@ impl Cast {
             walk,
             run,
             jump,
+            punch,
+            upper,
             rests: 0.0,
             stride: 0.0,
             speed: 0.0,
@@ -191,6 +217,26 @@ impl Cast {
         }
     }
 
+    pub fn can_punch(&self) -> bool {
+        self.punch.is_some()
+    }
+
+    /// Mix a punch into `pose`. `along` goes from 0 to 1 while the fist is drawn
+    /// back, is 2 when it hits, and 3 at the end. On the way somewhere, the legs go
+    /// on walking.
+    pub fn punch(&self, pose: &mut Pose, along: f32) {
+        let (Some(punch), Some(limbs)) = (&self.punch, self.upper.get(..pose.len())) else {
+            return;
+        };
+        let much = smooth((along * 2.5).clamp(0.0, 1.0)) * smooth((3.0 - along).clamp(0.0, 1.0));
+        let walks = self.paces().map_or(0.0, |[walk, _]| self.speed / walk);
+        let legs = much * (1.0 - walks.max(self.air)).clamp(0.0, 1.0);
+        let blow = punch.at(along, &self.character);
+        for ((limb, blow), upper) in pose.iter_mut().zip(&blow).zip(limbs) {
+            *limb = limb.to(*blow, if *upper { much } else { legs });
+        }
+    }
+
     /// How it is now. The first bone is from the feet, facing +Z.
     pub fn pose(&self) -> Pose {
         let character = &self.character;
@@ -222,6 +268,44 @@ impl Cast {
             pose = mix(&pose, &leap, smooth(self.air));
         }
         pose
+    }
+}
+
+impl Blow {
+    fn new(cycle: Cycle, model: &Model) -> Self {
+        let count = cycle.poses.len() - 1;
+        let joints: Vec<Vec<Vec3>> = cycle.poses.iter().map(|p| joints(model, p)).collect();
+        let ahead = |at: usize, bone: usize| joints[at][bone].z;
+        let bones = 0..model.bones.len();
+        let all = (0..=count).flat_map(|at| bones.clone().map(move |bone| (at, bone)));
+        let furthest = all.max_by(|a, b| ahead(a.0, a.1).total_cmp(&ahead(b.0, b.1)));
+        let (hits, fist) = furthest.unwrap_or_default();
+        let before = hits.saturating_sub((DRAW * RATE as f32) as usize)..=hits;
+        let draws = before.min_by(|a, b| ahead(*a, fist).total_cmp(&ahead(*b, fist)));
+        let draws = draws.unwrap_or(0);
+        let far = ahead(hits, fist) - ahead(draws, fist);
+        // One that never reaches out hits somewhere on the way.
+        let clear = far > model.size().y * 0.1 && hits < count;
+        let [draws, hits] = if clear {
+            [draws, hits].map(|at| at as f32 / count as f32)
+        } else {
+            [0.15, 0.4]
+        };
+        Self { cycle, draws, hits }
+    }
+
+    fn at(&self, along: f32, character: &Character) -> Pose {
+        let part = |seconds: f32| seconds / self.cycle.seconds;
+        let stops = [
+            (self.draws - part(BACK)).max(0.0),
+            self.draws,
+            self.hits,
+            (self.hits + part(AFTER)).min(1.0),
+        ];
+        let along = along.clamp(0.0, 3.0);
+        let from = (along as usize).min(2);
+        let at = stops[from] + (stops[from + 1] - stops[from]) * (along - from as f32);
+        self.cycle.plain(at, character)
     }
 }
 
@@ -312,10 +396,7 @@ impl Cycle {
     /// Its pose at a part of it. Whole numbers don't count.
     fn at(&self, along: f32, character: &Character) -> Pose {
         let along = along.rem_euclid(1.0);
-        let count = self.poses.len() - 1;
-        let at = along * count as f32;
-        let from = (at as usize).min(count - 1);
-        let pose = character.mix(&self.poses[from], &self.poses[from + 1], at - from as f32);
+        let pose = self.plain(along, character);
         // One that ends in another pose than it starts in gets back to that.
         let left = (1.0 - along) * self.seconds;
         let back = BLEND.min(self.seconds * 0.5);
@@ -323,6 +404,14 @@ impl Cycle {
             return pose;
         }
         character.mix(&pose, &self.poses[0], smooth(1.0 - left / back))
+    }
+
+    /// The same, however it ends.
+    fn plain(&self, along: f32, character: &Character) -> Pose {
+        let count = self.poses.len() - 1;
+        let at = along * count as f32;
+        let from = (at as usize).min(count - 1);
+        character.mix(&self.poses[from], &self.poses[from + 1], at - from as f32)
     }
 
     /// Begin with the part where the limbs are most as they are when `other`
@@ -375,6 +464,15 @@ fn rank(name: &str, word: &str) -> Option<usize> {
         last = c;
     }
     words.retain(|word| !word.is_empty());
+    if word == "punch" {
+        let known = ["punch", "attack", "hit"];
+        let which = known
+            .iter()
+            .position(|k| words.iter().any(|w| w.starts_with(k)))?;
+        // Those of who is hit are something else.
+        let gets = |w: &String| w.contains("react") || ["get", "receive"].contains(&w.as_str());
+        return (!words.iter().any(gets)).then_some(which * 100 + words.len());
+    }
     let known: &[&str] = match word {
         "idle" => &["idle", "stand", "standing", "breathing"],
         "walk" => &["walk", "walking", "walkcycle"],
@@ -415,6 +513,11 @@ mod tests {
         assert_eq!(best("walk", &names[..3]), Some("Armature|Walking_01"));
         assert_eq!(best("run", &names), Some("Running"));
         assert_eq!(best("jump", &names), Some("Running Jump"));
+        assert_eq!(best("punch", &names), None);
+        let names = ["Hit React", "HitReaction", "Sword_Attack1", "Get Punched"];
+        assert_eq!(best("punch", &names), Some("Sword_Attack1"));
+        let names = ["Attack", "Punch_Left", "Robot|Punch"];
+        assert_eq!(best("punch", &names[..2]), Some("Punch_Left"));
         assert_eq!(best("run", &["Trunk", "Prune", "Dying"]), None);
         assert_eq!(
             best("walk", &["CharacterArmature|Walk"]),

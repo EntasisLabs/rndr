@@ -3,24 +3,31 @@
 use std::collections::HashSet;
 use std::time::Duration;
 
-use super::blocks::{smooth, Pose};
+use super::blocks::{smooth, Limb, Pose};
 use super::*;
 
+mod around;
 mod bodies;
+mod enemies;
+mod figure;
 mod gait;
+mod punch;
 mod rules;
 mod solid;
 #[cfg(test)]
 mod tests;
 
-use bodies::Bodies;
+use bodies::{Bodies, PLAYER};
+use enemies::Enemies;
+use figure::Figure;
 use gait::Cast;
+use punch::Fists;
 use rules::Rules;
 pub use rules::{Phase, PlayEvent, Score};
 use solid::{everything, Solid};
 
 /// The longest a step takes. One this short can't get through a wall. When things
-/// are loose, every step takes this long.
+/// are loose or there are enemies, every step takes this long.
 const STEP: f32 = 1.0 / 120.0;
 /// How fast something without animations goes, in its heights a second.
 const WALK: f32 = 0.9;
@@ -73,6 +80,12 @@ pub struct Controls {
 /// opens the doors. A danger costs a life, and then it goes on from the last
 /// checkpoint. The goal wins. [`Self::score`] says how it stands.
 ///
+/// An [enemy](Role::Enemy) does what the timeline has it do, or stands about, until
+/// it sees the player. Then it comes closer, on ways around walls and ledges, and
+/// draws back before it hits, which costs a life unless the player gets away. It has
+/// animations by the same names, and one with `punch`, `attack` or `hit` in its name.
+/// The player hits it with [`Controls::punch`], and twice is enough.
+///
 /// ```
 /// use std::time::Duration;
 /// use rndr_motion::{glam::Vec2, Controls, Object, Play, Project};
@@ -94,6 +107,9 @@ pub struct Play {
     player: ObjectId,
     /// All of the player.
     own: HashSet<ObjectId>,
+    /// The same with all of the enemies. None of it is in the player's way like the
+    /// rest of the scene.
+    walkers: HashSet<ObjectId>,
     /// Animations, and how it is posed without them.
     cast: Option<Cast>,
     /// Where `player` is, from the feet, and its turn, when it faces +Z.
@@ -118,6 +134,8 @@ pub struct Play {
     /// Seconds since the view was turned by hand.
     turned: f32,
     rules: Rules,
+    enemies: Enemies,
+    fists: Fists,
     /// What is loose, when anything is.
     bodies: Option<Bodies>,
     /// Time that has gone by, but not yet in a step.
@@ -171,49 +189,19 @@ impl Play {
             }
         };
 
-        // It walks off with everything on it, and away from what it is on.
-        let own = stage.group(player);
-        let still = frame.round() as u32;
-        let planted = stage.objects.iter().filter(|o| o.is_planted());
-        let planted: Vec<ObjectId> = planted.map(|o| o.id).collect();
-        for id in planted.into_iter().filter(|id| own.contains(id)) {
-            stage.let_go(id, still).ok()?;
-        }
-        let place = stage.places(frame)[&player];
-        let facing = heading(place.turn);
-        let root = stage.find(player).ok()?;
-        root.parent = None;
-        root.position = Track::new(place.at);
-        root.rotation = Track::new(degrees_near(place.turn, Vec3::ZERO));
-
-        let (feet, tall, wide, cast);
-        if let Some(at) = character {
-            let character = stage.characters[at].clone();
-            let joint = stage.joints(&character).ok()?[0];
-            tall = character.model.size().y.max(0.1);
-            wide = tall * 0.16;
-            let on = place.at - facing * joint.with_y(0.0);
-            feet = on.with_y(stage.floor(&character, still).max(0.0));
-            cast = Some(Cast::new(&stage, character, still, feet, facing));
-        } else {
-            let mut low = Vec3::INFINITY;
-            let mut high = Vec3::NEG_INFINITY;
-            let places = stage.places(frame);
-            for object in stage.objects.iter().filter(|o| own.contains(&o.id)) {
-                let solid = Solid::new(object.id, &stage.place(object, frame, &places).cube);
-                let half = solid.reach();
-                low = low.min(solid.at - half);
-                high = high.max(solid.at + half);
-            }
-            let size = (high - low).max(Vec3::splat(0.1));
-            tall = size.y;
-            wide = (size.x.min(size.z) * 0.5).clamp(tall * 0.1, tall * 0.5);
-            feet = ((low + high) * 0.5).with_y(low.y.max(0.0));
-            cast = None;
-        }
-        let back = facing.inverse();
-        let (sin, cos) = (2.0 * facing.w * facing.y, 1.0 - 2.0 * facing.y * facing.y);
-        let facing = sin.atan2(cos) + cast.as_ref().map_or(0.0, Cast::front);
+        let character = character.map(|at| &characters[at]);
+        let Figure {
+            own,
+            cast,
+            root,
+            tall,
+            wide,
+            feet,
+            facing,
+            ..
+        } = Figure::free(&mut stage, player, character, frame)?;
+        let enemies = Enemies::new(&mut stage, &own, frame);
+        let walkers = own.iter().copied().chain(enemies.parts()).collect();
         let camera = OrbitCamera {
             yaw: facing + std::f32::consts::PI,
             pitch: 0.28,
@@ -222,16 +210,14 @@ impl Play {
             ..OrbitCamera::default()
         };
         let start = (document.clone(), picked, frame);
-        let rules = Rules::new(start, &own, feet, facing);
+        let rules = Rules::new(start, &own, enemies.len(), feet, facing);
         let mut play = Self {
-            root: Place {
-                at: back * (place.at - feet),
-                turn: back * place.turn,
-            },
+            root,
             stage,
             frame,
             player,
             own,
+            walkers,
             cast,
             tall,
             wide,
@@ -246,16 +232,21 @@ impl Play {
             camera,
             turned: f32::INFINITY,
             rules,
+            enemies,
+            fists: Fists::default(),
             bodies: None,
             owed: 0.0,
             was: feet,
             stood: 0.0,
             rising: None,
         };
-        if Bodies::are_in(&play.stage, &play.own) {
+        if Bodies::are_in(&play.stage, &play.walkers) {
             play.bodies = Some(play.make_bodies());
         }
         play.get_out();
+        let (mut solids, _) = play.shapes();
+        solids.extend(play.bodies.iter().flat_map(|bodies| bodies.solids()));
+        play.enemies.get_out(&solids);
         play.camera.target.y += play.feet.y - feet.y;
         play.was = play.feet;
         play.mark_start();
@@ -279,7 +270,8 @@ impl Play {
     }
 
     /// What the player touches that isn't [solid](Role::is_solid). Of another
-    /// character it is the first bone. A coin is touched once, and then gone.
+    /// character it is the first bone. A coin is touched once, and then gone. Enemies
+    /// aren't in it.
     pub fn touching(&self) -> &[ObjectId] {
         &self.touching
     }
@@ -315,7 +307,10 @@ impl Play {
         if controls.jump {
             self.asked = 0.0;
         }
-        let others = if self.bodies.is_some() {
+        if controls.punch {
+            self.fists.ask();
+        }
+        let others = if self.is_even() {
             self.go_steps(passed, controls)
         } else {
             self.pass(passed);
@@ -324,6 +319,7 @@ impl Play {
             let steps = (passed / STEP).ceil();
             for _ in 0..steps as u32 {
                 self.walk(passed / steps, controls, &solids);
+                self.punch(passed / steps);
             }
             others
         };
@@ -340,6 +336,9 @@ impl Play {
         });
         self.touching = near.map(|other| other.id).collect();
         self.judge(passed, &others);
+        self.enemies.go_on(passed);
+        let (frame, along) = (self.shown(), self.along());
+        self.enemies.show(&mut self.stage, frame, along);
         let (flat, up) = (self.speed.with_y(0.0).length(), self.speed.y);
         if let Some(rising) = &mut self.rising {
             rising.passed += passed;
@@ -373,16 +372,28 @@ impl Play {
         over
     }
 
+    /// Whether all steps take as long.
+    fn is_even(&self) -> bool {
+        self.bodies.is_some() || !self.enemies.is_empty()
+    }
+
     fn make_bodies(&mut self) -> Bodies {
-        self.owed = 0.0;
-        self.was = self.feet;
-        let size = [self.tall, self.wide];
-        Bodies::new(&mut self.stage, &self.own, self.frame, size)
+        if !self.is_even() {
+            self.owed = 0.0;
+            self.was = self.feet;
+        }
+        let mut sizes = vec![[self.tall, self.wide]];
+        sizes.extend(self.enemies.sizes());
+        let mut bodies = Bodies::new(&mut self.stage, &self.walkers, self.frame, &sizes);
+        for (at, stands) in self.enemies.stand().enumerate() {
+            bodies.stop_things(at + 1, stands);
+        }
+        bodies
     }
 
     /// Whether the player has [collapsed](Self::collapse).
     pub fn is_limp(&self) -> bool {
-        self.bodies.as_ref().is_some_and(Bodies::is_limp)
+        self.bodies.as_ref().is_some_and(|b| b.is_limp(PLAYER))
     }
 
     /// Have the player fall limp, from its pose and speed now. The controls do
@@ -397,7 +408,7 @@ impl Play {
             None => self.make_bodies(),
         };
         let (stage, frame) = (&self.stage, self.frame);
-        bodies.collapse(stage, &self.own, self.player, frame, self.speed);
+        bodies.collapse(PLAYER, stage, &self.own, self.player, frame, self.speed);
         self.bodies = Some(bodies);
         self.rising = None;
         self.ground = None;
@@ -405,13 +416,12 @@ impl Play {
 
     /// Have the player that collapsed get up, where its feet are now.
     pub fn recover(&mut self) {
-        let Some(bodies) = self.bodies.as_mut().filter(|bodies| bodies.is_limp()) else {
+        let Some(bodies) = self.bodies.as_mut().filter(|b| b.is_limp(PLAYER)) else {
             return;
         };
-        let lay = bodies.lies().unwrap_or(self.feet);
-        if !bodies.recover() {
-            self.bodies = None;
-        }
+        let lay = bodies.lies(PLAYER).unwrap_or(self.feet);
+        bodies.recover(PLAYER);
+        self.bodies.take_if(|bodies| !bodies.are_needed());
         let moved = lay.distance(self.feet) > self.tall * 0.01;
         let root = self.stage.places(self.frame)[&self.player];
         if !moved {
@@ -480,16 +490,14 @@ impl Play {
                 solids.extend(bodies.solids());
             }
             self.was = self.feet;
-            if self.is_limp() {
-                if let Some(bodies) = &mut self.bodies {
-                    bodies.step(self.feet);
-                    self.feet = bodies.lies().unwrap_or(self.feet);
-                }
-                continue;
+            let walks = !self.is_limp();
+            if walks {
+                self.ride(&solids);
+                self.walk(STEP, controls, &solids);
+                self.punch(STEP);
             }
-            self.ride(&solids);
-            self.walk(STEP, controls, &solids);
-            if let Some(bodies) = &mut self.bodies {
+            self.fight(&solids);
+            if let Some(bodies) = self.bodies.as_mut().filter(|_| walks) {
                 if let Some(Some(on)) = self.ground {
                     self.stood += STEP;
                     let stands = self.stood > SETTLES && self.speed == Vec3::ZERO;
@@ -497,8 +505,12 @@ impl Play {
                 } else {
                     self.stood = 0.0;
                 }
-                bodies.step(self.feet);
             }
+            if let Some(bodies) = &mut self.bodies {
+                bodies.step([self.feet].into_iter().chain(self.enemies.feet()));
+                self.feet = bodies.lies(PLAYER).unwrap_or(self.feet);
+            }
+            self.clear_away();
         }
         let along = self.along();
         if let Some(bodies) = &self.bodies {
@@ -509,8 +521,7 @@ impl Play {
 
     /// How far things look to be from the step before to the last one.
     fn along(&self) -> f32 {
-        let loose = self.bodies.is_some();
-        if loose {
+        if self.is_even() {
             self.owed / STEP
         } else {
             1.0
@@ -539,7 +550,7 @@ impl Play {
         let bodies = self.bodies.as_ref();
         let is_solid = |solid: &Solid| self.stage.role(solid.id).is_solid();
         let (mut solids, others): (Vec<_>, Vec<_>) =
-            everything(&self.stage, &self.own, self.frame, &places)
+            everything(&self.stage, &self.walkers, self.frame, &places)
                 .filter(|solid| bodies.is_none_or(|bodies| !bodies.has(solid.id)))
                 .partition(is_solid);
         self.fence(&mut solids, &others);
@@ -554,13 +565,11 @@ impl Play {
         let Some(now) = solids.iter().find(|s| s.id == was.id) else {
             return;
         };
-        let turn = now.turn * was.turn.inverse();
-        let to = now.at + turn * (self.feet - was.at);
+        let (to, turn) = was.carries(now, self.feet);
         // When the timeline starts over, things are somewhere else at once.
         if to.distance(self.feet) < self.tall * 0.5 {
             self.feet = to;
-            let ahead = turn * Vec3::Z;
-            self.facing += ahead.x.atan2(ahead.z);
+            self.facing += turn;
         }
         self.ground = Some(Some(*now));
     }
@@ -697,9 +706,12 @@ impl Play {
 
     /// Put the player's objects where it is.
     fn pose(&mut self) {
+        let has_punch = self.cast.as_ref().is_some_and(Cast::can_punch);
+        let (tilt, ahead) = self.fists.lunge(has_punch);
+        let turn = Quat::from_rotation_y(self.facing);
         let on = Place {
-            at: self.stands(),
-            turn: Quat::from_rotation_y(self.facing),
+            at: self.stands() + turn * Vec3::Z * ahead * self.tall,
+            turn: turn * Quat::from_rotation_x(tilt),
         };
         let rising = self.rising.as_ref();
         let up = rising.map_or(1.0, |rising| smooth(rising.passed / RISE));
@@ -714,6 +726,9 @@ impl Play {
             return;
         };
         let mut pose = cast.pose();
+        if let Some(swing) = self.fists.swing() {
+            cast.punch(&mut pose, swing);
+        }
         if let Some(lay) = rising.and_then(|rising| rising.pose.as_ref()) {
             pose = cast.mix(lay, &pose, up);
         }
