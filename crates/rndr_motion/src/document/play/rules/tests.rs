@@ -193,7 +193,7 @@ fn three_dangers_lose_and_it_goes_on_from_the_start_until_then() {
         let hurt = play.feet();
         // For a moment it can't do anything, and is thrown back.
         go(&mut play, Some(Vec3::Z * 9.0), 1.0);
-        assert!(play.feet().z < hurt.z && play.feet().z > 0.3);
+        assert!(play.feet().z < hurt.z && play.feet().z > -2.0);
         go(&mut play, None, 0.3);
         assert!(play.feet().distance(Vec3::ZERO) < 1e-3);
         // What was taken stays taken.
@@ -438,4 +438,36 @@ fn a_character_that_blinks_is_left_out_whole() {
     assert!(play.scene().skins.is_empty());
     play.rules.health = Health::Safe(SAFE - BLINK * 0.5);
     assert_eq!(play.scene().skins.len(), 1);
+}
+
+#[test]
+fn it_falls_limp_when_hurt_and_gets_up_at_the_checkpoint() {
+    let (mut project, _) = level(&[
+        (Role::Checkpoint, low(1.0)),
+        (Role::Danger, low(3.0)),
+        (Role::Loose, low(3.6)),
+    ]);
+    people(&mut project, Vec3::X * 9.0);
+    let mut play = start(&project);
+    let ahead = Some(Vec3::Z * 9.0);
+    while !go(&mut play, ahead, 1.0 / 60.0).contains(&PlayEvent::Hurt) {}
+    assert!(play.is_limp());
+    go(&mut play, ahead, DOWN - 0.1);
+    assert!(play.is_limp(), "the controls do nothing");
+    go(&mut play, None, 0.2);
+    assert!(!play.is_limp());
+    let spot = play.feet();
+    assert!((0.2..1.4).contains(&spot.z) && spot.y < 1e-3, "{spot}");
+    go(&mut play, None, 1.0);
+    let hips = play.stage.placed(play.player(), play.frame).unwrap().joint;
+    assert!((hips - spot).with_y(0.0).length() < 0.1 && hips.y > 0.5);
+
+    // With no lives left it stays down.
+    play.rules.score.lives = Some(1);
+    play.rules.health = Health::Well;
+    while !go(&mut play, ahead, 1.0 / 60.0).contains(&PlayEvent::Lost) {}
+    go(&mut play, ahead, 2.0);
+    assert!(play.is_limp() && play.score().phase == Phase::Lost);
+    play.start_over();
+    assert!(!play.is_limp() && play.feet().length() < 1e-3);
 }

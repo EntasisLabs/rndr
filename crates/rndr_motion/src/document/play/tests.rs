@@ -2,22 +2,22 @@ use super::*;
 use crate::person;
 use crate::Project;
 
-const AHEAD: Controls = Controls {
+pub(super) const AHEAD: Controls = Controls {
     go: Vec2::Y,
     run: false,
     jump: false,
 };
-const LEAP: Controls = Controls {
+pub(super) const LEAP: Controls = Controls {
     jump: true,
     ..AHEAD
 };
-const STILL: Controls = Controls {
+pub(super) const STILL: Controls = Controls {
     go: Vec2::ZERO,
     ..AHEAD
 };
 
 /// A hero one unit high at the start, and boxes with their middle and size.
-fn stage(boxes: &[(Vec3, Vec3)]) -> Project {
+pub(super) fn stage(boxes: &[(Vec3, Vec3)]) -> Project {
     let mut project = Project::default();
     project.add(Object::cube("Hero", Color::WHITE)).unwrap();
     for (at, size) in boxes {
@@ -28,18 +28,18 @@ fn stage(boxes: &[(Vec3, Vec3)]) -> Project {
     project
 }
 
-fn play(project: &Project) -> Play {
+pub(super) fn play(project: &Project) -> Play {
     Play::new(project.document(), None, 0.0).unwrap()
 }
 
-fn go(play: &mut Play, seconds: f32, controls: Controls) {
+pub(super) fn go(play: &mut Play, seconds: f32, controls: Controls) {
     for _ in 0..(seconds * 60.0).round() as u32 {
         play.step(Duration::from_secs_f32(1.0 / 60.0), controls);
     }
 }
 
 /// Go to a place over the floor, whichever way the camera looks.
-fn head(play: &mut Play, to: Vec3, seconds: f32, run: bool) {
+pub(super) fn head(play: &mut Play, to: Vec3, seconds: f32, run: bool) {
     for _ in 0..(seconds * 60.0) as u32 {
         let way = (to - play.feet()).with_y(0.0).normalize_or_zero();
         let [ahead, right] = play.ways();
@@ -49,7 +49,7 @@ fn head(play: &mut Play, to: Vec3, seconds: f32, run: bool) {
     }
 }
 
-fn character(clip: &str) -> Project {
+pub(super) fn character(clip: &str) -> Project {
     read(person::glb(), clip)
 }
 

@@ -6,6 +6,7 @@ use base64::prelude::{Engine, BASE64_STANDARD};
 use glam::{Mat4, Vec2, Vec3, Vec4};
 use gltf::{accessor, buffer, image, mesh};
 
+use crate::body::{Body, Skeleton};
 use crate::clip::{Clip, Parts};
 use crate::fbx;
 use crate::morph::{self, Morph, Offsets, Shapes};
@@ -218,6 +219,17 @@ impl Model {
     /// nothing moves is left out.
     pub fn clips(&self) -> &[Clip] {
         &self.clips
+    }
+
+    /// Which bones are which parts of a person, if it is one.
+    pub(crate) fn body(&self) -> Option<Body> {
+        let bones = &self.bones;
+        Body::find(&Skeleton {
+            names: bones.iter().map(|b| b.name.as_str()).collect(),
+            parents: bones.iter().map(|b| b.parent).collect(),
+            joints: bones.iter().map(|b| b.joint).collect(),
+            moved: vec![true; bones.len()],
+        })
     }
 
     /// The first bone with more than one on it, when it isn't the first of all.

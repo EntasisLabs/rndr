@@ -45,8 +45,9 @@
 //! first one, with W, A, S, D or the arrows, Shift to run and Space to jump. It
 //! goes by the animations called idle, walk, run and jump. Everything in the scene is solid
 //! unless its role under **In the game** says otherwise,
-//! and what the timeline moves takes along who stands on it. Escape stops, and
-//! the document is as it was.
+//! and what the timeline moves takes along who stands on it. What is Loose falls,
+//! rolls and gets pushed around, and the timeline only says where it starts.
+//! Escape stops, and the document is as it was.
 //!
 //! Roles make it a game. A **Coin** is taken by touching it, and the last one opens
 //! every **Door**. A **Danger** costs one of three lives, and then it goes on from the

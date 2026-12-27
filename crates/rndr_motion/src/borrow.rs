@@ -92,13 +92,7 @@ impl Motions {
 
     /// The parts of a model and of who the animations are for, if both are people.
     fn bodies(&self, model: &Model) -> Option<[Body; 2]> {
-        let bones = &model.bones;
-        let ours = Body::find(&Skeleton {
-            names: bones.iter().map(|b| b.name.as_str()).collect(),
-            parents: bones.iter().map(|b| b.parent).collect(),
-            joints: bones.iter().map(|b| b.joint).collect(),
-            moved: vec![true; bones.len()],
-        })?;
+        let ours = model.body()?;
         let nodes = &self.nodes;
         let names = nodes.names.iter().map(|n| n.as_deref().unwrap_or_default());
         let moved = self.moved();

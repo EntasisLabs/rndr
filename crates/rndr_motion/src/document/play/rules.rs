@@ -375,6 +375,7 @@ impl Play {
             *lives = lives.saturating_sub(1);
         }
         self.rules.tell(PlayEvent::Hurt);
+        self.collapse();
     }
 
     /// The moment after getting hurt is over.
@@ -393,17 +394,10 @@ impl Play {
         });
         let feet = by.unwrap_or(spot.feet);
         self.feet = feet.with_y(feet.y.max(0.0));
-        self.speed = Vec3::ZERO;
         self.facing = spot.facing;
-        self.ground = None;
-        self.asked = f32::INFINITY;
+        self.recover();
         self.off_ground = 0.0;
         self.touching.clear();
-        let (mut solids, others) = self.shapes();
-        self.fence(&mut solids, &others);
-        // As at the start, something can be there now.
-        let mut tries = 0..1000;
-        while tries.next().is_some() && !self.push(&solids) {}
         self.camera.yaw = self.facing + std::f32::consts::PI;
         self.camera.target = self.feet + Vec3::Y * self.tall * EYES;
         self.turned = f32::INFINITY;
