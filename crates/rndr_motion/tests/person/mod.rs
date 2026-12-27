@@ -176,8 +176,8 @@ pub fn moves(hangs: bool) -> Vec<u8> {
     })
 }
 
-fn file(kind: &Kind) -> Vec<u8> {
-    let joint = |bone: usize| kind.scene.transform_point3((kind.joint)(bone));
+/// A body around the joints.
+fn body(joint: impl Fn(usize) -> Vec3) -> Mesh {
     let mut mesh = Mesh::default();
     let whole = |bone: u8| move |_| (bone, bone, 0.0);
     // Where a limb bends, both of its parts have a say.
@@ -201,6 +201,12 @@ fn file(kind: &Kind) -> Vec<u8> {
         let heel = joint(leg + 2) + Vec3::new(0.0, -0.04, -0.05);
         mesh.tube(heel, heel + Vec3::Z * 0.22, 0.04, whole(leg as u8 + 2));
     }
+    mesh
+}
+
+fn file(kind: &Kind) -> Vec<u8> {
+    let joint = |bone: usize| kind.scene.transform_point3((kind.joint)(bone));
+    let mesh = body(joint);
 
     // Bones point anywhere, and count in centimetres.
     let global = |bone: usize| {
@@ -383,4 +389,218 @@ fn file(kind: &Kind) -> Vec<u8> {
     file.extend(b"BIN\0");
     file.extend(&bin);
     file
+}
+
+/// The person of [`glb`] as an FBX file, which is text. It counts in centimetres,
+/// has +Z up, turns its joints before they turn, and was saved in the middle of
+/// `Wave`. Without `mesh` there are only bones, and the pose they were bound in.
+#[allow(dead_code, reason = "not every test needs each file")]
+pub fn fbx(mesh: bool) -> Vec<u8> {
+    use super::glam::EulerRot;
+    let scene =
+        Mat4::from_scale(Vec3::splat(100.0)) * Mat4::from_rotation_x(std::f32::consts::FRAC_PI_2);
+    let global = |bone: usize| {
+        let turn = Quat::from_euler(EulerRot::XYZ, bone as f32, 0.7, 2.0);
+        Mat4::from_rotation_translation(turn, scene.transform_point3(arms_out(bone)))
+    };
+    let above = |bone: usize| match bone {
+        0 => Mat4::IDENTITY,
+        _ => global(BONES[bone].1),
+    };
+    let rest = |bone: usize| (above(bone).inverse() * global(bone)).to_scale_rotation_translation();
+    // Turned about X first, in degrees.
+    let angles = |turn: Quat| {
+        let (z, y, x) = turn.to_euler(EulerRot::ZYX);
+        Vec3::new(x, y, z).map(f32::to_degrees)
+    };
+    // Where a bone is on the one before it, and how it turns after it was turned.
+    let local = |bone: usize, along: f32| {
+        let joint = arms_out(bone);
+        let turn = match bone {
+            4 => Quat::from_rotation_z(-1.4 * along),
+            9 => Quat::from_rotation_y(-1.2 * along * along * (3.0 - 2.0 * along)),
+            2 if along >= 0.5 => Quat::from_rotation_y(0.5),
+            _ => Quat::IDENTITY,
+        };
+        let step = if bone == 0 {
+            Vec3::Z * along
+        } else {
+            Vec3::ZERO
+        };
+        let moved = Mat4::from_translation(joint + step)
+            * Mat4::from_quat(turn)
+            * Mat4::from_translation(-joint);
+        let local = above(bone).inverse() * scene * moved * scene.inverse() * global(bone);
+        let (_, turn, place) = local.to_scale_rotation_translation();
+        (place, angles(rest(bone).1.inverse() * turn))
+    };
+    fn list<T: std::fmt::Debug>(all: impl IntoIterator<Item = T>) -> String {
+        let all: Vec<String> = all.into_iter().map(|v| format!("{v:?}")).collect();
+        format!("*{} {{ a: {} }}", all.len(), all.join(","))
+    }
+    let three = |v: Vec3| format!("{:?},{:?},{:?}", v.x, v.y, v.z);
+
+    let mut objects = String::new();
+    let mut links = String::new();
+    let mut pose = String::new();
+    for (bone, (name, on, _)) in BONES.iter().enumerate() {
+        let (id, (place, turn)) = (1000 + bone, local(bone, 0.5));
+        let pre = angles(rest(bone).1);
+        objects += &format!(
+            r#"Model: {id}, "Model::{name}", "LimbNode" {{ Version: 232
+            Properties70: {{
+                P: "RotationActive", "bool", "", "",1
+                P: "PreRotation", "Vector3D", "Vector", "",{}
+                P: "Lcl Translation", "Lcl Translation", "", "A",{}
+                P: "Lcl Rotation", "Lcl Rotation", "", "A",{}
+            }} }}
+            "#,
+            three(pre),
+            three(place),
+            three(turn),
+        );
+        let on = if bone == 0 { 0 } else { 1000 + on };
+        links += &format!("C: \"OO\",{id},{on}\n");
+        pose += &format!(
+            "PoseNode: {{ Node: {id}\nMatrix: {} }}\n",
+            list(global(bone).to_cols_array())
+        );
+    }
+
+    // A second, which goes along keys that are as far apart as its frames.
+    objects += r#"AnimationStack: 1, "AnimStack::Rig|Wave", "" { Properties70: {
+            P: "LocalStop", "KTime", "Time", "",46186158000
+        } }
+        AnimationLayer: 2, "AnimLayer::Base", "" { }
+        "#;
+    links += "C: \"OO\",2,1\n";
+    for (bone, _, way, _) in wave(&Kind {
+        joint: arms_out,
+        scene: Mat4::IDENTITY,
+        prefix: "",
+        mesh,
+        root: false,
+        hangs: false,
+    }) {
+        let id = 2000 + bone * 10;
+        let (short, long) = match bone {
+            0 => ("T", "Lcl Translation"),
+            _ => ("R", "Lcl Rotation"),
+        };
+        objects += &format!("AnimationCurveNode: {id}, \"AnimCurveNode::{short}\", \"\" {{ }}\n");
+        links += &format!(
+            "C: \"OO\",{id},2\nC: \"OP\",{id},{},\"{long}\"\n",
+            1000 + bone
+        );
+        // One that jumps, or one that goes straight to the next.
+        let flag = if way == "STEP" { 2 } else { 4 };
+        for (axis, name) in ["d|X", "d|Y", "d|Z"].iter().enumerate() {
+            let value = |frame: i64| {
+                let (place, turn) = local(bone, frame as f32 / 30.0);
+                if bone == 0 {
+                    place[axis]
+                } else {
+                    turn[axis]
+                }
+            };
+            objects += &format!(
+                r#"AnimationCurve: {}, "AnimCurve::", "" {{ KeyVer: 4009
+                KeyTime: {}
+                KeyValueFloat: {}
+                KeyAttrFlags: *1 {{ a: {flag} }}
+                KeyAttrDataFloat: *4 {{ a: 0,0,0,0 }}
+                KeyAttrRefCount: *1 {{ a: 31 }} }}
+                "#,
+                id + axis + 1,
+                list((0..=30i64).map(|frame| frame * 1_539_538_600)),
+                list((0..=30).map(value)),
+            );
+            links += &format!("C: \"OP\",{},{id},\"{name}\"\n", id + axis + 1);
+        }
+    }
+
+    if mesh {
+        let body = body(arms_out);
+        let places = body.places.iter().map(|at| scene.transform_point3(*at));
+        let places: Vec<f32> = places.flat_map(|at| at.to_array()).collect();
+        let corners = body.corners.iter().enumerate();
+        // The last corner of a face is told by its sign.
+        let corners = corners.map(|(at, corner)| match at % 3 {
+            2 => -i32::from(*corner) - 1,
+            _ => i32::from(*corner),
+        });
+        objects += &format!(
+            r#"Geometry: 10, "Geometry::Body", "Mesh" {{ GeometryVersion: 124
+                Vertices: {}
+                PolygonVertexIndex: {}
+                LayerElementMaterial: 0 {{ Version: 101
+                    MappingInformationType: "AllSame"
+                    ReferenceInformationType: "IndexToDirect"
+                    Materials: *1 {{ a: 0 }} }}
+                Layer: 0 {{ Version: 100
+                    LayerElement: {{ Type: "LayerElementMaterial"
+                        TypedIndex: 0 }} }} }}
+            Model: 11, "Model::Body", "Mesh" {{ Version: 232
+                Properties70: {{ P: "Lcl Translation", "Lcl Translation", "", "A",9,9,9 }} }}
+            Material: 12, "Material::Red", "" {{ Version: 102
+                ShadingModel: "phong"
+                Properties70: {{ P: "DiffuseColor", "Color", "", "A",1,0,0 }} }}
+            Deformer: 13, "Deformer::", "Skin" {{ Version: 101 }}
+            "#,
+            list(places),
+            list(corners),
+        );
+        links += "C: \"OO\",11,0\nC: \"OO\",10,11\nC: \"OO\",12,11\nC: \"OO\",13,10\n";
+        for bone in 0..BONES.len() {
+            let mut held: Vec<(usize, f32)> = Vec::new();
+            for (at, (joints, shares)) in body.joints.iter().zip(&body.shares).enumerate() {
+                let of = joints.iter().zip(shares);
+                let share: f32 = of
+                    .filter(|(j, _)| **j as usize == bone)
+                    .map(|(_, s)| s)
+                    .sum();
+                held.extend((share > 0.0).then_some((at, share)));
+            }
+            let id = 3000 + bone;
+            objects += &format!(
+                r#"Deformer: {id}, "SubDeformer::", "Cluster" {{ Version: 100
+                Indexes: {}
+                Weights: {}
+                Transform: {}
+                TransformLink: {} }}
+                "#,
+                list(held.iter().map(|(at, _)| at)),
+                list(held.iter().map(|(_, share)| share)),
+                list(global(bone).inverse().to_cols_array()),
+                list(global(bone).to_cols_array()),
+            );
+            links += &format!("C: \"OO\",{id},13\nC: \"OO\",{},{id}\n", 1000 + bone);
+        }
+    } else {
+        objects += &format!(
+            "Pose: 20, \"Pose::Bind\", \"BindPose\" {{ Type: \"BindPose\"\nVersion: 100\nNbPoseNodes: {}\n{pose} }}\n",
+            BONES.len()
+        );
+    }
+    let text = format!(
+        r#"; FBX 7.5.0 project file
+        FBXHeaderExtension: {{ FBXHeaderVersion: 1003
+            FBXVersion: 7500 }}
+        GlobalSettings: {{ Version: 1000
+            Properties70: {{
+                P: "UpAxis", "int", "Integer", "",2
+                P: "UpAxisSign", "int", "Integer", "",1
+                P: "FrontAxis", "int", "Integer", "",1
+                P: "FrontAxisSign", "int", "Integer", "",-1
+                P: "CoordAxis", "int", "Integer", "",0
+                P: "CoordAxisSign", "int", "Integer", "",1
+                P: "UnitScaleFactor", "double", "Number", "",1
+            }} }}
+        Objects: {{
+        {objects} }}
+        Connections: {{
+        {links} }}
+        "#
+    );
+    text.into_bytes()
 }

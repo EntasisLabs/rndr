@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 use glam::{Mat4, Quat, Vec3};
 
 use crate::clip::Clip;
+use crate::fbx;
 use crate::model::{self, Bone, Model, Nodes};
 use crate::reach;
 
@@ -12,7 +13,7 @@ use crate::reach;
 /// arms that hang are from arms held out. Less is only another build.
 const APART: f32 = 0.35;
 
-/// The animations in a `.glb` file, for a character that isn't in it.
+/// The animations in a `.glb` or `.fbx` file, for a character that isn't in it.
 /// [`Edit::Borrow`](crate::Edit::Borrow) gives them to one.
 ///
 /// Bones are the same when they have the same name. They can be longer or
@@ -38,6 +39,7 @@ impl PartialEq for Motions {
 impl Motions {
     /// Read the contents of a file, whatever else is in it.
     pub fn read(file: Vec<u8>) -> Result<Self, String> {
+        let file = model::guarded(|| Ok(fbx::to_glb(&file, false)?.into_owned()))?;
         let (clips, nodes) = model::guarded(|| {
             let (gltf, buffers) = model::open(&file)?;
             let clips = gltf.animations();
@@ -50,7 +52,7 @@ impl Motions {
         Ok(Self { file, clips, nodes })
     }
 
-    /// What [`Self::read`] read.
+    /// What [`Self::read`] read. It is a `.glb` file when that was an `.fbx` file.
     pub fn file(&self) -> &[u8] {
         &self.file
     }

@@ -1,4 +1,4 @@
-//! Reads a glTF file into a skin and the bones that bend it.
+//! Reads a glTF or FBX file into a skin and the bones that bend it.
 
 use std::collections::HashSet;
 
@@ -7,8 +7,9 @@ use glam::{Mat4, Vec2, Vec3, Vec4};
 use gltf::{accessor, buffer, image, mesh};
 
 use crate::clip::{Clip, Parts};
+use crate::fbx;
 
-/// A mesh with bones, from a `.glb` file. Without a skeleton it has one bone,
+/// A mesh with bones, from a `.glb` or `.fbx` file. Without a skeleton it has one bone,
 /// which moves all of it.
 ///
 /// [`Edit::AddModel`](crate::Edit::AddModel) puts it in a document, with an
@@ -92,9 +93,10 @@ impl PartialEq for Model {
 }
 
 impl Model {
-    /// Read the contents of a `.glb` file, or of a `.gltf` file that has
+    /// Read the contents of a `.glb` or `.fbx` file, or of a `.gltf` file that has
     /// everything in it.
     pub fn read(file: Vec<u8>) -> Result<Self, String> {
+        let file = guarded(|| Ok(fbx::to_glb(&file, true)?.into_owned()))?;
         let mut model = guarded(|| Self::parse(&file))?;
         model.file = file;
         Ok(model)
@@ -179,7 +181,7 @@ impl Model {
         Ok(model)
     }
 
-    /// What [`Self::read`] read.
+    /// What [`Self::read`] read. It is a `.glb` file when that was an `.fbx` file.
     pub fn file(&self) -> &[u8] {
         &self.file
     }
@@ -741,7 +743,7 @@ pub(crate) fn open(file: &[u8]) -> Result<(gltf::Gltf, Vec<Vec<u8>>), String> {
         gltf::Error::Validation(_) => {
             format!("it uses something that isn't supported ({error})")
         }
-        _ => "it isn't a glTF file, or it is damaged".to_owned(),
+        _ => "it isn't a glTF or FBX file, or it is damaged".to_owned(),
     })?;
     let buffers = buffers(&gltf)?;
     check_bounds(&gltf, &buffers)?;
@@ -1362,5 +1364,73 @@ mod tests {
             let at = joint_at(&project, "Hips", frame);
             assert!(at.distance(start + Vec3::Z * far) < 5e-3, "{frame}: {at}");
         }
+    }
+
+    #[test]
+    fn an_fbx_file_is_the_same_as_a_gltf_file() {
+        let model = Arc::new(Model::read(person::fbx(true)).unwrap());
+        assert_eq!(model.pieces[0].color, Vec4::new(1.0, 0.0, 0.0, 1.0));
+        let mut project = Project::default();
+        project.add_model(model, "Ann", Vec3::X * 2.0).unwrap();
+        let mut same = person();
+        let clips = project.document().clips(ObjectId(1));
+        assert_eq!(clips, [("Wave", 1.0)]);
+        for project in [&mut project, &mut same] {
+            perform(project, 0, false).unwrap();
+        }
+        let names = |project: &Project| -> Vec<String> {
+            let mut all: Vec<String> = Vec::new();
+            all.extend(project.document().objects().iter().map(|o| o.name.clone()));
+            all.sort();
+            all
+        };
+        assert_eq!(names(&project), names(&same));
+        for frame in [0, 4, 14, 15, 23, 30] {
+            for name in names(&project) {
+                let [at, was] = [&project, &same].map(|p| joint_at(p, &name, frame));
+                assert!(at.distance(was) < 5e-3, "{name} {frame}: {at} {was}");
+            }
+            let [skin, was] = [&project, &same].map(|p| skin_at(p.document(), frame));
+            for at in &skin {
+                let near = was.iter().map(|was| at.distance(*was));
+                let near = near.fold(f32::INFINITY, f32::min);
+                assert!(near < 5e-3, "{frame}: {at} is {near} off");
+            }
+        }
+        // What is saved can be read without knowing what it came from.
+        let document = project.document();
+        let saved = Document::from_json(&document.to_json()).unwrap();
+        assert_eq!(&saved, document);
+    }
+
+    #[test]
+    fn animations_can_be_borrowed_from_an_fbx_file() {
+        let mut project = person();
+        borrow(&mut project, person::fbx(false)).unwrap();
+        let mut own = person();
+        perform(&mut own, 0, false).unwrap();
+        let hello = Edit::Perform {
+            id: ObjectId(1),
+            clip: 1,
+            frame: 0,
+            repeat: false,
+        };
+        project.edit(hello).unwrap();
+        for frame in 0..=30 {
+            for name in ["Ann", "LeftFoot", "Head", "LeftHand", "RightHand"] {
+                let [at, was] = [&project, &own].map(|p| joint_at(p, name, frame));
+                assert!(at.distance(was) < 5e-3, "{name} {frame}: {at} {was}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_damaged_fbx_file_is_refused() {
+        let file = person::fbx(true);
+        assert!(Model::read(file[..file.len() / 2].to_vec()).is_err());
+        let error = Model::read(b"Kaydara FBX Binary  \0\x1a\0".to_vec()).unwrap_err();
+        assert_eq!(error, "it is damaged");
+        let error = Model::read(person::fbx(false)).unwrap_err();
+        assert!(error.contains("only has animations"), "{error}");
     }
 }

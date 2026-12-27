@@ -12,7 +12,7 @@
 //! [`Edit::Reach`] poses it by pulling on a part. A foot can be planted, and
 //! then its leg bends to reach it on every frame.
 //!
-//! A [`Model`] is read from a glTF file. [`Project::add_model`] makes each of its
+//! A [`Model`] is read from a glTF or FBX file. [`Project::add_model`] makes each of its
 //! bones an object, so it is posed and animated as a figure is, and its skin
 //! bends with them. [`Edit::Perform`] makes keys of an animation that is in the
 //! file, or in another one read as [`Motions`].
@@ -39,6 +39,7 @@
 mod borrow;
 mod clip;
 mod document;
+mod fbx;
 mod gizmo;
 mod history;
 mod model;

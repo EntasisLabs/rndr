@@ -26,7 +26,7 @@
 //! turns about its joint. **Figure** adds a person made that way, and **Pose**
 //! bends its limbs. A planted foot stays where it is while the rest moves.
 //!
-//! **Import** adds a model from a `.glb` file. Its bones are objects, so it is
+//! **Import** adds a model from a `.glb` or `.fbx` file. Its bones are objects, so it is
 //! posed and animated as a figure is. The animations in the file are in the
 //! inspector, and adding one makes keys that can be changed like any others.
 //! **From a file** gets more of them, made for a character whose bones have the
@@ -178,7 +178,7 @@ fn step(world: &mut World) {
         } else {
             "Import a model"
         };
-        let kind = FileFilter::new("glTF model", ["glb", "gltf"]);
+        let kind = FileFilter::new("3D model", ["glb", "fbx", "gltf"]);
         let dialog = FileDialog::open().title(title).filter(kind);
         request_file_dialog(world, dialog);
     }

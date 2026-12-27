@@ -964,8 +964,8 @@ impl Editor {
         }
     }
 
-    /// Give the character that `id` is a bone of the animations in the `.glb` file
-    /// at `path`. The status line says when that can't be done.
+    /// Give the character that `id` is a bone of the animations in the `.glb` or
+    /// `.fbx` file at `path`. The status line says when that can't be done.
     pub fn borrow(&mut self, id: ObjectId, path: &Path) {
         let name = path.file_stem().unwrap_or_default().to_string_lossy();
         let name: String = name.chars().take(80).collect();
@@ -986,8 +986,8 @@ impl Editor {
         self.show();
     }
 
-    /// Add the model in the `.glb` file at `path`. The status line says when that
-    /// can't be done.
+    /// Add the model in the `.glb` or `.fbx` file at `path`. The status line says
+    /// when that can't be done.
     pub fn import(&mut self, path: &Path) {
         let name = path.file_stem().unwrap_or_default().to_string_lossy();
         let name: String = name.chars().take(80).collect();
