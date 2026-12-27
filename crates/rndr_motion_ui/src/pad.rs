@@ -13,7 +13,7 @@ use rndr_motion::Controls;
 
 /// How to play with one, for people.
 pub(crate) const BUTTONS: &str =
-    "Left stick to move, all the way to run  ·  A or ✕ to jump  ·  X or □ to punch  ·  Right stick to look";
+    "Left stick to move, all the way to run  ·  A or Cross to jump  ·  X or Square to punch  ·  Right stick to look";
 
 /// How far a stick is moved before it counts, and before it runs.
 const REST: f32 = 0.15;

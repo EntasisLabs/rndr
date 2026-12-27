@@ -29,7 +29,7 @@ const NOBODY: &str = "nobody is in it";
 /// Shown until the player goes somewhere.
 const HINTS: [&str; 2] = [
     "WASD or arrows to move  ·  Shift to run  ·  Space to jump  ·  F or click to punch  ·  Drag to look  ·  Esc to pause",
-    "Left stick to move, all the way to run  ·  A or ✕ to jump  ·  X or □ to punch  ·  Right stick to look  ·  Start to pause",
+    "Left stick to move, all the way to run  ·  A or Cross to jump  ·  X or Square to punch  ·  Right stick to look  ·  Start to pause",
 ];
 
 /// What [`Document::from_json`] leaves out of the file of a game.
