@@ -394,8 +394,9 @@ fn only_what_is_solid_is_in_the_way() {
             go(&mut play, 1.0 / 60.0, AHEAD);
             touched |= play.touching().contains(&id);
         }
-        // A danger throws it back, and the goal is the end.
-        let stops = role.is_solid() || matches!(role, Role::Danger | Role::Goal);
+        // A danger throws it back, and the goal or the only coin is the end.
+        let ends = matches!(role, Role::Danger | Role::Goal | Role::Coin);
+        let stops = role.is_solid() || ends;
         assert_eq!(play.feet().z > 3.0, !stops, "{role:?}");
         assert_eq!(touched, !role.is_solid(), "{role:?}");
         assert!(role == Role::Goal || !play.touching().contains(&id));

@@ -114,7 +114,8 @@ impl Play {
     ///
     /// The player is the character that `picked` is a part of, or else the first
     /// character. Without any, it is what `picked` is a part of, or the first
-    /// object. `None` when there is nothing.
+    /// object. What isn't [solid](Role::is_solid), such as a danger, is never the
+    /// player. `None` when there is nothing.
     pub fn new(document: &Document, picked: Option<ObjectId>, frame: f32) -> Option<Self> {
         let mut stage = document.clone();
         let characters = &document.characters;
@@ -122,14 +123,19 @@ impl Play {
             let mut chain = document.chain(Some(id));
             chain.find_map(|part| characters.iter().position(|c| c.bones.contains(&part.id)))
         };
+        // Someone who is a danger, say, is there for the player to meet.
+        let plays = |at: &usize| document.role(characters[*at].bones[0]).is_solid();
         let character = picked
             .and_then(of)
-            .or((!characters.is_empty()).then_some(0));
+            .filter(plays)
+            .or_else(|| (0..characters.len()).find(plays));
         let player = match character {
             Some(at) => *characters[at].bones.first()?,
             None => {
-                let picked = picked.filter(|id| document.object(*id).is_some());
-                let any = picked.or_else(|| Some(document.objects.first()?.id))?;
+                let plays = |id: &ObjectId| document.role(*id).is_solid();
+                let picked = picked.filter(|id| document.object(*id).is_some() && plays(id));
+                let mut all = document.objects.iter().map(|o| o.id);
+                let any = picked.or_else(|| all.find(plays))?;
                 document.chain(Some(any)).last()?.id
             }
         };

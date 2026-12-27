@@ -27,7 +27,7 @@ pub enum Phase {
     /// It does.
     #[default]
     Playing,
-    /// The goal was reached.
+    /// The goal was reached, or, without one, the last coin was taken.
     Won,
     /// No lives are left.
     Lost,
@@ -101,6 +101,8 @@ pub(super) struct Rules {
     events: Vec<PlayEvent>,
     /// The coins that are left, each as what the rest of it is attached to.
     coins: HashSet<ObjectId>,
+    /// Without a goal, the last coin wins.
+    has_goal: bool,
     doors: Vec<ObjectId>,
     /// Doors on their way down, with how far they still go.
     opening: Vec<(ObjectId, f32)>,
@@ -129,10 +131,11 @@ impl Rules {
         };
         let coins = all(Role::Coin);
         let dangers = !all(Role::Danger).is_empty();
+        let has_goal = !all(Role::Goal).is_empty();
         let score = Score {
             all_coins: coins.len() as u32,
             lives: dangers.then_some(LIVES),
-            is_game: dangers || !coins.is_empty() || !all(Role::Goal).is_empty(),
+            is_game: dangers || !coins.is_empty() || has_goal,
             ..Score::default()
         };
         Self {
@@ -140,6 +143,7 @@ impl Rules {
             events: Vec::new(),
             doors: all(Role::Door).into_iter().collect(),
             coins,
+            has_goal,
             opening: Vec::new(),
             speeds: HashMap::new(),
             checkpoint: None,
@@ -295,6 +299,9 @@ impl Play {
                 self.rules.tell(PlayEvent::Coin);
                 if self.rules.coins.is_empty() {
                     self.unlock();
+                    if !self.rules.has_goal {
+                        self.win();
+                    }
                 }
             }
         }
@@ -302,8 +309,7 @@ impl Play {
             match self.stage.role(id) {
                 Role::Checkpoint => self.remember(id),
                 Role::Goal if self.rules.score.phase == Phase::Playing => {
-                    self.rules.score.phase = Phase::Won;
-                    self.rules.tell(PlayEvent::Won);
+                    self.win();
                 }
                 _ => {}
             }
@@ -321,6 +327,11 @@ impl Play {
     fn take_away(&mut self, id: ObjectId) {
         // It fails only for what isn't there, or for a bone of someone else.
         let _ = self.stage.apply(Edit::Remove(id));
+    }
+
+    fn win(&mut self) {
+        self.rules.score.phase = Phase::Won;
+        self.rules.tell(PlayEvent::Won);
     }
 
     fn remember(&mut self, id: ObjectId) {

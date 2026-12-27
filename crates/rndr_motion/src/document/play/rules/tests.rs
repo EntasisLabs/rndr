@@ -97,6 +97,35 @@ fn a_coin_is_taken_once_with_all_that_is_on_it() {
 }
 
 #[test]
+fn without_a_goal_the_last_coin_wins() {
+    for goal in [false, true] {
+        let mut things = vec![(Role::Coin, low(1.0)), (Role::Coin, low(2.0))];
+        things.extend(goal.then_some((Role::Goal, low(20.0))));
+        let mut play = start(&level(&things).0);
+        let events = go(&mut play, Some(Vec3::Z * 5.0), 4.0);
+        assert_eq!(events.contains(&PlayEvent::Won), !goal);
+        assert_eq!(play.score().phase == Phase::Won, !goal);
+    }
+}
+
+#[test]
+fn nobody_plays_as_a_danger() {
+    // The enemy comes first, and is what was picked.
+    let (mut project, _) = level(&[(Role::Solid, low(9.0))]);
+    let [enemy, hero] = people(&mut project, Vec3::Z * 4.0);
+    let danger = Edit::SetRole(enemy[0], Role::Danger);
+    project.edit(danger).unwrap();
+    for picked in [None, Some(enemy[0])] {
+        let play = Play::new(project.document(), picked, 0.0).unwrap();
+        assert_eq!(play.player(), hero[0]);
+    }
+    // Without another character, it is something else.
+    project.edit(Edit::Remove(hero[0])).unwrap();
+    let play = Play::new(project.document(), None, 0.0).unwrap();
+    assert_eq!(play.player(), project.document().objects()[0].id());
+}
+
+#[test]
 fn a_scene_without_roles_is_no_game() {
     let (project, _) = level(&[(Role::Solid, low(3.0)), (Role::Scenery, low(1.0))]);
     let mut play = start(&project);
@@ -148,7 +177,11 @@ fn a_flat_goal_on_the_floor_is_reached() {
 
 #[test]
 fn three_dangers_lose_and_it_goes_on_from_the_start_until_then() {
-    let (project, ids) = level(&[(Role::Danger, low(2.0)), (Role::Coin, low(1.0))]);
+    let (project, ids) = level(&[
+        (Role::Danger, low(2.0)),
+        (Role::Coin, low(1.0)),
+        (Role::Goal, low(20.0)),
+    ]);
     let mut play = start(&project);
     for lives in [2, 1] {
         let mut events = go(&mut play, Some(Vec3::Z * 9.0), 1.6);
@@ -294,6 +327,7 @@ fn the_last_coin_opens_the_doors() {
         (Role::Coin, low(2.2)),
         (Role::Door, gate),
         (Role::Solid, gate),
+        (Role::Goal, low(20.0)),
     ]);
     // Attached to something on its side, it still goes down.
     let (id, frame) = (ids[3], 0);
@@ -372,7 +406,7 @@ fn a_character_can_be_a_danger_or_a_coin() {
             assert!(events.contains(&PlayEvent::Hurt));
             assert_eq!(play.scene().skins.len(), 2);
         } else {
-            assert_eq!(events, [PlayEvent::Coin]);
+            assert_eq!(events, [PlayEvent::Coin, PlayEvent::Won]);
             assert!(play.scene().skins.len() == 1 && cubes(&play) == 0);
         }
     }
@@ -389,7 +423,7 @@ fn what_a_hand_holds_can_be_taken() {
     let mut play = start(&project);
     assert_eq!(play.score().all_coins, 1);
     let events = go(&mut play, Some(Vec3::Z * 3.0), 2.0);
-    assert_eq!(events, [PlayEvent::Coin]);
+    assert_eq!(events, [PlayEvent::Coin, PlayEvent::Won]);
     assert_eq!((play.scene().skins.len(), cubes(&play)), (2, 0));
 }
 

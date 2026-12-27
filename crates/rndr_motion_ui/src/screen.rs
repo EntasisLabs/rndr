@@ -443,7 +443,9 @@ impl Editor {
             Role::Solid => "In the way, and can be stood on.",
             Role::Scenery => "Only to look at. You walk through it.",
             Role::Loose => "Solid, and can be pushed around.",
-            Role::Coin => "Touch it to take it. All coins open the doors.",
+            Role::Coin => {
+                "Touch it to take it. The last one opens the doors, and wins when there is no goal."
+            }
             Role::Danger => "Touching it costs one of 3 lives.",
             Role::Goal => "Reach it to win.",
             Role::Checkpoint => "After getting hurt, you go on from the last one.",
