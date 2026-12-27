@@ -12,7 +12,7 @@ publish = false
 [features]
 default = ["editor"]
 # Everything but the `Player`. Without it the crate builds for a browser too.
-editor = ["dep:cpal", "rndr_render/capture", "rndr_render/dialog"]
+editor = ["rndr_render/capture", "rndr_render/dialog"]
 
 [[bin]]
 name = "rndr_motion_ui"
@@ -37,7 +37,7 @@ required-features = ["editor"]
 [dependencies]
 # Plays sound with CoreAudio, WASAPI or ALSA. On Linux, building it needs the
 # headers of ALSA: `libasound2-dev`, or `alsa-lib-devel`.
-cpal = { version = "0.18", optional = true }
+cpal = { version = "0.18", features = ["wasm-bindgen"] }
 # Reads gamepads, in a browser too. On Linux, building it needs the headers of
 # udev: `libudev-dev`, or `systemd-devel`.
 gilrs = "0.11"
@@ -49,3 +49,4 @@ rndr_render = { path = "../rndr_render", version = "0.9.1", default-features = f
 rndr_ui = { workspace = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+web-time = { workspace = true }

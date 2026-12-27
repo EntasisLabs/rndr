@@ -122,7 +122,6 @@
 mod close;
 #[cfg(feature = "editor")]
 mod editor;
-#[cfg(feature = "editor")]
 mod effects;
 #[cfg(feature = "editor")]
 mod export;
@@ -147,12 +146,12 @@ mod pad;
 mod palette;
 #[cfg(feature = "editor")]
 mod pieces;
-#[cfg(feature = "editor")]
 mod playback;
 mod player;
 #[cfg(feature = "editor")]
 mod screen;
 #[cfg(feature = "editor")]
+mod sounds;
 mod speakers;
 mod style;
 #[cfg(feature = "editor")]

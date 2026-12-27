@@ -1,5 +1,7 @@
 //! What makes a scene a game: coins to take, dangers to avoid, and a goal.
 
+use serde::{Deserialize, Serialize};
+
 use super::*;
 
 #[cfg(test)]
@@ -36,8 +38,9 @@ pub enum Phase {
     Lost,
 }
 
-/// Something that happened in a [`Play::step`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+/// Something that happened in a [`Play::step`]. There can be more of them later.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum PlayEvent {
     /// A coin was taken.
     Coin,
@@ -63,6 +66,45 @@ pub enum PlayEvent {
     Beaten,
     /// An enemy saw the player.
     Noticed,
+    /// A foot of a character came down, of the player or of an enemy.
+    Stepped,
+    /// Something loose hit something, or someone limp did.
+    Bumped,
+    /// A danger that the timeline moves was at its fastest, as a hammer is on its way
+    /// through the middle.
+    Swung,
+}
+
+impl PlayEvent {
+    /// Every one there is.
+    pub const ALL: [Self; 15] = [
+        Self::Coin,
+        Self::Hurt,
+        Self::Checkpoint,
+        Self::Door,
+        Self::Won,
+        Self::Lost,
+        Self::Jumped,
+        Self::Landed,
+        Self::Punched,
+        Self::Struck,
+        Self::Beaten,
+        Self::Noticed,
+        Self::Stepped,
+        Self::Bumped,
+        Self::Swung,
+    ];
+}
+
+/// A [`PlayEvent`] with more about it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Happening {
+    /// What it was.
+    pub event: PlayEvent,
+    /// Where it was: the middle of what was taken or hit, or the feet of who did it.
+    pub at: Vec3,
+    /// How hard it was, from 0 to 1.
+    pub hard: f32,
 }
 
 /// How a game stands.
@@ -114,8 +156,8 @@ pub(super) struct Rules {
     start: (Document, Option<ObjectId>, f32),
     score: Score,
     events: Vec<PlayEvent>,
-    /// Where each of them was.
-    places: Vec<Vec3>,
+    /// The same, with more about each.
+    happened: Vec<Happening>,
     /// The coins that are left, each as what the rest of it is attached to.
     coins: HashSet<ObjectId>,
     /// Without a goal, the last coin wins.
@@ -162,7 +204,7 @@ impl Rules {
         Self {
             score,
             events: Vec::new(),
-            places: Vec::new(),
+            happened: Vec::new(),
             doors: all(Role::Door).into_iter().collect(),
             coins,
             has_goal,
@@ -186,7 +228,7 @@ impl Rules {
     /// it is hurt or the game is over.
     pub fn begin(&mut self, controls: Controls) -> Controls {
         self.events.clear();
-        self.places.clear();
+        self.happened.clear();
         let hurt = matches!(self.health, Health::Hurt(_));
         if hurt || self.score.phase != Phase::Playing {
             return Controls::default();
@@ -243,16 +285,19 @@ impl Play {
         }
     }
 
-    /// The same as [`Self::events`], each with where it was: the middle of what was
-    /// taken or hit, or the feet of the player.
-    pub fn happened(&self) -> impl Iterator<Item = (PlayEvent, Vec3)> + '_ {
-        let places = self.rules.places.iter().copied();
-        self.rules.events.iter().copied().zip(places)
+    /// The same as [`Self::events`], each with where it was and how hard.
+    pub fn happened(&self) -> &[Happening] {
+        &self.rules.happened
     }
 
     pub(super) fn tell(&mut self, event: PlayEvent, at: Vec3) {
+        self.tell_how(event, at, 1.0);
+    }
+
+    pub(super) fn tell_how(&mut self, event: PlayEvent, at: Vec3, hard: f32) {
+        let hard = hard.clamp(0.0, 1.0);
         self.rules.events.push(event);
-        self.rules.places.push(at);
+        self.rules.happened.push(Happening { event, at, hard });
     }
 
     /// The sound on the timeline.

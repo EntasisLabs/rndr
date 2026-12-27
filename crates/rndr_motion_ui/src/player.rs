@@ -10,15 +10,17 @@ use rndr_core::{
 };
 use rndr_kit::{view, PointerEvent, Shell, UiConsumer, View};
 use rndr_motion::glam::Vec2;
-use rndr_motion::{Document, ObjectId, SharedScene, Viewport};
+use rndr_motion::{Controls, Document, ObjectId, SharedScene, Viewport};
 use rndr_ui::{apply_theme_bridge, Dialog, OverlayHandle};
 use serde::Deserialize;
 
 use crate::game::{self, Game};
 use crate::hud;
-use crate::pad;
 #[cfg(feature = "editor")]
-use crate::{pack, playback::Voice, speakers::Speakers};
+use crate::pack;
+use crate::pad;
+use crate::playback::Voice;
+use crate::speakers::Speakers;
 use crate::{style, theme};
 
 /// A page in a browser is for the browser to close.
@@ -54,8 +56,9 @@ pub struct Player {
     quitting: bool,
     shown: SharedScene,
     /// Silent until there is a window.
-    #[cfg(feature = "editor")]
     voice: Voice,
+    /// It has one, and waits for the first key or click where that is needed.
+    silent: bool,
 }
 
 /// What can happen in a [`Player`].
@@ -101,8 +104,8 @@ impl Player {
             moved: false,
             quitting: false,
             shown: SharedScene::default(),
-            #[cfg(feature = "editor")]
             voice: Voice::default(),
+            silent: false,
         };
         player.show();
         player
@@ -112,13 +115,10 @@ impl Player {
     pub fn shell(self) -> Shell<Self> {
         let viewport = Viewport::new(self.shown());
         let title = self.title.clone();
-        #[cfg(feature = "editor")]
         let player = Self {
-            voice: Voice::new(Box::new(Speakers)),
+            silent: true,
             ..self
         };
-        #[cfg(not(feature = "editor"))]
-        let player = self;
         Shell::new(player)
             .title(title)
             .size(1280.0, 800.0)
@@ -334,22 +334,28 @@ fn step(world: &mut World) {
         if dialog.open(world, resume).is_ok() {
             rndr_kit::update(world, |player: &mut Player| {
                 player.paused = true;
-                #[cfg(feature = "editor")]
-                player.voice.stop();
+                player.voice.pause();
             });
             return;
         }
     }
+    let clicked = world
+        .resource::<Input>()
+        .is_some_and(|i| i.pointer.released);
     let controls = game::take_keys(world);
     let again = hud::is_enter(world) || start;
     let passed = world.resource::<Time>().map_or(Duration::ZERO, |t| t.delta);
+    let may_play = !cfg!(target_arch = "wasm32") || controls != Controls::default() || clicked;
     rndr_kit::update(world, |player: &mut Player| {
         if let Ok(game) = &mut player.game {
             if again {
                 game.again();
             }
             game.step(passed.min(game::LONGEST), controls, pad);
-            #[cfg(feature = "editor")]
+            if player.silent && may_play {
+                player.voice = Voice::new(Box::new(Speakers));
+                player.silent = false;
+            }
             player.voice.play_along(game.play());
             player.moved |=
                 controls.go != Vec2::ZERO || pad.is_some_and(|pad| pad.controls.go != Vec2::ZERO);

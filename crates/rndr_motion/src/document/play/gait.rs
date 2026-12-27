@@ -78,6 +78,8 @@ struct Cycle {
     ahead: f32,
     /// The part of it that is off the floor.
     flies: [f32; 2],
+    /// Where in it a foot comes down.
+    steps: Vec<f32>,
 }
 
 impl Cast {
@@ -188,8 +190,9 @@ impl Cast {
     }
 
     /// Let time go by, at a speed over the ground, and with how much of its flight
-    /// is behind it when it is in the air.
-    pub fn go_on(&mut self, passed: f32, speed: f32, flight: Option<f32>) {
+    /// is behind it when it is in the air. Says when a foot came down, and how hard,
+    /// from 0 to 1.
+    pub fn go_on(&mut self, passed: f32, speed: f32, flight: Option<f32>) -> Option<f32> {
         if let Some(idle) = &self.idle {
             self.rests = (self.rests + passed / idle.seconds).fract();
         }
@@ -197,22 +200,30 @@ impl Cast {
             Some(flight) => {
                 self.flight = flight;
                 self.air = (self.air + passed / LIFT).min(1.0);
+                None
             }
             None => {
                 self.speed = speed;
                 self.air = (self.air - passed / LAND).max(0.0);
-                if let Some([walk, run]) = self.paces() {
-                    let long = |cycle: &Option<Cycle>, pace: f32| {
-                        cycle.as_ref().map(|cycle| cycle.seconds * pace)
-                    };
-                    let [walks, runs] = [long(&self.walk, walk), long(&self.run, run)];
-                    let along = ((speed - walk) / (run - walk)).clamp(0.0, 1.0);
-                    let long = match (walks, runs) {
-                        (Some(walks), Some(runs)) => walks + (runs - walks) * along,
-                        (one, other) => one.or(other).unwrap_or(1.0),
-                    };
-                    self.stride = (self.stride + passed * speed / long).fract();
-                }
+                let [walk, run] = self.paces()?;
+                let long = |cycle: &Option<Cycle>, pace: f32| {
+                    cycle.as_ref().map(|cycle| cycle.seconds * pace)
+                };
+                let [walks, runs] = [long(&self.walk, walk), long(&self.run, run)];
+                let along = ((speed - walk) / (run - walk)).clamp(0.0, 1.0);
+                let long = match (walks, runs) {
+                    (Some(walks), Some(runs)) => walks + (runs - walks) * along,
+                    (one, other) => one.or(other).unwrap_or(1.0),
+                };
+                let by = passed * speed / long;
+                let was = self.stride;
+                self.stride = (was + by).fract();
+                let runs = along > 0.5 && self.run.is_some();
+                let cycle = if runs { &self.run } else { &self.walk };
+                let cycle = cycle.as_ref().or(self.run.as_ref())?;
+                // Shuffling into place isn't walking.
+                let trod = speed > walk * 0.4 && cycle.treads(was + cycle.ahead, by);
+                trod.then_some(0.5 + 0.5 * along)
             }
         }
     }
@@ -382,7 +393,14 @@ impl Cycle {
             way,
             ahead: 0.0,
             flies,
+            steps: treads(model, &joints),
         })
+    }
+
+    /// Whether a foot comes down in the part of it from `from` on that is `by` long.
+    fn treads(&self, from: f32, by: f32) -> bool {
+        let mut steps = self.steps.iter();
+        steps.any(|step| (step - from).rem_euclid(1.0) < by)
     }
 
     /// Which way it goes: ahead, back or to a side. `None` when it isn't clear.
@@ -437,6 +455,36 @@ impl Cycle {
         let best = (0..TRIES).min_by(|a, b| off(*a).total_cmp(&off(*b)));
         self.ahead = best.unwrap_or(0) as f32 / TRIES as f32;
     }
+}
+
+/// Where in an animation each foot comes down. Without legs that anyone can find,
+/// or that are lifted, there are two steps in it.
+fn treads(model: &Model, joints: &[Vec<Vec3>]) -> Vec<f32> {
+    let count = joints.len() - 1;
+    let body = model.body();
+    let sides = body.iter().flat_map(|body| &body.sides);
+    let steps = sides.filter_map(|side| {
+        let foot = side.toes.unwrap_or(side.leg[2]);
+        let high = |at: usize| {
+            joints[at % count][foot]
+                .y
+                .min(joints[at % count][side.leg[2]].y)
+        };
+        let all = (0..count).map(high);
+        let (low, top) = all.fold((f32::INFINITY, f32::NEG_INFINITY), |(low, top), y| {
+            (low.min(y), top.max(y))
+        });
+        let line = low + (top - low) * 0.2;
+        // One that is never lifted takes no step.
+        let lifts = top - low > model.size().y * 0.02;
+        let down = (1..=count).find(|at| lifts && high(at - 1) > line && high(*at) <= line);
+        Some((down? % count) as f32 / count as f32)
+    });
+    let steps: Vec<f32> = steps.collect();
+    if steps.is_empty() {
+        return vec![0.0, 0.5];
+    }
+    steps
 }
 
 /// Where the joints are in a pose.

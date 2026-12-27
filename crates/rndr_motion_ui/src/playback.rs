@@ -14,12 +14,16 @@
 
 use std::any::Any;
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+#[cfg(feature = "editor")]
+use std::time::Duration;
 
-use rndr_motion::{Cue, Play, PlayEvent, Sound, SoundTrack};
+use rndr_motion::{Cue, Happening, Moment, Play, PlayEvent, Sound, SoundTrack};
+// A browser has no other.
+use web_time::Instant;
 
 use crate::effects;
 
+#[cfg(feature = "editor")]
 /// How long the picture waits for the sound. After that the sound joins in when
 /// it can, at the right place.
 const PATIENCE: Duration = Duration::from_secs(1);
@@ -29,7 +33,11 @@ const SLIP: f64 = 0.05;
 /// How far it can be from a game, which has a hard time saying exactly when it is.
 const LAG: f64 = 0.12;
 /// How many effects are heard at once.
-const EFFECTS: usize = 6;
+const EFFECTS: usize = 16;
+/// What is as loud as this or less isn't worth a place.
+const FAINT: f32 = 0.03;
+/// How many crates are heard bumping in one step.
+const BUMPS: usize = 3;
 
 /// What time of the video it is, in seconds.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -73,8 +81,60 @@ impl Part {
     }
 }
 
-/// What is heard of a game, and for how many seconds already.
-type Effect = (PlayEvent, f64);
+/// What is heard once.
+#[derive(Clone)]
+struct Effect {
+    noise: Noise,
+    /// For how many seconds already.
+    at: f64,
+    /// How loud it is on the left and on the right.
+    sides: [f32; 2],
+}
+
+#[derive(Clone)]
+enum Noise {
+    /// Made as it is played, and a little different each turn.
+    Made(PlayEvent, u32),
+    Own(Arc<Sound>, Cue),
+}
+
+impl Effect {
+    /// What it sounds like `later`, or nothing when it is over.
+    fn after(&self, later: f64) -> Option<[f32; 2]> {
+        let at = self.at + later;
+        let both = match &self.noise {
+            Noise::Made(event, turn) => [effects::at(*event, *turn, at)?; 2],
+            Noise::Own(_, cue) if at >= f64::from(cue.length) => return None,
+            Noise::Own(sound, cue) => sound.at(cue, at),
+        };
+        Some([both[0] * self.sides[0], both[1] * self.sides[1]])
+    }
+
+    /// The one that an application gave, or else the usual one.
+    fn of(event: PlayEvent, own: Option<&SoundTrack>, turn: u32, sides: [f32; 2]) -> Self {
+        let own = own.map(|track| Noise::Own(Arc::clone(track.sound()), track.cue()));
+        Self {
+            noise: own.unwrap_or(Noise::Made(event, turn)),
+            at: 0.0,
+            sides,
+        }
+    }
+}
+
+/// Music that goes on from its start when it is over, and where in it that is.
+#[derive(Clone)]
+struct Music {
+    sound: Arc<Sound>,
+    cue: Cue,
+    at: f64,
+}
+
+/// Loud things at once get no louder than a speaker can be, and don't crackle.
+fn soften(sample: f32) -> f32 {
+    const KNEE: f32 = 0.7;
+    let over = (sample.abs() - KNEE).max(0.0) / (1.0 - KNEE);
+    sample.clamp(-KNEE, KNEE) + (1.0 - KNEE) * over.tanh().copysign(sample)
+}
 
 /// What the editor and the device's own thread share.
 #[derive(Default)]
@@ -82,8 +142,20 @@ struct Desk {
     /// None is silence.
     part: Option<Part>,
     effects: [Option<Effect>; EFFECTS],
+    music: Option<Music>,
     /// Why nothing can be heard.
     trouble: Option<String>,
+}
+
+impl Desk {
+    fn add(&mut self, effect: Effect) {
+        // The one that has been heard for longest makes room.
+        let age = |effect: &Option<Effect>| effect.as_ref().map_or(f64::INFINITY, |e| e.at);
+        let places = self.effects.iter_mut();
+        if let Some(place) = places.max_by(|a, b| age(a).total_cmp(&age(b))) {
+            *place = Some(effect);
+        }
+    }
 }
 
 type Shared = Arc<Mutex<Desk>>;
@@ -108,18 +180,24 @@ impl Mixer {
         out.fill(0.0);
         let channels = channels.max(1);
         let step = 1.0 / f64::from(rate);
-        let (part, effects) = {
+        let (part, effects, music) = {
             let mut desk = open(&self.desk);
             if let Some(part) = &mut desk.part {
                 part.clock.since.get_or_insert(heard);
             }
-            let effects = desk.effects;
+            let effects = desk.effects.clone();
+            let music = desk.music.clone();
             let passed = (out.len() / channels) as f64 * step;
-            desk.effects = effects.map(|effect| {
-                let (event, at) = effect?;
-                effects::at(event, at + passed).map(|_| (event, at + passed))
-            });
-            (desk.part.clone(), effects)
+            for place in &mut desk.effects {
+                *place = place.take().filter(|effect| effect.after(passed).is_some());
+                if let Some(effect) = place {
+                    effect.at += passed;
+                }
+            }
+            if let Some(music) = &mut desk.music {
+                music.at = (music.at + passed) % f64::from(music.cue.length);
+            }
+            (desk.part.clone(), effects, music)
         };
         let mut at = part.as_ref().map(|Part { clock, .. }| {
             let due = clock.at(heard);
@@ -128,16 +206,23 @@ impl Mixer {
         });
         for (n, sample) in out.chunks_exact_mut(channels).enumerate() {
             let passed = n as f64 * step;
+            let mut both = [0.0; 2];
+            let mut add = |[left, right]: [f32; 2]| {
+                both[0] += left;
+                both[1] += right;
+            };
             let effects = effects.iter().flatten();
-            let effects = effects.filter_map(|(event, at)| effects::at(*event, at + passed));
-            let effects: f32 = effects.sum();
-            let mut both = [effects; 2];
+            effects
+                .filter_map(|effect| effect.after(passed))
+                .for_each(&mut add);
+            if let Some(Music { sound, cue, at }) = &music {
+                add(sound.at(cue, (at + passed) % f64::from(cue.length)));
+            }
             if let (Some(Part { sound, cue, clock }), Some(at)) = (&part, &mut at) {
-                let [left, right] = sound.at(cue, *at);
-                both = [left + effects, right + effects];
+                add(sound.at(cue, *at));
                 *at = (*at + step) % clock.end;
             }
-            let [left, right] = both.map(|s| s.clamp(-1.0, 1.0));
+            let [left, right] = both.map(soften);
             match sample {
                 [one] => *one = (left + right) / 2.0,
                 // Others, such as one behind, stay silent.
@@ -169,6 +254,7 @@ pub trait Device: Send {
 
 struct Playing {
     desk: Shared,
+    #[cfg(feature = "editor")]
     asked: Instant,
     /// Keeps the device going.
     _stream: Box<dyn Any + Send>,
@@ -186,6 +272,7 @@ impl Playing {
         };
         Self {
             desk,
+            #[cfg(feature = "editor")]
             asked: device.now(),
             _stream: device.play(mixer),
         }
@@ -200,6 +287,10 @@ pub struct Voice {
     playing: Option<Playing>,
     /// It didn't work, and isn't tried again before the next time.
     broken: bool,
+    /// How many effects there have been.
+    turn: u32,
+    /// Where the music of a game goes on, after a pause.
+    music: f64,
 }
 
 impl Voice {
@@ -210,6 +301,7 @@ impl Voice {
         }
     }
 
+    #[cfg(feature = "editor")]
     /// Play `track` from second `from`, starting over at `end`. When it plays
     /// already, that goes on from where it is, with what has changed.
     pub fn play(&mut self, track: Option<&SoundTrack>, from: f64, end: f64) {
@@ -273,15 +365,65 @@ impl Voice {
                 clock.since = heard.then_some(now);
             }
         }
-        for event in play.events() {
-            // The one that has been heard for longest makes room.
-            let age = |effect: &Option<Effect>| effect.map_or(f64::INFINITY, |(_, at)| at);
-            let places = desk.effects.iter_mut();
-            let place = places.max_by(|a, b| age(a).total_cmp(&age(b)));
-            if let Some(place) = place.filter(|_| effects::at(*event, 0.0).is_some()) {
-                *place = Some((*event, 0.0));
+        let music = play.sound_of(Moment::Music);
+        if music.is_none() {
+            desk.music = None;
+        } else if desk.music.is_none() {
+            desk.music = music.map(|track| Music {
+                sound: Arc::clone(track.sound()),
+                cue: track.cue(),
+                at: self.music % f64::from(track.cue().length),
+            });
+        }
+        self.music = desk.music.as_ref().map_or(0.0, |music| music.at);
+        let mut bumps = 0;
+        for Happening { event, at, hard } in play.happened().iter().copied() {
+            bumps += usize::from(event == PlayEvent::Bumped);
+            if event == PlayEvent::Bumped && bumps > BUMPS {
+                continue;
+            }
+            let sides = match event {
+                // These are for the player, and not from anywhere.
+                PlayEvent::Won | PlayEvent::Lost | PlayEvent::Door | PlayEvent::Coin => [1.0; 2],
+                _ => play.ears(at).map(|side| side * (0.2 + 0.8 * hard)),
+            };
+            if sides[0].max(sides[1]) > FAINT {
+                self.turn = self.turn.wrapping_add(1);
+                let own = play.sound_of(Moment::On(event));
+                desk.add(Effect::of(event, own, self.turn, sides));
             }
         }
+    }
+
+    #[cfg(feature = "editor")]
+    /// Let someone hear what a moment sounds like: `own`, or else the usual.
+    pub fn hear(&mut self, moment: Moment, own: Option<&SoundTrack>) {
+        let Some(device) = self.device.as_mut().filter(|_| !self.broken) else {
+            return;
+        };
+        let effect = match (moment, own) {
+            (Moment::On(event), own) => {
+                self.turn = self.turn.wrapping_add(1);
+                Effect::of(event, own, self.turn, [1.0; 2])
+            }
+            (Moment::Music, Some(track)) => Effect {
+                noise: Noise::Own(Arc::clone(track.sound()), track.cue()),
+                at: 0.0,
+                sides: [1.0; 2],
+            },
+            (Moment::Music, None) => return,
+        };
+        let playing = self
+            .playing
+            .get_or_insert_with(|| Playing::new(&mut **device, None));
+        open(&playing.desk).add(effect);
+    }
+
+    /// Be silent until the game goes on, and then have its music go on too.
+    pub fn pause(&mut self) {
+        let music = self.music;
+        self.stop();
+        self.music = music;
     }
 
     pub fn stop(&mut self) {
@@ -290,8 +432,10 @@ impl Voice {
             *open(&playing.desk) = Desk::default();
         }
         self.broken = false;
+        self.music = 0.0;
     }
 
+    #[cfg(feature = "editor")]
     /// The second of the video that is heard now, when there is a sound playing.
     pub fn at(&self) -> Option<f64> {
         let (device, playing) = (self.device.as_ref()?, self.playing.as_ref()?);
@@ -304,6 +448,7 @@ impl Voice {
         Some(clock.at(now))
     }
 
+    #[cfg(feature = "editor")]
     /// What went wrong, once. It is silent from then on.
     pub fn trouble(&mut self) -> Option<String> {
         let trouble = open(&self.playing.as_ref()?.desk).trouble.take()?;
@@ -313,7 +458,7 @@ impl Voice {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "editor"))]
 pub mod tests {
     use super::*;
     use crate::editor::{Act, Editor, Field};
@@ -572,6 +717,67 @@ pub mod tests {
         walk(&mut voice, &tape, &mut play, 1.5, false);
         let heard = *tape.clicks().last().unwrap();
         assert!((heard - 10.0).abs() < LAG, "{heard}");
+    }
+
+    /// The same game, with a sound of its own at a moment.
+    fn with(play: &Play, project: &mut Project, moment: Moment, seconds: f64, clicks: &[f64]) {
+        assert!(play.sound_of(moment).is_none());
+        let sound = Arc::new(Sound::read(wav(seconds, clicks)).unwrap());
+        let track = SoundTrack::whole("Own", sound, 1.0);
+        project.edit(Edit::SetSoundOf(moment, Some(track))).unwrap();
+    }
+
+    #[test]
+    fn music_is_as_long_as_it_is_and_goes_on_after_a_pause() {
+        let tape = Tape::new(Duration::ZERO);
+        let mut voice = Voice::new(Box::new(tape.clone()));
+        let mut project = Project::default();
+        project.add(Object::cube("Hero", Color::WHITE)).unwrap();
+        let plain = Play::new(project.document(), None, 0.0).unwrap();
+        // The timeline is four seconds long, and this is not.
+        with(&plain, &mut project, Moment::Music, 3.0, &[0.5, 2.5]);
+        let mut play = Play::new(project.document(), None, 0.0).unwrap();
+        walk(&mut voice, &tape, &mut play, 5.0, false);
+        voice.pause();
+        assert!(!tape.is_playing());
+        tape.run(Duration::from_secs(1), 1.0);
+        walk(&mut voice, &tape, &mut play, 2.0, false);
+        let heard = tape.clicks();
+        assert_eq!(heard.len(), 5, "{heard:?}");
+        for (heard, due) in heard.iter().zip([0.5, 2.5, 3.5, 6.5, 7.5]) {
+            assert!((heard - due).abs() < 0.1, "{heard} and not {due}");
+        }
+    }
+
+    #[test]
+    fn a_file_is_heard_in_place_of_the_usual_sound() {
+        let tape = Tape::new(Duration::ZERO);
+        let mut voice = Voice::new(Box::new(tape.clone()));
+        let mut project = Project::default();
+        project.add(Object::cube("Hero", Color::WHITE)).unwrap();
+        let plain = Play::new(project.document(), None, 0.0).unwrap();
+        let jump = Moment::On(PlayEvent::Jumped);
+        with(&plain, &mut project, jump, 0.5, &[0.1, 0.3]);
+        let mut play = Play::new(project.document(), None, 0.0).unwrap();
+        walk(&mut voice, &tape, &mut play, 1.0, false);
+        let jump = Controls {
+            jump: true,
+            ..Controls::default()
+        };
+        play.step(Duration::from_millis(20), jump);
+        voice.play_along(&play);
+        tape.run(Duration::from_millis(400), 1.0);
+        let heard = tape.clicks();
+        assert_eq!(heard.len(), 2, "{heard:?}");
+        assert!((heard[0] - 1.1).abs() < 0.05 && (heard[1] - 1.3).abs() < 0.05);
+    }
+
+    #[test]
+    fn many_at_once_are_no_louder_than_can_be() {
+        for loud in [0.0, 0.5, 1.0, 3.0, 40.0] {
+            assert!(soften(loud) <= 1.0 && soften(-loud) == -soften(loud));
+        }
+        assert_eq!(soften(0.5), 0.5);
     }
 
     #[test]

@@ -924,16 +924,19 @@ impl Enemies {
         hidden.flat_map(|e| e.figure.own.iter().copied())
     }
 
-    /// Have their animations go on.
-    pub fn go_on(&mut self, passed: f32) {
+    /// Have their animations go on. Where a foot came down, and how hard.
+    pub fn go_on(&mut self, passed: f32) -> Vec<(Vec3, f32)> {
+        let mut trod = Vec::new();
         for enemy in self.all.iter_mut().filter(|e| e.stands() && !e.patrols) {
             let speed = enemy.speed.with_y(0.0).length();
             // Who is hit back doesn't walk that way.
             let reels = matches!(enemy.mood, Mood::Reels(_));
             if let Some(cast) = &mut enemy.figure.cast {
-                cast.go_on(passed, if reels { 0.0 } else { speed }, None);
+                let hard = cast.go_on(passed, if reels { 0.0 } else { speed }, None);
+                trod.extend(hard.map(|hard| (enemy.figure.feet, hard)));
             }
         }
+        trod
     }
 
     /// Put their objects where they are, `along` the way from the last step but one

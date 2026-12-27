@@ -335,7 +335,6 @@ impl Game {
     }
 
     /// For its sound.
-    #[cfg(feature = "editor")]
     pub fn play(&self) -> &Play {
         &self.play
     }

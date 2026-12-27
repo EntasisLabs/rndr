@@ -10,8 +10,8 @@ use rndr_kit::{PointerButton, PointerEvent, PointerKind};
 use rndr_motion::glam::Vec3;
 use rndr_motion::{
     Block, BlockId, CameraPart, Cue, Document, Edit, EditError, Face, Gizmo, Grab, Ink, Light,
-    Model, Motions, Object, ObjectId, OrbitCamera, Placed, Project, Property, Role, Rub, Scene3d,
-    Shape, SharedScene, Shift, SkyKind, Sound, SoundTrack, Tool, Track, TrackEdit, View,
+    Model, Moment, Motions, Object, ObjectId, OrbitCamera, Placed, Project, Property, Role, Rub,
+    Scene3d, Shape, SharedScene, Shift, SkyKind, Sound, SoundTrack, Tool, Track, TrackEdit, View,
 };
 
 use crate::export::{Export, Exported, Shot};
@@ -80,6 +80,8 @@ pub enum Pick {
     Video,
     /// What films the video.
     Camera,
+    /// What a game sounds like.
+    Sounds,
 }
 
 /// Something with keys. It has a row in the timeline, and three numbers in
@@ -143,6 +145,8 @@ pub enum Field {
     Light(LightNumber),
     /// A number of the video.
     Video(VideoNumber),
+    /// How loud a file is that a game plays at a moment, in percent.
+    SoundOf(Moment),
     /// How loud the sound is, in percent.
     Volume,
     /// How strong one of [`Document::morphs`] of the selected character is.
@@ -280,6 +284,12 @@ pub enum Act {
     AddSound,
     /// Take the sound out.
     RemoveSound,
+    /// Hear what a game sounds like at a moment.
+    HearSoundOf(Moment),
+    /// Ask for a file for that.
+    ChooseSoundOf(Moment),
+    /// Go back to the usual one.
+    UsualSoundOf(Moment),
     /// Show the keys of a shape of the face in the timeline, or stop that.
     PickMorph(usize),
     /// Only list the shapes of a face with this in their names.
@@ -401,6 +411,10 @@ pub struct Editor {
     pub(crate) borrower: Option<ObjectId>,
     /// Or a sound.
     pub(crate) for_sound: bool,
+    /// Which a game plays at this moment.
+    for_moment: Option<Moment>,
+    /// One of those is heard, until something else is done.
+    hearing: bool,
     /// Or it is where a game goes.
     pub(crate) for_game: bool,
     /// What to know about the game that was exported, until it is read.
@@ -460,6 +474,8 @@ impl Editor {
             choosing: false,
             borrower: None,
             for_sound: false,
+            for_moment: None,
+            hearing: false,
             for_game: false,
             told: None,
             voice: Voice::default(),
@@ -519,7 +535,7 @@ impl Editor {
     pub(crate) fn object(&self) -> Option<&Object> {
         match self.selected? {
             Pick::Object(id) => self.document().object(id),
-            Pick::Light | Pick::Video | Pick::Camera => None,
+            Pick::Light | Pick::Video | Pick::Camera | Pick::Sounds => None,
         }
     }
 
@@ -667,6 +683,9 @@ impl Editor {
             Field::PenColor => return write_color(self.pen),
             Field::PenWidth => return number(self.pen_width),
             Field::Look(which) => return number(self.percent(which)),
+            Field::SoundOf(moment) => {
+                return self.loudness_of(moment).map_or_else(String::new, number)
+            }
             Field::Sky(which) => return self.sky_color(which),
             _ => {}
         }
@@ -789,6 +808,11 @@ impl Editor {
             _ => None,
         };
         let is_hover = pointer == Some(PointerKind::Hover);
+        let hears = match act {
+            Act::HearSoundOf(moment) => Some(moment),
+            _ => None,
+        };
+        self.hearing &= is_hover;
         let same = pointer.is_some_and(|kind| kind != PointerKind::Press);
         if !typing && !same {
             self.status.clear();
@@ -970,6 +994,13 @@ impl Editor {
                 self.for_sound = true;
             }
             Act::RemoveSound => self.edit(Edit::RemoveSound),
+            Act::HearSoundOf(_) => self.pause(),
+            Act::ChooseSoundOf(moment) => {
+                self.choose(None);
+                self.for_sound = true;
+                self.for_moment = Some(moment);
+            }
+            Act::UsualSoundOf(moment) => self.edit(Edit::SetSoundOf(moment, None)),
             Act::PickMorph(shape) => self.pick_morph(shape),
             Act::FindMorph(find) => self.find_morph(find),
             Act::SlideMorph(shape, weight) => self.slide_morph(shape, weight),
@@ -979,15 +1010,20 @@ impl Editor {
         self.keep_playhead();
         self.keep_selection_real();
         self.sound_out();
+        // That was silenced just now.
+        if let Some(moment) = hears {
+            self.hear(moment);
+            self.hearing = true;
+        }
         self.show();
     }
 
     /// Have the sound do what the picture does. One that is being dragged goes on
     /// from where it was, and is heard in its new place when it is let go of.
     fn sound_out(&mut self) {
-        if !self.playing {
+        if !self.playing && !self.hearing {
             self.voice.stop();
-        } else if !self.project.is_dragging() {
+        } else if self.playing && !self.project.is_dragging() {
             let document = self.project.document();
             let fps = f64::from(document.fps());
             let end = f64::from(document.last_frame()) / fps;
@@ -1209,6 +1245,7 @@ impl Editor {
         self.choosing = true;
         self.borrower = borrower;
         self.for_sound = false;
+        self.for_moment = None;
         self.for_game = false;
         self.wake.wake();
     }
@@ -1222,8 +1259,10 @@ impl Editor {
             return;
         }
         if std::mem::take(&mut self.for_sound) {
-            if let Some(path) = path {
-                self.add_sound(path);
+            match (self.for_moment.take(), path) {
+                (Some(moment), Some(path)) => self.set_sound_of(moment, path),
+                (None, Some(path)) => self.add_sound(path),
+                (_, None) => {}
             }
             return;
         }
@@ -1535,6 +1574,7 @@ impl Editor {
         }
         match field {
             Field::Look(which) => return self.read_look(which, text),
+            Field::SoundOf(moment) => return self.read_loudness(moment, text),
             Field::Sky(which) => return self.read_sky(which, text),
             _ => {}
         }

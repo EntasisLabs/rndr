@@ -254,6 +254,15 @@ impl Editor {
                 },
                 on_press = Select(Pick::Camera),
             ),
+            sounds: Button(
+                "Sounds",
+                variant = if self.selected == Some(Pick::Sounds) {
+                    Secondary
+                } else {
+                    Quiet
+                },
+                on_press = Select(Pick::Sounds),
+            ),
             list: for (object, depth) in self.listed() {
                 Row {
                     key: object.id().0,
@@ -400,6 +409,9 @@ impl Editor {
             },
             video: if self.selected == Some(Pick::Video) {
                 self.video()
+            },
+            sounds: if self.selected == Some(Pick::Sounds) {
+                self.sounds()
             },
             name: if one {
                 self.field("Name", Field::Name)

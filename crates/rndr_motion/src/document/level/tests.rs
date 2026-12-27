@@ -391,3 +391,35 @@ fn a_character_grows_with_its_skin_and_animations_and_stays_so() {
     assert!(project.edit(Edit::Shift(huge)).is_err());
     assert_eq!(project.document(), &first);
 }
+
+#[test]
+fn a_moment_of_a_game_can_have_its_own_sound() {
+    use crate::{Moment, PlayEvent, Sound, SoundTrack};
+    let mut file = b"RIFF\x34\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0".to_vec();
+    file.extend(8000u32.to_le_bytes());
+    file.extend(16000u32.to_le_bytes());
+    file.extend(b"\x02\0\x10\0data\x10\0\0\0");
+    file.extend([0, 64].repeat(8));
+    let sound = Arc::new(Sound::read(file).unwrap());
+    let track = SoundTrack::whole("Ding", sound, 0.5);
+    let mut project = Project::default();
+    let before = project.document().clone();
+    let coin = Moment::On(PlayEvent::Coin);
+    for moment in [coin, Moment::Music] {
+        let set = Edit::SetSoundOf(moment, Some(track.clone()));
+        project.edit(set).unwrap();
+    }
+    let document = project.document();
+    assert_eq!(document.sound_of(coin), Some(&track));
+    assert_eq!(document.sound_of(Moment::On(PlayEvent::Won)), None);
+    let read = Document::from_json(&document.to_json()).unwrap();
+    assert_eq!(&read, document);
+    let loud = SoundTrack::whole("Ding", Arc::clone(track.sound()), 9.0);
+    assert!(project.edit(Edit::SetSoundOf(coin, Some(loud))).is_err());
+    project.edit(Edit::SetSoundOf(coin, None)).unwrap();
+    assert_eq!(project.document().sound_of(coin), None);
+    (0..3).for_each(|_| {
+        project.undo();
+    });
+    assert_eq!(project.document(), &before);
+}

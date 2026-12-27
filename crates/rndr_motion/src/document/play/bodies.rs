@@ -43,6 +43,13 @@ const FAR_FLOOR: f32 = 5000.0;
 /// How many flat sides a shape has that is round, but wider one way than another.
 const SIDES_AROUND: usize = 20;
 
+/// What changes its speed by this much at once has hit something, in heights a second,
+/// and by this much that is as hard as it gets.
+const BUMP: f32 = 0.7;
+const HARD: f32 = 4.0;
+/// How many steps what has hit something isn't heard again.
+const QUIET: u32 = 14;
+
 /// Which of the walkers the player is.
 pub const PLAYER: usize = 0;
 
@@ -61,6 +68,10 @@ pub struct Bodies {
     solids: Vec<Solid>,
     /// How tall the player is.
     tall: f32,
+    /// Where something hit something since this was last emptied, and how hard.
+    pub bumps: Vec<(Vec3, f32)>,
+    /// By body, how many more steps it is quiet.
+    quiet: HashMap<RigidBodyHandle, u32>,
 }
 
 /// Someone who walks by themselves, and only stops things, until they go limp.
@@ -238,6 +249,8 @@ impl Bodies {
             walkers,
             solids: Vec::new(),
             tall,
+            bumps: Vec::new(),
+            quiet: HashMap::new(),
         };
         bodies.take(stage, own, frame);
         bodies
@@ -494,7 +507,9 @@ impl Bodies {
             }
         }
         self.calm_down();
+        let speeds = self.speeds();
         self.world.step();
+        self.listen(speeds);
         let loose = self.loose.iter_mut();
         let loose = loose.map(|loose| (loose.body, &mut loose.now, &mut loose.was));
         let limp = self.walkers.iter_mut().filter_map(|w| w.limp.as_mut());
@@ -518,6 +533,39 @@ impl Bodies {
             }
         }
         self.look();
+    }
+
+    /// How fast everything goes that can bump into something.
+    fn speeds(&self) -> Vec<(RigidBodyHandle, Vector)> {
+        let loose = self.loose.iter().map(|loose| loose.body);
+        // The hips say enough of someone who is limp.
+        let limp = self
+            .walkers
+            .iter()
+            .filter_map(|walker| walker.limp.as_ref());
+        let limp = limp.filter_map(|limp| Some(limp.parts.first()?.body));
+        let bodies = loose.chain(limp);
+        let awake = bodies.filter_map(|body| Some((body, self.world.bodies.get(body)?)));
+        let awake = awake.filter(|(_, body)| !body.is_sleeping());
+        awake.map(|(id, body)| (id, body.linvel())).collect()
+    }
+
+    /// Notice what changed its speed at once, and so has hit something.
+    fn listen(&mut self, speeds: Vec<(RigidBodyHandle, Vector)>) {
+        self.quiet.retain(|_, left| {
+            *left -= 1;
+            *left > 0
+        });
+        for (id, was) in speeds {
+            let Some(body) = self.world.bodies.get(id) else {
+                continue;
+            };
+            let hit = vec3(body.linvel() - was).length() / self.tall;
+            if hit > BUMP && !self.quiet.contains_key(&id) {
+                self.bumps.push((vec3(body.translation()), hit / HARD));
+                self.quiet.insert(id, QUIET);
+            }
+        }
     }
 
     fn look(&mut self) {

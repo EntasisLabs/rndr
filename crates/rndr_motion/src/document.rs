@@ -30,7 +30,7 @@ mod role;
 pub use blocks::{Block, BlockId};
 pub use level::{Copied, Shift};
 pub use look::{Look, Sky, SkyKind};
-pub use play::{Controls, Phase, Play, PlayEvent, Score};
+pub use play::{Controls, Happening, Moment, Phase, Play, PlayEvent, Score};
 pub use role::Role;
 
 const VERSION: u32 = 1;
@@ -67,6 +67,9 @@ pub struct Document {
     /// What is heard with it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     sound: Option<SoundTrack>,
+    /// What is heard in a game, where that isn't the usual.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    sounds: Vec<(Moment, SoundTrack)>,
     /// Ids are never used twice, so an old one can't name a new object.
     next_id: u64,
 }
@@ -229,6 +232,7 @@ impl Default for Document {
             objects: Vec::new(),
             characters: Vec::new(),
             sound: None,
+            sounds: Vec::new(),
             next_id: 1,
         }
     }
@@ -975,6 +979,8 @@ pub enum Edit {
     SetSound(Cue),
     /// Take the sound out.
     RemoveSound,
+    /// Have a game sound like this at a moment, or as usual with `None`.
+    SetSoundOf(Moment, Option<SoundTrack>),
     /// Change how strong a shape of a model's face is. The first number of the value
     /// goes from 0 to 1, and the others are 0.
     Morph {
@@ -1139,6 +1145,12 @@ impl Document {
     /// What is heard with it.
     pub fn sound(&self) -> Option<&SoundTrack> {
         self.sound.as_ref()
+    }
+
+    /// What a game made of it sounds like at a moment, when that isn't the usual.
+    pub fn sound_of(&self, moment: Moment) -> Option<&SoundTrack> {
+        let mut all = self.sounds.iter();
+        all.find(|(of, _)| *of == moment).map(|(_, track)| track)
     }
 
     /// Every object, oldest first.
@@ -1351,6 +1363,13 @@ impl Document {
         }
         if let Some(track) = &document.sound {
             check_sound(track).map_err(|e| format!("the sound: {e}"))?;
+        }
+        let mut moments = HashSet::new();
+        for (moment, track) in &document.sounds {
+            check_sound(track).map_err(|e| format!("a sound of the game: {e}"))?;
+            if !moments.insert(*moment) {
+                return Err("two sounds are for the same moment".into());
+            }
         }
         if document.next_id > u64::MAX / 2 {
             return Err("it has run out of object ids".into());
@@ -1675,6 +1694,18 @@ impl Document {
             }
             Edit::RemoveSound => {
                 self.sound.take().ok_or(EditError::NoSound)?;
+            }
+            Edit::SetSoundOf(moment, track) => {
+                track.as_ref().map_or(Ok(()), check_sound)?;
+                let at = self.sounds.iter().position(|(of, _)| *of == moment);
+                match (at, track) {
+                    (Some(at), Some(track)) => self.sounds[at].1 = track,
+                    (None, Some(track)) => self.sounds.push((moment, track)),
+                    (Some(at), None) => {
+                        self.sounds.remove(at);
+                    }
+                    (None, None) => {}
+                }
             }
             Edit::Morph { id, shape, edit } => self.edit_morph(id, shape, edit)?,
             Edit::Shift(shift) => self.shift(&shift)?,

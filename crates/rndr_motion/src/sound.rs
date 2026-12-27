@@ -160,6 +160,14 @@ pub struct SoundTrack {
 }
 
 impl SoundTrack {
+    /// All of `sound`, at a `volume` where 1 is as loud as its file. This is for
+    /// [`Edit::SetSoundOf`](crate::Edit::SetSoundOf).
+    pub fn whole(name: impl Into<String>, sound: Arc<Sound>, volume: f32) -> Self {
+        let mut track = Self::new(name.into(), sound, 0.0);
+        track.cue.volume = volume;
+        track
+    }
+
     /// All of `sound`, from `start` on.
     pub(crate) fn new(name: String, sound: Arc<Sound>, start: f32) -> Self {
         let cue = Cue {

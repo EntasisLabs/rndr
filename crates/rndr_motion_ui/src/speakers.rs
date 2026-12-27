@@ -1,11 +1,14 @@
 //! The computer's own sound output.
 
 use std::any::Any;
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{ErrorKind, FromSample, SampleFormat, SizedSample, Stream, StreamConfig};
+
+use web_time::Instant;
 
 use crate::playback::{Device, Mixer};
 
@@ -13,6 +16,22 @@ use crate::playback::{Device, Mixer};
 /// changes when headphones go in.
 pub struct Speakers;
 
+#[cfg(target_arch = "wasm32")]
+impl Device for Speakers {
+    /// A browser plays nothing before the first key or click on its page.
+    fn play(&mut self, mixer: Mixer) -> Box<dyn Any + Send> {
+        let complain = mixer.complaint();
+        match start(mixer) {
+            Ok(stream) => Box::new(stream),
+            Err(error) => {
+                complain(plain(&error));
+                Box::new(())
+            }
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 impl Device for Speakers {
     fn play(&mut self, mixer: Mixer) -> Box<dyn Any + Send> {
         let (stay, stop) = mpsc::channel::<()>();

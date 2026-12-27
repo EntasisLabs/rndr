@@ -12,6 +12,7 @@ mod enemies;
 mod fade;
 mod figure;
 mod gait;
+mod noises;
 mod punch;
 mod rules;
 mod solid;
@@ -23,9 +24,10 @@ use bodies::{Bodies, PLAYER};
 use enemies::Enemies;
 use figure::Figure;
 use gait::Cast;
+pub use noises::Moment;
 use punch::Fists;
 use rules::Rules;
-pub use rules::{Phase, PlayEvent, Score};
+pub use rules::{Happening, Phase, PlayEvent, Score};
 use solid::{everything, Solid};
 use sparks::Sparks;
 
@@ -155,6 +157,10 @@ pub struct Play {
     /// How it gets up after it was limp, until it stands.
     rising: Option<Rising>,
     sparks: Sparks,
+    /// Where something loose hit something since the last time that was told, and how
+    /// hard.
+    bumps: Vec<(Vec3, f32)>,
+    swings: noises::Swings,
 }
 
 /// Getting up.
@@ -251,6 +257,8 @@ impl Play {
             stood: 0.0,
             rising: None,
             sparks,
+            bumps: Vec::new(),
+            swings: noises::Swings::default(),
         };
         if Bodies::are_in(&play.stage, &play.walkers) {
             play.bodies = Some(play.make_bodies());
@@ -354,8 +362,14 @@ impl Play {
             out.is_some()
         });
         self.touching = near.map(|other| other.id).collect();
+        self.swish(passed, &others);
         self.judge(passed, &others);
-        self.enemies.go_on(passed);
+        for (at, hard) in self.enemies.go_on(passed) {
+            self.tell_how(PlayEvent::Stepped, at, hard);
+        }
+        for (at, hard) in std::mem::take(&mut self.bumps) {
+            self.tell_how(PlayEvent::Bumped, at, hard);
+        }
         let (frame, along) = (self.shown(), self.along());
         self.enemies.show(&mut self.stage, frame, along);
         let (flat, up) = (self.speed.with_y(0.0).length(), self.speed.y);
@@ -375,7 +389,9 @@ impl Play {
             let leaves = (2.0 * GRAVITY * JUMP).sqrt() * self.tall;
             // A jump goes from its way up to the same way down.
             let flight = air.then(|| (0.5 - 0.5 * up / leaves).clamp(0.0, 1.0));
-            cast.go_on(passed, flat, flight);
+            if let Some(hard) = cast.go_on(passed, flat, flight) {
+                self.tell_how(PlayEvent::Stepped, self.feet, hard);
+            }
         }
         self.pose();
         self.follow(passed, controls);
@@ -528,6 +544,7 @@ impl Play {
             }
             if let Some(bodies) = &mut self.bodies {
                 bodies.step([self.feet].into_iter().chain(self.enemies.feet()));
+                self.bumps.append(&mut bodies.bumps);
                 self.feet = bodies.lies(PLAYER).unwrap_or(self.feet);
             }
             self.clear_away();

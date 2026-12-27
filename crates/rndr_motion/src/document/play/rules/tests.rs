@@ -202,7 +202,7 @@ fn three_dangers_lose_and_it_goes_on_from_the_start_until_then() {
         go(&mut play, None, 2.0);
     }
     let events = go(&mut play, Some(Vec3::Z * 9.0), 5.0);
-    let of_note = |e: &&PlayEvent| **e != PlayEvent::Landed;
+    let of_note = |e: &&PlayEvent| ![PlayEvent::Landed, PlayEvent::Bumped].contains(e);
     let events: Vec<_> = events.iter().filter(of_note).collect();
     assert_eq!(events, [&PlayEvent::Hurt, &PlayEvent::Lost]);
     let lost = play.score();
@@ -388,7 +388,7 @@ fn jumps_and_landings_are_told() {
     };
     play.step(Duration::from_millis(16), jump);
     assert_eq!(play.events(), [PlayEvent::Jumped]);
-    assert_eq!(play.happened().count(), 1);
+    assert_eq!(play.happened().len(), 1);
     assert_eq!(go(&mut play, None, 2.0), [PlayEvent::Landed]);
 }
 

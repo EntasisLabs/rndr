@@ -302,8 +302,8 @@ impl Play {
         let floor = self.stage.sky.map(|sky| sky.ground);
         let floor = floor.unwrap_or(Color::rgb(0.5, 0.5, 0.5));
         let dust = dust_of(on.map_or(floor, |on| on.color));
-        let happened: Vec<_> = self.happened().collect();
-        for (event, at) in happened {
+        let happened = self.happened().to_vec();
+        for Happening { event, at, .. } in happened {
             let middle = at + Vec3::Y * tall * 0.5;
             let sparks = &mut self.sparks;
             match event {
@@ -333,7 +333,12 @@ impl Play {
                     sparks.rise(at, tall, Color::rgb(0.45, 0.95, 0.85), 22);
                 }
                 PlayEvent::Won => sparks.party(at, tall),
-                PlayEvent::Door | PlayEvent::Lost | PlayEvent::Noticed => {}
+                PlayEvent::Door
+                | PlayEvent::Lost
+                | PlayEvent::Noticed
+                | PlayEvent::Stepped
+                | PlayEvent::Bumped
+                | PlayEvent::Swung => {}
             }
         }
 

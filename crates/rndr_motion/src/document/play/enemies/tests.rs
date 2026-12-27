@@ -321,7 +321,7 @@ fn two_punches_beat_it_and_that_wins() {
     for frame in 0..90 {
         let controls = if frame == 0 { PUNCH } else { STILL };
         play.step(Duration::from_secs_f32(FRAME), controls);
-        all.extend(play.happened());
+        all.extend(play.happened().iter().map(|it| (it.event, it.at)));
         if frame == 30 {
             let shoved = feet(&play, 0).z - from.z;
             assert!(shoved > 0.4, "{shoved}");
