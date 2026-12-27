@@ -2,7 +2,7 @@
 
 use rndr_core::{Color, Rect, World};
 use rndr_motion::glam::Vec3;
-use rndr_motion::{Cube, Gizmo, Tool, View};
+use rndr_motion::{Cube, Gizmo, Shape, Tool, View};
 use rndr_paint::{Canvas, Cap, FillRule, Join, Path, Stroke};
 use rndr_ui::{Token, UiTheme};
 
@@ -98,11 +98,47 @@ fn handle(canvas: &mut Canvas, points: &[[f32; 2]], color: Color, width: f32, to
     canvas.fill(Path::polygon(&head), color, FillRule::NonZero);
 }
 
-/// The edges between a side that can be seen and one that can't.
+/// The edges between a side that can be seen and one that can't, or the outer
+/// edge of a shape that isn't a box.
 fn outline(cube: &Cube, view: View) -> Vec<[[f32; 2]; 2]> {
     let model = cube.model();
     let eye = model.inverse().transform_point3(view.camera.eye());
     let mut edges = Vec::new();
+    let round = match cube.shape {
+        Shape::Cube => None,
+        // Where the view just touches the ball.
+        Shape::Sphere => {
+            let far = eye.length_squared();
+            let across = eye.any_orthogonal_vector().normalize_or_zero();
+            let up = eye.cross(across).normalize_or_zero();
+            let radius = (0.25 - 0.0625 / far).max(0.0).sqrt();
+            Some(circle(|cos, sin| {
+                eye * (0.25 / far) + (across * cos + up * sin) * radius
+            }))
+        }
+        Shape::Cylinder => {
+            let end = |y| circle(move |cos, sin| Vec3::new(cos * 0.5, y, sin * 0.5));
+            Some([end(0.5), end(-0.5)].concat())
+        }
+        Shape::Plane => {
+            let corners = [(-0.5, -0.5), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)];
+            Some(corners.map(|(x, z)| Vec3::new(x, 0.0, z)).to_vec())
+        }
+    };
+    if let Some(points) = round {
+        let shown = points
+            .iter()
+            .map(|p| view.project(model.transform_point3(*p)));
+        // As for a box, an edge that goes behind the viewer is left out.
+        let Some(shown) = shown.collect::<Option<Vec<_>>>() else {
+            return edges;
+        };
+        let around = hull(shown);
+        for (at, from) in around.iter().enumerate() {
+            edges.push([*from, around[(at + 1) % around.len()]]);
+        }
+        return edges;
+    }
     for axis in 0..3 {
         let (across, up) = ((axis + 1) % 3, (axis + 2) % 3);
         for (a, b) in [(-0.5, -0.5), (-0.5, 0.5), (0.5, -0.5), (0.5, 0.5)] {
@@ -122,4 +158,34 @@ fn outline(cube: &Cube, view: View) -> Vec<[[f32; 2]; 2]> {
         }
     }
     edges
+}
+
+fn circle(at: impl Fn(f32, f32) -> Vec3) -> Vec<Vec3> {
+    let turn = std::f32::consts::TAU / 64.0;
+    let points = (0..64).map(|i| (i as f32 * turn).sin_cos());
+    points.map(|(sin, cos)| at(cos, sin)).collect()
+}
+
+/// The outermost points, in order around. No shape has a dent, so that is its
+/// outline.
+fn hull(mut points: Vec<[f32; 2]>) -> Vec<[f32; 2]> {
+    points.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
+    let half = |points: &mut dyn Iterator<Item = [f32; 2]>| {
+        let mut line: Vec<[f32; 2]> = Vec::new();
+        for c in points {
+            while let [.., a, b] = line[..] {
+                let turn = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+                if turn > 0.0 {
+                    break;
+                }
+                line.pop();
+            }
+            line.push(c);
+        }
+        line.pop();
+        line
+    };
+    let mut around = half(&mut points.iter().copied());
+    around.extend(half(&mut points.iter().rev().copied()));
+    around
 }

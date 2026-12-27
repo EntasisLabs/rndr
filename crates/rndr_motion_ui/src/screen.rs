@@ -1,9 +1,9 @@
 //! What the editor looks like.
 
 use rndr_kit::{view, Size, Style, UiConsumer, View};
-use rndr_motion::{Ease, Light, Property, Tool};
+use rndr_motion::{Ease, Light, Property, Shape, Tool};
 
-use crate::editor::{Act, Editor, Field, LightNumber, Mode, Pick, VideoNumber};
+use crate::editor::{shape_name, Act, Editor, Field, LightNumber, Mode, Pick, VideoNumber};
 use crate::{overlay, style, sun, timeline, VIEWPORT_EFFECT};
 
 const TOOLS: [(&str, Mode); 4] = [
@@ -68,7 +68,22 @@ impl Editor {
             padding: style::BAR,
             align: Center,
             style: PANEL,
-            add: Button("Add cube", variant = Primary, on_press = Add),
+            add: Row {
+                gap: style::TIGHT,
+                width: Hug,
+                align: Center,
+                label: Row {
+                    width: 30,
+                    name: Text("Add", role = Caption),
+                },
+                shape: for shape in Shape::ALL {
+                    Button(
+                        shape_name(shape),
+                        key = shape_name(shape),
+                        on_press = Act::Add(shape),
+                    )
+                },
+            },
             tools: Row {
                 gap: style::TIGHT,
                 width: Hug,
@@ -153,7 +168,7 @@ impl Editor {
                 )
             },
             empty: if self.document().objects().is_empty() {
-                Text("Add a cube to begin.", role = Caption)
+                Text("Add a shape to begin.", role = Caption)
             },
         }
     }

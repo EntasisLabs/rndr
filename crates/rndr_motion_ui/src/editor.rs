@@ -9,7 +9,7 @@ use rndr_kit::{PointerButton, PointerEvent, PointerKind};
 use rndr_motion::glam::Vec3;
 use rndr_motion::{
     Document, Edit, EditError, Face, Gizmo, Grab, Ink, Light, Object, ObjectId, OrbitCamera,
-    Project, Property, Scene3d, SharedScene, Tool, View, DRAWING_SIZE,
+    Project, Property, Scene3d, Shape, SharedScene, Tool, View,
 };
 
 use crate::export::{Export, Exported, Shot};
@@ -94,8 +94,8 @@ pub enum Field {
 /// Everything a person can do.
 #[derive(Clone, Debug)]
 pub enum Act {
-    /// Add a cube.
-    Add,
+    /// Add an object.
+    Add(Shape),
     /// Delete the selected key, or else the selected object.
     Delete,
     /// Stop the drag in progress and put things back.
@@ -382,7 +382,7 @@ impl Editor {
             self.finish_drag();
         }
         match act {
-            Act::Add => self.add(),
+            Act::Add(shape) => self.add(shape),
             Act::Delete => self.delete(),
             Act::Cancel => self.cancel_drag(),
             Act::Undo => {
@@ -505,7 +505,7 @@ impl Editor {
         self.report(result);
     }
 
-    fn add(&mut self) {
+    fn add(&mut self, shape: Shape) {
         let count = self.document().objects().len();
         let names: Vec<&str> = self
             .document()
@@ -513,21 +513,36 @@ impl Editor {
             .iter()
             .map(|o| o.name.as_str())
             .collect();
+        let kind = shape_name(shape);
         let name = (1..)
             .map(|n| {
                 if n == 1 {
-                    "Cube".into()
+                    kind.into()
                 } else {
-                    format!("Cube {n}")
+                    format!("{kind} {n}")
                 }
             })
             .find(|name: &String| !names.contains(&name.as_str()))
             .unwrap_or_default();
         let color = read_color(COLORS[count % COLORS.len()]).unwrap_or(Color::WHITE);
-        // Beside the others, so it doesn't land inside one.
-        let side = if count % 2 == 1 { 1.0 } else { -1.0 };
-        let x = side * 1.4 * count.div_ceil(2) as f32;
-        let object = Object::cube(name, color).at(Vec3::new(x, 0.5, 0.0));
+        let mut object = Object::new(shape, name, color);
+        let middle = object.position.at(0.0);
+        object = object.at(if shape == Shape::Plane {
+            // Under the others, and above any plane still where it was added.
+            let mut at = middle;
+            let mut others = self.document().objects().iter();
+            while others.any(|o| o.shape == shape && o.position.at(self.frame).y == at.y) {
+                at.y += middle.y;
+                others = self.document().objects().iter();
+            }
+            at
+        } else {
+            // Beside the others, so it doesn't land inside one.
+            let standing = self.document().objects().iter();
+            let standing = standing.filter(|o| o.shape != Shape::Plane).count();
+            let side = if standing % 2 == 1 { 1.0 } else { -1.0 };
+            middle.with_x(side * 1.4 * standing.div_ceil(2) as f32)
+        });
         match self.project.add(object) {
             Ok(id) => self.select(Some(Pick::Object(id))),
             Err(error) => self.report(Err(error)),
@@ -804,12 +819,14 @@ impl Editor {
         if self.mode == Mode::Draw {
             let hit = self.scene().pick(view.share(event.at), view.aspect());
             let object = hit.and_then(|h| self.document().objects().get(h.cube));
-            if let (Some(hit), Some(id)) = (hit, object.map(Object::id)) {
+            if let (Some(hit), Some(object)) = (hit, object) {
+                let id = object.id();
+                let start = object.pen(hit.face, hit.uv, None);
                 self.select(Some(Pick::Object(id)));
                 self.pause();
                 self.project.begin();
                 let ink = Ink {
-                    points: vec![hit.uv.map(|v| v * DRAWING_SIZE)],
+                    points: vec![start],
                     color: read_color(PEN).unwrap_or(Color::WHITE),
                     width: PEN_WIDTH,
                 };
@@ -866,12 +883,13 @@ impl Editor {
                 // Off the face, the pen is up until it comes back.
                 let scene = self.project.document().scene(self.frame, self.camera);
                 let hit = scene.pick(view.share(at), view.aspect());
-                let on = hit.filter(|h| {
-                    let objects = self.project.document().objects();
-                    h.face == *face && objects.get(h.cube).map(Object::id) == Some(*id)
+                let on = hit.filter(|h| h.face == *face).and_then(|h| {
+                    let object = self.project.document().objects().get(h.cube);
+                    let last = ink.points.last().copied();
+                    Some(object.filter(|o| o.id() == *id)?.pen(*face, h.uv, last))
                 });
-                if let Some(hit) = on {
-                    ink.points.push(hit.uv.map(|v| v * DRAWING_SIZE));
+                if let Some(point) = on {
+                    ink.points.push(point);
                     let edit = Edit::Draw(*id, *face, ink.clone());
                     self.preview(edit);
                 }
@@ -937,6 +955,15 @@ impl Editor {
             PointerKind::Release => self.finish_drag(),
             PointerKind::Hover | PointerKind::Scroll(_) => {}
         }
+    }
+}
+
+pub(crate) fn shape_name(shape: Shape) -> &'static str {
+    match shape {
+        Shape::Cube => "Cube",
+        Shape::Sphere => "Sphere",
+        Shape::Cylinder => "Cylinder",
+        Shape::Plane => "Plane",
     }
 }
 

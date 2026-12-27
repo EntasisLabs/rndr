@@ -2,7 +2,7 @@
 
 use rndr_kit::Harness;
 use rndr_motion::glam::Vec3;
-use rndr_motion::{Ease, Face, Gizmo, Object, Property, Tool, View};
+use rndr_motion::{Ease, Face, Gizmo, Object, Property, Shape, Tool, View};
 use rndr_motion_ui::Editor;
 
 type Ui = Harness<Editor>;
@@ -100,7 +100,7 @@ fn handles_change_only_what_they_say_and_undo_in_one_step() {
 #[test]
 fn clicking_selects_and_dragging_empty_space_turns_the_view() {
     let mut ui = editor();
-    ui.press("toolbar/add").unwrap();
+    ui.press("toolbar/add/shape/Cube").unwrap();
     ui.run("expect middle/inspector/name/value Cube 2").unwrap();
     let first = object(&mut ui, 0).position.at(0.0) + Vec3::Y * 0.5;
     let on_first = view(&mut ui).project(first).unwrap();
@@ -229,7 +229,7 @@ fn a_saved_file_opens_as_it_was() {
     std::fs::create_dir_all(&folder).unwrap();
     let path = folder.join("scene.json");
     let mut ui = open(Editor::open(&path).unwrap());
-    ui.press("toolbar/add").unwrap();
+    ui.press("toolbar/add/shape/Cube").unwrap();
     assert!(ui.screen().is_changed());
     ui.press("toolbar/save").unwrap();
     assert!(!ui.screen().is_changed());
@@ -325,7 +325,7 @@ fn export_writes_beside_the_scene_and_can_be_cancelled() {
     ui.run("expect toolbar/export Cancel export\nexpect toolbar/status Exporting")
         .unwrap();
     // The editor is still usable meanwhile.
-    ui.press("toolbar/add").unwrap();
+    ui.press("toolbar/add/shape/Cube").unwrap();
     ui.press("toolbar/export").unwrap();
     let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
     while ui.run("expect toolbar/status Export cancelled").is_err() {
@@ -335,4 +335,49 @@ fn export_writes_beside_the_scene_and_can_be_cancelled() {
     }
     assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
     std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
+fn every_shape_can_be_added_picked_and_drawn_on() {
+    let mut ui = editor();
+    for shape in ["Sphere", "Cylinder", "Plane", "Sphere", "Plane"] {
+        ui.press(&format!("toolbar/add/shape/{shape}")).unwrap();
+    }
+    let objects = ui.screen().document().objects().to_vec();
+    let names: Vec<_> = objects.iter().map(|o| o.name.as_str()).collect();
+    let want = ["Cube", "Sphere", "Cylinder", "Plane", "Sphere 2", "Plane 2"];
+    assert_eq!(names, want);
+    let at = |i: usize| objects[i].position.at(0.0);
+    assert!(at(3).y > 0.0 && at(5).y > at(3).y, "planes don't flicker");
+    for i in [0, 1, 2] {
+        assert!((at(i).x - at(4).x).abs() > 1.0, "nor do others meet");
+    }
+    ui.press("middle/scene/list/6").unwrap();
+    ui.press("toolbar/tools/tool/Scale").unwrap();
+    let plane = objects[5].cube_at(0.0);
+    let gizmo = Gizmo::new(Tool::Scale, &plane, view(&mut ui));
+    let tip = *gizmo.lines()[0].last().unwrap();
+    drag(&mut ui, tip, [30.0, 10.0]);
+    let scale = object(&mut ui, 5).scale.at(0.0);
+    assert!(
+        scale.x != 3.0 && scale.y == 1.0 && scale.z == 3.0,
+        "{scale}"
+    );
+
+    // From behind, a stroke across a ball goes over where its drawing meets.
+    let mut ui = editor();
+    ui.key("delete").unwrap();
+    ui.press("toolbar/add/shape/Sphere").unwrap();
+    ui.press("toolbar/tools/tool/Draw").unwrap();
+    let turn = std::f32::consts::PI - view(&mut ui).camera.yaw;
+    drag(&mut ui, [20.0, 300.0], [-turn / 0.008, 0.0]);
+    drag(&mut ui, [434.0, 286.0], [-80.0, 0.0]);
+    let ball = object(&mut ui, 0);
+    assert_eq!(ball.shape, Shape::Sphere);
+    let points = &ball.drawings[&Face::Front].inks()[0].points;
+    assert_eq!(points.len(), 3);
+    let steps = points.windows(2).map(|p| p[1][0] - p[0][0]);
+    assert!(steps.clone().all(|s| s.abs() < 100.0), "{points:?}");
+    let edge = |x: f32| (x / 800.0).floor();
+    assert_ne!(edge(points[0][0]), edge(points[2][0]), "{points:?}");
 }
