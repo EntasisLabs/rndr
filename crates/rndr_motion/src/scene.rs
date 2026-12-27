@@ -343,7 +343,7 @@ impl Cube {
     }
 
     /// Where a ray meets its outside, found in its own space.
-    fn hit(&self, origin: Vec3, direction: Vec3) -> Option<(Face, [f32; 2], f32)> {
+    pub(crate) fn hit(&self, origin: Vec3, direction: Vec3) -> Option<(Face, [f32; 2], f32)> {
         if self.scale.min_element() <= 0.0 {
             return None;
         }

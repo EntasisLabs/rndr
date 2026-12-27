@@ -22,8 +22,10 @@ pub const DRAWING_SIZE: f32 = 400.0;
 
 mod blocks;
 mod face;
+mod play;
 
 pub use blocks::{Block, BlockId};
+pub use play::{Controls, Play};
 
 const VERSION: u32 = 1;
 /// How long it takes to get from a pose to the start of a clip.

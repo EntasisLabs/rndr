@@ -46,9 +46,24 @@ const PANEL: Style = Style::new().fill(rndr_kit::Token::Navigation);
 impl UiConsumer for Editor {
     type Action = Act;
 
-    #[view]
     fn view(&self) -> View<Act> {
+        if self.is_in_play_mode() {
+            self.play_screen()
+        } else {
+            self.edit_screen()
+        }
+    }
+
+    fn handle(&mut self, action: Act) {
+        self.act(action);
+    }
+}
+
+impl Editor {
+    #[view]
+    fn edit_screen(&self) -> View<Act> {
         Column {
+            instant: self.returned,
             height: Fill,
             align: Stretch,
             style: Style { fill: Canvas },
@@ -65,12 +80,6 @@ impl UiConsumer for Editor {
         }
     }
 
-    fn handle(&mut self, action: Act) {
-        self.act(action);
-    }
-}
-
-impl Editor {
     #[view]
     fn toolbar(&self) -> View<Act> {
         Row {
@@ -694,6 +703,7 @@ impl Editor {
             align: Center,
             style: PANEL,
             play: Button(if self.playing { "Stop" } else { "Play" }, on_press = Play),
+            mode: Button("Play mode", variant = Quiet, on_press = PlayMode),
             start: Button("To start", variant = Quiet, on_press = Start),
             key_all: Button(
                 "Key all",

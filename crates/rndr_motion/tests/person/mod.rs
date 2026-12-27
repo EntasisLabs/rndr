@@ -150,6 +150,19 @@ pub fn glb() -> Vec<u8> {
     })
 }
 
+/// The same person, who faces and walks to -Z.
+#[allow(dead_code, reason = "not every test needs each file")]
+pub fn faces_back() -> Vec<u8> {
+    file(&Kind {
+        joint: arms_out,
+        scene: Mat4::from_rotation_y(std::f32::consts::PI),
+        prefix: "rig:",
+        mesh: true,
+        root: false,
+        hangs: false,
+    })
+}
+
 /// The same person, whose hips are on another bone.
 #[allow(dead_code, reason = "not every test needs each file")]
 pub fn on_a_root() -> Vec<u8> {

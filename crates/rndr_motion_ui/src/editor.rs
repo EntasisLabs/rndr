@@ -17,6 +17,7 @@ use crate::export::{Export, Exported, Shot};
 use crate::face;
 use crate::figure;
 use crate::file;
+use crate::game::Game;
 use crate::playback::Voice;
 use crate::sun;
 use crate::timeline::{Hold, Row, Span, Strip, Timeline};
@@ -40,7 +41,7 @@ const ERASER: f32 = 8.0;
 const ERASER_STEP: f32 = 3.0;
 const NOT_A_COLOR: &str = "Write a colour like #7a86c8";
 /// Radians for each point the pointer moves.
-const ORBIT: f32 = 0.008;
+pub(crate) const ORBIT: f32 = 0.008;
 /// A press that moves less than this is a click.
 const CLICK: f32 = 3.0;
 
@@ -220,6 +221,8 @@ pub enum Act {
     EraseDrawings,
     /// Play, or stop.
     Play,
+    /// Walk around in the scene, or stop that.
+    PlayMode,
     /// Go to the first frame.
     Start,
     /// Look at the selected object.
@@ -348,6 +351,9 @@ pub struct Editor {
     /// The export's progress as last shown.
     percent: u32,
     pub(crate) face: face::Face,
+    pub(crate) game: Option<Game>,
+    /// Play mode has just stopped, so its panels are to be back at once.
+    pub(crate) returned: bool,
     /// Asks for a frame when there is progress to show.
     pub(crate) wake: Arc<dyn Wake>,
     shown: SharedScene,
@@ -398,6 +404,8 @@ impl Editor {
             export: None,
             percent: 0,
             face: face::Face::default(),
+            game: None,
+            returned: false,
             wake: Arc::new(NopWake),
             shown: SharedScene::default(),
         };
@@ -701,6 +709,10 @@ impl Editor {
 
     /// Do one thing.
     pub fn act(&mut self, act: Act) {
+        if self.game.is_some() {
+            return self.play_act(act);
+        }
+        self.returned = false;
         let typing = matches!(act, Act::Type(..) | Act::Submit(..));
         // The rest of a click or drag belongs to its press, and leaves what that
         // said.
@@ -843,6 +855,7 @@ impl Editor {
                     self.playing = true;
                 }
             }
+            Act::PlayMode => self.start_game(),
             Act::Start => {
                 self.go_to(0);
                 self.follow();
@@ -893,8 +906,9 @@ impl Editor {
         }
     }
 
-    fn show(&self) {
-        let scene = self.scene();
+    pub(crate) fn show(&self) {
+        let game = self.game.as_ref().map(Game::scene);
+        let scene = game.unwrap_or_else(|| self.scene());
         // The scene is plain data, so a panic elsewhere can't leave it broken.
         *self.shown.lock().unwrap_or_else(|e| e.into_inner()) = scene;
     }
@@ -1276,7 +1290,7 @@ impl Editor {
         }
     }
 
-    fn save(&mut self) {
+    pub(crate) fn save(&mut self) {
         let result = match &self.path {
             Some(path) => file::write(path, self.document()).map(|()| path.clone()),
             None => file::write_new(Path::new("."), self.document()),

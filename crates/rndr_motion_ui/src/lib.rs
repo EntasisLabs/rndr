@@ -41,6 +41,12 @@
 //! **Add sound** puts a song or a voice in the timeline, and in the video. It is
 //! moved and trimmed as an animation is. While it plays, the picture goes by it.
 //!
+//! **Play mode** walks around in the scene as the selected character, or else as the
+//! first one, with W, A, S, D or the arrows, Shift to run and Space to jump. It
+//! goes by the animations called idle, walk, run and jump. Everything in the scene is solid,
+//! and what the timeline moves takes along who stands on it. Escape stops, and
+//! the document is as it was.
+//!
 //! Closing the window asks first when there are changes that aren't saved.
 #![deny(missing_docs)]
 
@@ -50,6 +56,7 @@ mod export;
 mod face;
 mod figure;
 mod file;
+mod game;
 mod overlay;
 mod palette;
 mod playback;
@@ -65,7 +72,7 @@ use std::time::Duration;
 
 use rndr_core::{
     frame_wake, request_file_dialog, App, CapturesKeys, FileChosen, FileDialog, FileFilter, Focus,
-    Input, KeyEvent, LogicalKey, NamedKey, Schedule, Time, WindowConfig, World,
+    HeldKeys, Input, KeyEvent, LogicalKey, NamedKey, Schedule, Time, WindowConfig, World,
 };
 use rndr_kit::Shell;
 use rndr_motion::{Tool, Viewport};
@@ -101,6 +108,7 @@ pub fn shell(editor: Editor) -> Shell<Editor> {
 pub fn install(app: &mut App) {
     let world = app.world_mut();
     apply_theme_bridge(world, theme());
+    world.insert_resource(HeldKeys::default());
     let wake = frame_wake(world);
     // A script has no window, and its own idea of time.
     let heard = world.resource::<WindowConfig>().is_some();
@@ -137,6 +145,7 @@ struct Pressed {
 fn look(world: &mut World) {
     let focused = world.resource::<Focus>().and_then(|f| f.entity);
     let typing = focused.is_some_and(|e| world.has::<CapturesKeys>(e));
+    game::listen(world);
     let input = world.resource::<Input>();
     // While text is being composed, Enter and Escape are for the composition.
     let input = input.filter(|i| i.ime_preedit.is_empty() && i.ime_commit.is_empty());
@@ -179,12 +188,15 @@ fn step(world: &mut World) {
     if finished && !pressed.asking && focused.is_some() {
         world.insert_resource(Focus { entity: None });
     }
-    let acts: Vec<Act> = pressed
+    let mut acts: Vec<Act> = pressed
         .keys
         .iter()
         .filter(|_| !pressed.asking)
         .filter_map(|key| shortcut(key, pressed.typing, pressed.on_control))
         .collect();
+    // A stall shouldn't skip half the animation, or a wall.
+    let passed = passed.min(Duration::from_millis(100));
+    game::step(world, passed, &mut acts);
     let chosen = rndr_core::events::<FileChosen>(world).iter();
     let chosen: Vec<_> = chosen.map(|file| file.path.clone()).collect();
     let editor = rndr_kit::screen::<Editor>(world);
@@ -225,8 +237,7 @@ fn step(world: &mut World) {
         rndr_kit::update(world, |editor: &mut Editor| {
             editor.follow_export();
             // Before Play, which starts from now and not from the last frame.
-            // A stall shouldn't skip half the animation.
-            editor.advance(passed.min(Duration::from_millis(100)));
+            editor.advance(passed);
             for act in acts {
                 editor.act(act);
             }

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `HeldKeys` tells which keys are down, for what goes on while a key is held. Insert it as a resource; `App::update` keeps it. The key queue is unchanged.
+
 ## 0.9.1
 
 Compatible with 0.9.0. The twenty published crates use version 0.9.1 and still require Rust 1.95. Everything since 0.9.0 is additive, plus a bound relaxation on single-threaded wasm. Native `GpuEffect` still requires `Send` and does not require `Sync`. The upload order is unchanged. This tree does not upload.

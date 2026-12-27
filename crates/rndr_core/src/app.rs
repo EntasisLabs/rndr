@@ -255,11 +255,13 @@ impl App {
         // Hotkey presses wake this frame. Toggle runs before window commands
         // so a show/hide from the chord is applied below and the event is
         // readable in Input.
+        crate::held::follow(&mut self.world);
         crate::hotkey::drive(&mut self.world);
         window::drive(&mut self.world);
         tray::drive(&mut self.world);
         crate::app_menu::drive(&mut self.world);
         event::merge_events(&mut self.world);
+        crate::held::blur(&mut self.world);
         window::apply_dismiss(&mut self.world);
         for system in self.input.clone() {
             system(&mut self.world);

@@ -22,6 +22,8 @@
 //! A [`Sound`] is read from a WAV, MP3 or M4A file. A document can have one, as a
 //! [`SoundTrack`]. Playing it is up to the application.
 //!
+//! [`Play`] walks around in a document as one of its characters.
+//!
 //! [`Document::scene`] gives the scene at any frame. [`Gizmo`] is the maths of
 //! moving, turning and scaling with a pointer. None of it needs a GPU.
 //!
@@ -67,8 +69,8 @@ mod viewport;
 pub use borrow::Motions;
 pub use clip::Clip;
 pub use document::{
-    Block, BlockId, Camera, CameraPart, Document, Drawing, Edit, EditError, Ink, Object, ObjectId,
-    Placed, Property, Rub, DRAWING_SIZE,
+    Block, BlockId, Camera, CameraPart, Controls, Document, Drawing, Edit, EditError, Ink, Object,
+    ObjectId, Placed, Play, Property, Rub, DRAWING_SIZE,
 };
 pub use gizmo::{Gizmo, Grab, Tool, View};
 pub use glam;

@@ -42,10 +42,10 @@ impl Block {
 
 /// A bone on the one it is attached to, or the first one in the scene.
 #[derive(Clone, Copy)]
-struct Limb {
-    at: Vec3,
-    turn: Quat,
-    size: Vec3,
+pub(super) struct Limb {
+    pub at: Vec3,
+    pub turn: Quat,
+    pub size: Vec3,
 }
 
 impl Limb {
@@ -58,15 +58,15 @@ impl Limb {
     }
 }
 
-type Pose = Vec<Limb>;
+pub(super) type Pose = Vec<Limb>;
 
 /// An animation as a character does it, on every frame.
-struct Reel {
-    poses: Vec<Pose>,
+pub(super) struct Reel {
+    pub poses: Vec<Pose>,
     /// How it has got ahead, each time it starts over.
-    step: Place,
+    pub step: Place,
     /// Whether it ends in the pose it starts in.
-    seamless: bool,
+    pub seamless: bool,
 }
 
 /// What an animation has a say in. Two blocks only get in each other's way when
@@ -108,13 +108,13 @@ impl Run {
 impl Character {
     /// Whether a bone goes where its animation says. One that has been attached to
     /// something else doesn't, and a planted one stays where it is.
-    fn holds(&self, document: &Document, bone: usize) -> bool {
+    pub(super) fn holds(&self, document: &Document, bone: usize) -> bool {
         let object = document.object(self.bones[bone]);
         let on = self.model.bones[bone].parent.map(|on| self.bones[on]);
         object.is_some_and(|o| !o.is_planted() && (on.is_none() || o.parent == on))
     }
 
-    fn mix(&self, from: &Pose, to: &Pose, along: f32) -> Pose {
+    pub(super) fn mix(&self, from: &Pose, to: &Pose, along: f32) -> Pose {
         let limbs = from.iter().zip(to);
         limbs.map(|(from, to)| from.to(*to, along)).collect()
     }
@@ -477,7 +477,7 @@ impl Document {
     }
 
     /// How the bones are on `frame`. A planted foot turns those of its leg.
-    fn held(&self, character: &Character, frame: u32) -> Pose {
+    pub(super) fn held(&self, character: &Character, frame: u32) -> Pose {
         let at = frame as f32;
         let mut bones = character.bones.iter();
         let planted = bones.any(|id| self.object(*id).is_some_and(Object::is_planted));
@@ -657,7 +657,7 @@ impl Document {
     }
 
     /// Where each joint is before it is posed. It can have been moved.
-    fn joints(&self, character: &Character) -> Result<Vec<Vec3>, EditError> {
+    pub(super) fn joints(&self, character: &Character) -> Result<Vec<Vec3>, EditError> {
         let bones = character.model.bones.iter().zip(&character.bones);
         let joint = |(bone, id): (&crate::model::Bone, &ObjectId)| {
             Some(bone.middle + bone.size * self.object(*id)?.joint)
@@ -679,7 +679,7 @@ impl Document {
             .collect()
     }
 
-    fn reel(&self, character: &Character, clip: usize) -> Result<Reel, EditError> {
+    pub(super) fn reel(&self, character: &Character, clip: usize) -> Result<Reel, EditError> {
         let model = &*character.model;
         let (_, clip, from) = character.clips().nth(clip).ok_or(EditError::NoClip)?;
         let fit = |from: &'_ Motions| from.fit(model).ok_or(EditError::OtherBones);
@@ -784,7 +784,7 @@ impl Document {
 
     /// How far a character has been lifted from where it stood, going by the
     /// lowest of its joints. A foot is off the floor a little in many poses.
-    fn floor(&self, character: &Character, frame: u32) -> f32 {
+    pub(super) fn floor(&self, character: &Character, frame: u32) -> f32 {
         let places = self.places(frame as f32);
         let root = self.object(character.bones[0]);
         let on = root.and_then(|root| root.parent);
