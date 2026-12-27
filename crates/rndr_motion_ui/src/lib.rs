@@ -3,7 +3,7 @@
 //!
 //! [`Editor`] is an ordinary `rndr_kit` screen over a
 //! [`Project`](rndr_motion::Project). It keeps what isn't part of the
-//! document: the selection, the tool, the playhead and the camera.
+//! document: the selection, the tool, the playhead and the view.
 //!
 //! | Key | Does |
 //! | --- | --- |
