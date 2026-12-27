@@ -1,5 +1,5 @@
-//! `cargo run -p rndr_motion_ui -- [FILE] [MODEL.glb|fbx] [SOUND.wav|mp3|m4a]`. Run with `--help` to drive the
-//! editor without a window.
+//! `cargo run --release -p rndr_motion_ui -- [FILE] [MODEL.glb|fbx|vrm] [SOUND.wav|mp3|m4a]`.
+//! Run with `--help` to drive the editor without a window.
 use rndr_motion_ui::Editor;
 
 fn main() {
@@ -14,7 +14,7 @@ fn main() {
         }),
         None => Editor::default(),
     };
-    if let Some(path) = files(&[".glb", ".fbx", ".gltf"]) {
+    if let Some(path) = files(&[".glb", ".fbx", ".gltf", ".vrm"]) {
         editor.import(path.as_ref());
     }
     if let Some(path) = files(&[".wav", ".mp3", ".m4a", ".aac"]) {

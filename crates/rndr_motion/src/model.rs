@@ -503,7 +503,7 @@ fn meet([a, b, c]: [Vec3; 3], origin: Vec3, way: Vec3) -> Option<(f32, usize)> {
 
 /// How the nodes of the file hang together.
 pub(crate) struct Nodes {
-    parents: Vec<Option<usize>>,
+    pub parents: Vec<Option<usize>>,
     pub names: Vec<Option<String>>,
     /// From each node to the one it is in.
     local: Vec<Mat4>,
@@ -1726,5 +1726,16 @@ mod tests {
         for (at, was) in steps(&project, 40).iter().zip(&was) {
             assert!(at.distance(*was) < 0.02, "{at} {was}");
         }
+    }
+
+    #[test]
+    fn an_animation_from_mixamo_is_called_what_its_file_is() {
+        let mut model = Model::read(person::glb()).unwrap();
+        model.clips[0].name = "mixamo.com".into();
+        let mut project = Project::default();
+        let id = project
+            .add_model(Arc::new(model), "Dying", Vec3::ZERO)
+            .unwrap();
+        assert_eq!(project.document().clips(id)[0].0, "Dying");
     }
 }

@@ -33,7 +33,7 @@
 //! trim it or have it start over. Where two of them overlap, one turns into the
 //! other. What was posed by hand moves along.
 //! **From a file** gets more of them, made for a character whose bones have the
-//! same names, or a face with the same shapes.
+//! same names, for any other person, or for a face with the same shapes.
 //!
 //! A character with a face that can smile or talk has a slider for each of its
 //! shapes in the inspector. Pick one by its name to see its keys in the timeline.
@@ -203,7 +203,7 @@ fn step(world: &mut World) {
         let kind = if sound {
             FileFilter::new("Sound", ["wav", "mp3", "m4a", "aac"])
         } else {
-            FileFilter::new("3D model", ["glb", "fbx", "gltf"])
+            FileFilter::new("3D model", ["glb", "fbx", "gltf", "vrm"])
         };
         let dialog = FileDialog::open().title(title).filter(kind);
         request_file_dialog(world, dialog);

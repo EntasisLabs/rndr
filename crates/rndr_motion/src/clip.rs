@@ -8,7 +8,7 @@ use crate::morph::{self, Morph};
 /// An animation that came with a [`Model`](crate::Model).
 /// [`Edit::Perform`](crate::Edit::Perform) makes keys of it.
 pub struct Clip {
-    name: String,
+    pub(crate) name: String,
     /// When its first key is. Not every file starts at 0.
     start: f32,
     seconds: f32,

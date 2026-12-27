@@ -41,6 +41,7 @@
 //! ```
 #![deny(missing_docs)]
 
+mod body;
 mod borrow;
 mod clip;
 mod document;

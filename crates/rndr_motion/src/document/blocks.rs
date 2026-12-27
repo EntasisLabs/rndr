@@ -738,7 +738,12 @@ impl Document {
 
         // Some skeletons stand on a bone that stays behind when the hips walk off.
         // Take it along, or the next one would start back there.
-        if let Some(hips) = model.hips().filter(|_| model.bones[0].reach.is_none()) {
+        let hips = performance
+            .borrowed
+            .as_ref()
+            .and_then(|(_, fit)| fit.hips());
+        let hips = hips.or_else(|| model.hips());
+        if let Some(hips) = hips.filter(|_| model.bones[0].reach.is_none()) {
             let far = |bone: usize| {
                 let [first, last] = [0, count as usize].map(|i| poses[i][bone].0.at);
                 (last - first).with_y(0.0).length() / model.size().max_element()

@@ -66,6 +66,9 @@ struct Character {
     /// In a file, this is all of the model's own file.
     #[serde(with = "packed")]
     model: Arc<Model>,
+    /// What it was called when it was added, which is what its file is called.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    name: String,
     bones: Vec<ObjectId>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     borrowed: Vec<Borrowed>,
@@ -104,7 +107,14 @@ impl Performance<'_> {
 impl Character {
     /// Every animation, its own first, with what to call it.
     fn clips(&self) -> impl Iterator<Item = (&str, &Clip, Option<&Motions>)> {
-        let own = self.model.clips().iter().map(|c| (c.name(), c, None));
+        let own = self.model.clips().iter().map(|clip| {
+            // Mixamo calls all of them that.
+            let name = match clip.name() {
+                "mixamo.com" if !self.name.is_empty() => &self.name,
+                name => name,
+            };
+            (name, clip, None)
+        });
         let borrowed = self.borrowed.iter().flat_map(|from| {
             let clips = from.motions.clips();
             clips.iter().map(move |clip| {
@@ -726,7 +736,8 @@ pub enum Edit {
         at: Vec3,
     },
     /// Give a model the animations of another file, after those it has. They have
-    /// to be for bones with the same names, or for shapes with the same names.
+    /// to be for bones with the same names, or for a person when this is one, or
+    /// for shapes of a face with the same names.
     Borrow {
         /// Any bone of the model.
         id: ObjectId,
@@ -982,7 +993,7 @@ impl std::fmt::Display for EditError {
             }
             Self::NoClip => "That character has no such animation",
             Self::NoBlock => "That animation isn't on the timeline any more",
-            Self::OtherBones => "Its bones have other names than this character's",
+            Self::OtherBones => "Its bones don't match this character's",
             Self::NoFace => "A character's skin can't be drawn on yet",
             Self::NoCamera => "There is no camera",
             Self::NoKey => "There is no key on that frame",
@@ -1582,6 +1593,7 @@ impl Document {
         }
         self.characters.push(Character {
             model: Arc::clone(model),
+            name,
             bones: ids.clone(),
             borrowed: Vec::new(),
             blocks: Vec::new(),
