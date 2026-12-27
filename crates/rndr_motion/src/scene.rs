@@ -25,7 +25,7 @@ pub struct Scene3d {
     pub light: Light,
     /// Every cube, in no particular order.
     pub cubes: Vec<Cube>,
-    /// Draw a grid on the floor.
+    /// Draw a floor with a grid, which cubes cast shadows on.
     pub grid: bool,
 }
 
@@ -158,7 +158,7 @@ pub struct Light {
 impl Default for Light {
     fn default() -> Self {
         Self {
-            toward: Vec3::new(0.45, 0.8, 0.9),
+            toward: Vec3::new(-0.6, 0.9, 0.6),
             color: Color::WHITE,
             intensity: 0.8,
             ambient: 0.25,

@@ -153,6 +153,92 @@ fn nearer_cubes_hide_farther_ones_in_any_order() {
     }
 }
 
+fn brightness(image: &RgbaImage, x: u32, y: u32) -> u8 {
+    image.rgba[((y * image.width + x) * 4) as usize]
+}
+
+#[test]
+fn a_cube_shades_the_one_behind_it_and_nothing_else() {
+    let mut stage = Stage::new();
+    // Seen from the front, lit from the upper left.
+    stage.scene.lock().unwrap().light = Light {
+        toward: Vec3::new(-1.0, 0.0, 1.0),
+        ..Light::default()
+    };
+    let wall = Cube {
+        position: Vec3::new(0.0, 0.0, -1.0),
+        scale: Vec3::new(4.0, 4.0, 1.0),
+        ..Cube::default()
+    };
+    stage.scene.lock().unwrap().cubes.push(wall);
+    let open = stage.draw();
+    let post = Cube {
+        position: Vec3::new(-1.0, 0.0, 1.0),
+        scale: Vec3::splat(0.4),
+        ..Cube::default()
+    };
+    stage.scene.lock().unwrap().cubes.push(post);
+    let shaded = stage.draw();
+    // The wall's front is at -0.5, so the shadow lands at x = 0.5.
+    let view = rndr_motion::View {
+        camera: stage.scene.lock().unwrap().camera,
+        size: [SIZE as f32; 2],
+    };
+    let at = |x, y| {
+        let [x, y] = view.project(Vec3::new(x, y, -0.5)).unwrap();
+        (x as u32, y as u32)
+    };
+    let (x, y) = at(0.5, 0.0);
+    assert!(brightness(&shaded, x, y) + 60 < brightness(&open, x, y));
+    for (x, y) in [at(1.2, 0.0), at(0.5, 0.8), at(0.5, -0.8)] {
+        assert_eq!(brightness(&shaded, x, y), brightness(&open, x, y));
+    }
+}
+
+#[test]
+fn a_cube_shades_the_floor_but_not_its_own_lit_sides() {
+    let mut stage = Stage::new();
+    {
+        let mut scene = stage.scene.lock().unwrap();
+        // Low light, which is the hardest on a surface it skims.
+        scene.light = Light {
+            toward: Vec3::new(-1.0, 0.3, 0.05),
+            ..Light::default()
+        };
+        scene.grid = true;
+        scene.camera.pitch = 0.9;
+        scene.camera.target = Vec3::Y * 0.5;
+        scene.camera.distance = 6.0;
+        scene.cubes.push(Cube {
+            position: Vec3::Y * 0.5,
+            ..Cube::default()
+        });
+    }
+    let image = stage.draw();
+    let view = rndr_motion::View {
+        camera: stage.scene.lock().unwrap().camera,
+        size: [SIZE as f32; 2],
+    };
+    let at = |p: Vec3| view.project(p).unwrap().map(|v| v as u32);
+    let [x, y] = at(Vec3::new(1.2, 0.0, 0.1));
+    let [across, down] = at(Vec3::new(-1.2, 0.0, 0.1));
+    assert!(alpha(&image, x, y) > 80, "{}", alpha(&image, x, y));
+    assert!(
+        alpha(&image, across, down) < 40,
+        "toward the light is clear"
+    );
+
+    // Speckles would make neighbours on the top differ.
+    let top = |x, z| at(Vec3::new(x, 1.0, z));
+    let ([left, back], [right, front]) = (top(-0.4, -0.4), top(0.4, 0.4));
+    for y in back..front {
+        for x in left..right {
+            let step = brightness(&image, x, y).abs_diff(brightness(&image, x + 1, y));
+            assert!(step <= 3, "{step} at {x}, {y}");
+        }
+    }
+}
+
 #[test]
 fn light_brightens_the_side_it_comes_from() {
     let mut stage = Stage::new();

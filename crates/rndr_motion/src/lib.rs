@@ -30,6 +30,8 @@ mod document;
 mod gizmo;
 mod history;
 mod scene;
+#[cfg(feature = "viewport")]
+mod shadow;
 mod track;
 #[cfg(feature = "viewport")]
 mod viewport;

@@ -6,8 +6,15 @@ struct Frame {
     // rgb linear, premultiplied by intensity. w: 1 when canvas texels are
     // sRGB-encoded and the sampler did not decode them.
     light_color: vec4<f32>,
+    // World to the shadow map.
+    shadow_projection: mat4x4<f32>,
+    // x: 1 when there are shadows. y: between samples, in map uv.
+    // z: how far the samples reach in the world.
+    shadow: vec4<f32>,
 }
 @group(0) @binding(0) var<uniform> frame: Frame;
+@group(0) @binding(1) var shadow_map: texture_depth_2d;
+@group(0) @binding(2) var shadow_sampler: sampler_comparison;
 @group(1) @binding(0) var canvas: texture_2d<f32>;
 @group(1) @binding(1) var canvas_sampler: sampler;
 
@@ -17,6 +24,32 @@ fn to_linear(c: vec3<f32>) -> vec3<f32> {
 
 fn to_srgb(c: vec3<f32>) -> vec3<f32> {
     return select(1.055 * pow(c, vec3<f32>(1.0 / 2.4)) - 0.055, c * 12.92, c <= vec3<f32>(0.0031308));
+}
+
+// The share of the light that reaches a point on a surface facing `n`.
+fn sunlight(world: vec3<f32>, n: vec3<f32>) -> f32 {
+    if (frame.shadow.x < 0.5) {
+        return 1.0;
+    }
+    // Lift the point just enough that no sample finds its own surface. The
+    // more the surface tilts from the light, the more that takes.
+    let facing = clamp(dot(n, frame.light.xyz), 0.0, 1.0);
+    let lifted = world + n * frame.shadow.z * sqrt(1.0 - facing * facing) + n * 0.0005;
+    let at = frame.shadow_projection * vec4(lifted, 1.0);
+    if (max(abs(at.x), abs(at.y)) >= 1.0) {
+        return 1.0;
+    }
+    let uv = vec2(at.x, -at.y) * 0.5 + 0.5;
+    var lit = 0.0;
+    for (var y = -2; y <= 2; y++) {
+        for (var x = -2; x <= 2; x++) {
+            let weight = f32((3 - abs(x)) * (3 - abs(y)));
+            let offset = vec2(f32(x), f32(y)) * frame.shadow.y;
+            // Past the last caster, everything is as far as the map goes.
+            lit += weight * textureSampleCompareLevel(shadow_map, shadow_sampler, uv + offset, saturate(at.z));
+        }
+    }
+    return lit / 81.0;
 }
 
 struct FaceIn {
@@ -51,6 +84,13 @@ fn face_vs(@builtin(vertex_index) i: u32, in: FaceIn) -> FaceOut {
     return FaceOut(frame.view_projection * world, world.xyz, uv, in.normal.xyz, in.color.rgb);
 }
 
+@vertex
+fn shadow_vs(@builtin(vertex_index) i: u32, in: FaceIn) -> @builtin(position) vec4<f32> {
+    let uv = corner(i);
+    let world = mat4x4<f32>(in.m0, in.m1, in.m2, in.m3) * vec4(uv.x - 0.5, 0.5 - uv.y, 0.5, 1.0);
+    return frame.shadow_projection * world;
+}
+
 @fragment
 fn face_fs(in: FaceOut) -> @location(0) vec4<f32> {
     var texel = textureSample(canvas, canvas_sampler, in.uv);
@@ -64,8 +104,9 @@ fn face_fs(in: FaceOut) -> @location(0) vec4<f32> {
     let diffuse = max(dot(n, l), 0.0);
     let shine = pow(max(dot(n, normalize(l + v)), 0.0), 60.0) * 0.12 * step(0.0, dot(n, l));
     // The sky is a little brighter than the floor.
+    let direct = frame.light_color.rgb * sunlight(in.world, n);
     let ambient = frame.light.w * (0.8 + 0.2 * n.y);
-    return vec4(albedo * (ambient + diffuse * frame.light_color.rgb) + shine * frame.light_color.rgb, 1.0);
+    return vec4(albedo * (ambient + diffuse * direct) + shine * direct, 1.0);
 }
 
 struct GridOut {
@@ -75,7 +116,7 @@ struct GridOut {
 
 @vertex
 fn grid_vs(@builtin(vertex_index) i: u32) -> GridOut {
-    let at = (corner(i) - 0.5) * 80.0 + frame.eye.xz;
+    let at = (corner(i) - 0.5) * 240.0 + frame.eye.xz;
     return GridOut(frame.view_projection * vec4(at.x, 0.0, at.y, 1.0), at);
 }
 
@@ -92,8 +133,21 @@ fn lines(at: vec2<f32>, spacing: f32) -> f32 {
 fn grid_fs(in: GridOut) -> @location(0) vec4<f32> {
     let ink = max(lines(in.at, 0.5) * 0.10, lines(in.at, 2.5) * 0.28);
     let away = length(in.at - frame.eye.xz);
-    let a = ink * (1.0 - smoothstep(6.0, 26.0, away));
-    return vec4(vec3(0.55, 0.6, 0.75) * a, a);
+    let near = 1.0 - smoothstep(6.0, 26.0, away);
+    let line = ink * near;
+    let hue = vec3(0.55, 0.6, 0.75);
+    // From below, the floor would only veil what stands on it.
+    if (frame.eye.y <= 0.0) {
+        return vec4(hue * line, line);
+    }
+    // The floor is mostly clear, so that it sits on any background. What the
+    // light can't reach is darker by the share of brightness it would add.
+    let up = max(frame.light.y, 0.0) * dot(frame.light_color.rgb, vec3(0.2126, 0.7152, 0.0722));
+    let share = up / max(up + frame.light.w, 1e-4);
+    let dark = share * (1.0 - sunlight(vec3(in.at.x, 0.0, in.at.y), vec3(0.0, 1.0, 0.0)));
+    let floor_ink = min(line + 0.045 * near * share, 1.0);
+    let kept = floor_ink * (1.0 - dark);
+    return vec4(hue * kept, kept + 0.85 * dark * (1.0 - kept));
 }
 
 struct Placed {

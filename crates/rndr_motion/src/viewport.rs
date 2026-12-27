@@ -9,10 +9,17 @@ use rndr_paint::Scene;
 use rndr_render::{wgpu, EffectContext, GpuEffect, ScenePainter};
 
 use crate::scene::{Face, Scene3d};
+use crate::shadow::ShadowView;
 
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// Four columns, a normal and a colour.
 const FACE_FLOATS: usize = 24;
+/// Width and height of the shadow map.
+const SHADOW_SIZE: u32 = 2048;
+/// How far a shadow's edge blurs to each side, in the world.
+const SOFTNESS: f32 = 0.012;
+/// Two matrices and four vectors.
+const FRAME_FLOATS: usize = 48;
 
 /// A scene the app changes and a [`Viewport`] draws.
 pub type SharedScene = Arc<Mutex<Scene3d>>;
@@ -22,7 +29,8 @@ pub type SharedScene = Arc<Mutex<Scene3d>>;
 /// Register it in [`GpuEffects`](rndr_render::GpuEffects) and put an
 /// [`EffectSlot`](rndr_core::EffectSlot) with the same id where it should
 /// show. It has its own depth buffer and draws multisampled when the device
-/// can, then places the finished picture in the slot.
+/// can, then places the finished picture in the slot. The light casts shadows
+/// from cube to cube, and onto the floor when the scene shows its grid.
 ///
 /// Give each viewport one slot. Two views of a scene are two viewports.
 pub struct Viewport {
@@ -51,6 +59,11 @@ struct Gpu {
     picture_sampler: wgpu::Sampler,
     frame_uniform: wgpu::Buffer,
     place_uniform: wgpu::Buffer,
+    /// Draws depth from the light.
+    shadow: wgpu::RenderPipeline,
+    shadow_map: wgpu::TextureView,
+    shadow_size: u32,
+    shadow_frame: wgpu::BindGroup,
     face_frame: wgpu::BindGroup,
     grid_frame: wgpu::BindGroup,
     /// Stands in on a face with no canvas.
@@ -142,8 +155,9 @@ impl GpuEffect for Viewport {
             return;
         };
         gpu.fit(size);
-        gpu.write_uniforms(cx, &scene, size);
-        gpu.draw_scene(cx, &scene, &self.canvases);
+        let shadow = scene.shadow_view(gpu.shadow_size);
+        gpu.write_uniforms(cx, &scene, size, shadow);
+        gpu.draw_scene(cx, &scene, &self.canvases, shadow.is_some());
         gpu.place(cx);
     }
 }
@@ -167,18 +181,35 @@ impl Gpu {
             label: Some("motion-viewport"),
             source: wgpu::ShaderSource::Wgsl(include_str!("viewport.wgsl").into()),
         });
+        let instances = wgpu::VertexBufferLayout {
+            array_stride: (FACE_FLOATS * 4) as u64,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &wgpu::vertex_attr_array![
+                0 => Float32x4, 1 => Float32x4, 2 => Float32x4,
+                3 => Float32x4, 4 => Float32x4, 5 => Float32x4
+            ],
+        };
+        let shadow = shadow_pipeline(device, &shader, instances.clone());
+        let shadow_size = SHADOW_SIZE.min(device.limits().max_texture_dimension_2d);
+        let shadow_map = texture(
+            device,
+            [shadow_size; 2],
+            DEPTH,
+            1,
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        );
+        let shadow_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("motion-shadow"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            compare: Some(wgpu::CompareFunction::LessEqual),
+            ..Default::default()
+        });
         let faces = pipeline(
             device,
             &shader,
             ["face_vs", "face_fs"],
-            &[Some(wgpu::VertexBufferLayout {
-                array_stride: (FACE_FLOATS * 4) as u64,
-                step_mode: wgpu::VertexStepMode::Instance,
-                attributes: &wgpu::vertex_attr_array![
-                    0 => Float32x4, 1 => Float32x4, 2 => Float32x4,
-                    3 => Float32x4, 4 => Float32x4, 5 => Float32x4
-                ],
-            })],
+            &[Some(instances.clone())],
             (format, samples),
             Some(true),
         );
@@ -206,15 +237,26 @@ impl Gpu {
                 mapped_at_creation: false,
             })
         };
-        let frame_uniform = uniform(28);
-        let frame_bind = |pipeline: &wgpu::RenderPipeline| {
+        let frame_uniform = uniform(FRAME_FLOATS);
+        let frame_bind = |pipeline: &wgpu::RenderPipeline, shaded: bool| {
+            let entries = [
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: frame_uniform.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&shadow_map),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&shadow_sampler),
+                },
+            ];
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("motion-frame"),
                 layout: &pipeline.get_bind_group_layout(0),
-                entries: &[wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: frame_uniform.as_entire_binding(),
-                }],
+                entries: if shaded { &entries } else { &entries[..1] },
             })
         };
         let sampler = |anisotropy_clamp| {
@@ -233,8 +275,12 @@ impl Gpu {
             target_samples: site.samples,
             format,
             samples,
-            face_frame: frame_bind(&faces),
-            grid_frame: frame_bind(&grid),
+            shadow_frame: frame_bind(&shadow, false),
+            face_frame: frame_bind(&faces, true),
+            grid_frame: frame_bind(&grid, true),
+            shadow,
+            shadow_map,
+            shadow_size,
             faces,
             grid,
             place,
@@ -275,7 +321,13 @@ impl Gpu {
         });
     }
 
-    fn write_uniforms(&self, cx: &mut EffectContext<'_>, scene: &Scene3d, size: [u32; 2]) {
+    fn write_uniforms(
+        &self,
+        cx: &mut EffectContext<'_>,
+        scene: &Scene3d,
+        size: [u32; 2],
+        shadow: Option<ShadowView>,
+    ) {
         let site = cx.site;
         let aspect = size[0] as f32 / size[1] as f32;
         let light = scene.light;
@@ -283,7 +335,7 @@ impl Gpu {
         let stored_linear =
             site.format.is_srgb() || site.format == wgpu::TextureFormat::Rgba16Float;
         let encoded = f32::from(u8::from(!stored_linear));
-        let mut frame = Vec::with_capacity(28);
+        let mut frame = Vec::with_capacity(FRAME_FLOATS);
         frame.extend(scene.camera.view_projection(aspect).to_cols_array());
         frame.extend(scene.camera.eye().extend(1.0).to_array());
         frame.extend(
@@ -294,6 +346,18 @@ impl Gpu {
                 .to_array(),
         );
         frame.extend([color.x, color.y, color.z, encoded]);
+        let matrix = shadow.map_or(Mat4::IDENTITY, |s| s.matrix);
+        frame.extend(matrix.to_cols_array());
+        // Samples farther apart than two texels would show as bands.
+        let texel = shadow.map_or(0.0, |s| s.texel);
+        let apart = (SOFTNESS / 2.0 / texel.max(1e-6)).clamp(1.0, 2.0);
+        frame.extend([
+            f32::from(u8::from(shadow.is_some())),
+            apart / self.shadow_size as f32,
+            // How far the samples reach in the world.
+            (apart * 2.0 + 1.0) * texel,
+            0.0,
+        ]);
         cx.write_buffer(&self.frame_uniform, 0, &bytes(&frame));
         let mut placed = site.rect.to_vec();
         placed.extend([site.size[0] as f32, site.size[1] as f32, encoded, 0.0]);
@@ -305,6 +369,7 @@ impl Gpu {
         cx: &mut EffectContext<'_>,
         scene: &Scene3d,
         canvases: &HashMap<(usize, Face), Painted>,
+        shadows: bool,
     ) {
         let Some(picture) = &self.picture else {
             return;
@@ -353,6 +418,27 @@ impl Gpu {
             mapped_at_creation: false,
         });
         cx.queue.write_buffer(&buffer, 0, &instances);
+        if shadows {
+            let mut pass = cx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("motion-shadow"),
+                color_attachments: &[],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.shadow_map,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.shadow);
+            pass.set_bind_group(0, &self.shadow_frame, &[]);
+            pass.set_vertex_buffer(0, buffer.slice(..));
+            pass.draw(0..6, 0..binds.len() as u32);
+        }
         let (view, resolve_target) = match &picture.multisampled {
             Some(view) => (view, Some(&picture.resolved)),
             None => (&picture.resolved, None),
@@ -465,6 +551,36 @@ fn pipeline(
             count: samples,
             ..Default::default()
         },
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+/// Depth alone, as the light sees it.
+fn shadow_pipeline(
+    device: &wgpu::Device,
+    module: &wgpu::ShaderModule,
+    instances: wgpu::VertexBufferLayout<'_>,
+) -> wgpu::RenderPipeline {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("shadow_vs"),
+        layout: None,
+        vertex: wgpu::VertexState {
+            module,
+            entry_point: Some("shadow_vs"),
+            compilation_options: Default::default(),
+            buffers: &[Some(instances)],
+        },
+        fragment: None,
+        primitive: Default::default(),
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: DEPTH,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::Less),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: Default::default(),
         multiview_mask: None,
         cache: None,
     })
