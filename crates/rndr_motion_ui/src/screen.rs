@@ -80,6 +80,7 @@ impl Editor {
                     Button(
                         shape_name(shape),
                         key = shape_name(shape),
+                        variant = Quiet,
                         on_press = Act::Add(shape),
                     )
                 },
