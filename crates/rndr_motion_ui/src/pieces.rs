@@ -6,9 +6,7 @@
 
 use rndr_core::Color;
 use rndr_motion::glam::Vec3;
-use rndr_motion::{Ease, Key, Object, Role, Shape, Track};
-
-use crate::editor::read_color;
+use rndr_motion::{Document, Ease, Key, Object, Role, Shape, Track};
 
 /// How high the character is that pieces are made for.
 const TALL: f32 = 1.8;
@@ -110,9 +108,14 @@ impl Piece {
         }
     }
 
-    /// Its objects, for [`rndr_motion::Edit::AddGroup`]. The middle of its underside
-    /// is where the axes meet.
-    pub(crate) fn parts(self, kit: Kit) -> Vec<(Object, Option<usize>)> {
+    /// Its objects, for [`Project::add_group`](rndr_motion::Project::add_group). They fit
+    /// the first character in `document` that is no enemy. The middle of its underside
+    /// is where the axes meet, and its front is toward +Z.
+    pub fn objects(self, document: &Document) -> Vec<(Object, Option<usize>)> {
+        self.parts(Kit::fitting(document))
+    }
+
+    fn parts(self, kit: Kit) -> Vec<(Object, Option<usize>)> {
         match self {
             Self::Wall => vec![(kit.block("Wall", STONE, [4.0, 2.5, 0.5], Vec3::ZERO), None)],
             Self::Floor => vec![(kit.block("Floor", GRASS, [8.0, 0.1, 8.0], Vec3::ZERO), None)],
@@ -150,7 +153,7 @@ impl Piece {
 
 /// What pieces are made to fit.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Kit {
+struct Kit {
     /// How many times as large they are.
     size: f32,
     /// Frames a second, and the last one.
@@ -159,8 +162,19 @@ pub(crate) struct Kit {
 }
 
 impl Kit {
+    /// For the first character in `document` that is no enemy.
+    fn fitting(document: &Document) -> Self {
+        let mut bones = document.objects().iter().filter(|o| o.shape == Shape::Bone);
+        let hero = bones.find(|o| document.role(o.id()) != Role::Enemy);
+        let tall = hero.and_then(|bone| {
+            let [low, high] = document.bounds(&[document.whole(bone.id())], 0.0)?;
+            Some(high.y - low.y)
+        });
+        Self::new(tall, document.fps(), document.last_frame())
+    }
+
     /// For a character that is this `tall`, in a document with so many frames.
-    pub fn new(tall: Option<f32>, fps: u32, last: u32) -> Self {
+    fn new(tall: Option<f32>, fps: u32, last: u32) -> Self {
         // By halves, so that they still meet on a grid.
         let size = tall.map_or(1.0, |tall| (tall / TALL / SHORTER * 2.0).floor() / 2.0);
         Self {
@@ -372,6 +386,18 @@ impl Kit {
             (ball, Some(0)),
         ]
     }
+}
+
+/// The colour that `text` is, as in `#8d93a6`.
+pub(crate) fn read_color(text: &str) -> Option<Color> {
+    let text = text.trim();
+    let digits = text.strip_prefix('#').unwrap_or(text);
+    if digits.len() != 6 || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let all = u32::from_str_radix(digits, 16).ok()?;
+    let [_, r, g, b] = all.to_be_bytes().map(|c| f32::from(c) / 255.0);
+    Some(Color { r, g, b, a: 1.0 })
 }
 
 #[cfg(test)]

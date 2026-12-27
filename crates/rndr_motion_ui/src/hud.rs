@@ -9,6 +9,7 @@
 //! 4. [`listen`] before anything takes the keys, and [`is_enter`] says whether to play
 //!    again.
 
+use std::borrow::Cow;
 use std::time::Duration;
 
 use rndr_core::{
@@ -36,7 +37,7 @@ const BACK: Style = Style::new()
 pub struct Hud {
     score: Score,
     /// What to tell for a while, and for how many more seconds.
-    note: Option<(&'static str, f32)>,
+    note: Option<(Cow<'static, str>, f32)>,
     /// Buttons are called by what is on a gamepad.
     pad: bool,
 }
@@ -62,15 +63,23 @@ impl Hud {
         if let Some((_, left)) = &mut self.note {
             *left -= passed.as_secs_f32();
         }
-        self.note = self.note.filter(|(_, left)| *left > 0.0);
+        self.note = self.note.take().filter(|(_, left)| *left > 0.0);
         for event in play.events() {
             let note = match event {
                 PlayEvent::Checkpoint => "Checkpoint",
                 PlayEvent::Door => "The door is open",
                 _ => continue,
             };
-            self.note = Some((note, NOTE));
+            self.say(note);
         }
+        // This may be about one of those.
+        if let Some(said) = play.said() {
+            self.say(said.to_owned());
+        }
+    }
+
+    fn say(&mut self, note: impl Into<Cow<'static, str>>) {
+        self.note = Some((note.into(), NOTE));
     }
 
     /// Whether it is won or lost.
@@ -113,7 +122,7 @@ impl Hud {
                 time: if self.score.is_game {
                     count("Time", self.time())
                 },
-                note: if let Some((note, _)) = self.note {
+                note: if let Some((note, _)) = &self.note {
                     count(note, String::new())
                 },
             },

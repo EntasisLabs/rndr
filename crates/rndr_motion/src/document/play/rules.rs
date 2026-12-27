@@ -346,7 +346,7 @@ impl Play {
         } else if std::mem::take(&mut self.rules.air) > FALL {
             self.tell(PlayEvent::Landed, self.feet);
         }
-        self.open_doors(passed);
+        self.lower_doors(passed);
         if self.rules.score.phase != Phase::Playing {
             return;
         }
@@ -389,7 +389,7 @@ impl Play {
                 self.rules.score.coins += 1;
                 self.tell(PlayEvent::Coin, at);
                 if self.rules.coins.is_empty() {
-                    self.unlock();
+                    self.open_doors();
                     if !self.rules.has_goal {
                         self.win();
                     }
@@ -422,9 +422,43 @@ impl Play {
         let _ = self.stage.apply(Edit::Remove(id));
     }
 
-    fn win(&mut self) {
+    /// Have it be won, unless it is over already.
+    pub fn win(&mut self) {
+        if self.rules.score.phase != Phase::Playing {
+            return;
+        }
         self.rules.score.phase = Phase::Won;
         self.tell(PlayEvent::Won, self.feet);
+    }
+
+    /// Have it be lost, unless it is over already.
+    pub fn lose(&mut self) {
+        if self.rules.score.phase == Phase::Playing {
+            self.rules.score.phase = Phase::Lost;
+            self.tell(PlayEvent::Lost, self.feet);
+        }
+    }
+
+    /// Give the player one more life, in a game that has lives.
+    pub fn give_life(&mut self) {
+        if let Some(lives) = &mut self.rules.score.lives {
+            *lives = lives.saturating_add(1);
+        }
+    }
+
+    /// These coins are gone, and nobody took them.
+    pub(super) fn forget_coins(&mut self, gone: &HashSet<ObjectId>) {
+        let rules = &mut self.rules;
+        let before = rules.coins.len();
+        rules.coins.retain(|coin| !gone.contains(coin));
+        rules.score.all_coins -= (before - rules.coins.len()) as u32;
+        if before > 0 && rules.coins.is_empty() {
+            let has_goal = rules.has_goal;
+            self.open_doors();
+            if !has_goal {
+                self.win();
+            }
+        }
     }
 
     fn remember(&mut self, id: ObjectId) {
@@ -484,8 +518,7 @@ impl Play {
     /// The moment after getting hurt is over.
     fn get_up(&mut self) {
         if self.rules.score.lives == Some(0) {
-            self.rules.score.phase = Phase::Lost;
-            self.tell(PlayEvent::Lost, self.feet);
+            self.lose();
             return;
         }
         self.rules.health = Health::Safe(SAFE);
@@ -506,8 +539,8 @@ impl Play {
         self.turned = f32::INFINITY;
     }
 
-    /// Have every door go down into the floor.
-    fn unlock(&mut self) {
+    /// Have every door go down into the floor, as the last coin does.
+    pub fn open_doors(&mut self) {
         let doors = std::mem::take(&mut self.rules.doors);
         if doors.is_empty() {
             return;
@@ -536,7 +569,7 @@ impl Play {
         }
     }
 
-    fn open_doors(&mut self, passed: f32) {
+    fn lower_doors(&mut self, passed: f32) {
         if self.rules.opening.is_empty() {
             return;
         }

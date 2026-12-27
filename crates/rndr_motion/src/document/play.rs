@@ -8,6 +8,7 @@ use super::*;
 
 mod around;
 mod bodies;
+mod changes;
 mod enemies;
 mod fade;
 mod figure;
@@ -161,6 +162,9 @@ pub struct Play {
     /// hard.
     bumps: Vec<(Vec3, f32)>,
     swings: noises::Swings,
+    /// How long the last step was, and what a rule said in it.
+    lately: Duration,
+    said: Option<String>,
 }
 
 /// Getting up.
@@ -259,6 +263,8 @@ impl Play {
             sparks,
             bumps: Vec::new(),
             swings: noises::Swings::default(),
+            lately: Duration::ZERO,
+            said: None,
         };
         if Bodies::are_in(&play.stage, &play.walkers) {
             play.bodies = Some(play.make_bodies());
@@ -324,6 +330,8 @@ impl Play {
 
     /// Let time go by.
     pub fn step(&mut self, passed: Duration, controls: Controls) {
+        self.lately = passed;
+        self.said = None;
         self.go_on(passed, controls);
         self.sparkle(passed.as_secs_f32());
     }

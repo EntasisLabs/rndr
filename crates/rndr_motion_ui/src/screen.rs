@@ -5,8 +5,9 @@ use rndr_motion::glam::Vec3;
 use rndr_motion::{Ease, Role, Shape, Tool};
 
 use crate::editor::{
-    read_color, shape_name, Act, Drag, Editor, Field, LightNumber, Mode, Pick, VideoNumber, PENS,
+    shape_name, Act, Drag, Editor, Field, LightNumber, Mode, Pick, VideoNumber, PENS,
 };
+use crate::pieces::read_color;
 use crate::pieces::Piece;
 use crate::{overlay, palette, style, sun, timeline, VIEWPORT_EFFECT};
 

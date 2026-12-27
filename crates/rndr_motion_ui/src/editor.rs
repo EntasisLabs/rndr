@@ -22,6 +22,7 @@ use crate::game::{Game, NOBODY, ORBIT};
 use crate::level::{Level, Pull};
 use crate::looks::{LookNumber, SkyColor};
 use crate::pack::{Package, System};
+use crate::pieces::read_color;
 use crate::pieces::Piece;
 use crate::playback::Voice;
 use crate::sun;
@@ -32,8 +33,6 @@ const COLORS: [&str; 6] = [
     "#7a86c8", "#e0785a", "#4fb39a", "#d9a441", "#b06fc4", "#6aa5d8",
 ];
 /// A figure's legs, and its head and hands.
-const LEGS: &str = "#3d4460";
-const SKIN: &str = "#e3c29b";
 /// Colours beside the pen. It starts with the first.
 pub(crate) const PENS: [&str; 14] = [
     "#16161f", "#5c6070", "#a9adba", "#ffffff", "#7a4a2b", "#c98a5a", "#f2d3b0", //
@@ -1230,13 +1229,7 @@ impl Editor {
     }
 
     fn add_figure(&mut self) {
-        let color = |text| read_color(text).unwrap_or(Color::WHITE);
-        let colors = figure::Colors {
-            top: self.next_color(),
-            legs: color(LEGS),
-            skin: color(SKIN),
-        };
-        let parts = figure::parts("Figure".into(), 0.0, &colors);
+        let parts = figure::figure("Figure", self.next_color());
         self.add_parts(parts, Some(self.free_side()));
     }
 
@@ -2212,17 +2205,6 @@ fn number(value: f32) -> String {
 }
 
 /// `#rrggbb`, with or without the `#`.
-pub(crate) fn read_color(text: &str) -> Option<Color> {
-    let text = text.trim();
-    let digits = text.strip_prefix('#').unwrap_or(text);
-    if digits.len() != 6 || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
-    let all = u32::from_str_radix(digits, 16).ok()?;
-    let [_, r, g, b] = all.to_be_bytes().map(|c| f32::from(c) / 255.0);
-    Some(Color { r, g, b, a: 1.0 })
-}
-
 pub(crate) fn write_color(color: Color) -> String {
     let [r, g, b] = [color.r, color.g, color.b].map(|c| (c * 255.0).round() as u8);
     format!("#{r:02x}{g:02x}{b:02x}")

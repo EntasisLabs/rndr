@@ -1,0 +1,15 @@
+[package]
+name = "rndr_game"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Make a small 3D game in a few lines, or give one from the motion editor rules of its own"
+# Not in the release set yet, as `rndr_motion` isn't.
+publish = false
+
+[dependencies]
+rndr_core = { workspace = true }
+rndr_motion = { path = "../rndr_motion" }
+rndr_motion_ui = { path = "../rndr_motion_ui", default-features = false }

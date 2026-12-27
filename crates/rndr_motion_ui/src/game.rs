@@ -184,7 +184,9 @@ impl Editor {
                 self.status.clear();
                 self.voice.stop();
             }
-            Act::PlayAgain => game.again(),
+            Act::PlayAgain => {
+                game.again();
+            }
             Act::Save => self.save(),
             Act::Viewport(event) => game.turn(event),
             _ => {}
@@ -194,7 +196,7 @@ impl Editor {
 
     fn go_on(&mut self, passed: Duration, controls: Controls, pad: Option<Asked>) {
         if let Some(game) = &mut self.game {
-            game.step(passed, controls, pad);
+            game.step(passed, controls, pad, |_| ());
             if let Some(trouble) = self.voice.trouble() {
                 // Without a sound of its own, nobody waits to hear something.
                 if game.play().sound().is_some() {
@@ -283,7 +285,14 @@ impl Game {
     }
 
     /// Go on, with what the keys and the gamepad ask for.
-    pub fn step(&mut self, passed: Duration, keys: Controls, pad: Option<Asked>) {
+    /// `rules` come after that, and before it is shown.
+    pub fn step(
+        &mut self,
+        passed: Duration,
+        keys: Controls,
+        pad: Option<Asked>,
+        rules: impl FnOnce(&mut Play),
+    ) {
         let clicked = std::mem::take(&mut self.clicked);
         self.pad = pad.map(|pad| {
             let by_keys = clicked || keys != Controls::default();
@@ -301,6 +310,7 @@ impl Game {
             punch: keys.punch || pad.controls.punch || clicked,
         };
         self.play.step(passed, controls);
+        rules(&mut self.play);
         self.hud.follow(&self.play, passed);
         self.hud.by_pad(self.is_by_pad());
     }
@@ -325,13 +335,16 @@ impl Game {
     }
 
     /// Start over, once it is won or lost.
-    pub fn again(&mut self) {
-        if self.hud.is_over() {
+    /// Whether it did.
+    pub fn again(&mut self) -> bool {
+        let over = self.hud.is_over();
+        if over {
             self.play.start_over();
             self.hud = Hud::new(&self.play);
             self.hud.by_pad(self.is_by_pad());
             self.clicked = false;
         }
+        over
     }
 
     /// For its sound.

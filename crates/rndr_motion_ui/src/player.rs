@@ -1,6 +1,5 @@
 //! A game on its own, in a window without the editor.
 
-#[cfg(feature = "editor")]
 use std::path::Path;
 use std::time::Duration;
 
@@ -10,7 +9,7 @@ use rndr_core::{
 };
 use rndr_kit::{view, PointerEvent, Shell, UiConsumer, View};
 use rndr_motion::glam::Vec2;
-use rndr_motion::{Controls, Document, ObjectId, SharedScene, Viewport};
+use rndr_motion::{Controls, Document, ObjectId, Play, PlayEvent, SharedScene, Viewport};
 use rndr_ui::{apply_theme_bridge, Dialog, OverlayHandle};
 use serde::Deserialize;
 
@@ -26,6 +25,7 @@ use crate::{style, theme};
 /// A page in a browser is for the browser to close.
 const CAN_QUIT: bool = !cfg!(target_arch = "wasm32");
 const PAUSED: &str = "Paused";
+const NOBODY: &str = "nobody is in it";
 /// Shown until the player goes somewhere.
 const HINTS: [&str; 2] = [
     "WASD or arrows to move  ·  Shift to run  ·  Space to jump  ·  F or click to punch  ·  Drag to look  ·  Esc to pause",
@@ -45,7 +45,11 @@ pub(crate) fn read(text: &str) -> Result<(Document, Option<ObjectId>), String> {
     Ok((document, extra.play_as))
 }
 
-/// The screen of a game that was exported.
+/// A game in a window of its own, with its keys, gamepad, sounds, score and pause.
+///
+/// It plays by the [roles](rndr_motion::Role) of what is in its scene. An application
+/// adds rules of its own with [`on`](Self::on), [`each_step`](Self::each_step) and
+/// [`on_start`](Self::on_start).
 pub struct Player {
     title: String,
     /// Or why there is none.
@@ -59,6 +63,35 @@ pub struct Player {
     voice: Voice,
     /// It has one, and waits for the first key or click where that is needed.
     silent: bool,
+    rules: Vec<Rule>,
+    /// Those for the start haven't been asked yet.
+    fresh: bool,
+}
+
+/// A rule of an application, and when to ask it.
+struct Rule {
+    when: When,
+    does: Box<dyn FnMut(&mut Play)>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum When {
+    Start,
+    Step,
+    On(PlayEvent),
+}
+
+/// Ask the rules after a step of `play`.
+fn ask(rules: &mut [Rule], fresh: bool, play: &mut Play) {
+    // What the rules do themselves isn't asked about, or two could go on forever.
+    let events = play.events().to_vec();
+    let start = fresh.then_some(When::Start);
+    let events = events.into_iter().map(When::On);
+    for now in start.into_iter().chain(events).chain([When::Step]) {
+        for rule in rules.iter_mut().filter(|rule| rule.when == now) {
+            (rule.does)(play);
+        }
+    }
 }
 
 /// What can happen in a [`Player`].
@@ -84,9 +117,9 @@ impl Player {
         Some(Self::open(pack::title(&program), &game))
     }
 
-    /// The game in the file at `path`. One that can't be read says so on screen.
-    #[cfg(feature = "editor")]
-    pub fn open(title: impl Into<String>, path: &Path) -> Self {
+    /// The game in the file at `path`, which the editor saved or exported. One that
+    /// can't be read says so on screen.
+    pub fn open(title: impl Into<String>, path: impl AsRef<Path>) -> Self {
         let text = std::fs::read_to_string(path).map_err(|e| e.to_string());
         Self::read(title, text)
     }
@@ -95,10 +128,20 @@ impl Player {
     pub fn read(title: impl Into<String>, text: Result<String, String>) -> Self {
         let game = text.and_then(|text| {
             let (document, player) = read(&text)?;
-            Game::new(&document, player, 0.0).ok_or_else(|| "nobody is in it".into())
+            Game::new(&document, player, 0.0).ok_or_else(|| NOBODY.into())
         });
+        Self::with(title.into(), game)
+    }
+
+    /// The game in `document`, played as `hero`, or else as [`Play::new`] says.
+    pub fn new(title: impl Into<String>, document: &Document, hero: Option<ObjectId>) -> Self {
+        let game = Game::new(document, hero, 0.0).ok_or_else(|| NOBODY.into());
+        Self::with(title.into(), game)
+    }
+
+    fn with(title: String, game: Result<Game, String>) -> Self {
         let player = Self {
-            title: title.into(),
+            title,
             game,
             paused: false,
             moved: false,
@@ -106,9 +149,40 @@ impl Player {
             shown: SharedScene::default(),
             voice: Voice::default(),
             silent: false,
+            rules: Vec::new(),
+            fresh: true,
         };
         player.show();
         player
+    }
+
+    fn rule(mut self, when: When, does: impl FnMut(&mut Play) + 'static) -> Self {
+        let does = Box::new(does);
+        self.rules.push(Rule { when, does });
+        self
+    }
+
+    /// Do something each time `event` happens. What a rule does itself isn't told to
+    /// others, so none goes on forever.
+    pub fn on(self, event: PlayEvent, does: impl FnMut(&mut Play) + 'static) -> Self {
+        self.rule(When::On(event), does)
+    }
+
+    /// Do something after each step of the game, which are as many as there are
+    /// pictures. It isn't asked while the game is paused.
+    pub fn each_step(self, does: impl FnMut(&mut Play) + 'static) -> Self {
+        self.rule(When::Step, does)
+    }
+
+    /// Do something when the game starts, and each time it starts over. This is where to
+    /// reset what other rules remember.
+    pub fn on_start(self, does: impl FnMut(&mut Play) + 'static) -> Self {
+        self.rule(When::Start, does)
+    }
+
+    /// Open its window, and return when that is closed.
+    pub fn run(self) {
+        self.shell().run();
     }
 
     /// The game's window, for [`Shell::run`].
@@ -234,7 +308,7 @@ impl UiConsumer for Player {
                 self.show();
             }
             (PlayerAct::Again, Ok(game)) if !self.paused => {
-                game.again();
+                self.fresh |= game.again();
                 self.show();
             }
             (PlayerAct::Look(_) | PlayerAct::Again, _) => {}
@@ -349,9 +423,12 @@ fn step(world: &mut World) {
     rndr_kit::update(world, |player: &mut Player| {
         if let Ok(game) = &mut player.game {
             if again {
-                game.again();
+                player.fresh |= game.again();
             }
-            game.step(passed.min(game::LONGEST), controls, pad);
+            let fresh = std::mem::take(&mut player.fresh);
+            let rules = &mut player.rules;
+            let passed = passed.min(game::LONGEST);
+            game.step(passed, controls, pad, |play| ask(rules, fresh, play));
             if player.silent && may_play {
                 player.voice = Voice::new(Box::new(Speakers));
                 player.silent = false;

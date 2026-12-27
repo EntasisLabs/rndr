@@ -4,7 +4,8 @@ use rndr_core::Color;
 use rndr_kit::{view, View};
 use rndr_motion::{Edit, Look, Object, ObjectId, Role, Sky, SkyKind};
 
-use crate::editor::{read_color, write_color, Act, Drag, Editor, Field};
+use crate::editor::{write_color, Act, Drag, Editor, Field};
+use crate::pieces::read_color;
 use crate::style;
 
 /// Something about the looks of a scene that goes from 0 to 100.

@@ -4443,6 +4443,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "rndr_game"
+version = "0.9.1"
+dependencies = [
+ "rndr_core",
+ "rndr_motion",
+ "rndr_motion_ui",
+]
+
+[[package]]
 name = "rndr_graph"
 version = "0.9.1"
 dependencies = [

@@ -23,4 +23,5 @@ that the editor saved, and is played as its first character, or the
   top of that.
 - **Browsers**: it needs WebGPU, and says so when there is none. WebGL2 isn't enough,
   since the bones of characters are in storage buffers there.
-- **Keys**: a keyboard and a mouse. There are no controls for touch.
+- **Keys**: a keyboard and a mouse, or a gamepad. There are no controls for touch.
+- **Sound**: from the first key or click on. A browser is silent before that.

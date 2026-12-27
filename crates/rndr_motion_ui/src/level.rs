@@ -11,7 +11,7 @@ use rndr_motion::{
 };
 
 use crate::editor::{Drag, Editor, Mode, Pick};
-use crate::pieces::{Kit, Piece};
+use crate::pieces::Piece;
 
 /// Steps that things can move by.
 pub(crate) const STEPS: [f32; 3] = [0.25, 0.5, 1.0];
@@ -565,15 +565,7 @@ impl Editor {
         if !self.level.chosen {
             self.level.snaps = true;
         }
-        let document = self.document();
-        let mut bones = document.objects().iter().filter(|o| o.shape == Shape::Bone);
-        let hero = bones.find(|o| document.role(o.id()) != Role::Enemy);
-        let tall = hero.and_then(|bone| {
-            let [low, high] = document.bounds(&[document.whole(bone.id())], 0.0)?;
-            Some(high.y - low.y)
-        });
-        let kit = Kit::new(tall, document.fps(), document.last_frame());
-        self.add_parts(piece.parts(kit), None);
+        self.add_parts(piece.objects(self.document()), None);
     }
 
     pub(crate) fn toggle_snap(&mut self) {

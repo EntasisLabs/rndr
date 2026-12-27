@@ -89,8 +89,15 @@
 //! player. Then it goes after them, and draws back before it hits, which costs a life
 //! too. Two punches beat it. The **Goal** wins. Without one the last coin does, and
 //! without coins the last enemy. The sound on the timeline
-//! plays along, and what happens is heard too. Once it is won or lost, Enter plays
-//! again.
+//! plays along. Once it is won or lost, Enter plays again.
+//!
+//! On a gamepad the left stick goes around, and runs when it is pushed all the way.
+//! The right one looks, the button at the bottom jumps, the one on the left punches,
+//! and Start pauses. It can be plugged in at any time.
+//!
+//! What happens is heard from where it is: steps, crates, hammers, coins, punches.
+//! **Sounds** lets each be heard, or swapped for a file. **Music** goes on and on at its
+//! own length, while the sound on the timeline starts over with it.
 //!
 //! In a game, coins glow and turn and the goal glows, as long as nobody changed their
 //! look. Coins sparkle when they are taken, hits throw sparks, running raises dust,
@@ -112,8 +119,9 @@
 //! A game that was exported there before is replaced, and anything else is left
 //! alone.
 //!
-//! Without the `editor` feature there is only the [`Player`], which also runs in a
-//! browser. See `examples/web-game`.
+//! Without the `editor` feature there is only the [`Player`], with the [`Piece`]s and the
+//! [`figure`] to build a level of. It also runs in a browser. See `examples/web-game`.
+//! `rndr_game` makes a game in a few lines with them.
 //!
 //! Closing the window asks first when there are changes that aren't saved.
 #![deny(missing_docs)]
@@ -127,7 +135,6 @@ mod effects;
 mod export;
 #[cfg(feature = "editor")]
 mod face;
-#[cfg(feature = "editor")]
 mod figure;
 #[cfg(feature = "editor")]
 mod file;
@@ -144,7 +151,6 @@ mod pack;
 mod pad;
 #[cfg(feature = "editor")]
 mod palette;
-#[cfg(feature = "editor")]
 mod pieces;
 mod playback;
 mod player;
@@ -161,9 +167,9 @@ mod timeline;
 
 #[cfg(feature = "editor")]
 pub use editor::{Act, Channel, Editor, Field, LightNumber, Mode, Pick, VideoNumber};
+pub use figure::figure;
 #[cfg(feature = "editor")]
 pub use looks::{LookNumber, SkyColor};
-#[cfg(feature = "editor")]
 pub use pieces::Piece;
 pub use player::{Player, PlayerAct};
 

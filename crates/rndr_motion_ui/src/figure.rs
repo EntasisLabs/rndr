@@ -4,27 +4,26 @@ use rndr_core::Color;
 use rndr_motion::glam::Vec3;
 use rndr_motion::{Object, Shape, Track};
 
+use crate::pieces::read_color;
+
 type Parts = Vec<(Object, Option<usize>)>;
 
 const HIPS: usize = 0;
 const CHEST: usize = 1;
 
-/// The colours it is made in.
-pub struct Colors {
-    pub top: Color,
-    pub legs: Color,
-    pub skin: Color,
-}
-
-/// A figure called `name`, two units high, that stands at `x` and faces +Z.
-/// The first part is its hips, and everything else follows them.
-pub fn parts(name: String, x: f32, colors: &Colors) -> Parts {
-    let Colors { top, legs, skin } = *colors;
+/// A person `name`d so, made of ordinary shapes, for
+/// [`Project::add_group`](rndr_motion::Project::add_group). They are two units high,
+/// stand where the axes meet and face +Z. The first part is their hips, and everything
+/// else follows those.
+pub fn figure(name: impl Into<String>, shirt: Color) -> Parts {
+    let name = name.into();
+    let color = |text| read_color(text).unwrap_or(Color::WHITE);
+    let [top, legs, skin] = [shirt, color("#3d4460"), color("#e3c29b")];
     let hips = part(
         Shape::Cube,
         &name,
         legs,
-        [x, 0.978, 0.0],
+        [0.0, 0.978, 0.0],
         [0.42, 0.2, 0.26],
         [0.0; 3],
     );
@@ -118,15 +117,8 @@ mod tests {
 
     #[test]
     fn a_figure_stands_on_the_floor() {
-        let colors = Colors {
-            top: Color::WHITE,
-            legs: Color::WHITE,
-            skin: Color::WHITE,
-        };
         let mut project = Project::new(Document::default());
-        project
-            .add_group(parts("Figure".into(), 2.0, &colors))
-            .unwrap();
+        project.add_group(figure("Figure", Color::WHITE)).unwrap();
         let document = project.document();
         assert_eq!(document.objects().len(), 15);
         let span = |name: &str| {

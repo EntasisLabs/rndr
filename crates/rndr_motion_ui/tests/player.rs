@@ -145,3 +145,61 @@ fn it_is_won_and_played_again() {
         assert!(hero(&mut ui).distance(from) < 0.01);
     }
 }
+
+/// What an application added is asked at the right time, and what it does shows.
+#[test]
+fn rules_of_an_application_are_asked() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use rndr_motion::{Phase, PlayEvent};
+
+    let mut project = Project::default();
+    let cube = |name| Object::cube(name, Color::WHITE);
+    let hero = project.add(cube("Hero").at(Vec3::Y * 0.5)).unwrap();
+    let mut coin = cube("Coin").at(Vec3::new(0.0, 0.5, 40.0));
+    coin.role = Role::Coin;
+    let coin = project.add(coin).unwrap();
+    let mut far = cube("Other coin").at(Vec3::new(0.0, 0.5, 60.0));
+    far.role = Role::Coin;
+    project.add(far).unwrap();
+
+    let told = Rc::new(RefCell::new(Vec::new()));
+    let [first, taken, lost, step] = [(); 4].map(|()| Rc::clone(&told));
+    let player = Player::new("Run", project.document(), Some(hero))
+        .on_start(move |game| {
+            first.borrow_mut().push("start");
+            assert_eq!(game.score().coins, 0);
+            // Right onto the hero, who takes it on the next step.
+            assert!(game.move_to(coin, game.feet() + Vec3::Y * 0.5));
+        })
+        .on(PlayEvent::Coin, move |game| {
+            taken.borrow_mut().push("coin");
+            game.say(format!("{} taken", game.score().coins));
+        })
+        .on(PlayEvent::Lost, move |_| lost.borrow_mut().push("lost"))
+        .each_step(move |game| {
+            if game.score().seconds > 0.5 && game.score().phase == Phase::Playing {
+                step.borrow_mut().push("time is up");
+                game.lose();
+            }
+        });
+    let mut ui = Harness::build(player, (1280.0, 800.0), |_| {});
+    Player::install(ui.app());
+    ui.wait(200);
+    assert_eq!(*told.borrow(), ["start", "coin"]);
+    ui.run("expect hud/counts/coins/value 1 of 2\nexpect hud/counts/note/name 1 taken")
+        .unwrap();
+    // Nothing is asked while it is paused.
+    ui.key("escape").unwrap();
+    ui.wait(1000);
+    ui.key("escape").unwrap();
+    assert_eq!(told.borrow().len(), 2);
+    ui.wait(1000);
+    // What a rule did itself isn't asked about.
+    assert_eq!(*told.borrow(), ["start", "coin", "time is up"]);
+    ui.run("expect hud/middle/card/title Game over").unwrap();
+    ui.key("enter").unwrap();
+    ui.wait(200);
+    assert_eq!(told.borrow()[3..], ["start", "coin"]);
+}
