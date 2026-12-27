@@ -781,7 +781,7 @@ impl Play {
             .stage
             .objects
             .iter()
-            .filter(|o| !self.own.contains(&o.id) && is_wall(o.id))
+            .filter(|o| !self.walkers.contains(&o.id) && is_wall(o.id))
         {
             let cube = self.stage.place(object, frame, &places).cube;
             if let Some((_, _, far)) = cube.hit(from, back) {

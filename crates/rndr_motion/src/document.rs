@@ -1200,9 +1200,13 @@ impl Document {
 
     /// `id` and everything attached to it.
     fn group(&self, id: ObjectId) -> HashSet<ObjectId> {
-        let all = self.objects.iter().map(|o| o.id);
-        all.filter(|part| self.chain(Some(*part)).any(|o| o.id == id))
-            .collect()
+        let mut group = HashSet::new();
+        for (object, _) in self.tree() {
+            if object.id == id || object.parent.is_some_and(|on| group.contains(&on)) {
+                group.insert(object.id);
+            }
+        }
+        group
     }
 
     /// The scene at `frame`, seen from `camera`. Its cubes are in the order of
