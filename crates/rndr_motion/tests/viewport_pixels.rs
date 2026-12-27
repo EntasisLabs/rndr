@@ -214,29 +214,67 @@ fn a_cube_shades_the_floor_but_not_its_own_lit_sides() {
             ..Cube::default()
         });
     }
-    let image = stage.draw();
-    let view = rndr_motion::View {
-        camera: stage.scene.lock().unwrap().camera,
-        size: [SIZE as f32; 2],
-    };
-    let at = |p: Vec3| view.project(p).unwrap().map(|v| v as u32);
-    let [x, y] = at(Vec3::new(1.2, 0.0, 0.1));
-    let [across, down] = at(Vec3::new(-1.2, 0.0, 0.1));
-    assert!(alpha(&image, x, y) > 80, "{}", alpha(&image, x, y));
-    assert!(
-        alpha(&image, across, down) < 40,
-        "toward the light is clear"
-    );
+    // Hard, usual and very soft shadows each sample the map differently.
+    for softness in [0.0, 0.02, 0.3] {
+        stage.scene.lock().unwrap().light.softness = softness;
+        let image = stage.draw();
+        let view = rndr_motion::View {
+            camera: stage.scene.lock().unwrap().camera,
+            size: [SIZE as f32; 2],
+        };
+        let at = |p: Vec3| view.project(p).unwrap().map(|v| v as u32);
+        let [x, y] = at(Vec3::new(1.2, 0.0, 0.1));
+        let [across, down] = at(Vec3::new(-1.2, 0.0, 0.1));
+        assert!(alpha(&image, x, y) > 80, "{}", alpha(&image, x, y));
+        assert!(
+            alpha(&image, across, down) < 40,
+            "toward the light is clear"
+        );
 
-    // Speckles would make neighbours on the top differ.
-    let top = |x, z| at(Vec3::new(x, 1.0, z));
-    let ([left, back], [right, front]) = (top(-0.4, -0.4), top(0.4, 0.4));
-    for y in back..front {
-        for x in left..right {
-            let step = brightness(&image, x, y).abs_diff(brightness(&image, x + 1, y));
-            assert!(step <= 3, "{step} at {x}, {y}");
+        // Speckles would make neighbours on the top differ.
+        let top = |x, z| at(Vec3::new(x, 1.0, z));
+        let ([left, back], [right, front]) = (top(-0.4, -0.4), top(0.4, 0.4));
+        for y in back..front {
+            for x in left..right {
+                let step = brightness(&image, x, y).abs_diff(brightness(&image, x + 1, y));
+                assert!(step <= 3, "{step} at {x}, {y}");
+            }
         }
     }
+}
+
+#[test]
+fn softness_widens_the_edge_of_a_shadow() {
+    let mut stage = Stage::new();
+    {
+        let mut scene = stage.scene.lock().unwrap();
+        scene.light.intensity = 0.8;
+        scene.light.ambient = 0.25;
+        scene.light.toward = Vec3::new(-1.0, 0.0, 1.0);
+        scene.cubes = vec![
+            Cube {
+                position: Vec3::new(0.0, 0.0, -1.0),
+                scale: Vec3::new(4.0, 4.0, 1.0),
+                ..Cube::default()
+            },
+            Cube {
+                position: Vec3::new(-1.0, 0.0, 1.0),
+                scale: Vec3::splat(0.6),
+                ..Cube::default()
+            },
+        ];
+    }
+    let mut between = |softness| {
+        stage.scene.lock().unwrap().light.softness = softness;
+        let image = stage.draw();
+        let row: Vec<u8> = (70..120).map(|x| brightness(&image, x, 64)).collect();
+        let (dark, light) = (*row.iter().min().unwrap(), *row.iter().max().unwrap());
+        assert!(dark + 60 < light, "{dark} {light}");
+        let part = |v: &&u8| **v > dark + 12 && **v < light - 12;
+        row.iter().filter(part).count()
+    };
+    let (hard, soft) = (between(0.0), between(0.15));
+    assert!(hard <= 4 && soft >= hard + 4, "{hard} {soft}");
 }
 
 #[test]

@@ -14,10 +14,8 @@ use crate::shadow::ShadowView;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// Four columns, a normal and a colour.
 const FACE_FLOATS: usize = 24;
-/// Width and height of the shadow map.
+/// Most texels along each side of the shadow map.
 const SHADOW_SIZE: u32 = 2048;
-/// How far a shadow's edge blurs to each side, in the world.
-const SOFTNESS: f32 = 0.012;
 /// Two matrices and four vectors.
 const FRAME_FLOATS: usize = 48;
 
@@ -61,14 +59,20 @@ struct Gpu {
     place_uniform: wgpu::Buffer,
     /// Draws depth from the light.
     shadow: wgpu::RenderPipeline,
-    shadow_map: wgpu::TextureView,
-    shadow_size: u32,
+    shadow_sampler: wgpu::Sampler,
     shadow_frame: wgpu::BindGroup,
-    face_frame: wgpu::BindGroup,
-    grid_frame: wgpu::BindGroup,
+    shadow_map: ShadowMap,
     /// Stands in on a face with no canvas.
     blank: wgpu::TextureView,
     picture: Option<Picture>,
+}
+
+/// Depth from the light, and what reads it.
+struct ShadowMap {
+    size: u32,
+    view: wgpu::TextureView,
+    face_frame: wgpu::BindGroup,
+    grid_frame: wgpu::BindGroup,
 }
 
 struct Picture {
@@ -155,7 +159,11 @@ impl GpuEffect for Viewport {
             return;
         };
         gpu.fit(size);
-        let shadow = scene.shadow_view(gpu.shadow_size);
+        let most = SHADOW_SIZE.min(limit);
+        let shadow = scene.shadow_view(most);
+        if let Some(shadow) = shadow.filter(|s| s.resolution != gpu.shadow_map.size) {
+            gpu.shadow_map = gpu.shadow_map(shadow.resolution);
+        }
         gpu.write_uniforms(cx, &scene, size, shadow);
         gpu.draw_scene(cx, &scene, &self.canvases, shadow.is_some());
         gpu.place(cx);
@@ -190,14 +198,6 @@ impl Gpu {
             ],
         };
         let shadow = shadow_pipeline(device, &shader, instances.clone());
-        let shadow_size = SHADOW_SIZE.min(device.limits().max_texture_dimension_2d);
-        let shadow_map = texture(
-            device,
-            [shadow_size; 2],
-            DEPTH,
-            1,
-            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-        );
         let shadow_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("motion-shadow"),
             mag_filter: wgpu::FilterMode::Linear,
@@ -238,27 +238,16 @@ impl Gpu {
             })
         };
         let frame_uniform = uniform(FRAME_FLOATS);
-        let frame_bind = |pipeline: &wgpu::RenderPipeline, shaded: bool| {
-            let entries = [
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: frame_uniform.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&shadow_map),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::Sampler(&shadow_sampler),
-                },
-            ];
-            device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("motion-frame"),
-                layout: &pipeline.get_bind_group_layout(0),
-                entries: if shaded { &entries } else { &entries[..1] },
-            })
-        };
+        let shadow_frame = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("motion-frame"),
+            layout: &shadow.get_bind_group_layout(0),
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: frame_uniform.as_entire_binding(),
+            }],
+        });
+        // Until something casts a shadow, any size will do.
+        let shadow_map = shadow_map(device, 1, [&faces, &grid], &frame_uniform, &shadow_sampler);
         let sampler = |anisotropy_clamp| {
             device.create_sampler(&wgpu::SamplerDescriptor {
                 label: Some("motion-viewport"),
@@ -275,12 +264,10 @@ impl Gpu {
             target_samples: site.samples,
             format,
             samples,
-            shadow_frame: frame_bind(&shadow, false),
-            face_frame: frame_bind(&faces, true),
-            grid_frame: frame_bind(&grid, true),
+            shadow_frame,
+            shadow_sampler,
             shadow,
             shadow_map,
-            shadow_size,
             faces,
             grid,
             place,
@@ -299,6 +286,16 @@ impl Gpu {
             ),
             picture: None,
         }
+    }
+
+    fn shadow_map(&self, size: u32) -> ShadowMap {
+        shadow_map(
+            &self.device,
+            size,
+            [&self.faces, &self.grid],
+            &self.frame_uniform,
+            &self.shadow_sampler,
+        )
     }
 
     fn fit(&mut self, size: [u32; 2]) {
@@ -348,16 +345,9 @@ impl Gpu {
         frame.extend([color.x, color.y, color.z, encoded]);
         let matrix = shadow.map_or(Mat4::IDENTITY, |s| s.matrix);
         frame.extend(matrix.to_cols_array());
-        // Samples farther apart than two texels would show as bands.
-        let texel = shadow.map_or(0.0, |s| s.texel);
-        let apart = (SOFTNESS / 2.0 / texel.max(1e-6)).clamp(1.0, 2.0);
-        frame.extend([
-            f32::from(u8::from(shadow.is_some())),
-            apart / self.shadow_size as f32,
-            // How far the samples reach in the world.
-            (apart * 2.0 + 1.0) * texel,
-            0.0,
-        ]);
+        frame.extend(shadow.map_or([0.0; 4], |s| {
+            [1.0, s.apart / s.resolution as f32, s.texel, s.slope]
+        }));
         cx.write_buffer(&self.frame_uniform, 0, &bytes(&frame));
         let mut placed = site.rect.to_vec();
         placed.extend([site.size[0] as f32, site.size[1] as f32, encoded, 0.0]);
@@ -423,7 +413,7 @@ impl Gpu {
                 label: Some("motion-shadow"),
                 color_attachments: &[],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &self.shadow_map,
+                    view: &self.shadow_map.view,
                     depth_ops: Some(wgpu::Operations {
                         load: wgpu::LoadOp::Clear(1.0),
                         store: wgpu::StoreOp::Store,
@@ -468,7 +458,7 @@ impl Gpu {
         });
         if !binds.is_empty() {
             pass.set_pipeline(&self.faces);
-            pass.set_bind_group(0, &self.face_frame, &[]);
+            pass.set_bind_group(0, &self.shadow_map.face_frame, &[]);
             pass.set_vertex_buffer(0, buffer.slice(..));
             for (at, bind) in (0u32..).zip(&binds) {
                 pass.set_bind_group(1, bind, &[]);
@@ -477,7 +467,7 @@ impl Gpu {
         }
         if scene.grid {
             pass.set_pipeline(&self.grid);
-            pass.set_bind_group(0, &self.grid_frame, &[]);
+            pass.set_bind_group(0, &self.shadow_map.grid_frame, &[]);
             pass.draw(0..6, 0..1);
         }
     }
@@ -554,6 +544,44 @@ fn pipeline(
         multiview_mask: None,
         cache: None,
     })
+}
+
+/// An empty map, bound for the pipelines that shade.
+fn shadow_map(
+    device: &wgpu::Device,
+    size: u32,
+    [faces, grid]: [&wgpu::RenderPipeline; 2],
+    frame: &wgpu::Buffer,
+    sampler: &wgpu::Sampler,
+) -> ShadowMap {
+    let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
+    let view = texture(device, [size; 2], DEPTH, 1, usage);
+    let bind = |pipeline: &wgpu::RenderPipeline| {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("motion-frame"),
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: frame.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(sampler),
+                },
+            ],
+        })
+    };
+    ShadowMap {
+        size,
+        face_frame: bind(faces),
+        grid_frame: bind(grid),
+        view,
+    }
 }
 
 /// Depth alone, as the light sees it.

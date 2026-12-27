@@ -62,6 +62,7 @@ pub(crate) struct Stack<Action> {
     pub justify: Justify,
     pub width: Size,
     pub height: Size,
+    pub instant: bool,
     pub style: Style,
     pub slots: Vec<Slot<Action>>,
 }
@@ -87,6 +88,7 @@ macro_rules! containers {
                     justify: Justify::default(),
                     width: Size::Fill,
                     height: Size::Hug,
+                    instant: false,
                     style: Style::new(),
                     slots: Vec::new(),
                 })
@@ -104,6 +106,13 @@ macro_rules! containers {
             /// Where children sit across the stack.
             pub fn align(mut self, items: Items) -> Self {
                 self.0.align = items;
+                self
+            }
+            /// Show and remove what is inside at once. Otherwise it fades, and
+            /// keeps its place until it is gone. Use this for a panel that
+            /// swaps its contents.
+            pub fn instant(mut self, instant: bool) -> Self {
+                self.0.instant = instant;
                 self
             }
             /// How leftover space is shared along the stack.

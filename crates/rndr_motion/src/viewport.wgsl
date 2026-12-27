@@ -9,7 +9,7 @@ struct Frame {
     // World to the shadow map.
     shadow_projection: mat4x4<f32>,
     // x: 1 when there are shadows. y: between samples, in map uv.
-    // z: how far the samples reach in the world.
+    // z: a texel's size in the world. w: turns tilt into slope across the map.
     shadow: vec4<f32>,
 }
 @group(0) @binding(0) var<uniform> frame: Frame;
@@ -31,22 +31,29 @@ fn sunlight(world: vec3<f32>, n: vec3<f32>) -> f32 {
     if (frame.shadow.x < 0.5) {
         return 1.0;
     }
-    // Lift the point just enough that no sample finds its own surface. The
-    // more the surface tilts from the light, the more that takes.
-    let facing = clamp(dot(n, frame.light.xyz), 0.0, 1.0);
-    let lifted = world + n * frame.shadow.z * sqrt(1.0 - facing * facing) + n * 0.0005;
+    let facing = dot(n, frame.light.xyz);
+    if (facing < 0.01) {
+        // Light doesn't reach this side at all, or as good as.
+        return 0.0;
+    }
+    // Lift the point off the texel it is in, which may hold its own surface.
+    let lifted = world + n * (frame.shadow.z * 1.5 * sqrt(max(1.0 - facing * facing, 0.0)) + 0.0005);
     let at = frame.shadow_projection * vec4(lifted, 1.0);
     if (max(abs(at.x), abs(at.y)) >= 1.0) {
         return 1.0;
     }
     let uv = vec2(at.x, -at.y) * 0.5 + 0.5;
+    // A tilted surface gets nearer the light from sample to sample. Follow it,
+    // or it would shade itself.
+    let tilt = (frame.shadow_projection * vec4(n, 0.0)).xyz;
+    let slope = vec2(-tilt.x, tilt.y) * (2.0 * frame.shadow.w / min(tilt.z, -1e-6));
     var lit = 0.0;
     for (var y = -2; y <= 2; y++) {
         for (var x = -2; x <= 2; x++) {
             let weight = f32((3 - abs(x)) * (3 - abs(y)));
             let offset = vec2(f32(x), f32(y)) * frame.shadow.y;
             // Past the last caster, everything is as far as the map goes.
-            lit += weight * textureSampleCompareLevel(shadow_map, shadow_sampler, uv + offset, saturate(at.z));
+            lit += weight * textureSampleCompareLevel(shadow_map, shadow_sampler, uv + offset, saturate(at.z + dot(slope, offset)));
         }
     }
     return lit / 81.0;

@@ -11,12 +11,22 @@ pub(crate) struct ShadowView {
     pub matrix: Mat4,
     /// The size of one texel in the world.
     pub texel: f32,
+    /// Texels along each side of the map.
+    pub resolution: u32,
+    /// Texels between the samples that soften an edge.
+    pub apart: f32,
+    /// The square of how much further the map's depth reaches than half its
+    /// width. It turns a surface's tilt into a slope across the map.
+    pub slope: f32,
 }
+
+/// The smallest map worth drawing.
+const LEAST: u32 = 64;
 
 impl Scene3d {
     /// Fitted around the cubes, since nothing outside them can cast. `None`
-    /// when nothing does.
-    pub(crate) fn shadow_view(&self, resolution: u32) -> Option<ShadowView> {
+    /// when nothing does. The map has at most `most` texels to a side.
+    pub(crate) fn shadow_view(&self, most: u32) -> Option<ShadowView> {
         let toward = self.light.toward.try_normalize()?;
         if self.light.intensity <= 0.0 {
             return None;
@@ -48,7 +58,12 @@ impl Scene3d {
         // shadows from crawling while something else moves.
         let needed = size.x.max(size.y).max(0.1) * 1.05;
         let side = ((needed.log2() * 4.0).ceil() / 4.0).exp2();
+        // Five samples across span the blur. Farther apart than two texels they
+        // would show as bands, so a soft shadow uses a coarser map instead.
+        let wanted = (side * 4.0 / self.light.softness.max(1e-4)).log2().floor();
+        let resolution = (wanted.min(16.0).exp2() as u32).clamp(LEAST.min(most), most);
         let texel = side / resolution as f32;
+        let apart = (self.light.softness / 2.0 / texel).clamp(1.0, 2.0);
         let centre = ((low + high) * 0.5 / texel).round() * texel;
         let margin = size.z * 0.01 + 0.01;
         let depth = size.z + margin * 2.0;
@@ -58,6 +73,9 @@ impl Scene3d {
         Some(ShadowView {
             matrix: fit * to_light,
             texel,
+            resolution,
+            apart,
+            slope: (side / (2.0 * depth)).powi(2),
         })
     }
 }
@@ -105,6 +123,12 @@ mod tests {
                 }
             }
         }
+        scene.light.softness = 0.0;
+        assert_eq!(scene.shadow_view(1024).unwrap().resolution, 1024);
+        scene.light.softness = 0.2;
+        let soft = scene.shadow_view(1024).unwrap();
+        let blur = soft.apart * soft.texel * 2.0;
+        assert!((blur - 0.2).abs() < 1e-3, "{blur}");
         scene.light.intensity = 0.0;
         assert!(scene.shadow_view(1024).is_none());
         scene.light.intensity = 1.0;

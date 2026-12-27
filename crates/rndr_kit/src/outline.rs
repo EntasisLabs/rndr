@@ -168,6 +168,7 @@ fn stack<Action>(out: &mut String, name: &str, s: &Stack<Action>) {
     if !matches!(s.height, Size::Hug) {
         put(out, format_args!(" height={:?}", s.height));
     }
+    flag(out, "instant", s.instant);
     style(out, &s.style);
 }
 

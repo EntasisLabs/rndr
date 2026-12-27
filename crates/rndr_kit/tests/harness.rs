@@ -196,3 +196,47 @@ fn a_canvas_reports_a_drag_in_its_own_points_and_draws() {
     let error = ui.run("drag hide 1,1").unwrap_err().message;
     assert_eq!(error, "`hide` is not a canvas");
 }
+
+struct Panel {
+    first: bool,
+}
+
+#[derive(Clone)]
+struct Swap;
+
+impl UiConsumer for Panel {
+    type Action = Swap;
+
+    #[view]
+    fn view(&self) -> View<Swap> {
+        Column {
+            swap: Button("Swap", on_press = Swap),
+            panel: Column {
+                instant: true,
+                one: if self.first {
+                    Column { text: Text("One") }
+                },
+                two: if !self.first {
+                    Column { text: Text("Two") }
+                },
+            },
+        }
+    }
+
+    fn handle(&mut self, _: Swap) {
+        self.first = !self.first;
+    }
+}
+
+#[test]
+fn an_instant_panel_swaps_without_holding_the_old_place() {
+    let mut ui = Harness::build(Panel { first: true }, (320.0, 240.0), |_| {});
+    let place = |ui: &mut Harness<Panel>, name: &str| {
+        let tree = ui.tree();
+        let line = tree.lines().find(|l| l.contains(name)).unwrap().to_owned();
+        line.split_once('@').unwrap().1.to_owned()
+    };
+    let one = place(&mut ui, "\"One\"");
+    ui.press("swap").unwrap();
+    assert_eq!(place(&mut ui, "\"Two\""), one);
+}

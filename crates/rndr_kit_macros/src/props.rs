@@ -39,6 +39,7 @@ const STACK: Props = &[
     ("justify", Kind::Enum("Justify")),
     ("width", Kind::Size),
     ("height", Kind::Size),
+    ("instant", Kind::Plain),
     ("style", Kind::Style),
 ];
 

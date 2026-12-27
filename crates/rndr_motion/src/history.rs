@@ -246,6 +246,11 @@ mod tests {
         let read = Document::from_json(&text).unwrap();
         assert_eq!(&read, project.document());
 
+        // Files from before shadows could be softened still open.
+        let old: String = text.lines().filter(|l| !l.contains("softness")).collect();
+        let old = old.replace(",  },", "},").replace(",    }", "}");
+        assert_eq!(&Document::from_json(&old).unwrap(), project.document());
+
         for (from, to) in [
             ("\"version\": 1", "\"version\": 9"),
             ("\"next_id\": 2", "\"next_id\": 1"),

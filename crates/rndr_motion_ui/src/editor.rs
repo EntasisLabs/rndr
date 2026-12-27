@@ -7,11 +7,12 @@ use rndr_core::Color;
 use rndr_kit::{PointerButton, PointerEvent, PointerKind};
 use rndr_motion::glam::Vec3;
 use rndr_motion::{
-    Document, Edit, EditError, Face, Gizmo, Grab, Ink, Object, ObjectId, OrbitCamera, Project,
-    Property, Scene3d, SharedScene, Tool, View, DRAWING_SIZE,
+    Document, Edit, EditError, Face, Gizmo, Grab, Ink, Light, Object, ObjectId, OrbitCamera,
+    Project, Property, Scene3d, SharedScene, Tool, View, DRAWING_SIZE,
 };
 
 use crate::file;
+use crate::sun;
 use crate::timeline::Timeline;
 
 /// Colours new objects take in turn.
@@ -34,15 +35,41 @@ pub enum Mode {
     Draw,
 }
 
+/// What the inspector shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pick {
+    /// An object.
+    Object(ObjectId),
+    /// The light.
+    Light,
+}
+
+/// A number of the light.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LightNumber {
+    /// Degrees around, from +Z toward +X.
+    Around,
+    /// Degrees up from the horizon.
+    Up,
+    /// [`Light::intensity`].
+    Strength,
+    /// [`Light::ambient`].
+    Fill,
+    /// [`Light::softness`].
+    Softness,
+}
+
 /// A text field in the inspector.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Field {
     /// The object's name.
     Name,
-    /// Its colour, such as `#7a86c8`.
+    /// The colour of the object or the light, such as `#7a86c8`.
     Color,
     /// One axis of a property: 0 for X, 1 for Y, 2 for Z.
     Number(Property, usize),
+    /// A number of the light.
+    Light(LightNumber),
 }
 
 /// Everything a person can do.
@@ -62,8 +89,8 @@ pub enum Act {
     Save,
     /// Change what dragging does.
     Mode(Mode),
-    /// Select an object.
-    Select(ObjectId),
+    /// Select an object or the light.
+    Select(Pick),
     /// Text typed so far in a field.
     Type(Field, String),
     /// Enter in a field.
@@ -74,6 +101,10 @@ pub enum Act {
     KeyAll,
     /// Change how the selected key leaves for the next.
     NextEase,
+    /// Give the light its first settings back.
+    ResetLight,
+    /// The pointer on the pad that aims the light.
+    Aim(PointerEvent),
     /// Clear the drawings off the selected object.
     EraseDrawings,
     /// Play, or stop.
@@ -108,6 +139,7 @@ enum Drag {
         ink: Ink,
     },
     Scrub,
+    Aim,
     Key {
         id: ObjectId,
         property: Property,
@@ -120,7 +152,7 @@ pub struct Editor {
     pub(crate) project: Project,
     saved: Document,
     path: Option<PathBuf>,
-    pub(crate) selected: Option<ObjectId>,
+    pub(crate) selected: Option<Pick>,
     pub(crate) key: Option<(Property, u32)>,
     pub(crate) mode: Mode,
     /// Between frames only while playing.
@@ -141,13 +173,13 @@ impl Default for Editor {
         let mut project = Project::default();
         let first = Object::cube("Cube", read_color(COLORS[0]).unwrap_or(Color::WHITE));
         // The first cube is where work starts, not a step to undo.
-        let selected = project.add(first).ok();
+        let selected = project.add(first).ok().map(Pick::Object);
         Self::with(Project::new(project.document().clone()), selected, None)
     }
 }
 
 impl Editor {
-    fn with(project: Project, selected: Option<ObjectId>, path: Option<PathBuf>) -> Self {
+    fn with(project: Project, selected: Option<Pick>, path: Option<PathBuf>) -> Self {
         let editor = Self {
             saved: project.document().clone(),
             project,
@@ -180,7 +212,7 @@ impl Editor {
                 ..Self::default()
             });
         };
-        let selected = document.objects().first().map(Object::id);
+        let selected = document.objects().first().map(|o| Pick::Object(o.id()));
         let project = Project::new(document);
         Ok(Self::with(project, selected, Some(path.to_owned())))
     }
@@ -214,7 +246,10 @@ impl Editor {
     }
 
     pub(crate) fn object(&self) -> Option<&Object> {
-        self.document().object(self.selected?)
+        match self.selected? {
+            Pick::Object(id) => self.document().object(id),
+            Pick::Light => None,
+        }
     }
 
     /// The whole frame the playhead is on.
@@ -242,6 +277,20 @@ impl Editor {
         if let Some((_, draft)) = self.draft.as_ref().filter(|(f, _)| *f == field) {
             return draft.clone();
         }
+        let light = self.document().light();
+        if let Field::Light(which) = field {
+            let [around, up] = light.angles();
+            return number(match which {
+                LightNumber::Around => around,
+                LightNumber::Up => up,
+                LightNumber::Strength => light.intensity,
+                LightNumber::Fill => light.ambient,
+                LightNumber::Softness => light.softness,
+            });
+        }
+        if (field, self.selected) == (Field::Color, Some(Pick::Light)) {
+            return write_color(light.color);
+        }
         let Some(object) = self.object() else {
             return String::new();
         };
@@ -249,6 +298,7 @@ impl Editor {
             Field::Name => object.name.clone(),
             Field::Color => write_color(object.color),
             Field::Number(property, axis) => number(object.track(property).at(self.frame)[axis]),
+            Field::Light(_) => String::new(),
         }
     }
 
@@ -265,8 +315,7 @@ impl Editor {
     /// Do one thing.
     pub fn act(&mut self, act: Act) {
         let typing = matches!(act, Act::Type(..) | Act::Submit(..));
-        let hovering =
-            matches!(&act, Act::Viewport(e) | Act::Timeline(e) if e.kind == PointerKind::Hover);
+        let hovering = matches!(&act, Act::Viewport(e) | Act::Timeline(e) | Act::Aim(e) if e.kind == PointerKind::Hover);
         if !typing && !hovering {
             self.status.clear();
             // Clicking away from a field accepts it, as Enter does.
@@ -281,7 +330,7 @@ impl Editor {
         if !hovering
             && !matches!(
                 act,
-                Act::Viewport(_) | Act::Timeline(_) | Act::Cancel | Act::Undo
+                Act::Viewport(_) | Act::Timeline(_) | Act::Aim(_) | Act::Cancel | Act::Undo
             )
         {
             self.finish_drag();
@@ -304,7 +353,7 @@ impl Editor {
                 self.mode = mode;
                 self.hover = None;
             }
-            Act::Select(id) => self.select(Some(id)),
+            Act::Select(pick) => self.select(Some(pick)),
             Act::Type(field, text) => {
                 // Moving on to another field accepts the last one.
                 if let Some((last, text)) = self.draft.take().filter(|(f, _)| *f != field) {
@@ -316,6 +365,8 @@ impl Editor {
             Act::ToggleKey(property) => self.toggle_key(property),
             Act::KeyAll => self.key_all(),
             Act::NextEase => self.next_ease(),
+            Act::ResetLight => self.edit(Edit::SetLight(Light::default())),
+            Act::Aim(event) => self.aim(event),
             Act::EraseDrawings => self.erase(),
             Act::Play => {
                 if self.playing {
@@ -349,7 +400,7 @@ impl Editor {
 
     /// Undo and delete can take away what was selected.
     fn keep_selection_real(&mut self) {
-        if self.object().is_none() {
+        if self.selected != Some(Pick::Light) && self.object().is_none() {
             self.selected = None;
         }
         self.key = self.key.filter(|(property, frame)| {
@@ -358,8 +409,8 @@ impl Editor {
         });
     }
 
-    fn select(&mut self, id: Option<ObjectId>) {
-        self.selected = id;
+    fn select(&mut self, pick: Option<Pick>) {
+        self.selected = pick;
         // Or Delete would take a key when the object was picked last.
         self.key = None;
         self.hover = None;
@@ -415,13 +466,13 @@ impl Editor {
         let x = side * 1.4 * count.div_ceil(2) as f32;
         let object = Object::cube(name, color).at(Vec3::new(x, 0.5, 0.0));
         match self.project.add(object) {
-            Ok(id) => self.select(Some(id)),
+            Ok(id) => self.select(Some(Pick::Object(id))),
             Err(error) => self.report(Err(error)),
         }
     }
 
     fn delete(&mut self) {
-        let Some(id) = self.selected else {
+        let Some(id) = self.object().map(Object::id) else {
             return;
         };
         self.edit(match self.key {
@@ -445,28 +496,55 @@ impl Editor {
         }
     }
 
-    fn submit(&mut self, field: Field, text: String) {
-        let Some(object) = self.object() else {
-            self.draft = None;
-            return;
-        };
+    /// The change that what was typed asks for, if it makes sense.
+    fn read(&self, field: Field, text: &str) -> Option<Edit> {
+        let text = text.trim();
+        let light = self.document().light();
+        if let Field::Light(which) = field {
+            let typed: f32 = text.parse().ok()?;
+            let [around, up] = light.angles();
+            return Some(Edit::SetLight(match which {
+                LightNumber::Around => light.at_angles([typed, up]),
+                LightNumber::Up => light.at_angles([around, typed.clamp(-90.0, 90.0)]),
+                LightNumber::Strength => Light {
+                    intensity: typed,
+                    ..light
+                },
+                LightNumber::Fill => Light {
+                    ambient: typed,
+                    ..light
+                },
+                LightNumber::Softness => Light {
+                    softness: typed,
+                    ..light
+                },
+            }));
+        }
+        if (field, self.selected) == (Field::Color, Some(Pick::Light)) {
+            let color = read_color(text)?;
+            return Some(Edit::SetLight(Light { color, ..light }));
+        }
+        let object = self.object()?;
         let id = object.id();
-        let edit = match field {
-            Field::Name => Some(Edit::Rename(id, text.trim().to_owned())),
-            Field::Color => read_color(&text).map(|color| Edit::Recolor(id, color)),
+        Some(match field {
+            Field::Name => Edit::Rename(id, text.to_owned()),
+            Field::Color => Edit::Recolor(id, read_color(text)?),
             Field::Number(property, axis) => {
                 let mut value = object.track(property).at(self.frame);
-                text.trim().parse().ok().map(|typed| {
-                    value[axis] = typed;
-                    Edit::Set {
-                        id,
-                        property,
-                        frame: self.on_frame(),
-                        value,
-                    }
-                })
+                value[axis] = text.parse().ok()?;
+                Edit::Set {
+                    id,
+                    property,
+                    frame: self.on_frame(),
+                    value,
+                }
             }
-        };
+            Field::Light(_) => return None,
+        })
+    }
+
+    fn submit(&mut self, field: Field, text: String) {
+        let edit = self.read(field, &text);
         // The field already shows this, so there is nothing to change. Editing
         // would round a value whose later digits aren't shown.
         self.draft = None;
@@ -500,7 +578,7 @@ impl Editor {
     }
 
     fn key_all(&mut self) {
-        let Some(id) = self.selected else {
+        let Some(id) = self.object().map(Object::id) else {
             return;
         };
         self.pause();
@@ -519,7 +597,7 @@ impl Editor {
     }
 
     fn erase(&mut self) {
-        if let Some(id) = self.selected {
+        if let Some(id) = self.object().map(Object::id) {
             self.edit(Edit::EraseAll(id));
         }
     }
@@ -553,7 +631,7 @@ impl Editor {
                     if event.button == PointerButton::Left {
                         let hit = self.scene().pick(view.share(at), view.aspect());
                         let object = hit.and_then(|h| self.document().objects().get(h.cube));
-                        self.select(object.map(Object::id));
+                        self.select(object.map(|o| Pick::Object(o.id())));
                     }
                 }
                 self.finish_drag();
@@ -589,7 +667,7 @@ impl Editor {
             let hit = self.scene().pick(view.share(event.at), view.aspect());
             let object = hit.and_then(|h| self.document().objects().get(h.cube));
             if let (Some(hit), Some(id)) = (hit, object.map(Object::id)) {
-                self.select(Some(id));
+                self.select(Some(Pick::Object(id)));
                 self.pause();
                 self.project.begin();
                 let ink = Ink {
@@ -661,6 +739,25 @@ impl Editor {
                 }
             }
             _ => {}
+        }
+    }
+
+    fn aim(&mut self, event: PointerEvent) {
+        match event.kind {
+            PointerKind::Press => {
+                self.finish_drag();
+                self.project.begin();
+                self.drag = Some(Drag::Aim);
+            }
+            PointerKind::Drag => {}
+            PointerKind::Release => return self.finish_drag(),
+            PointerKind::Hover | PointerKind::Scroll(_) => return,
+        }
+        // Escape can end the drag while the button is still down.
+        if matches!(self.drag, Some(Drag::Aim)) {
+            let angles = sun::aim(event.at, event.size, self.camera.yaw);
+            let light = self.document().light().at_angles(angles);
+            self.preview(Edit::SetLight(light));
         }
     }
 

@@ -307,6 +307,8 @@ pub enum Edit {
     Erase(ObjectId, Face),
     /// Take every drawing off an object.
     EraseAll(ObjectId),
+    /// Change the light.
+    SetLight(Light),
 }
 
 /// Why a change was refused. The document is as it was.
@@ -326,6 +328,8 @@ pub enum EditError {
     Color,
     /// The stroke has no points, or its numbers are out of range.
     Ink,
+    /// A number of the light is out of range.
+    Light,
 }
 
 impl std::fmt::Display for EditError {
@@ -339,6 +343,7 @@ impl std::fmt::Display for EditError {
             Self::Name => "A name needs 1 to 100 characters",
             Self::Color => "That colour is out of range",
             Self::Ink => "That stroke can't be drawn",
+            Self::Light => "Strength and fill go from 0 to 100, softness from 0 to 1",
         })
     }
 }
@@ -354,6 +359,11 @@ impl Document {
     /// The last frame. The first is 0.
     pub fn last_frame(&self) -> u32 {
         self.last_frame
+    }
+
+    /// The light.
+    pub fn light(&self) -> Light {
+        self.light
     }
 
     /// Every object, oldest first.
@@ -391,16 +401,7 @@ impl Document {
         if !(1..=240).contains(&document.fps) || !(1..=LONGEST).contains(&document.last_frame) {
             return Err("the frame rate or length is out of range".into());
         }
-        let light = document.light;
-        let strength = |v: f32| (0.0..=FARTHEST).contains(&v);
-        if !light.toward.is_finite()
-            || light.toward == Vec3::ZERO
-            || !strength(light.intensity)
-            || !strength(light.ambient)
-            || check_color(light.color).is_err()
-        {
-            return Err("the light is out of range".into());
-        }
+        check_light(&document.light).map_err(|e| e.to_string())?;
         if document.next_id > u64::MAX / 2 {
             return Err("it has run out of object ids".into());
         }
@@ -494,6 +495,10 @@ impl Document {
             Edit::Erase(id, face) => {
                 self.find(id)?.drawings.remove(&face);
             }
+            Edit::SetLight(light) => {
+                check_light(&light)?;
+                self.light = light;
+            }
             Edit::EraseAll(id) => self.find(id)?.drawings.clear(),
         }
         Ok(())
@@ -522,6 +527,17 @@ impl Document {
 fn check_name(name: &str) -> Result<(), EditError> {
     let fits = !name.trim().is_empty() && name.chars().count() <= 100;
     fits.then_some(()).ok_or(EditError::Name)
+}
+
+fn check_light(light: &Light) -> Result<(), EditError> {
+    let strength = |v: f32| (0.0..=100.0).contains(&v);
+    let fits = light.toward.is_finite()
+        && light.toward.try_normalize().is_some()
+        && strength(light.intensity)
+        && strength(light.ambient)
+        && (0.0..=1.0).contains(&light.softness);
+    fits.then_some(()).ok_or(EditError::Light)?;
+    check_color(light.color)
 }
 
 fn check_color(color: Color) -> Result<(), EditError> {

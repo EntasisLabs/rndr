@@ -241,3 +241,40 @@ fn a_saved_file_opens_as_it_was() {
     assert!(Editor::open(&path).is_err());
     std::fs::remove_dir_all(&folder).unwrap();
 }
+
+#[test]
+fn the_light_is_aimed_and_set_like_anything_else() {
+    let mut ui = editor();
+    let light = |ui: &mut Ui| ui.screen().document().light();
+    let first = light(&mut ui);
+    ui.press("middle/scene/light").unwrap();
+    ui.run("gone middle/inspector/name\ngone middle/inspector/light/reset")
+        .unwrap();
+    let pad = "middle/inspector/light/aim/pad";
+    ui.drag(pad, &[[120.0, 75.0], [100.0, 60.0], [160.0, 75.0]])
+        .unwrap();
+    // Right of the middle lights the scene from the viewer's right.
+    let yaw = view(&mut ui).camera.yaw.to_degrees();
+    let [around, up] = light(&mut ui).angles();
+    assert!((around - yaw - 90.0).abs() < 2.0, "{around} {yaw}");
+    assert!(up > 10.0 && up < 80.0, "{up}");
+    ui.key("ctrl+z").unwrap();
+    assert_eq!(light(&mut ui), first, "one step");
+
+    let value = |name: &str| format!("middle/inspector/light/number/{name}/value");
+    fill(&mut ui, &value("Up"), "90");
+    fill(&mut ui, &value("Softness"), "0.2");
+    fill(&mut ui, "middle/inspector/light/color/value", "#ffcc88");
+    let set = light(&mut ui);
+    assert!(set.angles()[1] > 89.9);
+    let [was, _] = first.angles();
+    assert!((set.angles()[0] - was).abs() < 0.1, "overhead keeps it");
+    assert_eq!((set.softness, set.color.r), (0.2, 1.0));
+    fill(&mut ui, &value("Strength"), "-1");
+    ui.run("expect toolbar/status Strength").unwrap();
+    assert_eq!(light(&mut ui), set);
+    ui.key("delete").unwrap();
+    assert_eq!(ui.screen().document().objects().len(), 1);
+    ui.press("middle/inspector/light/reset").unwrap();
+    assert_eq!(light(&mut ui), first);
+}

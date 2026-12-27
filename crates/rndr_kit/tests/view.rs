@@ -291,6 +291,7 @@ fn every_prop() -> View<Act> {
             justify: Center,
             width: Hug,
             height: 20,
+            instant: true,
             style: Style { fill: Panel },
         },
         text: Text("t", role = Code, style = Style { size: 9 }),
@@ -324,7 +325,7 @@ fn every_prop_reaches_its_element() {
         "\
 Column gap=1 padding=2.5 align=Stretch justify=SpaceBetween width=Px(320.0) height=Fill \
 fill=Raised color=Text size=13 radius=6 inset=4 opacity=0.5
-  row: Row gap=1 padding=2 align=End justify=Center width=Hug height=Px(20.0) fill=Panel
+  row: Row gap=1 padding=2 align=End justify=Center width=Hug height=Px(20.0) [instant] fill=Panel
   text: Text \"t\" role=Code size=9
   button: Button \"b\" variant=Primary [disabled] [on_press]
   field: TextField \"f\" value=\"v\" placeholder=\"p\" width=Px(90.0) [on_change] [on_submit]

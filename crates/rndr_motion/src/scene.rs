@@ -153,6 +153,34 @@ pub struct Light {
     pub intensity: f32,
     /// Light that reaches every surface, as a share of white.
     pub ambient: f32,
+    /// How far a shadow's edge blurs to each side, in the world.
+    #[serde(default = "default_softness")]
+    pub softness: f32,
+}
+
+fn default_softness() -> f32 {
+    0.02
+}
+
+impl Light {
+    /// Where it stands, in degrees: around from +Z toward +X, and up from the
+    /// horizon.
+    pub fn angles(&self) -> [f32; 2] {
+        let Vec3 { x, y, z } = self.toward;
+        [x.atan2(z).to_degrees(), y.atan2(x.hypot(z)).to_degrees()]
+    }
+
+    /// The same light, standing at [`angles`](Self::angles).
+    pub fn at_angles(self, [around, up]: [f32; 2]) -> Self {
+        let (sin_up, cos_up) = up.to_radians().sin_cos();
+        let (sin, cos) = around.to_radians().sin_cos();
+        // Never quite upright, or the way around would be lost.
+        let out = cos_up.max(1e-5);
+        Self {
+            toward: Vec3::new(sin * out, sin_up, cos * out),
+            ..self
+        }
+    }
 }
 
 impl Default for Light {
@@ -162,6 +190,7 @@ impl Default for Light {
             color: Color::WHITE,
             intensity: 0.8,
             ambient: 0.25,
+            softness: default_softness(),
         }
     }
 }
@@ -370,5 +399,18 @@ mod tests {
         camera.orbit(0.0, 100.0);
         assert!(camera.view_projection(1.0).is_finite());
         assert!(camera.ray([0.5, 0.5], 1.0).1.is_finite());
+    }
+
+    #[test]
+    fn a_light_keeps_its_way_around_even_overhead() {
+        let light = Light::default();
+        for around in [-170.0, -45.0, 0.0, 90.0] {
+            for up in [-60.0, 0.0, 30.0, 90.0] {
+                let [a, u] = light.at_angles([around, up]).angles();
+                assert!((a - around).abs() < 0.01, "{a} {around}");
+                assert!((u - up).abs() < 0.01, "{u} {up}");
+            }
+        }
+        assert!(light.at_angles([90.0, 0.0]).toward.x > 0.99);
     }
 }

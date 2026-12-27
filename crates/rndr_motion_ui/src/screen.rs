@@ -1,16 +1,23 @@
 //! What the editor looks like.
 
 use rndr_kit::{view, Size, Style, UiConsumer, View};
-use rndr_motion::{Ease, Property, Tool};
+use rndr_motion::{Ease, Light, Property, Tool};
 
-use crate::editor::{Act, Editor, Field, Mode};
-use crate::{overlay, style, timeline, VIEWPORT_EFFECT};
+use crate::editor::{Act, Editor, Field, LightNumber, Mode, Pick};
+use crate::{overlay, style, sun, timeline, VIEWPORT_EFFECT};
 
 const TOOLS: [(&str, Mode); 4] = [
     ("Move", Mode::Handles(Tool::Move)),
     ("Rotate", Mode::Handles(Tool::Rotate)),
     ("Scale", Mode::Handles(Tool::Scale)),
     ("Draw", Mode::Draw),
+];
+const LIGHT: [(&str, LightNumber); 5] = [
+    ("Around", LightNumber::Around),
+    ("Up", LightNumber::Up),
+    ("Strength", LightNumber::Strength),
+    ("Fill", LightNumber::Fill),
+    ("Softness", LightNumber::Softness),
 ];
 const AXES: [&str; 3] = ["X", "Y", "Z"];
 
@@ -96,16 +103,25 @@ impl Editor {
             gap: style::TIGHT,
             style: PANEL,
             title: Text("Scene", role = Overline),
+            light: Button(
+                "Light",
+                variant = if self.selected == Some(Pick::Light) {
+                    Secondary
+                } else {
+                    Quiet
+                },
+                on_press = Select(Pick::Light),
+            ),
             list: for object in self.document().objects() {
                 Button(
                     &object.name,
                     key = object.id().0,
-                    variant = if self.selected == Some(object.id()) {
+                    variant = if self.selected == Some(Pick::Object(object.id())) {
                         Secondary
                     } else {
                         Quiet
                     },
-                    on_press = Select(object.id()),
+                    on_press = Select(Pick::Object(object.id())),
                 )
             },
             empty: if self.document().objects().is_empty() {
@@ -145,12 +161,16 @@ impl Editor {
         Column {
             width: 268,
             height: Fill,
+            instant: true,
             padding: style::PANEL,
             gap: style::PANEL,
             style: PANEL,
             title: Text("Inspector", role = Overline),
-            empty: if self.object().is_none() {
-                Text("Select an object to edit it.", role = Caption)
+            empty: if self.selected.is_none() {
+                Text("Select an object or the light to edit it.", role = Caption)
+            },
+            light: if self.selected == Some(Pick::Light) {
+                self.light()
             },
             name: if self.object().is_some() {
                 self.field("Name", Field::Name)
@@ -206,6 +226,46 @@ impl Editor {
     }
 
     #[view]
+    fn light(&self) -> View<Act> {
+        let light = self.document().light();
+        let yaw = self.camera.yaw;
+        Column {
+            gap: style::PANEL,
+            aim: Column {
+                gap: style::SMALL,
+                name: Text("Direction", role = Label),
+                pad: Canvas(
+                    "Light direction",
+                    height = Size::Px(sun::HEIGHT),
+                    draw = move |world, canvas, size| {
+                        sun::draw(world, canvas, size, light.angles(), light.color, yaw);
+                    },
+                    on_pointer = Aim,
+                ),
+            },
+            number: for (name, which) in LIGHT {
+                Row {
+                    key: name,
+                    align: Center,
+                    justify: SpaceBetween,
+                    name: Text(name, role = Label),
+                    value: TextField(
+                        "Light {name}",
+                        value = self.text(Field::Light(which)),
+                        width = 84,
+                        on_change = Type(Field::Light(which)),
+                        on_submit = Submit(Field::Light(which)),
+                    ),
+                }
+            },
+            color: self.field("Color", Field::Color),
+            reset: if light != Light::default() {
+                Button("Reset light", variant = Quiet, on_press = ResetLight)
+            },
+        }
+    }
+
+    #[view]
     fn field(&self, name: &str, field: Field) -> View<Act> {
         Column {
             gap: style::SMALL,
@@ -241,7 +301,7 @@ impl Editor {
             key_all: Button(
                 "Key all",
                 variant = Quiet,
-                enabled = self.selected.is_some(),
+                enabled = self.object().is_some(),
                 on_press = KeyAll,
             ),
             ease: if let Some(ease) = ease {

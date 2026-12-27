@@ -25,9 +25,10 @@ mod file;
 mod overlay;
 mod screen;
 mod style;
+mod sun;
 mod timeline;
 
-pub use editor::{Act, Editor, Field, Mode};
+pub use editor::{Act, Editor, Field, LightNumber, Mode, Pick};
 
 use std::time::Duration;
 

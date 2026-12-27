@@ -69,6 +69,8 @@ pub(crate) struct Tree<A> {
     pub wheel: Option<(Entity, [f32; 2])>,
     pub problems: Vec<Problem>,
     mounted_once: bool,
+    /// Inside a stack whose children come and go without fading.
+    instant: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -108,6 +110,7 @@ impl<A> Tree<A> {
             wheel: None,
             problems: Vec::new(),
             mounted_once: false,
+            instant: false,
         }
     }
 
@@ -164,7 +167,7 @@ impl<A> Tree<A> {
         let old = match old {
             Some(old) if old.kind == kind && world.is_alive(old.entity) => Some(old),
             Some(old) => {
-                retire(world, old);
+                retire(world, old, self.instant);
                 None
             }
             None => None,
@@ -210,7 +213,7 @@ impl<A> Tree<A> {
             if row {
                 world.insert(entity, LayoutMotion(GLIDE));
             }
-            if self.mounted_once {
+            if self.mounted_once && !self.instant {
                 motion::enter(world, entity, ENTER);
             }
         }
@@ -268,6 +271,8 @@ impl<A> Tree<A> {
         apply_style(world, entity, style, &stack.style, None);
         *style = stack.style;
 
+        let outside = self.instant;
+        self.instant |= stack.instant;
         let mut old: HashMap<&'static str, Slot> = std::mem::take(slots).into_iter().collect();
         let mut order = Vec::new();
         let base = path.len();
@@ -283,7 +288,7 @@ impl<A> Tree<A> {
                     let previous = match previous {
                         Some(Slot::One(n)) => Some(n),
                         Some(rows) => {
-                            retire_slot(world, rows);
+                            retire_slot(world, rows, self.instant);
                             None
                         }
                         None => None,
@@ -295,7 +300,7 @@ impl<A> Tree<A> {
                     let mut previous: HashMap<Key, Node> = match previous {
                         Some(Slot::Rows(rows)) => rows.into_iter().collect(),
                         Some(one) => {
-                            retire_slot(world, one);
+                            retire_slot(world, one, self.instant);
                             HashMap::new()
                         }
                         None => HashMap::new(),
@@ -322,7 +327,7 @@ impl<A> Tree<A> {
                     }
                     path.truncate(list_path);
                     for (_, gone) in previous {
-                        retire(world, gone);
+                        retire(world, gone, self.instant);
                     }
                     Some(Slot::Rows(next))
                 }
@@ -337,8 +342,9 @@ impl<A> Tree<A> {
         }
         path.truncate(base);
         for (_, gone) in old {
-            retire_slot(world, gone);
+            retire_slot(world, gone, self.instant);
         }
+        self.instant = outside;
         place(world, entity, &order);
         Ok(entity)
     }
@@ -611,19 +617,23 @@ fn hug(world: &mut World, entity: Entity) {
     }
 }
 
-/// Fade `node` out. Core despawns it when the fade ends.
-fn retire(world: &mut World, node: Node) {
-    if world.is_alive(node.entity) {
+/// Fade `node` out, or drop it at once. Core despawns it when the fade ends.
+fn retire(world: &mut World, node: Node, instant: bool) {
+    if instant {
+        rndr_core::despawn(world, node.entity);
+    } else if world.is_alive(node.entity) {
         // Out of the tab order and the accessibility tree while it leaves.
         world.remove::<Focusable>(node.entity);
         motion::exit(world, node.entity, EXIT);
     }
 }
 
-fn retire_slot(world: &mut World, slot: Slot) {
+fn retire_slot(world: &mut World, slot: Slot, instant: bool) {
     match slot {
-        Slot::One(node) => retire(world, node),
-        Slot::Rows(rows) => rows.into_iter().for_each(|(_, node)| retire(world, node)),
+        Slot::One(node) => retire(world, node, instant),
+        Slot::Rows(rows) => rows
+            .into_iter()
+            .for_each(|(_, node)| retire(world, node, instant)),
     }
 }
 
