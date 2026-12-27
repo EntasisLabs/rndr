@@ -299,6 +299,10 @@ fn a_character_is_put_down_on_its_feet() {
         project.edit(Edit::Drop { ids, frame: 0 }).unwrap();
         assert!((start - at(&project, ann, 0.0).y - 2.9).abs() < 1e-3);
     }
+    // Nothing new goes where she is.
+    let over = Vec3::Y;
+    let place = project.document().free_place(Vec3::ONE, over, 0.5, 0.0);
+    assert!(place.x.abs().max(place.z.abs()) > 0.5, "{place}");
 }
 
 #[test]

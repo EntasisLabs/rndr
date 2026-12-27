@@ -286,10 +286,11 @@ impl Editor {
             rows: for (at, pieces) in Piece::ALL.chunks(2).enumerate() {
                 Row {
                     key: at,
-                    piece: for piece in pieces.iter().copied() {
+                    // The longest name is on the left.
+                    piece: for (piece, width) in pieces.iter().copied().zip([91.0, 71.0]) {
                         Row {
                             key: piece.name(),
-                            width: 81,
+                            width: Size::Px(width),
                             add: Button(
                                 piece.name(),
                                 variant = Quiet,

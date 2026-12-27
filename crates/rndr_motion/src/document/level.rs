@@ -79,6 +79,8 @@ impl Copied {
 
 /// An object in the way, with the box around it.
 struct Obstacle {
+    /// Whether it can be stood on. A coin can't, and neither can a character.
+    is_ground: bool,
     cube: Cube,
     low: Vec3,
     high: Vec3,
@@ -173,19 +175,22 @@ impl Document {
         Some(now - rest)
     }
 
-    /// Everything that can be stood on but `but`. A coin isn't ground, and neither
-    /// is a character.
+    /// Everything but `but`.
     fn blocks_in(&self, but: &HashSet<ObjectId>, frame: f32) -> Vec<Obstacle> {
         let places = self.places(frame);
-        let there = self.objects.iter().filter(|o| {
-            let is_ground = self.role(o.id).is_solid() || self.role(o.id) == Role::Scenery;
-            is_ground && o.shape != Shape::Bone && !but.contains(&o.id)
-        });
+        let there = self.objects.iter().filter(|o| !but.contains(&o.id));
         there
             .map(|object| {
                 let cube = self.place(object, frame, &places).cube;
                 let [low, high] = around(&cube);
-                Obstacle { cube, low, high }
+                let role = self.role(object.id);
+                let is_ground = role.is_solid() || role == Role::Scenery;
+                Obstacle {
+                    is_ground: is_ground && object.shape != Shape::Bone,
+                    cube,
+                    low,
+                    high,
+                }
             })
             .collect()
     }
@@ -193,7 +198,7 @@ impl Document {
     /// How high something goes from `low` to `high` that rests on what is under it.
     fn level_under(&self, [low, high]: [Vec3; 2], but: &HashSet<ObjectId>, frame: f32) -> f32 {
         let mut blocks = self.blocks_in(but, frame);
-        blocks.retain(|block| block.is_over(low, high));
+        blocks.retain(|block| block.is_ground && block.is_over(low, high));
         let middle = (low + high) * 0.5;
         // It can be in the middle of something, and gets out at the top.
         let level = ground(&blocks.iter().collect::<Vec<_>>(), middle);
@@ -234,9 +239,11 @@ impl Document {
             let [low, high] = [at - half, at + half];
             let own = blocks.iter().filter(|block| block.is_over(low, high));
             let own: Vec<&Obstacle> = own.collect();
+            let grounds = own.iter().copied().filter(|block| block.is_ground);
+            let grounds: Vec<&Obstacle> = grounds.collect();
             // Just above where it was wanted is where to look down from.
             let from = |at: Vec3| at.with_y(near.y.max(0.0) + SAME);
-            let mut levels = over(low, high).map(|at| ground(&own, from(at)));
+            let mut levels = over(low, high).map(|at| ground(&grounds, from(at)));
             let level = if flat {
                 levels.fold(f32::INFINITY, f32::min)
             } else {

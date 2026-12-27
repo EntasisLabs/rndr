@@ -183,6 +183,14 @@ impl Kit {
         self.shape(Shape::Cube, name, color, size, at)
     }
 
+    /// The same, with its joint where the axes meet, so that all that is attached to it
+    /// moves on the grid and turns about there.
+    fn anchor(self, name: &str, color: &str, size: [f32; 3], at: Vec3) -> Object {
+        let mut object = self.block(name, color, size, Vec3::ZERO);
+        object.joint -= at / Vec3::from(size);
+        object
+    }
+
     /// There and back, again and again until the end, where it is as it was at the
     /// start. Each time takes about `seconds`, and `waits` is the share of that which
     /// it stays at each end.
@@ -221,13 +229,8 @@ impl Kit {
         let up = Vec3::new(0.0, sin, -cos);
         let front = Vec3::Z * (LONG / 2.0 - THICK * sin);
         let post = Vec3::NEG_Z * (LONG / 2.0 - 0.6);
-        let foot = self.block("Ramp", DARK, [WIDE - 0.3, 0.6, 1.0], post);
-        let mut board = self.block(
-            "Board",
-            STONE,
-            [WIDE, THICK, long],
-            front + up * long / 2.0 - post,
-        );
+        let foot = self.anchor("Ramp", DARK, [WIDE - 0.3, 0.6, 1.0], post);
+        let mut board = self.block("Board", STONE, [WIDE, THICK, long], front + up * long / 2.0);
         board.rotation = Track::new(Vec3::X * tilt.to_degrees());
         vec![(foot, None), (board, Some(0))]
     }
@@ -239,16 +242,16 @@ impl Kit {
         let step = |step: u8| {
             let number = f32::from(step);
             let size = [WIDE, high * (number + 1.0), deep];
-            let back = Vec3::NEG_Z * deep * number;
+            let at = Vec3::Z * (first - deep * number);
             if step == 0 {
-                return (self.block("Stairs", STONE, size, Vec3::Z * first), None);
+                return (self.anchor("Stairs", STONE, size, at), None);
             }
             let color = if step.is_multiple_of(2) {
                 STONE
             } else {
                 "#7f8599"
             };
-            (self.block("Step", color, size, back), Some(0))
+            (self.block("Step", color, size, at), Some(0))
         };
         (0..STEPS).map(step).collect()
     }

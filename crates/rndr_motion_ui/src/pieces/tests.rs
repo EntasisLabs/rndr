@@ -184,6 +184,10 @@ fn pieces_stand_on_the_ground_and_start_over_without_a_jump() {
             let ids: Vec<_> = document.objects().iter().map(Object::id).collect();
             let [low, _] = document.bounds(&ids, 0.0).unwrap();
             let floats = matches!(piece, Piece::CoinRow | Piece::CoinArc);
+            // The numbers of a piece that is one whole are those of the grid.
+            let first = document.objects()[0].position.at(0.0);
+            let alone = matches!(piece, Piece::Crates) || floats;
+            assert!(alone || first == Vec3::ZERO, "{piece:?} {first}");
             assert!(floats || low.y.abs() < 1e-3, "{piece:?} {low}");
             for id in &ids {
                 let [a, b] = [0.0, last as f32].map(|frame| document.placed(*id, frame).unwrap());
