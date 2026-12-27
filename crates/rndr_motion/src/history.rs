@@ -1,5 +1,7 @@
 //! A document with undo.
 
+use std::sync::Arc;
+
 use crate::document::{Document, Edit, EditError, ObjectId};
 
 const STEPS: usize = 200;
@@ -59,6 +61,21 @@ impl Project {
         self.commit();
         let id = self.document.next_id();
         self.edit(Edit::AddGroup(parts))?;
+        Ok(id)
+    }
+
+    /// Add `model` standing at `at` as one step, and return the id of its first
+    /// bone. See [`Edit::AddModel`].
+    pub fn add_model(
+        &mut self,
+        model: Arc<crate::Model>,
+        name: impl Into<String>,
+        at: glam::Vec3,
+    ) -> Result<ObjectId, EditError> {
+        self.commit();
+        let id = self.document.next_id();
+        let name = name.into();
+        self.edit(Edit::AddModel { model, name, at })?;
         Ok(id)
     }
 

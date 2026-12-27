@@ -1,15 +1,21 @@
-//! `cargo run -p rndr_motion_ui -- [FILE]`. Run with `--help` to drive the
+//! `cargo run -p rndr_motion_ui -- [FILE] [MODEL.glb]`. Run with `--help` to drive the
 //! editor without a window.
 use rndr_motion_ui::Editor;
 
 fn main() {
-    let file = std::env::args().skip(1).find(|a| a.ends_with(".json"));
-    let editor = match file {
+    let files = |ends: &'static [&str]| {
+        let mut all = std::env::args().skip(1);
+        all.find(|a| ends.iter().any(|end| a.to_lowercase().ends_with(end)))
+    };
+    let mut editor = match files(&[".json"]) {
         Some(path) => Editor::open(path.as_ref()).unwrap_or_else(|error| {
             eprintln!("can't open `{path}`: {error}");
             std::process::exit(1);
         }),
         None => Editor::default(),
     };
+    if let Some(path) = files(&[".glb", ".gltf"]) {
+        editor.import(path.as_ref());
+    }
     rndr_motion_ui::shell(editor).run();
 }

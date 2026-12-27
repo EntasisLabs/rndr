@@ -8,8 +8,9 @@ use rndr_core::Color;
 use rndr_paint::{Canvas, Cap, Join, Path, Scene, Stroke};
 use serde::{Deserialize, Serialize};
 
+use crate::model::Model;
 use crate::reach;
-use crate::scene::{Cube, Face, FaceCanvas, Floor, Light, OrbitCamera, Scene3d, Shape};
+use crate::scene::{Cube, Face, FaceCanvas, Floor, Light, OrbitCamera, Scene3d, Shape, Skin};
 use crate::track::{Ease, Track, TrackEdit};
 
 /// Width and height of a face's drawing, in its own units. A face that goes all
@@ -40,8 +41,36 @@ pub struct Document {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     camera: Option<Camera>,
     objects: Vec<Object>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    characters: Vec<Character>,
     /// Ids are never used twice, so an old one can't name a new object.
     next_id: u64,
+}
+
+/// A model, and the objects that are its bones.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Character {
+    /// In a file, this is all of the model's own file.
+    #[serde(with = "packed")]
+    model: Arc<Model>,
+    bones: Vec<ObjectId>,
+}
+
+mod packed {
+    use base64::prelude::{Engine, BASE64_STANDARD};
+    use serde::{de::Error, Deserialize, Deserializer, Serializer};
+
+    use super::{Arc, Model};
+
+    pub fn serialize<S: Serializer>(model: &Arc<Model>, to: S) -> Result<S::Ok, S::Error> {
+        to.serialize_str(&BASE64_STANDARD.encode(model.file()))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Arc<Model>, D::Error> {
+        let text = String::deserialize(from)?;
+        let file = BASE64_STANDARD.decode(text).map_err(D::Error::custom)?;
+        Model::read(file).map(Arc::new).map_err(D::Error::custom)
+    }
 }
 
 fn default_size() -> [u32; 2] {
@@ -58,6 +87,7 @@ impl Default for Document {
             light: Light::default(),
             camera: None,
             objects: Vec::new(),
+            characters: Vec::new(),
             next_id: 1,
         }
     }
@@ -86,6 +116,10 @@ pub struct Object {
     /// Where its joint goes on what it is attached to, when it is planted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     planted: Option<Vec3>,
+    /// The way its joint bends when the limb is straight, along its own axes. Zero
+    /// is forward.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    bends: Vec3,
     /// The point it turns and grows about, from its centre along its own axes,
     /// as a share of its size. The top is 0.5 along Y. A new object's is its
     /// centre.
@@ -116,7 +150,7 @@ impl Object {
     pub fn new(shape: Shape, name: impl Into<String>, color: Color) -> Self {
         let (height, scale) = match shape {
             Shape::Plane => (0.01, Vec3::new(3.0, 1.0, 3.0)),
-            Shape::Cube | Shape::Sphere | Shape::Cylinder => (0.5, Vec3::ONE),
+            Shape::Cube | Shape::Sphere | Shape::Cylinder | Shape::Bone => (0.5, Vec3::ONE),
         };
         Self {
             id: ObjectId(0),
@@ -125,6 +159,7 @@ impl Object {
             color,
             parent: None,
             planted: None,
+            bends: Vec3::ZERO,
             joint: Vec3::ZERO,
             position: Track::new(Vec3::Y * height),
             rotation: Track::new(Vec3::ZERO),
@@ -237,10 +272,20 @@ impl Object {
         Placed { cube, joint, base }
     }
 
+    /// The way a limb bends, when this is its second part and faces `turn`.
+    fn way(&self, limb: [Vec3; 3], turn: Quat) -> Vec3 {
+        if self.bends == Vec3::ZERO {
+            reach::way(limb, turn * Vec3::Z)
+        } else {
+            reach::way_towards(limb, turn * self.bends)
+        }
+    }
+
     /// Whether it is off to a side of the line from the joint before to its
     /// own, as a foot is from a leg. How they are turned makes no difference.
     fn sticks_out(&self, frame: f32) -> bool {
-        let limb = self.position.at(frame).normalize_or_zero();
+        let place = self.planted.unwrap_or(self.position.at(frame));
+        let limb = place.normalize_or_zero();
         let own = (self.scale.at(frame) * -self.joint).normalize_or_zero();
         own != Vec3::ZERO && limb.dot(own) < 0.85
     }
@@ -253,6 +298,7 @@ impl Object {
         }
         check_place(self.joint)?;
         check_place(self.planted.unwrap_or_default())?;
+        check_place(self.bends)?;
         check_name(&self.name)?;
         check_color(self.color)?;
         let mut inks = self.drawings.values().flat_map(Drawing::inks);
@@ -560,7 +606,18 @@ pub enum Edit {
     /// [`Self::Add`] several. Each can be attached to one before it in the
     /// list, counted from 0, and its position and rotation are from there.
     AddGroup(Vec<(Object, Option<usize>)>),
-    /// Take an object out, with everything attached to it.
+    /// Add a model, with an object for each of its bones. The first is what all
+    /// the others are attached to. Its feet are planted.
+    AddModel {
+        /// The model.
+        model: Arc<Model>,
+        /// What to call the first bone.
+        name: String,
+        /// Where the middle of it goes on the floor.
+        at: Vec3,
+    },
+    /// Take an object out, with everything attached to it. A model goes when its
+    /// first bone does. The others can't be taken out alone.
     Remove(ObjectId),
     /// Attach an object to another, or to nothing. It stays where it is on
     /// `frame`, and its keys change to fit. On other frames it can end up
@@ -610,6 +667,8 @@ pub enum Edit {
     /// what is attached to nothing moves it, and what is planted stays.
     ///
     /// Pulling on a limb that something planted is on turns its bend that way.
+    ///
+    /// Some bones of a model pull the one before: see [`Document::pulled`].
     Reach {
         /// The part.
         id: ObjectId,
@@ -700,6 +759,10 @@ pub enum EditError {
     /// It isn't at the end of a limb of two parts, or something else on that
     /// limb is planted.
     Limb,
+    /// It is one of the bones of a model, which can't do without.
+    Bone,
+    /// There is nothing to draw on.
+    NoFace,
     /// There is no camera.
     NoCamera,
     /// There is no key on that frame.
@@ -732,6 +795,10 @@ impl std::fmt::Display for EditError {
             Self::NoObject => "That object is gone",
             Self::Loop => "It can't be attached to itself or to its own parts",
             Self::Limb => "Only the end of a limb with two parts can be planted",
+            Self::Bone => {
+                "A bone can't be deleted by itself. Delete the first one to delete them all"
+            }
+            Self::NoFace => "A character's skin can't be drawn on yet",
             Self::NoCamera => "There is no camera",
             Self::NoKey => "There is no key on that frame",
             Self::Frame => "That frame is after the end",
@@ -833,7 +900,7 @@ impl Document {
                 let second = place.on(lower.position.at(frame), turn);
                 let tip = second.on(end.planted.unwrap_or_default(), Quat::IDENTITY);
                 let limb = [place.at, second.at, tip.at];
-                let way = reach::way(limb, second.turn * Vec3::Z);
+                let way = lower.way(limb, second.turn);
                 let [a, b] = reach::bend(limb, end.position.at(frame), way);
                 place.turn = (a * place.turn).normalize();
                 turns.insert(lower.id, (b * second.turn).normalize());
@@ -863,13 +930,21 @@ impl Document {
         let Some(object) = self.object(id) else {
             return false;
         };
-        let Some(limb) = self.limb_of(object) else {
-            return false;
-        };
-        let free = |part: &&Object| {
-            self.is_limb(part) && !part.is_planted() && self.held_by(part.id).is_none()
-        };
-        object.is_planted() || self.held_by(id).is_none() && limb.iter().all(free)
+        let limb = self.limb_of(object).into_iter().flatten();
+        object.is_planted()
+            || self.has_free_limb(object) && limb.into_iter().all(|part| self.is_limb(part))
+    }
+
+    /// Whether `end` has two parts before it, and nothing else that is planted has
+    /// a part in them. More than that, a file needn't promise.
+    fn has_free_limb(&self, end: &Object) -> bool {
+        let others = self.objects.iter();
+        let others = others.filter(|o| o.is_planted() && o.id != end.id);
+        let held = others.filter_map(|o| self.limb_of(o)).flatten();
+        let held: HashSet<ObjectId> = held.map(|o| o.id).collect();
+        let free = |part: &Object| !part.is_planted() && !held.contains(&part.id);
+        let limb = self.limb_of(end);
+        !held.contains(&end.id) && limb.is_some_and(|limb| limb.into_iter().all(free))
     }
 
     /// Every object with how many it is attached through. Each comes after
@@ -914,8 +989,25 @@ impl Document {
                 let placed = |o| self.place(o, frame, &places).cube;
                 self.objects.iter().map(placed).collect()
             },
+            skins: self.skins(),
             floor: Floor::Grid,
         }
+    }
+
+    fn skins(&self) -> Vec<Skin> {
+        if self.characters.is_empty() {
+            return Vec::new();
+        }
+        let objects = self.objects.iter().enumerate();
+        let index: HashMap<ObjectId, usize> = objects.map(|(at, o)| (o.id, at)).collect();
+        let skin = |character: &Character| {
+            let bones = character.bones.iter().map(|id| index.get(id).copied());
+            Some(Skin {
+                model: Arc::clone(&character.model),
+                bones: bones.collect::<Option<_>>()?,
+            })
+        };
+        self.characters.iter().filter_map(skin).collect()
     }
 
     /// As text, for a file.
@@ -964,13 +1056,20 @@ impl Document {
             }
         }
         for object in document.objects.iter().filter(|o| o.is_planted()) {
-            // Without this one, it could be planted.
-            let mut before = document.clone();
-            before.objects.iter_mut().for_each(|o| {
-                o.planted = o.planted.filter(|_| o.id != object.id);
-            });
-            if !before.can_plant(object.id) {
+            if !document.has_free_limb(object) {
                 return Err(format!("{}: {}", object.name, EditError::Limb));
+            }
+        }
+        let mut bones = HashSet::new();
+        for character in &document.characters {
+            let bone = |id: &ObjectId| {
+                let object = document.object(*id);
+                object.is_some_and(|o| o.shape == Shape::Bone) && bones.insert(*id)
+            };
+            if character.bones.len() != character.model.bones.len()
+                || !character.bones.iter().all(bone)
+            {
+                return Err("a character in it has lost some of its bones".into());
             }
         }
         document.objects.iter_mut().for_each(Object::record);
@@ -1009,9 +1108,29 @@ impl Document {
                     self.plant(id, 0)?;
                 }
             }
+            Edit::AddModel { model, name, at } => self.add_model(&model, name, at)?,
             Edit::Remove(id) => {
                 self.find(id)?;
-                let gone = self.group(id);
+                let mut gone = self.group(id);
+                // Bones that were attached elsewhere go with the first.
+                loop {
+                    let count = gone.len();
+                    for character in &self.characters {
+                        if character.bones.first().is_some_and(|id| gone.contains(id)) {
+                            let bones = character.bones.iter();
+                            gone.extend(bones.flat_map(|id| self.group(*id)));
+                        }
+                    }
+                    if gone.len() == count {
+                        break;
+                    }
+                }
+                let whole = |c: &Character| c.bones.first().is_some_and(|id| gone.contains(id));
+                let some = |c: &Character| c.bones.iter().any(|id| gone.contains(id));
+                if self.characters.iter().any(|c| some(c) && !whole(c)) {
+                    return Err(EditError::Bone);
+                }
+                self.characters.retain(|c| !some(c));
                 self.objects.retain(|o| !gone.contains(&o.id));
             }
             Edit::Attach { id, to, frame } => self.attach(id, to, frame)?,
@@ -1087,6 +1206,9 @@ impl Document {
             }
             Edit::Draw(id, face, ink) => {
                 let object = self.find(id)?;
+                if object.shape == Shape::Bone {
+                    return Err(EditError::NoFace);
+                }
                 ink.check()?;
                 let size = drawing_size(object.shape, face);
                 let drawing = object.drawings.entry(face).or_default();
@@ -1168,6 +1290,69 @@ impl Document {
                 self.size = size;
             }
             Edit::EraseAll(id) => self.find(id)?.drawings.clear(),
+        }
+        Ok(())
+    }
+
+    fn add_model(&mut self, model: &Arc<Model>, name: String, at: Vec3) -> Result<(), EditError> {
+        check_place(at)?;
+        check_name(&name)?;
+        let bones = &model.bones;
+        let mut ids: Vec<ObjectId> = Vec::new();
+        for bone in bones {
+            let on = bone.parent.map(|p| bones[p].joint);
+            let mut object = Object::new(Shape::Bone, bone.name.clone(), Color::WHITE)
+                .at(bone.joint - on.unwrap_or(-at));
+            if ids.is_empty() {
+                object.name.clone_from(&name);
+            }
+            object.joint = (bone.joint - bone.middle) / bone.size;
+            object.scale = Track::new(bone.size);
+            object.check()?;
+            ids.push(self.push(object, bone.parent.map(|p| ids[p])));
+        }
+        self.characters.push(Character {
+            model: Arc::clone(model),
+            bones: ids.clone(),
+        });
+
+        // Knees bend forward and elbows back. Arms start above where the legs do.
+        let hips = ids.iter().position(|id| self.limbs(*id).count() > 1);
+        let start = |bone: usize| {
+            // The last one going up that is still a part of the limb.
+            let chain = self.chain(Some(ids[bone]));
+            let limb = chain.take_while(|o| self.is_limb(o)).map(|o| o.id);
+            limb.last().unwrap_or(ids[bone])
+        };
+        let place = |id: ObjectId| {
+            let bone = ids.iter().position(|i| *i == id);
+            bone.map_or(Vec3::ZERO, |bone| bones[bone].joint)
+        };
+        let level = bones[hips.unwrap_or(0)].joint.y * 1.05;
+        let bends: Vec<Vec3> = (0..bones.len())
+            .map(|bone| {
+                let above = place(start(bone)).y > level;
+                if above {
+                    Vec3::NEG_Z
+                } else {
+                    Vec3::Z
+                }
+            })
+            .collect();
+        for (id, bends) in ids.iter().zip(bends) {
+            self.find(*id)?.bends = bends;
+        }
+
+        // A foot is the first part of a leg that is down by the floor.
+        let top = bones.iter().map(|b| b.joint.y).fold(0.0, f32::max);
+        let low = |bone: &crate::model::Bone| bone.joint.y < top * 0.15;
+        for (bone, id) in bones.iter().zip(&ids) {
+            let knee = bone.parent.map(|p| &bones[p]);
+            let foot = low(bone) && knee.is_some_and(|knee| !low(knee));
+            let out = self.object(*id).is_some_and(|o| o.sticks_out(0.0));
+            if foot && out && self.can_plant(*id) {
+                self.plant(*id, 0)?;
+            }
         }
         Ok(())
     }
@@ -1404,11 +1589,93 @@ impl Document {
         Ok(())
     }
 
+    /// What is attached to `id`.
+    fn attached(&self, id: ObjectId) -> impl Iterator<Item = &Object> {
+        self.objects.iter().filter(move |o| o.parent == Some(id))
+    }
+
+    /// What is attached to `id` and has something attached to it.
+    fn limbs(&self, id: ObjectId) -> impl Iterator<Item = &Object> {
+        let goes_on = |part: &&Object| self.attached(part.id).next().is_some();
+        self.attached(id).filter(goes_on)
+    }
+
     /// Whether this is part of a limb, and not what limbs are attached to.
     fn is_limb(&self, object: &Object) -> bool {
-        let attached = |id| self.objects.iter().filter(move |o| o.parent == Some(id));
-        let limbs = attached(object.id).filter(|part| attached(part.id).next().is_some());
-        object.parent.is_some() && limbs.count() < 2
+        object.parent.is_some() && self.limbs(object.id).count() < 2 && !self.is_stub(object)
+    }
+
+    /// Whether this is a short bone that a limb of a model starts with, like a
+    /// collarbone. The limb proper is the two after it.
+    fn is_stub(&self, object: &Object) -> bool {
+        let starts = |parent: ObjectId| self.limbs(parent).count() > 1;
+        if object.shape != Shape::Bone || !object.parent.is_some_and(starts) {
+            return false;
+        }
+        let long = |o: &Object| o.planted.unwrap_or(o.position.at(0.0)).length();
+        // Both go on, or it is a neck.
+        let upper = self.limbs(object.id).next();
+        let lower = upper.and_then(|upper| self.limbs(upper.id).next());
+        upper
+            .zip(lower)
+            .is_some_and(|(u, l)| long(u) < 0.7 * long(l))
+    }
+
+    /// Whether this is the body of a model that hangs from other bones, which
+    /// only say where all of it is.
+    fn is_body(&self, object: &Object) -> bool {
+        let limbs = |id| self.limbs(id).count();
+        let mut above = self
+            .chain(object.parent)
+            .take_while(|o| o.shape == Shape::Bone);
+        object.shape == Shape::Bone && limbs(object.id) > 1 && above.all(|o| limbs(o.id) == 1)
+    }
+
+    /// Whether this is a hand or a foot, with fingers or toes.
+    fn is_end(&self, end: &Object) -> bool {
+        let limb = self.limb_of(end);
+        let limb = limb.is_some_and(|limb| limb.iter().all(|part| self.is_limb(part)));
+        let long = |o: &Object| o.planted.unwrap_or(o.position.at(0.0)).length();
+        // Arms start at a chest, and are longer than the back is from joint to
+        // joint. Fingers are shorter than what a hand is on.
+        let shorter = |part: &Object| {
+            let chain = self.chain(Some(part.id)).take_while(|o| o.id != end.id);
+            chain.map(long).sum::<f32>() < long(end)
+        };
+        let parts = self.group(end.id);
+        let mut parts = self.objects.iter().filter(|o| parts.contains(&o.id));
+        limb && (self.limbs(end.id).count() > 1 || end.sticks_out(0.0)) && parts.all(shorter)
+    }
+
+    /// The body, when `back` is the first of several bones between that and where
+    /// the arms start.
+    fn hips_of(&self, back: &Object) -> Option<ObjectId> {
+        let hips = self.object(back.parent?)?;
+        let body = hips.parent.is_none() || self.is_body(hips);
+        if back.shape != Shape::Bone || !body || self.limbs(hips.id).count() < 2 {
+            return None;
+        }
+        let mut next = back;
+        loop {
+            let mut limbs = self.limbs(next.id);
+            let only = limbs.next()?;
+            if limbs.next().is_some() {
+                return (next.id != back.id).then_some(hips.id);
+            }
+            next = only;
+        }
+    }
+
+    /// What [`Edit::Reach`] pulls when it is told to pull `id`. The toes of a model take the foot along, its
+    /// fingers the hand, and the bottom of its back the hips. The rest of the back
+    /// bends.
+    pub fn pulled(&self, id: ObjectId) -> ObjectId {
+        if let Some(hips) = self.object(id).and_then(|back| self.hips_of(back)) {
+            return hips;
+        }
+        let part = self.object(id).filter(|o| o.shape == Shape::Bone);
+        let mut above = self.chain(part.and_then(Object::parent));
+        above.find(|end| self.is_end(end)).map_or(id, Object::id)
     }
 
     fn reach(&mut self, id: ObjectId, from: Vec3, to: Vec3, frame: u32) -> Result<(), EditError> {
@@ -1416,11 +1683,15 @@ impl Document {
         check_place(from)?;
         check_place(to)?;
         self.find(id)?;
+        let id = self.pulled(id);
+        let body = self
+            .object(id)
+            .is_some_and(|o| o.parent.is_none() || self.is_body(o));
         let up = self.chain(Some(id)).skip(1).take(2);
         // What is planted, or holds on to it, doesn't turn with what it carries.
         let free = |o: &&Object| !o.is_planted() && self.held_by(o.id).is_none();
         let limb: Vec<ObjectId> = up
-            .take_while(|o| self.is_limb(o) && free(o))
+            .take_while(|o| !body && self.is_limb(o) && free(o))
             .map(|o| o.id)
             .collect();
         let at = frame as f32;
@@ -1457,9 +1728,12 @@ impl Document {
                 } else {
                     (from, to)
                 };
-                let forward = second.cube.rotation * Vec3::Z;
                 let joints = [first.joint, second.joint, end];
-                let [a, b] = reach::bend(joints, to, reach::way(joints, forward));
+                let part_way = self
+                    .object(lower)
+                    .map(|o| o.way(joints, second.cube.rotation));
+                let way = part_way.ok_or(EditError::NoObject)?;
+                let [a, b] = reach::bend(joints, to, way);
                 let mut turns = vec![
                     (upper, a * first.cube.rotation),
                     (lower, b * second.cube.rotation),
@@ -1470,16 +1744,17 @@ impl Document {
             [upper] => {
                 let first = place(upper)?;
                 let joints = [first.joint, part.joint, from];
-                let way = reach::way(joints, part.cube.rotation * Vec3::Z);
+                let way = self.object(id).map(|o| o.way(joints, part.cube.rotation));
+                let way = way.ok_or(EditError::NoObject)?;
                 let [a, b] = reach::bend(joints, to, way);
                 vec![
                     (upper, a * first.cube.rotation),
                     (id, b * part.cube.rotation),
                 ]
             }
-            _ if self.object(id).is_some_and(|o| o.parent.is_none()) => {
+            _ if body => {
                 let track = self.find_track(id, Property::Position, frame)?;
-                let position = track.at(at) + to - from;
+                let position = track.at(at) + part.base.inverse() * (to - from);
                 check_place(position)?;
                 track.set(frame, position);
                 return Ok(());

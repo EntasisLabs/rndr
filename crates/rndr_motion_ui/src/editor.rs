@@ -8,7 +8,7 @@ use rndr_core::{Color, NopWake, Wake};
 use rndr_kit::{PointerButton, PointerEvent, PointerKind};
 use rndr_motion::glam::Vec3;
 use rndr_motion::{
-    CameraPart, Document, Edit, EditError, Face, Gizmo, Grab, Ink, Light, Object, ObjectId,
+    CameraPart, Document, Edit, EditError, Face, Gizmo, Grab, Ink, Light, Model, Object, ObjectId,
     OrbitCamera, Placed, Project, Property, Rub, Scene3d, Shape, SharedScene, Tool, Track,
     TrackEdit, View,
 };
@@ -142,6 +142,8 @@ pub enum Act {
     Add(Shape),
     /// Add a figure to pose.
     AddFigure,
+    /// Ask for a model to add.
+    Import,
     /// Attach the selected object to the next one that is picked.
     Attach,
     /// Attach the selected object to nothing.
@@ -282,6 +284,8 @@ pub struct Editor {
     /// Text in a field that hasn't been accepted.
     pub(crate) draft: Option<(Field, String)>,
     pub(crate) status: String,
+    /// A window to choose a model in is wanted.
+    pub(crate) choosing: bool,
     pub(crate) export: Option<Export>,
     /// The export's progress as last shown.
     percent: u32,
@@ -326,6 +330,7 @@ impl Editor {
             drag: None,
             draft: None,
             status: String::new(),
+            choosing: false,
             export: None,
             percent: 0,
             wake: Arc::new(NopWake),
@@ -386,6 +391,25 @@ impl Editor {
     /// Where the selected object is now.
     pub(crate) fn placed(&self) -> Option<Placed> {
         self.document().placed(self.object()?.id(), self.frame)
+    }
+
+    /// The scene's objects with how deep each is. The bones of a model only show
+    /// while one of them is selected, as there can be a great many.
+    pub(crate) fn listed(&self) -> Vec<(&Object, usize)> {
+        let document = self.document();
+        let top = |object: &Object| {
+            let mut top = object.id();
+            while let Some(parent) = document.object(top).and_then(Object::parent) {
+                top = parent;
+            }
+            top
+        };
+        let open = self.object().map(top);
+        let mut all = document.tree();
+        all.retain(|(object, depth)| {
+            *depth == 0 || object.shape != Shape::Bone || Some(top(object)) == open
+        });
+        all
     }
 
     /// The name of what the selected object is attached to.
@@ -589,8 +613,15 @@ impl Editor {
     /// Do one thing.
     pub fn act(&mut self, act: Act) {
         let typing = matches!(act, Act::Type(..) | Act::Submit(..));
-        let hovering = matches!(&act, Act::Viewport(e) | Act::Timeline(e) | Act::Aim(e) | Act::Swatch(e) if e.kind == PointerKind::Hover);
-        if !typing && !hovering {
+        // The rest of a click or drag belongs to its press, and leaves what that
+        // said.
+        let pointer = match &act {
+            Act::Viewport(e) | Act::Timeline(e) | Act::Aim(e) | Act::Swatch(e) => Some(e.kind),
+            _ => None,
+        };
+        let is_hover = pointer == Some(PointerKind::Hover);
+        let same = pointer.is_some_and(|kind| kind != PointerKind::Press);
+        if !typing && !same {
             self.status.clear();
             // Clicking away from a field accepts it, as Enter does.
             if let Some((field, text)) = self.draft.take() {
@@ -602,11 +633,11 @@ impl Editor {
             }
         }
         // Turning the view or scrubbing to find the other object is fine.
-        if !hovering && !matches!(act, Act::Viewport(_) | Act::Timeline(_) | Act::Select(_)) {
+        if !is_hover && !matches!(act, Act::Viewport(_) | Act::Timeline(_) | Act::Select(_)) {
             self.attaching = false;
         }
         // A shortcut can arrive in the middle of a drag.
-        if !hovering
+        if !is_hover
             && !matches!(
                 act,
                 Act::Viewport(_) | Act::Timeline(_) | Act::Aim(_) | Act::Cancel | Act::Undo
@@ -617,6 +648,11 @@ impl Editor {
         match act {
             Act::Add(shape) => self.add(shape),
             Act::AddFigure => self.add_figure(),
+            Act::Import => {
+                self.pause();
+                self.choosing = true;
+                self.wake.wake();
+            }
             Act::Attach => {
                 self.pause();
                 self.attaching = self.object().is_some();
@@ -857,6 +893,41 @@ impl Editor {
         let parts = figure::parts(self.free_name("Figure"), self.free_side(), &colors);
         let added = self.project.add_group(parts);
         self.show_added(added);
+    }
+
+    /// Add the model in the `.glb` file at `path`. The status line says when that
+    /// can't be done.
+    pub fn import(&mut self, path: &Path) {
+        let name = path.file_stem().unwrap_or_default().to_string_lossy();
+        let name: String = name.chars().take(80).collect();
+        let read = std::fs::read(path).map_err(|e| e.to_string());
+        let model = match read.and_then(Model::read) {
+            Ok(model) => Arc::new(model),
+            Err(error) => {
+                self.status = format!("Can't import {name}: {error}");
+                return;
+            }
+        };
+        // To the right of everything, since a model can be as wide as it likes.
+        let cubes = self.scene().cubes;
+        let corners = cubes
+            .iter()
+            .filter(|c| c.shape != Shape::Plane)
+            .flat_map(|cube| {
+                let half = cube.model().transform_vector3(Vec3::ONE).abs() * 0.5;
+                [cube.position.x + half.x]
+            });
+        let right = corners.reduce(f32::max);
+        let at = right.map_or(0.0, |right| right + 0.3 + model.size().x * 0.5);
+        self.status = if model.has_pictures() {
+            String::new()
+        } else {
+            format!("{name} is missing pictures that are in other files")
+        };
+        let name = self.free_name(&name);
+        let added = self.project.add_model(model, name, Vec3::X * at);
+        self.show_added(added);
+        self.show();
     }
 
     fn show_added(&mut self, added: Result<ObjectId, EditError>) {
@@ -1228,6 +1299,9 @@ impl Editor {
             let hit = self.scene().pick(view.share(event.at), view.aspect());
             let object = hit.and_then(|h| self.document().objects().get(h.cube));
             if let (Some(hit), Some(object)) = (hit, object) {
+                if object.shape == Shape::Bone {
+                    return self.report(Err(EditError::NoFace));
+                }
                 let id = object.id();
                 let start = object.pen(hit.face, hit.uv, None);
                 self.select(Some(Pick::Object(id)));
@@ -1256,6 +1330,8 @@ impl Editor {
             if self.whole().any(|o| o.id() == id) && !others.any(|o| o.parent() == Some(id)) {
                 return;
             }
+            // What moves is what the timeline should show.
+            let id = self.document().pulled(id);
             self.select(Some(Pick::Object(id)));
             self.pause();
             self.project.begin();
@@ -1477,6 +1553,7 @@ pub(crate) fn shape_name(shape: Shape) -> &'static str {
         Shape::Sphere => "Sphere",
         Shape::Cylinder => "Cylinder",
         Shape::Plane => "Plane",
+        Shape::Bone => "Bone",
     }
 }
 

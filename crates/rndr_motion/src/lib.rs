@@ -11,6 +11,11 @@
 //! joint that it turns about. Enough of them make a figure, and
 //! [`Edit::Reach`] poses it by pulling on a part. A foot can be planted, and
 //! then its leg bends to reach it on every frame.
+//!
+//! A [`Model`] is read from a glTF file. [`Project::add_model`] makes each of its
+//! bones an object, so it is posed and animated as a figure is, and its skin
+//! bends with them.
+//!
 //! [`Document::scene`] gives the scene at any frame. [`Gizmo`] is the maths of
 //! moving, turning and scaling with a pointer. None of it needs a GPU.
 //!
@@ -33,10 +38,16 @@
 mod document;
 mod gizmo;
 mod history;
+mod model;
+#[cfg(test)]
+#[path = "../tests/person/mod.rs"]
+mod person;
 mod reach;
 mod scene;
 #[cfg(feature = "viewport")]
 mod shadow;
+#[cfg(feature = "viewport")]
+mod skin;
 mod track;
 #[cfg(feature = "viewport")]
 mod viewport;
@@ -48,7 +59,8 @@ pub use document::{
 pub use gizmo::{Gizmo, Grab, Tool, View};
 pub use glam;
 pub use history::Project;
-pub use scene::{Cube, Face, FaceCanvas, Floor, Hit, Light, OrbitCamera, Scene3d, Shape};
+pub use model::Model;
+pub use scene::{Cube, Face, FaceCanvas, Floor, Hit, Light, OrbitCamera, Scene3d, Shape, Skin};
 pub use track::{Ease, Key, Track, TrackEdit};
 #[cfg(feature = "viewport")]
 pub use viewport::{SharedScene, Viewport};

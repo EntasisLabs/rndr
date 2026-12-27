@@ -3,12 +3,15 @@
 use std::sync::Arc;
 
 use rndr_core::{App, Color, EffectSlot, Layout, Rect, Size, Viewport as WindowArea};
-use rndr_motion::glam::{EulerRot, Quat, Vec3};
+use rndr_motion::glam::{self, EulerRot, Quat, Vec3};
 use rndr_motion::{
-    Cube, Face, FaceCanvas, Floor, Hit, Light, Scene3d, Shape, SharedScene, Viewport,
+    Cube, Edit, Face, FaceCanvas, Floor, Hit, Light, Model, OrbitCamera, Project, Scene3d, Shape,
+    SharedScene, Viewport,
 };
 use rndr_paint::{Canvas, FillRule, Path};
 use rndr_render::{Exporter, GpuEffects, RgbaImage};
+
+mod person;
 
 const SIZE: u32 = 128;
 const RED: Color = Color::rgb(1.0, 0.0, 0.0);
@@ -496,4 +499,81 @@ fn every_shape_casts_its_own_shadow_on_a_plane() {
             }
         }
     }
+}
+
+/// A red person on a floor, bent by bones.
+#[test]
+fn a_models_skin_shows_where_its_bones_take_it() {
+    let mut stage = Stage::new();
+    let mut project = Project::default();
+    let model = Arc::new(Model::read(person::glb()).unwrap());
+    project.add_model(model, "Ann", Vec3::ZERO).unwrap();
+    let mut objects = project.document().objects().iter();
+    let hand = objects.find(|o| o.name == "LeftHand").unwrap().id();
+    let camera = OrbitCamera {
+        target: Vec3::Y,
+        yaw: 0.0,
+        pitch: 0.05,
+        ..OrbitCamera::default()
+    };
+    let mut show = |project: &Project, light: Option<Light>| {
+        let scene = project.document().scene(0.0, camera);
+        let mut shown = stage.scene.lock().unwrap();
+        let light = light.unwrap_or(shown.light);
+        *shown = Scene3d {
+            light,
+            floor: Floor::None,
+            ..scene
+        };
+        drop(shown);
+        stage.draw()
+    };
+    let at = |place: Vec3| {
+        let at = camera.view_projection(1.0).project_point3(place);
+        [0.5 + at.x / 2.0, 0.5 - at.y / 2.0].map(|v| (v * SIZE as f32) as u32)
+    };
+    let red = |image: &RgbaImage, [x, y]: [u32; 2]| image.rgba[((y * SIZE + x) * 4) as usize];
+    let placed = |project: &Project| project.document().placed(hand, 0.0).unwrap().cube;
+    let before = at(placed(&project).position);
+    let image = show(&project, None);
+    assert!(red(&image, before) > 200);
+
+    let from = placed(&project).position;
+    let to = from + Vec3::new(-0.35, 0.35, 0.0);
+    let (id, frame) = (hand, 0);
+    project
+        .edit(Edit::Reach {
+            id,
+            from,
+            to,
+            frame,
+        })
+        .unwrap();
+    let after = at(placed(&project).position);
+    let image = show(&project, None);
+    assert!(red(&image, after) > 200);
+    assert!(red(&image, before) < 60);
+
+    // A hand in the way of the light shades the chest.
+    let light = Light {
+        toward: Vec3::new(0.7, 0.0, 0.7),
+        intensity: 1.0,
+        ambient: 0.05,
+        ..Light::default()
+    };
+    let chest = Vec3::new(0.0, 1.35, 0.1);
+    let lit = red(&show(&project, Some(light)), at(chest));
+    let from = placed(&project).position;
+    let to = chest + light.toward * 0.35;
+    project
+        .edit(Edit::Reach {
+            id,
+            from,
+            to,
+            frame,
+        })
+        .unwrap();
+    assert!(placed(&project).position.distance(to) < 0.01);
+    let shaded = red(&show(&project, Some(light)), at(chest));
+    assert!(lit > 180 && shaded < 90, "{lit} {shaded}");
 }

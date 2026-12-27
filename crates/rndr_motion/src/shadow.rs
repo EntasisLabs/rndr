@@ -41,12 +41,20 @@ impl Scene3d {
         .transpose();
         let mut low = Vec3::INFINITY;
         let mut high = Vec3::NEG_INFINITY;
-        for cube in &self.cubes {
+        for cube in self.cubes.iter().filter(|c| c.shape != Shape::Bone) {
             let model = to_light * cube.model();
             for corner in 0..8 {
                 let side = |bit: u32| if corner >> bit & 1 == 1 { 0.5 } else { -0.5 };
                 let thick = f32::from(u8::from(cube.shape != Shape::Plane));
                 let at = model.transform_point3(Vec3::new(side(0), side(1) * thick, side(2)));
+                low = low.min(at);
+                high = high.max(at);
+            }
+        }
+        for skin in &self.skins {
+            let boxes = skin.boxes(&self.cubes).unwrap_or_default();
+            for at in skin.model.corners(&boxes) {
+                let at = to_light.transform_point3(at);
                 low = low.min(at);
                 high = high.max(at);
             }

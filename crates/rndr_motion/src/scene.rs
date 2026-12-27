@@ -9,6 +9,7 @@ use rndr_paint::Scene;
 use serde::{Deserialize, Serialize};
 
 use crate::document::color;
+use crate::model::Model;
 
 /// Straight up or down has no yaw, so the camera stops just short of it.
 const PITCH_LIMIT: f32 = 1.55;
@@ -27,8 +28,29 @@ pub struct Scene3d {
     pub light: Light,
     /// Every shape, in no particular order.
     pub cubes: Vec<Cube>,
+    /// Every model. Bones among the shapes bend it.
+    pub skins: Vec<Skin>,
     /// What the shapes stand on and cast shadows on.
     pub floor: Floor,
+}
+
+/// A model in a scene.
+#[derive(Clone, Debug)]
+pub struct Skin {
+    /// What it looks like.
+    pub model: Arc<Model>,
+    /// The index in [`Scene3d::cubes`] of each of its bones. One that is
+    /// missing leaves the model out.
+    pub bones: Vec<usize>,
+}
+
+impl Skin {
+    /// Where the boxes of its bones are.
+    pub(crate) fn boxes(&self, cubes: &[Cube]) -> Option<Vec<Mat4>> {
+        let boxes = self.bones.iter().map(|at| cubes.get(*at).map(Cube::model));
+        let boxes: Vec<Mat4> = boxes.collect::<Option<_>>()?;
+        (boxes.len() == self.model.bones.len()).then_some(boxes)
+    }
 }
 
 /// The floor at `y = 0`. It is mostly clear and fades out far away.
@@ -50,6 +72,16 @@ impl Scene3d {
     /// its bottom right. `aspect` is its width over its height.
     pub fn pick(&self, point: [f32; 2], aspect: f32) -> Option<Hit> {
         let (origin, direction) = self.camera.ray(point, aspect);
+        let skins = self.skins.iter().filter_map(|skin| {
+            let boxes = skin.boxes(&self.cubes)?;
+            let (bone, distance) = skin.model.hit(&boxes, origin, direction)?;
+            Some(Hit {
+                cube: skin.bones[bone],
+                face: Face::Front,
+                uv: [0.5; 2],
+                distance,
+            })
+        });
         self.cubes
             .iter()
             .enumerate()
@@ -62,6 +94,7 @@ impl Scene3d {
                     distance,
                 })
             })
+            .chain(skins)
             .min_by(|a, b| a.distance.total_cmp(&b.distance))
     }
 }
@@ -69,9 +102,10 @@ impl Scene3d {
 /// Where a ray met a shape.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Hit {
-    /// Index in [`Scene3d::cubes`].
+    /// Index in [`Scene3d::cubes`]. On a model, it is the bone that moves the
+    /// place most.
     pub cube: usize,
-    /// The face it met.
+    /// The face it met. A model has none, and says [`Face::Front`].
     pub face: Face,
     /// Place on the face, `[0, 0]` at its canvas's top left and `[1, 1]` at
     /// its bottom right.
@@ -254,10 +288,13 @@ pub enum Shape {
     /// Flat at `y = 0`, with no thickness. [`Face::Top`] is all of it, and
     /// shows through from below.
     Plane,
+    /// The box around what a bone of a model moves. It doesn't show, and has no
+    /// faces.
+    Bone,
 }
 
 impl Shape {
-    /// Every shape.
+    /// Every shape that shows by itself.
     pub const ALL: [Self; 4] = [Self::Cube, Self::Sphere, Self::Cylinder, Self::Plane];
 
     /// Whether `face` goes all the way round, so its left and right edges meet.
@@ -312,6 +349,7 @@ impl Cube {
         let start = inverse.transform_point3(origin);
         let step = inverse.transform_vector3(direction);
         let (face, distance) = match self.shape {
+            Shape::Bone => return None,
             Shape::Cube => box_hit(start, step)?,
             Shape::Sphere => (Face::Front, round_hit(start, step)?),
             Shape::Cylinder => {
@@ -622,6 +660,7 @@ mod tests {
             Shape::Sphere => at.length() <= half,
             Shape::Cylinder => at.y.abs() <= half && at.x.hypot(at.z) <= half,
             Shape::Plane => boxed && at.y.abs() <= grown.max(0.0),
+            Shape::Bone => false,
         }
     }
 

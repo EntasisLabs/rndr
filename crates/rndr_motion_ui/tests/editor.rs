@@ -1,9 +1,12 @@
 //! The editor, driven as a person would without a window.
 
 use rndr_kit::Harness;
-use rndr_motion::glam::Vec3;
+use rndr_motion::glam::{self, Vec3};
 use rndr_motion::{CameraPart, Ease, Face, Gizmo, Object, Placed, Property, Shape, Tool, View};
 use rndr_motion_ui::Editor;
+
+#[path = "../../rndr_motion/tests/person/mod.rs"]
+mod person;
 
 type Ui = Harness<Editor>;
 
@@ -199,9 +202,10 @@ fn typing_is_not_a_shortcut_and_bad_numbers_change_nothing() {
     let scale = "middle/inspector/property/Scale/axes/axis/Y/value";
     fill(&mut ui, scale, "no");
     assert_eq!(object(&mut ui, 0).name, "desk");
-    ui.run("expect toolbar/status not a number").unwrap();
+    ui.run("expect toolbar/message/status not a number")
+        .unwrap();
     fill(&mut ui, scale, "-2");
-    ui.run("expect toolbar/status above 0").unwrap();
+    ui.run("expect toolbar/message/status above 0").unwrap();
     ui.type_text(scale, "7").unwrap();
     ui.key("escape").unwrap();
     ui.run(&format!("expect {scale} value=\"1\"")).unwrap();
@@ -249,7 +253,8 @@ fn the_pen_has_a_colour_and_a_width_and_the_eraser_takes_strokes() {
     ui.key("]").unwrap();
     fill(&mut ui, &pen("color/value"), "#112233");
     fill(&mut ui, &pen("size/value"), "500");
-    ui.run("expect toolbar/status from 1 to 200").unwrap();
+    ui.run("expect toolbar/message/status from 1 to 200")
+        .unwrap();
     ui.key("escape").unwrap();
     ui.drag("middle/viewport", &across(15.0)).unwrap();
     let inks = object(&mut ui, 0).drawings[&Face::Top].inks().to_vec();
@@ -416,6 +421,58 @@ fn planted_feet_stay_while_the_hips_move() {
 }
 
 #[test]
+fn a_model_is_imported_and_posed() {
+    let folder = std::env::temp_dir().join(format!("rndr-motion-model-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("Ann.glb");
+    std::fs::write(&path, person::glb()).unwrap();
+    let mut editor = Editor::default();
+    editor.import(&folder.join("nobody.glb"));
+    assert_eq!(editor.document().objects().len(), 1);
+    editor.import(&path);
+    std::fs::remove_dir_all(&folder).unwrap();
+    let mut ui = open(editor);
+    // Clear of the cube that was there.
+    let objects = ui.screen().document().objects().to_vec();
+    assert_eq!(objects.len(), 24);
+    assert!(objects[1].position.at(0.0).x > 1.3);
+    ui.run("expect middle/inspector/name/value Ann").unwrap();
+    ui.run("gone middle/inspector/color").unwrap();
+
+    let find = |name: &str| objects.iter().position(|o| o.name == name).unwrap();
+    let [arm, elbow, hand] = ["LeftArm", "LeftForeArm", "LeftHand"].map(find);
+    let before = [arm, elbow, hand].map(|i| placed(&mut ui, i).joint);
+    ui.key("f").unwrap();
+    ui.key("p").unwrap();
+    let at = view(&mut ui)
+        .project(placed(&mut ui, hand).cube.position)
+        .unwrap();
+    drag(&mut ui, at, [-40.0, -30.0]);
+    let after = [arm, elbow, hand].map(|i| placed(&mut ui, i).joint);
+    assert!(after[2].distance(before[2]) > 0.1, "the hand follows");
+    assert!(after[0].distance(before[0]) < 1e-4, "the shoulder doesn't");
+    let long = |[a, b, c]: [Vec3; 3]| [a.distance(b), b.distance(c)];
+    for (now, was) in long(after).into_iter().zip(long(before)) {
+        assert!((now - was).abs() < 1e-4);
+    }
+
+    // Nothing to draw on, and its bones are put away with something else picked.
+    ui.key("d").unwrap();
+    let at = view(&mut ui)
+        .project(placed(&mut ui, find("Head")).cube.position)
+        .unwrap();
+    drag(&mut ui, at, [5.0, 5.0]);
+    ui.run("expect toolbar/message/status can't be drawn on")
+        .unwrap();
+    let bone = format!("middle/scene/list/{}/name", hand + 1);
+    ui.run(&format!("expect {bone} LeftHand")).unwrap();
+    ui.press("middle/scene/list/1/name").unwrap();
+    ui.run("wait 1000").unwrap();
+    ui.run(&format!("gone {bone}")).unwrap();
+    ui.run("expect middle/scene/list/2/name Ann").unwrap();
+}
+
+#[test]
 fn an_object_is_attached_to_the_next_one_picked() {
     let mut ui = editor();
     ui.press("toolbar/add/shape/Cube").unwrap();
@@ -435,7 +492,7 @@ fn an_object_is_attached_to_the_next_one_picked() {
     drag(&mut ui, [20.0, 20.0], [40.0, 0.0]);
     ui.drag("middle/viewport", &[[5.0, 5.0]]).unwrap();
     ui.press("middle/scene/list/2/name").unwrap();
-    ui.run("expect toolbar/status to itself").unwrap();
+    ui.run("expect toolbar/message/status to itself").unwrap();
     assert_eq!(ui.screen().document(), &start);
     ui.press(&head("attach")).unwrap();
     let on_first = view(&mut ui).project(first).unwrap();
@@ -516,7 +573,7 @@ fn the_light_is_aimed_and_set_like_anything_else() {
     assert!((set.angles()[0] - was).abs() < 0.1, "overhead keeps it");
     assert_eq!((set.softness, set.color.r), (0.2, 1.0));
     fill(&mut ui, &value("Strength"), "-1");
-    ui.run("expect toolbar/status Strength").unwrap();
+    ui.run("expect toolbar/message/status Strength").unwrap();
     assert_eq!(light(&mut ui), set);
     ui.key("delete").unwrap();
     assert_eq!(ui.screen().document().objects().len(), 1);
@@ -546,17 +603,18 @@ fn the_length_frame_rate_and_size_can_be_set() {
     ui.run("expect transport/time Frame 60 of 60").unwrap();
     assert!(object(&mut ui, 0).position.key(90).is_some(), "kept");
     fill(&mut ui, &value("Length (seconds)"), "0");
-    ui.run("expect toolbar/status The length").unwrap();
+    ui.run("expect toolbar/message/status The length").unwrap();
     ui.key("escape").unwrap();
     fill(&mut ui, &value("Frames a second"), "29.97");
-    ui.run("expect toolbar/status whole number").unwrap();
+    ui.run("expect toolbar/message/status whole number")
+        .unwrap();
     ui.key("escape").unwrap();
 
     ui.press("middle/inspector/video/sizes/1/size/Portrait")
         .unwrap();
     assert_eq!(ui.screen().document().size(), [1080, 1920]);
     fill(&mut ui, &value("Width"), "1081");
-    ui.run("expect toolbar/status even").unwrap();
+    ui.run("expect toolbar/message/status even").unwrap();
     assert_eq!(ui.screen().document().size(), [1080, 1920]);
     assert_eq!(ui.screen().document().fps(), 30);
 }
@@ -567,13 +625,16 @@ fn export_writes_beside_the_scene_and_can_be_cancelled() {
     std::fs::create_dir_all(&folder).unwrap();
     let mut ui = open(Editor::open(&folder.join("logo.motion.json")).unwrap());
     ui.press("toolbar/export").unwrap();
-    ui.run("expect toolbar/export Cancel export\nexpect toolbar/status Exporting")
+    ui.run("expect toolbar/export Cancel export\nexpect toolbar/message/status Exporting")
         .unwrap();
     // The editor is still usable meanwhile.
     ui.press("toolbar/add/shape/Cube").unwrap();
     ui.press("toolbar/export").unwrap();
     let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
-    while ui.run("expect toolbar/status Export cancelled").is_err() {
+    while ui
+        .run("expect toolbar/message/status Export cancelled")
+        .is_err()
+    {
         assert!(std::time::Instant::now() < end, "{}", ui.tree());
         std::thread::sleep(std::time::Duration::from_millis(5));
         ui.frame();

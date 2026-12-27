@@ -10,6 +10,7 @@ use rndr_render::{wgpu, EffectContext, GpuEffect, ScenePainter};
 
 use crate::scene::{Cube, Face, Floor, Scene3d, Shape};
 use crate::shadow::ShadowView;
+use crate::skin::Skins;
 
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// Four columns, a normal with a [`Part`], and a colour.
@@ -71,6 +72,7 @@ impl Part {
                 (Face::Bottom, Self::Bottom),
             ],
             Shape::Plane => &[(Face::Top, Self::Sheet)],
+            Shape::Bone => &[],
         }
     }
 
@@ -126,6 +128,7 @@ struct Gpu {
     shadow_sampler: wgpu::Sampler,
     shadow_frame: wgpu::BindGroup,
     shadow_map: ShadowMap,
+    skins: Skins,
     /// Stands in on a face with no canvas.
     blank: wgpu::TextureView,
     picture: Option<Picture>,
@@ -135,6 +138,7 @@ struct Gpu {
 struct ShadowMap {
     size: u32,
     view: wgpu::TextureView,
+    skin_frame: wgpu::BindGroup,
     face_frame: wgpu::BindGroup,
     grid_frame: wgpu::BindGroup,
 }
@@ -229,6 +233,7 @@ impl GpuEffect for Viewport {
             gpu.shadow_map = gpu.shadow_map(shadow.resolution);
         }
         gpu.write_uniforms(cx, &scene, size, shadow);
+        gpu.skins.load(cx, &scene);
         gpu.draw_scene(cx, &scene, &self.canvases, shadow.is_some());
         gpu.place(cx);
     }
@@ -261,7 +266,7 @@ impl Gpu {
                 3 => Float32x4, 4 => Float32x4, 5 => Float32x4
             ],
         };
-        let shadow = shadow_pipeline(device, &shader, instances.clone());
+        let shadow = shadow_pipeline(device, &shader, "shadow_vs", &[Some(instances.clone())]);
         let shadow_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("motion-shadow"),
             mag_filter: wgpu::FilterMode::Linear,
@@ -311,7 +316,9 @@ impl Gpu {
             }],
         });
         // Until something casts a shadow, any size will do.
-        let shadow_map = shadow_map(device, 1, [&faces, &grid], &frame_uniform, &shadow_sampler);
+        let skins = Skins::new(device, &shader, (format, samples), &frame_uniform);
+        let shaded = [&faces, &grid, &skins.faces];
+        let shadow_map = shadow_map(device, 1, shaded, &frame_uniform, &shadow_sampler);
         let sampler = |anisotropy_clamp| {
             device.create_sampler(&wgpu::SamplerDescriptor {
                 label: Some("motion-viewport"),
@@ -332,6 +339,7 @@ impl Gpu {
             shadow_sampler,
             shadow,
             shadow_map,
+            skins,
             faces,
             grid,
             place,
@@ -356,7 +364,7 @@ impl Gpu {
         shadow_map(
             &self.device,
             size,
-            [&self.faces, &self.grid],
+            [&self.faces, &self.grid, &self.skins.faces],
             &self.frame_uniform,
             &self.shadow_sampler,
         )
@@ -487,6 +495,7 @@ impl Gpu {
             for (at, (vertices, _)) in (0u32..).zip(&parts) {
                 pass.draw(0..*vertices, at..at + 1);
             }
+            self.skins.draw_shadows(&mut pass);
         }
         let (view, resolve_target) = match &picture.multisampled {
             Some(view) => (view, Some(&picture.resolved)),
@@ -524,6 +533,7 @@ impl Gpu {
                 pass.draw(0..*vertices, at..at + 1);
             }
         }
+        self.skins.draw(&mut pass, &self.shadow_map.skin_frame);
         if scene.floor != Floor::None {
             pass.set_pipeline(&self.grid);
             pass.set_bind_group(0, &self.shadow_map.grid_frame, &[]);
@@ -561,7 +571,7 @@ impl Gpu {
 }
 
 /// `depth` is whether to write the depth buffer. `None` has none.
-fn pipeline(
+pub(crate) fn pipeline(
     device: &wgpu::Device,
     module: &wgpu::ShaderModule,
     [vertex, fragment]: [&str; 2],
@@ -609,7 +619,7 @@ fn pipeline(
 fn shadow_map(
     device: &wgpu::Device,
     size: u32,
-    [faces, grid]: [&wgpu::RenderPipeline; 2],
+    [faces, grid, skins]: [&wgpu::RenderPipeline; 3],
     frame: &wgpu::Buffer,
     sampler: &wgpu::Sampler,
 ) -> ShadowMap {
@@ -639,24 +649,26 @@ fn shadow_map(
         size,
         face_frame: bind(faces),
         grid_frame: bind(grid),
+        skin_frame: bind(skins),
         view,
     }
 }
 
 /// Depth alone, as the light sees it.
-fn shadow_pipeline(
+pub(crate) fn shadow_pipeline(
     device: &wgpu::Device,
     module: &wgpu::ShaderModule,
-    instances: wgpu::VertexBufferLayout<'_>,
+    vertex: &str,
+    buffers: &[Option<wgpu::VertexBufferLayout<'_>>],
 ) -> wgpu::RenderPipeline {
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("shadow_vs"),
+        label: Some(vertex),
         layout: None,
         vertex: wgpu::VertexState {
             module,
-            entry_point: Some("shadow_vs"),
+            entry_point: Some(vertex),
             compilation_options: Default::default(),
-            buffers: &[Some(instances)],
+            buffers,
         },
         fragment: None,
         primitive: Default::default(),
@@ -710,6 +722,6 @@ fn linear(color: Color) -> Vec4 {
     Vec4::new(decode(color.r), decode(color.g), decode(color.b), color.a)
 }
 
-fn bytes(values: &[f32]) -> Vec<u8> {
+pub(crate) fn bytes(values: &[f32]) -> Vec<u8> {
     values.iter().flat_map(|v| v.to_le_bytes()).collect()
 }

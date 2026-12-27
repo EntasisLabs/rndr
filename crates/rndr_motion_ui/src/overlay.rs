@@ -124,7 +124,7 @@ fn outline(cube: &Cube, view: View) -> Vec<[[f32; 2]; 2]> {
     let eye = model.inverse().transform_point3(view.camera.eye());
     let mut edges = Vec::new();
     let round = match cube.shape {
-        Shape::Cube => None,
+        Shape::Cube | Shape::Bone => None,
         // Where the view just touches the ball.
         Shape::Sphere => {
             let far = eye.length_squared();

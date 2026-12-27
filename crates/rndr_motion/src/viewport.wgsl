@@ -180,7 +180,6 @@ fn face_fs(in: FaceOut) -> @location(0) vec4<f32> {
         texel = vec4(to_linear(texel.rgb), texel.a);
     }
     let albedo = texel.rgb + in.color.rgb * (1.0 - texel.a);
-    let l = frame.light.xyz;
     let v = normalize(frame.eye.xyz - in.world);
     let round = in.color.w > 0.0;
     var n = in.normal;
@@ -189,14 +188,83 @@ fn face_fs(in: FaceOut) -> @location(0) vec4<f32> {
     } else if (in.color.w < 0.0 && dot(n, v) < 0.0) {
         n = -n;
     }
+    return vec4(shade(albedo, in.world, n, max(in.color.w, 0.0), in.near), 1.0);
+}
+
+// What light makes of a surface. See `sunlight` for `dip` and `near`.
+fn shade(albedo: vec3<f32>, world: vec3<f32>, n: vec3<f32>, dip: f32, near: f32) -> vec3<f32> {
+    let l = frame.light.xyz;
+    let v = normalize(frame.eye.xyz - world);
     let diffuse = max(dot(n, l), 0.0);
     // On a round surface the shine fades out where the light ends.
-    let lit = select(step(0.0, dot(n, l)), smoothstep(0.0, 0.2, dot(n, l)), round);
+    let lit = select(step(0.0, dot(n, l)), smoothstep(0.0, 0.2, dot(n, l)), dip > 0.0);
     let shine = pow(max(dot(n, normalize(l + v)), 0.0), 60.0) * 0.12 * lit;
     // The sky is a little brighter than the floor.
-    let direct = frame.light_color.rgb * sunlight(in.world, n, max(in.color.w, 0.0), in.near);
+    let direct = frame.light_color.rgb * sunlight(world, n, dip, near);
     let ambient = frame.light.w * (0.8 + 0.2 * n.y);
-    return vec4(albedo * (ambient + diffuse * direct) + shine * direct, 1.0);
+    return albedo * (ambient + diffuse * direct) + shine * direct;
+}
+
+// From each mesh to the world, for every bone that moves it.
+@group(1) @binding(0) var<storage, read> pose: array<mat4x4<f32>>;
+@group(2) @binding(0) var picture_map: texture_2d<f32>;
+@group(2) @binding(1) var picture_map_sampler: sampler;
+
+// `Vertex` in model.rs, and then the look of the piece.
+struct SkinIn {
+    @location(0) at: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) uv: vec2<f32>,
+    @location(3) tint: vec4<f32>,
+    @location(4) binds: vec4<u32>,
+    @location(5) shares: vec4<f32>,
+    @location(6) color: vec4<f32>,
+    // x: less of the picture than this is a hole. y: 1 when seen from behind.
+    // z: how far the triangles sink below the real surface, in the world.
+    @location(7) look: vec4<f32>,
+}
+struct SkinOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) world: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) uv: vec2<f32>,
+    @location(3) color: vec4<f32>,
+    @location(4) @interpolate(flat) look: vec4<f32>,
+}
+
+fn blend(binds: vec4<u32>, shares: vec4<f32>) -> mat4x4<f32> {
+    return pose[binds.x] * shares.x + pose[binds.y] * shares.y
+        + pose[binds.z] * shares.z + pose[binds.w] * shares.w;
+}
+
+@vertex
+fn skin_vs(in: SkinIn) -> SkinOut {
+    let m = blend(in.binds, in.shares);
+    let world = m * vec4(in.at, 1.0);
+    // Stays square to the surface when a bone is stretched.
+    let n = cross(m[1].xyz, m[2].xyz) * in.normal.x
+        + cross(m[2].xyz, m[0].xyz) * in.normal.y
+        + cross(m[0].xyz, m[1].xyz) * in.normal.z;
+    let longest = max(max(abs(n.x), abs(n.y)), max(abs(n.z), 1e-30));
+    return SkinOut(frame.view_projection * world, world.xyz, normalize(n / longest), in.uv, in.color * in.tint, in.look);
+}
+
+@vertex
+fn skin_shadow_vs(in: SkinIn) -> @builtin(position) vec4<f32> {
+    return frame.shadow_projection * (blend(in.binds, in.shares) * vec4(in.at, 1.0));
+}
+
+@fragment
+fn skin_fs(in: SkinOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    let texel = textureSample(picture_map, picture_map_sampler, in.uv) * in.color;
+    if (texel.a < in.look.x) {
+        discard;
+    }
+    var n = normalize(in.normal);
+    if (in.look.y > 0.5 && !front) {
+        n = -n;
+    }
+    return vec4(shade(texel.rgb, in.world, n, in.look.z, 0.0), 1.0);
 }
 
 struct GridOut {

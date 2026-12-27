@@ -95,6 +95,7 @@ impl Editor {
                     )
                 },
                 figure: Button("Figure", variant = Quiet, on_press = AddFigure),
+                import: Button("Import", variant = Quiet, on_press = Import),
             },
             tools: Row {
                 gap: style::TIGHT,
@@ -140,7 +141,12 @@ impl Editor {
                 variant = Quiet,
                 on_press = Export,
             ),
-            status: Text(self.status(), role = Caption),
+            // However long a message is, the bar stays as it is.
+            message: Row {
+                height: 34,
+                align: Center,
+                status: Text(self.status(), role = Caption),
+            },
         }
     }
 
@@ -181,7 +187,7 @@ impl Editor {
                 },
                 on_press = Select(Pick::Camera),
             ),
-            list: for (object, depth) in self.document().tree() {
+            list: for (object, depth) in self.listed() {
                 Row {
                     key: object.id().0,
                     // Parts are further in than what they are attached to.
@@ -245,6 +251,7 @@ impl Editor {
         let drawing = matches!(self.mode, Mode::Draw | Mode::Erase)
             && matches!(self.selected, None | Some(Pick::Object(_)));
         let object = self.object().is_some() && !drawing;
+        let bone = self.object().is_some_and(|o| o.shape == Shape::Bone);
         Column {
             width: 268,
             height: Fill,
@@ -269,7 +276,8 @@ impl Editor {
             name: if object {
                 self.field("Name", Field::Name)
             },
-            color: if object {
+            // A model has the colours it came with.
+            color: if object && !bone {
                 self.field("Color", Field::Color)
             },
             property: for channel in self.channels() {

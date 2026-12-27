@@ -26,6 +26,9 @@
 //! turns about its joint. **Figure** adds a person made that way, and **Pose**
 //! bends its limbs. A planted foot stays where it is while the rest moves.
 //!
+//! **Import** adds a model from a `.glb` file. Its bones are objects, so it is
+//! posed and animated as a figure is.
+//!
 //! Closing the window asks first when there are changes that aren't saved.
 #![deny(missing_docs)]
 
@@ -46,8 +49,8 @@ pub use editor::{Act, Channel, Editor, Field, LightNumber, Mode, Pick, VideoNumb
 use std::time::Duration;
 
 use rndr_core::{
-    frame_wake, App, CapturesKeys, Focus, Input, KeyEvent, LogicalKey, NamedKey, Schedule, Time,
-    World,
+    frame_wake, request_file_dialog, App, CapturesKeys, FileChosen, FileDialog, FileFilter, Focus,
+    Input, KeyEvent, LogicalKey, NamedKey, Schedule, Time, World,
 };
 use rndr_kit::Shell;
 use rndr_motion::{Tool, Viewport};
@@ -160,6 +163,23 @@ fn step(world: &mut World) {
         .filter(|_| !pressed.asking)
         .filter_map(|key| shortcut(key, pressed.typing, pressed.on_control))
         .collect();
+    let chosen = rndr_core::events::<FileChosen>(world).iter();
+    let chosen: Vec<_> = chosen.filter_map(|file| file.path.clone()).collect();
+    let choosing = rndr_kit::screen::<Editor>(world).is_some_and(|editor| editor.choosing);
+    if choosing {
+        let kind = FileFilter::new("glTF model", ["glb", "gltf"]);
+        let dialog = FileDialog::open().title("Import a model").filter(kind);
+        request_file_dialog(world, dialog);
+    }
+    if choosing || !chosen.is_empty() {
+        rndr_kit::update(world, |editor: &mut Editor| {
+            if std::mem::take(&mut editor.choosing) {
+                // The window opens it when the next frame starts.
+                editor.wake.wake();
+            }
+            chosen.iter().for_each(|path| editor.import(path));
+        });
+    }
     let busy = rndr_kit::screen::<Editor>(world)
         .is_some_and(|editor| editor.is_playing() || editor.has_export_news());
     if busy || !acts.is_empty() {
@@ -215,5 +235,55 @@ fn shortcut(key: &KeyEvent, typing: bool, on_control: bool) -> Option<Act> {
             _ => None,
         },
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    use rndr_core::{send, take_file_dialog, Wake};
+    use rndr_kit::Harness;
+
+    use super::*;
+
+    #[derive(Default)]
+    struct Woken(AtomicBool);
+
+    impl Wake for Woken {
+        fn wake(&self) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// The window sleeps when nothing asks for a frame, and opens a dialog at the
+    /// start of one.
+    #[test]
+    fn import_opens_its_dialog_without_waiting_for_the_pointer() {
+        let mut ui = Harness::build(Editor::default(), (1240.0, 780.0), |_| {});
+        install(ui.app());
+        let woken = Arc::new(Woken::default());
+        ui.app().set_wake(woken.clone());
+        ui.frame();
+        let editor = |ui: &mut Harness<Editor>, act| {
+            rndr_kit::update(ui.app().world_mut(), |e: &mut Editor| e.act(act));
+        };
+        woken.0.store(false, Ordering::Relaxed);
+        editor(&mut ui, Act::Import);
+        let mut dialog = None;
+        while dialog.is_none() && woken.0.swap(false, Ordering::Relaxed) {
+            dialog = take_file_dialog(ui.app().world_mut());
+            if dialog.is_none() {
+                ui.frame();
+            }
+        }
+        assert!(dialog.is_some());
+
+        let path = Some("nobody.glb".into());
+        send(ui.app().world_mut(), FileChosen { path });
+        ui.frame();
+        ui.run("expect toolbar/message/status Can't import nobody")
+            .unwrap();
     }
 }

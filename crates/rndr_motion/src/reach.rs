@@ -41,6 +41,21 @@ fn along([start, middle, end]: [Vec3; 3]) -> Vec3 {
         .unwrap_or(Vec3::Y)
 }
 
+/// The way a limb bends that has a side to bend to, `forward`. What it does
+/// counts more the further it is bent, since a leg that is almost straight can
+/// lean a little to any side.
+pub fn way_towards(limb: [Vec3; 3], forward: Vec3) -> Vec3 {
+    let (upper, lower) = (limb[1] - limb[0], limb[2] - limb[1]);
+    let bent = upper.angle_between(lower).to_degrees();
+    let share = ((bent - 5.0) / 15.0).clamp(0.0, 1.0);
+    let along = along(limb);
+    let Some(forward) = aside(forward, along) else {
+        return way(limb, forward);
+    };
+    let now = way(limb, forward).normalize_or(forward);
+    forward.lerp(now, share)
+}
+
 /// The way a limb bends. One that is straight bends towards `forward`.
 pub fn way(limb: [Vec3; 3], forward: Vec3) -> Vec3 {
     let upper = limb[1] - limb[0];
