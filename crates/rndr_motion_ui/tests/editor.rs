@@ -831,3 +831,36 @@ fn every_shape_can_be_added_picked_and_drawn_on() {
     let edge = |x: f32| (x / 800.0).floor();
     assert_ne!(edge(points[0][0]), edge(points[2][0]), "{points:?}");
 }
+
+#[test]
+fn an_animation_in_a_models_file_is_added_at_the_playhead() {
+    let folder = std::env::temp_dir().join(format!("rndr-motion-clip-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("Ann.glb");
+    std::fs::write(&path, person::glb()).unwrap();
+    let mut editor = Editor::default();
+    editor.import(&path);
+    std::fs::remove_dir_all(&folder).unwrap();
+    let mut ui = open(editor);
+    ui.run("expect toolbar/message/status Ann came with an animation")
+        .unwrap();
+    let clips = "middle/inspector/clips";
+    ui.run(&format!("expect {clips}/clip/0/name Wave · 1.0 s"))
+        .unwrap();
+    let start = ui.screen().document().clone();
+    let keys = |ui: &mut Ui| -> Vec<u32> {
+        let track = &ui.screen().document().objects()[1].position;
+        track.keys().iter().map(|key| key.frame).collect()
+    };
+    ui.key("right").unwrap();
+    ui.key("home").unwrap();
+    ui.press(&format!("{clips}/clip/0/add/once")).unwrap();
+    assert_eq!(keys(&mut ui), [0, 30]);
+    ui.press("toolbar/undo").unwrap();
+    assert_eq!(ui.screen().document(), &start);
+    ui.press(&format!("{clips}/clip/0/add/repeat")).unwrap();
+    assert_eq!(keys(&mut ui).last(), Some(&120));
+    // The list is for the whole of it.
+    ui.press("middle/scene/list/3/name").unwrap();
+    ui.run(&format!("gone {clips}")).unwrap();
+}

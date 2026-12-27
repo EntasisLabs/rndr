@@ -8,16 +8,19 @@ use rndr_core::Color;
 use rndr_paint::{Canvas, Cap, Join, Path, Scene, Stroke};
 use serde::{Deserialize, Serialize};
 
+use crate::clip::{thin, Clip};
 use crate::model::Model;
 use crate::reach;
 use crate::scene::{Cube, Face, FaceCanvas, Floor, Light, OrbitCamera, Scene3d, Shape, Skin};
-use crate::track::{Ease, Track, TrackEdit};
+use crate::track::{Ease, Key, Track, TrackEdit};
 
 /// Width and height of a face's drawing, in its own units. A face that goes all
 /// the way round a shape is wider, or pen strokes would come out stretched.
 pub const DRAWING_SIZE: f32 = 400.0;
 
 const VERSION: u32 = 1;
+/// How long it takes to get from a pose to the start of a clip.
+const BLEND: f32 = 0.2;
 const FARTHEST: f32 = 10_000.0;
 const SMALLEST: f32 = 0.001;
 const LONGEST: u32 = 100_000;
@@ -448,6 +451,25 @@ pub(crate) fn degrees_near(rotation: Quat, degrees: Vec3) -> Vec3 {
     }
 }
 
+/// How far one value is from another, where 1 is as far as nobody sees. `size` is
+/// that of the whole model.
+fn miss(property: Property, value: Vec3, other: Vec3, size: f32) -> f32 {
+    match property {
+        Property::Position => value.distance(other) / (size * 0.0005),
+        Property::Rotation => quat(value).angle_between(quat(other)) / 0.008,
+        Property::Scale => {
+            let least = other.abs().max(Vec3::splat(SMALLEST));
+            ((value - other).abs() / least).max_element() / 0.005
+        }
+    }
+}
+
+/// The part of a turn that is about the axis up.
+fn heading(turn: Quat) -> Quat {
+    let about = Vec2::new(turn.y, turn.w).try_normalize();
+    about.map_or(Quat::IDENTITY, |v| Quat::from_xyzw(0.0, v.x, 0.0, v.y))
+}
+
 /// One stroke of a pen.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Ink {
@@ -616,6 +638,20 @@ pub enum Edit {
         /// Where the middle of it goes on the floor.
         at: Vec3,
     },
+    /// Make keys of an animation that came with a model, for every bone it moves,
+    /// in place of those they have on the same frames. It starts on `frame`,
+    /// from where the model is and the way that faces, and the document gets
+    /// longer if it has to. Feet are let go of.
+    Perform {
+        /// Any bone of the model.
+        id: ObjectId,
+        /// Which of [`Document::clips`].
+        clip: usize,
+        /// The frame it starts on.
+        frame: u32,
+        /// Do it again and again, until the last frame.
+        repeat: bool,
+    },
     /// Take an object out, with everything attached to it. A model goes when its
     /// first bone does. The others can't be taken out alone.
     Remove(ObjectId),
@@ -761,6 +797,8 @@ pub enum EditError {
     Limb,
     /// It is one of the bones of a model, which can't do without.
     Bone,
+    /// There is no such animation.
+    NoClip,
     /// There is nothing to draw on.
     NoFace,
     /// There is no camera.
@@ -798,6 +836,7 @@ impl std::fmt::Display for EditError {
             Self::Bone => {
                 "A bone can't be deleted by itself. Delete the first one to delete them all"
             }
+            Self::NoClip => "That animation isn't in the character's file",
             Self::NoFace => "A character's skin can't be drawn on yet",
             Self::NoCamera => "There is no camera",
             Self::NoKey => "There is no key on that frame",
@@ -923,6 +962,13 @@ impl Document {
             let limb = self.limb_of(end);
             limb.is_some_and(|limb| limb.iter().any(|part| part.id == id))
         })
+    }
+
+    /// The animations that came with the model that `id` is a bone of.
+    pub fn clips(&self, id: ObjectId) -> &[Clip] {
+        let mut characters = self.characters.iter();
+        let character = characters.find(|c| c.bones.contains(&id));
+        character.map_or(&[], |c| c.model.clips())
     }
 
     /// Whether [`Edit::Plant`] can plant it, or it already is.
@@ -1109,6 +1155,12 @@ impl Document {
                 }
             }
             Edit::AddModel { model, name, at } => self.add_model(&model, name, at)?,
+            Edit::Perform {
+                id,
+                clip,
+                frame,
+                repeat,
+            } => self.perform(id, clip, frame, repeat)?,
             Edit::Remove(id) => {
                 self.find(id)?;
                 let mut gone = self.group(id);
@@ -1355,6 +1407,184 @@ impl Document {
             }
         }
         Ok(())
+    }
+
+    fn perform(
+        &mut self,
+        id: ObjectId,
+        clip: usize,
+        frame: u32,
+        repeat: bool,
+    ) -> Result<(), EditError> {
+        self.find(id)?;
+        self.check_frame(frame)?;
+        let character = self.characters.iter().find(|c| c.bones.contains(&id));
+        let character = character.ok_or(EditError::NoClip)?.clone();
+        let clips = character.model.clips();
+        let clip = clips.get(clip).ok_or(EditError::NoClip)?;
+        // The turns of a clip are all there is to its limbs.
+        let bones: HashSet<ObjectId> = character.bones.iter().copied().collect();
+        let planted = self.objects.iter().filter(|o| o.is_planted());
+        let planted = planted.filter(|end| {
+            let mut limb = self.chain(Some(end.id)).take(3);
+            limb.any(|part| bones.contains(&part.id))
+        });
+        let planted: Vec<ObjectId> = planted.map(|o| o.id).collect();
+        for end in planted {
+            self.let_go(end, frame)?;
+        }
+        let mut end = self.perform_once(&character, clip, frame)?;
+        self.last_frame = self.last_frame.max(end);
+        while repeat && end < self.last_frame {
+            end = self.perform_once(&character, clip, end)?;
+        }
+        for id in &character.bones {
+            self.find(*id)?.check()?;
+        }
+        Ok(())
+    }
+
+    /// Returns the frame it ends on.
+    fn perform_once(
+        &mut self,
+        character: &Character,
+        clip: &Clip,
+        frame: u32,
+    ) -> Result<u32, EditError> {
+        let Character { model, bones: ids } = character;
+        let count = (clip.seconds() * self.fps as f32).round().max(1.0) as u32;
+        let end = frame.checked_add(count).filter(|end| *end <= LONGEST);
+        let end = end.ok_or(EditError::Length)?;
+        let at = frame as f32;
+
+        // Where each joint is before it is posed. It can have been moved.
+        let joints: Option<Vec<Vec3>> = model
+            .bones
+            .iter()
+            .zip(ids)
+            .map(|(bone, id)| Some(bone.middle + bone.size * self.object(*id)?.joint))
+            .collect();
+        let joints = joints.ok_or(EditError::NoObject)?;
+        let mut poses: Vec<Vec<(Place, Vec3)>> = vec![Vec::new(); ids.len()];
+        for sample in 0..=count {
+            let seconds = clip.seconds() * sample as f32 / count as f32;
+            for (bone, moved) in model.motion(clip, seconds).iter().enumerate() {
+                let (scale, turn, _) = moved.to_scale_rotation_translation();
+                let last = poses[bone].last().map_or(Quat::IDENTITY, |(p, _)| p.turn);
+                // Things are hidden by giving them no size, which has no turn.
+                let turn = turn.is_finite().then(|| turn.normalize());
+                let place = Place {
+                    at: moved.transform_point3(joints[bone]),
+                    turn: turn.filter(|t| t.is_finite()).unwrap_or(last),
+                };
+                let size = model.bones[bone].size * scale.abs();
+                poses[bone].push((place, size.max(Vec3::splat(SMALLEST))));
+            }
+        }
+
+        // Start from where it is.
+        let root = self.object(ids[0]).ok_or(EditError::NoObject)?;
+        let now = Place::SCENE.on(root.position.at(at), quat(root.rotation.at(at)));
+        let first = poses[0][0].0;
+        let mut turn = heading(now.turn);
+        let keys = root.rotation.keys();
+        if keys.first().is_some_and(|key| key.frame < frame) {
+            // It carries on from another clip, which could have turned it.
+            turn *= heading(first.turn).inverse();
+        }
+        let mut by = now.at - turn * first.at;
+        by.y = self.floor(character, frame);
+        for (place, _) in poses.iter_mut().flatten() {
+            *place = Place { at: by, turn }.on(place.at, place.turn);
+        }
+
+        // As the numbers of each bone, which count from what it is attached to.
+        let near = model.size().max_element();
+        let mut tracks: Vec<(ObjectId, Property, Vec<Vec3>)> = Vec::new();
+        for (bone, id) in ids.iter().enumerate() {
+            let on = model.bones[bone].parent;
+            let object = self.object(*id).ok_or(EditError::NoObject)?;
+            if on.is_some_and(|on| object.parent != Some(ids[on])) {
+                // It was attached to something else, and goes with that.
+                continue;
+            }
+            let mut degrees = object.rotation.at(at);
+            let (mut places, mut turns, mut sizes) = (Vec::new(), Vec::new(), Vec::new());
+            for (sample, (place, size)) in poses[bone].iter().enumerate() {
+                let on = on.map_or(Place::SCENE, |on| poses[on][sample].0);
+                let back = on.turn.inverse();
+                degrees = degrees_near(back * place.turn, degrees);
+                places.push(back * (place.at - on.at));
+                turns.push(degrees);
+                sizes.push(*size);
+            }
+            let still = |property: Property, values: &[Vec3], rest: Vec3| {
+                let track = object.track(property);
+                let mut values = values.iter();
+                track.keys().is_empty() && values.all(|v| miss(property, *v, rest, near) <= 1.0)
+            };
+            let rest = joints[bone] - on.map_or(Vec3::ZERO, |on| joints[on]);
+            // What the clip leaves alone stays as it was made.
+            if on.is_none() || !still(Property::Position, &places, rest) {
+                tracks.push((*id, Property::Position, places));
+            }
+            if !still(Property::Scale, &sizes, model.bones[bone].size) {
+                tracks.push((*id, Property::Scale, sizes));
+            }
+            if !still(Property::Rotation, &turns, object.rotation.at(at)) {
+                tracks.push((*id, Property::Rotation, turns));
+            }
+        }
+
+        // When it isn't in the first pose of the clip yet, it gets there smoothly.
+        let there = tracks.iter().all(|(id, property, values)| {
+            let track = self.object(*id).map(|o| o.track(*property));
+            track.is_some_and(|t| miss(*property, t.at(at), values[0], near) < 10.0)
+        });
+        let blend = (BLEND * self.fps as f32).ceil() as u32;
+        let blend = if there { 0 } else { blend.min(frame) };
+        for (id, property, values) in tracks {
+            let keep = thin(count as usize, |from, to, i| {
+                let along = (i - from) as f32 / (to - from) as f32;
+                miss(
+                    property,
+                    values[from].lerp(values[to], along),
+                    values[i],
+                    near,
+                )
+            });
+            let keys = keep.into_iter().map(|i| Key {
+                frame: frame + i as u32,
+                value: values[i],
+                ease: Ease::Linear,
+            });
+            let track = self.find(id)?.track_mut(property);
+            let from = frame - blend;
+            if blend > 0 {
+                track.set_key(from, track.at(from as f32));
+                track.set_ease(from, Ease::Smooth);
+            }
+            track.replace(from + u32::from(blend > 0), end, keys);
+        }
+        Ok(end)
+    }
+
+    /// How far a character has been lifted from where it stood, going by the
+    /// lowest of its joints. A foot is off the floor a little in many poses.
+    fn floor(&self, character: &Character, frame: u32) -> f32 {
+        let places = self.places(frame as f32);
+        let root = self.object(character.bones[0]);
+        let on = root.and_then(|root| root.parent);
+        let on = on.map_or(Place::SCENE, |on| places[&on]);
+        let up = |id: &ObjectId| (on.turn.inverse() * (places[id].at - on.at)).y;
+        let low = character.bones.iter().map(up).fold(f32::INFINITY, f32::min);
+        let rest = character.model.bones.iter().map(|bone| bone.joint.y);
+        let lifted = low - rest.fold(f32::INFINITY, f32::min);
+        if lifted.abs() < character.model.size().y * 0.05 {
+            0.0
+        } else {
+            lifted
+        }
     }
 
     fn push(&mut self, object: Object, parent: Option<ObjectId>) -> ObjectId {
@@ -1771,8 +2001,11 @@ impl Document {
         let retime = |frame: u32| ((u64::from(frame) * to * 2 + from) / (from * 2)) as u32;
         let last_frame = retime(self.last_frame).max(1);
         check_length(last_frame)?;
-        let retime = |track: &mut Track| {
+        let retime = |track: &mut Track, merge: bool| {
             track.retime(retime);
+            if merge {
+                track.merge();
+            }
             if track.keys().last().is_some_and(|key| key.frame > LONGEST) {
                 return Err(EditError::Length);
             }
@@ -1784,13 +2017,16 @@ impl Document {
         let mut objects = self.objects.clone();
         for object in &mut objects {
             for property in Property::ALL {
-                retime(object.track_mut(property))?;
+                // The keys of a clip can be a frame apart. A slower rate has no
+                // use for them all.
+                let bone = object.shape == Shape::Bone;
+                retime(object.track_mut(property), bone)?;
             }
         }
         let mut camera = self.camera.clone();
         if let Some(camera) = &mut camera {
             for part in CameraPart::ALL {
-                retime(camera.track_mut(part))?;
+                retime(camera.track_mut(part), false)?;
             }
         }
         self.objects = objects;

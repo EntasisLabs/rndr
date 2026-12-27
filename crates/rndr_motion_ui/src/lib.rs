@@ -27,7 +27,8 @@
 //! bends its limbs. A planted foot stays where it is while the rest moves.
 //!
 //! **Import** adds a model from a `.glb` file. Its bones are objects, so it is
-//! posed and animated as a figure is.
+//! posed and animated as a figure is. The animations in the file are in the
+//! inspector, and adding one makes keys that can be changed like any others.
 //!
 //! Closing the window asks first when there are changes that aren't saved.
 #![deny(missing_docs)]

@@ -203,6 +203,20 @@ impl Track {
         Some(())
     }
 
+    /// Put `keys` in place of every key on the frames `from` to `to`.
+    pub(crate) fn replace(&mut self, from: u32, to: u32, keys: impl IntoIterator<Item = Key>) {
+        let start = self.keys.partition_point(|key| key.frame < from);
+        let end = self.keys.partition_point(|key| key.frame <= to);
+        self.keys.splice(start..end, keys);
+    }
+
+    /// Keep one of the straight keys that share a frame.
+    pub(crate) fn merge(&mut self) {
+        let straight = |key: &Key| key.ease == Ease::Linear;
+        self.keys
+            .dedup_by(|b, a| a.frame == b.frame && straight(a) && straight(b));
+    }
+
     /// Move every key to the frame `to` gives for its own.
     pub(crate) fn retime(&mut self, to: impl Fn(u32) -> u32) {
         for key in &mut self.keys {

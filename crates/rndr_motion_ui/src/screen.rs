@@ -276,6 +276,9 @@ impl Editor {
             name: if object {
                 self.field("Name", Field::Name)
             },
+            clips: if !drawing && !self.clips().is_empty() {
+                self.animations()
+            },
             // A model has the colours it came with.
             color: if object && !bone {
                 self.field("Color", Field::Color)
@@ -388,6 +391,42 @@ impl Editor {
                     role = Caption,
                 )
             },
+        }
+    }
+
+    #[view]
+    fn animations(&self) -> View<Act> {
+        Column {
+            gap: style::SMALL,
+            title: Text("Animations", role = Label),
+            clip: for (clip, (name, seconds)) in self.clips().into_iter().enumerate() {
+                Row {
+                    key: clip,
+                    align: Center,
+                    justify: SpaceBetween,
+                    name: Text("{name} · {seconds:.1} s", role = Caption),
+                    add: Row {
+                        width: Hug,
+                        once: Button(
+                            "Add",
+                            variant = Quiet,
+                            on_press = Act::Perform {
+                                clip,
+                                repeat: false,
+                            },
+                        ),
+                        repeat: Button(
+                            "Repeat",
+                            variant = Quiet,
+                            on_press = Act::Perform { clip, repeat: true },
+                        ),
+                    },
+                }
+            },
+            note: Text(
+                "Starts at the playhead. Repeat goes on to the end.",
+                role = Caption,
+            ),
         }
     }
 

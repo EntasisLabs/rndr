@@ -1,5 +1,6 @@
 //! A small person as a `.glb` file, made the way exporters do: its skeleton is in
-//! centimetres, and the axes of each bone point their own way.
+//! centimetres, and the axes of each bone point their own way. It has an
+//! animation, `Wave`, and one where nothing moves.
 
 use super::glam::{Mat4, Quat, Vec3};
 
@@ -76,6 +77,28 @@ impl Mesh {
         let end = RINGS * 4;
         square(end, end + 1, end + 2, end + 3);
     }
+}
+
+/// What `Wave` does in its second: a bone, when, how it gets there, and how it has
+/// moved in the scene by then. The person walks a metre forward, swings the left
+/// arm down, bends the right elbow along a curve, and looks aside half way.
+fn wave() -> Vec<(usize, [f32; 2], &'static str, Mat4)> {
+    let about = |bone: usize, turn: Quat| {
+        let joint = Vec3::from(BONES[bone].2);
+        Mat4::from_translation(joint) * Mat4::from_quat(turn) * Mat4::from_translation(-joint)
+    };
+    let elbow = Quat::from_rotation_y(-1.2);
+    vec![
+        (0, [0.0, 1.0], "LINEAR", Mat4::from_translation(Vec3::Z)),
+        (
+            4,
+            [0.0, 1.0],
+            "LINEAR",
+            about(4, Quat::from_rotation_z(-1.4)),
+        ),
+        (9, [0.0, 1.0], "CUBICSPLINE", about(9, elbow)),
+        (2, [0.0, 0.5], "STEP", about(2, Quat::from_rotation_y(0.5))),
+    ]
 }
 
 /// The file.
@@ -164,6 +187,65 @@ pub fn glb() -> Vec<u8> {
     let inverse = |bone| global(bone).inverse().to_cols_array();
     put(floats((0..BONES.len()).flat_map(inverse).collect()));
 
+    // Animations, whose numbers count from what a bone is in.
+    let mut samplers = Vec::new();
+    let mut channels = Vec::new();
+    let mut accessors = String::new();
+    for (bone, times, way, moved) in wave() {
+        let on = if bone == 0 {
+            armature
+        } else {
+            global(BONES[bone].1)
+        };
+        let ends = [Mat4::IDENTITY, moved].map(|moved| on.inverse() * moved * global(bone));
+        let ends = ends.map(|local| local.to_scale_rotation_translation());
+        let (path, kind, values) = if bone == 0 {
+            let places = ends.map(|(_, _, place)| place.to_array().to_vec());
+            ("translation", "VEC3", places)
+        } else {
+            let turns = ends.map(|(_, turn, _)| turn.to_array().to_vec());
+            ("rotation", "VEC4", turns)
+        };
+        let values: Vec<f32> = match way {
+            // It leaves and arrives slowly.
+            "CUBICSPLINE" => {
+                let still = vec![0.0; 4];
+                let key = |value: &Vec<f32>| [still.clone(), value.clone(), still.clone()].concat();
+                values.iter().flat_map(key).collect()
+            }
+            _ => values.concat(),
+        };
+        let count = if way == "CUBICSPLINE" { 6 } else { 2 };
+        let first = 5 + samplers.len() * 2;
+        let next = first + 1;
+        put(floats(times.to_vec()));
+        put(floats(values));
+        let [from, to] = times;
+        accessors += &format!(
+            r#",{{"bufferView":{first},"componentType":5126,"count":2,"type":"SCALAR",
+                "min":[{from:?}],"max":[{to:?}]}},
+            {{"bufferView":{next},"componentType":5126,"count":{count},"type":"{kind}"}}"#
+        );
+        channels.push(format!(
+            r#"{{"sampler":{},"target":{{"node":{bone},"path":"{path}"}}}}"#,
+            samplers.len()
+        ));
+        samplers.push(format!(
+            r#"{{"input":{first},"output":{next},"interpolation":"{way}"}}"#
+        ));
+    }
+    let times = 5 + samplers.len() * 2;
+    put(floats(vec![0.0]));
+    accessors += &format!(
+        r#",{{"bufferView":{times},"componentType":5126,"count":1,"type":"SCALAR","min":[0.0],"max":[0.0]}}"#
+    );
+    let animations = format!(
+        r#"[{{"name":"Rig|Still","samplers":[{{"input":{times},"output":{times}}}],"channels":[]}},
+        {{"name":"Rig|Wave","samplers":[{}],"channels":[{}]}}]"#,
+        samplers.join(","),
+        channels.join(",")
+    );
+
     let low = mesh.places.iter().copied().reduce(Vec3::min).unwrap();
     let high = mesh.places.iter().copied().reduce(Vec3::max).unwrap();
     let (low, high) = (list(&low.to_array()), list(&high.to_array()));
@@ -171,7 +253,7 @@ pub fn glb() -> Vec<u8> {
     let joints: Vec<String> = (0..bones).map(|i| i.to_string()).collect();
     let json = format!(
         r#"{{"asset":{{"version":"2.0"}},"scene":0,"scenes":[{{"nodes":[{bones},{}]}}],
-        "nodes":[{}],"skins":[{{"joints":[{}],"inverseBindMatrices":4}}],
+        "animations":{animations},"nodes":[{}],"skins":[{{"joints":[{}],"inverseBindMatrices":4}}],
         "materials":[{{"pbrMetallicRoughness":{{"baseColorFactor":[1,0,0,1]}}}}],
         "meshes":[{{"primitives":[{{"attributes":{{"POSITION":0,"JOINTS_0":1,"WEIGHTS_0":2}},
             "indices":3,"material":0}}]}}],
@@ -180,7 +262,7 @@ pub fn glb() -> Vec<u8> {
             {{"bufferView":1,"componentType":5121,"count":{count},"type":"VEC4"}},
             {{"bufferView":2,"componentType":5126,"count":{count},"type":"VEC4"}},
             {{"bufferView":3,"componentType":5123,"count":{corners},"type":"SCALAR"}},
-            {{"bufferView":4,"componentType":5126,"count":{bones},"type":"MAT4"}}],
+            {{"bufferView":4,"componentType":5126,"count":{bones},"type":"MAT4"}}{accessors}],
         "bufferViews":[{}],"buffers":[{{"byteLength":{}}}]}}"#,
         bones + 1,
         nodes.join(","),

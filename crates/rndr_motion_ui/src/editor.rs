@@ -150,6 +150,14 @@ pub enum Act {
     Detach,
     /// Plant the selected object, or let go of it.
     Plant(bool),
+    /// Make keys of an animation the selected character came with, from this
+    /// frame on. Once, or again and again until the end.
+    Perform {
+        /// Which of [`Document::clips`].
+        clip: usize,
+        /// Whether to fill the rest of the video.
+        repeat: bool,
+    },
     /// Change the point the selected object turns about.
     Joint(Vec3),
     /// Delete the selected key, or else the selected object or camera.
@@ -672,6 +680,18 @@ impl Editor {
                     self.edit(Edit::SetJoint { id, joint, frame });
                 }
             }
+            Act::Perform { clip, repeat } => {
+                self.pause();
+                let frame = self.on_frame();
+                if let Some(id) = self.object().map(Object::id) {
+                    self.edit(Edit::Perform {
+                        id,
+                        clip,
+                        frame,
+                        repeat,
+                    });
+                }
+            }
             Act::Delete => self.delete(),
             Act::Cancel => self.cancel_drag(),
             Act::Undo => {
@@ -845,6 +865,17 @@ impl Editor {
         self.report(result);
     }
 
+    /// The animations of the character that is selected, with how long they are.
+    /// Its first bone stands for all of it.
+    pub(crate) fn clips(&self) -> Vec<(String, f32)> {
+        let on = |o: &Object| o.parent().and_then(|on| self.document().object(on));
+        let whole = self.object();
+        let whole = whole.filter(|o| on(o).is_none_or(|on| on.shape != Shape::Bone));
+        let clips = whole.map_or(&[][..], |o| self.document().clips(o.id()));
+        let clips = clips.iter().map(|c| (c.name().to_owned(), c.seconds()));
+        clips.collect()
+    }
+
     /// Objects that aren't part of another.
     fn whole(&self) -> impl Iterator<Item = &Object> {
         let objects = self.document().objects().iter();
@@ -919,10 +950,13 @@ impl Editor {
             });
         let right = corners.reduce(f32::max);
         let at = right.map_or(0.0, |right| right + 0.3 + model.size().x * 0.5);
-        self.status = if model.has_pictures() {
-            String::new()
-        } else {
-            format!("{name} is missing pictures that are in other files")
+        self.status = match model.clips().len() {
+            _ if !model.has_pictures() => {
+                format!("{name} is missing pictures that are in other files")
+            }
+            0 => String::new(),
+            1 => format!("{name} came with an animation. Add it in the inspector"),
+            count => format!("{name} came with {count} animations. Add them in the inspector"),
         };
         let name = self.free_name(&name);
         let added = self.project.add_model(model, name, Vec3::X * at);

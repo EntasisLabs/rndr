@@ -6,6 +6,8 @@ use base64::prelude::{Engine, BASE64_STANDARD};
 use glam::{Mat4, Vec2, Vec3, Vec4};
 use gltf::{accessor, buffer, image, mesh};
 
+use crate::clip::{Clip, Parts};
+
 /// A mesh with bones, from a `.glb` file. Without a skeleton it has one bone,
 /// which moves all of it.
 ///
@@ -22,6 +24,10 @@ pub struct Model {
     size: Vec3,
     /// Encoded pictures. One that couldn't be had is empty.
     pub(crate) pictures: Vec<Vec<u8>>,
+    clips: Vec<Clip>,
+    nodes: Nodes,
+    /// From the file's scene to where the model stands.
+    fit: Mat4,
 }
 
 /// A joint, and the box around what it moves. Its axes are the scene's.
@@ -34,6 +40,8 @@ pub(crate) struct Bone {
     pub size: Vec3,
     /// The corners of everything it has a part in moving, in its box.
     reach: Option<[Vec3; 2]>,
+    /// What it is in the file. One that was made for a model can be nothing.
+    node: Option<usize>,
 }
 
 /// Triangles with one look.
@@ -130,9 +138,14 @@ impl Model {
             mut binds,
             pieces,
             rigid,
+            skins,
             ..
         } = reader;
-        let joints: HashSet<usize> = binds.iter().filter_map(|(joint, _)| *joint).collect();
+        let mut joints: HashSet<usize> = binds.iter().filter_map(|(joint, _)| *joint).collect();
+        // A part that moves by itself, such as a wheel, is a bone too.
+        let clips = gltf.animations();
+        let clips: Vec<Clip> = clips.filter_map(|c| Clip::read(&c, &buffers)).collect();
+        joints.extend(clips.iter().flat_map(|c| &c.moves).map(|m| m.node));
         for (node, index) in rigid {
             let joint = nodes.up(Some(node)).find(|up| joints.contains(up));
             if let Some(joint) = joint {
@@ -154,8 +167,22 @@ impl Model {
             pieces,
             size: Vec3::ZERO,
             pictures,
+            clips,
+            nodes,
+            fit: Mat4::IDENTITY,
         };
-        model.build(&nodes, &binds)?;
+        // Without a skeleton, what no moving part carries stays where it is.
+        let still = skins.is_empty() && binds.iter().any(|(joint, _)| joint.is_none());
+        model.build(&binds, still)?;
+        let Self {
+            clips,
+            bones,
+            nodes,
+            ..
+        } = &mut model;
+        let moved: HashSet<usize> = bones.iter().flat_map(|b| nodes.up(b.node)).collect();
+        // Others move only cameras and the like.
+        clips.retain(|clip| clip.moves.iter().any(|m| moved.contains(&m.node)));
         Ok(model)
     }
 
@@ -177,8 +204,46 @@ impl Model {
         used.all(|picture| !picture.is_empty())
     }
 
-    /// Make the bones. `binds` are from a mesh to a joint.
-    fn build(&mut self, nodes: &Nodes, binds: &[(Option<usize>, Mat4)]) -> Result<(), String> {
+    /// The animations that came with it, in the order of the file. One where
+    /// nothing moves is left out.
+    pub fn clips(&self) -> &[Clip] {
+        &self.clips
+    }
+
+    /// How each bone has moved, from where it is before it is posed, `seconds`
+    /// into a clip.
+    pub(crate) fn motion(&self, clip: &Clip, seconds: f32) -> Vec<Mat4> {
+        let nodes = &self.nodes;
+        let mut parts: Vec<Option<Parts>> = vec![None; nodes.local.len()];
+        for part in &clip.moves {
+            let rest = nodes.local[part.node].to_scale_rotation_translation();
+            parts[part.node] = Some(rest);
+        }
+        clip.pose(seconds, &mut parts);
+        let local = |node: usize| {
+            parts[node].map_or(nodes.local[node], |(size, turn, place)| {
+                Mat4::from_scale_rotation_translation(size, turn, place)
+            })
+        };
+        let out = self.fit.inverse();
+        let moved = |bone: &Bone| {
+            let node = bone.node?;
+            let up = nodes.up(Some(node));
+            let global = up.fold(Mat4::IDENTITY, |to, up| local(up) * to);
+            let moved = self.fit * global * nodes.global[node].inverse() * out;
+            // What has no size in the file can't be told apart from its start.
+            moved.is_finite().then_some(moved)
+        };
+        let bones = self.bones.iter();
+        bones
+            .map(|bone| moved(bone).unwrap_or(Mat4::IDENTITY))
+            .collect()
+    }
+
+    /// Make the bones. `binds` are from a mesh to a joint. With `still`, the
+    /// first bone is for what never moves.
+    fn build(&mut self, binds: &[(Option<usize>, Mat4)], still: bool) -> Result<(), String> {
+        let nodes = &self.nodes;
         // Joints of skins in the scene, and what they hang from.
         let known: HashSet<usize> = binds.iter().filter_map(|(joint, _)| *joint).collect();
         let above = |node: usize| nodes.up(nodes.parents[node]).find(|up| known.contains(up));
@@ -192,7 +257,7 @@ impl Model {
             .collect();
         // One bone moves all of it. If none does, make one, where the bones
         // come together.
-        let made = tops.len() != 1;
+        let made = still || tops.len() != 1;
         let mut order: Vec<Option<usize>> = Vec::new();
         order.extend(made.then_some(None));
         order.extend(joints.iter().copied().map(Some));
@@ -238,6 +303,7 @@ impl Model {
         self.size = (high - low) * grow;
         let floor = Vec3::new((low.x + high.x) * 0.5, low.y, (low.z + high.z) * 0.5);
         let fit = Mat4::from_scale(Vec3::splat(grow)) * Mat4::from_translation(-floor);
+        self.fit = fit;
         let world: Vec<Mat4> = world.iter().map(|to| fit * *to).collect();
 
         // Each vertex is in the box of the bone that moves it most.
@@ -278,6 +344,7 @@ impl Model {
                 middle: (low + high) * 0.5,
                 size: (high - low).max(Vec3::splat(THINNEST)),
                 reach: None,
+                node: node.or(meet.filter(|_| !still)),
             });
         }
         self.binds = binds
@@ -403,6 +470,8 @@ fn meet([a, b, c]: [Vec3; 3], origin: Vec3, way: Vec3) -> Option<(f32, usize)> {
 struct Nodes {
     parents: Vec<Option<usize>>,
     names: Vec<Option<String>>,
+    /// From each node to the one it is in.
+    local: Vec<Mat4>,
     /// From each node to the file's scene.
     global: Vec<Mat4>,
 }
@@ -413,12 +482,14 @@ impl Nodes {
         let mut nodes = Self {
             parents: vec![None; count],
             names: vec![None; count],
+            local: Vec::new(),
             global: Vec::new(),
         };
-        let mut local = Vec::new();
         for node in gltf.nodes() {
             nodes.names[node.index()] = node.name().map(name).filter(|name| !name.is_empty());
-            local.push(Mat4::from_cols_array_2d(&node.transform().matrix()));
+            nodes
+                .local
+                .push(Mat4::from_cols_array_2d(&node.transform().matrix()));
             for child in node.children() {
                 if nodes.parents[child.index()].replace(node.index()).is_some() {
                     return Err("a node in it has two parents".into());
@@ -430,7 +501,7 @@ impl Nodes {
                 return Err("a node in it is inside itself".into());
             }
             let chain = nodes.up(Some(node));
-            let global = chain.fold(Mat4::IDENTITY, |to, up| local[up] * to);
+            let global = chain.fold(Mat4::IDENTITY, |to, up| nodes.local[up] * to);
             nodes.global.push(global);
         }
         Ok(nodes)
@@ -953,5 +1024,213 @@ mod tests {
                 let _ = Model::read(wrong);
             }
         }
+    }
+
+    fn perform(project: &mut Project, frame: u32, repeat: bool) -> Result<(), EditError> {
+        project.edit(Edit::Perform {
+            id: id(project, "LeftHand"),
+            clip: 0,
+            frame,
+            repeat,
+        })
+    }
+
+    fn vertices(model: &Model, pose: &[Mat4]) -> Vec<Vec3> {
+        let vertices = model.pieces.iter().flat_map(|p| &p.vertices);
+        let place = |v: &Vertex| v.blend(pose).transform_point3(v.at);
+        vertices.map(place).collect()
+    }
+
+    fn skin_at(document: &Document, frame: u32) -> Vec<Vec3> {
+        let scene = document.scene(frame as f32, OrbitCamera::default());
+        let skin = &scene.skins[0];
+        vertices(
+            &skin.model,
+            &skin.model.pose(&skin.boxes(&scene.cubes).unwrap()),
+        )
+    }
+
+    fn joint_at(project: &Project, name: &str, frame: u32) -> Vec3 {
+        let placed = project.document().placed(id(project, name), frame as f32);
+        placed.unwrap().joint
+    }
+
+    #[test]
+    fn a_clip_becomes_keys_that_do_what_the_file_does() {
+        let mut project = person();
+        let before = project.document().clone();
+        let clips = before.clips(ObjectId(1));
+        assert_eq!(clips.len(), 1, "one that is still is left out");
+        assert_eq!((clips[0].name(), clips[0].seconds()), ("Wave", 1.0));
+        perform(&mut project, 0, false).unwrap();
+        let document = project.document();
+        let model = Model::read(person::glb()).unwrap();
+        for frame in 0..=30 {
+            let moved = model.motion(&model.clips()[0], frame as f32 / 30.0);
+            let boxes = model.bones.iter().zip(moved);
+            let boxes: Vec<Mat4> = boxes.map(|(b, moved)| moved * b.rest()).collect();
+            let all = vertices(&model, &model.pose(&boxes));
+            for (at, file) in skin_at(document, frame).iter().zip(all) {
+                let file = file + Vec3::X * 2.0;
+                assert!(at.distance(file) < 5e-3, "{frame}: {at} is not {file}");
+            }
+        }
+
+        // And that is what the file was made to do.
+        let shoulder = joint_at(&project, "LeftArm", 30);
+        assert!(shoulder.distance(Vec3::new(2.2, 1.45, 0.98)) < 2e-3);
+        let hand = joint_at(&project, "LeftHand", 30) - shoulder;
+        let down = Vec3::new(1.4f32.cos(), -(1.4f32.sin()), 0.0) * 0.5;
+        assert!(hand.distance(down) < 2e-3, "{hand}");
+        let elbow = |frame| {
+            let elbow = joint_at(&project, "RightForeArm", frame);
+            joint_at(&project, "RightHand", frame) - elbow
+        };
+        let turned = |frame| elbow(frame).angle_between(Vec3::NEG_X);
+        assert!(turned(3) < 0.06, "a curve starts slowly");
+        assert!((turned(15) - 0.6).abs() < 0.01);
+        assert!((turned(30) - 1.2).abs() < 0.01);
+        let head = document.object(id(&project, "Head")).unwrap();
+        assert!(head.rotation.at(14.0).length() < 0.1);
+        assert!((head.rotation.at(15.0).y - 0.5f32.to_degrees()).abs() < 0.1);
+
+        // Few enough keys to work with, and none for what doesn't move.
+        let keys = |name: &str, property| {
+            let object = document.object(id(&project, name)).unwrap();
+            object.track(property).keys().len()
+        };
+        assert_eq!(keys("Ann", Property::Position), 2);
+        let curve = keys("RightForeArm", Property::Rotation);
+        assert!((3..=16).contains(&curve), "{curve}");
+        assert_eq!(keys("RightForeArm", Property::Position), 0);
+        assert_eq!(keys("Spine", Property::Rotation), 0);
+        assert!(!document.objects().iter().any(|o| o.is_planted()));
+
+        let saved = Document::from_json(&document.to_json()).unwrap();
+        assert_eq!(&saved, document);
+        assert_eq!(saved.clips(ObjectId(1)).len(), 1);
+        project.undo();
+        assert_eq!(project.document(), &before);
+    }
+
+    #[test]
+    fn a_clip_starts_where_the_character_is_and_goes_on_from_there() {
+        let mut project = person();
+        let turn = Edit::Set {
+            id: ObjectId(1),
+            property: Property::Rotation,
+            frame: 0,
+            value: Vec3::Y * 90.0,
+        };
+        project.edit(turn).unwrap();
+        let feet = joint_at(&project, "LeftFoot", 0);
+        perform(&mut project, 0, true).unwrap();
+        assert_eq!(project.document().last_frame(), 120);
+        let start = joint_at(&project, "Ann", 0);
+        assert!(joint_at(&project, "LeftFoot", 0).distance(feet) < 0.03);
+        // Forward is where it faces. Each time it gets a metre further.
+        for (frame, far) in [(15, 0.5), (30, 1.0), (75, 2.5), (120, 4.0)] {
+            let at = joint_at(&project, "Ann", frame);
+            assert!(at.distance(start + Vec3::X * far) < 5e-3, "{frame}: {at}");
+        }
+
+        // From another pose it gets there smoothly, and what came before stays.
+        let mut project = person();
+        pull(&mut project, "Ann", Vec3::Y * -0.3);
+        let low = joint_at(&project, "Ann", 0);
+        perform(&mut project, 100, false).unwrap();
+        assert_eq!(project.document().last_frame(), 130, "there is room for it");
+        assert!(joint_at(&project, "Ann", 94).distance(low) < 1e-3);
+        let up = joint_at(&project, "Ann", 100).y;
+        assert!((up - low.y - 0.3).abs() < 1e-3, "it stands on the floor");
+        let between = joint_at(&project, "Ann", 97).y;
+        assert!(between > low.y + 0.05 && between < up - 0.05);
+
+        let refused = |project: &mut Project, clip, frame| {
+            let id = ObjectId(1);
+            let repeat = false;
+            project.edit(Edit::Perform {
+                id,
+                clip,
+                frame,
+                repeat,
+            })
+        };
+        assert_eq!(refused(&mut project, 1, 0), Err(EditError::NoClip));
+        assert_eq!(refused(&mut project, 0, 131), Err(EditError::Frame));
+        let cube = project
+            .add(crate::Object::cube("Cube", rndr_core::Color::WHITE))
+            .unwrap();
+        let on_cube = Edit::Perform {
+            id: cube,
+            clip: 0,
+            frame: 0,
+            repeat: false,
+        };
+        assert_eq!(project.edit(on_cube), Err(EditError::NoClip));
+
+        // A curve can have a key on every frame, and a slower rate still works.
+        project.edit(Edit::SetFps(8)).unwrap();
+        Document::from_json(&project.document().to_json()).unwrap();
+    }
+
+    #[test]
+    fn a_part_that_moves_without_a_skeleton_is_a_bone() {
+        // A triangle that stays, and one that goes up two metres in a second.
+        let numbers = [
+            [0.0f32, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [3.0, 0.0, 0.0],
+            [3.0, 2.0, 0.0],
+        ];
+        let bytes: Vec<u8> = numbers
+            .iter()
+            .flatten()
+            .flat_map(|n| n.to_le_bytes())
+            .collect();
+        let text = format!(
+            r#"{{"asset":{{"version":"2.0"}},"scenes":[{{"nodes":[0,1]}}],
+            "nodes":[{{"name":"Base","mesh":0}},{{"name":"Lift","mesh":0,"translation":[3,0,0]}}],
+            "meshes":[{{"primitives":[{{"attributes":{{"POSITION":0}}}}]}}],
+            "animations":[{{"samplers":[{{"input":1,"output":2}}],
+                "channels":[{{"sampler":0,"target":{{"node":1,"path":"translation"}}}}]}}],
+            "accessors":[
+                {{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}},
+                {{"bufferView":0,"byteOffset":36,"componentType":5126,"count":2,"type":"SCALAR","min":[0],"max":[1]}},
+                {{"bufferView":0,"byteOffset":48,"componentType":5126,"count":2,"type":"VEC3"}}],
+            "bufferViews":[{{"buffer":0,"byteLength":{0}}}],
+            "buffers":[{{"byteLength":{0},"uri":"data:application/octet-stream;base64,{1}"}}]}}"#,
+            bytes.len(),
+            BASE64_STANDARD.encode(&bytes),
+        );
+        let model = Model::read(text.into_bytes()).unwrap();
+        assert_eq!(model.clips()[0].name(), "Animation 1");
+        let mut project = Project::default();
+        let first = project
+            .add_model(Arc::new(model), "Lift", Vec3::ZERO)
+            .unwrap();
+        let before = skin_at(project.document(), 0);
+        project
+            .edit(Edit::Perform {
+                id: first,
+                clip: 0,
+                frame: 0,
+                repeat: false,
+            })
+            .unwrap();
+        let after = skin_at(project.document(), 30);
+        let mut moved: Vec<f32> = after
+            .iter()
+            .zip(&before)
+            .map(|(a, b)| (*a - *b).y)
+            .collect();
+        moved.sort_by(f32::total_cmp);
+        assert!(moved[..3].iter().all(|up| up.abs() < 1e-4), "{moved:?}");
+        assert!(
+            moved[3..].iter().all(|up| (up - 2.0).abs() < 2e-3),
+            "{moved:?}"
+        );
     }
 }
