@@ -4258,6 +4258,7 @@ dependencies = [
  "rndr_paint",
  "rndr_render",
  "rndr_ui",
+ "serde",
  "serde_json",
 ]
 

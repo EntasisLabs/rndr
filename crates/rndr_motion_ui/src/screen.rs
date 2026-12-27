@@ -68,6 +68,16 @@ impl Editor {
             align: Stretch,
             style: Style { fill: Canvas },
             toolbar: self.toolbar(),
+            told: if let Some(told) = &self.told {
+                Row {
+                    gap: style::PANEL,
+                    padding: style::PANEL,
+                    align: Center,
+                    style: PANEL,
+                    what: Text(told, role = Label),
+                    close: Button("OK", on_press = Heard),
+                }
+            },
             middle: Row {
                 height: Fill,
                 align: Stretch,
@@ -731,6 +741,12 @@ impl Editor {
             style: PANEL,
             play: Button(if self.playing { "Stop" } else { "Play" }, on_press = Play),
             mode: Button("Play mode", variant = Quiet, on_press = PlayMode),
+            game: Button(
+                "Export game",
+                variant = Quiet,
+                enabled = self.export.is_none(),
+                on_press = ExportGame,
+            ),
             start: Button("To start", variant = Quiet, on_press = Start),
             key_all: Button(
                 "Key all",

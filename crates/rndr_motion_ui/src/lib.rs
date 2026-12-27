@@ -48,6 +48,22 @@
 //! and what the timeline moves takes along who stands on it. Escape stops, and
 //! the document is as it was.
 //!
+//! **Export game** makes a game that someone can play without the editor, and only
+//! on the kind of computer it was made on. On a Mac that is an app, and elsewhere
+//! a folder with the program and `game.motion.json`. It is a copy of this very
+//! program, which starts as a [`Player`] when it finds a game with it. What to tell
+//! whoever gets it shows when it is done:
+//!
+//! - It isn't signed by a developer known to Apple or Microsoft. A Mac that
+//!   downloaded it won't open it before **Open Anyway** is pressed in System
+//!   Settings, under Privacy & Security. Windows asks too, and there it is **More
+//!   info** and then **Run anyway**.
+//! - A game from an Apple silicon Mac doesn't run on one with an Intel processor.
+//!   One from Linux needs a system that is about as new.
+//!
+//! A game that was exported there before is replaced, and anything else is left
+//! alone.
+//!
 //! Closing the window asks first when there are changes that aren't saved.
 #![deny(missing_docs)]
 
@@ -59,8 +75,10 @@ mod figure;
 mod file;
 mod game;
 mod overlay;
+mod pack;
 mod palette;
 mod playback;
+mod player;
 mod screen;
 mod speakers;
 mod style;
@@ -68,6 +86,7 @@ mod sun;
 mod timeline;
 
 pub use editor::{Act, Channel, Editor, Field, LightNumber, Mode, Pick, VideoNumber};
+pub use player::{Player, PlayerAct};
 
 use std::time::Duration;
 
@@ -92,15 +111,19 @@ pub fn shell(editor: Editor) -> Shell<Editor> {
         .title(title)
         .size(1240.0, 780.0)
         .setup(move |app| {
-            let world = app.world_mut();
-            if world.resource::<GpuEffects>().is_none() {
-                world.insert_resource(GpuEffects::new());
-            }
-            if let Some(effects) = world.resource_mut::<GpuEffects>() {
-                effects.insert(VIEWPORT_EFFECT, viewport);
-            }
+            add_viewport(app, viewport);
             install(app);
         })
+}
+
+fn add_viewport(app: &mut App, viewport: Viewport) {
+    let world = app.world_mut();
+    if world.resource::<GpuEffects>().is_none() {
+        world.insert_resource(GpuEffects::new());
+    }
+    if let Some(effects) = world.resource_mut::<GpuEffects>() {
+        effects.insert(VIEWPORT_EFFECT, viewport);
+    }
 }
 
 /// The dark theme, shortcuts, playback and the question before closing, for an app that mounted an
@@ -195,8 +218,8 @@ fn step(world: &mut World) {
         .filter(|_| !pressed.asking)
         .filter_map(|key| shortcut(key, pressed.typing, pressed.on_control))
         .collect();
-    // A stall shouldn't skip half the animation, or a wall.
-    let passed = passed.min(Duration::from_millis(100));
+    // A stall shouldn't skip half the animation.
+    let passed = passed.min(game::LONGEST);
     game::step(world, passed, &mut acts);
     let chosen = rndr_core::events::<FileChosen>(world).iter();
     let chosen: Vec<_> = chosen.map(|file| file.path.clone()).collect();
@@ -205,7 +228,10 @@ fn step(world: &mut World) {
         (editor.choosing, editor.borrower.is_some())
     });
     let sound = editor.is_some_and(|editor| editor.for_sound);
-    if choosing {
+    let game = editor.filter(|editor| editor.for_game);
+    if let Some(dialog) = game.filter(|_| choosing).map(Editor::game_dialog) {
+        request_file_dialog(world, dialog);
+    } else if choosing {
         let title = if sound {
             "Add a sound"
         } else if borrows {

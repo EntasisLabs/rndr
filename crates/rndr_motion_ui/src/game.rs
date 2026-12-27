@@ -1,16 +1,27 @@
-//! Play mode: walking around in the scene.
+//! Walking around in a scene: [`Game`], its keys and its view, which play mode and
+//! the [`Player`](crate::Player) share, and then play mode itself.
 
 use std::time::Duration;
 
 use rndr_core::{Focus, HeldKeys, Input, KeyCode, LogicalKey, NamedKey, World};
-use rndr_kit::{view, PointerEvent, PointerKind, View};
+use rndr_kit::{view, Canvas, IntoView, PointerEvent, PointerKind, View};
 use rndr_motion::glam::Vec2;
-use rndr_motion::{Controls, Object, Play};
+use rndr_motion::{Controls, Document, Object, ObjectId, Play, Scene3d};
 
 use crate::editor::{Act, Editor, ORBIT};
-use crate::{close, style, VIEWPORT_EFFECT};
+use crate::{close, overlay, style, VIEWPORT_EFFECT};
 
-/// Play mode, while it is on.
+/// How to play, for people.
+pub(crate) const KEYS: &str =
+    "WASD or arrows to move  ·  Shift to run  ·  Space to jump  ·  Drag to look around";
+
+/// The most time that passes in one step. A stall shouldn't get anyone through a wall.
+pub(crate) const LONGEST: Duration = Duration::from_millis(100);
+
+/// Why there is no game.
+pub(crate) const NOBODY: &str = "Add something to play as first";
+
+/// A game that is being played.
 pub(crate) struct Game {
     play: Play,
     /// Where the pointer was last, while the view is being turned.
@@ -32,6 +43,17 @@ pub(crate) fn listen(world: &mut World) {
         keys.any(|key| space.contains(&key.logical) && !key.repeat && !key.released)
     });
     world.insert_local(Jump(jump));
+}
+
+/// What the keys ask for now. Space is for jumping then, and not for a button.
+pub(crate) fn take_keys(world: &mut World) -> Controls {
+    if world
+        .resource::<Focus>()
+        .is_some_and(|f| f.entity.is_some())
+    {
+        world.insert_resource(Focus { entity: None });
+    }
+    controls(world)
 }
 
 /// What the keys that are down ask for. W, A, S and D are places on the keyboard.
@@ -63,14 +85,7 @@ pub(crate) fn step(world: &mut World, passed: Duration, acts: &mut Vec<Act>) {
     if close::is_asking(world) {
         return;
     }
-    // Space is for jumping, not for a button.
-    if world
-        .resource::<Focus>()
-        .is_some_and(|f| f.entity.is_some())
-    {
-        world.insert_resource(Focus { entity: None });
-    }
-    let controls = controls(world);
+    let controls = take_keys(world);
     rndr_kit::update(world, |editor: &mut Editor| {
         editor.go_on(passed, controls);
     });
@@ -86,23 +101,20 @@ impl Editor {
     pub(crate) fn start_game(&mut self) {
         self.pause();
         let picked = self.object().map(Object::id);
-        let Some(play) = Play::new(self.document(), picked, self.frame) else {
-            self.status = "Add something to play as first".into();
+        let Some(game) = Game::new(self.document(), picked, self.frame) else {
+            self.status = NOBODY.into();
             return;
         };
-        let missing = play.missing();
+        let missing = game.play.missing();
         if !missing.is_empty() {
-            let name = self.document().object(play.player());
+            let name = self.document().object(game.player());
             let name = name.map_or("It", |o| &o.name);
             self.status = format!(
                 "{name} has no animation with {} in its name. Add one with From a file",
                 missing.join(" or ")
             );
         }
-        self.game = Some(Game {
-            play,
-            turning: None,
-        });
+        self.game = Some(game);
     }
 
     /// What can be done in play mode.
@@ -125,7 +137,7 @@ impl Editor {
 
     fn go_on(&mut self, passed: Duration, controls: Controls) {
         if let Some(game) = &mut self.game {
-            game.play.step(passed, controls);
+            game.step(passed, controls);
             self.show();
         }
     }
@@ -143,29 +155,55 @@ impl Editor {
                 align: Center,
                 style: Style { fill: Navigation },
                 stop: Button("Stop", on_press = PlayMode),
-                keys: Text(
-                    "WASD or arrows to move  ·  Shift to run  ·  Space to jump  ·  Drag to look around  ·  Esc to stop",
-                    role = Caption,
-                ),
+                keys: Text("{KEYS}  ·  Esc to stop", role = Caption),
                 status: Text(self.status(), role = Caption),
             },
-            viewport: Canvas(
-                "Play mode",
-                effect = VIEWPORT_EFFECT,
-                animated = true,
-                draw = |_, _, _| {},
-                on_pointer = Viewport,
-            ),
+            viewport: viewport("Play mode", true, "", Act::Viewport),
         }
     }
 }
 
+/// Where a [`Game`] shows, at [`VIEWPORT_EFFECT`], with a `hint` at the bottom. The
+/// pointer goes to [`Game::turn`], by way of an action of the screen it is on.
+pub(crate) fn viewport<A>(
+    name: &str,
+    moving: bool,
+    hint: &'static str,
+    send: impl Fn(PointerEvent) -> A + 'static,
+) -> View<A> {
+    let canvas = Canvas::new(name)
+        .effect(VIEWPORT_EFFECT)
+        .animated(moving)
+        .draw(move |world, canvas, size| overlay::hint(world, canvas, size, hint))
+        .on_pointer(send);
+    canvas.into_view()
+}
+
 impl Game {
-    pub fn scene(&self) -> rndr_motion::Scene3d {
+    /// Start in `document` where things are on `frame`, as `picked` or else the
+    /// first character. `None` when there is nothing to play as.
+    pub fn new(document: &Document, picked: Option<ObjectId>, frame: f32) -> Option<Self> {
+        Some(Self {
+            play: Play::new(document, picked, frame)?,
+            turning: None,
+        })
+    }
+
+    /// Who is played.
+    pub fn player(&self) -> ObjectId {
+        self.play.player()
+    }
+
+    pub fn scene(&self) -> Scene3d {
         self.play.scene()
     }
 
-    fn turn(&mut self, event: PointerEvent) {
+    pub fn step(&mut self, passed: Duration, controls: Controls) {
+        self.play.step(passed, controls);
+    }
+
+    /// Look around by dragging, and zoom by scrolling.
+    pub fn turn(&mut self, event: PointerEvent) {
         let at = event.at;
         match event.kind {
             PointerKind::Press => self.turning = Some(at),

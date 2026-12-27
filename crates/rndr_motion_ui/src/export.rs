@@ -1,4 +1,4 @@
-//! Writes the animation as a video, on its own thread.
+//! Writes the animation as a video, or the scene as a game, on its own thread.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufWriter, ErrorKind};
@@ -14,6 +14,8 @@ use rndr_render::sequence::{
     CaptureApp, FfmpegPipe, FrameSequence, FrameSink, PngSequence, SequenceError,
 };
 use rndr_render::{Exporter, GpuEffects, RgbaImage};
+
+use crate::pack::Package;
 
 const EFFECT: u64 = 1;
 
@@ -33,6 +35,8 @@ pub enum Exported {
     /// One picture for each frame, and the sound beside them, because there is no
     /// ffmpeg.
     Pictures(PathBuf),
+    /// What there is to say about the game, also when it didn't work out.
+    Game(String),
 }
 
 /// An export under way. Dropping it cancels it.
@@ -53,8 +57,29 @@ impl Export {
     /// Film `shot` into `folder`, naming it after `name`. Files already there
     /// are left alone. `wake` is called as each frame is done, and at the end.
     pub fn start(shot: Shot, folder: PathBuf, name: String, wake: Arc<dyn Wake>) -> Self {
-        let shared = Arc::new(Shared::default());
         let frames = shot.document.last_frame() + 1;
+        Self::run(frames, wake, move |watch| film(shot, &folder, &name, watch))
+    }
+
+    /// Make a game.
+    pub fn game(package: Package, wake: Arc<dyn Wake>) -> Self {
+        Self::run(1, wake, move |watch| {
+            let cancelled = || watch.shared.cancelled.load(Ordering::Relaxed);
+            match package.make(&cancelled) {
+                Err(error) if cancelled() => Err(error),
+                Err(error) => Ok(Exported::Game(format!("Can't export the game. {error}"))),
+                Ok(advice) => Ok(Exported::Game(advice)),
+            }
+        })
+    }
+
+    /// Do `work` on its own thread. It counts up to `frames`.
+    fn run(
+        frames: u32,
+        wake: Arc<dyn Wake>,
+        work: impl FnOnce(Watch) -> Result<Exported, String> + Send + 'static,
+    ) -> Self {
+        let shared = Arc::new(Shared::default());
         let watch = Watch {
             shared: Arc::clone(&shared),
             wake: Arc::clone(&wake),
@@ -65,7 +90,7 @@ impl Export {
                 shared: Arc::clone(&watch.shared),
                 wake,
             };
-            film(shot, &folder, &name, watch)
+            work(watch)
         });
         Self {
             shared,
@@ -535,6 +560,7 @@ mod tests {
             }
             // There is no ffmpeg here.
             Exported::Pictures(path) => check_sound(&path.join("sound.wav")),
+            Exported::Game(_) => unreachable!(),
         }
     }
 

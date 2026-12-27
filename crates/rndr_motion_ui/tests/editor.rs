@@ -1,5 +1,6 @@
 //! The editor, driven as a person would without a window.
 
+use rndr_core::{send, take_file_dialog, FileChosen, FileDialogKind};
 use rndr_kit::Harness;
 use rndr_motion::glam::{self, Vec3};
 use rndr_motion::{CameraPart, Ease, Face, Gizmo, Object, Placed, Property, Shape, Tool, View};
@@ -641,6 +642,54 @@ fn export_writes_beside_the_scene_and_can_be_cancelled() {
     }
     assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
     std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
+fn export_game_asks_where_and_says_what_a_friend_has_to_do() {
+    let folder = std::env::temp_dir().join(format!("rndr-export-game-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let mut ui = open(Editor::open(&folder.join("run.motion.json")).unwrap());
+    let wait = |ui: &mut Ui, says: &str| {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while ui.run(&format!("expect told/what {says}")).is_err() {
+            assert!(std::time::Instant::now() < end, "{}", ui.tree());
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            ui.frame();
+        }
+    };
+    ui.press("transport/game").unwrap();
+    ui.frame();
+    let dialog = take_file_dialog(ui.app().world_mut()).unwrap();
+    assert_eq!(dialog.kind, FileDialogKind::Save);
+    let name = dialog.file_name.unwrap();
+    assert!(name.starts_with("run"), "{name}");
+    let to = dialog.directory.unwrap().join(&name);
+    // Something else that is there is left alone.
+    std::fs::write(&to, "mine").unwrap();
+    for made in [false, true] {
+        let path = Some(to.clone());
+        send(ui.app().world_mut(), FileChosen { path });
+        ui.frame();
+        wait(&mut ui, if made { "Made" } else { "something else" });
+        ui.press("told/close").unwrap();
+        ui.run("gone told").unwrap();
+        if !made {
+            assert_eq!(std::fs::read_to_string(&to).unwrap(), "mine");
+            std::fs::remove_file(&to).unwrap();
+            ui.press("transport/game").unwrap();
+            ui.frame();
+            take_file_dialog(ui.app().world_mut()).unwrap();
+        }
+    }
+    assert!(to.is_dir() && !ui.screen().is_changed());
+    std::fs::remove_dir_all(&folder).unwrap();
+
+    ui.key("delete").unwrap();
+    ui.press("transport/game").unwrap();
+    ui.frame();
+    assert_eq!(take_file_dialog(ui.app().world_mut()), None);
+    ui.run("expect toolbar/message/status Add something to play as")
+        .unwrap();
 }
 
 /// Where the camera is and what it looks at.
