@@ -465,7 +465,7 @@ fn meet([a, b, c]: [Vec3; 3], origin: Vec3, way: Vec3) -> Option<(f32, usize)> {
 
 /// How the nodes of the file hang together.
 pub(crate) struct Nodes {
-    parents: Vec<Option<usize>>,
+    pub parents: Vec<Option<usize>>,
     pub names: Vec<Option<String>>,
     /// From each node to the one it is in.
     local: Vec<Mat4>,

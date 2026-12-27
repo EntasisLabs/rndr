@@ -717,7 +717,7 @@ pub enum Edit {
         at: Vec3,
     },
     /// Give a model the animations of another file, after those it has. They have
-    /// to be for bones with the same names.
+    /// to be for bones with the same names, or for a person when this is one.
     Borrow {
         /// Any bone of the model.
         id: ObjectId,
@@ -939,7 +939,7 @@ impl std::fmt::Display for EditError {
             }
             Self::NoClip => "That character has no such animation",
             Self::NoBlock => "That animation isn't on the timeline any more",
-            Self::OtherBones => "Its bones have other names than this character's",
+            Self::OtherBones => "Its bones don't match this character's",
             Self::NoFace => "A character's skin can't be drawn on yet",
             Self::NoCamera => "There is no camera",
             Self::NoKey => "There is no key on that frame",
