@@ -175,7 +175,7 @@ enum Drag {
 pub struct Editor {
     pub(crate) project: Project,
     saved: Document,
-    path: Option<PathBuf>,
+    pub(crate) path: Option<PathBuf>,
     pub(crate) selected: Option<Pick>,
     pub(crate) key: Option<(Property, u32)>,
     pub(crate) mode: Mode,
@@ -189,7 +189,7 @@ pub struct Editor {
     pub(crate) hover: Option<usize>,
     drag: Option<Drag>,
     /// Text in a field that hasn't been accepted.
-    draft: Option<(Field, String)>,
+    pub(crate) draft: Option<(Field, String)>,
     pub(crate) status: String,
     pub(crate) export: Option<Export>,
     /// The export's progress as last shown.
@@ -745,7 +745,7 @@ impl Editor {
         self.project.cancel();
     }
 
-    fn finish_drag(&mut self) {
+    pub(crate) fn finish_drag(&mut self) {
         self.drag = None;
         self.project.commit();
     }

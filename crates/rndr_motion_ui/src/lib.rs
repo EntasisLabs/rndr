@@ -18,8 +18,11 @@
 //!
 //! Drag empty space to turn the view, or with the right button to slide it.
 //! Scroll to zoom. Shortcuts wait while a text field has focus.
+//!
+//! Closing the window asks first when there are changes that aren't saved.
 #![deny(missing_docs)]
 
+mod close;
 mod editor;
 mod export;
 mod file;
@@ -65,7 +68,7 @@ pub fn shell(editor: Editor) -> Shell<Editor> {
         })
 }
 
-/// The dark theme, shortcuts and playback, for an app that mounted an
+/// The dark theme, shortcuts, playback and the question before closing, for an app that mounted an
 /// [`Editor`] itself. The viewport also needs its effect registered at
 /// [`VIEWPORT_EFFECT`], which [`shell`] does.
 pub fn install(app: &mut App) {
@@ -75,6 +78,7 @@ pub fn install(app: &mut App) {
     rndr_kit::update(world, |editor: &mut Editor| editor.wake = wake);
     app.add_system_front(Schedule::Input, look);
     app.add_system(Schedule::Update, step);
+    close::install(app);
 }
 
 fn theme() -> UiTheme {
@@ -92,6 +96,8 @@ struct Pressed {
     keys: Vec<KeyEvent>,
     typing: bool,
     on_control: bool,
+    /// Keys and clicks are for the question about closing.
+    asking: bool,
 }
 
 fn look(world: &mut World) {
@@ -107,6 +113,7 @@ fn look(world: &mut World) {
             .unwrap_or_default(),
         typing,
         on_control: focused.is_some() && !typing,
+        asking: close::is_asking(world),
     };
     world.insert_local(pressed);
 }
@@ -135,12 +142,13 @@ fn step(world: &mut World) {
     } else {
         clicked
     };
-    if finished && focused.is_some() {
+    if finished && !pressed.asking && focused.is_some() {
         world.insert_resource(Focus { entity: None });
     }
     let acts: Vec<Act> = pressed
         .keys
         .iter()
+        .filter(|_| !pressed.asking)
         .filter_map(|key| shortcut(key, pressed.typing, pressed.on_control))
         .collect();
     let busy = rndr_kit::screen::<Editor>(world)
