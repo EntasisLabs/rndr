@@ -89,7 +89,7 @@ impl Gizmo {
             view,
             centre: cube.position,
             axes: Vec3::AXES.map(|axis| turn * axis),
-            length: depth * (camera.fov_y * 0.5).tan() * 2.0 * LENGTH,
+            length: depth * camera.half_height(view.aspect()) * 2.0 * LENGTH,
         }
     }
 

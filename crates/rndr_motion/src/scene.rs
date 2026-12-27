@@ -12,6 +12,8 @@ use crate::document::color;
 
 /// Straight up or down has no yaw, so the camera stops just short of it.
 const PITCH_LIMIT: f32 = 1.55;
+/// The least distance from the target.
+const NEAREST: f32 = 0.5;
 const NEAR: f32 = 0.05;
 const FAR: f32 = 200.0;
 
@@ -91,6 +93,10 @@ pub struct OrbitCamera {
     pub distance: f32,
     /// Vertical field of view in radians.
     pub fov_y: f32,
+    /// Width over height of a picture that always fits. A narrower viewport
+    /// shows all of its width, and more above and below. Zero fits only the
+    /// height.
+    pub fit: f32,
 }
 
 impl Default for OrbitCamera {
@@ -101,11 +107,29 @@ impl Default for OrbitCamera {
             pitch: 0.4,
             distance: 4.0,
             fov_y: 0.7,
+            fit: 0.0,
         }
     }
 }
 
 impl OrbitCamera {
+    /// At `eye`, looking at `target`. The eye is exact. The target can end up
+    /// nearer or further along the way it looks: straight up or down stops
+    /// just short, and a target at the eye is taken to be in front, toward -Z.
+    pub fn looking(eye: Vec3, target: Vec3) -> Self {
+        let back = eye - target;
+        let across = back.x.hypot(back.z);
+        let mut camera = Self {
+            target: Vec3::ZERO,
+            yaw: back.x.atan2(back.z),
+            pitch: back.y.atan2(across).clamp(-PITCH_LIMIT, PITCH_LIMIT),
+            distance: back.length().max(NEAREST),
+            ..Self::default()
+        };
+        camera.target = eye - camera.eye();
+        camera
+    }
+
     /// Turn by radians. The pitch stops before the poles.
     pub fn orbit(&mut self, yaw: f32, pitch: f32) {
         self.yaw = (self.yaw + yaw) % std::f32::consts::TAU;
@@ -123,7 +147,7 @@ impl OrbitCamera {
 
     /// Multiply the distance by `factor`, inside a usable range.
     pub fn zoom(&mut self, factor: f32) {
-        self.distance = (self.distance * factor).clamp(0.5, 50.0);
+        self.distance = (self.distance * factor).clamp(NEAREST, 50.0);
     }
 
     /// Where the camera is.
@@ -134,9 +158,15 @@ impl OrbitCamera {
         self.target + back * self.distance
     }
 
+    /// Half the height of what a viewport shows one unit away.
+    pub(crate) fn half_height(&self, aspect: f32) -> f32 {
+        (self.fov_y * 0.5).tan() * (self.fit / aspect).max(1.0)
+    }
+
     /// World to clip space, with depth from 0 to 1.
     pub fn view_projection(&self, aspect: f32) -> Mat4 {
-        Mat4::perspective_rh(self.fov_y, aspect, NEAR, FAR)
+        let fov_y = 2.0 * self.half_height(aspect).atan();
+        Mat4::perspective_rh(fov_y, aspect, NEAR, FAR)
             * Mat4::look_at_rh(self.eye(), self.target, Vec3::Y)
     }
 
@@ -146,7 +176,7 @@ impl OrbitCamera {
         let forward = (self.target - eye).normalize();
         let right = forward.cross(Vec3::Y).normalize();
         let up = right.cross(forward);
-        let half = (self.fov_y * 0.5).tan();
+        let half = self.half_height(aspect);
         let x = (point[0] * 2.0 - 1.0) * half * aspect;
         let y = (1.0 - point[1] * 2.0) * half;
         (eye, (forward + right * x + up * y).normalize())
@@ -411,6 +441,49 @@ mod tests {
         camera.orbit(0.0, 100.0);
         assert!(camera.view_projection(1.0).is_finite());
         assert!(camera.ray([0.5, 0.5], 1.0).1.is_finite());
+    }
+
+    #[test]
+    fn a_camera_made_from_two_points_is_never_broken() {
+        let eye = Vec3::new(1.0, 2.0, 3.0);
+        for target in [
+            Vec3::ZERO,
+            eye,
+            eye + Vec3::Y,
+            eye - Vec3::Y * 9.0,
+            eye * 1.000_001,
+        ] {
+            let camera = OrbitCamera::looking(eye, target);
+            assert!(camera.eye().distance(eye) < 1e-4, "{target}");
+            assert!(camera.view_projection(1.5).is_finite());
+            let (_, toward) = camera.ray([0.5, 0.5], 1.5);
+            assert!(toward.is_finite());
+            if let Some(way) = (target - eye).try_normalize() {
+                assert!(toward.distance(way) < 0.03, "{target}: {toward} {way}");
+            }
+        }
+        let was = OrbitCamera::default();
+        let again = OrbitCamera::looking(was.eye(), was.target);
+        assert!(again.target.distance(was.target) < 1e-5);
+    }
+
+    #[test]
+    fn a_picture_that_fits_is_the_same_in_a_narrow_viewport() {
+        let film = OrbitCamera::default();
+        let wide = 16.0 / 9.0;
+        let shown = OrbitCamera { fit: wide, ..film };
+        for x in [0.0, 0.3, 1.0] {
+            let (_, film_ray) = film.ray([x, 0.5], wide);
+            let (_, shown_ray) = shown.ray([x, 0.5], 1.2);
+            assert!(film_ray.distance(shown_ray) < 1e-5);
+        }
+        // The film's top edge is inside, below the viewport's.
+        let top = 0.5 - 0.5 * 1.2 / wide;
+        let (_, film_ray) = film.ray([0.2, 0.0], wide);
+        let (_, shown_ray) = shown.ray([0.2, top], 1.2);
+        assert!(film_ray.distance(shown_ray) < 1e-5);
+        // A viewport that is wide enough changes nothing.
+        assert_eq!(shown.ray([0.2, 0.1], 2.0), film.ray([0.2, 0.1], 2.0));
     }
 
     #[test]

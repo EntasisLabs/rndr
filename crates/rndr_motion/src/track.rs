@@ -58,6 +58,44 @@ pub struct Track {
     keys: Vec<Key>,
 }
 
+/// A change to a [`Track`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum TrackEdit {
+    /// Change the value. With keys, this changes or makes the one on `frame`.
+    Set {
+        /// The frame it is being changed on.
+        frame: u32,
+        /// The new value.
+        value: Vec3,
+    },
+    /// Put a key on a frame with the value there.
+    AddKey(u32),
+    /// Take the key on a frame out.
+    RemoveKey(u32),
+    /// Move a key to another frame, over any key already there.
+    MoveKey {
+        /// The frame it is on.
+        from: u32,
+        /// The frame it goes to.
+        to: u32,
+    },
+    /// Change how a key leaves for the next.
+    SetEase(u32, Ease),
+}
+
+impl TrackEdit {
+    /// The frame that has to be before the end.
+    pub(crate) fn frame(self) -> u32 {
+        match self {
+            Self::Set { frame, .. }
+            | Self::AddKey(frame)
+            | Self::RemoveKey(frame)
+            | Self::MoveKey { to: frame, .. }
+            | Self::SetEase(frame, _) => frame,
+        }
+    }
+}
+
 impl Track {
     /// Holds still at `value`.
     pub fn new(value: Vec3) -> Self {
@@ -93,6 +131,20 @@ impl Track {
                 from.value.lerp(to.value, from.ease.apply(along))
             }
         }
+    }
+
+    /// `None` when it needs a key that isn't there.
+    pub(crate) fn edit(&mut self, edit: TrackEdit) -> Option<()> {
+        match edit {
+            TrackEdit::Set { frame, value } => self.set(frame, value),
+            TrackEdit::AddKey(frame) => self.set_key(frame, self.at(frame as f32)),
+            TrackEdit::RemoveKey(frame) => {
+                self.remove_key(frame)?;
+            }
+            TrackEdit::MoveKey { from, to } => self.move_key(from, to)?,
+            TrackEdit::SetEase(frame, ease) => self.set_ease(frame, ease)?,
+        }
+        Some(())
     }
 
     /// Change the value. With keys, that is the key on `frame`, made if needed.
