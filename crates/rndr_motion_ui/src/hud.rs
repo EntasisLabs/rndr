@@ -37,6 +37,8 @@ pub struct Hud {
     score: Score,
     /// What to tell for a while, and for how many more seconds.
     note: Option<(&'static str, f32)>,
+    /// Buttons are called by what is on a gamepad.
+    pad: bool,
 }
 
 impl Hud {
@@ -45,7 +47,13 @@ impl Hud {
         Self {
             score: play.score(),
             note: None,
+            pad: false,
         }
+    }
+
+    /// Say whether it is played with a gamepad.
+    pub fn by_pad(&mut self, pad: bool) {
+        self.pad = pad;
     }
 
     /// Show how it is after a step of `passed`.
@@ -131,7 +139,14 @@ impl Hud {
                         ),
                         time: Text("Time {self.time()}", role = Secondary, style = BIG),
                         again: Button("Play again", variant = Primary, on_press = again.clone()),
-                        hint: Text("or press Enter", role = Caption),
+                        hint: Text(
+                            if self.pad {
+                                "or press Start"
+                            } else {
+                                "or press Enter"
+                            },
+                            role = Caption,
+                        ),
                     },
                 }
             },

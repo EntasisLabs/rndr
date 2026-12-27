@@ -16,6 +16,7 @@ use serde::Deserialize;
 
 use crate::game::{self, Game};
 use crate::hud;
+use crate::pad;
 #[cfg(feature = "editor")]
 use crate::{pack, playback::Voice, speakers::Speakers};
 use crate::{style, theme};
@@ -24,7 +25,10 @@ use crate::{style, theme};
 const CAN_QUIT: bool = !cfg!(target_arch = "wasm32");
 const PAUSED: &str = "Paused";
 /// Shown until the player goes somewhere.
-const HINT: &str = "WASD or arrows to move  ·  Shift to run  ·  Space to jump  ·  F or click to punch  ·  Drag to look  ·  Esc to pause";
+const HINTS: [&str; 2] = [
+    "WASD or arrows to move  ·  Shift to run  ·  Space to jump  ·  F or click to punch  ·  Drag to look  ·  Esc to pause",
+    "Left stick to move, all the way to run  ·  A or ✕ to jump  ·  X or □ to punch  ·  Right stick to look  ·  Start to pause",
+];
 
 /// What [`Document::from_json`] leaves out of the file of a game.
 #[derive(Deserialize)]
@@ -176,8 +180,13 @@ impl Player {
             instant: true,
             viewport: game::viewport(
                 &self.title,
-                !self.paused,
-                if self.moved { "" } else { HINT },
+                // Frames go on for a gamepad, which can't wake the window.
+                !self.paused || game.has_pad(),
+                if self.moved {
+                    ""
+                } else {
+                    HINTS[usize::from(game.is_by_pad())]
+                },
                 PlayerAct::Look,
             ),
             hud: game.hud().view(PlayerAct::Again),
@@ -236,14 +245,18 @@ impl UiConsumer for Player {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Answer {
+pub(crate) enum Answer {
     Resume,
     Quit,
 }
 
 /// What shows while the game is paused, and the answer until [`step`] takes it.
 #[derive(Default)]
-struct Pause(Option<Answer>);
+pub(crate) struct Pause {
+    answer: Option<Answer>,
+    /// How to play.
+    keys: &'static str,
+}
 
 impl UiConsumer for Pause {
     type Action = Answer;
@@ -254,7 +267,7 @@ impl UiConsumer for Pause {
             gap: style::PANEL,
             instant: true,
             title: Text(PAUSED, role = Title),
-            keys: Text(game::KEYS, role = Secondary),
+            keys: Text(self.keys, role = Secondary),
             answers: Row {
                 gap: style::BAR,
                 resume: Button("Resume", variant = Primary, on_press = Resume),
@@ -266,7 +279,7 @@ impl UiConsumer for Pause {
     }
 
     fn handle(&mut self, answer: Answer) {
-        self.0 = Some(answer);
+        self.answer = Some(answer);
     }
 }
 
@@ -279,6 +292,8 @@ struct Escape(bool);
 fn look(world: &mut World) {
     game::listen(world);
     hud::listen(world);
+    let playable = rndr_kit::screen::<Player>(world).is_some_and(|player| player.game.is_ok());
+    pad::listen(world, playable);
     let playing = rndr_kit::screen::<Player>(world).is_some_and(|player| !player.paused);
     let escape = LogicalKey::Named(NamedKey::Escape);
     let mut pressed = false;
@@ -298,6 +313,8 @@ fn step(world: &mut World) {
         return;
     };
     let (paused, playable) = (player.paused, player.game.is_ok());
+    let keys = player.game.as_ref().map_or("", Game::keys);
+    let over = player.game.as_ref().is_ok_and(|game| game.hud().is_over());
     if player.quitting {
         return request_window_action(world, WindowAction::Close);
     }
@@ -305,12 +322,15 @@ fn step(world: &mut World) {
         return;
     }
     let dialog = world.local::<Pausing>().map(|pausing| pausing.0);
+    let pad = pad::asked(world);
     if let Some(dialog) = dialog.filter(|_| paused) {
-        return wait(world, dialog);
+        return wait(world, dialog, pad.is_some_and(|pad| pad.pause || pad.yes));
     }
-    let escape = world.local::<Escape>().is_some_and(|escape| escape.0);
+    let start = pad.is_some_and(|pad| pad.pause);
+    let escape = world.local::<Escape>().is_some_and(|escape| escape.0) || start && !over;
     if let Some(dialog) = dialog.filter(|_| escape) {
         let resume = rndr_kit::entity::<Pause>(world, "answers/resume");
+        rndr_kit::update(world, |pause: &mut Pause| pause.keys = keys);
         if dialog.open(world, resume).is_ok() {
             rndr_kit::update(world, |player: &mut Player| {
                 player.paused = true;
@@ -321,31 +341,33 @@ fn step(world: &mut World) {
         }
     }
     let controls = game::take_keys(world);
-    let again = hud::is_enter(world);
+    let again = hud::is_enter(world) || start;
     let passed = world.resource::<Time>().map_or(Duration::ZERO, |t| t.delta);
     rndr_kit::update(world, |player: &mut Player| {
         if let Ok(game) = &mut player.game {
             if again {
                 game.again();
             }
-            game.step(passed.min(game::LONGEST), controls);
+            game.step(passed.min(game::LONGEST), controls, pad);
             #[cfg(feature = "editor")]
             player.voice.play_along(game.play());
-            player.moved |= controls.go != Vec2::ZERO;
+            player.moved |=
+                controls.go != Vec2::ZERO || pad.is_some_and(|pad| pad.controls.go != Vec2::ZERO);
             player.show();
         }
     });
 }
 
-/// Do what was answered while the game is paused. Escape hides the dialog by itself.
-fn wait(world: &mut World, dialog: OverlayHandle) {
-    let answered = rndr_kit::screen::<Pause>(world).is_some_and(|pause| pause.0.is_some());
+/// Do what was answered while the game is paused. Escape hides the dialog by itself, and
+/// a gamepad `resumes` without it.
+fn wait(world: &mut World, dialog: OverlayHandle, resumes: bool) {
+    let answered = rndr_kit::screen::<Pause>(world).is_some_and(|pause| pause.answer.is_some());
     let answer = answered
-        .then(|| rndr_kit::update(world, |pause: &mut Pause| pause.0.take()))
+        .then(|| rndr_kit::update(world, |pause: &mut Pause| pause.answer.take()))
         .and_then(Option::flatten);
     match answer {
         Some(Answer::Quit) => request_window_action(world, WindowAction::Close),
-        None if dialog.is_open(world) => {}
+        None if dialog.is_open(world) && !resumes => {}
         Some(Answer::Resume) | None => {
             // Fails only when the dialog is gone, and then there is nothing to hide.
             let _ = dialog.close(world);

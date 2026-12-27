@@ -75,7 +75,7 @@
 //!
 //! **Play mode** walks around in the scene as the selected character, or else as the
 //! first one, with W, A, S, D or the arrows, Shift to run, Space to jump, and F or a
-//! click to punch. It goes by the animations called idle, walk, run and jump, and one
+//! click to punch, or with a gamepad. It goes by the animations called idle, walk, run and jump, and one
 //! with punch, attack or hit in its name. Everything in the scene is solid
 //! unless its role under **In the game** says otherwise,
 //! and what the timeline moves takes along who stands on it. What is Loose falls,
@@ -142,6 +142,7 @@ mod looks;
 mod overlay;
 #[cfg(feature = "editor")]
 mod pack;
+mod pad;
 #[cfg(feature = "editor")]
 mod palette;
 #[cfg(feature = "editor")]
@@ -266,6 +267,8 @@ fn look(world: &mut World) {
     let typing = focused.is_some_and(|e| world.has::<CapturesKeys>(e));
     game::listen(world);
     hud::listen(world);
+    let plays = rndr_kit::screen::<Editor>(world).is_some_and(Editor::is_in_play_mode);
+    pad::listen(world, plays);
     let input = world.resource::<Input>();
     // While text is being composed, Enter and Escape are for the composition.
     let input = input.filter(|i| i.ime_preedit.is_empty() && i.ime_commit.is_empty());

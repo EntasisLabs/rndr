@@ -20,6 +20,7 @@ use crate::editor::{Act, Editor};
 #[cfg(feature = "editor")]
 use crate::hud;
 use crate::hud::Hud;
+use crate::pad::{self, Asked};
 use crate::VIEWPORT_EFFECT;
 #[cfg(feature = "editor")]
 use crate::{close, style};
@@ -48,6 +49,8 @@ pub(crate) struct Game {
     dragged: Option<f32>,
     /// A click asked for a punch since the last step.
     clicked: bool,
+    /// There is a gamepad, and whether it was used after the keys were.
+    pad: Option<bool>,
 }
 
 /// How many points a hand moves in a click that isn't meant to turn the view.
@@ -127,11 +130,18 @@ pub(crate) fn step(world: &mut World, passed: Duration, acts: &mut Vec<Act>) {
         return;
     }
     let controls = take_keys(world);
-    if hud::is_enter(world) {
+    let pad = pad::asked(world);
+    let over = rndr_kit::screen::<Editor>(world)
+        .and_then(|editor| editor.game.as_ref())
+        .is_some_and(|game| game.hud.is_over());
+    let start = pad.is_some_and(|pad| pad.pause);
+    if hud::is_enter(world) || start && over {
         acts.push(Act::PlayAgain);
+    } else if start {
+        acts.push(Act::Cancel);
     }
     rndr_kit::update(world, |editor: &mut Editor| {
-        editor.go_on(passed, controls);
+        editor.go_on(passed, controls, pad);
     });
 }
 
@@ -182,9 +192,9 @@ impl Editor {
         self.show();
     }
 
-    fn go_on(&mut self, passed: Duration, controls: Controls) {
+    fn go_on(&mut self, passed: Duration, controls: Controls, pad: Option<Asked>) {
         if let Some(game) = &mut self.game {
-            game.step(passed, controls);
+            game.step(passed, controls, pad);
             if let Some(trouble) = self.voice.trouble() {
                 // Without a sound of its own, nobody waits to hear something.
                 if game.play().sound().is_some() {
@@ -209,7 +219,15 @@ impl Editor {
                 align: Center,
                 style: Style { fill: Navigation },
                 stop: Button("Stop", on_press = PlayMode),
-                keys: Text("{KEYS}  ·  Esc to stop", role = Caption),
+                keys: Text(
+                    match &self.game {
+                        Some(game) if game.is_by_pad() => {
+                            format!("{}  ·  Start to stop", game.keys())
+                        }
+                        _ => format!("{KEYS}  ·  Esc to stop"),
+                    },
+                    role = Caption,
+                ),
                 status: Text(self.status(), role = Caption),
             },
             stage: Column {
@@ -250,6 +268,7 @@ impl Game {
             turning: None,
             dragged: None,
             clicked: false,
+            pad: None,
         })
     }
 
@@ -263,10 +282,46 @@ impl Game {
         self.play.scene()
     }
 
-    pub fn step(&mut self, passed: Duration, controls: Controls) {
-        let punch = std::mem::take(&mut self.clicked) || controls.punch;
-        self.play.step(passed, Controls { punch, ..controls });
+    /// Go on, with what the keys and the gamepad ask for.
+    pub fn step(&mut self, passed: Duration, keys: Controls, pad: Option<Asked>) {
+        let clicked = std::mem::take(&mut self.clicked);
+        self.pad = pad.map(|pad| {
+            let by_keys = clicked || keys != Controls::default();
+            pad.is_used() || !by_keys && self.pad.unwrap_or(true)
+        });
+        let pad = pad.unwrap_or_default();
+        let turn = pad.turn(passed);
+        if turn != Vec2::ZERO {
+            self.play.look(turn.x, turn.y);
+        }
+        let controls = Controls {
+            go: (keys.go + pad.controls.go).clamp_length_max(keys.go.length().max(1.0)),
+            run: keys.run || pad.controls.run,
+            jump: keys.jump || pad.controls.jump,
+            punch: keys.punch || pad.controls.punch || clicked,
+        };
+        self.play.step(passed, controls);
         self.hud.follow(&self.play, passed);
+        self.hud.by_pad(self.is_by_pad());
+    }
+
+    /// Whether it is played with a gamepad.
+    pub fn is_by_pad(&self) -> bool {
+        self.pad == Some(true)
+    }
+
+    /// Whether there is a gamepad.
+    pub fn has_pad(&self) -> bool {
+        self.pad.is_some()
+    }
+
+    /// How to play, for people.
+    pub fn keys(&self) -> &'static str {
+        if self.is_by_pad() {
+            pad::BUTTONS
+        } else {
+            KEYS
+        }
     }
 
     /// Start over, once it is won or lost.
@@ -274,6 +329,7 @@ impl Game {
         if self.hud.is_over() {
             self.play.start_over();
             self.hud = Hud::new(&self.play);
+            self.hud.by_pad(self.is_by_pad());
             self.clicked = false;
         }
     }
