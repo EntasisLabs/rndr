@@ -65,7 +65,8 @@ mod surface;
 mod tree;
 
 pub use element::{
-    Button, Canvas, Checkbox, Column, IntoText, PointerEvent, PointerKind, Row, Text, TextField,
+    Button, Canvas, Checkbox, Column, IntoText, PointerEvent, PointerKind, Row, Slider, Text,
+    TextField,
 };
 pub use harness::{Harness, ScriptError};
 pub use mount::Problem;

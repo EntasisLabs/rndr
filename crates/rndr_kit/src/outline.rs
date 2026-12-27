@@ -115,6 +115,17 @@ impl<Action> View<Action> {
                 flag(out, "disabled", !c.enabled);
                 flag(out, "on_change", c.on_change.is_some());
             }
+            Element::Slider(s) => {
+                put(out, format_args!("Slider {:?} value={}", s.label, s.value));
+                for (name, end, usual) in [("min", s.min, 0.0), ("max", s.max, 1.0)] {
+                    if end != usual {
+                        put(out, format_args!(" {name}={end}"));
+                    }
+                }
+                flag(out, "disabled", !s.enabled);
+                flag(out, "on_change", s.on_change.is_some());
+                flag(out, "on_release", s.on_release.is_some());
+            }
             Element::Canvas(c) => {
                 put(out, format_args!("Canvas {:?}", c.label));
                 if let Some(effect) = c.effect {

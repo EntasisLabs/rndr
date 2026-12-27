@@ -14,6 +14,7 @@ use rndr_motion::{
 };
 
 use crate::export::{Export, Exported, Shot};
+use crate::face;
 use crate::figure;
 use crate::file;
 use crate::playback::Voice;
@@ -85,6 +86,8 @@ pub enum Channel {
     Object(Property),
     /// Of the camera.
     Camera(CameraPart),
+    /// One of [`Document::morphs`] of the selected character. It has one number.
+    Morph(usize),
 }
 
 /// A number of the light.
@@ -136,6 +139,8 @@ pub enum Field {
     Video(VideoNumber),
     /// How loud the sound is, in percent.
     Volume,
+    /// How strong one of [`Document::morphs`] of the selected character is.
+    Morph(usize),
 }
 
 /// Everything a person can do.
@@ -234,9 +239,17 @@ pub enum Act {
     AddSound,
     /// Take the sound out.
     RemoveSound,
+    /// Show the keys of a shape of the face in the timeline, or stop that.
+    PickMorph(usize),
+    /// Only list the shapes of a face with this in their names.
+    FindMorph(String),
+    /// Make a shape of the face this strong, in a drag that [`Act::LetGo`] ends.
+    SlideMorph(usize, f32),
+    /// A slider was let go.
+    LetGo,
 }
 
-enum Drag {
+pub(crate) enum Drag {
     /// Turning the camera, or sliding it. `from` is where the press was, until it moves.
     Orbit {
         last: [f32; 2],
@@ -285,6 +298,10 @@ enum Drag {
         hold: Hold,
         from: f32,
     },
+    /// The slider of a shape of the face.
+    Morph(usize),
+    /// Escape put things back, and the slider is still held.
+    GivenUp,
 }
 
 /// The editor's screen.
@@ -316,7 +333,7 @@ pub struct Editor {
     pub(crate) through: bool,
     /// The handle under the pointer.
     pub(crate) hover: Option<usize>,
-    drag: Option<Drag>,
+    pub(crate) drag: Option<Drag>,
     /// Text in a field that hasn't been accepted.
     pub(crate) draft: Option<(Field, String)>,
     pub(crate) status: String,
@@ -330,6 +347,7 @@ pub struct Editor {
     pub(crate) export: Option<Export>,
     /// The export's progress as last shown.
     percent: u32,
+    pub(crate) face: face::Face,
     /// Asks for a frame when there is progress to show.
     pub(crate) wake: Arc<dyn Wake>,
     shown: SharedScene,
@@ -379,6 +397,7 @@ impl Editor {
             voice: Voice::default(),
             export: None,
             percent: 0,
+            face: face::Face::default(),
             wake: Arc::new(NopWake),
             shown: SharedScene::default(),
         };
@@ -501,6 +520,7 @@ impl Editor {
                 let camera = self.document().camera()?;
                 (self.selected == Some(Pick::Camera)).then(|| camera.track(part))
             }
+            Channel::Morph(shape) => self.document().morph(self.object()?.id(), shape),
         }
     }
 
@@ -510,13 +530,21 @@ impl Editor {
             channel,
             keys: keys(channel).unwrap_or_default(),
         };
-        self.channels().into_iter().map(row).collect()
+        let mut channels = self.channels();
+        if let (Some(shape), Some(first)) = (self.face.shape, channels.first_mut()) {
+            *first = Channel::Morph(shape);
+        }
+        channels.into_iter().map(row).collect()
     }
 
     /// `edit` of the track behind `channel`, for the document.
-    fn track_edit(&self, channel: Channel, edit: TrackEdit) -> Option<Edit> {
+    pub(crate) fn track_edit(&self, channel: Channel, edit: TrackEdit) -> Option<Edit> {
         let property = match channel {
             Channel::Camera(part) => return Some(Edit::Camera(part, edit)),
+            Channel::Morph(shape) => {
+                let id = self.object()?.id();
+                return Some(Edit::Morph { id, shape, edit });
+            }
             Channel::Object(property) => property,
         };
         let id = self.object()?.id();
@@ -600,6 +628,9 @@ impl Editor {
         if let Field::Number(channel, axis) = field {
             let track = self.track(channel);
             return track.map_or_else(String::new, |t| number(t.at(self.frame)[axis]));
+        }
+        if let Field::Morph(shape) = field {
+            return self.text(Field::Number(Channel::Morph(shape), 0));
         }
         let Some(object) = self.object() else {
             return String::new();
@@ -698,7 +729,12 @@ impl Editor {
         if !is_hover
             && !matches!(
                 act,
-                Act::Viewport(_) | Act::Timeline(_) | Act::Aim(_) | Act::Cancel | Act::Undo
+                Act::Viewport(_)
+                    | Act::Timeline(_)
+                    | Act::Aim(_)
+                    | Act::SlideMorph(..)
+                    | Act::Cancel
+                    | Act::Undo
             )
         {
             self.finish_drag();
@@ -831,6 +867,11 @@ impl Editor {
                 self.for_sound = true;
             }
             Act::RemoveSound => self.edit(Edit::RemoveSound),
+            Act::PickMorph(shape) => self.pick_morph(shape),
+            Act::FindMorph(find) => self.find_morph(find),
+            Act::SlideMorph(shape, weight) => self.slide_morph(shape, weight),
+            // That ended the drag already.
+            Act::LetGo => {}
         }
         self.keep_playhead();
         self.keep_selection_real();
@@ -888,6 +929,8 @@ impl Editor {
         self.block = self.block.filter(|id| blocks.clone().any(|b| b == *id));
         self.on_sound &= self.document().sound().is_some();
         self.through &= self.document().camera().is_some();
+        let shapes = self.morphs().len();
+        self.face.shape = self.face.shape.filter(|shape| *shape < shapes);
         self.key = self.key.filter(|(channel, frame)| {
             *frame <= self.document().last_frame()
                 && self
@@ -922,9 +965,10 @@ impl Editor {
         self.block = None;
         self.on_sound = false;
         self.hover = None;
+        self.face = face::Face::default();
     }
 
-    fn pause(&mut self) {
+    pub(crate) fn pause(&mut self) {
         self.playing = false;
         self.frame = self.on_frame() as f32;
     }
@@ -945,7 +989,7 @@ impl Editor {
         self.report(result);
     }
 
-    fn preview(&mut self, edit: Edit) {
+    pub(crate) fn preview(&mut self, edit: Edit) {
         let result = self.project.preview(edit);
         self.report(result);
     }
@@ -953,15 +997,27 @@ impl Editor {
     /// The animations of the character that is selected, with how long they are.
     /// Its first bone stands for all of it.
     pub(crate) fn clips(&self) -> Vec<(String, f32)> {
-        let whole = self.object().filter(|o| {
-            let on = o.parent().and_then(|on| self.document().object(on));
-            on.is_none_or(|on| on.shape != Shape::Bone)
-        });
-        let clips = whole.map_or(Vec::new(), |o| self.document().clips(o.id()));
+        let clips = self
+            .first_bone()
+            .map_or(Vec::new(), |o| self.document().clips(o.id()));
         let clips = clips
             .into_iter()
             .map(|(name, long)| (name.to_owned(), long));
         clips.collect()
+    }
+
+    /// What is selected, if it isn't on a bone.
+    fn first_bone(&self) -> Option<&Object> {
+        self.object().filter(|o| {
+            let on = o.parent().and_then(|on| self.document().object(on));
+            on.is_none_or(|on| on.shape != Shape::Bone)
+        })
+    }
+
+    /// The shapes that the face of the character that is selected can take.
+    pub(crate) fn morphs(&self) -> Vec<&str> {
+        let whole = self.first_bone();
+        whole.map_or(Vec::new(), |o| self.document().morphs(o.id()))
     }
 
     /// The animations on the timeline of the character that a selected bone is of.
@@ -1354,6 +1410,9 @@ impl Editor {
             let frame = self.on_frame();
             return self.track_edit(channel, TrackEdit::Set { frame, value });
         }
+        if let Field::Morph(shape) = field {
+            return self.read(Field::Number(Channel::Morph(shape), 0), text);
+        }
         let object = self.object()?;
         let id = object.id();
         Some(match field {
@@ -1419,6 +1478,12 @@ impl Editor {
         };
         if let Some(edit) = self.track_edit(channel, edit) {
             self.edit(edit);
+            // Show the row it is in.
+            match channel {
+                Channel::Morph(shape) => self.face.shape = Some(shape),
+                Channel::Object(Property::Position) => self.face.shape = None,
+                _ => {}
+            }
             if !keyed {
                 self.key = Some((channel, frame));
             }
@@ -1484,7 +1549,8 @@ impl Editor {
     }
 
     fn cancel_drag(&mut self) {
-        self.drag = None;
+        let slides = matches!(self.drag, Some(Drag::Morph(_) | Drag::GivenUp));
+        self.drag = slides.then_some(Drag::GivenUp);
         self.project.cancel();
     }
 

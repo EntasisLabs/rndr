@@ -5,6 +5,7 @@ use rndr_core::{
     events, hit_test, take_action_intents_matching, App, Entity, Focus, Input, Parent, Rect,
     Schedule, Submitted, TextChanged, World,
 };
+use rndr_ui::inputs::SliderChange;
 use rndr_ui::selection::{SelectionChange, SelectionValue};
 
 use crate::element::{PointerEvent, PointerKind};
@@ -159,7 +160,29 @@ fn actions<A: Clone>(world: &mut World, tree: &mut Tree<A>) -> Vec<A> {
             actions.push(send(*on));
         }
     }
+    slides(world, tree, &mut actions);
     actions
+}
+
+/// What the sliders of this screen were set to, and which one was let go.
+fn slides<A: Clone>(world: &World, tree: &mut Tree<A>, actions: &mut Vec<A>) {
+    for change in events::<SliderChange>(world) {
+        if let Some(Route::Slide { change: send, .. }) = tree.routes.get(&change.control) {
+            actions.push(send(change.value as f32));
+            tree.sliding = Some(change.control);
+        }
+    }
+    // A key changes it without the button.
+    if world.resource::<Input>().is_some_and(|i| i.pointer.down) {
+        return;
+    }
+    let route = tree
+        .sliding
+        .take()
+        .and_then(|entity| tree.routes.get(&entity));
+    if let Some(Route::Slide { release, .. }) = route {
+        actions.extend(release.clone());
+    }
 }
 
 /// The canvas under a point, if it reports the pointer.

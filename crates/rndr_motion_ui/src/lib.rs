@@ -33,7 +33,10 @@
 //! trim it or have it start over. Where two of them overlap, one turns into the
 //! other. What was posed by hand moves along.
 //! **From a file** gets more of them, made for a character whose bones have the
-//! same names.
+//! same names, or a face with the same shapes.
+//!
+//! A character with a face that can smile or talk has a slider for each of its
+//! shapes in the inspector. Pick one by its name to see its keys in the timeline.
 //!
 //! **Add sound** puts a song or a voice in the timeline, and in the video. It is
 //! moved and trimmed as an animation is. While it plays, the picture goes by it.
@@ -44,6 +47,7 @@
 mod close;
 mod editor;
 mod export;
+mod face;
 mod figure;
 mod file;
 mod overlay;

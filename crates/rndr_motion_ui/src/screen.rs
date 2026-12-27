@@ -279,6 +279,9 @@ impl Editor {
             clips: if !drawing && (self.is_character() || !self.clips().is_empty()) {
                 self.animations()
             },
+            face: if !drawing && !self.morphs().is_empty() {
+                self.face()
+            },
             // A model has the colours it came with.
             color: if object && !bone {
                 self.field("Color", Field::Color)

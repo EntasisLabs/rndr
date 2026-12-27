@@ -11,16 +11,17 @@ use std::collections::{HashMap, HashSet};
 use rndr_core::motion::{self, Anim, Curve, Easing, LayoutMotion, Transition};
 use rndr_core::{
     children_of, replace_field_text, set_parent, Absolute, CapturesKeys, Children, EffectSlot,
-    Entity, Focusable, Label, Layout, Opacity, OwnsDrag, Placeholder, Radius, Scroll, Semantics,
-    Size, SurfaceSlot, TextField as CoreField, TextOverflow, TextStyle, World,
+    Entity, Focusable, Hidden, Label, Layout, Opacity, OwnsDrag, Placeholder, Radius, Scroll,
+    Semantics, Size, SurfaceSlot, TextField as CoreField, TextOverflow, TextStyle, World,
 };
 use rndr_paint::{Affine, CanvasPainter, CanvasRegistry};
 use rndr_ui::controls::{Button as UiButton, ButtonProps, HostIntent};
+use rndr_ui::inputs::{NumberRange, Slider as UiSlider, SliderProps};
 use rndr_ui::selection::{Checkbox as UiCheckbox, SelectionProps};
 use rndr_ui::{Corner, Space, Typography, UiError, UiId, UiRecipe, UiStyle, UiTheme};
 
 use crate::element::{
-    Button, Canvas, Checkbox, Draw, Element, PointerEvent, Send, Stack, Text, TextField,
+    Button, Canvas, Checkbox, Draw, Element, PointerEvent, Send, Slider, Stack, Text, TextField,
 };
 use crate::style::Style;
 use crate::tree::{Content, Key, View};
@@ -43,6 +44,10 @@ pub(crate) enum Route<A> {
     },
     Check(Send<bool, A>),
     Pointer(Send<PointerEvent, A>),
+    Slide {
+        change: Send<f32, A>,
+        release: Option<A>,
+    },
 }
 
 /// A widget that could not be mounted, and why.
@@ -63,6 +68,8 @@ pub(crate) struct Tree<A> {
     canvases: Vec<u64>,
     /// The canvas a held button started on.
     pub captured: Option<Entity>,
+    /// The slider that changed since the button went down.
+    pub sliding: Option<Entity>,
     /// Where the pointer was last frame.
     pub pointer: Option<[f32; 2]>,
     /// Scrolling a canvas has claimed this frame.
@@ -82,6 +89,7 @@ enum Kind {
     TextField,
     Checkbox,
     Canvas,
+    Slider,
 }
 
 struct Node {
@@ -106,6 +114,7 @@ impl<A> Tree<A> {
             paths: HashMap::new(),
             canvases: Vec::new(),
             captured: None,
+            sliding: None,
             pointer: None,
             wheel: None,
             problems: Vec::new(),
@@ -189,6 +198,7 @@ impl<A> Tree<A> {
             Element::TextField(field) => self.field(world, parent, old, field),
             Element::Checkbox(check) => self.checkbox(world, parent, id, check),
             Element::Canvas(canvas) => self.canvas(world, parent, old, id, canvas),
+            Element::Slider(slider) => self.slider(world, parent, id, slider),
         };
         let entity = match mounted {
             Ok(entity) => entity,
@@ -485,6 +495,48 @@ impl<A> Tree<A> {
         Ok(entity)
     }
 
+    fn slider(
+        &mut self,
+        world: &mut World,
+        parent: Entity,
+        id: UiId,
+        slider: Slider<A>,
+    ) -> Result<Entity, UiError> {
+        let mut props = SliderProps::new(slider.label);
+        props.enabled = slider.enabled && slider.on_change.is_some();
+        let [min, max] = [slider.min, slider.max].map(f64::from);
+        props.range = NumberRange {
+            min,
+            max,
+            step: (max - min) / 100.0,
+            page: (max - min) / 10.0,
+        };
+        let handle = UiSlider::mount(world, parent, id, props, slider.value.into())?;
+        let (entity, track) = (handle.root, handle.track(world));
+        // `rndr_ui` writes the label over it.
+        for child in children_of(world, entity) {
+            if Some(child) != track {
+                world.insert(child, Hidden);
+            }
+        }
+        // The part after the thumb has no colour of its own, and is hard to see.
+        let after = track.and_then(|track| children_of(world, track).pop());
+        if let Some(after) = after {
+            let line = UiStyle {
+                background: Some(rndr_ui::Token::StrongStroke.into()),
+                corner: Some(Corner::Compact),
+                ..UiStyle::default()
+            };
+            world.insert(after, UiRecipe(line));
+        }
+        world.insert(entity, OwnsDrag);
+        if let Some(change) = slider.on_change.filter(|_| slider.enabled) {
+            let release = slider.on_release;
+            self.routes.insert(entity, Route::Slide { change, release });
+        }
+        Ok(entity)
+    }
+
     fn canvas(
         &mut self,
         world: &mut World,
@@ -605,6 +657,7 @@ fn kind<A>(element: &Element<A>) -> Kind {
         Element::TextField(_) => Kind::TextField,
         Element::Checkbox(_) => Kind::Checkbox,
         Element::Canvas(_) => Kind::Canvas,
+        Element::Slider(_) => Kind::Slider,
     }
 }
 

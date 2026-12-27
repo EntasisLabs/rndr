@@ -53,7 +53,7 @@ impl Scene3d {
         }
         for skin in &self.skins {
             let boxes = skin.boxes(&self.cubes).unwrap_or_default();
-            for at in skin.model.corners(&boxes) {
+            for at in skin.model.corners(&boxes, &skin.morphs) {
                 let at = to_light.transform_point3(at);
                 low = low.min(at);
                 high = high.max(at);

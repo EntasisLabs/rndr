@@ -309,6 +309,7 @@ pub fn name(channel: Channel) -> &'static str {
         Channel::Object(Property::Rotation) => "Rotation",
         Channel::Object(Property::Scale) => "Scale",
         Channel::Camera(CameraPart::Target) => "Target",
+        Channel::Morph(_) => "Face",
     }
 }
 
@@ -473,8 +474,10 @@ fn strips(
     let mut before = 0;
     for Strip { block, name, long } in &shown.strips {
         let (from, to) = (x(block.frame), x(block.end()));
-        let mixed = x(before.max(block.frame));
-        before = block.end();
+        // One that only moves the face can be over a part of another.
+        let inside = before > block.end();
+        let mixed = x(if inside { 0 } else { before }.max(block.frame));
+        before = before.max(block.end());
         if to - from < 0.5 {
             continue;
         }

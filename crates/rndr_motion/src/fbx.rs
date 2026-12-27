@@ -1,9 +1,12 @@
 //! Makes a `.glb` file of an FBX file, so that all else only has to know one.
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 
 use glam::{DMat4, DQuat, DVec3, Vec3};
 use serde_json::{json, Value};
+
+use crate::morph;
 
 /// The most memory a file may take. Damaged ones can ask for any amount.
 const MOST_MEMORY: usize = 1 << 30;
@@ -16,7 +19,8 @@ const JUMP: f64 = 0.001;
 const SAME: f64 = 1e-5;
 
 /// The file as it is, or what an FBX file has in it as a `.glb` file. Without
-/// `meshes` those stay out, and only the skeleton and its animations are in it.
+/// `meshes` those stay out, and only the skeleton, the animations and the names of
+/// the shapes are in it.
 pub(crate) fn to_glb(file: &[u8], meshes: bool) -> Result<Cow<'_, [u8]>, String> {
     if !is_fbx(file) {
         return Ok(Cow::Borrowed(file));
@@ -48,9 +52,11 @@ pub(crate) fn to_glb(file: &[u8], meshes: bool) -> Result<Cow<'_, [u8]>, String>
     let mut writer = Writer::default();
     let rests = rests(&scene);
     writer.nodes(&scene, &rests)?;
-    if meshes {
-        for node in &scene.nodes {
+    for node in &scene.nodes {
+        if meshes {
             writer.mesh(node)?;
+        } else {
+            writer.names(node);
         }
     }
     for stack in &scene.anim_stacks {
@@ -184,6 +190,51 @@ struct Writer {
     animations: Vec<Value>,
 }
 
+/// The numbers of a shape go from 0 to 100, and in this to 1.
+const PERCENT: f64 = 0.01;
+/// The most numbers that say what the shapes of one mesh do in an animation.
+const MOST_WEIGHTS: usize = 1 << 24;
+
+/// The shapes of a mesh.
+fn shapes(mesh: &ufbx::Mesh) -> Vec<(&ufbx::BlendChannel, &ufbx::BlendShape)> {
+    let deformers = mesh.blend_deformers.into_iter();
+    let channels = deformers.flat_map(|deformer| &deformer.channels);
+    let found = channels.filter_map(|channel| {
+        // Others on the way there are left out, and it goes straight to the last.
+        let shape = channel.keyframes.last().map(|key| &*key.shape);
+        Some((channel, shape?))
+    });
+    found.take(morph::MOST).collect()
+}
+
+/// How strong a shape is, when its own number is `weight`.
+fn strength(channel: &ufbx::BlendChannel, weight: f64) -> f32 {
+    let whole = channel
+        .keyframes
+        .last()
+        .map_or(1.0, |key| key.target_weight);
+    let whole = if whole > 0.0 { whole } else { 1.0 };
+    morph::strength((weight / whole) as f32)
+}
+
+/// What a glTF mesh says about its shapes.
+fn describe(shapes: &[(&ufbx::BlendChannel, &ufbx::BlendShape)], mesh: &mut Value) {
+    if shapes.is_empty() {
+        return;
+    }
+    let weights = shapes.iter().map(|(c, _)| strength(c, c.weight));
+    mesh["weights"] = weights.collect::<Vec<f32>>().into();
+    let names = shapes.iter().map(|(channel, shape)| {
+        let own = &*channel.element.name;
+        String::from(if own.is_empty() {
+            &shape.element.name
+        } else {
+            own
+        })
+    });
+    mesh["extras"] = json!({"targetNames": names.collect::<Vec<String>>()});
+}
+
 /// The index of a node in the glTF file, where the scene isn't one.
 fn index(node: &ufbx::Node) -> Option<usize> {
     (node.element.typed_id as usize).checked_sub(1)
@@ -260,6 +311,7 @@ impl Writer {
         }
         let skin = mesh.skin_deformers.into_iter().next();
         let skin = skin.filter(|skin| !skin.clusters.is_empty());
+        let shapes = shapes(mesh);
         let mut parts = Vec::new();
         for part in &mesh.material_parts {
             let index = part.index as usize;
@@ -274,7 +326,7 @@ impl Writer {
                         DMat4::IDENTITY
                     }
                 });
-            if let Some(mut value) = self.part(mesh, part, skin, shift) {
+            if let Some(mut value) = self.part(mesh, part, skin, shift, &shapes) {
                 value["material"] = json!(self.material(material.map(|m| &**m)));
                 parts.push(value);
             }
@@ -283,7 +335,9 @@ impl Writer {
             return Ok(());
         }
         self.nodes[at]["mesh"] = json!(self.meshes.len());
-        self.meshes.push(json!({"primitives": parts}));
+        let mut value = json!({"primitives": parts});
+        describe(&shapes, &mut value);
+        self.meshes.push(value);
         if let Some(skin) = skin {
             let mut joints = Vec::new();
             let mut binds = Vec::new();
@@ -301,6 +355,56 @@ impl Writer {
         Ok(())
     }
 
+    /// Only the names of the shapes of a mesh, for an animation that moves them.
+    fn names(&mut self, node: &ufbx::Node) {
+        let Some((mesh, at)) = node.mesh.as_ref().zip(index(node)) else {
+            return;
+        };
+        let shapes = shapes(mesh);
+        if shapes.is_empty() {
+            return;
+        }
+        let point = self.floats(&[[0.0; 3]]);
+        self.accessors[point]["min"] = json!([0.0, 0.0, 0.0]);
+        self.accessors[point]["max"] = json!([0.0, 0.0, 0.0]);
+        let targets = vec![json!({"POSITION": point}); shapes.len()];
+        let point = json!({"attributes": {"POSITION": point}, "mode": 0, "targets": targets});
+        let mut value = json!({"primitives": [point]});
+        describe(&shapes, &mut value);
+        self.nodes[at]["mesh"] = json!(self.meshes.len());
+        self.meshes.push(value);
+    }
+
+    /// How far a shape takes each of `firsts`, which are vertices of the mesh.
+    fn target(&mut self, shape: &ufbx::BlendShape, firsts: &[usize]) -> Value {
+        let offsets = shape.offset_vertices.iter().zip(&shape.position_offsets);
+        let offsets: HashMap<usize, Vec3> = offsets
+            .map(|(vertex, by)| (*vertex as usize, vec3(*by).as_vec3()))
+            .filter(|(_, by)| *by != Vec3::ZERO && by.is_finite())
+            .collect();
+        let moved = (0u32..).zip(firsts);
+        let moved: Vec<(u32, Vec3)> = moved
+            .filter_map(|(at, vertex)| Some((at, *offsets.get(vertex)?)))
+            .collect();
+        let mut value = json!({"type": "VEC3", "componentType": 5126, "count": firsts.len()});
+        // Without any numbers it is all zeros.
+        if !moved.is_empty() {
+            let places = moved.iter().flat_map(|(at, _)| at.to_le_bytes());
+            let places = self.view(&places.collect::<Vec<u8>>());
+            let values = moved.iter().flat_map(|(_, by)| by.to_array());
+            let values = self.view(&values.flat_map(f32::to_le_bytes).collect::<Vec<u8>>());
+            value["sparse"] = json!({
+                "count": moved.len(),
+                "indices": {"bufferView": places, "componentType": 5125},
+                "values": {"bufferView": values},
+            });
+        }
+        self.accessors.push(value);
+        // Which way it faces then is worked out from this. Some programs say so, but
+        // Blender writes zeros.
+        json!({"POSITION": self.accessors.len() - 1})
+    }
+
     /// The faces of one material.
     fn part(
         &mut self,
@@ -308,6 +412,7 @@ impl Writer {
         part: &ufbx::MeshPart,
         skin: Option<&ufbx::SkinDeformer>,
         shift: DMat4,
+        shapes: &[(&ufbx::BlendChannel, &ufbx::BlendShape)],
     ) -> Option<Value> {
         let mut corners: Vec<u32> = Vec::new();
         let mut face_corners = vec![0; mesh.max_face_triangles * 3];
@@ -322,7 +427,7 @@ impl Writer {
             return None;
         }
         // Corners that are the same in every way are one.
-        let mut known = std::collections::HashMap::new();
+        let mut known = HashMap::new();
         let mut firsts: Vec<(usize, [f32; 3], [f32; 2])> = Vec::new();
         let mut indices: Vec<u8> = Vec::new();
         for corner in &corners {
@@ -387,7 +492,13 @@ impl Writer {
             attributes["WEIGHTS_0"] = json!(self.floats(&shares));
         }
         let indices = self.numbers("SCALAR", 5125, corners.len(), &indices);
-        Some(json!({"attributes": attributes, "indices": indices}))
+        let mut value = json!({"attributes": attributes, "indices": indices});
+        if !shapes.is_empty() {
+            let firsts: Vec<usize> = firsts.iter().map(|(vertex, _, _)| *vertex).collect();
+            let targets = shapes.iter().map(|(_, shape)| self.target(shape, &firsts));
+            value["targets"] = targets.collect();
+        }
+        Some(value)
     }
 
     fn material(&mut self, material: Option<&ufbx::Material>) -> usize {
@@ -462,7 +573,8 @@ impl Writer {
         }
         let still =
             |n: &ufbx::BakedNode| n.constant_translation && n.constant_rotation && n.constant_scale;
-        if baked.nodes.iter().all(still) {
+        let faces = faces(scene, baked);
+        if baked.nodes.iter().all(still) && faces.is_empty() {
             return;
         }
         // The times go by the keys. The range a file gives for them can be wrong.
@@ -476,7 +588,11 @@ impl Writer {
                 size.filter(|_| !n.constant_scale),
             ]
         });
-        let start = firsts.flatten().fold(f64::INFINITY, f64::min) as f32;
+        let shapes = faces.iter().flat_map(|(_, all)| all.iter().flatten());
+        let shapes = shapes.filter(|keys| !keys.constant_value);
+        let shapes = shapes.filter_map(|keys| Some(keys.keys.first()?.time));
+        let start = firsts.flatten().chain(shapes);
+        let start = start.fold(f64::INFINITY, f64::min) as f32;
         let mut channels = Vec::new();
         let mut samplers = Vec::new();
         for ((node, rest), baked) in scene.nodes.into_iter().zip(rests).zip(all) {
@@ -518,6 +634,17 @@ impl Writer {
             if let Some((times, values)) = turn {
                 let values: Vec<[f32; 4]> = values.into_iter().map(turned).collect();
                 channel("rotation", self.floats(&times), self.floats(&values));
+            }
+        }
+        for (node, all) in faces {
+            let Some(at) = index(node).filter(|at| !self.nodes[*at]["mesh"].is_null()) else {
+                continue;
+            };
+            if let Some((times, values)) = weights(node, &all, start) {
+                let target = json!({"node": at, "path": "weights"});
+                channels.push(json!({"sampler": samplers.len(), "target": target}));
+                let (input, output) = (self.floats(&times), self.floats(&values));
+                samplers.push(json!({"input": input, "output": output}));
             }
         }
         if !channels.is_empty() {
@@ -564,6 +691,67 @@ impl Writer {
         }
         Ok(file)
     }
+}
+
+/// The nodes with shapes that an animation moves, and the keys of each shape.
+fn faces<'a>(
+    scene: &'a ufbx::Scene,
+    baked: &'a ufbx::BakedAnim,
+) -> Vec<(&'a ufbx::Node, Vec<Option<&'a ufbx::BakedProp>>)> {
+    let mut moved: HashMap<u32, &ufbx::BakedProp> = HashMap::new();
+    for element in &baked.elements {
+        let mut props = element.props.iter();
+        if let Some(prop) = props.find(|prop| &*prop.name == "DeformPercent") {
+            moved.insert(element.element_id, prop);
+        }
+    }
+    let mut found = Vec::new();
+    for node in scene.nodes.iter().filter(|_| !moved.is_empty()) {
+        let shapes = node.mesh.as_ref().map(|mesh| shapes(mesh));
+        let keys = |(channel, _): &(&ufbx::BlendChannel, _)| {
+            moved.get(&channel.element.element_id).copied()
+        };
+        let all: Vec<_> = shapes.iter().flatten().map(keys).collect();
+        if all.iter().flatten().any(|prop| !prop.constant_value) {
+            found.push((&**node, all));
+        }
+    }
+    found
+}
+
+/// The keys for all shapes of a node together, as glTF has them.
+fn weights(
+    node: &ufbx::Node,
+    keys: &[Option<&ufbx::BakedProp>],
+    start: f32,
+) -> Option<Keys<[f32; 1]>> {
+    let shapes = shapes(node.mesh.as_ref()?);
+    let all = keys.iter().flatten().flat_map(|prop| &prop.keys);
+    let mut times: Vec<f32> = all.map(|key| key.time as f32).collect();
+    times.retain(|time| *time >= start);
+    times.sort_by(f32::total_cmp);
+    times.dedup();
+    if times.is_empty() || times.len().saturating_mul(keys.len()) > MOST_WEIGHTS {
+        return None;
+    }
+    let mut values = Vec::with_capacity(times.len() * keys.len());
+    for time in &times {
+        for ((channel, _), prop) in shapes.iter().zip(keys) {
+            let keys = prop.map_or(&[][..], |prop| prop.keys.as_ref());
+            let next = keys.partition_point(|key| (key.time as f32) <= *time);
+            let last = next.checked_sub(1).and_then(|last| keys.get(last));
+            let weight = match (last, keys.get(next)) {
+                (Some(last), Some(next)) => {
+                    let along = (f64::from(*time) - last.time) / (next.time - last.time);
+                    last.value.x + (next.value.x - last.value.x) * along.clamp(0.0, 1.0)
+                }
+                (Some(only), None) | (None, Some(only)) => only.value.x,
+                (None, None) => channel.weight / PERCENT,
+            };
+            values.push([strength(channel, weight * PERCENT)]);
+        }
+    }
+    Some((times.into_iter().map(|time| [time]).collect(), values))
 }
 
 /// The picture on a material.

@@ -8,6 +8,7 @@ use gltf::{accessor, buffer, image, mesh};
 
 use crate::clip::{Clip, Parts};
 use crate::fbx;
+use crate::morph::{self, Morph, Offsets, Shapes};
 
 /// A mesh with bones, from a `.glb` or `.fbx` file. Without a skeleton it has one bone,
 /// which moves all of it.
@@ -26,6 +27,7 @@ pub struct Model {
     /// Encoded pictures. One that couldn't be had is empty.
     pub(crate) pictures: Vec<Vec<u8>>,
     clips: Vec<Clip>,
+    pub(crate) morphs: Vec<Morph>,
     nodes: Nodes,
     /// From the file's scene to where the model stands.
     fit: Mat4,
@@ -61,6 +63,8 @@ pub(crate) struct Piece {
     pub cutoff: f32,
     /// Whether it is seen from behind too.
     pub two_sided: bool,
+    /// What shapes do to it.
+    pub morphs: Vec<Offsets>,
 }
 
 #[derive(Clone, Copy)]
@@ -113,6 +117,7 @@ impl Model {
             skins: Vec::new(),
             binds: Vec::new(),
             pieces: Vec::new(),
+            morphs: morph::Reader::new(),
         };
         let scene = gltf.default_scene().or_else(|| gltf.scenes().next());
         let mut next: Vec<gltf::Node<'_>> = match scene {
@@ -128,9 +133,10 @@ impl Model {
         }
         let Reader {
             mut binds,
-            pieces,
+            mut pieces,
             rigid,
             skins,
+            morphs,
             ..
         } = reader;
         let mut joints: HashSet<usize> = binds.iter().filter_map(|(joint, _)| *joint).collect();
@@ -155,6 +161,7 @@ impl Model {
             .images()
             .map(|image| picture(&image, &buffers).unwrap_or_default())
             .collect();
+        let morphs = morphs.finish(&mut pieces);
         let mut model = Self {
             file: Vec::new(),
             bones: Vec::new(),
@@ -163,6 +170,7 @@ impl Model {
             size: Vec3::ZERO,
             pictures,
             clips,
+            morphs,
             nodes,
             fit: Mat4::IDENTITY,
         };
@@ -173,11 +181,18 @@ impl Model {
             clips,
             bones,
             nodes,
+            morphs,
             ..
         } = &mut model;
         let moved: HashSet<usize> = bones.iter().flat_map(|b| nodes.up(b.node)).collect();
         // Others move only cameras and the like.
-        clips.retain(|clip| clip.moves.iter().any(|m| moved.contains(&m.node)));
+        clips.retain_mut(|clip| {
+            let bones = clip.moves.iter().any(|m| moved.contains(&m.node));
+            if !bones {
+                clip.moves.clear();
+            }
+            bones || clip.has_face(morphs)
+        });
         Ok(model)
     }
 
@@ -362,6 +377,7 @@ impl Model {
                 }
             }
         }
+        Morph::measure(&mut self.morphs, &self.pieces, &self.binds);
         Ok(())
     }
 
@@ -374,11 +390,23 @@ impl Model {
             .collect()
     }
 
-    /// Points that everything is between, when the boxes are at `boxes`.
+    /// Points that everything is between, when the boxes are at `boxes` and the
+    /// shapes are as strong as `weights` says.
     #[cfg(feature = "viewport")]
-    pub(crate) fn corners<'a>(&'a self, boxes: &'a [Mat4]) -> impl Iterator<Item = Vec3> + 'a {
-        let bones = self.bones.iter().zip(boxes);
-        bones.flat_map(|(bone, at)| {
+    pub(crate) fn corners<'a>(
+        &'a self,
+        boxes: &'a [Mat4],
+        weights: &[f32],
+    ) -> impl Iterator<Item = Vec3> + 'a {
+        let mut reaches: Vec<Option<[Vec3; 2]>> = self.bones.iter().map(|b| b.reach).collect();
+        for (morph, weight) in self.morphs.iter().zip(weights) {
+            for (bone, [low, high]) in morph.reach.iter().filter(|_| *weight != 0.0) {
+                if let Some(reach) = &mut reaches[*bone] {
+                    *reach = [reach[0] + *low * *weight, reach[1] + *high * *weight];
+                }
+            }
+        }
+        reaches.into_iter().zip(boxes).flat_map(|(reach, at)| {
             let corner = move |[low, high]: [Vec3; 2]| {
                 let pick = move |i: u32| {
                     let side = |axis: usize| {
@@ -392,17 +420,27 @@ impl Model {
                 };
                 (0..8).map(pick)
             };
-            bone.reach.into_iter().flat_map(corner)
+            reach.into_iter().flat_map(corner)
         })
     }
 
     /// The bone a ray meets first, and how far away.
-    pub(crate) fn hit(&self, boxes: &[Mat4], origin: Vec3, way: Vec3) -> Option<(usize, f32)> {
+    pub(crate) fn hit(
+        &self,
+        (boxes, weights): (&[Mat4], &[f32]),
+        origin: Vec3,
+        way: Vec3,
+    ) -> Option<(usize, f32)> {
         let pose = self.pose(boxes);
         let mut nearest: Option<(&Vertex, f32)> = None;
         for piece in &self.pieces {
-            let place = |v: &Vertex| v.blend(&pose).transform_point3(v.at);
-            let places: Vec<Vec3> = piece.vertices.iter().map(place).collect();
+            let shaped = piece.shaped(weights);
+            let place = |(at, v): (usize, &Vertex)| {
+                let at = shaped.as_ref().map_or(v.at, |all| all[at][0]);
+                v.blend(&pose).transform_point3(at)
+            };
+            let vertices = piece.vertices.iter().enumerate();
+            let places: Vec<Vec3> = vertices.map(place).collect();
             for corners in piece.indices.as_chunks::<3>().0 {
                 let corners = corners.map(|i| i as usize);
                 let Some((distance, corner)) = meet(corners.map(|i| places[i]), origin, way) else {
@@ -547,6 +585,7 @@ struct Reader<'a> {
     /// A joint, if any, and the way there from a mesh.
     binds: Vec<(Option<usize>, Mat4)>,
     pieces: Vec<Piece>,
+    morphs: morph::Reader,
 }
 
 impl Reader<'_> {
@@ -572,8 +611,9 @@ impl Reader<'_> {
             }
         };
         let joints = skin.as_ref().map_or(0, |skin| skin.joints().count());
+        let shapes = Shapes::of(node, &mesh);
         for part in mesh.primitives() {
-            self.piece(&part, first, joints)?;
+            self.piece(&part, first, joints, &shapes)?;
         }
         Ok(())
     }
@@ -606,6 +646,7 @@ impl Reader<'_> {
         part: &gltf::Primitive<'_>,
         first: u16,
         joints: usize,
+        shapes: &Shapes,
     ) -> Result<(), String> {
         let buffers = self.buffers;
         let reader = part.reader(|buffer| buffers.get(buffer.index()).map(Vec::as_slice));
@@ -668,7 +709,9 @@ impl Reader<'_> {
                 }
             }
         }
-        match reader.read_normals() {
+        let normals = reader.read_normals();
+        let smooth = normals.is_some();
+        match normals {
             Some(all) => {
                 for (vertex, normal) in vertices.iter_mut().zip(all) {
                     vertex.normal = normal.into();
@@ -682,6 +725,8 @@ impl Reader<'_> {
             // Nothing is see-through here. It is there or it isn't.
             gltf::material::AlphaMode::Blend => 0.5,
         };
+        let mesh = (&vertices[..], &indices[..]);
+        let morphs = self.morphs.piece(part, buffers, shapes, mesh, smooth);
         self.pieces.push(Piece {
             vertices,
             indices,
@@ -689,6 +734,7 @@ impl Reader<'_> {
             picture: texture.map(|t| t.texture().source().index()),
             cutoff,
             two_sided: material.double_sided(),
+            morphs,
         });
         Ok(())
     }
@@ -739,7 +785,14 @@ pub(crate) fn guarded<T>(
 
 /// A file, and what it keeps its numbers in.
 pub(crate) fn open(file: &[u8]) -> Result<(gltf::Gltf, Vec<Vec<u8>>), String> {
-    let gltf = gltf::Gltf::from_slice(file).map_err(|error| match error {
+    let gltf = gltf::Gltf::from_slice(file).or_else(|error| match error {
+        // `check_bounds` looks at which they are.
+        gltf::Error::Validation(all) if all.iter().all(morph::is_about_blank) => {
+            gltf::Gltf::from_slice_without_validation(file)
+        }
+        _ => Err(error),
+    });
+    let gltf = gltf.map_err(|error| match error {
         gltf::Error::Validation(_) => {
             format!("it uses something that isn't supported ({error})")
         }
@@ -804,13 +857,19 @@ fn check_bounds(gltf: &gltf::Gltf, buffers: &[Vec<u8>]) -> Result<(), String> {
             return Err(cut());
         }
     }
+    // Exporters leave out what a shape doesn't change.
+    let targets = gltf.meshes().flat_map(|mesh| mesh.primitives());
+    let targets = targets.flat_map(|part| part.morph_targets());
+    let targets = targets.flat_map(|t| [t.positions(), t.normals(), t.tangents()]);
+    let targets = targets.flatten().filter(morph::is_blank);
+    let shapes: HashSet<usize> = targets.map(|accessor| accessor.index()).collect();
     for accessor in gltf.accessors() {
         let (count, size) = (accessor.count(), accessor.size());
         if let Some(view) = accessor.view() {
             if !fits(&view, accessor.offset(), count, size) {
                 return Err(cut());
             }
-        } else if accessor.sparse().is_none() && count > 0 {
+        } else if morph::is_blank(&accessor) && !shapes.contains(&accessor.index()) {
             // It says it is all zeros, which no mesh is. The reader can't take it.
             return Err("some of its numbers are left out".into());
         }
