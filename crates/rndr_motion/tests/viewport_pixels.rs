@@ -5,8 +5,8 @@ use std::sync::Arc;
 use rndr_core::{App, Color, EffectSlot, Layout, Rect, Size, Viewport as WindowArea};
 use rndr_motion::glam::{self, EulerRot, Quat, Vec3};
 use rndr_motion::{
-    Cube, Edit, Face, FaceCanvas, Floor, Hit, Light, Model, OrbitCamera, Project, Scene3d, Shape,
-    SharedScene, TrackEdit, Viewport,
+    Cube, Edit, Face, FaceCanvas, Floor, Hit, Light, Look, Model, OrbitCamera, Project, Scene3d,
+    Shape, SharedScene, Sky, SkyKind, Spark, Speck, TrackEdit, Viewport,
 };
 use rndr_paint::{Canvas, FillRule, Path};
 use rndr_render::{Exporter, GpuEffects, RgbaImage};
@@ -632,4 +632,261 @@ fn a_shape_moves_the_skin_and_its_shadow() {
             assert!(floor[3] + 40 < now_floor[3], "{floor:?} {now_floor:?}");
         }
     }
+}
+
+fn pixel(image: &RgbaImage, x: u32, y: u32) -> [i32; 4] {
+    let at = ((y * image.width + x) * 4) as usize;
+    [0, 1, 2, 3].map(|c| i32::from(image.rgba[at + c]))
+}
+
+/// How far apart two colours are.
+fn apart(a: [i32; 4], b: [i32; 4]) -> i32 {
+    (0..3).map(|c| (a[c] - b[c]).abs()).sum()
+}
+
+/// The channels of a colour as they show.
+fn shown(color: Color) -> [i32; 4] {
+    [color.r, color.g, color.b, 1.0].map(|c| (c * 255.0).round() as i32)
+}
+
+#[test]
+fn a_sky_fills_the_view_with_a_sun_where_the_light_is() {
+    let mut stage = Stage::new();
+    stage.scene.lock().unwrap().floor = Floor::Plain;
+    let without = stage.draw();
+    assert_eq!(alpha(&without, 64, 10), 0);
+    let sun = Vec3::new(0.0, 0.35, -1.0);
+    {
+        let mut scene = stage.scene.lock().unwrap();
+        scene.sky = Some(Sky::new(SkyKind::Night));
+        scene.light = Light {
+            toward: sun,
+            intensity: 1.0,
+            ..Light::default()
+        };
+        scene.camera = OrbitCamera::looking(Vec3::Y, Vec3::Y + sun);
+    }
+    let image = stage.draw();
+    assert!((0..SIZE * SIZE).all(|at| alpha(&image, at % SIZE, at / SIZE) == 255));
+    let [middle, side] = [(64, 64), (20, 64)].map(|(x, y)| pixel(&image, x, y));
+    assert!(middle[..3].iter().all(|c| *c > 230), "{middle:?}");
+    assert!(side[..3].iter().all(|c| *c < 130), "{side:?}");
+
+    // Behind the viewer it is the same sky without a sun.
+    stage.scene.lock().unwrap().light.toward = -sun;
+    let image = stage.draw();
+    assert!(pixel(&image, 64, 64)[..3].iter().all(|c| *c < 130));
+
+    // Level, the horizon is in the middle: haze above, and ground below.
+    let mut sky = Sky::new(SkyKind::Day);
+    sky.fog = 0.0;
+    stage.scene.lock().unwrap().sky = Some(sky);
+    stage.scene.lock().unwrap().camera = OrbitCamera::looking(Vec3::Y, Vec3::Y - Vec3::Z);
+    let image = stage.draw();
+    let (haze, ground) = (pixel(&image, 64, 62), pixel(&image, 64, 125));
+    assert!(apart(haze, shown(sky.horizon)) < 60, "{haze:?}");
+    assert!(ground[1] > ground[2] + 15, "it is green: {ground:?}");
+}
+
+#[test]
+fn far_things_fade_into_the_fog() {
+    let mut stage = Stage::new();
+    let sky = Sky::new(SkyKind::Day);
+    let mut drawn = |fog, far: f32| {
+        {
+            let mut scene = stage.scene.lock().unwrap();
+            scene.sky = Some(Sky { fog, ..sky });
+            scene.light.intensity = 0.0;
+            scene.camera = OrbitCamera::looking(Vec3::Y, Vec3::Y - Vec3::Z);
+            scene.cubes = vec![Cube {
+                position: Vec3::new(0.0, 1.0, -far),
+                scale: Vec3::splat(far * 0.3),
+                color: RED,
+                ..Cube::default()
+            }];
+        }
+        pixel(&stage.draw(), 64, 64)
+    };
+    let haze = shown(sky.horizon);
+    let (near, far) = (drawn(0.5, 4.0), drawn(0.8, 60.0));
+    let clear = drawn(0.0, 60.0);
+    assert!(apart(near, clear) < 30, "{near:?} {clear:?}");
+    assert!(apart(far, haze) < 60, "{far:?} {haze:?}");
+    assert!(apart(clear, haze) > 200, "{clear:?} {haze:?}");
+}
+
+#[test]
+fn what_glows_needs_no_light_and_spills_over() {
+    let mut stage = Stage::new();
+    {
+        let mut scene = stage.scene.lock().unwrap();
+        scene.light.ambient = 0.0;
+        scene.cubes.push(Cube {
+            color: Color::rgb(0.2, 0.9, 0.3),
+            ..Cube::default()
+        });
+    }
+    let dark = stage.draw();
+    assert!(pixel(&dark, 64, 64)[..3].iter().all(|c| *c < 3));
+    stage.scene.lock().unwrap().cubes[0].look.glow = 0.8;
+    let image = stage.draw();
+    let middle = pixel(&image, 64, 64);
+    assert!(middle[1] > 220 && middle[1] > middle[0], "{middle:?}");
+    // The cube ends before here.
+    let beside = pixel(&image, 100, 64);
+    assert_eq!(alpha(&dark, 100, 64), 0);
+    assert!(beside[1] > 8 && beside[1] > beside[0], "{beside:?}");
+    let far = pixel(&image, 126, 64);
+    assert!(far[1] < beside[1], "{far:?} {beside:?}");
+}
+
+fn see_through(position: Vec3, color: Color, opacity: f32) -> Cube {
+    Cube {
+        position,
+        color,
+        look: Look {
+            opacity,
+            ..Look::default()
+        },
+        ..Cube::default()
+    }
+}
+
+#[test]
+fn see_through_things_show_what_is_behind_them_in_any_order() {
+    let mut stage = Stage::new();
+    stage.scene.lock().unwrap().light.ambient = 1.0;
+    let wall = see_through(Vec3::Z * -3.0, GREEN, 1.0);
+    let back = see_through(Vec3::Z * -1.5, BLUE, 0.5);
+    let front = see_through(Vec3::ZERO, RED, 0.5);
+    let mut images = Vec::new();
+    for order in [[0, 1, 2], [2, 1, 0], [1, 2, 0]] {
+        let all = [&wall, &back, &front];
+        stage.scene.lock().unwrap().cubes = order.map(|at| all[at].clone()).to_vec();
+        images.push(stage.draw());
+    }
+    assert!(images.iter().all(|image| image.rgba == images[0].rgba));
+    // Half of the light is from the front one, and half of the rest from the next.
+    let middle = pixel(&images[0], 64, 64);
+    assert!(middle[0] > middle[1] + 20, "{middle:?}");
+    assert!((middle[1] - middle[2]).abs() < 4, "{middle:?}");
+    assert!(middle[1] > 100 && middle[3] == 255, "{middle:?}");
+
+    // With nothing behind, the window behind the scene shows.
+    let mut alone = |opacity| {
+        stage.scene.lock().unwrap().cubes = vec![see_through(Vec3::ZERO, RED, opacity)];
+        stage.draw()
+    };
+    assert!((alpha(&alone(0.5), 64, 64)).abs_diff(128) < 3);
+    assert_eq!(alpha(&alone(0.0), 64, 64), 0);
+    assert_eq!(alpha(&alone(1.0), 64, 64), 255);
+}
+
+#[test]
+fn what_is_see_through_has_a_lighter_shadow() {
+    let mut stage = Stage::new();
+    {
+        let mut scene = stage.scene.lock().unwrap();
+        scene.light = Light {
+            toward: Vec3::new(-1.0, 0.0, 1.0),
+            ..Light::default()
+        };
+        scene.cubes = vec![
+            Cube {
+                position: Vec3::new(0.0, 0.0, -1.0),
+                scale: Vec3::new(4.0, 4.0, 1.0),
+                ..Cube::default()
+            },
+            Cube {
+                position: Vec3::new(-1.0, 0.0, 1.0),
+                scale: Vec3::splat(0.4),
+                ..Cube::default()
+            },
+        ];
+    }
+    let view = rndr_motion::View {
+        camera: stage.scene.lock().unwrap().camera,
+        size: [SIZE as f32; 2],
+    };
+    let [x, y] = view.project(Vec3::new(0.5, 0.0, -0.5)).unwrap();
+    let mut shade = |opacity| {
+        stage.scene.lock().unwrap().cubes[1].look.opacity = opacity;
+        brightness(&stage.draw(), x as u32, y as u32)
+    };
+    let [full, half, none] = [1.0, 0.5, 0.0].map(&mut shade);
+    assert!(full + 20 < half && half + 20 < none, "{full} {half} {none}");
+}
+
+#[test]
+fn a_whole_character_can_be_seen_through() {
+    let mut stage = Stage::new();
+    let mut project = Project::default();
+    let model = Arc::new(Model::read(person::glb()).unwrap());
+    let id = project.add_model(model, "Someone", Vec3::ZERO).unwrap();
+    let camera = OrbitCamera {
+        target: project.document().placed(id, 0.0).unwrap().cube.position,
+        yaw: 0.0,
+        pitch: 0.0,
+        ..OrbitCamera::default()
+    };
+    let mut draw = |opacity| {
+        let look = Look {
+            opacity,
+            ..Look::default()
+        };
+        project.edit(Edit::SetLook(id, Some(look))).unwrap();
+        let mut scene = project.document().scene(0.0, camera);
+        scene.floor = Floor::None;
+        *stage.scene.lock().unwrap() = scene;
+        stage.draw()
+    };
+    let [solid, half, gone] = [1.0, 0.5, 0.0].map(&mut draw);
+    let mut seen = 0;
+    for at in 0..SIZE * SIZE {
+        let [a, b, c] = [&solid, &half, &gone].map(|i| alpha(i, at % SIZE, at / SIZE));
+        assert_eq!(c, 0);
+        if a == 255 {
+            seen += 1;
+            // Never twice as much where one limb is before another.
+            assert!(b.abs_diff(128) < 3 || b < 128, "{b}");
+        }
+    }
+    assert!(seen > 100, "{seen}");
+}
+
+#[test]
+fn sparks_shine_and_dust_is_lit_and_both_go_behind_things() {
+    let mut stage = Stage::new();
+    let spark = |glow, speck| Spark {
+        at: Vec3::ZERO,
+        size: 0.5,
+        color: Color::rgb(1.0, 0.6, 0.2),
+        glow,
+        speck,
+        turn: 0.0,
+    };
+    let mut draw = |spark: Spark, cubes: Vec<Cube>, ambient| {
+        let mut scene = stage.scene.lock().unwrap();
+        scene.light.ambient = ambient;
+        (scene.sparks, scene.cubes) = (vec![spark], cubes);
+        drop(scene);
+        stage.draw()
+    };
+    for speck in [Speck::Soft, Speck::Star, Speck::Flake] {
+        let lit = pixel(&draw(spark(1.0, speck), Vec::new(), 0.0), 64, 64);
+        assert!(lit[0] > 180 && lit[0] > lit[2] + 60, "{speck:?} {lit:?}");
+        let dust = pixel(&draw(spark(0.0, speck), Vec::new(), 0.0), 64, 64);
+        assert!(dust[0] < 3 && dust[3] > 150, "{speck:?} {dust:?}");
+        let dust = pixel(&draw(spark(0.0, speck), Vec::new(), 1.0), 64, 64);
+        assert!(dust[0] > 150, "{speck:?} {dust:?}");
+    }
+    let soft = draw(spark(1.0, Speck::Soft), Vec::new(), 0.0);
+    assert_eq!(alpha(&soft, 3, 3), 0, "it ends");
+    let wall = Cube {
+        position: Vec3::Z,
+        color: BLUE,
+        ..Cube::default()
+    };
+    let behind = draw(spark(1.0, Speck::Soft), vec![wall], 1.25);
+    assert_eq!(channel(&behind, 64, 64), Some(2));
 }

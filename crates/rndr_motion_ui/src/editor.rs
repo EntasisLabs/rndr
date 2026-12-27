@@ -10,7 +10,7 @@ use rndr_motion::glam::Vec3;
 use rndr_motion::{
     Block, BlockId, CameraPart, Cue, Document, Edit, EditError, Face, Gizmo, Grab, Ink, Light,
     Model, Motions, Object, ObjectId, OrbitCamera, Placed, Project, Property, Role, Rub, Scene3d,
-    Shape, SharedScene, Sound, SoundTrack, Tool, Track, TrackEdit, View,
+    Shape, SharedScene, SkyKind, Sound, SoundTrack, Tool, Track, TrackEdit, View,
 };
 
 use crate::export::{Export, Exported, Shot};
@@ -18,6 +18,7 @@ use crate::face;
 use crate::figure;
 use crate::file;
 use crate::game::{Game, NOBODY, ORBIT};
+use crate::looks::{LookNumber, SkyColor};
 use crate::pack::{Package, System};
 use crate::playback::Voice;
 use crate::sun;
@@ -141,6 +142,10 @@ pub enum Field {
     Volume,
     /// How strong one of [`Document::morphs`] of the selected character is.
     Morph(usize),
+    /// How much of something the selected object or the sky has, in percent.
+    Look(LookNumber),
+    /// A colour of the sky.
+    Sky(SkyColor),
 }
 
 /// Everything a person can do.
@@ -255,6 +260,13 @@ pub enum Act {
     FindMorph(String),
     /// Make a shape of the face this strong, in a drag that [`Act::LetGo`] ends.
     SlideMorph(usize, f32),
+    /// Put a sky behind the scene, or take it away.
+    Sky(Option<SkyKind>),
+    /// Make something about the looks this much, from 0 to 1, in a drag that
+    /// [`Act::LetGo`] ends.
+    SlideLook(LookNumber, f32),
+    /// Have the selected object look as it does by itself.
+    ResetLook,
     /// A slider was let go.
     LetGo,
 }
@@ -310,6 +322,8 @@ pub(crate) enum Drag {
     },
     /// The slider of a shape of the face.
     Morph(usize),
+    /// The slider of something about the looks.
+    Look(LookNumber),
     /// Escape put things back, and the slider is still held.
     GivenUp,
 }
@@ -616,6 +630,8 @@ impl Editor {
         match field {
             Field::PenColor => return write_color(self.pen),
             Field::PenWidth => return number(self.pen_width),
+            Field::Look(which) => return number(self.percent(which)),
+            Field::Sky(which) => return self.sky_color(which),
             _ => {}
         }
         let document = self.document();
@@ -758,6 +774,7 @@ impl Editor {
                     | Act::Timeline(_)
                     | Act::Aim(_)
                     | Act::SlideMorph(..)
+                    | Act::SlideLook(..)
                     | Act::Cancel
                     | Act::Undo
             )
@@ -852,7 +869,10 @@ impl Editor {
             Act::LookThrough => self.through = !self.through,
             Act::KeyAll => self.key_all(),
             Act::NextEase => self.next_ease(),
-            Act::ResetLight => self.edit(Edit::SetLight(Light::default())),
+            Act::ResetLight => self.edit(Edit::SetLight(self.document().first_light())),
+            Act::Sky(kind) => self.edit(Edit::PickSky(kind)),
+            Act::SlideLook(which, amount) => self.slide_look(which, amount),
+            Act::ResetLook => self.reset_look(),
             Act::Aim(event) => self.aim(event),
             Act::Size(size) => self.edit(Edit::SetSize(size)),
             Act::Swatch(event) => {
@@ -1020,7 +1040,7 @@ impl Editor {
         }
     }
 
-    fn edit(&mut self, edit: Edit) {
+    pub(crate) fn edit(&mut self, edit: Edit) {
         let result = self.project.edit(edit);
         self.report(result);
     }
@@ -1467,6 +1487,11 @@ impl Editor {
             let cue = self.sound()?.cue();
             return Some(Edit::SetSound(Cue { volume, ..cue }));
         }
+        match field {
+            Field::Look(which) => return self.read_look(which, text),
+            Field::Sky(which) => return self.read_sky(which, text),
+            _ => {}
+        }
         if let Field::Video(which) = field {
             let typed: f32 = text.parse().ok()?;
             let [width, height] = self.document().size();
@@ -1563,7 +1588,9 @@ impl Editor {
         let result = match (self.set_pen(field, &text), edit) {
             (Some(result), _) => result,
             (None, Some(edit)) => self.project.edit(edit).map_err(|e| e.to_string()),
-            (None, None) if field == Field::Color => Err(NOT_A_COLOR.into()),
+            (None, None) if matches!(field, Field::Color | Field::Sky(_)) => {
+                Err(NOT_A_COLOR.into())
+            }
             (None, None) => Err(format!("`{}` is not a number", text.trim())),
         };
         self.status.clear();
@@ -1655,7 +1682,10 @@ impl Editor {
     }
 
     fn cancel_drag(&mut self) {
-        let slides = matches!(self.drag, Some(Drag::Morph(_) | Drag::GivenUp));
+        let slides = matches!(
+            self.drag,
+            Some(Drag::Morph(_) | Drag::Look(_) | Drag::GivenUp)
+        );
         self.drag = slides.then_some(Drag::GivenUp);
         self.project.cancel();
     }
@@ -2058,7 +2088,7 @@ pub(crate) fn read_color(text: &str) -> Option<Color> {
     Some(Color { r, g, b, a: 1.0 })
 }
 
-fn write_color(color: Color) -> String {
+pub(crate) fn write_color(color: Color) -> String {
     let [r, g, b] = [color.r, color.g, color.b].map(|c| (c * 255.0).round() as u8);
     format!("#{r:02x}{g:02x}{b:02x}")
 }
