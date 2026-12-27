@@ -6,11 +6,12 @@ use super::*;
 #[derive(Clone, Copy, Debug)]
 pub struct Solid {
     pub id: ObjectId,
-    shape: Shape,
+    pub shape: Shape,
     /// Its middle.
     pub at: Vec3,
     pub turn: Quat,
-    half: Vec3,
+    /// Half its size along its own axes.
+    pub half: Vec3,
 }
 
 impl Solid {
@@ -22,6 +23,29 @@ impl Solid {
             at: cube.position,
             turn: cube.rotation,
             half: cube.scale * Vec3::new(0.5, thick, 0.5),
+        }
+    }
+
+    /// Whether a ball or a cylinder is as wide every way.
+    pub fn is_even(&self) -> bool {
+        let same = |a: f32, b: f32| (a - b).abs() <= a.max(b) * 0.01;
+        let Vec3 { x, y, z } = self.half;
+        same(x, z) && (self.shape != Shape::Sphere || same(x, y))
+    }
+
+    pub fn place(&self) -> Place {
+        Place {
+            at: self.at,
+            turn: self.turn,
+        }
+    }
+
+    /// The same shape somewhere else.
+    pub fn put(self, place: Place) -> Self {
+        Self {
+            at: place.at,
+            turn: place.turn,
+            ..self
         }
     }
 
@@ -75,6 +99,35 @@ impl Solid {
         };
         self.at + self.turn * near
     }
+}
+
+/// The shape of everything in `stage` that isn't a part of the player.
+pub fn everything<'a>(
+    stage: &'a Document,
+    own: &'a HashSet<ObjectId>,
+    frame: f32,
+    places: &'a Places,
+) -> impl Iterator<Item = Solid> + 'a {
+    let others = stage.objects.iter();
+    let others = others.filter(|o| !own.contains(&o.id) && o.shape != Shape::Bone);
+    let others = others.map(move |o| Solid::new(o.id, &stage.place(o, frame, places).cube));
+    // Other characters are as wide as this one would be.
+    let characters = stage.characters.iter();
+    let characters = characters.filter(|c| !own.contains(&c.bones[0]));
+    others.chain(characters.map(|character| {
+        let ups = character.bones.iter().map(|id| places[id].at.y);
+        let low = ups.clone().fold(f32::INFINITY, f32::min);
+        let high = ups.fold(f32::NEG_INFINITY, f32::max);
+        let hips = character.bones[character.model.hips().unwrap_or(0)];
+        let width = character.model.size().y * 0.32;
+        let body = Cube {
+            shape: Shape::Cylinder,
+            position: places[&hips].at.with_y((low + high) * 0.5),
+            scale: Vec3::new(width, (high - low).max(0.1), width),
+            ..Cube::default()
+        };
+        Solid::new(character.bones[0], &body)
+    }))
 }
 
 /// The place nearest to `at` in a ball that is `half` as wide along each axis.
