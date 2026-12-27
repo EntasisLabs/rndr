@@ -11,7 +11,7 @@ mod person;
 type Ui = Harness<Editor>;
 
 /// The viewport's size in this window.
-const VIEWPORT: [f32; 2] = [788.0, 546.0];
+const VIEWPORT: [f32; 2] = [788.0, 520.0];
 
 fn open(editor: Editor) -> Ui {
     let mut ui = Harness::build(editor, (1240.0, 780.0), |_| {});
@@ -940,4 +940,84 @@ fn animations_are_moved_trimmed_and_blended_in_the_timeline() {
     assert!(blocks(&mut ui).is_empty());
     ui.run("gone transport/block").unwrap();
     assert!(ui.screen().document().object(id).is_some());
+}
+
+#[test]
+fn a_sound_is_moved_trimmed_and_made_quieter() {
+    let folder = std::env::temp_dir().join(format!("rndr-motion-sound-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("Beep.mp3");
+    std::fs::write(
+        &path,
+        include_bytes!("../../rndr_motion/tests/beep.mp3").as_slice(),
+    )
+    .unwrap();
+    let broken = folder.join("Broken.wav");
+    std::fs::write(&broken, "nothing").unwrap();
+    let mut ui = open(Editor::open(&folder.join("a.motion.json")).unwrap());
+    ui.press("transport/start").unwrap();
+    for _ in 0..30 {
+        ui.key("right").unwrap();
+    }
+    let add = |ui: &mut Ui, path: &std::path::Path| {
+        rndr_kit::update(ui.app().world_mut(), |e: &mut Editor| e.add_sound(path));
+        ui.frame();
+    };
+    // Where it starts and ends, and how much of it is left out, in frames.
+    let place = |ui: &mut Ui| {
+        let document = ui.screen().document();
+        document.sound().map(|sound| {
+            let cue = sound.cue();
+            [cue.start, cue.end(), cue.skip].map(|s| (s * 30.0).round())
+        })
+    };
+    add(&mut ui, &broken);
+    ui.run("expect toolbar/message/status Can't use Broken")
+        .unwrap();
+    assert_eq!(place(&mut ui), None);
+    ui.press("transport/sound").unwrap();
+    add(&mut ui, &path);
+    ui.run("gone transport/sound").unwrap();
+    assert_eq!(place(&mut ui), Some([30.0, 45.0, 0.0]));
+
+    // Its row is under the one of the animations.
+    let drag = |ui: &mut Ui, from: f32, to: f32| {
+        ui.drag("timeline", &[at_point(from, 4.0), at_point(to, 4.0)])
+            .unwrap();
+    };
+    drag(&mut ui, 38.0, 68.0);
+    assert_eq!(place(&mut ui), Some([60.0, 75.0, 0.0]));
+    drag(&mut ui, 60.0, 64.0);
+    drag(&mut ui, 75.0, 72.0);
+    assert_eq!(place(&mut ui), Some([64.0, 72.0, 4.0]));
+    ui.press("toolbar/undo").unwrap();
+    ui.press("toolbar/undo").unwrap();
+    assert_eq!(place(&mut ui), Some([60.0, 75.0, 0.0]), "a step each");
+    drag(&mut ui, 68.0, 115.0);
+    ui.run("expect toolbar/message/status cut at its end")
+        .unwrap();
+    assert_eq!(place(&mut ui), Some([107.0, 122.0, 0.0]));
+
+    fill(&mut ui, "transport/volume/value", "300");
+    ui.run("expect toolbar/message/status 0 to 200").unwrap();
+    fill(&mut ui, "transport/volume/value", "50");
+    let volume = |ui: &mut Ui| ui.screen().document().sound().unwrap().cue().volume;
+    assert_eq!(volume(&mut ui), 0.5);
+
+    ui.key("ctrl+s").unwrap();
+    let saved = Editor::open(&folder.join("a.motion.json")).unwrap();
+    assert_eq!(saved.document(), ui.screen().document());
+    std::fs::remove_dir_all(&folder).unwrap();
+
+    // Only what was clicked last is deleted.
+    ui.drag("timeline", &[at_point(20.0, 4.0)]).unwrap();
+    ui.run("gone transport/volume").unwrap();
+    ui.drag("timeline", &[at_point(110.0, 4.0)]).unwrap();
+    ui.key("delete").unwrap();
+    assert_eq!(place(&mut ui), None);
+    assert_eq!(ui.screen().document().objects().len(), 1);
+    ui.press("toolbar/undo").unwrap();
+    ui.drag("timeline", &[at_point(110.0, 4.0)]).unwrap();
+    ui.press("transport/volume/remove").unwrap();
+    ui.run("expect transport/sound Add sound").unwrap();
 }

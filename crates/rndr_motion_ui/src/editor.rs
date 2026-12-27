@@ -8,14 +8,15 @@ use rndr_core::{Color, NopWake, Wake};
 use rndr_kit::{PointerButton, PointerEvent, PointerKind};
 use rndr_motion::glam::Vec3;
 use rndr_motion::{
-    Block, BlockId, CameraPart, Document, Edit, EditError, Face, Gizmo, Grab, Ink, Light, Model,
-    Motions, Object, ObjectId, OrbitCamera, Placed, Project, Property, Rub, Scene3d, Shape,
-    SharedScene, Tool, Track, TrackEdit, View,
+    Block, BlockId, CameraPart, Cue, Document, Edit, EditError, Face, Gizmo, Grab, Ink, Light,
+    Model, Motions, Object, ObjectId, OrbitCamera, Placed, Project, Property, Rub, Scene3d, Shape,
+    SharedScene, Sound, SoundTrack, Tool, Track, TrackEdit, View,
 };
 
 use crate::export::{Export, Exported, Shot};
 use crate::figure;
 use crate::file;
+use crate::playback::Voice;
 use crate::sun;
 use crate::timeline::{Hold, Row, Span, Strip, Timeline};
 
@@ -133,6 +134,8 @@ pub enum Field {
     Light(LightNumber),
     /// A number of the video.
     Video(VideoNumber),
+    /// How loud the sound is, in percent.
+    Volume,
 }
 
 /// Everything a person can do.
@@ -162,8 +165,8 @@ pub enum Act {
     },
     /// Change the point the selected object turns about.
     Joint(Vec3),
-    /// Delete the selected key or animation, or else the selected object or
-    /// camera.
+    /// Delete the selected key, animation or sound, or else the selected object
+    /// or camera.
     Delete,
     /// Take the selected animation off the timeline.
     RemoveBlock,
@@ -227,6 +230,10 @@ pub enum Act {
     ShowAll,
     /// The pointer in the timeline.
     Timeline(PointerEvent),
+    /// Ask for a sound to add.
+    AddSound,
+    /// Take the sound out.
+    RemoveSound,
 }
 
 enum Drag {
@@ -272,6 +279,12 @@ enum Drag {
         hold: Hold,
         from: f32,
     },
+    /// The same for the sound.
+    Sound {
+        cue: Cue,
+        hold: Hold,
+        from: f32,
+    },
 }
 
 /// The editor's screen.
@@ -283,6 +296,8 @@ pub struct Editor {
     pub(crate) key: Option<(Channel, u32)>,
     /// The animation on the timeline that is selected, which a key isn't then.
     pub(crate) block: Option<BlockId>,
+    /// The sound is selected, which a key or an animation isn't then.
+    pub(crate) on_sound: bool,
     /// The next object picked is what the selected one is attached to.
     pub(crate) attaching: bool,
     pub(crate) mode: Mode,
@@ -309,6 +324,9 @@ pub struct Editor {
     pub(crate) choosing: bool,
     /// What the file is for: animations for this character, or else a model.
     pub(crate) borrower: Option<ObjectId>,
+    /// Or a sound.
+    pub(crate) for_sound: bool,
+    pub(crate) voice: Voice,
     pub(crate) export: Option<Export>,
     /// The export's progress as last shown.
     percent: u32,
@@ -337,6 +355,7 @@ impl Editor {
             selected,
             key: None,
             block: None,
+            on_sound: false,
             attaching: false,
             mode: Mode::Handles(Tool::Move),
             pen: read_color(PENS[0]).unwrap_or(Color::BLACK),
@@ -356,6 +375,8 @@ impl Editor {
             status: String::new(),
             choosing: false,
             borrower: None,
+            for_sound: false,
+            voice: Voice::default(),
             export: None,
             percent: 0,
             wake: Arc::new(NopWake),
@@ -549,6 +570,10 @@ impl Editor {
             _ => {}
         }
         let document = self.document();
+        if field == Field::Volume {
+            let volume = document.sound().map(|s| s.cue().volume * 100.0);
+            return volume.map_or_else(String::new, number);
+        }
         if let Field::Video(which) = field {
             let [width, height] = document.size();
             return number(match which {
@@ -587,11 +612,19 @@ impl Editor {
         }
     }
 
-    /// Move the playhead on by `passed`, when playing.
+    /// Move the playhead on by `passed`, when playing. When a sound is heard, that
+    /// says where it is instead.
     pub fn advance(&mut self, passed: Duration) {
         if self.playing {
+            if let Some(trouble) = self.voice.trouble() {
+                self.status = format!("Can't play the sound: {trouble}");
+            }
             let last = self.document().last_frame() as f32;
-            let on = self.frame + passed.as_secs_f32() * self.document().fps() as f32;
+            let fps = self.document().fps();
+            let on = match self.voice.at() {
+                Some(seconds) => (seconds * f64::from(fps)) as f32,
+                None => self.frame + passed.as_secs_f32() * fps as f32,
+            };
             self.frame = on % last;
             // A page at a time, so that it isn't always moving.
             if self.frame > self.span().to() {
@@ -709,6 +742,7 @@ impl Editor {
                         repeat,
                     });
                     self.key = None;
+                    self.on_sound = false;
                     let blocks = self.document().blocks(id).iter();
                     self.block = blocks.map(|b| b.id).max_by_key(|id| id.0);
                 }
@@ -792,10 +826,30 @@ impl Editor {
             }
             Act::Viewport(event) => self.viewport(event),
             Act::Timeline(event) => self.timeline(event),
+            Act::AddSound => {
+                self.choose(None);
+                self.for_sound = true;
+            }
+            Act::RemoveSound => self.edit(Edit::RemoveSound),
         }
         self.keep_playhead();
         self.keep_selection_real();
+        self.sound_out();
         self.show();
+    }
+
+    /// Have the sound do what the picture does. One that is being dragged goes on
+    /// from where it was, and is heard in its new place when it is let go of.
+    fn sound_out(&mut self) {
+        if !self.playing {
+            self.voice.stop();
+        } else if !self.project.is_dragging() {
+            let document = self.project.document();
+            let fps = f64::from(document.fps());
+            let end = f64::from(document.last_frame()) / fps;
+            let from = f64::from(self.frame) / fps;
+            self.voice.play(document.sound(), from, end);
+        }
     }
 
     fn show(&self) {
@@ -832,6 +886,7 @@ impl Editor {
         self.attaching &= self.object().is_some();
         let blocks = self.blocks().iter().map(|b| b.id);
         self.block = self.block.filter(|id| blocks.clone().any(|b| b == *id));
+        self.on_sound &= self.document().sound().is_some();
         self.through &= self.document().camera().is_some();
         self.key = self.key.filter(|(channel, frame)| {
             *frame <= self.document().last_frame()
@@ -865,6 +920,7 @@ impl Editor {
         // Or Delete would take a key when the object was picked last.
         self.key = None;
         self.block = None;
+        self.on_sound = false;
         self.hover = None;
     }
 
@@ -995,11 +1051,18 @@ impl Editor {
         self.pause();
         self.choosing = true;
         self.borrower = borrower;
+        self.for_sound = false;
         self.wake.wake();
     }
 
     /// What was chosen, or `None` when it was called off.
     pub(crate) fn chosen(&mut self, path: Option<&Path>) {
+        if std::mem::take(&mut self.for_sound) {
+            if let Some(path) = path {
+                self.add_sound(path);
+            }
+            return;
+        }
         match (self.borrower.take(), path) {
             (Some(id), Some(path)) => self.borrow(id, path),
             (None, Some(path)) => self.import(path),
@@ -1027,6 +1090,49 @@ impl Editor {
             (Ok(()), count) => format!("Got {count} animations from {name}"),
         };
         self.show();
+    }
+
+    /// Put the sound in the `.wav`, `.mp3` or `.m4a` file at `path` on the timeline,
+    /// at the playhead and in place of the one there. The status line says when
+    /// that can't be done.
+    pub fn add_sound(&mut self, path: &Path) {
+        self.finish_drag();
+        self.pause();
+        let name = path.file_stem().unwrap_or_default().to_string_lossy();
+        let name: String = name.chars().take(80).collect();
+        let start = self.frame / self.document().fps() as f32;
+        let read = std::fs::read(path).map_err(|e| e.to_string());
+        let added = read.and_then(Sound::read).and_then(|sound| {
+            let sound = Arc::new(sound);
+            let name = name.clone();
+            let add = Edit::AddSound { name, sound, start };
+            self.project.edit(add).map_err(|e| e.to_string())
+        });
+        self.status = match added {
+            Ok(()) => {
+                self.key = None;
+                self.block = None;
+                self.on_sound = true;
+                self.cut_note().unwrap_or_default().into()
+            }
+            Err(error) => format!("Can't use {name}: {error}"),
+        };
+        self.sound_out();
+        self.show();
+    }
+
+    /// What to say when some of the sound is after the end.
+    fn cut_note(&self) -> Option<&'static str> {
+        let document = self.document();
+        let seconds = document.last_frame() as f32 / document.fps() as f32;
+        let end = document.sound()?.cue().end();
+        // Its end is seldom right on a frame.
+        (end > seconds + 0.5 / document.fps() as f32)
+            .then_some("The sound is longer than the video, and is cut at its end")
+    }
+
+    pub(crate) fn sound(&self) -> Option<&SoundTrack> {
+        self.document().sound()
     }
 
     /// Add the model in the `.glb` or `.fbx` file at `path`. The status line says
@@ -1100,6 +1206,9 @@ impl Editor {
         if let (None, Some(id)) = (self.key, self.block) {
             return self.edit(Edit::RemoveBlock(id));
         }
+        if self.key.is_none() && self.on_sound {
+            return self.edit(Edit::RemoveSound);
+        }
         let edit = match (self.key, self.selected) {
             (Some((channel, frame)), _) => self.track_edit(channel, TrackEdit::RemoveKey(frame)),
             (None, Some(Pick::Object(id))) => Some(Edit::Remove(id)),
@@ -1166,7 +1275,12 @@ impl Editor {
         self.status = match export.join() {
             Ok(Exported::Video(path)) => format!("Exported {}", path.display()),
             Ok(Exported::Pictures(path)) => format!(
-                "Exported pictures to {}. Install ffmpeg to get a video",
+                "Exported pictures{} to {}. Install ffmpeg to get a video",
+                if path.join("sound.wav").exists() {
+                    " and the sound"
+                } else {
+                    ""
+                },
                 path.display()
             ),
             Err(_) if cancelled => "Export cancelled".into(),
@@ -1186,6 +1300,11 @@ impl Editor {
     /// The change that what was typed asks for, if it makes sense.
     fn read(&self, field: Field, text: &str) -> Option<Edit> {
         let text = text.trim();
+        if field == Field::Volume {
+            let volume = text.trim_end_matches('%').trim().parse::<f32>().ok()? / 100.0;
+            let cue = self.sound()?.cue();
+            return Some(Edit::SetSound(Cue { volume, ..cue }));
+        }
         if let Field::Video(which) = field {
             let typed: f32 = text.parse().ok()?;
             let [width, height] = self.document().size();
@@ -1633,19 +1752,34 @@ impl Editor {
                 } else if let Some((channel, from)) = timeline.key_at(&self.rows(), event.at) {
                     self.key = Some((channel, from));
                     self.block = None;
+                    self.on_sound = false;
                     self.go_to(from);
                     self.project.begin();
                     self.drag = Some(Drag::Key { channel, from });
                 } else if let Some((block, hold)) = timeline.block_at(self.blocks(), event.at) {
                     self.pause();
                     self.key = None;
+                    self.on_sound = false;
                     self.block = Some(block.id);
                     self.project.begin();
                     let from = event.at[0];
                     self.drag = Some(Drag::Block { block, hold, from });
+                } else if let Some((cue, hold)) = self.sound().and_then(|track| {
+                    let cue = track.cue();
+                    let hold = timeline.sound_at(cue, self.document().fps(), event.at)?;
+                    Some((cue, hold))
+                }) {
+                    // It can go on playing, as the picture doesn't change.
+                    self.key = None;
+                    self.block = None;
+                    self.on_sound = true;
+                    self.project.begin();
+                    let from = event.at[0];
+                    self.drag = Some(Drag::Sound { cue, hold, from });
                 } else {
                     self.key = None;
                     self.block = None;
+                    self.on_sound = false;
                     // The names are left of the first frame that shows.
                     let first = self.span().from.ceil() as u32;
                     self.go_to(timeline.frame_at(event.at[0]).max(first));
@@ -1668,6 +1802,14 @@ impl Editor {
                         let last = self.document().last_frame();
                         self.preview(Edit::SetBlock(hold.drag(block, by, last)));
                     }
+                    Some(Drag::Sound { cue, hold, from }) => {
+                        let by = timeline.frames(event.at[0] - from);
+                        let document = self.document();
+                        let (last, fps) = (document.last_frame(), document.fps());
+                        let whole = document.sound().map_or(0.0, |s| s.sound().seconds());
+                        let cue = hold.drag_sound(cue, by, last, fps, whole);
+                        self.preview(Edit::SetSound(cue));
+                    }
                     Some(Drag::Key { channel, from }) => {
                         let edit = TrackEdit::MoveKey { from, to };
                         if let Some(edit) = self.track_edit(channel, edit) {
@@ -1685,10 +1827,14 @@ impl Editor {
                     Some(Drag::Block { block, .. }) => Some(block.id),
                     _ => None,
                 };
+                let sound = matches!(self.drag, Some(Drag::Sound { .. }));
                 self.finish_drag();
                 let block = self.blocks().iter().find(|b| Some(b.id) == block);
                 if block.is_some_and(|b| b.end() > self.document().last_frame()) {
                     self.status = "It goes on after the video ends".into();
+                }
+                if let Some(note) = self.cut_note().filter(|_| sound) {
+                    self.status = note.into();
                 }
             }
             PointerKind::Scroll([x, y]) if x.abs() > y.abs() => self.slide(timeline.frames(x)),

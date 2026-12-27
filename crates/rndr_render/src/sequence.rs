@@ -247,13 +247,35 @@ impl FfmpegPipe {
         height: u32,
         fps: f64,
     ) -> Result<Self, SequenceError> {
-        let path = path.as_ref();
-        let mut opened = Self::open("ffmpeg", path, width, height, fps);
+        Self::find(path.as_ref(), width, height, fps, None)
+    }
+
+    /// [`Self::new`], with the sound in the file at `audio`. It starts with the
+    /// first frame, and is encoded as AAC. When it is longer than the frames, so
+    /// is the movie.
+    pub fn with_audio(
+        path: impl AsRef<Path>,
+        width: u32,
+        height: u32,
+        fps: f64,
+        audio: impl AsRef<Path>,
+    ) -> Result<Self, SequenceError> {
+        Self::find(path.as_ref(), width, height, fps, Some(audio.as_ref()))
+    }
+
+    fn find(
+        path: &Path,
+        width: u32,
+        height: u32,
+        fps: f64,
+        audio: Option<&Path>,
+    ) -> Result<Self, SequenceError> {
+        let mut opened = Self::open("ffmpeg", path, width, height, fps, audio);
         for program in INSTALLED_FFMPEG {
             if !matches!(opened, Err(SequenceError::FfmpegMissing)) {
                 break;
             }
-            opened = Self::open(program, path, width, height, fps);
+            opened = Self::open(program, path, width, height, fps, audio);
         }
         opened
     }
@@ -264,6 +286,7 @@ impl FfmpegPipe {
         width: u32,
         height: u32,
         fps: f64,
+        audio: Option<&Path>,
     ) -> Result<Self, SequenceError> {
         if !fps.is_finite() || fps <= 0.0 {
             return Err(SequenceError::InvalidFps);
@@ -276,23 +299,32 @@ impl FfmpegPipe {
         if text.is_empty() || text.starts_with('-') {
             return Err(SequenceError::OutputPath);
         }
-        let mut child = Command::new(program)
+        let mut command = Command::new(program);
+        command.args([
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgba",
+            "-s",
+            &format!("{width}x{height}"),
+            "-framerate",
+            &format!("{fps}"),
+            "-i",
+            "pipe:0",
+        ]);
+        match audio {
+            Some(audio) => command
+                .arg("-i")
+                .arg(audio)
+                .args(["-map", "0:v", "-map", "1:a", "-c:a", "aac", "-b:a", "192k"]),
+            None => command.arg("-an"),
+        };
+        let mut child = command
             .args([
-                "-y",
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-f",
-                "rawvideo",
-                "-pix_fmt",
-                "rgba",
-                "-s",
-                &format!("{width}x{height}"),
-                "-framerate",
-                &format!("{fps}"),
-                "-i",
-                "pipe:0",
-                "-an",
                 "-c:v",
                 "libx264",
                 "-pix_fmt",
@@ -1083,6 +1115,7 @@ mod tests {
             16,
             16,
             24.0,
+            None,
         ));
         assert!(matches!(err, SequenceError::FfmpegMissing));
         assert!(err.to_string().contains("ffmpeg"));

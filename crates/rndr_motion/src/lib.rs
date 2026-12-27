@@ -19,6 +19,9 @@
 //! Each is a [`Block`] on the timeline, and where two overlap, one turns into the
 //! other.
 //!
+//! A [`Sound`] is read from a WAV, MP3 or M4A file. A document can have one, as a
+//! [`SoundTrack`]. Playing it is up to the application.
+//!
 //! [`Document::scene`] gives the scene at any frame. [`Gizmo`] is the maths of
 //! moving, turning and scaling with a pointer. None of it needs a GPU.
 //!
@@ -54,6 +57,7 @@ mod scene;
 mod shadow;
 #[cfg(feature = "viewport")]
 mod skin;
+mod sound;
 mod track;
 #[cfg(feature = "viewport")]
 mod viewport;
@@ -69,6 +73,7 @@ pub use glam;
 pub use history::Project;
 pub use model::Model;
 pub use scene::{Cube, Face, FaceCanvas, Floor, Hit, Light, OrbitCamera, Scene3d, Shape, Skin};
+pub use sound::{Cue, Sound, SoundTrack};
 pub use track::{Ease, Key, Track, TrackEdit};
 #[cfg(feature = "viewport")]
 pub use viewport::{SharedScene, Viewport};

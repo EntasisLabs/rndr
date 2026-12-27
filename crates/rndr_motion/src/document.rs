@@ -13,6 +13,7 @@ use crate::clip::Clip;
 use crate::model::Model;
 use crate::reach;
 use crate::scene::{Cube, Face, FaceCanvas, Floor, Light, OrbitCamera, Scene3d, Shape, Skin};
+use crate::sound::{Cue, Misfit, Sound, SoundTrack};
 use crate::track::{Ease, Key, Track, TrackEdit};
 
 /// Width and height of a face's drawing, in its own units. A face that goes all
@@ -51,6 +52,9 @@ pub struct Document {
     objects: Vec<Object>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     characters: Vec<Character>,
+    /// What is heard with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sound: Option<SoundTrack>,
     /// Ids are never used twice, so an old one can't name a new object.
     next_id: u64,
 }
@@ -114,7 +118,7 @@ impl Character {
 }
 
 /// Files inside the document's own.
-mod packed {
+pub(crate) mod packed {
     use base64::prelude::{Engine, BASE64_STANDARD};
     use serde::{de::Error, Deserialize, Deserializer, Serializer};
 
@@ -169,6 +173,7 @@ impl Default for Document {
             camera: None,
             objects: Vec::new(),
             characters: Vec::new(),
+            sound: None,
             next_id: 1,
         }
     }
@@ -880,6 +885,20 @@ pub enum Edit {
     SetFps(u32),
     /// Change the width and height of the video.
     SetSize([u32; 2]),
+    /// Put a sound on the timeline, all of it, in place of the one there. The
+    /// video doesn't get longer.
+    AddSound {
+        /// What to call it.
+        name: String,
+        /// The sound.
+        sound: Arc<Sound>,
+        /// The second it starts at.
+        start: f32,
+    },
+    /// Move or trim the sound, or change how loud it is.
+    SetSound(Cue),
+    /// Take the sound out.
+    RemoveSound,
 }
 
 /// Why a change was refused. The document is as it was.
@@ -926,6 +945,12 @@ pub enum EditError {
     KeysMeet,
     /// The video would be too small or too large, or a side is odd.
     Size,
+    /// There is no sound.
+    NoSound,
+    /// A sound would start before the video, or go on for longer than it is.
+    Cue,
+    /// The volume is out of range.
+    Volume,
 }
 
 impl std::fmt::Display for EditError {
@@ -954,6 +979,9 @@ impl std::fmt::Display for EditError {
             Self::Fps => "The frame rate is a whole number from 1 to 240",
             Self::KeysMeet => "Some keys are too close together for that frame rate",
             Self::Size => "Width and height are even numbers from 16 to 4096",
+            Self::NoSound => "There is no sound",
+            Self::Cue => "The sound can't go there",
+            Self::Volume => "The volume goes from 0 to 200",
         })
     }
 }
@@ -984,6 +1012,11 @@ impl Document {
     /// What films the video, if there is one.
     pub fn camera(&self) -> Option<&Camera> {
         self.camera.as_ref()
+    }
+
+    /// What is heard with it.
+    pub fn sound(&self) -> Option<&SoundTrack> {
+        self.sound.as_ref()
     }
 
     /// Every object, oldest first.
@@ -1185,6 +1218,9 @@ impl Document {
             if !track.is_none_or(|t| t.check(LONGEST, |v| Property::Position.allows(v))) {
                 return Err("the camera has a number or a key that can't be used".into());
             }
+        }
+        if let Some(track) = &document.sound {
+            check_sound(track).map_err(|e| format!("the sound: {e}"))?;
         }
         if document.next_id > u64::MAX / 2 {
             return Err("it has run out of object ids".into());
@@ -1474,6 +1510,20 @@ impl Document {
                 self.size = size;
             }
             Edit::EraseAll(id) => self.find(id)?.drawings.clear(),
+            Edit::AddSound { name, sound, start } => {
+                let track = SoundTrack::new(name, sound, start);
+                check_sound(&track)?;
+                self.sound = Some(track);
+            }
+            Edit::SetSound(cue) => {
+                let mut track = self.sound.clone().ok_or(EditError::NoSound)?;
+                track.cue = cue;
+                check_sound(&track)?;
+                self.sound = Some(track);
+            }
+            Edit::RemoveSound => {
+                self.sound.take().ok_or(EditError::NoSound)?;
+            }
         }
         Ok(())
     }
@@ -2039,6 +2089,14 @@ fn check_place(place: Vec3) -> Result<(), EditError> {
 fn check_name(name: &str) -> Result<(), EditError> {
     let fits = !name.trim().is_empty() && name.chars().count() <= 100;
     fits.then_some(()).ok_or(EditError::Name)
+}
+
+fn check_sound(track: &SoundTrack) -> Result<(), EditError> {
+    check_name(&track.name)?;
+    track.check().map_err(|misfit| match misfit {
+        Misfit::Volume => EditError::Volume,
+        Misfit::Place => EditError::Cue,
+    })
 }
 
 fn check_length(last_frame: u32) -> Result<(), EditError> {

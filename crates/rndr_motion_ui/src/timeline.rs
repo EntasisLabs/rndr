@@ -1,8 +1,8 @@
 //! The timeline: a ruler, a playhead, a row of keys for each thing that can be
-//! animated, and one for the animations of a character.
+//! animated, one for the animations of a character, and one for the sound.
 
 use rndr_core::{Color, Rect, TextStyle, World};
-use rndr_motion::{Block, BlockId, CameraPart, Key, Property};
+use rndr_motion::{Block, BlockId, CameraPart, Cue, Key, Property, SoundTrack};
 use rndr_paint::{Canvas, Cap, FillRule, Path, Stroke, TextSource};
 use rndr_ui::{Token, UiTheme};
 
@@ -22,9 +22,16 @@ const REACH: f32 = 9.0;
 const END: f32 = 7.0;
 /// The row of the animations, under the most rows of keys there are.
 const BLOCKS: usize = Property::ALL.len();
+/// The row of the sound.
+const SOUND: usize = BLOCKS + 1;
 
-/// The height it needs for a character, which has the most rows.
-pub const HEIGHT: f32 = RULER + ROW * (BLOCKS + 1) as f32 + 8.0;
+/// The height it needs for a character with a sound, which has the most rows.
+pub const HEIGHT: f32 = RULER + ROW * (SOUND + 1) as f32 + 8.0;
+
+/// How many points of the waveform have one height.
+const WAVE: f32 = 2.0;
+/// The most room the name of a sound gets.
+const NAME: f32 = 160.0;
 
 /// The fewest frames it zooms in to.
 const CLOSEST: f32 = 10.0;
@@ -90,6 +97,9 @@ pub struct Shown {
     pub key: Option<(Channel, u32)>,
     pub strips: Vec<Strip>,
     pub block: Option<BlockId>,
+    pub fps: u32,
+    pub sound: Option<SoundTrack>,
+    pub on_sound: bool,
 }
 
 /// An animation on the timeline.
@@ -137,6 +147,50 @@ impl Hold {
                 Block {
                     frames: whole((frames + by).clamp(1, last - frame)),
                     ..block
+                }
+            }
+        }
+    }
+}
+
+impl Hold {
+    /// `cue` after a drag of `by` frames. What moves lands on a frame, or at an end
+    /// of the sound, which is `whole` seconds long. One that is cut at the end of
+    /// the video is trimmed from there.
+    pub fn drag_sound(self, cue: Cue, by: f32, last: u32, fps: u32, whole: f32) -> Cue {
+        if by == 0.0 {
+            return cue;
+        }
+        let fps = fps as f32;
+        let to = |from: f32| (from * fps + by).round() / fps;
+        let last = last as f32 / fps;
+        // A frame is the least, or what there is when that is less.
+        let least = (1.0 / fps).min(cue.length);
+        match self {
+            Self::Start => {
+                let first = (cue.start - cue.skip).max(0.0);
+                let start = to(cue.start).clamp(first, cue.end() - least);
+                let cut = start - cue.start;
+                Cue {
+                    start,
+                    skip: (cue.skip + cut).max(0.0),
+                    length: cue.length - cut,
+                    ..cue
+                }
+            }
+            Self::Middle => {
+                let latest = (last - 1.0 / fps).max(cue.start);
+                Cue {
+                    start: to(cue.start).clamp(0.0, latest),
+                    ..cue
+                }
+            }
+            Self::End => {
+                let shown = cue.end().min(last.max(cue.start + least));
+                let longest = (whole - cue.skip).max(cue.length);
+                Cue {
+                    length: (to(shown) - cue.start).clamp(least, longest),
+                    ..cue
                 }
             }
         }
@@ -217,6 +271,31 @@ impl Timeline {
         let mut under = spans.filter(|(_, from, to)| (*from..=*to).contains(&at[0]));
         let end = nearest.map(|(block, hold, _)| (block, hold));
         end.or_else(|| under.next().map(|(block, ..)| (*block, Hold::Middle)))
+    }
+
+    /// What a drag of the sound at `at` does, if it is there. As for an animation,
+    /// but the end of one that is cut at the end of the video is there.
+    pub fn sound_at(&self, cue: Cue, fps: u32, at: [f32; 2]) -> Option<Hold> {
+        let off = (at[1] - Self::row(SOUND)).abs();
+        if off > ROW * 0.5 || at[0] < NAMES {
+            return None;
+        }
+        let [from, to] = self.ends(cue, fps);
+        let reach = END.min((to - from) / 4.0);
+        let near = |x: f32| (at[0] - x).abs() <= reach;
+        if near(from) {
+            Some(Hold::Start)
+        } else if near(to) {
+            Some(Hold::End)
+        } else {
+            (from..=to).contains(&at[0]).then_some(Hold::Middle)
+        }
+    }
+
+    /// Where the sound starts, and where it ends or the video does.
+    fn ends(&self, cue: Cue, fps: u32) -> [f32; 2] {
+        let x = |seconds: f32| self.x((seconds * fps as f32).min(self.last as f32));
+        [x(cue.start), x(cue.end())]
     }
 
     fn row(row: usize) -> f32 {
@@ -323,6 +402,9 @@ pub fn draw(world: &World, canvas: &mut Canvas, size: [f32; 2], shown: &Shown) {
     }
 
     strips(canvas, &line, shown, &color, &text);
+    if let Some(track) = &shown.sound {
+        waveform(canvas, &line, shown, track, &color, &text);
+    }
 
     if shown.span != Span::all(shown.last) {
         // Which part of the whole this is.
@@ -413,19 +495,83 @@ fn strips(
                 rule(canvas, [at, bottom - 6.0], [at, bottom], color(ink), 1.0);
             }
         }
-        let fits = ((to - mixed - 12.0) / 7.0).max(0.0) as usize;
-        let name = if name.chars().count() > fits {
-            let short: String = name.chars().take(fits.saturating_sub(1)).collect();
-            if short.is_empty() {
-                short
-            } else {
-                short + "…"
-            }
-        } else {
-            name.clone()
-        };
+        let name = fitted(name, to - mixed - 12.0);
         text(canvas, name, mixed + 6.0, y - 7.0, color(ink));
     }
+}
+
+/// `name`, or as much of it as `width` has room for.
+fn fitted(name: &str, width: f32) -> String {
+    let fits = (width / 7.0).max(0.0) as usize;
+    if name.chars().count() <= fits {
+        return name.to_owned();
+    }
+    let short: String = name.chars().take(fits.saturating_sub(1)).collect();
+    if short.is_empty() {
+        short
+    } else {
+        short + "…"
+    }
+}
+
+/// The sound, as loud as it is heard. Its name is at its start.
+fn waveform(
+    canvas: &mut Canvas,
+    line: &Timeline,
+    shown: &Shown,
+    track: &SoundTrack,
+    color: &impl Fn(Token) -> Color,
+    text: &impl Fn(&mut Canvas, String, f32, f32, Color),
+) {
+    let y = Timeline::row(SOUND);
+    let half = ROW * 0.5 - 2.0;
+    text(canvas, "Sound".into(), 14.0, y - 7.0, color(Token::Text));
+    let cue = track.cue();
+    let [start, end] = line.ends(cue, shown.fps);
+    let [from, to] = [start, end].map(|x| x.clamp(NAMES, line.size[0]));
+    if to - from < 0.5 {
+        return;
+    }
+    let (fill, wave, ink) = if shown.on_sound {
+        (Token::Accent, Token::OnAccent, Token::OnAccent)
+    } else {
+        (Token::ControlPressed, Token::Secondary, Token::Text)
+    };
+    let strip = Rect {
+        x: from,
+        y: y - half,
+        w: to - from,
+        h: half * 2.0,
+    };
+    let shape = Path::round_rect(strip, 3.0);
+    canvas.fill(shape.clone(), color(fill), FillRule::NonZero);
+    // One shape for all of it: along the top, and back along the bottom.
+    let seconds = |x: f32| cue.skip + line.frames(x - start) / shown.fps as f32;
+    let steps = ((to - from) / WAVE).ceil() as usize;
+    let top: Vec<[f32; 2]> = (0..=steps)
+        .map(|step| {
+            let x = (from + step as f32 * WAVE).min(to);
+            let loud = track.sound().loudest(seconds(x), seconds(x + WAVE)) * cue.volume;
+            // The root, or a voice would hardly show beside a drum.
+            [x, loud.min(1.0).sqrt() * (half - 2.0) + 0.5]
+        })
+        .collect();
+    let under = top.iter().rev().map(|[x, loud]| [*x, y + loud]);
+    let points: Vec<_> = top.iter().map(|[x, loud]| [*x, y - loud]).collect();
+    let points: Vec<_> = points.into_iter().chain(under).collect();
+    canvas.fill(Path::polygon(&points), color(wave), FillRule::NonZero);
+
+    let name = fitted(track.name(), (to - from - 12.0).min(NAME));
+    if !name.is_empty() {
+        // The wave would make it hard to read.
+        let under = Rect {
+            w: name.chars().count() as f32 * 7.0 + 10.0,
+            ..strip
+        };
+        canvas.fill(Path::round_rect(under, 3.0), color(fill), FillRule::NonZero);
+        text(canvas, name, from + 6.0, y - 7.0, color(ink));
+    }
+    canvas.stroke(shape, color(Token::StrongStroke), Stroke::solid(1.0));
 }
 
 fn rule(canvas: &mut Canvas, from: [f32; 2], to: [f32; 2], color: Color, width: f32) {
@@ -451,6 +597,43 @@ mod tests {
         let line = Timeline::new(120, Span::all(120), [900.0, HEIGHT]);
         assert_eq!(line.frame_at(-50.0), 0);
         assert_eq!(line.frame_at(5000.0), 120);
+    }
+
+    #[test]
+    fn the_ends_of_a_sound_trim_it_and_the_middle_moves_it() {
+        let cue = Cue {
+            start: 1.0,
+            skip: 0.5,
+            length: 10.0,
+            volume: 1.0,
+        };
+        // Four seconds at 30 frames a second, and a sound of eleven and a bit.
+        let drag = |hold: Hold, cue, by| hold.drag_sound(cue, by, 120, 30, 11.01);
+        let said = |cue: Cue| [cue.start, cue.skip, cue.length].map(|s| (s * 1e3).round() / 1e3);
+        let after = |hold, by| said(drag(hold, cue, by));
+        assert_eq!(after(Hold::Middle, 15.2), [1.5, 0.5, 10.0]);
+        assert_eq!(after(Hold::Middle, -99.0), [0.0, 0.5, 10.0]);
+        assert_eq!(after(Hold::Middle, 999.0), [3.967, 0.5, 10.0]);
+        assert_eq!(after(Hold::Start, 15.0), [1.5, 1.0, 9.5]);
+        assert_eq!(after(Hold::Start, -99.0), [0.5, 0.0, 10.5], "all of it");
+        // Its end is where the video ends, and a click changes nothing.
+        assert_eq!(after(Hold::End, -30.0), [1.0, 0.5, 2.0]);
+        assert_eq!(after(Hold::End, -999.0), [1.0, 0.5, 0.033]);
+        assert_eq!(drag(Hold::End, cue, 0.0), cue);
+        let short = Cue { length: 2.0, ..cue };
+        assert_eq!(said(drag(Hold::End, short, 9999.0)), [1.0, 0.5, 10.51]);
+        // Between two frames, at a rate it wasn't placed at, it lands on one.
+        let between = Cue { start: 1.01, ..cue };
+        assert_eq!(said(drag(Hold::Middle, between, 1.0))[0], 1.033);
+        // It is shorter than a frame.
+        let blip = Cue {
+            length: 0.01,
+            ..cue
+        };
+        for hold in [Hold::Start, Hold::Middle, Hold::End] {
+            let after = drag(hold, blip, -3.0);
+            assert!(after.length > 0.0 && after.start >= 0.0, "{after:?}");
+        }
     }
 
     #[test]

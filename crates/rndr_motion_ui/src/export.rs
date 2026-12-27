@@ -1,7 +1,7 @@
 //! Writes the animation as a video, on its own thread.
 
-use std::fs::{self, OpenOptions};
-use std::io::ErrorKind;
+use std::fs::{self, File, OpenOptions};
+use std::io::{BufWriter, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
@@ -30,7 +30,8 @@ pub struct Shot {
 #[derive(Debug, PartialEq)]
 pub enum Exported {
     Video(PathBuf),
-    /// One picture for each frame, because there is no ffmpeg.
+    /// One picture for each frame, and the sound beside them, because there is no
+    /// ffmpeg.
     Pictures(PathBuf),
 }
 
@@ -154,12 +155,42 @@ impl<S: FrameSink> FrameSink for Watched<'_, S> {
     }
 }
 
+/// Removes a file when it is done with, however that ends.
+struct Passing(PathBuf);
+
+impl Drop for Passing {
+    fn drop(&mut self) {
+        // Best effort.
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+/// Write what is heard during the video to `path`, if it has a sound.
+fn record(document: &Document, path: &Path) -> Result<bool, String> {
+    let Some(track) = document.sound() else {
+        return Ok(false);
+    };
+    let frames = f64::from(document.last_frame()) + 1.0;
+    let seconds = frames / f64::from(document.fps());
+    let written = File::create(path)
+        .and_then(|file| track.write_wav(seconds, BufWriter::new(file)))
+        .map_err(|e| format!("the sound: {e}"));
+    written.map(|()| true)
+}
+
 fn film(shot: Shot, folder: &Path, name: &str, watch: Watch) -> Result<Exported, String> {
     let [width, height] = shot.document.size();
     let fps = f64::from(shot.document.fps());
     // Nothing half written ever has the final name.
     let partial = folder.join(format!(".{name}.{}.exporting.mp4", std::process::id()));
-    match FfmpegPipe::new(&partial, width, height, fps) {
+    let sound = Passing(partial.with_extension("wav"));
+    let heard = record(&shot.document, &sound.0)?;
+    let pipe = if heard {
+        FfmpegPipe::with_audio(&partial, width, height, fps, &sound.0)
+    } else {
+        FfmpegPipe::new(&partial, width, height, fps)
+    };
+    match pipe {
         Ok(mut pipe) => {
             let filmed = roll(&shot, &mut pipe, &watch).map_err(|error| match error {
                 // The pipe broke because ffmpeg quit, and ffmpeg knows why.
@@ -177,20 +208,28 @@ fn film(shot: Shot, folder: &Path, name: &str, watch: Watch) -> Result<Exported,
             kept.map(Exported::Video)
         }
         Err(SequenceError::FfmpegMissing) => {
-            let pictures = numbered(folder, &format!("{name}-frames"), "", |path| {
-                fs::create_dir(path)
-            })?;
-            let filmed = PngSequence::new(&pictures, "frame-{index:05}.png")
-                .and_then(|mut sink| roll(&shot, &mut sink, &watch));
-            if let Err(error) = filmed {
-                // This made the folder, so everything in it is its own.
-                let _ = fs::remove_dir_all(&pictures);
-                return Err(error.to_string());
-            }
-            Ok(Exported::Pictures(pictures))
+            draw(&shot, folder, name, &watch).map(Exported::Pictures)
         }
         Err(error) => Err(error.to_string()),
     }
+}
+
+/// Without ffmpeg: a picture for each frame, and `sound.wav`, which starts with the
+/// first of them and is as loud as in a video.
+fn draw(shot: &Shot, folder: &Path, name: &str, watch: &Watch) -> Result<PathBuf, String> {
+    let pictures = numbered(folder, &format!("{name}-frames"), "", |path| {
+        fs::create_dir(path)
+    })?;
+    let drawn = PngSequence::new(&pictures, "frame-{index:05}.png")
+        .and_then(|mut sink| roll(shot, &mut sink, watch))
+        .map_err(|e| e.to_string())
+        .and_then(|()| record(&shot.document, &pictures.join("sound.wav")));
+    if let Err(error) = drawn {
+        // This made the folder, so everything in it is its own.
+        let _ = fs::remove_dir_all(&pictures);
+        return Err(error);
+    }
+    Ok(pictures)
 }
 
 fn roll(shot: &Shot, sink: &mut impl FrameSink, watch: &Watch) -> Result<(), SequenceError> {
@@ -270,7 +309,7 @@ mod tests {
     use super::*;
     use rndr_core::NopWake;
     use rndr_motion::glam::Vec3;
-    use rndr_motion::{Edit, Object, Project, Property};
+    use rndr_motion::{Cue, Edit, Object, Project, Property, Sound};
 
     struct Folder(PathBuf);
 
@@ -423,13 +462,92 @@ mod tests {
     #[test]
     fn a_cancelled_export_leaves_nothing_behind() {
         let folder = Folder::new("cancel");
-        let shot = shot();
-        let export = Export::start(shot, folder.0.clone(), "clip".into(), Arc::new(NopWake));
+        let export = Export::start(loud(), folder.0.clone(), "clip".into(), Arc::new(NopWake));
         while export.percent() == 0 && !export.is_finished() {
             std::thread::sleep(Duration::from_millis(2));
         }
         drop(export);
         assert!(folder.names().is_empty(), "{:?}", folder.names());
+    }
+
+    /// [`shot`] with a sound that has clicks at 1 and 3 seconds of its own. It is
+    /// placed at 1.5 seconds without its first half, at half the volume.
+    fn loud() -> Shot {
+        let mut project = Project::new(shot().document);
+        let file = crate::playback::tests::wav(9.0, &[1.0, 3.0, 5.0]);
+        let sound = Arc::new(Sound::read(file).unwrap());
+        let name = "Clicks".into();
+        let add = Edit::AddSound {
+            name,
+            sound,
+            start: 0.0,
+        };
+        project.edit(add).unwrap();
+        let cue = Cue {
+            start: 1.5,
+            skip: 0.5,
+            length: 8.5,
+            volume: 0.5,
+        };
+        project.edit(Edit::SetSound(cue)).unwrap();
+        Shot {
+            document: project.document().clone(),
+            ..shot()
+        }
+    }
+
+    /// Check that the first click is heard at 2 seconds, the second at 4, and
+    /// nothing after the end. The video has 121 frames.
+    fn check_sound(file: &Path) {
+        let sound = Sound::read(fs::read(file).unwrap()).unwrap();
+        let end = f64::from(sound.seconds());
+        // A decoder doesn't have to say where the last 1024 samples stop.
+        let video = 121.0 / 30.0;
+        assert!((video - 1e-3..video + 0.128).contains(&end), "{end}");
+        let whole = Cue {
+            start: 0.0,
+            skip: 0.0,
+            length: sound.seconds(),
+            volume: 1.0,
+        };
+        let times = (0..(end * 8000.0) as u32).map(|n| f64::from(n) / 8000.0);
+        let loud: Vec<f64> = times
+            .filter(|at| sound.at(&whole, *at)[0].abs() > 0.1)
+            .collect();
+        for click in [2.0, 4.0] {
+            assert!(loud.iter().any(|at| (at - click).abs() < 0.003), "{loud:?}");
+        }
+        let stray = |at: &&f64| (*at - 2.0).abs().min((*at - 4.0).abs()) > 0.01;
+        assert_eq!(loud.iter().find(stray), None);
+        // Half of what it is in the file.
+        assert!((0.15..0.35).contains(&sound.loudest(1.9, 2.1)));
+    }
+
+    #[test]
+    fn the_sound_is_in_the_video_at_the_right_time() {
+        let folder = Folder::new("sound");
+        let wake = Arc::new(NopWake);
+        let export = Export::start(loud(), folder.0.clone(), "clip".into(), wake);
+        match export.join().unwrap() {
+            Exported::Video(path) => {
+                assert_eq!(folder.names(), ["clip.mp4"]);
+                check_sound(&path);
+            }
+            // There is no ffmpeg here.
+            Exported::Pictures(path) => check_sound(&path.join("sound.wav")),
+        }
+    }
+
+    #[test]
+    fn without_ffmpeg_the_sound_is_beside_the_pictures() {
+        let folder = Folder::new("beside");
+        let pictures = draw(&loud(), &folder.0, "clip", &watch()).unwrap();
+        check_sound(&pictures.join("sound.wav"));
+        assert!(pictures.join("frame-00120.png").exists());
+        let watch = watch();
+        watch.shared.cancelled.store(true, Ordering::Relaxed);
+        draw(&loud(), &folder.0, "clip", &watch).unwrap_err();
+        assert_eq!(folder.names(), ["clip-frames"], "only the first");
     }
 
     #[test]

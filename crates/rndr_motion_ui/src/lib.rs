@@ -15,7 +15,7 @@
 //! | F | Looks at the selected object |
 //! | K | Adds a key for the object and its parts on this frame |
 //! | Left, Right | Steps a frame. Home goes to the start |
-//! | Delete | Deletes the selected key or animation, or the object |
+//! | Delete | Deletes the selected key, animation or sound, or the object |
 //! | Escape | Cancels a drag, or what was typed in a field |
 //! | Ctrl or Cmd with Z, Shift+Z, S | Undo, redo, save |
 //!
@@ -35,6 +35,9 @@
 //! **From a file** gets more of them, made for a character whose bones have the
 //! same names.
 //!
+//! **Add sound** puts a song or a voice in the timeline, and in the video. It is
+//! moved and trimmed as an animation is. While it plays, the picture goes by it.
+//!
 //! Closing the window asks first when there are changes that aren't saved.
 #![deny(missing_docs)]
 
@@ -45,7 +48,9 @@ mod figure;
 mod file;
 mod overlay;
 mod palette;
+mod playback;
 mod screen;
+mod speakers;
 mod style;
 mod sun;
 mod timeline;
@@ -56,7 +61,7 @@ use std::time::Duration;
 
 use rndr_core::{
     frame_wake, request_file_dialog, App, CapturesKeys, FileChosen, FileDialog, FileFilter, Focus,
-    Input, KeyEvent, LogicalKey, NamedKey, Schedule, Time, World,
+    Input, KeyEvent, LogicalKey, NamedKey, Schedule, Time, WindowConfig, World,
 };
 use rndr_kit::Shell;
 use rndr_motion::{Tool, Viewport};
@@ -93,7 +98,14 @@ pub fn install(app: &mut App) {
     let world = app.world_mut();
     apply_theme_bridge(world, theme());
     let wake = frame_wake(world);
-    rndr_kit::update(world, |editor: &mut Editor| editor.wake = wake);
+    // A script has no window, and its own idea of time.
+    let heard = world.resource::<WindowConfig>().is_some();
+    rndr_kit::update(world, |editor: &mut Editor| {
+        editor.wake = wake;
+        if heard {
+            editor.voice = playback::Voice::new(Box::new(speakers::Speakers));
+        }
+    });
     app.add_system_front(Schedule::Input, look);
     app.add_system(Schedule::Update, step);
     close::install(app);
@@ -175,13 +187,20 @@ fn step(world: &mut World) {
     let (choosing, borrows) = editor.map_or((false, false), |editor| {
         (editor.choosing, editor.borrower.is_some())
     });
+    let sound = editor.is_some_and(|editor| editor.for_sound);
     if choosing {
-        let title = if borrows {
+        let title = if sound {
+            "Add a sound"
+        } else if borrows {
             "Choose a file with animations"
         } else {
             "Import a model"
         };
-        let kind = FileFilter::new("3D model", ["glb", "fbx", "gltf"]);
+        let kind = if sound {
+            FileFilter::new("Sound", ["wav", "mp3", "m4a", "aac"])
+        } else {
+            FileFilter::new("3D model", ["glb", "fbx", "gltf"])
+        };
         let dialog = FileDialog::open().title(title).filter(kind);
         request_file_dialog(world, dialog);
     }

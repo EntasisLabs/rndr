@@ -704,6 +704,28 @@ impl Editor {
             block: if self.block.is_some() {
                 Button("Remove animation", variant = Quiet, on_press = RemoveBlock)
             },
+            sound: if self.sound().is_none() {
+                Button("Add sound", variant = Quiet, on_press = AddSound)
+            },
+            volume: if self.on_sound {
+                Row {
+                    width: Hug,
+                    gap: style::SMALL,
+                    align: Center,
+                    label: Row {
+                        width: 56,
+                        name: Text("Volume %", role = Caption),
+                    },
+                    value: TextField(
+                        "Volume",
+                        value = self.text(Field::Volume),
+                        width = 64,
+                        on_change = Type(Field::Volume),
+                        on_submit = Submit(Field::Volume),
+                    ),
+                    remove: Button("Remove sound", variant = Quiet, on_press = RemoveSound),
+                }
+            },
             time: Text(
                 "Frame {self.on_frame()} of {document.last_frame()}  ·  {seconds:.2}s",
                 role = Caption,
@@ -741,6 +763,9 @@ impl Editor {
             key: self.key,
             strips: self.strips(),
             block: self.block,
+            fps: self.document().fps(),
+            sound: self.sound().cloned(),
+            on_sound: self.on_sound,
         };
         Canvas(
             "Timeline",
