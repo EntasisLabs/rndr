@@ -1078,22 +1078,21 @@ fn a_sky_is_picked_and_changed_and_the_light_goes_with_it() {
     let mut ui = editor();
     let first = ui.screen().document().clone();
     ui.press("middle/scene/light").unwrap();
-    ui.run("gone middle/inspector/sky/fog").unwrap();
-    ui.press("middle/inspector/sky/pick/rows/0/kind/Sunset")
-        .unwrap();
+    ui.run("gone middle/inspector/air").unwrap();
+    ui.press("middle/inspector/sky/rows/0/kind/Sunset").unwrap();
     let document = ui.screen().document();
     assert_eq!(document.sky(), Some(Sky::new(SkyKind::Sunset)));
     assert_eq!(document.light(), SkyKind::Sunset.light());
     ui.run("gone middle/inspector/light/reset").unwrap();
     fill(
         &mut ui,
-        "middle/inspector/sky/color/Horizon color/value",
+        "middle/inspector/air/color/Horizon color/value",
         "#ff0000",
     );
-    fill(&mut ui, "middle/inspector/sky/fog/head/value", "60");
+    fill(&mut ui, "middle/inspector/air/fog/head/value", "60");
     let sky = ui.screen().document().sky().unwrap();
     assert_eq!((sky.horizon, sky.fog), (Color::rgb(1.0, 0.0, 0.0), 0.6));
-    fill(&mut ui, "middle/inspector/sky/fog/head/value", "160");
+    fill(&mut ui, "middle/inspector/air/fog/head/value", "160");
     ui.run("expect toolbar/message/status 0 to 100").unwrap();
     for _ in 0..3 {
         ui.key("ctrl+z").unwrap();

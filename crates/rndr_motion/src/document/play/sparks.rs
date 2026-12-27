@@ -66,8 +66,8 @@ impl Fleck {
         let size = self.size[0] + (self.size[1] - self.size[0]) * part.sqrt();
         let fades = (1.0 - part.powi(3)) * (age / 0.03).min(1.0);
         Some(Spark {
-            // On the floor, or at least not under it.
-            at: at.with_y(at.y.max(size * 0.3)),
+            // On the floor, or one that grows would be cut off by it.
+            at: at.with_y(at.y.max(size * 0.8)),
             size,
             color: Color {
                 a: self.color.a * fades,
@@ -188,7 +188,7 @@ impl Sparks {
                 weight: 2.2 * tall,
                 size: [if is_star { size * 2.4 } else { size }, size * 0.3],
                 color,
-                glow: 2.6,
+                glow: 2.0,
                 speck: if is_star { Speck::Star } else { Speck::Soft },
                 turn: [self.between(0.0, PI), self.between(-3.0, 3.0)],
             };
@@ -207,8 +207,8 @@ impl Sparks {
             drag: 1.0,
             weight: 0.0,
             size: [size * 0.45, size],
-            color: Color { a: 0.7, ..color },
-            glow: 1.6,
+            color: Color { a: 0.45, ..color },
+            glow: 1.3,
             speck,
             turn: [turn, 1.0],
         });
@@ -308,14 +308,14 @@ impl Play {
             let sparks = &mut self.sparks;
             match event {
                 PlayEvent::Coin => {
-                    sparks.flash(at, tall * 0.4, GOLD, Speck::Soft);
+                    sparks.flash(at, tall * 0.26, GOLD, Speck::Soft);
                     sparks.lights(at, 16, tall, GOLD, 1.7);
                 }
                 PlayEvent::Landed => sparks.dust(at, 11, tall, dust, 1.3),
                 PlayEvent::Jumped => sparks.dust(at, 5, tall, dust, 0.7),
                 PlayEvent::Punched => sparks.dust(at, 3, tall, dust, 0.5),
                 PlayEvent::Hurt => {
-                    sparks.flash(middle, tall * 0.6, EMBER, Speck::Soft);
+                    sparks.flash(middle, tall * 0.42, EMBER, Speck::Soft);
                     sparks.lights(middle, 18, tall, EMBER, 2.6);
                 }
                 PlayEvent::Struck => {
@@ -324,7 +324,7 @@ impl Play {
                 }
                 PlayEvent::Beaten => {
                     sparks.flash(at, tall * 0.9, FLASH, Speck::Star);
-                    sparks.flash(at, tall * 1.1, EMBER, Speck::Soft);
+                    sparks.flash(at, tall * 0.8, EMBER, Speck::Soft);
                     sparks.lights(at, 34, tall, GOLD, 4.2);
                     sparks.lights(at, 18, tall, EMBER, 2.6);
                     sparks.dust(at, 12, tall, dust, 2.0);

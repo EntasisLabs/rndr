@@ -292,6 +292,9 @@ impl Editor {
             light: if self.selected == Some(Pick::Light) {
                 self.light()
             },
+            air: if self.selected == Some(Pick::Light) && self.document().sky().is_some() {
+                self.air()
+            },
             video: if self.selected == Some(Pick::Video) {
                 self.video()
             },

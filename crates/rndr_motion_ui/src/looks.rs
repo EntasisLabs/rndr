@@ -190,37 +190,42 @@ impl Editor {
         }
     }
 
-    /// What is behind everything.
+    /// Which sky is behind everything.
     #[view]
     pub(crate) fn sky(&self) -> View<Act> {
+        let kind = self.document().sky().map(|sky| sky.kind);
+        let kinds: Vec<_> = [None].into_iter().chain(SkyKind::ALL.map(Some)).collect();
+        Column {
+            gap: style::SMALL,
+            title: Text("Sky", role = Label),
+            rows: for (at, kinds) in kinds.chunks(3).enumerate() {
+                Row {
+                    key: at,
+                    gap: style::SMALL,
+                    kind: for one in kinds.iter().copied() {
+                        Button(
+                            one.map_or("None", SkyKind::name),
+                            key = one.map_or("None", SkyKind::name),
+                            variant = if one == kind { Secondary } else { Quiet },
+                            on_press = Act::Sky(one),
+                        )
+                    },
+                }
+            },
+            note: Text(
+                "Its light comes along, unless you changed the light yourself.",
+                role = Caption,
+            ),
+        }
+    }
+
+    /// The colours of the sky there is. They come after the light, so that its pad
+    /// isn't pushed out of the panel.
+    #[view]
+    pub(crate) fn air(&self) -> View<Act> {
         let sky = self.document().sky();
-        let kind = sky.map(|sky| sky.kind);
-        let kinds = [None].into_iter().chain(SkyKind::ALL.map(Some));
-        let kinds: Vec<_> = kinds.collect();
         Column {
             gap: style::PANEL,
-            pick: Column {
-                gap: style::SMALL,
-                title: Text("Sky", role = Label),
-                rows: for (at, kinds) in kinds.chunks(3).enumerate() {
-                    Row {
-                        key: at,
-                        gap: style::SMALL,
-                        kind: for one in kinds.iter().copied() {
-                            Button(
-                                one.map_or("None", SkyKind::name),
-                                key = one.map_or("None", SkyKind::name),
-                                variant = if one == kind { Secondary } else { Quiet },
-                                on_press = Act::Sky(one),
-                            )
-                        },
-                    }
-                },
-                note: Text(
-                    "The light changes with it, unless you changed the light yourself. The sun is where the light comes from.",
-                    role = Caption,
-                ),
-            },
             color: for (name, which) in COLORS {
                 if sky.is_some_and(|sky| which != SkyColor::Ground || sky.has_ground()) {
                     Row {
@@ -238,9 +243,7 @@ impl Editor {
                     }
                 }
             },
-            fog: if sky.is_some() {
-                self.amount_row("Fog", LookNumber::Fog)
-            },
+            fog: self.amount_row("Fog", LookNumber::Fog),
         }
     }
 }
