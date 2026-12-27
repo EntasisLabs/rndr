@@ -131,6 +131,15 @@ impl Cast {
         self.bones.get(&id).copied()
     }
 
+    /// How its bones are in `stage` on `frame`, whatever put them there.
+    pub fn held(&self, stage: &Document, frame: f32) -> Pose {
+        stage.held(&self.character, frame as u32)
+    }
+
+    pub fn mix(&self, from: &Pose, to: &Pose, along: f32) -> Pose {
+        self.character.mix(from, to, along)
+    }
+
     pub fn missing(&self) -> Vec<&'static str> {
         let all = [
             ("idle", &self.idle),

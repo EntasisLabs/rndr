@@ -3,6 +3,7 @@
 use std::collections::HashSet;
 use std::time::Duration;
 
+use super::blocks::{smooth, Pose};
 use super::*;
 
 mod bodies;
@@ -36,6 +37,8 @@ const LENIENT: f32 = 0.12;
 const STAIR: f32 = 0.12;
 /// How long what it stands on takes to get used to its weight.
 const SETTLES: f32 = 0.5;
+/// How long it takes to get up.
+const RISE: f32 = 0.45;
 /// How long the view stays where it was turned to by hand.
 const HANDS_OFF: f32 = 1.5;
 
@@ -111,6 +114,18 @@ pub struct Play {
     was: Vec3,
     /// Seconds since it got onto something.
     stood: f32,
+    /// How it gets up after it was limp, until it stands.
+    rising: Option<Rising>,
+}
+
+/// Getting up.
+struct Rising {
+    /// How it lay, from its feet, when it faces +Z.
+    root: Place,
+    /// The same with all of its bones, if it has any.
+    pose: Option<Pose>,
+    /// Seconds.
+    passed: f32,
 }
 
 impl Play {
@@ -214,23 +229,12 @@ impl Play {
             owed: 0.0,
             was: feet,
             stood: 0.0,
+            rising: None,
         };
         if Bodies::are_in(&play.stage, &play.own) {
             play.bodies = Some(play.make_bodies());
         }
-        let (mut solids, _) = play.shapes();
-        solids.extend(play.bodies.iter().flat_map(|bodies| bodies.solids()));
-        // It can be in the middle of something, and starts on top of that.
-        for _ in 0..1000 {
-            let from = play.feet;
-            if play.push(&solids) {
-                break;
-            }
-            // Between two things it wouldn't get anywhere.
-            if play.feet.y <= from.y {
-                play.feet = from + Vec3::Y * play.tall * 0.1;
-            }
-        }
+        play.get_out();
         play.camera.target.y += play.feet.y - feet.y;
         play.was = play.feet;
         play.step(Duration::ZERO, Controls::default());
@@ -298,13 +302,29 @@ impl Play {
             }
             others
         };
-        let ends = [self.wide, self.tall - self.wide].map(|up| self.feet.y + up);
+        let is_limp = self.is_limp();
+        let top = if is_limp {
+            self.wide
+        } else {
+            self.tall - self.wide
+        };
+        let ends = [self.wide, top].map(|up| self.feet.y + up);
         let near = others.iter().filter(|other| {
             let out = other.away_from(self.feet, ends, self.wide);
             out.is_some()
         });
         self.touching = near.map(|other| other.id).collect();
         let (flat, up) = (self.speed.with_y(0.0).length(), self.speed.y);
+        if let Some(rising) = &mut self.rising {
+            rising.passed += passed;
+            if rising.passed >= RISE {
+                self.rising = None;
+            }
+        }
+        if is_limp {
+            self.follow(passed, Controls::default());
+            return;
+        }
         if let Some(cast) = &mut self.cast {
             // Nobody sees the moment between two stairs.
             let air = self.ground.is_none() && self.off_ground > 0.05;
@@ -334,6 +354,92 @@ impl Play {
         Bodies::new(&mut self.stage, &self.own, self.frame, size)
     }
 
+    /// Whether the player has [collapsed](Self::collapse).
+    pub fn is_limp(&self) -> bool {
+        self.bodies.as_ref().is_some_and(Bodies::is_limp)
+    }
+
+    /// Have the player fall limp, from its pose and speed now. The controls do
+    /// nothing until it [recovers](Self::recover), and [`Self::feet`] is the place
+    /// under it.
+    pub fn collapse(&mut self) {
+        if self.is_limp() {
+            return;
+        }
+        let mut bodies = match self.bodies.take() {
+            Some(bodies) => bodies,
+            None => self.make_bodies(),
+        };
+        let (stage, frame) = (&self.stage, self.frame);
+        bodies.collapse(stage, &self.own, self.player, frame, self.speed);
+        self.bodies = Some(bodies);
+        self.rising = None;
+        self.ground = None;
+    }
+
+    /// Have the player that collapsed get up, where its feet are now.
+    pub fn recover(&mut self) {
+        let Some(bodies) = self.bodies.as_mut().filter(|bodies| bodies.is_limp()) else {
+            return;
+        };
+        let lay = bodies.lies().unwrap_or(self.feet);
+        if !bodies.recover() {
+            self.bodies = None;
+        }
+        let moved = lay.distance(self.feet) > self.tall * 0.01;
+        let root = self.stage.places(self.frame)[&self.player];
+        if !moved {
+            // It gets up over its feet, and doesn't spin round.
+            let front = self.cast.as_ref().map_or(0.0, Cast::front);
+            let was = Place {
+                at: Vec3::ZERO,
+                turn: Quat::from_rotation_y(-front) * self.root.turn,
+            };
+            let left = root.turn * (was.turn.inverse() * Vec3::X);
+            let ahead = left.cross(Vec3::Y);
+            if ahead.length() > 0.3 {
+                self.facing = ahead.x.atan2(ahead.z);
+            }
+        }
+        self.speed = Vec3::ZERO;
+        self.asked = f32::INFINITY;
+        self.ground = None;
+        self.get_out();
+        self.was = self.feet;
+        let from = Place {
+            at: if moved { lay } else { self.feet },
+            turn: Quat::from_rotation_y(self.facing),
+        };
+        let root = from.to(root);
+        let pose = self.cast.as_ref().map(|cast| {
+            let mut pose = cast.held(&self.stage, self.frame);
+            (pose[0].at, pose[0].turn) = (root.at, root.turn);
+            pose
+        });
+        self.rising = Some(Rising {
+            root,
+            pose,
+            passed: 0.0,
+        });
+        self.pose();
+    }
+
+    /// Get out of what it is in the middle of, on top of that.
+    fn get_out(&mut self) {
+        let (mut solids, _) = self.shapes();
+        solids.extend(self.bodies.iter().flat_map(|bodies| bodies.solids()));
+        for _ in 0..1000 {
+            let from = self.feet;
+            if self.push(&solids) {
+                break;
+            }
+            // Between two things it wouldn't get anywhere.
+            if self.feet.y <= from.y {
+                self.feet = from + Vec3::Y * self.tall * 0.1;
+            }
+        }
+    }
+
     /// Take steps of the same length however often this is called, since what is
     /// loose would end up elsewhere otherwise. What isn't solid is returned.
     fn go_steps(&mut self, passed: f32, controls: Controls) -> Vec<Solid> {
@@ -348,6 +454,13 @@ impl Play {
                 solids.extend(bodies.solids());
             }
             self.was = self.feet;
+            if self.is_limp() {
+                if let Some(bodies) = &mut self.bodies {
+                    bodies.step(self.feet);
+                    self.feet = bodies.lies().unwrap_or(self.feet);
+                }
+                continue;
+            }
             self.ride(&solids);
             self.walk(STEP, controls, &solids);
             if let Some(bodies) = &mut self.bodies {
@@ -558,8 +671,11 @@ impl Play {
             at: self.stands(),
             turn: Quat::from_rotation_y(self.facing),
         };
+        let rising = self.rising.as_ref();
+        let up = rising.map_or(1.0, |rising| smooth(rising.passed / RISE));
         let Some(cast) = &self.cast else {
-            let place = on.on(self.root.at, self.root.turn);
+            let root = rising.map_or(self.root, |rising| rising.root.mix(self.root, up));
+            let place = on.on(root.at, root.turn);
             let root = self.stage.objects.iter_mut().find(|o| o.id == self.player);
             if let Some(root) = root {
                 root.position = Track::new(place.at);
@@ -568,6 +684,9 @@ impl Play {
             return;
         };
         let mut pose = cast.pose();
+        if let Some(lay) = rising.and_then(|rising| rising.pose.as_ref()) {
+            pose = cast.mix(lay, &pose, up);
+        }
         let root = on.on(pose[0].at, pose[0].turn);
         (pose[0].at, pose[0].turn) = (root.at, root.turn);
         for object in &mut self.stage.objects {
@@ -589,10 +708,15 @@ impl Play {
             let behind = wrap(self.facing + std::f32::consts::PI - self.camera.yaw);
             self.camera.yaw += behind.sin() * passed * 0.8;
         }
-        let eyes = self.stands() + Vec3::Y * self.tall * EYES;
+        let (high, soon) = if self.is_limp() {
+            (0.3, 4.0)
+        } else {
+            (EYES, 14.0)
+        };
+        let eyes = self.stands() + Vec3::Y * self.tall * high;
         let up = self.camera.target.y;
         // Stairs don't shake it.
-        self.camera.target = eyes.with_y(up + (eyes.y - up) * near(14.0));
+        self.camera.target = eyes.with_y(up + (eyes.y - up) * near(soon));
 
         let from = self.camera.target;
         let back = (self.camera.eye() - from).normalize_or_zero();

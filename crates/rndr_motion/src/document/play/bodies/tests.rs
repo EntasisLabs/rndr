@@ -1,4 +1,4 @@
-use super::super::tests::{go, play, stage, AHEAD, LEAP, STILL};
+use super::super::tests::{character, go, play, stage, AHEAD, LEAP, STILL};
 use super::*;
 use crate::Project;
 
@@ -145,7 +145,7 @@ fn the_player_pushes_and_heavy_things_slow_it_down() {
         play.feet().z
     };
     let free = 4.0 * WALK - 0.1;
-    let [light, same, two] = [went(0.6, 1), went(1.0, 1), went(1.0, 2)];
+    let [light, same, two] = [went(0.6, 1), went(1.4, 1), went(1.4, 2)];
     assert!(light > 2.5 && light < free, "{light}");
     assert!(same < light - 0.2 && same > 1.6, "{same} {light}");
     assert!(two < same - 0.2, "{two} {same}");
@@ -430,4 +430,174 @@ fn a_platform_that_starts_to_move_wakes_what_sleeps_on_it() {
         play.step(Duration::from_secs_f32(STEP), STILL);
     }
     assert!((at(&play, id).x - 6.0).abs() < 0.1, "{}", at(&play, id));
+}
+
+/// Where every bone is.
+fn joints(play: &Play) -> Vec<Vec3> {
+    let places = play.stage.places(0.0);
+    let bones = play.stage.characters[0].bones.iter();
+    bones.map(|id| places[id].at).collect()
+}
+
+/// How much further apart a bone and the one it is on are than they were.
+fn stretched(play: &Play, was: &[Vec3]) -> f32 {
+    let now = joints(play);
+    let bones = &play.stage.characters[0].model.bones;
+    let long = |at: &[Vec3], bone: usize, on: usize| at[bone].distance(at[on]);
+    let pairs = bones.iter().enumerate();
+    let pairs = pairs.filter_map(|(bone, b)| Some((bone, b.parent?)));
+    pairs
+        .map(|(bone, on)| (long(&now, bone, on) - long(was, bone, on)).abs())
+        .fold(0.0, f32::max)
+}
+
+#[test]
+fn a_person_falls_limp_in_one_piece_and_gets_up_again() {
+    for speed in [0.0, 1.0] {
+        let project = character("Rig|Walk");
+        let mut play = play(&project);
+        let ahead = Controls {
+            go: Vec2::Y * speed,
+            run: true,
+            ..STILL
+        };
+        go(&mut play, 1.0, ahead);
+        let was = joints(&play);
+        let start = play.feet();
+        play.collapse();
+        assert!(play.is_limp());
+        // Where it was is where it starts to fall.
+        let begun = joints(&play);
+        assert!(was.iter().zip(&begun).all(|(a, b)| a.distance(*b) < 1e-3));
+        assert!(play.bodies.as_ref().unwrap().limp.len() >= 9);
+        for _ in 0..240 {
+            go(&mut play, 1.0 / 60.0, AHEAD);
+            let off = stretched(&play, &was);
+            assert!(off < 1e-3, "{off}");
+            for joint in joints(&play) {
+                assert!(joint.y > -0.03 && joint.distance(start) < 5.0, "{joint}");
+            }
+        }
+        let lies = joints(&play);
+        let high = lies.iter().map(|at| at.y).fold(0.0, f32::max);
+        assert!(high < play.tall * 0.4, "it lies: {high} of {}", play.tall);
+        go(&mut play, 1.0, AHEAD);
+        let rests = joints(&play);
+        let moves = lies.iter().zip(&rests).map(|(a, b)| a.distance(*b));
+        let moves = moves.fold(0.0, f32::max);
+        assert!(moves < 0.05, "the controls do nothing: {moves}");
+        assert!(play.feet().distance(rests[0]) < play.tall * 0.3);
+
+        // It gets up from how it lies, where it lies.
+        let feet = play.feet();
+        play.recover();
+        assert!(!play.is_limp() && play.bodies.is_none());
+        let begun = joints(&play);
+        let jumps = rests.iter().zip(&begun).map(|(a, b)| a.distance(*b));
+        assert!(jumps.fold(0.0, f32::max) < 0.02);
+        go(&mut play, 1.0, STILL);
+        assert!(play.feet().distance(feet) < 0.05 && play.is_on_ground());
+        let up = joints(&play).iter().map(|at| at.y).fold(0.0, f32::max);
+        let stood = was.iter().map(|at| at.y).fold(0.0, f32::max);
+        assert!((up - stood).abs() < 0.1, "{up} {stood}");
+        go(&mut play, 1.0, AHEAD);
+        assert!(play.feet().distance(feet) > 0.5);
+    }
+}
+
+#[test]
+fn knees_and_elbows_dont_fold_back() {
+    let project = character("Rig|Walk");
+    for turn in 0..6 {
+        let mut play = play(&project);
+        go(&mut play, 0.2 * turn as f32, AHEAD);
+        play.speed = Quat::from_rotation_y(turn as f32) * Vec3::new(0.0, 2.0, 4.0);
+        play.collapse();
+        for _ in 0..180 {
+            go(&mut play, 1.0 / 60.0, STILL);
+            let bodies = play.bodies.as_ref().unwrap();
+            for (_, joint) in bodies.world.impulse_joints.iter() {
+                let [a, b] = [joint.body1(), joint.body2()].map(|b| &bodies.world.bodies[b]);
+                let [a, b] = [
+                    *a.position() * joint.data.local_frame1,
+                    *b.position() * joint.data.local_frame2,
+                ];
+                let turn = place(&a).turn.inverse() * place(&b).turn;
+                let is_hinge = joint.data.locked_axes.bits().count_ones() == 5;
+                let (axis, angle) = turn.to_axis_angle();
+                let angle = wrap(angle * axis.x);
+                if is_hinge {
+                    assert!((-0.35..2.6).contains(&angle), "{angle}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn it_gets_up_where_it_is_put() {
+    let project = character("Rig|Walk");
+    let mut play = play(&project);
+    play.collapse();
+    go(&mut play, 1.0, STILL);
+    let there = Vec3::new(20.0, 0.0, -7.0);
+    play.feet = there;
+    play.recover();
+    go(&mut play, 1.0, STILL);
+    assert!(play.feet().distance(there) < 0.05, "{}", play.feet());
+    for joint in joints(&play) {
+        assert!((joint - there).with_y(0.0).length() < play.tall);
+    }
+    // Neither does anything twice.
+    play.recover();
+    assert!(!play.is_limp());
+}
+
+#[test]
+fn what_isnt_a_person_tumbles_whole() {
+    let mut project = stage(&[(Vec3::new(0.0, 1.0, 2.0), Vec3::new(6.0, 2.0, 0.05))]);
+    let hero = project.document().objects()[0].id();
+    let hat = [Vec3::new(0.0, 1.2, 0.0), Vec3::splat(0.4), Vec3::ZERO];
+    let hat = put(&mut project, Shape::Cube, Role::Solid, hat);
+    let attach = Edit::Attach {
+        id: hat,
+        to: Some(hero),
+        frame: 0,
+    };
+    project.edit(attach).unwrap();
+    let mut play = play(&project);
+    go(&mut play, 0.5, AHEAD);
+    play.speed = Vec3::new(1.0, 3.0, 9.0);
+    play.collapse();
+    for _ in 0..240 {
+        go(&mut play, 1.0 / 60.0, STILL);
+        let at = play.stage.placed(hero, 0.0).unwrap().cube.position;
+        assert!(at.z < 2.0 && at.y > 0.4, "{at}");
+    }
+    let turn = play.stage.placed(hero, 0.0).unwrap().cube.rotation;
+    assert!(turn.angle_between(Quat::IDENTITY) > 0.5, "it fell over");
+    play.recover();
+    go(&mut play, 1.0, STILL);
+    let place = play.stage.placed(hero, 0.0).unwrap().cube;
+    assert!((place.rotation * Vec3::Y).y > 0.999);
+    assert!((place.position.y - 0.5).abs() < 0.01);
+}
+
+#[test]
+fn a_limp_person_falls_onto_loose_things() {
+    let mut project = character("Rig|Walk");
+    let crates = (0..4).map(|i| Vec3::new(i as f32 * 0.45 - 0.7, 0.2, 1.2));
+    let ids: Vec<ObjectId> = crates.map(|at| crate_at(&mut project, at, 0.4)).collect();
+    let mut play = play(&project);
+    play.speed = Vec3::Z * 4.0;
+    play.collapse();
+    go(&mut play, 3.0, STILL);
+    assert!(
+        ids.iter().any(|id| at(&play, *id).z > 1.3),
+        "it pushes them"
+    );
+    play.recover();
+    assert!(play.bodies.is_some(), "the crates are still loose");
+    go(&mut play, 1.0, STILL);
+    assert!(play.is_on_ground());
 }

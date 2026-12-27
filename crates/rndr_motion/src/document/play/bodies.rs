@@ -10,8 +10,20 @@ use rapier3d::prelude::{
 
 use super::*;
 
+mod limp;
+#[cfg(test)]
+mod tests;
+
+/// What loose things fall faster by each second, in the player's heights. That is
+/// as it really is for a person. The player falls faster, as they do in games.
+const FALLS: f32 = 5.5;
 /// How much stronger the player is than something loose of the same size.
-const STRONG: f32 = 3.5;
+const STRONG: f32 = 5.0;
+/// When it hits something faster than this, in heights a second, that goes faster
+/// than it by this much, and this much of that is up.
+const KICKS: f32 = 0.5;
+const KICK: f32 = 1.5;
+const LIFT: f32 = 0.2;
 /// Things slide less the more this is.
 const GRIP: f32 = 0.6;
 /// How much of its speed a ball keeps when it bounces, and anything else.
@@ -46,6 +58,9 @@ pub struct Bodies {
     /// How much the player weighs against what it pushes.
     weight: f32,
     tall: f32,
+    /// The limbs of a player that is limp.
+    limp: Vec<limp::Part>,
+    strays: Vec<limp::Stray>,
 }
 
 /// A loose object with everything on it.
@@ -89,7 +104,7 @@ fn place(spot: &Spot) -> Place {
 
 impl Place {
     /// What is at `other` in the scene, from here.
-    fn to(self, other: Self) -> Self {
+    pub fn to(self, other: Self) -> Self {
         let back = self.turn.inverse();
         Self {
             at: back * (other.at - self.at),
@@ -97,7 +112,7 @@ impl Place {
         }
     }
 
-    fn mix(self, to: Self, along: f32) -> Self {
+    pub fn mix(self, to: Self, along: f32) -> Self {
         Self {
             at: self.at.lerp(to.at, along),
             turn: self.turn.slerp(to.turn, along),
@@ -172,7 +187,7 @@ impl Bodies {
         [tall, wide]: [f32; 2],
     ) -> Self {
         let mut world = PhysicsWorld::new();
-        world.gravity = vector(Vec3::NEG_Y * GRAVITY * tall);
+        world.gravity = vector(Vec3::NEG_Y * FALLS * tall);
         let steps = &mut world.integration_parameters;
         steps.dt = STEP;
         steps.length_unit = tall;
@@ -198,6 +213,8 @@ impl Bodies {
             solids: Vec::new(),
             weight: STRONG * std::f32::consts::PI * wide * wide * (tall - wide * 0.7),
             tall,
+            limp: Vec::new(),
+            strays: Vec::new(),
         };
         bodies.take(stage, own, frame);
         bodies
@@ -272,7 +289,7 @@ impl Bodies {
             // What isn't quite round would rock on its flat sides for long.
             let rocks = |part: &Solid| part.shape == Shape::Sphere && !part.is_even();
             let damping = if loose.parts.iter().any(rocks) {
-                2.0
+                3.0
             } else {
                 0.4
             };
@@ -384,7 +401,14 @@ impl Bodies {
             return Some(speed);
         }
         let mass = body.mass();
-        let push = (speed - gives) / (1.0 / mass + 1.0 / self.weight);
+        // Running into it sends it flying, and up a little.
+        let hit = speed - gives > KICKS * self.tall && way.y == 0.0;
+        let (more, way) = if hit {
+            (KICK, (way + Vec3::Y * LIFT).normalize())
+        } else {
+            (1.0, way)
+        };
+        let push = more * (speed - gives) / (1.0 / mass + 1.0 / self.weight);
         body.apply_impulse_at_point(vector(way * push), vector(at), true);
         Some(speed - push / self.weight)
     }
@@ -406,7 +430,7 @@ impl Bodies {
             speed < self.tall * 0.05
         };
         if !(stands && body.is_some_and(slow)) {
-            self.press(id, at, GRAVITY * self.tall * STEP);
+            self.press(id, at, FALLS * self.tall * STEP);
         }
     }
 
@@ -426,20 +450,25 @@ impl Bodies {
         if let Some(player) = self.world.bodies.get_mut(self.player) {
             player.set_position(spot(feet, Quat::IDENTITY), false);
         }
+        self.calm_down();
         self.world.step();
-        for loose in &mut self.loose {
-            loose.was = loose.now;
-            let Some(body) = self.world.bodies.get_mut(loose.body) else {
+        let loose = self.loose.iter_mut();
+        let loose = loose.map(|loose| (loose.body, &mut loose.now, &mut loose.was));
+        let limp = self.limp.iter_mut();
+        let limp = limp.map(|part| (part.body, &mut part.now, &mut part.was));
+        for (body, now, was) in loose.chain(limp) {
+            *was = *now;
+            let Some(body) = self.world.bodies.get_mut(body) else {
                 continue;
             };
             if body.is_sleeping() {
                 continue;
             }
-            let now = place(body.position());
-            if now.at.is_finite() && now.turn.is_finite() && now.at.length() < FARTHEST {
-                loose.now = now;
+            let to = place(body.position());
+            if to.at.is_finite() && to.turn.is_finite() && to.at.length() < FARTHEST {
+                *now = to;
             } else {
-                body.set_position(spot(loose.was.at, loose.was.turn), true);
+                body.set_position(spot(was.at, was.turn), true);
                 body.set_linvel(Vector::ZERO, true);
                 body.set_angvel(Vector::ZERO, true);
             }
@@ -459,6 +488,7 @@ impl Bodies {
     /// Put the objects where they are, `along` the way from the last step but one
     /// to the last.
     pub fn show(&self, stage: &mut Document, along: f32) {
+        self.show_limp(stage, along);
         for object in &mut stage.objects {
             let Some(at) = self.goes.get(&object.id) else {
                 continue;
@@ -472,6 +502,3 @@ impl Bodies {
         }
     }
 }
-
-#[cfg(test)]
-mod tests;
