@@ -559,6 +559,104 @@ mod tests {
     }
 
     #[test]
+    fn pulling_on_a_part_turns_the_limb_it_is_on() {
+        // Two arms on a body, each of three parts that hang down.
+        let part = |name: &str, at: Vec3| {
+            let mut part = Object::cube(name, Color::WHITE).at(at);
+            part.joint = Vec3::Y * 0.5;
+            part
+        };
+        let mut parts = vec![(Object::cube("Body", Color::WHITE).at(Vec3::Y * 5.0), None)];
+        for x in [1.0, -1.0] {
+            let first = parts.len();
+            parts.push((part("Upper", Vec3::X * x), Some(0)));
+            parts.push((part("Lower", Vec3::Y * -1.0), Some(first)));
+            let mut end = part("End", Vec3::Y * -1.0);
+            if x < 0.0 {
+                // Like a foot, where the other is like a hand.
+                end.joint = Vec3::new(0.0, 0.4, -0.5);
+            }
+            parts.push((end, Some(first + 1)));
+        }
+        let mut project = Project::default();
+        project.add_group(parts).unwrap();
+        let ids = [1, 2, 3, 4, 5, 6, 7].map(ObjectId);
+        let [body, upper, lower, hand, thigh, shin, foot] = ids;
+        let places = |p: &Project| ids.map(|id| p.document().placed(id, 0.0).unwrap());
+        let start = project.document().clone();
+        let was = places(&project);
+        let reach = |id, from, to| Edit::Reach {
+            id,
+            from,
+            to,
+            frame: 0,
+        };
+
+        // Not from the joint, but from somewhere on the hand.
+        let pull = Vec3::new(0.7, 0.9, 0.8);
+        let from = was[3].cube.position;
+        project.edit(reach(hand, from, from + pull)).unwrap();
+        let now = places(&project);
+        assert!(now[3].cube.position.distance(from + pull) < 1e-3);
+        for i in [0, 1, 4, 5, 6] {
+            assert!(now[i].joint.distance(was[i].joint) < 1e-5, "{i}");
+        }
+        for (a, b) in [(1, 2), (2, 3)] {
+            assert!((now[a].joint.distance(now[b].joint) - 1.0).abs() < 1e-4);
+        }
+        let turned = |project: &Project| {
+            let now = project.document().objects().iter().zip(start.objects());
+            let changed = now.filter(|(now, was)| now.rotation != was.rotation);
+            changed.map(|(now, _)| now.id()).collect::<Vec<_>>()
+        };
+        assert_eq!(turned(&project), [upper, lower]);
+        project.undo();
+        assert_eq!(project.document(), &start);
+
+        // The foot stays level, also when it is pulled again.
+        for _ in 0..2 {
+            let from = places(&project)[6].cube.position;
+            let to = from + pull * 0.5;
+            project.edit(reach(foot, from, to)).unwrap();
+            let now = places(&project);
+            assert!(now[6].cube.position.distance(to) < 1e-3);
+            assert!(now[6].cube.rotation.dot(was[6].cube.rotation).abs() > 0.99999);
+            assert_eq!(turned(&project), [thigh, shin, foot]);
+        }
+        project.undo();
+        project.undo();
+
+        // Nearer the body there is less to turn.
+        let from = was[2].joint - Vec3::Y;
+        project.edit(reach(lower, from, from + pull)).unwrap();
+        assert_eq!(turned(&project), [upper, lower]);
+        assert!(places(&project)[3].joint.distance(from + pull) < 1e-3);
+        project.undo();
+        project
+            .edit(reach(upper, was[2].joint, was[1].joint + Vec3::Z))
+            .unwrap();
+        assert_eq!(turned(&project), [upper]);
+        assert!(places(&project)[2].joint.distance(was[1].joint + Vec3::Z) < 1e-4);
+        project.undo();
+        project.edit(reach(body, Vec3::ZERO, pull)).unwrap();
+        for (now, was) in places(&project).iter().zip(&was) {
+            assert!(now.joint.distance(was.joint + pull) < 1e-5);
+        }
+
+        // With keys, it changes the pose on this frame.
+        project.edit(Edit::AddKeys(body, 0)).unwrap();
+        let far = Edit::Reach {
+            id: hand,
+            from: Vec3::ZERO,
+            to: Vec3::Y,
+            frame: 20,
+        };
+        project.edit(far).unwrap();
+        let keys = |id| project.document().object(id).unwrap().rotation.keys().len();
+        assert_eq!([body, upper, lower, hand].map(keys), [1, 2, 2, 1]);
+    }
+
+    #[test]
     fn keys_and_delete_reach_what_is_attached() {
         let (mut project, [arm, hand]) = arm();
         let other = project.add(Object::cube("Other", Color::WHITE)).unwrap();

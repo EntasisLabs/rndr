@@ -9,10 +9,11 @@ use crate::editor::{
 };
 use crate::{overlay, palette, style, sun, timeline, VIEWPORT_EFFECT};
 
-const TOOLS: [(&str, Mode); 4] = [
+const TOOLS: [(&str, Mode); 5] = [
     ("Move", Mode::Handles(Tool::Move)),
     ("Rotate", Mode::Handles(Tool::Rotate)),
     ("Scale", Mode::Handles(Tool::Scale)),
+    ("Pose", Mode::Pose),
     ("Draw", Mode::Draw),
 ];
 const LIGHT: [(&str, LightNumber); 5] = [

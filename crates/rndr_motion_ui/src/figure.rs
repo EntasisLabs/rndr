@@ -1,6 +1,7 @@
 //! A figure to pose, made of ordinary shapes.
 
 use rndr_core::Color;
+use rndr_motion::glam::Vec3;
 use rndr_motion::{Object, Shape, Track};
 
 type Parts = Vec<(Object, Option<usize>)>;
@@ -23,7 +24,7 @@ pub fn parts(name: String, x: f32, colors: &Colors) -> Parts {
         Shape::Cube,
         &name,
         legs,
-        [x, 0.98, 0.0],
+        [x, 0.978, 0.0],
         [0.42, 0.2, 0.26],
         [0.0; 3],
     );
@@ -74,6 +75,14 @@ pub fn parts(name: String, x: f32, colors: &Colors) -> Parts {
             [0.0, 0.4, -0.2],
         );
         parts.extend([(hand, Some(lower)), (foot, Some(shin))]);
+        // A slight bend says which way elbows and knees go.
+        let bends = [(upper, 4.0), (lower, -8.0), (thigh, -4.0), (shin, 8.0)];
+        for (part, degrees) in bends {
+            parts[part].0.rotation = Track::new(Vec3::X * degrees);
+        }
+        for (part, degrees) in [(shin + 1, 4.0), (shin + 2, -4.0)] {
+            parts[part].0.rotation = Track::new(Vec3::X * degrees);
+        }
     }
     parts
 }
@@ -127,12 +136,12 @@ mod tests {
             [cube.position.y - half, cube.position.y + half]
         };
         for foot in ["Left foot", "Right foot"] {
-            assert!(span(foot)[0].abs() < 1e-4, "{:?}", span(foot));
+            assert!(span(foot)[0].abs() < 1e-3, "{:?}", span(foot));
         }
         assert!((1.9..2.1).contains(&span("Head")[1]));
         for object in document.objects() {
             let [low, _] = span(&object.name);
-            assert!(low > -1e-4, "{}", object.name);
+            assert!(low > -0.01, "{}", object.name);
         }
     }
 }

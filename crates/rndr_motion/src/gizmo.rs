@@ -59,6 +59,22 @@ impl View {
         ]
     }
 
+    /// The place `distance` away under `point`, as
+    /// [`Hit::distance`](crate::Hit::distance) has it.
+    pub fn place(&self, point: [f32; 2], distance: f32) -> Vec3 {
+        let (eye, ray) = self.ray(point);
+        eye + ray * distance
+    }
+
+    /// The place under `point` that is as deep in the picture as `beside`.
+    pub fn place_beside(&self, point: [f32; 2], beside: Vec3) -> Vec3 {
+        let (eye, ray) = self.ray(point);
+        let forward = (self.camera.target - eye).normalize_or_zero();
+        let depth = (beside - eye).dot(forward);
+        // Every ray in a picture goes forward.
+        eye + ray * (depth / ray.dot(forward).max(1e-3))
+    }
+
     fn ray(&self, point: [f32; 2]) -> (Vec3, Vec3) {
         self.camera.ray(self.share(point), self.aspect())
     }

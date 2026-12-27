@@ -317,6 +317,51 @@ fn a_figure_is_posed_by_its_joints() {
 }
 
 #[test]
+fn pulling_a_hand_bends_the_arm() {
+    let mut ui = editor();
+    let find = |ui: &mut Ui, name: &str| {
+        let mut objects = ui.screen().document().objects().iter();
+        objects.position(|o| o.name == name).unwrap()
+    };
+    ui.press("toolbar/add/figure").unwrap();
+    ui.key("p").unwrap();
+    let start = ui.screen().document().clone();
+    let hand = find(&mut ui, "Left hand");
+    let at = |ui: &mut Ui| {
+        let hand = placed(ui, hand).cube.position;
+        view(ui).project(hand).unwrap()
+    };
+    let from = at(&mut ui);
+    // A click only selects.
+    ui.drag("middle/viewport", &[from]).unwrap();
+    drag(&mut ui, from, [1.0, 1.0]);
+    ui.run("expect middle/inspector/name/value Left hand")
+        .unwrap();
+    assert_eq!(ui.screen().document(), &start);
+
+    drag(&mut ui, from, [30.0, -60.0]);
+    let to = at(&mut ui);
+    let off = (to[0] - from[0] - 30.0).hypot(to[1] - from[1] + 60.0);
+    // It was held by its front, and turns with the arm.
+    assert!(off < 15.0, "the hand is under the pointer: {off}");
+    let now = ui.screen().document().clone();
+    let turned = now.objects().iter().zip(start.objects());
+    let turned = turned.filter(|(now, was)| now != was).map(|(o, _)| &o.name);
+    let want = ["Left upper arm", "Left forearm"];
+    assert_eq!(turned.collect::<Vec<_>>(), want);
+    ui.key("ctrl+z").unwrap();
+    assert_eq!(ui.screen().document(), &start, "one step");
+
+    // Something on its own stays put, and the view turns.
+    let yaw = view(&mut ui).camera.yaw;
+    let cube = placed(&mut ui, 0).cube.position;
+    let on_cube = view(&mut ui).project(cube).unwrap();
+    drag(&mut ui, on_cube, [40.0, 0.0]);
+    assert_eq!(ui.screen().document(), &start);
+    assert_ne!(view(&mut ui).camera.yaw, yaw);
+}
+
+#[test]
 fn an_object_is_attached_to_the_next_one_picked() {
     let mut ui = editor();
     ui.press("toolbar/add/shape/Cube").unwrap();

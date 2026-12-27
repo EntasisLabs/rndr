@@ -8,6 +8,7 @@ use rndr_core::Color;
 use rndr_paint::{Canvas, Cap, Join, Path, Scene, Stroke};
 use serde::{Deserialize, Serialize};
 
+use crate::reach;
 use crate::scene::{Cube, Face, FaceCanvas, Floor, Light, OrbitCamera, Scene3d, Shape};
 use crate::track::{Ease, Track, TrackEdit};
 
@@ -215,6 +216,14 @@ impl Object {
             joint,
             base: base.turn,
         }
+    }
+
+    /// Whether it is off to a side of the line from the joint before to its
+    /// own, as a foot is from a leg. How they are turned makes no difference.
+    fn sticks_out(&self, frame: f32) -> bool {
+        let limb = self.position.at(frame).normalize_or_zero();
+        let own = (self.scale.at(frame) * -self.joint).normalize_or_zero();
+        own != Vec3::ZERO && limb.dot(own) < 0.85
     }
 
     fn check(&self) -> Result<(), EditError> {
@@ -552,6 +561,24 @@ pub enum Edit {
         /// The new value.
         value: Vec3,
     },
+    /// Pull on a part, so that what it is attached through turns to let the
+    /// part follow. Joints turn, but nothing comes apart.
+    ///
+    /// The two parts before it bend. What carries on from the limb, like a hand,
+    /// turns with it, and what sticks out from it, like a foot, goes on facing
+    /// the way it does. Nearer the body, the part itself bends too. The body ends a limb: it is
+    /// attached to nothing, or more than one limb is attached to it. Pulling on
+    /// what is attached to nothing moves it.
+    Reach {
+        /// The part.
+        id: ObjectId,
+        /// The place on it that is pulled, in the scene.
+        from: Vec3,
+        /// Where that place goes, or as near as the limb gets.
+        to: Vec3,
+        /// The frame it is being changed on.
+        frame: u32,
+    },
     /// Put a key on `frame` with the value the property has there.
     AddKey(ObjectId, Property, u32),
     /// [`Self::AddKey`] for every property of an object, and of everything
@@ -852,6 +879,12 @@ impl Document {
             }
             Edit::Attach { id, to, frame } => self.attach(id, to, frame)?,
             Edit::SetJoint { id, joint, frame } => self.set_joint(id, joint, frame)?,
+            Edit::Reach {
+                id,
+                from,
+                to,
+                frame,
+            } => self.reach(id, from, to, frame)?,
             Edit::Rename(id, name) => {
                 let object = self.find(id)?;
                 check_name(&name)?;
@@ -1052,6 +1085,71 @@ impl Document {
             part.check()?;
         }
         Ok(())
+    }
+
+    /// Whether this is part of a limb, and not what limbs are attached to.
+    fn is_limb(&self, object: &Object) -> bool {
+        let attached = |id| self.objects.iter().filter(move |o| o.parent == Some(id));
+        let limbs = attached(object.id).filter(|part| attached(part.id).next().is_some());
+        object.parent.is_some() && limbs.count() < 2
+    }
+
+    fn reach(&mut self, id: ObjectId, from: Vec3, to: Vec3, frame: u32) -> Result<(), EditError> {
+        self.check_frame(frame)?;
+        check_place(from)?;
+        check_place(to)?;
+        self.find(id)?;
+        let up = self.chain(Some(id)).skip(1).take(2);
+        let limb: Vec<ObjectId> = up.take_while(|o| self.is_limb(o)).map(|o| o.id).collect();
+        let at = frame as f32;
+        let place = |id| self.placed(id, at).ok_or(EditError::NoObject);
+        let part = place(id)?;
+        // Every turn is worked out before any is made, as each moves the rest.
+        let turns = match limb[..] {
+            [lower, upper] => {
+                let [first, second] = [place(upper)?, place(lower)?];
+                let level = self.object(id).is_some_and(|o| o.sticks_out(at));
+                let (end, to) = if level {
+                    (part.joint, part.joint + to - from)
+                } else {
+                    (from, to)
+                };
+                let forward = second.cube.rotation * Vec3::Z;
+                let joints = [first.joint, second.joint, end];
+                let [a, b] = reach::bend(joints, to, forward);
+                let mut turns = vec![
+                    (upper, a * first.cube.rotation),
+                    (lower, b * second.cube.rotation),
+                ];
+                turns.extend(level.then_some((id, part.cube.rotation)));
+                turns
+            }
+            [upper] => {
+                let first = place(upper)?;
+                let joints = [first.joint, part.joint, from];
+                let [a, b] = reach::bend(joints, to, part.cube.rotation * Vec3::Z);
+                vec![
+                    (upper, a * first.cube.rotation),
+                    (id, b * part.cube.rotation),
+                ]
+            }
+            _ if self.object(id).is_some_and(|o| o.parent.is_none()) => {
+                let track = self.find_track(id, Property::Position, frame)?;
+                let position = track.at(at) + to - from;
+                check_place(position)?;
+                track.set(frame, position);
+                return Ok(());
+            }
+            _ => vec![(id, reach::swing(part.joint, from, to) * part.cube.rotation)],
+        };
+        for (id, turn) in turns {
+            let parent = self.object(id).and_then(Object::parent);
+            let turn = self.base(parent, at).turn.inverse() * turn;
+            let track = self.find_track(id, Property::Rotation, frame)?;
+            let degrees = degrees_near(turn, track.at(at));
+            track.set(frame, degrees);
+        }
+        self.objects.iter().try_for_each(Object::check)
     }
 
     fn set_fps(&mut self, fps: u32) -> Result<(), EditError> {

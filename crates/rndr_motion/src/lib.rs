@@ -8,7 +8,8 @@
 //! A [`Project`] is what an editor works on: a [`Document`] of named objects
 //! whose position, rotation and scale can have keyframes, with undo. An object
 //! can be attached to another, so that it moves and turns with it, and has a
-//! joint that it turns about. Enough of them make a figure.
+//! joint that it turns about. Enough of them make a figure, and
+//! [`Edit::Reach`] poses it by pulling on a part.
 //! [`Document::scene`] gives the scene at any frame. [`Gizmo`] is the maths of
 //! moving, turning and scaling with a pointer. None of it needs a GPU.
 //!
@@ -31,6 +32,7 @@
 mod document;
 mod gizmo;
 mod history;
+mod reach;
 mod scene;
 #[cfg(feature = "viewport")]
 mod shadow;

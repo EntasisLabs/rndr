@@ -47,6 +47,8 @@ const CLICK: f32 = 3.0;
 pub enum Mode {
     /// Pull an object's handles.
     Handles(Tool),
+    /// Pull on the parts of a figure.
+    Pose,
     /// Draw on the faces of objects.
     Draw,
     /// Erase strokes.
@@ -221,6 +223,13 @@ enum Drag {
         id: ObjectId,
         property: Property,
         grab: Grab,
+    },
+    /// Pulling on a part. `press` is where, until it moves, and `from` is that
+    /// place on the part.
+    Pose {
+        id: ObjectId,
+        press: Option<[f32; 2]>,
+        from: Vec3,
     },
     Ink {
         id: ObjectId,
@@ -1216,6 +1225,28 @@ impl Editor {
             }
             return;
         }
+        if self.mode == Mode::Pose && !self.attaching {
+            let hit = self.scene().pick(view.share(event.at), view.aspect());
+            let object = hit.and_then(|h| self.document().objects().get(h.cube));
+            let Some((hit, id)) = hit.zip(object.map(Object::id)) else {
+                return;
+            };
+            // Something on its own has nothing to bend, and a floor would come
+            // along with the pointer.
+            let mut others = self.document().objects().iter();
+            if self.whole().any(|o| o.id() == id) && !others.any(|o| o.parent() == Some(id)) {
+                return;
+            }
+            self.select(Some(Pick::Object(id)));
+            self.pause();
+            self.project.begin();
+            self.drag = Some(Drag::Pose {
+                id,
+                press: Some(event.at),
+                from: view.place(event.at, hit.distance),
+            });
+            return;
+        }
         if self.mode == Mode::Erase {
             // As with the pen, a press beside everything turns the view.
             if self
@@ -1269,6 +1300,19 @@ impl Editor {
                 } else {
                     self.camera.orbit(-moved[0] * ORBIT, moved[1] * ORBIT);
                 }
+            }
+            Some(Drag::Pose { id, press, from }) => {
+                if press.is_some_and(|p| (at[0] - p[0]).hypot(at[1] - p[1]) < CLICK) {
+                    return;
+                }
+                *press = None;
+                let edit = Edit::Reach {
+                    id: *id,
+                    from: *from,
+                    to: view.place_beside(at, *from),
+                    frame,
+                };
+                self.preview(edit);
             }
             Some(Drag::Handle { id, property, grab }) => {
                 let edit = Edit::Set {

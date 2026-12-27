@@ -9,6 +9,7 @@
 //! | --- | --- |
 //! | Space | Plays or stops |
 //! | G, R, S, D | Move, rotate, scale, draw |
+//! | P | Poses a figure: pull on a hand and the arm follows |
 //! | E | Erases strokes |
 //! | `[` and `]` | Narrow and widen the pen |
 //! | F | Looks at the selected object |
@@ -22,7 +23,8 @@
 //! Scroll to zoom. The timeline slides and zooms the same way. Shortcuts wait while a text field has focus.
 //!
 //! An object can be attached to another, and then it moves and turns with it. It
-//! turns about its joint. **Figure** adds a person made that way.
+//! turns about its joint. **Figure** adds a person made that way, and **Pose**
+//! bends its limbs.
 //!
 //! Closing the window asks first when there are changes that aren't saved.
 #![deny(missing_docs)]
@@ -203,6 +205,7 @@ fn shortcut(key: &KeyEvent, typing: bool, on_control: bool) -> Option<Act> {
             'g' => Some(Act::Mode(Mode::Handles(Tool::Move))),
             'r' => Some(Act::Mode(Mode::Handles(Tool::Rotate))),
             's' => Some(Act::Mode(Mode::Handles(Tool::Scale))),
+            'p' => Some(Act::Mode(Mode::Pose)),
             'd' => Some(Act::Mode(Mode::Draw)),
             'e' => Some(Act::Mode(Mode::Erase)),
             '[' => Some(Act::Widen(0.8)),
