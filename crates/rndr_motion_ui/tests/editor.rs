@@ -278,3 +278,24 @@ fn the_light_is_aimed_and_set_like_anything_else() {
     ui.press("middle/inspector/light/reset").unwrap();
     assert_eq!(light(&mut ui), first);
 }
+
+#[test]
+fn export_writes_beside_the_scene_and_can_be_cancelled() {
+    let folder = std::env::temp_dir().join(format!("rndr-export-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let mut ui = open(Editor::open(&folder.join("logo.motion.json")).unwrap());
+    ui.press("toolbar/export").unwrap();
+    ui.run("expect toolbar/export Cancel export\nexpect toolbar/status Exporting")
+        .unwrap();
+    // The editor is still usable meanwhile.
+    ui.press("toolbar/add").unwrap();
+    ui.press("toolbar/export").unwrap();
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while ui.run("expect toolbar/status Export cancelled").is_err() {
+        assert!(std::time::Instant::now() < end, "{}", ui.tree());
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        ui.frame();
+    }
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
+    std::fs::remove_dir_all(&folder).unwrap();
+}

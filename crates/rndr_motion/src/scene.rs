@@ -25,8 +25,20 @@ pub struct Scene3d {
     pub light: Light,
     /// Every cube, in no particular order.
     pub cubes: Vec<Cube>,
-    /// Draw a floor with a grid, which cubes cast shadows on.
-    pub grid: bool,
+    /// What the cubes stand on and cast shadows on.
+    pub floor: Floor,
+}
+
+/// The floor at `y = 0`. It is mostly clear and fades out far away.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Floor {
+    /// Nothing, not even shadows.
+    #[default]
+    None,
+    /// Only light and shadow, as for a finished picture.
+    Plain,
+    /// With lines to measure by.
+    Grid,
 }
 
 impl Scene3d {

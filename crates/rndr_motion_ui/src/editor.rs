@@ -1,9 +1,10 @@
 //! What the editor is doing, and what each action changes.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
-use rndr_core::Color;
+use rndr_core::{Color, NopWake, Wake};
 use rndr_kit::{PointerButton, PointerEvent, PointerKind};
 use rndr_motion::glam::Vec3;
 use rndr_motion::{
@@ -11,6 +12,7 @@ use rndr_motion::{
     Project, Property, Scene3d, SharedScene, Tool, View, DRAWING_SIZE,
 };
 
+use crate::export::{Export, Exported, Shot};
 use crate::file;
 use crate::sun;
 use crate::timeline::Timeline;
@@ -21,6 +23,8 @@ const COLORS: [&str; 6] = [
 ];
 const PEN: &str = "#16161f";
 const PEN_WIDTH: f32 = 9.0;
+/// Width and height of exported videos.
+const VIDEO: [u32; 2] = [1920, 1080];
 /// Radians for each point the pointer moves.
 const ORBIT: f32 = 0.008;
 /// A press that moves less than this is a click.
@@ -87,6 +91,9 @@ pub enum Act {
     Redo,
     /// Write the file.
     Save,
+    /// Write a video of the animation from the current view, or stop writing
+    /// it.
+    Export,
     /// Change what dragging does.
     Mode(Mode),
     /// Select an object or the light.
@@ -165,6 +172,11 @@ pub struct Editor {
     /// Text in a field that hasn't been accepted.
     draft: Option<(Field, String)>,
     pub(crate) status: String,
+    pub(crate) export: Option<Export>,
+    /// The export's progress as last shown.
+    percent: u32,
+    /// Asks for a frame when there is progress to show.
+    pub(crate) wake: Arc<dyn Wake>,
     shown: SharedScene,
 }
 
@@ -198,6 +210,9 @@ impl Editor {
             drag: None,
             draft: None,
             status: String::new(),
+            export: None,
+            percent: 0,
+            wake: Arc::new(NopWake),
             shown: SharedScene::default(),
         };
         editor.show();
@@ -349,6 +364,7 @@ impl Editor {
             }
             Act::Redo => self.project.redo(),
             Act::Save => self.save(),
+            Act::Export => self.export(),
             Act::Mode(mode) => {
                 self.mode = mode;
                 self.hover = None;
@@ -493,6 +509,64 @@ impl Editor {
                 self.saved = self.document().clone();
             }
             Err(error) => self.status = format!("Can't save: {error}"),
+        }
+    }
+
+    fn export(&mut self) {
+        if let Some(export) = &self.export {
+            export.cancel();
+            return;
+        }
+        let path = self.path.as_deref().unwrap_or(Path::new("untitled"));
+        let folder = match path.parent() {
+            Some(folder) if folder != Path::new("") => folder,
+            _ => Path::new("."),
+        };
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let name = name.strip_suffix(".json").unwrap_or(&name);
+        let name = name.strip_suffix(".motion").unwrap_or(name);
+        let shot = Shot {
+            document: self.document().clone(),
+            camera: self.camera,
+            background: crate::theme().color(rndr_ui::Token::Canvas),
+            size: VIDEO,
+        };
+        self.percent = 0;
+        // The whole path, since the message is how to find it.
+        let folder = std::path::absolute(folder).unwrap_or_else(|_| folder.to_owned());
+        let wake = Arc::clone(&self.wake);
+        self.export = Some(Export::start(shot, folder, name.to_owned(), wake));
+    }
+
+    /// Whether [`Self::follow_export`] would change what is shown.
+    pub(crate) fn has_export_news(&self) -> bool {
+        let export = self.export.as_ref();
+        export.is_some_and(|e| e.is_finished() || e.percent() != self.percent)
+    }
+
+    pub(crate) fn follow_export(&mut self) {
+        let Some(export) = self.export.take_if(|e| e.is_finished()) else {
+            self.percent = self.export.as_ref().map_or(0, Export::percent);
+            return;
+        };
+        let cancelled = export.is_cancelled();
+        self.status = match export.join() {
+            Ok(Exported::Video(path)) => format!("Exported {}", path.display()),
+            Ok(Exported::Pictures(path)) => format!(
+                "Exported pictures to {}. Install ffmpeg to get a video",
+                path.display()
+            ),
+            Err(_) if cancelled => "Export cancelled".into(),
+            Err(error) => format!("Can't export: {error}"),
+        };
+    }
+
+    /// The last message, or how far an export is.
+    pub(crate) fn status(&self) -> String {
+        match &self.export {
+            Some(export) if export.is_cancelled() => "Cancelling…".into(),
+            Some(_) if self.status.is_empty() => format!("Exporting {}%", self.percent),
+            _ => self.status.clone(),
         }
     }
 

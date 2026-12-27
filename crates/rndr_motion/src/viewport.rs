@@ -8,7 +8,7 @@ use rndr_core::{Color, Rect};
 use rndr_paint::Scene;
 use rndr_render::{wgpu, EffectContext, GpuEffect, ScenePainter};
 
-use crate::scene::{Face, Scene3d};
+use crate::scene::{Face, Floor, Scene3d};
 use crate::shadow::ShadowView;
 
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -28,7 +28,7 @@ pub type SharedScene = Arc<Mutex<Scene3d>>;
 /// [`EffectSlot`](rndr_core::EffectSlot) with the same id where it should
 /// show. It has its own depth buffer and draws multisampled when the device
 /// can, then places the finished picture in the slot. The light casts shadows
-/// from cube to cube, and onto the floor when the scene shows its grid.
+/// from cube to cube, and onto the floor when the scene has one.
 ///
 /// Give each viewport one slot. Two views of a scene are two viewports.
 pub struct Viewport {
@@ -334,7 +334,8 @@ impl Gpu {
         let encoded = f32::from(u8::from(!stored_linear));
         let mut frame = Vec::with_capacity(FRAME_FLOATS);
         frame.extend(scene.camera.view_projection(aspect).to_cols_array());
-        frame.extend(scene.camera.eye().extend(1.0).to_array());
+        let lines = f32::from(u8::from(scene.floor == Floor::Grid));
+        frame.extend(scene.camera.eye().extend(lines).to_array());
         frame.extend(
             light
                 .toward
@@ -465,7 +466,7 @@ impl Gpu {
                 pass.draw(0..6, at..at + 1);
             }
         }
-        if scene.grid {
+        if scene.floor != Floor::None {
             pass.set_pipeline(&self.grid);
             pass.set_bind_group(0, &self.shadow_map.grid_frame, &[]);
             pass.draw(0..6, 0..1);

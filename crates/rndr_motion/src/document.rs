@@ -8,7 +8,7 @@ use rndr_core::Color;
 use rndr_paint::{Canvas, Cap, Join, Path, Scene, Stroke};
 use serde::{Deserialize, Serialize};
 
-use crate::scene::{Cube, Face, FaceCanvas, Light, OrbitCamera, Scene3d};
+use crate::scene::{Cube, Face, FaceCanvas, Floor, Light, OrbitCamera, Scene3d};
 use crate::track::{Ease, Track};
 
 /// Width and height of a face's drawing, in its own units.
@@ -383,7 +383,7 @@ impl Document {
             camera,
             light: self.light,
             cubes: self.objects.iter().map(|o| o.cube_at(frame)).collect(),
-            grid: true,
+            floor: Floor::Grid,
         }
     }
 

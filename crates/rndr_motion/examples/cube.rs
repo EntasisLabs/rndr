@@ -57,7 +57,7 @@ fn build(app: &mut App) {
         let mut scene = scene.lock().unwrap();
         *scene = Scene3d {
             light: Light::default(),
-            grid: true,
+            floor: rndr_motion::Floor::Grid,
             ..Scene3d::default()
         };
         scene.camera.target = Vec3::Y * 0.72;

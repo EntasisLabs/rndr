@@ -59,8 +59,9 @@ places rects, and a click on the next frame can land on them.
 
 `FrameSink::write_frame` receives each image. `PngSequence` writes
 `{index}` or zero-padded `{index:0N}` names into a directory, replacing files
-of those names. `FfmpegPipe` spawns `ffmpeg` on `PATH` and writes raw RGBA to
-its stdin (`libx264`, yuv420p, so width and height must be even). It does not
+of those names. `FfmpegPipe` spawns `ffmpeg`, from `PATH` or where Homebrew or
+MacPorts install it, and writes raw RGBA to its stdin (`libx264`, yuv420p, so
+width and height must be even). The movie is BT.709 and labelled so. It does not
 add a build dependency. If `ffmpeg` is missing, the error is
 `SequenceError::FfmpegMissing`.
 

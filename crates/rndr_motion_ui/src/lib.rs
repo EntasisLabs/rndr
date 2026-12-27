@@ -21,6 +21,7 @@
 #![deny(missing_docs)]
 
 mod editor;
+mod export;
 mod file;
 mod overlay;
 mod screen;
@@ -33,7 +34,8 @@ pub use editor::{Act, Editor, Field, LightNumber, Mode, Pick};
 use std::time::Duration;
 
 use rndr_core::{
-    App, CapturesKeys, Focus, Input, KeyEvent, LogicalKey, NamedKey, Schedule, Time, World,
+    frame_wake, App, CapturesKeys, Focus, Input, KeyEvent, LogicalKey, NamedKey, Schedule, Time,
+    World,
 };
 use rndr_kit::Shell;
 use rndr_motion::{Tool, Viewport};
@@ -67,14 +69,20 @@ pub fn shell(editor: Editor) -> Shell<Editor> {
 /// [`Editor`] itself. The viewport also needs its effect registered at
 /// [`VIEWPORT_EFFECT`], which [`shell`] does.
 pub fn install(app: &mut App) {
-    let theme = UiTheme {
+    let world = app.world_mut();
+    apply_theme_bridge(world, theme());
+    let wake = frame_wake(world);
+    rndr_kit::update(world, |editor: &mut Editor| editor.wake = wake);
+    app.add_system_front(Schedule::Input, look);
+    app.add_system(Schedule::Update, step);
+}
+
+fn theme() -> UiTheme {
+    UiTheme {
         appearance: Appearance::Dark,
         density: Density::Compact,
         ..UiTheme::default()
-    };
-    apply_theme_bridge(app.world_mut(), theme);
-    app.add_system_front(Schedule::Input, look);
-    app.add_system(Schedule::Update, step);
+    }
 }
 
 /// What was pressed this frame, and where. A focused field or button takes the
@@ -135,9 +143,11 @@ fn step(world: &mut World) {
         .iter()
         .filter_map(|key| shortcut(key, pressed.typing, pressed.on_control))
         .collect();
-    let playing = rndr_kit::screen::<Editor>(world).is_some_and(Editor::is_playing);
-    if playing || !acts.is_empty() {
+    let busy = rndr_kit::screen::<Editor>(world)
+        .is_some_and(|editor| editor.is_playing() || editor.has_export_news());
+    if busy || !acts.is_empty() {
         rndr_kit::update(world, |editor: &mut Editor| {
+            editor.follow_export();
             // Before Play, which starts from now and not from the last frame.
             // A stall shouldn't skip half the animation.
             editor.advance(passed.min(Duration::from_millis(100)));

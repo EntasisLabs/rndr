@@ -213,10 +213,20 @@ impl FrameSink for PngSequence {
     }
 }
 
+/// Where package managers put ffmpeg. An app that wasn't started from a shell
+/// often has none of these on its `PATH`.
+const INSTALLED_FFMPEG: [&str; 3] = [
+    "/opt/homebrew/bin/ffmpeg",
+    "/usr/local/bin/ffmpeg",
+    "/opt/local/bin/ffmpeg",
+];
+
 /// Raw RGBA frames streamed to an ffmpeg process.
 ///
-/// The encoder is invoked as `ffmpeg` on `PATH`. Nothing is linked at build
-/// time. Missing ffmpeg is [`SequenceError::FfmpegMissing`]. Width and height
+/// The encoder is `ffmpeg` on `PATH`, or else where Homebrew and MacPorts
+/// install it. Colours are converted to, and labelled as, BT.709, so players
+/// don't have to guess. Nothing is linked at build time. Missing ffmpeg is
+/// [`SequenceError::FfmpegMissing`]. Width and height
 /// must be even because the output pixel format is yuv420p. Dropping the pipe
 /// closes stdin and waits for the process.
 pub struct FfmpegPipe {
@@ -237,7 +247,15 @@ impl FfmpegPipe {
         height: u32,
         fps: f64,
     ) -> Result<Self, SequenceError> {
-        Self::open("ffmpeg", path.as_ref(), width, height, fps)
+        let path = path.as_ref();
+        let mut opened = Self::open("ffmpeg", path, width, height, fps);
+        for program in INSTALLED_FFMPEG {
+            if !matches!(opened, Err(SequenceError::FfmpegMissing)) {
+                break;
+            }
+            opened = Self::open(program, path, width, height, fps);
+        }
+        opened
     }
 
     fn open(
@@ -279,6 +297,14 @@ impl FfmpegPipe {
                 "libx264",
                 "-pix_fmt",
                 "yuv420p",
+                "-vf",
+                "scale=out_color_matrix=bt709:out_range=tv",
+                "-colorspace",
+                "bt709",
+                "-color_primaries",
+                "bt709",
+                "-color_trc",
+                "bt709",
                 "-movflags",
                 "+faststart",
             ])

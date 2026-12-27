@@ -42,7 +42,7 @@ pub use document::{
 pub use gizmo::{Gizmo, Grab, Tool, View};
 pub use glam;
 pub use history::Project;
-pub use scene::{Cube, Face, FaceCanvas, Hit, Light, OrbitCamera, Scene3d};
+pub use scene::{Cube, Face, FaceCanvas, Floor, Hit, Light, OrbitCamera, Scene3d};
 pub use track::{Ease, Key, Track};
 #[cfg(feature = "viewport")]
 pub use viewport::{SharedScene, Viewport};

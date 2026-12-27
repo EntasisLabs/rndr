@@ -1,5 +1,6 @@
 struct Frame {
     view_projection: mat4x4<f32>,
+    // w: 1 when the floor has lines.
     eye: vec4<f32>,
     // xyz toward the light, w ambient.
     light: vec4<f32>,
@@ -141,7 +142,7 @@ fn grid_fs(in: GridOut) -> @location(0) vec4<f32> {
     let ink = max(lines(in.at, 0.5) * 0.10, lines(in.at, 2.5) * 0.28);
     let away = length(in.at - frame.eye.xz);
     let near = 1.0 - smoothstep(6.0, 26.0, away);
-    let line = ink * near;
+    let line = ink * near * frame.eye.w;
     let hue = vec3(0.55, 0.6, 0.75);
     // From below, the floor would only veil what stands on it.
     if (frame.eye.y <= 0.0) {

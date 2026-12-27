@@ -90,7 +90,16 @@ impl Editor {
                 enabled = self.is_changed() || self.is_typing(),
                 on_press = Save,
             ),
-            status: Text(&self.status, role = Caption),
+            export: Button(
+                if self.export.is_some() {
+                    "Cancel export"
+                } else {
+                    "Export"
+                },
+                variant = Quiet,
+                on_press = Export,
+            ),
+            status: Text(self.status(), role = Caption),
         }
     }
 

@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use rndr_core::{App, Color, EffectSlot, Layout, Rect, Size, Viewport as WindowArea};
 use rndr_motion::glam::Vec3;
-use rndr_motion::{Cube, Face, FaceCanvas, Light, Scene3d, SharedScene, Viewport};
+use rndr_motion::{Cube, Face, FaceCanvas, Floor, Light, Scene3d, SharedScene, Viewport};
 use rndr_paint::{Canvas, FillRule, Path};
 use rndr_render::{Exporter, GpuEffects, RgbaImage};
 
@@ -205,7 +205,7 @@ fn a_cube_shades_the_floor_but_not_its_own_lit_sides() {
             toward: Vec3::new(-1.0, 0.3, 0.05),
             ..Light::default()
         };
-        scene.grid = true;
+        scene.floor = Floor::Plain;
         scene.camera.pitch = 0.9;
         scene.camera.target = Vec3::Y * 0.5;
         scene.camera.distance = 6.0;

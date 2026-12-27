@@ -14,5 +14,5 @@ rndr_core = { workspace = true }
 rndr_kit = { path = "../rndr_kit" }
 rndr_motion = { path = "../rndr_motion" }
 rndr_paint = { workspace = true }
-rndr_render = { path = "../rndr_render", version = "0.9.1", default-features = false }
+rndr_render = { path = "../rndr_render", version = "0.9.1", default-features = false, features = ["capture"] }
 rndr_ui = { workspace = true }
