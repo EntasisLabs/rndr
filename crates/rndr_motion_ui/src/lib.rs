@@ -45,8 +45,9 @@
 //! first one, with W, A, S, D or the arrows, Shift to run and Space to jump. It
 //! goes by the animations called idle, walk, run and jump. Everything in the scene is solid
 //! unless its role under **In the game** says otherwise,
-//! and what the timeline moves takes along who stands on it. Escape stops, and
-//! the document is as it was.
+//! and what the timeline moves takes along who stands on it. What is Loose falls,
+//! rolls and gets pushed around, and the timeline only says where it starts.
+//! Escape stops, and the document is as it was.
 //!
 //! Closing the window asks first when there are changes that aren't saved.
 #![deny(missing_docs)]
