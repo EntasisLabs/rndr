@@ -114,3 +114,85 @@ fn failures_name_the_line_and_what_is_there() {
     assert!(fail(&mut ui, "gone notes/0").contains("still on screen"));
     assert!(fail(&mut ui, "snap a.png").contains("needs the `desktop` feature"));
 }
+
+#[derive(Default)]
+struct Sketch {
+    wide: bool,
+    events: Vec<(rndr_kit::PointerKind, [f32; 2])>,
+}
+
+#[derive(Clone)]
+enum SketchAct {
+    Pointer(rndr_kit::PointerEvent),
+    Hide,
+}
+
+impl UiConsumer for Sketch {
+    type Action = SketchAct;
+
+    #[view]
+    fn view(&self) -> View<SketchAct> {
+        let count = self.events.len();
+        Column {
+            padding: 10,
+            hide: Button("Hide", on_press = Hide),
+            pad: if !self.wide {
+                Canvas(
+                    "Pad",
+                    height = 80,
+                    draw = move |_, canvas, size| {
+                        let side = [size[0].min(count as f32), 1.0];
+                        canvas.fill(
+                            rndr_paint::Path::polygon(&[[0.0; 2], [side[0], 0.0], side]),
+                            rndr_core::Color::WHITE,
+                            rndr_paint::FillRule::NonZero,
+                        );
+                    },
+                    on_pointer = Pointer,
+                )
+            },
+        }
+    }
+
+    fn handle(&mut self, action: SketchAct) {
+        match action {
+            SketchAct::Pointer(event) => self.events.push((event.kind, event.at)),
+            SketchAct::Hide => self.wide = true,
+        }
+    }
+}
+
+#[test]
+fn a_canvas_reports_a_drag_in_its_own_points_and_draws() {
+    use rndr_kit::PointerKind::{Drag, Press, Release};
+    let mut ui = Harness::build(Sketch::default(), (320.0, 240.0), |_| {});
+    ui.run("drag pad 5,6 40,20 400,300").unwrap();
+    assert_eq!(
+        ui.screen().events,
+        [
+            (Press, [5.0, 6.0]),
+            (Drag, [40.0, 20.0]),
+            (Drag, [400.0, 300.0]),
+            (Release, [400.0, 300.0]),
+        ],
+        "a drag keeps reporting after it leaves"
+    );
+    ui.drag("pad", &[[5.0, 6.0]]).unwrap();
+    let input = ui.app().world_mut().resource_mut::<rndr_core::Input>();
+    input.unwrap().scroll = [0.0, -32.0];
+    ui.frame();
+    assert_eq!(
+        ui.screen().events.last(),
+        Some(&(rndr_kit::PointerKind::Scroll([0.0, -32.0]), [5.0, 6.0]))
+    );
+    let fills = |ui: &mut Harness<Sketch>| {
+        let frame = rndr_paint::frame(ui.app());
+        let fill = |d: &&rndr_paint::Placed| matches!(d.op, rndr_paint::Op::Path(_));
+        frame.draws.iter().filter(fill).count()
+    };
+    assert_eq!(fills(&mut ui), 1);
+    ui.run("press hide\nwait 1000\ngone pad").unwrap();
+    assert_eq!(fills(&mut ui), 0);
+    let error = ui.run("drag hide 1,1").unwrap_err().message;
+    assert_eq!(error, "`hide` is not a canvas");
+}

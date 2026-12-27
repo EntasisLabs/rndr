@@ -1,0 +1,379 @@
+//! Handles that move, turn and scale an object under the pointer.
+
+use glam::{EulerRot, Quat, Vec3};
+
+use crate::document::quat;
+use crate::scene::{Cube, OrbitCamera};
+
+/// How near the pointer has to be to a handle, in points.
+const REACH: f32 = 9.0;
+/// Handle length as a share of the viewport's height.
+const LENGTH: f32 = 0.16;
+/// Points along a drawn ring.
+const RING: usize = 48;
+
+/// What the handles change.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tool {
+    /// Arrows along the world's axes.
+    #[default]
+    Move,
+    /// Rings about the world's axes.
+    Rotate,
+    /// Handles along the object's own axes.
+    Scale,
+}
+
+/// A camera and the viewport it fills, in points.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct View {
+    /// Where it looks from.
+    pub camera: OrbitCamera,
+    /// Width and height.
+    pub size: [f32; 2],
+}
+
+impl View {
+    /// Width over height.
+    pub fn aspect(&self) -> f32 {
+        self.size[0] / self.size[1].max(1.0)
+    }
+
+    /// Where `at` shows. `None` behind the camera.
+    pub fn project(&self, at: Vec3) -> Option<[f32; 2]> {
+        let clip = self.camera.view_projection(self.aspect()) * at.extend(1.0);
+        (clip.w > 1e-4).then(|| {
+            [
+                (clip.x / clip.w * 0.5 + 0.5) * self.size[0],
+                (0.5 - clip.y / clip.w * 0.5) * self.size[1],
+            ]
+        })
+    }
+
+    /// `point` as a share of the viewport, for [`Scene3d::pick`](crate::Scene3d::pick).
+    pub fn share(&self, point: [f32; 2]) -> [f32; 2] {
+        [
+            point[0] / self.size[0].max(1.0),
+            point[1] / self.size[1].max(1.0),
+        ]
+    }
+
+    fn ray(&self, point: [f32; 2]) -> (Vec3, Vec3) {
+        self.camera.ray(self.share(point), self.aspect())
+    }
+}
+
+/// The handles on one object, as seen in one view.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Gizmo {
+    tool: Tool,
+    view: View,
+    centre: Vec3,
+    axes: [Vec3; 3],
+    /// How long the handles are in the world, so they look one size on screen.
+    length: f32,
+}
+
+impl Gizmo {
+    /// Handles for `tool` on `cube`.
+    pub fn new(tool: Tool, cube: &Cube, view: View) -> Self {
+        let camera = view.camera;
+        let forward = (camera.target - camera.eye()).normalize_or_zero();
+        let depth = (cube.position - camera.eye()).dot(forward).max(0.1);
+        let turn = match tool {
+            Tool::Scale => cube.rotation,
+            Tool::Move | Tool::Rotate => Quat::IDENTITY,
+        };
+        Self {
+            tool,
+            view,
+            centre: cube.position,
+            axes: Vec3::AXES.map(|axis| turn * axis),
+            length: depth * (camera.fov_y * 0.5).tan() * 2.0 * LENGTH,
+        }
+    }
+
+    /// Each handle as a line to draw, in viewport points: X, Y, then Z. A
+    /// handle that points at the viewer can't be dragged and is empty. A
+    /// straight handle ends at its last point.
+    pub fn lines(&self) -> [Vec<[f32; 2]>; 3] {
+        [0, 1, 2].map(|axis| {
+            let points = self.points(axis);
+            let shown: Vec<_> = points
+                .iter()
+                .filter_map(|p| self.view.project(*p))
+                .collect();
+            if shown.len() == points.len() {
+                shown
+            } else {
+                Vec::new()
+            }
+        })
+    }
+
+    /// The handle under `point`: 0 for X, 1 for Y, 2 for Z.
+    pub fn at(&self, point: [f32; 2]) -> Option<usize> {
+        let lines = self.lines();
+        (0..3)
+            .filter_map(|axis| {
+                let near = lines[axis]
+                    .windows(2)
+                    .map(|l| distance(point, l[0], l[1]))
+                    .min_by(f32::total_cmp)?;
+                (near <= REACH).then_some((axis, near))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(axis, _)| axis)
+    }
+
+    /// Take hold of the handle under `point`. `value` is the property the tool
+    /// changes, as the document has it.
+    pub fn grab(&self, point: [f32; 2], value: Vec3) -> Option<Grab> {
+        let axis = self.at(point)?;
+        let start = match self.tool {
+            Tool::Move | Tool::Scale => self.along(axis, point)?,
+            Tool::Rotate => 0.0,
+        };
+        // How the pointer moves for each radian, where the ring was grabbed.
+        let mut turning = [0.0; 2];
+        if self.tool == Tool::Rotate {
+            let points = self.points(axis);
+            let at = points.into_iter().min_by(|a, b| {
+                let far = |p: &Vec3| self.view.project(*p).map_or(f32::MAX, |p| length(p, point));
+                far(a).total_cmp(&far(b))
+            })?;
+            let tangent = self.axes[axis].cross(at - self.centre);
+            let step = 0.01;
+            let from = self.view.project(at - tangent * step)?;
+            let to = self.view.project(at + tangent * step)?;
+            turning = [0, 1].map(|i| (to[i] - from[i]) / (2.0 * step));
+        }
+        Some(Grab {
+            gizmo: *self,
+            axis,
+            value,
+            point,
+            start,
+            turning,
+        })
+    }
+
+    /// The handle in the world. Rings show the half nearer the viewer.
+    fn points(&self, axis: usize) -> Vec<Vec3> {
+        let along = self.axes[axis];
+        let toward = (self.view.camera.eye() - self.centre).normalize_or_zero();
+        let facing = along.dot(toward).abs();
+        if self.tool != Tool::Rotate {
+            if facing > 0.97 {
+                return Vec::new();
+            }
+            return vec![self.centre, self.centre + along * self.length];
+        }
+        let near = toward - along * along.dot(toward);
+        let (near, turn) = if facing > 0.97 {
+            (along.any_orthonormal_vector(), std::f32::consts::TAU)
+        } else {
+            (near.normalize(), std::f32::consts::PI)
+        };
+        let side = along.cross(near);
+        (0..=RING)
+            .map(|i| {
+                let (sin, cos) = (i as f32 / RING as f32 * turn).sin_cos();
+                self.centre + (side * cos + near * sin) * self.length
+            })
+            .collect()
+    }
+
+    /// How far along an axis the pointer is, in the world.
+    fn along(&self, axis: usize, point: [f32; 2]) -> Option<f32> {
+        let along = self.axes[axis];
+        let (eye, ray) = self.view.ray(point);
+        let between = along.dot(ray);
+        let spread = 1.0 - between * between;
+        if spread < 1e-3 {
+            return None;
+        }
+        let to = eye - self.centre;
+        Some((to.dot(along) - to.dot(ray) * between) / spread)
+    }
+}
+
+/// A handle being dragged.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Grab {
+    gizmo: Gizmo,
+    axis: usize,
+    value: Vec3,
+    point: [f32; 2],
+    start: f32,
+    turning: [f32; 2],
+}
+
+impl Grab {
+    /// The handle: 0 for X, 1 for Y, 2 for Z.
+    pub fn axis(&self) -> usize {
+        self.axis
+    }
+
+    /// The property's value with the pointer at `point`. It depends only on
+    /// where the pointer is now, not on how it got there.
+    pub fn drag(&self, point: [f32; 2]) -> Vec3 {
+        let mut value = self.value;
+        match self.gizmo.tool {
+            Tool::Move => {
+                if let Some(now) = self.gizmo.along(self.axis, point) {
+                    value += self.gizmo.axes[self.axis] * (now - self.start);
+                }
+            }
+            Tool::Scale => {
+                if let Some(now) = self.gizmo.along(self.axis, point) {
+                    // Grabbing right at the centre would scale without end.
+                    let start = self.start.max(self.gizmo.length * 0.2);
+                    let grown = 1.0 + (now - self.start) / start;
+                    value[self.axis] = (value[self.axis] * grown).max(0.01);
+                }
+            }
+            Tool::Rotate => {
+                let [x, y] = self.turning;
+                let moved = [point[0] - self.point[0], point[1] - self.point[1]];
+                let angle = (moved[0] * x + moved[1] * y) / (x * x + y * y).max(1.0);
+                value = turned(value, self.axis, angle);
+            }
+        }
+        value
+    }
+}
+
+/// Degrees after turning by `angle` radians about a world axis.
+fn turned(degrees: Vec3, axis: usize, angle: f32) -> Vec3 {
+    let after = Quat::from_axis_angle(Vec3::AXES[axis], angle) * quat(degrees);
+    // Often one number is the whole change, and adding to it keeps full turns.
+    let mut added = degrees;
+    added[axis] += angle.to_degrees();
+    if quat(added).dot(after).abs() > 1.0 - 1e-6 {
+        return added;
+    }
+    // Otherwise take whichever way of writing the rotation is nearest.
+    let (z, y, x) = after.to_euler(EulerRot::ZYX);
+    let one = Vec3::new(x, y, z) * (180.0 / std::f32::consts::PI);
+    let other = Vec3::new(one.x + 180.0, 180.0 - one.y, one.z + 180.0);
+    let near = |v: Vec3| v - ((v - degrees) / 360.0).round() * 360.0;
+    let (one, other) = (near(one), near(other));
+    if one.distance(degrees) <= other.distance(degrees) {
+        one
+    } else {
+        other
+    }
+}
+
+fn length(a: [f32; 2], b: [f32; 2]) -> f32 {
+    (a[0] - b[0]).hypot(a[1] - b[1])
+}
+
+/// From `p` to the segment from `a` to `b`.
+fn distance(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let along = ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / (dx * dx + dy * dy).max(1e-6);
+    let t = along.clamp(0.0, 1.0);
+    length(p, [a[0] + dx * t, a[1] + dy * t])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn view() -> View {
+        View {
+            camera: OrbitCamera::default(),
+            size: [800.0, 600.0],
+        }
+    }
+
+    fn cube() -> Cube {
+        Cube {
+            position: Vec3::new(0.3, 0.5, -0.2),
+            rotation: quat(Vec3::new(10.0, 30.0, -20.0)),
+            ..Cube::default()
+        }
+    }
+
+    #[test]
+    fn a_dragged_arrow_keeps_up_with_the_pointer() {
+        let cube = cube();
+        for axis in 0..3 {
+            let gizmo = Gizmo::new(Tool::Move, &cube, view());
+            let tip = *gizmo.lines()[axis].last().unwrap();
+            let grab = gizmo.grab(tip, cube.position).unwrap();
+            assert_eq!(grab.axis(), axis);
+            assert!(grab.drag(tip).distance(cube.position) < 1e-3);
+            let goal = cube.position + Vec3::AXES[axis] * 0.4;
+            // Put the pointer where the tip will be once the cube is there.
+            let world_tip = goal + Vec3::AXES[axis] * gizmo.length;
+            let moved = grab.drag(view().project(world_tip).unwrap());
+            assert!(moved.distance(goal) < 1e-2, "{moved} {goal}");
+        }
+    }
+
+    #[test]
+    fn panning_keeps_the_target_under_the_pointer() {
+        let mut view = view();
+        let was = view.camera.target;
+        view.camera.pan(0.1, -0.05);
+        let at = view.project(was).unwrap();
+        // A tenth and a twentieth of 600 points, from the middle.
+        assert!((at[0] - 460.0).abs() < 1.0, "{at:?}");
+        assert!((at[1] - 270.0).abs() < 1.0, "{at:?}");
+    }
+
+    #[test]
+    fn scaling_follows_the_objects_own_axis() {
+        let cube = cube();
+        let gizmo = Gizmo::new(Tool::Scale, &cube, view());
+        let tip = *gizmo.lines()[0].last().unwrap();
+        let grab = gizmo.grab(tip, Vec3::ONE).unwrap();
+        let along = cube.position + cube.rotation * Vec3::X * gizmo.length * 2.0;
+        let scaled = grab.drag(view().project(along).unwrap());
+        assert!((scaled.x - 2.0).abs() < 1e-2, "{scaled}");
+        assert_eq!((scaled.y, scaled.z), (1.0, 1.0));
+        let through = cube.position - cube.rotation * Vec3::X * gizmo.length * 3.0;
+        assert!(grab.drag(view().project(through).unwrap()).x > 0.0);
+    }
+
+    #[test]
+    fn a_ring_turns_the_way_it_is_pulled() {
+        let start = Vec3::ZERO;
+        let flat = Cube::default();
+        let gizmo = Gizmo::new(Tool::Rotate, &flat, view());
+        let ring = &gizmo.lines()[1];
+        let at = ring[RING / 2];
+        let grab = gizmo.grab(at, start).unwrap();
+        assert_eq!(grab.axis(), 1);
+        // The front of a ring about Y, pulled right, turns towards +Y.
+        let turned = grab.drag([at[0] + 40.0, at[1]]);
+        assert!(turned.y > 5.0 && turned.x == 0.0 && turned.z == 0.0);
+        assert!(grab.drag([at[0] + 4000.0, at[1]]).y > 360.0, "full turns");
+    }
+
+    #[test]
+    fn turning_about_the_world_matches_the_rotation_it_makes() {
+        for degrees in [Vec3::new(20.0, 70.0, -40.0), Vec3::new(-170.0, 85.0, 200.0)] {
+            for axis in 0..3 {
+                let after = turned(degrees, axis, 0.3);
+                let want = Quat::from_axis_angle(Vec3::AXES[axis], 0.3) * quat(degrees);
+                assert!(quat(after).dot(want).abs() > 0.9999, "{after}");
+                assert!((after - degrees).abs().max_element() < 200.0, "{after}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_handle_that_points_at_the_viewer_is_left_out() {
+        let mut view = view();
+        view.camera.yaw = 0.0;
+        view.camera.pitch = 0.0;
+        let gizmo = Gizmo::new(Tool::Move, &Cube::default(), view);
+        assert!(gizmo.lines()[2].is_empty());
+        assert_eq!(gizmo.at([400.0, 300.0]), Some(0));
+        assert_eq!(gizmo.at([10.0, 10.0]), None);
+    }
+}

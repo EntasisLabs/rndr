@@ -10,15 +10,18 @@ use std::collections::{HashMap, HashSet};
 
 use rndr_core::motion::{self, Anim, Curve, Easing, LayoutMotion, Transition};
 use rndr_core::{
-    children_of, replace_field_text, set_parent, CapturesKeys, Children, Entity, Focusable, Label,
-    Layout, Opacity, Placeholder, Radius, Semantics, Size, TextField as CoreField, TextOverflow,
-    TextStyle, World,
+    children_of, replace_field_text, set_parent, Absolute, CapturesKeys, Children, EffectSlot,
+    Entity, Focusable, Label, Layout, Opacity, OwnsDrag, Placeholder, Radius, Semantics, Size,
+    SurfaceSlot, TextField as CoreField, TextOverflow, TextStyle, World,
 };
+use rndr_paint::{Affine, CanvasPainter, CanvasRegistry};
 use rndr_ui::controls::{Button as UiButton, ButtonProps, HostIntent};
 use rndr_ui::selection::{Checkbox as UiCheckbox, SelectionProps};
 use rndr_ui::{Corner, Space, Typography, UiError, UiId, UiRecipe, UiStyle, UiTheme};
 
-use crate::element::{Button, Checkbox, Element, Send, Stack, Text, TextField};
+use crate::element::{
+    Button, Canvas, Checkbox, Draw, Element, PointerEvent, Send, Stack, Text, TextField,
+};
 use crate::style::Style;
 use crate::tree::{Content, Key, View};
 
@@ -39,6 +42,7 @@ pub(crate) enum Route<A> {
         submit: Option<Send<String, A>>,
     },
     Check(Send<bool, A>),
+    Pointer(Send<PointerEvent, A>),
 }
 
 /// A widget that could not be mounted, and why.
@@ -56,6 +60,13 @@ pub(crate) struct Tree<A> {
     next_id: u64,
     pub routes: HashMap<Entity, Route<A>>,
     paths: HashMap<String, Entity>,
+    canvases: Vec<u64>,
+    /// The canvas a held button started on.
+    pub captured: Option<Entity>,
+    /// Where the pointer was last frame.
+    pub pointer: Option<[f32; 2]>,
+    /// Scrolling a canvas has claimed this frame.
+    pub wheel: Option<(Entity, [f32; 2])>,
     pub problems: Vec<Problem>,
     mounted_once: bool,
 }
@@ -68,6 +79,7 @@ enum Kind {
     Button,
     TextField,
     Checkbox,
+    Canvas,
 }
 
 struct Node {
@@ -90,6 +102,10 @@ impl<A> Tree<A> {
             next_id: FIRST_ID,
             routes: HashMap::new(),
             paths: HashMap::new(),
+            canvases: Vec::new(),
+            captured: None,
+            pointer: None,
+            wheel: None,
             problems: Vec::new(),
             mounted_once: false,
         }
@@ -113,7 +129,13 @@ impl<A> Tree<A> {
         let old = self.root.take();
         let mut path = String::new();
         // The parent is the app's; its other children keep their order.
+        let before = std::mem::take(&mut self.canvases);
         self.root = self.node(world, parent, old, view, &mut path, false);
+        for id in before {
+            if !self.canvases.contains(&id) {
+                forget_canvas(world, id);
+            }
+        }
         self.mounted_once = true;
     }
 
@@ -121,6 +143,9 @@ impl<A> Tree<A> {
     pub fn clear(&mut self, world: &mut World) {
         if let Some(root) = self.root.take() {
             rndr_core::despawn(world, root.entity);
+        }
+        for id in std::mem::take(&mut self.canvases) {
+            forget_canvas(world, id);
         }
         self.routes.clear();
         self.paths.clear();
@@ -160,6 +185,7 @@ impl<A> Tree<A> {
             Element::Button(button) => self.button(world, parent, id, button),
             Element::TextField(field) => self.field(world, parent, old, field),
             Element::Checkbox(check) => self.checkbox(world, parent, id, check),
+            Element::Canvas(canvas) => self.canvas(world, parent, old, id, canvas),
         };
         let entity = match mounted {
             Ok(entity) => entity,
@@ -384,8 +410,6 @@ impl<A> Tree<A> {
             }
             let entity = world.spawn((
                 Layout {
-                    width: Size::Fill,
-                    min_width: 120.0,
                     min_height: 32.0,
                     ..Layout::column()
                 },
@@ -403,6 +427,13 @@ impl<A> Tree<A> {
             set_parent(world, entity, parent);
             entity
         };
+        if let Some(layout) = world.get_mut::<Layout>(entity) {
+            layout.width = field.width;
+            layout.min_width = match field.width {
+                Size::Fill => 120.0,
+                _ => 0.0,
+            };
+        }
         world.insert(
             entity,
             Semantics {
@@ -441,6 +472,116 @@ impl<A> Tree<A> {
         }
         Ok(entity)
     }
+
+    fn canvas(
+        &mut self,
+        world: &mut World,
+        parent: Entity,
+        old: Option<Entity>,
+        id: UiId,
+        canvas: Canvas<A>,
+    ) -> Result<Entity, UiError> {
+        let layout = Layout {
+            width: canvas.width,
+            height: canvas.height,
+            ..Layout::column()
+        };
+        let entity = match old {
+            Some(entity) => {
+                world.insert(entity, layout);
+                entity
+            }
+            None => {
+                if !world.is_alive(parent) || !world.has::<Layout>(parent) {
+                    return Err(UiError::Stale);
+                }
+                // The drawing is a child so that it paints over the effect.
+                let entity = world.spawn((layout, OwnsDrag));
+                let over = world.spawn((
+                    Layout {
+                        width: Size::Fill,
+                        height: Size::Fill,
+                        ..Layout::column()
+                    },
+                    Absolute::fill(0.0),
+                    SurfaceSlot { id: id.0 },
+                ));
+                set_parent(world, over, entity);
+                set_parent(world, entity, parent);
+                entity
+            }
+        };
+        match canvas.effect {
+            Some(effect) => {
+                let slot = EffectSlot {
+                    animated: canvas.animated,
+                    ..EffectSlot::new(effect)
+                };
+                world.insert(entity, slot);
+            }
+            None => drop(world.remove::<EffectSlot>(entity)),
+        }
+        world.insert(
+            entity,
+            Semantics {
+                name: Some(canvas.label),
+                description: String::new(),
+                readonly: false,
+            },
+        );
+        self.canvases.push(id.0);
+        if let Some(draw) = canvas.draw {
+            if world.resource::<CanvasRegistry>().is_none() {
+                world.insert_resource(CanvasRegistry::new());
+            }
+            if let Some(registry) = world.resource_mut::<CanvasRegistry>() {
+                registry.insert(id.0, Painter { id: id.0, entity });
+            }
+            if world.local::<Draws>().is_none() {
+                world.insert_local(Draws::default());
+            }
+            if let Some(draws) = world.local_mut::<Draws>() {
+                draws.0.insert(id.0, draw);
+            }
+        } else {
+            forget_canvas(world, id.0);
+        }
+        if let Some(send) = canvas.on_pointer {
+            self.routes.insert(entity, Route::Pointer(send));
+        }
+        Ok(entity)
+    }
+}
+
+/// What each canvas on screen draws. Painters are `Send`, and what a view
+/// captures may not be, so the closures stay here.
+#[derive(Default)]
+struct Draws(HashMap<u64, Draw>);
+
+struct Painter {
+    id: u64,
+    entity: Entity,
+}
+
+impl CanvasPainter for Painter {
+    fn paint(&self, world: &World, canvas: &mut rndr_paint::Canvas) {
+        let draw = world.local::<Draws>().and_then(|d| d.0.get(&self.id));
+        let rect = world.get::<rndr_core::Rect>(self.entity);
+        if let (Some(draw), Some(rect)) = (draw, rect) {
+            canvas.push_transform(Affine::translate(rect.x, rect.y));
+            draw(world, canvas, [rect.w, rect.h]);
+            canvas.pop_transform();
+        }
+    }
+}
+
+fn forget_canvas(world: &mut World, id: u64) {
+    if let Some(registry) = world.resource_mut::<CanvasRegistry>() {
+        registry.remove(id);
+    }
+    if let Some(draws) = world.local_mut::<Draws>() {
+        draws.0.remove(&id);
+    }
 }
 
 fn kind<A>(element: &Element<A>) -> Kind {
@@ -451,6 +592,7 @@ fn kind<A>(element: &Element<A>) -> Kind {
         Element::Button(_) => Kind::Button,
         Element::TextField(_) => Kind::TextField,
         Element::Checkbox(_) => Kind::Checkbox,
+        Element::Canvas(_) => Kind::Canvas,
     }
 }
 

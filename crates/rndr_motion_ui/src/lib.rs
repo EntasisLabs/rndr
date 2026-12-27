@@ -1,0 +1,187 @@
+//! The motion editor: a 3D viewport with handles, a list of objects, an
+//! inspector and a timeline.
+//!
+//! [`Editor`] is an ordinary `rndr_kit` screen over a
+//! [`Project`](rndr_motion::Project). It keeps what isn't part of the
+//! document: the selection, the tool, the playhead and the camera.
+//!
+//! | Key | Does |
+//! | --- | --- |
+//! | Space | Plays or stops |
+//! | G, R, S, D | Move, rotate, scale, draw |
+//! | F | Looks at the selected object |
+//! | K | Adds a key for everything on this frame |
+//! | Left, Right | Steps a frame. Home goes to the start |
+//! | Delete | Deletes the selected key, or the object |
+//! | Escape | Cancels a drag, or what was typed in a field |
+//! | Ctrl or Cmd with Z, Shift+Z, S | Undo, redo, save |
+//!
+//! Drag empty space to turn the view, or with the right button to slide it.
+//! Scroll to zoom. Shortcuts wait while a text field has focus.
+#![deny(missing_docs)]
+
+mod editor;
+mod file;
+mod overlay;
+mod screen;
+mod style;
+mod timeline;
+
+pub use editor::{Act, Editor, Field, Mode};
+
+use std::time::Duration;
+
+use rndr_core::{
+    App, CapturesKeys, Focus, Input, KeyEvent, LogicalKey, NamedKey, Schedule, Time, World,
+};
+use rndr_kit::Shell;
+use rndr_motion::{Tool, Viewport};
+use rndr_render::GpuEffects;
+use rndr_ui::{apply_theme_bridge, Appearance, Density, UiTheme};
+
+/// The effect id the 3D viewport draws at.
+pub const VIEWPORT_EFFECT: u64 = 0x6d6f_7469_6f6e;
+
+/// The editor's window. Run it to open it or, from the command line, to
+/// script it.
+pub fn shell(editor: Editor) -> Shell<Editor> {
+    let title = editor.title();
+    let viewport = Viewport::new(editor.shown());
+    Shell::new(editor)
+        .title(title)
+        .size(1240.0, 780.0)
+        .setup(move |app| {
+            let world = app.world_mut();
+            if world.resource::<GpuEffects>().is_none() {
+                world.insert_resource(GpuEffects::new());
+            }
+            if let Some(effects) = world.resource_mut::<GpuEffects>() {
+                effects.insert(VIEWPORT_EFFECT, viewport);
+            }
+            install(app);
+        })
+}
+
+/// The dark theme, shortcuts and playback, for an app that mounted an
+/// [`Editor`] itself. The viewport also needs its effect registered at
+/// [`VIEWPORT_EFFECT`], which [`shell`] does.
+pub fn install(app: &mut App) {
+    let theme = UiTheme {
+        appearance: Appearance::Dark,
+        density: Density::Compact,
+        ..UiTheme::default()
+    };
+    apply_theme_bridge(app.world_mut(), theme);
+    app.add_system_front(Schedule::Input, look);
+    app.add_system(Schedule::Update, step);
+}
+
+/// What was pressed this frame, and where. A focused field or button takes the
+/// keys it sees out of [`Input`], so this looks first.
+#[derive(Default)]
+struct Pressed {
+    keys: Vec<KeyEvent>,
+    typing: bool,
+    on_control: bool,
+}
+
+fn look(world: &mut World) {
+    let focused = world.resource::<Focus>().and_then(|f| f.entity);
+    let typing = focused.is_some_and(|e| world.has::<CapturesKeys>(e));
+    let input = world.resource::<Input>();
+    // While text is being composed, Enter and Escape are for the composition.
+    let input = input.filter(|i| i.ime_preedit.is_empty() && i.ime_commit.is_empty());
+    let pressed = |key: &&KeyEvent| !key.released && !key.synthetic;
+    let pressed = Pressed {
+        keys: input
+            .map(|i| i.keys.iter().filter(pressed).cloned().collect())
+            .unwrap_or_default(),
+        typing,
+        on_control: focused.is_some() && !typing,
+    };
+    world.insert_local(pressed);
+}
+
+/// Shortcuts, then playback.
+fn step(world: &mut World) {
+    let passed = world.resource::<Time>().map_or(Duration::ZERO, |t| t.delta);
+    let pressed = world
+        .local_mut::<Pressed>()
+        .map(std::mem::take)
+        .unwrap_or_default();
+    let clicked = world
+        .resource::<Input>()
+        .is_some_and(|i| i.pointer.released);
+    let focused = world.resource::<Focus>().and_then(|f| f.entity);
+    let on_field = focused.is_some_and(|e| world.has::<CapturesKeys>(e));
+    let left = pressed.keys.iter().any(|key| {
+        [NamedKey::Enter, NamedKey::Escape]
+            .map(LogicalKey::Named)
+            .contains(&key.logical)
+    });
+    // Enter and Escape finish a field. A clicked button would otherwise keep
+    // focus, and take the next Space.
+    let finished = if on_field {
+        pressed.typing && left
+    } else {
+        clicked
+    };
+    if finished && focused.is_some() {
+        world.insert_resource(Focus { entity: None });
+    }
+    let acts: Vec<Act> = pressed
+        .keys
+        .iter()
+        .filter_map(|key| shortcut(key, pressed.typing, pressed.on_control))
+        .collect();
+    let playing = rndr_kit::screen::<Editor>(world).is_some_and(Editor::is_playing);
+    if playing || !acts.is_empty() {
+        rndr_kit::update(world, |editor: &mut Editor| {
+            // Before Play, which starts from now and not from the last frame.
+            // A stall shouldn't skip half the animation.
+            editor.advance(passed.min(Duration::from_millis(100)));
+            for act in acts {
+                editor.act(act);
+            }
+        });
+    }
+}
+
+fn shortcut(key: &KeyEvent, typing: bool, on_control: bool) -> Option<Act> {
+    let held = key.modifiers;
+    if held.ctrl || held.super_key {
+        return match key.logical {
+            LogicalKey::Character('s' | 'S') => Some(Act::Save),
+            LogicalKey::Character('z' | 'Z') if !typing && held.shift => Some(Act::Redo),
+            LogicalKey::Character('z' | 'Z') if !typing => Some(Act::Undo),
+            _ => None,
+        };
+    }
+    if typing && key.logical == LogicalKey::Named(NamedKey::Escape) {
+        return Some(Act::Cancel);
+    }
+    if typing || held.alt {
+        return None;
+    }
+    match key.logical {
+        // Space and arrows belong to a control reached with the keyboard.
+        LogicalKey::Named(NamedKey::Space) | LogicalKey::Character(' ') if !on_control => {
+            Some(Act::Play)
+        }
+        LogicalKey::Named(NamedKey::ArrowLeft) if !on_control => Some(Act::Step(-1)),
+        LogicalKey::Named(NamedKey::ArrowRight) if !on_control => Some(Act::Step(1)),
+        LogicalKey::Named(NamedKey::Home) => Some(Act::Start),
+        LogicalKey::Named(NamedKey::Delete | NamedKey::Backspace) => Some(Act::Delete),
+        LogicalKey::Named(NamedKey::Escape) => Some(Act::Cancel),
+        LogicalKey::Character(c) => match c.to_ascii_lowercase() {
+            'g' => Some(Act::Mode(Mode::Handles(Tool::Move))),
+            'r' => Some(Act::Mode(Mode::Handles(Tool::Rotate))),
+            's' => Some(Act::Mode(Mode::Handles(Tool::Scale))),
+            'd' => Some(Act::Mode(Mode::Draw)),
+            'f' => Some(Act::Look),
+            'k' => Some(Act::KeyAll),
+            _ => None,
+        },
+        _ => None,
+    }
+}

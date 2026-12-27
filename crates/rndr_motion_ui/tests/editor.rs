@@ -1,0 +1,243 @@
+//! The editor, driven as a person would without a window.
+
+use rndr_kit::Harness;
+use rndr_motion::glam::Vec3;
+use rndr_motion::{Ease, Face, Gizmo, Object, Property, Tool, View};
+use rndr_motion_ui::Editor;
+
+type Ui = Harness<Editor>;
+
+/// The viewport's size in this window.
+const VIEWPORT: [f32; 2] = [788.0, 572.0];
+
+fn open(editor: Editor) -> Ui {
+    let mut ui = Harness::build(editor, (1240.0, 780.0), |_| {});
+    rndr_motion_ui::install(ui.app());
+    ui.frame();
+    let size = format!("{}x{}", VIEWPORT[0], VIEWPORT[1]);
+    let tree = ui.tree();
+    let line = tree.lines().find(|l| l.contains("Canvas \"Viewport\""));
+    assert!(line.unwrap().contains(&size), "{line:?}");
+    ui
+}
+
+fn editor() -> Ui {
+    open(Editor::default())
+}
+
+fn view(ui: &mut Ui) -> View {
+    let camera = ui.screen().shown().lock().unwrap().camera;
+    View {
+        camera,
+        size: VIEWPORT,
+    }
+}
+
+fn object(ui: &mut Ui, index: usize) -> Object {
+    ui.screen().document().objects()[index].clone()
+}
+
+/// The end of a handle on the first object.
+fn tip(ui: &mut Ui, tool: Tool, axis: usize) -> [f32; 2] {
+    let cube = object(ui, 0).cube_at(0.0);
+    let gizmo = Gizmo::new(tool, &cube, view(ui));
+    let line = &gizmo.lines()[axis];
+    match tool {
+        Tool::Rotate => line[line.len() / 2],
+        _ => *line.last().unwrap(),
+    }
+}
+
+fn drag(ui: &mut Ui, from: [f32; 2], by: [f32; 2]) {
+    let half = [from[0] + by[0] / 2.0, from[1] + by[1] / 2.0];
+    let to = [from[0] + by[0], from[1] + by[1]];
+    ui.drag("middle/viewport", &[from, half, to]).unwrap();
+}
+
+/// Replace what a field says, then press Enter.
+fn fill(ui: &mut Ui, field: &str, text: &str) {
+    ui.type_text(field, "").unwrap();
+    ui.key("ctrl+a").unwrap();
+    ui.type_text(field, text).unwrap();
+    ui.key("enter").unwrap();
+}
+
+/// Where `frame` is on the timeline, in the row of a property.
+fn at(frame: f32, row: f32) -> String {
+    let x = 92.0 + frame / 120.0 * (1240.0 - 92.0 - 34.0);
+    format!("{x},{}", 26.0 + 26.0 * (row + 0.5))
+}
+
+#[test]
+fn handles_change_only_what_they_say_and_undo_in_one_step() {
+    for (tool, name, property) in [
+        (Tool::Move, "Move", Property::Position),
+        (Tool::Rotate, "Rotate", Property::Rotation),
+        (Tool::Scale, "Scale", Property::Scale),
+    ] {
+        let mut ui = editor();
+        let before = object(&mut ui, 0);
+        ui.press(&format!("toolbar/tools/tool/{name}")).unwrap();
+        let from = tip(&mut ui, tool, 0);
+        drag(&mut ui, from, [30.0, 25.0]);
+        let after = object(&mut ui, 0);
+        for other in Property::ALL {
+            let same = before.track(other) == after.track(other);
+            assert_eq!(same, other != property, "{name} on {other:?}");
+        }
+        let moved = after.track(property).at(0.0) - before.track(property).at(0.0);
+        assert!(
+            moved.x != 0.0 && moved.y == 0.0 && moved.z == 0.0,
+            "{moved}"
+        );
+        ui.key("ctrl+z").unwrap();
+        assert_eq!(object(&mut ui, 0), before);
+        ui.key("ctrl+shift+z").unwrap();
+        assert_eq!(object(&mut ui, 0), after);
+    }
+}
+
+#[test]
+fn clicking_selects_and_dragging_empty_space_turns_the_view() {
+    let mut ui = editor();
+    ui.press("toolbar/add").unwrap();
+    ui.run("expect middle/inspector/name/value Cube 2").unwrap();
+    let first = object(&mut ui, 0).position.at(0.0) + Vec3::Y * 0.5;
+    let on_first = view(&mut ui).project(first).unwrap();
+    ui.drag("middle/viewport", &[on_first]).unwrap();
+    ui.press("middle/inspector/property/Position/head/keyed")
+        .unwrap();
+    assert_eq!(object(&mut ui, 0).position.keys().len(), 1);
+
+    let camera = view(&mut ui).camera;
+    drag(&mut ui, [20.0, 20.0], [60.0, 30.0]);
+    assert_ne!(view(&mut ui).camera.yaw, camera.yaw);
+    ui.press("toolbar/undo").unwrap();
+    assert_eq!(
+        object(&mut ui, 0).position.keys().len(),
+        0,
+        "turning the view isn't a step"
+    );
+
+    ui.drag("middle/viewport", &[[5.0, 5.0]]).unwrap();
+    ui.run("expect middle/inspector/empty Select an object")
+        .unwrap();
+}
+
+#[test]
+fn keys_animate_and_the_timeline_moves_them() {
+    let mut ui = editor();
+    ui.press("middle/inspector/property/Position/head/keyed")
+        .unwrap();
+    ui.run(&format!(
+        "drag timeline {} {}",
+        at(10.0, 1.0),
+        at(60.0, 1.0)
+    ))
+    .unwrap();
+    ui.run("expect transport/time Frame 60 of 120").unwrap();
+    // Changing an animated value makes a key where the playhead is.
+    let field = "middle/inspector/property/Position/axes/axis/X/value";
+    fill(&mut ui, field, "3");
+    let frames = |ui: &mut Ui| -> Vec<u32> {
+        let keys = object(ui, 0).position;
+        keys.keys().iter().map(|k| k.frame).collect()
+    };
+    assert_eq!(frames(&mut ui), [0, 60]);
+    assert!((object(&mut ui, 0).position.at(30.0).x - 1.5).abs() < 1e-3);
+
+    ui.run(&format!(
+        "drag timeline {} {}",
+        at(60.0, 0.0),
+        at(90.0, 0.0)
+    ))
+    .unwrap();
+    assert_eq!(frames(&mut ui), [0, 90]);
+    ui.press("transport/ease").unwrap();
+    assert_eq!(object(&mut ui, 0).position.keys()[1].ease, Ease::Linear);
+    ui.key("delete").unwrap();
+    assert_eq!(frames(&mut ui), [0], "the key goes, not the object");
+    ui.key("delete").unwrap();
+    assert!(ui.screen().document().objects().is_empty());
+}
+
+#[test]
+fn space_plays_and_stops() {
+    let mut ui = editor();
+    ui.press("transport/start").unwrap();
+    ui.key("space").unwrap();
+    assert!(
+        ui.screen().is_playing(),
+        "a clicked button gives Space back"
+    );
+    ui.wait(500);
+    ui.key("space").unwrap();
+    assert!(!ui.screen().is_playing());
+    let tree = ui.tree();
+    let time = tree.lines().find(|l| l.contains("Frame")).unwrap();
+    let frame = time.split("Frame ").nth(1).unwrap().split(' ').next();
+    let frame: u32 = frame.unwrap().parse().unwrap();
+    assert!((13..=18).contains(&frame), "half a second is 15: {frame}");
+}
+
+#[test]
+fn typing_is_not_a_shortcut_and_bad_numbers_change_nothing() {
+    let mut ui = editor();
+    let name = "middle/inspector/name/value";
+    ui.type_text(name, "").unwrap();
+    ui.key("ctrl+a").unwrap();
+    ui.type_text(name, "desk").unwrap();
+    ui.key("space").unwrap();
+    assert!(!ui.screen().is_playing());
+    // Typing somewhere else accepts it.
+    let scale = "middle/inspector/property/Scale/axes/axis/Y/value";
+    fill(&mut ui, scale, "no");
+    assert_eq!(object(&mut ui, 0).name, "desk");
+    ui.run("expect toolbar/status not a number").unwrap();
+    fill(&mut ui, scale, "-2");
+    ui.run("expect toolbar/status above 0").unwrap();
+    ui.type_text(scale, "7").unwrap();
+    ui.key("escape").unwrap();
+    ui.run(&format!("expect {scale} value=\"1\"")).unwrap();
+    ui.key("space").unwrap();
+    assert!(ui.screen().is_playing(), "Escape leaves the field");
+    assert_eq!(object(&mut ui, 0).scale.at(0.0), Vec3::ONE);
+}
+
+#[test]
+fn drawing_stays_on_the_face_it_started_on() {
+    let mut ui = editor();
+    ui.press("toolbar/tools/tool/Draw").unwrap();
+    let top = object(&mut ui, 0).position.at(0.0) + Vec3::Y * 0.5;
+    let from = view(&mut ui).project(top).unwrap();
+    // The last point is off the cube.
+    ui.drag(
+        "middle/viewport",
+        &[from, [from[0] + 20.0, from[1]], [5.0, 5.0]],
+    )
+    .unwrap();
+    let drawn = object(&mut ui, 0);
+    assert_eq!(drawn.drawings.keys().collect::<Vec<_>>(), [&Face::Top]);
+    assert_eq!(drawn.drawings[&Face::Top].inks()[0].points.len(), 2);
+    ui.key("ctrl+z").unwrap();
+    assert!(object(&mut ui, 0).drawings.is_empty());
+}
+
+#[test]
+fn a_saved_file_opens_as_it_was() {
+    let folder = std::env::temp_dir().join(format!("rndr-motion-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("scene.json");
+    let mut ui = open(Editor::open(&path).unwrap());
+    ui.press("toolbar/add").unwrap();
+    assert!(ui.screen().is_changed());
+    ui.press("toolbar/save").unwrap();
+    assert!(!ui.screen().is_changed());
+    let saved = ui.screen().document().clone();
+    assert_eq!(Editor::open(&path).unwrap().document(), &saved);
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
+
+    std::fs::write(&path, "{").unwrap();
+    assert!(Editor::open(&path).is_err());
+    std::fs::remove_dir_all(&folder).unwrap();
+}

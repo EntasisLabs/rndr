@@ -105,6 +105,14 @@ where
     pub fn frame(&mut self) {
         self.clock.advance(FRAME);
         self.app.update();
+        // What happened in a frame is over after it, as in a window.
+        if let Some(input) = self.app.world_mut().resource_mut::<Input>() {
+            input.pointer.pressed = false;
+            input.pointer.released = false;
+            input.pointer.press_at = None;
+            input.scroll = [0.0; 2];
+            input.keys.clear();
+        }
     }
 
     /// Let `ms` milliseconds pass, a frame at a time.
@@ -152,6 +160,35 @@ where
         Ok(())
     }
 
+    /// Drag the left button through `points` on the canvas at `path`, in
+    /// points from its top left. One point is a click.
+    pub fn drag(&mut self, path: &str, points: &[[f32; 2]]) -> Result<(), String> {
+        let canvas = self.find(path)?;
+        if !self.app.world().has::<rndr_core::OwnsDrag>(canvas) {
+            return Err(format!("`{path}` is not a canvas"));
+        }
+        let rect = self.app.world().get::<Rect>(canvas).copied();
+        let (Some(rect), Some(last)) = (rect, points.last()) else {
+            return Err("write `drag PATH X,Y X,Y`".into());
+        };
+        let mut step = |at: &[f32; 2], pressed, down| {
+            if let Some(input) = self.app.world_mut().resource_mut::<Input>() {
+                input.pointer.position = [rect.x + at[0], rect.y + at[1]];
+                input.pointer.button = rndr_core::PointerButton::Left;
+                input.pointer.pressed = pressed;
+                input.pointer.press_at = pressed.then_some(input.pointer.position);
+                input.pointer.down = down;
+                input.pointer.released = !down;
+            }
+            self.frame();
+        };
+        for (index, at) in points.iter().enumerate() {
+            step(at, index == 0, true);
+        }
+        step(last, false, false);
+        Ok(())
+    }
+
     fn keys(&mut self, keys: Vec<KeyEvent>) {
         if let Some(input) = self.app.world_mut().resource_mut::<Input>() {
             input.keys = keys;
@@ -187,6 +224,7 @@ where
     /// | `press PATH` | Clicks a button or checkbox |
     /// | `type PATH TEXT` | Focuses a field and types the rest of the line |
     /// | `key COMBO` | `enter`, `escape`, `tab`, `shift+tab`, `left`, `ctrl+a`, … |
+    /// | `drag PATH X,Y …` | Drags on a canvas, in points from its top left |
     /// | `wait MS` | Lets time pass, such as for a fade |
     /// | `tree` | Prints [`Self::tree`] |
     /// | `expect PATH [TEXT]` | Fails unless `PATH` is on screen and its line has `TEXT` |
@@ -220,6 +258,14 @@ where
                     None => Err("write `type PATH TEXT`".into()),
                 },
                 "key" => self.key(rest),
+                "drag" => {
+                    let mut words = rest.split_whitespace();
+                    let path = words.next().unwrap_or_default();
+                    match words.map(parse_point).collect::<Option<Vec<_>>>() {
+                        Some(points) => self.drag(path, &points),
+                        None => Err("write points as `X,Y`, such as `drag chart 10,20 60,20`".into()),
+                    }
+                }
                 "wait" => match rest.parse() {
                     Ok(ms) => {
                         self.wait(ms);
@@ -238,7 +284,7 @@ where
                 },
                 "snap" => snap(self, rest),
                 other => Err(format!(
-                    "no command `{other}`; use press, type, key, wait, tree, expect, gone or snap"
+                    "no command `{other}`; use press, type, key, drag, wait, tree, expect, gone or snap"
                 )),
             };
             done.map_err(|message| ScriptError {
@@ -337,6 +383,11 @@ fn unquote(text: &str) -> &str {
     text.strip_prefix('"')
         .and_then(|t| t.strip_suffix('"'))
         .unwrap_or(text)
+}
+
+fn parse_point(text: &str) -> Option<[f32; 2]> {
+    let (x, y) = text.split_once(',')?;
+    Some([x.parse().ok()?, y.parse().ok()?])
 }
 
 fn parse_key(combo: &str) -> Result<KeyEvent, String> {

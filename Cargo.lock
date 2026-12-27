@@ -1568,6 +1568,9 @@ name = "glam"
 version = "0.30.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "19fc433e8437a212d1b6f1e68c7824af3aed907da60afa994e7f542d18d12aa9"
+dependencies = [
+ "serde_core",
+]
 
 [[package]]
 name = "glib"
@@ -4059,6 +4062,20 @@ dependencies = [
  "rndr_core",
  "rndr_paint",
  "rndr_render",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "rndr_motion_ui"
+version = "0.9.1"
+dependencies = [
+ "rndr_core",
+ "rndr_kit",
+ "rndr_motion",
+ "rndr_paint",
+ "rndr_render",
+ "rndr_ui",
 ]
 
 [[package]]

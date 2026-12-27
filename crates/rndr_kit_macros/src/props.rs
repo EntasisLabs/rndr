@@ -77,6 +77,7 @@ pub const ELEMENTS: &[Element] = &[
         props: &[
             ("value", Kind::Text),
             ("placeholder", Kind::Text),
+            ("width", Kind::Size),
             ("on_change", Kind::Send),
             ("on_submit", Kind::Send),
         ],
@@ -89,6 +90,19 @@ pub const ELEMENTS: &[Element] = &[
             ("checked", Kind::Plain),
             ("enabled", Kind::Plain),
             ("on_change", Kind::Send),
+        ],
+        sends: true,
+    },
+    Element {
+        name: "Canvas",
+        first: Some("label"),
+        props: &[
+            ("draw", Kind::Plain),
+            ("effect", Kind::Plain),
+            ("animated", Kind::Plain),
+            ("width", Kind::Size),
+            ("height", Kind::Size),
+            ("on_pointer", Kind::Send),
         ],
         sends: true,
     },

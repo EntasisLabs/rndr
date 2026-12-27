@@ -1,0 +1,747 @@
+//! What the editor is doing, and what each action changes.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use rndr_core::Color;
+use rndr_kit::{PointerButton, PointerEvent, PointerKind};
+use rndr_motion::glam::Vec3;
+use rndr_motion::{
+    Document, Edit, EditError, Face, Gizmo, Grab, Ink, Object, ObjectId, OrbitCamera, Project,
+    Property, Scene3d, SharedScene, Tool, View, DRAWING_SIZE,
+};
+
+use crate::file;
+use crate::timeline::Timeline;
+
+/// Colours new objects take in turn.
+const COLORS: [&str; 6] = [
+    "#7a86c8", "#e0785a", "#4fb39a", "#d9a441", "#b06fc4", "#6aa5d8",
+];
+const PEN: &str = "#16161f";
+const PEN_WIDTH: f32 = 9.0;
+/// Radians for each point the pointer moves.
+const ORBIT: f32 = 0.008;
+/// A press that moves less than this is a click.
+const CLICK: f32 = 3.0;
+
+/// What dragging in the viewport does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// Pull an object's handles.
+    Handles(Tool),
+    /// Draw on the faces of objects.
+    Draw,
+}
+
+/// A text field in the inspector.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Field {
+    /// The object's name.
+    Name,
+    /// Its colour, such as `#7a86c8`.
+    Color,
+    /// One axis of a property: 0 for X, 1 for Y, 2 for Z.
+    Number(Property, usize),
+}
+
+/// Everything a person can do.
+#[derive(Clone, Debug)]
+pub enum Act {
+    /// Add a cube.
+    Add,
+    /// Delete the selected key, or else the selected object.
+    Delete,
+    /// Stop the drag in progress and put things back.
+    Cancel,
+    /// Go back a step.
+    Undo,
+    /// Go forward a step.
+    Redo,
+    /// Write the file.
+    Save,
+    /// Change what dragging does.
+    Mode(Mode),
+    /// Select an object.
+    Select(ObjectId),
+    /// Text typed so far in a field.
+    Type(Field, String),
+    /// Enter in a field.
+    Submit(Field, String),
+    /// Add a key on this frame, or remove the one there.
+    ToggleKey(Property),
+    /// Add a key for every property on this frame.
+    KeyAll,
+    /// Change how the selected key leaves for the next.
+    NextEase,
+    /// Clear the drawings off the selected object.
+    EraseDrawings,
+    /// Play, or stop.
+    Play,
+    /// Go to the first frame.
+    Start,
+    /// Look at the selected object.
+    Look,
+    /// Move this many frames.
+    Step(i32),
+    /// The pointer in the viewport.
+    Viewport(PointerEvent),
+    /// The pointer in the timeline.
+    Timeline(PointerEvent),
+}
+
+enum Drag {
+    /// Turning the camera, or sliding it. `from` is where the press was, until it moves.
+    Orbit {
+        last: [f32; 2],
+        from: Option<[f32; 2]>,
+        slide: bool,
+    },
+    Handle {
+        id: ObjectId,
+        property: Property,
+        grab: Grab,
+    },
+    Ink {
+        id: ObjectId,
+        face: Face,
+        ink: Ink,
+    },
+    Scrub,
+    Key {
+        id: ObjectId,
+        property: Property,
+        from: u32,
+    },
+}
+
+/// The editor's screen.
+pub struct Editor {
+    pub(crate) project: Project,
+    saved: Document,
+    path: Option<PathBuf>,
+    pub(crate) selected: Option<ObjectId>,
+    pub(crate) key: Option<(Property, u32)>,
+    pub(crate) mode: Mode,
+    /// Between frames only while playing.
+    pub(crate) frame: f32,
+    pub(crate) playing: bool,
+    pub(crate) camera: OrbitCamera,
+    /// The handle under the pointer.
+    pub(crate) hover: Option<usize>,
+    drag: Option<Drag>,
+    /// Text in a field that hasn't been accepted.
+    draft: Option<(Field, String)>,
+    pub(crate) status: String,
+    shown: SharedScene,
+}
+
+impl Default for Editor {
+    fn default() -> Self {
+        let mut project = Project::default();
+        let first = Object::cube("Cube", read_color(COLORS[0]).unwrap_or(Color::WHITE));
+        // The first cube is where work starts, not a step to undo.
+        let selected = project.add(first).ok();
+        Self::with(Project::new(project.document().clone()), selected, None)
+    }
+}
+
+impl Editor {
+    fn with(project: Project, selected: Option<ObjectId>, path: Option<PathBuf>) -> Self {
+        let editor = Self {
+            saved: project.document().clone(),
+            project,
+            path,
+            selected,
+            key: None,
+            mode: Mode::Handles(Tool::Move),
+            frame: 0.0,
+            playing: false,
+            camera: OrbitCamera {
+                target: Vec3::Y * 0.5,
+                distance: 5.0,
+                ..OrbitCamera::default()
+            },
+            hover: None,
+            drag: None,
+            draft: None,
+            status: String::new(),
+            shown: SharedScene::default(),
+        };
+        editor.show();
+        editor
+    }
+
+    /// Open the document at `path`. When nothing is there yet, saving makes it.
+    pub fn open(path: &Path) -> Result<Self, String> {
+        let Some(document) = file::read(path)? else {
+            return Ok(Self {
+                path: Some(path.to_owned()),
+                ..Self::default()
+            });
+        };
+        let selected = document.objects().first().map(Object::id);
+        let project = Project::new(document);
+        Ok(Self::with(project, selected, Some(path.to_owned())))
+    }
+
+    /// The document as it is now.
+    pub fn document(&self) -> &Document {
+        self.project.document()
+    }
+
+    /// The scene on screen, for a [`Viewport`](rndr_motion::Viewport).
+    pub fn shown(&self) -> SharedScene {
+        SharedScene::clone(&self.shown)
+    }
+
+    /// Whether it is playing.
+    pub fn is_playing(&self) -> bool {
+        self.playing
+    }
+
+    /// Whether there are changes that aren't in the file.
+    pub fn is_changed(&self) -> bool {
+        self.saved != *self.document()
+    }
+
+    pub(crate) fn title(&self) -> String {
+        let name = self.path.as_ref().and_then(|p| p.file_name());
+        match name {
+            Some(name) => format!("{} · rndr motion", name.to_string_lossy()),
+            None => "rndr motion".into(),
+        }
+    }
+
+    pub(crate) fn object(&self) -> Option<&Object> {
+        self.document().object(self.selected?)
+    }
+
+    /// The whole frame the playhead is on.
+    pub(crate) fn on_frame(&self) -> u32 {
+        (self.frame.round() as u32).min(self.document().last_frame())
+    }
+
+    pub(crate) fn is_typing(&self) -> bool {
+        self.draft.is_some()
+    }
+
+    pub(crate) fn is_drawing(&self) -> bool {
+        matches!(self.drag, Some(Drag::Ink { .. }))
+    }
+
+    pub(crate) fn held_axis(&self) -> Option<usize> {
+        match &self.drag {
+            Some(Drag::Handle { grab, .. }) => Some(grab.axis()),
+            _ => None,
+        }
+    }
+
+    /// What `field` shows: what is being typed, or what the document has.
+    pub(crate) fn text(&self, field: Field) -> String {
+        if let Some((_, draft)) = self.draft.as_ref().filter(|(f, _)| *f == field) {
+            return draft.clone();
+        }
+        let Some(object) = self.object() else {
+            return String::new();
+        };
+        match field {
+            Field::Name => object.name.clone(),
+            Field::Color => write_color(object.color),
+            Field::Number(property, axis) => number(object.track(property).at(self.frame)[axis]),
+        }
+    }
+
+    /// Move the playhead on by `passed`, when playing.
+    pub fn advance(&mut self, passed: Duration) {
+        if self.playing {
+            let last = self.document().last_frame() as f32;
+            let on = self.frame + passed.as_secs_f32() * self.document().fps() as f32;
+            self.frame = on % last;
+            self.show();
+        }
+    }
+
+    /// Do one thing.
+    pub fn act(&mut self, act: Act) {
+        let typing = matches!(act, Act::Type(..) | Act::Submit(..));
+        let hovering =
+            matches!(&act, Act::Viewport(e) | Act::Timeline(e) if e.kind == PointerKind::Hover);
+        if !typing && !hovering {
+            self.status.clear();
+            // Clicking away from a field accepts it, as Enter does.
+            if let Some((field, text)) = self.draft.take() {
+                if !matches!(act, Act::Cancel) {
+                    self.submit(field, text);
+                    self.draft = None;
+                }
+            }
+        }
+        // A shortcut can arrive in the middle of a drag.
+        if !hovering
+            && !matches!(
+                act,
+                Act::Viewport(_) | Act::Timeline(_) | Act::Cancel | Act::Undo
+            )
+        {
+            self.finish_drag();
+        }
+        match act {
+            Act::Add => self.add(),
+            Act::Delete => self.delete(),
+            Act::Cancel => self.cancel_drag(),
+            Act::Undo => {
+                // Undo in a drag gives the drag up.
+                if self.drag.is_some() {
+                    self.cancel_drag();
+                } else {
+                    self.project.undo();
+                }
+            }
+            Act::Redo => self.project.redo(),
+            Act::Save => self.save(),
+            Act::Mode(mode) => {
+                self.mode = mode;
+                self.hover = None;
+            }
+            Act::Select(id) => self.select(Some(id)),
+            Act::Type(field, text) => {
+                // Moving on to another field accepts the last one.
+                if let Some((last, text)) = self.draft.take().filter(|(f, _)| *f != field) {
+                    self.submit(last, text);
+                }
+                self.draft = Some((field, text));
+            }
+            Act::Submit(field, text) => self.submit(field, text),
+            Act::ToggleKey(property) => self.toggle_key(property),
+            Act::KeyAll => self.key_all(),
+            Act::NextEase => self.next_ease(),
+            Act::EraseDrawings => self.erase(),
+            Act::Play => {
+                if self.playing {
+                    self.pause();
+                } else {
+                    self.playing = true;
+                }
+            }
+            Act::Start => self.go_to(0),
+            Act::Look => {
+                if let Some(object) = self.object() {
+                    self.camera.target = object.position.at(self.frame);
+                }
+            }
+            Act::Step(by) => {
+                let to = self.on_frame().saturating_add_signed(by);
+                self.go_to(to);
+            }
+            Act::Viewport(event) => self.viewport(event),
+            Act::Timeline(event) => self.timeline(event),
+        }
+        self.keep_selection_real();
+        self.show();
+    }
+
+    fn show(&self) {
+        let scene = self.document().scene(self.frame, self.camera);
+        // The scene is plain data, so a panic elsewhere can't leave it broken.
+        *self.shown.lock().unwrap_or_else(|e| e.into_inner()) = scene;
+    }
+
+    /// Undo and delete can take away what was selected.
+    fn keep_selection_real(&mut self) {
+        if self.object().is_none() {
+            self.selected = None;
+        }
+        self.key = self.key.filter(|(property, frame)| {
+            let object = self.object();
+            object.is_some_and(|o| o.track(*property).key(*frame).is_some())
+        });
+    }
+
+    fn select(&mut self, id: Option<ObjectId>) {
+        self.selected = id;
+        // Or Delete would take a key when the object was picked last.
+        self.key = None;
+        self.hover = None;
+    }
+
+    fn pause(&mut self) {
+        self.playing = false;
+        self.frame = self.on_frame() as f32;
+    }
+
+    fn go_to(&mut self, frame: u32) {
+        self.playing = false;
+        self.frame = frame.min(self.document().last_frame()) as f32;
+    }
+
+    fn report(&mut self, result: Result<(), EditError>) {
+        if let Err(error) = result {
+            self.status = error.to_string();
+        }
+    }
+
+    fn edit(&mut self, edit: Edit) {
+        let result = self.project.edit(edit);
+        self.report(result);
+    }
+
+    fn preview(&mut self, edit: Edit) {
+        let result = self.project.preview(edit);
+        self.report(result);
+    }
+
+    fn add(&mut self) {
+        let count = self.document().objects().len();
+        let names: Vec<&str> = self
+            .document()
+            .objects()
+            .iter()
+            .map(|o| o.name.as_str())
+            .collect();
+        let name = (1..)
+            .map(|n| {
+                if n == 1 {
+                    "Cube".into()
+                } else {
+                    format!("Cube {n}")
+                }
+            })
+            .find(|name: &String| !names.contains(&name.as_str()))
+            .unwrap_or_default();
+        let color = read_color(COLORS[count % COLORS.len()]).unwrap_or(Color::WHITE);
+        // Beside the others, so it doesn't land inside one.
+        let side = if count % 2 == 1 { 1.0 } else { -1.0 };
+        let x = side * 1.4 * count.div_ceil(2) as f32;
+        let object = Object::cube(name, color).at(Vec3::new(x, 0.5, 0.0));
+        match self.project.add(object) {
+            Ok(id) => self.select(Some(id)),
+            Err(error) => self.report(Err(error)),
+        }
+    }
+
+    fn delete(&mut self) {
+        let Some(id) = self.selected else {
+            return;
+        };
+        self.edit(match self.key {
+            Some((property, frame)) => Edit::RemoveKey(id, property, frame),
+            None => Edit::Remove(id),
+        });
+    }
+
+    fn save(&mut self) {
+        let result = match &self.path {
+            Some(path) => file::write(path, self.document()).map(|()| path.clone()),
+            None => file::write_new(Path::new("."), self.document()),
+        };
+        match result {
+            Ok(path) => {
+                self.status = format!("Saved {}", path.display());
+                self.path = Some(path);
+                self.saved = self.document().clone();
+            }
+            Err(error) => self.status = format!("Can't save: {error}"),
+        }
+    }
+
+    fn submit(&mut self, field: Field, text: String) {
+        let Some(object) = self.object() else {
+            self.draft = None;
+            return;
+        };
+        let id = object.id();
+        let edit = match field {
+            Field::Name => Some(Edit::Rename(id, text.trim().to_owned())),
+            Field::Color => read_color(&text).map(|color| Edit::Recolor(id, color)),
+            Field::Number(property, axis) => {
+                let mut value = object.track(property).at(self.frame);
+                text.trim().parse().ok().map(|typed| {
+                    value[axis] = typed;
+                    Edit::Set {
+                        id,
+                        property,
+                        frame: self.on_frame(),
+                        value,
+                    }
+                })
+            }
+        };
+        // The field already shows this, so there is nothing to change. Editing
+        // would round a value whose later digits aren't shown.
+        self.draft = None;
+        if self.text(field) == text {
+            return;
+        }
+        let result = match edit {
+            Some(edit) => self.project.edit(edit).map_err(|e| e.to_string()),
+            None if field == Field::Color => Err("Write a colour like #7a86c8".into()),
+            None => Err(format!("`{}` is not a number", text.trim())),
+        };
+        self.status.clear();
+        if let Err(error) = result {
+            self.status = error;
+            self.draft = Some((field, text));
+        }
+    }
+
+    fn toggle_key(&mut self, property: Property) {
+        self.pause();
+        let Some(object) = self.object() else {
+            return;
+        };
+        let (id, frame) = (object.id(), self.on_frame());
+        if object.track(property).key(frame).is_some() {
+            self.edit(Edit::RemoveKey(id, property, frame));
+        } else {
+            self.edit(Edit::AddKey(id, property, frame));
+            self.key = Some((property, frame));
+        }
+    }
+
+    fn key_all(&mut self) {
+        let Some(id) = self.selected else {
+            return;
+        };
+        self.pause();
+        let frame = self.on_frame();
+        self.edit(Edit::AddKeys(id, frame));
+    }
+
+    fn next_ease(&mut self) {
+        let (Some(object), Some((property, frame))) = (self.object(), self.key) else {
+            return;
+        };
+        if let Some(key) = object.track(property).key(frame) {
+            let edit = Edit::SetEase(object.id(), property, frame, key.ease.next());
+            self.edit(edit);
+        }
+    }
+
+    fn erase(&mut self) {
+        if let Some(id) = self.selected {
+            self.edit(Edit::EraseAll(id));
+        }
+    }
+
+    fn cancel_drag(&mut self) {
+        self.drag = None;
+        self.project.cancel();
+    }
+
+    fn finish_drag(&mut self) {
+        self.drag = None;
+        self.project.commit();
+    }
+
+    fn scene(&self) -> Scene3d {
+        self.document().scene(self.frame, self.camera)
+    }
+
+    fn viewport(&mut self, event: PointerEvent) {
+        let view = View {
+            camera: self.camera,
+            size: event.size,
+        };
+        let at = event.at;
+        match event.kind {
+            PointerKind::Hover => self.hover = self.gizmo(view).and_then(|(_, g)| g.at(at)),
+            PointerKind::Press => self.press(event, view),
+            PointerKind::Drag => self.pull(at, view),
+            PointerKind::Release => {
+                if let Some(Drag::Orbit { from: Some(_), .. }) = self.drag {
+                    if event.button == PointerButton::Left {
+                        let hit = self.scene().pick(view.share(at), view.aspect());
+                        let object = hit.and_then(|h| self.document().objects().get(h.cube));
+                        self.select(object.map(Object::id));
+                    }
+                }
+                self.finish_drag();
+            }
+            PointerKind::Scroll([_, y]) => self.camera.zoom((-y * 0.002).exp()),
+        }
+    }
+
+    fn gizmo(&self, view: View) -> Option<(Property, Gizmo)> {
+        let Mode::Handles(tool) = self.mode else {
+            return None;
+        };
+        let property = match tool {
+            Tool::Move => Property::Position,
+            Tool::Rotate => Property::Rotation,
+            Tool::Scale => Property::Scale,
+        };
+        let cube = self.object()?.cube_at(self.frame);
+        Some((property, Gizmo::new(tool, &cube, view)))
+    }
+
+    fn press(&mut self, event: PointerEvent, view: View) {
+        self.finish_drag();
+        self.drag = Some(Drag::Orbit {
+            last: event.at,
+            from: Some(event.at),
+            slide: event.button != PointerButton::Left,
+        });
+        if event.button != PointerButton::Left {
+            return;
+        }
+        if self.mode == Mode::Draw {
+            let hit = self.scene().pick(view.share(event.at), view.aspect());
+            let object = hit.and_then(|h| self.document().objects().get(h.cube));
+            if let (Some(hit), Some(id)) = (hit, object.map(Object::id)) {
+                self.select(Some(id));
+                self.pause();
+                self.project.begin();
+                let ink = Ink {
+                    points: vec![hit.uv.map(|v| v * DRAWING_SIZE)],
+                    color: read_color(PEN).unwrap_or(Color::WHITE),
+                    width: PEN_WIDTH,
+                };
+                self.preview(Edit::Draw(id, hit.face, ink.clone()));
+                let face = hit.face;
+                self.drag = Some(Drag::Ink { id, face, ink });
+            }
+            return;
+        }
+        let Some((property, gizmo)) = self.gizmo(view) else {
+            return;
+        };
+        let Some(object) = self.object() else {
+            return;
+        };
+        let value = object.track(property).at(self.frame);
+        if let Some(grab) = gizmo.grab(event.at, value) {
+            let id = object.id();
+            self.pause();
+            self.project.begin();
+            self.drag = Some(Drag::Handle { id, property, grab });
+        }
+    }
+
+    fn pull(&mut self, at: [f32; 2], view: View) {
+        let frame = self.on_frame();
+        match &mut self.drag {
+            Some(Drag::Orbit { last, from, slide }) => {
+                if let Some(start) = *from {
+                    if (at[0] - start[0]).hypot(at[1] - start[1]) < CLICK {
+                        return;
+                    }
+                    *from = None;
+                }
+                let moved = [at[0] - last[0], at[1] - last[1]];
+                *last = at;
+                if *slide {
+                    let height = view.size[1].max(1.0);
+                    self.camera.pan(moved[0] / height, moved[1] / height);
+                } else {
+                    self.camera.orbit(-moved[0] * ORBIT, moved[1] * ORBIT);
+                }
+            }
+            Some(Drag::Handle { id, property, grab }) => {
+                let edit = Edit::Set {
+                    id: *id,
+                    property: *property,
+                    frame,
+                    value: grab.drag(at),
+                };
+                self.preview(edit);
+            }
+            Some(Drag::Ink { id, face, ink }) => {
+                // Off the face, the pen is up until it comes back.
+                let scene = self.project.document().scene(self.frame, self.camera);
+                let hit = scene.pick(view.share(at), view.aspect());
+                let on = hit.filter(|h| {
+                    let objects = self.project.document().objects();
+                    h.face == *face && objects.get(h.cube).map(Object::id) == Some(*id)
+                });
+                if let Some(hit) = on {
+                    ink.points.push(hit.uv.map(|v| v * DRAWING_SIZE));
+                    let edit = Edit::Draw(*id, *face, ink.clone());
+                    self.preview(edit);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn timeline(&mut self, event: PointerEvent) {
+        let timeline = Timeline::new(self.document().last_frame(), event.size);
+        match event.kind {
+            PointerKind::Press => {
+                self.finish_drag();
+                let object = self.object();
+                let hit = object.and_then(|o| Some((o.id(), timeline.key_at(o, event.at)?)));
+                if let Some((id, (property, from))) = hit {
+                    self.key = Some((property, from));
+                    self.go_to(from);
+                    self.project.begin();
+                    self.drag = Some(Drag::Key { id, property, from });
+                } else {
+                    self.key = None;
+                    self.go_to(timeline.frame_at(event.at[0]));
+                    self.drag = Some(Drag::Scrub);
+                }
+            }
+            PointerKind::Drag => {
+                let to = timeline.frame_at(event.at[0]);
+                match self.drag {
+                    Some(Drag::Scrub) => self.go_to(to),
+                    Some(Drag::Key { id, property, from }) => {
+                        self.preview(Edit::MoveKey {
+                            id,
+                            property,
+                            from,
+                            to,
+                        });
+                        self.key = Some((property, to));
+                        self.go_to(to);
+                    }
+                    _ => {}
+                }
+            }
+            PointerKind::Release => self.finish_drag(),
+            PointerKind::Hover | PointerKind::Scroll(_) => {}
+        }
+    }
+}
+
+/// Up to three decimals, and no more than it needs.
+fn number(value: f32) -> String {
+    let text = format!("{value:.3}");
+    let text = text.trim_end_matches('0').trim_end_matches('.');
+    if text == "-0" { "0" } else { text }.to_owned()
+}
+
+/// `#rrggbb`, with or without the `#`.
+fn read_color(text: &str) -> Option<Color> {
+    let text = text.trim();
+    let digits = text.strip_prefix('#').unwrap_or(text);
+    if digits.len() != 6 || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let all = u32::from_str_radix(digits, 16).ok()?;
+    let [_, r, g, b] = all.to_be_bytes().map(|c| f32::from(c) / 255.0);
+    Some(Color { r, g, b, a: 1.0 })
+}
+
+fn write_color(color: Color) -> String {
+    let [r, g, b] = [color.r, color.g, color.b].map(|c| (c * 255.0).round() as u8);
+    format!("#{r:02x}{g:02x}{b:02x}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn colours_and_numbers_read_back() {
+        for text in COLORS {
+            assert_eq!(write_color(read_color(text).unwrap()), text);
+        }
+        assert_eq!(read_color("#12345"), None);
+        assert_eq!(read_color("#+12345"), None);
+        assert_eq!(number(-0.0001), "0");
+        assert_eq!(number(100.0), "100");
+        assert_eq!(number(1.25), "1.25");
+    }
+}

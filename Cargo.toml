@@ -25,6 +25,7 @@ members = [
     "crates/rndr_browser",
     "crates/rndr_media",
     "crates/rndr_motion",
+    "crates/rndr_motion_ui",
     "examples/expand",
     "examples/idle",
     "examples/native-artifact-host",

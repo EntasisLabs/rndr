@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use rndr_core::{LogicalSize, TextEngine, WindowConfig};
+use rndr_core::{App, LogicalSize, TextEngine, WindowConfig};
 use rndr_render::{encode_png, Exporter, ParleyText};
 
 use crate::harness::Harness;
@@ -18,6 +18,7 @@ usage: APP [--tree] [--script FILE|-] [--snap FILE.png]
                      press PATH         click a button or checkbox
                      type PATH TEXT     focus a field and type
                      key COMBO          enter, escape, tab, shift+tab, left, ctrl+a, ...
+                     drag PATH X,Y ...  drag on a canvas, in points from its top left
                      wait MS            let time pass
                      tree               print what is on screen
                      expect PATH [TEXT] fail unless PATH is there and shows TEXT
@@ -60,7 +61,10 @@ pub struct Shell<C> {
     screen: C,
     title: String,
     size: (f32, f32),
+    setup: Vec<Setup>,
 }
+
+type Setup = Box<dyn FnOnce(&mut App)>;
 
 impl<C> Shell<C>
 where
@@ -75,6 +79,7 @@ where
             screen,
             title,
             size: (800.0, 600.0),
+            setup: Vec::new(),
         }
     }
 
@@ -87,6 +92,13 @@ where
     /// The window's size in logical points.
     pub fn size(mut self, width: f32, height: f32) -> Self {
         self.size = (width, height);
+        self
+    }
+
+    /// Change the app once the screen is mounted, such as to register a GPU
+    /// effect, add a system or set the theme. Headless runs do it too.
+    pub fn setup(mut self, setup: impl FnOnce(&mut App) + 'static) -> Self {
+        self.setup.push(Box::new(setup));
         self
     }
 
@@ -128,6 +140,9 @@ where
             ..rndr_core::Layout::column()
         },));
         surface::mount(&mut app, root, self.screen);
+        for setup in self.setup {
+            setup(&mut app);
+        }
         rndr_render::run(app);
     }
 
@@ -135,6 +150,10 @@ where
         let mut ui = Harness::build(self.screen, self.size, |world| {
             world.insert_resource(fonts());
         });
+        for setup in self.setup {
+            setup(ui.app());
+        }
+        ui.frame();
         if plan.tree {
             print!("{}", ui.tree());
         }

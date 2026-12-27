@@ -6,6 +6,9 @@ use std::sync::Arc;
 use glam::{Mat4, Quat, Vec3};
 use rndr_core::Color;
 use rndr_paint::Scene;
+use serde::{Deserialize, Serialize};
+
+use crate::document::color;
 
 /// Straight up or down has no yaw, so the camera stops just short of it.
 const PITCH_LIMIT: f32 = 1.55;
@@ -97,6 +100,15 @@ impl OrbitCamera {
         self.pitch = (self.pitch + pitch).clamp(-PITCH_LIMIT, PITCH_LIMIT);
     }
 
+    /// Slide the view so that what is at the target follows the pointer, which
+    /// moved right and down by a share of the viewport's height.
+    pub fn pan(&mut self, right: f32, down: f32) {
+        let forward = (self.target - self.eye()).normalize_or_zero();
+        let across = forward.cross(Vec3::Y).normalize_or_zero();
+        let height = 2.0 * self.distance * (self.fov_y * 0.5).tan();
+        self.target += (across.cross(forward) * down - across * right) * height;
+    }
+
     /// Multiply the distance by `factor`, inside a usable range.
     pub fn zoom(&mut self, factor: f32) {
         self.distance = (self.distance * factor).clamp(0.5, 50.0);
@@ -130,11 +142,12 @@ impl OrbitCamera {
 }
 
 /// A light far enough away that its rays are parallel.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Light {
     /// From the scene toward the light. Any length but zero.
     pub toward: Vec3,
     /// Colour of the light.
+    #[serde(with = "color")]
     pub color: Color,
     /// How strong it is. 1 lights a facing white surface to white.
     pub intensity: f32,
@@ -216,7 +229,8 @@ impl Cube {
 }
 
 /// A side of a [`Cube`], named as seen from +Z before it is turned.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Face {
     /// +Z.
     Front,

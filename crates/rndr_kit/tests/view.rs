@@ -299,10 +299,20 @@ fn every_prop() -> View<Act> {
             "f",
             value = "v",
             placeholder = "p",
+            width = 90,
             on_change = Say,
             on_submit = |first| Name { first },
         ),
         check: Checkbox("c", checked = true, enabled = false, on_change = Flag),
+        canvas: Canvas(
+            "d",
+            draw = |_, _, _| {},
+            effect = 3,
+            animated = true,
+            width = 40,
+            height = Hug,
+            on_pointer = |event| Flag(event.kind == rndr_kit::PointerKind::Press),
+        ),
     }
 }
 
@@ -317,8 +327,9 @@ fill=Raised color=Text size=13 radius=6 inset=4 opacity=0.5
   row: Row gap=1 padding=2 align=End justify=Center width=Hug height=Px(20.0) fill=Panel
   text: Text \"t\" role=Code size=9
   button: Button \"b\" variant=Primary [disabled] [on_press]
-  field: TextField \"f\" value=\"v\" placeholder=\"p\" [on_change] [on_submit]
+  field: TextField \"f\" value=\"v\" placeholder=\"p\" width=Px(90.0) [on_change] [on_submit]
   check: Checkbox \"c\" [checked] [disabled] [on_change]
+  canvas: Canvas \"d\" effect=3 width=Px(40.0) height=Hug [animated] [draw] [on_pointer]
 "
     );
     assert_eq!(view.press("button"), None, "disabled");

@@ -1,0 +1,18 @@
+[package]
+name = "rndr_motion_ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "An editor for rndr_motion scenes: gizmos, inspector and timeline"
+# Not in the release set yet.
+publish = false
+
+[dependencies]
+rndr_core = { workspace = true }
+rndr_kit = { path = "../rndr_kit" }
+rndr_motion = { path = "../rndr_motion" }
+rndr_paint = { workspace = true }
+rndr_render = { path = "../rndr_render", version = "0.9.1", default-features = false }
+rndr_ui = { workspace = true }

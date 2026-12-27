@@ -5,6 +5,11 @@
 //! [`rndr_paint::Canvas`]. [`Scene3d::pick`] goes the other way, from a point
 //! in the viewport to a point on that canvas, so a face can be drawn on.
 //!
+//! A [`Project`] is what an editor works on: a [`Document`] of named objects
+//! whose position, rotation and scale can have keyframes, with undo.
+//! [`Document::scene`] gives the scene at any frame. [`Gizmo`] is the maths of
+//! moving, turning and scaling with a pointer. None of it needs a GPU.
+//!
 //! With the `viewport` feature, [`Viewport`] draws a scene at an
 //! [`EffectSlot`](rndr_core::EffectSlot), in a window or a headless export.
 //!
@@ -21,11 +26,21 @@
 //! ```
 #![deny(missing_docs)]
 
+mod document;
+mod gizmo;
+mod history;
 mod scene;
+mod track;
 #[cfg(feature = "viewport")]
 mod viewport;
 
+pub use document::{
+    Document, Drawing, Edit, EditError, Ink, Object, ObjectId, Property, DRAWING_SIZE,
+};
+pub use gizmo::{Gizmo, Grab, Tool, View};
 pub use glam;
+pub use history::Project;
 pub use scene::{Cube, Face, FaceCanvas, Hit, Light, OrbitCamera, Scene3d};
+pub use track::{Ease, Key, Track};
 #[cfg(feature = "viewport")]
 pub use viewport::{SharedScene, Viewport};

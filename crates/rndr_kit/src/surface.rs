@@ -2,10 +2,12 @@
 //! `handle`, the new view back on screen.
 
 use rndr_core::{
-    events, take_action_intents_matching, App, Entity, Schedule, Submitted, TextChanged, World,
+    events, hit_test, take_action_intents_matching, App, Entity, Focus, Input, Parent, Rect,
+    Schedule, Submitted, TextChanged, World,
 };
 use rndr_ui::selection::{SelectionChange, SelectionValue};
 
+use crate::element::{PointerEvent, PointerKind};
 use crate::mount::{Problem, Route, Tree};
 use crate::tree::UiConsumer;
 
@@ -38,6 +40,7 @@ where
     if let Some(mut old) = replaced {
         old.tree.clear(world);
     } else {
+        app.add_system_front(Schedule::Input, wheel::<C>);
         app.add_system(Schedule::Update, drive::<C>);
     }
     let world = app.world_mut();
@@ -109,7 +112,7 @@ where
     else {
         return;
     };
-    let actions = actions(world, &surface.tree);
+    let actions = actions(world, &mut surface.tree);
     if !actions.is_empty() {
         for action in actions {
             surface.screen.handle(action);
@@ -122,9 +125,9 @@ where
 }
 
 /// Events are matched against the tree that was on screen when they happened.
-fn actions<A: Clone>(world: &mut World, tree: &Tree<A>) -> Vec<A> {
+fn actions<A: Clone>(world: &mut World, tree: &mut Tree<A>) -> Vec<A> {
+    let mut actions = pointer(world, tree);
     let routes = &tree.routes;
-    let mut actions = Vec::new();
     let pressed = take_action_intents_matching(world, |_, intent| {
         matches!(routes.get(&intent.entity), Some(Route::Press(_)))
     });
@@ -155,6 +158,107 @@ fn actions<A: Clone>(world: &mut World, tree: &Tree<A>) -> Vec<A> {
         {
             actions.push(send(*on));
         }
+    }
+    actions
+}
+
+/// The canvas under a point, if it reports the pointer.
+fn canvas_at<A>(world: &World, tree: &Tree<A>, [x, y]: [f32; 2]) -> Option<Entity> {
+    let hit = hit_test(world, x, y)?;
+    // The drawing sits over the canvas that owns the route.
+    let owner = world.get::<Parent>(hit).map(|p| p.entity);
+    [Some(hit), owner]
+        .into_iter()
+        .flatten()
+        .find(|e| matches!(tree.routes.get(e), Some(Route::Pointer(_))))
+}
+
+/// Take the wheel for a canvas before core scrolls what is around it.
+fn wheel<C>(world: &mut World)
+where
+    C: UiConsumer + 'static,
+    C::Action: 'static,
+{
+    let Some(input) = world.resource::<Input>() else {
+        return;
+    };
+    let (scroll, at) = (input.scroll, input.pointer.position);
+    if scroll == [0.0; 2] {
+        return;
+    }
+    let tree = world.local::<Option<Surface<C>>>().and_then(Option::as_ref);
+    let Some(entity) = tree.and_then(|s| canvas_at(world, &s.tree, at)) else {
+        return;
+    };
+    if let Some(Some(surface)) = world.local_mut::<Option<Surface<C>>>() {
+        surface.tree.wheel = Some((entity, scroll));
+    }
+    if let Some(input) = world.resource_mut::<Input>() {
+        input.scroll = [0.0; 2];
+    }
+}
+
+/// What the pointer did on this screen's canvases.
+fn pointer<A>(world: &mut World, tree: &mut Tree<A>) -> Vec<A> {
+    let Some(input) = world.resource::<Input>() else {
+        return Vec::new();
+    };
+    let pointer = input.pointer;
+    let mut actions = Vec::new();
+    let mut send = |tree: &Tree<A>, entity, kind, position: [f32; 2]| {
+        if let (Some(Route::Pointer(send)), Some(rect)) =
+            (tree.routes.get(&entity), world.get::<Rect>(entity))
+        {
+            actions.push(send(PointerEvent {
+                kind,
+                at: [position[0] - rect.x, position[1] - rect.y],
+                size: [rect.w, rect.h],
+                button: pointer.button,
+            }));
+        }
+    };
+    let moved = tree.pointer != Some(pointer.position);
+    if pointer.pressed && tree.captured.is_none() {
+        let start = pointer.press_at.unwrap_or(pointer.position);
+        tree.captured = canvas_at(world, tree, start);
+        if let Some(entity) = tree.captured {
+            send(tree, entity, PointerKind::Press, start);
+            if start != pointer.position {
+                send(tree, entity, PointerKind::Drag, pointer.position);
+            }
+        }
+    } else if moved {
+        match tree.captured {
+            Some(entity) => send(tree, entity, PointerKind::Drag, pointer.position),
+            None if !pointer.down => {
+                // The world starts with a pointer at the corner that never moved.
+                if let Some(entity) = tree
+                    .pointer
+                    .and_then(|_| canvas_at(world, tree, pointer.position))
+                {
+                    send(tree, entity, PointerKind::Hover, pointer.position);
+                }
+            }
+            None => {}
+        }
+    }
+    tree.pointer = Some(pointer.position);
+    let pressed = pointer.pressed && tree.captured.is_some();
+    if !pointer.down {
+        if let Some(entity) = tree.captured.take() {
+            send(tree, entity, PointerKind::Release, pointer.position);
+        }
+    }
+    if let Some((entity, scroll)) = tree.wheel.take() {
+        send(tree, entity, PointerKind::Scroll(scroll), pointer.position);
+    }
+    // As anywhere else, pressing here is how to leave a text field.
+    if pressed
+        && world
+            .resource::<Focus>()
+            .is_some_and(|f| f.entity.is_some())
+    {
+        world.insert_resource(Focus { entity: None });
     }
     actions
 }

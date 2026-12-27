@@ -1,0 +1,281 @@
+//! A document with undo.
+
+use crate::document::{Document, Edit, EditError, ObjectId};
+
+const STEPS: usize = 200;
+
+/// A [`Document`] being worked on. Every change goes through [`Self::edit`].
+///
+/// A drag makes many changes that should undo as one. Call [`Self::begin`],
+/// then [`Self::preview`] as often as the pointer moves, then
+/// [`Self::commit`] or [`Self::cancel`].
+#[derive(Clone, Debug, Default)]
+pub struct Project {
+    document: Document,
+    /// The document as it was when the drag began.
+    before: Option<Document>,
+    undo: Vec<Document>,
+    redo: Vec<Document>,
+}
+
+impl Project {
+    /// Work on `document`, with nothing to undo.
+    pub fn new(document: Document) -> Self {
+        Self {
+            document,
+            ..Self::default()
+        }
+    }
+
+    /// The document now, with any drag in progress.
+    pub fn document(&self) -> &Document {
+        &self.document
+    }
+
+    /// Make one change. A drag in progress is committed first.
+    pub fn edit(&mut self, edit: Edit) -> Result<(), EditError> {
+        self.commit();
+        let mut next = self.document.clone();
+        next.apply(edit)?;
+        let before = std::mem::replace(&mut self.document, next);
+        self.remember(before);
+        Ok(())
+    }
+
+    /// Add `object` and return its id.
+    pub fn add(&mut self, object: crate::Object) -> Result<ObjectId, EditError> {
+        self.commit();
+        let id = self.document.next_id();
+        self.edit(Edit::Add(object))?;
+        Ok(id)
+    }
+
+    /// Start a drag. One already in progress is committed.
+    pub fn begin(&mut self) {
+        self.commit();
+        self.before = Some(self.document.clone());
+    }
+
+    /// Show `edit` applied to the document as it was at [`Self::begin`], in
+    /// place of the last preview. Refused edits leave the last one showing.
+    pub fn preview(&mut self, edit: Edit) -> Result<(), EditError> {
+        let Some(before) = &self.before else {
+            return self.edit(edit);
+        };
+        let mut next = before.clone();
+        next.apply(edit)?;
+        self.document = next;
+        Ok(())
+    }
+
+    /// Keep what the drag shows, as one step.
+    pub fn commit(&mut self) {
+        if let Some(before) = self.before.take() {
+            self.remember(before);
+        }
+    }
+
+    /// Put things back as they were when the drag began.
+    pub fn cancel(&mut self) {
+        if let Some(before) = self.before.take() {
+            self.document = before;
+        }
+    }
+
+    /// Whether a drag is in progress.
+    pub fn is_dragging(&self) -> bool {
+        self.before.is_some()
+    }
+
+    /// Whether there is a step to undo.
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    /// Whether there is a step to redo.
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    /// Go back a step. During a drag this cancels the drag.
+    pub fn undo(&mut self) {
+        if self.is_dragging() {
+            self.cancel();
+        } else if let Some(before) = self.undo.pop() {
+            self.redo
+                .push(std::mem::replace(&mut self.document, before));
+        }
+    }
+
+    /// Go forward a step. Does nothing during a drag.
+    pub fn redo(&mut self) {
+        if self.is_dragging() {
+            return;
+        }
+        if let Some(next) = self.redo.pop() {
+            self.undo.push(std::mem::replace(&mut self.document, next));
+        }
+    }
+
+    /// A step that changed nothing isn't one.
+    fn remember(&mut self, before: Document) {
+        if before == self.document {
+            return;
+        }
+        self.redo.clear();
+        self.undo.push(before);
+        if self.undo.len() > STEPS {
+            self.undo.remove(0);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Ease, Face, Ink, Object, Property};
+    use glam::Vec3;
+    use rndr_core::Color;
+
+    fn project() -> (Project, ObjectId) {
+        let mut project = Project::default();
+        let id = project.add(Object::cube("Box", Color::WHITE)).unwrap();
+        (project, id)
+    }
+
+    fn set(id: ObjectId, frame: u32, value: Vec3) -> Edit {
+        Edit::Set {
+            id,
+            property: Property::Position,
+            frame,
+            value,
+        }
+    }
+
+    #[test]
+    fn a_drag_undoes_as_one_step() {
+        let (mut project, id) = project();
+        let start = project.document().clone();
+        project.begin();
+        for x in 1..10 {
+            project.preview(set(id, 0, Vec3::X * x as f32)).unwrap();
+        }
+        project.commit();
+        let end = project.document().clone();
+        assert_eq!(
+            project.document().object(id).unwrap().position.at(0.0),
+            Vec3::X * 9.0
+        );
+        project.undo();
+        assert_eq!(project.document(), &start);
+        project.redo();
+        assert_eq!(project.document(), &end);
+        project.undo();
+        project.undo();
+        assert!(project.document().objects().is_empty());
+        assert!(!project.can_undo());
+    }
+
+    #[test]
+    fn a_drag_that_goes_nowhere_or_is_cancelled_is_not_a_step() {
+        let (mut project, id) = project();
+        let start = project.document().clone();
+        project.begin();
+        project.commit();
+        project.begin();
+        project.preview(set(id, 0, Vec3::X)).unwrap();
+        project.undo();
+        assert_eq!(project.document(), &start);
+        project.undo();
+        assert!(project.document().objects().is_empty(), "only the add");
+    }
+
+    #[test]
+    fn a_refused_edit_changes_nothing_and_keeps_redo() {
+        let (mut project, id) = project();
+        project.edit(set(id, 0, Vec3::X)).unwrap();
+        project.undo();
+        let before = project.document().clone();
+        let scale = |value| Edit::Set {
+            id,
+            property: Property::Scale,
+            frame: 0,
+            value,
+        };
+        for (edit, error) in [
+            (set(id, 121, Vec3::X), EditError::Frame),
+            (
+                set(id, 0, Vec3::X * f32::NAN),
+                EditError::Value(Property::Position),
+            ),
+            (scale(Vec3::ZERO), EditError::Value(Property::Scale)),
+            (set(ObjectId(99), 0, Vec3::X), EditError::NoObject),
+            (Edit::Rename(id, " ".into()), EditError::Name),
+            (Edit::RemoveKey(id, Property::Scale, 3), EditError::NoKey),
+        ] {
+            assert_eq!(project.edit(edit), Err(error));
+        }
+        assert_eq!(project.document(), &before);
+        assert!(project.can_redo());
+    }
+
+    #[test]
+    fn a_document_survives_a_file() {
+        let (mut project, id) = project();
+        project
+            .edit(Edit::AddKey(id, Property::Rotation, 0))
+            .unwrap();
+        project
+            .edit(Edit::Set {
+                id,
+                property: Property::Rotation,
+                frame: 60,
+                value: Vec3::Y * 360.0,
+            })
+            .unwrap();
+        project
+            .edit(Edit::SetEase(id, Property::Rotation, 0, Ease::Linear))
+            .unwrap();
+        let ink = Ink {
+            points: vec![[1.0, 2.0], [30.0, 40.0]],
+            color: Color::rgb(1.0, 0.0, 0.0),
+            width: 7.0,
+        };
+        project.edit(Edit::Draw(id, Face::Top, ink)).unwrap();
+        let text = project.document().to_json();
+        let read = Document::from_json(&text).unwrap();
+        assert_eq!(&read, project.document());
+
+        for (from, to) in [
+            ("\"version\": 1", "\"version\": 9"),
+            ("\"next_id\": 2", "\"next_id\": 1"),
+            ("\"frame\": 60", "\"frame\": 0"),
+            ("\"frame\": 60", "\"frame\": 6000"),
+            ("\"fps\": 30", "\"fps\": 0"),
+        ] {
+            assert!(text.contains(from), "{from}");
+            assert!(
+                Document::from_json(&text.replace(from, to)).is_err(),
+                "{to}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unchanged_drawing_keeps_its_recording() {
+        let (mut project, id) = project();
+        let ink = Ink {
+            points: vec![[1.0, 2.0]],
+            color: Color::WHITE,
+            width: 7.0,
+        };
+        project.edit(Edit::Draw(id, Face::Front, ink)).unwrap();
+        let shown = |p: &Project, frame| {
+            let cube = p.document().object(id).unwrap().cube_at(frame);
+            std::sync::Arc::as_ptr(&cube.canvases[&Face::Front].scene)
+        };
+        let first = shown(&project, 0.0);
+        project.edit(set(id, 0, Vec3::X)).unwrap();
+        assert_eq!(shown(&project, 9.0), first);
+    }
+}

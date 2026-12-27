@@ -64,10 +64,12 @@ mod style;
 mod surface;
 mod tree;
 
-pub use element::{Button, Checkbox, Column, IntoText, Row, Text, TextField};
+pub use element::{
+    Button, Canvas, Checkbox, Column, IntoText, PointerEvent, PointerKind, Row, Text, TextField,
+};
 pub use harness::{Harness, ScriptError};
 pub use mount::Problem;
-pub use rndr_core::{Items, Justify, Size};
+pub use rndr_core::{Items, Justify, PointerButton, Size};
 pub use rndr_kit_macros::view;
 pub use rndr_ui::{controls::ButtonVariant, Token, Typography};
 #[cfg(feature = "desktop")]
