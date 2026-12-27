@@ -2,7 +2,7 @@
 
 use rndr_kit::{view, Size, Style, UiConsumer, View};
 use rndr_motion::glam::Vec3;
-use rndr_motion::{Ease, Light, Shape, Tool};
+use rndr_motion::{Ease, Light, Role, Shape, Tool};
 
 use crate::editor::{
     read_color, shape_name, Act, Editor, Field, LightNumber, Mode, Pick, VideoNumber, PENS,
@@ -336,6 +336,9 @@ impl Editor {
                     }
                 }
             },
+            role: if object {
+                self.role()
+            },
             joint: if object {
                 self.joint()
             },
@@ -402,6 +405,30 @@ impl Editor {
                     "The eraser removes every stroke it touches.",
                     role = Caption,
                 )
+            },
+        }
+    }
+
+    /// What it is in play mode.
+    #[view]
+    fn role(&self) -> View<Act> {
+        let own = self.object().map_or(Role::default(), |o| o.role);
+        Column {
+            gap: style::SMALL,
+            title: Text("In the game", role = Label),
+            rows: for (at, roles) in Role::ALL.chunks(3).enumerate() {
+                Row {
+                    key: at,
+                    gap: style::SMALL,
+                    role: for role in roles.iter().copied() {
+                        Button(
+                            role.name(),
+                            key = role.name(),
+                            variant = if role == own { Secondary } else { Quiet },
+                            on_press = Act::Role(role),
+                        )
+                    },
+                }
             },
         }
     }

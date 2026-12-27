@@ -85,6 +85,8 @@ pub struct Play {
     speed: Vec3,
     /// Radians about the Y axis. Zero is toward +Z.
     facing: f32,
+    /// What it touches that isn't solid.
+    touching: Vec<ObjectId>,
     /// What it stands on. `Some(None)` is the floor.
     ground: Option<Option<Solid>>,
     /// Seconds since it stood on something, and since a jump was asked for.
@@ -187,6 +189,7 @@ impl Play {
             feet,
             speed: Vec3::ZERO,
             facing,
+            touching: Vec::new(),
             ground: None,
             off_ground: 0.0,
             asked: f32::INFINITY,
@@ -194,7 +197,7 @@ impl Play {
             camera,
             turned: f32::INFINITY,
         };
-        let solids = play.solids();
+        let (solids, _) = play.shapes();
         // It can be in the middle of something, and starts on top of that.
         let mut tries = 0..1000;
         while tries.next().is_some() && !play.push(&solids) {}
@@ -216,6 +219,12 @@ impl Play {
     /// Whether the player stands on something.
     pub fn is_on_ground(&self) -> bool {
         self.ground.is_some()
+    }
+
+    /// What the player touches that isn't [solid](Role::is_solid). Of another
+    /// character it is the first bone.
+    pub fn touching(&self) -> &[ObjectId] {
+        &self.touching
     }
 
     /// The names of the animations that a character should have and hasn't.
@@ -247,7 +256,7 @@ impl Play {
         if self.frame > self.stage.last_frame as f32 {
             self.frame %= self.stage.last_frame as f32;
         }
-        let solids = self.solids();
+        let (solids, others) = self.shapes();
         self.ride(&solids);
         if controls.jump {
             self.asked = 0.0;
@@ -256,6 +265,12 @@ impl Play {
         for _ in 0..steps as u32 {
             self.walk(passed / steps, controls, &solids);
         }
+        let ends = [self.wide, self.tall - self.wide].map(|up| self.feet.y + up);
+        let near = others.iter().filter(|other| {
+            let out = other.away_from(self.feet, ends, self.wide);
+            out.is_some()
+        });
+        self.touching = near.map(|other| other.id).collect();
         let (flat, up) = (self.speed.with_y(0.0).length(), self.speed.y);
         if let Some(cast) = &mut self.cast {
             // Nobody sees the moment between two stairs.
@@ -269,8 +284,8 @@ impl Play {
         self.follow(passed, controls);
     }
 
-    /// Everything that is in the way.
-    fn solids(&self) -> Vec<Solid> {
+    /// Everything that is in the way, and everything else.
+    fn shapes(&self) -> (Vec<Solid>, Vec<Solid>) {
         let places = self.stage.places(self.frame);
         let others = self.stage.objects.iter();
         let others = others.filter(|o| !self.own.contains(&o.id) && o.shape != Shape::Bone);
@@ -296,7 +311,8 @@ impl Play {
             };
             solids.push(Solid::new(first, &body));
         }
-        solids
+        let is_solid = |solid: &Solid| self.stage.role(solid.id).is_solid();
+        solids.into_iter().partition(is_solid)
     }
 
     /// Go along with what it stands on.
@@ -479,7 +495,7 @@ impl Play {
             .stage
             .objects
             .iter()
-            .filter(|o| !self.own.contains(&o.id))
+            .filter(|o| !self.own.contains(&o.id) && self.stage.role(o.id).is_solid())
         {
             let cube = self.stage.place(object, self.frame, &places).cube;
             if let Some((_, _, far)) = cube.hit(from, back) {

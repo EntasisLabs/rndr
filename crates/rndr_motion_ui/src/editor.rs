@@ -9,8 +9,8 @@ use rndr_kit::{PointerButton, PointerEvent, PointerKind};
 use rndr_motion::glam::Vec3;
 use rndr_motion::{
     Block, BlockId, CameraPart, Cue, Document, Edit, EditError, Face, Gizmo, Grab, Ink, Light,
-    Model, Motions, Object, ObjectId, OrbitCamera, Placed, Project, Property, Rub, Scene3d, Shape,
-    SharedScene, Sound, SoundTrack, Tool, Track, TrackEdit, View,
+    Model, Motions, Object, ObjectId, OrbitCamera, Placed, Project, Property, Role, Rub, Scene3d,
+    Shape, SharedScene, Sound, SoundTrack, Tool, Track, TrackEdit, View,
 };
 
 use crate::export::{Export, Exported, Shot};
@@ -197,6 +197,8 @@ pub enum Act {
     Submit(Field, String),
     /// Add a key on this frame, or remove the one there.
     ToggleKey(Channel),
+    /// Change what the selected object is in a game.
+    Role(Role),
     /// Put the camera where the current view is, making it if there is none.
     PlaceCamera,
     /// Take the camera out.
@@ -827,6 +829,11 @@ impl Editor {
             }
             Act::Submit(field, text) => self.submit(field, text),
             Act::ToggleKey(channel) => self.toggle_key(channel),
+            Act::Role(role) => {
+                if let Some(id) = self.object().map(Object::id) {
+                    self.edit(Edit::SetRole(id, role));
+                }
+            }
             Act::PlaceCamera => self.place_camera(),
             Act::RemoveCamera => self.edit(Edit::RemoveCamera),
             Act::LookThrough => self.through = !self.through,

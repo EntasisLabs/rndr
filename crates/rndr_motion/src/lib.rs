@@ -70,7 +70,7 @@ pub use borrow::Motions;
 pub use clip::Clip;
 pub use document::{
     Block, BlockId, Camera, CameraPart, Controls, Document, Drawing, Edit, EditError, Ink, Object,
-    ObjectId, Placed, Play, Property, Rub, DRAWING_SIZE,
+    ObjectId, Placed, Play, Property, Role, Rub, DRAWING_SIZE,
 };
 pub use gizmo::{Gizmo, Grab, Tool, View};
 pub use glam;

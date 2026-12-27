@@ -23,9 +23,11 @@ pub const DRAWING_SIZE: f32 = 400.0;
 mod blocks;
 mod face;
 mod play;
+mod role;
 
 pub use blocks::{Block, BlockId};
 pub use play::{Controls, Play};
+pub use role::Role;
 
 const VERSION: u32 = 1;
 /// How long it takes to get from a pose to the start of a clip.
@@ -212,6 +214,9 @@ pub struct Object {
     /// Colour of the bare surface.
     #[serde(with = "color")]
     pub color: Color,
+    /// What it is in a game. See [`Document::role`].
+    #[serde(default, skip_serializing_if = "role::is_plain")]
+    pub role: Role,
     /// What it is attached to, and moves and turns with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     parent: Option<ObjectId>,
@@ -259,6 +264,7 @@ impl Object {
             name: name.into(),
             shape,
             color,
+            role: Role::default(),
             parent: None,
             planted: None,
             bends: Vec3::ZERO,
@@ -799,6 +805,8 @@ pub enum Edit {
     Rename(ObjectId, String),
     /// Change its colour.
     Recolor(ObjectId, Color),
+    /// Change what it is in a game.
+    SetRole(ObjectId, Role),
     /// Change a property. If it has keys, this changes or makes the one on
     /// `frame`. Moving or turning something that is attached to nothing takes
     /// along what is planted on it.
@@ -1412,6 +1420,7 @@ impl Document {
                 check_color(color)?;
                 object.color = color;
             }
+            Edit::SetRole(id, role) => self.find(id)?.role = role,
             Edit::Set {
                 id,
                 property,

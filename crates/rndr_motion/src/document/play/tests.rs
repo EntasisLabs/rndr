@@ -366,3 +366,39 @@ fn one_that_was_made_facing_back_is_turned_around() {
     go(&mut play, 1.0, AHEAD);
     assert!(play.feet().z < -0.5 && hips(&play).z > 0.99);
 }
+
+#[test]
+fn only_what_is_solid_is_in_the_way() {
+    let wall = (Vec3::new(0.0, 1.0, 2.0), Vec3::new(4.0, 2.0, 0.5));
+    for role in Role::ALL {
+        let mut project = stage(&[wall]);
+        let id = project.document().objects()[1].id();
+        project.edit(Edit::SetRole(id, role)).unwrap();
+        // What is on it is the same.
+        let on = project.add(Object::cube("On", Color::WHITE)).unwrap();
+        let attach = Edit::Attach {
+            id: on,
+            to: Some(id),
+            frame: 0,
+        };
+        project.edit(attach).unwrap();
+        assert_eq!(project.document().role(on), role);
+        let text = project.document().to_json();
+        assert_eq!(text.contains("\"role\""), role != Role::Solid);
+        assert!(Document::from_json(&text).unwrap() == *project.document());
+
+        let mut play = play(&project);
+        let mut touched = false;
+        for _ in 0..240 {
+            go(&mut play, 1.0 / 60.0, AHEAD);
+            touched |= play.touching().contains(&id);
+        }
+        assert_eq!(play.feet().z > 3.0, !role.is_solid(), "{role:?}");
+        assert_eq!(touched, !role.is_solid(), "{role:?}");
+        assert!(!play.touching().contains(&id));
+        project.undo();
+        project.undo();
+        project.undo();
+        assert_eq!(project.document().role(id), Role::Solid);
+    }
+}

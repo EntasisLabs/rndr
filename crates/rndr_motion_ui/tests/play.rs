@@ -3,6 +3,7 @@
 use rndr_core::{send, Input, KeyCode, KeyEvent, LogicalKey, Modifiers, WindowFocus};
 use rndr_kit::Harness;
 use rndr_motion::glam::Vec3;
+use rndr_motion::Role;
 use rndr_motion_ui::Editor;
 
 type Ui = Harness<Editor>;
@@ -127,4 +128,14 @@ fn it_says_what_is_missing() {
     assert!(!ui.screen().is_in_play_mode());
     ui.run("expect toolbar/message/status Add something to play as")
         .unwrap();
+}
+
+#[test]
+fn an_object_is_given_a_role_in_the_inspector() {
+    let mut ui = start();
+    ui.key("escape").unwrap();
+    ui.press("middle/inspector/role/rows/1/role/Coin").unwrap();
+    assert_eq!(ui.screen().document().objects()[0].role, Role::Coin);
+    ui.key("ctrl+z").unwrap();
+    assert_eq!(ui.screen().document().objects()[0].role, Role::Solid);
 }
