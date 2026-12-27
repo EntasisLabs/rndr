@@ -65,7 +65,11 @@ pub fn at(event: PlayEvent, seconds: f64) -> Option<f32> {
         PlayEvent::Door => DOOR,
         PlayEvent::Won => WIN,
         PlayEvent::Lost => LOSE,
-        PlayEvent::Landed => &[],
+        PlayEvent::Landed
+        | PlayEvent::Punched
+        | PlayEvent::Struck
+        | PlayEvent::Beaten
+        | PlayEvent::Noticed => &[],
     };
     let end = tones.iter().map(|t| t.start + t.length).fold(0.0, f64::max);
     let heard = tones.iter().map(|tone| tone.at(seconds - tone.start));

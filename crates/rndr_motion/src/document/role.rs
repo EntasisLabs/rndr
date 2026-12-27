@@ -24,11 +24,13 @@ pub enum Role {
     Checkpoint,
     /// Solid until it is opened.
     Door,
+    /// A character that goes after the player.
+    Enemy,
 }
 
 impl Role {
     /// Every role.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Solid,
         Self::Scenery,
         Self::Loose,
@@ -37,6 +39,7 @@ impl Role {
         Self::Goal,
         Self::Checkpoint,
         Self::Door,
+        Self::Enemy,
     ];
 
     /// What people call it.
@@ -50,6 +53,7 @@ impl Role {
             Self::Goal => "Goal",
             Self::Checkpoint => "Checkpoint",
             Self::Door => "Door",
+            Self::Enemy => "Enemy",
         }
     }
 

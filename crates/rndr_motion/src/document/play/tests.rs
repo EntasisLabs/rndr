@@ -6,6 +6,7 @@ pub(super) const AHEAD: Controls = Controls {
     go: Vec2::Y,
     run: false,
     jump: false,
+    punch: false,
 };
 pub(super) const LEAP: Controls = Controls {
     jump: true,

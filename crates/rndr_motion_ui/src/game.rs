@@ -90,6 +90,7 @@ fn controls(world: &World) -> Controls {
         go: Vec2::new(right, ahead),
         run: input.shift,
         jump: world.local::<Jump>().is_some_and(|jump| jump.0),
+        punch: false,
     }
 }
 

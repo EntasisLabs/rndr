@@ -5,6 +5,7 @@ const STILL: Controls = Controls {
     go: Vec2::ZERO,
     run: false,
     jump: false,
+    punch: false,
 };
 
 /// A hero one unit high at the start, and things that are half as wide.
@@ -387,6 +388,7 @@ fn jumps_and_landings_are_told() {
     };
     play.step(Duration::from_millis(16), jump);
     assert_eq!(play.events(), [PlayEvent::Jumped]);
+    assert_eq!(play.happened().count(), 1);
     assert_eq!(go(&mut play, None, 2.0), [PlayEvent::Landed]);
 }
 

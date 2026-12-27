@@ -57,6 +57,8 @@ pub struct Controls {
     pub run: bool,
     /// Jump was just pressed.
     pub jump: bool,
+    /// Punch was just pressed.
+    pub punch: bool,
 }
 
 /// A character that walks around in a copy of a [`Document`], which itself stays
@@ -599,7 +601,7 @@ impl Play {
             let jump = if self.cast.is_some() { JUMP } else { HOP };
             up = (2.0 * GRAVITY * jump).sqrt() * self.tall;
             (self.asked, self.off_ground, stays) = (f32::INFINITY, f32::INFINITY, false);
-            self.rules.tell(PlayEvent::Jumped);
+            self.tell(PlayEvent::Jumped, self.feet);
         }
         // Falling faster, it could get through something thin.
         let most = self.wide / STEP;

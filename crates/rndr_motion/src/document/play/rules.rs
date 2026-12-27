@@ -52,6 +52,14 @@ pub enum PlayEvent {
     Jumped,
     /// The player came down on something.
     Landed,
+    /// The player threw a punch, which may hit nobody.
+    Punched,
+    /// An enemy was hit.
+    Struck,
+    /// An enemy was hit for the last time.
+    Beaten,
+    /// An enemy saw the player.
+    Noticed,
 }
 
 /// How a game stands.
@@ -99,6 +107,8 @@ pub(super) struct Rules {
     start: (Document, Option<ObjectId>, f32),
     score: Score,
     events: Vec<PlayEvent>,
+    /// Where each of them was.
+    places: Vec<Vec3>,
     /// The coins that are left, each as what the rest of it is attached to.
     coins: HashSet<ObjectId>,
     /// Without a goal, the last coin wins.
@@ -141,6 +151,7 @@ impl Rules {
         Self {
             score,
             events: Vec::new(),
+            places: Vec::new(),
             doors: all(Role::Door).into_iter().collect(),
             coins,
             has_goal,
@@ -159,14 +170,11 @@ impl Rules {
         }
     }
 
-    pub fn tell(&mut self, event: PlayEvent) {
-        self.events.push(event);
-    }
-
     /// Forget what happened in the last step. The controls it does now: none, when
     /// it is hurt or the game is over.
     pub fn begin(&mut self, controls: Controls) -> Controls {
         self.events.clear();
+        self.places.clear();
         let hurt = matches!(self.health, Health::Hurt(_));
         if hurt || self.score.phase != Phase::Playing {
             return Controls::default();
@@ -218,6 +226,18 @@ impl Play {
         }
     }
 
+    /// The same as [`Self::events`], each with where it was: the middle of what was
+    /// taken or hit, or the feet of the player.
+    pub fn happened(&self) -> impl Iterator<Item = (PlayEvent, Vec3)> + '_ {
+        let places = self.rules.places.iter().copied();
+        self.rules.events.iter().copied().zip(places)
+    }
+
+    pub(super) fn tell(&mut self, event: PlayEvent, at: Vec3) {
+        self.rules.events.push(event);
+        self.rules.places.push(at);
+    }
+
     /// The sound on the timeline.
     pub fn sound(&self) -> Option<&SoundTrack> {
         self.stage.sound()
@@ -262,7 +282,7 @@ impl Play {
         if self.ground.is_none() {
             self.rules.air += passed;
         } else if std::mem::take(&mut self.rules.air) > FALL {
-            self.rules.tell(PlayEvent::Landed);
+            self.tell(PlayEvent::Landed, self.feet);
         }
         self.open_doors(passed);
         if self.rules.score.phase != Phase::Playing {
@@ -294,9 +314,11 @@ impl Play {
         for coin in coins {
             // Two parts of it can be touched at once.
             if self.rules.coins.remove(&coin) {
+                let placed = self.stage.placed(coin, self.frame);
+                let at = placed.map_or(self.feet, |placed| placed.cube.position);
                 self.take_away(coin);
                 self.rules.score.coins += 1;
-                self.rules.tell(PlayEvent::Coin);
+                self.tell(PlayEvent::Coin, at);
                 if self.rules.coins.is_empty() {
                     self.unlock();
                     if !self.rules.has_goal {
@@ -331,7 +353,7 @@ impl Play {
 
     fn win(&mut self) {
         self.rules.score.phase = Phase::Won;
-        self.rules.tell(PlayEvent::Won);
+        self.tell(PlayEvent::Won, self.feet);
     }
 
     fn remember(&mut self, id: ObjectId) {
@@ -339,7 +361,7 @@ impl Play {
         let new = self.rules.checkpoint != Some(whole);
         if new {
             self.rules.checkpoint = Some(whole);
-            self.rules.tell(PlayEvent::Checkpoint);
+            self.tell(PlayEvent::Checkpoint, self.feet);
         }
         if !new && self.rules.spot.stood {
             return;
@@ -374,7 +396,7 @@ impl Play {
         if let Some(lives) = &mut self.rules.score.lives {
             *lives = lives.saturating_sub(1);
         }
-        self.rules.tell(PlayEvent::Hurt);
+        self.tell(PlayEvent::Hurt, self.feet);
         self.collapse();
     }
 
@@ -382,7 +404,7 @@ impl Play {
     fn get_up(&mut self) {
         if self.rules.score.lives == Some(0) {
             self.rules.score.phase = Phase::Lost;
-            self.rules.tell(PlayEvent::Lost);
+            self.tell(PlayEvent::Lost, self.feet);
             return;
         }
         self.rules.health = Health::Safe(SAFE);
@@ -409,7 +431,7 @@ impl Play {
         if doors.is_empty() {
             return;
         }
-        self.rules.tell(PlayEvent::Door);
+        self.tell(PlayEvent::Door, self.feet);
         let places = self.stage.places(self.frame);
         for door in doors {
             let parts = self.stage.group(door);
