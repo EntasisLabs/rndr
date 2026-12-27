@@ -48,7 +48,7 @@ impl Project {
     pub fn add(&mut self, object: crate::Object) -> Result<ObjectId, EditError> {
         self.commit();
         let id = self.document.next_id();
-        self.edit(Edit::Add(object))?;
+        self.edit(Edit::Add(Box::new(object)))?;
         Ok(id)
     }
 

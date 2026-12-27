@@ -41,6 +41,15 @@
 //! **Add sound** puts a song or a voice in the timeline, and in the video. It is
 //! moved and trimmed as an animation is. While it plays, the picture goes by it.
 //!
+//! **Light** also has the **Sky**: day, sunset, night or space, with its colours and
+//! **Fog**, which has far things fade into it. The sun is where the light comes from.
+//! Picking a sky changes the light too, unless that was changed by hand. Without a
+//! sky the scene is as clear as the window behind it.
+//!
+//! Under **Look**, an object can **Glow** in its own colour, be **See-through** and
+//! **Shine**. That is for the object alone, and not for what is attached to it, but a
+//! character has one look for all of it. The video has the sky and the looks too.
+//!
 //! **Play mode** walks around in the scene as the selected character, or else as the
 //! first one, with W, A, S, D or the arrows, Shift to run, Space to jump, and F or a
 //! click to punch. It goes by the animations called idle, walk, run and jump, and one
@@ -59,6 +68,10 @@
 //! without coins the last enemy. The sound on the timeline
 //! plays along, and what happens is heard too. Once it is won or lost, Enter plays
 //! again.
+//!
+//! In a game, coins glow and turn and the goal glows, as long as nobody changed their
+//! look. Coins sparkle when they are taken, hits throw sparks, running raises dust,
+//! and there is confetti for whoever wins.
 //!
 //! **Export game** makes a game that someone can play without the editor, and only
 //! on the kind of computer it was made on. On a Mac that is an app, and elsewhere
@@ -99,6 +112,8 @@ mod file;
 mod game;
 mod hud;
 #[cfg(feature = "editor")]
+mod looks;
+#[cfg(feature = "editor")]
 mod overlay;
 #[cfg(feature = "editor")]
 mod pack;
@@ -119,6 +134,8 @@ mod timeline;
 
 #[cfg(feature = "editor")]
 pub use editor::{Act, Channel, Editor, Field, LightNumber, Mode, Pick, VideoNumber};
+#[cfg(feature = "editor")]
+pub use looks::{LookNumber, SkyColor};
 pub use player::{Player, PlayerAct};
 
 #[cfg(feature = "editor")]

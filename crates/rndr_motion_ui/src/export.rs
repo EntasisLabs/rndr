@@ -451,6 +451,20 @@ mod tests {
     }
 
     #[test]
+    fn the_sky_is_in_the_video() {
+        let mut shot = shot();
+        let mut project = Project::new(shot.document);
+        project
+            .edit(Edit::PickSky(Some(rndr_motion::SkyKind::Day)))
+            .unwrap();
+        shot.document = project.document().clone();
+        let mut reel = Reel::default();
+        roll(&shot, &mut reel, &watch()).unwrap();
+        let first = &reel.0[0].rgba;
+        assert!(first[0] > 30 && first[1] > 80, "{:?}", &first[..4]);
+    }
+
+    #[test]
     fn the_documents_camera_films_when_there_is_one() {
         let mut shot = shot();
         let mut project = Project::new(shot.document);

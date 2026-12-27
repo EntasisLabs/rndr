@@ -1,6 +1,6 @@
 //! Walking around in a scene as one of its characters.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use super::blocks::{smooth, Limb, Pose};
@@ -9,11 +9,13 @@ use super::*;
 mod around;
 mod bodies;
 mod enemies;
+mod fade;
 mod figure;
 mod gait;
 mod punch;
 mod rules;
 mod solid;
+mod sparks;
 #[cfg(test)]
 mod tests;
 
@@ -25,6 +27,7 @@ use punch::Fists;
 use rules::Rules;
 pub use rules::{Phase, PlayEvent, Score};
 use solid::{everything, Solid};
+use sparks::Sparks;
 
 /// The longest a step takes. One this short can't get through a wall. When things
 /// are loose or there are enemies, every step takes this long.
@@ -76,6 +79,9 @@ pub struct Controls {
 /// solid. What the character stands on takes it along. What is
 /// [loose](Role::Loose) falls, and goes where it is pushed.
 ///
+/// What happens throws up [sparks](crate::Spark) and dust, and coins and the goal
+/// glow, unless they were given a [`Look`].
+///
 /// The [`Role`]s of its objects make it a game. Coins are taken, and the last one
 /// opens the doors. A danger costs a life, and then it goes on from the last
 /// checkpoint. The goal wins. [`Self::score`] says how it stands.
@@ -110,6 +116,8 @@ pub struct Play {
     /// The same with all of the enemies. None of it is in the player's way like the
     /// rest of the scene.
     walkers: HashSet<ObjectId>,
+    /// How much is seen of what is in front of the camera.
+    faded: HashMap<ObjectId, f32>,
     /// Animations, and how it is posed without them.
     cast: Option<Cast>,
     /// Where `player` is, from the feet, and its turn, when it faces +Z.
@@ -146,6 +154,7 @@ pub struct Play {
     stood: f32,
     /// How it gets up after it was limp, until it stands.
     rising: Option<Rising>,
+    sparks: Sparks,
 }
 
 /// Getting up.
@@ -201,7 +210,7 @@ impl Play {
             ..
         } = Figure::free(&mut stage, player, character, frame)?;
         let enemies = Enemies::new(&mut stage, &own, frame);
-        let walkers = own.iter().copied().chain(enemies.parts()).collect();
+        let walkers: HashSet<_> = own.iter().copied().chain(enemies.parts()).collect();
         let camera = OrbitCamera {
             yaw: facing + std::f32::consts::PI,
             pitch: 0.28,
@@ -211,6 +220,7 @@ impl Play {
         };
         let start = (document.clone(), picked, frame);
         let rules = Rules::new(start, &own, enemies.len(), feet, facing);
+        let sparks = Sparks::new(&stage, &walkers);
         let mut play = Self {
             root,
             stage,
@@ -218,6 +228,7 @@ impl Play {
             player,
             own,
             walkers,
+            faded: HashMap::new(),
             cast,
             tall,
             wide,
@@ -239,6 +250,7 @@ impl Play {
             was: feet,
             stood: 0.0,
             rising: None,
+            sparks,
         };
         if Bodies::are_in(&play.stage, &play.walkers) {
             play.bodies = Some(play.make_bodies());
@@ -296,12 +308,19 @@ impl Play {
     /// The scene now, seen from behind the player.
     pub fn scene(&self) -> Scene3d {
         let mut scene = self.stage.scene(self.shown(), self.camera);
+        self.dress(&mut scene);
+        self.show_faded(&mut scene);
         self.blink(&mut scene);
         scene
     }
 
     /// Let time go by.
     pub fn step(&mut self, passed: Duration, controls: Controls) {
+        self.go_on(passed, controls);
+        self.sparkle(passed.as_secs_f32());
+    }
+
+    fn go_on(&mut self, passed: Duration, controls: Controls) {
         let passed = passed.as_secs_f32();
         let controls = self.rules.begin(controls);
         if controls.jump {
@@ -792,6 +811,7 @@ impl Play {
         let away = self.camera.distance;
         // In at once, or it would see through a wall, and out slowly.
         self.camera.distance = room.min(away + (room - away) * near(4.0));
+        self.fade(passed);
     }
 }
 

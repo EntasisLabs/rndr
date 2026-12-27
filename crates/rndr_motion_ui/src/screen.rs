@@ -2,7 +2,7 @@
 
 use rndr_kit::{view, Size, Style, UiConsumer, View};
 use rndr_motion::glam::Vec3;
-use rndr_motion::{Ease, Light, Role, Shape, Tool};
+use rndr_motion::{Ease, Role, Shape, Tool};
 
 use crate::editor::{
     read_color, shape_name, Act, Editor, Field, LightNumber, Mode, Pick, VideoNumber, PENS,
@@ -286,8 +286,14 @@ impl Editor {
             empty: if self.selected.is_none() && !drawing {
                 Text("Select something in the scene to edit it.", role = Caption)
             },
+            sky: if self.selected == Some(Pick::Light) {
+                self.sky()
+            },
             light: if self.selected == Some(Pick::Light) {
                 self.light()
+            },
+            air: if self.selected == Some(Pick::Light) && self.document().sky().is_some() {
+                self.air()
             },
             video: if self.selected == Some(Pick::Video) {
                 self.video()
@@ -304,6 +310,9 @@ impl Editor {
             // A model has the colours it came with.
             color: if object && !bone {
                 self.field("Color", Field::Color)
+            },
+            look: if object {
+                self.surface()
             },
             property: for channel in self.channels() {
                 if self.track(channel).is_some() && !drawing {
@@ -680,7 +689,7 @@ impl Editor {
                 }
             },
             color: self.field("Color", Field::Color),
-            reset: if light != Light::default() {
+            reset: if light != self.document().first_light() {
                 Button("Reset light", variant = Quiet, on_press = ResetLight)
             },
         }

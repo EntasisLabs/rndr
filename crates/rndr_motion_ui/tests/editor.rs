@@ -1,9 +1,11 @@
 //! The editor, driven as a person would without a window.
 
-use rndr_core::{send, take_file_dialog, FileChosen, FileDialogKind};
+use rndr_core::{send, take_file_dialog, Color, FileChosen, FileDialogKind};
 use rndr_kit::Harness;
 use rndr_motion::glam::{self, Vec3};
-use rndr_motion::{CameraPart, Ease, Face, Gizmo, Object, Placed, Property, Shape, Tool, View};
+use rndr_motion::{
+    CameraPart, Ease, Face, Gizmo, Object, Placed, Property, Shape, Sky, SkyKind, Tool, View,
+};
 use rndr_motion_ui::Editor;
 
 #[path = "../../rndr_motion/tests/person/mod.rs"]
@@ -1069,4 +1071,60 @@ fn a_sound_is_moved_trimmed_and_made_quieter() {
     ui.drag("timeline", &[at_point(110.0, 4.0)]).unwrap();
     ui.press("transport/volume/remove").unwrap();
     ui.run("expect transport/sound Add sound").unwrap();
+}
+
+#[test]
+fn a_sky_is_picked_and_changed_and_the_light_goes_with_it() {
+    let mut ui = editor();
+    let first = ui.screen().document().clone();
+    ui.press("middle/scene/light").unwrap();
+    ui.run("gone middle/inspector/air").unwrap();
+    ui.press("middle/inspector/sky/rows/0/kind/Sunset").unwrap();
+    let document = ui.screen().document();
+    assert_eq!(document.sky(), Some(Sky::new(SkyKind::Sunset)));
+    assert_eq!(document.light(), SkyKind::Sunset.light());
+    ui.run("gone middle/inspector/light/reset").unwrap();
+    fill(
+        &mut ui,
+        "middle/inspector/air/color/Horizon color/value",
+        "#ff0000",
+    );
+    fill(&mut ui, "middle/inspector/air/fog/head/value", "60");
+    let sky = ui.screen().document().sky().unwrap();
+    assert_eq!((sky.horizon, sky.fog), (Color::rgb(1.0, 0.0, 0.0), 0.6));
+    fill(&mut ui, "middle/inspector/air/fog/head/value", "160");
+    ui.run("expect toolbar/message/status 0 to 100").unwrap();
+    for _ in 0..3 {
+        ui.key("ctrl+z").unwrap();
+    }
+    assert_eq!(ui.screen().document(), &first);
+}
+
+#[test]
+fn an_object_gets_a_look_and_loses_it_again() {
+    let mut ui = editor();
+    let look = |ui: &mut Ui| object(ui, 0).look;
+    assert_eq!(look(&mut ui), None);
+    ui.run("gone middle/inspector/look/head/reset").unwrap();
+    let amount = |name: &str| format!("middle/inspector/look/number/{name}/set/head/value");
+    fill(&mut ui, &amount("Glow"), "40");
+    fill(&mut ui, &amount("See-through"), "75%");
+    let set = look(&mut ui).unwrap();
+    assert_eq!((set.glow, set.opacity, set.shine), (0.4, 0.25, 0.0));
+    fill(&mut ui, &amount("Shine"), "-5");
+    ui.run("expect toolbar/message/status 0 to 100").unwrap();
+    assert_eq!(look(&mut ui), Some(set));
+    ui.key("escape").unwrap();
+    ui.press("middle/inspector/look/head/reset").unwrap();
+    assert_eq!(look(&mut ui), None);
+
+    // A drag of the slider is one step.
+    ui.drag(
+        "middle/inspector/look/number/Glow/set/slider",
+        &[[10.0, 16.0], [60.0, 16.0], [120.0, 16.0]],
+    )
+    .unwrap();
+    assert!(look(&mut ui).unwrap().glow > 0.1);
+    ui.key("ctrl+z").unwrap();
+    assert_eq!(look(&mut ui), None);
 }
