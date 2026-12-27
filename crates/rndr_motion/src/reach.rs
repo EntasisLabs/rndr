@@ -13,15 +13,48 @@ pub fn swing(joint: Vec3, from: Vec3, to: Vec3) -> Quat {
     if from.length() < TINY || to.length() < TINY {
         return Quat::IDENTITY;
     }
-    Quat::from_rotation_arc(from.normalize(), to.normalize())
+    arc(from.normalize(), to.normalize())
+}
+
+/// The least turn from one direction to another. `Quat::from_rotation_arc`
+/// leaves out turns of less than 0.04 degrees, and a planted foot would shake.
+fn arc(from: Vec3, to: Vec3) -> Quat {
+    let along = from.dot(to);
+    if along < -0.9999 {
+        return Quat::from_rotation_arc(from, to);
+    }
+    let around = from.cross(to);
+    Quat::from_xyzw(around.x, around.y, around.z, 1.0 + along).normalize()
+}
+
+/// What is left of `way` without the part along `along`.
+fn aside(way: Vec3, along: Vec3) -> Option<Vec3> {
+    let out = way - along * way.dot(along);
+    (out.length() > TINY * way.length()).then(|| out.normalize())
+}
+
+fn along([start, middle, end]: [Vec3; 3]) -> Vec3 {
+    let first = || (middle - start).try_normalize();
+    (end - start)
+        .try_normalize()
+        .or_else(first)
+        .unwrap_or(Vec3::Y)
+}
+
+/// The way a limb bends. One that is straight bends towards `forward`.
+pub fn way(limb: [Vec3; 3], forward: Vec3) -> Vec3 {
+    let upper = limb[1] - limb[0];
+    let bent = aside(upper, along(limb));
+    bent.filter(|out| upper.dot(*out) > upper.length() * 1e-3)
+        .unwrap_or(forward)
 }
 
 /// How to turn the two parts of a limb so that its end gets to `to`, or as near
 /// as it can.
 ///
-/// `limb` is where it starts, bends and ends. It goes on bending the way it
-/// does. One that is straight bends towards `forward`.
-pub fn bend(limb: [Vec3; 3], to: Vec3, forward: Vec3) -> [Quat; 2] {
+/// `limb` is where it starts, bends and ends. `out` is where the bend goes, as
+/// seen before the whole limb is turned to point at `to`.
+pub fn bend(limb: [Vec3; 3], to: Vec3, out: Vec3) -> [Quat; 2] {
     let [start, middle, end] = limb;
     let (upper, lower) = (middle - start, end - middle);
     let (long, short) = (upper.length(), lower.length());
@@ -29,17 +62,18 @@ pub fn bend(limb: [Vec3; 3], to: Vec3, forward: Vec3) -> [Quat; 2] {
         return [swing(start, end, to); 2];
     }
     // `along` goes from the start to the end, and `out` to the bend.
-    let along = (end - start).try_normalize().unwrap_or(upper / long);
-    let aside = |way: Vec3| {
-        let out = way - along * way.dot(along);
-        (out.length() > TINY * way.length()).then(|| out.normalize())
-    };
-    let bent = aside(upper).filter(|out| upper.dot(*out) > long * 1e-3);
-    let out = bent
-        .or_else(|| aside(forward))
-        .unwrap_or_else(|| along.any_orthonormal_vector());
+    let along = along(limb);
+    let was = way(limb, out);
+    let out = aside(out, along).unwrap_or_else(|| along.any_orthonormal_vector());
 
-    // First bend it until the end is as far away as `to` is.
+    // First roll it until it bends that way.
+    let roll = aside(was, along).map_or(Quat::IDENTITY, |was| {
+        let angle = was.cross(out).dot(along).atan2(was.dot(out));
+        Quat::from_axis_angle(along, angle)
+    });
+    let (upper, lower) = (roll * upper, roll * lower);
+
+    // Then bend it until the end is as far away as `to` is.
     let nearest = (long - short).abs().max((long + short) * 0.02);
     let far = start.distance(to).min((long + short) * FARTHEST);
     let far = far.max(nearest);
@@ -51,9 +85,9 @@ pub fn bend(limb: [Vec3; 3], to: Vec3, forward: Vec3) -> [Quat; 2] {
     };
     let first = turn(upper, Vec2::new(ahead, aside));
     let second = turn(lower, Vec2::new(far - ahead, -aside));
-    // Then point the whole of it.
+    // Last, point the whole of it.
     let whole = swing(start, start + along, to);
-    [whole * first, whole * second]
+    [whole * first * roll, whole * second * roll]
 }
 
 #[cfg(test)]
@@ -62,7 +96,7 @@ mod tests {
 
     /// Where the limb is after it reached.
     fn reached(limb: [Vec3; 3], to: Vec3) -> [Vec3; 3] {
-        let [first, second] = bend(limb, to, Vec3::Z);
+        let [first, second] = bend(limb, to, way(limb, Vec3::Z));
         let middle = limb[0] + first * (limb[1] - limb[0]);
         [limb[0], middle, middle + second * (limb[2] - limb[1])]
     }

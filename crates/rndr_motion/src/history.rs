@@ -656,6 +656,227 @@ mod tests {
         assert_eq!([body, upper, lower, hand].map(keys), [1, 2, 2, 1]);
     }
 
+    /// A body with one leg, whose foot is planted on the floor.
+    fn leg() -> (Project, [ObjectId; 4]) {
+        let part = |name: &str, at: [f32; 3], x: f32| {
+            let mut part = Object::cube(name, Color::WHITE).at(at.into());
+            part.joint = Vec3::Y * 0.5;
+            part.rotation = crate::Track::new(Vec3::X * x);
+            part
+        };
+        let mut body = part("Body", [0.0, 2.0, 0.0], 0.0);
+        body.joint = Vec3::ZERO;
+        let foot = part("Foot", [0.0, -1.0, 0.0], -10.0).to_plant();
+        let parts = vec![
+            (body, None),
+            (part("Thigh", [0.3, 0.0, 0.0], -10.0), Some(0)),
+            (part("Shin", [0.0, -1.0, 0.0], 20.0), Some(1)),
+            (foot, Some(2)),
+        ];
+        let mut project = Project::default();
+        project.add_group(parts).unwrap();
+        (project, [1, 2, 3, 4].map(ObjectId))
+    }
+
+    fn place(id: ObjectId, property: Property, frame: u32, value: Vec3) -> Edit {
+        Edit::Set {
+            id,
+            property,
+            frame,
+            value,
+        }
+    }
+
+    #[test]
+    fn a_planted_foot_stays_on_every_frame() {
+        let (mut project, [body, thigh, shin, foot]) = leg();
+        let at = |p: &Project, id, frame| p.document().placed(id, frame).unwrap();
+        let start = at(&project, foot, 0.0);
+        assert!((start.joint.y - 0.03).abs() < 0.01, "{}", start.joint);
+        assert!(start.cube.rotation.w.abs() > 0.99999, "level");
+
+        // Down on frame 20, with keys on the body alone.
+        project
+            .edit(Edit::AddKey(body, Property::Position, 0))
+            .unwrap();
+        let from = Vec3::Y * 2.0;
+        let crouch = Edit::Reach {
+            id: body,
+            from,
+            to: Vec3::new(0.2, 1.1, 0.1),
+            frame: 20,
+        };
+        project.edit(crouch).unwrap();
+        for step in 0..=40 {
+            let frame = step as f32 / 2.0;
+            let [thigh, shin, now] = [thigh, shin, foot].map(|id| at(&project, id, frame));
+            assert!(now.joint.distance(start.joint) < 1e-4, "{frame}");
+            assert!((thigh.joint.distance(shin.joint) - 1.0).abs() < 1e-4);
+            assert!((shin.joint.distance(now.joint) - 1.0).abs() < 1e-3);
+            assert!(shin.joint.z > thigh.joint.z.max(now.joint.z), "the knee");
+        }
+
+        // Too far away, it comes along and nothing comes apart.
+        let leap = Edit::Reach {
+            id: body,
+            from: Vec3::ZERO,
+            to: Vec3::Y * 5.0,
+            frame: 20,
+        };
+        project.edit(leap).unwrap();
+        let far = at(&project, thigh, 20.0).joint - at(&project, foot, 20.0).joint;
+        assert!((far.length() - 1.998).abs() < 1e-3, "{far}");
+
+        let text = project.document().to_json();
+        assert_eq!(&Document::from_json(&text).unwrap(), project.document());
+        let bad = text.replace("\"parent\": 3", "\"parent\": 1");
+        assert_ne!(bad, text);
+        assert!(Document::from_json(&bad).unwrap_err().contains("Foot"));
+    }
+
+    #[test]
+    fn moving_or_turning_a_whole_figure_takes_its_feet() {
+        let (mut project, [body, .., foot]) = leg();
+        // Its place on the body, which is the same if it all goes together.
+        let on_body = |p: &Project, frame| {
+            let [body, foot] = [body, foot].map(|id| p.document().placed(id, frame).unwrap());
+            body.cube.rotation.inverse() * (foot.joint - body.joint)
+        };
+        let was = on_body(&project, 0.0);
+        let same = |p: &Project, frame| assert!(on_body(p, frame).distance(was) < 1e-3, "{frame}");
+        let there = Vec3::new(4.0, 2.0, -3.0);
+        project
+            .edit(place(body, Property::Position, 0, there))
+            .unwrap();
+        same(&project, 0.0);
+        project
+            .edit(place(body, Property::Rotation, 0, Vec3::Y * 90.0))
+            .unwrap();
+        same(&project, 0.0);
+        same(&project, 77.0);
+        // With keys, the other ones stay as they are.
+        project
+            .edit(Edit::AddKey(body, Property::Position, 0))
+            .unwrap();
+        let planted = |p: &Project| p.document().placed(foot, 0.0).unwrap().joint;
+        let first = planted(&project);
+        project
+            .edit(place(body, Property::Position, 30, there * 2.0))
+            .unwrap();
+        same(&project, 0.0);
+        same(&project, 30.0);
+        assert!(planted(&project).distance(first) < 1e-5);
+    }
+
+    #[test]
+    fn planting_and_letting_go_leave_things_where_they_are() {
+        let (mut project, ids) = leg();
+        let [body, thigh, shin, foot] = ids;
+        project.edit(Edit::AddKeys(body, 0)).unwrap();
+        for (frame, to) in [(10, Vec3::new(0.3, 1.2, 0.0)), (20, Vec3::Y * 1.6)] {
+            let place = project.document().placed(body, frame as f32).unwrap();
+            let from = place.joint;
+            let id = body;
+            project
+                .edit(Edit::Reach {
+                    id,
+                    from,
+                    to,
+                    frame,
+                })
+                .unwrap();
+        }
+        let places = |p: &Project| {
+            let at = |frame| ids.map(|id| p.document().placed(id, frame).unwrap());
+            [0.0, 10.0, 20.0].map(at)
+        };
+        let before = places(&project);
+        let same = |p: &Project| {
+            let now = places(p);
+            for (now, was) in now.iter().flatten().zip(before.iter().flatten()) {
+                let far = now.joint.distance(was.joint);
+                let turn = now.cube.rotation.dot(was.cube.rotation).abs();
+                assert!(far < 2e-3 && turn > 0.9999, "{far} {turn}");
+            }
+        };
+        let plant = |planted| Edit::Plant {
+            id: foot,
+            planted,
+            frame: 10,
+        };
+        project.edit(plant(false)).unwrap();
+        same(&project);
+        assert!(!project.document().object(foot).unwrap().is_planted());
+        project.edit(plant(true)).unwrap();
+        same(&project);
+        for id in [thigh, body] {
+            let plant = Edit::Plant {
+                id,
+                planted: true,
+                frame: 0,
+            };
+            assert_eq!(project.edit(plant), Err(EditError::Limb));
+        }
+        // Moving a joint, and taking the limb apart.
+        let still = |p: &Project| {
+            for (id, was) in ids.iter().zip(&before[1]) {
+                let now = p.document().placed(*id, 10.0).unwrap();
+                let far = now.cube.position.distance(was.cube.position);
+                assert!(far < 2e-3, "{id:?} {far}");
+            }
+        };
+        for id in [foot, shin, thigh] {
+            let joint = Vec3::new(0.1, 0.4, 0.2);
+            project
+                .edit(Edit::SetJoint {
+                    id,
+                    joint,
+                    frame: 10,
+                })
+                .unwrap();
+            still(&project);
+        }
+        let apart = Edit::Attach {
+            id: shin,
+            to: None,
+            frame: 10,
+        };
+        project.edit(apart).unwrap();
+        still(&project);
+        assert!(!project.document().object(foot).unwrap().is_planted());
+    }
+
+    #[test]
+    fn a_planted_limb_can_be_pulled() {
+        let (mut project, [_, thigh, shin, foot]) = leg();
+        let at = |p: &Project, id| p.document().placed(id, 0.0).unwrap().joint;
+        let reach = |id, from, to| Edit::Reach {
+            id,
+            from,
+            to,
+            frame: 0,
+        };
+        let from = at(&project, foot);
+        let to = from + Vec3::new(0.2, 0.6, 0.5);
+        project.edit(reach(foot, from, to)).unwrap();
+        assert!(at(&project, foot).distance(to) < 1e-3);
+        // Out of reach it stops, and it comes back as soon as the pointer does.
+        project.edit(reach(foot, to, to - Vec3::Y * 9.0)).unwrap();
+        let stopped = at(&project, foot);
+        let kept = project.document().object(foot).unwrap().position.at(0.0);
+        assert!(stopped.distance(kept) < 1e-3);
+        project.edit(reach(foot, stopped, to)).unwrap();
+
+        // The knee goes to the side it is pulled to.
+        let knee = at(&project, shin);
+        project
+            .edit(reach(shin, knee, knee + Vec3::X * 6.0))
+            .unwrap();
+        assert!(at(&project, foot).distance(to) < 1e-3);
+        let middle = (at(&project, thigh) + to) / 2.0;
+        assert!((at(&project, shin) - middle).x > 0.4);
+    }
+
     #[test]
     fn keys_and_delete_reach_what_is_attached() {
         let (mut project, [arm, hand]) = arm();

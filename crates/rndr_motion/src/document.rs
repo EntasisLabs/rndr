@@ -1,6 +1,6 @@
 //! What a project holds, and every way to change it.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use glam::{EulerRot, Quat, Vec2, Vec3};
@@ -83,13 +83,17 @@ pub struct Object {
     /// What it is attached to, and moves and turns with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     parent: Option<ObjectId>,
+    /// Where its joint goes on what it is attached to, when it is planted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    planted: Option<Vec3>,
     /// The point it turns and grows about, from its centre along its own axes,
     /// as a share of its size. The top is 0.5 along Y. A new object's is its
     /// centre.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub joint: Vec3,
     /// Where its joint is. When it is attached, that is from the joint of what
-    /// it is attached to, along that object's axes.
+    /// it is attached to, along that object's axes. When it is planted, that is
+    /// in the scene, as is its rotation.
     pub position: Track,
     /// Degrees about X, then Y, then Z. A whole turn is 360, not 0. When it is
     /// attached, this is on top of the turn of what it is attached to.
@@ -120,6 +124,7 @@ impl Object {
             shape,
             color,
             parent: None,
+            planted: None,
             joint: Vec3::ZERO,
             position: Track::new(Vec3::Y * height),
             rotation: Track::new(Vec3::ZERO),
@@ -172,6 +177,21 @@ impl Object {
         self.id
     }
 
+    /// The same object, to be planted once [`Edit::AddGroup`] has attached it.
+    /// Its position and rotation are still from there.
+    pub fn to_plant(self) -> Self {
+        Self {
+            planted: Some(Vec3::ZERO),
+            ..self
+        }
+    }
+
+    /// Whether it stays where it is in the scene, and its limb bends to reach
+    /// it. See [`Edit::Plant`].
+    pub fn is_planted(&self) -> bool {
+        self.planted.is_some()
+    }
+
     /// What it is attached to.
     pub fn parent(&self) -> Option<ObjectId> {
         self.parent
@@ -194,10 +214,13 @@ impl Object {
         }
     }
 
-    /// Where it is at `frame`, when its numbers count from `base`.
-    fn placed(&self, frame: f32, base: Base) -> Placed {
-        let joint = base.at + base.turn * self.position.at(frame);
-        let rotation = base.turn * quat(self.rotation.at(frame));
+    /// Its shape at `frame`, when its joint is at `place`, and its numbers count
+    /// along `base`.
+    fn placed(&self, frame: f32, place: Place, base: Quat) -> Placed {
+        let Place {
+            at: joint,
+            turn: rotation,
+        } = place;
         let scale = self.scale.at(frame);
         let cube = Cube {
             shape: self.shape,
@@ -211,11 +234,7 @@ impl Object {
                 .map(|(face, drawing)| (*face, drawing.canvas()))
                 .collect(),
         };
-        Placed {
-            cube,
-            joint,
-            base: base.turn,
-        }
+        Placed { cube, joint, base }
     }
 
     /// Whether it is off to a side of the line from the joint before to its
@@ -233,6 +252,7 @@ impl Object {
             }
         }
         check_place(self.joint)?;
+        check_place(self.planted.unwrap_or_default())?;
         check_name(&self.name)?;
         check_color(self.color)?;
         let mut inks = self.drawings.values().flat_map(Drawing::inks);
@@ -252,12 +272,30 @@ pub struct Placed {
     pub base: Quat,
 }
 
-/// What an object's numbers count from.
+/// Where a joint is in the scene, and how what turns about it is turned.
 #[derive(Clone, Copy)]
-struct Base {
+struct Place {
     at: Vec3,
     turn: Quat,
 }
+
+impl Place {
+    /// What the numbers of something attached to nothing count from.
+    const SCENE: Self = Self {
+        at: Vec3::ZERO,
+        turn: Quat::IDENTITY,
+    };
+
+    /// Something on it, with numbers that count from here.
+    fn on(self, at: Vec3, turn: Quat) -> Self {
+        Self {
+            at: self.at + self.turn * at,
+            turn: (self.turn * turn).normalize(),
+        }
+    }
+}
+
+type Places = HashMap<ObjectId, Place>;
 
 fn is_zero(joint: &Vec3) -> bool {
     *joint == Vec3::ZERO
@@ -550,7 +588,8 @@ pub enum Edit {
     /// Change its colour.
     Recolor(ObjectId, Color),
     /// Change a property. If it has keys, this changes or makes the one on
-    /// `frame`.
+    /// `frame`. Moving or turning something that is attached to nothing takes
+    /// along what is planted on it.
     Set {
         /// The object.
         id: ObjectId,
@@ -568,7 +607,9 @@ pub enum Edit {
     /// turns with it, and what sticks out from it, like a foot, goes on facing
     /// the way it does. Nearer the body, the part itself bends too. The body ends a limb: it is
     /// attached to nothing, or more than one limb is attached to it. Pulling on
-    /// what is attached to nothing moves it.
+    /// what is attached to nothing moves it, and what is planted stays.
+    ///
+    /// Pulling on a limb that something planted is on turns its bend that way.
     Reach {
         /// The part.
         id: ObjectId,
@@ -577,6 +618,20 @@ pub enum Edit {
         /// Where that place goes, or as near as the limb gets.
         to: Vec3,
         /// The frame it is being changed on.
+        frame: u32,
+    },
+    /// Plant the end of a limb, or let go of it. What is planted stays where it
+    /// is in the scene, and the two parts before it bend on every frame to
+    /// reach it. When it is too far away it comes along.
+    ///
+    /// Either way, everything stays where it is on `frame`, and on every frame
+    /// where the limb or what it is on has a key.
+    Plant {
+        /// The end of the limb.
+        id: ObjectId,
+        /// Whether to plant it.
+        planted: bool,
+        /// The frame to stay put on.
         frame: u32,
     },
     /// Put a key on `frame` with the value the property has there.
@@ -642,6 +697,9 @@ pub enum EditError {
     NoObject,
     /// An object would be attached to itself, or to something attached to it.
     Loop,
+    /// It isn't at the end of a limb of two parts, or something else on that
+    /// limb is planted.
+    Limb,
     /// There is no camera.
     NoCamera,
     /// There is no key on that frame.
@@ -673,6 +731,7 @@ impl std::fmt::Display for EditError {
         f.write_str(match self {
             Self::NoObject => "That object is gone",
             Self::Loop => "It can't be attached to itself or to its own parts",
+            Self::Limb => "Only the end of a limb with two parts can be planted",
             Self::NoCamera => "There is no camera",
             Self::NoKey => "There is no key on that frame",
             Self::Frame => "That frame is after the end",
@@ -730,11 +789,87 @@ impl Document {
 
     /// Where the object called `id` is at `frame`.
     pub fn placed(&self, id: ObjectId, frame: f32) -> Option<Placed> {
-        Some(self.place(self.object(id)?, frame))
+        Some(self.place(self.object(id)?, frame, &self.places(frame)))
     }
 
-    fn place(&self, object: &Object, frame: f32) -> Placed {
-        object.placed(frame, self.base(object.parent, frame))
+    fn place(&self, object: &Object, frame: f32, places: &Places) -> Placed {
+        object.placed(frame, places[&object.id], base(object, places).turn)
+    }
+
+    /// Where every joint is.
+    fn places(&self, frame: f32) -> Places {
+        let mut places = Places::new();
+        // What is planted, by the first part of its limb.
+        let planted: HashMap<ObjectId, [&Object; 2]> = self
+            .objects
+            .iter()
+            .filter(|o| o.is_planted())
+            .filter_map(|end| {
+                let [lower, upper] = self.limb_of(end)?;
+                Some((upper.id, [lower, end]))
+            })
+            .collect();
+        // The turns of second parts, which the first ones settle.
+        let mut turns: HashMap<ObjectId, Quat> = HashMap::new();
+        for (object, _) in self.tree() {
+            let on = object.parent.map_or(Place::SCENE, |p| places[&p]);
+            let position = object.position.at(frame);
+            let turn = quat(object.rotation.at(frame));
+            let mut place = if let Some(at) = object.planted {
+                let end = on.on(at, Quat::IDENTITY).at;
+                let far = end.distance(position) > 1e-3;
+                Place {
+                    at: if far { end } else { position },
+                    turn,
+                }
+            } else {
+                on.on(position, turn)
+            };
+            if let Some(turn) = turns.get(&object.id) {
+                place.turn = *turn;
+            }
+            if let Some([lower, end]) = planted.get(&object.id) {
+                let turn = quat(lower.rotation.at(frame));
+                let second = place.on(lower.position.at(frame), turn);
+                let tip = second.on(end.planted.unwrap_or_default(), Quat::IDENTITY);
+                let limb = [place.at, second.at, tip.at];
+                let way = reach::way(limb, second.turn * Vec3::Z);
+                let [a, b] = reach::bend(limb, end.position.at(frame), way);
+                place.turn = (a * place.turn).normalize();
+                turns.insert(lower.id, (b * second.turn).normalize());
+            }
+            places.insert(object.id, place);
+        }
+        places
+    }
+
+    /// The two parts before `end`, the nearer first.
+    fn limb_of(&self, end: &Object) -> Option<[&Object; 2]> {
+        let lower = self.object(end.parent?)?;
+        Some([lower, self.object(lower.parent?)?])
+    }
+
+    /// What is planted at the end of the limb that `id` is a part of.
+    pub fn held_by(&self, id: ObjectId) -> Option<&Object> {
+        let mut planted = self.objects.iter().filter(|o| o.is_planted());
+        planted.find(|end| {
+            let limb = self.limb_of(end);
+            limb.is_some_and(|limb| limb.iter().any(|part| part.id == id))
+        })
+    }
+
+    /// Whether [`Edit::Plant`] can plant it, or it already is.
+    pub fn can_plant(&self, id: ObjectId) -> bool {
+        let Some(object) = self.object(id) else {
+            return false;
+        };
+        let Some(limb) = self.limb_of(object) else {
+            return false;
+        };
+        let free = |part: &&Object| {
+            self.is_limb(part) && !part.is_planted() && self.held_by(part.id).is_none()
+        };
+        object.is_planted() || self.held_by(id).is_none() && limb.iter().all(free)
     }
 
     /// Every object with how many it is attached through. Each comes after
@@ -761,21 +896,6 @@ impl Document {
         std::iter::successors(find(from), move |object| find(object.parent))
     }
 
-    /// What the numbers of something attached to `parent` count from.
-    fn base(&self, parent: Option<ObjectId>, frame: f32) -> Base {
-        let mut base = Base {
-            at: Vec3::ZERO,
-            turn: Quat::IDENTITY,
-        };
-        for object in self.chain(parent) {
-            let turn = quat(object.rotation.at(frame));
-            base.at = object.position.at(frame) + turn * base.at;
-            base.turn = turn * base.turn;
-        }
-        base.turn = base.turn.normalize();
-        base
-    }
-
     /// `id` and everything attached to it.
     fn group(&self, id: ObjectId) -> HashSet<ObjectId> {
         let all = self.objects.iter().map(|o| o.id);
@@ -789,11 +909,11 @@ impl Document {
         Scene3d {
             camera,
             light: self.light,
-            cubes: self
-                .objects
-                .iter()
-                .map(|o| self.place(o, frame).cube)
-                .collect(),
+            cubes: {
+                let places = self.places(frame);
+                let placed = |o| self.place(o, frame, &places).cube;
+                self.objects.iter().map(placed).collect()
+            },
             floor: Floor::Grid,
         }
     }
@@ -843,6 +963,16 @@ impl Document {
                 return Err(format!("{}: {}", object.name, EditError::Loop));
             }
         }
+        for object in document.objects.iter().filter(|o| o.is_planted()) {
+            // Without this one, it could be planted.
+            let mut before = document.clone();
+            before.objects.iter_mut().for_each(|o| {
+                o.planted = o.planted.filter(|_| o.id != object.id);
+            });
+            if !before.can_plant(object.id) {
+                return Err(format!("{}: {}", object.name, EditError::Limb));
+            }
+        }
         document.objects.iter_mut().for_each(Object::record);
         Ok(document)
     }
@@ -867,9 +997,16 @@ impl Document {
                     }
                 }
                 let mut ids = Vec::new();
+                let mut plant = Vec::new();
                 for (object, parent) in parts {
                     let parent = parent.map(|p| ids[p]);
-                    ids.push(self.push(object, parent));
+                    let planted = object.is_planted();
+                    let id = self.push(object, parent);
+                    ids.push(id);
+                    plant.extend(planted.then_some(id));
+                }
+                for id in plant {
+                    self.plant(id, 0)?;
                 }
             }
             Edit::Remove(id) => {
@@ -901,11 +1038,20 @@ impl Document {
                 frame,
                 value,
             } => {
-                let track = self.find_track(id, property, frame)?;
+                self.find_track(id, property, frame)?;
                 if !property.allows(value) {
                     return Err(EditError::Value(property));
                 }
-                track.set(frame, value);
+                self.set(id, property, frame, value)?;
+            }
+            Edit::Plant { id, planted, frame } => {
+                self.check_frame(frame)?;
+                let was = self.find(id)?.is_planted();
+                match (was, planted) {
+                    (false, true) => self.plant(id, frame)?,
+                    (true, false) => self.let_go(id, frame)?,
+                    _ => {}
+                }
             }
             Edit::AddKey(id, property, frame) => {
                 let track = self.find_track(id, property, frame)?;
@@ -1032,6 +1178,7 @@ impl Document {
         let mut object = Object {
             id,
             parent,
+            planted: None,
             ..object
         };
         object.record();
@@ -1051,8 +1198,15 @@ impl Document {
         if self.chain(to).any(|o| o.id == id) {
             return Err(EditError::Loop);
         }
-        let old = self.base(from, frame as f32);
-        let new = self.base(to, frame as f32);
+        // A limb that is taken apart can't hold on.
+        let end = self.held_by(id).map(Object::id);
+        let end = end.or_else(|| self.object(id).filter(|o| o.is_planted()).map(Object::id));
+        if let Some(end) = end {
+            self.let_go(end, frame)?;
+        }
+        let places = self.places(frame as f32);
+        let place = |id: Option<ObjectId>| id.map_or(Place::SCENE, |id| places[&id]);
+        let (old, new) = (place(from), place(to));
         let back = new.turn.inverse();
         let turn = back * old.turn;
         let shift = back * (old.at - new.at);
@@ -1072,17 +1226,180 @@ impl Document {
     fn set_joint(&mut self, id: ObjectId, joint: Vec3, frame: u32) -> Result<(), EditError> {
         self.check_frame(frame)?;
         check_place(joint)?;
+        self.find(id)?;
+        // A limb that has to bend to where it is could bend differently.
+        if let Some(end) = self.held_by(id).map(Object::id) {
+            self.settle(end, frame)?;
+        }
+        let at = frame as f32;
+        let places = self.places(at);
         let object = self.find(id)?;
-        let frame = frame as f32;
+        let on = object.parent.map_or(Quat::IDENTITY, |p| places[&p].turn);
+        let turned = on.inverse() * places[&id].turn;
+        let frame = at;
         // How far the joint goes, along the object's own axes.
         let moved = object.scale.at(frame) * (joint - object.joint);
         let shift = quat(object.rotation.at(frame)) * moved;
         object.joint = joint;
         object.position.map(|at| at + shift);
+        object.planted = object.planted.map(|at| at + turned * moved);
         object.check()?;
         for part in self.objects.iter_mut().filter(|o| o.parent == Some(id)) {
-            part.position.map(|at| at - moved);
+            match &mut part.planted {
+                Some(at) => *at -= moved,
+                None => part.position.map(|at| at - moved),
+            }
             part.check()?;
+        }
+        Ok(())
+    }
+
+    /// Change one value, and take along what is planted when a whole figure
+    /// moves or turns.
+    fn set(
+        &mut self,
+        id: ObjectId,
+        property: Property,
+        frame: u32,
+        value: Vec3,
+    ) -> Result<(), EditError> {
+        let object = self.find(id)?;
+        let whole = object.parent.is_none() && property != Property::Scale;
+        let at = frame as f32;
+        let place = |o: &Object| Place::SCENE.on(o.position.at(at), quat(o.rotation.at(at)));
+        let old = place(object);
+        let track = object.track_mut(property);
+        let keys: Vec<u32> = track.keys().iter().map(|key| key.frame).collect();
+        track.set(frame, value);
+        let new = place(object);
+        if !whole {
+            return Ok(());
+        }
+        let group = self.group(id);
+        let turn = new.turn * old.turn.inverse();
+        let moved = |at: Vec3| new.at + turn * (at - old.at);
+        let turned = |degrees: Vec3| degrees_near(turn * quat(degrees), degrees);
+        let planted = self.objects.iter_mut().filter(|o| o.is_planted());
+        for part in planted.filter(|o| group.contains(&o.id)) {
+            let position = (&mut part.position, &moved as &dyn Fn(Vec3) -> Vec3);
+            let rotation = (&mut part.rotation, &turned as &dyn Fn(Vec3) -> Vec3);
+            let turns = property == Property::Rotation;
+            for (track, to) in std::iter::once(position).chain(turns.then_some(rotation)) {
+                if keys.is_empty() {
+                    // The figure is there on every frame.
+                    track.map(to);
+                    continue;
+                }
+                if track.keys().is_empty() {
+                    // It stays where it was on the figure's other keys.
+                    let still = track.at(at);
+                    keys.iter().for_each(|key| track.set_key(*key, still));
+                }
+                track.set(frame, to(track.at(at)));
+            }
+            part.check()?;
+        }
+        Ok(())
+    }
+
+    /// Every frame where the limb of `end`, or what it is on, has a key.
+    fn limb_keys(&self, end: ObjectId) -> BTreeSet<u32> {
+        let tracks = self
+            .chain(Some(end))
+            .flat_map(|o| [&o.position, &o.rotation]);
+        let keys = tracks.flat_map(|track| track.keys());
+        keys.map(|key| key.frame).collect()
+    }
+
+    /// Give `id` the turns that `turn` makes of its places, on each of `frames`,
+    /// or for good when there are none.
+    fn keep_turn(
+        &mut self,
+        id: ObjectId,
+        frames: &BTreeMap<u32, Places>,
+        still: &Places,
+        turn: impl Fn(&Places) -> Quat,
+    ) -> Result<(), EditError> {
+        let track = &mut self.find(id)?.rotation;
+        if frames.is_empty() {
+            let near = track.at(0.0);
+            *track = Track::new(degrees_near(turn(still), near));
+        }
+        let mut near = track.at(0.0);
+        for (frame, places) in frames {
+            // Its own numbers there say how many full turns it made.
+            let own = track.key(*frame).map_or(near, |key| key.value);
+            near = degrees_near(turn(places), own);
+            track.set_key(*frame, near);
+        }
+        Ok(())
+    }
+
+    fn plant(&mut self, id: ObjectId, frame: u32) -> Result<(), EditError> {
+        if !self.can_plant(id) {
+            return Err(EditError::Limb);
+        }
+        let still = self.places(frame as f32);
+        let frames = self.limb_keys(id).into_iter();
+        let frames: BTreeMap<u32, Places> = frames.map(|f| (f, self.places(f as f32))).collect();
+        self.keep_turn(id, &frames, &still, |places| places[&id].turn)?;
+        let object = self.find(id)?;
+        object.planted = Some(object.position.at(frame as f32));
+        object.position = Track::new(still[&id].at);
+        for (frame, places) in &frames {
+            object.position.set_key(*frame, places[&id].at);
+        }
+        object.check()
+    }
+
+    fn let_go(&mut self, id: ObjectId, frame: u32) -> Result<(), EditError> {
+        let still = self.places(frame as f32);
+        let frames = self.limb_keys(id).into_iter();
+        let frames: BTreeMap<u32, Places> = frames.map(|f| (f, self.places(f as f32))).collect();
+        let parts: Vec<_> = self.chain(Some(id)).take(3).collect();
+        let parts: Vec<_> = parts.iter().map(|o| (o.id, o.parent)).collect();
+        for (part, on) in parts {
+            self.keep_turn(part, &frames, &still, |places| {
+                let on = on.map_or(Quat::IDENTITY, |on| places[&on].turn);
+                on.inverse() * places[&part].turn
+            })?;
+        }
+        let object = self.find(id)?;
+        if let Some(at) = object.planted.take() {
+            object.position = Track::new(at);
+        }
+        object.check()
+    }
+
+    /// Make the turns of a planted limb the ones it has on `frame`.
+    fn settle(&mut self, end: ObjectId, frame: u32) -> Result<(), EditError> {
+        let places = self.places(frame as f32);
+        let limb = self.object(end).and_then(|end| self.limb_of(end));
+        let limb = limb.ok_or(EditError::Limb)?;
+        let turns = limb.map(|part| (part.id, places[&part.id].turn));
+        self.set_turns(turns, frame)
+    }
+
+    /// Turn objects to face these ways in the scene. The turns are of one
+    /// moment, so what an object is attached to counts as turned already.
+    fn set_turns(
+        &mut self,
+        turns: impl IntoIterator<Item = (ObjectId, Quat)>,
+        frame: u32,
+    ) -> Result<(), EditError> {
+        let at = frame as f32;
+        let turns: HashMap<ObjectId, Quat> = turns.into_iter().collect();
+        let places = self.places(at);
+        for (id, turn) in &turns {
+            let object = self.find(*id)?;
+            let on = object.parent.map_or(Quat::IDENTITY, |parent| {
+                turns.get(&parent).copied().unwrap_or(places[&parent].turn)
+            });
+            let near = object.rotation.at(at);
+            object
+                .rotation
+                .set(frame, degrees_near(on.inverse() * *turn, near));
+            object.check()?;
         }
         Ok(())
     }
@@ -1100,11 +1417,37 @@ impl Document {
         check_place(to)?;
         self.find(id)?;
         let up = self.chain(Some(id)).skip(1).take(2);
-        let limb: Vec<ObjectId> = up.take_while(|o| self.is_limb(o)).map(|o| o.id).collect();
+        // What is planted, or holds on to it, doesn't turn with what it carries.
+        let free = |o: &&Object| !o.is_planted() && self.held_by(o.id).is_none();
+        let limb: Vec<ObjectId> = up
+            .take_while(|o| self.is_limb(o) && free(o))
+            .map(|o| o.id)
+            .collect();
         let at = frame as f32;
         let place = |id| self.placed(id, at).ok_or(EditError::NoObject);
         let part = place(id)?;
-        // Every turn is worked out before any is made, as each moves the rest.
+        if self.object(id).is_some_and(Object::is_planted) {
+            let goes = part.joint + to - from;
+            check_place(goes)?;
+            self.find(id)?.position.set(frame, goes);
+            // No further than the limb gets, or it would seem stuck on the way
+            // back.
+            let gets = self.placed(id, at).map_or(goes, |p| p.joint);
+            self.find(id)?.position.set(frame, gets);
+            return Ok(());
+        }
+        if let Some(end) = self.held_by(id) {
+            let [lower, upper] = self.limb_of(end).ok_or(EditError::Limb)?;
+            let [first, second, end] = [upper.id, lower.id, end.id].map(place);
+            let (first, second, end) = (first?, second?, end?.joint);
+            let limb = [first.joint, second.joint, end];
+            let [a, b] = reach::bend(limb, end, to - first.joint);
+            let turns = [
+                (upper.id, a * first.cube.rotation),
+                (lower.id, b * second.cube.rotation),
+            ];
+            return self.set_turns(turns, frame);
+        }
         let turns = match limb[..] {
             [lower, upper] => {
                 let [first, second] = [place(upper)?, place(lower)?];
@@ -1116,7 +1459,7 @@ impl Document {
                 };
                 let forward = second.cube.rotation * Vec3::Z;
                 let joints = [first.joint, second.joint, end];
-                let [a, b] = reach::bend(joints, to, forward);
+                let [a, b] = reach::bend(joints, to, reach::way(joints, forward));
                 let mut turns = vec![
                     (upper, a * first.cube.rotation),
                     (lower, b * second.cube.rotation),
@@ -1127,7 +1470,8 @@ impl Document {
             [upper] => {
                 let first = place(upper)?;
                 let joints = [first.joint, part.joint, from];
-                let [a, b] = reach::bend(joints, to, part.cube.rotation * Vec3::Z);
+                let way = reach::way(joints, part.cube.rotation * Vec3::Z);
+                let [a, b] = reach::bend(joints, to, way);
                 vec![
                     (upper, a * first.cube.rotation),
                     (id, b * part.cube.rotation),
@@ -1142,14 +1486,7 @@ impl Document {
             }
             _ => vec![(id, reach::swing(part.joint, from, to) * part.cube.rotation)],
         };
-        for (id, turn) in turns {
-            let parent = self.object(id).and_then(Object::parent);
-            let turn = self.base(parent, at).turn.inverse() * turn;
-            let track = self.find_track(id, Property::Rotation, frame)?;
-            let degrees = degrees_near(turn, track.at(at));
-            track.set(frame, degrees);
-        }
-        self.objects.iter().try_for_each(Object::check)
+        self.set_turns(turns, frame)
     }
 
     fn set_fps(&mut self, fps: u32) -> Result<(), EditError> {
@@ -1211,6 +1548,12 @@ impl Document {
         }
         Ok(object.track_mut(property))
     }
+}
+
+/// What the numbers of `object` count from.
+fn base(object: &Object, places: &Places) -> Place {
+    let on = object.parent.filter(|_| !object.is_planted());
+    on.map_or(Place::SCENE, |on| places[&on])
 }
 
 /// Whether the camera, or what it looks at, can be at `place`.

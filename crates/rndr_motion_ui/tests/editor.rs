@@ -362,6 +362,60 @@ fn pulling_a_hand_bends_the_arm() {
 }
 
 #[test]
+fn planted_feet_stay_while_the_hips_move() {
+    let mut ui = editor();
+    ui.key("delete").unwrap();
+    ui.press("toolbar/add/figure").unwrap();
+    let find = |ui: &mut Ui, name: &str| {
+        let mut objects = ui.screen().document().objects().iter();
+        objects.position(|o| o.name == name).unwrap()
+    };
+    let parts = ["Figure", "Left shin", "Left foot", "Right foot"];
+    let parts = parts.map(|name| find(&mut ui, name));
+    let places = |ui: &mut Ui| parts.map(|i| placed(ui, i).joint);
+    let before = places(&mut ui);
+    // Between the thighs, on the front of the hips.
+    let from = view(&mut ui)
+        .project(before[0] + Vec3::new(0.0, 0.0, 0.13))
+        .unwrap();
+    ui.key("p").unwrap();
+    drag(&mut ui, from, [0.0, 45.0]);
+    let after = places(&mut ui);
+    assert!(before[0].y - after[0].y > 0.2, "down");
+    assert!(after[1].z - before[1].z > 0.1, "the knee goes forward");
+    for foot in [2, 3] {
+        assert!(before[foot].distance(after[foot]) < 1e-4);
+    }
+    ui.key("ctrl+z").unwrap();
+
+    // The Move tool takes all of it.
+    ui.key("g").unwrap();
+    let gizmo = Gizmo::new(Tool::Move, &placed(&mut ui, parts[0]), view(&mut ui));
+    let tip = *gizmo.lines()[0].last().unwrap();
+    drag(&mut ui, tip, [60.0, 10.0]);
+    let after = places(&mut ui);
+    let moved = after[0] - before[0];
+    assert!(moved.x > 0.1);
+    for (now, was) in after.iter().zip(&before) {
+        assert!((*now - *was).distance(moved) < 1e-4);
+    }
+
+    let list = |part: usize| format!("middle/scene/list/{}/name", part + 2);
+    let plant = "middle/inspector/attached/planted";
+    ui.press(&list(parts[1])).unwrap();
+    ui.run("expect middle/inspector/attached/held Left foot is planted")
+        .unwrap();
+    ui.run(&format!("gone {plant}")).unwrap();
+    ui.press(&list(parts[2])).unwrap();
+    ui.press(&format!("{plant}/change")).unwrap();
+    ui.run(&format!("expect {plant}/name Not planted")).unwrap();
+    let now = places(&mut ui);
+    assert!(now[2].distance(after[2]) < 1e-3, "it stays where it was");
+    ui.press(&format!("{plant}/change")).unwrap();
+    ui.run(&format!("expect {plant}/change Let go")).unwrap();
+}
+
+#[test]
 fn an_object_is_attached_to_the_next_one_picked() {
     let mut ui = editor();
     ui.press("toolbar/add/shape/Cube").unwrap();

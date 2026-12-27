@@ -210,6 +210,7 @@ impl Editor {
         let camera = self.seen();
         let placed = self.placed();
         let tool = match self.mode {
+            Mode::Handles(Tool::Rotate) if self.held_by().is_some() => None,
             Mode::Handles(tool) if !self.attaching => Some(tool),
             _ => None,
         };
@@ -427,6 +428,9 @@ impl Editor {
     #[view]
     fn attached(&self) -> View<Act> {
         let to = self.attached_to();
+        let object = self.object();
+        let planted = object.is_some_and(|o| o.is_planted());
+        let can_plant = object.is_some_and(|o| self.document().can_plant(o.id()));
         Column {
             gap: style::SMALL,
             head: Row {
@@ -445,6 +449,27 @@ impl Editor {
                 attach: if to.is_none() {
                     Button("Attach", variant = Quiet, on_press = Attach)
                 },
+            },
+            planted: if can_plant {
+                Row {
+                    align: Center,
+                    justify: SpaceBetween,
+                    name: Text(
+                        if planted { "Planted" } else { "Not planted" },
+                        role = Label,
+                    ),
+                    change: Button(
+                        if planted { "Let go" } else { "Plant" },
+                        variant = Quiet,
+                        on_press = Act::Plant(!planted),
+                    ),
+                }
+            },
+            held: if let Some(end) = self.held_by() {
+                Text(
+                    "{end} is planted, so this bends to reach it. Pose pulls it to a side.",
+                    role = Caption,
+                )
             },
             note: if self.attaching {
                 Text(

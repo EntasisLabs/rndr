@@ -9,7 +9,8 @@
 //! whose position, rotation and scale can have keyframes, with undo. An object
 //! can be attached to another, so that it moves and turns with it, and has a
 //! joint that it turns about. Enough of them make a figure, and
-//! [`Edit::Reach`] poses it by pulling on a part.
+//! [`Edit::Reach`] poses it by pulling on a part. A foot can be planted, and
+//! then its leg bends to reach it on every frame.
 //! [`Document::scene`] gives the scene at any frame. [`Gizmo`] is the maths of
 //! moving, turning and scaling with a pointer. None of it needs a GPU.
 //!

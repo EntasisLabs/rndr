@@ -24,7 +24,7 @@
 //!
 //! An object can be attached to another, and then it moves and turns with it. It
 //! turns about its joint. **Figure** adds a person made that way, and **Pose**
-//! bends its limbs.
+//! bends its limbs. A planted foot stays where it is while the rest moves.
 //!
 //! Closing the window asks first when there are changes that aren't saved.
 #![deny(missing_docs)]

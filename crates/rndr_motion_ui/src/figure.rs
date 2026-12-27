@@ -74,7 +74,7 @@ pub fn parts(name: String, x: f32, colors: &Colors) -> Parts {
             [0.17, 0.1, 0.32],
             [0.0, 0.4, -0.2],
         );
-        parts.extend([(hand, Some(lower)), (foot, Some(shin))]);
+        parts.extend([(hand, Some(lower)), (foot.to_plant(), Some(shin))]);
         // A slight bend says which way elbows and knees go.
         let bends = [(upper, 4.0), (lower, -8.0), (thigh, -4.0), (shin, 8.0)];
         for (part, degrees) in bends {

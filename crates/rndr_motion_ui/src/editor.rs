@@ -146,6 +146,8 @@ pub enum Act {
     Attach,
     /// Attach the selected object to nothing.
     Detach,
+    /// Plant the selected object, or let go of it.
+    Plant(bool),
     /// Change the point the selected object turns about.
     Joint(Vec3),
     /// Delete the selected key, or else the selected object or camera.
@@ -392,6 +394,12 @@ impl Editor {
         Some(&parent.name)
     }
 
+    /// The name of what is planted at the end of the selected object's limb.
+    pub(crate) fn held_by(&self) -> Option<&str> {
+        let end = self.document().held_by(self.object()?.id())?;
+        Some(&end.name)
+    }
+
     /// What the document's camera films now, while looking through it.
     fn filmed(&self) -> Option<OrbitCamera> {
         let camera = self.document().camera().filter(|_| self.through)?;
@@ -614,6 +622,13 @@ impl Editor {
                 self.attaching = self.object().is_some();
             }
             Act::Detach => self.attach(None),
+            Act::Plant(planted) => {
+                self.pause();
+                let frame = self.on_frame();
+                if let Some(id) = self.object().map(Object::id) {
+                    self.edit(Edit::Plant { id, planted, frame });
+                }
+            }
             Act::Joint(joint) => {
                 self.pause();
                 let frame = self.on_frame();
@@ -1192,6 +1207,10 @@ impl Editor {
             Tool::Rotate => Property::Rotation,
             Tool::Scale => Property::Scale,
         };
+        // Its limb decides how it is turned.
+        if tool == Tool::Rotate && self.held_by().is_some() {
+            return None;
+        }
         Some((property, Gizmo::new(tool, &self.placed()?, view)))
     }
 
