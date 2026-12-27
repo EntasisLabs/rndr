@@ -458,7 +458,7 @@ impl Editor {
             }
             Role::Danger => "Touching it costs one of 3 lives.",
             Role::Goal => "Reach it to win.",
-            Role::Enemy => "Goes after you.",
+            Role::Enemy => "Goes after you when it sees you, and a hit costs one of 3 lives. Punch it twice to beat it.",
             Role::Checkpoint => "After getting hurt, you go on from the last one.",
             Role::Door => {
                 let mut objects = document.objects().iter();

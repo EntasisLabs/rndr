@@ -24,7 +24,7 @@ use crate::{style, theme};
 const CAN_QUIT: bool = !cfg!(target_arch = "wasm32");
 const PAUSED: &str = "Paused";
 /// Shown until the player goes somewhere.
-const HINT: &str = "WASD or arrows to move  ·  Shift to run  ·  Space to jump  ·  Drag to look around  ·  Esc to pause";
+const HINT: &str = "WASD or arrows to move  ·  Shift to run  ·  Space to jump  ·  F or click to punch  ·  Drag to look  ·  Esc to pause";
 
 /// What [`Document::from_json`] leaves out of the file of a game.
 #[derive(Deserialize)]

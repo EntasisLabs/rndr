@@ -4,7 +4,8 @@
 use std::time::Duration;
 
 use rndr_core::{
-    Color, Focus, HeldKeys, Input, KeyCode, LogicalKey, NamedKey, Rect, TextAlign, TextStyle, World,
+    Color, Focus, HeldKeys, Input, KeyCode, KeyEvent, LogicalKey, NamedKey, PointerButton, Rect,
+    TextAlign, TextStyle, World,
 };
 use rndr_kit::{Canvas, IntoView, PointerEvent, PointerKind, View};
 use rndr_motion::glam::Vec2;
@@ -28,7 +29,7 @@ pub(crate) const ORBIT: f32 = 0.008;
 
 /// How to play, for people.
 pub(crate) const KEYS: &str =
-    "WASD or arrows to move  ·  Shift to run  ·  Space to jump  ·  Drag to look around";
+    "WASD or arrows to move  ·  Shift to run  ·  Space to jump  ·  F or click to punch  ·  Drag to look";
 
 /// The most time that passes in one step. A stall shouldn't get anyone through a wall.
 pub(crate) const LONGEST: Duration = Duration::from_millis(100);
@@ -43,11 +44,21 @@ pub(crate) struct Game {
     hud: Hud,
     /// Where the pointer was last, while the view is being turned.
     turning: Option<[f32; 2]>,
+    /// How far it has gone since the left button went down.
+    dragged: Option<f32>,
+    /// A click asked for a punch since the last step.
+    clicked: bool,
 }
 
-/// Whether Space went down since the last step.
+/// How many points a hand moves in a click that isn't meant to turn the view.
+const SLIPS: f32 = 6.0;
+
+/// Whether Space and F went down since the last step.
 #[derive(Default)]
-pub(crate) struct Jump(bool);
+struct Presses {
+    jump: bool,
+    punch: bool,
+}
 
 /// Take in the presses of this frame, before a button gets them.
 pub(crate) fn listen(world: &mut World) {
@@ -55,11 +66,21 @@ pub(crate) fn listen(world: &mut World) {
         LogicalKey::Named(NamedKey::Space),
         LogicalKey::Character(' '),
     ];
-    let jump = world.resource::<Input>().is_some_and(|input| {
-        let mut keys = input.keys.iter();
-        keys.any(|key| space.contains(&key.logical) && !key.repeat && !key.released)
-    });
-    world.insert_local(Jump(jump));
+    let went_down = |is: &dyn Fn(&KeyEvent) -> bool| {
+        world.resource::<Input>().is_some_and(|input| {
+            let mut keys = input.keys.iter();
+            keys.any(|key| is(key) && !key.repeat && !key.released)
+        })
+    };
+    let presses = Presses {
+        jump: went_down(&|key| space.contains(&key.logical)),
+        // With Ctrl it is a shortcut.
+        punch: went_down(&|key| {
+            let held = key.modifiers;
+            key.code == Some(KeyCode::Letter('f')) && !held.ctrl && !held.super_key
+        }),
+    };
+    world.insert_local(presses);
 }
 
 /// What the keys ask for now. Space is for jumping then, and not for a button.
@@ -86,11 +107,12 @@ fn controls(world: &World) -> Controls {
     };
     let right = on('d', KeyCode::ArrowRight) - on('a', KeyCode::ArrowLeft);
     let ahead = on('w', KeyCode::ArrowUp) - on('s', KeyCode::ArrowDown);
+    let presses = world.local::<Presses>();
     Controls {
         go: Vec2::new(right, ahead),
         run: input.shift,
-        jump: world.local::<Jump>().is_some_and(|jump| jump.0),
-        punch: false,
+        jump: presses.is_some_and(|presses| presses.jump),
+        punch: presses.is_some_and(|presses| presses.punch),
     }
 }
 
@@ -226,6 +248,8 @@ impl Game {
             hud: Hud::new(&play),
             play,
             turning: None,
+            dragged: None,
+            clicked: false,
         })
     }
 
@@ -240,7 +264,8 @@ impl Game {
     }
 
     pub fn step(&mut self, passed: Duration, controls: Controls) {
-        self.play.step(passed, controls);
+        let punch = std::mem::take(&mut self.clicked) || controls.punch;
+        self.play.step(passed, Controls { punch, ..controls });
         self.hud.follow(&self.play, passed);
     }
 
@@ -249,6 +274,7 @@ impl Game {
         if self.hud.is_over() {
             self.play.start_over();
             self.hud = Hud::new(&self.play);
+            self.clicked = false;
         }
     }
 
@@ -262,18 +288,27 @@ impl Game {
         &self.hud
     }
 
-    /// Look around by dragging, and zoom by scrolling.
+    /// Look around by dragging, zoom by scrolling, and punch by clicking.
     pub fn turn(&mut self, event: PointerEvent) {
         let at = event.at;
         match event.kind {
-            PointerKind::Press => self.turning = Some(at),
+            PointerKind::Press => {
+                self.turning = Some(at);
+                self.dragged = (event.button == PointerButton::Left).then_some(0.0);
+            }
             PointerKind::Drag => {
                 if let Some(last) = self.turning.replace(at) {
                     let moved = [at[0] - last[0], at[1] - last[1]];
                     self.play.look(-moved[0] * ORBIT, moved[1] * ORBIT);
+                    if let Some(far) = &mut self.dragged {
+                        *far += moved[0].hypot(moved[1]);
+                    }
                 }
             }
-            PointerKind::Release => self.turning = None,
+            PointerKind::Release => {
+                self.turning = None;
+                self.clicked |= self.dragged.take().is_some_and(|far| far < SLIPS);
+            }
             PointerKind::Scroll([_, y]) => self.play.zoom((-y * 0.002).exp()),
             PointerKind::Hover => {}
         }

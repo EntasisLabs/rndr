@@ -286,3 +286,63 @@ fn the_inspector_says_what_a_role_does() {
     ui.press("middle/inspector/role/rows/2/role/Door").unwrap();
     ui.run(&format!("expect {does} Add a coin first")).unwrap();
 }
+
+/// Whether the hero, who has no animations, throws a punch.
+fn leans(ui: &mut Ui) -> bool {
+    let shown = ui.screen().shown();
+    let turn = shown.lock().unwrap().cubes[0].rotation;
+    (turn * Vec3::Y).y < 0.99
+}
+
+#[test]
+fn f_and_a_click_punch_and_a_drag_doesnt() {
+    let mut ui = start();
+    assert!(!leans(&mut ui));
+    ui.key("f").unwrap();
+    ui.wait(100);
+    assert!(leans(&mut ui));
+    ui.wait(1000);
+    assert!(!leans(&mut ui));
+    let click = |ui: &mut Ui, points: &[[f32; 2]]| {
+        ui.drag("stage/viewport", points).unwrap();
+        ui.wait(100);
+        let punched = leans(ui);
+        ui.wait(1000);
+        punched
+    };
+    assert!(click(&mut ui, &[[400.0, 300.0]]));
+    // A hand isn't quite still.
+    assert!(click(&mut ui, &[[400.0, 300.0], [402.0, 301.0]]));
+    assert!(!click(&mut ui, &[[400.0, 300.0], [460.0, 300.0]]));
+    // And back again is still a drag.
+    let back = [[400.0, 300.0], [460.0, 300.0], [400.0, 300.0]];
+    assert!(!click(&mut ui, &back));
+    ui.key("ctrl+f").unwrap();
+    ui.wait(100);
+    assert!(!leans(&mut ui));
+}
+
+#[test]
+fn an_enemy_is_beaten_and_that_wins() {
+    let mut ui = level(&[Role::Enemy]);
+    ui.run(&format!(
+        "expect {COUNTS}/enemies/value 0 of 1\nexpect {COUNTS}/lives/value 3\ngone {COUNTS}/coins"
+    ))
+    .unwrap();
+    for _ in 0..12 {
+        ui.key("f").unwrap();
+        ui.wait(400);
+    }
+    ui.run(&format!(
+        "expect {COUNTS}/enemies/value 1 of 1\nexpect {CARD}/title You win"
+    ))
+    .unwrap();
+    // The click on the button isn't one for the new game.
+    ui.press(&format!("{CARD}/again")).unwrap();
+    ui.wait(100);
+    assert!(!leans(&mut ui));
+    ui.run(&format!(
+        "gone {CARD}\nexpect {COUNTS}/enemies/value 0 of 1"
+    ))
+    .unwrap();
+}

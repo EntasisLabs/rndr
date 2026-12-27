@@ -55,6 +55,21 @@ const LOSE: &[Tone] = &[
     tone(0.5, 1.1, [262.0, 247.0], 0.24, 0.4),
 ];
 
+// Through the air, on something, and down.
+const PUNCH: &[Tone] = &[tone(0.0, 0.13, [420.0, 170.0], 0.1, 0.1)];
+const STRIKE: &[Tone] = &[
+    tone(0.0, 0.14, [210.0, 70.0], 0.34, 0.5),
+    tone(0.0, 0.06, [900.0, 300.0], 0.12, 0.6),
+];
+const BEAT: &[Tone] = &[
+    tone(0.0, 0.3, [240.0, 50.0], 0.36, 0.5),
+    tone(0.08, 0.45, [520.0, 130.0], 0.16, 0.3),
+];
+const NOTICE: &[Tone] = &[
+    tone(0.0, 0.09, [440.0; 2], 0.13, 0.4),
+    tone(0.09, 0.2, [659.0; 2], 0.15, 0.4),
+];
+
 /// What `event` sounds like `seconds` after it, or nothing when that is over.
 pub fn at(event: PlayEvent, seconds: f64) -> Option<f32> {
     let tones = match event {
@@ -65,11 +80,11 @@ pub fn at(event: PlayEvent, seconds: f64) -> Option<f32> {
         PlayEvent::Door => DOOR,
         PlayEvent::Won => WIN,
         PlayEvent::Lost => LOSE,
-        PlayEvent::Landed
-        | PlayEvent::Punched
-        | PlayEvent::Struck
-        | PlayEvent::Beaten
-        | PlayEvent::Noticed => &[],
+        PlayEvent::Punched => PUNCH,
+        PlayEvent::Struck => STRIKE,
+        PlayEvent::Beaten => BEAT,
+        PlayEvent::Noticed => NOTICE,
+        PlayEvent::Landed => &[],
     };
     let end = tones.iter().map(|t| t.start + t.length).fold(0.0, f64::max);
     let heard = tones.iter().map(|tone| tone.at(seconds - tone.start));
@@ -105,6 +120,10 @@ mod tests {
             PlayEvent::Door,
             PlayEvent::Won,
             PlayEvent::Lost,
+            PlayEvent::Punched,
+            PlayEvent::Struck,
+            PlayEvent::Beaten,
+            PlayEvent::Noticed,
         ] {
             let all = (0..).map_while(|n| at(event, f64::from(n) / 48_000.0));
             let all: Vec<f32> = all.collect();

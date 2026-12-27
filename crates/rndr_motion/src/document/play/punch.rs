@@ -3,15 +3,16 @@
 use super::enemies::lunge;
 use super::*;
 
-/// Seconds from a punch until it hits, until the next can follow, and until it is
-/// over.
+/// Seconds from a punch until it hits what is there, and for how long someone who
+/// comes into it is hit too. Then until the next can follow, and until it is over.
 const HITS: f32 = 0.1;
+const STAYS: f32 = 0.1;
 const AGAIN: f32 = 0.32;
 const OVER: f32 = 0.5;
 /// One asked for this long before it can be is thrown then.
 const SOON: f32 = 0.25;
 /// How far it reaches, in heights, and from how far the player turns to an enemy.
-const REACH: f32 = 0.45;
+const REACH: f32 = 0.55;
 const TURNS: f32 = 0.9;
 /// How fast what is loose goes, in heights a second, and which part of that is up.
 const KICK: f32 = 5.0;
@@ -25,6 +26,8 @@ pub struct Fists {
     asked: f32,
     /// Seconds since the last one began.
     passed: f32,
+    /// Whether it can still hit an enemy.
+    open: bool,
 }
 
 impl Default for Fists {
@@ -32,6 +35,7 @@ impl Default for Fists {
         Self {
             asked: f32::INFINITY,
             passed: f32::INFINITY,
+            open: false,
         }
     }
 }
@@ -69,6 +73,7 @@ impl Play {
             self.fists = Fists {
                 asked: f32::INFINITY,
                 passed: 0.0,
+                open: true,
             };
             // Whoever is near is meant.
             let far = TURNS * self.tall;
@@ -86,12 +91,18 @@ impl Play {
             }
             let fist = self.feet + (Vec3::Y * 0.65 + front * 0.4) * self.tall;
             self.tell(PlayEvent::Punched, fist);
-        } else if was < HITS && self.fists.passed >= HITS {
+            return;
+        }
+        if was < HITS && self.fists.passed >= HITS {
+            self.kick(front);
+        }
+        let hits = (HITS..HITS + STAYS).contains(&self.fists.passed);
+        if self.fists.open && hits {
             self.hit(front);
         }
     }
 
-    /// Hit what is ahead.
+    /// Hit the enemy ahead, when there is one.
     fn hit(&mut self, front: Vec3) {
         let far = REACH * self.tall;
         let enemy = self
@@ -100,8 +111,14 @@ impl Play {
         if let Some(at) = enemy {
             let middle = self.enemies.middle(at);
             let way = (middle - self.feet).with_y(0.0).normalize_or(front);
+            self.fists.open = false;
             self.strike(at, way);
         }
+    }
+
+    /// Hit what is loose ahead.
+    fn kick(&mut self, front: Vec3) {
+        let far = REACH * self.tall;
         let Some(bodies) = &mut self.bodies else {
             return;
         };

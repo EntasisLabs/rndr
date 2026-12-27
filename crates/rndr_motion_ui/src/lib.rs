@@ -42,8 +42,9 @@
 //! moved and trimmed as an animation is. While it plays, the picture goes by it.
 //!
 //! **Play mode** walks around in the scene as the selected character, or else as the
-//! first one, with W, A, S, D or the arrows, Shift to run and Space to jump. It
-//! goes by the animations called idle, walk, run and jump. Everything in the scene is solid
+//! first one, with W, A, S, D or the arrows, Shift to run, Space to jump, and F or a
+//! click to punch. It goes by the animations called idle, walk, run and jump, and one
+//! with punch, attack or hit in its name. Everything in the scene is solid
 //! unless its role under **In the game** says otherwise,
 //! and what the timeline moves takes along who stands on it. What is Loose falls,
 //! rolls and gets pushed around, and the timeline only says where it starts.
@@ -51,7 +52,11 @@
 //!
 //! Roles make it a game. A **Coin** is taken by touching it, and the last one opens
 //! every **Door**. A **Danger** costs one of three lives, and then it goes on from the
-//! last **Checkpoint**, or from the start. The **Goal** wins. The sound on the timeline
+//! last **Checkpoint**, or from the start. An **Enemy**, which can be a character or
+//! anything else, does what the timeline has it do, or stands about, until it sees the
+//! player. Then it goes after them, and draws back before it hits, which costs a life
+//! too. Two punches beat it. The **Goal** wins. Without one the last coin does, and
+//! without coins the last enemy. The sound on the timeline
 //! plays along, and what happens is heard too. Once it is won or lost, Enter plays
 //! again.
 //!

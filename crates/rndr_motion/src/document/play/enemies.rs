@@ -484,11 +484,9 @@ impl Enemy {
                 let (to, turn) = was.carries(now, self.figure.feet);
                 // When the timeline starts over, things are somewhere else at once.
                 if to.distance(self.figure.feet) < tall * 0.5 {
-                    self.home.0 = if self.to.is_none() && matches!(self.mood, Mood::Calm(_)) {
-                        was.carries(now, self.home.0).0
-                    } else {
-                        self.home.0
-                    };
+                    if self.to.is_none() && matches!(self.mood, Mood::Calm(_)) {
+                        self.home.0 = was.carries(now, self.home.0).0;
+                    }
                     self.figure.feet = to;
                     self.figure.facing += turn;
                 }
@@ -653,7 +651,7 @@ impl Enemy {
 /// [`Cast::punch`] has it.
 pub fn lunge(along: f32, has_punch: bool) -> (f32, f32) {
     let [back, ahead, far] = if has_punch {
-        [-0.12, 0.12, 0.0]
+        [-0.2, 0.14, 0.0]
     } else {
         [-0.35, 0.45, 0.3]
     };

@@ -1,4 +1,4 @@
-//! What is shown over a game: coins, lives, the time, and how it ended.
+//! What is shown over a game: coins, enemies, lives, the time, and how it ended.
 //!
 //! It knows nothing of the editor, so it can be put over any [`Play`]:
 //!
@@ -79,7 +79,11 @@ impl Hud {
     #[view]
     pub fn view<Action: Clone>(&self, again: Action) -> View<Action> {
         let Score {
-            coins, all_coins, ..
+            coins,
+            all_coins,
+            beaten,
+            all_enemies,
+            ..
         } = self.score;
         Column {
             height: Fill,
@@ -91,6 +95,9 @@ impl Hud {
                 align: Center,
                 coins: if all_coins > 0 {
                     count("Coins", format!("{coins} of {all_coins}"))
+                },
+                enemies: if all_enemies > 0 {
+                    count("Beaten", format!("{beaten} of {all_enemies}"))
                 },
                 lives: if let Some(lives) = self.score.lives {
                     count("Lives", lives.to_string())

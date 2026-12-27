@@ -412,6 +412,7 @@ impl Play {
         self.bodies = Some(bodies);
         self.rising = None;
         self.ground = None;
+        self.fists = Fists::default();
     }
 
     /// Have the player that collapsed get up, where its feet are now.
