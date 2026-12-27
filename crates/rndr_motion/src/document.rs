@@ -18,6 +18,7 @@ const VERSION: u32 = 1;
 const FARTHEST: f32 = 10_000.0;
 const SMALLEST: f32 = 0.001;
 const LONGEST: u32 = 100_000;
+const SIDES: std::ops::RangeInclusive<u32> = 16..=4096;
 
 /// Objects and how they move. Change it through a
 /// [`Project`](crate::Project), which keeps the history.
@@ -28,11 +29,18 @@ pub struct Document {
     fps: u32,
     /// The last frame. The first is 0.
     last_frame: u32,
+    /// Width and height of its video in pixels.
+    #[serde(default = "default_size")]
+    size: [u32; 2],
     /// The key light.
     light: Light,
     objects: Vec<Object>,
     /// Ids are never used twice, so an old one can't name a new object.
     next_id: u64,
+}
+
+fn default_size() -> [u32; 2] {
+    [1920, 1080]
 }
 
 impl Default for Document {
@@ -41,6 +49,7 @@ impl Default for Document {
             version: VERSION,
             fps: 30,
             last_frame: 120,
+            size: default_size(),
             light: Light::default(),
             objects: Vec::new(),
             next_id: 1,
@@ -132,9 +141,9 @@ impl Object {
         }
     }
 
-    fn check(&self, last: u32) -> Result<(), EditError> {
+    fn check(&self) -> Result<(), EditError> {
         for property in Property::ALL {
-            if !self.track(property).check(last, |v| property.allows(v)) {
+            if !self.track(property).check(LONGEST, |v| property.allows(v)) {
                 return Err(EditError::Value(property));
             }
         }
@@ -309,6 +318,14 @@ pub enum Edit {
     EraseAll(ObjectId),
     /// Change the light.
     SetLight(Light),
+    /// Change the last frame. Keys after it are kept, for when it is moved
+    /// back.
+    SetLastFrame(u32),
+    /// Change the frames shown each second. Keys and the end move to the frame
+    /// nearest to their old time.
+    SetFps(u32),
+    /// Change the width and height of the video.
+    SetSize([u32; 2]),
 }
 
 /// Why a change was refused. The document is as it was.
@@ -330,6 +347,14 @@ pub enum EditError {
     Ink,
     /// A number of the light is out of range.
     Light,
+    /// There would be too few or too many frames.
+    Length,
+    /// The frame rate is out of range.
+    Fps,
+    /// At that frame rate two keys of a property would be on one frame.
+    KeysMeet,
+    /// The video would be too small or too large, or a side is odd.
+    Size,
 }
 
 impl std::fmt::Display for EditError {
@@ -344,6 +369,10 @@ impl std::fmt::Display for EditError {
             Self::Color => "That colour is out of range",
             Self::Ink => "That stroke can't be drawn",
             Self::Light => "Strength and fill go from 0 to 100, softness from 0 to 1",
+            Self::Length => "The length goes from 1 to 100000 frames",
+            Self::Fps => "The frame rate is a whole number from 1 to 240",
+            Self::KeysMeet => "Some keys are too close together for that frame rate",
+            Self::Size => "Width and height are even numbers from 16 to 4096",
         })
     }
 }
@@ -359,6 +388,11 @@ impl Document {
     /// The last frame. The first is 0.
     pub fn last_frame(&self) -> u32 {
         self.last_frame
+    }
+
+    /// Width and height of its video in pixels. Both are even.
+    pub fn size(&self) -> [u32; 2] {
+        self.size
     }
 
     /// The light.
@@ -398,10 +432,11 @@ impl Document {
         if document.version != VERSION {
             return Err(format!("version {} is not supported", document.version));
         }
-        if !(1..=240).contains(&document.fps) || !(1..=LONGEST).contains(&document.last_frame) {
-            return Err("the frame rate or length is out of range".into());
-        }
-        check_light(&document.light).map_err(|e| e.to_string())?;
+        check_fps(document.fps)
+            .and_then(|()| check_length(document.last_frame))
+            .and_then(|()| check_size(document.size))
+            .and_then(|()| check_light(&document.light))
+            .map_err(|e| e.to_string())?;
         if document.next_id > u64::MAX / 2 {
             return Err("it has run out of object ids".into());
         }
@@ -411,7 +446,7 @@ impl Document {
                 return Err(format!("object id {} can't be used", object.id.0));
             }
             object
-                .check(document.last_frame)
+                .check()
                 .map_err(|e| format!("{}: {e}", object.name))?;
         }
         Ok(document)
@@ -426,7 +461,7 @@ impl Document {
     pub(crate) fn apply(&mut self, edit: Edit) -> Result<(), EditError> {
         match edit {
             Edit::Add(object) => {
-                object.check(self.last_frame)?;
+                object.check()?;
                 let id = self.next_id();
                 self.next_id += 1;
                 self.objects.push(Object { id, ..object });
@@ -499,8 +534,43 @@ impl Document {
                 check_light(&light)?;
                 self.light = light;
             }
+            Edit::SetLastFrame(last) => {
+                check_length(last)?;
+                self.last_frame = last;
+            }
+            Edit::SetFps(fps) => self.set_fps(fps)?,
+            Edit::SetSize(size) => {
+                check_size(size)?;
+                self.size = size;
+            }
             Edit::EraseAll(id) => self.find(id)?.drawings.clear(),
         }
+        Ok(())
+    }
+
+    fn set_fps(&mut self, fps: u32) -> Result<(), EditError> {
+        check_fps(fps)?;
+        let (from, to) = (u64::from(self.fps), u64::from(fps));
+        // To the nearest frame. No frame is large enough to overflow.
+        let retime = |frame: u32| ((u64::from(frame) * to * 2 + from) / (from * 2)) as u32;
+        let last_frame = retime(self.last_frame).max(1);
+        check_length(last_frame)?;
+        let mut objects = self.objects.clone();
+        for object in &mut objects {
+            for property in Property::ALL {
+                let track = object.track_mut(property);
+                track.retime(retime);
+                if track.keys().last().is_some_and(|key| key.frame > LONGEST) {
+                    return Err(EditError::Length);
+                }
+                if track.keys().windows(2).any(|k| k[0].frame == k[1].frame) {
+                    return Err(EditError::KeysMeet);
+                }
+            }
+        }
+        self.objects = objects;
+        self.last_frame = last_frame;
+        self.fps = fps;
         Ok(())
     }
 
@@ -527,6 +597,21 @@ impl Document {
 fn check_name(name: &str) -> Result<(), EditError> {
     let fits = !name.trim().is_empty() && name.chars().count() <= 100;
     fits.then_some(()).ok_or(EditError::Name)
+}
+
+fn check_length(last_frame: u32) -> Result<(), EditError> {
+    let fits = (1..=LONGEST).contains(&last_frame);
+    fits.then_some(()).ok_or(EditError::Length)
+}
+
+fn check_fps(fps: u32) -> Result<(), EditError> {
+    (1..=240).contains(&fps).then_some(()).ok_or(EditError::Fps)
+}
+
+fn check_size(size: [u32; 2]) -> Result<(), EditError> {
+    // Video stores colour for each two by two pixels.
+    let fits = size.iter().all(|s| SIDES.contains(s) && s % 2 == 0);
+    fits.then_some(()).ok_or(EditError::Size)
 }
 
 fn check_light(light: &Light) -> Result<(), EditError> {

@@ -1,6 +1,6 @@
 //! What is drawn over the 3D picture: the selection's outline and its handles.
 
-use rndr_core::{Color, World};
+use rndr_core::{Color, Rect, World};
 use rndr_motion::glam::Vec3;
 use rndr_motion::{Cube, Gizmo, Tool, View};
 use rndr_paint::{Canvas, Cap, FillRule, Join, Path, Stroke};
@@ -27,6 +27,31 @@ pub fn draw(
         let color = theme.color(hues[axis]);
         let width = if active == Some(axis) { 5.0 } else { 3.0 };
         handle(canvas, points, color, width, tool);
+    }
+}
+
+/// Shade what a video of this size leaves out. It has the view's full height.
+pub fn frame(world: &World, canvas: &mut Canvas, view: [f32; 2], video: [u32; 2]) {
+    let theme = world.resource::<UiTheme>().cloned().unwrap_or_default();
+    let [width, height] = view;
+    let side = (width - height * video[0] as f32 / video[1] as f32) / 2.0;
+    if side <= 0.0 {
+        return;
+    }
+    let shade = Color {
+        a: 0.75,
+        ..theme.color(Token::Canvas)
+    };
+    for (x, edge) in [(0.0, side), (width - side, width - side)] {
+        let out = Rect {
+            x,
+            y: 0.0,
+            w: side,
+            h: height,
+        };
+        canvas.fill(Path::round_rect(out, 0.0), shade, FillRule::NonZero);
+        let line = Path::line([edge, 0.0], [edge, height]);
+        canvas.stroke(line, theme.color(Token::Secondary), Stroke::solid(1.0));
     }
 }
 

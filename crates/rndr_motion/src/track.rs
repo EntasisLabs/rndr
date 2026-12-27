@@ -143,6 +143,13 @@ impl Track {
         Some(())
     }
 
+    /// Move every key to the frame `to` gives for its own.
+    pub(crate) fn retime(&mut self, to: impl Fn(u32) -> u32) {
+        for key in &mut self.keys {
+            key.frame = to(key.frame);
+        }
+    }
+
     /// Whether every value passes `ok` and the keys are in order.
     pub(crate) fn check(&self, last: u32, ok: impl Fn(Vec3) -> bool) -> bool {
         ok(self.value)

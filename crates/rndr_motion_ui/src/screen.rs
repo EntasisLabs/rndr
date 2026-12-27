@@ -3,7 +3,7 @@
 use rndr_kit::{view, Size, Style, UiConsumer, View};
 use rndr_motion::{Ease, Light, Property, Tool};
 
-use crate::editor::{Act, Editor, Field, LightNumber, Mode, Pick};
+use crate::editor::{Act, Editor, Field, LightNumber, Mode, Pick, VideoNumber};
 use crate::{overlay, style, sun, timeline, VIEWPORT_EFFECT};
 
 const TOOLS: [(&str, Mode); 4] = [
@@ -18,6 +18,16 @@ const LIGHT: [(&str, LightNumber); 5] = [
     ("Strength", LightNumber::Strength),
     ("Fill", LightNumber::Fill),
     ("Softness", LightNumber::Softness),
+];
+const VIDEO: [(&str, VideoNumber); 4] = [
+    ("Length (seconds)", VideoNumber::Length),
+    ("Frames a second", VideoNumber::FrameRate),
+    ("Width", VideoNumber::Width),
+    ("Height", VideoNumber::Height),
+];
+const SIZES: [[(&str, [u32; 2]); 2]; 2] = [
+    [("1080p", [1920, 1080]), ("4K", [3840, 2160])],
+    [("Square", [1080, 1080]), ("Portrait", [1080, 1920])],
 ];
 const AXES: [&str; 3] = ["X", "Y", "Z"];
 
@@ -121,6 +131,15 @@ impl Editor {
                 },
                 on_press = Select(Pick::Light),
             ),
+            video: Button(
+                "Video",
+                variant = if self.selected == Some(Pick::Video) {
+                    Secondary
+                } else {
+                    Quiet
+                },
+                on_press = Select(Pick::Video),
+            ),
             list: for object in self.document().objects() {
                 Button(
                     &object.name,
@@ -150,6 +169,7 @@ impl Editor {
         let active = self.held_axis().or(self.hover);
         // An outline under the pen gets in the way.
         let cube = cube.filter(|_| !self.is_drawing());
+        let video = (self.selected == Some(Pick::Video)).then(|| self.document().size());
         Canvas(
             "Viewport",
             effect = VIEWPORT_EFFECT,
@@ -158,6 +178,9 @@ impl Editor {
                 if let Some(cube) = &cube {
                     let view = rndr_motion::View { camera, size };
                     overlay::draw(world, canvas, view, cube, tool, active);
+                }
+                if let Some(video) = video {
+                    overlay::frame(world, canvas, size, video);
                 }
             },
             on_pointer = Viewport,
@@ -176,10 +199,13 @@ impl Editor {
             style: PANEL,
             title: Text("Inspector", role = Overline),
             empty: if self.selected.is_none() {
-                Text("Select an object or the light to edit it.", role = Caption)
+                Text("Select something in the scene to edit it.", role = Caption)
             },
             light: if self.selected == Some(Pick::Light) {
                 self.light()
+            },
+            video: if self.selected == Some(Pick::Video) {
+                self.video()
             },
             name: if self.object().is_some() {
                 self.field("Name", Field::Name)
@@ -271,6 +297,50 @@ impl Editor {
             reset: if light != Light::default() {
                 Button("Reset light", variant = Quiet, on_press = ResetLight)
             },
+        }
+    }
+
+    #[view]
+    fn video(&self) -> View<Act> {
+        Column {
+            gap: style::PANEL,
+            number: for (name, which) in VIDEO {
+                Row {
+                    key: name,
+                    align: Center,
+                    justify: SpaceBetween,
+                    name: Text(name, role = Label),
+                    value: TextField(
+                        "Video {name}",
+                        value = self.text(Field::Video(which)),
+                        width = 84,
+                        on_change = Type(Field::Video(which)),
+                        on_submit = Submit(Field::Video(which)),
+                    ),
+                }
+            },
+            sizes: for (row, sizes) in SIZES.into_iter().enumerate() {
+                Row {
+                    key: row,
+                    gap: style::SMALL,
+                    size: for (name, size) in sizes {
+                        Button(
+                            name,
+                            key = name,
+                            variant = if self.document().size() == size {
+                                Secondary
+                            } else {
+                                Quiet
+                            },
+                            on_press = Act::Size(size),
+                        )
+                    },
+                }
+            },
+            note: Text(
+                "Export films the current view at its full height. Shaded parts are left out.",
+                role = Caption,
+            ),
         }
     }
 

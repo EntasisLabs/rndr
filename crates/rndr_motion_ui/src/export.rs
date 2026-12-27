@@ -23,8 +23,6 @@ pub struct Shot {
     pub camera: OrbitCamera,
     /// Behind everything.
     pub background: Color,
-    /// Width and height in pixels. Both are even, which video needs.
-    pub size: [u32; 2],
 }
 
 /// Where a finished export went.
@@ -156,7 +154,7 @@ impl<S: FrameSink> FrameSink for Watched<'_, S> {
 }
 
 fn film(shot: Shot, folder: &Path, name: &str, watch: Watch) -> Result<Exported, String> {
-    let [width, height] = shot.size;
+    let [width, height] = shot.document.size();
     let fps = f64::from(shot.document.fps());
     // Nothing half written ever has the final name.
     let partial = folder.join(format!(".{name}.{}.exporting.mp4", std::process::id()));
@@ -195,7 +193,7 @@ fn film(shot: Shot, folder: &Path, name: &str, watch: Watch) -> Result<Exported,
 }
 
 fn roll(shot: &Shot, sink: &mut impl FrameSink, watch: &Watch) -> Result<(), SequenceError> {
-    let [width, height] = shot.size;
+    let [width, height] = shot.document.size();
     let scene = SharedScene::default();
     let mut capture = CaptureApp::new(width, height, 1.0)?;
     let world = capture.app.world_mut();
@@ -298,6 +296,7 @@ mod tests {
     /// A white cube that jumps from left to right half way.
     fn shot() -> Shot {
         let mut project = Project::default();
+        project.edit(Edit::SetSize([160, 90])).unwrap();
         let id = project.add(Object::cube("Cube", Color::WHITE)).unwrap();
         for (frame, x) in [(0, -2.0), (120, 2.0)] {
             let property = Property::Position;
@@ -321,7 +320,6 @@ mod tests {
                 ..OrbitCamera::default()
             },
             background: Color::rgb(0.0, 0.0, 1.0),
-            size: [160, 90],
         }
     }
 

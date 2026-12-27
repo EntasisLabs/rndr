@@ -23,8 +23,6 @@ const COLORS: [&str; 6] = [
 ];
 const PEN: &str = "#16161f";
 const PEN_WIDTH: f32 = 9.0;
-/// Width and height of exported videos.
-const VIDEO: [u32; 2] = [1920, 1080];
 /// Radians for each point the pointer moves.
 const ORBIT: f32 = 0.008;
 /// A press that moves less than this is a click.
@@ -46,6 +44,8 @@ pub enum Pick {
     Object(ObjectId),
     /// The light.
     Light,
+    /// The video's length and size.
+    Video,
 }
 
 /// A number of the light.
@@ -63,6 +63,19 @@ pub enum LightNumber {
     Softness,
 }
 
+/// A number of the video.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VideoNumber {
+    /// Seconds from the first frame to the last.
+    Length,
+    /// Frames each second.
+    FrameRate,
+    /// Pixels across.
+    Width,
+    /// Pixels down.
+    Height,
+}
+
 /// A text field in the inspector.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Field {
@@ -74,6 +87,8 @@ pub enum Field {
     Number(Property, usize),
     /// A number of the light.
     Light(LightNumber),
+    /// A number of the video.
+    Video(VideoNumber),
 }
 
 /// Everything a person can do.
@@ -112,6 +127,8 @@ pub enum Act {
     ResetLight,
     /// The pointer on the pad that aims the light.
     Aim(PointerEvent),
+    /// Change the video's width and height.
+    Size([u32; 2]),
     /// Clear the drawings off the selected object.
     EraseDrawings,
     /// Play, or stop.
@@ -164,6 +181,8 @@ pub struct Editor {
     pub(crate) mode: Mode,
     /// Between frames only while playing.
     pub(crate) frame: f32,
+    /// The frame rate `frame` counts in.
+    fps: u32,
     pub(crate) playing: bool,
     pub(crate) camera: OrbitCamera,
     /// The handle under the pointer.
@@ -194,6 +213,7 @@ impl Editor {
     fn with(project: Project, selected: Option<Pick>, path: Option<PathBuf>) -> Self {
         let editor = Self {
             saved: project.document().clone(),
+            fps: project.document().fps(),
             project,
             path,
             selected,
@@ -263,7 +283,7 @@ impl Editor {
     pub(crate) fn object(&self) -> Option<&Object> {
         match self.selected? {
             Pick::Object(id) => self.document().object(id),
-            Pick::Light => None,
+            Pick::Light | Pick::Video => None,
         }
     }
 
@@ -292,7 +312,17 @@ impl Editor {
         if let Some((_, draft)) = self.draft.as_ref().filter(|(f, _)| *f == field) {
             return draft.clone();
         }
-        let light = self.document().light();
+        let document = self.document();
+        if let Field::Video(which) = field {
+            let [width, height] = document.size();
+            return number(match which {
+                VideoNumber::Length => document.last_frame() as f32 / document.fps() as f32,
+                VideoNumber::FrameRate => document.fps() as f32,
+                VideoNumber::Width => width as f32,
+                VideoNumber::Height => height as f32,
+            });
+        }
+        let light = document.light();
         if let Field::Light(which) = field {
             let [around, up] = light.angles();
             return number(match which {
@@ -313,7 +343,7 @@ impl Editor {
             Field::Name => object.name.clone(),
             Field::Color => write_color(object.color),
             Field::Number(property, axis) => number(object.track(property).at(self.frame)[axis]),
-            Field::Light(_) => String::new(),
+            Field::Light(_) | Field::Video(_) => String::new(),
         }
     }
 
@@ -338,6 +368,7 @@ impl Editor {
                 if !matches!(act, Act::Cancel) {
                     self.submit(field, text);
                     self.draft = None;
+                    self.keep_playhead();
                 }
             }
         }
@@ -383,6 +414,7 @@ impl Editor {
             Act::NextEase => self.next_ease(),
             Act::ResetLight => self.edit(Edit::SetLight(Light::default())),
             Act::Aim(event) => self.aim(event),
+            Act::Size(size) => self.edit(Edit::SetSize(size)),
             Act::EraseDrawings => self.erase(),
             Act::Play => {
                 if self.playing {
@@ -404,6 +436,7 @@ impl Editor {
             Act::Viewport(event) => self.viewport(event),
             Act::Timeline(event) => self.timeline(event),
         }
+        self.keep_playhead();
         self.keep_selection_real();
         self.show();
     }
@@ -414,14 +447,28 @@ impl Editor {
         *self.shown.lock().unwrap_or_else(|e| e.into_inner()) = scene;
     }
 
-    /// Undo and delete can take away what was selected.
+    /// Stay at the same time when the frame rate changes, and before the end.
+    fn keep_playhead(&mut self) {
+        let fps = self.document().fps();
+        if fps != self.fps {
+            self.frame *= fps as f32 / self.fps as f32;
+            if !self.playing {
+                self.frame = self.frame.round();
+            }
+            self.fps = fps;
+        }
+        self.frame = self.frame.min(self.document().last_frame() as f32);
+    }
+
+    /// Undo, delete and a new length can take away what was selected.
     fn keep_selection_real(&mut self) {
-        if self.selected != Some(Pick::Light) && self.object().is_none() {
+        if matches!(self.selected, Some(Pick::Object(_))) && self.object().is_none() {
             self.selected = None;
         }
         self.key = self.key.filter(|(property, frame)| {
             let object = self.object();
-            object.is_some_and(|o| o.track(*property).key(*frame).is_some())
+            *frame <= self.document().last_frame()
+                && object.is_some_and(|o| o.track(*property).key(*frame).is_some())
         });
     }
 
@@ -529,7 +576,6 @@ impl Editor {
             document: self.document().clone(),
             camera: self.camera,
             background: crate::theme().color(rndr_ui::Token::Canvas),
-            size: VIDEO,
         };
         self.percent = 0;
         // The whole path, since the message is how to find it.
@@ -573,6 +619,24 @@ impl Editor {
     /// The change that what was typed asks for, if it makes sense.
     fn read(&self, field: Field, text: &str) -> Option<Edit> {
         let text = text.trim();
+        if let Field::Video(which) = field {
+            let typed: f32 = text.parse().ok()?;
+            let [width, height] = self.document().size();
+            // Zero is refused, with a message that says what fits.
+            let whole = if typed.fract() == 0.0 {
+                typed as u32
+            } else {
+                0
+            };
+            return Some(match which {
+                VideoNumber::Length => {
+                    Edit::SetLastFrame((typed * self.document().fps() as f32).round() as u32)
+                }
+                VideoNumber::FrameRate => Edit::SetFps(whole),
+                VideoNumber::Width => Edit::SetSize([whole, height]),
+                VideoNumber::Height => Edit::SetSize([width, whole]),
+            });
+        }
         let light = self.document().light();
         if let Field::Light(which) = field {
             let typed: f32 = text.parse().ok()?;
@@ -613,7 +677,7 @@ impl Editor {
                     value,
                 }
             }
-            Field::Light(_) => return None,
+            Field::Light(_) | Field::Video(_) => return None,
         })
     }
 

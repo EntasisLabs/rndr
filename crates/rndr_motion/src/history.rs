@@ -246,8 +246,12 @@ mod tests {
         let read = Document::from_json(&text).unwrap();
         assert_eq!(&read, project.document());
 
-        // Files from before shadows could be softened still open.
-        let old: String = text.lines().filter(|l| !l.contains("softness")).collect();
+        // Files from before shadows could be softened, or videos sized, open.
+        let mut old = text.clone();
+        let from = old.find("\"size\"").unwrap();
+        let to = from + old[from..].find("],").unwrap() + 2;
+        old.replace_range(from..to, "");
+        let old: String = old.lines().filter(|l| !l.contains("softness")).collect();
         let old = old.replace(",  },", "},").replace(",    }", "}");
         assert_eq!(&Document::from_json(&old).unwrap(), project.document());
 
@@ -255,14 +259,60 @@ mod tests {
             ("\"version\": 1", "\"version\": 9"),
             ("\"next_id\": 2", "\"next_id\": 1"),
             ("\"frame\": 60", "\"frame\": 0"),
-            ("\"frame\": 60", "\"frame\": 6000"),
+            ("\"frame\": 60", "\"frame\": 600000"),
             ("\"fps\": 30", "\"fps\": 0"),
+            ("1920", "1921"),
         ] {
             assert!(text.contains(from), "{from}");
             assert!(
                 Document::from_json(&text.replace(from, to)).is_err(),
                 "{to}"
             );
+        }
+    }
+
+    #[test]
+    fn a_new_frame_rate_keeps_the_timing() {
+        let (mut project, id) = project();
+        for frame in [0, 1, 45, 120] {
+            let key = Edit::AddKey(id, Property::Position, frame);
+            project.edit(key).unwrap();
+        }
+        let frames = |project: &Project| -> Vec<u32> {
+            let object = project.document().object(id).unwrap();
+            object.position.keys().iter().map(|k| k.frame).collect()
+        };
+        project.edit(Edit::SetFps(60)).unwrap();
+        assert_eq!(project.document().last_frame(), 240);
+        assert_eq!(frames(&project), [0, 2, 90, 240]);
+        let before = project.document().clone();
+        // Frames 0 and 2 of 60 would both be the first of 10.
+        assert_eq!(project.edit(Edit::SetFps(10)), Err(EditError::KeysMeet));
+        assert_eq!(project.edit(Edit::SetFps(0)), Err(EditError::Fps));
+        assert_eq!(project.document(), &before);
+        project.edit(Edit::SetFps(24)).unwrap();
+        assert_eq!(frames(&project), [0, 1, 36, 96]);
+    }
+
+    #[test]
+    fn shortening_keeps_the_keys_after_the_end() {
+        let (mut project, id) = project();
+        project
+            .edit(Edit::AddKey(id, Property::Position, 100))
+            .unwrap();
+        project.edit(Edit::SetLastFrame(50)).unwrap();
+        let read = Document::from_json(&project.document().to_json()).unwrap();
+        assert_eq!(&read, project.document());
+        assert_eq!(project.edit(set(id, 51, Vec3::X)), Err(EditError::Frame));
+        project.edit(Edit::SetLastFrame(120)).unwrap();
+        let object = project.document().object(id).unwrap();
+        assert!(object.position.key(100).is_some());
+        for last in [0, 100_001] {
+            let edit = Edit::SetLastFrame(last);
+            assert_eq!(project.edit(edit), Err(EditError::Length));
+        }
+        for size in [[1921, 1080], [1920, 0], [8192, 1080]] {
+            assert_eq!(project.edit(Edit::SetSize(size)), Err(EditError::Size));
         }
     }
 

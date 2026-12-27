@@ -120,7 +120,7 @@ fn clicking_selects_and_dragging_empty_space_turns_the_view() {
     );
 
     ui.drag("middle/viewport", &[[5.0, 5.0]]).unwrap();
-    ui.run("expect middle/inspector/empty Select an object")
+    ui.run("expect middle/inspector/empty Select something")
         .unwrap();
 }
 
@@ -277,6 +277,43 @@ fn the_light_is_aimed_and_set_like_anything_else() {
     assert_eq!(ui.screen().document().objects().len(), 1);
     ui.press("middle/inspector/light/reset").unwrap();
     assert_eq!(light(&mut ui), first);
+}
+
+#[test]
+fn the_length_frame_rate_and_size_can_be_set() {
+    let mut ui = editor();
+    ui.press("middle/inspector/property/Position/head/keyed")
+        .unwrap();
+    ui.run(&format!("drag timeline {} {}", at(0.0, 0.0), at(90.0, 0.0)))
+        .unwrap();
+    ui.press("middle/scene/video").unwrap();
+    let value = |name: &str| format!("middle/inspector/video/number/{name}/value");
+    // The playhead stays at three seconds, and so does the key.
+    fill(&mut ui, &value("Frames a second"), "60");
+    ui.run("expect transport/time Frame 180 of 240  ·  3.00s")
+        .unwrap();
+    assert!(object(&mut ui, 0).position.key(180).is_some());
+    ui.key("ctrl+z").unwrap();
+    ui.run("expect transport/time Frame 90 of 120  ·  3.00s")
+        .unwrap();
+
+    fill(&mut ui, &value("Length (seconds)"), "2");
+    ui.run("expect transport/time Frame 60 of 60").unwrap();
+    assert!(object(&mut ui, 0).position.key(90).is_some(), "kept");
+    fill(&mut ui, &value("Length (seconds)"), "0");
+    ui.run("expect toolbar/status The length").unwrap();
+    ui.key("escape").unwrap();
+    fill(&mut ui, &value("Frames a second"), "29.97");
+    ui.run("expect toolbar/status whole number").unwrap();
+    ui.key("escape").unwrap();
+
+    ui.press("middle/inspector/video/sizes/1/size/Portrait")
+        .unwrap();
+    assert_eq!(ui.screen().document().size(), [1080, 1920]);
+    fill(&mut ui, &value("Width"), "1081");
+    ui.run("expect toolbar/status even").unwrap();
+    assert_eq!(ui.screen().document().size(), [1080, 1920]);
+    assert_eq!(ui.screen().document().fps(), 30);
 }
 
 #[test]

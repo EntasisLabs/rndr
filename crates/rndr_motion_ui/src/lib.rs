@@ -29,7 +29,7 @@ mod style;
 mod sun;
 mod timeline;
 
-pub use editor::{Act, Editor, Field, LightNumber, Mode, Pick};
+pub use editor::{Act, Editor, Field, LightNumber, Mode, Pick, VideoNumber};
 
 use std::time::Duration;
 

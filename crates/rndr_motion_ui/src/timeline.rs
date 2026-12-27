@@ -58,6 +58,8 @@ impl Timeline {
         let property = *Property::ALL.get((row >= 0.0).then_some(row as usize)?)?;
         let off = |frame: u32| (self.x(frame as f32) - at[0]).abs();
         let keys = object.track(property).keys().iter().map(|k| k.frame);
+        // Keys after the end aren't shown.
+        let keys = keys.filter(|frame| *frame <= self.last);
         let near = keys.min_by(|a, b| off(*a).total_cmp(&off(*b)))?;
         (off(near) <= REACH).then_some((property, near))
     }
@@ -142,10 +144,12 @@ pub fn draw(world: &World, canvas: &mut Canvas, size: [f32; 2], shown: &Shown) {
         };
         text(canvas, name(property).into(), 14.0, y - 7.0, color(ink));
         if let [first, .., last] = keys {
-            let (from, to) = (line.x(first.frame as f32), line.x(last.frame as f32));
+            // It runs off the end when there are keys there.
+            let x = |frame: u32| line.x(frame.min(shown.last) as f32);
+            let (from, to) = (x(first.frame), x(last.frame));
             rule(canvas, [from, y], [to, y], color(Token::StrongStroke), 2.0);
         }
-        for key in keys {
+        for key in keys.iter().filter(|key| key.frame <= shown.last) {
             let x = line.x(key.frame as f32);
             let selected = shown.key == Some((property, key.frame));
             let (half, fill) = if selected {
