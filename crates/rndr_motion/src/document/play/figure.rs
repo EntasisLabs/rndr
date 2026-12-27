@@ -9,6 +9,8 @@ pub struct Figure {
     pub own: HashSet<ObjectId>,
     /// Animations, and how it is posed without them.
     pub cast: Option<Cast>,
+    /// The arms and legs of who is made of shapes.
+    pub limbs: Option<Limbs>,
     /// Where `id` is, from the feet, and its turn, when it faces +Z.
     pub root: Place,
     pub tall: f32,
@@ -43,7 +45,7 @@ impl Figure {
         root.position = Track::new(place.at);
         root.rotation = Track::new(degrees_near(place.turn, Vec3::ZERO));
 
-        let (feet, tall, wide, cast);
+        let (feet, tall, wide, cast, limbs);
         if let Some(character) = character {
             let joint = stage.joints(character).ok()?[0];
             tall = character.model.size().y.max(0.1);
@@ -51,6 +53,7 @@ impl Figure {
             let on = place.at - facing * joint.with_y(0.0);
             feet = on.with_y(stage.floor(character, still).max(0.0));
             cast = Some(Cast::new(stage, character.clone(), still, feet, facing));
+            limbs = None;
         } else {
             let mut low = Vec3::INFINITY;
             let mut high = Vec3::NEG_INFINITY;
@@ -66,6 +69,8 @@ impl Figure {
             wide = (size.x.min(size.z) * 0.5).clamp(tall * 0.1, tall * 0.5);
             feet = ((low + high) * 0.5).with_y(low.y.max(0.0));
             cast = None;
+            let paces = [WALK * tall, RUN * tall];
+            limbs = Limbs::new(stage, &own, id, still, paces);
         }
         let back = facing.inverse();
         let front = cast.as_ref().map_or(0.0, Cast::front);
@@ -81,6 +86,7 @@ impl Figure {
             feet,
             facing: about(facing) + front,
             cast,
+            limbs,
         })
     }
 }

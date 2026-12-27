@@ -82,6 +82,8 @@ pub struct Enemy {
     mood: Mood,
     /// Where it was a step before.
     was: Vec3,
+    /// Where its feet were when its limbs went on last.
+    shown: Vec3,
     speed: Vec3,
     /// What it stands on. `Some(None)` is the floor.
     ground: Option<Option<Solid>>,
@@ -219,6 +221,7 @@ impl Enemy {
         let chance = figure.id.0 as u32;
         Self {
             was: figure.feet,
+            shown: figure.feet,
             patrols: patrol.is_some(),
             patrol,
             mood: Mood::Calm(STANDS * 0.5),
@@ -623,7 +626,10 @@ impl Enemy {
         } else {
             let figure = &self.figure;
             let swing = self.swing();
-            let has_punch = figure.cast.as_ref().is_some_and(Cast::can_punch);
+            let has_punch = match (&figure.cast, &figure.limbs) {
+                (Some(cast), _) => cast.can_punch(),
+                (None, limbs) => limbs.as_ref().is_some_and(Limbs::can_punch),
+            };
             let (mut tilt, ahead) = swing.map_or((0.0, 0.0), |swing| lunge(swing, has_punch));
             if let Mood::Reels(passed) = self.mood {
                 tilt -= 0.35 * (passed / REELS * std::f32::consts::PI).sin();
@@ -927,14 +933,26 @@ impl Enemies {
     /// Have their animations go on. Where a foot came down, and how hard.
     pub fn go_on(&mut self, passed: f32) -> Vec<(Vec3, f32)> {
         let mut trod = Vec::new();
-        for enemy in self.all.iter_mut().filter(|e| e.stands() && !e.patrols) {
-            let speed = enemy.speed.with_y(0.0).length();
+        for enemy in self.all.iter_mut().filter(|e| e.stands()) {
+            // On a patrol the timeline moves it, and may have it start over somewhere else.
+            let went = (enemy.figure.feet - enemy.shown).with_y(0.0).length();
+            enemy.shown = enemy.figure.feet;
+            let speed = if !enemy.patrols {
+                enemy.speed.with_y(0.0).length()
+            } else if went < enemy.figure.tall * 0.5 {
+                went / passed.max(1e-4)
+            } else {
+                0.0
+            };
             // Who is hit back doesn't walk that way.
             let reels = matches!(enemy.mood, Mood::Reels(_));
-            if let Some(cast) = &mut enemy.figure.cast {
-                let hard = cast.go_on(passed, if reels { 0.0 } else { speed }, None);
-                trod.extend(hard.map(|hard| (enemy.figure.feet, hard)));
-            }
+            let speed = if reels { 0.0 } else { speed };
+            let hard = match (&mut enemy.figure.cast, &mut enemy.figure.limbs) {
+                (Some(cast), _) if !enemy.patrols => cast.go_on(passed, speed, None),
+                (None, Some(limbs)) => limbs.go_on(passed, speed, None),
+                _ => None,
+            };
+            trod.extend(hard.map(|hard| (enemy.figure.feet, hard)));
         }
         trod
     }
@@ -961,6 +979,11 @@ impl Enemies {
             object.rotation = Track::new(degrees_near(limb.turn, Vec3::ZERO));
             if self.all[*at].figure.cast.is_some() {
                 object.scale = Track::new(limb.size.max(Vec3::splat(SMALLEST)));
+            }
+        }
+        for enemy in self.all.iter().filter(|e| e.stands()) {
+            if let Some(limbs) = &enemy.figure.limbs {
+                limbs.show(&mut stage.objects, enemy.swing());
             }
         }
     }

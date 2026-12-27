@@ -13,6 +13,7 @@ mod enemies;
 mod fade;
 mod figure;
 mod gait;
+mod limbs;
 mod noises;
 mod punch;
 mod rules;
@@ -25,6 +26,7 @@ use bodies::{Bodies, PLAYER};
 use enemies::Enemies;
 use figure::Figure;
 use gait::Cast;
+use limbs::Limbs;
 pub use noises::Moment;
 use punch::Fists;
 use rules::Rules;
@@ -78,7 +80,9 @@ pub struct Controls {
 /// as it is.
 ///
 /// Its animations are found by their names: one for `idle`, `walk`, `run` and
-/// `jump`. Everything else goes on as the timeline has it, again and again, and is
+/// `jump`. Someone made of shapes needs none when the parts have names: `Left thigh`,
+/// `Left shin` and `Left foot`, `Left upper arm` and `Left forearm`, the same with
+/// `Right`, and `Chest`. Everything else goes on as the timeline has it, again and again, and is
 /// solid. What the character stands on takes it along. What is
 /// [loose](Role::Loose) falls, and goes where it is pushed.
 ///
@@ -123,6 +127,8 @@ pub struct Play {
     faded: HashMap<ObjectId, f32>,
     /// Animations, and how it is posed without them.
     cast: Option<Cast>,
+    /// The arms and legs of a player made of shapes.
+    limbs: Option<Limbs>,
     /// Where `player` is, from the feet, and its turn, when it faces +Z.
     root: Place,
     tall: f32,
@@ -212,6 +218,7 @@ impl Play {
         let Figure {
             own,
             cast,
+            limbs,
             root,
             tall,
             wide,
@@ -240,6 +247,7 @@ impl Play {
             walkers,
             faded: HashMap::new(),
             cast,
+            limbs,
             tall,
             wide,
             feet,
@@ -391,15 +399,18 @@ impl Play {
             self.follow(passed, Controls::default());
             return;
         }
-        if let Some(cast) = &mut self.cast {
-            // Nobody sees the moment between two stairs.
-            let air = self.ground.is_none() && self.off_ground > 0.05;
-            let leaves = (2.0 * GRAVITY * JUMP).sqrt() * self.tall;
-            // A jump goes from its way up to the same way down.
-            let flight = air.then(|| (0.5 - 0.5 * up / leaves).clamp(0.0, 1.0));
-            if let Some(hard) = cast.go_on(passed, flat, flight) {
-                self.tell_how(PlayEvent::Stepped, self.feet, hard);
-            }
+        // Nobody sees the moment between two stairs.
+        let air = self.ground.is_none() && self.off_ground > 0.05;
+        let leaves = (2.0 * GRAVITY * self.jump()).sqrt() * self.tall;
+        // A jump goes from its way up to the same way down.
+        let flight = air.then(|| (0.5 - 0.5 * up / leaves).clamp(0.0, 1.0));
+        let trod = match (&mut self.cast, &mut self.limbs) {
+            (Some(cast), _) => cast.go_on(passed, flat, flight),
+            (None, Some(limbs)) => limbs.go_on(passed, flat, flight),
+            (None, None) => None,
+        };
+        if let Some(hard) = trod {
+            self.tell_how(PlayEvent::Stepped, self.feet, hard);
         }
         self.pose();
         self.follow(passed, controls);
@@ -624,6 +635,15 @@ impl Play {
         cast.unwrap_or([WALK * self.tall, RUN * self.tall])
     }
 
+    /// How high it jumps, in its heights.
+    fn jump(&self) -> f32 {
+        if self.cast.is_some() {
+            JUMP
+        } else {
+            HOP
+        }
+    }
+
     /// The way ahead and to the right, over the floor.
     fn ways(&self) -> [Vec3; 2] {
         let (sin, cos) = self.camera.yaw.sin_cos();
@@ -652,8 +672,7 @@ impl Play {
         self.off_ground += passed;
         let mut stays = stands;
         if self.asked < LENIENT && self.off_ground < LENIENT {
-            let jump = if self.cast.is_some() { JUMP } else { HOP };
-            up = (2.0 * GRAVITY * jump).sqrt() * self.tall;
+            up = (2.0 * GRAVITY * self.jump()).sqrt() * self.tall;
             (self.asked, self.off_ground, stays) = (f32::INFINITY, f32::INFINITY, false);
             self.tell(PlayEvent::Jumped, self.feet);
         }
@@ -751,7 +770,10 @@ impl Play {
 
     /// Put the player's objects where it is.
     fn pose(&mut self) {
-        let has_punch = self.cast.as_ref().is_some_and(Cast::can_punch);
+        let has_punch = match (&self.cast, &self.limbs) {
+            (Some(cast), _) => cast.can_punch(),
+            (None, limbs) => limbs.as_ref().is_some_and(Limbs::can_punch),
+        };
         let (tilt, ahead) = self.fists.lunge(has_punch);
         let turn = Quat::from_rotation_y(self.facing);
         let on = Place {
@@ -767,6 +789,9 @@ impl Play {
             if let Some(root) = root {
                 root.position = Track::new(place.at);
                 root.rotation = Track::new(degrees_near(place.turn, Vec3::ZERO));
+            }
+            if let Some(limbs) = &self.limbs {
+                limbs.show(&mut self.stage.objects, self.fists.swing());
             }
             return;
         };

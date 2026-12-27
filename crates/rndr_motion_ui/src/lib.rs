@@ -76,7 +76,8 @@
 //! **Play mode** walks around in the scene as the selected character, or else as the
 //! first one, with W, A, S, D or the arrows, Shift to run, Space to jump, and F or a
 //! click to punch, or with a gamepad. It goes by the animations called idle, walk, run and jump, and one
-//! with punch, attack or hit in its name. Everything in the scene is solid
+//! with punch, attack or hit in its name. A **Figure** needs none, unless the timeline
+//! bends its limbs. Everything in the scene is solid
 //! unless its role under **In the game** says otherwise,
 //! and what the timeline moves takes along who stands on it. What is Loose falls,
 //! rolls and gets pushed around, and the timeline only says where it starts.

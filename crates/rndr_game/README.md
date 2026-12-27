@@ -119,7 +119,7 @@ fn main() -> Result<(), String> {
 
 Animations are found by their names: idle, walk, run and jump, and one with punch, attack
 or hit in it. A file with a single unnamed one goes by the name of the file. The hero
-made of shapes has none, and glides.
+and the enemies made of shapes need none: they walk, run, jump and punch by themselves.
 
 ## The editor
 

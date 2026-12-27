@@ -36,7 +36,7 @@ impl Default for Level {
 }
 
 impl Level {
-    /// An empty level, with a hero made of simple shapes.
+    /// An empty level, with a hero made of simple shapes, who walks without animations.
     pub fn new() -> Self {
         let mut project = Project::new(Document::default());
         let hero = done(project.add_group(figure("Hero", Color::rgb(0.36, 0.55, 0.94))));
