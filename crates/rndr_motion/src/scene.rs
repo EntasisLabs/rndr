@@ -1,0 +1,360 @@
+//! What is in a scene, and where a viewport point lands in it.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use glam::{Mat4, Quat, Vec3};
+use rndr_core::Color;
+use rndr_paint::Scene;
+
+/// Straight up or down has no yaw, so the camera stops just short of it.
+const PITCH_LIMIT: f32 = 1.55;
+const NEAR: f32 = 0.05;
+const FAR: f32 = 200.0;
+
+/// A camera, one light, and cubes. Right-handed, Y up, with the floor at
+/// `y = 0`.
+#[derive(Clone, Debug, Default)]
+pub struct Scene3d {
+    /// Where it is seen from.
+    pub camera: OrbitCamera,
+    /// The key light.
+    pub light: Light,
+    /// Every cube, in no particular order.
+    pub cubes: Vec<Cube>,
+    /// Draw a grid on the floor.
+    pub grid: bool,
+}
+
+impl Scene3d {
+    /// The nearest cube under `point`.
+    ///
+    /// `point` runs from `[0, 0]` at the viewport's top left to `[1, 1]` at
+    /// its bottom right. `aspect` is its width over its height.
+    pub fn pick(&self, point: [f32; 2], aspect: f32) -> Option<Hit> {
+        let (origin, direction) = self.camera.ray(point, aspect);
+        self.cubes
+            .iter()
+            .enumerate()
+            .filter_map(|(cube, c)| {
+                let (face, uv, distance) = c.hit(origin, direction)?;
+                Some(Hit {
+                    cube,
+                    face,
+                    uv,
+                    distance,
+                })
+            })
+            .min_by(|a, b| a.distance.total_cmp(&b.distance))
+    }
+}
+
+/// Where a ray met a cube.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Hit {
+    /// Index in [`Scene3d::cubes`].
+    pub cube: usize,
+    /// The face it met.
+    pub face: Face,
+    /// Place on the face, `[0, 0]` at its canvas's top left and `[1, 1]` at
+    /// its bottom right.
+    pub uv: [f32; 2],
+    /// Distance from the camera, in scene units.
+    pub distance: f32,
+}
+
+/// A perspective camera that circles a point.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OrbitCamera {
+    /// The point it looks at.
+    pub target: Vec3,
+    /// Radians around the Y axis. Zero looks from +Z.
+    pub yaw: f32,
+    /// Radians above the floor.
+    pub pitch: f32,
+    /// Distance from [`Self::target`].
+    pub distance: f32,
+    /// Vertical field of view in radians.
+    pub fov_y: f32,
+}
+
+impl Default for OrbitCamera {
+    fn default() -> Self {
+        Self {
+            target: Vec3::ZERO,
+            yaw: 0.6,
+            pitch: 0.4,
+            distance: 4.0,
+            fov_y: 0.7,
+        }
+    }
+}
+
+impl OrbitCamera {
+    /// Turn by radians. The pitch stops before the poles.
+    pub fn orbit(&mut self, yaw: f32, pitch: f32) {
+        self.yaw = (self.yaw + yaw) % std::f32::consts::TAU;
+        self.pitch = (self.pitch + pitch).clamp(-PITCH_LIMIT, PITCH_LIMIT);
+    }
+
+    /// Multiply the distance by `factor`, inside a usable range.
+    pub fn zoom(&mut self, factor: f32) {
+        self.distance = (self.distance * factor).clamp(0.5, 50.0);
+    }
+
+    /// Where the camera is.
+    pub fn eye(&self) -> Vec3 {
+        let (sin_yaw, cos_yaw) = self.yaw.sin_cos();
+        let (sin_pitch, cos_pitch) = self.pitch.sin_cos();
+        let back = Vec3::new(sin_yaw * cos_pitch, sin_pitch, cos_yaw * cos_pitch);
+        self.target + back * self.distance
+    }
+
+    /// World to clip space, with depth from 0 to 1.
+    pub fn view_projection(&self, aspect: f32) -> Mat4 {
+        Mat4::perspective_rh(self.fov_y, aspect, NEAR, FAR)
+            * Mat4::look_at_rh(self.eye(), self.target, Vec3::Y)
+    }
+
+    /// Origin and unit direction through `point`. See [`Scene3d::pick`].
+    pub fn ray(&self, point: [f32; 2], aspect: f32) -> (Vec3, Vec3) {
+        let eye = self.eye();
+        let forward = (self.target - eye).normalize();
+        let right = forward.cross(Vec3::Y).normalize();
+        let up = right.cross(forward);
+        let half = (self.fov_y * 0.5).tan();
+        let x = (point[0] * 2.0 - 1.0) * half * aspect;
+        let y = (1.0 - point[1] * 2.0) * half;
+        (eye, (forward + right * x + up * y).normalize())
+    }
+}
+
+/// A light far enough away that its rays are parallel.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Light {
+    /// From the scene toward the light. Any length but zero.
+    pub toward: Vec3,
+    /// Colour of the light.
+    pub color: Color,
+    /// How strong it is. 1 lights a facing white surface to white.
+    pub intensity: f32,
+    /// Light that reaches every surface, as a share of white.
+    pub ambient: f32,
+}
+
+impl Default for Light {
+    fn default() -> Self {
+        Self {
+            toward: Vec3::new(0.45, 0.8, 0.9),
+            color: Color::WHITE,
+            intensity: 0.8,
+            ambient: 0.25,
+        }
+    }
+}
+
+/// A box, one unit on each side before [`Self::scale`].
+#[derive(Clone, Debug)]
+pub struct Cube {
+    /// Its centre.
+    pub position: Vec3,
+    /// Turn about its centre.
+    pub rotation: Quat,
+    /// Size along each of its own axes.
+    pub scale: Vec3,
+    /// Colour of the bare surface, which also shows through a canvas.
+    pub color: Color,
+    /// Canvases, by the face they cover.
+    pub canvases: BTreeMap<Face, FaceCanvas>,
+}
+
+impl Default for Cube {
+    fn default() -> Self {
+        Self {
+            position: Vec3::ZERO,
+            rotation: Quat::IDENTITY,
+            scale: Vec3::ONE,
+            color: Color::WHITE,
+            canvases: BTreeMap::new(),
+        }
+    }
+}
+
+impl Cube {
+    /// Its own space, where it spans −0.5 to 0.5, to the world.
+    pub fn model(&self) -> Mat4 {
+        Mat4::from_scale_rotation_translation(self.scale, self.rotation, self.position)
+    }
+
+    /// Enter the cube's own space and find the nearest slab the ray enters by.
+    fn hit(&self, origin: Vec3, direction: Vec3) -> Option<(Face, [f32; 2], f32)> {
+        if self.scale.min_element() <= 0.0 {
+            return None;
+        }
+        let inverse = self.model().inverse();
+        // Not normalized, so distances along it are still world distances.
+        let start = inverse.transform_point3(origin);
+        let step = inverse.transform_vector3(direction);
+        let (face, distance) = Face::ALL
+            .into_iter()
+            .filter_map(|face| {
+                let [right, up, normal] = face.axes();
+                let toward = step.dot(normal);
+                if toward >= 0.0 {
+                    return None;
+                }
+                let distance = (0.5 - start.dot(normal)) / toward;
+                let at = start + step * distance;
+                let inside = at.dot(right).abs() <= 0.5 && at.dot(up).abs() <= 0.5;
+                (distance > 0.0 && inside).then_some((face, distance))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))?;
+        let at = start + step * distance;
+        let [right, up, _] = face.axes();
+        Some((face, [0.5 + at.dot(right), 0.5 - at.dot(up)], distance))
+    }
+}
+
+/// A side of a [`Cube`], named as seen from +Z before it is turned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Face {
+    /// +Z.
+    Front,
+    /// −Z.
+    Back,
+    /// +X.
+    Right,
+    /// −X.
+    Left,
+    /// +Y.
+    Top,
+    /// −Y.
+    Bottom,
+}
+
+impl Face {
+    /// Every face.
+    pub const ALL: [Self; 6] = [
+        Self::Front,
+        Self::Back,
+        Self::Right,
+        Self::Left,
+        Self::Top,
+        Self::Bottom,
+    ];
+
+    /// Right, up and outward for someone looking straight at the face.
+    pub(crate) fn axes(self) -> [Vec3; 3] {
+        let (right, up) = match self {
+            Self::Front => (Vec3::X, Vec3::Y),
+            Self::Back => (Vec3::NEG_X, Vec3::Y),
+            Self::Right => (Vec3::NEG_Z, Vec3::Y),
+            Self::Left => (Vec3::Z, Vec3::Y),
+            Self::Top => (Vec3::X, Vec3::NEG_Z),
+            Self::Bottom => (Vec3::X, Vec3::Z),
+        };
+        [right, up, right.cross(up)]
+    }
+}
+
+/// A canvas stretched over a face.
+///
+/// To change it, record a new [`Scene`] and replace this. The viewport repaints
+/// when `scene` is a different allocation, so an unchanged canvas costs
+/// nothing.
+#[derive(Clone, Debug)]
+pub struct FaceCanvas {
+    /// The recorded canvas.
+    pub scene: Arc<Scene>,
+    /// The part of it that covers the face, from the origin, in canvas units.
+    pub size: [f32; 2],
+    /// Texture pixels per canvas unit.
+    pub scale: f32,
+}
+
+impl FaceCanvas {
+    /// `scene` over a `width` by `height` canvas, at 2 pixels a unit.
+    pub fn new(scene: Scene, width: f32, height: f32) -> Self {
+        Self {
+            scene: Arc::new(scene),
+            size: [width, height],
+            scale: 2.0,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn close(a: f32, b: f32) -> bool {
+        (a - b).abs() < 1e-3
+    }
+
+    #[test]
+    fn a_picked_point_projects_back_to_where_it_was_picked() {
+        let mut scene = Scene3d::default();
+        scene.cubes.push(Cube {
+            position: Vec3::new(0.2, -0.1, 0.3),
+            rotation: Quat::from_euler(glam::EulerRot::YXZ, 0.5, 0.3, -0.2),
+            scale: Vec3::new(1.5, 0.8, 1.1),
+            ..Cube::default()
+        });
+        scene.camera.target = scene.cubes[0].position;
+        let aspect = 1.6;
+        let mut faces = std::collections::BTreeSet::new();
+        for turn in 0..12 {
+            scene.camera.yaw = turn as f32 * 0.55;
+            scene.camera.pitch = (turn as f32 - 6.0) * 0.2;
+            for point in [[0.5, 0.5], [0.46, 0.55], [0.55, 0.47]] {
+                let hit = scene
+                    .pick(point, aspect)
+                    .expect("the cube fills the middle");
+                faces.insert(hit.face);
+                let [right, up, normal] = hit.face.axes();
+                let local = right * (hit.uv[0] - 0.5) + up * (0.5 - hit.uv[1]) + normal * 0.5;
+                let clip = scene.camera.view_projection(aspect)
+                    * scene.cubes[0].model()
+                    * local.extend(1.0);
+                assert!(close(clip.x / clip.w * 0.5 + 0.5, point[0]), "{hit:?}");
+                assert!(close(0.5 - clip.y / clip.w * 0.5, point[1]), "{hit:?}");
+            }
+        }
+        assert_eq!(faces.len(), 6, "the camera went all the way round");
+    }
+
+    #[test]
+    fn the_nearest_cube_wins_and_empty_space_misses() {
+        let mut scene = Scene3d::default();
+        scene.camera.yaw = 0.0;
+        scene.camera.pitch = 0.0;
+        for z in [-2.0, 0.0] {
+            scene.cubes.push(Cube {
+                position: Vec3::Z * z,
+                ..Cube::default()
+            });
+        }
+        let hit = scene.pick([0.5, 0.5], 1.0).unwrap();
+        assert_eq!((hit.cube, hit.face), (1, Face::Front));
+        assert!(close(hit.distance, 3.5));
+        assert_eq!(scene.pick([0.02, 0.02], 1.0), None);
+    }
+
+    #[test]
+    fn canvas_uv_starts_at_the_top_left() {
+        let mut scene = Scene3d::default();
+        scene.camera.yaw = 0.0;
+        scene.camera.pitch = 0.0;
+        scene.cubes.push(Cube::default());
+        let hit = scene.pick([0.4, 0.45], 1.0).unwrap();
+        assert!(hit.uv[0] < 0.5 && hit.uv[1] < 0.5, "{hit:?}");
+    }
+
+    #[test]
+    fn the_camera_stops_before_the_poles() {
+        let mut camera = OrbitCamera::default();
+        camera.orbit(0.0, 100.0);
+        assert!(camera.view_projection(1.0).is_finite());
+        assert!(camera.ray([0.5, 0.5], 1.0).1.is_finite());
+    }
+}

@@ -1119,7 +1119,7 @@ fn write_atlas(
     );
 }
 
-fn frame_for_rect(scene: &Scene, rect: Rect) -> Frame {
+pub(crate) fn frame_for_rect(scene: &Scene, rect: Rect) -> Frame {
     let shift = Affine::translate(-rect.x, -rect.y);
     let mut draws = Vec::with_capacity(scene.commands.len() + 2);
     draws.push(Placed {

@@ -4052,6 +4052,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "rndr_motion"
+version = "0.9.1"
+dependencies = [
+ "glam",
+ "rndr_core",
+ "rndr_paint",
+ "rndr_render",
+]
+
+[[package]]
 name = "rndr_paint"
 version = "0.9.1"
 dependencies = [
