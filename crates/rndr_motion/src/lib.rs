@@ -66,6 +66,8 @@ mod morph;
 #[cfg(test)]
 #[path = "../tests/person/mod.rs"]
 mod person;
+#[cfg(feature = "print")]
+mod print;
 mod quantized;
 mod reach;
 mod scene;
@@ -86,13 +88,15 @@ pub use clip::Clip;
 pub use document::{
     Attack, Block, BlockId, Camera, CameraPart, Controls, Copied, Document, Drawing, Edit,
     EditError, Happening, Ink, Kept, Look, Moment, Object, ObjectId, Phase, Placed, Play,
-    PlayEvent, Property, Question, Role, Rub, Score, Shift, Sky, SkyKind, Strength, DRAWING_SIZE,
+    PlayEvent, Printer, Property, Question, Role, Rub, Score, Shift, Sky, SkyKind, Strength, DRAWING_SIZE,
 };
 pub use form::{Corner, Form, Make, Sketch, SketchError};
 pub use gizmo::{Gizmo, Grab, Tool, View};
 pub use glam;
 pub use history::Project;
 pub use model::Model;
+#[cfg(feature = "print")]
+pub use print::{Fix, Printout, Trouble, Workshop};
 pub use scene::{
     Cube, Face, FaceCanvas, Floor, Hit, Light, OrbitCamera, Scene3d, Shape, Skin, Spark, Speck,
 };

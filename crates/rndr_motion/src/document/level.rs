@@ -243,7 +243,8 @@ impl Document {
     /// Everything but `but`.
     fn blocks_in(&self, but: &HashSet<ObjectId>, frame: f32) -> Vec<Obstacle> {
         let places = self.places(frame);
-        let there = self.objects.iter().filter(|o| !but.contains(&o.id));
+        // Something can go into a hole.
+        let there = self.objects.iter().filter(|o| !but.contains(&o.id) && !o.hole);
         there
             .map(|object| {
                 let cube = self.place(object, frame, &places).cube;
