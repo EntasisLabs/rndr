@@ -668,18 +668,15 @@ impl Editor {
 
     #[view]
     pub(crate) fn holes_button(&self) -> View<Act> {
-        Button(
-            if self.print.hides_holes {
-                "Holes hidden"
-            } else {
-                "Holes shown"
-            },
+        IconButton(
+            Circle,
+            label = "Show holes",
+            tooltip = "Show holes, or see it as it gets printed",
             variant = if self.print.hides_holes {
-                Secondary
-            } else {
                 Quiet
+            } else {
+                Secondary
             },
-            tooltip = "See it as it gets printed",
             on_press = ShowHoles,
         )
     }

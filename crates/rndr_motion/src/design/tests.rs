@@ -566,3 +566,66 @@ fn light_bends_over_what_is_round_and_not_over_what_is_flat() {
     let block = build(&block(Vec3::ONE)).form;
     assert!(block.mesh().vertices.iter().all(|v| !v.bent));
 }
+
+/// How many parts there are that don't touch.
+fn parts(built: &Built) -> usize {
+    let mut parts: Vec<Vec<[u32; 3]>> = Vec::new();
+    for corners in built.form.rough() {
+        let mut one = corners.map(|at| at.to_array().map(f32::to_bits)).to_vec();
+        parts.retain_mut(|part| {
+            let touches = part.iter().any(|at| one[..3].contains(at));
+            if touches {
+                one.append(part);
+            }
+            !touches
+        });
+        parts.push(one);
+    }
+    parts.len()
+}
+
+#[test]
+fn what_is_hollow_stays_hollow() {
+    let mut design = block(Vec3::splat(2.0));
+    design.add(What::Spin {
+        spot: Spot::STANDING,
+        drawing: Flat::round(1.0, 1.0),
+        cuts: true,
+    });
+    let hollow = volume(&build(&design));
+    close(hollow, 8.0 - PI / 6.0, 0.02);
+    // The same with a speck of its own size next to nothing beside it.
+    design.add(What::Pull {
+        spot: Spot::facing(Vec3::X * 3.0, Vec3::Y),
+        drawing: Flat::rectangle(0.003, 0.003),
+        range: [0.0, 0.003],
+        cuts: false,
+    });
+    let built = build(&design);
+    close(volume(&built), hollow, 1e-4);
+    assert_eq!(parts(&built), 2);
+}
+
+#[test]
+fn cutting_leaves_no_specks_behind() {
+    // Two dents in the side of a body, with a lip around each.
+    let mut design = body();
+    for z in [-1.2, 1.1] {
+        design.add(What::Pull {
+            spot: Spot::facing(Vec3::new(0.9, 0.4, z), Vec3::X),
+            drawing: Flat::round(0.7, 0.7),
+            range: [-0.4, 0.4],
+            cuts: true,
+        });
+    }
+    let mut design = beveled(&design, 0.02, true, |edge| {
+        let mut steps = edge.id.between.iter().map(|side| side.step);
+        steps.any(|step| step == 0) && edge.id.between.iter().any(|side| side.step > 0)
+    });
+    design.add(What::Mirror {
+        toward: Vec3::NEG_X,
+        middle: 0.0,
+    });
+    let built = build(&design);
+    assert_eq!(parts(&built), 1);
+}

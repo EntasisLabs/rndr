@@ -257,8 +257,7 @@ fn what_is_modeled_can_be_copied_into_a_game() {
     let there = ui.screen().document().objects().last().unwrap().clone();
     assert_eq!(there.form().unwrap().design().unwrap().steps.len(), 2);
     // And it can be modeled further there.
-    ui.press(&format!("middle/inspector/steps/step/1/row"))
-        .unwrap();
+    ui.press("middle/inspector/steps/step/1/row").unwrap();
     ui.run("press toolbar/right/play").unwrap();
     std::fs::remove_dir_all(&folder).unwrap();
 }

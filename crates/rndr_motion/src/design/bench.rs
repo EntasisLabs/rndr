@@ -26,6 +26,8 @@ const PIECES: usize = 24;
 const LOOSE: f64 = 0.03;
 /// Steps that are remembered.
 const KNOWN: usize = 64;
+/// The smallest part of a solid that isn't a speck, as a share of all of it.
+const DUST: f64 = 1e-8;
 
 /// Why a step does nothing, or not all that it says. The others are still made.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -315,11 +317,27 @@ fn take(step: &Step, before: Option<&Manifold>) -> Result<Manifold, Problem> {
     if solid.status() != Error::NoError {
         return Err(Problem::Open);
     }
-    let solid = solid.simplify(CLOSE);
+    let solid = without_dust(solid.simplify(CLOSE));
     if solid.is_empty() {
         return Err(Problem::Nothing);
     }
     Ok(solid)
+}
+
+/// Without the specks that cutting right along a side can leave behind.
+fn without_dust(solid: Manifold) -> Manifold {
+    let parts = solid.decompose();
+    if parts.len() < 2 {
+        return solid;
+    }
+    let least = solid.volume() * DUST;
+    // What is hollow has a part that is inside out, and that has to stay.
+    let is_speck = |part: &Manifold| part.volume().abs() < least;
+    if !parts.iter().any(is_speck) {
+        return solid;
+    }
+    let parts: Vec<Manifold> = parts.into_iter().filter(|part| !is_speck(part)).collect();
+    Manifold::compose(&parts)
 }
 
 /// `spot` with the side that it is on where that is now.
@@ -401,7 +419,10 @@ fn pieces(solid: &Manifold, most: usize) -> Vec<Surface> {
     let long = long.into_iter().fold(0.0, f64::max);
     let around = |solid: &Manifold| solid.convex_hull();
     let loose = |solid: &Manifold| around(solid).volume() - solid.volume();
-    let whole = solid.simplify(long * 0.004);
+    // Its sides don't matter any more, so what lies flat becomes one.
+    let rough = solid.as_original().simplify(long * 0.004);
+    let is_like_it = (rough.volume() - solid.volume()).abs() <= solid.volume() * LOOSE;
+    let whole = if is_like_it { rough } else { solid.clone() };
     let enough = whole.volume() * LOOSE;
     let mut done: Vec<Manifold> = Vec::new();
     let mut open: Vec<(f64, Manifold)> = whole
@@ -424,7 +445,7 @@ fn pieces(solid: &Manifold, most: usize) -> Vec<Surface> {
             (Place::new(0.0, 1.0, 0.0), low.y, high.y),
             (Place::new(0.0, 0.0, 1.0), low.z, high.z),
         ] {
-            for share in [0.2, 0.35, 0.5, 0.65, 0.8] {
+            for share in [0.25, 0.5, 0.75] {
                 let (a, b) = part.split_by_plane(way, from + (to - from) * share);
                 if a.is_empty() || b.is_empty() {
                     continue;

@@ -119,6 +119,8 @@ pub(crate) enum Over {
 pub(crate) struct Modeling {
     bench: RefCell<Bench>,
     known: RefCell<Vec<Known>>,
+    /// What was made last, which is about to be looked at.
+    fresh: RefCell<Option<Built>>,
     /// The step of the selected object that shows.
     pub step: Option<u32>,
     /// A cross-section of that, and a corner of it.
@@ -433,7 +435,12 @@ impl Editor {
             None => {
                 let mut bench = self.model.bench.borrow_mut();
                 let design = bench.design_of(&object.shape, size)?;
-                let built = bench.build(&design, false).ok()?;
+                let fresh = self.model.fresh.take();
+                let fresh = fresh.filter(|built| built.form.design() == Some(&design));
+                let built = match fresh {
+                    Some(built) => built,
+                    None => bench.build(&design, false).ok()?,
+                };
                 Known {
                     shape: object.shape.clone(),
                     size,
@@ -490,10 +497,9 @@ impl Editor {
                 let trouble = built.problems.iter().find(|(step, _)| Some(*step) == own);
                 let trouble = trouble.or(built.problems.first());
                 self.status = trouble.map_or_else(String::new, |(_, why)| why.to_string());
-                Some(Edit::Remake {
-                    id,
-                    to: Arc::clone(&built.form),
-                })
+                let to = Arc::clone(&built.form);
+                self.model.fresh.replace(Some(built));
+                Some(Edit::Remake { id, to })
             }
             Err(error) => {
                 self.status = error.to_string();

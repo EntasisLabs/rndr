@@ -32,6 +32,11 @@
 //! shines and lets through. In a game coins and goals glow without one, and what
 //! happens throws up [`Spark`]s.
 //!
+//! A [`Form`] can also be modeled: its [`Design`] is a list of [`Step`]s, such as a drawing
+//! pulled out of a side, a bevel, a smooth body or a mirror. With the `design` feature a
+//! `Bench` makes the solid of that, and does the later steps again when an earlier one
+//! changes. What was made is kept in the document, so it shows without that feature.
+//!
 //! With the `print` feature, a `Workshop` cuts the objects that are a hole out of the
 //! others, finds what a 3D printer can't make, and gives a `Printout` to save as a 3MF or
 //! STL file. A document for that has a [`Printer`].
