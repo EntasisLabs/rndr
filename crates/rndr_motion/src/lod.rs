@@ -1,7 +1,7 @@
 //! Quadric Error Metric (QEM) mesh simplification, auto-LOD chains, and frustum culling.
 
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, BinaryHeap};
+use std::collections::{BTreeMap, BinaryHeap, HashMap};
 
 use glam::{DVec3, Mat4, Vec3, Vec4};
 use rndr_core::Color;
@@ -452,8 +452,22 @@ struct QemVertex {
     quadric: Quadric,
     alive: bool,
     is_boundary: bool,
-    version: u32,
     tris: Vec<usize>,
+}
+
+/// Equivalence class of vertices sharing the same welded 3D position (e.g. across UV/normal seams).
+struct WeldGroup {
+    members: Vec<usize>,
+    version: u32,
+    alive: bool,
+}
+
+/// Directed 1-to-1 matching of active mesh edges between two weld groups.
+struct MatchedWeldEdge {
+    dst_w: usize,
+    src_w: usize,
+    pairs: Vec<(usize, usize)>,
+    locked_pos: Option<Vec3>,
 }
 
 /// Internal triangle state during QEM decimation.
@@ -463,25 +477,25 @@ struct QemTriangle {
     alive: bool,
 }
 
-/// Min-heap candidate for collapsing undirected edge `(v0, v1)` into `v0`.
+/// Min-heap candidate for collapsing welded edge `(dst_w, src_w)` by merging `src_w` into `dst_w`.
 #[derive(Clone, Copy, Debug)]
 struct CollapseCandidate {
     cost: f64,
-    v0: usize,
-    v1: usize,
-    v0_version: u32,
-    v1_version: u32,
+    dst_w: usize,
+    src_w: usize,
+    dst_version: u32,
+    src_version: u32,
     target_pos: Vec3,
-    target_uv: [f32; 2],
+    target_t: f32,
 }
 
 impl PartialEq for CollapseCandidate {
     fn eq(&self, other: &Self) -> bool {
         self.cost.to_bits() == other.cost.to_bits()
-            && self.v0 == other.v0
-            && self.v1 == other.v1
-            && self.v0_version == other.v0_version
-            && self.v1_version == other.v1_version
+            && self.dst_w == other.dst_w
+            && self.src_w == other.src_w
+            && self.dst_version == other.dst_version
+            && self.src_version == other.src_version
     }
 }
 
@@ -496,23 +510,25 @@ impl PartialOrd for CollapseCandidate {
 impl Ord for CollapseCandidate {
     fn cmp(&self, other: &Self) -> Ordering {
         // Reversed ordering so BinaryHeap behaves as a min-heap on `cost`,
-        // with deterministic tie-breaking on vertex indices and versions.
+        // with deterministic tie-breaking on weld-group indices and versions.
         other
             .cost
             .total_cmp(&self.cost)
-            .then_with(|| other.v0.cmp(&self.v0))
-            .then_with(|| other.v1.cmp(&self.v1))
-            .then_with(|| other.v0_version.cmp(&self.v0_version))
-            .then_with(|| other.v1_version.cmp(&self.v1_version))
+            .then_with(|| other.dst_w.cmp(&self.dst_w))
+            .then_with(|| other.src_w.cmp(&self.src_w))
+            .then_with(|| other.dst_version.cmp(&self.dst_version))
+            .then_with(|| other.src_version.cmp(&self.src_version))
     }
 }
 
 /// Simplifies an indexed triangle mesh using Garland–Heckbert Quadric Error Metrics (QEM).
 ///
-/// Builds per-vertex plane quadrics plus orthogonal boundary-plane penalties along open edges,
-/// greedily collapses minimum-error edges using optimal placement while rejecting normal flips
-/// and non-manifold/degenerate collapses, interpolates UVs, compacts active geometry, and
-/// recomputes area-weighted smooth vertex normals.
+/// Builds per-vertex plane quadrics plus orthogonal boundary-plane penalties along true
+/// geometric open borders (while welding coincident UV/normal seam vertices so paired seam
+/// edges collapse synchronously without tearing cracks), greedily collapses minimum-error
+/// edges using optimal placement while rejecting normal flips and non-manifold/degenerate
+/// collapses, interpolates UVs, compacts active geometry, and recomputes area-weighted
+/// smooth vertex normals.
 pub fn simplify_mesh(
     positions: &[[f32; 3]],
     uvs: &[[f32; 2]],
@@ -531,7 +547,6 @@ pub fn simplify_mesh(
             quadric: Quadric::zero(),
             alive: true,
             is_boundary: false,
-            version: 0,
             tris: Vec::new(),
         })
         .collect();
@@ -600,35 +615,79 @@ pub fn simplify_mesh(
         return SimplifiedMesh::default();
     }
 
-    // Add strong orthogonal boundary-plane quadrics on open border edges.
+    for v in &mut verts {
+        if v.tris.is_empty() {
+            v.alive = false;
+        }
+    }
+
+    // Group coincident vertices (e.g. duplicated along UV or normal seams) by position.
+    let (weld_id, mut weld_groups) = build_weld_groups(positions);
+    for group in &mut weld_groups {
+        group.members.retain(|&vi| verts[vi].alive);
+        group.alive = !group.members.is_empty();
+    }
+    let has_seams = weld_groups.iter().any(|g| g.members.len() > 1);
+
+    let mut welded_edge_tris: BTreeMap<(usize, usize), usize> = BTreeMap::new();
+    for tri in &tris {
+        let [i0, i1, i2] = tri.v;
+        for (a, b) in [(i0, i1), (i1, i2), (i2, i0)] {
+            let wa = weld_id[a];
+            let wb = weld_id[b];
+            if wa != wb {
+                *welded_edge_tris.entry(edge_key(wa, wb)).or_insert(0) += 1;
+            }
+        }
+    }
+
+    // Add strong orthogonal boundary-plane quadrics only on true geometric open border edges
+    // (edges that remain open even after welding coincident seam vertices).
     let boundary_weight = options.boundary_weight.max(0.0);
     for (&(u, v), incident) in &edge_tris {
         if incident.len() == 1 {
-            verts[u].is_boundary = true;
-            verts[v].is_boundary = true;
-            if boundary_weight > 0.0 {
-                let tn = tris[incident[0]].normal;
-                if tn.length_squared() > 0.5 {
-                    let pu = DVec3::new(
-                        verts[u].pos.x as f64,
-                        verts[u].pos.y as f64,
-                        verts[u].pos.z as f64,
-                    );
-                    let pv = DVec3::new(
-                        verts[v].pos.x as f64,
-                        verts[v].pos.y as f64,
-                        verts[v].pos.z as f64,
-                    );
-                    let tn64 = DVec3::new(tn.x as f64, tn.y as f64, tn.z as f64);
-                    let edge_dir = pv - pu;
-                    let bn_raw = edge_dir.cross(tn64);
-                    let bn_len = bn_raw.length();
-                    if bn_len > 1e-12 {
-                        let bn = bn_raw / bn_len;
-                        let bd = -bn.dot(pu);
-                        let bq = Quadric::from_plane(bn.x, bn.y, bn.z, bd).scale(boundary_weight);
-                        verts[u].quadric += bq;
-                        verts[v].quadric += bq;
+            let wu = weld_id[u];
+            let wv = weld_id[v];
+            let welded_count = if wu != wv {
+                welded_edge_tris
+                    .get(&edge_key(wu, wv))
+                    .copied()
+                    .unwrap_or(1)
+            } else {
+                2
+            };
+            if welded_count == 1 {
+                for &vu in &weld_groups[wu].members {
+                    verts[vu].is_boundary = true;
+                }
+                for &vv in &weld_groups[wv].members {
+                    verts[vv].is_boundary = true;
+                }
+                if boundary_weight > 0.0 {
+                    let tn = tris[incident[0]].normal;
+                    if tn.length_squared() > 0.5 {
+                        let pu = DVec3::new(
+                            verts[u].pos.x as f64,
+                            verts[u].pos.y as f64,
+                            verts[u].pos.z as f64,
+                        );
+                        let pv = DVec3::new(
+                            verts[v].pos.x as f64,
+                            verts[v].pos.y as f64,
+                            verts[v].pos.z as f64,
+                        );
+                        let tn64 = DVec3::new(tn.x as f64, tn.y as f64, tn.z as f64);
+                        let edge_dir = pv - pu;
+                        let bn_raw = edge_dir.cross(tn64);
+                        let bn_len = bn_raw.length();
+                        if bn_len > 1e-12 {
+                            let bn = bn_raw / bn_len;
+                            let bd = -bn.dot(pu);
+                            let bq =
+                                Quadric::from_plane(bn.x, bn.y, bn.z, bd).scale(boundary_weight);
+                            verts[u].quadric += bq;
+                            verts[v].quadric += bq;
+                        }
                     }
                 }
             }
@@ -646,9 +705,11 @@ pub fn simplify_mesh(
     let mut alive_tris = initial_tris;
 
     if alive_tris > target_tris && max_error >= 0.0 {
-        let mut heap = BinaryHeap::with_capacity(edge_tris.len());
-        for &(u, v) in edge_tris.keys() {
-            if let Some(cand) = evaluate_collapse(&verts, u, v) {
+        let mut heap = BinaryHeap::with_capacity(welded_edge_tris.len());
+        for &(wa, wb) in welded_edge_tris.keys() {
+            if let Some(cand) =
+                evaluate_weld_collapse(&verts, &tris, &weld_id, &weld_groups, wa, wb)
+            {
                 heap.push(cand);
             }
         }
@@ -661,72 +722,116 @@ pub fn simplify_mesh(
             if cand.cost > max_error {
                 break;
             }
-            let v0 = cand.v0;
-            let v1 = cand.v1;
-            if !verts[v0].alive
-                || !verts[v1].alive
-                || verts[v0].version != cand.v0_version
-                || verts[v1].version != cand.v1_version
+            let dst_w = cand.dst_w;
+            let src_w = cand.src_w;
+            if !weld_groups[dst_w].alive
+                || !weld_groups[src_w].alive
+                || weld_groups[dst_w].version != cand.dst_version
+                || weld_groups[src_w].version != cand.src_version
             {
                 continue;
             }
-            if !can_collapse(&verts, &tris, v0, v1, cand.target_pos) {
+            let Some(matched) =
+                match_weld_edge(&verts, &tris, &weld_id, &weld_groups, dst_w, src_w)
+            else {
+                continue;
+            };
+            if matched.dst_w != dst_w || matched.src_w != src_w {
+                continue;
+            }
+            if !can_collapse_weld(
+                &verts,
+                &tris,
+                &weld_id,
+                &weld_groups,
+                &matched,
+                cand.target_pos,
+                has_seams,
+            ) {
                 continue;
             }
 
-            // Commit collapse: merge v1 into v0.
-            let q_combined = verts[v0].quadric.add(verts[v1].quadric);
-            let v1_boundary = verts[v1].is_boundary;
-            let v1_tris = std::mem::take(&mut verts[v1].tris);
+            // Commit synchronized collapse: merge every matched pair (v -> u) to the exact same position.
+            let src_boundary = weld_groups[src_w]
+                .members
+                .iter()
+                .any(|&v| verts[v].is_boundary);
 
-            verts[v0].pos = cand.target_pos;
-            verts[v0].uv = cand.target_uv;
-            verts[v0].quadric = q_combined;
-            verts[v0].is_boundary |= v1_boundary;
-            verts[v0].version = verts[v0].version.wrapping_add(1);
-            verts[v1].alive = false;
+            for &(u, v) in &matched.pairs {
+                let q_combined = verts[u].quadric.add(verts[v].quadric);
+                let uv0 = verts[u].uv;
+                let uv1 = verts[v].uv;
+                let target_uv = [
+                    uv0[0] + (uv1[0] - uv0[0]) * cand.target_t,
+                    uv0[1] + (uv1[1] - uv0[1]) * cand.target_t,
+                ];
+                let v_tris = std::mem::take(&mut verts[v].tris);
 
-            for ti in v1_tris {
-                if !tris[ti].alive {
-                    continue;
-                }
-                if tris[ti].v.contains(&v0) {
-                    tris[ti].alive = false;
-                    alive_tris -= 1;
-                } else {
-                    for slot in &mut tris[ti].v {
-                        if *slot == v1 {
-                            *slot = v0;
-                        }
+                verts[u].pos = cand.target_pos;
+                verts[u].uv = target_uv;
+                verts[u].quadric = q_combined;
+                verts[v].alive = false;
+
+                for ti in v_tris {
+                    if !tris[ti].alive {
+                        continue;
                     }
-                    verts[v0].tris.push(ti);
+                    if tris[ti].v.contains(&u) {
+                        tris[ti].alive = false;
+                        alive_tris -= 1;
+                    } else {
+                        for slot in &mut tris[ti].v {
+                            if *slot == v {
+                                *slot = u;
+                            }
+                        }
+                        verts[u].tris.push(ti);
+                    }
                 }
+
+                verts[u].tris.retain(|&ti| tris[ti].alive);
+                verts[u].tris.sort_unstable();
+                verts[u].tris.dedup();
             }
 
-            // Compact alive incident triangles on v0 and refresh their normals.
-            verts[v0].tris.retain(|&ti| tris[ti].alive);
-            verts[v0].tris.sort_unstable();
-            verts[v0].tris.dedup();
+            if src_boundary {
+                for &u in &weld_groups[dst_w].members {
+                    verts[u].is_boundary = true;
+                }
+            }
+            weld_groups[dst_w].version = weld_groups[dst_w].version.wrapping_add(1);
+            weld_groups[src_w].members.clear();
+            weld_groups[src_w].alive = false;
+            weld_groups[src_w].version = weld_groups[src_w].version.wrapping_add(1);
 
+            // Refresh normals for surviving triangles incident to dst_w and re-evaluate neighbor edges.
             neighbors_buf.clear();
-            for &ti in &verts[v0].tris {
-                let [a, b, c] = tris[ti].v;
-                let pa = verts[a].pos;
-                let pb = verts[b].pos;
-                let pc = verts[c].pos;
-                tris[ti].normal = (pb - pa).cross(pc - pa).normalize_or_zero();
-                for &nv in &[a, b, c] {
-                    if nv != v0 && verts[nv].alive {
-                        neighbors_buf.push(nv);
+            for &u in &weld_groups[dst_w].members {
+                for &ti in &verts[u].tris {
+                    if !tris[ti].alive {
+                        continue;
+                    }
+                    let [a, b, c] = tris[ti].v;
+                    let pa = verts[a].pos;
+                    let pb = verts[b].pos;
+                    let pc = verts[c].pos;
+                    tris[ti].normal = (pb - pa).cross(pc - pa).normalize_or_zero();
+                    for &nv in &[a, b, c] {
+                        let nw = weld_id[nv];
+                        if nw != dst_w && weld_groups[nw].alive {
+                            neighbors_buf.push(nw);
+                        }
                     }
                 }
             }
             neighbors_buf.sort_unstable();
             neighbors_buf.dedup();
 
-            for &nb in &neighbors_buf {
-                let (ea, eb) = edge_key(v0, nb);
-                if let Some(next_cand) = evaluate_collapse(&verts, ea, eb) {
+            for &nb_w in &neighbors_buf {
+                let (wa, wb) = edge_key(dst_w, nb_w);
+                if let Some(next_cand) =
+                    evaluate_weld_collapse(&verts, &tris, &weld_id, &weld_groups, wa, wb)
+                {
                     heap.push(next_cand);
                 }
             }
@@ -736,79 +841,419 @@ pub fn simplify_mesh(
     compact_mesh(&verts, &tris)
 }
 
-/// Evaluates optimal target vertex placement, UV interpolation, and QEM cost for edge `(v0, v1)`.
-fn evaluate_collapse(verts: &[QemVertex], v0: usize, v1: usize) -> Option<CollapseCandidate> {
-    if v0 == v1 || !verts[v0].alive || !verts[v1].alive {
+/// Groups vertices within a small spatial tolerance into deterministic position-welded equivalence classes.
+fn build_weld_groups(positions: &[[f32; 3]]) -> (Vec<usize>, Vec<WeldGroup>) {
+    let n = positions.len();
+    if n == 0 {
+        return (Vec::new(), Vec::new());
+    }
+
+    let extent = compute_bounding_extent(positions);
+    let eps = (extent * 1e-5).clamp(1e-7, 1e-4);
+    let eps_sq = eps * eps;
+    let inv_eps = 1.0_f64 / (eps as f64);
+
+    let mut parent: Vec<usize> = (0..n).collect();
+
+    fn find(parent: &mut [usize], mut x: usize) -> usize {
+        while parent[x] != x {
+            parent[x] = parent[parent[x]];
+            x = parent[x];
+        }
+        x
+    }
+
+    fn union(parent: &mut [usize], a: usize, b: usize) {
+        let ra = find(parent, a);
+        let rb = find(parent, b);
+        if ra < rb {
+            parent[rb] = ra;
+        } else if rb < ra {
+            parent[ra] = rb;
+        }
+    }
+
+    let mut grid: HashMap<(i64, i64, i64), Vec<usize>> = HashMap::with_capacity(n);
+    for (i, &raw_p) in positions.iter().enumerate() {
+        let p = Vec3::from(raw_p);
+        if !p.is_finite() {
+            continue;
+        }
+        let cx = ((p.x as f64) * inv_eps).floor().clamp(-4e18, 4e18) as i64;
+        let cy = ((p.y as f64) * inv_eps).floor().clamp(-4e18, 4e18) as i64;
+        let cz = ((p.z as f64) * inv_eps).floor().clamp(-4e18, 4e18) as i64;
+
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                for dz in -1..=1 {
+                    if let Some(bucket) = grid.get(&(cx + dx, cy + dy, cz + dz)) {
+                        for &j in bucket {
+                            let pj = Vec3::from(positions[j]);
+                            if (p - pj).length_squared() <= eps_sq {
+                                union(&mut parent, i, j);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        grid.entry((cx, cy, cz)).or_default().push(i);
+    }
+
+    let mut weld_id = vec![0usize; n];
+    let mut group_map: BTreeMap<usize, usize> = BTreeMap::new();
+    let mut weld_groups: Vec<WeldGroup> = Vec::new();
+    for (i, wid) in weld_id.iter_mut().enumerate() {
+        let root = find(&mut parent, i);
+        let gid = *group_map.entry(root).or_insert_with(|| {
+            let id = weld_groups.len();
+            weld_groups.push(WeldGroup {
+                members: Vec::new(),
+                version: 0,
+                alive: true,
+            });
+            id
+        });
+        *wid = gid;
+        weld_groups[gid].members.push(i);
+    }
+
+    (weld_id, weld_groups)
+}
+
+/// Matches active mesh edges between weld groups `w0` and `w1` into a strict 1-to-1 bijection
+/// covering all members of the source group so synchronized collapses never tear open a seam.
+fn match_weld_edge(
+    verts: &[QemVertex],
+    tris: &[QemTriangle],
+    weld_id: &[usize],
+    weld_groups: &[WeldGroup],
+    w0: usize,
+    w1: usize,
+) -> Option<MatchedWeldEdge> {
+    if w0 == w1 || !weld_groups[w0].alive || !weld_groups[w1].alive {
+        return None;
+    }
+    let m0 = &weld_groups[w0].members;
+    let m1 = &weld_groups[w1].members;
+    if m0.is_empty() || m1.is_empty() {
         return None;
     }
 
-    let p0 = verts[v0].pos;
-    let p1 = verts[v1].pos;
-    let mid = (p0 + p1) * 0.5;
-    let edge = p1 - p0;
-    let edge_len_sq = edge.length_squared();
-    let edge_len = edge_len_sq.sqrt();
-    let q = verts[v0].quadric.add(verts[v1].quadric);
+    let mut pairs: Vec<(usize, usize)> = Vec::with_capacity(m0.len().min(m1.len()));
+    for &u in m0 {
+        if !verts[u].alive {
+            continue;
+        }
+        for &ti in &verts[u].tris {
+            if !tris[ti].alive {
+                continue;
+            }
+            for &v in &tris[ti].v {
+                if v != u && weld_id[v] == w1 && verts[v].alive {
+                    pairs.push((u, v));
+                }
+            }
+        }
+    }
+    if pairs.is_empty() {
+        return None;
+    }
+    pairs.sort_unstable();
+    pairs.dedup();
 
-    let e0 = q.evaluate(p0);
-    let e1 = q.evaluate(p1);
-    let em = q.evaluate(mid);
+    // Enforce a strict disjoint matching: no vertex in w0 or w1 may pair more than once.
+    for win in pairs.windows(2) {
+        if win[0].0 == win[1].0 {
+            return None;
+        }
+    }
+    for (i, &(_, v_i)) in pairs.iter().enumerate() {
+        if pairs[i + 1..].iter().any(|&(_, v_j)| v_j == v_i) {
+            return None;
+        }
+    }
 
-    // Fallback best among endpoints and midpoint (prefer boundary endpoint on ties).
-    let (mut best_pos, mut best_t, mut best_cost) =
-        if verts[v0].is_boundary && !verts[v1].is_boundary {
+    let n0 = m0.len();
+    let n1 = m1.len();
+    let matched = pairs.len();
+
+    if matched == n0 && matched == n1 {
+        Some(MatchedWeldEdge {
+            dst_w: w0,
+            src_w: w1,
+            pairs,
+            locked_pos: None,
+        })
+    } else if matched == n1 && matched < n0 {
+        Some(MatchedWeldEdge {
+            dst_w: w0,
+            src_w: w1,
+            pairs,
+            locked_pos: Some(verts[m0[0]].pos),
+        })
+    } else if matched == n0 && matched < n1 {
+        let swapped: Vec<(usize, usize)> = pairs.into_iter().map(|(u, v)| (v, u)).collect();
+        Some(MatchedWeldEdge {
+            dst_w: w1,
+            src_w: w0,
+            pairs: swapped,
+            locked_pos: Some(verts[m1[0]].pos),
+        })
+    } else {
+        None
+    }
+}
+
+/// Evaluates optimal shared target placement, UV interpolation weight, and QEM cost for
+/// collapsing welded edge `(w0, w1)`.
+fn evaluate_weld_collapse(
+    verts: &[QemVertex],
+    tris: &[QemTriangle],
+    weld_id: &[usize],
+    weld_groups: &[WeldGroup],
+    w0: usize,
+    w1: usize,
+) -> Option<CollapseCandidate> {
+    let matched = match_weld_edge(verts, tris, weld_id, weld_groups, w0, w1)?;
+    let dst_w = matched.dst_w;
+    let src_w = matched.src_w;
+
+    let mut q = Quadric::zero();
+    for &u in &weld_groups[dst_w].members {
+        q += verts[u].quadric;
+    }
+    for &v in &weld_groups[src_w].members {
+        q += verts[v].quadric;
+    }
+
+    let p0 = verts[weld_groups[dst_w].members[0]].pos;
+    let p1 = verts[weld_groups[src_w].members[0]].pos;
+
+    let (best_pos, best_t, best_cost) = if let Some(fixed_pos) = matched.locked_pos {
+        (fixed_pos, 0.0_f32, q.evaluate(fixed_pos))
+    } else {
+        let mid = (p0 + p1) * 0.5;
+        let edge = p1 - p0;
+        let edge_len_sq = edge.length_squared();
+        let edge_len = edge_len_sq.sqrt();
+
+        let e0 = q.evaluate(p0);
+        let e1 = q.evaluate(p1);
+        let em = q.evaluate(mid);
+
+        let dst_boundary = verts[weld_groups[dst_w].members[0]].is_boundary;
+        let src_boundary = verts[weld_groups[src_w].members[0]].is_boundary;
+
+        // Fallback best among endpoints and midpoint (prefer boundary endpoint on ties).
+        let (mut best_pos, mut best_t, mut best_cost) = if dst_boundary && !src_boundary {
             (p0, 0.0_f32, e0)
-        } else if verts[v1].is_boundary && !verts[v0].is_boundary {
+        } else if src_boundary && !dst_boundary {
             (p1, 1.0_f32, e1)
         } else {
             (mid, 0.5_f32, em)
         };
 
-    for (cand_p, cand_t, cand_e) in [(p0, 0.0_f32, e0), (p1, 1.0_f32, e1), (mid, 0.5_f32, em)] {
-        if cand_e + 1e-12 < best_cost {
-            best_pos = cand_p;
-            best_t = cand_t;
-            best_cost = cand_e;
-        }
-    }
-
-    // Prefer exact 3×3 stationary solution when well-conditioned and locally bounded.
-    if let Some(opt) = q.optimal_point() {
-        let max_offset = (edge_len * 4.0).max(1e-3);
-        if (opt - mid).length() <= max_offset {
-            let e_opt = q.evaluate(opt);
-            if e_opt.is_finite() && e_opt <= best_cost + 1e-12 {
-                best_pos = opt;
-                best_cost = e_opt;
-                best_t = if edge_len_sq > 1e-12 {
-                    ((opt - p0).dot(edge) / edge_len_sq).clamp(0.0, 1.0)
-                } else {
-                    0.5
-                };
+        for (cand_p, cand_t, cand_e) in [(p0, 0.0_f32, e0), (p1, 1.0_f32, e1), (mid, 0.5_f32, em)] {
+            if cand_e + 1e-12 < best_cost {
+                best_pos = cand_p;
+                best_t = cand_t;
+                best_cost = cand_e;
             }
         }
-    }
+
+        // Prefer exact 3×3 stationary solution when well-conditioned and locally bounded.
+        if let Some(opt) = q.optimal_point() {
+            let max_offset = (edge_len * 4.0).max(1e-3);
+            if (opt - mid).length() <= max_offset {
+                let e_opt = q.evaluate(opt);
+                if e_opt.is_finite() && e_opt <= best_cost + 1e-12 {
+                    best_pos = opt;
+                    best_cost = e_opt;
+                    best_t = if edge_len_sq > 1e-12 {
+                        ((opt - p0).dot(edge) / edge_len_sq).clamp(0.0, 1.0)
+                    } else {
+                        0.5
+                    };
+                }
+            }
+        }
+
+        (best_pos, best_t, best_cost)
+    };
 
     if !best_cost.is_finite() || !best_pos.is_finite() {
         return None;
     }
 
-    let uv0 = verts[v0].uv;
-    let uv1 = verts[v1].uv;
-    let target_uv = [
-        uv0[0] + (uv1[0] - uv0[0]) * best_t,
-        uv0[1] + (uv1[1] - uv0[1]) * best_t,
-    ];
-
     Some(CollapseCandidate {
         cost: best_cost,
-        v0,
-        v1,
-        v0_version: verts[v0].version,
-        v1_version: verts[v1].version,
+        dst_w,
+        src_w,
+        dst_version: weld_groups[dst_w].version,
+        src_version: weld_groups[src_w].version,
         target_pos: best_pos,
-        target_uv,
+        target_t: best_t,
     })
+}
+
+/// Checks per-shell manifoldness/normals for every matched pair and (when seams are present)
+/// verifies the welded link condition and welded surviving-triangle uniqueness across `dst_w` and `src_w`.
+fn can_collapse_weld(
+    verts: &[QemVertex],
+    tris: &[QemTriangle],
+    weld_id: &[usize],
+    weld_groups: &[WeldGroup],
+    matched: &MatchedWeldEdge,
+    target_pos: Vec3,
+    has_seams: bool,
+) -> bool {
+    let dst_w = matched.dst_w;
+    let src_w = matched.src_w;
+
+    for &(u, v) in &matched.pairs {
+        if !can_collapse(verts, tris, u, v, target_pos) {
+            return false;
+        }
+    }
+
+    if !has_seams {
+        return true;
+    }
+
+    let mut wn0: Vec<usize> = Vec::new();
+    let mut w_shared_third: Vec<usize> = Vec::new();
+    let mut w_shared_count = 0usize;
+
+    for &u in &weld_groups[dst_w].members {
+        for &ti in &verts[u].tris {
+            if !tris[ti].alive {
+                continue;
+            }
+            let wt = [
+                weld_id[tris[ti].v[0]],
+                weld_id[tris[ti].v[1]],
+                weld_id[tris[ti].v[2]],
+            ];
+            if wt[0] == wt[1] || wt[1] == wt[2] || wt[2] == wt[0] {
+                return false;
+            }
+            if wt.contains(&src_w) {
+                w_shared_count += 1;
+                for &w in &wt {
+                    if w != dst_w && w != src_w {
+                        w_shared_third.push(w);
+                    }
+                }
+            } else {
+                for &w in &wt {
+                    if w != dst_w {
+                        wn0.push(w);
+                    }
+                }
+            }
+        }
+    }
+
+    if w_shared_count == 0 || w_shared_count > 2 {
+        return false;
+    }
+
+    let dst_boundary = verts[weld_groups[dst_w].members[0]].is_boundary;
+    let src_boundary = verts[weld_groups[src_w].members[0]].is_boundary;
+    if dst_boundary && src_boundary && w_shared_count != 1 {
+        return false;
+    }
+
+    let mut wn1: Vec<usize> = Vec::new();
+    for &v in &weld_groups[src_w].members {
+        for &ti in &verts[v].tris {
+            if !tris[ti].alive {
+                continue;
+            }
+            let wt = [
+                weld_id[tris[ti].v[0]],
+                weld_id[tris[ti].v[1]],
+                weld_id[tris[ti].v[2]],
+            ];
+            if !wt.contains(&dst_w) {
+                for &w in &wt {
+                    if w != src_w {
+                        wn1.push(w);
+                    }
+                }
+            }
+        }
+    }
+
+    wn0.extend_from_slice(&w_shared_third);
+    wn1.extend_from_slice(&w_shared_third);
+    wn0.sort_unstable();
+    wn0.dedup();
+    wn1.sort_unstable();
+    wn1.dedup();
+    w_shared_third.sort_unstable();
+    w_shared_third.dedup();
+
+    let mut w_common_count = 0usize;
+    for &nb in &wn0 {
+        if wn1.binary_search(&nb).is_ok() {
+            if w_shared_third.binary_search(&nb).is_err() {
+                return false;
+            }
+            w_common_count += 1;
+        }
+    }
+    if w_common_count != w_shared_third.len() {
+        return false;
+    }
+
+    // Verify no surviving triangle becomes degenerate or duplicates another surviving
+    // triangle in the welded mesh (e.g. collapsing a 4-triangle tetrahedron across a seam).
+    let mut seen_tris: Vec<usize> = Vec::new();
+    for &u in &weld_groups[dst_w].members {
+        seen_tris.extend_from_slice(&verts[u].tris);
+    }
+    for &v in &weld_groups[src_w].members {
+        seen_tris.extend_from_slice(&verts[v].tris);
+    }
+    seen_tris.sort_unstable();
+    seen_tris.dedup();
+
+    let mut w_surviving_keys: Vec<[usize; 3]> = Vec::with_capacity(seen_tris.len());
+    for ti in seen_tris {
+        if !tris[ti].alive {
+            continue;
+        }
+        let wt = [
+            weld_id[tris[ti].v[0]],
+            weld_id[tris[ti].v[1]],
+            weld_id[tris[ti].v[2]],
+        ];
+        if wt.contains(&dst_w) && wt.contains(&src_w) {
+            continue;
+        }
+        let mut mapped = wt;
+        for slot in &mut mapped {
+            if *slot == src_w {
+                *slot = dst_w;
+            }
+        }
+        if mapped[0] == mapped[1] || mapped[1] == mapped[2] || mapped[2] == mapped[0] {
+            return false;
+        }
+        mapped.sort_unstable();
+        w_surviving_keys.push(mapped);
+    }
+
+    w_surviving_keys.sort_unstable();
+    for pair in w_surviving_keys.windows(2) {
+        if pair[0] == pair[1] {
+            return false;
+        }
+    }
+
+    true
 }
 
 /// Checks manifold link condition, non-degeneracy, and normal-flip preservation before collapsing
@@ -1135,8 +1580,9 @@ impl LodChain {
     /// vertical field of view `fov_y` (radians) and `viewport_height` (pixels).
     ///
     /// Projects [`Self::bounding_extent`] to a screen-height fraction and applies a
-    /// symmetric `hysteresis` band around level thresholds when `current_lod` is `Some`
-    /// to prevent LOD popping.
+    /// relative `hysteresis` band (`threshold * (1.0 ± h)`, with `h` clamped to `0.0..=0.9`)
+    /// around level thresholds when `current_lod` is `Some` to prevent LOD popping while
+    /// ensuring distant objects always drop to the coarsest level.
     pub fn select_for_distance(
         &self,
         distance: f32,
@@ -1165,26 +1611,32 @@ impl LodChain {
             return raw;
         };
         let cur = cur_raw.min(last);
-        let h = hysteresis.max(0.0);
+        let h = if hysteresis.is_nan() {
+            0.0
+        } else {
+            hysteresis.clamp(0.0, 0.9)
+        };
         if raw == cur || h == 0.0 {
             return raw;
         }
 
         if raw < cur {
-            // Moving closer (finer LOD): require exceeding the threshold by `+h`.
+            // Moving closer (finer LOD): require exceeding the threshold by `*(1 + h)`.
+            let enter_scale = 1.0 + h;
             for (i, lvl) in self.levels.iter().enumerate().take(cur) {
-                if screen_fraction >= lvl.screen_threshold + h {
+                if screen_fraction >= lvl.screen_threshold * enter_scale {
                     return i;
                 }
             }
             cur
         } else {
-            // Moving farther (coarser LOD): require dropping below current threshold by `-h`.
-            if screen_fraction >= self.levels[cur].screen_threshold - h {
+            // Moving farther (coarser LOD): require dropping below current threshold by `*(1 - h)`.
+            let exit_scale = 1.0 - h;
+            if screen_fraction >= self.levels[cur].screen_threshold * exit_scale {
                 return cur;
             }
             for (i, lvl) in self.levels.iter().enumerate().take(last).skip(cur + 1) {
-                if screen_fraction >= lvl.screen_threshold - h {
+                if screen_fraction >= lvl.screen_threshold * exit_scale {
                     return i;
                 }
             }
@@ -1691,5 +2143,172 @@ mod tests {
 
         let visible = Frustum::cull_scene_cubes(&scene, 16.0 / 9.0);
         assert_eq!(visible, vec![0, 2]);
+    }
+
+    #[test]
+    fn lod_hysteresis_does_not_get_stuck_at_middle_level_for_low_thresholds() {
+        let sculpt = SculptMesh::subdivided_cube(2.0, 2);
+        let (positions, _normals, uvs, indices) = sculpt.to_triangles();
+        let chain = LodChain::generate(&positions, &uvs, &indices, &[1.0, 0.1, 0.01]);
+        assert_eq!(chain.levels.len(), 3);
+        assert!(chain.levels[1].screen_threshold <= 0.05 + 1e-6);
+
+        let fov_y = 0.7_f32;
+        let vh = 720.0_f32;
+        let h = 0.05_f32;
+
+        // At extreme distance, must drop from middle LOD 1 to coarsest LOD 2
+        // even when hysteresis >= middle screen_threshold.
+        assert_eq!(
+            chain.select_for_distance(1e6, fov_y, vh, Some(1), h),
+            2,
+            "object at distance 1e6 must drop to coarsest LOD 2 instead of sticking at LOD 1"
+        );
+
+        // Also verify at the 0.01 threshold floor with a large hysteresis factor.
+        let low_chain = LodChain::generate(&positions, &uvs, &indices, &[1.0, 0.02, 0.005]);
+        assert_eq!(low_chain.levels[1].screen_threshold, 0.01);
+        assert_eq!(
+            low_chain.select_for_distance(1e6, fov_y, vh, Some(1), 0.5),
+            2
+        );
+    }
+
+    #[test]
+    fn qem_simplification_preserves_watertight_seam_on_split_sphere() {
+        fn count_welded_open_edges(positions: &[[f32; 3]], indices: &[u32]) -> usize {
+            let mut key_to_id: BTreeMap<(i64, i64, i64), usize> = BTreeMap::new();
+            let mut weld_ids: Vec<usize> = Vec::with_capacity(positions.len());
+            for p in positions {
+                let key = (
+                    (p[0] as f64 * 1e5).round() as i64,
+                    (p[1] as f64 * 1e5).round() as i64,
+                    (p[2] as f64 * 1e5).round() as i64,
+                );
+                let next_id = key_to_id.len();
+                let id = *key_to_id.entry(key).or_insert(next_id);
+                weld_ids.push(id);
+            }
+            let mut edge_counts: BTreeMap<(usize, usize), usize> = BTreeMap::new();
+            for tri in indices.as_chunks::<3>().0 {
+                let a = weld_ids[tri[0] as usize];
+                let b = weld_ids[tri[1] as usize];
+                let c = weld_ids[tri[2] as usize];
+                for (u, v) in [(a, b), (b, c), (c, a)] {
+                    *edge_counts.entry(edge_key(u, v)).or_insert(0) += 1;
+                }
+            }
+            edge_counts.values().filter(|&&c| c != 2).count()
+        }
+
+        // Build a unit sphere from two separate hemispheres with duplicated equator seam vertices
+        // and distinct UV charts (32 longitude x 9 latitude rings/hemisphere = 1088 triangles).
+        let lon_segs: usize = 32;
+        let lat_rings: usize = 9;
+        let mut positions: Vec<[f32; 3]> = Vec::new();
+        let mut uvs: Vec<[f32; 2]> = Vec::new();
+        let mut indices: Vec<u32> = Vec::new();
+
+        // North hemisphere (phi in [0, +PI/2]).
+        let north_base = positions.len() as u32;
+        for r in 0..lat_rings {
+            let v = (r as f32) / (lat_rings as f32);
+            let phi = v * std::f32::consts::FRAC_PI_2;
+            let y = phi.sin();
+            let rad = phi.cos();
+            for s in 0..lon_segs {
+                let u = (s as f32) / (lon_segs as f32);
+                let theta = u * std::f32::consts::TAU;
+                positions.push([rad * theta.cos(), y, rad * theta.sin()]);
+                uvs.push([u, 0.5 + 0.5 * v]);
+            }
+        }
+        let north_pole = positions.len() as u32;
+        positions.push([0.0, 1.0, 0.0]);
+        uvs.push([0.5, 1.0]);
+
+        for r in 0..(lat_rings - 1) {
+            for s in 0..lon_segs {
+                let s_next = (s + 1) % lon_segs;
+                let v00 = north_base + (r * lon_segs + s) as u32;
+                let v01 = north_base + (r * lon_segs + s_next) as u32;
+                let v10 = north_base + ((r + 1) * lon_segs + s) as u32;
+                let v11 = north_base + ((r + 1) * lon_segs + s_next) as u32;
+                indices.extend_from_slice(&[v00, v10, v11, v00, v11, v01]);
+            }
+        }
+        let north_top_ring = north_base + ((lat_rings - 1) * lon_segs) as u32;
+        for s in 0..lon_segs {
+            let s_next = (s + 1) % lon_segs;
+            let v0 = north_top_ring + s as u32;
+            let v1 = north_top_ring + s_next as u32;
+            indices.extend_from_slice(&[v0, north_pole, v1]);
+        }
+
+        // South hemisphere (phi in [-PI/2, 0]) with duplicated equator vertices and distinct UVs.
+        let south_base = positions.len() as u32;
+        for r in 0..lat_rings {
+            let v = (r as f32) / (lat_rings as f32);
+            let phi = -v * std::f32::consts::FRAC_PI_2;
+            let y = phi.sin();
+            let rad = phi.cos();
+            for s in 0..lon_segs {
+                let u = (s as f32) / (lon_segs as f32);
+                let theta = u * std::f32::consts::TAU;
+                positions.push([rad * theta.cos(), y, rad * theta.sin()]);
+                uvs.push([u, 0.4 - 0.4 * v]);
+            }
+        }
+        let south_pole = positions.len() as u32;
+        positions.push([0.0, -1.0, 0.0]);
+        uvs.push([0.5, 0.0]);
+
+        for r in 0..(lat_rings - 1) {
+            for s in 0..lon_segs {
+                let s_next = (s + 1) % lon_segs;
+                let hi0 = south_base + (r * lon_segs + s) as u32;
+                let hi1 = south_base + (r * lon_segs + s_next) as u32;
+                let lo0 = south_base + ((r + 1) * lon_segs + s) as u32;
+                let lo1 = south_base + ((r + 1) * lon_segs + s_next) as u32;
+                indices.extend_from_slice(&[lo0, hi0, hi1, lo0, hi1, lo1]);
+            }
+        }
+        let south_bot_ring = south_base + ((lat_rings - 1) * lon_segs) as u32;
+        for s in 0..lon_segs {
+            let s_next = (s + 1) % lon_segs;
+            let v0 = south_bot_ring + s as u32;
+            let v1 = south_bot_ring + s_next as u32;
+            indices.extend_from_slice(&[south_pole, v0, v1]);
+        }
+
+        let orig_tris = indices.len() / 3;
+        assert_eq!(orig_tris, 1088);
+        assert_eq!(
+            count_welded_open_edges(&positions, &indices),
+            0,
+            "input split-seam sphere must be watertight once welded by position"
+        );
+
+        let simplified = simplify_mesh(
+            &positions,
+            &uvs,
+            &indices,
+            SimplifyOptions {
+                target_ratio: 0.1,
+                ..SimplifyOptions::default()
+            },
+        );
+
+        let target_tris = ((orig_tris as f32) * 0.1).round() as usize;
+        assert!(
+            simplified.triangle_count() <= target_tris + 20 && simplified.triangle_count() >= 40,
+            "expected substantial simplification near target {target_tris}, got {}",
+            simplified.triangle_count()
+        );
+        assert_eq!(
+            count_welded_open_edges(&simplified.positions, &simplified.indices),
+            0,
+            "simplifying a closed mesh with UV/position seams must leave 0 welded open edges"
+        );
     }
 }

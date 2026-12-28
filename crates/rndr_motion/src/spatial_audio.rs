@@ -203,18 +203,45 @@ pub struct SoundCone {
 impl SoundCone {
     /// Evaluates directional gain for a vector `to_listener` pointing from the source to the listener.
     pub fn gain(&self, to_listener: Vec3) -> f32 {
-        if to_listener.length_squared() <= 1e-12 || self.direction.length_squared() <= 1e-12 {
+        if !to_listener.is_finite() {
+            return 0.0;
+        }
+        if !self.direction.is_finite() {
             return 1.0;
         }
-        let dir = self.direction.normalize();
-        let toward = to_listener.normalize();
-        let angle = dir.dot(toward).clamp(-1.0, 1.0).acos();
+        let to_len_sq = to_listener.length_squared();
+        let dir_len_sq = self.direction.length_squared();
+        if !to_len_sq.is_finite() {
+            return 0.0;
+        }
+        if to_len_sq <= 1e-12 || !dir_len_sq.is_finite() || dir_len_sq <= 1e-12 {
+            return 1.0;
+        }
+        let dir = self.direction / dir_len_sq.sqrt();
+        let toward = to_listener / to_len_sq.sqrt();
+        let dot = dir.dot(toward);
+        if !dot.is_finite() {
+            return 0.0;
+        }
+        let angle = dot.clamp(-1.0, 1.0).acos();
 
-        let inner = self.inner_angle.clamp(0.0, PI);
-        let outer = self.outer_angle.clamp(inner, PI);
-        let outer_g = self.outer_gain.clamp(0.0, 1.0);
+        let inner = if self.inner_angle.is_finite() {
+            self.inner_angle.clamp(0.0, PI)
+        } else {
+            0.0
+        };
+        let outer = if self.outer_angle.is_finite() {
+            self.outer_angle.clamp(inner, PI)
+        } else {
+            inner
+        };
+        let outer_g = if self.outer_gain.is_finite() {
+            self.outer_gain.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
 
-        if angle <= inner {
+        let result = if angle <= inner {
             1.0
         } else if angle >= outer || (outer - inner) <= 1e-6 {
             outer_g
@@ -222,13 +249,35 @@ impl SoundCone {
             let t = ((angle - inner) / (outer - inner)).clamp(0.0, 1.0);
             let smooth = t * t * (3.0 - 2.0 * t);
             1.0 + (outer_g - 1.0) * smooth
+        };
+
+        if result.is_finite() {
+            result.clamp(0.0, 1.0)
+        } else {
+            0.0
         }
     }
 }
 
-/// Handle identifying a [`SpatialSource`] inside a [`SpatialMixer`].
+/// Generational handle identifying a [`SpatialSource`] inside a [`SpatialMixer`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct SourceId(pub usize);
+pub struct SourceId {
+    index: usize,
+    generation: u64,
+}
+
+/// Per-block spatial DSP parameters linearly ramped per sample to avoid clicks and zipper noise.
+#[derive(Clone, Copy, Debug)]
+struct BlockParams {
+    total_gain: f32,
+    occ_alpha: f32,
+    delay_l: f32,
+    delay_r: f32,
+    shadow_alpha_l: f32,
+    shadow_alpha_r: f32,
+    gain_l: f32,
+    gain_r: f32,
+}
 
 /// A mono PCM audio emitter positioned in 3D space with per-source spatial DSP state.
 #[derive(Clone, Debug)]
@@ -263,6 +312,8 @@ pub struct SpatialSource {
     shadow_lp_right: f32,
     itd_ring: Vec<f32>,
     itd_write_pos: usize,
+    itd_tail_samples: usize,
+    prev_params: Option<BlockParams>,
 }
 
 impl SpatialSource {
@@ -289,6 +340,8 @@ impl SpatialSource {
             shadow_lp_right: 0.0,
             itd_ring: vec![0.0; INITIAL_ITD_RING_LEN],
             itd_write_pos: 0,
+            itd_tail_samples: 0,
+            prev_params: None,
         }
     }
 
@@ -344,6 +397,16 @@ impl SpatialSource {
         self.shadow_lp_right = 0.0;
         self.itd_ring.fill(0.0);
         self.itd_write_pos = 0;
+        self.itd_tail_samples = 0;
+        self.prev_params = None;
+    }
+
+    /// Returns `true` while per-source occlusion/head-shadow filters or the ITD delay line still hold audio.
+    fn has_active_tail(&self) -> bool {
+        self.occlusion_lp_state.abs() > 0.0
+            || self.shadow_lp_left.abs() > 0.0
+            || self.shadow_lp_right.abs() > 0.0
+            || self.itd_tail_samples > 0
     }
 
     /// Ensures the ITD ring buffer can accommodate `max_delay_samples` without wrap collision.
@@ -355,6 +418,7 @@ impl SpatialSource {
             self.itd_ring.resize(needed, 0.0);
             self.itd_ring.fill(0.0);
             self.itd_write_pos = 0;
+            self.itd_tail_samples = 0;
         }
     }
 
@@ -364,11 +428,17 @@ impl SpatialSource {
         let len = self.itd_ring.len();
         let mask = len - 1;
         let write_idx = self.itd_write_pos;
+        let sample = sanitize_sample(sample);
         self.itd_ring[write_idx] = sample;
+        if sample.abs() > 0.0 {
+            self.itd_tail_samples = len;
+        } else {
+            self.itd_tail_samples = self.itd_tail_samples.saturating_sub(1);
+        }
 
         let read_delayed = |delay: f32| -> f32 {
             let max_d = (len - 2) as f32;
-            let d = delay.clamp(0.0, max_d);
+            let d = sanitize_sample(delay).clamp(0.0, max_d);
             let whole = d.floor() as usize;
             let frac = d - whole as f32;
             let i0 = write_idx.wrapping_sub(whole) & mask;
@@ -509,6 +579,12 @@ impl CombFilter {
         }
     }
 
+    fn clear(&mut self) {
+        self.buffer.fill(0.0);
+        self.index = 0;
+        self.filter_store = 0.0;
+    }
+
     #[inline]
     fn process(&mut self, input: f32, feedback: f32, damp1: f32) -> f32 {
         let output = self.buffer[self.index];
@@ -537,6 +613,11 @@ impl AllPassFilter {
             buffer: vec![0.0; delay_len.max(1)],
             index: 0,
         }
+    }
+
+    fn clear(&mut self) {
+        self.buffer.fill(0.0);
+        self.index = 0;
     }
 
     #[inline]
@@ -584,20 +665,64 @@ impl StereoReverb {
         }
     }
 
+    #[inline]
+    fn is_bypassed(config: ReverbConfig) -> bool {
+        !config.wet.is_finite() || config.wet.clamp(0.0, 2.0) <= 1e-6
+    }
+
+    fn clear(&mut self) {
+        for comb in &mut self.combs_l {
+            comb.clear();
+        }
+        for comb in &mut self.combs_r {
+            comb.clear();
+        }
+        for ap in &mut self.allpasses_l {
+            ap.clear();
+        }
+        for ap in &mut self.allpasses_r {
+            ap.clear();
+        }
+    }
+
     fn set_config(&mut self, config: ReverbConfig) {
+        let was_bypassed = Self::is_bypassed(self.config);
+        let now_bypassed = Self::is_bypassed(config);
         self.config = config;
+        if now_bypassed || was_bypassed {
+            self.clear();
+        }
     }
 
     #[inline]
     fn process(&mut self, in_l: f32, in_r: f32) -> (f32, f32) {
-        let dry = self.config.dry.clamp(0.0, 2.0);
-        let wet = self.config.wet.clamp(0.0, 2.0);
-        if wet <= 1e-6 {
+        let dry = if self.config.dry.is_finite() {
+            self.config.dry.clamp(0.0, 2.0)
+        } else {
+            0.0
+        };
+        if Self::is_bypassed(self.config) {
             return (in_l * dry, in_r * dry);
         }
+        let wet = self.config.wet.clamp(0.0, 2.0);
+        let room_size = if self.config.room_size.is_finite() {
+            self.config.room_size.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let damping = if self.config.damping.is_finite() {
+            self.config.damping.clamp(0.0, 1.0)
+        } else {
+            0.5
+        };
+        let width = if self.config.width.is_finite() {
+            self.config.width.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
 
-        let feedback = 0.70 + 0.28 * self.config.room_size.clamp(0.0, 1.0);
-        let damp1 = self.config.damping.clamp(0.0, 1.0) * 0.55;
+        let feedback = 0.70 + 0.28 * room_size;
+        let damp1 = damping * 0.55;
         let mono_in = (in_l + in_r) * 0.5 * REVERB_INPUT_GAIN;
 
         let mut wet_l = 0.0;
@@ -615,13 +740,19 @@ impl StereoReverb {
             wet_r = ap.process(wet_r);
         }
 
-        let width = self.config.width.clamp(0.0, 1.0);
         let wet1 = wet * (width * 0.5 + 0.5);
         let wet2 = wet * ((1.0 - width) * 0.5);
         let out_l = in_l * dry + wet_l * wet1 + wet_r * wet2;
         let out_r = in_r * dry + wet_r * wet1 + wet_l * wet2;
         (out_l, out_r)
     }
+}
+
+/// Generational storage slot for a [`SpatialSource`] inside [`SpatialMixer`].
+#[derive(Clone, Debug)]
+struct SourceSlot {
+    generation: u64,
+    source: Option<SpatialSource>,
 }
 
 /// Real-time 3D stereo spatial audio mixer with HRTF ITD/ILD panning, Doppler shift, occlusion, and reverb.
@@ -635,7 +766,8 @@ pub struct SpatialMixer {
     pub speed_of_sound: f32,
 
     sample_rate: u32,
-    sources: Vec<SpatialSource>,
+    sources: Vec<SourceSlot>,
+    free_slots: Vec<usize>,
     reverb: StereoReverb,
 }
 
@@ -649,6 +781,7 @@ impl SpatialMixer {
             speed_of_sound: DEFAULT_SPEED_OF_SOUND,
             sample_rate: sr,
             sources: Vec::new(),
+            free_slots: Vec::new(),
             reverb: StereoReverb::new(sr, ReverbConfig::off()),
         }
     }
@@ -660,19 +793,60 @@ impl SpatialMixer {
 
     /// Registers a [`SpatialSource`] and returns its [`SourceId`].
     pub fn add_source(&mut self, source: SpatialSource) -> SourceId {
-        let id = SourceId(self.sources.len());
-        self.sources.push(source);
-        id
+        if let Some(index) = self.free_slots.pop() {
+            let slot = &mut self.sources[index];
+            slot.source = Some(source);
+            SourceId {
+                index,
+                generation: slot.generation,
+            }
+        } else {
+            let index = self.sources.len();
+            self.sources.push(SourceSlot {
+                generation: 0,
+                source: Some(source),
+            });
+            SourceId {
+                index,
+                generation: 0,
+            }
+        }
+    }
+
+    /// Removes the [`SpatialSource`] identified by `id`, freeing its PCM buffer and allowing slot reuse.
+    ///
+    /// Returns `true` if the source existed and was removed, or `false` if `id` was already removed or invalid.
+    pub fn remove_source(&mut self, id: SourceId) -> bool {
+        let Some(slot) = self.sources.get_mut(id.index) else {
+            return false;
+        };
+        if slot.generation != id.generation || slot.source.is_none() {
+            return false;
+        }
+        slot.source = None;
+        slot.generation = slot.generation.wrapping_add(1);
+        self.free_slots.push(id.index);
+        true
     }
 
     /// Returns a shared reference to the source identified by `id`, if it exists.
     pub fn source(&self, id: SourceId) -> Option<&SpatialSource> {
-        self.sources.get(id.0)
+        let slot = self.sources.get(id.index)?;
+        if slot.generation == id.generation {
+            slot.source.as_ref()
+        } else {
+            None
+        }
     }
 
     /// Returns a mutable reference to the source identified by `id`, if it exists.
     pub fn source_mut(&mut self, id: SourceId) -> Option<&mut SpatialSource> {
-        self.sources.get_mut(id.0)
+        let slot = self.sources.get_mut(id.index)?;
+        if slot.generation == id.generation {
+            slot.source.as_mut()
+        } else {
+            None
+        }
     }
 
     /// Returns the mixer output sample rate in Hz.
@@ -684,6 +858,7 @@ impl SpatialMixer {
     pub fn active_sources(&self) -> usize {
         self.sources
             .iter()
+            .filter_map(|slot| slot.source.as_ref())
             .filter(|s| s.playing && !s.is_finished())
             .count()
     }
@@ -718,12 +893,20 @@ impl SpatialMixer {
         let listener_pos = self.listener.position;
         let listener_vel = self.listener.velocity;
         let listener_right = self.listener.right();
-        let speed_of_sound = self.speed_of_sound.max(1.0);
+        let speed_of_sound = if self.speed_of_sound.is_finite() {
+            self.speed_of_sound.max(1.0)
+        } else {
+            DEFAULT_SPEED_OF_SOUND
+        };
         let mixer_rate = self.sample_rate as f32;
         let mixer_rate_f64 = f64::from(self.sample_rate);
+        let frames_f32 = frames as f32;
 
-        for source in &mut self.sources {
-            if !source.playing || source.is_finished() {
+        for slot in &mut self.sources {
+            let Some(source) = slot.source.as_mut() else {
+                continue;
+            };
+            if !source.playing || (source.is_finished() && !source.has_active_tail()) {
                 continue;
             }
 
@@ -731,7 +914,14 @@ impl SpatialMixer {
             let distance = to_src.length();
             let dist_gain = source.attenuation.gain(distance);
             let cone_gain = match source.cone {
-                Some(cone) => cone.gain(-to_src),
+                Some(cone) => {
+                    let g = cone.gain(-to_src);
+                    if g.is_finite() {
+                        g.clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    }
+                }
                 None => 1.0,
             };
             let src_gain = if source.gain.is_finite() {
@@ -739,7 +929,7 @@ impl SpatialMixer {
             } else {
                 0.0
             };
-            let total_gain = src_gain * dist_gain * cone_gain;
+            let total_gain = sanitize_sample(src_gain * dist_gain * cone_gain);
 
             let doppler = compute_doppler_ratio_raw(
                 listener_pos,
@@ -760,21 +950,25 @@ impl SpatialMixer {
 
             let occ_alpha = occlusion_lpf_alpha(source.occlusion, mixer_rate);
 
-            let az_sin = if distance > 1e-6 {
-                (to_src / distance).dot(listener_right).clamp(-1.0, 1.0)
+            let az_sin = if distance.is_finite() && distance > 1e-6 {
+                let dot = (to_src / distance).dot(listener_right);
+                if dot.is_finite() {
+                    dot.clamp(-1.0, 1.0)
+                } else {
+                    0.0
+                }
             } else {
                 0.0
             };
             let theta = az_sin.asin().abs();
             // Woodworth spherical-head ITD formula: (a / c) * (|theta| + sin(|theta|)).
             let itd_secs = (HEAD_EXTENT_METERS / speed_of_sound) * (theta + theta.sin());
-            let itd_samples = (itd_secs * mixer_rate).max(0.0);
+            let itd_samples = sanitize_sample(itd_secs * mixer_rate).max(0.0);
             let (delay_l, delay_r) = if az_sin >= 0.0 {
                 (itd_samples, 0.0)
             } else {
                 (0.0, itd_samples)
             };
-            source.ensure_itd_capacity(itd_samples.ceil() as usize);
 
             // Equal-power ILD panning (gain_l^2 + gain_r^2 == 1.0).
             let pan_angle = (az_sin * ILD_PAN_SPREAD + 1.0) * FRAC_PI_4;
@@ -785,22 +979,56 @@ impl SpatialMixer {
             let shadow_alpha_l = head_shadow_lpf_alpha(az_sin.max(0.0), mixer_rate);
             let shadow_alpha_r = head_shadow_lpf_alpha((-az_sin).max(0.0), mixer_rate);
 
+            let target = BlockParams {
+                total_gain,
+                occ_alpha,
+                delay_l,
+                delay_r,
+                shadow_alpha_l,
+                shadow_alpha_r,
+                gain_l,
+                gain_r,
+            };
+            let prev = source.prev_params.unwrap_or(target);
+
+            let max_delay = prev
+                .delay_l
+                .max(prev.delay_r)
+                .max(target.delay_l)
+                .max(target.delay_r);
+            source.ensure_itd_capacity(max_delay.ceil() as usize);
+
             for frame in 0..frames {
+                let t = (frame + 1) as f32 / frames_f32;
+                let frame_total_gain = lerp(prev.total_gain, target.total_gain, t);
+                let frame_occ_alpha = lerp(prev.occ_alpha, target.occ_alpha, t);
+                let frame_delay_l = lerp(prev.delay_l, target.delay_l, t);
+                let frame_delay_r = lerp(prev.delay_r, target.delay_r, t);
+                let frame_shadow_alpha_l = lerp(prev.shadow_alpha_l, target.shadow_alpha_l, t);
+                let frame_shadow_alpha_r = lerp(prev.shadow_alpha_r, target.shadow_alpha_r, t);
+                let frame_gain_l = lerp(prev.gain_l, target.gain_l, t);
+                let frame_gain_r = lerp(prev.gain_r, target.gain_r, t);
+
                 let raw = source.next_sample(step);
-                let scaled = raw * total_gain;
-                source.occlusion_lp_state += occ_alpha * (scaled - source.occlusion_lp_state);
-                let occluded = flush_subnormal(source.occlusion_lp_state);
+                let scaled = raw * frame_total_gain;
+                source.occlusion_lp_state += frame_occ_alpha * (scaled - source.occlusion_lp_state);
+                source.occlusion_lp_state = flush_subnormal(source.occlusion_lp_state);
+                let occluded = source.occlusion_lp_state;
 
-                let (delayed_l, delayed_r) = source.process_itd(occluded, delay_l, delay_r);
+                let (delayed_l, delayed_r) =
+                    source.process_itd(occluded, frame_delay_l, frame_delay_r);
 
-                source.shadow_lp_left += shadow_alpha_l * (delayed_l - source.shadow_lp_left);
-                source.shadow_lp_right += shadow_alpha_r * (delayed_r - source.shadow_lp_right);
+                source.shadow_lp_left += frame_shadow_alpha_l * (delayed_l - source.shadow_lp_left);
+                source.shadow_lp_right +=
+                    frame_shadow_alpha_r * (delayed_r - source.shadow_lp_right);
                 source.shadow_lp_left = flush_subnormal(source.shadow_lp_left);
                 source.shadow_lp_right = flush_subnormal(source.shadow_lp_right);
 
-                out_stereo[frame * 2] += source.shadow_lp_left * gain_l;
-                out_stereo[frame * 2 + 1] += source.shadow_lp_right * gain_r;
+                out_stereo[frame * 2] += source.shadow_lp_left * frame_gain_l;
+                out_stereo[frame * 2 + 1] += source.shadow_lp_right * frame_gain_r;
             }
+
+            source.prev_params = Some(target);
         }
 
         let master = if self.master_gain.is_finite() {
@@ -874,12 +1102,21 @@ fn occlusion_lpf_alpha(occlusion: f32, sample_rate: f32) -> f32 {
 
 /// One-pole low-pass filter alpha for far-ear head-shadowing (`0.0` = near ear, `1.0` = 1.5 kHz).
 fn head_shadow_lpf_alpha(shadow: f32, sample_rate: f32) -> f32 {
-    let s = shadow.clamp(0.0, 1.0);
+    let s = if shadow.is_finite() {
+        shadow.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
     if s <= 1e-4 {
         return 1.0;
     }
     let cutoff_hz = 18_000.0 * (1_500.0_f32 / 18_000.0).powf(s);
     (1.0 - (-TAU * cutoff_hz / sample_rate).exp()).clamp(0.0, 1.0)
+}
+
+#[inline]
+fn lerp(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
 }
 
 #[inline]
@@ -1296,5 +1533,206 @@ mod tests {
         mixer2.mix_frame(&mut out);
         let (rms_l, rms_r) = channel_rms(&out);
         assert!(rms_l > 0.05 && (rms_l - rms_r).abs() < 1e-6);
+    }
+
+    #[test]
+    fn reverb_re_enable_after_bypass_stays_silent() {
+        let mut mixer = SpatialMixer::new(TEST_RATE);
+        mixer.set_reverb(ReverbConfig::cave());
+        let id = mixer.add_source(SpatialSource::sine_tone(
+            440.0,
+            0.25,
+            TEST_RATE,
+            Vec3::new(0.0, 0.0, -1.0),
+        ));
+
+        // Charge the cave reverb delay lines with an audible tone.
+        let mut active = vec![0.0; 12_000 * 2];
+        mixer.mix_frame(&mut active);
+        let active_peak = active.iter().fold(0.0_f32, |acc, &s| acc.max(s.abs()));
+        assert!(
+            active_peak > 0.1,
+            "expected audible tone, got {active_peak}"
+        );
+
+        // Bypass reverb, stop the source, and mix silence.
+        mixer.set_reverb(ReverbConfig::off());
+        mixer.source_mut(id).unwrap().playing = false;
+        let mut silent = vec![0.0; 4800 * 2];
+        mixer.mix_frame(&mut silent);
+
+        // Re-enable cave reverb with no playing source: output must stay silent.
+        mixer.set_reverb(ReverbConfig::cave());
+        let mut reenabled = vec![0.0; 12_000 * 2];
+        mixer.mix_frame(&mut reenabled);
+        let peak = reenabled.iter().fold(0.0_f32, |acc, &s| acc.max(s.abs()));
+        assert!(
+            peak < 1e-5,
+            "re-enabling reverb after bypass must not replay stale tail, got peak={peak}"
+        );
+    }
+
+    #[test]
+    fn nan_position_with_sound_cone_recovers_on_valid_position() {
+        let cone = SoundCone {
+            direction: Vec3::Z,
+            inner_angle: 0.4,
+            outer_angle: 1.2,
+            outer_gain: 0.2,
+        };
+        assert!(cone.gain(Vec3::NAN).abs() < 1e-6);
+
+        let mut mixer = SpatialMixer::new(TEST_RATE);
+        let mut src = SpatialSource::sine_tone(440.0, 0.1, TEST_RATE, Vec3::new(0.0, 0.0, -2.0));
+        src.looping = true;
+        src.occlusion = 0.5;
+        src.cone = Some(cone);
+        let id = mixer.add_source(src);
+
+        let mut buf = vec![0.0; 1024 * 2];
+        mixer.mix_frame(&mut buf);
+
+        // One block with NaN position must produce finite output and not poison filter state.
+        mixer.source_mut(id).unwrap().position = Vec3::NAN;
+        mixer.mix_frame(&mut buf);
+        assert!(
+            buf.iter().all(|s| s.is_finite()),
+            "output during NaN position block must remain finite"
+        );
+
+        // Restoring a valid position must recover non-zero finite audio.
+        mixer.source_mut(id).unwrap().position = Vec3::new(0.0, 0.0, -2.0);
+        mixer.mix_frame(&mut buf);
+        assert!(
+            buf.iter().all(|s| s.is_finite()),
+            "output after restoring valid position must remain finite"
+        );
+        let (rms_l, rms_r) = channel_rms(&buf);
+        assert!(
+            rms_l > 0.05 && rms_r > 0.05,
+            "source must recover non-zero audio after NaN block, got L={rms_l}, R={rms_r}"
+        );
+    }
+
+    #[test]
+    fn moving_source_ramps_smoothly_across_block_boundary() {
+        let mut mixer = SpatialMixer::new(TEST_RATE);
+        let id = mixer.add_source(SpatialSource::from_mono_pcm(
+            vec![0.5; 2048],
+            TEST_RATE,
+            Vec3::new(0.0, 0.0, -1.0),
+        ));
+
+        let mut block1 = vec![0.0; 512 * 2];
+        mixer.mix_frame(&mut block1);
+
+        mixer.source_mut(id).unwrap().position = Vec3::new(0.0, 0.0, -1.2);
+        let mut block2 = vec![0.0; 512 * 2];
+        mixer.mix_frame(&mut block2);
+
+        let last_l = block1[511 * 2];
+        let first_l = block2[0];
+        let boundary_step = (first_l - last_l).abs();
+        assert!(
+            boundary_step < 0.005,
+            "block boundary step should be a smooth ramp (< 0.005), got {boundary_step} (last={last_l}, first={first_l})"
+        );
+
+        let end_l = block2[511 * 2];
+        assert!(
+            end_l < last_l - 0.04,
+            "ramp should reach the attenuated 1.2 m level by block end (start={last_l}, end={end_l})"
+        );
+    }
+
+    #[test]
+    fn one_shot_source_preserves_itd_and_filter_tail_across_block_boundaries() {
+        let make_mixer = || {
+            let mut mixer = SpatialMixer::new(TEST_RATE);
+            let mut src =
+                SpatialSource::from_mono_pcm(vec![0.8; 480], TEST_RATE, Vec3::new(1.0, 0.0, 0.0));
+            src.occlusion = 0.9;
+            mixer.add_source(src);
+            mixer
+        };
+
+        let mut single_mixer = make_mixer();
+        let mut single_out = vec![0.0; 4800 * 2];
+        single_mixer.mix_frame(&mut single_out);
+
+        let mut chunked_mixer = make_mixer();
+        let mut chunked_out = vec![0.0; 4800 * 2];
+        for chunk in chunked_out.as_chunks_mut::<{ 480 * 2 }>().0 {
+            chunked_mixer.mix_frame(chunk);
+        }
+
+        let post_boundary_l = chunked_out[480 * 2..560 * 2]
+            .iter()
+            .step_by(2)
+            .fold(0.0_f32, |acc, &s| acc.max(s.abs()));
+        let post_boundary_r = chunked_out[480 * 2 + 1..560 * 2]
+            .iter()
+            .step_by(2)
+            .fold(0.0_f32, |acc, &s| acc.max(s.abs()));
+        assert!(
+            post_boundary_l > 0.05 && post_boundary_r > 0.1,
+            "expected audible occlusion and ITD tail after frame 480, got L={post_boundary_l}, R={post_boundary_r}"
+        );
+
+        let max_diff = single_out
+            .iter()
+            .zip(chunked_out.iter())
+            .fold(0.0_f32, |acc, (&a, &b)| acc.max((a - b).abs()));
+        assert!(
+            max_diff < 1e-5,
+            "stitched 480-frame blocks must match single 4800-frame render, max_diff={max_diff}"
+        );
+    }
+
+    #[test]
+    fn remove_source_frees_slots_and_invalidates_stale_ids() {
+        let mut mixer = SpatialMixer::new(TEST_RATE);
+        let id_a = mixer.add_source(SpatialSource::sine_tone(
+            440.0,
+            0.1,
+            TEST_RATE,
+            Vec3::new(-1.0, 0.0, 0.0),
+        ));
+        let id_b = mixer.add_source(SpatialSource::sine_tone(
+            880.0,
+            0.1,
+            TEST_RATE,
+            Vec3::new(1.0, 0.0, 0.0),
+        ));
+        assert_eq!(mixer.active_sources(), 2);
+
+        assert!(mixer.remove_source(id_a));
+        assert!(mixer.source(id_a).is_none());
+        assert!(mixer.source_mut(id_a).is_none());
+        assert!(!mixer.remove_source(id_a));
+        assert!(mixer.source(id_b).is_some());
+        assert_eq!(mixer.active_sources(), 1);
+
+        for _ in 0..500 {
+            let tmp = mixer.add_source(SpatialSource::from_mono_pcm(
+                vec![0.25; 64],
+                TEST_RATE,
+                Vec3::new(0.0, 0.0, -1.0),
+            ));
+            assert_ne!(tmp, id_a);
+            assert!(mixer.source(id_a).is_none());
+            assert!(!mixer.remove_source(id_a));
+            assert!(mixer.source(tmp).is_some());
+            assert!(mixer.remove_source(tmp));
+            assert!(mixer.source(tmp).is_none());
+        }
+
+        assert!(mixer.source(id_b).is_some());
+        assert_eq!(mixer.active_sources(), 1);
+        assert!(
+            mixer.sources.len() <= 2,
+            "expected slot reuse without unbounded Vec growth, got len={}",
+            mixer.sources.len()
+        );
     }
 }

@@ -11,7 +11,6 @@ use crate::scene::{LocalLight, LocalLightKind};
 use crate::viewport::linear;
 
 /// Maximum number of local lights packed into a single `LightsUniform` UBO.
-#[allow(dead_code)] // Wired into viewport pipelines in Wave 3.
 pub(crate) const MAX_LOCAL_LIGHTS: usize = 32;
 
 /// Number of `f32` values per packed `LocalLightGpu` (5 × `vec4<f32>` = 80 bytes):
@@ -20,12 +19,10 @@ pub(crate) const MAX_LOCAL_LIGHTS: usize = 32;
 /// - `8..12`:  `dir_inner` (Spot: `[dir.x, dir.y, dir.z, cos(inner)]`; Area: `[right.x, right.y, right.z, half_width]`)
 /// - `12..16`: `extra_outer` (Spot: `[0, 0, 0, cos(outer)]`; Area: `[up.x, up.y, up.z, half_height]`)
 /// - `16..20`: `area_normal` (Area: `[normal.x, normal.y, normal.z, 0.0]`; else `[0; 4]`)
-#[allow(dead_code)] // Wired into viewport pipelines in Wave 3.
 pub(crate) const LOCAL_LIGHT_FLOATS: usize = 20;
 
 /// Total `f32` count of `LightsUniform`: 4-float header (`[count, 0, 0, 0]`) +
 /// [`MAX_LOCAL_LIGHTS`] × [`LOCAL_LIGHT_FLOATS`] = 644 floats (2576 bytes, 16-byte aligned).
-#[allow(dead_code)] // Wired into viewport pipelines in Wave 3.
 pub(crate) const LIGHTS_UNIFORM_FLOATS: usize = 4 + MAX_LOCAL_LIGHTS * LOCAL_LIGHT_FLOATS;
 
 const KIND_POINT: f32 = 0.0;
@@ -43,7 +40,7 @@ struct PackedLight {
 /// Matches `ll_distance_attenuation` in `lights.wgsl`: returns `1.0` at `dist == 0`,
 /// decreases monotonically with `dist`, and equals exact `0.0` for `dist >= range`
 /// or non-finite / non-positive `range`.
-#[allow(dead_code)] // Parity helper for tests and CPU-side inspection.
+#[cfg(test)]
 pub(crate) fn smooth_distance_attenuation(dist: f32, range: f32) -> f32 {
     if !dist.is_finite() || !range.is_finite() || range <= 0.0 {
         return 0.0;
@@ -64,7 +61,7 @@ pub(crate) fn smooth_distance_attenuation(dist: f32, range: f32) -> f32 {
 /// Matches `ll_spot_attenuation` in `lights.wgsl`: returns `1.0` inside the inner cone
 /// (`cos_theta >= cos_inner`), `0.0` outside the outer cone (`cos_theta <= cos_outer`),
 /// and a smooth squared Hermite transition between them.
-#[allow(dead_code)] // Parity helper for tests and CPU-side inspection.
+#[cfg(test)]
 pub(crate) fn spot_cone_attenuation(cos_theta: f32, cos_inner: f32, cos_outer: f32) -> f32 {
     if !cos_theta.is_finite() || !cos_inner.is_finite() || !cos_outer.is_finite() {
         return 0.0;
@@ -185,7 +182,6 @@ fn pack_single_light(
 /// - When more than [`MAX_LOCAL_LIGHTS`] valid lights exist, prioritizes deterministically by
 ///   `intensity / (distance_squared(position, focus) + 1.0)` (breaking ties by original index).
 /// - Always returns exactly [`LIGHTS_UNIFORM_FLOATS`] floats (644 floats = 2576 bytes).
-#[allow(dead_code)] // Wired into viewport pipelines in Wave 3.
 pub(crate) fn pack_lights(lights: &[LocalLight], focus: Vec3) -> Vec<f32> {
     let safe_focus = if focus.is_finite() { focus } else { Vec3::ZERO };
     let mut valid: Vec<PackedLight> = lights

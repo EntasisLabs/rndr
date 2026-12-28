@@ -2949,58 +2949,6 @@ fn procedural_material_graph_bakes_and_renders_pbr_rusted_iron_and_bricks() {
 }
 
 #[test]
-fn physics_world_drops_bounces_and_syncs_cubes_into_viewport() {
-    use rndr_motion::{PhysicsWorld, RigidBody};
-
-    let mut world = PhysicsWorld::new();
-    let id = world.add_body(RigidBody::dynamic_box(
-        Vec3::new(0.0, 2.5, 0.0),
-        Vec3::splat(0.5),
-        1.0,
-    ));
-
-    let mut stage = Stage::new();
-    {
-        let mut scene = stage.scene.lock().unwrap();
-        scene.sky = Some(Sky::new(SkyKind::Day));
-        scene.light = SkyKind::Day.light();
-        scene.camera = OrbitCamera {
-            target: Vec3::new(0.0, 1.2, 0.0),
-            yaw: 0.0,
-            pitch: 0.1,
-            distance: 5.5,
-            ..OrbitCamera::default()
-        };
-        scene.cubes = vec![Cube {
-            position: Vec3::new(0.0, 2.5, 0.0),
-            color: RED,
-            ..Cube::default()
-        }];
-        world.sync_to_scene(&mut scene, &[(id, 0)]);
-    }
-    let before = stage.draw();
-
-    for _ in 0..90 {
-        world.step(1.0 / 60.0);
-    }
-    let final_y = world.body(id).unwrap().position.y;
-    assert!(
-        (final_y - 0.5).abs() < 0.08,
-        "box should rest cleanly on y=0 floor: y={final_y}"
-    );
-
-    {
-        let mut scene = stage.scene.lock().unwrap();
-        world.sync_to_scene(&mut scene, &[(id, 0)]);
-    }
-    let after = stage.draw();
-    assert_ne!(
-        before.rgba, after.rgba,
-        "simulated physics drop should visibly move the rendered cube onto the floor"
-    );
-}
-
-#[test]
 fn qem_lod_simplification_renders_cleanly_through_glb_pipeline() {
     use rndr_motion::{LodChain, SculptMesh};
 

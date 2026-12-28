@@ -197,6 +197,7 @@ impl PaintCanvas3d {
             revision: 1,
             undo_stack: VecDeque::new(),
             redo_stack: Vec::new(),
+            recording_stroke: false,
         }
     }
 
@@ -933,7 +934,6 @@ impl PaintCanvas3d {
 /// When `last_uv` is `Some(prev)`, interpolates a continuous stroke from `prev`
 /// to `hit_uv` (wrapping horizontally across `u = 0.0 / 1.0` when `wrap_u` is
 /// `true`). When `last_uv` is `None`, stamps a single dab at `hit_uv`.
-#[allow(dead_code)] // Re-exported by crate root during integration.
 pub fn paint_pick_hit(
     hit_uv: [f32; 2],
     last_uv: Option<[f32; 2]>,

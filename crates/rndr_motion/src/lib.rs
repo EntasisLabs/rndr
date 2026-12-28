@@ -89,7 +89,6 @@ mod particles;
 #[cfg(test)]
 #[path = "../tests/person/mod.rs"]
 mod person;
-mod physics;
 #[cfg(feature = "viewport")]
 mod postfx;
 #[cfg(feature = "print")]
@@ -145,9 +144,6 @@ pub use paint3d::{paint_pick_hit, PaintBrush, PaintCanvas3d, PaintChannel};
 pub use particles::{
     ColorGradient, ColorStop, EmitterShape, Particle, ParticleBurst, ParticleEmitter,
     ParticleSystem, SizeCurve, SizeStop,
-};
-pub use physics::{
-    BodyId, BodyKind, ColliderShape, PhysicsAabb, PhysicsBvh, PhysicsWorld, RayHit, RigidBody,
 };
 #[cfg(feature = "print")]
 pub use print::{Fix, Printout, Trouble, Workshop};

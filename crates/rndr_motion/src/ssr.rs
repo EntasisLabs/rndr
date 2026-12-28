@@ -29,8 +29,6 @@ const MIN_THICKNESS: f32 = 0.01;
 const MAX_THICKNESS: f32 = 10.0;
 
 /// Per-frame camera and quality parameters for [`Ssr`].
-// Wired into viewport.rs during Phase 2 integration.
-#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct SsrParams {
     /// World-to-clip matrix (WebGPU `[0, 1]` depth).
@@ -67,8 +65,6 @@ impl Default for SsrParams {
 }
 
 /// Two-pass screen-space reflections: raymarch trace followed by roughness-guided resolve.
-// Wired into viewport.rs during Phase 2 integration.
-#[allow(dead_code)]
 pub(crate) struct Ssr {
     trace_layout: wgpu::BindGroupLayout,
     resolve_layout: wgpu::BindGroupLayout,
@@ -93,7 +89,6 @@ struct Targets {
     resolve_view: wgpu::TextureView,
 }
 
-#[allow(dead_code)]
 impl Ssr {
     /// Create SSR render pipelines, uniform buffer, linear sampler, and 1x1 neutral fallback.
     pub(crate) fn new(device: &wgpu::Device) -> Self {
@@ -402,11 +397,13 @@ impl Ssr {
     }
 
     /// 1x1 transparent black `(0, 0, 0, 0)` `Rgba16Float` fallback view when SSR is disabled.
+    #[cfg(test)]
     pub(crate) fn neutral_view(&self) -> &wgpu::TextureView {
         &self.neutral_view
     }
 
     /// Linear clamp-to-edge sampler for sampling the resolved SSR texture in the composite pass.
+    #[cfg(test)]
     pub(crate) fn sampler(&self) -> &wgpu::Sampler {
         &self.linear_sampler
     }
@@ -422,7 +419,6 @@ impl Ssr {
     }
 }
 
-#[allow(dead_code)]
 fn create_ssr_texture(
     device: &wgpu::Device,
     [width, height]: [u32; 2],
@@ -447,7 +443,6 @@ fn create_ssr_texture(
 }
 
 /// Sanitize and pack [`SsrParams`] into the 60-float uniform layout expected by `ssr.wgsl`.
-#[allow(dead_code)]
 pub(crate) fn pack_uniform(params: &SsrParams, width: u32, height: u32) -> [f32; UNIFORM_FLOATS] {
     let matrices_ok =
         params.view_proj.is_finite() && params.inv_view_proj.is_finite() && params.view.is_finite();
@@ -504,7 +499,6 @@ pub(crate) fn pack_uniform(params: &SsrParams, width: u32, height: u32) -> [f32;
     out
 }
 
-#[allow(dead_code)]
 fn run_fullscreen_pass(
     encoder: &mut wgpu::CommandEncoder,
     label: &str,

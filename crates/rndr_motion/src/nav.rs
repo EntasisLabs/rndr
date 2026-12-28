@@ -20,6 +20,9 @@ const FUNNEL_EPS_SQ: f32 = 1e-10;
 /// Maximum substep duration in seconds for [`CrowdSim::step`] stability.
 const MAX_CROWD_SUBSTEP: f32 = 0.05;
 
+/// Default standing agent height used when testing obstacles against walkable cells.
+const DEFAULT_AGENT_HEIGHT: f32 = 1.8;
+
 /// Axis-aligned blocked volume in 3D/XZ space excluded from walkable navigation meshes.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct NavObstacle {
@@ -272,10 +275,36 @@ fn interpolate_poly_height(pos: Vec3, poly: &NavPoly) -> f32 {
         let w1 = orient2d_xz(v2, v0, pos) * inv;
         let w2 = 1.0 - w0 - w1;
         if w0 >= -1e-4 && w1 >= -1e-4 && w2 >= -1e-4 {
-            return w0 * v0.y + w1 * v1.y + w2 * v2.y;
+            return v0.y + w1 * (v1.y - v0.y) + w2 * (v2.y - v0.y);
         }
     }
     poly.center.y
+}
+
+/// Computes surface slope (`1.0 - normal.y`) from horizontal height derivatives `(dh_dx, dh_dz)`.
+#[inline]
+fn slope_from_gradient(dh_dx: f32, dh_dz: f32) -> f32 {
+    let normal_y = (1.0 + dh_dx * dh_dx + dh_dz * dh_dz).sqrt().recip();
+    1.0 - normal_y
+}
+
+/// Populates `out` with sorted sample coordinates spanning `[c0, c1]` that include both
+/// endpoints and every terrain heightfield grid line strictly inside `(c0, c1)`.
+fn fill_terrain_axis_samples(c0: f32, c1: f32, half: f32, spacing: f32, out: &mut Vec<f32>) {
+    out.clear();
+    out.push(c0);
+    if spacing.is_finite() && spacing > 1e-5 {
+        let tol = (spacing * 1e-3).max(1e-5);
+        let first_idx = ((c0 + half) / spacing).floor().max(0.0) as usize + 1;
+        let last_idx = ((c1 + half) / spacing).ceil().max(0.0) as usize;
+        for idx in first_idx..last_idx {
+            let coord = -half + idx as f32 * spacing;
+            if coord > c0 + tol && coord < c1 - tol {
+                out.push(coord);
+            }
+        }
+    }
+    out.push(c1);
 }
 
 /// Clips the 2D XZ segment `a -> b` (`t in [0, 1]`) against a convex polygon.
@@ -459,8 +488,8 @@ fn quantize_point(p: Vec3) -> (i32, i32, i32) {
 
 impl NavMesh {
     /// Builds a uniform grid navigation mesh on the horizontal plane `y`, skipping cells
-    /// that intersect any obstacle in `obstacles` and wiring exact left/right portals
-    /// between 4-connected walkable neighbors.
+    /// whose standing clearance span `[y, y + 1.8]` intersects any obstacle in `obstacles`
+    /// and wiring exact left/right portals between 4-connected walkable neighbors.
     pub fn from_grid(
         min_xz: [f32; 2],
         max_xz: [f32; 2],
@@ -511,7 +540,7 @@ impl NavMesh {
 
                 if obstacles
                     .iter()
-                    .any(|obs| obs.overlaps_cell(x0, x1, z0, z1, y, y))
+                    .any(|obs| obs.overlaps_cell(x0, x1, z0, z1, y, y + DEFAULT_AGENT_HEIGHT))
                 {
                     continue;
                 }
@@ -542,8 +571,9 @@ impl NavMesh {
         }
     }
 
-    /// Builds a navigation mesh over a [`Terrain`] heightfield, skipping cells whose slope
-    /// (`1.0 - normal.y`) exceeds `max_slope` or that intersect any obstacle in `obstacles`.
+    /// Builds a navigation mesh over a [`Terrain`] heightfield, skipping cells where any
+    /// terrain-resolution sample or corner slope (`1.0 - normal.y`) exceeds `max_slope`, or
+    /// whose standing clearance span `[y_min, y_max + 1.8]` intersects any obstacle in `obstacles`.
     pub fn from_terrain(
         terrain: &Terrain,
         cell_size: f32,
@@ -565,11 +595,25 @@ impl NavMesh {
             0.0
         };
 
+        let terrain_res = terrain
+            .heights
+            .as_ref()
+            .and_then(|h| {
+                let side = (h.len() as f64).sqrt().round() as usize;
+                (side >= 2 && side * side == h.len()).then_some(side)
+            })
+            .unwrap_or_else(|| terrain.resolution.clamp(2, 512) as usize);
+        let terrain_spacing = size / (terrain_res - 1) as f32;
+
         let cols = ((size / cell_size) - 1e-5).ceil().max(1.0) as usize;
         let rows = ((size / cell_size) - 1e-5).ceil().max(1.0) as usize;
 
         let mut cell_to_poly: Vec<Option<usize>> = vec![None; cols * rows];
         let mut polygons: Vec<NavPoly> = Vec::with_capacity(cols * rows);
+        let mut xs = Vec::new();
+        let mut zs = Vec::new();
+        let mut prev_row = Vec::new();
+        let mut curr_row = Vec::new();
 
         for iz in 0..rows {
             let z0 = -half + iz as f32 * cell_size;
@@ -578,6 +622,8 @@ impl NavMesh {
                 continue;
             }
             let cz = 0.5 * (z0 + z1);
+            fill_terrain_axis_samples(z0, z1, half, terrain_spacing, &mut zs);
+
             for ix in 0..cols {
                 let x0 = -half + ix as f32 * cell_size;
                 let x1 = (-half + (ix + 1) as f32 * cell_size).min(half);
@@ -587,24 +633,96 @@ impl NavMesh {
                 let cx = 0.5 * (x0 + x1);
 
                 let normal = terrain.normal_at(cx, cz);
-                let slope = 1.0 - normal.y;
-                if !slope.is_finite() || slope > max_slope {
+                let center_slope = 1.0 - normal.y;
+                if !center_slope.is_finite() || center_slope > max_slope {
                     continue;
                 }
 
-                let y00 = terrain.height_at(x0, z0);
-                let y01 = terrain.height_at(x0, z1);
-                let y11 = terrain.height_at(x1, z1);
-                let y10 = terrain.height_at(x1, z0);
-                let cy = terrain.height_at(cx, cz);
+                fill_terrain_axis_samples(x0, x1, half, terrain_spacing, &mut xs);
 
-                let y_min = y00.min(y01).min(y11).min(y10).min(cy);
-                let y_max = y00.max(y01).max(y11).max(y10).max(cy);
+                let mut steep = false;
+                let mut y_min = f32::INFINITY;
+                let mut y_max = f32::NEG_INFINITY;
+                let mut y00 = 0.0_f32;
+                let mut y10 = 0.0_f32;
+                let mut y01 = 0.0_f32;
+                let mut y11 = 0.0_f32;
 
-                if obstacles
-                    .iter()
-                    .any(|obs| obs.overlaps_cell(x0, x1, z0, z1, y_min, y_max))
+                for (rz, &z) in zs.iter().enumerate() {
+                    curr_row.clear();
+                    for &x in &xs {
+                        let h = terrain.height_at(x, z);
+                        if !h.is_finite() {
+                            steep = true;
+                            break;
+                        }
+                        y_min = y_min.min(h);
+                        y_max = y_max.max(h);
+                        curr_row.push(h);
+                    }
+                    if steep {
+                        break;
+                    }
+                    if rz == 0 {
+                        y00 = curr_row[0];
+                        y10 = curr_row[curr_row.len() - 1];
+                    }
+                    if rz + 1 == zs.len() {
+                        y01 = curr_row[0];
+                        y11 = curr_row[curr_row.len() - 1];
+                    }
+                    if rz > 0 {
+                        let dz = z - zs[rz - 1];
+                        for rx in 0..(xs.len() - 1) {
+                            let dx = xs[rx + 1] - xs[rx];
+                            let h00 = prev_row[rx];
+                            let h10 = prev_row[rx + 1];
+                            let h01 = curr_row[rx];
+                            let h11 = curr_row[rx + 1];
+                            let s_a = slope_from_gradient((h10 - h00) / dx, (h01 - h00) / dz);
+                            let s_b = slope_from_gradient((h11 - h01) / dx, (h11 - h10) / dz);
+                            if !s_a.is_finite()
+                                || !s_b.is_finite()
+                                || s_a > max_slope
+                                || s_b > max_slope
+                            {
+                                steep = true;
+                                break;
+                            }
+                        }
+                        if steep {
+                            break;
+                        }
+                    }
+                    std::mem::swap(&mut prev_row, &mut curr_row);
+                }
+                if steep {
+                    continue;
+                }
+
+                // Also verify the emitted cell quad's own corner/edge slopes.
+                let cell_w = x1 - x0;
+                let cell_d = z1 - z0;
+                let quad_slope_a = slope_from_gradient((y11 - y01) / cell_w, (y01 - y00) / cell_d);
+                let quad_slope_b = slope_from_gradient((y10 - y00) / cell_w, (y11 - y10) / cell_d);
+                if !quad_slope_a.is_finite()
+                    || !quad_slope_b.is_finite()
+                    || quad_slope_a > max_slope
+                    || quad_slope_b > max_slope
                 {
+                    continue;
+                }
+
+                let cy = terrain.height_at(cx, cz);
+                if !cy.is_finite() {
+                    continue;
+                }
+                y_min = y_min.min(cy);
+                y_max = y_max.max(cy);
+
+                if obstacles.iter().any(|obs| {
+                    obs.overlaps_cell(x0, x1, z0, z1, y_min, y_max + DEFAULT_AGENT_HEIGHT)
+                }) {
                     continue;
                 }
 
@@ -860,7 +978,8 @@ impl NavMesh {
     /// or within snap distance of a walkable polygon.
     pub fn sample_height(&self, pos: Vec3) -> Option<f32> {
         let poly_idx = self.find_polygon(pos)?;
-        Some(interpolate_poly_height(pos, &self.polygons[poly_idx]))
+        let (pt, _) = closest_point_on_poly_xz(pos, &self.polygons[poly_idx]);
+        Some(pt.y)
     }
 
     /// Exact XZ point-in-polygon search, breaking vertical overlaps by closest Y height.
@@ -958,6 +1077,9 @@ impl NavMesh {
     /// Computes a minimal, taut, corner-hugging 3D waypoint path `[start, ..., goal]`
     /// using A* portal search followed by Simple Stupid Funnel Algorithm (SSFA) string-pulling.
     ///
+    /// Endpoints that match a polygon via snap distance are projected onto that polygon's
+    /// walkable surface so the returned waypoints stay reachable on the navigation mesh.
+    ///
     /// Returns `None` if either endpoint cannot be mapped onto the navigation mesh or if
     /// no walkable corridor connects them.
     pub fn find_path(&self, start: Vec3, goal: Vec3) -> Option<Vec<Vec3>> {
@@ -967,14 +1089,17 @@ impl NavMesh {
         let start_poly = self.find_polygon(start)?;
         let goal_poly = self.find_polygon(goal)?;
 
+        let (start_pt, _) = closest_point_on_poly_xz(start, &self.polygons[start_poly]);
+        let (goal_pt, _) = closest_point_on_poly_xz(goal, &self.polygons[goal_poly]);
+
         if start_poly == goal_poly {
-            return Some(vec![start, goal]);
+            return Some(vec![start_pt, goal_pt]);
         }
 
         let poly_path = self.find_poly_path(start_poly, goal_poly)?;
 
         let mut portals: Vec<(Vec3, Vec3)> = Vec::with_capacity(poly_path.len() + 1);
-        portals.push((start, start));
+        portals.push((start_pt, start_pt));
         for pair in poly_path.windows(2) {
             let from_poly = pair[0];
             let to_poly = pair[1];
@@ -984,7 +1109,7 @@ impl NavMesh {
                 .find(|p| p.neighbor == to_poly)?;
             portals.push((portal.left, portal.right));
         }
-        portals.push((goal, goal));
+        portals.push((goal_pt, goal_pt));
 
         let funnel_path = funnel_string_pull(&portals);
         Some(self.smooth_line_of_sight(funnel_path))
@@ -1224,6 +1349,8 @@ struct AgentSnapshot {
     desired_vel: Vec3,
     clearance: f32,
     arrived: bool,
+    goal: Option<Vec3>,
+    on_final_leg: bool,
 }
 
 impl CrowdSim {
@@ -1268,16 +1395,46 @@ impl CrowdSim {
         for agent in &mut self.agents {
             let clearance = agent.clearance.max(0.05);
             let max_speed = agent.max_speed.max(0.0);
+            let goal = agent.path.last().copied();
 
             let desired_vel = if agent.has_arrived() {
                 Vec3::ZERO
             } else {
-                // Advance intermediate waypoints when within `clearance * 1.1`.
+                // Only skip an intermediate corner waypoint when the next waypoint is in
+                // walkable line-of-sight (or the agent is right on the corner), preventing
+                // wide agents from dropping both corners of a wall end and steering into it.
                 let advance_dist = clearance * 1.1;
-                while agent.waypoint + 1 < agent.path.len()
-                    && dist_xz(agent.position, agent.path[agent.waypoint]) <= advance_dist
-                {
-                    agent.waypoint += 1;
+                while agent.waypoint + 1 < agent.path.len() {
+                    let curr_wp = agent.path[agent.waypoint];
+                    let next_wp = agent.path[agent.waypoint + 1];
+                    let dist_curr = dist_xz(agent.position, curr_wp);
+                    if dist_curr <= 1e-4 {
+                        agent.waypoint += 1;
+                        continue;
+                    }
+                    let has_los =
+                        nav.polygons.is_empty() || nav.has_line_of_sight(agent.position, next_wp);
+                    if !has_los {
+                        break;
+                    }
+                    let passed_corner = if !nav.polygons.is_empty() && agent.waypoint > 0 {
+                        let prev_wp = agent.path[agent.waypoint - 1];
+                        let seg_in_x = curr_wp.x - prev_wp.x;
+                        let seg_in_z = curr_wp.z - prev_wp.z;
+                        let seg_out_x = next_wp.x - curr_wp.x;
+                        let seg_out_z = next_wp.z - curr_wp.z;
+                        let rel_x = agent.position.x - curr_wp.x;
+                        let rel_z = agent.position.z - curr_wp.z;
+                        (rel_x * seg_in_x + rel_z * seg_in_z) >= 0.0
+                            && (rel_x * seg_out_x + rel_z * seg_out_z) > 0.0
+                    } else {
+                        false
+                    };
+                    if dist_curr <= advance_dist || passed_corner {
+                        agent.waypoint += 1;
+                    } else {
+                        break;
+                    }
                 }
 
                 let target = agent.path[agent.waypoint];
@@ -1291,6 +1448,7 @@ impl CrowdSim {
 
                 if is_final && dist <= clearance * 0.5 {
                     agent.waypoint = agent.path.len();
+                    agent.velocity = Vec3::ZERO;
                     Vec3::ZERO
                 } else if dist > 1e-5 {
                     let dir = to_target / dist;
@@ -1301,18 +1459,27 @@ impl CrowdSim {
                         max_speed
                     };
                     dir * speed
-                } else {
+                } else if is_final {
                     agent.waypoint = agent.path.len();
+                    agent.velocity = Vec3::ZERO;
+                    Vec3::ZERO
+                } else {
+                    agent.waypoint += 1;
                     Vec3::ZERO
                 }
             };
+
+            let arrived = agent.has_arrived();
+            let on_final_leg = !arrived && agent.waypoint + 1 >= agent.path.len();
 
             snapshots.push(AgentSnapshot {
                 position: agent.position,
                 velocity: agent.velocity,
                 desired_vel,
                 clearance,
-                arrived: agent.has_arrived(),
+                arrived,
+                goal,
+                on_final_leg,
             });
         }
 
@@ -1322,7 +1489,28 @@ impl CrowdSim {
             let max_speed = self.agents[i].max_speed.max(0.0);
             let max_accel = self.agents[i].max_accel.max(0.1);
 
+            let goal_info = if snap_i.on_final_leg {
+                snap_i.goal.map(|goal_i| {
+                    let to_goal = Vec3::new(
+                        goal_i.x - snap_i.position.x,
+                        0.0,
+                        goal_i.z - snap_i.position.z,
+                    );
+                    let dist_to_goal = to_goal.length();
+                    let to_goal_dir = if dist_to_goal > 1e-5 {
+                        to_goal / dist_to_goal
+                    } else {
+                        Vec3::ZERO
+                    };
+                    (goal_i, dist_to_goal, to_goal_dir)
+                })
+            } else {
+                None
+            };
+
             let mut sep_vec = Vec3::ZERO;
+            let mut goal_peers = 0_usize;
+            let mut blocked_by_goal_peer = false;
             let eff_vel_i = if snap_i.velocity.length_squared() > 1e-4 {
                 Vec3::new(snap_i.velocity.x, 0.0, snap_i.velocity.z)
             } else {
@@ -1334,13 +1522,29 @@ impl CrowdSim {
                     continue;
                 }
 
+                let combined = snap_i.clearance + snap_j.clearance;
+                let mut is_goal_peer = false;
+                if let Some((goal_i, dist_to_goal, _)) = goal_info {
+                    let shares_goal = snap_j
+                        .goal
+                        .is_some_and(|gj| dist_xz(gj, goal_i) <= combined * 1.5);
+                    let arrived_at_goal =
+                        snap_j.arrived && dist_xz(snap_j.position, goal_i) <= combined * 1.5;
+                    if shares_goal || arrived_at_goal {
+                        let dist_j_to_goal = dist_xz(snap_j.position, goal_i);
+                        if snap_j.arrived || dist_j_to_goal <= dist_to_goal + combined * 2.5 {
+                            goal_peers += 1;
+                            is_goal_peer = true;
+                        }
+                    }
+                }
+
                 let rel_pos = Vec3::new(
                     snap_i.position.x - snap_j.position.x,
                     0.0,
                     snap_i.position.z - snap_j.position.z,
                 );
                 let dist = rel_pos.length();
-                let combined = snap_i.clearance + snap_j.clearance;
                 let avoid_range = combined * 2.5;
                 if dist >= avoid_range {
                     continue;
@@ -1362,6 +1566,20 @@ impl CrowdSim {
                         sep_vec += away * (penetration * 2.0);
                     }
                     continue;
+                }
+
+                if is_goal_peer {
+                    if let Some((goal_i, dist_to_goal, to_goal_dir)) = goal_info {
+                        let dist_j_to_goal = dist_xz(snap_j.position, goal_i);
+                        let closer_or_settled =
+                            snap_j.arrived || dist_j_to_goal <= dist_to_goal + combined * 0.6;
+                        if dist < combined * 1.9
+                            && closer_or_settled
+                            && ((-away).dot(to_goal_dir) > 0.1 || dist < combined * 1.35)
+                        {
+                            blocked_by_goal_peer = true;
+                        }
+                    }
                 }
 
                 let prox = ((avoid_range - dist) / avoid_range.max(1e-3)).clamp(0.0, 1.0);
@@ -1420,8 +1638,30 @@ impl CrowdSim {
             }
 
             // Combine path-following desired velocity with local separation steering.
-            let mut target_vel =
+            let raw_target_vel =
                 snap_i.desired_vel + sep_vec * (sep_weight * max_speed.max(1.0) * 0.45);
+
+            // Count agents crowded near a shared destination as arrived once peers block
+            // further forward progress, eliminating endless jostling while keeping exact
+            // arrival radius for uncontested single agents.
+            if blocked_by_goal_peer && goal_peers >= 1 {
+                if let Some((goal_i, dist_to_goal, to_goal_dir)) = goal_info {
+                    let crowd_count = (goal_peers + 1) as f32;
+                    let crowd_radius = snap_i.clearance * (2.2 + 2.0 * crowd_count.sqrt());
+                    if dist_to_goal <= crowd_radius
+                        && raw_target_vel.dot(to_goal_dir) <= max_speed * 0.15
+                        && (nav.polygons.is_empty()
+                            || nav.has_line_of_sight(snap_i.position, goal_i))
+                    {
+                        let agent = &mut self.agents[i];
+                        agent.waypoint = agent.path.len();
+                        agent.velocity = Vec3::ZERO;
+                        continue;
+                    }
+                }
+            }
+
+            let mut target_vel = raw_target_vel;
             target_vel.y = 0.0;
             let target_speed_sq = target_vel.length_squared();
             if target_speed_sq > max_speed * max_speed {
@@ -1857,6 +2097,278 @@ mod tests {
         assert_eq!(
             funnel_string_pull(&corner_portals),
             vec![corner_start, Vec3::new(2.0, 0.0, 1.0), corner_goal]
+        );
+    }
+
+    #[test]
+    fn snapped_off_mesh_goal_projects_onto_edge_and_arrives() {
+        // 10x10 grid with 1.0 cells and obstacle over x 5..6, z 4..6.
+        let obstacle = NavObstacle::new(Vec3::new(5.0, -1.0, 4.0), Vec3::new(6.0, 2.0, 6.0));
+        let nav = NavMesh::from_grid([0.0, 0.0], [10.0, 10.0], 1.0, 0.0, &[obstacle]);
+
+        let mut agent = NavAgent::new(Vec3::new(2.5, 0.0, 5.0), 3.0, 0.35);
+        assert!(agent.set_destination(&nav, Vec3::new(5.3, 0.0, 5.0)));
+
+        let final_wp = *agent.path.last().expect("path must have a goal waypoint");
+        assert!(
+            (final_wp.x - 5.0).abs() < 1e-4 && (final_wp.z - 5.0).abs() < 1e-4,
+            "expected snapped goal on walkable mesh edge (5.0, 0.0, 5.0), got {final_wp:?}"
+        );
+
+        let mut crowd = CrowdSim::new();
+        crowd.add_agent(agent);
+
+        let dt = 1.0 / 60.0;
+        for _ in 0..1200 {
+            crowd.step(&nav, dt);
+            if crowd.agents[0].has_arrived() {
+                break;
+            }
+        }
+
+        assert!(
+            crowd.agents[0].has_arrived(),
+            "agent did not arrive at snapped mesh edge (pos={:?}, rem={})",
+            crowd.agents[0].position,
+            crowd.agents[0].remaining_distance()
+        );
+        assert!(
+            dist_xz(crowd.agents[0].position, Vec3::new(5.0, 0.0, 5.0)) <= 0.35 * 0.5 + 1e-3,
+            "expected agent settled at mesh edge (5.0, 0.0, 5.0), got {:?}",
+            crowd.agents[0].position
+        );
+    }
+
+    #[test]
+    fn crowd_sim_shared_destination_settles_without_jostling() {
+        let nav = NavMesh::from_grid([0.0, 0.0], [20.0, 20.0], 1.0, 0.0, &[]);
+        let goal = Vec3::new(10.5, 0.0, 15.5);
+        let clearance = 0.35;
+        let speed = 3.0;
+        let dt = 1.0 / 60.0;
+
+        // Single-agent arrival distance must remain exact (within clearance * 0.5).
+        let mut solo_crowd = CrowdSim::new();
+        let mut solo = NavAgent::new(Vec3::new(10.5, 0.0, 5.5), speed, clearance);
+        assert!(solo.set_destination(&nav, goal));
+        solo_crowd.add_agent(solo);
+        for _ in 0..1200 {
+            solo_crowd.step(&nav, dt);
+            if solo_crowd.agents[0].has_arrived() {
+                break;
+            }
+        }
+        assert!(solo_crowd.agents[0].has_arrived());
+        assert!(
+            dist_xz(solo_crowd.agents[0].position, goal) <= clearance * 0.5 + 1e-3,
+            "single agent should still arrive within exact clearance * 0.5, got dist={}",
+            dist_xz(solo_crowd.agents[0].position, goal)
+        );
+
+        // 2-agent symmetric shared-goal case.
+        let mut two_crowd = CrowdSim::new();
+        for start in [Vec3::new(9.5, 0.0, 5.5), Vec3::new(11.5, 0.0, 5.5)] {
+            let mut agent = NavAgent::new(start, speed, clearance);
+            assert!(agent.set_destination(&nav, goal));
+            two_crowd.add_agent(agent);
+        }
+        for _ in 0..1200 {
+            two_crowd.step(&nav, dt);
+            if two_crowd.agents.iter().all(NavAgent::has_arrived) {
+                break;
+            }
+        }
+        for (idx, agent) in two_crowd.agents.iter().enumerate() {
+            assert!(
+                agent.has_arrived(),
+                "2-agent case: agent {idx} did not arrive (pos={:?}, rem={})",
+                agent.position,
+                agent.remaining_distance()
+            );
+        }
+
+        // 5-agent shared-goal case.
+        let mut five_crowd = CrowdSim::new();
+        for x in [8.5, 9.5, 10.5, 11.5, 12.5] {
+            let mut agent = NavAgent::new(Vec3::new(x, 0.0, 5.5), speed, clearance);
+            assert!(agent.set_destination(&nav, goal));
+            five_crowd.add_agent(agent);
+        }
+        for _ in 0..1200 {
+            five_crowd.step(&nav, dt);
+            if five_crowd.agents.iter().all(NavAgent::has_arrived) {
+                break;
+            }
+        }
+        for (idx, agent) in five_crowd.agents.iter().enumerate() {
+            assert!(
+                agent.has_arrived(),
+                "5-agent case: agent {idx} did not arrive (pos={:?}, rem={})",
+                agent.position,
+                agent.remaining_distance()
+            );
+        }
+
+        // Verify settled agents stop jostling on subsequent ticks.
+        let settled_positions: Vec<Vec3> = five_crowd.agents.iter().map(|a| a.position).collect();
+        for _ in 0..60 {
+            five_crowd.step(&nav, dt);
+        }
+        for (idx, (before, agent)) in settled_positions
+            .iter()
+            .zip(five_crowd.agents.iter())
+            .enumerate()
+        {
+            assert!(
+                dist_xz(*before, agent.position) < 0.05,
+                "5-agent case: settled agent {idx} kept jostling from {before:?} to {:?}",
+                agent.position
+            );
+        }
+    }
+
+    #[test]
+    fn wide_agent_navigates_around_l_wall_without_skipping_corners() {
+        let vertical_wall = NavObstacle::new(Vec3::new(4.0, -1.0, 2.0), Vec3::new(5.0, 2.0, 8.0));
+        let horizontal_wing = NavObstacle::new(Vec3::new(5.0, -1.0, 7.0), Vec3::new(8.0, 2.0, 8.0));
+        let obstacles = [vertical_wall, horizontal_wing];
+        let nav = NavMesh::from_grid([0.0, 0.0], [10.0, 10.0], 1.0, 0.0, &obstacles);
+
+        let start = Vec3::new(1.5, 0.0, 5.5);
+        let goal = Vec3::new(7.5, 0.0, 5.5);
+        let mut agent = NavAgent::new(start, 3.0, 1.0);
+        assert!(agent.set_destination(&nav, goal));
+
+        let mut crowd = CrowdSim::new();
+        crowd.add_agent(agent);
+
+        let dt = 1.0 / 60.0;
+        for _ in 0..3600 {
+            crowd.step(&nav, dt);
+            if crowd.agents[0].has_arrived() {
+                break;
+            }
+        }
+
+        assert!(
+            crowd.agents[0].has_arrived(),
+            "wide agent got stuck against wall (pos={:?}, wp={}/{}, rem={})",
+            crowd.agents[0].position,
+            crowd.agents[0].waypoint,
+            crowd.agents[0].path.len(),
+            crowd.agents[0].remaining_distance()
+        );
+        assert!(
+            dist_xz(crowd.agents[0].position, goal) <= 1.0 * 0.5 + 1e-3,
+            "expected wide agent at goal {goal:?}, got {:?}",
+            crowd.agents[0].position
+        );
+    }
+
+    #[test]
+    fn from_grid_and_terrain_respect_agent_height_for_raised_and_overhead_obstacles() {
+        // 2m tall wall whose base rests slightly above the y=0 plane must carve out cells.
+        let raised_wall = NavObstacle::new(Vec3::new(4.0, 0.01, 2.0), Vec3::new(5.0, 2.01, 8.0));
+        let nav_wall = NavMesh::from_grid([0.0, 0.0], [10.0, 10.0], 1.0, 0.0, &[raised_wall]);
+        assert!(
+            nav_wall.poly_count() < 100,
+            "expected raised wall at y=0.01..2.01 to carve obstacle cells, got {}",
+            nav_wall.poly_count()
+        );
+        assert_eq!(nav_wall.poly_count(), 94);
+
+        // Overhead lintel starting at y=3.0 (above standing clearance) must NOT block ground cells.
+        let overhead_lintel = NavObstacle::new(Vec3::new(4.0, 3.0, 2.0), Vec3::new(5.0, 4.0, 8.0));
+        let nav_lintel = NavMesh::from_grid([0.0, 0.0], [10.0, 10.0], 1.0, 0.0, &[overhead_lintel]);
+        assert_eq!(
+            nav_lintel.poly_count(),
+            100,
+            "overhead lintel at y=3.0..4.0 must not block ground cells"
+        );
+
+        // Verify matching vertical-span behavior in NavMesh::from_terrain.
+        let flat_terrain = Terrain {
+            size: 10.0,
+            resolution: 11,
+            heights: Some(vec![0.0; 121]),
+            ..Terrain::default()
+        };
+        let terrain_wall = NavObstacle::new(Vec3::new(-1.0, 0.01, -2.0), Vec3::new(1.0, 2.01, 2.0));
+        let nav_t_wall = NavMesh::from_terrain(&flat_terrain, 1.0, 0.25, &[terrain_wall]);
+        assert!(
+            nav_t_wall.poly_count() < 100,
+            "expected raised terrain wall at y=0.01..2.01 to carve cells, got {}",
+            nav_t_wall.poly_count()
+        );
+
+        let terrain_lintel = NavObstacle::new(Vec3::new(-1.0, 3.0, -2.0), Vec3::new(1.0, 4.0, 2.0));
+        let nav_t_lintel = NavMesh::from_terrain(&flat_terrain, 1.0, 0.25, &[terrain_lintel]);
+        assert_eq!(
+            nav_t_lintel.poly_count(),
+            100,
+            "overhead terrain lintel at y=3.0..4.0 must not block ground cells"
+        );
+    }
+
+    #[test]
+    fn from_terrain_rejects_off_center_cliff_and_narrow_wall_in_coarse_cell() {
+        // 16m terrain with resolution 33 gives 0.5m spacing. With 4m nav cells
+        // ([-8..-4], [-4..0], [0..4], [4..8]), the cell [0..4] has center at x=2.0,
+        // placing an 8m cliff at x=3.5 exactly 1.5m from the cell center.
+        let res = 33_u32;
+        let size = 16.0_f32;
+        let half = size * 0.5;
+        let mut cliff_heights = Vec::with_capacity((res * res) as usize);
+        let mut ridge_heights = Vec::with_capacity((res * res) as usize);
+        for _iz in 0..res {
+            for ix in 0..res {
+                let x = -half + (ix as f32 / (res - 1) as f32) * size;
+                cliff_heights.push(if x >= 3.5 { 8.0 } else { 0.0 });
+                ridge_heights.push(if (x - 3.5).abs() < 0.1 { 8.0 } else { 0.0 });
+            }
+        }
+
+        let cliff_terrain = Terrain {
+            size,
+            resolution: res,
+            heights: Some(cliff_heights),
+            ..Terrain::default()
+        };
+        let nav_cliff = NavMesh::from_terrain(&cliff_terrain, 4.0, 0.25, &[]);
+        assert!(
+            nav_cliff
+                .polygons()
+                .iter()
+                .all(|p| !(p.center.x > 0.0 && p.center.x < 4.0)),
+            "cliff cells in x=[0..4] must be rejected even though center x=2.0 is flat"
+        );
+        assert!(
+            nav_cliff
+                .find_path(Vec3::new(-2.0, 0.0, 0.0), Vec3::new(6.0, 8.0, 0.0))
+                .is_none(),
+            "agents must not be able to path up the rejected 8m cliff"
+        );
+
+        // Narrow 0.5m wall at x=3.5 where all 4 corners and center of [0..4] remain at y=0.
+        let ridge_terrain = Terrain {
+            size,
+            resolution: res,
+            heights: Some(ridge_heights),
+            ..Terrain::default()
+        };
+        let nav_ridge = NavMesh::from_terrain(&ridge_terrain, 4.0, 0.25, &[]);
+        assert!(
+            nav_ridge
+                .polygons()
+                .iter()
+                .all(|p| !(p.center.x > 0.0 && p.center.x < 4.0)),
+            "narrow 8m wall inside x=[0..4] must be rejected by terrain-resolution subsampling"
+        );
+        assert!(
+            nav_ridge
+                .find_path(Vec3::new(-2.0, 0.0, 0.0), Vec3::new(6.0, 0.0, 0.0))
+                .is_none(),
+            "agents must not be able to path through the narrow 8m wall"
         );
     }
 }

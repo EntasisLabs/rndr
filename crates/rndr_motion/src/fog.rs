@@ -7,6 +7,7 @@
 //! in-scattered fog and volumetric shafts, and `.a` holds transmittance `T` in `[0, 1]`
 //! so downstream HDR compositing is simply `hdr.rgb * fog.a + fog.rgb`.
 
+#[cfg(test)]
 use std::f32::consts::PI;
 
 use glam::{Mat4, Vec3, Vec4};
@@ -32,7 +33,9 @@ const SHAFT_MAX_DIST: f32 = 48.0;
 const BILATERAL_DEPTH_THRESHOLD: f32 = 0.03;
 
 /// Exponent clamp bounds preventing `f32` overflow/underflow at extreme altitudes.
+#[cfg(test)]
 const EXP_MIN: f32 = -60.0;
+#[cfg(test)]
 const EXP_MAX: f32 = 20.0;
 
 /// Total `f32` count of `FogUniforms` in `fog.wgsl`:
@@ -55,7 +58,7 @@ const NEUTRAL_F16_BYTES: [u8; 8] = [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x
 /// using a second-order Taylor series near `falloff * ray_y * dist == 0` for
 /// smooth numerical stability across horizontal rays and overflow-free evaluation
 /// on steep downward slopes.
-#[allow(dead_code)] // Shared CPU/GPU parity helper wired in Wave 3 and tested here.
+#[cfg(test)]
 pub(crate) fn analytical_height_fog_optical_depth(
     eye_y: f32,
     ray_y: f32,
@@ -95,7 +98,7 @@ pub(crate) fn analytical_height_fog_optical_depth(
 ///
 /// `cos_theta = dot(ray_dir, light_dir)` equals `+1.0` when looking directly into
 /// the sun. Matches `henyey_greenstein` in `fog.wgsl` identically.
-#[allow(dead_code)] // Shared CPU/GPU parity helper wired in Wave 3 and tested here.
+#[cfg(test)]
 pub(crate) fn henyey_greenstein(cos_theta: f32, g: f32) -> f32 {
     let gc = if g.is_finite() {
         g.clamp(-0.99, 0.99)
@@ -113,7 +116,6 @@ pub(crate) fn henyey_greenstein(cos_theta: f32, g: f32) -> f32 {
 }
 
 /// Per-frame camera, sun, shadow cascade, and authored fog parameters for [`FogPass`].
-#[allow(dead_code)] // Wired into viewport pipelines in Wave 3.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct FogFrameParams {
     /// Inverse of the camera `projection * view` matrix (NDC clip space -> world space).
@@ -137,7 +139,6 @@ pub(crate) struct FogFrameParams {
 impl FogFrameParams {
     /// Builds [`FogFrameParams`] from a [`Scene3d`], active [`Fog`], viewport aspect ratio,
     /// and optional 4-cascade shadow set.
-    #[allow(dead_code)] // Wired into viewport pipelines in Wave 3.
     pub(crate) fn from_scene(
         scene: &Scene3d,
         fog: Fog,
@@ -176,13 +177,13 @@ impl FogFrameParams {
 }
 
 /// Multi-pass GPU volumetric height fog and crepuscular light shaft renderer.
-#[allow(dead_code)] // Wired into viewport pipelines in Wave 3.
 pub(crate) struct FogPass {
     eval_layout: wgpu::BindGroupLayout,
     blur_layout: wgpu::BindGroupLayout,
     eval_pipeline: wgpu::RenderPipeline,
     blur_pipeline: wgpu::RenderPipeline,
     depth_sampler: wgpu::Sampler,
+    #[cfg(test)]
     output_sampler: wgpu::Sampler,
     eval_uniform: wgpu::Buffer,
     blur_h_uniform: wgpu::Buffer,
@@ -212,7 +213,6 @@ struct Targets {
 impl FogPass {
     /// Creates height fog + volumetric shaft render pipelines, uniform buffers,
     /// samplers, and the 1×1 neutral `(0, 0, 0, 1)` fallback texture.
-    #[allow(dead_code)] // Wired into viewport pipelines in Wave 3.
     pub(crate) fn new(device: &wgpu::Device) -> Self {
         let source = concat!(
             include_str!("csm.wgsl"),
@@ -340,6 +340,7 @@ impl FogPass {
             ..Default::default()
         });
 
+        #[cfg(test)]
         let output_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("motion-fog-output-sampler"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
@@ -375,6 +376,7 @@ impl FogPass {
             eval_pipeline,
             blur_pipeline,
             depth_sampler,
+            #[cfg(test)]
             output_sampler,
             eval_uniform: make_uniform("motion-fog-eval-params"),
             blur_h_uniform: make_uniform("motion-fog-blur-h-params"),
@@ -388,7 +390,6 @@ impl FogPass {
     }
 
     /// Uploads `(0.0, 0.0, 0.0, 1.0)` once to the 1×1 neutral `Rgba16Float` texture.
-    #[allow(dead_code)] // Wired into viewport pipelines in Wave 3.
     pub(crate) fn init_neutral(&mut self, queue: &wgpu::Queue) {
         if self.neutral_ready {
             return;
@@ -419,14 +420,13 @@ impl FogPass {
     ///
     /// Ensures the 1×1 neutral `(0.0, 0.0, 0.0, 1.0)` texture is uploaded so
     /// [`Self::view`] and [`Self::neutral_view`] evaluate to an identity composite.
-    #[allow(dead_code)] // Wired into viewport pipelines in Wave 3.
+    #[cfg(test)]
     pub(crate) fn clear_disabled(&mut self, queue: &wgpu::Queue) {
         self.init_neutral(queue);
         self.active = false;
     }
 
     /// Drops resolution-dependent intermediate targets when the viewport resizes.
-    #[allow(dead_code)] // Wired into viewport pipelines in Wave 3.
     pub(crate) fn forget(&mut self) {
         self.targets = None;
         self.active = false;
@@ -438,7 +438,7 @@ impl FogPass {
     /// all GPU passes and switches [`Self::view`] to the 1×1 neutral `(0, 0, 0, 1)`
     /// texture. When `shafts > 0.001` and CSM is active, runs a separable 7-tap
     /// depth-aware bilateral blur after the 16-step IGN-jittered raymarch.
-    #[allow(dead_code, clippy::too_many_arguments)] // Wired into viewport pipelines in Wave 3.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn render(
         &mut self,
         device: &wgpu::Device,
@@ -600,7 +600,6 @@ impl FogPass {
 
     /// Returns the active `Rgba16Float` fog texture view `(inscatter.rgb, transmittance)`,
     /// or the 1×1 neutral `(0, 0, 0, 1)` view when fog is disabled.
-    #[allow(dead_code)] // Wired into viewport pipelines in Wave 3.
     pub(crate) fn view(&self) -> &wgpu::TextureView {
         if self.active {
             if let Some(targets) = &self.targets {
@@ -615,13 +614,13 @@ impl FogPass {
     ///
     /// Call [`Self::init_neutral`] or [`Self::clear_disabled`] at least once with the
     /// device queue before sampling this view.
-    #[allow(dead_code)] // Wired into viewport pipelines in Wave 3.
+    #[cfg(test)]
     pub(crate) fn neutral_view(&self) -> &wgpu::TextureView {
         &self.neutral_view
     }
 
     /// Returns the bilinear clamped sampler for upsampling [`Self::view`] during compositing.
-    #[allow(dead_code)] // Wired into viewport pipelines in Wave 3.
+    #[cfg(test)]
     pub(crate) fn sampler(&self) -> &wgpu::Sampler {
         &self.output_sampler
     }

@@ -79,6 +79,20 @@ pub enum MatNode {
         /// Deterministic hash seed.
         seed: u32,
     },
+    /// Deterministic anisotropic 2D gradient fractal Brownian motion noise in
+    /// `[0, 1]` with independent U and V frequencies and seamless tile periods.
+    AnisoPerlinNoise {
+        /// Optional UV source node; uses default surface UV when `None`.
+        uv: Option<MatNodeId>,
+        /// Base horizontal spatial frequency (tiles seamlessly when an integer `>= 2`).
+        scale_u: f32,
+        /// Base vertical spatial frequency (tiles seamlessly when an integer `>= 2`).
+        scale_v: f32,
+        /// Number of fBm octaves (clamped to `1..=16`).
+        octaves: u32,
+        /// Deterministic hash seed.
+        seed: u32,
+    },
     /// Deterministic 2D Worley/Voronoi cellular distance field in `[0, 1]`.
     Voronoi {
         /// Optional UV source node; uses default surface UV when `None`.
@@ -203,6 +217,7 @@ impl MatNode {
                 }
             }
             Self::PerlinNoise { uv, .. }
+            | Self::AnisoPerlinNoise { uv, .. }
             | Self::Voronoi { uv, .. }
             | Self::Brick { uv, .. }
             | Self::Checker { uv, .. }
@@ -603,14 +618,10 @@ impl MaterialGraph {
     /// high metallic response (~0.92), and varied low roughness.
     pub fn brushed_metal() -> Self {
         let mut g = Self::new();
-        let stretched_uv = g.add(MatNode::TileUv {
-            input: None,
-            scale_u: 1.0,
-            scale_v: 14.0,
-        });
-        let streaks = g.add(MatNode::PerlinNoise {
-            uv: Some(stretched_uv),
-            scale: 4.0,
+        let streaks = g.add(MatNode::AnisoPerlinNoise {
+            uv: None,
+            scale_u: 4.0,
+            scale_v: 56.0,
             octaves: 4,
             seed: 23,
         });
@@ -759,14 +770,10 @@ impl MaterialGraph {
             turbulence: 0.35,
             seed: 53,
         });
-        let fiber_uv = g.add(MatNode::TileUv {
-            input: None,
-            scale_u: 2.0,
-            scale_v: 10.0,
-        });
-        let fiber = g.add(MatNode::PerlinNoise {
-            uv: Some(fiber_uv),
-            scale: 4.0,
+        let fiber = g.add(MatNode::AnisoPerlinNoise {
+            uv: None,
+            scale_u: 8.0,
+            scale_v: 40.0,
             octaves: 3,
             seed: 59,
         });
@@ -983,6 +990,17 @@ fn eval_node(
             let n = perlin_fbm(u, v, *scale, *octaves, *seed);
             [n, n, n, 1.0]
         }
+        MatNode::AnisoPerlinNoise {
+            uv,
+            scale_u,
+            scale_v,
+            octaves,
+            seed,
+        } => {
+            let (u, v) = resolve_uv(*uv, values, default_u, default_v);
+            let n = perlin_fbm_aniso(u, v, *scale_u, *scale_v, *octaves, *seed);
+            [n, n, n, 1.0]
+        }
         MatNode::Voronoi {
             uv,
             scale,
@@ -1008,9 +1026,9 @@ fn eval_node(
         MatNode::Checker { uv, scale } => {
             let (u, v) = resolve_uv(*uv, values, default_u, default_v);
             let s = finite_or(*scale, 1.0).max(1e-4);
-            let ix = (u * s).floor() as i64;
-            let iy = (v * s).floor() as i64;
-            let c = if (ix + iy).rem_euclid(2) == 0 {
+            let ix = finite_or(u * s, 0.0).floor() as i64;
+            let iy = finite_or(v * s, 0.0).floor() as i64;
+            let c = if ix.wrapping_add(iy).rem_euclid(2) == 0 {
                 1.0
             } else {
                 0.0
@@ -1167,33 +1185,50 @@ fn eval_color_ramp(t: f32, stops: &[RampStop]) -> [f32; 4] {
     [last.color.r, last.color.g, last.color.b, last.color.a]
 }
 
-fn perlin_fbm(u: f32, v: f32, scale: f32, octaves: u32, seed: u32) -> f32 {
-    let base_scale = finite_or(scale, 1.0).max(1e-4);
-    let oct_count = octaves.clamp(1, MAX_OCTAVES);
-    let is_periodic = base_scale >= 2.0 && (base_scale - base_scale.round()).abs() < 1e-4;
-    let base_period = if is_periodic {
-        base_scale.round() as i32
+#[inline]
+fn tile_period(scale: f32) -> i32 {
+    if scale >= 2.0 && scale <= (1i32 << 30) as f32 && (scale - scale.round()).abs() < 1e-4 {
+        scale.round() as i32
     } else {
         0
-    };
+    }
+}
+
+fn perlin_fbm(u: f32, v: f32, scale: f32, octaves: u32, seed: u32) -> f32 {
+    perlin_fbm_aniso(u, v, scale, scale, octaves, seed)
+}
+
+fn perlin_fbm_aniso(u: f32, v: f32, scale_u: f32, scale_v: f32, octaves: u32, seed: u32) -> f32 {
+    let base_scale_u = finite_or(scale_u, 1.0).max(1e-4);
+    let base_scale_v = finite_or(scale_v, 1.0).max(1e-4);
+    let oct_count = octaves.clamp(1, MAX_OCTAVES);
+    let mut period_u = tile_period(base_scale_u);
+    let mut period_v = tile_period(base_scale_v);
 
     let mut sum = 0.0f32;
     let mut amp = 1.0f32;
     let mut amp_sum = 0.0f32;
-    let mut freq = base_scale;
+    let mut freq_u = base_scale_u;
+    let mut freq_v = base_scale_v;
 
     for oct in 0..oct_count {
-        let period = if base_period > 0 {
-            base_period.checked_shl(oct).unwrap_or(0)
-        } else {
-            0
-        };
         let oct_seed = seed.wrapping_add(oct.wrapping_mul(0x9e37_79b9));
-        let n = perlin_2d(u * freq, v * freq, period, oct_seed);
+        let n = perlin_2d(u * freq_u, v * freq_v, period_u, period_v, oct_seed);
         sum += n * amp;
         amp_sum += amp;
         amp *= 0.5;
-        freq *= 2.0;
+        freq_u *= 2.0;
+        freq_v *= 2.0;
+        period_u = if period_u > 0 {
+            period_u.checked_mul(2).unwrap_or(0)
+        } else {
+            0
+        };
+        period_v = if period_v > 0 {
+            period_v.checked_mul(2).unwrap_or(0)
+        } else {
+            0
+        };
     }
 
     let normalized = if amp_sum > 0.0 { sum / amp_sum } else { 0.0 };
@@ -1201,24 +1236,41 @@ fn perlin_fbm(u: f32, v: f32, scale: f32, octaves: u32, seed: u32) -> f32 {
     (normalized * 0.78 + 0.5).clamp(0.0, 1.0)
 }
 
-fn perlin_2d(x: f32, y: f32, period: i32, seed: u32) -> f32 {
-    let x0 = x.floor() as i32;
-    let y0 = y.floor() as i32;
-    let fx = x - x0 as f32;
-    let fy = y - y0 as f32;
+fn perlin_2d(x: f32, y: f32, period_x: i32, period_y: i32, seed: u32) -> f32 {
+    let mut x = finite_or(x, 0.0);
+    let mut y = finite_or(y, 0.0);
+
+    if period_x > 0 {
+        x = x.rem_euclid(period_x as f32);
+    }
+    if period_y > 0 {
+        y = y.rem_euclid(period_y as f32);
+    }
+
+    let x_floor = x.floor();
+    let y_floor = y.floor();
+    let x0 = x_floor as i32;
+    let y0 = y_floor as i32;
+    let fx = (x - x_floor).clamp(0.0, 1.0);
+    let fy = (y - y_floor).clamp(0.0, 1.0);
 
     let ux = fade(fx);
     let uy = fade(fy);
 
-    let (ix0, ix1, iy0, iy1) = if period > 0 {
-        (
-            x0.rem_euclid(period),
-            (x0 + 1).rem_euclid(period),
-            y0.rem_euclid(period),
-            (y0 + 1).rem_euclid(period),
-        )
+    let (ix0, ix1) = if period_x > 0 {
+        let i0 = x0.rem_euclid(period_x);
+        let i1 = if i0 == period_x - 1 { 0 } else { i0 + 1 };
+        (i0, i1)
     } else {
-        (x0, x0.wrapping_add(1), y0, y0.wrapping_add(1))
+        (x0, x0.wrapping_add(1))
+    };
+
+    let (iy0, iy1) = if period_y > 0 {
+        let i0 = y0.rem_euclid(period_y);
+        let i1 = if i0 == period_y - 1 { 0 } else { i0 + 1 };
+        (i0, i1)
+    } else {
+        (y0, y0.wrapping_add(1))
     };
 
     let n00 = grad_dot(ix0, iy0, fx, fy, seed);
@@ -1265,15 +1317,22 @@ fn grad_dot(ix: i32, iy: i32, dx: f32, dy: f32, seed: u32) -> f32 {
 fn voronoi_2d(u: f32, v: f32, scale: f32, jitter: f32, seed: u32, edge_distance: bool) -> f32 {
     let s = finite_or(scale, 1.0).max(1e-4);
     let jit = clamp_finite(jitter, 0.0, 1.0, 1.0);
-    let is_periodic = s >= 2.0 && (s - s.round()).abs() < 1e-4;
-    let period = if is_periodic { s.round() as i32 } else { 0 };
+    let period = tile_period(s);
 
-    let px = u * s;
-    let py = v * s;
-    let cx = px.floor() as i32;
-    let cy = py.floor() as i32;
-    let fx = px - cx as f32;
-    let fy = py - cy as f32;
+    let mut px = finite_or(u * s, 0.0);
+    let mut py = finite_or(v * s, 0.0);
+    if period > 0 {
+        let pf = period as f32;
+        px = px.rem_euclid(pf);
+        py = py.rem_euclid(pf);
+    }
+
+    let px_floor = px.floor();
+    let py_floor = py.floor();
+    let cx = px_floor as i32;
+    let cy = py_floor as i32;
+    let fx = (px - px_floor).clamp(0.0, 1.0);
+    let fy = (py - py_floor).clamp(0.0, 1.0);
 
     let mut f1 = f32::MAX;
     let mut f2 = f32::MAX;
@@ -1318,11 +1377,13 @@ fn brick_mask(u: f32, v: f32, rows: f32, cols: f32, mortar: f32, bevel: f32) -> 
     let m = clamp_finite(mortar, 0.0, 0.49, 0.05);
     let bev = clamp_finite(bevel, 0.0, 0.49, 0.05);
 
-    let row_idx = (v * r).floor() as i64;
+    let vr = finite_or(v * r, 0.0);
+    let uc = finite_or(u * c, 0.0);
+    let row_idx = vr.floor() as i64;
     let stagger = if row_idx.rem_euclid(2) != 0 { 0.5 } else { 0.0 };
 
-    let bu = (u * c + stagger).rem_euclid(1.0);
-    let bv = (v * r).rem_euclid(1.0);
+    let bu = (uc + stagger).rem_euclid(1.0);
+    let bv = vr.rem_euclid(1.0);
 
     let du = bu.min(1.0 - bu);
     let dv = bv.min(1.0 - bv);
@@ -1348,7 +1409,7 @@ fn wood_grain(u: f32, v: f32, rings: f32, turbulence: f32, seed: u32) -> f32 {
     let radial = (cu * cu + cv * cv).sqrt();
     let phase = (radial + (warp - 0.5) * turb) * ring_freq * std::f32::consts::TAU;
     let ring = 0.5 + 0.5 * phase.sin();
-    ring.clamp(0.0, 1.0)
+    clamp_finite(ring, 0.0, 1.0, 0.5)
 }
 
 #[inline]
@@ -1802,5 +1863,314 @@ mod tests {
         ] {
             assert!(!err.to_string().is_empty());
         }
+    }
+
+    #[test]
+    fn brushed_metal_does_not_repeat_bands_and_tiles_seamlessly() {
+        let w = 64usize;
+        let h = 224usize;
+        let baked = MaterialGraph::brushed_metal()
+            .bake(w as u32, h as u32)
+            .expect("brushed metal bake");
+        let normals = baked.bake_normal_map();
+
+        // Previously TileUv(1, 14) + PerlinNoise(scale=4) repeated identically
+        // every 1/14th of V (every 16 rows at height 224).
+        let mut max_albedo_diff = 0u8;
+        let mut max_rough_diff = 0u8;
+        let mut max_normal_diff = 0u8;
+        for y in 0..(h - 16) {
+            for x in 0..w {
+                let i0 = (y * w + x) * 4;
+                let i1 = ((y + 16) * w + x) * 4;
+                for c in 0..3 {
+                    max_albedo_diff = max_albedo_diff
+                        .max(baked.albedo_rgba8[i0 + c].abs_diff(baked.albedo_rgba8[i1 + c]));
+                }
+                max_rough_diff = max_rough_diff.max(
+                    baked.metallic_roughness_rgba8[i0 + 1]
+                        .abs_diff(baked.metallic_roughness_rgba8[i1 + 1]),
+                );
+                for c in 0..2 {
+                    max_normal_diff =
+                        max_normal_diff.max(normals[i0 + c].abs_diff(normals[i1 + c]));
+                }
+            }
+        }
+        assert!(
+            max_albedo_diff > 15,
+            "brushed_metal albedo must not repeat in 14 identical bands (max_diff={max_albedo_diff})"
+        );
+        assert!(
+            max_rough_diff > 15,
+            "brushed_metal roughness must not repeat in 14 identical bands (max_diff={max_rough_diff})"
+        );
+        assert!(
+            max_normal_diff > 15,
+            "brushed_metal normals must not repeat in 14 identical bands (max_diff={max_normal_diff})"
+        );
+
+        // Verify exact mathematical periodicity across U=0..1 and V=0..1.
+        for yi in 0..8 {
+            for xi in 0..8 {
+                let u = (xi as f32 + 0.37) / 8.0;
+                let v = (yi as f32 + 0.61) / 8.0;
+                let base = perlin_fbm_aniso(u, v, 4.0, 56.0, 4, 23);
+                let wrap_u = perlin_fbm_aniso(u + 1.0, v, 4.0, 56.0, 4, 23);
+                let wrap_v = perlin_fbm_aniso(u, v + 1.0, 4.0, 56.0, 4, 23);
+                assert!(
+                    (base - wrap_u).abs() < 1e-5,
+                    "brushed_metal noise must tile seamlessly in U: {base} vs {wrap_u}"
+                );
+                assert!(
+                    (base - wrap_v).abs() < 1e-5,
+                    "brushed_metal noise must tile seamlessly in V: {base} vs {wrap_v}"
+                );
+            }
+        }
+
+        // Verify baked texture edges wrap continuously without a seam jump.
+        let mut lr_seam_sum = 0u64;
+        for y in 0..h {
+            let left = (y * w) * 4;
+            let right = (y * w + (w - 1)) * 4;
+            lr_seam_sum += baked.albedo_rgba8[left].abs_diff(baked.albedo_rgba8[right]) as u64;
+        }
+        let mut lr_interior_sum = 0u64;
+        for y in 0..h {
+            for x in 0..(w - 1) {
+                let a = (y * w + x) * 4;
+                let b = (y * w + x + 1) * 4;
+                lr_interior_sum += baked.albedo_rgba8[a].abs_diff(baked.albedo_rgba8[b]) as u64;
+            }
+        }
+        let lr_seam_mean = lr_seam_sum as f32 / h as f32;
+        let lr_interior_mean = lr_interior_sum as f32 / (h * (w - 1)) as f32;
+        assert!(
+            lr_seam_mean <= lr_interior_mean * 2.5 + 1.0,
+            "brushed_metal left/right seam discontinuity: seam={lr_seam_mean}, interior={lr_interior_mean}"
+        );
+
+        let mut tb_seam_sum = 0u64;
+        for x in 0..w {
+            let top = x * 4;
+            let bottom = ((h - 1) * w + x) * 4;
+            tb_seam_sum += baked.albedo_rgba8[top].abs_diff(baked.albedo_rgba8[bottom]) as u64;
+        }
+        let mut tb_interior_sum = 0u64;
+        for y in 0..(h - 1) {
+            for x in 0..w {
+                let a = (y * w + x) * 4;
+                let b = ((y + 1) * w + x) * 4;
+                tb_interior_sum += baked.albedo_rgba8[a].abs_diff(baked.albedo_rgba8[b]) as u64;
+            }
+        }
+        let tb_seam_mean = tb_seam_sum as f32 / w as f32;
+        let tb_interior_mean = tb_interior_sum as f32 / ((h - 1) * w) as f32;
+        assert!(
+            tb_seam_mean <= tb_interior_mean * 2.5 + 1.0,
+            "brushed_metal top/bottom seam discontinuity: seam={tb_seam_mean}, interior={tb_interior_mean}"
+        );
+    }
+
+    #[test]
+    fn wood_planks_fiber_noise_does_not_repeat_bands_and_tiles_seamlessly() {
+        let graph = MaterialGraph::wood_planks();
+        let baked = graph.bake(128, 128).expect("wood planks bake");
+        assert_eq!(baked.albedo_rgba8.len(), 128 * 128 * 4);
+
+        let mut max_full_diff = 0u8;
+        for y in 0..(128 - 13) {
+            for x in 0..128 {
+                let i0 = (y * 128 + x) * 4;
+                let i1 = ((y + 13) * 128 + x) * 4;
+                for c in 0..3 {
+                    max_full_diff = max_full_diff
+                        .max(baked.albedo_rgba8[i0 + c].abs_diff(baked.albedo_rgba8[i1 + c]));
+                }
+            }
+        }
+        assert!(
+            max_full_diff > 15,
+            "wood_planks albedo should vary across vertical bands (max_diff={max_full_diff})"
+        );
+
+        // Isolate the fiber noise node mixed with WoodGrain and verify it does
+        // not repeat 10x vertically or 2x horizontally.
+        let fiber_id = graph
+            .nodes
+            .iter()
+            .find_map(|node| match node {
+                MatNode::Mix { a, b, .. }
+                    if matches!(graph.nodes[a.0], MatNode::WoodGrain { .. }) =>
+                {
+                    Some(*b)
+                }
+                _ => None,
+            })
+            .expect("wood_planks must mix WoodGrain with a fiber noise node");
+        let mut fiber_graph = graph.clone();
+        fiber_graph.set_output(fiber_id);
+        let fw = 64usize;
+        let fh = 160usize;
+        let fiber_baked = fiber_graph
+            .bake(fw as u32, fh as u32)
+            .expect("wood_planks isolated fiber bake");
+
+        let mut max_fiber_v_diff = 0u8;
+        for y in 0..(fh - 16) {
+            for x in 0..fw {
+                let i0 = (y * fw + x) * 4;
+                let i1 = ((y + 16) * fw + x) * 4;
+                max_fiber_v_diff = max_fiber_v_diff
+                    .max(fiber_baked.albedo_rgba8[i0].abs_diff(fiber_baked.albedo_rgba8[i1]));
+            }
+        }
+        assert!(
+            max_fiber_v_diff > 15,
+            "wood_planks fiber noise must not repeat 10x vertically (max_diff={max_fiber_v_diff})"
+        );
+
+        let mut max_fiber_u_diff = 0u8;
+        for y in 0..fh {
+            for x in 0..(fw - 32) {
+                let i0 = (y * fw + x) * 4;
+                let i1 = (y * fw + x + 32) * 4;
+                max_fiber_u_diff = max_fiber_u_diff
+                    .max(fiber_baked.albedo_rgba8[i0].abs_diff(fiber_baked.albedo_rgba8[i1]));
+            }
+        }
+        assert!(
+            max_fiber_u_diff > 15,
+            "wood_planks fiber noise must not repeat 2x horizontally (max_diff={max_fiber_u_diff})"
+        );
+
+        // Verify exact seamless tiling of the anisotropic fiber noise across [0, 1].
+        for yi in 0..8 {
+            for xi in 0..8 {
+                let u = (xi as f32 + 0.29) / 8.0;
+                let v = (yi as f32 + 0.73) / 8.0;
+                let base = perlin_fbm_aniso(u, v, 8.0, 40.0, 3, 59);
+                let wrap_u = perlin_fbm_aniso(u + 1.0, v, 8.0, 40.0, 3, 59);
+                let wrap_v = perlin_fbm_aniso(u, v + 1.0, 8.0, 40.0, 3, 59);
+                assert!(
+                    (base - wrap_u).abs() < 1e-5,
+                    "wood_planks fiber noise must tile seamlessly in U: {base} vs {wrap_u}"
+                );
+                assert!(
+                    (base - wrap_v).abs() < 1e-5,
+                    "wood_planks fiber noise must tile seamlessly in V: {base} vs {wrap_v}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn large_uv_scale_bakes_without_integer_overflow_panic() {
+        // Periodic Perlin with huge UV scale and maximum octaves previously
+        // saturated x0 to i32::MAX and panicked on (x0 + 1) in debug builds.
+        let mut g = MaterialGraph::new();
+        let tiled = g.add(MatNode::TileUv {
+            input: None,
+            scale_u: 1e6,
+            scale_v: 1.0,
+        });
+        let noise = g.add(MatNode::PerlinNoise {
+            uv: Some(tiled),
+            scale: 4.0,
+            octaves: 16,
+            seed: 1,
+        });
+        let out = g.add(MatNode::PbrOutput {
+            base_color: noise,
+            metallic: None,
+            roughness: Some(noise),
+            height: Some(noise),
+            normal_strength: 1.0,
+        });
+        g.set_output(out);
+
+        let baked = g
+            .bake(4, 4)
+            .expect("large UV scale Perlin must bake cleanly");
+        assert_eq!(baked.albedo_rgba8.len(), 4 * 4 * 4);
+        assert!(baked
+            .height_field
+            .iter()
+            .all(|h| h.is_finite() && (-1.0..=1.0).contains(h)));
+
+        // Also cover AnisoPerlinNoise, non-periodic Perlin, Voronoi, Checker,
+        // and Brick with extreme positive/negative UV scales.
+        let mut extreme = MaterialGraph::new();
+        let uv_aniso = extreme.add(MatNode::TileUv {
+            input: None,
+            scale_u: 1e6,
+            scale_v: -1e6,
+        });
+        let aniso = extreme.add(MatNode::AnisoPerlinNoise {
+            uv: Some(uv_aniso),
+            scale_u: 4.0,
+            scale_v: 56.0,
+            octaves: 16,
+            seed: 2,
+        });
+        let uv_huge = extreme.add(MatNode::TileUv {
+            input: None,
+            scale_u: 1e9,
+            scale_v: 1e9,
+        });
+        let non_periodic = extreme.add(MatNode::PerlinNoise {
+            uv: Some(uv_huge),
+            scale: 4.5,
+            octaves: 16,
+            seed: 3,
+        });
+        let voronoi = extreme.add(MatNode::Voronoi {
+            uv: Some(uv_huge),
+            scale: 4.0,
+            jitter: 0.8,
+            seed: 4,
+            edge_distance: true,
+        });
+        let uv_extreme = extreme.add(MatNode::TileUv {
+            input: None,
+            scale_u: 1e35,
+            scale_v: 1e35,
+        });
+        let checker = extreme.add(MatNode::Checker {
+            uv: Some(uv_extreme),
+            scale: 1e12,
+        });
+        let brick = extreme.add(MatNode::Brick {
+            uv: Some(uv_extreme),
+            rows: 4.0,
+            cols: 2.0,
+            mortar: 0.1,
+            bevel: 0.1,
+        });
+        let sum1 = extreme.add(MatNode::Add(aniso, non_periodic));
+        let sum2 = extreme.add(MatNode::Add(voronoi, checker));
+        let combined = extreme.add(MatNode::Mix {
+            a: sum1,
+            b: sum2,
+            factor: brick,
+        });
+        let out2 = extreme.add(MatNode::PbrOutput {
+            base_color: combined,
+            metallic: Some(checker),
+            roughness: Some(voronoi),
+            height: Some(aniso),
+            normal_strength: 1.0,
+        });
+        extreme.set_output(out2);
+
+        let baked2 = extreme
+            .bake(4, 4)
+            .expect("extreme UV scales across all noise/pattern nodes must bake cleanly");
+        assert_eq!(baked2.albedo_rgba8.len(), 4 * 4 * 4);
+        assert!(baked2
+            .height_field
+            .iter()
+            .all(|h| h.is_finite() && (-1.0..=1.0).contains(h)));
     }
 }

@@ -1,5 +1,6 @@
 //! Procedural and sculptable heightfield terrain with wind-animated instanced foliage.
 
+#[cfg(any(feature = "viewport", test))]
 use std::f32::consts::TAU;
 
 use glam::Vec3;
@@ -13,16 +14,19 @@ use serde::{Deserialize, Serialize};
 pub const MAX_TERRAIN_RESOLUTION: u32 = 512;
 
 /// Maximum number of foliage instances scattered across a single terrain patch.
+#[cfg(any(feature = "viewport", test))]
 const MAX_FOLIAGE_INSTANCES: usize = 12_000;
 
 /// Linear PBR roughness values for the three terrain splat materials.
+#[cfg(any(feature = "viewport", test))]
 const GRASS_ROUGHNESS: f32 = 0.82;
+#[cfg(any(feature = "viewport", test))]
 const ROCK_ROUGHNESS: f32 = 0.90;
+#[cfg(any(feature = "viewport", test))]
 const SNOW_ROUGHNESS: f32 = 0.48;
 
 /// Vertices per procedural foliage tuft (2 crossed 3-segment blades × 15 vertices).
 #[cfg(feature = "viewport")]
-#[allow(dead_code)]
 pub(crate) const FOLIAGE_TUFT_VERTICES: u32 = 30;
 
 /// Sixteen evenly distributed 2D unit gradient vectors for smooth lattice gradient noise.
@@ -139,7 +143,7 @@ impl Default for Terrain {
 /// Single vertex of a triangulated heightfield mesh (10 floats = 40 bytes).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
-#[allow(dead_code)]
+#[cfg(any(feature = "viewport", test))]
 pub(crate) struct TerrainVertex {
     /// World-space vertex position.
     pub position: [f32; 3],
@@ -154,7 +158,7 @@ pub(crate) struct TerrainVertex {
 /// Per-instance payload for wind-animated foliage tufts (16 floats = 64 bytes).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
-#[allow(dead_code)]
+#[cfg(any(feature = "viewport", test))]
 pub(crate) struct FoliageInstance {
     /// World-space base position `xyz` and tuft blade height scale `w`.
     pub position_scale: [f32; 4],
@@ -607,12 +611,13 @@ impl Terrain {
 
     /// Builds an indexed CCW triangle mesh for the heightfield with pre-blended linear splat
     /// albedo and roughness.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub(crate) fn build_mesh(&self) -> (Vec<TerrainVertex>, Vec<u32>) {
         self.build_mesh_capped(self.effective_resolution())
     }
 
     /// Builds an indexed CCW triangle mesh capped to at most `max_res` vertices per side.
+    #[cfg(any(feature = "viewport", test))]
     pub(crate) fn build_mesh_capped(&self, max_res: usize) -> (Vec<TerrainVertex>, Vec<u32>) {
         let res = self.effective_resolution().min(max_res.max(2));
         let size = self.effective_size();
@@ -677,7 +682,7 @@ impl Terrain {
 
     /// Deterministically scatters instanced foliage tufts over eligible grass slopes, snapped
     /// onto [`Self::height_at`] and [`Self::normal_at`].
-    #[allow(dead_code)]
+    #[cfg(any(feature = "viewport", test))]
     pub(crate) fn scatter_foliage(&self) -> Vec<FoliageInstance> {
         let Some(foliage) = self.foliage.as_ref() else {
             return Vec::new();
@@ -824,6 +829,7 @@ fn hash_u32(x: i32, z: i32, seed: u32) -> u32 {
 }
 
 /// Maps a 32-bit hash uniformly onto `[0.0, 1.0)`.
+#[cfg(any(feature = "viewport", test))]
 fn hash_to_unit_f32(h: u32) -> f32 {
     ((h >> 8) as f32) * (1.0 / 16_777_216.0)
 }
@@ -853,6 +859,7 @@ fn gradient_noise_2d(x: f32, z: f32, seed: u32) -> f32 {
 }
 
 /// Decodes a single sRGB channel into linear light.
+#[cfg(any(feature = "viewport", test))]
 fn srgb_to_linear_channel(c: f32) -> f32 {
     let c = c.clamp(0.0, 1.0);
     if c <= 0.04045 {
@@ -863,6 +870,7 @@ fn srgb_to_linear_channel(c: f32) -> f32 {
 }
 
 /// Converts an authored sRGB [`Color`] into linear RGB.
+#[cfg(any(feature = "viewport", test))]
 fn color_to_linear(color: Color) -> [f32; 3] {
     [
         srgb_to_linear_channel(color.r),
@@ -961,7 +969,6 @@ fn foliage_instances_bytes(instances: &[FoliageInstance]) -> Vec<u8> {
 
 /// Cached GPU buffers and render pipelines for heightfield terrain and instanced foliage.
 #[cfg(feature = "viewport")]
-#[allow(dead_code)]
 pub(crate) struct TerrainGpu {
     terrain_shaded_pipeline: wgpu::RenderPipeline,
     terrain_depth_pipeline: wgpu::RenderPipeline,
@@ -984,7 +991,6 @@ pub(crate) struct TerrainGpu {
 }
 
 #[cfg(feature = "viewport")]
-#[allow(dead_code)]
 impl TerrainGpu {
     /// Depth buffer format shared with the viewport and CSM shadow maps.
     const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -1417,11 +1423,13 @@ impl TerrainGpu {
     }
 
     /// Number of cached triangle indices for the terrain mesh.
+    #[cfg(test)]
     pub(crate) fn index_count(&self) -> u32 {
         self.index_count
     }
 
     /// Number of cached foliage tuft instances.
+    #[cfg(test)]
     pub(crate) fn foliage_count(&self) -> u32 {
         self.foliage_count
     }
