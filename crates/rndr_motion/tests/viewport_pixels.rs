@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use rndr_core::{App, Color, EffectSlot, Layout, Rect, Size, Viewport as WindowArea};
-use rndr_motion::glam::{self, EulerRot, Quat, Vec3};
+use rndr_motion::glam::{self, EulerRot, Quat, Vec2, Vec3};
 use rndr_motion::{
     Corner, Cube, Edit, Face, FaceCanvas, Floor, Form, Hit, Light, Look, Make, Model, OrbitCamera,
     Project, Scene3d, Shape, SharedScene, Sketch, Sky, SkyKind, Spark, Speck, TrackEdit, Viewport,
@@ -311,6 +311,18 @@ fn picked(scene: &Scene3d, x: u32, y: u32) -> Result<Option<Hit>, ()> {
     hits.iter().all(same).then_some(hits[0]).ok_or(())
 }
 
+/// How far it is on a canvas from `hit`, in the middle of a pixel, to the next pixel.
+fn stretch(scene: &Scene3d, hit: Hit, x: u32, y: u32) -> f32 {
+    let next = [[1.5, 0.5], [0.5, 1.5]].map(|[dx, dy]| {
+        let point = [(x as f32 + dx) / SIZE as f32, (y as f32 + dy) / SIZE as f32];
+        let next = scene.pick(point, 1.0).filter(|next| next.face == hit.face);
+        next.map_or(f32::INFINITY, |next| {
+            Vec2::from(next.uv).distance(hit.uv.into())
+        })
+    });
+    next[0].max(next[1])
+}
+
 /// A ring that is pulled thick, one that lies, and a ball with a thick neck.
 fn made() -> [Shape; 3] {
     let square = |half: f32| {
@@ -397,7 +409,10 @@ fn a_click_lands_on_what_is_drawn_there() {
                         (false, true) => 1,
                     };
                     let clear = want == 2 || (edge > 0.08 && v > 0.1);
-                    if (v - 0.75).abs() > mixes && clear {
+                    // Each GPU has its own way to mix what one pixel stretches over.
+                    let apart = (v - 0.75).abs();
+                    let clear = clear && edge.min(apart) > stretch(&scene, hit, x, y) * 2.0;
+                    if apart > mixes && clear {
                         seen[want] += 1;
                         assert_eq!(shown, Some(want), "{shape:?} {hit:?}");
                     }
