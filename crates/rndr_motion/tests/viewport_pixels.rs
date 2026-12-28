@@ -1357,3 +1357,308 @@ fn translucent_glb_round_trip_and_skinned_wireframe_are_visible() {
         "Wireframe mode must overlay cyan edges on skinned models (found {cyan_diff} edge pixels)"
     );
 }
+
+#[test]
+fn local_point_spot_and_area_lights_illuminate_surfaces_in_the_dark() {
+    use rndr_motion::LocalLight;
+
+    let mut stage = Stage::new();
+    {
+        let mut scene = stage.scene.lock().unwrap();
+        scene.light = Light {
+            intensity: 0.0,
+            ambient: 0.0,
+            ..Light::default()
+        };
+        scene.camera = OrbitCamera {
+            target: Vec3::ZERO,
+            yaw: 0.0,
+            pitch: 0.0,
+            distance: 3.5,
+            ..OrbitCamera::default()
+        };
+        scene.cubes = vec![Cube {
+            position: Vec3::ZERO,
+            scale: Vec3::new(3.0, 2.0, 0.2),
+            color: Color::WHITE,
+            look: Look {
+                roughness: Some(0.45),
+                ..Look::default()
+            },
+            ..Cube::default()
+        }];
+    }
+    let dark = stage.draw();
+    assert!(pixel(&dark, 64, 64)[0] < 3, "{:?}", pixel(&dark, 64, 64));
+
+    // Red point light on the left, green spot aimed at the center, blue area light on the right.
+    {
+        let mut scene = stage.scene.lock().unwrap();
+        scene.lights = vec![
+            LocalLight::point(Vec3::new(-1.0, 0.0, 1.0), RED, 4.0, 4.0),
+            LocalLight::spot(
+                Vec3::new(0.0, 0.0, 1.4),
+                Vec3::NEG_Z,
+                GREEN,
+                6.0,
+                5.0,
+                0.15,
+                0.30,
+            ),
+            LocalLight::area(
+                Vec3::new(1.0, 0.0, 1.0),
+                Vec3::NEG_X,
+                Vec3::Y,
+                0.8,
+                0.8,
+                BLUE,
+                4.5,
+                5.0,
+            ),
+        ];
+    }
+    let lit = stage.draw();
+    let left_px = pixel(&lit, 36, 64);
+    let mid_px = pixel(&lit, 64, 64);
+    let right_px = pixel(&lit, 92, 64);
+    assert!(
+        left_px[0] > 70 && left_px[0] > left_px[2] + 25,
+        "red point light should dominate left side: {left_px:?}"
+    );
+    assert!(
+        mid_px[1] > 70 && mid_px[1] > mid_px[0] + 15,
+        "green spot light should dominate center: {mid_px:?}"
+    );
+    assert!(
+        right_px[2] > 60 && right_px[2] > right_px[0] + 20,
+        "blue area light should dominate right side: {right_px:?}"
+    );
+}
+
+#[test]
+fn exponential_height_fog_and_volumetric_shafts_haze_distant_geometry() {
+    use rndr_motion::Fog;
+
+    let mut stage = Stage::new();
+    {
+        let mut scene = stage.scene.lock().unwrap();
+        scene.sky = Some(Sky::new(SkyKind::Sunset));
+        scene.light = SkyKind::Sunset.light();
+        scene.camera = OrbitCamera {
+            target: Vec3::new(0.0, 1.2, -6.0),
+            yaw: 0.0,
+            pitch: 0.08,
+            distance: 9.0,
+            ..OrbitCamera::default()
+        };
+        // Dark distant monolith so warm height fog haze is unmistakable.
+        scene.cubes = vec![Cube {
+            position: Vec3::new(0.0, 1.5, -14.0),
+            scale: Vec3::new(5.0, 4.0, 1.0),
+            color: Color::rgb(0.03, 0.04, 0.06),
+            ..Cube::default()
+        }];
+    }
+    let clear = stage.draw();
+    let clear_mid = pixel(&clear, 64, 64);
+
+    stage.scene.lock().unwrap().fog = Some(Fog {
+        density: 0.08,
+        height_falloff: 0.12,
+        base_height: 0.0,
+        inscattering: 0.65,
+        color: Some(Color::rgb(0.92, 0.68, 0.45)),
+        shafts: 0.45,
+    });
+    let foggy = stage.draw();
+    let foggy_mid = pixel(&foggy, 64, 64);
+    assert!(
+        foggy_mid[0] > clear_mid[0] + 25,
+        "warm height fog should lift distant dark surface: clear={clear_mid:?} foggy={foggy_mid:?}"
+    );
+}
+
+#[test]
+fn screen_space_reflections_mirror_colored_geometry_on_glossy_floor() {
+    let mut stage = Stage::new();
+    {
+        let mut scene = stage.scene.lock().unwrap();
+        scene.light = Light {
+            toward: Vec3::new(0.0, 0.7, 0.7),
+            intensity: 0.9,
+            ambient: 0.35,
+            ..Light::default()
+        };
+        scene.camera = OrbitCamera {
+            target: Vec3::new(0.0, 0.4, 0.0),
+            yaw: 0.0,
+            pitch: 0.28,
+            distance: 3.4,
+            ..OrbitCamera::default()
+        };
+        scene.cubes = vec![
+            // Glossy dark mirror floor slab.
+            Cube {
+                position: Vec3::new(0.0, -0.05, 0.0),
+                scale: Vec3::new(6.0, 0.1, 6.0),
+                color: Color::rgb(0.06, 0.07, 0.09),
+                look: Look {
+                    metallic: 0.1,
+                    roughness: Some(0.05),
+                    shine: 0.95,
+                    ..Look::default()
+                },
+                ..Cube::default()
+            },
+            // Bright red monolith standing on the glossy floor.
+            Cube {
+                position: Vec3::new(0.0, 0.75, -0.6),
+                scale: Vec3::new(1.4, 1.5, 0.5),
+                color: RED,
+                look: Look {
+                    glow: 0.35,
+                    roughness: Some(0.6),
+                    ..Look::default()
+                },
+                ..Cube::default()
+            },
+        ];
+        scene.ssr_strength = 0.0;
+    }
+    let off = stage.draw();
+
+    stage.scene.lock().unwrap().ssr_strength = 0.95;
+    let on = stage.draw();
+
+    // Sample the mirror floor directly in front of the red monolith (lower third of image).
+    let mut best_delta = 0i32;
+    for y in 80..118 {
+        for x in 48..80 {
+            let p_off = pixel(&off, x, y);
+            let p_on = pixel(&on, x, y);
+            let delta = (p_on[0] - p_off[0]) - (p_on[2] - p_off[2]);
+            if delta > best_delta {
+                best_delta = delta;
+            }
+        }
+    }
+    assert!(
+        best_delta > 25,
+        "SSR should reflect red monolith onto glossy dark floor: best_red_delta={best_delta}"
+    );
+}
+
+#[test]
+fn procedural_terrain_and_instanced_foliage_render_with_altitude_splatting() {
+    use rndr_motion::{Foliage, Terrain};
+
+    let mut stage = Stage::new();
+    {
+        let mut scene = stage.scene.lock().unwrap();
+        scene.sky = Some(Sky::new(SkyKind::Day));
+        scene.light = SkyKind::Day.light();
+        scene.floor = Floor::None;
+        scene.camera = OrbitCamera {
+            target: Vec3::new(0.0, 1.0, 0.0),
+            yaw: 0.5,
+            pitch: 0.45,
+            distance: 14.0,
+            ..OrbitCamera::default()
+        };
+        scene.terrain = Some(Terrain {
+            size: 28.0,
+            resolution: 32,
+            height_scale: 4.5,
+            snow_height: 2.6,
+            foliage: Some(Foliage {
+                density: 1.5,
+                blade_height: 0.45,
+                ..Foliage::default()
+            }),
+            ..Terrain::default()
+        });
+    }
+    let img = stage.draw();
+    // Lower/center pixels must contain visible green-tinted terrain/foliage geometry.
+    let mut green_pixels = 0usize;
+    for y in 52..116 {
+        for x in 16..112 {
+            let p = pixel(&img, x, y);
+            if p[3] == 255 && p[1] > p[0] && p[1] > p[2] {
+                green_pixels += 1;
+            }
+        }
+    }
+    assert!(
+        green_pixels > 400,
+        "procedural terrain + foliage should fill viewport with green lowlands: {green_pixels}"
+    );
+}
+
+#[test]
+fn painted_3d_pbr_surface_renders_albedo_metallic_roughness_and_normal_relief() {
+    use rndr_motion::{PaintBrush, PaintCanvas3d, PaintChannel};
+
+    let mut canvas = PaintCanvas3d::new(64, 64, Color::rgb(0.15, 0.2, 0.75), 0.0, 0.85);
+    let brush = PaintBrush {
+        size: 0.25,
+        hardness: 0.7,
+        opacity: 1.0,
+        color: RED,
+        metallic: 0.95,
+        roughness: 0.12,
+        height: 0.9,
+        channels: PaintChannel {
+            albedo: true,
+            metallic: true,
+            roughness: true,
+            height: true,
+        },
+    };
+    canvas.dab([0.5, 0.5], &brush);
+    let canvas = Arc::new(canvas);
+
+    let mut stage = Stage::new();
+    {
+        let mut scene = stage.scene.lock().unwrap();
+        scene.sky = Some(Sky::new(SkyKind::Day));
+        scene.light = SkyKind::Day.light();
+        scene.camera = OrbitCamera {
+            target: Vec3::ZERO,
+            yaw: 0.0,
+            pitch: 0.0,
+            distance: 2.4,
+            ..OrbitCamera::default()
+        };
+        let mut cube = Cube::default();
+        cube.surface_paint.insert(Face::Front, Arc::clone(&canvas));
+        scene.cubes = vec![cube];
+    }
+
+    // Lit view: center shows red painted dab while corner keeps blue base.
+    let lit = stage.draw();
+    let center = pixel(&lit, 64, 64);
+    let corner = pixel(&lit, 38, 38);
+    assert!(
+        center[0] > center[2] + 35,
+        "painted center should be red: {center:?}"
+    );
+    assert!(
+        corner[2] > corner[0] + 35,
+        "unpainted corner should stay blue: {corner:?}"
+    );
+
+    // Material inspection view verifies metallic (B) and roughness (G) channels updated on GPU.
+    stage.scene.lock().unwrap().view_mode = rndr_motion::ViewMode::Material;
+    let mat = stage.draw();
+    let mat_center = pixel(&mat, 64, 64);
+    let mat_corner = pixel(&mat, 38, 38);
+    assert!(
+        mat_center[2] > 200 && mat_corner[2] < 40,
+        "metallic channel should reflect painted metal vs matte base: center={mat_center:?} corner={mat_corner:?}"
+    );
+    assert!(
+        mat_center[1] + 60 < mat_corner[1],
+        "roughness channel should reflect smooth painted center vs rough base: center={mat_center:?} corner={mat_corner:?}"
+    );
+}

@@ -485,6 +485,7 @@ impl Object {
                 .iter()
                 .map(|(face, drawing)| (*face, drawing.canvas()))
                 .collect(),
+            surface_paint: BTreeMap::new(),
         };
         Placed { cube, joint, base }
     }

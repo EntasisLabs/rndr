@@ -68,6 +68,8 @@ mod clip;
 mod design;
 mod document;
 mod fbx;
+#[cfg(feature = "viewport")]
+mod fog;
 mod form;
 mod gizmo;
 #[cfg(feature = "viewport")]
@@ -75,8 +77,11 @@ mod gtao;
 mod history;
 #[cfg(feature = "viewport")]
 mod ibl;
+#[cfg(feature = "viewport")]
+mod lights;
 mod model;
 mod morph;
+mod paint3d;
 #[cfg(test)]
 #[path = "../tests/person/mod.rs"]
 mod person;
@@ -94,6 +99,9 @@ mod skin;
 #[cfg(feature = "viewport")]
 mod sky;
 mod sound;
+#[cfg(feature = "viewport")]
+mod ssr;
+mod terrain;
 mod track;
 #[cfg(feature = "viewport")]
 mod viewport;
@@ -114,13 +122,15 @@ pub use gizmo::{Gizmo, Grab, Tool, View};
 pub use glam;
 pub use history::Project;
 pub use model::Model;
+pub use paint3d::{paint_pick_hit, PaintBrush, PaintCanvas3d, PaintChannel};
 #[cfg(feature = "print")]
 pub use print::{Fix, Printout, Trouble, Workshop};
 pub use scene::{
-    Cube, Face, FaceCanvas, Floor, Hit, Light, OrbitCamera, Scene3d, Shape, Skin, Spark, Speck,
-    ViewMode,
+    Cube, Face, FaceCanvas, Floor, Fog, Hit, Light, LocalLight, LocalLightKind, OrbitCamera,
+    Scene3d, Shape, Skin, Spark, Speck, ViewMode,
 };
 pub use sound::{Cue, Sound, SoundTrack};
+pub use terrain::{Foliage, Terrain};
 pub use track::{Ease, Key, Track, TrackEdit};
 #[cfg(feature = "viewport")]
 pub use viewport::{SharedScene, Viewport};

@@ -46,17 +46,20 @@ struct Frame {
 @group(0) @binding(7) var ibl_lut_sampler: sampler;
 @group(0) @binding(8) var gtao_map: texture_2d<f32>;
 @group(0) @binding(9) var gtao_sampler: sampler;
+@group(0) @binding(10) var<uniform> local_lights: LightsUniform;
 
-// Group 0 for depth-only passes (CSM shadow cascades and 1x GTAO depth prepass).
+// Group 0 for depth-only and 1x G-buffer prepass (CSM cascades, GTAO, SSR, Fog).
 struct PassView {
     view_projection: mat4x4<f32>,
     eye: vec4<f32>,
 }
 @group(0) @binding(0) var<uniform> pass_view: PassView;
 
-// Group 1 for face canvases on shapes and made forms.
+// Group 1 for face canvases and 3D PBR painted textures on shapes and made forms.
 @group(1) @binding(0) var canvas: texture_2d<f32>;
 @group(1) @binding(1) var canvas_sampler: sampler;
+@group(1) @binding(2) var paint_mr: texture_2d<f32>;
+@group(1) @binding(3) var paint_normal: texture_2d<f32>;
 
 const VIEW_LIT: u32 = 0u;
 const VIEW_UNLIT: u32 = 1u;
@@ -269,7 +272,18 @@ fn shade_pbr(
         }
     }
 
-    var color = ambient_diffuse + direct_diffuse + mat.emissive;
+    let local_lit = eval_local_lights(
+        local_lights,
+        world,
+        n,
+        v,
+        mat.albedo,
+        metallic,
+        roughness,
+        mat.clearcoat,
+    );
+
+    var color = ambient_diffuse + direct_diffuse + local_lit + mat.emissive;
     let total_spec = direct_specular + ambient_specular;
     color = color * mat.opacity + total_spec * smoothstep(0.0, 0.3, mat.opacity);
 
@@ -510,6 +524,8 @@ fn face_fs(in: FaceOut) -> @location(0) vec4<f32> {
         texel = vec4(to_linear(texel.rgb), texel.a);
     }
     let albedo = texel.rgb + in.color.rgb * (1.0 - texel.a);
+    let mr_sample = textureSample(paint_mr, canvas_sampler, in.uv);
+    let tn_sample = textureSample(paint_normal, canvas_sampler, in.uv);
     let v = normalize(frame.eye.xyz - in.world);
     let round = in.color.w > 0.0;
     var n = in.normal;
@@ -521,7 +537,73 @@ fn face_fs(in: FaceOut) -> @location(0) vec4<f32> {
     if (in.look.x < 1.0 && in.color.w >= 0.0 && dot(n, v) < 0.0) {
         discard;
     }
-    return surface(albedo, in.world, n, max(in.color.w, 0.0), in.clip.xy, in.look, in.pbr, in.bary, bary_fw);
+    var pbr = in.pbr;
+    if (mr_sample.r > 0.5) {
+        pbr.x = mr_sample.b;
+        pbr.y = clamp(mr_sample.g, 0.04, 1.0);
+        let tn = tn_sample.xyz * 2.0 - 1.0;
+        if (abs(tn.x) > 0.006 || abs(tn.y) > 0.006) {
+            let dp1 = dpdx(in.world);
+            let dp2 = dpdy(in.world);
+            let duv1 = dpdx(in.uv);
+            let duv2 = dpdy(in.uv);
+            let dp2perp = cross(dp2, n);
+            let dp1perp = cross(n, dp1);
+            let t_raw = dp2perp * duv1.x + dp1perp * duv2.x;
+            let b_raw = dp2perp * duv1.y + dp1perp * duv2.y;
+            let inv_max = inverseSqrt(max(dot(t_raw, t_raw), dot(b_raw, b_raw)));
+            if (inv_max < 1e5) {
+                let t_dir = t_raw * inv_max;
+                let b_dir = b_raw * inv_max;
+                n = normalize(t_dir * tn.x + b_dir * tn.y + n * max(tn.z, 0.05));
+            }
+        }
+    }
+    return surface(albedo, in.world, n, max(in.color.w, 0.0), in.clip.xy, in.look, pbr, in.bary, bary_fw);
+}
+
+// 1x world-normal + roughness G-buffer prepass for screen-space reflections (SSR).
+struct GbufOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) normal: vec3<f32>,
+    @location(1) @interpolate(flat) roughness: f32,
+}
+
+@vertex
+fn gbuf_face_vs(@builtin(vertex_index) i: u32, in: FaceIn) -> GbufOut {
+    let part = u32(in.normal.w);
+    let sp = spot(part, i);
+    let world = mat4x4<f32>(in.m0, in.m1, in.m2, in.m3) * vec4(sp.at, 1.0);
+    let size = vec3(length(in.m0.xyz), length(in.m1.xyz), length(in.m2.xyz));
+    let n_local = sp.normal / (size * size);
+    let bent = in.m0.xyz * n_local.x + in.m1.xyz * n_local.y + in.m2.xyz * n_local.z;
+    let n = select(in.normal.xyz, bent, part >= SIDE);
+    return GbufOut(pass_view.view_projection * world, n, in.pbr.y);
+}
+
+@vertex
+fn gbuf_made_vs(corner: MadeIn, in: FaceIn) -> GbufOut {
+    let world = mat4x4<f32>(in.m0, in.m1, in.m2, in.m3) * vec4(corner.at, 1.0);
+    let size = vec3(length(in.m0.xyz), length(in.m1.xyz), length(in.m2.xyz));
+    let n_local = corner.normal / (size * size);
+    let bent = in.m0.xyz * n_local.x + in.m1.xyz * n_local.y + in.m2.xyz * n_local.z;
+    return GbufOut(pass_view.view_projection * world, bent, in.pbr.y);
+}
+
+@vertex
+fn gbuf_ground_vs(@builtin(vertex_index) i: u32) -> GbufOut {
+    let at = (corner(i) - 0.5) * 240.0 + pass_view.eye.xz;
+    return GbufOut(
+        pass_view.view_projection * vec4(at.x, 0.0, at.y, 1.0),
+        vec3<f32>(0.0, 1.0, 0.0),
+        0.88,
+    );
+}
+
+@fragment
+fn gbuf_fs(in: GbufOut) -> @location(0) vec4<f32> {
+    let n = normalize(in.normal);
+    return vec4<f32>(n * 0.5 + 0.5, clamp(in.roughness, 0.04, 1.0));
 }
 
 // Skinned PBR models (glTF / FBX).
@@ -771,6 +853,8 @@ struct Placed {
 @group(0) @binding(1) var picture: texture_2d<f32>;
 @group(0) @binding(2) var picture_sampler: sampler;
 @group(0) @binding(3) var spilled: texture_2d<f32>;
+@group(0) @binding(4) var ssr_tex: texture_2d<f32>;
+@group(0) @binding(5) var fog_tex: texture_2d<f32>;
 struct PlaceOut { @builtin(position) clip: vec4<f32>, @location(0) uv: vec2<f32> }
 
 @vertex
@@ -784,7 +868,7 @@ fn place_vs(@builtin(vertex_index) i: u32) -> PlaceOut {
 fn place_fs(in: PlaceOut) -> @location(0) vec4<f32> {
     let raw = textureSample(picture, picture_sampler, in.uv);
     let mode = u32(placed.post.y + 0.5);
-    // Inspection debug modes bypass bloom & tonemapping for exact diagnostic readback.
+    // Inspection debug modes bypass SSR, fog, bloom & tonemapping for exact diagnostic readback.
     if (mode != VIEW_LIT && mode != VIEW_WIREFRAME && mode != VIEW_CASCADES) {
         let c = clamp(raw, vec4(0.0), vec4(1.0));
         if (placed.size.z > 0.5) {
@@ -792,10 +876,15 @@ fn place_fs(in: PlaceOut) -> @location(0) vec4<f32> {
         }
         return c;
     }
+    let ssr = textureSample(ssr_tex, picture_sampler, in.uv);
+    let fog = textureSample(fog_tex, picture_sampler, in.uv);
+    let reflected = mix(raw.rgb, ssr.rgb, clamp(ssr.a, 0.0, 1.0));
+    let fog_alpha = clamp(max(raw.a, 1.0 - fog.a), 0.0, 1.0);
+    let composed = vec4(reflected * fog.a + fog.rgb * fog_alpha, fog_alpha);
     if (placed.size.w > 0.5 || abs(placed.post.x) > 1e-4) {
-        return finished(raw, in);
+        return finished(composed, in);
     }
-    let c = clamp(raw, vec4(0.0), vec4(1.0));
+    let c = clamp(composed, vec4(0.0), vec4(1.0));
     if (placed.size.z > 0.5) {
         return vec4(to_srgb(c.rgb), c.a);
     }

@@ -454,6 +454,24 @@ impl Editor {
                     },
                     on_press = NextViewMode,
                 ),
+                ssr: Button(
+                    "SSR",
+                    tooltip = "Toggle screen-space reflections",
+                    variant = if self.ssr_enabled { Secondary } else { Quiet },
+                    on_press = ToggleSsr,
+                ),
+                fog: Button(
+                    "Fog",
+                    tooltip = "Toggle exponential height fog & volumetric shafts",
+                    variant = if self.fog_enabled { Secondary } else { Quiet },
+                    on_press = ToggleFog,
+                ),
+                terrain: Button(
+                    "Terrain",
+                    tooltip = "Toggle procedural terrain & instanced foliage",
+                    variant = if self.terrain_enabled { Secondary } else { Quiet },
+                    on_press = ToggleTerrain,
+                ),
                 step: if self.level.snaps {
                     Button(
                         self.step_name(),

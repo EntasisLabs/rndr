@@ -10,13 +10,18 @@ use rndr_render::{wgpu, EffectContext, GpuEffect, ScenePainter};
 
 use crate::bloom::Bloom;
 use crate::document::Look;
+use crate::fog::{FogFrameParams, FogPass};
 use crate::form::{Form, VERTEX_FLOATS};
 use crate::gtao::Gtao;
 use crate::ibl::Ibl;
+use crate::lights::{pack_lights, LIGHTS_UNIFORM_FLOATS};
+use crate::paint3d::PaintCanvas3d;
 use crate::scene::{Cube, Face, Floor, Scene3d, Shape, ViewMode};
 use crate::shadow::{CascadeSet, CASCADE_COUNT, CSM_UNIFORM_FLOATS};
 use crate::skin::Skins;
 use crate::sky;
+use crate::ssr::{Ssr, SsrParams};
+use crate::terrain::TerrainGpu;
 
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// Four columns, a normal with a [`Part`], a colour, a look, and PBR params.
@@ -39,14 +44,18 @@ pub type SharedScene = Arc<Mutex<Scene3d>>;
 /// Register it in [`GpuEffects`](rndr_render::GpuEffects) and put an
 /// [`EffectSlot`](rndr_core::EffectSlot) with the same id where it should
 /// show. It renders HDR physically based lighting with GPU-baked Sky IBL,
-/// 4-cascade stabilized shadow maps, horizon-based GTAO, Karis-averaged bloom,
-/// AgX filmic tone mapping, and viewport inspection modes.
+/// multi-light PBR (point/spot/area), 4-cascade stabilized shadow maps,
+/// horizon-based GTAO, screen-space reflections, exponential height fog &
+/// volumetric light shafts, procedural/sculpted terrain & instanced foliage,
+/// 3D PBR painted surfaces, Karis-averaged bloom, AgX filmic tone mapping,
+/// and viewport inspection modes.
 ///
 /// Give each viewport one slot. Two views of a scene are two viewports.
 pub struct Viewport {
     scene: SharedScene,
     gpu: Option<Gpu>,
     canvases: HashMap<(usize, Face), Painted>,
+    surfaces: HashMap<(usize, Face), UploadedSurface>,
 }
 
 /// A piece of a shape that has a canvas of its own. The numbers and the counts
@@ -156,6 +165,7 @@ struct Made {
     clear_faces: wgpu::RenderPipeline,
     shadow: wgpu::RenderPipeline,
     thin_shadow: wgpu::RenderPipeline,
+    gbuf: wgpu::RenderPipeline,
     loaded: Vec<(Arc<Form>, wgpu::Buffer)>,
 }
 
@@ -205,7 +215,18 @@ struct Painted {
 struct SkyPipelines {
     ground: wgpu::RenderPipeline,
     ground_depth: wgpu::RenderPipeline,
+    ground_gbuf: wgpu::RenderPipeline,
     sky: wgpu::RenderPipeline,
+}
+
+/// Cached GPU texture set for a 3D PBR painted surface face ([`PaintCanvas3d`]).
+struct UploadedSurface {
+    canvas: Arc<PaintCanvas3d>,
+    revision: u64,
+    srgb: bool,
+    albedo: wgpu::TextureView,
+    mr: wgpu::TextureView,
+    normal: wgpu::TextureView,
 }
 
 struct Gpu {
@@ -219,16 +240,21 @@ struct Gpu {
     layouts: Layouts,
     faces: wgpu::RenderPipeline,
     clear_faces: wgpu::RenderPipeline,
+    gbuf_faces: wgpu::RenderPipeline,
     grid: wgpu::RenderPipeline,
     sky_gpu: Option<SkyPipelines>,
     sparks: Option<wgpu::RenderPipeline>,
     bloom: Option<Bloom>,
     ibl: Option<Ibl>,
     gtao: Option<Gtao>,
+    ssr: Option<Ssr>,
+    fog: Option<FogPass>,
+    terrain: Option<TerrainGpu>,
     place: wgpu::RenderPipeline,
     canvas_sampler: wgpu::Sampler,
     picture_sampler: wgpu::Sampler,
     frame_uniform: wgpu::Buffer,
+    lights_uniform: wgpu::Buffer,
     place_uniform: wgpu::Buffer,
     /// Per-cascade shadow uniforms (0..4) and camera depth-prepass uniform (index 4).
     pass_views: [PassUniform; CASCADE_COUNT + 1],
@@ -240,6 +266,8 @@ struct Gpu {
     made: Option<Made>,
     blank: wgpu::TextureView,
     white: wgpu::TextureView,
+    neutral_fog: wgpu::TextureView,
+    flat_normal: wgpu::TextureView,
     blank_cube: wgpu::TextureView,
     picture: Option<Picture>,
 }
@@ -261,8 +289,10 @@ struct Picture {
     multisampled: Option<wgpu::TextureView>,
     resolved: wgpu::TextureView,
     depth: wgpu::TextureView,
-    /// Single-sample depth buffer rendered for GTAO alongside MSAA 4x shading.
+    /// Single-sample depth buffer rendered for GTAO, SSR, and volumetric fog.
     depth_1x: wgpu::TextureView,
+    /// Single-sample world-normal + roughness G-buffer (`Rgba8Unorm`) for SSR.
+    normal_roughness_1x: wgpu::TextureView,
 }
 
 impl Viewport {
@@ -272,6 +302,7 @@ impl Viewport {
             scene,
             gpu: None,
             canvases: HashMap::new(),
+            surfaces: HashMap::new(),
         }
     }
 
@@ -316,6 +347,44 @@ impl Viewport {
             }
         }
     }
+
+    /// Upload 3D PBR painted textures that changed and drop those that are gone.
+    fn upload_surfaces(&mut self, cx: &EffectContext<'_>, scene: &Scene3d, fresh_device: bool) {
+        self.surfaces.retain(|(cube, face), _| {
+            scene
+                .cubes
+                .get(*cube)
+                .is_some_and(|c| c.surface_paint.contains_key(face))
+        });
+        let stored_linear =
+            cx.site.format.is_srgb() || cx.site.format == wgpu::TextureFormat::Rgba16Float;
+        for (index, cube) in scene.cubes.iter().enumerate() {
+            for (face, canvas) in &cube.surface_paint {
+                let rev = canvas.revision();
+                let current = !fresh_device
+                    && self.surfaces.get(&(index, *face)).is_some_and(|u| {
+                        Arc::ptr_eq(&u.canvas, canvas)
+                            && u.revision == rev
+                            && u.srgb == stored_linear
+                    });
+                if current {
+                    continue;
+                }
+                let uploaded = upload_paint_canvas(cx.device, cx.queue, canvas, stored_linear);
+                self.surfaces.insert(
+                    (index, *face),
+                    UploadedSurface {
+                        canvas: Arc::clone(canvas),
+                        revision: rev,
+                        srgb: stored_linear,
+                        albedo: uploaded.0,
+                        mr: uploaded.1,
+                        normal: uploaded.2,
+                    },
+                );
+            }
+        }
+    }
 }
 
 impl GpuEffect for Viewport {
@@ -337,6 +406,7 @@ impl GpuEffect for Viewport {
             self.gpu = Some(Gpu::new(cx));
         }
         self.paint_canvases(cx, &scene, fresh);
+        self.upload_surfaces(cx, &scene, fresh);
         let Some(gpu) = self.gpu.as_mut() else {
             return;
         };
@@ -391,8 +461,21 @@ impl GpuEffect for Viewport {
         } else if let Some(made) = &mut gpu.made {
             made.load(cx, &scene);
         }
-        gpu.draw_scene(cx, &scene, &self.canvases, cascades, aspect);
-        gpu.place(cx, scene.is_bright());
+        if let Some(terrain) = &scene.terrain {
+            let terrain_gpu = gpu.terrain.get_or_insert_with(|| {
+                TerrainGpu::new(
+                    &gpu.device,
+                    &gpu.layouts.shaded,
+                    &gpu.layouts.frame,
+                    gpu.format,
+                    gpu.samples,
+                    &gpu.shader,
+                )
+            });
+            terrain_gpu.update(cx.device, cx.queue, terrain);
+        }
+        gpu.draw_scene(cx, &scene, &self.canvases, &self.surfaces, cascades, aspect);
+        gpu.place(cx, &scene, cascades, aspect);
     }
 }
 
@@ -447,6 +530,13 @@ impl Made {
                 &shadow_groups,
                 &buffers,
             ),
+            gbuf: gbuf_pipeline(
+                device,
+                shader,
+                ["gbuf_made_vs", "gbuf_fs"],
+                &shadow_groups,
+                &buffers,
+            ),
             loaded: Vec::new(),
         }
     }
@@ -487,8 +577,10 @@ impl Gpu {
                 concat!(
                     include_str!("csm.wgsl"),
                     include_str!("tonemap.wgsl"),
+                    include_str!("lights.wgsl"),
                     include_str!("viewport.wgsl"),
                     include_str!("sky.wgsl"),
+                    include_str!("terrain.wgsl"),
                 )
                 .into(),
             ),
@@ -507,6 +599,13 @@ impl Gpu {
             device,
             &shader,
             ("thin_vs", Some("thin_fs")),
+            &shadow_groups,
+            &instances,
+        );
+        let gbuf_faces = gbuf_pipeline(
+            device,
+            &shader,
+            ["gbuf_face_vs", "gbuf_fs"],
             &shadow_groups,
             &instances,
         );
@@ -545,6 +644,7 @@ impl Gpu {
             })
         };
         let frame_uniform = uniform(FRAME_FLOATS);
+        let lights_uniform = uniform(LIGHTS_UNIFORM_FLOATS);
         let pass_views = std::array::from_fn(|_| {
             let buffer = uniform(PASS_VIEW_FLOATS);
             let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -568,36 +668,30 @@ impl Gpu {
                 ..Default::default()
             })
         };
-        let white_tex = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("motion-white"),
-            size: wgpu::Extent3d {
-                width: 1,
-                height: 1,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
-        cx.queue.write_texture(
-            white_tex.as_image_copy(),
-            &[255u8, 255, 255, 255],
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(4),
-                rows_per_image: Some(1),
-            },
-            wgpu::Extent3d {
-                width: 1,
-                height: 1,
-                depth_or_array_layers: 1,
-            },
+        let blank = upload_rgba8_1x1(
+            device,
+            cx.queue,
+            [0, 0, 0, 0],
+            wgpu::TextureFormat::Rgba8Unorm,
         );
-        let white = white_tex.create_view(&wgpu::TextureViewDescriptor::default());
-
+        let white = upload_rgba8_1x1(
+            device,
+            cx.queue,
+            [255, 255, 255, 255],
+            wgpu::TextureFormat::Rgba8Unorm,
+        );
+        let neutral_fog = upload_rgba8_1x1(
+            device,
+            cx.queue,
+            [0, 0, 0, 255],
+            wgpu::TextureFormat::Rgba8Unorm,
+        );
+        let flat_normal = upload_rgba8_1x1(
+            device,
+            cx.queue,
+            [128, 128, 255, 255],
+            wgpu::TextureFormat::Rgba8Unorm,
+        );
         let cube_tex = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("motion-blank-cube"),
             size: wgpu::Extent3d {
@@ -621,7 +715,6 @@ impl Gpu {
             array_layer_count: Some(6),
             ..Default::default()
         });
-
         Self {
             device: device.clone(),
             shader,
@@ -639,26 +732,27 @@ impl Gpu {
             made: None,
             faces,
             clear_faces,
+            gbuf_faces,
             grid,
             sky_gpu: None,
             sparks: None,
             bloom: None,
             ibl: None,
             gtao: None,
+            ssr: None,
+            fog: None,
+            terrain: None,
             layouts,
             place,
             canvas_sampler: sampler(16),
             picture_sampler: sampler(1),
             frame_uniform,
+            lights_uniform,
             place_uniform: uniform(PLACED_FLOATS),
-            blank: texture(
-                device,
-                [1, 1],
-                wgpu::TextureFormat::Rgba8Unorm,
-                1,
-                wgpu::TextureUsages::TEXTURE_BINDING,
-            ),
+            blank,
             white,
+            neutral_fog,
+            flat_normal,
             blank_cube,
             picture: None,
         }
@@ -673,6 +767,12 @@ impl Gpu {
         }
         if let Some(gtao) = &mut self.gtao {
             gtao.forget();
+        }
+        if let Some(ssr) = &mut self.ssr {
+            ssr.forget();
+        }
+        if let Some(fog) = &mut self.fog {
+            fog.forget();
         }
         let attachment = wgpu::TextureUsages::RENDER_ATTACHMENT;
         self.picture = Some(Picture {
@@ -691,6 +791,13 @@ impl Gpu {
                 &self.device,
                 size,
                 DEPTH,
+                1,
+                attachment | wgpu::TextureUsages::TEXTURE_BINDING,
+            ),
+            normal_roughness_1x: texture(
+                &self.device,
+                size,
+                wgpu::TextureFormat::Rgba8Unorm,
                 1,
                 attachment | wgpu::TextureUsages::TEXTURE_BINDING,
             ),
@@ -741,6 +848,9 @@ impl Gpu {
         ]);
         frame.extend(scene.air(aspect));
         cx.write_buffer(&self.frame_uniform, 0, &bytes(&frame));
+
+        let packed_lights = pack_lights(&scene.lights, scene.camera.target);
+        cx.write_buffer(&self.lights_uniform, 0, &bytes(&packed_lights));
 
         // Write per-cascade matrices into slots 0..4 and camera view_proj into slot 4.
         let eye_arr = eye.extend(0.0).to_array();
@@ -800,9 +910,17 @@ impl Gpu {
             target,
             Depth::Clear,
         );
+        let ground_gbuf = gbuf_pipeline(
+            &self.device,
+            &self.shader,
+            ["gbuf_ground_vs", "gbuf_fs"],
+            &shadow_groups,
+            &[],
+        );
         self.sky_gpu = Some(SkyPipelines {
             ground,
             ground_depth,
+            ground_gbuf,
             sky,
         });
     }
@@ -834,6 +952,7 @@ impl Gpu {
         cx: &mut EffectContext<'_>,
         scene: &Scene3d,
         canvases: &HashMap<(usize, Face), Painted>,
+        surfaces: &HashMap<(usize, Face), UploadedSurface>,
         cascades: Option<CascadeSet>,
         aspect: f32,
     ) {
@@ -860,11 +979,15 @@ impl Gpu {
             }
             for (face, part) in own {
                 instances.extend(part.instance(face, cube));
+                let surface = surfaces.get(&(index, face));
                 let view = canvases
                     .get(&(index, face))
                     .filter(|painted| painted.source.is_some())
                     .and_then(|painted| painted.painter.view())
+                    .or_else(|| surface.map(|s| &s.albedo))
                     .unwrap_or(&self.blank);
+                let mr_view = surface.map_or(&self.blank, |s| &s.mr);
+                let normal_view = surface.map_or(&self.flat_normal, |s| &s.normal);
                 let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("motion-canvas"),
                     layout: &self.layouts.picture,
@@ -876,6 +999,14 @@ impl Gpu {
                         wgpu::BindGroupEntry {
                             binding: 1,
                             resource: wgpu::BindingResource::Sampler(&self.canvas_sampler),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::TextureView(mr_view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 3,
+                            resource: wgpu::BindingResource::TextureView(normal_view),
                         },
                     ],
                 });
@@ -904,6 +1035,8 @@ impl Gpu {
             mapped_at_creation: false,
         });
         cx.queue.write_buffer(&buffer, 0, &instances);
+
+        let has_terrain = scene.terrain.is_some();
 
         // Pass 1: Render active shadow cascade layers.
         if let Some(csm) = cascades {
@@ -938,19 +1071,105 @@ impl Gpu {
                 if let Some(skins) = &self.skins {
                     skins.draw_shadows(&mut pass, cascade_bind);
                 }
+                if has_terrain {
+                    if let Some(terrain) = &self.terrain {
+                        terrain.draw_depth(&mut pass, cascade_bind);
+                    }
+                }
             }
         }
 
-        // Pass 2: 1x depth prepass + Horizon-based GTAO (only when AO is active and geometry exists).
-        let has_geom = !parts.is_empty() || !scene.skins.is_empty();
+        // Pass 2: 1x depth (and normal/roughness G-buffer when SSR is active) + Horizon-based GTAO.
+        let lit_mode = matches!(
+            scene.view_mode,
+            ViewMode::Lit | ViewMode::Wireframe | ViewMode::Cascades
+        );
+        let has_geom = !parts.is_empty() || !scene.skins.is_empty() || has_terrain;
         let ao_active = has_geom
             && (scene.ao_strength > 0.001 || scene.view_mode == ViewMode::AmbientOcclusion);
+        let ssr_active = lit_mode && scene.ssr_strength > 0.001;
+        let fog_active = lit_mode && scene.fog.is_some();
+        let need_depth_1x = ao_active || ssr_active || fog_active;
         let ao_strength = if scene.view_mode == ViewMode::AmbientOcclusion {
             scene.ao_strength.max(1.0)
         } else {
             scene.ao_strength.clamp(0.0, 1.0)
         };
-        if ao_active {
+        let has_ground = scene
+            .sky
+            .is_some_and(|s| s.has_ground() && eye.y > 0.0 && scene.floor != Floor::None);
+        if ssr_active {
+            let pic = self.picture.as_ref().unwrap();
+            {
+                let mut pass = cx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("motion-gbuf-prepass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &pic.normal_roughness_1x,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color {
+                                r: 0.5,
+                                g: 0.5,
+                                b: 1.0,
+                                a: 1.0,
+                            }),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &pic.depth_1x,
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(1.0),
+                            store: wgpu::StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                let cam_bind = &self.pass_views[CASCADE_COUNT].bind;
+                pass.set_bind_group(0, cam_bind, &[]);
+                if !parts.is_empty() {
+                    pass.set_vertex_buffer(0, buffer.slice(..));
+                    let solid = (0..parts.len()).filter(|at| !parts[*at].is_clear);
+                    let made_gbuf = self.made.as_ref().map(|m| &m.gbuf);
+                    self.draw_parts(&mut pass, (&self.gbuf_faces, made_gbuf), &parts, solid, false);
+                }
+                if has_terrain {
+                    if let Some(terrain) = &self.terrain {
+                        terrain.draw_gbuf(&mut pass, cam_bind);
+                    }
+                }
+                if has_ground {
+                    if let Some(sky_gpu) = &self.sky_gpu {
+                        pass.set_pipeline(&sky_gpu.ground_gbuf);
+                        pass.set_bind_group(0, cam_bind, &[]);
+                        pass.draw(0..6, 0..1);
+                    }
+                }
+            }
+            if let Some(skins) = &self.skins {
+                let mut pass = cx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("motion-skin-depth-prepass"),
+                    color_attachments: &[],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &pic.depth_1x,
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                let cam_bind = &self.pass_views[CASCADE_COUNT].bind;
+                skins.draw_depth_prepass(&mut pass, cam_bind);
+            }
+        } else if need_depth_1x {
             let depth_1x = &self.picture.as_ref().unwrap().depth_1x;
             let mut pass = cx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("motion-depth-prepass"),
@@ -978,9 +1197,11 @@ impl Gpu {
             if let Some(skins) = &self.skins {
                 skins.draw_depth_prepass(&mut pass, cam_bind);
             }
-            let has_ground = scene
-                .sky
-                .is_some_and(|s| s.has_ground() && eye.y > 0.0 && scene.floor != Floor::None);
+            if has_terrain {
+                if let Some(terrain) = &self.terrain {
+                    terrain.draw_depth(&mut pass, cam_bind);
+                }
+            }
             if has_ground {
                 if let Some(sky_gpu) = &self.sky_gpu {
                     pass.set_pipeline(&sky_gpu.ground_depth);
@@ -1060,6 +1281,10 @@ impl Gpu {
                     binding: 9,
                     resource: wgpu::BindingResource::Sampler(&self.picture_sampler),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 10,
+                    resource: self.lights_uniform.as_entire_binding(),
+                },
             ],
         });
 
@@ -1119,6 +1344,11 @@ impl Gpu {
         }
         if let Some(skins) = &self.skins {
             skins.draw(&mut pass);
+        }
+        if has_terrain {
+            if let Some(terrain) = &self.terrain {
+                terrain.draw_shaded(&mut pass, &shaded_bind);
+            }
         }
         if let Some(sky) = &scene.sky {
             let on_ground = sky.has_ground() && eye.y > 0.0 && scene.floor != Floor::None;
@@ -1211,10 +1441,79 @@ impl Gpu {
         }
     }
 
-    fn place(&mut self, cx: &mut EffectContext<'_>, bright: bool) {
+    fn place(
+        &mut self,
+        cx: &mut EffectContext<'_>,
+        scene: &Scene3d,
+        cascades: Option<CascadeSet>,
+        aspect: f32,
+    ) {
         let Some(picture) = &self.picture else {
             return;
         };
+        let [w, h] = picture.size;
+        let lit_mode = matches!(
+            scene.view_mode,
+            ViewMode::Lit | ViewMode::Wireframe | ViewMode::Cascades
+        );
+        // Pass 4a: Screen-space reflections (SSR).
+        let ssr_view = if lit_mode && scene.ssr_strength > 0.001 {
+            let view = scene.camera.view();
+            let view_proj = scene.camera.projection(aspect) * view;
+            let params = SsrParams {
+                view_proj,
+                inv_view_proj: view_proj.inverse(),
+                view,
+                eye: scene.camera.eye(),
+                strength: scene.ssr_strength.clamp(0.0, 1.0),
+                ..SsrParams::default()
+            };
+            let ssr = self.ssr.get_or_insert_with(|| Ssr::new(&self.device));
+            ssr.render(
+                cx.device,
+                cx.queue,
+                cx.encoder,
+                w,
+                h,
+                &params,
+                &picture.resolved,
+                &picture.depth_1x,
+                &picture.normal_roughness_1x,
+            );
+            ssr.view()
+        } else {
+            &self.blank
+        };
+
+        // Pass 4b: Exponential height fog & volumetric light shafts.
+        let fog_view = if lit_mode {
+            if let Some(fog_cfg) = scene.fog {
+                let params = FogFrameParams::from_scene(scene, fog_cfg, aspect, cascades);
+                let fog = self.fog.get_or_insert_with(|| {
+                    let mut f = FogPass::new(&self.device);
+                    f.init_neutral(cx.queue);
+                    f
+                });
+                fog.render(
+                    cx.device,
+                    cx.queue,
+                    cx.encoder,
+                    w,
+                    h,
+                    &params,
+                    &picture.depth_1x,
+                    &self.shadow_array.array_view,
+                    &self.shadow_sampler,
+                );
+                fog.view()
+            } else {
+                &self.neutral_fog
+            }
+        } else {
+            &self.neutral_fog
+        };
+
+        let bright = scene.is_bright();
         let spilled = if bright && self.float_target {
             let bloom = self.bloom.get_or_insert_with(|| Bloom::new(&self.device));
             bloom.draw(cx, &picture.resolved, picture.size)
@@ -1241,6 +1540,14 @@ impl Gpu {
                     binding: 3,
                     resource: wgpu::BindingResource::TextureView(spilled),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::TextureView(ssr_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: wgpu::BindingResource::TextureView(fog_view),
+                },
             ],
         });
         let mut pass = cx.begin_pass();
@@ -1257,11 +1564,11 @@ enum Clear {
 
 /// Shared bind group layouts across viewport and skinning pipelines.
 pub(crate) struct Layouts {
-    /// `PassView` alone, for shadow cascades and the 1x depth prepass.
+    /// `PassView` alone, for shadow cascades and the 1x depth/G-buffer prepass.
     pub frame: wgpu::BindGroupLayout,
-    /// `Frame`, 4-cascade shadow array, Sky IBL cubemaps + BRDF LUT, and GTAO map.
+    /// `Frame`, 4-cascade shadow array, Sky IBL cubemaps + BRDF LUT, GTAO, and local lights.
     pub shaded: wgpu::BindGroupLayout,
-    /// A 2D canvas texture on a shape face.
+    /// A 2D canvas or 3D PBR painted texture set on a shape face.
     pub picture: wgpu::BindGroupLayout,
     /// Full PBR material textures (base, metallic-roughness, normal, AO, emissive) + uniform.
     pub pbr_material: wgpu::BindGroupLayout,
@@ -1343,9 +1650,18 @@ impl Layouts {
                     filters,    // 7: ibl_lut_sampler
                     color_2d,   // 8: gtao_map
                     filters,    // 9: gtao_sampler
+                    uniform_f,  // 10: local_lights
                 ],
             ),
-            picture: layout("motion-picture", &[color_2d, filters]),
+            picture: layout(
+                "motion-picture",
+                &[
+                    color_2d, // 0: canvas / painted albedo
+                    filters,  // 1: canvas_sampler
+                    color_2d, // 2: paint_mr (metallic-roughness override)
+                    color_2d, // 3: paint_normal (tangent-space normal map)
+                ],
+            ),
             pbr_material: layout(
                 "motion-pbr-material",
                 &[
@@ -1518,6 +1834,127 @@ pub(crate) fn shadow_pipeline(
         multiview_mask: None,
         cache: None,
     })
+}
+
+pub(crate) fn gbuf_pipeline(
+    device: &wgpu::Device,
+    module: &wgpu::ShaderModule,
+    [vertex, fragment]: [&str; 2],
+    groups: &[&wgpu::BindGroupLayout],
+    buffers: &[Option<wgpu::VertexBufferLayout<'_>>],
+) -> wgpu::RenderPipeline {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(vertex),
+        layout: pipeline_layout(device, groups).as_ref(),
+        vertex: wgpu::VertexState {
+            module,
+            entry_point: Some(vertex),
+            compilation_options: Default::default(),
+            buffers,
+        },
+        fragment: Some(wgpu::FragmentState {
+            module,
+            entry_point: Some(fragment),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                blend: None,
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        primitive: Default::default(),
+        depth_stencil: Depth::Solid.state(),
+        multisample: Default::default(),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+fn upload_rgba8(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    width: u32,
+    height: u32,
+    data: &[u8],
+    format: wgpu::TextureFormat,
+) -> wgpu::TextureView {
+    let tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("motion-paint3d"),
+        size: wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture: &tex,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        data,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(width * 4),
+            rows_per_image: Some(height),
+        },
+        wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+    );
+    tex.create_view(&wgpu::TextureViewDescriptor::default())
+}
+
+fn upload_rgba8_1x1(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    rgba: [u8; 4],
+    format: wgpu::TextureFormat,
+) -> wgpu::TextureView {
+    upload_rgba8(device, queue, 1, 1, &rgba, format)
+}
+
+fn upload_paint_canvas(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    canvas: &PaintCanvas3d,
+    stored_linear: bool,
+) -> (wgpu::TextureView, wgpu::TextureView, wgpu::TextureView) {
+    let w = canvas.width();
+    let h = canvas.height();
+    let albedo_fmt = if stored_linear {
+        wgpu::TextureFormat::Rgba8UnormSrgb
+    } else {
+        wgpu::TextureFormat::Rgba8Unorm
+    };
+    let albedo = upload_rgba8(device, queue, w, h, canvas.albedo_rgba8(), albedo_fmt);
+    let mr = upload_rgba8(
+        device,
+        queue,
+        w,
+        h,
+        canvas.metallic_roughness_rgba8(),
+        wgpu::TextureFormat::Rgba8Unorm,
+    );
+    let normals = canvas.bake_normal_map();
+    let normal = upload_rgba8(
+        device,
+        queue,
+        w,
+        h,
+        &normals,
+        wgpu::TextureFormat::Rgba8Unorm,
+    );
+    (albedo, mr, normal)
 }
 
 pub(crate) fn texture(

@@ -11,6 +11,8 @@ use serde::{Deserialize, Serialize};
 use crate::document::{color, Look, Sky};
 use crate::form::Form;
 use crate::model::Model;
+use crate::paint3d::PaintCanvas3d;
+use crate::terrain::Terrain;
 
 /// Straight up or down has no yaw, so the camera stops just short of it.
 const PITCH_LIMIT: f32 = 1.55;
@@ -18,6 +20,142 @@ const PITCH_LIMIT: f32 = 1.55;
 const NEAREST: f32 = 0.5;
 const NEAR: f32 = 0.05;
 const FAR: f32 = 200.0;
+
+/// Kind of dynamic local light in a [`Scene3d`].
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LocalLightKind {
+    /// Omnidirectional point light with smooth windowed inverse-square attenuation.
+    Point,
+    /// Directional spotlight with smooth inner and outer cone half-angles (in radians).
+    Spot {
+        /// Unit direction the spotlight points toward.
+        direction: Vec3,
+        /// Inner full-intensity cone half-angle in radians.
+        inner_cone: f32,
+        /// Outer zero-intensity cone half-angle in radians.
+        outer_cone: f32,
+    },
+    /// Rectangular area light with representative-point specular and analytic diffuse.
+    Area {
+        /// Right tangent axis of the emitting rectangle (unit length).
+        right: Vec3,
+        /// Up tangent axis of the emitting rectangle (unit length).
+        up: Vec3,
+        /// Full width of the emitting rectangle in world units.
+        width: f32,
+        /// Full height of the emitting rectangle in world units.
+        height: f32,
+    },
+}
+
+/// A local physically based light source (point, spot, or rectangular area light).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LocalLight {
+    /// World-space position of the light.
+    pub position: Vec3,
+    /// Colour of the light.
+    #[serde(with = "color")]
+    pub color: Color,
+    /// Luminous intensity (radiance scale).
+    pub intensity: f32,
+    /// Maximum attenuation range in world units (smoothly reaches zero at `range`).
+    pub range: f32,
+    /// Geometry and angular distribution of this light.
+    pub kind: LocalLightKind,
+}
+
+impl LocalLight {
+    /// Creates an omnidirectional point light.
+    pub fn point(position: Vec3, color: Color, intensity: f32, range: f32) -> Self {
+        Self {
+            position,
+            color,
+            intensity,
+            range,
+            kind: LocalLightKind::Point,
+        }
+    }
+
+    /// Creates a spotlight aimed along `direction` with `inner_cone` and `outer_cone` half-angles (radians).
+    pub fn spot(
+        position: Vec3,
+        direction: Vec3,
+        color: Color,
+        intensity: f32,
+        range: f32,
+        inner_cone: f32,
+        outer_cone: f32,
+    ) -> Self {
+        Self {
+            position,
+            color,
+            intensity,
+            range,
+            kind: LocalLightKind::Spot {
+                direction: direction.normalize_or_zero(),
+                inner_cone,
+                outer_cone,
+            },
+        }
+    }
+
+    /// Creates a rectangular area light oriented by `right` and `up` tangent axes.
+    #[allow(clippy::too_many_arguments)]
+    pub fn area(
+        position: Vec3,
+        right: Vec3,
+        up: Vec3,
+        width: f32,
+        height: f32,
+        color: Color,
+        intensity: f32,
+        range: f32,
+    ) -> Self {
+        Self {
+            position,
+            color,
+            intensity,
+            range,
+            kind: LocalLightKind::Area {
+                right: right.normalize_or_zero(),
+                up: up.normalize_or_zero(),
+                width,
+                height,
+            },
+        }
+    }
+}
+
+/// Exponential height fog with Henyey-Greenstein sun in-scattering and optional volumetric shafts.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Fog {
+    /// Optical density at [`Self::base_height`] (`0.0` disables height fog).
+    pub density: f32,
+    /// Exponential vertical falloff rate above [`Self::base_height`].
+    pub height_falloff: f32,
+    /// World-space Y height of peak fog density.
+    pub base_height: f32,
+    /// Forward sun in-scattering intensity (`0.0..=1.0`).
+    pub inscattering: f32,
+    /// Optional fog tint override; `None` inherits the sky horizon colour.
+    pub color: Option<Color>,
+    /// Volumetric crepuscular light shaft strength (`0.0` disables shadow raymarch).
+    pub shafts: f32,
+}
+
+impl Default for Fog {
+    fn default() -> Self {
+        Self {
+            density: 0.035,
+            height_falloff: 0.22,
+            base_height: 0.0,
+            inscattering: 0.45,
+            color: None,
+            shafts: 0.35,
+        }
+    }
+}
 
 /// How a viewport shades the scene: full physically based lighting, or an inspection pass.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -85,14 +223,16 @@ impl ViewMode {
     }
 }
 
-/// A camera, one light, and solid shapes. Right-handed, Y up, with the floor at
-/// `y = 0`.
+/// A camera, directional & local lights, atmosphere, terrain, and solid shapes.
+/// Right-handed, Y up, with the floor at `y = 0`.
 #[derive(Clone, Debug)]
 pub struct Scene3d {
     /// Where it is seen from.
     pub camera: OrbitCamera,
-    /// The key light.
+    /// The key directional light.
     pub light: Light,
+    /// Dynamic local lights (point, spot, and rectangular area lights).
+    pub lights: Vec<LocalLight>,
     /// Every shape, in no particular order.
     pub cubes: Vec<Cube>,
     /// Every model. Bones among the shapes bend it.
@@ -101,12 +241,18 @@ pub struct Scene3d {
     pub floor: Floor,
     /// What is behind everything. Without one, nothing is.
     pub sky: Option<Sky>,
+    /// Optional exponential height fog with sun in-scattering and volumetric shafts.
+    pub fog: Option<Fog>,
+    /// Optional procedural or sculpted heightfield terrain (with optional foliage).
+    pub terrain: Option<Terrain>,
     /// Small lights and dust in the air, in no particular order.
     pub sparks: Vec<Spark>,
     /// How the viewport shades the scene.
     pub view_mode: ViewMode,
     /// Screen-space ambient occlusion strength, from 0 (off) to 1 (full).
     pub ao_strength: f32,
+    /// Screen-space reflection strength, from 0 (off) to 1 (full).
+    pub ssr_strength: f32,
     /// Exposure compensation in EV stops (0.0 is neutral).
     pub exposure: f32,
 }
@@ -116,13 +262,17 @@ impl Default for Scene3d {
         Self {
             camera: OrbitCamera::default(),
             light: Light::default(),
+            lights: Vec::new(),
             cubes: Vec::new(),
             skins: Vec::new(),
             floor: Floor::default(),
             sky: None,
+            fog: None,
+            terrain: None,
             sparks: Vec::new(),
             view_mode: ViewMode::Lit,
             ao_strength: 0.65,
+            ssr_strength: 0.0,
             exposure: 0.0,
         }
     }
@@ -470,6 +620,8 @@ pub struct Cube {
     pub look: Look,
     /// Canvases, by the face they cover.
     pub canvases: BTreeMap<Face, FaceCanvas>,
+    /// Multi-channel 3D PBR painted textures, by the face they cover.
+    pub surface_paint: BTreeMap<Face, Arc<PaintCanvas3d>>,
 }
 
 impl Default for Cube {
@@ -482,6 +634,7 @@ impl Default for Cube {
             color: Color::WHITE,
             look: Look::default(),
             canvases: BTreeMap::new(),
+            surface_paint: BTreeMap::new(),
         }
     }
 }

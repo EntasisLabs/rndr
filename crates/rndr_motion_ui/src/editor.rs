@@ -9,10 +9,10 @@ use rndr_core::{Color, FileDialog, NopWake, Wake};
 use rndr_kit::{PointerButton, PointerEvent, PointerKind};
 use rndr_motion::glam::Vec3;
 use rndr_motion::{
-    Block, BlockId, CameraPart, Cue, Document, Ease, Edit, EditError, Face, Gizmo, Grab, Ink,
-    Light, Model, Moment, Motions, Object, ObjectId, OrbitCamera, Placed, Printer, Project,
-    Property, Role, Rub, Scene3d, Shape, SharedScene, Shift, SkyKind, Sound, SoundTrack, Tool,
-    Track, TrackEdit, View, ViewMode,
+    Block, BlockId, CameraPart, Cue, Document, Ease, Edit, EditError, Face, Fog, Foliage, Gizmo,
+    Grab, Ink, Light, Model, Moment, Motions, Object, ObjectId, OrbitCamera, Placed, Printer,
+    Project, Property, Role, Rub, Scene3d, Shape, SharedScene, Shift, SkyKind, Sound, SoundTrack,
+    Terrain, Tool, Track, TrackEdit, View, ViewMode,
 };
 
 use crate::export::{Export, Exported, Shot};
@@ -449,6 +449,12 @@ pub enum Act {
     ViewMode(ViewMode),
     /// Cycle to the next viewport shading mode.
     NextViewMode,
+    /// Toggle screen-space reflections in the viewport.
+    ToggleSsr,
+    /// Toggle exponential height fog & volumetric shafts in the viewport.
+    ToggleFog,
+    /// Toggle procedural terrain & instanced foliage in the viewport.
+    ToggleTerrain,
     /// A slider was let go.
     LetGo,
 }
@@ -601,6 +607,12 @@ pub struct Editor {
     pub(crate) model: Modeling,
     /// How the viewport shades the scene (Lit, Clay, Normals, Material, AO, Cascades, Wireframe, Unlit).
     pub(crate) view_mode: ViewMode,
+    /// Whether screen-space reflections are enabled in the viewport.
+    pub(crate) ssr_enabled: bool,
+    /// Whether exponential height fog & volumetric shafts are enabled in the viewport.
+    pub(crate) fog_enabled: bool,
+    /// Whether procedural terrain & instanced foliage are shown in the viewport.
+    pub(crate) terrain_enabled: bool,
     /// Play mode has just stopped, so its panels are to be back at once.
     pub(crate) returned: bool,
     /// Asks for a frame when there is progress to show.
@@ -669,6 +681,9 @@ impl Editor {
             print: Print::default(),
             model: Modeling::default(),
             view_mode: ViewMode::Lit,
+            ssr_enabled: false,
+            fog_enabled: false,
+            terrain_enabled: false,
             returned: false,
             wake: Arc::new(NopWake),
             shown: SharedScene::default(),
@@ -1285,6 +1300,9 @@ impl Editor {
                     .unwrap_or(0);
                 self.view_mode = ViewMode::ALL[(idx + 1) % ViewMode::ALL.len()];
             }
+            Act::ToggleSsr => self.ssr_enabled = !self.ssr_enabled,
+            Act::ToggleFog => self.fog_enabled = !self.fog_enabled,
+            Act::ToggleTerrain => self.terrain_enabled = !self.terrain_enabled,
             Act::Aim(event) => self.aim(event),
             Act::Size(size) => self.edit(Edit::SetSize(size)),
             Act::Swatch(event) => {
@@ -2274,6 +2292,16 @@ impl Editor {
     pub(crate) fn scene(&self) -> Scene3d {
         let mut scene = self.document().scene(self.frame, self.seen());
         scene.view_mode = self.view_mode;
+        scene.ssr_strength = if self.ssr_enabled { 0.7 } else { 0.0 };
+        if self.fog_enabled && scene.fog.is_none() {
+            scene.fog = Some(Fog::default());
+        }
+        if self.terrain_enabled && scene.terrain.is_none() {
+            scene.terrain = Some(Terrain {
+                foliage: Some(Foliage::default()),
+                ..Terrain::default()
+            });
+        }
         self.cut_holes(&mut scene);
         scene
     }

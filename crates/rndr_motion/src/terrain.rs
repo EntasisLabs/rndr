@@ -1,0 +1,1781 @@
+//! Procedural and sculptable heightfield terrain with wind-animated instanced foliage.
+
+use std::f32::consts::TAU;
+
+use glam::Vec3;
+use rndr_core::Color;
+#[cfg(feature = "viewport")]
+use rndr_render::wgpu;
+
+/// Maximum number of foliage instances scattered across a single terrain patch.
+const MAX_FOLIAGE_INSTANCES: usize = 12_000;
+
+/// Linear PBR roughness values for the three terrain splat materials.
+const GRASS_ROUGHNESS: f32 = 0.82;
+const ROCK_ROUGHNESS: f32 = 0.90;
+const SNOW_ROUGHNESS: f32 = 0.48;
+
+/// Vertices per procedural foliage tuft (2 crossed 3-segment blades × 15 vertices).
+#[cfg(feature = "viewport")]
+#[allow(dead_code)]
+pub(crate) const FOLIAGE_TUFT_VERTICES: u32 = 30;
+
+/// Sixteen evenly distributed 2D unit gradient vectors for smooth lattice gradient noise.
+const GRADIENTS_2D: [[f32; 2]; 16] = [
+    [1.0, 0.0],
+    [0.923_879_5, 0.382_683_43],
+    [0.707_106_77, 0.707_106_77],
+    [0.382_683_43, 0.923_879_5],
+    [0.0, 1.0],
+    [-0.382_683_43, 0.923_879_5],
+    [-0.707_106_77, 0.707_106_77],
+    [-0.923_879_5, 0.382_683_43],
+    [-1.0, 0.0],
+    [-0.923_879_5, -0.382_683_43],
+    [-0.707_106_77, -0.707_106_77],
+    [-0.382_683_43, -0.923_879_5],
+    [0.0, -1.0],
+    [0.382_683_43, -0.923_879_5],
+    [0.707_106_77, -0.707_106_77],
+    [0.923_879_5, -0.382_683_43],
+];
+
+/// Wind-animated instanced foliage scattered across a [`Terrain`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct Foliage {
+    /// Approximate instances per square world unit on eligible grass slopes.
+    pub density: f32,
+    /// Mean blade height in world units.
+    pub blade_height: f32,
+    /// Horizontal wind sway amplitude.
+    pub wind_strength: f32,
+    /// Animation phase in seconds for wind sway.
+    pub wind_time: f32,
+    /// Deterministic scatter seed.
+    pub seed: u32,
+    /// Colour at the base of each blade.
+    pub color_base: Color,
+    /// Colour at the sunlit tip of each blade.
+    pub color_tip: Color,
+}
+
+impl Default for Foliage {
+    fn default() -> Self {
+        Self {
+            density: 2.2,
+            blade_height: 0.42,
+            wind_strength: 0.16,
+            wind_time: 0.0,
+            seed: 1337,
+            color_base: Color::rgb(0.14, 0.30, 0.12), // design-lint: Procedural foliage base preset.
+            color_tip: Color::rgb(0.36, 0.58, 0.20),  // design-lint: Procedural foliage tip preset.
+        }
+    }
+}
+
+/// Procedural or sculpted heightfield terrain with altitude/slope material splatting.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Terrain {
+    /// World-space width and depth of the square terrain patch (centred at origin).
+    pub size: f32,
+    /// Grid resolution along each axis (clamped to at least 2).
+    pub resolution: u32,
+    /// Peak height scale in world units for procedural generation.
+    pub height_scale: f32,
+    /// Deterministic noise seed for procedural generation.
+    pub seed: u32,
+    /// Number of fractal octaves (1..=8).
+    pub octaves: u32,
+    /// Base spatial frequency of procedural hills.
+    pub frequency: f32,
+    /// Low-slope vegetation colour.
+    pub grass_color: Color,
+    /// Steep-slope cliff rock colour.
+    pub rock_color: Color,
+    /// High-altitude snow cap colour.
+    pub snow_color: Color,
+    /// Altitude above which snow blends in.
+    pub snow_height: f32,
+    /// Surface slope threshold (`1.0 - normal.y`) where rock takes over from grass.
+    pub rock_slope: f32,
+    /// Optional explicit/sculpted height grid of length `resolution * resolution`.
+    pub heights: Option<Vec<f32>>,
+    /// Optional wind-animated instanced foliage scattered across grass slopes.
+    pub foliage: Option<Foliage>,
+}
+
+impl Default for Terrain {
+    fn default() -> Self {
+        Self {
+            size: 64.0,
+            resolution: 64,
+            height_scale: 6.5,
+            seed: 42,
+            octaves: 5,
+            frequency: 0.055,
+            grass_color: Color::rgb(0.24, 0.44, 0.20), // design-lint: Procedural terrain grass preset.
+            rock_color: Color::rgb(0.38, 0.36, 0.35), // design-lint: Procedural terrain rock preset.
+            snow_color: Color::rgb(0.92, 0.94, 0.98), // design-lint: Procedural terrain snow preset.
+            snow_height: 4.2,
+            rock_slope: 0.28,
+            heights: None,
+            foliage: None,
+        }
+    }
+}
+
+/// Single vertex of a triangulated heightfield mesh (10 floats = 40 bytes).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[allow(dead_code)]
+pub(crate) struct TerrainVertex {
+    /// World-space vertex position.
+    pub position: [f32; 3],
+    /// Smooth outward unit surface normal.
+    pub normal: [f32; 3],
+    /// Pre-blended linear RGB splat albedo.
+    pub color: [f32; 3],
+    /// Pre-blended PBR roughness in `[0, 1]`.
+    pub roughness: f32,
+}
+
+/// Per-instance payload for wind-animated foliage tufts (16 floats = 64 bytes).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[allow(dead_code)]
+pub(crate) struct FoliageInstance {
+    /// World-space base position `xyz` and tuft blade height scale `w`.
+    pub position_scale: [f32; 4],
+    /// Terrain surface normal `xyz` and deterministic yaw angle `w` in radians.
+    pub normal_yaw: [f32; 4],
+    /// Linear RGB base colour (`w = 1.0`).
+    pub color_base: [f32; 4],
+    /// Linear RGB sunlit tip colour (`w = 1.0`).
+    pub color_tip: [f32; 4],
+}
+
+impl Terrain {
+    /// Sanitised world-space patch extent (strictly positive and finite).
+    fn effective_size(&self) -> f32 {
+        if self.size.is_finite() && self.size > 1e-3 {
+            self.size
+        } else {
+            1.0
+        }
+    }
+
+    /// Sanitised grid resolution along each axis (at least 2).
+    fn effective_resolution(&self) -> usize {
+        self.resolution.max(2) as usize
+    }
+
+    /// Evaluates deterministic 2D fractal gradient noise with subtle ridged detail at `(x, z)`.
+    pub fn sample_procedural(&self, x: f32, z: f32) -> f32 {
+        let octaves = self.octaves.clamp(1, 8);
+        let base_freq = if self.frequency.is_finite() && self.frequency > 0.0 {
+            self.frequency
+        } else {
+            0.055
+        };
+
+        let mut px = x * base_freq;
+        let mut pz = z * base_freq;
+        let mut fbm_sum = 0.0_f32;
+        let mut fbm_amp = 1.0_f32;
+        let mut fbm_norm = 0.0_f32;
+
+        let mut ridge_sum = 0.0_f32;
+        let mut ridge_amp = 1.0_f32;
+        let mut ridge_norm = 0.0_f32;
+        let mut ridge_weight = 1.0_f32;
+
+        for oct in 0..octaves {
+            let oct_seed = self.seed.wrapping_add(oct.wrapping_mul(1_013));
+            let n = gradient_noise_2d(px, pz, oct_seed);
+            fbm_sum += n * fbm_amp;
+            fbm_norm += fbm_amp;
+
+            let ridge = (1.0 - n.abs()).clamp(0.0, 1.0);
+            let sharpened = ridge * ridge * ridge_weight;
+            ridge_weight = (sharpened * 1.6).clamp(0.25, 1.0);
+            ridge_sum += sharpened * ridge_amp;
+            ridge_norm += ridge_amp;
+
+            // Rotate each octave to prevent axis-aligned ridges while scaling by lacunarity.
+            let next_x = (px * 0.8 - pz * 0.6) * 2.03 + 17.3;
+            let next_z = (px * 0.6 + pz * 0.8) * 2.03 - 11.7;
+            px = next_x;
+            pz = next_z;
+            fbm_amp *= 0.5;
+            ridge_amp *= 0.48;
+        }
+
+        let fbm_val = if fbm_norm > 0.0 {
+            (fbm_sum / fbm_norm).clamp(-1.0, 1.0)
+        } else {
+            0.0
+        };
+        let fbm_01 = (fbm_val * 0.65 + 0.5).clamp(0.0, 1.0);
+        let ridge_01 = if ridge_norm > 0.0 {
+            (ridge_sum / ridge_norm).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+
+        let height_01 = (fbm_01 * 0.72 + ridge_01 * 0.28).clamp(0.0, 1.0);
+        height_01 * self.height_scale
+    }
+
+    /// Materialises procedural heights into `self.heights` of length `resolution * resolution`.
+    ///
+    /// If `self.heights` already exists with the expected length, it is preserved untouched.
+    pub fn ensure_heights(&mut self) {
+        let res = self.effective_resolution();
+        let expected = res * res;
+        if self.heights.as_ref().is_some_and(|h| h.len() == expected) {
+            return;
+        }
+        let size = self.effective_size();
+        let half = size * 0.5;
+        let inv_span = 1.0 / (res - 1) as f32;
+        let mut grid = Vec::with_capacity(expected);
+        for iz in 0..res {
+            let z = -half + (iz as f32 * inv_span) * size;
+            for ix in 0..res {
+                let x = -half + (ix as f32 * inv_span) * size;
+                grid.push(self.sample_procedural(x, z));
+            }
+        }
+        self.heights = Some(grid);
+    }
+
+    /// Returns the world-space terrain height at `(x, z)`, clamped cleanly at patch borders.
+    ///
+    /// Performs bilinear interpolation over `self.heights` when present with the matching grid
+    /// size, otherwise evaluates procedural noise directly.
+    pub fn height_at(&self, x: f32, z: f32) -> f32 {
+        let size = self.effective_size();
+        let half = size * 0.5;
+        let res = self.effective_resolution();
+        let cx = x.clamp(-half, half);
+        let cz = z.clamp(-half, half);
+
+        if let Some(heights) = self.heights.as_ref().filter(|h| h.len() == res * res) {
+            let u = ((cx / size) + 0.5).clamp(0.0, 1.0);
+            let v = ((cz / size) + 0.5).clamp(0.0, 1.0);
+            let fx = u * (res - 1) as f32;
+            let fz = v * (res - 1) as f32;
+            let x0 = (fx.floor() as usize).min(res - 2);
+            let z0 = (fz.floor() as usize).min(res - 2);
+            let tx = fx - x0 as f32;
+            let tz = fz - z0 as f32;
+
+            let row0 = z0 * res;
+            let row1 = (z0 + 1) * res;
+            let h00 = heights[row0 + x0];
+            let h10 = heights[row0 + x0 + 1];
+            let h01 = heights[row1 + x0];
+            let h11 = heights[row1 + x0 + 1];
+
+            let hx0 = h00 + (h10 - h00) * tx;
+            let hx1 = h01 + (h11 - h01) * tx;
+            hx0 + (hx1 - hx0) * tz
+        } else {
+            self.sample_procedural(cx, cz)
+        }
+    }
+
+    /// Computes a smooth upward-pointing (`y > 0`) finite-difference unit normal at `(x, z)`.
+    pub fn normal_at(&self, x: f32, z: f32) -> Vec3 {
+        let size = self.effective_size();
+        let half = size * 0.5;
+        let res = self.effective_resolution();
+        let cell = size / (res - 1) as f32;
+        let eps = (cell * 0.5).max(1e-3);
+
+        let cx = x.clamp(-half, half);
+        let cz = z.clamp(-half, half);
+        let x_lo = (cx - eps).max(-half);
+        let x_hi = (cx + eps).min(half);
+        let z_lo = (cz - eps).max(-half);
+        let z_hi = (cz + eps).min(half);
+
+        let dx = (x_hi - x_lo).max(1e-5);
+        let dz = (z_hi - z_lo).max(1e-5);
+        let dh_dx = (self.height_at(x_hi, cz) - self.height_at(x_lo, cz)) / dx;
+        let dh_dz = (self.height_at(cx, z_hi) - self.height_at(cx, z_lo)) / dz;
+        Vec3::new(-dh_dx, 1.0, -dh_dz).normalize()
+    }
+
+    /// Raises (positive `delta`) or lowers (negative `delta`) heights within `brush_extent`
+    /// using a smooth cubic falloff around `(center_x, center_z)`.
+    pub fn sculpt_raise(&mut self, center_x: f32, center_z: f32, brush_extent: f32, delta: f32) {
+        self.ensure_heights();
+        if !brush_extent.is_finite() || brush_extent <= 0.0 || !delta.is_finite() || delta == 0.0 {
+            return;
+        }
+        let res = self.effective_resolution();
+        let size = self.effective_size();
+        let half = size * 0.5;
+        let inv_span = 1.0 / (res - 1) as f32;
+        let Some(heights) = self.heights.as_mut() else {
+            return;
+        };
+
+        for iz in 0..res {
+            let wz = -half + (iz as f32 * inv_span) * size;
+            let dz = wz - center_z;
+            if dz.abs() >= brush_extent {
+                continue;
+            }
+            let row = iz * res;
+            for ix in 0..res {
+                let wx = -half + (ix as f32 * inv_span) * size;
+                let dist = (wx - center_x).hypot(dz);
+                if dist < brush_extent {
+                    let w = brush_falloff(dist / brush_extent);
+                    heights[row + ix] += delta * w;
+                }
+            }
+        }
+    }
+
+    /// Smooths heights within `brush_extent` around `(center_x, center_z)` using a 3×3
+    /// neighbourhood average weighted by `strength` and smooth brush falloff.
+    pub fn sculpt_smooth(
+        &mut self,
+        center_x: f32,
+        center_z: f32,
+        brush_extent: f32,
+        strength: f32,
+    ) {
+        self.ensure_heights();
+        if !brush_extent.is_finite() || brush_extent <= 0.0 || !strength.is_finite() {
+            return;
+        }
+        let strength = strength.clamp(0.0, 1.0);
+        if strength <= 0.0 {
+            return;
+        }
+        let res = self.effective_resolution();
+        let size = self.effective_size();
+        let half = size * 0.5;
+        let inv_span = 1.0 / (res - 1) as f32;
+        let Some(heights) = self.heights.as_mut() else {
+            return;
+        };
+        let snapshot = heights.clone();
+
+        for iz in 0..res {
+            let wz = -half + (iz as f32 * inv_span) * size;
+            let dz = wz - center_z;
+            if dz.abs() >= brush_extent {
+                continue;
+            }
+            let row = iz * res;
+            for ix in 0..res {
+                let wx = -half + (ix as f32 * inv_span) * size;
+                let dist = (wx - center_x).hypot(dz);
+                if dist >= brush_extent {
+                    continue;
+                }
+                let w = brush_falloff(dist / brush_extent);
+                let mut sum = 0.0_f32;
+                let mut count = 0.0_f32;
+                let z_min = iz.saturating_sub(1);
+                let z_max = (iz + 1).min(res - 1);
+                let x_min = ix.saturating_sub(1);
+                let x_max = (ix + 1).min(res - 1);
+                for nz in z_min..=z_max {
+                    let n_row = nz * res;
+                    for nx in x_min..=x_max {
+                        sum += snapshot[n_row + nx];
+                        count += 1.0;
+                    }
+                }
+                let avg = sum / count;
+                let cur = snapshot[row + ix];
+                heights[row + ix] = cur + (avg - cur) * (strength * w);
+            }
+        }
+    }
+
+    /// Flattens heights within `brush_extent` around `(center_x, center_z)` toward `target_y`.
+    pub fn sculpt_flatten(
+        &mut self,
+        center_x: f32,
+        center_z: f32,
+        brush_extent: f32,
+        target_y: f32,
+        strength: f32,
+    ) {
+        self.ensure_heights();
+        if !brush_extent.is_finite()
+            || brush_extent <= 0.0
+            || !target_y.is_finite()
+            || !strength.is_finite()
+        {
+            return;
+        }
+        let strength = strength.clamp(0.0, 1.0);
+        if strength <= 0.0 {
+            return;
+        }
+        let res = self.effective_resolution();
+        let size = self.effective_size();
+        let half = size * 0.5;
+        let inv_span = 1.0 / (res - 1) as f32;
+        let Some(heights) = self.heights.as_mut() else {
+            return;
+        };
+
+        for iz in 0..res {
+            let wz = -half + (iz as f32 * inv_span) * size;
+            let dz = wz - center_z;
+            if dz.abs() >= brush_extent {
+                continue;
+            }
+            let row = iz * res;
+            for ix in 0..res {
+                let wx = -half + (ix as f32 * inv_span) * size;
+                let dist = (wx - center_x).hypot(dz);
+                if dist < brush_extent {
+                    let w = brush_falloff(dist / brush_extent);
+                    let alpha = (strength * w).clamp(0.0, 1.0);
+                    let cur = heights[row + ix];
+                    heights[row + ix] = cur + (target_y - cur) * alpha;
+                }
+            }
+        }
+    }
+
+    /// Computes normalised `[grass, rock, snow]` material splat weights summing to `1.0`
+    /// from surface `height` and unit `normal`.
+    pub fn splat_weights(&self, height: f32, normal: Vec3) -> [f32; 3] {
+        let up_y = normal.normalize_or_zero().y.clamp(0.0, 1.0);
+        let slope = (1.0 - up_y).clamp(0.0, 1.0);
+
+        let rock_lo = (self.rock_slope - 0.10).max(0.0);
+        let rock_hi = (self.rock_slope + 0.10).max(rock_lo + 1e-4);
+        let rock_factor = smoothstep(rock_lo, rock_hi, slope);
+
+        let snow_band = (self.height_scale.abs() * 0.12).max(0.35);
+        let snow_alt = smoothstep(
+            self.snow_height - snow_band,
+            self.snow_height + snow_band,
+            height,
+        );
+        // Steep cliffs shed snow so rock remains exposed on sheer walls.
+        let snow = snow_alt * (1.0 - rock_factor * 0.85);
+        let grass = (1.0 - rock_factor) * (1.0 - snow);
+        let rock = rock_factor * (1.0 - snow * 0.25);
+
+        let sum = grass + rock + snow;
+        if sum > 1e-6 {
+            [grass / sum, rock / sum, snow / sum]
+        } else {
+            [1.0, 0.0, 0.0]
+        }
+    }
+
+    /// Builds an indexed CCW triangle mesh for the heightfield with pre-blended linear splat
+    /// albedo and roughness.
+    #[allow(dead_code)]
+    pub(crate) fn build_mesh(&self) -> (Vec<TerrainVertex>, Vec<u32>) {
+        let res = self.effective_resolution();
+        let size = self.effective_size();
+        let half = size * 0.5;
+        let inv_span = 1.0 / (res - 1) as f32;
+
+        let grass_lin = color_to_linear(self.grass_color);
+        let rock_lin = color_to_linear(self.rock_color);
+        let snow_lin = color_to_linear(self.snow_color);
+
+        let explicit = self.heights.as_deref().filter(|h| h.len() == res * res);
+        let mut vertices = Vec::with_capacity(res * res);
+
+        for iz in 0..res {
+            let z = -half + (iz as f32 * inv_span) * size;
+            let row = iz * res;
+            for ix in 0..res {
+                let x = -half + (ix as f32 * inv_span) * size;
+                let y = match explicit {
+                    Some(grid) => grid[row + ix],
+                    None => self.sample_procedural(x, z),
+                };
+                let normal = self.normal_at(x, z);
+                let w = self.splat_weights(y, normal);
+                let color = [
+                    grass_lin[0] * w[0] + rock_lin[0] * w[1] + snow_lin[0] * w[2],
+                    grass_lin[1] * w[0] + rock_lin[1] * w[1] + snow_lin[1] * w[2],
+                    grass_lin[2] * w[0] + rock_lin[2] * w[1] + snow_lin[2] * w[2],
+                ];
+                let roughness =
+                    GRASS_ROUGHNESS * w[0] + ROCK_ROUGHNESS * w[1] + SNOW_ROUGHNESS * w[2];
+                vertices.push(TerrainVertex {
+                    position: [x, y, z],
+                    normal: normal.to_array(),
+                    color,
+                    roughness,
+                });
+            }
+        }
+
+        let quads = (res - 1) * (res - 1);
+        let mut indices = Vec::with_capacity(quads * 6);
+        let res_u32 = res as u32;
+        for iz in 0..(res - 1) as u32 {
+            let row0 = iz * res_u32;
+            let row1 = (iz + 1) * res_u32;
+            for ix in 0..(res - 1) as u32 {
+                let i00 = row0 + ix;
+                let i10 = i00 + 1;
+                let i01 = row1 + ix;
+                let i11 = i01 + 1;
+                // Outward CCW winding yielding +Y surface normals in right-handed coordinates.
+                indices.extend_from_slice(&[i00, i01, i10, i10, i01, i11]);
+            }
+        }
+
+        (vertices, indices)
+    }
+
+    /// Deterministically scatters instanced foliage tufts over eligible grass slopes, snapped
+    /// onto [`Self::height_at`] and [`Self::normal_at`].
+    #[allow(dead_code)]
+    pub(crate) fn scatter_foliage(&self) -> Vec<FoliageInstance> {
+        let Some(foliage) = self.foliage.as_ref() else {
+            return Vec::new();
+        };
+        if !foliage.density.is_finite()
+            || foliage.density <= 0.0
+            || !foliage.blade_height.is_finite()
+            || foliage.blade_height <= 0.0
+        {
+            return Vec::new();
+        }
+
+        let size = self.effective_size();
+        let half = size * 0.5;
+        let desired = (size * size * foliage.density).round().max(1.0) as usize;
+        let capped = desired.min(MAX_FOLIAGE_INSTANCES);
+        let cells = (capped as f32).sqrt().floor().max(1.0) as u32;
+        let inv_cells = 1.0 / cells as f32;
+
+        let max_slope = self.rock_slope * 0.85;
+        let max_height = self.snow_height * 0.92;
+        let base_lin = color_to_linear(foliage.color_base);
+        let tip_lin = color_to_linear(foliage.color_tip);
+
+        let mut instances = Vec::with_capacity((cells * cells) as usize);
+        for cz in 0..cells {
+            for cx in 0..cells {
+                let h0 = hash_u32(cx as i32, cz as i32, foliage.seed);
+                let h1 = hash_u32(cx as i32, cz as i32, foliage.seed.wrapping_add(0x9e37_79b9));
+                let h2 = hash_u32(cx as i32, cz as i32, foliage.seed.wrapping_add(0x7f4a_7c15));
+
+                let jx = 0.05 + 0.90 * hash_to_unit_f32(h0);
+                let jz = 0.05 + 0.90 * hash_to_unit_f32(h0.rotate_left(13));
+
+                let x = -half + ((cx as f32 + jx) * inv_cells) * size;
+                let z = -half + ((cz as f32 + jz) * inv_cells) * size;
+                let y = self.height_at(x, z);
+                if y > max_height {
+                    continue;
+                }
+                let n = self.normal_at(x, z);
+                let slope = 1.0 - n.y.clamp(0.0, 1.0);
+                if slope > max_slope {
+                    continue;
+                }
+
+                let height_jitter = 0.72 + 0.56 * hash_to_unit_f32(h1);
+                let scale = foliage.blade_height * height_jitter;
+                let yaw = hash_to_unit_f32(h1.rotate_left(17)) * TAU;
+                let tint = 0.90 + 0.20 * hash_to_unit_f32(h2);
+
+                instances.push(FoliageInstance {
+                    position_scale: [x, y, z, scale],
+                    normal_yaw: [n.x, n.y, n.z, yaw],
+                    color_base: [
+                        base_lin[0] * tint,
+                        base_lin[1] * tint,
+                        base_lin[2] * tint,
+                        1.0,
+                    ],
+                    color_tip: [tip_lin[0] * tint, tip_lin[1] * tint, tip_lin[2] * tint, 1.0],
+                });
+
+                if instances.len() >= MAX_FOLIAGE_INSTANCES {
+                    return instances;
+                }
+            }
+        }
+
+        instances
+    }
+
+    /// Deterministic fingerprint covering terrain mesh geometry and splat colours.
+    #[cfg(feature = "viewport")]
+    fn mesh_fingerprint(&self) -> u64 {
+        let mut h = Fnv64::new();
+        h.f32(self.size);
+        h.u32(self.resolution);
+        h.f32(self.height_scale);
+        h.u32(self.seed);
+        h.u32(self.octaves);
+        h.f32(self.frequency);
+        h.color(self.grass_color);
+        h.color(self.rock_color);
+        h.color(self.snow_color);
+        h.f32(self.snow_height);
+        h.f32(self.rock_slope);
+        match self.heights.as_deref() {
+            Some(grid) => {
+                h.u32(1);
+                h.u32(grid.len() as u32);
+                for &v in grid {
+                    h.f32(v);
+                }
+            }
+            None => h.u32(0),
+        }
+        h.finish()
+    }
+
+    /// Deterministic fingerprint covering foliage scatter inputs (excludes animated wind phase).
+    #[cfg(feature = "viewport")]
+    fn foliage_fingerprint(&self, terrain_hash: u64) -> Option<u64> {
+        let foliage = self.foliage.as_ref()?;
+        let mut h = Fnv64::new();
+        h.u64(terrain_hash);
+        h.f32(foliage.density);
+        h.f32(foliage.blade_height);
+        h.u32(foliage.seed);
+        h.color(foliage.color_base);
+        h.color(foliage.color_tip);
+        Some(h.finish())
+    }
+}
+
+/// Smooth cubic Hermite falloff: `1.0` at `t = 0.0`, `0.0` at `t = 1.0`.
+fn brush_falloff(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    1.0 - t * t * (3.0 - 2.0 * t)
+}
+
+/// Smooth cubic interpolation between `edge0` and `edge1`.
+fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let span = (edge1 - edge0).max(1e-6);
+    let t = ((x - edge0) / span).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Quintic Perlin fade curve with zero first and second derivatives at endpoints.
+fn quintic_fade(t: f32) -> f32 {
+    t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
+}
+
+/// Deterministic avalanche integer hash for 2D grid coordinates and a seed.
+fn hash_u32(x: i32, z: i32, seed: u32) -> u32 {
+    let mut h = (x as u32).wrapping_mul(0x27d4_eb2d)
+        ^ (z as u32).wrapping_mul(0x1656_67b1)
+        ^ seed.wrapping_mul(0x9e37_79b9);
+    h ^= h >> 15;
+    h = h.wrapping_mul(0x85eb_ca6b);
+    h ^= h >> 13;
+    h = h.wrapping_mul(0xc2b2_ae35);
+    h ^ (h >> 16)
+}
+
+/// Maps a 32-bit hash uniformly onto `[0.0, 1.0)`.
+fn hash_to_unit_f32(h: u32) -> f32 {
+    ((h >> 8) as f32) * (1.0 / 16_777_216.0)
+}
+
+/// Smooth 2D lattice gradient noise in approximately `[-1.0, 1.0]`.
+fn gradient_noise_2d(x: f32, z: f32, seed: u32) -> f32 {
+    let x0 = x.floor() as i32;
+    let z0 = z.floor() as i32;
+    let fx = x - x0 as f32;
+    let fz = z - z0 as f32;
+    let u = quintic_fade(fx);
+    let v = quintic_fade(fz);
+
+    let dot_grad = |ix: i32, iz: i32, dx: f32, dz: f32| -> f32 {
+        let g = GRADIENTS_2D[(hash_u32(ix, iz, seed) & 15) as usize];
+        g[0] * dx + g[1] * dz
+    };
+
+    let n00 = dot_grad(x0, z0, fx, fz);
+    let n10 = dot_grad(x0 + 1, z0, fx - 1.0, fz);
+    let n01 = dot_grad(x0, z0 + 1, fx, fz - 1.0);
+    let n11 = dot_grad(x0 + 1, z0 + 1, fx - 1.0, fz - 1.0);
+
+    let nx0 = n00 + (n10 - n00) * u;
+    let nx1 = n01 + (n11 - n01) * u;
+    (nx0 + (nx1 - nx0) * v) * std::f32::consts::SQRT_2
+}
+
+/// Decodes a single sRGB channel into linear light.
+fn srgb_to_linear_channel(c: f32) -> f32 {
+    let c = c.clamp(0.0, 1.0);
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+/// Converts an authored sRGB [`Color`] into linear RGB.
+fn color_to_linear(color: Color) -> [f32; 3] {
+    [
+        srgb_to_linear_channel(color.r),
+        srgb_to_linear_channel(color.g),
+        srgb_to_linear_channel(color.b),
+    ]
+}
+
+#[cfg(feature = "viewport")]
+struct Fnv64(u64);
+
+#[cfg(feature = "viewport")]
+impl Fnv64 {
+    fn new() -> Self {
+        Self(0xcbf2_9ce4_8422_2325)
+    }
+
+    fn u64(&mut self, value: u64) {
+        for b in value.to_le_bytes() {
+            self.0 ^= u64::from(b);
+            self.0 = self.0.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+
+    fn u32(&mut self, value: u32) {
+        self.u64(u64::from(value));
+    }
+
+    fn f32(&mut self, value: f32) {
+        let bits = if value == 0.0 {
+            0.0_f32.to_bits()
+        } else {
+            value.to_bits()
+        };
+        self.u32(bits);
+    }
+
+    fn color(&mut self, color: Color) {
+        self.f32(color.r);
+        self.f32(color.g);
+        self.f32(color.b);
+        self.f32(color.a);
+    }
+
+    fn finish(self) -> u64 {
+        self.0
+    }
+}
+
+#[cfg(feature = "viewport")]
+fn terrain_vertices_bytes(vertices: &[TerrainVertex]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(std::mem::size_of_val(vertices));
+    for v in vertices {
+        for f in v.position {
+            out.extend_from_slice(&f.to_le_bytes());
+        }
+        for f in v.normal {
+            out.extend_from_slice(&f.to_le_bytes());
+        }
+        for f in v.color {
+            out.extend_from_slice(&f.to_le_bytes());
+        }
+        out.extend_from_slice(&v.roughness.to_le_bytes());
+    }
+    out
+}
+
+#[cfg(feature = "viewport")]
+fn indices_bytes(indices: &[u32]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(std::mem::size_of_val(indices));
+    for &idx in indices {
+        out.extend_from_slice(&idx.to_le_bytes());
+    }
+    out
+}
+
+#[cfg(feature = "viewport")]
+fn foliage_instances_bytes(instances: &[FoliageInstance]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(std::mem::size_of_val(instances));
+    for inst in instances {
+        for f in inst.position_scale {
+            out.extend_from_slice(&f.to_le_bytes());
+        }
+        for f in inst.normal_yaw {
+            out.extend_from_slice(&f.to_le_bytes());
+        }
+        for f in inst.color_base {
+            out.extend_from_slice(&f.to_le_bytes());
+        }
+        for f in inst.color_tip {
+            out.extend_from_slice(&f.to_le_bytes());
+        }
+    }
+    out
+}
+
+/// Cached GPU buffers and render pipelines for heightfield terrain and instanced foliage.
+#[cfg(feature = "viewport")]
+#[allow(dead_code)]
+pub(crate) struct TerrainGpu {
+    terrain_shaded_pipeline: wgpu::RenderPipeline,
+    terrain_depth_pipeline: wgpu::RenderPipeline,
+    terrain_gbuf_pipeline: wgpu::RenderPipeline,
+    foliage_shaded_pipeline: wgpu::RenderPipeline,
+    foliage_depth_pipeline: wgpu::RenderPipeline,
+    foliage_uniform: wgpu::Buffer,
+    foliage_bind_group: wgpu::BindGroup,
+    vertex_buffer: Option<wgpu::Buffer>,
+    vertex_capacity: u64,
+    index_buffer: Option<wgpu::Buffer>,
+    index_capacity: u64,
+    index_count: u32,
+    foliage_buffer: Option<wgpu::Buffer>,
+    foliage_capacity: u64,
+    foliage_count: u32,
+    terrain_hash: Option<u64>,
+    foliage_hash: Option<u64>,
+}
+
+#[cfg(feature = "viewport")]
+#[allow(dead_code)]
+impl TerrainGpu {
+    /// Depth buffer format shared with the viewport and CSM shadow maps.
+    const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+    /// Normal/roughness G-buffer format for the 1x prepass.
+    const GBUF_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+    /// Byte size of `FoliageUniform` (`vec4<f32>`).
+    const FOLIAGE_UNIFORM_BYTES: u64 = 16;
+
+    /// Creates terrain and foliage render pipelines compatible with `viewport.wgsl`'s bind groups.
+    ///
+    /// `shader_module` must include `csm.wgsl`, `tonemap.wgsl`, `viewport.wgsl`, `sky.wgsl`,
+    /// and `terrain.wgsl`.
+    pub(crate) fn new(
+        device: &wgpu::Device,
+        frame_layout: &wgpu::BindGroupLayout,
+        pass_view_layout: &wgpu::BindGroupLayout,
+        color_format: wgpu::TextureFormat,
+        sample_count: u32,
+        shader_module: &wgpu::ShaderModule,
+    ) -> Self {
+        let terrain_vertex_layout = wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<TerrainVertex>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &wgpu::vertex_attr_array![
+                0 => Float32x3,
+                1 => Float32x3,
+                2 => Float32x3,
+                3 => Float32,
+            ],
+        };
+        let foliage_instance_layout = wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<FoliageInstance>() as u64,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &wgpu::vertex_attr_array![
+                0 => Float32x4,
+                1 => Float32x4,
+                2 => Float32x4,
+                3 => Float32x4,
+            ],
+        };
+
+        let foliage_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("motion-foliage-uniform"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+
+        let foliage_uniform = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("motion-foliage-uniform"),
+            size: Self::FOLIAGE_UNIFORM_BYTES,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let foliage_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("motion-foliage-uniform"),
+            layout: &foliage_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: foliage_uniform.as_entire_binding(),
+            }],
+        });
+
+        let depth_state = wgpu::DepthStencilState {
+            format: Self::DEPTH_FORMAT,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::Less),
+            stencil: Default::default(),
+            bias: Default::default(),
+        };
+
+        let terrain_shaded_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("motion-terrain-shaded"),
+                bind_group_layouts: &[Some(frame_layout)],
+                immediate_size: 0,
+            });
+        let terrain_shaded_pipeline =
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("motion-terrain-shaded"),
+                layout: Some(&terrain_shaded_layout),
+                vertex: wgpu::VertexState {
+                    module: shader_module,
+                    entry_point: Some("terrain_vs"),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(terrain_vertex_layout.clone())],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: shader_module,
+                    entry_point: Some("terrain_fs"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: color_format,
+                        blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                primitive: Default::default(),
+                depth_stencil: Some(depth_state.clone()),
+                multisample: wgpu::MultisampleState {
+                    count: sample_count,
+                    ..Default::default()
+                },
+                multiview_mask: None,
+                cache: None,
+            });
+
+        let terrain_depth_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("motion-terrain-depth"),
+            bind_group_layouts: &[Some(pass_view_layout)],
+            immediate_size: 0,
+        });
+        let terrain_depth_pipeline =
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("motion-terrain-depth"),
+                layout: Some(&terrain_depth_layout),
+                vertex: wgpu::VertexState {
+                    module: shader_module,
+                    entry_point: Some("terrain_depth_vs"),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(terrain_vertex_layout.clone())],
+                },
+                fragment: None,
+                primitive: Default::default(),
+                depth_stencil: Some(depth_state.clone()),
+                multisample: Default::default(),
+                multiview_mask: None,
+                cache: None,
+            });
+
+        let terrain_gbuf_pipeline =
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("motion-terrain-gbuf"),
+                layout: Some(&terrain_depth_layout),
+                vertex: wgpu::VertexState {
+                    module: shader_module,
+                    entry_point: Some("terrain_gbuf_vs"),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(terrain_vertex_layout)],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: shader_module,
+                    entry_point: Some("terrain_gbuf_fs"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: Self::GBUF_FORMAT,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                primitive: Default::default(),
+                depth_stencil: Some(depth_state.clone()),
+                multisample: Default::default(),
+                multiview_mask: None,
+                cache: None,
+            });
+
+        let foliage_shaded_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("motion-foliage-shaded"),
+                bind_group_layouts: &[Some(frame_layout), Some(&foliage_layout)],
+                immediate_size: 0,
+            });
+        let foliage_shaded_pipeline =
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("motion-foliage-shaded"),
+                layout: Some(&foliage_shaded_layout),
+                vertex: wgpu::VertexState {
+                    module: shader_module,
+                    entry_point: Some("foliage_vs"),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(foliage_instance_layout.clone())],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: shader_module,
+                    entry_point: Some("foliage_fs"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: color_format,
+                        blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                primitive: Default::default(),
+                depth_stencil: Some(depth_state.clone()),
+                multisample: wgpu::MultisampleState {
+                    count: sample_count,
+                    ..Default::default()
+                },
+                multiview_mask: None,
+                cache: None,
+            });
+
+        let foliage_depth_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("motion-foliage-depth"),
+            bind_group_layouts: &[Some(pass_view_layout), Some(&foliage_layout)],
+            immediate_size: 0,
+        });
+        let foliage_depth_pipeline =
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("motion-foliage-depth"),
+                layout: Some(&foliage_depth_layout),
+                vertex: wgpu::VertexState {
+                    module: shader_module,
+                    entry_point: Some("foliage_depth_vs"),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(foliage_instance_layout)],
+                },
+                fragment: None,
+                primitive: Default::default(),
+                depth_stencil: Some(depth_state),
+                multisample: Default::default(),
+                multiview_mask: None,
+                cache: None,
+            });
+
+        Self {
+            terrain_shaded_pipeline,
+            terrain_depth_pipeline,
+            terrain_gbuf_pipeline,
+            foliage_shaded_pipeline,
+            foliage_depth_pipeline,
+            foliage_uniform,
+            foliage_bind_group,
+            vertex_buffer: None,
+            vertex_capacity: 0,
+            index_buffer: None,
+            index_capacity: 0,
+            index_count: 0,
+            foliage_buffer: None,
+            foliage_capacity: 0,
+            foliage_count: 0,
+            terrain_hash: None,
+            foliage_hash: None,
+        }
+    }
+
+    /// Rebuilds cached vertex/index/instance buffers only when `terrain` parameters or heights
+    /// change, and updates the per-frame foliage wind uniform.
+    pub(crate) fn update(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, terrain: &Terrain) {
+        let mesh_hash = terrain.mesh_fingerprint();
+        if self.terrain_hash != Some(mesh_hash) {
+            let (vertices, indices) = terrain.build_mesh();
+            let v_bytes = terrain_vertices_bytes(&vertices);
+            let i_bytes = indices_bytes(&indices);
+            if !v_bytes.is_empty() && !i_bytes.is_empty() {
+                upload_buffer(
+                    device,
+                    queue,
+                    &mut self.vertex_buffer,
+                    &mut self.vertex_capacity,
+                    &v_bytes,
+                    wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                    "motion-terrain-vertices",
+                );
+                upload_buffer(
+                    device,
+                    queue,
+                    &mut self.index_buffer,
+                    &mut self.index_capacity,
+                    &i_bytes,
+                    wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+                    "motion-terrain-indices",
+                );
+                self.index_count = indices.len() as u32;
+            } else {
+                self.index_count = 0;
+            }
+            self.terrain_hash = Some(mesh_hash);
+        }
+
+        let foliage_hash = terrain.foliage_fingerprint(mesh_hash);
+        if self.foliage_hash != foliage_hash {
+            if foliage_hash.is_some() {
+                let instances = terrain.scatter_foliage();
+                if !instances.is_empty() {
+                    let f_bytes = foliage_instances_bytes(&instances);
+                    upload_buffer(
+                        device,
+                        queue,
+                        &mut self.foliage_buffer,
+                        &mut self.foliage_capacity,
+                        &f_bytes,
+                        wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                        "motion-foliage-instances",
+                    );
+                    self.foliage_count = instances.len() as u32;
+                } else {
+                    self.foliage_count = 0;
+                }
+            } else {
+                self.foliage_count = 0;
+            }
+            self.foliage_hash = foliage_hash;
+        }
+
+        if let Some(foliage) = terrain.foliage.as_ref() {
+            let wind_data = [foliage.wind_time, foliage.wind_strength, 0.85, 0.526_782_7];
+            let mut bytes = [0_u8; 16];
+            for (i, val) in wind_data.iter().enumerate() {
+                bytes[i * 4..(i + 1) * 4].copy_from_slice(&val.to_le_bytes());
+            }
+            queue.write_buffer(&self.foliage_uniform, 0, &bytes);
+        }
+    }
+
+    /// Draws depth-only terrain and foliage into a CSM shadow cascade or 1x depth prepass.
+    pub(crate) fn draw_depth<'a>(
+        &'a self,
+        pass: &mut wgpu::RenderPass<'a>,
+        pass_view_bind_group: &'a wgpu::BindGroup,
+    ) {
+        if self.index_count > 0 {
+            if let (Some(vb), Some(ib)) = (&self.vertex_buffer, &self.index_buffer) {
+                pass.set_pipeline(&self.terrain_depth_pipeline);
+                pass.set_bind_group(0, pass_view_bind_group, &[]);
+                pass.set_vertex_buffer(0, vb.slice(..));
+                pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..self.index_count, 0, 0..1);
+            }
+        }
+        if self.foliage_count > 0 {
+            if let Some(fb) = &self.foliage_buffer {
+                pass.set_pipeline(&self.foliage_depth_pipeline);
+                pass.set_bind_group(0, pass_view_bind_group, &[]);
+                pass.set_bind_group(1, &self.foliage_bind_group, &[]);
+                pass.set_vertex_buffer(0, fb.slice(..));
+                pass.draw(0..FOLIAGE_TUFT_VERTICES, 0..self.foliage_count);
+            }
+        }
+    }
+
+    /// Draws terrain normals and roughness into a 1x G-buffer + depth prepass.
+    pub(crate) fn draw_gbuf<'a>(
+        &'a self,
+        pass: &mut wgpu::RenderPass<'a>,
+        pass_view_bind_group: &'a wgpu::BindGroup,
+    ) {
+        if self.index_count > 0 {
+            if let (Some(vb), Some(ib)) = (&self.vertex_buffer, &self.index_buffer) {
+                pass.set_pipeline(&self.terrain_gbuf_pipeline);
+                pass.set_bind_group(0, pass_view_bind_group, &[]);
+                pass.set_vertex_buffer(0, vb.slice(..));
+                pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..self.index_count, 0, 0..1);
+            }
+        }
+    }
+
+    /// Draws PBR-shaded terrain and wind-animated foliage into the main HDR colour pass.
+    pub(crate) fn draw_shaded<'a>(
+        &'a self,
+        pass: &mut wgpu::RenderPass<'a>,
+        frame_bind_group: &'a wgpu::BindGroup,
+    ) {
+        if self.index_count > 0 {
+            if let (Some(vb), Some(ib)) = (&self.vertex_buffer, &self.index_buffer) {
+                pass.set_pipeline(&self.terrain_shaded_pipeline);
+                pass.set_bind_group(0, frame_bind_group, &[]);
+                pass.set_vertex_buffer(0, vb.slice(..));
+                pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..self.index_count, 0, 0..1);
+            }
+        }
+        if self.foliage_count > 0 {
+            if let Some(fb) = &self.foliage_buffer {
+                pass.set_pipeline(&self.foliage_shaded_pipeline);
+                pass.set_bind_group(0, frame_bind_group, &[]);
+                pass.set_bind_group(1, &self.foliage_bind_group, &[]);
+                pass.set_vertex_buffer(0, fb.slice(..));
+                pass.draw(0..FOLIAGE_TUFT_VERTICES, 0..self.foliage_count);
+            }
+        }
+    }
+
+    /// Number of cached triangle indices for the terrain mesh.
+    pub(crate) fn index_count(&self) -> u32 {
+        self.index_count
+    }
+
+    /// Number of cached foliage tuft instances.
+    pub(crate) fn foliage_count(&self) -> u32 {
+        self.foliage_count
+    }
+}
+
+#[cfg(feature = "viewport")]
+fn upload_buffer(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    slot: &mut Option<wgpu::Buffer>,
+    capacity: &mut u64,
+    data: &[u8],
+    usage: wgpu::BufferUsages,
+    label: &str,
+) {
+    let needed = (data.len() as u64).max(4);
+    if slot.is_none() || *capacity < needed {
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(label),
+            size: needed,
+            usage,
+            mapped_at_creation: false,
+        });
+        *slot = Some(buffer);
+        *capacity = needed;
+    }
+    if let Some(buffer) = slot.as_ref() {
+        queue.write_buffer(buffer, 0, data);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn procedural_heights_are_deterministic_and_seed_sensitive() {
+        let a = Terrain {
+            seed: 101,
+            ..Terrain::default()
+        };
+        let b = Terrain {
+            seed: 101,
+            ..Terrain::default()
+        };
+        let c = Terrain {
+            seed: 202,
+            ..Terrain::default()
+        };
+
+        let mut any_diff = false;
+        for iz in -3..=3 {
+            for ix in -3..=3 {
+                let x = ix as f32 * 4.5;
+                let z = iz as f32 * 4.5;
+                let ha = a.sample_procedural(x, z);
+                let hb = b.sample_procedural(x, z);
+                let hc = c.sample_procedural(x, z);
+                assert_eq!(ha, hb, "same seed must be bitwise deterministic");
+                if (ha - hc).abs() > 1e-4 {
+                    any_diff = true;
+                }
+            }
+        }
+        assert!(any_diff, "different seeds must produce distinct heights");
+    }
+
+    #[test]
+    fn height_at_and_normal_at_are_smooth_and_upward() {
+        let mut terrain = Terrain {
+            size: 32.0,
+            resolution: 33,
+            ..Terrain::default()
+        };
+
+        // Procedural queries stay finite, clamped at borders, and have upward unit normals.
+        for iz in -4..=4 {
+            for ix in -4..=4 {
+                let x = ix as f32 * 5.0;
+                let z = iz as f32 * 5.0;
+                let h = terrain.height_at(x, z);
+                assert!(h.is_finite());
+                let n = terrain.normal_at(x, z);
+                assert!(n.is_finite());
+                assert!(
+                    (n.length() - 1.0).abs() < 1e-4,
+                    "normal must be unit length, got {}",
+                    n.length()
+                );
+                assert!(n.y > 0.0, "normal must point upward, got {n:?}");
+            }
+        }
+
+        // Border clamping returns identical heights outside the patch.
+        assert_eq!(terrain.height_at(16.0, 0.0), terrain.height_at(500.0, 0.0));
+        assert_eq!(
+            terrain.height_at(-16.0, -16.0),
+            terrain.height_at(-99.0, -99.0)
+        );
+
+        // Flat sculpted terrain has exact Vec3::Y normal everywhere.
+        let res = terrain.resolution as usize;
+        terrain.heights = Some(vec![2.5; res * res]);
+        assert!((terrain.height_at(3.25, -7.1) - 2.5).abs() < 1e-5);
+        for &(x, z) in &[(0.0, 0.0), (15.5, -15.5), (-16.0, 16.0)] {
+            let n = terrain.normal_at(x, z);
+            assert!(
+                n.distance(Vec3::Y) < 1e-5,
+                "flat terrain normal should be Vec3::Y, got {n:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn sculpt_raise_raises_center_and_leaves_corners_untouched() {
+        let mut terrain = Terrain {
+            size: 32.0,
+            resolution: 33,
+            ..Terrain::default()
+        };
+        terrain.ensure_heights();
+        let before_center = terrain.height_at(0.0, 0.0);
+        let before_corner = terrain.height_at(16.0, 16.0);
+
+        terrain.sculpt_raise(0.0, 0.0, 6.0, 3.0);
+        let after_center = terrain.height_at(0.0, 0.0);
+        let after_corner = terrain.height_at(16.0, 16.0);
+
+        assert!(
+            (after_center - (before_center + 3.0)).abs() < 1e-4,
+            "center should rise by full delta"
+        );
+        assert!(
+            (after_corner - before_corner).abs() < 1e-6,
+            "far corner must remain untouched"
+        );
+
+        // Negative delta lowers cleanly back down.
+        terrain.sculpt_raise(0.0, 0.0, 6.0, -3.0);
+        assert!(
+            (terrain.height_at(0.0, 0.0) - before_center).abs() < 1e-4,
+            "equal negative delta should restore original height"
+        );
+    }
+
+    #[test]
+    fn sculpt_flatten_drives_region_toward_target_height() {
+        let mut terrain = Terrain {
+            size: 32.0,
+            resolution: 33,
+            height_scale: 8.0,
+            ..Terrain::default()
+        };
+        terrain.ensure_heights();
+        let far_before = terrain.height_at(-16.0, -16.0);
+
+        for _ in 0..8 {
+            terrain.sculpt_flatten(0.0, 0.0, 6.0, 1.5, 0.85);
+        }
+
+        assert!(
+            (terrain.height_at(0.0, 0.0) - 1.5).abs() < 1e-3,
+            "center should converge to target height 1.5, got {}",
+            terrain.height_at(0.0, 0.0)
+        );
+        assert!(
+            (terrain.height_at(1.0, -1.0) - 1.5).abs() < 0.05,
+            "nearby region should flatten toward 1.5"
+        );
+        assert!(
+            (terrain.height_at(-16.0, -16.0) - far_before).abs() < 1e-6,
+            "far corner must stay untouched"
+        );
+    }
+
+    #[test]
+    fn sculpt_smooth_reduces_spike_variance() {
+        let mut terrain = Terrain {
+            size: 16.0,
+            resolution: 17,
+            ..Terrain::default()
+        };
+        let res = terrain.resolution as usize;
+        let mut grid = vec![0.0_f32; res * res];
+        let mid = res / 2;
+        grid[mid * res + mid] = 10.0;
+        terrain.heights = Some(grid);
+
+        let variance = |t: &Terrain| -> f32 {
+            let h = t.heights.as_ref().unwrap();
+            let mean = h.iter().sum::<f32>() / h.len() as f32;
+            h.iter().map(|v| (v - mean).powi(2)).sum::<f32>() / h.len() as f32
+        };
+
+        let var_before = variance(&terrain);
+        let peak_before = terrain.height_at(0.0, 0.0);
+        terrain.sculpt_smooth(0.0, 0.0, 4.0, 0.8);
+        let var_after = variance(&terrain);
+        let peak_after = terrain.height_at(0.0, 0.0);
+
+        assert!(
+            peak_after < peak_before,
+            "spike height should drop after smoothing"
+        );
+        assert!(
+            var_after < var_before * 0.5,
+            "smoothing should significantly reduce spike variance: before={var_before}, after={var_after}"
+        );
+    }
+
+    #[test]
+    fn splat_weights_match_grass_rock_snow_regimes_and_sum_to_one() {
+        let terrain = Terrain::default();
+
+        // Low flat meadow -> grass-dominant.
+        let grass_w = terrain.splat_weights(0.5, Vec3::Y);
+        assert!((grass_w.iter().sum::<f32>() - 1.0).abs() < 1e-5);
+        assert!(grass_w[0] > 0.9, "expected grass dominant, got {grass_w:?}");
+
+        // Steep low cliff -> rock-dominant.
+        let cliff_n = Vec3::new(0.85, 0.52, 0.0).normalize();
+        let rock_w = terrain.splat_weights(1.0, cliff_n);
+        assert!((rock_w.iter().sum::<f32>() - 1.0).abs() < 1e-5);
+        assert!(rock_w[1] > 0.9, "expected rock dominant, got {rock_w:?}");
+
+        // High gentle peak -> snow-dominant.
+        let snow_w = terrain.splat_weights(terrain.snow_height + 2.0, Vec3::Y);
+        assert!((snow_w.iter().sum::<f32>() - 1.0).abs() < 1e-5);
+        assert!(snow_w[2] > 0.9, "expected snow dominant, got {snow_w:?}");
+    }
+
+    #[test]
+    fn build_mesh_produces_indexed_ccw_upward_triangles() {
+        assert_eq!(std::mem::size_of::<TerrainVertex>(), 40);
+        let terrain = Terrain {
+            size: 16.0,
+            resolution: 9,
+            ..Terrain::default()
+        };
+        let (verts, indices) = terrain.build_mesh();
+        assert_eq!(verts.len(), 9 * 9);
+        assert_eq!(indices.len(), 8 * 8 * 6);
+
+        for tri in indices.as_chunks::<3>().0 {
+            let p0 = Vec3::from_array(verts[tri[0] as usize].position);
+            let p1 = Vec3::from_array(verts[tri[1] as usize].position);
+            let p2 = Vec3::from_array(verts[tri[2] as usize].position);
+            let face_n = (p1 - p0).cross(p2 - p0);
+            assert!(
+                face_n.y > 0.0,
+                "triangle winding must face +Y, got face normal {face_n:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn scatter_foliage_skips_cliffs_and_snow_and_snaps_to_height_at() {
+        assert_eq!(std::mem::size_of::<FoliageInstance>(), 64);
+
+        let mut terrain = Terrain {
+            size: 32.0,
+            resolution: 33,
+            snow_height: 4.0,
+            rock_slope: 0.25,
+            foliage: Some(Foliage {
+                density: 2.0,
+                blade_height: 0.45,
+                seed: 77,
+                ..Foliage::default()
+            }),
+            ..Terrain::default()
+        };
+        // Construct a synthetic heightfield containing:
+        // - flat low meadow (x < -4): eligible grass
+        // - sheer cliff around x = 0..2: rock (skipped)
+        // - high snow plateau (x > 4): snow (skipped)
+        let res = terrain.resolution as usize;
+        let half = terrain.size * 0.5;
+        let mut grid = Vec::with_capacity(res * res);
+        for iz in 0..res {
+            let _z = -half + (iz as f32 / (res - 1) as f32) * terrain.size;
+            for ix in 0..res {
+                let x = -half + (ix as f32 / (res - 1) as f32) * terrain.size;
+                let h = if x < -2.0 {
+                    0.5
+                } else if x < 2.0 {
+                    0.5 + (x + 2.0) * 1.5
+                } else {
+                    6.5
+                };
+                grid.push(h);
+            }
+        }
+        terrain.heights = Some(grid);
+
+        let instances = terrain.scatter_foliage();
+        assert!(
+            !instances.is_empty(),
+            "meadow region must produce foliage instances"
+        );
+        assert!(instances.len() <= MAX_FOLIAGE_INSTANCES);
+
+        // Deterministic repeat call produces identical output.
+        assert_eq!(instances, terrain.scatter_foliage());
+
+        for inst in &instances {
+            let [x, y, z, scale] = inst.position_scale;
+            let expected_y = terrain.height_at(x, z);
+            assert!(
+                (y - expected_y).abs() < 1e-5,
+                "instance y={y} must snap to height_at({x}, {z})={expected_y}"
+            );
+            assert!(
+                y <= terrain.snow_height * 0.92 + 1e-4,
+                "foliage must skip snow peaks (y={y})"
+            );
+            let n = terrain.normal_at(x, z);
+            let slope = 1.0 - n.y;
+            assert!(
+                slope <= terrain.rock_slope * 0.85 + 1e-4,
+                "foliage must skip steep cliffs (slope={slope})"
+            );
+            assert!(scale > 0.0);
+        }
+    }
+
+    #[cfg(feature = "viewport")]
+    #[test]
+    fn combined_shader_and_terrain_gpu_pipelines_validate() {
+        use std::sync::{Arc, Mutex};
+
+        use rndr_core::{App, EffectSlot, Layout, Size, Viewport as WindowArea};
+        use rndr_render::{EffectContext, Exporter, GpuEffect, GpuEffects};
+
+        struct Probe {
+            ran: Arc<Mutex<bool>>,
+        }
+
+        impl GpuEffect for Probe {
+            fn draw(&mut self, cx: &mut EffectContext<'_>) {
+                let device = cx.device;
+                let queue = cx.queue;
+
+                let source = concat!(
+                    include_str!("csm.wgsl"),
+                    include_str!("tonemap.wgsl"),
+                    include_str!("lights.wgsl"),
+                    include_str!("viewport.wgsl"),
+                    include_str!("sky.wgsl"),
+                    include_str!("terrain.wgsl"),
+                );
+
+                let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+                let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some("motion-viewport-with-terrain-test"),
+                    source: wgpu::ShaderSource::Wgsl(source.into()),
+                });
+
+                let uniform_vf = wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                };
+                let pass_view_layout =
+                    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                        label: Some("test-pass-view"),
+                        entries: &[uniform_vf],
+                    });
+
+                let frag_entry = |binding, ty| wgpu::BindGroupLayoutEntry {
+                    binding,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty,
+                    count: None,
+                };
+                let float_f = wgpu::TextureSampleType::Float { filterable: true };
+                let frame_layout =
+                    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                        label: Some("test-shaded"),
+                        entries: &[
+                            uniform_vf,
+                            frag_entry(
+                                1,
+                                wgpu::BindingType::Texture {
+                                    sample_type: wgpu::TextureSampleType::Depth,
+                                    view_dimension: wgpu::TextureViewDimension::D2Array,
+                                    multisampled: false,
+                                },
+                            ),
+                            frag_entry(
+                                2,
+                                wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
+                            ),
+                            frag_entry(
+                                3,
+                                wgpu::BindingType::Texture {
+                                    sample_type: float_f,
+                                    view_dimension: wgpu::TextureViewDimension::Cube,
+                                    multisampled: false,
+                                },
+                            ),
+                            frag_entry(
+                                4,
+                                wgpu::BindingType::Texture {
+                                    sample_type: float_f,
+                                    view_dimension: wgpu::TextureViewDimension::Cube,
+                                    multisampled: false,
+                                },
+                            ),
+                            frag_entry(
+                                5,
+                                wgpu::BindingType::Texture {
+                                    sample_type: float_f,
+                                    view_dimension: wgpu::TextureViewDimension::D2,
+                                    multisampled: false,
+                                },
+                            ),
+                            frag_entry(
+                                6,
+                                wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                            ),
+                            frag_entry(
+                                7,
+                                wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                            ),
+                            frag_entry(
+                                8,
+                                wgpu::BindingType::Texture {
+                                    sample_type: float_f,
+                                    view_dimension: wgpu::TextureViewDimension::D2,
+                                    multisampled: false,
+                                },
+                            ),
+                            frag_entry(
+                                9,
+                                wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                            ),
+                            frag_entry(
+                                10,
+                                wgpu::BindingType::Buffer {
+                                    ty: wgpu::BufferBindingType::Uniform,
+                                    has_dynamic_offset: false,
+                                    min_binding_size: None,
+                                },
+                            ),
+                        ],
+                    });
+
+                let mut gpu = TerrainGpu::new(
+                    device,
+                    &frame_layout,
+                    &pass_view_layout,
+                    wgpu::TextureFormat::Rgba16Float,
+                    1,
+                    &module,
+                );
+
+                let mut terrain = Terrain {
+                    size: 24.0,
+                    resolution: 17,
+                    foliage: Some(Foliage::default()),
+                    ..Terrain::default()
+                };
+                gpu.update(device, queue, &terrain);
+                assert_eq!(gpu.index_count(), 16 * 16 * 6);
+                assert!(gpu.foliage_count() > 0);
+
+                let mesh_hash_before = gpu.terrain_hash;
+                let foliage_hash_before = gpu.foliage_hash;
+
+                // Animating wind_time only updates the uniform buffer without invalidating caches.
+                terrain.foliage.as_mut().unwrap().wind_time = 1.25;
+                gpu.update(device, queue, &terrain);
+                assert_eq!(gpu.terrain_hash, mesh_hash_before);
+                assert_eq!(gpu.foliage_hash, foliage_hash_before);
+
+                // Sculpting invalidates cached mesh & foliage buffers and rebuilds cleanly.
+                terrain.sculpt_raise(0.0, 0.0, 4.0, 2.0);
+                gpu.update(device, queue, &terrain);
+                assert_ne!(gpu.terrain_hash, mesh_hash_before);
+
+                let validation_err = {
+                    use std::future::Future;
+                    use std::pin::pin;
+                    use std::task::{Context, Poll, Waker};
+                    let mut fut = pin!(scope.pop());
+                    let mut cx = Context::from_waker(Waker::noop());
+                    loop {
+                        match fut.as_mut().poll(&mut cx) {
+                            Poll::Ready(err) => break err,
+                            Poll::Pending => {
+                                let _ = device.poll(wgpu::PollType::Poll);
+                                std::thread::yield_now();
+                            }
+                        }
+                    }
+                };
+                assert!(
+                    validation_err.is_none(),
+                    "wgpu validation error in terrain shader/pipelines: {validation_err:?}"
+                );
+                *self.ran.lock().unwrap() = true;
+            }
+        }
+
+        let ran = Arc::new(Mutex::new(false));
+        let mut app = App::new();
+        let world = app.world_mut();
+        world.insert_resource(WindowArea::new(32.0, 32.0));
+        let mut effects = GpuEffects::new();
+        effects.insert(
+            1,
+            Probe {
+                ran: Arc::clone(&ran),
+            },
+        );
+        world.insert_resource(effects);
+        world.spawn((
+            Layout {
+                width: Size::Fill,
+                height: Size::Fill,
+                ..Layout::column()
+            },
+            EffectSlot::new(1),
+        ));
+        app.update();
+        let frame = rndr_paint::frame(&mut app);
+        let mut exporter = Exporter::new().expect("headless graphics adapter");
+        exporter
+            .render_frame(Some(app.world()), &frame, 32, 32, 1.0)
+            .expect("render headless validation frame");
+        assert!(
+            *ran.lock().unwrap(),
+            "terrain GPU validation effect must run"
+        );
+    }
+}
