@@ -175,7 +175,8 @@ fn a_box_that_was_rounded_down_still_shows_all_of_its_text() {
             .map(|glyph| glyph.ch)
     };
     assert_eq!(end_with(0.9), Some('y'));
-    assert_eq!(end_with(2.0), Some('…'));
+    // This font has no glyph for the mark that comes after it.
+    assert_eq!(end_with(2.0), Some('o'));
 }
 
 #[test]
