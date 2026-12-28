@@ -24,13 +24,21 @@ pub enum Start {
     Brawl,
     /// Something that moves, for a video.
     Movie,
+    /// Something for a 3D printer, on its bed.
+    Print,
     /// Only a floor.
     Blank,
 }
 
 impl Start {
     /// Every one.
-    pub const ALL: [Self; 4] = [Self::Adventure, Self::Brawl, Self::Movie, Self::Blank];
+    pub const ALL: [Self; 5] = [
+        Self::Adventure,
+        Self::Brawl,
+        Self::Movie,
+        Self::Print,
+        Self::Blank,
+    ];
 
     /// What people call it.
     pub fn name(self) -> &'static str {
@@ -38,6 +46,7 @@ impl Start {
             Self::Adventure => "Adventure",
             Self::Brawl => "Co-op brawl",
             Self::Movie => "Animation",
+            Self::Print => "3D print",
             Self::Blank => "Blank",
         }
     }
@@ -45,11 +54,16 @@ impl Start {
     /// An editor with it.
     pub fn editor(self) -> Editor {
         let mut editor = Editor::empty();
+        if self == Self::Print {
+            editor.start_print();
+            return editor;
+        }
         let floor = || Thing::Piece(Piece::Floor);
         let piece = Thing::Piece;
         // How high the floor is.
         const TOP: f32 = 0.1;
         let things: Vec<(Thing, [f32; 3])> = match self {
+            Self::Print => Vec::new(),
             Self::Blank => vec![(floor(), [0.0; 3])],
             Self::Movie => vec![
                 (floor(), [0.0; 3]),
@@ -130,7 +144,7 @@ impl Editor {
             gap: style::CARD,
             style: Style { fill: Canvas },
             title: Row {
-                width: Size::Px((CARD[0] + style::PANEL) * 4.0 - style::PANEL),
+                width: Size::Px((CARD[0] + style::PANEL) * Start::ALL.len() as f32 - style::PANEL),
                 name: Text("What do you want to make?", role = Title),
             },
             cards: Row {

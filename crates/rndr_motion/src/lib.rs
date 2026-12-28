@@ -32,6 +32,10 @@
 //! shines and lets through. In a game coins and goals glow without one, and what
 //! happens throws up [`Spark`]s.
 //!
+//! With the `print` feature, a `Workshop` cuts the objects that are a hole out of the
+//! others, finds what a 3D printer can't make, and gives a `Printout` to save as a 3MF or
+//! STL file. A document for that has a [`Printer`].
+//!
 //! [`Document::scene`] gives the scene at any frame. [`Gizmo`] is the maths of
 //! moving, turning and scaling with a pointer. None of it needs a GPU.
 //!
@@ -66,6 +70,8 @@ mod morph;
 #[cfg(test)]
 #[path = "../tests/person/mod.rs"]
 mod person;
+#[cfg(feature = "print")]
+mod print;
 mod quantized;
 mod reach;
 mod scene;
@@ -86,13 +92,16 @@ pub use clip::Clip;
 pub use document::{
     Attack, Block, BlockId, Camera, CameraPart, Controls, Copied, Document, Drawing, Edit,
     EditError, Happening, Ink, Kept, Look, Moment, Object, ObjectId, Phase, Placed, Play,
-    PlayEvent, Property, Question, Role, Rub, Score, Shift, Sky, SkyKind, Strength, DRAWING_SIZE,
+    PlayEvent, Printer, Property, Question, Role, Rub, Score, Shift, Sky, SkyKind, Strength,
+    DRAWING_SIZE,
 };
 pub use form::{Corner, Form, Make, Sketch, SketchError};
 pub use gizmo::{Gizmo, Grab, Tool, View};
 pub use glam;
 pub use history::Project;
 pub use model::Model;
+#[cfg(feature = "print")]
+pub use print::{Fix, Printout, Trouble, Workshop};
 pub use scene::{
     Cube, Face, FaceCanvas, Floor, Hit, Light, OrbitCamera, Scene3d, Shape, Skin, Spark, Speck,
 };

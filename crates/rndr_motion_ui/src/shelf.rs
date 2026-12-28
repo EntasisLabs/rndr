@@ -17,8 +17,11 @@ use crate::maker::underside;
 use crate::own::Own;
 use crate::picture::Picture;
 use crate::pieces::{read_color, Piece};
+use crate::printing::Ready;
 use crate::style;
 
+/// The plain shapes that have an inside.
+const SOLID: [Shape; 3] = [Shape::Cube, Shape::Sphere, Shape::Cylinder];
 /// How large a picture in the library is.
 const TILE: [f32; 2] = [64.0, 50.0];
 /// How many are beside each other.
@@ -40,6 +43,10 @@ pub enum Thing {
     Shape(Shape),
     /// A ready-made piece of a level.
     Piece(Piece),
+    /// A plain shape that is a hole in something to print.
+    Hole(Shape),
+    /// Something ready to print.
+    Ready(Ready),
     /// Something that someone made, by where it is in My shapes.
     Kept(usize),
 }
@@ -54,11 +61,17 @@ pub enum Section {
     People,
     /// Plain shapes, to make other things of.
     Shapes,
+    /// Holes for something to print.
+    Holes,
+    /// Things that are ready to print.
+    Ready,
 }
 
 impl Section {
-    /// Every part.
+    /// Every part for a game or a video.
     pub const ALL: [Self; 3] = [Self::Level, Self::People, Self::Shapes];
+    /// Every part for something to print.
+    pub const PRINT: [Self; 3] = [Self::Shapes, Self::Holes, Self::Ready];
 
     /// What people call it.
     pub fn name(self) -> &'static str {
@@ -66,6 +79,8 @@ impl Section {
             Self::Level => "Level",
             Self::People => "People",
             Self::Shapes => "Shapes",
+            Self::Holes => "Holes",
+            Self::Ready => "Things",
         }
     }
 
@@ -75,6 +90,8 @@ impl Section {
             Self::Level => Piece::ALL.map(Thing::Piece).into(),
             Self::People => vec![Thing::Player, Thing::Enemy, Thing::Figure],
             Self::Shapes => Shape::ALL.map(Thing::Shape).into(),
+            Self::Holes => SOLID.map(Thing::Hole).into(),
+            Self::Ready => Ready::ALL.map(Thing::Ready).into(),
         }
     }
 }
@@ -86,7 +103,8 @@ impl Thing {
             Self::Player => "Player",
             Self::Enemy => "Enemy",
             Self::Figure => "Figure",
-            Self::Shape(shape) => shape_name(shape),
+            Self::Shape(shape) | Self::Hole(shape) => shape_name(shape),
+            Self::Ready(ready) => ready.name(),
             Self::Piece(piece) => piece.name(),
             Self::Kept(_) => "Shape",
         }
@@ -96,7 +114,8 @@ impl Thing {
     fn picture(&self) -> Arc<Picture> {
         static ALL: OnceLock<Vec<(Thing, Arc<Picture>)>> = OnceLock::new();
         let all = ALL.get_or_init(|| {
-            let things = Section::ALL.into_iter().flat_map(Section::things);
+            let sections = Section::ALL.into_iter().chain(Section::PRINT);
+            let things = sections.flat_map(Section::things);
             things
                 .map(|thing| {
                     let mut project = Project::default();
@@ -169,10 +188,15 @@ impl Editor {
             Thing::Enemy => person("Enemy", FOE, Role::Enemy),
             Thing::Figure => figure::figure("Figure", self.next_color()),
             Thing::Shape(shape) => {
-                let object = Object::new(shape.clone(), shape_name(shape), self.next_color());
+                let mut object = Object::new(shape.clone(), shape_name(shape), self.next_color());
+                if self.prints() {
+                    object = crate::printing::first(object);
+                }
                 vec![(object, None)]
             }
             Thing::Piece(piece) => piece.objects(self.document()),
+            Thing::Hole(shape) => vec![(crate::printing::hole(shape, None, None), None)],
+            Thing::Ready(ready) => ready.objects(),
             // It is more than its objects.
             Thing::Kept(_) => Vec::new(),
         }
@@ -190,6 +214,7 @@ impl Editor {
         let parts = self.parts(&thing);
         match thing {
             Thing::Shape(Shape::Plane) => self.add_plane(),
+            Thing::Hole(shape) => self.add_hole(&shape),
             Thing::Piece(_) => {
                 self.fit_pieces();
                 self.add_parts(parts);
@@ -247,6 +272,15 @@ impl Editor {
             return;
         }
         let thing = thing.clone();
+        if let Thing::Hole(shape) = &thing {
+            let shape = shape.clone();
+            self.project.cancel();
+            self.project.begin();
+            if let Some((at, size)) = self.shelf.hand.get().over() {
+                self.carry_hole(&shape, at, size);
+            }
+            return;
+        }
         let place = self.shelf.hand.get().over();
         let place = place.and_then(|(at, size)| self.place_under(at, size));
         // Out of the view it isn't there.
@@ -294,7 +328,7 @@ impl Editor {
     fn place_under(&self, at: [f32; 2], size: [f32; 2]) -> Option<Vec3> {
         let camera = self.seen();
         let view = rndr_motion::View { camera, size };
-        let scene = self.project.start().scene(self.frame, camera);
+        let scene = self.without_holes(self.project.start().scene(self.frame, camera));
         let hit = scene.pick(view.share(at), view.aspect());
         let on = hit
             .filter(|hit| hit.face == Face::Top)
@@ -320,7 +354,11 @@ impl Editor {
         let [low, high] = bounds(&parts).unwrap_or_default();
         let by = at - ((low + high) * 0.5).with_y(low.y);
         let mut names: HashSet<String> = HashSet::new();
+        let one = parts.len() == 1 && self.prints();
         for (object, on) in &mut parts {
+            if one {
+                *object = crate::printing::standing(object.clone());
+            }
             if on.is_none() {
                 object.name = self.free_name(&object.name, &names);
                 names.insert(object.name.clone());
@@ -333,11 +371,16 @@ impl Editor {
     #[view]
     pub(crate) fn library(&self) -> View<Act> {
         let has_own = self.shelf.section == Section::Shapes && self.my_shapes().next().is_some();
+        let prints = self.prints();
+        let sections = if prints { Section::PRINT } else { Section::ALL };
+        let mut things = self.shelf.section.things();
+        // It has no inside.
+        things.retain(|thing| !prints || *thing != Thing::Shape(Shape::Plane));
         Column {
             gap: style::BAR,
             sections: Row {
                 gap: style::TIGHT,
-                section: for section in Section::ALL {
+                section: for section in sections {
                     Button(
                         section.name(),
                         key = section.name(),
@@ -360,7 +403,7 @@ impl Editor {
             plain: if has_own {
                 Text("Plain shapes", role = Overline)
             },
-            rows: for (at, things) in self.shelf.section.things().chunks(ACROSS).enumerate() {
+            rows: for (at, things) in things.chunks(ACROSS).enumerate() {
                 Row {
                     key: at,
                     gap: style::SMALL,
@@ -373,12 +416,14 @@ impl Editor {
                     },
                 }
             },
-            import: Button(
-                "Add a model…",
-                icon = Upload,
-                tooltip = "GLB, GLTF, VRM, FBX",
-                on_press = Import,
-            ),
+            import: if !prints {
+                Button(
+                    "Add a model…",
+                    icon = Upload,
+                    tooltip = "GLB, GLTF, VRM, FBX",
+                    on_press = Import,
+                )
+            },
         }
     }
 
@@ -463,6 +508,9 @@ impl Editor {
     pub(crate) fn icon_of(&self, id: ObjectId) -> Icon {
         let document = self.document();
         let bone = document.object(id).is_some_and(|o| o.shape == Shape::Bone);
+        if self.prints() && document.object(id).is_some_and(|o| o.hole) {
+            return Icon::Circle;
+        }
         let parts = document.objects().iter().any(|o| o.parent() == Some(id));
         match document.role(id) {
             Role::Hero => Icon::User,

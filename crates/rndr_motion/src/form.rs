@@ -177,6 +177,9 @@ pub struct Form {
     mesh: Mesh,
     hulls: Vec<Hull>,
     edges: OnceLock<Vec<mesh::Edge>>,
+    /// Holes were cut into it, so it isn't what the sketch says. Such a one is only for
+    /// a scene, and no other is the same. 0 for all others.
+    cut: u64,
 }
 
 impl std::fmt::Debug for Form {
@@ -188,7 +191,7 @@ impl std::fmt::Debug for Form {
 
 impl PartialEq for Form {
     fn eq(&self, other: &Self) -> bool {
-        self.sketch == other.sketch
+        self.cut == other.cut && self.sketch == other.sketch
     }
 }
 
@@ -222,7 +225,32 @@ impl Form {
             mesh,
             sketch,
             edges: OnceLock::new(),
+            cut: 0,
         })
+    }
+
+    /// What is left of something once holes were cut into it: the corners of its
+    /// triangles in its own space, each with its normal.
+    #[cfg(feature = "print")]
+    pub(crate) fn cut(corners: Vec<[Vec3; 2]>) -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static COUNT: AtomicU64 = AtomicU64::new(1);
+        Self {
+            // It has one face, as something spun does.
+            sketch: Sketch {
+                outline: Vec::new(),
+                holes: Vec::new(),
+                make: Make::Spun,
+                thick: 1.0,
+                soft: 0.0,
+            },
+            size: Vec3::ONE,
+            middle: Vec3::ZERO,
+            mesh: Mesh::cut(corners),
+            hulls: Vec::new(),
+            edges: OnceLock::new(),
+            cut: COUNT.fetch_add(1, Ordering::Relaxed),
+        }
     }
 
     /// What it was made of.
@@ -303,7 +331,7 @@ impl Form {
         &self.hulls
     }
 
-    #[cfg(feature = "viewport")]
+    #[cfg(any(feature = "viewport", feature = "print"))]
     pub(crate) fn mesh(&self) -> &Mesh {
         &self.mesh
     }
@@ -317,6 +345,9 @@ impl Form {
 
     /// Triangles of it with less detail, in its own space, for a small picture.
     pub fn rough(&self) -> Vec<[Vec3; 3]> {
+        if self.cut != 0 {
+            return self.mesh.triangles().collect();
+        }
         let mesh = Mesh::new(&self.sketch, Detail::ROUGH);
         mesh.map_or_else(Vec::new, |(mesh, _)| mesh.triangles().collect())
     }

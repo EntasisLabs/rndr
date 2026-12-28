@@ -270,6 +270,16 @@ pub(crate) struct Mesh {
     pub soft: f32,
 }
 
+/// The box around each [`BUNCH`] of triangles.
+fn boxes(vertices: &[Vertex]) -> Vec<[Vec3; 2]> {
+    let bunches = vertices.chunks(BUNCH * 3).map(|bunch| {
+        let all = bunch.iter().map(|v| v.at);
+        let low = all.clone().fold(Vec3::INFINITY, Vec3::min);
+        [low, all.fold(Vec3::NEG_INFINITY, Vec3::max)]
+    });
+    bunches.collect()
+}
+
 /// An edge between two triangles.
 #[derive(Clone, Debug)]
 pub(crate) struct Edge {
@@ -286,6 +296,28 @@ impl Edge {
 }
 
 impl Mesh {
+    /// Of triangles that were cut out of something else, each corner with its normal.
+    #[cfg(feature = "print")]
+    pub fn cut(corners: Vec<[Vec3; 2]>) -> Self {
+        let vertex = |[at, normal]: [Vec3; 2]| Vertex {
+            at,
+            normal,
+            uv: Vec2::splat(0.5),
+            bent: false,
+        };
+        let vertices: Vec<Vertex> = corners.into_iter().map(vertex).collect();
+        Self {
+            parts: vec![Part {
+                face: Face::Front,
+                vertices: 0..vertices.len() as u32,
+                ratio: 1.0,
+            }],
+            boxes: boxes(&vertices),
+            vertices,
+            soft: 0.0,
+        }
+    }
+
     /// With the corners of the box it was in before it was squeezed into one of a unit.
     /// `None` when there is nothing.
     pub fn new(sketch: &Sketch, detail: Detail) -> Option<(Self, [Vec3; 2])> {
@@ -319,15 +351,7 @@ impl Mesh {
                 vertex.uv = Vec2::new(0.5 + vertex.at.dot(right), 0.5 - vertex.at.dot(up));
             }
         }
-        mesh.boxes = mesh
-            .vertices
-            .chunks(BUNCH * 3)
-            .map(|bunch| {
-                let all = bunch.iter().map(|v| v.at);
-                let low = all.clone().fold(Vec3::INFINITY, Vec3::min);
-                [low, all.fold(Vec3::NEG_INFINITY, Vec3::max)]
-            })
-            .collect();
+        mesh.boxes = boxes(&mesh.vertices);
         Some((mesh, [low, high]))
     }
 

@@ -27,6 +27,7 @@ mod kept;
 mod level;
 mod look;
 mod play;
+mod printer;
 mod role;
 
 pub use blocks::{Block, BlockId};
@@ -36,6 +37,7 @@ pub use look::{Look, Sky, SkyKind};
 pub use play::{
     Attack, Controls, Happening, Moment, Phase, Play, PlayEvent, Question, Score, Strength,
 };
+pub use printer::Printer;
 pub use role::Role;
 
 const VERSION: u32 = 1;
@@ -81,6 +83,9 @@ pub struct Document {
     /// What was put away to be used again.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     kept: Vec<Kept>,
+    /// The printer that it is for, when it is something to print.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    printer: Option<Printer>,
     /// Ids are never used twice, so an old one can't name a new object.
     next_id: u64,
 }
@@ -226,6 +231,10 @@ fn one() -> f32 {
     1.0
 }
 
+fn is_solid(hole: &bool) -> bool {
+    !*hole
+}
+
 fn is_one(number: &f32) -> bool {
     *number == 1.0
 }
@@ -250,6 +259,7 @@ impl Default for Document {
             sounds: Vec::new(),
             called: Vec::new(),
             kept: Vec::new(),
+            printer: None,
             next_id: 1,
         }
     }
@@ -278,6 +288,10 @@ pub struct Object {
     /// What it is in a game. See [`Document::role`].
     #[serde(default, skip_serializing_if = "role::is_plain")]
     pub role: Role,
+    /// Whether it is a hole in something to print. Attached to something, it is only in
+    /// what that is a part of, and else in everything it touches.
+    #[serde(default, skip_serializing_if = "is_solid")]
+    pub hole: bool,
     /// What it is attached to, and moves and turns with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     parent: Option<ObjectId>,
@@ -329,6 +343,7 @@ impl Object {
             color,
             look: None,
             role: Role::default(),
+            hole: false,
             parent: None,
             planted: None,
             bends: Vec3::ZERO,
@@ -902,6 +917,11 @@ pub enum Edit {
     SetLook(ObjectId, Option<Look>),
     /// Change what it is in a game.
     SetRole(ObjectId, Role),
+    /// Make an object a hole in what is printed, or something solid again. See
+    /// [`Object::hole`].
+    SetHole(ObjectId, bool),
+    /// Say which printer the document is for, or that it isn't something to print.
+    SetPrinter(Option<Printer>),
     /// Change a property. If it has keys, this changes or makes the one on
     /// `frame`. Moving or turning something that is attached to nothing takes
     /// along what is planted on it.
@@ -1124,6 +1144,8 @@ pub enum EditError {
     Fog,
     /// A number of a surface is out of range.
     Look,
+    /// A side of a printer is out of range.
+    Printer,
     /// There would be too few or too many frames.
     Length,
     /// The frame rate is out of range.
@@ -1168,6 +1190,7 @@ impl std::fmt::Display for EditError {
             Self::Light => "Strength and fill go from 0 to 100, softness from 0 to 1",
             Self::Fog => "Fog goes from 0 to 100",
             Self::Look => "Glow, see-through and shine go from 0 to 100",
+            Self::Printer => "A side of a printer goes from 20 to 1000 mm",
             Self::Length => "The length goes from 1 to 100000 frames",
             Self::Fps => "The frame rate is a whole number from 1 to 240",
             Self::KeysMeet => "Some keys are too close together for that frame rate",
@@ -1433,6 +1456,7 @@ impl Document {
             .and_then(|()| check_size(document.size))
             .and_then(|()| check_light(&document.light))
             .and_then(|()| document.sky.as_ref().map_or(Ok(()), look::check_sky))
+            .and_then(|()| document.printer.as_ref().map_or(Ok(()), Printer::check))
             .map_err(|e| e.to_string())?;
         for part in CameraPart::ALL {
             let track = document.camera.as_ref().map(|c| c.track(part));
@@ -1527,7 +1551,7 @@ impl Document {
     }
 
     /// The id the next [`Edit::Add`] gives.
-    pub(crate) fn next_id(&self) -> ObjectId {
+    pub fn next_id(&self) -> ObjectId {
         ObjectId(self.next_id)
     }
 
@@ -1624,6 +1648,11 @@ impl Document {
             }
             Edit::SetLook(id, look) => self.set_look(id, look)?,
             Edit::SetRole(id, role) => self.find(id)?.role = role,
+            Edit::SetHole(id, hole) => self.find(id)?.hole = hole,
+            Edit::SetPrinter(printer) => {
+                printer.as_ref().map_or(Ok(()), Printer::check)?;
+                self.printer = printer;
+            }
             Edit::Set {
                 id,
                 property,

@@ -3,7 +3,7 @@
 use rndr_core::Color;
 use rndr_motion::glam::Vec3;
 use rndr_motion::{Cube, Document, OrbitCamera, Shape, View};
-use rndr_paint::{Canvas, FillRule, Path, Stroke};
+use rndr_paint::{Canvas, FillRule, Join, Path, Stroke};
 
 /// Where the light comes from.
 const LIGHT: Vec3 = Vec3::new(0.35, 0.85, 0.5);
@@ -40,10 +40,17 @@ impl Picture {
             size: [SEEN; 2],
         };
         let eye = camera.eye();
-        let mut sides: Vec<(bool, f32, Vec<Vec3>, Color)> = Vec::new();
-        for cube in &document.scene(0.0, camera).cubes {
+        let prints = document.printer().is_some() || document.objects().iter().any(|o| o.hole);
+        let mut sides: Vec<(i32, f32, Vec<Vec3>, Color)> = Vec::new();
+        for cube in &crate::printing::cut(document, camera) {
             // A large floor would be in front of what stands at its back.
             let is_ground = cube.position.y + cube.scale.y * 0.5 < GROUND;
+            // What is printed is small and flat, and one thing is on top of another.
+            let layer = if prints {
+                ((cube.position.y - cube.scale.y * 0.5) * 100.0).round() as i32
+            } else {
+                -i32::from(is_ground)
+            };
             for (corners, out) in faces(cube) {
                 let middle = corners.iter().sum::<Vec3>() / corners.len() as f32;
                 if out.dot(eye - middle) <= 0.0 {
@@ -57,10 +64,10 @@ impl Picture {
                     (g * light).min(1.0),
                     (b * light).min(1.0),
                 );
-                sides.push((is_ground, eye.distance(middle), corners, color));
+                sides.push((layer, eye.distance(middle), corners, color));
             }
         }
-        sides.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.total_cmp(&a.1)));
+        sides.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.total_cmp(&a.1)));
         let mut seen: Vec<(Vec<[f32; 2]>, Color)> = sides
             .into_iter()
             .filter_map(|(_, _, corners, color)| {
@@ -102,7 +109,8 @@ impl Picture {
             let side = Path::polygon(&corners);
             canvas.fill(side.clone(), *color, FillRule::NonZero);
             // Or the panel would show between two sides that meet.
-            canvas.stroke(side, *color, Stroke::solid(0.6));
+            let pen = Stroke::solid(0.6).with_join(Join::Round);
+            canvas.stroke(side, *color, pen);
         }
     }
 }
