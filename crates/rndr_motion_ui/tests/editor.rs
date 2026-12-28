@@ -92,7 +92,7 @@ fn drag(ui: &mut Ui, from: [f32; 2], by: [f32; 2]) {
 /// Replace what a field says, then press Enter.
 fn fill(ui: &mut Ui, field: &str, text: &str) {
     ui.type_text(field, "").unwrap();
-    ui.key("ctrl+a").unwrap();
+    ui.key("mod+a").unwrap();
     ui.type_text(field, text).unwrap();
     ui.key("enter").unwrap();
 }
@@ -126,9 +126,9 @@ fn handles_change_only_what_they_say_and_undo_in_one_step() {
             moved.x != 0.0 && moved.y == 0.0 && moved.z == 0.0,
             "{moved}"
         );
-        ui.key("ctrl+z").unwrap();
+        ui.key("mod+z").unwrap();
         assert_eq!(object(&mut ui, 0), before);
-        ui.key("ctrl+shift+z").unwrap();
+        ui.key("mod+shift+z").unwrap();
         assert_eq!(object(&mut ui, 0), after);
     }
 }
@@ -224,7 +224,7 @@ fn typing_is_not_a_shortcut_and_bad_numbers_change_nothing() {
     let mut ui = editor();
     let name = "middle/inspector/object/name";
     ui.type_text(name, "").unwrap();
-    ui.key("ctrl+a").unwrap();
+    ui.key("mod+a").unwrap();
     ui.type_text(name, "desk").unwrap();
     ui.key("space").unwrap();
     assert!(!ui.screen().is_playing());
@@ -259,7 +259,7 @@ fn drawing_stays_on_the_face_it_started_on() {
     let drawn = object(&mut ui, 0);
     assert_eq!(drawn.drawings.keys().collect::<Vec<_>>(), [&Face::Top]);
     assert_eq!(drawn.drawings[&Face::Top].inks()[0].points.len(), 2);
-    ui.key("ctrl+z").unwrap();
+    ui.key("mod+z").unwrap();
     assert!(object(&mut ui, 0).drawings.is_empty());
 }
 
@@ -299,7 +299,7 @@ fn the_pen_has_a_colour_and_a_width_and_the_eraser_takes_strokes() {
     let down = [[at[0], at[1] - 24.0], [at[0], at[1] + 24.0]];
     ui.drag_on("middle/center/viewport", &down).unwrap();
     assert!(object(&mut ui, 0).drawings.is_empty());
-    ui.key("ctrl+z").unwrap();
+    ui.key("mod+z").unwrap();
     assert_eq!(ui.screen().document(), &before, "one step");
     // A press beside everything still turns the view.
     let yaw = view(&mut ui).camera.yaw;
@@ -388,7 +388,7 @@ fn pulling_a_hand_bends_the_arm() {
     let turned = turned.filter(|(now, was)| now != was).map(|(o, _)| &o.name);
     let want = ["Left upper arm", "Left forearm"];
     assert_eq!(turned.collect::<Vec<_>>(), want);
-    ui.key("ctrl+z").unwrap();
+    ui.key("mod+z").unwrap();
     assert_eq!(ui.screen().document(), &start, "one step");
 
     // Something on its own stays put, and the view turns.
@@ -425,7 +425,7 @@ fn planted_feet_stay_while_the_hips_move() {
     for foot in [2, 3] {
         assert!(before[foot].distance(after[foot]) < 1e-4);
     }
-    ui.key("ctrl+z").unwrap();
+    ui.key("mod+z").unwrap();
 
     // The Move tool takes all of it.
     ui.key("g").unwrap();
@@ -516,7 +516,7 @@ fn a_model_is_imported_and_posed() {
 #[test]
 fn an_object_is_attached_to_the_next_one_picked() {
     let mut ui = editor();
-    ui.key("ctrl+d").unwrap();
+    ui.key("mod+d").unwrap();
     more(&mut ui);
     let attached = "middle/inspector/more/attached";
     let head = |rest: &str| format!("{attached}/head/{rest}");
@@ -604,7 +604,7 @@ fn the_light_is_aimed_and_set_like_anything_else() {
     let [around, up] = light(&mut ui).angles();
     assert!((around - yaw - 90.0).abs() < 2.0, "{around} {yaw}");
     assert!(up > 10.0 && up < 80.0, "{up}");
-    ui.key("ctrl+z").unwrap();
+    ui.key("mod+z").unwrap();
     assert_eq!(light(&mut ui), first, "one step");
 
     ui.run("gone middle/inspector/light/number").unwrap();
@@ -641,7 +641,7 @@ fn the_length_frame_rate_and_size_can_be_set() {
     fill(&mut ui, &value("Frames a second"), "60");
     ui.run("expect transport/time/now 3.00 s").unwrap();
     assert!(object(&mut ui, 0).position.key(180).is_some());
-    ui.key("ctrl+z").unwrap();
+    ui.key("mod+z").unwrap();
     ui.run("expect transport/time/now 3.00 s").unwrap();
 
     fill(&mut ui, &value("Length (seconds)"), "2");
@@ -788,7 +788,7 @@ fn a_camera_is_made_from_the_view_and_follows_its_keys() {
     ui.press(&format!("{CAMERA}/place")).unwrap();
     assert_eq!(pose(&mut ui, 0.0), [first.eye(), first.target]);
     assert!(camera_keys(&mut ui, CameraPart::Target).is_empty());
-    ui.key("ctrl+z").unwrap();
+    ui.key("mod+z").unwrap();
     assert!(ui.screen().document().camera().is_none(), "one step");
 
     let mut ui = filmed();
@@ -1113,7 +1113,7 @@ fn a_sound_is_moved_trimmed_and_made_quieter() {
     let volume = |ui: &mut Ui| ui.screen().document().sound().unwrap().cue().volume;
     assert_eq!(volume(&mut ui), 0.5);
 
-    ui.key("ctrl+s").unwrap();
+    ui.key("mod+s").unwrap();
     let saved = Editor::open(&folder.join("a.motion.json")).unwrap();
     assert_eq!(saved.document(), ui.screen().document());
     std::fs::remove_dir_all(&folder).unwrap();
@@ -1155,7 +1155,7 @@ fn a_sky_is_picked_and_changed_and_the_light_goes_with_it() {
     fill(&mut ui, "middle/inspector/air/fog/head/value", "160");
     ui.run("expect toolbar/message/status 0 to 100").unwrap();
     for _ in 0..3 {
-        ui.key("ctrl+z").unwrap();
+        ui.key("mod+z").unwrap();
     }
     assert_eq!(ui.screen().document(), &first);
 }
@@ -1185,12 +1185,12 @@ fn an_object_gets_a_look_and_loses_it_again() {
     )
     .unwrap();
     assert!(look(&mut ui).unwrap().glow > 0.1);
-    ui.key("ctrl+z").unwrap();
+    ui.key("mod+z").unwrap();
     assert_eq!(look(&mut ui), None);
 
     // It is for all that is selected.
-    ui.key("ctrl+d").unwrap();
-    ui.key("ctrl+a").unwrap();
+    ui.key("mod+d").unwrap();
+    ui.key("mod+a").unwrap();
     fill(&mut ui, &amount("Shine"), "60");
     assert!([0, 1]
         .iter()

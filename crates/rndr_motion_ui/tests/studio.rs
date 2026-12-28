@@ -111,8 +111,8 @@ fn a_picture_is_pulled_to_where_the_thing_belongs() {
     pull(&mut ui, "0/thing/Player", Ok(middle.with_y(high.y)));
     let [feet, _] = sides(&ui, "Player", 0.0);
     assert!((feet.y - high.y).abs() < 0.02, "{feet} {high}");
-    ui.key("ctrl+z").unwrap();
-    ui.key("ctrl+z").unwrap();
+    ui.key("mod+z").unwrap();
+    ui.key("mod+z").unwrap();
     assert_eq!(ui.screen().document(), &start, "a step each");
 
     // Let go of beside the view, it isn't added.
@@ -139,7 +139,7 @@ fn things_are_slid_over_the_ground_by_hand() {
     assert!(now.distance(low) > 0.4 && (now.y - low.y).abs() < 1e-3);
     assert_eq!(view(&mut ui).camera, camera);
     assert_eq!(ui.screen().selection(), [find(&ui, "Player").id()]);
-    ui.key("ctrl+z").unwrap();
+    ui.key("mod+z").unwrap();
     assert_eq!(ui.screen().document(), &before, "one step");
 
     // The arrows lie across someone who is selected, and only their tips count there.
@@ -157,7 +157,7 @@ fn things_are_slid_over_the_ground_by_hand() {
         let [now, _] = sides(&ui, "Player", 0.0);
         assert_eq!(now.y > low.y + 0.1, rises);
         assert!(rises || now.distance(low) > 0.4);
-        ui.key("ctrl+z").unwrap();
+        ui.key("mod+z").unwrap();
         assert_eq!(ui.screen().document(), &before);
     }
 
@@ -179,7 +179,7 @@ fn animate_is_for_a_moment_and_build_for_good() {
     let x = "middle/inspector/property/Position/set/axes/axis/X/value";
     let set = |ui: &mut Ui, text: &str| {
         ui.type_text(x, "").unwrap();
-        ui.key("ctrl+a").unwrap();
+        ui.key("mod+a").unwrap();
         ui.type_text(x, text).unwrap();
         ui.key("enter").unwrap();
     };
@@ -250,8 +250,8 @@ fn a_motion_is_one_press_and_so_is_none() {
     assert!((turn.at(120.0).y - turn.at(0.0).y).abs() >= 360.0);
     ui.press("middle/inspector/object/motions/still").unwrap();
     assert!(find(&ui, "Figure").rotation.keys().is_empty());
-    ui.key("ctrl+z").unwrap();
-    ui.key("ctrl+z").unwrap();
+    ui.key("mod+z").unwrap();
+    ui.key("mod+z").unwrap();
     assert_eq!(ui.screen().document(), &still, "a step each");
 }
 
@@ -333,7 +333,7 @@ fn a_scene_is_saved_where_it_is_said_and_opened_again() {
     };
     let add = format!("{LIBRARY}/rows/0/thing/Wall/tile/add");
     ui.press(&add).unwrap();
-    ui.key("ctrl+s").unwrap();
+    ui.key("mod+s").unwrap();
     choose(&mut ui, FileDialogKind::Save, None);
     assert!(ui.screen().is_changed(), "calling it off saves nothing");
     ui.press("toolbar/save").unwrap();
@@ -342,7 +342,7 @@ fn a_scene_is_saved_where_it_is_said_and_opened_again() {
     ui.run("expect toolbar/message/status mine").unwrap();
     // From now on it is that file.
     ui.press(&add).unwrap();
-    ui.key("ctrl+s").unwrap();
+    ui.key("mod+s").unwrap();
     ui.frame();
     assert_eq!(take_file_dialog(ui.app().world_mut()), None);
     let saved = ui.screen().document().clone();
@@ -388,7 +388,7 @@ fn a_model_dropped_on_the_choice_of_scenes_starts_a_new_one() {
     std::fs::write(&model, person::glb()).unwrap();
     std::fs::write(folder.0.join("Bad.glb"), "nothing").unwrap();
     let mut ui = open(Editor::open(&scene).unwrap());
-    ui.key("ctrl+s").unwrap();
+    ui.key("mod+s").unwrap();
     ui.frame();
     let saved = std::fs::read(&scene).unwrap();
     ui.press("toolbar/file/new").unwrap();
@@ -402,7 +402,7 @@ fn a_model_dropped_on_the_choice_of_scenes_starts_a_new_one() {
     // Only the model is in it, and the old file isn't its own.
     let first = &ui.screen().document().objects()[0];
     assert_eq!(first.name, "Person");
-    ui.key("ctrl+s").unwrap();
+    ui.key("mod+s").unwrap();
     ui.frame();
     assert!(take_file_dialog(ui.app().world_mut()).is_some());
     assert_eq!(std::fs::read(&scene).unwrap(), saved);

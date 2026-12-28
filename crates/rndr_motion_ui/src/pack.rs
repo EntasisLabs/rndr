@@ -472,7 +472,12 @@ mod tests {
         for system in SYSTEMS {
             let home = folder(&format!("find-{system:?}"));
             // It can be sent anywhere, and be called anything.
-            for name in ["Space Run", "Größe & <Mut>", "Dr. Jump", "跳", "a'b\"c"] {
+            let mut names_of_games = ["Space Run", "Größe & <Mut>", "Dr. Jump", "跳", "a'b\"c"];
+            if cfg!(windows) {
+                // No file there can be called the others.
+                (names_of_games[1], names_of_games[4]) = ("Größe & Mut", "a'b");
+            }
+            for name in names_of_games {
                 let made = export(system, &home.0, name).unwrap();
                 assert!(made.contains(&*system.file_name(name)), "{made}");
                 let program = program_in(system, &home.0, name);

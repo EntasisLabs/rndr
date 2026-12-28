@@ -472,7 +472,7 @@ mod tests {
         assert!(asks(&mut ui) && !path.exists());
         answer(&mut ui, "cancel");
         assert!(ui.screen().is_typing());
-        ui.key("ctrl+a").unwrap();
+        ui.key("mod+a").unwrap();
         ui.type_text(x, "1.5").unwrap();
         close(&mut ui);
         answer(&mut ui, "save");
@@ -504,7 +504,7 @@ mod tests {
         add_cube(&mut ui);
         ui.press("toolbar/work/animate").unwrap();
         close(&mut ui);
-        for key in ["ctrl+z", "delete", "k", "ctrl+s"] {
+        for key in ["mod+z", "delete", "k", "mod+s"] {
             ui.key(key).unwrap();
         }
         assert!(ui.press("toolbar/undo").is_err());

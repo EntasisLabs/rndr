@@ -175,7 +175,7 @@ fn a_change_that_cant_be_made_leaves_the_drawing_there() {
     // As large as anything can be, so it can't get any wider.
     let wide = "middle/inspector/property/Size/set/axes/axis/X/value";
     ui.type_text(wide, "").unwrap();
-    ui.key("ctrl+a").unwrap();
+    ui.key("mod+a").unwrap();
     ui.type_text(wide, "10000").unwrap();
     ui.key("enter").unwrap();
     let before = ui.screen().document().clone();
@@ -247,7 +247,7 @@ fn half_of_something_is_spun_and_escape_only_gives_up_what_is_being_drawn() {
          key Escape
          key Escape
          type bar/name a
-         key ctrl+a
+         key mod+a
          type bar/name Pot",
     )
     .unwrap();
@@ -300,9 +300,9 @@ fn several_things_are_one_in_the_library_and_in_the_file() {
             .unwrap();
     }
     ui.run(
-        "key ctrl+a
+        "key mod+a
          type middle/inspector/object/keep/name/value a
-         key ctrl+a
+         key mod+a
          type middle/inspector/object/keep/name/value House
          press middle/inspector/object/keep/keep",
     )
@@ -420,7 +420,7 @@ fn a_shape_is_there_in_the_next_scene_too() {
     find(&ui, "Star");
     ui.run(&format!("expect {}\ngone {}", own(0), own(1)))
         .unwrap();
-    ui.run("key ctrl+z").unwrap();
+    ui.run("key mod+z").unwrap();
     assert!(!has(&ui, "Star"));
     assert_eq!(mine.names(), ["Star"], "undoing its use leaves it there");
 
@@ -428,9 +428,9 @@ fn a_shape_is_there_in_the_next_scene_too() {
     make_star(&mut ui);
     assert_eq!(kept(&ui), ["Star 2"]);
     assert_eq!(mine.names(), ["Star", "Star 2"]);
-    ui.run("key ctrl+z").unwrap();
+    ui.run("key mod+z").unwrap();
     assert_eq!(mine.names(), ["Star"]);
-    ui.run("key ctrl+shift+z").unwrap();
+    ui.run("key mod+shift+z").unwrap();
     assert_eq!(mine.names(), ["Star", "Star 2"]);
 }
 
@@ -465,7 +465,7 @@ fn pulling_one_in_from_another_scene_is_one_step() {
     .unwrap();
     find(&ui, "Star");
     assert_eq!(kept(&ui), ["Star"]);
-    ui.run("key ctrl+z").unwrap();
+    ui.run("key mod+z").unwrap();
     assert!(!has(&ui, "Star"));
     assert!(kept(&ui).is_empty());
     assert_eq!(mine.names(), ["Star"]);
@@ -486,7 +486,7 @@ fn changing_and_throwing_out_reach_every_scene_and_can_be_undone() {
     let now = mine.thickness(0);
     assert_ne!(now, was);
     assert_eq!(mine.names(), ["Star B"]);
-    ui.run("key ctrl+z").unwrap();
+    ui.run("key mod+z").unwrap();
     assert_eq!(mine.names(), ["Star"]);
     assert_eq!(mine.thickness(0), was);
     ui.run(&format!("expect {}\ngone {}", own(0), own(1)))
@@ -495,9 +495,9 @@ fn changing_and_throwing_out_reach_every_scene_and_can_be_undone() {
     ui.press(&format!("{}/does/forget", own(0))).unwrap();
     assert!(mine.names().is_empty());
     ui.run(&format!("gone {SHAPES}/own")).unwrap();
-    ui.run("key ctrl+z").unwrap();
+    ui.run("key mod+z").unwrap();
     assert_eq!(mine.names(), ["Star"]);
-    ui.run("key ctrl+z").unwrap();
+    ui.run("key mod+z").unwrap();
     assert_eq!(mine.names(), ["Star"], "it was there before this scene");
 }
 
@@ -545,7 +545,7 @@ fn saving_a_scene_from_before_puts_its_shapes_with_ones_own() {
     assert!(!mine.file().exists());
     ui.press(&format!("{SHAPES}/rows/0/thing/Cube/tile/add"))
         .unwrap();
-    ui.run("key ctrl+s").unwrap();
+    ui.run("key mod+s").unwrap();
     assert_eq!(mine.names(), ["Star"]);
 }
 

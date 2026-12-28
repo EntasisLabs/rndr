@@ -1,6 +1,6 @@
 //! Building a level in the editor, as a person would without a window.
 
-use rndr_core::{Input, Rect};
+use rndr_core::{platform_of, Input, Rect};
 use rndr_kit::Harness;
 use rndr_motion::glam::Vec3;
 use rndr_motion::{Gizmo, Object, ObjectId, Placed, Role, Tool, View};
@@ -15,10 +15,13 @@ fn open() -> Ui {
     ui
 }
 
-/// Hold or let go of Shift, Ctrl and Alt.
+/// Hold or let go of Shift, Ctrl and Alt. It is Cmd on a Mac, where a click with Ctrl
+/// is one with the other button.
 fn hold(ui: &mut Ui, [shift, ctrl, alt]: [bool; 3]) {
+    let is_mac = platform_of(ui.app().world()).primary_is_super();
     let input = ui.app().world_mut().resource_mut::<Input>().unwrap();
-    (input.shift, input.ctrl, input.alt) = (shift, ctrl, alt);
+    (input.shift, input.alt) = (shift, alt);
+    (input.ctrl, input.super_key) = (ctrl && !is_mac, ctrl && is_mac);
     ui.frame();
 }
 
@@ -107,7 +110,7 @@ fn drag(ui: &mut Ui, from: [f32; 2], by: [f32; 2]) {
 fn three() -> Ui {
     let mut ui = open();
     for _ in 0..2 {
-        ui.key("ctrl+d").unwrap();
+        ui.key("mod+d").unwrap();
     }
     assert_eq!(ui.screen().selection().len(), 1);
     ui
@@ -117,7 +120,7 @@ fn three() -> Ui {
 fn shift_adds_to_the_selection_and_takes_away() {
     let mut ui = three();
     let ids: Vec<ObjectId> = objects(&ui).iter().map(Object::id).collect();
-    ui.key("ctrl+a").unwrap();
+    ui.key("mod+a").unwrap();
     ui.key("f").unwrap();
     list(&mut ui, "Cube");
     hold(&mut ui, SHIFT);
@@ -148,7 +151,7 @@ fn shift_adds_to_the_selection_and_takes_away() {
     hold(&mut ui, NONE);
     list(&mut ui, "Cube 2");
     assert_eq!(ui.screen().selection(), [ids[1]]);
-    ui.key("ctrl+a").unwrap();
+    ui.key("mod+a").unwrap();
     assert_eq!(ui.screen().selection().len(), 3);
     ui.drag_on("middle/center/viewport", &[[4.0, 4.0]]).unwrap();
     assert!(ui.screen().selection().is_empty());
@@ -158,7 +161,7 @@ fn shift_adds_to_the_selection_and_takes_away() {
 #[test]
 fn everything_selected_changes_in_one_step() {
     let mut ui = three();
-    ui.key("ctrl+a").unwrap();
+    ui.key("mod+a").unwrap();
     for (tool, key, by) in [
         (Tool::Move, "g", [40.0, 10.0]),
         (Tool::Rotate, "r", [30.0, 20.0]),
@@ -180,7 +183,7 @@ fn everything_selected_changes_in_one_step() {
             let middle = |all: &[Vec3]| all.iter().sum::<Vec3>() / 3.0;
             assert!(middle(&after).distance(middle(&before.1)) < 1e-3);
         }
-        ui.key("ctrl+z").unwrap();
+        ui.key("mod+z").unwrap();
         assert_eq!(objects(&ui), before.0, "{tool:?} is one step");
     }
     let before = objects(&ui);
@@ -189,28 +192,28 @@ fn everything_selected_changes_in_one_step() {
     assert!(objects(&ui).iter().all(|o| o.role == Role::Checkpoint));
     let color = "middle/inspector/object/color/head/value";
     ui.type_text(color, "").unwrap();
-    ui.key("ctrl+a").unwrap();
+    ui.key("mod+a").unwrap();
     assert_eq!(ui.screen().selection().len(), 3, "that was for the text");
     ui.type_text(color, "#102030").unwrap();
     ui.key("enter").unwrap();
     assert!(objects(&ui)
         .iter()
         .all(|o| o.color == objects(&ui)[0].color));
-    ui.key("ctrl+z").unwrap();
-    ui.key("ctrl+z").unwrap();
+    ui.key("mod+z").unwrap();
+    ui.key("mod+z").unwrap();
     assert_eq!(objects(&ui), before);
     ui.key("delete").unwrap();
     assert!(objects(&ui).is_empty());
-    ui.key("ctrl+z").unwrap();
+    ui.key("mod+z").unwrap();
     assert_eq!(objects(&ui), before);
 }
 
 #[test]
 fn a_duplicate_goes_beside_and_the_next_one_as_far_again() {
     let mut ui = open();
-    ui.key("ctrl+d").unwrap();
+    ui.key("mod+d").unwrap();
     assert_eq!(places(&ui)[1] - places(&ui)[0], Vec3::X, "right next to it");
-    ui.key("ctrl+d").unwrap();
+    ui.key("mod+d").unwrap();
     assert_eq!(places(&ui)[2].x, 2.0);
     // Stairs: up and along by hand, and then by itself.
     ui.press("middle/center/tools/rest/snap").unwrap();
@@ -220,14 +223,14 @@ fn a_duplicate_goes_beside_and_the_next_one_as_far_again() {
     let step = places(&ui)[2] - places(&ui)[1];
     assert!(step.y >= 0.5 && (step.y * 2.0).fract() == 0.0, "{step}");
     ui.press("middle/center/tools/rest/duplicate").unwrap();
-    ui.key("ctrl+d").unwrap();
+    ui.key("mod+d").unwrap();
     let all = places(&ui);
     assert_eq!([all[3] - all[2], all[4] - all[3]], [step; 2]);
     let names: Vec<String> = objects(&ui).iter().map(|o| o.name.clone()).collect();
     assert_eq!(names, ["Cube", "Cube 2", "Cube 3", "Cube 4", "Cube 5"]);
     let last = objects(&ui)[4].id();
     assert_eq!(ui.screen().selection(), [last]);
-    ui.key("ctrl+z").unwrap();
+    ui.key("mod+z").unwrap();
     assert_eq!(objects(&ui).len(), 4);
 }
 
@@ -243,20 +246,20 @@ fn alt_pulls_off_a_copy_and_paste_goes_where_the_view_is() {
     assert_eq!((after.len(), &after[0]), (2, &before[0]));
     assert!(places(&ui)[1].x > 0.2);
     assert_eq!(ui.screen().selection(), [after[1].id()]);
-    ui.key("ctrl+z").unwrap();
+    ui.key("mod+z").unwrap();
     assert_eq!(objects(&ui), before);
 
-    ui.key("ctrl+a").unwrap();
-    ui.key("ctrl+c").unwrap();
+    ui.key("mod+a").unwrap();
+    ui.key("mod+c").unwrap();
     ui.run("expect toolbar/message/status Copied").unwrap();
     // While typing, it is about the text.
     ui.type_text("middle/inspector/object/name", "").unwrap();
-    ui.key("ctrl+v").unwrap();
-    ui.key("ctrl+d").unwrap();
+    ui.key("mod+v").unwrap();
+    ui.key("mod+d").unwrap();
     assert_eq!(objects(&ui).len(), 1);
     ui.key("escape").unwrap();
-    ui.key("ctrl+v").unwrap();
-    ui.key("ctrl+v").unwrap();
+    ui.key("mod+v").unwrap();
+    ui.key("mod+v").unwrap();
     let all = places(&ui);
     assert_eq!(all.len(), 3);
     for (a, b) in [(0, 1), (0, 2), (1, 2)] {
@@ -273,7 +276,7 @@ fn snapping_goes_in_steps_and_ctrl_turns_it_round() {
         let from = tip(ui, Tool::Move, 0);
         drag(ui, from, [67.0, 20.0]);
         let x = objects(ui)[0].position.at(0.0).x;
-        ui.key("ctrl+z").unwrap();
+        ui.key("mod+z").unwrap();
         x
     };
     let whole = |x: f32, step: f32| ((x / step).round() * step - x).abs() < 1e-4 && x != 0.0;
@@ -312,7 +315,7 @@ fn the_middle_handle_slides_over_the_ground_and_drop_puts_down() {
     ui.key("t").unwrap();
     let now = placed(&ui, cube).cube.position;
     assert!((now.y - 1.5).abs() < 1e-3, "on top of it: {now}");
-    ui.key("ctrl+z").unwrap();
+    ui.key("mod+z").unwrap();
     assert_eq!(placed(&ui, cube).cube.position.y, 0.5);
 }
 
@@ -354,9 +357,9 @@ fn every_piece_is_one_step_and_stands_free() {
                 object.name
             );
         }
-        ui.key("ctrl+z").unwrap();
+        ui.key("mod+z").unwrap();
         assert_eq!(ui.screen().document(), &before, "{name}");
-        ui.key("ctrl+shift+z").unwrap();
+        ui.key("mod+shift+z").unwrap();
         before = now;
     }
     // Coins aren't parts of each other.

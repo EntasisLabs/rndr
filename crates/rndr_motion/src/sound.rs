@@ -332,7 +332,7 @@ fn lead_in(file: &[u8], rate: u32) -> usize {
         // All ones is a pause, and not a place in the sound.
         let top = if long { 63 } else { 31 };
         let start = starts.find(|start| start >> top == 0)?;
-        (scale > 0).then(|| start as f64 / scale as f64)
+        (scale > 0).then_some(start as f64 / scale as f64)
     };
     let tracks = find(file, b"moov").into_iter().flat_map(atoms);
     let mut tracks = tracks.filter(|(kind, _)| kind == b"trak");

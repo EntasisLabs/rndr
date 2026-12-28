@@ -63,7 +63,7 @@ fn space_jumps_and_presses_nothing() {
     ui.wait(1000);
     assert!((hero(&mut ui).y - from).abs() < 1e-3);
     // These would delete it, or take a step back, in the editor.
-    for key in ["delete", "k", "ctrl+z", "tab", "space"] {
+    for key in ["delete", "k", "mod+z", "tab", "space"] {
         ui.key(key).unwrap();
     }
     assert!(ui.screen().is_in_play_mode() && !ui.screen().is_playing());
@@ -129,7 +129,7 @@ fn an_object_is_given_a_role_in_the_inspector() {
     ui.press("middle/inspector/object/role/rows/1/role/Coin")
         .unwrap();
     assert_eq!(ui.screen().document().objects()[0].role, Role::Coin);
-    ui.key("ctrl+z").unwrap();
+    ui.key("mod+z").unwrap();
     assert_eq!(ui.screen().document().objects()[0].role, Role::Solid);
 }
 
@@ -311,7 +311,7 @@ fn f_and_a_click_punch_and_a_drag_doesnt() {
     // And back again is still a drag.
     let back = [[400.0, 300.0], [460.0, 300.0], [400.0, 300.0]];
     assert!(!click(&mut ui, &back));
-    ui.key("ctrl+f").unwrap();
+    ui.key("mod+f").unwrap();
     ui.wait(100);
     assert!(!leans(&mut ui));
 }

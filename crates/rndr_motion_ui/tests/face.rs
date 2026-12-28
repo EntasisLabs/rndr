@@ -75,7 +75,7 @@ fn a_face_smiles_with_a_slider() {
     ui.run(&format!("expect {amount} value=\"1\"")).unwrap();
     let mut fill = |text: &str| {
         ui.type_text(&amount, "").unwrap();
-        ui.key("ctrl+a").unwrap();
+        ui.key("mod+a").unwrap();
         ui.type_text(&amount, text).unwrap();
         ui.key("enter").unwrap();
         weights(ui.screen().document(), id, 0.0)[0]
