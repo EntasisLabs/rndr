@@ -19,7 +19,7 @@ file it doesn't work, because a browser loads no wasm that way. The scene can be
 that the editor saved, and is played as its first character, or the
 `game.motion.json` of an exported game, which says who is played.
 
-- **Size**: about 19 MB, or 9.6 MB when the server compresses it, and the scene on
+- **Size**: about 25 MB, or 11.5 MB when the server compresses it, and the scene on
   top of that.
 - **Browsers**: it needs WebGPU, and says so when there is none. WebGL2 isn't enough,
   since the bones of characters are in storage buffers there.
