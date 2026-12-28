@@ -126,6 +126,7 @@ impl<Action> AccordionSection<Action> {
                 justify: Justify::default(),
                 width: Size::Fill,
                 height: Size::Hug,
+                instant: false,
                 style: crate::style::Style::new(),
                 slots: Vec::new(),
             },

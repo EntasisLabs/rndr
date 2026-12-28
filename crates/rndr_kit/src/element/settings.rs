@@ -17,6 +17,7 @@ fn body<Action>(width: Size, align: Items) -> Stack<Action> {
         justify: Justify::default(),
         width,
         height: Size::Hug,
+        instant: false,
         style: crate::style::Style::new(),
         slots: Vec::new(),
     }

@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use rndr_core::{LogicalSize, SystemAppearance, TextEngine, WindowConfig};
+use rndr_core::{App, LogicalSize, SystemAppearance, TextEngine, WindowConfig};
 use rndr_render::{encode_png, Exporter, ParleyText};
 
 use crate::appearance::{self, Appearance};
@@ -26,8 +26,10 @@ usage: APP [--tree] [--script FILE|-] [--snap FILE.png] [--dark]
                                         drag a list row or tree node
                      drag PATH left|right|above|below PATH
                                         drag a document's tab onto a pane's edge
+                     drag PATH X,Y ...  drag on a canvas or slider, in points from its top left
                      type PATH TEXT     focus a field and type
                      key COMBO          enter, escape, tab, shift+tab, left, mod+s, ...
+                     hold COMBO         keep a key down, as in a game (release COMBO)
                      wait MS            let time pass
                      settle             until background work is done
                      file PATH          answer an open or save dialog (file cancel)
@@ -77,7 +79,10 @@ pub struct Shell<C> {
     size: (f32, f32),
     min_size: Option<(f32, f32)>,
     appearance: Appearance,
+    setup: Vec<Setup>,
 }
+
+type Setup = Box<dyn FnOnce(&mut App)>;
 
 impl<C> Shell<C>
 where
@@ -95,6 +100,7 @@ where
             size: (800.0, 600.0),
             min_size: None,
             appearance: Appearance::System,
+            setup: Vec::new(),
         }
     }
 
@@ -124,6 +130,13 @@ where
         self
     }
 
+    /// Change the app once the screen is mounted, such as to register a GPU
+    /// effect, add a system or set the theme. Headless runs do it too.
+    pub fn setup(mut self, setup: impl FnOnce(&mut App) + 'static) -> Self {
+        self.setup.push(Box::new(setup));
+        self
+    }
+
     /// Open the window, or do what the command line asks. Returns when the
     /// window closes. A headless run that fails exits with status 1.
     pub fn run(self) {
@@ -149,6 +162,8 @@ where
         let mut app = rndr_core::App::new();
         app.add_plugin(rndr_ui::UiPlugin);
         let world = app.world_mut();
+        // Or nothing would show that the pointer is on it before the next click.
+        world.insert_resource(rndr_core::MotionWatch { active: true });
         rndr_ui::apply_theme_bridge(world, rndr_ui::UiTheme::default());
         world.insert_resource(fonts());
         world.insert_local(ImageLoader(decode_later));
@@ -162,6 +177,9 @@ where
         let world = app.world_mut();
         let root = surface::window_root(world);
         surface::mount(&mut app, root, self.screen);
+        for setup in self.setup {
+            setup(&mut app);
+        }
         rndr_render::run(app);
     }
 
@@ -178,6 +196,10 @@ where
             }
         });
         ui.appearance(self.appearance);
+        for setup in self.setup {
+            setup(ui.app());
+        }
+        ui.frame();
         if plan.tree {
             print!("{}", ui.tree());
         }

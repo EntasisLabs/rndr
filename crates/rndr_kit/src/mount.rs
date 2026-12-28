@@ -44,6 +44,7 @@ use crate::tree::{Content, Key, Slot as TreeSlot, View};
 
 mod accordion;
 mod calendar;
+mod canvas;
 mod code;
 mod combo;
 mod composer;
@@ -66,6 +67,7 @@ mod workspace;
 mod zoom;
 
 pub(crate) use calendar::{dragged as calendar_dragged, picked as calendar_picked};
+pub(crate) use canvas::Pointing;
 pub(crate) use combo::{ComboOf, ComboRoute};
 pub(crate) use flip::{turn_flaps, turn_sheets};
 pub(crate) use menubar::AppItem;
@@ -100,7 +102,12 @@ pub(crate) enum Route<A> {
     /// A multiple choice: the set it asks for, by its options' ids.
     Multi(MultiRoute<A>),
     Check(Send<bool, A>),
-    Slide(Send<f64, A>),
+    Slide {
+        change: Send<f64, A>,
+        release: Option<A>,
+    },
+    /// A canvas that hears the pointer.
+    Pointer(Send<crate::element::PointerEvent, A>),
     /// A two-handle slider: what hears both ends.
     Range(Send<(f64, f64), A>),
     /// A month picker's month, which picks it in the year shown there.
@@ -233,6 +240,8 @@ pub(crate) struct Tree<A> {
     /// Calendar events by path: their calendar and id, as their bars are
     /// built after the calendar is mounted.
     calendar_events: HashMap<String, (calendar::CalendarHandle, u64)>,
+    /// What the pointer is in the middle of on this screen.
+    pub pointing: Pointing,
     pub problems: Vec<Problem>,
     mounted_once: bool,
     /// Tooltips on screen, by the entity they describe.
@@ -317,6 +326,7 @@ enum Kind {
     Slider,
     Range,
     MonthPicker,
+    Canvas,
     Number,
     Select,
     ComboBox,
@@ -392,6 +402,7 @@ impl<A> Tree<A> {
             paths: HashMap::new(),
             targets: HashMap::new(),
             calendar_events: HashMap::new(),
+            pointing: Pointing::default(),
             problems: Vec::new(),
             mounted_once: false,
             tips: HashMap::new(),
@@ -495,6 +506,7 @@ impl<A: Clone + 'static> Tree<A> {
         self.had_app_bar |= self.app_bar;
         self.finish_palette(world);
         self.carried_tables.clear();
+        canvas::sweep(world);
         for (target, tip) in old_tips {
             if !self.tips.contains_key(&target) {
                 // Stale when its target went first, taking the tip along.
@@ -598,6 +610,7 @@ impl<A: Clone + 'static> Tree<A> {
             }
             rndr_core::despawn(world, root.entity);
         }
+        canvas::sweep(world);
         self.routes.clear();
         self.paths.clear();
         self.calendar_events.clear();
@@ -702,6 +715,7 @@ impl<A: Clone + 'static> Tree<A> {
                     tree.slider(world, wrapper, id, slider)
                 })
             }
+            Element::Canvas(canvas) => self.canvas(world, parent, old, canvas),
             Element::Range(range) => self.range(world, parent, id, range, path),
             Element::MonthPicker(picker) => self.month_picker(world, parent, old, picker, path),
             Element::Select(choice) => {
@@ -834,7 +848,7 @@ impl<A: Clone + 'static> Tree<A> {
             if row {
                 world.insert(entity, LayoutMotion(GLIDE));
             }
-            if self.mounted_once {
+            if self.mounted_once && !is_instant(world, entity) {
                 motion::enter(world, entity, ENTER);
             }
         }
@@ -894,6 +908,11 @@ impl<A: Clone + 'static> Tree<A> {
         };
         apply_style(world, entity, style, &stack.style, None);
         *style = stack.style;
+        if stack.instant {
+            world.insert(entity, Instant);
+        } else {
+            world.remove::<Instant>(entity);
+        }
 
         let mut old: HashMap<&'static str, Slot> = std::mem::take(slots).into_iter().collect();
         let mut order = Vec::new();
@@ -1006,7 +1025,12 @@ impl<A: Clone + 'static> Tree<A> {
         button: Button<A>,
         path: &str,
     ) -> Result<Entity, UiError> {
-        let mut props = ButtonProps::new(button.label, HostIntent::Command(id.0));
+        let shown = match button.icon {
+            Some(icon) => format!("{} {}", icon.scalar(), button.label),
+            None => button.label.clone(),
+        };
+        let mut props = ButtonProps::new(shown, HostIntent::Command(id.0));
+        props.name = Some(button.label);
         props.variant = button.variant;
         props.enabled = button.enabled && button.on_press.is_some();
         let entity = UiButton::mount(world, parent, id, props)?.root;
@@ -1188,8 +1212,6 @@ impl<A: Clone + 'static> Tree<A> {
             }
             let entity = world.spawn((
                 Layout {
-                    width: Size::Fill,
-                    min_width: 120.0,
                     min_height: 32.0,
                     ..Layout::column()
                 },
@@ -1209,6 +1231,13 @@ impl<A: Clone + 'static> Tree<A> {
             set_parent(world, entity, parent);
             entity
         };
+        if let Some(layout) = world.get_mut::<Layout>(entity) {
+            layout.width = field.width;
+            layout.min_width = match field.width {
+                Size::Fill => 120.0,
+                _ => 0.0,
+            };
+        }
         world.insert(
             entity,
             Semantics {
@@ -1578,10 +1607,20 @@ impl<A: Clone + 'static> Tree<A> {
             props.enabled = enabled;
             props.description = slider.note.said();
             props.range = range;
-            UiSlider::mount(world, parent, id, props, slider.value)?.root
+            let handle = UiSlider::mount(world, parent, id, props, slider.value)?;
+            slider_looks(world, handle, slider.show_label);
+            world.insert(handle.root, rndr_core::OwnsDrag);
+            handle.root
         };
         if let Some(send) = slider.on_change.filter(|_| slider.enabled) {
-            self.routes.insert(entity, Route::Slide(send));
+            let release = slider.on_release;
+            self.routes.insert(
+                entity,
+                Route::Slide {
+                    change: send,
+                    release,
+                },
+            );
         }
         Ok(entity)
     }
@@ -2212,6 +2251,7 @@ impl<A: Clone + 'static> Tree<A> {
             justify: rndr_core::Justify::default(),
             width: rndr_core::Size::Fill,
             height: rndr_core::Size::Fill,
+            instant: false,
             style: Style::new(),
             slots: Vec::new(),
         };
@@ -2653,6 +2693,7 @@ fn kind<A>(element: &Element<A>) -> Kind {
         Element::Slider(s) if s.stepper => Kind::Number,
         Element::Slider(_) => Kind::Slider,
         Element::Range(_) => Kind::Range,
+        Element::Canvas(_) => Kind::Canvas,
         Element::MonthPicker(_) => Kind::MonthPicker,
         Element::Select(c) => match c.look {
             Look::Popup => Kind::Select,
@@ -2745,7 +2786,44 @@ fn hug(world: &mut World, entity: Entity) {
     }
 }
 
-/// Fade `node` out. Core despawns it when the fade ends.
+/// On a stack whose children come and go without fading.
+struct Instant;
+impl rndr_core::Component for Instant {}
+
+/// Whether `entity` is somewhere inside an [`Instant`] stack.
+fn is_instant(world: &World, entity: Entity) -> bool {
+    world
+        .get::<rndr_core::Parent>(entity)
+        .is_some_and(|p| rndr_core::ancestor_with::<Instant>(world, p.entity).is_some())
+}
+
+/// Whether the label shows, and a colour for the part after the thumb, which
+/// has none of its own and is hard to see.
+fn slider_looks(world: &mut World, slider: rndr_ui::inputs::SliderHandle, label: bool) {
+    let track = slider.track(world);
+    for child in children_of(world, slider.root) {
+        if Some(child) == track {
+            continue;
+        }
+        if label {
+            world.remove::<rndr_core::Hidden>(child);
+        } else {
+            world.insert(child, rndr_core::Hidden);
+        }
+    }
+    let after = track.and_then(|track| children_of(world, track).pop());
+    if let Some(after) = after {
+        let line = UiStyle {
+            background: Some(Token::StrongStroke.into()),
+            corner: Some(Corner::Compact),
+            ..UiStyle::default()
+        };
+        world.insert(after, UiRecipe(line));
+    }
+}
+
+/// Fade `node` out. Core despawns it when the fade ends. One inside an
+/// [`Instant`] stack goes at once.
 fn retire(world: &mut World, node: Node) {
     // A palette's popup is not in the subtree that fades out.
     for_palettes(&node, &mut |entity| drop_palette(world, entity));
@@ -2779,7 +2857,9 @@ fn retire(world: &mut World, node: Node) {
         let _ = OverlayHandle { root: node.entity }.destroy(world);
         return;
     }
-    if world.is_alive(node.entity) {
+    if is_instant(world, node.entity) {
+        drop_now(world, node);
+    } else if world.is_alive(node.entity) {
         // Out of the tab order and the accessibility tree while it leaves.
         world.remove::<Focusable>(node.entity);
         if world.get::<LayoutMotion>(node.entity).is_some() {

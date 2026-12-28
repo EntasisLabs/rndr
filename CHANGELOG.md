@@ -6,6 +6,10 @@
 - Accessibility relations (controls, labelled by, described by, active descendant) name only nodes in the same published tree. One that pointed at a hidden, unmarked or folded entity named a node the platform never received.
 
 - `filter::Wipe` draws. Paint adds a mask pass to the node's group after its `Filters` and `Dissolve` while `amount` is above 0, draws nothing of the node at 1, and fades the node's glass as a dissolve does. Linear, blinds, barn, iris, clock and checker patterns are measured in points from the node's layout rect, so they stay crisp at any scale and move with the node's `Transform`, with an antialiased edge `softness` points wide. `filter::wipe_wire` encodes it as filter mode 9.
+- `HeldKeys` tells which keys are down, for what goes on while a key is held. Insert it as a resource; `App::update` keeps it. The key queue is unchanged.
+- `rndr_kit`: `Canvas` is a box the app paints and hears the pointer on. `Button` takes `icon`, and `IconButton` a `variant` and a `tooltip` of its own. `Slider` takes `on_release` and `show_label`. A `Column`, `Row` or `Scroll` that is `instant` swaps what is in it without fading. `Shell` takes `setup`, and draws when the pointer moves, so hover and tooltips show without a click.
+- A canvas inside a scroller draws only what is in view of it. Before, it went on over what is beside the scroller, as nothing but its own box clipped it.
+- Icons in a label are all one em wide. A face with a glyph of its own for an icon's scalar, such as Inter, made some of them wider, with a gap after them.
 
 ## 0.9.1
 

@@ -69,6 +69,7 @@ const STACK: Props = &[
     ("justify", Kind::Enum("Justify")),
     ("width", Kind::Size),
     ("height", Kind::Size),
+    ("instant", Kind::Plain),
     ("style", Kind::Style),
 ];
 
@@ -113,6 +114,7 @@ pub const ELEMENTS: &[Element] = &[
         name: "Button",
         first: Some("label"),
         props: &[
+            ("icon", Kind::Enum("Icon")),
             ("variant", Kind::Enum("ButtonVariant")),
             ("enabled", Kind::Plain),
             ("on_press", Kind::Action),
@@ -130,6 +132,7 @@ pub const ELEMENTS: &[Element] = &[
         props: &[
             ("value", Kind::Text),
             ("placeholder", Kind::Text),
+            ("width", Kind::Size),
             ("error", Kind::Plain),
             ("help", Kind::Text),
             ("on_change", Kind::Send),
@@ -228,9 +231,27 @@ pub const ELEMENTS: &[Element] = &[
             ("max", Kind::Number),
             ("step", Kind::Number),
             ("enabled", Kind::Plain),
+            ("show_label", Kind::Plain),
             ("error", Kind::Plain),
             ("help", Kind::Text),
             ("on_change", Kind::Send),
+            ("on_release", Kind::Action),
+        ],
+        sends: true,
+        bare: false,
+        infer: false,
+        holds: Holds::Any,
+    },
+    Element {
+        name: "Canvas",
+        first: Some("label"),
+        props: &[
+            ("draw", Kind::Plain),
+            ("effect", Kind::Plain),
+            ("animated", Kind::Plain),
+            ("width", Kind::Size),
+            ("height", Kind::Size),
+            ("on_pointer", Kind::Send),
         ],
         sends: true,
         bare: false,
@@ -1276,6 +1297,8 @@ pub const ELEMENTS: &[Element] = &[
         props: &[
             ("icon", Kind::Enum("Icon")),
             ("label", Kind::Text),
+            ("variant", Kind::Enum("ButtonVariant")),
+            ("tooltip", Kind::Text),
             ("enabled", Kind::Plain),
             ("keys", Kind::Text),
             ("on_press", Kind::Action),

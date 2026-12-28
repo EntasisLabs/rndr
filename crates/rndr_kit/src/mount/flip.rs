@@ -205,6 +205,7 @@ impl<A: Clone + 'static> Tree<A> {
             justify: rndr_core::Justify::default(),
             width: Size::Fill,
             height: Size::Hug,
+            instant: false,
             style: Style::new(),
             slots: card.slots,
         };

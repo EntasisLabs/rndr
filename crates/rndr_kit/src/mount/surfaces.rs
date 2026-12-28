@@ -523,7 +523,7 @@ impl<A: Clone + 'static> Tree<A> {
             return Err(UiError::InvalidProps);
         }
         let mut props = ButtonProps::new("", HostIntent::Command(id.0));
-        props.variant = ButtonVariant::Quiet;
+        props.variant = button.variant;
         props.enabled = button.enabled && button.on_press.is_some();
         let entity = UiIconButton::icon(world, parent, id, button.icon, label, props)?.root;
         hug(world, entity);
@@ -533,7 +533,11 @@ impl<A: Clone + 'static> Tree<A> {
                 self.want_keys(path, keys, entity, None);
             }
         }
-        self.tip(world, entity, Some(label))?;
+        self.tip(
+            world,
+            entity,
+            Some(button.tooltip.as_deref().unwrap_or(label)),
+        )?;
         Ok(entity)
     }
 }

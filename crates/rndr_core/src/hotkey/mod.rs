@@ -68,7 +68,7 @@ pub use registry::{
 
 pub(crate) use registry::disarm_guard;
 
-pub(crate) use registry::drive;
+pub(crate) use registry::{drive, source_code};
 
 /// Why a hotkey was not registered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

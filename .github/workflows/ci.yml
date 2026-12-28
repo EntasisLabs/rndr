@@ -59,6 +59,8 @@ jobs:
             libxkbcommon-dev \
             libwayland-dev \
             libxkbcommon-x11-dev \
+            libasound2-dev \
+            libudev-dev \
             libvulkan-dev \
             mesa-vulkan-drivers \
             libfontconfig1-dev \
@@ -72,6 +74,8 @@ jobs:
           # GStreamer is rndr_media's Linux backend; its tests encode Theora
           # and Vorbis clips with plugins-base and play through plugins-good.
           # fontconfig is the system-font backend parley uses on Linux.
+          # ALSA is how rndr_motion_ui plays sound on Linux, through cpal, and
+          # udev is how it finds gamepads, through gilrs.
           # The tray feature uses tray-icon's ksni backend (pure Rust D-Bus).
           # It does not link GTK or libappindicator, so no extra -dev packages.
 

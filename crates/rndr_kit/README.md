@@ -163,10 +163,10 @@ thing.
 
 | Element | First value | Props |
 | --- | --- | --- |
-| `Column`, `Row`, `Scroll` | — | `gap`, `padding`, `align`, `justify`, `width`, `height`, `style`; children |
+| `Column`, `Row`, `Scroll` | — | `gap`, `padding`, `align`, `justify`, `width`, `height`, `instant`, `style`; children |
 | `Text` | text | `role` (`Title`, `Secondary`, `Caption`, …), `style` |
-| `Button` | label | `enabled`, `on_press`, `tooltip`, `keys`, `variant` |
-| `TextField` | label | `value`, `placeholder`, `error`, `help`, `on_change`, `on_submit` |
+| `Button` | label | `icon`, `enabled`, `on_press`, `tooltip`, `keys`, `variant` |
+| `TextField` | label | `value`, `placeholder`, `width`, `error`, `help`, `on_change`, `on_submit` |
 | `SearchField` | label | `value`, `placeholder`, `enabled`, `on_change`, `on_submit` |
 | `FindBar` | label | `query`, `placeholder`, `matches`, `current`, `on_change`, `on_next`, `on_previous`, `on_close` |
 | `MultiSelect` | label | `options`, `selected`, `enabled`, `error`, `help`, `on_change` |
@@ -191,10 +191,12 @@ thing.
 | `BoolProperty` | label | `checked`, … |
 | `ChoiceProperty` | label | `options`, `selected`, … |
 | `Table` / `TableColumn` | — / label | `label`, `empty`, `height`, `selected`, `sort`, `on_select`, `on_activate`, `on_sort`; `TableColumn`s, then `rows: for .. { Row { key: .., column: .. } }` / `width`, `align`, `sortable` |
-| `Form` | — | `submit`, `on_submit`, and what a `Column` takes; children |
-| `DropZone` | — | `accepts`, `on_drop`, `on_hover`, and what a `Column` takes; children |
+| `Form` | — | `submit`, `on_submit`, and what a `Column` takes, but not `instant`; children |
+| `DropZone` | — | `accepts`, `on_drop`, `on_hover`, and what a `Column` takes, but not `instant`; children |
 | `Checkbox`, `Switch` | label | `checked`, `enabled`, `error`, `help`, `on_change` |
-| `Slider`, `NumberField` | label | `value`, `min`, `max`, `step`, `enabled`, `error`, `help`, `on_change` |
+| `Slider` | label | `value`, `min`, `max`, `step`, `enabled`, `show_label`, `error`, `help`, `on_change`, `on_release` |
+| `NumberField` | label | `value`, `min`, `max`, `step`, `enabled`, `error`, `help`, `on_change` |
+| `Canvas` | label | `draw`, `effect`, `animated`, `width`, `height`, `on_pointer` |
 | `Range` | label | `low`, `high`, `min`, `max`, `step`, `enabled`, `on_change` |
 | `MonthPicker` | label | `value`, `enabled`, `width`, `on_change` |
 | `Select`, `Radio`, `Segmented` | label | `options`, `selected`, `enabled`, `error`, `help`, `on_change` |
@@ -227,7 +229,7 @@ thing.
 | `Callout` | — | `tone` (`Info`, `Success`, `Warning`, `Danger`), `title`, `text`, `on_dismiss`, `gap`; children |
 | `Sheet` | — | `title`, `open`, `on_close`, `edge` (`Bottom`, `Left`, `Right`), `size`, `gap`; children |
 | `Toolbar` | — | `label`; holds `IconButton`s |
-| `IconButton` | icon | `label`, `enabled`, `keys`, `on_press` |
+| `IconButton` | icon | `label`, `variant`, `enabled`, `tooltip`, `keys`, `on_press` |
 | `Toast` | message | `undo`, `seconds`, `on_undo`, `on_close` |
 | `Palette` | — | `keys`, `placeholder`, `menus`; holds what a `Menu` does, and lists the `MenuBar`'s items |
 | `MenuBar` | — | holds `Menu`s: the native bar on macOS and Windows, a row of menus on Linux |
@@ -1585,7 +1587,7 @@ fn dashboard(filters: bool, warn: bool) -> View<Act> {
   ..)`. Its `label` is required: assistive tech reads it and its tooltip
   shows it. Outside a toolbar it is as wide as its icon. `rndr_ui` has no
   toggled state for it yet, so a button that switches something shows that
-  elsewhere, such as in a `Badge`.
+  with its `variant`, or elsewhere, such as in a `Badge`.
 
 ## Testing
 
@@ -1659,12 +1661,14 @@ The same commands drive any `Shell` app with `--script FILE`:
 | `rightclick PATH` | Right-clicks, opening the context menu around `PATH` |
 | `point PATH` / `point away` | Rests the pointer on `PATH` without pressing, as for a hover card / takes it off the screen |
 | `drag PATH before\|after\|into PATH` | Drags a list row or tree node onto another, as for `on_move` |
+| `drag PATH X,Y ..` | Drags on a `Canvas` or `Slider`, in points from its top left |
 | `drag PATH left\|right\|above\|below PATH` | Drags a workspace document by its tab onto that edge of another's pane, splitting it |
 | `hover PATH FILE ..` / `hover off` | Drags files from the desktop over `PATH` / away again |
 | `drop PATH FILE ..` | Drags files from the desktop onto `PATH` and lets go |
 | `type PATH TEXT` | Focuses a field and types |
 | `key COMBO` | `enter`, `escape`, `tab`, `shift+tab`, `mod+s`, `shift+f10`, … |
 | `set PATH NUMBER` / `choose PATH LABEL` | Moves a slider or a split's sash / picks an option, tab or sidebar row |
+| `hold COMBO` / `release COMBO` | Keeps a key down, as in a game / lets it go |
 | `wait MS` / `settle` | Lets time pass / runs until every effect has come back |
 | `file PATH` / `file cancel` | Answers the open or save dialog the screen asked for |
 | `clipboard TEXT` | Puts text on the clipboard |

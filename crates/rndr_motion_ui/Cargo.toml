@@ -1,0 +1,61 @@
+[package]
+name = "rndr_motion_ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "An editor for rndr_motion scenes: gizmos, inspector and timeline"
+# Not in the release set yet.
+publish = false
+
+[features]
+default = ["editor"]
+# Everything but the `Player`. Without it the crate builds for a browser too.
+editor = ["dep:rndr_app", "rndr_render/capture", "rndr_render/dialog"]
+
+[[bin]]
+name = "rndr_motion_ui"
+required-features = ["editor"]
+
+[[test]]
+name = "editor"
+required-features = ["editor"]
+
+[[test]]
+name = "face"
+required-features = ["editor"]
+
+[[test]]
+name = "level"
+required-features = ["editor"]
+
+[[test]]
+name = "play"
+required-features = ["editor"]
+
+[[test]]
+name = "shapes"
+required-features = ["editor"]
+
+[[test]]
+name = "studio"
+required-features = ["editor"]
+
+[dependencies]
+# Plays sound with CoreAudio, WASAPI or ALSA. On Linux, building it needs the
+# headers of ALSA: `libasound2-dev`, or `alsa-lib-devel`.
+cpal = { version = "0.18", features = ["wasm-bindgen"] }
+# Reads gamepads, in a browser too. On Linux, building it needs the headers of
+# udev: `libudev-dev`, or `systemd-devel`.
+gilrs = "0.11"
+rndr_app = { workspace = true, optional = true }
+rndr_core = { workspace = true }
+rndr_kit = { path = "../rndr_kit" }
+rndr_motion = { path = "../rndr_motion" }
+rndr_paint = { workspace = true }
+rndr_render = { path = "../rndr_render", version = "0.9.1", default-features = false }
+rndr_ui = { workspace = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+web-time = { workspace = true }

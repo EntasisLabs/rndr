@@ -307,14 +307,22 @@ fn every_prop() -> View<Act> {
             justify: Center,
             width: Hug,
             height: 20,
+            instant: true,
             style: Style { fill: Panel },
         },
         text: Text("t", role = Code, style = Style { size: 9 }),
-        button: Button("b", variant = Primary, enabled = false, on_press = Go),
+        button: Button(
+            "b",
+            icon = Plus,
+            variant = Primary,
+            enabled = false,
+            on_press = Go,
+        ),
         field: TextField(
             "f",
             value = "v",
             placeholder = "p",
+            width = 90,
             on_change = Say,
             on_submit = |first| Name { first },
         ),
@@ -364,7 +372,18 @@ fn every_prop() -> View<Act> {
             max = 10,
             step = 0.5,
             enabled = true,
+            show_label = false,
             on_change = Level,
+            on_release = Go,
+        ),
+        canvas: Canvas(
+            "d",
+            draw = |_, _, _| {},
+            effect = 3,
+            animated = true,
+            width = 40,
+            height = Hug,
+            on_pointer = |event| Flag(event.kind == rndr_kit::PointerKind::Press),
         ),
         input_range: Range(
             "Price",
@@ -515,6 +534,8 @@ fn every_prop() -> View<Act> {
             add: IconButton(
                 Plus,
                 label = "Add",
+                variant = Primary,
+                tooltip = "Add one",
                 enabled = false,
                 keys = "Mod+Shift+A",
                 on_press = Pick(6),
@@ -854,17 +875,18 @@ fn every_prop_reaches_its_element() {
         "\
 Column gap=1 padding=2.5 align=Stretch justify=SpaceBetween width=Px(320.0) height=Fill \
 fill=Raised color=Text size=13 radius=6 inset=4 opacity=0.5
-  row: Row gap=1 padding=2 align=End justify=Center width=Hug height=Px(20.0) fill=Panel
+  row: Row gap=1 padding=2 align=End justify=Center width=Hug height=Px(20.0) [instant] fill=Panel
   text: Text \"t\" role=Code size=9
-  button: Button \"b\" variant=Primary [disabled] [on_press]
-  field: TextField \"f\" value=\"v\" placeholder=\"p\" [on_change] [on_submit]
+  button: Button \"b\" icon=Plus variant=Primary [disabled] [on_press]
+  field: TextField \"f\" value=\"v\" placeholder=\"p\" width=Px(90.0) [on_change] [on_submit]
   search_field: SearchField \"sf\" value=\"v\" placeholder=\"p\" [disabled] [on_change] [on_submit]
   search_find: FindBar \"fb\" query=\"q\" placeholder=\"p\" matches=3 current=1 [on_change] [on_next] [on_previous] [on_close]
   search_multi: MultiSelect \"ms\" options=[\"one\", \"two\"] selected=[\"two\"] [disabled] [on_change] error=\"e\"
   check: Checkbox \"c\" [checked] [disabled] [on_change]
   list: Scroll gap=3 padding=1 align=Center justify=End width=Px(200.0) height=Px(90.0) fill=Panel
   switch: Switch \"s\" [checked] [on_change]
-  slider: Slider \"l\" value=7 range=0..=10 step=0.5 [on_change]
+  slider: Slider \"l\" value=7 range=0..=10 step=0.5 [label_hidden] [on_change] [on_release]
+  canvas: Canvas \"d\" effect=3 width=Px(40.0) height=Hug [animated] [draw] [on_pointer]
   input_range: Range \"Price\" low=20 high=80 range=10..=90 step=5 [disabled] [on_change]
   input_month: MonthPicker \"Month\" value=2026-03 width=Px(240.0) [on_change]
   select: Select \"p\" options=[\"one\", \"two\"] selected=\"two\" [on_change]
@@ -902,7 +924,7 @@ fill=Raised color=Text size=13 radius=6 inset=4 opacity=0.5
   surface_sheet: Sheet \"More\" [open] edge=Left size=200 gap=6 [on_close]
     x: Text \"x\"
   surface_bar: Toolbar \"Tools\"
-    add: IconButton Plus \"Add\" keys=\"Mod+Shift+A\" [disabled] [on_press]
+    add: IconButton Plus \"Add\" variant=Primary tooltip=\"Add one\" keys=\"Mod+Shift+A\" [disabled] [on_press]
   count: NumberField \"c\" value=2 range=1..=9 step=2 [on_change]
   more: Menu \"More\" tooltip=\"Other things\"
     head: Text \"Group\"

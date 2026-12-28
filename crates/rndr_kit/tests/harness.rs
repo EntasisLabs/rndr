@@ -3098,3 +3098,181 @@ fn a_tree_remembers_its_branches_and_follows_the_app() {
         .unwrap();
     assert_eq!(ui.screen().shown, 4);
 }
+
+#[derive(Default)]
+struct Sketch {
+    wide: bool,
+    events: Vec<(rndr_kit::PointerKind, [f32; 2])>,
+}
+
+#[derive(Clone)]
+enum SketchAct {
+    Pointer(rndr_kit::PointerEvent),
+    Hide,
+}
+
+impl UiConsumer for Sketch {
+    type Action = SketchAct;
+
+    #[view]
+    fn view(&self) -> View<SketchAct> {
+        let count = self.events.len();
+        Column {
+            padding: 10,
+            hide: Button("Hide", on_press = Hide),
+            pad: if !self.wide {
+                Canvas(
+                    "Pad",
+                    height = 80,
+                    draw = move |_, canvas, size| {
+                        let side = [size[0].min(count as f32), 1.0];
+                        canvas.fill(
+                            rndr_paint::Path::polygon(&[[0.0; 2], [side[0], 0.0], side]),
+                            rndr_core::Color::WHITE,
+                            rndr_paint::FillRule::NonZero,
+                        );
+                    },
+                    on_pointer = Pointer,
+                )
+            },
+        }
+    }
+
+    fn handle(&mut self, action: SketchAct, _: &mut Cx<Self>) {
+        match action {
+            SketchAct::Pointer(event) => self.events.push((event.kind, event.at)),
+            SketchAct::Hide => self.wide = true,
+        }
+    }
+}
+
+#[test]
+fn a_canvas_reports_a_drag_in_its_own_points_and_draws() {
+    use rndr_kit::PointerKind::{Drag, Press, Release};
+    let mut ui = Harness::build(Sketch::default(), (320.0, 240.0), |_| {});
+    ui.run("drag pad 5,6 40,20 400,300").unwrap();
+    assert_eq!(
+        ui.screen().events,
+        [
+            (Press, [5.0, 6.0]),
+            (Drag, [40.0, 20.0]),
+            (Drag, [400.0, 300.0]),
+            (Release, [400.0, 300.0]),
+        ],
+        "a drag keeps reporting after it leaves"
+    );
+    ui.drag_on("pad", &[[5.0, 6.0]]).unwrap();
+    let input = ui.app().world_mut().resource_mut::<rndr_core::Input>();
+    input.unwrap().scroll = [0.0, -32.0];
+    ui.frame();
+    assert_eq!(
+        ui.screen().events.last(),
+        Some(&(rndr_kit::PointerKind::Scroll([0.0, -32.0]), [5.0, 6.0]))
+    );
+    let fills = |ui: &mut Harness<Sketch>| {
+        let frame = rndr_paint::frame(ui.app());
+        let fill = |d: &&rndr_paint::Placed| matches!(d.op, rndr_paint::Op::Path(_));
+        frame.draws.iter().filter(fill).count()
+    };
+    assert_eq!(fills(&mut ui), 1);
+    ui.run("press hide\nwait 1000\ngone pad").unwrap();
+    assert_eq!(fills(&mut ui), 0);
+    let error = ui.run("drag hide 1,1").unwrap_err().message;
+    assert_eq!(error, "`hide` is not a canvas or slider");
+}
+
+struct Panel {
+    first: bool,
+}
+
+#[derive(Clone)]
+struct Swap;
+
+impl UiConsumer for Panel {
+    type Action = Swap;
+
+    #[view]
+    fn view(&self) -> View<Swap> {
+        Column {
+            swap: Button("Swap", on_press = Swap),
+            panel: Column {
+                instant: true,
+                one: if self.first {
+                    Column { text: Text("One") }
+                },
+                two: if !self.first {
+                    Column { text: Text("Two") }
+                },
+            },
+        }
+    }
+
+    fn handle(&mut self, _: Swap, _: &mut Cx<Self>) {
+        self.first = !self.first;
+    }
+}
+
+#[test]
+fn an_instant_panel_swaps_without_holding_the_old_place() {
+    let mut ui = Harness::build(Panel { first: true }, (320.0, 240.0), |_| {});
+    let place = |ui: &mut Harness<Panel>, name: &str| {
+        let tree = ui.tree();
+        let line = tree.lines().find(|l| l.contains(name)).unwrap().to_owned();
+        line.split_once('@').unwrap().1.to_owned()
+    };
+    let one = place(&mut ui, "\"One\"");
+    ui.press("swap").unwrap();
+    assert_eq!(place(&mut ui, "\"Two\""), one);
+}
+
+#[derive(Default)]
+struct Pads(Vec<(u32, rndr_kit::PointerKind)>);
+
+impl UiConsumer for Pads {
+    type Action = (u32, rndr_kit::PointerKind);
+
+    #[view]
+    fn view(&self) -> View<(u32, rndr_kit::PointerKind)> {
+        List {
+            label: "Pads",
+            height: 200,
+            pad: for row in 0..3_u32 {
+                Row {
+                    key: row,
+                    draw: Canvas(
+                        "Pad",
+                        height = 30,
+                        draw = move |_, canvas, _| {
+                            let side = 10.0 * (row + 1) as f32;
+                            canvas.fill(
+                                rndr_paint::Path::polygon(&[[0.0; 2], [side, 0.0], [side; 2]]),
+                                rndr_core::Color::WHITE,
+                                rndr_paint::FillRule::NonZero,
+                            );
+                        },
+                        on_pointer = move |event| (row, event.kind),
+                    ),
+                }
+            },
+        }
+    }
+
+    fn handle(&mut self, said: Self::Action, _: &mut Cx<Self>) {
+        self.0.push(said);
+    }
+}
+
+#[test]
+fn each_canvas_in_a_list_draws_its_own_and_reports_the_pointer() {
+    use rndr_kit::PointerKind::{Press, Release};
+    let mut ui = Harness::build(Pads::default(), (320.0, 240.0), |_| {});
+    ui.run("drag pad/1/draw 5,6").unwrap();
+    assert_eq!(ui.screen().0, [(1, Press), (1, Release)]);
+    let frame = rndr_paint::frame(ui.app());
+    let shapes = frame.draws.iter().filter_map(|d| match &d.op {
+        rndr_paint::Op::Path(path) => Some(format!("{path:?}")),
+        _ => None,
+    });
+    let shapes: std::collections::HashSet<_> = shapes.collect();
+    assert_eq!(shapes.len(), 3, "{shapes:?}");
+}

@@ -114,6 +114,7 @@ mod overlay_keys;
 mod pen;
 mod platform;
 mod scene;
+mod scene_painter;
 mod shell;
 mod startup;
 mod surface;
@@ -191,6 +192,7 @@ pub use notify::{
 pub use optical_material::{
     OpticalMaterialEffect, OpticalResourceStats, OpticalScene, SharedOpticalScene,
 };
+pub use scene_painter::ScenePainter;
 pub use shader_effect::{InputType, Inputs, ShaderEffect, Value, Values};
 pub use startup::{device_init_plan, DeviceInit, StartupTrace};
 

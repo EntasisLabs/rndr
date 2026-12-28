@@ -2,6 +2,7 @@
 //! hold other views, and a row of commands drawn as icons.
 
 use rndr_core::{Icon, Items, Justify, Size};
+use rndr_ui::controls::ButtonVariant;
 use rndr_ui::sheet::SheetEdge;
 use rndr_ui::Feedback;
 
@@ -17,6 +18,7 @@ fn body<Action>(gap: f32) -> Stack<Action> {
         justify: Justify::default(),
         width: Size::Fill,
         height: Size::Hug,
+        instant: false,
         style: crate::style::Style::new(),
         slots: Vec::new(),
     }
@@ -331,7 +333,9 @@ children!(Toolbar, "toolbar");
 pub struct IconButton<Action> {
     pub(crate) icon: Icon,
     pub(crate) label: String,
+    pub(crate) variant: ButtonVariant,
     pub(crate) enabled: bool,
+    pub(crate) tooltip: Option<String>,
     pub(crate) keys: Option<String>,
     pub(crate) on_press: Option<Action>,
 }
@@ -341,7 +345,9 @@ impl<Action> IconButton<Action> {
         Self {
             icon,
             label: String::new(),
+            variant: ButtonVariant::Quiet,
             enabled: true,
+            tooltip: None,
             keys: None,
             on_press: None,
         }
@@ -349,6 +355,18 @@ impl<Action> IconButton<Action> {
     /// What it does, for assistive tech and its tooltip.
     pub fn label(mut self, label: impl IntoText) -> Self {
         self.label = label.into_text();
+        self
+    }
+    /// Visual emphasis. It starts quiet; another one can show that what it
+    /// switches is on.
+    pub fn variant(mut self, variant: ButtonVariant) -> Self {
+        self.variant = variant;
+        self
+    }
+    /// Shown in place of the label while the pointer rests on it, such as to
+    /// add the key that does the same.
+    pub fn tooltip(mut self, text: impl IntoText) -> Self {
+        self.tooltip = Some(text.into_text()).filter(|t| !t.trim().is_empty());
         self
     }
     /// Whether it can be pressed. A button with no `on_press` can't be.

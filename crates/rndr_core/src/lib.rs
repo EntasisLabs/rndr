@@ -113,6 +113,7 @@ mod font;
 mod frame_surface;
 mod fs;
 mod grid;
+mod held;
 mod hierarchy;
 pub mod hotkey;
 mod icon;
@@ -262,6 +263,7 @@ pub use fs::{
     DirtyMark, Files, Fs, FsPath,
 };
 pub use grid::{Grid, GridSpan, Track};
+pub use held::HeldKeys;
 pub use hierarchy::{children_of, despawn, roots, set_parent, Children, Parent};
 pub use hotkey::{
     note_unregistered, GlobalHotkey, HotkeyBinding, HotkeyError, HotkeyHandle, HotkeyId,

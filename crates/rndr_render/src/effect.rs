@@ -148,6 +148,9 @@ pub struct EffectContext<'a> {
     pub(crate) target: &'a wgpu::TextureView,
     pub(crate) resolve: Option<&'a wgpu::TextureView>,
     pub(crate) backdrop: Option<&'a wgpu::TextureView>,
+    pub(crate) coverage: &'a wgpu::TextureView,
+    pub(crate) color_atlas: &'a wgpu::TextureView,
+    pub(crate) images: &'a HashMap<u64, crate::scene::GpuImage>,
 }
 
 impl<'a> EffectContext<'a> {

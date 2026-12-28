@@ -130,6 +130,15 @@ where
     pub fn frame(&mut self) {
         self.clock.advance(FRAME);
         self.app.update();
+        // What happened in a frame is over after it, as in a window: a key
+        // nothing takes is dropped rather than seen again by the next one.
+        if let Some(input) = self.app.world_mut().resource_mut::<Input>() {
+            input.pointer.pressed = false;
+            input.pointer.released = false;
+            input.pointer.press_at = None;
+            input.scroll = [0.0; 2];
+            input.keys.clear();
+        }
     }
 
     /// Let `ms` milliseconds pass, a frame at a time.
@@ -247,6 +256,10 @@ where
         request_focus(self.app.world_mut(), target);
         match try_activate(self.app.world_mut(), target) {
             ActivationResult::Accepted => {
+                // The button of the pointer comes up, as at the end of any click.
+                if let Some(input) = self.app.world_mut().resource_mut::<Input>() {
+                    input.pointer.released = true;
+                }
                 self.frame();
                 // A workspace says what its tabs did a frame later.
                 if surface::doc_view::<C>(self.app.world(), target).is_some() {
@@ -445,6 +458,34 @@ where
         } else {
             Err(format!("`{onto}` refused `{from}` there"))
         }
+    }
+
+    /// Drag the left button through `points` on the canvas or slider at
+    /// `path`, in points from its top left. One point is a click.
+    pub fn drag_on(&mut self, path: &str, points: &[[f32; 2]]) -> Result<(), String> {
+        let target = self.find(path)?;
+        if !self.app.world().has::<rndr_core::OwnsDrag>(target) {
+            return Err(format!("`{path}` is not a canvas or slider"));
+        }
+        let rect = self.app.world().get::<Rect>(target).copied();
+        let (Some(rect), Some(last)) = (rect, points.last()) else {
+            return Err("write `drag PATH X,Y X,Y`".into());
+        };
+        let mut step = |at: &[f32; 2], pressed: bool, down: bool, released: bool| {
+            if let Some(input) = self.app.world_mut().resource_mut::<Input>() {
+                let pointer = &mut input.pointer;
+                pointer.position = [rect.x + at[0], rect.y + at[1]];
+                pointer.button = rndr_core::PointerButton::Left;
+                pointer.press_at = pressed.then_some(pointer.position);
+                (pointer.pressed, pointer.down, pointer.released) = (pressed, down, released);
+            }
+            self.frame();
+        };
+        for (index, at) in points.iter().enumerate() {
+            step(at, index == 0, true, false);
+        }
+        step(last, false, false, true);
+        Ok(())
     }
 
     /// Drag the workspace document at `from` by its tab onto the `side`
@@ -873,16 +914,25 @@ where
         Ok(())
     }
 
-    /// Keys last one frame, as they do in a window: a key nothing takes is
-    /// dropped rather than seen again by the next frame.
+    /// Press a key and keep it down, as in a game, until [`Self::release`].
+    pub fn hold(&mut self, combo: &str) -> Result<(), String> {
+        let platform = rndr_core::platform_of(self.app.world());
+        self.keys(vec![parse_key(combo, platform)?]);
+        Ok(())
+    }
+
+    /// Let go of a key that [`Self::hold`] pressed.
+    pub fn release(&mut self, combo: &str) -> Result<(), String> {
+        let platform = rndr_core::platform_of(self.app.world());
+        self.keys(vec![parse_key(combo, platform)?.released()]);
+        Ok(())
+    }
+
     fn keys(&mut self, keys: Vec<KeyEvent>) {
         if let Some(input) = self.app.world_mut().resource_mut::<Input>() {
             input.keys = keys;
         }
         self.frame();
-        if let Some(input) = self.app.world_mut().resource_mut::<Input>() {
-            input.keys.clear();
-        }
     }
 
     /// The view as an outline, with each node's place on screen, then
@@ -922,10 +972,12 @@ where
     /// | `hover PATH FILE ..` / `hover off` | Drags files from the desktop over `PATH` / away |
     /// | `drop PATH FILE ..` | Drags files from the desktop onto `PATH` and lets go |
     /// | `drag PATH before\|after\|into PATH` | Drags a list row or tree node onto another with the pointer |
+    /// | `drag PATH X,Y ..` | Drags on a canvas or slider, in points from its top left |
     /// | `set PATH NUMBER` | Moves a slider, as a screen reader would |
     /// | `choose PATH LABEL` | Opens a select and picks the option with that label |
     /// | `type PATH TEXT` | Focuses a field and types the rest of the line |
     /// | `key COMBO` | `enter`, `escape`, `tab`, `shift+tab`, `left`, `mod+s`, `shift+f10`, … |
+    /// | `hold COMBO` / `release COMBO` | Keeps a key down, as in a game / lets it go |
     /// | `wait MS` | Lets time pass, such as for a fade |
     /// | `settle` | Runs until what `handle` asked for has come back |
     /// | `file PATH` / `file cancel` | Answers the open or save dialog the screen asked for |
@@ -975,6 +1027,8 @@ where
                     None => Err("write `type PATH TEXT`".into()),
                 },
                 "key" => self.key(rest),
+                "hold" => self.hold(rest),
+                "release" => self.release(rest),
                 "rightclick" => self.find(rest).map(|target| self.right_click(target)),
                 "point" if rest == "away" => {
                     self.point_away();
@@ -1011,11 +1065,14 @@ where
                         Some(&"below") => Some(Side::Below),
                         _ => None,
                     };
+                    let points = words.iter().skip(1).map(|w| parse_point(w));
+                    let points = points.collect::<Option<Vec<_>>>().unwrap_or_default();
                     match (words.as_slice(), place, side) {
+                        ([on, ..], None, None) if !points.is_empty() => self.drag_on(on, &points),
                         ([from, _, onto], Some(place), _) => self.drag(from, place, onto),
                         ([from, _, onto], _, Some(side)) => self.split(from, side, onto),
                         _ => Err(
-                            "write `drag PATH before|after|into|left|right|above|below PATH`"
+                            "write `drag PATH before|after|into|left|right|above|below PATH`, or points on a canvas or slider, such as `drag chart 10,20 60,20`"
                                 .into(),
                         ),
                     }
@@ -1048,7 +1105,7 @@ where
                 },
                 "snap" => snap(self, rest),
                 other => Err(format!(
-                    "no command `{other}`; use press, rightclick, point, set, choose, type, key, wait, settle, clipboard, tree, expect, gone or snap"
+                    "no command `{other}`; use press, rightclick, point, drag, set, choose, type, key, hold, release, wait, settle, clipboard, tree, expect, gone or snap"
                 )),
             };
             done.map_err(|message| ScriptError {
@@ -1161,6 +1218,11 @@ fn unquote(text: &str) -> &str {
     text.strip_prefix('"')
         .and_then(|t| t.strip_suffix('"'))
         .unwrap_or(text)
+}
+
+fn parse_point(text: &str) -> Option<[f32; 2]> {
+    let (x, y) = text.split_once(',')?;
+    Some([x.parse().ok()?, y.parse().ok()?])
 }
 
 /// `mod` is Cmd on macOS and Ctrl elsewhere, as in a shortcut.

@@ -1,0 +1,102 @@
+//! 3D scenes whose surfaces are live 2D canvases.
+//!
+//! [`Scene3d`] is plain data: a camera, a light, and solid shapes: cubes, spheres,
+//! cylinders and planes. Any face of one can carry a [`FaceCanvas`], which is an ordinary recorded
+//! [`rndr_paint::Canvas`]. [`Scene3d::pick`] goes the other way, from a point
+//! in the viewport to a point on that canvas, so a face can be drawn on.
+//!
+//! A shape can also be made: a [`Form`] is a flat [`Sketch`] pulled thick or spun round,
+//! with holes and with round corners and edges.
+//!
+//! A [`Project`] is what an editor works on: a [`Document`] of named objects
+//! whose position, rotation and scale can have keyframes, with undo. An object
+//! can be attached to another, so that it moves and turns with it, and has a
+//! joint that it turns about. Enough of them make a figure, and
+//! [`Edit::Reach`] poses it by pulling on a part. A foot can be planted, and
+//! then its leg bends to reach it on every frame.
+//!
+//! A [`Model`] is read from a glTF or FBX file. [`Project::add_model`] makes each of its
+//! bones an object, so it is posed and animated as a figure is, and its skin
+//! bends with them. [`Edit::Perform`] makes keys of an animation that is in the
+//! file, or in another one read as [`Motions`].
+//! Each is a [`Block`] on the timeline, and where two overlap, one turns into the
+//! other.
+//!
+//! A [`Sound`] is read from a WAV, MP3 or M4A file. A document can have one, as a
+//! [`SoundTrack`]. Playing it is up to the application.
+//!
+//! [`Play`] walks around in a document as one of its characters. What each object
+//! is in it, its [`Role`], makes that a game to win or lose.
+//!
+//! A document can have a [`Sky`], and each object a [`Look`]: how much it glows,
+//! shines and lets through. In a game coins and goals glow without one, and what
+//! happens throws up [`Spark`]s.
+//!
+//! [`Document::scene`] gives the scene at any frame. [`Gizmo`] is the maths of
+//! moving, turning and scaling with a pointer. None of it needs a GPU.
+//!
+//! With the `viewport` feature, [`Viewport`] draws a scene at an
+//! [`EffectSlot`](rndr_core::EffectSlot), in a window or a headless export.
+//!
+//! ```
+//! use rndr_motion::{Cube, Face, Scene3d};
+//!
+//! let mut scene = Scene3d::default();
+//! scene.cubes.push(Cube::default());
+//! scene.camera.yaw = 0.0;
+//! scene.camera.pitch = 0.0;
+//! let hit = scene.pick([0.5, 0.5], 1.0).unwrap();
+//! assert_eq!(hit.face, Face::Front);
+//! assert!((hit.uv[0] - 0.5).abs() < 1e-5);
+//! ```
+#![deny(missing_docs)]
+
+#[cfg(feature = "viewport")]
+mod bloom;
+mod body;
+mod borrow;
+mod clip;
+mod document;
+mod fbx;
+mod form;
+mod gizmo;
+mod history;
+mod model;
+mod morph;
+#[cfg(test)]
+#[path = "../tests/person/mod.rs"]
+mod person;
+mod quantized;
+mod reach;
+mod scene;
+#[cfg(feature = "viewport")]
+mod shadow;
+mod sides;
+#[cfg(feature = "viewport")]
+mod skin;
+#[cfg(feature = "viewport")]
+mod sky;
+mod sound;
+mod track;
+#[cfg(feature = "viewport")]
+mod viewport;
+
+pub use borrow::Motions;
+pub use clip::Clip;
+pub use document::{
+    Attack, Block, BlockId, Camera, CameraPart, Controls, Copied, Document, Drawing, Edit,
+    EditError, Happening, Ink, Kept, Look, Moment, Object, ObjectId, Phase, Placed, Play,
+    PlayEvent, Property, Question, Role, Rub, Score, Shift, Sky, SkyKind, Strength, DRAWING_SIZE,
+};
+pub use form::{Corner, Form, Make, Sketch, SketchError};
+pub use gizmo::{Gizmo, Grab, Tool, View};
+pub use glam;
+pub use history::Project;
+pub use model::Model;
+pub use scene::{
+    Cube, Face, FaceCanvas, Floor, Hit, Light, OrbitCamera, Scene3d, Shape, Skin, Spark, Speck,
+};
+pub use sound::{Cue, Sound, SoundTrack};
+pub use track::{Ease, Key, Track, TrackEdit};
+#[cfg(feature = "viewport")]
+pub use viewport::{SharedScene, Viewport};

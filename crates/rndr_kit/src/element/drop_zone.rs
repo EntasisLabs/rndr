@@ -64,6 +64,7 @@ impl<Action> DropZone<Action> {
                 justify: Justify::default(),
                 width: Size::Fill,
                 height: Size::Hug,
+                instant: false,
                 style: Style::new(),
                 slots: Vec::new(),
             },

@@ -6,7 +6,7 @@
 use std::borrow::Cow;
 use std::rc::Rc;
 
-use rndr_core::{Items, Justify, Size};
+use rndr_core::{Icon, Items, Justify, Size};
 use rndr_ui::controls::ButtonVariant;
 use rndr_ui::Typography;
 
@@ -15,6 +15,7 @@ use crate::tree::{Content, FromKey, IntoKey, IntoView, Key, Rows, Slot, View};
 
 mod accordion;
 pub(crate) mod calendar;
+mod canvas;
 mod code;
 mod combo;
 mod composer;
@@ -38,6 +39,8 @@ mod zoom;
 
 pub use accordion::{Accordion, AccordionSection};
 pub use calendar::{CalendarEvent, CalendarSlot, CalendarSpan, EventMove, HourGrid, MonthView};
+pub(crate) use canvas::Draw;
+pub use canvas::{Canvas, PointerEvent, PointerKind};
 pub use code::{CodeEditor, Diff};
 pub(crate) use combo::Combo;
 pub use combo::ComboBox;
@@ -82,6 +85,7 @@ pub(crate) enum Element<Action> {
     Switch(Switch<Action>),
     Slider(Slider<Action>),
     Range(Range<Action>),
+    Canvas(Canvas<Action>),
     MonthPicker(MonthPicker<Action>),
     Select(Choice<Action>),
     ComboBox(Combo<Action>),
@@ -229,6 +233,7 @@ pub(crate) struct Stack<Action> {
     pub justify: Justify,
     pub width: Size,
     pub height: Size,
+    pub instant: bool,
     pub style: Style,
     pub slots: Vec<Slot<Action>>,
 }
@@ -254,6 +259,7 @@ macro_rules! containers {
                     justify: Justify::default(),
                     width: Size::Fill,
                     height: $height,
+                    instant: false,
                     style: Style::new(),
                     slots: Vec::new(),
                 })
@@ -271,6 +277,13 @@ macro_rules! containers {
             /// Where children sit across the stack.
             pub fn align(mut self, items: Items) -> Self {
                 self.0.align = items;
+                self
+            }
+            /// Show and remove what is inside at once. Otherwise it fades, and
+            /// keeps its place until it is gone. Use this for a panel that
+            /// swaps its contents.
+            pub fn instant(mut self, instant: bool) -> Self {
+                self.0.instant = instant;
                 self
             }
             /// How leftover space is shared along the stack.
@@ -368,6 +381,7 @@ impl<Action> IntoView<Action> for Text {
 #[derive(Clone)]
 pub struct Button<Action> {
     pub(crate) label: String,
+    pub(crate) icon: Option<Icon>,
     pub(crate) variant: ButtonVariant,
     pub(crate) enabled: bool,
     pub(crate) on_press: Option<Action>,
@@ -379,12 +393,19 @@ impl<Action> Button<Action> {
     pub fn new(label: impl IntoText) -> Self {
         Self {
             label: label.into_text(),
+            icon: None,
             variant: ButtonVariant::Secondary,
             enabled: true,
             on_press: None,
             tooltip: None,
             keys: None,
         }
+    }
+    /// A picture before the label. For a picture alone there is
+    /// [`IconButton`].
+    pub fn icon(mut self, icon: Icon) -> Self {
+        self.icon = Some(icon);
+        self
     }
     /// Keys that press it from anywhere in the window, such as `"Mod+S"`.
     /// `Mod` is Cmd on macOS and Ctrl elsewhere; see [`Shortcut`]. A button
@@ -394,9 +415,9 @@ impl<Action> Button<Action> {
         self
     }
     /// Shown beside it while the pointer rests on it or it has keyboard
-    /// focus, and read after its name.
+    /// focus, and read after its name. Empty text shows nothing.
     pub fn tooltip(mut self, text: impl IntoText) -> Self {
-        self.tooltip = Some(text.into_text());
+        self.tooltip = Some(text.into_text()).filter(|t| !t.trim().is_empty());
         self
     }
     /// Visual emphasis.
@@ -430,6 +451,7 @@ pub struct TextField<Action> {
     pub(crate) label: String,
     pub(crate) value: Option<String>,
     pub(crate) placeholder: String,
+    pub(crate) width: Size,
     pub(crate) on_change: Option<Send<String, Action>>,
     pub(crate) on_submit: Option<Send<String, Action>>,
     pub(crate) error: Option<String>,
@@ -442,11 +464,17 @@ impl<Action> TextField<Action> {
             label: label.into_text(),
             value: None,
             placeholder: String::new(),
+            width: Size::Fill,
             on_change: None,
             on_submit: None,
             error: None,
             help: String::new(),
         }
+    }
+    /// `Fill`, or points. A filling field stays at least 120 points wide.
+    pub fn width(mut self, width: Size) -> Self {
+        self.width = width;
+        self
     }
     /// What is wrong with the value, shown under it in the danger colour,
     /// read with it by assistive tech and marking it invalid. `None`, or
@@ -618,7 +646,9 @@ pub struct Slider<Action> {
     pub(crate) max: f64,
     pub(crate) step: f64,
     pub(crate) enabled: bool,
+    pub(crate) show_label: bool,
     pub(crate) on_change: Option<Send<f64, Action>>,
+    pub(crate) on_release: Option<Action>,
     /// Shown as a [`NumberField`].
     pub(crate) stepper: bool,
     pub(crate) note: Note,
@@ -633,7 +663,9 @@ impl<Action> Slider<Action> {
             max: 100.0,
             step: 1.0,
             enabled: true,
+            show_label: true,
             on_change: None,
+            on_release: None,
             stepper: false,
             note: Note::default(),
         }
@@ -665,9 +697,22 @@ impl<Action> Slider<Action> {
         self.enabled = enabled;
         self
     }
-    /// Sent with the value the user asked for, already clamped and snapped.
+    /// Whether the label is written over it. Without that it is still what a
+    /// screen reader calls it. Hide it when the name is beside it already.
+    pub fn show_label(mut self, show: bool) -> Self {
+        self.show_label = show;
+        self
+    }
+    /// Sent with the value the user asked for, already clamped and snapped,
+    /// again and again in a drag.
     pub fn on_change(mut self, send: impl Fn(f64) -> Action + 'static) -> Self {
         self.on_change = Some(Rc::new(send));
+        self
+    }
+    /// Sent when a drag that changed it ends, or right after a key did, such
+    /// as to make the whole drag one step to undo.
+    pub fn on_release(mut self, action: Action) -> Self {
+        self.on_release = Some(action);
         self
     }
     note_methods!();
@@ -1211,6 +1256,7 @@ impl<Action> Tab<Action> {
                 justify: Justify::default(),
                 width: Size::Fill,
                 height: Size::Hug,
+                instant: false,
                 style: crate::style::Style::new(),
                 slots: Vec::new(),
             },
@@ -1321,6 +1367,7 @@ impl<Action> Form<Action> {
                 justify: Justify::default(),
                 width: Size::Fill,
                 height: Size::Hug,
+                instant: false,
                 style: crate::style::Style::new(),
                 slots: Vec::new(),
             },
@@ -1774,6 +1821,7 @@ impl<Action> Page<Action> {
                 justify: Justify::default(),
                 width: Size::Fill,
                 height: Size::Fill,
+                instant: false,
                 style: crate::style::Style::new(),
                 slots: Vec::new(),
             },
@@ -1890,6 +1938,7 @@ impl<Action> Dialog<Action> {
                 justify: Justify::default(),
                 width: Size::Fill,
                 height: Size::Hug,
+                instant: false,
                 style: crate::style::Style::new(),
                 slots: Vec::new(),
             },

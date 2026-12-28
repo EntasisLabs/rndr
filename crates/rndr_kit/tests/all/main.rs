@@ -39,6 +39,9 @@ mod flip;
 #[path = "../harness.rs"]
 mod harness;
 
+#[path = "../icons.rs"]
+mod icons;
+
 #[path = "../inputs.rs"]
 mod inputs;
 
@@ -59,6 +62,9 @@ mod search;
 
 #[path = "../settings.rs"]
 mod settings;
+
+#[path = "../slider.rs"]
+mod slider;
 
 #[path = "../surfaces.rs"]
 mod surfaces;

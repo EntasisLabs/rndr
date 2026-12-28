@@ -104,6 +104,9 @@ impl<Action> View<Action> {
             }
             Element::Button(b) => {
                 put(out, format_args!("Button {:?}", b.label));
+                if let Some(icon) = b.icon {
+                    put(out, format_args!(" icon={icon:?}"));
+                }
                 if b.variant != ButtonVariant::Secondary {
                     put(out, format_args!(" variant={:?}", b.variant));
                 }
@@ -158,6 +161,9 @@ impl<Action> View<Action> {
                 }
                 if !f.placeholder.is_empty() {
                     put(out, format_args!(" placeholder={:?}", f.placeholder));
+                }
+                if f.width != Size::Fill {
+                    put(out, format_args!(" width={:?}", f.width));
                 }
                 flag(out, "on_change", f.on_change.is_some());
                 flag(out, "on_submit", f.on_submit.is_some());
@@ -359,6 +365,12 @@ impl<Action> View<Action> {
             }
             Element::IconButton(b) => {
                 put(out, format_args!("IconButton {:?} {:?}", b.icon, b.label));
+                if b.variant != ButtonVariant::Quiet {
+                    put(out, format_args!(" variant={:?}", b.variant));
+                }
+                if let Some(tip) = &b.tooltip {
+                    put(out, format_args!(" tooltip={tip:?}"));
+                }
                 if let Some(keys) = &b.keys {
                     put(out, format_args!(" keys={keys:?}"));
                 }
@@ -804,8 +816,24 @@ impl<Action> View<Action> {
                     );
                 }
                 flag(out, "disabled", !c.enabled);
+                flag(out, "label_hidden", !c.show_label);
                 flag(out, "on_change", c.on_change.is_some());
+                flag(out, "on_release", c.on_release.is_some());
                 note(out, c.note.error.as_deref(), &c.note.help);
+            }
+            Element::Canvas(c) => {
+                put(out, format_args!("Canvas {:?}", c.label));
+                if let Some(effect) = c.effect {
+                    put(out, format_args!(" effect={effect}"));
+                }
+                for (name, size) in [("width", c.width), ("height", c.height)] {
+                    if size != Size::Fill {
+                        put(out, format_args!(" {name}={size:?}"));
+                    }
+                }
+                flag(out, "animated", c.animated);
+                flag(out, "draw", c.draw.is_some());
+                flag(out, "on_pointer", c.on_pointer.is_some());
             }
             Element::Range(r) => {
                 put(
@@ -872,6 +900,7 @@ fn stack<Action>(out: &mut String, name: &str, s: &Stack<Action>, height: Size) 
     if s.height != height {
         put(out, format_args!(" height={:?}", s.height));
     }
+    flag(out, "instant", s.instant);
     style(out, &s.style);
 }
 

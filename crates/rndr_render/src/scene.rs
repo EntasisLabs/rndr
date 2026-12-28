@@ -338,10 +338,11 @@ struct GpuTile {
     v0: f32,
     u1: f32,
     v1: f32,
+    view: wgpu::TextureView,
     bind: wgpu::BindGroup,
 }
 
-struct GpuImage {
+pub(crate) struct GpuImage {
     tiles: Vec<GpuTile>,
     bytes: u64,
     stamp: u64,
@@ -429,6 +430,8 @@ struct EffectDraw {
 
 /// What [`SceneGpu::execute`] needs to call app effects.
 struct EffectEnv<'a> {
+    coverage: &'a wgpu::TextureView,
+    color_atlas: &'a wgpu::TextureView,
     effects: Option<&'a GpuEffects>,
     root: Option<&'a wgpu::Texture>,
     size: [u32; 2],
@@ -819,6 +822,8 @@ impl SceneGpu {
             "quads",
         );
         let env = EffectEnv {
+            coverage,
+            color_atlas,
             effects: world.and_then(|world| world.resource::<GpuEffects>()),
             root: target_texture,
             size: [width.max(1), height.max(1)],
@@ -2202,6 +2207,9 @@ impl SceneGpu {
             target: view,
             resolve,
             backdrop: backdrop.as_ref(),
+            coverage: env.coverage,
+            color_atlas: env.color_atlas,
+            images: &self.images,
         };
         match &effect.source {
             EffectSource::Material(material) => self
@@ -2864,12 +2872,12 @@ impl SceneGpu {
                 }
                 let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
                 let bind = self.sprite_bind(&view, &sampler);
-                let _ = texture;
                 tiles.push(GpuTile {
                     u0: x as f32 / width as f32,
                     v0: y as f32 / height as f32,
                     u1: (x + tw) as f32 / width as f32,
                     v1: (y + th) as f32 / height as f32,
+                    view,
                     bind,
                 });
                 x += tw;
@@ -2886,6 +2894,37 @@ impl SceneGpu {
             },
         );
         self.uploaded.push(id);
+    }
+
+    /// Draw `ids` from another renderer's uploads on the same device.
+    ///
+    /// Textures are shared. Bind groups are rebuilt, because each one names
+    /// the viewport of the renderer that draws it.
+    pub(crate) fn borrow_images(
+        &mut self,
+        from: &HashMap<u64, GpuImage>,
+        ids: impl Iterator<Item = u64>,
+    ) {
+        self.images.clear();
+        for id in ids {
+            let Some(image) = from.get(&id) else { continue };
+            let tiles = image
+                .tiles
+                .iter()
+                .map(|tile| GpuTile {
+                    bind: self.sprite_bind(&tile.view, &self.image_sampler),
+                    ..tile.clone()
+                })
+                .collect();
+            self.images.insert(
+                id,
+                GpuImage {
+                    tiles,
+                    bytes: image.bytes,
+                    stamp: self.frame,
+                },
+            );
+        }
     }
 
     fn evict_until(&mut self, budget: u64) {

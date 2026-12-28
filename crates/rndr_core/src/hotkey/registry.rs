@@ -716,7 +716,7 @@ fn trigger_code(stroke: Keystroke) -> Option<KeyCode> {
     }
 }
 
-fn source_code(event: &KeyEvent) -> Option<KeyCode> {
+pub(crate) fn source_code(event: &KeyEvent) -> Option<KeyCode> {
     if let Some(code) = event.code {
         return Some(normalize_code(code));
     }

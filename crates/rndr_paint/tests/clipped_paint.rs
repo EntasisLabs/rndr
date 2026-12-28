@@ -3,7 +3,7 @@ use rndr_core::{
     set_parent, BackdropBlur, Blur, Border, Clip, Color, Gradient, Label, Opacity, Rect, Shadow,
     Shadows, Transform, World,
 };
-use rndr_paint::{paint_subtree, Op, QuadKind};
+use rndr_paint::{paint_subtree, Canvas, CanvasPainter, CanvasRegistry, ClipShape, Op, QuadKind};
 
 fn rect(x: f32, y: f32) -> Rect {
     Rect {
@@ -137,4 +137,36 @@ fn missing_clip_retains_fallback_paint() {
     let row = world.spawn((rect(0.0, 0.0), Label::new("visible")));
     assert!(!paint_subtree(&world, row).0.is_empty());
     assert_matches_unculled(&mut world, row, row);
+}
+
+struct Nothing;
+
+impl CanvasPainter for Nothing {
+    fn paint(&self, _world: &World, _canvas: &mut Canvas) {}
+}
+
+#[test]
+fn a_canvas_stays_inside_what_scrolls_it() {
+    let mut world = World::new();
+    let mut registry = CanvasRegistry::default();
+    registry.insert(7, Nothing);
+    world.insert_resource(registry);
+    let port = world.spawn((rect(0.0, 0.0), clip()));
+    let slot = world.spawn((rect(20.0, 85.0), rndr_core::SurfaceSlot { id: 7 }));
+    set_parent(&mut world, slot, port);
+    let scissor = |world: &World| match paint_subtree(world, port).1.first().map(|op| &op.op) {
+        Some(Op::PushLayer(layer)) => match layer.clip {
+            Some(ClipShape::Scissor(rect)) => Some(rect),
+            _ => None,
+        },
+        _ => None,
+    };
+    let part = Rect {
+        h: 15.0,
+        ..rect(20.0, 85.0)
+    };
+    assert_eq!(scissor(&world), Some(part));
+    // Out of view, it draws nothing.
+    world.insert(slot, rect(20.0, 100.0));
+    assert!(paint_subtree(&world, port).1.is_empty());
 }

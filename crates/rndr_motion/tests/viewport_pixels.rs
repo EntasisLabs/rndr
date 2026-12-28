@@ -1,0 +1,1005 @@
+//! What a viewport puts on screen, read back from a headless export.
+
+use std::sync::Arc;
+
+use rndr_core::{App, Color, EffectSlot, Layout, Rect, Size, Viewport as WindowArea};
+use rndr_motion::glam::{self, EulerRot, Quat, Vec2, Vec3};
+use rndr_motion::{
+    Corner, Cube, Edit, Face, FaceCanvas, Floor, Form, Hit, Light, Look, Make, Model, OrbitCamera,
+    Project, Scene3d, Shape, SharedScene, Sketch, Sky, SkyKind, Spark, Speck, TrackEdit, Viewport,
+};
+use rndr_paint::{Canvas, FillRule, Path};
+use rndr_render::{Exporter, GpuEffects, RgbaImage};
+
+mod person;
+
+const SIZE: u32 = 128;
+const RED: Color = Color::rgb(1.0, 0.0, 0.0);
+const GREEN: Color = Color::rgb(0.0, 1.0, 0.0);
+const BLUE: Color = Color::rgb(0.0, 0.0, 1.0);
+
+/// A window showing one scene, and the exporter that draws it.
+struct Stage {
+    app: App,
+    gpu: Exporter,
+    scene: SharedScene,
+}
+
+impl Stage {
+    fn new() -> Self {
+        let scene = SharedScene::default();
+        *scene.lock().unwrap() = Scene3d {
+            // Even light, so a face shows its own colour.
+            light: Light {
+                intensity: 0.0,
+                ambient: 1.25,
+                ..Light::default()
+            },
+            ..Scene3d::default()
+        };
+        {
+            let mut scene = scene.lock().unwrap();
+            scene.camera.yaw = 0.0;
+            scene.camera.pitch = 0.0;
+        }
+        let mut app = App::new();
+        let world = app.world_mut();
+        world.insert_resource(WindowArea::new(SIZE as f32, SIZE as f32));
+        let mut effects = GpuEffects::new();
+        effects.insert(1, Viewport::new(Arc::clone(&scene)));
+        world.insert_resource(effects);
+        world.spawn((
+            Layout {
+                width: Size::Fill,
+                height: Size::Fill,
+                ..Layout::column()
+            },
+            EffectSlot::new(1),
+        ));
+        let gpu = Exporter::new().expect("a graphics adapter");
+        Self { app, gpu, scene }
+    }
+
+    fn draw(&mut self) -> RgbaImage {
+        self.app.update();
+        let frame = rndr_paint::frame(&mut self.app);
+        self.gpu
+            .render_frame(Some(self.app.world()), &frame, SIZE, SIZE, 1.0)
+            .unwrap()
+    }
+}
+
+/// Red on the left half, green on the right, with a blue band at the bottom.
+fn canvas() -> FaceCanvas {
+    let mut c = Canvas::new();
+    let mut fill = |x, y, w, h, color| {
+        let rect = Rect { x, y, w, h };
+        c.fill(Path::round_rect(rect, 0.0), color, FillRule::NonZero);
+    };
+    fill(0.0, 0.0, 50.0, 100.0, RED);
+    fill(50.0, 0.0, 50.0, 100.0, GREEN);
+    fill(0.0, 75.0, 100.0, 25.0, BLUE);
+    FaceCanvas::new(c.into_scene(), 100.0, 100.0)
+}
+
+fn solid(color: Color) -> FaceCanvas {
+    let mut c = Canvas::new();
+    let rect = Rect {
+        x: 0.0,
+        y: 0.0,
+        w: 100.0,
+        h: 100.0,
+    };
+    c.fill(Path::round_rect(rect, 0.0), color, FillRule::NonZero);
+    FaceCanvas::new(c.into_scene(), 100.0, 100.0)
+}
+
+/// Which channel a pixel is, `None` for clear or mixed.
+fn channel(image: &RgbaImage, x: u32, y: u32) -> Option<usize> {
+    let at = ((y * image.width + x) * 4) as usize;
+    let pixel = &image.rgba[at..at + 4];
+    let strong: Vec<usize> = (0..3).filter(|c| pixel[*c] > 200).collect();
+    let weak = (0..3).filter(|c| pixel[*c] < 30).count();
+    (strong.len() == 1 && weak == 2 && pixel[3] == 255).then(|| strong[0])
+}
+
+fn alpha(image: &RgbaImage, x: u32, y: u32) -> u8 {
+    image.rgba[((y * image.width + x) * 4 + 3) as usize]
+}
+
+#[test]
+fn a_canvas_covers_its_face_the_right_way_round() {
+    let mut stage = Stage::new();
+    let mut cube = Cube::default();
+    cube.canvases.insert(Face::Front, canvas());
+    stage.scene.lock().unwrap().cubes.push(cube);
+    let image = stage.draw();
+    assert_eq!(channel(&image, 52, 55), Some(0), "left is red");
+    assert_eq!(channel(&image, 76, 55), Some(1), "right is green");
+    assert_eq!(channel(&image, 52, 84), Some(2), "bottom is blue");
+    assert_eq!(alpha(&image, 3, 3), 0, "nothing beside the cube");
+}
+
+#[test]
+fn a_replaced_canvas_shows_and_a_removed_one_goes() {
+    let mut stage = Stage::new();
+    let mut cube = Cube {
+        color: BLUE,
+        ..Cube::default()
+    };
+    cube.canvases.insert(Face::Front, solid(RED));
+    stage.scene.lock().unwrap().cubes.push(cube);
+    assert_eq!(channel(&stage.draw(), 64, 64), Some(0));
+    assert_eq!(channel(&stage.draw(), 64, 64), Some(0), "kept unchanged");
+    stage.scene.lock().unwrap().cubes[0]
+        .canvases
+        .insert(Face::Front, solid(GREEN));
+    assert_eq!(channel(&stage.draw(), 64, 64), Some(1));
+    stage.scene.lock().unwrap().cubes[0].canvases.clear();
+    assert_eq!(channel(&stage.draw(), 64, 64), Some(2), "bare cube");
+}
+
+#[test]
+fn nearer_cubes_hide_farther_ones_in_any_order() {
+    let mut stage = Stage::new();
+    let near = Cube {
+        position: Vec3::Z,
+        color: RED,
+        ..Cube::default()
+    };
+    let far = Cube {
+        position: -Vec3::Z,
+        color: GREEN,
+        ..Cube::default()
+    };
+    for cubes in [vec![near.clone(), far.clone()], vec![far, near]] {
+        stage.scene.lock().unwrap().cubes = cubes;
+        assert_eq!(channel(&stage.draw(), 64, 64), Some(0));
+    }
+}
+
+fn brightness(image: &RgbaImage, x: u32, y: u32) -> u8 {
+    image.rgba[((y * image.width + x) * 4) as usize]
+}
+
+#[test]
+fn a_cube_shades_the_one_behind_it_and_nothing_else() {
+    let mut stage = Stage::new();
+    // Seen from the front, lit from the upper left.
+    stage.scene.lock().unwrap().light = Light {
+        toward: Vec3::new(-1.0, 0.0, 1.0),
+        ..Light::default()
+    };
+    let wall = Cube {
+        position: Vec3::new(0.0, 0.0, -1.0),
+        scale: Vec3::new(4.0, 4.0, 1.0),
+        ..Cube::default()
+    };
+    stage.scene.lock().unwrap().cubes.push(wall);
+    let open = stage.draw();
+    let post = Cube {
+        position: Vec3::new(-1.0, 0.0, 1.0),
+        scale: Vec3::splat(0.4),
+        ..Cube::default()
+    };
+    stage.scene.lock().unwrap().cubes.push(post);
+    let shaded = stage.draw();
+    // The wall's front is at -0.5, so the shadow lands at x = 0.5.
+    let view = rndr_motion::View {
+        camera: stage.scene.lock().unwrap().camera,
+        size: [SIZE as f32; 2],
+    };
+    let at = |x, y| {
+        let [x, y] = view.project(Vec3::new(x, y, -0.5)).unwrap();
+        (x as u32, y as u32)
+    };
+    let (x, y) = at(0.5, 0.0);
+    assert!(brightness(&shaded, x, y) + 60 < brightness(&open, x, y));
+    for (x, y) in [at(1.2, 0.0), at(0.5, 0.8), at(0.5, -0.8)] {
+        assert_eq!(brightness(&shaded, x, y), brightness(&open, x, y));
+    }
+}
+
+#[test]
+fn a_cube_shades_the_floor_but_not_its_own_lit_sides() {
+    let mut stage = Stage::new();
+    {
+        let mut scene = stage.scene.lock().unwrap();
+        // Low light, which is the hardest on a surface it skims.
+        scene.light = Light {
+            toward: Vec3::new(-1.0, 0.3, 0.05),
+            ..Light::default()
+        };
+        scene.floor = Floor::Plain;
+        scene.camera.pitch = 0.9;
+        scene.camera.target = Vec3::Y * 0.5;
+        scene.camera.distance = 6.0;
+        scene.cubes.push(Cube {
+            position: Vec3::Y * 0.5,
+            ..Cube::default()
+        });
+    }
+    // Hard, usual and very soft shadows each sample the map differently.
+    for softness in [0.0, 0.02, 0.3] {
+        stage.scene.lock().unwrap().light.softness = softness;
+        let image = stage.draw();
+        let view = rndr_motion::View {
+            camera: stage.scene.lock().unwrap().camera,
+            size: [SIZE as f32; 2],
+        };
+        let at = |p: Vec3| view.project(p).unwrap().map(|v| v as u32);
+        let [x, y] = at(Vec3::new(1.2, 0.0, 0.1));
+        let [across, down] = at(Vec3::new(-1.2, 0.0, 0.1));
+        assert!(alpha(&image, x, y) > 80, "{}", alpha(&image, x, y));
+        assert!(
+            alpha(&image, across, down) < 40,
+            "toward the light is clear"
+        );
+
+        // Speckles would make neighbours on the top differ.
+        let top = |x, z| at(Vec3::new(x, 1.0, z));
+        let ([left, back], [right, front]) = (top(-0.4, -0.4), top(0.4, 0.4));
+        for y in back..front {
+            for x in left..right {
+                let step = brightness(&image, x, y).abs_diff(brightness(&image, x + 1, y));
+                assert!(step <= 3, "{step} at {x}, {y}");
+            }
+        }
+    }
+}
+
+#[test]
+fn softness_widens_the_edge_of_a_shadow() {
+    let mut stage = Stage::new();
+    {
+        let mut scene = stage.scene.lock().unwrap();
+        scene.light.intensity = 0.8;
+        scene.light.ambient = 0.25;
+        scene.light.toward = Vec3::new(-1.0, 0.0, 1.0);
+        scene.cubes = vec![
+            Cube {
+                position: Vec3::new(0.0, 0.0, -1.0),
+                scale: Vec3::new(4.0, 4.0, 1.0),
+                ..Cube::default()
+            },
+            Cube {
+                position: Vec3::new(-1.0, 0.0, 1.0),
+                scale: Vec3::splat(0.6),
+                ..Cube::default()
+            },
+        ];
+    }
+    let mut between = |softness| {
+        stage.scene.lock().unwrap().light.softness = softness;
+        let image = stage.draw();
+        let row: Vec<u8> = (70..120).map(|x| brightness(&image, x, 64)).collect();
+        let (dark, light) = (*row.iter().min().unwrap(), *row.iter().max().unwrap());
+        assert!(dark + 60 < light, "{dark} {light}");
+        let part = |v: &&u8| **v > dark + 12 && **v < light - 12;
+        row.iter().filter(part).count()
+    };
+    let (hard, soft) = (between(0.0), between(0.15));
+    assert!(hard <= 4 && soft >= hard + 4, "{hard} {soft}");
+}
+
+#[test]
+fn light_brightens_the_side_it_comes_from() {
+    let mut stage = Stage::new();
+    stage.scene.lock().unwrap().cubes.push(Cube::default());
+    let mut center = |toward| {
+        stage.scene.lock().unwrap().light = Light {
+            toward,
+            ..Light::default()
+        };
+        let image = stage.draw();
+        image.rgba[((64 * SIZE + 64) * 4) as usize]
+    };
+    let lit = center(Vec3::new(0.3, 0.3, 1.0));
+    let unlit = center(Vec3::NEG_Z);
+    assert!(lit > unlit + 60, "lit {lit}, unlit {unlit}");
+}
+
+/// What is under the middle of a pixel, when it is under all of the pixel.
+fn picked(scene: &Scene3d, x: u32, y: u32) -> Result<Option<Hit>, ()> {
+    // The middle first, then all around.
+    let hits = [4, 0, 1, 2, 3, 5, 6, 7, 8].map(|i| {
+        let [dx, dy] = [i % 3, i / 3].map(|v| v as f32 * 1.2 - 0.7);
+        let point = [(x as f32 + dx) / SIZE as f32, (y as f32 + dy) / SIZE as f32];
+        scene.pick(point, 1.0)
+    });
+    let same = |h: &Option<Hit>| h.map(|h| (h.cube, h.face)) == hits[0].map(|h| (h.cube, h.face));
+    hits.iter().all(same).then_some(hits[0]).ok_or(())
+}
+
+/// How far it is on a canvas from `hit`, in the middle of a pixel, to the next pixel.
+fn stretch(scene: &Scene3d, hit: Hit, x: u32, y: u32) -> f32 {
+    let next = [[1.5, 0.5], [0.5, 1.5]].map(|[dx, dy]| {
+        let point = [(x as f32 + dx) / SIZE as f32, (y as f32 + dy) / SIZE as f32];
+        let next = scene.pick(point, 1.0).filter(|next| next.face == hit.face);
+        next.map_or(f32::INFINITY, |next| {
+            Vec2::from(next.uv).distance(hit.uv.into())
+        })
+    });
+    next[0].max(next[1])
+}
+
+/// A ring that is pulled thick, one that lies, and a ball with a thick neck.
+fn made() -> [Shape; 3] {
+    let square = |half: f32| {
+        let all = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]];
+        all.map(|at| Corner::round(at.map(|v: f32| v * half)))
+            .to_vec()
+    };
+    let ring = Sketch {
+        outline: square(1.0),
+        holes: vec![square(0.3)],
+        make: Make::Standing,
+        thick: 1.0,
+        soft: 0.3,
+    };
+    let lying = Sketch {
+        make: Make::Lying,
+        ..ring.clone()
+    };
+    let neck = [[0.0, -1.0], [1.0, -1.0], [1.0, 0.4], [0.5, 0.4], [0.5, 1.0]];
+    let mut outline: Vec<Corner> = neck.map(Corner::round).into();
+    outline[0].round = 0.0;
+    outline.push(Corner::sharp([0.0, 1.0]));
+    let spun = Sketch {
+        outline,
+        holes: Vec::new(),
+        make: Make::Spun,
+        ..ring.clone()
+    };
+    [ring, lying, spun].map(|sketch| Shape::Made(Arc::new(Form::new(sketch).unwrap())))
+}
+
+fn squashed(shape: Shape) -> Cube {
+    Cube {
+        shape,
+        rotation: Quat::from_euler(EulerRot::YXZ, 0.4, 0.7, -0.5),
+        scale: Vec3::new(1.7, 0.8, 1.1),
+        ..Cube::default()
+    }
+}
+
+#[test]
+fn a_click_lands_on_what_is_drawn_there() {
+    let mut stage = Stage::new();
+    for shape in Shape::ALL.into_iter().chain(made()) {
+        let mut seen = [0; 3];
+        for yaw in [0.3, 2.4, 4.0] {
+            let mut cube = squashed(shape.clone());
+            for face in Face::ALL {
+                cube.canvases.insert(face, canvas());
+            }
+            let scene = {
+                let mut scene = stage.scene.lock().unwrap();
+                scene.cubes = vec![cube];
+                scene.camera.yaw = yaw;
+                scene.camera.pitch = 0.5 - yaw * 0.3;
+                scene.clone()
+            };
+            let image = stage.draw();
+            for y in 0..SIZE {
+                for x in 0..SIZE {
+                    let Ok(hit) = picked(&scene, x, y) else {
+                        continue;
+                    };
+                    let Some(hit) = hit else {
+                        assert_eq!(alpha(&image, x, y), 0, "{shape:?} {x} {y}");
+                        continue;
+                    };
+                    assert_eq!(alpha(&image, x, y), 255, "{shape:?} {x} {y}");
+                    // Colours mix where they meet, and at the back of a round
+                    // shape the last meets the first. All do at a pole.
+                    let [u, v] = hit.uv;
+                    let mut edge = (u - 0.5).abs().min(u).min(1.0 - u);
+                    // Into a hole it is seen at a slant, where colours mix further.
+                    let mut mixes = 0.06;
+                    if matches!(&shape, Shape::Made(_)) {
+                        mixes = 0.12;
+                        // The inside of the hole follows on the outside.
+                        edge = edge.min((u - 1.0 / 1.3).abs());
+                    }
+                    let shown = channel(&image, x, y);
+                    let want = match (u < 0.5, v < 0.75) {
+                        (_, false) => 2,
+                        (true, true) => 0,
+                        (false, true) => 1,
+                    };
+                    let clear = want == 2 || (edge > 0.08 && v > 0.1);
+                    // Each GPU has its own way to mix what one pixel stretches over.
+                    let apart = (v - 0.75).abs();
+                    let clear = clear && edge.min(apart) > stretch(&scene, hit, x, y) * 2.0;
+                    if apart > mixes && clear {
+                        seen[want] += 1;
+                        assert_eq!(shown, Some(want), "{shape:?} {hit:?}");
+                    }
+                }
+            }
+        }
+        assert!(seen.iter().all(|n| *n > 200), "{shape:?} {seen:?}");
+    }
+}
+
+/// The way a point on a shape faces, toward the viewer if it has two sides.
+fn normal(cube: &Cube, hit: Hit, at: Vec3, eye: Vec3) -> Vec3 {
+    let own = cube.model().inverse().transform_point3(at);
+    let facing = match (&cube.shape, hit.face) {
+        (Shape::Sphere, _) => own,
+        (Shape::Cylinder, Face::Front) => Vec3::new(own.x, 0.0, own.z),
+        (_, Face::Front) => Vec3::Z,
+        (_, Face::Back) => Vec3::NEG_Z,
+        (_, Face::Right) => Vec3::X,
+        (_, Face::Left) => Vec3::NEG_X,
+        (_, Face::Top) => Vec3::Y,
+        (_, Face::Bottom) => Vec3::NEG_Y,
+    };
+    let n = (cube.rotation * (facing / cube.scale)).normalize();
+    if cube.shape == Shape::Plane && n.dot(eye - at) < 0.0 {
+        return -n;
+    }
+    n
+}
+
+#[test]
+fn nothing_shades_itself_and_round_shapes_are_smooth() {
+    let mut stage = Stage::new();
+    for shape in Shape::ALL {
+        for (yaw, pitch) in [(0.5, 0.6), (3.5, -0.7)] {
+            // High, skimming, and from below.
+            for toward in [
+                Vec3::new(-0.6, 0.9, 0.6),
+                Vec3::new(-1.0, 0.15, 0.1),
+                Vec3::new(0.3, -0.8, -0.4),
+            ] {
+                for softness in [0.0, 0.02, 0.3] {
+                    let scene = {
+                        let mut scene = stage.scene.lock().unwrap();
+                        scene.cubes = vec![squashed(shape.clone())];
+                        scene.camera.yaw = yaw;
+                        scene.camera.pitch = pitch;
+                        scene.light = Light {
+                            toward,
+                            softness,
+                            ambient: 0.1,
+                            intensity: 0.6,
+                            ..Light::default()
+                        };
+                        scene.clone()
+                    };
+                    let image = stage.draw();
+                    let (light, eye) = (toward.normalize(), scene.camera.eye());
+                    for y in 0..SIZE {
+                        for x in 0..SIZE {
+                            let Ok(Some(hit)) = picked(&scene, x, y) else {
+                                continue;
+                            };
+                            let middle = [x, y].map(|v| (v as f32 + 0.5) / SIZE as f32);
+                            let at = eye + scene.camera.ray(middle, 1.0).1 * hit.distance;
+                            let n = normal(&scene.cubes[0], hit, at, eye);
+                            let direct = 0.6 * n.dot(light).max(0.0);
+                            let half = (light + (eye - at).normalize()).normalize();
+                            // Highlights are for the eye to judge.
+                            if direct > 0.0 && n.dot(half) > 0.9 {
+                                continue;
+                            }
+                            let linear = 0.1 * (0.8 + 0.2 * n.y) + direct;
+                            let want = 255.0 * (1.055 * linear.powf(1.0 / 2.4) - 0.055);
+                            let got = f32::from(brightness(&image, x, y));
+                            assert!(
+                                (got - want).abs() < 6.0,
+                                "{shape:?} {softness} {toward} at {x}, {y}: {got} {want}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn every_shape_casts_its_own_shadow_on_a_plane() {
+    let mut stage = Stage::new();
+    for shape in Shape::ALL {
+        for softness in [0.0, 0.02, 0.3] {
+            let scene = {
+                let mut scene = stage.scene.lock().unwrap();
+                scene.cubes = vec![
+                    Cube {
+                        shape: Shape::Plane,
+                        scale: Vec3::new(6.0, 1.0, 6.0),
+                        ..Cube::default()
+                    },
+                    Cube {
+                        shape: shape.clone(),
+                        position: Vec3::Y * 0.5,
+                        ..Cube::default()
+                    },
+                ];
+                scene.camera.pitch = 0.9;
+                scene.camera.distance = 5.0;
+                scene.light = Light {
+                    toward: Vec3::new(-1.0, 1.0, 0.0),
+                    softness,
+                    ..Light::default()
+                };
+                scene.clone()
+            };
+            let image = stage.draw();
+            let view = rndr_motion::View {
+                camera: scene.camera,
+                size: [SIZE as f32; 2],
+            };
+            let at = |x, z| {
+                let [x, y] = view.project(Vec3::new(x, 0.0, z)).unwrap();
+                i32::from(brightness(&image, x as u32, y as u32))
+            };
+            // The light falls at 45 degrees, so the middle of the shadow is as
+            // far along as the shape is high.
+            let (shade, open) = (at(0.7, 0.0), at(-1.5, 0.0));
+            assert!(shade + 50 < open, "{shape:?} {softness}: {shade} {open}");
+            for (x, z) in [(-1.0, 0.0), (0.7, 1.0), (0.7, -1.2), (2.2, 0.0)] {
+                assert!((at(x, z) - open).abs() <= 3, "{shape:?} {softness} {x} {z}");
+            }
+            // Past the corners of the shape's box, but not past the ball.
+            if softness < 0.1 {
+                let corner = at(0.95, 0.42);
+                let round = shape == Shape::Sphere;
+                assert_eq!(corner + 50 < open, !round, "{shape:?} {corner}");
+            }
+        }
+    }
+}
+
+/// A red person on a floor, bent by bones.
+#[test]
+fn a_models_skin_shows_where_its_bones_take_it() {
+    let mut stage = Stage::new();
+    let mut project = Project::default();
+    let model = Arc::new(Model::read(person::glb()).unwrap());
+    project.add_model(model, "Ann", Vec3::ZERO).unwrap();
+    let mut objects = project.document().objects().iter();
+    let hand = objects.find(|o| o.name == "LeftHand").unwrap().id();
+    let camera = OrbitCamera {
+        target: Vec3::Y,
+        yaw: 0.0,
+        pitch: 0.05,
+        ..OrbitCamera::default()
+    };
+    let mut show = |project: &Project, light: Option<Light>| {
+        let scene = project.document().scene(0.0, camera);
+        let mut shown = stage.scene.lock().unwrap();
+        let light = light.unwrap_or(shown.light);
+        *shown = Scene3d {
+            light,
+            floor: Floor::None,
+            ..scene
+        };
+        drop(shown);
+        stage.draw()
+    };
+    let at = |place: Vec3| {
+        let at = camera.view_projection(1.0).project_point3(place);
+        [0.5 + at.x / 2.0, 0.5 - at.y / 2.0].map(|v| (v * SIZE as f32) as u32)
+    };
+    let red = |image: &RgbaImage, [x, y]: [u32; 2]| image.rgba[((y * SIZE + x) * 4) as usize];
+    let placed = |project: &Project| project.document().placed(hand, 0.0).unwrap().cube;
+    let before = at(placed(&project).position);
+    let image = show(&project, None);
+    assert!(red(&image, before) > 200);
+
+    let from = placed(&project).position;
+    let to = from + Vec3::new(-0.35, 0.35, 0.0);
+    let (id, frame) = (hand, 0);
+    project
+        .edit(Edit::Reach {
+            id,
+            from,
+            to,
+            frame,
+        })
+        .unwrap();
+    let after = at(placed(&project).position);
+    let image = show(&project, None);
+    assert!(red(&image, after) > 200);
+    assert!(red(&image, before) < 60);
+
+    // A hand in the way of the light shades the chest.
+    let light = Light {
+        toward: Vec3::new(0.7, 0.0, 0.7),
+        intensity: 1.0,
+        ambient: 0.05,
+        ..Light::default()
+    };
+    let chest = Vec3::new(0.0, 1.35, 0.1);
+    let lit = red(&show(&project, Some(light)), at(chest));
+    let from = placed(&project).position;
+    let to = chest + light.toward * 0.35;
+    project
+        .edit(Edit::Reach {
+            id,
+            from,
+            to,
+            frame,
+        })
+        .unwrap();
+    assert!(placed(&project).position.distance(to) < 0.01);
+    let shaded = red(&show(&project, Some(light)), at(chest));
+    assert!(lit > 180 && shaded < 90, "{lit} {shaded}");
+}
+
+/// A face takes its shapes in the picture and the shadow.
+#[test]
+fn a_shape_moves_the_skin_and_its_shadow() {
+    let mut stage = Stage::new();
+    let mut project = Project::default();
+    let model = Arc::new(Model::read(person::face::glb()).unwrap());
+    let ann = project.add_model(model, "Ann", Vec3::ZERO).unwrap();
+    let camera = OrbitCamera {
+        target: Vec3::new(0.0, 0.9, -0.5),
+        yaw: 0.0,
+        pitch: 0.3,
+        distance: 5.0,
+        ..OrbitCamera::default()
+    };
+    // The light comes from the front and above, so the head shades the floor behind.
+    let light = Light {
+        toward: Vec3::new(0.0, 1.0, 1.0).normalize(),
+        intensity: 1.0,
+        ambient: 0.1,
+        ..Light::default()
+    };
+    let mut show = |project: &Project| {
+        *stage.scene.lock().unwrap() = Scene3d {
+            light,
+            floor: Floor::Plain,
+            ..project.document().scene(0.0, camera)
+        };
+        let image = stage.draw();
+        let at = |place: Vec3| {
+            let at = camera.view_projection(1.0).project_point3(place);
+            let [x, y] = [0.5 + at.x / 2.0, 0.5 - at.y / 2.0].map(|v| (v * SIZE as f32) as u32);
+            let at = ((y * SIZE + x) * 4) as usize;
+            [0, 1, 2, 3].map(|channel| image.rgba[at + channel])
+        };
+        // Where the left of the head gets, and the floor behind that.
+        [
+            at(Vec3::new(0.3, 1.65, 0.08)),
+            at(Vec3::new(0.3, 0.0, -1.68)),
+        ]
+    };
+    let [skin, floor] = show(&project);
+    for weight in [0.0, 1.0, 0.0] {
+        let value = Vec3::X * weight;
+        let edit = TrackEdit::Set { frame: 0, value };
+        let (id, shape) = (ann, 0);
+        project.edit(Edit::Morph { id, shape, edit }).unwrap();
+        let [now_skin, now_floor] = show(&project);
+        if weight == 0.0 {
+            assert_eq!([now_skin, now_floor], [skin, floor]);
+        } else {
+            assert!(skin[0] < 60 && now_skin[0] > 90, "{skin:?} {now_skin:?}");
+            assert!(floor[3] + 40 < now_floor[3], "{floor:?} {now_floor:?}");
+        }
+    }
+}
+
+fn pixel(image: &RgbaImage, x: u32, y: u32) -> [i32; 4] {
+    let at = ((y * image.width + x) * 4) as usize;
+    [0, 1, 2, 3].map(|c| i32::from(image.rgba[at + c]))
+}
+
+/// How far apart two colours are.
+fn apart(a: [i32; 4], b: [i32; 4]) -> i32 {
+    (0..3).map(|c| (a[c] - b[c]).abs()).sum()
+}
+
+/// The channels of a colour as they show.
+fn shown(color: Color) -> [i32; 4] {
+    [color.r, color.g, color.b, 1.0].map(|c| (c * 255.0).round() as i32)
+}
+
+#[test]
+fn a_sky_fills_the_view_with_a_sun_where_the_light_is() {
+    let mut stage = Stage::new();
+    stage.scene.lock().unwrap().floor = Floor::Plain;
+    let without = stage.draw();
+    assert_eq!(alpha(&without, 64, 10), 0);
+    let sun = Vec3::new(0.0, 0.35, -1.0);
+    {
+        let mut scene = stage.scene.lock().unwrap();
+        scene.sky = Some(Sky::new(SkyKind::Night));
+        scene.light = Light {
+            toward: sun,
+            intensity: 1.0,
+            ..Light::default()
+        };
+        scene.camera = OrbitCamera::looking(Vec3::Y, Vec3::Y + sun);
+    }
+    let image = stage.draw();
+    assert!((0..SIZE * SIZE).all(|at| alpha(&image, at % SIZE, at / SIZE) == 255));
+    let [middle, side] = [(64, 64), (20, 64)].map(|(x, y)| pixel(&image, x, y));
+    assert!(middle[..3].iter().all(|c| *c > 230), "{middle:?}");
+    assert!(side[..3].iter().all(|c| *c < 130), "{side:?}");
+
+    // Behind the viewer it is the same sky without a sun.
+    stage.scene.lock().unwrap().light.toward = -sun;
+    let image = stage.draw();
+    assert!(pixel(&image, 64, 64)[..3].iter().all(|c| *c < 130));
+
+    // Level, the horizon is in the middle: haze above, and ground below.
+    let mut sky = Sky::new(SkyKind::Day);
+    sky.fog = 0.0;
+    stage.scene.lock().unwrap().sky = Some(sky);
+    stage.scene.lock().unwrap().camera = OrbitCamera::looking(Vec3::Y, Vec3::Y - Vec3::Z);
+    let image = stage.draw();
+    let (haze, ground) = (pixel(&image, 64, 62), pixel(&image, 64, 125));
+    assert!(apart(haze, shown(sky.horizon)) < 60, "{haze:?}");
+    assert!(ground[1] > ground[2] + 15, "it is green: {ground:?}");
+}
+
+#[test]
+fn far_things_fade_into_the_fog() {
+    let mut stage = Stage::new();
+    let sky = Sky::new(SkyKind::Day);
+    let mut drawn = |fog, far: f32| {
+        {
+            let mut scene = stage.scene.lock().unwrap();
+            scene.sky = Some(Sky { fog, ..sky });
+            scene.light.intensity = 0.0;
+            scene.camera = OrbitCamera::looking(Vec3::Y, Vec3::Y - Vec3::Z);
+            scene.cubes = vec![Cube {
+                position: Vec3::new(0.0, 1.0, -far),
+                scale: Vec3::splat(far * 0.3),
+                color: RED,
+                ..Cube::default()
+            }];
+        }
+        pixel(&stage.draw(), 64, 64)
+    };
+    let haze = shown(sky.horizon);
+    let (near, far) = (drawn(0.5, 4.0), drawn(0.8, 60.0));
+    let clear = drawn(0.0, 60.0);
+    assert!(apart(near, clear) < 30, "{near:?} {clear:?}");
+    assert!(apart(far, haze) < 60, "{far:?} {haze:?}");
+    assert!(apart(clear, haze) > 200, "{clear:?} {haze:?}");
+}
+
+#[test]
+fn what_glows_needs_no_light_and_spills_over() {
+    let mut stage = Stage::new();
+    {
+        let mut scene = stage.scene.lock().unwrap();
+        scene.light.ambient = 0.0;
+        scene.cubes.push(Cube {
+            color: Color::rgb(0.2, 0.9, 0.3),
+            ..Cube::default()
+        });
+    }
+    let dark = stage.draw();
+    assert!(pixel(&dark, 64, 64)[..3].iter().all(|c| *c < 3));
+    stage.scene.lock().unwrap().cubes[0].look.glow = 0.8;
+    let image = stage.draw();
+    let middle = pixel(&image, 64, 64);
+    assert!(middle[1] > 220 && middle[1] > middle[0], "{middle:?}");
+    // The cube ends before here.
+    let beside = pixel(&image, 100, 64);
+    assert_eq!(alpha(&dark, 100, 64), 0);
+    assert!(beside[1] > 8 && beside[1] > beside[0], "{beside:?}");
+    let far = pixel(&image, 126, 64);
+    assert!(far[1] < beside[1], "{far:?} {beside:?}");
+}
+
+fn see_through(position: Vec3, color: Color, opacity: f32) -> Cube {
+    Cube {
+        position,
+        color,
+        look: Look {
+            opacity,
+            ..Look::default()
+        },
+        ..Cube::default()
+    }
+}
+
+#[test]
+fn see_through_things_show_what_is_behind_them_in_any_order() {
+    let mut stage = Stage::new();
+    stage.scene.lock().unwrap().light.ambient = 1.0;
+    let wall = see_through(Vec3::Z * -3.0, GREEN, 1.0);
+    let back = see_through(Vec3::Z * -1.5, BLUE, 0.5);
+    let front = see_through(Vec3::ZERO, RED, 0.5);
+    let mut images = Vec::new();
+    for order in [[0, 1, 2], [2, 1, 0], [1, 2, 0]] {
+        let all = [&wall, &back, &front];
+        stage.scene.lock().unwrap().cubes = order.map(|at| all[at].clone()).to_vec();
+        images.push(stage.draw());
+    }
+    assert!(images.iter().all(|image| image.rgba == images[0].rgba));
+    // Half of the light is from the front one, and half of the rest from the next.
+    let middle = pixel(&images[0], 64, 64);
+    assert!(middle[0] > middle[1] + 20, "{middle:?}");
+    assert!((middle[1] - middle[2]).abs() < 4, "{middle:?}");
+    assert!(middle[1] > 100 && middle[3] == 255, "{middle:?}");
+
+    // With nothing behind, the window behind the scene shows.
+    let mut alone = |opacity| {
+        stage.scene.lock().unwrap().cubes = vec![see_through(Vec3::ZERO, RED, opacity)];
+        stage.draw()
+    };
+    assert!((alpha(&alone(0.5), 64, 64)).abs_diff(128) < 3);
+    assert_eq!(alpha(&alone(0.0), 64, 64), 0);
+    assert_eq!(alpha(&alone(1.0), 64, 64), 255);
+}
+
+#[test]
+fn what_is_see_through_has_a_lighter_shadow() {
+    let mut stage = Stage::new();
+    {
+        let mut scene = stage.scene.lock().unwrap();
+        scene.light = Light {
+            toward: Vec3::new(-1.0, 0.0, 1.0),
+            ..Light::default()
+        };
+        scene.cubes = vec![
+            Cube {
+                position: Vec3::new(0.0, 0.0, -1.0),
+                scale: Vec3::new(4.0, 4.0, 1.0),
+                ..Cube::default()
+            },
+            Cube {
+                position: Vec3::new(-1.0, 0.0, 1.0),
+                scale: Vec3::splat(0.4),
+                ..Cube::default()
+            },
+        ];
+    }
+    let view = rndr_motion::View {
+        camera: stage.scene.lock().unwrap().camera,
+        size: [SIZE as f32; 2],
+    };
+    let [x, y] = view.project(Vec3::new(0.5, 0.0, -0.5)).unwrap();
+    let mut shade = |opacity| {
+        stage.scene.lock().unwrap().cubes[1].look.opacity = opacity;
+        brightness(&stage.draw(), x as u32, y as u32)
+    };
+    let [full, half, none] = [1.0, 0.5, 0.0].map(&mut shade);
+    assert!(full + 20 < half && half + 20 < none, "{full} {half} {none}");
+}
+
+#[test]
+fn a_whole_character_can_be_seen_through() {
+    let mut stage = Stage::new();
+    let mut project = Project::default();
+    let model = Arc::new(Model::read(person::glb()).unwrap());
+    let id = project.add_model(model, "Someone", Vec3::ZERO).unwrap();
+    let camera = OrbitCamera {
+        target: project.document().placed(id, 0.0).unwrap().cube.position,
+        yaw: 0.0,
+        pitch: 0.0,
+        ..OrbitCamera::default()
+    };
+    let mut draw = |opacity| {
+        let look = Look {
+            opacity,
+            ..Look::default()
+        };
+        project.edit(Edit::SetLook(id, Some(look))).unwrap();
+        let mut scene = project.document().scene(0.0, camera);
+        scene.floor = Floor::None;
+        *stage.scene.lock().unwrap() = scene;
+        stage.draw()
+    };
+    let [solid, half, gone] = [1.0, 0.5, 0.0].map(&mut draw);
+    let mut seen = 0;
+    for at in 0..SIZE * SIZE {
+        let [a, b, c] = [&solid, &half, &gone].map(|i| alpha(i, at % SIZE, at / SIZE));
+        assert_eq!(c, 0);
+        if a == 255 {
+            seen += 1;
+            // Never twice as much where one limb is before another.
+            assert!(b.abs_diff(128) < 3 || b < 128, "{b}");
+        }
+    }
+    assert!(seen > 100, "{seen}");
+}
+
+#[test]
+fn sparks_shine_and_dust_is_lit_and_both_go_behind_things() {
+    let mut stage = Stage::new();
+    let spark = |glow, speck| Spark {
+        at: Vec3::ZERO,
+        size: 0.5,
+        color: Color::rgb(1.0, 0.6, 0.2),
+        glow,
+        speck,
+        turn: 0.0,
+    };
+    let mut draw = |spark: Spark, cubes: Vec<Cube>, ambient| {
+        let mut scene = stage.scene.lock().unwrap();
+        scene.light.ambient = ambient;
+        (scene.sparks, scene.cubes) = (vec![spark], cubes);
+        drop(scene);
+        stage.draw()
+    };
+    for speck in [Speck::Soft, Speck::Star, Speck::Flake] {
+        let lit = pixel(&draw(spark(1.0, speck), Vec::new(), 0.0), 64, 64);
+        assert!(lit[0] > 180 && lit[0] > lit[2] + 60, "{speck:?} {lit:?}");
+        let dust = pixel(&draw(spark(0.0, speck), Vec::new(), 0.0), 64, 64);
+        assert!(dust[0] < 3 && dust[3] > 150, "{speck:?} {dust:?}");
+        let dust = pixel(&draw(spark(0.0, speck), Vec::new(), 1.0), 64, 64);
+        assert!(dust[0] > 150, "{speck:?} {dust:?}");
+    }
+    let soft = draw(spark(1.0, Speck::Soft), Vec::new(), 0.0);
+    assert_eq!(alpha(&soft, 3, 3), 0, "it ends");
+    let wall = Cube {
+        position: Vec3::Z,
+        color: BLUE,
+        ..Cube::default()
+    };
+    let behind = draw(spark(1.0, Speck::Soft), vec![wall], 1.25);
+    assert_eq!(channel(&behind, 64, 64), Some(2));
+}
+
+/// Changed forms and see-through ones are drawn too, and shade what is below.
+#[test]
+fn a_made_shape_shows_what_is_through_its_hole_and_in_its_shadow() {
+    let mut stage = Stage::new();
+    let [ring, ..] = made();
+    let behind = Cube {
+        position: Vec3::NEG_Z * 3.0,
+        scale: Vec3::splat(3.0),
+        color: BLUE,
+        ..Cube::default()
+    };
+    let show = |shape: &Shape, opacity: f32| {
+        let mut cube = Cube {
+            shape: shape.clone(),
+            scale: Vec3::new(2.0, 2.0, 0.3),
+            color: RED,
+            ..Cube::default()
+        };
+        cube.look.opacity = opacity;
+        cube
+    };
+    let middle = SIZE / 2;
+    stage.scene.lock().unwrap().cubes = vec![behind.clone(), show(&ring, 1.0)];
+    let image = stage.draw();
+    assert_eq!(channel(&image, middle, middle), Some(2), "through the hole");
+    assert_eq!(channel(&image, middle + 28, middle), Some(0));
+    stage.scene.lock().unwrap().cubes[1] = show(&ring, 0.5);
+    let image = stage.draw();
+    let [red, _, blue] = [0, 1, 2].map(|c| pixel(&image, middle + 28, middle)[c]);
+    assert!(red > 100 && blue > 100, "{red} {blue}");
+
+    // From above, light falls through a ring that stands over the floor.
+    let mut scene = stage.scene.lock().unwrap();
+    scene.cubes = vec![Cube {
+        shape: ring,
+        position: Vec3::Y * 1.5,
+        rotation: Quat::from_rotation_x(std::f32::consts::FRAC_PI_2),
+        scale: Vec3::new(2.0, 2.0, 0.1),
+        ..Cube::default()
+    }];
+    scene.floor = Floor::Plain;
+    scene.light = Light {
+        toward: Vec3::Y,
+        ..Light::default()
+    };
+    scene.camera.pitch = 0.3;
+    scene.camera.target = Vec3::ZERO;
+    let view = rndr_motion::View {
+        camera: scene.camera,
+        size: [SIZE as f32; 2],
+    };
+    drop(scene);
+    let image = stage.draw();
+    let at = |x: f32| {
+        let [x, y] = view.project(Vec3::new(x, 0.0, 0.0)).unwrap();
+        alpha(&image, x as u32, y as u32)
+    };
+    assert!(at(0.6) > at(0.0) + 50, "{} {}", at(0.6), at(0.0));
+}

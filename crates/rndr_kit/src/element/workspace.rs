@@ -153,6 +153,7 @@ impl<Action> Document<Action> {
                 justify: Justify::default(),
                 width: Size::Fill,
                 height: Size::Fill,
+                instant: false,
                 style: crate::style::Style::new(),
                 slots: Vec::new(),
             },
