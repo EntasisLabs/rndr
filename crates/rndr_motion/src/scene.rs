@@ -19,9 +19,75 @@ const NEAREST: f32 = 0.5;
 const NEAR: f32 = 0.05;
 const FAR: f32 = 200.0;
 
+/// How a viewport shades the scene: full physically based lighting, or an inspection pass.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ViewMode {
+    /// Full physically based lighting, shadows, IBL, and post-processing.
+    #[default]
+    Lit,
+    /// Base surface colour without lighting or shadows.
+    Unlit,
+    /// Neutral clay shading for inspecting modeling silhouettes and bevels.
+    Clay,
+    /// World-space surface normals mapped to RGB.
+    Normals,
+    /// Surface roughness (green) and metallic (blue) channel inspection.
+    Material,
+    /// Screen-space ambient occlusion buffer visualization.
+    AmbientOcclusion,
+    /// Cascaded shadow map split tint overlay.
+    Cascades,
+    /// Wireframe edge overlay on shaded geometry.
+    Wireframe,
+}
+
+impl ViewMode {
+    /// Every viewport shading mode.
+    pub const ALL: [Self; 8] = [
+        Self::Lit,
+        Self::Unlit,
+        Self::Clay,
+        Self::Normals,
+        Self::Material,
+        Self::AmbientOcclusion,
+        Self::Cascades,
+        Self::Wireframe,
+    ];
+
+    /// What people call it in the viewport toolbar.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Lit => "Lit",
+            Self::Unlit => "Unlit",
+            Self::Clay => "Clay",
+            Self::Normals => "Normals",
+            Self::Material => "Material",
+            Self::AmbientOcclusion => "AO",
+            Self::Cascades => "Cascades",
+            Self::Wireframe => "Wireframe",
+        }
+    }
+
+    /// Numeric code matching `viewport.wgsl`.
+    #[cfg(feature = "viewport")]
+    pub(crate) fn as_u32(self) -> u32 {
+        match self {
+            Self::Lit => 0,
+            Self::Unlit => 1,
+            Self::Clay => 2,
+            Self::Normals => 3,
+            Self::Material => 4,
+            Self::AmbientOcclusion => 5,
+            Self::Cascades => 6,
+            Self::Wireframe => 7,
+        }
+    }
+}
+
 /// A camera, one light, and solid shapes. Right-handed, Y up, with the floor at
 /// `y = 0`.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct Scene3d {
     /// Where it is seen from.
     pub camera: OrbitCamera,
@@ -37,6 +103,29 @@ pub struct Scene3d {
     pub sky: Option<Sky>,
     /// Small lights and dust in the air, in no particular order.
     pub sparks: Vec<Spark>,
+    /// How the viewport shades the scene.
+    pub view_mode: ViewMode,
+    /// Screen-space ambient occlusion strength, from 0 (off) to 1 (full).
+    pub ao_strength: f32,
+    /// Exposure compensation in EV stops (0.0 is neutral).
+    pub exposure: f32,
+}
+
+impl Default for Scene3d {
+    fn default() -> Self {
+        Self {
+            camera: OrbitCamera::default(),
+            light: Light::default(),
+            cubes: Vec::new(),
+            skins: Vec::new(),
+            floor: Floor::default(),
+            sky: None,
+            sparks: Vec::new(),
+            view_mode: ViewMode::Lit,
+            ao_strength: 0.65,
+            exposure: 0.0,
+        }
+    }
 }
 
 /// Something small in the air, which always faces the camera.
@@ -235,11 +324,26 @@ impl OrbitCamera {
         (self.fov_y * 0.5).tan() * (self.fit / aspect).max(1.0)
     }
 
-    /// World to clip space, with depth from 0 to 1.
-    pub fn view_projection(&self, aspect: f32) -> Mat4 {
+    /// World to view space, right-handed with Y up.
+    pub fn view(&self) -> Mat4 {
+        Mat4::look_at_rh(self.eye(), self.target, Vec3::Y)
+    }
+
+    /// View to clip space, with depth from 0 to 1.
+    pub fn projection(&self, aspect: f32) -> Mat4 {
         let fov_y = 2.0 * self.half_height(aspect).atan();
         Mat4::perspective_rh(fov_y, aspect, NEAR, FAR)
-            * Mat4::look_at_rh(self.eye(), self.target, Vec3::Y)
+    }
+
+    /// Near and far clip distances in scene units.
+    #[cfg(feature = "viewport")]
+    pub(crate) fn near_far(&self) -> (f32, f32) {
+        (NEAR, FAR)
+    }
+
+    /// World to clip space, with depth from 0 to 1.
+    pub fn view_projection(&self, aspect: f32) -> Mat4 {
+        self.projection(aspect) * self.view()
     }
 
     /// Origin and unit direction through `point`. See [`Scene3d::pick`].

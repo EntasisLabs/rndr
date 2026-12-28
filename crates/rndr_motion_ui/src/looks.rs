@@ -17,6 +17,12 @@ pub enum LookNumber {
     SeeThrough,
     /// [`Look::shine`] of the selected object.
     Shine,
+    /// [`Look::metallic`] of the selected object.
+    Metallic,
+    /// [`Look::effective_roughness`] of the selected object.
+    Roughness,
+    /// [`Look::clearcoat`] of the selected object.
+    Clearcoat,
     /// [`Sky::fog`].
     Fog,
 }
@@ -32,10 +38,13 @@ pub enum SkyColor {
     Ground,
 }
 
-const LOOK: [(&str, LookNumber); 3] = [
+const LOOK: [(&str, LookNumber); 6] = [
     ("Glow", LookNumber::Glow),
     ("See-through", LookNumber::SeeThrough),
     ("Shine", LookNumber::Shine),
+    ("Metallic", LookNumber::Metallic),
+    ("Roughness", LookNumber::Roughness),
+    ("Clearcoat", LookNumber::Clearcoat),
 ];
 const COLORS: [(&str, SkyColor); 3] = [
     ("Sky color", SkyColor::Top),
@@ -73,6 +82,9 @@ impl Editor {
             LookNumber::Glow => look.glow,
             LookNumber::SeeThrough => 1.0 - look.opacity,
             LookNumber::Shine => look.shine,
+            LookNumber::Metallic => look.metallic,
+            LookNumber::Roughness => look.effective_roughness(),
+            LookNumber::Clearcoat => look.clearcoat,
             LookNumber::Fog => self.document().sky().map_or(0.0, |sky| sky.fog),
         }
     }
@@ -99,6 +111,9 @@ impl Editor {
                 LookNumber::Glow => look.glow = amount,
                 LookNumber::SeeThrough => look.opacity = 1.0 - amount,
                 LookNumber::Shine | LookNumber::Fog => look.shine = amount,
+                LookNumber::Metallic => look.metallic = amount,
+                LookNumber::Roughness => look.roughness = Some(amount),
+                LookNumber::Clearcoat => look.clearcoat = amount,
             }
             Edit::SetLook(id, Some(look))
         };

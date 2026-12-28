@@ -1003,3 +1003,357 @@ fn a_made_shape_shows_what_is_through_its_hole_and_in_its_shadow() {
     };
     assert!(at(0.6) > at(0.0) + 50, "{} {}", at(0.6), at(0.0));
 }
+
+#[test]
+fn pbr_metallic_roughness_and_clearcoat_reflect_the_sky() {
+    let mut stage = Stage::new();
+    let render_sphere = |stage: &mut Stage, look: Look| {
+        {
+            let mut scene = stage.scene.lock().unwrap();
+            scene.sky = Some(Sky::new(SkyKind::Sunset));
+            scene.light = SkyKind::Sunset.light();
+            scene.floor = Floor::Plain;
+            scene.camera = OrbitCamera {
+                target: Vec3::Y * 0.6,
+                yaw: 0.35,
+                pitch: 0.18,
+                distance: 2.6,
+                ..OrbitCamera::default()
+            };
+            scene.cubes = vec![Cube {
+                shape: Shape::Sphere,
+                position: Vec3::Y * 0.6,
+                color: Color::rgb(0.95, 0.78, 0.32),
+                look,
+                ..Cube::default()
+            }];
+        }
+        stage.draw()
+    };
+
+    let matte = render_sphere(
+        &mut stage,
+        Look {
+            metallic: 0.0,
+            roughness: Some(0.92),
+            ..Look::default()
+        },
+    );
+    let gold = render_sphere(
+        &mut stage,
+        Look {
+            metallic: 1.0,
+            roughness: Some(0.08),
+            ..Look::default()
+        },
+    );
+    let clearcoated = render_sphere(
+        &mut stage,
+        Look {
+            metallic: 0.0,
+            roughness: Some(0.85),
+            clearcoat: 1.0,
+            ..Look::default()
+        },
+    );
+
+    // Polished gold reflects the sky environment strongly and differs visibly from matte.
+    let diff = |a: &RgbaImage, b: &RgbaImage| -> i64 {
+        (44..84)
+            .flat_map(|y| (44..84).map(move |x| apart(pixel(a, x, y), pixel(b, x, y)) as i64))
+            .sum()
+    };
+    assert!(
+        diff(&matte, &gold) > 30_000,
+        "metallic IBL reflection should change appearance"
+    );
+    assert!(
+        diff(&matte, &clearcoated) > 4_000,
+        "clearcoat specular lobe should visibly add sheen"
+    );
+}
+
+#[test]
+fn all_viewport_inspection_modes_render_distinct_diagnostic_buffers() {
+    use rndr_motion::ViewMode;
+
+    let mut stage = Stage::new();
+    {
+        let mut scene = stage.scene.lock().unwrap();
+        scene.sky = Some(Sky::new(SkyKind::Day));
+        scene.light = SkyKind::Day.light();
+        scene.floor = Floor::Plain;
+        scene.camera = OrbitCamera {
+            target: Vec3::Y * 0.5,
+            yaw: 0.0,
+            pitch: 0.35,
+            distance: 3.2,
+            ..OrbitCamera::default()
+        };
+        scene.cubes = vec![Cube {
+            position: Vec3::Y * 0.5,
+            color: Color::rgb(0.8, 0.25, 0.2),
+            look: Look {
+                metallic: 1.0,
+                roughness: Some(0.25),
+                ..Look::default()
+            },
+            ..Cube::default()
+        }];
+    }
+
+    let mut draw_mode = |mode: ViewMode| {
+        stage.scene.lock().unwrap().view_mode = mode;
+        stage.draw()
+    };
+
+    let normals = draw_mode(ViewMode::Normals);
+    let front_n = pixel(&normals, 64, 72);
+    // Front face points toward +Z => linear (0.5, 0.5, 1.0) => sRGB ~(187, 187, 255).
+    assert!(
+        front_n[2] > 235 && front_n[0].abs_diff(187) < 20,
+        "{front_n:?}"
+    );
+
+    let material = draw_mode(ViewMode::Material);
+    let mat_px = pixel(&material, 64, 72);
+    // Material view packs AO in R, roughness (0.25) in G, metallic (1.0) in B.
+    assert!(mat_px[2] > 230 && mat_px[1] < 160, "{mat_px:?}");
+
+    let clay = draw_mode(ViewMode::Clay);
+    let clay_px = pixel(&clay, 64, 72);
+    // Clay overrides red albedo with neutral gray-beige shading.
+    assert!((clay_px[0] - clay_px[2]).abs() < 30, "{clay_px:?}");
+
+    // Ensure every remaining ViewMode renders cleanly without GPU errors.
+    for mode in [
+        ViewMode::Lit,
+        ViewMode::Unlit,
+        ViewMode::AmbientOcclusion,
+        ViewMode::Cascades,
+        ViewMode::Wireframe,
+    ] {
+        let img = draw_mode(mode);
+        assert_eq!(alpha(&img, 64, 72), 255, "{mode:?}");
+    }
+}
+
+#[cfg(feature = "design")]
+#[test]
+fn cad_shelled_and_swept_design_renders_and_round_trips_through_glb() {
+    use rndr_motion::{Bench, Design, Flat, Spot, What};
+
+    let mut design = Design::new(What::Pull {
+        spot: Spot::LYING,
+        drawing: Flat::rectangle(1.2, 1.2),
+        range: [0.0, 1.0],
+        cuts: false,
+    });
+    design.add(What::Shell {
+        thickness: 0.12,
+        open: Vec::new(),
+    });
+    design.add(What::Sweep {
+        drawing: Flat::round(0.22, 0.22),
+        path: vec![
+            Vec3::new(0.55, 0.25, 0.0),
+            Vec3::new(0.95, 0.5, 0.0),
+            Vec3::new(0.55, 0.75, 0.0),
+        ],
+        smooth: true,
+        twist: 0.0,
+        scale_end: 1.0,
+        cuts: false,
+    });
+
+    let mut bench = Bench::default();
+    let built = bench.build(&design, false).unwrap();
+    let look = Look {
+        metallic: 0.9,
+        roughness: Some(0.2),
+        clearcoat: 0.5,
+        ..Look::default()
+    };
+    let glb = built
+        .form
+        .to_glb("CadMug", Color::rgb(0.85, 0.45, 0.18), look);
+    let imported = Arc::new(Model::read(glb).unwrap());
+
+    let mut stage = Stage::new();
+    let mut project = Project::default();
+    project
+        .add_model(imported, "ImportedCad", Vec3::ZERO)
+        .unwrap();
+    let mut scene = project.document().scene(
+        0.0,
+        OrbitCamera {
+            target: Vec3::Y * 0.5,
+            yaw: 0.4,
+            pitch: 0.3,
+            distance: 3.0,
+            ..OrbitCamera::default()
+        },
+    );
+    scene.sky = Some(Sky::new(SkyKind::Day));
+    scene.light = SkyKind::Day.light();
+    *stage.scene.lock().unwrap() = scene;
+
+    let image = stage.draw();
+    let center = pixel(&image, 64, 64);
+    assert_eq!(center[3], 255);
+    assert!(
+        center[0] > 20,
+        "imported CAD GLB should render visibly: {center:?}"
+    );
+}
+
+#[test]
+fn skyless_white_canvas_stays_pure_white_with_no_bloom_halo_when_another_cube_glows() {
+    // Regression for 250-8 (white canvas turning 247 grey) and 250-9 (white surface bloom halo).
+    let mut stage = Stage::new();
+    {
+        let mut scene = stage.scene.lock().unwrap();
+        scene.sky = None;
+        scene.floor = Floor::None;
+        scene.ao_strength = 0.0;
+        scene.light.intensity = 0.8;
+        scene.light.ambient = 0.25;
+        scene.light.toward = Vec3::Z;
+        scene.camera = OrbitCamera {
+            target: Vec3::ZERO,
+            yaw: 0.0,
+            pitch: 0.0,
+            distance: 3.5,
+            ..OrbitCamera::default()
+        };
+        let mut white_cube = Cube {
+            position: Vec3::ZERO,
+            color: Color::WHITE,
+            ..Cube::default()
+        };
+        white_cube.canvases.insert(Face::Front, solid(Color::WHITE));
+        // Off-screen glowing cube activates the HDR/bloom composite path.
+        let glow_cube = Cube {
+            position: Vec3::new(10.0, 0.0, 0.0),
+            color: Color::WHITE,
+            look: Look {
+                glow: 0.4,
+                ..Look::default()
+            },
+            ..Cube::default()
+        };
+        scene.cubes = vec![white_cube, glow_cube];
+    }
+    let img = stage.draw();
+    let center = pixel(&img, 64, 64);
+    assert_eq!(
+        center,
+        [255, 255, 255, 255],
+        "white canvas without sky must remain pure white 255 (250-8)"
+    );
+    // Pixels outside the white cube in the transparent background must stay 0 (no bloom halo, 250-9).
+    let outside = pixel(&img, 12, 12);
+    assert_eq!(
+        outside,
+        [0, 0, 0, 0],
+        "ordinary white surface must not emit a bloom halo into background (250-9)"
+    );
+}
+
+#[cfg(feature = "design")]
+#[test]
+fn translucent_glb_round_trip_and_skinned_wireframe_are_visible() {
+    use rndr_motion::{Bench, Design, Flat, Spot, ViewMode, What};
+
+    // 250-11: Form exported with opacity 0.4 must still be visible when re-imported.
+    let design = Design::new(What::Pull {
+        spot: Spot::LYING,
+        drawing: Flat::rectangle(1.2, 1.2),
+        range: [0.0, 1.2],
+        cuts: false,
+    });
+    let built = Bench::default().build(&design, false).unwrap();
+    let glb_clear = built.form.to_glb(
+        "GlassBlock",
+        Color::rgb(0.2, 0.6, 0.9),
+        Look {
+            opacity: 0.4,
+            ..Look::default()
+        },
+    );
+    let model_clear = Arc::new(Model::read(glb_clear).unwrap());
+    let mut project = Project::default();
+    project.add_model(model_clear, "Glass", Vec3::ZERO).unwrap();
+
+    let mut stage = Stage::new();
+    {
+        let mut scene = project.document().scene(
+            0.0,
+            OrbitCamera {
+                target: Vec3::Y * 0.6,
+                yaw: 0.0,
+                pitch: 0.0,
+                distance: 3.0,
+                ..OrbitCamera::default()
+            },
+        );
+        scene.floor = Floor::None;
+        scene.sky = None;
+        *stage.scene.lock().unwrap() = scene;
+    }
+    let img_clear = stage.draw();
+    let mid = pixel(&img_clear, 64, 64);
+    assert!(
+        mid[3] > 60 && mid[3] < 200,
+        "translucent GLB with opacity 0.4 should render semi-transparent, got {mid:?}"
+    );
+
+    // 250-15: Wireframe mode must draw cyan triangle edges on imported skinned models.
+    let glb_solid = built.form.to_glb(
+        "SolidBlock",
+        Color::rgb(0.6, 0.15, 0.15),
+        Look {
+            metallic: 0.0,
+            roughness: Some(0.8),
+            ..Look::default()
+        },
+    );
+    let model_solid = Arc::new(Model::read(glb_solid).unwrap());
+    let mut project2 = Project::default();
+    project2
+        .add_model(model_solid, "Solid", Vec3::ZERO)
+        .unwrap();
+    {
+        let mut scene = project2.document().scene(
+            0.0,
+            OrbitCamera {
+                target: Vec3::Y * 0.6,
+                yaw: 0.35,
+                pitch: 0.25,
+                distance: 2.8,
+                ..OrbitCamera::default()
+            },
+        );
+        scene.floor = Floor::None;
+        scene.sky = None;
+        scene.view_mode = ViewMode::Lit;
+        *stage.scene.lock().unwrap() = scene;
+    }
+    let lit = stage.draw();
+    stage.scene.lock().unwrap().view_mode = ViewMode::Wireframe;
+    let wire = stage.draw();
+    let mut cyan_diff = 0usize;
+    for y in 20..108 {
+        for x in 20..108 {
+            let a = pixel(&lit, x, y);
+            let b = pixel(&wire, x, y);
+            if b[3] > 200 && b[2] > a[2] + 40 && b[1] > a[1] + 40 {
+                cyan_diff += 1;
+            }
+        }
+    }
+    assert!(
+        cyan_diff > 20,
+        "Wireframe mode must overlay cyan edges on skinned models (found {cyan_diff} edge pixels)"
+    );
+}

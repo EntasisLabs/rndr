@@ -70,7 +70,11 @@ mod document;
 mod fbx;
 mod form;
 mod gizmo;
+#[cfg(feature = "viewport")]
+mod gtao;
 mod history;
+#[cfg(feature = "viewport")]
+mod ibl;
 mod model;
 mod morph;
 #[cfg(test)]
@@ -96,9 +100,9 @@ mod viewport;
 
 pub use borrow::Motions;
 pub use clip::Clip;
+pub use design::{ArrayKind, Design, DesignError, EdgeId, Flat, Rib, Side, Spot, Step, What};
 #[cfg(feature = "design")]
 pub use design::{Bench, Built, EdgeLine, Problem, Touch};
-pub use design::{Design, DesignError, EdgeId, Flat, Rib, Side, Spot, Step, What};
 pub use document::{
     Attack, Block, BlockId, Camera, CameraPart, Controls, Copied, Document, Drawing, Edit,
     EditError, Happening, Ink, Kept, Look, Moment, Object, ObjectId, Phase, Placed, Play,
@@ -114,6 +118,7 @@ pub use model::Model;
 pub use print::{Fix, Printout, Trouble, Workshop};
 pub use scene::{
     Cube, Face, FaceCanvas, Floor, Hit, Light, OrbitCamera, Scene3d, Shape, Skin, Spark, Speck,
+    ViewMode,
 };
 pub use sound::{Cue, Sound, SoundTrack};
 pub use track::{Ease, Key, Track, TrackEdit};

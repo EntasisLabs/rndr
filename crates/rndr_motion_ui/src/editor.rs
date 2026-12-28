@@ -12,7 +12,7 @@ use rndr_motion::{
     Block, BlockId, CameraPart, Cue, Document, Ease, Edit, EditError, Face, Gizmo, Grab, Ink,
     Light, Model, Moment, Motions, Object, ObjectId, OrbitCamera, Placed, Printer, Project,
     Property, Role, Rub, Scene3d, Shape, SharedScene, Shift, SkyKind, Sound, SoundTrack, Tool,
-    Track, TrackEdit, View,
+    Track, TrackEdit, View, ViewMode,
 };
 
 use crate::export::{Export, Exported, Shot};
@@ -445,6 +445,10 @@ pub enum Act {
     SlideLook(LookNumber, f32),
     /// Have the selected object look as it does by itself.
     ResetLook,
+    /// Switch how the viewport shades the scene.
+    ViewMode(ViewMode),
+    /// Cycle to the next viewport shading mode.
+    NextViewMode,
     /// A slider was let go.
     LetGo,
 }
@@ -595,6 +599,8 @@ pub struct Editor {
     pub(crate) maker: Option<Maker>,
     pub(crate) print: Print,
     pub(crate) model: Modeling,
+    /// How the viewport shades the scene (Lit, Clay, Normals, Material, AO, Cascades, Wireframe, Unlit).
+    pub(crate) view_mode: ViewMode,
     /// Play mode has just stopped, so its panels are to be back at once.
     pub(crate) returned: bool,
     /// Asks for a frame when there is progress to show.
@@ -662,6 +668,7 @@ impl Editor {
             maker: None,
             print: Print::default(),
             model: Modeling::default(),
+            view_mode: ViewMode::Lit,
             returned: false,
             wake: Arc::new(NopWake),
             shown: SharedScene::default(),
@@ -1270,6 +1277,14 @@ impl Editor {
             Act::Sky(kind) => self.edit(Edit::PickSky(kind)),
             Act::SlideLook(which, amount) => self.slide_look(which, amount),
             Act::ResetLook => self.reset_look(),
+            Act::ViewMode(mode) => self.view_mode = mode,
+            Act::NextViewMode => {
+                let idx = ViewMode::ALL
+                    .iter()
+                    .position(|m| *m == self.view_mode)
+                    .unwrap_or(0);
+                self.view_mode = ViewMode::ALL[(idx + 1) % ViewMode::ALL.len()];
+            }
             Act::Aim(event) => self.aim(event),
             Act::Size(size) => self.edit(Edit::SetSize(size)),
             Act::Swatch(event) => {
@@ -2258,6 +2273,7 @@ impl Editor {
 
     pub(crate) fn scene(&self) -> Scene3d {
         let mut scene = self.document().scene(self.frame, self.seen());
+        scene.view_mode = self.view_mode;
         self.cut_holes(&mut scene);
         scene
     }

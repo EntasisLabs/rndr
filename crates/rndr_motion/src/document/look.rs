@@ -122,6 +122,10 @@ impl Sky {
     }
 }
 
+fn is_zero(v: &f32) -> bool {
+    *v == 0.0
+}
+
 /// What the surface of an [`Object`] is like, besides its colour. Each goes from 0
 /// to 1.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -133,6 +137,15 @@ pub struct Look {
     pub opacity: f32,
     /// How much it mirrors the light and the sky.
     pub shine: f32,
+    /// How metallic the surface is, from 0 (dielectric) to 1 (conductor).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub metallic: f32,
+    /// Microfacet roughness, from 0 (mirror) to 1 (matte). `None` derives from [`Self::shine`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub roughness: Option<f32>,
+    /// Clearcoat layer strength, from 0 to 1.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub clearcoat: f32,
 }
 
 impl Default for Look {
@@ -141,22 +154,38 @@ impl Default for Look {
             glow: 0.0,
             opacity: 1.0,
             shine: 0.0,
+            metallic: 0.0,
+            roughness: None,
+            clearcoat: 0.0,
         }
     }
 }
 
 impl Look {
+    /// Microfacet roughness used for physically based shading, clamped to a stable range.
+    pub fn effective_roughness(self) -> f32 {
+        let raw = self
+            .roughness
+            .unwrap_or_else(|| (0.85 - 0.78 * self.shine).clamp(0.06, 0.95));
+        raw.clamp(0.04, 1.0)
+    }
+
     /// What something looks like in a game when nobody said.
     pub(super) fn of(role: Role) -> Self {
-        let (glow, shine) = match role {
-            Role::Coin => (0.13, 0.5),
-            Role::Goal => (0.35, 0.2),
-            _ => (0.0, 0.0),
-        };
-        Self {
-            glow,
-            shine,
-            ..Self::default()
+        match role {
+            Role::Coin => Self {
+                glow: 0.13,
+                shine: 0.5,
+                metallic: 0.85,
+                roughness: Some(0.22),
+                ..Self::default()
+            },
+            Role::Goal => Self {
+                glow: 0.35,
+                shine: 0.2,
+                ..Self::default()
+            },
+            _ => Self::default(),
         }
     }
 }
@@ -227,7 +256,12 @@ impl Document {
 
 pub(super) fn check_look(look: &Look) -> Result<(), EditError> {
     let fits = |v: f32| (0.0..=1.0).contains(&v);
-    let all = fits(look.glow) && fits(look.opacity) && fits(look.shine);
+    let all = fits(look.glow)
+        && fits(look.opacity)
+        && fits(look.shine)
+        && fits(look.metallic)
+        && fits(look.clearcoat)
+        && look.roughness.is_none_or(fits);
     all.then_some(()).ok_or(EditError::Look)
 }
 
@@ -260,6 +294,7 @@ mod tests {
             glow: 0.5,
             opacity: 0.25,
             shine: 1.0,
+            ..Look::default()
         };
         project.edit(Edit::SetLook(id, Some(look))).unwrap();
         let made = project.document().clone();

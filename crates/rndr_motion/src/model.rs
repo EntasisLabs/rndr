@@ -15,6 +15,11 @@ use crate::quantized;
 use crate::sides;
 use crate::sight::Sight;
 
+mod pbr;
+mod tangents;
+
+pub(crate) use pbr::PbrMaterial;
+
 /// A mesh with bones, from a `.glb` or `.fbx` file. Without a skeleton it has one bone,
 /// which moves all of it.
 ///
@@ -70,17 +75,24 @@ pub(crate) struct Piece {
     pub picture: Option<usize>,
     /// Less of the picture than this is a hole.
     pub cutoff: f32,
+    /// Whether `alphaMode` is `BLEND` (alpha-blended rather than alpha-cutout).
+    pub blend: bool,
     /// Whether it is seen from behind too.
     pub two_sided: bool,
     /// What shapes do to it.
     pub morphs: Vec<Offsets>,
+    /// Physically-based material parameters and texture indices.
+    pub pbr: PbrMaterial,
 }
 
 #[derive(Clone, Copy)]
 pub(crate) struct Vertex {
     pub at: Vec3,
     pub normal: Vec3,
+    /// Unit tangent in `xyz` and bitangent handedness (`+1.0` or `-1.0`) in `w`.
+    pub tangent: Vec4,
     pub uv: Vec2,
+    pub uv1: Vec2,
     pub color: Vec4,
     /// What moves it, and by which shares. The shares add up to 1.
     pub binds: [u16; 4],
@@ -149,10 +161,12 @@ impl Model {
     /// All but the file.
     fn parse(file: &[u8], grown: f32) -> Result<Self, String> {
         let (gltf, buffers) = open(file)?;
+        let raw_materials = pbr::raw_material_info(file);
         let nodes = Nodes::new(&gltf)?;
         let mut reader = Reader {
             buffers: &buffers,
             nodes: &nodes,
+            raw_materials: &raw_materials,
             rigid: Vec::new(),
             skins: Vec::new(),
             binds: Vec::new(),
@@ -647,6 +661,7 @@ pub(crate) fn name(name: &str) -> String {
 struct Reader<'a> {
     buffers: &'a [Vec<u8>],
     nodes: &'a Nodes,
+    raw_materials: &'a [pbr::RawMaterialInfo],
     /// The bind of each node with a mesh that doesn't bend.
     rigid: Vec<(usize, u16)>,
     /// The first bind of each skin that is used.
@@ -725,7 +740,9 @@ impl Reader<'_> {
         let blank = Vertex {
             at: Vec3::ZERO,
             normal: Vec3::ZERO,
+            tangent: Vec4::new(1.0, 0.0, 0.0, 1.0),
             uv: Vec2::ZERO,
+            uv1: Vec2::ZERO,
             color: Vec4::ONE,
             binds: [first; 4],
             shares: Vec4::X,
@@ -749,24 +766,29 @@ impl Reader<'_> {
             return Ok(());
         }
         let material = part.material();
+        let raw = material
+            .index()
+            .and_then(|idx| self.raw_materials.get(idx).copied())
+            .unwrap_or_default();
+        let (pbr, spec_gloss_color) = PbrMaterial::from_gltf(&material, raw);
         let look = material.pbr_metallic_roughness();
         // Older files have their colour elsewhere.
         let old = material.pbr_specular_glossiness();
-        let (texture, color) = match &old {
+        let (texture, raw_color) = match &old {
             Some(old) => (old.diffuse_texture(), old.diffuse_factor()),
             None => (look.base_color_texture(), look.base_color_factor()),
         };
-        let part_of = texture.as_ref().and_then(|t| t.texture_transform());
-        let set = texture.as_ref().map_or(0, |t| t.tex_coord());
-        let set = part_of.as_ref().and_then(|p| p.tex_coord()).unwrap_or(set);
-        if let Some(all) = reader.read_tex_coords(set) {
+        let color: Vec4 = spec_gloss_color.unwrap_or_else(|| raw_color.into());
+        if let Some(all) = reader.read_tex_coords(0) {
             for (vertex, uv) in vertices.iter_mut().zip(all.into_f32()) {
-                vertex.uv = uv.into();
-                if let Some(part) = &part_of {
-                    let at = vertex.uv * Vec2::from(part.scale());
-                    let turned = Vec2::from_angle(-part.rotation()).rotate(at);
-                    vertex.uv = turned + Vec2::from(part.offset());
-                }
+                let uv: Vec2 = uv.into();
+                vertex.uv = uv;
+                vertex.uv1 = uv;
+            }
+        }
+        if let Some(all) = reader.read_tex_coords(1) {
+            for (vertex, uv) in vertices.iter_mut().zip(all.into_f32()) {
+                vertex.uv1 = uv.into();
             }
         }
         if let Some(all) = reader.read_colors(0) {
@@ -800,22 +822,27 @@ impl Reader<'_> {
             }
             None => round_off(&mut vertices, &indices),
         }
-        let cutoff = match material.alpha_mode() {
-            gltf::material::AlphaMode::Opaque => 0.0,
-            gltf::material::AlphaMode::Mask => material.alpha_cutoff().unwrap_or(0.5),
-            // Nothing is see-through here. It is there or it isn't.
-            gltf::material::AlphaMode::Blend => 0.5,
+        match reader.read_tangents() {
+            Some(all) => tangents::from_gltf(&mut vertices, all),
+            None => tangents::compute(&mut vertices, &indices),
+        }
+        let (cutoff, blend) = match material.alpha_mode() {
+            gltf::material::AlphaMode::Opaque => (0.0, false),
+            gltf::material::AlphaMode::Mask => (material.alpha_cutoff().unwrap_or(0.5), false),
+            gltf::material::AlphaMode::Blend => (0.0, true),
         };
         let mesh = (&vertices[..], &indices[..]);
         let morphs = self.morphs.piece(part, buffers, shapes, mesh, smooth);
         self.pieces.push(Piece {
             vertices,
             indices,
-            color: color.into(),
+            color,
             picture: texture.map(|t| t.texture().source().index()),
             cutoff,
+            blend,
             two_sided: material.double_sided(),
             morphs,
+            pbr,
         });
         Ok(())
     }

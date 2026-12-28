@@ -439,7 +439,12 @@ impl Form {
         &self.hulls
     }
 
-    #[cfg(any(feature = "viewport", feature = "print"))]
+    /// Export this shape as a self-contained binary glTF 2.0 (`.glb`) asset with
+    /// positions, normals, UVs, and a physically based metallic-roughness material.
+    pub fn to_glb(&self, name: &str, color: rndr_core::Color, look: crate::Look) -> Vec<u8> {
+        crate::design::export_glb::to_glb(self, name, color, look)
+    }
+
     pub(crate) fn mesh(&self) -> &Mesh {
         &self.mesh
     }

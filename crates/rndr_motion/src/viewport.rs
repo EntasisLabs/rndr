@@ -11,18 +11,25 @@ use rndr_render::{wgpu, EffectContext, GpuEffect, ScenePainter};
 use crate::bloom::Bloom;
 use crate::document::Look;
 use crate::form::{Form, VERTEX_FLOATS};
-use crate::scene::{Cube, Face, Floor, Scene3d, Shape};
-use crate::shadow::ShadowView;
+use crate::gtao::Gtao;
+use crate::ibl::Ibl;
+use crate::scene::{Cube, Face, Floor, Scene3d, Shape, ViewMode};
+use crate::shadow::{CascadeSet, CASCADE_COUNT, CSM_UNIFORM_FLOATS};
 use crate::skin::Skins;
 use crate::sky;
 
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
-/// Four columns, a normal with a [`Part`], a colour, and a look.
-const FACE_FLOATS: usize = 28;
-/// Most texels along each side of the shadow map.
+/// Four columns, a normal with a [`Part`], a colour, a look, and PBR params.
+const FACE_FLOATS: usize = 32;
+/// Maximum texels per side of each shadow cascade map.
 const SHADOW_SIZE: u32 = 2048;
-/// Two matrices, four vectors, and the sky.
-const FRAME_FLOATS: usize = 48 + sky::FLOATS;
+/// `Frame` uniform size: view_proj(16) + view_z_row(4) + eye(4) + light(4) + light_color(4)
+/// + CsmData(84) + render_cfg(4) + sky(36) = 156 floats.
+const FRAME_FLOATS: usize = 32 + CSM_UNIFORM_FLOATS + 4 + sky::FLOATS;
+/// `Placed` uniform size: rect(4) + size(4) + post(4) = 12 floats.
+const PLACED_FLOATS: usize = 12;
+/// `PassView` uniform size: view_projection(16) + eye(4) = 20 floats.
+const PASS_VIEW_FLOATS: usize = 20;
 
 /// A scene the app changes and a [`Viewport`] draws.
 pub type SharedScene = Arc<Mutex<Scene3d>>;
@@ -31,16 +38,9 @@ pub type SharedScene = Arc<Mutex<Scene3d>>;
 ///
 /// Register it in [`GpuEffects`](rndr_render::GpuEffects) and put an
 /// [`EffectSlot`](rndr_core::EffectSlot) with the same id where it should
-/// show. It has its own depth buffer and draws multisampled when the device
-/// can, then places the finished picture in the slot. The light casts shadows
-/// from shape to shape, and onto the floor when the scene has one.
-///
-/// Under a sky the floor goes on to the horizon. What is brighter than white, such
-/// as the sun and what glows, spills over a little, where the device can keep
-/// numbers that large. Elsewhere, as with WebGL2, it is only bright.
-///
-/// What is see-through is drawn after everything solid, the farthest first, and its
-/// shadow is lighter.
+/// show. It renders HDR physically based lighting with GPU-baked Sky IBL,
+/// 4-cascade stabilized shadow maps, horizon-based GTAO, Karis-averaged bloom,
+/// AgX filmic tone mapping, and viewport inspection modes.
 ///
 /// Give each viewport one slot. Two views of a scene are two viewports.
 pub struct Viewport {
@@ -50,7 +50,7 @@ pub struct Viewport {
 }
 
 /// A piece of a shape that has a canvas of its own. The numbers and the counts
-/// match `spot` in viewport.wgsl, which makes the vertices.
+/// match `spot` in `viewport.wgsl`, which makes the vertices.
 #[derive(Clone, Copy)]
 enum Part {
     /// A side of a cube.
@@ -100,12 +100,11 @@ impl Part {
             Self::Top | Self::Bottom => 128 * 3,
             Self::Side => 128 * 6,
             Self::Ball => 128 * 64 * 6,
-            // The shape has them.
             Self::Made => 0,
         }
     }
 
-    /// What `FaceIn` in viewport.wgsl reads.
+    /// What `FaceIn` in `viewport.wgsl` reads.
     fn instance(self, face: Face, cube: &Cube) -> impl Iterator<Item = f32> {
         let model = cube.model();
         let [right, up, out] = face.axes();
@@ -119,16 +118,23 @@ impl Part {
         let normal = normals.transform_vector3(out).normalize_or_zero();
         let normal = normal.extend(f32::from(self as u8)).to_array();
         let color = linear(cube.color).to_array();
+        let pbr = [
+            cube.look.metallic,
+            cube.look.effective_roughness(),
+            cube.look.clearcoat,
+            0.0,
+        ];
         place
             .to_cols_array()
             .into_iter()
             .chain(normal)
             .chain(color)
             .chain(look_of(cube.look))
+            .chain(pbr)
     }
 }
 
-/// `FaceIn.look` in viewport.wgsl.
+/// `FaceIn.look` in `viewport.wgsl`.
 pub(crate) fn look_of(look: Look) -> [f32; 4] {
     let opacity = if is_clear(look) { look.opacity } else { 1.0 };
     [opacity, look.glow, look.shine, 0.0]
@@ -150,7 +156,6 @@ struct Made {
     clear_faces: wgpu::RenderPipeline,
     shadow: wgpu::RenderPipeline,
     thin_shadow: wgpu::RenderPipeline,
-    /// The vertices of each form in the scene.
     loaded: Vec<(Arc<Form>, wgpu::Buffer)>,
 }
 
@@ -187,7 +192,6 @@ impl Made {
 /// A part as it is drawn.
 struct Drawn {
     vertices: std::ops::Range<u32>,
-    /// Which of [`Made::loaded`] has its vertices. The shader makes those of others.
     form: Option<usize>,
     canvas: wgpu::BindGroup,
     is_clear: bool,
@@ -195,50 +199,61 @@ struct Drawn {
 
 struct Painted {
     painter: ScenePainter,
-    /// What the texture shows. Held so its address can't be reused.
     source: Option<(Arc<Scene>, [f32; 2], f32)>,
+}
+
+struct SkyPipelines {
+    ground: wgpu::RenderPipeline,
+    ground_depth: wgpu::RenderPipeline,
+    sky: wgpu::RenderPipeline,
 }
 
 struct Gpu {
     device: wgpu::Device,
+    shader: wgpu::ShaderModule,
+    float_target: bool,
     target_format: wgpu::TextureFormat,
     target_samples: u32,
-    /// Format and sample count of the 3D picture.
     format: wgpu::TextureFormat,
     samples: u32,
     layouts: Layouts,
     faces: wgpu::RenderPipeline,
     clear_faces: wgpu::RenderPipeline,
     grid: wgpu::RenderPipeline,
-    ground: wgpu::RenderPipeline,
-    sky: wgpu::RenderPipeline,
-    sparks: wgpu::RenderPipeline,
-    /// `None` when the picture can't be brighter than white.
+    sky_gpu: Option<SkyPipelines>,
+    sparks: Option<wgpu::RenderPipeline>,
     bloom: Option<Bloom>,
+    ibl: Option<Ibl>,
+    gtao: Option<Gtao>,
     place: wgpu::RenderPipeline,
     canvas_sampler: wgpu::Sampler,
     picture_sampler: wgpu::Sampler,
     frame_uniform: wgpu::Buffer,
     place_uniform: wgpu::Buffer,
-    /// Draws depth from the light.
+    /// Per-cascade shadow uniforms (0..4) and camera depth-prepass uniform (index 4).
+    pass_views: [PassUniform; CASCADE_COUNT + 1],
     shadow: wgpu::RenderPipeline,
-    /// The same for what is see-through.
     thin_shadow: wgpu::RenderPipeline,
     shadow_sampler: wgpu::Sampler,
-    shadow_frame: wgpu::BindGroup,
-    shadow_map: ShadowMap,
-    skins: Skins,
-    made: Made,
-    /// Stands in on a face with no canvas.
+    shadow_array: ShadowArray,
+    skins: Option<Skins>,
+    made: Option<Made>,
     blank: wgpu::TextureView,
+    white: wgpu::TextureView,
+    blank_cube: wgpu::TextureView,
     picture: Option<Picture>,
 }
 
-/// Depth from the light, and what reads it.
-struct ShadowMap {
+struct PassUniform {
+    buffer: wgpu::Buffer,
+    bind: wgpu::BindGroup,
+}
+
+/// Four-layer `texture_depth_2d_array` for directional cascaded shadow maps.
+struct ShadowArray {
     size: u32,
-    view: wgpu::TextureView,
-    frame: wgpu::BindGroup,
+    array_view: wgpu::TextureView,
+    layer_views: [wgpu::TextureView; CASCADE_COUNT],
 }
 
 struct Picture {
@@ -246,6 +261,8 @@ struct Picture {
     multisampled: Option<wgpu::TextureView>,
     resolved: wgpu::TextureView,
     depth: wgpu::TextureView,
+    /// Single-sample depth buffer rendered for GTAO alongside MSAA 4x shading.
+    depth_1x: wgpu::TextureView,
 }
 
 impl Viewport {
@@ -310,7 +327,6 @@ impl GpuEffect for Viewport {
             return;
         }
         let shared = Arc::clone(&self.scene);
-        // The scene is plain data, so a panic elsewhere can't leave it broken.
         let scene = shared.lock().unwrap_or_else(|poison| poison.into_inner());
         let fresh = self.gpu.as_ref().is_none_or(|gpu| {
             gpu.device != *cx.device
@@ -325,16 +341,128 @@ impl GpuEffect for Viewport {
             return;
         };
         gpu.fit(size);
-        let most = SHADOW_SIZE.min(limit);
-        let shadow = scene.shadow_view(most);
-        if let Some(shadow) = shadow.filter(|s| s.resolution != gpu.shadow_map.size) {
-            gpu.shadow_map = gpu.shadow_map(shadow.resolution);
+        let needs_ibl = scene.sky.is_some()
+            || !scene.skins.is_empty()
+            || scene
+                .cubes
+                .iter()
+                .any(|c| c.look.metallic > 0.01 || c.look.shine > 0.01 || c.look.clearcoat > 0.01);
+        if needs_ibl {
+            let ibl = gpu
+                .ibl
+                .get_or_insert_with(|| Ibl::new(cx.device, gpu.float_target));
+            ibl.update(cx, scene.sky, scene.light);
         }
-        gpu.write_uniforms(cx, &scene, size, shadow);
-        gpu.skins.load(cx, &gpu.layouts, &scene);
-        gpu.made.load(cx, &scene);
-        gpu.draw_scene(cx, &scene, &self.canvases, shadow.is_some());
+
+        let aspect = size[0] as f32 / size[1] as f32;
+        let most = SHADOW_SIZE.min(limit);
+        let cascades = scene.shadow_cascades(aspect, most);
+        if let Some(csm) = cascades.filter(|c| c.resolution != gpu.shadow_array.size) {
+            gpu.shadow_array = create_shadow_array(&gpu.device, csm.resolution);
+        }
+        gpu.write_uniforms(cx, &scene, size, cascades);
+        if !scene.skins.is_empty() {
+            let skins = gpu.skins.get_or_insert_with(|| {
+                Skins::new(
+                    &gpu.device,
+                    &gpu.shader,
+                    &gpu.layouts,
+                    (gpu.format, gpu.samples),
+                )
+            });
+            skins.load(cx, &gpu.layouts, &scene);
+        } else if let Some(skins) = &mut gpu.skins {
+            skins.load(cx, &gpu.layouts, &scene);
+        }
+        let has_made = scene
+            .cubes
+            .iter()
+            .any(|c| matches!(c.shape, Shape::Made(_)));
+        if has_made {
+            let made = gpu.made.get_or_insert_with(|| {
+                Made::new(
+                    &gpu.device,
+                    &gpu.shader,
+                    &gpu.layouts,
+                    (gpu.format, gpu.samples),
+                )
+            });
+            made.load(cx, &scene);
+        } else if let Some(made) = &mut gpu.made {
+            made.load(cx, &scene);
+        }
+        gpu.draw_scene(cx, &scene, &self.canvases, cascades, aspect);
         gpu.place(cx, scene.is_bright());
+    }
+}
+
+impl Made {
+    fn new(
+        device: &wgpu::Device,
+        shader: &wgpu::ShaderModule,
+        layouts: &Layouts,
+        target: (wgpu::TextureFormat, u32),
+    ) -> Self {
+        let instances = face_instance_layout();
+        let corners = wgpu::VertexBufferLayout {
+            array_stride: (VERTEX_FLOATS * 4) as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &wgpu::vertex_attr_array![
+                7 => Float32x3, 8 => Float32x3, 9 => Float32x3
+            ],
+        };
+        let buffers = [Some(instances), Some(corners)];
+        let on_faces = [&layouts.shaded, &layouts.picture];
+        let shadow_groups = [&layouts.frame];
+        Self {
+            faces: pipeline(
+                device,
+                shader,
+                ["made_vs", "face_fs"],
+                &on_faces,
+                &buffers,
+                target,
+                Depth::Solid,
+            ),
+            clear_faces: pipeline(
+                device,
+                shader,
+                ["made_vs", "face_fs"],
+                &on_faces,
+                &buffers,
+                target,
+                Depth::Clear,
+            ),
+            shadow: shadow_pipeline(
+                device,
+                shader,
+                ("made_shadow_vs", None),
+                &shadow_groups,
+                &buffers,
+            ),
+            thin_shadow: shadow_pipeline(
+                device,
+                shader,
+                ("made_thin_vs", Some("thin_fs")),
+                &shadow_groups,
+                &buffers,
+            ),
+            loaded: Vec::new(),
+        }
+    }
+}
+
+const FACE_ATTRS: [wgpu::VertexAttribute; 8] = wgpu::vertex_attr_array![
+    0 => Float32x4, 1 => Float32x4, 2 => Float32x4,
+    3 => Float32x4, 4 => Float32x4, 5 => Float32x4,
+    6 => Float32x4, 10 => Float32x4
+];
+
+fn face_instance_layout() -> wgpu::VertexBufferLayout<'static> {
+    wgpu::VertexBufferLayout {
+        array_stride: (FACE_FLOATS * 4) as u64,
+        step_mode: wgpu::VertexStepMode::Instance,
+        attributes: &FACE_ATTRS,
     }
 }
 
@@ -342,8 +470,8 @@ impl Gpu {
     fn new(cx: &EffectContext<'_>) -> Self {
         let device = cx.device;
         let site = cx.site;
-        // Lighting adds up in linear light. Half float keeps it from banding.
-        let format = if cx.float_color_target() {
+        let float_target = cx.float_color_target();
+        let format = if float_target {
             wgpu::TextureFormat::Rgba16Float
         } else {
             wgpu::TextureFormat::Rgba8UnormSrgb
@@ -356,42 +484,32 @@ impl Gpu {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("motion-viewport"),
             source: wgpu::ShaderSource::Wgsl(
-                concat!(include_str!("viewport.wgsl"), include_str!("sky.wgsl")).into(),
+                concat!(
+                    include_str!("csm.wgsl"),
+                    include_str!("tonemap.wgsl"),
+                    include_str!("viewport.wgsl"),
+                    include_str!("sky.wgsl"),
+                )
+                .into(),
             ),
         });
-        let instances = wgpu::VertexBufferLayout {
-            array_stride: (FACE_FLOATS * 4) as u64,
-            step_mode: wgpu::VertexStepMode::Instance,
-            attributes: &wgpu::vertex_attr_array![
-                0 => Float32x4, 1 => Float32x4, 2 => Float32x4,
-                3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4
-            ],
-        };
-        let corners = wgpu::VertexBufferLayout {
-            array_stride: (VERTEX_FLOATS * 4) as u64,
-            step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &wgpu::vertex_attr_array![
-                7 => Float32x3, 8 => Float32x3, 9 => Float32x3
-            ],
-        };
-        let specks = wgpu::VertexBufferLayout {
-            array_stride: (sky::SPARK_FLOATS * 4) as u64,
-            step_mode: wgpu::VertexStepMode::Instance,
-            attributes: &wgpu::vertex_attr_array![
-                0 => Float32x4, 1 => Float32x4, 2 => Float32x4
-            ],
-        };
         let layouts = Layouts::new(device);
-        let instances = [Some(instances)];
-        let made = [instances[0].clone(), Some(corners)];
-        let shadow = |vertex, fragment, buffers: &[_]| {
-            let layouts = [&layouts.frame];
-            shadow_pipeline(device, &shader, (vertex, fragment), &layouts, buffers)
-        };
-        let made_shadow = shadow("made_shadow_vs", None, &made);
-        let made_thin_shadow = shadow("made_thin_vs", Some("thin_fs"), &made);
-        let thin_shadow = shadow("thin_vs", Some("thin_fs"), &instances);
-        let shadow = shadow("shadow_vs", None, &instances);
+        let instances = [Some(face_instance_layout())];
+        let shadow_groups = [&layouts.frame];
+        let shadow = shadow_pipeline(
+            device,
+            &shader,
+            ("shadow_vs", None),
+            &shadow_groups,
+            &instances,
+        );
+        let thin_shadow = shadow_pipeline(
+            device,
+            &shader,
+            ("thin_vs", Some("thin_fs")),
+            &shadow_groups,
+            &instances,
+        );
         let shadow_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("motion-shadow"),
             mag_filter: wgpu::FilterMode::Linear,
@@ -408,23 +526,7 @@ impl Gpu {
         let face = ["face_vs", "face_fs"];
         let faces = draw(face, &on_faces, &instances, Depth::Solid);
         let clear_faces = draw(face, &on_faces, &instances, Depth::Clear);
-        let made_face = ["made_vs", "face_fs"];
-        let made = Made {
-            faces: draw(made_face, &on_faces, &made, Depth::Solid),
-            clear_faces: draw(made_face, &on_faces, &made, Depth::Clear),
-            shadow: made_shadow,
-            thin_shadow: made_thin_shadow,
-            loaded: Vec::new(),
-        };
         let grid = draw(["grid_vs", "grid_fs"], &shaded, &[], Depth::Veil);
-        let ground = draw(["grid_vs", "ground_fs"], &shaded, &[], Depth::Beneath);
-        let sky = draw(["sky_vs", "sky_fs"], &shaded, &[], Depth::Clear);
-        let sparks = draw(
-            ["spark_vs", "spark_fs"],
-            &shaded,
-            &[Some(specks)],
-            Depth::Clear,
-        );
         let place = pipeline(
             device,
             &shader,
@@ -443,17 +545,19 @@ impl Gpu {
             })
         };
         let frame_uniform = uniform(FRAME_FLOATS);
-        let shadow_frame = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("motion-frame"),
-            layout: &layouts.frame,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: frame_uniform.as_entire_binding(),
-            }],
+        let pass_views = std::array::from_fn(|_| {
+            let buffer = uniform(PASS_VIEW_FLOATS);
+            let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("motion-pass-view"),
+                layout: &layouts.frame,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: buffer.as_entire_binding(),
+                }],
+            });
+            PassUniform { buffer, bind }
         });
-        // Until something casts a shadow, any size will do.
-        let skins = Skins::new(device, &shader, &layouts, target);
-        let shadow_map = shadow_map(device, 1, &layouts, &frame_uniform, &shadow_sampler);
+        let shadow_array = create_shadow_array(device, 1);
         let sampler = |anisotropy_clamp| {
             device.create_sampler(&wgpu::SamplerDescriptor {
                 label: Some("motion-viewport"),
@@ -464,34 +568,89 @@ impl Gpu {
                 ..Default::default()
             })
         };
+        let white_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("motion-white"),
+            size: wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        cx.queue.write_texture(
+            white_tex.as_image_copy(),
+            &[255u8, 255, 255, 255],
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(4),
+                rows_per_image: Some(1),
+            },
+            wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+        );
+        let white = white_tex.create_view(&wgpu::TextureViewDescriptor::default());
+
+        let cube_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("motion-blank-cube"),
+            size: wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 6,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let blank_cube = cube_tex.create_view(&wgpu::TextureViewDescriptor {
+            label: Some("motion-blank-cube"),
+            dimension: Some(wgpu::TextureViewDimension::Cube),
+            base_mip_level: 0,
+            mip_level_count: Some(1),
+            base_array_layer: 0,
+            array_layer_count: Some(6),
+            ..Default::default()
+        });
+
         Self {
             device: device.clone(),
+            shader,
+            float_target,
             target_format: site.format,
             target_samples: site.samples,
             format,
             samples,
-            shadow_frame,
+            pass_views,
             shadow_sampler,
             shadow,
             thin_shadow,
-            shadow_map,
-            skins,
-            made,
+            shadow_array,
+            skins: None,
+            made: None,
             faces,
             clear_faces,
             grid,
-            ground,
-            sky,
-            sparks,
-            bloom: cx.float_color_target().then(|| Bloom::new(device)),
+            sky_gpu: None,
+            sparks: None,
+            bloom: None,
+            ibl: None,
+            gtao: None,
             layouts,
             place,
-            // Keeps text readable on a face seen edge-on.
             canvas_sampler: sampler(16),
             picture_sampler: sampler(1),
             frame_uniform,
-            place_uniform: uniform(8),
-            // Zeroed by wgpu, so it is transparent.
+            place_uniform: uniform(PLACED_FLOATS),
             blank: texture(
                 device,
                 [1, 1],
@@ -499,18 +658,10 @@ impl Gpu {
                 1,
                 wgpu::TextureUsages::TEXTURE_BINDING,
             ),
+            white,
+            blank_cube,
             picture: None,
         }
-    }
-
-    fn shadow_map(&self, size: u32) -> ShadowMap {
-        shadow_map(
-            &self.device,
-            size,
-            &self.layouts,
-            &self.frame_uniform,
-            &self.shadow_sampler,
-        )
     }
 
     fn fit(&mut self, size: [u32; 2]) {
@@ -519,6 +670,9 @@ impl Gpu {
         }
         if let Some(bloom) = &mut self.bloom {
             bloom.forget();
+        }
+        if let Some(gtao) = &mut self.gtao {
+            gtao.forget();
         }
         let attachment = wgpu::TextureUsages::RENDER_ATTACHMENT;
         self.picture = Some(Picture {
@@ -533,6 +687,13 @@ impl Gpu {
                 attachment | wgpu::TextureUsages::TEXTURE_BINDING,
             ),
             depth: texture(&self.device, size, DEPTH, self.samples, attachment),
+            depth_1x: texture(
+                &self.device,
+                size,
+                DEPTH,
+                1,
+                attachment | wgpu::TextureUsages::TEXTURE_BINDING,
+            ),
         });
     }
 
@@ -541,19 +702,25 @@ impl Gpu {
         cx: &mut EffectContext<'_>,
         scene: &Scene3d,
         size: [u32; 2],
-        shadow: Option<ShadowView>,
+        cascades: Option<CascadeSet>,
     ) {
         let site = cx.site;
         let aspect = size[0] as f32 / size[1] as f32;
+        let view = scene.camera.view();
+        let view_proj = scene.camera.projection(aspect) * view;
+        // Negative row 2 of right-handed view matrix gives positive view-space depth.
+        let view_z_row = -view.row(2);
+        let eye = scene.camera.eye();
         let light = scene.light;
         let color = linear(light.color) * light.intensity;
         let stored_linear =
             site.format.is_srgb() || site.format == wgpu::TextureFormat::Rgba16Float;
         let encoded = f32::from(u8::from(!stored_linear));
         let mut frame = Vec::with_capacity(FRAME_FLOATS);
-        frame.extend(scene.camera.view_projection(aspect).to_cols_array());
+        frame.extend(view_proj.to_cols_array());
+        frame.extend(view_z_row.to_array());
         let lines = f32::from(u8::from(scene.floor == Floor::Grid));
-        frame.extend(scene.camera.eye().extend(lines).to_array());
+        frame.extend(eye.extend(lines).to_array());
         frame.extend(
             light
                 .toward
@@ -562,13 +729,34 @@ impl Gpu {
                 .to_array(),
         );
         frame.extend([color.x, color.y, color.z, encoded]);
-        let matrix = shadow.map_or(Mat4::IDENTITY, |s| s.matrix);
-        frame.extend(matrix.to_cols_array());
-        frame.extend(shadow.map_or([0.0; 4], |s| {
-            [1.0, s.apart / s.resolution as f32, s.texel, s.slope]
-        }));
+        let csm_floats =
+            cascades.map_or_else(CascadeSet::empty_uniform_floats, |c| c.uniform_floats());
+        frame.extend(csm_floats);
+        let ao_strength = scene.ao_strength.clamp(0.0, 1.0);
+        frame.extend([
+            size[0] as f32,
+            size[1] as f32,
+            ao_strength,
+            scene.view_mode.as_u32() as f32,
+        ]);
         frame.extend(scene.air(aspect));
         cx.write_buffer(&self.frame_uniform, 0, &bytes(&frame));
+
+        // Write per-cascade matrices into slots 0..4 and camera view_proj into slot 4.
+        let eye_arr = eye.extend(0.0).to_array();
+        if let Some(csm) = cascades {
+            for (i, cascade) in csm.cascades.iter().enumerate() {
+                let mut data = Vec::with_capacity(PASS_VIEW_FLOATS);
+                data.extend(cascade.matrix.to_cols_array());
+                data.extend(eye_arr);
+                cx.write_buffer(&self.pass_views[i].buffer, 0, &bytes(&data));
+            }
+        }
+        let mut cam_pass = Vec::with_capacity(PASS_VIEW_FLOATS);
+        cam_pass.extend(view_proj.to_cols_array());
+        cam_pass.extend(eye_arr);
+        cx.write_buffer(&self.pass_views[CASCADE_COUNT].buffer, 0, &bytes(&cam_pass));
+
         let mut placed = site.rect.to_vec();
         let bright = match (scene.is_bright(), scene.sky.is_some()) {
             (false, _) => 0.0,
@@ -576,23 +764,89 @@ impl Gpu {
             (true, true) => 2.0,
         };
         placed.extend([site.size[0] as f32, site.size[1] as f32, encoded, bright]);
+        placed.extend([scene.exposure, scene.view_mode.as_u32() as f32, 0.0, 0.0]);
         cx.write_buffer(&self.place_uniform, 0, &bytes(&placed));
     }
 
+    fn ensure_sky_pipelines(&mut self) {
+        if self.sky_gpu.is_some() {
+            return;
+        }
+        let target = (self.format, self.samples);
+        let shaded = [&self.layouts.shaded];
+        let shadow_groups = [&self.layouts.frame];
+        let ground = pipeline(
+            &self.device,
+            &self.shader,
+            ["grid_vs", "ground_fs"],
+            &shaded,
+            &[],
+            target,
+            Depth::Beneath,
+        );
+        let ground_depth = shadow_pipeline(
+            &self.device,
+            &self.shader,
+            ("ground_depth_vs", None),
+            &shadow_groups,
+            &[],
+        );
+        let sky = pipeline(
+            &self.device,
+            &self.shader,
+            ["sky_vs", "sky_fs"],
+            &shaded,
+            &[],
+            target,
+            Depth::Clear,
+        );
+        self.sky_gpu = Some(SkyPipelines {
+            ground,
+            ground_depth,
+            sky,
+        });
+    }
+
+    fn ensure_sparks_pipeline(&mut self) {
+        if self.sparks.is_some() {
+            return;
+        }
+        let specks = wgpu::VertexBufferLayout {
+            array_stride: (sky::SPARK_FLOATS * 4) as u64,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &wgpu::vertex_attr_array![
+                0 => Float32x4, 1 => Float32x4, 2 => Float32x4
+            ],
+        };
+        self.sparks = Some(pipeline(
+            &self.device,
+            &self.shader,
+            ["spark_vs", "spark_fs"],
+            &[&self.layouts.shaded],
+            &[Some(specks)],
+            (self.format, self.samples),
+            Depth::Clear,
+        ));
+    }
+
     fn draw_scene(
-        &self,
+        &mut self,
         cx: &mut EffectContext<'_>,
         scene: &Scene3d,
         canvases: &HashMap<(usize, Face), Painted>,
-        shadows: bool,
+        cascades: Option<CascadeSet>,
+        aspect: f32,
     ) {
+        if scene.sky.is_some() {
+            self.ensure_sky_pipelines();
+        }
         let Some(picture) = &self.picture else {
             return;
         };
+        let picture_size = picture.size;
         let mut instances = Vec::with_capacity(scene.cubes.len() * 6 * FACE_FLOATS);
         let mut parts = Vec::with_capacity(scene.cubes.len() * 6);
         let eye = scene.camera.eye();
-        // See-through things, with how far away they are.
         let mut clear: Vec<(f32, Clear)> = Vec::new();
         for (index, cube) in scene.cubes.iter().enumerate() {
             if is_gone(cube.look) {
@@ -626,7 +880,10 @@ impl Gpu {
                     ],
                 });
                 let made = match &cube.shape {
-                    Shape::Made(form) => form.mesh().vertices_of(face).zip(self.made.find(form)),
+                    Shape::Made(form) => self
+                        .made
+                        .as_ref()
+                        .and_then(|m| form.mesh().vertices_of(face).zip(m.find(form))),
                     _ => None,
                 };
                 parts.push(Drawn {
@@ -647,12 +904,59 @@ impl Gpu {
             mapped_at_creation: false,
         });
         cx.queue.write_buffer(&buffer, 0, &instances);
-        if shadows {
+
+        // Pass 1: Render active shadow cascade layers.
+        if let Some(csm) = cascades {
+            for layer in 0..csm.active {
+                let mut pass = cx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("motion-csm-shadow"),
+                    color_attachments: &[],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &self.shadow_array.layer_views[layer],
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(1.0),
+                            store: wgpu::StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                let cascade_bind = &self.pass_views[layer].bind;
+                pass.set_bind_group(0, cascade_bind, &[]);
+                pass.set_vertex_buffer(0, buffer.slice(..));
+                let made_shadow = self.made.as_ref().map(|m| &m.shadow);
+                let made_thin = self.made.as_ref().map(|m| &m.thin_shadow);
+                for (pipelines, thin) in [
+                    ((&self.shadow, made_shadow), false),
+                    ((&self.thin_shadow, made_thin), true),
+                ] {
+                    let such = (0..parts.len()).filter(|at| parts[*at].is_clear == thin);
+                    self.draw_parts(&mut pass, pipelines, &parts, such, false);
+                }
+                if let Some(skins) = &self.skins {
+                    skins.draw_shadows(&mut pass, cascade_bind);
+                }
+            }
+        }
+
+        // Pass 2: 1x depth prepass + Horizon-based GTAO (only when AO is active and geometry exists).
+        let has_geom = !parts.is_empty() || !scene.skins.is_empty();
+        let ao_active = has_geom
+            && (scene.ao_strength > 0.001 || scene.view_mode == ViewMode::AmbientOcclusion);
+        let ao_strength = if scene.view_mode == ViewMode::AmbientOcclusion {
+            scene.ao_strength.max(1.0)
+        } else {
+            scene.ao_strength.clamp(0.0, 1.0)
+        };
+        if ao_active {
+            let depth_1x = &self.picture.as_ref().unwrap().depth_1x;
             let mut pass = cx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("motion-shadow"),
+                label: Some("motion-depth-prepass"),
                 color_attachments: &[],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &self.shadow_map.view,
+                    view: depth_1x,
                     depth_ops: Some(wgpu::Operations {
                         load: wgpu::LoadOp::Clear(1.0),
                         store: wgpu::StoreOp::Store,
@@ -663,23 +967,107 @@ impl Gpu {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_bind_group(0, &self.shadow_frame, &[]);
-            pass.set_vertex_buffer(0, buffer.slice(..));
-            for (pipelines, thin) in [
-                ([&self.shadow, &self.made.shadow], false),
-                ([&self.thin_shadow, &self.made.thin_shadow], true),
-            ] {
-                let such = (0..parts.len()).filter(|at| parts[*at].is_clear == thin);
-                self.draw_parts(&mut pass, pipelines, &parts, such, false);
+            let cam_bind = &self.pass_views[CASCADE_COUNT].bind;
+            pass.set_bind_group(0, cam_bind, &[]);
+            if !parts.is_empty() {
+                pass.set_vertex_buffer(0, buffer.slice(..));
+                let solid = (0..parts.len()).filter(|at| !parts[*at].is_clear);
+                let made_shadow = self.made.as_ref().map(|m| &m.shadow);
+                self.draw_parts(&mut pass, (&self.shadow, made_shadow), &parts, solid, false);
             }
-            self.skins.draw_shadows(&mut pass, &self.shadow_frame);
+            if let Some(skins) = &self.skins {
+                skins.draw_depth_prepass(&mut pass, cam_bind);
+            }
+            let has_ground = scene
+                .sky
+                .is_some_and(|s| s.has_ground() && eye.y > 0.0 && scene.floor != Floor::None);
+            if has_ground {
+                if let Some(sky_gpu) = &self.sky_gpu {
+                    pass.set_pipeline(&sky_gpu.ground_depth);
+                    pass.set_bind_group(0, cam_bind, &[]);
+                    pass.draw(0..6, 0..1);
+                }
+            }
         }
-        let (view, resolve_target) = match &picture.multisampled {
-            Some(view) => (view, Some(&picture.resolved)),
-            None => (&picture.resolved, None),
+        let gtao_view = if ao_active {
+            let proj = scene.camera.projection(aspect);
+            let inv_proj = proj.inverse();
+            let depth_1x = &self.picture.as_ref().unwrap().depth_1x;
+            let gtao = self.gtao.get_or_insert_with(|| Gtao::new(&self.device));
+            gtao.draw(cx, depth_1x, picture_size, proj, inv_proj, ao_strength)
+        } else {
+            &self.white
         };
+
+        let (ibl_irrad, ibl_pref, ibl_lut, ibl_samp, ibl_lut_samp) = match &self.ibl {
+            Some(ibl) => (
+                ibl.irradiance(),
+                ibl.prefiltered(),
+                ibl.brdf_lut(),
+                ibl.sampler(),
+                ibl.lut_sampler(),
+            ),
+            None => (
+                &self.blank_cube,
+                &self.blank_cube,
+                &self.white,
+                &self.picture_sampler,
+                &self.picture_sampler,
+            ),
+        };
+
+        let shaded_bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("motion-shaded-frame"),
+            layout: &self.layouts.shaded,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: self.frame_uniform.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&self.shadow_array.array_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&self.shadow_sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(ibl_irrad),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::TextureView(ibl_pref),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: wgpu::BindingResource::TextureView(ibl_lut),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: wgpu::BindingResource::Sampler(ibl_samp),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 7,
+                    resource: wgpu::BindingResource::Sampler(ibl_lut_samp),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 8,
+                    resource: wgpu::BindingResource::TextureView(gtao_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 9,
+                    resource: wgpu::BindingResource::Sampler(&self.picture_sampler),
+                },
+            ],
+        });
+
         let sparks = scene.spark_instances();
         let count = (sparks.len() / sky::SPARK_FLOATS) as u32;
+        if count > 0 {
+            self.ensure_sparks_pipeline();
+        }
         let sparks = (count > 0).then(|| {
             let sparks = bytes(&sparks);
             let buffer = cx.device.create_buffer(&wgpu::BufferDescriptor {
@@ -691,6 +1079,14 @@ impl Gpu {
             cx.queue.write_buffer(&buffer, 0, &sparks);
             buffer
         });
+
+        let picture = self.picture.as_ref().unwrap();
+        let (view, resolve_target) = match &picture.multisampled {
+            Some(view) => (view, Some(&picture.resolved)),
+            None => (&picture.resolved, None),
+        };
+
+        // Pass 3: Main HDR PBR scene pass.
         let mut pass = cx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("motion-scene"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -714,23 +1110,26 @@ impl Gpu {
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        // Every pipeline here that reads the frame reads it from the same place.
-        pass.set_bind_group(0, &self.shadow_map.frame, &[]);
+        pass.set_bind_group(0, &shaded_bind, &[]);
         if !parts.is_empty() {
             pass.set_vertex_buffer(0, buffer.slice(..));
             let solid = (0..parts.len()).filter(|at| !parts[*at].is_clear);
-            let pipelines = [&self.faces, &self.made.faces];
-            self.draw_parts(&mut pass, pipelines, &parts, solid, true);
+            let made_faces = self.made.as_ref().map(|m| &m.faces);
+            self.draw_parts(&mut pass, (&self.faces, made_faces), &parts, solid, true);
         }
-        self.skins.draw(&mut pass);
+        if let Some(skins) = &self.skins {
+            skins.draw(&mut pass);
+        }
         if let Some(sky) = &scene.sky {
             let on_ground = sky.has_ground() && eye.y > 0.0 && scene.floor != Floor::None;
-            if on_ground {
-                pass.set_pipeline(&self.ground);
-                pass.draw(0..6, 0..1);
+            if let Some(sky_gpu) = &self.sky_gpu {
+                if on_ground {
+                    pass.set_pipeline(&sky_gpu.ground);
+                    pass.draw(0..6, 0..1);
+                }
+                pass.set_pipeline(&sky_gpu.sky);
+                pass.draw(0..3, 0..1);
             }
-            pass.set_pipeline(&self.sky);
-            pass.draw(0..3, 0..1);
             if !on_ground {
                 self.draw_grid(&mut pass, scene.floor);
             }
@@ -738,35 +1137,45 @@ impl Gpu {
             self.draw_grid(&mut pass, scene.floor);
         }
 
-        let skins = self.skins.clear().map(|at| {
-            let middle = self.skins.middle(at);
-            (middle.distance(eye), Clear::Skin(at))
-        });
-        clear.extend(skins);
+        if let Some(skins) = &self.skins {
+            let skin_clear = skins.clear().map(|at| {
+                let middle = skins.middle(at);
+                (middle.distance(eye), Clear::Skin(at))
+            });
+            clear.extend(skin_clear);
+        }
         clear.sort_by(|a, b| b.0.total_cmp(&a.0));
         for (_, thing) in clear {
             match thing {
-                Clear::Skin(at) => self.skins.draw_clear(&mut pass, at),
+                Clear::Skin(at) => {
+                    if let Some(skins) = &self.skins {
+                        skins.draw_clear(&mut pass, at);
+                    }
+                }
                 Clear::Parts(all) => {
                     pass.set_vertex_buffer(0, buffer.slice(..));
-                    let pipelines = [&self.clear_faces, &self.made.clear_faces];
-                    self.draw_parts(&mut pass, pipelines, &parts, all, true);
+                    let made_clear = self.made.as_ref().map(|m| &m.clear_faces);
+                    self.draw_parts(
+                        &mut pass,
+                        (&self.clear_faces, made_clear),
+                        &parts,
+                        all,
+                        true,
+                    );
                 }
             }
         }
-        if let Some(sparks) = &sparks {
-            pass.set_pipeline(&self.sparks);
-            pass.set_vertex_buffer(0, sparks.slice(..));
+        if let (Some(sparks_buf), Some(sparks_pipe)) = (&sparks, &self.sparks) {
+            pass.set_pipeline(sparks_pipe);
+            pass.set_vertex_buffer(0, sparks_buf.slice(..));
             pass.draw(0..6, 0..count);
         }
     }
 
-    /// Draw `those` of `parts`, whose instances are bound. The first pipeline is for
-    /// what the shader makes the vertices of, and the second for forms.
     fn draw_parts(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
-        pipelines: [&wgpu::RenderPipeline; 2],
+        pipelines: (&wgpu::RenderPipeline, Option<&wgpu::RenderPipeline>),
         parts: &[Drawn],
         those: impl Iterator<Item = usize>,
         painted: bool,
@@ -776,11 +1185,17 @@ impl Gpu {
             let part = &parts[at];
             let made = part.form.is_some();
             if last != Some(made) {
-                pass.set_pipeline(pipelines[usize::from(made)]);
+                let pipe = if made {
+                    let Some(m) = pipelines.1 else { continue };
+                    m
+                } else {
+                    pipelines.0
+                };
+                pass.set_pipeline(pipe);
                 last = Some(made);
             }
-            if let Some(form) = part.form {
-                pass.set_vertex_buffer(1, self.made.loaded[form].1.slice(..));
+            if let (Some(form), Some(made_gpu)) = (part.form, &self.made) {
+                pass.set_vertex_buffer(1, made_gpu.loaded[form].1.slice(..));
             }
             if painted {
                 pass.set_bind_group(1, &part.canvas, &[]);
@@ -800,10 +1215,11 @@ impl Gpu {
         let Some(picture) = &self.picture else {
             return;
         };
-        let bloom = self.bloom.as_mut().filter(|_| bright);
-        let spilled = match bloom {
-            Some(bloom) => bloom.draw(cx, &picture.resolved, picture.size),
-            None => &self.blank,
+        let spilled = if bright && self.float_target {
+            let bloom = self.bloom.get_or_insert_with(|| Bloom::new(&self.device));
+            bloom.draw(cx, &picture.resolved, picture.size)
+        } else {
+            &self.blank
         };
         let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("motion-place"),
@@ -834,22 +1250,22 @@ impl Gpu {
     }
 }
 
-/// Something see-through: a run of parts of shapes, or a model.
 enum Clear {
     Parts(std::ops::Range<usize>),
     Skin(usize),
 }
 
-/// What the pipelines read. They share these, so that what is bound for one is
-/// there for the next.
+/// Shared bind group layouts across viewport and skinning pipelines.
 pub(crate) struct Layouts {
-    /// `Frame` alone, for drawing the shadow map.
+    /// `PassView` alone, for shadow cascades and the 1x depth prepass.
     pub frame: wgpu::BindGroupLayout,
-    /// `Frame` and the shadow map.
+    /// `Frame`, 4-cascade shadow array, Sky IBL cubemaps + BRDF LUT, and GTAO map.
     pub shaded: wgpu::BindGroupLayout,
-    /// A picture on a surface.
+    /// A 2D canvas texture on a shape face.
     pub picture: wgpu::BindGroupLayout,
-    /// Where the bones of a model are.
+    /// Full PBR material textures (base, metallic-roughness, normal, AO, emissive) + uniform.
+    pub pbr_material: wgpu::BindGroupLayout,
+    /// Skeletal bone pose matrices.
     pub pose: wgpu::BindGroupLayout,
 }
 
@@ -875,44 +1291,85 @@ impl Layouts {
             has_dynamic_offset: false,
             min_binding_size: None,
         };
-        let picture = |sample_type| wgpu::BindingType::Texture {
+        let tex_2d = |sample_type| wgpu::BindingType::Texture {
             sample_type,
             view_dimension: wgpu::TextureViewDimension::D2,
             multisampled: false,
         };
+        let tex_2d_array = |sample_type| wgpu::BindingType::Texture {
+            sample_type,
+            view_dimension: wgpu::TextureViewDimension::D2Array,
+            multisampled: false,
+        };
+        let tex_cube = |sample_type| wgpu::BindingType::Texture {
+            sample_type,
+            view_dimension: wgpu::TextureViewDimension::Cube,
+            multisampled: false,
+        };
         let (vertex, fragment) = (wgpu::ShaderStages::VERTEX, wgpu::ShaderStages::FRAGMENT);
-        let frame = (
+        let uniform_vf = (
             wgpu::ShaderStages::VERTEX_FRAGMENT,
             buffer(wgpu::BufferBindingType::Uniform),
         );
-        let map = (fragment, picture(wgpu::TextureSampleType::Depth));
-        let compares = wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison);
-        let color = picture(wgpu::TextureSampleType::Float { filterable: true });
-        let filters = wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering);
-        let bones = buffer(wgpu::BufferBindingType::Storage { read_only: true });
+        let uniform_f = (fragment, buffer(wgpu::BufferBindingType::Uniform));
+        let depth_arr = (fragment, tex_2d_array(wgpu::TextureSampleType::Depth));
+        let compares = (
+            fragment,
+            wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
+        );
+        let float_f = wgpu::TextureSampleType::Float { filterable: true };
+        let color_2d = (fragment, tex_2d(float_f));
+        let color_cube = (fragment, tex_cube(float_f));
+        let filters = (
+            fragment,
+            wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+        );
+        let bones = (
+            vertex,
+            buffer(wgpu::BufferBindingType::Storage { read_only: true }),
+        );
         Self {
-            frame: layout("motion-frame", &[frame]),
-            shaded: layout("motion-shaded", &[frame, map, (fragment, compares)]),
-            picture: layout("motion-picture", &[(fragment, color), (fragment, filters)]),
-            pose: layout("motion-pose", &[(vertex, bones)]),
+            frame: layout("motion-pass-view", &[uniform_vf]),
+            shaded: layout(
+                "motion-shaded",
+                &[
+                    uniform_vf, // 0: Frame
+                    depth_arr,  // 1: shadow_map (2d_array)
+                    compares,   // 2: shadow_sampler
+                    color_cube, // 3: ibl_irradiance
+                    color_cube, // 4: ibl_prefiltered
+                    color_2d,   // 5: ibl_brdf_lut
+                    filters,    // 6: ibl_sampler
+                    filters,    // 7: ibl_lut_sampler
+                    color_2d,   // 8: gtao_map
+                    filters,    // 9: gtao_sampler
+                ],
+            ),
+            picture: layout("motion-picture", &[color_2d, filters]),
+            pbr_material: layout(
+                "motion-pbr-material",
+                &[
+                    color_2d,  // 0: base color
+                    color_2d,  // 1: metallic-roughness
+                    color_2d,  // 2: normal map
+                    color_2d,  // 3: occlusion map
+                    color_2d,  // 4: emissive map
+                    filters,   // 5: sampler
+                    uniform_f, // 6: SkinMaterial uniform
+                ],
+            ),
+            pose: layout("motion-pose", &[bones]),
         }
     }
 }
 
-/// What a pipeline does with the depth buffer.
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Depth {
-    /// It has none.
     None,
-    /// Hides what is behind it.
     Solid,
-    /// The same, but gives way to anything that is just as far.
     Beneath,
-    /// Lies on what is behind it.
     Veil,
-    /// The same, and shows where something is just as far.
     Clear,
-    /// Hides what is behind it, without being seen.
     Unseen,
 }
 
@@ -929,7 +1386,6 @@ impl Depth {
             depth_compare: Some(compare),
             stencil: Default::default(),
             bias: wgpu::DepthBiasState {
-                // Enough for a tile that lies level with it, made of other triangles.
                 constant: if self == Self::Beneath { 64 } else { 0 },
                 slope_scale: if self == Self::Beneath { 2.0 } else { 0.0 },
                 clamp: 0.0,
@@ -952,7 +1408,6 @@ fn pipeline_layout(
     })
 }
 
-/// Without `groups`, what it reads follows from the shader.
 pub(crate) fn pipeline(
     device: &wgpu::Device,
     module: &wgpu::ShaderModule,
@@ -996,38 +1451,45 @@ pub(crate) fn pipeline(
     })
 }
 
-/// An empty map, bound for the pipelines that shade.
-fn shadow_map(
-    device: &wgpu::Device,
-    size: u32,
-    layouts: &Layouts,
-    frame: &wgpu::Buffer,
-    sampler: &wgpu::Sampler,
-) -> ShadowMap {
+fn create_shadow_array(device: &wgpu::Device, size: u32) -> ShadowArray {
     let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
-    let view = texture(device, [size; 2], DEPTH, 1, usage);
-    let frame = device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("motion-frame"),
-        layout: &layouts.shaded,
-        entries: &[
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: frame.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 1,
-                resource: wgpu::BindingResource::TextureView(&view),
-            },
-            wgpu::BindGroupEntry {
-                binding: 2,
-                resource: wgpu::BindingResource::Sampler(sampler),
-            },
-        ],
+    let tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("motion-csm-array"),
+        size: wgpu::Extent3d {
+            width: size,
+            height: size,
+            depth_or_array_layers: CASCADE_COUNT as u32,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: DEPTH,
+        usage,
+        view_formats: &[],
     });
-    ShadowMap { size, view, frame }
+    let array_view = tex.create_view(&wgpu::TextureViewDescriptor {
+        label: Some("motion-csm-array-view"),
+        dimension: Some(wgpu::TextureViewDimension::D2Array),
+        base_array_layer: 0,
+        array_layer_count: Some(CASCADE_COUNT as u32),
+        ..Default::default()
+    });
+    let layer_views = std::array::from_fn(|layer| {
+        tex.create_view(&wgpu::TextureViewDescriptor {
+            label: Some("motion-csm-layer"),
+            dimension: Some(wgpu::TextureViewDimension::D2),
+            base_array_layer: layer as u32,
+            array_layer_count: Some(1),
+            ..Default::default()
+        })
+    });
+    ShadowArray {
+        size,
+        array_view,
+        layer_views,
+    }
 }
 
-/// Depth alone, as the light sees it. The fragment entry leaves holes in it.
 pub(crate) fn shadow_pipeline(
     device: &wgpu::Device,
     module: &wgpu::ShaderModule,

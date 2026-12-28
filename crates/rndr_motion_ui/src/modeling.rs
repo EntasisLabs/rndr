@@ -7,8 +7,8 @@ use std::sync::{Arc, OnceLock};
 use rndr_kit::{Icon, PointerEvent};
 use rndr_motion::glam::{Mat4, Vec3};
 use rndr_motion::{
-    Bench, Built, Corner, Design, EdgeId, EdgeLine, Edit, Flat, Form, Object, ObjectId, Printer,
-    Problem, Rib, Scene3d, Shape, Side, Spot, Step, Tool, Touch, View, What,
+    ArrayKind, Bench, Built, Corner, Design, EdgeId, EdgeLine, Edit, Flat, Form, Object, ObjectId,
+    Printer, Problem, Rib, Scene3d, Shape, Side, Spot, Step, Tool, Touch, View, What,
 };
 
 use crate::editor::{number, Drag, Editor, Mode, Pick, CLICK};
@@ -48,6 +48,14 @@ pub enum StepAct {
     AllEdges,
     /// Have the other half be like this one.
     Mirror,
+    /// Hollow the solid into a thin-walled shell.
+    Shell,
+    /// Repeat the solid in a linear or radial array.
+    Array,
+    /// Switch an array step between linear (`false`) and radial (`true`).
+    ArrayRadial(bool),
+    /// Sweep a round profile along a curved path.
+    Sweep,
     /// What a mirror goes between, or the way back when that is so already.
     Toward(Vec3),
     /// Have it bend through its cross-sections, or go straight from each to the next.
@@ -80,6 +88,18 @@ pub enum StepNumber {
     Size,
     /// Where the middle of a mirror is.
     Middle,
+    /// Wall thickness of a shell step.
+    Thickness,
+    /// Number of copies in an array step.
+    Copies,
+    /// Step distance of a linear array.
+    ArrayStep,
+    /// Total sweep angle (in degrees) of a radial array.
+    ArrayAngle,
+    /// Total twist angle (in degrees) of a sweep step.
+    Twist,
+    /// End-of-path scale multiplier (in percent) of a sweep step.
+    ScaleEnd,
     /// Where the picked cross-section is.
     Rib,
     /// Where the picked corner is: 0 for across, 1 for up.
@@ -342,8 +362,13 @@ fn named(step: &Step, is_first: bool) -> (&'static str, Icon) {
         What::Pull { .. } if is_first => ("Shape", Icon::Square),
         What::Spin { .. } if is_first => ("Spun shape", Icon::Circle),
         What::Blend { .. } if is_first => ("Smooth body", Icon::Layers),
+        What::Sweep { .. } if is_first => ("Swept shape", Icon::Layers),
         what if what.cuts() => ("Cut", Icon::Scissors),
-        What::Pull { .. } | What::Spin { .. } | What::Blend { .. } => ("Added", Icon::Plus),
+        What::Pull { .. } | What::Spin { .. } | What::Blend { .. } | What::Sweep { .. } => {
+            ("Added", Icon::Plus)
+        }
+        What::Shell { .. } => ("Shell", Icon::Square),
+        What::Array { .. } => ("Array", Icon::Layers),
         What::Bevel {
             edges, round: true, ..
         } if edges.len() == 1 => ("Round edge", Icon::PenTool),
@@ -552,7 +577,9 @@ impl Editor {
                     // In becomes out.
                     *range = [-range[1], -range[0]];
                 }
-                What::Spin { cuts, .. } | What::Blend { cuts, .. } => *cuts = to,
+                What::Spin { cuts, .. } | What::Blend { cuts, .. } | What::Sweep { cuts, .. } => {
+                    *cuts = to
+                }
                 _ => {}
             }),
             StepAct::Round(to) => self.change_step(|what| {
@@ -562,6 +589,26 @@ impl Editor {
             }),
             StepAct::AllEdges => self.bevel_all(),
             StepAct::Mirror => self.mirror(),
+            StepAct::Shell => self.shell(),
+            StepAct::Array => self.array(),
+            StepAct::ArrayRadial(radial) => self.change_step(|what| {
+                if let What::Array { kind } = what {
+                    *kind = match (*kind, radial) {
+                        (ArrayKind::Linear { count, .. }, true) => ArrayKind::Radial {
+                            origin: Vec3::ZERO,
+                            axis: Vec3::Y,
+                            count,
+                            angle: std::f32::consts::TAU,
+                        },
+                        (ArrayKind::Radial { count, .. }, false) => ArrayKind::Linear {
+                            step: Vec3::new(1.5, 0.0, 0.0),
+                            count,
+                        },
+                        (same, _) => same,
+                    };
+                }
+            }),
+            StepAct::Sweep => self.sweep(),
             StepAct::Toward(way) => self.change_step(|what| {
                 if let What::Mirror { toward, middle } = what {
                     if toward.dot(way).abs() > 0.5 {
@@ -572,10 +619,9 @@ impl Editor {
                     }
                 }
             }),
-            StepAct::Smooth(to) => self.change_step(|what| {
-                if let What::Blend { smooth, .. } = what {
-                    *smooth = to;
-                }
+            StepAct::Smooth(to) => self.change_step(|what| match what {
+                What::Blend { smooth, .. } | What::Sweep { smooth, .. } => *smooth = to,
+                _ => {}
             }),
             StepAct::Next(part, on) => self.next_rib(part, on),
             StepAct::Add(Part::Section) => self.add_rib(),
@@ -640,6 +686,74 @@ impl Editor {
         let id = design.add(What::Mirror {
             toward: Vec3::NEG_X,
             middle: -middle,
+        });
+        if self.remake(made.id, &design) {
+            self.model.step = Some(id);
+        }
+    }
+
+    fn shell(&mut self) {
+        let Some(made) = self.made_one() else {
+            return;
+        };
+        let mut design = made.design;
+        let thickness = (made.built.form.size().min_element() * 0.12).clamp(0.02, 0.5);
+        let top = made
+            .built
+            .touch(
+                made.built.form.middle() + Vec3::Y * (made.built.form.size().y + 1.0),
+                Vec3::NEG_Y,
+            )
+            .map(|t| t.side)
+            .into_iter()
+            .collect();
+        let id = design.add(What::Shell {
+            thickness: round_off(thickness),
+            open: top,
+        });
+        if self.remake(made.id, &design) {
+            self.model.step = Some(id);
+        }
+    }
+
+    fn array(&mut self) {
+        let Some(made) = self.made_one() else {
+            return;
+        };
+        let mut design = made.design;
+        let stride = (made.built.form.size().x * 1.4).max(0.5);
+        let id = design.add(What::Array {
+            kind: ArrayKind::Linear {
+                step: Vec3::new(round_off(stride), 0.0, 0.0),
+                count: 3,
+            },
+        });
+        if self.remake(made.id, &design) {
+            self.model.step = Some(id);
+        }
+    }
+
+    fn sweep(&mut self) {
+        let Some(made) = self.made_one() else {
+            return;
+        };
+        let mut design = made.design;
+        let size = made.built.form.size();
+        let mid = made.built.form.middle();
+        let rx = size.x * 0.5;
+        let ry = size.y * 0.3;
+        let diam = (size.min_element() * 0.2).clamp(0.05, 0.4);
+        let id = design.add(What::Sweep {
+            drawing: Flat::round(diam, diam),
+            path: vec![
+                Vec3::new(mid.x + rx * 0.8, mid.y - ry, mid.z),
+                Vec3::new(mid.x + rx * 1.4, mid.y, mid.z),
+                Vec3::new(mid.x + rx * 0.8, mid.y + ry, mid.z),
+            ],
+            smooth: true,
+            twist: 0.0,
+            scale_end: 1.0,
+            cuts: false,
         });
         if self.remake(made.id, &design) {
             self.model.step = Some(id);
@@ -1074,6 +1188,31 @@ impl Editor {
                 // Along the axis, whichever half it is.
                 middle * toward.element_sum().signum()
             }
+            (What::Shell { thickness, .. }, StepNumber::Thickness) => *thickness,
+            (
+                What::Array {
+                    kind: ArrayKind::Linear { count, .. } | ArrayKind::Radial { count, .. },
+                },
+                StepNumber::Copies,
+            ) => return Some(*count as f32),
+            (
+                What::Array {
+                    kind: ArrayKind::Linear { step, .. },
+                },
+                StepNumber::ArrayStep,
+            ) => step.length(),
+            (
+                What::Array {
+                    kind: ArrayKind::Radial { angle, .. },
+                },
+                StepNumber::ArrayAngle,
+            ) => return Some(round_off(angle.to_degrees())),
+            (What::Sweep { twist, .. }, StepNumber::Twist) => {
+                return Some(round_off(twist.to_degrees()))
+            }
+            (What::Sweep { scale_end, .. }, StepNumber::ScaleEnd) => {
+                return Some(round_off(*scale_end * 100.0))
+            }
             (What::Blend { ribs, .. }, StepNumber::Rib) => rib(ribs)?.0.at,
             (What::Blend { ribs, .. }, StepNumber::Corner(way)) => rib(ribs)?.1?.at[way],
             (What::Blend { ribs, .. }, StepNumber::Round) => {
@@ -1115,6 +1254,40 @@ impl Editor {
             (What::Bevel { size, .. }, StepNumber::Size) => *size = value,
             (What::Mirror { toward, middle }, StepNumber::Middle) => {
                 *middle = value * toward.element_sum().signum();
+            }
+            (What::Shell { thickness, .. }, StepNumber::Thickness) => {
+                *thickness = value.max(0.002);
+            }
+            (
+                What::Array {
+                    kind: ArrayKind::Linear { count, .. } | ArrayKind::Radial { count, .. },
+                },
+                StepNumber::Copies,
+            ) => {
+                *count = (typed.round() as i32).clamp(2, 64) as u32;
+            }
+            (
+                What::Array {
+                    kind: ArrayKind::Linear { step, .. },
+                },
+                StepNumber::ArrayStep,
+            ) => {
+                let dir = step.try_normalize().unwrap_or(Vec3::X);
+                *step = dir * value.max(0.01);
+            }
+            (
+                What::Array {
+                    kind: ArrayKind::Radial { angle, .. },
+                },
+                StepNumber::ArrayAngle,
+            ) => {
+                *angle = typed.clamp(-360.0, 360.0).to_radians();
+            }
+            (What::Sweep { twist, .. }, StepNumber::Twist) => {
+                *twist = typed.to_radians();
+            }
+            (What::Sweep { scale_end, .. }, StepNumber::ScaleEnd) => {
+                *scale_end = (typed / 100.0).clamp(0.01, 100.0);
             }
             (What::Blend { ribs, .. }, which) => {
                 let Some((rib, corner)) = picked else {
@@ -1169,7 +1342,24 @@ impl Editor {
             ],
             What::Bevel { .. } => vec![("Size", StepNumber::Size)],
             What::Mirror { .. } => vec![("Middle", StepNumber::Middle)],
-            // Those are with the sections and corners.
+            What::Shell { .. } => vec![("Wall", StepNumber::Thickness)],
+            What::Array {
+                kind: ArrayKind::Linear { .. },
+            } => vec![
+                ("Copies", StepNumber::Copies),
+                ("Spacing", StepNumber::ArrayStep),
+            ],
+            What::Array {
+                kind: ArrayKind::Radial { .. },
+            } => vec![
+                ("Copies", StepNumber::Copies),
+                ("Angle", StepNumber::ArrayAngle),
+            ],
+            What::Sweep { .. } => vec![
+                ("Twist", StepNumber::Twist),
+                ("End scale", StepNumber::ScaleEnd),
+            ],
+            // Blend controls live in rib_settings.
             What::Blend { .. } => Vec::new(),
         }
     }
