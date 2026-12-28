@@ -1551,7 +1551,7 @@ impl Document {
     }
 
     /// The id the next [`Edit::Add`] gives.
-    pub(crate) fn next_id(&self) -> ObjectId {
+    pub fn next_id(&self) -> ObjectId {
         ObjectId(self.next_id)
     }
 

@@ -10,9 +10,9 @@ use rndr_kit::{PointerButton, PointerEvent, PointerKind};
 use rndr_motion::glam::Vec3;
 use rndr_motion::{
     Block, BlockId, CameraPart, Cue, Document, Ease, Edit, EditError, Face, Gizmo, Grab, Ink,
-    Light, Model, Moment, Motions, Object, ObjectId, OrbitCamera, Placed, Project, Property, Role,
-    Rub, Scene3d, Shape, SharedScene, Shift, SkyKind, Sound, SoundTrack, Tool, Track, TrackEdit,
-    View,
+    Light, Model, Moment, Motions, Object, ObjectId, OrbitCamera, Placed, Printer, Project,
+    Property, Role, Rub, Scene3d, Shape, SharedScene, Shift, SkyKind, Sound, SoundTrack, Tool,
+    Track, TrackEdit, View,
 };
 
 use crate::export::{Export, Exported, Shot};
@@ -26,6 +26,7 @@ use crate::moves::{film_edit, whole_edit, Motion};
 use crate::pack::{Package, System};
 use crate::pieces::read_color;
 use crate::playback::Voice;
+use crate::printing::{is_for_print, Print, PrintFile};
 use crate::shelf::{Section, Shelf, Thing};
 use crate::starts::Start;
 use crate::sun;
@@ -143,6 +144,8 @@ pub(crate) enum Wanted {
     Scene,
     /// A place for this scene.
     Place,
+    /// A place for the file of a printer, which is of this kind when its name doesn't say.
+    Print(PrintFile),
 }
 
 /// What comes in place of this scene, once it is saved or given up.
@@ -228,6 +231,8 @@ pub enum Field {
     Sky(SkyColor),
     /// What the selected objects are called in the library.
     Keep,
+    /// How wide, deep and high the printer is, in millimetres.
+    Bed(usize),
 }
 
 /// Everything a person can do.
@@ -284,6 +289,20 @@ pub enum Act {
     Snap,
     /// Change how large the steps are.
     NextStep,
+    /// Make what is selected a hole in what is printed, or solid.
+    Hole(bool),
+    /// Show the holes that were cut, or only what is left.
+    ShowHoles,
+    /// Have a printer that is this wide, deep and high.
+    Printer(Printer),
+    /// Do what puts an end to a trouble with what is printed, by where it is in the list.
+    Fix(usize),
+    /// Select what a trouble is about.
+    ShowTrouble(usize),
+    /// Show what there is to say about the print.
+    ShowPrint,
+    /// Ask where to put a file for the printer.
+    Print(PrintFile),
     /// Ask for a model to add.
     Import,
     /// Ask for a file with animations for the selected character.
@@ -554,6 +573,7 @@ pub struct Editor {
     pub(crate) game: Option<Game>,
     /// The shape that is being made, which is all there is to do then.
     pub(crate) maker: Option<Maker>,
+    pub(crate) print: Print,
     /// Play mode has just stopped, so its panels are to be back at once.
     pub(crate) returned: bool,
     /// Asks for a frame when there is progress to show.
@@ -619,11 +639,13 @@ impl Editor {
             face: face::Face::default(),
             game: None,
             maker: None,
+            print: Print::default(),
             returned: false,
             wake: Arc::new(NopWake),
             shown: SharedScene::default(),
         };
         editor.meet_shapes();
+        editor.check_print();
         editor.show();
         editor
     }
@@ -645,6 +667,7 @@ impl Editor {
     pub(crate) fn fresh(&mut self) {
         self.project = Project::new(self.document().clone());
         self.saved = self.document().clone();
+        self.check_print();
         self.show();
     }
 
@@ -683,7 +706,9 @@ impl Editor {
         };
         let selected = document.objects().first().map(|o| Pick::Object(o.id()));
         let project = Project::new(document);
-        Ok(Self::with(project, selected, Some(path.to_owned())))
+        let mut editor = Self::with(project, selected, Some(path.to_owned()));
+        editor.set_up_print();
+        Ok(editor)
     }
 
     /// The document as it is now.
@@ -740,8 +765,12 @@ impl Editor {
         for (at, (object, depth)) in tree.iter().enumerate() {
             let has_parts = tree.get(at + 1).is_some_and(|(_, next)| next > depth);
             if *depth == 0 {
-                is_open = own == Some(object.id()) || self.unfolded.contains(&object.id());
-                all.push((*object, 0, has_parts.then_some(is_open)));
+                // There is little in something to print, and the holes are what matters.
+                is_open = self.prints()
+                    || own == Some(object.id())
+                    || self.unfolded.contains(&object.id());
+                let folds = has_parts && !self.prints();
+                all.push((*object, 0, folds.then_some(is_open)));
             } else if is_open {
                 all.push((*object, *depth, None));
             }
@@ -865,6 +894,7 @@ impl Editor {
                 return self.loudness_of(moment).map_or_else(String::new, number)
             }
             Field::Sky(which) => return self.sky_color(which),
+            Field::Bed(side) => return self.bed_side(side).map_or_else(String::new, number),
             _ => {}
         }
         let document = self.document();
@@ -897,7 +927,8 @@ impl Editor {
         }
         if let Field::Number(channel, axis) = field {
             let track = self.track(channel);
-            return track.map_or_else(String::new, |t| number(t.at(self.frame)[axis]));
+            let times = self.times(channel, axis);
+            return track.map_or_else(String::new, |t| number(t.at(self.frame)[axis] * times));
         }
         if let Field::Morph(shape) = field {
             return self.text(Field::Number(Channel::Morph(shape), 0));
@@ -982,6 +1013,9 @@ impl Editor {
         }
         // Enter is only for a shape that is being made.
         if let Act::Shape(_) = act {
+            return;
+        }
+        if self.prints() && !is_for_print(&act) {
             return;
         }
         if self.starting
@@ -1090,6 +1124,13 @@ impl Editor {
             Act::Drop => self.put_down(),
             Act::Snap => self.toggle_snap(),
             Act::NextStep => self.next_step(),
+            Act::Hole(hole) => self.edit_each(|id| Edit::SetHole(id, hole)),
+            Act::ShowHoles => self.print.hides_holes = !self.print.hides_holes,
+            Act::Printer(printer) => self.edit(Edit::SetPrinter(Some(printer))),
+            Act::Fix(at) => self.fix(at),
+            Act::ShowTrouble(at) => self.show_trouble(at),
+            Act::ShowPrint => self.select(None),
+            Act::Print(file) => self.ask_for_print(file),
             Act::Import => self.choose(Wanted::Model),
             Act::Borrow => {
                 if let Some(id) = self.object().map(Object::id) {
@@ -1258,6 +1299,7 @@ impl Editor {
         self.keep_playhead();
         self.keep_selection_real();
         self.follow_shapes(false);
+        self.check_print();
         self.sound_out();
         // That was silenced just now.
         if let Some(moment) = hears {
@@ -1485,6 +1527,7 @@ impl Editor {
             Wanted::Game => self.export_game(path),
             Wanted::Scene => self.open_file(path),
             Wanted::Place => self.save_as(path),
+            Wanted::Print(file) => self.save_print(path, file),
         }
     }
 
@@ -1637,6 +1680,10 @@ impl Editor {
     /// Add the model in the `.glb` or `.fbx` file at `path`. The status line says
     /// when that can't be done.
     pub fn import(&mut self, path: &Path) {
+        if self.prints() {
+            self.status = "Models from a file can't be printed yet".into();
+            return;
+        }
         let name = path.file_stem().unwrap_or_default().to_string_lossy();
         let name: String = name.chars().take(80).collect();
         let model = match Model::open(path) {
@@ -1761,9 +1808,10 @@ impl Editor {
 
     /// The question where this scene goes.
     pub(crate) fn save_dialog(&self) -> FileDialog {
+        let name = if self.prints() { "My print" } else { "My game" };
         FileDialog::save()
             .title("Save the scene")
-            .file_name(format!("My game{SCENE}"))
+            .file_name(format!("{name}{SCENE}"))
     }
 
     /// What this scene is called, by its file.
@@ -1790,7 +1838,7 @@ impl Editor {
 
     /// Where exports go: the whole path of the file's folder, since a message is how
     /// to find them. And what they are called, when there is a file.
-    fn beside(&self) -> (PathBuf, Option<String>) {
+    pub(crate) fn beside(&self) -> (PathBuf, Option<String>) {
         let path = self.path.as_deref();
         let folder = match path.and_then(Path::parent) {
             Some(folder) if folder != Path::new("") => folder,
@@ -1838,7 +1886,7 @@ impl Editor {
     /// Whether there is someone to play as.
     #[cfg(test)]
     pub(crate) fn has_player(&self) -> bool {
-        self.played().is_some()
+        self.document().printer().is_none() && self.played().is_some()
     }
 
     /// The question where a game goes.
@@ -1925,6 +1973,7 @@ impl Editor {
             Field::Look(which) => return self.read_look(which, text),
             Field::SoundOf(moment) => return self.read_loudness(moment, text),
             Field::Sky(which) => return self.read_sky(which, text),
+            Field::Bed(side) => return self.read_bed_side(side, text),
             _ => {}
         }
         if let Field::Video(which) = field {
@@ -1972,7 +2021,8 @@ impl Editor {
         }
         if let Field::Number(channel, axis) = field {
             let mut value = self.track(channel)?.at(self.frame);
-            value[axis] = text.parse().ok()?;
+            let typed: f32 = text.parse().ok()?;
+            value[axis] = typed / self.times(channel, axis);
             if let Channel::Object(property) = channel {
                 return self.put(self.object()?.id(), property, value);
             }
@@ -2152,8 +2202,10 @@ impl Editor {
         self.project.commit();
     }
 
-    fn scene(&self) -> Scene3d {
-        self.document().scene(self.frame, self.seen())
+    pub(crate) fn scene(&self) -> Scene3d {
+        let mut scene = self.document().scene(self.frame, self.seen());
+        self.cut_holes(&mut scene);
+        scene
     }
 
     fn viewport(&mut self, event: PointerEvent) {

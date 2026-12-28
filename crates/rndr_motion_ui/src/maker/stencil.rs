@@ -83,6 +83,15 @@ impl Stencil {
         }
     }
 
+    /// The same corners, this many times as far apart.
+    pub(crate) fn larger(self, times: f32) -> Vec<Corner> {
+        let mut corners = self.outline();
+        for corner in &mut corners {
+            corner.at = corner.at.map(|v| v * times);
+        }
+        corners
+    }
+
     /// Its corners, with its underside at 0.
     pub fn outline(self) -> Vec<Corner> {
         let corners = |all: &[[f32; 3]]| {

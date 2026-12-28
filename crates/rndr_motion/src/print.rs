@@ -466,7 +466,9 @@ fn lumps(parts: &[Part]) -> Vec<Lump> {
             let (a, b) = (&pieces[at].what, &pieces[other].what);
             if lump[at] != lump[other] && is_near(a, b, TOUCHES) && touches(a, b) {
                 let [from, to] = [lump[at], lump[other]];
-                lump.iter_mut().filter(|l| **l == from).for_each(|l| *l = to);
+                lump.iter_mut()
+                    .filter(|l| **l == from)
+                    .for_each(|l| *l = to);
             }
         }
     }
@@ -536,7 +538,7 @@ fn hangs(solid: &Manifold, ground: f64) -> f64 {
             let normal = (b - a).cross(c - a);
             let is_up = a.y.max(b.y).max(c.y) > ground + 0.3;
             // Up to 45 degrees each layer rests on the one before.
-            (is_up && normal.y < -0.72 * normal.length()).then(|| -normal.y * 0.5)
+            (is_up && normal.y < -0.72 * normal.length()).then_some(-normal.y * 0.5)
         })
         .sum()
 }
@@ -700,27 +702,33 @@ fn shown(solid: &Manifold, cube: &Cube) -> Form {
     let corners: Vec<[usize; 3]> = (0..mesh.num_tri())
         .map(|at| mesh.get_tri_verts(at).map(|v| v as usize))
         .collect();
-    // As long as they are large, so that a large one counts for more.
     let normals: Vec<DVec3> = corners
         .iter()
         .map(|c| {
             let [a, b, c] = c.map(|v| places[v]);
-            (b - a).cross(c - a)
+            (b - a).cross(c - a).normalize_or_zero()
         })
         .collect();
-    let mut meet: Vec<Vec<usize>> = vec![Vec::new(); places.len()];
+    // Which triangles meet at each corner, and with how wide an angle. That is how much each
+    // counts, or it would matter how a flat side is cut into triangles.
+    let mut meet: Vec<Vec<(usize, f64)>> = vec![Vec::new(); places.len()];
     for (at, own) in corners.iter().enumerate() {
-        own.iter().for_each(|v| meet[*v].push(at));
+        for corner in 0..3 {
+            let [v, next, last] = [0, 1, 2].map(|step| own[(corner + step) % 3]);
+            let ways = [next, last].map(|to| places[to] - places[v]);
+            meet[v].push((at, ways[0].angle_between(ways[1])));
+        }
     }
     let model = cube.model();
-    let to_own = (DMat4::from_scale(DVec3::splat(Printer::UNIT.into())) * model.as_dmat4()).inverse();
+    let to_own =
+        (DMat4::from_scale(DVec3::splat(Printer::UNIT.into())) * model.as_dmat4()).inverse();
     let mut all = Vec::with_capacity(corners.len() * 3);
     for (own, normal) in corners.iter().zip(&normals) {
-        let way = normal.normalize_or_zero();
         for v in own {
-            let others = meet[*v].iter().map(|at| normals[*at]);
-            let alike = others.filter(|other| other.normalize_or_zero().dot(way) > BEND);
-            let normal = alike.sum::<DVec3>().normalize_or(way).as_vec3();
+            let others = meet[*v].iter().map(|(at, wide)| (normals[*at], *wide));
+            let alike = others.filter(|(other, _)| other.dot(*normal) > BEND);
+            let sum: DVec3 = alike.map(|(other, wide)| other * wide).sum();
+            let normal = sum.normalize_or(*normal).as_vec3();
             all.push([
                 to_own.transform_point3(places[*v]).as_vec3(),
                 // The way back from how normals go into the scene.

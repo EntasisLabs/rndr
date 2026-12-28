@@ -71,6 +71,14 @@
 //! see [`Editor::with_own_shapes`]. A scene has all that is used in it, for whoever gets
 //! that.
 //!
+//! **3D print** starts something for a 3D printer. It is on the bed of one, in
+//! millimetres, with Z up. **Holes** are shapes too, and are cut out of what they are put
+//! on at once, for as long as they are there. **Things** has a few to change, such as a
+//! cup. The button at the top says whether it can be printed, and shows what is wrong,
+//! with a button for what can be put right. **Save to print** makes a [`PrintFile`] for the
+//! program of the printer, which has it in the right size, and the colours in a 3MF.
+//! Models from a file and drawings aren't printed.
+//!
 //! Under **More**, an object can be attached to another, and then it moves and turns with it. It
 //! turns about its joint. **Figure** adds a person made that way, and **Pose**
 //! bends its limbs. A planted foot stays where it is while the rest moves.
@@ -194,6 +202,8 @@ mod picture;
 mod pieces;
 mod playback;
 mod player;
+#[cfg(feature = "editor")]
+mod printing;
 #[cfg(not(target_arch = "wasm32"))]
 mod rehearsal;
 #[cfg(feature = "editor")]
@@ -225,6 +235,8 @@ pub use moves::Motion;
 pub use pad::PadButton;
 pub use pieces::Piece;
 pub use player::{Player, PlayerAct, Stage};
+#[cfg(feature = "editor")]
+pub use printing::{PrintFile, Ready};
 #[cfg(not(target_arch = "wasm32"))]
 pub use rehearsal::Rehearsal;
 #[cfg(feature = "editor")]
@@ -430,6 +442,7 @@ fn step(world: &mut World) {
         Wanted::Game => editor.game_dialog(),
         Wanted::Scene => ask("Open a scene", FileFilter::new("Scene", ["json"])),
         Wanted::Place => editor.save_dialog(),
+        Wanted::Print(file) => editor.print_dialog(file),
     });
     let choosing = dialog.is_some();
     if let Some(dialog) = dialog {

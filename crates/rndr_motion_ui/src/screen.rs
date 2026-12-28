@@ -48,7 +48,7 @@ const SIZES: [[(&str, [u32; 2]); 2]; 2] = [
     [("1080p", [1920, 1080]), ("4K", [3840, 2160])],
     [("Square", [1080, 1080]), ("Portrait", [1080, 1920])],
 ];
-const AXES: [&str; 3] = ["X", "Y", "Z"];
+pub(crate) const AXES: [&str; 3] = ["X", "Y", "Z"];
 /// Places for a joint, as [`rndr_motion::Object::joint`] has them.
 const JOINTS: [(&str, Vec3); 3] = [
     ("Top", Vec3::new(0.0, 0.5, 0.0)),
@@ -57,7 +57,7 @@ const JOINTS: [(&str, Vec3); 3] = [
 ];
 
 /// What the keyboard and the pointer do.
-const HINTS: [(&str, &str); 17] = [
+pub(crate) const HINTS: [(&str, &str); 17] = [
     ("Drag a thing", "move it"),
     ("Drag beside", "turn the view"),
     ("Right drag", "slide the view"),
@@ -192,6 +192,7 @@ impl Editor {
     #[view]
     fn toolbar(&self) -> View<Act> {
         let can_save = self.is_changed() || self.is_typing();
+        let prints = self.prints();
         Row {
             gap: style::BAR,
             padding: style::BAR,
@@ -229,31 +230,33 @@ impl Editor {
                     role = Caption,
                 ),
             },
-            work: Row {
-                width: Hug,
-                gap: style::TIGHT,
-                build: Button(
-                    "Build",
-                    icon = Shapes,
-                    tooltip = "Place things",
-                    variant = if self.work == Work::Build {
-                        Secondary
-                    } else {
-                        Quiet
-                    },
-                    on_press = Act::Work(Work::Build),
-                ),
-                animate: Button(
-                    "Animate",
-                    icon = Clock,
-                    tooltip = "Move them over time",
-                    variant = if self.work == Work::Animate {
-                        Secondary
-                    } else {
-                        Quiet
-                    },
-                    on_press = Act::Work(Work::Animate),
-                ),
+            work: if !prints {
+                Row {
+                    width: Hug,
+                    gap: style::TIGHT,
+                    build: Button(
+                        "Build",
+                        icon = Shapes,
+                        tooltip = "Place things",
+                        variant = if self.work == Work::Build {
+                            Secondary
+                        } else {
+                            Quiet
+                        },
+                        on_press = Act::Work(Work::Build),
+                    ),
+                    animate: Button(
+                        "Animate",
+                        icon = Clock,
+                        tooltip = "Move them over time",
+                        variant = if self.work == Work::Animate {
+                            Secondary
+                        } else {
+                            Quiet
+                        },
+                        on_press = Act::Work(Work::Animate),
+                    ),
+                }
             },
             right: Row {
                 gap: style::BAR,
@@ -265,23 +268,33 @@ impl Editor {
                     variant = if self.shows_keys { Secondary } else { Quiet },
                     on_press = Act::Show(Extra::Keys),
                 ),
-                share: Button(
-                    "Share",
-                    icon = Share2,
-                    variant = if self.selected == Some(Pick::Video) {
-                        Secondary
-                    } else {
-                        Quiet
-                    },
-                    on_press = Select(Pick::Video),
-                ),
-                play: Button(
-                    "Play",
-                    icon = Play,
-                    variant = Primary,
-                    tooltip = "Try it as a game",
-                    on_press = PlayMode,
-                ),
+                ready: if prints {
+                    self.print_state()
+                },
+                print: if prints {
+                    self.print_button()
+                },
+                share: if !prints {
+                    Button(
+                        "Share",
+                        icon = Share2,
+                        variant = if self.selected == Some(Pick::Video) {
+                            Secondary
+                        } else {
+                            Quiet
+                        },
+                        on_press = Select(Pick::Video),
+                    )
+                },
+                play: if !prints {
+                    Button(
+                        "Play",
+                        icon = Play,
+                        variant = Primary,
+                        tooltip = "Try it as a game",
+                        on_press = PlayMode,
+                    )
+                },
             },
         }
     }
@@ -308,12 +321,20 @@ impl Editor {
 
     #[view]
     fn objects(&self) -> View<Act> {
+        let scene = if self.prints() { &[][..] } else { &SCENE[..] };
         Scroll {
             height: Fill,
             padding: style::PANEL,
             gap: style::TIGHT,
-            title: Text("In the scene", role = Overline),
-            all: for (name, icon, pick) in SCENE {
+            title: Text(
+                if self.prints() {
+                    "On the bed"
+                } else {
+                    "In the scene"
+                },
+                role = Overline,
+            ),
+            all: for (name, icon, pick) in scene.iter().copied() {
                 Row {
                     key: name,
                     pick: Button(
@@ -369,13 +390,16 @@ impl Editor {
             Work::Build => BUILDING,
             Work::Animate => ANIMATING,
         };
+        let prints = self.prints();
+        // What is drawn on something isn't printed.
+        let tools = &tools[..if prints { 3 } else { 4 }];
         let some = self.object().is_some();
         Row {
             gap: style::BAR,
             padding: style::SMALL,
             align: Center,
             style: Style { fill: Content },
-            tool: for (name, icon, keys, mode) in tools {
+            tool: for (name, icon, keys, mode) in tools.iter().copied() {
                 Button(
                     name,
                     key = name,
@@ -393,9 +417,12 @@ impl Editor {
                 justify: End,
                 align: Center,
                 gap: style::TIGHT,
+                holes: if prints {
+                    self.holes_button()
+                },
                 step: if self.level.snaps {
                     Button(
-                        "Step {self.level.step}",
+                        self.step_name(),
                         variant = Quiet,
                         tooltip = "Length of a step",
                         on_press = NextStep,
@@ -465,6 +492,7 @@ impl Editor {
         };
         // The editor's own view is only filmed when there is no camera.
         let through = self.through;
+        let prints = self.prints();
         let films = self.selected == Some(Pick::Video) && self.document().camera().is_none();
         let video = (through || films).then(|| self.document().size());
         Canvas(
@@ -475,7 +503,7 @@ impl Editor {
                 let view = rndr_motion::View { camera, size };
                 overlay::selection(world, canvas, view, &outlined);
                 if let Some(placed) = &placed {
-                    overlay::handles(world, canvas, view, placed, tool, active);
+                    overlay::handles(world, canvas, view, placed, tool, active, prints);
                 }
                 if let Some(band) = band {
                     overlay::band(world, canvas, band);
@@ -495,7 +523,8 @@ impl Editor {
             && matches!(self.selected, None | Some(Pick::Object(_)));
         let object = self.object().is_some() && !drawing && !self.shows_keys;
         // Without anything selected, this is about the scene.
-        let light = !drawing && matches!(self.selected, None | Some(Pick::Light));
+        let prints = self.prints();
+        let light = !prints && !drawing && matches!(self.selected, None | Some(Pick::Light));
         let shows = |pick| self.selected == Some(pick) && !self.shows_keys;
         Scroll {
             width: 268,
@@ -506,6 +535,9 @@ impl Editor {
             style: PANEL,
             hints: if self.shows_keys {
                 self.hints()
+            },
+            print: if prints && !object && !self.shows_keys {
+                self.print_panel()
             },
             pen: if drawing && !self.shows_keys {
                 self.pen()
@@ -545,7 +577,7 @@ impl Editor {
                     }
                 }
             },
-            look: if object && self.work == Work::Build {
+            look: if object && !prints && self.work == Work::Build {
                 self.surface()
             },
             more: if object {
@@ -561,6 +593,8 @@ impl Editor {
         let several = self.is_several();
         let bone = !several && self.object().is_some_and(|o| o.shape == Shape::Bone);
         let count = self.selection().len();
+        let prints = self.prints();
+        let is_hole = prints && self.object().is_some_and(|o| o.hole);
         Column {
             gap: style::GROUP,
             name: if !several {
@@ -578,8 +612,11 @@ impl Editor {
                     names: Text(self.names(), role = Caption),
                 }
             },
-            role: if builds {
+            role: if builds && !prints {
                 self.role()
+            },
+            solid: if prints {
+                self.solid_or_hole()
             },
             clips: if !builds && !several && (self.is_character() || !self.clips().is_empty()) {
                 self.animations()
@@ -591,7 +628,7 @@ impl Editor {
                 self.face()
             },
             // A model has the colours it came with.
-            color: if builds && !bone {
+            color: if builds && !bone && !is_hole {
                 self.color()
             },
             tall: if builds && !several && self.is_character() {
@@ -642,14 +679,14 @@ impl Editor {
             head: Row {
                 align: Center,
                 justify: SpaceBetween,
-                name: Text(timeline::name(channel), role = Label),
+                name: Text(self.channel_name(channel), role = Label),
                 keyed: if self.work == Work::Animate {
                     self.key_button(channel)
                 },
             },
             axes: Row {
                 gap: style::SMALL,
-                axis: for (axis, name) in AXES.into_iter().enumerate() {
+                axis: for (name, axis) in self.axes() {
                     Row {
                         key: name,
                         gap: style::SMALL,
@@ -717,7 +754,7 @@ impl Editor {
             attached: if open {
                 self.attached()
             },
-            joint: if open && !several {
+            joint: if open && !several && !self.prints() {
                 self.joint()
             },
             keep: if open && !several && self.work == Work::Build && self.can_keep() {
@@ -771,7 +808,7 @@ impl Editor {
     fn hints(&self) -> View<Act> {
         Column {
             gap: style::BAR,
-            hint: for (keys, does) in HINTS {
+            hint: for (keys, does) in self.key_hints() {
                 Row {
                     key: keys,
                     keys: Row {

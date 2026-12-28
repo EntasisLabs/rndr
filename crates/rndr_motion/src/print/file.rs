@@ -58,7 +58,9 @@ impl Printout {
             })
         };
         let things = lumps.iter().map(|lump| {
-            let bodies = lump.iter().map(|(color, own)| Body::new(own, number(*color)));
+            let bodies = lump
+                .iter()
+                .map(|(color, own)| Body::new(own, number(*color)));
             bodies.collect()
         });
         let things = things.collect();

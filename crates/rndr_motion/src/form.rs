@@ -345,6 +345,9 @@ impl Form {
 
     /// Triangles of it with less detail, in its own space, for a small picture.
     pub fn rough(&self) -> Vec<[Vec3; 3]> {
+        if self.cut != 0 {
+            return self.mesh.triangles().collect();
+        }
         let mesh = Mesh::new(&self.sketch, Detail::ROUGH);
         mesh.map_or_else(Vec::new, |(mesh, _)| mesh.triangles().collect())
     }

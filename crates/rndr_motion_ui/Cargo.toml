@@ -12,7 +12,7 @@ publish = false
 [features]
 default = ["editor"]
 # Everything but the `Player`. Without it the crate builds for a browser too.
-editor = ["dep:rndr_app", "rndr_render/capture", "rndr_render/dialog"]
+editor = ["dep:rndr_app", "rndr_motion/print", "rndr_render/capture", "rndr_render/dialog"]
 
 [[bin]]
 name = "rndr_motion_ui"
@@ -32,6 +32,10 @@ required-features = ["editor"]
 
 [[test]]
 name = "play"
+required-features = ["editor"]
+
+[[test]]
+name = "print"
 required-features = ["editor"]
 
 [[test]]

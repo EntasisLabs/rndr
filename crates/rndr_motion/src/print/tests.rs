@@ -269,11 +269,7 @@ fn what_is_too_large_can_be_made_smaller() {
 fn what_is_thin_or_hangs_over_is_found() {
     let sheet = put(Shape::Cube, Vec3::new(40.0, 0.5, 40.0), Vec3::Y * 0.25);
     assert_eq!(troubles(&bed(vec![sheet]).0), [Trouble::Thin]);
-    let post = put(
-        Shape::Cube,
-        Vec3::new(10.0, 40.0, 10.0),
-        Vec3::Y * 20.0,
-    );
+    let post = put(Shape::Cube, Vec3::new(10.0, 40.0, 10.0), Vec3::Y * 20.0);
     let roof = put(Shape::Cube, Vec3::new(60.0, 5.0, 60.0), Vec3::Y * 42.5);
     let (project, ids) = bed(vec![post, roof]);
     let fixes = Workshop::default().check(project.document(), 0.0);
@@ -288,9 +284,7 @@ fn a_file_is_closed_and_two_colours_never_share_a_place() {
     let sheet = put(Shape::Cube, SHEET, Vec3::Y * 2.0);
     let beside = put(Shape::Sphere, SHEET, Vec3::new(60.0, 2.0, 0.0));
     let (project, _) = bed(vec![sheet, post, beside]);
-    let print = Workshop::default()
-        .print(project.document(), 0.0)
-        .unwrap();
+    let print = Workshop::default().print(project.document(), 0.0).unwrap();
     assert_eq!(print.colors(), 2);
     assert!((print.size()[1] - 10.0).abs() < 1e-3);
     // Added up from the corner of the bed.

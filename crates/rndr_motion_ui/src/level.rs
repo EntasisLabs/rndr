@@ -15,6 +15,8 @@ use crate::moves::parts;
 
 /// Steps that things can move by.
 pub(crate) const STEPS: [f32; 3] = [0.25, 0.5, 1.0];
+/// The same for something to print: one millimetre, five and ten.
+pub(crate) const PRINT_STEPS: [f32; 3] = [0.1, 0.5, 1.0];
 /// Degrees that things turn by then.
 const TURN: f32 = 15.0;
 /// A view that goes further than this over the ground isn't looking at a place.
@@ -120,7 +122,9 @@ impl Editor {
         let objects = self.document().objects();
         self.object().is_some_and(|object| {
             let id = object.id();
-            object.parent().is_none()
+            // The parts of what is printed always show.
+            !self.prints()
+                && object.parent().is_none()
                 && !self.is_several()
                 && !self.unfolded.contains(&id)
                 && objects.iter().any(|o| o.parent() == Some(id))
@@ -182,7 +186,8 @@ impl Editor {
             && self
                 .object()
                 .is_some_and(|o| document.whole(o.id()) == whole);
-        if inside || self.attaching || !matches!(self.mode, Mode::Handles(_)) {
+        let is_hole = document.object(id).is_some_and(|o| o.hole);
+        if is_hole || inside || self.attaching || !matches!(self.mode, Mode::Handles(_)) {
             id
         } else {
             whole
@@ -411,6 +416,10 @@ impl Editor {
 
     /// The steps that new things and copies are placed in.
     pub(crate) fn grid(&self) -> f32 {
+        if self.prints() {
+            // Half a centimetre, as things there are placed finely.
+            return self.level.step.max(STEPS[1]);
+        }
         if self.level.snaps {
             self.level.step
         } else {
@@ -473,11 +482,12 @@ impl Editor {
         let from = ((low + high) * 0.5).with_y(low.y);
         let near = self.middle_of_view();
         // Whole steps from where it was, so it still fits on the grid.
-        let steps = ((near - from) / self.grid()).round() * self.grid();
+        let grid = self.place_step();
+        let steps = ((near - from) / grid).round() * grid;
         let near = (from + steps).with_y(near.y);
         let to = self
             .document()
-            .free_place(high - low, near, self.grid(), self.frame);
+            .free_place(high - low, near, grid, self.frame);
         let count = self.document().objects().len();
         let by = to - from;
         self.edit(Edit::Paste { copied, by, frame });
@@ -515,8 +525,15 @@ impl Editor {
         self.place_near(self.middle_of_view(), size)
     }
 
+    /// How far apart the places are that are tried for something new.
+    fn place_step(&self) -> f32 {
+        // Millimetre by millimetre one wouldn't get to the end of a bed.
+        let least = if self.prints() { 0.5 } else { 0.0 };
+        self.grid().max(least)
+    }
+
     fn place_near(&self, near: Vec3, size: Vec3) -> Vec3 {
-        let grid = self.grid();
+        let grid = self.place_step();
         let near = (near / grid).round().with_y(0.0) * grid + Vec3::Y * near.y;
         self.document().free_place(size, near, grid, self.frame)
     }
@@ -542,6 +559,9 @@ impl Editor {
 
     /// Have the view look at `at`, when that is out of sight.
     pub(crate) fn show_place(&mut self, at: Vec3) {
+        if self.prints() {
+            return self.show_all_of_it();
+        }
         let view = View {
             camera: self.seen(),
             size: [1.0, 1.0],
@@ -559,6 +579,9 @@ impl Editor {
         let is_enemy = parts.iter().any(|(object, _)| object.role == Role::Enemy);
         let at = if is_enemy {
             self.place_near(self.away_from_players(), high - low)
+        } else if self.prints() {
+            // On the bed, whatever the view looks at.
+            self.place_near(Vec3::ZERO, high - low)
         } else {
             self.place_for(high - low)
         };
@@ -579,8 +602,8 @@ impl Editor {
             return;
         }
         let document = self.document();
-        let scene = document.scene(self.frame, view.camera);
-        let Some(hit) = scene.pick(view.share(at), view.aspect()) else {
+        // As it is shown, so a hole can be reached inside of what it is in.
+        let Some(hit) = self.scene().pick(view.share(at), view.aspect()) else {
             return;
         };
         let Some(id) = document.objects().get(hit.cube).map(Object::id) else {
@@ -599,6 +622,8 @@ impl Editor {
     /// Whether it is something wide and flat to stand on.
     pub(crate) fn is_floor(&self, id: ObjectId) -> bool {
         let sides = self.document().bounds(&[id], self.frame);
+        // What is printed is flat more often than not.
+        let sides = sides.filter(|_| !self.prints());
         sides.is_some_and(|[low, high]| {
             let size = high - low;
             let wide = size.x.min(size.z);
@@ -622,7 +647,12 @@ impl Editor {
             }
             self.pause();
             // All of what it is a part of, and what else is selected with that.
-            let whole = self.document().whole(id);
+            let is_hole = self.document().object(id).is_some_and(|o| o.hole);
+            let whole = if is_hole {
+                id
+            } else {
+                self.document().whole(id)
+            };
             if !self.selection().contains(&whole) {
                 self.select(Some(Pick::Object(whole)));
             }
@@ -657,15 +687,19 @@ impl Editor {
 
     /// The next size of a step, round and round.
     pub(crate) fn next_step(&mut self) {
-        let at = STEPS.iter().position(|step| *step == self.level.step);
-        self.level.step = STEPS[at.map_or(1, |at| (at + 1) % STEPS.len())];
+        let steps = if self.prints() { PRINT_STEPS } else { STEPS };
+        let at = steps.iter().position(|step| *step == self.level.step);
+        self.level.step = steps[at.map_or(1, |at| (at + 1) % steps.len())];
         (self.level.snaps, self.level.chosen) = (true, true);
     }
 
     /// What several things are called, for people.
     pub(crate) fn names(&self) -> String {
+        self.names_of(&self.selection())
+    }
+
+    pub(crate) fn names_of(&self, ids: &[ObjectId]) -> String {
         const SHOWN: usize = 4;
-        let ids = self.selection();
         let name = |id: &ObjectId| Some(self.document().object(*id)?.name.clone());
         let names: Vec<String> = ids.iter().take(SHOWN).filter_map(name).collect();
         let names = names.join(", ");

@@ -6,8 +6,8 @@ use rndr_core::Color;
 use rndr_kit::{view, Icon, PointerButton, PointerEvent, PointerKind, Size, View};
 use rndr_motion::glam::Vec3;
 use rndr_motion::{
-    Copied, Corner, Edit, Form, Kept, Make, Object, ObjectId, OrbitCamera, Project, Scene3d, Shape,
-    Sketch, SketchError,
+    Copied, Corner, Edit, Form, Kept, Make, Object, ObjectId, OrbitCamera, Printer, Project,
+    Scene3d, Shape, Sketch, SketchError,
 };
 
 use crate::editor::{Act, Editor, CLICK};
@@ -24,6 +24,8 @@ pub use stencil::Stencil;
 
 /// How thick something can be made with the slider.
 const THICK: [f32; 2] = [0.05, 3.0];
+/// How many times as large an outline to start from is for something to print.
+const PRINTED: f32 = 3.0;
 /// How large a hole is that was only clicked, as a share of what shows.
 const HOLE: f32 = 0.15;
 /// The colour of whoever is there to compare a shape with. They aren't what matters.
@@ -171,6 +173,8 @@ pub(crate) struct Maker {
     from: Option<Arc<Form>>,
     /// That is in the library, but not in this scene.
     brought: Option<Kept>,
+    /// It is something to print: small, measured in millimetres, and with nobody beside it.
+    prints: bool,
     /// Going back was asked for, which would lose what was drawn.
     leaving: bool,
 }
@@ -206,6 +210,7 @@ impl Maker {
             color,
             from,
             brought: None,
+            prints: false,
             leaving: false,
         })
     }
@@ -261,6 +266,9 @@ impl Maker {
         let mut project = Project::default();
         // What is refused would only be missing in the picture.
         let _ = project.add(self.object());
+        if self.prints {
+            return project.document().scene(0.0, self.seen());
+        }
         let mut someone = figure("Someone", SOMEONE);
         if let Some((body, _)) = someone.first_mut() {
             *body = body.clone().at(body.position.at(0.0) + self.beside());
@@ -281,7 +289,11 @@ impl Maker {
     fn seen(&self) -> OrbitCamera {
         let size = self.form.size();
         // All of someone would leave next to nothing for something small.
-        let share = ((size.max_element() - 0.3) / 0.5).clamp(0.0, 1.0);
+        let share = if self.prints {
+            0.0
+        } else {
+            ((size.max_element() - 0.3) / 0.5).clamp(0.0, 1.0)
+        };
         let all = size.max(Vec3::new(size.x + 1.1, 2.0, size.z));
         let (shown, middle) = (size.lerp(all, share), self.beside() * 0.3);
         OrbitCamera {
@@ -376,10 +388,20 @@ impl Maker {
         }
     }
 
+    /// `stencil`, a few centimetres large when it is for something to print.
+    fn outline(&self, stencil: Stencil) -> Vec<Corner> {
+        if self.prints {
+            stencil.larger(PRINTED)
+        } else {
+            stencil.outline()
+        }
+    }
+
     fn start(&mut self, stencil: Stencil) {
         self.line.clear();
+        let outline = self.outline(stencil);
         self.change(|sketch| {
-            (sketch.outline, sketch.holes) = (stencil.outline(), Vec::new());
+            (sketch.outline, sketch.holes) = (outline, Vec::new());
         });
         self.picked = None;
         self.tool = BoardTool::Change;
@@ -395,10 +417,11 @@ impl Maker {
         let spins = |make| make == Make::Spun;
         let is_first = self.from.is_none() && self.undo.is_empty();
         let other = is_first && spins(make) != spins(self.sketch.make);
+        let first = self.outline(Stencil::first(make));
         self.change(|sketch| {
             sketch.make = make;
             if other {
-                sketch.outline = Stencil::first(make).outline();
+                sketch.outline = first;
             }
         });
         if other && !self.named {
@@ -689,15 +712,18 @@ impl Editor {
     /// Start a shape of its own.
     pub(crate) fn make_shape(&mut self) {
         let first = Stencil::first(Make::Standing);
+        let prints = self.prints();
         let sketch = Sketch {
-            outline: first.outline(),
+            outline: first.larger(if prints { PRINTED } else { 1.0 }),
             holes: Vec::new(),
-            make: Make::Standing,
+            // What is flat is printed lying down.
+            make: if prints { Make::Lying } else { Make::Standing },
             thick: 0.3,
             soft: 0.0,
         };
         self.pause();
         self.maker = Maker::new(first.name(), sketch, self.next_color(), None);
+        self.measure_shape();
     }
 
     /// Change the shape of the selected object, and of all that are the same.
@@ -718,6 +744,14 @@ impl Editor {
             color,
             Some(form),
         );
+        self.measure_shape();
+    }
+
+    fn measure_shape(&mut self) {
+        let prints = self.prints();
+        if let Some(maker) = &mut self.maker {
+            maker.prints = prints;
+        }
     }
 
     /// Change a shape that was put away, wherever it is used.
@@ -736,6 +770,7 @@ impl Editor {
         if let Some(maker) = &mut self.maker {
             maker.brought = brought.then_some(kept);
         }
+        self.measure_shape();
     }
 
     /// Which of those that were put away has `form`.
@@ -1077,6 +1112,11 @@ impl Editor {
     fn make_options(&self, maker: &Maker) -> View<Act> {
         let sketch = &maker.sketch;
         let is_thick = sketch.make != Make::Spun;
+        let thick = if maker.prints {
+            format!("Thickness {:.1} mm", sketch.thick * Printer::UNIT)
+        } else {
+            format!("Thickness {:.2}", sketch.thick)
+        };
         let one = matches!(maker.picked, Some((_, Some(_))));
         let round = match maker.picked {
             Some((_, Some(_))) => "Round this corner",
@@ -1109,7 +1149,7 @@ impl Editor {
             },
             thick: if is_thick {
                 Column {
-                    title: Text("Thickness {sketch.thick:.2}", role = Label),
+                    title: Text(thick, role = Label),
                     slider: Slider(
                         "Thickness",
                         value = sketch.thick,
@@ -1202,9 +1242,15 @@ impl Editor {
     #[view]
     fn board_tools(&self, maker: &Maker) -> View<Act> {
         let size = maker.form.size();
-        let size = match maker.sketch.make {
-            Make::Lying => format!("{:.1} wide, {:.1} deep", size.x, size.z),
-            _ => format!("{:.1} wide, {:.1} high", size.x, size.y),
+        let (other, way) = match maker.sketch.make {
+            Make::Lying => (size.z, "deep"),
+            _ => (size.y, "high"),
+        };
+        let size = if maker.prints {
+            let [wide, other] = [size.x, other].map(|side| side * Printer::UNIT);
+            format!("{wide:.0} × {other:.0} mm")
+        } else {
+            format!("{:.1} wide, {other:.1} {way}", size.x)
         };
         Row {
             gap: style::TIGHT,

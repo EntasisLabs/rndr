@@ -212,13 +212,16 @@ impl Document {
     }
 
     /// The lowest and the highest corner of a box around `ids` and everything
-    /// attached to them. A character ends where it stands.
+    /// attached to them. A character ends where it stands, and holes only count when
+    /// there is nothing else.
     pub fn bounds(&self, ids: &[ObjectId], frame: f32) -> Option<[Vec3; 2]> {
         let places = self.places(frame);
         let mut group = HashSet::new();
         ids.iter().for_each(|id| group.extend(self.group(*id)));
         let mut bounds: Option<[Vec3; 2]> = None;
-        for object in self.objects.iter().filter(|o| group.contains(&o.id)) {
+        let own = self.objects.iter().filter(|o| group.contains(&o.id));
+        let is_solid = own.clone().any(|o| !o.hole);
+        for object in own.filter(|o| !(o.hole && is_solid)) {
             let [mut low, high] = around(&self.place(object, frame, &places).cube);
             // The boxes of its bones can go into the ground.
             if let Some(stands) = self.stands(object.id, &places) {
@@ -244,7 +247,10 @@ impl Document {
     fn blocks_in(&self, but: &HashSet<ObjectId>, frame: f32) -> Vec<Obstacle> {
         let places = self.places(frame);
         // Something can go into a hole.
-        let there = self.objects.iter().filter(|o| !but.contains(&o.id) && !o.hole);
+        let there = self
+            .objects
+            .iter()
+            .filter(|o| !but.contains(&o.id) && !o.hole);
         there
             .map(|object| {
                 let cube = self.place(object, frame, &places).cube;
@@ -286,7 +292,9 @@ impl Document {
 
     /// Where to put something `size` large, as near to `near` as there is room for
     /// it. That is the middle of its underside, on level ground, a whole number of
-    /// `step`s away. Something flat, like a floor, may have things standing on it.
+    /// `step`s away. Something flat, like a floor, may have things standing on it, except
+    /// in what is printed: there everything goes beside each other on the bed, and only
+    /// off it when that is full.
     pub fn free_place(&self, size: Vec3, near: Vec3, step: f32, frame: f32) -> Vec3 {
         let mut blocks = self.blocks_in(&HashSet::new(), frame);
         // Where something goes there is no room either.
@@ -298,14 +306,15 @@ impl Document {
         }
         let half = (size * 0.5).with_y(0.0);
         let is_flat = |size: Vec3| size.y <= FLAT * size.x.min(size.z);
-        let flat = is_flat(size);
+        let prints = self.printer.is_some();
+        let flat = !prints && is_flat(size);
         let place = |at: Vec3| {
             let room = if flat { 0.0 } else { ROOM };
             let half = half + Vec3::new(room, 0.0, room);
             let [low, high] = [at - half, at + half];
             let own = blocks.iter().filter(|block| block.is_over(low, high));
             let own: Vec<&Obstacle> = own.collect();
-            let grounds = own.iter().copied().filter(|block| block.is_ground);
+            let grounds = own.iter().copied().filter(|b| b.is_ground && !prints);
             let grounds: Vec<&Obstacle> = grounds.collect();
             // Just above where it was wanted is where to look down from.
             let from = |at: Vec3| at.with_y(near.y.max(0.0) + SAME);
@@ -337,10 +346,17 @@ impl Document {
             .collect();
         // To the right first.
         steps.sort_by_key(|[x, z]| (x * x + z * z, z.abs(), -x));
-        let mut places = steps
+        let places = steps
             .iter()
             .filter_map(|[x, z]| place(near + Vec3::new(*x as f32, 0.0, *z as f32) * step));
-        places.next().unwrap_or(near)
+        let on_bed = |at: &Vec3| {
+            self.printer.is_none_or(|printer| {
+                let room = printer.room() * 0.5 - half;
+                at.x.abs() <= room.x + 1e-3 && at.z.abs() <= room.z + 1e-3
+            })
+        };
+        let first = places.clone().find(on_bed);
+        first.or_else(|| places.clone().next()).unwrap_or(near)
     }
 
     pub(super) fn shift(&mut self, shift: &Shift) -> Result<(), EditError> {

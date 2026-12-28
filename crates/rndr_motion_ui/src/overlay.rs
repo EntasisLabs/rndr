@@ -43,12 +43,17 @@ pub fn handles(
     placed: &Placed,
     tool: Option<Tool>,
     active: Option<usize>,
+    prints: bool,
 ) {
     let theme = world.resource::<UiTheme>().cloned().unwrap_or_default();
     let Some(tool) = tool else {
         return;
     };
-    let hues = [Token::HueRed, Token::HueGreen, Token::HueBlue];
+    let mut hues = [Token::HueRed, Token::HueGreen, Token::HueBlue];
+    if prints {
+        // What goes up is Z there.
+        hues.swap(1, 2);
+    }
     for (axis, points) in Gizmo::new(tool, placed, view).lines().iter().enumerate() {
         let color = theme.color(hues[axis]);
         let width = if active == Some(axis) { 5.0 } else { 3.0 };
