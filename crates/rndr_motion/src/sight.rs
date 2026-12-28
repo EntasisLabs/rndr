@@ -45,13 +45,26 @@ impl Sight {
 
     /// Whether a ray meets it before it has gone `far` times `step`.
     pub fn meets(&self, start: Vec3, step: Vec3, far: f32) -> bool {
-        if !self.around.is_near(start, step, far) {
-            return false;
-        }
-        let groups = self.groups.iter();
-        let near = groups.filter(|(around, _)| around.is_near(start, step, far));
-        let mut all = near.flat_map(|(_, triangles)| triangles);
-        all.any(|corners| meet(*corners, start, step).is_some_and(|(at, _)| at < far))
+        self.met(start, step, far).next().is_some()
+    }
+
+    /// How many times `step` a ray goes before it meets it, when that is less than `far`.
+    pub fn nearest(&self, start: Vec3, step: Vec3, far: f32) -> Option<f32> {
+        self.met(start, step, far).reduce(f32::min)
+    }
+
+    /// Where a ray goes through a triangle before `far`, in no order.
+    fn met(&self, start: Vec3, step: Vec3, far: f32) -> impl Iterator<Item = f32> + '_ {
+        let is_near = move |around: &Around| around.is_near(start, step, far);
+        let groups: &[_] = if is_near(&self.around) {
+            &self.groups
+        } else {
+            &[]
+        };
+        let near = groups.iter().filter(move |(around, _)| is_near(around));
+        let all = near.flat_map(|(_, triangles)| triangles);
+        let met = all.filter_map(move |corners| Some(meet(*corners, start, step)?.0));
+        met.filter(move |at| *at < far)
     }
 }
 
@@ -115,10 +128,11 @@ mod tests {
             let to = Vec3::new((turn * 1.7).sin(), (turn * 2.3).cos(), 0.0) * 0.7;
             for far in [0.5, 0.9, 1.4] {
                 let step = to - start;
-                let hit = |c: &[Vec3; 3]| meet(*c, start, step).is_some_and(|(at, _)| at < far);
-                let is_met = all.iter().any(hit);
-                assert_eq!(sight.meets(start, step, far), is_met, "{n} {far}");
-                met += usize::from(is_met);
+                let hits = all.iter().filter_map(|c| Some(meet(*c, start, step)?.0));
+                let nearest = hits.filter(|at| *at < far).reduce(f32::min);
+                assert_eq!(sight.nearest(start, step, far), nearest, "{n} {far}");
+                assert_eq!(sight.meets(start, step, far), nearest.is_some());
+                met += usize::from(nearest.is_some());
             }
         }
         assert!((200..1600).contains(&met), "{met}");

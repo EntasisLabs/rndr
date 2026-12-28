@@ -82,11 +82,7 @@ impl Play {
             .collect();
         let frame = self.shown();
         let places = self.stage.places(frame);
-        let whole = self.stage.characters.iter();
-        let models: HashMap<ObjectId, &Model> = whole
-            .filter(|c| c.bones.len() == 1)
-            .map(|c| (c.bones[0], &*c.model))
-            .collect();
+        let models = self.models();
         let near = 1.0 - (-SOON * passed).exp();
         let mut left = Left::new();
         for object in &self.stage.objects {
@@ -110,6 +106,13 @@ impl Play {
             }
         }
         left
+    }
+
+    /// The things from files that are all one piece, by their only bone.
+    pub(super) fn models(&self) -> HashMap<ObjectId, &Model> {
+        let whole = self.stage.characters.iter();
+        let whole = whole.filter(|c| c.bones.len() == 1);
+        whole.map(|c| (c.bones[0], &*c.model)).collect()
     }
 
     /// Both sides of a hero, low, halfway and high up.

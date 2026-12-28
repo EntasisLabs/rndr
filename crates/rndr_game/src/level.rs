@@ -844,4 +844,53 @@ mod tests {
         let (level, _) = scenery(&file, &[[0.0, -0.1, 0.0]]);
         assert_eq!(left(&level, [0.0, 1.0, -8.0]), [1.0]);
     }
+
+    /// How far the camera ends up from where it looks when one is played, and what it
+    /// is when it turned around after that.
+    fn camera_room(level: &Level) -> [f32; 2] {
+        let mut play = Play::new(level.document(), Some(level.hero()), 0.0).unwrap();
+        [0.0, std::f32::consts::PI].map(|turn| {
+            play.look(turn, 0.0);
+            for _ in 0..120 {
+                play.step(Duration::from_millis(16), Controls::default());
+            }
+            play.camera().distance
+        })
+    }
+
+    #[test]
+    fn the_camera_stays_on_this_side_of_a_solid_thing_from_a_file() {
+        let [free, _] = camera_room(&Level::new());
+        let size = [3.0, 3.0, 0.6];
+        let file = boxes("room-block", &[([0.0, 1.5, 0.0], size)]);
+        let mut level = Level::new();
+        level.prop(&file, [0.0, 0.0, -2.0]).unwrap();
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+        let [near, turned] = camera_room(&level);
+        assert!(near < free - 1.0, "{near} {free}");
+        assert!((turned - free).abs() < 0.01, "{turned} {free}");
+        // Just as it is with a cube there.
+        let mut level = Level::new();
+        let mut cube = Object::cube("Block", Color::WHITE);
+        cube.scale = Track::new(size.into());
+        level.add(cube, [0.0, 1.5, -2.0]);
+        let [cube, _] = camera_room(&level);
+        assert!((near - cube).abs() < 0.01, "{near} {cube}");
+    }
+
+    #[test]
+    fn the_camera_goes_through_a_gate_but_not_its_post() {
+        let post = |x| ([x, 2.0, 0.0], [0.6, 4.0, 0.4]);
+        let beam = ([0.0, 4.2, 0.0], [5.0, 0.4, 0.4]);
+        let [free, _] = camera_room(&Level::new());
+        let near = [0.0, 2.0].map(|x| {
+            let file = boxes("room-gate", &[post(-2.0), post(2.0), beam]);
+            let mut level = Level::new();
+            level.prop(&file, [x, 0.0, -2.0]).unwrap();
+            std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+            camera_room(&level)[0]
+        });
+        assert!((near[0] - free).abs() < 0.01, "{near:?} {free}");
+        assert!(near[1] < free - 1.0, "{near:?} {free}");
+    }
 }
