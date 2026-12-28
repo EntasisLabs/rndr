@@ -79,8 +79,11 @@ mod history;
 mod ibl;
 #[cfg(feature = "viewport")]
 mod lights;
+mod lod;
+mod material_graph;
 mod model;
 mod morph;
+mod nav;
 mod paint3d;
 mod particles;
 #[cfg(test)]
@@ -104,6 +107,7 @@ mod skin;
 #[cfg(feature = "viewport")]
 mod sky;
 mod sound;
+mod spatial_audio;
 mod spring;
 #[cfg(feature = "viewport")]
 mod ssr;
@@ -127,7 +131,15 @@ pub use form::{Corner, Form, Make, Sketch, SketchError};
 pub use gizmo::{Gizmo, Grab, Tool, View};
 pub use glam;
 pub use history::Project;
+pub use lod::{
+    simplify_mesh, BoundingBox, BoundingSphere, Frustum, LodChain, LodLevel, Quadric,
+    SimplifiedMesh, SimplifyOptions,
+};
+pub use material_graph::{
+    BakedPbrMaps, MatNode, MatNodeId, MaterialGraph, MaterialGraphError, RampStop,
+};
 pub use model::Model;
+pub use nav::{CrowdSim, NavAgent, NavMesh, NavObstacle, NavPoly, NavPortal};
 pub use paint3d::{paint_pick_hit, PaintBrush, PaintCanvas3d, PaintChannel};
 pub use particles::{
     ColorGradient, ColorStop, EmitterShape, Particle, ParticleBurst, ParticleEmitter,
@@ -146,6 +158,10 @@ pub use sequencer::{
     TRACK_SSR_STRENGTH,
 };
 pub use sound::{Cue, Sound, SoundTrack};
+pub use spatial_audio::{
+    AudioListener, DistanceAttenuation, DistanceModel, ReverbConfig, SoundCone, SourceId,
+    SpatialMixer, SpatialSource,
+};
 pub use spring::{
     AnimClipSource, AnimState, AnimStateMachine, BlendSample1D, BlendSample2D, BlendSpace1D,
     BlendSpace2D, BoneMask, BoneTransform, Pose, SpringChain, SpringCollider, SpringConfig,
