@@ -1475,6 +1475,22 @@ impl Handler {
         }
     }
 
+    /// Draw the first frame of a window that shows once it is drawn.
+    ///
+    /// Win32 need not send `WM_PAINT` to a hidden window, and winit's redraws are just
+    /// that. Waiting for one could leave the window hidden for good.
+    fn draw_first_frame(&mut self, event_loop: &dyn ActiveEventLoop) {
+        let waits = cfg!(target_os = "windows")
+            && self.show_after_present
+            && self.gpu.is_some()
+            && rndr_core::window::is_visible(self.app.world());
+        if waits {
+            self.on_redraw(event_loop);
+            // If that frame wasn't drawn, the next one can be once the window shows.
+            self.reveal_window();
+        }
+    }
+
     fn upload_atlases(&mut self) {
         #[cfg(feature = "parley")]
         {
@@ -2534,6 +2550,7 @@ impl ApplicationHandler for Handler {
 
     fn about_to_wait(&mut self, event_loop: &dyn ActiveEventLoop) {
         self.install_gpu_if_ready();
+        self.draw_first_frame(event_loop);
         self.pump_shell(event_loop);
         let hidden = !rndr_core::window::is_visible(self.app.world());
         if hidden
@@ -3233,6 +3250,7 @@ impl ApplicationHandler for Running {
         self.spawn_windows(event_loop);
         for slot in &mut self.slots {
             slot.install_gpu_if_ready();
+            slot.draw_first_frame(event_loop);
             slot.pump_shell(event_loop);
             let hidden = !rndr_core::window::is_visible(slot.app.world());
             let tray_pending = slot.primary
