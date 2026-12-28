@@ -126,6 +126,9 @@ where
         let (width, height) = self.size;
         let mut app = rndr_core::App::new();
         app.add_plugin(rndr_ui::UiPlugin);
+        // Or nothing would show that the pointer is on it before the next click.
+        app.world_mut()
+            .insert_resource(rndr_core::MotionWatch { active: true });
         let world = app.world_mut();
         rndr_ui::apply_theme_bridge(world, rndr_ui::UiTheme::default());
         world.insert_resource(fonts());

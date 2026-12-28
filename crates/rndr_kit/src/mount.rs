@@ -16,7 +16,7 @@ use rndr_core::{
 };
 use rndr_paint::{Affine, CanvasPainter, CanvasRegistry};
 use rndr_ui::controls::{Button as UiButton, ButtonProps, HostIntent};
-use rndr_ui::inputs::{NumberRange, Slider as UiSlider, SliderProps};
+use rndr_ui::inputs::{NumberRange, Slider as UiSlider, SliderProps, Tooltip, TooltipHandle};
 use rndr_ui::selection::{Checkbox as UiCheckbox, SelectionProps};
 use rndr_ui::{Corner, Space, Typography, UiError, UiId, UiRecipe, UiStyle, UiTheme};
 
@@ -76,6 +76,8 @@ pub(crate) struct Tree<A> {
     pub wheel: Option<(Entity, [f32; 2])>,
     pub problems: Vec<Problem>,
     mounted_once: bool,
+    /// What shows when the pointer rests on a button.
+    hints: HashMap<Entity, TooltipHandle>,
     /// Inside a stack whose children come and go without fading.
     instant: bool,
 }
@@ -119,6 +121,7 @@ impl<A> Tree<A> {
             wheel: None,
             problems: Vec::new(),
             mounted_once: false,
+            hints: HashMap::new(),
             instant: false,
         }
     }
@@ -148,11 +151,14 @@ impl<A> Tree<A> {
                 forget_canvas(world, id);
             }
         }
+        let on_screen: HashSet<Entity> = self.paths.values().copied().collect();
+        self.drop_hints(world, |button| !on_screen.contains(&button));
         self.mounted_once = true;
     }
 
     /// Take everything off screen at once.
     pub fn clear(&mut self, world: &mut World) {
+        self.drop_hints(world, |_| true);
         if let Some(root) = self.root.take() {
             rndr_core::despawn(world, root.entity);
         }
@@ -161,6 +167,15 @@ impl<A> Tree<A> {
         }
         self.routes.clear();
         self.paths.clear();
+    }
+
+    /// Hints are not inside their button, so they don't go with it.
+    fn drop_hints(&mut self, world: &mut World, gone: impl Fn(Entity) -> bool) {
+        for (_, tip) in self.hints.extract_if(|button, _| gone(*button)) {
+            if tip.detach(world).is_err() && world.is_alive(tip.root) {
+                rndr_core::despawn(world, tip.root);
+            }
+        }
     }
 
     fn node(
@@ -397,11 +412,28 @@ impl<A> Tree<A> {
         id: UiId,
         button: Button<A>,
     ) -> Result<Entity, UiError> {
-        let mut props = ButtonProps::new(button.label, HostIntent::Command(id.0));
+        let alone = button.only_icon && button.icon.is_some();
+        let shown = match button.icon {
+            Some(icon) if alone => icon.scalar().to_string(),
+            Some(icon) => format!("{} {}", icon.scalar(), button.label),
+            None => button.label.clone(),
+        };
+        let mut hint = button.hint;
+        if hint.is_empty() && alone {
+            hint.clone_from(&button.label);
+        }
+        let mut props = ButtonProps::new(shown, HostIntent::Command(id.0));
+        props.name = Some(button.label);
         props.variant = button.variant;
         props.enabled = button.enabled && button.on_press.is_some();
         let entity = UiButton::mount(world, parent, id, props)?.root;
         hug(world, entity);
+        if hint.trim().is_empty() {
+            self.drop_hints(world, |button| button == entity);
+        } else {
+            let tip = Tooltip::attach(world, entity, &hint)?;
+            self.hints.insert(entity, tip);
+        }
         if let Some(action) = button.on_press.filter(|_| button.enabled) {
             self.routes.insert(entity, Route::Press(action));
         }

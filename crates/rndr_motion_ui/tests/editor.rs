@@ -1,6 +1,6 @@
 //! The editor, driven as a person would without a window.
 
-use rndr_core::{send, take_file_dialog, Color, FileChosen, FileDialogKind};
+use rndr_core::{send, take_file_dialog, Color, FileChosen, FileDialogKind, Rect};
 use rndr_kit::Harness;
 use rndr_motion::glam::{self, Vec3};
 use rndr_motion::{
@@ -13,17 +13,10 @@ mod person;
 
 type Ui = Harness<Editor>;
 
-/// The viewport's size in this window.
-const VIEWPORT: [f32; 2] = [788.0, 520.0];
-
 fn open(editor: Editor) -> Ui {
     let mut ui = Harness::build(editor, (1240.0, 780.0), |_| {});
     rndr_motion_ui::install(ui.app());
     ui.frame();
-    let size = format!("{}x{}", VIEWPORT[0], VIEWPORT[1]);
-    let tree = ui.tree();
-    let line = tree.lines().find(|l| l.contains("Canvas \"Viewport\""));
-    assert!(line.unwrap().contains(&size), "{line:?}");
     ui
 }
 
@@ -31,12 +24,41 @@ fn editor() -> Ui {
     open(Editor::default())
 }
 
+/// To where things change over time.
+fn animate(ui: &mut Ui) {
+    ui.press("toolbar/work/animate").unwrap();
+}
+
+/// What is seldom changed.
+fn more(ui: &mut Ui) {
+    ui.press("middle/inspector/more/open").unwrap();
+}
+
 fn view(ui: &mut Ui) -> View {
     let camera = ui.screen().shown().lock().unwrap().camera;
+    let world = ui.app().world();
+    let view = rndr_kit::entity::<Editor>(world, "middle/center/viewport").unwrap();
+    let rect = world.get::<Rect>(view).unwrap();
     View {
         camera,
-        size: VIEWPORT,
+        size: [rect.w, rect.h],
     }
+}
+
+/// Take something from the library, whichever section it is in.
+fn add(ui: &mut Ui, name: &str) {
+    let library = "middle/scene/library/all";
+    for section in ["Level", "People", "Shapes"] {
+        ui.press(&format!("{library}/sections/section/{section}"))
+            .unwrap();
+        for row in 0..6 {
+            let tile = format!("{library}/rows/{row}/thing/{name}/tile/add");
+            if ui.press(&tile).is_ok() {
+                return;
+            }
+        }
+    }
+    panic!("no {name} in the library");
 }
 
 fn object(ui: &mut Ui, index: usize) -> Object {
@@ -63,7 +85,8 @@ fn tip(ui: &mut Ui, tool: Tool, axis: usize) -> [f32; 2] {
 fn drag(ui: &mut Ui, from: [f32; 2], by: [f32; 2]) {
     let half = [from[0] + by[0] / 2.0, from[1] + by[1] / 2.0];
     let to = [from[0] + by[0], from[1] + by[1]];
-    ui.drag("middle/viewport", &[from, half, to]).unwrap();
+    ui.drag("middle/center/viewport", &[from, half, to])
+        .unwrap();
 }
 
 /// Replace what a field says, then press Enter.
@@ -74,9 +97,9 @@ fn fill(ui: &mut Ui, field: &str, text: &str) {
     ui.key("enter").unwrap();
 }
 
-/// Where `frame` is on the timeline, in the row of a property.
+/// Where `frame` is on the timeline, in that row.
 fn at(frame: f32, row: f32) -> String {
-    let x = 92.0 + frame / 120.0 * (1240.0 - 92.0 - 34.0);
+    let x = 124.0 + frame / 120.0 * (1240.0 - 124.0 - 34.0);
     format!("{x},{}", 26.0 + 26.0 * (row + 0.5))
 }
 
@@ -84,12 +107,13 @@ fn at(frame: f32, row: f32) -> String {
 fn handles_change_only_what_they_say_and_undo_in_one_step() {
     for (tool, name, property) in [
         (Tool::Move, "Move", Property::Position),
-        (Tool::Rotate, "Rotate", Property::Rotation),
-        (Tool::Scale, "Scale", Property::Scale),
+        (Tool::Rotate, "Turn", Property::Rotation),
+        (Tool::Scale, "Size", Property::Scale),
     ] {
         let mut ui = editor();
         let before = object(&mut ui, 0);
-        ui.press(&format!("toolbar/tools/tool/{name}")).unwrap();
+        ui.press(&format!("middle/center/tools/tool/{name}"))
+            .unwrap();
         let from = tip(&mut ui, tool, 0);
         drag(&mut ui, from, [30.0, 25.0]);
         let after = object(&mut ui, 0);
@@ -112,12 +136,14 @@ fn handles_change_only_what_they_say_and_undo_in_one_step() {
 #[test]
 fn clicking_selects_and_dragging_empty_space_turns_the_view() {
     let mut ui = editor();
-    ui.press("toolbar/add/shape/Cube").unwrap();
-    ui.run("expect middle/inspector/name/value Cube 2").unwrap();
+    add(&mut ui, "Cube");
+    ui.run("expect middle/inspector/object/name Cube 2")
+        .unwrap();
     let first = object(&mut ui, 0).position.at(0.0) + Vec3::Y * 0.5;
     let on_first = view(&mut ui).project(first).unwrap();
-    ui.drag("middle/viewport", &[on_first]).unwrap();
-    ui.press("middle/inspector/property/Position/head/keyed")
+    ui.drag("middle/center/viewport", &[on_first]).unwrap();
+    animate(&mut ui);
+    ui.press("middle/inspector/property/Position/set/head/keyed")
         .unwrap();
     assert_eq!(object(&mut ui, 0).position.keys().len(), 1);
 
@@ -131,15 +157,15 @@ fn clicking_selects_and_dragging_empty_space_turns_the_view() {
         "turning the view isn't a step"
     );
 
-    ui.drag("middle/viewport", &[[5.0, 5.0]]).unwrap();
-    ui.run("expect middle/inspector/empty Select something")
-        .unwrap();
+    ui.drag("middle/center/viewport", &[[5.0, 5.0]]).unwrap();
+    ui.run("expect middle/inspector/sky").unwrap();
 }
 
 #[test]
 fn keys_animate_and_the_timeline_moves_them() {
     let mut ui = editor();
-    ui.press("middle/inspector/property/Position/head/keyed")
+    animate(&mut ui);
+    ui.press("middle/inspector/property/Position/set/head/keyed")
         .unwrap();
     ui.run(&format!(
         "drag timeline {} {}",
@@ -147,9 +173,9 @@ fn keys_animate_and_the_timeline_moves_them() {
         at(60.0, 1.0)
     ))
     .unwrap();
-    ui.run("expect transport/time Frame 60 of 120").unwrap();
+    ui.run("expect transport/time/now 2.00 s").unwrap();
     // Changing an animated value makes a key where the playhead is.
-    let field = "middle/inspector/property/Position/axes/axis/X/value";
+    let field = "middle/inspector/property/Position/set/axes/axis/X/value";
     fill(&mut ui, field, "3");
     let frames = |ui: &mut Ui| -> Vec<u32> {
         let keys = object(ui, 0).position;
@@ -165,7 +191,7 @@ fn keys_animate_and_the_timeline_moves_them() {
     ))
     .unwrap();
     assert_eq!(frames(&mut ui), [0, 90]);
-    ui.press("transport/ease").unwrap();
+    ui.press("transport/ease/Steady").unwrap();
     assert_eq!(object(&mut ui, 0).position.keys()[1].ease, Ease::Linear);
     ui.key("delete").unwrap();
     assert_eq!(frames(&mut ui), [0], "the key goes, not the object");
@@ -176,6 +202,7 @@ fn keys_animate_and_the_timeline_moves_them() {
 #[test]
 fn space_plays_and_stops() {
     let mut ui = editor();
+    animate(&mut ui);
     ui.press("transport/start").unwrap();
     ui.key("space").unwrap();
     assert!(
@@ -186,23 +213,23 @@ fn space_plays_and_stops() {
     ui.key("space").unwrap();
     assert!(!ui.screen().is_playing());
     let tree = ui.tree();
-    let time = tree.lines().find(|l| l.contains("Frame")).unwrap();
-    let frame = time.split("Frame ").nth(1).unwrap().split(' ').next();
-    let frame: u32 = frame.unwrap().parse().unwrap();
-    assert!((13..=18).contains(&frame), "half a second is 15: {frame}");
+    let time = tree.lines().find(|l| l.contains("now: Text")).unwrap();
+    let seconds = time.split('"').nth(1).unwrap().trim_end_matches(" s");
+    let seconds: f32 = seconds.parse().unwrap();
+    assert!((0.43..=0.6).contains(&seconds), "{seconds}");
 }
 
 #[test]
 fn typing_is_not_a_shortcut_and_bad_numbers_change_nothing() {
     let mut ui = editor();
-    let name = "middle/inspector/name/value";
+    let name = "middle/inspector/object/name";
     ui.type_text(name, "").unwrap();
     ui.key("ctrl+a").unwrap();
     ui.type_text(name, "desk").unwrap();
     ui.key("space").unwrap();
     assert!(!ui.screen().is_playing());
     // Typing somewhere else accepts it.
-    let scale = "middle/inspector/property/Scale/axes/axis/Y/value";
+    let scale = "middle/inspector/property/Size/set/axes/axis/Y/value";
     fill(&mut ui, scale, "no");
     assert_eq!(object(&mut ui, 0).name, "desk");
     ui.run("expect toolbar/message/status not a number")
@@ -220,12 +247,12 @@ fn typing_is_not_a_shortcut_and_bad_numbers_change_nothing() {
 #[test]
 fn drawing_stays_on_the_face_it_started_on() {
     let mut ui = editor();
-    ui.press("toolbar/tools/tool/Draw").unwrap();
+    ui.press("middle/center/tools/tool/Draw").unwrap();
     let top = object(&mut ui, 0).position.at(0.0) + Vec3::Y * 0.5;
     let from = view(&mut ui).project(top).unwrap();
     // The last point is off the cube.
     ui.drag(
-        "middle/viewport",
+        "middle/center/viewport",
         &[from, [from[0] + 20.0, from[1]], [5.0, 5.0]],
     )
     .unwrap();
@@ -240,8 +267,8 @@ fn drawing_stays_on_the_face_it_started_on() {
 fn the_pen_has_a_colour_and_a_width_and_the_eraser_takes_strokes() {
     let mut ui = editor();
     let pen = |rest: &str| format!("middle/inspector/pen/{rest}");
-    ui.press("toolbar/tools/tool/Draw").unwrap();
-    ui.run("gone middle/inspector/property\ngone middle/inspector/name")
+    ui.press("middle/center/tools/tool/Draw").unwrap();
+    ui.run("gone middle/inspector/property\ngone middle/inspector/object/name")
         .unwrap();
     // The last on the first row, then the fourth on the second.
     ui.drag(&pen("swatches"), &[[221.0, 17.0]]).unwrap();
@@ -252,14 +279,14 @@ fn the_pen_has_a_colour_and_a_width_and_the_eraser_takes_strokes() {
     let top = object(&mut ui, 0).position.at(0.0) + Vec3::Y * 0.5;
     let at = view(&mut ui).project(top).unwrap();
     let across = |y: f32| [[at[0] - 40.0, at[1] + y], [at[0] + 40.0, at[1] + y]];
-    ui.drag("middle/viewport", &across(-15.0)).unwrap();
+    ui.drag("middle/center/viewport", &across(-15.0)).unwrap();
     ui.key("]").unwrap();
     fill(&mut ui, &pen("color/value"), "#112233");
     fill(&mut ui, &pen("size/value"), "500");
     ui.run("expect toolbar/message/status from 1 to 200")
         .unwrap();
     ui.key("escape").unwrap();
-    ui.drag("middle/viewport", &across(15.0)).unwrap();
+    ui.drag("middle/center/viewport", &across(15.0)).unwrap();
     let inks = object(&mut ui, 0).drawings[&Face::Top].inks().to_vec();
     assert_eq!(inks.len(), 2);
     assert_eq!((inks[0].width, inks[0].color.g > 0.6), (20.0, true));
@@ -269,7 +296,7 @@ fn the_pen_has_a_colour_and_a_width_and_the_eraser_takes_strokes() {
     let before = ui.screen().document().clone();
     ui.key("e").unwrap();
     let down = [[at[0], at[1] - 24.0], [at[0], at[1] + 24.0]];
-    ui.drag("middle/viewport", &down).unwrap();
+    ui.drag("middle/center/viewport", &down).unwrap();
     assert!(object(&mut ui, 0).drawings.is_empty());
     ui.key("ctrl+z").unwrap();
     assert_eq!(ui.screen().document(), &before, "one step");
@@ -278,33 +305,36 @@ fn the_pen_has_a_colour_and_a_width_and_the_eraser_takes_strokes() {
     drag(&mut ui, [20.0, 20.0], [60.0, 0.0]);
     assert_ne!(view(&mut ui).camera.yaw, yaw);
     assert_eq!(ui.screen().document(), &before);
-    ui.press("toolbar/tools/tool/Move").unwrap();
-    ui.run("expect middle/inspector/name/value Cube\ngone middle/inspector/pen")
+    ui.press("middle/center/tools/tool/Move").unwrap();
+    ui.run("expect middle/inspector/object/name Cube\ngone middle/inspector/pen")
         .unwrap();
 }
 
 #[test]
 fn a_figure_is_posed_by_its_joints() {
     let mut ui = editor();
-    ui.press("toolbar/add/figure").unwrap();
+    add(&mut ui, "Figure");
     let find = |ui: &mut Ui, name: &str| {
         let mut objects = ui.screen().document().objects().iter();
         objects.position(|o| o.name == name).unwrap()
     };
-    let list = |name: usize| format!("middle/scene/list/{}/name", name + 1);
+    let list = |name: usize| format!("middle/scene/objects/list/{}/name", name + 1);
     let root = find(&mut ui, "Figure");
     let [upper, hand, chest] =
         ["Left upper arm", "Left hand", "Chest"].map(|name| find(&mut ui, name));
     assert_eq!(ui.screen().document().objects().len(), 16);
-    ui.run("expect middle/inspector/name/value Figure").unwrap();
+    ui.run("expect middle/inspector/object/name Figure")
+        .unwrap();
     // The whole pose at once.
     ui.key("k").unwrap();
     for part in root..16 {
         assert_eq!(object(&mut ui, part).rotation.keys().len(), 1);
     }
 
+    ui.press(&format!("middle/scene/objects/list/{}/unfold", root + 1))
+        .unwrap();
     ui.press(&list(upper)).unwrap();
-    ui.press("toolbar/tools/tool/Rotate").unwrap();
+    ui.press("middle/center/tools/tool/Turn").unwrap();
     let before = [upper, hand, chest].map(|i| placed(&mut ui, i));
     let gizmo = Gizmo::new(Tool::Rotate, &before[0], view(&mut ui));
     let ring = &gizmo.lines()[2];
@@ -317,8 +347,8 @@ fn a_figure_is_posed_by_its_joints() {
     assert!((reach(&before) - reach(&after)).abs() < 1e-4);
 
     ui.press(&list(root)).unwrap();
-    ui.press("toolbar/add/figure").unwrap();
-    ui.run("expect middle/inspector/name/value Figure 2")
+    add(&mut ui, "Figure");
+    ui.run("expect middle/inspector/object/name Figure 2")
         .unwrap();
     ui.key("delete").unwrap();
     assert_eq!(ui.screen().document().objects().len(), 16);
@@ -331,7 +361,7 @@ fn pulling_a_hand_bends_the_arm() {
         let mut objects = ui.screen().document().objects().iter();
         objects.position(|o| o.name == name).unwrap()
     };
-    ui.press("toolbar/add/figure").unwrap();
+    add(&mut ui, "Figure");
     ui.key("p").unwrap();
     let start = ui.screen().document().clone();
     let hand = find(&mut ui, "Left hand");
@@ -341,9 +371,9 @@ fn pulling_a_hand_bends_the_arm() {
     };
     let from = at(&mut ui);
     // A click only selects.
-    ui.drag("middle/viewport", &[from]).unwrap();
+    ui.drag("middle/center/viewport", &[from]).unwrap();
     drag(&mut ui, from, [1.0, 1.0]);
-    ui.run("expect middle/inspector/name/value Left hand")
+    ui.run("expect middle/inspector/object/name Left hand")
         .unwrap();
     assert_eq!(ui.screen().document(), &start);
 
@@ -373,7 +403,7 @@ fn pulling_a_hand_bends_the_arm() {
 fn planted_feet_stay_while_the_hips_move() {
     let mut ui = editor();
     ui.key("delete").unwrap();
-    ui.press("toolbar/add/figure").unwrap();
+    add(&mut ui, "Figure");
     let find = |ui: &mut Ui, name: &str| {
         let mut objects = ui.screen().document().objects().iter();
         objects.position(|o| o.name == name).unwrap()
@@ -382,11 +412,11 @@ fn planted_feet_stay_while_the_hips_move() {
     let parts = parts.map(|name| find(&mut ui, name));
     let places = |ui: &mut Ui| parts.map(|i| placed(ui, i).joint);
     let before = places(&mut ui);
+    ui.key("p").unwrap();
     // Between the thighs, on the front of the hips.
     let from = view(&mut ui)
         .project(before[0] + Vec3::new(0.0, 0.0, 0.13))
         .unwrap();
-    ui.key("p").unwrap();
     drag(&mut ui, from, [0.0, 45.0]);
     let after = places(&mut ui);
     assert!(before[0].y - after[0].y > 0.2, "down");
@@ -408,10 +438,16 @@ fn planted_feet_stay_while_the_hips_move() {
         assert!((*now - *was).distance(moved) < 1e-4);
     }
 
-    let list = |part: usize| format!("middle/scene/list/{}/name", part + 2);
-    let plant = "middle/inspector/attached/planted";
+    more(&mut ui);
+    let list = |part: usize| format!("middle/scene/objects/list/{}/name", part + 2);
+    let plant = "middle/inspector/more/attached/planted";
+    ui.press(&format!(
+        "middle/scene/objects/list/{}/unfold",
+        parts[0] + 2
+    ))
+    .unwrap();
     ui.press(&list(parts[1])).unwrap();
-    ui.run("expect middle/inspector/attached/held Left foot is planted")
+    ui.run("expect middle/inspector/more/attached/held Left foot is planted")
         .unwrap();
     ui.run(&format!("gone {plant}")).unwrap();
     ui.press(&list(parts[2])).unwrap();
@@ -439,8 +475,8 @@ fn a_model_is_imported_and_posed() {
     let objects = ui.screen().document().objects().to_vec();
     assert_eq!(objects.len(), 24);
     assert!(objects[1].position.at(0.0).x > 1.3);
-    ui.run("expect middle/inspector/name/value Ann").unwrap();
-    ui.run("gone middle/inspector/color").unwrap();
+    ui.run("expect middle/inspector/object/name Ann").unwrap();
+    ui.run("gone middle/inspector/object/color").unwrap();
 
     let find = |name: &str| objects.iter().position(|o| o.name == name).unwrap();
     let [arm, elbow, hand] = ["LeftArm", "LeftForeArm", "LeftHand"].map(find);
@@ -467,19 +503,21 @@ fn a_model_is_imported_and_posed() {
     drag(&mut ui, at, [5.0, 5.0]);
     ui.run("expect toolbar/message/status can't be drawn on")
         .unwrap();
-    let bone = format!("middle/scene/list/{}/name", hand + 1);
+    let bone = format!("middle/scene/objects/list/{}/name", hand + 1);
     ui.run(&format!("expect {bone} LeftHand")).unwrap();
-    ui.press("middle/scene/list/1/name").unwrap();
+    ui.press("middle/scene/objects/list/1/name").unwrap();
     ui.run("wait 1000").unwrap();
     ui.run(&format!("gone {bone}")).unwrap();
-    ui.run("expect middle/scene/list/2/name Ann").unwrap();
+    ui.run("expect middle/scene/objects/list/2/name Ann")
+        .unwrap();
 }
 
 #[test]
 fn an_object_is_attached_to_the_next_one_picked() {
     let mut ui = editor();
-    ui.press("toolbar/add/shape/Cube").unwrap();
-    let attached = "middle/inspector/attached";
+    ui.key("ctrl+d").unwrap();
+    more(&mut ui);
+    let attached = "middle/inspector/more/attached";
     let head = |rest: &str| format!("{attached}/head/{rest}");
     let first = placed(&mut ui, 0).cube.position;
     let before = placed(&mut ui, 1);
@@ -493,31 +531,32 @@ fn an_object_is_attached_to_the_next_one_picked() {
     // Turning the view and missing don't give up.
     ui.press(&head("attach")).unwrap();
     drag(&mut ui, [20.0, 20.0], [40.0, 0.0]);
-    ui.drag("middle/viewport", &[[5.0, 5.0]]).unwrap();
-    ui.press("middle/scene/list/2/name").unwrap();
+    ui.drag("middle/center/viewport", &[[5.0, 5.0]]).unwrap();
+    ui.press("middle/scene/objects/list/2/name").unwrap();
     ui.run("expect toolbar/message/status to itself").unwrap();
     assert_eq!(ui.screen().document(), &start);
     ui.press(&head("attach")).unwrap();
     let on_first = view(&mut ui).project(first).unwrap();
-    ui.drag("middle/viewport", &[on_first]).unwrap();
+    ui.drag("middle/center/viewport", &[on_first]).unwrap();
     ui.run(&format!("expect {attached}/head/name Attached to Cube"))
         .unwrap();
     let after = placed(&mut ui, 1);
     assert!(after.cube.position.distance(before.cube.position) < 1e-5);
 
-    ui.press("middle/scene/list/1/name").unwrap();
+    ui.press("middle/scene/objects/list/1/name").unwrap();
     fill(
         &mut ui,
-        "middle/inspector/property/Position/axes/axis/Y/value",
+        "middle/inspector/property/Position/set/axes/axis/Y/value",
         "2.5",
     );
     let lifted = placed(&mut ui, 1).cube.position - before.cube.position;
     assert!(lifted.distance(Vec3::Y * 2.0) < 1e-4, "{lifted}");
 
-    ui.press("middle/scene/list/2/name").unwrap();
-    ui.press("middle/inspector/joint/head/places/place/Top")
+    ui.press("middle/scene/objects/list/1/unfold").unwrap();
+    ui.press("middle/scene/objects/list/2/name").unwrap();
+    ui.press("middle/inspector/more/joint/head/places/place/Top")
         .unwrap();
-    ui.run("expect middle/inspector/joint/axes/axis/Y/value 0.5")
+    ui.run("expect middle/inspector/more/joint/axes/axis/Y/value 0.5")
         .unwrap();
     let now = placed(&mut ui, 1);
     assert!((now.joint - now.cube.position).distance(Vec3::Y * 0.5) < 1e-5);
@@ -534,7 +573,7 @@ fn a_saved_file_opens_as_it_was() {
     std::fs::create_dir_all(&folder).unwrap();
     let path = folder.join("scene.json");
     let mut ui = open(Editor::open(&path).unwrap());
-    ui.press("toolbar/add/shape/Cube").unwrap();
+    add(&mut ui, "Cube");
     assert!(ui.screen().is_changed());
     ui.press("toolbar/save").unwrap();
     assert!(!ui.screen().is_changed());
@@ -552,8 +591,9 @@ fn the_light_is_aimed_and_set_like_anything_else() {
     let mut ui = editor();
     let light = |ui: &mut Ui| ui.screen().document().light();
     let first = light(&mut ui);
-    ui.press("middle/scene/light").unwrap();
-    ui.run("gone middle/inspector/name\ngone middle/inspector/light/reset")
+    ui.press("middle/scene/objects/all/Sky and light/pick")
+        .unwrap();
+    ui.run("gone middle/inspector/object/name\ngone middle/inspector/light/reset")
         .unwrap();
     let pad = "middle/inspector/light/aim/pad";
     ui.drag(pad, &[[120.0, 75.0], [100.0, 60.0], [160.0, 75.0]])
@@ -587,23 +627,22 @@ fn the_light_is_aimed_and_set_like_anything_else() {
 #[test]
 fn the_length_frame_rate_and_size_can_be_set() {
     let mut ui = editor();
-    ui.press("middle/inspector/property/Position/head/keyed")
+    animate(&mut ui);
+    ui.press("middle/inspector/property/Position/set/head/keyed")
         .unwrap();
     ui.run(&format!("drag timeline {} {}", at(0.0, 0.0), at(90.0, 0.0)))
         .unwrap();
-    ui.press("middle/scene/video").unwrap();
-    let value = |name: &str| format!("middle/inspector/video/number/{name}/value");
+    ui.press("toolbar/right/share").unwrap();
+    let value = |name: &str| format!("middle/inspector/video/set/number/{name}/value");
     // The playhead stays at three seconds, and so does the key.
     fill(&mut ui, &value("Frames a second"), "60");
-    ui.run("expect transport/time Frame 180 of 240  ·  3.00s")
-        .unwrap();
+    ui.run("expect transport/time/now 3.00 s").unwrap();
     assert!(object(&mut ui, 0).position.key(180).is_some());
     ui.key("ctrl+z").unwrap();
-    ui.run("expect transport/time Frame 90 of 120  ·  3.00s")
-        .unwrap();
+    ui.run("expect transport/time/now 3.00 s").unwrap();
 
     fill(&mut ui, &value("Length (seconds)"), "2");
-    ui.run("expect transport/time Frame 60 of 60").unwrap();
+    ui.run("expect transport/time/now 2.00 s").unwrap();
     assert!(object(&mut ui, 0).position.key(90).is_some(), "kept");
     fill(&mut ui, &value("Length (seconds)"), "0");
     ui.run("expect toolbar/message/status The length").unwrap();
@@ -613,7 +652,7 @@ fn the_length_frame_rate_and_size_can_be_set() {
         .unwrap();
     ui.key("escape").unwrap();
 
-    ui.press("middle/inspector/video/sizes/1/size/Portrait")
+    ui.press("middle/inspector/video/set/sizes/1/size/Portrait")
         .unwrap();
     assert_eq!(ui.screen().document().size(), [1080, 1920]);
     fill(&mut ui, &value("Width"), "1081");
@@ -627,12 +666,16 @@ fn export_writes_beside_the_scene_and_can_be_cancelled() {
     let folder = std::env::temp_dir().join(format!("rndr-export-{}", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
     let mut ui = open(Editor::open(&folder.join("logo.motion.json")).unwrap());
-    ui.press("toolbar/export").unwrap();
-    ui.run("expect toolbar/export Cancel export\nexpect toolbar/message/status Exporting")
-        .unwrap();
+    ui.press("toolbar/right/share").unwrap();
+    ui.press("middle/inspector/video/film/make").unwrap();
+    ui.run(
+        "expect middle/inspector/video/film/make Cancel\nexpect toolbar/message/status Exporting",
+    )
+    .unwrap();
     // The editor is still usable meanwhile.
-    ui.press("toolbar/add/shape/Cube").unwrap();
-    ui.press("toolbar/export").unwrap();
+    add(&mut ui, "Cube");
+    ui.press("toolbar/right/share").unwrap();
+    ui.press("middle/inspector/video/film/make").unwrap();
     let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
     while ui
         .run("expect toolbar/message/status Export cancelled")
@@ -659,7 +702,8 @@ fn export_game_asks_where_and_says_what_a_friend_has_to_do() {
             ui.frame();
         }
     };
-    ui.press("transport/game").unwrap();
+    ui.press("toolbar/right/share").unwrap();
+    ui.press("middle/inspector/video/game/make").unwrap();
     ui.frame();
     let dialog = take_file_dialog(ui.app().world_mut()).unwrap();
     assert_eq!(dialog.kind, FileDialogKind::Save);
@@ -678,7 +722,8 @@ fn export_game_asks_where_and_says_what_a_friend_has_to_do() {
         if !made {
             assert_eq!(std::fs::read_to_string(&to).unwrap(), "mine");
             std::fs::remove_file(&to).unwrap();
-            ui.press("transport/game").unwrap();
+            ui.press("toolbar/right/share").unwrap();
+            ui.press("middle/inspector/video/game/make").unwrap();
             ui.frame();
             take_file_dialog(ui.app().world_mut()).unwrap();
         }
@@ -686,8 +731,10 @@ fn export_game_asks_where_and_says_what_a_friend_has_to_do() {
     assert!(to.is_dir() && !ui.screen().is_changed());
     std::fs::remove_dir_all(&folder).unwrap();
 
+    ui.press("middle/scene/objects/list/1/name").unwrap();
     ui.key("delete").unwrap();
-    ui.press("transport/game").unwrap();
+    ui.press("toolbar/right/share").unwrap();
+    ui.press("middle/inspector/video/game/make").unwrap();
     ui.frame();
     assert_eq!(take_file_dialog(ui.app().world_mut()), None);
     ui.run("expect toolbar/message/status Add something to play as")
@@ -712,7 +759,8 @@ const CAMERA: &str = "middle/inspector/camera";
 /// playhead is.
 fn filmed() -> Ui {
     let mut ui = editor();
-    ui.press("middle/scene/camera").unwrap();
+    animate(&mut ui);
+    ui.press("middle/scene/objects/all/Camera/pick").unwrap();
     ui.run("gone middle/inspector/property\ngone middle/inspector/camera/remove")
         .unwrap();
     ui.press(&format!("{CAMERA}/place")).unwrap();
@@ -733,7 +781,7 @@ fn at_point(frame: f32, row: f32) -> [f32; 2] {
 fn a_camera_is_made_from_the_view_and_follows_its_keys() {
     let mut ui = editor();
     let first = view(&mut ui).camera;
-    ui.press("middle/scene/camera").unwrap();
+    ui.press("middle/scene/objects/all/Camera/pick").unwrap();
     ui.press(&format!("{CAMERA}/place")).unwrap();
     assert_eq!(pose(&mut ui, 0.0), [first.eye(), first.target]);
     assert!(camera_keys(&mut ui, CameraPart::Target).is_empty());
@@ -749,10 +797,10 @@ fn a_camera_is_made_from_the_view_and_follows_its_keys() {
         assert_eq!(camera_keys(&mut ui, part), smooth);
     }
     // The numbers and keys work as an object's do.
-    let x = "middle/inspector/property/Target/axes/axis/X/value";
+    let x = "middle/inspector/property/Looks at/set/axes/axis/X/value";
     fill(&mut ui, x, "1.5");
     assert_eq!(pose(&mut ui, 60.0)[1].x, 1.5);
-    ui.press("middle/inspector/property/Target/head/keyed")
+    ui.press("middle/inspector/property/Looks at/set/head/keyed")
         .unwrap();
     assert_eq!(camera_keys(&mut ui, CameraPart::Target).len(), 1);
     ui.run(&format!(
@@ -761,7 +809,7 @@ fn a_camera_is_made_from_the_view_and_follows_its_keys() {
         at(90.0, 0.0)
     ))
     .unwrap();
-    ui.press("transport/ease").unwrap();
+    ui.press("transport/ease/Steady").unwrap();
     let keys = camera_keys(&mut ui, CameraPart::Position);
     assert_eq!(keys, [(0, Ease::Smooth), (90, Ease::Linear)]);
     // An object has a third row, the camera doesn't.
@@ -789,15 +837,15 @@ fn looking_through_the_camera_shows_the_whole_video() {
     let film = ui.screen().document().camera().unwrap().at(30.0);
     let (from, way) = film.ray([1.0, 0.5], 1920.0 / 1080.0);
     let edge = shown.project(from + way * 5.0).unwrap();
-    let [width, height] = VIEWPORT;
+    let [width, height] = shown.size;
     assert!((edge[0] - width).abs() < 0.1, "{edge:?}");
     assert!((edge[1] - height / 2.0).abs() < 0.1, "{edge:?}");
 
     // What is clicked is what is seen.
     let cube = object(&mut ui, 0).position.at(30.0);
     let on_cube = shown.project(cube).unwrap();
-    ui.drag("middle/viewport", &[on_cube]).unwrap();
-    ui.run("expect middle/inspector/name/value Cube").unwrap();
+    ui.drag("middle/center/viewport", &[on_cube]).unwrap();
+    ui.run("expect middle/inspector/object/name Cube").unwrap();
     let tip = tip(&mut ui, Tool::Move, 1);
     drag(&mut ui, tip, [0.0, -30.0]);
     let moved = object(&mut ui, 0).position.at(30.0) - cube;
@@ -818,7 +866,7 @@ fn looking_through_the_camera_shows_the_whole_video() {
     assert_eq!((now.target, now.fit), (last.target, 0.0));
     assert_eq!(ui.screen().document(), &document);
 
-    ui.press("middle/scene/camera").unwrap();
+    ui.press("middle/scene/objects/all/Camera/pick").unwrap();
     ui.press(&format!("{CAMERA}/through")).unwrap();
     ui.press(&format!("{CAMERA}/remove")).unwrap();
     assert_eq!(view(&mut ui).camera, now, "back to the editor's own view");
@@ -829,20 +877,20 @@ fn looking_through_the_camera_shows_the_whole_video() {
 #[test]
 fn the_video_panel_says_what_films() {
     let mut ui = editor();
-    let note = "expect middle/inspector/video/note";
-    ui.press("middle/scene/video").unwrap();
-    ui.run(&format!("{note} the current view")).unwrap();
-    ui.press("middle/scene/camera").unwrap();
+    let note = "expect middle/inspector/video/film/does";
+    ui.press("toolbar/right/share").unwrap();
+    ui.run(&format!("{note} What the view shows")).unwrap();
+    ui.press("middle/scene/objects/all/Camera/pick").unwrap();
     ui.press(&format!("{CAMERA}/place")).unwrap();
-    ui.press("middle/scene/video").unwrap();
-    ui.run(&format!("{note} films the camera")).unwrap();
+    ui.press("toolbar/right/share").unwrap();
+    ui.run(&format!("{note} What the camera films")).unwrap();
 }
 
 #[test]
 fn every_shape_can_be_added_picked_and_drawn_on() {
     let mut ui = editor();
     for shape in ["Sphere", "Cylinder", "Plane", "Sphere", "Plane"] {
-        ui.press(&format!("toolbar/add/shape/{shape}")).unwrap();
+        add(&mut ui, shape);
     }
     let objects = ui.screen().document().objects().to_vec();
     let names: Vec<_> = objects.iter().map(|o| o.name.as_str()).collect();
@@ -851,10 +899,11 @@ fn every_shape_can_be_added_picked_and_drawn_on() {
     let at = |i: usize| objects[i].position.at(0.0);
     assert!(at(3).y > 0.0 && at(5).y > at(3).y, "planes don't flicker");
     for i in [0, 1, 2] {
-        assert!((at(i).x - at(4).x).abs() > 1.0, "nor do others meet");
+        let apart = (at(i) - at(4)).with_y(0.0).abs().max_element();
+        assert!(apart >= 1.0, "nor do others meet");
     }
-    ui.press("middle/scene/list/6/name").unwrap();
-    ui.press("toolbar/tools/tool/Scale").unwrap();
+    ui.press("middle/scene/objects/list/6/name").unwrap();
+    ui.press("middle/center/tools/tool/Size").unwrap();
     let plane = placed(&mut ui, 5);
     let gizmo = Gizmo::new(Tool::Scale, &plane, view(&mut ui));
     let tip = *gizmo.lines()[0].last().unwrap();
@@ -868,11 +917,13 @@ fn every_shape_can_be_added_picked_and_drawn_on() {
     // From behind, a stroke across a ball goes over where its drawing meets.
     let mut ui = editor();
     ui.key("delete").unwrap();
-    ui.press("toolbar/add/shape/Sphere").unwrap();
-    ui.press("toolbar/tools/tool/Draw").unwrap();
+    add(&mut ui, "Sphere");
+    ui.press("middle/center/tools/tool/Draw").unwrap();
     let turn = std::f32::consts::PI - view(&mut ui).camera.yaw;
     drag(&mut ui, [20.0, 300.0], [-turn / 0.008, 0.0]);
-    drag(&mut ui, [434.0, 286.0], [-80.0, 0.0]);
+    let ball = placed(&mut ui, 0).cube.position;
+    let [x, y] = view(&mut ui).project(ball).unwrap();
+    drag(&mut ui, [x + 40.0, y], [-80.0, 0.0]);
     let ball = object(&mut ui, 0);
     assert_eq!(ball.shape, Shape::Sphere);
     let points = &ball.drawings[&Face::Front].inks()[0].points;
@@ -895,7 +946,8 @@ fn an_animation_in_a_models_file_is_added_at_the_playhead() {
     let mut ui = open(editor);
     ui.run("expect toolbar/message/status Ann came with an animation")
         .unwrap();
-    let clips = "middle/inspector/clips";
+    animate(&mut ui);
+    let clips = "middle/inspector/object/clips";
     ui.run(&format!("expect {clips}/clip/0/name Wave · 1.0 s"))
         .unwrap();
     let start = ui.screen().document().clone();
@@ -912,11 +964,12 @@ fn an_animation_in_a_models_file_is_added_at_the_playhead() {
     ui.press(&format!("{clips}/clip/0/add/repeat")).unwrap();
     assert_eq!(keys(&mut ui).last(), Some(&120));
     // The list is for the whole of it.
-    ui.press("middle/scene/list/3/name").unwrap();
+    ui.press("middle/scene/objects/list/2/unfold").unwrap();
+    ui.press("middle/scene/objects/list/3/name").unwrap();
     ui.run(&format!("gone {clips}")).unwrap();
 
     // More of them come from another file.
-    ui.press("middle/scene/list/2/name").unwrap();
+    ui.press("middle/scene/objects/list/2/name").unwrap();
     ui.run(&format!("expect {clips}/head/borrow From a file"))
         .unwrap();
     let id = ui.screen().document().objects()[1].id();
@@ -943,19 +996,20 @@ fn animations_are_moved_trimmed_and_blended_in_the_timeline() {
     editor.import(&path);
     std::fs::remove_dir_all(&folder).unwrap();
     let mut ui = open(editor);
+    animate(&mut ui);
     let id = ui.screen().document().objects()[1].id();
     let blocks = |ui: &mut Ui| -> Vec<(u32, u32, u32)> {
         let blocks = ui.screen().document().blocks(id).iter();
         blocks.map(|b| (b.frame, b.end(), b.skip)).collect()
     };
-    let once = "middle/inspector/clips/clip/0/add/once";
+    let once = "middle/inspector/object/clips/clip/0/add/once";
     ui.press(once).unwrap();
     assert_eq!(blocks(&mut ui), [(0, 30, 0)]);
     let plain = ui.screen().document().clone();
 
-    // Their row is under those of the keys.
+    // They are in the row of the character.
     let drag = |ui: &mut Ui, from: f32, to: f32| {
-        ui.drag("timeline", &[at_point(from, 3.0), at_point(to, 3.0)])
+        ui.drag("timeline", &[at_point(from, 0.0), at_point(to, 0.0)])
             .unwrap();
     };
     drag(&mut ui, 15.0, 55.0);
@@ -976,7 +1030,7 @@ fn animations_are_moved_trimmed_and_blended_in_the_timeline() {
     assert_eq!(blocks(&mut ui), [(0, 30, 0), (40, 100, 0)], "one step");
 
     // Delete takes the one that was clicked, and not the character.
-    ui.drag("timeline", &[at_point(80.0, 3.0)]).unwrap();
+    ui.drag("timeline", &[at_point(80.0, 0.0)]).unwrap();
     ui.key("delete").unwrap();
     assert_eq!(blocks(&mut ui), [(0, 30, 0)]);
     let bones = |document: &rndr_motion::Document| -> Vec<_> {
@@ -986,7 +1040,7 @@ fn animations_are_moved_trimmed_and_blended_in_the_timeline() {
             .collect()
     };
     assert_eq!(bones(ui.screen().document()), bones(&plain));
-    ui.drag("timeline", &[at_point(10.0, 3.0)]).unwrap();
+    ui.drag("timeline", &[at_point(10.0, 0.0)]).unwrap();
     ui.press("transport/block").unwrap();
     assert!(blocks(&mut ui).is_empty());
     ui.run("gone transport/block").unwrap();
@@ -1006,6 +1060,7 @@ fn a_sound_is_moved_trimmed_and_made_quieter() {
     let broken = folder.join("Broken.wav");
     std::fs::write(&broken, "nothing").unwrap();
     let mut ui = open(Editor::open(&folder.join("a.motion.json")).unwrap());
+    animate(&mut ui);
     ui.press("transport/start").unwrap();
     for _ in 0..30 {
         ui.key("right").unwrap();
@@ -1031,9 +1086,9 @@ fn a_sound_is_moved_trimmed_and_made_quieter() {
     ui.run("gone transport/sound").unwrap();
     assert_eq!(place(&mut ui), Some([30.0, 45.0, 0.0]));
 
-    // Its row is under the one of the animations.
+    // Its row is under that of the cube.
     let drag = |ui: &mut Ui, from: f32, to: f32| {
-        ui.drag("timeline", &[at_point(from, 4.0), at_point(to, 4.0)])
+        ui.drag("timeline", &[at_point(from, 1.0), at_point(to, 1.0)])
             .unwrap();
     };
     drag(&mut ui, 38.0, 68.0);
@@ -1061,14 +1116,14 @@ fn a_sound_is_moved_trimmed_and_made_quieter() {
     std::fs::remove_dir_all(&folder).unwrap();
 
     // Only what was clicked last is deleted.
-    ui.drag("timeline", &[at_point(20.0, 4.0)]).unwrap();
+    ui.drag("timeline", &[at_point(20.0, 1.0)]).unwrap();
     ui.run("gone transport/volume").unwrap();
-    ui.drag("timeline", &[at_point(110.0, 4.0)]).unwrap();
+    ui.drag("timeline", &[at_point(110.0, 1.0)]).unwrap();
     ui.key("delete").unwrap();
     assert_eq!(place(&mut ui), None);
     assert_eq!(ui.screen().document().objects().len(), 1);
     ui.press("toolbar/undo").unwrap();
-    ui.drag("timeline", &[at_point(110.0, 4.0)]).unwrap();
+    ui.drag("timeline", &[at_point(110.0, 1.0)]).unwrap();
     ui.press("transport/volume/remove").unwrap();
     ui.run("expect transport/sound Add sound").unwrap();
 }
@@ -1077,7 +1132,8 @@ fn a_sound_is_moved_trimmed_and_made_quieter() {
 fn a_sky_is_picked_and_changed_and_the_light_goes_with_it() {
     let mut ui = editor();
     let first = ui.screen().document().clone();
-    ui.press("middle/scene/light").unwrap();
+    ui.press("middle/scene/objects/all/Sky and light/pick")
+        .unwrap();
     ui.run("gone middle/inspector/air").unwrap();
     ui.press("middle/inspector/sky/rows/0/kind/Sunset").unwrap();
     let document = ui.screen().document();

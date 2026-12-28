@@ -9,3 +9,21 @@ pub const SMALL: f32 = 4.0;
 pub const BAR: f32 = 7.0;
 /// Between groups in a panel, and around them.
 pub const PANEL: f32 = 11.0;
+
+/// What a picture that can be clicked is on.
+#[cfg(feature = "editor")]
+pub fn card(world: &rndr_core::World, canvas: &mut rndr_paint::Canvas, size: [f32; 2]) {
+    use rndr_paint::{FillRule, Path};
+    let theme = world
+        .resource::<rndr_ui::UiTheme>()
+        .cloned()
+        .unwrap_or_default();
+    let all = rndr_core::Rect {
+        x: 0.0,
+        y: 0.0,
+        w: size[0],
+        h: size[1],
+    };
+    let color = theme.color(rndr_ui::Token::Raised);
+    canvas.fill(Path::round_rect(all, 6.0), color, FillRule::NonZero);
+}

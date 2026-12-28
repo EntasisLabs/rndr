@@ -6,7 +6,7 @@
 use std::borrow::Cow;
 use std::rc::Rc;
 
-use rndr_core::{Items, Justify, PointerButton, Size, World};
+use rndr_core::{Icon, Items, Justify, PointerButton, Size, World};
 use rndr_ui::controls::ButtonVariant;
 use rndr_ui::Typography;
 
@@ -215,6 +215,9 @@ impl<Action> IntoView<Action> for Text {
 #[derive(Clone)]
 pub struct Button<Action> {
     pub(crate) label: String,
+    pub(crate) icon: Option<Icon>,
+    pub(crate) only_icon: bool,
+    pub(crate) hint: String,
     pub(crate) variant: ButtonVariant,
     pub(crate) enabled: bool,
     pub(crate) on_press: Option<Action>,
@@ -224,10 +227,30 @@ impl<Action> Button<Action> {
     pub fn new(label: impl IntoText) -> Self {
         Self {
             label: label.into_text(),
+            icon: None,
+            only_icon: false,
+            hint: String::new(),
             variant: ButtonVariant::Secondary,
             enabled: true,
             on_press: None,
         }
+    }
+    /// A picture before the label.
+    pub fn icon(mut self, icon: Icon) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+    /// Show the [icon](Self::icon) alone. The label shows when the pointer rests on
+    /// it, unless there is a [`hint`](Self::hint), and is still its name for a script and
+    /// a screen reader.
+    pub fn only_icon(mut self, only: bool) -> Self {
+        self.only_icon = only;
+        self
+    }
+    /// Shown when the pointer rests on it, such as the key that does the same.
+    pub fn hint(mut self, hint: impl IntoText) -> Self {
+        self.hint = hint.into_text();
+        self
     }
     /// Visual emphasis.
     pub fn variant(mut self, variant: ButtonVariant) -> Self {

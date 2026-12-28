@@ -1,15 +1,15 @@
-//! The timeline: a ruler, a playhead, a row of keys for each thing that can be
-//! animated, one for the animations of a character, and one for the sound.
+//! The timeline: a ruler in seconds, a playhead, a row for each thing that does
+//! something, with its moments and its animations, and one for the sound.
 
 use rndr_core::{Color, Rect, TextStyle, World};
-use rndr_motion::{Block, BlockId, CameraPart, Cue, Key, Property, SoundTrack};
+use rndr_motion::{Block, BlockId, CameraPart, Cue, Property, SoundTrack};
 use rndr_paint::{Canvas, Cap, FillRule, Path, Stroke, TextSource};
 use rndr_ui::{Token, UiTheme};
 
 use crate::editor::Channel;
 
 /// Space for the row names.
-const NAMES: f32 = 92.0;
+pub const NAMES: f32 = 124.0;
 const RIGHT: f32 = 34.0;
 const RULER: f32 = 26.0;
 const ROW: f32 = 26.0;
@@ -20,13 +20,12 @@ const REACH: f32 = 9.0;
 
 /// How near the pointer has to be to an end of an animation.
 const END: f32 = 7.0;
-/// The row of the animations, under the most rows of keys there are.
-const BLOCKS: usize = Property::ALL.len();
-/// The row of the sound.
-const SOUND: usize = BLOCKS + 1;
-
-/// The height it needs for a character with a sound, which has the most rows.
-pub const HEIGHT: f32 = RULER + ROW * (SOUND + 1) as f32 + 8.0;
+/// How many rows there is room for.
+pub const LANES: usize = 5;
+/// The height it needs for those.
+pub const HEIGHT: f32 = RULER + ROW * LANES as f32 + 8.0;
+/// Where a new moment is made, in short, for a row that has none.
+const FIRST: &str = "Go to a later time, then move it";
 
 /// How many points of the waveform have one height.
 const WAVE: f32 = 2.0;
@@ -93,9 +92,10 @@ pub struct Shown {
     pub last: u32,
     pub span: Span,
     pub frame: f32,
-    pub rows: Vec<Row>,
+    /// Those that there is room for, and whether there are more above and below.
+    pub lanes: Vec<Lane>,
+    pub more: [bool; 2],
     pub key: Option<(Channel, u32)>,
-    pub strips: Vec<Strip>,
     pub block: Option<BlockId>,
     pub fps: u32,
     pub sound: Option<SoundTrack>,
@@ -197,9 +197,17 @@ impl Hold {
     }
 }
 
-pub struct Row {
-    pub channel: Channel,
-    pub keys: Vec<Key>,
+/// A row of the timeline.
+pub struct Lane {
+    /// What its keys are of. The sound has none.
+    pub channel: Option<Channel>,
+    pub name: String,
+    /// The frames that have a key.
+    pub keys: Vec<u32>,
+    pub strips: Vec<Strip>,
+    pub selected: bool,
+    /// It is a part of the one above.
+    pub is_detail: bool,
 }
 
 impl Timeline {
@@ -235,25 +243,31 @@ impl Timeline {
         frame <= self.last as f32 && x >= NAMES - 0.01 && x <= self.size[0]
     }
 
-    /// The key under `at`.
-    pub fn key_at(&self, rows: &[Row], at: [f32; 2]) -> Option<(Channel, u32)> {
+    /// The row under `at`, counted from the first that shows.
+    pub fn lane_at(&self, at: [f32; 2]) -> Option<usize> {
         let row = (at[1] - RULER) / ROW;
-        let row = rows.get((row >= 0.0).then_some(row as usize)?)?;
+        (row >= 0.0 && row < LANES as f32).then_some(row as usize)
+    }
+
+    /// The key under `at`.
+    pub fn key_at(&self, lanes: &[Lane], at: [f32; 2]) -> Option<(Channel, u32)> {
+        let lane = lanes.get(self.lane_at(at)?)?;
         let off = |frame: u32| (self.x(frame as f32) - at[0]).abs();
-        let keys = row.keys.iter().map(|k| k.frame);
+        let keys = lane.keys.iter().copied();
         let keys = keys.filter(|frame| self.shows(*frame as f32));
         let near = keys.min_by(|a, b| off(*a).total_cmp(&off(*b)))?;
-        (off(near) <= REACH).then_some((row.channel, near))
+        let channel = lane.channel?;
+        (off(near) <= REACH).then_some((channel, near))
     }
 
     /// The animation under `at`, and what a drag there does. An end comes before
     /// what it is on, and a later one is on top.
-    pub fn block_at(&self, blocks: &[Block], at: [f32; 2]) -> Option<(Block, Hold)> {
-        let off = (at[1] - Self::row(BLOCKS)).abs();
-        if off > ROW * 0.5 || at[0] < NAMES {
+    pub fn block_at(&self, lanes: &[Lane], at: [f32; 2]) -> Option<(Block, Hold)> {
+        let lane = lanes.get(self.lane_at(at)?)?;
+        if at[0] < NAMES {
             return None;
         }
-        let spans = blocks.iter().rev().map(|block| {
+        let spans = lane.strips.iter().rev().map(|Strip { block, .. }| {
             let [from, to] = [block.frame, block.end()].map(|f| self.x(f as f32));
             (block, from, to)
         });
@@ -273,11 +287,10 @@ impl Timeline {
         end.or_else(|| under.next().map(|(block, ..)| (*block, Hold::Middle)))
     }
 
-    /// What a drag of the sound at `at` does, if it is there. As for an animation,
+    /// What a drag of the sound at `at` in its row does, if it is there. As for an animation,
     /// but the end of one that is cut at the end of the video is there.
     pub fn sound_at(&self, cue: Cue, fps: u32, at: [f32; 2]) -> Option<Hold> {
-        let off = (at[1] - Self::row(SOUND)).abs();
-        if off > ROW * 0.5 || at[0] < NAMES {
+        if at[0] < NAMES {
             return None;
         }
         let [from, to] = self.ends(cue, fps);
@@ -306,9 +319,11 @@ impl Timeline {
 pub fn name(channel: Channel) -> &'static str {
     match channel {
         Channel::Object(Property::Position) | Channel::Camera(CameraPart::Position) => "Position",
-        Channel::Object(Property::Rotation) => "Rotation",
-        Channel::Object(Property::Scale) => "Scale",
-        Channel::Camera(CameraPart::Target) => "Target",
+        Channel::Whole(_) => "All of it",
+        Channel::Film => "Camera",
+        Channel::Object(Property::Rotation) => "Turn",
+        Channel::Object(Property::Scale) => "Size",
+        Channel::Camera(CameraPart::Target) => "Looks at",
         Channel::Morph(_) => "Face",
     }
 }
@@ -336,22 +351,39 @@ pub fn draw(world: &World, canvas: &mut Canvas, size: [f32; 2], shown: &Shown) {
     };
 
     let playhead = line.shows(shown.frame).then(|| line.x(shown.frame));
-    // The ruler counts in steps that leave room for the numbers.
-    let step = [1, 2, 5, 10, 15, 30, 60, 150, 300, 600, 1500, 3000]
+    for (lane, row) in shown.lanes.iter().zip(0..) {
+        if lane.selected {
+            let y = Timeline::row(row) - ROW * 0.5;
+            let all = Rect {
+                x: 0.0,
+                y,
+                w: width,
+                h: ROW,
+            };
+            canvas.fill(
+                Path::round_rect(all, 0.0),
+                color(Token::Raised),
+                FillRule::NonZero,
+            );
+        }
+    }
+    // The ruler counts in seconds, or parts of one, that leave room for the numbers.
+    let fps = shown.fps as f32;
+    let step = [0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 60.0, 120.0]
         .into_iter()
-        .find(|step| line.width() * *step as f32 / shown.span.frames >= 44.0)
-        .unwrap_or(shown.last);
-    let first = (shown.span.from as u32).next_multiple_of(step);
-    let marks = (first..=shown.last).step_by(step as usize);
-    for frame in marks.take_while(|frame| line.shows(*frame as f32)) {
-        let x = line.x(frame as f32);
+        .find(|step| line.width() * step * fps / shown.span.frames >= 64.0)
+        .unwrap_or(300.0);
+    let first = (shown.span.from / fps / step).ceil() as u32;
+    let marks = (first..).map(|mark| mark as f32 * step);
+    for seconds in marks.take_while(|seconds| line.shows(seconds * fps - 1e-3)) {
+        let x = line.x(seconds * fps);
         // The playhead's tag would cover part of a number near it, and one past
         // the span would be cut off.
         let fits = x <= width - RIGHT + 0.01;
         if fits && !playhead.is_some_and(|p| (-30.0..22.0).contains(&(x - p))) {
             text(
                 canvas,
-                frame.to_string(),
+                format!("{} s", short(seconds)),
                 x + 4.0,
                 6.0,
                 color(Token::Tertiary),
@@ -373,38 +405,60 @@ pub fn draw(world: &World, canvas: &mut Canvas, size: [f32; 2], shown: &Shown) {
         1.0,
     );
 
-    for (row, Row { channel, keys }) in shown.rows.iter().enumerate() {
+    for (row, lane) in shown.lanes.iter().enumerate() {
         let y = Timeline::row(row);
-        let ink = if keys.is_empty() {
-            Token::Quiet
-        } else {
-            Token::Text
+        let (indent, ink) = match lane.is_detail {
+            true => (28.0, Token::Secondary),
+            false => (14.0, Token::Text),
         };
-        text(canvas, name(*channel).into(), 14.0, y - 7.0, color(ink));
-        if let [first, .., last] = &keys[..] {
-            // It runs off the end when there are keys there.
-            let x = |frame: u32| line.x(frame.min(shown.last) as f32).clamp(NAMES, width);
-            let (from, to) = (x(first.frame), x(last.frame));
+        let name = fitted(&lane.name, NAMES - indent - 8.0);
+        text(canvas, name, indent, y - 7.0, color(ink));
+        let Some(channel) = lane.channel else {
+            if let Some(track) = &shown.sound {
+                waveform(canvas, &line, shown, (track, y), &color, &text);
+            }
+            continue;
+        };
+        if let [first, .., last] = lane.keys[..] {
+            let (from, to) = (line.x(first as f32), line.x(last as f32));
+            let [from, to] = [from, to].map(|x| x.clamp(NAMES, width));
             if from < to {
                 rule(canvas, [from, y], [to, y], color(Token::StrongStroke), 2.0);
             }
         }
-        for key in keys.iter().filter(|key| line.shows(key.frame as f32)) {
-            let x = line.x(key.frame as f32);
-            let selected = shown.key == Some((*channel, key.frame));
-            let (half, fill) = if selected {
-                (KEY + 1.5, Token::Accent)
-            } else {
-                (KEY, Token::Secondary)
+        if lane.keys.is_empty() && lane.strips.is_empty() && lane.selected {
+            let from = playhead.filter(|x| *x < NAMES + 200.0);
+            let from = from.map_or(NAMES, |x| x.max(NAMES)) + 14.0;
+            text(canvas, FIRST.into(), from, y - 7.0, color(Token::Quiet));
+        }
+        strips(canvas, &line, shown, (&lane.strips, y), &color, &text);
+        for frame in lane.keys.iter().filter(|frame| line.shows(**frame as f32)) {
+            let x = line.x(*frame as f32);
+            let selected = shown.key == Some((channel, *frame));
+            let (half, fill) = match (selected, lane.is_detail) {
+                (true, _) => (KEY + 1.5, Token::Accent),
+                (false, true) => (KEY - 1.0, Token::Tertiary),
+                (false, false) => (KEY, Token::Secondary),
             };
             let diamond = [[x, y - half], [x + half, y], [x, y + half], [x - half, y]];
             canvas.fill(Path::polygon(&diamond), color(fill), FillRule::NonZero);
         }
     }
-
-    strips(canvas, &line, shown, &color, &text);
-    if let Some(track) = &shown.sound {
-        waveform(canvas, &line, shown, track, &color, &text);
+    let ends = [RULER + 2.0, height - 10.0];
+    for (more, (y, way)) in shown
+        .more
+        .into_iter()
+        .zip(ends.into_iter().zip([1.0, -1.0]))
+    {
+        if more {
+            let x = NAMES - 12.0;
+            let tip = [[x, y], [x + 4.0, y + 5.0 * way], [x - 4.0, y + 5.0 * way]];
+            canvas.fill(
+                Path::polygon(&tip),
+                color(Token::Tertiary),
+                FillRule::NonZero,
+            );
+        }
     }
 
     if shown.span != Span::all(shown.last) {
@@ -432,7 +486,7 @@ pub fn draw(world: &World, canvas: &mut Canvas, size: [f32; 2], shown: &Shown) {
         color(Token::Accent),
         1.5,
     );
-    let label = format!("{:.0}", shown.frame);
+    let label = format!("{:.1}", shown.frame / fps);
     let half = 6.0 + label.len() as f32 * 3.6;
     let tag = Rect {
         x: x - half,
@@ -454,25 +508,15 @@ fn strips(
     canvas: &mut Canvas,
     line: &Timeline,
     shown: &Shown,
+    (strips, y): (&[Strip], f32),
     color: &impl Fn(Token) -> Color,
     text: &impl Fn(&mut Canvas, String, f32, f32, Color),
 ) {
-    if shown.strips.is_empty() {
-        return;
-    }
-    let y = Timeline::row(BLOCKS);
     let (top, bottom) = (y - ROW * 0.5 + 2.0, y + ROW * 0.5 - 2.0);
     let edge = line.size[0];
-    text(
-        canvas,
-        "Animations".into(),
-        14.0,
-        y - 7.0,
-        color(Token::Text),
-    );
     let x = |frame: u32| line.x(frame as f32).clamp(NAMES, edge);
     let mut before = 0;
-    for Strip { block, name, long } in &shown.strips {
+    for Strip { block, name, long } in strips {
         let (from, to) = (x(block.frame), x(block.end()));
         // One that only moves the face can be over a part of another.
         let inside = before > block.end();
@@ -522,13 +566,11 @@ fn waveform(
     canvas: &mut Canvas,
     line: &Timeline,
     shown: &Shown,
-    track: &SoundTrack,
+    (track, y): (&SoundTrack, f32),
     color: &impl Fn(Token) -> Color,
     text: &impl Fn(&mut Canvas, String, f32, f32, Color),
 ) {
-    let y = Timeline::row(SOUND);
     let half = ROW * 0.5 - 2.0;
-    text(canvas, "Sound".into(), 14.0, y - 7.0, color(Token::Text));
     let cue = track.cue();
     let [start, end] = line.ends(cue, shown.fps);
     let [from, to] = [start, end].map(|x| x.clamp(NAMES, line.size[0]));
@@ -575,6 +617,12 @@ fn waveform(
         text(canvas, name, from + 6.0, y - 7.0, color(ink));
     }
     canvas.stroke(shape, color(Token::StrongStroke), Stroke::solid(1.0));
+}
+
+/// Without decimals that say nothing.
+fn short(seconds: f32) -> String {
+    let text = format!("{seconds:.1}");
+    text.trim_end_matches(".0").to_owned()
 }
 
 fn rule(canvas: &mut Canvas, from: [f32; 2], to: [f32; 2], color: Color, width: f32) {

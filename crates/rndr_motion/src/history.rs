@@ -111,6 +111,11 @@ impl Project {
         }
     }
 
+    /// The document as it was when the drag began, or as it is without one.
+    pub fn start(&self) -> &Document {
+        self.before.as_ref().unwrap_or(&self.document)
+    }
+
     /// Whether a drag is in progress.
     pub fn is_dragging(&self) -> bool {
         self.before.is_some()

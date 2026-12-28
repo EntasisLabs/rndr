@@ -1688,9 +1688,21 @@ fn record_canvas(
     let Some(slot) = world.get::<rndr_core::SurfaceSlot>(entity).copied() else {
         return;
     };
-    let Some(rect) = world.get::<Rect>(entity).copied() else {
+    let Some(mut rect) = world.get::<Rect>(entity).copied() else {
         return;
     };
+    // Scrolled partly out of view, it draws only what is left in view.
+    if let Some(clip) = parent_clip(world, entity) {
+        let right = (rect.x + rect.w).min(clip.x + clip.w);
+        let bottom = (rect.y + rect.h).min(clip.y + clip.h);
+        rect.x = rect.x.max(clip.x);
+        rect.y = rect.y.max(clip.y);
+        rect.w = right - rect.x;
+        rect.h = bottom - rect.y;
+        if rect.w <= 0.0 || rect.h <= 0.0 {
+            return;
+        }
+    }
     let Some(registry) = world.resource::<CanvasRegistry>() else {
         return;
     };

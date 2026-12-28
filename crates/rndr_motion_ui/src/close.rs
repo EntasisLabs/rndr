@@ -64,6 +64,8 @@ struct Closing {
     /// Stays set after an answer that closes, so nothing can change before the
     /// window goes.
     asking: bool,
+    /// The scene has no file yet, and a place for one was asked for.
+    waiting: bool,
     /// Where typing goes on after Cancel.
     focus: Option<Entity>,
 }
@@ -83,6 +85,7 @@ pub fn install(app: &mut App) {
     world.insert_local(Closing {
         dialog,
         asking: false,
+        waiting: false,
         focus: None,
     });
     rndr_kit::mount(app, dialog.root, Question::default());
@@ -99,7 +102,7 @@ fn settle(world: &mut World) {
     let Some(closing) = world.local::<Closing>() else {
         return;
     };
-    let (dialog, asking) = (closing.dialog, closing.asking);
+    let (dialog, asking, waiting) = (closing.dialog, closing.asking, closing.waiting);
     let state = world.resource::<CloseGuard>().map(|g| g.state().clone());
     let Some(state) = state else {
         return;
@@ -117,10 +120,25 @@ fn settle(world: &mut World) {
         let CloseState::Pending(request) = state else {
             return;
         };
+        if waiting {
+            let editor = rndr_kit::screen::<Editor>(world);
+            let Some(editor) = editor.filter(|editor| editor.wanted.is_none()) else {
+                return;
+            };
+            let (unsaved, error) = (editor.is_unsaved(), editor.status.clone());
+            wait(world, false);
+            if !unsaved {
+                return guard(world, |g| g.complete(request, Ok(())));
+            }
+            if !error.is_empty() {
+                show_error(world, error);
+            }
+        }
         match answer {
             Some(Answer::Save) => {
-                match rndr_kit::update(world, Editor::save_all).unwrap_or(Ok(())) {
-                    Ok(()) => guard(world, |g| g.complete(request, Ok(()))),
+                match rndr_kit::update(world, Editor::save_all).unwrap_or(Ok(true)) {
+                    Ok(true) => guard(world, |g| g.complete(request, Ok(()))),
+                    Ok(false) => wait(world, true),
                     Err(error) => show_error(world, error),
                 }
             }
@@ -148,6 +166,12 @@ fn settle(world: &mut World) {
         ask(world, dialog);
     } else if let CloseState::Pending(request) = state {
         guard(world, |g| g.complete(request, Ok(())));
+    }
+}
+
+fn wait(world: &mut World, waiting: bool) {
+    if let Some(closing) = world.local_mut::<Closing>() {
+        closing.waiting = waiting;
     }
 }
 
@@ -192,7 +216,7 @@ fn go_back(world: &mut World) {
     let Some(closing) = world.local_mut::<Closing>() else {
         return;
     };
-    closing.asking = false;
+    (closing.asking, closing.waiting) = (false, false);
     let (dialog, focus) = (closing.dialog, closing.focus.take());
     // Fails only when the dialog is gone, and then there is nothing to hide.
     let _ = dialog.close(world);
@@ -211,12 +235,13 @@ impl Editor {
     fn unsaved_file(&self) -> String {
         match &self.path {
             Some(path) => format!("The changes to {} aren't saved.", path.display()),
-            None => "This scene has no file yet. Save makes one in the current folder.".into(),
+            None => "This scene has no file yet. Save asks where to put it.".into(),
         }
     }
 
-    /// Accept what is being typed and write the file.
-    fn save_all(&mut self) -> Result<(), String> {
+    /// Accept what is being typed and write the file. `false` when a place for it was
+    /// asked for first.
+    fn save_all(&mut self) -> Result<bool, String> {
         if let Some((field, text)) = self.draft.clone() {
             self.act(Act::Submit(field, text));
             // Saving on would drop text that doesn't fit its field.
@@ -225,10 +250,13 @@ impl Editor {
             }
         }
         self.act(Act::Save);
+        if self.wanted.is_some() {
+            return Ok(false);
+        }
         if self.is_changed() {
             return Err(self.status.clone());
         }
-        Ok(())
+        Ok(true)
     }
 }
 
@@ -270,6 +298,14 @@ mod tests {
     }
 
     /// What the window does for its button and for quit.
+    fn add_cube(ui: &mut Ui) {
+        let library = "middle/scene/library/all";
+        ui.press(&format!("{library}/sections/section/Shapes"))
+            .unwrap();
+        ui.press(&format!("{library}/rows/0/thing/Cube/tile/add"))
+            .unwrap();
+    }
+
     fn close(ui: &mut Ui) {
         guard(ui.app().world_mut(), CloseGuard::request);
         ui.frame();
@@ -312,7 +348,7 @@ mod tests {
         close(&mut ui);
         assert!(closes(&mut ui) && !is_asking(ui.app().world()));
         // Something else held the close up, and work went on.
-        ui.press("toolbar/add/shape/Cube").unwrap();
+        add_cube(&mut ui);
         assert!(asks(&mut ui));
     }
 
@@ -321,10 +357,35 @@ mod tests {
         let folder = Folder::new("save");
         let path = folder.0.join("a.json");
         let mut ui = open(&path);
-        ui.press("toolbar/add/shape/Cube").unwrap();
+        add_cube(&mut ui);
         close(&mut ui);
         assert!(asks(&mut ui) && !path.exists());
         answer(&mut ui, "save");
+        assert!(closes(&mut ui));
+        assert_eq!(saved(&path), 2);
+    }
+
+    #[test]
+    fn a_scene_without_a_file_asks_for_a_place_first() {
+        use rndr_core::{send, take_file_dialog, FileChosen};
+        let folder = Folder::new("place");
+        let path = folder.0.join("a.json");
+        let mut ui = Harness::build(Editor::default(), (1240.0, 780.0), |_| {});
+        crate::install(ui.app());
+        ui.frame();
+        add_cube(&mut ui);
+        close(&mut ui);
+        for place in [None, Some(path.clone())] {
+            answer(&mut ui, "save");
+            ui.frame();
+            assert!(take_file_dialog(ui.app().world_mut()).is_some());
+            assert!(asks(&mut ui), "not before there is one");
+            let called_off = place.is_none();
+            send(ui.app().world_mut(), FileChosen { path: place });
+            ui.frame();
+            ui.frame();
+            assert_eq!(asks(&mut ui), called_off);
+        }
         assert!(closes(&mut ui));
         assert_eq!(saved(&path), 2);
     }
@@ -334,7 +395,7 @@ mod tests {
         let folder = Folder::new("discard");
         let path = folder.0.join("a.json");
         let mut ui = open(&path);
-        ui.press("toolbar/add/shape/Cube").unwrap();
+        add_cube(&mut ui);
         close(&mut ui);
         answer(&mut ui, "discard");
         assert!(closes(&mut ui) && !path.exists());
@@ -346,7 +407,7 @@ mod tests {
     fn cancel_and_escape_go_back_to_what_was_being_typed() {
         let folder = Folder::new("cancel");
         let mut ui = open(&folder.0.join("a.json"));
-        let name = "middle/inspector/name/value";
+        let name = "middle/inspector/object/name";
         ui.type_text(name, " two").unwrap();
         for by_key in [false, true] {
             close(&mut ui);
@@ -372,7 +433,7 @@ mod tests {
         let inside = folder.0.join("missing");
         let path = inside.join("a.json");
         let mut ui = open(&path);
-        ui.press("toolbar/add/shape/Cube").unwrap();
+        add_cube(&mut ui);
         close(&mut ui);
         answer(&mut ui, "save");
         assert!(asks(&mut ui));
@@ -391,7 +452,7 @@ mod tests {
         let folder = Folder::new("typed");
         let path = folder.0.join("a.json");
         let mut ui = open(&path);
-        let x = "middle/inspector/property/Position/axes/axis/X/value";
+        let x = "middle/inspector/property/Position/set/axes/axis/X/value";
         ui.type_text(x, "oops").unwrap();
         close(&mut ui);
         answer(&mut ui, "save");
@@ -412,7 +473,7 @@ mod tests {
         let folder = Folder::new("twice");
         let path = folder.0.join("a.json");
         let mut ui = open(&path);
-        ui.press("toolbar/add/shape/Cube").unwrap();
+        add_cube(&mut ui);
         close(&mut ui);
         close(&mut ui);
         assert!(asks(&mut ui) && !path.exists() && objects(&ui) == 2);
@@ -427,7 +488,8 @@ mod tests {
         let folder = Folder::new("modal");
         let path = folder.0.join("a.json");
         let mut ui = open(&path);
-        ui.press("toolbar/add/shape/Cube").unwrap();
+        add_cube(&mut ui);
+        ui.press("toolbar/work/animate").unwrap();
         close(&mut ui);
         for key in ["ctrl+z", "delete", "k", "ctrl+s"] {
             ui.key(key).unwrap();
@@ -447,7 +509,7 @@ mod tests {
         let folder = Folder::new("keys");
         let path = folder.0.join("a.json");
         let mut ui = open(&path);
-        ui.press("toolbar/add/shape/Cube").unwrap();
+        add_cube(&mut ui);
         close(&mut ui);
         let tree = access_tree(ui.app().world());
         let dialog = tree.nodes.iter().find(|n| n.role == AccessRole::Dialog);

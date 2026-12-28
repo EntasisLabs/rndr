@@ -67,6 +67,9 @@ pub const ELEMENTS: &[Element] = &[
         name: "Button",
         first: Some("label"),
         props: &[
+            ("icon", Kind::Enum("Icon")),
+            ("only_icon", Kind::Plain),
+            ("hint", Kind::Text),
             ("variant", Kind::Enum("ButtonVariant")),
             ("enabled", Kind::Plain),
             ("on_press", Kind::Action),

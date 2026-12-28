@@ -34,6 +34,10 @@ required-features = ["editor"]
 name = "play"
 required-features = ["editor"]
 
+[[test]]
+name = "studio"
+required-features = ["editor"]
+
 [dependencies]
 # Plays sound with CoreAudio, WASAPI or ALSA. On Linux, building it needs the
 # headers of ALSA: `libasound2-dev`, or `alsa-lib-devel`.

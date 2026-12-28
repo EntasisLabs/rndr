@@ -3,6 +3,9 @@
 ## Unreleased
 
 - `HeldKeys` tells which keys are down, for what goes on while a key is held. Insert it as a resource; `App::update` keeps it. The key queue is unchanged.
+- `rndr_kit`: `Button` takes `icon`, `only_icon` and `hint`. Its `Shell` draws when the pointer moves, so hover and hints show without a click.
+- A canvas inside a scroller draws only what is in view of it. Before, it went on over what is beside the scroller, as nothing but its own box clipped it.
+- Icons in a label are all one em wide. A face with a glyph of its own for an icon's scalar, such as Inter, made some of them wider, with a gap after them.
 
 ## 0.9.1
 

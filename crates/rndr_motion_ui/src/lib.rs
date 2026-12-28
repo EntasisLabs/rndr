@@ -1,5 +1,11 @@
-//! The motion editor: a 3D viewport with handles, a list of objects, an
-//! inspector and a timeline.
+//! The studio: a place to build a game or an animation, and to play and share it.
+//!
+//! It starts with a few scenes to go on from. There are two ways to work on one, at the
+//! top. **Build** says where things are for good, and has a library of them. Pull a
+//! picture into the view to put it down there, or click it. **Animate** says where they
+//! are at a moment, and has the timeline. Go to a time and move something, and it goes
+//! there from where it was. **Play** tries the scene as a game, and **Share** makes a
+//! game or a video of it.
 //!
 //! [`Editor`] is an ordinary `rndr_kit` screen over a
 //! [`Project`](rndr_motion::Project). It keeps what isn't part of the
@@ -8,63 +14,73 @@
 //! | Key | Does |
 //! | --- | --- |
 //! | Space | Plays or stops |
-//! | G, R, S, D | Move, rotate, scale, draw |
+//! | G, R, S, D | Move, turn, size, draw |
 //! | P | Poses a figure: pull on a hand and the arm follows |
 //! | E | Erases strokes |
 //! | `[` and `]` | Narrow and widen the pen |
 //! | F | Looks at what is selected |
 //! | T | Drops what is selected onto what is under it |
 //! | N | Turns snapping on or off |
-//! | K | Adds a key for the object and its parts on this frame |
+//! | K | Adds a moment: what is selected stays as it is now at this time |
 //! | Left, Right | Steps a frame. Home goes to the start |
-//! | Delete | Deletes the selected key, animation or sound, or the objects |
+//! | Delete | Deletes the selected moment, animation or sound, or the objects |
 //! | Escape | Cancels a drag, or what was typed in a field |
-//! | Ctrl or Cmd with Z, Shift+Z, S | Undo, redo, save |
+//! | Ctrl or Cmd with Z, Shift+Z | Undo, redo |
+//! | Ctrl or Cmd with N, O, S | New scene, open, save |
 //! | Ctrl or Cmd with A, D | Selects all, duplicates |
 //! | Ctrl or Cmd with C, V | Copies, and pastes in the middle of the view |
 //!
-//! Drag empty space to turn the view, or with the right button to slide it.
-//! Scroll to zoom. The timeline slides and zooms the same way. Shortcuts wait while a text field has focus.
+//! Drag a thing to slide it over the ground. Drag beside it, or a floor, to turn the
+//! view, and with the right button to slide that. Scroll to zoom. The timeline slides
+//! and zooms the same way. Shortcuts wait while a text field has focus. A scene, a model
+//! or a sound can be dropped on the window.
 //!
 //! A click takes the whole of what is attached together, and the next click a part of
 //! it. Shift and a click selects another one too, or not any more, and Shift and a drag
 //! draws a box around what to select. Several move, turn and grow as one, about their
-//! middle. All of their keys change then, while one alone gets a key on this frame.
-//! The dot in the middle of the handles moves over the ground, or grows all of a thing
-//! evenly.
+//! middle. The dot in the middle of the handles moves over the ground, or grows all of a
+//! thing evenly, as the other handles do for a thing with parts. The arrow in the list
+//! shows those.
+//!
+//! In the timeline each thing that does something has a row, with a diamond for each
+//! moment. Drag that to another time, and all that belongs to it goes along. It can go
+//! on from there **Smooth**, **Steady** or with a **Jump**. **Details** has a row each
+//! for position, turn and size. **Spin**, **Bounce**, **Slide** and **Pulse** are ready
+//! made, of moments like any others.
 //!
 //! **Duplicate** puts a copy right beside. Once that has been moved, the next one goes
 //! as far again, which makes rows and stairs. Pulling an arrow with Alt pulls off a
 //! copy. **Snap** has things go in steps of the size next to it, and turn by 15
 //! degrees. Holding Ctrl or Cmd is the other way round.
 //!
-//! **Pieces** has parts for a level: a [`Piece`] is made of ordinary objects, and goes
-//! where the view looks, or as near as there is room. They fit the size of the
+//! **Level** in the library has the parts of one: a [`Piece`] is made of ordinary
+//! objects, and a click puts it where the view looks, or as near as there is room. They
+//! fit the size of the
 //! character that is there first, which gets up the stairs and onto a platform.
 //! Moving the rail of a **Mover** moves all of it.
 //!
-//! An object can be attached to another, and then it moves and turns with it. It
+//! Under **More**, an object can be attached to another, and then it moves and turns with it. It
 //! turns about its joint. **Figure** adds a person made that way, and **Pose**
 //! bends its limbs. A planted foot stays where it is while the rest moves.
 //!
 //! A character can be made larger or smaller by typing its **Height**.
 //!
-//! **Import** adds a model from a `.glb` or `.fbx` file. Its bones are objects, so it is
+//! **Add a model** gets one from a `.glb` or `.fbx` file. Its bones are objects, so it is
 //! posed and animated as a figure is. The animations in the file are in the
-//! inspector, and adding one makes keys that can be changed like any others.
-//! It is a block in the timeline too. Drag that to move it, or an end of it to
+//! inspector, and adding one makes moments that can be changed like any others.
+//! It is a block in the row of its character too. Drag that to move it, or an end of it to
 //! trim it or have it start over. Where two of them overlap, one turns into the
 //! other. What was posed by hand moves along.
 //! **From a file** gets more of them, made for a character whose bones have the
 //! same names, for any other person, or for a face with the same shapes.
 //!
 //! A character with a face that can smile or talk has a slider for each of its
-//! shapes in the inspector. Pick one by its name to see its keys in the timeline.
+//! shapes in the inspector. Pick one by its name to see its moments in the timeline.
 //!
 //! **Add sound** puts a song or a voice in the timeline, and in the video. It is
 //! moved and trimmed as an animation is. While it plays, the picture goes by it.
 //!
-//! **Light** also has the **Sky**: day, sunset, night or space, with its colours and
+//! **Sky and light** has the **Sky**: day, sunset, night or space, with its colours and
 //! **Fog**, which has far things fade into it. The sun is where the light comes from.
 //! Picking a sky changes the light too, unless that was changed by hand. Without a
 //! sky the scene is as clear as the window behind it.
@@ -73,12 +89,12 @@
 //! **Shine**. That is for the object alone, and not for what is attached to it, but a
 //! character has one look for all of it. The video has the sky and the looks too.
 //!
-//! **Play mode** walks around in the scene as the selected character, or else as the
-//! first one, with W, A, S, D or the arrows, Shift to run, Space to jump, and F or a
+//! **Play** walks around in the scene as the first **Player**, or without one as what is
+//! selected or comes first, with W, A, S, D or the arrows, Shift to run, Space to jump, and F or a
 //! click to punch, or with a gamepad. It goes by the animations called idle, walk, run and jump, and one
 //! with punch, attack or hit in its name. A **Figure** needs none, unless the timeline
 //! bends its limbs. Everything in the scene is solid
-//! unless its role under **In the game** says otherwise,
+//! unless its role under **In the game it is** says otherwise,
 //! and what the timeline moves takes along who stands on it. What is Loose falls,
 //! rolls and gets pushed around, and the timeline only says where it starts.
 //! Escape stops, and the document is as it was.
@@ -88,7 +104,7 @@
 //! last **Checkpoint**, or from the start. An **Enemy**, which can be a character or
 //! anything else, does what the timeline has it do, or stands about, until it sees the
 //! player. Then it goes after them, and draws back before it hits, which costs a life
-//! too. Two punches beat it. Each **Hero** is played by someone of their own, with keys
+//! too. Two punches beat it. Each **Player** is played by someone of their own, with keys
 //! or a gamepad of their own. The **Goal** wins. Without one the last coin does, and
 //! without coins the last enemy. The sound on the timeline
 //! plays along. Once it is won or lost, Enter plays again.
@@ -105,7 +121,7 @@
 //! look. Coins sparkle when they are taken, hits throw sparks, running raises dust,
 //! and there is confetti for whoever wins.
 //!
-//! **Export game** makes a game that someone can play without the editor, and only
+//! **Make a game** makes a game that someone can play without the editor, and only
 //! on the kind of computer it was made on. On a Mac that is an app, and elsewhere
 //! a folder with the program and `game.motion.json`. It is a copy of this very
 //! program, which starts as a [`Player`] when it finds a game with it. What to tell
@@ -148,12 +164,16 @@ mod level;
 #[cfg(feature = "editor")]
 mod looks;
 #[cfg(feature = "editor")]
+mod moves;
+#[cfg(feature = "editor")]
 mod overlay;
 #[cfg(feature = "editor")]
 mod pack;
 mod pad;
 #[cfg(feature = "editor")]
 mod palette;
+#[cfg(feature = "editor")]
+mod picture;
 mod pieces;
 mod playback;
 mod player;
@@ -162,8 +182,12 @@ mod rehearsal;
 #[cfg(feature = "editor")]
 mod screen;
 #[cfg(feature = "editor")]
+mod shelf;
+#[cfg(feature = "editor")]
 mod sounds;
 mod speakers;
+#[cfg(feature = "editor")]
+mod starts;
 mod style;
 #[cfg(feature = "editor")]
 mod sun;
@@ -171,25 +195,35 @@ mod sun;
 mod timeline;
 
 #[cfg(feature = "editor")]
-pub use editor::{Act, Channel, Editor, Field, LightNumber, Mode, Pick, VideoNumber};
+pub use editor::{
+    Act, Channel, Editor, Extra, Field, Leave, LightNumber, Mode, Pick, VideoNumber, Work,
+};
 pub use figure::figure;
 #[cfg(feature = "editor")]
 pub use looks::{LookNumber, SkyColor};
+#[cfg(feature = "editor")]
+pub use moves::Motion;
 pub use pad::PadButton;
 pub use pieces::Piece;
 pub use player::{Player, PlayerAct, Stage};
 #[cfg(not(target_arch = "wasm32"))]
 pub use rehearsal::Rehearsal;
+#[cfg(feature = "editor")]
+pub use shelf::{Section, Thing};
+#[cfg(feature = "editor")]
+pub use starts::Start;
 
 #[cfg(feature = "editor")]
 use std::time::Duration;
 
+#[cfg(feature = "editor")]
+use editor::Wanted;
 use rndr_core::App;
 #[cfg(feature = "editor")]
 use rndr_core::{
-    frame_wake, request_file_dialog, CapturesKeys, FileChosen, FileDialog, FileFilter, Focus,
-    HeldKeys, Input, KeyEvent, LogicalKey, Modifiers, NamedKey, Schedule, Time, WindowConfig,
-    World,
+    frame_wake, request_file_dialog, CapturesKeys, FileChosen, FileDialog, FileDrop, FileFilter,
+    Focus, HeldKeys, Input, KeyEvent, LogicalKey, Modifiers, NamedKey, Rect, Schedule, Time,
+    WindowConfig, World,
 };
 #[cfg(feature = "editor")]
 use rndr_kit::Shell;
@@ -200,6 +234,8 @@ use rndr_render::GpuEffects;
 #[cfg(feature = "editor")]
 use rndr_ui::apply_theme_bridge;
 use rndr_ui::{Appearance, Density, UiTheme};
+#[cfg(feature = "editor")]
+use shelf::Hand;
 
 /// The effect id the 3D viewport draws at.
 pub const VIEWPORT_EFFECT: u64 = 0x6d6f_7469_6f6e;
@@ -301,7 +337,15 @@ fn look(world: &mut World) {
         alt: i.alt,
         super_key: i.super_key,
     });
+    let hand = Hand {
+        at: input.map_or([0.0; 2], |i| i.pointer.position),
+        view: rndr_kit::entity::<Editor>(world, "middle/center/viewport")
+            .and_then(|view| world.get::<Rect>(view).copied()),
+    };
     world.insert_local(pressed);
+    if let Some(editor) = rndr_kit::screen::<Editor>(world) {
+        editor.shelf.hand.set(hand);
+    }
     if rndr_kit::screen::<Editor>(world).is_some_and(|editor| editor.level.held != held) {
         rndr_kit::update(world, |editor: &mut Editor| editor.level.held = held);
     }
@@ -346,31 +390,32 @@ fn step(world: &mut World) {
     game::step(world, passed, &mut acts);
     let chosen = rndr_core::events::<FileChosen>(world).iter();
     let chosen: Vec<_> = chosen.map(|file| file.path.clone()).collect();
+    let dropped = rndr_core::events::<FileDrop>(world).iter();
+    let dropped: Vec<_> = dropped
+        .filter(|_| !pressed.asking)
+        .map(|file| file.path.clone())
+        .collect();
     let editor = rndr_kit::screen::<Editor>(world);
-    let (choosing, borrows) = editor.map_or((false, false), |editor| {
-        (editor.choosing, editor.borrower.is_some())
+    let wanted = editor.filter(|editor| editor.choosing);
+    let wanted = wanted.and_then(|editor| Some((editor, editor.wanted?)));
+    let model = || FileFilter::new("3D model", ["glb", "fbx", "gltf", "vrm"]);
+    let ask = |title: &str, kind| FileDialog::open().title(title).filter(kind);
+    let dialog = wanted.map(|(editor, wanted)| match wanted {
+        Wanted::Model => ask("Add a model", model()),
+        Wanted::Animations(_) => ask("Choose a file with animations", model()),
+        Wanted::Sound | Wanted::SoundOf(_) => {
+            let kind = FileFilter::new("Sound", ["wav", "mp3", "m4a", "aac"]);
+            ask("Add a sound", kind)
+        }
+        Wanted::Game => editor.game_dialog(),
+        Wanted::Scene => ask("Open a scene", FileFilter::new("Scene", ["json"])),
+        Wanted::Place => editor.save_dialog(),
     });
-    let sound = editor.is_some_and(|editor| editor.for_sound);
-    let game = editor.filter(|editor| editor.for_game);
-    if let Some(dialog) = game.filter(|_| choosing).map(Editor::game_dialog) {
-        request_file_dialog(world, dialog);
-    } else if choosing {
-        let title = if sound {
-            "Add a sound"
-        } else if borrows {
-            "Choose a file with animations"
-        } else {
-            "Import a model"
-        };
-        let kind = if sound {
-            FileFilter::new("Sound", ["wav", "mp3", "m4a", "aac"])
-        } else {
-            FileFilter::new("3D model", ["glb", "fbx", "gltf", "vrm"])
-        };
-        let dialog = FileDialog::open().title(title).filter(kind);
+    let choosing = dialog.is_some();
+    if let Some(dialog) = dialog {
         request_file_dialog(world, dialog);
     }
-    if choosing || !chosen.is_empty() {
+    if choosing || !chosen.is_empty() || !dropped.is_empty() {
         rndr_kit::update(world, |editor: &mut Editor| {
             if std::mem::take(&mut editor.choosing) {
                 // The window opens it when the next frame starts.
@@ -379,6 +424,7 @@ fn step(world: &mut World) {
             chosen
                 .iter()
                 .for_each(|path| editor.chosen(path.as_deref()));
+            dropped.iter().for_each(|path| editor.dropped(path));
         });
     }
     let busy = rndr_kit::screen::<Editor>(world)
@@ -401,6 +447,8 @@ fn shortcut(key: &KeyEvent, typing: bool, on_control: bool) -> Option<Act> {
     if held.ctrl || held.super_key {
         return match key.logical {
             LogicalKey::Character('s' | 'S') => Some(Act::Save),
+            LogicalKey::Character('o' | 'O') => Some(Act::Open),
+            LogicalKey::Character('n' | 'N') => Some(Act::New),
             LogicalKey::Character('z' | 'Z') if !typing && held.shift => Some(Act::Redo),
             LogicalKey::Character('z' | 'Z') if !typing => Some(Act::Undo),
             // In a field these are for its text.
@@ -490,10 +538,11 @@ mod tests {
 
         // Calling it off forgets who it was for.
         rndr_kit::update(ui.app().world_mut(), |e: &mut Editor| {
-            e.borrower = Some(e.document().objects()[0].id());
+            e.wanted = Some(Wanted::Animations(e.document().objects()[0].id()));
         });
         send(ui.app().world_mut(), FileChosen { path: None });
         ui.frame();
+        editor(&mut ui, Act::Import);
         let path = Some("nobody.glb".into());
         send(ui.app().world_mut(), FileChosen { path });
         ui.frame();

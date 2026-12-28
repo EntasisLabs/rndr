@@ -146,7 +146,7 @@ mod tests {
         });
         ui.frame();
         let coin = Moment::On(PlayEvent::Coin);
-        ui.press("middle/scene/sounds").unwrap();
+        ui.press("middle/scene/objects/all/Sounds/pick").unwrap();
         let row = "middle/inspector/sounds/moment/Coin";
         // The usual one, before anything is chosen.
         ui.press(&format!("{row}/head/does/hear")).unwrap();

@@ -4,13 +4,13 @@
 use std::time::Duration;
 
 use rndr_core::{Color, Focus, Input, PointerButton, Rect, TextAlign, TextStyle, World};
+#[cfg(feature = "editor")]
+use rndr_kit::view;
 use rndr_kit::{Canvas, IntoView, PointerEvent, PointerKind, View};
 use rndr_motion::glam::{Vec2, Vec3};
 use rndr_motion::{Document, ObjectId, OrbitCamera, Play, Question, Scene3d};
 use rndr_paint::{FillRule, Path, TextSource};
 use rndr_ui::{Token, UiTheme};
-#[cfg(feature = "editor")]
-use {rndr_kit::view, rndr_motion::Object};
 
 #[cfg(feature = "editor")]
 use crate::editor::{Act, Editor};
@@ -100,11 +100,11 @@ impl Editor {
         self.game.is_some()
     }
 
-    /// Walk around as the selected character, or as the first one.
+    /// Walk around as the first [`cast`](Self::cast) of the scene.
     pub(crate) fn start_game(&mut self) {
         self.pause();
-        let picked = self.object().map(Object::id);
-        let Some(game) = Game::new(self.document(), picked, self.frame) else {
+        let game = |id| Game::new(self.document(), Some(id), self.frame);
+        let Some(game) = self.cast().and_then(game) else {
             self.status = NOBODY.into();
             return;
         };

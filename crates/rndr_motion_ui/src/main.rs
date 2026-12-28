@@ -1,5 +1,6 @@
 //! `cargo run --release -p rndr_motion_ui -- [FILE] [MODEL.glb|fbx|vrm] [SOUND.wav|mp3|m4a]`.
 //! Run with `--help` to drive the editor without a window.
+//! Without a scene it shows what to start from.
 //! A copy of it with a game is that game.
 use rndr_motion_ui::{Editor, Player};
 
@@ -16,7 +17,7 @@ fn main() {
             eprintln!("can't open `{path}`: {error}");
             std::process::exit(1);
         }),
-        None => Editor::default(),
+        None => Editor::welcome(),
     };
     if let Some(path) = files(&[".glb", ".fbx", ".gltf", ".vrm"]) {
         editor.import(path.as_ref());

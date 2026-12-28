@@ -577,6 +577,20 @@ fn an_inline_icon_reserves_its_em_and_centres_on_the_cap_height() {
 }
 
 #[test]
+fn every_icon_is_as_wide_as_the_next() {
+    let engine = bundled();
+    let wide = |icon: Icon| {
+        let text = format!("{} T", icon.scalar());
+        let layout = engine.layout(&text, &inter(14.0), &[], f32::INFINITY);
+        layout.glyphs.iter().find(|g| g.ch == 'T').expect("T").x
+    };
+    let first = wide(Icon::ChevronDown);
+    for icon in [Icon::Music, Icon::Maximize2, Icon::RefreshCw, Icon::Pencil] {
+        assert!((wide(icon) - first).abs() < 0.6, "{icon:?}");
+    }
+}
+
+#[test]
 fn retina_explicit_line_boxes_keep_logical_height() {
     let engine = ParleyText::bundled();
     let style = rndr_core::TextStyle {

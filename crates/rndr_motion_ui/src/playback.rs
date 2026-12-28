@@ -937,7 +937,8 @@ pub mod tests {
             (PointerKind::Drag, 90.0),
             (PointerKind::Release, 90.0),
         ] {
-            let at = [line.x(frame), size[1] - 20.0];
+            // Its row is under that of the cube.
+            let at = [line.x(frame), 65.0];
             let button = PointerButton::Left;
             editor.act(Act::Timeline(PointerEvent {
                 kind,

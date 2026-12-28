@@ -14,7 +14,7 @@ fn names(title: &str) -> View<Act> {
         spacing: 8, //~ `Column` has no `spacing`; did you mean `gap`?
         algin: Center, //~ `Column` has no `algin`; did you mean `align`?
         a: Button("Save", on_click = Save), //~ `Button` has no `on_click`; did you mean `on_press`?
-        b: Button("Save", colour = Save), //~ `Button` has no `colour`; it has `variant`, `enabled`, `on_press`
+        b: Button("Save", colour = Save), //~ `Button` has no `colour`; it has `icon`, `only_icon`, `hint`, `variant`, `enabled`, `on_press`
         c: Buton("Save", on_press = Save), //~ no element `Buton`; did you mean `Button`?
         d: Text(title, style = Style { sise: 14 }), //~ `Style` has no `sise`; did you mean `size`?
         a: Text("again"), //~ `a` is already used in this `Column`

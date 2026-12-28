@@ -113,23 +113,11 @@ impl Editor {
                             on_release = LetGo,
                         ),
                         keyed: if self.face.shape == Some(shape) {
-                            Button(
-                                if self.has_key(Channel::Morph(shape)) {
-                                    "Remove key"
-                                } else {
-                                    "Add key"
-                                },
-                                variant = Quiet,
-                                on_press = ToggleKey(Channel::Morph(shape)),
-                            )
+                            self.key_button(Channel::Morph(shape))
                         },
                     },
                 }
             },
-            note: Text(
-                "The timeline has the keys of the shape that is picked by its name.",
-                role = Caption,
-            ),
         }
     }
 

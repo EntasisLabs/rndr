@@ -221,10 +221,6 @@ impl Editor {
                     },
                 }
             },
-            note: Text(
-                "Its light comes along, unless you changed the light yourself.",
-                role = Caption,
-            ),
         }
     }
 

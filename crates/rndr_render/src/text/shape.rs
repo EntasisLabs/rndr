@@ -476,7 +476,8 @@ struct PlacedInk {
 
 const ICON_FONT_KEY: u64 = 0xA11C_E100;
 
-/// Extra letter spacing, in points, that widens each icon cluster to one em.
+/// Letter spacing, in points, that makes each icon cluster one em wide. The face may
+/// have a glyph of its own for the scalar, which can be wider than that.
 fn icon_deficits(
     layout: &parley::Layout<()>,
     text: &str,
@@ -497,7 +498,7 @@ fn icon_deficits(
                     s.chars().count() == 1 && s.chars().all(rndr_core::is_icon_scalar)
                 });
                 let deficit = (em + letter_spacing * scale - cluster.advance()) / scale;
-                if icon && deficit > 0.01 {
+                if icon && deficit.abs() > 0.01 {
                     out.push((range, letter_spacing + deficit));
                 }
             }

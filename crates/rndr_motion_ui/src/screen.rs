@@ -1,22 +1,35 @@
 //! What the editor looks like.
 
-use rndr_kit::{view, Size, Style, UiConsumer, View};
+use rndr_kit::{view, Icon, Size, Style, UiConsumer, View};
 use rndr_motion::glam::Vec3;
-use rndr_motion::{Ease, Role, Shape, Tool};
+use rndr_motion::{Ease, Property, Role, Shape, Tool};
 
 use crate::editor::{
-    shape_name, Act, Drag, Editor, Field, LightNumber, Mode, Pick, VideoNumber, PENS,
+    Act, Channel, Drag, Editor, Extra, Field, Leave, LightNumber, Mode, Pick, VideoNumber, Work,
+    PENS,
 };
 use crate::pieces::read_color;
-use crate::pieces::Piece;
 use crate::{overlay, palette, style, sun, timeline, VIEWPORT_EFFECT};
 
-const TOOLS: [(&str, Mode); 5] = [
-    ("Move", Mode::Handles(Tool::Move)),
-    ("Rotate", Mode::Handles(Tool::Rotate)),
-    ("Scale", Mode::Handles(Tool::Scale)),
-    ("Pose", Mode::Pose),
-    ("Draw", Mode::Draw),
+/// What dragging does, with a picture and the key for it.
+type ToolButton = (&'static str, Icon, &'static str, Mode);
+
+const MOVE: ToolButton = ("Move", Icon::Hand, "G", Mode::Handles(Tool::Move));
+const TURN: ToolButton = ("Turn", Icon::RefreshCw, "R", Mode::Handles(Tool::Rotate));
+const SIZE: ToolButton = ("Size", Icon::Maximize2, "S", Mode::Handles(Tool::Scale));
+const BUILDING: [ToolButton; 4] = [MOVE, TURN, SIZE, ("Draw", Icon::Pencil, "D", Mode::Draw)];
+const ANIMATING: [ToolButton; 4] = [MOVE, TURN, SIZE, ("Pose", Icon::User, "P", Mode::Pose)];
+/// How a moment leaves for the next.
+const EASES: [(&str, Ease, &str); 3] = [
+    ("Smooth", Ease::Smooth, "Gentle at both ends"),
+    ("Steady", Ease::Linear, "Always as fast"),
+    ("Jump", Ease::Hold, "All at once"),
+];
+/// What belongs to the scene as a whole.
+const SCENE: [(&str, Icon, Pick); 3] = [
+    ("Sky and light", Icon::Sun, Pick::Light),
+    ("Camera", Icon::Camera, Pick::Camera),
+    ("Sounds", Icon::Music, Pick::Sounds),
 ];
 const LIGHT: [(&str, LightNumber); 5] = [
     ("Around", LightNumber::Around),
@@ -43,8 +56,11 @@ const JOINTS: [(&str, Vec3); 3] = [
     ("Bottom", Vec3::new(0.0, -0.5, 0.0)),
 ];
 
-/// What the keyboard and the pointer do, for when nothing is selected.
-const HINTS: [(&str, &str); 15] = [
+/// What the keyboard and the pointer do.
+const HINTS: [(&str, &str); 17] = [
+    ("Drag a thing", "move it"),
+    ("Drag beside", "turn the view"),
+    ("Right drag", "slide the view"),
     ("Shift click", "select several"),
     ("Shift drag", "select in a box"),
     (ALL_KEY, "select all"),
@@ -52,14 +68,13 @@ const HINTS: [(&str, &str); 15] = [
     (DUPLICATE_KEY, "duplicate"),
     ("Alt drag arrow", "pull off a copy"),
     (HOLD_KEY, "snap, or don't"),
-    ("G  R  S", "move, rotate, scale"),
-    ("T", "drop on what is under"),
+    ("G  R  S", "move, turn, size"),
+    ("T", "put down on what is under"),
     ("N", "snap on or off"),
     ("F", "look at it"),
-    ("K", "add keys"),
+    ("K", "add a moment"),
     ("Delete", "delete"),
     ("Space", "play the timeline"),
-    ("Right drag", "slide the view"),
 ];
 #[cfg(target_os = "macos")]
 const DUPLICATE_KEY: &str = "Cmd D";
@@ -86,6 +101,8 @@ impl UiConsumer for Editor {
     fn view(&self) -> View<Act> {
         if self.is_in_play_mode() {
             self.play_screen()
+        } else if self.starting {
+            self.start_screen()
         } else {
             self.edit_screen()
         }
@@ -96,15 +113,27 @@ impl UiConsumer for Editor {
     }
 }
 
+/// A role as the library calls it.
+fn named(role: Role) -> &'static str {
+    match role {
+        Role::Hero => "Player",
+        _ => role.name(),
+    }
+}
+
 impl Editor {
     #[view]
     fn edit_screen(&self) -> View<Act> {
+        let animates = self.work == Work::Animate;
         Column {
-            instant: self.returned,
+            instant: true,
             height: Fill,
             align: Stretch,
             style: Style { fill: Canvas },
             toolbar: self.toolbar(),
+            leaving: if self.next.is_some() {
+                self.leaving()
+            },
             told: if let Some(told) = &self.told {
                 Row {
                     gap: style::PANEL,
@@ -118,161 +147,222 @@ impl Editor {
             middle: Row {
                 height: Fill,
                 align: Stretch,
-                scene: self.objects(),
-                viewport: self.viewport_panel(),
+                scene: self.side(),
+                center: Column {
+                    height: Fill,
+                    align: Stretch,
+                    tools: self.tools(),
+                    viewport: self.viewport_panel(),
+                },
                 inspector: self.inspector(),
             },
-            transport: self.transport(),
-            timeline: self.timeline_panel(),
+            transport: if animates {
+                self.transport()
+            },
+            timeline: if animates {
+                self.timeline_panel()
+            },
         }
     }
 
     #[view]
-    fn toolbar(&self) -> View<Act> {
+    fn leaving(&self) -> View<Act> {
         Row {
             gap: style::BAR,
             padding: style::BAR,
             align: Center,
             style: PANEL,
-            add: Row {
-                gap: style::TIGHT,
+            ask: Text("Save the changes to {self.called()} first?", role = Label),
+            save: Button(
+                "Save",
+                variant = Primary,
+                on_press = Act::Leave(Leave::Save),
+            ),
+            discard: Button("Don't save", on_press = Act::Leave(Leave::Discard)),
+            cancel: Button(
+                "Cancel",
+                variant = Quiet,
+                on_press = Act::Leave(Leave::Stay),
+            ),
+        }
+    }
+
+    #[view]
+    fn toolbar(&self) -> View<Act> {
+        let can_save = self.is_changed() || self.is_typing();
+        Row {
+            gap: style::BAR,
+            padding: style::BAR,
+            align: Center,
+            style: PANEL,
+            file: Row {
                 width: Hug,
-                align: Center,
-                label: Row {
-                    width: 30,
-                    name: Text("Add", role = Caption),
-                },
-                shape: for shape in Shape::ALL {
-                    Button(
-                        shape_name(shape),
-                        key = shape_name(shape),
-                        variant = Quiet,
-                        on_press = Act::Add(shape),
-                    )
-                },
-                figure: Button("Figure", variant = Quiet, on_press = AddFigure),
-                import: Button("Import", variant = Quiet, on_press = Import),
-            },
-            tools: Row {
                 gap: style::TIGHT,
-                width: Hug,
-                align: Center,
-                tool: for (name, mode) in TOOLS {
-                    Button(
-                        name,
-                        key = name,
-                        variant = if self.mode.is_under(mode) {
-                            Secondary
-                        } else {
-                            Quiet
-                        },
-                        on_press = Act::Mode(mode),
-                    )
-                },
+                new: Button(
+                    "New",
+                    icon = File,
+                    only_icon = true,
+                    variant = Quiet,
+                    on_press = New,
+                ),
+                open: Button(
+                    "Open",
+                    icon = FolderOpen,
+                    only_icon = true,
+                    variant = Quiet,
+                    on_press = Open,
+                ),
             },
+            save: Button(
+                "Save",
+                icon = Save,
+                only_icon = true,
+                variant = Quiet,
+                enabled = can_save,
+                on_press = Save,
+            ),
             undo: Button(
                 "Undo",
+                icon = Undo2,
+                only_icon = true,
                 variant = Quiet,
                 enabled = self.project.can_undo(),
                 on_press = Undo,
             ),
             redo: Button(
                 "Redo",
+                icon = Redo2,
+                only_icon = true,
                 variant = Quiet,
                 enabled = self.project.can_redo(),
                 on_press = Redo,
-            ),
-            save: Button(
-                "Save",
-                variant = Quiet,
-                enabled = self.is_changed() || self.is_typing(),
-                on_press = Save,
-            ),
-            export: Button(
-                if self.export.is_some() {
-                    "Cancel export"
-                } else {
-                    "Export"
-                },
-                variant = Quiet,
-                on_press = Export,
             ),
             // However long a message is, the bar stays as it is.
             message: Row {
                 height: 34,
                 align: Center,
-                status: Text(self.status(), role = Caption),
+                status: Text(
+                    if self.status().is_empty() {
+                        self.called()
+                    } else {
+                        self.status()
+                    },
+                    role = Caption,
+                ),
             },
+            work: Row {
+                width: Hug,
+                gap: style::TIGHT,
+                build: Button(
+                    "Build",
+                    icon = Shapes,
+                    hint = "Place things",
+                    variant = if self.work == Work::Build {
+                        Secondary
+                    } else {
+                        Quiet
+                    },
+                    on_press = Act::Work(Work::Build),
+                ),
+                animate: Button(
+                    "Animate",
+                    icon = Clock,
+                    hint = "Move them over time",
+                    variant = if self.work == Work::Animate {
+                        Secondary
+                    } else {
+                        Quiet
+                    },
+                    on_press = Act::Work(Work::Animate),
+                ),
+            },
+            right: Row {
+                gap: style::BAR,
+                justify: End,
+                align: Center,
+                keys: Button(
+                    "Shortcuts",
+                    icon = Info,
+                    only_icon = true,
+                    variant = if self.shows_keys { Secondary } else { Quiet },
+                    on_press = Act::Show(Extra::Keys),
+                ),
+                share: Button(
+                    "Share",
+                    icon = Share2,
+                    variant = if self.selected == Some(Pick::Video) {
+                        Secondary
+                    } else {
+                        Quiet
+                    },
+                    on_press = Select(Pick::Video),
+                ),
+                play: Button(
+                    "Play",
+                    icon = Play,
+                    variant = Primary,
+                    hint = "Try it as a game",
+                    on_press = PlayMode,
+                ),
+            },
+        }
+    }
+
+    /// The library, and what is in the scene.
+    #[view]
+    fn side(&self) -> View<Act> {
+        Column {
+            width: 222,
+            height: Fill,
+            align: Stretch,
+            style: PANEL,
+            // Things are there all the time, so there is nothing to add for a moment.
+            library: if self.work == Work::Build {
+                Column {
+                    height: 400,
+                    scroll: true,
+                    padding: style::PANEL,
+                    all: self.library(),
+                }
+            },
+            objects: self.objects(),
         }
     }
 
     #[view]
     fn objects(&self) -> View<Act> {
         Column {
-            width: 184,
             height: Fill,
             scroll: true,
             padding: style::PANEL,
             gap: style::TIGHT,
-            style: PANEL,
-            pieces: Button(
-                if self.level.open {
-                    "Hide pieces"
-                } else {
-                    "Pieces"
-                },
-                variant = if self.level.open { Secondary } else { Quiet },
-                on_press = ShowPieces,
-            ),
-            piece: if self.level.open {
-                self.pieces()
+            title: Text("In the scene", role = Overline),
+            all: for (name, icon, pick) in SCENE {
+                Row {
+                    key: name,
+                    pick: Button(
+                        name,
+                        icon = icon,
+                        variant = if self.selected == Some(pick) {
+                            Secondary
+                        } else {
+                            Quiet
+                        },
+                        on_press = Select(pick),
+                    ),
+                }
             },
-            title: Text("Scene", role = Overline),
-            light: Button(
-                "Light",
-                variant = if self.selected == Some(Pick::Light) {
-                    Secondary
-                } else {
-                    Quiet
-                },
-                on_press = Select(Pick::Light),
-            ),
-            video: Button(
-                "Video",
-                variant = if self.selected == Some(Pick::Video) {
-                    Secondary
-                } else {
-                    Quiet
-                },
-                on_press = Select(Pick::Video),
-            ),
-            camera: Button(
-                "Camera",
-                variant = if self.selected == Some(Pick::Camera) {
-                    Secondary
-                } else {
-                    Quiet
-                },
-                on_press = Select(Pick::Camera),
-            ),
-            sounds: Button(
-                "Sounds",
-                variant = if self.selected == Some(Pick::Sounds) {
-                    Secondary
-                } else {
-                    Quiet
-                },
-                on_press = Select(Pick::Sounds),
-            ),
-            list: for (object, depth) in self.listed() {
+            list: for (object, depth, parts) in self.listed() {
                 Row {
                     key: object.id().0,
+                    align: Center,
                     // Parts are further in than what they are attached to.
                     indent: Row {
                         width: Size::Px(depth as f32 * style::PANEL),
                     },
                     name: Button(
                         &object.name,
+                        icon = self.icon_of(object.id()),
                         variant = if self.is_selected(object.id()) {
                             Secondary
                         } else {
@@ -280,35 +370,108 @@ impl Editor {
                         },
                         on_press = Select(Pick::Object(object.id())),
                     ),
+                    unfold: if let Some(open) = parts {
+                        Button(
+                            if open {
+                                "Hide its parts"
+                            } else {
+                                "Show its parts"
+                            },
+                            icon = if open { ChevronDown } else { ChevronRight },
+                            only_icon = true,
+                            variant = Quiet,
+                            on_press = Act::Unfold(object.id()),
+                        )
+                    },
                 }
-            },
-            empty: if self.document().objects().is_empty() {
-                Text("Add a shape to begin.", role = Caption)
             },
         }
     }
 
-    /// What a level is made of, two to a row.
+    /// What dragging in the view does, and what can be done with what is selected.
     #[view]
-    fn pieces(&self) -> View<Act> {
-        Column {
-            gap: style::TIGHT,
-            rows: for (at, pieces) in Piece::ALL.chunks(2).enumerate() {
-                Row {
-                    key: at,
-                    // The longest name is on the left.
-                    piece: for (piece, width) in pieces.iter().copied().zip([91.0, 71.0]) {
-                        Row {
-                            key: piece.name(),
-                            width: Size::Px(width),
-                            add: Button(
-                                piece.name(),
-                                variant = Quiet,
-                                on_press = Act::AddPiece(piece),
-                            ),
-                        }
+    fn tools(&self) -> View<Act> {
+        let tools = match self.work {
+            Work::Build => BUILDING,
+            Work::Animate => ANIMATING,
+        };
+        let some = self.object().is_some();
+        Row {
+            gap: style::BAR,
+            padding: style::SMALL,
+            align: Center,
+            style: Style { fill: Content },
+            tool: for (name, icon, keys, mode) in tools {
+                Button(
+                    name,
+                    key = name,
+                    icon = icon,
+                    hint = "Key {keys}",
+                    variant = if self.mode.is_under(mode) {
+                        Secondary
+                    } else {
+                        Quiet
                     },
-                }
+                    on_press = Act::Mode(mode),
+                )
+            },
+            rest: Row {
+                justify: End,
+                align: Center,
+                gap: style::TIGHT,
+                step: if self.level.snaps {
+                    Button(
+                        "Step {self.level.step}",
+                        variant = Quiet,
+                        hint = "Length of a step",
+                        on_press = NextStep,
+                    )
+                },
+                snap: Button(
+                    if self.level.snaps {
+                        "Snap on"
+                    } else {
+                        "Snap off"
+                    },
+                    icon = Table,
+                    hint = "Move in steps. Key N",
+                    variant = if self.level.snaps { Secondary } else { Quiet },
+                    on_press = Snap,
+                ),
+                look: Button(
+                    "Look at it",
+                    hint = "Look at it. Key F",
+                    icon = Eye,
+                    only_icon = true,
+                    variant = Quiet,
+                    enabled = some,
+                    on_press = Look,
+                ),
+                drop: Button(
+                    "Put down on what is under it",
+                    hint = "Put it down. Key T",
+                    icon = ArrowDown,
+                    only_icon = true,
+                    variant = Quiet,
+                    enabled = some,
+                    on_press = Drop,
+                ),
+                duplicate: Button(
+                    "Duplicate",
+                    icon = Copy,
+                    only_icon = true,
+                    variant = Quiet,
+                    enabled = some,
+                    on_press = Duplicate,
+                ),
+                delete: Button(
+                    "Delete",
+                    icon = Trash2,
+                    only_icon = true,
+                    variant = Quiet,
+                    enabled = some || self.selected == Some(Pick::Camera),
+                    on_press = Delete,
+                ),
             },
         }
     }
@@ -361,141 +524,257 @@ impl Editor {
 
     #[view]
     fn inspector(&self) -> View<Act> {
-        let drawn = self.object().is_some_and(|o| !o.drawings.is_empty());
         // The pen's settings take the place of the object's.
         let drawing = matches!(self.mode, Mode::Draw | Mode::Erase)
             && matches!(self.selected, None | Some(Pick::Object(_)));
-        let object = self.object().is_some() && !drawing;
-        let several = self.is_several();
-        let one = object && !several;
-        let bone = !several && self.object().is_some_and(|o| o.shape == Shape::Bone);
-        let count = self.selection().len();
+        let object = self.object().is_some() && !drawing && !self.shows_keys;
+        // Without anything selected, this is about the scene.
+        let light = !drawing && matches!(self.selected, None | Some(Pick::Light));
+        let shows = |pick| self.selected == Some(pick) && !self.shows_keys;
         Column {
             width: 268,
             height: Fill,
             instant: true,
             scroll: true,
             padding: style::PANEL,
-            gap: style::PANEL,
+            gap: 14,
             style: PANEL,
-            // What can be done with an object takes the place of the title.
-            title: if !object {
-                Text("Inspector", role = Overline)
-            },
-            actions: if object {
-                Row {
-                    gap: style::SMALL,
-                    duplicate: Button("Duplicate", variant = Quiet, on_press = Duplicate),
-                    drop: Button("Drop", variant = Quiet, on_press = Drop),
-                    delete: Button("Delete", variant = Quiet, on_press = Delete),
-                }
-            },
-            pen: if drawing {
-                self.pen()
-            },
-            empty: if self.selected.is_none() && !drawing {
-                Text("Select something in the scene to edit it.", role = Caption)
-            },
-            sky: if self.selected == Some(Pick::Light) {
-                self.sky()
-            },
-            hints: if self.selected.is_none() && !drawing {
+            hints: if self.shows_keys {
                 self.hints()
             },
-            light: if self.selected == Some(Pick::Light) {
+            pen: if drawing && !self.shows_keys {
+                self.pen()
+            },
+            sky: if light && !self.shows_keys {
+                self.sky()
+            },
+            light: if light && !self.shows_keys {
                 self.light()
             },
-            air: if self.selected == Some(Pick::Light) && self.document().sky().is_some() {
+            air: if light && !self.shows_keys && self.document().sky().is_some() {
                 self.air()
             },
-            video: if self.selected == Some(Pick::Video) {
-                self.video()
+            video: if shows(Pick::Video) {
+                self.share()
             },
-            sounds: if self.selected == Some(Pick::Sounds) {
+            sounds: if shows(Pick::Sounds) {
                 self.sounds()
             },
-            name: if one {
-                self.field("Name", Field::Name)
+            camera: if shows(Pick::Camera) {
+                self.camera_actions()
             },
-            several: if object && several {
+            object: if object {
+                self.about()
+            },
+            property: for channel in self.channels() {
+                if self.track(channel).is_some()
+                    && !drawing
+                    && !self.shows_keys
+                    && !self.is_several()
+                    && !(channel == Channel::Object(Property::Scale) && self.is_whole())
+                {
+                    Column {
+                        key: timeline::name(channel),
+                        set: self.numbers(channel),
+                    }
+                }
+            },
+            look: if object && self.work == Work::Build {
+                self.surface()
+            },
+            more: if object {
+                self.more()
+            },
+        }
+    }
+
+    /// What there is to say about the selected objects, what is changed most first.
+    #[view]
+    fn about(&self) -> View<Act> {
+        let builds = self.work == Work::Build;
+        let several = self.is_several();
+        let bone = !several && self.object().is_some_and(|o| o.shape == Shape::Bone);
+        let count = self.selection().len();
+        Column {
+            gap: 14,
+            name: if !several {
+                TextField(
+                    "Name",
+                    value = self.text(Field::Name),
+                    on_change = Type(Field::Name),
+                    on_submit = Submit(Field::Name),
+                )
+            },
+            several: if several {
                 Column {
                     gap: style::SMALL,
                     count: Text("{count} selected", role = Label),
                     names: Text(self.names(), role = Caption),
                 }
             },
-            clips: if !drawing && !several && (self.is_character() || !self.clips().is_empty()) {
-                self.animations()
-            },
-            face: if !drawing && !several && !self.morphs().is_empty() {
-                self.face()
-            },
-            tall: if one && self.is_character() {
-                self.field("Height", Field::Tall)
-            },
-            // A model has the colours it came with.
-            color: if object && !bone {
-                self.field("Color", Field::Color)
-            },
-            look: if object {
-                self.surface()
-            },
-            property: for channel in self.channels() {
-                if self.track(channel).is_some() && !drawing && !several {
-                    Column {
-                        key: timeline::name(channel),
-                        gap: style::SMALL,
-                        head: Row {
-                            align: Center,
-                            justify: SpaceBetween,
-                            name: Text(timeline::name(channel), role = Label),
-                            keyed: Button(
-                                if self.has_key(channel) {
-                                    "Remove key"
-                                } else {
-                                    "Add key"
-                                },
-                                variant = Quiet,
-                                on_press = ToggleKey(channel),
-                            ),
-                        },
-                        axes: Row {
-                            gap: style::SMALL,
-                            axis: for (axis, name) in AXES.into_iter().enumerate() {
-                                Row {
-                                    key: name,
-                                    gap: style::SMALL,
-                                    width: 78,
-                                    align: Center,
-                                    name: Text(name, role = Caption),
-                                    value: TextField(
-                                        "{timeline::name(channel)} {name}",
-                                        value = self.text(Field::Number(channel, axis)),
-                                        width = 64,
-                                        on_change = Type(Field::Number(channel, axis)),
-                                        on_submit = Submit(Field::Number(channel, axis)),
-                                    ),
-                                }
-                            },
-                        },
-                    }
-                }
-            },
-            role: if object {
+            role: if builds {
                 self.role()
             },
-            joint: if one {
-                self.joint()
+            clips: if !builds && !several && (self.is_character() || !self.clips().is_empty()) {
+                self.animations()
             },
-            attached: if object {
+            motions: if !builds && self.can_move() {
+                self.motions()
+            },
+            face: if !several && !self.morphs().is_empty() {
+                self.face()
+            },
+            // A model has the colours it came with.
+            color: if builds && !bone {
+                self.color()
+            },
+            tall: if builds && !several && self.is_character() {
+                self.field("Height", Field::Tall)
+            },
+        }
+    }
+
+    #[view]
+    fn color(&self) -> View<Act> {
+        let colors: Vec<_> = PENS.iter().filter_map(|c| read_color(c)).collect();
+        let own = self.object().and_then(|o| self.color_of(o.id()));
+        let own = own.unwrap_or(rndr_core::Color::WHITE);
+        Column {
+            gap: style::SMALL,
+            head: Row {
+                align: Center,
+                justify: SpaceBetween,
+                name: Text("Color", role = Label),
+                value: TextField(
+                    "Color",
+                    value = self.text(Field::Color),
+                    width = 84,
+                    on_change = Type(Field::Color),
+                    on_submit = Submit(Field::Color),
+                ),
+            },
+            swatches: Canvas(
+                "Colors",
+                height = Size::Px(palette::height(PENS.len())),
+                draw = move |world, canvas, _| palette::draw(world, canvas, &colors, own),
+                on_pointer = Paint,
+            ),
+        }
+    }
+
+    /// The three numbers of a property.
+    #[view]
+    fn numbers(&self, channel: Channel) -> View<Act> {
+        Column {
+            gap: style::SMALL,
+            head: Row {
+                align: Center,
+                justify: SpaceBetween,
+                name: Text(timeline::name(channel), role = Label),
+                keyed: if self.work == Work::Animate {
+                    self.key_button(channel)
+                },
+            },
+            axes: Row {
+                gap: style::SMALL,
+                axis: for (axis, name) in AXES.into_iter().enumerate() {
+                    Row {
+                        key: name,
+                        gap: style::SMALL,
+                        width: 78,
+                        align: Center,
+                        name: Text(name, role = Caption),
+                        value: TextField(
+                            "{timeline::name(channel)} {name}",
+                            value = self.text(Field::Number(channel, axis)),
+                            width = 64,
+                            on_change = Type(Field::Number(channel, axis)),
+                            on_submit = Submit(Field::Number(channel, axis)),
+                        ),
+                    }
+                },
+            },
+        }
+    }
+
+    /// Keeps something as it is at this moment, or doesn't any more.
+    #[view]
+    pub(crate) fn key_button(&self, channel: Channel) -> View<Act> {
+        let has = self.has_key(channel);
+        Button(
+            if has {
+                "Let go of it here"
+            } else {
+                "Hold it here"
+            },
+            icon = if has { Check } else { Pin },
+            only_icon = true,
+            variant = if has { Secondary } else { Quiet },
+            on_press = ToggleKey(channel),
+        )
+    }
+
+    /// What is seldom changed.
+    #[view]
+    fn more(&self) -> View<Act> {
+        let several = self.is_several();
+        let drawn = self.object().is_some_and(|o| !o.drawings.is_empty());
+        let open = self.shows_more || self.attaching;
+        Column {
+            gap: 14,
+            open: Button(
+                "More",
+                icon = if open { ChevronDown } else { ChevronRight },
+                variant = Quiet,
+                on_press = Act::Show(Extra::More),
+            ),
+            attached: if open {
                 self.attached()
             },
-            camera: if self.selected == Some(Pick::Camera) {
-                self.camera_actions()
+            joint: if open && !several {
+                self.joint()
             },
-            erase: if drawn {
+            erase: if open && drawn {
                 Button("Erase drawings", variant = Quiet, on_press = EraseDrawings)
             },
+        }
+    }
+
+    /// Making something of the scene for other people.
+    #[view]
+    fn share(&self) -> View<Act> {
+        let is_busy = self.export.is_some();
+        Column {
+            gap: 14,
+            game: Column {
+                gap: style::SMALL,
+                title: Text("As a game", role = Label),
+                does: Text("Friends play it without this program.", role = Caption),
+                make: Button(
+                    "Make a game",
+                    icon = Rocket,
+                    enabled = !is_busy,
+                    on_press = ExportGame,
+                ),
+            },
+            film: Column {
+                gap: style::SMALL,
+                title: Text("As a video", role = Label),
+                does: Text(
+                    if self.document().camera().is_some() {
+                        "What the camera films."
+                    } else {
+                        "What the view shows now, without the shaded parts."
+                    },
+                    role = Caption,
+                ),
+                make: Button(
+                    if is_busy { "Cancel" } else { "Make a video" },
+                    icon = if is_busy { CircleX } else { Camera },
+                    on_press = Export,
+                ),
+            },
+            set: self.video(),
         }
     }
 
@@ -577,15 +856,15 @@ impl Editor {
         let own = self.own_role();
         Column {
             gap: style::SMALL,
-            title: Text("In the game", role = Label),
+            title: Text("In the game it is", role = Label),
             rows: for (at, roles) in Role::ALL.chunks(3).enumerate() {
                 Row {
                     key: at,
                     gap: style::SMALL,
                     role: for role in roles.iter().copied() {
                         Button(
-                            role.name(),
-                            key = role.name(),
+                            named(role),
+                            key = named(role),
                             variant = if Some(role) == own { Secondary } else { Quiet },
                             on_press = Act::Role(role),
                         )
@@ -613,7 +892,7 @@ impl Editor {
             Role::Danger => "Touching it costs one of 3 lives.",
             Role::Goal => "Reach it to win.",
             Role::Enemy => "Goes after you when it sees you, and a hit costs one of 3 lives. Punch it twice to beat it.",
-            Role::Hero => "Played by someone. The next one is for the next player.",
+            Role::Hero => "Played by you. The next one is for the next player.",
             Role::Checkpoint => "After getting hurt, you go on from the last one.",
             Role::Door => {
                 let mut objects = document.objects().iter();
@@ -635,7 +914,12 @@ impl Editor {
                 justify: SpaceBetween,
                 title: Text("Animations", role = Label),
                 borrow: if self.is_character() {
-                    Button("From a file", variant = Quiet, on_press = Borrow)
+                    Button(
+                        "From a file",
+                        icon = Upload,
+                        variant = Quiet,
+                        on_press = Borrow,
+                    )
                 },
             },
             clip: for (clip, (name, seconds)) in self.clips().into_iter().enumerate() {
@@ -663,10 +947,7 @@ impl Editor {
                 }
             },
             note: if !self.clips().is_empty() {
-                Text(
-                    "Starts at the playhead. In the timeline, drag it to move it, an end to trim or repeat it, and over another to blend them.",
-                    role = Caption,
-                )
+                Text("They start where the timeline is.", role = Caption)
             },
         }
     }
@@ -777,7 +1058,7 @@ impl Editor {
             gap: style::SMALL,
             note: if !made {
                 Text(
-                    "Export films the current view. Make a camera to film from a place of its own.",
+                    "A video shows the view as it is. A camera films from a place of its own.",
                     role = Caption,
                 )
             },
@@ -880,14 +1161,6 @@ impl Editor {
                     },
                 }
             },
-            note: Text(
-                if self.document().camera().is_some() {
-                    "Export films the camera. Look through it to see what fits."
-                } else {
-                    "Export films the current view at its full height. Shaded parts are left out."
-                },
-                role = Caption,
-            ),
         }
     }
 
@@ -908,45 +1181,94 @@ impl Editor {
     #[view]
     fn transport(&self) -> View<Act> {
         let document = self.document();
-        let seconds = self.frame / document.fps() as f32;
         let span = self.span();
         let zoomed = span != timeline::Span::all(document.last_frame());
-        let ease = self.key.and_then(|(channel, frame)| {
-            let key = self.track(channel)?.key(frame)?;
-            Some(match key.ease {
-                Ease::Smooth => "Smooth",
-                Ease::Linear => "Linear",
-                Ease::Hold => "Hold",
-            })
-        });
+        let seconds = self.frame / document.fps() as f32;
+        let ease = self
+            .key
+            .and_then(|(channel, frame)| self.ease_of(channel, frame));
         Row {
             gap: style::BAR,
             padding: style::BAR,
             align: Center,
             style: PANEL,
-            play: Button(if self.playing { "Stop" } else { "Play" }, on_press = Play),
-            mode: Button("Play mode", variant = Quiet, on_press = PlayMode),
-            game: Button(
-                "Export game",
+            start: Button(
+                "To the start",
+                icon = ChevronsLeft,
+                only_icon = true,
                 variant = Quiet,
-                enabled = self.export.is_none(),
-                on_press = ExportGame,
+                on_press = Start,
             ),
-            start: Button("To start", variant = Quiet, on_press = Start),
+            play: Button(
+                if self.playing { "Stop" } else { "Watch" },
+                icon = if self.playing { Pause } else { Play },
+                hint = "Key Space",
+                on_press = Play,
+            ),
+            time: Row {
+                width: 54,
+                now: Text("{seconds:.2} s", role = Label),
+            },
+            of: Row {
+                width: Hug,
+                gap: style::SMALL,
+                align: Center,
+                label: Row {
+                    width: 14,
+                    name: Text("of", role = Caption),
+                },
+                value: TextField(
+                    "Length in seconds",
+                    value = self.text(Field::Video(VideoNumber::Length)),
+                    width = 56,
+                    on_change = Type(Field::Video(VideoNumber::Length)),
+                    on_submit = Submit(Field::Video(VideoNumber::Length)),
+                ),
+            },
             key_all: Button(
-                "Key all",
+                "Add moment",
+                icon = Plus,
+                hint = "Hold it here. Key K",
                 variant = Quiet,
                 enabled = self.can_key(),
                 on_press = KeyAll,
             ),
-            ease: if let Some(ease) = ease {
-                Button("Ease: {ease}", variant = Quiet, on_press = NextEase)
+            sound: if self.sound().is_none() {
+                Button(
+                    "Add sound",
+                    icon = Music,
+                    variant = Quiet,
+                    on_press = AddSound,
+                )
+            },
+            ease: for (name, one, does) in EASES {
+                if ease.is_some() {
+                    Button(
+                        name,
+                        key = name,
+                        hint = does,
+                        variant = if ease == Some(one) { Secondary } else { Quiet },
+                        on_press = Act::Ease(one),
+                    )
+                }
+            },
+            gone: if ease.is_some() {
+                Button(
+                    "Delete this moment",
+                    icon = Trash2,
+                    only_icon = true,
+                    variant = Quiet,
+                    on_press = Delete,
+                )
             },
             block: if self.block.is_some() {
-                Button("Remove animation", variant = Quiet, on_press = RemoveBlock)
-            },
-            sound: if self.sound().is_none() {
-                Button("Add sound", variant = Quiet, on_press = AddSound)
+                Button(
+                    "Delete this animation",
+                    icon = Trash2,
+                    only_icon = true,
+                    variant = Quiet,
+                    on_press = RemoveBlock,
+                )
             },
             volume: if self.on_sound {
                 Row {
@@ -964,42 +1286,40 @@ impl Editor {
                         on_change = Type(Field::Volume),
                         on_submit = Submit(Field::Volume),
                     ),
-                    remove: Button("Remove sound", variant = Quiet, on_press = RemoveSound),
+                    remove: Button(
+                        "Delete the sound",
+                        icon = Trash2,
+                        only_icon = true,
+                        variant = Quiet,
+                        on_press = RemoveSound,
+                    ),
                 }
             },
-            time: Text(
-                "Frame {self.on_frame()} of {document.last_frame()}  ·  {seconds:.2}s",
-                role = Caption,
-            ),
             zoom: Row {
                 width: Fill,
                 justify: End,
                 gap: style::TIGHT,
-                snap: Button(
-                    if self.level.snaps {
-                        "Snap on"
-                    } else {
-                        "Snap off"
-                    },
-                    variant = if self.level.snaps { Secondary } else { Quiet },
-                    on_press = Snap,
-                ),
-                step: Button(
-                    "Step {self.level.step}",
-                    variant = Quiet,
-                    on_press = NextStep,
+                details: Button(
+                    "Details",
+                    hint = "A row for each part",
+                    variant = if self.shows_details { Secondary } else { Quiet },
+                    on_press = Act::Show(Extra::Details),
                 ),
                 all: if zoomed {
                     Button("Show all", variant = Quiet, on_press = ShowAll)
                 },
                 out: Button(
                     "Zoom out",
+                    icon = Minus,
+                    only_icon = true,
                     variant = Quiet,
                     enabled = zoomed,
                     on_press = Zoom(2.0),
                 ),
                 closer: Button(
                     "Zoom in",
+                    icon = Plus,
+                    only_icon = true,
                     variant = Quiet,
                     enabled = !span.is_closest(),
                     on_press = Zoom(0.5),
@@ -1010,13 +1330,17 @@ impl Editor {
 
     #[view]
     fn timeline_panel(&self) -> View<Act> {
+        let mut lanes = self.lanes();
+        let count = lanes.len();
+        let first = self.first_lane(count);
+        let lanes: Vec<_> = lanes.drain(first..).take(timeline::LANES).collect();
         let shown = timeline::Shown {
             last: self.document().last_frame(),
             span: self.span(),
             frame: self.frame,
-            rows: self.rows(),
+            more: [first > 0, first + lanes.len() < count],
+            lanes,
             key: self.key,
-            strips: self.strips(),
             block: self.block,
             fps: self.document().fps(),
             sound: self.sound().cloned(),

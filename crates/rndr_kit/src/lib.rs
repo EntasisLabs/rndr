@@ -70,7 +70,7 @@ pub use element::{
 };
 pub use harness::{Harness, ScriptError};
 pub use mount::Problem;
-pub use rndr_core::{Items, Justify, PointerButton, Size};
+pub use rndr_core::{Icon, Items, Justify, PointerButton, Size};
 pub use rndr_kit_macros::view;
 pub use rndr_ui::{controls::ButtonVariant, Token, Typography};
 #[cfg(feature = "desktop")]

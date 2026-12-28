@@ -89,6 +89,13 @@ impl<Action> View<Action> {
             }
             Element::Button(b) => {
                 put(out, format_args!("Button {:?}", b.label));
+                if let Some(icon) = b.icon {
+                    put(out, format_args!(" icon={icon:?}"));
+                }
+                flag(out, "only_icon", b.only_icon);
+                if !b.hint.is_empty() {
+                    put(out, format_args!(" hint={:?}", b.hint));
+                }
                 if b.variant != ButtonVariant::Secondary {
                     put(out, format_args!(" variant={:?}", b.variant));
                 }

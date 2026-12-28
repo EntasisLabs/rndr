@@ -43,7 +43,7 @@ fn weights(document: &Document, id: ObjectId, frame: f32) -> Vec<f32> {
     shapes.map(weight).collect()
 }
 
-const SMILE: &str = "middle/inspector/face/shape/0";
+const SMILE: &str = "middle/inspector/object/face/shape/0";
 
 /// Press the slider of the smile at its left, and go on to its right end.
 fn smile(ui: &mut Ui) {
@@ -86,8 +86,9 @@ fn a_face_smiles_with_a_slider() {
         .unwrap();
 
     // Only the whole character has a face.
-    ui.press("middle/scene/list/3/name").unwrap();
-    ui.run("gone middle/inspector/face").unwrap();
+    ui.press("middle/scene/objects/list/2/unfold").unwrap();
+    ui.press("middle/scene/objects/list/3/name").unwrap();
+    ui.run("gone middle/inspector/object/face").unwrap();
 }
 
 #[test]
@@ -121,16 +122,17 @@ fn escape_gives_a_drag_up() {
 #[test]
 fn a_shape_has_keys_in_the_timeline() {
     let (mut ui, id) = open(person::face::glb());
+    ui.press("toolbar/work/animate").unwrap();
     let keys = |ui: &mut Ui| -> Vec<u32> {
         let track = ui.screen().document().morph(id, 0).unwrap();
         track.keys().iter().map(|key| key.frame).collect()
     };
     // Picking it shows its row, and a key can be added.
     ui.press(&format!("{SMILE}/head/name")).unwrap();
-    ui.run(&format!("expect {SMILE}/set/keyed Add key"))
+    ui.run(&format!("expect {SMILE}/set/keyed Hold it here"))
         .unwrap();
     ui.press(&format!("{SMILE}/set/keyed")).unwrap();
-    ui.run(&format!("expect {SMILE}/set/keyed Remove key"))
+    ui.run(&format!("expect {SMILE}/set/keyed Let go of it here"))
         .unwrap();
     for _ in 0..20 {
         ui.key("right").unwrap();
@@ -140,16 +142,17 @@ fn a_shape_has_keys_in_the_timeline() {
     assert_eq!(keys(&mut ui), [0, 20]);
     assert_eq!(weights(ui.screen().document(), id, 10.0)[0], 0.5);
 
-    // Its keys are dragged in the first row, with 120 frames after the names.
-    let wide = rect(&mut ui, "timeline").w - 92.0 - 34.0;
-    let at = |frame: f32| [92.0 + wide * frame / 120.0, 39.0];
+    // Its keys are dragged under those of the character, with 120 frames after the
+    // names.
+    let wide = rect(&mut ui, "timeline").w - 124.0 - 34.0;
+    let at = |frame: f32| [124.0 + wide * frame / 120.0, 65.0];
     ui.drag("timeline", &[at(20.0), at(50.0)]).unwrap();
     assert_eq!(keys(&mut ui), [0, 50]);
-    ui.run("expect transport/ease Smooth").unwrap();
+    ui.run("expect transport/ease/Smooth").unwrap();
     ui.press("toolbar/undo").unwrap();
     assert_eq!(keys(&mut ui), [0, 20]);
     ui.drag("timeline", &[at(20.0)]).unwrap();
-    // Without it the row is that of the place again.
+    // Without it there is no such row.
     ui.press(&format!("{SMILE}/head/name")).unwrap();
     ui.drag("timeline", &[at(20.0), at(50.0)]).unwrap();
     assert_eq!(keys(&mut ui), [0, 20]);
@@ -178,7 +181,7 @@ fn a_shape_is_found_among_many() {
     let names: Vec<String> = (0..53).map(names).collect();
     parts.json["meshes"][0]["extras"]["targetNames"] = names.into();
     let (mut ui, id) = open(parts.write());
-    let shape = |at: usize| format!("middle/inspector/face/shape/{at}");
+    let shape = |at: usize| format!("middle/inspector/object/face/shape/{at}");
     ui.run(&format!("expect {} jawOpen", shape(17) + "/head/name"))
         .unwrap();
 
@@ -193,7 +196,8 @@ fn a_shape_is_found_among_many() {
     ui.wait(400);
     assert!(rect(&mut ui, &last).y < before - 200.0);
 
-    ui.type_text("middle/inspector/face/find", "JAW").unwrap();
+    ui.type_text("middle/inspector/object/face/find", "JAW")
+        .unwrap();
     ui.run(&format!("gone {}", shape(0))).unwrap();
     ui.run(&format!("expect {}", shape(17))).unwrap();
     ui.wait(400);
@@ -203,14 +207,16 @@ fn a_shape_is_found_among_many() {
     ui.drag(&slider, &[[wide * 0.5, 16.0], [wide * 2.0, 16.0]])
         .unwrap();
     assert_eq!(weights(ui.screen().document(), id, 0.0)[18], 1.0);
-    ui.type_text("middle/inspector/face/find", " none").unwrap();
-    ui.run("expect middle/inspector/face/none").unwrap();
+    ui.type_text("middle/inspector/object/face/find", " none")
+        .unwrap();
+    ui.run("expect middle/inspector/object/face/none").unwrap();
 }
 
 #[test]
 fn an_animation_that_only_talks_is_added() {
     let (mut ui, id) = open(person::face::glb());
-    let clips = "middle/inspector/clips";
+    ui.press("toolbar/work/animate").unwrap();
+    let clips = "middle/inspector/object/clips";
     ui.run(&format!("expect {clips}/clip/1/name Talk")).unwrap();
     ui.press(&format!("{clips}/clip/1/add/once")).unwrap();
     let talking = weights(ui.screen().document(), id, 15.0);

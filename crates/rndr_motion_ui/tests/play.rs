@@ -12,7 +12,7 @@ fn start() -> Ui {
     let mut ui = Harness::build(Editor::default(), (1240.0, 780.0), |_| {});
     rndr_motion_ui::install(ui.app());
     ui.frame();
-    ui.press("transport/mode").unwrap();
+    ui.press("toolbar/right/play").unwrap();
     assert!(ui.screen().is_in_play_mode());
     ui
 }
@@ -77,7 +77,7 @@ fn space_jumps_and_presses_nothing() {
     assert!(ui.screen().is_in_play_mode() && !ui.screen().is_playing());
     assert_eq!(ui.screen().document().objects().len(), 1);
     ui.press("bar/stop").unwrap();
-    ui.run("expect transport/mode\ngone bar/stop").unwrap();
+    ui.run("expect toolbar/right/play\ngone bar/stop").unwrap();
 }
 
 #[test]
@@ -124,7 +124,7 @@ fn it_says_what_is_missing() {
     let mut ui = start();
     ui.key("escape").unwrap();
     ui.key("delete").unwrap();
-    ui.press("transport/mode").unwrap();
+    ui.press("toolbar/right/play").unwrap();
     assert!(!ui.screen().is_in_play_mode());
     ui.run("expect toolbar/message/status Add something to play as")
         .unwrap();
@@ -134,7 +134,8 @@ fn it_says_what_is_missing() {
 fn an_object_is_given_a_role_in_the_inspector() {
     let mut ui = start();
     ui.key("escape").unwrap();
-    ui.press("middle/inspector/role/rows/1/role/Coin").unwrap();
+    ui.press("middle/inspector/object/role/rows/1/role/Coin")
+        .unwrap();
     assert_eq!(ui.screen().document().objects()[0].role, Role::Coin);
     ui.key("ctrl+z").unwrap();
     assert_eq!(ui.screen().document().objects()[0].role, Role::Solid);
@@ -159,7 +160,7 @@ fn level(things: &[Role]) -> Ui {
     let mut ui = Harness::build(editor, (1240.0, 780.0), |_| {});
     rndr_motion_ui::install(ui.app());
     ui.frame();
-    ui.press("transport/mode").unwrap();
+    ui.press("toolbar/right/play").unwrap();
     ui
 }
 
@@ -281,9 +282,10 @@ fn the_picture_is_under_what_is_shown_over_it() {
 fn the_inspector_says_what_a_role_does() {
     let mut ui = start();
     ui.key("escape").unwrap();
-    let does = "middle/inspector/role/does";
+    let does = "middle/inspector/object/role/does";
     ui.run(&format!("expect {does} In the way")).unwrap();
-    ui.press("middle/inspector/role/rows/2/role/Door").unwrap();
+    ui.press("middle/inspector/object/role/rows/2/role/Door")
+        .unwrap();
     ui.run(&format!("expect {does} Add a coin first")).unwrap();
 }
 

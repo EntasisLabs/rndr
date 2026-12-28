@@ -1,15 +1,12 @@
 //! Building a level in the editor, as a person would without a window.
 
-use rndr_core::Input;
+use rndr_core::{Input, Rect};
 use rndr_kit::Harness;
 use rndr_motion::glam::Vec3;
 use rndr_motion::{Gizmo, Object, ObjectId, Placed, Role, Tool, View};
 use rndr_motion_ui::Editor;
 
 type Ui = Harness<Editor>;
-
-/// The viewport's size in this window.
-const VIEWPORT: [f32; 2] = [788.0, 520.0];
 
 fn open() -> Ui {
     let mut ui = Harness::build(Editor::default(), (1240.0, 780.0), |_| {});
@@ -32,10 +29,29 @@ const ALT: [bool; 3] = [false, false, true];
 
 fn view(ui: &mut Ui) -> View {
     let camera = ui.screen().shown().lock().unwrap().camera;
+    let world = ui.app().world();
+    let view = rndr_kit::entity::<Editor>(world, "middle/center/viewport").unwrap();
+    let rect = world.get::<Rect>(view).unwrap();
     View {
         camera,
-        size: VIEWPORT,
+        size: [rect.w, rect.h],
     }
+}
+
+/// Take something from the library, whichever section it is in.
+fn add(ui: &mut Ui, name: &str) {
+    let library = "middle/scene/library/all";
+    for section in ["Level", "People", "Shapes"] {
+        ui.press(&format!("{library}/sections/section/{section}"))
+            .unwrap();
+        for row in 0..6 {
+            let tile = format!("{library}/rows/{row}/thing/{name}/tile/add");
+            if ui.press(&tile).is_ok() {
+                return;
+            }
+        }
+    }
+    panic!("no {name} in the library");
 }
 
 fn objects(ui: &Ui) -> Vec<Object> {
@@ -55,7 +71,7 @@ fn places(ui: &Ui) -> Vec<Vec3> {
 fn list(ui: &mut Ui, name: &str) {
     let all = objects(ui);
     let object = all.iter().find(|o| o.name == name).unwrap();
-    ui.press(&format!("middle/scene/list/{}/name", object.id().0))
+    ui.press(&format!("middle/scene/objects/list/{}/name", object.id().0))
         .unwrap();
 }
 
@@ -83,14 +99,15 @@ fn tip(ui: &mut Ui, tool: Tool, axis: usize) -> [f32; 2] {
 fn drag(ui: &mut Ui, from: [f32; 2], by: [f32; 2]) {
     let half = [from[0] + by[0] / 2.0, from[1] + by[1] / 2.0];
     let to = [from[0] + by[0], from[1] + by[1]];
-    ui.drag("middle/viewport", &[from, half, to]).unwrap();
+    ui.drag("middle/center/viewport", &[from, half, to])
+        .unwrap();
 }
 
 /// Three cubes side by side.
 fn three() -> Ui {
     let mut ui = open();
     for _ in 0..2 {
-        ui.press("toolbar/add/shape/Cube").unwrap();
+        ui.key("ctrl+d").unwrap();
     }
     assert_eq!(ui.screen().selection().len(), 1);
     ui
@@ -100,28 +117,30 @@ fn three() -> Ui {
 fn shift_adds_to_the_selection_and_takes_away() {
     let mut ui = three();
     let ids: Vec<ObjectId> = objects(&ui).iter().map(Object::id).collect();
+    ui.key("ctrl+a").unwrap();
+    ui.key("f").unwrap();
     list(&mut ui, "Cube");
     hold(&mut ui, SHIFT);
     list(&mut ui, "Cube 2");
-    ui.run("expect middle/inspector/several/count 2 selected\ngone middle/inspector/name\ngone middle/inspector/property\ngone middle/inspector/joint")
+    ui.run("expect middle/inspector/object/several/count 2 selected\ngone middle/inspector/object/name\ngone middle/inspector/property\ngone middle/inspector/more/joint")
         .unwrap();
     // In the viewport too.
     let third = placed(&ui, ids[2]).cube.position + Vec3::Y * 0.5;
     let third = view(&mut ui).project(third).unwrap();
-    ui.drag("middle/viewport", &[third]).unwrap();
+    ui.drag("middle/center/viewport", &[third]).unwrap();
     assert_eq!(ui.screen().selection().len(), 3);
-    ui.drag("middle/viewport", &[third]).unwrap();
+    ui.drag("middle/center/viewport", &[third]).unwrap();
     assert_eq!(ui.screen().selection().len(), 2);
     // Beside everything it changes nothing, and the view doesn't turn.
     let yaw = view(&mut ui).camera.yaw;
-    ui.drag("middle/viewport", &[[4.0, 4.0]]).unwrap();
+    ui.drag("middle/center/viewport", &[[4.0, 4.0]]).unwrap();
     drag(&mut ui, [4.0, 4.0], [20.0, 20.0]);
     assert_eq!(ui.screen().selection().len(), 2);
     assert_eq!(view(&mut ui).camera.yaw, yaw);
     // A box around all of them.
     ui.drag(
-        "middle/viewport",
-        &[[2.0, 2.0], [400.0, 300.0], [786.0, 518.0]],
+        "middle/center/viewport",
+        &[[2.0, 2.0], [400.0, 300.0], [748.0, 688.0]],
     )
     .unwrap();
     assert_eq!(ui.screen().selection().len(), 3);
@@ -131,10 +150,9 @@ fn shift_adds_to_the_selection_and_takes_away() {
     assert_eq!(ui.screen().selection(), [ids[1]]);
     ui.key("ctrl+a").unwrap();
     assert_eq!(ui.screen().selection().len(), 3);
-    ui.drag("middle/viewport", &[[4.0, 4.0]]).unwrap();
+    ui.drag("middle/center/viewport", &[[4.0, 4.0]]).unwrap();
     assert!(ui.screen().selection().is_empty());
-    ui.run("expect middle/inspector/empty Select something")
-        .unwrap();
+    ui.run("expect middle/inspector/sky").unwrap();
 }
 
 #[test]
@@ -166,10 +184,10 @@ fn everything_selected_changes_in_one_step() {
         assert_eq!(objects(&ui), before.0, "{tool:?} is one step");
     }
     let before = objects(&ui);
-    ui.press("middle/inspector/role/rows/2/role/Checkpoint")
+    ui.press("middle/inspector/object/role/rows/2/role/Checkpoint")
         .unwrap();
     assert!(objects(&ui).iter().all(|o| o.role == Role::Checkpoint));
-    let color = "middle/inspector/color/value";
+    let color = "middle/inspector/object/color/head/value";
     ui.type_text(color, "").unwrap();
     ui.key("ctrl+a").unwrap();
     assert_eq!(ui.screen().selection().len(), 3, "that was for the text");
@@ -195,12 +213,13 @@ fn a_duplicate_goes_beside_and_the_next_one_as_far_again() {
     ui.key("ctrl+d").unwrap();
     assert_eq!(places(&ui)[2].x, 2.0);
     // Stairs: up and along by hand, and then by itself.
-    ui.press("transport/zoom/snap").unwrap();
+    ui.press("middle/center/tools/rest/snap").unwrap();
+    ui.key("f").unwrap();
     let up = tip(&mut ui, Tool::Move, 1);
     drag(&mut ui, up, [0.0, -90.0]);
     let step = places(&ui)[2] - places(&ui)[1];
     assert!(step.y >= 0.5 && (step.y * 2.0).fract() == 0.0, "{step}");
-    ui.press("middle/inspector/actions/duplicate").unwrap();
+    ui.press("middle/center/tools/rest/duplicate").unwrap();
     ui.key("ctrl+d").unwrap();
     let all = places(&ui);
     assert_eq!([all[3] - all[2], all[4] - all[3]], [step; 2]);
@@ -231,7 +250,7 @@ fn alt_pulls_off_a_copy_and_paste_goes_where_the_view_is() {
     ui.key("ctrl+c").unwrap();
     ui.run("expect toolbar/message/status Copied").unwrap();
     // While typing, it is about the text.
-    ui.type_text("middle/inspector/name/value", "").unwrap();
+    ui.type_text("middle/inspector/object/name", "").unwrap();
     ui.key("ctrl+v").unwrap();
     ui.key("ctrl+d").unwrap();
     assert_eq!(objects(&ui).len(), 1);
@@ -252,7 +271,7 @@ fn snapping_goes_in_steps_and_ctrl_turns_it_round() {
     let mut ui = open();
     let went = |ui: &mut Ui| {
         let from = tip(ui, Tool::Move, 0);
-        drag(ui, from, [37.0, 11.0]);
+        drag(ui, from, [67.0, 20.0]);
         let x = objects(ui)[0].position.at(0.0).x;
         ui.key("ctrl+z").unwrap();
         x
@@ -264,7 +283,7 @@ fn snapping_goes_in_steps_and_ctrl_turns_it_round() {
     assert!(whole(held, 0.5), "{held}");
     hold(&mut ui, NONE);
     ui.key("n").unwrap();
-    ui.run("expect transport/zoom/snap Snap on\nexpect transport/zoom/step Step 0.5")
+    ui.run("expect middle/center/tools/rest/snap Snap on\nexpect middle/center/tools/rest/step Step 0.5")
         .unwrap();
     assert!(whole(went(&mut ui), 0.5));
     hold(&mut ui, CTRL);
@@ -280,16 +299,14 @@ fn snapping_goes_in_steps_and_ctrl_turns_it_round() {
 #[test]
 fn the_middle_handle_slides_over_the_ground_and_drop_puts_down() {
     let mut ui = open();
-    ui.press("middle/scene/pieces").unwrap();
-    ui.press("middle/scene/piece/rows/1/piece/Platform/add")
-        .unwrap();
+    add(&mut ui, "Platform");
     let platform = ui.screen().selection()[0];
     list(&mut ui, "Cube");
     let cube = ui.screen().selection()[0];
     let to = placed(&ui, platform).cube.position;
     let from = tip(&mut ui, Tool::Move, Gizmo::MIDDLE);
     let at = view(&mut ui).project(to.with_y(0.5)).unwrap();
-    ui.drag("middle/viewport", &[from, at]).unwrap();
+    ui.drag("middle/center/viewport", &[from, at]).unwrap();
     let now = placed(&ui, cube).cube.position;
     assert!(now.distance(to.with_y(0.5)) < 0.3, "{now} {to}");
     ui.key("t").unwrap();
@@ -302,26 +319,24 @@ fn the_middle_handle_slides_over_the_ground_and_drop_puts_down() {
 #[test]
 fn every_piece_is_one_step_and_stands_free() {
     let mut ui = open();
-    ui.press("middle/scene/pieces").unwrap();
     let mut before = ui.screen().document().clone();
-    for (row, name) in [
-        (0, "Floor"),
-        (0, "Wall"),
-        (1, "Platform"),
-        (1, "Ramp"),
-        (2, "Stairs"),
-        (2, "Mover"),
-        (3, "Crates"),
-        (3, "Door"),
-        (4, "Coin row"),
-        (4, "Coin arc"),
-        (5, "Hammer"),
-        (5, "Lava"),
-        (6, "Checkpoint"),
-        (6, "Goal"),
+    for name in [
+        "Floor",
+        "Wall",
+        "Platform",
+        "Ramp",
+        "Stairs",
+        "Mover",
+        "Crates",
+        "Door",
+        "Coin row",
+        "Coin arc",
+        "Hammer",
+        "Lava",
+        "Checkpoint",
+        "Goal",
     ] {
-        ui.press(&format!("middle/scene/piece/rows/{row}/piece/{name}/add"))
-            .unwrap();
+        add(&mut ui, name);
         let now = ui.screen().document().clone();
         let ids = ui.screen().selection();
         assert!(now.objects().len() > before.objects().len(), "{name}");
@@ -347,18 +362,13 @@ fn every_piece_is_one_step_and_stands_free() {
     // Coins aren't parts of each other.
     let names: Vec<String> = objects(&ui).iter().map(|o| o.name.clone()).collect();
     assert!(names.contains(&"Coin 10".to_owned()), "{names:?}");
-    // Opening the pieces leaves the viewport as it was.
-    let size = format!("{}x{}", VIEWPORT[0], VIEWPORT[1]);
-    let tree = ui.tree();
-    let line = tree.lines().find(|l| l.contains("Canvas \"Viewport\""));
-    assert!(line.unwrap().contains(&size), "{line:?}");
 }
 
 #[test]
 fn a_click_takes_the_whole_and_the_next_one_a_part() {
     let mut ui = open();
     ui.key("delete").unwrap();
-    ui.press("toolbar/add/figure").unwrap();
+    add(&mut ui, "Figure");
     let find = |ui: &Ui, name: &str| {
         let all = objects(ui);
         all.iter().find(|o| o.name == name).unwrap().id()
@@ -366,10 +376,10 @@ fn a_click_takes_the_whole_and_the_next_one_a_part() {
     let [figure, head] = ["Figure", "Head"].map(|name| find(&ui, name));
     let at = placed(&ui, head).cube.position;
     let at = view(&mut ui).project(at).unwrap();
-    ui.drag("middle/viewport", &[[4.0, 4.0]]).unwrap();
-    ui.drag("middle/viewport", &[at]).unwrap();
+    ui.drag("middle/center/viewport", &[[4.0, 4.0]]).unwrap();
+    ui.drag("middle/center/viewport", &[at]).unwrap();
     assert_eq!(ui.screen().selection(), [figure]);
-    ui.drag("middle/viewport", &[at]).unwrap();
+    ui.drag("middle/center/viewport", &[at]).unwrap();
     assert_eq!(ui.screen().selection(), [head]);
 
     // The middle of the Scale handles makes all of it larger.

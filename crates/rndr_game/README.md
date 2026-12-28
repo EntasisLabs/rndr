@@ -147,7 +147,8 @@ Player::open("My game", "level.motion.json")
 ```
 
 It goes the other way too: `level.save("level.motion.json")` writes what was built in
-code, and `cargo run --release -p rndr_motion_ui -- level.motion.json` opens it.
+code, and `cargo run --release -p rndr_motion_ui -- level.motion.json` opens it. Without a file
+the studio shows a few scenes to start from.
 
 ## In a browser
 

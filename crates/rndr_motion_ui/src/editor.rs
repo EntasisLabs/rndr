@@ -9,26 +9,30 @@ use rndr_core::{Color, FileDialog, NopWake, Wake};
 use rndr_kit::{PointerButton, PointerEvent, PointerKind};
 use rndr_motion::glam::Vec3;
 use rndr_motion::{
-    Block, BlockId, CameraPart, Cue, Document, Edit, EditError, Face, Gizmo, Grab, Ink, Light,
-    Model, Moment, Motions, Object, ObjectId, OrbitCamera, Placed, Project, Property, Role, Rub,
-    Scene3d, Shape, SharedScene, Shift, SkyKind, Sound, SoundTrack, Tool, Track, TrackEdit, View,
+    Block, BlockId, CameraPart, Cue, Document, Ease, Edit, EditError, Face, Gizmo, Grab, Ink,
+    Light, Model, Moment, Motions, Object, ObjectId, OrbitCamera, Placed, Project, Property, Role,
+    Rub, Scene3d, Shape, SharedScene, Shift, SkyKind, Sound, SoundTrack, Tool, Track, TrackEdit,
+    View,
 };
 
 use crate::export::{Export, Exported, Shot};
 use crate::face;
-use crate::figure;
 use crate::file;
 use crate::game::{Game, NOBODY, ORBIT};
 use crate::level::{Level, Pull};
 use crate::looks::{LookNumber, SkyColor};
+use crate::moves::{film_edit, whole_edit, Motion};
 use crate::pack::{Package, System};
 use crate::pieces::read_color;
-use crate::pieces::Piece;
 use crate::playback::Voice;
+use crate::shelf::{Section, Shelf, Thing};
+use crate::starts::Start;
 use crate::sun;
-use crate::timeline::{Hold, Row, Span, Strip, Timeline};
+use crate::timeline::{Hold, Span, Timeline};
 
 /// Colours new objects take in turn.
+/// What the names of scenes end with.
+const SCENE: &str = ".motion.json";
 const COLORS: [&str; 6] = [
     "#7a86c8", "#e0785a", "#4fb39a", "#d9a441", "#b06fc4", "#6aa5d8",
 ];
@@ -45,7 +49,7 @@ const ERASER: f32 = 8.0;
 const ERASER_STEP: f32 = 3.0;
 const NOT_A_COLOR: &str = "Write a colour like #7a86c8";
 /// A press that moves less than this is a click.
-const CLICK: f32 = 3.0;
+pub(crate) const CLICK: f32 = 3.0;
 
 /// What dragging in the viewport does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -93,6 +97,72 @@ pub enum Channel {
     Camera(CameraPart),
     /// One of [`Document::morphs`] of the selected character. It has one number.
     Morph(usize),
+    /// All of an object, with what is attached to it.
+    Whole(ObjectId),
+    /// All of the camera.
+    Film,
+}
+
+/// What the editor is set up for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Work {
+    /// Putting things somewhere, for good.
+    #[default]
+    Build,
+    /// Saying where they are at each moment.
+    Animate,
+}
+
+/// A part of the screen that is only there when it is wanted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Extra {
+    /// What is seldom changed about an object.
+    More,
+    /// A row in the timeline for each property of what is selected.
+    Details,
+    /// What the keys do.
+    Keys,
+}
+
+/// What a file is asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Wanted {
+    /// A model to add.
+    Model,
+    /// Animations for this character.
+    Animations(ObjectId),
+    /// A sound for the timeline.
+    Sound,
+    /// A sound for a moment in a game.
+    SoundOf(Moment),
+    /// A place for a game.
+    Game,
+    /// A scene to go on with.
+    Scene,
+    /// A place for this scene.
+    Place,
+}
+
+/// What comes in place of this scene, once it is saved or given up.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Next {
+    /// The choice of what to start from.
+    New,
+    /// A file that is still to be chosen.
+    Open,
+    /// This file.
+    File(PathBuf),
+}
+
+/// What to do with changes that aren't saved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Leave {
+    /// Write them to the file first.
+    Save,
+    /// Give them up.
+    Discard,
+    /// Stay here.
+    Stay,
 }
 
 /// A number of the light.
@@ -159,14 +229,28 @@ pub enum Field {
 /// Everything a person can do.
 #[derive(Clone, Debug)]
 pub enum Act {
-    /// Add an object.
-    Add(Shape),
-    /// Add a figure to pose.
-    AddFigure,
-    /// Add a ready-made piece of a level.
-    AddPiece(Piece),
-    /// Show the pieces, or hide them.
-    ShowPieces,
+    /// Begin something new.
+    New,
+    /// Ask for a file to open.
+    Open,
+    /// Say what is to become of changes, before something else is opened.
+    Leave(Leave),
+    /// Start from one of the scenes there are for that.
+    Begin(Start),
+    /// The pointer on the picture of one.
+    StartPicture(Start, PointerEvent),
+    /// Set the editor up for building or for animating.
+    Work(Work),
+    /// Show a part of the screen, or hide it.
+    Show(Extra),
+    /// Show another part of the library.
+    Browse(Section),
+    /// Add something from the library.
+    Add(Thing),
+    /// The pointer on a picture in the library.
+    Carry(Thing, PointerEvent),
+    /// Show the parts of an object in the list, or hide them.
+    Unfold(ObjectId),
     /// Select an object too, or not any more.
     AlsoSelect(ObjectId),
     /// Select every object.
@@ -241,7 +325,11 @@ pub enum Act {
     /// Add a key on this frame for everything that can have one.
     KeyAll,
     /// Change how the selected key leaves for the next.
-    NextEase,
+    Ease(Ease),
+    /// Have the selected objects do something again and again.
+    Motion(Motion),
+    /// Take everything away that the selected objects do over time.
+    StandStill,
     /// Give the light its first settings back.
     ResetLight,
     /// The pointer on the pad that aims the light.
@@ -250,6 +338,8 @@ pub enum Act {
     Size([u32; 2]),
     /// The pointer on the pen's colours.
     Swatch(PointerEvent),
+    /// The pointer on the colours for the selected objects.
+    Paint(PointerEvent),
     /// Make the pen this many times as wide.
     Widen(f32),
     /// Clear the drawings off the selected object.
@@ -318,6 +408,20 @@ pub(crate) enum Drag {
         property: Property,
         grab: Grab,
     },
+    /// Pulling something out of the library. There were `count` objects before.
+    Carry {
+        thing: Thing,
+        count: usize,
+        from: [f32; 2],
+        pulled: bool,
+    },
+    /// Sliding things over the ground by hand. `press` is where the pointer went down,
+    /// until it moves, and `from` that place in the scene.
+    Hand {
+        id: ObjectId,
+        press: Option<[f32; 2]>,
+        from: Vec3,
+    },
     /// Pulling on everything that is selected, or on a copy.
     Several(Pull),
     /// Drawing a box around things to select them, from one corner to another.
@@ -377,6 +481,20 @@ pub struct Editor {
     pub(crate) path: Option<PathBuf>,
     pub(crate) selected: Option<Pick>,
     pub(crate) level: Level,
+    pub(crate) shelf: Shelf,
+    pub(crate) work: Work,
+    /// Whether [`Extra::More`], [`Extra::Details`] and [`Extra::Keys`] show.
+    pub(crate) shows_more: bool,
+    pub(crate) shows_details: bool,
+    pub(crate) shows_keys: bool,
+    /// Objects whose parts are in the list.
+    pub(crate) unfolded: HashSet<ObjectId>,
+    /// The first row that the timeline shows.
+    pub(crate) lane: usize,
+    /// The scenes to start from are on screen.
+    pub(crate) starting: bool,
+    /// What waits for an answer about unsaved changes.
+    pub(crate) next: Option<Next>,
     pub(crate) key: Option<(Channel, u32)>,
     /// The animation on the timeline that is selected, which a key isn't then.
     pub(crate) block: Option<BlockId>,
@@ -406,16 +524,10 @@ pub struct Editor {
     pub(crate) status: String,
     /// A window to choose a file in is wanted.
     pub(crate) choosing: bool,
-    /// What the file is for: animations for this character, or else a model.
-    pub(crate) borrower: Option<ObjectId>,
-    /// Or a sound.
-    pub(crate) for_sound: bool,
-    /// Which a game plays at this moment.
-    for_moment: Option<Moment>,
-    /// One of those is heard, until something else is done.
+    /// What it is for.
+    pub(crate) wanted: Option<Wanted>,
+    /// A sound of a game is heard, until something else is done.
     hearing: bool,
-    /// Or it is where a game goes.
-    pub(crate) for_game: bool,
     /// What to know about the game that was exported, until it is read.
     pub(crate) told: Option<String>,
     pub(crate) voice: Voice,
@@ -450,6 +562,15 @@ impl Editor {
             path,
             selected,
             level: Level::default(),
+            shelf: Shelf::default(),
+            work: Work::default(),
+            shows_more: false,
+            shows_details: false,
+            shows_keys: false,
+            unfolded: HashSet::new(),
+            lane: 0,
+            starting: false,
+            next: None,
             key: None,
             block: None,
             on_sound: false,
@@ -471,11 +592,8 @@ impl Editor {
             draft: None,
             status: String::new(),
             choosing: false,
-            borrower: None,
-            for_sound: false,
-            for_moment: None,
+            wanted: None,
             hearing: false,
-            for_game: false,
             told: None,
             voice: Voice::default(),
             export: None,
@@ -488,6 +606,41 @@ impl Editor {
         };
         editor.show();
         editor
+    }
+
+    /// Nothing at all.
+    pub(crate) fn empty() -> Self {
+        Self::with(Project::default(), None, None)
+    }
+
+    /// With the scenes to start from on screen.
+    pub fn welcome() -> Self {
+        Self {
+            starting: true,
+            ..Self::empty()
+        }
+    }
+
+    /// What there is now is where work starts: there is nothing to undo or to save.
+    pub(crate) fn fresh(&mut self) {
+        self.project = Project::new(self.document().clone());
+        self.saved = self.document().clone();
+        self.show();
+    }
+
+    /// Go on with another scene. What belongs to the window stays.
+    pub(crate) fn turn_to(&mut self, mut other: Self) {
+        self.voice.stop();
+        std::mem::swap(&mut other.voice, &mut self.voice);
+        std::mem::swap(&mut other.export, &mut self.export);
+        std::mem::swap(&mut other.shown, &mut self.shown);
+        other.wake = Arc::clone(&self.wake);
+        other.shelf.hand.set(self.shelf.hand.get());
+        other.level.held = self.level.held;
+        // Its panels are there at once.
+        other.returned = true;
+        *self = other;
+        self.show();
     }
 
     /// Open the document at `path`. When nothing is there yet, saving makes it.
@@ -543,22 +696,25 @@ impl Editor {
         self.document().placed(self.object()?.id(), self.frame)
     }
 
-    /// The scene's objects with how deep each is. The bones of a model only show
-    /// while one of them is selected, as there can be a great many.
-    pub(crate) fn listed(&self) -> Vec<(&Object, usize)> {
+    /// The scene's objects with how deep each is, and whether its parts show, if it has
+    /// any. Parts only show when that is asked for, or while one of them is selected, as
+    /// there can be a great many.
+    pub(crate) fn listed(&self) -> Vec<(&Object, usize, Option<bool>)> {
         let document = self.document();
-        let top = |object: &Object| {
-            let mut top = object.id();
-            while let Some(parent) = document.object(top).and_then(Object::parent) {
-                top = parent;
+        let own = self.object().filter(|o| o.parent().is_some());
+        let own = own.map(|o| document.whole(o.id()));
+        let tree = document.tree();
+        let mut all = Vec::new();
+        let mut is_open = false;
+        for (at, (object, depth)) in tree.iter().enumerate() {
+            let has_parts = tree.get(at + 1).is_some_and(|(_, next)| next > depth);
+            if *depth == 0 {
+                is_open = own == Some(object.id()) || self.unfolded.contains(&object.id());
+                all.push((*object, 0, has_parts.then_some(is_open)));
+            } else if is_open {
+                all.push((*object, *depth, None));
             }
-            top
-        };
-        let open = self.object().map(top);
-        let mut all = document.tree();
-        all.retain(|(object, depth)| {
-            *depth == 0 || object.shape != Shape::Bone || Some(top(object)) == open
-        });
+        }
         all
     }
 
@@ -606,20 +762,8 @@ impl Editor {
                 (self.selected == Some(Pick::Camera)).then(|| camera.track(part))
             }
             Channel::Morph(shape) => self.document().morph(self.object()?.id(), shape),
+            Channel::Whole(_) | Channel::Film => None,
         }
-    }
-
-    pub(crate) fn rows(&self) -> Vec<Row> {
-        let keys = |channel| self.track(channel).map(|t| t.keys().to_vec());
-        let row = |channel| Row {
-            channel,
-            keys: keys(channel).unwrap_or_default(),
-        };
-        let mut channels = self.channels();
-        if let (Some(shape), Some(first)) = (self.face.shape, channels.first_mut()) {
-            *first = Channel::Morph(shape);
-        }
-        channels.into_iter().map(row).collect()
     }
 
     /// `edit` of the track behind `channel`, for the document.
@@ -630,6 +774,9 @@ impl Editor {
                 let id = self.object()?.id();
                 return Some(Edit::Morph { id, shape, edit });
             }
+            // In a drag, the keys are where they were before it.
+            Channel::Whole(id) => return whole_edit(self.project.start(), id, edit),
+            Channel::Film => return film_edit(self.project.start(), edit),
             Channel::Object(property) => property,
         };
         let id = self.object()?.id();
@@ -713,7 +860,7 @@ impl Editor {
                 LightNumber::Softness => light.softness,
             });
         }
-        if (field, self.selected) == (Field::Color, Some(Pick::Light)) {
+        if field == Field::Color && matches!(self.selected, None | Some(Pick::Light)) {
             return write_color(light.color);
         }
         if let Field::Number(channel, axis) = field {
@@ -731,7 +878,7 @@ impl Editor {
             Field::Tall => self
                 .tall()
                 .map_or_else(String::new, |[low, high]| number(high.y - low.y)),
-            Field::Color => write_color(object.color),
+            Field::Color => write_color(self.color_of(object.id()).unwrap_or(object.color)),
             Field::Joint(axis) => number(object.joint[axis]),
             _ => String::new(),
         }
@@ -798,12 +945,31 @@ impl Editor {
         if self.game.is_some() {
             return self.play_act(act);
         }
+        if self.starting
+            && !matches!(
+                act,
+                Act::New
+                    | Act::Open
+                    | Act::Begin(_)
+                    | Act::StartPicture(..)
+                    | Act::Import
+                    | Act::Cancel
+            )
+        {
+            return;
+        }
         self.returned = false;
         let typing = matches!(act, Act::Type(..) | Act::Submit(..));
         // The rest of a click or drag belongs to its press, and leaves what that
         // said.
         let pointer = match &act {
-            Act::Viewport(e) | Act::Timeline(e) | Act::Aim(e) | Act::Swatch(e) => Some(e.kind),
+            Act::Viewport(e)
+            | Act::Timeline(e)
+            | Act::Aim(e)
+            | Act::Swatch(e)
+            | Act::Paint(e)
+            | Act::Carry(_, e)
+            | Act::StartPicture(_, e) => Some(e.kind),
             _ => None,
         };
         let is_hover = pointer == Some(PointerKind::Hover);
@@ -835,6 +1001,7 @@ impl Editor {
                 Act::Viewport(_)
                     | Act::Timeline(_)
                     | Act::Aim(_)
+                    | Act::Carry(..)
                     | Act::SlideMorph(..)
                     | Act::SlideLook(..)
                     | Act::Cancel
@@ -844,10 +1011,32 @@ impl Editor {
             self.finish_drag();
         }
         match act {
-            Act::Add(shape) => self.add(shape),
-            Act::AddFigure => self.add_figure(),
-            Act::AddPiece(piece) => self.add_piece(piece),
-            Act::ShowPieces => self.level.open = !self.level.open,
+            Act::New => self.leave_for(Next::New),
+            Act::Open => self.leave_for(Next::Open),
+            Act::Leave(what) => self.leave(what),
+            Act::Begin(start) => self.turn_to(start.editor()),
+            Act::StartPicture(start, event) => {
+                if event.kind == PointerKind::Release {
+                    self.turn_to(start.editor());
+                }
+            }
+            Act::Work(work) => self.set_work(work),
+            Act::Show(extra) => {
+                let shows = match extra {
+                    Extra::More => &mut self.shows_more,
+                    Extra::Details => &mut self.shows_details,
+                    Extra::Keys => &mut self.shows_keys,
+                };
+                *shows = !*shows;
+            }
+            Act::Browse(section) => self.shelf.section = section,
+            Act::Add(thing) => self.add(thing),
+            Act::Carry(thing, event) => self.carry(thing, event),
+            Act::Unfold(id) => {
+                if !self.unfolded.remove(&id) {
+                    self.unfolded.insert(id);
+                }
+            }
             Act::AlsoSelect(id) => self.toggle(id),
             Act::SelectAll => self.select_everything(),
             Act::Duplicate => self.duplicate(),
@@ -856,10 +1045,10 @@ impl Editor {
             Act::Drop => self.put_down(),
             Act::Snap => self.toggle_snap(),
             Act::NextStep => self.next_step(),
-            Act::Import => self.choose(None),
+            Act::Import => self.choose(Wanted::Model),
             Act::Borrow => {
                 if let Some(id) = self.object().map(Object::id) {
-                    self.choose(Some(id));
+                    self.choose(Wanted::Animations(id));
                 }
             }
             Act::Attach => {
@@ -903,6 +1092,10 @@ impl Editor {
                     self.edit(Edit::RemoveBlock(id));
                 }
             }
+            Act::Cancel if self.starting && self.next.is_none() => {
+                // Only when there is something to go back to.
+                self.starting = self.document() == &Document::default();
+            }
             Act::Cancel => self.cancel_drag(),
             Act::Undo => {
                 // Undo in a drag gives the drag up.
@@ -920,6 +1113,11 @@ impl Editor {
             Act::Mode(mode) => {
                 self.mode = mode;
                 self.hover = None;
+                match mode {
+                    Mode::Pose => self.work = Work::Animate,
+                    Mode::Draw | Mode::Erase => self.work = Work::Build,
+                    Mode::Handles(_) => {}
+                }
             }
             Act::Select(Pick::Object(id)) if self.level.held.shift && !self.attaching => {
                 self.toggle(id);
@@ -939,7 +1137,9 @@ impl Editor {
             Act::RemoveCamera => self.edit(Edit::RemoveCamera),
             Act::LookThrough => self.through = !self.through,
             Act::KeyAll => self.key_all(),
-            Act::NextEase => self.next_ease(),
+            Act::Ease(ease) => self.set_ease(ease),
+            Act::Motion(motion) => self.start_motion(motion),
+            Act::StandStill => self.stand_still(),
             Act::ResetLight => self.edit(Edit::SetLight(self.document().first_light())),
             Act::Sky(kind) => self.edit(Edit::PickSky(kind)),
             Act::SlideLook(which, amount) => self.slide_look(which, amount),
@@ -952,6 +1152,13 @@ impl Editor {
                 if let (Some(color), PointerKind::Press) = (color, event.kind) {
                     self.pen = color;
                     self.mode = Mode::Draw;
+                }
+            }
+            Act::Paint(event) => {
+                let index = crate::palette::at(event.at, PENS.len());
+                let color = index.and_then(|i| read_color(PENS[i]));
+                if let (Some(color), PointerKind::Press) = (color, event.kind) {
+                    self.edit(self.recolor(color));
                 }
             }
             Act::Widen(times) => {
@@ -989,15 +1196,12 @@ impl Editor {
             Act::Viewport(event) => self.viewport(event),
             Act::Timeline(event) => self.timeline(event),
             Act::AddSound => {
-                self.choose(None);
-                self.for_sound = true;
+                self.choose(Wanted::Sound);
             }
             Act::RemoveSound => self.edit(Edit::RemoveSound),
             Act::HearSoundOf(_) => self.pause(),
             Act::ChooseSoundOf(moment) => {
-                self.choose(None);
-                self.for_sound = true;
-                self.for_moment = Some(moment);
+                self.choose(Wanted::SoundOf(moment));
             }
             Act::UsualSoundOf(moment) => self.edit(Edit::SetSoundOf(moment, None)),
             Act::PickMorph(shape) => self.pick_morph(shape),
@@ -1068,11 +1272,11 @@ impl Editor {
         self.through &= self.document().camera().is_some();
         let shapes = self.morphs().len();
         self.face.shape = self.face.shape.filter(|shape| *shape < shapes);
+        let mut unfolded = std::mem::take(&mut self.unfolded);
+        unfolded.retain(|id| self.document().object(*id).is_some());
+        self.unfolded = unfolded;
         self.key = self.key.filter(|(channel, frame)| {
-            *frame <= self.document().last_frame()
-                && self
-                    .track(*channel)
-                    .is_some_and(|t| t.key(*frame).is_some())
+            *frame <= self.document().last_frame() && self.ease_of(*channel, *frame).is_some()
         });
     }
 
@@ -1091,10 +1295,13 @@ impl Editor {
         self.pause();
         let frame = self.on_frame();
         self.edit_tops(|id| Edit::Attach { id, to, frame });
+        // It says there what it is on now.
+        self.shows_more = true;
     }
 
     pub(crate) fn select(&mut self, pick: Option<Pick>) {
         self.selected = pick;
+        self.shows_keys = false;
         self.select_one();
         // Or Delete would take a key when the object was picked last.
         self.key = None;
@@ -1162,20 +1369,6 @@ impl Editor {
         id.map_or(&[], |id| self.document().blocks(id))
     }
 
-    pub(crate) fn strips(&self) -> Vec<Strip> {
-        let id = self.object().map(Object::id);
-        let clips = id.map_or(Vec::new(), |id| self.document().clips(id));
-        let strip = |block: &Block| {
-            let (name, seconds) = clips.get(block.clip)?;
-            Some(Strip {
-                block: *block,
-                name: (*name).to_owned(),
-                long: self.document().frames_in(*seconds),
-            })
-        };
-        self.blocks().iter().filter_map(strip).collect()
-    }
-
     /// Whether the first bone of a character is selected, which stands for all of
     /// it. One bone alone can't do what another character does.
     pub(crate) fn is_character(&self) -> bool {
@@ -1195,16 +1388,9 @@ impl Editor {
         objects.filter(|o| o.parent().is_none())
     }
 
-    fn next_color(&self) -> Color {
+    pub(crate) fn next_color(&self) -> Color {
         let color = COLORS[self.whole().count() % COLORS.len()];
         read_color(color).unwrap_or(Color::WHITE)
-    }
-
-    /// Where to stand beside the others, so as not to land inside one.
-    fn free_side(&self) -> f32 {
-        let standing = self.whole().filter(|o| o.shape != Shape::Plane).count();
-        let side = if standing % 2 == 1 { 1.0 } else { -1.0 };
-        side * 1.4 * standing.div_ceil(2) as f32
     }
 
     /// `kind`, with a number after it when something is called that, or is going to
@@ -1228,41 +1414,108 @@ impl Editor {
             .unwrap_or_default()
     }
 
-    fn add_figure(&mut self) {
-        let parts = figure::figure("Figure", self.next_color());
-        self.add_parts(parts, Some(self.free_side()));
-    }
-
-    fn choose(&mut self, borrower: Option<ObjectId>) {
+    /// Ask for a file.
+    pub(crate) fn choose(&mut self, wanted: Wanted) {
         self.pause();
         self.choosing = true;
-        self.borrower = borrower;
-        self.for_sound = false;
-        self.for_moment = None;
-        self.for_game = false;
+        self.wanted = Some(wanted);
         self.wake.wake();
     }
 
     /// What was chosen, or `None` when it was called off.
     pub(crate) fn chosen(&mut self, path: Option<&Path>) {
-        if std::mem::take(&mut self.for_game) {
-            if let Some(path) = path {
-                self.export_game(path);
-            }
+        let Some((wanted, path)) = self.wanted.take().zip(path) else {
+            self.next = None;
+            return;
+        };
+        match wanted {
+            Wanted::Model => self.import(path),
+            Wanted::Animations(id) => self.borrow(id, path),
+            Wanted::Sound => self.add_sound(path),
+            Wanted::SoundOf(moment) => self.set_sound_of(moment, path),
+            Wanted::Game => self.export_game(path),
+            Wanted::Scene => self.open_file(path),
+            Wanted::Place => self.save_as(path),
+        }
+    }
+
+    /// Files that were dropped into the window.
+    pub(crate) fn dropped(&mut self, path: &Path) {
+        if self.is_in_play_mode() {
             return;
         }
-        if std::mem::take(&mut self.for_sound) {
-            match (self.for_moment.take(), path) {
-                (Some(moment), Some(path)) => self.set_sound_of(moment, path),
-                (None, Some(path)) => self.add_sound(path),
-                (_, None) => {}
-            }
-            return;
+        let end = path.extension().unwrap_or_default().to_string_lossy();
+        match end.to_lowercase().as_str() {
+            "json" => self.leave_for(Next::File(path.to_owned())),
+            "wav" | "mp3" | "m4a" | "aac" => self.add_sound(path),
+            _ => self.import(path),
         }
-        match (self.borrower.take(), path) {
-            (Some(id), Some(path)) => self.borrow(id, path),
-            (None, Some(path)) => self.import(path),
-            (_, None) => {}
+    }
+
+    /// Go on with something else, once nothing is lost by that.
+    fn leave_for(&mut self, next: Next) {
+        // On the way out they were given up already.
+        if self.is_changed() && !self.starting {
+            self.next = Some(next);
+        } else {
+            self.turn_page(next);
+        }
+    }
+
+    fn turn_page(&mut self, next: Next) {
+        self.next = None;
+        match next {
+            Next::New => self.starting = true,
+            Next::Open => self.choose(Wanted::Scene),
+            Next::File(path) => self.open_file(&path),
+        }
+    }
+
+    /// Answer what is to become of changes.
+    fn leave(&mut self, what: Leave) {
+        match what {
+            Leave::Stay => self.next = None,
+            Leave::Discard => {
+                if let Some(next) = self.next.take() {
+                    // Going back from the choice brings what there is back.
+                    self.turn_page(next);
+                }
+            }
+            Leave::Save => {
+                self.save();
+                self.after_saving();
+            }
+        }
+    }
+
+    /// Go on, when that is what the file was saved for.
+    fn after_saving(&mut self) {
+        if !self.is_changed() {
+            if let Some(next) = self.next.take() {
+                self.turn_page(next);
+            }
+        }
+    }
+
+    fn open_file(&mut self, path: &Path) {
+        match Self::open(path) {
+            Ok(editor) => self.turn_to(editor),
+            Err(error) => {
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                self.status = format!("Can't open {name}: {error}");
+            }
+        }
+    }
+
+    fn set_work(&mut self, work: Work) {
+        self.work = work;
+        let fits = match self.mode {
+            Mode::Handles(_) => true,
+            Mode::Pose => work == Work::Animate,
+            Mode::Draw | Mode::Erase => work == Work::Build,
+        };
+        if !fits {
+            self.mode = Mode::Handles(Tool::Move);
         }
     }
 
@@ -1271,9 +1524,8 @@ impl Editor {
     pub fn borrow(&mut self, id: ObjectId, path: &Path) {
         let name = path.file_stem().unwrap_or_default().to_string_lossy();
         let name: String = name.chars().take(80).collect();
-        let read = std::fs::read(path).map_err(|e| e.to_string());
         let before = self.document().clips(id).len();
-        let added = read.and_then(Motions::read).and_then(|motions| {
+        let added = Motions::open(path).and_then(|motions| {
             let motions = Arc::new(motions);
             let name = name.clone();
             let borrow = Edit::Borrow { id, name, motions };
@@ -1306,6 +1558,8 @@ impl Editor {
         });
         self.status = match added {
             Ok(()) => {
+                self.starting = false;
+                self.work = Work::Animate;
                 self.key = None;
                 self.block = None;
                 self.on_sound = true;
@@ -1336,8 +1590,7 @@ impl Editor {
     pub fn import(&mut self, path: &Path) {
         let name = path.file_stem().unwrap_or_default().to_string_lossy();
         let name: String = name.chars().take(80).collect();
-        let read = std::fs::read(path).map_err(|e| e.to_string());
-        let model = match read.and_then(Model::read) {
+        let model = match Model::open(path) {
             Ok(model) => Arc::new(model),
             Err(error) => {
                 self.status = format!("Can't import {name}: {error}");
@@ -1357,13 +1610,14 @@ impl Editor {
         let at = right.map_or(0.0, |right| right + 0.3 + model.size().x * 0.5);
         self.status = match model.clips().len() {
             _ if !model.has_pictures() => {
-                format!("{name} is missing pictures that are in other files")
+                format!("{name} is missing pictures. They have to be beside its file")
             }
             0 => String::new(),
-            1 => format!("{name} came with an animation. Add it in the inspector"),
-            count => format!("{name} came with {count} animations. Add them in the inspector"),
+            1 => format!("{name} came with an animation"),
+            count => format!("{name} came with {count} animations"),
         };
         let name = self.free_name(&name, &HashSet::new());
+        self.starting = false;
         let added = self.project.add_model(model, name, Vec3::X * at);
         self.show_added(added);
         self.show();
@@ -1376,11 +1630,9 @@ impl Editor {
         }
     }
 
-    fn add(&mut self, shape: Shape) {
+    pub(crate) fn add_plane(&mut self) {
+        let shape = Shape::Plane;
         let mut object = Object::new(shape, shape_name(shape), self.next_color());
-        if shape != Shape::Plane {
-            return self.add_parts(vec![(object, None)], Some(self.free_side()));
-        }
         let middle = object.position.at(0.0);
         object.name = self.free_name(&object.name, &HashSet::new());
         let object = object.at({
@@ -1417,19 +1669,56 @@ impl Editor {
         }
     }
 
+    /// Write the file, or ask where it goes when it has none.
     pub(crate) fn save(&mut self) {
-        let result = match &self.path {
-            Some(path) => file::write(path, self.document()).map(|()| path.clone()),
-            None => file::write_new(Path::new("."), self.document()),
-        };
-        match result {
-            Ok(path) => {
+        match self.path.clone() {
+            Some(path) => self.save_to(path),
+            None => self.choose(Wanted::Place),
+        }
+    }
+
+    fn save_as(&mut self, path: &Path) {
+        let mut path = path.to_owned();
+        let has_end = path.extension().is_some_and(|end| end == "json");
+        if !has_end {
+            let mut name = path.file_name().unwrap_or_default().to_owned();
+            name.push(SCENE);
+            path.set_file_name(name);
+            // Nobody was asked about this one.
+            if path.exists() {
+                self.next = None;
+                self.status = format!("Can't save: there is a {} already", path.display());
+                return;
+            }
+        }
+        self.save_to(path);
+        self.after_saving();
+    }
+
+    fn save_to(&mut self, path: PathBuf) {
+        match file::write(&path, self.document()) {
+            Ok(()) => {
                 self.status = format!("Saved {}", path.display());
                 self.path = Some(path);
                 self.saved = self.document().clone();
             }
-            Err(error) => self.status = format!("Can't save: {error}"),
+            Err(error) => {
+                self.next = None;
+                self.status = format!("Can't save: {error}");
+            }
         }
+    }
+
+    /// The question where this scene goes.
+    pub(crate) fn save_dialog(&self) -> FileDialog {
+        FileDialog::save()
+            .title("Save the scene")
+            .file_name(format!("My game{SCENE}"))
+    }
+
+    /// What this scene is called, by its file.
+    pub(crate) fn called(&self) -> String {
+        self.beside().1.unwrap_or_else(|| "Untitled".into())
     }
 
     fn export(&mut self) {
@@ -1468,8 +1757,20 @@ impl Editor {
 
     /// Who is played in this scene, as play mode has it.
     fn played(&self) -> Option<ObjectId> {
-        let picked = self.object().map(Object::id);
-        Some(Game::new(self.document(), picked, 0.0)?.player())
+        Some(Game::new(self.document(), Some(self.cast()?), 0.0)?.player())
+    }
+
+    /// Who the first player is: the first that is there for that. Without any it is what
+    /// is selected or else what comes first, but never the floor.
+    pub(crate) fn cast(&self) -> Option<ObjectId> {
+        let document = self.document();
+        let mut objects = document.objects().iter().map(Object::id);
+        let hero = objects.find(|id| document.role(*id) == Role::Hero);
+        let selected = self.object().map(|o| document.whole(o.id()));
+        let mut others = selected.into_iter().chain(self.whole().map(Object::id));
+        let can = |id: &ObjectId| document.role(*id).is_solid() && !self.is_floor(*id);
+        hero.map(|id| document.whole(id))
+            .or_else(|| others.find(can))
     }
 
     fn ask_for_game(&mut self) {
@@ -1481,8 +1782,13 @@ impl Editor {
             self.status = NOBODY.into();
             return;
         }
-        self.choose(None);
-        self.for_game = true;
+        self.choose(Wanted::Game);
+    }
+
+    /// Whether there is someone to play as.
+    #[cfg(test)]
+    pub(crate) fn has_player(&self) -> bool {
+        self.played().is_some()
     }
 
     /// The question where a game goes.
@@ -1490,7 +1796,7 @@ impl Editor {
         let (folder, name) = self.beside();
         let name = name.unwrap_or_else(|| "My game".into());
         FileDialog::save()
-            .title("Export a game that plays without the editor")
+            .title("Make a game that plays without the studio")
             .file_name(System::HERE.file_name(&name))
             .directory(folder)
     }
@@ -1610,13 +1916,16 @@ impl Editor {
                 },
             }));
         }
-        if (field, self.selected) == (Field::Color, Some(Pick::Light)) {
+        if field == Field::Color && matches!(self.selected, None | Some(Pick::Light)) {
             let color = read_color(text)?;
             return Some(Edit::SetLight(Light { color, ..light }));
         }
         if let Field::Number(channel, axis) = field {
             let mut value = self.track(channel)?.at(self.frame);
             value[axis] = text.parse().ok()?;
+            if let Channel::Object(property) = channel {
+                return self.put(self.object()?.id(), property, value);
+            }
             let frame = self.on_frame();
             return self.track_edit(channel, TrackEdit::Set { frame, value });
         }
@@ -1760,13 +2069,11 @@ impl Editor {
         }
     }
 
-    fn next_ease(&mut self) {
+    fn set_ease(&mut self, ease: Ease) {
         let Some((channel, frame)) = self.key else {
             return;
         };
-        let key = self.track(channel).and_then(|t| t.key(frame));
-        let ease = key.map(|key| TrackEdit::SetEase(frame, key.ease.next()));
-        if let Some(edit) = ease.and_then(|ease| self.track_edit(channel, ease)) {
+        if let Some(edit) = self.track_edit(channel, TrackEdit::SetEase(frame, ease)) {
             self.edit(edit);
         }
     }
@@ -1811,7 +2118,7 @@ impl Editor {
                     Some(object.id())
                 };
                 match self.drag {
-                    Some(Drag::Orbit { from: Some(_), .. })
+                    Some(Drag::Orbit { from: Some(_), .. } | Drag::Hand { press: Some(_), .. })
                         if event.button == PointerButton::Left =>
                     {
                         let object = under(self).map(|id| self.clicked(id));
@@ -1933,8 +2240,9 @@ impl Editor {
             }
             return;
         }
-        let Some((property, gizmo)) = self.gizmo(view) else {
-            return;
+        let gizmo = self.gizmo(view).filter(|(_, g)| g.at(event.at).is_some());
+        let Some((property, gizmo)) = gizmo else {
+            return self.take_by_hand(event.at, view);
         };
         let Some(object) = self.object() else {
             return;
@@ -1962,6 +2270,7 @@ impl Editor {
         };
         match &mut self.drag {
             Some(Drag::Several(_)) => self.pull_several(at),
+            Some(Drag::Hand { .. }) => self.slide_by_hand(at, view),
             Some(Drag::Band { from, to }) => {
                 if to.is_some() || (at[0] - from[0]).hypot(at[1] - from[1]) >= CLICK {
                     *to = Some(at);
@@ -1996,16 +2305,15 @@ impl Editor {
                     to: view.place_beside(at, *from),
                     frame,
                 };
-                self.preview(edit);
+                let id = *id;
+                self.preview(self.moment(&[id], edit));
             }
             Some(Drag::Handle { id, property, grab }) => {
-                let edit = Edit::Set {
-                    id: *id,
-                    property: *property,
-                    frame,
-                    value: grab.drag_by(at, step),
-                };
-                self.preview(edit);
+                let (id, property) = (*id, *property);
+                let value = grab.drag_by(at, step);
+                if let Some(edit) = self.put(id, property, value) {
+                    self.preview(edit);
+                }
             }
             Some(Drag::Rub { last, rubs }) => {
                 let from = std::mem::replace(last, at);
@@ -2074,19 +2382,39 @@ impl Editor {
 
     fn timeline(&mut self, event: PointerEvent) {
         let timeline = Timeline::new(self.document().last_frame(), self.span(), event.size);
+        let lanes = self.lanes();
+        let lanes = &lanes[self.first_lane(lanes.len())..];
+        let under = timeline.lane_at(event.at).and_then(|at| lanes.get(at));
+        // Of the thing in that row, or what is selected when there is none.
+        let owner = under.and_then(|lane| match lane.channel {
+            Some(Channel::Whole(id)) => Some(Pick::Object(id)),
+            Some(Channel::Film) => Some(Pick::Camera),
+            _ => None,
+        });
         match event.kind {
             PointerKind::Press => {
                 self.finish_drag();
                 if event.button != PointerButton::Left {
                     self.drag = Some(Drag::Slide(event.at[0]));
-                } else if let Some((channel, from)) = timeline.key_at(&self.rows(), event.at) {
+                    return;
+                }
+                let is_name = event.at[0] < crate::timeline::NAMES;
+                let key = timeline.key_at(lanes, event.at);
+                let block = timeline.block_at(lanes, event.at);
+                if let Some(owner) = owner.filter(|_| is_name || key.is_some() || block.is_some()) {
+                    self.select_whole(owner);
+                    if is_name && key.is_none() && block.is_none() {
+                        return;
+                    }
+                }
+                if let Some((channel, from)) = key {
                     self.key = Some((channel, from));
                     self.block = None;
                     self.on_sound = false;
                     self.go_to(from);
                     self.project.begin();
                     self.drag = Some(Drag::Key { channel, from });
-                } else if let Some((block, hold)) = timeline.block_at(self.blocks(), event.at) {
+                } else if let Some((block, hold)) = block {
                     self.pause();
                     self.key = None;
                     self.on_sound = false;
@@ -2096,6 +2424,7 @@ impl Editor {
                     self.drag = Some(Drag::Block { block, hold, from });
                 } else if let Some((cue, hold)) = self.sound().and_then(|track| {
                     let cue = track.cue();
+                    under.filter(|lane| lane.channel.is_none())?;
                     let hold = timeline.sound_at(cue, self.document().fps(), event.at)?;
                     Some((cue, hold))
                 }) {
@@ -2167,6 +2496,12 @@ impl Editor {
                     self.status = note.into();
                 }
             }
+            // Over the names it goes through the rows.
+            PointerKind::Scroll([_, y]) if event.at[0] < crate::timeline::NAMES => {
+                let most = self.lanes().len().saturating_sub(crate::timeline::LANES);
+                let by = if y < 0.0 { 1 } else { -1 };
+                self.lane = self.lane.saturating_add_signed(by).min(most);
+            }
             PointerKind::Scroll([x, y]) if x.abs() > y.abs() => self.slide(timeline.frames(x)),
             PointerKind::Scroll([_, y]) => {
                 let at = timeline.frame_at(event.at[0]) as f32;
@@ -2174,6 +2509,23 @@ impl Editor {
                 self.look_at(self.span().zoom((-y * 0.002).exp(), at, last));
             }
             PointerKind::Hover => {}
+        }
+    }
+
+    /// The first row that shows, out of `count`.
+    pub(crate) fn first_lane(&self, count: usize) -> usize {
+        self.lane.min(count.saturating_sub(crate::timeline::LANES))
+    }
+
+    /// Select the thing that a row is of, unless a part of it is selected already.
+    fn select_whole(&mut self, pick: Pick) {
+        let own = self.object().map(|o| self.document().whole(o.id()));
+        let is_own = match pick {
+            Pick::Object(id) => own == Some(id) && !self.is_several(),
+            _ => self.selected == Some(pick),
+        };
+        if !is_own {
+            self.select(Some(pick));
         }
     }
 
@@ -2287,7 +2639,7 @@ mod tests {
                 button: PointerButton::Left,
             }));
         };
-        row(&mut editor, PointerKind::Press, 92.0);
+        row(&mut editor, PointerKind::Press, crate::timeline::NAMES);
         for x in [600.0, 1239.0, 1239.0] {
             row(&mut editor, PointerKind::Drag, x);
         }

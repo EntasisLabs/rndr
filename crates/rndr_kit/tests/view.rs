@@ -296,7 +296,15 @@ fn every_prop() -> View<Act> {
             style: Style { fill: Panel },
         },
         text: Text("t", role = Code, style = Style { size: 9 }),
-        button: Button("b", variant = Primary, enabled = false, on_press = Go),
+        button: Button(
+            "b",
+            icon = Plus,
+            only_icon = true,
+            hint = "h",
+            variant = Primary,
+            enabled = false,
+            on_press = Go,
+        ),
         field: TextField(
             "f",
             value = "v",
@@ -328,7 +336,7 @@ Column gap=1 padding=2.5 align=Stretch justify=SpaceBetween width=Px(320.0) heig
 fill=Raised color=Text size=13 radius=6 inset=4 opacity=0.5
   row: Row gap=1 padding=2 align=End justify=Center width=Hug height=Px(20.0) [instant] [scroll] fill=Panel
   text: Text \"t\" role=Code size=9
-  button: Button \"b\" variant=Primary [disabled] [on_press]
+  button: Button \"b\" icon=Plus [only_icon] hint=\"h\" variant=Primary [disabled] [on_press]
   field: TextField \"f\" value=\"v\" placeholder=\"p\" width=Px(90.0) [on_change] [on_submit]
   check: Checkbox \"c\" [checked] [disabled] [on_change]
   canvas: Canvas \"d\" effect=3 width=Px(40.0) height=Hug [animated] [draw] [on_pointer]

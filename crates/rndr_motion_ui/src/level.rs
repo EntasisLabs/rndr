@@ -1,26 +1,26 @@
 //! Building a level: several things selected at once, copies, steps to snap to, and
 //! where new things go.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::Arc;
 
-use rndr_core::Modifiers;
+use rndr_core::{Color, Modifiers};
 use rndr_motion::glam::{Quat, Vec3};
 use rndr_motion::{
     Copied, Cube, Edit, Gizmo, Grab, Object, ObjectId, Placed, Role, Shape, Shift, Tool, View,
 };
 
-use crate::editor::{Drag, Editor, Mode, Pick};
-use crate::pieces::Piece;
+use crate::editor::{Drag, Editor, Mode, Pick, CLICK};
+use crate::moves::parts;
 
 /// Steps that things can move by.
 pub(crate) const STEPS: [f32; 3] = [0.25, 0.5, 1.0];
 /// Degrees that things turn by then.
 const TURN: f32 = 15.0;
-/// As near as this to the start, new shapes stand side by side.
-const START: f32 = 2.5;
 /// A view that goes further than this over the ground isn't looking at a place.
 const FAR: f32 = 80.0;
+/// Something flat that is this wide is to stand on, and a drag there turns the view.
+const FLOOR: f32 = 4.0;
 
 /// What the editor knows about building.
 pub(crate) struct Level {
@@ -32,12 +32,10 @@ pub(crate) struct Level {
     pub snaps: bool,
     pub step: f32,
     /// Whether snapping was turned on or off by hand.
-    chosen: bool,
+    pub chosen: bool,
     copied: Option<Arc<Copied>>,
     /// The last duplicate, and the middle of what it was made of.
     last: Option<(Vec<ObjectId>, Vec3)>,
-    /// Whether the pieces show.
-    pub open: bool,
 }
 
 impl Default for Level {
@@ -50,7 +48,6 @@ impl Default for Level {
             chosen: false,
             copied: None,
             last: None,
-            open: false,
         }
     }
 }
@@ -72,7 +69,7 @@ pub(crate) struct Pull {
 }
 
 impl Pull {
-    fn edit(&self, at: [f32; 2], step: Option<f32>, frame: u32) -> Edit {
+    fn edit(&self, editor: &Editor, at: [f32; 2], step: Option<f32>, frame: u32) -> Edit {
         let value = self.grab.drag_by(at, step);
         let by = self.base * (value - self.start);
         if let Some(copied) = &self.copied {
@@ -81,7 +78,7 @@ impl Pull {
         }
         let still = Shift::by(self.ids.clone(), Vec3::ZERO, frame);
         let about = self.about;
-        Edit::Shift(match self.tool {
+        editor.shifted(match self.tool {
             Tool::Move => Shift { by, ..still },
             Tool::Rotate => Shift {
                 turn: value,
@@ -112,6 +109,19 @@ impl Editor {
 
     pub(crate) fn is_several(&self) -> bool {
         self.object().is_some() && !self.level.also.is_empty()
+    }
+
+    /// Whether one thing with parts is selected, whose parts don't show. It grows as a
+    /// whole.
+    pub(crate) fn is_whole(&self) -> bool {
+        let objects = self.document().objects();
+        self.object().is_some_and(|object| {
+            let id = object.id();
+            object.parent().is_none()
+                && !self.is_several()
+                && !self.unfolded.contains(&id)
+                && objects.iter().any(|o| o.parent() == Some(id))
+        })
     }
 
     pub(crate) fn is_selected(&self, id: ObjectId) -> bool {
@@ -197,33 +207,39 @@ impl Editor {
         }
     }
 
+    /// The colour of a thing. With parts that don't show, that is the one there is most
+    /// of, as the shirt of a figure.
+    pub(crate) fn color_of(&self, id: ObjectId) -> Option<Color> {
+        let object = self.document().object(id)?;
+        if object.parent().is_some() || self.unfolded.contains(&id) {
+            return Some(object.color);
+        }
+        let mut colors: Vec<(Color, f32)> = Vec::new();
+        for part in parts(self.document(), id) {
+            let room = part.scale.at(self.frame).element_product().abs();
+            match colors.iter_mut().find(|(color, _)| *color == part.color) {
+                Some((_, all)) => *all += room,
+                None => colors.push((part.color, room)),
+            }
+        }
+        let most = colors.into_iter().max_by(|a, b| a.1.total_cmp(&b.1));
+        most.map(|(color, _)| color)
+    }
+
     /// Give everything that is selected a colour, with the parts that have the same
-    /// one as what they are on.
-    pub(crate) fn recolor(&self, color: rndr_core::Color) -> Edit {
+    /// one.
+    pub(crate) fn recolor(&self, color: Color) -> Edit {
         let document = self.document();
         let mut edits = Vec::new();
         for id in self.selection() {
-            let Some(own) = document.object(id).map(|o| o.color) else {
+            let Some(own) = self.color_of(id) else {
                 continue;
             };
-            let parts = self.parts_of(id).into_iter();
+            let parts = parts(document, id).into_iter();
             let alike = parts.filter(|o| o.color == own && o.shape != Shape::Bone);
             edits.extend(alike.map(|part| Edit::Recolor(part.id(), color)));
         }
         Edit::All(edits)
-    }
-
-    /// `id` and everything attached to it.
-    fn parts_of(&self, id: ObjectId) -> Vec<&Object> {
-        let document = self.document();
-        let objects = document.objects().iter();
-        let on: HashMap<ObjectId, Option<ObjectId>> =
-            objects.clone().map(|o| (o.id(), o.parent())).collect();
-        let is_part = |object: &&Object| {
-            let up = |id: &ObjectId| on.get(id).copied().flatten();
-            std::iter::successors(Some(object.id()), up).any(|on| on == id)
-        };
-        objects.filter(is_part).collect()
     }
 
     /// The outlines to draw: what is selected, and the rest of what comes along. A
@@ -233,7 +249,7 @@ impl Editor {
         let mut seen = HashSet::new();
         let mut all = Vec::new();
         for id in self.selection() {
-            for part in self.parts_of(id) {
+            for part in parts(document, id) {
                 let own = self.is_selected(part.id());
                 if seen.insert(part.id()) && (own || part.shape != Shape::Bone) {
                     let placed = document.placed(part.id(), self.frame);
@@ -278,7 +294,7 @@ impl Editor {
             return false;
         };
         let copies = self.level.held.alt && tool == Tool::Move;
-        let grows = tool == Tool::Scale && axis == Gizmo::MIDDLE;
+        let grows = tool == Tool::Scale && (axis == Gizmo::MIDDLE || self.is_whole());
         if !(self.is_several() || copies || grows) {
             return false;
         }
@@ -323,7 +339,7 @@ impl Editor {
         let Some(Drag::Several(pull)) = &self.drag else {
             return;
         };
-        let edit = pull.edit(at, self.step(pull.tool), self.on_frame());
+        let edit = pull.edit(self, at, self.step(pull.tool), self.on_frame());
         let copies = pull.copied.is_some().then_some(pull.count);
         self.preview(edit);
         if let Some(count) = copies {
@@ -342,7 +358,7 @@ impl Editor {
     }
 
     /// Select what was added after the first `count` objects.
-    fn select_new(&mut self, count: usize) {
+    pub(crate) fn select_new(&mut self, count: usize) {
         let new = self.document().objects().iter().skip(count);
         let new: Vec<ObjectId> = new.map(Object::id).collect();
         let tops = self.document().tops(&new);
@@ -391,7 +407,7 @@ impl Editor {
     }
 
     /// The steps that new things and copies are placed in.
-    fn grid(&self) -> f32 {
+    pub(crate) fn grid(&self) -> f32 {
         if self.level.snaps {
             self.level.step
         } else {
@@ -487,26 +503,15 @@ impl Editor {
         if let Some(hit) = hit.filter(|hit| hit.distance < FAR) {
             return view.place(middle, hit.distance);
         }
-        let eye = camera.eye();
-        let ahead = view.place(middle, 1.0) - eye;
-        let far = -eye.y / ahead.y;
-        if far > 0.0 && far < FAR {
-            eye + ahead * far
-        } else {
-            camera.target.with_y(0.0)
-        }
+        self.on_level(view, middle, 0.0)
+            .unwrap_or_else(|| camera.target.with_y(0.0))
     }
 
-    /// Where something new `size` large goes. Shapes stand beside each other until the
-    /// view goes elsewhere.
-    fn place_for(&self, size: Vec3, beside: Option<f32>) -> Vec3 {
+    /// Where something new `size` large goes, near the middle of the view.
+    fn place_for(&self, size: Vec3) -> Vec3 {
         let view = self.middle_of_view();
         let grid = self.grid();
-        let at_start = self.seen().target.with_y(0.0).length() < START;
-        let near = match beside.filter(|_| at_start) {
-            Some(side) => Vec3::X * side,
-            None => (view / grid).round().with_y(0.0) * grid + Vec3::Y * view.y,
-        };
+        let near = (view / grid).round().with_y(0.0) * grid + Vec3::Y * view.y;
         self.document().free_place(size, near, grid, self.frame)
     }
 
@@ -524,33 +529,10 @@ impl Editor {
     }
 
     /// Add `parts`, which stand where the axes meet, in a free place and as one step.
-    /// `beside` is how far to a side new shapes go at the start.
-    pub(crate) fn add_parts(
-        &mut self,
-        mut parts: Vec<(Object, Option<usize>)>,
-        beside: Option<f32>,
-    ) {
-        let mut alone = rndr_motion::Project::default();
-        let made = alone.add_group(parts.clone());
-        if let Err(error) = made {
-            return self.report(Err(error));
-        }
-        let alone = alone.document();
-        let ids: Vec<ObjectId> = alone.objects().iter().map(Object::id).collect();
-        let [low, high] = alone.bounds(&ids, 0.0).unwrap_or_default();
-        // Coins are above the ground, and stay so.
-        let low = low.with_y(low.y.min(0.0));
-        let at = self.place_for(high - low, beside);
-        // The middle of all of it goes there.
-        let by = at - ((low + high) * 0.5).with_y(low.y);
-        let mut names: HashSet<String> = HashSet::new();
-        for (object, on) in &mut parts {
-            if on.is_none() {
-                object.name = self.free_name(&object.name, &names);
-                names.insert(object.name.clone());
-                *object = object.clone().at(object.position.at(0.0) + by);
-            }
-        }
+    pub(crate) fn add_parts(&mut self, parts: Vec<(Object, Option<usize>)>) {
+        let [low, high] = crate::shelf::bounds(&parts).unwrap_or_default();
+        let at = self.place_for(high - low);
+        let parts = self.named(parts, at);
         let count = self.document().objects().len();
         let added = self.project.add_group(parts);
         self.report(added.map(|_| ()));
@@ -560,12 +542,82 @@ impl Editor {
         }
     }
 
-    pub(crate) fn add_piece(&mut self, piece: Piece) {
-        // They are made to meet on the grid.
-        if !self.level.chosen {
-            self.level.snaps = true;
+    /// Start to move what is under the pointer, or turn the view when that is only
+    /// something to stand on.
+    pub(crate) fn take_by_hand(&mut self, at: [f32; 2], view: View) {
+        if !self.moves_by_hand() {
+            return;
         }
-        self.add_parts(piece.objects(self.document()), None);
+        let document = self.document();
+        let scene = document.scene(self.frame, view.camera);
+        let Some(hit) = scene.pick(view.share(at), view.aspect()) else {
+            return;
+        };
+        let Some(id) = document.objects().get(hit.cube).map(Object::id) else {
+            return;
+        };
+        if self.is_floor(document.whole(id)) {
+            return;
+        }
+        self.drag = Some(Drag::Hand {
+            id,
+            press: Some(at),
+            from: view.place(at, hit.distance),
+        });
+    }
+
+    /// Whether it is something wide and flat to stand on.
+    pub(crate) fn is_floor(&self, id: ObjectId) -> bool {
+        let sides = self.document().bounds(&[id], self.frame);
+        sides.is_some_and(|[low, high]| {
+            let size = high - low;
+            let wide = size.x.min(size.z);
+            wide >= FLOOR && size.y < wide * 0.2
+        })
+    }
+
+    pub(crate) fn slide_by_hand(&mut self, at: [f32; 2], view: View) {
+        let Some(Drag::Hand { id, press, from }) = &mut self.drag else {
+            return;
+        };
+        let (id, from) = (*id, *from);
+        if let Some(press) = press.take() {
+            if (at[0] - press[0]).hypot(at[1] - press[1]) < CLICK {
+                self.drag = Some(Drag::Hand {
+                    id,
+                    press: Some(press),
+                    from,
+                });
+                return;
+            }
+            self.pause();
+            // All of what it is a part of, and what else is selected with that.
+            let whole = self.document().whole(id);
+            if !self.selection().contains(&whole) {
+                self.select(Some(Pick::Object(whole)));
+            }
+            self.project.begin();
+        }
+        let Some(to) = self.on_level(view, at, from.y) else {
+            return;
+        };
+        let (ids, frame) = (self.selection(), self.on_frame());
+        let mut by = (to - from).with_y(0.0);
+        if let Some(step) = self.step(Tool::Move) {
+            let start = self.project.start();
+            let main = ids.first().and_then(|id| start.placed(*id, self.frame));
+            let main = main.map_or(Vec3::ZERO, |placed| placed.joint);
+            by = (((main + by) / step).round() * step - main).with_y(0.0);
+        }
+        self.preview(self.shifted(Shift::by(ids, by, frame)));
+    }
+
+    /// The place under `at` in the view that is this high.
+    pub(crate) fn on_level(&self, view: View, at: [f32; 2], high: f32) -> Option<Vec3> {
+        let eye = view.camera.eye();
+        let ahead = view.place(at, 1.0) - eye;
+        let far = (high - eye.y) / ahead.y;
+        (far > 0.0 && far < FAR).then(|| eye + ahead * far)
     }
 
     pub(crate) fn toggle_snap(&mut self) {
