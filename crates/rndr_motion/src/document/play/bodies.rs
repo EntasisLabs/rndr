@@ -9,6 +9,7 @@ use rapier3d::prelude::{
 };
 
 use super::*;
+use crate::form::Make;
 
 mod limp;
 #[cfg(test)]
@@ -141,8 +142,9 @@ impl Place {
     }
 }
 
-/// A shape for Rapier. `least` is how thick it is at least.
-fn shape(solid: &Solid, least: f32) -> SharedShape {
+/// A shape for Rapier. `least` is how thick it is at least. One that `tumbles` can be
+/// simpler.
+fn shape(solid: &Solid, least: f32, tumbles: bool) -> SharedShape {
     let half = solid.half.max(Vec3::splat(least));
     // One that is wider one way than another is made of flat sides.
     let ring = |y: f32, wide: f32| {
@@ -152,7 +154,26 @@ fn shape(solid: &Solid, least: f32) -> SharedShape {
         })
     };
     let hull = |points: Vec<Vector>| SharedShape::convex_hull(&points);
-    let round = match solid.shape {
+    let made = |form: &Form| {
+        let pieces = if tumbles {
+            form.blocks()
+        } else {
+            form.hulls().iter().map(|h| h.points.clone()).collect()
+        };
+        let pieces = pieces.iter().filter_map(|points| {
+            let points = points.iter().map(|at| vector(half * 2.0 * *at));
+            let piece = hull(points.collect())?;
+            Some((Spot::IDENTITY, piece))
+        });
+        let mut pieces: Vec<_> = pieces.collect();
+        match pieces.len() {
+            0 => None,
+            1 => pieces.pop().map(|(_, piece)| piece),
+            _ => Some(SharedShape::compound(pieces)),
+        }
+    };
+    let round = match &solid.shape {
+        Shape::Made(form) => made(form),
         Shape::Sphere if solid.is_even() => Some(SharedShape::ball(half.x)),
         Shape::Sphere => {
             const RINGS: usize = 10;
@@ -170,13 +191,13 @@ fn shape(solid: &Solid, least: f32) -> SharedShape {
     round.unwrap_or_else(|| SharedShape::cuboid(half.x, half.y, half.z))
 }
 
-fn collider(solid: &Solid, least: f32) -> ColliderBuilder {
+fn collider(solid: &Solid, least: f32, tumbles: bool) -> ColliderBuilder {
     let bounce = if solid.shape == Shape::Sphere {
         BOUNCE
     } else {
         THUD
     };
-    ColliderBuilder::new(shape(solid, least))
+    ColliderBuilder::new(shape(solid, least, tumbles))
         .friction(GRIP)
         .restitution(bounce)
 }
@@ -323,7 +344,7 @@ impl Bodies {
             }
             loose.was = loose.now;
             let parts = loose.parts.iter();
-            firm.extend(parts.map(|part| part.put(loose.now.on(part.at, part.turn))));
+            firm.extend(parts.map(|part| part.clone().put(loose.now.on(part.at, part.turn))));
         }
         // All of it stays as it is now.
         for (id, first) in &pairs {
@@ -346,7 +367,11 @@ impl Bodies {
         let least = self.tall * 0.005;
         for loose in &mut self.loose[before..] {
             // What isn't quite round would rock on its flat sides for long.
-            let rocks = |part: &Solid| part.shape == Shape::Sphere && !part.is_even();
+            let rocks = |part: &Solid| match &part.shape {
+                Shape::Sphere => !part.is_even(),
+                Shape::Made(form) => form.sketch().make == Make::Spun,
+                _ => false,
+            };
             let damping = if loose.parts.iter().any(rocks) {
                 3.0
             } else {
@@ -359,7 +384,7 @@ impl Bodies {
                 .ccd_enabled(true);
             loose.body = self.world.insert_body(body);
             for part in &loose.parts {
-                let part = collider(part, least).position(spot(part.at, part.turn));
+                let part = collider(part, least, true).position(spot(part.at, part.turn));
                 self.world.insert_collider(part, Some(loose.body));
             }
         }
@@ -405,11 +430,11 @@ impl Bodies {
             let to = spot(solid.at, solid.turn);
             let Some(firm) = self.firm.get_mut(&solid.id) else {
                 let body = RigidBodyBuilder::fixed().pose(to);
-                let (body, collider) = self.world.insert(body, collider(solid, least));
+                let (body, collider) = self.world.insert(body, collider(solid, least, false));
                 let firm = Firm {
                     body,
                     collider,
-                    solid: *solid,
+                    solid: solid.clone(),
                     moves: false,
                     seen: true,
                 };
@@ -417,10 +442,10 @@ impl Bodies {
                 continue;
             };
             firm.seen = true;
-            let was = std::mem::replace(&mut firm.solid, *solid);
+            let was = std::mem::replace(&mut firm.solid, solid.clone());
             if was.half != solid.half {
                 if let Some(collider) = self.world.colliders.get_mut(firm.collider) {
-                    collider.set_shape(shape(solid, least));
+                    collider.set_shape(shape(solid, least, false));
                 }
             }
             let moves = (was.at, was.turn) != (solid.at, solid.turn);
@@ -595,7 +620,7 @@ impl Bodies {
         self.solids.clear();
         let parts = self.loose.iter().flat_map(|loose| {
             let parts = loose.parts.iter();
-            parts.map(|part| part.put(loose.now.on(part.at, part.turn)))
+            parts.map(|part| part.clone().put(loose.now.on(part.at, part.turn)))
         });
         self.solids.extend(parts);
     }

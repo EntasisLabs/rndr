@@ -35,6 +35,10 @@ name = "play"
 required-features = ["editor"]
 
 [[test]]
+name = "shapes"
+required-features = ["editor"]
+
+[[test]]
 name = "studio"
 required-features = ["editor"]
 

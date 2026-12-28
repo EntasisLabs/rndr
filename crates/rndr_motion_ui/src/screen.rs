@@ -101,6 +101,8 @@ impl UiConsumer for Editor {
     fn view(&self) -> View<Act> {
         if self.is_in_play_mode() {
             self.play_screen()
+        } else if let Some(maker) = &self.maker {
+            self.make_screen(maker)
         } else if self.starting {
             self.start_screen()
         } else {
@@ -631,6 +633,12 @@ impl Editor {
             tall: if builds && !several && self.is_character() {
                 self.field("Height", Field::Tall)
             },
+            shape: if builds && !several && self.object().is_some_and(|o| o.form().is_some()) {
+                Button("Change its shape", icon = Pencil, on_press = ChangeShape)
+            },
+            keep: if builds && several && self.can_keep() {
+                self.keep()
+            },
         }
     }
 
@@ -714,6 +722,16 @@ impl Editor {
         )
     }
 
+    /// Putting what is selected into the library.
+    #[view]
+    fn keep(&self) -> View<Act> {
+        Column {
+            gap: style::SMALL,
+            name: self.field("Name in the library", Field::Keep),
+            keep: Button("Save to My shapes", icon = Save, on_press = Keep),
+        }
+    }
+
     /// What is seldom changed.
     #[view]
     fn more(&self) -> View<Act> {
@@ -733,6 +751,9 @@ impl Editor {
             },
             joint: if open && !several {
                 self.joint()
+            },
+            keep: if open && !several && self.work == Work::Build && self.can_keep() {
+                self.keep()
             },
             erase: if open && drawn {
                 Button("Erase drawings", variant = Quiet, on_press = EraseDrawings)

@@ -5,6 +5,9 @@
 //! [`rndr_paint::Canvas`]. [`Scene3d::pick`] goes the other way, from a point
 //! in the viewport to a point on that canvas, so a face can be drawn on.
 //!
+//! A shape can also be made: a [`Form`] is a flat [`Sketch`] pulled thick or spun round,
+//! with holes and with round corners and edges.
+//!
 //! A [`Project`] is what an editor works on: a [`Document`] of named objects
 //! whose position, rotation and scale can have keyframes, with undo. An object
 //! can be attached to another, so that it moves and turns with it, and has a
@@ -55,6 +58,7 @@ mod borrow;
 mod clip;
 mod document;
 mod fbx;
+mod form;
 mod gizmo;
 mod history;
 mod model;
@@ -81,9 +85,10 @@ pub use borrow::Motions;
 pub use clip::Clip;
 pub use document::{
     Attack, Block, BlockId, Camera, CameraPart, Controls, Copied, Document, Drawing, Edit,
-    EditError, Happening, Ink, Look, Moment, Object, ObjectId, Phase, Placed, Play, PlayEvent,
-    Property, Question, Role, Rub, Score, Shift, Sky, SkyKind, Strength, DRAWING_SIZE,
+    EditError, Happening, Ink, Kept, Look, Moment, Object, ObjectId, Phase, Placed, Play,
+    PlayEvent, Property, Question, Role, Rub, Score, Shift, Sky, SkyKind, Strength, DRAWING_SIZE,
 };
+pub use form::{Corner, Form, Make, Sketch, SketchError};
 pub use gizmo::{Gizmo, Grab, Tool, View};
 pub use glam;
 pub use history::Project;

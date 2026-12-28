@@ -1,0 +1,350 @@
+//! Shapes that people make: a flat outline, pulled thick or spun round.
+
+use std::sync::{Arc, OnceLock};
+
+use glam::{Vec2, Vec3};
+use serde::{Deserialize, Serialize};
+
+use crate::scene::Face;
+
+mod hulls;
+mod mesh;
+#[cfg(test)]
+mod tests;
+
+pub(crate) use hulls::Hull;
+#[cfg(feature = "viewport")]
+pub(crate) use mesh::VERTEX_FLOATS;
+use mesh::{Detail, Mesh};
+
+/// Corners in all of a sketch, holes in it, and how far from the middle it can go.
+const MOST_CORNERS: usize = 400;
+const MOST_HOLES: usize = 32;
+const FARTHEST: f32 = 100.0;
+/// Two corners are at least this far apart, and it is this thick and wide at least.
+const LEAST: f32 = 1e-3;
+const LEAST_SIZE: f32 = 0.01;
+
+/// A corner of an outline.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Corner {
+    /// To the right and up, in scene units.
+    pub at: [f32; 2],
+    /// How round it is, from 0 to 1. At 1 the bend starts halfway to the next corner,
+    /// so a square of such corners is a circle.
+    #[serde(default, skip_serializing_if = "is_sharp")]
+    pub round: f32,
+}
+
+fn is_sharp(round: &f32) -> bool {
+    *round == 0.0
+}
+
+impl Corner {
+    /// A sharp one.
+    pub fn sharp(at: [f32; 2]) -> Self {
+        Self { at, round: 0.0 }
+    }
+
+    /// As round as it gets.
+    pub fn round(at: [f32; 2]) -> Self {
+        Self { at, round: 1.0 }
+    }
+}
+
+/// What becomes of an outline.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Make {
+    /// It is pulled thick, and stands up as it was drawn.
+    #[default]
+    Standing,
+    /// It is pulled thick, and lies on the floor with its top away from the viewer.
+    Lying,
+    /// What is to the right of the middle is spun about that.
+    Spun,
+}
+
+/// What a shape is made of. [`Form::new`] makes it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Sketch {
+    /// The corners around it, either way round.
+    pub outline: Vec<Corner>,
+    /// The corners around each hole in it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub holes: Vec<Vec<Corner>>,
+    /// What becomes of it.
+    #[serde(default)]
+    pub make: Make,
+    /// How thick it is, unless it is spun.
+    pub thick: f32,
+    /// How round the edges of a thick one are, from 0 to 1. At 1 they meet in the
+    /// middle, if the outline has room for that.
+    #[serde(default, skip_serializing_if = "is_sharp")]
+    pub soft: f32,
+}
+
+/// Why nothing can be made of a [`Sketch`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SketchError {
+    /// It has fewer than three corners.
+    Few,
+    /// It has too many corners or holes.
+    Many,
+    /// A line crosses another, or goes back over itself.
+    Crossing,
+    /// A hole isn't inside the outline.
+    Outside,
+    /// There is next to nothing of it, or nothing right of the middle to spin.
+    Small,
+    /// A number is out of range.
+    Number,
+}
+
+impl std::fmt::Display for SketchError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Few => "It needs at least three corners",
+            Self::Many => "It has too many corners or holes",
+            Self::Crossing => "Its lines can't cross",
+            Self::Outside => "A hole has to be inside",
+            Self::Small => "There is too little of it",
+            Self::Number => "It is too large",
+        })
+    }
+}
+
+impl std::error::Error for SketchError {}
+
+impl Sketch {
+    fn loops(&self) -> impl Iterator<Item = &Vec<Corner>> {
+        std::iter::once(&self.outline).chain(&self.holes)
+    }
+
+    /// The lines around it and around each hole, bends and all, as they are drawn.
+    pub fn lines(&self) -> Vec<Vec<[f32; 2]>> {
+        let lines = mesh::oriented(self);
+        let lines = lines.iter().map(|around| around.line(Detail::FINE, 0.0));
+        lines
+            .map(|line| line.into_iter().map(|at| at.to_array()).collect())
+            .collect()
+    }
+
+    fn check(&self) -> Result<(), SketchError> {
+        if self.loops().any(|corners| corners.len() < 3) {
+            return Err(SketchError::Few);
+        }
+        if self.loops().map(Vec::len).sum::<usize>() > MOST_CORNERS || self.holes.len() > MOST_HOLES
+        {
+            return Err(SketchError::Many);
+        }
+        let share = |v: f32| (0.0..=1.0).contains(&v);
+        let ok = |c: &Corner| c.at.iter().all(|v| v.abs() <= FARTHEST) && share(c.round);
+        let thick = (LEAST_SIZE..=FARTHEST).contains(&self.thick);
+        if !thick || !share(self.soft) || !self.loops().flatten().all(ok) {
+            return Err(SketchError::Number);
+        }
+        for corners in self.loops() {
+            let next = corners.iter().cycle().skip(1);
+            let mut sides = corners.iter().zip(next);
+            if sides.any(|(a, b)| Vec2::from(a.at).distance(b.at.into()) < LEAST) {
+                return Err(SketchError::Crossing);
+            }
+        }
+        let lines: Vec<Vec<Vec2>> = mesh::oriented(self)
+            .iter()
+            .map(|around| around.line(Detail::FINE, 0.0))
+            .collect();
+        if mesh::crosses(&lines) {
+            return Err(SketchError::Crossing);
+        }
+        let holds = |line: &[Vec2], at: Vec2| mesh::is_in(line, at);
+        for (index, hole) in lines.iter().enumerate().skip(1) {
+            let in_other = lines[1..]
+                .iter()
+                .enumerate()
+                .any(|(other, line)| other + 1 != index && holds(line, hole[0]));
+            if !holds(&lines[0], hole[0]) || in_other {
+                return Err(SketchError::Outside);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A shape made of a [`Sketch`]. As a [`Shape`](crate::Shape) it is squeezed into a box
+/// one unit on each side, and [`Self::size`] is how large it was drawn.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(try_from = "Sketch", into = "Sketch")]
+pub struct Form {
+    sketch: Sketch,
+    size: Vec3,
+    /// The middle of its box, from where the sketch has 0.
+    middle: Vec3,
+    mesh: Mesh,
+    hulls: Vec<Hull>,
+    edges: OnceLock<Vec<mesh::Edge>>,
+}
+
+impl std::fmt::Debug for Form {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // The rest follows from it, and is long.
+        f.debug_tuple("Form").field(&self.sketch).finish()
+    }
+}
+
+impl PartialEq for Form {
+    fn eq(&self, other: &Self) -> bool {
+        self.sketch == other.sketch
+    }
+}
+
+impl TryFrom<Sketch> for Form {
+    type Error = SketchError;
+
+    fn try_from(sketch: Sketch) -> Result<Self, SketchError> {
+        Self::new(sketch)
+    }
+}
+
+impl From<Form> for Sketch {
+    fn from(form: Form) -> Self {
+        form.sketch
+    }
+}
+
+impl Form {
+    /// Make a shape of `sketch`.
+    pub fn new(sketch: Sketch) -> Result<Self, SketchError> {
+        sketch.check()?;
+        let (mesh, [low, high]) = Mesh::new(&sketch, Detail::FINE).ok_or(SketchError::Small)?;
+        let size = high - low;
+        if size.min_element() < LEAST_SIZE {
+            return Err(SketchError::Small);
+        }
+        Ok(Self {
+            hulls: hulls::of(&sketch, [low, high]),
+            size,
+            middle: (low + high) * 0.5,
+            mesh,
+            sketch,
+            edges: OnceLock::new(),
+        })
+    }
+
+    /// What it was made of.
+    pub fn sketch(&self) -> &Sketch {
+        &self.sketch
+    }
+
+    /// How large it was drawn, which is the scale an object needs to be that large.
+    pub fn size(&self) -> Vec3 {
+        self.size
+    }
+
+    /// The middle of its box, from where the sketch has 0.
+    pub fn middle(&self) -> Vec3 {
+        self.middle
+    }
+
+    /// The faces that it has. A thick one has two and [`Face::Right`], which goes all
+    /// the way round it. A spun one only has [`Face::Front`].
+    pub fn faces(&self) -> &[Face] {
+        match self.sketch.make {
+            Make::Standing => &[Face::Front, Face::Back, Face::Right],
+            Make::Lying => &[Face::Top, Face::Bottom, Face::Right],
+            Make::Spun => &[Face::Front],
+        }
+    }
+
+    pub(crate) fn wraps(&self, face: Face) -> bool {
+        match self.sketch.make {
+            Make::Spun => face == Face::Front,
+            // With holes, what is next to the edge is on something else.
+            _ => face == Face::Right && self.sketch.holes.is_empty(),
+        }
+    }
+
+    /// How much wider than high `face` is.
+    pub(crate) fn ratio(&self, face: Face) -> f32 {
+        let part = self.mesh.parts.iter().find(|part| part.face == face);
+        part.map_or(1.0, |part| part.ratio)
+    }
+
+    /// The face that a ray meets first from outside, in its own space.
+    pub(crate) fn hit(&self, start: Vec3, step: Vec3) -> Option<(Face, [f32; 2], f32)> {
+        self.mesh.hit(start, step)
+    }
+
+    /// The corners of pieces that are enough for something that tumbles. It wouldn't come
+    /// to rest on many small ones, so one with many is as if a sheet was around it.
+    pub(crate) fn blocks(&self) -> Vec<Vec<Vec3>> {
+        const MOST: usize = 8;
+        // Those that go all the way from face to face.
+        let axis = if self.sketch.make == Make::Lying {
+            1
+        } else {
+            2
+        };
+        let is_whole = |hull: &&Hull| hull.points.iter().any(|at| at[axis] > 0.499);
+        let whole: Vec<&Hull> = self.hulls.iter().filter(is_whole).collect();
+        if self.sketch.make != Make::Spun && (1..=MOST).contains(&whole.len()) {
+            whole.iter().map(|hull| hull.points.clone()).collect()
+        } else {
+            vec![self
+                .hulls
+                .iter()
+                .flat_map(|hull| hull.points.clone())
+                .collect()]
+        }
+    }
+
+    /// What it is made of for things that bump into it, none of which has a dent.
+    pub(crate) fn hulls(&self) -> &[Hull] {
+        &self.hulls
+    }
+
+    #[cfg(feature = "viewport")]
+    pub(crate) fn mesh(&self) -> &Mesh {
+        &self.mesh
+    }
+
+    /// The lines where what can be seen from `eye` ends, in its own space.
+    pub fn outline(&self, eye: Vec3) -> Vec<[Vec3; 2]> {
+        let edges = self.edges.get_or_init(|| self.mesh.edges());
+        let shown = edges.iter().filter(|edge| edge.shows(eye));
+        shown.map(|edge| edge.ends).collect()
+    }
+
+    /// Triangles of it with less detail, in its own space, for a small picture.
+    pub fn rough(&self) -> Vec<[Vec3; 3]> {
+        let mesh = Mesh::new(&self.sketch, Detail::ROUGH);
+        mesh.map_or_else(Vec::new, |(mesh, _)| mesh.triangles().collect())
+    }
+}
+
+/// Use one `Arc` for all that are the same, as the viewport keeps each once.
+pub(crate) fn share<'a>(forms: impl Iterator<Item = &'a mut Arc<Form>>) {
+    let mut known: Vec<Arc<Form>> = Vec::new();
+    for form in forms {
+        match known.iter().find(|k| k == &form) {
+            Some(same) => *form = Arc::clone(same),
+            None => known.push(Arc::clone(form)),
+        }
+    }
+}
+
+/// For serde: only the sketch is written.
+pub(crate) mod shared {
+    use serde::{Deserializer, Serializer};
+
+    use super::*;
+
+    pub fn serialize<S: Serializer>(form: &Arc<Form>, to: S) -> Result<S::Ok, S::Error> {
+        form.sketch.serialize(to)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Arc<Form>, D::Error> {
+        Form::deserialize(from).map(Arc::new)
+    }
+}

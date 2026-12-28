@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::borrow::{Fit, Motions};
 use crate::clip::Clip;
+use crate::form::Form;
 use crate::model::Model;
 use crate::reach;
 use crate::scene::{Cube, Face, FaceCanvas, Floor, Light, OrbitCamera, Scene3d, Shape, Skin};
@@ -22,12 +23,14 @@ pub const DRAWING_SIZE: f32 = 400.0;
 
 mod blocks;
 mod face;
+mod kept;
 mod level;
 mod look;
 mod play;
 mod role;
 
 pub use blocks::{Block, BlockId};
+pub use kept::Kept;
 pub use level::{Copied, Shift};
 pub use look::{Look, Sky, SkyKind};
 pub use play::{
@@ -75,6 +78,9 @@ pub struct Document {
     /// What the rules of a game make a sound with, each by its name.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     called: Vec<(String, SoundTrack)>,
+    /// What was put away to be used again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    kept: Vec<Kept>,
     /// Ids are never used twice, so an old one can't name a new object.
     next_id: u64,
 }
@@ -243,6 +249,7 @@ impl Default for Document {
             sound: None,
             sounds: Vec::new(),
             called: Vec::new(),
+            kept: Vec::new(),
             next_id: 1,
         }
     }
@@ -307,10 +314,12 @@ impl Object {
     }
 
     /// A shape one unit in size, sitting on the floor. A plane is three wide,
-    /// and just above the floor so that the two don't flicker.
+    /// and just above the floor so that the two don't flicker. One that was made is as
+    /// large as it was drawn.
     pub fn new(shape: Shape, name: impl Into<String>, color: Color) -> Self {
-        let (height, scale) = match shape {
+        let (height, scale) = match &shape {
             Shape::Plane => (0.01, Vec3::new(3.0, 1.0, 3.0)),
+            Shape::Made(form) => (form.size().y * 0.5, form.size()),
             Shape::Cube | Shape::Sphere | Shape::Cylinder | Shape::Bone => (0.5, Vec3::ONE),
         };
         Self {
@@ -338,7 +347,7 @@ impl Object {
     /// edges of a drawing meet carries on past the edge, and shows on the other
     /// side.
     pub fn pen(&self, face: Face, uv: [f32; 2], last: Option<[f32; 2]>) -> [f32; 2] {
-        let [width, height] = drawing_size(self.shape, face);
+        let [width, height] = self.paper(face).size;
         let (mut x, y) = (uv[0] * width, uv[1] * height);
         if let Some(last) = last.filter(|_| self.shape.wraps(face)) {
             x += ((last[0] - x) / width).round() * width;
@@ -352,13 +361,38 @@ impl Object {
         drawing.is_some_and(|d| d.inks().iter().any(|ink| d.touches(ink, at, reach)))
     }
 
+    /// What a drawing on `face` is on.
+    fn paper(&self, face: Face) -> Paper {
+        // How far round it is, for each unit of height.
+        let wide = match &self.shape {
+            Shape::Sphere if self.shape.wraps(face) => 2.0,
+            Shape::Cylinder if self.shape.wraps(face) => std::f32::consts::PI,
+            Shape::Made(form) => {
+                // A pen is about as thick on all of them.
+                let ratio = form.ratio(face).clamp(1.0 / 9.0, 9.0).sqrt();
+                return Paper {
+                    size: [DRAWING_SIZE * ratio, DRAWING_SIZE / ratio],
+                    wraps: self.shape.wraps(face),
+                };
+            }
+            _ => 1.0,
+        };
+        Paper {
+            size: [DRAWING_SIZE * wide, DRAWING_SIZE],
+            wraps: self.shape.wraps(face),
+        }
+    }
+
     /// Record drawings again that were made without knowing the shape.
     fn record(&mut self) {
-        for (face, drawing) in &mut self.drawings {
-            if self.shape.wraps(*face) {
-                let inks = Vec::from(std::mem::take(drawing));
-                *drawing = Drawing::new(inks, drawing_size(self.shape, *face));
-            }
+        for (face, drawing) in std::mem::take(&mut self.drawings) {
+            let paper = self.paper(face);
+            let drawing = if drawing.paper == paper {
+                drawing
+            } else {
+                Drawing::new(Vec::from(drawing), paper)
+            };
+            self.drawings.insert(face, drawing);
         }
     }
 
@@ -421,7 +455,7 @@ impl Object {
         } = place;
         let scale = self.scale.at(frame);
         let cube = Cube {
-            shape: self.shape,
+            shape: self.shape.clone(),
             position: joint - rotation * (scale * self.joint),
             rotation,
             scale,
@@ -514,16 +548,6 @@ fn is_zero(joint: &Vec3) -> bool {
 
 fn is_cube(shape: &Shape) -> bool {
     *shape == Shape::Cube
-}
-
-fn drawing_size(shape: Shape, face: Face) -> [f32; 2] {
-    // How far round it is, for each unit of height.
-    let around = match shape {
-        Shape::Sphere if shape.wraps(face) => 2.0,
-        Shape::Cylinder if shape.wraps(face) => std::f32::consts::PI,
-        _ => 1.0,
-    };
-    [DRAWING_SIZE * around, DRAWING_SIZE]
 }
 
 /// What about an object can be animated.
@@ -656,15 +680,23 @@ impl Ink {
     }
 }
 
+/// What a drawing is on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Paper {
+    size: [f32; 2],
+    /// It goes round its shape, so what is past one edge shows at the other.
+    wraps: bool,
+}
+
 /// Strokes on a face, [`DRAWING_SIZE`] units square unless the face goes round
-/// its shape. [`Object::pen`] says where on it a point is.
+/// its shape or was made. [`Object::pen`] says where on it a point is.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(from = "Vec<Ink>", into = "Vec<Ink>")]
 pub struct Drawing {
     inks: Arc<Vec<Ink>>,
     /// Recorded once for each change, so an unchanged drawing isn't repainted.
     recorded: Arc<Scene>,
-    size: [f32; 2],
+    paper: Paper,
 }
 
 impl Default for Drawing {
@@ -681,7 +713,11 @@ impl PartialEq for Drawing {
 
 impl From<Vec<Ink>> for Drawing {
     fn from(inks: Vec<Ink>) -> Self {
-        Self::new(inks, [DRAWING_SIZE; 2])
+        let paper = Paper {
+            size: [DRAWING_SIZE; 2],
+            wraps: false,
+        };
+        Self::new(inks, paper)
     }
 }
 
@@ -696,13 +732,13 @@ impl Drawing {
     fn touches(&self, ink: &Ink, at: [f32; 2], reach: f32) -> bool {
         let at = Vec2::from(at);
         let reach = reach + ink.width / 2.0;
-        let [width, height] = self.size;
+        let width = self.paper.size[0];
         let first = ink.points.first().map(|p| [*p, *p]);
         let lines = ink.points.windows(2).map(|p| [p[0], p[1]]);
         first.into_iter().chain(lines).any(|line| {
             let [from, to] = line.map(Vec2::from);
             let mut at = at;
-            if width > height {
+            if self.paper.wraps {
                 // A stroke that went round is past the edge, at the same place.
                 at.x += ((from.x + to.x - 2.0 * at.x) / (2.0 * width)).round() * width;
             }
@@ -712,12 +748,10 @@ impl Drawing {
         })
     }
 
-    /// A drawing wider than it is high goes round its shape, so what is past one
-    /// edge shows at the other.
-    fn new(inks: Vec<Ink>, size: [f32; 2]) -> Self {
+    fn new(inks: Vec<Ink>, paper: Paper) -> Self {
         let mut canvas = Canvas::new();
         for ink in &inks {
-            for shift in turns(ink, size) {
+            for shift in turns(ink, paper) {
                 let place = |at: &[f32; 2]| [at[0] + shift, at[1]];
                 let Some(first) = ink.points.first().map(place) else {
                     continue;
@@ -738,7 +772,7 @@ impl Drawing {
         Self {
             inks: Arc::new(inks),
             recorded: Arc::new(canvas.into_scene()),
-            size,
+            paper,
         }
     }
 
@@ -750,18 +784,19 @@ impl Drawing {
     fn canvas(&self) -> FaceCanvas {
         FaceCanvas {
             scene: Arc::clone(&self.recorded),
-            size: self.size,
+            size: self.paper.size,
             scale: 2.0,
         }
     }
 }
 
 /// How far to move a stroke along, once for each time it shows on the drawing.
-fn turns(ink: &Ink, [width, height]: [f32; 2]) -> impl Iterator<Item = f32> {
+fn turns(ink: &Ink, paper: Paper) -> impl Iterator<Item = f32> {
+    let width = paper.size[0];
     let across = ink.points.iter().map(|p| p[0]);
     let low = across.clone().fold(f32::INFINITY, f32::min) - ink.width;
     let high = across.fold(f32::NEG_INFINITY, f32::max) + ink.width;
-    let range = if width > height {
+    let range = if paper.wraps {
         (low / width).floor() as i32..=(high / width).floor() as i32
     } else {
         0..=0
@@ -1025,6 +1060,26 @@ pub enum Edit {
         by: Vec3,
         /// The frame that things are where they are on.
         frame: u32,
+    },
+    /// Put something away under a name, to be used again. When there is one with that
+    /// name, this gets a number.
+    Keep {
+        /// What to call it.
+        name: String,
+        /// What [`Document::as_one`] gave.
+        what: Arc<Copied>,
+    },
+    /// Call something that was put away something else. It is counted from 0.
+    RenameKept(usize, String),
+    /// Throw away something that was put away. Those in the scene stay.
+    Forget(usize),
+    /// Change every object with one form to have another, in the scene and in what was
+    /// put away. They stay where they are.
+    Reshape {
+        /// The form they have.
+        from: Arc<Form>,
+        /// The one they get.
+        to: Arc<Form>,
     },
     /// Several changes as one step, in order. One that is refused refuses them all.
     All(Vec<Edit>),
@@ -1363,7 +1418,14 @@ impl Document {
 
     /// Read [`Self::to_json`]. What it says is checked as edits are.
     pub fn from_json(text: &str) -> Result<Self, String> {
-        let mut document: Self = serde_json::from_str(text).map_err(|e| e.to_string())?;
+        let document: Self = serde_json::from_str(text).map_err(|e| e.to_string())?;
+        let mut document = document.checked()?;
+        document.share_forms();
+        Ok(document)
+    }
+
+    fn checked(self) -> Result<Self, String> {
+        let mut document = self;
         if document.version != VERSION {
             return Err(format!("version {} is not supported", document.version));
         }
@@ -1458,6 +1520,8 @@ impl Document {
                 }
             }
         }
+        let kept = std::mem::take(&mut document.kept).into_iter();
+        document.kept = kept.map(Kept::check).collect::<Result<_, _>>()?;
         document.objects.iter_mut().for_each(Object::record);
         document.characters.iter_mut().for_each(Character::arrange);
         Ok(document)
@@ -1626,11 +1690,11 @@ impl Document {
                     return Err(EditError::NoFace);
                 }
                 ink.check()?;
-                let size = drawing_size(object.shape, face);
+                let paper = object.paper(face);
                 let drawing = object.drawings.entry(face).or_default();
                 let mut inks = Vec::from(std::mem::take(drawing));
                 inks.push(ink);
-                *drawing = Drawing::new(inks, size);
+                *drawing = Drawing::new(inks, paper);
             }
             Edit::Rub(rubs) => {
                 for Rub {
@@ -1648,7 +1712,7 @@ impl Document {
                         let mut left = drawing.inks().to_vec();
                         left.retain(|ink| !drawing.touches(ink, at, reach));
                         if !left.is_empty() {
-                            let drawing = Drawing::new(left, drawing.size);
+                            let drawing = Drawing::new(left, drawing.paper);
                             object.drawings.insert(face, drawing);
                         }
                     }
@@ -1745,6 +1809,10 @@ impl Document {
             Edit::Morph { id, shape, edit } => self.edit_morph(id, shape, edit)?,
             Edit::Shift(shift) => self.shift(&shift)?,
             Edit::Drop { ids, frame } => self.put_down(&ids, frame)?,
+            Edit::Keep { name, what } => self.keep(name, what)?,
+            Edit::RenameKept(index, name) => self.rename_kept(index, name)?,
+            Edit::Forget(index) => self.forget(index)?,
+            Edit::Reshape { from, to } => self.reshape(&from, &to)?,
             Edit::Paste { copied, by, frame } => self.paste(&copied, by, frame)?,
             Edit::All(edits) => edits.into_iter().try_for_each(|edit| self.apply(edit))?,
         }
@@ -2405,7 +2473,7 @@ mod tests {
         // Shown the same too, on both sides of where a drawing meets itself.
         for (read, was) in read.objects.iter().zip(&document.objects) {
             let [read, was] = [read, was].map(|o| &o.drawings[&Face::Front]);
-            assert_eq!(read.size, was.size);
+            assert_eq!(read.paper, was.paper);
             assert_eq!(read.recorded.commands.len(), was.recorded.commands.len());
         }
         assert!(Document::from_json(&text.replace("cylinder", "torus")).is_err());
@@ -2445,7 +2513,7 @@ mod tests {
         assert!((over[0] - 824.0).abs() < 1e-3, "{over:?}");
         let back = ball.pen(Face::Front, [0.99, 0.5], Some(over));
         assert!((back[0] - 792.0).abs() < 1e-3, "{back:?}");
-        let turns = |points| turns(&ink(points), [800.0, 400.0]).collect::<Vec<_>>();
+        let turns = |points| turns(&ink(points), ball.paper(Face::Front)).collect::<Vec<_>>();
         assert_eq!(turns(vec![start, over]), [0.0, -800.0]);
         assert_eq!(turns(vec![[400.0, 0.0]]), [0.0]);
         assert_eq!(turns(vec![[2.0, 0.0]]), [800.0, 0.0], "its edge shows");

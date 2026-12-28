@@ -21,6 +21,7 @@ use crate::file;
 use crate::game::{Game, NOBODY, ORBIT};
 use crate::level::{Level, Pull};
 use crate::looks::{LookNumber, SkyColor};
+use crate::maker::{MakeAct, Maker};
 use crate::moves::{film_edit, whole_edit, Motion};
 use crate::pack::{Package, System};
 use crate::pieces::read_color;
@@ -226,6 +227,8 @@ pub enum Field {
     Look(LookNumber),
     /// A colour of the sky.
     Sky(SkyColor),
+    /// What the selected objects are called in the library.
+    Keep,
 }
 
 /// Everything a person can do.
@@ -251,6 +254,18 @@ pub enum Act {
     Add(Thing),
     /// The pointer on a picture in the library.
     Carry(Thing, PointerEvent),
+    /// Make a shape that isn't there yet.
+    MakeShape,
+    /// Do something while a shape is made.
+    Shape(MakeAct),
+    /// Change the shape of the selected object, which was made.
+    ChangeShape,
+    /// Change the shape of one of [`Document::kept`].
+    ChangeKept(usize),
+    /// Put what is selected into the library, as one thing.
+    Keep,
+    /// Take one of [`Document::kept`] out of the library.
+    Forget(usize),
     /// Show the parts of an object in the list, or hide them.
     Unfold(ObjectId),
     /// Select an object too, or not any more.
@@ -538,6 +553,8 @@ pub struct Editor {
     percent: u32,
     pub(crate) face: face::Face,
     pub(crate) game: Option<Game>,
+    /// The shape that is being made, which is all there is to do then.
+    pub(crate) maker: Option<Maker>,
     /// Play mode has just stopped, so its panels are to be back at once.
     pub(crate) returned: bool,
     /// Asks for a frame when there is progress to show.
@@ -602,6 +619,7 @@ impl Editor {
             percent: 0,
             face: face::Face::default(),
             game: None,
+            maker: None,
             returned: false,
             wake: Arc::new(NopWake),
             shown: SharedScene::default(),
@@ -675,7 +693,8 @@ impl Editor {
 
     /// Whether there are changes that aren't in the file.
     pub fn is_changed(&self) -> bool {
-        self.saved != *self.document()
+        let makes = self.maker.as_ref().is_some_and(Maker::is_changed);
+        makes || self.saved != *self.document()
     }
 
     pub(crate) fn title(&self) -> String {
@@ -830,6 +849,7 @@ impl Editor {
         match field {
             Field::PenColor => return write_color(self.pen),
             Field::PenWidth => return number(self.pen_width),
+            Field::Keep => return self.keep_name(),
             Field::Look(which) => return number(self.percent(which)),
             Field::SoundOf(moment) => {
                 return self.loudness_of(moment).map_or_else(String::new, number)
@@ -947,6 +967,13 @@ impl Editor {
         if self.game.is_some() {
             return self.play_act(act);
         }
+        if self.maker.is_some() {
+            return self.maker_act(act);
+        }
+        // Enter is only for a shape that is being made.
+        if let Act::Shape(_) = act {
+            return;
+        }
         if self.starting
             && !matches!(
                 act,
@@ -1034,6 +1061,12 @@ impl Editor {
             Act::Browse(section) => self.shelf.section = section,
             Act::Add(thing) => self.add(thing),
             Act::Carry(thing, event) => self.carry(thing, event),
+            Act::MakeShape => self.make_shape(),
+            Act::ChangeShape => self.change_shape(),
+            Act::ChangeKept(index) => self.change_kept(index),
+            Act::Keep => self.keep_selected(),
+            Act::Forget(index) => self.edit(Edit::Forget(index)),
+            Act::Shape(_) => {}
             Act::Unfold(id) => {
                 if !self.unfolded.remove(&id) {
                     self.unfolded.insert(id);
@@ -1238,7 +1271,8 @@ impl Editor {
     }
 
     pub(crate) fn show(&self) {
-        let game = self.game.as_ref().map(Game::scene);
+        let maker = || self.maker.as_ref().map(Maker::scene);
+        let game = self.game.as_ref().map(Game::scene).or_else(maker);
         let scene = game.unwrap_or_else(|| self.scene());
         // The scene is plain data, so a panic elsewhere can't leave it broken.
         *self.shown.lock().unwrap_or_else(|e| e.into_inner()) = scene;
@@ -1303,6 +1337,7 @@ impl Editor {
 
     pub(crate) fn select(&mut self, pick: Option<Pick>) {
         self.selected = pick;
+        self.shelf.keep_as = None;
         self.shows_keys = false;
         self.select_one();
         // Or Delete would take a key when the object was picked last.
@@ -1444,7 +1479,7 @@ impl Editor {
 
     /// Files that were dropped into the window.
     pub(crate) fn dropped(&mut self, path: &Path) {
-        if self.is_in_play_mode() {
+        if self.is_in_play_mode() || self.maker.is_some() {
             return;
         }
         let end = path.extension().unwrap_or_default().to_string_lossy();
@@ -1635,7 +1670,7 @@ impl Editor {
 
     pub(crate) fn add_plane(&mut self) {
         let shape = Shape::Plane;
-        let mut object = Object::new(shape, shape_name(shape), self.next_color());
+        let mut object = Object::new(shape.clone(), shape_name(&shape), self.next_color());
         let middle = object.position.at(0.0);
         object.name = self.free_name(&object.name, &HashSet::new());
         let object = object.at({
@@ -1813,7 +1848,7 @@ impl Editor {
         let package = self
             .played()
             .ok_or_else(|| NOBODY.to_owned())
-            .and_then(|player| Package::new(path, self.document().clone(), player));
+            .and_then(|player| Package::new(path, self.document().to_play(), player));
         match package {
             Ok(package) => {
                 self.status = "Making the game…".into();
@@ -1985,6 +2020,11 @@ impl Editor {
     }
 
     fn submit(&mut self, field: Field, text: String) {
+        if field == Field::Keep {
+            self.draft = None;
+            self.shelf.keep_as = Some(text);
+            return;
+        }
         let edit = self.read(field, &text);
         // The field already shows this, so there is nothing to change. Editing
         // would round a value whose later digits aren't shown.
@@ -2574,13 +2614,14 @@ impl Editor {
     }
 }
 
-pub(crate) fn shape_name(shape: Shape) -> &'static str {
+pub(crate) fn shape_name(shape: &Shape) -> &'static str {
     match shape {
         Shape::Cube => "Cube",
         Shape::Sphere => "Sphere",
         Shape::Cylinder => "Cylinder",
         Shape::Plane => "Plane",
         Shape::Bone => "Bone",
+        Shape::Made(_) => "Shape",
     }
 }
 

@@ -300,6 +300,34 @@ a few weapons, walls, a floor and some barrels or crates, music, and sounds for 
 Adventurers, Skeletons, Character Animations and Dungeon packs are free (CC0) and fit each other.
 Keep the licence of each pack with its files.
 
+## Shapes of your own
+
+Beside `Shape::Cube` and the others, a shape can be made of a flat outline, which is pulled thick
+or spun round. **Make a shape** in the editor draws one. In code it looks like this:
+
+```rust
+use std::sync::Arc;
+
+use rndr_game::prelude::*;
+use rndr_game::{Corner, Form, Make, Sketch};
+
+let mut level = Level::new();
+let sketch = Sketch {
+    outline: [[0.0, 0.0], [2.0, 0.0], [1.0, 1.5]].map(Corner::sharp).into(),
+    holes: Vec::new(),
+    make: Make::Standing,
+    thick: 0.5,
+    soft: 0.2,
+};
+let form = Form::new(sketch).expect("no lines cross");
+let shape = Shape::Made(Arc::new(form));
+let roof = Object::new(shape, "Roof", Color::rgb(0.8, 0.3, 0.2));
+level.add(roof, [0.0, 0.0, 6.0]);
+```
+
+`Make::Lying` lays it down, and `Make::Spun` spins what is to the right of 0. People bump into it
+and stand on it as it is, and go through a hole that is large enough.
+
 ## Several levels
 
 ```rust,no_run

@@ -546,7 +546,7 @@ impl Enemy {
         let tall = self.figure.tall;
         let near = |rate: f32| 1.0 - (-rate * STEP).exp();
         // Along with what it stands on.
-        if let Some(Some(was)) = self.ground {
+        if let Some(Some(was)) = &self.ground {
             if let Some(now) = solids.iter().find(|s| s.id == was.id) {
                 let (to, turn) = was.carries(now, self.figure.feet);
                 // When the timeline starts over, things are somewhere else at once.
@@ -607,7 +607,7 @@ impl Enemy {
             let most = tall * 3.0 * STEP;
             feet.y += (floor - feet.y).clamp(-most, most);
             self.speed.y = 0.0;
-            self.ground = Some(on.copied());
+            self.ground = Some(on.cloned());
         } else {
             feet.y = falls.max(0.0);
             self.ground = None;

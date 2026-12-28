@@ -1,4 +1,4 @@
-use super::super::tests::{character, go, play, stage, AHEAD, LEAP, STILL};
+use super::super::tests::{character, go, made, play, stage, AHEAD, LEAP, STILL};
 use super::*;
 use crate::Project;
 
@@ -85,19 +85,27 @@ fn every_shape_lands_on_the_floor_and_stays() {
     ];
     let mut project = stage(&[]);
     let mut ids = Vec::new();
-    for (i, shape) in Shape::ALL.into_iter().enumerate() {
+    let all = Shape::ALL.into_iter().chain(made());
+    for (i, shape) in all.enumerate() {
         for (j, size) in sizes.into_iter().enumerate() {
             let at = Vec3::new(4.0 + i as f32 * 3.0, 2.0, j as f32 * 3.0);
             let place = [at, size, Vec3::new(20.0, 30.0, 40.0)];
-            ids.push(put(&mut project, shape, Role::Loose, place));
+            ids.push(put(&mut project, shape.clone(), Role::Loose, place));
         }
     }
     let mut play = play(&project);
     go(&mut play, 12.0, STILL);
     for solid in play.bodies.as_ref().unwrap().solids() {
         let low = solid.nearest(solid.at.with_y(-50.0));
-        assert!(low.y.abs() < 0.03, "{solid:?}: {low}");
-        assert!(rests(&play, solid.id), "{solid:?}");
+        assert!(low.y.abs() < 0.03, "{low} {solid:?}");
+        let body = &play.bodies.as_ref().unwrap();
+        let body = &body.world.bodies[body.body(solid.id).unwrap()];
+        assert!(
+            rests(&play, solid.id),
+            "{} {} {solid:?}",
+            body.linvel(),
+            body.angvel()
+        );
         let start = project.document().placed(solid.id, 0.0).unwrap().joint;
         assert!(solid.at.distance(start) < 4.0, "{solid:?}");
     }

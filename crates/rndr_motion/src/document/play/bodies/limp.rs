@@ -328,7 +328,7 @@ impl Bodies {
             } else {
                 let solid = Solid::new(object.id, &cube);
                 let to = from.to(solid.place());
-                let shape = collider(&solid, least * 0.5).position(spot(to.at, to.turn));
+                let shape = collider(&solid, least * 0.5, true).position(spot(to.at, to.turn));
                 add(self, at, shape);
             }
         }

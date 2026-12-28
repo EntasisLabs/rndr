@@ -47,11 +47,12 @@ impl Shift {
 
 /// Objects to put into a document again, with all that is attached to them. See
 /// [`Document::copy`] and [`Edit::Paste`].
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Copied {
     /// Only these objects, attached to nothing else.
     document: Document,
     /// What was attached to something that isn't copied, as it was.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     on: Vec<Object>,
     /// How high what they were above is.
     ground: f32,
@@ -74,6 +75,70 @@ impl Copied {
         let bounds = self.document.bounds(&all, self.frame as f32);
         let [low, high] = bounds.unwrap_or_default();
         [low.with_y(low.y.min(self.ground)), high]
+    }
+
+    /// The objects, with nothing else.
+    pub fn document(&self) -> &Document {
+        &self.document
+    }
+
+    /// Attach what is attached to nothing to the largest, if they are all the same in a
+    /// game.
+    pub(super) fn join(&mut self) {
+        let document = &mut self.document;
+        let tops = document.objects.iter().filter(|o| o.parent.is_none());
+        let tops: Vec<ObjectId> = tops.map(|o| o.id).collect();
+        let largest = tops.iter().max_by(|a, b| {
+            let size = |id: &ObjectId| {
+                let bounds = document.bounds(&[*id], self.frame as f32);
+                bounds.map_or(0.0, |[low, high]| (high - low).length())
+            };
+            size(a).total_cmp(&size(b))
+        });
+        let Some(largest) = largest.copied() else {
+            return;
+        };
+        let role = document.role(largest);
+        let is_same = |id: &ObjectId| {
+            document.role(*id) == role
+                && document.object(*id).is_some_and(|o| o.shape != Shape::Bone)
+        };
+        if !tops.iter().all(is_same) {
+            return;
+        }
+        for id in tops.into_iter().filter(|id| *id != largest) {
+            // One that can't be is there by itself.
+            let _ = document.attach(id, Some(largest), self.frame);
+        }
+    }
+
+    /// Call it `name`, if it is one thing.
+    pub(super) fn call(&mut self, name: &str) {
+        let mut tops = self
+            .document
+            .objects
+            .iter_mut()
+            .filter(|o| o.parent.is_none());
+        if let (Some(only), None) = (tops.next(), tops.next()) {
+            only.name = name.to_owned();
+        }
+    }
+
+    pub(super) fn checked(self) -> Result<Self, String> {
+        let document = self.document.checked()?;
+        let is_whole = self.frame <= LONGEST && self.ground.is_finite() && self.on.is_empty();
+        if !is_whole || document.objects.is_empty() || !document.kept.is_empty() {
+            return Err("something that was put away in it can't be used".into());
+        }
+        Ok(Self { document, ..self })
+    }
+
+    pub(super) fn reshape(&mut self, from: &Arc<Form>, to: &Arc<Form>) -> Result<(), EditError> {
+        self.document.reshape(from, to)
+    }
+
+    pub(super) fn forms(&mut self) -> impl Iterator<Item = &mut Arc<Form>> {
+        self.document.objects.iter_mut().filter_map(kept::made)
     }
 }
 
@@ -415,7 +480,10 @@ impl Document {
         }
         document.objects.retain(|o| own.contains(&o.id));
         document.characters.retain(|c| own.contains(&c.bones[0]));
-        (document.camera, document.sound) = (None, None);
+        (document.camera, document.sound, document.sky) = (None, None, None);
+        document.sounds.clear();
+        document.called.clear();
+        document.kept.clear();
         Some(Copied {
             document,
             on,
@@ -476,15 +544,13 @@ impl Document {
         Ok(())
     }
 
-    /// A name for a copy: the same with the next number that is free.
+    /// A name for a copy: the same, with the next number that is free if it is taken.
     fn name_after(&self, name: &str) -> String {
-        let kind = name.trim_end_matches(|c: char| c.is_ascii_digit());
-        let kind = kind.trim_end();
-        let kind = if kind.is_empty() { name } else { kind };
-        let kind: String = kind.chars().take(90).collect();
-        let is_free = |name: &String| self.objects.iter().all(|o| o.name != *name);
-        let mut names = (2..).map(|number: u32| format!("{kind} {number}"));
-        names.find(is_free).unwrap_or(kind)
+        let is_free = |name: &str| self.objects.iter().all(|o| o.name != name);
+        if is_free(name) {
+            return name.to_owned();
+        }
+        kept::numbered(name, is_free)
     }
 }
 

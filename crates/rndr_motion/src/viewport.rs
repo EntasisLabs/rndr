@@ -10,6 +10,7 @@ use rndr_render::{wgpu, EffectContext, GpuEffect, ScenePainter};
 
 use crate::bloom::Bloom;
 use crate::document::Look;
+use crate::form::{Form, VERTEX_FLOATS};
 use crate::scene::{Cube, Face, Floor, Scene3d, Shape};
 use crate::shadow::ShadowView;
 use crate::skin::Skins;
@@ -62,11 +63,13 @@ enum Part {
     /// Round a cylinder.
     Side,
     Ball,
+    /// A face of a shape that someone made, which has vertices of its own.
+    Made,
 }
 
 impl Part {
-    fn of(shape: Shape) -> &'static [(Face, Self)] {
-        match shape {
+    fn of(shape: &Shape) -> Vec<(Face, Self)> {
+        let own: &[_] = match shape {
             Shape::Cube => &[
                 (Face::Front, Self::Square),
                 (Face::Back, Self::Square),
@@ -82,8 +85,16 @@ impl Part {
                 (Face::Bottom, Self::Bottom),
             ],
             Shape::Plane => &[(Face::Top, Self::Sheet)],
+            Shape::Made(form) => {
+                return form
+                    .faces()
+                    .iter()
+                    .map(|face| (*face, Self::Made))
+                    .collect();
+            }
             Shape::Bone => &[],
-        }
+        };
+        own.to_vec()
     }
 
     fn vertices(self) -> u32 {
@@ -92,6 +103,8 @@ impl Part {
             Self::Top | Self::Bottom => 128 * 3,
             Self::Side => 128 * 6,
             Self::Ball => 128 * 64 * 6,
+            // The shape has them.
+            Self::Made => 0,
         }
     }
 
@@ -134,6 +147,55 @@ pub(crate) fn is_gone(look: Look) -> bool {
     look.opacity < 0.004
 }
 
+/// The shapes that someone made.
+struct Made {
+    faces: wgpu::RenderPipeline,
+    clear_faces: wgpu::RenderPipeline,
+    shadow: wgpu::RenderPipeline,
+    thin_shadow: wgpu::RenderPipeline,
+    /// The vertices of each form in the scene.
+    loaded: Vec<(Arc<Form>, wgpu::Buffer)>,
+}
+
+impl Made {
+    fn load(&mut self, cx: &EffectContext<'_>, scene: &Scene3d) {
+        let forms = scene.cubes.iter().filter_map(|cube| match &cube.shape {
+            Shape::Made(form) => Some(form),
+            _ => None,
+        });
+        let used = |form: &Arc<Form>| forms.clone().any(|f| Arc::ptr_eq(f, form));
+        self.loaded.retain(|(form, _)| used(form));
+        for form in forms {
+            if self.find(form).is_none() {
+                let vertices = bytes(&form.mesh().floats());
+                let buffer = cx.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("motion-made"),
+                    size: vertices.len() as u64,
+                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                cx.queue.write_buffer(&buffer, 0, &vertices);
+                self.loaded.push((Arc::clone(form), buffer));
+            }
+        }
+    }
+
+    fn find(&self, form: &Arc<Form>) -> Option<usize> {
+        self.loaded
+            .iter()
+            .position(|(own, _)| Arc::ptr_eq(own, form))
+    }
+}
+
+/// A part as it is drawn.
+struct Drawn {
+    vertices: std::ops::Range<u32>,
+    /// Which of [`Made::loaded`] has its vertices. The shader makes those of others.
+    form: Option<usize>,
+    canvas: wgpu::BindGroup,
+    is_clear: bool,
+}
+
 struct Painted {
     painter: ScenePainter,
     /// What the texture shows. Held so its address can't be reused.
@@ -169,6 +231,7 @@ struct Gpu {
     shadow_frame: wgpu::BindGroup,
     shadow_map: ShadowMap,
     skins: Skins,
+    made: Made,
     /// Stands in on a face with no canvas.
     blank: wgpu::TextureView,
     picture: Option<Picture>,
@@ -272,6 +335,7 @@ impl GpuEffect for Viewport {
         }
         gpu.write_uniforms(cx, &scene, size, shadow);
         gpu.skins.load(cx, &gpu.layouts, &scene);
+        gpu.made.load(cx, &scene);
         gpu.draw_scene(cx, &scene, &self.canvases, shadow.is_some());
         gpu.place(cx, scene.is_bright());
     }
@@ -306,6 +370,13 @@ impl Gpu {
                 3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4
             ],
         };
+        let corners = wgpu::VertexBufferLayout {
+            array_stride: (VERTEX_FLOATS * 4) as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &wgpu::vertex_attr_array![
+                7 => Float32x3, 8 => Float32x3, 9 => Float32x3
+            ],
+        };
         let specks = wgpu::VertexBufferLayout {
             array_stride: (sky::SPARK_FLOATS * 4) as u64,
             step_mode: wgpu::VertexStepMode::Instance,
@@ -314,13 +385,16 @@ impl Gpu {
             ],
         };
         let layouts = Layouts::new(device);
-        let shadow = |vertex, fragment| {
+        let instances = [Some(instances)];
+        let made = [instances[0].clone(), Some(corners)];
+        let shadow = |vertex, fragment, buffers: &[_]| {
             let layouts = [&layouts.frame];
-            let buffers = [Some(instances.clone())];
-            shadow_pipeline(device, &shader, (vertex, fragment), &layouts, &buffers)
+            shadow_pipeline(device, &shader, (vertex, fragment), &layouts, buffers)
         };
-        let thin_shadow = shadow("thin_vs", Some("thin_fs"));
-        let shadow = shadow("shadow_vs", None);
+        let made_shadow = shadow("made_shadow_vs", None, &made);
+        let made_thin_shadow = shadow("made_thin_vs", Some("thin_fs"), &made);
+        let thin_shadow = shadow("thin_vs", Some("thin_fs"), &instances);
+        let shadow = shadow("shadow_vs", None, &instances);
         let shadow_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("motion-shadow"),
             mag_filter: wgpu::FilterMode::Linear,
@@ -334,10 +408,17 @@ impl Gpu {
         };
         let shaded = [&layouts.shaded];
         let on_faces = [&layouts.shaded, &layouts.picture];
-        let instances = [Some(instances)];
         let face = ["face_vs", "face_fs"];
         let faces = draw(face, &on_faces, &instances, Depth::Solid);
         let clear_faces = draw(face, &on_faces, &instances, Depth::Clear);
+        let made_face = ["made_vs", "face_fs"];
+        let made = Made {
+            faces: draw(made_face, &on_faces, &made, Depth::Solid),
+            clear_faces: draw(made_face, &on_faces, &made, Depth::Clear),
+            shadow: made_shadow,
+            thin_shadow: made_thin_shadow,
+            loaded: Vec::new(),
+        };
         let grid = draw(["grid_vs", "grid_fs"], &shaded, &[], Depth::Veil);
         let ground = draw(["grid_vs", "ground_fs"], &shaded, &[], Depth::Beneath);
         let sky = draw(["sky_vs", "sky_fs"], &shaded, &[], Depth::Clear);
@@ -398,6 +479,7 @@ impl Gpu {
             thin_shadow,
             shadow_map,
             skins,
+            made,
             faces,
             clear_faces,
             grid,
@@ -520,11 +602,12 @@ impl Gpu {
                 continue;
             }
             let is_clear = is_clear(cube.look);
+            let own = Part::of(&cube.shape);
             if is_clear {
-                let all = parts.len()..parts.len() + Part::of(cube.shape).len();
+                let all = parts.len()..parts.len() + own.len();
                 clear.push((cube.position.distance(eye), Clear::Parts(all)));
             }
-            for &(face, part) in Part::of(cube.shape) {
+            for (face, part) in own {
                 instances.extend(part.instance(face, cube));
                 let view = canvases
                     .get(&(index, face))
@@ -545,7 +628,18 @@ impl Gpu {
                         },
                     ],
                 });
-                parts.push((part.vertices(), bind, is_clear));
+                let made = match &cube.shape {
+                    Shape::Made(form) => form.mesh().vertices_of(face).zip(self.made.find(form)),
+                    _ => None,
+                };
+                parts.push(Drawn {
+                    vertices: made
+                        .as_ref()
+                        .map_or(0..part.vertices(), |(own, _)| own.clone()),
+                    form: made.map(|(_, form)| form),
+                    canvas: bind,
+                    is_clear,
+                });
             }
         }
         let instances = bytes(&instances);
@@ -574,14 +668,12 @@ impl Gpu {
             });
             pass.set_bind_group(0, &self.shadow_frame, &[]);
             pass.set_vertex_buffer(0, buffer.slice(..));
-            for (pipeline, thin) in [(&self.shadow, false), (&self.thin_shadow, true)] {
-                let mut such = (0u32..).zip(&parts).filter(|(_, p)| p.2 == thin).peekable();
-                if such.peek().is_some() {
-                    pass.set_pipeline(pipeline);
-                }
-                for (at, (vertices, ..)) in such {
-                    pass.draw(0..*vertices, at..at + 1);
-                }
+            for (pipelines, thin) in [
+                ([&self.shadow, &self.made.shadow], false),
+                ([&self.thin_shadow, &self.made.thin_shadow], true),
+            ] {
+                let such = (0..parts.len()).filter(|at| parts[*at].is_clear == thin);
+                self.draw_parts(&mut pass, pipelines, &parts, such, false);
             }
             self.skins.draw_shadows(&mut pass, &self.shadow_frame);
         }
@@ -628,13 +720,10 @@ impl Gpu {
         // Every pipeline here that reads the frame reads it from the same place.
         pass.set_bind_group(0, &self.shadow_map.frame, &[]);
         if !parts.is_empty() {
-            pass.set_pipeline(&self.faces);
             pass.set_vertex_buffer(0, buffer.slice(..));
-            let solid = (0u32..).zip(&parts).filter(|(_, part)| !part.2);
-            for (at, (vertices, bind, _)) in solid {
-                pass.set_bind_group(1, bind, &[]);
-                pass.draw(0..*vertices, at..at + 1);
-            }
+            let solid = (0..parts.len()).filter(|at| !parts[*at].is_clear);
+            let pipelines = [&self.faces, &self.made.faces];
+            self.draw_parts(&mut pass, pipelines, &parts, solid, true);
         }
         self.skins.draw(&mut pass);
         if let Some(sky) = &scene.sky {
@@ -662,13 +751,9 @@ impl Gpu {
             match thing {
                 Clear::Skin(at) => self.skins.draw_clear(&mut pass, at),
                 Clear::Parts(all) => {
-                    pass.set_pipeline(&self.clear_faces);
                     pass.set_vertex_buffer(0, buffer.slice(..));
-                    for at in all {
-                        let (vertices, bind, _) = &parts[at];
-                        pass.set_bind_group(1, bind, &[]);
-                        pass.draw(0..*vertices, at as u32..at as u32 + 1);
-                    }
+                    let pipelines = [&self.clear_faces, &self.made.clear_faces];
+                    self.draw_parts(&mut pass, pipelines, &parts, all, true);
                 }
             }
         }
@@ -676,6 +761,34 @@ impl Gpu {
             pass.set_pipeline(&self.sparks);
             pass.set_vertex_buffer(0, sparks.slice(..));
             pass.draw(0..6, 0..count);
+        }
+    }
+
+    /// Draw `those` of `parts`, whose instances are bound. The first pipeline is for
+    /// what the shader makes the vertices of, and the second for forms.
+    fn draw_parts(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        pipelines: [&wgpu::RenderPipeline; 2],
+        parts: &[Drawn],
+        those: impl Iterator<Item = usize>,
+        painted: bool,
+    ) {
+        let mut last = None;
+        for at in those {
+            let part = &parts[at];
+            let made = part.form.is_some();
+            if last != Some(made) {
+                pass.set_pipeline(pipelines[usize::from(made)]);
+                last = Some(made);
+            }
+            if let Some(form) = part.form {
+                pass.set_vertex_buffer(1, self.made.loaded[form].1.slice(..));
+            }
+            if painted {
+                pass.set_bind_group(1, &part.canvas, &[]);
+            }
+            pass.draw(part.vertices.clone(), at as u32..at as u32 + 1);
         }
     }
 

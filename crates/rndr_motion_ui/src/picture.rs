@@ -110,7 +110,8 @@ impl Picture {
 fn faces(cube: &Cube) -> Vec<(Vec<Vec3>, Vec3)> {
     let model = cube.model();
     let around = |step: usize| (step as f32 / ROUND as f32 * std::f32::consts::TAU).sin_cos();
-    let shapes: Vec<Vec<Vec3>> = match cube.shape {
+    let shapes: Vec<Vec<Vec3>> = match &cube.shape {
+        Shape::Made(form) => form.rough().iter().map(|side| side.to_vec()).collect(),
         Shape::Plane => {
             let corners = [[-0.5, 0.5], [0.5, 0.5], [0.5, -0.5], [-0.5, -0.5]];
             vec![corners.map(|[x, z]| Vec3::new(x, 0.0, z)).into()]
@@ -197,14 +198,15 @@ mod tests {
             (Shape::Sphere, 60, 120),
         ] {
             let mut project = Project::default();
+            let name = format!("{shape:?}");
             project.add(Object::new(shape, "It", Color::WHITE)).unwrap();
             let picture = Picture::of(project.document());
             let sides = picture.sides.len();
-            assert!((least..=most).contains(&sides), "{shape:?} has {sides}");
+            assert!((least..=most).contains(&sides), "{name} has {sides}");
             let all = || picture.sides.iter().flat_map(|(corners, _)| corners.iter());
             assert!(all().all(|at| at.iter().all(|v| v.abs() < 1.001)));
             let widest = all().fold(0.0_f32, |w, at| w.max(at[0].abs()).max(at[1].abs()));
-            assert!((widest - 1.0).abs() < 1e-3, "{shape:?} is {widest}");
+            assert!((widest - 1.0).abs() < 1e-3, "{name} is {widest}");
         }
         assert!(Picture::of(&Document::default()).sides.is_empty());
     }

@@ -1,4 +1,5 @@
 use super::*;
+use crate::form::{Corner, Make, Sketch};
 use crate::person;
 use crate::Project;
 
@@ -49,6 +50,38 @@ pub(super) fn head(play: &mut Play, to: Vec3, seconds: f32, run: bool) {
         let controls = Controls { go, run, ..STILL };
         play.step(Duration::from_secs_f32(1.0 / 60.0), controls);
     }
+}
+
+/// A thick L with a hole through it, and half a cup spun round.
+pub(super) fn made() -> [Shape; 2] {
+    let corners = |all: &[[f32; 2]]| all.iter().map(|at| Corner::sharp(*at)).collect();
+    let bent = [
+        [0.0, 0.0],
+        [2.0, 0.0],
+        [2.0, 1.0],
+        [1.0, 1.0],
+        [1.0, 2.0],
+        [0.0, 2.0],
+    ];
+    let cup = [
+        [0.0, 0.0],
+        [0.6, 0.0],
+        [1.0, 1.5],
+        [0.8, 1.5],
+        [0.4, 0.2],
+        [0.0, 0.2],
+    ];
+    let of = |outline: &[[f32; 2]], make| Sketch {
+        outline: corners(outline),
+        holes: Vec::new(),
+        make,
+        thick: 0.8,
+        soft: 0.3,
+    };
+    let mut holed = of(&bent, Make::Standing);
+    let hole = [[0.3, 0.3], [0.7, 0.3], [0.7, 0.7], [0.3, 0.7]];
+    holed.holes = vec![hole.map(Corner::round).into()];
+    [holed, of(&cup, Make::Spun)].map(|sketch| Shape::Made(Arc::new(Form::new(sketch).unwrap())))
 }
 
 pub(super) fn character(clip: &str) -> Project {
@@ -124,12 +157,15 @@ fn nothing_gets_through_a_wall_however_thin_or_fast() {
 
 #[test]
 fn every_shape_is_solid_from_every_side() {
-    let mut worst = f32::INFINITY;
-    for shape in Shape::ALL {
+    let mut worst = (f32::INFINITY, String::new());
+    // What falls into a cup can be too wide for it, as between two walls.
+    let [holed, _] = made();
+    for shape in Shape::ALL.into_iter().chain([holed]) {
         for turn in 0..12 {
             let mut project = stage(&[]);
             let turn = turn as f32;
-            let mut thing = Object::new(shape, "Thing", Color::WHITE).at(Vec3::new(0.0, 0.6, 4.0));
+            let mut thing =
+                Object::new(shape.clone(), "Thing", Color::WHITE).at(Vec3::new(0.0, 0.6, 4.0));
             thing.rotation = Track::new(Vec3::new(turn * 31.0, turn * 47.0, turn * 13.0));
             thing.scale = Track::new(Vec3::new(1.5, 1.0, 2.5));
             project.add(thing).unwrap();
@@ -144,13 +180,16 @@ fn every_shape_is_solid_from_every_side() {
                 let at = [i % 10, i / 10 % 10, i / 100].map(|n| n as f32 / 9.0 - 0.5);
                 let at = model.transform_point3(Vec3::from(at));
                 let on = solid.nearest(at);
-                assert!(solid.nearest(on).distance(on) < 1e-3);
+                let again = solid.nearest(on);
+                assert!(again.distance(on) < 1e-3, "{on} {again} {solid:?}");
                 let rod = play.feet() + Vec3::Y * 0.5;
-                worst = worst.min(rod.distance(on));
+                if rod.distance(on) < worst.0 {
+                    worst = (rod.distance(on), format!("{turn} {rod} {on} {shape:?}"));
+                }
             }
         }
     }
-    assert!(worst > 0.5 - 0.02, "{worst}");
+    assert!(worst.0 > 0.5 - 0.02, "{worst:?}");
 }
 
 #[test]
@@ -412,4 +451,59 @@ fn only_what_is_solid_is_in_the_way() {
         project.undo();
         assert_eq!(project.document().role(id), Role::Solid);
     }
+}
+
+/// A gate with a way through, a stair in one piece, and a bowl, each made.
+#[test]
+fn a_made_shape_is_walked_through_and_stood_on() {
+    let corners = |all: &[[f32; 2]]| all.iter().map(|at| Corner::sharp(*at)).collect();
+    let made = |outline: &[[f32; 2]], thick| {
+        let sketch = Sketch {
+            outline: corners(outline),
+            holes: Vec::new(),
+            make: Make::Standing,
+            thick,
+            soft: 0.2,
+        };
+        Shape::Made(Arc::new(Form::new(sketch).unwrap()))
+    };
+    let gate = [
+        [-3.0, 0.0],
+        [-1.0, 0.0],
+        [-1.0, 2.5],
+        [1.0, 2.5],
+        [1.0, 0.0],
+        [3.0, 0.0],
+        [3.0, 3.5],
+        [-3.0, 3.5],
+    ];
+    let mut project = stage(&[]);
+    let gate = Object::new(made(&gate, 0.6), "Gate", Color::WHITE);
+    let gate = gate.at(Vec3::new(0.0, 1.75, 4.0));
+    project.add(gate).unwrap();
+    let mut through = play(&project);
+    head(&mut through, Vec3::Z * 8.0, 4.0, true);
+    assert!(through.feet().z > 7.0, "{}", through.feet());
+    // And not through its side.
+    let mut beside = play(&project);
+    head(&mut beside, Vec3::X * 2.0, 2.0, true);
+    head(&mut beside, Vec3::new(2.0, 0.0, 8.0), 2.0, true);
+    assert!(beside.feet().z < 4.0 - 0.3 - 0.4, "{}", beside.feet());
+
+    // Steps that go up to the right, turned to go up ahead.
+    let mut stairs = vec![[0.0, 0.0], [6.0, 0.0]];
+    for step in (0..6).rev() {
+        let (x, y) = (step as f32, (step + 1) as f32 * 0.15);
+        stairs.extend([[x + 1.0, y], [x, y]]);
+    }
+    stairs.dedup();
+    let mut project = stage(&[]);
+    let mut stairs = Object::new(made(&stairs, 3.0), "Stairs", Color::WHITE);
+    stairs = stairs.at(Vec3::new(0.0, 0.45, 5.0));
+    stairs.rotation = Track::new(Vec3::Y * -90.0);
+    project.add(stairs).unwrap();
+    let mut up = play(&project);
+    head(&mut up, Vec3::Z * 7.5, 12.0, false);
+    let feet = up.feet();
+    assert!((feet.y - 0.9).abs() < 0.03, "{feet}");
 }

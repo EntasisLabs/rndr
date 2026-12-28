@@ -267,7 +267,11 @@ impl Play {
             play.get_out(at);
         }
         let (mut solids, _) = play.shapes();
-        solids.extend(play.bodies.iter().flat_map(|bodies| bodies.solids()));
+        solids.extend(
+            play.bodies
+                .iter()
+                .flat_map(|bodies| bodies.solids().iter().cloned()),
+        );
         play.enemies.get_out(&solids);
         play.camera.target.y += play.heroes[0].feet.y - from;
         for hero in &mut play.heroes {
@@ -585,7 +589,11 @@ impl Play {
     fn get_out(&mut self, at: usize) {
         let (mut solids, others) = self.shapes();
         self.fence(at, &mut solids, &others);
-        solids.extend(self.bodies.iter().flat_map(|bodies| bodies.solids()));
+        solids.extend(
+            self.bodies
+                .iter()
+                .flat_map(|bodies| bodies.solids().iter().cloned()),
+        );
         for _ in 0..1000 {
             let from = self.heroes[at].feet;
             if self.push(at, &solids) {
@@ -609,7 +617,7 @@ impl Play {
             let (mut solids, others) = self.shapes();
             if let Some(bodies) = &mut self.bodies {
                 bodies.steer(&solids, over);
-                solids.extend(bodies.solids());
+                solids.extend_from_slice(bodies.solids());
             }
             let here = self.here();
             let walks: Vec<usize> = here.iter().copied().filter(|at| !self.limp(*at)).collect();
@@ -622,7 +630,7 @@ impl Play {
                 let all = if fenced.is_empty() {
                     &solids
                 } else {
-                    fenced.extend(&solids);
+                    fenced.extend_from_slice(&solids);
                     &fenced
                 };
                 self.ride(at, all);
@@ -638,7 +646,7 @@ impl Play {
                 let Some(bodies) = &mut self.bodies else {
                     break;
                 };
-                if let Some(Some(on)) = hero.ground {
+                if let Some(Some(on)) = &hero.ground {
                     hero.stood += STEP;
                     let stands = hero.stood > SETTLES && hero.speed == Vec3::ZERO;
                     bodies.carry(on.id, hero.feet, stands);
@@ -700,7 +708,7 @@ impl Play {
 
     /// Go along with what it stands on.
     fn ride(&mut self, at: usize, solids: &[Solid]) {
-        let Some(Some(was)) = self.heroes[at].ground else {
+        let Some(Some(was)) = &self.heroes[at].ground else {
             return;
         };
         let Some(now) = solids.iter().find(|s| s.id == was.id) else {
@@ -712,7 +720,7 @@ impl Play {
             self.heroes[at].feet = to;
             self.heroes[at].facing += turn;
         }
-        self.heroes[at].ground = Some(Some(*now));
+        self.heroes[at].ground = Some(Some(now.clone()));
     }
 
     /// How fast a hero walks and runs.
@@ -833,7 +841,7 @@ impl Play {
                     if let Some(bodies) = bodies {
                         bodies.land(solid.id, hero.feet, -hero.speed.y);
                     }
-                    hero.land(Some(*solid));
+                    hero.land(Some(solid.clone()));
                 } else if way.y < -LEVEL && is_loose {
                     // That moves, and the player doesn't have to.
                     clear = was_clear;

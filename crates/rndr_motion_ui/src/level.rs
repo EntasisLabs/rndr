@@ -492,7 +492,7 @@ impl Editor {
     }
 
     /// The place on the ground, or on something, that the view looks at.
-    fn middle_of_view(&self) -> Vec3 {
+    pub(crate) fn middle_of_view(&self) -> Vec3 {
         let camera = self.seen();
         let view = View {
             camera,
@@ -508,7 +508,7 @@ impl Editor {
     }
 
     /// Where something new `size` large goes, near the middle of the view.
-    fn place_for(&self, size: Vec3) -> Vec3 {
+    pub(crate) fn place_for(&self, size: Vec3) -> Vec3 {
         let view = self.middle_of_view();
         let grid = self.grid();
         let near = (view / grid).round().with_y(0.0) * grid + Vec3::Y * view.y;
@@ -516,7 +516,7 @@ impl Editor {
     }
 
     /// Have the view look at `at`, when that is out of sight.
-    fn show_place(&mut self, at: Vec3) {
+    pub(crate) fn show_place(&mut self, at: Vec3) {
         let view = View {
             camera: self.seen(),
             size: [1.0, 1.0],

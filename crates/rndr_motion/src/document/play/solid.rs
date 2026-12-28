@@ -1,9 +1,10 @@
 //! What a player can't walk through.
 
 use super::*;
+use crate::form::Hull;
 
 /// A shape in the scene, to bump into.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Solid {
     pub id: ObjectId,
     pub shape: Shape,
@@ -19,7 +20,7 @@ impl Solid {
         let thick = if cube.shape == Shape::Plane { 0.0 } else { 0.5 };
         Self {
             id,
-            shape: cube.shape,
+            shape: cube.shape.clone(),
             at: cube.position,
             turn: cube.rotation,
             half: cube.scale * Vec3::new(0.5, thick, 0.5),
@@ -61,7 +62,7 @@ impl Solid {
         }
         let flat = self.shape == Shape::Plane;
         let cube = Cube {
-            shape: self.shape,
+            shape: self.shape.clone(),
             position: self.at,
             rotation: self.turn,
             scale: self.half * 2.0 + if flat { Vec3::Y } else { Vec3::ZERO },
@@ -99,12 +100,32 @@ impl Solid {
         if off.length_squared() > reach * reach {
             return None;
         }
+        let Shape::Made(form) = &self.shape else {
+            return self.way_out([low, high], feet, wide, |at| Some(self.nearest(at)));
+        };
+        // Out of the piece that is nearest.
+        let ways = form.hulls().iter().filter_map(|hull| {
+            self.way_out([low, high], feet, wide, |at| {
+                self.nearest_on(hull, at, f32::MAX)
+            })
+        });
+        ways.min_by(|a, b| a.length_squared().total_cmp(&b.length_squared()))
+    }
+
+    /// The same for a part of it, by the place in that which is nearest to another.
+    fn way_out(
+        &self,
+        [low, high]: [f32; 2],
+        feet: Vec3,
+        wide: f32,
+        nearest: impl Fn(Vec3) -> Option<Vec3>,
+    ) -> Option<Vec3> {
         // Going back and forth between two shapes without dents gets to where they
         // are nearest.
         let mut rod = feet.with_y(self.at.y.clamp(low, high));
         let mut away = Vec3::ZERO;
         for _ in 0..24 {
-            let near = self.nearest(rod);
+            let near = nearest(rod)?;
             away = rod - near;
             let next = near.y.clamp(low, high);
             if (next - rod.y).abs() < 1e-5 {
@@ -115,17 +136,37 @@ impl Solid {
         (away.length_squared() < wide * wide * 0.99999).then_some(away)
     }
 
+    /// The place in a piece of it that is nearest to `at`, if that isn't further away
+    /// than `than`.
+    fn nearest_on(&self, hull: &Hull, at: Vec3, than: f32) -> Option<Vec3> {
+        let own = self.turn.inverse() * (at - self.at);
+        let near = hull.nearest(own, self.half * 2.0, than)?;
+        Some(self.at + self.turn * near)
+    }
+
     /// The place in it that is nearest to `at`.
     pub fn nearest(&self, at: Vec3) -> Vec3 {
+        if let Shape::Made(form) = &self.shape {
+            let mut best = (f32::MAX, self.at);
+            for hull in form.hulls() {
+                if let Some(near) = self.nearest_on(hull, at, best.0) {
+                    let far = near.distance(at);
+                    if far < best.0 {
+                        best = (far, near);
+                    }
+                }
+            }
+            return best.1;
+        }
         let own = self.turn.inverse() * (at - self.at);
         let half = self.half;
-        let near = match self.shape {
+        let near = match &self.shape {
             Shape::Sphere => round(own, half),
             Shape::Cylinder => {
                 let flat = Vec3::new(1.0, 0.0, 1.0);
                 round(own * flat, half).with_y(own.y.clamp(-half.y, half.y))
             }
-            Shape::Cube | Shape::Plane | Shape::Bone => own.clamp(-half, half),
+            Shape::Cube | Shape::Plane | Shape::Bone | Shape::Made(_) => own.clamp(-half, half),
         };
         self.at + self.turn * near
     }

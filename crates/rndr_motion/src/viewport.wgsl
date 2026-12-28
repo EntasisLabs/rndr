@@ -197,6 +197,36 @@ fn shadow_vs(@builtin(vertex_index) i: u32, in: FaceIn) -> @builtin(position) ve
     return on_map(i, in);
 }
 
+// A corner of a shape that someone made, in its own space.
+struct MadeIn {
+    @location(7) at: vec3<f32>,
+    @location(8) normal: vec3<f32>,
+    // xy on the canvas. z: 1 when it is part of a bend.
+    @location(9) uv: vec3<f32>,
+}
+
+@vertex
+fn made_vs(corner: MadeIn, in: FaceIn) -> FaceOut {
+    let world = mat4x4<f32>(in.m0, in.m1, in.m2, in.m3) * vec4(corner.at, 1.0);
+    let size = vec3(length(in.m0.xyz), length(in.m1.xyz), length(in.m2.xyz));
+    let n = corner.normal / (size * size);
+    let bent = normalize(in.m0.xyz * n.x + in.m1.xyz * n.y + in.m2.xyz * n.z);
+    let color = vec4(in.color.rgb, corner.uv.z * max(size.x, max(size.y, size.z)) * 0.001);
+    let deep = transpose(frame.shadow_projection)[2];
+    let reach = abs(vec3(dot(deep, in.m0), dot(deep, in.m1), dot(deep, in.m2)));
+    let half = 0.5 * (reach.x + reach.y + reach.z);
+    return FaceOut(frame.view_projection * world, world.xyz, corner.uv.xy, bent, color, bent, dot(deep, in.m3) - half, in.look.xyz);
+}
+
+fn made_on_map(corner: MadeIn, in: FaceIn) -> vec4<f32> {
+    return frame.shadow_projection * (mat4x4<f32>(in.m0, in.m1, in.m2, in.m3) * vec4(corner.at, 1.0));
+}
+
+@vertex
+fn made_shadow_vs(corner: MadeIn, in: FaceIn) -> @builtin(position) vec4<f32> {
+    return made_on_map(corner, in);
+}
+
 struct ThinOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) @interpolate(flat) solid: f32,
@@ -205,6 +235,11 @@ struct ThinOut {
 @vertex
 fn thin_vs(@builtin(vertex_index) i: u32, in: FaceIn) -> ThinOut {
     return ThinOut(on_map(i, in), in.look.x);
+}
+
+@vertex
+fn made_thin_vs(corner: MadeIn, in: FaceIn) -> ThinOut {
+    return ThinOut(made_on_map(corner, in), in.look.x);
 }
 
 // What is see-through lets some of the light by. The map can't say how much, so

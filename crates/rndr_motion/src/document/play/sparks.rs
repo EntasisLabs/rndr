@@ -304,7 +304,8 @@ impl Play {
         let on = self
             .lead()
             .ground
-            .flatten()
+            .as_ref()
+            .and_then(Option::as_ref)
             .and_then(|on| self.stage.object(on.id));
         let floor = self.stage.sky.map(|sky| sky.ground);
         let floor = floor.unwrap_or(Color::rgb(0.5, 0.5, 0.5));

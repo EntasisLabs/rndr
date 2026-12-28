@@ -341,7 +341,10 @@ impl Play {
     pub(super) fn mark_start(&mut self) {
         let feet = self.heroes[0].feet;
         self.rules.spot.feet = feet;
-        let on = self.heroes[0].ground.flatten().map(|on| on.id);
+        let on = self.heroes[0]
+            .ground
+            .as_ref()
+            .and_then(|on| Some(on.as_ref()?.id));
         let placed = on.and_then(|on| self.stage.placed(on, self.frame));
         let by = on.zip(placed.map(|on| feet - on.cube.position));
         self.rules.spot.by = by;
@@ -352,7 +355,7 @@ impl Play {
     pub(super) fn fence(&self, at: usize, solids: &mut Vec<Solid>, others: &[Solid]) {
         if !self.can_be_hurt(at) {
             let dangers = others.iter().filter(|o| self.is(o.id, Role::Danger));
-            solids.extend(dangers);
+            solids.extend(dangers.cloned());
         }
     }
 

@@ -7,8 +7,9 @@ pub use level::{Hand, Level};
 pub use rndr_core::{Color, KeyCode};
 pub use rndr_motion::glam::{Vec2, Vec3};
 pub use rndr_motion::{
-    Attack, Edit, Happening, Look, Moment, Object, ObjectId, Phase, Play, PlayEvent, Project,
-    Question, Role, Score, Shape, SkyKind, Strength, Track,
+    Attack, Corner, Edit, Form, Happening, Look, Make, Moment, Object, ObjectId, Phase, Play,
+    PlayEvent, Project, Question, Role, Score, Shape, Sketch, SketchError, SkyKind, Strength,
+    Track,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use rndr_motion_ui::Rehearsal;

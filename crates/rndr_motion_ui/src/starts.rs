@@ -45,20 +45,20 @@ impl Start {
     /// An editor with it.
     pub fn editor(self) -> Editor {
         let mut editor = Editor::empty();
-        let floor = Thing::Piece(Piece::Floor);
+        let floor = || Thing::Piece(Piece::Floor);
         let piece = Thing::Piece;
         // How high the floor is.
         const TOP: f32 = 0.1;
         let things: Vec<(Thing, [f32; 3])> = match self {
-            Self::Blank => vec![(floor, [0.0; 3])],
+            Self::Blank => vec![(floor(), [0.0; 3])],
             Self::Movie => vec![
-                (floor, [0.0; 3]),
+                (floor(), [0.0; 3]),
                 (Thing::Figure, [-1.0, TOP, 0.0]),
                 (Thing::Shape(Shape::Sphere), [1.2, TOP, 0.0]),
             ],
             Self::Adventure => vec![
-                (floor, [0.0, 0.0, 0.0]),
-                (floor, [0.0, 0.0, -8.0]),
+                (floor(), [0.0, 0.0, 0.0]),
+                (floor(), [0.0, 0.0, -8.0]),
                 (Thing::Player, [0.0, TOP, 3.0]),
                 (piece(Piece::CoinRow), [0.0, TOP, 1.0]),
                 (piece(Piece::Lava), [0.0, TOP, -1.5]),
@@ -69,8 +69,8 @@ impl Start {
                 (piece(Piece::Goal), [1.5, TOP, -10.5]),
             ],
             Self::Brawl => vec![
-                (floor, [-4.0, 0.0, 0.0]),
-                (floor, [4.0, 0.0, 0.0]),
+                (floor(), [-4.0, 0.0, 0.0]),
+                (floor(), [4.0, 0.0, 0.0]),
                 (Thing::Player, [-1.0, TOP, 2.5]),
                 (Thing::Player, [1.0, TOP, 2.5]),
                 (Thing::Enemy, [-4.0, TOP, -2.0]),
@@ -84,7 +84,7 @@ impl Start {
             ],
         };
         for (thing, at) in things {
-            let parts = editor.named(editor.parts(thing), Vec3::from(at));
+            let parts = editor.named(editor.parts(&thing), Vec3::from(at));
             editor.edit(Edit::AddGroup(parts));
         }
         if self != Self::Blank {

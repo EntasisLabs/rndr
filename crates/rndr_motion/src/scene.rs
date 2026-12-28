@@ -9,6 +9,7 @@ use rndr_paint::Scene;
 use serde::{Deserialize, Serialize};
 
 use crate::document::{color, Look, Sky};
+use crate::form::Form;
 use crate::model::Model;
 
 /// Straight up or down has no yaw, so the camera stops just short of it.
@@ -309,7 +310,7 @@ impl Default for Light {
 }
 
 /// What a [`Cube`] looks like. Each fits a box one unit on each side.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Shape {
     /// The whole box. It has all six faces.
@@ -325,18 +326,25 @@ pub enum Shape {
     /// Flat at `y = 0`, with no thickness. [`Face::Top`] is all of it, and
     /// shows through from below.
     Plane,
+    /// One that someone made. See [`Form`].
+    #[serde(with = "crate::form::shared")]
+    Made(Arc<Form>),
     /// The box around what a bone of a model moves. It doesn't show, and has no
     /// faces.
     Bone,
 }
 
 impl Shape {
-    /// Every shape that shows by itself.
+    /// Every shape there is without making one.
     pub const ALL: [Self; 4] = [Self::Cube, Self::Sphere, Self::Cylinder, Self::Plane];
 
     /// Whether `face` goes all the way round, so its left and right edges meet.
-    pub fn wraps(self, face: Face) -> bool {
-        matches!(self, Self::Sphere | Self::Cylinder) && face == Face::Front
+    pub fn wraps(&self, face: Face) -> bool {
+        match self {
+            Self::Sphere | Self::Cylinder => face == Face::Front,
+            Self::Made(form) => form.wraps(face),
+            Self::Cube | Self::Plane | Self::Bone => false,
+        }
     }
 }
 
@@ -389,8 +397,10 @@ impl Cube {
         // Not normalized, so distances along it are still world distances.
         let start = inverse.transform_point3(origin);
         let step = inverse.transform_vector3(direction);
-        let (face, distance) = match self.shape {
+        let (face, distance) = match &self.shape {
             Shape::Bone => return None,
+            // It says itself where on the face that is.
+            Shape::Made(form) => return form.hit(start, step),
             Shape::Cube => box_hit(start, step)?,
             Shape::Sphere => (Face::Front, round_hit(start, step)?),
             Shape::Cylinder => {
@@ -461,7 +471,7 @@ fn level_hit(start: Vec3, step: Vec3, y: f32) -> Option<f32> {
 impl Shape {
     /// The place on `face` of a point on the surface, in the shape's own space.
     /// The viewport's shader puts canvases where this says.
-    fn uv(self, face: Face, at: Vec3) -> [f32; 2] {
+    fn uv(&self, face: Face, at: Vec3) -> [f32; 2] {
         if self.wraps(face) {
             let around = 0.5 + at.x.atan2(at.z) / std::f32::consts::TAU;
             let down = match self {
@@ -677,7 +687,7 @@ mod tests {
     }
 
     /// A point on a face, in the shape's own space.
-    fn spot(shape: Shape, face: Face, [u, v]: [f32; 2]) -> Vec3 {
+    fn spot(shape: &Shape, face: Face, [u, v]: [f32; 2]) -> Vec3 {
         let [right, up, out] = face.axes();
         let flat = right * (u - 0.5) + up * (0.5 - v);
         let (sin, cos) = ((u - 0.5) * std::f32::consts::TAU).sin_cos();
@@ -693,7 +703,7 @@ mod tests {
     }
 
     /// Whether a point is inside, grown or shrunk a little.
-    fn holds(shape: Shape, at: Vec3, grown: f32) -> bool {
+    fn holds(shape: &Shape, at: Vec3, grown: f32) -> bool {
         let half = 0.5 + grown;
         let boxed = at.abs().max_element() <= half;
         match shape {
@@ -701,7 +711,7 @@ mod tests {
             Shape::Sphere => at.length() <= half,
             Shape::Cylinder => at.y.abs() <= half && at.x.hypot(at.z) <= half,
             Shape::Plane => boxed && at.y.abs() <= grown.max(0.0),
-            Shape::Bone => false,
+            Shape::Bone | Shape::Made(_) => false,
         }
     }
 
@@ -710,7 +720,7 @@ mod tests {
         let aspect = 1.4;
         for shape in [Shape::Sphere, Shape::Cylinder, Shape::Plane] {
             let cube = Cube {
-                shape,
+                shape: shape.clone(),
                 position: Vec3::new(0.2, -0.1, 0.3),
                 rotation: Quat::from_euler(glam::EulerRot::YXZ, 0.5, 0.6, -0.4),
                 scale: Vec3::new(1.8, 0.7, 1.1),
@@ -735,7 +745,7 @@ mod tests {
                     if let Some(hit) = scene.pick(point, aspect) {
                         hits += 1;
                         faces.insert(hit.face);
-                        let at = spot(shape, hit.face, hit.uv);
+                        let at = spot(&shape, hit.face, hit.uv);
                         assert!(
                             at.distance(on_ray(hit.distance)) < 2e-3,
                             "{shape:?} {hit:?}"
@@ -744,14 +754,15 @@ mod tests {
                         assert!((clip.x / clip.w * 0.5 + 0.5 - point[0]).abs() < 2e-3);
                         assert!((0.5 - clip.y / clip.w * 0.5 - point[1]).abs() < 2e-3);
                         // Nothing of it is nearer.
-                        assert!(!holds(shape, on_ray(hit.distance - 0.02), -1e-3));
+                        assert!(!holds(&shape, on_ray(hit.distance - 0.02), -1e-3));
                     } else if shape == Shape::Plane {
                         let at = on_ray(-on_ray(0.0).y / (on_ray(1.0).y - on_ray(0.0).y));
                         misses += 1;
-                        assert!(!holds(shape, at.with_y(0.0), -1e-3), "{at}");
+                        assert!(!holds(&shape, at.with_y(0.0), -1e-3), "{at}");
                     } else {
                         misses += 1;
-                        let inside = (0..800).any(|d| holds(shape, on_ray(d as f32 * 0.01), -2e-3));
+                        let inside =
+                            (0..800).any(|d| holds(&shape, on_ray(d as f32 * 0.01), -2e-3));
                         assert!(!inside, "{shape:?} {point:?}");
                     }
                 }
@@ -776,7 +787,7 @@ mod tests {
                 ..Cube::default()
             });
             let hit = scene.pick([0.5, 0.5], 1.0).expect("it is in the middle");
-            assert!((hit.distance - 4.0).abs() < 0.01, "{shape:?} {hit:?}");
+            assert!((hit.distance - 4.0).abs() < 0.01, "{hit:?}");
         }
     }
 }

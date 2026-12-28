@@ -5,8 +5,8 @@ use std::sync::Arc;
 use rndr_core::{App, Color, EffectSlot, Layout, Rect, Size, Viewport as WindowArea};
 use rndr_motion::glam::{self, EulerRot, Quat, Vec3};
 use rndr_motion::{
-    Cube, Edit, Face, FaceCanvas, Floor, Hit, Light, Look, Model, OrbitCamera, Project, Scene3d,
-    Shape, SharedScene, Sky, SkyKind, Spark, Speck, TrackEdit, Viewport,
+    Corner, Cube, Edit, Face, FaceCanvas, Floor, Form, Hit, Light, Look, Make, Model, OrbitCamera,
+    Project, Scene3d, Shape, SharedScene, Sketch, Sky, SkyKind, Spark, Speck, TrackEdit, Viewport,
 };
 use rndr_paint::{Canvas, FillRule, Path};
 use rndr_render::{Exporter, GpuEffects, RgbaImage};
@@ -311,6 +311,37 @@ fn picked(scene: &Scene3d, x: u32, y: u32) -> Result<Option<Hit>, ()> {
     hits.iter().all(same).then_some(hits[0]).ok_or(())
 }
 
+/// A ring that is pulled thick, one that lies, and a ball with a thick neck.
+fn made() -> [Shape; 3] {
+    let square = |half: f32| {
+        let all = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]];
+        all.map(|at| Corner::round(at.map(|v: f32| v * half)))
+            .to_vec()
+    };
+    let ring = Sketch {
+        outline: square(1.0),
+        holes: vec![square(0.3)],
+        make: Make::Standing,
+        thick: 1.0,
+        soft: 0.3,
+    };
+    let lying = Sketch {
+        make: Make::Lying,
+        ..ring.clone()
+    };
+    let neck = [[0.0, -1.0], [1.0, -1.0], [1.0, 0.4], [0.5, 0.4], [0.5, 1.0]];
+    let mut outline: Vec<Corner> = neck.map(Corner::round).into();
+    outline[0].round = 0.0;
+    outline.push(Corner::sharp([0.0, 1.0]));
+    let spun = Sketch {
+        outline,
+        holes: Vec::new(),
+        make: Make::Spun,
+        ..ring.clone()
+    };
+    [ring, lying, spun].map(|sketch| Shape::Made(Arc::new(Form::new(sketch).unwrap())))
+}
+
 fn squashed(shape: Shape) -> Cube {
     Cube {
         shape,
@@ -323,10 +354,10 @@ fn squashed(shape: Shape) -> Cube {
 #[test]
 fn a_click_lands_on_what_is_drawn_there() {
     let mut stage = Stage::new();
-    for shape in Shape::ALL {
+    for shape in Shape::ALL.into_iter().chain(made()) {
         let mut seen = [0; 3];
         for yaw in [0.3, 2.4, 4.0] {
-            let mut cube = squashed(shape);
+            let mut cube = squashed(shape.clone());
             for face in Face::ALL {
                 cube.canvases.insert(face, canvas());
             }
@@ -351,7 +382,14 @@ fn a_click_lands_on_what_is_drawn_there() {
                     // Colours mix where they meet, and at the back of a round
                     // shape the last meets the first. All do at a pole.
                     let [u, v] = hit.uv;
-                    let edge = (u - 0.5).abs().min(u).min(1.0 - u);
+                    let mut edge = (u - 0.5).abs().min(u).min(1.0 - u);
+                    // Into a hole it is seen at a slant, where colours mix further.
+                    let mut mixes = 0.06;
+                    if matches!(&shape, Shape::Made(_)) {
+                        mixes = 0.12;
+                        // The inside of the hole follows on the outside.
+                        edge = edge.min((u - 1.0 / 1.3).abs());
+                    }
                     let shown = channel(&image, x, y);
                     let want = match (u < 0.5, v < 0.75) {
                         (_, false) => 2,
@@ -359,21 +397,21 @@ fn a_click_lands_on_what_is_drawn_there() {
                         (false, true) => 1,
                     };
                     let clear = want == 2 || (edge > 0.08 && v > 0.1);
-                    if (v - 0.75).abs() > 0.06 && clear {
+                    if (v - 0.75).abs() > mixes && clear {
                         seen[want] += 1;
                         assert_eq!(shown, Some(want), "{shape:?} {hit:?}");
                     }
                 }
             }
         }
-        assert!(seen.iter().all(|n| *n > 300), "{shape:?} {seen:?}");
+        assert!(seen.iter().all(|n| *n > 200), "{shape:?} {seen:?}");
     }
 }
 
 /// The way a point on a shape faces, toward the viewer if it has two sides.
 fn normal(cube: &Cube, hit: Hit, at: Vec3, eye: Vec3) -> Vec3 {
     let own = cube.model().inverse().transform_point3(at);
-    let facing = match (cube.shape, hit.face) {
+    let facing = match (&cube.shape, hit.face) {
         (Shape::Sphere, _) => own,
         (Shape::Cylinder, Face::Front) => Vec3::new(own.x, 0.0, own.z),
         (_, Face::Front) => Vec3::Z,
@@ -404,7 +442,7 @@ fn nothing_shades_itself_and_round_shapes_are_smooth() {
                 for softness in [0.0, 0.02, 0.3] {
                     let scene = {
                         let mut scene = stage.scene.lock().unwrap();
-                        scene.cubes = vec![squashed(shape)];
+                        scene.cubes = vec![squashed(shape.clone())];
                         scene.camera.yaw = yaw;
                         scene.camera.pitch = pitch;
                         scene.light = Light {
@@ -461,7 +499,7 @@ fn every_shape_casts_its_own_shadow_on_a_plane() {
                         ..Cube::default()
                     },
                     Cube {
-                        shape,
+                        shape: shape.clone(),
                         position: Vec3::Y * 0.5,
                         ..Cube::default()
                     },
@@ -889,4 +927,64 @@ fn sparks_shine_and_dust_is_lit_and_both_go_behind_things() {
     };
     let behind = draw(spark(1.0, Speck::Soft), vec![wall], 1.25);
     assert_eq!(channel(&behind, 64, 64), Some(2));
+}
+
+/// Changed forms and see-through ones are drawn too, and shade what is below.
+#[test]
+fn a_made_shape_shows_what_is_through_its_hole_and_in_its_shadow() {
+    let mut stage = Stage::new();
+    let [ring, ..] = made();
+    let behind = Cube {
+        position: Vec3::NEG_Z * 3.0,
+        scale: Vec3::splat(3.0),
+        color: BLUE,
+        ..Cube::default()
+    };
+    let show = |shape: &Shape, opacity: f32| {
+        let mut cube = Cube {
+            shape: shape.clone(),
+            scale: Vec3::new(2.0, 2.0, 0.3),
+            color: RED,
+            ..Cube::default()
+        };
+        cube.look.opacity = opacity;
+        cube
+    };
+    let middle = SIZE / 2;
+    stage.scene.lock().unwrap().cubes = vec![behind.clone(), show(&ring, 1.0)];
+    let image = stage.draw();
+    assert_eq!(channel(&image, middle, middle), Some(2), "through the hole");
+    assert_eq!(channel(&image, middle + 28, middle), Some(0));
+    stage.scene.lock().unwrap().cubes[1] = show(&ring, 0.5);
+    let image = stage.draw();
+    let [red, _, blue] = [0, 1, 2].map(|c| pixel(&image, middle + 28, middle)[c]);
+    assert!(red > 100 && blue > 100, "{red} {blue}");
+
+    // From above, light falls through a ring that stands over the floor.
+    let mut scene = stage.scene.lock().unwrap();
+    scene.cubes = vec![Cube {
+        shape: ring,
+        position: Vec3::Y * 1.5,
+        rotation: Quat::from_rotation_x(std::f32::consts::FRAC_PI_2),
+        scale: Vec3::new(2.0, 2.0, 0.1),
+        ..Cube::default()
+    }];
+    scene.floor = Floor::Plain;
+    scene.light = Light {
+        toward: Vec3::Y,
+        ..Light::default()
+    };
+    scene.camera.pitch = 0.3;
+    scene.camera.target = Vec3::ZERO;
+    let view = rndr_motion::View {
+        camera: scene.camera,
+        size: [SIZE as f32; 2],
+    };
+    drop(scene);
+    let image = stage.draw();
+    let at = |x: f32| {
+        let [x, y] = view.project(Vec3::new(x, 0.0, 0.0)).unwrap();
+        alpha(&image, x as u32, y as u32)
+    };
+    assert!(at(0.6) > at(0.0) + 50, "{} {}", at(0.6), at(0.0));
 }

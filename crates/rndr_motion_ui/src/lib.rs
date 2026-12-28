@@ -60,6 +60,14 @@
 //! character that is there first, which gets up the stairs and onto a platform.
 //! Moving the rail of a **Mover** moves all of it.
 //!
+//! **Make a shape**, in the library under **Shapes**, has a board to draw an outline on,
+//! and shows beside it what becomes of that. **Stand it up** and **Lay it flat** pull it
+//! thick, and **Spin it round** turns half of a vase into a whole one. Corners and sides can
+//! be pulled, corners and edges made round, and holes cut. **Done** puts it into the
+//! scene and into the library under **My shapes**. Changing it later changes it everywhere.
+//! **Save to My shapes** puts anything else there, too. Several things are one there,
+//! such as the walls and the roof of a house.
+//!
 //! Under **More**, an object can be attached to another, and then it moves and turns with it. It
 //! turns about its joint. **Figure** adds a person made that way, and **Pose**
 //! bends its limbs. A planted foot stays where it is while the rest moves.
@@ -166,6 +174,8 @@ mod level;
 #[cfg(feature = "editor")]
 mod looks;
 #[cfg(feature = "editor")]
+mod maker;
+#[cfg(feature = "editor")]
 mod moves;
 #[cfg(feature = "editor")]
 mod overlay;
@@ -203,6 +213,8 @@ pub use editor::{
 pub use figure::figure;
 #[cfg(feature = "editor")]
 pub use looks::{LookNumber, SkyColor};
+#[cfg(feature = "editor")]
+pub use maker::{BoardTool, MakeAct, Stencil};
 #[cfg(feature = "editor")]
 pub use moves::Motion;
 pub use pad::PadButton;
@@ -477,6 +489,7 @@ fn shortcut(key: &KeyEvent, typing: bool, on_control: bool) -> Option<Act> {
         LogicalKey::Named(NamedKey::Home) => Some(Act::Start),
         LogicalKey::Named(NamedKey::Delete | NamedKey::Backspace) => Some(Act::Delete),
         LogicalKey::Named(NamedKey::Escape) => Some(Act::Cancel),
+        LogicalKey::Named(NamedKey::Enter) if !on_control => Some(Act::Shape(MakeAct::Finish)),
         LogicalKey::Character(c) => match c.to_ascii_lowercase() {
             'g' => Some(Act::Mode(Mode::Handles(Tool::Move))),
             'r' => Some(Act::Mode(Mode::Handles(Tool::Rotate))),
