@@ -115,6 +115,7 @@ pub struct GameWorld {
     spring_bindings: Vec<SpringBinding>,
     physics_accumulator: f32,
     last_camera_pos: Option<Vec3>,
+    sequencer_set_camera_cut: bool,
     time: f32,
 }
 
@@ -142,6 +143,7 @@ impl GameWorld {
             spring_bindings: Vec::new(),
             physics_accumulator: 0.0,
             last_camera_pos: None,
+            sequencer_set_camera_cut: false,
             time: 0.0,
         }
     }
@@ -258,7 +260,7 @@ impl GameWorld {
 
     /// Removes `body_id` from [`Self::physics`], removes its linked visual [`Cube`] from
     /// `scene.cubes` (if linked), and repairs all remaining cube indices across body links,
-    /// agent links, and cube-attached spring chains.
+    /// agent links, cube-attached spring chains, and [`Scene3d::skins`] bone references.
     ///
     /// Returns `true` if a live body or link was removed, or `false` if `body_id` was unknown
     /// or already despawned.
@@ -339,7 +341,7 @@ impl GameWorld {
 
     /// Deactivates the crowd agent at `agent_idx`, removes its linked visual [`Cube`] from
     /// `scene.cubes`, and repairs all remaining cube indices across body links, agent links,
-    /// and cube-attached spring chains.
+    /// cube-attached spring chains, and [`Scene3d::skins`] bone references.
     ///
     /// Existing indices in [`CrowdSim::agents`] remain stable so other `agent_idx` handles
     /// are never invalidated. Returns `true` if an active agent was despawned.
@@ -568,12 +570,20 @@ impl GameWorld {
         self.particles.emit_sparks(&mut scene.sparks);
 
         // 5. Sequencer playback, camera/scalar application, and cue collection (only while playing).
+        // Clear any sequencer-owned camera_cut latch from the previous frame before evaluating
+        // this frame's sequencer state so pausing, finishing, or removing the sequencer right
+        // after a cut never leaves motion blur and audio Doppler velocity suppressed.
+        if self.sequencer_set_camera_cut {
+            scene.camera_cut = false;
+            self.sequencer_set_camera_cut = false;
+        }
         let mut seq_camera_cut = false;
         let fired_events = if let Some(sequencer) = self.sequencer.as_mut() {
             if sequencer.playing {
                 let fired = sequencer.step(dt);
                 sequencer.apply_to_scene(scene);
                 seq_camera_cut = sequencer.is_camera_cut();
+                self.sequencer_set_camera_cut = scene.camera_cut;
                 let duration = if sequencer.duration.is_finite() {
                     sequencer.duration.max(0.0)
                 } else {
@@ -669,16 +679,24 @@ impl GameWorld {
         }
         let removed_cube = scene.cubes.remove(removed_idx);
 
-        for (_, cube_idx) in &mut self.body_links {
+        self.body_links.retain_mut(|(_, cube_idx)| {
+            if *cube_idx == removed_idx {
+                return false;
+            }
             if *cube_idx > removed_idx {
                 *cube_idx -= 1;
             }
-        }
-        for (_, cube_idx) in &mut self.agent_links {
+            true
+        });
+        self.agent_links.retain_mut(|(_, cube_idx)| {
+            if *cube_idx == removed_idx {
+                return false;
+            }
             if *cube_idx > removed_idx {
                 *cube_idx -= 1;
             }
-        }
+            true
+        });
         for binding in &mut self.spring_bindings {
             if let SpringAnchor::Cube { cube_index, offset } = binding.anchor {
                 if cube_index == removed_idx {
@@ -694,6 +712,17 @@ impl GameWorld {
                 }
             }
         }
+        scene.skins.retain_mut(|skin| {
+            if skin.bones.contains(&removed_idx) {
+                return false;
+            }
+            for bone_idx in &mut skin.bones {
+                if *bone_idx > removed_idx {
+                    *bone_idx -= 1;
+                }
+            }
+            true
+        });
     }
 
     fn replan_active_agents(&mut self) {
@@ -1876,6 +1905,230 @@ mod tests {
         assert!(
             final_pos.x > 3.0,
             "replanned agent should continue to its destination past the wall, got {final_pos:?}"
+        );
+    }
+
+    #[test]
+    fn despawning_physics_object_preserves_skinned_model_skeleton() {
+        use rndr_motion::{Look, Model, SculptMesh, Skin};
+        use std::sync::Arc;
+
+        let mut world = GameWorld::default();
+        let mut scene = Scene3d {
+            camera: OrbitCamera::looking(Vec3::new(0.0, 0.5, 4.0), Vec3::new(0.0, 0.5, 0.0)),
+            ..Scene3d::default()
+        };
+
+        // 1. Spawn an unrelated physics crate at cube index 0 (off to the side).
+        let (unrelated_crate, crate_idx) = world.spawn_rigid_cube(
+            &mut scene,
+            Cube {
+                position: Vec3::new(-5.0, 0.5, 0.0),
+                scale: Vec3::ONE,
+                ..Cube::default()
+            },
+            1.0,
+        );
+        assert_eq!(crate_idx, 0);
+
+        // 2. Load a skinned vendor model whose bone cube sits at cube index 1 (center of view).
+        let glb = SculptMesh::cube(1.0).to_glb("vendor", Color::WHITE, Look::default());
+        let vendor_model = Arc::new(Model::read(glb).expect("valid vendor GLB"));
+        let vendor_bone_idx = scene.cubes.len();
+        scene.cubes.push(Cube {
+            shape: Shape::Bone,
+            position: Vec3::new(0.0, 0.5, 0.0),
+            scale: Vec3::ONE,
+            ..Cube::default()
+        });
+        scene.skins.push(Skin {
+            model: Arc::clone(&vendor_model),
+            bones: vec![vendor_bone_idx],
+            morphs: Vec::new(),
+        });
+
+        // 3. Spawn a second physics prop whose own cube is used as a bone of a disposable skin.
+        let (prop_body, prop_cube_idx) = world.spawn_rigid_cube(
+            &mut scene,
+            Cube {
+                shape: Shape::Bone,
+                position: Vec3::new(5.0, 0.5, 0.0),
+                scale: Vec3::ONE,
+                ..Cube::default()
+            },
+            0.0,
+        );
+        scene.skins.push(Skin {
+            model: Arc::clone(&vendor_model),
+            bones: vec![prop_cube_idx],
+            morphs: Vec::new(),
+        });
+
+        assert_eq!(scene.skins[0].bones, vec![1]);
+        assert_eq!(scene.skins[1].bones, vec![2]);
+
+        // Despawn the unrelated physics crate before the vendor.
+        assert!(world.despawn_body(&mut scene, unrelated_crate));
+        assert_eq!(scene.cubes.len(), 2);
+        assert_eq!(scene.skins.len(), 2);
+        assert_eq!(
+            scene.skins[0].bones,
+            vec![0],
+            "vendor skeleton bone index must shift down from 1 to 0"
+        );
+        assert_eq!(
+            scene.skins[1].bones,
+            vec![1],
+            "second skin bone index must shift down from 2 to 1"
+        );
+        assert_eq!(scene.cubes[0].shape, Shape::Bone);
+        assert_eq!(scene.cubes[0].position, Vec3::new(0.0, 0.5, 0.0));
+
+        // Picking the center of the viewport must still resolve the vendor's skinned mesh at cube 0.
+        let hit = scene
+            .pick([0.5, 0.5], 1.0)
+            .expect("vendor skin should remain valid and pickable after unrelated despawn");
+        assert_eq!(hit.cube, 0);
+
+        // Despawning a body whose cube is a bone of skin 1 removes skin 1 instead of binding to a wrong cube.
+        assert!(world.despawn_body(&mut scene, prop_body));
+        assert_eq!(scene.skins.len(), 1);
+        assert_eq!(scene.skins[0].bones, vec![0]);
+    }
+
+    #[test]
+    fn pausing_after_camera_cut_restores_motion_blur_and_audio_velocity() {
+        let mut world = GameWorld::default();
+        let mut scene = Scene3d::default();
+
+        // 1. Manual pause immediately after a sequencer shot cut.
+        let mut seq = Sequencer::new(1.0);
+        seq.add_shot(CameraShot {
+            name: "shot_a".into(),
+            start: 0.0,
+            end: 0.25,
+            rail: CameraRail::new(
+                vec![Vec3::new(-10.0, 2.0, 10.0), Vec3::new(-9.0, 2.0, 10.0)],
+                false,
+            ),
+            target: CameraTarget::Fixed(Vec3::ZERO),
+            fov_start_deg: 45.0,
+            fov_end_deg: 45.0,
+            focus_distance: None,
+            ease: Ease::Linear,
+        });
+        seq.add_shot(CameraShot {
+            name: "shot_b".into(),
+            start: 0.25,
+            end: 1.0,
+            rail: CameraRail::new(
+                vec![Vec3::new(20.0, 2.0, 10.0), Vec3::new(23.0, 2.0, 10.0)],
+                false,
+            ),
+            target: CameraTarget::Fixed(Vec3::new(20.0, 0.0, 0.0)),
+            fov_start_deg: 45.0,
+            fov_end_deg: 45.0,
+            focus_distance: None,
+            ease: Ease::Linear,
+        });
+        seq.play();
+        world.set_sequencer(seq);
+
+        let dt = 1.0 / 60.0;
+        let mut hit_cut = false;
+        for _ in 0..25 {
+            world.step(&mut scene, dt);
+            if world.sequencer.as_ref().unwrap().is_camera_cut() {
+                hit_cut = true;
+                assert!(
+                    scene.camera_cut,
+                    "cut frame must keep scene.camera_cut=true so motion blur skips the cut"
+                );
+                assert_eq!(
+                    world.audio.listener.velocity,
+                    Vec3::ZERO,
+                    "cut frame must suppress audio Doppler velocity"
+                );
+                // Immediately pause on the cut frame without manually clearing scene.camera_cut.
+                world.sequencer.as_mut().unwrap().pause();
+                break;
+            }
+        }
+        assert!(hit_cut, "sequencer must have crossed the shot boundary");
+
+        // Next frame under player camera control: smoothly move camera at 6 m/s along +X.
+        let base_eye = scene.camera.eye();
+        let base_target = scene.camera.target;
+        let delta_x = 6.0 * dt;
+        scene.camera = OrbitCamera::looking(
+            base_eye + Vec3::new(delta_x, 0.0, 0.0),
+            base_target + Vec3::new(delta_x, 0.0, 0.0),
+        );
+        world.step(&mut scene, dt);
+        assert!(
+            !scene.camera_cut,
+            "pausing after a camera cut must clear scene.camera_cut on the next frame so motion blur resumes"
+        );
+        assert!(
+            (world.audio.listener.velocity.x - 6.0).abs() < 0.1,
+            "pausing after a camera cut must restore continuous audio listener velocity, got {:?}",
+            world.audio.listener.velocity
+        );
+
+        // 2. Non-looping sequencer whose cut lands on the final frame (auto-pauses on the cut frame).
+        let mut end_cut_seq = Sequencer::new(0.25);
+        end_cut_seq.add_shot(CameraShot {
+            name: "only_shot".into(),
+            start: 0.0,
+            end: 0.2,
+            rail: CameraRail::new(
+                vec![Vec3::new(0.0, 2.0, 8.0), Vec3::new(1.0, 2.0, 8.0)],
+                false,
+            ),
+            target: CameraTarget::Fixed(Vec3::ZERO),
+            fov_start_deg: 45.0,
+            fov_end_deg: 45.0,
+            focus_distance: None,
+            ease: Ease::Linear,
+        });
+        end_cut_seq.add_shot(CameraShot {
+            name: "end_tag".into(),
+            start: 0.2,
+            end: 0.25,
+            rail: CameraRail::new(
+                vec![Vec3::new(15.0, 2.0, 8.0), Vec3::new(15.0, 2.0, 8.0)],
+                false,
+            ),
+            target: CameraTarget::Fixed(Vec3::new(15.0, 0.0, 0.0)),
+            fov_start_deg: 45.0,
+            fov_end_deg: 45.0,
+            focus_distance: None,
+            ease: Ease::Linear,
+        });
+        end_cut_seq.play();
+        world.set_sequencer(end_cut_seq);
+
+        // Step up to t = 0.19s, then jump across the 0.20s cut straight to the 0.25s end (auto-pausing).
+        world.step(&mut scene, 0.19);
+        world.step(&mut scene, 0.06);
+        assert!(!world.sequencer.as_ref().unwrap().playing);
+        assert!(scene.camera_cut);
+
+        let end_eye = scene.camera.eye();
+        let end_target = scene.camera.target;
+        scene.camera = OrbitCamera::looking(
+            end_eye + Vec3::new(delta_x, 0.0, 0.0),
+            end_target + Vec3::new(delta_x, 0.0, 0.0),
+        );
+        world.step(&mut scene, dt);
+        assert!(
+            !scene.camera_cut,
+            "auto-pausing on a cut frame must clear scene.camera_cut on the following frame"
+        );
+        assert!(
+            (world.audio.listener.velocity.x - 6.0).abs() < 0.1,
+            "auto-pausing on a cut frame must restore audio listener velocity, got {:?}",
+            world.audio.listener.velocity
         );
     }
 }

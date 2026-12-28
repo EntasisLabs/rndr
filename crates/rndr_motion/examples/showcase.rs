@@ -770,6 +770,8 @@ fn step(world: &mut World) {
     if state.sequencer.playing && dt > 0.0 {
         state.sequencer.step(dt);
         state.sequencer.apply_to_scene(&mut scene);
+    } else {
+        scene.camera_cut = false;
     }
 
     // Apply toggled visual settings & live animations.
