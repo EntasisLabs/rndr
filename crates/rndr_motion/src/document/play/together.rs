@@ -15,6 +15,9 @@ impl Play {
     /// Have the camera stay where it is from the heroes: `[-9, 4, 0]` is 9 to their right
     /// when they look along +Z, and 4 up. It goes along with them, further away when they
     /// are apart, and doesn't turn any more. `None` has it be as at first.
+    ///
+    /// It can be called several times, before or after a [`step`](Self::step). What
+    /// fades because it hides a hero does so for where the camera is in the end.
     pub fn view_from(&mut self, offset: Option<Vec3>) {
         let offset = offset.filter(|off| off.is_finite() && off.length() > 0.1);
         self.fixed = offset;
@@ -48,7 +51,6 @@ impl Play {
         self.turned += passed;
         if self.heroes.len() > 1 || self.fixed.is_some() {
             self.look_at_all(Some(near(5.0)));
-            self.fade(passed);
             return;
         }
         let limp = self.limp(0);
@@ -73,7 +75,6 @@ impl Play {
         let away = self.camera.distance;
         // In at once, or it would see through a wall, and out slowly.
         self.camera.distance = room.min(away + (room - away) * near(4.0));
-        self.fade(passed);
     }
 
     /// How far it is from there to a wall, but no more than `room`.

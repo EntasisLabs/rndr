@@ -1,6 +1,7 @@
 //! Reads a glTF or FBX file into a skin and the bones that bend it.
 
 use std::collections::HashSet;
+use std::sync::OnceLock;
 
 use base64::prelude::{Engine, BASE64_STANDARD};
 use glam::{Mat4, Vec2, Vec3, Vec4};
@@ -12,6 +13,7 @@ use crate::fbx;
 use crate::morph::{self, Morph, Offsets, Shapes};
 use crate::quantized;
 use crate::sides;
+use crate::sight::Sight;
 
 /// A mesh with bones, from a `.glb` or `.fbx` file. Without a skeleton it has one bone,
 /// which moves all of it.
@@ -36,6 +38,8 @@ pub struct Model {
     fit: Mat4,
     /// How many times as large it was made.
     grown: f32,
+    /// Made when a game first asks for it.
+    sight: OnceLock<Sight>,
 }
 
 /// A joint, and the box around what it moves. Its axes are the scene's.
@@ -124,6 +128,12 @@ impl Model {
         std::ptr::eq(self, other) || self.file == other.file
     }
 
+    /// What it hides, when it has a single bone.
+    pub(crate) fn sight(&self) -> Option<&Sight> {
+        let is_one = self.bones.len() == 1;
+        is_one.then(|| self.sight.get_or_init(|| Sight::new(self)))
+    }
+
     /// How many times as large it is as when it was read.
     pub(crate) fn grown(&self) -> f32 {
         self.grown
@@ -204,6 +214,7 @@ impl Model {
             nodes,
             fit: Mat4::IDENTITY,
             grown,
+            sight: OnceLock::new(),
         };
         // Without a skeleton, what no moving part carries stays where it is.
         let still = skins.is_empty() && binds.iter().any(|(joint, _)| joint.is_none());
@@ -523,7 +534,7 @@ impl Vertex {
 
 /// How far along `way` a triangle is, and which of its corners is nearest to
 /// there.
-fn meet([a, b, c]: [Vec3; 3], origin: Vec3, way: Vec3) -> Option<(f32, usize)> {
+pub(crate) fn meet([a, b, c]: [Vec3; 3], origin: Vec3, way: Vec3) -> Option<(f32, usize)> {
     let (ab, ac) = (b - a, c - a);
     let across = way.cross(ac);
     let size = ab.dot(across);

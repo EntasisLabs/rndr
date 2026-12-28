@@ -84,6 +84,7 @@ mod scene;
 #[cfg(feature = "viewport")]
 mod shadow;
 mod sides;
+mod sight;
 #[cfg(feature = "viewport")]
 mod skin;
 #[cfg(feature = "viewport")]
