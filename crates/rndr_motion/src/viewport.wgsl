@@ -821,9 +821,13 @@ fn finished(raw: vec4<f32>, in: PlaceOut) -> vec4<f32> {
         color = mix(base, vec3<f32>(fits), 1.0 - exp(-max(most - 1.0, 0.0) * 0.3));
     }
     let alpha = clamp(max(raw.a, max(spill.r, max(spill.g, spill.b))), 0.0, 1.0);
+    let clamped = min(color, vec3(1.0));
+    if (placed.size.w <= 1.5) {
+        return vec4(select(clamped, to_srgb(clamped), placed.size.z > 0.5), alpha);
+    }
     let grain = ign_dither(in.clip.xy);
-    let srgb_base = to_srgb(min(color, vec3(1.0)));
-    let dither_scale = select(alpha, 0.0, all(srgb_base >= vec3<f32>(0.9995)));
+    let srgb_base = to_srgb(clamped);
+    let dither_scale = select(alpha, 0.0, all(srgb_base >= vec3<f32>(0.998)));
     let shown = clamp(srgb_base + grain / 255.0 * dither_scale, vec3(0.0), vec3(1.0));
     return vec4(select(to_linear(shown), shown, placed.size.z > 0.5), alpha);
 }
