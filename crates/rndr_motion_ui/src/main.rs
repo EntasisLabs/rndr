@@ -19,6 +19,12 @@ fn main() {
         }),
         None => Editor::welcome(),
     };
+    // A script has only what it is given.
+    if !std::env::args().skip(1).any(|arg| arg.starts_with("--")) {
+        if let Some(path) = Editor::own_shapes_file() {
+            editor = editor.with_own_shapes(&path);
+        }
+    }
     if let Some(path) = files(&[".glb", ".fbx", ".gltf", ".vrm"]) {
         editor.import(path.as_ref());
     }

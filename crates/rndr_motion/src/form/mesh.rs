@@ -233,6 +233,14 @@ pub(crate) fn is_in(line: &[Vec2], at: Vec2) -> bool {
     crossed.count() % 2 == 1
 }
 
+/// Whether each hole is inside the first line, and in no other hole. None may cross.
+pub(crate) fn nests(lines: &[Vec<Vec2>]) -> bool {
+    lines.iter().enumerate().skip(1).all(|(index, hole)| {
+        let mut others = lines.iter().enumerate();
+        others.all(|(other, line)| other == index || is_in(line, hole[0]) == (other == 0))
+    })
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Vertex {
     pub at: Vec3,
@@ -258,6 +266,8 @@ pub(crate) struct Mesh {
     pub parts: Vec<Part>,
     /// The boxes around each [`BUNCH`] of triangles.
     boxes: Vec<[Vec3; 2]>,
+    /// How soft its edges got, from 0 to 1.
+    pub soft: f32,
 }
 
 /// An edge between two triangles.
@@ -283,6 +293,7 @@ impl Mesh {
             vertices: Vec::new(),
             parts: Vec::new(),
             boxes: Vec::new(),
+            soft: 0.0,
         };
         if sketch.make == Make::Spun {
             mesh.spin(sketch, detail);
@@ -339,6 +350,7 @@ impl Mesh {
         let loops = oriented(sketch);
         let half = sketch.thick * 0.5;
         let soft = room(&loops, sketch.soft * half);
+        self.soft = soft / half;
         // From the front face to the back one: how far in, where, and which way is out.
         let mut rings: Vec<(f32, f32, Vec2)> = Vec::new();
         if soft > 0.0 {
@@ -614,7 +626,8 @@ pub(super) fn room(loops: &[Around], wanted: f32) -> f32 {
             let mut all = 0..was.len();
             all.all(|i| (now[next(i)] - now[i]).dot(was[next(i)] - was[i]) >= -1e-9)
         });
-        if keeps_going && !crosses(&lines) {
+        // One far enough in is past the others, and crosses nothing.
+        if keeps_going && !crosses(&lines) && nests(&lines) {
             return by;
         }
         by *= 0.75;

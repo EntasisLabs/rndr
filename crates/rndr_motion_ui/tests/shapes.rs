@@ -1,5 +1,6 @@
 //! Making shapes, and using them as often as one likes.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use rndr_core::Rect;
@@ -40,6 +41,11 @@ fn done(ui: &mut Ui) {
 fn find(ui: &Ui, name: &str) -> Object {
     let mut all = ui.screen().document().objects().iter();
     all.find(|o| o.name == name).expect(name).clone()
+}
+
+fn has(ui: &Ui, name: &str) -> bool {
+    let mut all = ui.screen().document().objects().iter();
+    all.any(|o| o.name == name)
 }
 
 fn form(ui: &Ui, name: &str) -> Arc<Form> {
@@ -294,4 +300,237 @@ fn several_things_are_one_in_the_library_and_in_the_file() {
     let again = Document::from_json(&text).unwrap();
     assert_eq!(again.kept(), ui.screen().document().kept());
     assert!(again.to_play().kept().is_empty());
+}
+
+/// A file of someone's own in a new folder, which goes away after the test.
+struct Mine(PathBuf);
+
+impl Mine {
+    fn new(name: &str) -> Self {
+        let name = format!("rndr-motion-own-{name}-{}", std::process::id());
+        Self(std::env::temp_dir().join(name))
+    }
+
+    fn file(&self) -> PathBuf {
+        self.0.join("deep/my-shapes.json")
+    }
+
+    /// A new scene in a window of its own.
+    fn scene(&self) -> Ui {
+        self.show(Editor::welcome(), true)
+    }
+
+    fn show(&self, editor: Editor, starts: bool) -> Ui {
+        let editor = editor.with_own_shapes(&self.file());
+        let mut ui = Harness::build(editor, (1240.0, 780.0), |_| {});
+        rndr_motion_ui::install(ui.app());
+        if starts {
+            ui.press("cards/card/Blank/begin").unwrap();
+        }
+        ui.press(&format!("{SHAPES}/sections/section/Shapes"))
+            .unwrap();
+        ui
+    }
+
+    /// What is in the file.
+    fn names(&self) -> Vec<String> {
+        let text = std::fs::read_to_string(self.file()).unwrap();
+        let own = Document::from_json(&text).unwrap();
+        own.kept().iter().map(|kept| kept.name.clone()).collect()
+    }
+
+    fn thickness(&self, index: usize) -> f32 {
+        let text = std::fs::read_to_string(self.file()).unwrap();
+        let own = Document::from_json(&text).unwrap();
+        own.kept()[index].form().unwrap().sketch().thick
+    }
+}
+
+impl Drop for Mine {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn make_star(ui: &mut Ui) {
+    ui.press(&format!("{SHAPES}/make")).unwrap();
+    done(ui);
+}
+
+fn own(index: usize) -> String {
+    format!("{SHAPES}/own/rows/0/thing/{index}")
+}
+
+#[test]
+fn a_shape_is_there_in_the_next_scene_too() {
+    let mine = Mine::new("next");
+    make_star(&mut mine.scene());
+    assert_eq!(mine.names(), ["Star"]);
+
+    let mut ui = mine.scene();
+    assert!(kept(&ui).is_empty(), "it isn't in this scene yet");
+    ui.press(&format!("{}/tile/add", own(0))).unwrap();
+    assert_eq!(kept(&ui), ["Star"], "whoever gets the scene has it");
+    find(&ui, "Star");
+    ui.run(&format!("expect {}\ngone {}", own(0), own(1)))
+        .unwrap();
+    ui.run("key ctrl+z").unwrap();
+    assert!(!has(&ui, "Star"));
+    assert_eq!(mine.names(), ["Star"], "undoing its use leaves it there");
+
+    // Another one gets a name of its own, though this scene has no other.
+    make_star(&mut ui);
+    assert_eq!(kept(&ui), ["Star 2"]);
+    assert_eq!(mine.names(), ["Star", "Star 2"]);
+    ui.run("key ctrl+z").unwrap();
+    assert_eq!(mine.names(), ["Star"]);
+    ui.run("key ctrl+shift+z").unwrap();
+    assert_eq!(mine.names(), ["Star", "Star 2"]);
+}
+
+#[test]
+fn pulling_one_in_from_another_scene_is_one_step() {
+    let mine = Mine::new("pull");
+    make_star(&mut mine.scene());
+    let mut ui = mine.scene();
+    ui.run("wait 500").unwrap();
+    let world = ui.app().world();
+    let rect = |path: &str| {
+        let entity = rndr_kit::entity::<Editor>(world, path).unwrap();
+        *world.get::<Rect>(entity).unwrap()
+    };
+    let (tile, view) = (
+        rect(&format!("{}/tile/picture", own(0))),
+        rect("middle/center/viewport"),
+    );
+    let to = [
+        view.x + view.w * 0.5 - tile.x,
+        view.y + view.h * 0.6 - tile.y,
+    ];
+    let near = [to[0] - 20.0, to[1]];
+    ui.run(&format!(
+        "drag {}/tile/picture 20,20 {},{} {},{}",
+        own(0),
+        near[0],
+        near[1],
+        to[0],
+        to[1]
+    ))
+    .unwrap();
+    find(&ui, "Star");
+    assert_eq!(kept(&ui), ["Star"]);
+    ui.run("key ctrl+z").unwrap();
+    assert!(!has(&ui, "Star"));
+    assert!(kept(&ui).is_empty());
+    assert_eq!(mine.names(), ["Star"]);
+}
+
+#[test]
+fn changing_and_throwing_out_reach_every_scene_and_can_be_undone() {
+    let mine = Mine::new("change");
+    make_star(&mut mine.scene());
+    let was = mine.thickness(0);
+
+    let mut ui = mine.scene();
+    ui.press(&format!("{}/does/change", own(0))).unwrap();
+    ui.run("drag middle/options/thick/slider 20,8 120,8")
+        .unwrap();
+    ui.run("type bar/name  B").unwrap();
+    done(&mut ui);
+    let now = mine.thickness(0);
+    assert_ne!(now, was);
+    assert_eq!(mine.names(), ["Star B"]);
+    ui.run("key ctrl+z").unwrap();
+    assert_eq!(mine.names(), ["Star"]);
+    assert_eq!(mine.thickness(0), was);
+    ui.run(&format!("expect {}\ngone {}", own(0), own(1)))
+        .unwrap();
+
+    ui.press(&format!("{}/does/forget", own(0))).unwrap();
+    assert!(mine.names().is_empty());
+    ui.run(&format!("gone {SHAPES}/own")).unwrap();
+    ui.run("key ctrl+z").unwrap();
+    assert_eq!(mine.names(), ["Star"]);
+    ui.run("key ctrl+z").unwrap();
+    assert_eq!(mine.names(), ["Star"], "it was there before this scene");
+}
+
+#[test]
+fn the_shapes_in_a_scene_of_someone_else_leave_ones_own_alone() {
+    let mine = Mine::new("other");
+    let mut friend = begin();
+    make_star(&mut friend);
+    let scene = mine.0.join("scene.motion.json");
+    std::fs::create_dir_all(&mine.0).unwrap();
+    std::fs::write(&scene, friend.screen().document().to_json()).unwrap();
+
+    // One of their own that is called the same, but is thicker.
+    let mut ui = mine.scene();
+    ui.press(&format!("{SHAPES}/make")).unwrap();
+    ui.run("drag middle/options/thick/slider 20,8 120,8")
+        .unwrap();
+    done(&mut ui);
+    let own_one = mine.thickness(0);
+
+    let mut ui = mine.show(Editor::open(&scene).unwrap(), false);
+    assert_eq!(kept(&ui), ["Star"]);
+    ui.run(&format!("gone {}", own(1))).unwrap();
+    ui.press(&format!("{}/does/change", own(0))).unwrap();
+    ui.run("drag middle/options/soft/slider 6,8 60,8").unwrap();
+    done(&mut ui);
+    assert_eq!(mine.names(), ["Star", "Star 2"]);
+    assert_eq!(mine.thickness(0), own_one);
+    // Changing it again doesn't add another.
+    ui.press(&format!("{}/does/change", own(0))).unwrap();
+    ui.run("drag middle/options/soft/slider 60,8 30,8").unwrap();
+    done(&mut ui);
+    assert_eq!(mine.names(), ["Star", "Star 2"]);
+}
+
+#[test]
+fn saving_a_scene_from_before_puts_its_shapes_with_ones_own() {
+    let mine = Mine::new("before");
+    let mut old = begin();
+    make_star(&mut old);
+    let scene = mine.0.join("scene.motion.json");
+    std::fs::create_dir_all(&mine.0).unwrap();
+    std::fs::write(&scene, old.screen().document().to_json()).unwrap();
+    let mut ui = mine.show(Editor::open(&scene).unwrap(), false);
+    assert!(!mine.file().exists());
+    ui.press(&format!("{SHAPES}/rows/0/thing/Cube/tile/add"))
+        .unwrap();
+    ui.run("key ctrl+s").unwrap();
+    assert_eq!(mine.names(), ["Star"]);
+}
+
+#[test]
+fn a_file_that_cant_be_read_is_left_as_it_is() {
+    let mine = Mine::new("broken");
+    std::fs::create_dir_all(mine.file().parent().unwrap()).unwrap();
+    std::fs::write(mine.file(), "not shapes").unwrap();
+    let mut ui = mine.scene();
+    make_star(&mut ui);
+    assert_eq!(kept(&ui), ["Star"], "the scene has it all the same");
+    assert_eq!(std::fs::read_to_string(mine.file()).unwrap(), "not shapes");
+}
+
+#[test]
+fn going_back_asks_before_a_drawing_is_lost() {
+    let mut ui = making();
+    ui.press("bar/leave").unwrap();
+    ui.run("gone bar\nexpect middle/scene").unwrap();
+
+    ui.press(&format!("{SHAPES}/make")).unwrap();
+    pull(&mut ui, [1.0, 0.95], &[[0.0, 0.95], [0.0, 1.1]]);
+    ui.press("bar/leave").unwrap();
+    ui.run("expect leaving").unwrap();
+    ui.run("key escape\ngone leaving\nexpect middle/center/board")
+        .unwrap();
+    ui.press("bar/leave").unwrap();
+    ui.press("leaving/stay").unwrap();
+    ui.run("gone leaving\nexpect middle/center/board").unwrap();
+    ui.press("bar/leave").unwrap();
+    ui.press("leaving/leave").unwrap();
+    ui.run("gone bar\nexpect middle/scene").unwrap();
+    assert!(kept(&ui).is_empty());
 }

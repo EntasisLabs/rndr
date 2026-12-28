@@ -39,6 +39,23 @@ impl Kept {
         }
     }
 
+    /// The same under another name.
+    pub fn called(&self, name: &str) -> Self {
+        let mut what = Arc::clone(&self.what);
+        if self.name != name {
+            Arc::make_mut(&mut what).call(name);
+        }
+        Self {
+            name: name.to_owned(),
+            what,
+        }
+    }
+
+    /// Whether it is the same, whatever it is called.
+    pub fn is_same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.what, &other.what) || self.called(&other.name).what == other.what
+    }
+
     pub(super) fn check(mut self) -> Result<Self, String> {
         check_name(&self.name).map_err(|e| e.to_string())?;
         let what = Arc::unwrap_or_clone(self.what);

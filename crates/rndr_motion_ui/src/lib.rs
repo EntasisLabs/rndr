@@ -180,6 +180,8 @@ mod moves;
 #[cfg(feature = "editor")]
 mod overlay;
 #[cfg(feature = "editor")]
+mod own;
+#[cfg(feature = "editor")]
 mod pack;
 mod pad;
 #[cfg(feature = "editor")]

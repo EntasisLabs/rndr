@@ -260,11 +260,11 @@ pub enum Act {
     Shape(MakeAct),
     /// Change the shape of the selected object, which was made.
     ChangeShape,
-    /// Change the shape of one of [`Document::kept`].
+    /// Change the shape of something in My shapes, by where it is there.
     ChangeKept(usize),
     /// Put what is selected into the library, as one thing.
     Keep,
-    /// Take one of [`Document::kept`] out of the library.
+    /// Take something in My shapes out of the library.
     Forget(usize),
     /// Show the parts of an object in the list, or hide them.
     Unfold(ObjectId),
@@ -574,7 +574,7 @@ impl Default for Editor {
 
 impl Editor {
     fn with(project: Project, selected: Option<Pick>, path: Option<PathBuf>) -> Self {
-        let editor = Self {
+        let mut editor = Self {
             saved: project.document().clone(),
             fps: project.document().fps(),
             project,
@@ -624,6 +624,7 @@ impl Editor {
             wake: Arc::new(NopWake),
             shown: SharedScene::default(),
         };
+        editor.meet_shapes();
         editor.show();
         editor
     }
@@ -657,6 +658,8 @@ impl Editor {
         other.wake = Arc::clone(&self.wake);
         other.shelf.hand.set(self.shelf.hand.get());
         other.level.held = self.level.held;
+        other.shelf.own = std::mem::take(&mut self.shelf.own);
+        other.meet_shapes();
         // Its panels are there at once.
         other.returned = true;
         *self = other;
@@ -1065,7 +1068,7 @@ impl Editor {
             Act::ChangeShape => self.change_shape(),
             Act::ChangeKept(index) => self.change_kept(index),
             Act::Keep => self.keep_selected(),
-            Act::Forget(index) => self.edit(Edit::Forget(index)),
+            Act::Forget(index) => self.forget(index),
             Act::Shape(_) => {}
             Act::Unfold(id) => {
                 if !self.unfolded.remove(&id) {
@@ -1247,6 +1250,7 @@ impl Editor {
         }
         self.keep_playhead();
         self.keep_selection_real();
+        self.follow_shapes(false);
         self.sound_out();
         // That was silenced just now.
         if let Some(moment) = hears {
@@ -1739,6 +1743,7 @@ impl Editor {
                 self.status = format!("Saved {}", path.display());
                 self.path = Some(path);
                 self.saved = self.document().clone();
+                self.adopt_shapes();
             }
             Err(error) => {
                 self.next = None;

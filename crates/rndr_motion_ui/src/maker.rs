@@ -6,11 +6,12 @@ use rndr_core::Color;
 use rndr_kit::{view, Icon, PointerButton, PointerEvent, PointerKind, Size, View};
 use rndr_motion::glam::Vec3;
 use rndr_motion::{
-    Copied, Corner, Edit, Form, Make, Object, ObjectId, OrbitCamera, Project, Scene3d, Shape,
+    Copied, Corner, Edit, Form, Kept, Make, Object, ObjectId, OrbitCamera, Project, Scene3d, Shape,
     Sketch, SketchError,
 };
 
 use crate::editor::{Act, Editor, CLICK};
+use crate::figure::figure;
 use crate::game::ORBIT;
 use crate::shelf::Section;
 use crate::{style, VIEWPORT_EFFECT};
@@ -25,6 +26,8 @@ pub use stencil::Stencil;
 const THICK: [f32; 2] = [0.05, 3.0];
 /// How large a hole is that was only clicked, as a share of what shows.
 const HOLE: f32 = 0.15;
+/// The colour of whoever is there to compare a shape with. They aren't what matters.
+const SOMEONE: Color = Color::rgb(0.3, 0.33, 0.4);
 /// What a shape is called that nobody named.
 const NAMELESS: &str = "Shape";
 const MAKES: [(&str, Make, &str); 3] = [
@@ -108,8 +111,10 @@ pub enum MakeAct {
     Finish,
     /// What it is called.
     Name(String),
-    /// Go back without it.
+    /// Go back without it. That asks first when something was drawn.
     Leave,
+    /// Don't go back after all.
+    Stay,
     /// Go back with it.
     Done,
     /// Go back with it, and keep the one it was made of as it was.
@@ -164,6 +169,10 @@ pub(crate) struct Maker {
     color: Color,
     /// What is being changed.
     from: Option<Arc<Form>>,
+    /// That is in the library, but not in this scene.
+    brought: Option<Kept>,
+    /// Going back was asked for, which would lose what was drawn.
+    leaving: bool,
 }
 
 impl Maker {
@@ -192,15 +201,22 @@ impl Maker {
                 pitch: 0.4,
                 ..OrbitCamera::default()
             },
-            away: 2.2,
+            away: 1.9,
             last: [0.0; 2],
             color,
             from,
+            brought: None,
+            leaving: false,
         })
     }
 
     pub fn is_changed(&self) -> bool {
         !self.undo.is_empty() || self.was.is_some() || !self.line.is_empty()
+    }
+
+    /// Whether the edges are a good deal less soft than they are to be.
+    fn is_soft_enough(&self) -> bool {
+        self.trouble.is_some() || self.sketch.soft - self.form.soft() < 0.1
     }
 
     fn can_be_done(&self) -> bool {
@@ -240,19 +256,37 @@ impl Maker {
         }
     }
 
-    /// The shape by itself, standing on the floor.
+    /// The shape standing on the floor, and someone beside it, to see how large it is.
     pub fn scene(&self) -> Scene3d {
         let mut project = Project::default();
-        // One that is refused would only be missing in the picture.
+        // What is refused would only be missing in the picture.
         let _ = project.add(self.object());
+        let mut someone = figure("Someone", SOMEONE);
+        if let Some((body, _)) = someone.first_mut() {
+            *body = body.clone().at(body.position.at(0.0) + self.beside());
+        }
+        for (part, _) in &mut someone {
+            part.color = SOMEONE;
+        }
+        let _ = project.add_group(someone);
         project.document().scene(0.0, self.seen())
+    }
+
+    /// Where someone stands to compare it with.
+    fn beside(&self) -> Vec3 {
+        let size = self.form.size();
+        Vec3::X * (-size.x * 0.5 - 0.6)
     }
 
     fn seen(&self) -> OrbitCamera {
         let size = self.form.size();
+        // All of someone would leave next to nothing for something small.
+        let share = ((size.max_element() - 0.3) / 0.5).clamp(0.0, 1.0);
+        let all = size.max(Vec3::new(size.x + 1.1, 2.0, size.z));
+        let (shown, middle) = (size.lerp(all, share), self.beside() * 0.3);
         OrbitCamera {
-            target: Vec3::Y * size.y * 0.5,
-            distance: size.length().max(0.05) * self.away,
+            target: (middle * share).with_y(shown.y * 0.5),
+            distance: shown.length().max(0.05) * self.away,
             ..self.camera
         }
     }
@@ -686,7 +720,7 @@ impl Editor {
 
     /// Change a shape that was put away, wherever it is used.
     pub(crate) fn change_kept(&mut self, index: usize) {
-        let Some(kept) = self.document().kept().get(index) else {
+        let Some(kept) = self.my_shapes().nth(index).cloned() else {
             return;
         };
         let Some(form) = kept.form().cloned() else {
@@ -694,9 +728,12 @@ impl Editor {
         };
         let own = kept.what().document().objects().first();
         let color = own.map_or(Color::WHITE, |object| object.color);
-        let name = kept.name.clone();
+        let brought = self.also_keep(&kept).is_some();
         self.pause();
-        self.maker = Maker::new(&name, form.sketch().clone(), color, Some(form));
+        self.maker = Maker::new(&kept.name, form.sketch().clone(), color, Some(form));
+        if let Some(maker) = &mut self.maker {
+            maker.brought = brought.then_some(kept);
+        }
     }
 
     /// Which of those that were put away has `form`.
@@ -712,9 +749,18 @@ impl Editor {
         let Some(maker) = &mut self.maker else {
             return;
         };
+        let is_over = |event: &PointerEvent| event.kind == PointerKind::Hover;
+        let asked = match &act {
+            Act::Shape(MakeAct::Board(event) | MakeAct::Turn(event)) if is_over(event) => {
+                maker.leaving
+            }
+            Act::Shape(MakeAct::Picture(_, event)) if is_over(event) => maker.leaving,
+            _ => std::mem::take(&mut maker.leaving),
+        };
         match act {
             Act::Undo => maker.step_back(),
             Act::Redo => maker.step_forward(),
+            Act::Cancel if asked => {}
             Act::Cancel => maker.escape(),
             Act::Delete => maker.remove(),
             Act::LetGo => maker.let_go(),
@@ -746,6 +792,8 @@ impl Editor {
                 MakeAct::Remove => maker.remove(),
                 MakeAct::Finish => maker.finish_line(),
                 MakeAct::Name(name) => (maker.name, maker.named) = (name, true),
+                MakeAct::Leave if maker.is_changed() && !asked => maker.leaving = true,
+                MakeAct::Stay => {}
                 MakeAct::Leave => {
                     self.maker = None;
                     self.returned = true;
@@ -780,9 +828,17 @@ impl Editor {
         match maker.from.clone().filter(|_| !as_new) {
             Some(from) => {
                 let mut edits = Vec::new();
-                if let Some(at) = self.kept_as(&from) {
-                    if self.document().kept()[at].name != name {
-                        edits.push(Edit::RenameKept(at, name));
+                let brought = maker.brought.take();
+                let kept = match &brought {
+                    Some(kept) => Some((self.document().kept().len(), kept)),
+                    None => {
+                        let at = self.kept_as(&from);
+                        at.map(|at| (at, &self.document().kept()[at]))
+                    }
+                };
+                if let Some((at, kept)) = kept {
+                    if kept.name != name {
+                        edits.push(Edit::RenameKept(at, self.free_in_library(&name)));
                     }
                 }
                 if from != maker.form {
@@ -792,6 +848,11 @@ impl Editor {
                     });
                 }
                 if !edits.is_empty() {
+                    if let Some(kept) = brought {
+                        edits.extend(self.also_keep(&kept));
+                        edits.rotate_right(1);
+                        self.shelf.own.brought(kept);
+                    }
                     self.edit(Edit::All(edits));
                 }
             }
@@ -803,7 +864,7 @@ impl Editor {
                     Ok(Some(what)) => {
                         let what = Arc::new(what);
                         let name = Edit::Keep {
-                            name,
+                            name: self.free_in_library(&name),
                             what: Arc::clone(&what),
                         };
                         self.put_in(&what, Some(name));
@@ -813,7 +874,16 @@ impl Editor {
                 }
             }
         }
+        self.follow_shapes(false);
         true
+    }
+
+    /// `name`, or the next one with a number that nothing in the library has.
+    fn free_in_library(&self, name: &str) -> String {
+        let is_free = |name: &String| !self.shelf.own.has(name);
+        let numbers = (2..).map(|number| format!("{name} {number}"));
+        let mut names = std::iter::once(name.to_owned()).chain(numbers);
+        names.find(is_free).unwrap_or_default()
     }
 
     /// Put `what` where there is room for it, together with `also`.
@@ -866,7 +936,7 @@ impl Editor {
         };
         let count = self.document().kept().len();
         self.edit(Edit::Keep {
-            name: self.keep_name().trim().to_owned(),
+            name: self.free_in_library(self.keep_name().trim()),
             what: Arc::new(what),
         });
         if let Some(kept) = self.document().kept().get(count) {
@@ -880,10 +950,11 @@ impl Editor {
     pub(crate) fn make_screen(&self, maker: &Maker) -> View<Act> {
         let edits = maker.from.is_some();
         // A shape that isn't in the library has no name there.
-        let has_name = maker
-            .from
-            .as_ref()
-            .is_none_or(|form| self.kept_as(form).is_some());
+        let has_name = maker.brought.is_some()
+            || maker
+                .from
+                .as_ref()
+                .is_none_or(|form| self.kept_as(form).is_some());
         Column {
             instant: true,
             height: Fill,
@@ -950,6 +1021,21 @@ impl Editor {
                         on_press = Act::Shape(MakeAct::Done),
                     ),
                 },
+            },
+            leaving: if maker.leaving {
+                Row {
+                    gap: style::BAR,
+                    padding: style::BAR,
+                    align: Center,
+                    style: Style { fill: Navigation },
+                    ask: Text("Throw away what you drew?", role = Label),
+                    stay: Button(
+                        "Keep drawing",
+                        variant = Primary,
+                        on_press = Act::Shape(MakeAct::Stay),
+                    ),
+                    leave: Button("Throw it away", on_press = Act::Shape(MakeAct::Leave)),
+                }
             },
             middle: Row {
                 height: Fill,
@@ -1032,6 +1118,9 @@ impl Editor {
                         on_change = |to| Act::Shape(MakeAct::Soft(to)),
                         on_release = LetGo,
                     ),
+                    limit: if !maker.is_soft_enough() {
+                        Text("No room for softer edges", role = Caption)
+                    },
                 }
             },
             corner: Column {

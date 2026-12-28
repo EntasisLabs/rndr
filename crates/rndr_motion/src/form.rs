@@ -158,15 +158,8 @@ impl Sketch {
         if mesh::crosses(&lines) {
             return Err(SketchError::Crossing);
         }
-        let holds = |line: &[Vec2], at: Vec2| mesh::is_in(line, at);
-        for (index, hole) in lines.iter().enumerate().skip(1) {
-            let in_other = lines[1..]
-                .iter()
-                .enumerate()
-                .any(|(other, line)| other + 1 != index && holds(line, hole[0]));
-            if !holds(&lines[0], hole[0]) || in_other {
-                return Err(SketchError::Outside);
-            }
+        if !mesh::nests(&lines) {
+            return Err(SketchError::Outside);
         }
         Ok(())
     }
@@ -245,6 +238,12 @@ impl Form {
     /// The middle of its box, from where the sketch has 0.
     pub fn middle(&self) -> Vec3 {
         self.middle
+    }
+
+    /// How soft the edges are, which can be less than was asked for. They stay sharper
+    /// where lines are close to each other.
+    pub fn soft(&self) -> f32 {
+        self.mesh.soft
     }
 
     /// The faces that it has. A thick one has two and [`Face::Right`], which goes all

@@ -553,7 +553,8 @@ impl Editor {
             light: if light && !self.shows_keys {
                 self.light()
             },
-            air: if light && !self.shows_keys && self.document().sky().is_some() {
+            air: if light && self.shows_more && !self.shows_keys && self.document().sky().is_some()
+            {
                 self.air()
             },
             video: if shows(Pick::Video) {
@@ -732,6 +733,16 @@ impl Editor {
         }
     }
 
+    #[view]
+    fn more_button(&self, open: bool) -> View<Act> {
+        Button(
+            "More",
+            icon = if open { ChevronDown } else { ChevronRight },
+            variant = Quiet,
+            on_press = Act::Show(Extra::More),
+        )
+    }
+
     /// What is seldom changed.
     #[view]
     fn more(&self) -> View<Act> {
@@ -740,12 +751,7 @@ impl Editor {
         let open = self.shows_more || self.attaching;
         Column {
             gap: 14,
-            open: Button(
-                "More",
-                icon = if open { ChevronDown } else { ChevronRight },
-                variant = Quiet,
-                on_press = Act::Show(Extra::More),
-            ),
+            open: self.more_button(open),
             attached: if open {
                 self.attached()
             },
@@ -1109,11 +1115,12 @@ impl Editor {
     fn light(&self) -> View<Act> {
         let light = self.document().light();
         let yaw = self.seen().yaw;
+        let open = self.shows_more;
         Column {
             gap: style::PANEL,
             aim: Column {
                 gap: style::SMALL,
-                name: Text("Direction", role = Label),
+                name: Text("Sun", role = Label),
                 pad: Canvas(
                     "Light direction",
                     height = Size::Px(sun::HEIGHT),
@@ -1123,7 +1130,11 @@ impl Editor {
                     on_pointer = Aim,
                 ),
             },
-            number: for (name, which) in LIGHT {
+            reset: if light != self.document().first_light() {
+                Button("Reset light", variant = Quiet, on_press = ResetLight)
+            },
+            more: self.more_button(open),
+            number: for (name, which) in LIGHT.into_iter().filter(|_| open) {
                 Row {
                     key: name,
                     align: Center,
@@ -1138,9 +1149,8 @@ impl Editor {
                     ),
                 }
             },
-            color: self.field("Color", Field::Color),
-            reset: if light != self.document().first_light() {
-                Button("Reset light", variant = Quiet, on_press = ResetLight)
+            color: if open {
+                self.field("Color", Field::Color)
             },
         }
     }

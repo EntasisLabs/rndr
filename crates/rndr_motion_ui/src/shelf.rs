@@ -14,6 +14,7 @@ use rndr_motion::{Copied, Edit, Face, Object, ObjectId, Project, Role, Shape, Tr
 use crate::editor::{shape_name, Act, Drag, Editor, Mode};
 use crate::figure;
 use crate::maker::underside;
+use crate::own::Own;
 use crate::picture::Picture;
 use crate::pieces::{read_color, Piece};
 use crate::style;
@@ -39,7 +40,7 @@ pub enum Thing {
     Shape(Shape),
     /// A ready-made piece of a level.
     Piece(Piece),
-    /// One of [`Document::kept`](rndr_motion::Document::kept).
+    /// Something that someone made, by where it is in My shapes.
     Kept(usize),
 }
 
@@ -136,6 +137,7 @@ pub(crate) struct Shelf {
     pub hand: Cell<Hand>,
     /// What was typed as the name for what is selected.
     pub keep_as: Option<String>,
+    pub own: Own,
     /// What the things look like that people made.
     pictures: RefCell<Vec<(Arc<Copied>, Arc<Picture>)>>,
 }
@@ -179,8 +181,9 @@ impl Editor {
     /// Add `thing` where there is room for it.
     pub(crate) fn add(&mut self, thing: Thing) {
         if let Thing::Kept(index) = thing {
-            if let Some(what) = self.kept(index) {
-                self.put_in(&what, None);
+            let kept = self.my_shapes().nth(index).cloned();
+            if let Some(kept) = kept {
+                self.put_in(kept.what(), self.also_keep(&kept));
             }
             return;
         }
@@ -254,33 +257,33 @@ impl Editor {
         };
         let edit = match thing {
             Thing::Kept(index) => {
-                let Some(copied) = self.kept(index) else {
+                let Some(kept) = self.my_shapes().nth(index).cloned() else {
                     return;
                 };
-                let by = place - underside(&copied);
-                let frame = self.on_frame();
-                Edit::Paste { copied, by, frame }
+                let paste = Edit::Paste {
+                    copied: Arc::clone(kept.what()),
+                    by: place - underside(kept.what()),
+                    frame: self.on_frame(),
+                };
+                match self.also_keep(&kept) {
+                    Some(keep) => Edit::All(vec![keep, paste]),
+                    None => paste,
+                }
             }
             thing => Edit::AddGroup(self.named(self.parts(&thing), place)),
         };
         self.preview(edit);
     }
 
-    /// What was put away as number `index`.
-    fn kept(&self, index: usize) -> Option<Arc<Copied>> {
-        let kept = self.document().kept().get(index);
-        kept.map(|kept| Arc::clone(kept.what()))
-    }
-
-    /// What one of those looks like.
+    /// What something that was put away looks like.
     fn picture_of(&self, what: &Arc<Copied>) -> Arc<Picture> {
         let mut pictures = self.shelf.pictures.borrow_mut();
         let known = pictures.iter().find(|(own, _)| Arc::ptr_eq(own, what));
         if let Some((_, picture)) = known {
             return Arc::clone(picture);
         }
-        let kept = self.document().kept();
-        pictures.retain(|(own, _)| kept.iter().any(|kept| Arc::ptr_eq(kept.what(), own)));
+        let mine = self.my_shapes();
+        pictures.retain(|(own, _)| mine.clone().any(|kept| Arc::ptr_eq(kept.what(), own)));
         let picture = Arc::new(Picture::of(what.document()));
         pictures.push((Arc::clone(what), Arc::clone(&picture)));
         picture
@@ -329,6 +332,7 @@ impl Editor {
 
     #[view]
     pub(crate) fn library(&self) -> View<Act> {
+        let has_own = self.shelf.section == Section::Shapes && self.my_shapes().next().is_some();
         Column {
             gap: style::BAR,
             sections: Row {
@@ -349,11 +353,11 @@ impl Editor {
             make: if self.shelf.section == Section::Shapes {
                 self.make_tile()
             },
-            own: if self.shelf.section == Section::Shapes && !self.document().kept().is_empty() {
+            own: if has_own {
                 self.own_shapes()
             },
             // Or they would seem to be among those.
-            plain: if self.shelf.section == Section::Shapes && !self.document().kept().is_empty() {
+            plain: if has_own {
                 Text("Plain shapes", role = Overline)
             },
             rows: for (at, things) in self.shelf.section.things().chunks(ACROSS).enumerate() {
@@ -413,7 +417,7 @@ impl Editor {
     /// What people made, with a way to change each and to throw it away.
     #[view]
     fn own_shapes(&self) -> View<Act> {
-        let kept: Vec<_> = self.document().kept().iter().enumerate().collect();
+        let kept: Vec<_> = self.my_shapes().enumerate().collect();
         Column {
             gap: style::BAR,
             title: Text("My shapes", role = Overline),

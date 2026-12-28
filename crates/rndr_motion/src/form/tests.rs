@@ -68,6 +68,26 @@ fn all() -> Vec<Sketch> {
     all
 }
 
+#[test]
+fn soft_edges_stop_where_a_hole_is_close() {
+    let mut thick = sketch(round_square([0.0, 1.0], 1.0), Make::Standing);
+    for corner in &mut thick.outline {
+        corner.round = 0.0;
+    }
+    thick.holes = vec![round_square([0.0, 1.0], 0.5)];
+    (thick.thick, thick.soft) = (3.0, 0.9);
+    let form = Form::new(thick.clone()).unwrap();
+    assert!((form.size() - Vec3::new(2.0, 2.0, 3.0)).length() < 1e-3);
+    assert!(form.soft() > 0.05 && form.soft() < 0.3, "{}", form.soft());
+    // Nothing is in the way in the middle of the hole.
+    let through = form.mesh.hit(Vec3::Z * 2.0, Vec3::NEG_Z);
+    assert!(through.is_none(), "{through:?}");
+    thick.holes.clear();
+    thick.soft = 0.6;
+    let form = Form::new(thick).unwrap();
+    assert!((form.soft() - 0.6).abs() < 1e-6, "{}", form.soft());
+}
+
 fn volume(triangles: impl Iterator<Item = [Vec3; 3]>) -> f32 {
     triangles.map(|[a, b, c]| a.dot(b.cross(c)) / 6.0).sum()
 }

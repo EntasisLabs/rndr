@@ -4580,6 +4580,7 @@ version = "0.9.1"
 dependencies = [
  "cpal",
  "gilrs",
+ "rndr_app",
  "rndr_core",
  "rndr_kit",
  "rndr_motion",

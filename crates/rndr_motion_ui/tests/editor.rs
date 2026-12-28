@@ -606,6 +606,8 @@ fn the_light_is_aimed_and_set_like_anything_else() {
     ui.key("ctrl+z").unwrap();
     assert_eq!(light(&mut ui), first, "one step");
 
+    ui.run("gone middle/inspector/light/number").unwrap();
+    ui.press("middle/inspector/light/more").unwrap();
     let value = |name: &str| format!("middle/inspector/light/number/{name}/value");
     fill(&mut ui, &value("Up"), "90");
     fill(&mut ui, &value("Softness"), "0.2");
@@ -1140,6 +1142,7 @@ fn a_sky_is_picked_and_changed_and_the_light_goes_with_it() {
     assert_eq!(document.sky(), Some(Sky::new(SkyKind::Sunset)));
     assert_eq!(document.light(), SkyKind::Sunset.light());
     ui.run("gone middle/inspector/light/reset").unwrap();
+    ui.press("middle/inspector/light/more").unwrap();
     fill(
         &mut ui,
         "middle/inspector/air/color/Horizon color/value",
