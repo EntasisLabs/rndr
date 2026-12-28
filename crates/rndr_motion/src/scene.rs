@@ -228,6 +228,130 @@ impl ViewMode {
     }
 }
 
+/// Cinematic post-processing settings: Bokeh DoF, camera motion blur, lens effects, and color grading.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PostProcess {
+    /// World-space distance to the camera's sharp focus plane (for Bokeh DoF).
+    pub dof_focus_distance: f32,
+    /// Depth-of-field aperture blur strength (`0.0` disables DoF).
+    pub dof_aperture: f32,
+    /// Maximum circle-of-confusion blur extent in pixels.
+    pub dof_max_blur: f32,
+    /// Camera motion blur shutter strength (`0.0` disables motion blur, `0.0..=1.0`).
+    pub motion_blur: f32,
+    /// Edge darkening vignette intensity (`0.0..=1.0`).
+    pub vignette: f32,
+    /// Radial RGB chromatic aberration dispersion (`0.0..=1.0`).
+    pub chromatic_aberration: f32,
+    /// Subtle animated film grain intensity (`0.0..=1.0`).
+    pub film_grain: f32,
+    /// Filmic contrast multiplier (`1.0` is neutral).
+    pub contrast: f32,
+    /// Colour saturation multiplier (`1.0` is neutral, `0.0` is monochrome).
+    pub saturation: f32,
+    /// White-balance colour temperature shift (`-1.0` cool blue to `+1.0` warm amber).
+    pub temperature: f32,
+    /// White-balance green/magenta tint shift (`-1.0` green to `+1.0` magenta).
+    pub tint: f32,
+    /// Shadow lift offset per RGB channel (`[0.0; 3]` is neutral).
+    pub lift: [f32; 3],
+    /// Midtone gamma multiplier per RGB channel (`[1.0; 3]` is neutral).
+    pub gamma: [f32; 3],
+    /// Highlight gain multiplier per RGB channel (`[1.0; 3]` is neutral).
+    pub gain: [f32; 3],
+    /// Frame seed / time for animated film grain.
+    pub grain_time: f32,
+}
+
+impl Default for PostProcess {
+    fn default() -> Self {
+        Self::neutral()
+    }
+}
+
+impl PostProcess {
+    /// Neutral pass-through settings with zero active post-processing overhead.
+    pub const fn neutral() -> Self {
+        Self {
+            dof_focus_distance: 5.0,
+            dof_aperture: 0.0,
+            dof_max_blur: 10.0,
+            motion_blur: 0.0,
+            vignette: 0.0,
+            chromatic_aberration: 0.0,
+            film_grain: 0.0,
+            contrast: 1.0,
+            saturation: 1.0,
+            temperature: 0.0,
+            tint: 0.0,
+            lift: [0.0, 0.0, 0.0],
+            gamma: [1.0, 1.0, 1.0],
+            gain: [1.0, 1.0, 1.0],
+            grain_time: 0.0,
+        }
+    }
+
+    /// Subtle theatrical film look (gentle vignette, slight warmth, crisp contrast).
+    pub const fn cinematic() -> Self {
+        Self {
+            vignette: 0.32,
+            chromatic_aberration: 0.14,
+            film_grain: 0.05,
+            contrast: 1.08,
+            saturation: 1.06,
+            temperature: 0.08,
+            gain: [1.03, 1.01, 0.98],
+            ..Self::neutral()
+        }
+    }
+
+    /// Shallow-depth-of-field portrait preset focused at `focus_distance` world units.
+    pub const fn portrait_dof(focus_distance: f32) -> Self {
+        Self {
+            dof_focus_distance: focus_distance,
+            dof_aperture: 0.65,
+            dof_max_blur: 12.0,
+            vignette: 0.25,
+            contrast: 1.04,
+            ..Self::neutral()
+        }
+    }
+
+    /// Warm desaturated vintage film grade.
+    pub const fn vintage() -> Self {
+        Self {
+            vignette: 0.45,
+            chromatic_aberration: 0.22,
+            film_grain: 0.14,
+            contrast: 0.94,
+            saturation: 0.78,
+            temperature: 0.22,
+            tint: -0.05,
+            lift: [0.02, 0.015, 0.005],
+            gamma: [1.02, 1.0, 0.95],
+            gain: [1.04, 0.98, 0.90],
+            ..Self::neutral()
+        }
+    }
+
+    /// Returns `true` when every post-processing control is at its exact neutral identity.
+    pub fn is_neutral(&self) -> bool {
+        self.dof_aperture.abs() < 1e-4
+            && self.motion_blur.abs() < 1e-4
+            && self.vignette.abs() < 1e-4
+            && self.chromatic_aberration.abs() < 1e-4
+            && self.film_grain.abs() < 1e-4
+            && (self.contrast - 1.0).abs() < 1e-4
+            && (self.saturation - 1.0).abs() < 1e-4
+            && self.temperature.abs() < 1e-4
+            && self.tint.abs() < 1e-4
+            && self.lift.iter().all(|v| v.abs() < 1e-4)
+            && self.gamma.iter().all(|v| (*v - 1.0).abs() < 1e-4)
+            && self.gain.iter().all(|v| (*v - 1.0).abs() < 1e-4)
+    }
+}
+
 /// A camera, directional & local lights, atmosphere, terrain, and solid shapes.
 /// Right-handed, Y up, with the floor at `y = 0`.
 #[derive(Clone, Debug)]
@@ -260,6 +384,8 @@ pub struct Scene3d {
     pub ssr_strength: f32,
     /// Exposure compensation in EV stops (0.0 is neutral).
     pub exposure: f32,
+    /// Cinematic post-processing settings (Bokeh DoF, motion blur, vignette, color grading).
+    pub post: PostProcess,
 }
 
 impl Default for Scene3d {
@@ -279,6 +405,7 @@ impl Default for Scene3d {
             ao_strength: 0.65,
             ssr_strength: 0.0,
             exposure: 0.0,
+            post: PostProcess::neutral(),
         }
     }
 }

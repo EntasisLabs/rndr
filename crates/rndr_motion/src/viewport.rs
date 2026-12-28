@@ -16,6 +16,7 @@ use crate::gtao::Gtao;
 use crate::ibl::Ibl;
 use crate::lights::{pack_lights, LIGHTS_UNIFORM_FLOATS};
 use crate::paint3d::PaintCanvas3d;
+use crate::postfx::{PostFx, PostFxFrameParams};
 use crate::scene::{Cube, Face, Floor, Scene3d, Shape, ViewMode};
 use crate::shadow::{CascadeSet, CASCADE_COUNT, CSM_UNIFORM_FLOATS};
 use crate::skin::Skins;
@@ -230,6 +231,14 @@ struct UploadedSurface {
     normal: wgpu::TextureView,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum BloomSource {
+    #[default]
+    Resolved,
+    Composed,
+    PostFx,
+}
+
 struct Gpu {
     device: wgpu::Device,
     shader: wgpu::ShaderModule,
@@ -249,11 +258,13 @@ struct Gpu {
     sparks_1x: Option<wgpu::RenderPipeline>,
     composite_hdr: wgpu::RenderPipeline,
     bloom: Option<Bloom>,
-    bloom_on_composed: bool,
+    bloom_source: BloomSource,
     ibl: Option<Ibl>,
     gtao: Option<Gtao>,
     ssr: Option<Ssr>,
     fog: Option<FogPass>,
+    postfx: Option<PostFx>,
+    prev_view_proj: Option<Mat4>,
     terrain: Option<TerrainGpu>,
     place: wgpu::RenderPipeline,
     canvas_sampler: wgpu::Sampler,
@@ -484,7 +495,7 @@ impl GpuEffect for Viewport {
             terrain_gpu.update(cx.device, cx.queue, terrain);
         }
         let composed = gpu.draw_scene(cx, &scene, &self.canvases, &self.surfaces, cascades, aspect);
-        gpu.place(cx, &scene, composed);
+        gpu.place(cx, &scene, aspect, composed);
     }
 }
 
@@ -794,11 +805,13 @@ impl Gpu {
             sparks_1x: None,
             composite_hdr,
             bloom: None,
-            bloom_on_composed: false,
+            bloom_source: BloomSource::Resolved,
             ibl: None,
             gtao: None,
             ssr: None,
             fog: None,
+            postfx: None,
+            prev_view_proj: None,
             terrain: None,
             layouts,
             place,
@@ -832,6 +845,10 @@ impl Gpu {
         if let Some(fog) = &mut self.fog {
             fog.forget();
         }
+        if let Some(postfx) = &mut self.postfx {
+            postfx.forget();
+        }
+        self.prev_view_proj = None;
         let attachment = wgpu::TextureUsages::RENDER_ATTACHMENT;
         self.picture = Some(Picture {
             size,
@@ -1216,7 +1233,9 @@ impl Gpu {
         let ssr_active = lit_mode && scene.ssr_strength > 0.001;
         let fog_active = lit_mode && scene.fog.is_some();
         let use_composite = ssr_active || fog_active;
-        let need_depth_1x = ao_active || use_composite;
+        let post_needs_depth = lit_mode
+            && (scene.post.dof_aperture.abs() > 1e-4 || scene.post.motion_blur.abs() > 1e-4);
+        let need_depth_1x = ao_active || use_composite || post_needs_depth;
         let ao_strength = if scene.view_mode == ViewMode::AmbientOcclusion {
             scene.ao_strength.max(1.0)
         } else {
@@ -1748,25 +1767,85 @@ impl Gpu {
         }
     }
 
-    fn place(&mut self, cx: &mut EffectContext<'_>, scene: &Scene3d, use_composed: bool) {
+    fn place(
+        &mut self,
+        cx: &mut EffectContext<'_>,
+        scene: &Scene3d,
+        aspect: f32,
+        use_composed: bool,
+    ) {
         let Some(picture) = &self.picture else {
             return;
         };
-        if self.bloom_on_composed != use_composed {
-            if let Some(bloom) = &mut self.bloom {
-                bloom.forget();
-            }
-            self.bloom_on_composed = use_composed;
-        }
         let hdr_source = if use_composed {
             &picture.composed
         } else {
             &picture.resolved
         };
+        let lit_mode = matches!(
+            scene.view_mode,
+            ViewMode::Lit | ViewMode::Wireframe | ViewMode::Cascades
+        );
+        let [w, h] = picture.size;
+
+        // Pass 5: Cinematic PostFX (Bokeh DoF, motion blur, lens vignette/CA, color grading)
+        // runs on the composited HDR image (opaque + SSR + height fog + clear/sparks) before bloom.
+        let view = scene.camera.view();
+        let view_proj = scene.camera.projection(aspect) * view;
+        let prev_view_proj = self.prev_view_proj.unwrap_or(view_proj);
+        self.prev_view_proj = Some(view_proj);
+        let (near, far) = scene.camera.near_far();
+        let (graded_view, source_kind) = if lit_mode && !scene.post.is_neutral() {
+            let post_params = PostFxFrameParams {
+                post: scene.post,
+                inv_view_proj: view_proj.inverse(),
+                prev_view_proj,
+                view_z_row: -view.row(2),
+                near,
+                far,
+            };
+            let postfx = self.postfx.get_or_insert_with(|| PostFx::new(&self.device));
+            match postfx.render(
+                cx.device,
+                cx.queue,
+                cx.encoder,
+                w,
+                h,
+                &post_params,
+                hdr_source,
+                &picture.depth_1x,
+            ) {
+                Some(view) => (view, BloomSource::PostFx),
+                None => (
+                    hdr_source,
+                    if use_composed {
+                        BloomSource::Composed
+                    } else {
+                        BloomSource::Resolved
+                    },
+                ),
+            }
+        } else {
+            (
+                hdr_source,
+                if use_composed {
+                    BloomSource::Composed
+                } else {
+                    BloomSource::Resolved
+                },
+            )
+        };
+
+        if self.bloom_source != source_kind {
+            if let Some(bloom) = &mut self.bloom {
+                bloom.forget();
+            }
+            self.bloom_source = source_kind;
+        }
         let bright = scene.is_bright();
         let spilled = if bright && self.float_target {
             let bloom = self.bloom.get_or_insert_with(|| Bloom::new(&self.device));
-            bloom.draw(cx, hdr_source, picture.size)
+            bloom.draw(cx, graded_view, picture.size)
         } else {
             &self.blank
         };
@@ -1780,7 +1859,7 @@ impl Gpu {
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
-                    resource: wgpu::BindingResource::TextureView(hdr_source),
+                    resource: wgpu::BindingResource::TextureView(graded_view),
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,

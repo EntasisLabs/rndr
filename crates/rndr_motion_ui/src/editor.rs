@@ -10,9 +10,9 @@ use rndr_kit::{PointerButton, PointerEvent, PointerKind};
 use rndr_motion::glam::Vec3;
 use rndr_motion::{
     Block, BlockId, CameraPart, Cue, Document, Ease, Edit, EditError, Face, Fog, Gizmo, Grab, Ink,
-    Light, Model, Moment, Motions, Object, ObjectId, OrbitCamera, Placed, Printer, Project,
-    Property, Role, Rub, Scene3d, Shape, SharedScene, Shift, SkyKind, Sound, SoundTrack, Terrain,
-    Tool, Track, TrackEdit, View, ViewMode,
+    Light, Model, Moment, Motions, Object, ObjectId, OrbitCamera, Placed, PostProcess, Printer,
+    Project, Property, Role, Rub, Scene3d, Shape, SharedScene, Shift, SkyKind, Sound, SoundTrack,
+    Terrain, Tool, Track, TrackEdit, View, ViewMode,
 };
 
 use crate::export::{Export, Exported, Shot};
@@ -455,6 +455,8 @@ pub enum Act {
     ToggleFog,
     /// Toggle procedural terrain & instanced foliage in the viewport.
     ToggleTerrain,
+    /// Cycle cinematic post-processing preset (Off, Cinema, DoF, Vintage).
+    CyclePost,
     /// A slider was let go.
     LetGo,
 }
@@ -607,6 +609,8 @@ pub struct Editor {
     pub(crate) model: Modeling,
     /// How the viewport shades the scene (Lit, Clay, Normals, Material, AO, Cascades, Wireframe, Unlit).
     pub(crate) view_mode: ViewMode,
+    /// Active cinematic post-processing preset (0=Off, 1=Cinema, 2=DoF, 3=Vintage).
+    pub(crate) post_preset: u8,
     /// Play mode has just stopped, so its panels are to be back at once.
     pub(crate) returned: bool,
     /// Asks for a frame when there is progress to show.
@@ -625,6 +629,16 @@ impl Default for Editor {
 }
 
 impl Editor {
+    /// Display name for the active cinematic post-processing preset button.
+    pub(crate) fn post_preset_name(&self) -> &'static str {
+        match self.post_preset {
+            1 => "Cinema",
+            2 => "DoF",
+            3 => "Vintage",
+            _ => "Grade",
+        }
+    }
+
     fn with(project: Project, selected: Option<Pick>, path: Option<PathBuf>) -> Self {
         let mut editor = Self {
             saved: project.document().clone(),
@@ -675,6 +689,7 @@ impl Editor {
             print: Print::default(),
             model: Modeling::default(),
             view_mode: ViewMode::Lit,
+            post_preset: 0,
             returned: false,
             wake: Arc::new(NopWake),
             shown: SharedScene::default(),
@@ -1311,6 +1326,7 @@ impl Editor {
                     .then(Terrain::studio_default);
                 self.edit(Edit::SetTerrain(next));
             }
+            Act::CyclePost => self.post_preset = (self.post_preset + 1) % 4,
             Act::Aim(event) => self.aim(event),
             Act::Size(size) => self.edit(Edit::SetSize(size)),
             Act::Swatch(event) => {
@@ -2300,6 +2316,12 @@ impl Editor {
     pub(crate) fn scene(&self) -> Scene3d {
         let mut scene = self.document().scene(self.frame, self.seen());
         scene.view_mode = self.view_mode;
+        scene.post = match self.post_preset {
+            1 => PostProcess::cinematic(),
+            2 => PostProcess::portrait_dof(scene.camera.distance),
+            3 => PostProcess::vintage(),
+            _ => PostProcess::neutral(),
+        };
         self.cut_holes(&mut scene);
         scene
     }

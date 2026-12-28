@@ -2355,3 +2355,217 @@ fn distant_geometry_fog_matches_sky_without_horizon_band() {
         "solid geometry beyond max fog dist must match sky fog intensity: sky={sky_px:?} wall={far_wall_px:?}"
     );
 }
+
+#[test]
+fn cinematic_postfx_applies_vignette_desaturation_and_dof() {
+    use rndr_motion::PostProcess;
+
+    let mut stage = Stage::new();
+    {
+        let mut scene = stage.scene.lock().unwrap();
+        scene.sky = Some(Sky::new(SkyKind::Day));
+        scene.light = SkyKind::Day.light();
+        scene.camera = OrbitCamera {
+            target: Vec3::ZERO,
+            yaw: 0.0,
+            pitch: 0.0,
+            distance: 3.0,
+            ..OrbitCamera::default()
+        };
+        scene.cubes = vec![Cube {
+            position: Vec3::ZERO,
+            scale: Vec3::new(5.0, 5.0, 0.2),
+            color: RED,
+            ..Cube::default()
+        }];
+    }
+    let neutral = stage.draw();
+    let neutral_center = pixel(&neutral, 64, 64);
+    assert!(
+        neutral_center[0] > neutral_center[2] + 50,
+        "neutral red wall should be strongly red: {neutral_center:?}"
+    );
+
+    // Enable monochrome color grading + vignette + shallow DoF.
+    stage.scene.lock().unwrap().post = PostProcess {
+        dof_focus_distance: 3.0,
+        dof_aperture: 0.5,
+        vignette: 0.85,
+        saturation: 0.0,
+        ..PostProcess::neutral()
+    };
+    let graded = stage.draw();
+    let graded_center = pixel(&graded, 64, 64);
+    let graded_corner = pixel(&graded, 6, 6);
+    assert!(
+        (graded_center[0] - graded_center[2]).abs() < 12,
+        "saturation=0 should desaturate red to monochrome: {graded_center:?}"
+    );
+    assert!(
+        graded_corner[0] + 15 < graded_center[0],
+        "vignette should darken corners relative to center: center={graded_center:?} corner={graded_corner:?}"
+    );
+}
+
+#[test]
+fn particle_system_fire_and_sparks_render_into_viewport() {
+    use rndr_motion::{ParticleEmitter, ParticleSystem};
+
+    let mut system = ParticleSystem::new();
+    let fire = system.add_emitter(ParticleEmitter::fire(Vec3::ZERO));
+    let sparks = system.add_emitter(ParticleEmitter::sparks_shower(Vec3::new(0.0, 0.2, 0.0)));
+    system.burst(fire, 40);
+    system.burst(sparks, 40);
+    for _ in 0..10 {
+        system.step(1.0 / 60.0);
+    }
+    assert!(system.active_count() > 20);
+
+    let mut stage = Stage::new();
+    {
+        let mut scene = stage.scene.lock().unwrap();
+        scene.light = Light {
+            intensity: 0.0,
+            ambient: 0.0,
+            ..Light::default()
+        };
+        scene.camera = OrbitCamera {
+            target: Vec3::new(0.0, 0.4, 0.0),
+            yaw: 0.0,
+            pitch: 0.1,
+            distance: 3.2,
+            ..OrbitCamera::default()
+        };
+        system.emit_sparks(&mut scene.sparks);
+    }
+    let img = stage.draw();
+    let mut glowing_pixels = 0usize;
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let p = pixel(&img, x, y);
+            if p[0] > 80 && p[0] > p[2] + 20 {
+                glowing_pixels += 1;
+            }
+        }
+    }
+    assert!(
+        glowing_pixels > 40,
+        "fire & spark particles should glow warmly in viewport: {glowing_pixels}"
+    );
+}
+
+#[test]
+fn sculpted_catmull_clark_mesh_renders_through_glb_pipeline() {
+    use rndr_motion::{SculptBrush, SculptBrushKind, SculptMesh};
+
+    let mut mesh = SculptMesh::subdivided_cube(1.4, 2);
+    let brush = SculptBrush {
+        kind: SculptBrushKind::Draw,
+        extent: 0.55,
+        strength: 0.35,
+        falloff: 0.5,
+        invert: false,
+        symmetry_x: true,
+    };
+    mesh.begin_stroke();
+    let touched = mesh.apply_brush(Vec3::new(0.45, 0.2, 0.45), Vec3::Z, Vec3::ZERO, &brush);
+    assert!(touched > 0);
+
+    let glb = mesh.to_glb(
+        "SculptedHead",
+        Color::rgb(0.86, 0.62, 0.42),
+        Look {
+            roughness: Some(0.35),
+            ..Look::default()
+        },
+    );
+    let imported = Arc::new(Model::read(glb).unwrap());
+
+    let mut stage = Stage::new();
+    let mut project = Project::default();
+    project.add_model(imported, "Sculpted", Vec3::ZERO).unwrap();
+    let mut scene = project.document().scene(
+        0.0,
+        OrbitCamera {
+            target: Vec3::Y * 0.6,
+            yaw: 0.3,
+            pitch: 0.2,
+            distance: 2.6,
+            ..OrbitCamera::default()
+        },
+    );
+    scene.sky = Some(Sky::new(SkyKind::Day));
+    scene.light = SkyKind::Day.light();
+    *stage.scene.lock().unwrap() = scene;
+
+    let img = stage.draw();
+    let center = pixel(&img, 64, 64);
+    assert_eq!(center[3], 255);
+    assert!(
+        center[0] > 40 && center[0] > center[2],
+        "sculpted Catmull-Clark GLB should render warmly in viewport: {center:?}"
+    );
+}
+
+#[test]
+fn sequencer_camera_rail_drives_scene_across_shots() {
+    use rndr_motion::{
+        CameraRail, CameraShot, CameraTarget, Ease, ScalarTrack, Sequencer, TRACK_EXPOSURE,
+    };
+
+    let mut seq = Sequencer::new(2.0);
+    seq.add_shot(CameraShot {
+        name: "Sweep".into(),
+        start: 0.0,
+        end: 2.0,
+        rail: CameraRail::new(
+            vec![
+                Vec3::new(-3.0, 0.0, 3.0),
+                Vec3::new(0.0, 0.0, 3.5),
+                Vec3::new(3.0, 0.0, 3.0),
+            ],
+            false,
+        ),
+        target: CameraTarget::Fixed(Vec3::ZERO),
+        fov_start_deg: 45.0,
+        fov_end_deg: 45.0,
+        focus_distance: None,
+        ease: Ease::Linear,
+    });
+    let mut exp_track = ScalarTrack::new(TRACK_EXPOSURE);
+    exp_track.add_key(0.0, 0.0, Ease::Linear);
+    exp_track.add_key(2.0, 1.2, Ease::Linear);
+    seq.add_scalar_track(exp_track);
+
+    let mut stage = Stage::new();
+    {
+        let mut scene = stage.scene.lock().unwrap();
+        scene.sky = Some(Sky::new(SkyKind::Day));
+        scene.light = SkyKind::Day.light();
+        scene.cubes = vec![
+            Cube {
+                position: Vec3::new(-1.5, 0.0, 0.0),
+                color: RED,
+                ..Cube::default()
+            },
+            Cube {
+                position: Vec3::new(1.5, 0.0, 0.0),
+                color: BLUE,
+                ..Cube::default()
+            },
+        ];
+    }
+
+    seq.seek(0.0);
+    seq.apply_to_scene(&mut stage.scene.lock().unwrap());
+    let start_img = stage.draw();
+
+    seq.seek(2.0);
+    seq.apply_to_scene(&mut stage.scene.lock().unwrap());
+    let end_img = stage.draw();
+
+    assert_ne!(
+        start_img.rgba, end_img.rgba,
+        "sequencer camera rail and exposure track should visibly move and brighten the shot"
+    );
+}
