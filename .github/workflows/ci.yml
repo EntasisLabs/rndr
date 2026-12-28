@@ -191,6 +191,29 @@ jobs:
             throw "Missing Desktop Workshop executable icon group: $exe"
           }
 
+      # A window is made hidden and shown with its first frame. Win32 need not
+      # ask a hidden window to paint, so only running one tells that it shows.
+      - name: A window shows on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        timeout-minutes: 3
+        run: |
+          $metadata = cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
+          $exe = Join-Path $metadata.target_directory 'debug/idle.exe'
+          $app = Start-Process $exe -NoNewWindow -PassThru
+          try {
+            # Only a window that can be seen is a main window. Its title tells
+            # it from a console.
+            for ($i = 0; $i -lt 120 -and $app.MainWindowTitle -ne 'rndr'; $i++) {
+              if ($app.HasExited) { throw "idle.exe exited with $($app.ExitCode)" }
+              Start-Sleep -Milliseconds 500
+              $app.Refresh()
+            }
+            if ($app.MainWindowTitle -ne 'rndr') { throw 'The window never showed' }
+          } finally {
+            if (!$app.HasExited) { $app.Kill() }
+          }
+
       - name: Build native semantic galleries with observation
         run: cargo build -p rndr --features observe,ui --example ui_gallery --example data_gallery --example data_editors_gallery --example selection_gallery --example virtual_list_gallery --example markdown_gallery --example item_drag
 

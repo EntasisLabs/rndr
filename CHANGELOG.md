@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A window shows on Windows. It is made hidden and shown with its first frame, but that frame waited for a paint message, which Win32 need not send to a hidden window, so it could stay hidden for good. The runner now draws the first frame itself once the device is ready. An application that shows its window in a `NativeHost` to get around this no longer needs to.
 - `NextPaint` hands the next painted frame to a callback once, before Render systems run, so an application can draw its own window again at another size for a screenshot.
 - Accessibility relations (controls, labelled by, described by, active descendant) name only nodes in the same published tree. One that pointed at a hidden, unmarked or folded entity named a node the platform never received.
 
