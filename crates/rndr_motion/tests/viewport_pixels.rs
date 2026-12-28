@@ -2355,3 +2355,554 @@ fn distant_geometry_fog_matches_sky_without_horizon_band() {
         "solid geometry beyond max fog dist must match sky fog intensity: sky={sky_px:?} wall={far_wall_px:?}"
     );
 }
+
+#[test]
+fn cinematic_postfx_applies_vignette_desaturation_and_dof() {
+    use rndr_motion::PostProcess;
+
+    let mut stage = Stage::new();
+    {
+        let mut scene = stage.scene.lock().unwrap();
+        scene.sky = Some(Sky::new(SkyKind::Day));
+        scene.light = SkyKind::Day.light();
+        scene.camera = OrbitCamera {
+            target: Vec3::ZERO,
+            yaw: 0.0,
+            pitch: 0.0,
+            distance: 3.0,
+            ..OrbitCamera::default()
+        };
+        scene.cubes = vec![Cube {
+            position: Vec3::ZERO,
+            scale: Vec3::new(5.0, 5.0, 0.2),
+            color: RED,
+            ..Cube::default()
+        }];
+    }
+    let neutral = stage.draw();
+    let neutral_center = pixel(&neutral, 64, 64);
+    assert!(
+        neutral_center[0] > neutral_center[2] + 50,
+        "neutral red wall should be strongly red: {neutral_center:?}"
+    );
+
+    // Enable monochrome color grading + vignette + shallow DoF.
+    stage.scene.lock().unwrap().post = PostProcess {
+        dof_focus_distance: 3.0,
+        dof_aperture: 0.5,
+        vignette: 0.85,
+        saturation: 0.0,
+        ..PostProcess::neutral()
+    };
+    let graded = stage.draw();
+    let graded_center = pixel(&graded, 64, 64);
+    let graded_corner = pixel(&graded, 6, 6);
+    assert!(
+        (graded_center[0] - graded_center[2]).abs() < 12,
+        "saturation=0 should desaturate red to monochrome: {graded_center:?}"
+    );
+    assert!(
+        graded_corner[0] + 15 < graded_center[0],
+        "vignette should darken corners relative to center: center={graded_center:?} corner={graded_corner:?}"
+    );
+}
+
+#[test]
+fn particle_system_fire_and_sparks_render_into_viewport() {
+    use rndr_motion::{ParticleEmitter, ParticleSystem};
+
+    let mut system = ParticleSystem::new();
+    let fire = system.add_emitter(ParticleEmitter::fire(Vec3::ZERO));
+    let sparks = system.add_emitter(ParticleEmitter::sparks_shower(Vec3::new(0.0, 0.2, 0.0)));
+    system.burst(fire, 40);
+    system.burst(sparks, 40);
+    for _ in 0..10 {
+        system.step(1.0 / 60.0);
+    }
+    assert!(system.active_count() > 20);
+
+    let mut stage = Stage::new();
+    {
+        let mut scene = stage.scene.lock().unwrap();
+        scene.light = Light {
+            intensity: 0.0,
+            ambient: 0.0,
+            ..Light::default()
+        };
+        scene.camera = OrbitCamera {
+            target: Vec3::new(0.0, 0.4, 0.0),
+            yaw: 0.0,
+            pitch: 0.1,
+            distance: 3.2,
+            ..OrbitCamera::default()
+        };
+        system.emit_sparks(&mut scene.sparks);
+    }
+    let img = stage.draw();
+    let mut glowing_pixels = 0usize;
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let p = pixel(&img, x, y);
+            if p[0] > 80 && p[0] > p[2] + 20 {
+                glowing_pixels += 1;
+            }
+        }
+    }
+    assert!(
+        glowing_pixels > 40,
+        "fire & spark particles should glow warmly in viewport: {glowing_pixels}"
+    );
+}
+
+#[test]
+fn sculpted_catmull_clark_mesh_renders_through_glb_pipeline() {
+    use rndr_motion::{SculptBrush, SculptBrushKind, SculptMesh};
+
+    let mut mesh = SculptMesh::subdivided_cube(1.4, 2);
+    let brush = SculptBrush {
+        kind: SculptBrushKind::Draw,
+        extent: 0.55,
+        strength: 0.35,
+        falloff: 0.5,
+        invert: false,
+        symmetry_x: true,
+    };
+    mesh.begin_stroke();
+    let touched = mesh.apply_brush(Vec3::new(0.45, 0.2, 0.45), Vec3::Z, Vec3::ZERO, &brush);
+    assert!(touched > 0);
+
+    let glb = mesh.to_glb(
+        "SculptedHead",
+        Color::rgb(0.86, 0.62, 0.42),
+        Look {
+            roughness: Some(0.35),
+            ..Look::default()
+        },
+    );
+    let imported = Arc::new(Model::read(glb).unwrap());
+
+    let mut stage = Stage::new();
+    let mut project = Project::default();
+    project.add_model(imported, "Sculpted", Vec3::ZERO).unwrap();
+    let mut scene = project.document().scene(
+        0.0,
+        OrbitCamera {
+            target: Vec3::Y * 0.6,
+            yaw: 0.3,
+            pitch: 0.2,
+            distance: 2.6,
+            ..OrbitCamera::default()
+        },
+    );
+    scene.sky = Some(Sky::new(SkyKind::Day));
+    scene.light = SkyKind::Day.light();
+    *stage.scene.lock().unwrap() = scene;
+
+    let img = stage.draw();
+    let center = pixel(&img, 64, 64);
+    assert_eq!(center[3], 255);
+    assert!(
+        center[0] > 40 && center[0] > center[2],
+        "sculpted Catmull-Clark GLB should render warmly in viewport: {center:?}"
+    );
+}
+
+#[test]
+fn sequencer_camera_rail_drives_scene_across_shots() {
+    use rndr_motion::{
+        CameraRail, CameraShot, CameraTarget, Ease, ScalarTrack, Sequencer, TRACK_EXPOSURE,
+    };
+
+    let mut seq = Sequencer::new(2.0);
+    seq.add_shot(CameraShot {
+        name: "Sweep".into(),
+        start: 0.0,
+        end: 2.0,
+        rail: CameraRail::new(
+            vec![
+                Vec3::new(-3.0, 0.0, 3.0),
+                Vec3::new(0.0, 0.0, 3.5),
+                Vec3::new(3.0, 0.0, 3.0),
+            ],
+            false,
+        ),
+        target: CameraTarget::Fixed(Vec3::ZERO),
+        fov_start_deg: 45.0,
+        fov_end_deg: 45.0,
+        focus_distance: None,
+        ease: Ease::Linear,
+    });
+    let mut exp_track = ScalarTrack::new(TRACK_EXPOSURE);
+    exp_track.add_key(0.0, 0.0, Ease::Linear);
+    exp_track.add_key(2.0, 1.2, Ease::Linear);
+    seq.add_scalar_track(exp_track);
+
+    let mut stage = Stage::new();
+    {
+        let mut scene = stage.scene.lock().unwrap();
+        scene.sky = Some(Sky::new(SkyKind::Day));
+        scene.light = SkyKind::Day.light();
+        scene.cubes = vec![
+            Cube {
+                position: Vec3::new(-1.5, 0.0, 0.0),
+                color: RED,
+                ..Cube::default()
+            },
+            Cube {
+                position: Vec3::new(1.5, 0.0, 0.0),
+                color: BLUE,
+                ..Cube::default()
+            },
+        ];
+    }
+
+    seq.seek(0.0);
+    seq.apply_to_scene(&mut stage.scene.lock().unwrap());
+    let start_img = stage.draw();
+
+    seq.seek(2.0);
+    seq.apply_to_scene(&mut stage.scene.lock().unwrap());
+    let end_img = stage.draw();
+
+    assert_ne!(
+        start_img.rgba, end_img.rgba,
+        "sequencer camera rail and exposure track should visibly move and brighten the shot"
+    );
+}
+
+#[test]
+fn bloom_follows_postfx_toggle_without_stale_glow() {
+    // Regression test for 252-2: toggling PostFX on and off must rebind bloom's source view
+    // so bloom never freezes an old PostFX frame on screen or reads ungraded color.
+    use rndr_motion::PostProcess;
+
+    let mut stage = Stage::new();
+    {
+        let mut scene = stage.scene.lock().unwrap();
+        scene.sky = None;
+        scene.floor = Floor::None;
+        scene.light = Light {
+            intensity: 0.0,
+            ambient: 0.0,
+            ..Light::default()
+        };
+        scene.camera = OrbitCamera {
+            target: Vec3::ZERO,
+            yaw: 0.0,
+            pitch: 0.0,
+            distance: 5.0,
+            ..OrbitCamera::default()
+        };
+        scene.cubes = vec![Cube {
+            position: Vec3::new(-1.2, 0.0, 0.0),
+            scale: Vec3::splat(0.7),
+            color: RED,
+            look: Look {
+                glow: 4.0,
+                ..Look::default()
+            },
+            ..Cube::default()
+        }];
+        scene.post = PostProcess {
+            saturation: 0.0,
+            ..PostProcess::neutral()
+        };
+    }
+    // Frame 1: PostFX monochrome active — bloom must also be monochrome (reads PostFX output).
+    let mono_img = stage.draw();
+    let mono_halo = pixel(&mono_img, 42, 64);
+    assert!(
+        mono_halo[0] > 20 && (mono_halo[0] - mono_halo[2]).abs() < 12,
+        "bloom under saturation=0 must be monochrome, not colored: {mono_halo:?}"
+    );
+
+    // Frame 2: Turn PostFX off and move a glowing BLUE cube to the far right (+1.8).
+    // Bloom must rebind to the ungraded HDR target (bright blue on right, zero red/grey ghost on left).
+    {
+        let mut scene = stage.scene.lock().unwrap();
+        scene.post = PostProcess::neutral();
+        scene.cubes[0].position = Vec3::new(1.8, 0.0, 0.0);
+        scene.cubes[0].color = BLUE;
+    }
+    let off_img = stage.draw();
+    let old_spot = pixel(&off_img, 36, 64);
+    let new_spot = pixel(&off_img, 96, 64);
+    assert!(
+        old_spot[0] < 10 && old_spot[1] < 10,
+        "turning PostFX off must not freeze old monochrome/red bloom on screen: old_spot={old_spot:?}"
+    );
+    assert!(
+        new_spot[2] > new_spot[0] + 60,
+        "bloom after turning PostFX off must reflect fresh blue cube on right: new_spot={new_spot:?}"
+    );
+}
+
+#[test]
+fn postfx_grades_ssr_reflections_and_height_fog() {
+    // Regression test for 252-3: SSR reflections and height fog must pass through PostFX so
+    // saturation=0 desaturates both and vignette darkens fogged corners.
+    use rndr_motion::{Fog, PostProcess};
+
+    let mut stage = Stage::new();
+    {
+        let mut scene = stage.scene.lock().unwrap();
+        scene.sky = None;
+        scene.floor = Floor::None;
+        scene.ssr_strength = 0.9;
+        scene.fog = Some(Fog {
+            density: 0.06,
+            height_falloff: 0.0,
+            base_height: 0.0,
+            inscattering: 0.0,
+            color: Some(Color::rgb(0.2, 0.5, 1.0)),
+            shafts: 0.0,
+        });
+        scene.camera = OrbitCamera {
+            target: Vec3::new(0.0, 0.4, 0.0),
+            yaw: 0.0,
+            pitch: 0.35,
+            distance: 4.2,
+            ..OrbitCamera::default()
+        };
+        scene.cubes = vec![
+            Cube {
+                position: Vec3::new(0.0, -0.05, 0.0),
+                scale: Vec3::new(8.0, 0.1, 8.0),
+                color: Color::rgb(0.9, 0.9, 0.9),
+                look: Look {
+                    metallic: 1.0,
+                    roughness: Some(0.04),
+                    ..Look::default()
+                },
+                ..Cube::default()
+            },
+            Cube {
+                position: Vec3::new(0.0, 1.4, -2.0),
+                scale: Vec3::new(6.0, 2.8, 0.2),
+                color: RED,
+                look: Look {
+                    glow: 1.5,
+                    ..Look::default()
+                },
+                ..Cube::default()
+            },
+        ];
+        scene.post = PostProcess {
+            saturation: 0.0,
+            vignette: 0.85,
+            ..PostProcess::neutral()
+        };
+    }
+    let img = stage.draw();
+    let refl = pixel(&img, 64, 96);
+    let fog_center = pixel(&img, 64, 20);
+    let fog_corner = pixel(&img, 4, 4);
+    assert!(
+        (refl[0] - refl[2]).abs() < 12,
+        "SSR reflection of red wall must be desaturated when saturation=0: {refl:?}"
+    );
+    assert!(
+        (fog_center[0] - fog_center[2]).abs() < 12,
+        "blue fog must be desaturated when saturation=0: {fog_center:?}"
+    );
+    assert!(
+        fog_corner[0] + 10 < fog_center[0],
+        "vignette must darken fogged corners: center={fog_center:?} corner={fog_corner:?}"
+    );
+}
+
+#[test]
+fn postfx_preserves_transparent_background_without_haze_or_hard_alpha_edge() {
+    // Regression test for 252-4: with sky: None, lift and film grain must not brighten alpha-0
+    // background pixels, and DoF must filter alpha together with RGB.
+    use rndr_motion::PostProcess;
+
+    let mut stage = Stage::new();
+    {
+        let mut scene = stage.scene.lock().unwrap();
+        scene.sky = None;
+        scene.floor = Floor::None;
+        scene.cubes = vec![Cube {
+            position: Vec3::ZERO,
+            scale: Vec3::splat(0.8),
+            color: RED,
+            ..Cube::default()
+        }];
+        scene.post = PostProcess::vintage();
+    }
+    let vintage_img = stage.draw();
+    let bg = pixel(&vintage_img, 4, 4);
+    assert_eq!(
+        bg,
+        [0, 0, 0, 0],
+        "Vintage lift/grain must leave empty sky:None background completely transparent: {bg:?}"
+    );
+
+    // Out-of-focus cube with heavy DoF over sky: None must never write RGB > 10 with alpha == 0.
+    {
+        let mut scene = stage.scene.lock().unwrap();
+        scene.post = PostProcess {
+            dof_focus_distance: 20.0,
+            dof_aperture: 1.5,
+            dof_max_blur: 14.0,
+            ..PostProcess::neutral()
+        };
+    }
+    let dof_img = stage.draw();
+    let mut bad_halo = 0usize;
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let p = pixel(&dof_img, x, y);
+            if p[3] == 0 && (p[0] > 8 || p[1] > 8 || p[2] > 8) {
+                bad_halo += 1;
+            }
+        }
+    }
+    assert_eq!(
+        bad_halo, 0,
+        "DoF over transparent background must filter alpha with RGB (found {bad_halo} RGB>8 alpha=0 pixels)"
+    );
+}
+
+#[test]
+fn dof_keeps_focused_grid_floor_and_fire_sparks_sharp() {
+    // Regression test for 252-5: grid lines and sparks at the focus plane must write depth into
+    // depth_1x before PostFX so DoF does not blur them as 200-unit sky.
+    use rndr_motion::{PostProcess, Spark, Speck};
+
+    let mut stage = Stage::new();
+    {
+        let mut scene = stage.scene.lock().unwrap();
+        scene.sky = None;
+        scene.floor = Floor::None;
+        scene.light = Light {
+            intensity: 0.0,
+            ambient: 0.0,
+            ..Light::default()
+        };
+        scene.camera = OrbitCamera {
+            target: Vec3::ZERO,
+            yaw: 0.0,
+            pitch: 0.0,
+            distance: 3.0,
+            ..OrbitCamera::default()
+        };
+        scene.sparks = vec![Spark {
+            at: Vec3::ZERO,
+            size: 0.14,
+            color: Color::rgb(1.0, 0.5, 0.1),
+            glow: 2.0,
+            speck: Speck::Soft,
+            turn: 0.0,
+        }];
+        scene.post = PostProcess::neutral();
+    }
+    let sharp_spark = stage.draw();
+    let sharp_center = pixel(&sharp_spark, 64, 64);
+
+    stage.scene.lock().unwrap().post = PostProcess {
+        dof_focus_distance: 3.0,
+        dof_aperture: 1.2,
+        dof_max_blur: 14.0,
+        ..PostProcess::neutral()
+    };
+    let dof_spark = stage.draw();
+    let dof_center = pixel(&dof_spark, 64, 64);
+    assert!(
+        sharp_center[0] > 180 && dof_center[0] >= sharp_center[0] - 25,
+        "focused spark at distance 3.0 must stay sharp under DoF, not smear away: sharp={sharp_center:?} dof={dof_center:?}"
+    );
+
+    // Now test the grid floor directly at the focus plane with sky: None.
+    {
+        let mut scene = stage.scene.lock().unwrap();
+        scene.sparks.clear();
+        scene.floor = Floor::Grid;
+        scene.light = Light::default();
+        scene.camera = OrbitCamera {
+            target: Vec3::ZERO,
+            yaw: 0.0,
+            pitch: 0.65,
+            distance: 3.5,
+            ..OrbitCamera::default()
+        };
+        scene.post = PostProcess::neutral();
+    }
+    let sharp_grid = stage.draw();
+    stage.scene.lock().unwrap().post = PostProcess {
+        dof_focus_distance: 3.5,
+        dof_aperture: 1.0,
+        dof_max_blur: 12.0,
+        ..PostProcess::neutral()
+    };
+    let dof_grid = stage.draw();
+    // Center pixel is right on the (0, 0, 0) major grid intersection at distance 3.5.
+    let grid_sharp_px = pixel(&sharp_grid, 64, 64);
+    let grid_dof_px = pixel(&dof_grid, 64, 64);
+    assert!(
+        (grid_dof_px[2] - grid_sharp_px[2]).abs() <= 15,
+        "focused grid intersection at distance 3.5 must stay sharp under DoF: sharp={grid_sharp_px:?} dof={grid_dof_px:?}"
+    );
+}
+
+#[test]
+fn motion_blur_skips_smear_on_camera_cut() {
+    // Regression test for 252-9: setting scene.camera_cut = true on a discontinuous camera jump
+    // must use the current view_proj as prev_view_proj so the cut frame renders cleanly without smear.
+    use rndr_motion::PostProcess;
+
+    let mut stage = Stage::new();
+    let cam_a = OrbitCamera {
+        target: Vec3::ZERO,
+        yaw: 0.0,
+        pitch: 0.1,
+        distance: 4.0,
+        ..OrbitCamera::default()
+    };
+    let cam_b = OrbitCamera {
+        target: Vec3::ZERO,
+        yaw: 1.2,
+        pitch: 0.1,
+        distance: 4.0,
+        ..OrbitCamera::default()
+    };
+    {
+        let mut scene = stage.scene.lock().unwrap();
+        scene.sky = Some(Sky::new(SkyKind::Day));
+        scene.light = SkyKind::Day.light();
+        scene.floor = Floor::None;
+        scene.camera = cam_b;
+        scene.cubes = vec![Cube {
+            position: Vec3::ZERO,
+            scale: Vec3::new(0.25, 2.0, 0.25),
+            color: RED,
+            ..Cube::default()
+        }];
+        scene.post = PostProcess {
+            motion_blur: 1.0,
+            ..PostProcess::neutral()
+        };
+    }
+    // Reference stationary frame at cam_b (drawn twice so prev == current).
+    let _ = stage.draw();
+    let stationary_b = stage.draw();
+
+    // Now render cam_a, then jump to cam_b WITH camera_cut = true.
+    {
+        let mut scene = stage.scene.lock().unwrap();
+        scene.camera = cam_a;
+        scene.camera_cut = false;
+    }
+    let _ = stage.draw();
+    {
+        let mut scene = stage.scene.lock().unwrap();
+        scene.camera = cam_b;
+        scene.camera_cut = true;
+    }
+    let cut_b = stage.draw();
+
+    assert_eq!(
+        cut_b.rgba, stationary_b.rgba,
+        "cut frame with camera_cut=true must match stationary render without motion blur smear"
+    );
+}

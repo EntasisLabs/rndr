@@ -484,6 +484,16 @@ impl Editor {
                     },
                     on_press = ToggleTerrain,
                 ),
+                post: Button(
+                    self.post_preset_name(),
+                    tooltip = "Cycle cinematic post-processing preset (Off, Cinema, DoF, Vintage)",
+                    variant = if !self.document().post().is_neutral() {
+                        Secondary
+                    } else {
+                        Quiet
+                    },
+                    on_press = CyclePost,
+                ),
                 step: if self.level.snaps {
                     Button(
                         self.step_name(),

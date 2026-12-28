@@ -82,14 +82,19 @@ mod lights;
 mod model;
 mod morph;
 mod paint3d;
+mod particles;
 #[cfg(test)]
 #[path = "../tests/person/mod.rs"]
 mod person;
+#[cfg(feature = "viewport")]
+mod postfx;
 #[cfg(feature = "print")]
 mod print;
 mod quantized;
 mod reach;
 mod scene;
+mod sculpt;
+mod sequencer;
 #[cfg(feature = "viewport")]
 mod shadow;
 mod sides;
@@ -99,6 +104,7 @@ mod skin;
 #[cfg(feature = "viewport")]
 mod sky;
 mod sound;
+mod spring;
 #[cfg(feature = "viewport")]
 mod ssr;
 mod terrain;
@@ -123,13 +129,28 @@ pub use glam;
 pub use history::Project;
 pub use model::Model;
 pub use paint3d::{paint_pick_hit, PaintBrush, PaintCanvas3d, PaintChannel};
+pub use particles::{
+    ColorGradient, ColorStop, EmitterShape, Particle, ParticleBurst, ParticleEmitter,
+    ParticleSystem, SizeCurve, SizeStop,
+};
 #[cfg(feature = "print")]
 pub use print::{Fix, Printout, Trouble, Workshop};
 pub use scene::{
     Cube, Face, FaceCanvas, Floor, Fog, Hit, Light, LocalLight, LocalLightKind, OrbitCamera,
-    Scene3d, Shape, Skin, Spark, Speck, ViewMode,
+    PostProcess, Scene3d, Shape, Skin, Spark, Speck, ViewMode,
+};
+pub use sculpt::{SculptBrush, SculptBrushKind, SculptHit, SculptMesh, SculptVertex};
+pub use sequencer::{
+    CameraRail, CameraShot, CameraTarget, ScalarKey, ScalarTrack, SequenceEvent, SequenceSample,
+    Sequencer, TRACK_DOF_APERTURE, TRACK_EXPOSURE, TRACK_FOG_DENSITY, TRACK_LIGHT_INTENSITY,
+    TRACK_SSR_STRENGTH,
 };
 pub use sound::{Cue, Sound, SoundTrack};
+pub use spring::{
+    AnimClipSource, AnimState, AnimStateMachine, BlendSample1D, BlendSample2D, BlendSpace1D,
+    BlendSpace2D, BoneMask, BoneTransform, Pose, SpringChain, SpringCollider, SpringConfig,
+    SpringNode,
+};
 pub use terrain::{Foliage, Terrain};
 pub use track::{Ease, Key, Track, TrackEdit};
 #[cfg(feature = "viewport")]

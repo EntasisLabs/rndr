@@ -1234,5 +1234,10 @@ fn an_object_gets_a_look_and_loses_it_again() {
         assert!(scene.ssr_strength > 0.5);
         assert!(scene.fog.is_some());
         assert!(scene.terrain.as_ref().is_some_and(|t| t.foliage.is_some()));
+        assert!(scene.post.is_neutral());
     }
+    ui.press("middle/center/tools/rest/post").unwrap();
+    assert!(!ui.screen().shown().lock().unwrap().post.is_neutral());
+    ui.press("middle/center/tools/rest/post").unwrap();
+    assert!(ui.screen().shown().lock().unwrap().post.dof_aperture > 0.5);
 }

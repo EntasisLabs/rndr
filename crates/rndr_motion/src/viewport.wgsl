@@ -1057,6 +1057,25 @@ fn grid_fs(in: GridOut) -> @location(0) vec4<f32> {
     return vec4(hue * kept, kept + 0.85 * dark * (1.0 - kept));
 }
 
+// Depth-only pass for visible floor grid coverage, run after SSR/fog and before PostFX
+// so DoF keeps focused grid lines crisp instead of blurring them as far-plane sky.
+@fragment
+fn grid_depth_fs(in: GridOut) {
+    let ink = max(lines(in.at, 0.5) * 0.10, lines(in.at, 2.5) * 0.28);
+    let away = length(in.at - frame.eye.xz);
+    let near = 1.0 - smoothstep(6.0, 26.0, away);
+    let line = ink * near * frame.eye.w;
+    var alpha = line;
+    if (frame.eye.y > 0.0) {
+        let up = max(frame.light.y, 0.0) * dot(frame.light_color.rgb, vec3(0.2126, 0.7152, 0.0722));
+        let share = up / max(up + frame.light.w, 1e-4);
+        alpha = max(alpha, 0.045 * near * share);
+    }
+    if (alpha <= 0.002) {
+        discard;
+    }
+}
+
 struct Placed {
     // Slot rect in target pixels.
     rect: vec4<f32>,

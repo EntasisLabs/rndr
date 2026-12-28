@@ -16,6 +16,7 @@ use crate::gtao::Gtao;
 use crate::ibl::Ibl;
 use crate::lights::{pack_lights, LIGHTS_UNIFORM_FLOATS};
 use crate::paint3d::PaintCanvas3d;
+use crate::postfx::{PostFx, PostFxFrameParams};
 use crate::scene::{Cube, Face, Floor, Scene3d, Shape, ViewMode};
 use crate::shadow::{CascadeSet, CASCADE_COUNT, CSM_UNIFORM_FLOATS};
 use crate::skin::Skins;
@@ -230,6 +231,14 @@ struct UploadedSurface {
     normal: wgpu::TextureView,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum BloomSource {
+    #[default]
+    Resolved,
+    Composed,
+    PostFx,
+}
+
 struct Gpu {
     device: wgpu::Device,
     shader: wgpu::ShaderModule,
@@ -244,16 +253,20 @@ struct Gpu {
     clear_faces_1x: wgpu::RenderPipeline,
     gbuf_faces: wgpu::RenderPipeline,
     grid: wgpu::RenderPipeline,
+    grid_depth: wgpu::RenderPipeline,
     sky_gpu: Option<SkyPipelines>,
     sparks: Option<wgpu::RenderPipeline>,
     sparks_1x: Option<wgpu::RenderPipeline>,
+    sparks_depth: Option<wgpu::RenderPipeline>,
     composite_hdr: wgpu::RenderPipeline,
     bloom: Option<Bloom>,
-    bloom_on_composed: bool,
+    bloom_source: BloomSource,
     ibl: Option<Ibl>,
     gtao: Option<Gtao>,
     ssr: Option<Ssr>,
     fog: Option<FogPass>,
+    postfx: Option<PostFx>,
+    prev_view_proj: Option<Mat4>,
     terrain: Option<TerrainGpu>,
     place: wgpu::RenderPipeline,
     canvas_sampler: wgpu::Sampler,
@@ -484,7 +497,7 @@ impl GpuEffect for Viewport {
             terrain_gpu.update(cx.device, cx.queue, terrain);
         }
         let composed = gpu.draw_scene(cx, &scene, &self.canvases, &self.surfaces, cascades, aspect);
-        gpu.place(cx, &scene, composed);
+        gpu.place(cx, &scene, aspect, composed);
     }
 }
 
@@ -655,6 +668,13 @@ impl Gpu {
             Depth::Clear,
         );
         let grid = draw(["grid_vs", "grid_fs"], &shaded, &[], Depth::Veil);
+        let grid_depth = shadow_pipeline(
+            device,
+            &shader,
+            ("grid_vs", Some("grid_depth_fs")),
+            &shaded,
+            &[],
+        );
         let composite_hdr = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("motion-composite-hdr"),
             layout: None,
@@ -789,16 +809,20 @@ impl Gpu {
             clear_faces_1x,
             gbuf_faces,
             grid,
+            grid_depth,
             sky_gpu: None,
             sparks: None,
             sparks_1x: None,
+            sparks_depth: None,
             composite_hdr,
             bloom: None,
-            bloom_on_composed: false,
+            bloom_source: BloomSource::Resolved,
             ibl: None,
             gtao: None,
             ssr: None,
             fog: None,
+            postfx: None,
+            prev_view_proj: None,
             terrain: None,
             layouts,
             place,
@@ -832,6 +856,10 @@ impl Gpu {
         if let Some(fog) = &mut self.fog {
             fog.forget();
         }
+        if let Some(postfx) = &mut self.postfx {
+            postfx.forget();
+        }
+        self.prev_view_proj = None;
         let attachment = wgpu::TextureUsages::RENDER_ATTACHMENT;
         self.picture = Some(Picture {
             size,
@@ -1067,9 +1095,16 @@ impl Gpu {
             &self.shader,
             ["spark_vs", "spark_fs"],
             &[&self.layouts.shaded],
-            &[Some(specks)],
+            &[Some(specks.clone())],
             (self.format, 1),
             Depth::Clear,
+        ));
+        self.sparks_depth = Some(shadow_pipeline(
+            &self.device,
+            &self.shader,
+            ("spark_vs", Some("spark_depth_fs")),
+            &[&self.layouts.shaded],
+            &[Some(specks)],
         ));
     }
 
@@ -1216,7 +1251,9 @@ impl Gpu {
         let ssr_active = lit_mode && scene.ssr_strength > 0.001;
         let fog_active = lit_mode && scene.fog.is_some();
         let use_composite = ssr_active || fog_active;
-        let need_depth_1x = ao_active || use_composite;
+        let post_needs_depth = lit_mode
+            && (scene.post.dof_aperture.abs() > 1e-4 || scene.post.motion_blur.abs() > 1e-4);
+        let need_depth_1x = ao_active || use_composite || post_needs_depth;
         let ao_strength = if scene.view_mode == ViewMode::AmbientOcclusion {
             scene.ao_strength.max(1.0)
         } else {
@@ -1537,137 +1574,184 @@ impl Gpu {
             }
         }
 
-        if !use_composite {
-            return false;
-        }
-
-        // Pass 4a: Screen-space reflections (SSR) over opaque HDR + 1x G-buffer.
-        let [w, h] = picture_size;
-        if ssr_active {
-            let picture = self.picture.as_ref().unwrap();
-            let view = scene.camera.view();
-            let view_proj = scene.camera.projection(aspect) * view;
-            let params = SsrParams {
-                view_proj,
-                inv_view_proj: view_proj.inverse(),
-                view,
-                eye,
-                strength: scene.ssr_strength.clamp(0.0, 1.0),
-                ..SsrParams::default()
-            };
-            let ssr = self.ssr.get_or_insert_with(|| Ssr::new(&self.device));
-            ssr.render(
-                cx.device,
-                cx.queue,
-                cx.encoder,
-                w,
-                h,
-                &params,
-                &picture.resolved,
-                &picture.depth_1x,
-                &picture.normal_roughness_1x,
-                &picture.f0_1x,
-            );
-        }
-
-        // Pass 4b: Exponential height fog & volumetric light shafts over opaque 1x depth.
-        if fog_active {
-            if let Some(fog_cfg) = scene.fog {
+        if use_composite {
+            // Pass 4a: Screen-space reflections (SSR) over opaque HDR + 1x G-buffer.
+            let [w, h] = picture_size;
+            if ssr_active {
                 let picture = self.picture.as_ref().unwrap();
-                let params = FogFrameParams::from_scene(scene, fog_cfg, aspect, cascades);
-                let fog = self.fog.get_or_insert_with(|| {
-                    let mut f = FogPass::new(&self.device);
-                    f.init_neutral(cx.queue);
-                    f
-                });
-                fog.render(
+                let view = scene.camera.view();
+                let view_proj = scene.camera.projection(aspect) * view;
+                let params = SsrParams {
+                    view_proj,
+                    inv_view_proj: view_proj.inverse(),
+                    view,
+                    eye,
+                    strength: scene.ssr_strength.clamp(0.0, 1.0),
+                    ..SsrParams::default()
+                };
+                let ssr = self.ssr.get_or_insert_with(|| Ssr::new(&self.device));
+                ssr.render(
                     cx.device,
                     cx.queue,
                     cx.encoder,
                     w,
                     h,
                     &params,
+                    &picture.resolved,
                     &picture.depth_1x,
-                    &self.shadow_array.array_view,
-                    &self.shadow_sampler,
+                    &picture.normal_roughness_1x,
+                    &picture.f0_1x,
                 );
+            }
+
+            // Pass 4b: Exponential height fog & volumetric light shafts over opaque 1x depth.
+            if fog_active {
+                if let Some(fog_cfg) = scene.fog {
+                    let picture = self.picture.as_ref().unwrap();
+                    let params = FogFrameParams::from_scene(scene, fog_cfg, aspect, cascades);
+                    let fog = self.fog.get_or_insert_with(|| {
+                        let mut f = FogPass::new(&self.device);
+                        f.init_neutral(cx.queue);
+                        f
+                    });
+                    fog.render(
+                        cx.device,
+                        cx.queue,
+                        cx.encoder,
+                        w,
+                        h,
+                        &params,
+                        &picture.depth_1x,
+                        &self.shadow_array.array_view,
+                        &self.shadow_sampler,
+                    );
+                }
+            }
+
+            // Pass 4c: Composite opaque HDR + SSR + volumetric height fog into `picture.composed`.
+            {
+                let picture = self.picture.as_ref().unwrap();
+                let ssr_view = if ssr_active {
+                    self.ssr.as_ref().map_or(&self.blank, Ssr::view)
+                } else {
+                    &self.blank
+                };
+                let fog_view = if fog_active {
+                    self.fog.as_ref().map_or(&self.neutral_fog, FogPass::view)
+                } else {
+                    &self.neutral_fog
+                };
+                let comp_bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("motion-composite-hdr"),
+                    layout: &self.composite_hdr.get_bind_group_layout(0),
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::TextureView(&picture.resolved),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::Sampler(&self.picture_sampler),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 4,
+                            resource: wgpu::BindingResource::TextureView(ssr_view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 5,
+                            resource: wgpu::BindingResource::TextureView(fog_view),
+                        },
+                    ],
+                });
+                let mut pass = cx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("motion-composite-hdr"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &picture.composed,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                pass.set_pipeline(&self.composite_hdr);
+                pass.set_bind_group(0, &comp_bind, &[]);
+                pass.draw(0..3, 0..1);
+            }
+
+            // Pass 4d: Draw transparent surfaces and sparks on top of `picture.composed` using
+            // `picture.depth_1x`, so they are never overwritten by background SSR or sky fog and
+            // receive analytical height fog at their own world distance.
+            if !clear.is_empty() || sparks.is_some() {
+                let picture = self.picture.as_ref().unwrap();
+                let mut pass = cx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("motion-clear-1x"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &picture.composed,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &picture.depth_1x,
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                pass.set_bind_group(0, &shaded_bind, &[]);
+                for (_, thing) in &clear {
+                    match thing {
+                        Clear::Skin(at) => {
+                            if let Some(skins) = &self.skins {
+                                skins.draw_clear_1x(&mut pass, *at);
+                            }
+                        }
+                        Clear::Parts(all) => {
+                            pass.set_vertex_buffer(0, buffer.slice(..));
+                            let made_clear = self.made.as_ref().map(|m| &m.clear_faces_1x);
+                            self.draw_parts(
+                                &mut pass,
+                                (&self.clear_faces_1x, made_clear),
+                                &parts,
+                                all.clone(),
+                                true,
+                            );
+                        }
+                    }
+                }
+                if let (Some(sparks_buf), Some(sparks_pipe)) = (&sparks, &self.sparks_1x) {
+                    pass.set_pipeline(sparks_pipe);
+                    pass.set_vertex_buffer(0, sparks_buf.slice(..));
+                    pass.draw(0..6, 0..count);
+                }
             }
         }
 
-        // Pass 4c: Composite opaque HDR + SSR + volumetric height fog into `picture.composed`.
-        {
-            let picture = self.picture.as_ref().unwrap();
-            let ssr_view = if ssr_active {
-                self.ssr.as_ref().map_or(&self.blank, Ssr::view)
-            } else {
-                &self.blank
-            };
-            let fog_view = if fog_active {
-                self.fog.as_ref().map_or(&self.neutral_fog, FogPass::view)
-            } else {
-                &self.neutral_fog
-            };
-            let comp_bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("motion-composite-hdr"),
-                layout: &self.composite_hdr.get_bind_group_layout(0),
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::TextureView(&picture.resolved),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: wgpu::BindingResource::Sampler(&self.picture_sampler),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 4,
-                        resource: wgpu::BindingResource::TextureView(ssr_view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 5,
-                        resource: wgpu::BindingResource::TextureView(fog_view),
-                    },
-                ],
-            });
+        // Pass 4e: Supplement `picture.depth_1x` with floor grid, clear geometry, and sparks
+        // after GTAO/SSR/Fog have finished reading opaque depth, so DoF and motion blur see
+        // real depth for focused grid lines, glass, and particles instead of treating them as sky.
+        let need_grid_depth = !has_ground && scene.floor != Floor::None;
+        if post_needs_depth && (need_grid_depth || !clear.is_empty() || sparks.is_some()) {
+            let depth_1x = &self.picture.as_ref().unwrap().depth_1x;
             let mut pass = cx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("motion-composite-hdr"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &picture.composed,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            pass.set_pipeline(&self.composite_hdr);
-            pass.set_bind_group(0, &comp_bind, &[]);
-            pass.draw(0..3, 0..1);
-        }
-
-        // Pass 4d: Draw transparent surfaces and sparks on top of `picture.composed` using
-        // `picture.depth_1x`, so they are never overwritten by background SSR or sky fog and
-        // receive analytical height fog at their own world distance.
-        if !clear.is_empty() || sparks.is_some() {
-            let picture = self.picture.as_ref().unwrap();
-            let mut pass = cx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("motion-clear-1x"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &picture.composed,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
+                label: Some("motion-post-depth-supplement"),
+                color_attachments: &[],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &picture.depth_1x,
+                    view: depth_1x,
                     depth_ops: Some(wgpu::Operations {
                         load: wgpu::LoadOp::Load,
                         store: wgpu::StoreOp::Store,
@@ -1678,35 +1762,39 @@ impl Gpu {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_bind_group(0, &shaded_bind, &[]);
-            for (_, thing) in &clear {
-                match thing {
-                    Clear::Skin(at) => {
-                        if let Some(skins) = &self.skins {
-                            skins.draw_clear_1x(&mut pass, *at);
-                        }
-                    }
-                    Clear::Parts(all) => {
-                        pass.set_vertex_buffer(0, buffer.slice(..));
-                        let made_clear = self.made.as_ref().map(|m| &m.clear_faces_1x);
-                        self.draw_parts(
-                            &mut pass,
-                            (&self.clear_faces_1x, made_clear),
-                            &parts,
-                            all.clone(),
-                            true,
-                        );
-                    }
+            if need_grid_depth {
+                pass.set_pipeline(&self.grid_depth);
+                pass.set_bind_group(0, &shaded_bind, &[]);
+                pass.draw(0..6, 0..1);
+            }
+            if !clear.is_empty() {
+                let cam_bind = &self.pass_views[CASCADE_COUNT].bind;
+                pass.set_bind_group(0, cam_bind, &[]);
+                if !parts.is_empty() {
+                    pass.set_vertex_buffer(0, buffer.slice(..));
+                    let clear_parts = (0..parts.len()).filter(|at| parts[*at].is_clear);
+                    let made_shadow = self.made.as_ref().map(|m| &m.shadow);
+                    self.draw_parts(
+                        &mut pass,
+                        (&self.shadow, made_shadow),
+                        &parts,
+                        clear_parts,
+                        false,
+                    );
+                }
+                if let Some(skins) = &self.skins {
+                    skins.draw_clear_depth_prepass(&mut pass, cam_bind);
                 }
             }
-            if let (Some(sparks_buf), Some(sparks_pipe)) = (&sparks, &self.sparks_1x) {
+            if let (Some(sparks_buf), Some(sparks_pipe)) = (&sparks, &self.sparks_depth) {
                 pass.set_pipeline(sparks_pipe);
+                pass.set_bind_group(0, &shaded_bind, &[]);
                 pass.set_vertex_buffer(0, sparks_buf.slice(..));
                 pass.draw(0..6, 0..count);
             }
         }
 
-        true
+        use_composite
     }
 
     fn draw_parts(
@@ -1748,25 +1836,89 @@ impl Gpu {
         }
     }
 
-    fn place(&mut self, cx: &mut EffectContext<'_>, scene: &Scene3d, use_composed: bool) {
+    fn place(
+        &mut self,
+        cx: &mut EffectContext<'_>,
+        scene: &Scene3d,
+        aspect: f32,
+        use_composed: bool,
+    ) {
         let Some(picture) = &self.picture else {
             return;
         };
-        if self.bloom_on_composed != use_composed {
-            if let Some(bloom) = &mut self.bloom {
-                bloom.forget();
-            }
-            self.bloom_on_composed = use_composed;
-        }
         let hdr_source = if use_composed {
             &picture.composed
         } else {
             &picture.resolved
         };
+        let lit_mode = matches!(
+            scene.view_mode,
+            ViewMode::Lit | ViewMode::Wireframe | ViewMode::Cascades
+        );
+        let [w, h] = picture.size;
+
+        // Pass 5: Cinematic PostFX (Bokeh DoF, motion blur, lens vignette/CA, color grading)
+        // runs on the composited HDR image (opaque + SSR + height fog + clear/sparks) before bloom.
+        let view = scene.camera.view();
+        let view_proj = scene.camera.projection(aspect) * view;
+        let prev_view_proj = if scene.camera_cut {
+            view_proj
+        } else {
+            self.prev_view_proj.unwrap_or(view_proj)
+        };
+        self.prev_view_proj = Some(view_proj);
+        let (near, far) = scene.camera.near_far();
+        let (graded_view, source_kind) = if lit_mode && !scene.post.is_neutral() {
+            let post_params = PostFxFrameParams {
+                post: scene.post,
+                inv_view_proj: view_proj.inverse(),
+                prev_view_proj,
+                view_z_row: -view.row(2),
+                near,
+                far,
+            };
+            let postfx = self.postfx.get_or_insert_with(|| PostFx::new(&self.device));
+            match postfx.render(
+                cx.device,
+                cx.queue,
+                cx.encoder,
+                w,
+                h,
+                &post_params,
+                hdr_source,
+                &picture.depth_1x,
+            ) {
+                Some(view) => (view, BloomSource::PostFx),
+                None => (
+                    hdr_source,
+                    if use_composed {
+                        BloomSource::Composed
+                    } else {
+                        BloomSource::Resolved
+                    },
+                ),
+            }
+        } else {
+            (
+                hdr_source,
+                if use_composed {
+                    BloomSource::Composed
+                } else {
+                    BloomSource::Resolved
+                },
+            )
+        };
+
+        if self.bloom_source != source_kind {
+            if let Some(bloom) = &mut self.bloom {
+                bloom.forget();
+            }
+            self.bloom_source = source_kind;
+        }
         let bright = scene.is_bright();
         let spilled = if bright && self.float_target {
             let bloom = self.bloom.get_or_insert_with(|| Bloom::new(&self.device));
-            bloom.draw(cx, hdr_source, picture.size)
+            bloom.draw(cx, graded_view, picture.size)
         } else {
             &self.blank
         };
@@ -1780,7 +1932,7 @@ impl Gpu {
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
-                    resource: wgpu::BindingResource::TextureView(hdr_source),
+                    resource: wgpu::BindingResource::TextureView(graded_view),
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,

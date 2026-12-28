@@ -10,9 +10,9 @@ use rndr_kit::{PointerButton, PointerEvent, PointerKind};
 use rndr_motion::glam::Vec3;
 use rndr_motion::{
     Block, BlockId, CameraPart, Cue, Document, Ease, Edit, EditError, Face, Fog, Gizmo, Grab, Ink,
-    Light, Model, Moment, Motions, Object, ObjectId, OrbitCamera, Placed, Printer, Project,
-    Property, Role, Rub, Scene3d, Shape, SharedScene, Shift, SkyKind, Sound, SoundTrack, Terrain,
-    Tool, Track, TrackEdit, View, ViewMode,
+    Light, Model, Moment, Motions, Object, ObjectId, OrbitCamera, Placed, PostProcess, Printer,
+    Project, Property, Role, Rub, Scene3d, Shape, SharedScene, Shift, SkyKind, Sound, SoundTrack,
+    Terrain, Tool, Track, TrackEdit, View, ViewMode,
 };
 
 use crate::export::{Export, Exported, Shot};
@@ -455,6 +455,8 @@ pub enum Act {
     ToggleFog,
     /// Toggle procedural terrain & instanced foliage in the viewport.
     ToggleTerrain,
+    /// Cycle cinematic post-processing preset (Off, Cinema, DoF, Vintage).
+    CyclePost,
     /// A slider was let go.
     LetGo,
 }
@@ -625,6 +627,29 @@ impl Default for Editor {
 }
 
 impl Editor {
+    fn post_preset_index(&self) -> u8 {
+        let post = self.document().post();
+        if post.is_neutral() {
+            0
+        } else if post.dof_aperture > 1e-4 {
+            2
+        } else if post == PostProcess::vintage() {
+            3
+        } else {
+            1
+        }
+    }
+
+    /// Display name for the active cinematic post-processing preset button.
+    pub(crate) fn post_preset_name(&self) -> &'static str {
+        match self.post_preset_index() {
+            1 => "Cinema",
+            2 => "DoF",
+            3 => "Vintage",
+            _ => "Grade",
+        }
+    }
+
     fn with(project: Project, selected: Option<Pick>, path: Option<PathBuf>) -> Self {
         let mut editor = Self {
             saved: project.document().clone(),
@@ -1310,6 +1335,15 @@ impl Editor {
                     .is_none()
                     .then(Terrain::studio_default);
                 self.edit(Edit::SetTerrain(next));
+            }
+            Act::CyclePost => {
+                let next = match (self.post_preset_index() + 1) % 4 {
+                    1 => PostProcess::cinematic(),
+                    2 => PostProcess::portrait_dof(self.seen().distance),
+                    3 => PostProcess::vintage(),
+                    _ => PostProcess::neutral(),
+                };
+                self.edit(Edit::SetPost(next));
             }
             Act::Aim(event) => self.aim(event),
             Act::Size(size) => self.edit(Edit::SetSize(size)),
@@ -2989,5 +3023,17 @@ mod tests {
         editor.act(Act::Undo);
         assert!(editor.document().terrain().is_none());
         assert!(editor.document().fog().is_some());
+
+        // Post-processing Grade toggle also persists in Document, flows to export, and undoes.
+        assert!(editor.document().post().is_neutral());
+        editor.act(Act::CyclePost);
+        assert_eq!(editor.post_preset_name(), "Cinema");
+        assert_eq!(editor.document().post(), PostProcess::cinematic());
+        assert_eq!(
+            editor.document().scene(0.0, OrbitCamera::default()).post,
+            PostProcess::cinematic()
+        );
+        editor.act(Act::Undo);
+        assert!(editor.document().post().is_neutral());
     }
 }
