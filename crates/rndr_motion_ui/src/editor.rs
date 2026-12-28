@@ -1,6 +1,6 @@
 //! What the editor is doing, and what each action changes.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -10,9 +10,9 @@ use rndr_kit::{PointerButton, PointerEvent, PointerKind};
 use rndr_motion::glam::Vec3;
 use rndr_motion::{
     Block, BlockId, CameraPart, Cue, Document, Ease, Edit, EditError, Face, Fog, Gizmo, Grab, Ink,
-    Light, Model, Moment, Motions, Object, ObjectId, OrbitCamera, Placed, PostProcess, Printer,
-    Project, Property, Role, Rub, Scene3d, Shape, SharedScene, Shift, SkyKind, Sound, SoundTrack,
-    Terrain, Tool, Track, TrackEdit, View, ViewMode,
+    Light, Model, Moment, Motions, Object, ObjectId, OrbitCamera, PaintCanvas3d, Placed,
+    PostProcess, Printer, Project, Property, Role, Rub, Scene3d, Shape, SharedScene, Shift,
+    SkyKind, Sound, SoundTrack, Terrain, Tool, Track, TrackEdit, View, ViewMode,
 };
 
 use crate::export::{Export, Exported, Shot};
@@ -22,6 +22,7 @@ use crate::game::{Game, NOBODY, ORBIT};
 use crate::level::{Level, Pull};
 use crate::looks::{LookNumber, SkyColor};
 use crate::maker::{MakeAct, Maker};
+use crate::materials::{LightingRig, MaterialCache, MaterialPreset};
 use crate::modeling::{ModelDrag, Modeling, StepAct, StepNumber};
 use crate::moves::{film_edit, whole_edit, Motion};
 use crate::pack::{Package, System};
@@ -457,6 +458,10 @@ pub enum Act {
     ToggleTerrain,
     /// Cycle cinematic post-processing preset (Off, Cinema, DoF, Vintage).
     CyclePost,
+    /// Cycle procedural PBR material preset on the selected object(s).
+    CycleMaterial,
+    /// Cycle curated local multi-light studio rig (Sun, 3-Point, Neon, Torch).
+    CycleLights,
     /// A slider was let go.
     LetGo,
 }
@@ -609,6 +614,14 @@ pub struct Editor {
     pub(crate) model: Modeling,
     /// How the viewport shades the scene (Lit, Clay, Normals, Material, AO, Cascades, Wireframe, Unlit).
     pub(crate) view_mode: ViewMode,
+    /// Curated local multi-light studio rig applied to the viewport.
+    pub(crate) lighting_rig: LightingRig,
+    /// Procedural PBR material presets assigned per object id.
+    material_presets: HashMap<ObjectId, MaterialPreset>,
+    /// Pre-baked procedural PBR surfaces ready for lock-free scene sync.
+    baked_materials: HashMap<ObjectId, Arc<PaintCanvas3d>>,
+    /// Lazy cache for baking procedural [`MaterialPreset`] surfaces.
+    material_cache: MaterialCache,
     /// Play mode has just stopped, so its panels are to be back at once.
     pub(crate) returned: bool,
     /// Asks for a frame when there is progress to show.
@@ -648,6 +661,13 @@ impl Editor {
             3 => "Vintage",
             _ => "Grade",
         }
+    }
+
+    /// Active procedural PBR material preset for the primary selected object.
+    pub(crate) fn selected_material_preset(&self) -> MaterialPreset {
+        self.object()
+            .and_then(|obj| self.material_presets.get(&obj.id()).copied())
+            .unwrap_or(MaterialPreset::None)
     }
 
     fn with(project: Project, selected: Option<Pick>, path: Option<PathBuf>) -> Self {
@@ -700,6 +720,10 @@ impl Editor {
             print: Print::default(),
             model: Modeling::default(),
             view_mode: ViewMode::Lit,
+            lighting_rig: LightingRig::SunOnly,
+            material_presets: HashMap::new(),
+            baked_materials: HashMap::new(),
+            material_cache: MaterialCache::new(),
             returned: false,
             wake: Arc::new(NopWake),
             shown: SharedScene::default(),
@@ -1345,6 +1369,20 @@ impl Editor {
                 };
                 self.edit(Edit::SetPost(next));
             }
+            Act::CycleMaterial => {
+                let next = self.selected_material_preset().next();
+                let surface = self.material_cache.surface(next);
+                for id in self.selection() {
+                    if let Some(surface) = &surface {
+                        self.material_presets.insert(id, next);
+                        self.baked_materials.insert(id, Arc::clone(surface));
+                    } else {
+                        self.material_presets.remove(&id);
+                        self.baked_materials.remove(&id);
+                    }
+                }
+            }
+            Act::CycleLights => self.lighting_rig = self.lighting_rig.next(),
             Act::Aim(event) => self.aim(event),
             Act::Size(size) => self.edit(Edit::SetSize(size)),
             Act::Swatch(event) => {
@@ -2334,6 +2372,18 @@ impl Editor {
     pub(crate) fn scene(&self) -> Scene3d {
         let mut scene = self.document().scene(self.frame, self.seen());
         scene.view_mode = self.view_mode;
+        if scene.lights.is_empty() {
+            scene.lights = self.lighting_rig.lights(scene.camera.target);
+        }
+        if !self.baked_materials.is_empty() {
+            for (cube, object) in scene.cubes.iter_mut().zip(self.document().objects()) {
+                if let Some(surface) = self.baked_materials.get(&object.id()) {
+                    for face in Face::ALL {
+                        cube.surface_paint.insert(face, Arc::clone(surface));
+                    }
+                }
+            }
+        }
         self.cut_holes(&mut scene);
         scene
     }

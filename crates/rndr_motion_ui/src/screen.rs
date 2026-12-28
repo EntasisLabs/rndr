@@ -494,6 +494,26 @@ impl Editor {
                     },
                     on_press = CyclePost,
                 ),
+                material: Button(
+                    self.selected_material_preset().name(),
+                    tooltip = "Cycle procedural PBR material on selected object (Bare, Brick, Metal, Stone, Wood, Rust)",
+                    variant = if self.selected_material_preset() != crate::materials::MaterialPreset::None {
+                        Secondary
+                    } else {
+                        Quiet
+                    },
+                    on_press = CycleMaterial,
+                ),
+                lights: Button(
+                    self.lighting_rig.name(),
+                    tooltip = "Cycle studio local lighting rig (Sun, 3-Point, Neon, Torch)",
+                    variant = if self.lighting_rig != crate::materials::LightingRig::SunOnly {
+                        Secondary
+                    } else {
+                        Quiet
+                    },
+                    on_press = CycleLights,
+                ),
                 step: if self.level.snaps {
                     Button(
                         self.step_name(),

@@ -1240,4 +1240,19 @@ fn an_object_gets_a_look_and_loses_it_again() {
     assert!(!ui.screen().shown().lock().unwrap().post.is_neutral());
     ui.press("middle/center/tools/rest/post").unwrap();
     assert!(ui.screen().shown().lock().unwrap().post.dof_aperture > 0.5);
+
+    // Wave 5 procedural material preset and local lighting rig toolbar controls.
+    assert!(ui.screen().shown().lock().unwrap().lights.is_empty());
+    ui.press("middle/center/tools/rest/lights").unwrap();
+    assert!(!ui.screen().shown().lock().unwrap().lights.is_empty());
+    assert!(ui.screen().shown().lock().unwrap().cubes[0]
+        .surface_paint
+        .is_empty());
+    ui.press("middle/center/tools/rest/material").unwrap();
+    assert_eq!(
+        ui.screen().shown().lock().unwrap().cubes[0]
+            .surface_paint
+            .len(),
+        6
+    );
 }
