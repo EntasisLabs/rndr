@@ -420,7 +420,7 @@ fn pieces(solid: &Manifold, most: usize) -> Vec<Surface> {
     let around = |solid: &Manifold| solid.convex_hull();
     let loose = |solid: &Manifold| around(solid).volume() - solid.volume();
     // Its sides don't matter any more, so what lies flat becomes one.
-    let rough = solid.as_original().simplify(long * 0.004);
+    let rough = solid.as_original().simplify(long * 0.001);
     let is_like_it = (rough.volume() - solid.volume()).abs() <= solid.volume() * LOOSE;
     let whole = if is_like_it { rough } else { solid.clone() };
     let enough = whole.volume() * LOOSE;
