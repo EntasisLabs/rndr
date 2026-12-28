@@ -435,6 +435,27 @@ mod tests {
     }
 
     #[test]
+    fn answering_a_question_isnt_a_jump() {
+        let mut project = Project::default();
+        project.add(Object::cube("Hero", Color::WHITE)).unwrap();
+        let player = Player::new("Ask", project.document(), None)
+            .on_start(|game| game.ask("Ready?", &["Yes", "No"]));
+        let mut ui = Harness::build(player, (1280.0, 800.0), |_| {});
+        Player::install(ui.app());
+        let pad = Pretend::default();
+        plug_in(ui.app().world_mut(), Box::new(pad.clone()));
+        ui.wait(100);
+        let asks = |ui: &Harness<Player>| ui.screen().game().unwrap().question().is_some();
+        assert!(asks(&ui));
+        pad.press(PadButton::South);
+        ui.wait(250);
+        assert!(!asks(&ui) && hero(&mut ui).y < 0.6);
+        pad.press(PadButton::South);
+        ui.wait(250);
+        assert!(hero(&mut ui).y > 1.0, "now it is one");
+    }
+
+    #[test]
     fn it_does_nothing_in_another_window() {
         let (mut ui, pad) = start();
         send(ui.app().world_mut(), WindowFocus::Blurred);

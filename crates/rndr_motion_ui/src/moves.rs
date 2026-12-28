@@ -70,7 +70,9 @@ impl Motion {
         let long = last as f32 / fps as f32;
         let times = (long / self.seconds()).round().max(1.0) as u32;
         if self == Self::Spin {
-            let round = from + Vec3::Y * 360.0 * times as f32;
+            // No number can be larger than 10000.
+            let most = ((10_000.0 - from.y) / 360.0).floor().max(1.0);
+            let round = from + Vec3::Y * 360.0 * (times as f32).min(most);
             return vec![(0, from, Ease::Linear), (last, round, Ease::Linear)];
         }
         let to = match self {

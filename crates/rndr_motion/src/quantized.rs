@@ -294,6 +294,16 @@ mod tests {
     }
 
     #[test]
+    fn a_place_far_outside_the_file_is_an_error() {
+        let text = String::from_utf8(small_box()).unwrap();
+        let far = format!(r#""bufferView":0,"byteOffset":{},"#, u64::MAX);
+        let more = text.replacen(r#""bufferView":0,"#, &far, 1);
+        assert_ne!(more, text);
+        assert!(Model::read(more.clone().into_bytes()).is_err());
+        assert!(crate::Motions::read(more.into_bytes()).is_err());
+    }
+
+    #[test]
     fn one_that_is_compressed_says_so() {
         let text = String::from_utf8(small_box()).unwrap();
         let more = text.replace(NAME, "EXT_meshopt_compression");

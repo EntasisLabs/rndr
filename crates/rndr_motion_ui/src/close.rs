@@ -226,9 +226,10 @@ fn go_back(world: &mut World) {
 }
 
 impl Editor {
-    /// Whether closing now would lose something, such as text still in a field.
+    /// Whether closing now would lose something, such as text still in a field. Who
+    /// chooses what to start with gave up what was there.
     fn is_unsaved(&self) -> bool {
-        self.is_changed() || self.is_typing()
+        !self.starting && (self.is_changed() || self.is_typing())
     }
 
     /// What there is to save, and where it would go.
@@ -401,6 +402,18 @@ mod tests {
         assert!(closes(&mut ui) && !path.exists());
         ui.frame();
         assert!(closes(&mut ui), "it asks only once");
+    }
+
+    #[test]
+    fn what_was_given_up_for_a_new_scene_isnt_asked_about_again() {
+        let folder = Folder::new("given-up");
+        let path = folder.0.join("a.json");
+        let mut ui = open(&path);
+        add_cube(&mut ui);
+        ui.press("toolbar/file/new").unwrap();
+        ui.press("leaving/discard").unwrap();
+        close(&mut ui);
+        assert!(closes(&mut ui) && !path.exists());
     }
 
     #[test]

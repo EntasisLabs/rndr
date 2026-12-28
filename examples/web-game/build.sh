@@ -8,9 +8,15 @@ if [ $# -lt 2 ]; then
   echo "usage: $0 SCENE.motion.json FOLDER [TITLE]" >&2
   exit 2
 fi
-scene="$(realpath "$1")"
-out="$(realpath -m "$2")"
+# Below, this is another folder. A Mac has no `realpath` that takes what isn't there yet.
+whole() { case "$1" in /*) echo "$1" ;; *) echo "$PWD/$1" ;; esac; }
+scene="$(whole "$1")"
+out="$(whole "$2")"
 title="${3:-$(basename "$scene" .motion.json)}"
+if [ ! -f "$scene" ]; then
+  echo "There is no $scene." >&2
+  exit 1
+fi
 if [ -e "$out" ] && [ ! -f "$out/web_game_bg.wasm" ]; then
   echo "$out is there already, and isn't a game that was made here." >&2
   exit 1

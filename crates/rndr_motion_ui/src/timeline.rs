@@ -169,7 +169,7 @@ impl Hold {
         match self {
             Self::Start => {
                 let first = (cue.start - cue.skip).max(0.0);
-                let start = to(cue.start).clamp(first, cue.end() - least);
+                let start = to(cue.start).clamp(first, (cue.end() - least).max(first));
                 let cut = start - cue.start;
                 Cue {
                     start,
@@ -676,6 +676,15 @@ mod tests {
         // Between two frames, at a rate it wasn't placed at, it lands on one.
         let between = Cue { start: 1.01, ..cue };
         assert_eq!(said(drag(Hold::Middle, between, 1.0))[0], 1.033);
+        // Taking the length off its end again gives a little less than its start.
+        let rounded = Cue {
+            start: 1.993_813_4,
+            length: 0.025_336_977,
+            skip: 0.0,
+            volume: 1.0,
+        };
+        assert!(rounded.end() - rounded.length < rounded.start);
+        assert_eq!(drag(Hold::Start, rounded, 3.0), rounded);
         // It is shorter than a frame.
         let blip = Cue {
             length: 0.01,

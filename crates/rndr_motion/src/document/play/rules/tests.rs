@@ -111,6 +111,60 @@ fn without_a_goal_the_last_coin_wins() {
 }
 
 #[test]
+fn a_coin_to_make_more_of_wins_nothing_when_it_is_taken_out() {
+    let (project, ids) = level(&[(Role::Coin, low(2.0))]);
+    let mut play = start(&project);
+    assert!(play.remove(ids[0]));
+    assert_eq!(play.score().phase, Phase::Playing);
+    let new = [1.0, 9.0].map(|x| play.spawn(ids[0], Vec3::X * x).unwrap());
+    let events = go(&mut play, Some(Vec3::X), 1.5);
+    assert_eq!(events, [PlayEvent::Coin]);
+    // Then the only one that is left goes, and nothing is left to do.
+    assert!(play.remove(new[1]));
+    assert_eq!(play.score().phase, Phase::Won);
+}
+
+#[test]
+fn what_comes_later_counts_as_if_it_had_been_there() {
+    let (project, _) = level(&[(Role::Coin, low(2.0))]);
+    let mut play = start(&project);
+    let new = |role: Role| {
+        let mut thing = Object::cube(role.name(), Color::WHITE);
+        thing.role = role;
+        thing
+    };
+    let door = play.add(new(Role::Door), low(20.0)).unwrap();
+    let gone = play.add(new(Role::Door), low(30.0)).unwrap();
+    play.add(new(Role::Goal), low(40.0)).unwrap();
+    assert_eq!(play.score().lives, None);
+    play.add(new(Role::Danger), low(50.0)).unwrap();
+    assert_eq!(play.score().lives, Some(3));
+    assert!(play.remove(gone));
+    let events = go(&mut play, Some(Vec3::Z * 2.0), 2.0);
+    assert!(events.contains(&PlayEvent::Door), "{events:?}");
+    go(&mut play, None, 1.0);
+    assert!(play.place_of(door).is_none(), "it went down");
+    assert_eq!(play.score().phase, Phase::Playing, "there is a goal now");
+}
+
+#[test]
+fn lives_without_end_stay_so_and_the_last_enemy_can_be_taken_out() {
+    let (project, ids) = level(&[(Role::Enemy, low(30.0)), (Role::Enemy, low(40.0))]);
+    let mut play = start(&project);
+    play.set_lives(None);
+    let third = play.spawn(ids[0], Vec3::X * 40.0).unwrap();
+    assert_eq!(play.score().lives, None);
+    for id in [ids[0], ids[1]] {
+        play.hurt(id, 9.0, Vec3::X);
+    }
+    go(&mut play, None, 2.0);
+    assert_eq!(play.score().phase, Phase::Playing);
+    assert!(play.remove(third));
+    go(&mut play, None, 2.0);
+    assert_eq!(play.score().phase, Phase::Won);
+}
+
+#[test]
 fn nobody_plays_as_a_danger() {
     // The enemy comes first, and is what was picked.
     let (mut project, _) = level(&[(Role::Solid, low(9.0))]);

@@ -138,14 +138,17 @@ impl Document {
         Some(copied)
     }
 
-    pub(super) fn keep(&mut self, name: String, mut what: Arc<Copied>) -> Result<(), EditError> {
+    pub(super) fn keep(&mut self, name: String, what: Arc<Copied>) -> Result<(), EditError> {
         check_name(&name)?;
         let name = if self.kept.iter().any(|kept| kept.name == name) {
             numbered(&name, |name| self.kept.iter().all(|kept| kept.name != name))
         } else {
             name
         };
-        Arc::make_mut(&mut what).call(&name);
+        // Nothing here is what it was on, and a file with that couldn't be opened again.
+        let mut what = Arc::unwrap_or_clone(what).alone();
+        what.call(&name);
+        let what = Arc::new(what);
         self.kept.push(Kept { name, what });
         Ok(())
     }

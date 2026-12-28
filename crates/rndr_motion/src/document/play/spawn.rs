@@ -64,8 +64,15 @@ impl Play {
                 }
                 self.rules.expect_enemy();
             }
-            if role == Role::Coin && is_body && rules::whole(&self.stage, *id, role) == *id {
-                self.rules.expect_coin(*id);
+            if !is_body || rules::whole(&self.stage, *id, role) != *id {
+                continue;
+            }
+            match role {
+                Role::Coin => self.rules.expect_coin(*id),
+                Role::Door => self.rules.expect_door(*id),
+                Role::Danger => self.rules.expect_danger(),
+                Role::Goal => self.rules.expect_goal(),
+                _ => {}
             }
         }
         if new

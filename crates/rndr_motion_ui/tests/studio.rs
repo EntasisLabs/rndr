@@ -1,10 +1,13 @@
 //! Making a scene from nothing, the way someone would who has never made one.
 
-use rndr_core::{send, take_file_dialog, FileChosen, FileDialogKind, FileDrop, Input, Rect};
+use rndr_core::{send, take_file_dialog, Color, FileChosen, FileDialogKind, FileDrop, Input, Rect};
 use rndr_kit::Harness;
-use rndr_motion::glam::Vec3;
-use rndr_motion::{Gizmo, Object, Property, Role, Tool, View};
+use rndr_motion::glam::{self, Vec3};
+use rndr_motion::{Edit, Gizmo, Object, Project, Property, Role, Tool, View};
 use rndr_motion_ui::Editor;
+
+#[path = "../../rndr_motion/tests/person/mod.rs"]
+mod person;
 
 type Ui = Harness<Editor>;
 
@@ -373,6 +376,54 @@ fn a_scene_is_saved_where_it_is_said_and_opened_again() {
     ui.frame();
     ui.run("gone cards").unwrap();
     assert_eq!(ui.screen().document(), &saved);
+}
+
+#[test]
+fn a_model_dropped_on_the_choice_of_scenes_starts_a_new_one() {
+    let name = format!("rndr-studio-drop-{}", std::process::id());
+    let folder = Folder(std::env::temp_dir().join(name));
+    std::fs::create_dir_all(&folder.0).unwrap();
+    let scene = folder.0.join("mine.motion.json");
+    let model = folder.0.join("Person.glb");
+    std::fs::write(&model, person::glb()).unwrap();
+    std::fs::write(folder.0.join("Bad.glb"), "nothing").unwrap();
+    let mut ui = open(Editor::open(&scene).unwrap());
+    ui.key("ctrl+s").unwrap();
+    ui.frame();
+    let saved = std::fs::read(&scene).unwrap();
+    ui.press("toolbar/file/new").unwrap();
+    for (file, starts) in [("Bad.glb", false), ("Person.glb", true)] {
+        let position = Some([600.0, 400.0]);
+        let path = folder.0.join(file);
+        send(ui.app().world_mut(), FileDrop { path, position });
+        ui.frame();
+        assert_eq!(ui.run("gone cards").is_ok(), starts, "{file}");
+    }
+    // Only the model is in it, and the old file isn't its own.
+    let first = &ui.screen().document().objects()[0];
+    assert_eq!(first.name, "Person");
+    ui.key("ctrl+s").unwrap();
+    ui.frame();
+    assert!(take_file_dialog(ui.app().world_mut()).is_some());
+    assert_eq!(std::fs::read(&scene).unwrap(), saved);
+}
+
+#[test]
+fn something_spins_in_a_long_video_too() {
+    let mut project = Project::default();
+    project.edit(Edit::SetLastFrame(30_000)).unwrap();
+    project.add(Object::cube("Top", Color::WHITE)).unwrap();
+    let name = format!("rndr-studio-spin-{}", std::process::id());
+    let folder = Folder(std::env::temp_dir().join(name));
+    std::fs::create_dir_all(&folder.0).unwrap();
+    let path = folder.0.join("long.motion.json");
+    std::fs::write(&path, project.document().to_json()).unwrap();
+    let mut ui = open(Editor::open(&path).unwrap());
+    ui.press("toolbar/work/animate").unwrap();
+    select(&mut ui, "Top");
+    ui.press("middle/inspector/object/motions/rows/0/motion/Spin")
+        .unwrap();
+    assert_eq!(find(&ui, "Top").rotation.keys().len(), 2);
 }
 
 #[test]

@@ -31,13 +31,12 @@ use crate::starts::Start;
 use crate::sun;
 use crate::timeline::{Hold, Span, Timeline};
 
-/// Colours new objects take in turn.
 /// What the names of scenes end with.
 const SCENE: &str = ".motion.json";
+/// Colours new objects take in turn.
 const COLORS: [&str; 6] = [
     "#7a86c8", "#e0785a", "#4fb39a", "#d9a441", "#b06fc4", "#6aa5d8",
 ];
-/// A figure's legs, and its head and hands.
 /// Colours beside the pen. It starts with the first.
 pub(crate) const PENS: [&str; 14] = [
     "#16161f", "#5c6070", "#a9adba", "#ffffff", "#7a4a2b", "#c98a5a", "#f2d3b0", //
@@ -647,6 +646,14 @@ impl Editor {
         self.project = Project::new(self.document().clone());
         self.saved = self.document().clone();
         self.show();
+    }
+
+    /// Something was brought to the choice of scenes, so it is the start of a new one.
+    /// What was there before stays as its file has it.
+    fn start_with_it(&mut self) {
+        if self.starting {
+            self.turn_to(Self::empty());
+        }
     }
 
     /// Go on with another scene. What belongs to the window stays.
@@ -1590,9 +1597,10 @@ impl Editor {
         self.pause();
         let name = path.file_stem().unwrap_or_default().to_string_lossy();
         let name: String = name.chars().take(80).collect();
-        let start = self.frame / self.document().fps() as f32;
         let read = std::fs::read(path).map_err(|e| e.to_string());
         let added = read.and_then(Sound::read).and_then(|sound| {
+            self.start_with_it();
+            let start = self.frame / self.document().fps() as f32;
             let sound = Arc::new(sound);
             let name = name.clone();
             let add = Edit::AddSound { name, sound, start };
@@ -1600,7 +1608,6 @@ impl Editor {
         });
         self.status = match added {
             Ok(()) => {
-                self.starting = false;
                 self.work = Work::Animate;
                 self.key = None;
                 self.block = None;
@@ -1639,6 +1646,7 @@ impl Editor {
                 return;
             }
         };
+        self.start_with_it();
         // To the right of everything, since a model can be as wide as it likes.
         let cubes = self.scene().cubes;
         let corners = cubes
@@ -1659,7 +1667,6 @@ impl Editor {
             count => format!("{name} came with {count} animations"),
         };
         let name = self.free_name(&name, &HashSet::new());
-        self.starting = false;
         let added = self.project.add_model(model, name, Vec3::X * at);
         self.show_added(added);
         self.show();

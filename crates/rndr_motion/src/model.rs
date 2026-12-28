@@ -106,7 +106,7 @@ impl Model {
     /// everything in it.
     pub fn read(file: Vec<u8>) -> Result<Self, String> {
         let file = guarded(|| Ok(fbx::to_glb(&file, true)?.into_owned()))?;
-        let file = quantized::to_plain(&file)?.into_owned();
+        let file = guarded(|| Ok(quantized::to_plain(&file)?.into_owned()))?;
         let mut model = guarded(|| Self::parse(&file, 1.0))?;
         model.file = file;
         Ok(model)

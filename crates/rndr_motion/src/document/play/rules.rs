@@ -174,6 +174,8 @@ pub(super) struct Rules {
     wins: Option<f32>,
     /// Only the application says when it is won.
     keeps_going: bool,
+    /// The application said how many lives there are.
+    own_lives: bool,
 }
 
 impl Rules {
@@ -219,6 +221,7 @@ impl Rules {
             },
             wins: None,
             keeps_going: false,
+            own_lives: false,
             start,
         }
     }
@@ -232,14 +235,44 @@ impl Rules {
     /// There is one more to beat.
     pub fn expect_enemy(&mut self) {
         self.score.all_enemies += 1;
+        self.wins = None;
+        self.expect_danger();
+    }
+
+    /// There is something that costs lives.
+    pub fn expect_danger(&mut self) {
         self.score.is_game = true;
-        self.score.lives = self.score.lives.or(Some(LIVES));
+        if !self.own_lives {
+            self.score.lives = self.score.lives.or(Some(LIVES));
+        }
+    }
+
+    /// There is a goal, so the last coin or enemy doesn't win.
+    pub fn expect_goal(&mut self) {
+        self.has_goal = true;
+        self.score.is_game = true;
         self.wins = None;
     }
 
-    /// One wasn't beaten, and is gone.
+    /// There is one more door for the last coin to open.
+    pub fn expect_door(&mut self, door: ObjectId) {
+        self.doors.push(door);
+    }
+
+    /// One wasn't beaten, and is gone. The others may have been beaten already.
     pub fn forget_enemy(&mut self) {
         self.score.all_enemies = self.score.all_enemies.saturating_sub(1);
+        if self.score.beaten > 0 {
+            self.count_beaten();
+        }
+    }
+
+    /// Have it be won soon, if the last enemy was beaten and that is what wins.
+    fn count_beaten(&mut self) {
+        let is_last = self.score.beaten == self.score.all_enemies && !self.keeps_going;
+        if is_last && !self.has_goal && self.score.all_coins == 0 && !self.is_over() {
+            self.wins = Some(SAVOUR);
+        }
     }
 
     /// There is one more to take.
@@ -247,6 +280,7 @@ impl Rules {
         if self.coins.insert(coin) {
             self.score.all_coins += 1;
             self.score.is_game = true;
+            self.wins = None;
         }
     }
 
@@ -499,6 +533,7 @@ impl Play {
     /// lives. `None` is always.
     pub fn set_lives(&mut self, lives: Option<u32>) {
         self.rules.score.lives = lives;
+        self.rules.own_lives = true;
         self.rules.score.is_game = true;
     }
 
@@ -516,9 +551,10 @@ impl Play {
         rules.coins.retain(|coin| !gone.contains(coin));
         rules.score.all_coins -= (before - rules.coins.len()) as u32;
         if before > 0 && rules.coins.is_empty() {
-            let has_goal = rules.has_goal;
+            // One that is only there to make more of wins nothing.
+            let wins = !rules.has_goal && !rules.keeps_going && rules.score.coins > 0;
             self.open_doors();
-            if !has_goal && !self.rules.keeps_going {
+            if wins {
                 self.win();
             }
         }
@@ -557,13 +593,8 @@ impl Play {
     /// An enemy at `at` was hit for the last time.
     pub(super) fn beaten(&mut self, at: Vec3, who: Option<ObjectId>) {
         self.tell_of(PlayEvent::Beaten, at, 1.0, who);
-        let rules = &mut self.rules;
-        rules.score.beaten += 1;
-        let is_last = rules.score.beaten == rules.score.all_enemies;
-        let is_last = is_last && !rules.keeps_going;
-        if is_last && !rules.has_goal && rules.score.all_coins == 0 && !rules.is_over() {
-            rules.wins = Some(SAVOUR);
-        }
+        self.rules.score.beaten += 1;
+        self.rules.count_beaten();
     }
 
     /// Have a hero be knocked out and thrown `out`, or back when that is no way at all.
@@ -633,7 +664,9 @@ impl Play {
 
     /// Have every door go down into the floor, as the last coin does.
     pub fn open_doors(&mut self) {
-        let doors = std::mem::take(&mut self.rules.doors);
+        let mut doors = std::mem::take(&mut self.rules.doors);
+        // Some may have been taken out.
+        doors.retain(|door| self.stage.object(*door).is_some());
         if doors.is_empty() {
             return;
         }

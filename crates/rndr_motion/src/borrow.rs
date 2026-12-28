@@ -45,7 +45,7 @@ impl Motions {
     /// Read the contents of a file, whatever else is in it.
     pub fn read(file: Vec<u8>) -> Result<Self, String> {
         let file = model::guarded(|| Ok(fbx::to_glb(&file, false)?.into_owned()))?;
-        let file = quantized::to_plain(&file)?.into_owned();
+        let file = model::guarded(|| Ok(quantized::to_plain(&file)?.into_owned()))?;
         let (clips, nodes) = model::guarded(|| {
             let (gltf, buffers) = model::open(&file)?;
             let clips = gltf.animations();

@@ -66,6 +66,25 @@ fn several_things_are_put_away_as_one_and_used_again() {
 
 /// A coin on a house would be a wall as well, so those stay apart.
 #[test]
+fn a_part_of_something_can_be_put_away_and_the_file_opened_again() {
+    let mut project = Project::default();
+    let wall = project.add(Object::cube("Wall", Color::WHITE)).unwrap();
+    let knob = project.add(Object::cube("Knob", Color::WHITE)).unwrap();
+    let to = Some(wall);
+    let attach = Edit::Attach {
+        id: knob,
+        to,
+        frame: 0,
+    };
+    project.edit(attach).unwrap();
+    let what = Arc::new(project.document().copy(&[knob], 0).unwrap());
+    let name = "Knob".into();
+    project.edit(Edit::Keep { name, what }).unwrap();
+    let again = Document::from_json(&project.document().to_json()).unwrap();
+    assert_eq!(&again, project.document());
+}
+
+#[test]
 fn what_differs_in_a_game_isnt_joined() {
     let mut project = Project::default();
     let first = project.add(Object::cube("Block", Color::WHITE)).unwrap();

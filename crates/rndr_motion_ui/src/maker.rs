@@ -455,6 +455,8 @@ impl Maker {
         let Some((line, corner)) = self.picked.take() else {
             return;
         };
+        // The pointer can still be on it.
+        self.hold = None;
         self.change(|sketch| {
             let corners = &mut board::lines_mut(sketch)[line];
             match corner {
@@ -822,13 +824,11 @@ impl Editor {
             self.maker = Some(maker);
             return false;
         }
-        self.returned = true;
-        self.shelf.section = Section::Shapes;
         let name = maker.called();
         match maker.from.clone().filter(|_| !as_new) {
             Some(from) => {
                 let mut edits = Vec::new();
-                let brought = maker.brought.take();
+                let brought = maker.brought.clone();
                 let kept = match &brought {
                     Some(kept) => Some((self.document().kept().len(), kept)),
                     None => {
@@ -848,12 +848,19 @@ impl Editor {
                     });
                 }
                 if !edits.is_empty() {
-                    if let Some(kept) = brought {
-                        edits.extend(self.also_keep(&kept));
+                    if let Some(kept) = &brought {
+                        edits.extend(self.also_keep(kept));
                         edits.rotate_right(1);
+                    }
+                    if let Err(error) = self.project.edit(Edit::All(edits)) {
+                        // What was drawn stays there to be changed.
+                        self.report(Err(error));
+                        self.maker = Some(maker);
+                        return false;
+                    }
+                    if let Some(kept) = brought {
                         self.shelf.own.brought(kept);
                     }
-                    self.edit(Edit::All(edits));
                 }
             }
             None => {
@@ -874,6 +881,8 @@ impl Editor {
                 }
             }
         }
+        self.returned = true;
+        self.shelf.section = Section::Shapes;
         self.follow_shapes(false);
         true
     }
@@ -996,7 +1005,14 @@ impl Editor {
                 message: Row {
                     height: 34,
                     align: Center,
-                    note: Text(maker.note(), role = Label),
+                    note: Text(
+                        if self.status.is_empty() {
+                            maker.note()
+                        } else {
+                            self.status.clone()
+                        },
+                        role = Label,
+                    ),
                 },
                 right: Row {
                     gap: style::BAR,

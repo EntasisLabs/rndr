@@ -647,7 +647,7 @@ fn step(world: &mut World) {
         return;
     };
     let play = player.game.as_ref().ok().map(Game::play);
-    let asked = player
+    let mut asked = player
         .actions
         .asked(world, play.map_or(0, |p| p.heroes().len()));
     let asks = play.is_some_and(|play| play.question().is_some());
@@ -666,6 +666,11 @@ fn step(world: &mut World) {
             let moves = menu.moves + moves(["down", "right"]) - moves(["up", "left"]);
             let digit = player.clicked.take().or(digit);
             player.choose(moves, digit, enter || menu.yes);
+            // What answered it isn't also a jump.
+            asked.pressed.clear();
+            for controls in &mut asked.controls {
+                (controls.jump, controls.punch) = (false, false);
+            }
         } else if enter || start {
             player.go_on();
         }

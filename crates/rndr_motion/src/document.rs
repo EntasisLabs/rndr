@@ -1041,7 +1041,6 @@ pub enum Edit {
     },
     /// Move, turn or grow several objects together, with what is attached to them.
     /// Where they have keys, all of those change, so they go on moving as they did.
-    /// Growing doesn't change the size of a model.
     Shift(Shift),
     /// Put each of these down on what is under it, or on top of what it is in the
     /// middle of. As with [`Self::Shift`], all of its keys change.

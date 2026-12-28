@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use rndr_core::Rect;
+use rndr_core::{Input, Rect};
 use rndr_kit::Harness;
 use rndr_motion::glam::Vec3;
 use rndr_motion::{Document, Form, Make, Object, Property};
@@ -139,6 +139,52 @@ fn corners_and_sides_can_be_pulled_and_taken_out() {
     ui.press("bar/redo").unwrap();
     done(&mut ui);
     assert_eq!(form(&ui, "Square").sketch().outline.len(), 4);
+}
+
+#[test]
+fn a_corner_that_is_held_can_be_taken_out() {
+    let mut ui = square();
+    let at = [[-0.5, 1.0], [-0.45, 0.95]].map(|at| on_board(&mut ui, [1.0, 1.0], at));
+    let world = ui.app().world();
+    let board = rndr_kit::entity::<Editor>(world, BOARD).unwrap();
+    let all = *world.get::<Rect>(board).unwrap();
+    let mut pointer = |at: [f32; 2], pressed: bool, down: bool| {
+        let world = ui.app().world_mut();
+        let input = world.resource_mut::<Input>().unwrap();
+        input.pointer.position = [all.x + at[0], all.y + at[1]];
+        input.pointer.press_at = Some(input.pointer.position);
+        (input.pointer.pressed, input.pointer.down) = (pressed, down);
+        input.pointer.released = !down;
+        ui.frame();
+        if pressed {
+            ui.key("delete").unwrap();
+        }
+    };
+    pointer(at[0], true, true);
+    pointer(at[1], false, true);
+    pointer(at[0], false, true);
+    pointer(at[0], false, false);
+    done(&mut ui);
+    assert_eq!(form(&ui, "Square").sketch().outline.len(), 3);
+}
+
+#[test]
+fn a_change_that_cant_be_made_leaves_the_drawing_there() {
+    let mut ui = square();
+    done(&mut ui);
+    // As large as anything can be, so it can't get any wider.
+    let wide = "middle/inspector/property/Size/set/axes/axis/X/value";
+    ui.type_text(wide, "").unwrap();
+    ui.key("ctrl+a").unwrap();
+    ui.type_text(wide, "10000").unwrap();
+    ui.key("enter").unwrap();
+    let before = ui.screen().document().clone();
+    assert_eq!(find(&ui, "Square").scale.at(0.0).x, 10_000.0);
+    ui.press("middle/inspector/object/shape").unwrap();
+    pull(&mut ui, [1.0, 1.0], &[[0.5, 1.0], [0.6, 1.0], [0.65, 1.0]]);
+    ui.press("bar/right/done").unwrap();
+    ui.run("expect bar/message/note Scale must be").unwrap();
+    assert_eq!(ui.screen().document(), &before);
 }
 
 #[test]
