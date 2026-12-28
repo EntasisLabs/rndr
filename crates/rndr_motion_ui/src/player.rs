@@ -10,7 +10,7 @@ use rndr_core::{
 use rndr_kit::{view, Cx, PointerEvent, Shell, UiConsumer, View};
 use rndr_motion::glam::Vec2;
 use rndr_motion::{
-    Document, Happening, ObjectId, Phase, Play, PlayEvent, Question, SharedScene, Viewport,
+    Document, Happening, ObjectId, Phase, Play, PlayEvent, Question, Scene3d, SharedScene, Viewport,
 };
 use rndr_ui::{apply_theme_bridge, Dialog, OverlayHandle};
 use serde::Deserialize;
@@ -70,6 +70,12 @@ pub struct Player {
     level: usize,
     /// Which answer to a question was clicked.
     clicked: Option<usize>,
+    /// Scene composition hooks run on the built [`Scene3d`] before publication to the viewport.
+    scene_hooks: Vec<SceneHook>,
+    /// Opt-in fixed two-player keyboard pairing without pads, scripts, or clicks.
+    fixed_keys: bool,
+    /// Whether fixed keyboard mode observed a valid neutral poll since the last break.
+    neutral: bool,
     /// Those for the start haven't been asked yet.
     fresh: bool,
 }
@@ -104,6 +110,7 @@ impl Stage {
 type Told = Box<dyn FnMut(&mut Play, Happening)>;
 type Pressed = Box<dyn FnMut(&mut Play, ObjectId)>;
 type Chosen = Box<dyn FnMut(&mut Play, &Question, usize)>;
+type SceneHook = Box<dyn FnMut(&Play, &mut Scene3d)>;
 
 /// A rule of an application, by when to ask it.
 enum Rule {
@@ -209,7 +216,7 @@ impl Player {
 
     fn with(title: String, stage: Result<Stage, String>) -> Self {
         let game = stage.as_ref().map_err(String::clone).and_then(start);
-        let player = Self {
+        let mut player = Self {
             title,
             game,
             paused: false,
@@ -224,6 +231,9 @@ impl Player {
             stages: stage.into_iter().collect(),
             level: 0,
             clicked: None,
+            scene_hooks: Vec::new(),
+            fixed_keys: false,
+            neutral: false,
             fresh: true,
         };
         player.show();
@@ -315,6 +325,20 @@ impl Player {
     /// reset what other rules remember.
     pub fn on_start(mut self, does: impl FnMut(&mut Play) + 'static) -> Self {
         self.rules.push(Rule::Start(Box::new(does)));
+        self
+    }
+
+    /// Compose additional visuals (such as `GameWorld` emitters, terrain, fog, post-processing,
+    /// sequencer camera overrides, or overlay cubes) onto each rendered [`Scene3d`] right before
+    /// it is published to the viewport.
+    pub fn on_scene(mut self, does: impl FnMut(&Play, &mut Scene3d) + 'static) -> Self {
+        self.scene_hooks.push(Box::new(does));
+        self
+    }
+
+    /// Pin both keyboard maps; no pad, script or click contributions.
+    pub fn fixed_keyboard_pair(mut self) -> Self {
+        self.fixed_keys = true;
         self
     }
 
@@ -440,10 +464,15 @@ impl Player {
         self.game.as_mut().ok().map(Game::play_mut)
     }
 
-    fn show(&self) {
+    fn show(&mut self) {
         if let Ok(game) = &self.game {
             // The scene is plain data, so a panic elsewhere can't leave it broken.
-            *self.shown.lock().unwrap_or_else(|e| e.into_inner()) = game.scene();
+            let mut scene = game.scene();
+            let play = game.play();
+            for hook in &mut self.scene_hooks {
+                hook(play, &mut scene);
+            }
+            *self.shown.lock().unwrap_or_else(|e| e.into_inner()) = scene;
         }
     }
 
@@ -622,7 +651,11 @@ fn step(world: &mut World) {
         return;
     }
     let dialog = world.local::<Pausing>().map(|pausing| pausing.0);
-    let menu = pad::menu(world);
+    let menu = if player.fixed_keys {
+        pad::Menu::default()
+    } else {
+        pad::menu(world)
+    };
     if let Some(dialog) = dialog.filter(|_| paused) {
         return wait(world, dialog, menu.pause || menu.yes);
     }
@@ -633,6 +666,7 @@ fn step(world: &mut World) {
         rndr_kit::update(world, |pause: &mut Pause| pause.keys = keys);
         if dialog.open(world, resume).is_ok() {
             rndr_kit::update(world, |player: &mut Player| {
+                player.neutral = false;
                 player.paused = true;
                 player.voice.pause();
             });
@@ -647,9 +681,18 @@ fn step(world: &mut World) {
         return;
     };
     let play = player.game.as_ref().ok().map(Game::play);
-    let mut asked = player
-        .actions
-        .asked(world, play.map_or(0, |p| p.heroes().len()));
+    let mut asked = player.actions.sample(
+        world,
+        play.map_or(0, |p| p.heroes().len()),
+        player.fixed_keys,
+    );
+    let available = pad::focused(world)
+        && world.resource::<HeldKeys>().is_some()
+        && world
+            .resource::<Input>()
+            .is_some_and(|i| !i.super_key && !i.ctrl && !i.pointer.pressed && !i.pointer.released)
+        && world.local::<input::Scripted>().is_none()
+        && play.is_some_and(|p| p.heroes().len() == 2);
     let asks = play.is_some_and(|play| play.question().is_some());
     let enter = hud::is_enter(world);
     input::seen(world);
@@ -685,6 +728,16 @@ fn step(world: &mut World) {
                 late.clear();
             }
             let passed = passed.min(game::LONGEST);
+            if player.fixed_keys {
+                let valid = available && !asks && !fresh;
+                let linked = valid && player.neutral;
+                player.neutral =
+                    valid && (linked || (asked.pressed.is_empty() && asked.held.is_empty()));
+                if !linked {
+                    asked = Default::default();
+                }
+                game.observe_keyboard_pair(linked);
+            }
             game.step(passed, asked, menu, |play| ask(rules, late, fresh, play));
             if player.silent && may_play {
                 player.voice = Voice::new(Box::new(Speakers));

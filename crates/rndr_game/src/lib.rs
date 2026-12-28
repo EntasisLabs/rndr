@@ -13,11 +13,11 @@ pub use rndr_motion::{
     Attack, AudioListener, CameraRail, CameraShot, CameraTarget, Corner, CrowdSim, Cube, Ease,
     Edit, Fog, Foliage, Form, Frustum, Happening, LocalLight, LocalLightKind, LodChain, Look, Make,
     MaterialGraph, Moment, NavAgent, NavMesh, NavObstacle, Object, ObjectId, OrbitCamera,
-    PaintBrush, PaintCanvas3d, ParticleEmitter, ParticleSystem, Phase, Play, PlayEvent,
+    PaintBrush, PaintCanvas3d, PairSolve, ParticleEmitter, ParticleSystem, Phase, Play, PlayEvent,
     PostProcess, Project, Question, ReverbConfig, Role, Scene3d, Score, SculptBrush,
     SculptBrushKind, SculptMesh, SequenceEvent, Sequencer, Shape, Sketch, SketchError, SkyKind,
-    SourceId, SpatialMixer, SpatialSource, SpringChain, SpringCollider, SpringConfig, Strength,
-    Terrain, Track, ViewMode,
+    SourceId, Spark, SpatialMixer, SpatialSource, Speck, SpringChain, SpringCollider, SpringConfig,
+    Strength, Terrain, Track, ViewMode,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use rndr_motion_ui::Rehearsal;
@@ -33,10 +33,10 @@ pub mod prelude {
         Attack, BodyDesc, BodyId, BodyKind, BodyState, CameraRail, CameraShot, CameraTarget,
         ColliderShape, Color, CrowdSim, Cube, Ease, Fog, Foliage, GameWorld, Hand, Happening,
         KeyCode, Level, LocalLight, LocalLightKind, Look, MaterialGraph, Moment, NavAgent, NavMesh,
-        NavObstacle, Object, ObjectId, OrbitCamera, PadButton, ParticleEmitter, ParticleSystem,
-        Phase, PhysicsEngine, Piece, Play, PlayEvent, Player, PostProcess, Quat, Question, RayHit,
-        ReverbConfig, Role, Scene3d, SequenceEvent, Sequencer, Shape, SkyKind, SourceId,
-        SpatialMixer, SpatialSource, SpringAnchor, SpringChain, SpringCollider, SpringConfig,
-        Strength, Terrain, Track, Vec2, Vec3,
+        NavObstacle, Object, ObjectId, OrbitCamera, PadButton, PairSolve, ParticleEmitter,
+        ParticleSystem, Phase, PhysicsEngine, Piece, Play, PlayEvent, Player, PostProcess, Quat,
+        Question, RayHit, ReverbConfig, Role, Scene3d, SequenceEvent, Sequencer, Shape, SkyKind,
+        SourceId, Spark, SpatialMixer, SpatialSource, Speck, SpringAnchor, SpringChain,
+        SpringCollider, SpringConfig, Strength, Terrain, Track, Vec2, Vec3,
     };
 }

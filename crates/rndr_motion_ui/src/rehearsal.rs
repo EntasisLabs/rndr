@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use rndr_core::{children_of, Label, TextEngine};
 use rndr_kit::Harness;
-use rndr_motion::{Play, Viewport};
+use rndr_motion::{Play, Scene3d, Viewport};
 use rndr_render::{Exporter, ParleyText};
 
 use crate::input::Scripted;
@@ -27,11 +27,22 @@ pub struct Rehearsal {
 impl Player {
     /// Play it from code, to test it and to take pictures of it.
     pub fn rehearse(self) -> Rehearsal {
+        self.harness(true)
+    }
+
+    /// Drive keyboard events instead of named script commands in a test harness.
+    pub fn rehearse_keys(self) -> Rehearsal {
+        self.harness(false)
+    }
+
+    fn harness(self, script: bool) -> Rehearsal {
         let viewport = Viewport::new(self.shown());
         let mut ui = Harness::build(self, SIZE, |world| {
             let fonts: Arc<dyn TextEngine> = Arc::new(ParleyText::bundled());
             world.insert_resource(fonts);
-            world.insert_local(Scripted::default());
+            if script {
+                world.insert_local(Scripted::default());
+            }
         });
         crate::add_viewport(ui.app(), viewport);
         Self::install(ui.app());
@@ -41,6 +52,21 @@ impl Player {
 }
 
 impl Rehearsal {
+    /// Test-only event source, not OS keyboard evidence.
+    pub fn keyboard(&mut self) -> &mut Harness<Player> {
+        &mut self.ui
+    }
+
+    /// Deliver a simulated window transition through the normal input system.
+    pub fn window_event(&mut self, focused: bool) {
+        use rndr_core::WindowFocus::*;
+        rndr_core::send(
+            self.ui.app().world_mut(),
+            if focused { Focused } else { Blurred },
+        );
+        self.ui.frame();
+    }
+
     /// Have a player press something, and let go of it again.
     pub fn press(&mut self, player: usize, action: &str) {
         if let Some(scripted) = self.ui.app().world_mut().local_mut::<Scripted>() {
@@ -96,6 +122,16 @@ impl Rehearsal {
             Ok(play) => play,
             Err(why) => panic!("the game can't be played: {why}"),
         }
+    }
+
+    /// Snapshot of the published [`Scene3d`] after [`Player::on_scene`] composition hooks.
+    pub fn scene(&self) -> Scene3d {
+        self.ui
+            .screen()
+            .shown()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// Change the game as a rule would, to try something without playing up to there.

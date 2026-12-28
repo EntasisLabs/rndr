@@ -2,12 +2,17 @@
 //! navmesh crowd AI, particles, secondary spring motion, level sequencer, and
 //! 3D spatial audio.
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use rndr_motion::glam::{Quat, Vec3};
 use rndr_motion::{
     AudioListener, CrowdSim, Cube, Frustum, LocalLight, NavAgent, NavMesh, NavObstacle,
-    ParticleEmitter, ParticleSystem, ReverbConfig, Scene3d, SequenceEvent, Sequencer, Shape,
-    SourceId, SpatialMixer, SpatialSource, SpringChain, SpringCollider, Terrain,
+    OrbitCamera, ParticleEmitter, ParticleSystem, Play, ReverbConfig, Scene3d, SequenceEvent,
+    Sequencer, Shape, SourceId, Spark, SpatialMixer, SpatialSource, SpringChain, SpringCollider,
+    Terrain,
 };
+use rndr_motion_ui::Player;
 
 use crate::physics::{BodyDesc, BodyId, PhysicsEngine, RayHit};
 
@@ -62,7 +67,9 @@ struct SpringBinding {
 /// and secondary spring chains against a [`Scene3d`].
 ///
 /// Each subsystem remains publicly accessible for direct tuning while [`GameWorld`]
-/// maintains object bindings and drives synchronized frame updates in [`Self::step`].
+/// maintains object bindings and drives synchronized frame updates in [`Self::step`]
+/// or alongside [`Play`] / [`Player`] via [`Self::step_play`], [`Self::compose_scene`],
+/// and [`Self::attach_to_player`].
 ///
 /// # Example
 ///
@@ -110,12 +117,17 @@ pub struct GameWorld {
 
     body_links: Vec<(BodyId, usize)>,
     agent_links: Vec<(usize, usize)>,
+    overlay_bodies: Vec<(BodyId, Cube)>,
+    overlay_agents: Vec<(usize, Cube)>,
     agent_goals: Vec<Option<Vec3>>,
     agent_active: Vec<bool>,
     spring_bindings: Vec<SpringBinding>,
+    last_emitted_sparks: Vec<Spark>,
+    last_events: Vec<SequenceEvent>,
     physics_accumulator: f32,
     last_camera_pos: Option<Vec3>,
     sequencer_set_camera_cut: bool,
+    sequencer_applied_this_step: bool,
     time: f32,
 }
 
@@ -138,12 +150,17 @@ impl GameWorld {
             springs: Vec::new(),
             body_links: Vec::new(),
             agent_links: Vec::new(),
+            overlay_bodies: Vec::new(),
+            overlay_agents: Vec::new(),
             agent_goals: Vec::new(),
             agent_active: Vec::new(),
             spring_bindings: Vec::new(),
+            last_emitted_sparks: Vec::new(),
+            last_events: Vec::new(),
             physics_accumulator: 0.0,
             last_camera_pos: None,
             sequencer_set_camera_cut: false,
+            sequencer_applied_this_step: false,
             time: 0.0,
         }
     }
@@ -258,9 +275,20 @@ impl GameWorld {
         (body_id, cube_idx)
     }
 
+    /// Spawns a world-owned visual [`Cube`] paired with a rigid body described by `desc`
+    /// without mutating a [`Scene3d`]. Its updated cube is appended during [`Self::compose_scene`]
+    /// (for [`Play`] / [`Player`] integration) and removed by [`Self::despawn_body`].
+    pub fn spawn_overlay_body(&mut self, mut cube: Cube, desc: BodyDesc) -> BodyId {
+        cube.position = desc.position;
+        cube.rotation = desc.rotation;
+        let body_id = self.physics.add_body(desc);
+        self.overlay_bodies.push((body_id, cube));
+        body_id
+    }
+
     /// Removes `body_id` from [`Self::physics`], removes its linked visual [`Cube`] from
-    /// `scene.cubes` (if linked), and repairs all remaining cube indices across body links,
-    /// agent links, cube-attached spring chains, and [`Scene3d::skins`] bone references.
+    /// `scene.cubes` (if linked) or from overlay bodies, and repairs all remaining cube indices
+    /// across body links, agent links, cube-attached spring chains, and [`Scene3d::skins`] bone references.
     ///
     /// Returns `true` if a live body or link was removed, or `false` if `body_id` was unknown
     /// or already despawned.
@@ -271,12 +299,15 @@ impl GameWorld {
             .iter()
             .position(|&(id, _)| id == body_id)
             .map(|pos| self.body_links.remove(pos).1);
+        let overlay_before = self.overlay_bodies.len();
+        self.overlay_bodies.retain(|(id, _)| *id != body_id);
+        let removed_overlay = self.overlay_bodies.len() < overlay_before;
 
         if let Some(cube_idx) = removed_cube_idx {
             self.remove_scene_cube(scene, cube_idx);
         }
 
-        removed_physics || removed_cube_idx.is_some()
+        removed_physics || removed_cube_idx.is_some() || removed_overlay
     }
 
     /// Spawns a visual [`Cube`] linked to a new [`NavAgent`] in [`Self::crowd`],
@@ -318,6 +349,37 @@ impl GameWorld {
         (agent_idx, cube_idx)
     }
 
+    /// Spawns a world-owned visual [`Cube`] linked to a new [`NavAgent`] in [`Self::crowd`]
+    /// without mutating a [`Scene3d`]. Its updated cube is appended during [`Self::compose_scene`]
+    /// (for [`Play`] / [`Player`] integration) and deactivated by [`Self::despawn_agent`].
+    pub fn spawn_overlay_agent(
+        &mut self,
+        mut cube: Cube,
+        max_speed: f32,
+        clearance: f32,
+        goal: Option<Vec3>,
+    ) -> usize {
+        let half_height = cube.scale.y.abs() * 0.5;
+        let ground_y = self
+            .nav
+            .as_ref()
+            .and_then(|nav| nav.sample_height(cube.position))
+            .unwrap_or(cube.position.y - half_height);
+        let agent_pos = Vec3::new(cube.position.x, ground_y, cube.position.z);
+        cube.position.y = ground_y + half_height;
+
+        let mut agent = NavAgent::new(agent_pos, max_speed, clearance);
+        if let (Some(target), Some(nav)) = (goal, &self.nav) {
+            agent.set_destination(nav, target);
+        }
+        let agent_idx = self.crowd.add_agent(agent);
+        self.ensure_agent_metadata_len(agent_idx + 1);
+        self.agent_goals[agent_idx] = goal.filter(|g| g.is_finite());
+        self.agent_active[agent_idx] = true;
+        self.overlay_agents.push((agent_idx, cube));
+        agent_idx
+    }
+
     /// Assigns a new destination `goal` to the agent at `agent_idx` and remembers it for
     /// automatic replanning whenever [`Self::set_nav_grid`] or [`Self::set_terrain`] is called.
     ///
@@ -340,8 +402,8 @@ impl GameWorld {
     }
 
     /// Deactivates the crowd agent at `agent_idx`, removes its linked visual [`Cube`] from
-    /// `scene.cubes`, and repairs all remaining cube indices across body links, agent links,
-    /// cube-attached spring chains, and [`Scene3d::skins`] bone references.
+    /// `scene.cubes` (or overlay agents), and repairs all remaining cube indices across body links,
+    /// agent links, cube-attached spring chains, and [`Scene3d::skins`] bone references.
     ///
     /// Existing indices in [`CrowdSim::agents`] remain stable so other `agent_idx` handles
     /// are never invalidated. Returns `true` if an active agent was despawned.
@@ -356,8 +418,11 @@ impl GameWorld {
             .iter()
             .position(|&(idx, _)| idx == agent_idx)
             .map(|pos| self.agent_links.remove(pos).1);
+        let overlay_before = self.overlay_agents.len();
+        self.overlay_agents.retain(|(idx, _)| *idx != agent_idx);
+        let removed_overlay = self.overlay_agents.len() < overlay_before;
 
-        if !was_active && removed_cube_idx.is_none() {
+        if !was_active && removed_cube_idx.is_none() && !removed_overlay {
             return false;
         }
 
@@ -504,6 +569,179 @@ impl GameWorld {
         self.time += dt;
 
         // 1. Fixed-timestep physics accumulator (1/60s steps, 0.1s max catch-up per frame).
+        self.step_physics_accumulator(dt);
+        self.physics.sync_to_scene(scene, &self.body_links);
+        self.sync_overlay_bodies();
+
+        // 2. NavMesh crowd steering and visual agent cube synchronization.
+        self.step_crowd(dt);
+        for &(agent_idx, cube_idx) in &self.agent_links {
+            if let (Some(agent), Some(cube)) = (
+                self.crowd.agents.get(agent_idx),
+                scene.cubes.get_mut(cube_idx),
+            ) {
+                sync_agent_cube(agent, cube);
+            }
+        }
+        self.sync_overlay_agents();
+
+        // 3. Secondary-motion spring chains (post-physics & post-crowd so cube anchors are fresh).
+        self.step_springs(Some(scene), dt);
+
+        // 4. Particle simulation and non-destructive billboard spark composition.
+        self.particles.step(dt);
+        self.compose_sparks(&mut scene.sparks);
+
+        // 5. Sequencer playback, camera/scalar application, and cue collection (only while playing).
+        // Clear any sequencer-owned camera_cut latch from the previous frame before evaluating
+        // this frame's sequencer state so pausing, finishing, or removing the sequencer right
+        // after a cut never leaves motion blur and audio Doppler velocity suppressed.
+        if self.sequencer_set_camera_cut {
+            scene.camera_cut = false;
+            self.sequencer_set_camera_cut = false;
+        }
+        let (fired_events, seq_camera_cut, applied_seq) = self.step_sequencer(Some(scene), dt);
+        self.sequencer_applied_this_step = applied_seq;
+        if applied_seq {
+            self.sequencer_set_camera_cut = scene.camera_cut;
+        }
+        self.last_events = fired_events.clone();
+
+        // 6. Spatial audio listener tracking (zero Doppler velocity on cuts or teleports).
+        self.update_audio_listener(&scene.camera, seq_camera_cut || scene.camera_cut, dt);
+
+        // 7. Post-process film grain phase and terrain foliage wind phase.
+        scene.post.grain_time = self.time;
+        if let Some(foliage) = scene.terrain.as_mut().and_then(|t| t.foliage.as_mut()) {
+            foliage.wind_time = self.time;
+        }
+
+        fired_events
+    }
+
+    /// Advances all [`GameWorld`] simulation systems alongside an active [`Play`] instance
+    /// using `dt` seconds, without mutating a [`Scene3d`].
+    ///
+    /// Pair with [`Self::compose_scene`] inside [`Player::on_scene`] (or use
+    /// [`Self::attach_to_player`] / [`Self::step_play_scene`]) so `Play`'s gameplay objects,
+    /// characters, and sparks coexist with `GameWorld`'s emitters, Rapier overlay bodies,
+    /// crowd agents, springs, sequencer, and spatial audio.
+    pub fn step_play(&mut self, play: &Play, dt: f32) -> Vec<SequenceEvent> {
+        if !dt.is_finite() || dt <= 0.0 {
+            self.last_events.clear();
+            return Vec::new();
+        }
+
+        self.time += dt;
+
+        // 1. Physics accumulator + overlay body visual sync.
+        self.step_physics_accumulator(dt);
+        self.sync_overlay_bodies();
+
+        // 2. NavMesh crowd steering + overlay agent visual sync.
+        self.step_crowd(dt);
+        self.sync_overlay_agents();
+
+        // 3. World-anchored spring chains.
+        self.step_springs(None, dt);
+
+        // 4. Particle simulation (sparks are appended non-destructively in `compose_scene`).
+        self.particles.step(dt);
+
+        // 5. Sequencer playback and cue collection.
+        let (fired_events, seq_camera_cut, applied_seq) = self.step_sequencer(None, dt);
+        self.sequencer_applied_this_step = applied_seq;
+        self.last_events = fired_events.clone();
+
+        // 6. Spatial audio listener tracks active sequencer camera when driving, else `Play`'s camera.
+        let active_camera = if applied_seq {
+            self.sequencer
+                .as_ref()
+                .and_then(|seq| seq.evaluate(seq.time()).camera)
+                .unwrap_or_else(|| play.camera())
+        } else {
+            play.camera()
+        };
+        self.update_audio_listener(&active_camera, seq_camera_cut, dt);
+
+        fired_events
+    }
+
+    /// Composes this [`GameWorld`]'s active visual outputs onto `scene` (typically freshly
+    /// generated by [`Play::scene`]) without clearing existing gameplay objects or sparks.
+    ///
+    /// Appends overlay rigid bodies, overlay crowd agents, and [`Self::particles`] sparks,
+    /// applies the active [`Self::sequencer`] frame when driving, and synchronizes post-process
+    /// grain time and terrain foliage wind time.
+    pub fn compose_scene(&self, scene: &mut Scene3d) {
+        for (_, cube) in &self.overlay_bodies {
+            scene.cubes.push(cube.clone());
+        }
+        for (_, cube) in &self.overlay_agents {
+            scene.cubes.push(cube.clone());
+        }
+        self.particles.emit_sparks(&mut scene.sparks);
+        if self.sequencer_applied_this_step {
+            if let Some(sequencer) = self.sequencer.as_ref() {
+                sequencer.apply_to_scene(scene);
+            }
+        }
+        scene.post.grain_time = self.time;
+        if let Some(foliage) = scene.terrain.as_mut().and_then(|t| t.foliage.as_mut()) {
+            foliage.wind_time = self.time;
+        }
+    }
+
+    /// Convenience shared update path that advances [`Self::step_play`] by `dt`, builds
+    /// `play.scene()`, and composes [`GameWorld`]'s visuals onto it via [`Self::compose_scene`].
+    pub fn step_play_scene(&mut self, play: &Play, dt: f32) -> (Scene3d, Vec<SequenceEvent>) {
+        let events = self.step_play(play, dt);
+        let mut scene = play.scene();
+        self.compose_scene(&mut scene);
+        (scene, events)
+    }
+
+    /// Connects a shared [`GameWorld`] to a [`Player`] so every [`Play`] step advances the
+    /// world via [`Self::step_play`] and every published frame composes [`GameWorld`]'s
+    /// visuals onto `play.scene()` via [`Player::on_scene`] and [`Self::compose_scene`].
+    pub fn attach_to_player(world: Rc<RefCell<Self>>, player: Player) -> Player {
+        let step_world = Rc::clone(&world);
+        let scene_world = world;
+        player
+            .each_step(move |play| {
+                let dt = play.passed().as_secs_f32();
+                step_world.borrow_mut().step_play(play, dt);
+            })
+            .on_scene(move |_play, scene| {
+                scene_world.borrow().compose_scene(scene);
+            })
+    }
+
+    /// Appends all currently alive billboard sparks from [`Self::particles`] into `out`
+    /// without clearing any sparks already present in `out`.
+    pub fn emit_sparks(&self, out: &mut Vec<Spark>) {
+        self.particles.emit_sparks(out);
+    }
+
+    /// Returns the [`SequenceEvent`] cues fired during the most recent [`Self::step`] or
+    /// [`Self::step_play`].
+    pub fn last_events(&self) -> &[SequenceEvent] {
+        &self.last_events
+    }
+
+    /// Renders interleaved stereo PCM (`[L0, R0, L1, R1, ...]`) from [`Self::audio`]
+    /// into `out_stereo`.
+    pub fn mix_audio(&mut self, out_stereo: &mut [f32]) {
+        self.audio.mix_frame(out_stereo);
+    }
+
+    /// Returns the total elapsed simulation time in seconds accumulated by [`Self::step`]
+    /// or [`Self::step_play`].
+    pub fn time(&self) -> f32 {
+        self.time
+    }
+
+    fn step_physics_accumulator(&mut self, dt: f32) {
         self.physics_accumulator += dt.min(MAX_PHYSICS_CATCHUP);
         let mut physics_steps = 0usize;
         while self.physics_accumulator >= FIXED_PHYSICS_DT && physics_steps < MAX_PHYSICS_SUBSTEPS {
@@ -514,9 +752,18 @@ impl GameWorld {
         if self.physics_accumulator > MAX_PHYSICS_CATCHUP {
             self.physics_accumulator = 0.0;
         }
-        self.physics.sync_to_scene(scene, &self.body_links);
+    }
 
-        // 2. NavMesh crowd steering and visual agent cube synchronization.
+    fn sync_overlay_bodies(&mut self) {
+        for (body_id, cube) in &mut self.overlay_bodies {
+            if let Some(state) = self.physics.body(*body_id) {
+                cube.position = state.position;
+                cube.rotation = state.rotation;
+            }
+        }
+    }
+
+    fn step_crowd(&mut self, dt: f32) {
         let agent_count = self.crowd.agents.len();
         self.ensure_agent_metadata_len(agent_count);
         if let Some(nav) = self.nav.as_ref() {
@@ -527,35 +774,25 @@ impl GameWorld {
                 nav,
                 dt,
             );
-            for &(agent_idx, cube_idx) in &self.agent_links {
-                if let (Some(agent), Some(cube)) = (
-                    self.crowd.agents.get(agent_idx),
-                    scene.cubes.get_mut(cube_idx),
-                ) {
-                    let half_height = cube.scale.y.abs() * 0.5;
-                    cube.position = Vec3::new(
-                        agent.position.x,
-                        agent.position.y + half_height,
-                        agent.position.z,
-                    );
-                    let horiz_speed_sq =
-                        agent.velocity.x * agent.velocity.x + agent.velocity.z * agent.velocity.z;
-                    if horiz_speed_sq > AGENT_YAW_SPEED_SQ_EPS {
-                        let yaw = agent.velocity.x.atan2(agent.velocity.z);
-                        cube.rotation = Quat::from_rotation_y(yaw);
-                    }
-                }
+        }
+    }
+
+    fn sync_overlay_agents(&mut self) {
+        for (agent_idx, cube) in &mut self.overlay_agents {
+            if let Some(agent) = self.crowd.agents.get(*agent_idx) {
+                sync_agent_cube(agent, cube);
             }
         }
+    }
 
-        // 3. Secondary-motion spring chains (post-physics & post-crowd so cube anchors are fresh).
+    fn step_springs(&mut self, scene: Option<&Scene3d>, dt: f32) {
         self.sync_spring_bindings_len();
         for (idx, chain) in self.springs.iter_mut().enumerate() {
             let binding = &self.spring_bindings[idx];
             let (root_pos, root_rot) = match binding.anchor {
                 SpringAnchor::World { position, rotation } => (position, rotation),
                 SpringAnchor::Cube { cube_index, offset } => {
-                    let Some(cube) = scene.cubes.get(cube_index) else {
+                    let Some(cube) = scene.and_then(|s| s.cubes.get(cube_index)) else {
                         continue;
                     };
                     (cube.position + cube.rotation * offset, cube.rotation)
@@ -563,46 +800,62 @@ impl GameWorld {
             };
             chain.step(root_pos, root_rot, dt, &binding.colliders);
         }
+    }
 
-        // 4. Particle simulation and billboard spark emission.
-        self.particles.step(dt);
-        scene.sparks.clear();
-        self.particles.emit_sparks(&mut scene.sparks);
-
-        // 5. Sequencer playback, camera/scalar application, and cue collection (only while playing).
-        // Clear any sequencer-owned camera_cut latch from the previous frame before evaluating
-        // this frame's sequencer state so pausing, finishing, or removing the sequencer right
-        // after a cut never leaves motion blur and audio Doppler velocity suppressed.
-        if self.sequencer_set_camera_cut {
-            scene.camera_cut = false;
-            self.sequencer_set_camera_cut = false;
-        }
-        let mut seq_camera_cut = false;
-        let fired_events = if let Some(sequencer) = self.sequencer.as_mut() {
-            if sequencer.playing {
-                let fired = sequencer.step(dt);
-                sequencer.apply_to_scene(scene);
-                seq_camera_cut = sequencer.is_camera_cut();
-                self.sequencer_set_camera_cut = scene.camera_cut;
-                let duration = if sequencer.duration.is_finite() {
-                    sequencer.duration.max(0.0)
-                } else {
-                    0.0
-                };
-                if !sequencer.looping && sequencer.time() >= duration {
-                    sequencer.pause();
-                }
-                fired
-            } else {
-                Vec::new()
+    fn compose_sparks(&mut self, sparks: &mut Vec<Spark>) {
+        // On reused `Scene3d` instances, remove only the exact contiguous slice of sparks
+        // appended by this `GameWorld` on the previous step, leaving external gameplay
+        // sparks (such as `Play::scene()` effects) completely intact.
+        if !self.last_emitted_sparks.is_empty() {
+            let prev_len = self.last_emitted_sparks.len();
+            if let Some(start) = sparks.len().checked_sub(prev_len).and_then(|max_start| {
+                (0..=max_start)
+                    .rev()
+                    .find(|&idx| sparks[idx..idx + prev_len] == self.last_emitted_sparks[..])
+            }) {
+                sparks.drain(start..start + prev_len);
             }
-        } else {
-            Vec::new()
-        };
+            self.last_emitted_sparks.clear();
+        }
 
-        // 6. Spatial audio listener tracking (zero Doppler velocity on cuts or teleports).
-        let cam_pos = scene.camera.eye();
-        let cam_velocity = if seq_camera_cut || scene.camera_cut {
+        let before = sparks.len();
+        self.particles.emit_sparks(sparks);
+        if sparks.len() > before {
+            self.last_emitted_sparks
+                .extend_from_slice(&sparks[before..]);
+        }
+    }
+
+    fn step_sequencer(
+        &mut self,
+        scene: Option<&mut Scene3d>,
+        dt: f32,
+    ) -> (Vec<SequenceEvent>, bool, bool) {
+        let Some(sequencer) = self.sequencer.as_mut() else {
+            return (Vec::new(), false, false);
+        };
+        if !sequencer.playing {
+            return (Vec::new(), false, false);
+        }
+        let fired = sequencer.step(dt);
+        if let Some(scene) = scene {
+            sequencer.apply_to_scene(scene);
+        }
+        let seq_camera_cut = sequencer.is_camera_cut();
+        let duration = if sequencer.duration.is_finite() {
+            sequencer.duration.max(0.0)
+        } else {
+            0.0
+        };
+        if !sequencer.looping && sequencer.time() >= duration {
+            sequencer.pause();
+        }
+        (fired, seq_camera_cut, true)
+    }
+
+    fn update_audio_listener(&mut self, camera: &OrbitCamera, is_cut: bool, dt: f32) {
+        let cam_pos = camera.eye();
+        let cam_velocity = if is_cut {
             Vec3::ZERO
         } else {
             match self.last_camera_pos {
@@ -618,26 +871,7 @@ impl GameWorld {
             }
         };
         self.last_camera_pos = cam_pos.is_finite().then_some(cam_pos);
-        self.audio.listener = AudioListener::from_camera(&scene.camera, cam_velocity);
-
-        // 7. Post-process film grain phase and terrain foliage wind phase.
-        scene.post.grain_time = self.time;
-        if let Some(foliage) = scene.terrain.as_mut().and_then(|t| t.foliage.as_mut()) {
-            foliage.wind_time = self.time;
-        }
-
-        fired_events
-    }
-
-    /// Renders interleaved stereo PCM (`[L0, R0, L1, R1, ...]`) from [`Self::audio`]
-    /// into `out_stereo`.
-    pub fn mix_audio(&mut self, out_stereo: &mut [f32]) {
-        self.audio.mix_frame(out_stereo);
-    }
-
-    /// Returns the total elapsed simulation time in seconds accumulated by [`Self::step`].
-    pub fn time(&self) -> f32 {
-        self.time
+        self.audio.listener = AudioListener::from_camera(camera, cam_velocity);
     }
 
     fn ensure_agent_metadata_len(&mut self, len: usize) {
@@ -748,6 +982,22 @@ impl GameWorld {
                 agent.set_destination(nav, target);
             }
         }
+    }
+}
+
+/// Synchronizes a visual agent [`Cube`]'s position (resting on the navmesh surface) and
+/// movement-facing yaw rotation from its [`NavAgent`] simulation state.
+fn sync_agent_cube(agent: &NavAgent, cube: &mut Cube) {
+    let half_height = cube.scale.y.abs() * 0.5;
+    cube.position = Vec3::new(
+        agent.position.x,
+        agent.position.y + half_height,
+        agent.position.z,
+    );
+    let horiz_speed_sq = agent.velocity.x * agent.velocity.x + agent.velocity.z * agent.velocity.z;
+    if horiz_speed_sq > AGENT_YAW_SPEED_SQ_EPS {
+        let yaw = agent.velocity.x.atan2(agent.velocity.z);
+        cube.rotation = Quat::from_rotation_y(yaw);
     }
 }
 
@@ -2130,5 +2380,318 @@ mod tests {
             "auto-pausing on a cut frame must restore audio listener velocity, got {:?}",
             world.audio.listener.velocity
         );
+    }
+
+    #[test]
+    fn particle_composition_preserves_gameplay_sparks_and_coexists_with_emitters() {
+        use rndr_motion::{Spark, Speck};
+
+        let gameplay_spark_a = Spark {
+            at: Vec3::new(-2.0, 1.0, 0.0),
+            size: 0.25,
+            color: Color::rgb(1.0, 0.8, 0.2),
+            glow: 0.9,
+            speck: Speck::Star,
+            turn: 0.2,
+        };
+        let gameplay_spark_b = Spark {
+            at: Vec3::new(2.0, 0.5, 1.0),
+            size: 0.18,
+            color: Color::rgb(0.6, 0.7, 0.8),
+            glow: 0.0,
+            speck: Speck::Soft,
+            turn: 0.0,
+        };
+
+        // 1. Stepping an empty GameWorld must NEVER clear existing gameplay sparks.
+        let mut empty_world = GameWorld::default();
+        let mut scene = Scene3d::default();
+        scene.sparks.push(gameplay_spark_a);
+        scene.sparks.push(gameplay_spark_b);
+
+        for _ in 0..10 {
+            empty_world.step(&mut scene, 1.0 / 60.0);
+        }
+        assert_eq!(
+            scene.sparks,
+            vec![gameplay_spark_a, gameplay_spark_b],
+            "stepping an empty GameWorld must leave existing scene.sparks untouched"
+        );
+
+        // 2. Active GameWorld emitter coexists with persistent gameplay sparks on a reused Scene3d
+        //    without wiping gameplay sparks or leaking stale emitter sparks across frames.
+        let mut world = GameWorld::default();
+        world.add_emitter(ParticleEmitter::fire(Vec3::new(0.0, 0.2, 0.0)));
+
+        let dt = 1.0 / 60.0;
+        for _ in 0..30 {
+            world.step(&mut scene, dt);
+        }
+        let expected_emitter_count = {
+            let mut probe = Vec::new();
+            world.emit_sparks(&mut probe);
+            probe.len()
+        };
+        assert!(
+            expected_emitter_count > 0,
+            "fire emitter should have active sparks"
+        );
+        assert_eq!(
+            scene.sparks.len(),
+            2 + expected_emitter_count,
+            "scene.sparks must hold exactly the 2 gameplay sparks plus live emitter sparks (no stale leaks)"
+        );
+        assert_eq!(scene.sparks[0], gameplay_spark_a);
+        assert_eq!(scene.sparks[1], gameplay_spark_b);
+
+        // 3. When the emitter is disabled and its particles expire, dead emitter sparks are
+        //    removed cleanly while the gameplay sparks remain intact.
+        world.particles.emitter_mut(0).unwrap().enabled = false;
+        for _ in 0..180 {
+            world.step(&mut scene, dt);
+        }
+        assert_eq!(
+            scene.sparks,
+            vec![gameplay_spark_a, gameplay_spark_b],
+            "expired emitter sparks must clear without touching external gameplay sparks"
+        );
+    }
+
+    #[test]
+    fn game_world_integrates_with_play_and_player_shared_update_path() {
+        use crate::Level;
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        let level = Level::new();
+
+        let world = Rc::new(RefCell::new(GameWorld::default()));
+        let overlay_body;
+        let overlay_agent;
+        {
+            let mut w = world.borrow_mut();
+            w.set_nav_grid([-8.0, -8.0], [8.0, 8.0], 1.0, 0.0, &[]);
+            w.add_emitter(ParticleEmitter::fire(Vec3::new(3.0, 0.2, 0.0)));
+            overlay_body = w.spawn_overlay_body(
+                Cube {
+                    scale: Vec3::ONE,
+                    ..Cube::default()
+                },
+                BodyDesc::dynamic_box(Vec3::new(-3.0, 2.5, 0.0), Vec3::splat(0.5), 1.0),
+            );
+            overlay_agent = w.spawn_overlay_agent(
+                Cube {
+                    position: Vec3::new(-4.0, 0.5, 3.0),
+                    scale: Vec3::new(0.6, 1.0, 0.6),
+                    ..Cube::default()
+                },
+                5.0,
+                0.35,
+                Some(Vec3::new(4.0, 0.0, 3.0)),
+            );
+            let mut seq = Sequencer::new(1.0);
+            seq.add_event(SequenceEvent::new(0.15, "ambient_cue", "torch_lit"));
+            seq.play();
+            w.set_sequencer(seq);
+            w.add_sound(SpatialSource::sine_tone(
+                440.0,
+                2.0,
+                48_000,
+                Vec3::new(3.0, 1.0, 0.0),
+            ));
+        }
+
+        let fired_cues = Rc::new(RefCell::new(Vec::new()));
+        let cues_sink = Rc::clone(&fired_cues);
+        let world_events = Rc::clone(&world);
+        let player = GameWorld::attach_to_player(Rc::clone(&world), level.play("Shared"))
+            .each_step(move |_play| {
+                cues_sink
+                    .borrow_mut()
+                    .extend(world_events.borrow().last_events().iter().cloned());
+            });
+
+        let mut rehearsal = player.rehearse();
+        let base_cube_count = rehearsal.game().scene().cubes.len();
+        // Have the Play hero jump and run so Play emits gameplay dust sparks alongside GameWorld fire.
+        rehearsal.press(0, "jump");
+        rehearsal.hold(0, "right");
+        rehearsal.wait(0.8);
+        rehearsal.let_go(0);
+
+        let play_only = rehearsal.game().scene();
+        let composed = rehearsal.scene();
+
+        // Composed scene preserves all Play cubes and appends the 2 GameWorld overlay cubes.
+        assert_eq!(composed.cubes.len(), base_cube_count + 2);
+        // GameWorld sparks coexist with Play's sparks (never wiped, strictly more than play-only).
+        assert!(
+            composed.sparks.len() > play_only.sparks.len(),
+            "composed scene should include GameWorld emitter sparks alongside Play sparks ({} vs {})",
+            composed.sparks.len(),
+            play_only.sparks.len()
+        );
+        // Overlay rigid body settled onto y = 0 floor, overlay crowd agent advanced toward +X.
+        let w = world.borrow();
+        let body_y = w.physics.body(overlay_body).unwrap().position.y;
+        assert!(
+            (body_y - 0.5).abs() < 0.08,
+            "overlay physics body should settle on floor during Player loop, got y = {body_y}"
+        );
+        let agent_x = w.crowd.agents[overlay_agent].position.x;
+        assert!(
+            agent_x > -2.5,
+            "overlay crowd agent should walk toward goal during Player loop, got x = {agent_x}"
+        );
+        assert!(
+            (composed.post.grain_time - w.time()).abs() < 1e-4 && w.time() > 0.5,
+            "composed scene grain_time should match shared GameWorld simulation time"
+        );
+        assert!(
+            fired_cues.borrow().iter().any(|e| e.name == "ambient_cue"),
+            "sequencer cues should fire through the shared Player update path"
+        );
+    }
+
+    #[test]
+    fn fixed_keyboard_pair_rehearsal_and_pair_solves_enforce_focus_and_neutral_relink() {
+        use crate::Level;
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        let mut level = Level::new();
+        level.start_at([-1.5, 0.0, 0.0]);
+        let p1 = level.hero();
+        let p2 = level.add_hero([1.5, 0.0, 0.0]);
+
+        let log: Rc<RefCell<Vec<rndr_motion::PairSolve>>> = Rc::new(RefCell::new(Vec::new()));
+        let log_sink = Rc::clone(&log);
+
+        let player = level
+            .play("Sparring")
+            .fixed_keyboard_pair()
+            .each_step(move |play| {
+                log_sink.borrow_mut().extend_from_slice(play.pair_solves());
+            });
+
+        let mut r = player.rehearse_keys();
+        // Starts unfocused -> unlinked on initial frames.
+        assert!(!r.game().keyboard_pair());
+
+        // Focus transition frame is interrupted -> still unlinked.
+        r.window_event(true);
+        assert!(!r.game().keyboard_pair());
+
+        // First clean focused neutral poll arms neutral; second links keyboard pair.
+        r.keyboard().frame();
+        assert!(!r.game().keyboard_pair());
+        r.keyboard().frame();
+        assert!(
+            r.game().keyboard_pair(),
+            "fixed keyboard pair should link after a valid neutral poll"
+        );
+
+        // Verify consecutive step numbering, stable hero IDs, grounding, clearance, and open lane.
+        let before_move = r.game().feet_of(p1).unwrap();
+        r.keyboard().hold("d").expect("hold P1 right");
+        r.keyboard().wait(80);
+        assert!(
+            r.game().feet_of(p1).unwrap().distance(before_move) > 0.05,
+            "linked P1 should respond to WASD keys"
+        );
+
+        // Blur while holding "d": immediately unlinks and HeldKeys is cleared on blur.
+        r.window_event(false);
+        assert!(!r.game().keyboard_pair(), "blur must unlink keyboard pair");
+        let after_blur = r.game().feet_of(p1).unwrap();
+        // Simulate a key still held / repeated across blur into refocus.
+        r.keyboard().hold("d").expect("hold P1 right while blurred");
+        r.keyboard().wait(40);
+        assert!(!r.game().keyboard_pair());
+        // Solver keeps advancing even while unlinked (measurement separate from input linkage).
+        let steps_during_blur = r.game().completed_steps();
+        assert!(steps_during_blur > 0);
+
+        // Refocus while "d" is STILL held: interrupted on focus frame, then still unlinked because key is held!
+        r.window_event(true);
+        assert!(!r.game().keyboard_pair());
+        r.keyboard().frame();
+        assert!(
+            !r.game().keyboard_pair(),
+            "holding a key across blur/refocus must block re-linking until a neutral poll"
+        );
+        r.keyboard().wait(40);
+        assert!(
+            !r.game().keyboard_pair(),
+            "continued held key after refocus must stay unlinked"
+        );
+        // Controls must have been suppressed while unlinked (p1 coasts to stop, doesn't keep accelerating away).
+        let still_held_pos = r.game().feet_of(p1).unwrap();
+        assert!(
+            still_held_pos.distance(after_blur) < 0.25,
+            "controls must be suppressed while unlinked"
+        );
+
+        // Release the held key: release() runs one clean neutral poll (arming neutral, still unlinked),
+        // and the next clean poll re-links!
+        r.keyboard().release("d").expect("release P1 right");
+        assert!(
+            !r.game().keyboard_pair(),
+            "release frame records neutral before re-linking on the next valid poll"
+        );
+        r.keyboard().frame();
+        assert!(
+            r.game().keyboard_pair(),
+            "releasing held key for a neutral poll must allow re-linking on the next valid poll"
+        );
+
+        // Active question invalidates linkage and requires a neutral poll after dismissal.
+        r.change(|play| play.ask("Ready?", &["Yes", "No"]));
+        r.keyboard().frame();
+        assert!(
+            !r.game().keyboard_pair(),
+            "active question must invalidate fixed keyboard pair linkage"
+        );
+        r.change(|play| {
+            play.take_question();
+        });
+        r.keyboard().frame();
+        assert!(!r.game().keyboard_pair());
+        r.keyboard().frame();
+        assert!(
+            r.game().keyboard_pair(),
+            "clearing question should re-link after a neutral poll"
+        );
+
+        // Pause (Escape) clears neutral so resuming requires a fresh neutral poll before re-linking.
+        // `key("Escape")` runs press (closes pause dialog) + release (first resumed poll: neutral, still unlinked).
+        r.keyboard().key("Escape").expect("open pause dialog");
+        r.keyboard().key("Escape").expect("close pause dialog");
+        assert!(
+            !r.game().keyboard_pair(),
+            "first poll after unpausing must be neutral before re-linking"
+        );
+        r.keyboard().frame();
+        assert!(
+            r.game().keyboard_pair(),
+            "second clean poll after unpausing should re-link"
+        );
+
+        // Check all recorded PairSolve snapshots across the entire run for strict consecutive step order.
+        let all_solves = log.borrow();
+        assert!(!all_solves.is_empty());
+        for pair in all_solves.windows(2) {
+            assert_eq!(
+                pair[1].step,
+                pair[0].step + 1,
+                "completed PairSolve step numbers must be strictly consecutive with no silent renumbering"
+            );
+        }
+        let last = all_solves.last().unwrap();
+        assert_eq!(last.ids, [p1, p2]);
+        assert!(last.grounded.iter().all(|&g| g));
+        assert!(last.clear.iter().all(|&c| c));
+        assert!(last.lane);
+        assert_eq!(last.step, r.game().completed_steps());
     }
 }

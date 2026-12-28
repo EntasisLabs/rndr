@@ -111,7 +111,13 @@ impl Actions {
     }
 
     /// What so many `heroes` are asked to do.
+    #[cfg(feature = "editor")]
     pub fn asked(&self, world: &World, heroes: usize) -> Asked {
+        self.sample(world, heroes, false)
+    }
+
+    /// Sample player inputs; when `exclusive` is true, ignore scripted inputs and gamepads.
+    pub(crate) fn sample(&self, world: &World, heroes: usize, exclusive: bool) -> Asked {
         let mut asked = Asked {
             controls: vec![Controls::default(); heroes],
             ..Asked::default()
@@ -138,14 +144,14 @@ impl Actions {
                 }
             }
         }
-        if let Some(scripted) = world.local::<Scripted>() {
+        if let Some(scripted) = world.local::<Scripted>().filter(|_| !exclusive) {
             asked.pressed.extend(scripted.pressed.iter().cloned());
             asked.held.extend(scripted.held.iter().cloned());
         }
         asked.by_keys = !asked.pressed.is_empty() || !asked.held.is_empty();
         let mut ways = vec![Vec2::ZERO; heroes];
         let mut fast = vec![false; heroes];
-        let pads = pad::all(world);
+        let pads = if exclusive { &[][..] } else { pad::all(world) };
         // The last ones have them, but nobody is left without who could have one.
         let first = heroes.saturating_sub(pads.len());
         for (n, pad) in pads.iter().enumerate().filter(|_| heroes > 0) {

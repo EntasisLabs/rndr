@@ -17,9 +17,11 @@ mod gait;
 mod hero;
 mod limbs;
 mod noises;
+mod pair;
 mod punch;
 mod rules;
 mod solid;
+pub use pair::PairSolve;
 mod sparks;
 mod spawn;
 #[cfg(test)]
@@ -152,6 +154,7 @@ pub struct Play {
     bodies: Option<Bodies>,
     /// All steps take as long.
     even: bool,
+    monitor: pair::Monitor,
     /// Time that has gone by, but not yet in a step.
     owed: f32,
     sparks: Sparks,
@@ -253,6 +256,7 @@ impl Play {
             heroes,
             enemies,
             bodies: None,
+            monitor: pair::Monitor::default(),
             owed: 0.0,
             sparks,
             bumps: Vec::new(),
@@ -356,6 +360,7 @@ impl Play {
     /// The same for several who are played, each with what they do, in the order of
     /// [`heroes`](Self::heroes). Nobody plays those that are left over.
     pub fn step_all(&mut self, passed: Duration, controls: &[Controls]) {
+        self.monitor.batch.clear();
         self.fade(passed.as_secs_f32());
         self.lately = passed;
         self.told.begin();
@@ -664,6 +669,7 @@ impl Play {
                 }
             }
             self.clear_away();
+            self.completed_pair();
         }
         let along = self.along();
         if let Some(bodies) = &self.bodies {

@@ -123,8 +123,8 @@ pub use design::{ArrayKind, Design, DesignError, EdgeId, Flat, Rib, Side, Spot, 
 pub use design::{Bench, Built, EdgeLine, Problem, Touch};
 pub use document::{
     Attack, Block, BlockId, Camera, CameraPart, Controls, Copied, Document, Drawing, Edit,
-    EditError, Happening, Ink, Kept, Look, Moment, Object, ObjectId, Phase, Placed, Play,
-    PlayEvent, Printer, Property, Question, Role, Rub, Score, Shift, Sky, SkyKind, Strength,
+    EditError, Happening, Ink, Kept, Look, Moment, Object, ObjectId, PairSolve, Phase, Placed,
+    Play, PlayEvent, Printer, Property, Question, Role, Rub, Score, Shift, Sky, SkyKind, Strength,
     DRAWING_SIZE,
 };
 pub use form::{Corner, Form, Make, Sketch, SketchError};
