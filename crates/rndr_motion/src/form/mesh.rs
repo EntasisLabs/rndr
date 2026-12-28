@@ -44,7 +44,8 @@ pub(crate) struct Point {
     pub at: Vec2,
     before: Vec2,
     after: Vec2,
-    /// The corner it is at.
+    /// The corner it is at, which only modeling asks for.
+    #[cfg_attr(not(feature = "design"), expect(dead_code))]
     pub corner: usize,
 }
 

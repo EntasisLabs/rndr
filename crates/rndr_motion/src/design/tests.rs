@@ -557,6 +557,7 @@ fn an_object_is_modeled_where_it_is_and_the_others_like_it_stay() {
     close(volume(&twice), volume(&once) * 8.0, 0.05);
 }
 
+#[cfg(feature = "viewport")]
 #[test]
 fn light_bends_over_what_is_round_and_not_over_what_is_flat() {
     let round = beveled(&block(Vec3::ONE), 0.2, true, |_| true);
