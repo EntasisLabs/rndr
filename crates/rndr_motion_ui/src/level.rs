@@ -22,6 +22,9 @@ const FAR: f32 = 80.0;
 /// Something flat that is this wide is to stand on, and a drag there turns the view.
 const FLOOR: f32 = 4.0;
 
+/// How far in front of a player an enemy is put. It fits on the floor there is at first.
+const AHEAD: f32 = 3.0;
+
 /// What the editor knows about building.
 pub(crate) struct Level {
     /// What is selected besides the main one.
@@ -509,10 +512,32 @@ impl Editor {
 
     /// Where something new `size` large goes, near the middle of the view.
     pub(crate) fn place_for(&self, size: Vec3) -> Vec3 {
-        let view = self.middle_of_view();
+        self.place_near(self.middle_of_view(), size)
+    }
+
+    fn place_near(&self, near: Vec3, size: Vec3) -> Vec3 {
         let grid = self.grid();
-        let near = (view / grid).round().with_y(0.0) * grid + Vec3::Y * view.y;
+        let near = (near / grid).round().with_y(0.0) * grid + Vec3::Y * near.y;
         self.document().free_place(size, near, grid, self.frame)
+    }
+
+    /// Where the view looks, unless that is right beside a player. Then it is some way in
+    /// front of them, so that whoever comes there doesn't win before the game began.
+    fn away_from_players(&self) -> Vec3 {
+        let view = self.middle_of_view();
+        let document = self.document();
+        for player in document.objects().iter().filter(|o| o.role == Role::Hero) {
+            let bounds = document.bounds(&[player.id()], self.frame);
+            let Some([low, high]) = bounds else {
+                continue;
+            };
+            let feet = ((low + high) * 0.5).with_y(low.y);
+            if (feet - view).with_y(0.0).length() < AHEAD {
+                let turn = player.rotation.at(self.frame).y.to_radians();
+                return feet + Vec3::new(turn.sin(), 0.0, turn.cos()) * AHEAD;
+            }
+        }
+        view
     }
 
     /// Have the view look at `at`, when that is out of sight.
@@ -531,7 +556,12 @@ impl Editor {
     /// Add `parts`, which stand where the axes meet, in a free place and as one step.
     pub(crate) fn add_parts(&mut self, parts: Vec<(Object, Option<usize>)>) {
         let [low, high] = crate::shelf::bounds(&parts).unwrap_or_default();
-        let at = self.place_for(high - low);
+        let is_enemy = parts.iter().any(|(object, _)| object.role == Role::Enemy);
+        let at = if is_enemy {
+            self.place_near(self.away_from_players(), high - low)
+        } else {
+            self.place_for(high - low)
+        };
         let parts = self.named(parts, at);
         let count = self.document().objects().len();
         let added = self.project.add_group(parts);

@@ -373,3 +373,25 @@ fn a_scene_is_saved_where_it_is_said_and_opened_again() {
     ui.run("gone cards").unwrap();
     assert_eq!(ui.screen().document(), &saved);
 }
+
+#[test]
+fn an_enemy_doesnt_start_right_beside_the_player() {
+    let mut ui = Harness::build(Editor::welcome(), (1240.0, 780.0), |_| {});
+    rndr_motion_ui::install(ui.app());
+    let people = "middle/scene/library/all/rows/0/thing";
+    ui.run(&format!(
+        "press cards/card/Blank/begin
+         press middle/scene/library/all/sections/section/People
+         press {people}/Player/tile/add
+         press {people}/Enemy/tile/add"
+    ))
+    .unwrap();
+    let document = ui.screen().document();
+    let place = |role: Role| {
+        let mut all = document.objects().iter();
+        all.find(|o| o.role == role).unwrap().position.at(0.0)
+    };
+    let (player, enemy) = (place(Role::Hero), place(Role::Enemy));
+    assert!((enemy - player).length() > 2.4, "{enemy} {player}");
+    assert!((enemy.y - player.y).abs() < 0.01, "on the floor too");
+}

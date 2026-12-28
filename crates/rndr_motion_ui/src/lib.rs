@@ -67,6 +67,9 @@
 //! scene and into the library under **My shapes**. Changing it later changes it everywhere.
 //! **Save to My shapes** puts anything else there, too. Several things are one there,
 //! such as the walls and the roof of a house.
+//! What is there comes along to every other scene: it is in a file of its own as well,
+//! see [`Editor::with_own_shapes`]. A scene has all that is used in it, for whoever gets
+//! that.
 //!
 //! Under **More**, an object can be attached to another, and then it moves and turns with it. It
 //! turns about its joint. **Figure** adds a person made that way, and **Pose**

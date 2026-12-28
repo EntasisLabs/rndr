@@ -87,9 +87,7 @@ impl Start {
             let parts = editor.named(editor.parts(&thing), Vec3::from(at));
             editor.edit(Edit::AddGroup(parts));
         }
-        if self != Self::Blank {
-            editor.edit(Edit::PickSky(Some(SkyKind::Day)));
-        }
+        editor.edit(Edit::PickSky(Some(SkyKind::Day)));
         if self == Self::Movie {
             // The ball was the last to come.
             let ball = editor.document().objects().last().map(|o| o.id());
