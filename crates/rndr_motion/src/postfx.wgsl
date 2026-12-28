@@ -6,7 +6,7 @@
 //   Step E — Smooth aspect-aware Vignette & animated IGN Film Grain
 //
 // Uses a single fullscreen-triangle fragment pass (no compute shaders or storage textures)
-// for WebGL2, WebGPU, Vulkan, Metal, and DX12 compatibility.
+// for WebGPU, Vulkan, Metal, and DX12 compatibility.
 
 struct PostFxUniform {
     // Inverse of current camera (projection * view): clip NDC -> world space.
@@ -96,6 +96,7 @@ fn postfx_fs(in: VsOut) -> @location(0) vec4<f32> {
 
     let base_color = textureSampleLevel(color_tex, color_sampler, in.uv, 0.0);
     var rgb = base_color.rgb;
+    var alpha = base_color.a;
 
     let dof_aperture = fx.dof_motion.y;
     let motion_blur = fx.dof_motion.w;
@@ -115,7 +116,7 @@ fn postfx_fs(in: VsOut) -> @location(0) vec4<f32> {
         let center_coc = compute_coc(center_depth);
         if (center_coc > 0.05) {
             let spin = postfx_ign(in.clip.xy, 0.0) * TAU;
-            var accum = rgb;
+            var accum = vec4<f32>(rgb, alpha);
             var weight_sum: f32 = 1.0;
 
             for (var i: u32 = 0u; i < DOF_TAPS; i += 1u) {
@@ -133,12 +134,14 @@ fn postfx_fs(in: VsOut) -> @location(0) vec4<f32> {
                     1.0,
                     tap_depth >= center_depth - 0.15,
                 );
-                let tap_rgb = textureSampleLevel(color_tex, color_sampler, tap_uv, 0.0).rgb;
-                accum += tap_rgb * tap_weight;
+                let tap_rgba = textureSampleLevel(color_tex, color_sampler, tap_uv, 0.0);
+                accum += tap_rgba * tap_weight;
                 weight_sum += tap_weight;
             }
 
-            rgb = accum / max(weight_sum, 1e-4);
+            let resolved = accum / max(weight_sum, 1e-4);
+            rgb = resolved.rgb;
+            alpha = resolved.a;
             dof_applied = true;
         }
     }
@@ -155,17 +158,19 @@ fn postfx_fs(in: VsOut) -> @location(0) vec4<f32> {
             let vel = clamp((in.uv - prev_uv) * motion_blur, vec2<f32>(-0.06), vec2<f32>(0.06));
             let min_vel = 0.5 / max(size.x, size.y);
             if (length(vel) > min_vel) {
-                var mb_sum = vec3<f32>(0.0);
+                var mb_sum = vec4<f32>(0.0);
                 for (var i: u32 = 0u; i < MOTION_TAPS; i += 1u) {
                     let t = (f32(i) + 0.5) / f32(MOTION_TAPS) - 0.5;
                     let sample_uv = clamp(in.uv + vel * t, vec2<f32>(0.0), vec2<f32>(1.0));
-                    mb_sum += textureSampleLevel(color_tex, color_sampler, sample_uv, 0.0).rgb;
+                    mb_sum += textureSampleLevel(color_tex, color_sampler, sample_uv, 0.0);
                 }
                 let mb_avg = mb_sum / f32(MOTION_TAPS);
                 if (dof_applied) {
-                    rgb = mix(rgb, mb_avg, 0.5);
+                    rgb = mix(rgb, mb_avg.rgb, 0.5);
+                    alpha = mix(alpha, mb_avg.a, 0.5);
                 } else {
-                    rgb = mb_avg;
+                    rgb = mb_avg.rgb;
+                    alpha = mb_avg.a;
                 }
             }
         }
@@ -181,14 +186,20 @@ fn postfx_fs(in: VsOut) -> @location(0) vec4<f32> {
         let ca_offset = from_center * (ca * 0.008 * dist);
         let r_uv = clamp(in.uv + ca_offset, vec2<f32>(0.0), vec2<f32>(1.0));
         let b_uv = clamp(in.uv - ca_offset, vec2<f32>(0.0), vec2<f32>(1.0));
-        let r_delta = textureSampleLevel(color_tex, color_sampler, r_uv, 0.0).r - base_color.r;
-        let b_delta = textureSampleLevel(color_tex, color_sampler, b_uv, 0.0).b - base_color.b;
+        let r_sample = textureSampleLevel(color_tex, color_sampler, r_uv, 0.0);
+        let b_sample = textureSampleLevel(color_tex, color_sampler, b_uv, 0.0);
+        let r_delta = r_sample.r - base_color.r;
+        let b_delta = b_sample.b - base_color.b;
+        let a_delta = ((r_sample.a - base_color.a) + (b_sample.a - base_color.a)) / 3.0;
         rgb.r = max(rgb.r + r_delta, 0.0);
         rgb.b = max(rgb.b + b_delta, 0.0);
+        alpha = clamp(alpha + a_delta, 0.0, 1.0);
     }
 
+    alpha = clamp(alpha, 0.0, 1.0);
+
     // -----------------------------------------------------------------------
-    // Step D — Filmic Color Grading (linear HDR)
+    // Step D — Filmic Color Grading (linear HDR, premultiplied-alpha safe)
     // -----------------------------------------------------------------------
     let contrast = fx.grade_basic.x;
     let saturation = fx.grade_basic.y;
@@ -208,8 +219,8 @@ fn postfx_fs(in: VsOut) -> @location(0) vec4<f32> {
         rgb = rgb * wb;
     }
 
-    // 2. Lift / Gamma / Gain.
-    rgb = max(rgb + lift, vec3<f32>(0.0));
+    // 2. Lift / Gamma / Gain (lift scaled by alpha so transparent pixels stay (0,0,0,0)).
+    rgb = max(rgb + lift * alpha, vec3<f32>(0.0));
     if (
         abs(gamma.r - 1.0) > 1e-4
             || abs(gamma.g - 1.0) > 1e-4
@@ -249,8 +260,8 @@ fn postfx_fs(in: VsOut) -> @location(0) vec4<f32> {
     if (film_grain > 0.001) {
         let grain_time = fx.lens_grain.w;
         let noise = postfx_ign(in.clip.xy, grain_time) * 2.0 - 1.0;
-        rgb = max(rgb + vec3<f32>(noise * film_grain * 0.06), vec3<f32>(0.0));
+        rgb = max(rgb + vec3<f32>(noise * film_grain * 0.06 * alpha), vec3<f32>(0.0));
     }
 
-    return vec4<f32>(max(rgb, vec3<f32>(0.0)), base_color.a);
+    return vec4<f32>(max(rgb, vec3<f32>(0.0)), alpha);
 }

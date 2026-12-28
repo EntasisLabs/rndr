@@ -342,6 +342,25 @@ impl Skins {
         }
     }
 
+    /// Draw transparent skinned models and blended pieces into the 1x depth buffer before PostFX.
+    pub fn draw_clear_depth_prepass(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        frame: &wgpu::BindGroup,
+    ) {
+        for shown in self.shown.iter().filter(|shown| !shown.is_gone) {
+            if shown.is_clear {
+                pass.set_pipeline(&self.shadow);
+                pass.set_bind_group(0, frame, &[]);
+                self.draw_one(pass, shown, false, |_| true);
+            } else if shown.has_blend {
+                pass.set_pipeline(&self.shadow);
+                pass.set_bind_group(0, frame, &[]);
+                self.draw_one(pass, shown, false, |p| p.blend);
+            }
+        }
+    }
+
     /// Draw opaque and alpha-cutout models into the 1x G-buffer + depth prepass for SSR.
     pub fn draw_gbuf(&self, pass: &mut wgpu::RenderPass<'_>, frame: &wgpu::BindGroup) {
         let mut solid = self

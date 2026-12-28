@@ -14,7 +14,8 @@ use crate::form::Form;
 use crate::model::Model;
 use crate::reach;
 use crate::scene::{
-    Cube, Face, FaceCanvas, Floor, Fog, Light, LocalLight, OrbitCamera, Scene3d, Shape, Skin,
+    Cube, Face, FaceCanvas, Floor, Fog, Light, LocalLight, OrbitCamera, PostProcess, Scene3d,
+    Shape, Skin,
 };
 use crate::sound::{Cue, Misfit, Sound, SoundTrack};
 use crate::terrain::Terrain;
@@ -84,6 +85,9 @@ pub struct Document {
     /// Screen-space reflection intensity in `0.0..=1.0`.
     #[serde(default, skip_serializing_if = "is_zero_f32")]
     ssr_strength: f32,
+    /// Cinematic post-processing settings (DoF, motion blur, vignette, color grading).
+    #[serde(default, skip_serializing_if = "PostProcess::is_neutral")]
+    post: PostProcess,
     /// What films the video.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     camera: Option<Camera>,
@@ -278,6 +282,7 @@ impl Default for Document {
             fog: None,
             terrain: None,
             ssr_strength: 0.0,
+            post: PostProcess::neutral(),
             camera: None,
             objects: Vec::new(),
             characters: Vec::new(),
@@ -1044,6 +1049,8 @@ pub enum Edit {
     SetTerrain(Option<Terrain>),
     /// Set screen-space reflection strength in `0.0..=1.0`.
     SetSsr(f32),
+    /// Change cinematic post-processing settings (DoF, motion blur, vignette, color grading).
+    SetPost(PostProcess),
     /// Put the camera somewhere, making one if there is none. A part that has
     /// keys gets one on `frame`.
     PlaceCamera {
@@ -1300,6 +1307,11 @@ impl Document {
         self.ssr_strength
     }
 
+    /// Cinematic post-processing settings (DoF, motion blur, vignette, color grading).
+    pub fn post(&self) -> PostProcess {
+        self.post
+    }
+
     /// What films the video, if there is one.
     pub fn camera(&self) -> Option<&Camera> {
         self.camera.as_ref()
@@ -1482,6 +1494,7 @@ impl Document {
             fog: self.fog,
             terrain: self.terrain.clone(),
             ssr_strength: self.ssr_strength,
+            post: self.post,
             sparks: Vec::new(),
             cubes: {
                 let places = self.places(frame);
@@ -1538,6 +1551,7 @@ impl Document {
             .and_then(|()| document.fog.as_ref().map_or(Ok(()), check_fog))
             .and_then(|()| document.terrain.as_ref().map_or(Ok(()), check_terrain))
             .and_then(|()| check_ssr(document.ssr_strength))
+            .and_then(|()| check_post(&document.post))
             .and_then(|()| document.printer.as_ref().map_or(Ok(()), Printer::check))
             .map_err(|e| e.to_string())?;
         for part in CameraPart::ALL {
@@ -1856,6 +1870,10 @@ impl Document {
             Edit::SetSsr(strength) => {
                 check_ssr(strength)?;
                 self.ssr_strength = strength;
+            }
+            Edit::SetPost(post) => {
+                check_post(&post)?;
+                self.post = post;
             }
             Edit::PlaceCamera {
                 frame,
@@ -2650,6 +2668,37 @@ fn check_ssr(strength: f32) -> Result<(), EditError> {
     ok.then_some(()).ok_or(EditError::Look)
 }
 
+fn check_post(post: &PostProcess) -> Result<(), EditError> {
+    let scalars = [
+        post.dof_focus_distance,
+        post.dof_aperture,
+        post.dof_max_blur,
+        post.motion_blur,
+        post.vignette,
+        post.chromatic_aberration,
+        post.film_grain,
+        post.contrast,
+        post.saturation,
+        post.temperature,
+        post.tint,
+        post.grain_time,
+    ];
+    let ok = scalars.into_iter().all(f32::is_finite)
+        && post.lift.into_iter().all(f32::is_finite)
+        && post.gamma.into_iter().all(|v| v.is_finite() && v > 0.0)
+        && post.gain.into_iter().all(|v| v.is_finite() && v >= 0.0)
+        && post.dof_focus_distance > 0.0
+        && post.dof_aperture >= 0.0
+        && post.dof_max_blur >= 0.0
+        && post.motion_blur >= 0.0
+        && post.vignette >= 0.0
+        && post.chromatic_aberration >= 0.0
+        && post.film_grain >= 0.0
+        && post.contrast > 0.0
+        && post.saturation >= 0.0;
+    ok.then_some(()).ok_or(EditError::Look)
+}
+
 /// Colours as `[red, green, blue, alpha]`.
 pub(crate) mod color {
     use rndr_core::Color;
@@ -2779,6 +2828,7 @@ mod tests {
         doc.apply(Edit::SetTerrain(Some(terrain.clone()))).unwrap();
         doc.apply(Edit::SetSsr(0.7)).unwrap();
         doc.apply(Edit::SetLights(lights.clone())).unwrap();
+        doc.apply(Edit::SetPost(PostProcess::cinematic())).unwrap();
 
         let json = doc.to_json();
         let reloaded = Document::from_json(&json).unwrap();
@@ -2786,11 +2836,13 @@ mod tests {
         assert_eq!(reloaded.terrain(), Some(&terrain));
         assert!((reloaded.ssr_strength() - 0.7).abs() < 1e-6);
         assert_eq!(reloaded.lights(), lights.as_slice());
+        assert_eq!(reloaded.post(), PostProcess::cinematic());
 
         let scene = reloaded.scene(0.0, OrbitCamera::default());
         assert_eq!(scene.fog, Some(fog));
         assert_eq!(scene.terrain, Some(terrain));
         assert!((scene.ssr_strength - 0.7).abs() < 1e-6);
         assert_eq!(scene.lights, lights);
+        assert_eq!(scene.post, PostProcess::cinematic());
     }
 }

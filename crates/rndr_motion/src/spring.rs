@@ -723,7 +723,11 @@ impl AnimStateMachine {
         if !duration_secs.is_finite() || duration_secs <= 0.0 || self.current.is_none() {
             return self.set_state(name);
         }
-        if self.transition.is_none() && self.current.as_deref() == Some(name) {
+        if let Some(active) = &self.transition {
+            if active.target == name {
+                return true;
+            }
+        } else if self.current.as_deref() == Some(name) {
             return true;
         }
 
@@ -934,6 +938,8 @@ pub struct SpringChain {
     /// Simulation parameters (stiffness, damping, gravity, wind, cone limit, substeps).
     pub config: SpringConfig,
     nodes: Vec<SpringNode>,
+    #[serde(default)]
+    prev_sub_dt: Option<f32>,
 }
 
 impl SpringChain {
@@ -956,7 +962,11 @@ impl SpringChain {
             });
             parent = point;
         }
-        Self { config, nodes }
+        Self {
+            config,
+            nodes,
+            prev_sub_dt: None,
+        }
     }
 
     /// Snaps the chain back to its rest pose anchored at `(root_pos, root_rot)` with zero velocity.
@@ -970,6 +980,7 @@ impl SpringChain {
             node.world_rotation = root_rot;
             parent_pos = pos;
         }
+        self.prev_sub_dt = None;
     }
 
     /// Advances the spring chain by `dt` seconds anchored to `(root_pos, root_rot)`
@@ -1014,8 +1025,13 @@ impl SpringChain {
         // Implicit XPBD spring pull: exact k*dt^2 for small k*dt^2, unconditionally stable for all k >= 0.
         let k_dt_sq = stiffness * sub_dt_sq;
         let spring_alpha = k_dt_sq / (1.0 + k_dt_sq);
+        let first_dt_scale = self
+            .prev_sub_dt
+            .filter(|&prev| prev.is_finite() && prev > 1e-8)
+            .map_or(1.0, |prev| sub_dt / prev);
 
-        for _ in 0..substeps {
+        for substep in 0..substeps {
+            let dt_scale = if substep == 0 { first_dt_scale } else { 1.0 };
             let mut parent_pos = root_pos;
             let mut parent_rot = root_rot;
 
@@ -1033,8 +1049,8 @@ impl SpringChain {
                 let rest_dir = normalize_or(parent_rot * node.rest_local, Vec3::Y);
                 let rest_target = parent_pos + rest_dir * bone_len;
 
-                // 1. Damped Verlet prediction + external accelerations + implicit spring pull.
-                let velocity = (old_pos - node.prev_position) * damp_factor;
+                // 1. Time-scaled damped Verlet prediction + external accelerations + implicit spring pull.
+                let velocity = (old_pos - node.prev_position) * (dt_scale * damp_factor);
                 let predicted = old_pos + velocity + ext_disp;
                 let mut next_pos = predicted + (rest_target - predicted) * spring_alpha;
 
@@ -1078,6 +1094,7 @@ impl SpringChain {
                 parent_rot = world_rot;
             }
         }
+        self.prev_sub_dt = Some(sub_dt);
     }
 
     /// Returns the current world-space positions of all nodes in the chain.
@@ -1710,5 +1727,56 @@ mod tests {
         assert!(!sm.is_transitioning());
         assert_eq!(sm.current_state(), Some("c"));
         assert!((done.bones[0].translation - Vec3::new(10.0, 10.0, 0.0)).length() < 1e-5);
+    }
+
+    #[test]
+    fn repeated_transition_to_same_target_completes_crossfade() {
+        // Regression test for 252-1: calling transition_to("run", 0.3) every frame must not
+        // restart the fade from t = 0.
+        let idle = make_pose_single(Vec3::ZERO, Quat::IDENTITY, Vec3::ONE);
+        let run = make_pose_single(Vec3::new(10.0, 0.0, 0.0), Quat::IDENTITY, Vec3::ONE);
+        let mut sm = AnimStateMachine::new();
+        sm.add_state("idle", idle);
+        sm.add_state("run", run);
+        sm.set_state("idle");
+
+        for _ in 0..25 {
+            assert!(sm.transition_to("run", 0.3));
+            sm.advance(1.0 / 60.0);
+        }
+
+        assert_eq!(sm.current_state(), Some("run"));
+        assert!(!sm.is_transitioning());
+        let pose = sm.advance(0.0);
+        assert!(
+            (pose.bones[0].translation.x - 10.0).abs() < 1e-3,
+            "pose should reach run target: {:?}",
+            pose.bones[0].translation
+        );
+    }
+
+    #[test]
+    fn spring_chain_scales_verlet_velocity_across_variable_dt() {
+        // Regression test for 252-7: a hitch (dt = 0.1) followed by a normal frame (dt = 0.016)
+        // must not multiply velocity by 6x and whip the chain to its angle limit.
+        let cfg = SpringConfig {
+            stiffness: 0.0,
+            damping: 0.0,
+            gravity: Vec3::ZERO,
+            wind: Vec3::ZERO,
+            max_angle: PI,
+            substeps: 4,
+        };
+        let mut chain =
+            SpringChain::from_rest_points(Vec3::ZERO, &[Vec3::new(0.0, -1.0, 0.0)], cfg);
+        chain.step(Vec3::new(0.1, 0.0, 0.0), Quat::IDENTITY, 0.1, &[]);
+        let after_hitch = chain.positions()[0];
+        chain.step(Vec3::new(0.116, 0.0, 0.0), Quat::IDENTITY, 0.016, &[]);
+        let after_normal = chain.positions()[0];
+        let speed_after_normal = (after_normal - after_hitch).length() / 0.016;
+        assert!(
+            speed_after_normal < 2.0,
+            "velocity after dt drop 0.1->0.016 should stay physically bounded, got speed={speed_after_normal}"
+        );
     }
 }

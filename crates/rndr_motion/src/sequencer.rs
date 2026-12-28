@@ -555,6 +555,7 @@ pub struct Sequencer {
     pub playing: bool,
     time: f32,
     fired_start_cues: bool,
+    camera_cut: bool,
     shots: Vec<CameraShot>,
     events: Vec<SequenceEvent>,
     scalar_tracks: Vec<ScalarTrack>,
@@ -575,6 +576,7 @@ impl Sequencer {
             playing: false,
             time: 0.0,
             fired_start_cues: false,
+            camera_cut: false,
             shots: Vec::new(),
             events: Vec::new(),
             scalar_tracks: Vec::new(),
@@ -631,6 +633,28 @@ impl Sequencer {
         self.time
     }
 
+    /// Returns `true` if the most recent [`Self::step`], [`Self::seek`], or [`Self::reset`]
+    /// crossed a shot boundary or wrapped around a loop.
+    pub fn is_camera_cut(&self) -> bool {
+        self.camera_cut
+    }
+
+    fn active_shot_index(&self, eval_time: f32) -> Option<usize> {
+        self.shots
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(_, shot)| shot.start <= eval_time && eval_time < shot.end)
+            .or_else(|| {
+                self.shots
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .find(|(_, shot)| shot.start <= eval_time && eval_time <= shot.end)
+            })
+            .map(|(idx, _)| idx)
+    }
+
     /// Moves the playhead to `time` seconds, clamped to `0.0..=self.duration`.
     ///
     /// Seeking to `0.0` re-arms cues scheduled at `t == 0.0` for the next [`Self::step`].
@@ -645,6 +669,9 @@ impl Sequencer {
         } else {
             0.0
         };
+        let prev_shot = self.active_shot_index(self.time);
+        let next_shot = self.active_shot_index(clamped);
+        self.camera_cut = prev_shot != next_shot;
         self.time = clamped;
         self.fired_start_cues = clamped > 0.0;
     }
@@ -661,12 +688,13 @@ impl Sequencer {
 
     /// Rewinds the playhead to `0.0`, re-arms start cues, and pauses playback.
     pub fn reset(&mut self) {
+        self.camera_cut = self.time > 0.0;
         self.time = 0.0;
         self.fired_start_cues = false;
         self.playing = false;
     }
 
-    /// Evaluates the active camera shot, focus distance, and all scalar tracks at `time`.
+    /// Evaluates the active camera shot, focus distance, and all non-empty scalar tracks at `time`.
     ///
     /// At an exact cut boundary where one shot ends and another begins (`shot_a.end == shot_b.start`),
     /// the newly starting shot takes precedence.
@@ -674,16 +702,8 @@ impl Sequencer {
         let eval_time = if time.is_finite() { time } else { 0.0 };
 
         let active_shot = self
-            .shots
-            .iter()
-            .rev()
-            .find(|shot| shot.start <= eval_time && eval_time < shot.end)
-            .or_else(|| {
-                self.shots
-                    .iter()
-                    .rev()
-                    .find(|shot| shot.start <= eval_time && eval_time <= shot.end)
-            });
+            .active_shot_index(eval_time)
+            .and_then(|idx| self.shots.get(idx));
 
         let (shot_name, camera, focus_distance) = match active_shot {
             Some(shot) => {
@@ -695,7 +715,9 @@ impl Sequencer {
 
         let mut scalars = BTreeMap::new();
         for track in &self.scalar_tracks {
-            scalars.insert(track.name.clone(), track.evaluate(eval_time));
+            if !track.keys.is_empty() {
+                scalars.insert(track.name.clone(), track.evaluate(eval_time));
+            }
         }
 
         SequenceSample {
@@ -719,9 +741,11 @@ impl Sequencer {
             || !self.speed.is_finite()
             || self.speed <= 0.0
         {
+            self.camera_cut = false;
             return Vec::new();
         }
 
+        let prev_shot = self.active_shot_index(self.time);
         let mut fired = Vec::new();
         let duration = if self.duration.is_finite() {
             self.duration.max(0.0)
@@ -735,6 +759,7 @@ impl Sequencer {
                 self.fired_start_cues = true;
             }
             self.time = 0.0;
+            self.camera_cut = false;
             return fired;
         }
 
@@ -779,6 +804,8 @@ impl Sequencer {
         }
 
         self.time = cursor;
+        let next_shot = self.active_shot_index(self.time);
+        self.camera_cut = wraps > 0 || prev_shot != next_shot;
         fired
     }
 
@@ -793,8 +820,10 @@ impl Sequencer {
     /// - `"light_intensity"` -> [`Light::intensity`](crate::Light::intensity)
     pub fn apply_to_scene(&self, scene: &mut Scene3d) {
         let sample = self.evaluate(self.time);
-        if let Some(camera) = sample.camera {
+        if let Some(mut camera) = sample.camera {
+            camera.fit = scene.camera.fit;
             scene.camera = camera;
+            scene.camera_cut = self.camera_cut;
         }
         if let Some(focus_distance) = sample.focus_distance {
             scene.post.dof_focus_distance = focus_distance;
@@ -1205,5 +1234,88 @@ mod tests {
         assert!(approx_eq(scene.ssr_strength, 0.6, 1e-4));
         assert!(approx_eq(scene.post.dof_aperture, 0.5, 1e-4));
         assert!(approx_eq(scene.light.intensity, 1.2, 1e-4));
+    }
+
+    #[test]
+    fn empty_scalar_tracks_do_not_zero_scene_parameters_or_spawn_fog() {
+        // Regression test for 252-8: empty tracks with no keyframes must not overwrite scene state.
+        let mut seq = Sequencer::new(2.0);
+        seq.add_scalar_track(ScalarTrack::new(TRACK_LIGHT_INTENSITY));
+        seq.add_scalar_track(ScalarTrack::new(TRACK_FOG_DENSITY));
+        seq.add_scalar_track(ScalarTrack::new(TRACK_EXPOSURE));
+
+        let sample = seq.evaluate(0.5);
+        assert!(sample.scalars.is_empty());
+
+        let mut scene = Scene3d::default();
+        scene.light.intensity = 1.75;
+        scene.exposure = 0.5;
+        assert!(scene.fog.is_none());
+
+        seq.apply_to_scene(&mut scene);
+        assert!(approx_eq(scene.light.intensity, 1.75, 1e-6));
+        assert!(approx_eq(scene.exposure, 0.5, 1e-6));
+        assert!(scene.fog.is_none());
+    }
+
+    #[test]
+    fn sequencer_signals_camera_cut_on_shot_boundary_and_preserves_camera_fit() {
+        // Regression test for 252-9 & 252-11: crossing between shots sets scene.camera_cut = true
+        // for the cut frame and false on subsequent in-shot frames, while preserving camera.fit.
+        let mut seq = Sequencer::new(2.0);
+        seq.add_shot(CameraShot {
+            name: "shot_a".into(),
+            start: 0.0,
+            end: 1.0,
+            rail: CameraRail::new(
+                vec![Vec3::new(0.0, 1.0, 5.0), Vec3::new(1.0, 1.0, 5.0)],
+                false,
+            ),
+            target: CameraTarget::Fixed(Vec3::ZERO),
+            fov_start_deg: 45.0,
+            fov_end_deg: 45.0,
+            focus_distance: None,
+            ease: Ease::Linear,
+        });
+        seq.add_shot(CameraShot {
+            name: "shot_b".into(),
+            start: 1.0,
+            end: 2.0,
+            rail: CameraRail::new(
+                vec![Vec3::new(0.0, 2.0, -4.0), Vec3::new(-1.0, 2.0, -4.0)],
+                false,
+            ),
+            target: CameraTarget::Fixed(Vec3::ZERO),
+            fov_start_deg: 35.0,
+            fov_end_deg: 35.0,
+            focus_distance: None,
+            ease: Ease::Linear,
+        });
+
+        let mut scene = Scene3d::default();
+        scene.camera.fit = 16.0 / 9.0;
+
+        seq.play();
+        seq.step(0.5);
+        seq.apply_to_scene(&mut scene);
+        assert!(!scene.camera_cut, "mid-shot step is not a cut");
+        assert!(
+            approx_eq(scene.camera.fit, 16.0 / 9.0, 1e-6),
+            "camera.fit must be preserved"
+        );
+
+        // Cross into shot_b at t = 1.0.
+        seq.step(0.6);
+        assert!(seq.is_camera_cut(), "crossing into shot_b must flag cut");
+        seq.apply_to_scene(&mut scene);
+        assert!(scene.camera_cut);
+        assert!(approx_eq(scene.camera.fit, 16.0 / 9.0, 1e-6));
+
+        // Next frame inside shot_b clears camera_cut.
+        seq.step(0.1);
+        assert!(!seq.is_camera_cut());
+        seq.apply_to_scene(&mut scene);
+        assert!(!scene.camera_cut);
+        assert!(approx_eq(scene.camera.fit, 16.0 / 9.0, 1e-6));
     }
 }

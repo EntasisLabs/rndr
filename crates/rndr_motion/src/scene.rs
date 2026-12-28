@@ -386,6 +386,8 @@ pub struct Scene3d {
     pub exposure: f32,
     /// Cinematic post-processing settings (Bokeh DoF, motion blur, vignette, color grading).
     pub post: PostProcess,
+    /// Signals a discontinuous camera cut on this frame so camera motion blur skips velocity from the prior frame.
+    pub camera_cut: bool,
 }
 
 impl Default for Scene3d {
@@ -406,6 +408,7 @@ impl Default for Scene3d {
             ssr_strength: 0.0,
             exposure: 0.0,
             post: PostProcess::neutral(),
+            camera_cut: false,
         }
     }
 }

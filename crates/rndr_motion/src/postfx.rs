@@ -2,7 +2,7 @@
 //! vignette, film grain, and Lift/Gamma/Gain + temperature/tint color grading.
 //!
 //! Uses a single fullscreen-triangle fragment pass (no compute shaders or storage textures)
-//! so it works identically across Vulkan, Metal, DX12, WebGPU, and WebGL2.
+//! so it works identically across Vulkan, Metal, DX12, and WebGPU.
 
 use glam::{Mat4, Vec4};
 use rndr_render::wgpu;
@@ -24,7 +24,6 @@ const DEFAULT_FOCUS_DIST: f32 = 5.0;
 const DEFAULT_MAX_BLUR: f32 = 10.0;
 
 /// Per-frame camera matrices and authored [`PostProcess`] controls for [`PostFx`].
-#[allow(dead_code)] // Wired into viewport.rs during Phase 2 integration.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct PostFxFrameParams {
     /// Authored cinematic post-processing settings.
@@ -76,7 +75,6 @@ fn finite_clamp(v: f32, default: f32, min: f32, max: f32) -> f32 {
 /// - `48..52`: `lift_w: vec4<f32>` (`lift[0]`, `lift[1]`, `lift[2]`, `width`)
 /// - `52..56`: `gamma_h: vec4<f32>` (`gamma[0]`, `gamma[1]`, `gamma[2]`, `height`)
 /// - `56..60`: `gain_far: vec4<f32>` (`gain[0]`, `gain[1]`, `gain[2]`, `far`)
-#[allow(dead_code)] // Wired into viewport.rs during Phase 2 integration.
 pub(crate) fn pack_uniform(
     params: &PostFxFrameParams,
     width: u32,
@@ -183,7 +181,6 @@ struct OutputTarget {
 }
 
 /// Single-pass cinematic HDR post-processing renderer.
-#[allow(dead_code)] // Wired into viewport.rs during Phase 2 integration.
 pub(crate) struct PostFx {
     layout: wgpu::BindGroupLayout,
     pipeline: wgpu::RenderPipeline,
@@ -192,7 +189,6 @@ pub(crate) struct PostFx {
     target: Option<OutputTarget>,
 }
 
-#[allow(dead_code)] // Wired into viewport.rs during Phase 2 integration.
 impl PostFx {
     /// Creates the post-processing render pipeline, uniform buffer, and linear sampler.
     pub(crate) fn new(device: &wgpu::Device) -> Self {

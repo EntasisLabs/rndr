@@ -214,3 +214,24 @@ fn spark_fs(in: SparkOut) -> @location(0) vec4<f32> {
     }
     return in.color * ink;
 }
+
+// Depth-only pass for visible particle sparks, run after SSR/fog and before PostFX
+// so DoF keeps particles at the focus plane sharp instead of smearing them as sky.
+@fragment
+fn spark_depth_fs(in: SparkOut) {
+    if (in.shape != FLAKE) {
+        let out = dot(in.at, in.at);
+        var ink = max(1.0 - out, 0.0);
+        ink = ink * ink;
+        if (in.shape == STAR) {
+            let arms = max(1.0 - sqrt(abs(in.at.x)) - sqrt(abs(in.at.y)), 0.0);
+            ink = min(arms * 2.2 + ink * ink * ink * 0.35, 1.0);
+        }
+        if (ink <= 0.02) {
+            discard;
+        }
+    }
+    if (max(max(in.color.r, in.color.g), max(in.color.b, in.color.a)) <= 0.005) {
+        discard;
+    }
+}

@@ -333,7 +333,7 @@ impl SculptMesh {
             return;
         }
 
-        let mut accum = vec![Vec3::ZERO; count];
+        let mut accum = vec![glam::DVec3::ZERO; count];
         for face in &self.faces {
             if face.len() < 3 {
                 continue;
@@ -342,16 +342,16 @@ impl SculptMesh {
             if i0 >= count {
                 continue;
             }
-            let p0 = self.vertices[i0].position;
+            let p0 = self.vertices[i0].position.as_dvec3();
             for k in 1..(face.len() - 1) {
                 let i1 = face[k] as usize;
                 let i2 = face[k + 1] as usize;
                 if i1 >= count || i2 >= count {
                     continue;
                 }
-                let p1 = self.vertices[i1].position;
-                let p2 = self.vertices[i2].position;
-                // Cross product magnitude equals 2 * triangle area.
+                let p1 = self.vertices[i1].position.as_dvec3();
+                let p2 = self.vertices[i2].position.as_dvec3();
+                // Cross product magnitude equals 2 * triangle area; DVec3 avoids f32 area underflow.
                 let weighted = (p1 - p0).cross(p2 - p0);
                 accum[i0] += weighted;
                 accum[i1] += weighted;
@@ -360,12 +360,16 @@ impl SculptMesh {
         }
 
         for (v, n) in self.vertices.iter_mut().zip(accum) {
-            if n.length_squared() > 1e-12 {
-                v.normal = n.normalize();
-            } else if v.normal.length_squared() > 1e-12 {
-                v.normal = v.normal.normalize();
+            let len = n.length();
+            if len.is_finite() && len > 0.0 {
+                v.normal = (n / len).as_vec3();
             } else {
-                v.normal = Vec3::Y;
+                let prev_len = v.normal.length();
+                if prev_len.is_finite() && prev_len > 0.0 {
+                    v.normal /= prev_len;
+                } else {
+                    v.normal = Vec3::Y;
+                }
             }
         }
     }
@@ -703,7 +707,9 @@ impl SculptMesh {
         };
 
         let mut accum_disp = vec![Vec3::ZERO; count];
-        let mut accum_alpha = vec![0.0_f32; count];
+        let mut accum_alpha = vec![0.0f32; count];
+        let mut accum_weight = vec![0.0f32; count];
+        let mut max_weight = vec![0.0f32; count];
         let mut touched = vec![false; count];
 
         self.accumulate_stamp(
@@ -716,6 +722,8 @@ impl SculptMesh {
             smooth_targets.as_deref(),
             &mut accum_disp,
             &mut accum_alpha,
+            &mut accum_weight,
+            &mut max_weight,
             &mut touched,
         );
 
@@ -731,6 +739,8 @@ impl SculptMesh {
                 smooth_targets.as_deref(),
                 &mut accum_disp,
                 &mut accum_alpha,
+                &mut accum_weight,
+                &mut max_weight,
                 &mut touched,
             );
         }
@@ -749,7 +759,13 @@ impl SculptMesh {
                 continue;
             }
             let mut disp = accum_disp[i];
-            // Prevent overshoot in the symmetric overlap band for target-projection brushes.
+            // Normalise symmetric overlap so the centreline (w1 == w2) applies single-stamp strength.
+            if brush.symmetry_x && accum_weight[i] > max_weight[i] && accum_weight[i] > 1e-7 {
+                let scale = max_weight[i] / accum_weight[i];
+                disp *= scale;
+                accum_alpha[i] *= scale;
+            }
+            // Prevent overshoot in the overlap band for target-projection brushes.
             if is_blend_brush && accum_alpha[i] > 1.0 {
                 disp /= accum_alpha[i];
             }
@@ -777,6 +793,8 @@ impl SculptMesh {
         smooth_targets: Option<&[Vec3]>,
         accum_disp: &mut [Vec3],
         accum_alpha: &mut [f32],
+        accum_weight: &mut [f32],
+        max_weight: &mut [f32],
         touched: &mut [bool],
     ) {
         let extent = brush.extent;
@@ -852,6 +870,10 @@ impl SculptMesh {
 
             accum_disp[i] += disp;
             accum_alpha[i] += alpha;
+            accum_weight[i] += weight;
+            if weight > max_weight[i] {
+                max_weight[i] = weight;
+            }
             touched[i] = true;
         }
     }
@@ -1714,5 +1736,81 @@ mod tests {
             model.size(),
             expected_size
         );
+    }
+
+    #[test]
+    fn symmetry_x_does_not_double_strength_on_centerline_for_grab_draw_inflate_crease() {
+        // Regression test for 252-6: with X symmetry on, a stroke centered at x = 0 must move
+        // the centerline vertex by single-stamp strength, matching symmetry_x = false.
+        for kind in [
+            SculptBrushKind::Grab,
+            SculptBrushKind::Draw,
+            SculptBrushKind::Inflate,
+            SculptBrushKind::Crease,
+        ] {
+            let mut no_sym = SculptMesh::subdivided_cube(2.0, 2);
+            let mut with_sym = no_sym.clone();
+
+            // Pick a vertex right on the x = 0 centerline on the +Z face.
+            let center_idx = no_sym
+                .vertices
+                .iter()
+                .enumerate()
+                .filter(|(_, v)| v.position.x.abs() < 1e-4 && v.position.z > 0.5)
+                .min_by(|(_, a), (_, b)| {
+                    a.position.y.abs().partial_cmp(&b.position.y.abs()).unwrap()
+                })
+                .expect("centerline vertex on +Z face")
+                .0;
+            let hit = no_sym.vertices[center_idx].position;
+            let normal = no_sym.vertices[center_idx].normal;
+            let drag = Vec3::new(0.0, 0.1, 0.0);
+
+            let brush_single = SculptBrush {
+                kind,
+                extent: 0.5,
+                strength: 1.0,
+                falloff: 1.0,
+                invert: false,
+                symmetry_x: false,
+            };
+            let brush_sym = SculptBrush {
+                symmetry_x: true,
+                ..brush_single
+            };
+
+            no_sym.apply_brush(hit, normal, drag, &brush_single);
+            with_sym.apply_brush(hit, normal, drag, &brush_sym);
+
+            let d_single = no_sym.vertices[center_idx].position - hit;
+            let d_sym = with_sym.vertices[center_idx].position - hit;
+            assert!(
+                (d_sym - d_single).length() < 1e-4,
+                "{kind:?} centerline displacement with symmetry_x must match single stamp: single={d_single:?} sym={d_sym:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn tiny_dense_subdivided_cube_computes_accurate_outward_normals() {
+        // Regression test for 252-12: subdivided_cube(0.01, 5) has tiny triangles whose cross
+        // product squared length is far below 1e-12; normals must still point outward, not Vec3::Y.
+        let mesh = SculptMesh::subdivided_cube(0.01, 5);
+        assert!(mesh.vertex_count() > 1000);
+        let mut checked = 0usize;
+        for v in &mesh.vertices {
+            let radial = v.position.normalize_or_zero();
+            if radial.length_squared() > 0.5 {
+                let alignment = v.normal.dot(radial);
+                assert!(
+                    alignment > 0.7,
+                    "tiny dense mesh vertex at {:?} must have outward normal, got {:?} (dot={alignment})",
+                    v.position,
+                    v.normal
+                );
+                checked += 1;
+            }
+        }
+        assert!(checked > 1000);
     }
 }

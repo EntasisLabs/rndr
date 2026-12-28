@@ -649,6 +649,8 @@ struct EmitterState {
     particles: Vec<Particle>,
     rng: SplitMix64,
     spawn_accum: f32,
+    age: f32,
+    has_stepped: bool,
 }
 
 impl EmitterState {
@@ -660,12 +662,16 @@ impl EmitterState {
             particles: Vec::with_capacity(cap),
             rng,
             spawn_accum: 0.0,
+            age: 0.0,
+            has_stepped: false,
         }
     }
 
     fn reset(&mut self) {
         self.particles.clear();
         self.spawn_accum = 0.0;
+        self.age = 0.0;
+        self.has_stepped = false;
         self.rng = SplitMix64::new(self.emitter.seed);
     }
 
@@ -723,7 +729,6 @@ impl EmitterState {
 pub struct ParticleSystem {
     emitters: Vec<EmitterState>,
     time: f32,
-    has_stepped: bool,
 }
 
 impl ParticleSystem {
@@ -769,13 +774,16 @@ impl ParticleSystem {
             return;
         }
 
-        let prev_time = self.time;
-        let next_time = prev_time + dt;
-        let first_step = !self.has_stepped;
+        let next_time = self.time + dt;
         self.time = next_time;
-        self.has_stepped = true;
 
         for state in &mut self.emitters {
+            let emitter_prev = state.age;
+            let emitter_next = emitter_prev + dt;
+            let emitter_first_step = !state.has_stepped;
+            state.age = emitter_next;
+            state.has_stepped = true;
+
             // Respect capacity immediately if `max_particles` was reduced externally.
             if state.particles.len() > state.emitter.max_particles {
                 state.particles.truncate(state.emitter.max_particles);
@@ -867,8 +875,8 @@ impl ParticleSystem {
                     if !burst.time.is_finite() {
                         continue;
                     }
-                    let crossed = (burst.time > prev_time && burst.time <= next_time)
-                        || (first_step && burst.time == 0.0);
+                    let crossed = (burst.time > emitter_prev && burst.time <= emitter_next)
+                        || (emitter_first_step && burst.time == 0.0);
                     if crossed {
                         burst_total = burst_total.saturating_add(burst.count);
                     }
@@ -892,7 +900,6 @@ impl ParticleSystem {
     /// PRNG from its configured [`ParticleEmitter::seed`].
     pub fn reset(&mut self) {
         self.time = 0.0;
-        self.has_stepped = false;
         for state in &mut self.emitters {
             state.reset();
         }
@@ -1468,5 +1475,47 @@ mod tests {
             );
             assert_sparks_valid(&sparks);
         }
+    }
+
+    #[test]
+    fn late_added_emitter_fires_time_zero_and_relative_bursts() {
+        // Regression test for 252-10: an emitter added after the ParticleSystem has already run
+        // for 5 seconds must still fire its t = 0.0 opening burst and later relative bursts.
+        let mut sys = ParticleSystem::new();
+        for _ in 0..300 {
+            sys.step(1.0 / 60.0);
+        }
+        assert!(sys.time() >= 4.9);
+
+        let mut impact = ParticleEmitter::sparks_shower(Vec3::ZERO);
+        impact.rate = 0.0; // Isolate bursts from continuous rate.
+        impact.bursts = vec![
+            ParticleBurst {
+                time: 0.0,
+                count: 24,
+            },
+            ParticleBurst {
+                time: 0.2,
+                count: 10,
+            },
+        ];
+        let idx = sys.add_emitter(impact);
+
+        sys.step(1.0 / 60.0);
+        let first_count = sys.particles(idx).unwrap().len();
+        assert_eq!(
+            first_count, 24,
+            "late-added emitter must fire its t=0.0 burst on its first step"
+        );
+
+        // Advance 0.25s so the t=0.2 relative burst also fires.
+        for _ in 0..15 {
+            sys.step(1.0 / 60.0);
+        }
+        let after_second = sys.particles(idx).unwrap().len();
+        assert!(
+            after_second >= 30,
+            "late-added emitter must fire relative bursts too: got {after_second}"
+        );
     }
 }

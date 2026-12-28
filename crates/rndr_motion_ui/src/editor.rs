@@ -609,8 +609,6 @@ pub struct Editor {
     pub(crate) model: Modeling,
     /// How the viewport shades the scene (Lit, Clay, Normals, Material, AO, Cascades, Wireframe, Unlit).
     pub(crate) view_mode: ViewMode,
-    /// Active cinematic post-processing preset (0=Off, 1=Cinema, 2=DoF, 3=Vintage).
-    pub(crate) post_preset: u8,
     /// Play mode has just stopped, so its panels are to be back at once.
     pub(crate) returned: bool,
     /// Asks for a frame when there is progress to show.
@@ -629,9 +627,22 @@ impl Default for Editor {
 }
 
 impl Editor {
+    fn post_preset_index(&self) -> u8 {
+        let post = self.document().post();
+        if post.is_neutral() {
+            0
+        } else if post.dof_aperture > 1e-4 {
+            2
+        } else if post == PostProcess::vintage() {
+            3
+        } else {
+            1
+        }
+    }
+
     /// Display name for the active cinematic post-processing preset button.
     pub(crate) fn post_preset_name(&self) -> &'static str {
-        match self.post_preset {
+        match self.post_preset_index() {
             1 => "Cinema",
             2 => "DoF",
             3 => "Vintage",
@@ -689,7 +700,6 @@ impl Editor {
             print: Print::default(),
             model: Modeling::default(),
             view_mode: ViewMode::Lit,
-            post_preset: 0,
             returned: false,
             wake: Arc::new(NopWake),
             shown: SharedScene::default(),
@@ -1326,7 +1336,15 @@ impl Editor {
                     .then(Terrain::studio_default);
                 self.edit(Edit::SetTerrain(next));
             }
-            Act::CyclePost => self.post_preset = (self.post_preset + 1) % 4,
+            Act::CyclePost => {
+                let next = match (self.post_preset_index() + 1) % 4 {
+                    1 => PostProcess::cinematic(),
+                    2 => PostProcess::portrait_dof(self.seen().distance),
+                    3 => PostProcess::vintage(),
+                    _ => PostProcess::neutral(),
+                };
+                self.edit(Edit::SetPost(next));
+            }
             Act::Aim(event) => self.aim(event),
             Act::Size(size) => self.edit(Edit::SetSize(size)),
             Act::Swatch(event) => {
@@ -2316,12 +2334,6 @@ impl Editor {
     pub(crate) fn scene(&self) -> Scene3d {
         let mut scene = self.document().scene(self.frame, self.seen());
         scene.view_mode = self.view_mode;
-        scene.post = match self.post_preset {
-            1 => PostProcess::cinematic(),
-            2 => PostProcess::portrait_dof(scene.camera.distance),
-            3 => PostProcess::vintage(),
-            _ => PostProcess::neutral(),
-        };
         self.cut_holes(&mut scene);
         scene
     }
@@ -3011,5 +3023,17 @@ mod tests {
         editor.act(Act::Undo);
         assert!(editor.document().terrain().is_none());
         assert!(editor.document().fog().is_some());
+
+        // Post-processing Grade toggle also persists in Document, flows to export, and undoes.
+        assert!(editor.document().post().is_neutral());
+        editor.act(Act::CyclePost);
+        assert_eq!(editor.post_preset_name(), "Cinema");
+        assert_eq!(editor.document().post(), PostProcess::cinematic());
+        assert_eq!(
+            editor.document().scene(0.0, OrbitCamera::default()).post,
+            PostProcess::cinematic()
+        );
+        editor.act(Act::Undo);
+        assert!(editor.document().post().is_neutral());
     }
 }
