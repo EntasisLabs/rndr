@@ -1,10 +1,9 @@
+use crate::operating_gallery as operating;
 use rndr_core::*;
 use rndr_ui::{
     controls::{self, *},
     *,
 };
-#[path = "../examples/support/operating.rs"]
-mod operating;
 fn fixture(width: f32) -> (App, Entity) {
     let mut a = App::new();
     a.add_plugin(UiPlugin);

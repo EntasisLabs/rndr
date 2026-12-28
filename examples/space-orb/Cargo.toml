@@ -1,0 +1,20 @@
+[package]
+name = "space-orb"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Turn a sphere of light, scroll through its surface and follow a strand, on rndr_space"
+publish = false
+
+[dependencies]
+rndr_core = { workspace = true }
+rndr_paint = { workspace = true }
+rndr_render = { workspace = true }
+rndr_space = { workspace = true, features = ["gpu"] }
+rndr_ui = { workspace = true }
+
+# For checking the crate's shader and commands without hardware. Here rather
+# than in rndr_space, whose headless tests build no GPU code.
+[dev-dependencies]
+naga = { version = "30", features = ["wgsl-in", "msl-out"] }
+wgpu = { workspace = true, features = ["noop"] }

@@ -52,6 +52,6 @@ The access tree reports `TabList` and `Tab`. The selected tab's panel carries th
 ## Run
 
 ```sh
-cargo test --offline --locked -p rndr_ui --test tab_strip
+cargo test --offline --locked -p rndr_ui --test all tab_strip::
 cargo run -p rndr_ui --example tab_strip
 ```

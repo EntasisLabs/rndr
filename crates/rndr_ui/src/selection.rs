@@ -587,6 +587,7 @@ fn refresh(w: &mut World, root: Entity) {
         let focused = w.resource::<Focus>().and_then(|f| f.entity) == Some(root)
             && crate::style::focus_visible(w);
         let available = access_details(w, root).focus;
+        let invalid = w.has::<rndr_core::Invalid>(root);
         let scale = w
             .resource::<crate::UiTheme>()
             .map(|t| t.text_scale)
@@ -628,9 +629,12 @@ fn refresh(w: &mut World, root: Entity) {
             w.insert(
                 border,
                 UiStyle {
+                    // The focus ring while focused; else red while invalid.
                     background: Some(
                         if focused {
                             Token::Focus
+                        } else if invalid {
+                            Token::DangerStroke
                         } else {
                             Token::StrongStroke
                         }

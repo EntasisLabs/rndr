@@ -4478,6 +4478,7 @@ dependencies = [
  "rndr_render",
  "rndr_ui",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]
@@ -4648,6 +4649,15 @@ dependencies = [
  "x11rb 0.13.2",
  "xkbcommon",
  "zbus",
+]
+
+[[package]]
+name = "rndr_space"
+version = "0.9.1"
+dependencies = [
+ "rndr_core",
+ "rndr_paint",
+ "rndr_render",
 ]
 
 [[package]]
@@ -5125,6 +5135,19 @@ dependencies = [
  "rndr_paint",
  "rndr_render",
  "rndr_ui",
+]
+
+[[package]]
+name = "space-orb"
+version = "0.9.1"
+dependencies = [
+ "naga",
+ "rndr_core",
+ "rndr_paint",
+ "rndr_render",
+ "rndr_space",
+ "rndr_ui",
+ "wgpu",
 ]
 
 [[package]]
@@ -6224,6 +6247,7 @@ dependencies = [
  "rndr_core",
  "rndr_render",
  "wasm-bindgen",
+ "web-time",
 ]
 
 [[package]]

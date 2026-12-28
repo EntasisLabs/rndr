@@ -11,6 +11,7 @@ rust-version.workspace = true
 description = "winit + wgpu window plugin for rndr"
 documentation = "https://docs.rs/rndr_render"
 readme = "README.md"
+autotests = false
 keywords = ["gui", "wgpu", "winit", "window", "desktop"]
 categories = ["gui", "graphics", "rendering"]
 exclude = ["**/*.snap.new"]
@@ -146,6 +147,10 @@ rfd = { version = "0.15", optional = true }
 
 [dev-dependencies]
 insta = "1"
+
+[[test]]
+name = "all"
+path = "tests/all/main.rs"
 
 [package.metadata.docs.rs]
 # docs.rs uses the crates-build-env image, which includes libfontconfig1-dev,

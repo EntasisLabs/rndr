@@ -1,7 +1,7 @@
 //! Release streaming cost. Ignored in CI; no timing threshold.
 //!
 //! ```sh
-//! cargo test -p rndr_liquid_ui --release --test stream_cost -- --ignored --nocapture
+//! cargo test -p rndr_liquid_ui --release --test all stream_cost -- --ignored --nocapture
 //! ```
 use rndr_core::*;
 use rndr_liquid_ui::*;

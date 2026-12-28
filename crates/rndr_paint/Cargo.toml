@@ -11,6 +11,7 @@ rust-version.workspace = true
 description = "World-to-quad paint step for rndr"
 documentation = "https://docs.rs/rndr_paint"
 readme = "README.md"
+autotests = false
 keywords = ["gui", "graphics", "paint", "ui", "2d"]
 categories = ["gui", "graphics", "rendering"]
 exclude = ["**/*.snap.new", "icons/**"]
@@ -25,6 +26,36 @@ rndr_core = { workspace = true }
 
 [dev-dependencies]
 insta = "1"
+
+[[test]]
+name = "all"
+path = "tests/all/main.rs"
+
+# insta snapshot tests stay separate: insta names `tests/snapshots/*.snap`
+# by module path, so merging them would rename every snapshot.
+[[test]]
+name = "icons"
+path = "tests/icons.rs"
+
+[[test]]
+name = "list"
+path = "tests/list.rs"
+
+[[test]]
+name = "markdown"
+path = "tests/markdown.rs"
+
+[[test]]
+name = "paint"
+path = "tests/paint.rs"
+
+[[test]]
+name = "pattern"
+path = "tests/pattern.rs"
+
+[[test]]
+name = "text_snapshot"
+path = "tests/text_snapshot.rs"
 
 [package.metadata.docs.rs]
 all-features = true

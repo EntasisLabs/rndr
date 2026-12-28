@@ -48,7 +48,7 @@ Date-range pickers are not implemented. `MonthPicker` chooses one day and `Color
 ## Run
 
 ```sh
-cargo test --offline --locked -p rndr_ui --test inputs
+cargo test --offline --locked -p rndr_ui --test all inputs::
 cargo test --offline --locked -p rndr_render --lib slider_spin_button_and_status_reach_accesskit
 cargo run -p rndr_ui --example inputs_gallery
 ```

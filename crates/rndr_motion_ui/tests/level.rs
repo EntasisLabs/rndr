@@ -99,7 +99,7 @@ fn tip(ui: &mut Ui, tool: Tool, axis: usize) -> [f32; 2] {
 fn drag(ui: &mut Ui, from: [f32; 2], by: [f32; 2]) {
     let half = [from[0] + by[0] / 2.0, from[1] + by[1] / 2.0];
     let to = [from[0] + by[0], from[1] + by[1]];
-    ui.drag("middle/center/viewport", &[from, half, to])
+    ui.drag_on("middle/center/viewport", &[from, half, to])
         .unwrap();
 }
 
@@ -127,18 +127,18 @@ fn shift_adds_to_the_selection_and_takes_away() {
     // In the viewport too.
     let third = placed(&ui, ids[2]).cube.position + Vec3::Y * 0.5;
     let third = view(&mut ui).project(third).unwrap();
-    ui.drag("middle/center/viewport", &[third]).unwrap();
+    ui.drag_on("middle/center/viewport", &[third]).unwrap();
     assert_eq!(ui.screen().selection().len(), 3);
-    ui.drag("middle/center/viewport", &[third]).unwrap();
+    ui.drag_on("middle/center/viewport", &[third]).unwrap();
     assert_eq!(ui.screen().selection().len(), 2);
     // Beside everything it changes nothing, and the view doesn't turn.
     let yaw = view(&mut ui).camera.yaw;
-    ui.drag("middle/center/viewport", &[[4.0, 4.0]]).unwrap();
+    ui.drag_on("middle/center/viewport", &[[4.0, 4.0]]).unwrap();
     drag(&mut ui, [4.0, 4.0], [20.0, 20.0]);
     assert_eq!(ui.screen().selection().len(), 2);
     assert_eq!(view(&mut ui).camera.yaw, yaw);
     // A box around all of them.
-    ui.drag(
+    ui.drag_on(
         "middle/center/viewport",
         &[[2.0, 2.0], [400.0, 300.0], [748.0, 688.0]],
     )
@@ -150,7 +150,7 @@ fn shift_adds_to_the_selection_and_takes_away() {
     assert_eq!(ui.screen().selection(), [ids[1]]);
     ui.key("ctrl+a").unwrap();
     assert_eq!(ui.screen().selection().len(), 3);
-    ui.drag("middle/center/viewport", &[[4.0, 4.0]]).unwrap();
+    ui.drag_on("middle/center/viewport", &[[4.0, 4.0]]).unwrap();
     assert!(ui.screen().selection().is_empty());
     ui.run("expect middle/inspector/sky").unwrap();
 }
@@ -306,7 +306,7 @@ fn the_middle_handle_slides_over_the_ground_and_drop_puts_down() {
     let to = placed(&ui, platform).cube.position;
     let from = tip(&mut ui, Tool::Move, Gizmo::MIDDLE);
     let at = view(&mut ui).project(to.with_y(0.5)).unwrap();
-    ui.drag("middle/center/viewport", &[from, at]).unwrap();
+    ui.drag_on("middle/center/viewport", &[from, at]).unwrap();
     let now = placed(&ui, cube).cube.position;
     assert!(now.distance(to.with_y(0.5)) < 0.3, "{now} {to}");
     ui.key("t").unwrap();
@@ -376,10 +376,10 @@ fn a_click_takes_the_whole_and_the_next_one_a_part() {
     let [figure, head] = ["Figure", "Head"].map(|name| find(&ui, name));
     let at = placed(&ui, head).cube.position;
     let at = view(&mut ui).project(at).unwrap();
-    ui.drag("middle/center/viewport", &[[4.0, 4.0]]).unwrap();
-    ui.drag("middle/center/viewport", &[at]).unwrap();
+    ui.drag_on("middle/center/viewport", &[[4.0, 4.0]]).unwrap();
+    ui.drag_on("middle/center/viewport", &[at]).unwrap();
     assert_eq!(ui.screen().selection(), [figure]);
-    ui.drag("middle/center/viewport", &[at]).unwrap();
+    ui.drag_on("middle/center/viewport", &[at]).unwrap();
     assert_eq!(ui.screen().selection(), [head]);
 
     // The middle of the Scale handles makes all of it larger.

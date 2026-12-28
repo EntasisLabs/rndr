@@ -2,6 +2,7 @@
 name = "rndr_chart"
 version.workspace = true
 edition.workspace = true
+autotests = false
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
@@ -23,3 +24,7 @@ rndr_liquid = { workspace = true, optional = true }
 
 [package.metadata.docs.rs]
 all-features = true
+
+[[test]]
+name = "all"
+path = "tests/all/main.rs"

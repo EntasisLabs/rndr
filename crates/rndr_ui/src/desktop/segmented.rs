@@ -363,6 +363,17 @@ pub(crate) fn sync(world: &mut World) {
             world.insert(root, box_size(list.w, list.h));
             world.insert(root, Radius(list.h * 0.5));
         }
+        if world.has::<rndr_core::Invalid>(root) {
+            world.insert(
+                root,
+                Border {
+                    color: theme.color(Token::DangerStroke),
+                    width: 1.0,
+                },
+            );
+        } else {
+            world.remove::<Border>(root);
+        }
         let enabled = |id: OptionId| s.options.iter().any(|o| o.id == id && o.enabled);
         let stop = s
             .selected

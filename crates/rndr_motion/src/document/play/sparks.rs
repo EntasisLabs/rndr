@@ -19,16 +19,16 @@ const TURNS: f32 = 1.7;
 /// How far someone runs from one puff of dust to the next, in heights.
 const STRIDE: f32 = 0.42;
 
-const GOLD: Color = Color::rgb(1.0, 0.78, 0.25);
-const EMBER: Color = Color::rgb(1.0, 0.45, 0.18);
-const FLASH: Color = Color::rgb(1.0, 0.9, 0.68);
+const GOLD: Color = Color::rgb(1.0, 0.78, 0.25); // design-lint: The colour of a thing in the scene.
+const EMBER: Color = Color::rgb(1.0, 0.45, 0.18); // design-lint: The colour of a thing in the scene.
+const FLASH: Color = Color::rgb(1.0, 0.9, 0.68); // design-lint: The colour of a thing in the scene.
 const PARTY: [Color; 6] = [
-    Color::rgb(0.96, 0.28, 0.36),
-    Color::rgb(1.0, 0.75, 0.2),
-    Color::rgb(0.3, 0.82, 0.5),
-    Color::rgb(0.25, 0.62, 0.98),
-    Color::rgb(0.72, 0.42, 0.96),
-    Color::rgb(0.98, 0.95, 0.9),
+    Color::rgb(0.96, 0.28, 0.36), // design-lint: The colour of a thing in the scene.
+    Color::rgb(1.0, 0.75, 0.2),   // design-lint: The colour of a thing in the scene.
+    Color::rgb(0.3, 0.82, 0.5),   // design-lint: The colour of a thing in the scene.
+    Color::rgb(0.25, 0.62, 0.98), // design-lint: The colour of a thing in the scene.
+    Color::rgb(0.72, 0.42, 0.96), // design-lint: The colour of a thing in the scene.
+    Color::rgb(0.98, 0.95, 0.9),  // design-lint: The colour of a thing in the scene.
 ];
 
 /// Something small that flies until it is gone.
@@ -308,7 +308,7 @@ impl Play {
             .and_then(Option::as_ref)
             .and_then(|on| self.stage.object(on.id));
         let floor = self.stage.sky.map(|sky| sky.ground);
-        let floor = floor.unwrap_or(Color::rgb(0.5, 0.5, 0.5));
+        let floor = floor.unwrap_or(Color::rgb(0.5, 0.5, 0.5)); // design-lint: The colour of a thing in the scene.
         let dust = dust_of(on.map_or(floor, |on| on.color));
         let happened = self.happened().to_vec();
         for Happening { event, at, .. } in happened {
@@ -339,10 +339,10 @@ impl Play {
                 }
                 PlayEvent::Blocked => sparks.lights(at, 6, tall, FLASH, 1.8),
                 PlayEvent::Revived => {
-                    sparks.rise(at, tall, Color::rgb(0.55, 0.8, 1.0), 14);
+                    sparks.rise(at, tall, Color::rgb(0.55, 0.8, 1.0), 14); // design-lint: The colour of a thing in the scene.
                 }
                 PlayEvent::Checkpoint => {
-                    sparks.rise(at, tall, Color::rgb(0.45, 0.95, 0.85), 22);
+                    sparks.rise(at, tall, Color::rgb(0.45, 0.95, 0.85), 22); // design-lint: The colour of a thing in the scene.
                 }
                 PlayEvent::Won => sparks.party(at, tall),
                 PlayEvent::Door

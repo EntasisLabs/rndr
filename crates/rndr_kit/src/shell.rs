@@ -2,29 +2,45 @@
 
 use std::sync::Arc;
 
-use rndr_core::{App, LogicalSize, TextEngine, WindowConfig};
+use rndr_core::{App, LogicalSize, SystemAppearance, TextEngine, WindowConfig};
 use rndr_render::{encode_png, Exporter, ParleyText};
 
+use crate::appearance::{self, Appearance};
 use crate::harness::Harness;
+use crate::mount::ImageLoader;
 use crate::surface;
 use crate::tree::UiConsumer;
 
 const USAGE: &str = "\
-usage: APP [--tree] [--script FILE|-] [--snap FILE.png]
+usage: APP [--tree] [--script FILE|-] [--snap FILE.png] [--dark]
 
   (nothing)        open the window
   --tree           print what is on screen, with each node's path and place
   --script FILE    run commands from FILE, or stdin for `-`, without a window:
-                     press PATH         click a button or checkbox
-                     type PATH TEXT     focus a field and type
-                     key COMBO          enter, escape, tab, shift+tab, left, ctrl+a, ...
+                     press PATH         click a button or checkbox, or pick a menu item
+                     rightclick PATH    right-click, opening a context menu
+                     point PATH         rest the pointer on PATH (point away)
+                     drop PATH FILE ..  drag files from the desktop onto PATH
+                     hover PATH FILE ..  drag them over it (hover off)
+                     drag PATH before|after|into PATH
+                                        drag a list row or tree node
+                     drag PATH left|right|above|below PATH
+                                        drag a document's tab onto a pane's edge
                      drag PATH X,Y ...  drag on a canvas or slider, in points from its top left
+                     type PATH TEXT     focus a field and type
+                     key COMBO          enter, escape, tab, shift+tab, left, mod+s, ...
+                     hold COMBO         keep a key down, as in a game (release COMBO)
                      wait MS            let time pass
+                     settle             until background work is done
+                     file PATH          answer an open or save dialog (file cancel)
+                     clipboard TEXT     put text on the clipboard
                      tree               print what is on screen
                      expect PATH [TEXT] fail unless PATH is there and shows TEXT
+                                        (expect focus PATH, expect clipboard TEXT)
                      gone PATH          fail if PATH is there
                      snap FILE.png      draw the screen to a PNG
   --snap FILE.png  draw the screen to a PNG at 2x, after any script
+  --dark           run as on a desktop that prefers dark
 
 Paths are field names and row keys joined by `/`, as --tree shows them.
 A failed command prints where and why and exits with status 1.
@@ -48,12 +64,12 @@ where
 /// frame, so every run prints the same thing.
 ///
 /// ```no_run
-/// # use rndr_kit::{view, Shell, UiConsumer, View};
+/// # use rndr_kit::{view, Cx, Shell, UiConsumer, View};
 /// # #[derive(Default)] struct Todos;
 /// # impl UiConsumer for Todos {
 /// #     type Action = ();
 /// #     #[view] fn view(&self) -> View<()> { Text("hi") }
-/// #     fn handle(&mut self, (): ()) {}
+/// #     fn handle(&mut self, (): (), _: &mut Cx<Self>) {}
 /// # }
 /// Shell::new(Todos::default()).title("Todos").size(420.0, 360.0).run();
 /// ```
@@ -61,6 +77,8 @@ pub struct Shell<C> {
     screen: C,
     title: String,
     size: (f32, f32),
+    min_size: Option<(f32, f32)>,
+    appearance: Appearance,
     setup: Vec<Setup>,
 }
 
@@ -71,7 +89,8 @@ where
     C: UiConsumer + 'static,
     C::Action: Clone + 'static,
 {
-    /// An 800 by 600 window titled after the screen's type.
+    /// An 800 by 600 window titled after the screen's type, light or dark
+    /// as the desktop prefers.
     pub fn new(screen: C) -> Self {
         let name = std::any::type_name::<C>();
         let title = name.rsplit("::").next().unwrap_or(name).to_owned();
@@ -79,6 +98,8 @@ where
             screen,
             title,
             size: (800.0, 600.0),
+            min_size: None,
+            appearance: Appearance::System,
             setup: Vec::new(),
         }
     }
@@ -92,6 +113,20 @@ where
     /// The window's size in logical points.
     pub fn size(mut self, width: f32, height: f32) -> Self {
         self.size = (width, height);
+        self
+    }
+
+    /// The smallest the user can make the window, in logical points.
+    pub fn min_size(mut self, width: f32, height: f32) -> Self {
+        self.min_size = Some((width, height));
+        self
+    }
+
+    /// Light, dark, or what the desktop prefers, which is the default and
+    /// follows the desktop when it changes. A headless run has no desktop:
+    /// `--dark` stands in for one that prefers dark.
+    pub fn appearance(mut self, appearance: Appearance) -> Self {
+        self.appearance = appearance;
         self
     }
 
@@ -126,22 +161,21 @@ where
         let (width, height) = self.size;
         let mut app = rndr_core::App::new();
         app.add_plugin(rndr_ui::UiPlugin);
-        // Or nothing would show that the pointer is on it before the next click.
-        app.world_mut()
-            .insert_resource(rndr_core::MotionWatch { active: true });
         let world = app.world_mut();
+        // Or nothing would show that the pointer is on it before the next click.
+        world.insert_resource(rndr_core::MotionWatch { active: true });
         rndr_ui::apply_theme_bridge(world, rndr_ui::UiTheme::default());
         world.insert_resource(fonts());
+        world.insert_local(ImageLoader(decode_later));
         world.insert_resource(WindowConfig {
             title: self.title,
             size: LogicalSize::new(width, height),
+            min_size: self.min_size.map(|(w, h)| LogicalSize::new(w, h)),
             ..WindowConfig::default()
         });
-        let root = world.spawn((rndr_core::Layout {
-            width: rndr_core::Size::Fill,
-            height: rndr_core::Size::Fill,
-            ..rndr_core::Layout::column()
-        },));
+        appearance::install(&mut app, self.appearance);
+        let world = app.world_mut();
+        let root = surface::window_root(world);
         surface::mount(&mut app, root, self.screen);
         for setup in self.setup {
             setup(&mut app);
@@ -152,7 +186,16 @@ where
     fn headless(self, plan: &Plan) -> Result<(), Box<dyn std::error::Error>> {
         let mut ui = Harness::build(self.screen, self.size, |world| {
             world.insert_resource(fonts());
+            world.insert_local(ImageLoader(decode_now));
+            if plan.dark {
+                let dark = SystemAppearance {
+                    dark: Some(true),
+                    ..SystemAppearance::default()
+                };
+                rndr_core::publish_system_appearance(world, dark);
+            }
         });
+        ui.appearance(self.appearance);
         for setup in self.setup {
             setup(ui.app());
         }
@@ -173,6 +216,18 @@ where
             snap(&mut ui, path)?;
         }
         Ok(())
+    }
+}
+
+/// Off the UI thread; the picture shows a frame or so later.
+fn decode_later(world: &mut rndr_core::World, id: u64, bytes: &[u8]) {
+    rndr_render::load_image(world, id, bytes.to_vec());
+}
+
+/// Before the next draw, so a snapshot has it. Bad bytes draw nothing.
+fn decode_now(world: &mut rndr_core::World, id: u64, bytes: &[u8]) {
+    if let Ok(raster) = rndr_render::decode(bytes) {
+        let _ = rndr_render::load_rgba(world, id, raster.width, raster.height, raster.rgba);
     }
 }
 
@@ -219,6 +274,7 @@ struct Plan {
     tree: bool,
     script: Option<String>,
     snap: Option<String>,
+    dark: bool,
 }
 
 fn parse(args: &[String]) -> Result<Mode, String> {
@@ -235,12 +291,14 @@ fn parse(args: &[String]) -> Result<Mode, String> {
             "--tree" => plan.tree = true,
             "--script" => plan.script = Some(value("--script")?),
             "--snap" => plan.snap = Some(value("--snap")?),
+            "--dark" => plan.dark = true,
             // Window toolkits and test runners pass their own flags.
             other if !other.starts_with("--") => {}
             other => return Err(format!("unknown option `{other}`")),
         }
     }
-    if plan == Plan::default() {
+    // `--dark` only changes a headless run.
+    if !plan.tree && plan.script.is_none() && plan.snap.is_none() {
         Ok(Mode::Window)
     } else {
         Ok(Mode::Headless(plan))
@@ -259,12 +317,14 @@ mod tests {
     fn options_choose_the_mode() {
         assert_eq!(parse(&args(&[])), Ok(Mode::Window));
         assert_eq!(parse(&args(&["--help"])), Ok(Mode::Help));
+        assert_eq!(parse(&args(&["--dark"])), Ok(Mode::Window));
         let plan = Plan {
             tree: true,
             script: Some("-".into()),
             snap: Some("a.png".into()),
+            dark: true,
         };
-        let all = args(&["--tree", "--script", "-", "--snap", "a.png"]);
+        let all = args(&["--tree", "--script", "-", "--snap", "a.png", "--dark"]);
         assert_eq!(parse(&all), Ok(Mode::Headless(plan)));
         assert!(parse(&args(&["--snap"]))
             .unwrap_err()

@@ -18,6 +18,7 @@ or a coordinated crew, independently of agent runtime. The engineering loop is:
   dependency direction, refactoring practices and verification commands.
 - [.github/workflows/ci.yml](.github/workflows/ci.yml): cross-platform build and test matrix.
 - [crates/rndr_ui/README.md](crates/rndr_ui/README.md): semantic UI composition.
+- [crates/rndr_kit/README.md](crates/rndr_kit/README.md): declarative screens over `rndr_ui`.
 - [docs/design/](docs/design/): design rationale and implementation plans;
   current source and tests establish what is implemented.
 

@@ -44,6 +44,11 @@ pub fn interpolate(literal: &LitStr) -> Result<TokenStream> {
         rest = &brace[1 + hole.len..];
     }
     template.push_str(rest);
+    if values.is_empty() {
+        // Only doubled braces: the text is the literal with them single.
+        let text = template.replace("{{", "{").replace("}}", "}");
+        return Ok(LitStr::new(&text, literal.span()).to_token_stream());
+    }
     let template = LitStr::new(&template, literal.span());
     Ok(quote_spanned!(literal.span()=> ::std::format!(#template #(, #values)*)))
 }
@@ -123,7 +128,9 @@ mod tests {
         assert_eq!(run("{x:?}"), "::std::format!(\"{:?}\",x)");
         assert_eq!(run("{A::B}"), "::std::format!(\"{}\",A::B)");
         assert_eq!(run("{f(\"}:\")}"), "::std::format!(\"{}\",f(\"}:\"))");
-        assert_eq!(run("{{x}}"), "::std::format!(\"{{x}}\")");
+        // Doubled braces alone need no `format!`.
+        assert_eq!(run("{{x}}"), "\"{x}\"");
+        assert_eq!(run("{{{x}}}"), "::std::format!(\"{{{}}}\",x)");
     }
 
     #[test]

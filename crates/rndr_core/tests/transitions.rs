@@ -159,3 +159,33 @@ fn elevation_animates_the_scene_height() {
         24.0
     );
 }
+
+#[test]
+fn turns_and_wipes_animate_from_where_they_are_and_keep_their_settings() {
+    use rndr_core::filter::{Wipe, WipePattern};
+    let (mut s, root) = sim();
+    let c = card(&mut s, root);
+    let turn = Perspective::rotate_y(0.5)
+        .with_origin(0.0, 0.5)
+        .with_backface(Backface::Hidden);
+    let blinds = WipePattern::Blinds {
+        count: 6,
+        angle: 0.0,
+    };
+    s.world().insert(c, turn);
+    s.world().insert(c, Wipe::new(blinds, 0.25));
+    s.update();
+    motion::animate(s.world(), c, Prop::RotateY, 1.5, linear(0.4));
+    motion::animate(s.world(), c, Prop::Wipe, 0.75, linear(0.4));
+    s.update();
+    step(&mut s, 200);
+    let mid = *s.world().get::<Perspective>(c).unwrap();
+    assert!((mid.rotate_y - 1.0).abs() < 0.05, "{mid:?}");
+    assert_eq!((mid.origin, mid.backface), (turn.origin, turn.backface));
+    let wipe = *s.world().get::<Wipe>(c).unwrap();
+    assert!((wipe.amount - 0.5).abs() < 0.05, "{wipe:?}");
+    assert_eq!(wipe.pattern, blinds);
+    step(&mut s, 400);
+    let end = s.world().get::<Perspective>(c).unwrap().rotate_y;
+    assert!((end - 1.5).abs() < 1.0e-3, "{end}");
+}

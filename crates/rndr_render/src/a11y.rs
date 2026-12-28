@@ -96,7 +96,9 @@ impl Bridge {
                         out.set_url(node.value.clone());
                     }
                 }
-                // Remap every relationship, not just tree children.
+                // Remap every relationship, not just tree children. An
+                // ECS target can still be live but hidden, unmarked, or folded
+                // into its parent; AccessKit may only reference published IDs.
                 out.set_children(
                     node.children
                         .iter()
@@ -106,21 +108,31 @@ impl Bridge {
                 out.set_controls(
                     out.controls()
                         .iter()
+                        .filter(|id| live_raw.contains(&id.0))
                         .map(|id| self.id(id.0))
                         .collect::<Vec<_>>(),
                 );
                 out.set_labelled_by(
                     out.labelled_by()
                         .iter()
+                        .filter(|id| live_raw.contains(&id.0))
                         .map(|id| self.id(id.0))
                         .collect::<Vec<_>>(),
                 );
                 out.set_described_by(
                     out.described_by()
                         .iter()
+                        .filter(|id| live_raw.contains(&id.0))
                         .map(|id| self.id(id.0))
                         .collect::<Vec<_>>(),
                 );
+                if let Some(id) = out.active_descendant() {
+                    if live_raw.contains(&id.0) {
+                        out.set_active_descendant(self.id(id.0));
+                    } else {
+                        out.clear_active_descendant();
+                    }
+                }
                 if let Some(snapshot) =
                     entity_from_access_id(node.id).and_then(|e| rndr_core::access_text(world, e))
                 {
@@ -310,6 +322,9 @@ fn platform_node(world: &World, node: &rndr_core::AccessNode) -> Node {
     }
     if !details.description.is_empty() {
         out.set_description(details.description);
+    }
+    if details.invalid {
+        out.set_invalid(accesskit::Invalid::True);
     }
     if details.panel {
         out.set_role(Role::TabPanel);
@@ -546,6 +561,10 @@ mod scrollbar_tests {
         let tree = bridge.update(&w);
         let id = bridge.id(access_id(bar));
         let node = &tree.nodes.iter().find(|(n, _)| *n == id).unwrap().1;
+        assert!(
+            node.controls().is_empty(),
+            "bare scroll target isn't published"
+        );
         assert_eq!(node.role(), Role::ScrollBar);
         assert_eq!(node.numeric_value(), Some(0.));
         assert_eq!(node.max_numeric_value(), Some(400.));
@@ -553,6 +572,12 @@ mod scrollbar_tests {
         assert!(node.supports_action(Action::SetValue));
         assert!(node.supports_action(Action::Increment));
         assert!(node.supports_action(Action::Decrement));
+        w.insert(port, AccessMark(AccessRole::Group));
+        w.insert(content, Label::new("Scrollable content"));
+        let tree = bridge.update(&w);
+        let port_id = bridge.id(access_id(port));
+        let node = &tree.nodes.iter().find(|(n, _)| *n == id).unwrap().1;
+        assert_eq!(node.controls(), &[port_id]);
         let request = accesskit::ActionRequest {
             action: Action::SetValue,
             target_tree: TreeId::ROOT,
@@ -1326,5 +1351,60 @@ mod tests {
                 value: 41.,
             }]
         );
+    }
+}
+
+#[cfg(test)]
+mod relationship_tests {
+    use super::*;
+    use rndr_core::*;
+
+    #[test]
+    fn relationships_track_visible_targets_across_view_transitions() {
+        let mut world = World::new();
+        let pane = world.spawn((Layout::column(),));
+        let target = world.spawn((Layout::column(), AccessMark(AccessRole::Group), Focusable));
+        set_parent(&mut world, target, pane);
+        let owner = world.spawn((
+            Layout::column(),
+            SelectionAccess {
+                role: AccessRole::ComboBox,
+                checked: None,
+                expanded: Some(true),
+                multiselect: false,
+                controls: Some(target),
+                labelled_by: Some(target),
+                active_descendant: Some(target),
+            },
+            DescribedBy(vec![target]),
+            Focusable,
+        ));
+        let mut bridge = Bridge::default();
+        for state in ["open", "parked", "restored", "closed"] {
+            match state {
+                "parked" => {
+                    world.insert(pane, Hidden);
+                }
+                "restored" => {
+                    world.remove::<Hidden>(pane);
+                }
+                "closed" => {
+                    world.despawn_entity(target);
+                }
+                _ => {}
+            }
+            let tree = bridge.update(&world);
+            let source = bridge.id(access_id(owner));
+            let node = &tree.nodes.iter().find(|(id, _)| *id == source).unwrap().1;
+            let expected =
+                matches!(state, "open" | "restored").then(|| bridge.id(access_id(target)));
+            assert_eq!(node.controls(), expected.as_slice(), "{state}");
+            assert_eq!(node.labelled_by(), expected.as_slice(), "{state}");
+            assert_eq!(node.described_by(), expected.as_slice(), "{state}");
+            assert_eq!(node.active_descendant(), expected, "{state}");
+            if let Some(target) = expected {
+                assert!(tree.nodes.iter().any(|(id, _)| *id == target));
+            }
+        }
     }
 }

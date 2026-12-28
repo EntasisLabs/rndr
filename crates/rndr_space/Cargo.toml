@@ -1,0 +1,27 @@
+[package]
+name = "rndr_space"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Points and curves in 3D for rndr: a camera that travels, projection, picking and labels headlessly, drawn as glowing fibers on the GPU"
+readme = "README.md"
+keywords = ["3d", "spatial", "visualization", "camera", "gui"]
+categories = ["visualization", "gui", "graphics"]
+publish = false
+
+[features]
+# Headless by default: scenes, cameras, projection, picking, travel and input.
+default = []
+# The wgpu effect that draws a view, through rndr_render's device and encoder.
+gpu = ["dep:rndr_render"]
+
+[dependencies]
+rndr_core = { workspace = true }
+rndr_paint = { workspace = true }
+# Not inherited: the workspace entry turns on fonts, tray and hotkeys.
+rndr_render = { path = "../rndr_render", version = "0.9.1", optional = true, default-features = false }
+
+[package.metadata.docs.rs]
+all-features = true

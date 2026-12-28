@@ -70,7 +70,7 @@ fn each_has_half_of_the_keyboard() {
     assert!(told.contains("Player 2: Arrows to move  ·  H to run  ·  J to jump"));
     assert!(told.contains("P1\nP2\n"), "{told}");
     let from = places(&mut ui);
-    ui.key("w").unwrap();
+    ui.hold("w").unwrap();
     ui.wait(700);
     let then = places(&mut ui);
     assert!(then[0].z > from[0].z + 0.4 && then[1] == from[1]);
@@ -124,7 +124,7 @@ fn a_question_waits_for_an_answer() {
     ui.wait(100);
     assert!(texts(&mut ui).contains("Two players"));
     let from = places(&mut ui);
-    ui.key("w").unwrap();
+    ui.hold("w").unwrap();
     ui.wait(500);
     assert_eq!(places(&mut ui), from, "it waits");
     // That went up, around to the last.

@@ -4,7 +4,7 @@ use rndr_core::{
     access_id, access_tree, children_of, DescribedBy, Entity, Hidden, Icon, Input, Label, Rect,
     Sim, Viewport, World,
 };
-use rndr_kit::{entity, mount, update, view, UiConsumer, View};
+use rndr_kit::{entity, mount, update, view, Cx, UiConsumer, View};
 
 #[derive(Default)]
 struct Player {
@@ -24,18 +24,24 @@ impl UiConsumer for Player {
     fn view(&self) -> View<Act> {
         Column {
             toggle: if !self.is_closed {
-                Button(
-                    if self.plays { "Stop" } else { "Play" },
-                    icon = if self.plays { Pause } else { Play },
-                    only_icon = true,
+                IconButton(
+                    if self.plays { Pause } else { Play },
+                    label = if self.plays { "Stop" } else { "Play" },
                     on_press = Toggle,
                 )
             },
-            both: Button("Save", icon = Save, hint = "Key S", on_press = Toggle),
+            named: IconButton(
+                Save,
+                label = "Save",
+                tooltip = "Save it. Key S",
+                variant = Primary,
+                on_press = Toggle,
+            ),
+            both: Button("Save", icon = Save, tooltip = "Key S", on_press = Toggle),
         }
     }
 
-    fn handle(&mut self, _: Act) {
+    fn handle(&mut self, _: Act, _: &mut Cx<Self>) {
         self.plays = !self.plays;
     }
 }
@@ -81,6 +87,9 @@ fn a_picture_has_a_name_and_a_hint_that_go_with_it() {
     assert_eq!(shown(world, "toggle"), first);
     let both = format!("{} Save", Icon::Save.scalar());
     assert_eq!(shown(world, "both"), (both, "Save".into(), says("Key S")));
+
+    let named = (of(Icon::Save), "Save".into(), says("Save it. Key S"));
+    assert_eq!(shown(world, "named"), named);
 
     let count = |world: &World| world.entities_with::<Label>().len();
     let before = count(world);

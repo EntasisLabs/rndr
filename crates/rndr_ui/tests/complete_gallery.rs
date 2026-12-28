@@ -1,7 +1,6 @@
+use crate::passive_gallery as gallery;
 use rndr_core::*;
 use rndr_ui::*;
-#[path = "support/gallery.rs"]
-mod gallery;
 #[test]
 fn full_gallery_has_no_unintentional_nested_hug_clipping_in_any_a0_state() {
     for appearance in [Appearance::Light, Appearance::Dark] {

@@ -48,6 +48,10 @@ Filters compose in order on a node's own pixels (`Filters`) or on whatever is
 behind it (`BackdropFilters`): duotone, halftone, Bayer dither, pixelate, CRT
 scanlines, chromatic aberration, desaturate and tint. Patterns are anchored to
 the node and follow its rounded corners.
+A `Wipe` cuts a node and its children away along a linear edge, blinds, barn
+doors, an iris, a clock hand or a two-phase checkerboard, with an antialiased
+edge as soft as you ask, measured in points on the node so it moves and scales
+with it; `Dissolve` breaks it up in fine noise. Both work under WebGL2.
 
 ![The same card through each filter, a duotone-then-halftone chain, and a CRT backdrop panel](docs/images/filters.png)
 
@@ -110,6 +114,9 @@ cargo run -p palette
 
 # Semantic controls, themes and layout.
 cargo run -p rndr --example ui_gallery --features observe
+
+# A declarative screen: a struct, a view and an action enum.
+cargo run -p rndr_kit --example todo
 ```
 
 The desktop stack uses winit and wgpu. Default features enable Parley text shaping,
@@ -229,6 +236,25 @@ available, but observation still requires an explicit application-session opt-in
 | Explore | Command |
 | --- | --- |
 | Controls and themes | `cargo run -p rndr --example ui_gallery --features observe` |
+| Declarative screens: todo list, dialog, toast with undo | `cargo run -p rndr_kit --example todo` |
+| Declarative dashboard: a toolbar of icon buttons, cards, a dismissible callout and a sheet | `cargo run -p rndr_kit --example dashboard` |
+| Declarative: 10,000 streamed rows, menus and shortcuts | `cargo run -p rndr_kit --example inbox` |
+| Declarative form: errors, help and focus on submit | `cargo run -p rndr_kit --example signup` |
+| Declarative combo boxes: type to filter a city, or name any typeface | `cargo run -p rndr_kit --example combo` |
+| Declarative report filters: a two-handle price range and a month picker | `cargo run -p rndr_kit --example filters` |
+| Declarative search field, multiple-choice tags and a find bar that counts matches | `cargo run -p rndr_kit --example search` |
+| Declarative table the app sorts, with an inspector that edits the selected row | `cargo run -p rndr_kit --example people` |
+| Declarative live prices over tokio, with skeletons and rolling figures | `cargo run -p rndr_kit --features tokio --example ticker` |
+| Declarative menus, command palette, file dialogs, drag to reorder, file drops, and a sidebar beside a split | `cargo run -p rndr_kit --example notes` |
+| Declarative file tree with its files in tabbed, splittable code editors, and diffs of their edits | `cargo run -p rndr_kit --example files` |
+| Declarative date picker beside a day's plans, each with a colour well | `cargo run -p rndr_kit --example planner` |
+| Declarative month of events and a week hour grid to drag them in | `cargo run -p rndr_kit --example calendar` |
+| Declarative group chat with avatars and a message composer | `cargo run -p rndr_kit --example chat` |
+| Declarative accordion of questions, one open at a time | `cargo run -p rndr_kit --example faq` |
+| Split-flap departures, a ticket that flips over in perspective, pages that turn or wipe in | `cargo run -p rndr_kit --example departures` |
+| Declarative image viewer with zoom and pan | `cargo run -p rndr_kit --example viewer` |
+| Declarative team list with status badges, hover cards and shortcut chips | `cargo run -p rndr_kit --example badges` |
+| Declarative preferences: settings sections, a row that pushes a page, shortcut recorders | `cargo run -p rndr_kit --example preferences` |
 | Checkboxes and selection popups | `cargo run -p rndr --example selection_gallery --features observe` |
 | Context, popup and app menus | `cargo run -p rndr --example menus` |
 | Tables and property inspection | `cargo run -p rndr --example data_gallery --features observe` |
@@ -369,6 +395,18 @@ native-platform acceptance are different things:
   draws only the fill. Neither blurs the desktop behind a transparent window.
   `cargo run -p rndr --example ui_compositing -- out.png` renders headless pixels;
   `cargo run -p rndr --example blur --features parley` shows a sliding frosted panel.
+- **3D turns:** `Perspective` (`rotate_x`, `rotate_y`, viewer `distance`, pivot
+  `origin`, `Backface`) turns an entity and its subtree as a flat sheet seen in
+  perspective. The group is baked flat in layout space and composited through
+  `Perspective::homography` (then the entity's `Transform`) with a per-pixel
+  divide, cut at the viewer plane and antialiased at its edges; nested turns
+  compose like nested transforms (each card flattens, as CSS does without
+  `preserve-3d`). A `Backface::Hidden` entity turned away draws nothing, so two
+  back-to-back entities make a two-sided card. Opacity, blur, filters and the
+  group's shadow apply to the flat group before the turn; the parent's clip cuts
+  the turned result. The turned layer is sampled linearly without mipmaps, so very
+  steep angles soften rather than shimmer, and glass or backdrop materials on the
+  turned entity itself are not drawn.
 - **Motion:** `rndr_core::motion` animates opacity, offset, scale, rotation, blur
   and backdrop blur with closed-form springs and tweens sampled at the frame time. Retargeting keeps
   velocity; enter/exit transitions keep an exiting entity until it settles;
@@ -381,6 +419,11 @@ native-platform acceptance are different things:
   fling and rubber-banding to pointer drags (wheel scrolling is unchanged).
   `fly(from, to, anim)` starts `to` at `from`'s drawn position, size, fill and corners
   and moves it to its own layout. The desktop runner redraws while anything moves.
+  Transitions can turn and wipe: `Transition::flip_x`, `flip_y`, `fold(Hinge, radians)`,
+  `wipe(pattern)`, `blinds`, `iris`, `clock`, `barn` and `checker`; `replace` turns the
+  incoming element in from the other side, and `motion::flip` turns two stacked faces of a
+  card. A turned `Perspective` entity is hit where it is drawn, and a hidden backface facing
+  away is not hit. Under reduced motion turns jump and wipes fade.
   Not yet: off-thread animation.
   `cargo run -p rndr --example motion_strip -- out.png` renders a frame strip;
   `cargo run -p rndr --example motion_depth --features parley` shows colour,
@@ -461,7 +504,7 @@ native-platform acceptance are different things:
   next full frame measures the new text (`cargo run -p rndr --example live_text
   --features parley` drives a clock and colours from a thread). `LiveRect` moves and
   scales the laid-out box through `Transform`. In a headless CPU probe
-  (`cargo test -p rndr_paint --release --test live_cost -- --ignored --nocapture`)
+  (`cargo test -p rndr_paint --release --test all -- live_cost:: --ignored --nocapture`)
   a live-only frame cost about a sixth of a full frame.
 - **Video frames:** a `FrameSurface` is a cloneable latest-wins frame slot any
   thread can `push` a `VideoFrame` into: RGBA, BGRA or NV12 with BT.601/BT.709
@@ -565,6 +608,7 @@ native-platform acceptance are different things:
 | Topic | Guide |
 | --- | --- |
 | Semantic components, themes and composition | [UI README](crates/rndr_ui/README.md) |
+| Declarative screens, effects and headless testing | [Kit README](crates/rndr_kit/README.md) |
 | Offline app starter and local macOS packaging | [Desktop apps](docs/desktop-apps.md) · [Recovery evidence](docs/desktop-recovery.md) · [Native release gates](docs/desktop-readiness.md) |
 | Data tables and inspectors | [Data components](docs/data-components.md) · [Data editors](docs/data-editors.md) |
 | Selection and popup ownership | [Selection controls](docs/selection-controls.md) |

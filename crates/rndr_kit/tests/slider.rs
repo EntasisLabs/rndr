@@ -1,18 +1,18 @@
 //! A slider sends numbers while it is dragged, and says when that is over.
 
 use rndr_core::{Label, NumericAccess, Parent, Semantics};
-use rndr_kit::{entity, view, Harness, UiConsumer, View};
+use rndr_kit::{entity, view, Cx, Harness, UiConsumer, View};
 
 #[derive(Clone, Debug, PartialEq)]
 enum Act {
-    Volume(f32),
+    Volume(f64),
     Done,
 }
 use Act::*;
 
 #[derive(Default)]
 struct Player {
-    volume: f32,
+    volume: f64,
     said: Vec<Act>,
 }
 
@@ -27,14 +27,23 @@ impl UiConsumer for Player {
                 "Volume",
                 value = self.volume,
                 max = 2,
+                step = 0.02,
+                show_label = false,
                 on_change = Volume,
                 on_release = Done,
             ),
-            off: Slider("Balance", value = 0.5, enabled = false, on_change = Volume),
+            off: Slider(
+                "Balance",
+                max = 1,
+                step = 0.1,
+                value = 0.5,
+                enabled = false,
+                on_change = Volume,
+            ),
         }
     }
 
-    fn handle(&mut self, act: Act) {
+    fn handle(&mut self, act: Act, _: &mut Cx<Self>) {
         if let Volume(volume) = act {
             self.volume = volume;
         }
@@ -46,7 +55,7 @@ impl UiConsumer for Player {
 fn a_drag_ends_once() {
     let mut ui = Harness::new(Player::default());
     let path = "volume";
-    ui.drag(path, &[[150.0, 16.0], [220.0, 16.0], [600.0, 16.0]])
+    ui.drag_on(path, &[[150.0, 16.0], [220.0, 16.0], [600.0, 16.0]])
         .unwrap();
     let said = &ui.screen().said;
     let (last, changes) = said.split_last().unwrap();
@@ -66,14 +75,17 @@ fn a_key_is_a_change_of_its_own() {
 #[test]
 fn a_disabled_one_stays() {
     let mut ui = Harness::new(Player::default());
-    ui.drag("off", &[[10.0, 16.0], [200.0, 16.0]]).unwrap();
+    ui.drag_on("off", &[[10.0, 16.0], [200.0, 16.0]]).unwrap();
     assert_eq!(ui.screen().said, []);
     let view = ui.screen().view();
     assert_eq!(view.slide("off", 0.1), None);
     assert_eq!(view.slide("volume", 0.1), Some(Volume(0.1)));
     let outline = view.outline();
-    assert!(outline.contains("Slider \"Volume\" value=0 max=2 [on_change] [on_release]"));
-    assert!(outline.contains("Slider \"Balance\" value=0.5 [disabled] [on_change]"));
+    assert!(outline.contains(
+        "Slider \"Volume\" value=0 range=0..=2 step=0.02 [label_hidden] [on_change] [on_release]"
+    ));
+    assert!(outline
+        .contains("Slider \"Balance\" value=0.5 range=0..=1 step=0.1 [disabled] [on_change]"));
 }
 
 #[test]

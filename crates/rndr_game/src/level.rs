@@ -71,10 +71,10 @@ impl Hand {
 
 /// What the heroes wear who are made of simple shapes.
 const SHIRTS: [Color; 4] = [
-    Color::rgb(0.36, 0.55, 0.94),
-    Color::rgb(0.96, 0.62, 0.26),
-    Color::rgb(0.38, 0.78, 0.45),
-    Color::rgb(0.72, 0.47, 0.9),
+    Color::rgb(0.36, 0.55, 0.94), // design-lint: The colour of a thing in the scene.
+    Color::rgb(0.96, 0.62, 0.26), // design-lint: The colour of a thing in the scene.
+    Color::rgb(0.38, 0.78, 0.45), // design-lint: The colour of a thing in the scene.
+    Color::rgb(0.72, 0.47, 0.9),  // design-lint: The colour of a thing in the scene.
 ];
 
 impl Default for Level {
@@ -189,7 +189,7 @@ impl Level {
 
     /// Put an enemy there, who is made of simple shapes and goes after the hero.
     pub fn enemy(&mut self, place: impl Into<Vec3>) -> ObjectId {
-        let mut parts = figure("Enemy", Color::rgb(0.85, 0.3, 0.26));
+        let mut parts = figure("Enemy", Color::rgb(0.85, 0.3, 0.26)); // design-lint: The colour of a thing in the scene.
         parts[0].0.role = Role::Enemy;
         self.add_parts(parts, place.into(), 0.0)
     }

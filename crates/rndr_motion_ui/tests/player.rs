@@ -41,7 +41,7 @@ fn it_opens_in_the_game_and_the_keys_play() {
     let mut ui = start();
     let from = hero(&mut ui);
     assert!(texts(&mut ui).contains("WASD"));
-    ui.key("w").unwrap();
+    ui.hold("w").unwrap();
     ui.wait(1000);
     let went = hero(&mut ui).distance(from);
     assert!((0.6..1.0).contains(&went), "{went}");
@@ -56,7 +56,7 @@ fn the_pointer_looks_around_and_scrolling_zooms() {
     let mut ui = start();
     let camera = |ui: &mut Ui| ui.screen().shown().lock().unwrap().camera;
     let before = camera(&mut ui).yaw;
-    ui.drag(
+    ui.drag_on(
         "viewport",
         &[[400.0, 300.0], [450.0, 300.0], [500.0, 300.0]],
     )
@@ -67,7 +67,7 @@ fn the_pointer_looks_around_and_scrolling_zooms() {
 #[test]
 fn escape_pauses_and_goes_on() {
     let mut ui = start();
-    ui.key("w").unwrap();
+    ui.hold("w").unwrap();
     ui.wait(300);
     // Escape goes on too, and so does Enter, on the button that has the focus.
     for by in ["escape", "enter"] {
@@ -92,7 +92,7 @@ fn escape_pauses_and_goes_on() {
 #[test]
 fn it_doesnt_run_on_when_another_window_takes_the_keys() {
     let mut ui = start();
-    ui.key("w").unwrap();
+    ui.hold("w").unwrap();
     ui.wait(200);
     send(ui.app().world_mut(), WindowFocus::Blurred);
     ui.wait(600);
@@ -134,7 +134,7 @@ fn it_is_won_and_played_again() {
     let mut ui = open(&project.document().to_json());
     let from = hero(&mut ui);
     for again in ["key enter", "press hud/middle/card/again"] {
-        ui.run("expect hud/counts/coins/value 0 of 1\nkey w\nwait 5000")
+        ui.run("expect hud/counts/coins/value 0 of 1\nhold w\nwait 5000")
             .unwrap();
         ui.run("expect hud/middle/card/title You win").unwrap();
         ui.app()

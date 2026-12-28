@@ -61,6 +61,13 @@ pub struct Semantics {
 }
 impl Component for Semantics {}
 
+/// The control's value is not acceptable, as its [`Semantics::description`]
+/// should say. Assistive tech announces it as invalid; the control still
+/// takes focus and input so it can be corrected.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Invalid;
+impl Component for Invalid {}
+
 /// Real tab/panel relation, independent of the physical hierarchy.
 /// The tab also carries `Tab`; group carries `Tabs`, panel carries `TabPanel`.
 #[derive(Clone, Copy, Debug)]
@@ -106,6 +113,8 @@ pub struct AccessDetails {
     /// Access id of the combobox active descendant, when that option is alive
     /// and visible. Focus stays on the field.
     pub active_descendant: Option<u64>,
+    /// The value is not acceptable: the entity has [`Invalid`].
+    pub invalid: bool,
 }
 
 /// Validate generation and every ancestor's visibility.
@@ -178,6 +187,7 @@ pub fn access_details(world: &World, entity: Entity) -> AccessDetails {
     let selection = world.get::<crate::SelectionAccess>(entity);
     let valid_row = valid_list_row(world, entity);
     AccessDetails {
+        invalid: world.has::<Invalid>(entity),
         description: semantics.description,
         readonly: inherited_readonly,
         focus: enabled
@@ -486,10 +496,22 @@ pub fn request_focus(world: &mut World, entity: Entity) -> bool {
     true
 }
 
-// Passive surfaces (e.g. markdown text) can take keyboard ownership without
-// creating a focusable control. Keep synchronous blur and armed-input cleanup
-// on the same path as request_focus, and avoid a duplicate blur next frame.
-pub(crate) fn release_focus(world: &mut World) {
+/// Take keyboard focus away, so nothing has it, through the same path
+/// [`request_focus`] uses to move it.
+///
+/// A focused field's transaction gets [`FieldTransaction::FocusLost`]`(None)`
+/// and each [`FocusBoundary`] it leaves is told, before focus is cleared, so
+/// a draft is published, not dropped. An armed activation is cancelled
+/// either way. Returns whether anything had focus.
+///
+/// Passive surfaces (e.g. markdown text) that take keyboard ownership
+/// without a focusable control use this too, so their blur is synchronous
+/// and not repeated next frame.
+///
+/// [`FieldTransaction::FocusLost`]: crate::FieldTransaction::FocusLost
+/// [`FocusBoundary`]: crate::FocusBoundary
+pub fn release_focus(world: &mut World) -> bool {
+    let had = world.resource::<Focus>().and_then(|f| f.entity).is_some();
     crate::field::transaction_focus_lost(world, None);
     cancel_activation(world);
     if let Some(state) = world.resource_mut::<InteractionState>() {
@@ -498,6 +520,7 @@ pub(crate) fn release_focus(world: &mut World) {
     if let Some(focus) = world.resource_mut::<Focus>() {
         focus.entity = None;
     }
+    had
 }
 
 /// Generic focus policy, no Shell/file-tree selection, edit, filesystem, or quit side effects.

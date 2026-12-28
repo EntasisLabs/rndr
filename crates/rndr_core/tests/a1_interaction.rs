@@ -270,6 +270,21 @@ fn allowed_matrix_names_readonly_hidden_unsupported_and_safe_setvalue() {
     assert!(!request_focus(app.world_mut(), plain));
 }
 #[test]
+fn invalid_is_reported_and_leaves_focus_and_editing_alone() {
+    let (mut app, _, _) = boot();
+    let field = app
+        .world_mut()
+        .spawn((TextField, Label::new("ada@"), Focusable));
+    assert!(!access_details(app.world(), field).invalid);
+    app.world_mut().insert(field, Invalid);
+    let details = access_details(app.world(), field);
+    assert!(details.invalid);
+    assert!(details.focus, "an invalid field can still be corrected");
+    assert!(!details.readonly);
+    app.world_mut().remove::<Invalid>(field);
+    assert!(!access_details(app.world(), field).invalid);
+}
+#[test]
 fn real_panel_relations_manual_focus_and_inactive_exclusion() {
     let (mut app, _, _) = boot();
     let group = app.world_mut().spawn((

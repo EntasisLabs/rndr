@@ -1,11 +1,14 @@
-//! A todo list. Run with `--help` to drive it without a window.
-use rndr_kit::{view, Shell, UiConsumer, View};
+//! A todo list. Clearing the done ones asks first and can be undone. Run
+//! with `--help` to drive it without a window.
+use rndr_kit::{view, Cx, Shell, UiConsumer, View};
 
 #[derive(Default)]
 struct Todos {
     draft: String,
     items: Vec<Todo>,
     next: u32,
+    asking: bool,
+    cleared: Vec<Todo>,
 }
 
 struct Todo {
@@ -20,6 +23,11 @@ enum Act {
     Add(String),
     Check(u32, bool),
     Remove(u32),
+    Ask,
+    Cancel,
+    Clear,
+    Restore,
+    Forget,
 }
 
 impl UiConsumer for Todos {
@@ -28,9 +36,12 @@ impl UiConsumer for Todos {
     #[view]
     fn view(&self) -> View<Act> {
         let left = self.items.iter().filter(|t| !t.done).count();
+        let done = self.items.len() - left;
+        let cleared = self.cleared.len();
         Column {
             gap: 12,
             padding: 24,
+            height: Fill,
             title: Text("{left} left", role = Title),
             draft: TextField(
                 "New todo",
@@ -48,10 +59,38 @@ impl UiConsumer for Todos {
                     remove: Button("Remove", variant = Quiet, on_press = Remove(todo.id)),
                 }
             },
+            clear: if done > 0 {
+                Button("Clear {done} done", on_press = Ask)
+            },
+            ask: if self.asking {
+                Dialog {
+                    title: "Clear {done} done?",
+                    on_close: Cancel,
+                    why: Text("You can undo it for a few seconds."),
+                    buttons: Row {
+                        gap: 8,
+                        justify: End,
+                        cancel: Button("Cancel", on_press = Cancel),
+                        clear: Button("Clear", variant = Primary, on_press = Clear),
+                    },
+                }
+            },
+            toast: if cleared > 0 {
+                Toast(
+                    "Cleared {cleared}",
+                    undo = "Undo",
+                    on_undo = Restore,
+                    on_close = Forget,
+                )
+            },
         }
     }
 
-    fn handle(&mut self, action: Act) {
+    fn start(&mut self, cx: &mut Cx<Self>) {
+        cx.focus("draft");
+    }
+
+    fn handle(&mut self, action: Act, _: &mut Cx<Self>) {
         match action {
             Act::Draft(text) => self.draft = text,
             Act::Add(title) if title.trim().is_empty() => {}
@@ -72,6 +111,21 @@ impl UiConsumer for Todos {
                     .for_each(|t| t.done = done);
             }
             Act::Remove(id) => self.items.retain(|t| t.id != id),
+            Act::Ask => self.asking = true,
+            Act::Cancel => self.asking = false,
+            Act::Clear => {
+                self.asking = false;
+                let (done, left) = std::mem::take(&mut self.items)
+                    .into_iter()
+                    .partition(|t| t.done);
+                self.items = left;
+                self.cleared = done;
+            }
+            Act::Restore => {
+                self.items.append(&mut self.cleared);
+                self.items.sort_by_key(|t| t.id);
+            }
+            Act::Forget => self.cleared.clear(),
         }
     }
 }

@@ -1,11 +1,16 @@
 #!/usr/bin/env bash
 # Build examples/web for the browser: compile for wasm32, then run
 # wasm-bindgen into examples/web/pkg. Serve examples/web over HTTP and open it
-# in a browser. The default build is WebGPU. `WEBGL=1` also links WebGL2.
+# in a browser. The default build is WebGPU, into examples/web/pkg. `WEBGL=1`
+# builds the one that also links WebGL2 (it tries WebGPU first), into
+# examples/web/pkg/webgl; index.html loads it when the browser has no WebGPU
+# adapter, or for `?backend=webgl`.
 #
 #   scripts/web-build.sh            # release, WebGPU
 #   WEBGL=1 scripts/web-build.sh    # WebGPU, then WebGL2
 #   PROFILE=debug scripts/web-build.sh
+#
+# scripts/web-snap.mjs loads the page in headless Chromium and saves PNGs.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -21,14 +26,16 @@ if [ "$have" != "$need" ]; then
 fi
 
 flags=()
+out=examples/web/pkg
 if [ "$profile" = release ]; then
   flags+=(--release)
 fi
 if [ "${WEBGL:-}" = 1 ]; then
   flags+=(--features webgl)
+  out=examples/web/pkg/webgl
 fi
 cargo build -p web-hello --lib --target wasm32-unknown-unknown "${flags[@]}"
 wasm-bindgen --target web --no-typescript \
-  --out-dir examples/web/pkg \
+  --out-dir "$out" \
   "target/wasm32-unknown-unknown/$profile/web_hello.wasm"
-echo "Built examples/web/pkg. Serve with: python3 -m http.server -d examples/web 8000"
+echo "Built $out. Serve with: python3 -m http.server -d examples/web 8000"

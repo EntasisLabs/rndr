@@ -52,6 +52,7 @@ impl Picture {
                 let light = 0.62 + 0.42 * out.dot(LIGHT.normalize()).max(0.0);
                 let [r, g, b] = [cube.color.r, cube.color.g, cube.color.b];
                 let color = Color::rgb(
+                    // design-lint: Shades a thing in the scene.
                     (r * light).min(1.0),
                     (g * light).min(1.0),
                     (b * light).min(1.0),

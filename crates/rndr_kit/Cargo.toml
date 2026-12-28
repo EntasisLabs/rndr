@@ -6,14 +6,22 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 description = "Declarative views and higher-level building blocks for rndr"
+readme = "README.md"
 # Not in the release set yet.
 publish = false
+autotests = false
 
 [features]
 default = ["desktop"]
 # `run` and `Shell`: a native window, Parley text, and `--snap` PNGs.
 # Without it the crate is GPU-free: views, `mount` and `Harness` still work.
 desktop = ["dep:rndr_render"]
+# Poll `Cx::spawn` and `Cx::stream` work inside a tokio runtime, so tokio's
+# IO, timers and `tokio::spawn` work there. The app's own multi-threaded
+# runtime is used when one is current; otherwise the kit starts one.
+tokio = ["dep:tokio"]
+# The platform's open and save dialogs for `Cx::pick_file`. Off by default.
+dialog = ["desktop", "rndr_render/dialog"]
 
 [dependencies]
 rndr_core = { workspace = true }
@@ -21,10 +29,100 @@ rndr_kit_macros = { path = "../rndr_kit_macros" }
 rndr_paint = { workspace = true }
 rndr_render = { path = "../rndr_render", version = "0.9.1", default-features = false, features = ["parley", "accesskit", "appearance"], optional = true }
 rndr_ui = { workspace = true }
+tokio = { version = "1", optional = true, default-features = false, features = ["rt", "rt-multi-thread"] }
 
 [dev-dependencies]
 serde_json = "1"
+tokio = { version = "1", default-features = false, features = ["rt", "rt-multi-thread", "time", "sync", "net", "io-util", "macros"] }
 
 [[example]]
 name = "todo"
 required-features = ["desktop"]
+
+[[example]]
+name = "dashboard"
+required-features = ["desktop"]
+
+[[example]]
+name = "settings"
+required-features = ["desktop"]
+
+[[example]]
+name = "preferences"
+required-features = ["desktop"]
+
+[[example]]
+name = "filters"
+required-features = ["desktop"]
+
+[[example]]
+name = "combo"
+required-features = ["desktop"]
+
+[[example]]
+name = "search"
+required-features = ["desktop"]
+
+[[example]]
+name = "inbox"
+required-features = ["desktop"]
+
+[[example]]
+name = "account"
+required-features = ["desktop"]
+
+[[example]]
+name = "faq"
+required-features = ["desktop"]
+
+[[example]]
+name = "departures"
+required-features = ["desktop"]
+
+[[example]]
+name = "signup"
+required-features = ["desktop"]
+
+[[example]]
+name = "people"
+required-features = ["desktop"]
+
+[[example]]
+name = "notes"
+required-features = ["desktop"]
+
+[[example]]
+name = "files"
+required-features = ["desktop"]
+
+[[example]]
+name = "planner"
+required-features = ["desktop"]
+
+[[example]]
+name = "calendar"
+required-features = ["desktop"]
+
+[[example]]
+name = "chat"
+required-features = ["desktop"]
+
+[[example]]
+name = "viewer"
+required-features = ["desktop"]
+
+[[example]]
+name = "badges"
+required-features = ["desktop"]
+
+[[example]]
+name = "ticker"
+required-features = ["desktop", "tokio"]
+
+[[test]]
+name = "all"
+path = "tests/all/main.rs"
+
+[[test]]
+name = "mistakes"
+path = "tests/mistakes.rs"

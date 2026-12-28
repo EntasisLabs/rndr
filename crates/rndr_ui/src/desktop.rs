@@ -821,10 +821,15 @@ pub(crate) fn styles(world: &mut World) {
             Token::Content
         };
         recipe(world, s.track, fill, None);
+        let edge = if world.has::<rndr_core::Invalid>(root) {
+            Token::DangerStroke
+        } else {
+            Token::StrongStroke
+        };
         world.insert(
             s.track,
             Border {
-                color: theme.color(Token::StrongStroke),
+                color: theme.color(edge),
                 width: 1.0,
             },
         );

@@ -85,7 +85,7 @@ fn tip(ui: &mut Ui, tool: Tool, axis: usize) -> [f32; 2] {
 fn drag(ui: &mut Ui, from: [f32; 2], by: [f32; 2]) {
     let half = [from[0] + by[0] / 2.0, from[1] + by[1] / 2.0];
     let to = [from[0] + by[0], from[1] + by[1]];
-    ui.drag("middle/center/viewport", &[from, half, to])
+    ui.drag_on("middle/center/viewport", &[from, half, to])
         .unwrap();
 }
 
@@ -141,7 +141,7 @@ fn clicking_selects_and_dragging_empty_space_turns_the_view() {
         .unwrap();
     let first = object(&mut ui, 0).position.at(0.0) + Vec3::Y * 0.5;
     let on_first = view(&mut ui).project(first).unwrap();
-    ui.drag("middle/center/viewport", &[on_first]).unwrap();
+    ui.drag_on("middle/center/viewport", &[on_first]).unwrap();
     animate(&mut ui);
     ui.press("middle/inspector/property/Position/set/head/keyed")
         .unwrap();
@@ -157,7 +157,7 @@ fn clicking_selects_and_dragging_empty_space_turns_the_view() {
         "turning the view isn't a step"
     );
 
-    ui.drag("middle/center/viewport", &[[5.0, 5.0]]).unwrap();
+    ui.drag_on("middle/center/viewport", &[[5.0, 5.0]]).unwrap();
     ui.run("expect middle/inspector/sky").unwrap();
 }
 
@@ -251,7 +251,7 @@ fn drawing_stays_on_the_face_it_started_on() {
     let top = object(&mut ui, 0).position.at(0.0) + Vec3::Y * 0.5;
     let from = view(&mut ui).project(top).unwrap();
     // The last point is off the cube.
-    ui.drag(
+    ui.drag_on(
         "middle/center/viewport",
         &[from, [from[0] + 20.0, from[1]], [5.0, 5.0]],
     )
@@ -271,22 +271,23 @@ fn the_pen_has_a_colour_and_a_width_and_the_eraser_takes_strokes() {
     ui.run("gone middle/inspector/property\ngone middle/inspector/object/name")
         .unwrap();
     // The last on the first row, then the fourth on the second.
-    ui.drag(&pen("swatches"), &[[221.0, 17.0]]).unwrap();
+    ui.drag_on(&pen("swatches"), &[[221.0, 17.0]]).unwrap();
     ui.run("expect middle/inspector/pen/color/value #f2d3b0")
         .unwrap();
-    ui.drag(&pen("swatches"), &[[119.0, 51.0]]).unwrap();
+    ui.drag_on(&pen("swatches"), &[[119.0, 51.0]]).unwrap();
     fill(&mut ui, &pen("size/value"), "20");
     let top = object(&mut ui, 0).position.at(0.0) + Vec3::Y * 0.5;
     let at = view(&mut ui).project(top).unwrap();
     let across = |y: f32| [[at[0] - 40.0, at[1] + y], [at[0] + 40.0, at[1] + y]];
-    ui.drag("middle/center/viewport", &across(-15.0)).unwrap();
+    ui.drag_on("middle/center/viewport", &across(-15.0))
+        .unwrap();
     ui.key("]").unwrap();
     fill(&mut ui, &pen("color/value"), "#112233");
     fill(&mut ui, &pen("size/value"), "500");
     ui.run("expect toolbar/message/status from 1 to 200")
         .unwrap();
     ui.key("escape").unwrap();
-    ui.drag("middle/center/viewport", &across(15.0)).unwrap();
+    ui.drag_on("middle/center/viewport", &across(15.0)).unwrap();
     let inks = object(&mut ui, 0).drawings[&Face::Top].inks().to_vec();
     assert_eq!(inks.len(), 2);
     assert_eq!((inks[0].width, inks[0].color.g > 0.6), (20.0, true));
@@ -296,7 +297,7 @@ fn the_pen_has_a_colour_and_a_width_and_the_eraser_takes_strokes() {
     let before = ui.screen().document().clone();
     ui.key("e").unwrap();
     let down = [[at[0], at[1] - 24.0], [at[0], at[1] + 24.0]];
-    ui.drag("middle/center/viewport", &down).unwrap();
+    ui.drag_on("middle/center/viewport", &down).unwrap();
     assert!(object(&mut ui, 0).drawings.is_empty());
     ui.key("ctrl+z").unwrap();
     assert_eq!(ui.screen().document(), &before, "one step");
@@ -371,7 +372,7 @@ fn pulling_a_hand_bends_the_arm() {
     };
     let from = at(&mut ui);
     // A click only selects.
-    ui.drag("middle/center/viewport", &[from]).unwrap();
+    ui.drag_on("middle/center/viewport", &[from]).unwrap();
     drag(&mut ui, from, [1.0, 1.0]);
     ui.run("expect middle/inspector/object/name Left hand")
         .unwrap();
@@ -531,13 +532,13 @@ fn an_object_is_attached_to_the_next_one_picked() {
     // Turning the view and missing don't give up.
     ui.press(&head("attach")).unwrap();
     drag(&mut ui, [20.0, 20.0], [40.0, 0.0]);
-    ui.drag("middle/center/viewport", &[[5.0, 5.0]]).unwrap();
+    ui.drag_on("middle/center/viewport", &[[5.0, 5.0]]).unwrap();
     ui.press("middle/scene/objects/list/2/name").unwrap();
     ui.run("expect toolbar/message/status to itself").unwrap();
     assert_eq!(ui.screen().document(), &start);
     ui.press(&head("attach")).unwrap();
     let on_first = view(&mut ui).project(first).unwrap();
-    ui.drag("middle/center/viewport", &[on_first]).unwrap();
+    ui.drag_on("middle/center/viewport", &[on_first]).unwrap();
     ui.run(&format!("expect {attached}/head/name Attached to Cube"))
         .unwrap();
     let after = placed(&mut ui, 1);
@@ -596,7 +597,7 @@ fn the_light_is_aimed_and_set_like_anything_else() {
     ui.run("gone middle/inspector/object/name\ngone middle/inspector/light/reset")
         .unwrap();
     let pad = "middle/inspector/light/aim/pad";
-    ui.drag(pad, &[[120.0, 75.0], [100.0, 60.0], [160.0, 75.0]])
+    ui.drag_on(pad, &[[120.0, 75.0], [100.0, 60.0], [160.0, 75.0]])
         .unwrap();
     // Right of the middle lights the scene from the viewer's right.
     let yaw = view(&mut ui).camera.yaw.to_degrees();
@@ -767,7 +768,7 @@ fn filmed() -> Ui {
         .unwrap();
     ui.press(&format!("{CAMERA}/place")).unwrap();
     ui.press("transport/key_all").unwrap();
-    ui.drag("timeline", &[at_point(60.0, 1.0)]).unwrap();
+    ui.drag_on("timeline", &[at_point(60.0, 1.0)]).unwrap();
     drag(&mut ui, [20.0, 20.0], [150.0, 30.0]);
     ui.press(&format!("{CAMERA}/place")).unwrap();
     ui
@@ -815,8 +816,8 @@ fn a_camera_is_made_from_the_view_and_follows_its_keys() {
     let keys = camera_keys(&mut ui, CameraPart::Position);
     assert_eq!(keys, [(0, Ease::Smooth), (90, Ease::Linear)]);
     // An object has a third row, the camera doesn't.
-    ui.drag("timeline", &[at_point(0.0, 2.0)]).unwrap();
-    ui.drag("timeline", &[at_point(90.0, 0.0)]).unwrap();
+    ui.drag_on("timeline", &[at_point(0.0, 2.0)]).unwrap();
+    ui.drag_on("timeline", &[at_point(90.0, 0.0)]).unwrap();
     ui.key("delete").unwrap();
     assert_eq!(camera_keys(&mut ui, CameraPart::Position).len(), 1);
     ui.key("delete").unwrap();
@@ -828,7 +829,7 @@ fn a_camera_is_made_from_the_view_and_follows_its_keys() {
 fn looking_through_the_camera_shows_the_whole_video() {
     let mut ui = filmed();
     let own = view(&mut ui).camera;
-    ui.drag("timeline", &[at_point(30.0, 1.0)]).unwrap();
+    ui.drag_on("timeline", &[at_point(30.0, 1.0)]).unwrap();
     assert_eq!(view(&mut ui).camera, own, "scrubbing leaves the view alone");
     ui.press(&format!("{CAMERA}/through")).unwrap();
     let shown = view(&mut ui);
@@ -846,7 +847,7 @@ fn looking_through_the_camera_shows_the_whole_video() {
     // What is clicked is what is seen.
     let cube = object(&mut ui, 0).position.at(30.0);
     let on_cube = shown.project(cube).unwrap();
-    ui.drag("middle/center/viewport", &[on_cube]).unwrap();
+    ui.drag_on("middle/center/viewport", &[on_cube]).unwrap();
     ui.run("expect middle/inspector/object/name Cube").unwrap();
     let tip = tip(&mut ui, Tool::Move, 1);
     drag(&mut ui, tip, [0.0, -30.0]);
@@ -1011,7 +1012,7 @@ fn animations_are_moved_trimmed_and_blended_in_the_timeline() {
 
     // They are in the row of the character.
     let drag = |ui: &mut Ui, from: f32, to: f32| {
-        ui.drag("timeline", &[at_point(from, 0.0), at_point(to, 0.0)])
+        ui.drag_on("timeline", &[at_point(from, 0.0), at_point(to, 0.0)])
             .unwrap();
     };
     drag(&mut ui, 15.0, 55.0);
@@ -1032,7 +1033,7 @@ fn animations_are_moved_trimmed_and_blended_in_the_timeline() {
     assert_eq!(blocks(&mut ui), [(0, 30, 0), (40, 100, 0)], "one step");
 
     // Delete takes the one that was clicked, and not the character.
-    ui.drag("timeline", &[at_point(80.0, 0.0)]).unwrap();
+    ui.drag_on("timeline", &[at_point(80.0, 0.0)]).unwrap();
     ui.key("delete").unwrap();
     assert_eq!(blocks(&mut ui), [(0, 30, 0)]);
     let bones = |document: &rndr_motion::Document| -> Vec<_> {
@@ -1042,7 +1043,7 @@ fn animations_are_moved_trimmed_and_blended_in_the_timeline() {
             .collect()
     };
     assert_eq!(bones(ui.screen().document()), bones(&plain));
-    ui.drag("timeline", &[at_point(10.0, 0.0)]).unwrap();
+    ui.drag_on("timeline", &[at_point(10.0, 0.0)]).unwrap();
     ui.press("transport/block").unwrap();
     assert!(blocks(&mut ui).is_empty());
     ui.run("gone transport/block").unwrap();
@@ -1090,7 +1091,7 @@ fn a_sound_is_moved_trimmed_and_made_quieter() {
 
     // Its row is under that of the cube.
     let drag = |ui: &mut Ui, from: f32, to: f32| {
-        ui.drag("timeline", &[at_point(from, 1.0), at_point(to, 1.0)])
+        ui.drag_on("timeline", &[at_point(from, 1.0), at_point(to, 1.0)])
             .unwrap();
     };
     drag(&mut ui, 38.0, 68.0);
@@ -1118,14 +1119,14 @@ fn a_sound_is_moved_trimmed_and_made_quieter() {
     std::fs::remove_dir_all(&folder).unwrap();
 
     // Only what was clicked last is deleted.
-    ui.drag("timeline", &[at_point(20.0, 1.0)]).unwrap();
+    ui.drag_on("timeline", &[at_point(20.0, 1.0)]).unwrap();
     ui.run("gone transport/volume").unwrap();
-    ui.drag("timeline", &[at_point(110.0, 1.0)]).unwrap();
+    ui.drag_on("timeline", &[at_point(110.0, 1.0)]).unwrap();
     ui.key("delete").unwrap();
     assert_eq!(place(&mut ui), None);
     assert_eq!(ui.screen().document().objects().len(), 1);
     ui.press("toolbar/undo").unwrap();
-    ui.drag("timeline", &[at_point(110.0, 1.0)]).unwrap();
+    ui.drag_on("timeline", &[at_point(110.0, 1.0)]).unwrap();
     ui.press("transport/volume/remove").unwrap();
     ui.run("expect transport/sound Add sound").unwrap();
 }
@@ -1178,7 +1179,7 @@ fn an_object_gets_a_look_and_loses_it_again() {
     assert_eq!(look(&mut ui), None);
 
     // A drag of the slider is one step.
-    ui.drag(
+    ui.drag_on(
         "middle/inspector/look/number/Glow/set/slider",
         &[[10.0, 16.0], [60.0, 16.0], [120.0, 16.0]],
     )

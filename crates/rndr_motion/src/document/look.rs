@@ -41,7 +41,7 @@ impl SkyKind {
         };
         let [r, g, b] = color;
         let light = Light {
-            color: Color::rgb(r, g, b),
+            color: Color::rgb(r, g, b), // design-lint: Reads a colour from a file or preset.
             intensity,
             ambient,
             softness,
@@ -106,7 +106,7 @@ impl Sky {
                 0.0,
             ),
         };
-        let color = |[r, g, b]: [f32; 3]| Color::rgb(r, g, b);
+        let color = |[r, g, b]: [f32; 3]| Color::rgb(r, g, b); // design-lint: Reads a colour from a file or preset.
         Self {
             kind,
             top: color(top),

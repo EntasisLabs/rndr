@@ -1,7 +1,7 @@
 //! Opt-in release probe for offscreen Liquid blocks. No timing thresholds.
 //!
 //! ```text
-//! cargo test -p rndr_liquid_ui --release --test virtual_cost -- --ignored --nocapture
+//! cargo test -p rndr_liquid_ui --release --test all virtual_cost -- --ignored --nocapture
 //! ```
 use rndr_core::*;
 use rndr_liquid_ui::*;

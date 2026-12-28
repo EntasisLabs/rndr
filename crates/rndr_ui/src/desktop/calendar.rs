@@ -87,7 +87,7 @@ fn unique(events: &[CalendarItem]) -> Result<(), UiError> {
 }
 
 /// What a person picked in a calendar.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CalendarPick {
     /// A day, by pointer, keyboard or assistive technology.
     Day(CalendarDate),
@@ -129,7 +129,63 @@ struct Bar {
     root: Entity,
     label: Entity,
     pick: CalendarPick,
+    /// Which of the pick's bars: its week, or its day in an hour grid.
+    place: usize,
     filled: bool,
+}
+
+/// Last build's bars, taken out of their rows so the next build can give
+/// each event the same entity, with its focus and hover.
+#[derive(Default)]
+struct Pool(std::collections::HashMap<(CalendarPick, usize), Entity>);
+impl Pool {
+    fn lift(world: &mut World, bars: &[Bar]) -> Self {
+        let mut pool = Self::default();
+        for b in bars {
+            if !world.is_alive(b.root) {
+                continue;
+            }
+            if let Some(parent) = world.get::<Parent>(b.root).map(|p| p.entity) {
+                if let Some(children) = world.get_mut::<Children>(parent) {
+                    children.list.retain(|e| *e != b.root);
+                }
+                world.remove::<Parent>(b.root);
+            }
+            clear(world, b.root);
+            world.remove::<Align>(b.root);
+            pool.0.insert((b.pick, b.place), b.root);
+        }
+        pool
+    }
+    /// The bar that showed `pick` at `place`, or a new one.
+    fn take(
+        &mut self,
+        world: &mut World,
+        root: Entity,
+        parent: Entity,
+        layout: Layout,
+        key: (CalendarPick, usize),
+    ) -> Entity {
+        match self.0.remove(&key) {
+            Some(e) => {
+                world.insert(e, layout);
+                own(world, root, e, parent);
+                e
+            }
+            None => part(world, root, parent, layout),
+        }
+    }
+    /// Remove the bars nothing took.
+    fn drain(self, world: &mut World) {
+        let left: Vec<Entity> = self.0.into_values().collect();
+        for e in &left {
+            clear(world, *e);
+        }
+        forget_interaction_targets(world, &left);
+        for e in left {
+            despawn(world, e);
+        }
+    }
 }
 #[derive(Clone)]
 struct MonthState {
@@ -245,6 +301,13 @@ impl MonthHandle {
     /// events or the room for them changes.
     pub fn pick_at(self, world: &World, entity: Entity) -> Option<CalendarPick> {
         pick_at(world, self.root, entity)
+    }
+    /// The bar showing event `id` in the first week it shows in, once the
+    /// month has been laid out. A bar keeps its entity while its event stays
+    /// in that week, whatever else changes.
+    pub fn event(self, world: &World, id: u64) -> Result<Option<Entity>, UiError> {
+        let s = self.state(world)?;
+        Ok(first_bar(&s.bars, id))
     }
     /// Remove the calendar.
     pub fn destroy(self, world: &mut World) -> Result<(), UiError> {
@@ -601,15 +664,16 @@ fn skip(world: &mut World, root: Entity, row: Entity, span: usize) {
 }
 
 fn build_bars(world: &mut World, root: Entity, s: &mut MonthState, lanes: usize, times: bool) {
+    let mut pool = Pool::lift(world, &s.bars);
     s.bars.clear();
     let start = first(&s.props);
-    for (week, over) in s.overlays.clone().into_iter().enumerate() {
+    for (index, over) in s.overlays.clone().into_iter().enumerate() {
         clear(world, over);
-        let week = start.add_days(week as i32 * 7);
+        let week = start.add_days(index as i32 * 7);
         let rows = plan(week, 7, &s.events, lanes);
         s.bars.extend(build_rows(
             world,
-            root,
+            (root, &mut pool, index),
             over,
             (week, 7),
             &s.events,
@@ -617,11 +681,12 @@ fn build_bars(world: &mut World, root: Entity, s: &mut MonthState, lanes: usize,
             times,
         ));
     }
+    pool.drain(world);
 }
 
 fn build_rows(
     world: &mut World,
-    root: Entity,
+    (root, pool, place): (Entity, &mut Pool, usize),
     over: Entity,
     (start, days): (CalendarDate, usize),
     events: &[CalendarItem],
@@ -639,10 +704,16 @@ fn build_rows(
         for item in items {
             skip(world, root, row, item.column - column);
             column = item.column + item.span;
-            bars.extend(build_bar(world, root, row, events, start, item, times));
+            let at = (root, &mut *pool, place);
+            bars.extend(build_bar(world, at, row, events, start, item, times));
         }
     }
     bars
+}
+
+fn first_bar(bars: &[Bar], id: u64) -> Option<Entity> {
+    let pick = CalendarPick::Event(id);
+    bars.iter().find(|b| b.pick == pick).map(|b| b.root)
 }
 
 fn titled(title: &str) -> &str {
@@ -659,7 +730,7 @@ fn spoken(e: &CalendarItem) -> String {
 
 fn build_bar(
     world: &mut World,
-    control: Entity,
+    (control, pool, place): (Entity, &mut Pool, usize),
     row: Entity,
     events: &[CalendarItem],
     start: CalendarDate,
@@ -679,15 +750,15 @@ fn build_bar(
     );
     world.insert(slot, GridSpan(item.span));
     world.insert(slot, PointerPassThrough);
-    let root = part(
-        world,
-        control,
-        slot,
-        Layout {
-            gap: Space::X4.points(),
-            ..fill(Layout::row())
-        },
-    );
+    let key = match item.slot {
+        Slot::Event { index, .. } => CalendarPick::Event(events[index].id),
+        Slot::More(_) => CalendarPick::More(start.add_days(item.column as i32)),
+    };
+    let layout = Layout {
+        gap: Space::X4.points(),
+        ..fill(Layout::row())
+    };
+    let root = pool.take(world, control, slot, layout, (key, place));
     world.insert(
         root,
         Align {
@@ -758,6 +829,7 @@ fn build_bar(
         root,
         label,
         pick,
+        place,
         filled,
     })
 }

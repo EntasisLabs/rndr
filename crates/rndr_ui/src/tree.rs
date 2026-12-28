@@ -179,6 +179,9 @@ pub struct TreeProps {
     /// When true, an enabled row can be dragged onto another row in this tree.
     /// The tree emits [`TreeEventKind::Reordered`] and does not move the node.
     pub reorder: bool,
+    /// When true, a row drops inside only an expandable node, a branch. When
+    /// false, inside any node, which then gains its first child.
+    pub nest_in_branches: bool,
     /// Uniform row height in logical points. Finite and at least 1.
     /// Virtualization uses this stride for every row, including a loading row.
     pub row_height: f32,
@@ -207,6 +210,7 @@ impl TreeProps {
             enabled: true,
             selection: TreeSelection::Single,
             reorder: false,
+            nest_in_branches: false,
             row_height: ROW_HEIGHT,
             row_fill: TreeRowFill::Solid,
         }
@@ -234,6 +238,13 @@ impl TreeProps {
     /// Enable [`Self::reorder`].
     pub fn with_reorder(mut self) -> Self {
         self.reorder = true;
+        self
+    }
+
+    /// Enable [`Self::nest_in_branches`]: inside drops land only on
+    /// expandable nodes.
+    pub fn nest_in_branches(mut self) -> Self {
+        self.nest_in_branches = true;
         self
     }
 
@@ -2422,11 +2433,18 @@ fn gate(world: &World, payload: DragPayload, target: Entity, place: DropPlace) -
     let Some(target) = state.forest.by_id.get(&row.node).copied() else {
         return false;
     };
-    forest_accept(&state.forest, id, target, place)
+    forest_accept(state, id, target, place)
 }
 
-fn forest_accept(forest: &Forest, id: u32, target: u32, place: DropPlace) -> bool {
+fn forest_accept(state: &TreeState, id: u32, target: u32, place: DropPlace) -> bool {
+    let forest = &state.forest;
     if id == target || matches!(place, DropPlace::Edge(_)) {
+        return false;
+    }
+    if place == DropPlace::Inside
+        && state.props.nest_in_branches
+        && !forest.nodes[target as usize].expandable
+    {
         return false;
     }
     if under(forest, target, id) {
@@ -2507,7 +2525,7 @@ fn note_drop(world: &mut World) {
     let Some(target_index) = state.forest.by_id.get(&row.node).copied() else {
         return;
     };
-    if !forest_accept(&state.forest, id_index, target_index, drop.place) {
+    if !forest_accept(&state, id_index, target_index, drop.place) {
         return;
     }
     let id = NodeId(drop.payload.value);
@@ -2999,7 +3017,7 @@ fn keyboard_move(world: &mut World, root: Entity, key: NamedKey) -> bool {
     match movement {
         Some((target, place)) => {
             let target_index = state.forest.by_id[&target];
-            if forest_accept(&state.forest, index, target_index, place) {
+            if forest_accept(&state, index, target_index, place) {
                 let target_name = state.forest.nodes[target_index as usize].label.clone();
                 emit(
                     world,

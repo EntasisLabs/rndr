@@ -222,7 +222,7 @@ impl Hud {
                     justify: Start,
                     card: Column {
                         width: Hug,
-                        padding: 28,
+                        padding: style::CARD,
                         style: BACK,
                         words: Text(words.clone(), role = Title, style = HUGE),
                     },
@@ -237,7 +237,7 @@ impl Hud {
                         width: 420,
                         align: Center,
                         gap: style::PANEL,
-                        padding: 28,
+                        padding: style::CARD,
                         style: BACK,
                         title: Text(question.title.clone(), role = Title, style = HUGE),
                         option: for (at, words) in question.options.iter().enumerate() {
@@ -272,7 +272,7 @@ impl Hud {
                         width: Hug,
                         align: Center,
                         gap: style::PANEL,
-                        padding: 28,
+                        padding: style::CARD,
                         style: BACK,
                         title: Text(
                             if self.score.phase == Phase::Won {

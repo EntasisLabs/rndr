@@ -1,6 +1,6 @@
 //! What the editor looks like.
 
-use rndr_kit::{view, Icon, Size, Style, UiConsumer, View};
+use rndr_kit::{view, Cx, Icon, Size, Style, UiConsumer, View};
 use rndr_motion::glam::Vec3;
 use rndr_motion::{Ease, Property, Role, Shape, Tool};
 
@@ -110,7 +110,7 @@ impl UiConsumer for Editor {
         }
     }
 
-    fn handle(&mut self, action: Act) {
+    fn handle(&mut self, action: Act, _: &mut Cx<Self>) {
         self.act(action);
     }
 }
@@ -200,42 +200,19 @@ impl Editor {
             file: Row {
                 width: Hug,
                 gap: style::TIGHT,
-                new: Button(
-                    "New",
-                    icon = File,
-                    only_icon = true,
-                    variant = Quiet,
-                    on_press = New,
-                ),
-                open: Button(
-                    "Open",
-                    icon = FolderOpen,
-                    only_icon = true,
-                    variant = Quiet,
-                    on_press = Open,
-                ),
+                new: IconButton(File, label = "New", on_press = New),
+                open: IconButton(FolderOpen, label = "Open", on_press = Open),
             },
-            save: Button(
-                "Save",
-                icon = Save,
-                only_icon = true,
-                variant = Quiet,
-                enabled = can_save,
-                on_press = Save,
-            ),
-            undo: Button(
-                "Undo",
-                icon = Undo2,
-                only_icon = true,
-                variant = Quiet,
+            save: IconButton(Save, label = "Save", enabled = can_save, on_press = Save),
+            undo: IconButton(
+                Undo2,
+                label = "Undo",
                 enabled = self.project.can_undo(),
                 on_press = Undo,
             ),
-            redo: Button(
-                "Redo",
-                icon = Redo2,
-                only_icon = true,
-                variant = Quiet,
+            redo: IconButton(
+                Redo2,
+                label = "Redo",
                 enabled = self.project.can_redo(),
                 on_press = Redo,
             ),
@@ -258,7 +235,7 @@ impl Editor {
                 build: Button(
                     "Build",
                     icon = Shapes,
-                    hint = "Place things",
+                    tooltip = "Place things",
                     variant = if self.work == Work::Build {
                         Secondary
                     } else {
@@ -269,7 +246,7 @@ impl Editor {
                 animate: Button(
                     "Animate",
                     icon = Clock,
-                    hint = "Move them over time",
+                    tooltip = "Move them over time",
                     variant = if self.work == Work::Animate {
                         Secondary
                     } else {
@@ -282,10 +259,9 @@ impl Editor {
                 gap: style::BAR,
                 justify: End,
                 align: Center,
-                keys: Button(
-                    "Shortcuts",
-                    icon = Info,
-                    only_icon = true,
+                keys: IconButton(
+                    Info,
+                    label = "Shortcuts",
                     variant = if self.shows_keys { Secondary } else { Quiet },
                     on_press = Act::Show(Extra::Keys),
                 ),
@@ -303,7 +279,7 @@ impl Editor {
                     "Play",
                     icon = Play,
                     variant = Primary,
-                    hint = "Try it as a game",
+                    tooltip = "Try it as a game",
                     on_press = PlayMode,
                 ),
             },
@@ -320,9 +296,8 @@ impl Editor {
             style: PANEL,
             // Things are there all the time, so there is nothing to add for a moment.
             library: if self.work == Work::Build {
-                Column {
+                Scroll {
                     height: 400,
-                    scroll: true,
                     padding: style::PANEL,
                     all: self.library(),
                 }
@@ -333,9 +308,8 @@ impl Editor {
 
     #[view]
     fn objects(&self) -> View<Act> {
-        Column {
+        Scroll {
             height: Fill,
-            scroll: true,
             padding: style::PANEL,
             gap: style::TIGHT,
             title: Text("In the scene", role = Overline),
@@ -373,15 +347,13 @@ impl Editor {
                         on_press = Select(Pick::Object(object.id())),
                     ),
                     unfold: if let Some(open) = parts {
-                        Button(
-                            if open {
+                        IconButton(
+                            if open { ChevronDown } else { ChevronRight },
+                            label = if open {
                                 "Hide its parts"
                             } else {
                                 "Show its parts"
                             },
-                            icon = if open { ChevronDown } else { ChevronRight },
-                            only_icon = true,
-                            variant = Quiet,
                             on_press = Act::Unfold(object.id()),
                         )
                     },
@@ -408,7 +380,7 @@ impl Editor {
                     name,
                     key = name,
                     icon = icon,
-                    hint = "Key {keys}",
+                    tooltip = "Key {keys}",
                     variant = if self.mode.is_under(mode) {
                         Secondary
                     } else {
@@ -425,7 +397,7 @@ impl Editor {
                     Button(
                         "Step {self.level.step}",
                         variant = Quiet,
-                        hint = "Length of a step",
+                        tooltip = "Length of a step",
                         on_press = NextStep,
                     )
                 },
@@ -436,41 +408,33 @@ impl Editor {
                         "Snap off"
                     },
                     icon = Table,
-                    hint = "Move in steps. Key N",
+                    tooltip = "Move in steps. Key N",
                     variant = if self.level.snaps { Secondary } else { Quiet },
                     on_press = Snap,
                 ),
-                look: Button(
-                    "Look at it",
-                    hint = "Look at it. Key F",
-                    icon = Eye,
-                    only_icon = true,
-                    variant = Quiet,
+                look: IconButton(
+                    Eye,
+                    label = "Look at it",
+                    tooltip = "Look at it. Key F",
                     enabled = some,
                     on_press = Look,
                 ),
-                drop: Button(
-                    "Put down on what is under it",
-                    hint = "Put it down. Key T",
-                    icon = ArrowDown,
-                    only_icon = true,
-                    variant = Quiet,
+                drop: IconButton(
+                    ArrowDown,
+                    label = "Put down on what is under it",
+                    tooltip = "Put it down. Key T",
                     enabled = some,
                     on_press = Drop,
                 ),
-                duplicate: Button(
-                    "Duplicate",
-                    icon = Copy,
-                    only_icon = true,
-                    variant = Quiet,
+                duplicate: IconButton(
+                    Copy,
+                    label = "Duplicate",
                     enabled = some,
                     on_press = Duplicate,
                 ),
-                delete: Button(
-                    "Delete",
-                    icon = Trash2,
-                    only_icon = true,
-                    variant = Quiet,
+                delete: IconButton(
+                    Trash2,
+                    label = "Delete",
                     enabled = some || self.selected == Some(Pick::Camera),
                     on_press = Delete,
                 ),
@@ -533,13 +497,12 @@ impl Editor {
         // Without anything selected, this is about the scene.
         let light = !drawing && matches!(self.selected, None | Some(Pick::Light));
         let shows = |pick| self.selected == Some(pick) && !self.shows_keys;
-        Column {
+        Scroll {
             width: 268,
             height: Fill,
             instant: true,
-            scroll: true,
             padding: style::PANEL,
-            gap: 14,
+            gap: style::GROUP,
             style: PANEL,
             hints: if self.shows_keys {
                 self.hints()
@@ -599,7 +562,7 @@ impl Editor {
         let bone = !several && self.object().is_some_and(|o| o.shape == Shape::Bone);
         let count = self.selection().len();
         Column {
-            gap: 14,
+            gap: style::GROUP,
             name: if !several {
                 TextField(
                     "Name",
@@ -710,14 +673,13 @@ impl Editor {
     #[view]
     pub(crate) fn key_button(&self, channel: Channel) -> View<Act> {
         let has = self.has_key(channel);
-        Button(
-            if has {
+        IconButton(
+            if has { Check } else { Pin },
+            label = if has {
                 "Let go of it here"
             } else {
                 "Hold it here"
             },
-            icon = if has { Check } else { Pin },
-            only_icon = true,
             variant = if has { Secondary } else { Quiet },
             on_press = ToggleKey(channel),
         )
@@ -750,7 +712,7 @@ impl Editor {
         let drawn = self.object().is_some_and(|o| !o.drawings.is_empty());
         let open = self.shows_more || self.attaching;
         Column {
-            gap: 14,
+            gap: style::GROUP,
             open: self.more_button(open),
             attached: if open {
                 self.attached()
@@ -772,7 +734,7 @@ impl Editor {
     fn share(&self) -> View<Act> {
         let is_busy = self.export.is_some();
         Column {
-            gap: 14,
+            gap: style::GROUP,
             game: Column {
                 gap: style::SMALL,
                 title: Text("As a game", role = Label),
@@ -1223,17 +1185,11 @@ impl Editor {
             padding: style::BAR,
             align: Center,
             style: PANEL,
-            start: Button(
-                "To the start",
-                icon = ChevronsLeft,
-                only_icon = true,
-                variant = Quiet,
-                on_press = Start,
-            ),
+            start: IconButton(ChevronsLeft, label = "To the start", on_press = Start),
             play: Button(
                 if self.playing { "Stop" } else { "Watch" },
                 icon = if self.playing { Pause } else { Play },
-                hint = "Key Space",
+                tooltip = "Key Space",
                 on_press = Play,
             ),
             time: Row {
@@ -1259,7 +1215,7 @@ impl Editor {
             key_all: Button(
                 "Add moment",
                 icon = Plus,
-                hint = "Hold it here. Key K",
+                tooltip = "Hold it here. Key K",
                 variant = Quiet,
                 enabled = self.can_key(),
                 on_press = KeyAll,
@@ -1277,27 +1233,19 @@ impl Editor {
                     Button(
                         name,
                         key = name,
-                        hint = does,
+                        tooltip = does,
                         variant = if ease == Some(one) { Secondary } else { Quiet },
                         on_press = Act::Ease(one),
                     )
                 }
             },
             gone: if ease.is_some() {
-                Button(
-                    "Delete this moment",
-                    icon = Trash2,
-                    only_icon = true,
-                    variant = Quiet,
-                    on_press = Delete,
-                )
+                IconButton(Trash2, label = "Delete this moment", on_press = Delete)
             },
             block: if self.block.is_some() {
-                Button(
-                    "Delete this animation",
-                    icon = Trash2,
-                    only_icon = true,
-                    variant = Quiet,
+                IconButton(
+                    Trash2,
+                    label = "Delete this animation",
                     on_press = RemoveBlock,
                 )
             },
@@ -1317,13 +1265,7 @@ impl Editor {
                         on_change = Type(Field::Volume),
                         on_submit = Submit(Field::Volume),
                     ),
-                    remove: Button(
-                        "Delete the sound",
-                        icon = Trash2,
-                        only_icon = true,
-                        variant = Quiet,
-                        on_press = RemoveSound,
-                    ),
+                    remove: IconButton(Trash2, label = "Delete the sound", on_press = RemoveSound),
                 }
             },
             zoom: Row {
@@ -1332,26 +1274,22 @@ impl Editor {
                 gap: style::TIGHT,
                 details: Button(
                     "Details",
-                    hint = "A row for each part",
+                    tooltip = "A row for each part",
                     variant = if self.shows_details { Secondary } else { Quiet },
                     on_press = Act::Show(Extra::Details),
                 ),
                 all: if zoomed {
                     Button("Show all", variant = Quiet, on_press = ShowAll)
                 },
-                out: Button(
-                    "Zoom out",
-                    icon = Minus,
-                    only_icon = true,
-                    variant = Quiet,
+                out: IconButton(
+                    Minus,
+                    label = "Zoom out",
                     enabled = zoomed,
                     on_press = Zoom(2.0),
                 ),
-                closer: Button(
-                    "Zoom in",
-                    icon = Plus,
-                    only_icon = true,
-                    variant = Quiet,
+                closer: IconButton(
+                    Plus,
+                    label = "Zoom in",
                     enabled = !span.is_closest(),
                     on_press = Zoom(0.5),
                 ),

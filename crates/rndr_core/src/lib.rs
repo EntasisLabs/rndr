@@ -209,7 +209,11 @@ pub use chrome::Chrome;
 pub use clipboard::{Clipboard, ClipboardImage};
 pub use clock::{ManualClock, SystemClock, Time};
 pub use close::{CloseGuard, CloseRequest, CloseState};
-pub use compose::{BackdropBlur, Blur, Opacity, Transform};
+pub use compose::{BackdropBlur, Backface, Blur, Opacity, Perspective, Transform};
+/// Row-major 3x3 homographies, as [`Perspective::homography`] returns them.
+pub mod homography {
+    pub use crate::compose::{invert3 as invert, mul3 as mul, project};
+}
 pub use cursor::{cursor_image, rotate_cursor, CursorImage};
 pub use decor::{
     ArcStroke, BorderGradient, BorderSides, ClipRounded, CornerSmoothing, Corners, Gradient,
@@ -391,10 +395,11 @@ mod manual_tabs;
 pub use manual_tabs::{ControlDisabled, ManualTabs, ResolvedColor, SelectedState, TabOrientation};
 
 pub use interaction::{
-    access_details, cancel_activation, interaction_pressed, interaction_visible, request_focus,
-    take_action_intents, take_action_intents_matching, try_activate, AccessDetails, ActionIntent,
-    ActionIntents, ActivationHandler, ActivationResult, BeforePopupNavigation, FocusTarget,
-    GenericInteraction, KeyNavigation, ReleaseActivation, Semantics, TabRelation, TabStop,
+    access_details, cancel_activation, interaction_pressed, interaction_visible, release_focus,
+    request_focus, take_action_intents, take_action_intents_matching, try_activate, AccessDetails,
+    ActionIntent, ActionIntents, ActivationHandler, ActivationResult, BeforePopupNavigation,
+    FocusTarget, GenericInteraction, Invalid, KeyNavigation, ReleaseActivation, Semantics,
+    TabRelation, TabStop,
 };
 
 pub use interaction::{

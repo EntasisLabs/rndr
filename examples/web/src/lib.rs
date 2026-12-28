@@ -9,6 +9,11 @@
 //! ```
 //!
 //! `cargo run -p web-hello` opens the same app in a native window.
+//!
+//! `?demo=fx` in the page (`cargo run -p web-hello -- --fx` natively) runs
+//! the effects showcase in [`fx`] instead.
+
+pub mod fx;
 
 use rndr_core::motion::{self, Prop, Spring, Transition};
 use rndr_core::{
@@ -190,12 +195,35 @@ fn on_link(world: &mut World) {
     }
 }
 
-/// Browser entry point that wasm-bindgen calls when the module loads.
+/// Browser entry point for the hello app. `index.html` calls it, or
+/// [`start_fx`] for `?demo=fx`, once the module has loaded.
 #[cfg(target_arch = "wasm32")]
-#[wasm_bindgen::prelude::wasm_bindgen(start)]
+#[wasm_bindgen::prelude::wasm_bindgen]
 pub fn start() {
     console_error_panic_hook::set_once();
     rndr_render::run(app());
+}
+
+/// Browser entry point for the effects showcase in [`fx`]. With `step` or
+/// `until` (the page's `?step=` and `?t=`), the demo runs on a stepped
+/// clock: `step` seconds a frame (1/30 when only `until` is given), stopping
+/// at `until`.
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen]
+pub fn start_fx(step: Option<f64>, until: Option<f64>) {
+    console_error_panic_hook::set_once();
+    let app = match (step, until) {
+        (None, None) => fx::app(),
+        (step, until) => fx::app_stepped(step.unwrap_or(1.0 / 30.0), until),
+    };
+    rndr_render::run(app);
+}
+
+/// Seconds the stepped demo clock has reached.
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen]
+pub fn fx_time() -> f64 {
+    fx::stepped_seconds()
 }
 
 #[cfg(test)]

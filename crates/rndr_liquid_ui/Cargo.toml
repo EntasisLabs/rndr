@@ -2,6 +2,7 @@
 name = "rndr_liquid_ui"
 version.workspace = true
 edition.workspace = true
+autotests = false
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
@@ -22,3 +23,7 @@ rndr_chart = { workspace = true, features = ["liquid"] }
 # Consumer-side F4 contract proof only; no production UI/flow dependency.
 [dev-dependencies]
 rndr-flow = { workspace = true, default-features = false }
+
+[[test]]
+name = "all"
+path = "tests/all/main.rs"

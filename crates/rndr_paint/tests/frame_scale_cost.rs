@@ -1,6 +1,6 @@
 //! Opt-in release CPU characterization of retained, non-virtualized rows.
 //! Not native shaping, input-to-present latency, or GPU timing.
-//! cargo test -p rndr_paint --release --test frame_scale_cost -- --ignored --nocapture
+//! cargo test -p rndr_paint --release --test all -- frame_scale_cost:: --ignored --nocapture
 use rndr_core::*;
 use std::{hint::black_box, time::Instant};
 

@@ -1481,6 +1481,11 @@ fn paint_status(world: &mut World, root: Entity) {
     }
 }
 
+/// What assistive tech reads with a palette's field in place of its usage
+/// hint, such as an inline choice's help or error.
+pub(crate) struct FieldNote(pub String);
+impl rndr_core::Component for FieldNote {}
+
 pub(crate) fn project_access(world: &mut World, root: Entity) {
     let Some(state) = world.get::<PaletteState>(root) else {
         return;
@@ -1511,15 +1516,16 @@ pub(crate) fn project_access(world: &mut World, root: Entity) {
             active_descendant: active_row,
         },
     );
+    let note = world.get::<FieldNote>(field).map(|n| n.0.clone());
     world.insert(
         field,
         Semantics {
             name: Some(name),
-            description: if inline {
+            description: note.unwrap_or_else(|| if inline {
                 "Type to filter. Arrows highlight. Enter or click selects. Escape restores selection. Tab keeps draft."
             } else {
                 "Type to filter. Arrows move. Enter activates. Escape dismisses."
-            }.into(),
+            }.into()),
             readonly: false,
         },
     );

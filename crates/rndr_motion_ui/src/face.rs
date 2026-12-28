@@ -109,7 +109,10 @@ impl Editor {
                         slider: Slider(
                             name,
                             value = self.weight(shape),
-                            on_change = SlideMorph(shape),
+                            max = 1,
+                            step = 0.01,
+                            show_label = false,
+                            on_change = move |to| Act::SlideMorph(shape, to as f32),
                             on_release = LetGo,
                         ),
                         keyed: if self.face.shape == Some(shape) {

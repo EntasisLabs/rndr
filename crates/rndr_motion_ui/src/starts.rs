@@ -127,7 +127,7 @@ impl Editor {
             height: Fill,
             align: Center,
             justify: Center,
-            gap: 26,
+            gap: style::CARD,
             style: Style { fill: Canvas },
             title: Row {
                 width: Size::Px((CARD[0] + style::PANEL) * 4.0 - style::PANEL),

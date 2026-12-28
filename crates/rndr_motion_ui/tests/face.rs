@@ -50,7 +50,7 @@ fn smile(ui: &mut Ui) {
     let slider = format!("{SMILE}/set/slider");
     let wide = rect(ui, &slider).w;
     let points = [0.1, 0.4, 0.7, 1.5].map(|along| [wide * along, 16.0]);
-    ui.drag(&slider, &points).unwrap();
+    ui.drag_on(&slider, &points).unwrap();
 }
 
 #[test]
@@ -146,17 +146,17 @@ fn a_shape_has_keys_in_the_timeline() {
     // names.
     let wide = rect(&mut ui, "timeline").w - 124.0 - 34.0;
     let at = |frame: f32| [124.0 + wide * frame / 120.0, 65.0];
-    ui.drag("timeline", &[at(20.0), at(50.0)]).unwrap();
+    ui.drag_on("timeline", &[at(20.0), at(50.0)]).unwrap();
     assert_eq!(keys(&mut ui), [0, 50]);
     ui.run("expect transport/ease/Smooth").unwrap();
     ui.press("toolbar/undo").unwrap();
     assert_eq!(keys(&mut ui), [0, 20]);
-    ui.drag("timeline", &[at(20.0)]).unwrap();
+    ui.drag_on("timeline", &[at(20.0)]).unwrap();
     // Without it there is no such row.
     ui.press(&format!("{SMILE}/head/name")).unwrap();
-    ui.drag("timeline", &[at(20.0), at(50.0)]).unwrap();
+    ui.drag_on("timeline", &[at(20.0), at(50.0)]).unwrap();
     assert_eq!(keys(&mut ui), [0, 20]);
-    ui.drag("timeline", &[at(20.0)]).unwrap();
+    ui.drag_on("timeline", &[at(20.0)]).unwrap();
     ui.press(&format!("{SMILE}/head/name")).unwrap();
     ui.key("k").unwrap();
     let blink = ui.screen().document().morph(id, 1).unwrap();
@@ -204,7 +204,7 @@ fn a_shape_is_found_among_many() {
     let slider = format!("{}/set/slider", shape(18));
     assert!((0.0..700.0).contains(&rect(&mut ui, &slider).y));
     let wide = rect(&mut ui, &slider).w;
-    ui.drag(&slider, &[[wide * 0.5, 16.0], [wide * 2.0, 16.0]])
+    ui.drag_on(&slider, &[[wide * 0.5, 16.0], [wide * 2.0, 16.0]])
         .unwrap();
     assert_eq!(weights(ui.screen().document(), id, 0.0)[18], 1.0);
     ui.type_text("middle/inspector/object/face/find", " none")

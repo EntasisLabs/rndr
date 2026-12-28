@@ -8,7 +8,7 @@ use rndr_core::{
     request_focus, AccessMark, AccessRole, App, CloseGuard, CloseState, Entity, Focus,
     LivePoliteness, LiveRegion, Schedule, World,
 };
-use rndr_kit::{view, UiConsumer, View};
+use rndr_kit::{view, Cx, UiConsumer, View};
 use rndr_ui::{Dialog, OverlayHandle};
 
 use crate::editor::{Act, Editor};
@@ -54,7 +54,7 @@ impl UiConsumer for Question {
         }
     }
 
-    fn handle(&mut self, answer: Answer) {
+    fn handle(&mut self, answer: Answer, _: &mut Cx<Self>) {
         self.answer = Some(answer);
     }
 }
@@ -495,7 +495,7 @@ mod tests {
             ui.key(key).unwrap();
         }
         assert!(ui.press("toolbar/undo").is_err());
-        ui.drag("timeline", &[[400.0, 40.0]]).unwrap();
+        ui.drag_on("timeline", &[[400.0, 40.0]]).unwrap();
         assert!(asks(&mut ui) && !path.exists());
         assert_eq!((objects(&ui), ui.screen().on_frame()), (2, 0));
         assert!(ui.screen().document().objects()[1]

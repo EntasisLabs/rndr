@@ -133,6 +133,13 @@ fn vs(in: Vin) -> Vout {
     let local = in.pos - viewport.origin;
     let ndc = vec2<f32>(local.x / viewport.size.x * 2.0 - 1.0, 1.0 - local.y / viewport.size.y * 2.0);
     out.clip = vec4<f32>(ndc, 0.0, 1.0);
+    // A projected sheet (mode 6 or 7) carries its homogeneous w in local.x:
+    // clip coordinates scaled by w make the rasterizer divide per pixel, so
+    // uv follows the turned plane instead of the screen triangle.
+    if (in.extra.w > 5.5) {
+        let w = max(in.local.x, 1e-3);
+        out.clip = vec4<f32>(ndc * w, 0.0, w);
+    }
     out.uv = in.uv;
     out.color = in.color;
     out.local = in.local;
@@ -166,7 +173,13 @@ fn fs(in: Vout) -> @location(0) vec4<f32> {
     if (box.z >= 0.0 && (px.x < box.x || px.y < box.y || px.x >= box.x + box.z || px.y >= box.y + box.w)) {
         discard;
     }
-    let mode = in.extra.w;
+    // A projected sheet fades out over its last pixel, measured in uv along
+    // the screen, so a turned edge is antialiased without multisampling.
+    let uv_px = max(fwidth(in.uv), vec2<f32>(1e-6));
+    let inside = min(in.uv, vec2<f32>(1.0) - in.uv) / uv_px;
+    let projected = in.extra.w > 5.5;
+    let edge = select(1.0, clamp(min(inside.x, inside.y) + 0.5, 0.0, 1.0), projected);
+    let mode = select(in.extra.w, in.extra.w - 3.0, projected);
     var uv = in.uv;
     // Image texels are straight alpha. A sample on the texture boundary
     // mixes the edge texel with the clamp color, which is transparent black,
@@ -208,7 +221,7 @@ fn fs(in: Vout) -> @location(0) vec4<f32> {
             a = sample.a * in.color.a;
         }
     }
-    a = a * cover(in.local, in.extra);
+    a = a * cover(in.local, in.extra) * edge;
     return vec4<f32>(rgb, a);
 }
 "#;
@@ -358,6 +371,9 @@ struct BlitDraw {
     extent: Option<[f32; 4]>,
     /// [`SceneLayer::transform`] in device pixels, applied at composite.
     transform: Affine,
+    /// [`SceneLayer::projection`] in device pixels, applied at composite
+    /// instead of [`Self::transform`], which is then identity.
+    projection: Option<[f32; 9]>,
     /// Device-pixel scissor on the composited quads. See [`NO_SCISSOR`].
     scissor: [f32; 4],
     /// Device-pixel rect `bind` covers: x, y, width, height.
@@ -1382,7 +1398,11 @@ impl SceneGpu {
         height: u32,
     ) -> Option<BlitDraw> {
         let samples = self.samples;
-        let transformed = layer.transform != Affine::IDENTITY;
+        let projection = layer
+            .projection
+            .filter(|h| h.iter().all(|v| v.is_finite()))
+            .map(|h| device_homography(h, scale));
+        let transformed = layer.transform != Affine::IDENTITY || projection.is_some();
         let sigma = layer.blur * base.uniform_scale() * scale;
         // The smear in target pixels: the local vector through the linear
         // part of the current transform.
@@ -1439,7 +1459,10 @@ impl SceneGpu {
                 Drawn::Effect(_) | Drawn::Backdrop(_) => true,
                 _ => false,
             }))
-        .then(|| moved_rect(extent?, transform, composite_scissor, self.max_dim))
+        .then(|| match projection {
+            Some(h) => projected_rect(extent?, h, composite_scissor, self.max_dim),
+            None => moved_rect(extent?, transform, composite_scissor, self.max_dim),
+        })
         .flatten();
         let (tw, th) = if let Some(rect) = moved_crop {
             // Nothing in the group can reach the scissor.
@@ -1565,7 +1588,13 @@ impl SceneGpu {
                 ],
             );
         }
-        if transformed {
+        if let Some(h) = projection {
+            // Nothing in front of the viewer: the group is not drawn.
+            published = match published {
+                Some(extent) => Some(project_extent(extent, h)?),
+                None => None,
+            };
+        } else if transformed {
             published = published.map(|extent| map_extent(extent, transform));
         }
         Some(BlitDraw {
@@ -1578,6 +1607,7 @@ impl SceneGpu {
             shadow_place: shadow.place,
             extent: published,
             transform,
+            projection,
             scissor: composite_scissor,
             place,
             bounds_local,
@@ -3373,6 +3403,9 @@ fn push_root_sprite(plan: &mut Plan, sprite: SpriteDraw) {
 }
 
 fn blit_sprites(blit: BlitDraw, width: u32, height: u32) -> Vec<SpriteDraw> {
+    if let Some(h) = blit.projection {
+        return projected_sprites(blit, h, width, height);
+    }
     let mut out = Vec::new();
     let transformed = blit.transform != Affine::IDENTITY;
     // A transformed quad is not one texel per device pixel. Zero sizes turn
@@ -3504,6 +3537,258 @@ fn blit_sprites(blit: BlitDraw, width: u32, height: u32) -> Vec<SpriteDraw> {
         });
     }
     out
+}
+
+/// A layer composited through the device-pixel homography `h`: its shadow,
+/// then the layer, each as the projected rect it was baked in.
+fn projected_sprites(blit: BlitDraw, h: [f32; 9], width: u32, height: u32) -> Vec<SpriteDraw> {
+    let mut out = Vec::new();
+    let full = [0.0, 0.0, width as f32, height as f32];
+    if let Some(shadow) = blit.shadow {
+        if blit.shadow_color[3] > 0.0 {
+            let rect = match blit.shadow_place {
+                Some(place) => place,
+                None => {
+                    let pad = if blit.shadow_pad.is_finite() && blit.shadow_pad > 0.0 {
+                        blit.shadow_pad
+                    } else {
+                        0.0
+                    };
+                    [
+                        -pad,
+                        -pad,
+                        width as f32 + pad * 2.0,
+                        height as f32 + pad * 2.0,
+                    ]
+                }
+            };
+            let rect = [
+                rect[0] + blit.offset[0],
+                rect[1] + blit.offset[1],
+                rect[2],
+                rect[3],
+            ];
+            let mut bytes = Vec::new();
+            push_projected(&mut bytes, h, rect, blit.shadow_color, 4.0, blit.scissor);
+            if !bytes.is_empty() {
+                out.push(SpriteDraw {
+                    bytes,
+                    bind: shadow,
+                });
+            }
+        }
+    }
+    if blit.opacity > 0.0 {
+        let mut bytes = Vec::new();
+        push_projected(
+            &mut bytes,
+            h,
+            blit.place.unwrap_or(full),
+            [1.0, 1.0, 1.0, blit.opacity],
+            3.0,
+            blit.scissor,
+        );
+        if !bytes.is_empty() {
+            out.push(SpriteDraw {
+                bytes,
+                bind: blit.bind,
+            });
+        }
+    }
+    out
+}
+
+/// Smallest homogeneous `w` drawn. A sheet that reaches the viewer plane is
+/// cut here, so nothing behind the viewer is drawn and nothing in front of
+/// it is divided by a vanishing `w`.
+const NEAR_W: f32 = 1.0e-3;
+
+/// `rect` (device pixels, x/y/w/h, sampled over uv 0..1) mapped through the
+/// homography `h`, cut to `w >= NEAR_W` and fanned into triangles.
+///
+/// Each vertex carries its `w` in `local.x` and a projected `mode` (3 more
+/// than the plain one), so the vertex shader emits homogeneous clip
+/// coordinates and the rasterizer interpolates uv perspective-correctly.
+fn push_projected(
+    out: &mut Vec<u8>,
+    h: [f32; 9],
+    rect: [f32; 4],
+    color: [f32; 4],
+    mode: f32,
+    scissor: [f32; 4],
+) {
+    let [x, y, w, hgt] = rect;
+    if !(w > 0.0 && hgt > 0.0) {
+        return;
+    }
+    let corner = |px: f32, py: f32, u: f32, v: f32| {
+        [
+            h[0] * px + h[1] * py + h[2],
+            h[3] * px + h[4] * py + h[5],
+            h[6] * px + h[7] * py + h[8],
+            u,
+            v,
+        ]
+    };
+    let quad = [
+        corner(x, y, 0.0, 0.0),
+        corner(x + w, y, 1.0, 0.0),
+        corner(x + w, y + hgt, 1.0, 1.0),
+        corner(x, y + hgt, 0.0, 1.0),
+    ];
+    let polygon = clip_near(&quad);
+    if polygon.len() < 3 {
+        return;
+    }
+    let vertex = |out: &mut Vec<u8>, p: [f32; 5]| {
+        push_f32(
+            out,
+            &[
+                p[0] / p[2],
+                p[1] / p[2],
+                p[3],
+                p[4],
+                color[0],
+                color[1],
+                color[2],
+                color[3],
+                p[2],
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                mode + 3.0,
+                scissor[0],
+                scissor[1],
+                scissor[2],
+                scissor[3],
+            ],
+        );
+    };
+    for i in 1..polygon.len() - 1 {
+        vertex(out, polygon[0]);
+        vertex(out, polygon[i]);
+        vertex(out, polygon[i + 1]);
+    }
+}
+
+/// Sutherland-Hodgman against the plane `w = NEAR_W`. Attributes are
+/// homogeneous, so they interpolate linearly along each edge.
+fn clip_near(polygon: &[[f32; 5]]) -> Vec<[f32; 5]> {
+    let mut out = Vec::with_capacity(polygon.len() + 2);
+    for i in 0..polygon.len() {
+        let a = polygon[i];
+        let b = polygon[(i + 1) % polygon.len()];
+        let (ina, inb) = (a[2] >= NEAR_W, b[2] >= NEAR_W);
+        if ina {
+            out.push(a);
+        }
+        if ina != inb {
+            let t = (NEAR_W - a[2]) / (b[2] - a[2]);
+            out.push(std::array::from_fn(|k| a[k] + (b[k] - a[k]) * t));
+        }
+    }
+    out
+}
+
+/// Device-pixel bounds of `extent` mapped through `h`, cut at the viewer
+/// plane. `None` when none of it is in front of the viewer.
+fn project_extent(extent: [f32; 4], h: [f32; 9]) -> Option<[f32; 4]> {
+    let [x0, y0, x1, y1] = extent;
+    let corner = |px: f32, py: f32| {
+        [
+            h[0] * px + h[1] * py + h[2],
+            h[3] * px + h[4] * py + h[5],
+            h[6] * px + h[7] * py + h[8],
+            0.0,
+            0.0,
+        ]
+    };
+    let polygon = clip_near(&[
+        corner(x0, y0),
+        corner(x1, y0),
+        corner(x1, y1),
+        corner(x0, y1),
+    ]);
+    let mut acc = None;
+    for p in polygon {
+        union_point(&mut acc, p[0] / p[2], p[1] / p[2]);
+    }
+    acc
+}
+
+/// [`moved_rect`] for a layer composited through the homography `h`. The
+/// scissor is mapped back into local space only when every corner of it is
+/// the image of a point in front of the viewer; otherwise the whole content
+/// extent is kept, which is conservative.
+#[allow(clippy::type_complexity)]
+fn projected_rect(
+    extent: [f32; 4],
+    h: [f32; 9],
+    scissor: [f32; 4],
+    max_dim: u32,
+) -> Option<Option<(f32, f32, u32, u32)>> {
+    let [mut x0, mut y0, mut x1, mut y1] = extent;
+    if project_extent(extent, h).is_none() {
+        return Some(None);
+    }
+    if scissor != NO_SCISSOR {
+        let Some(inverse) = rndr_core::homography::invert(h) else {
+            return Some(None);
+        };
+        let [sx, sy, sw, sh] = scissor;
+        // `h` maps local w = 1 to screen w > 0, so a screen point in front
+        // of the viewer maps back with w of the sign of det(h^-1)'s w row.
+        let back: Vec<_> = [[sx, sy], [sx + sw, sy], [sx, sy + sh], [sx + sw, sy + sh]]
+            .iter()
+            .map(|&[px, py]| {
+                let w = inverse[6] * px + inverse[7] * py + inverse[8];
+                (
+                    (inverse[0] * px + inverse[1] * py + inverse[2]) / w,
+                    (inverse[3] * px + inverse[4] * py + inverse[5]) / w,
+                    w,
+                )
+            })
+            .collect();
+        let same_side = back.iter().all(|b| b.2 > 1.0e-6) || back.iter().all(|b| b.2 < -1.0e-6);
+        // A point on the far side of the horizon maps to local space behind
+        // the viewer; keep the whole extent then.
+        let in_front = same_side
+            && back.iter().all(|&(lx, ly, _)| {
+                let w = h[6] * lx + h[7] * ly + h[8];
+                w.is_finite() && w > 0.0
+            });
+        if in_front {
+            let mut acc = None;
+            for &(lx, ly, _) in &back {
+                union_point(&mut acc, lx, ly);
+            }
+            if let Some([lx0, ly0, lx1, ly1]) = acc {
+                x0 = x0.max(lx0);
+                y0 = y0.max(ly0);
+                x1 = x1.min(lx1);
+                y1 = y1.min(ly1);
+            }
+        }
+    }
+    if !(x1 > x0 && y1 > y0) {
+        return Some(None);
+    }
+    let x0 = x0.floor() - 1.0;
+    let y0 = y0.floor() - 1.0;
+    let w = x1.ceil() + 1.0 - x0;
+    let h = y1.ceil() + 1.0 - y0;
+    if !(w.is_finite() && h.is_finite()) || w > max_dim as f32 || h > max_dim as f32 {
+        return None;
+    }
+    Some(Some((x0, y0, w as u32, h as u32)))
+}
+
+/// `logical`, a homography in logical points, in device pixels:
+/// `S * logical * S^-1` with `S` the uniform `scale`.
+fn device_homography(logical: [f32; 9], scale: f32) -> [f32; 9] {
+    let [a, b, c, d, e, f, g, i, j] = logical;
+    [a, b, c * scale, d, e, f * scale, g / scale, i / scale, j]
 }
 
 /// `logical` with its translation in device pixels; the linear part is unitless.

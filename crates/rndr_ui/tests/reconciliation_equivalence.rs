@@ -1,11 +1,8 @@
 //! Optional reproducible headless paint/access equivalence capture. Not native
 //! presentation, font-raster, OS accessibility or physical-input certification.
-#[path = "../examples/support/data_editors_gallery.rs"]
-mod data_gallery;
-#[path = "../examples/support/selection_gallery.rs"]
-mod selection_gallery;
-#[path = "../examples/support/virtual_gallery.rs"]
-mod virtual_gallery;
+use crate::data_editors_gallery_support as data_gallery;
+use crate::selection_gallery_support as selection_gallery;
+use crate::virtual_gallery_support as virtual_gallery;
 use rndr_core::App;
 use rndr_ui::{Appearance, Contrast, Density, UiTheme};
 

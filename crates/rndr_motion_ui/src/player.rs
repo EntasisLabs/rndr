@@ -7,7 +7,7 @@ use rndr_core::{
     request_window_action, App, HeldKeys, Input, KeyCode, LogicalKey, NamedKey, Schedule, Time,
     WindowAction, World,
 };
-use rndr_kit::{view, PointerEvent, Shell, UiConsumer, View};
+use rndr_kit::{view, Cx, PointerEvent, Shell, UiConsumer, View};
 use rndr_motion::glam::Vec2;
 use rndr_motion::{
     Document, Happening, ObjectId, Phase, Play, PlayEvent, Question, SharedScene, Viewport,
@@ -385,6 +385,7 @@ impl Player {
         Shell::new(player)
             .title(title)
             .size(1280.0, 800.0)
+            .appearance(rndr_kit::Appearance::Dark)
             .setup(move |app| {
                 crate::add_viewport(app, viewport);
                 Self::install(app);
@@ -516,7 +517,13 @@ impl UiConsumer for Player {
         }
     }
 
-    fn handle(&mut self, act: PlayerAct) {
+    fn handle(&mut self, act: PlayerAct, _: &mut Cx<Self>) {
+        self.act(act);
+    }
+}
+
+impl Player {
+    pub(crate) fn act(&mut self, act: PlayerAct) {
         match (act, &mut self.game) {
             (PlayerAct::Look(event), Ok(game)) if !self.paused => {
                 game.turn(event);
@@ -570,7 +577,7 @@ impl UiConsumer for Pause {
         }
     }
 
-    fn handle(&mut self, answer: Answer) {
+    fn handle(&mut self, answer: Answer, _: &mut Cx<Self>) {
         self.answer = Some(answer);
     }
 }

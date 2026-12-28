@@ -27,7 +27,7 @@ const THICK: [f32; 2] = [0.05, 3.0];
 /// How large a hole is that was only clicked, as a share of what shows.
 const HOLE: f32 = 0.15;
 /// The colour of whoever is there to compare a shape with. They aren't what matters.
-const SOMEONE: Color = Color::rgb(0.3, 0.33, 0.4);
+const SOMEONE: Color = Color::rgb(0.3, 0.33, 0.4); // design-lint: The colour of a thing in the scene.
 /// What a shape is called that nobody named.
 const NAMELESS: &str = "Shape";
 const MAKES: [(&str, Make, &str); 3] = [
@@ -971,19 +971,15 @@ impl Editor {
                     variant = Quiet,
                     on_press = Act::Shape(MakeAct::Leave),
                 ),
-                undo: Button(
-                    "Undo",
-                    icon = Undo2,
-                    only_icon = true,
-                    variant = Quiet,
+                undo: IconButton(
+                    Undo2,
+                    label = "Undo",
                     enabled = maker.is_changed(),
                     on_press = Undo,
                 ),
-                redo: Button(
-                    "Redo",
-                    icon = Redo2,
-                    only_icon = true,
-                    variant = Quiet,
+                redo: IconButton(
+                    Redo2,
+                    label = "Redo",
                     enabled = !maker.redo.is_empty(),
                     on_press = Redo,
                 ),
@@ -1072,12 +1068,11 @@ impl Editor {
             None => "Round all corners",
         };
         let starts = Stencil::fitting(sketch.make);
-        Column {
+        Scroll {
             width: 222,
             height: Fill,
-            scroll: true,
             padding: style::PANEL,
-            gap: 18,
+            gap: style::WIDE,
             style: Style { fill: Navigation },
             make: Column {
                 gap: style::TIGHT,
@@ -1086,7 +1081,7 @@ impl Editor {
                     Button(
                         name,
                         key = name,
-                        hint = hint,
+                        tooltip = hint,
                         variant = if sketch.make == make {
                             Secondary
                         } else {
@@ -1104,7 +1099,9 @@ impl Editor {
                         value = sketch.thick,
                         min = THICK[0],
                         max = THICK[1],
-                        on_change = |to| Act::Shape(MakeAct::Thick(to)),
+                        step = (THICK[1] - THICK[0]) / 100.0,
+                        show_label = false,
+                        on_change = |to| Act::Shape(MakeAct::Thick(to as f32)),
                         on_release = LetGo,
                     ),
                 }
@@ -1115,7 +1112,10 @@ impl Editor {
                     slider: Slider(
                         "Soft edges",
                         value = sketch.soft,
-                        on_change = |to| Act::Shape(MakeAct::Soft(to)),
+                        max = 1,
+                        step = 0.01,
+                        show_label = false,
+                        on_change = |to| Act::Shape(MakeAct::Soft(to as f32)),
                         on_release = LetGo,
                     ),
                     limit: if !maker.is_soft_enough() {
@@ -1129,7 +1129,10 @@ impl Editor {
                 slider: Slider(
                     "Round",
                     value = maker.round(),
-                    on_change = |to| Act::Shape(MakeAct::Round(to)),
+                    max = 1,
+                    step = 0.01,
+                    show_label = false,
+                    on_change = |to| Act::Shape(MakeAct::Round(to as f32)),
                     on_release = LetGo,
                 ),
                 remove: if let Some(what) = maker.can_remove() {
@@ -1137,7 +1140,7 @@ impl Editor {
                         what,
                         icon = Trash2,
                         variant = Quiet,
-                        hint = if one { "Key Delete" } else { "" },
+                        tooltip = if one { "Key Delete" } else { "" },
                         on_press = Act::Shape(MakeAct::Remove),
                     )
                 },
@@ -1197,7 +1200,7 @@ impl Editor {
                     name,
                     key = name,
                     icon = icon,
-                    hint = hint,
+                    tooltip = hint,
                     variant = if maker.tool == tool { Secondary } else { Quiet },
                     on_press = Act::Shape(MakeAct::Tool(tool)),
                 )

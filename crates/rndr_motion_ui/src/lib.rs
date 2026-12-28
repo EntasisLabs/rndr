@@ -268,6 +268,7 @@ pub fn shell(editor: Editor) -> Shell<Editor> {
     Shell::new(editor)
         .title(title)
         .size(1240.0, 780.0)
+        .appearance(rndr_kit::Appearance::Dark)
         .setup(move |app| {
             add_viewport(app, viewport);
             install(app);

@@ -9,6 +9,14 @@ pub const SMALL: f32 = 4.0;
 pub const BAR: f32 = 7.0;
 /// Between groups in a panel, and around them.
 pub const PANEL: f32 = 11.0;
+/// Between sections of a panel.
+#[cfg(feature = "editor")]
+pub const GROUP: f32 = 14.0;
+/// Between sections that have no lines or titles to tell them apart.
+#[cfg(feature = "editor")]
+pub const WIDE: f32 = 18.0;
+/// Inside a card that stands alone in the middle, and between what does.
+pub const CARD: f32 = 28.0;
 
 /// What a picture that can be clicked is on.
 #[cfg(feature = "editor")]

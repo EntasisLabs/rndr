@@ -160,7 +160,10 @@ impl Editor {
             slider: Slider(
                 name,
                 value = self.amount(which),
-                on_change = SlideLook(which),
+                max = 1,
+                step = 0.01,
+                show_label = false,
+                on_change = move |to| Act::SlideLook(which, to as f32),
                 on_release = LetGo,
             ),
         }

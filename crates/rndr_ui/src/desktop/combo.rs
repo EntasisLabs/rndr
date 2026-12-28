@@ -217,6 +217,23 @@ impl ComboBoxHandle {
         world.get_mut::<State>(self.root).unwrap().selected = id;
         Ok(())
     }
+    /// What assistive tech reads with the field, such as a hint or what is
+    /// wrong with the choice, in place of the usage hint. Empty restores it.
+    pub fn set_description(self, world: &mut World, text: &str) -> Result<(), UiError> {
+        if !world.has::<State>(self.root) {
+            return Err(UiError::Stale);
+        }
+        if text.is_empty() {
+            world.remove::<crate::palette::FieldNote>(self.field);
+        } else if world
+            .get::<crate::palette::FieldNote>(self.field)
+            .is_none_or(|n| n.0 != text)
+        {
+            world.insert(self.field, crate::palette::FieldNote(text.to_string()));
+        }
+        project(world, self);
+        Ok(())
+    }
     /// Open without changing focus. Returns false when unavailable or covered.
     pub fn open(self, world: &mut World) -> bool {
         if !world.has::<State>(self.root) || !access_details(world, self.field).focus {
@@ -296,6 +313,15 @@ fn on_key(world: &mut World, field: Entity, key: &KeyEvent) -> bool {
                 );
             }
             true
+        }
+        // Nothing to pick: the list goes, and the field hears Enter, as
+        // free text.
+        LogicalKey::Named(NamedKey::Enter)
+            if !world.has::<Hidden>(h.popup)
+                && (VirtualViewHandle { root: h.list }).active(world).is_none() =>
+        {
+            h.close(world);
+            false
         }
         LogicalKey::Named(NamedKey::ArrowDown | NamedKey::ArrowUp) => {
             h.open(world);
@@ -398,10 +424,14 @@ fn paint(world: &mut World, h: ComboBoxHandle) {
     let accent = theme.color(Token::Accent);
     let focused = world.resource::<Focus>().and_then(|f| f.entity) == Some(h.field);
     let open = !world.has::<Hidden>(h.popup);
+    let invalid = world.has::<Invalid>(h.field);
+    // An owner that disables the box greys its text and chevron.
+    let disabled = world.has::<ControlDisabled>(h.root);
     world.insert(
         h.field,
         UiStyle {
             background: Some(crate::UiColor::Explicit(ink.with_alpha(0.06))), // design-lint: Wash the field with Text ink at a fixed coverage.
+            foreground: disabled.then(|| Token::Disabled.into()),
             corner: Some(Corner::Control),
             ..UiStyle::default()
         },
@@ -409,6 +439,11 @@ fn paint(world: &mut World, h: ComboBoxHandle) {
     world.insert(h.field, CornerSmoothing::CONTINUOUS);
     let border = if focused && crate::style::focus_visible(world) {
         crate::style::keyboard_focus_ring(&theme)
+    } else if invalid {
+        Border {
+            color: theme.color(Token::DangerStroke),
+            width: if focused { 1.5 } else { 1.0 },
+        }
     } else if focused {
         Border {
             color: accent,
@@ -437,7 +472,14 @@ fn paint(world: &mut World, h: ComboBoxHandle) {
     world.insert(
         chevron,
         crate::UiRecipe(UiStyle {
-            foreground: Some(Token::Secondary.into()),
+            foreground: Some(
+                if disabled {
+                    Token::Disabled
+                } else {
+                    Token::Secondary
+                }
+                .into(),
+            ),
             typography: Some(Typography::Label),
             ..UiStyle::default()
         }),

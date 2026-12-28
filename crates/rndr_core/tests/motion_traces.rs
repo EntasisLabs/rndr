@@ -4,7 +4,7 @@
 //!
 //! A change to how motion feels shows up here as a diff, even when every
 //! end state is still right. After an intended change, regenerate with
-//! `RNDR_UPDATE_TRACES=1 cargo test -p rndr_core --test motion_traces`
+//! `RNDR_UPDATE_TRACES=1 cargo test -p rndr_core --test all motion_traces::`
 //! and review the diff of the trace files like any other change.
 use std::path::PathBuf;
 use std::time::Duration;

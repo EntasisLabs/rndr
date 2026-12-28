@@ -82,9 +82,7 @@ impl Rehearsal {
 
     fn act(&mut self, act: PlayerAct) {
         let world = self.ui.app().world_mut();
-        rndr_kit::update(world, |player: &mut Player| {
-            rndr_kit::UiConsumer::handle(player, act);
-        });
+        rndr_kit::update(world, |player: &mut Player| player.act(act));
         self.ui.wait(50);
     }
 

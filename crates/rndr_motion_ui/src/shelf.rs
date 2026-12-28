@@ -376,7 +376,7 @@ impl Editor {
             import: Button(
                 "Add a model…",
                 icon = Upload,
-                hint = "GLB, GLTF, VRM, FBX",
+                tooltip = "GLB, GLTF, VRM, FBX",
                 on_press = Import,
             ),
         }
@@ -409,7 +409,7 @@ impl Editor {
             "Make a shape",
             icon = Pencil,
             variant = Primary,
-            hint = "Draw it, get it in 3D",
+            tooltip = "Draw it, get it in 3D",
             on_press = MakeShape,
         )
     }
@@ -438,21 +438,17 @@ impl Editor {
                             does: Row {
                                 width: Hug,
                                 change: if kept.form().is_some() {
-                                    Button(
-                                        "Change {kept.name}",
-                                        hint = "Change its shape",
-                                        icon = Pencil,
-                                        only_icon = true,
-                                        variant = Quiet,
+                                    IconButton(
+                                        Pencil,
+                                        label = "Change {kept.name}",
+                                        tooltip = "Change its shape",
                                         on_press = Act::ChangeKept(index),
                                     )
                                 },
-                                forget: Button(
-                                    "Remove {kept.name}",
-                                    hint = "Out of the library",
-                                    icon = Trash2,
-                                    only_icon = true,
-                                    variant = Quiet,
+                                forget: IconButton(
+                                    Trash2,
+                                    label = "Remove {kept.name}",
+                                    tooltip = "Out of the library",
                                     on_press = Act::Forget(index),
                                 ),
                             },

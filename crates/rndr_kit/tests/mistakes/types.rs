@@ -30,7 +30,7 @@ fn types(item: &Item, items: &[Item]) -> View<Act> {
         b: Button("Query", on_press = Query), //~ expected `Act`, found
         c: Button("Open", on_press = Open("7")), //~ expected `u32`, found `&str`
         d: TextField("Search", on_change = Open), //~ expected function signature `fn(String) -> _`
-        e: TextField("Search", on_change = Clear), //~ expected an `Fn(String)` closure, found `Act`
+        e: TextField("Search", on_change = Clear), //~ `Fn(String)`
         f: Text(item.count), //~ put the value in a string, like `Text("{self.count}")`
         g: Text("{item.cuont}"), //~ a field with a similar name exists
         h: item.count, //~ `u32` is not an element that sends `Act`

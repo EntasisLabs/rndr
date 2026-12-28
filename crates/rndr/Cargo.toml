@@ -2,6 +2,7 @@
 name = "rndr"
 version.workspace = true
 edition.workspace = true
+autotests = false
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
@@ -225,3 +226,7 @@ required-features = ["parley"]
 # `wasm32-unknown-unknown` while `all-features` is set fails: wgpu's default
 # `webgpu` feature errors on that target without the unstable-apis cfg.
 all-features = true
+
+[[test]]
+name = "all"
+path = "tests/all/main.rs"

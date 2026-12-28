@@ -74,12 +74,12 @@ fn pull(ui: &mut Ui, tile: &str, to: Result<Vec3, [f32; 2]>) {
     };
     let [x, y] = [to[0] - from.x, to[1] - from.y];
     let points = [[20.0, 20.0], [40.0, 24.0], [x, y], [x, y], [x, y]];
-    ui.drag(&picture, &points).unwrap();
+    ui.drag_on(&picture, &points).unwrap();
 }
 
 /// Go to a time by clicking the ruler.
 fn go_to(ui: &mut Ui, frame: f32) {
-    ui.drag("timeline", &[[on_line(frame), 10.0]]).unwrap();
+    ui.drag_on("timeline", &[[on_line(frame), 10.0]]).unwrap();
 }
 
 fn on_line(frame: f32) -> f32 {
@@ -117,7 +117,7 @@ fn a_picture_is_pulled_to_where_the_thing_belongs() {
     assert_eq!(ui.screen().document(), &start);
     // A click is enough too.
     let picture = format!("{LIBRARY}/rows/0/thing/Enemy/tile/picture");
-    ui.drag(&picture, &[[20.0, 20.0]]).unwrap();
+    ui.drag_on(&picture, &[[20.0, 20.0]]).unwrap();
     assert_eq!(find(&ui, "Enemy").role, Role::Enemy);
 }
 
@@ -130,7 +130,7 @@ fn things_are_slid_over_the_ground_by_hand() {
     let from = view(&mut ui).project(chest).unwrap();
     let camera = view(&mut ui).camera;
     let to = [from[0] + 90.0, from[1] - 20.0];
-    ui.drag(VIEW, &[from, [from[0] + 40.0, from[1]], to])
+    ui.drag_on(VIEW, &[from, [from[0] + 40.0, from[1]], to])
         .unwrap();
     let [now, _] = sides(&ui, "Player", 0.0);
     assert!(now.distance(low) > 0.4 && (now.y - low.y).abs() < 1e-3);
@@ -146,7 +146,7 @@ fn things_are_slid_over_the_ground_by_hand() {
     let [from, tip] = [up[0], up[1]];
     let from = [0, 1].map(|i| from[i] * 0.6 + tip[i] * 0.4);
     for (from, rises) in [(from, false), (tip, true)] {
-        ui.drag(
+        ui.drag_on(
             VIEW,
             &[from, [from[0], from[1] - 20.0], [from[0], from[1] - 40.0]],
         )
@@ -160,7 +160,7 @@ fn things_are_slid_over_the_ground_by_hand() {
 
     // The floor stays, and the view turns.
     let floor = view(&mut ui).project(Vec3::new(1.8, 0.1, 2.8)).unwrap();
-    ui.drag(VIEW, &[floor, [floor[0] + 60.0, floor[1]]])
+    ui.drag_on(VIEW, &[floor, [floor[0] + 60.0, floor[1]]])
         .unwrap();
     assert_eq!(ui.screen().document(), &before);
     assert_ne!(view(&mut ui).camera, camera);
@@ -194,13 +194,13 @@ fn animate_is_for_a_moment_and_build_for_good() {
 
     // A moment is moved with all that belongs to it, and can go at a steady speed.
     let row = 39.0;
-    ui.drag("timeline", &[[on_line(30.0), row], [on_line(60.0), row]])
+    ui.drag_on("timeline", &[[on_line(30.0), row], [on_line(60.0), row]])
         .unwrap();
     for (name, property) in [("Figure", Property::Position), ("Head", Property::Rotation)] {
         assert_eq!(frames(&find(&ui, name), property), [0, 60]);
     }
     ui.press("transport/ease/Steady").unwrap();
-    ui.drag("timeline", &[[on_line(0.0), row]]).unwrap();
+    ui.drag_on("timeline", &[[on_line(0.0), row]]).unwrap();
     ui.press("transport/ease/Steady").unwrap();
     assert!((at(&ui, 15.0) - 0.5).abs() < 1e-4);
 
@@ -216,7 +216,7 @@ fn animate_is_for_a_moment_and_build_for_good() {
 
     // One key takes the whole moment away.
     ui.press("toolbar/work/animate").unwrap();
-    ui.drag("timeline", &[[on_line(60.0), row]]).unwrap();
+    ui.drag_on("timeline", &[[on_line(60.0), row]]).unwrap();
     ui.key("delete").unwrap();
     assert_eq!(frames(&find(&ui, "Head"), Property::Rotation), [0]);
 }
@@ -229,7 +229,8 @@ fn the_row_of_what_is_picked_comes_into_view() {
     for (name, row) in [("Enemy", 4.0), ("Coin", 0.0)] {
         ui.press("middle/scene/objects/all/Camera/pick").unwrap();
         select(&mut ui, name);
-        ui.drag("timeline", &[[40.0, 39.0 + 26.0 * row]]).unwrap();
+        ui.drag_on("timeline", &[[40.0, 39.0 + 26.0 * row]])
+            .unwrap();
         ui.run(&format!("expect middle/inspector/object/name {name}"))
             .unwrap();
     }
@@ -258,7 +259,7 @@ fn a_figure_is_painted_and_sized_as_one() {
     select(&mut ui, "Figure");
     let hips = find(&ui, "Figure").color;
     let swatches = "middle/inspector/object/color/swatches";
-    ui.drag(swatches, &[[119.0, 51.0]]).unwrap();
+    ui.drag_on(swatches, &[[119.0, 51.0]]).unwrap();
     assert_eq!(find(&ui, "Figure").color, hips, "not its trousers");
     assert_eq!(find(&ui, "Chest").color, find(&ui, "Left upper arm").color);
     assert!(find(&ui, "Chest").color.g > 0.6);
@@ -274,7 +275,7 @@ fn a_figure_is_painted_and_sized_as_one() {
     let placed = ui.screen().document().placed(id, 0.0).unwrap();
     let gizmo = Gizmo::new(Tool::Scale, &placed, view(&mut ui));
     let tip = *gizmo.lines()[1].last().unwrap();
-    ui.drag(VIEW, &[tip, [tip[0], tip[1] - 30.0]]).unwrap();
+    ui.drag_on(VIEW, &[tip, [tip[0], tip[1] - 30.0]]).unwrap();
     let grown = tall(&ui).0 / before.0;
     assert!(grown.min_element() > 1.1, "{grown}");
     assert!((grown.max_element() - grown.min_element()).abs() < 0.01);
@@ -298,7 +299,7 @@ fn play_is_as_the_player_whatever_is_selected() {
         ui.screen().shown().lock().unwrap().cubes[at].position
     };
     let from = hips(&mut ui);
-    ui.key("w").unwrap();
+    ui.hold("w").unwrap();
     ui.wait(400);
     assert!(hips(&mut ui).z < from.z - 0.2, "the level is ahead");
 }

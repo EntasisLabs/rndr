@@ -26,24 +26,16 @@ fn yaw(ui: &mut Ui) -> f32 {
     ui.screen().shown().lock().unwrap().camera.yaw
 }
 
-fn let_go(ui: &mut Ui, letter: char) {
-    let mut key = KeyEvent::character(letter, Modifiers::new());
-    key.released = true;
-    let input = ui.app().world_mut().resource_mut::<Input>().unwrap();
-    input.keys.push(key);
-    ui.frame();
-}
-
 #[test]
 fn a_key_moves_it_for_as_long_as_it_is_down() {
     let mut ui = start();
     let document = ui.screen().document().clone();
     let from = hero(&mut ui);
-    ui.key("w").unwrap();
+    ui.hold("w").unwrap();
     ui.wait(1000);
     let went = hero(&mut ui).distance(from);
     assert!((0.6..1.0).contains(&went), "{went}");
-    let_go(&mut ui, 'w');
+    ui.release("w").unwrap();
     ui.wait(500);
     let stopped = hero(&mut ui);
     ui.wait(500);
@@ -51,7 +43,7 @@ fn a_key_moves_it_for_as_long_as_it_is_down() {
 
     // With Shift it is faster.
     ui.app().world_mut().resource_mut::<Input>().unwrap().shift = true;
-    ui.key("left").unwrap();
+    ui.hold("left").unwrap();
     ui.wait(1000);
     assert!(hero(&mut ui).distance(stopped) > 1.6);
 
@@ -97,7 +89,7 @@ fn the_keys_are_where_wasd_is_on_any_keyboard() {
 #[test]
 fn it_doesnt_run_on_when_another_window_takes_the_keys() {
     let mut ui = start();
-    ui.key("w").unwrap();
+    ui.hold("w").unwrap();
     ui.wait(200);
     send(ui.app().world_mut(), WindowFocus::Blurred);
     ui.wait(600);
@@ -110,7 +102,7 @@ fn it_doesnt_run_on_when_another_window_takes_the_keys() {
 fn dragging_looks_around() {
     let mut ui = start();
     let before = yaw(&mut ui);
-    ui.drag(
+    ui.drag_on(
         "stage/viewport",
         &[[400.0, 300.0], [450.0, 300.0], [500.0, 300.0]],
     )
@@ -176,7 +168,7 @@ fn a_game_is_won_and_played_again_with_enter() {
     ))
     .unwrap();
     ui.key("enter").unwrap();
-    ui.key("w").unwrap();
+    ui.hold("w").unwrap();
     ui.wait(1000);
     ui.run(&format!("expect {COUNTS}/coins/value 1 of 2"))
         .unwrap();
@@ -185,13 +177,13 @@ fn a_game_is_won_and_played_again_with_enter() {
         "expect {COUNTS}/coins/value 2 of 2\nexpect {CARD}/title You win"
     ))
     .unwrap();
-    let_go(&mut ui, 'w');
+    ui.release("w").unwrap();
     let won = hero(&mut ui);
-    ui.key("w").unwrap();
+    ui.hold("w").unwrap();
     ui.key("space").unwrap();
     ui.wait(500);
     assert!(hero(&mut ui).distance(won) < 0.3, "it only runs out");
-    let_go(&mut ui, 'w');
+    ui.release("w").unwrap();
     ui.key("enter").unwrap();
     ui.run(&format!("gone {CARD}\nexpect {COUNTS}/coins/value 0 of 2"))
         .unwrap();
@@ -206,7 +198,7 @@ fn a_game_is_lost_and_played_again_with_the_button() {
         "expect {COUNTS}/lives/value 3\ngone {COUNTS}/coins"
     ))
     .unwrap();
-    ui.key("w").unwrap();
+    ui.hold("w").unwrap();
     ui.wait(1000);
     ui.run(&format!("expect {COUNTS}/lives/value 2")).unwrap();
     ui.wait(20_000);
@@ -214,7 +206,7 @@ fn a_game_is_lost_and_played_again_with_the_button() {
         "expect {COUNTS}/lives/value 0\nexpect {CARD}/title Game over"
     ))
     .unwrap();
-    let_go(&mut ui, 'w');
+    ui.release("w").unwrap();
     ui.press(&format!("{CARD}/again")).unwrap();
     ui.run(&format!("gone {CARD}\nexpect {COUNTS}/lives/value 3"))
         .unwrap();
@@ -223,7 +215,7 @@ fn a_game_is_lost_and_played_again_with_the_button() {
 #[test]
 fn a_checkpoint_and_a_door_are_told_for_a_while() {
     let mut ui = level(&[Role::Checkpoint, Role::Coin, Role::Door]);
-    ui.key("w").unwrap();
+    ui.hold("w").unwrap();
     ui.wait(900);
     let note = format!("{COUNTS}/note/name");
     ui.run(&format!("expect {note} Checkpoint")).unwrap();
@@ -256,24 +248,24 @@ fn the_picture_is_under_what_is_shown_over_it() {
     for (at, by) in [([30.0, 25.0], 80.0), ([600.0, 350.0], -80.0)] {
         let before = yaw(&mut ui);
         let to = [at[0] + by, at[1]];
-        ui.drag("stage/viewport", &[at, to]).unwrap();
+        ui.drag_on("stage/viewport", &[at, to]).unwrap();
         assert!((yaw(&mut ui) - before).abs() > 0.3);
     }
-    ui.key("w").unwrap();
+    ui.hold("w").unwrap();
     ui.wait(9000);
     let button = rect(&mut ui, &format!("{CARD}/again"));
     let middle = button.x + button.w / 2.0;
     assert!((middle - 620.0).abs() < 2.0, "{middle}");
     let mut click = |y: f32| {
         let at = [middle - picture.x, y - picture.y];
-        ui.drag("stage/viewport", &[at, at, at]).unwrap();
+        ui.drag_on("stage/viewport", &[at, at, at]).unwrap();
         ui.frame();
         rndr_kit::entity::<Editor>(ui.app().world(), CARD).is_none()
     };
     assert!(!click(button.y - 5.0) && click(button.y + button.h / 2.0));
     let stop = rect(&mut ui, "bar/stop");
     let at = [stop.x + 9.0 - picture.x, stop.y + 9.0 - picture.y];
-    ui.drag("stage/viewport", &[at, at, at]).unwrap();
+    ui.drag_on("stage/viewport", &[at, at, at]).unwrap();
     ui.frame();
     assert!(!ui.screen().is_in_play_mode());
 }
@@ -306,7 +298,7 @@ fn f_and_a_click_punch_and_a_drag_doesnt() {
     ui.wait(1000);
     assert!(!leans(&mut ui));
     let click = |ui: &mut Ui, points: &[[f32; 2]]| {
-        ui.drag("stage/viewport", points).unwrap();
+        ui.drag_on("stage/viewport", points).unwrap();
         ui.wait(100);
         let punched = leans(ui);
         ui.wait(1000);
