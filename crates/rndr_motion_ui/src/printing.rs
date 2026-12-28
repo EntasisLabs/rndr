@@ -246,9 +246,9 @@ pub(crate) struct Print {
     lines: RefCell<Option<(Printer, FaceCanvas)>>,
 }
 
-/// Whether there is a use for `act` with something to print. There is no game, and
-/// nothing moves.
-pub(crate) fn is_for_print(act: &Act) -> bool {
+/// Whether there is a use for `act` with something to print or to model. There is no
+/// game, and nothing moves.
+pub(crate) fn is_for_still(act: &Act) -> bool {
     !matches!(
         act,
         Act::Play

@@ -73,16 +73,26 @@ impl Object {
         }
     }
 
+    /// Whether it can move without anything else.
+    fn is_free(&self, on: &HashSet<ObjectId>) -> bool {
+        self.joint == Vec3::ZERO && self.parent.is_none() && !on.contains(&self.id)
+    }
+
     /// Get the form `to`, with what stays of it where it is. When `moves`, it is the
     /// object that goes where its middle is now, and else its joint stays put.
     fn reshape(&mut self, to: &Arc<Form>, moves: bool) {
-        let Some(from) = self.form().cloned() else {
+        let Some(from) = self.form().map(|form| (form.size(), form.middle())) else {
             return;
         };
+        self.refit(to, from, moves, true);
+    }
+
+    /// The same for one that was as large as `from[0]` with its middle at `from[1]`.
+    fn refit(&mut self, to: &Arc<Form>, from: (Vec3, Vec3), moves: bool, stands: bool) {
         let turn = quat(self.rotation.at(0.0));
         let scale = self.scale.at(0.0);
-        let times = to.size() / from.size();
-        let off = (to.middle() - from.middle()) / from.size();
+        let times = to.size() / from.0;
+        let off = (to.middle() - from.1) / from.0;
         if moves {
             let by = turn * (scale * off);
             // What it stands on stays below it.
@@ -91,7 +101,11 @@ impl Object {
                 let down = sides.map(|side| (turn * (side * size)).y.abs());
                 down.iter().sum::<f32>() * 0.5
             };
-            let by = by.with_y(low(scale * times) - low(scale));
+            let by = if stands {
+                by.with_y(low(scale * times) - low(scale))
+            } else {
+                by
+            };
             self.position.map(|at| at + by);
         } else {
             self.joint = (self.joint - off) / times;
@@ -171,12 +185,10 @@ impl Document {
 
     /// Change every object with the form `from`, here and in what was put away.
     pub(super) fn reshape(&mut self, from: &Arc<Form>, to: &Arc<Form>) -> Result<(), EditError> {
-        let on: HashSet<ObjectId> = self.objects.iter().filter_map(|o| o.parent).collect();
+        let on = self.with_parts();
         for object in &mut self.objects {
             if object.form() == Some(from) {
-                let is_free = object.joint == Vec3::ZERO
-                    && object.parent.is_none()
-                    && !on.contains(&object.id);
+                let is_free = object.is_free(&on);
                 object.reshape(to, is_free);
                 object.check()?;
             }
@@ -188,6 +200,35 @@ impl Document {
             }
         }
         Ok(())
+    }
+
+    /// The objects that something is attached to.
+    fn with_parts(&self) -> HashSet<ObjectId> {
+        self.objects.iter().filter_map(|o| o.parent).collect()
+    }
+
+    /// Give one object the form that a design of it came to.
+    pub(super) fn remake(&mut self, id: ObjectId, to: &Arc<Form>) -> Result<(), EditError> {
+        let on = self.with_parts();
+        let object = self.find(id)?;
+        if !matches!(
+            object.shape,
+            Shape::Cube | Shape::Sphere | Shape::Cylinder | Shape::Made(_)
+        ) {
+            return Err(EditError::NoInside);
+        }
+        let scale = object.scale.at(0.0);
+        let from = match object.form() {
+            // As `Bench::design_of` has it.
+            Some(form) => match form.times(scale) {
+                Some(times) => (scale, form.middle() * times),
+                None => (form.size(), form.middle()),
+            },
+            None => (scale, Vec3::ZERO),
+        };
+        let is_free = object.is_free(&on);
+        object.refit(to, from, is_free, false);
+        object.check()
     }
 
     /// The same form is there once, however often it is used.

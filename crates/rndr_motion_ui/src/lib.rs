@@ -187,6 +187,8 @@ mod looks;
 #[cfg(feature = "editor")]
 mod maker;
 #[cfg(feature = "editor")]
+mod modeling;
+#[cfg(feature = "editor")]
 mod moves;
 #[cfg(feature = "editor")]
 mod overlay;
@@ -230,6 +232,8 @@ pub use figure::figure;
 pub use looks::{LookNumber, SkyColor};
 #[cfg(feature = "editor")]
 pub use maker::{BoardTool, MakeAct, Stencil};
+#[cfg(feature = "editor")]
+pub use modeling::{Part, StepAct, StepNumber};
 #[cfg(feature = "editor")]
 pub use moves::Motion;
 pub use pad::PadButton;
@@ -516,6 +520,9 @@ fn shortcut(key: &KeyEvent, typing: bool, on_control: bool) -> Option<Act> {
             'p' => Some(Act::Mode(Mode::Pose)),
             'd' => Some(Act::Mode(Mode::Draw)),
             'e' => Some(Act::Mode(Mode::Erase)),
+            'u' => Some(Act::Mode(Mode::Push)),
+            'b' => Some(Act::Mode(Mode::Bevel)),
+            'c' => Some(Act::Mode(Mode::Sketch)),
             '[' => Some(Act::Widen(0.8)),
             ']' => Some(Act::Widen(1.25)),
             'f' => Some(Act::Look),

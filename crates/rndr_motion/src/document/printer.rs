@@ -49,4 +49,9 @@ impl Document {
     pub fn printer(&self) -> Option<Printer> {
         self.printer
     }
+
+    /// Whether it is there to model something in.
+    pub fn models(&self) -> bool {
+        self.models
+    }
 }

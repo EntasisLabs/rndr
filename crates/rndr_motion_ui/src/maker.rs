@@ -7,7 +7,7 @@ use rndr_kit::{view, Icon, PointerButton, PointerEvent, PointerKind, Size, View}
 use rndr_motion::glam::Vec3;
 use rndr_motion::{
     Copied, Corner, Edit, Form, Kept, Make, Object, ObjectId, OrbitCamera, Printer, Project,
-    Scene3d, Shape, Sketch, SketchError,
+    Scene3d, Shape, Sketch,
 };
 
 use crate::editor::{Act, Editor, CLICK};
@@ -18,9 +18,11 @@ use crate::{style, VIEWPORT_EFFECT};
 
 mod board;
 mod stencil;
+mod step;
 
 use board::{Board, Sight, Under};
 pub use stencil::Stencil;
+use step::Drawn;
 
 /// How thick something can be made with the slider.
 const THICK: [f32; 2] = [0.05, 3.0];
@@ -103,6 +105,10 @@ pub enum MakeAct {
     Make(Make),
     /// How thick it is.
     Thick(f32),
+    /// Have it take away from what it is drawn on, or stand out of that.
+    Cuts(bool),
+    /// Have it go all the way through.
+    Through,
     /// How soft its edges are, from 0 to 1.
     Soft(f32),
     /// How round the corner is that is picked, or else every one, from 0 to 1.
@@ -150,7 +156,7 @@ pub(crate) struct Maker {
     sketch: Sketch,
     /// What was made of the last sketch that something could be made of.
     form: Arc<Form>,
-    trouble: Option<SketchError>,
+    trouble: Option<String>,
     tool: BoardTool,
     /// The line that is picked, and a corner of it.
     picked: Option<(usize, Option<usize>)>,
@@ -175,6 +181,8 @@ pub(crate) struct Maker {
     brought: Option<Kept>,
     /// It is something to print: small, measured in millimetres, and with nobody beside it.
     prints: bool,
+    /// It is a step of something that is there.
+    drawn: Option<Drawn>,
     /// Going back was asked for, which would lose what was drawn.
     leaving: bool,
 }
@@ -211,8 +219,30 @@ impl Maker {
             from,
             brought: None,
             prints: false,
+            drawn: None,
             leaving: false,
         })
+    }
+
+    /// One that draws a step of something.
+    fn drawing(drawn: Drawn, sketch: Sketch, color: Color, camera: OrbitCamera) -> Option<Self> {
+        let mut drawn = drawn;
+        let form = drawn.make(&sketch).0?;
+        let mut maker = Self::new("", sketch, color, Some(form))?;
+        maker.from = None;
+        maker.camera = camera;
+        maker.sight = Sight::with(&maker.sketch, &drawn.guide);
+        maker.drawn = Some(drawn);
+        maker.make();
+        Some(maker)
+    }
+
+    /// Have all of it on the board.
+    fn look_at_all(&mut self) {
+        self.sight = match &self.drawn {
+            Some(drawn) => Sight::with(&self.sketch, &drawn.guide),
+            None => Sight::around(&self.sketch),
+        };
     }
 
     pub fn is_changed(&self) -> bool {
@@ -221,7 +251,18 @@ impl Maker {
 
     /// Whether the edges are a good deal less soft than they are to be.
     fn is_soft_enough(&self) -> bool {
-        self.trouble.is_some() || self.sketch.soft - self.form.soft() < 0.1
+        self.trouble.is_some() || self.drawn.is_some() || self.sketch.soft - self.form.soft() < 0.1
+    }
+
+    /// How thick it can be, and in which steps.
+    fn thickness(&self) -> ([f32; 2], f32) {
+        match &self.drawn {
+            Some(drawn) => {
+                let step = if drawn.far < 1.0 { 0.01 } else { 0.05 };
+                ([0.01, drawn.far.max(0.02)], step)
+            }
+            None => (THICK, 0.05),
+        }
     }
 
     fn can_be_done(&self) -> bool {
@@ -238,11 +279,11 @@ impl Maker {
                 moved: true
             })
         );
-        match self.trouble {
+        match &self.trouble {
             _ if by_hand => "Let go to close it".into(),
             _ if !self.line.is_empty() => "Click the first corner to close it".into(),
             _ if draws => "Drag, or click corner by corner".into(),
-            Some(trouble) => trouble.to_string(),
+            Some(trouble) => trouble.clone(),
             None => String::new(),
         }
     }
@@ -266,7 +307,7 @@ impl Maker {
         let mut project = Project::default();
         // What is refused would only be missing in the picture.
         let _ = project.add(self.object());
-        if self.prints {
+        if self.prints || self.drawn.is_some() {
             return project.document().scene(0.0, self.seen());
         }
         let mut someone = figure("Someone", SOMEONE);
@@ -289,7 +330,7 @@ impl Maker {
     fn seen(&self) -> OrbitCamera {
         let size = self.form.size();
         // All of someone would leave next to nothing for something small.
-        let share = if self.prints {
+        let share = if self.prints || self.drawn.is_some() {
             0.0
         } else {
             ((size.max_element() - 0.3) / 0.5).clamp(0.0, 1.0)
@@ -317,14 +358,16 @@ impl Maker {
 
     /// The sketch was changed.
     fn make(&mut self) {
-        match Form::new(self.sketch.clone()) {
-            Ok(form) => {
-                if form != *self.form {
-                    self.form = Arc::new(form);
-                }
-                self.trouble = None;
-            }
-            Err(trouble) => self.trouble = Some(trouble),
+        let (form, trouble) = match &mut self.drawn {
+            Some(drawn) => drawn.make(&self.sketch),
+            None => match Form::new(self.sketch.clone()) {
+                Ok(form) => (Some(Arc::new(form)), None),
+                Err(trouble) => (None, Some(trouble.to_string())),
+            },
+        };
+        self.trouble = trouble;
+        if let Some(form) = form.filter(|form| *form != self.form) {
+            self.form = form;
         }
         let lines = board::lines(&self.sketch);
         self.picked = self.picked.filter(|(line, corner)| {
@@ -342,8 +385,9 @@ impl Maker {
     fn let_go(&mut self) {
         self.hold = None;
         self.commit();
-        if !self.sight.holds(&self.sketch) {
-            self.sight = Sight::around(&self.sketch);
+        // What it is drawn on says how large the board is.
+        if self.drawn.is_none() && !self.sight.holds(&self.sketch) {
+            self.look_at_all();
         }
     }
 
@@ -390,7 +434,9 @@ impl Maker {
 
     /// `stencil`, a few centimetres large when it is for something to print.
     fn outline(&self, stencil: Stencil) -> Vec<Corner> {
-        if self.prints {
+        if let Some(drawn) = &self.drawn {
+            drawn.outline(stencil)
+        } else if self.prints {
             stencil.larger(PRINTED)
         } else {
             stencil.outline()
@@ -406,7 +452,7 @@ impl Maker {
         self.picked = None;
         self.tool = BoardTool::Change;
         self.let_go();
-        self.sight = Sight::around(&self.sketch);
+        self.look_at_all();
         if !self.named {
             self.name = stencil.name().into();
         }
@@ -428,7 +474,7 @@ impl Maker {
             self.name = Stencil::first(make).name().into();
         }
         self.let_go();
-        self.sight = Sight::around(&self.sketch);
+        self.look_at_all();
         if other {
             // It is still only what it starts with.
             self.undo.clear();
@@ -528,7 +574,20 @@ impl Maker {
         let board = Board::new(self.sight, event.size);
         let here = board.from(event.at);
         let sight = self.sight;
-        let near = |at: [f32; 2]| if free { at } else { sight.snapped(at) };
+        let guide = self.drawn.iter().flat_map(|drawn| &drawn.guide);
+        let corners = guide.flat_map(|line| [line.first(), line.last()]);
+        let corners: Vec<[f32; 2]> = corners.flatten().copied().collect();
+        // Corners of what is there come first.
+        let near = |at: [f32; 2]| {
+            let far = |corner: &&[f32; 2]| board::far(**corner, at);
+            let corner = corners.iter().min_by(|a, b| far(a).total_cmp(&far(b)));
+            let corner = corner.filter(|corner| far(corner) * board.times < board::CORNER);
+            match corner {
+                _ if free => at,
+                Some(corner) => *corner,
+                None => sight.snapped(at),
+            }
+        };
         match event.kind {
             PointerKind::Hover => self.over = Some(event.at),
             PointerKind::Scroll([_, y]) => self.sight.zoom((-y * 0.002).exp()),
@@ -734,16 +793,14 @@ impl Editor {
         let Some(form) = object.form().cloned() else {
             return;
         };
+        let Some(sketch) = form.sketch().cloned() else {
+            return;
+        };
         let (name, color) = (object.name.clone(), object.color);
         let kept = self.kept_as(&form);
         let kept = kept.map(|at| self.document().kept()[at].name.clone());
         self.pause();
-        self.maker = Maker::new(
-            &kept.unwrap_or(name),
-            form.sketch().clone(),
-            color,
-            Some(form),
-        );
+        self.maker = Maker::new(&kept.unwrap_or(name), sketch, color, Some(form));
         self.measure_shape();
     }
 
@@ -762,11 +819,14 @@ impl Editor {
         let Some(form) = kept.form().cloned() else {
             return;
         };
+        let Some(sketch) = form.sketch().cloned() else {
+            return;
+        };
         let own = kept.what().document().objects().first();
         let color = own.map_or(Color::WHITE, |object| object.color);
         let brought = self.also_keep(&kept).is_some();
         self.pause();
-        self.maker = Maker::new(&kept.name, form.sketch().clone(), color, Some(form));
+        self.maker = Maker::new(&kept.name, sketch, color, Some(form));
         if let Some(maker) = &mut self.maker {
             maker.brought = brought.then_some(kept);
         }
@@ -821,9 +881,24 @@ impl Editor {
                     }
                 }
                 MakeAct::Make(make) => maker.set_make(make),
-                MakeAct::Thick(thick) => maker.change(|sketch| {
-                    sketch.thick = (thick.clamp(THICK[0], THICK[1]) * 20.0).round() / 20.0;
-                }),
+                MakeAct::Thick(thick) => {
+                    let ([low, high], step) = maker.thickness();
+                    maker.change(|sketch| {
+                        let whole = ((thick / step).round() * step).clamp(low, high);
+                        sketch.thick = (whole * 1000.0).round() / 1000.0;
+                    });
+                }
+                MakeAct::Through => {
+                    let far = maker.thickness().0[1];
+                    maker.change(|sketch| sketch.thick = far);
+                    maker.let_go();
+                }
+                MakeAct::Cuts(cuts) => {
+                    if let Some(drawn) = &mut maker.drawn {
+                        drawn.cuts = Some(cuts);
+                    }
+                    maker.make();
+                }
                 MakeAct::Soft(soft) => maker.change(|sketch| sketch.soft = soft.clamp(0.0, 1.0)),
                 MakeAct::Round(round) => maker.set_round(round),
                 MakeAct::Remove => maker.remove(),
@@ -858,6 +933,13 @@ impl Editor {
             self.status = maker.note();
             self.maker = Some(maker);
             return false;
+        }
+        if let Some(drawn) = &maker.drawn {
+            let done = self.finish_drawn(drawn, &maker.sketch);
+            if !done {
+                self.maker = Some(maker);
+            }
+            return done;
         }
         let name = maker.called();
         match maker.from.clone().filter(|_| !as_new) {
@@ -994,11 +1076,9 @@ impl Editor {
     pub(crate) fn make_screen(&self, maker: &Maker) -> View<Act> {
         let edits = maker.from.is_some();
         // A shape that isn't in the library has no name there.
-        let has_name = maker.brought.is_some()
-            || maker
-                .from
-                .as_ref()
-                .is_none_or(|form| self.kept_as(form).is_some());
+        let is_kept = |form: &Arc<Form>| self.kept_as(form).is_some();
+        let has_name = maker.drawn.is_none()
+            && (maker.brought.is_some() || maker.from.as_ref().is_none_or(is_kept));
         Column {
             instant: true,
             height: Fill,
@@ -1112,11 +1192,14 @@ impl Editor {
     fn make_options(&self, maker: &Maker) -> View<Act> {
         let sketch = &maker.sketch;
         let is_thick = sketch.make != Make::Spun;
+        let cuts = maker.drawn.as_ref().and_then(|drawn| drawn.cuts);
+        let word = if cuts.is_some() { "Depth" } else { "Thickness" };
         let thick = if maker.prints {
-            format!("Thickness {:.1} mm", sketch.thick * Printer::UNIT)
+            format!("{word} {:.1} mm", sketch.thick * Printer::UNIT)
         } else {
-            format!("Thickness {:.2}", sketch.thick)
+            format!("{word} {:.2}", sketch.thick)
         };
+        let ([thinnest, thickest], _) = maker.thickness();
         let one = matches!(maker.picked, Some((_, Some(_))));
         let round = match maker.picked {
             Some((_, Some(_))) => "Round this corner",
@@ -1130,22 +1213,41 @@ impl Editor {
             padding: style::PANEL,
             gap: style::WIDE,
             style: Style { fill: Navigation },
-            make: Column {
-                gap: style::TIGHT,
-                title: Text("Make it solid", role = Label),
-                how: for (name, make, hint) in MAKES {
-                    Button(
-                        name,
-                        key = name,
-                        tooltip = hint,
-                        variant = if sketch.make == make {
-                            Secondary
-                        } else {
-                            Quiet
-                        },
-                        on_press = Act::Shape(MakeAct::Make(make)),
-                    )
-                },
+            cuts: if let Some(cuts) = cuts {
+                Column {
+                    gap: style::TIGHT,
+                    cut: Button(
+                        "Cut in",
+                        icon = Scissors,
+                        variant = if cuts { Secondary } else { Quiet },
+                        on_press = Act::Shape(MakeAct::Cuts(true)),
+                    ),
+                    add: Button(
+                        "Stand out",
+                        icon = Plus,
+                        variant = if cuts { Quiet } else { Secondary },
+                        on_press = Act::Shape(MakeAct::Cuts(false)),
+                    ),
+                }
+            },
+            make: if maker.drawn.is_none() {
+                Column {
+                    gap: style::TIGHT,
+                    title: Text("Make it solid", role = Label),
+                    how: for (name, make, hint) in MAKES {
+                        Button(
+                            name,
+                            key = name,
+                            tooltip = hint,
+                            variant = if sketch.make == make {
+                                Secondary
+                            } else {
+                                Quiet
+                            },
+                            on_press = Act::Shape(MakeAct::Make(make)),
+                        )
+                    },
+                }
             },
             thick: if is_thick {
                 Column {
@@ -1153,16 +1255,23 @@ impl Editor {
                     slider: Slider(
                         "Thickness",
                         value = sketch.thick,
-                        min = THICK[0],
-                        max = THICK[1],
-                        step = (THICK[1] - THICK[0]) / 100.0,
+                        min = thinnest,
+                        max = thickest,
+                        step = (thickest - thinnest) / 100.0,
                         show_label = false,
                         on_change = |to| Act::Shape(MakeAct::Thick(to as f32)),
                         on_release = LetGo,
                     ),
+                    through: if cuts == Some(true) {
+                        Button(
+                            "All the way through",
+                            variant = Quiet,
+                            on_press = Act::Shape(MakeAct::Through),
+                        )
+                    },
                 }
             },
-            soft: if is_thick {
+            soft: if is_thick && maker.drawn.is_none() {
                 Column {
                     title: Text("Soft edges", role = Label),
                     slider: Slider(
@@ -1241,7 +1350,10 @@ impl Editor {
 
     #[view]
     fn board_tools(&self, maker: &Maker) -> View<Act> {
-        let size = maker.form.size();
+        let size = match maker.drawn {
+            Some(_) => board::size(&maker.sketch),
+            None => maker.form.size(),
+        };
         let (other, way) = match maker.sketch.make {
             Make::Lying => (size.z, "deep"),
             _ => (size.y, "high"),
@@ -1279,6 +1391,10 @@ impl Editor {
         let shown = board::Shown {
             sight: maker.sight,
             sketch: maker.sketch.clone(),
+            guide: maker
+                .drawn
+                .as_ref()
+                .map_or_else(Vec::new, |drawn| drawn.guide.clone()),
             is_wrong: maker.trouble.is_some(),
             picked: maker.picked,
             line: maker.line.clone(),

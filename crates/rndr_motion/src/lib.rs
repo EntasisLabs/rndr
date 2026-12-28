@@ -60,6 +60,7 @@ mod bloom;
 mod body;
 mod borrow;
 mod clip;
+mod design;
 mod document;
 mod fbx;
 mod form;
@@ -89,6 +90,9 @@ mod viewport;
 
 pub use borrow::Motions;
 pub use clip::Clip;
+#[cfg(feature = "design")]
+pub use design::{Bench, Built, EdgeLine, Problem, Touch};
+pub use design::{Design, DesignError, EdgeId, Flat, Rib, Side, Spot, Step, What};
 pub use document::{
     Attack, Block, BlockId, Camera, CameraPart, Controls, Copied, Document, Drawing, Edit,
     EditError, Happening, Ink, Kept, Look, Moment, Object, ObjectId, Phase, Placed, Play,

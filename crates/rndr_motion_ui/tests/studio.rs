@@ -24,7 +24,9 @@ fn open(editor: Editor) -> Ui {
 
 fn begin(name: &str) -> Ui {
     let mut ui = open(Editor::welcome());
-    ui.press(&format!("cards/card/{name}/begin")).unwrap();
+    let row = usize::from(name == "Blank");
+    ui.press(&format!("cards/row/{row}/card/{name}/begin"))
+        .unwrap();
     ui.run("gone cards").unwrap();
     ui
 }
@@ -355,7 +357,7 @@ fn a_scene_is_saved_where_it_is_said_and_opened_again() {
     ui.run("gone leaving\ngone cards").unwrap();
     ui.press("toolbar/file/new").unwrap();
     ui.press("leaving/discard").unwrap();
-    ui.press("cards/card/Co-op brawl/begin").unwrap();
+    ui.press("cards/row/0/card/Co-op brawl/begin").unwrap();
     let heroes = ui.screen().document().objects().iter();
     assert_eq!(heroes.filter(|o| o.role == Role::Hero).count(), 2);
     ui.press("toolbar/file/open").unwrap();
@@ -432,7 +434,7 @@ fn an_enemy_doesnt_start_right_beside_the_player() {
     rndr_motion_ui::install(ui.app());
     let people = "middle/scene/library/all/rows/0/thing";
     ui.run(&format!(
-        "press cards/card/Blank/begin
+        "press cards/row/1/card/Blank/begin
          press middle/scene/library/all/sections/section/People
          press {people}/Player/tile/add
          press {people}/Enemy/tile/add"

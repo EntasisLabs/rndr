@@ -41,6 +41,8 @@ pub enum Thing {
     Figure,
     /// A plain shape.
     Shape(Shape),
+    /// Something smooth that goes from one cross-section to the next.
+    Body,
     /// A ready-made piece of a level.
     Piece(Piece),
     /// A plain shape that is a hole in something to print.
@@ -72,6 +74,8 @@ impl Section {
     pub const ALL: [Self; 3] = [Self::Level, Self::People, Self::Shapes];
     /// Every part for something to print.
     pub const PRINT: [Self; 3] = [Self::Shapes, Self::Holes, Self::Ready];
+    /// Every part for something to model.
+    pub const MODEL: [Self; 1] = [Self::Shapes];
 
     /// What people call it.
     pub fn name(self) -> &'static str {
@@ -89,7 +93,10 @@ impl Section {
         match self {
             Self::Level => Piece::ALL.map(Thing::Piece).into(),
             Self::People => vec![Thing::Player, Thing::Enemy, Thing::Figure],
-            Self::Shapes => Shape::ALL.map(Thing::Shape).into(),
+            Self::Shapes => {
+                let plain = Shape::ALL.map(Thing::Shape);
+                plain.into_iter().chain([Thing::Body]).collect()
+            }
             Self::Holes => SOLID.map(Thing::Hole).into(),
             Self::Ready => Ready::ALL.map(Thing::Ready).into(),
         }
@@ -103,6 +110,7 @@ impl Thing {
             Self::Player => "Player",
             Self::Enemy => "Enemy",
             Self::Figure => "Figure",
+            Self::Body => "Body",
             Self::Shape(shape) | Self::Hole(shape) => shape_name(shape),
             Self::Ready(ready) => ready.name(),
             Self::Piece(piece) => piece.name(),
@@ -194,6 +202,15 @@ impl Editor {
                 }
                 vec![(object, None)]
             }
+            Thing::Body => crate::modeling::body_object(self.next_color())
+                .map(|mut object| {
+                    if self.prints() {
+                        object = crate::printing::first(object);
+                    }
+                    (object, None)
+                })
+                .into_iter()
+                .collect(),
             Thing::Piece(piece) => piece.objects(self.document()),
             Thing::Hole(shape) => vec![(crate::printing::hole(shape, None, None), None)],
             Thing::Ready(ready) => ready.objects(),
@@ -219,8 +236,19 @@ impl Editor {
                 self.fit_pieces();
                 self.add_parts(parts);
             }
+            Thing::Body => {
+                self.add_parts(parts);
+                self.show_first_step();
+            }
             _ => self.add_parts(parts),
         }
+    }
+
+    /// Have the cross-sections of a new body there to be pulled.
+    fn show_first_step(&mut self) {
+        self.mode = Mode::Handles(rndr_motion::Tool::Move);
+        let made = self.made_one();
+        self.model.step = made.and_then(|made| Some(made.design.steps.first()?.id));
     }
 
     /// The pointer on the picture of `thing`. A click adds it, and a pull into the view
@@ -251,6 +279,9 @@ impl Editor {
                         self.fit_pieces();
                     }
                     self.select_new(count);
+                    if thing == Thing::Body {
+                        self.show_first_step();
+                    }
                 }
             }
             _ => {}
@@ -372,10 +403,18 @@ impl Editor {
     pub(crate) fn library(&self) -> View<Act> {
         let has_own = self.shelf.section == Section::Shapes && self.my_shapes().next().is_some();
         let prints = self.prints();
-        let sections = if prints { Section::PRINT } else { Section::ALL };
+        let sections = if prints {
+            &Section::PRINT[..]
+        } else if self.models() {
+            &Section::MODEL[..]
+        } else {
+            &Section::ALL[..]
+        };
+        let sections = sections.iter().copied();
         let mut things = self.shelf.section.things();
         // It has no inside.
-        things.retain(|thing| !prints || *thing != Thing::Shape(Shape::Plane));
+        let still = self.is_still();
+        things.retain(|thing| !still || *thing != Thing::Shape(Shape::Plane));
         Column {
             gap: style::BAR,
             sections: Row {
@@ -416,7 +455,7 @@ impl Editor {
                     },
                 }
             },
-            import: if !prints {
+            import: if !still {
                 Button(
                     "Add a model…",
                     icon = Upload,
@@ -482,7 +521,7 @@ impl Editor {
                             ),
                             does: Row {
                                 width: Hug,
-                                change: if kept.form().is_some() {
+                                change: if kept.form().is_some_and(|form| form.sketch().is_some()) {
                                     IconButton(
                                         Pencil,
                                         label = "Change {kept.name}",

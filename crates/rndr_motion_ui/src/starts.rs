@@ -14,6 +14,8 @@ use crate::shelf::Thing;
 use crate::style;
 
 const CARD: [f32; 2] = [212.0, 150.0];
+/// Cards beside each other.
+const ACROSS: usize = 3;
 
 /// A scene to start from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,6 +26,8 @@ pub enum Start {
     Brawl,
     /// Something that moves, for a video.
     Movie,
+    /// Something to model, step by step.
+    Model,
     /// Something for a 3D printer, on its bed.
     Print,
     /// Only a floor.
@@ -32,10 +36,11 @@ pub enum Start {
 
 impl Start {
     /// Every one.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Adventure,
         Self::Brawl,
         Self::Movie,
+        Self::Model,
         Self::Print,
         Self::Blank,
     ];
@@ -46,6 +51,7 @@ impl Start {
             Self::Adventure => "Adventure",
             Self::Brawl => "Co-op brawl",
             Self::Movie => "Animation",
+            Self::Model => "3D model",
             Self::Print => "3D print",
             Self::Blank => "Blank",
         }
@@ -58,12 +64,16 @@ impl Start {
             editor.start_print();
             return editor;
         }
+        if self == Self::Model {
+            editor.start_model();
+            return editor;
+        }
         let floor = || Thing::Piece(Piece::Floor);
         let piece = Thing::Piece;
         // How high the floor is.
         const TOP: f32 = 0.1;
         let things: Vec<(Thing, [f32; 3])> = match self {
-            Self::Print => Vec::new(),
+            Self::Model | Self::Print => Vec::new(),
             Self::Blank => vec![(floor(), [0.0; 3])],
             Self::Movie => vec![
                 (floor(), [0.0; 3]),
@@ -123,7 +133,13 @@ impl Start {
     fn picture(self) -> Arc<Picture> {
         static ALL: OnceLock<Vec<Arc<Picture>>> = OnceLock::new();
         let all = ALL.get_or_init(|| {
-            let picture = |start: Start| Arc::new(Picture::of(start.editor().document()));
+            let picture = |start: Start| {
+                let editor = match start {
+                    Self::Model => crate::modeling::example(),
+                    _ => start.editor(),
+                };
+                Arc::new(Picture::of(editor.document()))
+            };
             Start::ALL.map(picture).into()
         });
         let at = Self::ALL.iter().position(|start| *start == self);
@@ -144,20 +160,27 @@ impl Editor {
             gap: style::CARD,
             style: Style { fill: Canvas },
             title: Row {
-                width: Size::Px((CARD[0] + style::PANEL) * Start::ALL.len() as f32 - style::PANEL),
+                width: Size::Px((CARD[0] + style::PANEL) * ACROSS as f32 - style::PANEL),
                 name: Text("What do you want to make?", role = Title),
             },
-            cards: Row {
+            cards: Column {
                 width: Hug,
-                gap: style::PANEL,
-                card: for start in Start::ALL {
-                    Column {
-                        key: start.name(),
-                        width: Size::Px(CARD[0]),
-                        gap: style::SMALL,
-                        align: Center,
-                        picture: self.start_picture(start),
-                        begin: Button(start.name(), on_press = Act::Begin(start)),
+                gap: style::CARD,
+                row: for (at, starts) in Start::ALL.chunks(ACROSS).enumerate() {
+                    Row {
+                        key: at,
+                        width: Hug,
+                        gap: style::PANEL,
+                        card: for start in starts.iter().copied() {
+                            Column {
+                                key: start.name(),
+                                width: Size::Px(CARD[0]),
+                                gap: style::SMALL,
+                                align: Center,
+                                picture: self.start_picture(start),
+                                begin: Button(start.name(), on_press = Act::Begin(start)),
+                            }
+                        },
                     }
                 },
             },
@@ -201,7 +224,13 @@ mod tests {
             assert!(!editor.is_changed() && !editor.project.can_undo());
             assert!(!editor.document().objects().is_empty());
             let plays = matches!(start, Start::Adventure | Start::Brawl);
-            assert_eq!(editor.has_player(), plays || start == Start::Movie);
+            let is_scene = !editor.is_still();
+            assert_eq!(
+                editor.has_player(),
+                plays || start == Start::Movie,
+                "{start:?}"
+            );
+            assert_eq!(is_scene, !matches!(start, Start::Model | Start::Print));
         }
     }
 }

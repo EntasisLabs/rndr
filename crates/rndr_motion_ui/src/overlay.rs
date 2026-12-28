@@ -7,6 +7,8 @@ use rndr_motion::{Cube, Gizmo, Placed, Shape, Tool, View};
 use rndr_paint::{Canvas, Cap, FillRule, Join, Path, Stroke};
 use rndr_ui::{Token, UiTheme};
 
+use crate::modeling::Marks;
+
 /// The outlines of what is selected. What only comes along has a faint one.
 pub fn selection(world: &World, canvas: &mut Canvas, view: View, cubes: &[(Cube, bool)]) {
     let theme = world.resource::<UiTheme>().cloned().unwrap_or_default();
@@ -246,4 +248,71 @@ fn hull(mut points: Vec<[f32; 2]>) -> Vec<[f32; 2]> {
     let mut around = half(&mut points.iter().copied());
     around.extend(half(&mut points.iter().rev().copied()));
     around
+}
+
+/// The side, the edges and the cross-sections of what is modeled.
+pub fn marks(world: &World, canvas: &mut Canvas, view: View, marks: &Marks) {
+    let theme = world.resource::<UiTheme>().cloned().unwrap_or_default();
+    let color = theme.color(Token::Focus);
+    let eye = view.camera.eye();
+    let mut sides = Path::builder();
+    for corners in &marks.sides {
+        let [a, b, c] = *corners;
+        if (b - a).cross(c - a).dot(eye - a) <= 0.0 {
+            continue;
+        }
+        if let [Some(a), Some(b), Some(c)] = corners.map(|at| view.project(at)) {
+            sides.move_to(a);
+            sides.line_to(b);
+            sides.line_to(c);
+            sides.close();
+        }
+    }
+    let faint = |a: f32| Color { a, ..color };
+    canvas.fill(sides.build(), faint(0.3), FillRule::NonZero);
+    let mut line = |line: &[Vec3], color: Color, width: f32| {
+        let mut path = Path::builder();
+        let mut goes_on = false;
+        for at in line {
+            match view.project(*at) {
+                Some(at) if goes_on => path.line_to(at),
+                Some(at) => path.move_to(at),
+                None => {
+                    goes_on = false;
+                    continue;
+                }
+            };
+            goes_on = true;
+        }
+        let pen = Stroke::solid(width)
+            .with_cap(Cap::Round)
+            .with_join(Join::Round);
+        canvas.stroke(path.build(), color, pen);
+    };
+    for (points, is_over) in &marks.lines {
+        line(
+            points,
+            faint(if *is_over { 1.0 } else { 0.6 }),
+            if *is_over { 4.0 } else { 2.0 },
+        );
+    }
+    let Some(ribs) = &marks.ribs else {
+        return;
+    };
+    for (points, picked) in &ribs.lines {
+        line(points, faint(if *picked { 1.0 } else { 0.55 }), 2.0);
+    }
+    for (at, picked) in &ribs.dots {
+        let Some(at) = view.project(*at) else {
+            continue;
+        };
+        let dot = crate::sun::circle(at, if *picked { 6.5 } else { 4.5 });
+        let inside = if *picked {
+            color
+        } else {
+            theme.color(Token::Canvas)
+        };
+        canvas.fill(dot.clone(), inside, FillRule::NonZero);
+        canvas.stroke(dot, color, Stroke::solid(2.0));
+    }
 }

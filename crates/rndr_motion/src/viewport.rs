@@ -86,11 +86,8 @@ impl Part {
             ],
             Shape::Plane => &[(Face::Top, Self::Sheet)],
             Shape::Made(form) => {
-                return form
-                    .faces()
-                    .iter()
-                    .map(|face| (*face, Self::Made))
-                    .collect();
+                let faces = form.mesh().faces();
+                return faces.map(|face| (face, Self::Made)).collect();
             }
             Shape::Bone => &[],
         };

@@ -22,11 +22,12 @@ use crate::game::{Game, NOBODY, ORBIT};
 use crate::level::{Level, Pull};
 use crate::looks::{LookNumber, SkyColor};
 use crate::maker::{MakeAct, Maker};
+use crate::modeling::{ModelDrag, Modeling, StepAct, StepNumber};
 use crate::moves::{film_edit, whole_edit, Motion};
 use crate::pack::{Package, System};
 use crate::pieces::read_color;
 use crate::playback::Voice;
-use crate::printing::{is_for_print, Print, PrintFile};
+use crate::printing::{is_for_still, Print, PrintFile};
 use crate::shelf::{Section, Shelf, Thing};
 use crate::starts::Start;
 use crate::sun;
@@ -65,6 +66,12 @@ pub enum Mode {
     Draw,
     /// Erase strokes.
     Erase,
+    /// Pull the sides of something solid out, or push them in.
+    Push,
+    /// Take the sharpness off edges.
+    Bevel,
+    /// Draw on the sides of something solid, to cut that out or have it stand out.
+    Sketch,
 }
 
 impl Mode {
@@ -72,6 +79,11 @@ impl Mode {
     /// pen.
     pub(crate) fn is_under(self, tool: Self) -> bool {
         self == tool || (self, tool) == (Self::Erase, Self::Draw)
+    }
+
+    /// Whether it changes the shape of what is there.
+    pub(crate) fn models(self) -> bool {
+        matches!(self, Self::Push | Self::Bevel | Self::Sketch)
     }
 }
 
@@ -233,6 +245,8 @@ pub enum Field {
     Keep,
     /// How wide, deep and high the printer is, in millimetres.
     Bed(usize),
+    /// A number of the step that shows of what is modeled.
+    Step(StepNumber),
 }
 
 /// Everything a person can do.
@@ -268,6 +282,8 @@ pub enum Act {
     ChangeKept(usize),
     /// Put what is selected into the library, as one thing.
     Keep,
+    /// Put all of it into the library, as one thing, unless only some is selected.
+    KeepAll,
     /// Take something in My shapes out of the library.
     Forget(usize),
     /// Show the parts of an object in the list, or hide them.
@@ -326,6 +342,8 @@ pub enum Act {
     /// Delete the selected key, animation or sound, or else the selected objects
     /// or camera.
     Delete,
+    /// Do something with the steps that made the selected object.
+    Model(StepAct),
     /// Take the selected animation off the timeline.
     RemoveBlock,
     /// Stop the drag in progress and put things back.
@@ -459,6 +477,8 @@ pub(crate) enum Drag {
     },
     /// Pulling on everything that is selected, or on a copy.
     Several(Pull),
+    /// Pulling on something to model it.
+    Model(Box<ModelDrag>),
     /// Drawing a box around things to select them, from one corner to another.
     Band {
         from: [f32; 2],
@@ -574,6 +594,7 @@ pub struct Editor {
     /// The shape that is being made, which is all there is to do then.
     pub(crate) maker: Option<Maker>,
     pub(crate) print: Print,
+    pub(crate) model: Modeling,
     /// Play mode has just stopped, so its panels are to be back at once.
     pub(crate) returned: bool,
     /// Asks for a frame when there is progress to show.
@@ -640,6 +661,7 @@ impl Editor {
             game: None,
             maker: None,
             print: Print::default(),
+            model: Modeling::default(),
             returned: false,
             wake: Arc::new(NopWake),
             shown: SharedScene::default(),
@@ -708,6 +730,7 @@ impl Editor {
         let project = Project::new(document);
         let mut editor = Self::with(project, selected, Some(path.to_owned()));
         editor.set_up_print();
+        editor.set_up_model();
         Ok(editor)
     }
 
@@ -895,6 +918,9 @@ impl Editor {
             }
             Field::Sky(which) => return self.sky_color(which),
             Field::Bed(side) => return self.bed_side(side).map_or_else(String::new, number),
+            Field::Step(which) => {
+                return self.step_number(which).map_or_else(String::new, number);
+            }
             _ => {}
         }
         let document = self.document();
@@ -1015,7 +1041,7 @@ impl Editor {
         if let Act::Shape(_) = act {
             return;
         }
-        if self.prints() && !is_for_print(&act) {
+        if self.is_still() && !is_for_still(&act) {
             return;
         }
         if self.starting
@@ -1109,6 +1135,12 @@ impl Editor {
             Act::ChangeShape => self.change_shape(),
             Act::ChangeKept(index) => self.change_kept(index),
             Act::Keep => self.keep_selected(),
+            Act::KeepAll => {
+                if self.object().is_none() {
+                    self.select_everything();
+                }
+                self.keep_selected();
+            }
             Act::Forget(index) => self.forget(index),
             Act::Shape(_) => {}
             Act::Unfold(id) => {
@@ -1172,6 +1204,8 @@ impl Editor {
                     self.block = blocks.map(|b| b.id).max_by_key(|id| id.0);
                 }
             }
+            Act::Model(act) => self.step_act(act),
+            Act::Delete if self.model.step.is_some() => self.step_act(StepAct::Remove),
             Act::Delete => self.delete(),
             Act::RemoveBlock => {
                 if let Some(id) = self.block {
@@ -1182,6 +1216,7 @@ impl Editor {
                 // Only when there is something to go back to.
                 self.starting = self.document() == &Document::default();
             }
+            Act::Cancel if self.drag.is_none() && !self.attaching && self.leave_model() => {}
             Act::Cancel => self.cancel_drag(),
             Act::Undo => {
                 // Undo in a drag gives the drag up.
@@ -1199,9 +1234,13 @@ impl Editor {
             Act::Mode(mode) => {
                 self.mode = mode;
                 self.hover = None;
+                self.model.over = None;
+                self.model.rib = None;
                 match mode {
                     Mode::Pose => self.work = Work::Animate,
-                    Mode::Draw | Mode::Erase => self.work = Work::Build,
+                    Mode::Draw | Mode::Erase | Mode::Push | Mode::Bevel | Mode::Sketch => {
+                        self.work = Work::Build;
+                    }
                     Mode::Handles(_) => {}
                 }
             }
@@ -1392,6 +1431,9 @@ impl Editor {
         self.selected = pick;
         self.shelf.keep_as = None;
         self.shows_keys = false;
+        self.model.step = None;
+        self.model.rib = None;
+        self.model.over = None;
         self.select_one();
         // Or Delete would take a key when the object was picked last.
         self.key = None;
@@ -1601,10 +1643,11 @@ impl Editor {
 
     fn set_work(&mut self, work: Work) {
         self.work = work;
+        self.model.step = None;
         let fits = match self.mode {
             Mode::Handles(_) => true,
             Mode::Pose => work == Work::Animate,
-            Mode::Draw | Mode::Erase => work == Work::Build,
+            _ => work == Work::Build,
         };
         if !fits {
             self.mode = Mode::Handles(Tool::Move);
@@ -1886,7 +1929,7 @@ impl Editor {
     /// Whether there is someone to play as.
     #[cfg(test)]
     pub(crate) fn has_player(&self) -> bool {
-        self.document().printer().is_none() && self.played().is_some()
+        !self.is_still() && self.played().is_some()
     }
 
     /// The question where a game goes.
@@ -2082,6 +2125,14 @@ impl Editor {
     }
 
     fn submit(&mut self, field: Field, text: String) {
+        if let Field::Step(which) = field {
+            self.draft = None;
+            if self.text(field) != text && self.write_step(which, &text).is_none() {
+                self.status = format!("`{}` is not a number", text.trim());
+                self.draft = Some((field, text));
+            }
+            return;
+        }
         if field == Field::Keep {
             self.draft = None;
             self.shelf.keep_as = Some(text);
@@ -2198,8 +2249,10 @@ impl Editor {
     }
 
     pub(crate) fn finish_drag(&mut self) {
-        self.drag = None;
-        self.project.commit();
+        match self.drag.take() {
+            Some(Drag::Model(drag)) => self.finish_model(*drag),
+            _ => self.project.commit(),
+        }
     }
 
     pub(crate) fn scene(&self) -> Scene3d {
@@ -2215,7 +2268,10 @@ impl Editor {
         };
         let at = event.at;
         match event.kind {
-            PointerKind::Hover => self.hover = self.handle(at, view).map(|(axis, ..)| axis),
+            PointerKind::Hover => {
+                self.hover = self.handle(at, view).map(|(axis, ..)| axis);
+                self.hover_model(view, at);
+            }
             PointerKind::Press => self.press(event, view),
             PointerKind::Drag => self.pull(at, view),
             PointerKind::Release => {
@@ -2228,6 +2284,10 @@ impl Editor {
                     Some(Drag::Orbit { from: Some(_), .. } | Drag::Hand { press: Some(_), .. })
                         if event.button == PointerButton::Left =>
                     {
+                        if !self.attaching && self.click_model(view, at) {
+                            self.drag = None;
+                            return;
+                        }
                         let object = under(self).map(|id| self.clicked(id));
                         self.pick(object.map(Pick::Object));
                     }
@@ -2252,8 +2312,8 @@ impl Editor {
         let Mode::Handles(tool) = self.mode else {
             return None;
         };
-        // They would be in front of what is being picked.
-        if self.attaching {
+        // They would be in front of what is being picked, or pulled.
+        if self.attaching || self.shows_ribs() {
             return None;
         }
         let property = match tool {
@@ -2295,6 +2355,12 @@ impl Editor {
             slide: event.button != PointerButton::Left,
         });
         if event.button != PointerButton::Left {
+            return;
+        }
+        if !self.attaching && self.press_model(event, view) {
+            return;
+        }
+        if self.mode.models() {
             return;
         }
         if self.level.held.shift && matches!(self.mode, Mode::Handles(_)) && !self.attaching {
@@ -2395,6 +2461,7 @@ impl Editor {
         };
         match &mut self.drag {
             Some(Drag::Several(_)) => self.pull_several(at),
+            Some(Drag::Model(_)) => self.pull_model(at, view),
             Some(Drag::Hand { .. }) => self.slide_by_hand(at, view),
             Some(Drag::Band { from, to }) => {
                 if to.is_some() || (at[0] - from[0]).hypot(at[1] - from[1]) >= CLICK {
@@ -2690,7 +2757,7 @@ pub(crate) fn shape_name(shape: &Shape) -> &'static str {
 }
 
 /// Up to three decimals, and no more than it needs.
-fn number(value: f32) -> String {
+pub(crate) fn number(value: f32) -> String {
     let text = format!("{value:.3}");
     let text = text.trim_end_matches('0').trim_end_matches('.');
     if text == "-0" { "0" } else { text }.to_owned()

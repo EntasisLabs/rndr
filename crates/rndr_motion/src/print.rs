@@ -10,7 +10,7 @@ use manifold_rust::types::{Error, MeshGL64, OpType};
 use rndr_core::Color;
 
 use crate::document::{Document, Edit, Look, ObjectId, Printer, Shift};
-use crate::form::Form;
+use crate::form::{smooth, Form};
 use crate::scene::{Cube, Scene3d, Shape};
 
 mod file;
@@ -667,6 +667,12 @@ fn ball(steps: u64) -> Corners {
 
 /// Each corner once.
 fn made(form: &Form) -> Corners {
+    if let Some((places, corners)) = form.surface() {
+        let (middle, size) = (form.middle().as_dvec3(), form.size().as_dvec3());
+        let places = places.iter().map(|at| (at.as_dvec3() - middle) / size);
+        let corners = corners.iter().map(|c| c.map(u64::from));
+        return (places.collect(), corners.collect());
+    }
     // The sides of its box are just that.
     let exact = |v: f32| {
         let side = 0.5f64.copysign(v.into());
@@ -699,40 +705,20 @@ fn made(form: &Form) -> Corners {
 fn shown(solid: &Manifold, cube: &Cube) -> Form {
     let mesh = solid.get_mesh_gl64(-1);
     let places = places(&mesh);
-    let corners: Vec<[usize; 3]> = (0..mesh.num_tri())
-        .map(|at| mesh.get_tri_verts(at).map(|v| v as usize))
+    let corners: Vec<[u32; 3]> = (0..mesh.num_tri())
+        .map(|at| mesh.get_tri_verts(at).map(|v| v as u32))
         .collect();
-    let normals: Vec<DVec3> = corners
-        .iter()
-        .map(|c| {
-            let [a, b, c] = c.map(|v| places[v]);
-            (b - a).cross(c - a).normalize_or_zero()
-        })
-        .collect();
-    // Which triangles meet at each corner, and with how wide an angle. That is how much each
-    // counts, or it would matter how a flat side is cut into triangles.
-    let mut meet: Vec<Vec<(usize, f64)>> = vec![Vec::new(); places.len()];
-    for (at, own) in corners.iter().enumerate() {
-        for corner in 0..3 {
-            let [v, next, last] = [0, 1, 2].map(|step| own[(corner + step) % 3]);
-            let ways = [next, last].map(|to| places[to] - places[v]);
-            meet[v].push((at, ways[0].angle_between(ways[1])));
-        }
-    }
+    let normals = smooth::normals(&places, &corners, BEND);
     let model = cube.model();
     let to_own =
         (DMat4::from_scale(DVec3::splat(Printer::UNIT.into())) * model.as_dmat4()).inverse();
     let mut all = Vec::with_capacity(corners.len() * 3);
     for (own, normal) in corners.iter().zip(&normals) {
-        for v in own {
-            let others = meet[*v].iter().map(|(at, wide)| (normals[*at], *wide));
-            let alike = others.filter(|(other, _)| other.dot(*normal) > BEND);
-            let sum: DVec3 = alike.map(|(other, wide)| other * wide).sum();
-            let normal = sum.normalize_or(*normal).as_vec3();
+        for (v, normal) in own.iter().zip(normal) {
             all.push([
-                to_own.transform_point3(places[*v]).as_vec3(),
+                to_own.transform_point3(places[*v as usize]).as_vec3(),
                 // The way back from how normals go into the scene.
-                (model.transpose().transform_vector3(normal)).normalize_or_zero(),
+                (model.transpose().transform_vector3(normal.as_vec3())).normalize_or_zero(),
             ]);
         }
     }
