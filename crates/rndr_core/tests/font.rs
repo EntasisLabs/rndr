@@ -152,6 +152,33 @@ fn ellipsis_stays_on_one_line_inside_the_label() {
 }
 
 #[test]
+fn a_box_that_was_rounded_down_still_shows_all_of_its_text() {
+    let mut world = World::new();
+    world.insert_resource(Viewport::new(400.0, 80.0));
+    ensure_text_engine(&mut world);
+    let entity = world.spawn((
+        px(200.0, 36.0),
+        Label::new("Body").overflow(TextOverflow::Ellipsis),
+    ));
+    layout_propagate(&mut world);
+    apply_text_layout(&mut world);
+    let text = world.get::<TextLayout>(entity).unwrap().width;
+    let around = 200.0 - field_text_width(200.0, CELL_W);
+    let mut end_with = |narrower: f32| {
+        world.get_mut::<Rect>(entity).unwrap().w = around + text - narrower;
+        apply_text_layout(&mut world);
+        world
+            .get::<TextLayout>(entity)
+            .unwrap()
+            .glyphs
+            .last()
+            .map(|glyph| glyph.ch)
+    };
+    assert_eq!(end_with(0.9), Some('y'));
+    assert_eq!(end_with(2.0), Some('…'));
+}
+
+#[test]
 fn wrap_keeps_every_line_inside_the_label() {
     let mut world = World::new();
     world.insert_resource(Viewport::new(200.0, 200.0));

@@ -1,5 +1,6 @@
 //! Shapes that people make: a flat outline, pulled thick or spun round.
 
+use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
 use glam::{Vec2, Vec3};
@@ -258,6 +259,8 @@ impl From<Form> for Written {
 
 /// How alike the normals of two triangles are that bend into each other.
 pub(crate) const BENDS: f64 = 0.95;
+/// The shortest line of an outline, as a share of the longest side.
+const CRUMB: f32 = 0.05;
 
 impl Form {
     /// Make a shape of `sketch`.
@@ -445,7 +448,41 @@ impl Form {
     pub fn outline(&self, eye: Vec3) -> Vec<[Vec3; 2]> {
         let edges = self.edges.get_or_init(|| self.mesh.edges());
         let shown = edges.iter().filter(|edge| edge.shows(eye));
-        shown.map(|edge| edge.ends).collect()
+        let shown = shown.map(|edge| edge.ends).collect();
+        if self.design.is_some() {
+            self.without_crumbs(shown)
+        } else {
+            shown
+        }
+    }
+
+    /// Without lines that end after a moment. Seen from the side, a few of the many small
+    /// triangles of a bend face the other way than those around them.
+    fn without_crumbs(&self, lines: Vec<[Vec3; 2]>) -> Vec<[Vec3; 2]> {
+        let mut own: Vec<u32> = (0..lines.len() as u32).collect();
+        let mut at_place: HashMap<[u32; 3], u32> = HashMap::new();
+        for (at, ends) in lines.iter().enumerate() {
+            for end in ends {
+                let first = *at_place
+                    .entry(end.to_array().map(f32::to_bits))
+                    .or_insert(at as u32);
+                let (a, b) = (
+                    smooth::top(&mut own, at as u32),
+                    smooth::top(&mut own, first),
+                );
+                own[a as usize] = b;
+            }
+        }
+        let mut long = vec![0.0; lines.len()];
+        for (at, [a, b]) in lines.iter().enumerate() {
+            long[smooth::top(&mut own, at as u32) as usize] += ((*b - *a) * self.size).length();
+        }
+        let least = self.size.max_element() * CRUMB;
+        let whole = |at: usize| long[smooth::top(&mut own, at as u32) as usize] >= least;
+        let keep: Vec<bool> = (0..lines.len()).map(whole).collect();
+        let kept = lines.into_iter().zip(keep);
+        kept.filter_map(|(line, keep)| keep.then_some(line))
+            .collect()
     }
 
     /// Triangles of it with less detail, in its own space, for a small picture.

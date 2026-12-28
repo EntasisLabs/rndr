@@ -16,6 +16,9 @@ const FINE: f64 = 1_048_576.0;
 /// Steps in each bend of a cross-section, and from each to the next.
 const BEND_STEPS: usize = 8;
 const RIB_STEPS: usize = 12;
+/// The most that light may break between two triangles of a side, and pieces of a side.
+const CREASE: f64 = 0.06;
+const MOST_PIECES: usize = 12;
 
 /// A side in the numbers that solids carry along.
 pub(super) fn number(side: Side) -> u64 {
@@ -296,6 +299,7 @@ pub(super) fn blended(
             rings.push((far[rib] + long * t, (0..sides.len()).map(at).collect()));
         }
     }
+    divide(&mut rings, &mut sides);
     if let Some(first) = rings.first_mut() {
         first.0 -= more[0];
     }
@@ -327,6 +331,36 @@ pub(super) fn blended(
         }
     }
     shell.done()
+}
+
+/// Cut the straight sides of `rings` into pieces where they turn from one ring to the
+/// next. Two long triangles can't follow that, and there would be a crease between them.
+fn divide(rings: &mut [(f64, Vec<DVec2>)], sides: &mut Vec<u64>) {
+    let count = sides.len();
+    let pieces: Vec<usize> = (0..count)
+        .map(|on| {
+            let way = |ring: &(f64, Vec<DVec2>)| ring.1[(on + 1) % count] - ring.1[on];
+            let crease = rings.windows(2).map(|two| {
+                let [a, b] = [way(&two[0]), way(&two[1])];
+                let turn = a.normalize_or_zero().perp_dot(b.normalize_or_zero()).abs();
+                turn * a.length().max(b.length()) / (two[1].0 - two[0].0)
+            });
+            let crease = crease.fold(0.0, f64::max);
+            ((crease / CREASE).ceil() as usize).clamp(1, MOST_PIECES)
+        })
+        .collect();
+    let each = |line: &[DVec2]| -> Vec<DVec2> {
+        let all = (0..count).flat_map(|on| {
+            let (from, to, pieces) = (line[on], line[(on + 1) % count], pieces[on]);
+            (0..pieces).map(move |part| from.lerp(to, part as f64 / pieces as f64))
+        });
+        all.collect()
+    };
+    for ring in rings {
+        ring.1 = each(&ring.1);
+    }
+    let all = sides.iter().zip(&pieces);
+    *sides = all.flat_map(|(side, n)| vec![*side; *n]).collect();
 }
 
 /// How steep a line through `values` is at each, so that it never swings out beyond them.

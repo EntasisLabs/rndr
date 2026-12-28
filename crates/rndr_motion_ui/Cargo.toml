@@ -31,6 +31,10 @@ name = "level"
 required-features = ["editor"]
 
 [[test]]
+name = "model"
+required-features = ["editor"]
+
+[[test]]
 name = "play"
 required-features = ["editor"]
 

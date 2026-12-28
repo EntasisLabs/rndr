@@ -710,6 +710,7 @@ impl Editor {
         other.wake = Arc::clone(&self.wake);
         other.shelf.hand.set(self.shelf.hand.get());
         other.level.held = self.level.held;
+        other.level.copied = self.level.copied.take();
         other.shelf.own = std::mem::take(&mut self.shelf.own);
         other.meet_shapes();
         // Its panels are there at once.

@@ -40,7 +40,8 @@ pub(crate) struct Level {
     pub step: f32,
     /// Whether snapping was turned on or off by hand.
     pub chosen: bool,
-    copied: Option<Arc<Copied>>,
+    /// What was copied, here or in what was open before.
+    pub copied: Option<Arc<Copied>>,
     /// The last duplicate, and the middle of what it was made of.
     last: Option<(Vec<ObjectId>, Vec3)>,
 }

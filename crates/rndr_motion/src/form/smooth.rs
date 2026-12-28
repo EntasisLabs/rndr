@@ -68,7 +68,7 @@ pub(crate) fn normals(places: &[DVec3], corners: &[[u32; 3]], alike: f64) -> Vec
 }
 
 /// The number that a side goes by.
-fn top(side: &mut [u32], mut at: u32) -> u32 {
+pub(super) fn top(side: &mut [u32], mut at: u32) -> u32 {
     while side[at as usize] != at {
         side[at as usize] = side[side[at as usize] as usize];
         at = side[at as usize];

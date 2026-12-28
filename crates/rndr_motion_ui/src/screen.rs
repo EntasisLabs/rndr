@@ -63,7 +63,7 @@ const JOINTS: [(&str, Vec3); 3] = [
 ];
 
 /// What the keyboard and the pointer do.
-pub(crate) const HINTS: [(&str, &str); 17] = [
+pub(crate) const HINTS: [(&str, &str); 18] = [
     ("Drag a thing", "move it"),
     ("Drag beside", "turn the view"),
     ("Right drag", "slide the view"),
@@ -75,6 +75,7 @@ pub(crate) const HINTS: [(&str, &str); 17] = [
     ("Alt drag arrow", "pull off a copy"),
     (HOLD_KEY, "snap, or don't"),
     ("G  R  S", "move, turn, size"),
+    ("U  B  C", "push, bevel, sketch"),
     ("T", "put down on what is under"),
     ("N", "snap on or off"),
     ("F", "look at it"),

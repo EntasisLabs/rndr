@@ -79,6 +79,15 @@
 //! program of the printer, which has it in the right size, and the colours in a 3MF.
 //! Models from a file and drawings aren't printed.
 //!
+//! **3D model** starts something to model, one step after the other. **Push** pulls a side
+//! out or pushes it in. **Bevel** takes the edge off where it is dragged, round or flat.
+//! **Sketch** draws on a side, and what is drawn is cut in or stands out. A **Body** goes
+//! through several cross-sections in one smooth skin, such as the shell of a car, and
+//! **Mirror it** has one half make the other. The inspector lists the steps, and each can
+//! still be changed or taken out later, with what came after it done again. What is
+//! modeled can be copied into a game, or saved to **My shapes**, and anything
+//! can be modeled further in there too.
+//!
 //! Under **More**, an object can be attached to another, and then it moves and turns with it. It
 //! turns about its joint. **Figure** adds a person made that way, and **Pose**
 //! bends its limbs. A planted foot stays where it is while the rest moves.

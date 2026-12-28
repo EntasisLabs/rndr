@@ -163,12 +163,15 @@ impl Editor {
         });
         let form = Arc::clone(&made.built.form);
         let touch = unmirrored(&made.design, touch);
-        let axes = [Vec3::X, Vec3::Y, Vec3::Z].map(|axis| axis * touch.out.dot(axis).signum());
-        let near = axes.into_iter().find(|axis| axis.dot(touch.out) > 0.75);
-        let out = if is_flat {
-            touch.out
-        } else {
-            near.unwrap_or(touch.out)
+        // Something round has no way that it faces, so the nearest straight one is as good.
+        let axes = [Vec3::X, Vec3::Y, Vec3::Z];
+        let share = |axis: &Vec3| touch.out.dot(*axis).abs();
+        let near = axes
+            .into_iter()
+            .max_by(|a, b| share(a).total_cmp(&share(b)));
+        let out = match near {
+            Some(axis) if !is_flat => axis * touch.out.dot(axis).signum(),
+            _ => touch.out,
         };
         let mut spot = Spot::facing(touch.at, out);
         let [low, high] = reach(&form, out);
