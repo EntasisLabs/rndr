@@ -1,11 +1,11 @@
 // Exponential height fog, Henyey-Greenstein forward sun in-scattering, and
 // volumetric crepuscular light shafts using fullscreen-triangle fragment passes
-// (WebGL2/WebGPU/Vulkan/Metal/DX12 compatible — no compute shaders or storage textures).
+// (WebGPU/Vulkan/Metal/DX12 compatible — no compute shaders or storage textures).
 //
 // Concatenated after `csm.wgsl` and `tonemap.wgsl` when compiled by `FogPass`.
 
 const FOG_PI: f32 = 3.14159265359;
-const FOG_SKY_DEPTH: f32 = 0.9999;
+const FOG_SKY_DEPTH: f32 = 1.0;
 const FOG_SHAFT_STEPS: u32 = 16u;
 const FOG_EXP_MIN: f32 = -60.0;
 const FOG_EXP_MAX: f32 = 20.0;
@@ -23,7 +23,7 @@ struct FogUniforms {
     light_color: vec4<f32>,
     // rgb = resolved linear fog colour (override or sky horizon), w = volumetric shaft strength.
     fog_color: vec4<f32>,
-    // x = density, y = height_falloff, z = base_height, w = max sky fog distance.
+    // x = density, y = height_falloff, z = base_height, w = max fog distance (shared by geometry and sky).
     height_cfg: vec4<f32>,
     // xy = depth texture dimensions, zw = fog target dimensions.
     sizes: vec4<f32>,
@@ -144,7 +144,7 @@ fn eval_fs(in: FogOut) -> @location(0) vec4<f32> {
 
     let falloff = max(fog.height_cfg.y, 0.0);
     let base_height = fog.height_cfg.z;
-    let max_sky_dist = fog.height_cfg.w;
+    let max_fog_dist = fog.height_cfg.w;
 
     let depth_uv = snap_depth_uv(in.uv);
     let depth = sample_depth(depth_uv);
@@ -156,7 +156,7 @@ fn eval_fs(in: FogOut) -> @location(0) vec4<f32> {
     let to_world = world - eye;
     let raw_dist = length(to_world);
     let ray_dir = to_world / max(raw_dist, 1e-5);
-    let dist = select(raw_dist, min(raw_dist, max_sky_dist), is_sky);
+    let dist = min(raw_dist, max_fog_dist);
 
     let tau = height_fog_optical_depth(eye.y, ray_dir.y, dist, density, falloff, base_height);
     let transmittance = clamp(exp(-tau), 0.0, 1.0);

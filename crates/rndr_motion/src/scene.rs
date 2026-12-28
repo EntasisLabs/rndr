@@ -128,7 +128,7 @@ impl LocalLight {
 }
 
 /// Exponential height fog with Henyey-Greenstein sun in-scattering and optional volumetric shafts.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Fog {
     /// Optical density at [`Self::base_height`] (`0.0` disables height fog).
     pub density: f32,
@@ -139,6 +139,11 @@ pub struct Fog {
     /// Forward sun in-scattering intensity (`0.0..=1.0`).
     pub inscattering: f32,
     /// Optional fog tint override; `None` inherits the sky horizon colour.
+    #[serde(
+        default,
+        with = "crate::document::opt_color",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub color: Option<Color>,
     /// Volumetric crepuscular light shaft strength (`0.0` disables shadow raymarch).
     pub shafts: f32,

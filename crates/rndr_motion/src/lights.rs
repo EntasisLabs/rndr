@@ -1,6 +1,6 @@
 //! Multi-light PBR packing (point, spot, and rectangular area lights).
 //!
-//! Packs up to [`MAX_LOCAL_LIGHTS`] scene lights into a WebGL2-compatible uniform buffer
+//! Packs up to [`MAX_LOCAL_LIGHTS`] scene lights into a compact uniform buffer
 //! matching `LightsUniform` in `lights.wgsl`.
 
 use std::f32::consts::PI;
@@ -24,7 +24,7 @@ pub(crate) const MAX_LOCAL_LIGHTS: usize = 32;
 pub(crate) const LOCAL_LIGHT_FLOATS: usize = 20;
 
 /// Total `f32` count of `LightsUniform`: 4-float header (`[count, 0, 0, 0]`) +
-/// [`MAX_LOCAL_LIGHTS`] × [`LOCAL_LIGHT_FLOATS`] = 644 floats (2576 bytes, WebGL2 16 KB UBO safe).
+/// [`MAX_LOCAL_LIGHTS`] × [`LOCAL_LIGHT_FLOATS`] = 644 floats (2576 bytes, 16-byte aligned).
 #[allow(dead_code)] // Wired into viewport pipelines in Wave 3.
 pub(crate) const LIGHTS_UNIFORM_FLOATS: usize = 4 + MAX_LOCAL_LIGHTS * LOCAL_LIGHT_FLOATS;
 
@@ -458,7 +458,7 @@ fn test_fs() -> @location(0) vec4<f32> {
         0.35,
         0.5,
     );
-    return vec4<f32>(lit, 1.0);
+    return vec4<f32>(lit.diffuse + lit.specular, 1.0);
 }
 "#
                 );

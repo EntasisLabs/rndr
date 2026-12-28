@@ -1,5 +1,5 @@
 // Screen-Space Reflections (SSR): raymarch trace pass and roughness-guided
-// edge-preserving resolve pass using fullscreen triangles (WebGL2/WebGPU/Vulkan/Metal/DX12).
+// edge-preserving resolve pass using fullscreen triangles (WebGPU/Vulkan/Metal/DX12).
 
 struct SsrUniform {
     view_proj: mat4x4<f32>,
@@ -19,10 +19,11 @@ struct SsrUniform {
 @group(0) @binding(3) var normal_roughness_tex: texture_2d<f32>;
 @group(0) @binding(4) var hdr_sampler: sampler;
 @group(0) @binding(5) var trace_tex: texture_2d<f32>;
+@group(0) @binding(6) var f0_tex: texture_2d<f32>;
 
 const SSR_STEPS: u32 = 32u;
 const SSR_REFINE_STEPS: u32 = 4u;
-const SSR_SKY_DEPTH: f32 = 0.9999;
+const SSR_SKY_DEPTH: f32 = 1.0;
 
 struct VsOut {
     @builtin(position) clip: vec4<f32>,
@@ -215,13 +216,20 @@ fn ssr_trace_fs(in: VsOut) -> @location(0) vec4<f32> {
 
     let dist_fade = 1.0 - smoothstep(max_distance * 0.6, max_distance, hit_t);
 
+    let f0_sample = textureLoad(f0_tex, cpx, 0);
+    let f0 = f0_sample.rgb;
+    let metallic = f0_sample.a;
     let one_minus_ndotv = 1.0 - clamp(n_dot_v, 0.0, 1.0);
     let f2 = one_minus_ndotv * one_minus_ndotv;
-    let fresnel = mix(0.35, 1.0, f2 * f2);
+    let fresnel_rgb = f0 + (vec3<f32>(1.0) - f0) * (f2 * f2 * one_minus_ndotv);
+    let fresnel_max = max(fresnel_rgb.r, max(fresnel_rgb.g, fresnel_rgb.b));
+    let replace_weight = mix(fresnel_max, 1.0, metallic);
 
-    let confidence = clamp(edge_fade * rough_fade * dist_fade * fresnel * strength, 0.0, 1.0);
+    let hit_weight = clamp(edge_fade * rough_fade * dist_fade * strength, 0.0, 1.0);
+    let confidence = clamp(hit_weight * replace_weight, 0.0, 1.0);
     let hit_hdr = max(textureSampleLevel(hdr_tex, hdr_sampler, hit_uv, 0.0).rgb, vec3<f32>(0.0));
-    return vec4<f32>(hit_hdr, confidence);
+    let tinted = hit_hdr * (fresnel_rgb / max(replace_weight, 1e-4));
+    return vec4<f32>(tinted, confidence);
 }
 
 // Pass 2: 3x3 roughness-guided, depth/normal/roughness edge-preserving resolve.

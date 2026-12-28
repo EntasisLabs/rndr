@@ -33,6 +33,13 @@ struct Frame {
     // and how soon its colour changes above the horizon.
     sky_light: vec4<f32>,
     ground_light: vec4<f32>,
+    // Exponential height fog parameters for clear surfaces & sparks:
+    // x = density (<= 0 disables), y = height_falloff, z = base_height, w = max fog distance.
+    height_fog_cfg: vec4<f32>,
+    // rgb = linear fog colour, w = forward sun in-scattering strength.
+    height_fog_color: vec4<f32>,
+    // rgb = linear sun radiance, w = Henyey-Greenstein anisotropy g.
+    height_fog_sun: vec4<f32>,
 }
 
 // Group 0 for shaded rendering: Frame + 4-cascade shadow array + Sky IBL + GTAO.
@@ -283,8 +290,8 @@ fn shade_pbr(
         mat.clearcoat,
     );
 
-    var color = ambient_diffuse + direct_diffuse + local_lit + mat.emissive;
-    let total_spec = direct_specular + ambient_specular;
+    var color = ambient_diffuse + direct_diffuse + local_lit.diffuse + mat.emissive;
+    let total_spec = direct_specular + ambient_specular + local_lit.specular;
     color = color * mat.opacity + total_spec * smoothstep(0.0, 0.3, mat.opacity);
 
     if (mode == VIEW_CASCADES) {
@@ -295,7 +302,55 @@ fn shade_pbr(
         color = mix(color, vec3<f32>(0.12, 0.85, 1.0) * mat.opacity, edge * 0.85);
     }
 
-    return vec4<f32>(fogged(color, world, mat.opacity), mat.opacity);
+    var out_rgb = fogged(color, world, mat.opacity);
+    if (mat.opacity < 0.999 && frame.height_fog_cfg.x > 1e-6) {
+        let hf = eval_clear_height_fog(world);
+        out_rgb = out_rgb * hf.a + hf.rgb * mat.opacity;
+    }
+    return vec4<f32>(out_rgb, mat.opacity);
+}
+
+// Analytical exponential height fog for transparent geometry and sparks drawn after the
+// opaque SSR + Fog composite pass. Matches `fog.wgsl::eval_height_fog`.
+fn eval_clear_height_fog(world: vec3<f32>) -> vec4<f32> {
+    let density = frame.height_fog_cfg.x;
+    if (density <= 1e-6) {
+        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    }
+    let falloff = max(frame.height_fog_cfg.y, 0.0);
+    let base_height = frame.height_fog_cfg.z;
+    let max_dist = frame.height_fog_cfg.w;
+    let to_world = world - frame.eye.xyz;
+    let raw_dist = length(to_world);
+    let ray_dir = to_world / max(raw_dist, 1e-5);
+    let dist = min(raw_dist, max_dist);
+
+    let b0 = falloff * (frame.eye.y - base_height);
+    let a = falloff * ray_dir.y;
+    let x = a * dist;
+    var tau = 0.0;
+    if (abs(x) < 1e-3) {
+        let peak = exp(clamp(-b0, -60.0, 20.0));
+        tau = max(density * peak * dist * (1.0 - 0.5 * x + (x * x) / 6.0), 0.0);
+    } else {
+        let b1 = b0 + x;
+        let max_exp = clamp(max(-b0, -b1), -60.0, 20.0);
+        tau = max(density * exp(max_exp) * (1.0 - exp(-abs(x))) / abs(a), 0.0);
+    }
+    let transmittance = clamp(exp(-tau), 0.0, 1.0);
+    let fog_amount = 1.0 - transmittance;
+    var inscatter = max(frame.height_fog_color.rgb, vec3<f32>(0.0)) * fog_amount;
+    let inscattering = max(frame.height_fog_color.w, 0.0);
+    let sun_dir = frame.light.xyz;
+    if (inscattering > 0.0 && dot(sun_dir, sun_dir) > 0.25) {
+        let gc = clamp(frame.height_fog_sun.w, -0.99, 0.99);
+        let ct = clamp(dot(ray_dir, sun_dir), -1.0, 1.0);
+        let g2 = gc * gc;
+        let denom = max(1.0 + g2 - 2.0 * gc * ct, 1e-4);
+        let phase = (1.0 - g2) / (4.0 * PI * denom * sqrt(denom));
+        inscatter += max(frame.height_fog_sun.rgb, vec3<f32>(0.0)) * (inscattering * phase * fog_amount);
+    }
+    return vec4<f32>(max(inscatter, vec3<f32>(0.0)), transmittance);
 }
 
 // Backwards-compatible helper used by `ground_fs` in `sky.wgsl`.
@@ -516,9 +571,47 @@ fn thin_fs(in: ThinOut) {
     }
 }
 
+// Perturbs `n` by a tangent-space normal `tn` using screen-space derivatives computed
+// in uniform control flow. Solves `dp = du * T + dv * B` directly via Cramer's rule so
+// `T` always points along `+u` and `B` always points along `+v` regardless of WGSL `dpdy`
+// screen-Y orientation or UV handedness.
+fn apply_paint_normal(
+    n: vec3<f32>,
+    tn: vec3<f32>,
+    dp1: vec3<f32>,
+    dp2: vec3<f32>,
+    duv1: vec2<f32>,
+    duv2: vec2<f32>,
+) -> vec3<f32> {
+    if (abs(tn.x) <= 0.006 && abs(tn.y) <= 0.006) {
+        return n;
+    }
+    let det_uv = duv1.x * duv2.y - duv1.y * duv2.x;
+    if (abs(det_uv) <= 1e-12) {
+        return n;
+    }
+    let inv_det = 1.0 / det_uv;
+    let t_raw = (dp1 * duv2.y - dp2 * duv1.y) * inv_det;
+    let b_raw = (dp2 * duv1.x - dp1 * duv2.x) * inv_det;
+    let t_proj = t_raw - n * dot(t_raw, n);
+    let b_proj = b_raw - n * dot(b_raw, n);
+    let t_len = length(t_proj);
+    let b_len = length(b_proj);
+    if (t_len <= 1e-5 || b_len <= 1e-5) {
+        return n;
+    }
+    let t_dir = t_proj / t_len;
+    let b_dir = b_proj / b_len;
+    return normalize(t_dir * tn.x + b_dir * tn.y + n * max(tn.z, 0.05));
+}
+
 @fragment
 fn face_fs(in: FaceOut) -> @location(0) vec4<f32> {
     let bary_fw = fwidth(in.bary);
+    let dp1 = dpdx(in.world);
+    let dp2 = dpdy(in.world);
+    let duv1 = dpdx(in.uv);
+    let duv2 = dpdy(in.uv);
     var texel = textureSample(canvas, canvas_sampler, in.uv);
     if (frame.light_color.w > 0.5) {
         texel = vec4(to_linear(texel.rgb), texel.a);
@@ -542,68 +635,122 @@ fn face_fs(in: FaceOut) -> @location(0) vec4<f32> {
         pbr.x = mr_sample.b;
         pbr.y = clamp(mr_sample.g, 0.04, 1.0);
         let tn = tn_sample.xyz * 2.0 - 1.0;
-        if (abs(tn.x) > 0.006 || abs(tn.y) > 0.006) {
-            let dp1 = dpdx(in.world);
-            let dp2 = dpdy(in.world);
-            let duv1 = dpdx(in.uv);
-            let duv2 = dpdy(in.uv);
-            let dp2perp = cross(dp2, n);
-            let dp1perp = cross(n, dp1);
-            let t_raw = dp2perp * duv1.x + dp1perp * duv2.x;
-            let b_raw = dp2perp * duv1.y + dp1perp * duv2.y;
-            let inv_max = inverseSqrt(max(dot(t_raw, t_raw), dot(b_raw, b_raw)));
-            if (inv_max < 1e5) {
-                let t_dir = t_raw * inv_max;
-                let b_dir = b_raw * inv_max;
-                n = normalize(t_dir * tn.x + b_dir * tn.y + n * max(tn.z, 0.05));
-            }
-        }
+        n = apply_paint_normal(n, tn, dp1, dp2, duv1, duv2);
     }
     return surface(albedo, in.world, n, max(in.color.w, 0.0), in.clip.xy, in.look, pbr, in.bary, bary_fw);
 }
 
-// 1x world-normal + roughness G-buffer prepass for screen-space reflections (SSR).
-struct GbufOut {
+// 1x G-buffer prepass for screen-space reflections (SSR):
+// location(0) = world normal * 0.5 + 0.5, roughness
+// location(1) = linear F0.rgb, metallic
+struct GbufTarget {
+    @location(0) normal_roughness: vec4<f32>,
+    @location(1) material_f0: vec4<f32>,
+}
+
+struct GbufFaceOut {
     @builtin(position) clip: vec4<f32>,
-    @location(0) normal: vec3<f32>,
-    @location(1) @interpolate(flat) roughness: f32,
+    @location(0) world: vec3<f32>,
+    @location(1) uv: vec2<f32>,
+    @location(2) @interpolate(flat) normal: vec3<f32>,
+    @location(3) @interpolate(flat) color: vec4<f32>,
+    @location(4) bent: vec3<f32>,
+    @location(5) @interpolate(flat) pbr: vec3<f32>,
 }
 
 @vertex
-fn gbuf_face_vs(@builtin(vertex_index) i: u32, in: FaceIn) -> GbufOut {
+fn gbuf_face_vs(@builtin(vertex_index) i: u32, in: FaceIn) -> GbufFaceOut {
     let part = u32(in.normal.w);
     let sp = spot(part, i);
     let world = mat4x4<f32>(in.m0, in.m1, in.m2, in.m3) * vec4(sp.at, 1.0);
     let size = vec3(length(in.m0.xyz), length(in.m1.xyz), length(in.m2.xyz));
     let n_local = sp.normal / (size * size);
     let bent = in.m0.xyz * n_local.x + in.m1.xyz * n_local.y + in.m2.xyz * n_local.z;
-    let n = select(in.normal.xyz, bent, part >= SIDE);
-    return GbufOut(pass_view.view_projection * world, n, in.pbr.y);
+    var kind = select(0.0, -1.0, part == SHEET);
+    if (part >= SIDE) {
+        kind = 1.0;
+    }
+    return GbufFaceOut(
+        pass_view.view_projection * world,
+        world.xyz,
+        sp.uv,
+        in.normal.xyz,
+        vec4(in.color.rgb, kind),
+        bent,
+        in.pbr.xyz,
+    );
 }
 
 @vertex
-fn gbuf_made_vs(corner: MadeIn, in: FaceIn) -> GbufOut {
+fn gbuf_made_vs(corner: MadeIn, in: FaceIn) -> GbufFaceOut {
     let world = mat4x4<f32>(in.m0, in.m1, in.m2, in.m3) * vec4(corner.at, 1.0);
     let size = vec3(length(in.m0.xyz), length(in.m1.xyz), length(in.m2.xyz));
     let n_local = corner.normal / (size * size);
-    let bent = in.m0.xyz * n_local.x + in.m1.xyz * n_local.y + in.m2.xyz * n_local.z;
-    return GbufOut(pass_view.view_projection * world, bent, in.pbr.y);
-}
-
-@vertex
-fn gbuf_ground_vs(@builtin(vertex_index) i: u32) -> GbufOut {
-    let at = (corner(i) - 0.5) * 240.0 + pass_view.eye.xz;
-    return GbufOut(
-        pass_view.view_projection * vec4(at.x, 0.0, at.y, 1.0),
-        vec3<f32>(0.0, 1.0, 0.0),
-        0.88,
+    let bent = normalize(in.m0.xyz * n_local.x + in.m1.xyz * n_local.y + in.m2.xyz * n_local.z);
+    return GbufFaceOut(
+        pass_view.view_projection * world,
+        world.xyz,
+        corner.uv.xy,
+        bent,
+        vec4(in.color.rgb, 1.0),
+        bent,
+        in.pbr.xyz,
     );
 }
 
 @fragment
-fn gbuf_fs(in: GbufOut) -> @location(0) vec4<f32> {
-    let n = normalize(in.normal);
-    return vec4<f32>(n * 0.5 + 0.5, clamp(in.roughness, 0.04, 1.0));
+fn gbuf_face_fs(in: GbufFaceOut) -> GbufTarget {
+    let dp1 = dpdx(in.world);
+    let dp2 = dpdy(in.world);
+    let duv1 = dpdx(in.uv);
+    let duv2 = dpdy(in.uv);
+    var texel = textureSample(canvas, canvas_sampler, in.uv);
+    if (pass_view.eye.w > 0.5) {
+        texel = vec4(to_linear(texel.rgb), texel.a);
+    }
+    let albedo = texel.rgb + in.color.rgb * (1.0 - texel.a);
+    let mr_sample = textureSample(paint_mr, canvas_sampler, in.uv);
+    let tn_sample = textureSample(paint_normal, canvas_sampler, in.uv);
+    let v = normalize(pass_view.eye.xyz - in.world);
+    var n = in.normal;
+    if (in.color.w > 0.0) {
+        n = normalize(in.bent);
+    } else if (in.color.w < 0.0 && dot(n, v) < 0.0) {
+        n = -n;
+    } else {
+        n = normalize(n);
+    }
+    var metallic = clamp(in.pbr.x, 0.0, 1.0);
+    var roughness = clamp(in.pbr.y, 0.04, 1.0);
+    if (mr_sample.r > 0.5) {
+        metallic = clamp(mr_sample.b, 0.0, 1.0);
+        roughness = clamp(mr_sample.g, 0.04, 1.0);
+        let tn = tn_sample.xyz * 2.0 - 1.0;
+        n = apply_paint_normal(n, tn, dp1, dp2, duv1, duv2);
+    }
+    let f0 = clamp(mix(vec3<f32>(0.04), albedo, metallic), vec3<f32>(0.0), vec3<f32>(1.0));
+    return GbufTarget(
+        vec4<f32>(n * 0.5 + 0.5, roughness),
+        vec4<f32>(f0, metallic),
+    );
+}
+
+struct GbufGroundOut {
+    @builtin(position) clip: vec4<f32>,
+}
+
+@vertex
+fn gbuf_ground_vs(@builtin(vertex_index) i: u32) -> GbufGroundOut {
+    let at = (corner(i) - 0.5) * 240.0 + pass_view.eye.xz;
+    return GbufGroundOut(pass_view.view_projection * vec4(at.x, 0.0, at.y, 1.0));
+}
+
+@fragment
+fn gbuf_ground_fs(in: GbufGroundOut) -> GbufTarget {
+    return GbufTarget(
+        vec4<f32>(0.5, 1.0, 0.5, 0.88),
+        vec4<f32>(0.04, 0.04, 0.04, 0.0),
+    );
 }
 
 // Skinned PBR models (glTF / FBX).
@@ -736,6 +883,76 @@ fn skin_cutout_depth_fs(in: SkinCutoutOut) {
     }
 }
 
+struct SkinGbufOut {
+    @builtin(position) @invariant clip: vec4<f32>,
+    @location(0) normal: vec3<f32>,
+    @location(1) tangent: vec4<f32>,
+    @location(2) uv: vec2<f32>,
+    @location(3) uv1: vec2<f32>,
+    @location(4) color: vec4<f32>,
+    @location(5) @interpolate(flat) whole: vec4<f32>,
+    @location(6) @interpolate(flat) whole_pbr: vec2<f32>,
+}
+
+@vertex
+fn skin_gbuf_vs(in: SkinIn) -> SkinGbufOut {
+    let m = blend(in.binds, in.shares);
+    let world = m * vec4(in.at, 1.0);
+    let n_raw = cross(m[1].xyz, m[2].xyz) * in.normal.x
+        + cross(m[2].xyz, m[0].xyz) * in.normal.y
+        + cross(m[0].xyz, m[1].xyz) * in.normal.z;
+    let longest = max(max(abs(n_raw.x), abs(n_raw.y)), max(abs(n_raw.z), 1e-30));
+    let n = normalize(n_raw / longest);
+    let t_world = (m * vec4(in.tangent.xyz, 0.0)).xyz;
+    let t_ortho = t_world - n * dot(t_world, n);
+    let t_len = length(t_ortho);
+    let t_unit = select(vec3<f32>(1.0, 0.0, 0.0), t_ortho / max(t_len, 1e-6), t_len > 1e-5);
+    return SkinGbufOut(
+        pass_view.view_projection * world,
+        n,
+        vec4<f32>(t_unit, in.tangent.w),
+        in.uv,
+        in.uv1,
+        in.tint,
+        in.whole,
+        in.whole_pbr.xy,
+    );
+}
+
+@fragment
+fn skin_gbuf_fs(in: SkinGbufOut, @builtin(front_facing) front: bool) -> GbufTarget {
+    let base_uv = map_skin_uv(in.uv, in.uv1, 0u);
+    let mr_uv = map_skin_uv(in.uv, in.uv1, 1u);
+    let normal_uv = map_skin_uv(in.uv, in.uv1, 2u);
+    let base_sample = textureSample(skin_base_tex, skin_sampler, base_uv);
+    let mr_sample = textureSample(skin_mr_tex, skin_sampler, mr_uv);
+    let normal_sample = textureSample(skin_normal_tex, skin_sampler, normal_uv);
+    let texel = base_sample * skin_mat.base_color * in.color;
+    let is_blend = skin_mat.flags.x < -0.5;
+    if (!is_blend && texel.a < skin_mat.flags.x) {
+        discard;
+    }
+    var n = normalize(in.normal);
+    let t = normalize(in.tangent.xyz - n * dot(in.tangent.xyz, n));
+    let b = cross(n, t) * in.tangent.w;
+    if (skin_mat.flags.w > 0.5) {
+        let map_n = normal_sample.xyz * 2.0 - 1.0;
+        let scaled = vec3<f32>(map_n.xy * skin_mat.pbr.z, map_n.z);
+        n = normalize(t * scaled.x + b * scaled.y + n * scaled.z);
+    }
+    if (skin_mat.flags.y > 0.5 && !front) {
+        n = -n;
+    }
+    let metallic = clamp(max(skin_mat.pbr.x * mr_sample.b, in.whole.w), 0.0, 1.0);
+    let base_rough = clamp(skin_mat.pbr.y * mr_sample.g, 0.04, 1.0);
+    let roughness = select(base_rough, clamp(in.whole_pbr.x, 0.04, 1.0), in.whole_pbr.x >= 0.0);
+    let f0 = clamp(mix(vec3<f32>(0.04), texel.rgb, metallic), vec3<f32>(0.0), vec3<f32>(1.0));
+    return GbufTarget(
+        vec4<f32>(n * 0.5 + 0.5, roughness),
+        vec4<f32>(f0, metallic),
+    );
+}
+
 @fragment
 fn skin_fs(in: SkinOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     let bary_fw = fwidth(in.bary);
@@ -858,6 +1075,26 @@ struct Placed {
 struct PlaceOut { @builtin(position) clip: vec4<f32>, @location(0) uv: vec2<f32> }
 
 @vertex
+fn composite_hdr_vs(@builtin(vertex_index) i: u32) -> PlaceOut {
+    let at = vec2<f32>(f32(i32(i & 1u) * 4 - 1), f32(i32(i >> 1u) * 4 - 1));
+    return PlaceOut(vec4<f32>(at, 0.0, 1.0), vec2<f32>(at.x * 0.5 + 0.5, 0.5 - at.y * 0.5));
+}
+
+// HDR composite of opaque scene + SSR + volumetric height fog, run BEFORE transparent
+// surfaces, sparks, and bloom so fogged glowing objects do not bleed bloom through fog
+// and clear surfaces/sparks are not overwritten by background fog or reflections.
+@fragment
+fn composite_hdr_fs(in: PlaceOut) -> @location(0) vec4<f32> {
+    let raw = textureSample(picture, picture_sampler, in.uv);
+    let ssr = textureSample(ssr_tex, picture_sampler, in.uv);
+    let fog = textureSample(fog_tex, picture_sampler, in.uv);
+    let reflected = mix(raw.rgb, ssr.rgb, clamp(ssr.a, 0.0, 1.0));
+    let fog_alpha = clamp(max(raw.a, 1.0 - fog.a), 0.0, 1.0);
+    // `fog.rgb` is already premultiplied by `(1.0 - transmittance)`.
+    return vec4<f32>(reflected * fog.a + fog.rgb, fog_alpha);
+}
+
+@vertex
 fn place_vs(@builtin(vertex_index) i: u32) -> PlaceOut {
     let uv = corner(i);
     let ndc = (placed.rect.xy + uv * placed.rect.zw) / placed.size.xy * 2.0 - 1.0;
@@ -868,7 +1105,7 @@ fn place_vs(@builtin(vertex_index) i: u32) -> PlaceOut {
 fn place_fs(in: PlaceOut) -> @location(0) vec4<f32> {
     let raw = textureSample(picture, picture_sampler, in.uv);
     let mode = u32(placed.post.y + 0.5);
-    // Inspection debug modes bypass SSR, fog, bloom & tonemapping for exact diagnostic readback.
+    // Inspection debug modes bypass bloom & tonemapping for exact diagnostic readback.
     if (mode != VIEW_LIT && mode != VIEW_WIREFRAME && mode != VIEW_CASCADES) {
         let c = clamp(raw, vec4(0.0), vec4(1.0));
         if (placed.size.z > 0.5) {
@@ -876,15 +1113,10 @@ fn place_fs(in: PlaceOut) -> @location(0) vec4<f32> {
         }
         return c;
     }
-    let ssr = textureSample(ssr_tex, picture_sampler, in.uv);
-    let fog = textureSample(fog_tex, picture_sampler, in.uv);
-    let reflected = mix(raw.rgb, ssr.rgb, clamp(ssr.a, 0.0, 1.0));
-    let fog_alpha = clamp(max(raw.a, 1.0 - fog.a), 0.0, 1.0);
-    let composed = vec4(reflected * fog.a + fog.rgb * fog_alpha, fog_alpha);
     if (placed.size.w > 0.5 || abs(placed.post.x) > 1e-4) {
-        return finished(composed, in);
+        return finished(raw, in);
     }
-    let c = clamp(composed, vec4(0.0), vec4(1.0));
+    let c = clamp(raw, vec4(0.0), vec4(1.0));
     if (placed.size.z > 0.5) {
         return vec4(to_srgb(c.rgb), c.a);
     }

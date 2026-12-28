@@ -70,9 +70,12 @@ fn terrain_gbuf_vs(in: TerrainVertexIn) -> TerrainGbufOut {
 }
 
 @fragment
-fn terrain_gbuf_fs(in: TerrainGbufOut) -> @location(0) vec4<f32> {
+fn terrain_gbuf_fs(in: TerrainGbufOut) -> GbufTarget {
     let n = normalize(in.normal);
-    return vec4<f32>(n * 0.5 + 0.5, clamp(in.roughness, 0.04, 1.0));
+    return GbufTarget(
+        vec4<f32>(n * 0.5 + 0.5, clamp(in.roughness, 0.04, 1.0)),
+        vec4<f32>(0.04, 0.04, 0.04, 0.0),
+    );
 }
 
 // Group 1 uniform for wind-animated instanced foliage (Group 0 stays identical to viewport.wgsl).
@@ -217,4 +220,27 @@ fn foliage_fs(in: FoliageOut) -> @location(0) vec4<f32> {
 fn foliage_depth_vs(@builtin(vertex_index) v_idx: u32, in: FoliageInstanceIn) -> @builtin(position) vec4<f32> {
     let s = foliage_sample_vertex(v_idx, in);
     return pass_view.view_projection * vec4<f32>(s.world, 1.0);
+}
+
+struct FoliageGbufOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) normal: vec3<f32>,
+}
+
+@vertex
+fn foliage_gbuf_vs(@builtin(vertex_index) v_idx: u32, in: FoliageInstanceIn) -> FoliageGbufOut {
+    let s = foliage_sample_vertex(v_idx, in);
+    return FoliageGbufOut(
+        pass_view.view_projection * vec4<f32>(s.world, 1.0),
+        s.normal,
+    );
+}
+
+@fragment
+fn foliage_gbuf_fs(in: FoliageGbufOut) -> GbufTarget {
+    let n = normalize(in.normal);
+    return GbufTarget(
+        vec4<f32>(n * 0.5 + 0.5, 0.72),
+        vec4<f32>(0.04, 0.04, 0.04, 0.0),
+    );
 }

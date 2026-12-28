@@ -9,7 +9,7 @@ use crate::document::Look;
 use crate::model::{Model, Piece};
 use crate::scene::Scene3d;
 use crate::viewport::{
-    bytes, is_clear, is_gone, look_of, pipeline, shadow_pipeline, Depth, Layouts,
+    bytes, gbuf_pipeline, is_clear, is_gone, look_of, pipeline, shadow_pipeline, Depth, Layouts,
 };
 
 /// `SkinIn` per-vertex attributes in `viewport.wgsl`:
@@ -40,10 +40,15 @@ pub(crate) struct Skins {
     /// Depth prepass for see-through characters so interior limbs do not double-blend.
     nearest: wgpu::RenderPipeline,
     clear: wgpu::RenderPipeline,
+    /// 1x variants used when drawing clear skins over the 1x HDR SSR+Fog composite target.
+    nearest_1x: wgpu::RenderPipeline,
+    clear_1x: wgpu::RenderPipeline,
     shadow: wgpu::RenderPipeline,
     thin_shadow: wgpu::RenderPipeline,
     /// Alpha-tested depth prepass / shadow pipeline for `alphaMode: MASK` pieces.
     cutout_depth: wgpu::RenderPipeline,
+    /// 1x G-buffer prepass writing normal, roughness, and F0 for SSR.
+    gbuf: wgpu::RenderPipeline,
     material_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     /// Uploaded models in the scene, cached by `Arc<Model>` identity.
@@ -107,6 +112,17 @@ impl Skins {
         let entries = ["skin_vs", "skin_fs"];
         let groups = [&layouts.shaded, &layouts.pose, &layouts.pbr_material];
         let draw = |depth| pipeline(device, shader, entries, &groups, &buffers, target, depth);
+        let draw_1x = |depth| {
+            pipeline(
+                device,
+                shader,
+                entries,
+                &groups,
+                &buffers,
+                (target.0, 1),
+                depth,
+            )
+        };
         let shadow_groups = [&layouts.frame, &layouts.pose];
         let shadow = |entries| shadow_pipeline(device, shader, entries, &shadow_groups, &buffers);
         let cutout_groups = [&layouts.frame, &layouts.pose, &layouts.pbr_material];
@@ -114,6 +130,13 @@ impl Skins {
             device,
             shader,
             ("skin_cutout_depth_vs", Some("skin_cutout_depth_fs")),
+            &cutout_groups,
+            &buffers,
+        );
+        let gbuf = gbuf_pipeline(
+            device,
+            shader,
+            ["skin_gbuf_vs", "skin_gbuf_fs"],
             &cutout_groups,
             &buffers,
         );
@@ -131,9 +154,12 @@ impl Skins {
             faces: draw(Depth::Solid),
             nearest: draw(Depth::Unseen),
             clear: draw(Depth::Clear),
+            nearest_1x: draw_1x(Depth::Unseen),
+            clear_1x: draw_1x(Depth::Clear),
             shadow: shadow(("skin_shadow_vs", None)),
             thin_shadow: shadow(("skin_thin_vs", Some("thin_fs"))),
             cutout_depth,
+            gbuf,
             material_layout: layouts.pbr_material.clone(),
             sampler,
             loaded: Vec::new(),
@@ -240,14 +266,29 @@ impl Skins {
 
     /// Draw transparent skinned model `at` with depth-only prepass to prevent self-overlap.
     pub fn draw_clear(&self, pass: &mut wgpu::RenderPass<'_>, at: usize) {
+        self.draw_clear_with(pass, at, &self.nearest, &self.clear);
+    }
+
+    /// Draw transparent skinned model `at` onto the 1x post-SSR/post-Fog HDR target.
+    pub fn draw_clear_1x(&self, pass: &mut wgpu::RenderPass<'_>, at: usize) {
+        self.draw_clear_with(pass, at, &self.nearest_1x, &self.clear_1x);
+    }
+
+    fn draw_clear_with(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        at: usize,
+        nearest: &wgpu::RenderPipeline,
+        clear: &wgpu::RenderPipeline,
+    ) {
         let shown = &self.shown[at];
         if shown.is_clear {
-            for pipeline in [&self.nearest, &self.clear] {
+            for pipeline in [nearest, clear] {
                 pass.set_pipeline(pipeline);
                 self.draw_one(pass, shown, true, |_| true);
             }
         } else {
-            pass.set_pipeline(&self.clear);
+            pass.set_pipeline(clear);
             self.draw_one(pass, shown, true, |p| p.blend);
         }
     }
@@ -298,6 +339,23 @@ impl Skins {
                 pass.set_bind_group(0, frame, &[]);
                 self.draw_one(pass, shown, true, |p| p.has_cutoff);
             }
+        }
+    }
+
+    /// Draw opaque and alpha-cutout models into the 1x G-buffer + depth prepass for SSR.
+    pub fn draw_gbuf(&self, pass: &mut wgpu::RenderPass<'_>, frame: &wgpu::BindGroup) {
+        let mut solid = self
+            .shown
+            .iter()
+            .filter(|shown| !shown.is_clear && !shown.is_gone)
+            .peekable();
+        if solid.peek().is_none() {
+            return;
+        }
+        pass.set_pipeline(&self.gbuf);
+        pass.set_bind_group(0, frame, &[]);
+        for shown in solid {
+            self.draw_one(pass, shown, true, |p| !p.blend);
         }
     }
 

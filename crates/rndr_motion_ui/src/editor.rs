@@ -9,10 +9,10 @@ use rndr_core::{Color, FileDialog, NopWake, Wake};
 use rndr_kit::{PointerButton, PointerEvent, PointerKind};
 use rndr_motion::glam::Vec3;
 use rndr_motion::{
-    Block, BlockId, CameraPart, Cue, Document, Ease, Edit, EditError, Face, Fog, Foliage, Gizmo,
-    Grab, Ink, Light, Model, Moment, Motions, Object, ObjectId, OrbitCamera, Placed, Printer,
-    Project, Property, Role, Rub, Scene3d, Shape, SharedScene, Shift, SkyKind, Sound, SoundTrack,
-    Terrain, Tool, Track, TrackEdit, View, ViewMode,
+    Block, BlockId, CameraPart, Cue, Document, Ease, Edit, EditError, Face, Fog, Gizmo, Grab, Ink,
+    Light, Model, Moment, Motions, Object, ObjectId, OrbitCamera, Placed, Printer, Project,
+    Property, Role, Rub, Scene3d, Shape, SharedScene, Shift, SkyKind, Sound, SoundTrack, Terrain,
+    Tool, Track, TrackEdit, View, ViewMode,
 };
 
 use crate::export::{Export, Exported, Shot};
@@ -607,12 +607,6 @@ pub struct Editor {
     pub(crate) model: Modeling,
     /// How the viewport shades the scene (Lit, Clay, Normals, Material, AO, Cascades, Wireframe, Unlit).
     pub(crate) view_mode: ViewMode,
-    /// Whether screen-space reflections are enabled in the viewport.
-    pub(crate) ssr_enabled: bool,
-    /// Whether exponential height fog & volumetric shafts are enabled in the viewport.
-    pub(crate) fog_enabled: bool,
-    /// Whether procedural terrain & instanced foliage are shown in the viewport.
-    pub(crate) terrain_enabled: bool,
     /// Play mode has just stopped, so its panels are to be back at once.
     pub(crate) returned: bool,
     /// Asks for a frame when there is progress to show.
@@ -681,9 +675,6 @@ impl Editor {
             print: Print::default(),
             model: Modeling::default(),
             view_mode: ViewMode::Lit,
-            ssr_enabled: false,
-            fog_enabled: false,
-            terrain_enabled: false,
             returned: false,
             wake: Arc::new(NopWake),
             shown: SharedScene::default(),
@@ -1300,9 +1291,26 @@ impl Editor {
                     .unwrap_or(0);
                 self.view_mode = ViewMode::ALL[(idx + 1) % ViewMode::ALL.len()];
             }
-            Act::ToggleSsr => self.ssr_enabled = !self.ssr_enabled,
-            Act::ToggleFog => self.fog_enabled = !self.fog_enabled,
-            Act::ToggleTerrain => self.terrain_enabled = !self.terrain_enabled,
+            Act::ToggleSsr => {
+                let next = if self.document().ssr_strength() > 0.0 {
+                    0.0
+                } else {
+                    0.7
+                };
+                self.edit(Edit::SetSsr(next));
+            }
+            Act::ToggleFog => {
+                let next = self.document().fog().is_none().then(Fog::default);
+                self.edit(Edit::SetFog(next));
+            }
+            Act::ToggleTerrain => {
+                let next = self
+                    .document()
+                    .terrain()
+                    .is_none()
+                    .then(Terrain::studio_default);
+                self.edit(Edit::SetTerrain(next));
+            }
             Act::Aim(event) => self.aim(event),
             Act::Size(size) => self.edit(Edit::SetSize(size)),
             Act::Swatch(event) => {
@@ -2292,16 +2300,6 @@ impl Editor {
     pub(crate) fn scene(&self) -> Scene3d {
         let mut scene = self.document().scene(self.frame, self.seen());
         scene.view_mode = self.view_mode;
-        scene.ssr_strength = if self.ssr_enabled { 0.7 } else { 0.0 };
-        if self.fog_enabled && scene.fog.is_none() {
-            scene.fog = Some(Fog::default());
-        }
-        if self.terrain_enabled && scene.terrain.is_none() {
-            scene.terrain = Some(Terrain {
-                foliage: Some(Foliage::default()),
-                ..Terrain::default()
-            });
-        }
         self.cut_holes(&mut scene);
         scene
     }
@@ -2957,5 +2955,39 @@ mod tests {
         assert_eq!(number(-0.0001), "0");
         assert_eq!(number(100.0), "100");
         assert_eq!(number(1.25), "1.25");
+    }
+
+    #[test]
+    fn ssr_fog_terrain_toggles_persist_in_document_and_undo() {
+        let mut editor = Editor::default();
+        assert_eq!(editor.document().ssr_strength(), 0.0);
+        assert!(editor.document().fog().is_none());
+        assert!(editor.document().terrain().is_none());
+
+        editor.act(Act::ToggleSsr);
+        editor.act(Act::ToggleFog);
+        editor.act(Act::ToggleTerrain);
+
+        assert!(editor.document().ssr_strength() > 0.0);
+        assert!(editor.document().fog().is_some());
+        let terrain = editor
+            .document()
+            .terrain()
+            .expect("terrain should be stored in document");
+        assert!(
+            terrain.height_at(0.0, 0.0).abs() < 0.05,
+            "studio terrain must not bury origin objects"
+        );
+
+        // Export/play path calls `document.scene(..)` directly and must see all toggles.
+        let exported = editor.document().scene(0.0, OrbitCamera::default());
+        assert!(exported.ssr_strength > 0.0);
+        assert!(exported.fog.is_some());
+        assert!(exported.terrain.is_some());
+
+        // Undo reverses terrain toggle cleanly.
+        editor.act(Act::Undo);
+        assert!(editor.document().terrain().is_none());
+        assert!(editor.document().fog().is_some());
     }
 }

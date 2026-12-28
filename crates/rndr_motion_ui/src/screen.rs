@@ -457,19 +457,31 @@ impl Editor {
                 ssr: Button(
                     "SSR",
                     tooltip = "Toggle screen-space reflections",
-                    variant = if self.ssr_enabled { Secondary } else { Quiet },
+                    variant = if self.document().ssr_strength() > 0.0 {
+                        Secondary
+                    } else {
+                        Quiet
+                    },
                     on_press = ToggleSsr,
                 ),
                 fog: Button(
                     "Fog",
                     tooltip = "Toggle exponential height fog & volumetric shafts",
-                    variant = if self.fog_enabled { Secondary } else { Quiet },
+                    variant = if self.document().fog().is_some() {
+                        Secondary
+                    } else {
+                        Quiet
+                    },
                     on_press = ToggleFog,
                 ),
                 terrain: Button(
                     "Terrain",
                     tooltip = "Toggle procedural terrain & instanced foliage",
-                    variant = if self.terrain_enabled { Secondary } else { Quiet },
+                    variant = if self.document().terrain().is_some() {
+                        Secondary
+                    } else {
+                        Quiet
+                    },
                     on_press = ToggleTerrain,
                 ),
                 step: if self.level.snaps {

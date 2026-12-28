@@ -171,6 +171,17 @@ impl Scene3d {
                 include(world, at);
             }
         }
+        if let Some(terrain) = &self.terrain {
+            let (t_min, t_max) = terrain.bounds();
+            for corner in 0..8 {
+                let x = if corner & 1 == 0 { t_min.x } else { t_max.x };
+                let y = if corner & 2 == 0 { t_min.y } else { t_max.y };
+                let z = if corner & 4 == 0 { t_min.z } else { t_max.z };
+                let world = Vec3::new(x, y, z);
+                let at = to_light.transform_point3(world);
+                include(world, at);
+            }
+        }
         if !(high - low).is_finite() {
             return None;
         }
@@ -872,6 +883,30 @@ fn test_fs() -> @location(0) vec4<f32> {
         assert!(
             (blur_06 - 0.06).abs() < 0.015 && blur_06 > blur_05,
             "softness 0.05->0.06 jumped or failed to widen: {blur_05} -> {blur_06}",
+        );
+    }
+
+    #[test]
+    fn terrain_and_foliage_create_and_expand_shadow_cascades() {
+        use crate::terrain::{Foliage, Terrain};
+
+        // Terrain-only scene (no cubes or skins) must still produce active shadow cascades.
+        let terrain = Terrain {
+            foliage: Some(Foliage::default()),
+            ..Terrain::default()
+        };
+        let scene = Scene3d {
+            terrain: Some(terrain),
+            ..Scene3d::default()
+        };
+        let csm = scene
+            .shadow_cascades(1.0, 2048)
+            .expect("terrain-only scene must produce shadow cascades");
+        assert!(csm.active >= 1);
+        assert!(
+            csm.cascades[csm.active - 1].split_depth >= 30.0,
+            "terrain cascades should cover terrain extent, got split {}",
+            csm.cascades[csm.active - 1].split_depth
         );
     }
 }

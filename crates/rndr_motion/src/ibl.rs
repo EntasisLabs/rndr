@@ -1,8 +1,8 @@
 //! GPU-baked image-based lighting (BRDF LUT, diffuse irradiance, prefiltered specular cubemap)
 //! generated from the procedural [`Sky`](crate::Sky) and [`Light`](crate::Light).
 //!
-//! Uses fullscreen-triangle render passes (no compute shaders) so it works across
-//! Vulkan, Metal, DX12, WebGPU, and WebGL2.
+//! Uses fullscreen-triangle render passes (no compute shaders) across
+//! Vulkan, Metal, DX12, and WebGPU.
 
 use glam::{Vec3, Vec4};
 use rndr_render::{wgpu, EffectContext};

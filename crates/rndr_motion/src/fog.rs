@@ -2,7 +2,7 @@
 //! volumetric crepuscular light shafts.
 //!
 //! Uses fullscreen-triangle fragment passes (no compute shaders or storage textures)
-//! so it works identically across Vulkan, Metal, DX12, WebGPU, and WebGL2.
+//! across Vulkan, Metal, DX12, and WebGPU.
 //! Outputs an `Rgba16Float` texture where `.rgb` holds premultiplied linear
 //! in-scattered fog and volumetric shafts, and `.a` holds transmittance `T` in `[0, 1]`
 //! so downstream HDR compositing is simply `hdr.rgb * fog.a + fog.rgb`.
@@ -22,8 +22,8 @@ const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// Default Henyey-Greenstein forward-scattering anisotropy parameter (`g`).
 pub(crate) const FOG_ANISOTROPY: f32 = 0.65;
 
-/// Maximum ray distance used to accumulate atmospheric haze on sky pixels (`depth >= 0.9999`).
-const SKY_MAX_DIST: f32 = 60.0;
+/// Maximum ray distance used to accumulate atmospheric haze (shared by geometry and sky).
+pub(crate) const SKY_MAX_DIST: f32 = 60.0;
 
 /// Maximum raymarch distance for shadowed volumetric crepuscular shafts.
 const SHAFT_MAX_DIST: f32 = 48.0;

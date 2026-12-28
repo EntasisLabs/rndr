@@ -6,6 +6,11 @@ use glam::Vec3;
 use rndr_core::Color;
 #[cfg(feature = "viewport")]
 use rndr_render::wgpu;
+use serde::{Deserialize, Serialize};
+
+/// Maximum grid resolution along each axis, keeping terrain vertex and index buffers
+/// well within portable GPU buffer size limits.
+pub const MAX_TERRAIN_RESOLUTION: u32 = 512;
 
 /// Maximum number of foliage instances scattered across a single terrain patch.
 const MAX_FOLIAGE_INSTANCES: usize = 12_000;
@@ -41,7 +46,7 @@ const GRADIENTS_2D: [[f32; 2]; 16] = [
 ];
 
 /// Wind-animated instanced foliage scattered across a [`Terrain`].
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Foliage {
     /// Approximate instances per square world unit on eligible grass slopes.
     pub density: f32,
@@ -54,8 +59,10 @@ pub struct Foliage {
     /// Deterministic scatter seed.
     pub seed: u32,
     /// Colour at the base of each blade.
+    #[serde(with = "crate::document::color")]
     pub color_base: Color,
     /// Colour at the sunlit tip of each blade.
+    #[serde(with = "crate::document::color")]
     pub color_tip: Color,
 }
 
@@ -74,11 +81,11 @@ impl Default for Foliage {
 }
 
 /// Procedural or sculpted heightfield terrain with altitude/slope material splatting.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Terrain {
     /// World-space width and depth of the square terrain patch (centred at origin).
     pub size: f32,
-    /// Grid resolution along each axis (clamped to at least 2).
+    /// Grid resolution along each axis (clamped to `2..=MAX_TERRAIN_RESOLUTION`).
     pub resolution: u32,
     /// Peak height scale in world units for procedural generation.
     pub height_scale: f32,
@@ -89,18 +96,23 @@ pub struct Terrain {
     /// Base spatial frequency of procedural hills.
     pub frequency: f32,
     /// Low-slope vegetation colour.
+    #[serde(with = "crate::document::color")]
     pub grass_color: Color,
     /// Steep-slope cliff rock colour.
+    #[serde(with = "crate::document::color")]
     pub rock_color: Color,
     /// High-altitude snow cap colour.
+    #[serde(with = "crate::document::color")]
     pub snow_color: Color,
     /// Altitude above which snow blends in.
     pub snow_height: f32,
     /// Surface slope threshold (`1.0 - normal.y`) where rock takes over from grass.
     pub rock_slope: f32,
     /// Optional explicit/sculpted height grid of length `resolution * resolution`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub heights: Option<Vec<f32>>,
     /// Optional wind-animated instanced foliage scattered across grass slopes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub foliage: Option<Foliage>,
 }
 
@@ -155,6 +167,37 @@ pub(crate) struct FoliageInstance {
 }
 
 impl Terrain {
+    /// Preset terrain for the interactive Studio viewport: meets the `y = 0` work
+    /// floor cleanly around the origin so objects and the default orbit camera are
+    /// never buried, rising smoothly into procedural hills around the perimeter.
+    pub fn studio_default() -> Self {
+        let mut terrain = Self {
+            foliage: Some(Foliage::default()),
+            ..Self::default()
+        };
+        terrain.ensure_heights();
+        let res = terrain.effective_resolution();
+        let size = terrain.effective_size();
+        let half = size * 0.5;
+        let inv_span = 1.0 / (res - 1) as f32;
+        if let Some(heights) = terrain.heights.as_mut() {
+            let min_h = heights.iter().copied().fold(f32::INFINITY, f32::min);
+            let floor_shift = if min_h.is_finite() { min_h } else { 0.0 };
+            for iz in 0..res {
+                let z = -half + (iz as f32 * inv_span) * size;
+                let row = iz * res;
+                for ix in 0..res {
+                    let x = -half + (ix as f32 * inv_span) * size;
+                    let dist = x.hypot(z);
+                    let blend = smoothstep(5.0, 16.0, dist);
+                    let h = (heights[row + ix] - floor_shift).max(0.0);
+                    heights[row + ix] = h * blend;
+                }
+            }
+        }
+        terrain
+    }
+
     /// Sanitised world-space patch extent (strictly positive and finite).
     fn effective_size(&self) -> f32 {
         if self.size.is_finite() && self.size > 1e-3 {
@@ -164,9 +207,96 @@ impl Terrain {
         }
     }
 
-    /// Sanitised grid resolution along each axis (at least 2).
+    /// Sanitised grid resolution along each axis (`2..=MAX_TERRAIN_RESOLUTION`).
     fn effective_resolution(&self) -> usize {
-        self.resolution.max(2) as usize
+        self.resolution.clamp(2, MAX_TERRAIN_RESOLUTION) as usize
+    }
+
+    /// Returns an existing square height grid and its side length, even if `self.resolution`
+    /// was changed after sculpting.
+    fn heights_grid(&self) -> Option<(&[f32], usize)> {
+        let heights = self.heights.as_deref()?;
+        let side = (heights.len() as f64).sqrt().round() as usize;
+        (side >= 2 && side * side == heights.len()).then_some((heights, side))
+    }
+
+    /// Bilinearly samples a square `side × side` height grid at normalized `(u, v)` in `[0, 1]^2`.
+    fn sample_grid_bilinear(heights: &[f32], side: usize, u: f32, v: f32) -> f32 {
+        let fx = u.clamp(0.0, 1.0) * (side - 1) as f32;
+        let fz = v.clamp(0.0, 1.0) * (side - 1) as f32;
+        let x0 = (fx.floor() as usize).min(side - 2);
+        let z0 = (fz.floor() as usize).min(side - 2);
+        let tx = fx - x0 as f32;
+        let tz = fz - z0 as f32;
+
+        let row0 = z0 * side;
+        let row1 = (z0 + 1) * side;
+        let h00 = heights[row0 + x0];
+        let h10 = heights[row0 + x0 + 1];
+        let h01 = heights[row1 + x0];
+        let h11 = heights[row1 + x0 + 1];
+
+        let hx0 = h00 + (h10 - h00) * tx;
+        let hx1 = h01 + (h11 - h01) * tx;
+        hx0 + (hx1 - hx0) * tz
+    }
+
+    /// Updates [`Self::resolution`] (clamped to `2..=MAX_TERRAIN_RESOLUTION`), bilinearly
+    /// resampling any existing sculpted [`Self::heights`] grid so edits are preserved.
+    pub fn set_resolution(&mut self, resolution: u32) {
+        self.resolution = resolution.clamp(2, MAX_TERRAIN_RESOLUTION);
+        if self.heights.is_some() {
+            self.ensure_heights();
+        }
+    }
+
+    /// World-space AABB `(min, max)` covering the terrain patch, its full height range,
+    /// and any attached foliage blade height.
+    #[cfg(any(feature = "viewport", test))]
+    pub(crate) fn bounds(&self) -> (Vec3, Vec3) {
+        let size = self.effective_size();
+        let half = size * 0.5;
+        let (mut min_y, mut max_y) = (f32::INFINITY, f32::NEG_INFINITY);
+        if let Some((grid, _)) = self.heights_grid() {
+            for &h in grid {
+                if h.is_finite() {
+                    min_y = min_y.min(h);
+                    max_y = max_y.max(h);
+                }
+            }
+        } else {
+            let sample_res = self.effective_resolution().min(32);
+            let inv = 1.0 / (sample_res - 1) as f32;
+            for iz in 0..sample_res {
+                let z = -half + (iz as f32 * inv) * size;
+                for ix in 0..sample_res {
+                    let x = -half + (ix as f32 * inv) * size;
+                    let h = self.sample_procedural(x, z);
+                    if h.is_finite() {
+                        min_y = min_y.min(h);
+                        max_y = max_y.max(h);
+                    }
+                }
+            }
+        }
+        if !min_y.is_finite() || !max_y.is_finite() {
+            min_y = 0.0;
+            max_y = 0.0;
+        }
+        if let Some(foliage) = &self.foliage {
+            if foliage.density.is_finite()
+                && foliage.density > 0.0
+                && foliage.blade_height.is_finite()
+                && foliage.blade_height > 0.0
+            {
+                // Foliage tufts vary in scale up to ~1.35× `blade_height`.
+                max_y += foliage.blade_height * 1.35;
+            }
+        }
+        (
+            Vec3::new(-half, min_y, -half),
+            Vec3::new(half, max_y.max(min_y + 0.01), half),
+        )
     }
 
     /// Evaluates deterministic 2D fractal gradient noise with subtle ridged detail at `(x, z)`.
@@ -229,15 +359,29 @@ impl Terrain {
     /// Materialises procedural heights into `self.heights` of length `resolution * resolution`.
     ///
     /// If `self.heights` already exists with the expected length, it is preserved untouched.
+    /// If `self.heights` holds a square grid from a previous resolution, it is bilinearly
+    /// resampled to the current resolution so sculpted edits are never discarded.
     pub fn ensure_heights(&mut self) {
         let res = self.effective_resolution();
         let expected = res * res;
         if self.heights.as_ref().is_some_and(|h| h.len() == expected) {
             return;
         }
+        let inv_span = 1.0 / (res - 1) as f32;
+        if let Some((old, old_res)) = self.heights_grid() {
+            let mut grid = Vec::with_capacity(expected);
+            for iz in 0..res {
+                let v = iz as f32 * inv_span;
+                for ix in 0..res {
+                    let u = ix as f32 * inv_span;
+                    grid.push(Self::sample_grid_bilinear(old, old_res, u, v));
+                }
+            }
+            self.heights = Some(grid);
+            return;
+        }
         let size = self.effective_size();
         let half = size * 0.5;
-        let inv_span = 1.0 / (res - 1) as f32;
         let mut grid = Vec::with_capacity(expected);
         for iz in 0..res {
             let z = -half + (iz as f32 * inv_span) * size;
@@ -251,35 +395,18 @@ impl Terrain {
 
     /// Returns the world-space terrain height at `(x, z)`, clamped cleanly at patch borders.
     ///
-    /// Performs bilinear interpolation over `self.heights` when present with the matching grid
-    /// size, otherwise evaluates procedural noise directly.
+    /// Performs bilinear interpolation over `self.heights` when present (even if `resolution`
+    /// was changed after sculpting), otherwise evaluates procedural noise directly.
     pub fn height_at(&self, x: f32, z: f32) -> f32 {
         let size = self.effective_size();
         let half = size * 0.5;
-        let res = self.effective_resolution();
         let cx = x.clamp(-half, half);
         let cz = z.clamp(-half, half);
 
-        if let Some(heights) = self.heights.as_ref().filter(|h| h.len() == res * res) {
+        if let Some((heights, side)) = self.heights_grid() {
             let u = ((cx / size) + 0.5).clamp(0.0, 1.0);
             let v = ((cz / size) + 0.5).clamp(0.0, 1.0);
-            let fx = u * (res - 1) as f32;
-            let fz = v * (res - 1) as f32;
-            let x0 = (fx.floor() as usize).min(res - 2);
-            let z0 = (fz.floor() as usize).min(res - 2);
-            let tx = fx - x0 as f32;
-            let tz = fz - z0 as f32;
-
-            let row0 = z0 * res;
-            let row1 = (z0 + 1) * res;
-            let h00 = heights[row0 + x0];
-            let h10 = heights[row0 + x0 + 1];
-            let h01 = heights[row1 + x0];
-            let h11 = heights[row1 + x0 + 1];
-
-            let hx0 = h00 + (h10 - h00) * tx;
-            let hx1 = h01 + (h11 - h01) * tx;
-            hx0 + (hx1 - hx0) * tz
+            Self::sample_grid_bilinear(heights, side, u, v)
         } else {
             self.sample_procedural(cx, cz)
         }
@@ -482,7 +609,12 @@ impl Terrain {
     /// albedo and roughness.
     #[allow(dead_code)]
     pub(crate) fn build_mesh(&self) -> (Vec<TerrainVertex>, Vec<u32>) {
-        let res = self.effective_resolution();
+        self.build_mesh_capped(self.effective_resolution())
+    }
+
+    /// Builds an indexed CCW triangle mesh capped to at most `max_res` vertices per side.
+    pub(crate) fn build_mesh_capped(&self, max_res: usize) -> (Vec<TerrainVertex>, Vec<u32>) {
+        let res = self.effective_resolution().min(max_res.max(2));
         let size = self.effective_size();
         let half = size * 0.5;
         let inv_span = 1.0 / (res - 1) as f32;
@@ -491,16 +623,19 @@ impl Terrain {
         let rock_lin = color_to_linear(self.rock_color);
         let snow_lin = color_to_linear(self.snow_color);
 
-        let explicit = self.heights.as_deref().filter(|h| h.len() == res * res);
+        let grid_info = self.heights_grid();
         let mut vertices = Vec::with_capacity(res * res);
 
         for iz in 0..res {
-            let z = -half + (iz as f32 * inv_span) * size;
+            let v = iz as f32 * inv_span;
+            let z = -half + v * size;
             let row = iz * res;
             for ix in 0..res {
-                let x = -half + (ix as f32 * inv_span) * size;
-                let y = match explicit {
-                    Some(grid) => grid[row + ix],
+                let u = ix as f32 * inv_span;
+                let x = -half + u * size;
+                let y = match grid_info {
+                    Some((grid, side)) if side == res => grid[row + ix],
+                    Some((grid, side)) => Self::sample_grid_bilinear(grid, side, u, v),
                     None => self.sample_procedural(x, z),
                 };
                 let normal = self.normal_at(x, z);
@@ -833,6 +968,7 @@ pub(crate) struct TerrainGpu {
     terrain_gbuf_pipeline: wgpu::RenderPipeline,
     foliage_shaded_pipeline: wgpu::RenderPipeline,
     foliage_depth_pipeline: wgpu::RenderPipeline,
+    foliage_gbuf_pipeline: wgpu::RenderPipeline,
     foliage_uniform: wgpu::Buffer,
     foliage_bind_group: wgpu::BindGroup,
     vertex_buffer: Option<wgpu::Buffer>,
@@ -852,7 +988,7 @@ pub(crate) struct TerrainGpu {
 impl TerrainGpu {
     /// Depth buffer format shared with the viewport and CSM shadow maps.
     const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
-    /// Normal/roughness G-buffer format for the 1x prepass.
+    /// Normal/roughness and F0 G-buffer format for the 1x prepass.
     const GBUF_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
     /// Byte size of `FoliageUniform` (`vec4<f32>`).
     const FOLIAGE_UNIFORM_BYTES: u64 = 16;
@@ -926,6 +1062,18 @@ impl TerrainGpu {
             stencil: Default::default(),
             bias: Default::default(),
         };
+        let gbuf_targets = [
+            Some(wgpu::ColorTargetState {
+                format: Self::GBUF_FORMAT,
+                blend: None,
+                write_mask: wgpu::ColorWrites::ALL,
+            }),
+            Some(wgpu::ColorTargetState {
+                format: Self::GBUF_FORMAT,
+                blend: None,
+                write_mask: wgpu::ColorWrites::ALL,
+            }),
+        ];
 
         let terrain_shaded_layout =
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -1000,11 +1148,7 @@ impl TerrainGpu {
                     module: shader_module,
                     entry_point: Some("terrain_gbuf_fs"),
                     compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: Self::GBUF_FORMAT,
-                        blend: None,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
+                    targets: &gbuf_targets,
                 }),
                 primitive: Default::default(),
                 depth_stencil: Some(depth_state.clone()),
@@ -1062,9 +1206,31 @@ impl TerrainGpu {
                     module: shader_module,
                     entry_point: Some("foliage_depth_vs"),
                     compilation_options: Default::default(),
-                    buffers: &[Some(foliage_instance_layout)],
+                    buffers: &[Some(foliage_instance_layout.clone())],
                 },
                 fragment: None,
+                primitive: Default::default(),
+                depth_stencil: Some(depth_state.clone()),
+                multisample: Default::default(),
+                multiview_mask: None,
+                cache: None,
+            });
+        let foliage_gbuf_pipeline =
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("motion-foliage-gbuf"),
+                layout: Some(&foliage_depth_layout),
+                vertex: wgpu::VertexState {
+                    module: shader_module,
+                    entry_point: Some("foliage_gbuf_vs"),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(foliage_instance_layout)],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: shader_module,
+                    entry_point: Some("foliage_gbuf_fs"),
+                    compilation_options: Default::default(),
+                    targets: &gbuf_targets,
+                }),
                 primitive: Default::default(),
                 depth_stencil: Some(depth_state),
                 multisample: Default::default(),
@@ -1078,6 +1244,7 @@ impl TerrainGpu {
             terrain_gbuf_pipeline,
             foliage_shaded_pipeline,
             foliage_depth_pipeline,
+            foliage_gbuf_pipeline,
             foliage_uniform,
             foliage_bind_group,
             vertex_buffer: None,
@@ -1098,7 +1265,16 @@ impl TerrainGpu {
     pub(crate) fn update(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, terrain: &Terrain) {
         let mesh_hash = terrain.mesh_fingerprint();
         if self.terrain_hash != Some(mesh_hash) {
-            let (vertices, indices) = terrain.build_mesh();
+            let max_buf = device.limits().max_buffer_size;
+            let v_stride = std::mem::size_of::<TerrainVertex>() as u64;
+            let max_verts = (max_buf / v_stride).max(4);
+            let max_res_v = (max_verts as f64).sqrt().floor() as usize;
+            let max_cells = (max_buf / (6 * 4)).max(1);
+            let max_res_i = (max_cells as f64).sqrt().floor() as usize + 1;
+            let max_res = max_res_v
+                .min(max_res_i)
+                .clamp(2, MAX_TERRAIN_RESOLUTION as usize);
+            let (vertices, indices) = terrain.build_mesh_capped(max_res);
             let v_bytes = terrain_vertices_bytes(&vertices);
             let i_bytes = indices_bytes(&indices);
             if !v_bytes.is_empty() && !i_bytes.is_empty() {
@@ -1188,7 +1364,7 @@ impl TerrainGpu {
         }
     }
 
-    /// Draws terrain normals and roughness into a 1x G-buffer + depth prepass.
+    /// Draws terrain and foliage normals, roughness, and F0 into a 1x G-buffer + depth prepass.
     pub(crate) fn draw_gbuf<'a>(
         &'a self,
         pass: &mut wgpu::RenderPass<'a>,
@@ -1201,6 +1377,15 @@ impl TerrainGpu {
                 pass.set_vertex_buffer(0, vb.slice(..));
                 pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..self.index_count, 0, 0..1);
+            }
+        }
+        if self.foliage_count > 0 {
+            if let Some(fb) = &self.foliage_buffer {
+                pass.set_pipeline(&self.foliage_gbuf_pipeline);
+                pass.set_bind_group(0, pass_view_bind_group, &[]);
+                pass.set_bind_group(1, &self.foliage_bind_group, &[]);
+                pass.set_vertex_buffer(0, fb.slice(..));
+                pass.draw(0..FOLIAGE_TUFT_VERTICES, 0..self.foliage_count);
             }
         }
     }
@@ -1777,5 +1962,83 @@ mod tests {
             *ran.lock().unwrap(),
             "terrain GPU validation effect must run"
         );
+    }
+
+    #[test]
+    fn studio_default_terrain_meets_floor_at_origin_below_default_camera() {
+        let terrain = Terrain::studio_default();
+        let origin_y = terrain.height_at(0.0, 0.0);
+        assert!(
+            origin_y.abs() < 0.05,
+            "studio terrain should meet y=0 at origin instead of burying scene: {origin_y}"
+        );
+        for (x, z) in [(0.0, 3.5), (3.0, 0.0), (-3.0, -3.0)] {
+            let y = terrain.height_at(x, z);
+            assert!(
+                y < 0.5,
+                "studio work area at ({x}, {z}) should stay well below default camera y=1.6, got {y}"
+            );
+        }
+        // Surrounding hills still exist beyond the work pad.
+        let (_, max_b) = terrain.bounds();
+        assert!(
+            max_b.y > 0.5,
+            "studio terrain should still have hills around perimeter: {max_b:?}"
+        );
+    }
+
+    #[test]
+    fn resolution_cap_keeps_mesh_within_gpu_buffer_limits() {
+        let terrain = Terrain {
+            resolution: 4096,
+            ..Terrain::default()
+        };
+        assert_eq!(
+            terrain.effective_resolution(),
+            MAX_TERRAIN_RESOLUTION as usize
+        );
+        let (verts, indices) = terrain.build_mesh();
+        assert_eq!(
+            verts.len(),
+            (MAX_TERRAIN_RESOLUTION as usize) * (MAX_TERRAIN_RESOLUTION as usize)
+        );
+        assert!(std::mem::size_of_val(verts.as_slice()) < 32 * 1024 * 1024);
+        assert!(std::mem::size_of_val(indices.as_slice()) < 32 * 1024 * 1024);
+    }
+
+    #[test]
+    fn changing_resolution_resamples_and_preserves_sculpted_heights() {
+        let mut terrain = Terrain {
+            size: 32.0,
+            resolution: 32,
+            height_scale: 4.0,
+            ..Terrain::default()
+        };
+        terrain.ensure_heights();
+        let before_sculpt = terrain.height_at(0.0, 0.0);
+        terrain.sculpt_raise(0.0, 0.0, 5.0, -3.0);
+        let valley_before = terrain.height_at(0.0, 0.0);
+        assert!(valley_before < before_sculpt - 2.0);
+
+        // Direct field mutation must still sample the sculpted valley rather than procedural noise.
+        terrain.resolution = 64;
+        let valley_direct = terrain.height_at(0.0, 0.0);
+        assert!(
+            (valley_direct - valley_before).abs() < 0.05,
+            "direct resolution change lost sculpted valley: {valley_before} -> {valley_direct}"
+        );
+        // Subsequent sculpt resamples the 32x32 grid to 64x64 instead of overwriting with noise.
+        terrain.sculpt_raise(10.0, 10.0, 2.0, 1.0);
+        assert_eq!(terrain.heights.as_ref().unwrap().len(), 64 * 64);
+        let valley_after_sculpt = terrain.height_at(0.0, 0.0);
+        assert!(
+            (valley_after_sculpt - valley_before).abs() < 0.1,
+            "sculpting after resolution change overwrote valley: {valley_before} -> {valley_after_sculpt}"
+        );
+
+        // Explicit `set_resolution` also resamples smoothly.
+        terrain.set_resolution(48);
+        assert_eq!(terrain.heights.as_ref().unwrap().len(), 48 * 48);
+        assert!((terrain.height_at(0.0, 0.0) - valley_before).abs() < 0.15);
     }
 }

@@ -1,7 +1,7 @@
-//! Screen-space reflections (SSR) over HDR color, depth, and 1x normal/roughness prepass.
+//! Screen-space reflections (SSR) over HDR color, depth, and 1x G-buffer prepass.
 //!
 //! Uses fullscreen-triangle render passes (no compute shaders or storage textures) so it
-//! works across Vulkan, Metal, DX12, WebGPU, and WebGL2.
+//! works across Vulkan, Metal, DX12, and WebGPU.
 
 use glam::{Mat4, Vec3};
 use rndr_render::wgpu;
@@ -147,6 +147,7 @@ impl Ssr {
                 depth_entry,
                 float_tex(3),
                 sampler_entry,
+                float_tex(6),
             ],
         });
         let resolve_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -254,6 +255,7 @@ impl Ssr {
         hdr_view: &wgpu::TextureView,
         depth_view: &wgpu::TextureView,
         normal_roughness_view: &wgpu::TextureView,
+        f0_view: &wgpu::TextureView,
     ) {
         if !self.neutral_ready {
             // 1x1 Rgba16Float transparent black (4 x f16 zero = 8 zero bytes).
@@ -336,6 +338,10 @@ impl Ssr {
                 wgpu::BindGroupEntry {
                     binding: 4,
                     resource: wgpu::BindingResource::Sampler(&self.linear_sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: wgpu::BindingResource::TextureView(f0_view),
                 },
             ],
         });
@@ -938,6 +944,42 @@ mod tests {
                 pass.draw(0..3, 0..1);
             }
 
+            let f0_tex = cx.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("ssr-test-f0"),
+                size: wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            let f0_pixels = vec![255u8; (width * height * 4) as usize];
+            cx.queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &f0_tex,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &f0_pixels,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(width * 4),
+                    rows_per_image: Some(height),
+                },
+                wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+            );
+            let f0_view = f0_tex.create_view(&wgpu::TextureViewDescriptor::default());
+
             let params = SsrParams {
                 view_proj,
                 inv_view_proj,
@@ -956,6 +998,7 @@ mod tests {
                 &hdr_view,
                 &depth_view,
                 &nr_view,
+                &f0_view,
             );
 
             // Verify accessor APIs return valid views/samplers.

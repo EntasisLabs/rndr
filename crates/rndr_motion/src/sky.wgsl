@@ -193,6 +193,10 @@ fn spark_vs(@builtin(vertex_index) i: u32, in: SparkIn) -> SparkOut {
         // Light only gets weaker. Dust turns into haze.
         color = select(fogged(color, world, ink), color * clear, glows);
     }
+    if (frame.height_fog_cfg.x > 1e-6) {
+        let hf = eval_clear_height_fog(world);
+        color = select(color * hf.a + hf.rgb * ink, color * hf.a, glows);
+    }
     return SparkOut(frame.view_projection * vec4(world, 1.0), at, vec4(color, select(ink, 0.0, glows)), in.look.y);
 }
 

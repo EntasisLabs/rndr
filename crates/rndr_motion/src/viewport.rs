@@ -10,7 +10,7 @@ use rndr_render::{wgpu, EffectContext, GpuEffect, ScenePainter};
 
 use crate::bloom::Bloom;
 use crate::document::Look;
-use crate::fog::{FogFrameParams, FogPass};
+use crate::fog::{FogFrameParams, FogPass, FOG_ANISOTROPY, SKY_MAX_DIST};
 use crate::form::{Form, VERTEX_FLOATS};
 use crate::gtao::Gtao;
 use crate::ibl::Ibl;
@@ -29,8 +29,8 @@ const FACE_FLOATS: usize = 32;
 /// Maximum texels per side of each shadow cascade map.
 const SHADOW_SIZE: u32 = 2048;
 /// `Frame` uniform size: view_proj(16) + view_z_row(4) + eye(4) + light(4) + light_color(4)
-/// + CsmData(84) + render_cfg(4) + sky(36) = 156 floats.
-const FRAME_FLOATS: usize = 32 + CSM_UNIFORM_FLOATS + 4 + sky::FLOATS;
+/// + CsmData(84) + render_cfg(4) + sky(36) + height_fog(12) = 168 floats.
+const FRAME_FLOATS: usize = 32 + CSM_UNIFORM_FLOATS + 4 + sky::FLOATS + 12;
 /// `Placed` uniform size: rect(4) + size(4) + post(4) = 12 floats.
 const PLACED_FLOATS: usize = 12;
 /// `PassView` uniform size: view_projection(16) + eye(4) = 20 floats.
@@ -163,6 +163,7 @@ pub(crate) fn is_gone(look: Look) -> bool {
 struct Made {
     faces: wgpu::RenderPipeline,
     clear_faces: wgpu::RenderPipeline,
+    clear_faces_1x: wgpu::RenderPipeline,
     shadow: wgpu::RenderPipeline,
     thin_shadow: wgpu::RenderPipeline,
     gbuf: wgpu::RenderPipeline,
@@ -240,11 +241,15 @@ struct Gpu {
     layouts: Layouts,
     faces: wgpu::RenderPipeline,
     clear_faces: wgpu::RenderPipeline,
+    clear_faces_1x: wgpu::RenderPipeline,
     gbuf_faces: wgpu::RenderPipeline,
     grid: wgpu::RenderPipeline,
     sky_gpu: Option<SkyPipelines>,
     sparks: Option<wgpu::RenderPipeline>,
+    sparks_1x: Option<wgpu::RenderPipeline>,
+    composite_hdr: wgpu::RenderPipeline,
     bloom: Option<Bloom>,
+    bloom_on_composed: bool,
     ibl: Option<Ibl>,
     gtao: Option<Gtao>,
     ssr: Option<Ssr>,
@@ -288,11 +293,15 @@ struct Picture {
     size: [u32; 2],
     multisampled: Option<wgpu::TextureView>,
     resolved: wgpu::TextureView,
+    /// Single-sample HDR composite target holding opaque + SSR + Fog + clear + sparks.
+    composed: wgpu::TextureView,
     depth: wgpu::TextureView,
     /// Single-sample depth buffer rendered for GTAO, SSR, and volumetric fog.
     depth_1x: wgpu::TextureView,
     /// Single-sample world-normal + roughness G-buffer (`Rgba8Unorm`) for SSR.
     normal_roughness_1x: wgpu::TextureView,
+    /// Single-sample linear F0 + metallic G-buffer (`Rgba8Unorm`) for material-weighted SSR.
+    f0_1x: wgpu::TextureView,
 }
 
 impl Viewport {
@@ -474,8 +483,8 @@ impl GpuEffect for Viewport {
             });
             terrain_gpu.update(cx.device, cx.queue, terrain);
         }
-        gpu.draw_scene(cx, &scene, &self.canvases, &self.surfaces, cascades, aspect);
-        gpu.place(cx, &scene, cascades, aspect);
+        let composed = gpu.draw_scene(cx, &scene, &self.canvases, &self.surfaces, cascades, aspect);
+        gpu.place(cx, &scene, composed);
     }
 }
 
@@ -497,6 +506,7 @@ impl Made {
         let buffers = [Some(instances), Some(corners)];
         let on_faces = [&layouts.shaded, &layouts.picture];
         let shadow_groups = [&layouts.frame];
+        let gbuf_groups = [&layouts.frame, &layouts.picture];
         Self {
             faces: pipeline(
                 device,
@@ -516,6 +526,15 @@ impl Made {
                 target,
                 Depth::Clear,
             ),
+            clear_faces_1x: pipeline(
+                device,
+                shader,
+                ["made_vs", "face_fs"],
+                &on_faces,
+                &buffers,
+                (target.0, 1),
+                Depth::Clear,
+            ),
             shadow: shadow_pipeline(
                 device,
                 shader,
@@ -533,8 +552,8 @@ impl Made {
             gbuf: gbuf_pipeline(
                 device,
                 shader,
-                ["gbuf_made_vs", "gbuf_fs"],
-                &shadow_groups,
+                ["gbuf_made_vs", "gbuf_face_fs"],
+                &gbuf_groups,
                 &buffers,
             ),
             loaded: Vec::new(),
@@ -588,6 +607,7 @@ impl Gpu {
         let layouts = Layouts::new(device);
         let instances = [Some(face_instance_layout())];
         let shadow_groups = [&layouts.frame];
+        let gbuf_face_groups = [&layouts.frame, &layouts.picture];
         let shadow = shadow_pipeline(
             device,
             &shader,
@@ -605,8 +625,8 @@ impl Gpu {
         let gbuf_faces = gbuf_pipeline(
             device,
             &shader,
-            ["gbuf_face_vs", "gbuf_fs"],
-            &shadow_groups,
+            ["gbuf_face_vs", "gbuf_face_fs"],
+            &gbuf_face_groups,
             &instances,
         );
         let shadow_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -625,7 +645,41 @@ impl Gpu {
         let face = ["face_vs", "face_fs"];
         let faces = draw(face, &on_faces, &instances, Depth::Solid);
         let clear_faces = draw(face, &on_faces, &instances, Depth::Clear);
+        let clear_faces_1x = pipeline(
+            device,
+            &shader,
+            face,
+            &on_faces,
+            &instances,
+            (format, 1),
+            Depth::Clear,
+        );
         let grid = draw(["grid_vs", "grid_fs"], &shaded, &[], Depth::Veil);
+        let composite_hdr = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("motion-composite-hdr"),
+            layout: None,
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("composite_hdr_vs"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("composite_hdr_fs"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        });
         let place = pipeline(
             device,
             &shader,
@@ -732,11 +786,15 @@ impl Gpu {
             made: None,
             faces,
             clear_faces,
+            clear_faces_1x,
             gbuf_faces,
             grid,
             sky_gpu: None,
             sparks: None,
+            sparks_1x: None,
+            composite_hdr,
             bloom: None,
+            bloom_on_composed: false,
             ibl: None,
             gtao: None,
             ssr: None,
@@ -786,6 +844,13 @@ impl Gpu {
                 1,
                 attachment | wgpu::TextureUsages::TEXTURE_BINDING,
             ),
+            composed: texture(
+                &self.device,
+                size,
+                self.format,
+                1,
+                attachment | wgpu::TextureUsages::TEXTURE_BINDING,
+            ),
             depth: texture(&self.device, size, DEPTH, self.samples, attachment),
             depth_1x: texture(
                 &self.device,
@@ -795,6 +860,13 @@ impl Gpu {
                 attachment | wgpu::TextureUsages::TEXTURE_BINDING,
             ),
             normal_roughness_1x: texture(
+                &self.device,
+                size,
+                wgpu::TextureFormat::Rgba8Unorm,
+                1,
+                attachment | wgpu::TextureUsages::TEXTURE_BINDING,
+            ),
+            f0_1x: texture(
                 &self.device,
                 size,
                 wgpu::TextureFormat::Rgba8Unorm,
@@ -847,13 +919,58 @@ impl Gpu {
             scene.view_mode.as_u32() as f32,
         ]);
         frame.extend(scene.air(aspect));
+        let lit_mode = matches!(
+            scene.view_mode,
+            ViewMode::Lit | ViewMode::Wireframe | ViewMode::Cascades
+        );
+        if let Some(fog_cfg) = scene.fog.filter(|_| lit_mode) {
+            let sky_horizon = scene
+                .sky
+                .map(|sky| linear(sky.horizon).truncate())
+                .unwrap_or(glam::Vec3::new(0.45, 0.55, 0.68));
+            let fog_rgb = fog_cfg
+                .color
+                .map(|c| linear(c).truncate())
+                .unwrap_or(sky_horizon);
+            let density = if fog_cfg.density.is_finite() {
+                fog_cfg.density.max(0.0)
+            } else {
+                0.0
+            };
+            let falloff = if fog_cfg.height_falloff.is_finite() {
+                fog_cfg.height_falloff.max(0.0)
+            } else {
+                0.0
+            };
+            let base_height = if fog_cfg.base_height.is_finite() {
+                fog_cfg.base_height
+            } else {
+                0.0
+            };
+            let inscattering = if fog_cfg.inscattering.is_finite() {
+                fog_cfg.inscattering.max(0.0)
+            } else {
+                0.0
+            };
+            frame.extend([density, falloff, base_height, SKY_MAX_DIST]);
+            frame.extend([fog_rgb.x, fog_rgb.y, fog_rgb.z, inscattering]);
+            frame.extend([
+                color.x.max(0.0),
+                color.y.max(0.0),
+                color.z.max(0.0),
+                FOG_ANISOTROPY,
+            ]);
+        } else {
+            frame.extend([0.0; 12]);
+        }
         cx.write_buffer(&self.frame_uniform, 0, &bytes(&frame));
 
         let packed_lights = pack_lights(&scene.lights, scene.camera.target);
         cx.write_buffer(&self.lights_uniform, 0, &bytes(&packed_lights));
 
         // Write per-cascade matrices into slots 0..4 and camera view_proj into slot 4.
-        let eye_arr = eye.extend(0.0).to_array();
+        // `eye.w` carries `encoded` so `gbuf_face_fs` decodes sRGB canvases identically to `face_fs`.
+        let eye_arr = eye.extend(encoded).to_array();
         if let Some(csm) = cascades {
             for (i, cascade) in csm.cascades.iter().enumerate() {
                 let mut data = Vec::with_capacity(PASS_VIEW_FLOATS);
@@ -913,7 +1030,7 @@ impl Gpu {
         let ground_gbuf = gbuf_pipeline(
             &self.device,
             &self.shader,
-            ["gbuf_ground_vs", "gbuf_fs"],
+            ["gbuf_ground_vs", "gbuf_ground_fs"],
             &shadow_groups,
             &[],
         );
@@ -941,8 +1058,17 @@ impl Gpu {
             &self.shader,
             ["spark_vs", "spark_fs"],
             &[&self.layouts.shaded],
-            &[Some(specks)],
+            &[Some(specks.clone())],
             (self.format, self.samples),
+            Depth::Clear,
+        ));
+        self.sparks_1x = Some(pipeline(
+            &self.device,
+            &self.shader,
+            ["spark_vs", "spark_fs"],
+            &[&self.layouts.shaded],
+            &[Some(specks)],
+            (self.format, 1),
             Depth::Clear,
         ));
     }
@@ -955,12 +1081,12 @@ impl Gpu {
         surfaces: &HashMap<(usize, Face), UploadedSurface>,
         cascades: Option<CascadeSet>,
         aspect: f32,
-    ) {
+    ) -> bool {
         if scene.sky.is_some() {
             self.ensure_sky_pipelines();
         }
         let Some(picture) = &self.picture else {
-            return;
+            return false;
         };
         let picture_size = picture.size;
         let mut instances = Vec::with_capacity(scene.cubes.len() * 6 * FACE_FLOATS);
@@ -1079,7 +1205,7 @@ impl Gpu {
             }
         }
 
-        // Pass 2: 1x depth (and normal/roughness G-buffer when SSR is active) + Horizon-based GTAO.
+        // Pass 2: 1x depth (and normal/roughness + F0 G-buffer when SSR is active) + GTAO.
         let lit_mode = matches!(
             scene.view_mode,
             ViewMode::Lit | ViewMode::Wireframe | ViewMode::Cascades
@@ -1089,7 +1215,8 @@ impl Gpu {
             && (scene.ao_strength > 0.001 || scene.view_mode == ViewMode::AmbientOcclusion);
         let ssr_active = lit_mode && scene.ssr_strength > 0.001;
         let fog_active = lit_mode && scene.fog.is_some();
-        let need_depth_1x = ao_active || ssr_active || fog_active;
+        let use_composite = ssr_active || fog_active;
+        let need_depth_1x = ao_active || use_composite;
         let ao_strength = if scene.view_mode == ViewMode::AmbientOcclusion {
             scene.ao_strength.max(1.0)
         } else {
@@ -1100,10 +1227,10 @@ impl Gpu {
             .is_some_and(|s| s.has_ground() && eye.y > 0.0 && scene.floor != Floor::None);
         if ssr_active {
             let pic = self.picture.as_ref().unwrap();
-            {
-                let mut pass = cx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("motion-gbuf-prepass"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            let mut pass = cx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("motion-gbuf-prepass"),
+                color_attachments: &[
+                    Some(wgpu::RenderPassColorAttachment {
                         view: &pic.normal_roughness_1x,
                         depth_slice: None,
                         resolve_target: None,
@@ -1116,58 +1243,62 @@ impl Gpu {
                             }),
                             store: wgpu::StoreOp::Store,
                         },
-                    })],
-                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                        view: &pic.depth_1x,
-                        depth_ops: Some(wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(1.0),
-                            store: wgpu::StoreOp::Store,
-                        }),
-                        stencil_ops: None,
                     }),
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
-                let cam_bind = &self.pass_views[CASCADE_COUNT].bind;
-                pass.set_bind_group(0, cam_bind, &[]);
-                if !parts.is_empty() {
-                    pass.set_vertex_buffer(0, buffer.slice(..));
-                    let solid = (0..parts.len()).filter(|at| !parts[*at].is_clear);
-                    let made_gbuf = self.made.as_ref().map(|m| &m.gbuf);
-                    self.draw_parts(&mut pass, (&self.gbuf_faces, made_gbuf), &parts, solid, false);
-                }
-                if has_terrain {
-                    if let Some(terrain) = &self.terrain {
-                        terrain.draw_gbuf(&mut pass, cam_bind);
-                    }
-                }
-                if has_ground {
-                    if let Some(sky_gpu) = &self.sky_gpu {
-                        pass.set_pipeline(&sky_gpu.ground_gbuf);
-                        pass.set_bind_group(0, cam_bind, &[]);
-                        pass.draw(0..6, 0..1);
-                    }
-                }
+                    Some(wgpu::RenderPassColorAttachment {
+                        view: &pic.f0_1x,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color {
+                                r: 0.04,
+                                g: 0.04,
+                                b: 0.04,
+                                a: 0.0,
+                            }),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    }),
+                ],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &pic.depth_1x,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            let cam_bind = &self.pass_views[CASCADE_COUNT].bind;
+            pass.set_bind_group(0, cam_bind, &[]);
+            if !parts.is_empty() {
+                pass.set_vertex_buffer(0, buffer.slice(..));
+                let solid = (0..parts.len()).filter(|at| !parts[*at].is_clear);
+                let made_gbuf = self.made.as_ref().map(|m| &m.gbuf);
+                self.draw_parts(
+                    &mut pass,
+                    (&self.gbuf_faces, made_gbuf),
+                    &parts,
+                    solid,
+                    true,
+                );
             }
             if let Some(skins) = &self.skins {
-                let mut pass = cx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("motion-skin-depth-prepass"),
-                    color_attachments: &[],
-                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                        view: &pic.depth_1x,
-                        depth_ops: Some(wgpu::Operations {
-                            load: wgpu::LoadOp::Load,
-                            store: wgpu::StoreOp::Store,
-                        }),
-                        stencil_ops: None,
-                    }),
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
-                let cam_bind = &self.pass_views[CASCADE_COUNT].bind;
-                skins.draw_depth_prepass(&mut pass, cam_bind);
+                skins.draw_gbuf(&mut pass, cam_bind);
+            }
+            if has_terrain {
+                if let Some(terrain) = &self.terrain {
+                    terrain.draw_gbuf(&mut pass, cam_bind);
+                }
+            }
+            if has_ground {
+                if let Some(sky_gpu) = &self.sky_gpu {
+                    pass.set_pipeline(&sky_gpu.ground_gbuf);
+                    pass.set_bind_group(0, cam_bind, &[]);
+                    pass.draw(0..6, 0..1);
+                }
             }
         } else if need_depth_1x {
             let depth_1x = &self.picture.as_ref().unwrap().depth_1x;
@@ -1305,68 +1436,6 @@ impl Gpu {
             buffer
         });
 
-        let picture = self.picture.as_ref().unwrap();
-        let (view, resolve_target) = match &picture.multisampled {
-            Some(view) => (view, Some(&picture.resolved)),
-            None => (&picture.resolved, None),
-        };
-
-        // Pass 3: Main HDR PBR scene pass.
-        let mut pass = cx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("motion-scene"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view,
-                depth_slice: None,
-                resolve_target,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: &picture.depth,
-                depth_ops: Some(wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(1.0),
-                    store: wgpu::StoreOp::Discard,
-                }),
-                stencil_ops: None,
-            }),
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-        pass.set_bind_group(0, &shaded_bind, &[]);
-        if !parts.is_empty() {
-            pass.set_vertex_buffer(0, buffer.slice(..));
-            let solid = (0..parts.len()).filter(|at| !parts[*at].is_clear);
-            let made_faces = self.made.as_ref().map(|m| &m.faces);
-            self.draw_parts(&mut pass, (&self.faces, made_faces), &parts, solid, true);
-        }
-        if let Some(skins) = &self.skins {
-            skins.draw(&mut pass);
-        }
-        if has_terrain {
-            if let Some(terrain) = &self.terrain {
-                terrain.draw_shaded(&mut pass, &shaded_bind);
-            }
-        }
-        if let Some(sky) = &scene.sky {
-            let on_ground = sky.has_ground() && eye.y > 0.0 && scene.floor != Floor::None;
-            if let Some(sky_gpu) = &self.sky_gpu {
-                if on_ground {
-                    pass.set_pipeline(&sky_gpu.ground);
-                    pass.draw(0..6, 0..1);
-                }
-                pass.set_pipeline(&sky_gpu.sky);
-                pass.draw(0..3, 0..1);
-            }
-            if !on_ground {
-                self.draw_grid(&mut pass, scene.floor);
-            }
-        } else {
-            self.draw_grid(&mut pass, scene.floor);
-        }
-
         if let Some(skins) = &self.skins {
             let skin_clear = skins.clear().map(|at| {
                 let middle = skins.middle(at);
@@ -1375,31 +1444,269 @@ impl Gpu {
             clear.extend(skin_clear);
         }
         clear.sort_by(|a, b| b.0.total_cmp(&a.0));
-        for (_, thing) in clear {
-            match thing {
-                Clear::Skin(at) => {
-                    if let Some(skins) = &self.skins {
-                        skins.draw_clear(&mut pass, at);
+
+        // Pass 3: Main HDR PBR scene pass (opaque + sky + floor grid; also clear/sparks when
+        // neither SSR nor height fog requires an intermediate HDR composite pass).
+        {
+            let picture = self.picture.as_ref().unwrap();
+            let (view, resolve_target) = match &picture.multisampled {
+                Some(view) => (view, Some(&picture.resolved)),
+                None => (&picture.resolved, None),
+            };
+            let mut pass = cx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("motion-scene"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    depth_slice: None,
+                    resolve_target,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &picture.depth,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Discard,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_bind_group(0, &shaded_bind, &[]);
+            if !parts.is_empty() {
+                pass.set_vertex_buffer(0, buffer.slice(..));
+                let solid = (0..parts.len()).filter(|at| !parts[*at].is_clear);
+                let made_faces = self.made.as_ref().map(|m| &m.faces);
+                self.draw_parts(&mut pass, (&self.faces, made_faces), &parts, solid, true);
+            }
+            if let Some(skins) = &self.skins {
+                skins.draw(&mut pass);
+            }
+            if has_terrain {
+                if let Some(terrain) = &self.terrain {
+                    terrain.draw_shaded(&mut pass, &shaded_bind);
+                }
+            }
+            if let Some(sky) = &scene.sky {
+                let on_ground = sky.has_ground() && eye.y > 0.0 && scene.floor != Floor::None;
+                if let Some(sky_gpu) = &self.sky_gpu {
+                    if on_ground {
+                        pass.set_pipeline(&sky_gpu.ground);
+                        pass.draw(0..6, 0..1);
+                    }
+                    pass.set_pipeline(&sky_gpu.sky);
+                    pass.draw(0..3, 0..1);
+                }
+                if !on_ground {
+                    self.draw_grid(&mut pass, scene.floor);
+                }
+            } else {
+                self.draw_grid(&mut pass, scene.floor);
+            }
+
+            if !use_composite {
+                for (_, thing) in &clear {
+                    match thing {
+                        Clear::Skin(at) => {
+                            if let Some(skins) = &self.skins {
+                                skins.draw_clear(&mut pass, *at);
+                            }
+                        }
+                        Clear::Parts(all) => {
+                            pass.set_vertex_buffer(0, buffer.slice(..));
+                            let made_clear = self.made.as_ref().map(|m| &m.clear_faces);
+                            self.draw_parts(
+                                &mut pass,
+                                (&self.clear_faces, made_clear),
+                                &parts,
+                                all.clone(),
+                                true,
+                            );
+                        }
                     }
                 }
-                Clear::Parts(all) => {
-                    pass.set_vertex_buffer(0, buffer.slice(..));
-                    let made_clear = self.made.as_ref().map(|m| &m.clear_faces);
-                    self.draw_parts(
-                        &mut pass,
-                        (&self.clear_faces, made_clear),
-                        &parts,
-                        all,
-                        true,
-                    );
+                if let (Some(sparks_buf), Some(sparks_pipe)) = (&sparks, &self.sparks) {
+                    pass.set_pipeline(sparks_pipe);
+                    pass.set_vertex_buffer(0, sparks_buf.slice(..));
+                    pass.draw(0..6, 0..count);
                 }
             }
         }
-        if let (Some(sparks_buf), Some(sparks_pipe)) = (&sparks, &self.sparks) {
-            pass.set_pipeline(sparks_pipe);
-            pass.set_vertex_buffer(0, sparks_buf.slice(..));
-            pass.draw(0..6, 0..count);
+
+        if !use_composite {
+            return false;
         }
+
+        // Pass 4a: Screen-space reflections (SSR) over opaque HDR + 1x G-buffer.
+        let [w, h] = picture_size;
+        if ssr_active {
+            let picture = self.picture.as_ref().unwrap();
+            let view = scene.camera.view();
+            let view_proj = scene.camera.projection(aspect) * view;
+            let params = SsrParams {
+                view_proj,
+                inv_view_proj: view_proj.inverse(),
+                view,
+                eye,
+                strength: scene.ssr_strength.clamp(0.0, 1.0),
+                ..SsrParams::default()
+            };
+            let ssr = self.ssr.get_or_insert_with(|| Ssr::new(&self.device));
+            ssr.render(
+                cx.device,
+                cx.queue,
+                cx.encoder,
+                w,
+                h,
+                &params,
+                &picture.resolved,
+                &picture.depth_1x,
+                &picture.normal_roughness_1x,
+                &picture.f0_1x,
+            );
+        }
+
+        // Pass 4b: Exponential height fog & volumetric light shafts over opaque 1x depth.
+        if fog_active {
+            if let Some(fog_cfg) = scene.fog {
+                let picture = self.picture.as_ref().unwrap();
+                let params = FogFrameParams::from_scene(scene, fog_cfg, aspect, cascades);
+                let fog = self.fog.get_or_insert_with(|| {
+                    let mut f = FogPass::new(&self.device);
+                    f.init_neutral(cx.queue);
+                    f
+                });
+                fog.render(
+                    cx.device,
+                    cx.queue,
+                    cx.encoder,
+                    w,
+                    h,
+                    &params,
+                    &picture.depth_1x,
+                    &self.shadow_array.array_view,
+                    &self.shadow_sampler,
+                );
+            }
+        }
+
+        // Pass 4c: Composite opaque HDR + SSR + volumetric height fog into `picture.composed`.
+        {
+            let picture = self.picture.as_ref().unwrap();
+            let ssr_view = if ssr_active {
+                self.ssr.as_ref().map_or(&self.blank, Ssr::view)
+            } else {
+                &self.blank
+            };
+            let fog_view = if fog_active {
+                self.fog.as_ref().map_or(&self.neutral_fog, FogPass::view)
+            } else {
+                &self.neutral_fog
+            };
+            let comp_bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("motion-composite-hdr"),
+                layout: &self.composite_hdr.get_bind_group_layout(0),
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(&picture.resolved),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::Sampler(&self.picture_sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: wgpu::BindingResource::TextureView(ssr_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: wgpu::BindingResource::TextureView(fog_view),
+                    },
+                ],
+            });
+            let mut pass = cx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("motion-composite-hdr"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &picture.composed,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.composite_hdr);
+            pass.set_bind_group(0, &comp_bind, &[]);
+            pass.draw(0..3, 0..1);
+        }
+
+        // Pass 4d: Draw transparent surfaces and sparks on top of `picture.composed` using
+        // `picture.depth_1x`, so they are never overwritten by background SSR or sky fog and
+        // receive analytical height fog at their own world distance.
+        if !clear.is_empty() || sparks.is_some() {
+            let picture = self.picture.as_ref().unwrap();
+            let mut pass = cx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("motion-clear-1x"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &picture.composed,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &picture.depth_1x,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_bind_group(0, &shaded_bind, &[]);
+            for (_, thing) in &clear {
+                match thing {
+                    Clear::Skin(at) => {
+                        if let Some(skins) = &self.skins {
+                            skins.draw_clear_1x(&mut pass, *at);
+                        }
+                    }
+                    Clear::Parts(all) => {
+                        pass.set_vertex_buffer(0, buffer.slice(..));
+                        let made_clear = self.made.as_ref().map(|m| &m.clear_faces_1x);
+                        self.draw_parts(
+                            &mut pass,
+                            (&self.clear_faces_1x, made_clear),
+                            &parts,
+                            all.clone(),
+                            true,
+                        );
+                    }
+                }
+            }
+            if let (Some(sparks_buf), Some(sparks_pipe)) = (&sparks, &self.sparks_1x) {
+                pass.set_pipeline(sparks_pipe);
+                pass.set_vertex_buffer(0, sparks_buf.slice(..));
+                pass.draw(0..6, 0..count);
+            }
+        }
+
+        true
     }
 
     fn draw_parts(
@@ -1441,82 +1748,25 @@ impl Gpu {
         }
     }
 
-    fn place(
-        &mut self,
-        cx: &mut EffectContext<'_>,
-        scene: &Scene3d,
-        cascades: Option<CascadeSet>,
-        aspect: f32,
-    ) {
+    fn place(&mut self, cx: &mut EffectContext<'_>, scene: &Scene3d, use_composed: bool) {
         let Some(picture) = &self.picture else {
             return;
         };
-        let [w, h] = picture.size;
-        let lit_mode = matches!(
-            scene.view_mode,
-            ViewMode::Lit | ViewMode::Wireframe | ViewMode::Cascades
-        );
-        // Pass 4a: Screen-space reflections (SSR).
-        let ssr_view = if lit_mode && scene.ssr_strength > 0.001 {
-            let view = scene.camera.view();
-            let view_proj = scene.camera.projection(aspect) * view;
-            let params = SsrParams {
-                view_proj,
-                inv_view_proj: view_proj.inverse(),
-                view,
-                eye: scene.camera.eye(),
-                strength: scene.ssr_strength.clamp(0.0, 1.0),
-                ..SsrParams::default()
-            };
-            let ssr = self.ssr.get_or_insert_with(|| Ssr::new(&self.device));
-            ssr.render(
-                cx.device,
-                cx.queue,
-                cx.encoder,
-                w,
-                h,
-                &params,
-                &picture.resolved,
-                &picture.depth_1x,
-                &picture.normal_roughness_1x,
-            );
-            ssr.view()
-        } else {
-            &self.blank
-        };
-
-        // Pass 4b: Exponential height fog & volumetric light shafts.
-        let fog_view = if lit_mode {
-            if let Some(fog_cfg) = scene.fog {
-                let params = FogFrameParams::from_scene(scene, fog_cfg, aspect, cascades);
-                let fog = self.fog.get_or_insert_with(|| {
-                    let mut f = FogPass::new(&self.device);
-                    f.init_neutral(cx.queue);
-                    f
-                });
-                fog.render(
-                    cx.device,
-                    cx.queue,
-                    cx.encoder,
-                    w,
-                    h,
-                    &params,
-                    &picture.depth_1x,
-                    &self.shadow_array.array_view,
-                    &self.shadow_sampler,
-                );
-                fog.view()
-            } else {
-                &self.neutral_fog
+        if self.bloom_on_composed != use_composed {
+            if let Some(bloom) = &mut self.bloom {
+                bloom.forget();
             }
+            self.bloom_on_composed = use_composed;
+        }
+        let hdr_source = if use_composed {
+            &picture.composed
         } else {
-            &self.neutral_fog
+            &picture.resolved
         };
-
         let bright = scene.is_bright();
         let spilled = if bright && self.float_target {
             let bloom = self.bloom.get_or_insert_with(|| Bloom::new(&self.device));
-            bloom.draw(cx, &picture.resolved, picture.size)
+            bloom.draw(cx, hdr_source, picture.size)
         } else {
             &self.blank
         };
@@ -1530,7 +1780,7 @@ impl Gpu {
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&picture.resolved),
+                    resource: wgpu::BindingResource::TextureView(hdr_source),
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
@@ -1539,14 +1789,6 @@ impl Gpu {
                 wgpu::BindGroupEntry {
                     binding: 3,
                     resource: wgpu::BindingResource::TextureView(spilled),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: wgpu::BindingResource::TextureView(ssr_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 5,
-                    resource: wgpu::BindingResource::TextureView(fog_view),
                 },
             ],
         });
@@ -1843,6 +2085,11 @@ pub(crate) fn gbuf_pipeline(
     groups: &[&wgpu::BindGroupLayout],
     buffers: &[Option<wgpu::VertexBufferLayout<'_>>],
 ) -> wgpu::RenderPipeline {
+    let target = Some(wgpu::ColorTargetState {
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        blend: None,
+        write_mask: wgpu::ColorWrites::ALL,
+    });
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(vertex),
         layout: pipeline_layout(device, groups).as_ref(),
@@ -1856,11 +2103,7 @@ pub(crate) fn gbuf_pipeline(
             module,
             entry_point: Some(fragment),
             compilation_options: Default::default(),
-            targets: &[Some(wgpu::ColorTargetState {
-                format: wgpu::TextureFormat::Rgba8Unorm,
-                blend: None,
-                write_mask: wgpu::ColorWrites::ALL,
-            })],
+            targets: &[target.clone(), target],
         }),
         primitive: Default::default(),
         depth_stencil: Depth::Solid.state(),
@@ -1923,35 +2166,107 @@ fn upload_rgba8_1x1(
     upload_rgba8(device, queue, 1, 1, &rgba, format)
 }
 
+fn srgb_u8_to_linear(v: u8) -> f32 {
+    let c = f32::from(v) / 255.0;
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn linear_to_srgb_u8(c: f32) -> u8 {
+    let c = c.clamp(0.0, 1.0);
+    let s = if c <= 0.0031308 {
+        c * 12.92
+    } else {
+        1.055 * c.powf(1.0 / 2.4) - 0.055
+    };
+    (s.clamp(0.0, 1.0) * 255.0).round() as u8
+}
+
+/// Premultiply straight-alpha sRGB `PaintCanvas3d` albedo in linear light so
+/// `face_fs` (`texel.rgb + color * (1 - texel.a)`) blends transparent strokes accurately.
+fn premultiply_srgb_albedo(src: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(src.len());
+    for px in src.as_chunks::<4>().0 {
+        let a = f32::from(px[3]) / 255.0;
+        if px[3] == 255 {
+            out.extend_from_slice(px);
+        } else if px[3] == 0 {
+            out.extend_from_slice(&[0, 0, 0, 0]);
+        } else {
+            out.push(linear_to_srgb_u8(srgb_u8_to_linear(px[0]) * a));
+            out.push(linear_to_srgb_u8(srgb_u8_to_linear(px[1]) * a));
+            out.push(linear_to_srgb_u8(srgb_u8_to_linear(px[2]) * a));
+            out.push(px[3]);
+        }
+    }
+    out
+}
+
+/// Downscale an RGBA8 texture to `(dst_w, dst_h)` when exceeding device texture limits.
+fn downscale_rgba8(src: &[u8], src_w: u32, src_h: u32, dst_w: u32, dst_h: u32) -> Vec<u8> {
+    let mut out = vec![0u8; (dst_w as usize) * (dst_h as usize) * 4];
+    for y in 0..dst_h {
+        let sy = ((u64::from(y) * u64::from(src_h)) / u64::from(dst_h)).min(u64::from(src_h - 1))
+            as usize;
+        for x in 0..dst_w {
+            let sx = ((u64::from(x) * u64::from(src_w)) / u64::from(dst_w))
+                .min(u64::from(src_w - 1)) as usize;
+            let si = (sy * src_w as usize + sx) * 4;
+            let di = (y as usize * dst_w as usize + x as usize) * 4;
+            out[di..di + 4].copy_from_slice(&src[si..si + 4]);
+        }
+    }
+    out
+}
+
 fn upload_paint_canvas(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     canvas: &PaintCanvas3d,
     stored_linear: bool,
 ) -> (wgpu::TextureView, wgpu::TextureView, wgpu::TextureView) {
-    let w = canvas.width();
-    let h = canvas.height();
+    let src_w = canvas.width().max(1);
+    let src_h = canvas.height().max(1);
+    let limit = device.limits().max_texture_dimension_2d.max(1);
+    let w = src_w.min(limit);
+    let h = src_h.min(limit);
     let albedo_fmt = if stored_linear {
         wgpu::TextureFormat::Rgba8UnormSrgb
     } else {
         wgpu::TextureFormat::Rgba8Unorm
     };
-    let albedo = upload_rgba8(device, queue, w, h, canvas.albedo_rgba8(), albedo_fmt);
+    let normals_full = canvas.bake_normal_map();
+    let (albedo_raw, mr_raw, normal_raw) = if w != src_w || h != src_h {
+        (
+            premultiply_srgb_albedo(&downscale_rgba8(canvas.albedo_rgba8(), src_w, src_h, w, h)),
+            downscale_rgba8(canvas.metallic_roughness_rgba8(), src_w, src_h, w, h),
+            downscale_rgba8(&normals_full, src_w, src_h, w, h),
+        )
+    } else {
+        (
+            premultiply_srgb_albedo(canvas.albedo_rgba8()),
+            canvas.metallic_roughness_rgba8().to_vec(),
+            normals_full,
+        )
+    };
+    let albedo = upload_rgba8(device, queue, w, h, &albedo_raw, albedo_fmt);
     let mr = upload_rgba8(
         device,
         queue,
         w,
         h,
-        canvas.metallic_roughness_rgba8(),
+        &mr_raw,
         wgpu::TextureFormat::Rgba8Unorm,
     );
-    let normals = canvas.bake_normal_map();
     let normal = upload_rgba8(
         device,
         queue,
         w,
         h,
-        &normals,
+        &normal_raw,
         wgpu::TextureFormat::Rgba8Unorm,
     );
     (albedo, mr, normal)

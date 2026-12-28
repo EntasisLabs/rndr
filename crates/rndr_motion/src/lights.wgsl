@@ -4,12 +4,17 @@
 // after `csm.wgsl` and `tonemap.wgsl`, with zero ordering dependencies and
 // zero identifier collisions across all viewport shader modules.
 //
-// `LightsUniform` layout (644 f32s = 2576 bytes, 16-byte aligned, WebGL2 UBO safe):
+// `LightsUniform` layout (644 f32s = 2576 bytes, 16-byte aligned):
 // - floats   0..4   (bytes    0..16): `header: vec4<f32>` (`x = count`, `yzw = 0`)
 // - floats   4..644 (bytes   16..2576): `items: array<LocalLightGpu, 32>` (20 f32s = 80 bytes each)
 
 const LIGHTS_PI: f32 = 3.14159265;
 const LL_MAX_LIGHTS: u32 = 32u;
+
+struct LocalLightOut {
+    diffuse: vec3<f32>,
+    specular: vec3<f32>,
+}
 
 struct LocalLightGpu {
     // xyz: world position, w: maximum attenuation range.
@@ -93,10 +98,10 @@ fn ll_eval_punctual(
     metallic: f32,
     roughness: f32,
     clearcoat: f32,
-) -> vec3<f32> {
+) -> LocalLightOut {
     let n_dot_l = max(dot(n, l), 0.0);
     if (n_dot_l <= 0.0) {
-        return vec3<f32>(0.0);
+        return LocalLightOut(vec3<f32>(0.0), vec3<f32>(0.0));
     }
     let hv = l + v;
     let hv_len = length(hv);
@@ -111,16 +116,20 @@ fn ll_eval_punctual(
     let k_d = (vec3<f32>(1.0) - f_term) * (1.0 - metallic);
     let diff = k_d * albedo / LIGHTS_PI;
 
-    var total = (diff + spec) * n_dot_l * radiance;
+    let irr = n_dot_l * radiance;
+    var diff_out = diff * irr;
+    var spec_out = spec * irr;
     if (clearcoat > 0.001) {
         let cc_rough = 0.08;
         let cc_d = ll_d_ggx(n_dot_h, cc_rough);
         let cc_g = ll_g_smith(n_dot_v, n_dot_l, cc_rough);
         let cc_f = ll_f_schlick(h_dot_v, vec3<f32>(0.04)).x;
         let cc_spec = (cc_d * cc_g * cc_f) / max(4.0 * n_dot_v * n_dot_l, 1e-4);
-        total = total * (1.0 - clearcoat * cc_f) + vec3<f32>(cc_spec * n_dot_l * clearcoat) * radiance;
+        let cc_atten = 1.0 - clearcoat * cc_f;
+        diff_out = diff_out * cc_atten;
+        spec_out = spec_out * cc_atten + vec3<f32>(cc_spec * clearcoat) * irr;
     }
-    return total;
+    return LocalLightOut(diff_out, spec_out);
 }
 
 // Karis / UE4 Most Representative Point (MRP) rectangular area light evaluation
@@ -136,7 +145,7 @@ fn ll_eval_area(
     metallic: f32,
     roughness: f32,
     clearcoat: f32,
-) -> vec3<f32> {
+) -> LocalLightOut {
     let center = light.pos_range.xyz;
     let range = light.pos_range.w;
     let light_color = light.color_intensity.rgb;
@@ -149,7 +158,7 @@ fn ll_eval_area(
     // Only illuminate points on the emitter's facing hemisphere.
     let to_world = world - center;
     if (dot(to_world, area_n) <= 0.0) {
-        return vec3<f32>(0.0);
+        return LocalLightOut(vec3<f32>(0.0), vec3<f32>(0.0));
     }
 
     // Closest point on the rectangle for diffuse direction, distance falloff, and MRP fallback.
@@ -160,7 +169,7 @@ fn ll_eval_area(
     let closest_dist = length(to_closest);
     let dist_atten = ll_distance_attenuation(closest_dist, range);
     if (dist_atten <= 0.0) {
-        return vec3<f32>(0.0);
+        return LocalLightOut(vec3<f32>(0.0), vec3<f32>(0.0));
     }
 
     let l_diff = select(-area_n, to_closest / max(closest_dist, 1e-5), closest_dist > 1e-5);
@@ -232,7 +241,7 @@ fn ll_eval_area(
     }
 
     let base_rad = light_color * dist_atten;
-    return ((diff_out + spec_out) * cc_atten + cc_out) * base_rad;
+    return LocalLightOut(diff_out * cc_atten * base_rad, (spec_out * cc_atten + cc_out) * base_rad);
 }
 
 // Evaluates all active local lights (point, spot, rectangular area) at `world`.
@@ -245,10 +254,10 @@ fn eval_local_lights(
     metallic: f32,
     roughness: f32,
     clearcoat: f32,
-) -> vec3<f32> {
+) -> LocalLightOut {
     let count = min(u32(max(lights.header.x, 0.0) + 0.5), LL_MAX_LIGHTS);
     if (count == 0u) {
-        return vec3<f32>(0.0);
+        return LocalLightOut(vec3<f32>(0.0), vec3<f32>(0.0));
     }
 
     let rough = clamp(roughness, 0.04, 1.0);
@@ -259,12 +268,15 @@ fn eval_local_lights(
 
     // Copy array into function-scope `var` for valid dynamic indexing in WGSL.
     var light_items = lights.items;
-    var sum = vec3<f32>(0.0);
+    var diff_sum = vec3<f32>(0.0);
+    var spec_sum = vec3<f32>(0.0);
     for (var i = 0u; i < count; i++) {
         let light = light_items[i];
         let kind = light.color_intensity.w;
         if (kind > 1.5) {
-            sum += ll_eval_area(light, world, n, v, n_dot_v, albedo, f0, metal, rough, cc);
+            let area = ll_eval_area(light, world, n, v, n_dot_v, albedo, f0, metal, rough, cc);
+            diff_sum += area.diffuse;
+            spec_sum += area.specular;
             continue;
         }
 
@@ -285,7 +297,9 @@ fn eval_local_lights(
         }
 
         let radiance = light.color_intensity.rgb * atten;
-        sum += ll_eval_punctual(radiance, l_dir, n, v, n_dot_v, albedo, f0, metal, rough, cc);
+        let lit = ll_eval_punctual(radiance, l_dir, n, v, n_dot_v, albedo, f0, metal, rough, cc);
+        diff_sum += lit.diffuse;
+        spec_sum += lit.specular;
     }
-    return sum;
+    return LocalLightOut(diff_sum, spec_sum);
 }

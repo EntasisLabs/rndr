@@ -1,11 +1,14 @@
 //! 3D multi-channel PBR surface painting engine (albedo, metallic, roughness, height/normal).
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 
 use rndr_core::Color;
 
 /// Maximum number of stroke snapshots retained in the undo stack.
 const MAX_UNDO_HISTORY: usize = 32;
+
+/// Tile edge length in pixels for sparse undo/redo stroke diffs.
+const UNDO_TILE_SIZE: u32 = 32;
 
 /// Minimum physically plausible roughness (matches glTF / PBR viewport convention).
 const MIN_ROUGHNESS: f32 = 0.04;
@@ -80,17 +83,28 @@ impl Default for PaintBrush {
     }
 }
 
-/// Compact snapshot of paintable buffers used by undo/redo.
-#[derive(Clone, Debug)]
-struct CanvasSnapshot {
+/// Saved pixels for a single `UNDO_TILE_SIZE × UNDO_TILE_SIZE` tile modified by a stroke.
+#[derive(Debug)]
+struct TileBackup {
+    width: u32,
+    height: u32,
     albedo: Vec<u8>,
     metallic_roughness: Vec<u8>,
     bump: Vec<f32>,
+}
+
+/// Sparse tile diff for one undo/redo stroke step.
+#[derive(Debug)]
+struct StrokeRecord {
+    tiles: HashMap<(u32, u32), TileBackup>,
     normal_strength: f32,
 }
 
 /// Multi-channel PBR paintable texture set for a 3D surface face.
-#[derive(Clone, Debug)]
+///
+/// Cloning a canvas copies the pixel buffers without duplicating undo/redo history,
+/// keeping snapshots shared with the renderer lightweight.
+#[derive(Debug)]
 pub struct PaintCanvas3d {
     width: u32,
     height: u32,
@@ -101,8 +115,28 @@ pub struct PaintCanvas3d {
     normal_cache: Vec<u8>,
     normal_dirty: bool,
     revision: u64,
-    undo_stack: VecDeque<CanvasSnapshot>,
-    redo_stack: Vec<CanvasSnapshot>,
+    undo_stack: VecDeque<StrokeRecord>,
+    redo_stack: Vec<StrokeRecord>,
+    recording_stroke: bool,
+}
+
+impl Clone for PaintCanvas3d {
+    fn clone(&self) -> Self {
+        Self {
+            width: self.width,
+            height: self.height,
+            albedo: self.albedo.clone(),
+            metallic_roughness: self.metallic_roughness.clone(),
+            bump: self.bump.clone(),
+            normal_strength: self.normal_strength,
+            normal_cache: self.normal_cache.clone(),
+            normal_dirty: self.normal_dirty,
+            revision: self.revision,
+            undo_stack: VecDeque::new(),
+            redo_stack: Vec::new(),
+            recording_stroke: false,
+        }
+    }
 }
 
 impl PaintCanvas3d {
@@ -136,6 +170,7 @@ impl PaintCanvas3d {
             revision: 1,
             undo_stack: VecDeque::new(),
             redo_stack: Vec::new(),
+            recording_stroke: false,
         }
     }
 
@@ -195,6 +230,7 @@ impl PaintCanvas3d {
     /// Fills the entire canvas with uniform PBR channel values and increments
     /// [`Self::revision`].
     pub fn fill(&mut self, color: Color, metallic: f32, roughness: f32, height: f32) {
+        self.backup_tile_rect(0, 0, self.width - 1, self.height - 1);
         let r = encode_u8(clamp_finite(color.r, 0.0, 1.0, 0.0));
         let g = encode_u8(clamp_finite(color.g, 0.0, 1.0, 0.0));
         let b = encode_u8(clamp_finite(color.b, 0.0, 1.0, 0.0));
@@ -392,18 +428,21 @@ impl PaintCanvas3d {
         bilerp(h00, h10, h01, h11, fx, fy)
     }
 
-    /// Captures a snapshot of the current buffers onto the bounded undo stack
-    /// and clears the redo stack. Call before beginning an interactive drag stroke.
+    /// Starts recording a bounded sparse-tile undo step and clears the redo stack.
+    /// Call before beginning an interactive drag stroke.
     pub fn begin_stroke(&mut self) {
-        let snap = self.snapshot();
         if self.undo_stack.len() >= MAX_UNDO_HISTORY {
             self.undo_stack.pop_front();
         }
-        self.undo_stack.push_back(snap);
+        self.undo_stack.push_back(StrokeRecord {
+            tiles: HashMap::new(),
+            normal_strength: self.normal_strength,
+        });
         self.redo_stack.clear();
+        self.recording_stroke = true;
     }
 
-    /// Restores the most recent undo snapshot, pushing the current state onto
+    /// Restores the most recent undo stroke diff, pushing the current tile states onto
     /// the redo stack and bumping [`Self::revision`].
     ///
     /// Returns `false` if the undo stack is empty.
@@ -411,14 +450,15 @@ impl PaintCanvas3d {
         let Some(prev) = self.undo_stack.pop_back() else {
             return false;
         };
-        let current = self.snapshot();
+        self.recording_stroke = false;
+        let current = self.capture_matching_record(&prev);
         self.redo_stack.push(current);
-        self.restore(prev);
+        self.apply_record(&prev);
         self.revision += 1;
         true
     }
 
-    /// Reapplies the most recently undone snapshot, pushing the current state
+    /// Reapplies the most recently undone stroke diff, pushing the current tile states
     /// back onto the undo stack and bumping [`Self::revision`].
     ///
     /// Returns `false` if the redo stack is empty.
@@ -426,12 +466,13 @@ impl PaintCanvas3d {
         let Some(next) = self.redo_stack.pop() else {
             return false;
         };
-        let current = self.snapshot();
+        self.recording_stroke = false;
+        let current = self.capture_matching_record(&next);
         if self.undo_stack.len() >= MAX_UNDO_HISTORY {
             self.undo_stack.pop_front();
         }
         self.undo_stack.push_back(current);
-        self.restore(next);
+        self.apply_record(&next);
         self.revision += 1;
         true
     }
@@ -446,20 +487,104 @@ impl PaintCanvas3d {
         !self.redo_stack.is_empty()
     }
 
-    fn snapshot(&self) -> CanvasSnapshot {
-        CanvasSnapshot {
-            albedo: self.albedo.clone(),
-            metallic_roughness: self.metallic_roughness.clone(),
-            bump: self.bump.clone(),
+    #[cfg(test)]
+    pub(crate) fn undo_memory_bytes(&self) -> usize {
+        let record_bytes = |rec: &StrokeRecord| -> usize {
+            rec.tiles
+                .values()
+                .map(|t| {
+                    t.albedo.len()
+                        + t.metallic_roughness.len()
+                        + t.bump.len() * std::mem::size_of::<f32>()
+                })
+                .sum()
+        };
+        self.undo_stack.iter().map(record_bytes).sum::<usize>()
+            + self.redo_stack.iter().map(record_bytes).sum::<usize>()
+    }
+
+    fn capture_tile(&self, tx: u32, ty: u32) -> TileBackup {
+        let x0 = tx * UNDO_TILE_SIZE;
+        let y0 = ty * UNDO_TILE_SIZE;
+        let tw = (self.width - x0).min(UNDO_TILE_SIZE);
+        let th = (self.height - y0).min(UNDO_TILE_SIZE);
+        let n = (tw as usize) * (th as usize);
+        let mut albedo = Vec::with_capacity(n * 4);
+        let mut metallic_roughness = Vec::with_capacity(n * 4);
+        let mut bump = Vec::with_capacity(n);
+        let stride = self.width as usize;
+        for row in 0..th as usize {
+            let start = (y0 as usize + row) * stride + x0 as usize;
+            let end = start + tw as usize;
+            albedo.extend_from_slice(&self.albedo[start * 4..end * 4]);
+            metallic_roughness.extend_from_slice(&self.metallic_roughness[start * 4..end * 4]);
+            bump.extend_from_slice(&self.bump[start..end]);
+        }
+        TileBackup {
+            width: tw,
+            height: th,
+            albedo,
+            metallic_roughness,
+            bump,
+        }
+    }
+
+    fn backup_tile_rect(&mut self, x0: u32, y0: u32, x1: u32, y1: u32) {
+        if !self.recording_stroke || self.undo_stack.is_empty() {
+            return;
+        }
+        let tx0 = x0 / UNDO_TILE_SIZE;
+        let tx1 = x1.min(self.width - 1) / UNDO_TILE_SIZE;
+        let ty0 = y0 / UNDO_TILE_SIZE;
+        let ty1 = y1.min(self.height - 1) / UNDO_TILE_SIZE;
+        for ty in ty0..=ty1 {
+            for tx in tx0..=tx1 {
+                let already = self
+                    .undo_stack
+                    .back()
+                    .is_some_and(|rec| rec.tiles.contains_key(&(tx, ty)));
+                if !already {
+                    let tile = self.capture_tile(tx, ty);
+                    if let Some(rec) = self.undo_stack.back_mut() {
+                        rec.tiles.insert((tx, ty), tile);
+                    }
+                }
+            }
+        }
+    }
+
+    fn capture_matching_record(&self, target: &StrokeRecord) -> StrokeRecord {
+        let tiles = target
+            .tiles
+            .keys()
+            .map(|&(tx, ty)| ((tx, ty), self.capture_tile(tx, ty)))
+            .collect();
+        StrokeRecord {
+            tiles,
             normal_strength: self.normal_strength,
         }
     }
 
-    fn restore(&mut self, snap: CanvasSnapshot) {
-        self.albedo = snap.albedo;
-        self.metallic_roughness = snap.metallic_roughness;
-        self.bump = snap.bump;
-        self.normal_strength = snap.normal_strength;
+    fn apply_record(&mut self, rec: &StrokeRecord) {
+        let stride = self.width as usize;
+        for (&(tx, ty), tile) in &rec.tiles {
+            let x0 = (tx * UNDO_TILE_SIZE) as usize;
+            let y0 = (ty * UNDO_TILE_SIZE) as usize;
+            let tw = tile.width as usize;
+            let th = tile.height as usize;
+            for row in 0..th {
+                let dst_start = (y0 + row) * stride + x0;
+                let dst_end = dst_start + tw;
+                let src_start = row * tw;
+                let src_end = src_start + tw;
+                self.albedo[dst_start * 4..dst_end * 4]
+                    .copy_from_slice(&tile.albedo[src_start * 4..src_end * 4]);
+                self.metallic_roughness[dst_start * 4..dst_end * 4]
+                    .copy_from_slice(&tile.metallic_roughness[src_start * 4..src_end * 4]);
+                self.bump[dst_start..dst_end].copy_from_slice(&tile.bump[src_start..src_end]);
+            }
+        }
+        self.normal_strength = rec.normal_strength;
         self.normal_dirty = true;
     }
 
@@ -577,6 +702,22 @@ impl PaintCanvas3d {
             }
             (x_min, x_max)
         };
+
+        if self.recording_stroke {
+            let y0 = y_min as u32;
+            let y1 = y_max as u32;
+            if ix_min < 0 {
+                self.backup_tile_rect((ix_min + w) as u32, y0, (w - 1) as u32, y1);
+                if ix_max >= 0 {
+                    self.backup_tile_rect(0, y0, ix_max.min(w - 1) as u32, y1);
+                }
+            } else if ix_max >= w {
+                self.backup_tile_rect(ix_min as u32, y0, (w - 1) as u32, y1);
+                self.backup_tile_rect(0, y0, (ix_max - w).min(w - 1) as u32, y1);
+            } else {
+                self.backup_tile_rect(ix_min as u32, y0, ix_max as u32, y1);
+            }
+        }
 
         let ch = brush.channels;
         let src_r_lin = srgb_to_linear(clamp_finite(brush.color.r, 0.0, 1.0, 0.0));
@@ -775,7 +916,13 @@ pub fn paint_pick_hit(
     wrap_u: bool,
 ) -> Option<[u32; 4]> {
     match last_uv {
-        Some(prev) => canvas.stroke_wrapped(prev, hit_uv, brush, wrap_u),
+        Some(prev) => {
+            let dirty = canvas.stamp_segment(prev, hit_uv, brush, wrap_u, false);
+            if dirty.is_some() {
+                canvas.revision += 1;
+            }
+            dirty
+        }
         None => canvas.dab_wrapped(hit_uv, brush, wrap_u),
     }
 }
@@ -1325,5 +1472,88 @@ mod tests {
         hard.dab([0.5, 0.5], &hard_brush);
         hard.dab([0.5, 0.5], &hard_brush);
         assert!((hard.sample_height([0.5, 0.5]) - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn paint_pick_hit_does_not_double_stamp_and_skips_stationary_events() {
+        let brush = PaintBrush {
+            size: 0.08,
+            hardness: 1.0,
+            opacity: 1.0,
+            height: 0.1,
+            channels: PaintChannel {
+                albedo: false,
+                metallic: false,
+                roughness: false,
+                height: true,
+            },
+            ..PaintBrush::default()
+        };
+
+        let mut picked = PaintCanvas3d::new(64, 64, Color::BLACK, 0.0, 0.5);
+        let pts = [[0.25, 0.5], [0.5, 0.5], [0.75, 0.5]];
+        paint_pick_hit(pts[0], None, &mut picked, &brush, false);
+        let rev_after_start = picked.revision();
+        // Stationary event at the same UV must be a no-op (no height climb, no revision bump).
+        assert_eq!(
+            paint_pick_hit(pts[0], Some(pts[0]), &mut picked, &brush, false),
+            None
+        );
+        assert_eq!(picked.revision(), rev_after_start);
+        assert!((picked.sample_height(pts[0]) - 0.1).abs() < 1e-5);
+
+        paint_pick_hit(pts[1], Some(pts[0]), &mut picked, &brush, false);
+        paint_pick_hit(pts[2], Some(pts[1]), &mut picked, &brush, false);
+
+        // Compare against stroke_polyline which explicitly skips shared vertices.
+        let mut poly = PaintCanvas3d::new(64, 64, Color::BLACK, 0.0, 0.5);
+        poly.stroke_polyline(&pts, &brush);
+        assert_eq!(
+            picked.height_field(),
+            poly.height_field(),
+            "paint_pick_hit drag must match stroke_polyline without double-stamping shared points"
+        );
+    }
+
+    #[test]
+    fn sparse_tile_undo_uses_small_memory_and_is_not_cloned_with_canvas() {
+        let mut canvas = PaintCanvas3d::new(1024, 1024, Color::BLACK, 0.0, 0.5);
+        let brush = PaintBrush {
+            size: 0.01,
+            hardness: 1.0,
+            opacity: 1.0,
+            color: Color::WHITE,
+            ..PaintBrush::default()
+        };
+        for i in 0..MAX_UNDO_HISTORY {
+            canvas.begin_stroke();
+            let u = 0.05 + (i as f32) * 0.025;
+            canvas.dab([u, 0.5], &brush);
+        }
+        // Full-buffer snapshots would cost 32 * 1024 * 1024 * 12 ≈ 402 MB.
+        // Sparse 32x32 tile diffs for small dabs stay well under 4 MB.
+        let bytes = canvas.undo_memory_bytes();
+        assert!(
+            bytes > 0 && bytes < 4 * 1024 * 1024,
+            "32 small strokes on 1024x1024 should use sparse tiles (< 4 MB), got {bytes} bytes"
+        );
+        // Cloning the canvas for renderer sharing drops undo history (0 bytes copied).
+        let cloned = canvas.clone();
+        assert_eq!(cloned.undo_memory_bytes(), 0);
+        assert!(!cloned.can_undo());
+
+        // Undoing all 32 strokes restores the original black canvas exactly.
+        for _ in 0..MAX_UNDO_HISTORY {
+            assert!(canvas.undo());
+        }
+        assert!(canvas
+            .albedo_rgba8()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|px| *px == [0, 0, 0, 255]));
+        // Redo restores the painted pixel.
+        assert!(canvas.redo());
+        assert!(canvas.sample_albedo([0.05, 0.5]).r > 0.9);
     }
 }

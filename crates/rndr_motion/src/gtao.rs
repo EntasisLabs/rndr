@@ -1,7 +1,7 @@
 //! Screen-space Ground-Truth Ambient Occlusion (GTAO) with depth-aware bilateral blur.
 //!
-//! Uses fullscreen-triangle render passes (no compute shaders) so it works across
-//! Vulkan, Metal, DX12, WebGPU, and WebGL2.
+//! Uses fullscreen-triangle render passes (no compute shaders) across
+//! Vulkan, Metal, DX12, and WebGPU.
 
 use glam::Mat4;
 use rndr_render::{wgpu, EffectContext};
@@ -10,7 +10,7 @@ use crate::viewport::bytes;
 
 /// Output and intermediate AO texture format.
 ///
-/// `Rgba8Unorm` is guaranteed renderable and filterable across all backends including WebGL2.
+/// `Rgba8Unorm` is guaranteed renderable and filterable across backends.
 /// The `.r` channel (replicated to `.rgb`) stores ambient occlusion in `[0, 1]`.
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
