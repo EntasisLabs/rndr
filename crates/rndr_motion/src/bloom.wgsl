@@ -36,9 +36,9 @@ fn soft_threshold(raw: vec3<f32>) -> vec3<f32> {
     let color = clamp(raw, vec3<f32>(0.0), vec3<f32>(64.0));
     let most = max(color.r, max(color.g, color.b));
     let knee = 0.2;
-    let soft = clamp(most - pace.least + knee, 0.0, 2.0 * knee);
+    let soft = clamp(most - pace.least, 0.0, 2.0 * knee);
     let curve = (soft * soft) / (4.0 * knee + 1e-4);
-    let contrib = max(curve, most - pace.least);
+    let contrib = max(curve, most - (pace.least + knee));
     return color * (contrib / max(most, 1e-4));
 }
 

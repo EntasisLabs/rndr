@@ -139,6 +139,7 @@ fn ground_fs(in: GridOut) -> @location(0) vec4<f32> {
         vec3(1.0, 0.0, 0.0),
         vec3(0.0, 0.88, 0.0),
         vec3(0.0),
+        vec3(0.0),
     ).rgb;
     let mode = u32(frame.render_cfg.w + 0.5);
     if (mode == VIEW_NORMALS || mode == VIEW_MATERIAL || mode == VIEW_AO) {

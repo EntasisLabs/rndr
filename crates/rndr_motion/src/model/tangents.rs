@@ -420,6 +420,7 @@ mod tests {
             normal: Vec3::Y,
             tangent: Vec4::ZERO,
             uv: glam::Vec2::ZERO,
+            uv1: glam::Vec2::ZERO,
             color: Vec4::ONE,
             binds: [0; 4],
             shares: Vec4::X,

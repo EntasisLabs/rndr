@@ -363,26 +363,80 @@ fn found(spot: &Spot, there: &Manifold) -> Spot {
     };
     let topology = Topology::of(there);
     let out = spot.out.as_dvec3();
-    let (mut far, mut large) = (0.0, 0.0);
-    for (at, corners) in topology.corners.iter().enumerate() {
-        if topology.sides[at] != on || topology.outs[at].dot(out) < 0.99 {
-            continue;
+    let target = spot.at.as_dvec3();
+
+    // Collect every triangle matching this Side and outward direction.
+    let mut matching: Vec<usize> = Vec::new();
+    for (at, _) in topology.corners.iter().enumerate() {
+        if topology.sides[at] == on && topology.outs[at].dot(out) >= 0.99 {
+            matching.push(at);
         }
-        let [a, b, c] = corners.map(|v| topology.places[v as usize]);
-        let area = (b - a).cross(c - a).length();
-        far += (a + b + c).dot(out) / 3.0 * area;
-        large += area;
     }
-    if large == 0.0 {
+    if matching.is_empty() {
         return *spot;
     }
-    let by = far / large - spot.at.as_dvec3().dot(out);
+
+    // Group matching triangles into connected patches via shared vertices so
+    // copies created by `What::Array` keep separate face planes instead of
+    // averaging across all copies.
+    let mut by_vert: std::collections::HashMap<u32, Vec<usize>> = std::collections::HashMap::new();
+    for (idx, &tri) in matching.iter().enumerate() {
+        for v in topology.corners[tri] {
+            by_vert.entry(v).or_default().push(idx);
+        }
+    }
+    let mut visited = vec![false; matching.len()];
+    let mut best_dist_sq = f64::INFINITY;
+    let mut best_plane = None;
+    let mut stack = Vec::new();
+
+    for start in 0..matching.len() {
+        if visited[start] {
+            continue;
+        }
+        visited[start] = true;
+        stack.push(start);
+        let (mut far, mut large) = (0.0_f64, 0.0_f64);
+        let mut patch_dist_sq = f64::INFINITY;
+
+        while let Some(local) = stack.pop() {
+            let tri = matching[local];
+            let corners = topology.corners[tri];
+            let [a, b, c] = corners.map(|v| topology.places[v as usize]);
+            let area = (b - a).cross(c - a).length();
+            let centroid = (a + b + c) / 3.0;
+            far += centroid.dot(out) * area;
+            large += area;
+            for pt in [a, b, c, centroid] {
+                patch_dist_sq = patch_dist_sq.min(pt.distance_squared(target));
+            }
+            for v in corners {
+                if let Some(neighbors) = by_vert.get(&v) {
+                    for &next in neighbors {
+                        if !visited[next] {
+                            visited[next] = true;
+                            stack.push(next);
+                        }
+                    }
+                }
+            }
+        }
+        if large > 0.0 && patch_dist_sq < best_dist_sq {
+            best_dist_sq = patch_dist_sq;
+            best_plane = Some(far / large);
+        }
+    }
+
+    let Some(plane) = best_plane else {
+        return *spot;
+    };
+    let by = plane - target.dot(out);
     // Within what rounding does it stays just where it was drawn.
     if by.abs() < 1e-5 {
         return *spot;
     }
     Spot {
-        at: (spot.at.as_dvec3() + out * by).as_vec3(),
+        at: (target + out * by).as_vec3(),
         ..*spot
     }
 }

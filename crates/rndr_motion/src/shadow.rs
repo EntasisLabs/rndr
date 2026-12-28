@@ -2,7 +2,7 @@
 
 use glam::{Mat4, Vec2, Vec3, Vec4};
 
-use crate::scene::{Scene3d, Shape};
+use crate::scene::{Floor, Scene3d, Shape, ViewMode};
 
 /// Number of directional shadow cascades.
 pub(crate) const CASCADE_COUNT: usize = 4;
@@ -118,12 +118,39 @@ fn light_basis(toward: Vec3) -> Mat4 {
 }
 
 impl Scene3d {
-    /// Collect light-space caster AABB (`[low, high]`) and maximum world-space
-    /// distance from `reference` (when provided) for rotation-invariant cascade ranges.
-    fn caster_bounds(&self, to_light: Mat4, reference: Option<Vec3>) -> Option<(Vec3, Vec3, f32)> {
+    /// Collect light-space caster AABB (`[low, high]`), maximum world-space
+    /// distance from `reference` (including ground-projected shadows when a
+    /// ground plane is active), and minimum light-space receiver Z.
+    fn caster_bounds(
+        &self,
+        to_light: Mat4,
+        toward: Vec3,
+        reference: Option<Vec3>,
+    ) -> Option<(Vec3, Vec3, f32, f32)> {
         let mut low = Vec3::INFINITY;
         let mut high = Vec3::NEG_INFINITY;
         let mut max_reach = 0.0_f32;
+        let mut receiver_low_z = f32::INFINITY;
+        let has_ground = self.floor != Floor::None || self.sky.is_some_and(|sky| sky.has_ground());
+        let project_ground = has_ground && toward.y > 0.02;
+
+        let mut include = |world: Vec3, at: Vec3| {
+            low = low.min(at);
+            high = high.max(at);
+            receiver_low_z = receiver_low_z.min(at.z);
+            if let Some(origin) = reference {
+                max_reach = max_reach.max(world.distance(origin));
+            }
+            if project_ground && world.y > 0.0 {
+                // Where this caster corner's shadow lands on y = 0 along `-toward`.
+                let along = (world.y / toward.y).min(60.0);
+                let ground_pt = world - toward * along;
+                receiver_low_z = receiver_low_z.min(to_light.transform_point3(ground_pt).z);
+                if let Some(origin) = reference {
+                    max_reach = max_reach.max(ground_pt.distance(origin));
+                }
+            }
+        };
 
         for cube in self.cubes.iter().filter(|c| c.shape != Shape::Bone) {
             let world_model = cube.model();
@@ -132,30 +159,22 @@ impl Scene3d {
             for corner in 0..8 {
                 let side = |bit: u32| if corner >> bit & 1 == 1 { 0.5 } else { -0.5 };
                 let local = Vec3::new(side(0), side(1) * thick, side(2));
+                let world = world_model.transform_point3(local);
                 let at = light_model.transform_point3(local);
-                low = low.min(at);
-                high = high.max(at);
-                if let Some(origin) = reference {
-                    let world = world_model.transform_point3(local);
-                    max_reach = max_reach.max(world.distance(origin));
-                }
+                include(world, at);
             }
         }
         for skin in &self.skins {
             let boxes = skin.boxes(&self.cubes).unwrap_or_default();
             for world in skin.model.corners(&boxes, &skin.morphs) {
                 let at = to_light.transform_point3(world);
-                low = low.min(at);
-                high = high.max(at);
-                if let Some(origin) = reference {
-                    max_reach = max_reach.max(world.distance(origin));
-                }
+                include(world, at);
             }
         }
         if !(high - low).is_finite() {
             return None;
         }
-        Some((low, high, max_reach))
+        Some((low, high, max_reach, receiver_low_z))
     }
 
     /// Fitted around the shapes, since nothing outside them can cast. `None`
@@ -167,7 +186,7 @@ impl Scene3d {
             return None;
         }
         let to_light = light_basis(toward);
-        let (low, high, _) = self.caster_bounds(to_light, None)?;
+        let (low, high, _, _) = self.caster_bounds(to_light, toward, None)?;
         let size = high - low;
         // Growing in steps and moving by whole texels keeps the edges of still
         // shadows from crawling while something else moves.
@@ -209,16 +228,16 @@ impl Scene3d {
         };
         let to_light = light_basis(toward);
         let view = self.camera.view();
-        let (caster_low, caster_high, caster_target_radius) =
-            self.caster_bounds(to_light, Some(self.camera.target))?;
+        let (caster_low, caster_high, caster_target_radius, receiver_low_z) =
+            self.caster_bounds(to_light, toward, Some(self.camera.target))?;
 
         let (cam_near, cam_far) = self.camera.near_far();
         let near = cam_near.max(1e-3);
         let far = cam_far.max(near + 0.1);
         let min_range = MIN_CASCADE_RANGE.min(far);
-        // Triangle-inequality upper bound from eye to farthest caster corner:
-        // completely invariant to camera yaw/pitch orbiting, preventing cascade
-        // split jumps and texel swimming during rotation.
+        // Triangle-inequality upper bound from eye to farthest caster or ground-projected
+        // shadow point: completely invariant to camera yaw/pitch orbiting, preventing
+        // cascade split jumps and texel swimming during rotation.
         let caster_max_dist = self.camera.distance + caster_target_radius;
         let padded_dist = caster_max_dist * 1.02;
         let max_dist = if padded_dist <= min_range {
@@ -246,33 +265,20 @@ impl Scene3d {
         let caster_size = caster_high - caster_low;
         let caster_center = (caster_low + caster_high) * 0.5;
         let caster_side = caster_size.x.max(caster_size.y).max(0.1) * 1.05;
-
-        // For large requested penumbras, scale down the shadow map cleanly so the 5x5
-        // tent PCF kernel spans `light.softness` smoothly without banding; crisp and
-        // default shadows keep full `most` resolution.
-        let resolution = if self.light.softness > 0.05 {
-            let wanted = (caster_side * 4.0 / self.light.softness).log2().floor();
-            (wanted.min(16.0).exp2() as u32).clamp(LEAST.min(most), most)
-        } else {
-            most.max(1)
-        };
         let inv_depth_range = 1.0 / (far - near);
-        // Reserve 2 texels of margin so half-texel snapping never clips slice corners.
-        let snap_guard = 1.0 / (1.0 - 2.0 / resolution.max(4) as f32);
 
-        let mut cascades = [Cascade {
-            matrix: Mat4::IDENTITY,
-            texel: 1.0,
-            slope: 1.0,
-            apart: 1.0 / resolution as f32,
-            split_depth: far,
-        }; CASCADE_COUNT];
+        struct Slice {
+            frustum_center: Vec3,
+            frustum_low_z: f32,
+            frustum_high_z: f32,
+            raw_side: f32,
+            split_depth: f32,
+        }
 
+        let mut slices = Vec::with_capacity(CASCADE_COUNT);
         for i in 0..CASCADE_COUNT {
             let prev_split = if i == 0 { near } else { splits[i - 1] };
             let curr_split = splits[i];
-            // Extend slice near plane slightly into the previous cascade's 10% blend
-            // zone so blended taps always land inside this cascade's bounds.
             let slice_near = if i == 0 {
                 near
             } else {
@@ -294,7 +300,6 @@ impl Scene3d {
             }
             center_world *= 0.125;
 
-            // Rotation-invariant bounding sphere radius around the frustum slice.
             let mut sphere_extent = 0.0_f32;
             let mut frustum_low_z = f32::INFINITY;
             let mut frustum_high_z = f32::NEG_INFINITY;
@@ -307,8 +312,55 @@ impl Scene3d {
 
             let frustum_center = to_light.transform_point3(center_world);
             let frustum_side = (sphere_extent * 2.0 * 1.02).max(0.1);
-            let raw_side = frustum_side.min(caster_side);
-            let side = quantize_extent(raw_side * snap_guard);
+            slices.push(Slice {
+                frustum_center,
+                frustum_low_z,
+                frustum_high_z,
+                raw_side: frustum_side.min(caster_side),
+                split_depth: curr_split,
+            });
+        }
+
+        // If cascade 0 already covers the entire caster footprint in light XY, all
+        // 4 cascades would render identical maps; collapse to a single cascade unless
+        // the user is explicitly inspecting cascade splits.
+        let single_cascade =
+            self.view_mode != ViewMode::Cascades && slices[0].raw_side >= caster_side * 0.99;
+        let active = if single_cascade { 1 } else { CASCADE_COUNT };
+        if single_cascade {
+            let full_low_z = slices
+                .iter()
+                .fold(f32::INFINITY, |acc, s| acc.min(s.frustum_low_z));
+            let full_high_z = slices
+                .iter()
+                .fold(f32::NEG_INFINITY, |acc, s| acc.max(s.frustum_high_z));
+            slices[0].frustum_low_z = full_low_z;
+            slices[0].frustum_high_z = full_high_z;
+            slices[0].split_depth = max_dist;
+        }
+
+        // Choose map resolution smoothly from `caster_side` and `light.softness`
+        // (matching `shadow_view` with no threshold jump at 0.05) so every cascade
+        // keeps crisp texels while its 5x5 PCF kernel covers `softness`.
+        let resolution = if self.light.softness > 1e-4 {
+            let wanted = (caster_side * 4.0 / self.light.softness).log2().floor();
+            (wanted.min(16.0).exp2() as u32).clamp(LEAST.min(most), most)
+        } else {
+            most.max(1)
+        };
+        // Reserve 2 texels of margin so half-texel snapping never clips slice corners.
+        let snap_guard = 1.0 / (1.0 - 2.0 / resolution.max(4) as f32);
+
+        let mut cascades = [Cascade {
+            matrix: Mat4::IDENTITY,
+            texel: 1.0,
+            slope: 1.0,
+            apart: 1.0 / resolution as f32,
+            split_depth: max_dist,
+        }; CASCADE_COUNT];
+
+        for (i, slice) in slices.iter().take(active).enumerate() {
+            let side = quantize_extent(slice.raw_side * snap_guard);
             let texel = side / resolution as f32;
 
             // Clamp XY center toward caster bounds without losing any point in
@@ -325,13 +377,13 @@ impl Scene3d {
             };
             let center_xy = Vec2::new(
                 clamp_axis(
-                    frustum_center.x,
+                    slice.frustum_center.x,
                     caster_low.x,
                     caster_high.x,
                     caster_center.x,
                 ),
                 clamp_axis(
-                    frustum_center.y,
+                    slice.frustum_center.y,
                     caster_low.y,
                     caster_high.y,
                     caster_center.y,
@@ -339,11 +391,10 @@ impl Scene3d {
             );
             let snapped = (center_xy / texel).round() * texel;
 
-            // Pull the light-near plane back to include all upstream scene casters
-            // (even behind the camera) and extend light-far to include all receivers
-            // in the frustum slice.
-            let z_high = frustum_high_z.max(caster_high.z);
-            let z_low = frustum_low_z.min(caster_low.z);
+            // Pull light-near back to include all upstream casters and extend
+            // light-far to cover frustum receivers and projected ground shadows.
+            let z_high = slice.frustum_high_z.max(caster_high.z);
+            let z_low = slice.frustum_low_z.min(caster_low.z).min(receiver_low_z);
             let z_span = (z_high - z_low).max(0.0);
             let margin = z_span * 0.01 + 0.01;
             let depth = z_span + margin * 2.0;
@@ -355,21 +406,28 @@ impl Scene3d {
             let texel_step = if self.light.softness <= 1e-4 {
                 0.5
             } else {
-                (self.light.softness / (2.0 * texel)).clamp(1.0, 3.0)
+                (self.light.softness / (2.0 * texel)).clamp(0.5, 4.0)
             };
             cascades[i] = Cascade {
                 matrix: fit * to_light,
                 texel,
                 slope: (side / (2.0 * depth)).powi(2),
                 apart: texel_step / resolution as f32,
-                split_depth: curr_split,
+                split_depth: slice.split_depth,
             };
+        }
+
+        if active == 1 {
+            let first = cascades[0];
+            for slot in &mut cascades[1..] {
+                *slot = first;
+            }
         }
 
         Some(CascadeSet {
             cascades,
             resolution,
-            active: CASCADE_COUNT,
+            active,
         })
     }
 }
@@ -737,5 +795,81 @@ fn test_fs() -> @location(0) vec4<f32> {
         gpu.render_frame(Some(app.world()), &frame, 8, 8, 1.0)
             .expect("headless export should succeed");
         assert!(validated.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn low_sun_cascade_range_covers_long_ground_shadow() {
+        // 1-unit cube on sky ground, camera at distance 4, sun 11 degrees above horizon (Sunset).
+        let elev = 11.0_f32.to_radians();
+        let toward = Vec3::new(0.0, elev.sin(), elev.cos());
+        let mut scene = Scene3d {
+            camera: OrbitCamera {
+                target: Vec3::new(0.0, 0.5, 0.0),
+                yaw: 0.0,
+                pitch: 0.35,
+                distance: 4.0,
+                ..OrbitCamera::default()
+            },
+            floor: Floor::Plain,
+            sky: Some(crate::Sky::new(crate::SkyKind::Sunset)),
+            cubes: vec![Cube {
+                position: Vec3::new(0.0, 0.5, 0.0),
+                scale: Vec3::ONE,
+                ..Cube::default()
+            }],
+            ..Scene3d::default()
+        };
+        scene.light.toward = toward;
+        let set = scene.shadow_cascades(1.0, 2048).unwrap();
+        let view = scene.camera.view();
+        // Ground points 3.5 and 4.5 units behind the cube along -Z must fall within split_depth
+        // and inside the shadow map clip volume (250-6).
+        for back in [3.5_f32, 4.5] {
+            let ground_pt = Vec3::new(0.0, 0.0, -back);
+            let view_depth = -view.transform_point3(ground_pt).z;
+            assert!(
+                view_depth < set.cascades[set.active - 1].split_depth,
+                "ground point at z=-{back} (depth {view_depth}) exceeded max split {}",
+                set.cascades[set.active - 1].split_depth,
+            );
+            let clip = set.cascades[set.active - 1]
+                .matrix
+                .project_point3(ground_pt);
+            assert!(
+                clip.x.abs() < 1.0 && clip.y.abs() < 1.0 && clip.z > 0.0 && clip.z < 1.0,
+                "ground point at z=-{back} clipped out of shadow map: {clip}",
+            );
+        }
+    }
+
+    #[test]
+    fn softness_scales_smoothly_at_and_below_005_without_jump() {
+        let mut scene = Scene3d {
+            cubes: vec![Cube {
+                position: Vec3::new(0.0, 0.5, 0.0),
+                scale: Vec3::ONE,
+                ..Cube::default()
+            }],
+            ..Scene3d::default()
+        };
+        scene.light.softness = 0.05;
+        let at_05 = scene.shadow_cascades(1.0, 2048).unwrap();
+        let blur_05 =
+            at_05.cascades[0].apart * at_05.resolution as f32 * at_05.cascades[0].texel * 2.0;
+        assert!(
+            (blur_05 - 0.05).abs() < 0.015,
+            "expected ~0.05 world blur at softness 0.05, got {blur_05} (res={}, texel={})",
+            at_05.resolution,
+            at_05.cascades[0].texel
+        );
+
+        scene.light.softness = 0.06;
+        let at_06 = scene.shadow_cascades(1.0, 2048).unwrap();
+        let blur_06 =
+            at_06.cascades[0].apart * at_06.resolution as f32 * at_06.cascades[0].texel * 2.0;
+        assert!(
+            (blur_06 - 0.06).abs() < 0.015 && blur_06 > blur_05,
+            "softness 0.05->0.06 jumped or failed to widen: {blur_05} -> {blur_06}",
+        );
     }
 }

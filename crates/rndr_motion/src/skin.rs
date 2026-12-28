@@ -13,17 +13,18 @@ use crate::viewport::{
 };
 
 /// `SkinIn` per-vertex attributes in `viewport.wgsl`:
-/// position(3) + normal(3) + uv(2) + color(4) + binds(4xu16) + shares(4) + tangent(4) = 88 bytes.
-const VERTEX: [wgpu::VertexAttribute; 7] = wgpu::vertex_attr_array![
+/// position(3) + normal(3) + uv(2) + color(4) + binds(4xu16) + shares(4) + tangent(4) + uv1(2) = 96 bytes.
+const VERTEX: [wgpu::VertexAttribute; 8] = wgpu::vertex_attr_array![
     0 => Float32x3,
     1 => Float32x3,
     2 => Float32x2,
     3 => Float32x4,
     4 => Uint16x4,
     5 => Float32x4,
-    6 => Float32x4
+    6 => Float32x4,
+    9 => Float32x2
 ];
-const VERTEX_BYTES: usize = 88;
+const VERTEX_BYTES: usize = 96;
 /// Whole-character Look override: `whole(4)` + `whole_pbr(4)` = 32 bytes.
 const WHOLE: [wgpu::VertexAttribute; 2] = wgpu::vertex_attr_array![
     7 => Float32x4,
@@ -41,6 +42,8 @@ pub(crate) struct Skins {
     clear: wgpu::RenderPipeline,
     shadow: wgpu::RenderPipeline,
     thin_shadow: wgpu::RenderPipeline,
+    /// Alpha-tested depth prepass / shadow pipeline for `alphaMode: MASK` pieces.
+    cutout_depth: wgpu::RenderPipeline,
     material_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     /// Uploaded models in the scene, cached by `Arc<Model>` identity.
@@ -56,6 +59,7 @@ struct Shown {
     /// `SkinIn.whole` + `SkinIn.whole_pbr` in `viewport.wgsl`.
     whole: wgpu::Buffer,
     is_clear: bool,
+    has_blend: bool,
     is_gone: bool,
     middle: Vec3,
 }
@@ -75,9 +79,10 @@ struct Loaded {
 struct LoadedPiece {
     plain: Vec<u8>,
     vertices: wgpu::Buffer,
-    indices: wgpu::Buffer,
     count: u32,
     material: wgpu::BindGroup,
+    blend: bool,
+    has_cutoff: bool,
 }
 
 impl Skins {
@@ -104,6 +109,14 @@ impl Skins {
         let draw = |depth| pipeline(device, shader, entries, &groups, &buffers, target, depth);
         let shadow_groups = [&layouts.frame, &layouts.pose];
         let shadow = |entries| shadow_pipeline(device, shader, entries, &shadow_groups, &buffers);
+        let cutout_groups = [&layouts.frame, &layouts.pose, &layouts.pbr_material];
+        let cutout_depth = shadow_pipeline(
+            device,
+            shader,
+            ("skin_cutout_depth_vs", Some("skin_cutout_depth_fs")),
+            &cutout_groups,
+            &buffers,
+        );
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("motion-skin"),
             address_mode_u: wgpu::AddressMode::Repeat,
@@ -120,6 +133,7 @@ impl Skins {
             clear: draw(Depth::Clear),
             shadow: shadow(("skin_shadow_vs", None)),
             thin_shadow: shadow(("skin_thin_vs", Some("thin_fs"))),
+            cutout_depth,
             material_layout: layouts.pbr_material.clone(),
             sampler,
             loaded: Vec::new(),
@@ -178,6 +192,7 @@ impl Skins {
                 0.0,
                 0.0,
             ];
+            let has_blend = self.loaded[model].pieces.iter().any(|p| p.blend);
             self.shown.push(Shown {
                 model,
                 face,
@@ -189,27 +204,32 @@ impl Skins {
                     wgpu::BufferUsages::VERTEX,
                 ),
                 is_clear: is_clear(look),
+                has_blend,
                 is_gone: is_gone(look),
                 middle: whole.map_or(Vec3::ZERO, |cube| cube.position),
             });
         }
     }
 
-    /// Draw opaque skinned models. Group 0 (frame) is already bound.
+    /// Draw opaque skinned pieces. Group 0 (frame) is already bound.
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
-        let mut solid = self.shown.iter().filter(|shown| !shown.is_clear).peekable();
+        let mut solid = self
+            .shown
+            .iter()
+            .filter(|shown| !shown.is_clear && !shown.is_gone)
+            .peekable();
         if solid.peek().is_some() {
             pass.set_pipeline(&self.faces);
         }
         for shown in solid {
-            self.draw_one(pass, shown, true);
+            self.draw_one(pass, shown, true, |p| !p.blend);
         }
     }
 
-    /// Indices of transparent skinned models.
+    /// Indices of transparent skinned models (either whole-model clear or containing BLEND pieces).
     pub fn clear(&self) -> impl Iterator<Item = usize> + '_ {
         let all = self.shown.iter().enumerate();
-        let clear = all.filter(|(_, shown)| shown.is_clear && !shown.is_gone);
+        let clear = all.filter(|(_, shown)| (shown.is_clear || shown.has_blend) && !shown.is_gone);
         clear.map(|(at, _)| at)
     }
 
@@ -220,47 +240,81 @@ impl Skins {
 
     /// Draw transparent skinned model `at` with depth-only prepass to prevent self-overlap.
     pub fn draw_clear(&self, pass: &mut wgpu::RenderPass<'_>, at: usize) {
-        for pipeline in [&self.nearest, &self.clear] {
-            pass.set_pipeline(pipeline);
-            self.draw_one(pass, &self.shown[at], true);
+        let shown = &self.shown[at];
+        if shown.is_clear {
+            for pipeline in [&self.nearest, &self.clear] {
+                pass.set_pipeline(pipeline);
+                self.draw_one(pass, shown, true, |_| true);
+            }
+        } else {
+            pass.set_pipeline(&self.clear);
+            self.draw_one(pass, shown, true, |p| p.blend);
         }
     }
 
     /// Draw all shadow-casting models into a shadow cascade pass.
     pub fn draw_shadows(&self, pass: &mut wgpu::RenderPass<'_>, frame: &wgpu::BindGroup) {
         for shown in self.shown.iter().filter(|shown| !shown.is_gone) {
-            pass.set_pipeline(if shown.is_clear {
-                &self.thin_shadow
-            } else {
-                &self.shadow
-            });
-            pass.set_bind_group(0, frame, &[]);
-            self.draw_one(pass, shown, false);
+            if shown.is_clear {
+                pass.set_pipeline(&self.thin_shadow);
+                pass.set_bind_group(0, frame, &[]);
+                self.draw_one(pass, shown, false, |_| true);
+                continue;
+            }
+            let pieces = &self.loaded[shown.model].pieces;
+            if pieces.iter().any(|p| !p.blend && !p.has_cutoff) {
+                pass.set_pipeline(&self.shadow);
+                pass.set_bind_group(0, frame, &[]);
+                self.draw_one(pass, shown, false, |p| !p.blend && !p.has_cutoff);
+            }
+            if pieces.iter().any(|p| p.has_cutoff) {
+                pass.set_pipeline(&self.cutout_depth);
+                pass.set_bind_group(0, frame, &[]);
+                self.draw_one(pass, shown, true, |p| p.has_cutoff);
+            }
+            if shown.has_blend {
+                pass.set_pipeline(&self.thin_shadow);
+                pass.set_bind_group(0, frame, &[]);
+                self.draw_one(pass, shown, false, |p| p.blend);
+            }
         }
     }
 
-    /// Draw opaque models into the 1x camera depth prepass for GTAO.
+    /// Draw opaque and alpha-cutout models into the 1x camera depth prepass for GTAO.
     pub fn draw_depth_prepass(&self, pass: &mut wgpu::RenderPass<'_>, frame: &wgpu::BindGroup) {
-        let mut solid = self
+        for shown in self
             .shown
             .iter()
             .filter(|shown| !shown.is_clear && !shown.is_gone)
-            .peekable();
-        if solid.peek().is_none() {
-            return;
-        }
-        pass.set_pipeline(&self.shadow);
-        pass.set_bind_group(0, frame, &[]);
-        for shown in solid {
-            self.draw_one(pass, shown, false);
+        {
+            let pieces = &self.loaded[shown.model].pieces;
+            if pieces.iter().any(|p| !p.blend && !p.has_cutoff) {
+                pass.set_pipeline(&self.shadow);
+                pass.set_bind_group(0, frame, &[]);
+                self.draw_one(pass, shown, false, |p| !p.blend && !p.has_cutoff);
+            }
+            if pieces.iter().any(|p| p.has_cutoff) {
+                pass.set_pipeline(&self.cutout_depth);
+                pass.set_bind_group(0, frame, &[]);
+                self.draw_one(pass, shown, true, |p| p.has_cutoff);
+            }
         }
     }
 
-    fn draw_one(&self, pass: &mut wgpu::RenderPass<'_>, shown: &Shown, materials: bool) {
+    fn draw_one(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        shown: &Shown,
+        materials: bool,
+        mut filter: impl FnMut(&LoadedPiece) -> bool,
+    ) {
         pass.set_bind_group(1, &shown.pose, &[]);
         pass.set_vertex_buffer(1, shown.whole.slice(..));
         let pieces = self.loaded[shown.model].pieces.iter();
         for (piece, shaped) in pieces.zip(&shown.face.pieces) {
+            if !filter(piece) {
+                continue;
+            }
             if materials {
                 pass.set_bind_group(2, &piece.material, &[]);
             }
@@ -351,8 +405,10 @@ impl Skins {
         textures: [&wgpu::TextureView; 5],
         has_normal_map: bool,
     ) -> LoadedPiece {
-        let mut vertices = Vec::with_capacity(piece.vertices.len() * VERTEX_BYTES);
-        for v in &piece.vertices {
+        // De-index triangles so `@builtin(vertex_index)` yields exact barycentrics for Wireframe mode.
+        let mut vertices = Vec::with_capacity(piece.indices.len() * VERTEX_BYTES);
+        for &idx in &piece.indices {
+            let v = &piece.vertices[idx as usize];
             let before = [v.at.to_array(), v.normal.to_array()].concat();
             let before = before.into_iter().chain(v.uv.to_array());
             let before = before.chain(v.color.to_array());
@@ -360,12 +416,13 @@ impl Skins {
             vertices.extend(v.binds.into_iter().flat_map(u16::to_le_bytes));
             vertices.extend(v.shares.to_array().into_iter().flat_map(f32::to_le_bytes));
             vertices.extend(v.tangent.to_array().into_iter().flat_map(f32::to_le_bytes));
+            vertices.extend(v.uv1.to_array().into_iter().flat_map(f32::to_le_bytes));
         }
-        let indices: Vec<u8> = piece.indices.iter().flat_map(|i| i.to_le_bytes()).collect();
         let two_sided = f32::from(u8::from(piece.two_sided));
         let unlit = f32::from(u8::from(piece.pbr.unlit));
         let has_normal = f32::from(u8::from(has_normal_map));
-        let mut mat_floats = Vec::with_capacity(16);
+        let alpha_flag = if piece.blend { -1.0 } else { piece.cutoff };
+        let mut mat_floats = Vec::with_capacity(56);
         mat_floats.extend(piece.color.to_array());
         mat_floats.extend([
             piece.pbr.emissive_factor.x,
@@ -379,7 +436,14 @@ impl Skins {
             piece.pbr.normal_scale,
             piece.pbr.occlusion_strength,
         ]);
-        mat_floats.extend([piece.cutoff, two_sided, DIP, has_normal]);
+        mat_floats.extend([alpha_flag, two_sided, DIP, has_normal]);
+        for map in &piece.pbr.uv_maps {
+            mat_floats.extend([map.offset.x, map.offset.y, map.scale.x, map.scale.y]);
+        }
+        for map in &piece.pbr.uv_maps {
+            let (sin_r, cos_r) = (-map.rotation).sin_cos();
+            mat_floats.extend([cos_r, sin_r, map.tex_coord as f32, 0.0]);
+        }
 
         let mat_buf = buffer(
             cx,
@@ -424,9 +488,10 @@ impl Skins {
 
         LoadedPiece {
             vertices: buffer(cx, "motion-skin", &vertices, wgpu::BufferUsages::VERTEX),
-            indices: buffer(cx, "motion-skin", &indices, wgpu::BufferUsages::INDEX),
             count: piece.indices.len() as u32,
             material,
+            blend: piece.blend,
+            has_cutoff: !piece.blend && piece.cutoff > 0.0,
             plain: if piece.morphs.is_empty() {
                 Vec::new()
             } else {
@@ -444,8 +509,8 @@ impl Loaded {
             let shaped = piece.shaped(weights)?;
             let mut vertices = loaded.plain.clone();
             let all = vertices.as_chunks_mut::<VERTEX_BYTES>().0;
-            for (vertex, shaped) in all.iter_mut().zip(shaped) {
-                let numbers = shaped.iter().flat_map(|v| v.to_array());
+            for (vertex, &idx) in all.iter_mut().zip(&piece.indices) {
+                let numbers = shaped[idx as usize].iter().flat_map(|v| v.to_array());
                 for (into, number) in vertex.as_chunks_mut::<4>().0.iter_mut().zip(numbers) {
                     *into = number.to_le_bytes();
                 }
@@ -464,8 +529,7 @@ impl Loaded {
 impl LoadedPiece {
     fn draw(&self, pass: &mut wgpu::RenderPass<'_>, shaped: Option<&wgpu::Buffer>) {
         pass.set_vertex_buffer(0, shaped.unwrap_or(&self.vertices).slice(..));
-        pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
-        pass.draw_indexed(0..self.count, 0, 0..1);
+        pass.draw(0..self.count, 0..1);
     }
 }
 

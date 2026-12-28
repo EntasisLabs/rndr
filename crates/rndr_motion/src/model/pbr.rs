@@ -1,6 +1,6 @@
 //! Physically-based material parameters extracted from glTF materials.
 
-use glam::Vec3;
+use glam::{Vec2, Vec3, Vec4};
 
 /// Dielectric reflectance at normal incidence ($F_0$), used when converting
 /// `KHR_materials_pbrSpecularGlossiness` into metallic-roughness parameters.
@@ -8,6 +8,62 @@ const DIELECTRIC_SPECULAR: f32 = 0.04;
 
 /// Default perceptual roughness when a primitive carries no glTF material.
 const DEFAULT_ROUGHNESS: f32 = 0.85;
+
+/// UV channel selection and `KHR_texture_transform` parameters for one PBR map.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct UvMap {
+    /// UV set index (`0` or `1`).
+    pub tex_coord: u32,
+    /// UV translation offset.
+    pub offset: Vec2,
+    /// UV scale.
+    pub scale: Vec2,
+    /// UV rotation in radians (glTF convention).
+    pub rotation: f32,
+}
+
+impl Default for UvMap {
+    fn default() -> Self {
+        Self {
+            tex_coord: 0,
+            offset: Vec2::ZERO,
+            scale: Vec2::ONE,
+            rotation: 0.0,
+        }
+    }
+}
+
+impl UvMap {
+    fn from_info(
+        tex_coord: u32,
+        transform: Option<gltf::texture::TextureTransform<'_>>,
+    ) -> Option<Self> {
+        let mut map = Self {
+            tex_coord,
+            ..Self::default()
+        };
+        if let Some(t) = transform {
+            if let Some(tc) = t.tex_coord() {
+                map.tex_coord = tc;
+            }
+            let offset = Vec2::from(t.offset());
+            let scale = Vec2::from(t.scale());
+            let rot = t.rotation();
+            if offset.is_finite() {
+                map.offset = offset;
+            }
+            if scale.is_finite() {
+                map.scale = scale;
+            }
+            if rot.is_finite() {
+                map.rotation = rot;
+            }
+        }
+        // Only TEXCOORD_0 and TEXCOORD_1 are supplied to the shader; skip higher sets
+        // rather than sampling unrelated coordinates.
+        (map.tex_coord <= 1).then_some(map)
+    }
+}
 
 /// Physically-based metallic-roughness material parameters and texture indices
 /// (into [`super::Model::pictures`]) for a single mesh piece.
@@ -32,6 +88,8 @@ pub(crate) struct PbrMaterial {
     pub occlusion_texture: Option<usize>,
     /// Index into [`super::Model::pictures`] for the emissive map (sRGB).
     pub emissive_texture: Option<usize>,
+    /// UV channel and transform for `[base, metallic_roughness, normal, occlusion, emissive]`.
+    pub uv_maps: [UvMap; 5],
     /// Whether `KHR_materials_unlit` is active on this material.
     pub unlit: bool,
 }
@@ -48,64 +106,211 @@ impl Default for PbrMaterial {
             normal_texture: None,
             occlusion_texture: None,
             emissive_texture: None,
+            uv_maps: [UvMap::default(); 5],
             unlit: false,
         }
     }
 }
 
+/// Raw glTF JSON fields not exposed by the typed `gltf` accessors.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct RawMaterialInfo {
+    /// Whether `pbrMetallicRoughness` explicitly specifies `metallicFactor` or `roughnessFactor`.
+    pub explicit_mr: bool,
+    /// Optional `KHR_texture_transform` on `normalTexture`.
+    pub normal_xform: Option<UvMap>,
+    /// Optional `KHR_texture_transform` on `occlusionTexture`.
+    pub occlusion_xform: Option<UvMap>,
+}
+
+fn json_uv_transform(tex_obj: Option<&serde_json::Value>, base_tex_coord: u32) -> Option<UvMap> {
+    let ext = tex_obj?
+        .get("extensions")?
+        .get("KHR_texture_transform")?
+        .as_object()?;
+    let mut map = UvMap {
+        tex_coord: ext
+            .get("texCoord")
+            .and_then(|v| v.as_u64())
+            .map_or(base_tex_coord, |v| v as u32),
+        ..UvMap::default()
+    };
+    if let Some(arr) = ext.get("offset").and_then(|v| v.as_array()) {
+        if arr.len() >= 2 {
+            let v = Vec2::new(
+                arr[0].as_f64().unwrap_or(0.0) as f32,
+                arr[1].as_f64().unwrap_or(0.0) as f32,
+            );
+            if v.is_finite() {
+                map.offset = v;
+            }
+        }
+    }
+    if let Some(arr) = ext.get("scale").and_then(|v| v.as_array()) {
+        if arr.len() >= 2 {
+            let v = Vec2::new(
+                arr[0].as_f64().unwrap_or(1.0) as f32,
+                arr[1].as_f64().unwrap_or(1.0) as f32,
+            );
+            if v.is_finite() {
+                map.scale = v;
+            }
+        }
+    }
+    if let Some(rot) = ext.get("rotation").and_then(|v| v.as_f64()) {
+        let r = rot as f32;
+        if r.is_finite() {
+            map.rotation = r;
+        }
+    }
+    Some(map)
+}
+
+/// Inspects raw glTF/GLB JSON to extract fields not surfaced by `gltf`'s typed API
+/// (explicit metallic/roughness presence and `KHR_texture_transform` on normal/occlusion maps).
+pub(crate) fn raw_material_info(file: &[u8]) -> Vec<RawMaterialInfo> {
+    let json_slice = if file.len() >= 20 && &file[0..4] == b"glTF" {
+        let chunk_len = u32::from_le_bytes([file[12], file[13], file[14], file[15]]) as usize;
+        let chunk_type = &file[16..20];
+        if chunk_type == b"JSON" && 20 + chunk_len <= file.len() {
+            &file[20..20 + chunk_len]
+        } else {
+            return Vec::new();
+        }
+    } else {
+        file
+    };
+    let Ok(root) = serde_json::from_slice::<serde_json::Value>(json_slice) else {
+        return Vec::new();
+    };
+    let Some(materials) = root.get("materials").and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    materials
+        .iter()
+        .map(|mat| {
+            let explicit_mr = mat
+                .get("pbrMetallicRoughness")
+                .and_then(|v| v.as_object())
+                .is_some_and(|pbr| {
+                    pbr.contains_key("metallicFactor") || pbr.contains_key("roughnessFactor")
+                });
+            let normal_obj = mat.get("normalTexture");
+            let normal_tc = normal_obj
+                .and_then(|v| v.get("texCoord"))
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0) as u32;
+            let occ_obj = mat.get("occlusionTexture");
+            let occ_tc = occ_obj
+                .and_then(|v| v.get("texCoord"))
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0) as u32;
+            RawMaterialInfo {
+                explicit_mr,
+                normal_xform: json_uv_transform(normal_obj, normal_tc),
+                occlusion_xform: json_uv_transform(occ_obj, occ_tc),
+            }
+        })
+        .collect()
+}
+
 impl PbrMaterial {
-    /// Extracts PBR parameters and texture indices from a glTF material.
+    /// Extracts PBR parameters, per-map UV mappings, texture indices, and an optional
+    /// converted base color (for `KHR_materials_pbrSpecularGlossiness`) from a glTF material.
     ///
     /// When the primitive has no explicit material (`material.index().is_none()`),
     /// returns [`Self::default()`] (matte dielectric with `metallic = 0.0`,
     /// `roughness = 0.85`).
-    pub(crate) fn from_gltf(material: &gltf::Material<'_>) -> Self {
+    pub(crate) fn from_gltf(
+        material: &gltf::Material<'_>,
+        raw: RawMaterialInfo,
+    ) -> (Self, Option<Vec4>) {
         if material.index().is_none() {
-            return Self::default();
+            return (Self::default(), None);
         }
 
-        let (metallic, roughness, metallic_roughness_texture) =
-            if let Some(sg) = material.pbr_specular_glossiness() {
-                let diffuse = sg.diffuse_factor();
-                let specular = sg.specular_factor();
-                let metallic = metallic_from_spec_gloss(
-                    Vec3::new(diffuse[0], diffuse[1], diffuse[2]),
-                    Vec3::from(specular),
-                );
-                let gloss = sanitize_unit(sg.glossiness_factor(), 1.0 - DEFAULT_ROUGHNESS);
-                (metallic, (1.0 - gloss).clamp(0.0, 1.0), None)
-            } else {
-                let pbr = material.pbr_metallic_roughness();
-                let mut metallic = sanitize_unit(pbr.metallic_factor(), 0.0);
-                let mut roughness = sanitize_unit(pbr.roughness_factor(), DEFAULT_ROUGHNESS);
-                let texture = pbr
-                    .metallic_roughness_texture()
-                    .map(|info| info.texture().source().index());
-                // glTF defaults omitted metallicFactor & roughnessFactor both to 1.0;
-                // an untextured (1.0, 1.0) material is almost always a basic diffuse color
-                // definition (e.g. only baseColorFactor set), not rough black-ish metal.
-                if texture.is_none() && metallic >= 0.999 && roughness >= 0.999 {
-                    metallic = 0.0;
-                    roughness = DEFAULT_ROUGHNESS;
+        let mut uv_maps = [UvMap::default(); 5];
+        let mut base_color_override = None;
+
+        let (metallic, roughness, metallic_roughness_texture) = if let Some(sg) =
+            material.pbr_specular_glossiness()
+        {
+            if let Some(info) = sg.diffuse_texture() {
+                if let Some(map) = UvMap::from_info(info.tex_coord(), info.texture_transform()) {
+                    uv_maps[0] = map;
                 }
-                (metallic, roughness, texture)
-            };
+            }
+            let diffuse = sg.diffuse_factor();
+            let specular = sg.specular_factor();
+            let (base_rgb, metallic, roughness) = spec_gloss_to_metallic_roughness(
+                Vec3::new(diffuse[0], diffuse[1], diffuse[2]),
+                Vec3::from(specular),
+                sg.glossiness_factor(),
+            );
+            let alpha = sanitize_unit(diffuse[3], 1.0);
+            base_color_override = Some(base_rgb.extend(alpha));
+            (metallic, roughness, None)
+        } else {
+            let pbr = material.pbr_metallic_roughness();
+            if let Some(info) = pbr.base_color_texture() {
+                if let Some(map) = UvMap::from_info(info.tex_coord(), info.texture_transform()) {
+                    uv_maps[0] = map;
+                }
+            }
+            let mut metallic = sanitize_unit(pbr.metallic_factor(), 0.0);
+            let mut roughness = sanitize_unit(pbr.roughness_factor(), DEFAULT_ROUGHNESS);
+            let texture = pbr.metallic_roughness_texture().and_then(|info| {
+                let map = UvMap::from_info(info.tex_coord(), info.texture_transform())?;
+                uv_maps[1] = map;
+                Some(info.texture().source().index())
+            });
+            // glTF defaults omitted metallicFactor & roughnessFactor both to 1.0;
+            // apply a matte dielectric default only when neither factor was authored
+            // in JSON and no metallicRoughnessTexture is bound.
+            if !raw.explicit_mr && texture.is_none() && metallic >= 0.999 && roughness >= 0.999 {
+                metallic = 0.0;
+                roughness = DEFAULT_ROUGHNESS;
+            }
+            (metallic, roughness, texture)
+        };
 
         let normal = material.normal_texture();
         let normal_scale = normal
             .as_ref()
             .map_or(1.0, |info| sanitize_finite(info.scale(), 1.0));
-        let normal_texture = normal.map(|info| info.texture().source().index());
+        let normal_texture = normal.and_then(|info| {
+            let map = raw.normal_xform.unwrap_or(UvMap {
+                tex_coord: info.tex_coord(),
+                ..UvMap::default()
+            });
+            if map.tex_coord > 1 {
+                return None;
+            }
+            uv_maps[2] = map;
+            Some(info.texture().source().index())
+        });
 
         let occlusion = material.occlusion_texture();
         let occlusion_strength = occlusion
             .as_ref()
             .map_or(1.0, |info| sanitize_unit(info.strength(), 1.0));
-        let occlusion_texture = occlusion.map(|info| info.texture().source().index());
+        let occlusion_texture = occlusion.and_then(|info| {
+            let map = raw.occlusion_xform.unwrap_or(UvMap {
+                tex_coord: info.tex_coord(),
+                ..UvMap::default()
+            });
+            if map.tex_coord > 1 {
+                return None;
+            }
+            uv_maps[3] = map;
+            Some(info.texture().source().index())
+        });
 
-        let emissive_texture = material
-            .emissive_texture()
-            .map(|info| info.texture().source().index());
+        let emissive_texture = material.emissive_texture().and_then(|info| {
+            let map = UvMap::from_info(info.tex_coord(), info.texture_transform())?;
+            uv_maps[4] = map;
+            Some(info.texture().source().index())
+        });
         let emissive_strength = material
             .emissive_strength()
             .filter(|s| s.is_finite() && *s >= 0.0)
@@ -117,18 +322,22 @@ impl PbrMaterial {
             Vec3::ZERO
         };
 
-        Self {
-            metallic,
-            roughness,
-            normal_scale,
-            occlusion_strength,
-            emissive_factor,
-            metallic_roughness_texture,
-            normal_texture,
-            occlusion_texture,
-            emissive_texture,
-            unlit: material.unlit(),
-        }
+        (
+            Self {
+                metallic,
+                roughness,
+                normal_scale,
+                occlusion_strength,
+                emissive_factor,
+                metallic_roughness_texture,
+                normal_texture,
+                occlusion_texture,
+                emissive_texture,
+                uv_maps,
+                unlit: material.unlit(),
+            },
+            base_color_override,
+        )
     }
 }
 
@@ -146,6 +355,36 @@ fn sanitize_finite(value: f32, fallback: f32) -> f32 {
     } else {
         fallback
     }
+}
+
+/// Converts Khronos `KHR_materials_pbrSpecularGlossiness` diffuse + specular +
+/// glossiness factors into equivalent `(base_color, metallic, roughness)`.
+fn spec_gloss_to_metallic_roughness(
+    diffuse: Vec3,
+    specular: Vec3,
+    glossiness: f32,
+) -> (Vec3, f32, f32) {
+    let diffuse = if diffuse.is_finite() {
+        diffuse.clamp(Vec3::ZERO, Vec3::ONE)
+    } else {
+        Vec3::ONE
+    };
+    let specular = if specular.is_finite() {
+        specular.clamp(Vec3::ZERO, Vec3::ONE)
+    } else {
+        Vec3::splat(DIELECTRIC_SPECULAR)
+    };
+    let metallic = metallic_from_spec_gloss(diffuse, specular);
+    let roughness = (1.0 - sanitize_unit(glossiness, 1.0 - DEFAULT_ROUGHNESS)).clamp(0.0, 1.0);
+    let one_minus_specular = 1.0 - specular.max_element();
+    let base_from_diffuse =
+        diffuse * (one_minus_specular / ((1.0 - DIELECTRIC_SPECULAR) * (1.0 - metallic).max(1e-6)));
+    let base_from_specular =
+        (specular - Vec3::splat(DIELECTRIC_SPECULAR * (1.0 - metallic))) / metallic.max(1e-6);
+    let base_color = base_from_diffuse
+        .lerp(base_from_specular, metallic * metallic)
+        .clamp(Vec3::ZERO, Vec3::ONE);
+    (base_color, metallic, roughness)
 }
 
 /// Converts Khronos `KHR_materials_pbrSpecularGlossiness` diffuse + specular
@@ -451,5 +690,88 @@ mod tests {
             "roughness={}",
             pbr.roughness
         );
+        // Gold specular color must be carried into Piece::color rather than staying black (250-12).
+        assert!(
+            model.pieces[0]
+                .color
+                .truncate()
+                .abs_diff_eq(Vec3::new(1.0, 0.78, 0.34), 1e-3),
+            "gold base color={:?}",
+            model.pieces[0].color
+        );
+    }
+
+    #[test]
+    fn explicit_full_metallic_roughness_is_preserved_while_omitted_uses_default() {
+        // Explicit (1.0, 1.0) must survive round-trip (250-14).
+        let explicit = json!({
+            "pbrMetallicRoughness": {
+                "baseColorFactor": [0.8, 0.7, 0.6, 1.0],
+                "metallicFactor": 1.0,
+                "roughnessFactor": 1.0
+            }
+        });
+        let model = Model::read(build_glb(Some(explicit), 0, &[])).unwrap();
+        assert!((model.pieces[0].pbr.metallic - 1.0).abs() < 1e-6);
+        assert!((model.pieces[0].pbr.roughness - 1.0).abs() < 1e-6);
+
+        // Omitted factors still default to matte dielectric (0.0, 0.85).
+        let omitted = json!({
+            "pbrMetallicRoughness": {
+                "baseColorFactor": [0.8, 0.7, 0.6, 1.0]
+            }
+        });
+        let model = Model::read(build_glb(Some(omitted), 0, &[])).unwrap();
+        assert!((model.pieces[0].pbr.metallic - 0.0).abs() < 1e-6);
+        assert!((model.pieces[0].pbr.roughness - 0.85).abs() < 1e-6);
+    }
+
+    #[test]
+    fn secondary_maps_preserve_tex_coord_and_texture_transform() {
+        let material = json!({
+            "pbrMetallicRoughness": {
+                "baseColorTexture": { "index": 0, "texCoord": 0 }
+            },
+            "occlusionTexture": {
+                "index": 1,
+                "texCoord": 1,
+                "extensions": {
+                    "KHR_texture_transform": {
+                        "offset": [0.25, 0.5],
+                        "scale": [2.0, 3.0],
+                        "rotation": 0.5
+                    }
+                }
+            },
+            "normalTexture": {
+                "index": 2,
+                "texCoord": 2
+            }
+        });
+        let model = Model::read(build_glb(Some(material), 3, &["KHR_texture_transform"])).unwrap();
+        let pbr = &model.pieces[0].pbr;
+        assert_eq!(pbr.uv_maps[0].tex_coord, 0);
+        assert_eq!(pbr.occlusion_texture, Some(1));
+        assert_eq!(pbr.uv_maps[3].tex_coord, 1);
+        assert_eq!(pbr.uv_maps[3].offset, glam::Vec2::new(0.25, 0.5));
+        assert_eq!(pbr.uv_maps[3].scale, glam::Vec2::new(2.0, 3.0));
+        assert!((pbr.uv_maps[3].rotation - 0.5).abs() < 1e-6);
+        // Unsupported texCoord >= 2 is skipped instead of sampling wrong UVs.
+        assert_eq!(pbr.normal_texture, None);
+    }
+
+    #[test]
+    fn alpha_blend_material_preserves_low_opacity_without_cutoff() {
+        let material = json!({
+            "pbrMetallicRoughness": {
+                "baseColorFactor": [1.0, 1.0, 1.0, 0.4]
+            },
+            "alphaMode": "BLEND"
+        });
+        let model = Model::read(build_glb(Some(material), 0, &[])).unwrap();
+        let piece = &model.pieces[0];
+        assert!(piece.blend);
+        assert_eq!(piece.cutoff, 0.0);
+        assert!((piece.color.w - 0.4).abs() < 1e-6);
     }
 }

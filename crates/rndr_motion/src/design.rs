@@ -38,6 +38,8 @@ const MOST_EDGES: usize = 200;
 const MOST_RIBS: usize = 32;
 const MOST_PATH: usize = 128;
 const MOST_COPIES: u32 = 64;
+/// Maximum sweep twist angle in radians (32 full turns).
+const MOST_TWIST: f32 = std::f32::consts::TAU * 32.0;
 /// How far from the middle anything can be, and how thin or short it can get.
 const FARTHEST: f32 = 100.0;
 const LEAST: f32 = 0.001;
@@ -669,6 +671,7 @@ impl What {
                 }
                 if path.len() < 2
                     || !twist.is_finite()
+                    || twist.abs() > MOST_TWIST
                     || !(LEAST..=100.0).contains(scale_end)
                     || !path
                         .iter()

@@ -7,10 +7,26 @@ use manifold_rust::types::{Error, OpType};
 
 use super::{ArrayKind, Problem};
 
+/// Maximum estimated triangles/vertices permitted from a single array step before
+/// rejecting it as [`Problem::TooLarge`]. Prevents chained arrays from exhausting memory.
+const MAX_ARRAY_TRIS: usize = 40_000;
+const MAX_ARRAY_VERTS: usize = 40_000;
+
 /// Repeat `there` according to `kind` and boolean-union the resulting solid.
 pub(super) fn arrayed(there: &Manifold, kind: ArrayKind) -> Result<Manifold, Problem> {
     if there.is_empty() {
         return Err(Problem::Nothing);
+    }
+
+    let count = match kind {
+        ArrayKind::Linear { count, .. } | ArrayKind::Radial { count, .. } => count,
+    };
+    if count > 1 {
+        let est_tris = there.num_tri().saturating_mul(count as usize);
+        let est_verts = there.num_vert().saturating_mul(count as usize);
+        if est_tris > MAX_ARRAY_TRIS || est_verts > MAX_ARRAY_VERTS {
+            return Err(Problem::TooLarge);
+        }
     }
 
     let copies: Vec<Manifold> = match kind {
@@ -200,5 +216,84 @@ mod tests {
         close(mesh_volume(&built), 0.125 * 3.0, 1e-3);
         // Copy 0 is at x = +2.0 (range [1.75, 2.25]), copy 2 is at x = -2.0 (range [-2.25, -1.75]) -> X span = 4.5.
         close(f64::from(built.form.size().x), 4.5, 1e-3);
+    }
+
+    #[test]
+    fn chained_arrays_report_too_large_instead_of_exhausting_memory() {
+        let mut design = Design::new(What::Pull {
+            spot: Spot::LYING,
+            drawing: Flat::rectangle(0.5, 0.5),
+            range: [0.0, 0.5],
+            cuts: false,
+        });
+        let s1 = design.add(What::Array {
+            kind: ArrayKind::Linear {
+                step: Vec3::new(1.0, 0.0, 0.0),
+                count: 64,
+            },
+        });
+        let s2 = design.add(What::Array {
+            kind: ArrayKind::Linear {
+                step: Vec3::new(0.0, 1.0, 0.0),
+                count: 64,
+            },
+        });
+        let s3 = design.add(What::Array {
+            kind: ArrayKind::Linear {
+                step: Vec3::new(0.0, 0.0, 1.0),
+                count: 64,
+            },
+        });
+        let built = Bench::default().build(&design, false).unwrap();
+        assert!(
+            !built.problems.iter().any(|(id, _)| *id == s1),
+            "first 64x cube array should build cleanly"
+        );
+        assert!(
+            built.problems.contains(&(s2, Problem::TooLarge)),
+            "second chained 64x array should report TooLarge: {:?}",
+            built.problems
+        );
+        assert!(
+            built.problems.contains(&(s3, Problem::TooLarge)),
+            "third chained 64x array should report TooLarge: {:?}",
+            built.problems
+        );
+    }
+
+    #[test]
+    fn boss_drawn_on_arrayed_top_face_stays_on_chosen_copy() {
+        let mut design = Design::new(What::Pull {
+            spot: Spot::LYING,
+            drawing: Flat::rectangle(1.0, 1.0),
+            range: [0.0, 0.5],
+            cuts: false,
+        });
+        design.add(What::Array {
+            kind: ArrayKind::Linear {
+                step: Vec3::new(0.0, 1.0, 0.0),
+                count: 3,
+            },
+        });
+        let mut bench = Bench::default();
+        let built = bench.build(&design, false).unwrap();
+        assert_eq!(built.problems, []);
+        let touch = built
+            .touch(Vec3::new(0.0, 5.0, 0.0), Vec3::NEG_Y)
+            .expect("ray from above should hit top copy at y=2.5");
+        assert!((touch.at.y - 2.5).abs() < 1e-4, "touch.at = {}", touch.at);
+
+        let mut spot = Spot::facing(touch.at, touch.out);
+        spot.on = Some(touch.side);
+        design.add(What::Pull {
+            spot,
+            drawing: Flat::rectangle(0.4, 0.4),
+            range: [0.0, 1.0],
+            cuts: false,
+        });
+        let built = bench.build(&design, false).unwrap();
+        assert_eq!(built.problems, []);
+        // Total height must now reach y = 3.5 (from 0.0 to 3.5), not stay at 2.5.
+        close(f64::from(built.form.size().y), 3.5, 1e-3);
     }
 }

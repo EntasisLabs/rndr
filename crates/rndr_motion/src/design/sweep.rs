@@ -16,6 +16,8 @@ const CORNER_SUBDIV: usize = 6;
 const MAX_TWIST_STEP: f64 = 0.08;
 /// Maximum subdivisions per straight profile edge when twisting.
 const MAX_EDGE_SUBDIV: usize = 8;
+/// Hard ceiling on spine stations so extreme twist values cannot exhaust memory.
+const MAX_STATIONS: usize = 2048;
 
 /// A sampled station along the 3D sweep spine.
 struct Station {
@@ -139,8 +141,12 @@ fn catmull_rom(p0: DVec3, p1: DVec3, p2: DVec3, p3: DVec3, u: f64) -> (DVec3, DV
 /// Build spine stations along a smooth centripetal Catmull-Rom spline.
 fn sample_smooth(pts: &[DVec3], twist: f64) -> Vec<Station> {
     let spans = pts.len() - 1;
-    let twist_subdiv = ((twist.abs() / MAX_TWIST_STEP).ceil() as usize).div_ceil(spans);
-    let subdiv = SPLINE_SUBDIV.max(twist_subdiv);
+    let max_subdiv = (MAX_STATIONS.saturating_sub(1) / spans.max(1)).max(1);
+    let twist_steps = (twist.abs() / MAX_TWIST_STEP)
+        .min(MAX_STATIONS as f64)
+        .ceil() as usize;
+    let twist_subdiv = twist_steps.div_ceil(spans.max(1));
+    let subdiv = SPLINE_SUBDIV.max(twist_subdiv).min(max_subdiv);
     let mut stations = Vec::with_capacity(spans * subdiv + 1);
 
     for span in 0..spans {
@@ -210,8 +216,11 @@ fn sample_polyline(pts: &[DVec3], profile_radius: f64, twist: f64) -> Vec<Statio
         }
     }
 
+    let corner_budget = (n.saturating_sub(1)) * (CORNER_SUBDIV + 1) + 2;
+    let linear_budget = MAX_STATIONS.saturating_sub(corner_budget);
+    let mut linear_used = 0usize;
     let mut stations = Vec::new();
-    let push_linear = |stations: &mut Vec<Station>, a: DVec3, b: DVec3, dir: DVec3| {
+    let mut push_linear = |stations: &mut Vec<Station>, a: DVec3, b: DVec3, dir: DVec3| {
         let len = a.distance(b);
         if len < 1e-9 {
             return;
@@ -221,7 +230,12 @@ fn sample_polyline(pts: &[DVec3], profile_radius: f64, twist: f64) -> Vec<Statio
         } else {
             0.0
         };
-        let steps = (seg_twist / MAX_TWIST_STEP).ceil().max(1.0) as usize;
+        let steps = (seg_twist / MAX_TWIST_STEP)
+            .min(linear_budget as f64)
+            .ceil()
+            .max(1.0) as usize;
+        let remaining = linear_budget.saturating_sub(linear_used);
+        let steps = steps.min(remaining.saturating_add(1)).max(1);
         for k in 1..steps {
             let u = k as f64 / steps as f64;
             stations.push(Station {
@@ -229,6 +243,7 @@ fn sample_polyline(pts: &[DVec3], profile_radius: f64, twist: f64) -> Vec<Statio
                 tangent: dir,
                 miter: None,
             });
+            linear_used += 1;
         }
     };
 
@@ -599,5 +614,43 @@ mod tests {
             vol_after < vol_before - 0.5 && vol_after > vol_before - 2.0,
             "before={vol_before}, after={vol_after}"
         );
+    }
+
+    #[test]
+    fn excessive_sweep_twist_is_rejected_and_stations_are_capped() {
+        use crate::design::DesignError;
+
+        let design = Design::new(What::Sweep {
+            drawing: Flat::rectangle(0.4, 0.4),
+            path: vec![Vec3::ZERO, Vec3::new(0.0, 2.0, 0.0)],
+            smooth: false,
+            twist: 1e9,
+            scale_end: 1.0,
+            cuts: false,
+        });
+        assert_eq!(design.check(), Err(DesignError::Size));
+
+        let smooth_design = Design::new(What::Sweep {
+            drawing: Flat::rectangle(0.4, 0.4),
+            path: vec![
+                Vec3::ZERO,
+                Vec3::new(0.0, 1.0, 0.5),
+                Vec3::new(0.0, 2.0, 0.0),
+            ],
+            smooth: true,
+            twist: -1e9,
+            scale_end: 1.0,
+            cuts: false,
+        });
+        assert_eq!(smooth_design.check(), Err(DesignError::Size));
+
+        // Direct station samplers also stay bounded by MAX_STATIONS even on extreme twist.
+        let pts = [
+            DVec3::ZERO,
+            DVec3::new(0.0, 1.0, 0.5),
+            DVec3::new(0.0, 2.0, 0.0),
+        ];
+        assert!(sample_smooth(&pts, 1e9).len() <= MAX_STATIONS);
+        assert!(sample_polyline(&pts, 0.2, 1e9).len() <= MAX_STATIONS);
     }
 }

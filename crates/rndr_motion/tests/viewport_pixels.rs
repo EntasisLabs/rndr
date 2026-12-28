@@ -1206,3 +1206,154 @@ fn cad_shelled_and_swept_design_renders_and_round_trips_through_glb() {
         "imported CAD GLB should render visibly: {center:?}"
     );
 }
+
+#[test]
+fn skyless_white_canvas_stays_pure_white_with_no_bloom_halo_when_another_cube_glows() {
+    // Regression for 250-8 (white canvas turning 247 grey) and 250-9 (white surface bloom halo).
+    let mut stage = Stage::new();
+    {
+        let mut scene = stage.scene.lock().unwrap();
+        scene.sky = None;
+        scene.floor = Floor::None;
+        scene.ao_strength = 0.0;
+        scene.light.intensity = 0.8;
+        scene.light.ambient = 0.25;
+        scene.light.toward = Vec3::Z;
+        scene.camera = OrbitCamera {
+            target: Vec3::ZERO,
+            yaw: 0.0,
+            pitch: 0.0,
+            distance: 3.5,
+            ..OrbitCamera::default()
+        };
+        let mut white_cube = Cube {
+            position: Vec3::ZERO,
+            color: Color::WHITE,
+            ..Cube::default()
+        };
+        white_cube.canvases.insert(Face::Front, solid(Color::WHITE));
+        // Off-screen glowing cube activates the HDR/bloom composite path.
+        let glow_cube = Cube {
+            position: Vec3::new(10.0, 0.0, 0.0),
+            color: Color::WHITE,
+            look: Look {
+                glow: 0.4,
+                ..Look::default()
+            },
+            ..Cube::default()
+        };
+        scene.cubes = vec![white_cube, glow_cube];
+    }
+    let img = stage.draw();
+    let center = pixel(&img, 64, 64);
+    assert_eq!(
+        center,
+        [255, 255, 255, 255],
+        "white canvas without sky must remain pure white 255 (250-8)"
+    );
+    // Pixels outside the white cube in the transparent background must stay 0 (no bloom halo, 250-9).
+    let outside = pixel(&img, 12, 12);
+    assert_eq!(
+        outside,
+        [0, 0, 0, 0],
+        "ordinary white surface must not emit a bloom halo into background (250-9)"
+    );
+}
+
+#[cfg(feature = "design")]
+#[test]
+fn translucent_glb_round_trip_and_skinned_wireframe_are_visible() {
+    use rndr_motion::{Bench, Design, Flat, Spot, ViewMode, What};
+
+    // 250-11: Form exported with opacity 0.4 must still be visible when re-imported.
+    let design = Design::new(What::Pull {
+        spot: Spot::LYING,
+        drawing: Flat::rectangle(1.2, 1.2),
+        range: [0.0, 1.2],
+        cuts: false,
+    });
+    let built = Bench::default().build(&design, false).unwrap();
+    let glb_clear = built.form.to_glb(
+        "GlassBlock",
+        Color::rgb(0.2, 0.6, 0.9),
+        Look {
+            opacity: 0.4,
+            ..Look::default()
+        },
+    );
+    let model_clear = Arc::new(Model::read(glb_clear).unwrap());
+    let mut project = Project::default();
+    project.add_model(model_clear, "Glass", Vec3::ZERO).unwrap();
+
+    let mut stage = Stage::new();
+    {
+        let mut scene = project.document().scene(
+            0.0,
+            OrbitCamera {
+                target: Vec3::Y * 0.6,
+                yaw: 0.0,
+                pitch: 0.0,
+                distance: 3.0,
+                ..OrbitCamera::default()
+            },
+        );
+        scene.floor = Floor::None;
+        scene.sky = None;
+        *stage.scene.lock().unwrap() = scene;
+    }
+    let img_clear = stage.draw();
+    let mid = pixel(&img_clear, 64, 64);
+    assert!(
+        mid[3] > 60 && mid[3] < 200,
+        "translucent GLB with opacity 0.4 should render semi-transparent, got {mid:?}"
+    );
+
+    // 250-15: Wireframe mode must draw cyan triangle edges on imported skinned models.
+    let glb_solid = built.form.to_glb(
+        "SolidBlock",
+        Color::rgb(0.6, 0.15, 0.15),
+        Look {
+            metallic: 0.0,
+            roughness: Some(0.8),
+            ..Look::default()
+        },
+    );
+    let model_solid = Arc::new(Model::read(glb_solid).unwrap());
+    let mut project2 = Project::default();
+    project2
+        .add_model(model_solid, "Solid", Vec3::ZERO)
+        .unwrap();
+    {
+        let mut scene = project2.document().scene(
+            0.0,
+            OrbitCamera {
+                target: Vec3::Y * 0.6,
+                yaw: 0.35,
+                pitch: 0.25,
+                distance: 2.8,
+                ..OrbitCamera::default()
+            },
+        );
+        scene.floor = Floor::None;
+        scene.sky = None;
+        scene.view_mode = ViewMode::Lit;
+        *stage.scene.lock().unwrap() = scene;
+    }
+    let lit = stage.draw();
+    stage.scene.lock().unwrap().view_mode = ViewMode::Wireframe;
+    let wire = stage.draw();
+    let mut cyan_diff = 0usize;
+    for y in 20..108 {
+        for x in 20..108 {
+            let a = pixel(&lit, x, y);
+            let b = pixel(&wire, x, y);
+            if b[3] > 200 && b[2] > a[2] + 40 && b[1] > a[1] + 40 {
+                cyan_diff += 1;
+            }
+        }
+    }
+    assert!(
+        cyan_diff > 20,
+        "Wireframe mode must overlay cyan edges on skinned models (found {cyan_diff} edge pixels)"
+    );
+}

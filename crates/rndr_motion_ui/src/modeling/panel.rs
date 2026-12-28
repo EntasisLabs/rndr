@@ -84,6 +84,30 @@ impl Editor {
                     on_press = Act::Model(StepAct::Mirror),
                 )
             },
+            cad_ops: Row {
+                gap: style::TIGHT,
+                shell: Button(
+                    "Shell",
+                    icon = Square,
+                    tooltip = "Hollow into a thin-walled shell",
+                    variant = Quiet,
+                    on_press = Act::Model(StepAct::Shell),
+                ),
+                array: Button(
+                    "Array",
+                    icon = Layers,
+                    tooltip = "Repeat in a linear or radial array",
+                    variant = Quiet,
+                    on_press = Act::Model(StepAct::Array),
+                ),
+                sweep: Button(
+                    "Sweep",
+                    icon = PenTool,
+                    tooltip = "Add a swept tube along a curve",
+                    variant = Quiet,
+                    on_press = Act::Model(StepAct::Sweep),
+                ),
+            },
         }
     }
 
@@ -94,13 +118,23 @@ impl Editor {
             .and_then(|made| Some(made.design.steps.first()?.id == step.id))
             .unwrap_or(false);
         let is_drawn = matches!(step.what, What::Pull { .. } | What::Spin { .. });
-        let cuts = (!is_first && step.what.spot().is_some()).then(|| step.what.cuts());
+        let cuts = (!is_first
+            && (step.what.spot().is_some() || matches!(step.what, What::Sweep { .. })))
+        .then(|| step.what.cuts());
         let round = match step.what {
             What::Bevel { round, .. } => Some(round),
             _ => None,
         };
         let toward = match step.what {
             What::Mirror { toward, .. } => Some(toward),
+            _ => None,
+        };
+        let array_radial = match step.what {
+            What::Array { kind } => Some(matches!(kind, rndr_motion::ArrayKind::Radial { .. })),
+            _ => None,
+        };
+        let sweep_smooth = match step.what {
+            What::Sweep { smooth, .. } => Some(smooth),
             _ => None,
         };
         let ribs = matches!(step.what, What::Blend { .. });
@@ -139,6 +173,36 @@ impl Editor {
                         "All edges",
                         variant = Quiet,
                         on_press = Act::Model(StepAct::AllEdges),
+                    ),
+                }
+            },
+            array_kind: if let Some(radial) = array_radial {
+                Row {
+                    gap: style::SMALL,
+                    linear: Button(
+                        "Linear",
+                        variant = if radial { Quiet } else { Secondary },
+                        on_press = Act::Model(StepAct::ArrayRadial(false)),
+                    ),
+                    radial: Button(
+                        "Radial",
+                        variant = if radial { Secondary } else { Quiet },
+                        on_press = Act::Model(StepAct::ArrayRadial(true)),
+                    ),
+                }
+            },
+            sweep_kind: if let Some(smooth) = sweep_smooth {
+                Row {
+                    gap: style::SMALL,
+                    smooth: Button(
+                        "Smooth",
+                        variant = if smooth { Secondary } else { Quiet },
+                        on_press = Act::Model(StepAct::Smooth(true)),
+                    ),
+                    straight: Button(
+                        "Straight",
+                        variant = if smooth { Quiet } else { Secondary },
+                        on_press = Act::Model(StepAct::Smooth(false)),
                     ),
                 }
             },

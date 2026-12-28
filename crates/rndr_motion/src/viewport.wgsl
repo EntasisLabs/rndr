@@ -118,13 +118,13 @@ fn f_schlick_roughness(cos_theta: f32, f0: vec3<f32>, roughness: f32) -> vec3<f3
     return f0 + (max(vec3<f32>(1.0 - roughness), f0) - f0) * f;
 }
 
-// Screen-space anti-aliased wireframe factor from triangle barycentric coordinates.
-fn wireframe_edge(bary: vec3<f32>) -> f32 {
+// Screen-space anti-aliased wireframe factor from triangle barycentric coordinates
+// and their top-level screen-space derivatives (`fwidth(bary)`).
+fn wireframe_edge(bary: vec3<f32>, bary_fw: vec3<f32>) -> f32 {
     if (bary.x + bary.y + bary.z < 0.5) {
         return 0.0;
     }
-    let d = fwidth(bary);
-    let a3 = smoothstep(vec3<f32>(0.0), max(d * 1.35, vec3<f32>(1e-5)), bary);
+    let a3 = smoothstep(vec3<f32>(0.0), max(bary_fw * 1.35, vec3<f32>(1e-5)), bary);
     return 1.0 - min(a3.x, min(a3.y, a3.z));
 }
 
@@ -148,6 +148,7 @@ fn shade_pbr(
     dip: f32,
     clip_xy: vec2<f32>,
     bary: vec3<f32>,
+    bary_fw: vec3<f32>,
 ) -> vec4<f32> {
     let mode = u32(frame.render_cfg.w + 0.5);
     let v_depth = view_depth_of(world);
@@ -276,7 +277,7 @@ fn shade_pbr(
         let tint = cascade_debug_tint(frame.csm, v_depth);
         color = mix(color, tint * max(dot(color, vec3<f32>(0.3, 0.59, 0.11)), 0.35) * mat.opacity, 0.55);
     } else if (mode == VIEW_WIREFRAME) {
-        let edge = wireframe_edge(bary);
+        let edge = wireframe_edge(bary, bary_fw);
         color = mix(color, vec3<f32>(0.12, 0.85, 1.0) * mat.opacity, edge * 0.85);
     }
 
@@ -293,6 +294,7 @@ fn surface(
     look: vec3<f32>,
     pbr: vec3<f32>,
     bary: vec3<f32>,
+    bary_fw: vec3<f32>,
 ) -> vec4<f32> {
     let v = normalize(frame.eye.xyz - world);
     // Glow weaker toward silhouette edges so glowing spheres keep volume.
@@ -308,7 +310,7 @@ fn surface(
         look.z,
         false,
     );
-    return shade_pbr(mat, world, n, dip, clip_xy, bary);
+    return shade_pbr(mat, world, n, dip, clip_xy, bary, bary_fw);
 }
 
 struct FaceIn {
@@ -502,6 +504,7 @@ fn thin_fs(in: ThinOut) {
 
 @fragment
 fn face_fs(in: FaceOut) -> @location(0) vec4<f32> {
+    let bary_fw = fwidth(in.bary);
     var texel = textureSample(canvas, canvas_sampler, in.uv);
     if (frame.light_color.w > 0.5) {
         texel = vec4(to_linear(texel.rgb), texel.a);
@@ -518,7 +521,7 @@ fn face_fs(in: FaceOut) -> @location(0) vec4<f32> {
     if (in.look.x < 1.0 && in.color.w >= 0.0 && dot(n, v) < 0.0) {
         discard;
     }
-    return surface(albedo, in.world, n, max(in.color.w, 0.0), in.clip.xy, in.look, in.pbr, in.bary);
+    return surface(albedo, in.world, n, max(in.color.w, 0.0), in.clip.xy, in.look, in.pbr, in.bary, bary_fw);
 }
 
 // Skinned PBR models (glTF / FBX).
@@ -530,8 +533,13 @@ struct SkinMaterial {
     emissive_unlit: vec4<f32>,
     // x: metallic, y: roughness, z: normal_scale, w: occlusion_strength.
     pbr: vec4<f32>,
-    // x: alpha cutoff, y: two_sided, z: dip, w: has_normal_map.
+    // x: alpha cutoff (< -0.5 means alphaMode BLEND), y: two_sided, z: dip, w: has_normal_map.
     flags: vec4<f32>,
+    // Per-map UV transform for [base, mr, normal, ao, emissive]:
+    // uv_a[k] = (offset.x, offset.y, scale.x, scale.y)
+    // uv_b[k] = (cos(-rotation), sin(-rotation), tex_coord, 0.0)
+    uv_a: array<vec4<f32>, 5>,
+    uv_b: array<vec4<f32>, 5>,
 }
 
 @group(2) @binding(0) var skin_base_tex: texture_2d<f32>;
@@ -542,6 +550,15 @@ struct SkinMaterial {
 @group(2) @binding(5) var skin_sampler: sampler;
 @group(2) @binding(6) var<uniform> skin_mat: SkinMaterial;
 
+fn map_skin_uv(uv0: vec2<f32>, uv1: vec2<f32>, idx: u32) -> vec2<f32> {
+    let a = skin_mat.uv_a[idx];
+    let b = skin_mat.uv_b[idx];
+    let raw = select(uv0, uv1, b.z > 0.5);
+    let scaled = raw * a.zw;
+    let turned = vec2<f32>(b.x * scaled.x - b.y * scaled.y, b.y * scaled.x + b.x * scaled.y);
+    return turned + a.xy;
+}
+
 struct SkinIn {
     @location(0) at: vec3<f32>,
     @location(1) normal: vec3<f32>,
@@ -550,6 +567,7 @@ struct SkinIn {
     @location(4) binds: vec4<u32>,
     @location(5) shares: vec4<f32>,
     @location(6) tangent: vec4<f32>,
+    @location(9) uv1: vec2<f32>,
     // Whole-character Look override: x opacity, y glow, z shine, w metallic.
     @location(7) whole: vec4<f32>,
     // x roughness_override (<0 means use glTF roughness), y clearcoat, zw unused.
@@ -565,6 +583,8 @@ struct SkinOut {
     @location(4) color: vec4<f32>,
     @location(5) @interpolate(flat) whole: vec4<f32>,
     @location(6) @interpolate(flat) whole_pbr: vec2<f32>,
+    @location(7) uv1: vec2<f32>,
+    @location(8) bary: vec3<f32>,
 }
 
 fn blend(binds: vec4<u32>, shares: vec4<f32>) -> mat4x4<f32> {
@@ -573,7 +593,7 @@ fn blend(binds: vec4<u32>, shares: vec4<f32>) -> mat4x4<f32> {
 }
 
 @vertex
-fn skin_vs(in: SkinIn) -> SkinOut {
+fn skin_vs(@builtin(vertex_index) i: u32, in: SkinIn) -> SkinOut {
     let m = blend(in.binds, in.shares);
     let world = m * vec4(in.at, 1.0);
     let n_raw = cross(m[1].xyz, m[2].xyz) * in.normal.x
@@ -594,6 +614,8 @@ fn skin_vs(in: SkinIn) -> SkinOut {
         in.tint,
         in.whole,
         in.whole_pbr.xy,
+        in.uv1,
+        bary_of(i),
     );
 }
 
@@ -611,11 +633,45 @@ fn skin_thin_vs(in: SkinIn) -> ThinOut {
     return ThinOut(skin_on_map(in), in.whole.x);
 }
 
+struct SkinCutoutOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) uv1: vec2<f32>,
+    @location(2) color: vec4<f32>,
+}
+
+@vertex
+fn skin_cutout_depth_vs(in: SkinIn) -> SkinCutoutOut {
+    return SkinCutoutOut(skin_on_map(in), in.uv, in.uv1, in.tint);
+}
+
+@fragment
+fn skin_cutout_depth_fs(in: SkinCutoutOut) {
+    let base_uv = map_skin_uv(in.uv, in.uv1, 0u);
+    let texel = textureSample(skin_base_tex, skin_sampler, base_uv) * skin_mat.base_color * in.color;
+    if (texel.a < skin_mat.flags.x) {
+        discard;
+    }
+}
+
 @fragment
 fn skin_fs(in: SkinOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
-    let base_sample = textureSample(skin_base_tex, skin_sampler, in.uv);
+    let bary_fw = fwidth(in.bary);
+    let base_uv = map_skin_uv(in.uv, in.uv1, 0u);
+    let mr_uv = map_skin_uv(in.uv, in.uv1, 1u);
+    let normal_uv = map_skin_uv(in.uv, in.uv1, 2u);
+    let ao_uv = map_skin_uv(in.uv, in.uv1, 3u);
+    let emissive_uv = map_skin_uv(in.uv, in.uv1, 4u);
+
+    let base_sample = textureSample(skin_base_tex, skin_sampler, base_uv);
+    let mr_sample = textureSample(skin_mr_tex, skin_sampler, mr_uv);
+    let normal_sample = textureSample(skin_normal_tex, skin_sampler, normal_uv);
+    let ao_sample = textureSample(skin_ao_tex, skin_sampler, ao_uv).r;
+    let emissive_sample = textureSample(skin_emissive_tex, skin_sampler, emissive_uv).rgb;
+
     let texel = base_sample * skin_mat.base_color * in.color;
-    if (texel.a < skin_mat.flags.x) {
+    let is_blend = skin_mat.flags.x < -0.5;
+    if (!is_blend && texel.a < skin_mat.flags.x) {
         discard;
     }
 
@@ -623,17 +679,13 @@ fn skin_fs(in: SkinOut, @builtin(front_facing) front: bool) -> @location(0) vec4
     let t = normalize(in.tangent.xyz - n * dot(in.tangent.xyz, n));
     let b = cross(n, t) * in.tangent.w;
     if (skin_mat.flags.w > 0.5) {
-        let map_n = textureSample(skin_normal_tex, skin_sampler, in.uv).xyz * 2.0 - 1.0;
+        let map_n = normal_sample.xyz * 2.0 - 1.0;
         let scaled = vec3<f32>(map_n.xy * skin_mat.pbr.z, map_n.z);
         n = normalize(t * scaled.x + b * scaled.y + n * scaled.z);
     }
     if (skin_mat.flags.y > 0.5 && !front) {
         n = -n;
     }
-
-    let mr_sample = textureSample(skin_mr_tex, skin_sampler, in.uv);
-    let ao_sample = textureSample(skin_ao_tex, skin_sampler, in.uv).r;
-    let emissive_sample = textureSample(skin_emissive_tex, skin_sampler, in.uv).rgb;
 
     let metallic = clamp(max(skin_mat.pbr.x * mr_sample.b, in.whole.w), 0.0, 1.0);
     let base_rough = clamp(skin_mat.pbr.y * mr_sample.g, 0.04, 1.0);
@@ -643,6 +695,7 @@ fn skin_fs(in: SkinOut, @builtin(front_facing) front: bool) -> @location(0) vec4
     let v = normalize(frame.eye.xyz - in.world);
     let glow_emit = texel.rgb * in.whole.y * GLOW * (0.3 + 0.7 * max(dot(n, v), 0.0));
     let emissive = skin_mat.emissive_unlit.xyz * emissive_sample + glow_emit;
+    let opacity = clamp(in.whole.x * select(1.0, texel.a, is_blend), 0.0, 1.0);
 
     let mat = PbrSurface(
         texel.rgb,
@@ -651,11 +704,11 @@ fn skin_fs(in: SkinOut, @builtin(front_facing) front: bool) -> @location(0) vec4
         in.whole_pbr.y,
         mat_ao,
         emissive,
-        in.whole.x,
+        opacity,
         in.whole.z,
         skin_mat.emissive_unlit.w > 0.5,
     );
-    return shade_pbr(mat, in.world, n, skin_mat.flags.z, in.clip.xy, vec3<f32>(0.0));
+    return shade_pbr(mat, in.world, n, skin_mat.flags.z, in.clip.xy, in.bary, bary_fw);
 }
 
 struct GridOut {
@@ -757,9 +810,20 @@ fn finished(raw: vec4<f32>, in: PlaceOut) -> vec4<f32> {
         + textureSampleLevel(spilled, picture_sampler, in.uv + vec2(-d.x, d.y), 0.0).rgb
         + textureSampleLevel(spilled, picture_sampler, in.uv + d, 0.0).rgb) * 0.25;
     let sum = apply_exposure(max(raw.rgb, vec3(0.0)) + spill, placed.post.x);
-    let color = agx_tonemap_preserve_sdr(sum);
+    var color: vec3<f32>;
+    if (placed.size.w > 1.5) {
+        color = agx_tonemap_preserve_sdr(sum);
+    } else {
+        // Without a sky, keep SDR colours up to 1.0 untouched so white canvases stay 255.
+        let most = max(sum.r, max(sum.g, sum.b));
+        let fits = min(most, 1.0);
+        let base = sum * (fits / max(most, 1e-4));
+        color = mix(base, vec3<f32>(fits), 1.0 - exp(-max(most - 1.0, 0.0) * 0.3));
+    }
     let alpha = clamp(max(raw.a, max(spill.r, max(spill.g, spill.b))), 0.0, 1.0);
     let grain = ign_dither(in.clip.xy);
-    let shown = max(to_srgb(min(color, vec3(1.0))) + grain / 255.0 * alpha, vec3(0.0));
+    let srgb_base = to_srgb(min(color, vec3(1.0)));
+    let dither_scale = select(alpha, 0.0, all(srgb_base >= vec3<f32>(0.9995)));
+    let shown = clamp(srgb_base + grain / 255.0 * dither_scale, vec3(0.0), vec3(1.0));
     return vec4(select(to_linear(shown), shown, placed.size.z > 0.5), alpha);
 }
