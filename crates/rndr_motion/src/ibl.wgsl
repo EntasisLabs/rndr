@@ -3,8 +3,8 @@
 // 2. Cosine-weighted diffuse irradiance cubemap (`irradiance_fs`)
 // 3. GGX importance-sampled prefiltered specular cubemap (`prefilter_fs`)
 //
-// All passes render via a fullscreen triangle so this works across Vulkan,
-// Metal, DX12, WebGPU, and WebGL2 without compute shaders.
+// All passes render via a fullscreen triangle across Vulkan,
+// Metal, DX12, and WebGPU without compute shaders.
 
 const PI: f32 = 3.14159265359;
 const BRDF_SAMPLES: u32 = 128u;

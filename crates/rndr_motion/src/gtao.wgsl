@@ -1,5 +1,5 @@
 // Horizon-Based Ground-Truth Ambient Occlusion (GTAO) and separable depth-aware
-// bilateral blur using fullscreen-triangle render passes (WebGL2/WebGPU/Vulkan/Metal/DX12).
+// bilateral blur using fullscreen-triangle render passes (WebGPU/Vulkan/Metal/DX12).
 
 struct GtaoParams {
     proj: mat4x4<f32>,

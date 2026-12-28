@@ -9,10 +9,10 @@ use rndr_core::{Color, FileDialog, NopWake, Wake};
 use rndr_kit::{PointerButton, PointerEvent, PointerKind};
 use rndr_motion::glam::Vec3;
 use rndr_motion::{
-    Block, BlockId, CameraPart, Cue, Document, Ease, Edit, EditError, Face, Gizmo, Grab, Ink,
+    Block, BlockId, CameraPart, Cue, Document, Ease, Edit, EditError, Face, Fog, Gizmo, Grab, Ink,
     Light, Model, Moment, Motions, Object, ObjectId, OrbitCamera, Placed, Printer, Project,
-    Property, Role, Rub, Scene3d, Shape, SharedScene, Shift, SkyKind, Sound, SoundTrack, Tool,
-    Track, TrackEdit, View, ViewMode,
+    Property, Role, Rub, Scene3d, Shape, SharedScene, Shift, SkyKind, Sound, SoundTrack, Terrain,
+    Tool, Track, TrackEdit, View, ViewMode,
 };
 
 use crate::export::{Export, Exported, Shot};
@@ -449,6 +449,12 @@ pub enum Act {
     ViewMode(ViewMode),
     /// Cycle to the next viewport shading mode.
     NextViewMode,
+    /// Toggle screen-space reflections in the viewport.
+    ToggleSsr,
+    /// Toggle exponential height fog & volumetric shafts in the viewport.
+    ToggleFog,
+    /// Toggle procedural terrain & instanced foliage in the viewport.
+    ToggleTerrain,
     /// A slider was let go.
     LetGo,
 }
@@ -1284,6 +1290,26 @@ impl Editor {
                     .position(|m| *m == self.view_mode)
                     .unwrap_or(0);
                 self.view_mode = ViewMode::ALL[(idx + 1) % ViewMode::ALL.len()];
+            }
+            Act::ToggleSsr => {
+                let next = if self.document().ssr_strength() > 0.0 {
+                    0.0
+                } else {
+                    0.7
+                };
+                self.edit(Edit::SetSsr(next));
+            }
+            Act::ToggleFog => {
+                let next = self.document().fog().is_none().then(Fog::default);
+                self.edit(Edit::SetFog(next));
+            }
+            Act::ToggleTerrain => {
+                let next = self
+                    .document()
+                    .terrain()
+                    .is_none()
+                    .then(Terrain::studio_default);
+                self.edit(Edit::SetTerrain(next));
             }
             Act::Aim(event) => self.aim(event),
             Act::Size(size) => self.edit(Edit::SetSize(size)),
@@ -2929,5 +2955,39 @@ mod tests {
         assert_eq!(number(-0.0001), "0");
         assert_eq!(number(100.0), "100");
         assert_eq!(number(1.25), "1.25");
+    }
+
+    #[test]
+    fn ssr_fog_terrain_toggles_persist_in_document_and_undo() {
+        let mut editor = Editor::default();
+        assert_eq!(editor.document().ssr_strength(), 0.0);
+        assert!(editor.document().fog().is_none());
+        assert!(editor.document().terrain().is_none());
+
+        editor.act(Act::ToggleSsr);
+        editor.act(Act::ToggleFog);
+        editor.act(Act::ToggleTerrain);
+
+        assert!(editor.document().ssr_strength() > 0.0);
+        assert!(editor.document().fog().is_some());
+        let terrain = editor
+            .document()
+            .terrain()
+            .expect("terrain should be stored in document");
+        assert!(
+            terrain.height_at(0.0, 0.0).abs() < 0.05,
+            "studio terrain must not bury origin objects"
+        );
+
+        // Export/play path calls `document.scene(..)` directly and must see all toggles.
+        let exported = editor.document().scene(0.0, OrbitCamera::default());
+        assert!(exported.ssr_strength > 0.0);
+        assert!(exported.fog.is_some());
+        assert!(exported.terrain.is_some());
+
+        // Undo reverses terrain toggle cleanly.
+        editor.act(Act::Undo);
+        assert!(editor.document().terrain().is_none());
+        assert!(editor.document().fog().is_some());
     }
 }

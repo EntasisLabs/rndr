@@ -130,5 +130,35 @@ impl Scene3d {
         self.sky.is_some()
             || self.cubes.iter().any(|cube| cube.look.glow > 0.0)
             || self.sparks.iter().any(|spark| spark.glow > 0.0)
+            || self.lights.iter().any(|l| l.intensity > 0.0)
+            || self
+                .fog
+                .is_some_and(|f| f.density > 0.0 && (f.inscattering > 0.0 || f.shafts > 0.0))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scene::{Fog, LocalLight};
+
+    #[test]
+    fn is_bright_activates_for_local_lights_and_sun_scattered_fog() {
+        let mut scene = Scene3d::default();
+        assert!(!scene.is_bright());
+
+        scene.lights.push(LocalLight::point(
+            Vec3::new(0.0, 2.0, 2.0),
+            Color::WHITE,
+            10.0,
+            10.0,
+        ));
+        assert!(scene.is_bright());
+
+        scene.lights.clear();
+        assert!(!scene.is_bright());
+
+        scene.fog = Some(Fog::default());
+        assert!(scene.is_bright());
     }
 }

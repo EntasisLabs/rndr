@@ -1220,4 +1220,19 @@ fn an_object_gets_a_look_and_loses_it_again() {
         ui.screen().shown().lock().unwrap().view_mode,
         rndr_motion::ViewMode::Clay
     );
+
+    // Wave 2 viewport environment toggles (SSR, Fog, Terrain) update Scene3d cleanly.
+    assert_eq!(ui.screen().shown().lock().unwrap().ssr_strength, 0.0);
+    assert!(ui.screen().shown().lock().unwrap().fog.is_none());
+    assert!(ui.screen().shown().lock().unwrap().terrain.is_none());
+    ui.press("middle/center/tools/rest/ssr").unwrap();
+    ui.press("middle/center/tools/rest/fog").unwrap();
+    ui.press("middle/center/tools/rest/terrain").unwrap();
+    {
+        let shown = ui.screen().shown();
+        let scene = shown.lock().unwrap();
+        assert!(scene.ssr_strength > 0.5);
+        assert!(scene.fog.is_some());
+        assert!(scene.terrain.as_ref().is_some_and(|t| t.foliage.is_some()));
+    }
 }

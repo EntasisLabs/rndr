@@ -13,8 +13,11 @@ use crate::clip::Clip;
 use crate::form::Form;
 use crate::model::Model;
 use crate::reach;
-use crate::scene::{Cube, Face, FaceCanvas, Floor, Light, OrbitCamera, Scene3d, Shape, Skin};
+use crate::scene::{
+    Cube, Face, FaceCanvas, Floor, Fog, Light, LocalLight, OrbitCamera, Scene3d, Shape, Skin,
+};
 use crate::sound::{Cue, Misfit, Sound, SoundTrack};
+use crate::terrain::Terrain;
 use crate::track::{Ease, Key, Track, TrackEdit};
 
 /// Width and height of a face's drawing, in its own units. A face that goes all
@@ -48,6 +51,10 @@ const SMALLEST: f32 = 0.001;
 const LONGEST: u32 = 100_000;
 const SIDES: std::ops::RangeInclusive<u32> = 16..=4096;
 
+fn is_zero_f32(v: &f32) -> bool {
+    *v == 0.0
+}
+
 /// Objects and how they move. Change it through a
 /// [`Project`](crate::Project), which keeps the history.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -62,9 +69,21 @@ pub struct Document {
     size: [u32; 2],
     /// The key light.
     light: Light,
+    /// Additional local point, spot, and area lights.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    lights: Vec<LocalLight>,
     /// What is behind everything.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     sky: Option<Sky>,
+    /// Volumetric exponential height fog and sun light shafts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fog: Option<Fog>,
+    /// Procedural or sculpted heightfield terrain and foliage.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    terrain: Option<Terrain>,
+    /// Screen-space reflection intensity in `0.0..=1.0`.
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    ssr_strength: f32,
     /// What films the video.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     camera: Option<Camera>,
@@ -254,7 +273,11 @@ impl Default for Document {
             last_frame: 120,
             size: default_size(),
             light: Light::default(),
+            lights: Vec::new(),
             sky: None,
+            fog: None,
+            terrain: None,
+            ssr_strength: 0.0,
             camera: None,
             objects: Vec::new(),
             characters: Vec::new(),
@@ -485,6 +508,7 @@ impl Object {
                 .iter()
                 .map(|(face, drawing)| (*face, drawing.canvas()))
                 .collect(),
+            surface_paint: BTreeMap::new(),
         };
         Placed { cube, joint, base }
     }
@@ -1012,6 +1036,14 @@ pub enum Edit {
     PickSky(Option<SkyKind>),
     /// Change the sky.
     SetSky(Option<Sky>),
+    /// Replace the document's local lights.
+    SetLights(Vec<LocalLight>),
+    /// Change exponential height fog, or turn it off.
+    SetFog(Option<Fog>),
+    /// Change procedural or sculpted terrain, or turn it off.
+    SetTerrain(Option<Terrain>),
+    /// Set screen-space reflection strength in `0.0..=1.0`.
+    SetSsr(f32),
     /// Put the camera somewhere, making one if there is none. A part that has
     /// keys gets one on `frame`.
     PlaceCamera {
@@ -1181,6 +1213,8 @@ pub enum EditError {
     NoMorph,
     /// A shape of a face would be stronger than it can be, or less than nothing.
     Morph,
+    /// A terrain setting is out of range or non-finite.
+    Terrain,
 }
 
 impl std::fmt::Display for EditError {
@@ -1218,6 +1252,7 @@ impl std::fmt::Display for EditError {
             Self::Volume => "The volume goes from 0 to 200",
             Self::NoMorph => "That character's face has no such shape",
             Self::Morph => "A shape of a face goes from 0 to 1",
+            Self::Terrain => "Terrain settings must be finite and within range",
         })
     }
 }
@@ -1243,6 +1278,26 @@ impl Document {
     /// The light.
     pub fn light(&self) -> Light {
         self.light
+    }
+
+    /// Additional local point, spot, and area lights.
+    pub fn lights(&self) -> &[LocalLight] {
+        &self.lights
+    }
+
+    /// Volumetric exponential height fog, if enabled.
+    pub fn fog(&self) -> Option<Fog> {
+        self.fog
+    }
+
+    /// Procedural or sculpted terrain, if enabled.
+    pub fn terrain(&self) -> Option<&Terrain> {
+        self.terrain.as_ref()
+    }
+
+    /// Screen-space reflection intensity in `0.0..=1.0`.
+    pub fn ssr_strength(&self) -> f32 {
+        self.ssr_strength
     }
 
     /// What films the video, if there is one.
@@ -1422,7 +1477,11 @@ impl Document {
         Scene3d {
             camera,
             light: self.light,
+            lights: self.lights.clone(),
             sky: self.sky,
+            fog: self.fog,
+            terrain: self.terrain.clone(),
+            ssr_strength: self.ssr_strength,
             sparks: Vec::new(),
             cubes: {
                 let places = self.places(frame);
@@ -1474,7 +1533,11 @@ impl Document {
             .and_then(|()| check_length(document.last_frame))
             .and_then(|()| check_size(document.size))
             .and_then(|()| check_light(&document.light))
+            .and_then(|()| check_local_lights(&document.lights))
             .and_then(|()| document.sky.as_ref().map_or(Ok(()), look::check_sky))
+            .and_then(|()| document.fog.as_ref().map_or(Ok(()), check_fog))
+            .and_then(|()| document.terrain.as_ref().map_or(Ok(()), check_terrain))
+            .and_then(|()| check_ssr(document.ssr_strength))
             .and_then(|()| document.printer.as_ref().map_or(Ok(()), Printer::check))
             .map_err(|e| e.to_string())?;
         for part in CameraPart::ALL {
@@ -1777,6 +1840,22 @@ impl Document {
             Edit::SetSky(sky) => {
                 sky.as_ref().map_or(Ok(()), look::check_sky)?;
                 self.sky = sky;
+            }
+            Edit::SetLights(lights) => {
+                check_local_lights(&lights)?;
+                self.lights = lights;
+            }
+            Edit::SetFog(fog) => {
+                fog.as_ref().map_or(Ok(()), check_fog)?;
+                self.fog = fog;
+            }
+            Edit::SetTerrain(terrain) => {
+                terrain.as_ref().map_or(Ok(()), check_terrain)?;
+                self.terrain = terrain;
+            }
+            Edit::SetSsr(strength) => {
+                check_ssr(strength)?;
+                self.ssr_strength = strength;
             }
             Edit::PlaceCamera {
                 frame,
@@ -2477,6 +2556,100 @@ fn check_color(color: Color) -> Result<(), EditError> {
     fits.then_some(()).ok_or(EditError::Color)
 }
 
+fn check_local_lights(lights: &[LocalLight]) -> Result<(), EditError> {
+    for light in lights {
+        let ok = light.position.is_finite()
+            && light.intensity.is_finite()
+            && (0.0..=10_000.0).contains(&light.intensity)
+            && light.range.is_finite()
+            && (0.0..=10_000.0).contains(&light.range);
+        ok.then_some(()).ok_or(EditError::Light)?;
+        check_color(light.color)?;
+        match light.kind {
+            crate::scene::LocalLightKind::Point => {}
+            crate::scene::LocalLightKind::Spot {
+                direction,
+                inner_cone,
+                outer_cone,
+            } => {
+                let spot_ok = direction.is_finite()
+                    && inner_cone.is_finite()
+                    && outer_cone.is_finite()
+                    && inner_cone >= 0.0
+                    && outer_cone >= 0.0;
+                spot_ok.then_some(()).ok_or(EditError::Light)?;
+            }
+            crate::scene::LocalLightKind::Area {
+                right,
+                up,
+                width,
+                height,
+            } => {
+                let area_ok = right.is_finite()
+                    && up.is_finite()
+                    && width.is_finite()
+                    && height.is_finite()
+                    && width >= 0.0
+                    && height >= 0.0;
+                area_ok.then_some(()).ok_or(EditError::Light)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn check_fog(fog: &Fog) -> Result<(), EditError> {
+    let ok = fog.density.is_finite()
+        && fog.density >= 0.0
+        && fog.height_falloff.is_finite()
+        && fog.height_falloff >= 0.0
+        && fog.base_height.is_finite()
+        && fog.inscattering.is_finite()
+        && fog.inscattering >= 0.0
+        && fog.shafts.is_finite()
+        && fog.shafts >= 0.0;
+    ok.then_some(()).ok_or(EditError::Fog)?;
+    if let Some(c) = fog.color {
+        check_color(c)?;
+    }
+    Ok(())
+}
+
+fn check_terrain(terrain: &Terrain) -> Result<(), EditError> {
+    let ok = terrain.size.is_finite()
+        && terrain.size > 0.0
+        && terrain.height_scale.is_finite()
+        && terrain.frequency.is_finite()
+        && terrain.frequency >= 0.0
+        && terrain.snow_height.is_finite()
+        && terrain.rock_slope.is_finite()
+        && terrain
+            .heights
+            .as_ref()
+            .is_none_or(|h| h.iter().all(|v| v.is_finite()));
+    ok.then_some(()).ok_or(EditError::Terrain)?;
+    check_color(terrain.grass_color)?;
+    check_color(terrain.rock_color)?;
+    check_color(terrain.snow_color)?;
+    if let Some(f) = &terrain.foliage {
+        let f_ok = f.density.is_finite()
+            && f.density >= 0.0
+            && f.blade_height.is_finite()
+            && f.blade_height >= 0.0
+            && f.wind_strength.is_finite()
+            && f.wind_time.is_finite();
+        f_ok.then_some(()).ok_or(EditError::Terrain)?;
+        check_color(f.color_base)?;
+        check_color(f.color_tip)?;
+    }
+    Ok(())
+}
+
+fn check_ssr(strength: f32) -> Result<(), EditError> {
+    let ok = strength.is_finite() && (0.0..=1.0).contains(&strength);
+    ok.then_some(()).ok_or(EditError::Look)
+}
+
 /// Colours as `[red, green, blue, alpha]`.
 pub(crate) mod color {
     use rndr_core::Color;
@@ -2489,6 +2662,21 @@ pub(crate) mod color {
     pub fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Color, D::Error> {
         let [r, g, b, a] = <[f32; 4]>::deserialize(from)?;
         Ok(Color { r, g, b, a })
+    }
+}
+
+/// Optional colours as `Option<[red, green, blue, alpha]>`.
+pub(crate) mod opt_color {
+    use rndr_core::Color;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<S: Serializer>(color: &Option<Color>, to: S) -> Result<S::Ok, S::Error> {
+        color.map(|c| [c.r, c.g, c.b, c.a]).serialize(to)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Option<Color>, D::Error> {
+        let raw = Option::<[f32; 4]>::deserialize(from)?;
+        Ok(raw.map(|[r, g, b, a]| Color { r, g, b, a }))
     }
 }
 
@@ -2570,5 +2758,39 @@ mod tests {
         let cube = Object::cube("Cube", Color::WHITE);
         let far = cube.pen(Face::Front, [0.03, 0.5], Some([390.0, 200.0]));
         assert_eq!(far, [12.0, 200.0]);
+    }
+
+    #[test]
+    fn fog_terrain_ssr_and_lights_persist_in_document_and_scene() {
+        let mut doc = Document::default();
+        let fog = Fog {
+            density: 0.05,
+            color: Some(Color::rgb(0.8, 0.85, 0.9)),
+            ..Fog::default()
+        };
+        let terrain = Terrain::studio_default();
+        let lights = vec![LocalLight::point(
+            Vec3::new(1.0, 2.0, 3.0),
+            Color::WHITE,
+            8.0,
+            12.0,
+        )];
+        doc.apply(Edit::SetFog(Some(fog))).unwrap();
+        doc.apply(Edit::SetTerrain(Some(terrain.clone()))).unwrap();
+        doc.apply(Edit::SetSsr(0.7)).unwrap();
+        doc.apply(Edit::SetLights(lights.clone())).unwrap();
+
+        let json = doc.to_json();
+        let reloaded = Document::from_json(&json).unwrap();
+        assert_eq!(reloaded.fog(), Some(fog));
+        assert_eq!(reloaded.terrain(), Some(&terrain));
+        assert!((reloaded.ssr_strength() - 0.7).abs() < 1e-6);
+        assert_eq!(reloaded.lights(), lights.as_slice());
+
+        let scene = reloaded.scene(0.0, OrbitCamera::default());
+        assert_eq!(scene.fog, Some(fog));
+        assert_eq!(scene.terrain, Some(terrain));
+        assert!((scene.ssr_strength - 0.7).abs() < 1e-6);
+        assert_eq!(scene.lights, lights);
     }
 }
