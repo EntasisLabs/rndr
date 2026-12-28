@@ -174,6 +174,32 @@ impl PaintCanvas3d {
         }
     }
 
+    /// Creates a [`PaintCanvas3d`] directly from procedural [`BakedPbrMaps`](crate::BakedPbrMaps).
+    pub fn from_baked(baked: &crate::BakedPbrMaps) -> Self {
+        let w = baked.width.max(1);
+        let h = baked.height.max(1);
+        let n = (w as usize) * (h as usize);
+        let mut albedo = baked.albedo_rgba8.clone();
+        albedo.resize(n * 4, 255);
+        let mut metallic_roughness = baked.metallic_roughness_rgba8.clone();
+        metallic_roughness.resize(n * 4, 255);
+        let mut bump = baked.height_field.clone();
+        bump.resize(n, 0.0);
+        Self {
+            width: w,
+            height: h,
+            albedo,
+            metallic_roughness,
+            bump,
+            normal_strength: clamp_finite(baked.normal_strength, 0.0, 32.0, 2.0),
+            normal_cache: Vec::new(),
+            normal_dirty: true,
+            revision: 1,
+            undo_stack: VecDeque::new(),
+            redo_stack: Vec::new(),
+        }
+    }
+
     /// Texture width in pixels.
     pub fn width(&self) -> u32 {
         self.width

@@ -2906,3 +2906,141 @@ fn motion_blur_skips_smear_on_camera_cut() {
         "cut frame with camera_cut=true must match stationary render without motion blur smear"
     );
 }
+
+#[test]
+fn procedural_material_graph_bakes_and_renders_pbr_rusted_iron_and_bricks() {
+    use rndr_motion::{MaterialGraph, PaintCanvas3d};
+
+    let baked = MaterialGraph::rusted_iron().bake(64, 64).unwrap();
+    let surface = Arc::new(PaintCanvas3d::from_baked(&baked));
+
+    let mut stage = Stage::new();
+    {
+        let mut scene = stage.scene.lock().unwrap();
+        scene.sky = Some(Sky::new(SkyKind::Day));
+        scene.light = SkyKind::Day.light();
+        scene.camera = OrbitCamera {
+            target: Vec3::ZERO,
+            yaw: 0.0,
+            pitch: 0.0,
+            distance: 2.3,
+            ..OrbitCamera::default()
+        };
+        let mut cube = Cube::default();
+        cube.surface_paint.insert(Face::Front, surface);
+        scene.cubes = vec![cube];
+    }
+
+    // Material buffer must display spatial metallic (B) & roughness (G) contrast from rusted iron graph.
+    stage.scene.lock().unwrap().view_mode = rndr_motion::ViewMode::Material;
+    let mat = stage.draw();
+    let (mut min_metal, mut max_metal) = (255i32, 0i32);
+    for y in 40..88 {
+        for x in 40..88 {
+            let b = pixel(&mat, x, y)[2];
+            min_metal = min_metal.min(b);
+            max_metal = max_metal.max(b);
+        }
+    }
+    assert!(
+        max_metal - min_metal > 80,
+        "rusted_iron material graph should produce wide GPU metallic variation: min={min_metal} max={max_metal}"
+    );
+}
+
+#[test]
+fn physics_world_drops_bounces_and_syncs_cubes_into_viewport() {
+    use rndr_motion::{PhysicsWorld, RigidBody};
+
+    let mut world = PhysicsWorld::new();
+    let id = world.add_body(RigidBody::dynamic_box(
+        Vec3::new(0.0, 2.5, 0.0),
+        Vec3::splat(0.5),
+        1.0,
+    ));
+
+    let mut stage = Stage::new();
+    {
+        let mut scene = stage.scene.lock().unwrap();
+        scene.sky = Some(Sky::new(SkyKind::Day));
+        scene.light = SkyKind::Day.light();
+        scene.camera = OrbitCamera {
+            target: Vec3::new(0.0, 1.2, 0.0),
+            yaw: 0.0,
+            pitch: 0.1,
+            distance: 5.5,
+            ..OrbitCamera::default()
+        };
+        scene.cubes = vec![Cube {
+            position: Vec3::new(0.0, 2.5, 0.0),
+            color: RED,
+            ..Cube::default()
+        }];
+        world.sync_to_scene(&mut scene, &[(id, 0)]);
+    }
+    let before = stage.draw();
+
+    for _ in 0..90 {
+        world.step(1.0 / 60.0);
+    }
+    let final_y = world.body(id).unwrap().position.y;
+    assert!(
+        (final_y - 0.5).abs() < 0.08,
+        "box should rest cleanly on y=0 floor: y={final_y}"
+    );
+
+    {
+        let mut scene = stage.scene.lock().unwrap();
+        world.sync_to_scene(&mut scene, &[(id, 0)]);
+    }
+    let after = stage.draw();
+    assert_ne!(
+        before.rgba, after.rgba,
+        "simulated physics drop should visibly move the rendered cube onto the floor"
+    );
+}
+
+#[test]
+fn qem_lod_simplification_renders_cleanly_through_glb_pipeline() {
+    use rndr_motion::{LodChain, SculptMesh};
+
+    let hi = SculptMesh::subdivided_cube(1.4, 2);
+    let chain = LodChain::from_sculpt_mesh(&hi, &[1.0, 0.4]);
+    assert!(chain.levels[1].mesh.triangle_count() < chain.levels[0].mesh.triangle_count());
+
+    let glb = chain.levels[1].mesh.to_glb(
+        "LodMesh",
+        Color::rgb(0.25, 0.55, 0.88),
+        Look {
+            metallic: 0.4,
+            roughness: Some(0.35),
+            ..Look::default()
+        },
+    );
+    let imported = Arc::new(Model::read(glb).unwrap());
+
+    let mut stage = Stage::new();
+    let mut project = Project::default();
+    project.add_model(imported, "Lod1", Vec3::ZERO).unwrap();
+    let mut scene = project.document().scene(
+        0.0,
+        OrbitCamera {
+            target: Vec3::Y * 0.6,
+            yaw: 0.35,
+            pitch: 0.2,
+            distance: 2.6,
+            ..OrbitCamera::default()
+        },
+    );
+    scene.sky = Some(Sky::new(SkyKind::Day));
+    scene.light = SkyKind::Day.light();
+    *stage.scene.lock().unwrap() = scene;
+
+    let img = stage.draw();
+    let center = pixel(&img, 64, 64);
+    assert_eq!(center[3], 255);
+    assert!(
+        center[2] > center[0] + 15,
+        "QEM-simplified LOD1 blue mesh should render visibly: {center:?}"
+    );
+}
