@@ -22,6 +22,7 @@ use crate::game::{Game, NOBODY, ORBIT};
 use crate::level::{Level, Pull};
 use crate::looks::{LookNumber, SkyColor};
 use crate::maker::{MakeAct, Maker};
+use crate::materials::{LightingRig, MaterialPreset};
 use crate::modeling::{ModelDrag, Modeling, StepAct, StepNumber};
 use crate::moves::{film_edit, whole_edit, Motion};
 use crate::pack::{Package, System};
@@ -457,6 +458,10 @@ pub enum Act {
     ToggleTerrain,
     /// Cycle cinematic post-processing preset (Off, Cinema, DoF, Vintage).
     CyclePost,
+    /// Cycle procedural PBR material preset on the selected object(s).
+    CycleMaterial,
+    /// Cycle curated local multi-light studio rig (Sun, 3-Point, Neon, Torch).
+    CycleLights,
     /// A slider was let go.
     LetGo,
 }
@@ -648,6 +653,51 @@ impl Editor {
             3 => "Vintage",
             _ => "Grade",
         }
+    }
+
+    /// Display name for the active studio lighting rig button, derived from [`Document::lights`].
+    pub(crate) fn lighting_rig_name(&self) -> &'static str {
+        match LightingRig::match_lights(self.document().lights()) {
+            Some(rig) => rig.name(),
+            None => "Lights",
+        }
+    }
+
+    /// Non-bone object ids in the current selection that can receive procedural
+    /// material presets. A folded whole expands to all of its non-bone parts.
+    fn paintable_selection(&self) -> Vec<ObjectId> {
+        let document = self.document();
+        let mut seen = HashSet::new();
+        let mut targets = Vec::new();
+        for id in self.selection() {
+            let Some(object) = document.object(id) else {
+                continue;
+            };
+            if object.parent().is_none() && !self.unfolded.contains(&id) {
+                for part in crate::moves::parts(document, id) {
+                    if part.shape != Shape::Bone && seen.insert(part.id()) {
+                        targets.push(part.id());
+                    }
+                }
+            } else if object.shape != Shape::Bone && seen.insert(id) {
+                targets.push(id);
+            }
+        }
+        targets
+    }
+
+    /// Whether the current selection contains at least one non-bone object that
+    /// can receive a procedural material preset.
+    pub(crate) fn can_cycle_material(&self) -> bool {
+        !self.paintable_selection().is_empty()
+    }
+
+    /// Active procedural PBR material preset for the primary paintable selected object.
+    pub(crate) fn selected_material_preset(&self) -> MaterialPreset {
+        self.paintable_selection()
+            .first()
+            .and_then(|id| self.document().object(*id))
+            .map_or(MaterialPreset::None, |obj| obj.material)
     }
 
     fn with(project: Project, selected: Option<Pick>, path: Option<PathBuf>) -> Self {
@@ -1344,6 +1394,29 @@ impl Editor {
                     _ => PostProcess::neutral(),
                 };
                 self.edit(Edit::SetPost(next));
+            }
+            Act::CycleMaterial => {
+                let targets = self.paintable_selection();
+                if !targets.is_empty() {
+                    let next = self.selected_material_preset().next();
+                    let edit = if targets.len() == 1 {
+                        Edit::SetMaterial(targets[0], next)
+                    } else {
+                        Edit::All(
+                            targets
+                                .into_iter()
+                                .map(|id| Edit::SetMaterial(id, next))
+                                .collect(),
+                        )
+                    };
+                    self.edit(edit);
+                }
+            }
+            Act::CycleLights => {
+                let next = LightingRig::match_lights(self.document().lights())
+                    .map_or(LightingRig::SunOnly, LightingRig::next);
+                let lights = next.lights(self.seen().target);
+                self.edit(Edit::SetLights(lights));
             }
             Act::Aim(event) => self.aim(event),
             Act::Size(size) => self.edit(Edit::SetSize(size)),
@@ -3035,5 +3108,158 @@ mod tests {
         );
         editor.act(Act::Undo);
         assert!(editor.document().post().is_neutral());
+    }
+
+    #[test]
+    fn material_and_lights_persist_in_document_export_dirty_and_undo() {
+        let mut editor = Editor::default();
+        assert!(!editor.is_changed());
+        assert_eq!(editor.selected_material_preset(), MaterialPreset::None);
+        assert_eq!(editor.lighting_rig_name(), "Sun");
+        assert!(editor.document().lights().is_empty());
+
+        // Cycling material persists in Document, marks dirty, and exports via Document::scene.
+        editor.act(Act::CycleMaterial);
+        assert!(editor.is_changed());
+        assert_eq!(editor.selected_material_preset(), MaterialPreset::BrickWall);
+        assert_eq!(
+            editor.document().objects()[0].material,
+            MaterialPreset::BrickWall
+        );
+        let exported = editor.document().scene(0.0, OrbitCamera::default());
+        assert_eq!(exported.cubes[0].surface_paint.len(), Face::ALL.len());
+
+        // Undo restores bare material cleanly and clears dirty state.
+        editor.act(Act::Undo);
+        assert!(!editor.is_changed());
+        assert_eq!(editor.selected_material_preset(), MaterialPreset::None);
+        assert_eq!(
+            editor.document().objects()[0].material,
+            MaterialPreset::None
+        );
+        let exported = editor.document().scene(0.0, OrbitCamera::default());
+        assert!(exported.cubes[0].surface_paint.is_empty());
+
+        // Cycling lights persists in Document, flows to export, and undoes cleanly.
+        editor.act(Act::CycleLights);
+        assert!(editor.is_changed());
+        assert_eq!(editor.lighting_rig_name(), "3-Point");
+        assert_eq!(editor.document().lights().len(), 3);
+        let exported = editor.document().scene(0.0, OrbitCamera::default());
+        assert_eq!(exported.lights, editor.document().lights());
+
+        editor.act(Act::CycleLights);
+        assert_eq!(editor.lighting_rig_name(), "Neon");
+        editor.act(Act::CycleLights);
+        assert_eq!(editor.lighting_rig_name(), "Torch");
+        editor.act(Act::CycleLights);
+        assert_eq!(editor.lighting_rig_name(), "Sun");
+        assert!(editor.document().lights().is_empty());
+
+        editor.act(Act::Undo);
+        assert_eq!(editor.lighting_rig_name(), "Torch");
+        assert_eq!(editor.document().lights().len(), 3);
+    }
+
+    #[test]
+    fn object_id_reuse_after_undo_starts_with_bare_material() {
+        let mut editor = Editor::default();
+
+        // Add a second cube, assign a procedural material, then undo both steps so
+        // the next added object reuses the exact same ObjectId.
+        editor.act(Act::Add(Thing::Shape(Shape::Cube)));
+        let second_id = editor.object().unwrap().id();
+        editor.act(Act::CycleMaterial);
+        assert_eq!(
+            editor.document().object(second_id).unwrap().material,
+            MaterialPreset::BrickWall
+        );
+
+        editor.act(Act::Undo);
+        editor.act(Act::Undo);
+        assert!(editor.document().object(second_id).is_none());
+
+        editor.act(Act::Add(Thing::Shape(Shape::Cube)));
+        let reused_id = editor.object().unwrap().id();
+        assert_eq!(reused_id, second_id);
+        assert_eq!(
+            editor.document().object(reused_id).unwrap().material,
+            MaterialPreset::None
+        );
+        assert_eq!(editor.selected_material_preset(), MaterialPreset::None);
+        let scene = editor.scene();
+        assert!(scene.cubes[1].surface_paint.is_empty());
+
+        // Deleting an object with a material and adding another never leaks stale material.
+        editor.act(Act::CycleMaterial);
+        assert_eq!(editor.selected_material_preset(), MaterialPreset::BrickWall);
+        editor.act(Act::Delete);
+        editor.act(Act::Add(Thing::Shape(Shape::Cube)));
+        assert_eq!(editor.selected_material_preset(), MaterialPreset::None);
+        assert!(editor.scene().cubes[1].surface_paint.is_empty());
+    }
+
+    #[test]
+    fn cycle_material_expands_folded_figure_and_disables_bones() {
+        let mut editor = Editor::default();
+
+        // Adding a multi-part figure selects its folded root.
+        editor.act(Act::Add(Thing::Figure));
+        let root_id = editor.object().unwrap().id();
+        let figure_parts: Vec<ObjectId> = crate::moves::parts(editor.document(), root_id)
+            .into_iter()
+            .map(Object::id)
+            .collect();
+        assert!(figure_parts.len() > 1);
+        assert!(editor.can_cycle_material());
+
+        // Cycling material on the folded figure updates all non-bone parts in one step.
+        editor.act(Act::CycleMaterial);
+        for &part_id in &figure_parts {
+            assert_eq!(
+                editor.document().object(part_id).unwrap().material,
+                MaterialPreset::BrickWall,
+                "every part of folded figure should receive material preset"
+            );
+        }
+
+        // Single undo clears all parts of the figure back to bare.
+        editor.act(Act::Undo);
+        for &part_id in &figure_parts {
+            assert_eq!(
+                editor.document().object(part_id).unwrap().material,
+                MaterialPreset::None
+            );
+        }
+
+        // Unfolding the figure scopes material cycling to the selected part only.
+        editor.act(Act::Unfold(root_id));
+        editor.act(Act::CycleMaterial);
+        assert_eq!(
+            editor.document().object(root_id).unwrap().material,
+            MaterialPreset::BrickWall
+        );
+        for &part_id in &figure_parts[1..] {
+            assert_eq!(
+                editor.document().object(part_id).unwrap().material,
+                MaterialPreset::None,
+                "unfolded figure should only update selected part"
+            );
+        }
+
+        // A bone hierarchy (as used by skinned models) disables cycling and ignores Act::CycleMaterial.
+        let root_bone = Object::new(Shape::Bone, "Hips", Color::WHITE);
+        let child_bone = Object::new(Shape::Bone, "Spine", Color::WHITE);
+        let bone_id = editor
+            .project
+            .add_group(vec![(root_bone, None), (child_bone, Some(0))])
+            .unwrap();
+        editor.act(Act::Select(Pick::Object(bone_id)));
+        assert!(!editor.can_cycle_material());
+        assert_eq!(editor.selected_material_preset(), MaterialPreset::None);
+
+        let before = editor.document().clone();
+        editor.act(Act::CycleMaterial);
+        assert_eq!(editor.document(), &before);
     }
 }

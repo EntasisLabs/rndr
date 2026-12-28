@@ -196,6 +196,8 @@ mod looks;
 #[cfg(feature = "editor")]
 mod maker;
 #[cfg(feature = "editor")]
+mod materials;
+#[cfg(feature = "editor")]
 mod modeling;
 #[cfg(feature = "editor")]
 mod moves;
