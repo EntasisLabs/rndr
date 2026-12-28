@@ -2,12 +2,16 @@
 
 use super::enemies::apart;
 use super::*;
+use crate::model::Model;
+use crate::scene::Cube;
 
 /// How far a hero gets from the middle of all of them, in heights. All have to fit in
 /// the picture.
 const LEASH: f32 = 4.5;
 /// How much further away the camera is for each unit that they are from their middle.
 const ROOM: f32 = 1.35;
+/// How far the camera stays away from a wall.
+const WALL: f32 = 0.12;
 /// Seconds that a shake takes to be half as strong.
 const CALMS: f32 = 0.12;
 
@@ -15,6 +19,9 @@ impl Play {
     /// Have the camera stay where it is from the heroes: `[-9, 4, 0]` is 9 to their right
     /// when they look along +Z, and 4 up. It goes along with them, further away when they
     /// are apart, and doesn't turn any more. `None` has it be as at first.
+    ///
+    /// It can be called several times, before or after a [`step`](Self::step). What
+    /// fades because it hides a hero does so for where the camera is in the end.
     pub fn view_from(&mut self, offset: Option<Vec3>) {
         let offset = offset.filter(|off| off.is_finite() && off.length() > 0.1);
         self.fixed = offset;
@@ -48,7 +55,6 @@ impl Play {
         self.turned += passed;
         if self.heroes.len() > 1 || self.fixed.is_some() {
             self.look_at_all(Some(near(5.0)));
-            self.fade(passed);
             return;
         }
         let limp = self.limp(0);
@@ -73,13 +79,13 @@ impl Play {
         let away = self.camera.distance;
         // In at once, or it would see through a wall, and out slowly.
         self.camera.distance = room.min(away + (room - away) * near(4.0));
-        self.fade(passed);
     }
 
     /// How far it is from there to a wall, but no more than `room`.
     fn room(&self, from: Vec3, back: Vec3, mut room: f32) -> f32 {
         let frame = self.shown();
         let places = self.stage.places(frame);
+        let models = self.models();
         // What tumbles past would shake it.
         let is_wall = |id| {
             let bodies = self.bodies.as_ref();
@@ -94,8 +100,15 @@ impl Play {
             let cube = self.stage.place(object, frame, &places).cube;
             // What nobody sees hides nothing.
             let is_seen = object.look.is_none_or(|look| look.opacity > 0.0);
-            if let Some((_, _, far)) = cube.hit(from, back).filter(|_| is_seen) {
-                room = room.min(far - 0.12);
+            if !is_seen {
+                continue;
+            }
+            let far = match models.get(&object.id) {
+                Some(model) => model_hit(model, &cube, from, back, room),
+                None => cube.hit(from, back).map(|(_, _, far)| far),
+            };
+            if let Some(far) = far {
+                room = room.min(far - WALL);
             }
         }
         room
@@ -177,6 +190,15 @@ impl Play {
         }
         self.shift(at, off, solids);
     }
+}
+
+/// How far it is to a thing from a file whose only bone is at `cube`, when that takes
+/// away from `room`.
+fn model_hit(model: &Model, cube: &Cube, from: Vec3, way: Vec3, room: f32) -> Option<f32> {
+    let sight = model.sight().filter(|_| cube.scale.min_element() > 0.0)?;
+    let inside = cube.model().inverse();
+    let [start, step] = [inside.transform_point3(from), inside.transform_vector3(way)];
+    sight.nearest(start, step, room + WALL)
 }
 
 #[cfg(test)]

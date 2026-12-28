@@ -704,4 +704,193 @@ mod tests {
         let hero = level.hero();
         assert!(level.learn(hero, "none.glb").is_err());
     }
+
+    #[test]
+    fn imported_scenery_fades_between_the_eye_and_the_hero() {
+        let file = stick("fade-imported-scenery");
+        let mut level = Level::new();
+        let id = level.prop(&file, [0.0, 0.0, -2.0]).unwrap();
+        level.resize(id, 4.0);
+        level.role(id, Role::Scenery);
+        let mut play = Play::new(level.document(), Some(level.hero()), 0.0).unwrap();
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+
+        let alpha = |play: &Play| {
+            let scene = play.scene();
+            assert_eq!(scene.skins.len(), 1);
+            let skin = &scene.skins[0];
+            assert_eq!(skin.bones.len(), 1);
+            scene.cubes[skin.bones[0]].look.opacity
+        };
+        let tick = |play: &mut Play| {
+            play.step(Duration::from_millis(16), Controls::default());
+        };
+        // Establish the view before stepping to isolate shape detection from timing.
+        play.view_from(Some(Vec3::new(0.0, 1.0, -5.0)));
+        assert_eq!(alpha(&play), 1.0);
+        tick(&mut play);
+        let first = alpha(&play);
+        assert!(first > 0.22 && first < 1.0, "first blocked frame {first}");
+        for _ in 1..60 {
+            tick(&mut play);
+        }
+        assert!(alpha(&play) < 0.30, "still opaque {}", alpha(&play));
+        play.view_from(Some(Vec3::new(0.0, 1.0, 5.0)));
+        for _ in 0..60 {
+            tick(&mut play);
+        }
+        assert_eq!(alpha(&play), 1.0);
+    }
+
+    /// A thing from a file that is made of boxes, each with its middle and its size.
+    fn boxes(name: &str, all: &[([f32; 3], [f32; 3])]) -> PathBuf {
+        let file = stick(name);
+        let nodes = all.iter().map(|(at, size)| {
+            // The stick is 0.2 wide and 1 high, with its middle at 0.25.
+            let [x, y, z] = [size[0] * 5.0, size[1], size[2] * 5.0];
+            let up = at[1] - 0.25 * y;
+            format!(
+                r#"{{"mesh":0,"translation":[{},{up},{}],"scale":[{x},{y},{z}]}}"#,
+                at[0], at[2]
+            )
+        });
+        let nodes = nodes.collect::<Vec<_>>().join(",");
+        let which: Vec<usize> = (0..all.len()).collect();
+        let text = std::fs::read_to_string(&file).unwrap();
+        let text = text.replace(r#"[{"mesh":0}]"#, &format!("[{nodes}]"));
+        let text = text.replace(r#""nodes":[0]"#, &format!(r#""nodes":{which:?}"#));
+        std::fs::write(&file, text).unwrap();
+        file
+    }
+
+    /// How much is left of each thing from a file, seen for a while from `eye`.
+    fn left(level: &Level, eye: [f32; 3]) -> Vec<f32> {
+        let mut play = Play::new(level.document(), Some(level.hero()), 0.0).unwrap();
+        play.view_from(Some(eye.into()));
+        for _ in 0..60 {
+            play.step(Duration::from_millis(16), Controls::default());
+        }
+        let scene = play.scene();
+        let whole = scene.skins.iter().map(|skin| skin.bones[0]);
+        whole.map(|at| scene.cubes[at].look.opacity).collect()
+    }
+
+    fn scenery(file: &Path, places: &[[f32; 3]]) -> (Level, Vec<ObjectId>) {
+        let mut level = Level::new();
+        let all = places.iter().map(|at| {
+            let id = level.prop(file, *at).unwrap();
+            level.role(id, Role::Scenery);
+            id
+        });
+        let all = all.collect();
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+        (level, all)
+    }
+
+    #[test]
+    fn only_the_thing_that_hides_the_hero_fades() {
+        let file = boxes("fade-machine", &[([0.0, 1.0, 0.0], [1.0, 2.0, 0.6])]);
+        // The same file three times: before the hero, behind, and to the side.
+        let (level, _) = scenery(
+            &file,
+            &[[0.0, 0.0, -2.0], [0.0, 0.0, 2.0], [3.0, 0.0, -2.0]],
+        );
+        let from = |z| left(&level, [0.0, 1.0, z]);
+        let [before, after] = [-5.0, 5.0].map(from);
+        assert!(before[0] < 0.23 && before[1..] == [1.0, 1.0], "{before:?}");
+        assert!(
+            after[1] < 0.23 && [after[0], after[2]] == [1.0, 1.0],
+            "{after:?}"
+        );
+    }
+
+    #[test]
+    fn a_turned_thing_hides_what_is_behind_it_now() {
+        // A long board that is seen past until it is turned across.
+        let file = boxes("fade-board", &[([0.0, 1.0, 0.0], [0.2, 2.0, 3.0])]);
+        let (mut level, ids) = scenery(&file, &[[1.2, 0.0, -2.5]]);
+        let eye = [0.0, 1.0, -7.0];
+        assert_eq!(left(&level, eye), [1.0]);
+        level.turn(ids[0], 90.0);
+        assert!(left(&level, eye)[0] < 0.23);
+        // What it is like of itself stays as it was.
+        let look = Some(Look {
+            opacity: 0.5,
+            ..Look::default()
+        });
+        level.project().edit(Edit::SetLook(ids[0], look)).unwrap();
+        let half = left(&level, eye)[0];
+        assert!((0.1..0.12).contains(&half), "{half}");
+        assert_eq!(left(&level, [0.0, 1.0, 7.0]), [0.5]);
+    }
+
+    #[test]
+    fn a_gate_is_looked_through_and_its_post_is_not() {
+        let post = |x| ([x, 1.5, 0.0], [0.6, 3.0, 0.4]);
+        let beam = ([0.0, 3.2, 0.0], [5.0, 0.4, 0.4]);
+        let file = boxes("fade-gate", &[post(-2.0), post(2.0), beam]);
+        let (level, _) = scenery(&file, &[[0.0, 0.0, -2.0]]);
+        assert_eq!(left(&level, [0.0, 1.0, -6.0]), [1.0]);
+        let file = boxes("fade-gate-2", &[post(-2.0), post(2.0), beam]);
+        let (level, _) = scenery(&file, &[[2.0, 0.0, -2.0]]);
+        assert!(left(&level, [0.0, 1.0, -6.0])[0] < 0.23);
+    }
+
+    #[test]
+    fn a_street_that_is_one_thing_does_not_vanish() {
+        let house = |x, z| ([x, 2.0, z], [2.0, 4.0, 2.0]);
+        let ground = ([0.0, -0.05, 0.0], [30.0, 0.1, 30.0]);
+        let file = boxes("fade-street", &[ground, house(0.0, -3.0), house(0.0, 4.0)]);
+        let (level, _) = scenery(&file, &[[0.0, -0.1, 0.0]]);
+        assert_eq!(left(&level, [0.0, 1.0, -8.0]), [1.0]);
+    }
+
+    /// How far the camera ends up from where it looks when one is played, and what it
+    /// is when it turned around after that.
+    fn camera_room(level: &Level) -> [f32; 2] {
+        let mut play = Play::new(level.document(), Some(level.hero()), 0.0).unwrap();
+        [0.0, std::f32::consts::PI].map(|turn| {
+            play.look(turn, 0.0);
+            for _ in 0..120 {
+                play.step(Duration::from_millis(16), Controls::default());
+            }
+            play.camera().distance
+        })
+    }
+
+    #[test]
+    fn the_camera_stays_on_this_side_of_a_solid_thing_from_a_file() {
+        let [free, _] = camera_room(&Level::new());
+        let size = [3.0, 3.0, 0.6];
+        let file = boxes("room-block", &[([0.0, 1.5, 0.0], size)]);
+        let mut level = Level::new();
+        level.prop(&file, [0.0, 0.0, -2.0]).unwrap();
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+        let [near, turned] = camera_room(&level);
+        assert!(near < free - 1.0, "{near} {free}");
+        assert!((turned - free).abs() < 0.01, "{turned} {free}");
+        // Just as it is with a cube there.
+        let mut level = Level::new();
+        let mut cube = Object::cube("Block", Color::WHITE);
+        cube.scale = Track::new(size.into());
+        level.add(cube, [0.0, 1.5, -2.0]);
+        let [cube, _] = camera_room(&level);
+        assert!((near - cube).abs() < 0.01, "{near} {cube}");
+    }
+
+    #[test]
+    fn the_camera_goes_through_a_gate_but_not_its_post() {
+        let post = |x| ([x, 2.0, 0.0], [0.6, 4.0, 0.4]);
+        let beam = ([0.0, 4.2, 0.0], [5.0, 0.4, 0.4]);
+        let [free, _] = camera_room(&Level::new());
+        let near = [0.0, 2.0].map(|x| {
+            let file = boxes("room-gate", &[post(-2.0), post(2.0), beam]);
+            let mut level = Level::new();
+            level.prop(&file, [x, 0.0, -2.0]).unwrap();
+            std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+            camera_room(&level)[0]
+        });
+        assert!((near[0] - free).abs() < 0.01, "{near:?} {free}");
+        assert!(near[1] < free - 1.0, "{near:?} {free}");
+    }
 }

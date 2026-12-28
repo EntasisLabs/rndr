@@ -300,3 +300,61 @@ fn enemies_go_after_who_is_near_and_still_stands() {
     assert!(far < 1.6, "{far} {:?} {:?}", play.enemies(), play.score());
     assert!(play.health(other) < 100.0);
 }
+
+/// How much is left of what is called that.
+fn left(play: &Play, name: &str) -> f32 {
+    let id = play.find(name).unwrap();
+    let all = &play.stage.objects;
+    let at = all.iter().position(|object| object.id == id).unwrap();
+    play.scene().cubes[at].look.opacity
+}
+
+#[test]
+fn what_hides_a_hero_fades_for_the_view_that_is_shown() {
+    // Before Bo, and only for who looks from the front.
+    let (mut play, _) = two(&[("Sign", [-1.3, 0.9, -2.0], Role::Scenery)]);
+    let [front, back] = [-6.0, 6.0].map(|z| Some(Vec3::new(0.0, 1.0, z)));
+    let step = |play: &mut Play, by: u64| {
+        play.step_all(Duration::from_millis(by), &[]);
+    };
+    play.view_from(back);
+    for _ in 0..60 {
+        step(&mut play, 16);
+    }
+    assert_eq!(left(&play, "Sign"), 1.0);
+    // Going there after the step is as good as before it.
+    step(&mut play, 16);
+    play.view_from(front);
+    let first = left(&play, "Sign");
+    assert!((first - 0.895).abs() < 0.002, "{first}");
+    // Looking about before settling for that changes nothing, and neither does asking.
+    for _ in 0..5 {
+        play.view_from(back);
+        assert_eq!(left(&play, "Sign"), 1.0);
+        play.view_from(front);
+        assert_eq!(left(&play, "Sign"), first);
+    }
+    // While no time goes by, nothing fades.
+    for _ in 0..5 {
+        step(&mut play, 0);
+        assert_eq!(left(&play, "Sign"), first);
+    }
+    // A turn of the view between two steps doesn't count twice.
+    play.view_from(front);
+    step(&mut play, 16);
+    let second = left(&play, "Sign");
+    let next = first + (0.22 - first) * (1.0 - (-9.0_f32 * 0.016).exp());
+    assert!((second - next).abs() < 1e-4, "{second} {next}");
+    // Nor does it matter whether each step is looked at.
+    for _ in 0..60 {
+        step(&mut play, 16);
+    }
+    assert!(left(&play, "Sign") < 0.23);
+    step(&mut play, 16);
+    play.view_from(back);
+    assert!(left(&play, "Sign") > 0.3);
+    for _ in 0..60 {
+        step(&mut play, 16);
+    }
+    assert_eq!(left(&play, "Sign"), 1.0);
+}

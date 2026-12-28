@@ -29,6 +29,7 @@ mod together;
 use bodies::Bodies;
 pub use changes::Question;
 use enemies::Enemies;
+use fade::Faded;
 pub use fighter::{Attack, Strength};
 use figure::Figure;
 use gait::Cast;
@@ -133,8 +134,7 @@ pub struct Play {
     /// All that is a part of someone who walks. None of it is in their way like the
     /// rest of the scene.
     walkers: HashSet<ObjectId>,
-    /// How much is seen of what is in front of the camera.
-    faded: HashMap<ObjectId, f32>,
+    faded: Faded,
     camera: OrbitCamera,
     /// How far the camera would like to be, when nothing is in between.
     away: f32,
@@ -241,7 +241,7 @@ impl Play {
             stage,
             frame,
             walkers,
-            faded: HashMap::new(),
+            faded: Faded::default(),
             away: camera.distance,
             camera,
             fixed: None,
@@ -356,6 +356,7 @@ impl Play {
     /// The same for several who are played, each with what they do, in the order of
     /// [`heroes`](Self::heroes). Nobody plays those that are left over.
     pub fn step_all(&mut self, passed: Duration, controls: &[Controls]) {
+        self.fade(passed.as_secs_f32());
         self.lately = passed;
         self.told.begin();
         self.go_on(passed, controls);
