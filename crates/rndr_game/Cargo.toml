@@ -10,6 +10,7 @@ description = "Make a small 3D game in a few lines, or give one from the motion 
 publish = false
 
 [dependencies]
+rapier3d = { version = "0.36", default-features = false, features = ["dim3", "f32", "std"] }
 rndr_core = { workspace = true }
 rndr_motion = { path = "../rndr_motion" }
 rndr_motion_ui = { path = "../rndr_motion_ui", default-features = false }

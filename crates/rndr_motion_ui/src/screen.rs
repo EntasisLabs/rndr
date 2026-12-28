@@ -497,7 +497,10 @@ impl Editor {
                 material: Button(
                     self.selected_material_preset().name(),
                     tooltip = "Cycle procedural PBR material on selected object (Bare, Brick, Metal, Stone, Wood, Rust)",
-                    variant = if self.selected_material_preset() != crate::materials::MaterialPreset::None {
+                    enabled = self.can_cycle_material(),
+                    variant = if self.selected_material_preset()
+                        != crate::materials::MaterialPreset::None
+                    {
                         Secondary
                     } else {
                         Quiet
@@ -505,9 +508,9 @@ impl Editor {
                     on_press = CycleMaterial,
                 ),
                 lights: Button(
-                    self.lighting_rig.name(),
+                    self.lighting_rig_name(),
                     tooltip = "Cycle studio local lighting rig (Sun, 3-Point, Neon, Torch)",
-                    variant = if self.lighting_rig != crate::materials::LightingRig::SunOnly {
+                    variant = if !self.document().lights().is_empty() {
                         Secondary
                     } else {
                         Quiet

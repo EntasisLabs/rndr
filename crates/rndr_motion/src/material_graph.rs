@@ -2,14 +2,21 @@
 //! for direct use with [`crate::PaintCanvas3d`].
 
 use std::fmt;
+use std::sync::{Arc, OnceLock};
 
 use rndr_core::Color;
+use serde::{Deserialize, Serialize};
+
+use crate::paint3d::PaintCanvas3d;
 
 /// Minimum physically plausible roughness (matches glTF and [`crate::PaintCanvas3d`]).
 const MIN_ROUGHNESS: f32 = 0.04;
 
 /// Maximum Perlin fBm octave count evaluated per texel.
 const MAX_OCTAVES: u32 = 16;
+
+/// Baked texture resolution for procedural [`MaterialPreset`] surfaces.
+const PRESET_BAKE_SIZE: u32 = 128;
 
 /// Opaque handle identifying a node inside a [`MaterialGraph`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -948,6 +955,104 @@ impl MaterialGraph {
         });
         g.set_output(out);
         g
+    }
+}
+
+/// Procedural PBR material presets selectable on scene objects.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum MaterialPreset {
+    /// No procedural material overlay; keeps the bare surface colour.
+    #[default]
+    None,
+    /// Terracotta brick wall with recessed grey mortar.
+    BrickWall,
+    /// Anisotropic brushed metal with fine specular streaks.
+    BrushedMetal,
+    /// Cobblestone pavement with Voronoi mortar relief.
+    Cobblestone,
+    /// Warm timber planks with turbulent wood grain.
+    WoodPlanks,
+    /// Weathered iron blending bare metal with matte oxide rust.
+    RustedIron,
+}
+
+impl MaterialPreset {
+    /// All selectable material presets in cycling order.
+    pub const ALL: [Self; 6] = [
+        Self::None,
+        Self::BrickWall,
+        Self::BrushedMetal,
+        Self::Cobblestone,
+        Self::WoodPlanks,
+        Self::RustedIron,
+    ];
+
+    /// Returns `true` when no procedural material preset is active.
+    pub fn is_none(&self) -> bool {
+        *self == Self::None
+    }
+
+    /// Short display label for UI controls.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::None => "Bare",
+            Self::BrickWall => "Brick",
+            Self::BrushedMetal => "Metal",
+            Self::Cobblestone => "Stone",
+            Self::WoodPlanks => "Wood",
+            Self::RustedIron => "Rust",
+        }
+    }
+
+    /// Cycles to the next preset in [`Self::ALL`], wrapping back to [`Self::None`].
+    pub fn next(self) -> Self {
+        let index = Self::ALL
+            .iter()
+            .position(|&preset| preset == self)
+            .unwrap_or(0);
+        Self::ALL[(index + 1) % Self::ALL.len()]
+    }
+
+    /// Returns the procedural [`MaterialGraph`] for this preset, or `None` for [`Self::None`].
+    pub fn graph(self) -> Option<MaterialGraph> {
+        match self {
+            Self::None => None,
+            Self::BrickWall => Some(MaterialGraph::brick_wall()),
+            Self::BrushedMetal => Some(MaterialGraph::brushed_metal()),
+            Self::Cobblestone => Some(MaterialGraph::cobblestone()),
+            Self::WoodPlanks => Some(MaterialGraph::wood_planks()),
+            Self::RustedIron => Some(MaterialGraph::rusted_iron()),
+        }
+    }
+
+    /// Returns the cached `128×128` procedural PBR [`PaintCanvas3d`] surface for
+    /// this preset, lazily baking it once on first use.
+    ///
+    /// Returns `None` for [`Self::None`].
+    pub fn surface(self) -> Option<Arc<PaintCanvas3d>> {
+        static BRICK_WALL: OnceLock<Arc<PaintCanvas3d>> = OnceLock::new();
+        static BRUSHED_METAL: OnceLock<Arc<PaintCanvas3d>> = OnceLock::new();
+        static COBBLESTONE: OnceLock<Arc<PaintCanvas3d>> = OnceLock::new();
+        static WOOD_PLANKS: OnceLock<Arc<PaintCanvas3d>> = OnceLock::new();
+        static RUSTED_IRON: OnceLock<Arc<PaintCanvas3d>> = OnceLock::new();
+
+        let slot = match self {
+            Self::None => return None,
+            Self::BrickWall => &BRICK_WALL,
+            Self::BrushedMetal => &BRUSHED_METAL,
+            Self::Cobblestone => &COBBLESTONE,
+            Self::WoodPlanks => &WOOD_PLANKS,
+            Self::RustedIron => &RUSTED_IRON,
+        };
+        let surface = slot.get_or_init(|| {
+            let baked = self
+                .graph()
+                .expect("non-None material preset always has a graph")
+                .bake(PRESET_BAKE_SIZE, PRESET_BAKE_SIZE)
+                .expect("built-in material preset graph must bake cleanly");
+            Arc::new(PaintCanvas3d::from_baked(&baked))
+        });
+        Some(Arc::clone(surface))
     }
 }
 

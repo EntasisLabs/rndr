@@ -12,24 +12,24 @@ The stack separates headless CPU simulation and authoring from GPU rendering, CA
 
 | Crate | Profile / Feature | Dependencies Activated | Surface & Guarantees |
 | --- | --- | --- | --- |
-| `rndr_motion` | `--no-default-features` | Pure CPU (`glam`, `rapier3d`, `gltf`, `ufbx`, `symphonia`, `earcut`) | **100% GPU-free.** `Scene3d`, `Scene3d::pick`, `Project`/`Document` authoring, `Form`/`Sketch`, `MaterialGraph`, `PaintCanvas3d`, `SculptMesh`, QEM `LodChain`/`Frustum`, `Terrain`/`Foliage`, `ParticleSystem`, `Sequencer`, `AnimStateMachine`/`SpringChain`, `PhysicsWorld`, `NavMesh`/`CrowdSim`, `SpatialMixer`, and glTF/FBX/audio decoding. |
+| `rndr_motion` | `--no-default-features` | Pure CPU (`glam`, `rapier3d`, `gltf`, `ufbx`, `symphonia`, `earcut`) | **100% GPU-free.** `Scene3d`, `Scene3d::pick`, `Project`/`Document` authoring, `Form`/`Sketch`, `MaterialGraph`/`MaterialPreset`, `PaintCanvas3d`, `SculptMesh`, QEM `LodChain`/`Frustum`, `Terrain`/`Foliage`, `ParticleSystem`, `Sequencer`, `AnimStateMachine`/`SpringChain`, `NavMesh`/`CrowdSim`, `SpatialMixer`, and glTF/FBX/audio decoding. |
 | `rndr_motion` | `viewport` *(default)* | `dep:rndr_render` | Adds `Viewport` (`GpuEffect` registered in `rndr_render::GpuEffects` at a `rndr_core::EffectSlot`) and `SharedScene` (`Arc<Mutex<Scene3d>>`), plus all WGSL render passes (`ibl`, `shadow`, `gtao`, `lights`, `skin`, `sky`, `ssr`, `fog`, `postfx`, `bloom`, `viewport`). |
 | `rndr_motion` | `design` | `dep:manifold-rust` | Adds `Bench`, `Built`, `EdgeLine`, `Problem`, and `Touch` to execute parametric `Design`/`Step` solid history. Baked solids serialize into `Document` and render without `design`. |
 | `rndr_motion` | `print` | `dep:manifold-rust`, `dep:miniz_oxide` | Adds `Workshop`, `Printout`, `Trouble`, and `Fix` for boolean hole cutting, 3D-print manufacturability checks, and 3MF/STL export. |
 | `rndr_motion_ui` | `--no-default-features` | `rndr_motion`, `rndr_kit`, `rndr_ui`, `cpal`, `gilrs` | Lightweight embeddable runtime: `Player`, `Stage`, `Piece`, `figure`, `PadButton`, `Rehearsal` (desktop). Builds for `wasm32`. |
 | `rndr_motion_ui` | `editor` *(default)* | `dep:rndr_app`, `rndr_motion/design`, `rndr_motion/print`, `rndr_render/capture`, `rndr_render/dialog` | Full interactive 3D studio (`Editor`, `shell`, `install`, `VIEWPORT_EFFECT`) with gizmos, timeline, shape maker, CAD modeling, 3D print workbench, and standalone game/video export. |
-| `rndr_game` | *(no optional features)* | `rndr_motion`, `rndr_motion_ui` (`default-features = false`) | Concise game authoring facade (`Level`, `Hand`, `Player`, `Stage`, `Piece`, `Rehearsal`, `prelude::*`). |
+| `rndr_game` | *(no optional features)* | `rndr_motion`, `rndr_motion_ui` (`default-features = false`), `rapier3d` | Unified game runtime (`GameWorld`, Rapier-backed `PhysicsEngine`, `Level`, `Hand`, `Player`, `Stage`, `Piece`, `Rehearsal`, `prelude::*`). |
 
-### WebGL2 & Cross-Platform GPU Invariants
+### Cross-Platform GPU Invariants
 
-Every rendering and post-processing pass in `rndr_motion` (`viewport` feature) obeys a strict cross-backend contract verified across **Vulkan, Metal, and DirectX 12**, while keeping shader architecture WebGPU/WebGL2-compatible:
+Every rendering and post-processing pass in `rndr_motion` (`viewport` feature) obeys a strict cross-backend contract verified across **Vulkan, Metal, DirectX 12, and WebGPU**:
 
-1. **Fullscreen-Triangle Fragment Passes Only:** All offscreen compute-like stages—IBL baking (`ibl.rs`), horizon-based GTAO + bilateral blur (`gtao.rs`), screen-space reflections (`ssr.rs`), exponential height fog + volumetric light shafts (`fog.rs`), cinematic PostFX (`postfx.rs`), Karis bloom pyramid (`bloom.rs`), and final AgX composite (`viewport.wgsl`)—execute as standard render passes over fullscreen triangles. **Zero `@compute` shaders and zero storage textures** exist in the stack.
-2. **Uniform, Vertex & Instance Buffers Within WebGL2 Limits:** Scene lighting and frame state are packed into compact 16-byte-aligned UBOs and vertex/instance streams (`Frame` = 156 floats; `LightsUniform` = 644 floats / 2,576 bytes for 32 local lights, well under WebGL2's 16 KB UBO floor; `FACE_FLOATS` = 32 floats/instance; `PostFxUniform` = 60 floats).
+1. **Fullscreen-Triangle Fragment Passes Only:** All offscreen compute-like stages—IBL baking (`ibl.rs`), horizon-based GTAO + bilateral blur (`gtao.rs`), screen-space reflections (`ssr.rs`), exponential height fog + volumetric light shafts (`fog.rs`), HDR compositing, cinematic PostFX (`postfx.rs`), Karis bloom pyramid (`bloom.rs`), and final AgX composite (`viewport.wgsl`)—execute as standard render passes over fullscreen triangles. **Zero `@compute` shaders and zero storage textures** exist in the stack.
+2. **Compact Uniform, Vertex & Instance Buffers:** Scene lighting and frame state are packed into compact 16-byte-aligned UBOs and vertex/instance streams (`Frame` = 168 floats; `LightsUniform` = 644 floats / 2,576 bytes for 32 local lights; `FACE_FLOATS` = 32 floats/instance; `PostFxUniform` = 60 floats).
 3. **Runtime Capability Probing & Safe Fallbacks:**
    - Main HDR scene target uses `Rgba16Float` when `cx.float_color_target()` holds, falling back cleanly to `Rgba8UnormSrgb`.
    - MSAA selects `4×` when both color target and `Depth32Float` support 4 samples (`cx.can_render`), otherwise `1×`.
-   - GTAO and the 1× normal/roughness G-buffer use `Rgba8Unorm` (guaranteed renderable and filterable everywhere).
+   - GTAO and the 1× normal/roughness + F0 G-buffer use `Rgba8Unorm` (guaranteed renderable and filterable everywhere).
    - Shadow cascades use `Depth32Float` `texture_depth_2d_array` with hardware comparison sampling (`SamplerBindingType::Comparison`), clamped to `SHADOW_SIZE.min(max_texture_dimension_2d)`.
    - Zero-cost pass skipping: unchanged skies skip IBL re-baking via bitwise `SkyParams` comparison; neutral `PostProcess::is_neutral()` bypasses `PostFx`; inactive `ssr_strength`, `ao_strength`, and `fog` bypass their respective passes; diagnostic `ViewMode`s bypass SSR, fog, bloom, and tone mapping for exact pixel readback.
 
@@ -41,14 +41,15 @@ Every rendering and post-processing pass in `rndr_motion` (`viewport` feature) o
 flowchart TD
     P0["Pass 0: Sky IBL Baker (ibl.rs)<br/>Cached BRDF LUT 128x128 + Irradiance 32x32x6 + 5-mip Prefiltered Specular 128x128x6"]
     P1["Pass 1: 4-Cascade Stabilized Shadow Maps (shadow.rs, csm.wgsl)<br/>texture_depth_2d_array Depth32Float, up to 2048px, lambda=0.65, texel-snapped"]
-    P2A["Pass 2a: 1x Depth + Normal/Roughness G-Buffer Prepass (viewport.rs)<br/>depth_1x Depth32Float + normal_roughness_1x Rgba8Unorm when SSR active"]
+    P2A["Pass 2a: 1x Depth + Normal/Roughness + F0 G-Buffer Prepass (viewport.rs)<br/>depth_1x Depth32Float + normal_roughness_1x + f0_1x Rgba8Unorm when SSR active"]
     P2B["Pass 2b: Horizon-Based GTAO + Separable Bilateral Blur (gtao.rs)<br/>Half-res Rgba8Unorm ping-pong, radius=0.6, depth-threshold=0.025"]
     P3["Pass 3: Main MSAA HDR PBR Scene Pass (viewport.rs, viewport.wgsl, lights.wgsl, sky.wgsl, terrain.wgsl)<br/>Rgba16Float 4x MSAA -> picture.resolved<br/>Cook-Torrance GGX + Multi-Scatter IBL + Clearcoat + 32 Local Lights + 3D Paint + Terrain/Foliage + Skins + 8 ViewModes"]
-    P4A["Pass 4a: Screen-Space Reflections (ssr.rs)<br/>View-space depth raymarch, max_roughness=0.55, max_dist=28.0"]
+    P4A["Pass 4a: Screen-Space Reflections (ssr.rs)<br/>View-space depth raymarch with true Schlick F0 Fresnel, max_roughness=0.55"]
     P4B["Pass 4b: Height Fog & Volumetric Light Shafts (fog.rs)<br/>Rgba16Float: Exponential Height Fog + Henyey-Greenstein g=0.65 + CSM Raymarch + Bilateral Blur"]
-    P4C["Pass 4c: Cinematic PostFX (postfx.rs)<br/>Rgba16Float: Bokeh DoF + Camera Motion Blur + CA + Vignette + Film Grain + Lift/Gamma/Gain"]
-    P4D["Pass 4d: Karis-Averaged Bloom (bloom.rs)<br/>5-level Rgba16Float mip pyramid, threshold=1.1, Karis downsample + tent upsample"]
-    P5["Pass 5: Final Composite (viewport.wgsl::place_fs, tonemap.wgsl)<br/>SSR blend -> Fog transmittance -> +Bloom -> Exposure EV -> Troy Sobotka AgX -> IGN Dithering"]
+    P4C["Pass 4c-d: HDR Composite + 1x Clear/Sparks + Post Depth Supplement (viewport.rs)<br/>picture.composed: opaque + SSR + Fog -> clear/sparks with analytical height fog -> depth_1x supplement for DoF"]
+    P4E["Pass 4e: Cinematic PostFX (postfx.rs)<br/>Rgba16Float: Bokeh DoF + Camera Motion Blur + CA + Vignette + Film Grain + Lift/Gamma/Gain"]
+    P4F["Pass 4f: Karis-Averaged Bloom (bloom.rs)<br/>5-level Rgba16Float mip pyramid, threshold=1.1, Karis downsample + tent upsample"]
+    P5["Pass 5: Final Composite (viewport.wgsl::place_fs, tonemap.wgsl)<br/>+Bloom -> Exposure EV -> Troy Sobotka AgX -> IGN Dithering"]
 
     P0 --> P3
     P1 --> P3
@@ -57,14 +58,14 @@ flowchart TD
     P2B --> P3
     P2A --> P4A
     P2A --> P4B
-    P2A --> P4C
     P3 --> P4A
     P3 --> P4C
-    P4C --> P4D
-    P4A --> P5
-    P4B --> P5
-    P4C --> P5
-    P4D --> P5
+    P4A --> P4C
+    P4B --> P4C
+    P4C --> P4E
+    P4E --> P4F
+    P4E --> P5
+    P4F --> P5
 ```
 
 ### Pass-by-Pass Summary
@@ -73,10 +74,10 @@ flowchart TD
 | --- | --- | --- | --- |
 | **Pass 0** | `ibl.rs`, `ibl.wgsl` | `Rgba16Float` / fallback | One-shot `128×128` GGX split-sum BRDF LUT; sky-cached `32×32×6` diffuse irradiance and `128×128×6` 5-mip prefiltered specular cubemaps (`SPECULAR_MIPS = 5`). |
 | **Pass 1** | `shadow.rs`, `csm.wgsl` | `Depth32Float` `D2Array[4]` | 4 practical logarithmic/linear cascades (`CASCADE_LAMBDA = 0.65`, `CASCADE_OVERLAP = 0.1`), texel-snapped orthographic projections. Renders opaque & translucent (`thin_shadow`) shapes, `Shape::Made`, `Skin`, and `Terrain`. |
-| **Pass 2** | `viewport.rs`, `gtao.rs`, `gtao.wgsl` | `Depth32Float` + `Rgba8Unorm` | 1× depth prepass (+ `normal_roughness_1x` when `ssr_strength > 0.001`) feeds half-resolution horizon-based GTAO (`WORLD_RADIUS = 0.6`, `NORMAL_BIAS = 0.0015`) and H/V edge-preserving bilateral blur. |
+| **Pass 2** | `viewport.rs`, `gtao.rs`, `gtao.wgsl` | `Depth32Float` + `Rgba8Unorm` | 1× depth prepass (+ `normal_roughness_1x` and `f0_1x` when `ssr_strength > 0.001`) feeds half-resolution horizon-based GTAO (`WORLD_RADIUS = 0.6`, `NORMAL_BIAS = 0.0015`) and H/V edge-preserving bilateral blur. |
 | **Pass 3** | `viewport.rs`, `viewport.wgsl`, `lights.wgsl`, `sky.wgsl`, `terrain.wgsl`, `skin.rs` | `Rgba16Float` (`4×` MSAA) + `Depth32Float` | Cook-Torrance GGX direct + Fdez-Agüera multi-scattering IBL + optional clearcoat lobe + up to **32 local lights** (`Point`, `Spot`, rectangular `Area` via representative-point specular). Draws opaque shapes (`FaceCanvas` / 3D `PaintCanvas3d`), skinned glTF/FBX models with morph targets, heightfield `Terrain` + wind-animated instanced `Foliage` (up to 12,000 tufts), `Sky`/ground/`Floor::Grid`, depth-sorted translucent geometry, and billboard `Spark`s. Supports all 8 `ViewMode`s: `Lit`, `Unlit`, `Clay`, `Normals`, `Material`, `AmbientOcclusion`, `Cascades`, `Wireframe`. |
-| **Pass 4** | `ssr.rs`, `fog.rs`, `postfx.rs`, `bloom.rs` | `Rgba16Float` | **4a SSR:** view-space raymarch over `picture.resolved`, `depth_1x`, `normal_roughness_1x`. **4b Fog:** exponential height fog + Henyey-Greenstein sun forward in-scattering (`g = 0.65`) + CSM-sampled volumetric shafts (`.rgb` in-scatter, `.a` transmittance `T`). **4c PostFX:** Bokeh DoF, camera-velocity motion blur (via previous frame `view_proj`), chromatic aberration, vignette, film grain, Lift/Gamma/Gain + temperature/tint. **4d Bloom:** 5-level Karis-averaged downsample/upsample pyramid (`LEVELS = 5`, threshold `1.1`). |
-| **Pass 5** | `viewport.wgsl`, `tonemap.wgsl` | Window surface format | Blends SSR (`mix`), composites fog (`reflected * fog.a + fog.rgb * fog_alpha`), adds 4-tap bloom spill, applies photographic `Scene3d::exposure` (`exp2(ev)`), tone-maps HDR via Troy Sobotka **AgX** (`agx_tonemap_preserve_sdr` with row-normalized inset/outset matrices & 6th-order contrast polynomial), and applies **Interleaved Gradient Noise (IGN) dithering** (`ign_dither`) prior to sRGB output. |
+| **Pass 4** | `ssr.rs`, `fog.rs`, `postfx.rs`, `bloom.rs` | `Rgba16Float` | **4a SSR:** view-space raymarch over `picture.resolved`, `depth_1x`, `normal_roughness_1x`, `f0_1x`. **4b Fog:** exponential height fog + Henyey-Greenstein sun forward in-scattering (`g = 0.65`) + CSM-sampled volumetric shafts (`.rgb` premultiplied in-scatter, `.a` transmittance `T`). **4c–d Composite & Clear/Sparks:** composites opaque + SSR + fog into `picture.composed`, renders clear geometry & sparks with analytical height fog, and supplements `depth_1x` for DoF/motion blur. **4e PostFX:** alpha-aware Bokeh DoF, camera-velocity motion blur (reset on `Scene3d::camera_cut`), chromatic aberration, vignette, film grain, Lift/Gamma/Gain + temperature/tint. **4f Bloom:** 5-level Karis-averaged downsample/upsample pyramid (`LEVELS = 5`, threshold `1.1`). |
+| **Pass 5** | `viewport.wgsl`, `tonemap.wgsl` | Window surface format | Adds 4-tap bloom spill onto final HDR color, applies photographic `Scene3d::exposure` (`exp2(ev)`), tone-maps HDR via Troy Sobotka **AgX** (`agx_tonemap_preserve_sdr` with row-normalized inset/outset matrices & 6th-order contrast polynomial), and applies **Interleaved Gradient Noise (IGN) dithering** (`ign_dither`) prior to sRGB output. |
 
 ---
 
@@ -88,20 +89,19 @@ flowchart TD
 | **Wave 1** | `rndr_motion::{ibl, shadow, gtao, bloom, sky, skin, viewport}` | `viewport` | `Viewport`, `SharedScene` | Multi-pass HDR PBR viewport effect: Sky IBL baker, 4-cascade stabilized CSM, GTAO + bilateral blur, Cook-Torrance GGX + clearcoat, Karis bloom, AgX + IGN dithering, 8 `ViewMode`s. |
 | **Wave 1** | `rndr_motion::{design, print}` | `design`, `print` | `Design`, `Step`, `Bench`, `Built`, `EdgeLine`, `Problem`, `Touch`, `Workshop`, `Printout`, `Printer`, `Trouble`, `Fix` | Parametric CAD modeling step history (`design`) and 3D-printer boolean hole cutting, validation, and 3MF/STL export (`print`). |
 | **Wave 2** | `rndr_motion::{lights, ssr, fog}` | Data: *(always)*; GPU: `viewport` | `LocalLight`, `LocalLightKind`, `Fog` | Up to 32 dynamic Point/Spot/Area PBR lights, screen-space reflections (`Scene3d::ssr_strength`), and exponential height fog + CSM volumetric light shafts (`Scene3d::fog`). |
-| **Wave 2** | `rndr_motion::terrain` | Data/sculpt: *(always)*; GPU: `viewport` | `Terrain`, `Foliage` | Procedural and sculptable heightfield terrain (`sculpt_raise`, `sculpt_smooth`, `sculpt_flatten`) with grass/rock/snow splatting and wind-animated instanced foliage. |
-| **Wave 3** | `rndr_motion::material_graph` | *(always)* | `MaterialGraph`, `MatNode`, `MatNodeId`, `RampStop`, `BakedPbrMaps`, `MaterialGraphError` | Procedural DAG PBR material graph (Perlin fBm, Voronoi, Brick, Checker, WoodGrain, ColorRamp, math ops, plus `brick_wall`, `brushed_metal`, `cobblestone`, `wood_planks`, `rusted_iron` presets) baking albedo, metallic-roughness, height, and normal maps. |
-| **Wave 3** | `rndr_motion::paint3d` | CPU: *(always)*; GPU upload: `viewport` | `PaintCanvas3d`, `PaintBrush`, `PaintChannel`, `paint_pick_hit` | Multi-channel 3D PBR surface painting (albedo, metallic, roughness, height/normal) with 32-step undo/redo and UV seam wrapping, attached via `Cube::surface_paint`. |
-| **Wave 3** | `rndr_motion::sculpt` | *(always)* | `SculptMesh`, `SculptVertex`, `SculptBrush`, `SculptBrushKind`, `SculptHit` | Catmull-Clark subdivision surfaces, 8 sculpting brushes (`Draw`, `Clay`, `Inflate`, `Smooth`, `Pinch`, `Flatten`, `Grab`, `Crease`) with X-symmetry, vertex masks, ray picking, undo/redo, and binary `.glb` export. |
-| **Wave 3** | `rndr_motion::lod` | *(always)* | `Quadric`, `SimplifiedMesh`, `SimplifyOptions`, `simplify_mesh`, `LodChain`, `LodLevel`, `BoundingBox`, `BoundingSphere`, `Frustum` | Garland–Heckbert QEM mesh simplification, auto-LOD chain generation with hysteresis screen-size selection, `.glb` export, and 6-plane frustum culling (`Frustum::cull_scene_cubes`). |
-| **Wave 4** | `rndr_motion::postfx` | Data: *(always)*; GPU: `viewport` | `PostProcess` | Cinematic post-processing presets (`neutral`, `cinematic`, `portrait_dof`, `vintage`): Bokeh DoF, camera motion blur, chromatic aberration, vignette, film grain, and Lift/Gamma/Gain + temperature/tint grading. |
-| **Wave 4** | `rndr_motion::sequencer` | *(always)* | `Sequencer`, `CameraRail`, `CameraShot`, `CameraTarget`, `ScalarTrack`, `ScalarKey`, `SequenceEvent`, `SequenceSample`, `TRACK_EXPOSURE`, `TRACK_FOG_DENSITY`, `TRACK_SSR_STRENGTH`, `TRACK_DOF_APERTURE`, `TRACK_LIGHT_INTENSITY` | Arc-length parameterized centripetal Catmull-Rom camera rails (`alpha = 0.5`), multi-shot cuts with FoV/DoF focus, event cues, and scene-bound scalar automation tracks. |
-| **Wave 4** | `rndr_motion::particles` | *(always)* | `ParticleSystem`, `ParticleEmitter`, `Particle`, `EmitterShape`, `ColorGradient`, `ColorStop`, `SizeCurve`, `SizeStop`, `ParticleBurst` | Deterministic Niagara-style VFX emitters (`fire`, `smoke`, `sparks_shower`, `magic_vortex`, `snow`) with lifetime curves, bursts, and direct `Spark` emission. |
-| **Wave 4** | `rndr_motion::spring` | *(always)* | `AnimStateMachine`, `AnimState`, `AnimClipSource`, `BlendSpace1D`, `BlendSpace2D`, `BlendSample1D`, `BlendSample2D`, `BoneMask`, `BoneTransform`, `Pose`, `SpringChain`, `SpringConfig`, `SpringNode`, `SpringCollider` | Skeletal animation state machines, 1D/2D blend spaces, masked/additive pose blending, and Verlet secondary physics chains (`SpringConfig::hair`, `cape`, `tail`). |
-| **Wave 4** | `rndr_motion::physics` | *(always)* | `PhysicsWorld`, `RigidBody`, `BodyId`, `BodyKind`, `ColliderShape`, `PhysicsAabb`, `PhysicsBvh`, `RayHit` | Deterministic rigid-body dynamics, BVH broadphase, ray/sphere casts, AABB queries, and direct `PhysicsWorld::sync_to_scene`. |
-| **Wave 4** | `rndr_motion::nav` | *(always)* | `NavMesh`, `NavPoly`, `NavPortal`, `NavObstacle`, `NavAgent`, `CrowdSim` | Grid/terrain/polygon navmesh generation, A* + funnel string-pulling pathfinding, and RVO-style multi-agent crowd steering. |
-| **Wave 4** | `rndr_motion::spatial_audio` | *(always)* | `SpatialMixer`, `SpatialSource`, `SourceId`, `AudioListener`, `DistanceAttenuation`, `DistanceModel`, `SoundCone`, `ReverbConfig` | Real-time 3D stereo audio mixer with HRTF ITD/ILD panning, Doppler shift, directional cones, and room reverb presets (`small_room`, `cathedral`, `cave`). |
-| **Wave 5** | `rndr_motion_ui` | `editor` *(default)* / `--no-default-features` | `Editor`, `shell`, `install`, `VIEWPORT_EFFECT`, `Mode`, `Act`, `Start`, `Player`, `Stage`, `Piece`, `figure`, `Rehearsal`, `PadButton` | Full `rndr_kit` 3D Studio application (`editor`) and lightweight cross-platform/WASM embeddable game player (`--no-default-features`). |
-| **Wave 5** | `rndr_game` | *(always)* | `Level`, `Hand`, `Player`, `Stage`, `Piece`, `Rehearsal`, `prelude::*` | High-level ergonomic game builder over `rndr_motion` + `rndr_motion_ui`. |
+| **Wave 2** | `rndr_motion::terrain` | Data/sculpt: *(always)*; GPU: `viewport` | `Terrain`, `Foliage` | Procedural and sculptable heightfield terrain (`sculpt_raise`, `sculpt_smooth`, `sculpt_flatten`, `set_resolution`) with grass/rock/snow splatting and wind-animated instanced foliage. |
+| **Wave 3** | `rndr_motion::material_graph` | *(always)* | `MaterialGraph`, `MaterialPreset`, `MatNode`, `MatNodeId`, `RampStop`, `BakedPbrMaps`, `MaterialGraphError` | Procedural DAG PBR material graph (isotropic & anisotropic Perlin fBm, Voronoi, Brick, Checker, WoodGrain, ColorRamp, math ops, plus `brick_wall`, `brushed_metal`, `cobblestone`, `wood_planks`, `rusted_iron` presets) baking albedo, metallic-roughness, height, and normal maps. |
+| **Wave 3** | `rndr_motion::paint3d` | CPU: *(always)*; GPU upload: `viewport` | `PaintCanvas3d`, `PaintBrush`, `PaintChannel`, `paint_pick_hit` | Multi-channel 3D PBR surface painting (albedo, metallic, roughness, height/normal) with tile-diff undo/redo and UV seam wrapping, attached via `Cube::surface_paint`. |
+| **Wave 3** | `rndr_motion::sculpt` | *(always)* | `SculptMesh`, `SculptVertex`, `SculptBrush`, `SculptBrushKind`, `SculptHit` | Catmull-Clark subdivision surfaces, 8 sculpting brushes (`Draw`, `Clay`, `Inflate`, `Smooth`, `Pinch`, `Flatten`, `Grab`, `Crease`) with overlap-normalized X-symmetry, vertex masks, ray picking, undo/redo, and binary `.glb` export. |
+| **Wave 3** | `rndr_motion::lod` | *(always)* | `Quadric`, `SimplifiedMesh`, `SimplifyOptions`, `simplify_mesh`, `LodChain`, `LodLevel`, `BoundingBox`, `BoundingSphere`, `Frustum` | Seam-preserving Garland–Heckbert QEM mesh simplification, auto-LOD chain generation with relative hysteresis screen-size selection, `.glb` export, and 6-plane frustum culling (`Frustum::cull_scene_cubes`). |
+| **Wave 4** | `rndr_motion::postfx` | Data: *(always)*; GPU: `viewport` | `PostProcess` | Cinematic post-processing presets (`neutral`, `cinematic`, `portrait_dof`, `vintage`): alpha-aware Bokeh DoF, camera motion blur, chromatic aberration, vignette, film grain, and Lift/Gamma/Gain + temperature/tint grading. |
+| **Wave 4** | `rndr_motion::sequencer` | *(always)* | `Sequencer`, `CameraRail`, `CameraShot`, `CameraTarget`, `ScalarTrack`, `ScalarKey`, `SequenceEvent`, `SequenceSample`, `TRACK_EXPOSURE`, `TRACK_FOG_DENSITY`, `TRACK_SSR_STRENGTH`, `TRACK_DOF_APERTURE`, `TRACK_LIGHT_INTENSITY` | Arc-length parameterized centripetal Catmull-Rom camera rails (`alpha = 0.5`), multi-shot cuts with FoV/DoF focus and `camera_cut` detection, event cues, and scene-bound scalar automation tracks. |
+| **Wave 4** | `rndr_motion::particles` | *(always)* | `ParticleSystem`, `ParticleEmitter`, `Particle`, `EmitterShape`, `ColorGradient`, `ColorStop`, `SizeCurve`, `SizeStop`, `ParticleBurst` | Deterministic Niagara-style VFX emitters (`fire`, `smoke`, `sparks_shower`, `magic_vortex`, `snow`) with lifetime curves, per-emitter burst timing, and direct `Spark` emission. |
+| **Wave 4** | `rndr_motion::spring` | *(always)* | `AnimStateMachine`, `AnimState`, `AnimClipSource`, `BlendSpace1D`, `BlendSpace2D`, `BlendSample1D`, `BlendSample2D`, `BoneMask`, `BoneTransform`, `Pose`, `SpringChain`, `SpringConfig`, `SpringNode`, `SpringCollider` | Skeletal animation state machines, 1D/2D blend spaces, masked/additive pose blending, and time-scaled Verlet secondary physics chains (`SpringConfig::hair`, `cape`, `tail`). |
+| **Wave 4** | `rndr_motion::nav` | *(always)* | `NavMesh`, `NavPoly`, `NavPortal`, `NavObstacle`, `NavAgent`, `CrowdSim` | Grid/terrain/polygon navmesh generation with agent-height obstacle filtering and full-cell slope checks, A* + funnel string-pulling pathfinding, and RVO-style multi-agent crowd steering. |
+| **Wave 4** | `rndr_motion::spatial_audio` | *(always)* | `SpatialMixer`, `SpatialSource`, `SourceId`, `AudioListener`, `DistanceAttenuation`, `DistanceModel`, `SoundCone`, `ReverbConfig` | Real-time 3D stereo audio mixer with per-sample ramped HRTF ITD/ILD panning, tail draining, generational source removal, Doppler shift, directional cones, and room reverb presets (`small_room`, `cathedral`, `cave`). |
+| **Wave 5** | `rndr_motion_ui` | `editor` *(default)* / `--no-default-features` | `Editor`, `shell`, `install`, `VIEWPORT_EFFECT`, `Mode`, `Act`, `Start`, `Player`, `Stage`, `Piece`, `figure`, `Rehearsal`, `PadButton` | Full `rndr_kit` 3D Studio application (`editor`) with persisted SSR/Fog/Terrain/Grade/Material/Lighting edits and lightweight cross-platform/WASM embeddable game player (`--no-default-features`). |
+| **Wave 5** | `rndr_game` | *(always)* | `GameWorld`, `PhysicsEngine`, `BodyId`, `BodyKind`, `BodyDesc`, `BodyState`, `ColliderShape`, `RayHit`, `SpringAnchor`, `Level`, `Hand`, `Player`, `Stage`, `Piece`, `Rehearsal`, `prelude::*` | Unified game runtime backed by Rapier 3D physics (private internal solver with terrain heightfield collisions, fixed-timestep catch-up, ray/sphere casts, and despawnable links) plus ergonomic game authoring over `rndr_motion` + `rndr_motion_ui`. |
 
 ---
 
@@ -240,57 +240,54 @@ fn tick_cinematic_shot(dt: f32) -> (Scene3d, Vec<SequenceEvent>) {
 }
 ```
 
-### 4.4 `PhysicsWorld` + `NavMesh` / `CrowdSim` + `SpatialMixer`
+### 4.4 Unified `GameWorld` (Rapier Physics + `NavMesh` / `CrowdSim` + `SpatialMixer`)
 
 ```rust
-use rndr_motion::glam::Vec3;
-use rndr_motion::{
-    AudioListener, CrowdSim, Cube, NavAgent, NavMesh, NavObstacle, PhysicsWorld, ReverbConfig,
-    RigidBody, Scene3d, SpatialMixer, SpatialSource,
-};
+use rndr_game::prelude::*;
 
 fn step_world_sim(dt: f32) -> (Scene3d, Vec<f32>) {
     let mut scene = Scene3d::default();
-    scene.cubes.push(Cube::default());
+    let mut world = GameWorld::default();
 
-    // 1. Rigid-body physics synced directly into Scene3d::cubes[0].
-    let mut physics = PhysicsWorld::new();
-    physics.add_body(RigidBody::static_box(
-        Vec3::new(0.0, -0.5, 0.0),
-        Vec3::new(10.0, 0.5, 10.0),
-    ));
-    let crate_id = physics.add_body(RigidBody::dynamic_box(
-        Vec3::new(0.0, 3.0, 0.0),
-        Vec3::splat(0.5),
+    // 1. Dynamic rigid cube synced directly into Scene3d::cubes (backed by Rapier internally).
+    let _crate = world.spawn_rigid_cube(
+        &mut scene,
+        Cube {
+            position: Vec3::new(0.0, 3.0, 0.0),
+            ..Cube::default()
+        },
         2.0,
-    ));
-    physics.step(dt);
-    physics.sync_to_scene(&mut scene, &[(crate_id, 0)]);
+    );
 
     // 2. NavMesh pathfinding + RVO crowd steering.
     let obstacles = [NavObstacle::new(
         Vec3::new(-1.0, 0.0, -1.0),
         Vec3::new(1.0, 2.0, 1.0),
     )];
-    let nav = NavMesh::from_grid([-8.0, -8.0], [8.0, 8.0], 1.0, 0.0, &obstacles);
-    let mut agent = NavAgent::new(Vec3::new(-6.0, 0.0, -6.0), 3.5, 0.4);
-    agent.set_destination(&nav, Vec3::new(6.0, 0.0, 6.0));
-    let mut crowd = CrowdSim::new();
-    crowd.add_agent(agent);
-    crowd.step(&nav, dt);
+    world.set_nav_grid([-8.0, -8.0], [8.0, 8.0], 1.0, 0.0, &obstacles);
+    world.spawn_agent(
+        &mut scene,
+        Cube {
+            position: Vec3::new(-6.0, 0.5, -6.0),
+            ..Cube::default()
+        },
+        3.5,
+        0.4,
+        Some(Vec3::new(6.0, 0.0, 6.0)),
+    );
 
     // 3. 3D stereo spatial audio anchored to the scene camera.
-    let mut mixer = SpatialMixer::new(48_000);
-    mixer.set_reverb(ReverbConfig::small_room());
-    mixer.listener = AudioListener::from_camera(&scene.camera, Vec3::ZERO);
-    mixer.add_source(SpatialSource::sine_tone(
+    world.set_reverb(ReverbConfig::small_room());
+    world.add_sound(SpatialSource::sine_tone(
         440.0,
         1.0,
         48_000,
-        crowd.agents[0].position,
+        Vec3::new(2.0, 1.0, 0.0),
     ));
+
+    world.step(&mut scene, dt);
     let mut stereo_pcm = vec![0.0_f32; 512 * 2];
-    mixer.mix_frame(&mut stereo_pcm);
+    world.mix_audio(&mut stereo_pcm);
 
     (scene, stereo_pcm)
 }

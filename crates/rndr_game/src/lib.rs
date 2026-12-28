@@ -2,25 +2,27 @@
 #![deny(missing_docs)]
 
 mod level;
+mod physics;
 mod world_sim;
 
 pub use level::{Hand, Level};
+pub use physics::{BodyDesc, BodyId, BodyKind, BodyState, ColliderShape, PhysicsEngine, RayHit};
 pub use rndr_core::{Color, KeyCode};
-pub use rndr_motion::glam::{Vec2, Vec3};
+pub use rndr_motion::glam::{Quat, Vec2, Vec3};
 pub use rndr_motion::{
-    Attack, AudioListener, BodyId, CameraRail, CameraShot, CameraTarget, ColliderShape, Corner,
-    CrowdSim, Edit, Fog, Foliage, Form, Frustum, Happening, LocalLight, LocalLightKind, LodChain,
-    Look, Make, MaterialGraph, Moment, NavAgent, NavMesh, NavObstacle, Object, ObjectId,
-    PaintBrush, PaintCanvas3d, ParticleEmitter, ParticleSystem, Phase, PhysicsWorld, Play,
-    PlayEvent, PostProcess, Project, Question, RayHit, ReverbConfig, RigidBody, Role, Score,
-    SculptBrush, SculptBrushKind, SculptMesh, SequenceEvent, Sequencer, Shape, Sketch, SketchError,
-    SkyKind, SpatialMixer, SpatialSource, SpringChain, SpringCollider, SpringConfig, Strength,
+    Attack, AudioListener, CameraRail, CameraShot, CameraTarget, Corner, CrowdSim, Cube, Ease,
+    Edit, Fog, Foliage, Form, Frustum, Happening, LocalLight, LocalLightKind, LodChain, Look, Make,
+    MaterialGraph, Moment, NavAgent, NavMesh, NavObstacle, Object, ObjectId, OrbitCamera,
+    PaintBrush, PaintCanvas3d, ParticleEmitter, ParticleSystem, Phase, Play, PlayEvent,
+    PostProcess, Project, Question, ReverbConfig, Role, Scene3d, Score, SculptBrush,
+    SculptBrushKind, SculptMesh, SequenceEvent, Sequencer, Shape, Sketch, SketchError, SkyKind,
+    SourceId, SpatialMixer, SpatialSource, SpringChain, SpringCollider, SpringConfig, Strength,
     Terrain, Track, ViewMode,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use rndr_motion_ui::Rehearsal;
 pub use rndr_motion_ui::{PadButton, Piece, Player, Stage};
-pub use world_sim::GameWorld;
+pub use world_sim::{GameWorld, SpringAnchor};
 
 #[doc = include_str!("../GUIDE.md")]
 pub mod guide {}
@@ -28,10 +30,13 @@ pub mod guide {}
 /// All that most games need, for `use rndr_game::prelude::*`.
 pub mod prelude {
     pub use crate::{
-        Attack, Color, Fog, Foliage, GameWorld, Hand, Happening, KeyCode, Level, LocalLight, Look,
-        MaterialGraph, Moment, NavMesh, Object, ObjectId, PadButton, ParticleEmitter,
-        ParticleSystem, Phase, PhysicsWorld, Piece, Play, PlayEvent, Player, PostProcess, Question,
-        ReverbConfig, RigidBody, Role, Sequencer, Shape, SkyKind, SpatialMixer, SpatialSource,
-        Strength, Terrain, Track, Vec3,
+        Attack, BodyDesc, BodyId, BodyKind, BodyState, CameraRail, CameraShot, CameraTarget,
+        ColliderShape, Color, CrowdSim, Cube, Ease, Fog, Foliage, GameWorld, Hand, Happening,
+        KeyCode, Level, LocalLight, LocalLightKind, Look, MaterialGraph, Moment, NavAgent, NavMesh,
+        NavObstacle, Object, ObjectId, OrbitCamera, PadButton, ParticleEmitter, ParticleSystem,
+        Phase, PhysicsEngine, Piece, Play, PlayEvent, Player, PostProcess, Quat, Question, RayHit,
+        ReverbConfig, Role, Scene3d, SequenceEvent, Sequencer, Shape, SkyKind, SourceId,
+        SpatialMixer, SpatialSource, SpringAnchor, SpringChain, SpringCollider, SpringConfig,
+        Strength, Terrain, Track, Vec2, Vec3,
     };
 }

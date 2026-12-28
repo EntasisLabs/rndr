@@ -1,16 +1,9 @@
 //! Studio UI procedural PBR material presets and curated local lighting rigs.
 
-use std::collections::HashMap;
-use std::sync::Arc;
-
 use rndr_core::Color;
 use rndr_motion::glam::Vec3;
-#[cfg(test)]
-use rndr_motion::{Cube, Face};
-use rndr_motion::{LocalLight, MaterialGraph, PaintCanvas3d};
-
-/// Baked texture resolution for Studio UI procedural material presets.
-const BAKE_SIZE: u32 = 128;
+pub(crate) use rndr_motion::MaterialPreset;
+use rndr_motion::{LocalLight, LocalLightKind};
 
 // Studio lighting rig colours.
 const THREE_POINT_KEY: Color = Color::rgb(1.0, 0.92, 0.80); // design-lint: Studio lighting rig colour.
@@ -24,109 +17,6 @@ const NEON_OVERHEAD: Color = Color::rgb(0.82, 0.86, 1.0); // design-lint: Studio
 const TORCH_PRIMARY: Color = Color::rgb(1.0, 0.56, 0.18); // design-lint: Studio lighting rig colour.
 const TORCH_SECONDARY: Color = Color::rgb(1.0, 0.44, 0.12); // design-lint: Studio lighting rig colour.
 const TORCH_BOUNCE: Color = Color::rgb(0.96, 0.74, 0.54); // design-lint: Studio lighting rig colour.
-
-/// Procedural PBR material presets selectable in the Studio UI.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub(crate) enum MaterialPreset {
-    /// No procedural material overlay; keeps the bare surface colour.
-    #[default]
-    None,
-    /// Terracotta brick wall with recessed grey mortar.
-    BrickWall,
-    /// Anisotropic brushed metal with fine specular streaks.
-    BrushedMetal,
-    /// Cobblestone pavement with Voronoi mortar relief.
-    Cobblestone,
-    /// Warm timber planks with turbulent wood grain.
-    WoodPlanks,
-    /// Weathered iron blending bare metal with matte oxide rust.
-    RustedIron,
-}
-
-impl MaterialPreset {
-    /// All selectable material presets in cycling order.
-    pub(crate) const ALL: [Self; 6] = [
-        Self::None,
-        Self::BrickWall,
-        Self::BrushedMetal,
-        Self::Cobblestone,
-        Self::WoodPlanks,
-        Self::RustedIron,
-    ];
-
-    /// Short display label for Studio UI buttons.
-    pub(crate) fn name(self) -> &'static str {
-        match self {
-            Self::None => "Bare",
-            Self::BrickWall => "Brick",
-            Self::BrushedMetal => "Metal",
-            Self::Cobblestone => "Stone",
-            Self::WoodPlanks => "Wood",
-            Self::RustedIron => "Rust",
-        }
-    }
-
-    /// Cycles to the next preset in [`Self::ALL`], wrapping back to [`Self::None`].
-    pub(crate) fn next(self) -> Self {
-        let index = Self::ALL
-            .iter()
-            .position(|&preset| preset == self)
-            .unwrap_or(0);
-        Self::ALL[(index + 1) % Self::ALL.len()]
-    }
-
-    /// Returns the procedural [`MaterialGraph`] for this preset, or `None` for [`Self::None`].
-    pub(crate) fn graph(self) -> Option<MaterialGraph> {
-        match self {
-            Self::None => None,
-            Self::BrickWall => Some(MaterialGraph::brick_wall()),
-            Self::BrushedMetal => Some(MaterialGraph::brushed_metal()),
-            Self::Cobblestone => Some(MaterialGraph::cobblestone()),
-            Self::WoodPlanks => Some(MaterialGraph::wood_planks()),
-            Self::RustedIron => Some(MaterialGraph::rusted_iron()),
-        }
-    }
-}
-
-/// Lazily bakes and caches procedural PBR [`PaintCanvas3d`] surfaces per [`MaterialPreset`].
-#[derive(Clone, Debug, Default)]
-pub(crate) struct MaterialCache {
-    surfaces: HashMap<MaterialPreset, Arc<PaintCanvas3d>>,
-}
-
-impl MaterialCache {
-    /// Creates an empty procedural material cache.
-    pub(crate) fn new() -> Self {
-        Self::default()
-    }
-
-    /// Returns the cached 128×128 [`PaintCanvas3d`] for `preset`, baking it on first use.
-    ///
-    /// Returns `None` for [`MaterialPreset::None`].
-    pub(crate) fn surface(&mut self, preset: MaterialPreset) -> Option<Arc<PaintCanvas3d>> {
-        if preset == MaterialPreset::None {
-            return None;
-        }
-        if let Some(cached) = self.surfaces.get(&preset) {
-            return Some(Arc::clone(cached));
-        }
-        let baked = preset.graph()?.bake(BAKE_SIZE, BAKE_SIZE).ok()?;
-        let surface = Arc::new(PaintCanvas3d::from_baked(&baked));
-        self.surfaces.insert(preset, Arc::clone(&surface));
-        Some(surface)
-    }
-
-    /// Applies `preset` to all six faces of `cube.surface_paint` when `preset != MaterialPreset::None`,
-    /// preserving any 2D [`Cube::canvases`].
-    #[cfg(test)]
-    pub(crate) fn apply_to_cube(&mut self, preset: MaterialPreset, cube: &mut Cube) {
-        if let Some(surface) = self.surface(preset) {
-            for face in Face::ALL {
-                cube.surface_paint.insert(face, Arc::clone(&surface));
-            }
-        }
-    }
-}
 
 /// Curated multi-light studio rigs positioned around the active scene target.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -165,6 +55,27 @@ impl LightingRig {
     pub(crate) fn next(self) -> Self {
         let index = Self::ALL.iter().position(|&rig| rig == self).unwrap_or(0);
         Self::ALL[(index + 1) % Self::ALL.len()]
+    }
+
+    /// Identifies the matching studio lighting rig for `lights`, if any.
+    pub(crate) fn match_lights(lights: &[LocalLight]) -> Option<Self> {
+        if lights.is_empty() {
+            return Some(Self::SunOnly);
+        }
+        let (mut points, mut spots, mut areas) = (0usize, 0usize, 0usize);
+        for light in lights {
+            match light.kind {
+                LocalLightKind::Point => points += 1,
+                LocalLightKind::Spot { .. } => spots += 1,
+                LocalLightKind::Area { .. } => areas += 1,
+            }
+        }
+        match (points, spots, areas) {
+            (0, 1, 2) => Some(Self::ThreePoint),
+            (0, 2, 1) => Some(Self::NeonRim),
+            (2, 0, 1) => Some(Self::WarmTorch),
+            _ => None,
+        }
     }
 
     /// Emits the rig's [`LocalLight`] list arranged around `target`.
@@ -310,7 +221,9 @@ fn aimed_spot(
 
 #[cfg(test)]
 mod tests {
-    use rndr_motion::{FaceCanvas, LocalLightKind};
+    use std::sync::Arc;
+
+    use rndr_motion::{Cube, Face, FaceCanvas};
     use rndr_paint::Scene;
 
     use super::*;
@@ -323,6 +236,7 @@ mod tests {
         let expected_names = ["Bare", "Brick", "Metal", "Stone", "Wood", "Rust"];
         for (&expected, &expected_name) in MaterialPreset::ALL.iter().zip(expected_names.iter()) {
             assert_eq!(preset, expected);
+            assert_eq!(preset.is_none(), preset == MaterialPreset::None);
             assert_eq!(preset.name(), expected_name);
             assert_eq!(preset.graph().is_some(), preset != MaterialPreset::None);
             preset = preset.next();
@@ -331,20 +245,17 @@ mod tests {
     }
 
     #[test]
-    fn material_cache_bakes_caches_and_applies_to_all_six_cube_faces() {
-        let mut cache = MaterialCache::new();
-        assert!(cache.surface(MaterialPreset::None).is_none());
+    fn material_preset_surface_bakes_caches_and_preserves_cube_canvases() {
+        assert!(MaterialPreset::None.surface().is_none());
 
         let mut baked_surfaces = Vec::new();
         for &preset in &MaterialPreset::ALL[1..] {
-            let first = cache
-                .surface(preset)
-                .expect("procedural preset should bake");
-            let second = cache
-                .surface(preset)
+            let first = preset.surface().expect("procedural preset should bake");
+            let second = preset
+                .surface()
                 .expect("cached procedural preset should be returned");
-            assert_eq!(first.width(), BAKE_SIZE);
-            assert_eq!(first.height(), BAKE_SIZE);
+            assert_eq!(first.width(), 128);
+            assert_eq!(first.height(), 128);
             assert!(
                 Arc::ptr_eq(&first, &second),
                 "preset {preset:?} should return identical cached Arc"
@@ -363,15 +274,10 @@ mod tests {
         let original_scene = Arc::clone(&canvas.scene);
         cube.canvases.insert(Face::Front, canvas);
 
-        // Applying `None` leaves `surface_paint` empty and preserves 2D canvases.
-        cache.apply_to_cube(MaterialPreset::None, &mut cube);
-        assert!(cube.surface_paint.is_empty());
-        assert_eq!(cube.canvases.len(), 1);
-
-        // Applying a procedural preset covers all 6 faces with the cached surface
-        // without disturbing existing 2D canvases.
-        let expected = cache.surface(MaterialPreset::WoodPlanks).unwrap();
-        cache.apply_to_cube(MaterialPreset::WoodPlanks, &mut cube);
+        let expected = MaterialPreset::WoodPlanks.surface().unwrap();
+        for face in Face::ALL {
+            cube.surface_paint.insert(face, Arc::clone(&expected));
+        }
         assert_eq!(cube.surface_paint.len(), Face::ALL.len());
         for face in Face::ALL {
             let painted = cube
@@ -402,6 +308,12 @@ mod tests {
 
         let target = Vec3::new(10.0, -2.5, 6.25);
         assert!(LightingRig::SunOnly.lights(target).is_empty());
+        assert_eq!(
+            LightingRig::match_lights(&LightingRig::SunOnly.lights(target)),
+            Some(LightingRig::SunOnly)
+        );
+        let custom = [LocalLight::point(Vec3::Y, Color::WHITE, 5.0, 10.0)];
+        assert_eq!(LightingRig::match_lights(&custom), None);
 
         for &active_rig in &[
             LightingRig::ThreePoint,
@@ -412,6 +324,7 @@ mod tests {
             let at_target = active_rig.lights(target);
             assert!(!at_target.is_empty(), "{active_rig:?} should emit lights");
             assert_eq!(at_origin.len(), at_target.len());
+            assert_eq!(LightingRig::match_lights(&at_target), Some(active_rig));
 
             let mut points = 0;
             let mut spots = 0;

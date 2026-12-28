@@ -4515,6 +4515,7 @@ dependencies = [
 name = "rndr_game"
 version = "0.9.1"
 dependencies = [
+ "rapier3d",
  "rndr_core",
  "rndr_motion",
  "rndr_motion_ui",

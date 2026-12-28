@@ -136,7 +136,7 @@ pub use lod::{
     SimplifiedMesh, SimplifyOptions,
 };
 pub use material_graph::{
-    BakedPbrMaps, MatNode, MatNodeId, MaterialGraph, MaterialGraphError, RampStop,
+    BakedPbrMaps, MatNode, MatNodeId, MaterialGraph, MaterialGraphError, MaterialPreset, RampStop,
 };
 pub use model::Model;
 pub use nav::{CrowdSim, NavAgent, NavMesh, NavObstacle, NavPoly, NavPortal};

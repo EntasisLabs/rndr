@@ -4,7 +4,8 @@ use rndr_core::{send, take_file_dialog, Color, FileChosen, FileDialogKind, Rect}
 use rndr_kit::Harness;
 use rndr_motion::glam::{self, Vec3};
 use rndr_motion::{
-    CameraPart, Ease, Face, Gizmo, Object, Placed, Property, Shape, Sky, SkyKind, Tool, View,
+    CameraPart, Ease, Face, Gizmo, MaterialPreset, Object, Placed, Property, Shape, Sky, SkyKind,
+    Tool, View,
 };
 use rndr_motion_ui::Editor;
 
@@ -1255,4 +1256,65 @@ fn an_object_gets_a_look_and_loses_it_again() {
             .len(),
         6
     );
+}
+
+#[test]
+fn material_and_lights_toolbar_persist_undo_expand_figures_and_disable_on_models() {
+    let mut ui = editor();
+
+    // Lighting rig button persists in Document, updates label, and undoes cleanly.
+    assert!(ui.screen().document().lights().is_empty());
+    ui.press("middle/center/tools/rest/lights").unwrap();
+    ui.run("expect middle/center/tools/rest/lights 3-Point")
+        .unwrap();
+    assert_eq!(ui.screen().document().lights().len(), 3);
+    ui.key("mod+z").unwrap();
+    ui.run("expect middle/center/tools/rest/lights Sun")
+        .unwrap();
+    assert!(ui.screen().document().lights().is_empty());
+
+    // Material button persists in Document and undoes cleanly.
+    ui.press("middle/center/tools/rest/material").unwrap();
+    ui.run("expect middle/center/tools/rest/material Brick")
+        .unwrap();
+    assert_eq!(object(&mut ui, 0).material, MaterialPreset::BrickWall);
+    ui.key("mod+z").unwrap();
+    ui.run("expect middle/center/tools/rest/material Bare")
+        .unwrap();
+    assert_eq!(object(&mut ui, 0).material, MaterialPreset::None);
+
+    // Folded multi-part figure applies material to every part and undoes in one step.
+    add(&mut ui, "Figure");
+    assert_eq!(ui.screen().document().objects().len(), 16);
+    ui.press("middle/center/tools/rest/material").unwrap();
+    for index in 1..16 {
+        assert_eq!(
+            object(&mut ui, index).material,
+            MaterialPreset::BrickWall,
+            "every part of folded figure should receive material"
+        );
+    }
+    ui.key("mod+z").unwrap();
+    for index in 1..16 {
+        assert_eq!(object(&mut ui, index).material, MaterialPreset::None);
+    }
+
+    // Skinned character (all bones) disables the Material button; selecting Cube re-enables it.
+    let folder = std::env::temp_dir().join(format!("rndr-motion-mat-model-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("Ann.glb");
+    std::fs::write(&path, person::glb()).unwrap();
+    let mut editor = Editor::default();
+    editor.import(&path);
+    std::fs::remove_dir_all(&folder).unwrap();
+
+    let mut ui = open(editor);
+    ui.run("expect middle/inspector/object/name Ann").unwrap();
+    ui.run("expect middle/center/tools/rest/material disabled")
+        .unwrap();
+    assert!(ui.press("middle/center/tools/rest/material").is_err());
+
+    ui.press("middle/scene/objects/list/1/name").unwrap();
+    ui.press("middle/center/tools/rest/material").unwrap();
+    assert_eq!(object(&mut ui, 0).material, MaterialPreset::BrickWall);
 }

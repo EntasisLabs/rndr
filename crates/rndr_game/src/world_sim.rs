@@ -1,29 +1,100 @@
-//! High-level unified game world runtime combining physics, navmesh crowd AI,
-//! particles, secondary spring motion, level sequencer, and 3D spatial audio.
+//! High-level unified game world runtime combining Rapier rigid-body physics,
+//! navmesh crowd AI, particles, secondary spring motion, level sequencer, and
+//! 3D spatial audio.
 
 use rndr_motion::glam::{Quat, Vec3};
 use rndr_motion::{
-    AudioListener, BodyId, CrowdSim, Cube, Frustum, LocalLight, NavAgent, NavMesh, NavObstacle,
-    ParticleEmitter, ParticleSystem, PhysicsWorld, RayHit, ReverbConfig, RigidBody, Scene3d,
-    SequenceEvent, Sequencer, Shape, SourceId, SpatialMixer, SpatialSource, SpringChain, Terrain,
+    AudioListener, CrowdSim, Cube, Frustum, LocalLight, NavAgent, NavMesh, NavObstacle,
+    ParticleEmitter, ParticleSystem, ReverbConfig, Scene3d, SequenceEvent, Sequencer, Shape,
+    SourceId, SpatialMixer, SpatialSource, SpringChain, SpringCollider, Terrain,
 };
+
+use crate::physics::{BodyDesc, BodyId, PhysicsEngine, RayHit};
 
 /// Default audio output sample rate in Hz used by [`GameWorld::default`].
 const DEFAULT_AUDIO_SAMPLE_RATE: u32 = 48_000;
 
+/// Fixed timestep in seconds used by [`GameWorld::step`] to advance [`GameWorld::physics`].
+const FIXED_PHYSICS_DT: f32 = 1.0 / 60.0;
+
+/// Maximum per-frame time contribution (seconds) fed into the physics accumulator during frame hitches.
+const MAX_PHYSICS_CATCHUP: f32 = 0.1;
+
+/// Safety cap on fixed physics substeps per [`GameWorld::step`] invocation.
+const MAX_PHYSICS_SUBSTEPS: usize = 8;
+
+/// Maximum terrain mesh resolution per side used when building the static physics collider.
+const MAX_TERRAIN_COLLIDER_RES: u32 = 128;
+
 /// Minimum squared horizontal speed required before updating an agent cube's facing yaw.
 const AGENT_YAW_SPEED_SQ_EPS: f32 = 1e-4;
 
-/// Unified simulation runtime that coordinates rigid-body physics, navigation-mesh
+/// Maximum camera speed (units/s) treated as continuous motion for spatial audio Doppler tracking.
+const MAX_CONTINUOUS_LISTENER_SPEED: f32 = 100.0;
+
+/// Attachment anchor for a registered [`SpringChain`] updated during [`GameWorld::step`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SpringAnchor {
+    /// Fixed world-space root position and orientation.
+    World {
+        /// World-space anchor position for the chain root.
+        position: Vec3,
+        /// World-space orientation quaternion for the chain root.
+        rotation: Quat,
+    },
+    /// Dynamically follows a [`Cube`] in [`Scene3d::cubes`] at `cube_index` with a local `offset`.
+    Cube {
+        /// Index of the parent cube in [`Scene3d::cubes`].
+        cube_index: usize,
+        /// Local-space offset from the cube's center, rotated by the cube's orientation.
+        offset: Vec3,
+    },
+}
+
+#[derive(Clone, Debug)]
+struct SpringBinding {
+    anchor: SpringAnchor,
+    colliders: Vec<SpringCollider>,
+}
+
+/// Unified simulation runtime that coordinates Rapier rigid-body physics, navigation-mesh
 /// crowd AI, GPU-free particle emitters, 3D spatial audio, cinematic sequencing,
 /// and secondary spring chains against a [`Scene3d`].
 ///
 /// Each subsystem remains publicly accessible for direct tuning while [`GameWorld`]
 /// maintains object bindings and drives synchronized frame updates in [`Self::step`].
-#[derive(Clone, Debug)]
+///
+/// # Example
+///
+/// ```
+/// use rndr_game::prelude::*;
+///
+/// let mut world = GameWorld::default();
+/// let mut scene = Scene3d::default();
+///
+/// let (body_id, cube_idx) = world.spawn_rigid_cube(
+///     &mut scene,
+///     Cube {
+///         position: Vec3::new(0.0, 2.0, 0.0),
+///         ..Cube::default()
+///     },
+///     1.0,
+/// );
+///
+/// for _ in 0..60 {
+///     world.step(&mut scene, 1.0 / 60.0);
+/// }
+///
+/// let hit = world
+///     .raycast(Vec3::new(0.0, 5.0, 0.0), Vec3::NEG_Y, 10.0)
+///     .expect("downward ray should hit the settled box");
+/// assert_eq!(hit.body, Some(body_id));
+/// assert!((scene.cubes[cube_idx].position.y - 0.5).abs() < 0.05);
+/// ```
+#[derive(Debug)]
 pub struct GameWorld {
-    /// Rigid-body dynamics, contact solver, and spatial ray/sweep query world.
-    pub physics: PhysicsWorld,
+    /// Rigid-body dynamics, contact solver, and spatial ray/sweep query engine.
+    pub physics: PhysicsEngine,
     /// Optional walkable navigation mesh built from a flat grid or [`Terrain`].
     pub nav: Option<NavMesh>,
     /// Multi-agent crowd simulator steering agents across [`Self::nav`].
@@ -39,6 +110,10 @@ pub struct GameWorld {
 
     body_links: Vec<(BodyId, usize)>,
     agent_links: Vec<(usize, usize)>,
+    agent_goals: Vec<Option<Vec3>>,
+    agent_active: Vec<bool>,
+    spring_bindings: Vec<SpringBinding>,
+    physics_accumulator: f32,
     last_camera_pos: Option<Vec3>,
     time: f32,
 }
@@ -53,7 +128,7 @@ impl GameWorld {
     /// Creates an empty [`GameWorld`] whose [`SpatialMixer`] runs at `audio_sample_rate` Hz.
     pub fn new(audio_sample_rate: u32) -> Self {
         Self {
-            physics: PhysicsWorld::new(),
+            physics: PhysicsEngine::new(),
             nav: None,
             crowd: CrowdSim::new(),
             particles: ParticleSystem::new(),
@@ -62,16 +137,22 @@ impl GameWorld {
             springs: Vec::new(),
             body_links: Vec::new(),
             agent_links: Vec::new(),
+            agent_goals: Vec::new(),
+            agent_active: Vec::new(),
+            spring_bindings: Vec::new(),
+            physics_accumulator: 0.0,
             last_camera_pos: None,
             time: 0.0,
         }
     }
 
-    /// Attaches `terrain` to `scene.terrain` and builds a slope-filtered [`NavMesh`]
-    /// over it using `nav_cell_size`, `max_slope`, and static `obstacles`.
+    /// Attaches `terrain` to `scene.terrain`, builds a slope-filtered [`NavMesh`] over it,
+    /// installs a matching static triangle-mesh collider into [`Self::physics`], disables the
+    /// default flat `y = 0` floor (`self.physics.set_floor_y(None)`) so valleys below `y = 0`
+    /// work naturally, and replans any active walking crowd agents onto the new navmesh.
     ///
-    /// [`Self::physics`]'s [`PhysicsWorld::floor_y`] is left untouched so callers can
-    /// keep or disable the infinite flat floor plane as needed.
+    /// Callers who still want a safety floor plane beneath the terrain can re-enable one
+    /// afterward via [`PhysicsEngine::set_floor_y`].
     pub fn set_terrain(
         &mut self,
         scene: &mut Scene3d,
@@ -81,12 +162,17 @@ impl GameWorld {
         obstacles: &[NavObstacle],
     ) {
         let nav = NavMesh::from_terrain(&terrain, nav_cell_size, max_slope, obstacles);
+        let (vertices, indices) = build_terrain_collider_mesh(&terrain);
+        self.physics.set_terrain_trimesh(vertices, indices);
+        self.physics.set_floor_y(None);
         scene.terrain = Some(terrain);
         self.nav = Some(nav);
+        self.replan_active_agents();
     }
 
     /// Builds a uniform flat grid [`NavMesh`] on plane `y` spanning `min_xz..=max_xz`,
-    /// carving out cells that overlap any entry in `obstacles`.
+    /// carving out cells that overlap any entry in `obstacles`, and replans any active
+    /// walking crowd agents onto the updated navigation mesh.
     pub fn set_nav_grid(
         &mut self,
         min_xz: [f32; 2],
@@ -96,9 +182,27 @@ impl GameWorld {
         obstacles: &[NavObstacle],
     ) {
         self.nav = Some(NavMesh::from_grid(min_xz, max_xz, cell_size, y, obstacles));
+        self.replan_active_agents();
     }
 
-    /// Spawns a visual [`Cube`] in `scene.cubes` paired with a matching box [`RigidBody`]
+    /// Spawns a visual [`Cube`] in `scene.cubes` paired with a rigid body described by `desc`
+    /// in [`Self::physics`], returning `(body_id, cube_index)`.
+    pub fn spawn_body(
+        &mut self,
+        scene: &mut Scene3d,
+        mut cube: Cube,
+        desc: BodyDesc,
+    ) -> (BodyId, usize) {
+        cube.position = desc.position;
+        cube.rotation = desc.rotation;
+        let cube_idx = scene.cubes.len();
+        scene.cubes.push(cube);
+        let body_id = self.physics.add_body(desc);
+        self.body_links.push((body_id, cube_idx));
+        (body_id, cube_idx)
+    }
+
+    /// Spawns a visual [`Cube`] in `scene.cubes` paired with a matching box body
     /// in [`Self::physics`], returning `(body_id, cube_index)`.
     ///
     /// When `mass` is finite and strictly positive, a dynamic box collider is created;
@@ -110,24 +214,24 @@ impl GameWorld {
         mass: f32,
     ) -> (BodyId, usize) {
         let half_extents = cube.scale.abs() * 0.5;
-        let mut body = if mass.is_finite() && mass > 0.0 {
-            RigidBody::dynamic_box(cube.position, half_extents, mass)
+        let mut desc = if mass.is_finite() && mass > 0.0 {
+            BodyDesc::dynamic_box(cube.position, half_extents, mass)
         } else {
-            RigidBody::static_box(cube.position, half_extents)
+            BodyDesc::static_box(cube.position, half_extents)
         };
-        body.rotation = cube.rotation;
+        desc.rotation = cube.rotation;
 
         let cube_idx = scene.cubes.len();
         scene.cubes.push(cube);
-        let body_id = self.physics.add_body(body);
+        let body_id = self.physics.add_body(desc);
         self.body_links.push((body_id, cube_idx));
         (body_id, cube_idx)
     }
 
     /// Spawns a visual sphere ([`Shape::Sphere`]) in `scene.cubes` paired with a matching
-    /// spherical [`RigidBody`] in [`Self::physics`], returning `(body_id, cube_index)`.
+    /// spherical body in [`Self::physics`], returning `(body_id, cube_index)`.
     ///
-    /// The sphere collider uses half-width `cube.scale.abs().max_element() * 0.5`.
+    /// The sphere collider uses radius `cube.scale.abs().max_element() * 0.5`.
     /// When `mass` is finite and strictly positive, a dynamic sphere is created;
     /// otherwise a static sphere is created.
     pub fn spawn_rigid_sphere(
@@ -137,19 +241,40 @@ impl GameWorld {
         mass: f32,
     ) -> (BodyId, usize) {
         cube.shape = Shape::Sphere;
-        let extent = cube.scale.abs().max_element() * 0.5;
-        let mut body = if mass.is_finite() && mass > 0.0 {
-            RigidBody::dynamic_sphere(cube.position, extent, mass)
+        let radius = cube.scale.abs().max_element() * 0.5;
+        let mut desc = if mass.is_finite() && mass > 0.0 {
+            BodyDesc::dynamic_sphere(cube.position, radius, mass)
         } else {
-            RigidBody::static_sphere(cube.position, extent)
+            BodyDesc::static_sphere(cube.position, radius)
         };
-        body.rotation = cube.rotation;
+        desc.rotation = cube.rotation;
 
         let cube_idx = scene.cubes.len();
         scene.cubes.push(cube);
-        let body_id = self.physics.add_body(body);
+        let body_id = self.physics.add_body(desc);
         self.body_links.push((body_id, cube_idx));
         (body_id, cube_idx)
+    }
+
+    /// Removes `body_id` from [`Self::physics`], removes its linked visual [`Cube`] from
+    /// `scene.cubes` (if linked), and repairs all remaining cube indices across body links,
+    /// agent links, and cube-attached spring chains.
+    ///
+    /// Returns `true` if a live body or link was removed, or `false` if `body_id` was unknown
+    /// or already despawned.
+    pub fn despawn_body(&mut self, scene: &mut Scene3d, body_id: BodyId) -> bool {
+        let removed_physics = self.physics.remove_body(body_id);
+        let removed_cube_idx = self
+            .body_links
+            .iter()
+            .position(|&(id, _)| id == body_id)
+            .map(|pos| self.body_links.remove(pos).1);
+
+        if let Some(cube_idx) = removed_cube_idx {
+            self.remove_scene_cube(scene, cube_idx);
+        }
+
+        removed_physics || removed_cube_idx.is_some()
     }
 
     /// Spawns a visual [`Cube`] linked to a new [`NavAgent`] in [`Self::crowd`],
@@ -184,8 +309,68 @@ impl GameWorld {
             agent.set_destination(nav, target);
         }
         let agent_idx = self.crowd.add_agent(agent);
+        self.ensure_agent_metadata_len(agent_idx + 1);
+        self.agent_goals[agent_idx] = goal.filter(|g| g.is_finite());
+        self.agent_active[agent_idx] = true;
         self.agent_links.push((agent_idx, cube_idx));
         (agent_idx, cube_idx)
+    }
+
+    /// Assigns a new destination `goal` to the agent at `agent_idx` and remembers it for
+    /// automatic replanning whenever [`Self::set_nav_grid`] or [`Self::set_terrain`] is called.
+    ///
+    /// Returns `true` if `agent_idx` is active and a walkable path was immediately planned on
+    /// [`Self::nav`].
+    pub fn set_agent_destination(&mut self, agent_idx: usize, goal: Vec3) -> bool {
+        if agent_idx >= self.crowd.agents.len() || !goal.is_finite() {
+            return false;
+        }
+        self.ensure_agent_metadata_len(self.crowd.agents.len());
+        if !self.agent_active[agent_idx] {
+            return false;
+        }
+        self.agent_goals[agent_idx] = Some(goal);
+        if let Some(nav) = &self.nav {
+            self.crowd.agents[agent_idx].set_destination(nav, goal)
+        } else {
+            false
+        }
+    }
+
+    /// Deactivates the crowd agent at `agent_idx`, removes its linked visual [`Cube`] from
+    /// `scene.cubes`, and repairs all remaining cube indices across body links, agent links,
+    /// and cube-attached spring chains.
+    ///
+    /// Existing indices in [`CrowdSim::agents`] remain stable so other `agent_idx` handles
+    /// are never invalidated. Returns `true` if an active agent was despawned.
+    pub fn despawn_agent(&mut self, scene: &mut Scene3d, agent_idx: usize) -> bool {
+        if agent_idx >= self.crowd.agents.len() {
+            return false;
+        }
+        self.ensure_agent_metadata_len(self.crowd.agents.len());
+        let was_active = self.agent_active[agent_idx];
+        let removed_cube_idx = self
+            .agent_links
+            .iter()
+            .position(|&(idx, _)| idx == agent_idx)
+            .map(|pos| self.agent_links.remove(pos).1);
+
+        if !was_active && removed_cube_idx.is_none() {
+            return false;
+        }
+
+        self.agent_active[agent_idx] = false;
+        self.agent_goals[agent_idx] = None;
+        let agent = &mut self.crowd.agents[agent_idx];
+        agent.path.clear();
+        agent.waypoint = 0;
+        agent.velocity = Vec3::ZERO;
+        agent.max_speed = 0.0;
+
+        if let Some(cube_idx) = removed_cube_idx {
+            self.remove_scene_cube(scene, cube_idx);
+        }
+        true
     }
 
     /// Registers a [`ParticleEmitter`] in [`Self::particles`] and returns its emitter index.
@@ -208,11 +393,54 @@ impl GameWorld {
         self.sequencer = Some(sequencer);
     }
 
-    /// Appends a secondary-motion [`SpringChain`] to [`Self::springs`] and returns its index.
+    /// Appends a secondary-motion [`SpringChain`] to [`Self::springs`] anchored at its
+    /// initial rest root position (or [`Vec3::ZERO`] if empty) with identity orientation,
+    /// returning its spring index.
     pub fn add_spring(&mut self, chain: SpringChain) -> usize {
+        let root_pos = chain
+            .nodes()
+            .first()
+            .map_or(Vec3::ZERO, |first| first.position - first.rest_local);
+        let anchor = SpringAnchor::World {
+            position: if root_pos.is_finite() {
+                root_pos
+            } else {
+                Vec3::ZERO
+            },
+            rotation: Quat::IDENTITY,
+        };
+        self.add_spring_attached(chain, anchor, Vec::new())
+    }
+
+    /// Appends a secondary-motion [`SpringChain`] bound to `anchor` and `colliders`,
+    /// stepped automatically during [`Self::step`], returning its spring index.
+    pub fn add_spring_attached(
+        &mut self,
+        chain: SpringChain,
+        anchor: SpringAnchor,
+        colliders: Vec<SpringCollider>,
+    ) -> usize {
+        self.sync_spring_bindings_len();
         let idx = self.springs.len();
         self.springs.push(chain);
+        self.spring_bindings
+            .push(SpringBinding { anchor, colliders });
         idx
+    }
+
+    /// Replaces the spherical obstacle `colliders` used when stepping the spring chain
+    /// at `spring_idx`. Returns `false` if `spring_idx` is out of bounds.
+    pub fn set_spring_colliders(
+        &mut self,
+        spring_idx: usize,
+        colliders: Vec<SpringCollider>,
+    ) -> bool {
+        if spring_idx >= self.springs.len() {
+            return false;
+        }
+        self.sync_spring_bindings_len();
+        self.spring_bindings[spring_idx].colliders = colliders;
+        true
     }
 
     /// Appends a dynamic [`LocalLight`] to `scene.lights`.
@@ -225,6 +453,19 @@ impl GameWorld {
         self.physics.raycast(origin, direction, max_dist)
     }
 
+    /// Sweeps a sphere of `radius` from `origin` along `direction` up to `max_dist`
+    /// against [`Self::physics`].
+    pub fn sphere_cast(
+        &self,
+        origin: Vec3,
+        radius: f32,
+        direction: Vec3,
+        max_dist: f32,
+    ) -> Option<RayHit> {
+        self.physics
+            .sphere_cast(origin, radius, direction, max_dist)
+    }
+
     /// Returns indices of [`Scene3d::cubes`] intersecting the camera's view frustum for
     /// viewport `aspect` ratio, delegating to [`Frustum::cull_scene_cubes`].
     pub fn visible_cubes(&self, scene: &Scene3d, aspect: f32) -> Vec<usize> {
@@ -234,17 +475,25 @@ impl GameWorld {
     /// Advances all active subsystems by `dt` seconds and synchronizes results onto `scene`.
     ///
     /// Non-finite or non-positive `dt` values are ignored and return an empty event list.
+    /// Rigid-body physics runs on a fixed `1 / 60` s timestep accumulator with a `0.1` s
+    /// per-frame catch-up cap (and CCD enabled on dynamic bodies) so frame hitches cannot
+    /// destabilize the solver or tunnel fast bodies through thin platforms.
+    ///
     /// Otherwise this method:
     /// 1. Advances simulation [`Self::time`].
-    /// 2. Steps [`Self::physics`] and copies rigid-body transforms to linked `scene.cubes`.
-    /// 3. Steps [`Self::crowd`] against [`Self::nav`] (if present) and syncs linked agent
-    ///    cube positions and movement-facing yaw rotations.
-    /// 4. Steps [`Self::particles`], refreshes `scene.sparks` via [`ParticleSystem::emit_sparks`].
-    /// 5. Steps [`Self::sequencer`] (if present), applies camera and scalar tracks onto `scene`,
-    ///    and collects any fired [`SequenceEvent`]s.
-    /// 6. Updates [`SpatialMixer::listener`] from `scene.camera` and its finite-difference
-    ///    velocity since the previous step.
-    /// 7. Advances `scene.post.grain_time` and (when present) terrain foliage `wind_time`.
+    /// 2. Steps [`Self::physics`] via the fixed-timestep accumulator and copies rigid-body
+    ///    transforms to linked `scene.cubes`.
+    /// 3. Steps active agents in [`Self::crowd`] against [`Self::nav`] (if present) and syncs
+    ///    linked agent cube positions and movement-facing yaw rotations.
+    /// 4. Steps all registered [`Self::springs`] against their resolved [`SpringAnchor`]s
+    ///    and [`SpringCollider`]s.
+    /// 5. Steps [`Self::particles`] and refreshes `scene.sparks` via [`ParticleSystem::emit_sparks`].
+    /// 6. Steps and applies [`Self::sequencer`] ONLY while [`Sequencer::playing`] is `true`,
+    ///    auto-pausing a non-looping sequencer after applying its final frame so player
+    ///    camera and scene controls regain ownership on subsequent frames.
+    /// 7. Updates [`SpatialMixer::listener`] from `scene.camera`, zeroing Doppler listener
+    ///    velocity on camera cuts or teleports (`> 100` units/s).
+    /// 8. Advances `scene.post.grain_time` and (when present) terrain foliage `wind_time`.
     pub fn step(&mut self, scene: &mut Scene3d, dt: f32) -> Vec<SequenceEvent> {
         if !dt.is_finite() || dt <= 0.0 {
             return Vec::new();
@@ -252,13 +501,30 @@ impl GameWorld {
 
         self.time += dt;
 
-        // 1. Physics integration and transform synchronization.
-        self.physics.step(dt);
+        // 1. Fixed-timestep physics accumulator (1/60s steps, 0.1s max catch-up per frame).
+        self.physics_accumulator += dt.min(MAX_PHYSICS_CATCHUP);
+        let mut physics_steps = 0usize;
+        while self.physics_accumulator >= FIXED_PHYSICS_DT && physics_steps < MAX_PHYSICS_SUBSTEPS {
+            self.physics.step(FIXED_PHYSICS_DT);
+            self.physics_accumulator -= FIXED_PHYSICS_DT;
+            physics_steps += 1;
+        }
+        if self.physics_accumulator > MAX_PHYSICS_CATCHUP {
+            self.physics_accumulator = 0.0;
+        }
         self.physics.sync_to_scene(scene, &self.body_links);
 
         // 2. NavMesh crowd steering and visual agent cube synchronization.
-        if let Some(nav) = &self.nav {
-            self.crowd.step(nav, dt);
+        let agent_count = self.crowd.agents.len();
+        self.ensure_agent_metadata_len(agent_count);
+        if let Some(nav) = self.nav.as_ref() {
+            step_active_crowd(
+                &mut self.crowd,
+                &self.agent_active,
+                &mut self.agent_goals,
+                nav,
+                dt,
+            );
             for &(agent_idx, cube_idx) in &self.agent_links {
                 if let (Some(agent), Some(cube)) = (
                     self.crowd.agents.get(agent_idx),
@@ -280,30 +546,71 @@ impl GameWorld {
             }
         }
 
-        // 3. Particle simulation and billboard spark emission.
+        // 3. Secondary-motion spring chains (post-physics & post-crowd so cube anchors are fresh).
+        self.sync_spring_bindings_len();
+        for (idx, chain) in self.springs.iter_mut().enumerate() {
+            let binding = &self.spring_bindings[idx];
+            let (root_pos, root_rot) = match binding.anchor {
+                SpringAnchor::World { position, rotation } => (position, rotation),
+                SpringAnchor::Cube { cube_index, offset } => {
+                    let Some(cube) = scene.cubes.get(cube_index) else {
+                        continue;
+                    };
+                    (cube.position + cube.rotation * offset, cube.rotation)
+                }
+            };
+            chain.step(root_pos, root_rot, dt, &binding.colliders);
+        }
+
+        // 4. Particle simulation and billboard spark emission.
         self.particles.step(dt);
         scene.sparks.clear();
         self.particles.emit_sparks(&mut scene.sparks);
 
-        // 4. Sequencer playback, camera/scalar application, and cue collection.
+        // 5. Sequencer playback, camera/scalar application, and cue collection (only while playing).
+        let mut seq_camera_cut = false;
         let fired_events = if let Some(sequencer) = self.sequencer.as_mut() {
-            let fired = sequencer.step(dt);
-            sequencer.apply_to_scene(scene);
-            fired
+            if sequencer.playing {
+                let fired = sequencer.step(dt);
+                sequencer.apply_to_scene(scene);
+                seq_camera_cut = sequencer.is_camera_cut();
+                let duration = if sequencer.duration.is_finite() {
+                    sequencer.duration.max(0.0)
+                } else {
+                    0.0
+                };
+                if !sequencer.looping && sequencer.time() >= duration {
+                    sequencer.pause();
+                }
+                fired
+            } else {
+                Vec::new()
+            }
         } else {
             Vec::new()
         };
 
-        // 5. Spatial audio listener tracking (using post-sequencer camera pose).
+        // 6. Spatial audio listener tracking (zero Doppler velocity on cuts or teleports).
         let cam_pos = scene.camera.eye();
-        let cam_velocity = match self.last_camera_pos {
-            Some(prev) if prev.is_finite() && cam_pos.is_finite() => (cam_pos - prev) / dt,
-            _ => Vec3::ZERO,
+        let cam_velocity = if seq_camera_cut || scene.camera_cut {
+            Vec3::ZERO
+        } else {
+            match self.last_camera_pos {
+                Some(prev) if prev.is_finite() && cam_pos.is_finite() => {
+                    let raw_vel = (cam_pos - prev) / dt;
+                    if raw_vel.is_finite() && raw_vel.length() <= MAX_CONTINUOUS_LISTENER_SPEED {
+                        raw_vel
+                    } else {
+                        Vec3::ZERO
+                    }
+                }
+                _ => Vec3::ZERO,
+            }
         };
         self.last_camera_pos = cam_pos.is_finite().then_some(cam_pos);
         self.audio.listener = AudioListener::from_camera(&scene.camera, cam_velocity);
 
-        // 6. Post-process film grain phase and terrain foliage wind phase.
+        // 7. Post-process film grain phase and terrain foliage wind phase.
         scene.post.grain_time = self.time;
         if let Some(foliage) = scene.terrain.as_mut().and_then(|t| t.foliage.as_mut()) {
             foliage.wind_time = self.time;
@@ -322,6 +629,175 @@ impl GameWorld {
     pub fn time(&self) -> f32 {
         self.time
     }
+
+    fn ensure_agent_metadata_len(&mut self, len: usize) {
+        if self.agent_goals.len() < len {
+            self.agent_goals.resize(len, None);
+        }
+        if self.agent_active.len() < len {
+            self.agent_active.resize(len, true);
+        }
+    }
+
+    fn sync_spring_bindings_len(&mut self) {
+        if self.spring_bindings.len() > self.springs.len() {
+            self.spring_bindings.truncate(self.springs.len());
+        }
+        while self.spring_bindings.len() < self.springs.len() {
+            let idx = self.spring_bindings.len();
+            let root_pos = self.springs[idx]
+                .nodes()
+                .first()
+                .map_or(Vec3::ZERO, |first| first.position - first.rest_local);
+            self.spring_bindings.push(SpringBinding {
+                anchor: SpringAnchor::World {
+                    position: if root_pos.is_finite() {
+                        root_pos
+                    } else {
+                        Vec3::ZERO
+                    },
+                    rotation: Quat::IDENTITY,
+                },
+                colliders: Vec::new(),
+            });
+        }
+    }
+
+    fn remove_scene_cube(&mut self, scene: &mut Scene3d, removed_idx: usize) {
+        if removed_idx >= scene.cubes.len() {
+            return;
+        }
+        let removed_cube = scene.cubes.remove(removed_idx);
+
+        for (_, cube_idx) in &mut self.body_links {
+            if *cube_idx > removed_idx {
+                *cube_idx -= 1;
+            }
+        }
+        for (_, cube_idx) in &mut self.agent_links {
+            if *cube_idx > removed_idx {
+                *cube_idx -= 1;
+            }
+        }
+        for binding in &mut self.spring_bindings {
+            if let SpringAnchor::Cube { cube_index, offset } = binding.anchor {
+                if cube_index == removed_idx {
+                    binding.anchor = SpringAnchor::World {
+                        position: removed_cube.position + removed_cube.rotation * offset,
+                        rotation: removed_cube.rotation,
+                    };
+                } else if cube_index > removed_idx {
+                    binding.anchor = SpringAnchor::Cube {
+                        cube_index: cube_index - 1,
+                        offset,
+                    };
+                }
+            }
+        }
+    }
+
+    fn replan_active_agents(&mut self) {
+        let count = self.crowd.agents.len();
+        self.ensure_agent_metadata_len(count);
+        let Some(nav) = self.nav.as_ref() else {
+            return;
+        };
+
+        for (idx, agent) in self.crowd.agents.iter_mut().enumerate() {
+            if !self.agent_active[idx] {
+                continue;
+            }
+            let goal = if !agent.has_arrived() {
+                self.agent_goals[idx].or_else(|| agent.path.last().copied())
+            } else {
+                self.agent_goals[idx]
+            };
+            if let Some(target) = goal {
+                if let Some(ground_y) = nav.sample_height(agent.position) {
+                    agent.position.y = ground_y;
+                }
+                agent.set_destination(nav, target);
+            }
+        }
+    }
+}
+
+/// Steps only active agents in `crowd` against `nav`, keeping despawned agent indices stable
+/// without allowing inactive slots to exert separation forces on live agents.
+fn step_active_crowd(
+    crowd: &mut CrowdSim,
+    agent_active: &[bool],
+    agent_goals: &mut [Option<Vec3>],
+    nav: &NavMesh,
+    dt: f32,
+) {
+    let count = crowd.agents.len();
+    let any_inactive = agent_active[..count].iter().any(|&active| !active);
+    if !any_inactive {
+        crowd.step(nav, dt);
+    } else {
+        let mut active_indices = Vec::with_capacity(count);
+        let mut active_crowd = CrowdSim::new();
+        active_crowd.separation_weight = crowd.separation_weight;
+        for (idx, agent) in crowd.agents.iter().enumerate() {
+            if agent_active[idx] {
+                active_indices.push(idx);
+                active_crowd.agents.push(agent.clone());
+            }
+        }
+        active_crowd.step(nav, dt);
+        for (slot, updated) in active_indices.into_iter().zip(active_crowd.agents) {
+            crowd.agents[slot] = updated;
+        }
+    }
+
+    for (idx, agent) in crowd.agents.iter().enumerate() {
+        if agent_active[idx] && agent.has_arrived() {
+            agent_goals[idx] = None;
+        }
+    }
+}
+
+/// Samples `terrain` onto a CCW triangle mesh matching [`Terrain::height_at`] for Rapier.
+fn build_terrain_collider_mesh(terrain: &Terrain) -> (Vec<Vec3>, Vec<[u32; 3]>) {
+    let res = terrain.resolution.clamp(2, MAX_TERRAIN_COLLIDER_RES) as usize;
+    let size = if terrain.size.is_finite() && terrain.size > 1e-3 {
+        terrain.size
+    } else {
+        1.0
+    };
+    let half = size * 0.5;
+    let inv_span = 1.0 / (res - 1) as f32;
+
+    let mut vertices = Vec::with_capacity(res * res);
+    for iz in 0..res {
+        let v = iz as f32 * inv_span;
+        let z = -half + v * size;
+        for ix in 0..res {
+            let u = ix as f32 * inv_span;
+            let x = -half + u * size;
+            let y = terrain.height_at(x, z);
+            vertices.push(Vec3::new(x, if y.is_finite() { y } else { 0.0 }, z));
+        }
+    }
+
+    let mut indices = Vec::with_capacity((res - 1) * (res - 1) * 2);
+    let res_u32 = res as u32;
+    for iz in 0..(res - 1) as u32 {
+        let row0 = iz * res_u32;
+        let row1 = (iz + 1) * res_u32;
+        for ix in 0..(res - 1) as u32 {
+            let i00 = row0 + ix;
+            let i10 = i00 + 1;
+            let i01 = row1 + ix;
+            let i11 = i01 + 1;
+            // Matches Terrain::build_mesh_capped outward CCW winding (+Y normals).
+            indices.push([i00, i01, i10]);
+            indices.push([i10, i01, i11]);
+        }
+    }
+
+    (vertices, indices)
 }
 
 #[cfg(test)]
@@ -329,7 +805,8 @@ mod tests {
     use super::*;
     use rndr_core::Color;
     use rndr_motion::{
-        CameraRail, CameraShot, CameraTarget, Ease, Foliage, OrbitCamera, SpringConfig,
+        CameraRail, CameraShot, CameraTarget, Ease, Foliage, OrbitCamera, ScalarTrack,
+        SpringConfig, TRACK_EXPOSURE,
     };
 
     #[test]
@@ -612,7 +1089,7 @@ mod tests {
         let hit = world
             .raycast(Vec3::new(0.0, 5.0, 0.0), Vec3::NEG_Y, 10.0)
             .expect("downward ray should hit sphere");
-        assert_eq!(hit.body, sphere_body);
+        assert_eq!(hit.body, Some(sphere_body));
         assert!((hit.distance - 4.0).abs() < 0.05);
         assert!(world
             .raycast(Vec3::new(0.0, 5.0, 0.0), Vec3::Y, 10.0)
@@ -641,5 +1118,764 @@ mod tests {
         assert!(world.step(&mut scene, -0.1).is_empty());
         assert!(world.step(&mut scene, f32::NAN).is_empty());
         assert_eq!(world.time(), 0.0);
+    }
+
+    // ── Regression tests for PR #253 physics solver findings (now backed by Rapier 0.36) ──
+
+    #[test]
+    fn kinematic_body_wakes_and_pushes_sleeping_dynamic_body() {
+        let mut engine = PhysicsEngine::new();
+
+        let sleeper = engine.add_body(
+            BodyDesc::dynamic_box(Vec3::new(2.0, 0.5, 0.0), Vec3::splat(0.5), 1.0)
+                .with_sleeping(true),
+        );
+        assert!(
+            engine.body(sleeper).unwrap().sleeping,
+            "dynamic box should start asleep"
+        );
+
+        let pusher = engine.add_body(
+            BodyDesc::kinematic_box(Vec3::new(0.0, 0.5, 0.0), Vec3::splat(0.5))
+                .with_linear_velocity(Vec3::new(2.0, 0.0, 0.0)),
+        );
+
+        let dt = 1.0 / 60.0;
+        for _ in 0..90 {
+            engine.step(dt);
+        }
+
+        let kin_state = engine.body(pusher).unwrap();
+        let dyn_state = engine.body(sleeper).unwrap();
+        assert!(
+            (kin_state.position.x - 3.0).abs() < 0.05,
+            "kinematic pusher should advance smoothly to x ≈ 3.0, got {:?}",
+            kin_state.position
+        );
+        assert!(
+            !dyn_state.sleeping,
+            "sleeping dynamic box should be woken by kinematic contact: kin={kin_state:?}, dyn={dyn_state:?}"
+        );
+        assert!(
+            dyn_state.position.x > 3.5,
+            "dynamic box should be pushed ahead of the kinematic box, got {:?}",
+            dyn_state.position
+        );
+    }
+
+    #[test]
+    fn overlapping_spawn_separates_without_launching() {
+        let mut engine = PhysicsEngine::new();
+
+        let a = engine.add_body(BodyDesc::dynamic_box(
+            Vec3::new(0.0, 0.5, 0.0),
+            Vec3::splat(0.5),
+            1.0,
+        ));
+        let b = engine.add_body(BodyDesc::dynamic_box(
+            Vec3::new(0.2, 0.5, 0.0),
+            Vec3::splat(0.5),
+            1.0,
+        ));
+
+        let dt = 1.0 / 60.0;
+        let mut max_y = 0.0_f32;
+        let mut max_speed = 0.0_f32;
+        for _ in 0..120 {
+            engine.step(dt);
+            for id in [a, b] {
+                let s = engine.body(id).unwrap();
+                assert!(s.position.is_finite() && s.linear_velocity.is_finite());
+                max_y = max_y.max(s.position.y);
+                max_speed = max_speed.max(s.linear_velocity.length());
+            }
+        }
+
+        assert!(
+            max_y < 3.0,
+            "overlapping boxes should separate calmly without launching, max_y = {max_y}"
+        );
+        assert!(
+            max_speed < 10.0,
+            "overlapping separation speed should stay bounded, max_speed = {max_speed}"
+        );
+        let sa = engine.body(a).unwrap();
+        let sb = engine.body(b).unwrap();
+        let dist = sa.position.distance(sb.position);
+        assert!(
+            dist >= 0.9,
+            "overlapping boxes should resolve separation cleanly, dist = {dist}"
+        );
+    }
+
+    #[test]
+    fn eight_stacked_boxes_remain_stable() {
+        let mut engine = PhysicsEngine::new();
+        let mut boxes = Vec::with_capacity(8);
+        for i in 0..8 {
+            let id = engine.add_body(BodyDesc::dynamic_box(
+                Vec3::new(0.0, 0.5 + i as f32, 0.0),
+                Vec3::splat(0.5),
+                1.0,
+            ));
+            boxes.push(id);
+        }
+
+        let dt = 1.0 / 60.0;
+        // Simulate 10 full seconds (600 steps).
+        for _ in 0..600 {
+            engine.step(dt);
+        }
+
+        for (i, &id) in boxes.iter().enumerate() {
+            let s = engine.body(id).unwrap();
+            let expected_y = 0.5 + i as f32;
+            let horiz = s.position.x.hypot(s.position.z);
+            assert!(
+                (s.position.y - expected_y).abs() < 0.2,
+                "box {i} collapsed vertically: expected y ≈ {expected_y}, got {:?}",
+                s.position
+            );
+            assert!(
+                horiz < 0.25,
+                "box {i} drifted horizontally from stack: {:?}",
+                s.position
+            );
+        }
+    }
+
+    #[test]
+    fn parallel_capsules_collide_without_spurious_spin() {
+        let mut engine = PhysicsEngine::new();
+        engine.set_gravity(Vec3::ZERO);
+        engine.set_floor_y(None);
+
+        let left = engine.add_body(
+            BodyDesc::dynamic_capsule(Vec3::new(-1.0, 0.0, 0.0), 0.5, 0.3, 1.0)
+                .with_linear_velocity(Vec3::new(2.0, 0.0, 0.0))
+                .with_restitution(0.5),
+        );
+        let right = engine.add_body(
+            BodyDesc::dynamic_capsule(Vec3::new(1.0, 0.0, 0.0), 0.5, 0.3, 1.0)
+                .with_linear_velocity(Vec3::new(-2.0, 0.0, 0.0))
+                .with_restitution(0.5),
+        );
+
+        let dt = 1.0 / 60.0;
+        for _ in 0..90 {
+            engine.step(dt);
+        }
+
+        let sl = engine.body(left).unwrap();
+        let sr = engine.body(right).unwrap();
+        assert!(
+            sl.position.x < sr.position.x,
+            "capsules should collide and rebound without passing through each other"
+        );
+        assert!(
+            (sl.rotation * Vec3::Y).y > 0.99 && (sr.rotation * Vec3::Y).y > 0.99,
+            "head-on parallel capsules must stay upright: left={:?}, right={:?}",
+            sl.rotation * Vec3::Y,
+            sr.rotation * Vec3::Y
+        );
+        assert!(
+            sl.angular_velocity.z.abs() < 0.05 && sr.angular_velocity.z.abs() < 0.05,
+            "parallel capsules must not gain spurious Z spin: left={:?}, right={:?}",
+            sl.angular_velocity,
+            sr.angular_velocity
+        );
+    }
+
+    #[test]
+    fn raycast_and_sphere_cast_hit_default_floor_and_terrain() {
+        let mut world = GameWorld::default();
+        let mut scene = Scene3d::default();
+
+        // Default y = 0 floor: raycast and sphere_cast both hit with body == None.
+        let floor_ray = world
+            .raycast(Vec3::new(0.0, 5.0, 0.0), Vec3::NEG_Y, 10.0)
+            .expect("downward ray should hit default floor");
+        assert_eq!(floor_ray.body, None);
+        assert!((floor_ray.distance - 5.0).abs() < 1e-3);
+        assert!(floor_ray.point.y.abs() < 1e-3);
+        assert!((floor_ray.normal - Vec3::Y).length() < 1e-3);
+
+        let floor_sweep = world
+            .sphere_cast(Vec3::new(0.0, 5.0, 0.0), 0.5, Vec3::NEG_Y, 10.0)
+            .expect("downward sphere cast should hit default floor");
+        assert_eq!(floor_sweep.body, None);
+        assert!(
+            (floor_sweep.distance - 4.5).abs() < 0.05,
+            "expected sphere sweep distance ≈ 4.5, got {}",
+            floor_sweep.distance
+        );
+        assert!((floor_sweep.normal - Vec3::Y).length() < 1e-2);
+
+        // Elevated flat terrain at y = 2.0 replaces the default floor.
+        let res = 9usize;
+        let terrain = Terrain {
+            size: 20.0,
+            resolution: res as u32,
+            heights: Some(vec![2.0; res * res]),
+            ..Terrain::default()
+        };
+        world.set_terrain(&mut scene, terrain, 2.0, 0.6, &[]);
+        assert_eq!(world.physics.floor_y(), None);
+        assert!(world.physics.has_terrain());
+
+        let terrain_ray = world
+            .raycast(Vec3::new(0.0, 8.0, 0.0), Vec3::NEG_Y, 15.0)
+            .expect("downward ray should hit terrain");
+        assert_eq!(terrain_ray.body, None);
+        assert!(
+            (terrain_ray.distance - 6.0).abs() < 0.05,
+            "expected terrain ray distance ≈ 6.0, got {}",
+            terrain_ray.distance
+        );
+        assert!((terrain_ray.point.y - 2.0).abs() < 0.05);
+        assert!(terrain_ray.normal.y > 0.95);
+
+        let terrain_sweep = world
+            .sphere_cast(Vec3::new(0.0, 8.0, 0.0), 0.5, Vec3::NEG_Y, 15.0)
+            .expect("downward sphere cast should hit terrain");
+        assert_eq!(terrain_sweep.body, None);
+        assert!(
+            (terrain_sweep.distance - 5.5).abs() < 0.05,
+            "expected terrain sphere sweep distance ≈ 5.5, got {}",
+            terrain_sweep.distance
+        );
+        assert!(terrain_sweep.normal.y > 0.95);
+    }
+
+    #[test]
+    fn small_die_spins_physically_on_off_center_impulse() {
+        let mut engine = PhysicsEngine::new();
+        engine.set_gravity(Vec3::ZERO);
+        engine.set_floor_y(None);
+
+        // 16mm tabletop die: half_extents = 0.008 m, mass = 0.005 kg.
+        let half = 0.008_f32;
+        let mass = 0.005_f32;
+        let die = engine.add_body(BodyDesc::dynamic_box(Vec3::ZERO, Vec3::splat(half), mass));
+
+        let impulse = Vec3::new(0.001, 0.0, 0.0);
+        let hit_point = Vec3::new(0.0, 0.006, 0.0);
+        assert!(engine.apply_impulse_at_point(die, impulse, hit_point));
+
+        // Analytical solid cube inertia: I = m * s^2 / 6 where s = 2 * half = 0.016.
+        let side = half * 2.0;
+        let expected_i = mass * side * side / 6.0;
+        let expected_v_x = impulse.x / mass;
+        let expected_omega_z = -(hit_point.y * impulse.x) / expected_i;
+
+        let initial = engine.body(die).unwrap();
+        assert!(
+            (initial.linear_velocity.x - expected_v_x).abs() < 1e-3,
+            "expected linear_velocity.x ≈ {expected_v_x}, got {}",
+            initial.linear_velocity.x
+        );
+        assert!(
+            (initial.angular_velocity.z - expected_omega_z).abs() / expected_omega_z.abs() < 0.02,
+            "expected exact analytical die spin ≈ {expected_omega_z} rad/s, got {}",
+            initial.angular_velocity.z
+        );
+
+        let dt = 1.0 / 60.0;
+        for _ in 0..10 {
+            engine.step(dt);
+        }
+        let spun = engine.body(die).unwrap();
+        assert!(spun.position.is_finite() && spun.rotation.is_finite());
+        let angle = spun.rotation.angle_between(Quat::IDENTITY);
+        assert!(
+            angle > 0.5,
+            "small die should tumble noticeably under off-center impulse, angle = {angle}"
+        );
+    }
+
+    // ── Regression tests for PR #254 GameWorld findings ──
+
+    #[test]
+    fn registered_spring_chains_step_and_follow_cube_anchor() {
+        let mut world = GameWorld::default();
+        let mut scene = Scene3d::default();
+
+        // World-anchored horizontal cape chain should sag under gravity during GameWorld::step.
+        let world_spring = world.add_spring(SpringChain::from_rest_points(
+            Vec3::new(0.0, 3.0, 0.0),
+            &[Vec3::new(0.5, 3.0, 0.0), Vec3::new(1.0, 3.0, 0.0)],
+            SpringConfig::cape(),
+        ));
+        let initial_world_tip = world.springs[world_spring].positions()[1];
+
+        // Kinematic carrier cube moving along +X with an attached spring chain + obstacle collider.
+        let (_carrier_body, carrier_cube) = world.spawn_body(
+            &mut scene,
+            Cube {
+                scale: Vec3::ONE,
+                ..Cube::default()
+            },
+            BodyDesc::kinematic_box(Vec3::new(0.0, 2.0, 0.0), Vec3::splat(0.5))
+                .with_linear_velocity(Vec3::new(3.0, 0.0, 0.0)),
+        );
+
+        let attached_spring = world.add_spring_attached(
+            SpringChain::from_rest_points(
+                Vec3::new(0.0, 2.5, 0.0),
+                &[Vec3::new(0.0, 2.0, 0.0), Vec3::new(0.0, 1.5, 0.0)],
+                SpringConfig::tail(),
+            ),
+            SpringAnchor::Cube {
+                cube_index: carrier_cube,
+                offset: Vec3::new(0.0, 0.5, 0.0),
+            },
+            Vec::new(),
+        );
+        assert!(world.set_spring_colliders(
+            attached_spring,
+            vec![SpringCollider {
+                center: Vec3::new(0.0, 0.5, 0.0),
+                extent: 0.25,
+            }],
+        ));
+        assert!(!world.set_spring_colliders(99, Vec::new()));
+
+        let dt = 1.0 / 60.0;
+        for _ in 0..60 {
+            world.step(&mut scene, dt);
+        }
+
+        let final_world_tip = world.springs[world_spring].positions()[1];
+        assert!(
+            final_world_tip.y < initial_world_tip.y - 0.1,
+            "world-anchored spring chain should sag under gravity: before={initial_world_tip:?}, after={final_world_tip:?}"
+        );
+
+        let final_attached_tip = world.springs[attached_spring].positions()[1];
+        assert!(
+            final_attached_tip.x > 1.5,
+            "cube-anchored spring chain should follow moving carrier cube along +X: {final_attached_tip:?}"
+        );
+    }
+
+    #[test]
+    fn sequencer_releases_camera_control_when_finished_or_paused() {
+        let mut world = GameWorld::default();
+        let mut scene = Scene3d::default();
+
+        let mut seq = Sequencer::new(0.5);
+        seq.add_shot(CameraShot {
+            name: "intro".into(),
+            start: 0.0,
+            end: 0.5,
+            rail: CameraRail::new(
+                vec![Vec3::new(-4.0, 2.0, 6.0), Vec3::new(4.0, 2.0, 6.0)],
+                false,
+            ),
+            target: CameraTarget::Fixed(Vec3::ZERO),
+            fov_start_deg: 50.0,
+            fov_end_deg: 45.0,
+            focus_distance: None,
+            ease: Ease::Linear,
+        });
+        let mut exp_track = ScalarTrack::new(TRACK_EXPOSURE);
+        exp_track.add_key(0.0, 0.0, Ease::Linear);
+        exp_track.add_key(0.5, 1.5, Ease::Linear);
+        seq.add_scalar_track(exp_track);
+        seq.play();
+        world.set_sequencer(seq);
+
+        let dt = 1.0 / 60.0;
+        for _ in 0..35 {
+            world.step(&mut scene, dt);
+        }
+
+        // Non-looping sequencer applied its final frame once and automatically paused.
+        assert!(
+            !world.sequencer.as_ref().unwrap().playing,
+            "finished non-looping sequencer must pause automatically"
+        );
+        assert!((scene.exposure - 1.5).abs() < 1e-4);
+
+        // Player takes control of camera and exposure; subsequent steps must not overwrite them.
+        let player_cam = OrbitCamera::looking(Vec3::new(10.0, 5.0, 12.0), Vec3::new(1.0, 1.0, 0.0));
+        scene.camera = player_cam;
+        scene.exposure = -0.75;
+
+        for _ in 0..10 {
+            world.step(&mut scene, dt);
+        }
+        assert_eq!(scene.camera, player_cam);
+        assert!((scene.exposure - (-0.75)).abs() < 1e-6);
+
+        // Mid-playback pause also releases control immediately.
+        let seq_mut = world.sequencer.as_mut().unwrap();
+        seq_mut.seek(0.1);
+        seq_mut.play();
+        world.step(&mut scene, dt);
+        world.sequencer.as_mut().unwrap().pause();
+
+        let paused_player_cam =
+            OrbitCamera::looking(Vec3::new(-8.0, 3.0, -8.0), Vec3::new(0.0, 0.5, 0.0));
+        scene.camera = paused_player_cam;
+        scene.exposure = 0.25;
+        for _ in 0..5 {
+            world.step(&mut scene, dt);
+        }
+        assert_eq!(scene.camera, paused_player_cam);
+        assert!((scene.exposure - 0.25).abs() < 1e-6);
+    }
+
+    #[test]
+    fn rigid_bodies_collide_with_terrain_hills_and_valleys() {
+        let mut world = GameWorld::default();
+        let mut scene = Scene3d::default();
+
+        // Sculpted 20x20 terrain: flat hill at y = +3.0 for x <= -2, flat valley at y = -3.0 for x >= 2.
+        let res = 21usize;
+        let size = 20.0_f32;
+        let half = size * 0.5;
+        let mut heights = Vec::with_capacity(res * res);
+        for _iz in 0..res {
+            for ix in 0..res {
+                let x = -half + (ix as f32 / (res - 1) as f32) * size;
+                let h = if x <= -2.0 {
+                    3.0
+                } else if x >= 2.0 {
+                    -3.0
+                } else {
+                    // Smooth ramp from +3 at x = -2 to -3 at x = +2.
+                    let t = (x + 2.0) / 4.0;
+                    3.0 - 6.0 * t
+                };
+                heights.push(h);
+            }
+        }
+        let terrain = Terrain {
+            size,
+            resolution: res as u32,
+            heights: Some(heights),
+            ..Terrain::default()
+        };
+        world.set_terrain(&mut scene, terrain, 1.0, 0.6, &[]);
+        assert_eq!(
+            world.physics.floor_y(),
+            None,
+            "set_terrain should disable flat y = 0 floor so valleys below y = 0 are reachable"
+        );
+
+        let (hill_ball, _) = world.spawn_rigid_sphere(
+            &mut scene,
+            Cube {
+                position: Vec3::new(-6.0, 6.0, 0.0),
+                scale: Vec3::ONE,
+                ..Cube::default()
+            },
+            1.0,
+        );
+        let (valley_ball, _) = world.spawn_rigid_sphere(
+            &mut scene,
+            Cube {
+                position: Vec3::new(6.0, 1.0, 0.0),
+                scale: Vec3::ONE,
+                ..Cube::default()
+            },
+            1.0,
+        );
+
+        let dt = 1.0 / 60.0;
+        for _ in 0..180 {
+            world.step(&mut scene, dt);
+        }
+
+        let hill_pos = world.physics.body(hill_ball).unwrap().position;
+        let valley_pos = world.physics.body(valley_ball).unwrap().position;
+        assert!(
+            (hill_pos.y - 3.5).abs() < 0.2,
+            "sphere over hill should rest near y = 3.5, got {hill_pos:?}"
+        );
+        assert!(
+            valley_pos.y < -1.5 && (valley_pos.y - (-2.5)).abs() < 0.2,
+            "sphere over valley should fall below y = 0 and rest near y = -2.5, got {valley_pos:?}"
+        );
+    }
+
+    #[test]
+    fn camera_cut_and_teleport_zero_listener_doppler_velocity() {
+        let mut world = GameWorld::default();
+        let mut scene = Scene3d::default();
+
+        // 1. Sequencer hard cut between two shots separated by 50m at t = 0.25s.
+        let mut seq = Sequencer::new(0.5);
+        seq.add_shot(CameraShot {
+            name: "shot_a".into(),
+            start: 0.0,
+            end: 0.25,
+            rail: CameraRail::new(
+                vec![Vec3::new(-10.0, 2.0, 10.0), Vec3::new(-9.0, 2.0, 10.0)],
+                false,
+            ),
+            target: CameraTarget::Fixed(Vec3::ZERO),
+            fov_start_deg: 45.0,
+            fov_end_deg: 45.0,
+            focus_distance: None,
+            ease: Ease::Linear,
+        });
+        seq.add_shot(CameraShot {
+            name: "shot_b".into(),
+            start: 0.25,
+            end: 0.5,
+            rail: CameraRail::new(
+                vec![Vec3::new(40.0, 2.0, 10.0), Vec3::new(41.0, 2.0, 10.0)],
+                false,
+            ),
+            target: CameraTarget::Fixed(Vec3::new(40.0, 0.0, 0.0)),
+            fov_start_deg: 45.0,
+            fov_end_deg: 45.0,
+            focus_distance: None,
+            ease: Ease::Linear,
+        });
+        seq.play();
+        world.set_sequencer(seq);
+
+        let dt = 1.0 / 60.0;
+        let mut saw_cut = false;
+        for _ in 0..20 {
+            world.step(&mut scene, dt);
+            if world.sequencer.as_ref().unwrap().is_camera_cut() {
+                saw_cut = true;
+                assert!(
+                    world.audio.listener.velocity.length() < 1e-4,
+                    "sequencer shot cut must zero listener Doppler velocity, got {:?}",
+                    world.audio.listener.velocity
+                );
+            }
+        }
+        assert!(saw_cut, "test should have crossed the shot boundary");
+
+        // 2. Manual scene.camera_cut flag zeros listener velocity even for moderate jumps.
+        world.sequencer.as_mut().unwrap().pause();
+        scene.camera_cut = false;
+        scene.camera = OrbitCamera::looking(Vec3::new(0.0, 2.0, 5.0), Vec3::ZERO);
+        world.step(&mut scene, dt);
+
+        scene.camera = OrbitCamera::looking(Vec3::new(1.0, 2.0, 5.0), Vec3::ZERO);
+        scene.camera_cut = true;
+        world.step(&mut scene, dt);
+        assert_eq!(world.audio.listener.velocity, Vec3::ZERO);
+
+        // 3. Unflagged teleport (> 100 units/s) also zeros listener Doppler velocity.
+        scene.camera_cut = false;
+        scene.camera = OrbitCamera::looking(Vec3::new(60.0, 2.0, 5.0), Vec3::new(60.0, 0.0, 0.0));
+        world.step(&mut scene, dt);
+        assert_eq!(world.audio.listener.velocity, Vec3::ZERO);
+    }
+
+    #[test]
+    fn despawn_body_and_agent_remove_colliders_and_repair_cube_links() {
+        let mut world = GameWorld::default();
+        let mut scene = Scene3d::default();
+        world.set_nav_grid([-10.0, -10.0], [10.0, 10.0], 1.0, 0.0, &[]);
+
+        let (body_a, _) = world.spawn_rigid_cube(
+            &mut scene,
+            Cube {
+                position: Vec3::new(0.0, 0.5, 0.0),
+                scale: Vec3::ONE,
+                ..Cube::default()
+            },
+            0.0,
+        );
+        let (agent_a, _) = world.spawn_agent(
+            &mut scene,
+            Cube {
+                position: Vec3::new(-4.0, 0.5, -2.0),
+                scale: Vec3::new(0.6, 1.0, 0.6),
+                ..Cube::default()
+            },
+            4.0,
+            0.35,
+            Some(Vec3::new(4.0, 0.0, -2.0)),
+        );
+        let (body_b, body_b_cube_before) = world.spawn_rigid_cube(
+            &mut scene,
+            Cube {
+                position: Vec3::new(3.0, 3.0, 0.0),
+                scale: Vec3::ONE,
+                ..Cube::default()
+            },
+            1.0,
+        );
+        let (agent_b, _) = world.spawn_agent(
+            &mut scene,
+            Cube {
+                position: Vec3::new(-4.0, 0.5, 2.0),
+                scale: Vec3::new(0.6, 1.0, 0.6),
+                ..Cube::default()
+            },
+            5.0,
+            0.35,
+            Some(Vec3::new(4.0, 0.0, 2.0)),
+        );
+        let spring_b = world.add_spring_attached(
+            SpringChain::from_rest_points(
+                Vec3::new(3.0, 3.0, 0.0),
+                &[Vec3::new(3.0, 2.5, 0.0)],
+                SpringConfig::tail(),
+            ),
+            SpringAnchor::Cube {
+                cube_index: body_b_cube_before,
+                offset: Vec3::ZERO,
+            },
+            Vec::new(),
+        );
+        assert_eq!(scene.cubes.len(), 4);
+        assert_eq!(
+            world
+                .raycast(Vec3::new(0.0, 5.0, 0.0), Vec3::NEG_Y, 10.0)
+                .unwrap()
+                .body,
+            Some(body_a)
+        );
+
+        // Despawn body_a: collider removed immediately and cube indices shift down cleanly.
+        assert!(world.despawn_body(&mut scene, body_a));
+        assert!(!world.despawn_body(&mut scene, body_a));
+        assert!(world.physics.body(body_a).is_none());
+        assert_eq!(scene.cubes.len(), 3);
+        let hit_after = world
+            .raycast(Vec3::new(0.0, 5.0, 0.0), Vec3::NEG_Y, 10.0)
+            .expect("ray should now hit floor after body_a is despawned");
+        assert_eq!(hit_after.body, None);
+
+        // Despawn agent_a: agent deactivated and remaining links shift to indices 0 (body_b) and 1 (agent_b).
+        assert!(world.despawn_agent(&mut scene, agent_a));
+        assert!(!world.despawn_agent(&mut scene, agent_a));
+        assert_eq!(scene.cubes.len(), 2);
+
+        let dt = 1.0 / 60.0;
+        for _ in 0..90 {
+            world.step(&mut scene, dt);
+        }
+
+        // Cube 0 must still track body_b (fallen to y ≈ 0.5); cube 1 must still track agent_b (moved toward +X).
+        let body_b_state = world.physics.body(body_b).unwrap();
+        assert!((body_b_state.position.y - 0.5).abs() < 0.05);
+        assert!((scene.cubes[0].position - body_b_state.position).length() < 1e-4);
+
+        let agent_b_state = &world.crowd.agents[agent_b];
+        assert!(agent_b_state.position.x > 0.5);
+        assert!((scene.cubes[1].position.x - agent_b_state.position.x).abs() < 1e-4);
+        assert!((scene.cubes[1].position.z - agent_b_state.position.z).abs() < 1e-4);
+
+        // Spring chain attached to body_b followed its repaired cube index down to y ≈ 0.5.
+        let spring_tip = world.springs[spring_b].positions()[0];
+        assert!(
+            spring_tip.y < 1.0,
+            "spring bound to body_b should follow body_b after earlier cubes were despawned: {spring_tip:?}"
+        );
+    }
+
+    #[test]
+    fn one_second_frame_hitch_does_not_tunnel_through_thin_platform() {
+        let mut world = GameWorld::default();
+        let mut scene = Scene3d::default();
+
+        // Thin 0.2m static platform centered at y = 2.0 (top surface at y = 2.1, bottom at y = 1.9).
+        let (_plat_body, _) = world.spawn_rigid_cube(
+            &mut scene,
+            Cube {
+                position: Vec3::new(0.0, 2.0, 0.0),
+                scale: Vec3::new(10.0, 0.2, 10.0),
+                ..Cube::default()
+            },
+            0.0,
+        );
+
+        // Fast-falling dynamic box aimed straight at the thin platform.
+        let (ball_body, _) = world.spawn_body(
+            &mut scene,
+            Cube {
+                scale: Vec3::splat(0.4),
+                ..Cube::default()
+            },
+            BodyDesc::dynamic_box(Vec3::new(0.0, 4.0, 0.0), Vec3::splat(0.2), 1.0)
+                .with_linear_velocity(Vec3::new(0.0, -35.0, 0.0)),
+        );
+
+        // Simulate a 1.0-second frame hitch, then let the body settle at 60 Hz.
+        world.step(&mut scene, 1.0);
+        let post_hitch = world.physics.body(ball_body).unwrap().position;
+        assert!(
+            post_hitch.y >= 2.1,
+            "fast body must not tunnel through 0.2m platform during 1s hitch, got {post_hitch:?}"
+        );
+
+        let dt = 1.0 / 60.0;
+        for _ in 0..60 {
+            world.step(&mut scene, dt);
+        }
+        let settled = world.physics.body(ball_body).unwrap().position;
+        assert!(
+            (settled.y - 2.3).abs() < 0.08,
+            "body should rest cleanly on top of the 0.2m platform (y ≈ 2.3), got {settled:?}"
+        );
+    }
+
+    #[test]
+    fn replacing_navmesh_replans_active_walking_agents() {
+        let mut world = GameWorld::default();
+        let mut scene = Scene3d::default();
+
+        // Open grid with no obstacles.
+        world.set_nav_grid([-8.0, -8.0], [8.0, 8.0], 1.0, 0.0, &[]);
+        let (agent_idx, _) = world.spawn_agent(
+            &mut scene,
+            Cube {
+                position: Vec3::new(-5.0, 0.5, 0.0),
+                scale: Vec3::new(0.6, 1.0, 0.6),
+                ..Cube::default()
+            },
+            5.0,
+            0.35,
+            Some(Vec3::new(5.0, 0.0, 0.0)),
+        );
+
+        // Walk partway across the open grid straight along z ≈ 0.
+        let dt = 1.0 / 60.0;
+        for _ in 0..15 {
+            world.step(&mut scene, dt);
+        }
+        let mid_pos = world.crowd.agents[agent_idx].position;
+        assert!(mid_pos.x > -4.5 && mid_pos.x < -1.5);
+
+        // Replace navmesh with a central wall blocking the agent's straight-line path.
+        let wall = NavObstacle::new(Vec3::new(-1.0, -0.5, -1.5), Vec3::new(1.0, 2.0, 1.5));
+        world.set_nav_grid([-8.0, -8.0], [8.0, 8.0], 1.0, 0.0, &[wall]);
+        assert!(
+            !world.crowd.agents[agent_idx].path.is_empty(),
+            "active walking agent must be replanned immediately when navmesh is replaced"
+        );
+
+        let mut max_z_detour = 0.0_f32;
+        for _ in 0..180 {
+            world.step(&mut scene, dt);
+            let pos = world.crowd.agents[agent_idx].position;
+            max_z_detour = max_z_detour.max(pos.z.abs());
+            assert!(
+                !(pos.x.abs() < 0.85 && pos.z.abs() < 1.35),
+                "replanned agent should not walk through the newly placed obstacle at {pos:?}"
+            );
+        }
+
+        let final_pos = world.crowd.agents[agent_idx].position;
+        assert!(
+            max_z_detour > 1.0,
+            "replanned agent should detour around the new obstacle, max_z_detour = {max_z_detour}"
+        );
+        assert!(
+            final_pos.x > 3.0,
+            "replanned agent should continue to its destination past the wall, got {final_pos:?}"
+        );
     }
 }

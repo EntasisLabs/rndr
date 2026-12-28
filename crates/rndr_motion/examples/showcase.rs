@@ -736,6 +736,7 @@ fn step(world: &mut World) {
         state.drag = Drag::None;
     }
     if input.scroll[1] != 0.0 {
+        state.sequencer.pause();
         scene.camera.zoom((-input.scroll[1] * 0.002).exp());
     }
 

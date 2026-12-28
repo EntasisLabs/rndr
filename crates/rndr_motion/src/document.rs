@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::borrow::{Fit, Motions};
 use crate::clip::Clip;
 use crate::form::Form;
+use crate::material_graph::MaterialPreset;
 use crate::model::Model;
 use crate::reach;
 use crate::scene::{
@@ -317,6 +318,9 @@ pub struct Object {
     /// What its surface is like, once someone said. See [`Document::look`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub look: Option<Look>,
+    /// Procedural PBR material preset baked onto the object's faces.
+    #[serde(default, skip_serializing_if = "MaterialPreset::is_none")]
+    pub material: MaterialPreset,
     /// What it is in a game. See [`Document::role`].
     #[serde(default, skip_serializing_if = "role::is_plain")]
     pub role: Role,
@@ -374,6 +378,7 @@ impl Object {
             shape,
             color,
             look: None,
+            material: MaterialPreset::None,
             role: Role::default(),
             hole: false,
             parent: None,
@@ -501,6 +506,14 @@ impl Object {
             turn: rotation,
         } = place;
         let scale = self.scale.at(frame);
+        let mut surface_paint = BTreeMap::new();
+        if self.shape != Shape::Bone {
+            if let Some(surface) = self.material.surface() {
+                for face in Face::ALL {
+                    surface_paint.insert(face, Arc::clone(&surface));
+                }
+            }
+        }
         let cube = Cube {
             shape: self.shape.clone(),
             position: joint - rotation * (scale * self.joint),
@@ -513,7 +526,7 @@ impl Object {
                 .iter()
                 .map(|(face, drawing)| (*face, drawing.canvas()))
                 .collect(),
-            surface_paint: BTreeMap::new(),
+            surface_paint,
         };
         Placed { cube, joint, base }
     }
@@ -948,6 +961,8 @@ pub enum Edit {
     /// Change what its surface is like, or go back to what it is by itself. All
     /// bones of a model have the same.
     SetLook(ObjectId, Option<Look>),
+    /// Change the procedural PBR material preset baked onto its faces.
+    SetMaterial(ObjectId, MaterialPreset),
     /// Change what it is in a game.
     SetRole(ObjectId, Role),
     /// Make an object a hole in what is printed, or something solid again. See
@@ -1743,6 +1758,10 @@ impl Document {
                 object.color = color;
             }
             Edit::SetLook(id, look) => self.set_look(id, look)?,
+            Edit::SetMaterial(id, preset) => {
+                let object = self.find(id)?;
+                object.material = preset;
+            }
             Edit::SetRole(id, role) => self.find(id)?.role = role,
             Edit::SetHole(id, hole) => self.find(id)?.hole = hole,
             Edit::SetPrinter(printer) => {
@@ -2844,5 +2863,63 @@ mod tests {
         assert!((scene.ssr_strength - 0.7).abs() < 1e-6);
         assert_eq!(scene.lights, lights);
         assert_eq!(scene.post, PostProcess::cinematic());
+    }
+
+    #[test]
+    fn material_preset_persists_in_document_json_and_scene() {
+        let mut doc = Document::default();
+        doc.apply(Edit::Add(Box::new(Object::cube("Wall", Color::WHITE))))
+            .unwrap();
+        let cube_id = doc.objects[0].id;
+        assert_eq!(doc.objects[0].material, MaterialPreset::None);
+
+        // `None` omits the `material` field in JSON and leaves `surface_paint` empty.
+        let bare_json = doc.to_json();
+        assert!(!bare_json.contains("\"material\""), "{bare_json}");
+        let bare_scene = doc.scene(0.0, OrbitCamera::default());
+        assert!(bare_scene.cubes[0].surface_paint.is_empty());
+
+        // Setting a preset persists through JSON round-trip and populates all 6 cube faces
+        // using the shared cached procedural PBR surface.
+        doc.apply(Edit::SetMaterial(cube_id, MaterialPreset::WoodPlanks))
+            .unwrap();
+        let painted_json = doc.to_json();
+        assert!(painted_json.contains("\"material\""), "{painted_json}");
+        let reloaded = Document::from_json(&painted_json).unwrap();
+        assert_eq!(reloaded.objects[0].material, MaterialPreset::WoodPlanks);
+
+        let expected = MaterialPreset::WoodPlanks.surface().unwrap();
+        let scene = reloaded.scene(0.0, OrbitCamera::default());
+        assert_eq!(scene.cubes[0].surface_paint.len(), Face::ALL.len());
+        for face in Face::ALL {
+            let surface = scene.cubes[0]
+                .surface_paint
+                .get(&face)
+                .expect("every face should receive cached procedural surface");
+            assert!(Arc::ptr_eq(surface, &expected));
+        }
+
+        // Bones never populate `surface_paint` in `Document::scene`.
+        let bone = Object::new(Shape::Bone, "RootBone", Color::WHITE);
+        doc.apply(Edit::Add(Box::new(bone))).unwrap();
+        let bone_id = doc.objects[1].id;
+        doc.apply(Edit::SetMaterial(bone_id, MaterialPreset::BrickWall))
+            .unwrap();
+        let bone_scene = doc.scene(0.0, OrbitCamera::default());
+        assert!(bone_scene.cubes[1].surface_paint.is_empty());
+
+        // Clearing back to `None` omits `"material"` again and empties `surface_paint`.
+        doc.apply(Edit::SetMaterial(cube_id, MaterialPreset::None))
+            .unwrap();
+        doc.apply(Edit::SetMaterial(bone_id, MaterialPreset::None))
+            .unwrap();
+        let cleared_json = doc.to_json();
+        assert!(!cleared_json.contains("\"material\""), "{cleared_json}");
+        let cleared_scene = doc.scene(0.0, OrbitCamera::default());
+        assert!(cleared_scene.cubes[0].surface_paint.is_empty());
+
+        // Unknown object id returns NoObject.
+        let missing = Edit::SetMaterial(ObjectId(999), MaterialPreset::BrickWall);
+        assert_eq!(doc.apply(missing), Err(EditError::NoObject));
     }
 }
