@@ -139,6 +139,25 @@ fn things_are_slid_over_the_ground_by_hand() {
     ui.key("ctrl+z").unwrap();
     assert_eq!(ui.screen().document(), &before, "one step");
 
+    // The arrows lie across someone who is selected, and only their tips count there.
+    let id = find(&ui, "Player").id();
+    let placed = ui.screen().document().placed(id, 0.0).unwrap();
+    let up = Gizmo::new(Tool::Move, &placed, view(&mut ui)).lines()[1].clone();
+    let [from, tip] = [up[0], up[1]];
+    let from = [0, 1].map(|i| from[i] * 0.6 + tip[i] * 0.4);
+    for (from, rises) in [(from, false), (tip, true)] {
+        ui.drag(
+            VIEW,
+            &[from, [from[0], from[1] - 20.0], [from[0], from[1] - 40.0]],
+        )
+        .unwrap();
+        let [now, _] = sides(&ui, "Player", 0.0);
+        assert_eq!(now.y > low.y + 0.1, rises);
+        assert!(rises || now.distance(low) > 0.4);
+        ui.key("ctrl+z").unwrap();
+        assert_eq!(ui.screen().document(), &before);
+    }
+
     // The floor stays, and the view turns.
     let floor = view(&mut ui).project(Vec3::new(1.8, 0.1, 2.8)).unwrap();
     ui.drag(VIEW, &[floor, [floor[0] + 60.0, floor[1]]])
@@ -200,6 +219,20 @@ fn animate_is_for_a_moment_and_build_for_good() {
     ui.drag("timeline", &[[on_line(60.0), row]]).unwrap();
     ui.key("delete").unwrap();
     assert_eq!(frames(&find(&ui, "Head"), Property::Rotation), [0]);
+}
+
+#[test]
+fn the_row_of_what_is_picked_comes_into_view() {
+    let mut ui = begin("Adventure");
+    ui.press("toolbar/work/animate").unwrap();
+    // Every coin turns, and so has a row above it.
+    for (name, row) in [("Enemy", 4.0), ("Coin", 0.0)] {
+        ui.press("middle/scene/objects/all/Camera/pick").unwrap();
+        select(&mut ui, name);
+        ui.drag("timeline", &[[40.0, 39.0 + 26.0 * row]]).unwrap();
+        ui.run(&format!("expect middle/inspector/object/name {name}"))
+            .unwrap();
+    }
 }
 
 #[test]
@@ -267,7 +300,7 @@ fn play_is_as_the_player_whatever_is_selected() {
     let from = hips(&mut ui);
     ui.key("w").unwrap();
     ui.wait(400);
-    assert!(hips(&mut ui).distance(from) > 0.2);
+    assert!(hips(&mut ui).z < from.z - 0.2, "the level is ahead");
 }
 
 struct Folder(std::path::PathBuf);

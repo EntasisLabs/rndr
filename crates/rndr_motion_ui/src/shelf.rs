@@ -3,12 +3,13 @@
 
 use std::cell::Cell;
 use std::collections::HashSet;
+use std::f32::consts::FRAC_PI_2;
 use std::sync::{Arc, OnceLock};
 
 use rndr_core::Rect;
 use rndr_kit::{view, Icon, PointerEvent, PointerKind, Size, View};
 use rndr_motion::glam::Vec3;
-use rndr_motion::{Face, Object, ObjectId, Project, Role, Shape};
+use rndr_motion::{Face, Object, ObjectId, Project, Role, Shape, Track};
 
 use crate::editor::{shape_name, Act, Drag, Editor, Mode};
 use crate::figure;
@@ -146,7 +147,14 @@ impl Editor {
         match thing {
             Thing::Player => {
                 let before = roles().filter(|role| *role == Role::Hero).count();
-                person("Player", SHIRTS[before % SHIRTS.len()], Role::Hero)
+                let mut parts = person("Player", SHIRTS[before % SHIRTS.len()], Role::Hero);
+                // The game starts from behind, and so looks the way this view does.
+                let quarters = (self.camera.yaw / FRAC_PI_2).round() as i32 + 2;
+                if let Some((body, _)) = parts.first_mut() {
+                    let turn = Vec3::Y * (90 * quarters.rem_euclid(4)) as f32;
+                    body.rotation = Track::new(turn);
+                }
+                parts
             }
             Thing::Enemy => person("Enemy", FOE, Role::Enemy),
             Thing::Figure => figure::figure("Figure", self.next_color()),

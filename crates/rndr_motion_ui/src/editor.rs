@@ -48,6 +48,8 @@ const ERASER: f32 = 8.0;
 /// Points between two places the eraser looks at in a quick drag.
 const ERASER_STEP: f32 = 3.0;
 const NOT_A_COLOR: &str = "Write a colour like #7a86c8";
+/// How much of an arrow is its tip.
+const TIP: f32 = 20.0;
 /// A press that moves less than this is a click.
 pub(crate) const CLICK: f32 = 3.0;
 
@@ -1309,6 +1311,7 @@ impl Editor {
         self.on_sound = false;
         self.hover = None;
         self.face = face::Face::default();
+        self.show_lane();
     }
 
     pub(crate) fn pause(&mut self) {
@@ -2108,7 +2111,7 @@ impl Editor {
         };
         let at = event.at;
         match event.kind {
-            PointerKind::Hover => self.hover = self.gizmo(view).and_then(|(_, g)| g.at(at)),
+            PointerKind::Hover => self.hover = self.handle(at, view).map(|(axis, ..)| axis),
             PointerKind::Press => self.press(event, view),
             PointerKind::Drag => self.pull(at, view),
             PointerKind::Release => {
@@ -2159,6 +2162,25 @@ impl Editor {
             return None;
         }
         Some((property, Gizmo::new(tool, &self.handled()?, view)))
+    }
+
+    /// The handle under `at`. An arrow that lies across what it moves has only its tip,
+    /// or someone taken by the chest would go through the floor.
+    fn handle(&self, at: [f32; 2], view: View) -> Option<(usize, Property, Gizmo)> {
+        let (property, gizmo) = self.gizmo(view)?;
+        let axis = gizmo.at(at)?;
+        if property == Property::Position && axis != Gizmo::MIDDLE {
+            let tip = *gizmo.lines()[axis].last()?;
+            if (at[0] - tip[0]).hypot(at[1] - tip[1]) > TIP {
+                let hit = self.scene().pick(view.share(at), view.aspect());
+                let object = hit.and_then(|hit| self.document().objects().get(hit.cube));
+                let whole = object.map(|object| self.document().whole(object.id()));
+                if whole.is_some_and(|whole| self.selection().contains(&whole)) {
+                    return None;
+                }
+            }
+        }
+        Some((axis, property, gizmo))
     }
 
     fn press(&mut self, event: PointerEvent, view: View) {
@@ -2240,8 +2262,7 @@ impl Editor {
             }
             return;
         }
-        let gizmo = self.gizmo(view).filter(|(_, g)| g.at(event.at).is_some());
-        let Some((property, gizmo)) = gizmo else {
+        let Some((_, property, gizmo)) = self.handle(event.at, view) else {
             return self.take_by_hand(event.at, view);
         };
         let Some(object) = self.object() else {
@@ -2509,6 +2530,20 @@ impl Editor {
                 self.look_at(self.span().zoom((-y * 0.002).exp(), at, last));
             }
             PointerKind::Hover => {}
+        }
+    }
+
+    /// Go through the rows to that of what is selected, if it is out of view.
+    pub(crate) fn show_lane(&mut self) {
+        let lanes = self.lanes();
+        self.lane = self.first_lane(lanes.len());
+        if let Some(at) = lanes.iter().position(|lane| lane.selected) {
+            let last = self.lane + crate::timeline::LANES - 1;
+            self.lane = if at > last {
+                self.lane + at - last
+            } else {
+                self.lane.min(at)
+            };
         }
     }
 

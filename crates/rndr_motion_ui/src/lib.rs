@@ -31,7 +31,8 @@
 //! | Ctrl or Cmd with C, V | Copies, and pastes in the middle of the view |
 //!
 //! Drag a thing to slide it over the ground. Drag beside it, or a floor, to turn the
-//! view, and with the right button to slide that. Scroll to zoom. The timeline slides
+//! view, and with the right button to slide that. An arrow moves it along one way, and
+//! where that lies across the thing only its tip does. Scroll to zoom. The timeline slides
 //! and zooms the same way. Shortcuts wait while a text field has focus. A scene, a model
 //! or a sound can be dropped on the window.
 //!
@@ -89,6 +90,7 @@
 //! **Shine**. That is for the object alone, and not for what is attached to it, but a
 //! character has one look for all of it. The video has the sky and the looks too.
 //!
+//! A new **Player** looks the way the view does, and so does the game at first.
 //! **Play** walks around in the scene as the first **Player**, or without one as what is
 //! selected or comes first, with W, A, S, D or the arrows, Shift to run, Space to jump, and F or a
 //! click to punch, or with a gamepad. It goes by the animations called idle, walk, run and jump, and one
