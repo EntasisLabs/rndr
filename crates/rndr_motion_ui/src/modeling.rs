@@ -342,8 +342,13 @@ fn named(step: &Step, is_first: bool) -> (&'static str, Icon) {
         What::Pull { .. } if is_first => ("Shape", Icon::Square),
         What::Spin { .. } if is_first => ("Spun shape", Icon::Circle),
         What::Blend { .. } if is_first => ("Smooth body", Icon::Layers),
+        What::Sweep { .. } if is_first => ("Swept shape", Icon::Layers),
         what if what.cuts() => ("Cut", Icon::Scissors),
-        What::Pull { .. } | What::Spin { .. } | What::Blend { .. } => ("Added", Icon::Plus),
+        What::Pull { .. } | What::Spin { .. } | What::Blend { .. } | What::Sweep { .. } => {
+            ("Added", Icon::Plus)
+        }
+        What::Shell { .. } => ("Shell", Icon::Square),
+        What::Array { .. } => ("Array", Icon::Layers),
         What::Bevel {
             edges, round: true, ..
         } if edges.len() == 1 => ("Round edge", Icon::PenTool),
@@ -1169,8 +1174,10 @@ impl Editor {
             ],
             What::Bevel { .. } => vec![("Size", StepNumber::Size)],
             What::Mirror { .. } => vec![("Middle", StepNumber::Middle)],
-            // Those are with the sections and corners.
-            What::Blend { .. } => Vec::new(),
+            // Those are with the sections and corners, or configured parametrically.
+            What::Blend { .. } | What::Sweep { .. } | What::Shell { .. } | What::Array { .. } => {
+                Vec::new()
+            }
         }
     }
 }

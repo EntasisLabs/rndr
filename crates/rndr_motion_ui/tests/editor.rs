@@ -1195,4 +1195,29 @@ fn an_object_gets_a_look_and_loses_it_again() {
     assert!([0, 1]
         .iter()
         .all(|at| object(&mut ui, *at).look.unwrap().shine == 0.6));
+
+    // Wave 1 PBR sliders (Metallic, Roughness, Clearcoat) edit the Look cleanly.
+    fill(&mut ui, &amount("Metallic"), "85");
+    fill(&mut ui, &amount("Roughness"), "20");
+    fill(&mut ui, &amount("Clearcoat"), "50");
+    let pbr = object(&mut ui, 0).look.unwrap();
+    assert!((pbr.metallic - 0.85).abs() < 1e-4);
+    assert_eq!(pbr.roughness, Some(0.2));
+    assert!((pbr.clearcoat - 0.5).abs() < 1e-4);
+
+    // Cycling the viewport shading mode updates the rendered Scene3d::view_mode.
+    assert_eq!(
+        ui.screen().shown().lock().unwrap().view_mode,
+        rndr_motion::ViewMode::Lit
+    );
+    ui.press("middle/center/tools/rest/view_mode").unwrap();
+    assert_eq!(
+        ui.screen().shown().lock().unwrap().view_mode,
+        rndr_motion::ViewMode::Unlit
+    );
+    ui.press("middle/center/tools/rest/view_mode").unwrap();
+    assert_eq!(
+        ui.screen().shown().lock().unwrap().view_mode,
+        rndr_motion::ViewMode::Clay
+    );
 }

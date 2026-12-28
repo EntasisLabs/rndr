@@ -1431,6 +1431,7 @@ impl Document {
             },
             skins: self.skins(frame),
             floor: Floor::Grid,
+            ..Scene3d::default()
         }
     }
 

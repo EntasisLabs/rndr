@@ -103,7 +103,7 @@ fn placed(spot: &Spot, at: Vec2, out: f64) -> DVec3 {
 }
 
 /// Rings with as many places each, all the way along, and closed at both ends.
-fn tube(
+pub(super) fn tube(
     rings: &[Vec<Vec<DVec3>>],
     sides: &[Vec<u64>],
     ends: [u64; 2],

@@ -1003,3 +1003,206 @@ fn a_made_shape_shows_what_is_through_its_hole_and_in_its_shadow() {
     };
     assert!(at(0.6) > at(0.0) + 50, "{} {}", at(0.6), at(0.0));
 }
+
+#[test]
+fn pbr_metallic_roughness_and_clearcoat_reflect_the_sky() {
+    let mut stage = Stage::new();
+    let render_sphere = |stage: &mut Stage, look: Look| {
+        {
+            let mut scene = stage.scene.lock().unwrap();
+            scene.sky = Some(Sky::new(SkyKind::Sunset));
+            scene.light = SkyKind::Sunset.light();
+            scene.floor = Floor::Plain;
+            scene.camera = OrbitCamera {
+                target: Vec3::Y * 0.6,
+                yaw: 0.35,
+                pitch: 0.18,
+                distance: 2.6,
+                ..OrbitCamera::default()
+            };
+            scene.cubes = vec![Cube {
+                shape: Shape::Sphere,
+                position: Vec3::Y * 0.6,
+                color: Color::rgb(0.95, 0.78, 0.32),
+                look,
+                ..Cube::default()
+            }];
+        }
+        stage.draw()
+    };
+
+    let matte = render_sphere(
+        &mut stage,
+        Look {
+            metallic: 0.0,
+            roughness: Some(0.92),
+            ..Look::default()
+        },
+    );
+    let gold = render_sphere(
+        &mut stage,
+        Look {
+            metallic: 1.0,
+            roughness: Some(0.08),
+            ..Look::default()
+        },
+    );
+    let clearcoated = render_sphere(
+        &mut stage,
+        Look {
+            metallic: 0.0,
+            roughness: Some(0.85),
+            clearcoat: 1.0,
+            ..Look::default()
+        },
+    );
+
+    // Polished gold reflects the sky environment strongly and differs visibly from matte.
+    let diff = |a: &RgbaImage, b: &RgbaImage| -> i64 {
+        (44..84)
+            .flat_map(|y| (44..84).map(move |x| apart(pixel(a, x, y), pixel(b, x, y)) as i64))
+            .sum()
+    };
+    assert!(
+        diff(&matte, &gold) > 30_000,
+        "metallic IBL reflection should change appearance"
+    );
+    assert!(
+        diff(&matte, &clearcoated) > 4_000,
+        "clearcoat specular lobe should visibly add sheen"
+    );
+}
+
+#[test]
+fn all_viewport_inspection_modes_render_distinct_diagnostic_buffers() {
+    use rndr_motion::ViewMode;
+
+    let mut stage = Stage::new();
+    {
+        let mut scene = stage.scene.lock().unwrap();
+        scene.sky = Some(Sky::new(SkyKind::Day));
+        scene.light = SkyKind::Day.light();
+        scene.floor = Floor::Plain;
+        scene.camera = OrbitCamera {
+            target: Vec3::Y * 0.5,
+            yaw: 0.0,
+            pitch: 0.35,
+            distance: 3.2,
+            ..OrbitCamera::default()
+        };
+        scene.cubes = vec![Cube {
+            position: Vec3::Y * 0.5,
+            color: Color::rgb(0.8, 0.25, 0.2),
+            look: Look {
+                metallic: 1.0,
+                roughness: Some(0.25),
+                ..Look::default()
+            },
+            ..Cube::default()
+        }];
+    }
+
+    let mut draw_mode = |mode: ViewMode| {
+        stage.scene.lock().unwrap().view_mode = mode;
+        stage.draw()
+    };
+
+    let normals = draw_mode(ViewMode::Normals);
+    let front_n = pixel(&normals, 64, 72);
+    // Front face points toward +Z => linear (0.5, 0.5, 1.0) => sRGB ~(187, 187, 255).
+    assert!(
+        front_n[2] > 235 && front_n[0].abs_diff(187) < 20,
+        "{front_n:?}"
+    );
+
+    let material = draw_mode(ViewMode::Material);
+    let mat_px = pixel(&material, 64, 72);
+    // Material view packs AO in R, roughness (0.25) in G, metallic (1.0) in B.
+    assert!(mat_px[2] > 230 && mat_px[1] < 160, "{mat_px:?}");
+
+    let clay = draw_mode(ViewMode::Clay);
+    let clay_px = pixel(&clay, 64, 72);
+    // Clay overrides red albedo with neutral gray-beige shading.
+    assert!((clay_px[0] - clay_px[2]).abs() < 30, "{clay_px:?}");
+
+    // Ensure every remaining ViewMode renders cleanly without GPU errors.
+    for mode in [
+        ViewMode::Lit,
+        ViewMode::Unlit,
+        ViewMode::AmbientOcclusion,
+        ViewMode::Cascades,
+        ViewMode::Wireframe,
+    ] {
+        let img = draw_mode(mode);
+        assert_eq!(alpha(&img, 64, 72), 255, "{mode:?}");
+    }
+}
+
+#[cfg(feature = "design")]
+#[test]
+fn cad_shelled_and_swept_design_renders_and_round_trips_through_glb() {
+    use rndr_motion::{Bench, Design, Flat, Spot, What};
+
+    let mut design = Design::new(What::Pull {
+        spot: Spot::LYING,
+        drawing: Flat::rectangle(1.2, 1.2),
+        range: [0.0, 1.0],
+        cuts: false,
+    });
+    design.add(What::Shell {
+        thickness: 0.12,
+        open: Vec::new(),
+    });
+    design.add(What::Sweep {
+        drawing: Flat::round(0.22, 0.22),
+        path: vec![
+            Vec3::new(0.55, 0.25, 0.0),
+            Vec3::new(0.95, 0.5, 0.0),
+            Vec3::new(0.55, 0.75, 0.0),
+        ],
+        smooth: true,
+        twist: 0.0,
+        scale_end: 1.0,
+        cuts: false,
+    });
+
+    let mut bench = Bench::default();
+    let built = bench.build(&design, false).unwrap();
+    let look = Look {
+        metallic: 0.9,
+        roughness: Some(0.2),
+        clearcoat: 0.5,
+        ..Look::default()
+    };
+    let glb = built
+        .form
+        .to_glb("CadMug", Color::rgb(0.85, 0.45, 0.18), look);
+    let imported = Arc::new(Model::read(glb).unwrap());
+
+    let mut stage = Stage::new();
+    let mut project = Project::default();
+    project
+        .add_model(imported, "ImportedCad", Vec3::ZERO)
+        .unwrap();
+    let mut scene = project.document().scene(
+        0.0,
+        OrbitCamera {
+            target: Vec3::Y * 0.5,
+            yaw: 0.4,
+            pitch: 0.3,
+            distance: 3.0,
+            ..OrbitCamera::default()
+        },
+    );
+    scene.sky = Some(Sky::new(SkyKind::Day));
+    scene.light = SkyKind::Day.light();
+    *stage.scene.lock().unwrap() = scene;
+
+    let image = stage.draw();
+    let center = pixel(&image, 64, 64);
+    assert_eq!(center[3], 255);
+    assert!(
+        center[0] > 20,
+        "imported CAD GLB should render visibly: {center:?}"
+    );
+}

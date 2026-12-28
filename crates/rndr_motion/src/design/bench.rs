@@ -294,6 +294,22 @@ fn take(step: &Step, before: Option<&Manifold>) -> Result<Manifold, Problem> {
             let tool = solid::blended(step.id, &spot, ribs, *smooth, [-first, last]);
             add(tool, *cuts)?
         }
+        What::Sweep {
+            drawing,
+            path,
+            smooth,
+            twist,
+            scale_end,
+            cuts,
+        } => {
+            let tool = super::sweep::swept(step.id, drawing, path, *smooth, *twist, *scale_end);
+            add(tool, *cuts)?
+        }
+        What::Shell { thickness, open } => {
+            let topology = Topology::of(there);
+            super::shell::shelled(there, &topology, step.id, f64::from(*thickness), open)?
+        }
+        What::Array { kind } => super::array::arrayed(there, *kind)?,
         What::Bevel { edges, size, round } => {
             let topology = Topology::of(there);
             let mut chains: Vec<usize> = edges.iter().filter_map(|id| topology.find(id)).collect();

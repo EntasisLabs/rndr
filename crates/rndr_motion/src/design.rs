@@ -7,13 +7,20 @@ use serde::{Deserialize, Serialize};
 
 use crate::form::{mesh, Corner, Make, Sketch, SketchError};
 
+#[cfg(feature = "design")]
+mod array;
 mod baked;
 #[cfg(feature = "design")]
 mod bench;
 #[cfg(feature = "design")]
 mod bevel;
+pub(crate) mod export_glb;
+#[cfg(feature = "design")]
+mod shell;
 #[cfg(feature = "design")]
 mod solid;
+#[cfg(feature = "design")]
+mod sweep;
 #[cfg(all(test, feature = "design"))]
 mod tests;
 #[cfg(feature = "design")]
@@ -25,10 +32,12 @@ pub use bench::{Bench, Built, Problem};
 #[cfg(feature = "design")]
 pub use topology::{EdgeLine, Touch};
 
-/// Steps in one design, edges in a bevel, and cross-sections in a blend.
+/// Steps in one design, edges in a bevel, cross-sections in a blend, points in a sweep, and array copies.
 const MOST_STEPS: usize = 200;
 const MOST_EDGES: usize = 200;
 const MOST_RIBS: usize = 32;
+const MOST_PATH: usize = 128;
+const MOST_COPIES: u32 = 64;
 /// How far from the middle anything can be, and how thin or short it can get.
 const FARTHEST: f32 = 100.0;
 const LEAST: f32 = 0.001;
@@ -231,6 +240,42 @@ pub struct Rib {
     pub outline: Vec<Corner>,
 }
 
+/// How [`What::Array`] repeats a solid.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ArrayKind {
+    /// Copies placed in a straight line, `step` apart.
+    Linear {
+        /// Offset from one copy to the next.
+        step: Vec3,
+        /// Total copies including the original (at least 2).
+        count: u32,
+    },
+    /// Copies rotated around an axis passing through `origin`.
+    Radial {
+        /// A point on the axis of rotation.
+        origin: Vec3,
+        /// Unit direction of the axis.
+        axis: Vec3,
+        /// Total copies including the original (at least 2).
+        count: u32,
+        /// Total sweep angle in radians (for example, `TAU` for a full circle).
+        angle: f32,
+    },
+}
+
+fn is_one_f32(v: &f32) -> bool {
+    (*v - 1.0).abs() < 1e-6
+}
+
+fn default_scale_end() -> f32 {
+    1.0
+}
+
+fn is_zero_f32(v: &f32) -> bool {
+    *v == 0.0
+}
+
 /// What a step does.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -268,6 +313,38 @@ pub enum What {
         /// Whether it is taken away from what is there.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         cuts: bool,
+    },
+    /// Sweep a flat cross-section along a 3D path using rotation-minimizing frames.
+    Sweep {
+        /// The cross-section profile.
+        drawing: Flat,
+        /// Control points along the 3D path (at least 2).
+        path: Vec<Vec3>,
+        /// Whether to interpolate a smooth spline through `path` or follow straight segments.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        smooth: bool,
+        /// Total twist angle in radians from start to end of the path.
+        #[serde(default, skip_serializing_if = "is_zero_f32")]
+        twist: f32,
+        /// Profile scale factor at the end of the path (starts at 1.0).
+        #[serde(default = "default_scale_end", skip_serializing_if = "is_one_f32")]
+        scale_end: f32,
+        /// Whether it is taken away from what is there.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        cuts: bool,
+    },
+    /// Hollow the existing solid into a thin-walled shell.
+    Shell {
+        /// Wall thickness in scene units (positive, inward).
+        thickness: f32,
+        /// Sides to leave open (empty leaves a fully enclosed hollow cavity).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        open: Vec<Side>,
+    },
+    /// Repeat the existing solid along a linear or radial pattern.
+    Array {
+        /// Pattern geometry and count.
+        kind: ArrayKind,
     },
     /// Take the sharpness off edges. Those that go inwards are filled up.
     Bevel {
@@ -420,6 +497,16 @@ impl Design {
                         grow(&mut rib.outline);
                     }
                 }
+                What::Sweep { drawing, path, .. } => {
+                    grow(&mut drawing.outline);
+                    drawing.holes.iter_mut().for_each(grow);
+                    path.iter_mut().for_each(|p| *p *= times);
+                }
+                What::Shell { thickness, .. } => *thickness *= times,
+                What::Array { kind } => match kind {
+                    ArrayKind::Linear { step, .. } => *step *= times,
+                    ArrayKind::Radial { origin, .. } => *origin *= times,
+                },
                 What::Bevel { edges, size, .. } => {
                     edges.iter_mut().for_each(|edge| edge.at *= times);
                     *size *= times;
@@ -466,7 +553,12 @@ impl Design {
                     _ => return None,
                 }
             }
-            What::Spin { .. } | What::Bevel { .. } | What::Mirror { .. } => return None,
+            What::Spin { .. }
+            | What::Sweep { .. }
+            | What::Shell { .. }
+            | What::Array { .. }
+            | What::Bevel { .. }
+            | What::Mirror { .. } => return None,
         }
         design.check().ok()?;
         Some(design)
@@ -503,8 +595,13 @@ impl What {
     /// Whether it takes away.
     pub fn cuts(&self) -> bool {
         match self {
-            Self::Pull { cuts, .. } | Self::Spin { cuts, .. } | Self::Blend { cuts, .. } => *cuts,
-            Self::Bevel { .. } | Self::Mirror { .. } => false,
+            Self::Pull { cuts, .. }
+            | Self::Spin { cuts, .. }
+            | Self::Blend { cuts, .. }
+            | Self::Sweep { cuts, .. } => *cuts,
+            Self::Shell { .. } | Self::Array { .. } | Self::Bevel { .. } | Self::Mirror { .. } => {
+                false
+            }
         }
     }
 
@@ -514,7 +611,11 @@ impl What {
             Self::Pull { spot, .. } | Self::Spin { spot, .. } | Self::Blend { spot, .. } => {
                 Some(spot)
             }
-            Self::Bevel { .. } | Self::Mirror { .. } => None,
+            Self::Sweep { .. }
+            | Self::Shell { .. }
+            | Self::Array { .. }
+            | Self::Bevel { .. }
+            | Self::Mirror { .. } => None,
         }
     }
 
@@ -555,6 +656,70 @@ impl What {
                     return Err(DesignError::Size);
                 }
             }
+            Self::Sweep {
+                drawing,
+                path,
+                twist,
+                scale_end,
+                ..
+            } => {
+                drawing.check(Make::Standing)?;
+                if path.len() > MOST_PATH {
+                    return Err(DesignError::Many);
+                }
+                if path.len() < 2
+                    || !twist.is_finite()
+                    || !(LEAST..=100.0).contains(scale_end)
+                    || !path
+                        .iter()
+                        .all(|p| p.is_finite() && p.abs().max_element() <= FARTHEST)
+                    || path.windows(2).any(|w| w[0].distance(w[1]) < LEAST)
+                {
+                    return Err(DesignError::Size);
+                }
+            }
+            Self::Shell { thickness, open } => {
+                if open.len() > MOST_EDGES {
+                    return Err(DesignError::Many);
+                }
+                if !(LEAST..=FARTHEST).contains(thickness) {
+                    return Err(DesignError::Size);
+                }
+            }
+            Self::Array { kind } => match *kind {
+                ArrayKind::Linear { step, count } => {
+                    if count > MOST_COPIES {
+                        return Err(DesignError::Many);
+                    }
+                    if count < 2
+                        || !step.is_finite()
+                        || step.length() < LEAST
+                        || step.abs().max_element() > FARTHEST
+                    {
+                        return Err(DesignError::Size);
+                    }
+                }
+                ArrayKind::Radial {
+                    origin,
+                    axis,
+                    count,
+                    angle,
+                } => {
+                    if count > MOST_COPIES {
+                        return Err(DesignError::Many);
+                    }
+                    if count < 2
+                        || !axis.is_normalized()
+                        || !origin.is_finite()
+                        || origin.abs().max_element() > FARTHEST
+                        || !angle.is_finite()
+                        || angle.abs() < LEAST
+                        || angle.abs() > std::f32::consts::TAU + 1e-4
+                    {
+                        return Err(DesignError::Size);
+                    }
+                }
+            },
             Self::Bevel { edges, size, .. } => {
                 if edges.len() > MOST_EDGES {
                     return Err(DesignError::Many);

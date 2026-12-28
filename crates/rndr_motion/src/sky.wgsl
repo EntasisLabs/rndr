@@ -69,6 +69,10 @@ fn sky_vs(@builtin(vertex_index) i: u32) -> SkyOut {
 
 @fragment
 fn sky_fs(in: SkyOut) -> @location(0) vec4<f32> {
+    let mode = u32(frame.render_cfg.w + 0.5);
+    if (mode == VIEW_NORMALS || mode == VIEW_MATERIAL || mode == VIEW_AO) {
+        return vec4(vec3(0.08, 0.09, 0.11), 1.0);
+    }
     let way = normalize(in.way);
     var color = air(way);
     let space = frame.ground.w < 0.5;
@@ -126,7 +130,20 @@ fn ground_fs(in: GridOut) -> @location(0) vec4<f32> {
     var albedo = frame.ground.rgb * (1.0 + (patches - 0.5) * 0.16 * calm);
     let line = ink * (1.0 - smoothstep(6.0, 26.0, away)) * frame.eye.w;
     albedo = mix(albedo, vec3(0.85, 0.9, 1.0), line * 0.55);
-    let color = surface(albedo, world, vec3(0.0, 1.0, 0.0), 0.0, 0.0, vec3(1.0, 0.0, 0.0)).rgb;
+    let color = surface(
+        albedo,
+        world,
+        vec3(0.0, 1.0, 0.0),
+        0.0,
+        in.clip.xy,
+        vec3(1.0, 0.0, 0.0),
+        vec3(0.0, 0.88, 0.0),
+        vec3(0.0),
+    ).rgb;
+    let mode = u32(frame.render_cfg.w + 0.5);
+    if (mode == VIEW_NORMALS || mode == VIEW_MATERIAL || mode == VIEW_AO) {
+        return vec4(color, 1.0);
+    }
     let way = normalize(world - frame.eye.xyz);
     // Where it stops, only haze is left of it.
     return vec4(mix(color, air(way), smoothstep(45.0, 116.0, away)), 1.0);

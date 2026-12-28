@@ -443,6 +443,17 @@ impl Editor {
                 holes: if prints {
                     self.holes_button()
                 },
+                view_mode: Button(
+                    self.view_mode.name(),
+                    icon = Eye,
+                    tooltip = "Cycle viewport shading mode (Lit, Clay, Normals, Material, AO, Cascades, Wireframe, Unlit)",
+                    variant = if self.view_mode == rndr_motion::ViewMode::Lit {
+                        Quiet
+                    } else {
+                        Secondary
+                    },
+                    on_press = NextViewMode,
+                ),
                 step: if self.level.snaps {
                     Button(
                         self.step_name(),

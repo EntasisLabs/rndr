@@ -15,6 +15,11 @@ use crate::quantized;
 use crate::sides;
 use crate::sight::Sight;
 
+mod pbr;
+mod tangents;
+
+pub(crate) use pbr::PbrMaterial;
+
 /// A mesh with bones, from a `.glb` or `.fbx` file. Without a skeleton it has one bone,
 /// which moves all of it.
 ///
@@ -74,12 +79,16 @@ pub(crate) struct Piece {
     pub two_sided: bool,
     /// What shapes do to it.
     pub morphs: Vec<Offsets>,
+    /// Physically-based material parameters and texture indices.
+    pub pbr: PbrMaterial,
 }
 
 #[derive(Clone, Copy)]
 pub(crate) struct Vertex {
     pub at: Vec3,
     pub normal: Vec3,
+    /// Unit tangent in `xyz` and bitangent handedness (`+1.0` or `-1.0`) in `w`.
+    pub tangent: Vec4,
     pub uv: Vec2,
     pub color: Vec4,
     /// What moves it, and by which shares. The shares add up to 1.
@@ -725,6 +734,7 @@ impl Reader<'_> {
         let blank = Vertex {
             at: Vec3::ZERO,
             normal: Vec3::ZERO,
+            tangent: Vec4::new(1.0, 0.0, 0.0, 1.0),
             uv: Vec2::ZERO,
             color: Vec4::ONE,
             binds: [first; 4],
@@ -749,6 +759,7 @@ impl Reader<'_> {
             return Ok(());
         }
         let material = part.material();
+        let pbr = PbrMaterial::from_gltf(&material);
         let look = material.pbr_metallic_roughness();
         // Older files have their colour elsewhere.
         let old = material.pbr_specular_glossiness();
@@ -800,6 +811,10 @@ impl Reader<'_> {
             }
             None => round_off(&mut vertices, &indices),
         }
+        match reader.read_tangents() {
+            Some(all) => tangents::from_gltf(&mut vertices, all),
+            None => tangents::compute(&mut vertices, &indices),
+        }
         let cutoff = match material.alpha_mode() {
             gltf::material::AlphaMode::Opaque => 0.0,
             gltf::material::AlphaMode::Mask => material.alpha_cutoff().unwrap_or(0.5),
@@ -816,6 +831,7 @@ impl Reader<'_> {
             cutoff,
             two_sided: material.double_sided(),
             morphs,
+            pbr,
         });
         Ok(())
     }
