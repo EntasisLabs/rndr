@@ -18,6 +18,12 @@ const MOVE: ToolButton = ("Move", Icon::Hand, "G", Mode::Handles(Tool::Move));
 const TURN: ToolButton = ("Turn", Icon::RefreshCw, "R", Mode::Handles(Tool::Rotate));
 const SIZE: ToolButton = ("Size", Icon::Maximize2, "S", Mode::Handles(Tool::Scale));
 const BUILDING: [ToolButton; 4] = [MOVE, TURN, SIZE, ("Draw", Icon::Pencil, "D", Mode::Draw)];
+/// Changing the shape of what is there.
+pub(crate) const MODELING: [ToolButton; 3] = [
+    ("Push", Icon::ArrowUpRight, "U", Mode::Push),
+    ("Bevel", Icon::PenTool, "B", Mode::Bevel),
+    ("Sketch", Icon::PenLine, "C", Mode::Sketch),
+];
 const ANIMATING: [ToolButton; 4] = [MOVE, TURN, SIZE, ("Pose", Icon::User, "P", Mode::Pose)];
 /// How a moment leaves for the next.
 const EASES: [(&str, Ease, &str); 3] = [
@@ -57,7 +63,7 @@ const JOINTS: [(&str, Vec3); 3] = [
 ];
 
 /// What the keyboard and the pointer do.
-pub(crate) const HINTS: [(&str, &str); 17] = [
+pub(crate) const HINTS: [(&str, &str); 18] = [
     ("Drag a thing", "move it"),
     ("Drag beside", "turn the view"),
     ("Right drag", "slide the view"),
@@ -69,6 +75,7 @@ pub(crate) const HINTS: [(&str, &str); 17] = [
     ("Alt drag arrow", "pull off a copy"),
     (HOLD_KEY, "snap, or don't"),
     ("G  R  S", "move, turn, size"),
+    ("U  B  C", "push, bevel, sketch"),
     ("T", "put down on what is under"),
     ("N", "snap on or off"),
     ("F", "look at it"),
@@ -192,6 +199,7 @@ impl Editor {
     #[view]
     fn toolbar(&self) -> View<Act> {
         let can_save = self.is_changed() || self.is_typing();
+        let still = self.is_still();
         let prints = self.prints();
         Row {
             gap: style::BAR,
@@ -230,7 +238,7 @@ impl Editor {
                     role = Caption,
                 ),
             },
-            work: if !prints {
+            work: if !still {
                 Row {
                     width: Hug,
                     gap: style::TIGHT,
@@ -274,7 +282,17 @@ impl Editor {
                 print: if prints {
                     self.print_button()
                 },
-                share: if !prints {
+                keep: if self.models() {
+                    Button(
+                        "Save to My shapes",
+                        icon = Shapes,
+                        variant = Primary,
+                        tooltip = "Then it is in every game",
+                        enabled = !self.document().objects().is_empty(),
+                        on_press = Act::KeepAll,
+                    )
+                },
+                share: if !still {
                     Button(
                         "Share",
                         icon = Share2,
@@ -286,7 +304,7 @@ impl Editor {
                         on_press = Select(Pick::Video),
                     )
                 },
-                play: if !prints {
+                play: if !still {
                     Button(
                         "Play",
                         icon = Play,
@@ -321,13 +339,15 @@ impl Editor {
 
     #[view]
     fn objects(&self) -> View<Act> {
-        let scene = if self.prints() { &[][..] } else { &SCENE[..] };
+        let scene = if self.is_still() { &[][..] } else { &SCENE[..] };
         Scroll {
             height: Fill,
             padding: style::PANEL,
             gap: style::TIGHT,
             title: Text(
-                if self.prints() {
+                if self.models() {
+                    "Parts"
+                } else if self.prints() {
                     "On the bed"
                 } else {
                     "In the scene"
@@ -391,15 +411,18 @@ impl Editor {
             Work::Animate => ANIMATING,
         };
         let prints = self.prints();
-        // What is drawn on something isn't printed.
-        let tools = &tools[..if prints { 3 } else { 4 }];
+        // What is drawn on something isn't printed, nor modeled.
+        let tools = &tools[..if self.is_still() { 3 } else { 4 }];
+        // In a game they are with the object, so that there is room for all.
+        let still = self.is_still();
+        let more = if still { &MODELING[..] } else { &[] };
         let some = self.object().is_some();
         Row {
             gap: style::BAR,
             padding: style::SMALL,
             align: Center,
             style: Style { fill: Content },
-            tool: for (name, icon, keys, mode) in tools.iter().copied() {
+            tool: for (name, icon, keys, mode) in tools.iter().chain(more).copied() {
                 Button(
                     name,
                     key = name,
@@ -428,31 +451,45 @@ impl Editor {
                         on_press = NextStep,
                     )
                 },
-                snap: Button(
-                    if self.level.snaps {
-                        "Snap on"
-                    } else {
-                        "Snap off"
-                    },
-                    icon = Table,
-                    tooltip = "Move in steps. Key N",
-                    variant = if self.level.snaps { Secondary } else { Quiet },
-                    on_press = Snap,
-                ),
-                look: IconButton(
-                    Eye,
-                    label = "Look at it",
-                    tooltip = "Look at it. Key F",
-                    enabled = some,
-                    on_press = Look,
-                ),
-                drop: IconButton(
-                    ArrowDown,
-                    label = "Put down on what is under it",
-                    tooltip = "Put it down. Key T",
-                    enabled = some,
-                    on_press = Drop,
-                ),
+                snap: if still {
+                    IconButton(
+                        Table,
+                        label = "Move in steps",
+                        tooltip = "Move in steps. Key N",
+                        variant = if self.level.snaps { Secondary } else { Quiet },
+                        on_press = Snap,
+                    )
+                } else {
+                    Button(
+                        if self.level.snaps {
+                            "Snap on"
+                        } else {
+                            "Snap off"
+                        },
+                        icon = Table,
+                        tooltip = "Move in steps. Key N",
+                        variant = if self.level.snaps { Secondary } else { Quiet },
+                        on_press = Snap,
+                    )
+                },
+                look: if !still {
+                    IconButton(
+                        Eye,
+                        label = "Look at it",
+                        tooltip = "Look at it. Key F",
+                        enabled = some,
+                        on_press = Look,
+                    )
+                },
+                drop: if !still {
+                    IconButton(
+                        ArrowDown,
+                        label = "Put down on what is under it",
+                        tooltip = "Put it down. Key T",
+                        enabled = some,
+                        on_press = Drop,
+                    )
+                },
                 duplicate: IconButton(
                     Copy,
                     label = "Duplicate",
@@ -475,7 +512,7 @@ impl Editor {
         let placed = self.handled();
         let tool = match self.mode {
             Mode::Handles(Tool::Rotate) if self.held_by().is_some() => None,
-            Mode::Handles(tool) if !self.attaching => Some(tool),
+            Mode::Handles(tool) if !self.attaching && !self.shows_ribs() => Some(tool),
             _ => None,
         };
         let active = self.held_axis().or(self.hover);
@@ -493,6 +530,7 @@ impl Editor {
         // The editor's own view is only filmed when there is no camera.
         let through = self.through;
         let prints = self.prints();
+        let marks = self.marks();
         let films = self.selected == Some(Pick::Video) && self.document().camera().is_none();
         let video = (through || films).then(|| self.document().size());
         Canvas(
@@ -502,6 +540,7 @@ impl Editor {
             draw = move |world, canvas, size| {
                 let view = rndr_motion::View { camera, size };
                 overlay::selection(world, canvas, view, &outlined);
+                overlay::marks(world, canvas, view, &marks);
                 if let Some(placed) = &placed {
                     overlay::handles(world, canvas, view, placed, tool, active, prints);
                 }
@@ -524,7 +563,8 @@ impl Editor {
         let object = self.object().is_some() && !drawing && !self.shows_keys;
         // Without anything selected, this is about the scene.
         let prints = self.prints();
-        let light = !prints && !drawing && matches!(self.selected, None | Some(Pick::Light));
+        let light =
+            !self.is_still() && !drawing && matches!(self.selected, None | Some(Pick::Light));
         let shows = |pick| self.selected == Some(pick) && !self.shows_keys;
         Scroll {
             width: 268,
@@ -577,6 +617,9 @@ impl Editor {
                     }
                 }
             },
+            steps: if object && self.has_steps() && !self.is_still() {
+                self.step_list()
+            },
             look: if object && !prints && self.work == Work::Build {
                 self.surface()
             },
@@ -612,7 +655,7 @@ impl Editor {
                     names: Text(self.names(), role = Caption),
                 }
             },
-            role: if builds && !prints {
+            role: if builds && !self.is_still() {
                 self.role()
             },
             solid: if prints {
@@ -631,10 +674,18 @@ impl Editor {
             color: if builds && !bone && !is_hole {
                 self.color()
             },
+            steps: if self.is_still() && self.has_steps() {
+                self.step_list()
+            },
             tall: if builds && !several && self.is_character() {
                 self.field("Height", Field::Tall)
             },
-            shape: if builds && !several && self.object().is_some_and(|o| o.form().is_some()) {
+            shape: if builds
+                && !several
+                && self
+                    .object()
+                    .is_some_and(|o| o.form().is_some_and(|form| form.sketch().is_some()))
+            {
                 Button("Change its shape", icon = Pencil, on_press = ChangeShape)
             },
             keep: if builds && several && self.can_keep() {
@@ -754,7 +805,7 @@ impl Editor {
             attached: if open {
                 self.attached()
             },
-            joint: if open && !several && !self.prints() {
+            joint: if open && !several && !self.is_still() {
                 self.joint()
             },
             keep: if open && !several && self.work == Work::Build && self.can_keep() {

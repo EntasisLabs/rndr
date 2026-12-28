@@ -179,7 +179,7 @@ fn a_new_form_goes_everywhere_the_old_one_is_and_keeps_its_place() {
     assert!((low - 2.0).abs() < 1e-4, "{low}");
 
     // A spun one has no front to draw on but the one that goes round.
-    let mut spun = high.sketch().clone();
+    let mut spun = high.sketch().unwrap().clone();
     spun.make = Make::Lying;
     let to = Arc::new(Form::new(spun).unwrap());
     let edit = Edit::Reshape { from: high, to };

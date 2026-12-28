@@ -18,7 +18,7 @@ fn begin() -> Ui {
     let mut ui = Harness::build(Editor::welcome(), (1240.0, 780.0), |_| {});
     rndr_motion_ui::install(ui.app());
     ui.run(&format!(
-        "press cards/card/Blank/begin
+        "press cards/row/1/card/Blank/begin
          press {SHAPES}/sections/section/Shapes"
     ))
     .unwrap();
@@ -126,10 +126,10 @@ fn corners_and_sides_can_be_pulled_and_taken_out() {
     done(&mut ui);
     let made = form(&ui, "Square");
     let near = |at: [f32; 2]| {
-        let mut all = made.sketch().outline.iter();
+        let mut all = made.sketch().unwrap().outline.iter();
         all.any(|c| (c.at[0] - at[0]).hypot(c.at[1] - at[1]) < 1e-3)
     };
-    assert_eq!(made.sketch().outline.len(), 5);
+    assert_eq!(made.sketch().unwrap().outline.len(), 5);
     assert!(near([0.3, 0.8]) && near([0.1, 0.2]), "{made:?}");
 
     ui.press("middle/inspector/object/shape").unwrap();
@@ -138,7 +138,7 @@ fn corners_and_sides_can_be_pulled_and_taken_out() {
     ui.press("bar/undo").unwrap();
     ui.press("bar/redo").unwrap();
     done(&mut ui);
-    assert_eq!(form(&ui, "Square").sketch().outline.len(), 4);
+    assert_eq!(form(&ui, "Square").sketch().unwrap().outline.len(), 4);
 }
 
 #[test]
@@ -165,7 +165,7 @@ fn a_corner_that_is_held_can_be_taken_out() {
     pointer(at[0], false, true);
     pointer(at[0], false, false);
     done(&mut ui);
-    assert_eq!(form(&ui, "Square").sketch().outline.len(), 3);
+    assert_eq!(form(&ui, "Square").sketch().unwrap().outline.len(), 3);
 }
 
 #[test]
@@ -201,7 +201,7 @@ fn a_hole_is_cut_and_one_outside_is_refused_until_it_is_back() {
     ui.press("bar/undo").unwrap();
     done(&mut ui);
     let made = form(&ui, "Square");
-    let [hole] = made.sketch().holes.as_slice() else {
+    let [hole] = made.sketch().unwrap().holes.as_slice() else {
         panic!("{made:?}");
     };
     assert!(hole.iter().all(|c| c.round == 1.0));
@@ -220,7 +220,7 @@ fn a_line_drawn_by_hand_or_by_clicks_becomes_the_outline() {
     pull(&mut ui, size, &ring);
     done(&mut ui);
     let made = form(&ui, "Shape");
-    assert!(made.sketch().outline.len() < 30, "{made:?}");
+    assert!(made.sketch().unwrap().outline.len() < 30, "{made:?}");
     assert!((made.size() - Vec3::new(0.8, 0.8, 0.3)).abs().max_element() < 0.03);
 
     ui.press(&format!("{SHAPES}/make")).unwrap();
@@ -233,7 +233,7 @@ fn a_line_drawn_by_hand_or_by_clicks_becomes_the_outline() {
     // Back on the first.
     pull(&mut ui, size, &[[-0.4, 0.0], [-0.4, 0.0]]);
     done(&mut ui);
-    assert_eq!(form(&ui, "Shape 2").sketch().outline.len(), 3);
+    assert_eq!(form(&ui, "Shape 2").sketch().unwrap().outline.len(), 3);
 }
 
 #[test]
@@ -253,7 +253,7 @@ fn half_of_something_is_spun_and_escape_only_gives_up_what_is_being_drawn() {
     .unwrap();
     done(&mut ui);
     let made = form(&ui, "Pot");
-    assert_eq!(made.sketch().make, Make::Spun);
+    assert_eq!(made.sketch().unwrap().make, Make::Spun);
     assert!((made.size().x - made.size().z).abs() < 0.01);
     assert_eq!(kept(&ui), ["Pot"]);
 }
@@ -371,7 +371,7 @@ impl Mine {
         let mut ui = Harness::build(editor, (1240.0, 780.0), |_| {});
         rndr_motion_ui::install(ui.app());
         if starts {
-            ui.press("cards/card/Blank/begin").unwrap();
+            ui.press("cards/row/1/card/Blank/begin").unwrap();
         }
         ui.press(&format!("{SHAPES}/sections/section/Shapes"))
             .unwrap();
@@ -388,7 +388,7 @@ impl Mine {
     fn thickness(&self, index: usize) -> f32 {
         let text = std::fs::read_to_string(self.file()).unwrap();
         let own = Document::from_json(&text).unwrap();
-        own.kept()[index].form().unwrap().sketch().thick
+        own.kept()[index].form().unwrap().sketch().unwrap().thick
     }
 }
 

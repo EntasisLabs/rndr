@@ -280,6 +280,21 @@ fn pieces(lines: &[Vec<Vec2>], spun: bool) -> Vec<Vec<Vec2>> {
 }
 
 impl Hull {
+    /// Of `points` and the triangles between them, against the clock from outside.
+    pub fn new(points: Vec<Vec3>, corners: &[[u32; 3]]) -> Self {
+        let sides = corners.iter().filter_map(|corners| {
+            let [a, b, c] = corners.map(|v| points[v as usize]);
+            let out = (b - a).cross(c - a);
+            (out.length_squared() > 1e-16).then(|| ([a, b, c], out.normalize()))
+        });
+        Self {
+            sides: sides.collect(),
+            low: points.iter().copied().fold(Vec3::INFINITY, Vec3::min),
+            high: points.iter().copied().fold(Vec3::NEG_INFINITY, Vec3::max),
+            points,
+        }
+    }
+
     /// Between flat `rings` with as many places each. The first is seen from outside
     /// with its places against the clock, and the last from behind.
     fn between(rings: &[Vec<Vec3>]) -> Self {

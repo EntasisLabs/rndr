@@ -86,6 +86,9 @@ pub struct Document {
     /// The printer that it is for, when it is something to print.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     printer: Option<Printer>,
+    /// It is there to model something in, so nothing moves or plays.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    models: bool,
     /// Ids are never used twice, so an old one can't name a new object.
     next_id: u64,
 }
@@ -260,6 +263,7 @@ impl Default for Document {
             called: Vec::new(),
             kept: Vec::new(),
             printer: None,
+            models: false,
             next_id: 1,
         }
     }
@@ -922,6 +926,8 @@ pub enum Edit {
     SetHole(ObjectId, bool),
     /// Say which printer the document is for, or that it isn't something to print.
     SetPrinter(Option<Printer>),
+    /// Say whether the document is there to model something in.
+    SetModels(bool),
     /// Change a property. If it has keys, this changes or makes the one on
     /// `frame`. Moving or turning something that is attached to nothing takes
     /// along what is planted on it.
@@ -1100,6 +1106,15 @@ pub enum Edit {
         /// The one they get.
         to: Arc<Form>,
     },
+    /// Give one object the form that a [`Design`](crate::Design) of it came to. What
+    /// didn't change of it stays just where it is, at the size that it has now. The design
+    /// starts with [`Bench::design_of`](crate::Bench::design_of) the object.
+    Remake {
+        /// The object. A cube, sphere or cylinder can get one too.
+        id: ObjectId,
+        /// The form it gets.
+        to: Arc<Form>,
+    },
     /// Several changes as one step, in order. One that is refused refuses them all.
     All(Vec<Edit>),
 }
@@ -1124,6 +1139,8 @@ pub enum EditError {
     OtherBones,
     /// There is nothing to draw on.
     NoFace,
+    /// It has no inside, or it came from a file, so it can't be modeled.
+    NoInside,
     /// There is no camera.
     NoCamera,
     /// There is no key on that frame.
@@ -1179,6 +1196,7 @@ impl std::fmt::Display for EditError {
             Self::NoBlock => "That animation isn't on the timeline any more",
             Self::OtherBones => "Its bones don't match this character's",
             Self::NoFace => "A character's skin can't be drawn on yet",
+            Self::NoInside => "Only something solid can be modeled",
             Self::NoCamera => "There is no camera",
             Self::NoKey => "There is no key on that frame",
             Self::Frame => "That frame is after the end",
@@ -1653,6 +1671,7 @@ impl Document {
                 printer.as_ref().map_or(Ok(()), Printer::check)?;
                 self.printer = printer;
             }
+            Edit::SetModels(models) => self.models = models,
             Edit::Set {
                 id,
                 property,
@@ -1841,6 +1860,7 @@ impl Document {
             Edit::RenameKept(index, name) => self.rename_kept(index, name)?,
             Edit::Forget(index) => self.forget(index)?,
             Edit::Reshape { from, to } => self.reshape(&from, &to)?,
+            Edit::Remake { id, to } => self.remake(id, &to)?,
             Edit::Paste { copied, by, frame } => self.paste(&copied, by, frame)?,
             Edit::All(edits) => edits.into_iter().try_for_each(|edit| self.apply(edit))?,
         }

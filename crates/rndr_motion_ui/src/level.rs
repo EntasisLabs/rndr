@@ -17,6 +17,8 @@ use crate::moves::parts;
 pub(crate) const STEPS: [f32; 3] = [0.25, 0.5, 1.0];
 /// The same for something to print: one millimetre, five and ten.
 pub(crate) const PRINT_STEPS: [f32; 3] = [0.1, 0.5, 1.0];
+/// And for something to model.
+pub(crate) const MODEL_STEPS: [f32; 3] = [0.05, 0.1, 0.25];
 /// Degrees that things turn by then.
 const TURN: f32 = 15.0;
 /// A view that goes further than this over the ground isn't looking at a place.
@@ -38,7 +40,8 @@ pub(crate) struct Level {
     pub step: f32,
     /// Whether snapping was turned on or off by hand.
     pub chosen: bool,
-    copied: Option<Arc<Copied>>,
+    /// What was copied, here or in what was open before.
+    pub copied: Option<Arc<Copied>>,
     /// The last duplicate, and the middle of what it was made of.
     last: Option<(Vec<ObjectId>, Vec3)>,
 }
@@ -420,6 +423,9 @@ impl Editor {
             // Half a centimetre, as things there are placed finely.
             return self.level.step.max(STEPS[1]);
         }
+        if self.models() {
+            return STEPS[0];
+        }
         if self.level.snaps {
             self.level.step
         } else {
@@ -559,7 +565,7 @@ impl Editor {
 
     /// Have the view look at `at`, when that is out of sight.
     pub(crate) fn show_place(&mut self, at: Vec3) {
-        if self.prints() {
+        if self.is_still() {
             return self.show_all_of_it();
         }
         let view = View {
@@ -623,7 +629,7 @@ impl Editor {
     pub(crate) fn is_floor(&self, id: ObjectId) -> bool {
         let sides = self.document().bounds(&[id], self.frame);
         // What is printed is flat more often than not.
-        let sides = sides.filter(|_| !self.prints());
+        let sides = sides.filter(|_| !self.is_still());
         sides.is_some_and(|[low, high]| {
             let size = high - low;
             let wide = size.x.min(size.z);
@@ -687,7 +693,13 @@ impl Editor {
 
     /// The next size of a step, round and round.
     pub(crate) fn next_step(&mut self) {
-        let steps = if self.prints() { PRINT_STEPS } else { STEPS };
+        let steps = if self.prints() {
+            PRINT_STEPS
+        } else if self.models() {
+            MODEL_STEPS
+        } else {
+            STEPS
+        };
         let at = steps.iter().position(|step| *step == self.level.step);
         self.level.step = steps[at.map_or(1, |at| (at + 1) % steps.len())];
         (self.level.snaps, self.level.chosen) = (true, true);

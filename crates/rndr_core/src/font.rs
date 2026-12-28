@@ -1188,7 +1188,10 @@ fn ellipsis_line(
         return flat;
     }
     let width = |sample: &str| engine.measure(sample, style, spans, f32::INFINITY).width;
-    if width(&flat) <= max_width {
+    // Both sides of a box are put on whole pixels, so it can end up that much
+    // narrower than the text it was made for.
+    const ROUNDED_OFF: f32 = 1.0;
+    if width(&flat) <= max_width + ROUNDED_OFF {
         return flat;
     }
     const ELLIPSIS: char = '\u{2026}';

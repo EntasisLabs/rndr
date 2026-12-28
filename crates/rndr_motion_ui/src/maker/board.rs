@@ -1,6 +1,7 @@
 //! The board that an outline is drawn on.
 
 use rndr_core::{Color, World};
+use rndr_motion::glam::Vec3;
 use rndr_motion::{Corner, Make, Sketch};
 use rndr_paint::{Canvas, Cap, FillRule, Path, Stroke};
 use rndr_ui::{Token, UiTheme};
@@ -10,6 +11,8 @@ use crate::sun::circle;
 /// How far from a corner the pointer still has it, and from a line.
 pub const DOT: f32 = 10.0;
 const LINE: f32 = 7.0;
+/// And from a corner of what is drawn on.
+pub const CORNER: f32 = 7.0;
 /// Lines closer to each other than this only look busy.
 const GAP: f32 = 9.0;
 /// How far a line drawn by hand may be from the corners it is made of, in points.
@@ -32,6 +35,14 @@ impl Sight {
             middle: [0, 1].map(|way| (low[way] + high[way]) * 0.5),
             reach: (wide.max(high_) * 1.35).clamp(0.2, 120.0),
         }
+    }
+
+    /// The same with what it is drawn on.
+    pub fn with(sketch: &Sketch, guide: &[Vec<[f32; 2]>]) -> Self {
+        let mut all = sketch.clone();
+        let guide = guide.iter().flatten().map(|at| Corner::sharp(*at));
+        all.outline.extend(guide);
+        Self::around(&all)
     }
 
     /// Whether all of it shows, and isn't tiny.
@@ -85,6 +96,12 @@ fn bounds(sketch: &Sketch) -> [[f32; 2]; 2] {
         }
     }
     ends
+}
+
+/// How wide and high it is.
+pub fn size(sketch: &Sketch) -> Vec3 {
+    let [low, high] = bounds(sketch);
+    Vec3::new(high[0] - low[0], high[1] - low[1], 0.0)
 }
 
 /// The outline, and then the holes.
@@ -295,6 +312,8 @@ fn simpler(line: &[[f32; 2]], close: f32) -> Vec<[f32; 2]> {
 pub struct Shown {
     pub sight: Sight,
     pub sketch: Sketch,
+    /// The lines of what it is drawn on.
+    pub guide: Vec<Vec<[f32; 2]>>,
     /// Nothing can be made of it.
     pub is_wrong: bool,
     pub picked: Option<(usize, Option<usize>)>,
@@ -348,6 +367,17 @@ pub fn draw(world: &World, canvas: &mut Canvas, size: [f32; 2], shown: &Shown) {
         color(Token::SubtleStroke),
         color(Token::StrongStroke),
     );
+    let mut guide = Path::builder();
+    for line in &shown.guide {
+        for (index, at) in line.iter().enumerate() {
+            if index == 0 {
+                guide.move_to(board.to(*at));
+            } else {
+                guide.line_to(board.to(*at));
+            }
+        }
+    }
+    canvas.stroke(guide.build(), color(Token::Secondary), Stroke::solid(1.5));
     let focus = color(Token::Focus);
     let ink = if shown.is_wrong {
         color(Token::HueRed)

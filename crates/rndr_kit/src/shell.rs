@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use rndr_core::{App, LogicalSize, SystemAppearance, TextEngine, WindowConfig};
-use rndr_render::{encode_png, Exporter, ParleyText};
+use rndr_render::{encode_png, ExportError, Exporter, ParleyText};
 
 use crate::appearance::{self, Appearance};
 use crate::harness::Harness;
@@ -203,17 +203,18 @@ where
         if plan.tree {
             print!("{}", ui.tree());
         }
+        let mut gpu = None;
         if let Some(source) = &plan.script {
             let script = match source.as_str() {
                 "-" => std::io::read_to_string(std::io::stdin())?,
                 file => std::fs::read_to_string(file)
                     .map_err(|e| format!("can't read script `{file}`: {e}"))?,
             };
-            let printed = ui.run_with(&script, &mut |ui, path| snap(ui, path))?;
+            let printed = ui.run_with(&script, &mut |ui, path| snap(ui, &mut gpu, path))?;
             print!("{printed}");
         }
         if let Some(path) = &plan.snap {
-            snap(&mut ui, path)?;
+            snap(&mut ui, &mut gpu, path)?;
         }
         Ok(())
     }
@@ -235,8 +236,9 @@ fn fonts() -> Arc<dyn TextEngine> {
     Arc::new(ParleyText::bundled())
 }
 
-/// Draw the screen to a PNG at twice its size.
-fn snap<C>(ui: &mut Harness<C>, path: &str) -> Result<(), String>
+/// Draw the screen to a PNG at twice its size. All pictures of a run are drawn by one
+/// `gpu`: an effect keeps what it made on it.
+fn snap<C>(ui: &mut Harness<C>, gpu: &mut Option<Exporter>, path: &str) -> Result<(), String>
 where
     C: UiConsumer + 'static,
     C::Action: Clone + 'static,
@@ -247,17 +249,20 @@ where
     let (width, height) = ui.size();
     let app = ui.app();
     let frame = rndr_paint::frame(app);
-    let image = Exporter::new()
-        .and_then(|mut gpu| {
-            gpu.render_frame(
-                Some(app.world()),
-                &frame,
-                (width * 2.0) as u32,
-                (height * 2.0) as u32,
-                2.0,
-            )
-        })
-        .map_err(|e| format!("can't draw: {e}"))?;
+    let cannot = |e: ExportError| format!("can't draw: {e}");
+    let gpu = match gpu {
+        Some(gpu) => gpu,
+        None => gpu.insert(Exporter::new().map_err(cannot)?),
+    };
+    let image = gpu
+        .render_frame(
+            Some(app.world()),
+            &frame,
+            (width * 2.0) as u32,
+            (height * 2.0) as u32,
+            2.0,
+        )
+        .map_err(cannot)?;
     let png = encode_png(&image).map_err(|e| format!("can't encode: {e}"))?;
     std::fs::write(path, png).map_err(|e| format!("can't write `{path}`: {e}"))
 }

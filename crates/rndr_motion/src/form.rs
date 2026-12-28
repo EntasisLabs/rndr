@@ -1,14 +1,17 @@
 //! Shapes that people make: a flat outline, pulled thick or spun round.
 
+use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
 use glam::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
+use crate::design::{Baked, Design, DesignError, Kept as Designed};
 use crate::scene::Face;
 
 mod hulls;
-mod mesh;
+pub(crate) mod mesh;
+pub(crate) mod smooth;
 #[cfg(test)]
 mod tests;
 
@@ -130,7 +133,7 @@ impl Sketch {
             .collect()
     }
 
-    fn check(&self) -> Result<(), SketchError> {
+    pub(crate) fn check(&self) -> Result<(), SketchError> {
         if self.loops().any(|corners| corners.len() < 3) {
             return Err(SketchError::Few);
         }
@@ -165,11 +168,12 @@ impl Sketch {
     }
 }
 
-/// A shape made of a [`Sketch`]. As a [`Shape`](crate::Shape) it is squeezed into a box
+/// A shape made of a [`Sketch`] or a [`Design`]. As a [`Shape`](crate::Shape) it is squeezed into a box
 /// one unit on each side, and [`Self::size`] is how large it was drawn.
 #[derive(Clone, Serialize, Deserialize)]
-#[serde(try_from = "Sketch", into = "Sketch")]
+#[serde(try_from = "Written", into = "Written")]
 pub struct Form {
+    /// Of one that isn't made of a sketch it is empty.
     sketch: Sketch,
     size: Vec3,
     /// The middle of its box, from where the sketch has 0.
@@ -180,18 +184,42 @@ pub struct Form {
     /// Holes were cut into it, so it isn't what the sketch says. Such a one is only for
     /// a scene, and no other is the same. 0 for all others.
     cut: u64,
+    design: Option<Designed>,
+}
+
+/// A [`Form`] in a file: a sketch, or a design with what it came to.
+#[derive(Serialize, Deserialize)]
+struct Written {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    design: Option<Design>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    baked: Option<Baked>,
+    #[serde(flatten)]
+    sketch: Option<Sketch>,
 }
 
 impl std::fmt::Debug for Form {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // The rest follows from it, and is long.
-        f.debug_tuple("Form").field(&self.sketch).finish()
+        let mut form = f.debug_tuple("Form");
+        match self.design() {
+            Some(design) => form.field(design),
+            None => form.field(&self.sketch),
+        };
+        form.finish()
     }
 }
 
 impl PartialEq for Form {
     fn eq(&self, other: &Self) -> bool {
-        self.cut == other.cut && self.sketch == other.sketch
+        self.cut == other.cut
+            && self.sketch == other.sketch
+            && match (&self.design, &other.design) {
+                // What they came to goes by the steps.
+                (Some(own), Some(other)) => Arc::ptr_eq(own, other) || own.0 == other.0,
+                (None, None) => true,
+                _ => false,
+            }
     }
 }
 
@@ -203,11 +231,36 @@ impl TryFrom<Sketch> for Form {
     }
 }
 
-impl From<Form> for Sketch {
-    fn from(form: Form) -> Self {
-        form.sketch
+impl TryFrom<Written> for Form {
+    type Error = DesignError;
+
+    fn try_from(written: Written) -> Result<Self, DesignError> {
+        match (written.design, written.baked, written.sketch) {
+            (Some(design), Some(baked), _) => {
+                design.check()?;
+                Self::baked(design, baked)
+            }
+            (None, None, Some(sketch)) => Ok(Self::new(sketch)?),
+            _ => Err(DesignError::Baked),
+        }
     }
 }
+
+impl From<Form> for Written {
+    fn from(form: Form) -> Self {
+        let (design, baked) = form.design.map(Arc::unwrap_or_clone).unzip();
+        Self {
+            sketch: design.is_none().then_some(form.sketch),
+            design,
+            baked,
+        }
+    }
+}
+
+/// How alike the normals of two triangles are that bend into each other.
+pub(crate) const BENDS: f64 = 0.95;
+/// The shortest line of an outline, as a share of the longest side.
+const CRUMB: f32 = 0.05;
 
 impl Form {
     /// Make a shape of `sketch`.
@@ -226,7 +279,51 @@ impl Form {
             sketch,
             edges: OnceLock::new(),
             cut: 0,
+            design: None,
         })
+    }
+
+    /// The shape that `design` came to.
+    pub(crate) fn baked(design: Design, baked: Baked) -> Result<Self, DesignError> {
+        let places = &baked.surface.places;
+        let low = places.iter().copied().fold(Vec3::INFINITY, Vec3::min);
+        let high = places.iter().copied().fold(Vec3::NEG_INFINITY, Vec3::max);
+        let (size, middle) = (high - low, (low + high) * 0.5);
+        if !baked.is_ok() || size.min_element() < LEAST_SIZE {
+            return Err(DesignError::Empty);
+        }
+        let exact: Vec<glam::DVec3> = places.iter().map(|at| at.as_dvec3()).collect();
+        let corners = &baked.surface.corners;
+        let normals = smooth::normals(&exact, corners, BENDS);
+        let all = corners.iter().zip(normals).flat_map(|(corners, normals)| {
+            [0, 1, 2].map(|at| {
+                let place = (places[corners[at] as usize] - middle) / size;
+                let normal = normals[at].as_vec3() * size;
+                [place, normal.normalize_or_zero()]
+            })
+        });
+        Ok(Self {
+            sketch: nothing(),
+            size,
+            middle,
+            mesh: Mesh::cut(all.collect()),
+            hulls: baked.hulls(middle, size),
+            edges: OnceLock::new(),
+            cut: 0,
+            design: Some(Arc::new((design, baked))),
+        })
+    }
+
+    /// The steps it was made in, when it was.
+    pub fn design(&self) -> Option<&Design> {
+        self.design.as_ref().map(|own| &own.0)
+    }
+
+    /// Its places and triangles, when it was made of a design. They are closed.
+    #[cfg(feature = "print")]
+    pub(crate) fn surface(&self) -> Option<(&[Vec3], &[[u32; 3]])> {
+        let surface = &self.design.as_ref()?.1.surface;
+        Some((&surface.places, &surface.corners))
     }
 
     /// What is left of something once holes were cut into it: the corners of its
@@ -236,31 +333,38 @@ impl Form {
         use std::sync::atomic::{AtomicU64, Ordering};
         static COUNT: AtomicU64 = AtomicU64::new(1);
         Self {
-            // It has one face, as something spun does.
-            sketch: Sketch {
-                outline: Vec::new(),
-                holes: Vec::new(),
-                make: Make::Spun,
-                thick: 1.0,
-                soft: 0.0,
-            },
+            sketch: nothing(),
             size: Vec3::ONE,
             middle: Vec3::ZERO,
             mesh: Mesh::cut(corners),
             hulls: Vec::new(),
             edges: OnceLock::new(),
             cut: COUNT.fetch_add(1, Ordering::Relaxed),
+            design: None,
         }
     }
 
-    /// What it was made of.
-    pub fn sketch(&self) -> &Sketch {
-        &self.sketch
+    /// The sketch it was made of, when it was. See [`Self::design`] for the others.
+    pub fn sketch(&self) -> Option<&Sketch> {
+        (!self.sketch.outline.is_empty()).then_some(&self.sketch)
     }
 
     /// How large it was drawn, which is the scale an object needs to be that large.
     pub fn size(&self) -> Vec3 {
         self.size
+    }
+
+    /// How many times as large as it was drawn it is with this [`Scale`], when that is the
+    /// same on all three sides.
+    ///
+    /// [`Scale`]: crate::Property::Scale
+    pub(crate) fn times(&self, scale: Vec3) -> Option<f32> {
+        let times = scale / self.size;
+        let once = times.x;
+        if !(1e-3..=1e3).contains(&once) || (times - once).abs().max_element() > once * 1e-4 {
+            return None;
+        }
+        Some(if (once - 1.0).abs() < 1e-4 { 1.0 } else { once })
     }
 
     /// The middle of its box, from where the sketch has 0.
@@ -275,8 +379,12 @@ impl Form {
     }
 
     /// The faces that it has. A thick one has two and [`Face::Right`], which goes all
-    /// the way round it. A spun one only has [`Face::Front`].
+    /// the way round it. A spun one only has [`Face::Front`], and a design has none that
+    /// can be drawn on.
     pub fn faces(&self) -> &[Face] {
+        if self.design.is_some() {
+            return &[];
+        }
         match self.sketch.make {
             Make::Standing => &[Face::Front, Face::Back, Face::Right],
             Make::Lying => &[Face::Top, Face::Bottom, Face::Right],
@@ -340,16 +448,61 @@ impl Form {
     pub fn outline(&self, eye: Vec3) -> Vec<[Vec3; 2]> {
         let edges = self.edges.get_or_init(|| self.mesh.edges());
         let shown = edges.iter().filter(|edge| edge.shows(eye));
-        shown.map(|edge| edge.ends).collect()
+        let shown = shown.map(|edge| edge.ends).collect();
+        if self.design.is_some() {
+            self.without_crumbs(shown)
+        } else {
+            shown
+        }
+    }
+
+    /// Without lines that end after a moment. Seen from the side, a few of the many small
+    /// triangles of a bend face the other way than those around them.
+    fn without_crumbs(&self, lines: Vec<[Vec3; 2]>) -> Vec<[Vec3; 2]> {
+        let mut own: Vec<u32> = (0..lines.len() as u32).collect();
+        let mut at_place: HashMap<[u32; 3], u32> = HashMap::new();
+        for (at, ends) in lines.iter().enumerate() {
+            for end in ends {
+                let first = *at_place
+                    .entry(end.to_array().map(f32::to_bits))
+                    .or_insert(at as u32);
+                let (a, b) = (
+                    smooth::top(&mut own, at as u32),
+                    smooth::top(&mut own, first),
+                );
+                own[a as usize] = b;
+            }
+        }
+        let mut long = vec![0.0; lines.len()];
+        for (at, [a, b]) in lines.iter().enumerate() {
+            long[smooth::top(&mut own, at as u32) as usize] += ((*b - *a) * self.size).length();
+        }
+        let least = self.size.max_element() * CRUMB;
+        let whole = |at: usize| long[smooth::top(&mut own, at as u32) as usize] >= least;
+        let keep: Vec<bool> = (0..lines.len()).map(whole).collect();
+        let kept = lines.into_iter().zip(keep);
+        kept.filter_map(|(line, keep)| keep.then_some(line))
+            .collect()
     }
 
     /// Triangles of it with less detail, in its own space, for a small picture.
     pub fn rough(&self) -> Vec<[Vec3; 3]> {
-        if self.cut != 0 {
+        if self.cut != 0 || self.design.is_some() {
             return self.mesh.triangles().collect();
         }
         let mesh = Mesh::new(&self.sketch, Detail::ROUGH);
         mesh.map_or_else(Vec::new, |(mesh, _)| mesh.triangles().collect())
+    }
+}
+
+/// For what isn't made of a sketch. It has one face, as something spun does.
+fn nothing() -> Sketch {
+    Sketch {
+        outline: Vec::new(),
+        holes: Vec::new(),
+        make: Make::Spun,
+        thick: 1.0,
+        soft: 0.0,
     }
 }
 
@@ -364,14 +517,14 @@ pub(crate) fn share<'a>(forms: impl Iterator<Item = &'a mut Arc<Form>>) {
     }
 }
 
-/// For serde: only the sketch is written.
+/// For serde: what it was made of is written.
 pub(crate) mod shared {
     use serde::{Deserializer, Serializer};
 
     use super::*;
 
     pub fn serialize<S: Serializer>(form: &Arc<Form>, to: S) -> Result<S::Ok, S::Error> {
-        form.sketch.serialize(to)
+        form.as_ref().serialize(to)
     }
 
     pub fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Arc<Form>, D::Error> {

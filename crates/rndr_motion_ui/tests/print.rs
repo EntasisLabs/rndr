@@ -15,7 +15,7 @@ const PANEL: &str = "middle/inspector";
 fn begin() -> Ui {
     let mut ui = Harness::build(Editor::welcome(), (1240.0, 780.0), |_| {});
     rndr_motion_ui::install(ui.app());
-    ui.run("press cards/card/3D print/begin\ngone cards")
+    ui.run("press cards/row/1/card/3D print/begin\ngone cards")
         .unwrap();
     ui
 }

@@ -16,6 +16,8 @@ default = ["viewport"]
 viewport = ["dep:rndr_render"]
 # `Workshop`: cuts holes into solids, checks them and writes files for a 3D printer.
 print = ["dep:manifold-rust", "dep:miniz_oxide"]
+# `Bench`: makes the solid of a `Design`. One that is made shows without it.
+design = ["dep:manifold-rust"]
 
 [dependencies]
 base64 = "0.22"

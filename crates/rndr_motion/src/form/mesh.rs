@@ -18,7 +18,7 @@ const BUNCH: usize = 24;
 #[derive(Clone, Copy)]
 pub(crate) struct Detail {
     /// Steps around something spun.
-    around: usize,
+    pub around: usize,
     /// The most that a bend turns in one step.
     bend: f32,
     /// Steps from a face to a side, when the edge is soft.
@@ -40,10 +40,13 @@ impl Detail {
 
 /// A place on a line, and which way is out on either side of it.
 #[derive(Clone, Copy)]
-struct Point {
-    at: Vec2,
+pub(crate) struct Point {
+    pub at: Vec2,
     before: Vec2,
     after: Vec2,
+    /// The corner it is at, which only modeling asks for.
+    #[cfg_attr(not(feature = "design"), expect(dead_code))]
+    pub corner: usize,
 }
 
 impl Point {
@@ -53,7 +56,7 @@ impl Point {
 }
 
 /// Corners with the solid on the left of the line through them.
-pub(crate) struct Around(Vec<Corner>);
+pub(crate) struct Around(pub Vec<Corner>);
 
 fn area(line: &[Vec2]) -> f32 {
     let next = line.iter().cycle().skip(1);
@@ -113,7 +116,7 @@ impl Around {
     }
 
     /// The line `by` inside of it. As many points for any `by`, one for each.
-    fn points(&self, by: f32, detail: Detail) -> Vec<Point> {
+    pub fn points(&self, by: f32, detail: Detail) -> Vec<Point> {
         let count = self.0.len();
         let mut points = Vec::new();
         for index in 0..count {
@@ -127,6 +130,7 @@ impl Around {
                     at: self.moved(index, by),
                     before,
                     after,
+                    corner: index,
                 });
                 continue;
             }
@@ -150,10 +154,34 @@ impl Around {
                     at,
                     before: way,
                     after: way,
+                    corner: index,
                 });
             }
         }
         points
+    }
+
+    /// Corner `index` in this many steps, and as many places for one that is sharp.
+    #[cfg(feature = "design")]
+    pub fn bend(&self, index: usize, steps: usize) -> Vec<Vec2> {
+        let (a, _) = self.side(index + self.0.len() - 1);
+        let (b, _) = self.side(index);
+        let reach = self.reach(index);
+        if reach == 0.0 {
+            return vec![self.at(index); steps + 1];
+        }
+        let turn = a.perp_dot(b).atan2(a.dot(b));
+        let radius = reach / (turn.abs() * 0.5).tan();
+        let out = out(a) * radius * turn.signum();
+        let middle = self.at(index) - a * reach - out;
+        let way = |step: usize| Vec2::from_angle(turn * step as f32 / steps as f32).rotate(out);
+        (0..=steps).map(|step| middle + way(step)).collect()
+    }
+
+    /// Whether corner `index` is a bend.
+    #[cfg(feature = "design")]
+    pub fn is_bent(&self, index: usize) -> bool {
+        self.reach(index) > 0.0
     }
 
     /// The line `by` inside of it.
@@ -297,15 +325,25 @@ impl Edge {
 
 impl Mesh {
     /// Of triangles that were cut out of something else, each corner with its normal.
-    #[cfg(feature = "print")]
     pub fn cut(corners: Vec<[Vec3; 2]>) -> Self {
-        let vertex = |[at, normal]: [Vec3; 2]| Vertex {
-            at,
-            normal,
-            uv: Vec2::splat(0.5),
-            bent: false,
+        // Light bends over those that aren't just one flat piece.
+        let is_bent = |three: &[[Vec3; 2]; 3]| {
+            let [a, b, c] = three.map(|[_, normal]| normal);
+            a.dot(b).min(a.dot(c)) < 1.0 - 1e-6
         };
-        let vertices: Vec<Vertex> = corners.into_iter().map(vertex).collect();
+        let (triangles, _) = corners.as_chunks::<3>();
+        let vertices: Vec<Vertex> = triangles
+            .iter()
+            .flat_map(|three| {
+                let bent = is_bent(three);
+                three.map(|[at, normal]| Vertex {
+                    at,
+                    normal,
+                    uv: Vec2::splat(0.5),
+                    bent,
+                })
+            })
+            .collect();
         Self {
             parts: vec![Part {
                 face: Face::Front,
@@ -597,6 +635,12 @@ impl Mesh {
         edges
     }
 
+    /// The faces that it has vertices for, whether or not they can be drawn on.
+    #[cfg(feature = "viewport")]
+    pub fn faces(&self) -> impl Iterator<Item = Face> + '_ {
+        self.parts.iter().map(|part| part.face)
+    }
+
     /// Those of its vertices that are on `face`.
     #[cfg(feature = "viewport")]
     pub fn vertices_of(&self, face: Face) -> Option<std::ops::Range<u32>> {
@@ -661,7 +705,7 @@ pub(super) fn room(loops: &[Around], wanted: f32) -> f32 {
 
 /// The lines to spin, each with what comes after it, from the bottom up on the
 /// outside. What is left of the middle is cut off, unless there is nothing else.
-fn profile(sketch: &Sketch, detail: Detail) -> Vec<Vec<[Point; 2]>> {
+pub(crate) fn profile(sketch: &Sketch, detail: Detail) -> Vec<Vec<[Point; 2]>> {
     let mut loops: Vec<Vec<Point>> = oriented(sketch)
         .iter()
         .map(|l| l.points(0.0, detail))

@@ -369,7 +369,9 @@ impl Bodies {
             // What isn't quite round would rock on its flat sides for long.
             let rocks = |part: &Solid| match &part.shape {
                 Shape::Sphere => !part.is_even(),
-                Shape::Made(form) => form.sketch().make == Make::Spun,
+                Shape::Made(form) => form
+                    .sketch()
+                    .is_some_and(|sketch| sketch.make == Make::Spun),
                 _ => false,
             };
             let damping = if loose.parts.iter().any(rocks) {
