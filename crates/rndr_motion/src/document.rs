@@ -34,6 +34,7 @@ mod look;
 mod play;
 mod printer;
 mod role;
+mod swap;
 
 pub use blocks::{Block, BlockId};
 pub use kept::Kept;
@@ -897,6 +898,15 @@ pub enum Edit {
         /// Where the middle of it goes on the floor.
         at: Vec3,
     },
+    /// Have a character be another model, such as the same one in other clothes. Bones
+    /// with the same names go on with their keys, and with what is attached to them. It
+    /// needs about the same bones.
+    SwapModel {
+        /// Any bone of the character.
+        id: ObjectId,
+        /// What it is from now on.
+        model: Arc<Model>,
+    },
     /// Give a model the animations of another file, after those it has. They have
     /// to be for bones with the same names, or for a person when this is one, or
     /// for shapes of a face with the same names.
@@ -1695,6 +1705,7 @@ impl Document {
                 }
             }
             Edit::AddModel { model, name, at } => self.add_model(&model, name, at)?,
+            Edit::SwapModel { id, model } => self.swap_model(id, &model)?,
             Edit::Borrow { id, name, motions } => {
                 check_name(&name)?;
                 let mut all = self.characters.iter_mut();

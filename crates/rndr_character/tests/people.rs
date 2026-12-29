@@ -8,7 +8,7 @@ use rndr_character::{
     Beard, Build, Character, Cut, Finish, Garment, Hair, Material, Mesh, Person, Picture, Worn,
 };
 use rndr_core::Color;
-use rndr_motion::{Edit, Model, Motions, Project};
+use rndr_motion::{Edit, Model, Motions, Object, Project, Shape};
 
 fn checks() -> Picture {
     Picture::new(include_bytes!("files/checks.png").to_vec()).expect("a picture")
@@ -268,4 +268,70 @@ fn one_does_what_another_can() {
         };
         project.edit(perform).expect("they can");
     }
+}
+
+#[test]
+fn other_clothes_change_nothing_else() {
+    let mut project = Project::default();
+    let mut person = small();
+    let model = Arc::new(person.model().expect("a model"));
+    let id = project
+        .add_model(model, "Nix", Vec3::X)
+        .expect("room for one");
+    let named = |project: &Project, name: &str| {
+        let mut all = project.document().objects().iter();
+        all.find(|o| o.name == name).map(rndr_motion::Object::id)
+    };
+    let hand = named(&project, "RightHand").expect("a hand");
+    let hammer = Object::new(Shape::Cube, "Hammer", Color::WHITE);
+    let hammer = project.add(hammer).expect("a hammer");
+    let (to, frame) = (Some(hand), 0);
+    let hold = Edit::Attach {
+        id: hammer,
+        to,
+        frame,
+    };
+    project.edit(hold).expect("it can be held");
+    let clips = project.document().clips(id).len();
+    let punch = Edit::Perform {
+        id,
+        clip: 4,
+        frame: 3,
+        repeat: false,
+    };
+    project.edit(punch).expect("a punch");
+    let joint = |project: &Project, id, frame| {
+        let placed = project.document().placed(id, frame);
+        placed.expect("it is there").joint
+    };
+    let was: Vec<Vec3> = (0..20).map(|f| joint(&project, hand, f as f32)).collect();
+    let held = joint(&project, hammer, 9.0).distance(joint(&project, hand, 9.0));
+
+    person.clothes = wears(&[Cut::Jacket, Cut::Trousers, Cut::Boots]);
+    person.hair = Some(Hair::Bun);
+    let model = Arc::new(person.model().expect("a model"));
+    project
+        .edit(Edit::SwapModel { id, model })
+        .expect("they are who they were");
+    assert_eq!(project.document().clips(id).len(), clips);
+    assert_eq!(project.document().blocks(id).len(), 1);
+    for (frame, was) in was.iter().enumerate() {
+        let now = joint(&project, hand, frame as f32);
+        assert!(now.distance(*was) < 0.01, "{frame}: {now} was {was}");
+    }
+    let now = joint(&project, hammer, 9.0).distance(joint(&project, hand, 9.0));
+    assert!((now - held).abs() < 1e-3);
+
+    // Someone else altogether, who is much taller, on the same floor.
+    let model = Arc::new(large().model().expect("a model"));
+    let edit = Edit::SwapModel { id, model };
+    project.edit(edit).expect("their bones are the same");
+    let foot = named(&project, "LeftToeBase").expect("toes");
+    let low = joint(&project, foot, 0.0).y;
+    assert!((0.0..0.12).contains(&low), "they stand on the floor: {low}");
+    let head = named(&project, "Head").expect("a head");
+    assert!(joint(&project, head, 0.0).y > 1.6);
+    let json = project.document().to_json();
+    let again = rndr_motion::Document::from_json(&json).expect("it can be read");
+    assert_eq!(again, *project.document());
 }
