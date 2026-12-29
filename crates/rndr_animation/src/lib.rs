@@ -51,11 +51,21 @@
 pub mod camera;
 pub mod cel;
 pub mod cue;
+pub mod deform;
 pub mod director;
+pub mod lipsync;
 pub mod math;
+pub mod onion;
+pub mod rig;
+pub mod skeleton;
 pub mod stage;
 mod style;
 pub mod timing;
+
+pub use skeleton::{
+    apply_additive_pose, blend_poses, lerp_angle, wrap_angle, BoneDef, BoneId, BoneLocal,
+    BoneWorld, Pose2d, Skeleton2d,
+};
 
 pub use camera::{
     combine_shakes, CameraMotion, CameraPose, CameraSample, FitMode, Letterbox, ParallaxDepth,
@@ -69,13 +79,27 @@ pub use cue::{
     color_from_rgba, paint_subtitle, rgba_from_color, AudioChannel, AudioCue, AudioTrack, EventCue,
     EventTrack, FiredCue, ShotTransition, SubtitleCue, SubtitleEmphasis, SubtitleTrack,
 };
+pub use deform::{BoneWeight, DeformMesh, Lattice2d, MeshCel, OutlineLoop, SkinVertex};
 pub use director::{
-    Cutscene, CutscenePlayer, FrameSample, ImpactClip, LayerAnimation, PlaybackState, Shot,
+    AnimatedFabrikChain, AnimatedTwoBoneIk, Cutscene, CutscenePlayer, FaceAttachment, FrameSample,
+    ImpactClip, LatticeKey, LatticeTrack, LayerAnimation, PlaybackState, RigLayer, Shot,
     ShotLocation, SlashClip, SmearClip, SpeedLineClip,
+};
+pub use lipsync::{
+    AnimeFaceRig, AnimeFaceStyle, BlinkTrack, BrowKey, BrowMood, EyeOverride, EyeState,
+    FacialExpression, LipSyncKey, LipSyncTrack, Viseme,
 };
 pub use math::{
     clamp01, hash_signed, hash_unit, lerp, lerp_color, scale_alpha, smooth_noise_1d, Transform2d,
     Vec2,
+};
+pub use onion::{
+    onion_samples, paint_cel_onion_skin, paint_skeleton_debug, OnionSample, OnionSkinConfig,
+    PoseEntry, PoseLibrary, SkeletonDebugStyle,
+};
+pub use rig::{
+    paint_rig_slots, BendDirection, FabrikChain, PoseKeyframe, PoseTrack, RigSlot, SpringBoneChain,
+    SpringBoneConfig, SpringBoneState, TwoBoneIk,
 };
 pub use stage::{AnimationPlugin, AnimationStage, StagePainter};
 pub use timing::{

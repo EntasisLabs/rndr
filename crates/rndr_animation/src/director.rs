@@ -1,7 +1,8 @@
 //! Multi-shot cutscene director and deterministic playback state machine.
 //!
-//! Composes [`crate::timing`], [`crate::camera`], [`crate::cel`], and
-//! [`crate::cue`] into an authored [`Cutscene`] timeline and a deterministic
+//! Composes [`crate::timing`], [`crate::camera`], [`crate::cel`], [`crate::cue`],
+//! [`crate::skeleton`], [`crate::rig`], [`crate::deform`], [`crate::lipsync`],
+//! and [`crate::onion`] into an authored [`Cutscene`] timeline and a deterministic
 //! [`CutscenePlayer`] that steps time, emits [`FiredCue`]s in chronological
 //! order, samples [`FrameSample`] snapshots, and paints complete anime frames
 //! onto [`rndr_paint::Canvas`] without requiring a window or GPU.
@@ -23,9 +24,16 @@ use crate::cue::{
     paint_subtitle, AudioCue, AudioTrack, EventCue, EventTrack, FiredCue, ShotTransition,
     SubtitleCue, SubtitleTrack,
 };
+use crate::deform::{Lattice2d, MeshCel};
+use crate::lipsync::{AnimeFaceRig, BlinkTrack, FacialExpression, LipSyncTrack};
 use crate::math::{clamp01, smooth_noise_1d, Transform2d, Vec2};
+use crate::onion::{onion_samples, paint_skeleton_debug, OnionSkinConfig, SkeletonDebugStyle};
+use crate::rig::{
+    BendDirection, FabrikChain, PoseTrack, RigSlot, SpringBoneChain, SpringBoneState, TwoBoneIk,
+};
+use crate::skeleton::{BoneId, BoneWorld, Pose2d, Skeleton2d};
 use crate::timing::{
-    apply_hit_stops, Cadence, FrameRate, HitStop, KeyTrack, LoopMode, TimeRemap, XSheet,
+    apply_hit_stops, Cadence, Curve, FrameRate, HitStop, KeyTrack, LoopMode, TimeRemap, XSheet,
 };
 
 /// Deterministic seeds for hit-stop micro-jitter X/Y channels.
@@ -35,6 +43,13 @@ const HIT_STOP_JITTER_SEED_Y: u64 = 0x4849_5453_544F_5002;
 /// Sub-micro-frame boundary snap tolerance accommodating nanosecond-quantized
 /// [`std::time::Duration`] steps (for example `Duration::from_secs_f64(2.0 / 24.0)`).
 const FRAME_SNAP_EPS: f64 = 1.0e-6;
+
+/// Upper bound on integer frames rolled forward for deterministic Verlet spring-bone
+/// evaluation inside [`RigLayer::evaluate`] (25 seconds at 24 fps).
+const MAX_SPRING_ROLLFORWARD_STEPS: u64 = 600;
+
+/// Default soft-extension limit for [`AnimatedTwoBoneIk`].
+const DEFAULT_ANIMATED_TWO_BONE_SOFT_LIMIT: f32 = 0.995;
 
 /// An animated cel layer composited inside a [`Shot`].
 ///
@@ -201,6 +216,872 @@ impl LayerAnimation {
     /// Sample this layer's clamped opacity in `0.0..=1.0` at `effective_frame`.
     pub fn sample_opacity(&self, effective_frame: f64) -> f32 {
         clamp01(self.opacity.sample_or(effective_frame, 1.0))
+    }
+}
+
+/// Keyframed wrapper around [`TwoBoneIk`] whose target position and blend
+/// weight animate over shot-local frames inside a [`RigLayer`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct AnimatedTwoBoneIk {
+    /// Upper limb bone (shoulder / hip).
+    pub root: BoneId,
+    /// Lower limb bone (forearm / shin) whose tip reaches [`Self::target`].
+    pub mid: BoneId,
+    /// Shot-local keyframe track driving the world-space IK target position.
+    pub target: KeyTrack<Vec2>,
+    /// Preferred bend direction at [`Self::mid`].
+    pub bend: BendDirection,
+    /// Shot-local blend weight track in `0.0..=1.0` (defaults to `1.0` when empty).
+    pub weight: KeyTrack<f32>,
+    /// Fraction of maximum reach (`(l1 + l2) * soft_limit`, default `0.995`)
+    /// softening straight-limb hyperextension pop.
+    pub soft_limit: f32,
+}
+
+impl AnimatedTwoBoneIk {
+    /// Construct an animated 2-bone IK constraint with [`BendDirection::Clockwise`],
+    /// full weight (`1.0`), and default `soft_limit` (`0.995`).
+    pub fn new(root: BoneId, mid: BoneId, target: KeyTrack<Vec2>) -> Self {
+        Self {
+            root,
+            mid,
+            target,
+            bend: BendDirection::Clockwise,
+            weight: KeyTrack::new(),
+            soft_limit: DEFAULT_ANIMATED_TWO_BONE_SOFT_LIMIT,
+        }
+    }
+
+    /// Builder setting the preferred [`BendDirection`].
+    #[inline]
+    pub const fn with_bend(mut self, bend: BendDirection) -> Self {
+        self.bend = bend;
+        self
+    }
+
+    /// Builder setting the shot-local IK blend [`Self::weight`] track.
+    pub fn with_weight_track(mut self, weight: KeyTrack<f32>) -> Self {
+        self.weight = weight;
+        self
+    }
+
+    /// Builder setting [`Self::soft_limit`] (clamped to `0.01..=1.0`).
+    #[inline]
+    pub fn with_soft_limit(mut self, soft_limit: f32) -> Self {
+        self.soft_limit = if soft_limit.is_finite() {
+            soft_limit.clamp(0.01, 1.0)
+        } else {
+            DEFAULT_ANIMATED_TWO_BONE_SOFT_LIMIT
+        };
+        self
+    }
+
+    /// Sample a concrete [`TwoBoneIk`] solver for `frame`.
+    ///
+    /// Returns `None` if [`Self::target`] is empty, `frame` is non-finite, or
+    /// the sampled target is non-finite.
+    pub fn sample_solver(&self, frame: f64) -> Option<TwoBoneIk> {
+        let target = self.target.sample(frame)?;
+        if !is_finite_vec2(target) {
+            return None;
+        }
+        let weight = clamp01(self.weight.sample_or(frame, 1.0));
+        Some(
+            TwoBoneIk::new(self.root, self.mid, target)
+                .with_bend(self.bend)
+                .with_weight(weight)
+                .with_soft_limit(self.soft_limit),
+        )
+    }
+}
+
+/// Keyframed wrapper around [`FabrikChain`] whose target, optional pole hint,
+/// and blend weight animate over shot-local frames inside a [`RigLayer`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct AnimatedFabrikChain {
+    /// Contiguous root-to-tip bone chain (must contain at least 2 bones).
+    pub bones: Vec<BoneId>,
+    /// Shot-local keyframe track driving the world-space tip target position.
+    pub target: KeyTrack<Vec2>,
+    /// Maximum forward/backward FABRIK iterations (default `10`).
+    pub iterations: u32,
+    /// Convergence tolerance in stage units (default `0.5`).
+    pub tolerance: f32,
+    /// Optional animated world-space pole hint track breaking collinear symmetry.
+    pub pole_hint: Option<KeyTrack<Vec2>>,
+    /// Shot-local blend weight track in `0.0..=1.0` (defaults to `1.0` when empty).
+    pub weight: KeyTrack<f32>,
+}
+
+impl AnimatedFabrikChain {
+    /// Construct an animated FABRIK chain with `10` iterations, `0.5` unit
+    /// tolerance, no pole hint, and full weight (`1.0`).
+    pub fn new(bones: Vec<BoneId>, target: KeyTrack<Vec2>) -> Self {
+        Self {
+            bones,
+            target,
+            iterations: 10,
+            tolerance: 0.5,
+            pole_hint: None,
+            weight: KeyTrack::new(),
+        }
+    }
+
+    /// Builder setting maximum solver [`Self::iterations`].
+    #[inline]
+    pub const fn with_iterations(mut self, iterations: u32) -> Self {
+        self.iterations = iterations;
+        self
+    }
+
+    /// Builder setting convergence [`Self::tolerance`] in stage units.
+    #[inline]
+    pub fn with_tolerance(mut self, tolerance: f32) -> Self {
+        self.tolerance = if tolerance.is_finite() {
+            tolerance.max(1.0e-4)
+        } else {
+            0.5
+        };
+        self
+    }
+
+    /// Builder setting an animated world-space [`Self::pole_hint`] track.
+    pub fn with_pole_hint(mut self, pole_hint: KeyTrack<Vec2>) -> Self {
+        self.pole_hint = Some(pole_hint);
+        self
+    }
+
+    /// Builder setting the shot-local IK blend [`Self::weight`] track.
+    pub fn with_weight_track(mut self, weight: KeyTrack<f32>) -> Self {
+        self.weight = weight;
+        self
+    }
+
+    /// Sample a concrete [`FabrikChain`] solver for `frame`.
+    ///
+    /// Returns `None` if fewer than 2 bones are configured, [`Self::target`] is
+    /// empty, `frame` is non-finite, or the sampled target is non-finite.
+    pub fn sample_solver(&self, frame: f64) -> Option<FabrikChain> {
+        if self.bones.len() < 2 {
+            return None;
+        }
+        let target = self.target.sample(frame)?;
+        if !is_finite_vec2(target) {
+            return None;
+        }
+        let weight = clamp01(self.weight.sample_or(frame, 1.0));
+        let mut solver = FabrikChain::new(self.bones.clone(), target)
+            .with_iterations(self.iterations)
+            .with_tolerance(self.tolerance)
+            .with_weight(weight);
+        if let Some(ref pole_track) = self.pole_hint {
+            if let Some(pole) = pole_track.sample(frame) {
+                if is_finite_vec2(pole) {
+                    solver = solver.with_pole_hint(pole);
+                }
+            }
+        }
+        Some(solver)
+    }
+}
+
+/// A single timed [`Lattice2d`] deformation cage keyframe on a [`LatticeTrack`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct LatticeKey {
+    /// Timeline position in shot-local frames.
+    pub frame: f64,
+    /// Authored free-form deformation cage at [`Self::frame`].
+    pub lattice: Lattice2d,
+    /// Outgoing easing curve toward the next keyframe.
+    pub curve: Curve,
+}
+
+impl LatticeKey {
+    /// Construct a lattice keyframe at `frame` with `lattice` and outgoing `curve`.
+    #[inline]
+    pub fn new(frame: f64, lattice: Lattice2d, curve: Curve) -> Self {
+        Self {
+            frame,
+            lattice,
+            curve,
+        }
+    }
+}
+
+/// Sorted animation track of [`Lattice2d`] cages smoothly blended with
+/// [`Lattice2d::lerp`] for squash-and-stretch, shear smears, and impact bulges.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LatticeTrack {
+    /// Keyframes ordered by ascending [`LatticeKey::frame`].
+    pub keys: Vec<LatticeKey>,
+}
+
+impl LatticeTrack {
+    /// Construct an empty lattice track.
+    #[inline]
+    pub fn new() -> Self {
+        Self { keys: Vec::new() }
+    }
+
+    /// Builder inserting a keyframe at `frame` with `lattice` and outgoing `curve`.
+    pub fn with_key(mut self, frame: f64, lattice: Lattice2d, curve: Curve) -> Self {
+        self.push(LatticeKey::new(frame, lattice, curve));
+        self
+    }
+
+    /// Insert a [`LatticeKey`] while maintaining ascending order by `frame`.
+    ///
+    /// Keyframes with non-finite `frame` coordinates are ignored.
+    pub fn push(&mut self, key: LatticeKey) {
+        if !key.frame.is_finite() {
+            return;
+        }
+        let idx = self.keys.partition_point(|k| k.frame <= key.frame);
+        self.keys.insert(idx, key);
+    }
+
+    /// Number of authored lattice keyframes in this track.
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.keys.len()
+    }
+
+    /// Returns `true` when this track contains no keyframes.
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.keys.is_empty()
+    }
+
+    /// Sample the smoothly interpolated [`Lattice2d`] at continuous `frame`.
+    ///
+    /// Returns `None` if the track is empty or `frame` is non-finite. Clamps to
+    /// the first/last keyframe outside the authored range.
+    pub fn sample(&self, frame: f64) -> Option<Lattice2d> {
+        if self.keys.is_empty() || !frame.is_finite() {
+            return None;
+        }
+        let is_sorted = self
+            .keys
+            .windows(2)
+            .all(|w| w[0].frame.is_finite() && w[1].frame.is_finite() && w[0].frame <= w[1].frame);
+        if is_sorted {
+            sample_sorted_lattice_keys(&self.keys, frame)
+        } else {
+            let mut sorted: Vec<LatticeKey> = self
+                .keys
+                .iter()
+                .filter(|k| k.frame.is_finite())
+                .cloned()
+                .collect();
+            if sorted.is_empty() {
+                return None;
+            }
+            sorted.sort_by(|a, b| a.frame.total_cmp(&b.frame));
+            sample_sorted_lattice_keys(&sorted, frame)
+        }
+    }
+}
+
+fn sample_sorted_lattice_keys(keys: &[LatticeKey], frame: f64) -> Option<Lattice2d> {
+    if keys.is_empty() {
+        return None;
+    }
+    if keys.len() == 1 || frame <= keys[0].frame {
+        return Some(keys[0].lattice.clone());
+    }
+    let last = &keys[keys.len() - 1];
+    if frame >= last.frame {
+        return Some(last.lattice.clone());
+    }
+
+    let idx = keys.partition_point(|k| k.frame <= frame);
+    if idx == 0 {
+        return Some(keys[0].lattice.clone());
+    }
+    if idx >= keys.len() {
+        return Some(last.lattice.clone());
+    }
+
+    let k0 = &keys[idx - 1];
+    let k1 = &keys[idx];
+    let span = k1.frame - k0.frame;
+    if frame == k0.frame || !span.is_finite() || span <= 0.0 {
+        return Some(k0.lattice.clone());
+    }
+    let u = ((frame - k0.frame) / span) as f32;
+    let eased = k0.curve.eval(u);
+    Some(k0.lattice.lerp(&k1.lattice, eased))
+}
+
+/// Expressive anime face rig attached to a head bone of a [`RigLayer`].
+///
+/// Defaults to [`Self::use_global_frame`] = `true` so a [`LipSyncTrack`]
+/// generated from global [`SubtitleCue`] frame ranges stays locked in sync
+/// with cutscene subtitles across shots.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FaceAttachment {
+    /// Head (or skull) bone driving this face's world-space transform.
+    pub bone: BoneId,
+    /// Local transform offset in bone space positioning the nose bridge.
+    pub local_offset: Transform2d,
+    /// Expressive anime facial cel rig.
+    pub rig: AnimeFaceRig,
+    /// Optional viseme lip-sync track (when `None`, mouth remains [`crate::lipsync::Viseme::Closed`]).
+    pub lip_sync: Option<LipSyncTrack>,
+    /// Natural blink scheduler, explicit eye overrides, and eyebrow mood track.
+    pub blinks: BlinkTrack,
+    /// Painter depth order relative to the parent [`RigLayer`]'s slots and meshes.
+    pub z_order: i32,
+    /// Per-face opacity multiplier in `0.0..=1.0`.
+    pub opacity: f32,
+    /// When `true` (default), samples [`Self::lip_sync`] and [`Self::blinks`]
+    /// using global cutscene frame numbers; when `false`, uses shot-local frames.
+    pub use_global_frame: bool,
+}
+
+impl FaceAttachment {
+    /// Attach `rig` to `bone` with identity offset, default [`BlinkTrack`],
+    /// `z_order = 0`, full opacity (`1.0`), and global-frame lip-sync enabled.
+    pub fn new(bone: BoneId, rig: AnimeFaceRig) -> Self {
+        Self {
+            bone,
+            local_offset: Transform2d::IDENTITY,
+            rig,
+            lip_sync: None,
+            blinks: BlinkTrack::default(),
+            z_order: 0,
+            opacity: 1.0,
+            use_global_frame: true,
+        }
+    }
+
+    /// Builder setting [`Self::local_offset`] in bone space.
+    #[inline]
+    pub const fn with_offset(mut self, local_offset: Transform2d) -> Self {
+        self.local_offset = local_offset;
+        self
+    }
+
+    /// Builder attaching a [`LipSyncTrack`].
+    pub fn with_lip_sync(mut self, lip_sync: LipSyncTrack) -> Self {
+        self.lip_sync = Some(lip_sync);
+        self
+    }
+
+    /// Builder setting [`Self::blinks`].
+    pub fn with_blinks(mut self, blinks: BlinkTrack) -> Self {
+        self.blinks = blinks;
+        self
+    }
+
+    /// Builder setting [`Self::z_order`] relative to sibling slots and meshes.
+    #[inline]
+    pub const fn with_z_order(mut self, z_order: i32) -> Self {
+        self.z_order = z_order;
+        self
+    }
+
+    /// Builder setting [`Self::opacity`] (clamped to `0.0..=1.0`).
+    #[inline]
+    pub fn with_opacity(mut self, opacity: f32) -> Self {
+        self.opacity = clamp01(opacity);
+        self
+    }
+
+    /// Builder toggling [`Self::use_global_frame`] (`true` = global timeline
+    /// frames matching [`SubtitleCue`], `false` = shot-local frames).
+    #[inline]
+    pub const fn with_global_frame_sync(mut self, use_global_frame: bool) -> Self {
+        self.use_global_frame = use_global_frame;
+        self
+    }
+
+    /// Evaluate the active [`FacialExpression`] for `shot_frame` / `global_frame`.
+    pub fn sample_expression(&self, shot_frame: f64, global_frame: u64) -> FacialExpression {
+        let query_frame = if self.use_global_frame {
+            global_frame
+        } else {
+            frame_floor_u64(shot_frame)
+        };
+        self.blinks
+            .sample_expression(query_frame, self.lip_sync.as_ref())
+    }
+}
+
+/// Complete animated 2D rigged character or prop layer composited inside a [`Shot`].
+///
+/// Combines a hierarchical [`Skeleton2d`], cadence-aware [`PoseTrack`],
+/// animated 2-bone and FABRIK IK solvers, deterministic Verlet
+/// [`SpringBoneChain`] secondary physics (hair, capes, scarves), rigid
+/// [`RigSlot`] cutouts, linear-blend skinned [`MeshCel`] ribbons/grids with
+/// optional [`LatticeTrack`] deformation, a head-attached [`FaceAttachment`],
+/// optional animator [`OnionSkinConfig`] ghosts, and optional
+/// [`SkeletonDebugStyle`] overlays.
+#[derive(Clone, Debug)]
+pub struct RigLayer {
+    /// Human-readable layer name (e.g. `"hero_rig"`, `"boss_cape"`).
+    pub name: String,
+    /// Multi-plane 2.5D parallax depth response (defaults to [`ParallaxDepth::STAGE`]).
+    pub depth: ParallaxDepth,
+    /// Painter order within the shot (interleaved stably with [`Shot::layers`]).
+    pub z_order: i32,
+    /// Hierarchical 2D bone skeleton in bind/rest space.
+    pub skeleton: Skeleton2d,
+    /// Primary skeletal pose keyframe track (falls back to rest pose when empty).
+    pub poses: PoseTrack,
+    /// Animated analytic 2-bone IK constraints solved in insertion order.
+    pub two_bone_iks: Vec<AnimatedTwoBoneIk>,
+    /// Animated multi-bone FABRIK constraints solved after [`Self::two_bone_iks`].
+    pub fabrik_chains: Vec<AnimatedFabrikChain>,
+    /// Secondary-motion Verlet spring-bone chains rolled forward deterministically.
+    pub spring_chains: Vec<SpringBoneChain>,
+    /// Shot-local ambient wind gust vector track fed into [`Self::spring_chains`].
+    pub wind: KeyTrack<Vec2>,
+    /// Rigidly bone-attached cel cutout slots.
+    pub slots: Vec<RigSlot>,
+    /// Linear-blend skinned triangle meshes with deformed vector ink outlines.
+    pub meshes: Vec<MeshCel>,
+    /// Optional animated free-form [`Lattice2d`] cage applied to [`Self::meshes`].
+    pub lattice: Option<LatticeTrack>,
+    /// Optional expressive anime face rig attached to a head bone.
+    pub face: Option<FaceAttachment>,
+    /// Shot-local stage transform track applied to the entire rig (defaults to identity).
+    pub transform: KeyTrack<Transform2d>,
+    /// Shot-local master opacity track in `0.0..=1.0` (defaults to `1.0`).
+    pub opacity: KeyTrack<f32>,
+    /// Optional color tint blended into the live rig (`tint.a` controls blend strength).
+    pub tint: Option<Color>,
+    /// Optional past/future animator onion-skinning ghost configuration.
+    pub onion_skin: Option<OnionSkinConfig>,
+    /// Optional skeletal debug visualization drawn on top of the live rig.
+    pub debug_skeleton: Option<SkeletonDebugStyle>,
+}
+
+impl RigLayer {
+    /// Construct a new rigged character layer on [`ParallaxDepth::STAGE`] with
+    /// `z_order = 0` and empty animation tracks.
+    pub fn new(name: impl Into<String>, skeleton: Skeleton2d) -> Self {
+        Self {
+            name: name.into(),
+            depth: ParallaxDepth::STAGE,
+            z_order: 0,
+            skeleton,
+            poses: PoseTrack::new(),
+            two_bone_iks: Vec::new(),
+            fabrik_chains: Vec::new(),
+            spring_chains: Vec::new(),
+            wind: KeyTrack::new(),
+            slots: Vec::new(),
+            meshes: Vec::new(),
+            lattice: None,
+            face: None,
+            transform: KeyTrack::new(),
+            opacity: KeyTrack::new(),
+            tint: None,
+            onion_skin: None,
+            debug_skeleton: None,
+        }
+    }
+
+    /// Set the [`ParallaxDepth`] plane of this rig layer.
+    #[inline]
+    pub const fn with_depth(mut self, depth: ParallaxDepth) -> Self {
+        self.depth = depth;
+        self
+    }
+
+    /// Set the shot-level painter `z_order` (lower values draw first).
+    #[inline]
+    pub const fn with_z_order(mut self, z_order: i32) -> Self {
+        self.z_order = z_order;
+        self
+    }
+
+    /// Set the skeletal [`PoseTrack`].
+    pub fn with_poses(mut self, poses: PoseTrack) -> Self {
+        self.poses = poses;
+        self
+    }
+
+    /// Append an [`AnimatedTwoBoneIk`] solver.
+    pub fn with_two_bone_ik(mut self, ik: AnimatedTwoBoneIk) -> Self {
+        self.two_bone_iks.push(ik);
+        self
+    }
+
+    /// Append an [`AnimatedFabrikChain`] solver.
+    pub fn with_fabrik_chain(mut self, chain: AnimatedFabrikChain) -> Self {
+        self.fabrik_chains.push(chain);
+        self
+    }
+
+    /// Append a secondary-motion [`SpringBoneChain`].
+    pub fn with_spring_chain(mut self, chain: SpringBoneChain) -> Self {
+        self.spring_chains.push(chain);
+        self
+    }
+
+    /// Set the shot-local wind gust [`KeyTrack<Vec2>`] for [`Self::spring_chains`].
+    pub fn with_wind(mut self, wind: KeyTrack<Vec2>) -> Self {
+        self.wind = wind;
+        self
+    }
+
+    /// Append a rigidly bone-attached [`RigSlot`].
+    pub fn with_slot(mut self, slot: RigSlot) -> Self {
+        self.slots.push(slot);
+        self
+    }
+
+    /// Append a skinned [`MeshCel`].
+    pub fn with_mesh(mut self, mesh: MeshCel) -> Self {
+        self.meshes.push(mesh);
+        self
+    }
+
+    /// Set the animated [`LatticeTrack`] deforming [`Self::meshes`].
+    pub fn with_lattice(mut self, lattice: LatticeTrack) -> Self {
+        self.lattice = Some(lattice);
+        self
+    }
+
+    /// Attach a head-mounted [`FaceAttachment`].
+    pub fn with_face(mut self, face: FaceAttachment) -> Self {
+        self.face = Some(face);
+        self
+    }
+
+    /// Set the shot-local stage [`Transform2d`] keyframe track.
+    pub fn with_transform_track(mut self, transform: KeyTrack<Transform2d>) -> Self {
+        self.transform = transform;
+        self
+    }
+
+    /// Set the shot-local opacity keyframe track.
+    pub fn with_opacity_track(mut self, opacity: KeyTrack<f32>) -> Self {
+        self.opacity = opacity;
+        self
+    }
+
+    /// Apply a color tint to the live rig pass.
+    #[inline]
+    pub const fn with_tint(mut self, tint: Color) -> Self {
+        self.tint = Some(tint);
+        self
+    }
+
+    /// Enable animator onion-skinning ghost overlays.
+    #[inline]
+    pub const fn with_onion_skin(mut self, onion_skin: OnionSkinConfig) -> Self {
+        self.onion_skin = Some(onion_skin);
+        self
+    }
+
+    /// Enable skeletal bone/joint/IK debug overlays on top of the live rig.
+    #[inline]
+    pub const fn with_debug_skeleton(mut self, debug_skeleton: SkeletonDebugStyle) -> Self {
+        self.debug_skeleton = Some(debug_skeleton);
+        self
+    }
+
+    /// Sample this rig layer's stage [`Transform2d`] at `shot_frame`.
+    pub fn sample_transform(&self, shot_frame: f64) -> Transform2d {
+        self.transform.sample_or(shot_frame, Transform2d::IDENTITY)
+    }
+
+    /// Sample this rig layer's clamped opacity in `0.0..=1.0` at `shot_frame`.
+    pub fn sample_opacity(&self, shot_frame: f64) -> f32 {
+        clamp01(self.opacity.sample_or(shot_frame, 1.0))
+    }
+
+    /// Deterministically evaluate the posed skeleton, world bone transforms, and
+    /// active skeleton-space IK targets at `shot_frame` and `fps`.
+    ///
+    /// Evaluation pipeline:
+    /// 1. Sample base pose from [`Self::poses`] (falling back to rest pose).
+    /// 2. Solve all active [`Self::two_bone_iks`] and [`Self::fabrik_chains`].
+    /// 3. Deterministically roll forward all [`Self::spring_chains`] using
+    ///    `dt = 1.0 / fps.max(1.0)` and [`Self::wind`] (bounded to at most
+    ///    600 frames for fast scrubbing).
+    /// 4. Evaluate forward kinematics via [`Skeleton2d::evaluate_world`].
+    pub fn evaluate(&self, shot_frame: f64, fps: f64) -> (Pose2d, Vec<BoneWorld>, Vec<Vec2>) {
+        let clamped_frame = if shot_frame.is_finite() {
+            shot_frame.max(0.0)
+        } else {
+            0.0
+        };
+        let (mut final_pose, ik_targets) = self.evaluate_kinematic(clamped_frame);
+
+        if !self.spring_chains.is_empty() && !self.skeleton.is_empty() {
+            let safe_fps = if fps.is_finite() && fps > 0.0 {
+                fps.max(1.0)
+            } else {
+                24.0
+            };
+            let dt = (1.0 / safe_fps) as f32;
+            let target_step = frame_floor_u64(clamped_frame);
+            let start_step = target_step.saturating_sub(MAX_SPRING_ROLLFORWARD_STEPS);
+            let frac = (clamped_frame - target_step as f64).clamp(0.0, 1.0);
+
+            let (start_pose, _) = self.evaluate_kinematic(start_step as f64);
+            let mut states: Vec<SpringBoneState> = self
+                .spring_chains
+                .iter()
+                .map(|chain| SpringBoneState::from_pose(chain, &self.skeleton, &start_pose))
+                .collect();
+
+            let mut last_step_pose = start_pose;
+            for step in (start_step + 1)..=target_step {
+                let step_f = step as f64;
+                let (mut step_pose, _) = self.evaluate_kinematic(step_f);
+                let gust = self.wind.sample_or(step_f, Vec2::ZERO);
+                for (chain, state) in self.spring_chains.iter().zip(states.iter_mut()) {
+                    chain.step(state, &self.skeleton, &mut step_pose, dt, gust);
+                }
+                last_step_pose = step_pose;
+            }
+
+            if frac > 1.0e-5 {
+                let gust = self.wind.sample_or(clamped_frame, Vec2::ZERO);
+                let sub_dt = dt * (frac as f32);
+                for (chain, state) in self.spring_chains.iter().zip(states.iter_mut()) {
+                    chain.step(state, &self.skeleton, &mut final_pose, sub_dt, gust);
+                }
+            } else if target_step > start_step {
+                final_pose = last_step_pose;
+            }
+        }
+
+        let world_bones = self.skeleton.evaluate_world(&final_pose);
+        (final_pose, world_bones, ik_targets)
+    }
+
+    /// Paint this rigged character layer (optional onion-skinning ghosts,
+    /// z-order interleaved slots/meshes/face, and optional skeleton debug
+    /// overlay) onto `canvas`.
+    pub fn paint(
+        &self,
+        shot_frame: f64,
+        global_frame: u64,
+        fps: f64,
+        shot_duration_frames: u64,
+        canvas: &mut Canvas,
+        reduced_motion: bool,
+    ) {
+        let master_opacity = self.sample_opacity(shot_frame);
+        if master_opacity <= 0.0 {
+            return;
+        }
+
+        let rest_world = if self.meshes.is_empty() {
+            Vec::new()
+        } else {
+            self.skeleton.evaluate_rest_world()
+        };
+
+        // 1. Optional past & future onion-skinning ghost passes (fast kinematic evaluation).
+        if !reduced_motion {
+            if let Some(ref onion_cfg) = self.onion_skin {
+                let max_frame = (shot_duration_frames > 0)
+                    .then_some(shot_duration_frames.saturating_sub(1) as f64);
+                for ghost in onion_samples(onion_cfg, shot_frame, max_frame) {
+                    let ghost_opacity = clamp01(ghost.alpha * master_opacity);
+                    if ghost_opacity <= 0.0 {
+                        continue;
+                    }
+                    let ghost_xform = self.sample_transform(ghost.frame);
+                    if !is_finite_transform(ghost_xform) {
+                        continue;
+                    }
+                    let (ghost_pose, _) = self.evaluate_kinematic(ghost.frame);
+                    let ghost_world = self.skeleton.evaluate_world(&ghost_pose);
+                    let ghost_lattice = self.lattice.as_ref().and_then(|l| l.sample(ghost.frame));
+                    let ghost_global = shift_global_frame(global_frame, shot_frame, ghost.frame);
+
+                    let affine = ghost_xform.to_affine();
+                    let pushed = affine != Affine::IDENTITY;
+                    if pushed {
+                        canvas.push_transform(affine);
+                    }
+                    self.paint_rig_items(
+                        &rest_world,
+                        &ghost_world,
+                        ghost_lattice.as_ref(),
+                        ghost.frame,
+                        ghost_global,
+                        canvas,
+                        ghost_opacity,
+                        Some(ghost.tint),
+                    );
+                    if pushed {
+                        canvas.pop_transform();
+                    }
+                }
+            }
+        }
+
+        // 2. Live rig pass (full IK + deterministic Verlet spring-bone physics).
+        let live_xform = self.sample_transform(shot_frame);
+        if !is_finite_transform(live_xform) {
+            return;
+        }
+        let (_pose, world_bones, ik_targets) = self.evaluate(shot_frame, fps);
+        let live_lattice = self.lattice.as_ref().and_then(|l| l.sample(shot_frame));
+
+        let live_affine = live_xform.to_affine();
+        let pushed_live = live_affine != Affine::IDENTITY;
+        if pushed_live {
+            canvas.push_transform(live_affine);
+        }
+
+        self.paint_rig_items(
+            &rest_world,
+            &world_bones,
+            live_lattice.as_ref(),
+            shot_frame,
+            global_frame,
+            canvas,
+            master_opacity,
+            self.tint,
+        );
+
+        // 3. Optional skeleton & IK debug overlay painted over the live character.
+        if let Some(ref style) = self.debug_skeleton {
+            paint_skeleton_debug(&self.skeleton, &world_bones, &ik_targets, style, canvas);
+        }
+
+        if pushed_live {
+            canvas.pop_transform();
+        }
+    }
+
+    /// Evaluate base pose + all active IK solvers at `shot_frame` without running
+    /// spring-bone roll-forward.
+    fn evaluate_kinematic(&self, shot_frame: f64) -> (Pose2d, Vec<Vec2>) {
+        let mut pose = self
+            .poses
+            .sample(shot_frame)
+            .unwrap_or_else(|| self.skeleton.rest_pose());
+        if pose.locals.len() < self.skeleton.len() {
+            let start = pose.locals.len();
+            pose.locals
+                .extend(self.skeleton.bones()[start..].iter().map(|b| b.rest));
+        }
+
+        let mut ik_targets = Vec::with_capacity(self.two_bone_iks.len() + self.fabrik_chains.len());
+        for ik in &self.two_bone_iks {
+            if let Some(solver) = ik.sample_solver(shot_frame) {
+                if solver.weight > 0.0 && solver.solve(&self.skeleton, &mut pose) {
+                    ik_targets.push(solver.target);
+                }
+            }
+        }
+        for chain in &self.fabrik_chains {
+            if let Some(solver) = chain.sample_solver(shot_frame) {
+                if solver.weight > 0.0 && solver.solve(&self.skeleton, &mut pose) {
+                    ik_targets.push(solver.target);
+                }
+            }
+        }
+
+        (pose, ik_targets)
+    }
+
+    /// Composite all slots, skinned meshes, and optional face attachment in
+    /// unified stable ascending `z_order`.
+    #[allow(clippy::too_many_arguments)]
+    fn paint_rig_items(
+        &self,
+        rest_world: &[BoneWorld],
+        world_bones: &[BoneWorld],
+        lattice: Option<&Lattice2d>,
+        shot_frame: f64,
+        global_frame: u64,
+        canvas: &mut Canvas,
+        opacity: f32,
+        tint: Option<Color>,
+    ) {
+        enum DrawItem {
+            Slot(usize),
+            Mesh(usize),
+            Face,
+        }
+
+        let count = self.slots.len() + self.meshes.len() + usize::from(self.face.is_some());
+        if count == 0 {
+            return;
+        }
+
+        let mut items: Vec<(i32, DrawItem)> = Vec::with_capacity(count);
+        for (idx, slot) in self.slots.iter().enumerate() {
+            items.push((slot.z_order, DrawItem::Slot(idx)));
+        }
+        for (idx, mesh) in self.meshes.iter().enumerate() {
+            items.push((mesh.z_order, DrawItem::Mesh(idx)));
+        }
+        if let Some(ref face) = self.face {
+            items.push((face.z_order, DrawItem::Face));
+        }
+        items.sort_by_key(|&(z, _)| z);
+
+        for (_, item) in items {
+            match item {
+                DrawItem::Slot(idx) => {
+                    let slot = &self.slots[idx];
+                    let Some(bone) = world_bones.get(slot.bone.0) else {
+                        continue;
+                    };
+                    let slot_opacity = clamp01(slot.opacity) * opacity;
+                    if slot_opacity <= 0.0
+                        || slot.cel.shapes.is_empty()
+                        || !is_finite_transform(slot.local_offset)
+                    {
+                        continue;
+                    }
+                    let affine = slot.local_offset.to_affine().then(bone.affine);
+                    let pushed = affine != Affine::IDENTITY;
+                    if pushed {
+                        canvas.push_transform(affine);
+                    }
+                    slot.cel.paint(canvas, slot_opacity, tint);
+                    if pushed {
+                        canvas.pop_transform();
+                    }
+                }
+                DrawItem::Mesh(idx) => {
+                    self.meshes[idx].paint_skinned(
+                        rest_world,
+                        world_bones,
+                        lattice,
+                        canvas,
+                        opacity,
+                        tint,
+                    );
+                }
+                DrawItem::Face => {
+                    let Some(ref face) = self.face else {
+                        continue;
+                    };
+                    let Some(bone) = world_bones.get(face.bone.0) else {
+                        continue;
+                    };
+                    let face_opacity = clamp01(face.opacity) * opacity;
+                    if face_opacity <= 0.0 || !is_finite_transform(face.local_offset) {
+                        continue;
+                    }
+                    let expr = face.sample_expression(shot_frame, global_frame);
+                    let affine = face.local_offset.to_affine().then(bone.affine);
+                    let pushed = affine != Affine::IDENTITY;
+                    if pushed {
+                        canvas.push_transform(affine);
+                    }
+                    face.rig.paint(expr, canvas, face_opacity, tint);
+                    if pushed {
+                        canvas.pop_transform();
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -436,8 +1317,11 @@ pub struct Shot {
     pub time_remap: TimeRemap,
     /// Frame-indexed deterministic camera shake impulses.
     pub shakes: Vec<ShakeImpulse>,
-    /// Animated cel layers sorted stably by [`LayerAnimation::z_order`].
+    /// Animated cel layers interleaved stably by `z_order` with [`Self::rig_layers`].
     pub layers: Vec<LayerAnimation>,
+    /// Animated 2D rigged character and prop layers interleaved stably by `z_order`
+    /// with [`Self::layers`].
+    pub rig_layers: Vec<RigLayer>,
     /// Timed speedline FX clips.
     pub speed_lines: Vec<SpeedLineClip>,
     /// Timed slash ribbon FX clips.
@@ -468,6 +1352,7 @@ impl Shot {
             time_remap: TimeRemap::identity(),
             shakes: Vec::new(),
             layers: Vec::new(),
+            rig_layers: Vec::new(),
             speed_lines: Vec::new(),
             slashes: Vec::new(),
             smears: Vec::new(),
@@ -498,6 +1383,12 @@ impl Shot {
     /// Add an animated cel [`LayerAnimation`] to this shot.
     pub fn with_layer(mut self, layer: LayerAnimation) -> Self {
         self.layers.push(layer);
+        self
+    }
+
+    /// Add an animated 2D rigged [`RigLayer`] to this shot.
+    pub fn with_rig_layer(mut self, layer: RigLayer) -> Self {
+        self.rig_layers.push(layer);
         self
     }
 
@@ -1066,9 +1957,10 @@ impl CutscenePlayer {
     /// Render the complete anime frame into `canvas` inside `viewport`:
     ///
     /// 1. Shot backdrop clear rectangle across `viewport`.
-    /// 2. Sorted cel layers back-to-front by [`LayerAnimation::z_order`] with
-    ///    parallax camera transforms, hit-stop micro-jitter, keyframed layer
-    ///    transforms, optional afterimage trails, and cadence-snapped cels.
+    /// 2. Sorted cel layers ([`LayerAnimation`]) and rigged character layers
+    ///    ([`RigLayer`]) interleaved back-to-front by `z_order` with parallax
+    ///    camera transforms, hit-stop micro-jitter, keyframed layer transforms,
+    ///    optional afterimages / onion-skinning, and cadence-snapped cels / rigs.
     /// 3. Active [`SmearClip`]s, [`SlashClip`]s, and [`SpeedLineClip`]s.
     /// 4. Active [`ImpactClip`] flashes (with optional alternating polarity).
     /// 5. Active [`Shot::transition_in`] / [`Shot::transition_out`] overlays.
@@ -1102,70 +1994,120 @@ impl CutscenePlayer {
         // 1. Shot backdrop clear rect.
         canvas.fill(rect_path(viewport), shot.background, FillRule::NonZero);
 
-        // 2. Sorted cel layers (stable sort back-to-front by z_order).
-        let mut layer_order: Vec<usize> = (0..shot.layers.len()).collect();
-        layer_order.sort_by_key(|&i| shot.layers[i].z_order);
+        // 2. Interleaved cel & rig layers (stable sort back-to-front by z_order).
+        enum ShotLayerRef {
+            Cel(usize),
+            Rig(usize),
+        }
 
-        for layer_idx in layer_order {
-            let layer = &shot.layers[layer_idx];
-            let opacity = layer.sample_opacity(sample.effective_shot_frame);
-            if opacity <= 0.0 {
-                continue;
-            }
+        let mut combined_layers: Vec<(i32, ShotLayerRef)> =
+            Vec::with_capacity(shot.layers.len() + shot.rig_layers.len());
+        for (i, layer) in shot.layers.iter().enumerate() {
+            combined_layers.push((layer.z_order, ShotLayerRef::Cel(i)));
+        }
+        for (i, layer) in shot.rig_layers.iter().enumerate() {
+            combined_layers.push((layer.z_order, ShotLayerRef::Rig(i)));
+        }
+        combined_layers.sort_by_key(|&(z, _)| z);
 
-            let plane_affine = stage_camera.plane_affine(viewport, layer.depth, effective_shake);
-            let pushed_plane = plane_affine != Affine::IDENTITY;
-            if pushed_plane {
-                canvas.push_transform(plane_affine);
-            }
+        let cutscene_fps = self.cutscene.frame_rate.fps();
 
-            // Optional trailing afterimage ghost echoes behind the live cel.
-            if let Some(mut afterimage_cfg) = layer.afterimage {
-                afterimage_cfg.initial_alpha = clamp01(afterimage_cfg.initial_alpha * opacity);
-                if afterimage_cfg.echo_count > 0 && afterimage_cfg.initial_alpha > 0.0 {
-                    let step = layer.cadence.step_size() as f64;
-                    let mut echoes: Vec<(&CelFrame, Transform2d)> =
-                        Vec::with_capacity(usize::from(afterimage_cfg.echo_count));
-                    for k in 1..=u64::from(afterimage_cfg.echo_count) {
-                        let past_frame = sample.effective_shot_frame - (k as f64) * step;
-                        if past_frame < 0.0 {
-                            break;
-                        }
-                        if let Some(past_cel) = layer.sample_cel(past_frame) {
-                            let past_xform = layer.sample_transform(past_frame);
-                            echoes.push((past_cel, past_xform));
+        for (_, layer_ref) in combined_layers {
+            match layer_ref {
+                ShotLayerRef::Cel(layer_idx) => {
+                    let layer = &shot.layers[layer_idx];
+                    let opacity = layer.sample_opacity(sample.effective_shot_frame);
+                    if opacity <= 0.0 {
+                        continue;
+                    }
+
+                    let plane_affine =
+                        stage_camera.plane_affine(viewport, layer.depth, effective_shake);
+                    let pushed_plane = plane_affine != Affine::IDENTITY;
+                    if pushed_plane {
+                        canvas.push_transform(plane_affine);
+                    }
+
+                    // Optional trailing afterimage ghost echoes behind the live cel.
+                    if let Some(mut afterimage_cfg) = layer.afterimage {
+                        afterimage_cfg.initial_alpha =
+                            clamp01(afterimage_cfg.initial_alpha * opacity);
+                        if afterimage_cfg.echo_count > 0 && afterimage_cfg.initial_alpha > 0.0 {
+                            let step = layer.cadence.step_size() as f64;
+                            let mut echoes: Vec<(&CelFrame, Transform2d)> =
+                                Vec::with_capacity(usize::from(afterimage_cfg.echo_count));
+                            for k in 1..=u64::from(afterimage_cfg.echo_count) {
+                                let past_frame = sample.effective_shot_frame - (k as f64) * step;
+                                if past_frame < 0.0 {
+                                    break;
+                                }
+                                if let Some(past_cel) = layer.sample_cel(past_frame) {
+                                    let past_xform = layer.sample_transform(past_frame);
+                                    echoes.push((past_cel, past_xform));
+                                }
+                            }
+                            if echoes.is_empty()
+                                && afterimage_cfg.offset_step.length_squared() > 1.0e-6
+                            {
+                                if let Some(cur_cel) = layer.sample_cel(sample.effective_shot_frame)
+                                {
+                                    echoes.push((
+                                        cur_cel,
+                                        layer.sample_transform(sample.effective_shot_frame),
+                                    ));
+                                }
+                            }
+                            if !echoes.is_empty() {
+                                paint_afterimages(canvas, &echoes, afterimage_cfg);
+                            }
                         }
                     }
-                    if echoes.is_empty() && afterimage_cfg.offset_step.length_squared() > 1.0e-6 {
-                        if let Some(cur_cel) = layer.sample_cel(sample.effective_shot_frame) {
-                            echoes.push((
-                                cur_cel,
-                                layer.sample_transform(sample.effective_shot_frame),
-                            ));
+
+                    // Live cel at the effective shot frame.
+                    if let Some(cel) = layer.sample_cel(sample.effective_shot_frame) {
+                        let xform = layer.sample_transform(sample.effective_shot_frame);
+                        let xform_affine = xform.to_affine();
+                        let pushed_xform = xform_affine != Affine::IDENTITY;
+                        if pushed_xform {
+                            canvas.push_transform(xform_affine);
+                        }
+                        cel.paint(canvas, opacity, layer.tint);
+                        if pushed_xform {
+                            canvas.pop_transform();
                         }
                     }
-                    if !echoes.is_empty() {
-                        paint_afterimages(canvas, &echoes, afterimage_cfg);
+
+                    if pushed_plane {
+                        canvas.pop_transform();
                     }
                 }
-            }
+                ShotLayerRef::Rig(rig_idx) => {
+                    let rig_layer = &shot.rig_layers[rig_idx];
+                    let opacity = rig_layer.sample_opacity(sample.effective_shot_frame);
+                    if opacity <= 0.0 {
+                        continue;
+                    }
 
-            // Live cel at the effective shot frame.
-            if let Some(cel) = layer.sample_cel(sample.effective_shot_frame) {
-                let xform = layer.sample_transform(sample.effective_shot_frame);
-                let xform_affine = xform.to_affine();
-                let pushed_xform = xform_affine != Affine::IDENTITY;
-                if pushed_xform {
-                    canvas.push_transform(xform_affine);
-                }
-                cel.paint(canvas, opacity, layer.tint);
-                if pushed_xform {
-                    canvas.pop_transform();
-                }
-            }
+                    let plane_affine =
+                        stage_camera.plane_affine(viewport, rig_layer.depth, effective_shake);
+                    let pushed_plane = plane_affine != Affine::IDENTITY;
+                    if pushed_plane {
+                        canvas.push_transform(plane_affine);
+                    }
 
-            if pushed_plane {
-                canvas.pop_transform();
+                    rig_layer.paint(
+                        sample.effective_shot_frame,
+                        sample.global_frame_index,
+                        cutscene_fps,
+                        shot.duration_frames,
+                        canvas,
+                        reduced_motion,
+                    );
+
+                    if pushed_plane {
+                        canvas.pop_transform();
+                    }
+                }
             }
         }
 
@@ -1471,12 +2413,36 @@ fn rect_path(rect: Rect) -> Path {
     ])
 }
 
+#[inline]
+fn is_finite_vec2(v: Vec2) -> bool {
+    v.x.is_finite() && v.y.is_finite()
+}
+
+#[inline]
+fn is_finite_transform(t: Transform2d) -> bool {
+    is_finite_vec2(t.position)
+        && t.rotation.is_finite()
+        && is_finite_vec2(t.scale)
+        && is_finite_vec2(t.pivot)
+}
+
+#[inline]
+fn shift_global_frame(global_frame: u64, current_shot_frame: f64, ghost_shot_frame: f64) -> u64 {
+    if !current_shot_frame.is_finite() || !ghost_shot_frame.is_finite() {
+        return global_frame;
+    }
+    if ghost_shot_frame >= current_shot_frame {
+        global_frame.saturating_add(frame_floor_u64(ghost_shot_frame - current_shot_frame))
+    } else {
+        global_frame.saturating_sub(frame_floor_u64(current_shot_frame - ghost_shot_frame))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::cel::{CelShape, InkOutline};
     use crate::cue::{AudioChannel, SubtitleEmphasis};
-    use crate::timing::Curve;
     use rndr_paint::Op;
 
     fn assert_balanced_ops(ops: &[Op]) {
@@ -1847,5 +2813,391 @@ mod tests {
                 assert_balanced_ops(ops);
             }
         }
+    }
+
+    #[test]
+    fn rig_layer_evaluates_ik_fabrik_spring_rollforward_and_lattice_track() {
+        use crate::rig::SpringBoneConfig;
+        use crate::skeleton::{BoneDef, BoneLocal};
+
+        let mut skel = Skeleton2d::new();
+        let torso = skel.add_bone(
+            BoneDef::new("torso", None, 60.0)
+                .with_rest(BoneLocal::from_translation(Vec2::new(300.0, 300.0))),
+        );
+        let upper_arm = skel.add_bone(
+            BoneDef::new("upper_arm", Some(torso), 50.0)
+                .with_rest(BoneLocal::from_translation(Vec2::new(20.0, 0.0))),
+        );
+        let forearm = skel.add_bone(
+            BoneDef::new("forearm", Some(upper_arm), 50.0)
+                .with_rest(BoneLocal::from_translation(Vec2::new(50.0, 0.0))),
+        );
+        let whip0 = skel.add_bone(
+            BoneDef::new("whip_0", Some(torso), 30.0)
+                .with_rest(BoneLocal::from_translation(Vec2::new(0.0, 10.0))),
+        );
+        let whip1 = skel.add_bone(
+            BoneDef::new("whip_1", Some(whip0), 30.0)
+                .with_rest(BoneLocal::from_translation(Vec2::new(30.0, 0.0))),
+        );
+        let whip2 = skel.add_bone(
+            BoneDef::new("whip_2", Some(whip1), 30.0)
+                .with_rest(BoneLocal::from_translation(Vec2::new(30.0, 0.0))),
+        );
+        let scarf0 = skel.add_bone(
+            BoneDef::new("scarf_0", Some(torso), 30.0)
+                .with_rest(BoneLocal::IDENTITY.with_rotation(std::f32::consts::FRAC_PI_2)),
+        );
+        let scarf1 = skel.add_bone(
+            BoneDef::new("scarf_1", Some(scarf0), 30.0)
+                .with_rest(BoneLocal::from_translation(Vec2::new(30.0, 0.0))),
+        );
+
+        let p0 = skel.rest_pose();
+        let mut p10 = skel.rest_pose();
+        p10.set_translation(torso, Vec2::new(380.0, 300.0));
+        let poses = PoseTrack::new()
+            .with_key(0.0, p0.clone(), Curve::Linear)
+            .with_key(10.0, p10, Curve::Linear);
+        assert_eq!(p0.len(), skel.len());
+
+        let arm_target_f0 = Vec2::new(380.0, 340.0);
+        let arm_target_f10 = Vec2::new(460.0, 260.0);
+        let arm_ik = AnimatedTwoBoneIk::new(
+            upper_arm,
+            forearm,
+            KeyTrack::new()
+                .with_key(0.0, arm_target_f0, Curve::Linear)
+                .with_key(10.0, arm_target_f10, Curve::Linear),
+        )
+        .with_bend(BendDirection::CounterClockwise)
+        .with_weight_track(KeyTrack::new().with_key(0.0, 1.0, Curve::Hold).with_key(
+            20.0,
+            0.0,
+            Curve::Hold,
+        ))
+        .with_soft_limit(0.995);
+
+        let whip_target_f10 = Vec2::new(430.0, 355.0);
+        let whip_ik = AnimatedFabrikChain::new(
+            vec![whip0, whip1, whip2],
+            KeyTrack::new().with_key(0.0, whip_target_f10, Curve::Linear),
+        )
+        .with_iterations(12)
+        .with_tolerance(0.25)
+        .with_pole_hint(KeyTrack::new().with_key(
+            0.0,
+            Vec2::new(350.0, 420.0),
+            Curve::Linear,
+        ));
+
+        let scarf_spring =
+            SpringBoneChain::new("scarf", vec![scarf0, scarf1], SpringBoneConfig::scarf());
+        let wind = KeyTrack::new().with_key(0.0, Vec2::new(500.0, 0.0), Curve::Linear);
+
+        let bounds = Rect {
+            x: 200.0,
+            y: 200.0,
+            w: 300.0,
+            h: 200.0,
+        };
+        let lat_rest = Lattice2d::new(bounds, 3, 3);
+        let lat_stretch = Lattice2d::squash_stretch(bounds, Vec2::new(0.5, 1.0), 1.35);
+        let lattice_track = LatticeTrack::new()
+            .with_key(0.0, lat_rest.clone(), Curve::Linear)
+            .with_key(10.0, lat_stretch.clone(), Curve::Linear);
+
+        let mid_lattice = lattice_track.sample(5.0).expect("mid lattice");
+        let top_center_rest = lat_rest.control_point(1, 0).unwrap();
+        let top_center_stretch = lat_stretch.control_point(1, 0).unwrap();
+        let top_center_mid = mid_lattice.control_point(1, 0).unwrap();
+        assert!(
+            (top_center_mid.y - (top_center_rest.y + top_center_stretch.y) * 0.5).abs() < 1.0e-3
+        );
+        assert!(lattice_track.sample(f64::NAN).is_none());
+
+        let rig_layer = RigLayer::new("hero_rig", skel)
+            .with_poses(poses)
+            .with_two_bone_ik(arm_ik)
+            .with_fabrik_chain(whip_ik)
+            .with_spring_chain(scarf_spring)
+            .with_wind(wind)
+            .with_lattice(lattice_track);
+
+        // Deterministic evaluation at frame 10.
+        let (pose_a, world_a, targets_a) = rig_layer.evaluate(10.0, 24.0);
+        let (pose_b, world_b, targets_b) = rig_layer.evaluate(10.0, 24.0);
+        assert_eq!(pose_a, pose_b);
+        assert_eq!(world_a, world_b);
+        assert_eq!(targets_a, targets_b);
+        assert_eq!(targets_a.len(), 2);
+
+        // 2-bone IK tip reaches animated target.
+        let arm_err = (world_a[forearm.0].tip - arm_target_f10).length();
+        assert!(arm_err < 1.5, "expected forearm near target, err={arm_err}");
+
+        // FABRIK tip reaches target.
+        let whip_err = (world_a[whip2.0].tip - whip_target_f10).length();
+        assert!(
+            whip_err < 1.5,
+            "expected whip tip near target, err={whip_err}"
+        );
+
+        // Spring scarf visibly deflects horizontally under strong +X wind & torso motion.
+        let (_, world_f0, _) = rig_layer.evaluate(0.0, 24.0);
+        let scarf_rel_x_f0 = world_f0[scarf1.0].tip.x - world_f0[scarf0.0].origin.x;
+        let scarf_rel_x_f10 = world_a[scarf1.0].tip.x - world_a[scarf0.0].origin.x;
+        assert!(
+            (scarf_rel_x_f10 - scarf_rel_x_f0).abs() > 2.0,
+            "expected spring scarf to deflect under wind/inertia (f0={scarf_rel_x_f0}, f10={scarf_rel_x_f10})"
+        );
+
+        // At frame 20, arm IK weight drops to 0.0 so only FABRIK target remains active.
+        let (_, _, targets_f20) = rig_layer.evaluate(20.0, 24.0);
+        assert_eq!(targets_f20.len(), 1);
+    }
+
+    #[test]
+    fn rig_layer_face_lip_sync_and_internal_sub_item_z_order() {
+        use crate::deform::DeformMesh;
+        use crate::lipsync::{BrowMood, EyeState, Viseme};
+        use crate::skeleton::{BoneDef, BoneLocal};
+
+        let mut skel = Skeleton2d::new();
+        let root = skel.add_bone(
+            BoneDef::new("root", None, 40.0)
+                .with_rest(BoneLocal::from_translation(Vec2::new(640.0, 360.0))),
+        );
+        let head = skel.add_bone(
+            BoneDef::new("head", Some(root), 40.0)
+                .with_rest(BoneLocal::from_translation(Vec2::new(0.0, -50.0))),
+        );
+
+        // Subtitle plays in Shot 1 (global frames 12..24).
+        let cue = SubtitleCue::new("Aaaah strike now", 12, 24);
+        let lip_track = LipSyncTrack::from_subtitle(&cue, FrameRate::FPS_24, Cadence::OnTwos);
+        let blinks = BlinkTrack::new(0, 1)
+            .with_eye_override(14, 18, EyeState::Glare)
+            .with_brow_key(12, BrowMood::Fierce);
+
+        let face_global = FaceAttachment::new(head, AnimeFaceRig::default())
+            .with_offset(Transform2d::from_position(Vec2::new(0.0, -10.0)))
+            .with_lip_sync(lip_track.clone())
+            .with_blinks(blinks.clone())
+            .with_z_order(10)
+            .with_opacity(1.0);
+        assert!(face_global.use_global_frame);
+
+        // At shot_frame=3.0 of Shot 1 (global_frame=15), global sync picks up Glare + Fierce + active speech.
+        let expr_global = face_global.sample_expression(3.0, 15);
+        assert_eq!(expr_global.eyes, EyeState::Glare);
+        assert_eq!(expr_global.brows, BrowMood::Fierce);
+        assert_eq!(expr_global.viseme, lip_track.sample(15));
+        assert_ne!(expr_global.viseme, Viseme::Closed);
+
+        // With global_frame_sync(false), shot_frame=3.0 queries frame 3 (before frame 12).
+        let face_local = face_global.clone().with_global_frame_sync(false);
+        let expr_local = face_local.sample_expression(3.0, 15);
+        assert_eq!(expr_local.eyes, EyeState::Open);
+        assert_eq!(expr_local.brows, BrowMood::Neutral);
+        assert_eq!(expr_local.viseme, Viseme::Closed);
+
+        // Verify internal z-order sorting:
+        // rear cape MeshCel (z=-10) -> torso RigSlot (z=0) -> FaceAttachment (z=10) -> front scarf MeshCel (z=20).
+        let rear_color = Color::rgb(0.11, 0.22, 0.33);
+        let torso_color = Color::rgb(0.44, 0.55, 0.66);
+        let front_color = Color::rgb(0.88, 0.12, 0.24);
+
+        let rear_cape = MeshCel::new(DeformMesh::quad_grid(
+            Rect {
+                x: 600.0,
+                y: 340.0,
+                w: 80.0,
+                h: 90.0,
+            },
+            2,
+            2,
+            rear_color,
+            root,
+        ))
+        .with_z_order(-10);
+
+        let front_scarf = MeshCel::new(DeformMesh::quad_grid(
+            Rect {
+                x: 620.0,
+                y: 350.0,
+                w: 60.0,
+                h: 25.0,
+            },
+            2,
+            1,
+            front_color,
+            root,
+        ))
+        .with_z_order(20);
+
+        let torso_slot = RigSlot::new("torso", root, make_cel(30.0, torso_color)).with_z_order(0);
+
+        // Intentionally insert out-of-order to prove stable z-order sorting.
+        let rig_layer = RigLayer::new("layered_hero", skel)
+            .with_mesh(front_scarf)
+            .with_face(face_global)
+            .with_slot(torso_slot)
+            .with_mesh(rear_cape);
+
+        let mut canvas = Canvas::new();
+        rig_layer.paint(3.0, 15, 24.0, 12, &mut canvas, false);
+        let ops = &canvas.scene().commands;
+        assert_balanced_ops(ops);
+
+        let rear_pos = ops
+            .iter()
+            .position(|op| matches!(op, Op::Triangles(t) if t.colors.first() == Some(&rear_color)))
+            .expect("rear cape mesh op");
+        let torso_pos = ops
+            .iter()
+            .position(|op| {
+                matches!(
+                    op,
+                    Op::Path(p) if p.fill.as_ref().map(|f| f.color) == Some(torso_color)
+                )
+            })
+            .expect("torso slot op");
+        let front_pos = ops
+            .iter()
+            .position(|op| matches!(op, Op::Triangles(t) if t.colors.first() == Some(&front_color)))
+            .expect("front scarf mesh op");
+
+        assert!(
+            rear_pos < torso_pos,
+            "rear cape must draw before torso slot"
+        );
+        assert!(
+            torso_pos < front_pos,
+            "torso slot (and face) must draw before front scarf"
+        );
+        // Face draws between torso_pos and front_pos (many eye/brow/mouth Path ops).
+        let face_ops_between = ops[(torso_pos + 1)..front_pos]
+            .iter()
+            .filter(|op| matches!(op, Op::Path(_)))
+            .count();
+        assert!(
+            face_ops_between >= 4,
+            "expected AnimeFaceRig paths composited between torso and front scarf, got {face_ops_between}"
+        );
+    }
+
+    #[test]
+    fn cutscene_player_interleaves_rig_and_cel_layers_with_onion_skin_and_debug() {
+        use crate::skeleton::{BoneDef, BoneLocal};
+
+        let mut skel = Skeleton2d::new();
+        let root = skel.add_bone(
+            BoneDef::new("root", None, 60.0)
+                .with_rest(BoneLocal::from_translation(Vec2::new(640.0, 360.0))),
+        );
+        let arm = skel.add_bone(
+            BoneDef::new("arm", Some(root), 45.0)
+                .with_rest(BoneLocal::from_translation(Vec2::new(60.0, 0.0))),
+        );
+
+        let bg_color = Color::rgb(0.10, 0.20, 0.80);
+        let rig_color = Color::rgb(0.95, 0.35, 0.15);
+        let fg_color = Color::rgb(0.15, 0.90, 0.35);
+
+        let bg_cel_layer = LayerAnimation::new("bg_cel")
+            .with_depth(ParallaxDepth::FAR_BG)
+            .with_cels(vec![make_cel(120.0, bg_color)])
+            .with_z_order(-10);
+
+        let fg_cel_layer = LayerAnimation::new("fg_cel")
+            .with_depth(ParallaxDepth::FOREGROUND)
+            .with_cels(vec![make_cel(40.0, fg_color)])
+            .with_z_order(10);
+
+        let mut pose0 = skel.rest_pose();
+        pose0.set_rotation(root, -0.2);
+        let mut pose12 = skel.rest_pose();
+        pose12.set_rotation(root, 0.4);
+
+        let rig_layer = RigLayer::new("mid_rig", skel)
+            .with_depth(ParallaxDepth::STAGE)
+            .with_z_order(0)
+            .with_poses(
+                PoseTrack::new()
+                    .with_key(0.0, pose0, Curve::Linear)
+                    .with_key(12.0, pose12, Curve::Linear),
+            )
+            .with_two_bone_ik(AnimatedTwoBoneIk::new(
+                root,
+                arm,
+                KeyTrack::new().with_key(0.0, Vec2::new(720.0, 340.0), Curve::Linear),
+            ))
+            .with_slot(RigSlot::new("body", root, make_cel(32.0, rig_color)))
+            .with_onion_skin(
+                OnionSkinConfig::default()
+                    .with_range(2, 1)
+                    .with_frame_step(2),
+            )
+            .with_debug_skeleton(SkeletonDebugStyle::default());
+
+        let shot = Shot::new("interleaved", 16)
+            .with_layer(fg_cel_layer)
+            .with_layer(bg_cel_layer)
+            .with_rig_layer(rig_layer);
+
+        let cutscene = Arc::new(Cutscene::new("rig_interleave").add_shot(shot));
+        let mut player = CutscenePlayer::new(cutscene);
+        player.seek_frame(6.0);
+
+        let world = World::new();
+        let viewport = Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 1280.0,
+            h: 720.0,
+        };
+
+        let mut canvas_full = Canvas::new();
+        player.paint(&world, &mut canvas_full, viewport, false);
+        let ops_full = &canvas_full.scene().commands;
+        assert_balanced_ops(ops_full);
+
+        let mut canvas_reduced = Canvas::new();
+        player.paint(&world, &mut canvas_reduced, viewport, true);
+        let ops_reduced = &canvas_reduced.scene().commands;
+        assert_balanced_ops(ops_reduced);
+
+        // Onion-skinning emits extra ghost ops when reduced_motion == false.
+        assert!(
+            ops_full.len() > ops_reduced.len(),
+            "expected onion-skin ghosts in full motion ({} > {})",
+            ops_full.len(),
+            ops_reduced.len()
+        );
+
+        // Verify unified z-order interleaving in CutscenePlayer::paint:
+        // bg_cel (z=-10) -> mid_rig live slot (z=0) -> fg_cel (z=10).
+        let find_fill = |ops: &[Op], color: Color| {
+            ops.iter().position(|op| {
+                matches!(
+                    op,
+                    Op::Path(p) if p.fill.as_ref().map(|f| f.color) == Some(color)
+                )
+            })
+        };
+        let bg_idx = find_fill(ops_reduced, bg_color).expect("bg cel op");
+        let rig_idx = find_fill(ops_reduced, rig_color).expect("rig slot op");
+        let fg_idx = find_fill(ops_reduced, fg_color).expect("fg cel op");
+
+        assert!(bg_idx < rig_idx, "bg cel layer must paint before rig layer");
+        assert!(rig_idx < fg_idx, "rig layer must paint before fg cel layer");
+
+        // Skeleton debug overlay draws root marker in SkeletonDebugStyle::default().root_color
+        // after the live rig slot and before the foreground cel layer.
+        let debug_root_color = SkeletonDebugStyle::default().root_color;
+        let debug_idx = find_fill(ops_reduced, debug_root_color).expect("skeleton debug root op");
+        assert!(debug_idx > rig_idx && debug_idx < fg_idx);
     }
 }
