@@ -41,7 +41,7 @@ pub use kept::Kept;
 pub use level::{Copied, Shift};
 pub use look::{Look, Sky, SkyKind};
 pub use play::{
-    Attack, Controls, Feeling, Happening, Line, Moment, PairSolve, Phase, Play, PlayEvent,
+    Attack, Controls, Feeling, Happening, Hides, Line, Moment, PairSolve, Phase, Play, PlayEvent,
     Question, Score, Spoken, Strength,
 };
 pub use printer::Printer;

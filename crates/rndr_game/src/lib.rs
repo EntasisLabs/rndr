@@ -13,7 +13,7 @@ pub use rndr_motion::{
     retarget_bvh, Attack, AudioListener, BoneMask, BoneRegion, BoneTransform, BvhChannel, BvhJoint,
     BvhMotion, CameraRail, CameraRelativeLayers, CameraRigOutput, CameraShot, CameraTarget,
     CameraTransitionConfig, Corner, CrowdSim, Cube, Ease, Edit, Feeling, Fog, Foliage,
-    FootIkTarget, Form, Frustum, GroundContact, HandIkTarget, Happening, IkPostPassConfig,
+    FootIkTarget, Form, Frustum, GroundContact, HandIkTarget, Happening, Hides, IkPostPassConfig,
     IkSolveReport, Interactable, InteractionPrompt, InteractionScanner, LayerBlendMode,
     LayeredPoseMixer, LimbIkSolver, LimbIkTargets, Line, LocalLight, LocalLightKind, LodChain,
     Look, Make, MaterialGraph, MocapProfile, Model, Moment, NavAgent, NavMesh, NavObstacle, Object,
