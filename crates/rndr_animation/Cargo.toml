@@ -5,15 +5,17 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
-description = "High-fidelity 2D/2.5D anime and cutscene animation engine for rndr: exposure sheets, parallax cameras, cel layers, sakuga FX, and deterministic playback"
+description = "High-fidelity 2D/2.5D anime and cutscene animation engine for rndr: exposure sheets, parallax cameras, cel layers, 2D IK/spring rigs, WGSL anime post-FX/VFX, and deterministic export"
 # Incubating crate; excluded from crates.io publishing until ready.
 publish = false
 
 [features]
-# Headless by default: timing, camera, cel layers, cues, director, and rndr_paint projection.
+# Headless by default: timing, camera, cel layers, rigs, deform, lip-sync, cues, director, and rndr_paint projection.
 default = []
-# Future Wave 3 custom WGSL anime post-FX and procedural VFX via rndr_render::GpuEffect.
+# Custom WGSL anime post-FX and procedural VFX passes via rndr_render::GpuEffect.
 gpu = ["dep:rndr_render"]
+# One-call deterministic cutscene export to RGBA frames, PNG sequences, and FfmpegPipe MP4.
+export = ["gpu", "rndr_render/capture"]
 
 [dependencies]
 rndr_core = { workspace = true }
@@ -25,3 +27,7 @@ rndr_render = { path = "../rndr_render", version = "0.9.1", default-features = f
 [dev-dependencies]
 rndr_render = { path = "../rndr_render", default-features = false, features = ["capture", "parley"] }
 serde_json = "1"
+
+[[example]]
+name = "anime_gpu_fx"
+required-features = ["export"]

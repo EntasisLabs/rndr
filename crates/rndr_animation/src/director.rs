@@ -25,6 +25,7 @@ use crate::cue::{
     SubtitleCue, SubtitleTrack,
 };
 use crate::deform::{Lattice2d, MeshCel};
+use crate::fx_params::{AnimePostParams, AnimePostTrack, AnimeVfxParams, AnimeVfxTrack};
 use crate::lipsync::{AnimeFaceRig, BlinkTrack, FacialExpression, LipSyncTrack};
 use crate::math::{clamp01, smooth_noise_1d, Transform2d, Vec2};
 use crate::onion::{onion_samples, paint_skeleton_debug, OnionSkinConfig, SkeletonDebugStyle};
@@ -1334,6 +1335,10 @@ pub struct Shot {
     pub transition_in: ShotTransition,
     /// Transition overlay closing this shot (`progress` sweeps `0.0 -> 0.5`).
     pub transition_out: ShotTransition,
+    /// Keyframed GPU anime post-processing track evaluated over raw shot-local frames.
+    pub post_fx: AnimePostTrack,
+    /// Keyframed GPU procedural anime VFX track evaluated over raw shot-local frames.
+    pub vfx: AnimeVfxTrack,
 }
 
 impl Shot {
@@ -1359,6 +1364,8 @@ impl Shot {
             impacts: Vec::new(),
             transition_in: ShotTransition::Cut,
             transition_out: ShotTransition::Cut,
+            post_fx: AnimePostTrack::new(),
+            vfx: AnimeVfxTrack::new(),
         }
     }
 
@@ -1443,6 +1450,18 @@ impl Shot {
     /// Set the closing [`ShotTransition`] overlay for this shot.
     pub const fn with_transition_out(mut self, transition: ShotTransition) -> Self {
         self.transition_out = transition;
+        self
+    }
+
+    /// Set the keyframed [`AnimePostTrack`] driving this shot's post-processing pass.
+    pub fn with_post_fx(mut self, track: AnimePostTrack) -> Self {
+        self.post_fx = track;
+        self
+    }
+
+    /// Set the keyframed [`AnimeVfxTrack`] driving this shot's procedural VFX overlay pass.
+    pub fn with_vfx(mut self, track: AnimeVfxTrack) -> Self {
+        self.vfx = track;
         self
     }
 }
@@ -1640,6 +1659,10 @@ pub struct FrameSample {
     pub letterbox: Letterbox,
     /// Currently active [`SubtitleCue`] at [`Self::global_frame_index`], if any.
     pub active_subtitle: Option<SubtitleCue>,
+    /// Evaluated anime GPU post-processing parameters for the active shot.
+    pub post_fx: AnimePostParams,
+    /// Evaluated procedural anime GPU VFX parameters for the active shot.
+    pub vfx: AnimeVfxParams,
 }
 
 /// Deterministic playback engine for an [`Arc<Cutscene>`].
@@ -2269,6 +2292,23 @@ impl CutscenePlayer {
         let letterbox = shot.letterbox.unwrap_or(self.cutscene.letterbox);
         let active_subtitle = self.cutscene.subtitles.active(global_frame_index).cloned();
 
+        let mut post_fx = shot.post_fx.sample(loc.local_frame);
+        if post_fx.grain_phase == 0.0 {
+            post_fx.grain_phase = global_frame.floor() as f32;
+        }
+        if reduced_motion {
+            post_fx = post_fx.for_reduced_motion();
+        }
+
+        let fps = self.cutscene.frame_rate.fps();
+        let mut vfx = shot.vfx.sample(loc.local_frame);
+        if vfx.phase == 0.0 {
+            vfx.phase = (loc.local_frame / fps.max(1.0)) as f32;
+        }
+        if reduced_motion {
+            vfx = vfx.for_reduced_motion();
+        }
+
         Some(EvaluatedFrame {
             sample: FrameSample {
                 global_frame,
@@ -2282,6 +2322,8 @@ impl CutscenePlayer {
                 camera_shake,
                 letterbox,
                 active_subtitle,
+                post_fx,
+                vfx,
             },
             hit_stop_frozen: hit_stop.frozen,
             hit_stop_jitter: hit_stop.micro_jitter,
@@ -3199,5 +3241,70 @@ mod tests {
         let debug_root_color = SkeletonDebugStyle::default().root_color;
         let debug_idx = find_fill(ops_reduced, debug_root_color).expect("skeleton debug root op");
         assert!(debug_idx > rig_idx && debug_idx < fg_idx);
+    }
+
+    #[test]
+    fn sample_evaluates_post_fx_and_vfx_through_hit_stop_with_phases_and_reduced_motion() {
+        let post_track = AnimePostTrack::new()
+            .with_key(0.0, AnimePostParams::CLEAN, Curve::Linear)
+            .with_key(12.0, AnimePostParams::IMPACT_SHOCKWAVE, Curve::Linear);
+        let vfx_track = AnimeVfxTrack::new()
+            .with_key(0.0, AnimeVfxParams::NONE, Curve::Linear)
+            .with_key(12.0, AnimeVfxParams::SHOCKWAVE_BURST, Curve::Linear);
+
+        let shot0 = Shot::new("lead_in", 4);
+        let shot1 = Shot::new("impact", 16)
+            .with_hit_stop(HitStop::new(2, 6))
+            .with_post_fx(post_track)
+            .with_vfx(vfx_track);
+
+        let cutscene = Arc::new(
+            Cutscene::new("gpu_fx_sample")
+                .with_frame_rate(FrameRate::FPS_24)
+                .add_shot(shot0)
+                .add_shot(shot1),
+        );
+        let mut player = CutscenePlayer::new(cutscene);
+
+        // Global frame 10 -> shot1 raw local_frame = 6.0 (middle of HitStop 2..8!).
+        // Story time is frozen at effective_shot_frame == 2.0, while post_fx and vfx
+        // keep advancing on raw loc.local_frame == 6.0 (50% of 0..12 ramp).
+        player.seek_frame(10.0);
+        let full = player.sample(false).expect("sample");
+        assert!(full.hit_stop_active);
+        assert!((full.shot_local_frame - 6.0).abs() < 1e-6);
+        assert!((full.effective_shot_frame - 2.0).abs() < 1e-6);
+
+        assert!((full.post_fx.shockwave_strength - 0.425).abs() < 1e-4);
+        assert!((full.post_fx.grain_phase - 10.0).abs() < 1e-4);
+        assert!((full.vfx.ring_intensity - 0.60).abs() < 1e-4);
+        assert!((full.vfx.phase - 0.25).abs() < 1e-4); // 6 / 24 fps = 0.25s
+
+        // Reduced motion calms shockwave/invert/speedlines and zeroes vfx phase.
+        let calm = player.sample(true).expect("reduced sample");
+        assert_eq!(calm.post_fx.shockwave_strength, 0.0);
+        assert_eq!(calm.post_fx.impact_invert, 0.0);
+        assert!(calm.post_fx.bloom_intensity > 0.0);
+        assert_eq!(calm.vfx.phase, 0.0);
+        assert!(calm.vfx.speedlines_intensity < full.vfx.speedlines_intensity);
+
+        // Explicit non-zero grain_phase and vfx phase are preserved verbatim.
+        let mut custom_post = AnimePostParams::CINEMA_BLOOM;
+        custom_post.grain_phase = 42.5;
+        let custom_vfx = AnimeVfxParams::KI_CHARGE.with_phase(9.25);
+        let custom_cutscene = Arc::new(
+            Cutscene::new("explicit_phases")
+                .with_frame_rate(FrameRate::FPS_24)
+                .add_shot(
+                    Shot::new("s0", 8)
+                        .with_post_fx(AnimePostTrack::constant(custom_post))
+                        .with_vfx(AnimeVfxTrack::constant(custom_vfx)),
+                ),
+        );
+        let mut custom_player = CutscenePlayer::new(custom_cutscene);
+        custom_player.seek_frame(3.0);
+        let custom = custom_player.sample(false).expect("custom sample");
+        assert!((custom.post_fx.grain_phase - 42.5).abs() < 1e-5);
+        assert!((custom.vfx.phase - 9.25).abs() < 1e-5);
     }
 }

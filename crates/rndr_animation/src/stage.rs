@@ -19,9 +19,16 @@ use rndr_paint::{Canvas, CanvasPainter, CanvasRegistry};
 
 use crate::cue::FiredCue;
 use crate::director::{Cutscene, CutscenePlayer};
+use crate::fx_params::{AnimePostParams, AnimeVfxParams};
 
 /// Starting slot id for [`AnimationStage::spawn`] (`"ANIM"` in ASCII + counter).
 const FIRST_STAGE_SLOT: u64 = 0x414E_494D_0000_0001;
+
+/// Deterministic XOR domain tag deriving a stage's procedural VFX [`rndr_core::EffectSlot`] id (`"VFX\0"`).
+const VFX_SLOT_TAG: u64 = 0x5646_5800_0000_0000;
+
+/// Deterministic XOR domain tag deriving a stage's post-FX [`rndr_core::EffectSlot`] id (`"POST"`).
+const POST_SLOT_TAG: u64 = 0x504F_5354_0000_0000;
 
 /// Process-wide monotonic slot allocator avoiding collisions with user slots.
 static NEXT_STAGE_SLOT: AtomicU64 = AtomicU64::new(FIRST_STAGE_SLOT);
@@ -48,6 +55,8 @@ pub struct AnimationStage {
     player: CutscenePlayer,
     pending_cues: Vec<FiredCue>,
     reduced_motion_override: Option<bool>,
+    last_post_fx: AnimePostParams,
+    last_vfx: AnimeVfxParams,
     shared: Arc<Mutex<StageSnapshot>>,
 }
 
@@ -74,6 +83,10 @@ impl AnimationStage {
     /// (or any entity laying out the target rectangle).
     pub fn new(slot: u64, cutscene: Arc<Cutscene>) -> Self {
         let player = CutscenePlayer::new(cutscene);
+        let (last_post_fx, last_vfx) = match player.sample(false) {
+            Some(sample) => (sample.post_fx, sample.vfx),
+            None => (AnimePostParams::CLEAN, AnimeVfxParams::NONE),
+        };
         let shared = Arc::new(Mutex::new(StageSnapshot {
             player: player.clone(),
             reduced_motion: false,
@@ -83,6 +96,8 @@ impl AnimationStage {
             player,
             pending_cues: Vec::new(),
             reduced_motion_override: None,
+            last_post_fx,
+            last_vfx,
             shared,
         }
     }
@@ -91,6 +106,50 @@ impl AnimationStage {
     #[inline]
     pub fn slot(&self) -> u64 {
         self.slot
+    }
+
+    /// Latest sampled [`AnimePostParams`] for this stage's active frame.
+    #[inline]
+    pub fn post_fx(&self) -> AnimePostParams {
+        self.last_post_fx
+    }
+
+    /// Latest sampled [`AnimeVfxParams`] for this stage's active frame.
+    #[inline]
+    pub fn vfx(&self) -> AnimeVfxParams {
+        self.last_vfx
+    }
+
+    /// Deterministic [`rndr_core::EffectSlot::id`] derived from [`Self::slot`]
+    /// for this stage's procedural GPU VFX overlay pass.
+    #[inline]
+    pub fn vfx_effect_slot_id(&self) -> u64 {
+        self.slot ^ VFX_SLOT_TAG
+    }
+
+    /// Deterministic [`rndr_core::EffectSlot::id`] derived from [`Self::slot`]
+    /// for this stage's full-frame GPU post-processing pass.
+    #[inline]
+    pub fn post_effect_slot_id(&self) -> u64 {
+        self.slot ^ POST_SLOT_TAG
+    }
+
+    /// Immediately refresh cached [`Self::post_fx`] and [`Self::vfx`] values
+    /// from [`CutscenePlayer::sample`] with `reduced_motion`.
+    ///
+    /// Handy right after [`CutscenePlayer::seek_frame`] in headless keyframe
+    /// exports or paused scrubbing before the next [`AnimationPlugin`] tick.
+    pub fn sync_fx_params(&mut self, reduced_motion: bool) {
+        match self.player.sample(reduced_motion) {
+            Some(sample) => {
+                self.last_post_fx = sample.post_fx;
+                self.last_vfx = sample.vfx;
+            }
+            None => {
+                self.last_post_fx = AnimePostParams::CLEAN;
+                self.last_vfx = AnimeVfxParams::NONE;
+            }
+        }
     }
 
     /// Borrow the underlying [`CutscenePlayer`].
@@ -239,6 +298,8 @@ fn step_animation_stages(world: &mut World) {
             if stage.player.is_playing() {
                 any_playing = true;
             }
+            let effective_reduced = stage.reduced_motion_override.unwrap_or(global_reduced);
+            stage.sync_fx_params(effective_reduced);
             stage.sync_snapshot(global_reduced);
         }
     }
@@ -255,7 +316,9 @@ fn sync_animation_painters(world: &mut World) {
         .entities_with::<AnimationStage>()
         .into_iter()
         .filter_map(|entity| {
-            let stage = world.get::<AnimationStage>(entity)?;
+            let stage = world.get_mut::<AnimationStage>(entity)?;
+            let effective_reduced = stage.reduced_motion_override.unwrap_or(global_reduced);
+            stage.sync_fx_params(effective_reduced);
             stage.sync_snapshot(global_reduced);
             Some((entity, stage.slot(), Arc::clone(&stage.shared)))
         })
@@ -520,5 +583,89 @@ mod tests {
             .filter(|p| matches!(p.op, Op::Path(_)))
             .count();
         assert_eq!(override_paths, normal_paths);
+    }
+
+    #[test]
+    fn stage_tracks_gpu_fx_params_and_derives_distinct_effect_slot_ids() {
+        use crate::fx_params::{AnimePostTrack, AnimeVfxTrack};
+        use crate::timing::Curve;
+
+        let post_track = AnimePostTrack::new()
+            .with_key(0.0, AnimePostParams::CINEMA_BLOOM, Curve::Linear)
+            .with_key(4.0, AnimePostParams::IMPACT_SHOCKWAVE, Curve::Linear);
+        let vfx_track = AnimeVfxTrack::new()
+            .with_key(0.0, AnimeVfxParams::KI_CHARGE, Curve::Linear)
+            .with_key(4.0, AnimeVfxParams::SHOCKWAVE_BURST, Curve::Linear);
+
+        let cutscene = Arc::new(
+            Cutscene::new("fx_stage")
+                .with_frame_rate(FrameRate::FPS_24)
+                .add_shot(
+                    Shot::new("s0", 8)
+                        .with_post_fx(post_track)
+                        .with_vfx(vfx_track),
+                ),
+        );
+
+        let mut stage = AnimationStage::new(42, Arc::clone(&cutscene));
+        // Frame 0 FX params are populated immediately on construction.
+        assert!(
+            (stage.post_fx().bloom_intensity - AnimePostParams::CINEMA_BLOOM.bloom_intensity).abs()
+                < 1e-5
+        );
+        assert!(
+            (stage.vfx().aura_intensity - AnimeVfxParams::KI_CHARGE.aura_intensity).abs() < 1e-5
+        );
+
+        // Derived effect slot IDs are deterministic and distinct from stage slot and each other.
+        let vfx_id = stage.vfx_effect_slot_id();
+        let post_id = stage.post_effect_slot_id();
+        assert_ne!(vfx_id, stage.slot());
+        assert_ne!(post_id, stage.slot());
+        assert_ne!(vfx_id, post_id);
+        assert_eq!(vfx_id, 42 ^ 0x5646_5800_0000_0000);
+        assert_eq!(post_id, 42 ^ 0x504F_5354_0000_0000);
+
+        // Explicit seek + sync_fx_params updates immediately without running a frame.
+        stage.player_mut().seek_frame(4.0);
+        stage.sync_fx_params(false);
+        assert!(
+            (stage.post_fx().shockwave_strength
+                - AnimePostParams::IMPACT_SHOCKWAVE.shockwave_strength)
+                .abs()
+                < 1e-4
+        );
+        assert!(
+            (stage.vfx().ring_intensity - AnimeVfxParams::SHOCKWAVE_BURST.ring_intensity).abs()
+                < 1e-4
+        );
+
+        // Reduced motion sync calms shockwave and zeroes vfx phase.
+        stage.sync_fx_params(true);
+        assert_eq!(stage.post_fx().shockwave_strength, 0.0);
+        assert_eq!(stage.vfx().phase, 0.0);
+
+        // Running AnimationPlugin keeps stage FX synced across frames.
+        let mut sim = Sim::new();
+        sim.world().insert_resource(Viewport::new(1280.0, 720.0));
+        sim.app.add_plugin(AnimationPlugin);
+        let entity = AnimationStage::spawn(sim.world(), cutscene);
+
+        let _ = frame(&mut sim.app);
+        sim.advance(Duration::from_secs_f64(4.0 / 24.0));
+        let _ = frame(&mut sim.app);
+
+        let live_stage = sim.world().get::<AnimationStage>(entity).unwrap();
+        assert!(
+            (live_stage.post_fx().shockwave_strength
+                - AnimePostParams::IMPACT_SHOCKWAVE.shockwave_strength)
+                .abs()
+                < 1e-4
+        );
+        assert!(
+            (live_stage.vfx().ring_intensity - AnimeVfxParams::SHOCKWAVE_BURST.ring_intensity)
+                .abs()
+                < 1e-4
+        );
     }
 }
