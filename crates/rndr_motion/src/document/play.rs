@@ -37,6 +37,7 @@ use bodies::Bodies;
 pub use changes::Question;
 use enemies::Enemies;
 use fade::Faded;
+pub use fade::Hides;
 use fighter::Who;
 pub use fighter::{Attack, Strength};
 use figure::Figure;

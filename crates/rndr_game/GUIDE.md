@@ -518,6 +518,7 @@ or a wall hides the heroes. It needs a graphics driver. On a server without a gr
 | Heroes can't get past something | It is solid like a box. Give it `Role::Scenery` |
 | Nobody can be hurt right after a hit | A hero can't for a moment, so that they get away |
 | Someone talks with their mouth closed | The file has no shapes for a face |
+| A thing goes see-through | It hides a hero from the camera. `game.hides()` says which one, and what of them |
 | It is slow | Use `cargo run --release` |
 
 ## What it can't do

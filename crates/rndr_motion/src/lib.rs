@@ -130,9 +130,9 @@ pub use design::{ArrayKind, Design, DesignError, EdgeId, Flat, Rib, Side, Spot, 
 pub use design::{Bench, Built, EdgeLine, Problem, Touch};
 pub use document::{
     Attack, Block, BlockId, Camera, CameraPart, Controls, Copied, Document, Drawing, Edit,
-    EditError, Feeling, Happening, Ink, Kept, Line, Look, Moment, Object, ObjectId, PairSolve,
-    Phase, Placed, Play, PlayEvent, Printer, Property, Question, Role, Rub, Score, Shift, Sky,
-    SkyKind, Spoken, Strength, DRAWING_SIZE,
+    EditError, Feeling, Happening, Hides, Ink, Kept, Line, Look, Moment, Object, ObjectId,
+    PairSolve, Phase, Placed, Play, PlayEvent, Printer, Property, Question, Role, Rub, Score,
+    Shift, Sky, SkyKind, Spoken, Strength, DRAWING_SIZE,
 };
 pub use form::{Corner, Form, Make, Sketch, SketchError};
 pub use gizmo::{Gizmo, Grab, Tool, View};
