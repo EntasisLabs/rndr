@@ -1053,7 +1053,7 @@ mod tests {
                 },
                 "KHR_materials_anisotropy": {
                     "anisotropyStrength": 4.0,
-                    "anisotropyRotation": 6.28
+                    "anisotropyRotation": 5.5
                 }
             },
             "extras": {
@@ -1071,7 +1071,7 @@ mod tests {
         assert_eq!(pbr.sheen_color, [1.0, 0.0, 0.5]);
         assert_eq!(pbr.sheen_roughness, 1.0);
         assert_eq!(pbr.anisotropy_strength, 1.0);
-        assert!((pbr.anisotropy_rotation - 6.28).abs() < 1e-5);
+        assert!((pbr.anisotropy_rotation - 5.5).abs() < 1e-5);
         assert_eq!(pbr.subsurface_strength, 0.0);
         assert_eq!(pbr.subsurface_color, [1.0, 0.5, 0.0]);
         assert_eq!(pbr.subsurface_extent, 0.0);
