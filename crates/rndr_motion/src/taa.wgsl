@@ -26,9 +26,13 @@ struct TaaUniform {
 @group(0) @binding(2) var history_tex: texture_2d<f32>;
 @group(0) @binding(3) var depth_tex: texture_depth_2d;
 @group(0) @binding(4) var linear_sampler: sampler;
+@group(0) @binding(5) var velocity_tex: texture_2d<f32>;
+@group(0) @binding(6) var prev_depth_tex: texture_depth_2d;
 
 // Maximum finite linear HDR radiance safely representable in Rgba16Float (max f16 is 65504).
 const TAA_MAX_HDR: f32 = 65000.0;
+// Velocity clear sentinel written to uncovered velocity pixels (sky, clear geometry, floor grid).
+const NO_VELOCITY_SENTINEL: f32 = 10.0;
 
 struct VsOut {
     @builtin(position) clip: vec4<f32>,
@@ -81,6 +85,22 @@ fn reconstruct_world_pos(uv: vec2<f32>, depth: f32) -> vec3<f32> {
     return world_h.xyz * inv_w;
 }
 
+// Converts NDC depth in [0, 1] to positive linear view-space depth using the projection's
+// inverse bottom row (independent of camera rotation/translation).
+fn linearize_depth(depth: f32) -> f32 {
+    let m23 = taa.inv_view_proj[2].w;
+    if (abs(m23) <= 1e-6) {
+        return depth;
+    }
+    let w = m23 * depth + taa.inv_view_proj[3].w;
+    return 1.0 / max(abs(w), 1e-6);
+}
+
+fn project_prev(uv: vec2<f32>, depth: f32) -> vec4<f32> {
+    let world_pos = reconstruct_world_pos(uv, depth);
+    return taa.prev_view_proj * vec4<f32>(world_pos, 1.0);
+}
+
 @fragment
 fn taa_fs(in: VsOut) -> @location(0) vec4<f32> {
     let size = max(taa.params_a.xy, vec2<f32>(1.0));
@@ -96,18 +116,82 @@ fn taa_fs(in: VsOut) -> @location(0) vec4<f32> {
         return vec4<f32>(current_rgb, current_alpha);
     }
 
-    // Reconstruct world position from the depth buffer and reproject into the previous frame.
+    // Closest-depth 3x3 velocity dilation (Karis 2014): pick the nearest depth sample
+    // so moving silhouettes carry foreground motion vectors onto anti-aliased edge pixels.
     let raw_depth = clamp(textureLoad(depth_tex, cpx, 0), 0.0, 1.0);
-    let world_pos = reconstruct_world_pos(in.uv, raw_depth);
-    let prev_clip = taa.prev_view_proj * vec4<f32>(world_pos, 1.0);
-    if (prev_clip.w <= 1e-4) {
+    var min_depth = raw_depth;
+    var best_px = cpx;
+    for (var dy: i32 = -1; dy <= 1; dy += 1) {
+        for (var dx: i32 = -1; dx <= 1; dx += 1) {
+            let tap_px = clamp(cpx + vec2<i32>(dx, dy), vec2<i32>(0), max_px);
+            let tap_d = clamp(textureLoad(depth_tex, tap_px, 0), 0.0, 1.0);
+            if (tap_d < min_depth) {
+                min_depth = tap_d;
+                best_px = tap_px;
+            }
+        }
+    }
+
+    let cam_prev_clip = project_prev(in.uv, raw_depth);
+    let best_uv = (vec2<f32>(best_px) + vec2<f32>(0.5)) / size;
+    let cam_min_prev_clip = project_prev(best_uv, min_depth);
+
+    let raw_vel = textureLoad(velocity_tex, best_px, 0).xy;
+    let has_vel = abs(raw_vel.x) < NO_VELOCITY_SENTINEL && abs(raw_vel.y) < NO_VELOCITY_SENTINEL;
+
+    var prev_uv: vec2<f32>;
+    var vel: vec2<f32>;
+    if (min_depth >= 0.9999 || !has_vel) {
+        if (cam_prev_clip.w <= 1e-4) {
+            return vec4<f32>(current_rgb, current_alpha);
+        }
+        let prev_ndc = cam_prev_clip.xyz / cam_prev_clip.w;
+        prev_uv = vec2<f32>(prev_ndc.x * 0.5 + 0.5, 0.5 - prev_ndc.y * 0.5);
+        vel = in.uv - prev_uv;
+    } else {
+        vel = raw_vel;
+        prev_uv = in.uv - vel;
+    }
+
+    let in_bounds = prev_uv.x >= 0.0 && prev_uv.x <= 1.0 && prev_uv.y >= 0.0 && prev_uv.y <= 1.0;
+    if (!in_bounds) {
         return vec4<f32>(current_rgb, current_alpha);
     }
 
-    let prev_ndc = prev_clip.xyz / prev_clip.w;
-    let prev_uv = vec2<f32>(prev_ndc.x * 0.5 + 0.5, 0.5 - prev_ndc.y * 0.5);
-    let in_bounds = prev_uv.x >= 0.0 && prev_uv.x <= 1.0 && prev_uv.y >= 0.0 && prev_uv.y <= 1.0;
-    if (!in_bounds) {
+    // Depth-based disocclusion rejection: reject stale history immediately when a closer
+    // foreground surface vacated this pixel (or its 1px MSAA fringe) since the last frame.
+    let prev_px = clamp(vec2<i32>(prev_uv * size), vec2<i32>(0), max_px);
+    let prev_depth = clamp(textureLoad(prev_depth_tex, prev_px, 0), 0.0, 1.0);
+    var prev_min_depth = prev_depth;
+    for (var dy: i32 = -1; dy <= 1; dy += 1) {
+        for (var dx: i32 = -1; dx <= 1; dx += 1) {
+            let tap_px = clamp(prev_px + vec2<i32>(dx, dy), vec2<i32>(0), max_px);
+            let tap_d = clamp(textureLoad(prev_depth_tex, tap_px, 0), 0.0, 1.0);
+            prev_min_depth = min(prev_min_depth, tap_d);
+        }
+    }
+
+    let expected_prev_z = select(
+        raw_depth,
+        clamp(cam_prev_clip.z / cam_prev_clip.w, 0.0, 1.0),
+        cam_prev_clip.w > 1e-4,
+    );
+    let expected_prev_min_z = select(
+        min_depth,
+        clamp(cam_min_prev_clip.z / cam_min_prev_clip.w, 0.0, 1.0),
+        cam_min_prev_clip.w > 1e-4,
+    );
+
+    let expected_prev_lin = linearize_depth(expected_prev_z);
+    let prev_lin = linearize_depth(prev_depth);
+    let expected_prev_min_lin = linearize_depth(expected_prev_min_z);
+    let prev_min_lin = linearize_depth(prev_min_depth);
+
+    let vel_px = length(vel * size);
+    let center_disoccluded = prev_lin < expected_prev_lin * 0.88;
+    let fringe_disoccluded = prev_min_lin < expected_prev_min_lin * 0.85;
+    let moving_bg_mismatch = vel_px > 0.25 && expected_prev_lin < prev_lin * 0.82;
+    if (center_disoccluded || fringe_disoccluded || moving_bg_mismatch) {
         return vec4<f32>(current_rgb, current_alpha);
     }
 
@@ -132,12 +216,15 @@ fn taa_fs(in: VsOut) -> @location(0) vec4<f32> {
 
     let gamma = clamp(taa.params_a.w, 0.5, 3.0);
     let blend_factor = clamp(taa.params_a.z, 0.02, 1.0);
+    let motion_t = clamp(vel_px * 0.25, 0.0, 1.0);
+    let effective_gamma = mix(gamma, min(gamma, 0.75), motion_t);
+    let effective_blend = mix(blend_factor, max(blend_factor, 0.35), clamp(vel_px / 16.0, 0.0, 1.0));
 
     let mean = m1 * (1.0 / 9.0);
     let variance = max(m2 * (1.0 / 9.0) - mean * mean, vec3<f32>(0.0));
     let stddev = sqrt(variance);
-    let aabb_min = mean - gamma * stddev;
-    let aabb_max = mean + gamma * stddev;
+    let aabb_min = mean - effective_gamma * stddev;
+    let aabb_max = mean + effective_gamma * stddev;
 
     // Sample reprojected history, clamp in YCoCg space to reject ghosting, and blend.
     let history_raw = textureSampleLevel(history_tex, linear_sampler, prev_uv, 0.0);
@@ -146,7 +233,7 @@ fn taa_fs(in: VsOut) -> @location(0) vec4<f32> {
     let history_clamped_rgb = sanitize_hdr(ycocg_to_rgb(history_clamped_ycocg));
     let history_clamped_alpha = clamp(sanitize_alpha(history_raw.a), alpha_min, alpha_max);
 
-    let resolved_rgb = sanitize_hdr(mix(history_clamped_rgb, current_rgb, blend_factor));
-    let resolved_alpha = sanitize_alpha(mix(history_clamped_alpha, current_alpha, blend_factor));
+    let resolved_rgb = sanitize_hdr(mix(history_clamped_rgb, current_rgb, effective_blend));
+    let resolved_alpha = sanitize_alpha(mix(history_clamped_alpha, current_alpha, effective_blend));
     return vec4<f32>(resolved_rgb, resolved_alpha);
 }

@@ -33,7 +33,10 @@ use std::fmt;
 use std::time::Instant;
 
 use glam::{Quat, Vec2, Vec3};
-use rndr_character::{BoneId, Character, Maps, Material, PbrExtensions, Picture, PointId};
+use rndr_character::{
+    BoneId, Character, Corner as CharacterCorner, Maps, Material, Mesh as CharacterMesh,
+    PbrExtensions, Picture, PointId, ShapeKey, Weights,
+};
 use rndr_core::Color;
 use rndr_motion::{
     simplify_skinned_mesh, BakedPbrMaps, GeometryMasks, Look, MorphTargetDelta, SimplifiedMesh,
@@ -1223,7 +1226,7 @@ impl CompiledAsset {
     /// Builds a self-contained [`StreamingAssetBundle`] containing automatic
     /// physics collision proxies from [`Self::low_poly`], per-LOD Forsyth
     /// vertex-cache ACMR telemetry across [`Self::lod_chain`], runtime
-    /// [`PbrSurfaceHints`], and the compiled `.glb` payload.
+    /// [`PbrSurfaceHints`], and per-LOD binary glTF 2.0 (`.glb`) payloads.
     pub fn to_streaming_bundle(
         &self,
         proxy_config: &ProxyBuildConfig,
@@ -1237,44 +1240,104 @@ impl CompiledAsset {
             proxy_config,
         );
         let bounds = collision_proxy.bounds;
+        let extensions = PbrExtensions::from(pbr_hints);
+        let encoded_pbr = self
+            .baked_pbr
+            .as_ref()
+            .and_then(|pbr| encode_pbr_pngs(pbr).ok());
+        let decoded_texture_bytes = self.baked_pbr.as_ref().map_or(0, |pbr| {
+            let normal_bytes = if pbr.height_field.is_empty() {
+                0
+            } else {
+                (pbr.width as usize)
+                    .saturating_mul(pbr.height as usize)
+                    .saturating_mul(4)
+            };
+            pbr.albedo_rgba8
+                .len()
+                .saturating_add(pbr.metallic_roughness_rgba8.len())
+                .saturating_add(normal_bytes)
+        });
+        let rigged_character = self.rig.as_ref().and_then(|r| r.character.as_ref());
 
-        let lods = self
-            .lod_chain
-            .levels()
-            .iter()
-            .enumerate()
-            .map(|(lod_index, level)| {
-                let mesh = &level.mesh;
-                let vertex_count = mesh.positions.len();
-                let triangle_count = mesh.triangle_count();
-                let acmr_before = compute_acmr(&mesh.indices, STREAMING_CACHE_SIZE);
-                let optimized = optimize_vertex_cache(&mesh.indices, vertex_count);
-                let acmr_after = compute_acmr(&optimized, STREAMING_CACHE_SIZE);
+        let mut lods = Vec::with_capacity(self.lod_chain.levels().len());
+        let mut lod_glbs = Vec::with_capacity(self.lod_chain.levels().len());
 
-                // Base vertex stride: POSITION (12) + NORMAL (12) + UV (8) + TANGENT (16) = 48 B.
-                // Optional skinning adds JOINTS_0 (8) + WEIGHTS_0 (16) = 24 B.
-                let vertex_stride = 48usize + if mesh.skin.is_empty() { 0 } else { 24 };
-                let morph_bytes = mesh.morph_targets.len() * vertex_count * 24;
-                let index_bytes = triangle_count * 3 * std::mem::size_of::<u32>();
-                let estimated_bytes = vertex_count * vertex_stride + morph_bytes + index_bytes;
+        for (lod_index, level) in self.lod_chain.levels().iter().enumerate() {
+            let mesh = &level.mesh;
+            let vertex_count = mesh.positions.len();
+            let triangle_count = mesh.triangle_count();
+            let acmr_before = compute_acmr(&mesh.indices, STREAMING_CACHE_SIZE);
+            let optimized = optimize_vertex_cache(&mesh.indices, vertex_count);
+            let acmr_after = compute_acmr(&optimized, STREAMING_CACHE_SIZE);
 
-                let max_distance = if level.max_distance.is_finite() {
-                    level.max_distance
+            let lod_name = if lod_index == 0 {
+                self.name.clone()
+            } else {
+                format!("{}_lod{lod_index}", self.name)
+            };
+
+            let lod_glb = if let Some(character) = rigged_character {
+                let reuse_lod0 = lod_index == 0
+                    && self.glb_bytes.as_ref().is_some_and(|b| !b.is_empty())
+                    && (extensions.is_default()
+                        || character
+                            .materials
+                            .first()
+                            .is_some_and(|m| m.extensions == extensions));
+                if reuse_lod0 {
+                    self.glb_bytes.clone().unwrap_or_default()
+                } else if !mesh.skin.is_empty() {
+                    package_rigged_lod_glb(
+                        &lod_name,
+                        character,
+                        mesh,
+                        encoded_pbr.as_ref(),
+                        extensions,
+                    )
+                    .unwrap_or_default()
                 } else {
-                    1.0e9
-                };
-
-                StreamingLodEntry {
-                    lod_index,
-                    max_distance,
-                    triangle_count,
-                    vertex_count,
-                    estimated_bytes,
-                    acmr_before,
-                    acmr_after,
+                    package_unrigged_lod_glb(&lod_name, mesh, encoded_pbr.as_ref(), extensions)
+                        .unwrap_or_default()
                 }
-            })
-            .collect();
+            } else {
+                package_unrigged_lod_glb(&lod_name, mesh, encoded_pbr.as_ref(), extensions)
+                    .unwrap_or_default()
+            };
+
+            // Base vertex stride: POSITION (12) + NORMAL (12) + UV (8) + TANGENT (16) = 48 B.
+            // Optional skinning adds JOINTS_0 (8) + WEIGHTS_0 (16) = 24 B.
+            let vertex_stride = 48usize + if mesh.skin.is_empty() { 0 } else { 24 };
+            let morph_bytes = mesh.morph_targets.len() * vertex_count * 24;
+            let index_bytes = triangle_count * 3 * std::mem::size_of::<u32>();
+            let geometry_bytes = vertex_count * vertex_stride + morph_bytes + index_bytes;
+            let estimated_bytes = geometry_bytes
+                .saturating_add(decoded_texture_bytes)
+                .saturating_add(lod_glb.len());
+
+            let max_distance = if level.max_distance.is_finite() {
+                level.max_distance
+            } else {
+                1.0e9
+            };
+
+            lods.push(StreamingLodEntry {
+                lod_index,
+                max_distance,
+                triangle_count,
+                vertex_count,
+                estimated_bytes,
+                acmr_before,
+                acmr_after,
+            });
+            lod_glbs.push(lod_glb);
+        }
+
+        let glb_bytes = lod_glbs
+            .first()
+            .filter(|b| !b.is_empty())
+            .cloned()
+            .or_else(|| self.glb_bytes.clone());
 
         StreamingAssetBundle {
             name: self.name.clone(),
@@ -1282,7 +1345,8 @@ impl CompiledAsset {
             collision_proxy,
             lods,
             pbr_hints,
-            glb_bytes: self.glb_bytes.clone(),
+            glb_bytes,
+            lod_glbs,
         }
     }
 }
@@ -2480,6 +2544,19 @@ fn package_unrigged_textured_glb(
     pbr: &BakedPbrMaps,
     extensions: PbrExtensions,
 ) -> Result<Vec<u8>, String> {
+    let encoded = encode_pbr_pngs(pbr)?;
+    package_unrigged_lod_glb(recipe_name, mesh, Some(&encoded), extensions)
+}
+
+/// Packages an unrigged LOD mesh with optional pre-encoded PBR PNG textures and
+/// [`PbrExtensions`] into a 4-byte-aligned binary glTF 2.0 (`.glb`) payload using
+/// Forsyth-optimized indices and explicit MikkTSpace-compatible `TANGENT` (`VEC4`).
+fn package_unrigged_lod_glb(
+    recipe_name: &str,
+    mesh: &SkinnedSimplifiedMesh,
+    encoded_pbr: Option<&EncodedPbrPngs>,
+    extensions: PbrExtensions,
+) -> Result<Vec<u8>, String> {
     const TARGET_ARRAY_BUFFER: u32 = 34962;
     const TARGET_ELEMENT_ARRAY_BUFFER: u32 = 34963;
     const COMPONENT_UNSIGNED_INT: u32 = 5125;
@@ -2499,8 +2576,6 @@ fn package_unrigged_textured_glb(
         &mesh.uvs,
         &optimized_indices,
     );
-
-    let encoded = encode_pbr_pngs(pbr)?;
 
     let mut bin: Vec<u8> = Vec::new();
     let mut views: Vec<Value> = Vec::new();
@@ -2585,36 +2660,46 @@ fn package_unrigged_textured_glb(
     }
     let idx_view = push_view(&idx_bytes, Some(TARGET_ELEMENT_ARRAY_BUFFER));
 
-    // Pack PNG images into bufferViews (no `target` per glTF 2.0 spec).
-    let albedo_view = push_view(&encoded.albedo_png, None);
-    let surface_view = push_view(&encoded.surface_png, None);
-    let mut images = vec![
-        json!({ "bufferView": albedo_view, "mimeType": "image/png" }),
-        json!({ "bufferView": surface_view, "mimeType": "image/png" }),
-    ];
-    let mut textures = vec![
-        json!({ "source": 0, "sampler": 0 }),
-        json!({ "source": 1, "sampler": 0 }),
-    ];
+    let mut images: Vec<Value> = Vec::new();
+    let mut textures: Vec<Value> = Vec::new();
 
     let mut material = Map::new();
     material.insert("name".into(), json!(recipe_name));
-    material.insert(
-        "pbrMetallicRoughness".into(),
-        json!({
-            "baseColorFactor": [1.0, 1.0, 1.0, 1.0],
-            "baseColorTexture": { "index": 0 },
-            "metallicFactor": 1.0,
-            "roughnessFactor": 1.0,
-            "metallicRoughnessTexture": { "index": 1 },
-        }),
-    );
-    if let Some(normal_png) = &encoded.normal_png {
-        let normal_view = push_view(normal_png, None);
-        let normal_idx = images.len();
-        images.push(json!({ "bufferView": normal_view, "mimeType": "image/png" }));
-        textures.push(json!({ "source": normal_idx, "sampler": 0 }));
-        material.insert("normalTexture".into(), json!({ "index": normal_idx }));
+    if let Some(encoded) = encoded_pbr {
+        // Pack PNG images into bufferViews (no `target` per glTF 2.0 spec).
+        let albedo_view = push_view(&encoded.albedo_png, None);
+        let surface_view = push_view(&encoded.surface_png, None);
+        images.push(json!({ "bufferView": albedo_view, "mimeType": "image/png" }));
+        images.push(json!({ "bufferView": surface_view, "mimeType": "image/png" }));
+        textures.push(json!({ "source": 0, "sampler": 0 }));
+        textures.push(json!({ "source": 1, "sampler": 0 }));
+
+        material.insert(
+            "pbrMetallicRoughness".into(),
+            json!({
+                "baseColorFactor": [1.0, 1.0, 1.0, 1.0],
+                "baseColorTexture": { "index": 0 },
+                "metallicFactor": 1.0,
+                "roughnessFactor": 1.0,
+                "metallicRoughnessTexture": { "index": 1 },
+            }),
+        );
+        if let Some(normal_png) = &encoded.normal_png {
+            let normal_view = push_view(normal_png, None);
+            let normal_idx = images.len();
+            images.push(json!({ "bufferView": normal_view, "mimeType": "image/png" }));
+            textures.push(json!({ "source": normal_idx, "sampler": 0 }));
+            material.insert("normalTexture".into(), json!({ "index": normal_idx }));
+        }
+    } else {
+        material.insert(
+            "pbrMetallicRoughness".into(),
+            json!({
+                "baseColorFactor": [1.0, 1.0, 1.0, 1.0],
+                "metallicFactor": 0.0,
+                "roughnessFactor": 0.5,
+            }),
+        );
     }
 
     let mut extensions_used: BTreeSet<&'static str> = BTreeSet::new();
@@ -2720,17 +2805,19 @@ fn package_unrigged_textured_glb(
         }]),
     );
     doc.insert("materials".into(), json!([Value::Object(material)]));
-    doc.insert("textures".into(), json!(textures));
-    doc.insert("images".into(), json!(images));
-    doc.insert(
-        "samplers".into(),
-        json!([{
-            "magFilter": 9729,
-            "minFilter": 9987,
-            "wrapS": 10497,
-            "wrapT": 10497,
-        }]),
-    );
+    if !images.is_empty() {
+        doc.insert("textures".into(), json!(textures));
+        doc.insert("images".into(), json!(images));
+        doc.insert(
+            "samplers".into(),
+            json!([{
+                "magFilter": 9729,
+                "minFilter": 9987,
+                "wrapS": 10497,
+                "wrapT": 10497,
+            }]),
+        );
+    }
     doc.insert(
         "accessors".into(),
         json!([
@@ -2803,6 +2890,135 @@ fn package_unrigged_textured_glb(
     glb.extend_from_slice(b"BIN\0");
     glb.extend_from_slice(&bin);
     Ok(glb)
+}
+
+/// Packages a rigged, skin-aware LOD mesh into a binary glTF 2.0 (`.glb`) payload
+/// reusing the base [`Character`] skeleton, materials, animations, Forsyth vertex-cache
+/// optimization per material slot, embedded cooked PBR PNGs, and [`PbrExtensions`].
+fn package_rigged_lod_glb(
+    lod_name: &str,
+    base_character: &Character,
+    mesh: &SkinnedSimplifiedMesh,
+    encoded_pbr: Option<&EncodedPbrPngs>,
+    extensions: PbrExtensions,
+) -> Result<Vec<u8>, String> {
+    let vert_count = mesh.positions.len();
+    let index_count = (mesh.indices.len() / 3) * 3;
+    if vert_count == 0 || index_count < 3 {
+        return Ok(Vec::new());
+    }
+
+    let bone_ids: Vec<BoneId> = base_character.rig.bones().map(|(id, _)| id).collect();
+    if bone_ids.is_empty() {
+        return package_unrigged_lod_glb(lod_name, mesh, encoded_pbr, extensions);
+    }
+
+    let mut lod_mesh = CharacterMesh::new();
+    let mut point_ids: Vec<PointId> = Vec::with_capacity(vert_count);
+    for (vi, &pos) in mesh.positions.iter().enumerate() {
+        let weights = if let Some(inf) = mesh.skin.get(vi) {
+            let mut shares = Vec::with_capacity(4);
+            for slot in 0..4 {
+                let w = inf.weights[slot];
+                if w > 0.0 && w.is_finite() {
+                    let bi = usize::from(inf.joints[slot]).min(bone_ids.len() - 1);
+                    shares.push((bone_ids[bi], w));
+                }
+            }
+            if shares.is_empty() {
+                Weights::of(bone_ids[0])
+            } else {
+                Weights::new(shares)
+            }
+        } else {
+            Weights::of(bone_ids[0])
+        };
+        point_ids.push(lod_mesh.add_point(pos, weights));
+    }
+
+    let mut materials = base_character.materials.clone();
+    if materials.is_empty() {
+        materials.push(Material::new(lod_name, Color::WHITE));
+    }
+    let mat_count = materials.len();
+
+    let (tris, _) = mesh.indices[..index_count].as_chunks::<3>();
+    let mut by_material: BTreeMap<usize, Vec<u32>> = BTreeMap::new();
+    for (ti, &tri) in tris.iter().enumerate() {
+        let slot = mesh.triangle_materials.get(ti).copied().unwrap_or(0) as usize;
+        let clamped_slot = slot.min(mat_count - 1);
+        by_material
+            .entry(clamped_slot)
+            .or_default()
+            .extend_from_slice(&tri);
+    }
+
+    for (slot, raw_indices) in by_material {
+        let opt_indices = optimize_vertex_cache(&raw_indices, vert_count);
+        for &[i0, i1, i2] in opt_indices.as_chunks::<3>().0 {
+            let (a, b, c) = (i0 as usize, i1 as usize, i2 as usize);
+            if a == b || b == c || c == a || a >= vert_count || b >= vert_count || c >= vert_count {
+                continue;
+            }
+            let corners = [a, b, c]
+                .map(|idx| {
+                    let uv = mesh.uvs.get(idx).copied().unwrap_or([0.0, 0.0]);
+                    let normal = mesh
+                        .normals
+                        .get(idx)
+                        .copied()
+                        .filter(|n| n.length_squared() > 1e-10);
+                    CharacterCorner {
+                        point: point_ids[idx],
+                        uv: Vec2::new(uv[0], uv[1]),
+                        normal,
+                    }
+                })
+                .into();
+            lod_mesh.add_face(corners, slot);
+        }
+    }
+
+    for mt in &mesh.morph_targets {
+        let mut moves = BTreeMap::new();
+        for (vi, &delta) in mt.position_deltas.iter().enumerate() {
+            if vi < point_ids.len() && delta.is_finite() && delta.length_squared() > 1e-12 {
+                moves.insert(point_ids[vi], delta);
+            }
+        }
+        lod_mesh.shapes.push(ShapeKey {
+            name: mt.name.clone(),
+            moves,
+        });
+    }
+
+    if let Some(encoded) = encoded_pbr {
+        let maps = Maps {
+            color: Some(Picture::new(encoded.albedo_png.clone())?),
+            bumps: encoded
+                .normal_png
+                .as_ref()
+                .map(|bytes| Picture::new(bytes.clone()))
+                .transpose()?,
+            surface: Some(Picture::new(encoded.surface_png.clone())?),
+            ..Maps::default()
+        };
+        let mat0 = &mut materials[0];
+        mat0.color = Color::WHITE;
+        mat0.metallic = 1.0;
+        mat0.roughness = 1.0;
+        mat0.maps = maps;
+    }
+    if !extensions.is_default() {
+        materials[0].extensions = extensions;
+    }
+
+    let mut lod_char = Character::default();
+    lod_char.mesh = lod_mesh;
+    lod_char.rig = base_character.rig.clone();
+    lod_char.materials = materials;
+    lod_char.motions = base_character.motions.clone();
+    lod_char.to_glb()
 }
 
 // =============================================================================
@@ -3593,5 +3809,102 @@ mod tests {
         let t_neg = compute_vertex_tangents(&pos, &nrm, &uv_mirrored, &[0, 1, 2]);
         assert_eq!(t_pos[0][3], 1.0);
         assert_eq!(t_neg[0][3], -1.0);
+    }
+
+    #[test]
+    fn streaming_bundle_packages_real_multi_lod_textured_glbs_for_static_and_rigged_assets() {
+        let mut static_recipe = sample_polystack_recipe();
+        static_recipe.bake.enabled = false;
+        static_recipe.material.preset_name = "worn_robot_armor".to_string();
+        static_recipe
+            .material
+            .params
+            .insert("texture_width".to_string(), 16.0);
+        static_recipe
+            .material
+            .params
+            .insert("texture_height".to_string(), 16.0);
+        static_recipe.lods.ratios = vec![1.0, 0.5, 0.25];
+        static_recipe.lods.distances = vec![10.0, 25.0, 60.0];
+
+        let mut cache = PipelineCache::new();
+        let executor = FullPipelineExecutor::new();
+        let compiled = AssetPipeline::compile(&static_recipe, &mut cache, &executor)
+            .expect("textured static recipe compile");
+        let hints = PbrSurfaceHints {
+            clearcoat_factor: 0.35,
+            clearcoat_roughness: 0.15,
+            ..PbrSurfaceHints::default()
+        };
+        let bundle = compiled.to_streaming_bundle(&ProxyBuildConfig::default(), hints);
+
+        assert_eq!(bundle.lods.len(), 3);
+        assert_eq!(bundle.lod_glbs.len(), 3);
+        assert_eq!(
+            bundle.glb_bytes.as_deref(),
+            Some(bundle.lod_glbs[0].as_slice())
+        );
+
+        for (lod_idx, entry) in bundle.lods.iter().enumerate() {
+            let glb = bundle
+                .glb_for_lod(lod_idx)
+                .expect("every LOD must emit a non-empty GLB");
+            assert_eq!(&glb[0..4], b"glTF");
+            assert_eq!(bundle.lod_payload_bytes(lod_idx), glb.len());
+            assert!(entry.estimated_bytes > glb.len());
+            let parsed = rndr_motion::Model::read(glb.to_vec())
+                .expect("each LOD GLB must parse cleanly with rndr_motion::Model::read");
+            assert!(parsed.has_pictures());
+            assert_eq!(parsed.bone_names().len(), 1);
+        }
+
+        // Clamping beyond the last LOD returns coarsest LOD payload.
+        assert_eq!(bundle.glb_for_lod(99), bundle.glb_for_lod(2));
+        assert!(
+            bundle.lods[0].estimated_bytes > bundle.lods[1].estimated_bytes
+                && bundle.lods[1].estimated_bytes > bundle.lods[2].estimated_bytes,
+            "expected strictly decreasing estimated_bytes across LODs: {:?}",
+            bundle
+                .lods
+                .iter()
+                .map(|l| l.estimated_bytes)
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            bundle.lod_payload_bytes(0) > bundle.lod_payload_bytes(1)
+                && bundle.lod_payload_bytes(1) > bundle.lod_payload_bytes(2),
+            "expected strictly decreasing GLB byte sizes across LODs: {} > {} > {}",
+            bundle.lod_payload_bytes(0),
+            bundle.lod_payload_bytes(1),
+            bundle.lod_payload_bytes(2),
+        );
+
+        // Rigged asset also packages multi-LOD skinned GLBs with skeleton + textures intact.
+        let mut rigged_recipe = static_recipe;
+        rigged_recipe.name = "rigged_streaming_mech".to_string();
+        rigged_recipe.rig = RigStageSpec {
+            enabled: true,
+            template_name: "asymmetric_mech".to_string(),
+            scale: 1.0,
+            revision_tag: 1,
+        };
+        let rigged_compiled = AssetPipeline::compile(&rigged_recipe, &mut cache, &executor)
+            .expect("rigged recipe compile");
+        let rigged_bundle =
+            rigged_compiled.to_streaming_bundle(&ProxyBuildConfig::default(), hints);
+        assert_eq!(rigged_bundle.lods.len(), 3);
+        assert_eq!(rigged_bundle.lod_glbs.len(), 3);
+        for lod_idx in 0..3 {
+            let glb = rigged_bundle
+                .glb_for_lod(lod_idx)
+                .expect("rigged LOD GLB expected");
+            let parsed = rndr_motion::Model::read(glb.to_vec())
+                .expect("rigged LOD GLB must parse cleanly with rndr_motion::Model::read");
+            assert!(parsed.has_pictures());
+            assert!(
+                parsed.bone_names().len() > 1,
+                "rigged LOD {lod_idx} must preserve skeleton bones"
+            );
+        }
     }
 }

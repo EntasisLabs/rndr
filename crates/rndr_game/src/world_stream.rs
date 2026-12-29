@@ -4,12 +4,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
+use std::sync::{Arc, Weak};
 
 use rndr_core::Color;
 use rndr_motion::glam::{Quat, Vec3};
 use rndr_motion::{
-    CellCoord, Cube, HlodProxy, Look, NavObstacle, Scene3d, Shape, StreamConfig, StreamDiff,
-    StreamedProp, TerrainTile, WorldCellGenerator, WorldStreamer,
+    CellCoord, Cube, HlodProxy, Look, Model, NavObstacle, OrbitCamera, Project, Scene3d, Shape,
+    Skin, StreamConfig, StreamDiff, StreamedProp, TerrainTile, WorldCellGenerator, WorldStreamer,
 };
 
 use crate::physics::{BodyDesc, BodyId, CollisionGroup, PhysicsEngine};
@@ -20,6 +21,14 @@ const MIN_PROP_HALF_EXTENT: f32 = 1e-3;
 const TERRAIN_MARKER_THICKNESS: f32 = 0.25;
 /// Fallback neutral-green linear RGB tint for terrain visual marker blocks lacking an HLOD tint.
 const DEFAULT_TERRAIN_MARKER_RGB: [f32; 3] = [0.30, 0.45, 0.26];
+/// Default resident decoded model memory budget (`64 MiB`).
+pub const DEFAULT_MAX_RESIDENT_ASSET_BYTES: usize = 64 * 1024 * 1024;
+/// Resident per-vertex stride in `rndr_motion::skin` (`SkinIn`: 96 bytes).
+const MODEL_VERTEX_STRIDE_BYTES: usize = 96;
+/// Resident per-morph-target delta stride (`position: Vec3` + `normal: Vec3` = 24 bytes).
+const MODEL_MORPH_DELTA_BYTES: usize = 24;
+/// Estimated resident metadata footprint per skeleton bone in bytes.
+const MODEL_BONE_STRIDE_BYTES: usize = 128;
 
 /// Configuration governing which subsystems [`StreamingWorldBridge`] synchronizes
 /// as [`WorldStreamer`] activates, updates, and evicts world cells.
@@ -31,9 +40,15 @@ pub struct StreamingBridgeConfig {
     /// Spawn and remove static box colliders in [`PhysicsEngine`] for active props
     /// with [`StreamedProp::has_collider`] enabled.
     pub sync_prop_colliders: bool,
-    /// Maintain bridge-owned visual [`Cube`] instances for active props and distant
-    /// [`HlodProxy`] volumes inside [`Scene3d::cubes`] without altering caller-owned cubes.
+    /// Maintain bridge-owned visual [`Cube`] instances for unregistered active props and
+    /// distant [`HlodProxy`] volumes inside [`Scene3d::cubes`] without altering caller-owned cubes.
     pub sync_scene_cubes: bool,
+    /// Maintain bridge-owned multi-LOD textured [`Skin`] instances inside [`Scene3d::skins`]
+    /// for active props whose asset has registered per-LOD `.glb` payloads.
+    pub sync_scene_skins: bool,
+    /// Maximum resident memory budget in bytes for decoded [`Model`] geometry and embedded
+    /// PBR textures held by [`StreamingWorldBridge`].
+    pub max_resident_asset_bytes: usize,
     /// Track deterministic axis-aligned [`NavObstacle`] volumes for active collidable
     /// props so [`rndr_motion::NavMesh`] instances can be rebuilt cleanly.
     pub sync_nav_obstacles: bool,
@@ -48,10 +63,30 @@ impl Default for StreamingBridgeConfig {
             sync_terrain_colliders: true,
             sync_prop_colliders: true,
             sync_scene_cubes: true,
+            sync_scene_skins: true,
+            max_resident_asset_bytes: DEFAULT_MAX_RESIDENT_ASSET_BYTES,
             sync_nav_obstacles: true,
             terrain_visual_blocks: false,
         }
     }
+}
+
+/// Residency telemetry for a single decoded `(asset_id, lod)` [`Model`] currently cached
+/// inside [`StreamingWorldBridge`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResidentAssetLodStats {
+    /// Registered asset identifier.
+    pub asset_id: String,
+    /// Zero-based LOD index (`0` = finest detail).
+    pub lod: usize,
+    /// Measured resident memory footprint (geometry + decoded PBR textures) in bytes.
+    pub memory_bytes: usize,
+    /// Triangle count of this decoded LOD mesh.
+    pub triangle_count: usize,
+    /// Number of embedded PBR textures decoded for this LOD model.
+    pub texture_count: usize,
+    /// Number of active streamed [`Skin`] instances referencing this `(asset_id, lod)`.
+    pub instance_count: usize,
 }
 
 /// Telemetry returned by [`StreamingWorldBridge::update`] and
@@ -73,6 +108,14 @@ pub struct StreamingSyncReport {
     pub active_scene_proxies: usize,
     /// Total number of active [`NavObstacle`] descriptors tracked across all resident cells.
     pub active_nav_obstacles: usize,
+    /// Number of bridge-owned real textured [`Skin`] instances currently synchronized into [`Scene3d`].
+    pub active_streamed_skins: usize,
+    /// Total measured resident memory footprint in bytes of all currently cached decoded [`Model`]s.
+    pub resident_asset_bytes: usize,
+    /// Number of `(asset_id, lod)` models lazily decoded during this sync.
+    pub assets_loaded: u64,
+    /// Number of `(asset_id, lod)` models evicted during this sync.
+    pub assets_evicted: u64,
 }
 
 /// Compact deterministic fingerprint of a bridge-emitted [`Cube`] used to locate and
@@ -146,13 +189,66 @@ impl CubeSignature {
     }
 }
 
+/// Non-owning fingerprint of a bridge-emitted [`Skin`] used to strip only bridge-owned skins
+/// without retaining strong [`Arc<Model>`] references across evictions.
+#[derive(Clone, Debug)]
+struct SkinSignature {
+    model_weak: Weak<Model>,
+    bone_count: usize,
+}
+
+impl SkinSignature {
+    fn from_skin(skin: &Skin) -> Self {
+        Self {
+            model_weak: Arc::downgrade(&skin.model),
+            bone_count: skin.bones.len(),
+        }
+    }
+
+    fn matches(&self, skin: &Skin) -> bool {
+        self.model_weak.as_ptr() == Arc::as_ptr(&skin.model) && self.bone_count == skin.bones.len()
+    }
+}
+
+/// Resident decoded [`Model`] cached by `(asset_id, lod)` with exact geometry & texture footprint.
+#[derive(Debug)]
+struct ResidentModelEntry {
+    model: Arc<Model>,
+    rest_cubes: Vec<Cube>,
+    memory_bytes: usize,
+    triangle_count: usize,
+    texture_count: usize,
+    instance_count: usize,
+    last_used_tick: u64,
+}
+
+/// Decoded geometry and embedded PBR texture telemetry parsed from a glTF 2.0 / `.glb` payload.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct ModelGlbMetrics {
+    vertex_count: usize,
+    triangle_count: usize,
+    texture_count: usize,
+    decoded_texture_bytes: usize,
+    geometry_bytes: usize,
+    total_memory_bytes: usize,
+}
+
+/// Computes the measured resident memory footprint in bytes of a decoded [`Model`],
+/// accounting for all vertex buffers (positions, normals, UVs, colors, skin joints/weights,
+/// tangents), triangle indices, morph target deltas, skeleton bone transforms, the retained
+/// `.glb` buffer, and decoded RGBA8 pixel buffers across all embedded PBR textures (albedo,
+/// normal, metallic-roughness, occlusion, and emissive maps).
+pub fn estimate_model_memory_bytes(model: &Model) -> usize {
+    inspect_glb_metrics(model.file(), Some(model.bone_names().len())).total_memory_bytes
+}
+
 /// Deterministic live bridge connecting [`WorldStreamer`] cell residency, terrain tiles,
-/// props, and distant HLOD proxies into [`PhysicsEngine`], [`Scene3d`], and
-/// [`NavObstacle`] collections.
+/// props, multi-LOD textured [`Model`]/[`Skin`] assets, and distant HLOD proxies into
+/// [`PhysicsEngine`], [`Scene3d`], and [`NavObstacle`] collections.
 ///
-/// The bridge strictly owns only the physics chunks, prop bodies, and scene cubes that it
-/// mounts, leaving caller-owned rigid bodies, terrain chunks, and [`Scene3d::cubes`]
-/// untouched across updates and [`Self::clear`].
+/// The bridge strictly owns only the physics chunks, prop bodies, scene cubes, and scene skins
+/// that it mounts, leaving caller-owned rigid bodies, terrain chunks, [`Scene3d::cubes`], and
+/// [`Scene3d::skins`] untouched across updates and [`Self::clear`].
 #[derive(Debug)]
 pub struct StreamingWorldBridge {
     streamer: WorldStreamer,
@@ -165,6 +261,15 @@ pub struct StreamingWorldBridge {
     streamed_cube_range: Option<Range<usize>>,
     last_scene_signatures: Vec<CubeSignature>,
     active_scene_proxies: usize,
+    asset_catalog: BTreeMap<String, Vec<Vec<u8>>>,
+    resident_models: BTreeMap<(String, usize), ResidentModelEntry>,
+    streamed_skin_range: Option<Range<usize>>,
+    last_skin_signatures: Vec<SkinSignature>,
+    active_streamed_skins: usize,
+    total_assets_loaded: u64,
+    total_assets_evicted: u64,
+    sync_tick: u64,
+    last_focus_pos: Vec3,
 }
 
 impl StreamingWorldBridge {
@@ -185,6 +290,15 @@ impl StreamingWorldBridge {
             streamed_cube_range: None,
             last_scene_signatures: Vec::new(),
             active_scene_proxies: 0,
+            asset_catalog: BTreeMap::new(),
+            resident_models: BTreeMap::new(),
+            streamed_skin_range: None,
+            last_skin_signatures: Vec::new(),
+            active_streamed_skins: 0,
+            total_assets_loaded: 0,
+            total_assets_evicted: 0,
+            sync_tick: 0,
+            last_focus_pos: Vec3::ZERO,
         })
     }
 
@@ -198,10 +312,84 @@ impl StreamingWorldBridge {
         &self.config
     }
 
+    /// Registers raw per-LOD binary glTF 2.0 (`.glb`) payloads for `asset_id` ordered from
+    /// finest (`LOD0`) to coarsest without decoding them up front.
+    ///
+    /// Payloads are lazily decoded on demand when matching props stream into view and evicted
+    /// automatically when unused or when [`StreamingBridgeConfig::max_resident_asset_bytes`]
+    /// requires memory reclamation.
+    pub fn register_asset_lod_glbs(&mut self, asset_id: impl Into<String>, lod_glbs: Vec<Vec<u8>>) {
+        let id = asset_id.into();
+        self.evict_asset_entries(&id);
+        if lod_glbs.is_empty() {
+            self.asset_catalog.remove(&id);
+        } else {
+            self.asset_catalog.insert(id, lod_glbs);
+        }
+    }
+
+    /// Removes `asset_id` from the streaming catalog and immediately evicts any resident
+    /// decoded LOD models for that asset.
+    pub fn unregister_asset(&mut self, asset_id: &str) {
+        self.asset_catalog.remove(asset_id);
+        self.evict_asset_entries(asset_id);
+    }
+
+    /// Returns the exact sum in bytes of all currently resident decoded [`Model`] instances
+    /// (geometry + decoded PBR textures) held by this bridge.
+    pub fn resident_asset_bytes(&self) -> usize {
+        self.resident_models
+            .values()
+            .map(|entry| entry.memory_bytes)
+            .sum()
+    }
+
+    /// Returns a deterministic sorted snapshot of all currently resident `(asset_id, lod)`
+    /// decoded models with their measured memory, triangle, texture, and active instance counts.
+    pub fn resident_asset_lods(&self) -> Vec<ResidentAssetLodStats> {
+        self.resident_models
+            .iter()
+            .map(|((asset_id, lod), entry)| ResidentAssetLodStats {
+                asset_id: asset_id.clone(),
+                lod: *lod,
+                memory_bytes: entry.memory_bytes,
+                triangle_count: entry.triangle_count,
+                texture_count: entry.texture_count,
+                instance_count: entry.instance_count,
+            })
+            .collect()
+    }
+
+    /// Returns the total triangle count across all currently active streamed [`Skin`] instances.
+    pub fn resident_model_triangles(&self) -> usize {
+        self.resident_models
+            .values()
+            .map(|entry| entry.triangle_count.saturating_mul(entry.instance_count))
+            .sum()
+    }
+
+    /// Returns the cumulative number of `(asset_id, lod)` models lazily decoded since creation
+    /// or the last [`Self::clear`].
+    pub fn total_assets_loaded(&self) -> u64 {
+        self.total_assets_loaded
+    }
+
+    /// Returns the cumulative number of `(asset_id, lod)` models evicted since creation
+    /// or the last [`Self::clear`].
+    pub fn total_assets_evicted(&self) -> u64 {
+        self.total_assets_evicted
+    }
+
+    /// Returns the number of bridge-owned streamed [`Skin`] instances currently synchronized
+    /// into [`Scene3d::skins`].
+    pub fn active_streamed_skin_count(&self) -> usize {
+        self.active_streamed_skins
+    }
+
     /// Advances world streaming by one frame for a focus entity at `focus_pos` moving at
     /// `focus_velocity`, synchronizing terrain chunks, static prop colliders, navigation
-    /// obstacles, and (when `scene` is `Some` and [`StreamingBridgeConfig::sync_scene_cubes`]
-    /// is enabled) visual [`Scene3d::cubes`].
+    /// obstacles, and (when `scene` is `Some`) visual [`Scene3d::cubes`] and streamed
+    /// [`Scene3d::skins`].
     pub fn update(
         &mut self,
         focus_pos: Vec3,
@@ -210,6 +398,7 @@ impl StreamingWorldBridge {
         physics: &mut PhysicsEngine,
         scene: Option<&mut Scene3d>,
     ) -> StreamingSyncReport {
+        self.last_focus_pos = sanitize_vec3(focus_pos);
         let diff = self.streamer.update(focus_pos, focus_velocity, generator);
         let mut terrain_chunks_mounted = 0usize;
         let mut terrain_chunks_unmounted = 0usize;
@@ -303,10 +492,12 @@ impl StreamingWorldBridge {
             self.active_hlod_cells.insert(coord);
         }
 
-        // 4. Synchronize bridge-owned visual cubes into `Scene3d` without clobbering caller cubes.
-        if self.config.sync_scene_cubes {
+        // 4. Synchronize bridge-owned visual cubes and streamed multi-LOD skins into `Scene3d`.
+        let loaded_before = self.total_assets_loaded;
+        let evicted_before = self.total_assets_evicted;
+        if self.config.sync_scene_cubes || self.config.sync_scene_skins {
             if let Some(scene) = scene {
-                self.active_scene_proxies = self.sync_into_scene(scene);
+                self.sync_into_scene(scene);
             }
         }
 
@@ -318,6 +509,10 @@ impl StreamingWorldBridge {
             prop_bodies_removed,
             active_scene_proxies: self.active_scene_proxies,
             active_nav_obstacles: self.nav_obstacle_count(),
+            active_streamed_skins: self.active_streamed_skins,
+            resident_asset_bytes: self.resident_asset_bytes(),
+            assets_loaded: self.total_assets_loaded.saturating_sub(loaded_before),
+            assets_evicted: self.total_assets_evicted.saturating_sub(evicted_before),
         }
     }
 
@@ -332,6 +527,7 @@ impl StreamingWorldBridge {
         scene: Option<&mut Scene3d>,
         max_steps: usize,
     ) -> StreamingSyncReport {
+        self.last_focus_pos = sanitize_vec3(focus_pos);
         let mut aggregate = StreamingSyncReport::default();
         aggregate.diff.active_cell_count = self.streamer.active_cells().count();
         aggregate.diff.active_triangles = self.streamer.active_triangles();
@@ -371,26 +567,34 @@ impl StreamingWorldBridge {
             aggregate.terrain_chunks_unmounted += step.terrain_chunks_unmounted;
             aggregate.prop_bodies_spawned += step.prop_bodies_spawned;
             aggregate.prop_bodies_removed += step.prop_bodies_removed;
+            aggregate.assets_loaded += step.assets_loaded;
+            aggregate.assets_evicted += step.assets_evicted;
 
             if done {
                 break;
             }
         }
 
-        if self.config.sync_scene_cubes {
+        let loaded_before = self.total_assets_loaded;
+        let evicted_before = self.total_assets_evicted;
+        if self.config.sync_scene_cubes || self.config.sync_scene_skins {
             if let Some(scene) = scene {
-                self.active_scene_proxies = self.sync_into_scene(scene);
+                self.sync_into_scene(scene);
             }
         }
 
         aggregate.active_scene_proxies = self.active_scene_proxies;
         aggregate.active_nav_obstacles = self.nav_obstacle_count();
+        aggregate.active_streamed_skins = self.active_streamed_skins;
+        aggregate.resident_asset_bytes = self.resident_asset_bytes();
+        aggregate.assets_loaded += self.total_assets_loaded.saturating_sub(loaded_before);
+        aggregate.assets_evicted += self.total_assets_evicted.saturating_sub(evicted_before);
         aggregate
     }
 
     /// Builds the deterministic list of visual [`Cube`] proxies representing all currently
-    /// active non-HLOD props, optional terrain tile markers, and active distant [`HlodProxy`]
-    /// volumes.
+    /// active non-HLOD props without registered multi-LOD GLB assets, optional terrain tile
+    /// markers, and active distant [`HlodProxy`] volumes.
     pub fn build_scene_cubes(&self) -> Vec<Cube> {
         let mut cubes = Vec::new();
 
@@ -411,6 +615,11 @@ impl StreamingWorldBridge {
             if !replaced_by_hlod {
                 for prop in &content.props {
                     let lod = self.streamer.prop_lod(prop.id).unwrap_or(0);
+                    if self.config.sync_scene_skins
+                        && self.resolve_registered_asset(prop, lod).is_some()
+                    {
+                        continue;
+                    }
                     cubes.push(build_prop_cube(prop, lod));
                 }
             }
@@ -432,28 +641,217 @@ impl StreamingWorldBridge {
         cubes
     }
 
-    /// Replaces only the previously synchronized bridge-owned cubes in `scene.cubes` with
-    /// the current output of [`Self::build_scene_cubes`], preserving all caller-owned cubes.
+    /// Replaces only previously synchronized bridge-owned skins and cubes in `scene`,
+    /// lazily streaming multi-LOD [`Model`]s under [`StreamingBridgeConfig::max_resident_asset_bytes`],
+    /// evicting unused or over-budget cached LODs immediately, and preserving all caller-owned
+    /// cubes and skins.
     ///
-    /// Returns the number of bridge-owned cubes written into `scene`.
+    /// Returns the number of bridge-owned visual proxy cubes written into `scene`.
     pub fn sync_into_scene(&mut self, scene: &mut Scene3d) -> usize {
+        // Strip bridge-owned skins BEFORE cubes so dropped skins immediately release their
+        // `Arc<Model>` references and remaining caller skins remap cleanly if cubes shift.
+        self.strip_synced_skins(scene);
         self.strip_synced_cubes(scene);
 
-        let new_cubes = self.build_scene_cubes();
-        let count = new_cubes.len();
-        self.last_scene_signatures = new_cubes.iter().map(CubeSignature::from_cube).collect();
+        self.sync_tick = self.sync_tick.wrapping_add(1);
+        for entry in self.resident_models.values_mut() {
+            entry.instance_count = 0;
+        }
 
-        if count > 0 {
-            let start = scene.cubes.len();
-            scene.cubes.extend(new_cubes);
-            let end = scene.cubes.len();
-            self.streamed_cube_range = Some(start..end);
+        let mut proxy_cubes: Vec<Cube> = Vec::new();
+        let mut skin_requests: Vec<PendingSkinRequest> = Vec::new();
+
+        for (&coord, content) in self.streamer.active_cells() {
+            if self.config.sync_scene_cubes && self.config.terrain_visual_blocks {
+                if let Some(tile) = &content.terrain {
+                    let tint = content
+                        .hlod_proxy
+                        .as_ref()
+                        .map(|hlod| hlod.color_rgb)
+                        .unwrap_or(DEFAULT_TERRAIN_MARKER_RGB);
+                    proxy_cubes.push(build_terrain_marker_cube(tile, tint));
+                }
+            }
+
+            let replaced_by_hlod =
+                self.streamer.is_hlod_active(coord) && content.hlod_proxy.is_some();
+            if !replaced_by_hlod {
+                for prop in &content.props {
+                    let lod = self.streamer.prop_lod(prop.id).unwrap_or(0);
+                    if self.config.sync_scene_skins {
+                        if let Some(asset_id) = self.resolve_registered_asset(prop, lod) {
+                            let dist_sq =
+                                sanitize_vec3(prop.position).distance_squared(self.last_focus_pos);
+                            skin_requests.push(PendingSkinRequest {
+                                prop_id: prop.id,
+                                asset_id: asset_id.to_string(),
+                                requested_lod: lod,
+                                position: sanitize_vec3(prop.position),
+                                rotation: sanitize_quat(prop.rotation),
+                                scale: sanitize_model_scale(prop.scale),
+                                dist_sq,
+                            });
+                            continue;
+                        }
+                    }
+                    if self.config.sync_scene_cubes {
+                        proxy_cubes.push(build_prop_cube(prop, lod));
+                    }
+                }
+            }
+        }
+
+        if self.config.sync_scene_cubes {
+            for &coord in &self.active_hlod_cells {
+                if !self.streamer.is_hlod_active(coord) {
+                    continue;
+                }
+                if let Some(proxy) = self
+                    .streamer
+                    .cell_content(coord)
+                    .and_then(|content| content.hlod_proxy.as_ref())
+                {
+                    proxy_cubes.push(build_hlod_cube(proxy));
+                }
+            }
+        }
+
+        // Prioritize nearest props first so tight memory budgets preserve foreground fidelity
+        // while distant props gracefully downgrade to coarser LODs or yield residency.
+        skin_requests.sort_by(|a, b| {
+            a.dist_sq
+                .total_cmp(&b.dist_sq)
+                .then_with(|| a.prop_id.cmp(&b.prop_id))
+        });
+
+        let requested_keys: BTreeSet<(String, usize)> = skin_requests
+            .iter()
+            .filter_map(|req| {
+                let glbs = self.asset_catalog.get(&req.asset_id)?;
+                if glbs.is_empty() {
+                    return None;
+                }
+                Some((req.asset_id.clone(), req.requested_lod.min(glbs.len() - 1)))
+            })
+            .collect();
+
+        let mut committed: Vec<(PendingSkinRequest, usize)> =
+            Vec::with_capacity(skin_requests.len());
+        let mut active_this_frame: BTreeMap<(String, usize), f32> = BTreeMap::new();
+
+        for req in skin_requests {
+            if let Some(chosen_lod) =
+                self.acquire_lod_under_budget(&req, &requested_keys, &active_this_frame)
+            {
+                let key = (req.asset_id.clone(), chosen_lod);
+                if let Some(entry) = self.resident_models.get_mut(&key) {
+                    entry.instance_count += 1;
+                    entry.last_used_tick = self.sync_tick;
+                }
+                active_this_frame
+                    .entry(key)
+                    .and_modify(|best_d| {
+                        if req.dist_sq < *best_d {
+                            *best_d = req.dist_sq;
+                        }
+                    })
+                    .or_insert(req.dist_sq);
+                committed.push((req, chosen_lod));
+            }
+        }
+
+        // Immediately evict every cached `(asset_id, lod)` whose active instance count is 0.
+        let unreferenced_keys: Vec<(String, usize)> = self
+            .resident_models
+            .iter()
+            .filter(|(_, entry)| entry.instance_count == 0)
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in unreferenced_keys {
+            if self.resident_models.remove(&key).is_some() {
+                self.total_assets_evicted += 1;
+            }
+        }
+
+        // Enforce strict budget invariant even if pre-existing cached models exceeded a tight cap.
+        let budget = self.config.max_resident_asset_bytes;
+        while self.resident_asset_bytes() > budget && !self.resident_models.is_empty() {
+            let victim = self
+                .resident_models
+                .keys()
+                .max_by(|a, b| {
+                    let da = active_this_frame.get(*a).copied().unwrap_or(f32::INFINITY);
+                    let db = active_this_frame.get(*b).copied().unwrap_or(f32::INFINITY);
+                    let ta = self.resident_models[*a].last_used_tick;
+                    let tb = self.resident_models[*b].last_used_tick;
+                    da.total_cmp(&db)
+                        .then_with(|| tb.cmp(&ta))
+                        .then_with(|| a.cmp(b))
+                })
+                .cloned();
+            let Some(victim_key) = victim else {
+                break;
+            };
+            if self.resident_models.remove(&victim_key).is_some() {
+                self.total_assets_evicted += 1;
+            }
+            committed.retain(|(req, lod)| {
+                (req.asset_id.as_str(), *lod) != (&victim_key.0, victim_key.1)
+            });
+        }
+
+        // Emit bridge-owned proxy cubes + bone anchor cubes and streamed skins into `scene`.
+        let proxy_count = proxy_cubes.len();
+        let cube_start = scene.cubes.len();
+        let mut bridge_cubes = proxy_cubes;
+        let mut new_skins: Vec<Skin> = Vec::with_capacity(committed.len());
+
+        for (req, chosen_lod) in committed {
+            let key = (req.asset_id, chosen_lod);
+            let Some(entry) = self.resident_models.get(&key) else {
+                continue;
+            };
+            let mut bone_indices = Vec::with_capacity(entry.rest_cubes.len());
+            for rest_cube in &entry.rest_cubes {
+                let mut bone_cube = rest_cube.clone();
+                bone_cube.shape = Shape::Bone;
+                bone_cube.position = req.position + req.rotation * (rest_cube.position * req.scale);
+                bone_cube.rotation = req.rotation * rest_cube.rotation;
+                bone_cube.scale = rest_cube.scale * req.scale;
+                let idx = cube_start + bridge_cubes.len();
+                bridge_cubes.push(bone_cube);
+                bone_indices.push(idx);
+            }
+            new_skins.push(Skin {
+                model: Arc::clone(&entry.model),
+                bones: bone_indices,
+                morphs: Vec::new(),
+            });
+        }
+
+        self.last_scene_signatures = bridge_cubes.iter().map(CubeSignature::from_cube).collect();
+        if !bridge_cubes.is_empty() {
+            scene.cubes.extend(bridge_cubes);
+            let cube_end = scene.cubes.len();
+            self.streamed_cube_range = Some(cube_start..cube_end);
         } else {
             self.streamed_cube_range = None;
         }
 
-        self.active_scene_proxies = count;
-        count
+        let skin_count = new_skins.len();
+        self.last_skin_signatures = new_skins.iter().map(SkinSignature::from_skin).collect();
+        if skin_count > 0 {
+            let skin_start = scene.skins.len();
+            scene.skins.extend(new_skins);
+            let skin_end = scene.skins.len();
+            self.streamed_skin_range = Some(skin_start..skin_end);
+        } else {
+            self.streamed_skin_range = None;
+        }
+
+        self.active_scene_proxies = proxy_count;
+        self.active_streamed_skins = skin_count;
+        proxy_count
     }
 
     /// Returns the live [`BodyId`] mounted in [`PhysicsEngine`] for an active prop `prop_id`,
@@ -489,10 +887,10 @@ impl StreamingWorldBridge {
     }
 
     /// Unmounts every terrain chunk collider, static prop rigid body, navigation obstacle,
-    /// and bridge-owned visual cube managed by this bridge, and clears the underlying
-    /// [`WorldStreamer`].
+    /// resident decoded [`Model`], and bridge-owned visual cube/skin managed by this bridge,
+    /// resets streaming residency counters, and clears the underlying [`WorldStreamer`].
     ///
-    /// Caller-owned rigid bodies, caller-owned terrain chunks, and caller-owned cubes in
+    /// Caller-owned rigid bodies, caller-owned terrain chunks, and caller-owned cubes/skins in
     /// `scene` are left completely intact.
     pub fn clear(&mut self, physics: &mut PhysicsEngine, scene: Option<&mut Scene3d>) {
         let chunk_coords: Vec<CellCoord> = self.mounted_terrain_chunks.iter().copied().collect();
@@ -515,15 +913,264 @@ impl StreamingWorldBridge {
         self.streamer.clear();
 
         if let Some(scene) = scene {
+            self.strip_synced_skins(scene);
             self.strip_synced_cubes(scene);
         }
+        self.resident_models.clear();
         self.streamed_cube_range = None;
         self.last_scene_signatures.clear();
         self.active_scene_proxies = 0;
+        self.streamed_skin_range = None;
+        self.last_skin_signatures.clear();
+        self.active_streamed_skins = 0;
+        self.total_assets_loaded = 0;
+        self.total_assets_evicted = 0;
+        self.sync_tick = 0;
     }
 
     fn nav_obstacle_count(&self) -> usize {
         self.cell_nav_obstacles.values().map(Vec::len).sum()
+    }
+
+    fn evict_asset_entries(&mut self, asset_id: &str) {
+        let keys: Vec<(String, usize)> = self
+            .resident_models
+            .keys()
+            .filter(|(id, _)| id == asset_id)
+            .cloned()
+            .collect();
+        for key in keys {
+            if self.resident_models.remove(&key).is_some() {
+                self.total_assets_evicted += 1;
+            }
+        }
+    }
+
+    fn resolve_registered_asset<'a>(
+        &'a self,
+        prop: &'a StreamedProp,
+        requested_lod: usize,
+    ) -> Option<&'a str> {
+        if self.asset_catalog.is_empty() {
+            return None;
+        }
+        if let Some(spec) = prop.lods.get(requested_lod) {
+            if let Some((key, _)) = self.asset_catalog.get_key_value(&spec.asset_key) {
+                return Some(key.as_str());
+            }
+            if let Some(base) = strip_lod_suffix(&spec.asset_key) {
+                if let Some((key, _)) = self.asset_catalog.get_key_value(base) {
+                    return Some(key.as_str());
+                }
+            }
+        }
+        if let Some(spec0) = prop.lods.first() {
+            if let Some((key, _)) = self.asset_catalog.get_key_value(&spec0.asset_key) {
+                return Some(key.as_str());
+            }
+            if let Some(base) = strip_lod_suffix(&spec0.asset_key) {
+                if let Some((key, _)) = self.asset_catalog.get_key_value(base) {
+                    return Some(key.as_str());
+                }
+            }
+        }
+        if let Some((key, _)) = self.asset_catalog.get_key_value(&prop.name) {
+            return Some(key.as_str());
+        }
+        None
+    }
+
+    /// Acquires `req`'s requested LOD or gracefully downgrades to the finest coarser LOD
+    /// that fits within [`StreamingBridgeConfig::max_resident_asset_bytes`], evicting
+    /// unreferenced cached LODs from prior frames first.
+    fn acquire_lod_under_budget(
+        &mut self,
+        req: &PendingSkinRequest,
+        requested_keys: &BTreeSet<(String, usize)>,
+        active_this_frame: &BTreeMap<(String, usize), f32>,
+    ) -> Option<usize> {
+        let lod_count = self.asset_catalog.get(&req.asset_id)?.len();
+        if lod_count == 0 {
+            return None;
+        }
+        let budget = self.config.max_resident_asset_bytes;
+        let start_lod = req.requested_lod.min(lod_count - 1);
+
+        for candidate_lod in start_lod..lod_count {
+            let key = (req.asset_id.clone(), candidate_lod);
+            if let Some(existing) = self.resident_models.get(&key) {
+                let entry_bytes = existing.memory_bytes;
+                if entry_bytes <= budget {
+                    if self.resident_asset_bytes() > budget {
+                        self.evict_unreferenced_until(
+                            0,
+                            budget,
+                            requested_keys,
+                            active_this_frame,
+                            Some(&key),
+                        );
+                    }
+                    if self.resident_models.contains_key(&key)
+                        && self.resident_asset_bytes() <= budget
+                    {
+                        return Some(candidate_lod);
+                    }
+                }
+                continue;
+            }
+
+            let pre_metrics = {
+                let raw_glb = self.asset_catalog.get(&req.asset_id)?.get(candidate_lod)?;
+                if raw_glb.is_empty() {
+                    continue;
+                }
+                inspect_glb_metrics(raw_glb, None)
+            };
+            if pre_metrics.total_memory_bytes > budget {
+                continue;
+            }
+
+            // Free any unreferenced cached LODs from prior frames before testing budget headroom.
+            if self
+                .resident_asset_bytes()
+                .saturating_add(pre_metrics.total_memory_bytes)
+                > budget
+            {
+                self.evict_unreferenced_until(
+                    pre_metrics.total_memory_bytes,
+                    budget,
+                    requested_keys,
+                    active_this_frame,
+                    None,
+                );
+            }
+            if self
+                .resident_asset_bytes()
+                .saturating_add(pre_metrics.total_memory_bytes)
+                > budget
+            {
+                continue;
+            }
+
+            let raw_clone = self
+                .asset_catalog
+                .get(&req.asset_id)?
+                .get(candidate_lod)?
+                .clone();
+            let Ok(decoded) = Model::read(raw_clone) else {
+                continue;
+            };
+            let metrics = inspect_glb_metrics(decoded.file(), Some(decoded.bone_names().len()));
+            if metrics.total_memory_bytes > budget {
+                continue;
+            }
+            if self
+                .resident_asset_bytes()
+                .saturating_add(metrics.total_memory_bytes)
+                > budget
+            {
+                self.evict_unreferenced_until(
+                    metrics.total_memory_bytes,
+                    budget,
+                    requested_keys,
+                    active_this_frame,
+                    None,
+                );
+            }
+            if self
+                .resident_asset_bytes()
+                .saturating_add(metrics.total_memory_bytes)
+                > budget
+            {
+                continue;
+            }
+
+            let model = Arc::new(decoded);
+            let rest_cubes = extract_model_rest_cubes(&model, &req.asset_id);
+            self.resident_models.insert(
+                key,
+                ResidentModelEntry {
+                    model,
+                    rest_cubes,
+                    memory_bytes: metrics.total_memory_bytes,
+                    triangle_count: metrics.triangle_count,
+                    texture_count: metrics.texture_count,
+                    instance_count: 0,
+                    last_used_tick: self.sync_tick,
+                },
+            );
+            self.total_assets_loaded += 1;
+            return Some(candidate_lod);
+        }
+
+        None
+    }
+
+    /// Evicts cached resident models not yet committed on the current frame (preferring stale
+    /// LODs not requested this frame, then least-recently-used entries) until `needed_bytes`
+    /// fits within `budget` or no evictable entries remain.
+    fn evict_unreferenced_until(
+        &mut self,
+        needed_bytes: usize,
+        budget: usize,
+        requested_keys: &BTreeSet<(String, usize)>,
+        active_this_frame: &BTreeMap<(String, usize), f32>,
+        keep_key: Option<&(String, usize)>,
+    ) {
+        while self.resident_asset_bytes().saturating_add(needed_bytes) > budget {
+            let victim = self
+                .resident_models
+                .iter()
+                .filter(|(key, _)| !active_this_frame.contains_key(*key) && keep_key != Some(*key))
+                .min_by(|(ka, ea), (kb, eb)| {
+                    let req_a = requested_keys.contains(*ka);
+                    let req_b = requested_keys.contains(*kb);
+                    req_a
+                        .cmp(&req_b)
+                        .then_with(|| ea.last_used_tick.cmp(&eb.last_used_tick))
+                        .then_with(|| ka.cmp(kb))
+                })
+                .map(|(k, _)| k.clone());
+
+            let Some(victim_key) = victim else {
+                break;
+            };
+            if self.resident_models.remove(&victim_key).is_some() {
+                self.total_assets_evicted += 1;
+            }
+        }
+    }
+
+    fn strip_synced_skins(&mut self, scene: &mut Scene3d) {
+        let expected_len = self.last_skin_signatures.len();
+        if expected_len == 0 {
+            self.streamed_skin_range = None;
+            return;
+        }
+
+        if let Some(range) = self.streamed_skin_range.take() {
+            if range.end <= scene.skins.len()
+                && range.len() == expected_len
+                && skin_slice_matches(&scene.skins[range.clone()], &self.last_skin_signatures)
+            {
+                if range.end == scene.skins.len() {
+                    scene.skins.truncate(range.start);
+                } else {
+                    scene.skins.drain(range);
+                }
+                return;
+            }
+        }
+
+        if let Some(start) = find_matching_skin_slice_rev(&scene.skins, &self.last_skin_signatures)
+        {
+            let end = start + expected_len;
+            if end == scene.skins.len() {
+                scene.skins.truncate(start);
+            } else {
+                scene.skins.drain(start..end);
+            }
+        }
     }
 
     fn strip_synced_cubes(&mut self, scene: &mut Scene3d) {
@@ -533,29 +1180,101 @@ impl StreamingWorldBridge {
             return;
         }
 
-        if let Some(range) = self.streamed_cube_range.take() {
+        let removed_range = if let Some(range) = self.streamed_cube_range.take() {
             if range.end <= scene.cubes.len()
                 && range.len() == expected_len
                 && slice_matches(&scene.cubes[range.clone()], &self.last_scene_signatures)
             {
-                if range.end == scene.cubes.len() {
-                    scene.cubes.truncate(range.start);
-                } else {
-                    scene.cubes.drain(range);
-                }
-                return;
-            }
-        }
-
-        if let Some(start) = find_matching_slice_rev(&scene.cubes, &self.last_scene_signatures) {
-            let end = start + expected_len;
-            if end == scene.cubes.len() {
-                scene.cubes.truncate(start);
+                Some(range)
             } else {
-                scene.cubes.drain(start..end);
+                find_matching_slice_rev(&scene.cubes, &self.last_scene_signatures)
+                    .map(|start| start..start + expected_len)
+            }
+        } else {
+            find_matching_slice_rev(&scene.cubes, &self.last_scene_signatures)
+                .map(|start| start..start + expected_len)
+        };
+
+        if let Some(range) = removed_range {
+            let old_len = scene.cubes.len();
+            let drained_len = range.len();
+            let range_end = range.end;
+            if range_end == old_len {
+                scene.cubes.truncate(range.start);
+            } else {
+                scene.cubes.drain(range);
+                // Keep bone indices of any caller-owned skins appended after the bridge block valid.
+                for skin in &mut scene.skins {
+                    for bone_idx in &mut skin.bones {
+                        if *bone_idx >= range_end {
+                            *bone_idx -= drained_len;
+                        }
+                    }
+                }
             }
         }
     }
+}
+
+struct PendingSkinRequest {
+    prop_id: u64,
+    asset_id: String,
+    requested_lod: usize,
+    position: Vec3,
+    rotation: Quat,
+    scale: Vec3,
+    dist_sq: f32,
+}
+
+fn strip_lod_suffix(key: &str) -> Option<&str> {
+    let idx = key.rfind("_lod")?;
+    let suffix = &key[idx + 4..];
+    if !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit()) {
+        Some(&key[..idx])
+    } else {
+        None
+    }
+}
+
+fn sanitize_model_scale(scale: Vec3) -> Vec3 {
+    let axis = |v: f32| {
+        if v.is_finite() && v.abs() > MIN_PROP_HALF_EXTENT {
+            v.abs()
+        } else {
+            1.0
+        }
+    };
+    Vec3::new(axis(scale.x), axis(scale.y), axis(scale.z))
+}
+
+fn extract_model_rest_cubes(model: &Arc<Model>, asset_id: &str) -> Vec<Cube> {
+    let mut project = Project::default();
+    if project
+        .add_model(Arc::clone(model), asset_id, Vec3::ZERO)
+        .is_ok()
+    {
+        let temp_scene = project.document().scene(0.0, OrbitCamera::default());
+        if let Some(skin) = temp_scene.skins.first() {
+            let cubes: Vec<Cube> = skin
+                .bones
+                .iter()
+                .filter_map(|&idx| temp_scene.cubes.get(idx).cloned())
+                .collect();
+            if cubes.len() == model.bone_names().len() && !cubes.is_empty() {
+                return cubes;
+            }
+        }
+    }
+    let count = model.bone_names().len().max(1);
+    let size = model.size().max(Vec3::splat(0.01));
+    (0..count)
+        .map(|_| Cube {
+            shape: Shape::Bone,
+            position: Vec3::new(0.0, size.y * 0.5, 0.0),
+            scale: size,
+            ..Cube::default()
+        })
+        .collect()
 }
 
 fn slice_matches(cubes: &[Cube], signatures: &[CubeSignature]) -> bool {
@@ -574,6 +1293,480 @@ fn find_matching_slice_rev(cubes: &[Cube], signatures: &[CubeSignature]) -> Opti
     (0..=cubes.len() - len)
         .rev()
         .find(|&start| slice_matches(&cubes[start..start + len], signatures))
+}
+
+fn skin_slice_matches(skins: &[Skin], signatures: &[SkinSignature]) -> bool {
+    skins.len() == signatures.len()
+        && skins
+            .iter()
+            .zip(signatures.iter())
+            .all(|(skin, sig)| sig.matches(skin))
+}
+
+fn find_matching_skin_slice_rev(skins: &[Skin], signatures: &[SkinSignature]) -> Option<usize> {
+    let len = signatures.len();
+    if len == 0 || skins.len() < len {
+        return None;
+    }
+    (0..=skins.len() - len)
+        .rev()
+        .find(|&start| skin_slice_matches(&skins[start..start + len], signatures))
+}
+
+// =============================================================================
+// Zero-Dependency GLB / glTF Geometry & Embedded PBR Texture Memory Inspector
+// =============================================================================
+
+fn inspect_glb_metrics(file: &[u8], bone_count_hint: Option<usize>) -> ModelGlbMetrics {
+    let (json_bytes, bin_bytes) = if file.len() >= 20 && &file[0..4] == b"glTF" {
+        let json_len = u32::from_le_bytes([file[12], file[13], file[14], file[15]]) as usize;
+        if &file[16..20] != b"JSON" || 20usize.saturating_add(json_len) > file.len() {
+            return ModelGlbMetrics {
+                total_memory_bytes: file.len(),
+                ..ModelGlbMetrics::default()
+            };
+        }
+        let json_slice = &file[20..20 + json_len];
+        let bin_header = 20 + json_len;
+        let bin_slice = if bin_header.saturating_add(8) <= file.len()
+            && &file[bin_header + 4..bin_header + 8] == b"BIN\0"
+        {
+            let bin_len = u32::from_le_bytes([
+                file[bin_header],
+                file[bin_header + 1],
+                file[bin_header + 2],
+                file[bin_header + 3],
+            ]) as usize;
+            let bin_start = bin_header + 8;
+            let bin_end = bin_start.saturating_add(bin_len).min(file.len());
+            &file[bin_start..bin_end]
+        } else {
+            &[]
+        };
+        (json_slice, bin_slice)
+    } else if file.first().copied() == Some(b'{') {
+        (file, &[][..])
+    } else {
+        return ModelGlbMetrics {
+            total_memory_bytes: file.len(),
+            ..ModelGlbMetrics::default()
+        };
+    };
+
+    let Ok(json_str) = std::str::from_utf8(json_bytes) else {
+        return ModelGlbMetrics {
+            total_memory_bytes: file.len(),
+            ..ModelGlbMetrics::default()
+        };
+    };
+    let Some(root) = JsonParser::new(json_str).parse() else {
+        return ModelGlbMetrics {
+            total_memory_bytes: file.len(),
+            ..ModelGlbMetrics::default()
+        };
+    };
+
+    let accessor_counts: Vec<usize> = root
+        .get("accessors")
+        .and_then(JsonVal::as_array)
+        .map(|arr| {
+            arr.iter()
+                .map(|acc| acc.get("count").and_then(JsonVal::as_usize).unwrap_or(0))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let mut vertex_count = 0usize;
+    let mut index_count = 0usize;
+    let mut morph_delta_verts = 0usize;
+
+    if let Some(meshes) = root.get("meshes").and_then(JsonVal::as_array) {
+        for mesh in meshes {
+            let Some(primitives) = mesh.get("primitives").and_then(JsonVal::as_array) else {
+                continue;
+            };
+            for prim in primitives {
+                let prim_verts = prim
+                    .get("attributes")
+                    .and_then(|a| a.get("POSITION"))
+                    .and_then(JsonVal::as_usize)
+                    .and_then(|idx| accessor_counts.get(idx).copied())
+                    .unwrap_or(0);
+                let prim_indices = prim
+                    .get("indices")
+                    .and_then(JsonVal::as_usize)
+                    .and_then(|idx| accessor_counts.get(idx).copied())
+                    .unwrap_or(prim_verts);
+                let prim_targets = prim
+                    .get("targets")
+                    .and_then(JsonVal::as_array)
+                    .map_or(0, Vec::len);
+
+                vertex_count = vertex_count.saturating_add(prim_verts);
+                index_count = index_count.saturating_add(prim_indices);
+                morph_delta_verts =
+                    morph_delta_verts.saturating_add(prim_verts.saturating_mul(prim_targets));
+            }
+        }
+    }
+
+    let triangle_count = index_count / 3;
+    let geometry_bytes = vertex_count
+        .saturating_mul(MODEL_VERTEX_STRIDE_BYTES)
+        .saturating_add(index_count.saturating_mul(std::mem::size_of::<u32>()))
+        .saturating_add(morph_delta_verts.saturating_mul(MODEL_MORPH_DELTA_BYTES));
+
+    let buffer_views: Vec<(usize, usize)> = root
+        .get("bufferViews")
+        .and_then(JsonVal::as_array)
+        .map(|arr| {
+            arr.iter()
+                .map(|view| {
+                    let offset = view
+                        .get("byteOffset")
+                        .and_then(JsonVal::as_usize)
+                        .unwrap_or(0);
+                    let length = view
+                        .get("byteLength")
+                        .and_then(JsonVal::as_usize)
+                        .unwrap_or(0);
+                    (offset, length)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let mut texture_count = 0usize;
+    let mut decoded_texture_bytes = 0usize;
+    if let Some(images) = root.get("images").and_then(JsonVal::as_array) {
+        for image in images {
+            if let Some(view_idx) = image.get("bufferView").and_then(JsonVal::as_usize) {
+                if let Some(&(offset, length)) = buffer_views.get(view_idx) {
+                    if let Some(img_bytes) = bin_bytes.get(offset..offset.saturating_add(length)) {
+                        if !img_bytes.is_empty() {
+                            texture_count += 1;
+                            decoded_texture_bytes = decoded_texture_bytes
+                                .saturating_add(estimate_encoded_image_rgba_bytes(img_bytes));
+                        }
+                    }
+                }
+            } else if let Some(uri) = image.get("uri").and_then(JsonVal::as_str) {
+                if let Some(decoded_header) = decode_data_uri_prefix(uri, 64) {
+                    if !decoded_header.is_empty() {
+                        texture_count += 1;
+                        decoded_texture_bytes = decoded_texture_bytes
+                            .saturating_add(estimate_encoded_image_rgba_bytes(&decoded_header));
+                    }
+                }
+            }
+        }
+    }
+
+    let bone_count = bone_count_hint.unwrap_or_else(|| {
+        root.get("skins")
+            .and_then(JsonVal::as_array)
+            .and_then(|skins| skins.first())
+            .and_then(|s| s.get("joints"))
+            .and_then(JsonVal::as_array)
+            .map_or(1, |joints| joints.len().max(1))
+    });
+    let bone_bytes = bone_count.saturating_mul(MODEL_BONE_STRIDE_BYTES);
+
+    let total_memory_bytes = file
+        .len()
+        .saturating_add(geometry_bytes)
+        .saturating_add(decoded_texture_bytes)
+        .saturating_add(bone_bytes);
+
+    ModelGlbMetrics {
+        vertex_count,
+        triangle_count,
+        texture_count,
+        decoded_texture_bytes,
+        geometry_bytes,
+        total_memory_bytes,
+    }
+}
+
+/// Inspects an encoded PNG/JPEG header to compute its exact decoded RGBA8 pixel buffer size.
+fn estimate_encoded_image_rgba_bytes(bytes: &[u8]) -> usize {
+    // PNG: 8-byte signature + 4-byte IHDR length + 4-byte "IHDR" + 4-byte width + 4-byte height.
+    if bytes.len() >= 24 && &bytes[0..8] == b"\x89PNG\r\n\x1a\n" && &bytes[12..16] == b"IHDR" {
+        let w = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]) as usize;
+        let h = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]) as usize;
+        if w > 0 && h > 0 {
+            return w.saturating_mul(h).saturating_mul(4);
+        }
+    }
+    // JPEG: scan SOF0..SOF3 markers for frame dimensions.
+    if bytes.len() >= 4 && bytes[0] == 0xFF && bytes[1] == 0xD8 {
+        let mut i = 2usize;
+        while i + 9 < bytes.len() {
+            if bytes[i] != 0xFF {
+                i += 1;
+                continue;
+            }
+            let marker = bytes[i + 1];
+            if matches!(marker, 0xC0..=0xC3) {
+                let h = u16::from_be_bytes([bytes[i + 5], bytes[i + 6]]) as usize;
+                let w = u16::from_be_bytes([bytes[i + 7], bytes[i + 8]]) as usize;
+                if w > 0 && h > 0 {
+                    return w.saturating_mul(h).saturating_mul(4);
+                }
+                break;
+            }
+            let seg_len = u16::from_be_bytes([bytes[i + 2], bytes[i + 3]]) as usize;
+            if seg_len < 2 {
+                break;
+            }
+            i = i.saturating_add(2 + seg_len);
+        }
+    }
+    bytes.len().saturating_mul(4)
+}
+
+fn decode_data_uri_prefix(uri: &str, max_out: usize) -> Option<Vec<u8>> {
+    let (meta, payload) = uri.strip_prefix("data:")?.split_once(',')?;
+    if !meta.ends_with(";base64") {
+        return None;
+    }
+    let mut out = Vec::with_capacity(max_out.min(payload.len()));
+    let mut acc: u32 = 0;
+    let mut bits: u32 = 0;
+    for b in payload.bytes() {
+        let val = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' => break,
+            b' ' | b'\n' | b'\r' | b'\t' => continue,
+            _ => return None,
+        };
+        acc = (acc << 6) | u32::from(val);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((acc >> bits) & 0xFF) as u8);
+            if out.len() >= max_out {
+                break;
+            }
+        }
+    }
+    Some(out)
+}
+
+enum JsonVal {
+    Null,
+    Bool,
+    Number(f64),
+    Str(String),
+    Array(Vec<JsonVal>),
+    Object(Vec<(String, JsonVal)>),
+}
+
+impl JsonVal {
+    fn get(&self, key: &str) -> Option<&JsonVal> {
+        let Self::Object(entries) = self else {
+            return None;
+        };
+        entries.iter().find(|(k, _)| k == key).map(|(_, v)| v)
+    }
+
+    fn as_array(&self) -> Option<&Vec<JsonVal>> {
+        match self {
+            Self::Array(arr) => Some(arr),
+            _ => None,
+        }
+    }
+
+    fn as_str(&self) -> Option<&str> {
+        match self {
+            Self::Str(s) => Some(s.as_str()),
+            _ => None,
+        }
+    }
+
+    fn as_usize(&self) -> Option<usize> {
+        match self {
+            Self::Number(n) if n.is_finite() && *n >= 0.0 => Some(*n as usize),
+            _ => None,
+        }
+    }
+}
+
+struct JsonParser<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> JsonParser<'a> {
+    fn new(input: &'a str) -> Self {
+        Self {
+            bytes: input.as_bytes(),
+            pos: 0,
+        }
+    }
+
+    fn parse(&mut self) -> Option<JsonVal> {
+        self.parse_value(0)
+    }
+
+    fn skip_ws(&mut self) {
+        while self.pos < self.bytes.len()
+            && matches!(self.bytes[self.pos], b' ' | b'\n' | b'\r' | b'\t')
+        {
+            self.pos += 1;
+        }
+    }
+
+    fn parse_value(&mut self, depth: usize) -> Option<JsonVal> {
+        if depth > 64 {
+            return None;
+        }
+        self.skip_ws();
+        let &ch = self.bytes.get(self.pos)?;
+        match ch {
+            b'{' => self.parse_object(depth + 1),
+            b'[' => self.parse_array(depth + 1),
+            b'"' => self.parse_string().map(JsonVal::Str),
+            b't' => self.expect_literal(b"true").map(|()| JsonVal::Bool),
+            b'f' => self.expect_literal(b"false").map(|()| JsonVal::Bool),
+            b'n' => self.expect_literal(b"null").map(|()| JsonVal::Null),
+            b'-' | b'0'..=b'9' => self.parse_number().map(JsonVal::Number),
+            _ => None,
+        }
+    }
+
+    fn expect_literal(&mut self, lit: &[u8]) -> Option<()> {
+        if self.bytes.get(self.pos..self.pos + lit.len()) == Some(lit) {
+            self.pos += lit.len();
+            Some(())
+        } else {
+            None
+        }
+    }
+
+    fn parse_object(&mut self, depth: usize) -> Option<JsonVal> {
+        self.pos += 1; // '{'
+        let mut entries = Vec::new();
+        self.skip_ws();
+        if self.bytes.get(self.pos) == Some(&b'}') {
+            self.pos += 1;
+            return Some(JsonVal::Object(entries));
+        }
+        loop {
+            self.skip_ws();
+            let key = self.parse_string()?;
+            self.skip_ws();
+            if self.bytes.get(self.pos) != Some(&b':') {
+                return None;
+            }
+            self.pos += 1;
+            let val = self.parse_value(depth)?;
+            entries.push((key, val));
+            self.skip_ws();
+            match self.bytes.get(self.pos)? {
+                b',' => self.pos += 1,
+                b'}' => {
+                    self.pos += 1;
+                    return Some(JsonVal::Object(entries));
+                }
+                _ => return None,
+            }
+        }
+    }
+
+    fn parse_array(&mut self, depth: usize) -> Option<JsonVal> {
+        self.pos += 1; // '['
+        let mut items = Vec::new();
+        self.skip_ws();
+        if self.bytes.get(self.pos) == Some(&b']') {
+            self.pos += 1;
+            return Some(JsonVal::Array(items));
+        }
+        loop {
+            items.push(self.parse_value(depth)?);
+            self.skip_ws();
+            match self.bytes.get(self.pos)? {
+                b',' => self.pos += 1,
+                b']' => {
+                    self.pos += 1;
+                    return Some(JsonVal::Array(items));
+                }
+                _ => return None,
+            }
+        }
+    }
+
+    fn parse_string(&mut self) -> Option<String> {
+        if self.bytes.get(self.pos) != Some(&b'"') {
+            return None;
+        }
+        self.pos += 1;
+        let mut out = String::new();
+        while self.pos < self.bytes.len() {
+            let b = self.bytes[self.pos];
+            self.pos += 1;
+            match b {
+                b'"' => return Some(out),
+                b'\\' => {
+                    let esc = *self.bytes.get(self.pos)?;
+                    self.pos += 1;
+                    match esc {
+                        b'"' => out.push('"'),
+                        b'\\' => out.push('\\'),
+                        b'/' => out.push('/'),
+                        b'b' => out.push('\u{0008}'),
+                        b'f' => out.push('\u{000C}'),
+                        b'n' => out.push('\n'),
+                        b'r' => out.push('\r'),
+                        b't' => out.push('\t'),
+                        b'u' => {
+                            let hex = self.bytes.get(self.pos..self.pos + 4)?;
+                            self.pos += 4;
+                            let code =
+                                u32::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok()?;
+                            out.push(char::from_u32(code).unwrap_or('\u{FFFD}'));
+                        }
+                        _ => return None,
+                    }
+                }
+                other => out.push(other as char),
+            }
+        }
+        None
+    }
+
+    fn parse_number(&mut self) -> Option<f64> {
+        let start = self.pos;
+        if self.bytes.get(self.pos) == Some(&b'-') {
+            self.pos += 1;
+        }
+        while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_digit() {
+            self.pos += 1;
+        }
+        if self.bytes.get(self.pos) == Some(&b'.') {
+            self.pos += 1;
+            while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_digit() {
+                self.pos += 1;
+            }
+        }
+        if matches!(self.bytes.get(self.pos), Some(b'e' | b'E')) {
+            self.pos += 1;
+            if matches!(self.bytes.get(self.pos), Some(b'+' | b'-')) {
+                self.pos += 1;
+            }
+            while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_digit() {
+                self.pos += 1;
+            }
+        }
+        std::str::from_utf8(&self.bytes[start..self.pos])
+            .ok()?
+            .parse::<f64>()
+            .ok()
+    }
 }
 
 fn rgb_color([r, g, b]: [f32; 3]) -> Color {

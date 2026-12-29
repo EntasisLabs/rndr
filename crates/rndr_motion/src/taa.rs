@@ -292,13 +292,15 @@ fn pack_uniform(
     out
 }
 
-/// Resolution-dependent ping-pong `Rgba16Float` history textures for [`TaaPass`].
+/// Resolution-dependent ping-pong `Rgba16Float` history and previous-frame depth textures for [`TaaPass`].
 #[cfg(feature = "viewport")]
 struct HistoryTargets {
     size: [u32; 2],
     #[cfg_attr(not(test), expect(dead_code, reason = "textures kept alive for views"))]
     textures: [wgpu::Texture; 2],
     views: [wgpu::TextureView; 2],
+    prev_depth: wgpu::Texture,
+    prev_depth_view: wgpu::TextureView,
 }
 
 #[cfg(feature = "viewport")]
@@ -331,10 +333,27 @@ fn create_history_targets(device: &wgpu::Device, size: [u32; 2]) -> HistoryTarge
 
     let (tex_a, view_a) = make_tex("motion-taa-history-a");
     let (tex_b, view_b) = make_tex("motion-taa-history-b");
+    let prev_depth = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("motion-taa-prev-depth"),
+        size: wgpu::Extent3d {
+            width: size[0],
+            height: size[1],
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Depth32Float,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let prev_depth_view = prev_depth.create_view(&wgpu::TextureViewDescriptor::default());
     HistoryTargets {
         size,
         textures: [tex_a, tex_b],
         views: [view_a, view_b],
+        prev_depth,
+        prev_depth_view,
     }
 }
 
@@ -405,6 +424,22 @@ impl TaaPass {
                 entry(
                     4,
                     wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                ),
+                entry(
+                    5,
+                    wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                ),
+                entry(
+                    6,
+                    wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
                 ),
             ],
         });
@@ -489,8 +524,9 @@ impl TaaPass {
         }
     }
 
-    /// Resolves `current_hdr` against the previous ping-pong history buffer using `depth_1x`
-    /// reprojection and 3×3 YCoCg variance clipping, returning the newly written HDR output view.
+    /// Resolves `current_hdr` against the previous ping-pong history buffer using
+    /// per-object/per-bone `velocity_tex`, `depth_1x` disocclusion rejection, and
+    /// 3×3 YCoCg variance clipping, then copies `depth_1x_tex` into previous-frame depth.
     #[allow(clippy::too_many_arguments)]
     pub fn render(
         &mut self,
@@ -501,6 +537,8 @@ impl TaaPass {
         height: u32,
         current_hdr: &wgpu::TextureView,
         depth_1x: &wgpu::TextureView,
+        depth_1x_tex: &wgpu::Texture,
+        velocity_tex: &wgpu::TextureView,
         params: &TaaFrameParams,
     ) -> &wgpu::TextureView {
         let w = width.max(1);
@@ -548,6 +586,14 @@ impl TaaPass {
                     binding: 4,
                     resource: wgpu::BindingResource::Sampler(&self.linear_sampler),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: wgpu::BindingResource::TextureView(velocity_tex),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: wgpu::BindingResource::TextureView(&targets.prev_depth_view),
+                },
             ],
         });
 
@@ -572,6 +618,26 @@ impl TaaPass {
             pass.set_bind_group(0, &bind_group, &[]);
             pass.draw(0..3, 0..1);
         }
+
+        encoder.copy_texture_to_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: depth_1x_tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyTextureInfo {
+                texture: &targets.prev_depth,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+        );
 
         self.active = write_idx;
         self.has_valid_history = true;
@@ -940,7 +1006,7 @@ mod tests {
         }
 
         impl Capture {
-            fn read_center(&self) -> [f32; 4] {
+            fn read_at(&self, x: u32, y: u32) -> [f32; 4] {
                 let slice = self.buffer.slice(..);
                 let (tx, rx) = mpsc::channel();
                 slice.map_async(wgpu::MapMode::Read, move |res| {
@@ -954,8 +1020,6 @@ mod tests {
                     .expect("map_async callback")
                     .expect("map staging buffer");
                 let data = slice.get_mapped_range().expect("mapped range");
-                let y = self.height / 2;
-                let x = self.width / 2;
                 let row_start = (y * self.bytes_per_row) as usize;
                 let row = &data[row_start..row_start + (self.width * 8) as usize];
                 let (pixels, _) = row.as_chunks::<8>();
@@ -970,13 +1034,20 @@ mod tests {
                 self.buffer.unmap();
                 rgba
             }
+
+            fn read_center(&self) -> [f32; 4] {
+                self.read_at(self.width / 2, self.height / 2)
+            }
         }
 
         struct RunState {
             width: u32,
             height: u32,
             fill_rgba: [f32; 4],
+            right_half_rgba: Option<[f32; 4]>,
             checker_alt: Option<[f32; 4]>,
+            velocity_uv: [f32; 2],
+            depth_clear: f32,
             params: TaaFrameParams,
             forget_after: bool,
             has_history_after: bool,
@@ -1013,9 +1084,13 @@ mod tests {
                 let mut pixels = Vec::with_capacity((w * h * 8) as usize);
                 for y in 0..h {
                     for x in 0..w {
+                        let base = match st.right_half_rgba {
+                            Some(rhs) if x >= w / 2 => rhs,
+                            _ => st.fill_rgba,
+                        };
                         let c = match st.checker_alt {
                             Some(alt) if (x + y) % 2 == 1 => alt,
-                            _ => st.fill_rgba,
+                            _ => base,
                         };
                         for ch in c {
                             pixels.extend_from_slice(&f32_to_f16(ch).to_le_bytes());
@@ -1043,6 +1118,49 @@ mod tests {
                 );
                 let color_view = color_tex.create_view(&wgpu::TextureViewDescriptor::default());
 
+                let velocity_tex = cx.device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("taa-test-velocity"),
+                    size: wgpu::Extent3d {
+                        width: w,
+                        height: h,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: wgpu::TextureFormat::Rg16Float,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                    view_formats: &[],
+                });
+                let mut vel_bytes = Vec::with_capacity((w * h * 4) as usize);
+                let vx = f32_to_f16(st.velocity_uv[0]).to_le_bytes();
+                let vy = f32_to_f16(st.velocity_uv[1]).to_le_bytes();
+                for _ in 0..(w * h) {
+                    vel_bytes.extend_from_slice(&vx);
+                    vel_bytes.extend_from_slice(&vy);
+                }
+                cx.queue.write_texture(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &velocity_tex,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d::ZERO,
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    &vel_bytes,
+                    wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(w * 4),
+                        rows_per_image: Some(h),
+                    },
+                    wgpu::Extent3d {
+                        width: w,
+                        height: h,
+                        depth_or_array_layers: 1,
+                    },
+                );
+                let velocity_view =
+                    velocity_tex.create_view(&wgpu::TextureViewDescriptor::default());
+
                 let depth_tex = cx.device.create_texture(&wgpu::TextureDescriptor {
                     label: Some("taa-test-depth"),
                     size: wgpu::Extent3d {
@@ -1055,7 +1173,8 @@ mod tests {
                     dimension: wgpu::TextureDimension::D2,
                     format: wgpu::TextureFormat::Depth32Float,
                     usage: wgpu::TextureUsages::TEXTURE_BINDING
-                        | wgpu::TextureUsages::RENDER_ATTACHMENT,
+                        | wgpu::TextureUsages::RENDER_ATTACHMENT
+                        | wgpu::TextureUsages::COPY_SRC,
                     view_formats: &[],
                 });
                 let depth_view = depth_tex.create_view(&wgpu::TextureViewDescriptor::default());
@@ -1066,7 +1185,7 @@ mod tests {
                         depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                             view: &depth_view,
                             depth_ops: Some(wgpu::Operations {
-                                load: wgpu::LoadOp::Clear(0.5),
+                                load: wgpu::LoadOp::Clear(st.depth_clear),
                                 store: wgpu::StoreOp::Store,
                             }),
                             stencil_ops: None,
@@ -1085,6 +1204,8 @@ mod tests {
                     h,
                     &color_view,
                     &depth_view,
+                    &depth_tex,
+                    &velocity_view,
                     &st.params,
                 );
 
@@ -1135,6 +1256,24 @@ mod tests {
             }
         }
 
+        fn make_test_app(state: Arc<Mutex<RunState>>) -> App {
+            let mut app = App::new();
+            let world = app.world_mut();
+            world.insert_resource(WindowArea::new(16.0, 16.0));
+            let mut effects = GpuEffects::new();
+            effects.insert(1, TaaTestEffect { pass: None, state });
+            world.insert_resource(effects);
+            world.spawn((
+                Layout {
+                    width: Size::Fill,
+                    height: Size::Fill,
+                    ..Layout::column()
+                },
+                EffectSlot::new(1),
+            ));
+            app
+        }
+
         #[test]
         fn taa_pass_gpu_history_variance_clip_resize_and_forget() {
             let Ok(mut gpu) = Exporter::new() else {
@@ -1149,7 +1288,10 @@ mod tests {
                 width: 16,
                 height: 16,
                 fill_rgba: [0.8, 0.2, 0.1, 1.0],
+                right_half_rgba: None,
                 checker_alt: None,
+                velocity_uv: [0.0, 0.0],
+                depth_clear: 0.5,
                 params: TaaFrameParams {
                     inv_view_proj: inv_vp,
                     prev_view_proj: vp,
@@ -1164,28 +1306,7 @@ mod tests {
                 capture: None,
             }));
 
-            let mut app = App::new();
-            {
-                let world = app.world_mut();
-                world.insert_resource(WindowArea::new(16.0, 16.0));
-                let mut effects = GpuEffects::new();
-                effects.insert(
-                    1,
-                    TaaTestEffect {
-                        pass: None,
-                        state: Arc::clone(&state),
-                    },
-                );
-                world.insert_resource(effects);
-                world.spawn((
-                    Layout {
-                        width: Size::Fill,
-                        height: Size::Fill,
-                        ..Layout::column()
-                    },
-                    EffectSlot::new(1),
-                ));
-            }
+            let mut app = make_test_app(Arc::clone(&state));
 
             let run_frame = |app: &mut App, gpu: &mut Exporter| {
                 app.update();
@@ -1266,6 +1387,107 @@ mod tests {
             assert!((px4[0] - 0.3).abs() < 0.01, "resize red = {}", px4[0]);
             assert!((px4[1] - 0.4).abs() < 0.01, "resize green = {}", px4[1]);
             assert!((px4[2] - 0.5).abs() < 0.01, "resize blue = {}", px4[2]);
+        }
+
+        #[test]
+        fn taa_pass_gpu_velocity_reprojection_and_disocclusion_rejection() {
+            let Ok(mut gpu) = Exporter::new() else {
+                return;
+            };
+            let view = Mat4::look_at_rh(Vec3::new(0.0, 0.0, 4.0), Vec3::ZERO, Vec3::Y);
+            let proj = Mat4::perspective_rh(0.7, 1.0, 0.1, 100.0);
+            let vp = proj * view;
+            let inv_vp = vp.inverse();
+
+            let state = Arc::new(Mutex::new(RunState {
+                width: 16,
+                height: 16,
+                // Frame 1: left half bright red, right half deep blue at depth 0.5.
+                fill_rgba: [0.9, 0.1, 0.1, 1.0],
+                right_half_rgba: Some([0.1, 0.1, 0.9, 1.0]),
+                checker_alt: None,
+                velocity_uv: [0.0, 0.0],
+                depth_clear: 0.5,
+                params: TaaFrameParams {
+                    inv_view_proj: inv_vp,
+                    prev_view_proj: vp,
+                    jitter_uv: [0.0, 0.0],
+                    blend_factor: 0.15,
+                    variance_gamma: 1.5,
+                    has_history: true,
+                },
+                forget_after: false,
+                has_history_after: false,
+                had_view_after: false,
+                capture: None,
+            }));
+
+            let mut app = make_test_app(Arc::clone(&state));
+            let run_frame = |app: &mut App, gpu: &mut Exporter| {
+                app.update();
+                let frame = rndr_paint::frame(app);
+                gpu.render_frame(Some(app.world()), &frame, 16, 16, 1.0)
+                    .expect("headless render_frame succeeded");
+            };
+
+            // Frame 1 seeds history (x < 8 red, x >= 8 blue) and prev_depth = 0.5.
+            run_frame(&mut app, &mut gpu);
+            let _ = state.lock().expect("lock").capture.take();
+
+            // Frame 2: non-zero velocity (+4px right = +0.25 UV). Pixel (10, 8) was blue on
+            // frame 1, so camera-only reprojection would pull blue; velocity reprojects to (6, 8)
+            // which was bright red on frame 1! Checkerboard AABB allows red history to blend in.
+            {
+                let mut st = state.lock().expect("lock");
+                st.fill_rgba = [0.2, 0.1, 0.1, 1.0];
+                st.right_half_rgba = None;
+                st.checker_alt = Some([0.9, 0.1, 0.1, 1.0]);
+                st.velocity_uv = [4.0 / 16.0, 0.0];
+                st.depth_clear = 0.5;
+            }
+            run_frame(&mut app, &mut gpu);
+            let px_vel = {
+                let mut st = state.lock().expect("lock");
+                st.capture.take().expect("capture vel frame").read_at(10, 8)
+            };
+            assert!(
+                px_vel[0] > 0.50 && px_vel[2] < 0.25,
+                "velocity (+4px) must reproject red history from x=6 into x=10, got {px_vel:?}"
+            );
+
+            // Frame 3: place a close crimson foreground at depth 0.2 to seed prev_depth = 0.2.
+            {
+                let mut st = state.lock().expect("lock");
+                st.fill_rgba = [0.95, 0.05, 0.05, 1.0];
+                st.checker_alt = None;
+                st.velocity_uv = [0.0, 0.0];
+                st.depth_clear = 0.2;
+            }
+            run_frame(&mut app, &mut gpu);
+            let _ = state.lock().expect("lock").capture.take();
+
+            // Frame 4: foreground moves away leaving far background (depth = 0.95) with wide
+            // 3x3 variance that would admit crimson if disocclusion were not rejected!
+            // Depth disocclusion (prev_depth 0.2 << curr_depth 0.95) must output 100% current.
+            {
+                let mut st = state.lock().expect("lock");
+                st.fill_rgba = [0.15, 0.65, 0.20, 1.0];
+                st.checker_alt = Some([0.90, 0.65, 0.20, 1.0]);
+                st.velocity_uv = [0.0, 0.0];
+                st.depth_clear = 0.95;
+            }
+            run_frame(&mut app, &mut gpu);
+            let px_disocc = {
+                let mut st = state.lock().expect("lock");
+                st.capture
+                    .take()
+                    .expect("capture disocclusion frame")
+                    .read_center()
+            };
+            assert!(
+                (px_disocc[0] - 0.15).abs() < 0.01 && (px_disocc[1] - 0.65).abs() < 0.01,
+                "depth disocclusion must immediately reject stale crimson history, got {px_disocc:?}"
+            );
         }
     }
 }
