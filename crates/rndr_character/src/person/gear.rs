@@ -4,7 +4,7 @@ use std::f32::consts::{PI, TAU};
 
 use glam::{Vec2, Vec3};
 
-use super::make::{Done, Maker};
+use super::make::{Beside, Done, Maker};
 use crate::material::{Finish, Material, Stuff};
 use crate::mesh::{Corner, Mesh, PointId, Weights};
 use crate::real::comb::Head;
@@ -165,7 +165,10 @@ impl Maker {
     fn lifted(&self, head: &Head, at: Vec3, least: f32) -> (Vec3, Weights) {
         let (out, off) = head.out(at);
         let at = at + out * (least - off).max(0.0);
-        let Some((place, _, near)) = self.beside(head, at) else {
+        let Some(Beside {
+            at: place, near, ..
+        }) = self.beside(head, at)
+        else {
             return (at, Weights::of(self.bone("Neck")));
         };
         let own = near.iter();
