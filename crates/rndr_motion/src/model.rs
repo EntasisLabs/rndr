@@ -578,8 +578,19 @@ impl Model {
         origin: Vec3,
         way: Vec3,
     ) -> Option<(usize, f32)> {
+        let mut hits = [None];
+        self.hit_rays((boxes, weights), &[(origin, way)], &mut hits);
+        hits[0]
+    }
+
+    /// Deform one piece at a time, regardless of the number of rays.
+    pub(crate) fn hit_rays(
+        &self,
+        (boxes, weights): (&[Mat4], &[f32]),
+        rays: &[(Vec3, Vec3)],
+        hits: &mut [Option<(usize, f32)>],
+    ) {
         let pose = self.pose(boxes);
-        let mut nearest: Option<(&Vertex, f32)> = None;
         for piece in &self.pieces {
             let shaped = piece.shaped(weights);
             let place = |(at, v): (usize, &Vertex)| {
@@ -588,17 +599,83 @@ impl Model {
             };
             let vertices = piece.vertices.iter().enumerate();
             let places: Vec<Vec3> = vertices.map(place).collect();
-            for corners in piece.indices.as_chunks::<3>().0 {
-                let corners = corners.map(|i| i as usize);
-                let Some((distance, corner)) = meet(corners.map(|i| places[i]), origin, way) else {
+            // Cull only batches. Use the actual posed and morphed vertices,
+            // never the bind pose or the actor's root box.
+            let bounds = (rays.len() > 1).then(|| PickBounds::of(&places)).flatten();
+            for (&(origin, way), nearest) in rays.iter().zip(hits.iter_mut()) {
+                if bounds.as_ref().is_some_and(|b| b.misses(origin, way)) {
                     continue;
-                };
-                if nearest.is_none_or(|(_, before)| distance < before) {
-                    nearest = Some((&piece.vertices[corners[corner]], distance));
+                }
+                for corners in piece.indices.as_chunks::<3>().0 {
+                    let corners = corners.map(|i| i as usize);
+                    let Some((distance, corner)) = meet(corners.map(|i| places[i]), origin, way)
+                    else {
+                        continue;
+                    };
+                    if nearest.is_none_or(|(_, before)| distance < before) {
+                        let vertex = &piece.vertices[corners[corner]];
+                        *nearest = Some((self.binds[vertex.leader()].0, distance));
+                    }
                 }
             }
         }
-        nearest.map(|(vertex, distance)| (self.binds[vertex.leader()].0, distance))
+    }
+}
+
+struct PickBounds {
+    lo: Vec3,
+    hi: Vec3,
+}
+
+impl PickBounds {
+    fn of(places: &[Vec3]) -> Option<Self> {
+        let mut lo = *places.first()?;
+        let mut hi = lo;
+        for &p in places {
+            if !p.is_finite() {
+                return None;
+            }
+            lo = lo.min(p);
+            hi = hi.max(p);
+        }
+        Some(Self { lo, hi })
+    }
+
+    fn misses(&self, origin: Vec3, way: Vec3) -> bool {
+        if !origin.is_finite() || !way.is_finite() {
+            return false;
+        }
+        // Intersect the three slabs in double precision. Expand the box
+        // relative to world scale so grazing rays still reach the triangle test.
+        let scale = self
+            .lo
+            .abs()
+            .max(self.hi.abs())
+            .max(origin.abs())
+            .max_element()
+            .max(1.);
+        let pad = f64::from(scale) * 64. * f64::from(f32::EPSILON);
+        let mut near = 0.0_f64;
+        let mut far = f64::INFINITY;
+        for axis in 0..3 {
+            let start = f64::from(origin[axis]);
+            let lo = f64::from(self.lo[axis]) - start - pad;
+            let hi = f64::from(self.hi[axis]) - start + pad;
+            let step = f64::from(way[axis]);
+            if step == 0. {
+                if lo > 0. || hi < 0. {
+                    return true;
+                }
+                continue;
+            }
+            let (a, b) = (lo / step, hi / step);
+            near = near.max(a.min(b));
+            far = far.min(a.max(b));
+            if near > far {
+                return true;
+            }
+        }
+        false
     }
 }
 

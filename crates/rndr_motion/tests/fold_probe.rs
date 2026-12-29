@@ -334,7 +334,7 @@ fn fold_pipeline() {
             })
             .collect();
         let start = Instant::now();
-        let hits: Vec<_> = points.iter().map(|p| scene.pick(*p, 16. / 9.)).collect();
+        let hits = scene.pick_many(&points, 16. / 9.);
         picks.push(start.elapsed().as_nanos());
         for hit in hits {
             trace.push(u8::from(hit.is_some()));
@@ -458,5 +458,27 @@ fn fold_actors() {
         println!("{name}_pipeline_us {pipeline:?}");
         println!("{name}_submit_us {submit:?}");
         println!("{name}_total_us {total:?}");
+    }
+}
+
+#[test]
+fn batch_selection_matches_individual_rays() {
+    use rndr_motion::Shape;
+    let mut scene = fixture(16, 4);
+    scene.camera.distance = 6.;
+    scene.cubes[1].shape = Shape::Sphere;
+    scene.cubes[2].shape = Shape::Cylinder;
+    scene.cubes[3].shape = Shape::Plane;
+    scene.cubes[4].scale = Vec3::ZERO;
+    scene.cubes[5].scale.x = -1.;
+    scene.cubes[6].rotation = glam::Quat::from_rotation_y(0.43);
+    scene.cubes[7] = scene.cubes[8].clone();
+    scene.skins[0].bones[0] = usize::MAX;
+    let points: Vec<_> = (0..121)
+        .map(|i| [(i % 11) as f32 / 10., (i / 11) as f32 / 10.])
+        .collect();
+    for samples in [&points[..0], &points[..1], &points[..]] {
+        let reference: Vec<_> = samples.iter().map(|p| scene.pick(*p, 1.3)).collect();
+        assert_eq!(scene.pick_many(samples, 1.3), reference);
     }
 }
