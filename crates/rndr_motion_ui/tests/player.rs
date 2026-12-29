@@ -27,9 +27,13 @@ fn hero(ui: &mut Ui) -> Vec3 {
     ui.screen().shown().lock().unwrap().cubes[0].position
 }
 
+/// All that is written on screen, one below the other.
 fn texts(ui: &mut Ui) -> String {
     let texts = rndr_paint::frame(ui.app()).texts();
-    texts.into_iter().map(|t| t.text).collect()
+    let mut texts: Vec<String> = texts.into_iter().map(|t| t.text).collect();
+    // What is over the picture has a shadow, which is a text too.
+    texts.dedup();
+    texts.join("\n")
 }
 
 fn closes(ui: &mut Ui) -> bool {
@@ -134,9 +138,12 @@ fn it_is_won_and_played_again() {
     let mut ui = open(&project.document().to_json());
     let from = hero(&mut ui);
     for again in ["key enter", "press hud/middle/card/again"] {
-        ui.run("expect hud/counts/coins/value 0 of 1\nhold w\nwait 5000")
+        let told = texts(&mut ui);
+        assert!(told.contains("Coins\n0 OF 1"), "{told}");
+        ui.run("hold w\nwait 5000\nexpect hud/middle/card/again Play again")
             .unwrap();
-        ui.run("expect hud/middle/card/title You win").unwrap();
+        let told = texts(&mut ui);
+        assert!(told.contains("YOU WIN") && told.contains("Coins\n1 OF 1"));
         ui.app()
             .world_mut()
             .insert_resource(rndr_core::HeldKeys::default());
@@ -188,8 +195,11 @@ fn rules_of_an_application_are_asked() {
     Player::install(ui.app());
     ui.wait(200);
     assert_eq!(*told.borrow(), ["start", "coin"]);
-    ui.run("expect hud/counts/coins/value 1 of 2\nexpect hud/counts/note/name 1 taken")
-        .unwrap();
+    let shown = texts(&mut ui);
+    assert!(
+        shown.contains("Coins\n1 OF 2") && shown.contains("1 TAKEN"),
+        "{shown}"
+    );
     // Nothing is asked while it is paused.
     ui.key("escape").unwrap();
     ui.wait(1000);
@@ -198,7 +208,7 @@ fn rules_of_an_application_are_asked() {
     ui.wait(1000);
     // What a rule did itself is for the next step.
     assert_eq!(*told.borrow(), ["start", "coin", "time is up", "lost"]);
-    ui.run("expect hud/middle/card/title Game over").unwrap();
+    assert!(texts(&mut ui).contains("GAME OVER"));
     ui.key("enter").unwrap();
     ui.wait(200);
     assert_eq!(told.borrow()[4..], ["start", "coin"]);

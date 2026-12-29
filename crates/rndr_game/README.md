@@ -107,6 +107,28 @@ level
 everything back in its place, but what a closure remembers is its own: reset that in
 `on_start`.
 
+## What shows on screen
+
+`hud` says what is where over the picture, and `look` what all of it looks like:
+
+```rust,no_run
+use rndr_game::prelude::*;
+
+Level::new()
+    .play("My game")
+    .look(HudLook::legend())
+    .hud(|game, hud| {
+        let hero = game.heroes()[0];
+        hud.put(HudSpot::TopLeft, HeroCard::of(game, hero).power(0.5));
+        hud.put(HudSpot::TopRight, Count::new(Sign::Coin, game.score().coins));
+        hud.hits();
+    })
+    .run();
+```
+
+There are bars for bosses, moves that show their keys and how long they wait, combos, clocks, goals,
+a radar and arrows to places. [The guide](GUIDE.md#what-shows-on-screen) has all of them.
+
 ## Characters, animations and sounds
 
 ```rust,no_run

@@ -82,6 +82,23 @@ const ALL: [PadButton; 16] = [
     PadButton::Start,
 ];
 
+/// What is on a button, where there is little room.
+pub(crate) fn short(button: PadButton) -> &'static str {
+    match button {
+        PadButton::South => "A",
+        PadButton::East => "B",
+        PadButton::West => "X",
+        PadButton::North => "Y",
+        PadButton::LeftTrigger => "LB",
+        PadButton::RightTrigger => "RB",
+        PadButton::LeftTrigger2 => "LT",
+        PadButton::RightTrigger2 => "RT",
+        PadButton::LeftThumb => "LS",
+        PadButton::RightThumb => "RS",
+        button => name(button),
+    }
+}
+
 /// What is on a button, for people.
 pub(crate) fn name(button: PadButton) -> &'static str {
     match button {

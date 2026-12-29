@@ -3,20 +3,18 @@
 
 use std::time::Duration;
 
-use rndr_core::{Color, Focus, Input, PointerButton, Rect, TextAlign, TextStyle, World};
+use rndr_core::{Focus, Input, PointerButton, World};
 #[cfg(feature = "editor")]
 use rndr_kit::view;
 use rndr_kit::{Canvas, IntoView, PointerEvent, PointerKind, View};
-use rndr_motion::glam::{Vec2, Vec3};
-use rndr_motion::{Document, ObjectId, OrbitCamera, Play, Question, Scene3d};
-use rndr_paint::{FillRule, Path, TextSource};
-use rndr_ui::{Token, UiTheme};
+use rndr_motion::glam::Vec2;
+use rndr_motion::{Document, ObjectId, Play, Question, Scene3d};
 
 #[cfg(feature = "editor")]
 use crate::editor::{Act, Editor};
 #[cfg(feature = "editor")]
 use crate::hud;
-use crate::hud::Hud;
+use crate::hud::{Hud, HudLook, Overlay, Painting};
 use crate::input::{Actions, Asked};
 #[cfg(feature = "editor")]
 use crate::pad;
@@ -38,7 +36,7 @@ pub(crate) const NOBODY: &str = "Add something to play as first";
 /// A game that is being played.
 pub(crate) struct Game {
     play: Play,
-    hud: Hud,
+    hud: Overlay,
     /// Where the pointer was last, while the view is being turned.
     turning: Option<[f32; 2]>,
     /// How far it has gone since the left button went down.
@@ -144,7 +142,10 @@ impl Editor {
 
     fn go_on(&mut self, passed: Duration, asked: Asked, menu: Menu) {
         if let Some(game) = &mut self.game {
-            game.step(passed, asked, menu, |_| ());
+            let usual = |play: &Play, hud: &mut Hud| {
+                hud.usual(play);
+            };
+            game.step(passed, asked, menu, &Actions::default(), |_| (), usual);
             if let Some(trouble) = self.voice.trouble() {
                 // Without a sound of its own, nobody waits to hear something.
                 if game.play().sound().is_some() {
@@ -186,47 +187,33 @@ impl Editor {
                 viewport: viewport(
                     "Play mode",
                     true,
-                    self.game.as_ref().map(Game::marks).unwrap_or_default(),
+                    self.game.as_ref().map(Game::painting).unwrap_or_default(),
                     Act::Viewport,
                 ),
                 hud: if let Some(game) = &self.game {
-                    game.hud().view(Act::PlayAgain, |_| Act::PlayAgain)
+                    game.hud().view(
+                        Act::PlayAgain,
+                        |_| Act::PlayAgain,
+                        rndr_kit::Column::new().into_view(),
+                    )
                 },
             },
         }
     }
 }
 
-/// What is drawn over the picture of a game.
-#[derive(Default)]
-pub(crate) struct Marks {
-    camera: OrbitCamera,
-    /// Above the heads of who is hurt, and of heroes when there are several.
-    heads: Vec<Head>,
-    /// Lines along the bottom.
-    pub hints: Vec<String>,
-}
-
-struct Head {
-    at: Vec3,
-    /// How much of their health is left, when that isn't all.
-    left: Option<f32>,
-    /// Which player it is.
-    player: Option<usize>,
-}
-
-/// Where a [`Game`] shows, at [`VIEWPORT_EFFECT`], with its `marks` over it. The
+/// Where a [`Game`] shows, at [`VIEWPORT_EFFECT`], with a `painting` over it. The
 /// pointer goes to [`Game::turn`], by way of an action of the screen it is on.
 pub(crate) fn viewport<A>(
     name: &str,
     moving: bool,
-    marks: Marks,
+    painting: Painting,
     send: impl Fn(PointerEvent) -> A + 'static,
 ) -> View<A> {
     let canvas = Canvas::new(name)
         .effect(VIEWPORT_EFFECT)
         .animated(moving)
-        .draw(move |world, canvas, size| marks.draw(world, canvas, size))
+        .draw(move |world, canvas, size| painting.paint(world, canvas, size))
         .on_pointer(send);
     canvas.into_view()
 }
@@ -237,7 +224,7 @@ impl Game {
     pub fn new(document: &Document, picked: Option<ObjectId>, frame: f32) -> Option<Self> {
         let play = Play::new(document, picked, frame)?;
         Some(Self {
-            hud: Hud::new(&play),
+            hud: Overlay::default(),
             play,
             turning: None,
             dragged: None,
@@ -252,7 +239,12 @@ impl Game {
     pub fn without(mut self, held: &[ObjectId]) -> Self {
         self.held = held.to_vec();
         self.take_out();
-        self.hud = Hud::new(&self.play);
+        self
+    }
+
+    /// Have what shows over it look like this.
+    pub fn look(mut self, look: &HudLook) -> Self {
+        self.hud = Overlay::new(look.clone());
         self
     }
 
@@ -272,14 +264,16 @@ impl Game {
         self.play.scene()
     }
 
-    /// Go on, with what everyone asks for. `rules` come after that, and before it is
-    /// shown. While there is a question it waits.
+    /// Go on, with what everyone asks for. `rules` come after that, and then `hud` says
+    /// what to show. While there is a question it waits.
     pub fn step(
         &mut self,
         passed: Duration,
         mut asked: Asked,
         menu: Menu,
+        actions: &Actions,
         rules: impl FnOnce(&mut Play),
+        hud: impl FnOnce(&Play, &mut Hud),
     ) {
         let clicked = std::mem::take(&mut self.clicked);
         self.pad = menu
@@ -302,7 +296,11 @@ impl Game {
                 self.chosen = 0;
             }
         }
-        self.hud.follow(&self.play, passed);
+        let mut shows = Hud::default();
+        hud(&self.play, &mut shows);
+        let (heroes, by_pad) = (self.play.heroes().len(), self.is_by_pad());
+        let keys = |name: &str, player: usize| actions.on_key(name, player, heroes, by_pad);
+        self.hud.follow(shows, &self.play, passed, &keys);
         self.hud.choose(self.chosen);
         self.hud.by_pad(self.is_by_pad());
     }
@@ -344,34 +342,9 @@ impl Game {
         actions.told(self.play.heroes().len(), self.is_by_pad())
     }
 
-    /// What to draw over the picture.
-    pub fn marks(&self) -> Marks {
-        let play = &self.play;
-        let heroes = play.heroes();
-        let several = heroes.len() > 1;
-        let players = heroes.iter().enumerate().map(|(n, id)| (*id, Some(n)));
-        let enemies = play.enemies().into_iter().map(|id| (id, None));
-        let at_top = play.healths();
-        let heads = players.chain(enemies).filter_map(|(id, player)| {
-            let most = play.strength(id)?.health;
-            let part = play.health(id) / most;
-            // Heroes have a bar in a corner, and so can a boss.
-            let has_bar = player.is_some() || at_top.iter().any(|(of, ..)| *of == id);
-            let left = (!has_bar && part < 1.0).then_some(part);
-            let player = player.filter(|_| several && !play.is_down(id));
-            (left.is_some() || player.is_some()).then_some(())?;
-            Some(Head {
-                at: play.feet_of(id)? + Vec3::Y * play.tall_of(id)? * 1.15,
-                left,
-                player,
-            })
-        });
-        Marks {
-            camera: play.camera(),
-            // It would be over their faces.
-            heads: heads.filter(|_| !play.is_talking()).collect(),
-            hints: Vec::new(),
-        }
+    /// What to paint over the picture.
+    pub fn painting(&self) -> Painting {
+        self.hud.painting(&self.play)
     }
 
     /// Start over, once it is won or lost.
@@ -381,7 +354,7 @@ impl Game {
         if over {
             self.play.start_over();
             self.take_out();
-            self.hud = self.hud.again(&self.play);
+            self.hud = self.hud.again();
             self.clicked = false;
         }
         over
@@ -406,7 +379,7 @@ impl Game {
         self.hud.has_next(next);
     }
 
-    pub fn hud(&self) -> &Hud {
+    pub fn hud(&self) -> &Overlay {
         &self.hud
     }
 
@@ -433,80 +406,6 @@ impl Game {
             }
             PointerKind::Scroll([_, y]) => self.play.zoom((-y * 0.002).exp()),
             PointerKind::Hover => {}
-        }
-    }
-}
-
-impl Marks {
-    fn draw(&self, world: &World, canvas: &mut rndr_paint::Canvas, size: [f32; 2]) {
-        let theme = world.resource::<UiTheme>().cloned().unwrap_or_default();
-        let view = rndr_motion::View {
-            camera: self.camera,
-            size,
-        };
-        let shade = Color {
-            a: 0.75,
-            ..theme.color(Token::Canvas)
-        };
-        let write = |canvas: &mut rndr_paint::Canvas, text: &str, at: [f32; 2], wide: f32| {
-            let text = TextSource {
-                text: text.into(),
-                style: TextStyle {
-                    family: theme.ui_family.clone(),
-                    size: 13.0,
-                    align: TextAlign::Center,
-                    ..TextStyle::default()
-                },
-                spans: Vec::new(),
-                max_width: wide,
-                origin: at,
-                color: theme.color(Token::Text),
-            };
-            canvas.text(world, text);
-        };
-        for head in &self.heads {
-            let Some([x, y]) = view.project(head.at) else {
-                continue;
-            };
-            let [across, up] = [x, y].map(f32::round);
-            let mut fill = |x: f32, y: f32, w: f32, h: f32, color: Color| {
-                let rect = Rect { x, y, w, h };
-                canvas.fill(Path::round_rect(rect, h / 2.0), color, FillRule::NonZero);
-            };
-            if let Some(left) = head.left {
-                fill(across - 25.0, up - 4.0, 50.0, 8.0, shade);
-                if left > 0.0 {
-                    let wide = (46.0 * left).max(4.0);
-                    fill(
-                        across - 23.0,
-                        up - 2.0,
-                        wide,
-                        4.0,
-                        theme.color(Token::HueRed),
-                    );
-                }
-            }
-            if let Some(player) = head.player {
-                fill(across - 15.0, up - 20.0, 30.0, 20.0, shade);
-                let name = format!("P{}", player + 1);
-                write(canvas, &name, [across - 15.0, up - 18.0], 30.0);
-            }
-        }
-        let [width, height] = size;
-        const LINE: f32 = 20.0;
-        let tall = self.hints.len() as f32 * LINE + 14.0;
-        if self.hints.is_empty() {
-            return;
-        }
-        let band = Rect {
-            x: 0.0,
-            y: height - tall,
-            w: width,
-            h: tall,
-        };
-        canvas.fill(Path::round_rect(band, 0.0), shade, FillRule::NonZero);
-        for (n, hint) in self.hints.iter().enumerate() {
-            write(canvas, hint, [0.0, band.y + 9.0 + n as f32 * LINE], width);
         }
     }
 }

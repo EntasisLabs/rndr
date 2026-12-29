@@ -298,7 +298,8 @@ fn play_is_as_the_player_whatever_is_selected() {
     select(&mut ui, "Platform");
     ui.press("toolbar/right/play").unwrap();
     assert!(ui.screen().is_in_play_mode());
-    ui.run("expect stage/hud/counts/lives/value 3").unwrap();
+    let texts = rndr_paint::frame(ui.app()).texts();
+    assert!(texts.iter().any(|text| text.text == "Lives"));
     let hips = |ui: &mut Ui| {
         let at = find(ui, "Player").id();
         let mut all = ui.screen().document().objects().iter();

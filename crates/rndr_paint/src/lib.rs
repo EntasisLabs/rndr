@@ -506,7 +506,7 @@ pub fn frame_with_snapshot_frame<T>(
     install_icons();
     app.update();
     let paint_start = rndr_core::timing::start(app.world());
-    let (quads, draws) = paint_parts(app.world());
+    let (quads, draws) = paint_settled(app);
     let frame = Frame {
         quads,
         draws,
@@ -532,7 +532,7 @@ pub fn frame_live_with_snapshot<T>(
     install_icons();
     app.update_live();
     let paint_start = rndr_core::timing::start(app.world());
-    let (quads, draws) = paint_parts(app.world());
+    let (quads, draws) = paint_settled(app);
     let frame = Frame {
         quads,
         draws,
@@ -602,6 +602,25 @@ fn surface_slots(world: &World) -> Vec<SurfaceRect> {
 /// does not panic.
 pub fn paint(world: &World) -> Vec<Quad> {
     paint_parts(world).0
+}
+
+/// How often a frame is painted at most while the glyph atlas still grows. It at least
+/// doubles each time.
+const PAINT_TRIES: usize = 4;
+
+/// Paint once all glyphs are in the atlas. A canvas draws its text while it is painted,
+/// and when that grows the atlas, what was painted before it points at the old one.
+fn paint_settled(app: &mut App) -> (Vec<Quad>, Vec<Placed>) {
+    let engine = text_engine(app.world());
+    for _ in 1..PAINT_TRIES {
+        let epoch = engine.cache_epoch();
+        let parts = paint_parts(app.world());
+        if engine.cache_epoch() == epoch {
+            return parts;
+        }
+        app.refresh_text();
+    }
+    paint_parts(app.world())
 }
 
 fn paint_parts(world: &World) -> (Vec<Quad>, Vec<Placed>) {

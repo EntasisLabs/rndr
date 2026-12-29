@@ -10,7 +10,6 @@ pub const BAR: f32 = 7.0;
 /// Between groups in a panel, and around them.
 pub const PANEL: f32 = 11.0;
 /// Between sections of a panel.
-#[cfg(feature = "editor")]
 pub const GROUP: f32 = 14.0;
 /// Between sections that have no lines or titles to tell them apart.
 #[cfg(feature = "editor")]
@@ -67,4 +66,68 @@ pub(crate) mod prompt_hud {
     pub const MINI_KEY_INK: Color = Color::rgba(0.96, 0.98, 1.0, 0.96);
 
     pub const FALLBACK_ACCENT: Color = Color::rgba(0.36, 0.78, 1.0, 0.95);
+}
+
+/// The colours of the looks a HUD can have.
+pub(crate) mod hud {
+    use rndr_core::Color;
+
+    /// A colour that is written as on the web.
+    const fn web(hex: u32) -> Color {
+        Color::rgb(
+            ((hex >> 16) & 255) as f32 / 255.0,
+            ((hex >> 8) & 255) as f32 / 255.0,
+            (hex & 255) as f32 / 255.0,
+        )
+    }
+
+    /// What is written, and what matters less.
+    pub const INK: [Color; 2] = [web(0xffffff), web(0xb9c4e2)];
+    pub const SHADE: Color = Color::rgba(0.0, 0.0, 0.0, 1.0);
+
+    /// Neon signs at night.
+    pub mod arcade {
+        use super::{web, Color};
+        pub const BACK: Color = Color::rgba(0.035, 0.035, 0.085, 0.80);
+        pub const EDGE: Color = Color::rgba(1.0, 1.0, 1.0, 0.20);
+        pub const HEALTH: [Color; 2] = [web(0x9dff6a), web(0x12d68a)];
+        pub const LOW: [Color; 2] = [web(0xff7a59), web(0xff2350)];
+        pub const FOE: [Color; 2] = [web(0xff5a7d), web(0xd3124f)];
+        pub const LOST: Color = web(0xffe9b8);
+        pub const POWER: [Color; 2] = [web(0x55e6ff), web(0x4b6bff)];
+        pub const GOLD: Color = web(0xffc93c);
+        pub const PLAYERS: [Color; 4] =
+            [web(0x27d3ff), web(0xff4fa0), web(0xb6f23a), web(0xffa62e)];
+    }
+
+    /// Soft and light, and out of the way.
+    pub mod clean {
+        use super::{web, Color};
+        pub const BACK: Color = Color::rgba(0.07, 0.08, 0.11, 0.66);
+        pub const EDGE: Color = Color::rgba(1.0, 1.0, 1.0, 0.12);
+        pub const HEALTH: [Color; 2] = [web(0x7bec95), web(0x34c96a)];
+        pub const LOW: [Color; 2] = [web(0xff9a76), web(0xff5a4d)];
+        pub const FOE: [Color; 2] = [web(0xff8a7a), web(0xf0524a)];
+        pub const LOST: Color = web(0xffffff);
+        pub const POWER: [Color; 2] = [web(0x86c5ff), web(0x4a8dff)];
+        pub const GOLD: Color = web(0xffd257);
+        pub const PLAYERS: [Color; 4] =
+            [web(0x5aa8ff), web(0xff9f4a), web(0x6fdc8c), web(0xc78bff)];
+    }
+
+    /// Gold on dark wood.
+    pub mod legend {
+        use super::{web, Color};
+        pub const INK: [Color; 2] = [web(0xf8edd0), web(0xc9b58a)];
+        pub const BACK: Color = Color::rgba(0.085, 0.060, 0.045, 0.86);
+        pub const EDGE: Color = web(0xb08a45);
+        pub const HEALTH: [Color; 2] = [web(0xe4574a), web(0x96211f)];
+        pub const LOW: [Color; 2] = [web(0xff8a3c), web(0xc22a12)];
+        pub const FOE: [Color; 2] = [web(0xb668d8), web(0x5e2586)];
+        pub const LOST: Color = web(0xf2d9a0);
+        pub const POWER: [Color; 2] = [web(0x5f9cff), web(0x2646a0)];
+        pub const GOLD: Color = web(0xf0c050);
+        pub const PLAYERS: [Color; 4] =
+            [web(0x4f9ad8), web(0xd8743c), web(0x74ad55), web(0xa877cf)];
+    }
 }

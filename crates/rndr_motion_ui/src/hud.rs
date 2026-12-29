@@ -1,61 +1,91 @@
-//! What is shown over a game: coins, enemies, lives, the time, and how it ended.
+//! What is shown over a game: what the game says there is, who talks, questions, and how
+//! it ended.
 //!
 //! It knows nothing of the editor, so it can be put over any [`Play`]:
 //!
-//! 1. Keep a [`Hud`], have it [`follow`](Hud::follow) each step, and make it new when
-//!    the game starts over.
-//! 2. Put its [`view`](Hud::view) after the picture, in the same container.
+//! 1. Keep an [`Overlay`], have it [`follow`](Overlay::follow) each step with a [`Hud`],
+//!    and start it [`again`](Overlay::again) with the game.
+//! 2. Paint its [`painting`](Overlay::painting) over the picture, and put its
+//!    [`view`](Overlay::view) after that, in the same container.
 //! 3. After each update, [`lay_over`] puts it on top of the picture.
 //! 4. [`listen`] before anything takes the keys, and [`is_enter`] says whether to play
 //!    again.
 
-use std::borrow::Cow;
+mod given;
+mod live;
+mod look;
+mod parts;
+mod pen;
+mod picture;
+mod scene;
+mod sign;
+
 use std::time::Duration;
 
 use rndr_core::{
-    children_of, Absolute, Entity, Input, Label, Layout, LogicalKey, NamedKey, PointerPassThrough,
-    Size, TextOverflow, World,
+    children_of, text_engine, Absolute, Border, Corners, Entity, Gradient, Input, Label, LabelBox,
+    Layout, LogicalKey, NamedKey, PointerPassThrough, Rect, Shadow, Shadows, Size, TextAlign,
+    TextOverflow, TextStyle, World,
 };
-use rndr_kit::{view, Style, Token, UiConsumer, View};
-use rndr_motion::{Phase, Play, PlayEvent, Question, Score};
+use rndr_kit::{view, Items, Justify, UiConsumer, View};
+use rndr_motion::glam::Vec3;
+use rndr_motion::{Phase, Play, PlayEvent, Question};
 
-use crate::style;
+pub use given::{Hud, HudSpot, Mark};
+use live::Live;
+pub(crate) use look::add_fonts;
+pub use look::{HudLook, HudShape};
+pub use parts::{
+    BossBar, Clock, Combo, Count, Drawn, Goals, HeroCard, HudPart, KeyTip, Meter, Moves, Radar,
+    Slot,
+};
+use parts::{Keys, Kind};
+use pen::{clear, mix};
+pub use picture::Picture;
+use scene::Banner;
+pub(crate) use scene::Painting;
+pub use sign::Sign;
 
-/// How long a note stays, in seconds.
+use crate::style::{self, hud::SHADE};
+use crate::PlayerAct;
+
+/// How long a note stays, in seconds, and large words.
 const NOTE: f32 = 2.0;
-/// How wide a bar of health is.
-const BAR: f32 = 220.0;
-/// Text that is read while running.
-const BIG: Style = Style::new().size(17.0);
-/// What someone says, and how wide it gets.
-const SAID: Style = Style::new().size(20.0);
+const WON: &str = "You win";
+const LOST: &str = "Game over";
+/// How wide what someone says gets.
 const SPEECH: f32 = 680.0;
-const HUGE: Style = Style::new().size(44.0);
-/// Behind text, so that it can be read over any picture.
-const BACK: Style = Style::new()
-    .fill(Token::Navigation)
-    .radius(8.0)
-    .opacity(0.92);
+/// How large that is, who says it, and a question.
+const SAID: f32 = 21.0;
+const SPEAKER: f32 = 24.0;
+const ASKED: f32 = 46.0;
+/// And its answers.
+const CHOICE: f32 = 23.0;
+/// The room around the words of a button.
+const BUTTON: [f32; 2] = [20.0, 9.0];
 
 /// What is shown over a game.
-#[derive(Clone, Debug, Default)]
-pub struct Hud {
-    score: Score,
-    /// What to tell for a while, and for how many more seconds.
-    note: Option<(Cow<'static, str>, f32)>,
+#[derive(Clone, Default)]
+pub(crate) struct Overlay {
+    look: HudLook,
+    live: Live,
+    /// Views of `rndr_kit` that the game has in it.
+    views: Vec<(HudSpot, View<PlayerAct>)>,
+    /// What to tell for a while.
+    note: Option<Banner>,
+    /// Large words in the middle.
+    banner: Option<Banner>,
     /// Buttons are called by what is on a gamepad.
     pad: bool,
-    /// Large words in the middle, and for how many more seconds.
-    banner: Option<(String, f32)>,
-    /// Whose health to show, and which part of it is left.
-    healths: Vec<(String, f32)>,
-    /// Counts of the rules.
-    counts: Vec<(String, String)>,
     question: Option<Question>,
     spoken: Option<Words>,
     chosen: usize,
     /// There is another level after this one.
     next: bool,
+    phase: Phase,
+    seconds: f32,
+    /// How long it has been over, in seconds.
+    over: f32,
 }
 
 /// What someone says.
@@ -67,21 +97,46 @@ struct Words {
     holds: bool,
 }
 
-impl Hud {
-    /// For a game that has just started.
-    pub fn new(play: &Play) -> Self {
+/// How wide the card of a question has to be for all of its answers.
+fn wide(question: &Question) -> f32 {
+    let longest = question.options.iter().map(|words| words.chars().count());
+    (longest.max().unwrap_or(0) as f32 * 12.0 + 120.0).clamp(420.0, 900.0)
+}
+
+/// Go on with large words for `passed`, or start with new ones.
+fn go_on(banner: &mut Option<Banner>, passed: f32, new: Option<&str>) {
+    if let Some(banner) = banner {
+        banner.left -= passed;
+        banner.age += passed;
+    }
+    banner.take_if(|banner| banner.left <= 0.0);
+    if let Some(words) = new {
+        // A game that says the same in each step has it stay, not come in again and again.
+        let stays = |old: &Banner| old.words == words && old.left + passed >= NOTE - 0.001;
+        let age = banner.as_ref().filter(|old| stays(old)).map(|old| old.age);
+        *banner = Some(Banner {
+            words: words.to_owned(),
+            left: NOTE,
+            age: age.unwrap_or(0.0),
+        });
+    }
+}
+
+impl Overlay {
+    /// For a game that has just started, with this look.
+    pub fn new(look: HudLook) -> Self {
         Self {
-            score: play.score(),
+            look,
             ..Self::default()
         }
     }
 
     /// For a game that starts over.
-    pub fn again(&self, play: &Play) -> Self {
+    pub fn again(&self) -> Self {
         Self {
             pad: self.pad,
             next: self.next,
-            ..Self::new(play)
+            ..Self::new(self.look.clone())
         }
     }
 
@@ -100,50 +155,47 @@ impl Hud {
         self.pad = pad;
     }
 
-    /// Show how it is after a step of `passed`.
-    pub fn follow(&mut self, play: &Play, passed: Duration) {
-        self.score = play.score();
-        if let Some((_, left)) = &mut self.note {
-            *left -= passed.as_secs_f32();
-        }
-        self.note = self.note.take().filter(|(_, left)| *left > 0.0);
-        for event in play.events() {
-            let note = match event {
-                PlayEvent::Checkpoint => "Checkpoint",
-                PlayEvent::Door => "The door is open",
-                _ => continue,
-            };
-            self.say(note);
-        }
-        if let Some((_, left)) = &mut self.banner {
-            *left -= passed.as_secs_f32();
-        }
-        self.banner = self.banner.take().filter(|(_, left)| *left > 0.0);
-        if let Some(words) = play.bannered() {
-            self.banner = Some((words.to_owned(), NOTE));
-        }
-        let healths = play.healths().into_iter();
-        self.healths = healths.map(|(_, name, part)| (name, part)).collect();
-        self.counts = play.shown_counts().to_vec();
+    /// Show `hud` and how the game is, after a step of `passed`.
+    pub fn follow(&mut self, mut hud: Hud, play: &Play, passed: Duration, keys: Keys) {
+        let seconds = passed.as_secs_f32();
+        let events = play.events().iter().rev();
+        let note = events.filter_map(|event| match event {
+            PlayEvent::Checkpoint => Some("Checkpoint"),
+            PlayEvent::Door => Some("The door is open"),
+            _ => None,
+        });
+        // What the game says may be about one of those.
+        let note = play.said().or(note.into_iter().next());
+        go_on(&mut self.note, seconds, note);
+        go_on(&mut self.banner, seconds, play.bannered());
         self.question = play.question().cloned();
         self.spoken = play.spoken().map(|spoken| Words {
             name: spoken.name.to_owned(),
             words: spoken.words.to_owned(),
             holds: spoken.holds,
         });
-        // This may be about one of those.
-        if let Some(said) = play.said() {
-            self.say(said.to_owned());
-        }
-    }
-
-    fn say(&mut self, note: impl Into<Cow<'static, str>>) {
-        self.note = Some((note.into(), NOTE));
+        let score = play.score();
+        (self.phase, self.seconds) = (score.phase, score.seconds);
+        self.over = if self.is_over() {
+            self.over + seconds
+        } else {
+            0.0
+        };
+        self.views.clear();
+        hud.parts.retain(|(spot, part)| match &part.0 {
+            Kind::View(view) => {
+                self.views.push((*spot, View::clone(view)));
+                false
+            }
+            _ => true,
+        });
+        let away = self.is_quiet() || self.is_over();
+        self.live.follow(hud, play, passed, away, keys);
     }
 
     /// Whether it is won or lost.
     pub fn is_over(&self) -> bool {
-        self.score.phase != Phase::Playing
+        self.phase != Phase::Playing
     }
 
     /// Whether there is nothing to see but who speaks.
@@ -151,108 +203,97 @@ impl Hud {
         self.spoken.as_ref().is_some_and(|spoken| spoken.holds)
     }
 
-    fn time(&self) -> String {
-        let seconds = self.score.seconds as u32;
-        format!("{}:{:02}", seconds / 60, seconds % 60)
+    /// Pictures that have to be there before it is painted.
+    fn pictures(&self) -> Vec<Picture> {
+        let all = self.live.parts.iter();
+        all.filter_map(|part| part.kind.picture().cloned())
+            .collect()
     }
 
-    /// It sends `again` to play again, and `answer` with which one was chosen. Only what
-    /// the scene has is shown.
+    /// All words in it, as the game gave them.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn words(&self) -> Vec<&str> {
+        let banners = self.note.iter().chain(&self.banner);
+        let parts = self.live.parts.iter().flat_map(|part| part.kind.words());
+        parts
+            .chain(banners.flat_map(|banner| banner.words.lines()))
+            .chain([WON, LOST])
+            .filter(|words| !words.is_empty())
+            .collect()
+    }
+
+    /// What it shows, for whoever can't see it.
+    pub fn told(&self) -> String {
+        let parts = self.live.parts.iter().map(|part| part.kind.told());
+        let mut all: Vec<String> = parts.filter(|told| !told.is_empty()).collect();
+        let banners = self.note.iter().chain(&self.banner);
+        all.extend(banners.map(|banner| banner.words.replace('\n', ", ")));
+        match self.phase {
+            Phase::Playing => {}
+            Phase::Won => all.push(WON.into()),
+            Phase::Lost => all.push(LOST.into()),
+        }
+        all.join(". ")
+    }
+
+    /// What to paint over the picture of the game now.
+    pub fn painting(&self, play: &Play) -> Painting {
+        let heroes = play.heroes();
+        let has_question = self.question.is_some();
+        let is_talking = play.is_talking();
+        let over = |id| Some(play.feet_of(id)? + Vec3::Y * play.tall_of(id)? * 1.04);
+        let is_busy = is_talking || has_question || self.is_over();
+        let several = heroes.len() > 1 && !is_busy && self.banner.is_none();
+        let players = heroes.iter().enumerate();
+        let names = players.filter(|(_, id)| several && !play.is_down(**id));
+        let names = names.filter_map(|(n, id)| Some((over(*id)?, n)));
+        // A boss has one elsewhere.
+        let elsewhere = play.healths();
+        let hurt = play
+            .enemies()
+            .into_iter()
+            .filter(|id| !is_busy && !elsewhere.iter().any(|(of, ..)| of == id));
+        let bars = hurt.filter_map(|id| {
+            let body = self.live.bodies.get(&id)?;
+            let part = [body.health.now, body.health.before].map(|left| left / body.most);
+            (part[0] < 0.999).then_some((over(id)?, part))
+        });
+        let seconds = self.seconds as u32;
+        let end = (self.is_over() && !has_question).then(|| {
+            let words = if self.phase == Phase::Won { WON } else { LOST };
+            let time = format!("{}:{:02}", seconds / 60, seconds % 60);
+            (words, time, self.over)
+        });
+        Painting {
+            camera: play.camera(),
+            look: self.look.clone(),
+            live: self.live.clone(),
+            names: names.collect(),
+            bars: bars.collect(),
+            note: self.note.clone(),
+            banner: self
+                .banner
+                .clone()
+                .filter(|_| !has_question && !self.is_over() && !self.is_quiet()),
+            end,
+            asks: has_question,
+            hints: Vec::new(),
+        }
+    }
+
+    /// It sends `again` to play again, `answer` with which one was chosen, and by way of
+    /// `own` what the views of the game send.
     #[view]
     pub fn view<Action: Clone>(
         &self,
         again: Action,
         answer: impl Fn(usize) -> Action,
+        own: View<Action>,
     ) -> View<Action> {
-        let Score {
-            coins,
-            all_coins,
-            beaten,
-            all_enemies,
-            ..
-        } = self.score;
         Column {
             height: Fill,
             instant: true,
-            padding: style::PANEL,
-            gap: style::BAR,
-            counts: Row {
-                gap: style::BAR,
-                align: Center,
-                coins: if all_coins > 0 && !self.is_quiet() {
-                    count("Coins", format!("{coins} of {all_coins}"))
-                },
-                enemies: if all_enemies > 0 && !self.is_quiet() {
-                    count("Beaten", format!("{beaten} of {all_enemies}"))
-                },
-                lives: if let Some(lives) = self.score.lives.filter(|_| !self.is_quiet()) {
-                    count("Lives", lives.to_string())
-                },
-                time: if self.score.is_game && !self.is_quiet() {
-                    count("Time", self.time())
-                },
-                own: for (name, value) in self.counts.iter().filter(|_| !self.is_quiet()) {
-                    Row {
-                        key: name.clone(),
-                        width: Hug,
-                        count: count(name, value.clone()),
-                    }
-                },
-                note: if let Some((note, _)) = &self.note {
-                    count(note, String::new())
-                },
-            },
-            healths: Row {
-                gap: style::BAR,
-                align: Center,
-                health: for (at, (name, part)) in
-                    self.healths.iter().enumerate().filter(|_| !self.is_quiet())
-                {
-                    Column {
-                        key: at,
-                        width: Size::Px(BAR + 2.0 * style::BAR),
-                        gap: style::SMALL,
-                        padding: style::BAR,
-                        style: BACK,
-                        name: Text(name.clone(), role = Label, style = BIG),
-                        bar: Column {
-                            width: Size::Px(BAR),
-                            height: 10,
-                            style: Style::new().fill(Token::Canvas).radius(5.0),
-                            left: if *part > 0.0 {
-                                Column {
-                                    width: Size::Px((BAR * *part).max(8.0)),
-                                    height: 10,
-                                    style: Style::new()
-                                        .fill(if *part > 0.3 {
-                                            Token::HueGreen
-                                        } else {
-                                            Token::HueRed
-                                        })
-                                        .radius(5.0),
-                                }
-                            },
-                        },
-                    }
-                },
-            },
-            banner: if let Some((words, _)) = self
-                .banner
-                .as_ref()
-                .filter(|_| self.question.is_none() && !self.is_over())
-            {
-                Column {
-                    height: Fill,
-                    align: Center,
-                    justify: Start,
-                    card: Column {
-                        width: Hug,
-                        padding: style::CARD,
-                        style: BACK,
-                        words: Text(words.clone(), role = Title, style = HUGE),
-                    },
-                }
-            },
+            own: own,
             talk: if let Some(spoken) = self
                 .spoken
                 .as_ref()
@@ -262,13 +303,13 @@ impl Hud {
                     height: Fill,
                     align: Center,
                     justify: End,
+                    padding: scene::EDGE,
                     card: Column {
                         width: Size::Px(SPEECH),
                         gap: style::SMALL,
-                        padding: style::PANEL,
-                        style: BACK,
-                        name: Text(spoken.name.clone(), role = Emphasis, style = BIG),
-                        words: Text(spoken.words.clone(), style = SAID),
+                        padding: style::GROUP,
+                        name: Text(spoken.name.clone(), role = Emphasis),
+                        words: Text(spoken.words.clone()),
                         hint: if spoken.holds {
                             Text(
                                 if self.pad {
@@ -288,12 +329,11 @@ impl Hud {
                     align: Center,
                     justify: Center,
                     card: Column {
-                        width: 420,
-                        align: Center,
+                        width: Size::Px(wide(question)),
+                        align: Stretch,
                         gap: style::PANEL,
                         padding: style::CARD,
-                        style: BACK,
-                        title: Text(question.title.clone(), role = Title, style = HUGE),
+                        title: Text(question.title.clone(), role = Title),
                         option: for (at, words) in question.options.iter().enumerate() {
                             Button(
                                 words.clone(),
@@ -323,23 +363,13 @@ impl Hud {
                     align: Center,
                     justify: Center,
                     card: Column {
-                        width: Hug,
-                        align: Center,
+                        width: 260,
+                        align: Stretch,
                         gap: style::PANEL,
-                        padding: style::CARD,
-                        style: BACK,
-                        title: Text(
-                            if self.score.phase == Phase::Won {
-                                "You win"
-                            } else {
-                                "Game over"
-                            },
-                            role = Title,
-                            style = HUGE,
-                        ),
-                        time: Text("Time {self.time()}", role = Secondary, style = BIG),
+                        // Below the large words, which are painted.
+                        room: Spacer(size = 290),
                         again: Button(
-                            if self.next && self.score.phase == Phase::Won {
+                            if self.next && self.phase == Phase::Won {
                                 "Next level"
                             } else {
                                 "Play again"
@@ -360,46 +390,115 @@ impl Hud {
             },
         }
     }
-}
 
-#[view]
-fn count<Action: Clone>(name: &str, value: String) -> View<Action> {
-    Row {
-        width: Hug,
-        gap: style::BAR,
-        padding: style::BAR,
-        align: Center,
-        style: BACK,
-        name: Text(name, role = Label, style = BIG),
-        value: if !value.is_empty() {
-            Text(value, role = Emphasis, style = BIG)
-        },
+    /// The views the game has in its HUD, each where it goes.
+    #[view]
+    pub fn own_view(&self) -> View<PlayerAct> {
+        Column {
+            height: Fill,
+            instant: true,
+            at: for spot in HudSpot::ALL
+                .into_iter()
+                .filter(|spot| !self.is_quiet() && self.views.iter().any(|(at, _)| at == spot))
+            {
+                Column {
+                    key: spot as usize,
+                    height: Fill,
+                    padding: scene::EDGE,
+                    gap: style::PANEL,
+                    align: [Items::Start, Items::Center, Items::End][usize::from(spot.cell()[0])],
+                    justify: [Justify::Start, Justify::Center, Justify::End]
+                        [usize::from(spot.cell()[1])],
+                    before: Spacer(size = 0),
+                    each: for (n, (_, view)) in
+                        self.views.iter().filter(|(at, _)| *at == spot).enumerate()
+                    {
+                        Column {
+                            key: n,
+                            width: Hug,
+                            view: view.clone(),
+                        }
+                    },
+                    after: Spacer(size = 0),
+                }
+            },
+        }
     }
 }
 
-/// Take the HUD at `path` out of the layout of a screen, so that it is over what is
-/// next to it. Only its buttons get clicks. Call this after the screen has updated
-/// and before layout.
-pub fn lay_over<Screen: UiConsumer + 'static>(world: &mut World, path: &str) {
-    let Some(hud) = rndr_kit::entity::<Screen>(world, path) else {
+/// Take the HUD at `path` out of the layout of a screen, so that it is over what is next to
+/// it, and have it look the way it should. Only buttons get clicks, and all that a game
+/// has in it. Call this after the screen has updated and before layout.
+pub(crate) fn lay_over<Screen: UiConsumer + 'static>(
+    world: &mut World,
+    path: &str,
+    shown: impl Fn(&Screen) -> Option<(&Overlay, &Play)>,
+) {
+    let at = |path: &str| rndr_kit::entity::<Screen>(world, path);
+    let Some(hud) = at(path) else {
         return;
     };
-    if !world.has::<Absolute>(hud) {
-        world.insert(hud, Absolute::fill(0.0));
+    let part = |part: &str| at(&format!("{path}/{part}"));
+    let option = |at: usize| part(&format!("asks/card/option/{at}"));
+    let mut own = Vec::from_iter((0..).map_while(option));
+    own.extend(part("middle/card/again"));
+    let buttons = own.clone();
+    let sides = ["own", "talk", "asks", "middle"].map(part);
+    let cards = ["talk/card", "asks/card"].map(part);
+    // These go on in the next line when they are long.
+    let words = part("talk/card/words");
+    let asked = ["asks/card/title", "asks/card/hint", "middle/card/hint"].map(part);
+    let large = [
+        (part("talk/card/name"), SPEAKER),
+        (part("asks/card/title"), ASKED),
+    ];
+    let mut spots = Vec::new();
+    for spot in HudSpot::ALL {
+        let key = spot as usize;
+        if let Some(column) = part(&format!("own/at/{key}")) {
+            let end = if spot.cell()[1] == 2 {
+                "after"
+            } else {
+                "before"
+            };
+            spots.push((spot, column, part(&format!("own/at/{key}/{end}"))));
+            let views = (0..).map_while(|n| part(&format!("own/at/{key}/each/{n}/view")));
+            own.extend(views);
+        }
     }
-    let again = format!("{path}/middle/card/again");
-    let mut buttons = Vec::from_iter(rndr_kit::entity::<Screen>(world, &again));
-    let option = |at: usize| format!("{path}/asks/card/option/{at}");
-    buttons.extend((0..).map_while(|at| rndr_kit::entity::<Screen>(world, &option(at))));
-    // This one goes on in the next line when it is long.
-    let words = rndr_kit::entity::<Screen>(world, &format!("{path}/talk/card/words"));
+    let look = rndr_kit::screen::<Screen>(world).and_then(&shown);
+    let Some(look) = look.map(|(overlay, _)| overlay.look.clone()) else {
+        return;
+    };
+    for side in [Some(hud)].into_iter().chain(sides).flatten() {
+        out_of_the_way(world, side);
+    }
+    let size = world.resource::<rndr_core::Viewport>();
+    let size = size.map_or([0.0; 2], |view| [view.width, view.height]);
+    for (spot, column, room) in spots {
+        out_of_the_way(world, column);
+        // What is painted there comes first.
+        let shown = rndr_kit::screen::<Screen>(world).and_then(&shown);
+        let tall = shown.map(|(overlay, play)| overlay.painting(play).room(world, spot, size));
+        let layout = room.and_then(|room| world.get_mut::<Layout>(room));
+        if let (Some(layout), Some(tall)) = (layout, tall) {
+            layout.height = Size::Px(tall);
+        }
+    }
+    for button in buttons {
+        enlarge(world, button, &look);
+    }
+    for card in cards.into_iter().flatten() {
+        dress(world, card, &look);
+    }
     let mut all = vec![hud];
     while let Some(entity) = all.pop() {
         if !world.has::<PointerPassThrough>(entity) {
             world.insert(entity, PointerPassThrough);
             // A text fills what it is in, which leaves none when that is only as wide
             // as its text.
-            if world.has::<Label>(entity) && Some(entity) != words {
+            if world.has::<Label>(entity) && Some(entity) != words && !asked.contains(&Some(entity))
+            {
                 if let Some(layout) = world.get_mut::<Layout>(entity) {
                     layout.width = Size::Hug;
                 }
@@ -412,9 +511,105 @@ pub fn lay_over<Screen: UiConsumer + 'static>(world: &mut World, path: &str) {
         all.extend(
             parts
                 .into_iter()
-                .filter(|part: &Entity| !buttons.contains(part)),
+                .filter(|part: &Entity| !own.contains(part)),
         );
     }
+    for (text, size) in large {
+        write_in(world, text, &look.font, size);
+    }
+    write_in(world, words, &look.small_font, SAID);
+    for text in asked.into_iter().flatten() {
+        center(world, text);
+    }
+}
+
+/// Have a button be easy to hit and to read from a sofa, and as wide as what it is in.
+fn enlarge(world: &mut World, button: Entity, look: &HudLook) {
+    let mut all = vec![button];
+    while let Some(entity) = all.pop() {
+        if let Some(layout) = world.get_mut::<Layout>(entity) {
+            layout.width = Size::Fill;
+        }
+        let words = world.get::<Label>(entity).map(|label| label.text.clone());
+        if let Some(words) = words {
+            write_in(world, Some(entity), &look.font, CHOICE);
+            let style = world.get::<TextStyle>(entity).cloned().unwrap_or_default();
+            let words = text_engine(world).measure(&words, &style, &[], f32::INFINITY);
+            let wide = world.get::<Rect>(entity).map_or(0.0, |place| place.w);
+            if let Some(label) = world.get_mut::<LabelBox>(entity) {
+                // A button has its words at the left otherwise.
+                label.inset_x = ((wide - words.width) / 2.0 - 2.0).floor().max(BUTTON[0]);
+                label.inset_y = BUTTON[1];
+            }
+        }
+        all.extend(children_of(world, entity));
+    }
+}
+
+fn center(world: &mut World, text: Entity) {
+    // Without one it isn't in the font of the look yet.
+    let Some(style) = world.get::<TextStyle>(text).cloned() else {
+        return;
+    };
+    if style.align != TextAlign::Center {
+        let align = TextAlign::Center;
+        world.insert(text, TextStyle { align, ..style });
+    }
+}
+
+fn out_of_the_way(world: &mut World, entity: Entity) {
+    if !world.has::<Absolute>(entity) {
+        world.insert(entity, Absolute::fill(0.0));
+    }
+}
+
+/// Have what is written in `text` in a font of a look.
+fn write_in(world: &mut World, text: Option<Entity>, family: &str, size: f32) {
+    let Some(text) = text else {
+        return;
+    };
+    let style = world.get::<TextStyle>(text).cloned().unwrap_or_default();
+    if style.family != family || style.size != size {
+        let new = TextStyle {
+            family: family.into(),
+            size,
+            weight: 700,
+            line_height: Some(1.25),
+            ..style
+        };
+        world.insert(text, new);
+    }
+}
+
+/// Have a card look like the rest of a HUD.
+fn dress(world: &mut World, card: Entity, look: &HudLook) {
+    if world.has::<Shadows>(card) {
+        return;
+    }
+    let back = look.back.with_alpha(0.93);
+    let light = mix(back, look.power[1], 0.16);
+    let round = match look.shape {
+        HudShape::Slanted => 3.0,
+        HudShape::Round => 18.0,
+        HudShape::Cut => 6.0,
+    };
+    world.insert(card, back);
+    world.insert(card, Gradient::vertical(light, back));
+    world.insert(card, Corners([round; 4]));
+    world.insert(
+        card,
+        Border {
+            color: mix(look.edge, look.gold.with_alpha(look.edge.a), 0.5),
+            width: 1.5,
+        },
+    );
+    let shade = Shadow::drop(10.0, 36.0, clear(SHADE, 0.55));
+    world.insert(card, Shadows(vec![shade]));
+}
+
+/// Have all pictures in `overlay` ready to be painted.
+pub(crate) fn load_pictures(world: &mut World, overlay: &Overlay) {
+    picture::load(world, &overlay.pictures());
 }
 
 /// Whether Enter went down in this frame.

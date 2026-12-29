@@ -2,6 +2,8 @@
 //!
 //! `cargo run --release -p rndr_game --example co_op_brawl`
 //!
+//! Put `-- clean` or `-- legend` after that to see its HUD in another look.
+//!
 //! Everything here is made of simple shapes. With files, `Level::with_hero`,
 //! `add_hero_from`, `enemy_from`, `learn` and `prop` take their place, and the rules stay
 //! as they are.
@@ -20,6 +22,18 @@ const SPIN: Attack = Attack {
     damage: 1.5,
     ..Attack::spin()
 };
+/// For who has hit often enough.
+const BLAST: Attack = Attack {
+    damage: 6.0,
+    push: 3.0,
+    ..Attack::spin()
+};
+/// How long until the next spin, in seconds, and how many hits charge a blast.
+const REST: f32 = 3.0;
+const CHARGE: f32 = 10.0;
+/// How long after a hit another one still goes with it.
+const TOGETHER: f32 = 2.0;
+const HEALTH: f32 = 10.0;
 const SLAM: Attack = Attack {
     damage: 3.0,
     starts: 0.9,
@@ -28,7 +42,12 @@ const SLAM: Attack = Attack {
 };
 
 fn main() {
-    game().run();
+    let look = match std::env::args().nth(1).as_deref() {
+        Some("clean") => HudLook::clean(),
+        Some("legend") => HudLook::legend(),
+        _ => HudLook::arcade(),
+    };
+    game().look(look).run();
 }
 
 /// The whole game, for `run` and for the test below.
@@ -56,7 +75,13 @@ fn game() -> Player {
             [KeyCode::Letter('g'), KeyCode::Letter('u')],
             PadButton::RightTrigger,
         )
+        .action(
+            "blast",
+            [KeyCode::Letter('t'), KeyCode::Letter('p')],
+            PadButton::RightTrigger2,
+        )
         .on_start(start)
+        .hud(hud)
         .on_choice(|game, question, answer| {
             if question.title == "Who plays?" && answer == 0 {
                 let friend = game.heroes()[1];
@@ -67,8 +92,18 @@ fn game() -> Player {
             game.attack(who, KICK);
         })
         .on_press("spin", |game, who| {
-            game.attack(who, SPIN);
+            if waits(game, who) <= 0.0 && game.attack(who, SPIN) {
+                let next = game.score().seconds + REST;
+                game.set_number(of("spin", who), next);
+            }
         })
+        .on_press("blast", |game, who| {
+            if game.number(&of("charge", who)) >= CHARGE && game.attack(who, BLAST) {
+                game.set_number(of("charge", who), 0.0);
+                game.banner("Blast!");
+            }
+        })
+        .when(PlayEvent::Struck, count_hit)
         .on_press("help", help)
         .when(PlayEvent::Beaten, |game, what| {
             // Some leave something to eat.
@@ -120,7 +155,7 @@ fn start(game: &mut Play) {
     game.set_lives(Some(4));
     for hero in game.heroes() {
         let strength = Strength {
-            health: 10.0,
+            health: HEALTH,
             ..Strength::default()
         };
         game.set_strength(hero, strength);
@@ -129,6 +164,80 @@ fn start(game: &mut Play) {
     if game.level() == 0 {
         game.ask("Who plays?", &["One player", "Two players"]);
     }
+}
+
+/// A number of someone's own.
+fn of(what: &str, who: ObjectId) -> String {
+    format!("{what} {who:?}")
+}
+
+/// How long until someone can spin again.
+fn waits(game: &Play, who: ObjectId) -> f32 {
+    (game.number(&of("spin", who)) - game.score().seconds).max(0.0)
+}
+
+/// Hits that come one after the other count together, whoever of the two has them. They
+/// charge the blast of who is nearest.
+fn count_hit(game: &mut Play, what: Happening) {
+    let now = game.score().seconds;
+    let far = |who: &ObjectId| {
+        let feet = game.feet_of(*who).unwrap_or_default();
+        feet.distance(what.at)
+    };
+    let heroes = game.heroes().into_iter();
+    let Some(hero) = heroes.min_by(|a, b| far(a).total_cmp(&far(b))) else {
+        return;
+    };
+    let goes_on = now < game.number("hits until");
+    let hits = if goes_on { game.number("hits") } else { 0.0 };
+    let charge = game.number(&of("charge", hero)) + 1.0;
+    game.set_number("hits", hits + 1.0);
+    game.set_number("hits until", now + TOGETHER);
+    game.set_number(of("charge", hero), charge.min(CHARGE));
+}
+
+/// What shows over it. It only says how things are, and the rest moves by itself.
+fn hud(game: &Play, hud: &mut Hud) {
+    let heroes = game.heroes();
+    let cards = [HudSpot::TopLeft, HudSpot::TopRight];
+    let moves = [HudSpot::BottomLeft, HudSpot::BottomRight];
+    for (n, who) in heroes.iter().copied().enumerate().take(2) {
+        let charge = game.number(&of("charge", who)) / CHARGE;
+        hud.put(cards[n], HeroCard::of(game, who).power(charge));
+        hud.put(
+            moves[n],
+            Moves::new(n)
+                .slot(Slot::new(Sign::Boot, "kick"))
+                .slot(Slot::new(Sign::Spin, "spin").waits(waits(game, who), REST))
+                .slot(Slot::new(Sign::Flame, "blast").full(charge)),
+        );
+        let friend = heroes.iter().position(|other| *other != who);
+        if let (true, Some(friend), Some(at)) = (game.is_down(who), friend, game.feet_of(who)) {
+            hud.mark(at + Vec3::Y, Mark::new(Sign::Aid).words("Help!"));
+            hud.put(
+                moves[friend],
+                KeyTip::new("help", "Help them up").player(friend),
+            );
+        }
+    }
+
+    hud.put(HudSpot::Top, Count::named("Wave", game.number("wave")));
+    if let Some(lives) = game.score().lives {
+        hud.put(HudSpot::Top, Count::new(Sign::Heart, lives));
+    }
+    for (_, name, part) in game.healths().into_iter().skip(heroes.len()) {
+        let bar = BossBar::new(name).title("Owner of the street");
+        hud.put(HudSpot::Bottom, bar.health(part).parts(4));
+    }
+    let left = (game.number("hits until") - game.score().seconds) / TOGETHER;
+    if left > 0.0 {
+        let hits = game.number("hits") as u32;
+        hud.put(HudSpot::Left, Combo::new(hits).left(left));
+    }
+    if let Some(food) = game.find("Food").and_then(|food| game.place_of(food)) {
+        hud.mark(food + Vec3::Y * 0.6, Mark::new(Sign::Potion).only_there());
+    }
+    hud.hits();
 }
 
 /// Once all are beaten, more come after a while.
@@ -146,7 +255,6 @@ fn next_wave(game: &mut Play) {
     match WAVES.get(wave) {
         Some(&count) => {
             game.banner(format!("Wave {}", wave + 1));
-            game.show("Wave", wave + 1);
             for n in 0..count {
                 let side = if n % 2 == 0 { 8.0 } else { -8.0 };
                 come(game, "Thug", Vec3::new(side, 0.0, 2.0 * n as f32), 3.0);
@@ -202,7 +310,7 @@ fn eat(game: &mut Play) {
         let place = game.place_of(food).unwrap_or_default();
         let hungry = game.heroes().into_iter().find(|hero| {
             let near = game.feet_of(*hero).is_some_and(|f| f.distance(place) < 1.0);
-            near && !game.is_down(*hero) && game.health(*hero) < 10.0
+            near && !game.is_down(*hero) && game.health(*hero) < HEALTH
         });
         let Some(hero) = hungry else {
             return;
@@ -251,6 +359,42 @@ mod tests {
     }
 
     #[test]
+    fn hits_count_together_and_charge_a_blast() {
+        let mut game = game().rehearse();
+        game.wait(0.1);
+        game.choose(1);
+        let ann = game.game().heroes()[0];
+        let shows = |game: &mut rndr_game::Rehearsal, words: &str| {
+            let shown = game.words();
+            shown.iter().any(|word| word == words)
+        };
+        game.change(|game| {
+            let feet = game.feet_of(ann).unwrap();
+            for side in [1.3, -1.3] {
+                come(game, "Thug", feet + Vec3::Z * side, 3.0);
+            }
+        });
+        game.press(0, "spin");
+        game.wait(0.6);
+        assert!(game.game().number("hits") >= 2.0);
+        assert!(shows(&mut game, "hits"));
+
+        // It does nothing until it is full, and then it starts from nothing.
+        let charge = of("charge", ann);
+        let before = game.game().number(&charge);
+        assert!(before > 0.0);
+        game.press(0, "blast");
+        assert_eq!(game.game().number(&charge), before);
+        game.change(|game| game.set_number(&charge, CHARGE));
+        game.wait(1.0);
+        game.press(0, "blast");
+        assert_eq!(game.game().number(&charge), 0.0);
+        // It hits a moment later, and then nobody does.
+        game.wait(TOGETHER + 1.0);
+        assert!(!shows(&mut game, "hits"));
+    }
+
+    #[test]
     fn a_friend_helps_up_and_food_heals() {
         let mut game = game().rehearse();
         game.wait(0.1);
@@ -261,6 +405,7 @@ mod tests {
         game.change(|game| game.hurt(ann, 99.0, Vec3::NEG_X));
         assert!(game.game().is_down(ann));
         game.wait(1.0);
+        assert!(game.words().contains(&"Help them up".to_owned()));
         game.press(1, "help");
         assert!(!game.game().is_down(ann));
 

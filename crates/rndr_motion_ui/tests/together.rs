@@ -37,7 +37,10 @@ fn places(ui: &mut Ui) -> [Vec3; 2] {
 
 fn texts(ui: &mut Ui) -> String {
     let texts = rndr_paint::frame(ui.app()).texts();
-    let mut all: String = texts.into_iter().map(|t| t.text + "\n").collect();
+    let mut texts: Vec<String> = texts.into_iter().map(|t| t.text + "\n").collect();
+    // What is over the picture has a shadow, which is a text too.
+    texts.dedup();
+    let mut all = texts.concat();
     let world = ui.app().world();
     let mut next = Vec::from_iter(rndr_kit::entity::<Player>(world, "hud"));
     while let Some(entity) = next.pop() {
@@ -260,14 +263,14 @@ fn health_counts_and_banners_show() {
     let mut ui = start(player);
     ui.wait(100);
     let told = texts(&mut ui);
-    for words in ["Ann", "Bo", "Round\n2", "Fight!"] {
+    for words in ["ANN", "BO", "Round\n2", "FIGHT!"] {
         assert!(told.contains(words), "{words}: {told}");
     }
     ui.key("o").unwrap();
     ui.wait(2500);
     let told = texts(&mut ui);
     assert!(
-        told.contains("Left\n3") && !told.contains("Fight!"),
+        told.contains("Left\n3") && !told.contains("FIGHT!"),
         "{told}"
     );
 }

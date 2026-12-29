@@ -4,8 +4,8 @@ use std::path::Path;
 use std::time::Duration;
 
 use rndr_core::{
-    request_window_action, App, HeldKeys, Input, KeyCode, LogicalKey, NamedKey, Schedule, Time,
-    WindowAction, World,
+    request_window_action, text_engine, App, HeldKeys, Input, KeyCode, LogicalKey, NamedKey,
+    Schedule, Time, WindowAction, World,
 };
 use rndr_kit::{view, Cx, PointerEvent, Shell, UiConsumer, View};
 use rndr_motion::glam::Vec2;
@@ -16,14 +16,14 @@ use rndr_ui::{apply_theme_bridge, Dialog, OverlayHandle};
 use serde::Deserialize;
 
 use crate::game::{self, Game};
-use crate::hud;
+use crate::hud::{self, Hud, HudLook, Painting};
 use crate::input::{self, Actions};
 #[cfg(feature = "editor")]
 use crate::pack;
 use crate::pad::{self, PadButton};
 use crate::playback::Voice;
 use crate::speakers::Speakers;
-use crate::{style, theme};
+use crate::style;
 
 /// A page in a browser is for the browser to close.
 const CAN_QUIT: bool = !cfg!(target_arch = "wasm32");
@@ -78,6 +78,12 @@ pub struct Player {
     neutral: bool,
     /// Those for the start haven't been asked yet.
     fresh: bool,
+    look: HudLook,
+    fonts: Vec<Vec<u8>>,
+    /// What to show over the picture, when that isn't the usual.
+    shows: Option<Shows>,
+    /// What was pressed in a view of the game's own since the last step.
+    tapped: Vec<String>,
 }
 
 /// A level of a [`Player`]: a scene, and who is played in it.
@@ -110,6 +116,7 @@ impl Stage {
 type Told = Box<dyn FnMut(&mut Play, Happening)>;
 type Pressed = Box<dyn FnMut(&mut Play, ObjectId)>;
 type Chosen = Box<dyn FnMut(&mut Play, &Question, usize)>;
+type Shows = Box<dyn FnMut(&Play, &mut Hud)>;
 type SceneHook = Box<dyn FnMut(&Play, &mut Scene3d)>;
 
 /// A rule of an application, by when to ask it.
@@ -174,6 +181,9 @@ pub enum PlayerAct {
     Again,
     /// Answer the question with one of its options.
     Choose(usize),
+    /// Do what [`Player::action`] calls this, as if the first player had pressed its key.
+    /// That is for the buttons of a view in a [`Hud`].
+    Press(String),
     /// Close the window.
     Quit,
 }
@@ -215,7 +225,9 @@ impl Player {
     }
 
     fn with(title: String, stage: Result<Stage, String>) -> Self {
-        let game = stage.as_ref().map_err(String::clone).and_then(start);
+        let look = HudLook::default();
+        let game = stage.as_ref().map_err(String::clone);
+        let game = game.and_then(|stage| start(stage, &look));
         let mut player = Self {
             title,
             game,
@@ -235,6 +247,10 @@ impl Player {
             fixed_keys: false,
             neutral: false,
             fresh: true,
+            look,
+            fonts: Vec::new(),
+            shows: None,
+            tapped: Vec::new(),
         };
         player.show();
         player
@@ -336,6 +352,41 @@ impl Player {
         self
     }
 
+    /// Say what shows over the picture. It is asked after each step, and starts with nothing
+    /// in it. Without this, a game has [the usual](Hud::usual).
+    ///
+    /// ```no_run
+    /// use rndr_motion_ui::{Count, HeroCard, Player, Sign, HudSpot};
+    ///
+    /// # let player: Player = todo!();
+    /// player.hud(|game, hud| {
+    ///     for (who, spot) in game.heroes().into_iter().zip([HudSpot::TopLeft, HudSpot::TopRight]) {
+    ///         hud.put(spot, HeroCard::of(game, who));
+    ///     }
+    ///     hud.put(HudSpot::Top, Count::new(Sign::Coin, game.score().coins)).hits();
+    /// });
+    /// ```
+    pub fn hud(mut self, shows: impl FnMut(&Play, &mut Hud) + 'static) -> Self {
+        self.shows = Some(Box::new(shows));
+        self
+    }
+
+    /// Have everything over the picture look like this, and questions and the pause too.
+    pub fn look(mut self, look: HudLook) -> Self {
+        if let Ok(game) = self.game {
+            self.game = Ok(game.look(&look));
+        }
+        self.look = look;
+        self
+    }
+
+    /// Have another font, from a `.ttf` or `.otf` file with these `bytes`. The
+    /// [`HudLook`] says where to use it, by the name of its family.
+    pub fn font(mut self, bytes: impl Into<Vec<u8>>) -> Self {
+        self.fonts.push(bytes.into());
+        self
+    }
+
     /// Pin both keyboard maps; no pad, script or click contributions.
     pub fn fixed_keyboard_pair(mut self) -> Self {
         self.fixed_keys = true;
@@ -347,7 +398,7 @@ impl Player {
         let Some(stage) = self.stages.get(at) else {
             return;
         };
-        self.game = start(stage);
+        self.game = start(stage, &self.look);
         if let Ok(game) = &mut self.game {
             game.play_mut().set_level(at);
             game.has_next(at + 1 < self.stages.len());
@@ -420,12 +471,19 @@ impl Player {
     /// itself. It also needs a viewport at [`VIEWPORT_EFFECT`](crate::VIEWPORT_EFFECT).
     pub fn install(app: &mut App) {
         let world = app.world_mut();
-        apply_theme_bridge(world, theme());
+        let screen = rndr_kit::screen::<Self>(world);
+        let own = screen.map(|player| (player.look.theme(), player.fonts.clone()));
+        let (theme, fonts) = own.unwrap_or_else(|| (HudLook::default().theme(), Vec::new()));
+        apply_theme_bridge(world, theme);
+        hud::add_fonts(&*text_engine(world), &fonts);
         world.insert_resource(HeldKeys::default());
         app.add_system_front(Schedule::Input, look);
         app.add_system(Schedule::Update, step);
         app.add_system(Schedule::PostUpdate, |world| {
-            hud::lay_over::<Self>(world, "hud");
+            hud::lay_over::<Self>(world, "hud", |player| {
+                let game = player.game.as_ref().ok()?;
+                Some((game.hud(), game.play()))
+            });
         });
         let world = app.world_mut();
         let Some(screen) = rndr_kit::entity::<Self>(world, "") else {
@@ -459,6 +517,14 @@ impl Player {
         self.game.as_ref().map(Game::play).map_err(String::as_str)
     }
 
+    /// What the HUD says, as the game gave it.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn hud_words(&self) -> Vec<&str> {
+        self.game
+            .as_ref()
+            .map_or(Vec::new(), |game| game.hud().words())
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn game_mut(&mut self) -> Option<&mut Play> {
         self.game.as_mut().ok().map(Game::play_mut)
@@ -477,17 +543,17 @@ impl Player {
     }
 
     /// How to play shows until someone goes somewhere.
-    fn marks(&self, game: &Game) -> game::Marks {
-        let mut marks = game.marks();
+    fn painting(&self, game: &Game) -> Painting {
+        let mut painting = game.painting();
         // Words are more important.
         if !self.moved && game.play().spoken().is_none() {
-            marks.hints = game.keys(&self.actions);
-            if let Some(last) = marks.hints.last_mut() {
+            painting.hints = game.keys(&self.actions);
+            if let Some(last) = painting.hints.last_mut() {
                 let key = if game.is_by_pad() { "Start" } else { "Esc" };
                 *last += &format!("  ·  {key} to pause");
             }
         }
-        marks
+        painting
     }
 
     #[view]
@@ -497,13 +563,15 @@ impl Player {
             align: Stretch,
             instant: true,
             viewport: game::viewport(
-                &self.title,
+                &format!("{}. {}", self.title, game.hud().told()),
                 // Frames go on for a gamepad, which can't wake the window.
                 !self.paused || game.has_pad(),
-                self.marks(game),
+                self.painting(game),
                 PlayerAct::Look,
             ),
-            hud: game.hud().view(PlayerAct::Again, PlayerAct::Choose),
+            hud: game
+                .hud()
+                .view(PlayerAct::Again, PlayerAct::Choose, game.hud().own_view()),
         }
     }
 
@@ -531,9 +599,9 @@ impl Player {
     }
 }
 
-fn start(stage: &Stage) -> Result<Game, String> {
+fn start(stage: &Stage, look: &HudLook) -> Result<Game, String> {
     let game = Game::new(&stage.document, stage.hero, 0.0);
-    game.map(|game| game.without(&stage.held))
+    game.map(|game| game.without(&stage.held).look(look))
         .ok_or_else(|| NOBODY.into())
 }
 
@@ -564,7 +632,11 @@ impl Player {
                 self.show();
             }
             (PlayerAct::Choose(at), Ok(_)) if !self.paused => self.clicked = Some(at),
-            (PlayerAct::Look(_) | PlayerAct::Again | PlayerAct::Choose(_), _) => {}
+            (PlayerAct::Press(name), Ok(_)) if !self.paused => self.tapped.push(name),
+            (
+                PlayerAct::Look(_) | PlayerAct::Again | PlayerAct::Choose(_) | PlayerAct::Press(_),
+                _,
+            ) => {}
             // `step` can reach the window.
             (PlayerAct::Quit, _) => self.quitting = true,
         }
@@ -721,6 +793,10 @@ fn step(world: &mut World) {
                 game.go_on(enter);
             }
         }
+        let tapped = std::mem::take(&mut player.tapped).into_iter();
+        asked
+            .pressed
+            .extend(tapped.filter(|_| !asks).map(|name| (name, 0)));
         let fresh = !asks && std::mem::take(&mut player.fresh);
         let went = asked
             .controls
@@ -742,7 +818,20 @@ fn step(world: &mut World) {
                 }
                 game.observe_keyboard_pair(linked);
             }
-            game.step(passed, asked, menu, |play| ask(rules, late, fresh, play));
+            let shows = &mut player.shows;
+            game.step(
+                passed,
+                asked,
+                menu,
+                &player.actions,
+                |play| ask(rules, late, fresh, play),
+                |play, hud| match shows {
+                    Some(shows) => shows(play, hud),
+                    None => {
+                        hud.usual(play);
+                    }
+                },
+            );
             if player.silent && may_play {
                 player.voice = Voice::new(Box::new(Speakers));
                 player.silent = false;
@@ -755,6 +844,11 @@ fn step(world: &mut World) {
         }
         player.show();
     });
+    let player = rndr_kit::screen::<Player>(world);
+    let overlay = player.and_then(|player| Some(player.game.as_ref().ok()?.hud().clone()));
+    if let Some(overlay) = overlay {
+        hud::load_pictures(world, &overlay);
+    }
 }
 
 /// Do what was answered while the game is paused. Escape hides the dialog by itself, and

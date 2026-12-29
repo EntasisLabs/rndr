@@ -144,6 +144,16 @@ impl Rehearsal {
     pub fn words(&mut self) -> Vec<String> {
         let texts = rndr_paint::frame(self.ui.app()).texts();
         let mut words: Vec<String> = texts.into_iter().map(|text| text.text).collect();
+        // Each is painted twice, as it has a shadow.
+        words.dedup();
+        let player = self.ui.screen();
+        for given in player.hud_words() {
+            // A look can have it in capitals.
+            let painted = given.to_uppercase();
+            for word in words.iter_mut().filter(|word| **word == painted) {
+                *word = given.to_owned();
+            }
+        }
         let world = self.ui.app().world();
         let mut next = Vec::from_iter(rndr_kit::entity::<Player>(world, "hud"));
         while let Some(entity) = next.pop() {

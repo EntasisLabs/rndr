@@ -247,6 +247,10 @@ pub use editor::{
     Act, Channel, Editor, Extra, Field, Leave, LightNumber, Mode, Pick, VideoNumber, Work,
 };
 pub use figure::figure;
+pub use hud::{
+    BossBar, Clock, Combo, Count, Drawn, Goals, HeroCard, Hud, HudLook, HudPart, HudShape, HudSpot,
+    KeyTip, Mark, Meter, Moves, Picture, Radar, Sign, Slot,
+};
 pub use input_map::{
     paint_prompt_hud, shape_stick, ActionBinding, ActionFrameState, InputFrame, InputMap,
     InputSource, InputTracker, LookConfig, MouseBtn, PromptHudModel, PromptOverlay, ACTION_ATTACK,
@@ -296,6 +300,7 @@ use rndr_motion::Viewport;
 use rndr_render::GpuEffects;
 #[cfg(feature = "editor")]
 use rndr_ui::apply_theme_bridge;
+#[cfg(feature = "editor")]
 use rndr_ui::{Appearance, Density, UiTheme};
 #[cfg(feature = "editor")]
 use shelf::Hand;
@@ -336,6 +341,7 @@ fn add_viewport(app: &mut App, viewport: Viewport) {
 pub fn install(app: &mut App) {
     let world = app.world_mut();
     apply_theme_bridge(world, theme());
+    hud::add_fonts(&*rndr_core::text_engine(world), &[]);
     world.insert_resource(HeldKeys::default());
     let wake = frame_wake(world);
     // A script has no window, and its own idea of time.
@@ -350,11 +356,15 @@ pub fn install(app: &mut App) {
     app.add_system_front(Schedule::Input, look);
     app.add_system(Schedule::Update, step);
     app.add_system(Schedule::PostUpdate, |world| {
-        hud::lay_over::<Editor>(world, "stage/hud");
+        hud::lay_over::<Editor>(world, "stage/hud", |editor| {
+            let game = editor.game.as_ref()?;
+            Some((game.hud(), game.play()))
+        });
     });
     close::install(app);
 }
 
+#[cfg(feature = "editor")]
 fn theme() -> UiTheme {
     UiTheme {
         appearance: Appearance::Dark,
