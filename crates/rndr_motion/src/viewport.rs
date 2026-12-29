@@ -24,7 +24,7 @@ use crate::probes::{choose_probes, pack_probes, PROBES_UNIFORM_FLOATS};
 use crate::rndr_fold::{lamp_masks, Views, Visibility};
 use crate::scene::{Cube, Face, Floor, Scene3d, Shape, ViewMode};
 use crate::shadow::{CascadeSet, CASCADE_COUNT, CSM_UNIFORM_FLOATS};
-use crate::skin::{SkinView, Skins};
+use crate::skin::{ResidentSkinStats, SkinView, Skins};
 use crate::sky;
 use crate::ssr::{Ssr, SsrParams};
 use crate::taa::{
@@ -34,6 +34,15 @@ use crate::terrain::TerrainGpu;
 use crate::volumetric::{VolumetricFrameParams, VolumetricPass};
 
 pub(crate) const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+/// Screen-space motion vector texture format (`curr_uv - prev_uv`).
+const VELOCITY_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Float;
+/// `VelocityFrame` uniform size: curr_jittered_vp(16) + curr_unjittered_vp(16)
+/// + prev_unjittered_vp(16) + eye(4) = 52 floats.
+const VELOCITY_FRAME_FLOATS: usize = 52;
+/// `VelFaceIn` instance size: curr_place(16) + prev_place(16) + meta(4) = 36 floats.
+const VELOCITY_FACE_FLOATS: usize = 36;
+/// Clear sentinel written to uncovered velocity pixels (matches `NO_VELOCITY_SENTINEL` in `taa.wgsl`).
+const VELOCITY_CLEAR_SENTINEL: f64 = 100.0;
 /// Four columns, a normal with a [`Part`], a colour, a look, and PBR params.
 const FACE_FLOATS: usize = 32;
 /// Maximum texels per side of each shadow cascade map.
@@ -150,6 +159,30 @@ impl Part {
             .chain(color)
             .chain(look_of(cube.look))
             .chain(pbr)
+    }
+
+    /// What `VelFaceIn` in `velocity.wgsl` reads: current + previous transforms and part id.
+    fn velocity_instance(
+        self,
+        face: Face,
+        curr_model: Mat4,
+        prev_model: Mat4,
+    ) -> impl Iterator<Item = f32> {
+        let [right, up, out] = face.axes();
+        let face_frame =
+            Mat4::from_cols(right.extend(0.0), up.extend(0.0), out.extend(0.0), Vec4::W);
+        let place_of = |model: Mat4| match self {
+            Self::Square | Self::Sheet => model * face_frame,
+            _ => model,
+        };
+        let curr_place = place_of(curr_model);
+        let prev_place = place_of(prev_model);
+        let meta = [f32::from(self as u8), 0.0, 0.0, 0.0];
+        curr_place
+            .to_cols_array()
+            .into_iter()
+            .chain(prev_place.to_cols_array())
+            .chain(meta)
     }
 }
 
@@ -333,6 +366,8 @@ struct Gpu {
     volumetric: Option<VolumetricPass>,
     taa: Option<TaaPass>,
     taa_frame: u32,
+    velocity: Option<VelocityPass>,
+    prev_cube_models: Vec<Mat4>,
     postfx: Option<PostFx>,
     prev_view_proj: Option<Mat4>,
     terrain: Option<TerrainGpu>,
@@ -362,6 +397,159 @@ struct Gpu {
     picture: Option<Picture>,
 }
 
+struct VelocityTargets {
+    size: [u32; 2],
+    color: wgpu::TextureView,
+    depth: wgpu::TextureView,
+}
+
+/// Lazily initialized per-object and per-bone screen-space velocity pass for Halton TAA.
+struct VelocityPass {
+    shader: wgpu::ShaderModule,
+    frame_layout: wgpu::BindGroupLayout,
+    frame_uniform: wgpu::Buffer,
+    frame_bind: wgpu::BindGroup,
+    faces: wgpu::RenderPipeline,
+    made: wgpu::RenderPipeline,
+    terrain: wgpu::RenderPipeline,
+    ground: wgpu::RenderPipeline,
+    targets: Option<VelocityTargets>,
+}
+
+impl VelocityPass {
+    fn new(device: &wgpu::Device) -> Self {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("motion-velocity"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("velocity.wgsl").into()),
+        });
+        let frame_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("motion-velocity-frame"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+        let frame_uniform = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("motion-velocity-frame"),
+            size: (VELOCITY_FRAME_FLOATS * 4) as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let frame_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("motion-velocity-frame"),
+            layout: &frame_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: frame_uniform.as_entire_binding(),
+            }],
+        });
+
+        let face_attrs = wgpu::vertex_attr_array![
+            0 => Float32x4,
+            1 => Float32x4,
+            2 => Float32x4,
+            3 => Float32x4,
+            4 => Float32x4,
+            5 => Float32x4,
+            6 => Float32x4,
+            7 => Float32x4,
+            8 => Float32x4,
+        ];
+        let face_instances = wgpu::VertexBufferLayout {
+            array_stride: (VELOCITY_FACE_FLOATS * 4) as u64,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &face_attrs,
+        };
+        let made_attrs = wgpu::vertex_attr_array![9 => Float32x3];
+        let made_corners = wgpu::VertexBufferLayout {
+            array_stride: (VERTEX_FLOATS * 4) as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &made_attrs,
+        };
+        let terrain_attrs = wgpu::vertex_attr_array![0 => Float32x3];
+        let terrain_vertices = wgpu::VertexBufferLayout {
+            array_stride: TerrainGpu::VERTEX_STRIDE,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &terrain_attrs,
+        };
+        let groups = [&frame_layout];
+        let faces = velocity_pipeline(
+            device,
+            &shader,
+            ["face_velocity_vs", "velocity_fs"],
+            &groups,
+            &[Some(face_instances.clone())],
+        );
+        let made = velocity_pipeline(
+            device,
+            &shader,
+            ["made_velocity_vs", "velocity_fs"],
+            &groups,
+            &[Some(face_instances), Some(made_corners)],
+        );
+        let terrain = velocity_pipeline(
+            device,
+            &shader,
+            ["terrain_velocity_vs", "velocity_fs"],
+            &groups,
+            &[Some(terrain_vertices)],
+        );
+        let ground = velocity_pipeline(
+            device,
+            &shader,
+            ["ground_velocity_vs", "velocity_fs"],
+            &groups,
+            &[],
+        );
+        Self {
+            shader,
+            frame_layout,
+            frame_uniform,
+            frame_bind,
+            faces,
+            made,
+            terrain,
+            ground,
+            targets: None,
+        }
+    }
+
+    fn fit(&mut self, device: &wgpu::Device, size: [u32; 2]) {
+        if self.targets.as_ref().is_some_and(|t| t.size == size) {
+            return;
+        }
+        let color = texture(
+            device,
+            size,
+            VELOCITY_FORMAT,
+            1,
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        );
+        let depth = texture(
+            device,
+            size,
+            DEPTH,
+            1,
+            wgpu::TextureUsages::RENDER_ATTACHMENT,
+        );
+        self.targets = Some(VelocityTargets { size, color, depth });
+    }
+
+    fn forget(&mut self) {
+        self.targets = None;
+    }
+
+    fn color_view(&self) -> Option<&wgpu::TextureView> {
+        self.targets.as_ref().map(|t| &t.color)
+    }
+}
+
 struct PassUniform {
     buffer: wgpu::Buffer,
     bind: wgpu::BindGroup,
@@ -381,6 +569,8 @@ struct Picture {
     /// Single-sample HDR composite target holding opaque + SSR + Fog + clear + sparks.
     composed: wgpu::TextureView,
     depth: wgpu::TextureView,
+    /// Underlying texture handle for `depth_1x` (copied to TAA previous-frame depth).
+    depth_1x_tex: wgpu::Texture,
     /// Single-sample depth buffer rendered for GTAO, SSR, and volumetric fog.
     depth_1x: wgpu::TextureView,
     /// Single-sample world-normal + roughness G-buffer (`Rgba8Unorm`) for SSR.
@@ -398,6 +588,14 @@ impl Viewport {
             canvases: HashMap::new(),
             surfaces: HashMap::new(),
         }
+    }
+
+    /// Live GPU residency telemetry for cached skinned [`Model`](crate::Model) uploads.
+    pub fn resident_skin_stats(&self) -> ResidentSkinStats {
+        self.gpu
+            .as_ref()
+            .and_then(|gpu| gpu.skins.as_ref())
+            .map_or_else(ResidentSkinStats::default, Skins::resident_stats)
     }
 
     /// Repaint the canvases that changed and drop those that are gone.
@@ -905,6 +1103,8 @@ impl Gpu {
             volumetric: None,
             taa: None,
             taa_frame: 0,
+            velocity: None,
+            prev_cube_models: Vec::new(),
             postfx: None,
             prev_view_proj: None,
             terrain: None,
@@ -949,12 +1149,33 @@ impl Gpu {
         if let Some(taa) = &mut self.taa {
             taa.forget();
         }
+        if let Some(velocity) = &mut self.velocity {
+            velocity.forget();
+        }
+        self.prev_cube_models.clear();
         self.taa_frame = 0;
         if let Some(postfx) = &mut self.postfx {
             postfx.forget();
         }
         self.prev_view_proj = None;
         let attachment = wgpu::TextureUsages::RENDER_ATTACHMENT;
+        let depth_1x_tex = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("motion-viewport"),
+            size: wgpu::Extent3d {
+                width: size[0],
+                height: size[1],
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: DEPTH,
+            usage: attachment
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let depth_1x = depth_1x_tex.create_view(&wgpu::TextureViewDescriptor::default());
         self.picture = Some(Picture {
             size,
             multisampled: (self.samples > 1)
@@ -974,13 +1195,8 @@ impl Gpu {
                 attachment | wgpu::TextureUsages::TEXTURE_BINDING,
             ),
             depth: texture(&self.device, size, DEPTH, self.samples, attachment),
-            depth_1x: texture(
-                &self.device,
-                size,
-                DEPTH,
-                1,
-                attachment | wgpu::TextureUsages::TEXTURE_BINDING,
-            ),
+            depth_1x_tex,
+            depth_1x,
             normal_roughness_1x: texture(
                 &self.device,
                 size,
@@ -1248,7 +1464,19 @@ impl Gpu {
             return false;
         };
         let picture_size = picture.size;
+        let lit_mode = matches!(
+            scene.view_mode,
+            ViewMode::Lit | ViewMode::Wireframe | ViewMode::Cascades
+        );
+        let taa_active = lit_mode && scene.taa.is_some_and(|t| t.enabled);
         let mut instances = Vec::with_capacity(scene.cubes.len() * 6 * FACE_FLOATS);
+        let mut vel_instances = if taa_active {
+            Vec::with_capacity(scene.cubes.len() * 6 * VELOCITY_FACE_FLOATS)
+        } else {
+            Vec::new()
+        };
+        let can_use_prev_cubes =
+            taa_active && !scene.camera_cut && self.prev_cube_models.len() == scene.cubes.len();
         let mut parts: Vec<Drawn> = Vec::new();
         let masks = lamp_masks(&lamps, scene.cubes.len());
         let views = Views::new(scene.camera.view_projection(aspect), cascades.as_ref());
@@ -1284,9 +1512,22 @@ impl Gpu {
                 let all = parts.len()..parts.len() + own.len();
                 clear.push((cube.position.distance(eye), Clear::Parts(all)));
             }
+            let curr_model = if taa_active {
+                cube.model()
+            } else {
+                Mat4::IDENTITY
+            };
+            let prev_model = if can_use_prev_cubes {
+                self.prev_cube_models[index]
+            } else {
+                curr_model
+            };
             for (face, part) in own {
                 let instance = (instances.len() / FACE_FLOATS) as u32;
                 instances.extend(part.instance(face, cube));
+                if taa_active {
+                    vel_instances.extend(part.velocity_instance(face, curr_model, prev_model));
+                }
                 let surface = surfaces.get(&(index, face));
                 let view = canvases
                     .get(&(index, face))
@@ -1440,17 +1681,12 @@ impl Gpu {
         }
 
         // Pass 2: 1x depth (and normal/roughness + F0 G-buffer when SSR is active) + GTAO.
-        let lit_mode = matches!(
-            scene.view_mode,
-            ViewMode::Lit | ViewMode::Wireframe | ViewMode::Cascades
-        );
         let has_geom = has_faces || !scene.skins.is_empty() || has_terrain;
         let ao_active = has_geom
             && (scene.ao_strength > 0.001 || scene.view_mode == ViewMode::AmbientOcclusion);
         let ssr_active = lit_mode && scene.ssr_strength > 0.001;
         let fog_active = lit_mode && scene.fog.is_some();
         let vol_active = lit_mode && scene.volumetrics.is_some_and(|v| v.is_active());
-        let taa_active = lit_mode && scene.taa.is_some_and(|t| t.enabled);
         let use_composite = ssr_active || fog_active || vol_active;
         let post_needs_depth = lit_mode
             && (scene.post.dof_aperture.abs() > 1e-4
@@ -2057,6 +2293,113 @@ impl Gpu {
             }
         }
 
+        // Pass 4f: Per-object & per-bone screen-space velocity (`Rg16Float`) for Halton TAA.
+        // Skipped entirely when TAA is disabled so default RNDR Fold pays zero overhead.
+        if let Some(taa_cfg) = scene.taa.filter(|t| t.enabled && lit_mode) {
+            let base_proj = scene.camera.projection(aspect);
+            let view = scene.camera.view();
+            let curr_unjittered_vp = base_proj * view;
+            let jitter_ndc = halton_jitter_ndc(
+                self.taa_frame,
+                picture_size[0],
+                picture_size[1],
+                taa_cfg.jitter_scale,
+            );
+            let curr_jittered_vp = apply_projection_jitter(base_proj, jitter_ndc) * view;
+            let prev_unjittered_vp = if scene.camera_cut {
+                curr_unjittered_vp
+            } else {
+                self.prev_view_proj.unwrap_or(curr_unjittered_vp)
+            };
+            let vel = self
+                .velocity
+                .get_or_insert_with(|| VelocityPass::new(&self.device));
+            vel.fit(&self.device, picture_size);
+            if let Some(skins) = &mut self.skins {
+                skins.ensure_velocity(&self.device, &vel.shader, &vel.frame_layout, &self.layouts);
+            }
+            let mut vel_frame_data = Vec::with_capacity(VELOCITY_FRAME_FLOATS);
+            vel_frame_data.extend(curr_jittered_vp.to_cols_array());
+            vel_frame_data.extend(curr_unjittered_vp.to_cols_array());
+            vel_frame_data.extend(prev_unjittered_vp.to_cols_array());
+            vel_frame_data.extend(eye.extend(0.0).to_array());
+            cx.write_buffer(&vel.frame_uniform, 0, &bytes(&vel_frame_data));
+
+            let vel_buffer = (!vel_instances.is_empty()).then(|| {
+                let raw = bytes(&vel_instances);
+                let buf = cx.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("motion-vel-faces"),
+                    size: raw.len().max(4) as u64,
+                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                cx.queue.write_buffer(&buf, 0, &raw);
+                buf
+            });
+
+            if let Some(vel) = &self.velocity {
+                if let Some(targets) = &vel.targets {
+                    let mut pass = cx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("motion-velocity"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: &targets.color,
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(wgpu::Color {
+                                    r: VELOCITY_CLEAR_SENTINEL,
+                                    g: VELOCITY_CLEAR_SENTINEL,
+                                    b: 0.0,
+                                    a: 0.0,
+                                }),
+                                store: wgpu::StoreOp::Store,
+                            },
+                        })],
+                        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                            view: &targets.depth,
+                            depth_ops: Some(wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(1.0),
+                                store: wgpu::StoreOp::Discard,
+                            }),
+                            stencil_ops: None,
+                        }),
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+                    if let Some(vel_buf) = &vel_buffer {
+                        pass.set_bind_group(0, &vel.frame_bind, &[]);
+                        pass.set_vertex_buffer(0, vel_buf.slice(..));
+                        let solid = (0..parts.len())
+                            .filter(|at| parts[*at].visible.camera && !parts[*at].is_clear);
+                        self.draw_parts(
+                            &mut pass,
+                            (&vel.faces, Some(&vel.made)),
+                            &parts,
+                            solid,
+                            FacePass::Depth,
+                        );
+                    }
+                    if let Some(skins) = &self.skins {
+                        skins.draw_velocity(&mut pass, &vel.frame_bind);
+                    }
+                    if has_terrain {
+                        if let Some(terrain) = &self.terrain {
+                            terrain.draw_velocity_with(&mut pass, &vel.terrain, &vel.frame_bind);
+                        }
+                    }
+                    if has_ground {
+                        pass.set_pipeline(&vel.ground);
+                        pass.set_bind_group(0, &vel.frame_bind, &[]);
+                        pass.draw(0..6, 0..1);
+                    }
+                }
+            }
+            self.prev_cube_models = scene.cubes.iter().map(Cube::model).collect();
+        } else {
+            self.prev_cube_models.clear();
+        }
+
         use_composite
     }
 
@@ -2129,7 +2472,7 @@ impl Gpu {
         let [w, h] = picture.size;
 
         // Pass 5a: Opt-in Halton Temporal Anti-Aliasing (TAA) resolves jittered HDR + depth_1x
-        // against history via YCoCg 3x3 variance clipping before PostFX and Bloom.
+        // + screen-space velocity against history via depth disocclusion & YCoCg variance clipping.
         let view = scene.camera.view();
         let view_proj = scene.camera.projection(aspect) * view;
         let had_prev_view = self.prev_view_proj.is_some();
@@ -2161,6 +2504,11 @@ impl Gpu {
                     variance_gamma: taa_cfg.variance_gamma,
                     has_history,
                 };
+                let velocity_view = self
+                    .velocity
+                    .as_ref()
+                    .and_then(VelocityPass::color_view)
+                    .unwrap_or(&self.blank);
                 let resolved = taa.render(
                     cx.device,
                     cx.queue,
@@ -2169,6 +2517,8 @@ impl Gpu {
                     h,
                     hdr_source,
                     &picture.depth_1x,
+                    &picture.depth_1x_tex,
+                    velocity_view,
                     &params,
                 );
                 self.taa_frame = self.taa_frame.wrapping_add(1);
@@ -2563,6 +2913,41 @@ pub(crate) fn gbuf_pipeline(
             entry_point: Some(fragment),
             compilation_options: Default::default(),
             targets: &[target.clone(), target],
+        }),
+        primitive: Default::default(),
+        depth_stencil: Depth::Solid.state(),
+        multisample: Default::default(),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+pub(crate) fn velocity_pipeline(
+    device: &wgpu::Device,
+    module: &wgpu::ShaderModule,
+    [vertex, fragment]: [&str; 2],
+    groups: &[&wgpu::BindGroupLayout],
+    buffers: &[Option<wgpu::VertexBufferLayout<'_>>],
+) -> wgpu::RenderPipeline {
+    let target = Some(wgpu::ColorTargetState {
+        format: VELOCITY_FORMAT,
+        blend: None,
+        write_mask: wgpu::ColorWrites::ALL,
+    });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(vertex),
+        layout: pipeline_layout(device, groups).as_ref(),
+        vertex: wgpu::VertexState {
+            module,
+            entry_point: Some(vertex),
+            compilation_options: Default::default(),
+            buffers,
+        },
+        fragment: Some(wgpu::FragmentState {
+            module,
+            entry_point: Some(fragment),
+            compilation_options: Default::default(),
+            targets: &[target],
         }),
         primitive: Default::default(),
         depth_stencil: Depth::Solid.state(),

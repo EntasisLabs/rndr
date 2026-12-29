@@ -166,6 +166,18 @@ impl Geometry {
             }
         });
     }
+
+    pub(super) fn gpu_bytes(&self) -> usize {
+        self.vertices.size() as usize
+            + self
+                .indices
+                .as_ref()
+                .map_or(0, |(indices, _)| indices.size() as usize)
+    }
+
+    pub(super) fn triangle_count(&self) -> usize {
+        (self.count as usize) / 3
+    }
 }
 
 // Contiguous triangle ranges preserve primitive order, even for blending,

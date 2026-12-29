@@ -1427,6 +1427,27 @@ impl TerrainGpu {
         }
     }
 
+    /// Byte stride of a single [`TerrainVertex`] in the terrain vertex buffer.
+    pub(crate) const VERTEX_STRIDE: u64 = std::mem::size_of::<TerrainVertex>() as u64;
+
+    /// Draws the static terrain heightfield mesh into the TAA velocity pass using `pipeline`.
+    pub(crate) fn draw_velocity_with<'a>(
+        &'a self,
+        pass: &mut wgpu::RenderPass<'a>,
+        pipeline: &'a wgpu::RenderPipeline,
+        vel_frame: &'a wgpu::BindGroup,
+    ) {
+        if self.index_count > 0 {
+            if let (Some(vb), Some(ib)) = (&self.vertex_buffer, &self.index_buffer) {
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(0, vel_frame, &[]);
+                pass.set_vertex_buffer(0, vb.slice(..));
+                pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..self.index_count, 0, 0..1);
+            }
+        }
+    }
+
     /// Number of cached triangle indices for the terrain mesh.
     #[cfg(test)]
     pub(crate) fn index_count(&self) -> u32 {

@@ -3783,3 +3783,423 @@ fn wave3_local_probes_volumetric_atmosphere_pcss_and_taa_render_and_reset_cleanl
         "disabling Wave 3 opt-in features must restore byte-identical default RNDR Fold rendering"
     );
 }
+
+#[test]
+fn taa_moving_skinned_character_stationary_camera_has_zero_ghost_trails() {
+    use rndr_motion::TaaConfig;
+
+    let model = Arc::new(Model::read(person::glb()).unwrap());
+    let mut project = Project::default();
+    project.add_model(model, "Runner", Vec3::ZERO).unwrap();
+
+    // Completely fixed stationary camera observing the character sprint across the frame.
+    let camera = OrbitCamera {
+        target: Vec3::new(0.0, 0.9, 0.0),
+        yaw: 0.0,
+        pitch: 0.05,
+        distance: 6.0,
+        ..OrbitCamera::default()
+    };
+    let base_scene = project.document().scene(0.0, camera);
+    let skin_bones = base_scene.skins[0].bones.clone();
+
+    let build_scene = |x_offset: f32, taa: Option<TaaConfig>| -> Scene3d {
+        let mut scene = base_scene.clone();
+        scene.floor = Floor::None;
+        scene.sky = None;
+        scene.ao_strength = 0.0;
+        scene.taa = taa;
+        scene.light = Light {
+            toward: Vec3::new(0.3, 0.6, 0.8).normalize(),
+            intensity: 0.9,
+            ambient: 0.45,
+            ..Light::default()
+        };
+        for &b in &skin_bones {
+            scene.cubes[b].position.x += x_offset;
+        }
+        // High-contrast clean slate-green backdrop behind the crimson character.
+        scene.cubes.push(Cube {
+            position: Vec3::new(0.0, 0.9, -3.0),
+            scale: Vec3::new(16.0, 10.0, 0.2),
+            color: Color::rgb(0.18, 0.42, 0.34),
+            ..Cube::default()
+        });
+        scene
+    };
+
+    let project_px = |world: Vec3| -> (i32, i32) {
+        let ndc = camera.view_projection(1.0).project_point3(world);
+        (
+            ((0.5 + ndc.x * 0.5) * SIZE as f32).round() as i32,
+            ((0.5 - ndc.y * 0.5) * SIZE as f32).round() as i32,
+        )
+    };
+
+    // 1. Clean no-TAA ground truth at the final position x = +1.5.
+    let mut gt_stage = Stage::new();
+    *gt_stage.scene.lock().unwrap() = build_scene(1.5, None);
+    let ground_truth = gt_stage.draw();
+
+    // 2. TAA-enabled run: warm up 4 frames at x = -1.2, then sprint across the frame!
+    let mut taa_stage = Stage::new();
+    let taa_cfg = Some(TaaConfig::default());
+    for _ in 0..4 {
+        *taa_stage.scene.lock().unwrap() = build_scene(-1.2, taa_cfg);
+        let _ = taa_stage.draw();
+    }
+    let mut final_taa = None;
+    for x in [-0.5_f32, 0.2, 0.9, 1.5] {
+        *taa_stage.scene.lock().unwrap() = build_scene(x, taa_cfg);
+        final_taa = Some(taa_stage.draw());
+    }
+    let taa_img = final_taa.expect("final TAA frame rendered");
+
+    // 3. Inspect disoccluded wake at frames t-2 (x = +0.2) and t-1 (x = +0.9):
+    // must match clean no-TAA background with ZERO crimson ghost trail!
+    let mut max_wake_delta = 0i32;
+    let mut sum_wake_delta = 0i64;
+    let mut wake_samples = 0i64;
+    for wake_x in [0.2_f32, 0.9] {
+        let (cx, cy) = project_px(Vec3::new(wake_x, 1.0, 0.0));
+        for dy in -10..=10 {
+            for dx in -5..=5 {
+                let x = (cx + dx).clamp(0, SIZE as i32 - 1) as u32;
+                let y = (cy + dy).clamp(0, SIZE as i32 - 1) as u32;
+                let a = pixel(&taa_img, x, y);
+                let b = pixel(&ground_truth, x, y);
+                for ch in 0..3 {
+                    let d = (a[ch] - b[ch]).abs();
+                    max_wake_delta = max_wake_delta.max(d);
+                    sum_wake_delta += i64::from(d);
+                }
+                wake_samples += 3;
+            }
+        }
+    }
+    let mean_wake_delta = sum_wake_delta as f64 / wake_samples as f64;
+    assert!(
+        max_wake_delta < 8 && mean_wake_delta < 2.0,
+        "moving skinned character under stationary camera must leave zero TAA ghost trails in wake: max_delta={max_wake_delta}, mean_delta={mean_wake_delta:.3}"
+    );
+
+    // 4. Inspect current moving silhouette at x = +1.5: vivid crimson torso with no background fade.
+    let (fg_x, fg_y) = project_px(Vec3::new(1.5, 1.15, 0.0));
+    let mut best_red_excess = i32::MIN;
+    let mut best_fg = [0i32; 4];
+    for dy in -4..=4 {
+        for dx in -3..=3 {
+            let x = (fg_x + dx).clamp(0, SIZE as i32 - 1) as u32;
+            let y = (fg_y + dy).clamp(0, SIZE as i32 - 1) as u32;
+            let p = pixel(&taa_img, x, y);
+            let excess = p[0] - p[1].max(p[2]);
+            if excess > best_red_excess {
+                best_red_excess = excess;
+                best_fg = p;
+            }
+        }
+    }
+    assert!(
+        best_fg[0] > 140 && best_red_excess > 60,
+        "moving skinned character silhouette at x=+1.5 must stay vivid crimson without smearing: best_fg={best_fg:?} (red_excess={best_red_excess})"
+    );
+}
+
+fn build_textured_lod_sphere_glb(
+    stacks: usize,
+    slices: usize,
+    tex_side: u32,
+    tint: [u8; 4],
+) -> Vec<u8> {
+    use std::f32::consts::{PI, TAU};
+
+    let mut positions: Vec<[f32; 3]> = Vec::new();
+    let mut normals: Vec<[f32; 3]> = Vec::new();
+    let mut uvs: Vec<[f32; 2]> = Vec::new();
+    let mut indices: Vec<u32> = Vec::new();
+
+    for i in 0..=stacks {
+        let v = i as f32 / stacks as f32;
+        let phi = v * PI;
+        let (sp, cp) = phi.sin_cos();
+        for j in 0..=slices {
+            let u = j as f32 / slices as f32;
+            let theta = u * TAU;
+            let (st, ct) = theta.sin_cos();
+            let n = Vec3::new(sp * ct, cp, sp * st).normalize();
+            positions.push((n * 0.65).to_array());
+            normals.push(n.to_array());
+            uvs.push([u, v]);
+        }
+    }
+    let row = (slices + 1) as u32;
+    for i in 0..stacks as u32 {
+        for j in 0..slices as u32 {
+            let a = i * row + j;
+            let b = a + 1;
+            let c = (i + 1) * row + j;
+            let d = c + 1;
+            indices.extend_from_slice(&[a, c, b, b, c, d]);
+        }
+    }
+
+    let mut rgba = Vec::with_capacity((tex_side * tex_side * 4) as usize);
+    for y in 0..tex_side {
+        for x in 0..tex_side {
+            let checker = ((x / 4 + y / 4) % 2) as u8;
+            rgba.push(tint[0].saturating_sub(checker * 30));
+            rgba.push(tint[1].saturating_sub(checker * 30));
+            rgba.push(tint[2].saturating_sub(checker * 30));
+            rgba.push(tint[3]);
+        }
+    }
+    let png = rndr_render::encode_png(&RgbaImage {
+        width: tex_side,
+        height: tex_side,
+        rgba,
+    })
+    .expect("encode test PNG");
+
+    let mut bin = Vec::new();
+    let mut views = Vec::new();
+    let mut push_view = |bytes: &[u8], target: Option<u32>| -> usize {
+        let offset = bin.len();
+        bin.extend_from_slice(bytes);
+        bin.resize(bin.len().next_multiple_of(4), 0);
+        let mut v = serde_json::json!({
+            "buffer": 0,
+            "byteOffset": offset,
+            "byteLength": bytes.len(),
+        });
+        if let Some(t) = target {
+            v["target"] = serde_json::json!(t);
+        }
+        views.push(v);
+        views.len() - 1
+    };
+
+    let mut pos_bytes = Vec::with_capacity(positions.len() * 12);
+    for p in &positions {
+        for c in p {
+            pos_bytes.extend_from_slice(&c.to_le_bytes());
+        }
+    }
+    let mut norm_bytes = Vec::with_capacity(normals.len() * 12);
+    for n in &normals {
+        for c in n {
+            norm_bytes.extend_from_slice(&c.to_le_bytes());
+        }
+    }
+    let mut uv_bytes = Vec::with_capacity(uvs.len() * 8);
+    for uv in &uvs {
+        for c in uv {
+            uv_bytes.extend_from_slice(&c.to_le_bytes());
+        }
+    }
+    let mut idx_bytes = Vec::with_capacity(indices.len() * 4);
+    for idx in &indices {
+        idx_bytes.extend_from_slice(&idx.to_le_bytes());
+    }
+
+    let pos_v = push_view(&pos_bytes, Some(34962));
+    let norm_v = push_view(&norm_bytes, Some(34962));
+    let uv_v = push_view(&uv_bytes, Some(34962));
+    let idx_v = push_view(&idx_bytes, Some(34963));
+    let img_v = push_view(&png, None);
+
+    let doc = serde_json::json!({
+        "asset": { "version": "2.0" },
+        "scene": 0,
+        "scenes": [{ "nodes": [0] }],
+        "nodes": [{ "name": "LodSphere", "mesh": 0 }],
+        "meshes": [{
+            "primitives": [{
+                "attributes": {
+                    "POSITION": 0,
+                    "NORMAL": 1,
+                    "TEXCOORD_0": 2,
+                },
+                "indices": 3,
+                "material": 0,
+            }]
+        }],
+        "materials": [{
+            "name": "TexturedLod",
+            "pbrMetallicRoughness": {
+                "baseColorTexture": { "index": 0 },
+                "metallicFactor": 0.1,
+                "roughnessFactor": 0.6,
+            }
+        }],
+        "textures": [{ "source": 0 }],
+        "images": [{ "bufferView": img_v, "mimeType": "image/png" }],
+        "accessors": [
+            { "bufferView": pos_v, "componentType": 5126, "count": positions.len(), "type": "VEC3", "min": [-0.65, -0.65, -0.65], "max": [0.65, 0.65, 0.65] },
+            { "bufferView": norm_v, "componentType": 5126, "count": normals.len(), "type": "VEC3" },
+            { "bufferView": uv_v, "componentType": 5126, "count": uvs.len(), "type": "VEC2" },
+            { "bufferView": idx_v, "componentType": 5125, "count": indices.len(), "type": "SCALAR" },
+        ],
+        "bufferViews": views,
+        "buffers": [{ "byteLength": bin.len() }],
+    });
+
+    let mut json_bytes = serde_json::to_vec(&doc).unwrap();
+    json_bytes.resize(json_bytes.len().next_multiple_of(4), b' ');
+    let total_len = (12 + 8 + json_bytes.len() + 8 + bin.len()) as u32;
+    let mut glb = Vec::with_capacity(total_len as usize);
+    glb.extend_from_slice(b"glTF");
+    glb.extend_from_slice(&2u32.to_le_bytes());
+    glb.extend_from_slice(&total_len.to_le_bytes());
+    glb.extend_from_slice(&(json_bytes.len() as u32).to_le_bytes());
+    glb.extend_from_slice(b"JSON");
+    glb.extend_from_slice(&json_bytes);
+    glb.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+    glb.extend_from_slice(b"BIN\0");
+    glb.extend_from_slice(&bin);
+    glb
+}
+
+#[test]
+fn viewport_skin_gpu_cache_uploads_swaps_lod_and_evicts_to_zero() {
+    use std::sync::Mutex;
+
+    use rndr_motion::{ResidentSkinStats, Skin};
+    use rndr_render::{EffectContext, GpuEffect};
+
+    struct ObservedViewport(Arc<Mutex<Viewport>>);
+    impl GpuEffect for ObservedViewport {
+        fn draw(&mut self, cx: &mut EffectContext<'_>) {
+            self.0.lock().unwrap().draw(cx);
+        }
+    }
+
+    let scene = SharedScene::default();
+    {
+        let mut s = scene.lock().unwrap();
+        s.floor = Floor::None;
+        s.sky = None;
+        s.camera = OrbitCamera {
+            target: Vec3::ZERO,
+            yaw: 0.0,
+            pitch: 0.0,
+            distance: 2.5,
+            ..OrbitCamera::default()
+        };
+        s.cubes.push(Cube {
+            shape: Shape::Bone,
+            ..Cube::default()
+        });
+    }
+
+    let viewport = Arc::new(Mutex::new(Viewport::new(Arc::clone(&scene))));
+    assert_eq!(
+        viewport.lock().unwrap().resident_skin_stats(),
+        ResidentSkinStats::default(),
+        "before first draw, GPU skin residency must be zero"
+    );
+
+    let mut app = App::new();
+    {
+        let world = app.world_mut();
+        world.insert_resource(WindowArea::new(SIZE as f32, SIZE as f32));
+        let mut effects = GpuEffects::new();
+        effects.insert(1, ObservedViewport(Arc::clone(&viewport)));
+        world.insert_resource(effects);
+        world.spawn((
+            Layout {
+                width: Size::Fill,
+                height: Size::Fill,
+                ..Layout::column()
+            },
+            EffectSlot::new(1),
+        ));
+    }
+    let mut gpu = Exporter::new().expect("a graphics adapter");
+    let mut render = || {
+        app.update();
+        let frame = rndr_paint::frame(&mut app);
+        gpu.render_frame(Some(app.world()), &frame, SIZE, SIZE, 1.0)
+            .unwrap()
+    };
+
+    let lod0 = Arc::new(
+        Model::read(build_textured_lod_sphere_glb(
+            16,
+            24,
+            64,
+            [230, 80, 70, 255],
+        ))
+        .expect("valid LOD0 GLB"),
+    );
+    let lod1 = Arc::new(
+        Model::read(build_textured_lod_sphere_glb(
+            6,
+            10,
+            16,
+            [70, 190, 230, 255],
+        ))
+        .expect("valid LOD1 GLB"),
+    );
+
+    // 1. Upload high-detail textured LOD0 model and verify real GPU residency telemetry.
+    scene.lock().unwrap().skins = vec![Skin {
+        model: Arc::clone(&lod0),
+        bones: vec![0],
+        morphs: Vec::new(),
+    }];
+    let img0 = render();
+    assert_eq!(pixel(&img0, 64, 64)[3], 255, "LOD0 sphere must render");
+    let stats_lod0 = viewport.lock().unwrap().resident_skin_stats();
+    assert_eq!(stats_lod0.loaded_model_count, 1);
+    assert_eq!(stats_lod0.loaded_piece_count, 1);
+    assert_eq!(stats_lod0.loaded_triangle_count, 16 * 24 * 2);
+    assert!(
+        stats_lod0.loaded_texture_count >= 1,
+        "LOD0 must upload its embedded PBR texture: {stats_lod0:?}"
+    );
+    assert!(
+        stats_lod0.loaded_gpu_bytes > 16_000,
+        "LOD0 GPU bytes must include vertex/index/mipmapped texture uploads: {stats_lod0:?}"
+    );
+
+    // 2. Swap to coarser textured LOD1 model: LOD0 buffers & textures must be genuinely evicted.
+    scene.lock().unwrap().skins = vec![Skin {
+        model: Arc::clone(&lod1),
+        bones: vec![0],
+        morphs: Vec::new(),
+    }];
+    let img1 = render();
+    assert_eq!(pixel(&img1, 64, 64)[3], 255, "LOD1 sphere must render");
+    let stats_lod1 = viewport.lock().unwrap().resident_skin_stats();
+    assert_eq!(stats_lod1.loaded_model_count, 1);
+    assert_eq!(stats_lod1.loaded_piece_count, 1);
+    assert_eq!(stats_lod1.loaded_triangle_count, 6 * 10 * 2);
+    assert!(
+        stats_lod1.loaded_triangle_count < stats_lod0.loaded_triangle_count,
+        "LOD1 triangle count must strictly decrease: {stats_lod1:?} vs {stats_lod0:?}"
+    );
+    assert!(
+        stats_lod1.loaded_texture_count >= 1,
+        "LOD1 must upload its own texture: {stats_lod1:?}"
+    );
+    assert!(
+        stats_lod1.loaded_gpu_bytes < stats_lod0.loaded_gpu_bytes,
+        "swapping LOD0 -> LOD1 must evict LOD0 GPU buffers and textures: {stats_lod1:?} vs {stats_lod0:?}"
+    );
+
+    // 3. Remove all skins and render: GPU residency must drop cleanly back to 0 bytes.
+    scene.lock().unwrap().skins.clear();
+    let _ = render();
+    let stats_evicted = viewport.lock().unwrap().resident_skin_stats();
+    assert_eq!(
+        stats_evicted,
+        ResidentSkinStats {
+            loaded_model_count: 0,
+            loaded_piece_count: 0,
+            loaded_triangle_count: 0,
+            loaded_texture_count: 0,
+            loaded_gpu_bytes: 0,
+        },
+        "clearing scene.skins must evict all GPU skin buffers and textures to 0 bytes"
+    );
+}

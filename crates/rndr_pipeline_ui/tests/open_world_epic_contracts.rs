@@ -892,3 +892,683 @@ fn epic_wave3_gpu_render_with_streamed_world_and_pbr_extensions() {
         "restored Fold baseline after Wave 3 must match initial Fold baseline byte-for-byte"
     );
 }
+
+#[cfg(feature = "export")]
+struct SpyViewport {
+    inner: rndr_motion::Viewport,
+    stats: std::sync::Arc<std::sync::Mutex<rndr_motion::ResidentSkinStats>>,
+}
+
+#[cfg(feature = "export")]
+impl rndr_render::GpuEffect for SpyViewport {
+    fn draw(&mut self, cx: &mut rndr_render::EffectContext<'_>) {
+        self.inner.draw(cx);
+        *self.stats.lock().unwrap() = self.inner.resident_skin_stats();
+    }
+}
+
+#[cfg(feature = "export")]
+fn maybe_dump_review_png(name: &str, image: &rndr_render::RgbaImage) {
+    if let Ok(dir) = std::env::var("RNDR_DUMP_REVIEW_PROOFS_DIR") {
+        let path = std::path::Path::new(&dir);
+        let _ = std::fs::create_dir_all(path);
+        if let Ok(png) = rndr_render::encode_png(image) {
+            let _ = std::fs::write(path.join(name), png);
+        }
+    }
+}
+
+/// Proves end-to-end across `rndr_pipeline` -> `rndr_game::StreamingWorldBridge` ->
+/// `rndr_motion::Viewport` (real Vulkan GPU!) that real textured multi-LOD Tokyo buildings
+/// and characters compile to per-LOD GLBs, stream lazily on demand into `Scene3d::skins`,
+/// swap geometry and GPU buffers across `LOD0 -> LOD1 -> LOD2`, stay strictly within a
+/// measured `max_resident_asset_bytes` budget, and evict both CPU and GPU geometry/textures
+/// cleanly back to `0` bytes when leaving the district.
+#[cfg(feature = "export")]
+#[test]
+fn epic_tokyo_multi_lod_textured_streaming_and_gpu_eviction_under_budget() {
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use rndr_core::clock::ManualClock;
+    use rndr_core::{
+        set_parent, Absolute, App, EffectSlot, Input, Layout, Size, TextEngine,
+        Viewport as WindowArea,
+    };
+    use rndr_game::{CellCoord, StreamLodSpec, StreamedProp, WorldCellContent, WorldCellGenerator};
+    use rndr_motion::{
+        Floor, Light, OrbitCamera, ResidentSkinStats, Shape, SharedScene, Sky, SkyKind, ViewMode,
+        Viewport,
+    };
+    use rndr_render::{Exporter, GpuEffects, ParleyText, RgbaImage};
+
+    const VIEWPORT_ID: u64 = 11;
+    const WIDTH: u32 = 256;
+    const HEIGHT: u32 = 144;
+
+    // 1. Compile real textured 3-LOD Tokyo neon tower and character StreamingAssetBundles
+    //    through rndr_pipeline::AssetPipeline.
+    let mut tower_recipe = AssetRecipe::new(
+        "tokyo_neon_tower",
+        GeometrySource::Multires {
+            base_mesh: HalfEdgeMesh::box_mesh(Vec3::new(0.85, 2.2, 0.85)),
+            subdivision_levels: 1,
+            stamps: vec![MultiresStampSpec {
+                level: 1,
+                center: Vec3::new(0.0, 2.0, 0.85),
+                extent: 0.75,
+                strength: 0.12,
+                alpha: MultiresAlphaKind::RivetRing,
+            }],
+        },
+    );
+    tower_recipe.retopo = RetopoStageSpec {
+        enabled: true,
+        target_triangles: 140,
+        uv_angle_threshold_deg: 55.0,
+        uv_gutter_px: 2,
+        uv_atlas_size: 128,
+    };
+    tower_recipe.bake = BakeStageSpec {
+        enabled: true,
+        texture_width: 32,
+        texture_height: 32,
+        cage_offset: 0.08,
+        max_ray_distance: 0.35,
+        ao_samples: 8,
+        thickness_samples: 4,
+        dilation_px: 2,
+        supersample: 1,
+    };
+    tower_recipe.lods = LodStageSpec {
+        ratios: vec![1.0, 0.55, 0.25],
+        distances: vec![18.0, 42.0, 88.0],
+        preserve_material_boundaries: true,
+        preserve_uv_seams: true,
+    };
+
+    let mut runner_recipe = build_multires_carapace_recipe("tokyo_runner_character", 32, false);
+    runner_recipe.retopo.target_triangles = 120;
+    runner_recipe.bake.supersample = 1;
+    runner_recipe.lods = LodStageSpec {
+        ratios: vec![1.0, 0.55, 0.25],
+        distances: vec![18.0, 42.0, 88.0],
+        preserve_material_boundaries: true,
+        preserve_uv_seams: true,
+    };
+
+    let tower_exec = FullPipelineExecutor::new().with_material(CreatureMaterialSpec::new(
+        "TokyoNeonConcrete",
+        Color::rgb(0.82, 0.24, 0.72),
+        0.35,
+        0.32,
+    ));
+    let runner_exec = FullPipelineExecutor::new().with_material(CreatureMaterialSpec::new(
+        "TokyoCyberJacket",
+        Color::rgb(0.18, 0.78, 0.94),
+        0.18,
+        0.38,
+    ));
+
+    let mut cache = PipelineCache::new();
+    let tower_compiled = AssetPipeline::compile(&tower_recipe, &mut cache, &tower_exec)
+        .expect("tokyo_neon_tower compile must succeed");
+    let runner_compiled = AssetPipeline::compile(&runner_recipe, &mut cache, &runner_exec)
+        .expect("tokyo_runner_character compile must succeed");
+
+    let tower_bundle = tower_compiled
+        .to_streaming_bundle(&ProxyBuildConfig::default(), PbrSurfaceHints::default());
+    let runner_bundle = runner_compiled
+        .to_streaming_bundle(&ProxyBuildConfig::default(), PbrSurfaceHints::default());
+
+    assert_eq!(tower_bundle.lod_glbs.len(), 3);
+    assert_eq!(runner_bundle.lod_glbs.len(), 3);
+    assert!(
+        tower_bundle.lods[0].triangle_count > tower_bundle.lods[2].triangle_count,
+        "tower LOD2 must have strictly fewer triangles than LOD0 ({:?})",
+        tower_bundle.lods
+    );
+    assert!(
+        runner_bundle.lods[0].triangle_count > runner_bundle.lods[2].triangle_count,
+        "runner LOD2 must have strictly fewer triangles than LOD0 ({:?})",
+        runner_bundle.lods
+    );
+
+    struct TokyoGpuGenerator {
+        cells: Vec<CellCoord>,
+    }
+
+    impl WorldCellGenerator for TokyoGpuGenerator {
+        fn generate_cell(&self, coord: CellCoord, config: &StreamConfig) -> WorldCellContent {
+            if !self.cells.contains(&coord) {
+                return WorldCellContent {
+                    coord,
+                    terrain: None,
+                    props: Vec::new(),
+                    hlod_proxy: None,
+                    estimated_triangles: 0,
+                    estimated_memory_bytes: 0,
+                };
+            }
+            let c = coord.world_center(config.cell_size);
+            let base_id = ((coord.x as i64 as u64 & 0xFFFF) << 16)
+                | (coord.z as i64 as u64 & 0xFFFF)
+                | (1u64 << 42);
+            WorldCellContent {
+                coord,
+                terrain: None,
+                props: vec![
+                    StreamedProp {
+                        id: base_id * 2,
+                        name: "tokyo_neon_tower".to_owned(),
+                        position: Vec3::new(c.x - 1.2, 2.2, c.z),
+                        rotation: Quat::IDENTITY,
+                        scale: Vec3::ONE,
+                        bounding_extent: 2.5,
+                        color_rgb: [0.82, 0.24, 0.72],
+                        shape: Shape::Cube,
+                        is_destructible: false,
+                        has_collider: true,
+                        lods: vec![
+                            StreamLodSpec {
+                                triangle_count: 140,
+                                memory_bytes: 80_000,
+                                asset_key: "tokyo_neon_tower_lod0".to_owned(),
+                            },
+                            StreamLodSpec {
+                                triangle_count: 77,
+                                memory_bytes: 50_000,
+                                asset_key: "tokyo_neon_tower_lod1".to_owned(),
+                            },
+                            StreamLodSpec {
+                                triangle_count: 35,
+                                memory_bytes: 30_000,
+                                asset_key: "tokyo_neon_tower_lod2".to_owned(),
+                            },
+                        ],
+                    },
+                    StreamedProp {
+                        id: base_id * 2 + 1,
+                        name: "tokyo_runner_character".to_owned(),
+                        position: Vec3::new(c.x + 1.4, 0.9, c.z + 0.5),
+                        rotation: Quat::IDENTITY,
+                        scale: Vec3::splat(1.2),
+                        bounding_extent: 1.0,
+                        color_rgb: [0.18, 0.78, 0.94],
+                        shape: Shape::Cylinder,
+                        is_destructible: false,
+                        has_collider: false,
+                        lods: vec![
+                            StreamLodSpec {
+                                triangle_count: 120,
+                                memory_bytes: 70_000,
+                                asset_key: "tokyo_runner_character".to_owned(),
+                            },
+                            StreamLodSpec {
+                                triangle_count: 66,
+                                memory_bytes: 45_000,
+                                asset_key: "tokyo_runner_character".to_owned(),
+                            },
+                            StreamLodSpec {
+                                triangle_count: 30,
+                                memory_bytes: 25_000,
+                                asset_key: "tokyo_runner_character".to_owned(),
+                            },
+                        ],
+                    },
+                ],
+                hlod_proxy: None,
+                estimated_triangles: 260,
+                estimated_memory_bytes: 150_000,
+            }
+        }
+    }
+
+    let stream_cfg = StreamConfig {
+        cell_size: 20.0,
+        active_ring_distance: 46.0,
+        prefetch_ring_distance: 58.0,
+        unload_hysteresis_distance: 66.0,
+        hlod_switch_distance: 56.0,
+        lod_distances: vec![12.0, 26.0, 54.0],
+        velocity_lookahead_seconds: 0.0,
+        budget: StreamBudget {
+            max_active_cells: 16,
+            max_triangles: 120_000,
+            max_memory_bytes: 64 * 1024 * 1024,
+            max_loads_per_frame: 8,
+            max_unloads_per_frame: 8,
+        },
+    };
+    let generator = TokyoGpuGenerator {
+        cells: vec![CellCoord::new(0, 0)],
+    };
+
+    let mut physics = PhysicsEngine::new();
+    let mut bridge = StreamingWorldBridge::new(
+        stream_cfg.clone(),
+        StreamingBridgeConfig {
+            sync_terrain_colliders: false,
+            sync_prop_colliders: true,
+            sync_scene_cubes: false,
+            sync_scene_skins: true,
+            sync_nav_obstacles: false,
+            terrain_visual_blocks: false,
+            ..StreamingBridgeConfig::default()
+        },
+    )
+    .expect("valid Tokyo bridge");
+    bridge.register_asset_lod_glbs("tokyo_neon_tower", tower_bundle.lod_glbs.clone());
+    bridge.register_asset_lod_glbs("tokyo_runner_character", runner_bundle.lod_glbs.clone());
+
+    let district_center = CellCoord::new(0, 0).world_center(stream_cfg.cell_size);
+    let make_scene = || Scene3d {
+        camera: OrbitCamera {
+            target: Vec3::new(district_center.x, 1.8, district_center.z),
+            yaw: 0.35,
+            pitch: 0.14,
+            distance: 7.5,
+            ..OrbitCamera::default()
+        },
+        light: Light {
+            toward: Vec3::new(-0.4, 0.7, 0.55).normalize(),
+            color: Color::rgb(1.0, 0.96, 0.92),
+            intensity: 1.3,
+            ambient: 0.12,
+            ..Light::default()
+        },
+        floor: Floor::Plain,
+        sky: Some(Sky::new(SkyKind::Sunset)),
+        view_mode: ViewMode::Lit,
+        ao_strength: 0.0,
+        camera_cut: true,
+        ..Scene3d::default()
+    };
+
+    let shared = SharedScene::default();
+    *shared.lock().unwrap() = make_scene();
+    let gpu_stats = Arc::new(Mutex::new(ResidentSkinStats::default()));
+
+    let mut app = App::new();
+    let clock = Arc::new(ManualClock::new());
+    app.set_clock(Arc::clone(&clock) as Arc<dyn rndr_core::clock::Clock>);
+    {
+        let world = app.world_mut();
+        world.insert_resource::<Arc<dyn TextEngine>>(Arc::new(ParleyText::bundled()));
+        let mut effects = GpuEffects::new();
+        effects.insert(
+            VIEWPORT_ID,
+            SpyViewport {
+                inner: Viewport::new(Arc::clone(&shared)),
+                stats: Arc::clone(&gpu_stats),
+            },
+        );
+        world.insert_resource(effects);
+        world.insert_resource(WindowArea::new(WIDTH as f32, HEIGHT as f32));
+        world.insert_resource(Input::default());
+
+        let fill = || Layout {
+            width: Size::Fill,
+            height: Size::Fill,
+            ..Layout::column()
+        };
+        let root = world.spawn((fill(), Color::rgb(0.06, 0.08, 0.12)));
+        let view = world.spawn((
+            fill(),
+            Absolute::fill(0.0),
+            EffectSlot::new(VIEWPORT_ID).animated(),
+        ));
+        set_parent(world, view, root);
+    }
+
+    let mut exporter = Exporter::new().expect("headless Vulkan Exporter must initialize");
+    let mut render_frame = |app: &mut App| -> (RgbaImage, ResidentSkinStats) {
+        clock.advance(Duration::from_millis(16));
+        app.update();
+        let painted = rndr_paint::frame(app);
+        let img = exporter
+            .render_frame(Some(app.world()), &painted, WIDTH, HEIGHT, 1.0)
+            .expect("headless Vulkan render must succeed");
+        let stats = *gpu_stats.lock().unwrap();
+        (img, stats)
+    };
+
+    // Phase A: Before priming -> 0 CPU bytes, 0 GPU models/bytes (lazy on-demand streaming).
+    let (_, stats_empty) = render_frame(&mut app);
+    assert_eq!(bridge.resident_asset_bytes(), 0);
+    assert_eq!(stats_empty.loaded_model_count, 0);
+    assert_eq!(stats_empty.loaded_gpu_bytes, 0);
+
+    // Phase B: Prime at district center -> LOD0 textured Tokyo building + character live on GPU.
+    {
+        let mut scene = shared.lock().unwrap();
+        bridge.prime_around(
+            district_center,
+            &generator,
+            &mut physics,
+            Some(&mut scene),
+            8,
+        );
+    }
+    let (img_lod0, stats_lod0) = render_frame(&mut app);
+    maybe_dump_review_png("tokyo_lod0.png", &img_lod0);
+    let cpu_lod0_bytes = bridge.resident_asset_bytes();
+    assert!(
+        cpu_lod0_bytes > 0 && bridge.active_streamed_skin_count() == 2,
+        "LOD0 streaming must mount 2 textured skins (skins={}, cpu_bytes={cpu_lod0_bytes})",
+        bridge.active_streamed_skin_count()
+    );
+    assert_eq!(
+        stats_lod0.loaded_model_count, 2,
+        "GPU Skins cache must hold both LOD0 textured models"
+    );
+    assert!(
+        stats_lod0.loaded_texture_count >= 2 && stats_lod0.loaded_gpu_bytes > 0,
+        "GPU Skins cache must upload real PBR textures and buffers: {stats_lod0:?}"
+    );
+
+    // Phase C: Move player focus outward -> LOD transitions to LOD2, evicting LOD0 on both CPU & GPU!
+    let far_lod_focus = district_center + Vec3::new(0.0, 0.0, 34.0);
+    {
+        let mut scene = shared.lock().unwrap();
+        bridge.update(
+            far_lod_focus,
+            Vec3::ZERO,
+            &generator,
+            &mut physics,
+            Some(&mut scene),
+        );
+    }
+    let (img_lod2, stats_lod2) = render_frame(&mut app);
+    maybe_dump_review_png("tokyo_lod2.png", &img_lod2);
+    assert!(
+        bridge.total_assets_evicted() >= 2,
+        "superseded LOD0 models must be evicted on CPU (evicted={})",
+        bridge.total_assets_evicted()
+    );
+    assert!(
+        stats_lod2.loaded_model_count == 2
+            && stats_lod2.loaded_triangle_count < stats_lod0.loaded_triangle_count
+            && stats_lod2.loaded_gpu_bytes < stats_lod0.loaded_gpu_bytes,
+        "GPU Skins cache must swap to coarser LOD and drop geometry/bytes (lod0={stats_lod0:?}, lod2={stats_lod2:?})"
+    );
+
+    // Phase D: Travel past unload hysteresis -> complete CPU & GPU eviction back to 0 bytes!
+    let unload_focus = district_center + Vec3::new(0.0, 0.0, 140.0);
+    {
+        let mut scene = shared.lock().unwrap();
+        for _ in 0..4 {
+            bridge.update(
+                unload_focus,
+                Vec3::ZERO,
+                &generator,
+                &mut physics,
+                Some(&mut scene),
+            );
+        }
+    }
+    let (_, stats_evicted) = render_frame(&mut app);
+    assert_eq!(bridge.active_streamed_skin_count(), 0);
+    assert_eq!(bridge.resident_asset_bytes(), 0);
+    assert_eq!(
+        stats_evicted,
+        ResidentSkinStats::default(),
+        "GPU Skins cache must evict all models, textures, and buffers back to 0 bytes"
+    );
+
+    // Phase E: Tight memory budget forces LOD downgrade/eviction strictly <= budget!
+    let lod2_bytes_total = {
+        let mut sum = 0usize;
+        for glb in [&tower_bundle.lod_glbs[2], &runner_bundle.lod_glbs[2]] {
+            let m = Model::read(glb.clone()).expect("LOD2 GLB parses");
+            sum += rndr_game::estimate_model_memory_bytes(&m);
+        }
+        sum
+    };
+    assert!(
+        lod2_bytes_total < cpu_lod0_bytes,
+        "LOD2 combined footprint ({lod2_bytes_total}) must be strictly smaller than LOD0 ({cpu_lod0_bytes})"
+    );
+    let tight_budget = lod2_bytes_total + (cpu_lod0_bytes - lod2_bytes_total) / 2;
+    let mut budgeted_bridge = StreamingWorldBridge::new(
+        stream_cfg,
+        StreamingBridgeConfig {
+            sync_terrain_colliders: false,
+            sync_prop_colliders: false,
+            sync_scene_cubes: false,
+            sync_scene_skins: true,
+            sync_nav_obstacles: false,
+            terrain_visual_blocks: false,
+            max_resident_asset_bytes: tight_budget,
+        },
+    )
+    .expect("valid budgeted bridge");
+    budgeted_bridge.register_asset_lod_glbs("tokyo_neon_tower", tower_bundle.lod_glbs);
+    budgeted_bridge.register_asset_lod_glbs("tokyo_runner_character", runner_bundle.lod_glbs);
+    {
+        let mut scene = shared.lock().unwrap();
+        budgeted_bridge.prime_around(
+            district_center,
+            &generator,
+            &mut physics,
+            Some(&mut scene),
+            8,
+        );
+    }
+    let (_, stats_budgeted) = render_frame(&mut app);
+    assert!(
+        budgeted_bridge.resident_asset_bytes() <= tight_budget,
+        "resident asset bytes ({}) must stay strictly within tight budget ({tight_budget})",
+        budgeted_bridge.resident_asset_bytes()
+    );
+    assert!(
+        stats_budgeted.loaded_model_count >= 1
+            && stats_budgeted.loaded_gpu_bytes < stats_lod0.loaded_gpu_bytes,
+        "budgeted GPU render must downgrade/evict below full LOD0 footprint (budgeted={stats_budgeted:?}, lod0={stats_lod0:?})"
+    );
+}
+
+/// Proves that running a `rndr_pipeline`-compiled crimson SSS Ossified Brute across a
+/// stationary camera frame under Wave 3 `TaaConfig::default()` produces zero trailing ghost
+/// trails in the disoccluded wake thanks to per-bone `Rg16Float` motion vectors and
+/// `prev_depth` disocclusion rejection.
+#[cfg(feature = "export")]
+#[test]
+fn epic_running_brute_stationary_camera_taa_zero_ghost_trails() {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use rndr_core::clock::ManualClock;
+    use rndr_core::{
+        set_parent, Absolute, App, EffectSlot, Input, Layout, Size, TextEngine,
+        Viewport as WindowArea,
+    };
+    use rndr_motion::{
+        Cube, Floor, Light, OrbitCamera, Shape, SharedScene, Skin, Sky, SkyKind, TaaConfig,
+        ViewMode, Viewport,
+    };
+    use rndr_render::{Exporter, GpuEffects, ParleyText, RgbaImage};
+
+    const VIEWPORT_ID: u64 = 12;
+    const WIDTH: u32 = 256;
+    const HEIGHT: u32 = 144;
+
+    // 1. Compile a vivid crimson Ossified Brute model with SSS PbrExtensions via rndr_pipeline.
+    let brute_ext = PbrExtensions {
+        subsurface_strength: 0.85,
+        subsurface_color: [0.95, 0.16, 0.10],
+        subsurface_extent: 0.65,
+        ..PbrExtensions::default()
+    };
+    let mut brute_recipe = build_multires_carapace_recipe("running_brute_taa", 32, false);
+    brute_recipe.bake.supersample = 1;
+    brute_recipe.material.preset_name = "ossified_brute_flesh".to_owned();
+    brute_recipe
+        .material
+        .colors
+        .insert("pale_flesh".to_owned(), [0.92, 0.14, 0.10]);
+    brute_recipe
+        .material
+        .colors
+        .insert("necrosis_crevice".to_owned(), [0.65, 0.08, 0.06]);
+    brute_recipe
+        .material
+        .colors
+        .insert("bleached_bone".to_owned(), [0.94, 0.20, 0.14]);
+    let brute_exec = FullPipelineExecutor::new().with_material(
+        CreatureMaterialSpec::new("CrimsonBrute", Color::rgb(0.92, 0.12, 0.10), 0.05, 0.55)
+            .with_extensions(brute_ext),
+    );
+    let mut cache = PipelineCache::new();
+    let compiled = AssetPipeline::compile(&brute_recipe, &mut cache, &brute_exec)
+        .expect("running brute compile must succeed");
+    let brute_model = Arc::new(
+        Model::read(compiled.glb_bytes.expect("brute GLB bytes"))
+            .expect("brute GLB must parse via Model::read"),
+    );
+
+    // 2. Completely stationary camera looking across a clean neutral valley floor.
+    let make_brute_scene = |x: f32, yaw_stride: f32, taa: Option<TaaConfig>, cut: bool| {
+        let mut scene = Scene3d {
+            camera: OrbitCamera {
+                target: Vec3::new(0.0, 0.9, 0.0),
+                yaw: 0.0,
+                pitch: 0.12,
+                distance: 6.2,
+                ..OrbitCamera::default()
+            },
+            light: Light {
+                toward: Vec3::new(-0.25, 0.72, 0.65).normalize(),
+                color: Color::rgb(1.0, 0.97, 0.94),
+                intensity: 1.35,
+                ambient: 0.18,
+                ..Light::default()
+            },
+            floor: Floor::Plain,
+            sky: Some(Sky::new(SkyKind::Day)),
+            view_mode: ViewMode::Lit,
+            ao_strength: 0.0,
+            taa,
+            camera_cut: cut,
+            ..Scene3d::default()
+        };
+        scene.cubes.push(Cube {
+            shape: Shape::Bone,
+            position: Vec3::new(x, 0.95, 0.0),
+            rotation: Quat::from_rotation_y(yaw_stride),
+            scale: Vec3::splat(1.25),
+            ..Cube::default()
+        });
+        scene.skins.push(Skin {
+            model: Arc::clone(&brute_model),
+            bones: vec![0],
+            morphs: Vec::new(),
+        });
+        scene
+    };
+
+    let shared = SharedScene::default();
+    let mut app = App::new();
+    let clock = Arc::new(ManualClock::new());
+    app.set_clock(Arc::clone(&clock) as Arc<dyn rndr_core::clock::Clock>);
+    {
+        let world = app.world_mut();
+        world.insert_resource::<Arc<dyn TextEngine>>(Arc::new(ParleyText::bundled()));
+        let mut effects = GpuEffects::new();
+        effects.insert(VIEWPORT_ID, Viewport::new(Arc::clone(&shared)));
+        world.insert_resource(effects);
+        world.insert_resource(WindowArea::new(WIDTH as f32, HEIGHT as f32));
+        world.insert_resource(Input::default());
+
+        let fill = || Layout {
+            width: Size::Fill,
+            height: Size::Fill,
+            ..Layout::column()
+        };
+        let root = world.spawn((fill(), Color::rgb(0.10, 0.14, 0.18)));
+        let view = world.spawn((
+            fill(),
+            Absolute::fill(0.0),
+            EffectSlot::new(VIEWPORT_ID).animated(),
+        ));
+        set_parent(world, view, root);
+    }
+
+    let mut exporter = Exporter::new().expect("headless Vulkan Exporter must initialize");
+    let mut render_at = |app: &mut App, scene: Scene3d| -> RgbaImage {
+        *shared.lock().unwrap() = scene;
+        clock.advance(Duration::from_millis(16));
+        app.update();
+        let painted = rndr_paint::frame(app);
+        exporter
+            .render_frame(Some(app.world()), &painted, WIDTH, HEIGHT, 1.0)
+            .expect("headless Vulkan render must succeed")
+    };
+
+    // 3. Ground-truth clean reference with TAA disabled at the final sprint position (x = +1.55).
+    let ref_final = render_at(&mut app, make_brute_scene(1.55, 0.4, None, true));
+    maybe_dump_review_png("brute_notaa_ref.png", &ref_final);
+
+    // 4. Enable Wave 3 TAA: 4 warmup frames at x = -1.35, then sprint across stationary camera!
+    let taa_on = Some(TaaConfig::default());
+    let _ = render_at(&mut app, make_brute_scene(-1.35, -0.4, taa_on, true));
+    for _ in 0..3 {
+        let _ = render_at(&mut app, make_brute_scene(-1.35, -0.4, taa_on, false));
+    }
+    let sprint_steps = [(-0.65_f32, -0.2_f32), (0.0, 0.0), (0.65, 0.2), (1.55, 0.4)];
+    let mut taa_final = ref_final.clone();
+    for (x, yaw) in sprint_steps {
+        taa_final = render_at(&mut app, make_brute_scene(x, yaw, taa_on, false));
+    }
+    maybe_dump_review_png("brute_taa_sprint.png", &taa_final);
+
+    // 5. Measure disoccluded wake (center band 26%..56% where the Brute ran through at x=-0.65,
+    //    x=0.0, and x=+0.65) vs clean no-TAA reference: assert ZERO ghost trails!
+    let (ref_px, rem0) = ref_final.rgba.as_chunks::<4>();
+    let (taa_px, rem1) = taa_final.rgba.as_chunks::<4>();
+    assert!(rem0.is_empty() && rem1.is_empty());
+
+    let mut wake_max_delta = 0u8;
+    let mut wake_max_red_bleed = 0u8;
+    let mut wake_delta_sum = 0u64;
+    let mut wake_samples = 0u64;
+    // Measure below the sky/grass horizon (42%..66% height) across the exact wake band (26%..56% width)
+    // where the crimson Brute sprinted through on frames t-3, t-2, and t-1.
+    for y in (HEIGHT * 42 / 100)..(HEIGHT * 66 / 100) {
+        for x in (WIDTH * 26 / 100)..(WIDTH * 56 / 100) {
+            let idx = (y * WIDTH + x) as usize;
+            let [r0, g0, b0, _] = ref_px[idx];
+            let [r1, g1, b1, _] = taa_px[idx];
+            let d = r0.abs_diff(r1).max(g0.abs_diff(g1)).max(b0.abs_diff(b1));
+            wake_max_delta = wake_max_delta.max(d);
+            wake_max_red_bleed = wake_max_red_bleed.max(r1.saturating_sub(r0));
+            wake_delta_sum += u64::from(d);
+            wake_samples += 1;
+        }
+    }
+    assert!(
+        wake_samples > 200,
+        "wake measurement window must cover background pixels"
+    );
+    let wake_mean_delta = wake_delta_sum as f64 / wake_samples as f64;
+    assert!(
+        wake_max_delta < 12 && wake_max_red_bleed <= 6 && wake_mean_delta < 2.0,
+        "running Brute under stationary-camera TAA left ghost trail in disoccluded wake (max_delta={wake_max_delta}, red_bleed={wake_max_red_bleed}, mean_delta={wake_mean_delta:.2})"
+    );
+
+    // 6. Verify the moving Brute's final silhouette on the right half remains vivid crimson (no smearing).
+    let mut brute_crimson_pixels = 0usize;
+    for y in (HEIGHT * 25 / 100)..(HEIGHT * 78 / 100) {
+        for x in (WIDTH * 60 / 100)..(WIDTH * 94 / 100) {
+            let idx = (y * WIDTH + x) as usize;
+            let [r, g, b, _] = taa_px[idx];
+            if r > g.saturating_add(30) && r > b.saturating_add(30) {
+                brute_crimson_pixels += 1;
+            }
+        }
+    }
+    assert!(
+        brute_crimson_pixels > 40,
+        "sprinting Brute silhouette must remain vivid crimson without TAA smearing (crimson_px={brute_crimson_pixels})"
+    );
+}

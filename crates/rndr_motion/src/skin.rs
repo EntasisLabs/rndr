@@ -15,8 +15,24 @@ use crate::document::Look;
 use crate::model::{Model, Piece, Stuff};
 use crate::scene::{Scene3d, ViewMode};
 use crate::viewport::{
-    bytes, gbuf_pipeline, is_clear, is_gone, look_of, pipeline, shadow_pipeline, Depth, Layouts,
+    bytes, gbuf_pipeline, is_clear, is_gone, look_of, pipeline, shadow_pipeline, velocity_pipeline,
+    Depth, Layouts,
 };
+
+/// Live GPU residency telemetry for skinned [`Model`] caches owned by a [`Viewport`](crate::Viewport).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ResidentSkinStats {
+    /// Number of distinct [`Model`] instances currently resident on the GPU.
+    pub loaded_model_count: usize,
+    /// Total mesh pieces currently resident across all loaded models.
+    pub loaded_piece_count: usize,
+    /// Total triangles currently resident across all loaded model pieces.
+    pub loaded_triangle_count: usize,
+    /// Number of decoded PBR textures currently resident across all loaded models.
+    pub loaded_texture_count: usize,
+    /// Total GPU memory bytes occupied by resident skin vertex, index, morph, material, and texture data.
+    pub loaded_gpu_bytes: usize,
+}
 
 #[derive(Clone, Copy)]
 pub(crate) enum SkinView {
@@ -65,6 +81,8 @@ pub(crate) struct Skins {
     cutout_depth: wgpu::RenderPipeline,
     /// 1x G-buffer prepass writing normal, roughness, and F0 for SSR.
     gbuf: wgpu::RenderPipeline,
+    /// Lazily created `(solid, cutout)` per-bone screen-space velocity pipelines for TAA.
+    velocity: Option<(wgpu::RenderPipeline, wgpu::RenderPipeline)>,
     material_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     /// Uploaded models in the scene, cached by `Arc<Model>` identity.
@@ -76,11 +94,13 @@ pub(crate) struct Skins {
 
 struct Shown {
     model: usize,
+    model_ref: Arc<Model>,
     face: Arc<[Option<wgpu::Buffer>]>,
     schedule: Vec<Work>,
     pose_bytes: Vec<u8>,
     whole_bytes: [u32; 8],
     pose: wgpu::BindGroup,
+    prev_pose: wgpu::BindGroup,
     /// `SkinIn.whole` + `SkinIn.whole_pbr` in `viewport.wgsl`.
     whole: wgpu::Buffer,
     is_clear: bool,
@@ -100,11 +120,14 @@ struct Loaded {
     pieces: Vec<LoadedPiece>,
     /// Exact morph-weight bits, scoped to this model and vertex layout.
     faces: HashMap<Vec<u32>, Face>,
+    texture_count: usize,
+    texture_bytes: usize,
 }
 
 struct LoadedPiece {
     geometry: Geometry,
     material: wgpu::BindGroup,
+    material_uniform_bytes: usize,
     blend: bool,
     has_cutoff: bool,
     /// Whether it is strands, which cover a part of a pixel.
@@ -190,6 +213,7 @@ impl Skins {
             thin_shadow: shadow(("skin_thin_vs", Some("thin_fs"))),
             cutout_depth,
             gbuf,
+            velocity: None,
             material_layout: layouts.pbr_material.clone(),
             sampler,
             loaded: Vec::new(),
@@ -221,11 +245,14 @@ impl Skins {
                 }
             }
         }
-        // Same slot is just a hint. Only identical GPU payloads can reuse an
-        // immutable binding, even when actors reorder or change models.
-        let mut last = std::mem::take(&mut self.shown).into_iter();
+        // Match previous instances by slot + model identity (falling back to any unclaimed
+        // matching model if actors reordered) so per-bone velocity stays exact across frames.
+        let mut old_shown: Vec<Option<Shown>> = std::mem::take(&mut self.shown)
+            .into_iter()
+            .map(Some)
+            .collect();
         self.shown.reserve(scene.skins.len());
-        for skin in &scene.skins {
+        for (slot, skin) in scene.skins.iter().enumerate() {
             let Some(boxes) = skin.boxes(&scene.cubes) else {
                 continue;
             };
@@ -238,7 +265,23 @@ impl Skins {
                 self.loaded.len() - 1
             });
             let face = self.loaded[model].face(cx, &skin.morphs);
-            let mut previous = last.next();
+            let mut previous = if old_shown
+                .get(slot)
+                .and_then(|o| o.as_ref())
+                .is_some_and(|old| Arc::ptr_eq(&old.model_ref, &skin.model))
+            {
+                old_shown[slot].take()
+            } else if let Some(found) = old_shown.iter_mut().find(|o| {
+                o.as_ref()
+                    .is_some_and(|old| Arc::ptr_eq(&old.model_ref, &skin.model))
+            }) {
+                found.take()
+            } else {
+                old_shown.get_mut(slot).and_then(Option::take)
+            };
+            let same_model = previous
+                .as_ref()
+                .is_some_and(|old| Arc::ptr_eq(&old.model_ref, &skin.model));
             let pose = skin.model.pose(&boxes);
             // Reuse scratch capacity by slot, never last frame's decisions.
             let mut schedule = previous
@@ -265,6 +308,14 @@ impl Skins {
                     }],
                 })
             };
+            let prev_pose = if !scene.camera_cut && same_model {
+                previous
+                    .as_ref()
+                    .filter(|old| old.pose_bytes.len() == pose_bytes.len())
+                    .map_or_else(|| pose.clone(), |old| old.pose.clone())
+            } else {
+                pose.clone()
+            };
             let [opacity, glow, shine, _] = look_of(look);
             let whole_floats = [
                 opacity,
@@ -289,8 +340,10 @@ impl Skins {
             let has_blend = self.loaded[model].pieces.iter().any(|p| p.blend);
             self.shown.push(Shown {
                 model,
+                model_ref: Arc::clone(&skin.model),
                 face,
                 pose,
+                prev_pose,
                 schedule,
                 pose_bytes,
                 whole_bytes,
@@ -467,6 +520,114 @@ impl Skins {
         }
     }
 
+    /// Lazily create the `(solid, cutout)` per-bone screen-space velocity pipelines for TAA.
+    pub fn ensure_velocity(
+        &mut self,
+        device: &wgpu::Device,
+        velocity_shader: &wgpu::ShaderModule,
+        vel_frame_layout: &wgpu::BindGroupLayout,
+        layouts: &Layouts,
+    ) {
+        if self.velocity.is_some() {
+            return;
+        }
+        let buffers = [Some(wgpu::VertexBufferLayout {
+            array_stride: VERTEX_BYTES as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &VERTEX,
+        })];
+        let solid_groups = [vel_frame_layout, &layouts.pose, &layouts.pose];
+        let solid = velocity_pipeline(
+            device,
+            velocity_shader,
+            ["skin_velocity_vs", "velocity_fs"],
+            &solid_groups,
+            &buffers,
+        );
+        let cutout_groups = [
+            vel_frame_layout,
+            &layouts.pose,
+            &layouts.pose,
+            &layouts.pbr_material,
+        ];
+        let cutout = velocity_pipeline(
+            device,
+            velocity_shader,
+            ["skin_cutout_velocity_vs", "skin_cutout_velocity_fs"],
+            &cutout_groups,
+            &buffers,
+        );
+        self.velocity = Some((solid, cutout));
+    }
+
+    /// Draw opaque and alpha-cutout skinned models into the 1x TAA velocity pass.
+    pub fn draw_velocity(&self, pass: &mut wgpu::RenderPass<'_>, vel_frame: &wgpu::BindGroup) {
+        let Some((solid_pipe, cutout_pipe)) = &self.velocity else {
+            return;
+        };
+        for shown in self
+            .shown
+            .iter()
+            .filter(|shown| !shown.is_clear && !shown.is_gone)
+        {
+            let pieces = &self.loaded[shown.model].pieces;
+            if pieces.iter().any(|p| !p.blend && !p.has_cutoff) {
+                pass.set_pipeline(solid_pipe);
+                pass.set_bind_group(0, vel_frame, &[]);
+                pass.set_bind_group(1, &shown.pose, &[]);
+                pass.set_bind_group(2, &shown.prev_pose, &[]);
+                for ((piece, shaped), work) in
+                    pieces.iter().zip(shown.face.iter()).zip(&shown.schedule)
+                {
+                    if !piece.blend && !piece.has_cutoff {
+                        piece
+                            .geometry
+                            .draw(pass, shaped.as_ref(), work, SkinView::Camera);
+                    }
+                }
+            }
+            if pieces.iter().any(|p| p.has_cutoff) {
+                pass.set_pipeline(cutout_pipe);
+                pass.set_bind_group(0, vel_frame, &[]);
+                pass.set_bind_group(1, &shown.pose, &[]);
+                pass.set_bind_group(2, &shown.prev_pose, &[]);
+                for ((piece, shaped), work) in
+                    pieces.iter().zip(shown.face.iter()).zip(&shown.schedule)
+                {
+                    if piece.has_cutoff {
+                        pass.set_bind_group(3, &piece.material, &[]);
+                        piece
+                            .geometry
+                            .draw(pass, shaped.as_ref(), work, SkinView::Camera);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Current GPU residency statistics across all cached [`Model`] uploads.
+    pub fn resident_stats(&self) -> ResidentSkinStats {
+        let mut stats = ResidentSkinStats {
+            loaded_model_count: self.loaded.len(),
+            ..ResidentSkinStats::default()
+        };
+        for loaded in &self.loaded {
+            stats.loaded_piece_count += loaded.pieces.len();
+            stats.loaded_texture_count += loaded.texture_count;
+            stats.loaded_gpu_bytes += loaded.texture_bytes;
+            for piece in &loaded.pieces {
+                stats.loaded_triangle_count += piece.geometry.triangle_count();
+                stats.loaded_gpu_bytes += piece.geometry.gpu_bytes() + piece.material_uniform_bytes;
+            }
+            for face in loaded.faces.values() {
+                for buf in face.pieces.iter().flatten() {
+                    stats.loaded_gpu_bytes += buf.size() as usize;
+                }
+            }
+        }
+        stats
+    }
+
     fn draw_one(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
@@ -493,6 +654,8 @@ impl Skins {
         // Track which picture slots need sRGB vs linear upload so normal/MR/AO maps are never gamma-corrupted.
         let mut srgb_views: Vec<Option<wgpu::TextureView>> = vec![None; model.pictures.len()];
         let mut linear_views: Vec<Option<wgpu::TextureView>> = vec![None; model.pictures.len()];
+        let mut texture_count = 0usize;
+        let mut texture_bytes = 0usize;
 
         for piece in &model.pieces {
             for idx in [piece.picture, piece.pbr.emissive_texture]
@@ -500,7 +663,11 @@ impl Skins {
                 .flatten()
             {
                 if idx < model.pictures.len() && srgb_views[idx].is_none() {
-                    srgb_views[idx] = picture(cx, &model.pictures[idx], true);
+                    if let Some((view, bytes)) = picture(cx, &model.pictures[idx], true) {
+                        srgb_views[idx] = Some(view);
+                        texture_count += 1;
+                        texture_bytes += bytes;
+                    }
                 }
             }
             for idx in [
@@ -512,7 +679,11 @@ impl Skins {
             .flatten()
             {
                 if idx < model.pictures.len() && linear_views[idx].is_none() {
-                    linear_views[idx] = picture(cx, &model.pictures[idx], false);
+                    if let Some((view, bytes)) = picture(cx, &model.pictures[idx], false) {
+                        linear_views[idx] = Some(view);
+                        texture_count += 1;
+                        texture_bytes += bytes;
+                    }
                 }
             }
         }
@@ -563,6 +734,8 @@ impl Skins {
             model: Arc::clone(model),
             pieces,
             faces: HashMap::new(),
+            texture_count,
+            texture_bytes,
         }
     }
 
@@ -639,6 +812,7 @@ impl Skins {
             &bytes(&mat_floats),
             wgpu::BufferUsages::UNIFORM,
         );
+        let material_uniform_bytes = mat_buf.size() as usize;
         let material = cx.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("motion-skin-pbr"),
             layout: &self.material_layout,
@@ -677,6 +851,7 @@ impl Skins {
         LoadedPiece {
             geometry: Geometry::upload(cx, piece, self.wireframe),
             material,
+            material_uniform_bytes,
             blend: piece.blend,
             has_cutoff: !piece.blend && piece.cutoff > 0.0,
             is_hair: !piece.blend && piece.cutoff > 0.0 && piece.pbr.stuff == Stuff::Hair,
@@ -721,7 +896,7 @@ fn buffer(
 /// Width, height and RGBA.
 type Level = (u32, u32, Vec<u8>);
 
-fn picture(cx: &EffectContext<'_>, file: &[u8], srgb: bool) -> Option<wgpu::TextureView> {
+fn picture(cx: &EffectContext<'_>, file: &[u8], srgb: bool) -> Option<(wgpu::TextureView, usize)> {
     let raster = rndr_render::decode(file).ok()?;
     let limit = cx.device.limits().max_texture_dimension_2d;
     let mut levels: Vec<Level> = vec![(raster.width, raster.height, raster.rgba)];
@@ -731,7 +906,8 @@ fn picture(cx: &EffectContext<'_>, file: &[u8], srgb: bool) -> Option<wgpu::Text
         }
         levels.push(next);
     }
-    Some(upload_levels(cx, &levels, srgb))
+    let total_bytes: usize = levels.iter().map(|(_, _, rgba)| rgba.len()).sum();
+    Some((upload_levels(cx, &levels, srgb), total_bytes))
 }
 
 fn half((width, height, rgba): &Level) -> Option<Level> {

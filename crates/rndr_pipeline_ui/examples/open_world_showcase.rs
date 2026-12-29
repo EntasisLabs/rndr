@@ -2111,8 +2111,10 @@ fn run_open_world_simulation(
         sync_terrain_colliders: true,
         sync_prop_colliders: true,
         sync_scene_cubes: false,
+        sync_scene_skins: false,
         sync_nav_obstacles: true,
         terrain_visual_blocks: false,
+        ..StreamingBridgeConfig::default()
     };
     let mut bridge = StreamingWorldBridge::new(stream_cfg, bridge_cfg)?;
     let generator = ValleyWorldGenerator {

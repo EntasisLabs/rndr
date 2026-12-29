@@ -185,6 +185,8 @@ pub use sequencer::{
     Sequencer, TRACK_DOF_APERTURE, TRACK_EXPOSURE, TRACK_FOG_DENSITY, TRACK_LIGHT_INTENSITY,
     TRACK_SSR_STRENGTH,
 };
+#[cfg(feature = "viewport")]
+pub use skin::ResidentSkinStats;
 pub use sound::{Cue, Sound, SoundTrack};
 pub use spatial_audio::{
     AudioListener, DistanceAttenuation, DistanceModel, ReverbConfig, SoundCone, SourceId,

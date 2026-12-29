@@ -813,7 +813,7 @@ pub struct StreamingLodEntry {
 
 /// Self-contained runtime streaming asset descriptor bundling bounds, automatic
 /// physics collision proxies, per-LOD streaming telemetry, PBR surface hints,
-/// and optional `.glb` binary payload.
+/// and per-LOD `.glb` binary payloads.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StreamingAssetBundle {
     /// Asset identifier copied from the compiled recipe.
@@ -826,8 +826,35 @@ pub struct StreamingAssetBundle {
     pub lods: Vec<StreamingLodEntry>,
     /// Extended PBR shading hints for runtime material setup.
     pub pbr_hints: PbrSurfaceHints,
-    /// Optional binary glTF 2.0 (`.glb`) payload.
+    /// Optional binary glTF 2.0 (`.glb`) payload (finest LOD0 for backward compatibility).
     pub glb_bytes: Option<Vec<u8>>,
+    /// Per-LOD binary glTF 2.0 (`.glb`) payloads ordered from finest (`LOD0`) to coarsest.
+    #[serde(default)]
+    pub lod_glbs: Vec<Vec<u8>>,
+}
+
+impl StreamingAssetBundle {
+    /// Returns the binary glTF 2.0 (`.glb`) payload for `lod`, falling back to the
+    /// coarsest available LOD when `lod` exceeds `lod_glbs.len()` or to [`Self::glb_bytes`]
+    /// when `lod_glbs` is empty.
+    pub fn glb_for_lod(&self, lod: usize) -> Option<&[u8]> {
+        if !self.lod_glbs.is_empty() {
+            let clamped = lod.min(self.lod_glbs.len() - 1);
+            let bytes = &self.lod_glbs[clamped];
+            if !bytes.is_empty() {
+                return Some(bytes.as_slice());
+            }
+            if let Some(fallback) = self.lod_glbs.iter().rev().find(|b| !b.is_empty()) {
+                return Some(fallback.as_slice());
+            }
+        }
+        self.glb_bytes.as_deref().filter(|bytes| !bytes.is_empty())
+    }
+
+    /// Returns the encoded `.glb` payload byte length for `lod`, or `0` if unavailable.
+    pub fn lod_payload_bytes(&self, lod: usize) -> usize {
+        self.glb_for_lod(lod).map_or(0, <[u8]>::len)
+    }
 }
 
 // =============================================================================
@@ -1191,12 +1218,38 @@ mod tests {
                 subsurface_extent: 0.04,
             },
             glb_bytes: Some(b"glTF\x02\x00\x00\x00\x0c\x00\x00\x00".to_vec()),
+            lod_glbs: vec![
+                b"glTF\x02\x00\x00\x00\x0c\x00\x00\x00".to_vec(),
+                b"glTF\x02\x00\x00\x00\x08\x00\x00\x00".to_vec(),
+            ],
         };
+
+        assert_eq!(bundle.glb_for_lod(0), Some(bundle.lod_glbs[0].as_slice()));
+        assert_eq!(bundle.glb_for_lod(1), Some(bundle.lod_glbs[1].as_slice()));
+        assert_eq!(bundle.glb_for_lod(5), Some(bundle.lod_glbs[1].as_slice()));
+        assert_eq!(bundle.lod_payload_bytes(0), bundle.lod_glbs[0].len());
+        assert_eq!(bundle.lod_payload_bytes(1), bundle.lod_glbs[1].len());
 
         let encoded =
             serde_json::to_string_pretty(&bundle).expect("serialize StreamingAssetBundle");
         let decoded: StreamingAssetBundle =
             serde_json::from_str(&encoded).expect("deserialize StreamingAssetBundle");
         assert_eq!(decoded, bundle);
+
+        // Verify #[serde(default)] fallback to `glb_bytes` when `lod_glbs` is absent in JSON.
+        let mut legacy_json: serde_json::Value =
+            serde_json::from_str(&encoded).expect("parse JSON value");
+        legacy_json
+            .as_object_mut()
+            .expect("object")
+            .remove("lod_glbs");
+        let legacy: StreamingAssetBundle =
+            serde_json::from_value(legacy_json).expect("deserialize legacy bundle");
+        assert!(legacy.lod_glbs.is_empty());
+        assert_eq!(legacy.glb_for_lod(0), legacy.glb_bytes.as_deref());
+        assert_eq!(
+            legacy.lod_payload_bytes(2),
+            legacy.glb_bytes.as_ref().unwrap().len()
+        );
     }
 }
