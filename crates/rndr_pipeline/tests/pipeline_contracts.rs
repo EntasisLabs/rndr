@@ -9,18 +9,20 @@ use std::f32::consts::FRAC_PI_2;
 use std::io::Cursor;
 
 use glam::{Quat, Vec3};
-use rndr_character::Character;
+use rndr_character::{Character, PbrExtensions};
 use rndr_core::Color;
 use rndr_motion::{BrushAlpha, Form, Model, SculptBrush};
 use rndr_pipeline::{
-    auto_retopologize, bake_high_to_low, extract_surface_mesh, unwrap_and_pack_uvs,
-    AnatomyAttachment, AnatomyKind, AssemblyNode, AssetPipeline, AssetRecipe, BakeConfig,
-    BakeStageSpec, BakeTriMesh, ClothCollider, ClothSimConfig, ClothSimulator, CorrectiveShapeSpec,
-    CreatureMaterialSpec, CustomMaskBitmap, EdgeId, FullPipelineExecutor, GeometrySource,
-    HalfEdgeMesh, KitbashAssembly, KitbashPart, LayerSurface, LinearRgb, LodStageSpec,
-    MaterialLayer, MaterialStack, MaterialStageSpec, PipelineCache, RetopoConfig, RetopoStageSpec,
-    RigStageSpec, SdfBoolOp, SdfField, SdfPrimitive, SmartMask, SparseSdfGrid, StageKind,
-    UvUnwrapConfig,
+    auto_retopologize, bake_high_to_low, bake_high_to_low_with_options, compute_uv_stretch,
+    compute_vertex_tangents, extract_surface_mesh, unwrap_and_pack_uvs,
+    unwrap_and_pack_uvs_with_options, AnatomyAttachment, AnatomyKind, AssemblyNode, AssetPipeline,
+    AssetRecipe, BakeConfig, BakeQualityOptions, BakeStageSpec, BakeTriMesh, ClothCollider,
+    ClothSimConfig, ClothSimulator, CorrectiveShapeSpec, CreatureMaterialSpec, CustomMaskBitmap,
+    EdgeId, FullPipelineExecutor, GeometrySource, HalfEdgeMesh, KitbashAssembly, KitbashPart,
+    LayerSurface, LinearRgb, LodStageSpec, MaterialLayer, MaterialStack, MaterialStageSpec,
+    MultiresAlphaKind, MultiresStampSpec, PbrSurfaceHints, PipelineCache, ProxyBuildConfig,
+    RetopoConfig, RetopoStageSpec, RigStageSpec, SdfBoolOp, SdfField, SdfPrimitive, SmartMask,
+    SparseSdfGrid, StageKind, UvPackOptions, UvPackingMode, UvUnwrapConfig,
 };
 
 fn decode_png_rgba8(bytes: &[u8]) -> (u32, u32, Vec<u8>) {
@@ -152,6 +154,7 @@ fn creature_end_to_end_full_pipeline_and_incremental_material_cache() {
         ao_samples: 8,
         thickness_samples: 4,
         dilation_px: 2,
+        ..BakeStageSpec::default()
     };
     recipe.material = MaterialStageSpec {
         preset_name: "organic_creature_hide".to_string(),
@@ -476,6 +479,7 @@ fn robot_end_to_end_full_pipeline_and_incremental_lod_cache() {
         ao_samples: 8,
         thickness_samples: 4,
         dilation_px: 2,
+        ..BakeStageSpec::default()
     };
     recipe.material = MaterialStageSpec {
         preset_name: "worn_robot_armor".to_string(),
@@ -608,6 +612,7 @@ fn unrigged_static_asset_embeds_cooked_pbr_textures_in_glb() {
         ao_samples: 8,
         thickness_samples: 4,
         dilation_px: 2,
+        ..BakeStageSpec::default()
     };
     recipe.material = MaterialStageSpec {
         preset_name: "worn_robot_armor".to_string(),
@@ -882,4 +887,256 @@ fn sdf_sculpt_to_retopo_bake_and_custom_bitmap_material_bridge() {
         .expect("smart material stack with custom bitmap should bake");
     assert_eq!(pbr.albedo_rgba8.len(), 32 * 32 * 4);
     assert_eq!(pbr.metallic_roughness_rgba8.len(), 32 * 32 * 4);
+}
+
+#[test]
+fn asset_fidelity_v2_multires_supersampled_bake_tangents_pbr_extensions_and_streaming_bundle() {
+    // 1. Build a multires sculpted asset with RivetRing + SoftDome stamps on a cube base.
+    let base_mesh = HalfEdgeMesh::box_mesh(Vec3::new(0.425, 0.425, 0.425));
+    let stamps = vec![
+        MultiresStampSpec {
+            level: 1,
+            center: Vec3::new(0.0, 0.425, 0.0),
+            extent: 0.35,
+            strength: 0.06,
+            alpha: MultiresAlphaKind::SoftDome,
+        },
+        MultiresStampSpec {
+            level: 1,
+            center: Vec3::new(0.425, 0.0, 0.0),
+            extent: 0.28,
+            strength: 0.04,
+            alpha: MultiresAlphaKind::RivetRing,
+        },
+    ];
+
+    let mut recipe = AssetRecipe::new(
+        "multires_armored_carapace",
+        GeometrySource::Multires {
+            base_mesh,
+            subdivision_levels: 1,
+            stamps,
+        },
+    );
+    recipe.retopo = RetopoStageSpec {
+        enabled: true,
+        target_triangles: 64,
+        uv_angle_threshold_deg: 55.0,
+        uv_gutter_px: 2,
+        uv_atlas_size: 128,
+    };
+    recipe.bake = BakeStageSpec {
+        enabled: true,
+        texture_width: 32,
+        texture_height: 32,
+        cage_offset: 0.06,
+        max_ray_distance: 0.30,
+        ao_samples: 8,
+        thickness_samples: 4,
+        dilation_px: 2,
+        supersample: 1,
+    };
+    recipe.material = MaterialStageSpec {
+        preset_name: "cobalt_axle_mech".to_string(),
+        revision_tag: 1,
+        ..MaterialStageSpec::default()
+    };
+    recipe.rig = RigStageSpec {
+        enabled: true,
+        template_name: "asymmetric_mech".to_string(),
+        scale: 1.0,
+        revision_tag: 1,
+    };
+    recipe.lods = LodStageSpec {
+        ratios: vec![1.0, 0.6],
+        distances: vec![12.0, 40.0],
+        preserve_material_boundaries: true,
+        preserve_uv_seams: true,
+    };
+
+    let rich_ext = PbrExtensions {
+        clearcoat_factor: 0.85,
+        clearcoat_roughness: 0.12,
+        sheen_color: [0.35, 0.42, 0.58],
+        sheen_roughness: 0.45,
+        anisotropy_strength: 0.65,
+        anisotropy_rotation: 0.52,
+        subsurface_strength: 0.40,
+        subsurface_color: [0.85, 0.25, 0.18],
+        subsurface_extent: 0.035,
+    };
+
+    let executor = FullPipelineExecutor::new().with_material(
+        CreatureMaterialSpec::new("CarapaceClearcoat", Color::WHITE, 0.32, 0.20)
+            .with_extensions(rich_ext),
+    );
+
+    let mut cache = PipelineCache::new();
+    let compiled_1x = AssetPipeline::compile(&recipe, &mut cache, &executor)
+        .expect("1x multires compile should succeed");
+    assert_eq!(compiled_1x.report.stages_executed().len(), 7);
+
+    // 2. Flipping bake supersample 1 -> 2 must invalidate HighToLowBake -> MaterialCook -> GlbPackage
+    //    while keeping SourceGeometry, RetopoAndUv, RigAndCorrectives, and SkinAwareLods cached.
+    let mut recipe_2x = recipe.clone();
+    recipe_2x.bake.supersample = 2;
+    let compiled_2x = AssetPipeline::compile(&recipe_2x, &mut cache, &executor)
+        .expect("2x RGSS multires compile should succeed");
+    assert_eq!(
+        compiled_2x.report.stages_executed(),
+        vec![
+            StageKind::HighToLowBake,
+            StageKind::MaterialCook,
+            StageKind::GlbPackage,
+        ]
+    );
+    assert_eq!(compiled_2x.report.stages_cached().len(), 4);
+
+    // 3. Verify conformal rotated-skyline UV unwrap, stretch metric, 2x2 RGSS bent normals,
+    //    signed displacement, and MikkTSpace-style tangents directly on the compiled meshes.
+    let high_bake = compiled_2x.high_poly.to_bake_tri_mesh();
+    let unwrapped = unwrap_and_pack_uvs_with_options(
+        &compiled_2x.low_poly.to_bake_tri_mesh(),
+        &[],
+        &UvPackOptions {
+            base: UvUnwrapConfig {
+                angle_threshold_deg: 55.0,
+                gutter_px: 2,
+                atlas_size: 128,
+                split_by_material: true,
+            },
+            conformal_iterations: 6,
+            packing_mode: UvPackingMode::RotatedSkyline,
+        },
+    )
+    .expect("conformal rotated-skyline unwrap should succeed");
+    let stretch = compute_uv_stretch(&unwrapped.mesh);
+    assert!(stretch.is_finite() && stretch >= 1.0);
+    assert!((stretch - unwrapped.mean_stretch).abs() < 1e-4);
+
+    let baked_2x = bake_high_to_low_with_options(
+        &high_bake,
+        &unwrapped.mesh,
+        &BakeQualityOptions {
+            base: BakeConfig {
+                width: 32,
+                height: 32,
+                ao_samples: 8,
+                thickness_samples: 4,
+                dilation_px: 2,
+                ..BakeConfig::default()
+            },
+            supersample: 2,
+        },
+    )
+    .expect("2x2 RGSS bake should succeed");
+    assert_eq!(baked_2x.bent_normal.len(), 32 * 32);
+    assert_eq!(baked_2x.displacement.len(), 32 * 32);
+    assert_eq!(baked_2x.bent_normal_rgba8().len(), 32 * 32 * 4);
+    assert_eq!(baked_2x.displacement_rgba8(0.25).len(), 32 * 32 * 4);
+    for bn in &baked_2x.bent_normal {
+        let len = Vec3::from_array(*bn).length();
+        assert!(
+            (len - 1.0).abs() < 1e-3,
+            "bent normal not unit length: {len}"
+        );
+    }
+
+    let tangents = compute_vertex_tangents(
+        &unwrapped.mesh.positions,
+        &unwrapped.mesh.normals,
+        &unwrapped.mesh.uvs,
+        &unwrapped.mesh.indices,
+    );
+    assert_eq!(tangents.len(), unwrapped.mesh.positions.len());
+    for (t, n) in tangents.iter().zip(&unwrapped.mesh.normals) {
+        let tv = Vec3::new(t[0], t[1], t[2]);
+        assert!((tv.length() - 1.0).abs() < 1e-3);
+        assert!(tv.dot(n.normalize_or(Vec3::Y)).abs() < 1e-3);
+        assert!(t[3] == 1.0 || t[3] == -1.0);
+    }
+
+    // 4. Verify rigged GLB exports explicit TANGENT (VEC4) + all KHR PBR extensions + extras,
+    //    and round-trips through BOTH Character::read and Model::read.
+    let rigged_glb = compiled_2x
+        .glb_bytes
+        .as_ref()
+        .expect("rigged multires compile must emit GLB");
+    let (rigged_doc, _) = parse_glb_chunks(rigged_glb);
+    assert!(
+        rigged_doc["meshes"][0]["primitives"][0]["attributes"]["TANGENT"].is_u64(),
+        "rigged GLB must export explicit TANGENT attribute"
+    );
+    let used: Vec<&str> = rigged_doc["extensionsUsed"]
+        .as_array()
+        .expect("rigged GLB must declare extensionsUsed")
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    assert!(used.contains(&"KHR_materials_clearcoat"));
+    assert!(used.contains(&"KHR_materials_sheen"));
+    assert!(used.contains(&"KHR_materials_anisotropy"));
+
+    let parsed_char =
+        Character::read(rigged_glb.clone()).expect("rigged GLB must parse via Character::read");
+    let roundtrip_ext = parsed_char.materials[0].extensions;
+    assert!((roundtrip_ext.clearcoat_factor - rich_ext.clearcoat_factor).abs() < 1e-4);
+    assert!((roundtrip_ext.clearcoat_roughness - rich_ext.clearcoat_roughness).abs() < 1e-4);
+    assert!((roundtrip_ext.sheen_color[0] - rich_ext.sheen_color[0]).abs() < 1e-4);
+    assert!((roundtrip_ext.sheen_roughness - rich_ext.sheen_roughness).abs() < 1e-4);
+    assert!((roundtrip_ext.anisotropy_strength - rich_ext.anisotropy_strength).abs() < 1e-4);
+    assert!((roundtrip_ext.anisotropy_rotation - rich_ext.anisotropy_rotation).abs() < 1e-4);
+    assert!((roundtrip_ext.subsurface_strength - rich_ext.subsurface_strength).abs() < 1e-4);
+    assert!((roundtrip_ext.subsurface_extent - rich_ext.subsurface_extent).abs() < 1e-4);
+
+    let parsed_model =
+        Model::read(rigged_glb.clone()).expect("rigged GLB must parse via Model::read");
+    assert!(parsed_model.has_pictures());
+
+    // 5. Verify unrigged GLB through FullPipelineExecutor ALSO exports TANGENT + PBR extensions.
+    let mut unrigged_recipe = recipe_2x.clone();
+    unrigged_recipe.name = "multires_static_carapace".to_string();
+    unrigged_recipe.rig.enabled = false;
+    let compiled_static = AssetPipeline::compile(&unrigged_recipe, &mut cache, &executor)
+        .expect("unrigged multires compile should succeed");
+    let static_glb = compiled_static
+        .glb_bytes
+        .as_ref()
+        .expect("unrigged compile must emit GLB");
+    let (static_doc, _) = parse_glb_chunks(static_glb);
+    assert!(static_doc["meshes"][0]["primitives"][0]["attributes"]["TANGENT"].is_u64());
+    let static_ext = &static_doc["materials"][0]["extensions"];
+    assert!(static_ext["KHR_materials_clearcoat"]["clearcoatFactor"].is_number());
+    assert!(static_ext["KHR_materials_sheen"]["sheenColorFactor"].is_array());
+    assert!(static_ext["KHR_materials_anisotropy"]["anisotropyStrength"].is_number());
+    assert!(static_doc["materials"][0]["extras"]["rndr_subsurface"]["strength"].is_number());
+    let static_model =
+        Model::read(static_glb.clone()).expect("unrigged GLB must parse via Model::read");
+    assert!(static_model.has_pictures());
+    assert!(static_doc.get("skins").is_none());
+    assert_eq!(static_model.bone_names().len(), 1);
+
+    // 6. Verify StreamingAssetBundle generation (convex hull + compound boxes + Forsyth ACMR + JSON).
+    let hints = PbrSurfaceHints::from(rich_ext);
+    let bundle = compiled_2x.to_streaming_bundle(&ProxyBuildConfig::default(), hints);
+    assert_eq!(bundle.name, recipe_2x.name);
+    assert!(bundle.collision_proxy.convex_hull.points.len() >= 4);
+    assert!(bundle.collision_proxy.convex_hull.points.len() <= 48);
+    assert!(!bundle.collision_proxy.compound_boxes.is_empty());
+    assert_eq!(bundle.lods.len(), compiled_2x.lod_chain.levels().len());
+    for entry in &bundle.lods {
+        assert!(entry.triangle_count > 0);
+        assert!(entry.estimated_bytes > 0);
+        assert!(
+            entry.acmr_after <= entry.acmr_before + 1e-3,
+            "Forsyth ACMR regressed: before={} after={}",
+            entry.acmr_before,
+            entry.acmr_after
+        );
+    }
+    assert_eq!(PbrExtensions::from(bundle.pbr_hints), rich_ext);
+    let json = serde_json::to_string(&bundle).expect("bundle should serialize");
+    let decoded: rndr_pipeline::StreamingAssetBundle =
+        serde_json::from_str(&json).expect("bundle should deserialize");
+    assert_eq!(decoded, bundle);
 }

@@ -11,7 +11,7 @@ use rndr_motion::Model;
 use serde_json::Value;
 
 use super::{Character, Notes};
-use crate::material::{from_linear, Maps, Material, Picture, Stuff};
+use crate::material::{from_linear, Maps, Material, PbrExtensions, Picture, Stuff};
 use crate::mesh::{Corner, Mesh, PointId, ShapeKey, Weights};
 use crate::motion::{BoneTrack, Motion};
 use crate::rig::BoneId;
@@ -39,7 +39,8 @@ impl Character {
             })
             .collect::<Option<_>>()
             .ok_or("some of it is in other files")?;
-        let mut reader = Reader::new(&gltf, &buffers);
+        let raw_materials = raw_material_json(file);
+        let mut reader = Reader::new(&gltf, &buffers, raw_materials);
         for node in gltf.nodes() {
             if reader.seen[node.index()] {
                 reader.mesh(&node)?;
@@ -98,6 +99,7 @@ pub(crate) fn notes(file: &[u8]) -> Option<Notes> {
 
 struct Reader<'a> {
     buffers: &'a [Vec<u8>],
+    raw_materials: Vec<Value>,
     /// Whether each node is in the scene.
     seen: Vec<bool>,
     parents: Vec<Option<usize>>,
@@ -109,6 +111,78 @@ struct Reader<'a> {
     known: HashMap<Vec<u32>, PointId>,
     materials: HashMap<Option<usize>, usize>,
     out: Character,
+}
+
+fn raw_material_json(file: &[u8]) -> Vec<Value> {
+    let root = apart(file)
+        .map(|(json, _)| json)
+        .or_else(|| serde_json::from_slice::<Value>(file).ok());
+    root.and_then(|v| v.get("materials")?.as_array().cloned())
+        .unwrap_or_default()
+}
+
+fn json_unit(obj: &Value, key: &str) -> f32 {
+    obj.get(key)
+        .and_then(Value::as_f64)
+        .map(|v| v as f32)
+        .filter(|v| v.is_finite())
+        .map_or(0.0, |v| v.clamp(0.0, 1.0))
+}
+
+fn json_unit_rgb(obj: &Value, key: &str) -> [f32; 3] {
+    let Some(arr) = obj.get(key).and_then(Value::as_array) else {
+        return [0.0, 0.0, 0.0];
+    };
+    if arr.len() < 3 {
+        return [0.0, 0.0, 0.0];
+    }
+    let channel = |idx: usize| {
+        arr[idx]
+            .as_f64()
+            .map(|v| v as f32)
+            .filter(|v| v.is_finite())
+            .map_or(0.0, |v| v.clamp(0.0, 1.0))
+    };
+    [channel(0), channel(1), channel(2)]
+}
+
+fn pbr_extensions(from: &gltf::Material<'_>, raw: Option<&Value>) -> PbrExtensions {
+    let mut ext = PbrExtensions::default();
+    if let Some(extensions) = raw.and_then(|m| m.get("extensions")) {
+        if let Some(cc) = extensions.get("KHR_materials_clearcoat") {
+            ext.clearcoat_factor = json_unit(cc, "clearcoatFactor");
+            ext.clearcoat_roughness = json_unit(cc, "clearcoatRoughnessFactor");
+        }
+        if let Some(sheen) = extensions.get("KHR_materials_sheen") {
+            ext.sheen_color = json_unit_rgb(sheen, "sheenColorFactor");
+            ext.sheen_roughness = json_unit(sheen, "sheenRoughnessFactor");
+        }
+        if let Some(aniso) = extensions.get("KHR_materials_anisotropy") {
+            ext.anisotropy_strength = json_unit(aniso, "anisotropyStrength");
+            ext.anisotropy_rotation = aniso
+                .get("anisotropyRotation")
+                .and_then(Value::as_f64)
+                .map(|v| v as f32)
+                .filter(|v| v.is_finite())
+                .unwrap_or(0.0);
+        }
+    }
+    let parsed_extras = from
+        .extras()
+        .as_ref()
+        .and_then(|raw_ext| serde_json::from_str::<Value>(raw_ext.get()).ok());
+    let extras = raw.and_then(|m| m.get("extras")).or(parsed_extras.as_ref());
+    if let Some(sss) = extras.and_then(|e| e.get("rndr_subsurface")) {
+        ext.subsurface_strength = json_unit(sss, "strength");
+        ext.subsurface_color = json_unit_rgb(sss, "color");
+        ext.subsurface_extent = sss
+            .get("extent")
+            .and_then(Value::as_f64)
+            .map(|v| v as f32)
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .unwrap_or(0.0);
+    }
+    ext
 }
 
 /// What light does in it, from its `extras`.
@@ -124,10 +198,11 @@ fn stuff(from: &gltf::Material<'_>) -> Stuff {
 }
 
 impl<'a> Reader<'a> {
-    fn new(gltf: &gltf::Gltf, buffers: &'a [Vec<u8>]) -> Self {
+    fn new(gltf: &gltf::Gltf, buffers: &'a [Vec<u8>], raw_materials: Vec<Value>) -> Self {
         let count = gltf.nodes().count();
         let mut reader = Self {
             buffers,
+            raw_materials,
             seen: vec![false; count],
             parents: vec![None; count],
             global: vec![Mat4::IDENTITY; count],
@@ -415,6 +490,7 @@ impl<'a> Reader<'a> {
         let holes =
             (mode == gltf::material::AlphaMode::Mask).then(|| from.alpha_cutoff().unwrap_or(0.5));
         let is_clear = mode == gltf::material::AlphaMode::Blend;
+        let raw_mat = from.index().and_then(|idx| self.raw_materials.get(idx));
         let material = Material {
             name: from.name().unwrap_or("Material").to_owned(),
             color: Color {
@@ -438,6 +514,7 @@ impl<'a> Reader<'a> {
                 shade: from.occlusion_texture().and_then(|t| picture(t.texture())),
                 glow: from.emissive_texture().and_then(|t| picture(t.texture())),
             },
+            extensions: pbr_extensions(from, raw_mat),
         };
         self.out.materials.push(material);
         let at = self.out.materials.len() - 1;

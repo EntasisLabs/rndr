@@ -27,13 +27,13 @@
 //! LOD ratios re-runs only [`StageKind::SkinAwareLods`] and
 //! [`StageKind::GlbPackage`].
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::f32::consts::{PI, TAU};
 use std::fmt;
 use std::time::Instant;
 
 use glam::{Quat, Vec2, Vec3};
-use rndr_character::{BoneId, Character, Maps, Material, Picture, PointId};
+use rndr_character::{BoneId, Character, Maps, Material, PbrExtensions, Picture, PointId};
 use rndr_core::Color;
 use rndr_motion::{
     simplify_skinned_mesh, BakedPbrMaps, GeometryMasks, Look, MorphTargetDelta, SimplifiedMesh,
@@ -44,8 +44,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
 use crate::bake::{
-    auto_retopologize, bake_high_to_low, unwrap_and_pack_uvs, BakeConfig, BakeTriMesh, DensityMask,
-    GuideCurve, RetopoConfig, UvUnwrapConfig,
+    auto_retopologize, bake_high_to_low_with_options, compute_vertex_tangents, unwrap_and_pack_uvs,
+    BakeConfig, BakeQualityOptions, BakeTriMesh, DensityMask, GuideCurve, RetopoConfig,
+    UvUnwrapConfig,
+};
+use crate::bundle::{
+    compute_acmr, optimize_vertex_cache, CollisionProxy, PbrSurfaceHints, ProxyBuildConfig,
+    StreamingAssetBundle, StreamingLodEntry,
 };
 use crate::creature::{
     AnatomyAttachment, CorrectiveShapeSpec, CreatureBaseMesh, CreatureBuilder,
@@ -56,7 +61,8 @@ use crate::poly_edit::{
     HalfEdgeMesh, KitbashAssembly, Modifier, ModifierStack, RenderTriMesh, SymmetryAxis,
 };
 use crate::sdf_sculpt::{
-    extract_surface_mesh, ExtractedMesh, SdfBoolOp, SdfField, SdfPrimitive, SparseSdfGrid,
+    extract_surface_mesh, ExtractedMesh, MultiresAlpha, MultiresSculpt, SdfBoolOp, SdfField,
+    SdfPrimitive, SparseSdfGrid,
 };
 
 /// FNV-1a 64-bit offset basis.
@@ -290,6 +296,34 @@ impl fmt::Display for StageKind {
 // 2. Declarative `AssetRecipe` & Stage Specs
 // =============================================================================
 
+/// Procedural brush alpha pattern applied during [`GeometrySource::Multires`] sculpting.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum MultiresAlphaKind {
+    /// Smooth quartic dome falloff `(1 - r^2)^2`.
+    SoftDome,
+    /// Overlapping organic reptile or armor scale pattern.
+    Scales,
+    /// Raised circular ring of evenly spaced embossed rivets.
+    RivetRing,
+    /// Sharp pinched crease or ridge profile `(1 - r)^2`.
+    CreaseLine,
+}
+
+/// Declarative tangent-space displacement stamp applied to a multiresolution sculpt stack.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MultiresStampSpec {
+    /// World-space brush center projected onto the target subdivision level.
+    pub center: Vec3,
+    /// World-space brush influence half-width around [`Self::center`].
+    pub extent: f32,
+    /// Signed displacement magnitude along the local surface normal.
+    pub strength: f32,
+    /// Procedural alpha falloff pattern.
+    pub alpha: MultiresAlphaKind,
+    /// Subdivision level index (`0` = base cage, clamped to `subdivision_levels`).
+    pub level: usize,
+}
+
 /// Declarative source geometry input for [`StageKind::SourceGeometry`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum GeometrySource {
@@ -317,6 +351,15 @@ pub enum GeometrySource {
         assembly: KitbashAssembly,
         /// Dihedral angle threshold in degrees for automatic hard-normal splitting.
         auto_smooth_deg: f32,
+    },
+    /// Multiresolution Loop-subdivision sculpt stack with tangent-space detail stamps.
+    Multires {
+        /// Editable coarse half-edge control cage converted to level `0`.
+        base_mesh: HalfEdgeMesh,
+        /// Number of 1-to-4 Loop subdivision levels built above the base cage.
+        subdivision_levels: u32,
+        /// Ordered procedural surface displacement stamps applied across levels.
+        stamps: Vec<MultiresStampSpec>,
     },
 }
 
@@ -347,6 +390,10 @@ impl Default for RetopoStageSpec {
     }
 }
 
+fn default_bake_supersample() -> u32 {
+    1
+}
+
 /// Configuration for [`StageKind::HighToLowBake`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BakeStageSpec {
@@ -366,6 +413,9 @@ pub struct BakeStageSpec {
     pub thickness_samples: u32,
     /// Edge dilation pass count in texels to eliminate UV seam mip bleeding.
     pub dilation_px: u32,
+    /// Per-texel supersampling factor (`1` = single center ray, `2` = 2×2 RGSS 4spp).
+    #[serde(default = "default_bake_supersample")]
+    pub supersample: u32,
 }
 
 impl Default for BakeStageSpec {
@@ -379,6 +429,7 @@ impl Default for BakeStageSpec {
             ao_samples: 16,
             thickness_samples: 8,
             dilation_px: 4,
+            supersample: 1,
         }
     }
 }
@@ -602,6 +653,28 @@ fn hash_geometry_source(h: &mut HashBuilder, source: &GeometrySource) {
         } => {
             h.write_u8(2).write_f32(*auto_smooth_deg);
             hash_kitbash_assembly(h, assembly);
+        }
+        GeometrySource::Multires {
+            base_mesh,
+            subdivision_levels,
+            stamps,
+        } => {
+            h.write_u8(3).write_u32(*subdivision_levels);
+            hash_half_edge_mesh(h, base_mesh);
+            h.write_usize(stamps.len());
+            for stamp in stamps {
+                let alpha_tag = match stamp.alpha {
+                    MultiresAlphaKind::SoftDome => 0u8,
+                    MultiresAlphaKind::Scales => 1u8,
+                    MultiresAlphaKind::RivetRing => 2u8,
+                    MultiresAlphaKind::CreaseLine => 3u8,
+                };
+                h.write_vec3(stamp.center)
+                    .write_f32(stamp.extent)
+                    .write_f32(stamp.strength)
+                    .write_u8(alpha_tag)
+                    .write_usize(stamp.level);
+            }
         }
     }
 }
@@ -833,7 +906,8 @@ fn hash_bake_spec(h: &mut HashBuilder, spec: &BakeStageSpec) {
         .write_f32(spec.max_ray_distance)
         .write_u32(spec.ao_samples)
         .write_u32(spec.thickness_samples)
-        .write_u32(spec.dilation_px);
+        .write_u32(spec.dilation_px)
+        .write_u32(spec.supersample.max(1));
 }
 
 fn hash_material_spec(h: &mut HashBuilder, spec: &MaterialStageSpec) {
@@ -1145,6 +1219,74 @@ pub struct CompiledAsset {
     pub report: CompileReport,
 }
 
+impl CompiledAsset {
+    /// Builds a self-contained [`StreamingAssetBundle`] containing automatic
+    /// physics collision proxies from [`Self::low_poly`], per-LOD Forsyth
+    /// vertex-cache ACMR telemetry across [`Self::lod_chain`], runtime
+    /// [`PbrSurfaceHints`], and the compiled `.glb` payload.
+    pub fn to_streaming_bundle(
+        &self,
+        proxy_config: &ProxyBuildConfig,
+        pbr_hints: PbrSurfaceHints,
+    ) -> StreamingAssetBundle {
+        const STREAMING_CACHE_SIZE: usize = 32;
+
+        let collision_proxy = CollisionProxy::from_mesh(
+            &self.low_poly.positions,
+            &self.low_poly.indices,
+            proxy_config,
+        );
+        let bounds = collision_proxy.bounds;
+
+        let lods = self
+            .lod_chain
+            .levels()
+            .iter()
+            .enumerate()
+            .map(|(lod_index, level)| {
+                let mesh = &level.mesh;
+                let vertex_count = mesh.positions.len();
+                let triangle_count = mesh.triangle_count();
+                let acmr_before = compute_acmr(&mesh.indices, STREAMING_CACHE_SIZE);
+                let optimized = optimize_vertex_cache(&mesh.indices, vertex_count);
+                let acmr_after = compute_acmr(&optimized, STREAMING_CACHE_SIZE);
+
+                // Base vertex stride: POSITION (12) + NORMAL (12) + UV (8) + TANGENT (16) = 48 B.
+                // Optional skinning adds JOINTS_0 (8) + WEIGHTS_0 (16) = 24 B.
+                let vertex_stride = 48usize + if mesh.skin.is_empty() { 0 } else { 24 };
+                let morph_bytes = mesh.morph_targets.len() * vertex_count * 24;
+                let index_bytes = triangle_count * 3 * std::mem::size_of::<u32>();
+                let estimated_bytes = vertex_count * vertex_stride + morph_bytes + index_bytes;
+
+                let max_distance = if level.max_distance.is_finite() {
+                    level.max_distance
+                } else {
+                    1.0e9
+                };
+
+                StreamingLodEntry {
+                    lod_index,
+                    max_distance,
+                    triangle_count,
+                    vertex_count,
+                    estimated_bytes,
+                    acmr_before,
+                    acmr_after,
+                }
+            })
+            .collect();
+
+        StreamingAssetBundle {
+            name: self.name.clone(),
+            bounds,
+            collision_proxy,
+            lods,
+            pbr_hints,
+            glb_bytes: self.glb_bytes.clone(),
+        }
+    }
+}
+
 /// Content-addressed stage cache keyed by `(StageKind, StageHash)`.
 #[derive(Clone, Debug, Default)]
 pub struct PipelineCache {
@@ -1352,7 +1494,12 @@ pub trait PipelineStageExecutor {
         }
 
         if let Some(pbr) = baked_pbr {
-            let bytes = package_unrigged_textured_glb(recipe_name, &lod0.mesh, pbr)?;
+            let bytes = package_unrigged_textured_glb(
+                recipe_name,
+                &lod0.mesh,
+                pbr,
+                PbrExtensions::default(),
+            )?;
             return Ok((!bytes.is_empty()).then_some(bytes));
         }
 
@@ -1529,7 +1676,11 @@ impl PipelineStageExecutor for FullPipelineExecutor {
             thickness_max_distance: BakeConfig::default().thickness_max_distance,
             dilation_px: spec.dilation_px,
         };
-        let baked = bake_high_to_low(&high_mesh, &low_mesh, &bake_cfg)?;
+        let quality = BakeQualityOptions {
+            base: bake_cfg,
+            supersample: spec.supersample.max(1),
+        };
+        let baked = bake_high_to_low_with_options(&high_mesh, &low_mesh, &quality)?;
         Ok(Some(baked.to_geometry_masks()))
     }
 
@@ -1644,6 +1795,30 @@ impl PipelineStageExecutor for FullPipelineExecutor {
             character: Some(character),
             character_glb: (!glb.is_empty()).then_some(glb),
         }))
+    }
+
+    fn run_glb_package(
+        &self,
+        recipe_name: &str,
+        lod_chain: &SkinnedLodChain,
+        baked_pbr: Option<&BakedPbrMaps>,
+        rig: Option<&RigArtifact>,
+    ) -> Result<Option<Vec<u8>>, String> {
+        let primary_ext = self
+            .materials
+            .first()
+            .map(|m| m.extensions)
+            .unwrap_or_default();
+        if rig.is_none() {
+            if let (Some(lod0), Some(pbr)) = (lod_chain.levels().first(), baked_pbr) {
+                if lod0.mesh.triangle_count() > 0 {
+                    let bytes =
+                        package_unrigged_textured_glb(recipe_name, &lod0.mesh, pbr, primary_ext)?;
+                    return Ok((!bytes.is_empty()).then_some(bytes));
+                }
+            }
+        }
+        BuiltinGeometryExecutor.run_glb_package(recipe_name, lod_chain, baked_pbr, rig)
     }
 }
 
@@ -2134,7 +2309,89 @@ fn evaluate_source_geometry(source: &GeometrySource) -> Result<MeshArtifact, Str
             }
             Ok(MeshArtifact::from_render_tri_mesh(render_mesh))
         }
+        GeometrySource::Multires {
+            base_mesh,
+            subdivision_levels,
+            stamps,
+        } => {
+            let sculpt_mesh = base_mesh.to_sculpt_mesh();
+            let (raw_positions, _, _, raw_indices) = sculpt_mesh.to_triangles();
+            let base_positions: Vec<Vec3> =
+                raw_positions.into_iter().map(Vec3::from_array).collect();
+            let base_faces: Vec<[u32; 3]> = raw_indices.as_chunks::<3>().0.to_vec();
+            if base_positions.is_empty() || base_faces.is_empty() {
+                return Err("multires base mesh contains zero triangles".to_string());
+            }
+
+            let mut sculpt = MultiresSculpt::from_triangles(base_positions, base_faces);
+            for _ in 0..*subdivision_levels {
+                sculpt.add_subdivision_level();
+            }
+
+            let max_level = sculpt.max_level();
+            for stamp in stamps {
+                let target_level = stamp.level.min(max_level);
+                match stamp.alpha {
+                    MultiresAlphaKind::SoftDome => {
+                        sculpt.apply_alpha_stamp(
+                            target_level,
+                            stamp.center,
+                            stamp.extent,
+                            stamp.strength,
+                            &MultiresAlpha::SmoothDome,
+                        );
+                    }
+                    MultiresAlphaKind::Scales => {
+                        sculpt.apply_alpha_stamp(
+                            target_level,
+                            stamp.center,
+                            stamp.extent,
+                            stamp.strength,
+                            &MultiresAlpha::Scales { frequency: 3.0 },
+                        );
+                    }
+                    MultiresAlphaKind::CreaseLine => {
+                        sculpt.apply_alpha_stamp(
+                            target_level,
+                            stamp.center,
+                            stamp.extent,
+                            stamp.strength,
+                            &MultiresAlpha::SharpCrease,
+                        );
+                    }
+                    MultiresAlphaKind::RivetRing => {
+                        sculpt.apply_detail_stamp(
+                            target_level,
+                            stamp.center,
+                            stamp.extent,
+                            stamp.strength,
+                            sample_rivet_ring_alpha,
+                        );
+                    }
+                }
+            }
+
+            let extracted = sculpt.active_mesh(max_level);
+            if extracted.triangle_count() == 0 {
+                return Err("multires sculpt produced zero triangles".to_string());
+            }
+            Ok(MeshArtifact::from_extracted_mesh(&extracted, None))
+        }
     }
+}
+
+/// Evaluates an embossed ring of 8 periodic rivets in normalized disk coordinates `(u, v)`.
+fn sample_rivet_ring_alpha(u: f32, v: f32) -> f32 {
+    let r2 = u * u + v * v;
+    if r2 >= 1.0 {
+        return 0.0;
+    }
+    let r = r2.sqrt();
+    let ring = (-((r - 0.65) / 0.18).powi(2)).exp();
+    let theta = v.atan2(u);
+    let rivet = (0.5 + 0.5 * (theta * 8.0).cos()).powi(2);
+    let falloff = (1.0 - r2) * (1.0 - r2);
+    falloff * ring * (0.35 + 0.65 * rivet)
 }
 
 /// Spherical equirectangular UV projection around the origin.
@@ -2212,12 +2469,16 @@ fn canon_f32(v: f32) -> f32 {
 }
 
 /// Packages an unrigged mesh and cooked [`BakedPbrMaps`] into a 4-byte-aligned
-/// binary glTF 2.0 (`.glb`) buffer with embedded PNG `baseColorTexture`,
-/// `metallicRoughnessTexture`, and optional `normalTexture`, and zero fake bones.
+/// binary glTF 2.0 (`.glb`) buffer with Forsyth vertex-cache optimized indices,
+/// explicit `TANGENT` (`VEC4`) attributes, embedded PNG `baseColorTexture`,
+/// `metallicRoughnessTexture`, optional `normalTexture`, optional advanced PBR
+/// extensions (`KHR_materials_clearcoat`, `KHR_materials_sheen`,
+/// `KHR_materials_anisotropy`, `extras.rndr_subsurface`), and zero fake bones.
 fn package_unrigged_textured_glb(
     recipe_name: &str,
     mesh: &SkinnedSimplifiedMesh,
     pbr: &BakedPbrMaps,
+    extensions: PbrExtensions,
 ) -> Result<Vec<u8>, String> {
     const TARGET_ARRAY_BUFFER: u32 = 34962;
     const TARGET_ELEMENT_ARRAY_BUFFER: u32 = 34963;
@@ -2230,6 +2491,14 @@ fn package_unrigged_textured_glb(
     if vert_count == 0 || index_count < 3 {
         return Ok(Vec::new());
     }
+
+    let optimized_indices = optimize_vertex_cache(&mesh.indices[..index_count], vert_count);
+    let tangents = compute_vertex_tangents(
+        &mesh.positions,
+        &mesh.normals,
+        &mesh.uvs,
+        &optimized_indices,
+    );
 
     let encoded = encode_pbr_pngs(pbr)?;
 
@@ -2300,9 +2569,18 @@ fn package_unrigged_textured_glb(
     }
     let uv_view = push_view(&uv_bytes, Some(TARGET_ARRAY_BUFFER));
 
-    // Pack INDICES.
-    let mut idx_bytes = Vec::with_capacity(index_count * 4);
-    for &idx in &mesh.indices[..index_count] {
+    // Pack TANGENT (VEC4: unit xyz + handedness w in {-1.0, +1.0}).
+    let mut tan_bytes = Vec::with_capacity(vert_count * 16);
+    for t in &tangents {
+        for c in t {
+            tan_bytes.extend_from_slice(&canon_f32(*c).to_le_bytes());
+        }
+    }
+    let tan_view = push_view(&tan_bytes, Some(TARGET_ARRAY_BUFFER));
+
+    // Pack Forsyth-optimized INDICES.
+    let mut idx_bytes = Vec::with_capacity(optimized_indices.len() * 4);
+    for &idx in &optimized_indices {
         idx_bytes.extend_from_slice(&idx.to_le_bytes());
     }
     let idx_view = push_view(&idx_bytes, Some(TARGET_ELEMENT_ARRAY_BUFFER));
@@ -2339,43 +2617,123 @@ fn package_unrigged_textured_glb(
         material.insert("normalTexture".into(), json!({ "index": normal_idx }));
     }
 
-    let doc = json!({
-        "asset": {
+    let mut extensions_used: BTreeSet<&'static str> = BTreeSet::new();
+    if !extensions.is_default() {
+        let mut mat_exts = Map::new();
+        if extensions.has_clearcoat() {
+            extensions_used.insert("KHR_materials_clearcoat");
+            mat_exts.insert(
+                "KHR_materials_clearcoat".into(),
+                json!({
+                    "clearcoatFactor": canon_f32(extensions.clearcoat_factor).clamp(0.0, 1.0),
+                    "clearcoatRoughnessFactor": canon_f32(extensions.clearcoat_roughness).clamp(0.0, 1.0),
+                }),
+            );
+        }
+        if extensions.has_sheen() {
+            extensions_used.insert("KHR_materials_sheen");
+            mat_exts.insert(
+                "KHR_materials_sheen".into(),
+                json!({
+                    "sheenColorFactor": [
+                        canon_f32(extensions.sheen_color[0]).clamp(0.0, 1.0),
+                        canon_f32(extensions.sheen_color[1]).clamp(0.0, 1.0),
+                        canon_f32(extensions.sheen_color[2]).clamp(0.0, 1.0),
+                    ],
+                    "sheenRoughnessFactor": canon_f32(extensions.sheen_roughness).clamp(0.0, 1.0),
+                }),
+            );
+        }
+        if extensions.has_anisotropy() {
+            extensions_used.insert("KHR_materials_anisotropy");
+            mat_exts.insert(
+                "KHR_materials_anisotropy".into(),
+                json!({
+                    "anisotropyStrength": canon_f32(extensions.anisotropy_strength).clamp(0.0, 1.0),
+                    "anisotropyRotation": canon_f32(extensions.anisotropy_rotation),
+                }),
+            );
+        }
+        if !mat_exts.is_empty() {
+            material.insert("extensions".into(), Value::Object(mat_exts));
+        }
+        if extensions.has_subsurface() {
+            material.insert(
+                "extras".into(),
+                json!({
+                    "rndr_subsurface": {
+                        "strength": canon_f32(extensions.subsurface_strength).clamp(0.0, 1.0),
+                        "color": [
+                            canon_f32(extensions.subsurface_color[0]).clamp(0.0, 1.0),
+                            canon_f32(extensions.subsurface_color[1]).clamp(0.0, 1.0),
+                            canon_f32(extensions.subsurface_color[2]).clamp(0.0, 1.0),
+                        ],
+                        "extent": canon_f32(extensions.subsurface_extent).max(0.0),
+                    }
+                }),
+            );
+        }
+    }
+
+    let mut doc = Map::new();
+    doc.insert(
+        "asset".into(),
+        json!({
             "version": "2.0",
             "generator": "rndr_pipeline",
-        },
-        "scene": 0,
-        "scenes": [{
+        }),
+    );
+    if !extensions_used.is_empty() {
+        let used: Vec<&str> = extensions_used.into_iter().collect();
+        doc.insert("extensionsUsed".into(), json!(used));
+    }
+    doc.insert("scene".into(), json!(0));
+    doc.insert(
+        "scenes".into(),
+        json!([{
             "name": recipe_name,
             "nodes": [0],
-        }],
-        "nodes": [{
+        }]),
+    );
+    doc.insert(
+        "nodes".into(),
+        json!([{
             "name": recipe_name,
             "mesh": 0,
-        }],
-        "meshes": [{
+        }]),
+    );
+    doc.insert(
+        "meshes".into(),
+        json!([{
             "name": recipe_name,
             "primitives": [{
                 "attributes": {
                     "POSITION": 0,
                     "NORMAL": 1,
                     "TEXCOORD_0": 2,
+                    "TANGENT": 3,
                 },
-                "indices": 3,
+                "indices": 4,
                 "material": 0,
                 "mode": MODE_TRIANGLES,
             }],
-        }],
-        "materials": [Value::Object(material)],
-        "textures": textures,
-        "images": images,
-        "samplers": [{
+        }]),
+    );
+    doc.insert("materials".into(), json!([Value::Object(material)]));
+    doc.insert("textures".into(), json!(textures));
+    doc.insert("images".into(), json!(images));
+    doc.insert(
+        "samplers".into(),
+        json!([{
             "magFilter": 9729,
             "minFilter": 9987,
             "wrapS": 10497,
             "wrapT": 10497,
-        }],
-        "accessors": [
+        }]),
+    );
+    doc.insert(
+        "accessors".into(),
+        json!([
             {
                 "bufferView": pos_view,
                 "byteOffset": 0,
@@ -2400,21 +2758,31 @@ fn package_unrigged_textured_glb(
                 "type": "VEC2",
             },
             {
+                "bufferView": tan_view,
+                "byteOffset": 0,
+                "componentType": COMPONENT_FLOAT,
+                "count": vert_count,
+                "type": "VEC4",
+            },
+            {
                 "bufferView": idx_view,
                 "byteOffset": 0,
                 "componentType": COMPONENT_UNSIGNED_INT,
-                "count": index_count,
+                "count": optimized_indices.len(),
                 "type": "SCALAR",
             },
-        ],
-        "bufferViews": views,
-        "buffers": [{
+        ]),
+    );
+    doc.insert("bufferViews".into(), json!(views));
+    doc.insert(
+        "buffers".into(),
+        json!([{
             "byteLength": bin.len(),
-        }],
-    });
+        }]),
+    );
 
-    let mut json_bytes =
-        serde_json::to_vec(&doc).map_err(|err| format!("failed to serialize glTF JSON: {err}"))?;
+    let mut json_bytes = serde_json::to_vec(&Value::Object(doc))
+        .map_err(|err| format!("failed to serialize glTF JSON: {err}"))?;
     json_bytes.resize(json_bytes.len().next_multiple_of(4), b' ');
 
     let total_len = 12usize
@@ -2966,5 +3334,264 @@ mod tests {
                 StageKind::GlbPackage,
             ]
         );
+    }
+
+    #[test]
+    fn multires_geometry_source_compiles_through_dag_and_invalidates_deterministically() {
+        let base_mesh = HalfEdgeMesh::box_mesh(Vec3::new(0.6, 0.6, 0.6));
+        let stamps = vec![
+            MultiresStampSpec {
+                center: Vec3::new(0.0, 0.6, 0.0),
+                extent: 0.45,
+                strength: 0.14,
+                alpha: MultiresAlphaKind::SoftDome,
+                level: 2,
+            },
+            MultiresStampSpec {
+                center: Vec3::new(0.6, 0.0, 0.0),
+                extent: 0.45,
+                strength: 0.08,
+                alpha: MultiresAlphaKind::Scales,
+                level: 2,
+            },
+            MultiresStampSpec {
+                center: Vec3::new(-0.6, 0.0, 0.0),
+                extent: 0.45,
+                strength: 0.09,
+                alpha: MultiresAlphaKind::RivetRing,
+                level: 2,
+            },
+            MultiresStampSpec {
+                center: Vec3::new(0.0, 0.0, 0.6),
+                extent: 0.4,
+                strength: -0.07,
+                alpha: MultiresAlphaKind::CreaseLine,
+                level: 2,
+            },
+        ];
+
+        let mut recipe = AssetRecipe::new(
+            "sculpted_pauldron",
+            GeometrySource::Multires {
+                base_mesh: base_mesh.clone(),
+                subdivision_levels: 2,
+                stamps,
+            },
+        );
+        recipe.retopo.enabled = false;
+        recipe.lods.ratios = vec![1.0, 0.5, 0.25];
+        recipe.lods.distances = vec![10.0, 25.0, 60.0];
+
+        // JSON round-trip preserves exact recipe equality and every StageHash.
+        let hashes_initial = recipe.stage_hashes();
+        let raw = serde_json::to_string(&recipe).expect("serialize multires recipe");
+        let decoded: AssetRecipe = serde_json::from_str(&raw).expect("deserialize multires recipe");
+        assert_eq!(decoded, recipe);
+        assert_eq!(decoded.stage_hashes(), hashes_initial);
+
+        let mut cache = PipelineCache::new();
+        let executor = BuiltinGeometryExecutor;
+        let compiled = AssetPipeline::compile(&recipe, &mut cache, &executor)
+            .expect("multires recipe should compile");
+
+        // 12-triangle box Cage -> 2 levels of 1-to-4 Loop subdivision = 192 triangles.
+        assert_eq!(compiled.high_poly.triangle_count(), 192);
+        assert_eq!(
+            compiled.report.stages_executed(),
+            StageKind::ALL_ORDERED.to_vec()
+        );
+
+        // Verify stamps actually displaced vertices compared to an unstamped multires mesh.
+        let unstamped = evaluate_source_geometry(&GeometrySource::Multires {
+            base_mesh,
+            subdivision_levels: 2,
+            stamps: Vec::new(),
+        })
+        .expect("unstamped multires should evaluate");
+        assert_eq!(
+            unstamped.positions.len(),
+            compiled.high_poly.positions.len()
+        );
+        let max_disp = unstamped
+            .positions
+            .iter()
+            .zip(&compiled.high_poly.positions)
+            .map(|(a, b)| a.distance(*b))
+            .fold(0.0_f32, f32::max);
+        assert!(
+            max_disp > 1e-3,
+            "expected multires stamps to displace finest surface, max_disp={max_disp}"
+        );
+
+        // Second compile with identical recipe hits 100% cache.
+        let cached_run = AssetPipeline::compile(&recipe, &mut cache, &executor)
+            .expect("cached multires compile");
+        assert!(cached_run.report.stages_executed().is_empty());
+        assert_eq!(
+            cached_run.report.stages_cached(),
+            StageKind::ALL_ORDERED.to_vec()
+        );
+
+        // Convert compiled asset into a StreamingAssetBundle and verify telemetry & serde.
+        let hints = PbrSurfaceHints {
+            clearcoat_factor: 0.4,
+            clearcoat_roughness: 0.15,
+            ..PbrSurfaceHints::default()
+        };
+        let bundle = compiled.to_streaming_bundle(&ProxyBuildConfig::default(), hints);
+        assert_eq!(bundle.name, "sculpted_pauldron");
+        assert_eq!(bundle.lods.len(), compiled.lod_chain.levels().len());
+        assert!(!bundle.collision_proxy.convex_hull.points.is_empty());
+        assert!(!bundle.collision_proxy.compound_boxes.is_empty());
+        for entry in &bundle.lods {
+            assert!(entry.triangle_count > 0);
+            assert!(entry.estimated_bytes > 0);
+            assert!(entry.acmr_after <= entry.acmr_before + 1e-4);
+        }
+        let bundle_json = serde_json::to_string(&bundle).expect("serialize bundle");
+        let bundle_back: StreamingAssetBundle =
+            serde_json::from_str(&bundle_json).expect("deserialize bundle");
+        assert_eq!(bundle_back, bundle);
+
+        // Mutating a stamp invalidates SourceGeometry and every downstream stage deterministically.
+        if let GeometrySource::Multires { ref mut stamps, .. } = recipe.source {
+            stamps[0].strength = 0.22;
+        }
+        let hashes_after = recipe.stage_hashes();
+        for stage in StageKind::ALL_ORDERED {
+            assert_ne!(
+                hashes_initial[&stage], hashes_after[&stage],
+                "expected stage {stage} hash to change after stamp mutation"
+            );
+        }
+        let recompiled = AssetPipeline::compile(&recipe, &mut cache, &executor)
+            .expect("recompile after stamp edit");
+        assert_eq!(
+            recompiled.report.stages_executed(),
+            StageKind::ALL_ORDERED.to_vec()
+        );
+        assert!(recompiled.report.stages_cached().is_empty());
+    }
+
+    #[test]
+    fn unrigged_textured_glb_exports_valid_vec4_tangents() {
+        let mut recipe = sample_polystack_recipe();
+        recipe.bake.enabled = false;
+        recipe.material.preset_name = "worn_robot_armor".to_string();
+        recipe
+            .material
+            .params
+            .insert("texture_width".to_string(), 16.0);
+        recipe
+            .material
+            .params
+            .insert("texture_height".to_string(), 16.0);
+
+        let mut cache = PipelineCache::new();
+        let executor = FullPipelineExecutor::new();
+        let compiled = AssetPipeline::compile(&recipe, &mut cache, &executor)
+            .expect("full pipeline unrigged textured compile");
+
+        let glb = compiled
+            .glb_bytes
+            .as_ref()
+            .expect("expected packaged textured GLB");
+        assert!(glb.len() >= 28);
+        assert_eq!(&glb[0..4], b"glTF");
+
+        // Parse GLB JSON and BIN chunks.
+        let json_len = u32::from_le_bytes([glb[12], glb[13], glb[14], glb[15]]) as usize;
+        assert_eq!(&glb[16..20], b"JSON");
+        let json_start = 20;
+        let json_end = json_start + json_len;
+        let doc: Value =
+            serde_json::from_slice(&glb[json_start..json_end]).expect("valid glTF JSON chunk");
+
+        let bin_len = u32::from_le_bytes([
+            glb[json_end],
+            glb[json_end + 1],
+            glb[json_end + 2],
+            glb[json_end + 3],
+        ]) as usize;
+        assert_eq!(&glb[json_end + 4..json_end + 8], b"BIN\0");
+        let bin = &glb[json_end + 8..json_end + 8 + bin_len];
+
+        // Verify primitive exposes POSITION, NORMAL, TEXCOORD_0, and TANGENT.
+        let prim = &doc["meshes"][0]["primitives"][0];
+        let attrs = &prim["attributes"];
+        assert!(attrs["POSITION"].is_u64());
+        assert!(attrs["NORMAL"].is_u64());
+        assert!(attrs["TEXCOORD_0"].is_u64());
+        let tan_acc_idx = attrs["TANGENT"]
+            .as_u64()
+            .expect("TANGENT attribute must be exported") as usize;
+        let norm_acc_idx = attrs["NORMAL"].as_u64().expect("NORMAL accessor") as usize;
+
+        let tan_acc = &doc["accessors"][tan_acc_idx];
+        assert_eq!(tan_acc["type"], "VEC4");
+        assert_eq!(tan_acc["componentType"], 5126);
+        let vert_count = tan_acc["count"].as_u64().expect("TANGENT count") as usize;
+        assert!(vert_count > 0);
+
+        let tan_view_idx = tan_acc["bufferView"].as_u64().expect("TANGENT view") as usize;
+        let tan_view = &doc["bufferViews"][tan_view_idx];
+        let tan_offset = tan_view["byteOffset"].as_u64().unwrap() as usize;
+        let tan_len = tan_view["byteLength"].as_u64().unwrap() as usize;
+        assert_eq!(tan_len, vert_count * 16);
+
+        let norm_acc = &doc["accessors"][norm_acc_idx];
+        let norm_view_idx = norm_acc["bufferView"].as_u64().expect("NORMAL view") as usize;
+        let norm_view = &doc["bufferViews"][norm_view_idx];
+        let norm_offset = norm_view["byteOffset"].as_u64().unwrap() as usize;
+
+        for i in 0..vert_count {
+            let tb = &bin[tan_offset + i * 16..tan_offset + (i + 1) * 16];
+            let tx = f32::from_le_bytes([tb[0], tb[1], tb[2], tb[3]]);
+            let ty = f32::from_le_bytes([tb[4], tb[5], tb[6], tb[7]]);
+            let tz = f32::from_le_bytes([tb[8], tb[9], tb[10], tb[11]]);
+            let tw = f32::from_le_bytes([tb[12], tb[13], tb[14], tb[15]]);
+
+            assert!(
+                tx.is_finite() && ty.is_finite() && tz.is_finite() && tw.is_finite(),
+                "non-finite tangent at vertex {i}"
+            );
+            let t = Vec3::new(tx, ty, tz);
+            assert!(
+                (t.length() - 1.0).abs() < 1e-4,
+                "tangent xyz must be unit length at vertex {i}, got {}",
+                t.length()
+            );
+            assert!(
+                tw == 1.0 || tw == -1.0,
+                "tangent handedness w must be +/-1.0 at vertex {i}, got {tw}"
+            );
+
+            let nb = &bin[norm_offset + i * 12..norm_offset + (i + 1) * 12];
+            let n = Vec3::new(
+                f32::from_le_bytes([nb[0], nb[1], nb[2], nb[3]]),
+                f32::from_le_bytes([nb[4], nb[5], nb[6], nb[7]]),
+                f32::from_le_bytes([nb[8], nb[9], nb[10], nb[11]]),
+            )
+            .normalize_or(Vec3::Y);
+            assert!(
+                t.dot(n).abs() < 1e-3,
+                "tangent must be orthogonal to normal at vertex {i}, dot={}",
+                t.dot(n)
+            );
+        }
+
+        // Verify compute_vertex_tangents preserves both +1.0 and -1.0 handedness.
+        let pos = vec![
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+        ];
+        let nrm = vec![Vec3::Z; 3];
+        let uv_pos = vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]];
+        let uv_mirrored = vec![[1.0, 0.0], [0.0, 0.0], [1.0, 1.0]];
+        let t_pos = compute_vertex_tangents(&pos, &nrm, &uv_pos, &[0, 1, 2]);
+        let t_neg = compute_vertex_tangents(&pos, &nrm, &uv_mirrored, &[0, 1, 2]);
+        assert_eq!(t_pos[0][3], 1.0);
+        assert_eq!(t_neg[0][3], -1.0);
     }
 }

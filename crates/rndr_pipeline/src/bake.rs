@@ -1,5 +1,7 @@
-//! Guided auto-retopology, seam-aware UV unwrapping and packing, and
-//! BVH-accelerated high-to-low Normal, AO, Curvature, Thickness, and Height baking.
+//! Guided auto-retopology, conformal seam-aware UV unwrapping with rotated skyline
+//! packing, MikkTSpace-style vertex tangent generation, and BVH-accelerated
+//! high-to-low ray baking (with 2x2 RGSS supersampling, bent normals, and raw
+//! signed metric displacement).
 //!
 //! This module bridges high-resolution sculpted or modeled geometry
 //! ([`ExtractedMesh`], [`RenderTriMesh`]) into game-ready low-poly assets and
@@ -10,20 +12,26 @@
 //!   [`rndr_motion::simplify_skinned_mesh`] with [`GuideCurve`] and
 //!   [`DensityMask`] protection, followed by tangential Laplacian relaxation
 //!   and exact closest-point BVH projection onto the high-poly surface.
-//! - [`unwrap_and_pack_uvs`]: dihedral-, seam-, material-, and normal-spread-aware
-//!   chart segmentation, local tangent-basis parameterization with uniform texel
-//!   density, and deterministic zero-overlap shelf packing into `[0, 1]^2`.
-//! - [`bake_high_to_low`]: flat AABB triangle-BVH ray baker producing tangent-space
-//!   normals, world normals/positions, signed mean curvature, Fibonacci-hemisphere
-//!   ambient occlusion, inward thickness, signed height, material IDs, and
-//!   UV seam gutter dilation, with direct [`BakedMeshMaps::to_geometry_masks`]
-//!   conversion into [`rndr_motion::GeometryMasks`].
+//! - [`unwrap_and_pack_uvs`] / [`unwrap_and_pack_uvs_with_options`]: dihedral-,
+//!   seam-, material-, and normal-spread-aware chart segmentation, local tangent-basis
+//!   parameterization with iterative cotangent/MIPS conformal interior relaxation,
+//!   uniform texel density, [`compute_uv_stretch`] distortion telemetry, and
+//!   deterministic zero-overlap 90-degree-rotated skyline (or shelf) packing into `[0, 1]^2`.
+//! - [`bake_high_to_low`] / [`bake_high_to_low_with_options`]: flat AABB triangle-BVH
+//!   ray baker with optional 2x2 rotated-grid supersampling (RGSS) producing
+//!   tangent-space normals, world normals/positions, bent normals, signed mean
+//!   curvature, Fibonacci-hemisphere ambient occlusion, inward thickness, clamped
+//!   height, raw signed metric displacement, material IDs, and UV seam gutter dilation,
+//!   with direct [`BakedMeshMaps::to_geometry_masks`] conversion into
+//!   [`rndr_motion::GeometryMasks`].
+//! - [`compute_vertex_tangents`]: area-weighted MikkTSpace-style per-vertex tangent
+//!   and bitangent handedness `[tx, ty, tz, w]` generator.
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
 use std::f32::consts::TAU;
 
-use glam::{DVec3, Vec2, Vec3};
+use glam::{DVec2, DVec3, Vec2, Vec3};
 use rndr_motion::{
     simplify_skinned_mesh, GeometryMasks, MorphTargetDelta, SimplifyOptions, SkinnedMeshInput,
     SkinnedSimplifyOptions,
@@ -583,6 +591,39 @@ impl Default for UvUnwrapConfig {
     }
 }
 
+/// Island bin-packing strategy used by [`unwrap_and_pack_uvs_with_options`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum UvPackingMode {
+    /// Classic height-sorted horizontal shelf packer without 90-degree rotation.
+    Shelf,
+    /// Deterministic skyline contour packer testing both 0-degree and 90-degree
+    /// chart orientations to minimize wasted atlas height.
+    #[default]
+    RotatedSkyline,
+}
+
+/// Extended UV unwrapping options pairing [`UvUnwrapConfig`] with iterative
+/// conformal interior relaxation and island bin-packing mode selection.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct UvPackOptions {
+    /// Base chart segmentation, gutter, atlas resolution, and material-split settings.
+    pub base: UvUnwrapConfig,
+    /// Number of iterative cotangent/MIPS conformal interior relaxation passes per chart.
+    pub conformal_iterations: u32,
+    /// Island packing algorithm used to place charts into `[0, 1]^2`.
+    pub packing_mode: UvPackingMode,
+}
+
+impl Default for UvPackOptions {
+    fn default() -> Self {
+        Self {
+            base: UvUnwrapConfig::default(),
+            conformal_iterations: 6,
+            packing_mode: UvPackingMode::RotatedSkyline,
+        }
+    }
+}
+
 /// Summary metadata for one packed UV island emitted by [`unwrap_and_pack_uvs`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct UvChartInfo {
@@ -598,8 +639,9 @@ pub struct UvChartInfo {
     pub material_slot: u32,
 }
 
-/// Result of [`unwrap_and_pack_uvs`], including the seam-split UV-mapped mesh,
-/// chart bounding metadata, and overall packing efficiency.
+/// Result of [`unwrap_and_pack_uvs`] and [`unwrap_and_pack_uvs_with_options`],
+/// including the seam-split UV-mapped mesh, chart bounding metadata, overall
+/// packing efficiency, and area-weighted RMS singular-value stretch.
 #[derive(Clone, Debug, PartialEq)]
 pub struct UvUnwrapResult {
     /// Output mesh with clean seam-split vertices and valid UVs strictly inside `[0, 1]^2`.
@@ -608,6 +650,8 @@ pub struct UvUnwrapResult {
     pub charts: Vec<UvChartInfo>,
     /// Packing efficiency in `0.0..=1.0` (sum of packed 2D chart areas divided by `[0, 1]^2`).
     pub packing_efficiency: f32,
+    /// Area-weighted RMS singular-value UV stretch (`>= 1.0`, `1.0` = isometric perfection).
+    pub mean_stretch: f32,
 }
 
 /// Intermediate chart representation prior to final atlas placement.
@@ -622,6 +666,14 @@ struct ParameterizedChart {
     width: f32,
     height: f32,
     uv_area_unscaled: f32,
+}
+
+/// Final atlas placement for one chart in `[0, 1]^2`, including optional 90-degree rotation.
+#[derive(Clone, Copy, Debug)]
+struct ChartPlacement {
+    origin_u: f32,
+    origin_v: f32,
+    rotated_90: bool,
 }
 
 /// Candidate entry for best-first chart flood-fill prioritization.
@@ -654,14 +706,30 @@ impl Ord for ChartCandidate {
 }
 
 /// Segments `mesh` into seam-, material-, dihedral-, and normal-spread-bounded UV charts,
-/// parameterizes each chart onto its local tangent basis with uniform texel density,
-/// and deterministically packs all charts into `[0, 1]^2` with zero overlapping
-/// bounding boxes.
+/// parameterizes each chart onto its local tangent basis with iterative conformal interior
+/// relaxation and uniform texel density, and deterministically packs all charts into
+/// `[0, 1]^2` using 90-degree-rotated skyline packing with zero overlapping bounding boxes.
 pub fn unwrap_and_pack_uvs(
     mesh: &BakeTriMesh,
     explicit_seams: &[(u32, u32)],
     config: &UvUnwrapConfig,
 ) -> Result<UvUnwrapResult, String> {
+    let options = UvPackOptions {
+        base: *config,
+        ..UvPackOptions::default()
+    };
+    unwrap_and_pack_uvs_with_options(mesh, explicit_seams, &options)
+}
+
+/// Segments `mesh` into UV charts, applies [`UvPackOptions::conformal_iterations`] passes
+/// of orientation-preserving conformal interior relaxation per chart, and packs all charts
+/// into `[0, 1]^2` using [`UvPackOptions::packing_mode`].
+pub fn unwrap_and_pack_uvs_with_options(
+    mesh: &BakeTriMesh,
+    explicit_seams: &[(u32, u32)],
+    options: &UvPackOptions,
+) -> Result<UvUnwrapResult, String> {
+    let config = &options.base;
     mesh.validate("unwrap input")?;
     if config.atlas_size == 0 {
         return Err("atlas_size must be greater than zero".to_string());
@@ -826,7 +894,8 @@ pub fn unwrap_and_pack_uvs(
         chart_tri_lists.push(chart_tris);
     }
 
-    // Parameterize each chart onto its tangent plane with uniform 3D texel density.
+    // Parameterize each chart onto its tangent plane with conformal interior relaxation
+    // and uniform 3D texel density.
     let mut charts: Vec<ParameterizedChart> = Vec::with_capacity(chart_tri_lists.len());
     for (chart_id, tris) in chart_tri_lists.into_iter().enumerate() {
         charts.push(parameterize_chart(
@@ -837,12 +906,14 @@ pub fn unwrap_and_pack_uvs(
             &tri_normals,
             &tri_areas,
             &tri_mats,
+            options.conformal_iterations,
         ));
     }
 
     // Deterministically pack all charts into [0, 1]^2 with gutter margins.
     let desired_gutter = (config.gutter_px as f32 / config.atlas_size as f32).clamp(0.0, 0.1);
-    let (scale, placements) = pack_charts_deterministic(&charts, desired_gutter);
+    let (scale, placements) =
+        pack_charts_deterministic(&charts, desired_gutter, options.packing_mode);
 
     // Emit seam-split output mesh and per-chart bounding rectangles.
     let mut out_positions = Vec::new();
@@ -856,7 +927,7 @@ pub fn unwrap_and_pack_uvs(
     let input_has_normals = mesh.normals.len() == vert_count;
 
     for (chart_idx, chart) in charts.iter().enumerate() {
-        let (origin_u, origin_v) = placements[chart_idx];
+        let placement = placements[chart_idx];
         let mut vert_remap: HashMap<usize, u32> = HashMap::with_capacity(chart.weld_verts.len());
         let mut uv_min = [f32::INFINITY, f32::INFINITY];
         let mut uv_max = [f32::NEG_INFINITY, f32::NEG_INFINITY];
@@ -876,8 +947,18 @@ pub fn unwrap_and_pack_uvs(
         for (local_i, &w) in chart.weld_verts.iter().enumerate() {
             let raw_v = rep_raw_vert[&w];
             let local = chart.local_uvs[local_i];
-            let u = (origin_u + local[0] * scale).clamp(0.0, 1.0);
-            let v = (origin_v + local[1] * scale).clamp(0.0, 1.0);
+            let (u, v) = if placement.rotated_90 {
+                // Orientation-preserving +90 deg rotation: (u', v') = (height - v, u).
+                (
+                    (placement.origin_u + (chart.height - local[1]) * scale).clamp(0.0, 1.0),
+                    (placement.origin_v + local[0] * scale).clamp(0.0, 1.0),
+                )
+            } else {
+                (
+                    (placement.origin_u + local[0] * scale).clamp(0.0, 1.0),
+                    (placement.origin_v + local[1] * scale).clamp(0.0, 1.0),
+                )
+            };
             uv_min[0] = uv_min[0].min(u);
             uv_min[1] = uv_min[1].min(v);
             uv_max[0] = uv_max[0].max(u);
@@ -911,8 +992,8 @@ pub fn unwrap_and_pack_uvs(
         }
 
         if !uv_min[0].is_finite() {
-            uv_min = [origin_u, origin_v];
-            uv_max = [origin_u, origin_v];
+            uv_min = [placement.origin_u, placement.origin_v];
+            uv_max = [placement.origin_u, placement.origin_v];
         }
 
         chart_infos.push(UvChartInfo {
@@ -935,16 +1016,127 @@ pub fn unwrap_and_pack_uvs(
         out_mesh.recompute_smooth_normals();
     }
 
+    let mean_stretch = compute_uv_stretch(&out_mesh);
+
     Ok(UvUnwrapResult {
         mesh: out_mesh,
         charts: chart_infos,
         packing_efficiency: total_packed_uv_area.clamp(0.0, 1.0),
+        mean_stretch,
     })
 }
 
-/// Projects a single chart onto its area-weighted tangent frame, applies 1-pass
-/// orientation-preserving interior relaxation, aligns horizontally, and scales to
-/// match 3D surface area for uniform texel density.
+/// Computes the scale-invariant, area-weighted root-mean-square singular-value UV
+/// stretch metric (Sander et al. L2 stretch normalized by total 2D/3D area ratio).
+///
+/// The metric is always finite, deterministic, and `>= 1.0`, where `1.0` indicates
+/// isometric perfection (zero angular distortion and uniform texel density across
+/// all triangles). Returns `1.0` for empty or zero-area meshes.
+pub fn compute_uv_stretch(mesh: &BakeTriMesh) -> f32 {
+    if mesh.positions.is_empty() || mesh.uvs.len() < mesh.positions.len() || mesh.indices.len() < 3
+    {
+        return 1.0;
+    }
+
+    let mut total_area_3d = 0.0_f64;
+    let mut total_area_2d = 0.0_f64;
+
+    for &[i0, i1, i2] in mesh.indices.as_chunks::<3>().0 {
+        let a = i0 as usize;
+        let b = i1 as usize;
+        let c = i2 as usize;
+        if a >= mesh.positions.len() || b >= mesh.positions.len() || c >= mesh.positions.len() {
+            continue;
+        }
+        let p0 = mesh.positions[a].as_dvec3();
+        let p1 = mesh.positions[b].as_dvec3();
+        let p2 = mesh.positions[c].as_dvec3();
+        let area_3d = 0.5 * (p1 - p0).cross(p2 - p0).length();
+        if area_3d <= 1e-14 || !area_3d.is_finite() {
+            continue;
+        }
+        let uv0 = mesh.uvs[a];
+        let uv1 = mesh.uvs[b];
+        let uv2 = mesh.uvs[c];
+        let du1 = (uv1[0] - uv0[0]) as f64;
+        let dv1 = (uv1[1] - uv0[1]) as f64;
+        let du2 = (uv2[0] - uv0[0]) as f64;
+        let dv2 = (uv2[1] - uv0[1]) as f64;
+        let area_2d = 0.5 * (du1 * dv2 - du2 * dv1).abs();
+        total_area_3d += area_3d;
+        if area_2d.is_finite() {
+            total_area_2d += area_2d;
+        }
+    }
+
+    if total_area_3d <= 1e-14 {
+        return 1.0;
+    }
+    if total_area_2d <= 1e-14 {
+        return 1000.0;
+    }
+
+    // Scale normalization factor S^2 = A_2d / A_3d makes the metric invariant to uniform
+    // atlas scaling while preserving sensitivity to non-uniform texel density and shear.
+    let area_ratio = total_area_2d / total_area_3d;
+    const MAX_TRI_STRETCH_SQ: f64 = 1.0e6;
+    let mut weighted_stretch_sq = 0.0_f64;
+
+    for &[i0, i1, i2] in mesh.indices.as_chunks::<3>().0 {
+        let a = i0 as usize;
+        let b = i1 as usize;
+        let c = i2 as usize;
+        if a >= mesh.positions.len() || b >= mesh.positions.len() || c >= mesh.positions.len() {
+            continue;
+        }
+        let p0 = mesh.positions[a].as_dvec3();
+        let p1 = mesh.positions[b].as_dvec3();
+        let p2 = mesh.positions[c].as_dvec3();
+        let e1 = p1 - p0;
+        let e2 = p2 - p0;
+        let area_3d = 0.5 * e1.cross(e2).length();
+        if area_3d <= 1e-14 || !area_3d.is_finite() {
+            continue;
+        }
+
+        let uv0 = mesh.uvs[a];
+        let uv1 = mesh.uvs[b];
+        let uv2 = mesh.uvs[c];
+        let du1 = (uv1[0] - uv0[0]) as f64;
+        let dv1 = (uv1[1] - uv0[1]) as f64;
+        let du2 = (uv2[0] - uv0[0]) as f64;
+        let dv2 = (uv2[1] - uv0[1]) as f64;
+        let det = du1 * dv2 - du2 * dv1;
+        let denom = 2.0 * det * det;
+
+        let tri_stretch_sq = if denom > 1e-24 && denom.is_finite() {
+            let ss = e1 * dv2 - e2 * dv1;
+            let st = e2 * du1 - e1 * du2;
+            let raw = area_ratio * (ss.length_squared() + st.length_squared()) / denom;
+            if raw.is_finite() {
+                raw.clamp(0.0, MAX_TRI_STRETCH_SQ)
+            } else {
+                MAX_TRI_STRETCH_SQ
+            }
+        } else {
+            MAX_TRI_STRETCH_SQ
+        };
+
+        weighted_stretch_sq += area_3d * tri_stretch_sq;
+    }
+
+    let rms = (weighted_stretch_sq / total_area_3d).sqrt();
+    if rms.is_finite() {
+        (rms as f32).max(1.0)
+    } else {
+        1.0
+    }
+}
+
+/// Projects a single chart onto its area-weighted tangent frame, applies iterative
+/// cotangent/MIPS conformal interior relaxation, aligns along its principal axis,
+/// and scales to match 3D surface area for uniform texel density.
+#[allow(clippy::too_many_arguments)]
 fn parameterize_chart(
     chart_id: usize,
     tris: Vec<usize>,
@@ -953,6 +1145,7 @@ fn parameterize_chart(
     tri_normals: &[Vec3],
     tri_areas: &[f32],
     tri_mats: &[u32],
+    conformal_iterations: u32,
 ) -> ParameterizedChart {
     let material_slot = tris.first().map_or(0, |&ti| tri_mats[ti]);
     let mut avg_n = Vec3::ZERO;
@@ -986,7 +1179,7 @@ fn parameterize_chart(
         .map(|&p| [p.dot(t_axis), p.dot(b_axis)])
         .collect();
 
-    // 1-pass interior UV relaxation preserving positive triangle orientation.
+    // Iterative cotangent/MIPS conformal interior relaxation preserving triangle orientation.
     let local_tris: Vec<[usize; 3]> = tris
         .iter()
         .map(|&ti| {
@@ -998,7 +1191,9 @@ fn parameterize_chart(
             ]
         })
         .collect();
-    relax_chart_interior_uvs(&mut local_uvs, &local_tris);
+    if conformal_iterations > 0 {
+        relax_chart_conformal_uvs(&mut local_uvs, &weld_pos, &local_tris, conformal_iterations);
+    }
 
     // Align chart along its principal 2D axis (orientation-preserving rotation) to pack tighter.
     align_chart_principal_axis(&mut local_uvs);
@@ -1051,27 +1246,161 @@ fn parameterize_chart(
     }
 }
 
-/// Applies one pass of spring relaxation to non-boundary chart vertices while rejecting
-/// any displacement that flips or degenerates an incident 2D triangle.
-fn relax_chart_interior_uvs(uvs: &mut [[f32; 2]], tris: &[[usize; 3]]) {
+/// Computes the cotangent of the 3D corner angle at `p_corner` formed by edges to `p_a` and `p_b`.
+fn corner_cotangent_3d(p_corner: DVec3, p_a: DVec3, p_b: DVec3) -> f64 {
+    let u = p_a - p_corner;
+    let v = p_b - p_corner;
+    let cross_len = u.cross(v).length();
+    if cross_len > 1e-12 {
+        (u.dot(v) / cross_len).clamp(-50.0, 50.0)
+    } else {
+        0.0
+    }
+}
+
+/// Evaluates the 1-ring area-weighted combined MIPS conformal + normalized L2
+/// stretch energy, analytical gradient, and diagonal Hessian preconditioner for
+/// moving vertex `vi` to `cand_uv`.
+///
+/// Returns `None` if any incident triangle would flip orientation or collapse below
+/// the foldover guard threshold.
+#[allow(clippy::too_many_arguments)]
+fn ring_mips_energy_and_grad(
+    vi: usize,
+    cand_uv: DVec2,
+    uvs: &[[f32; 2]],
+    tris: &[[usize; 3]],
+    tri_area_3d: &[f64],
+    tri_cots: &[[f64; 3]],
+    incident: &[(usize, usize)],
+    area_ratio: f64,
+) -> Option<(f64, DVec2, f64)> {
+    let mut energy = 0.0_f64;
+    let mut grad = DVec2::ZERO;
+    let mut hess_diag = 0.0_f64;
+
+    for &(ti, slot) in incident {
+        let tri = tris[ti];
+        let cots = tri_cots[ti];
+        let (v0, v1, v2, c0, c1, c2) = match slot {
+            0 => (tri[0], tri[1], tri[2], cots[0], cots[1], cots[2]),
+            1 => (tri[1], tri[2], tri[0], cots[1], cots[2], cots[0]),
+            _ => (tri[2], tri[0], tri[1], cots[2], cots[0], cots[1]),
+        };
+        debug_assert_eq!(v0, vi);
+
+        let orig0 = DVec2::new(uvs[v0][0] as f64, uvs[v0][1] as f64);
+        let u1 = DVec2::new(uvs[v1][0] as f64, uvs[v1][1] as f64);
+        let u2 = DVec2::new(uvs[v2][0] as f64, uvs[v2][1] as f64);
+
+        let orig_d = (u1.x - orig0.x) * (u2.y - orig0.y) - (u1.y - orig0.y) * (u2.x - orig0.x);
+        let new_d =
+            (u1.x - cand_uv.x) * (u2.y - cand_uv.y) - (u1.y - cand_uv.y) * (u2.x - cand_uv.x);
+
+        // Strict foldover guard: never flip or collapse any incident triangle's signed area.
+        if orig_d > 1e-10 && new_d <= 1e-10 {
+            return None;
+        }
+        if orig_d < -1e-10 && new_d >= -1e-10 {
+            return None;
+        }
+        if new_d.abs() <= 1e-10 {
+            continue;
+        }
+
+        let sign = if new_d > 0.0 { 1.0 } else { -1.0 };
+        let d_pos = sign * new_d;
+
+        // Exact Pinkall-Polthier / MIPS conformal energy (`N / D`) paired with
+        // normalized Sander L2 singular-value stretch (`2 * area_ratio * A_3d * N / D^2`)
+        // so relaxation reduces angular distortion without shrinking interior texel density.
+        let e01_sq = (u1 - cand_uv).length_squared();
+        let e12_sq = (u2 - u1).length_squared();
+        let e20_sq = (cand_uv - u2).length_squared();
+        let num = c2 * e01_sq + c0 * e12_sq + c1 * e20_sq;
+        let d2 = d_pos * d_pos;
+        let e_mips = num / d_pos;
+        let l2_scale = 2.0 * area_ratio * tri_area_3d[ti].max(1e-12);
+        let e_l2 = l2_scale * num / d2;
+        let e_combined = 0.5 * e_mips + 0.5 * e_l2;
+        if !e_combined.is_finite() {
+            return None;
+        }
+
+        let grad_num = 2.0 * c2 * (cand_uv - u1) + 2.0 * c1 * (cand_uv - u2);
+        let grad_d = DVec2::new(-(u2.y - u1.y), u2.x - u1.x) * sign;
+        let grad_mips = (d_pos * grad_num - num * grad_d) / d2;
+        let grad_l2 = l2_scale * (d_pos * grad_num - 2.0 * num * grad_d) / (d2 * d_pos);
+        let grad_e = 0.5 * grad_mips + 0.5 * grad_l2;
+
+        let w_tri = tri_area_3d[ti].max(1e-8);
+        let cot_pair = (c1 + c2).max(1e-3);
+        let h_mips = 2.0 * cot_pair / d_pos;
+        let h_l2 = l2_scale * 2.0 * cot_pair / d2;
+        energy += w_tri * e_combined;
+        grad += grad_e * w_tri;
+        hess_diag += w_tri * (0.5 * h_mips + 0.5 * h_l2);
+    }
+
+    Some((energy, grad, hess_diag))
+}
+
+/// Applies iterative weighted cotangent/MIPS conformal relaxation to interior chart
+/// vertices while strictly guarding against negative-area foldovers.
+fn relax_chart_conformal_uvs(
+    uvs: &mut [[f32; 2]],
+    positions: &[Vec3],
+    tris: &[[usize; 3]],
+    iterations: u32,
+) {
     let n = uvs.len();
-    if n < 4 || tris.len() < 2 {
+    if iterations == 0 || n < 4 || tris.len() < 2 {
         return;
     }
+
     let mut edge_counts: HashMap<(usize, usize), usize> = HashMap::new();
-    let mut neighbors: Vec<Vec<usize>> = vec![Vec::new(); n];
-    let mut vert_tris: Vec<Vec<usize>> = vec![Vec::new(); n];
+    let mut edge_cot_weights: BTreeMap<(usize, usize), f64> = BTreeMap::new();
+    let mut vert_tris: Vec<Vec<(usize, usize)>> = vec![Vec::new(); n];
+    let mut tri_area_3d = Vec::with_capacity(tris.len());
+    let mut tri_cots = Vec::with_capacity(tris.len());
+    let mut total_area_3d = 0.0_f64;
+    let mut total_area_2d = 0.0_f64;
 
     for (ti, &[a, b, c]) in tris.iter().enumerate() {
-        vert_tris[a].push(ti);
-        vert_tris[b].push(ti);
-        vert_tris[c].push(ti);
-        for (u, v) in [(a, b), (b, c), (c, a)] {
-            *edge_counts.entry(edge_key_usize(u, v)).or_insert(0) += 1;
-            neighbors[u].push(v);
-            neighbors[v].push(u);
+        vert_tris[a].push((ti, 0));
+        vert_tris[b].push((ti, 1));
+        vert_tris[c].push((ti, 2));
+
+        let pa = positions[a].as_dvec3();
+        let pb = positions[b].as_dvec3();
+        let pc = positions[c].as_dvec3();
+        let area = 0.5 * (pb - pa).cross(pc - pa).length();
+        let cot_a = corner_cotangent_3d(pa, pb, pc);
+        let cot_b = corner_cotangent_3d(pb, pc, pa);
+        let cot_c = corner_cotangent_3d(pc, pa, pb);
+        tri_area_3d.push(area);
+        tri_cots.push([cot_a, cot_b, cot_c]);
+        total_area_3d += area;
+
+        let u0 = DVec2::new(uvs[a][0] as f64, uvs[a][1] as f64);
+        let u1 = DVec2::new(uvs[b][0] as f64, uvs[b][1] as f64);
+        let u2 = DVec2::new(uvs[c][0] as f64, uvs[c][1] as f64);
+        total_area_2d +=
+            0.5 * ((u1.x - u0.x) * (u2.y - u0.y) - (u1.y - u0.y) * (u2.x - u0.x)).abs();
+
+        // Positive clamped cotangent weights for harmonic neighbor targets.
+        for ((u, v), cot_opp) in [((b, c), cot_a), ((c, a), cot_b), ((a, b), cot_c)] {
+            let key = edge_key_usize(u, v);
+            *edge_counts.entry(key).or_insert(0) += 1;
+            *edge_cot_weights.entry(key).or_insert(0.0) += cot_opp.max(0.05);
         }
     }
+
+    let area_ratio = if total_area_3d > 1e-14 && total_area_2d > 1e-14 {
+        total_area_2d / total_area_3d
+    } else {
+        1.0
+    };
 
     let mut is_boundary = vec![false; n];
     for (&(u, v), &count) in &edge_counts {
@@ -1081,43 +1410,87 @@ fn relax_chart_interior_uvs(uvs: &mut [[f32; 2]], tris: &[[usize; 3]]) {
         }
     }
 
-    let snapshot = uvs.to_vec();
-    for vi in 0..n {
-        if is_boundary[vi] || neighbors[vi].is_empty() {
-            continue;
-        }
-        neighbors[vi].sort_unstable();
-        neighbors[vi].dedup();
-        let mut avg = Vec2::ZERO;
-        for &nb in &neighbors[vi] {
-            avg += Vec2::from(snapshot[nb]);
-        }
-        avg /= neighbors[vi].len() as f32;
-        let orig = Vec2::from(uvs[vi]);
-        let cand = orig.lerp(avg, 0.25);
+    let mut cot_neighbors: Vec<Vec<(usize, f64)>> = vec![Vec::new(); n];
+    for (&(u, v), &w) in &edge_cot_weights {
+        cot_neighbors[u].push((v, w));
+        cot_neighbors[v].push((u, w));
+    }
 
-        let mut ok = true;
-        for &ti in &vert_tris[vi] {
-            let [a, b, c] = tris[ti];
-            let pa = Vec2::from(uvs[a]);
-            let pb = Vec2::from(uvs[b]);
-            let pc = Vec2::from(uvs[c]);
-            let old_signed = (pb - pa).perp_dot(pc - pa);
-            let qa = if a == vi { cand } else { pa };
-            let qb = if b == vi { cand } else { pb };
-            let qc = if c == vi { cand } else { pc };
-            let new_signed = (qb - qa).perp_dot(qc - qa);
-            if old_signed > 1e-10 && new_signed <= 1e-10 {
-                ok = false;
-                break;
+    for _ in 0..iterations {
+        for vi in 0..n {
+            if is_boundary[vi] || cot_neighbors[vi].is_empty() || vert_tris[vi].is_empty() {
+                continue;
             }
-            if old_signed < -1e-10 && new_signed >= -1e-10 {
-                ok = false;
-                break;
+            let orig = DVec2::new(uvs[vi][0] as f64, uvs[vi][1] as f64);
+            let Some((cur_energy, grad, hess_diag)) = ring_mips_energy_and_grad(
+                vi,
+                orig,
+                uvs,
+                tris,
+                &tri_area_3d,
+                &tri_cots,
+                &vert_tris[vi],
+                area_ratio,
+            ) else {
+                continue;
+            };
+
+            let mut best_uv = orig;
+            let mut best_energy = cur_energy;
+
+            // Candidate A: 3D cotangent-weighted harmonic step.
+            let mut weighted_sum = DVec2::ZERO;
+            let mut weight_total = 0.0_f64;
+            for &(nb, w) in &cot_neighbors[vi] {
+                weighted_sum += DVec2::new(uvs[nb][0] as f64, uvs[nb][1] as f64) * w;
+                weight_total += w;
             }
-        }
-        if ok {
-            uvs[vi] = [cand.x, cand.y];
+            if weight_total > 1e-12 {
+                let harmonic_target = weighted_sum / weight_total;
+                for blend in [0.5_f64, 0.25] {
+                    let cand = orig.lerp(harmonic_target, blend);
+                    if let Some((e, _, _)) = ring_mips_energy_and_grad(
+                        vi,
+                        cand,
+                        uvs,
+                        tris,
+                        &tri_area_3d,
+                        &tri_cots,
+                        &vert_tris[vi],
+                        area_ratio,
+                    ) {
+                        if e < best_energy - 1e-12 {
+                            best_energy = e;
+                            best_uv = cand;
+                        }
+                    }
+                }
+            }
+
+            // Candidate B: Diagonal-Hessian preconditioned conformal+stretch descent with line search.
+            if hess_diag > 1e-12 && grad.length_squared() > 1e-20 {
+                let step_vec = grad / hess_diag;
+                for alpha in [0.5_f64, 0.25, 0.125, 0.0625] {
+                    let cand = orig - step_vec * alpha;
+                    if let Some((e, _, _)) = ring_mips_energy_and_grad(
+                        vi,
+                        cand,
+                        uvs,
+                        tris,
+                        &tri_area_3d,
+                        &tri_cots,
+                        &vert_tris[vi],
+                        area_ratio,
+                    ) {
+                        if e < best_energy - 1e-12 {
+                            best_uv = cand;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            uvs[vi] = [best_uv.x as f32, best_uv.y as f32];
         }
     }
 }
@@ -1175,25 +1548,87 @@ fn align_chart_principal_axis(uvs: &mut [[f32; 2]]) {
     }
 }
 
-/// Deterministically packs all parameterized charts into `[0, 1]^2` using a
-/// height-sorted shelf packer paired with binary search over uniform global scale.
+/// Horizontal contour segment in the deterministic skyline bin packer.
+#[derive(Clone, Copy, Debug)]
+struct SkylineNode {
+    x: f64,
+    y: f64,
+    width: f64,
+}
+
+/// Scoring rule used when selecting the best skyline contour placement.
+#[derive(Clone, Copy, Debug)]
+enum SkylineHeuristic {
+    BottomLeft,
+    MinWaste,
+}
+
+/// Precomputed deterministic chart sort orders shared across binary search steps.
+struct PackOrders {
+    by_height: Vec<usize>,
+    by_max_side: Vec<usize>,
+    by_area: Vec<usize>,
+}
+
+impl PackOrders {
+    fn new(charts: &[ParameterizedChart]) -> Self {
+        let mut by_height: Vec<usize> = (0..charts.len()).collect();
+        by_height.sort_by(|&a, &b| {
+            charts[b]
+                .height
+                .total_cmp(&charts[a].height)
+                .then_with(|| charts[b].width.total_cmp(&charts[a].width))
+                .then_with(|| charts[a].chart_id.cmp(&charts[b].chart_id))
+        });
+
+        let mut by_max_side: Vec<usize> = (0..charts.len()).collect();
+        by_max_side.sort_by(|&a, &b| {
+            let max_a = charts[a].width.max(charts[a].height);
+            let max_b = charts[b].width.max(charts[b].height);
+            let min_a = charts[a].width.min(charts[a].height);
+            let min_b = charts[b].width.min(charts[b].height);
+            max_b
+                .total_cmp(&max_a)
+                .then_with(|| min_b.total_cmp(&min_a))
+                .then_with(|| charts[a].chart_id.cmp(&charts[b].chart_id))
+        });
+
+        let mut by_area: Vec<usize> = (0..charts.len()).collect();
+        by_area.sort_by(|&a, &b| {
+            let area_a = charts[a].width * charts[a].height;
+            let area_b = charts[b].width * charts[b].height;
+            area_b
+                .total_cmp(&area_a)
+                .then_with(|| {
+                    charts[b]
+                        .width
+                        .max(charts[b].height)
+                        .total_cmp(&charts[a].width.max(charts[a].height))
+                })
+                .then_with(|| charts[a].chart_id.cmp(&charts[b].chart_id))
+        });
+
+        Self {
+            by_height,
+            by_max_side,
+            by_area,
+        }
+    }
+}
+
+/// Deterministically packs all parameterized charts into `[0, 1]^2` using either
+/// `UvPackingMode::Shelf` or `UvPackingMode::RotatedSkyline`, paired with binary
+/// search over uniform global texel density scale.
 fn pack_charts_deterministic(
     charts: &[ParameterizedChart],
     desired_gutter: f32,
-) -> (f32, Vec<(f32, f32)>) {
+    mode: UvPackingMode,
+) -> (f32, Vec<ChartPlacement>) {
     if charts.is_empty() {
         return (1.0, Vec::new());
     }
 
-    let mut order: Vec<usize> = (0..charts.len()).collect();
-    order.sort_by(|&a, &b| {
-        charts[b]
-            .height
-            .total_cmp(&charts[a].height)
-            .then_with(|| charts[b].width.total_cmp(&charts[a].width))
-            .then_with(|| charts[a].chart_id.cmp(&charts[b].chart_id))
-    });
-
+    let orders = PackOrders::new(charts);
     let total_rect_area: f32 = charts
         .iter()
         .map(|c| c.width * c.height + c.uv_area_unscaled * 0.0)
@@ -1204,7 +1639,14 @@ fn pack_charts_deterministic(
     // reduce effective gutter until packing succeeds.
     let mut gutter = desired_gutter;
     let mut best_scale = 0.0_f32;
-    let mut best_placements = vec![(0.0_f32, 0.0_f32); charts.len()];
+    let mut best_placements = vec![
+        ChartPlacement {
+            origin_u: 0.0,
+            origin_v: 0.0,
+            rotated_90: false,
+        };
+        charts.len()
+    ];
 
     for _attempt in 0..8 {
         let border = gutter * 0.5;
@@ -1213,14 +1655,14 @@ fn pack_charts_deterministic(
         let mut lo = 0.0_f32;
 
         // Ensure `hi` actually fails (upper bound).
-        while try_shelf_pack(charts, &order, hi, gutter, border).is_some() && hi < 1e6 {
+        while try_pack_with_mode(charts, &orders, hi, gutter, border, mode).is_some() && hi < 1e6 {
             lo = hi;
             hi *= 2.0;
         }
         // Check whether a tiny positive scale fits with this gutter.
         let tiny = (usable / (charts.len() as f32 + 1.0)) * 1e-3;
         if lo == 0.0 {
-            if let Some(p) = try_shelf_pack(charts, &order, tiny, gutter, border) {
+            if let Some(p) = try_pack_with_mode(charts, &orders, tiny, gutter, border, mode) {
                 lo = tiny;
                 best_scale = tiny;
                 best_placements = p;
@@ -1232,7 +1674,8 @@ fn pack_charts_deterministic(
 
         for _ in 0..28 {
             let mid = 0.5 * (lo + hi);
-            if let Some(placements) = try_shelf_pack(charts, &order, mid, gutter, border) {
+            if let Some(placements) = try_pack_with_mode(charts, &orders, mid, gutter, border, mode)
+            {
                 lo = mid;
                 best_scale = mid;
                 best_placements = placements;
@@ -1246,6 +1689,275 @@ fn pack_charts_deterministic(
     (best_scale, best_placements)
 }
 
+/// Dispatches a single fixed-scale packing feasibility attempt according to `mode`.
+fn try_pack_with_mode(
+    charts: &[ParameterizedChart],
+    orders: &PackOrders,
+    scale: f32,
+    gutter: f32,
+    border: f32,
+    mode: UvPackingMode,
+) -> Option<Vec<ChartPlacement>> {
+    match mode {
+        UvPackingMode::Shelf => try_shelf_pack(charts, &orders.by_height, scale, gutter, border),
+        UvPackingMode::RotatedSkyline => {
+            try_rotated_skyline_pack(charts, orders, scale, gutter, border)
+        }
+    }
+}
+
+/// Attempts a deterministic 90-degree-rotated skyline layout at uniform scale `scale`,
+/// testing both 0-degree and 90-degree orientations per chart while guaranteeing exact
+/// `gutter` separation and zero overlapping bounding boxes.
+fn try_rotated_skyline_pack(
+    charts: &[ParameterizedChart],
+    orders: &PackOrders,
+    scale: f32,
+    gutter: f32,
+    border: f32,
+) -> Option<Vec<ChartPlacement>> {
+    try_skyline_with_order(
+        charts,
+        &orders.by_max_side,
+        scale,
+        gutter,
+        border,
+        SkylineHeuristic::MinWaste,
+    )
+    .or_else(|| {
+        try_skyline_with_order(
+            charts,
+            &orders.by_max_side,
+            scale,
+            gutter,
+            border,
+            SkylineHeuristic::BottomLeft,
+        )
+    })
+    .or_else(|| {
+        try_skyline_with_order(
+            charts,
+            &orders.by_area,
+            scale,
+            gutter,
+            border,
+            SkylineHeuristic::BottomLeft,
+        )
+    })
+    .or_else(|| {
+        try_skyline_with_order(
+            charts,
+            &orders.by_height,
+            scale,
+            gutter,
+            border,
+            SkylineHeuristic::BottomLeft,
+        )
+    })
+    .or_else(|| try_shelf_pack(charts, &orders.by_height, scale, gutter, border))
+}
+
+/// Runs one deterministic skyline packing pass over `order` using `heuristic`.
+fn try_skyline_with_order(
+    charts: &[ParameterizedChart],
+    order: &[usize],
+    scale: f32,
+    gutter: f32,
+    border: f32,
+    heuristic: SkylineHeuristic,
+) -> Option<Vec<ChartPlacement>> {
+    // Packing expanded (cw + gutter, ch + gutter) boxes inside [0, 1 - 2*border + gutter]^2
+    // and shifting each origin by +border guarantees exact `border` outer margin and exact
+    // `gutter` separation between every pair of placed charts.
+    let border_d = border as f64;
+    let gutter_d = gutter as f64;
+    let bin_w = 1.0 - 2.0 * border_d + gutter_d;
+    let bin_h = bin_w;
+    if bin_w <= 1e-12 || 1.0 - 2.0 * border_d <= 1e-12 {
+        return None;
+    }
+
+    let mut skyline = vec![SkylineNode {
+        x: 0.0,
+        y: 0.0,
+        width: bin_w,
+    }];
+    let mut placements = vec![
+        ChartPlacement {
+            origin_u: 0.0,
+            origin_v: 0.0,
+            rotated_90: false,
+        };
+        charts.len()
+    ];
+
+    for &ci in order {
+        let cw = charts[ci].width as f64 * scale as f64;
+        let ch = charts[ci].height as f64 * scale as f64;
+        let orientations = [
+            (cw + gutter_d, ch + gutter_d, false),
+            (ch + gutter_d, cw + gutter_d, true),
+        ];
+
+        struct BestFit {
+            skyline_idx: usize,
+            x: f64,
+            y: f64,
+            top_y: f64,
+            waste: f64,
+            ew: f64,
+            eh: f64,
+            rotated_90: bool,
+        }
+
+        let mut best: Option<BestFit> = None;
+
+        for (ew, eh, rotated_90) in orientations {
+            if ew > bin_w + 1e-12 || eh > bin_h + 1e-12 {
+                continue;
+            }
+            for si in 0..skyline.len() {
+                let Some((y, waste)) = skyline_fit_y(&skyline, si, ew, eh, bin_w, bin_h) else {
+                    continue;
+                };
+                let x = skyline[si].x;
+                let top_y = y + eh;
+                let is_better = match &best {
+                    None => true,
+                    Some(cur) => match heuristic {
+                        SkylineHeuristic::BottomLeft => top_y
+                            .total_cmp(&cur.top_y)
+                            .then_with(|| waste.total_cmp(&cur.waste))
+                            .then_with(|| y.total_cmp(&cur.y))
+                            .then_with(|| x.total_cmp(&cur.x))
+                            .then_with(|| rotated_90.cmp(&cur.rotated_90))
+                            .is_lt(),
+                        SkylineHeuristic::MinWaste => waste
+                            .total_cmp(&cur.waste)
+                            .then_with(|| top_y.total_cmp(&cur.top_y))
+                            .then_with(|| y.total_cmp(&cur.y))
+                            .then_with(|| x.total_cmp(&cur.x))
+                            .then_with(|| rotated_90.cmp(&cur.rotated_90))
+                            .is_lt(),
+                    },
+                };
+                if is_better {
+                    best = Some(BestFit {
+                        skyline_idx: si,
+                        x,
+                        y,
+                        top_y,
+                        waste,
+                        ew,
+                        eh,
+                        rotated_90,
+                    });
+                }
+            }
+        }
+
+        let chosen = best?;
+        placements[ci] = ChartPlacement {
+            origin_u: (chosen.x + border_d) as f32,
+            origin_v: (chosen.y + border_d) as f32,
+            rotated_90: chosen.rotated_90,
+        };
+        insert_skyline_rect(
+            &mut skyline,
+            chosen.skyline_idx,
+            chosen.ew,
+            chosen.y + chosen.eh,
+        );
+    }
+
+    Some(placements)
+}
+
+/// Evaluates whether a `(rect_w, rect_h)` expanded box fits starting at `skyline[start_idx].x`,
+/// returning `(base_y, wasted_area_under_rect)` if it fits within `(bin_w, bin_h)`.
+fn skyline_fit_y(
+    skyline: &[SkylineNode],
+    start_idx: usize,
+    rect_w: f64,
+    rect_h: f64,
+    bin_w: f64,
+    bin_h: f64,
+) -> Option<(f64, f64)> {
+    let x = skyline[start_idx].x;
+    let end_x = x + rect_w;
+    if end_x > bin_w + 1e-12 {
+        return None;
+    }
+
+    let mut max_y = 0.0_f64;
+    let mut end_idx = start_idx;
+    while end_idx < skyline.len() && skyline[end_idx].x < end_x - 1e-12 {
+        max_y = max_y.max(skyline[end_idx].y);
+        end_idx += 1;
+    }
+    if max_y + rect_h > bin_h + 1e-12 {
+        return None;
+    }
+
+    let mut waste = 0.0_f64;
+    for node in &skyline[start_idx..end_idx] {
+        let seg_start = node.x.max(x);
+        let seg_end = (node.x + node.width).min(end_x);
+        let overlap = (seg_end - seg_start).max(0.0);
+        waste += overlap * (max_y - node.y).max(0.0);
+    }
+
+    Some((max_y, waste))
+}
+
+/// Inserts a placed rectangle's upper contour into `skyline` and merges equal-height neighbors
+/// without ever lowering existing skyline elevations.
+fn insert_skyline_rect(
+    skyline: &mut Vec<SkylineNode>,
+    start_idx: usize,
+    rect_w: f64,
+    new_top: f64,
+) {
+    let new_x = skyline[start_idx].x;
+    let new_end = new_x + rect_w;
+
+    // Remove fully covered segments and trim any partially covered trailing segment.
+    while start_idx < skyline.len() {
+        let seg_end = skyline[start_idx].x + skyline[start_idx].width;
+        if seg_end <= new_end + 1e-12 {
+            skyline.remove(start_idx);
+        } else {
+            if skyline[start_idx].x < new_end {
+                skyline[start_idx].x = new_end;
+                skyline[start_idx].width = seg_end - new_end;
+            }
+            break;
+        }
+    }
+
+    skyline.insert(
+        start_idx,
+        SkylineNode {
+            x: new_x,
+            y: new_top,
+            width: rect_w,
+        },
+    );
+
+    // Merge adjacent segments with matching height (taking max y so elevation never drops).
+    let mut i = 0;
+    while i + 1 < skyline.len() {
+        if (skyline[i].y - skyline[i + 1].y).abs() <= 1e-11 {
+            skyline[i].y = skyline[i].y.max(skyline[i + 1].y);
+            let merged_end = skyline[i + 1].x + skyline[i + 1].width;
+            skyline[i].width = merged_end - skyline[i].x;
+            skyline.remove(i + 1);
+        } else {
+            i += 1;
+        }
+    }
+}
+
 /// Attempts a deterministic shelf layout at uniform scale `scale` with `gutter`
 /// spacing and `border` outer margin.
 fn try_shelf_pack(
@@ -1254,14 +1966,21 @@ fn try_shelf_pack(
     scale: f32,
     gutter: f32,
     border: f32,
-) -> Option<Vec<(f32, f32)>> {
+) -> Option<Vec<ChartPlacement>> {
     let limit = 1.0 - border;
     let usable = limit - border;
     if usable <= 0.0 {
         return None;
     }
 
-    let mut placements = vec![(0.0_f32, 0.0_f32); charts.len()];
+    let mut placements = vec![
+        ChartPlacement {
+            origin_u: 0.0,
+            origin_v: 0.0,
+            rotated_90: false,
+        };
+        charts.len()
+    ];
     let mut cursor_x = border;
     let mut cursor_y = border;
     let mut shelf_h = 0.0_f32;
@@ -1280,7 +1999,11 @@ fn try_shelf_pack(
         if cursor_y + ch > limit + 1e-7 {
             return None;
         }
-        placements[ci] = (cursor_x, cursor_y);
+        placements[ci] = ChartPlacement {
+            origin_u: cursor_x,
+            origin_v: cursor_y,
+            rotated_90: false,
+        };
         cursor_x += cw + gutter;
         shelf_h = shelf_h.max(ch);
     }
@@ -1332,6 +2055,25 @@ impl Default for BakeConfig {
     }
 }
 
+/// Extended quality options for [`bake_high_to_low_with_options`], pairing
+/// [`BakeConfig`] with per-texel rotated-grid supersampling control.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BakeQualityOptions {
+    /// Base bake resolution, cage ray distances, AO/thickness sample counts, and dilation.
+    pub base: BakeConfig,
+    /// Per-axis supersampling factor (`1` = 1x1 texel center, `2` = 2x2 rotated-grid RGSS 4spp).
+    pub supersample: u32,
+}
+
+impl Default for BakeQualityOptions {
+    fn default() -> Self {
+        Self {
+            base: BakeConfig::default(),
+            supersample: 1,
+        }
+    }
+}
+
 /// Collection of high-to-low baked surface maps in low-poly UV layout.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BakedMeshMaps {
@@ -1343,6 +2085,9 @@ pub struct BakedMeshMaps {
     pub tangent_normal: Vec<[f32; 3]>,
     /// Unit world-space normals per texel sampled from the high-poly mesh.
     pub world_normal: Vec<[f32; 3]>,
+    /// Average unoccluded world-space hemisphere direction per texel (unit vector;
+    /// falls back to [`Self::world_normal`] when fully occluded or `ao_samples == 0`).
+    pub bent_normal: Vec<[f32; 3]>,
     /// World-space 3D surface positions per texel sampled from the high-poly mesh.
     pub world_position: Vec<[f32; 3]>,
     /// Normalized signed curvature per texel in `[0, 1]` (`0.5` = flat, `> 0.5` = convex, `< 0.5` = concave).
@@ -1353,6 +2098,8 @@ pub struct BakedMeshMaps {
     pub thickness: Vec<f32>,
     /// Signed height offset per texel mapped into `[0, 1]` (`0.5` = zero displacement).
     pub height_field: Vec<f32>,
+    /// Raw signed world-space displacement along the low-poly surface normal in meters.
+    pub displacement: Vec<f32>,
     /// High-poly material slot ID sampled per texel.
     pub material_id: Vec<u32>,
     /// Coverage mask marking texels rasterized inside a low-poly UV triangle before dilation.
@@ -1382,6 +2129,43 @@ impl BakedMeshMaps {
             out.push(quantize_unit(v.x * 0.5 + 0.5));
             out.push(quantize_unit(v.y * 0.5 + 0.5));
             out.push(quantize_unit(v.z * 0.5 + 0.5));
+            out.push(255);
+        }
+        out
+    }
+
+    /// Encodes [`Self::bent_normal`] into RGBA8 bytes via `n * 0.5 + 0.5` with alpha `255`.
+    pub fn bent_normal_rgba8(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(self.bent_normal.len() * 4);
+        for &n in &self.bent_normal {
+            let v = Vec3::from(n).normalize_or(Vec3::Y);
+            out.push(quantize_unit(v.x * 0.5 + 0.5));
+            out.push(quantize_unit(v.y * 0.5 + 0.5));
+            out.push(quantize_unit(v.z * 0.5 + 0.5));
+            out.push(255);
+        }
+        out
+    }
+
+    /// Encodes [`Self::displacement`] into RGBA8 grayscale bytes mapped symmetrically from
+    /// `[-max_abs_meters, +max_abs_meters]` to `[0, 255]` (`0.0 m` -> `128`) with alpha `255`.
+    pub fn displacement_rgba8(&self, max_abs_meters: f32) -> Vec<u8> {
+        let range = if max_abs_meters.is_finite() && max_abs_meters > 0.0 {
+            max_abs_meters
+        } else {
+            1e-4
+        };
+        let mut out = Vec::with_capacity(self.displacement.len() * 4);
+        for &d in &self.displacement {
+            let norm = if d.is_finite() {
+                (0.5 + 0.5 * (d / range)).clamp(0.0, 1.0)
+            } else {
+                0.5
+            };
+            let g = quantize_unit(norm);
+            out.push(g);
+            out.push(g);
+            out.push(g);
             out.push(255);
         }
         out
@@ -1420,14 +2204,136 @@ struct LowPolyTriangleFrame {
     tri_b: Vec3,
 }
 
-/// Bakes tangent-space normals, world normals/positions, curvature, ambient occlusion,
-/// thickness, height, and material IDs from `high_poly` onto `low_poly`'s UV layout
-/// using a flat AABB triangle BVH and UV seam gutter dilation.
+/// Evaluated values for a single ray-baked texel sub-sample.
+struct TexelSample {
+    tangent_normal: Vec3,
+    world_normal: Vec3,
+    bent_normal: Vec3,
+    world_position: Vec3,
+    curvature: f32,
+    ambient_occlusion: f32,
+    thickness: f32,
+    height_field: f32,
+    displacement: f32,
+    material_id: u32,
+}
+
+/// Per-texel accumulator used during 2x2 rotated-grid supersampling (RGSS 4spp).
+#[derive(Clone, Copy)]
+struct TexelAccumulator {
+    tangent_normal: Vec3,
+    world_normal: Vec3,
+    bent_normal: Vec3,
+    world_position: Vec3,
+    curvature: f32,
+    ambient_occlusion: f32,
+    thickness: f32,
+    height_field: f32,
+    displacement: f32,
+    material_ids: [u32; 4],
+    sample_mask: u8,
+    sample_count: u8,
+}
+
+impl Default for TexelAccumulator {
+    fn default() -> Self {
+        Self {
+            tangent_normal: Vec3::ZERO,
+            world_normal: Vec3::ZERO,
+            bent_normal: Vec3::ZERO,
+            world_position: Vec3::ZERO,
+            curvature: 0.0,
+            ambient_occlusion: 0.0,
+            thickness: 0.0,
+            height_field: 0.0,
+            displacement: 0.0,
+            material_ids: [0; 4],
+            sample_mask: 0,
+            sample_count: 0,
+        }
+    }
+}
+
+impl TexelAccumulator {
+    fn add(&mut self, slot: usize, sample: TexelSample) {
+        self.tangent_normal += sample.tangent_normal;
+        self.world_normal += sample.world_normal;
+        self.bent_normal += sample.bent_normal;
+        self.world_position += sample.world_position;
+        self.curvature += sample.curvature;
+        self.ambient_occlusion += sample.ambient_occlusion;
+        self.thickness += sample.thickness;
+        self.height_field += sample.height_field;
+        self.displacement += sample.displacement;
+        if (self.sample_count as usize) < self.material_ids.len() {
+            self.material_ids[self.sample_count as usize] = sample.material_id;
+        }
+        self.sample_mask |= 1u8 << slot;
+        self.sample_count += 1;
+    }
+
+    /// Selects the deterministic majority material ID among accumulated sub-samples
+    /// (breaking ties in favor of the first recorded sub-sample).
+    fn majority_material_id(&self) -> u32 {
+        let count = (self.sample_count as usize).min(self.material_ids.len());
+        if count == 0 {
+            return 0;
+        }
+        let mut best_id = self.material_ids[0];
+        let mut best_votes = 0usize;
+        for i in 0..count {
+            let cand = self.material_ids[i];
+            let votes = self.material_ids[..count]
+                .iter()
+                .filter(|&&m| m == cand)
+                .count();
+            if votes > best_votes {
+                best_votes = votes;
+                best_id = cand;
+            }
+        }
+        best_id
+    }
+}
+
+/// Canonical 2x2 rotated-grid supersampling (RGSS) 4-rook sub-texel offsets in `(-0.5, 0.5)^2`.
+const RGSS_2X2_OFFSETS: [[f32; 2]; 4] = [
+    [-0.125, -0.375],
+    [0.375, -0.125],
+    [-0.375, 0.125],
+    [0.125, 0.375],
+];
+
+/// Bakes tangent-space normals, world normals/positions, bent normals, curvature,
+/// ambient occlusion, thickness, clamped height, raw signed metric displacement,
+/// and material IDs from `high_poly` onto `low_poly`'s UV layout using a flat AABB
+/// triangle BVH and UV seam gutter dilation (1x1 center sampling).
 pub fn bake_high_to_low(
     high_poly: &BakeTriMesh,
     low_poly: &BakeTriMesh,
     config: &BakeConfig,
 ) -> Result<BakedMeshMaps, String> {
+    let options = BakeQualityOptions {
+        base: *config,
+        supersample: 1,
+    };
+    bake_high_to_low_with_options(high_poly, low_poly, &options)
+}
+
+/// Bakes high-to-low surface maps with configurable supersampling via [`BakeQualityOptions`].
+///
+/// `options.supersample == 1` evaluates one sample at each texel center; `options.supersample >= 2`
+/// evaluates 4 rotated-grid RGSS sub-samples per texel (`2x2`), averaging positions/scalars and
+/// renormalizing tangent, world, and bent normals to unit length.
+pub fn bake_high_to_low_with_options(
+    high_poly: &BakeTriMesh,
+    low_poly: &BakeTriMesh,
+    options: &BakeQualityOptions,
+) -> Result<BakedMeshMaps, String> {
+    let config = &options.base;
+    if options.supersample == 0 {
+        return Err("supersample must be greater than zero".to_string());
+    }
     high_poly.validate("high-poly")?;
     low_poly.validate("low-poly")?;
 
@@ -1479,13 +2385,22 @@ pub fn bake_high_to_low(
         height: config.height,
         tangent_normal: vec![[0.0, 0.0, 1.0]; total],
         world_normal: vec![[0.0, 1.0, 0.0]; total],
+        bent_normal: vec![[0.0, 1.0, 0.0]; total],
         world_position: vec![[0.0, 0.0, 0.0]; total],
         curvature: vec![0.5; total],
         ambient_occlusion: vec![1.0; total],
         thickness: vec![1.0; total],
         height_field: vec![0.5; total],
+        displacement: vec![0.0; total],
         material_id: vec![0; total],
         coverage_mask: vec![false; total],
+    };
+
+    let use_rgss = options.supersample >= 2;
+    let mut accumulators = if use_rgss {
+        vec![TexelAccumulator::default(); total]
+    } else {
+        Vec::new()
     };
 
     let inv_w = 1.0 / width as f32;
@@ -1540,18 +2455,102 @@ pub fn bake_high_to_low(
         let max_y =
             ((uv_max_y * height as f32).ceil() as isize).clamp(0, (height - 1) as isize) as usize;
 
-        for y in min_y..=max_y {
-            let v_coord = (y as f32 + 0.5) * inv_h;
-            for x in min_x..=max_x {
-                let u_coord = (x as f32 + 0.5) * inv_w;
-                let Some(bary) = uv_barycentric([u_coord, v_coord], frame.uv) else {
-                    continue;
-                };
-                let texel_idx = y * width + x;
-                bake_single_texel(
-                    &high_ctx, &frame, bary, x as u32, y as u32, config, texel_idx, &mut maps,
-                );
+        if use_rgss {
+            for y in min_y..=max_y {
+                for x in min_x..=max_x {
+                    let texel_idx = y * width + x;
+                    let acc = &mut accumulators[texel_idx];
+                    if acc.sample_mask == 0b1111 {
+                        continue;
+                    }
+                    for (si, &[ox, oy]) in RGSS_2X2_OFFSETS.iter().enumerate() {
+                        if (acc.sample_mask & (1u8 << si)) != 0 {
+                            continue;
+                        }
+                        let u_coord = (x as f32 + 0.5 + ox) * inv_w;
+                        let v_coord = (y as f32 + 0.5 + oy) * inv_h;
+                        let Some(bary) = uv_barycentric([u_coord, v_coord], frame.uv) else {
+                            continue;
+                        };
+                        let jitter_x = (x as u32).wrapping_mul(2) + (si as u32 & 1);
+                        let jitter_y = (y as u32).wrapping_mul(2) + ((si as u32 >> 1) & 1);
+                        let phi_jitter = hash_texel(jitter_x, jitter_y) * TAU;
+                        if let Some(sample) =
+                            evaluate_texel_sample(&high_ctx, &frame, bary, phi_jitter, config)
+                        {
+                            acc.add(si, sample);
+                        }
+                    }
+                }
             }
+        } else {
+            for y in min_y..=max_y {
+                let v_coord = (y as f32 + 0.5) * inv_h;
+                for x in min_x..=max_x {
+                    let u_coord = (x as f32 + 0.5) * inv_w;
+                    let Some(bary) = uv_barycentric([u_coord, v_coord], frame.uv) else {
+                        continue;
+                    };
+                    let texel_idx = y * width + x;
+                    let phi_jitter = hash_texel(x as u32, y as u32) * TAU;
+                    if let Some(sample) =
+                        evaluate_texel_sample(&high_ctx, &frame, bary, phi_jitter, config)
+                    {
+                        maps.tangent_normal[texel_idx] = [
+                            sample.tangent_normal.x,
+                            sample.tangent_normal.y,
+                            sample.tangent_normal.z,
+                        ];
+                        maps.world_normal[texel_idx] = [
+                            sample.world_normal.x,
+                            sample.world_normal.y,
+                            sample.world_normal.z,
+                        ];
+                        maps.bent_normal[texel_idx] = [
+                            sample.bent_normal.x,
+                            sample.bent_normal.y,
+                            sample.bent_normal.z,
+                        ];
+                        maps.world_position[texel_idx] = [
+                            sample.world_position.x,
+                            sample.world_position.y,
+                            sample.world_position.z,
+                        ];
+                        maps.curvature[texel_idx] = sample.curvature;
+                        maps.ambient_occlusion[texel_idx] = sample.ambient_occlusion;
+                        maps.thickness[texel_idx] = sample.thickness;
+                        maps.height_field[texel_idx] = sample.height_field;
+                        maps.displacement[texel_idx] = sample.displacement;
+                        maps.material_id[texel_idx] = sample.material_id;
+                        maps.coverage_mask[texel_idx] = true;
+                    }
+                }
+            }
+        }
+    }
+
+    if use_rgss {
+        for (texel_idx, acc) in accumulators.iter().enumerate() {
+            if acc.sample_count == 0 {
+                continue;
+            }
+            let inv = 1.0 / acc.sample_count as f32;
+            let tn = acc.tangent_normal.normalize_or(Vec3::Z);
+            let wn = acc.world_normal.normalize_or(Vec3::Y);
+            let bn = acc.bent_normal.normalize_or(wn);
+            let wp = acc.world_position * inv;
+
+            maps.tangent_normal[texel_idx] = [tn.x, tn.y, tn.z];
+            maps.world_normal[texel_idx] = [wn.x, wn.y, wn.z];
+            maps.bent_normal[texel_idx] = [bn.x, bn.y, bn.z];
+            maps.world_position[texel_idx] = [wp.x, wp.y, wp.z];
+            maps.curvature[texel_idx] = (acc.curvature * inv).clamp(0.0, 1.0);
+            maps.ambient_occlusion[texel_idx] = (acc.ambient_occlusion * inv).clamp(0.0, 1.0);
+            maps.thickness[texel_idx] = (acc.thickness * inv).clamp(0.0, 1.0);
+            maps.height_field[texel_idx] = (acc.height_field * inv).clamp(0.0, 1.0);
+            maps.displacement[texel_idx] = acc.displacement * inv;
+            maps.material_id[texel_idx] = acc.majority_material_id();
+            maps.coverage_mask[texel_idx] = true;
         }
     }
 
@@ -1562,18 +2561,15 @@ pub fn bake_high_to_low(
     Ok(maps)
 }
 
-/// Evaluates cage hit, tangent normal, curvature, height, AO, and thickness for one covered texel.
-#[allow(clippy::too_many_arguments)]
-fn bake_single_texel(
+/// Evaluates cage hit, tangent/world/bent normals, curvature, height, signed displacement,
+/// AO, and thickness for one texel sample point.
+fn evaluate_texel_sample(
     high: &HighPolyBakeContext<'_>,
     frame: &LowPolyTriangleFrame,
     bary: [f32; 3],
-    texel_x: u32,
-    texel_y: u32,
+    phi_jitter: f32,
     config: &BakeConfig,
-    texel_idx: usize,
-    maps: &mut BakedMeshMaps,
-) {
+) -> Option<TexelSample> {
     let p_low = frame.p[0] * bary[0] + frame.p[1] * bary[1] + frame.p[2] * bary[2];
     let n_low = (frame.n[0] * bary[0] + frame.n[1] * bary[1] + frame.n[2] * bary[2])
         .normalize_or(frame.tri_n);
@@ -1599,14 +2595,13 @@ fn bake_single_texel(
         .ray_cast(ray_origin, ray_dir, 0.0, max_t, true, None)
     {
         (hit.tri_index, hit.bary, cage_offset - hit.t)
-    } else if let Some(closest) = high.bvh.closest_point(p_low) {
+    } else {
+        let closest = high.bvh.closest_point(p_low)?;
         (
             closest.tri_index,
             closest.bary,
             (closest.point - p_low).dot(cage_n),
         )
-    } else {
-        return;
     };
 
     let base = hit_tri * 3;
@@ -1663,11 +2658,11 @@ fn bake_single_texel(
     } else {
         -high_tri_n
     };
-    let phi_jitter = hash_texel(texel_x, texel_y) * TAU;
 
-    let ao = sample_ambient_occlusion(
+    let (ao, bent_n) = sample_ambient_occlusion_and_bent_normal(
         &high.bvh,
         p_high,
+        n_high,
         geom_out_n,
         hit_tri,
         config.ao_samples,
@@ -1685,35 +2680,43 @@ fn bake_single_texel(
         phi_jitter,
     );
 
-    maps.tangent_normal[texel_idx] = [tangent_n.x, tangent_n.y, tangent_n.z];
-    maps.world_normal[texel_idx] = [n_high.x, n_high.y, n_high.z];
-    maps.world_position[texel_idx] = [p_high.x, p_high.y, p_high.z];
-    maps.curvature[texel_idx] = curv;
-    maps.ambient_occlusion[texel_idx] = ao;
-    maps.thickness[texel_idx] = thickness;
-    maps.height_field[texel_idx] = height_val;
-    maps.material_id[texel_idx] = mat_id;
-    maps.coverage_mask[texel_idx] = true;
+    Some(TexelSample {
+        tangent_normal: tangent_n,
+        world_normal: n_high,
+        bent_normal: bent_n,
+        world_position: p_high,
+        curvature: curv,
+        ambient_occlusion: ao,
+        thickness,
+        height_field: height_val,
+        displacement: signed_offset,
+        material_id: mat_id,
+    })
 }
 
-/// Evaluates deterministic cosine-weighted Fibonacci hemisphere ambient occlusion.
-fn sample_ambient_occlusion(
+/// Evaluates deterministic cosine-weighted Fibonacci hemisphere ambient occlusion
+/// together with the average unoccluded world-space bent normal direction.
+#[allow(clippy::too_many_arguments)]
+fn sample_ambient_occlusion_and_bent_normal(
     bvh: &TriangleBvh,
     p_high: Vec3,
+    n_high: Vec3,
     geom_out_n: Vec3,
     hit_tri: usize,
     samples: u32,
     max_distance: f32,
     phi_jitter: f32,
-) -> f32 {
+) -> (f32, Vec3) {
+    let fallback_n = n_high.normalize_or(Vec3::Y);
     if samples == 0 || max_distance <= 0.0 {
-        return 1.0;
+        return (1.0, fallback_n);
     }
     let (u_axis, v_axis) = orthonormal_basis(geom_out_n);
     let bias = (max_distance * 1e-3).max(1e-4);
     let origin = p_high + geom_out_n * bias;
 
     let mut occlusion = 0.0_f32;
+    let mut unoccluded_sum = Vec3::ZERO;
     let inv_n = 1.0 / samples as f32;
     for s in 0..samples {
         let r2 = (s as f32 + 0.5) * inv_n;
@@ -1729,10 +2732,18 @@ fn sample_ambient_occlusion(
             .is_some()
         {
             occlusion += 1.0;
+        } else {
+            unoccluded_sum += dir;
         }
     }
 
-    (1.0 - occlusion * inv_n).clamp(0.0, 1.0)
+    let ao = (1.0 - occlusion * inv_n).clamp(0.0, 1.0);
+    let bent_normal = if unoccluded_sum.length_squared() > 1e-10 {
+        unoccluded_sum.normalize()
+    } else {
+        fallback_n
+    };
+    (ao, bent_normal)
 }
 
 /// Evaluates deterministic inward inverted-hemisphere thickness in `[0, 1]`.
@@ -1887,11 +2898,13 @@ fn dilate_uv_gutters(maps: &mut BakedMeshMaps, passes: u32) {
         idx: usize,
         tangent_normal: [f32; 3],
         world_normal: [f32; 3],
+        bent_normal: [f32; 3],
         world_position: [f32; 3],
         curvature: f32,
         ambient_occlusion: f32,
         thickness: f32,
         height_field: f32,
+        displacement: f32,
         material_id: u32,
     }
 
@@ -1907,11 +2920,13 @@ fn dilate_uv_gutters(maps: &mut BakedMeshMaps, passes: u32) {
                 }
                 let mut tn = Vec3::ZERO;
                 let mut wn = Vec3::ZERO;
+                let mut bn = Vec3::ZERO;
                 let mut wp = Vec3::ZERO;
                 let mut curv = 0.0_f32;
                 let mut ao = 0.0_f32;
                 let mut thick = 0.0_f32;
                 let mut h_val = 0.0_f32;
+                let mut disp = 0.0_f32;
                 let mut mat = 0_u32;
                 let mut count = 0_u32;
 
@@ -1930,11 +2945,13 @@ fn dilate_uv_gutters(maps: &mut BakedMeshMaps, passes: u32) {
                     }
                     tn += Vec3::from(maps.tangent_normal[n_idx]);
                     wn += Vec3::from(maps.world_normal[n_idx]);
+                    bn += Vec3::from(maps.bent_normal[n_idx]);
                     wp += Vec3::from(maps.world_position[n_idx]);
                     curv += maps.curvature[n_idx];
                     ao += maps.ambient_occlusion[n_idx];
                     thick += maps.thickness[n_idx];
                     h_val += maps.height_field[n_idx];
+                    disp += maps.displacement[n_idx];
                     count += 1;
                 }
 
@@ -1942,16 +2959,19 @@ fn dilate_uv_gutters(maps: &mut BakedMeshMaps, passes: u32) {
                     let inv = 1.0 / count as f32;
                     let tn_u = tn.normalize_or(Vec3::Z);
                     let wn_u = wn.normalize_or(Vec3::Y);
+                    let bn_u = bn.normalize_or(wn_u);
                     let wp_a = wp * inv;
                     updates.push(DilatedTexel {
                         idx,
                         tangent_normal: [tn_u.x, tn_u.y, tn_u.z],
                         world_normal: [wn_u.x, wn_u.y, wn_u.z],
+                        bent_normal: [bn_u.x, bn_u.y, bn_u.z],
                         world_position: [wp_a.x, wp_a.y, wp_a.z],
                         curvature: curv * inv,
                         ambient_occlusion: ao * inv,
                         thickness: thick * inv,
                         height_field: h_val * inv,
+                        displacement: disp * inv,
                         material_id: mat,
                     });
                     next_filled[idx] = true;
@@ -1965,11 +2985,13 @@ fn dilate_uv_gutters(maps: &mut BakedMeshMaps, passes: u32) {
         for u in updates {
             maps.tangent_normal[u.idx] = u.tangent_normal;
             maps.world_normal[u.idx] = u.world_normal;
+            maps.bent_normal[u.idx] = u.bent_normal;
             maps.world_position[u.idx] = u.world_position;
             maps.curvature[u.idx] = u.curvature;
             maps.ambient_occlusion[u.idx] = u.ambient_occlusion;
             maps.thickness[u.idx] = u.thickness;
             maps.height_field[u.idx] = u.height_field;
+            maps.displacement[u.idx] = u.displacement;
             maps.material_id[u.idx] = u.material_id;
         }
         filled = next_filled;
@@ -2505,6 +3527,103 @@ fn compute_triangle_tangent_frame(p: [Vec3; 3], uv: [[f32; 2]; 3], tri_n: Vec3) 
         }
     }
     orthonormal_basis(tri_n)
+}
+
+/// Computes MikkTSpace-style area-weighted per-vertex tangents `[tx, ty, tz, w]`
+/// with Gram-Schmidt orthogonalization against `normals` and bitangent handedness
+/// `w` in `{-1.0, +1.0}` (`B = w * (N x T)`).
+///
+/// Vertices with degenerate or missing UV gradients receive a deterministic unit
+/// orthonormal fallback tangent with `w = 1.0`.
+pub fn compute_vertex_tangents(
+    positions: &[Vec3],
+    normals: &[Vec3],
+    uvs: &[[f32; 2]],
+    indices: &[u32],
+) -> Vec<[f32; 4]> {
+    let vert_count = positions.len();
+    if vert_count == 0 {
+        return Vec::new();
+    }
+
+    let mut tan_accum = vec![DVec3::ZERO; vert_count];
+    let mut bitan_accum = vec![DVec3::ZERO; vert_count];
+
+    for &[i0, i1, i2] in indices.as_chunks::<3>().0 {
+        let a = i0 as usize;
+        let b = i1 as usize;
+        let c = i2 as usize;
+        if a >= vert_count
+            || b >= vert_count
+            || c >= vert_count
+            || a >= uvs.len()
+            || b >= uvs.len()
+            || c >= uvs.len()
+        {
+            continue;
+        }
+
+        let p0 = positions[a].as_dvec3();
+        let p1 = positions[b].as_dvec3();
+        let p2 = positions[c].as_dvec3();
+        let e1 = p1 - p0;
+        let e2 = p2 - p0;
+        let area_2x = e1.cross(e2).length();
+        if area_2x <= 1e-12 || !area_2x.is_finite() {
+            continue;
+        }
+
+        let du1 = (uvs[b][0] - uvs[a][0]) as f64;
+        let dv1 = (uvs[b][1] - uvs[a][1]) as f64;
+        let du2 = (uvs[c][0] - uvs[a][0]) as f64;
+        let dv2 = (uvs[c][1] - uvs[a][1]) as f64;
+        let det = du1 * dv2 - du2 * dv1;
+        if det.abs() <= 1e-12 || !det.is_finite() {
+            continue;
+        }
+
+        let inv_det = 1.0 / det;
+        let t_raw = (e1 * dv2 - e2 * dv1) * inv_det;
+        let b_raw = (e2 * du1 - e1 * du2) * inv_det;
+        let t_len = t_raw.length();
+        let b_len = b_raw.length();
+        if t_len <= 1e-12 || b_len <= 1e-12 {
+            continue;
+        }
+
+        let t_weighted = (t_raw / t_len) * area_2x;
+        let b_weighted = (b_raw / b_len) * area_2x;
+        for v in [a, b, c] {
+            tan_accum[v] += t_weighted;
+            bitan_accum[v] += b_weighted;
+        }
+    }
+
+    let mut out = Vec::with_capacity(vert_count);
+    for vi in 0..vert_count {
+        let n = normals
+            .get(vi)
+            .copied()
+            .unwrap_or(Vec3::Y)
+            .normalize_or(Vec3::Y);
+        let t_acc = tan_accum[vi].as_vec3();
+        let b_acc = bitan_accum[vi].as_vec3();
+
+        let t_ortho = t_acc - n * n.dot(t_acc);
+        if t_ortho.length_squared() > 1e-10 {
+            let t = t_ortho.normalize();
+            let w = if b_acc.length_squared() > 1e-10 && n.cross(t).dot(b_acc) < 0.0 {
+                -1.0
+            } else {
+                1.0
+            };
+            out.push([t.x, t.y, t.z, w]);
+        } else {
+            let (fallback_t, _) = orthonormal_basis(n);
+            out.push([fallback_t.x, fallback_t.y, fallback_t.z, 1.0]);
+        }
+    }
+    out
 }
 
 /// Computes barycentric coordinates of 2D point `pt` inside triangle `tri_uv`,
@@ -3257,5 +4376,562 @@ mod tests {
             baked_a.coverage_mask.iter().filter(|&&c| c).count() > 200,
             "expected substantial UV coverage on retopologized creature"
         );
+    }
+
+    #[test]
+    fn rotated_skyline_packing_beats_or_matches_shelf_with_zero_overlap() {
+        // Construct 3 disconnected rectangular panels with distinct material slots so each
+        // becomes its own chart: two 0.70x0.45 panels and one 0.90x0.28 strip.
+        // Shelf packing forces all 3 horizontal (3 rows -> height 1.18), whereas
+        // 90-degree-rotated skyline stands the 0.90x0.28 strip vertically alongside the two
+        // stacked 0.70x0.45 panels (0.98x0.90), yielding strictly higher packing efficiency.
+        let panel_dims = [(0.70_f32, 0.45_f32), (0.70, 0.45), (0.90, 0.28)];
+        let mut positions = Vec::new();
+        let mut indices = Vec::new();
+        let mut triangle_materials = Vec::new();
+        for (slot, &(w, h)) in panel_dims.iter().enumerate() {
+            let x_off = slot as f32 * 2.0;
+            let base = positions.len() as u32;
+            positions.push(Vec3::new(x_off, 0.0, 0.0));
+            positions.push(Vec3::new(x_off + w, 0.0, 0.0));
+            positions.push(Vec3::new(x_off + w, 0.0, h));
+            positions.push(Vec3::new(x_off, 0.0, h));
+            // CCW viewed from +Y.
+            indices.extend_from_slice(&[base, base + 3, base + 1, base + 1, base + 3, base + 2]);
+            triangle_materials.push(slot as u32);
+            triangle_materials.push(slot as u32);
+        }
+        let mut panels_mesh = BakeTriMesh {
+            positions,
+            normals: Vec::new(),
+            uvs: vec![[0.0, 0.0]; 12],
+            indices,
+            triangle_materials,
+        };
+        panels_mesh.recompute_smooth_normals();
+
+        let base_cfg = UvUnwrapConfig {
+            angle_threshold_deg: 66.0,
+            gutter_px: 4,
+            atlas_size: 512,
+            split_by_material: true,
+        };
+        let shelf = unwrap_and_pack_uvs_with_options(
+            &panels_mesh,
+            &[],
+            &UvPackOptions {
+                base: base_cfg,
+                conformal_iterations: 0,
+                packing_mode: UvPackingMode::Shelf,
+            },
+        )
+        .expect("shelf pack");
+        let skyline = unwrap_and_pack_uvs_with_options(
+            &panels_mesh,
+            &[],
+            &UvPackOptions {
+                base: base_cfg,
+                conformal_iterations: 0,
+                packing_mode: UvPackingMode::RotatedSkyline,
+            },
+        )
+        .expect("rotated skyline pack");
+
+        assert_eq!(skyline.charts.len(), 3);
+        assert_valid_non_overlapping_atlas(&shelf);
+        assert_valid_non_overlapping_atlas(&skyline);
+        assert!(
+            skyline.packing_efficiency > shelf.packing_efficiency + 0.15,
+            "expected rotated skyline ({:.4}) to strictly beat shelf ({:.4}) on mixed-aspect panels",
+            skyline.packing_efficiency,
+            shelf.packing_efficiency
+        );
+
+        // Verify exact gutter separation between every pair of packed charts.
+        let min_gutter = base_cfg.gutter_px as f32 / base_cfg.atlas_size as f32;
+        for (i, a) in skyline.charts.iter().enumerate() {
+            for b in &skyline.charts[i + 1..] {
+                let sep_x = (b.uv_min[0] - a.uv_max[0]).max(a.uv_min[0] - b.uv_max[0]);
+                let sep_y = (b.uv_min[1] - a.uv_max[1]).max(a.uv_min[1] - b.uv_max[1]);
+                assert!(
+                    sep_x.max(sep_y) >= min_gutter - 1e-4,
+                    "expected gutter separation >= {min_gutter}, got sep_x={sep_x}, sep_y={sep_y}"
+                );
+            }
+        }
+
+        // Also verify skyline beats or matches shelf on a beveled box and closed cylinder.
+        let mut stack = ModifierStack::new(HalfEdgeMesh::box_mesh(Vec3::new(0.7, 0.35, 0.5)));
+        stack.push(Modifier::Bevel {
+            width: 0.08,
+            only_weighted: false,
+        });
+        let bevel_mesh = BakeTriMesh::from_render_tri_mesh(
+            &stack.evaluate().expect("bevel").to_render_triangles(30.0),
+        );
+        let cyl_mesh = BakeTriMesh::from_render_tri_mesh(
+            &HalfEdgeMesh::cylinder_mesh(0.45, 1.4, 16).to_render_triangles(45.0),
+        );
+        for mesh in [&bevel_mesh, &cyl_mesh] {
+            let s = unwrap_and_pack_uvs_with_options(
+                mesh,
+                &[],
+                &UvPackOptions {
+                    base: base_cfg,
+                    conformal_iterations: 6,
+                    packing_mode: UvPackingMode::Shelf,
+                },
+            )
+            .expect("shelf");
+            let r = unwrap_and_pack_uvs_with_options(
+                mesh,
+                &[],
+                &UvPackOptions {
+                    base: base_cfg,
+                    conformal_iterations: 6,
+                    packing_mode: UvPackingMode::RotatedSkyline,
+                },
+            )
+            .expect("skyline");
+            assert_valid_non_overlapping_atlas(&r);
+            assert!(
+                r.packing_efficiency + 1e-5 >= s.packing_efficiency,
+                "rotated skyline ({:.4}) should beat or match shelf ({:.4})",
+                r.packing_efficiency,
+                s.packing_efficiency
+            );
+        }
+    }
+
+    #[test]
+    fn conformal_uv_relaxation_preserves_valid_orientation_and_finite_stretch() {
+        // 1. Flat planar grid should achieve isometric perfection (stretch == 1.0).
+        let flat_grid = make_grid_mesh(4, 4, 1.0, |_, _| 0.0);
+        let flat_uv =
+            unwrap_and_pack_uvs(&flat_grid, &[], &UvUnwrapConfig::default()).expect("flat unwrap");
+        assert!(flat_uv.mean_stretch.is_finite());
+        assert!(
+            (flat_uv.mean_stretch - 1.0).abs() < 1e-4,
+            "flat grid should have isometric stretch ~1.0, got {}",
+            flat_uv.mean_stretch
+        );
+        assert!(
+            (flat_uv.mean_stretch - compute_uv_stretch(&flat_uv.mesh)).abs() < 1e-6,
+            "UvUnwrapResult.mean_stretch must match compute_uv_stretch"
+        );
+
+        // 2. Curved dome patch (single chart with interior vertices): compare 0 vs 12 conformal passes.
+        let dome_mesh = make_grid_mesh(8, 8, 1.2, |x, z| {
+            let r2 = (x * x + z * z) / (0.42 * 0.42);
+            0.46 * (-r2).exp()
+        });
+        let base_cfg = UvUnwrapConfig {
+            angle_threshold_deg: 80.0,
+            gutter_px: 4,
+            atlas_size: 512,
+            split_by_material: true,
+        };
+        let unrelaxed = unwrap_and_pack_uvs_with_options(
+            &dome_mesh,
+            &[],
+            &UvPackOptions {
+                base: base_cfg,
+                conformal_iterations: 0,
+                packing_mode: UvPackingMode::RotatedSkyline,
+            },
+        )
+        .expect("unrelaxed dome");
+        let relaxed = unwrap_and_pack_uvs_with_options(
+            &dome_mesh,
+            &[],
+            &UvPackOptions {
+                base: base_cfg,
+                conformal_iterations: 12,
+                packing_mode: UvPackingMode::RotatedSkyline,
+            },
+        )
+        .expect("relaxed dome");
+
+        assert_eq!(
+            relaxed.charts.len(),
+            1,
+            "dome should unwrap as a single chart"
+        );
+        assert_valid_non_overlapping_atlas(&relaxed);
+        assert!(
+            relaxed.mean_stretch.is_finite() && relaxed.mean_stretch >= 1.0,
+            "mean_stretch must be finite and >= 1.0, got {}",
+            relaxed.mean_stretch
+        );
+        assert!(
+            relaxed.mean_stretch <= unrelaxed.mean_stretch + 1e-5,
+            "conformal relaxation should not worsen stretch: relaxed {} vs unrelaxed {}",
+            relaxed.mean_stretch,
+            unrelaxed.mean_stretch
+        );
+
+        // Verify zero UV triangle foldovers (every triangle retains positive signed 2D area).
+        for &[a, b, c] in relaxed.mesh.indices.as_chunks::<3>().0 {
+            let ua = Vec2::from(relaxed.mesh.uvs[a as usize]);
+            let ub = Vec2::from(relaxed.mesh.uvs[b as usize]);
+            let uc = Vec2::from(relaxed.mesh.uvs[c as usize]);
+            let signed_2x = (ub - ua).perp_dot(uc - ua);
+            assert!(
+                signed_2x > 1e-9,
+                "foldover detected after conformal relaxation: signed_2x = {signed_2x}"
+            );
+        }
+
+        // Verify angular distortion (area-weighted MIPS energy) strictly decreases on the curved dome.
+        let mean_mips = |mesh: &BakeTriMesh| -> f64 {
+            let mut sum = 0.0_f64;
+            let mut area_sum = 0.0_f64;
+            for &[a, b, c] in mesh.indices.as_chunks::<3>().0 {
+                let p0 = mesh.positions[a as usize].as_dvec3();
+                let p1 = mesh.positions[b as usize].as_dvec3();
+                let p2 = mesh.positions[c as usize].as_dvec3();
+                let area_3d = 0.5 * (p1 - p0).cross(p2 - p0).length();
+                let c0 = corner_cotangent_3d(p0, p1, p2);
+                let c1 = corner_cotangent_3d(p1, p2, p0);
+                let c2 = corner_cotangent_3d(p2, p0, p1);
+                let u0 = DVec2::new(
+                    mesh.uvs[a as usize][0] as f64,
+                    mesh.uvs[a as usize][1] as f64,
+                );
+                let u1 = DVec2::new(
+                    mesh.uvs[b as usize][0] as f64,
+                    mesh.uvs[b as usize][1] as f64,
+                );
+                let u2 = DVec2::new(
+                    mesh.uvs[c as usize][0] as f64,
+                    mesh.uvs[c as usize][1] as f64,
+                );
+                let d = ((u1.x - u0.x) * (u2.y - u0.y) - (u1.y - u0.y) * (u2.x - u0.x)).abs();
+                let num = c2 * (u1 - u0).length_squared()
+                    + c0 * (u2 - u1).length_squared()
+                    + c1 * (u0 - u2).length_squared();
+                sum += area_3d * (num / d);
+                area_sum += area_3d;
+            }
+            sum / area_sum
+        };
+        let mips_before = mean_mips(&unrelaxed.mesh);
+        let mips_after = mean_mips(&relaxed.mesh);
+        assert!(
+            mips_after < mips_before - 1e-4,
+            "conformal relaxation should strictly reduce angular MIPS distortion: before={mips_before:.6}, after={mips_after:.6}"
+        );
+    }
+
+    #[test]
+    fn supersampled_2x2_bake_smooths_sharp_feature_edges_and_is_deterministic() {
+        let low_poly = make_grid_mesh(2, 2, 1.0, |_, _| 0.0);
+        // Sharp diagonal step edge across the plane to trigger sub-texel aliasing in 1x1 vs 2x2 RGSS.
+        let high_poly = make_grid_mesh(
+            64,
+            64,
+            1.0,
+            |x, z| {
+                if x + 0.37 * z > 0.0 {
+                    0.05
+                } else {
+                    0.0
+                }
+            },
+        );
+
+        let base = BakeConfig {
+            width: 32,
+            height: 32,
+            cage_offset: 0.08,
+            max_ray_distance: 0.08,
+            ao_samples: 8,
+            ao_max_distance: 0.4,
+            thickness_samples: 0,
+            thickness_max_distance: 0.5,
+            dilation_px: 2,
+        };
+
+        // Zero supersampling must return an error.
+        assert!(bake_high_to_low_with_options(
+            &high_poly,
+            &low_poly,
+            &BakeQualityOptions {
+                base,
+                supersample: 0,
+            },
+        )
+        .is_err());
+
+        let bake_1x1 = bake_high_to_low(&high_poly, &low_poly, &base).expect("1x1 bake");
+        let opts_2x2 = BakeQualityOptions {
+            base,
+            supersample: 2,
+        };
+        let bake_2x2_a =
+            bake_high_to_low_with_options(&high_poly, &low_poly, &opts_2x2).expect("2x2 bake a");
+        let bake_2x2_b =
+            bake_high_to_low_with_options(&high_poly, &low_poly, &opts_2x2).expect("2x2 bake b");
+
+        assert_eq!(
+            bake_2x2_a, bake_2x2_b,
+            "2x2 RGSS supersampled bake must be bit-for-bit deterministic"
+        );
+
+        // Verify unit-length normal renormalization across all covered texels.
+        for (i, &cov) in bake_2x2_a.coverage_mask.iter().enumerate() {
+            if !cov {
+                continue;
+            }
+            for (label, n) in [
+                ("tangent_normal", bake_2x2_a.tangent_normal[i]),
+                ("world_normal", bake_2x2_a.world_normal[i]),
+                ("bent_normal", bake_2x2_a.bent_normal[i]),
+            ] {
+                let len = Vec3::from(n).length();
+                assert!(
+                    (len - 1.0).abs() < 1e-4,
+                    "{label} at texel {i} is not unit length: {len}"
+                );
+            }
+        }
+
+        // Count intermediate anti-aliased edge texels (displacement strictly between 0.006 and 0.044).
+        let intermediate_count = |maps: &BakedMeshMaps| -> usize {
+            maps.displacement
+                .iter()
+                .zip(maps.coverage_mask.iter())
+                .filter(|(&d, &cov)| cov && d > 0.006 && d < 0.044)
+                .count()
+        };
+        let aa_1x1 = intermediate_count(&bake_1x1);
+        let aa_2x2 = intermediate_count(&bake_2x2_a);
+        assert!(
+            aa_2x2 > aa_1x1,
+            "expected 2x2 RGSS ({aa_2x2} transition texels) to produce smoother anti-aliased edges than 1x1 ({aa_1x1})"
+        );
+    }
+
+    #[test]
+    fn bent_normal_tilts_away_from_occluding_wall_in_concave_corner() {
+        // Concave L-bracket: floor at y=0 (x in [0, 1], normal +Y) meets vertical wall at x=0 (y in [0, 1]).
+        let l_mesh = make_concave_l_mesh(10);
+        let cfg = BakeConfig {
+            width: 48,
+            height: 24,
+            cage_offset: 0.04,
+            max_ray_distance: 0.15,
+            ao_samples: 32,
+            ao_max_distance: 0.8,
+            thickness_samples: 0,
+            thickness_max_distance: 1.0,
+            dilation_px: 2,
+        };
+        let baked = bake_high_to_low(&l_mesh, &l_mesh, &cfg).expect("L-bracket bake");
+
+        let mut near_wall_x_sum = 0.0_f32;
+        let mut near_wall_count = 0usize;
+        let mut far_floor_x_sum = 0.0_f32;
+        let mut far_floor_count = 0usize;
+
+        for (i, &cov) in baked.coverage_mask.iter().enumerate() {
+            if !cov {
+                continue;
+            }
+            let bn = Vec3::from(baked.bent_normal[i]);
+            assert!(
+                (bn.length() - 1.0).abs() < 1e-4,
+                "bent_normal must be unit length, got {}",
+                bn.length()
+            );
+            let pos = baked.world_position[i];
+            let wn = baked.world_normal[i];
+            // Floor texels have y ~ 0 and world normal pointing +Y.
+            if pos[1].abs() < 0.02 && wn[1] > 0.95 {
+                if pos[0] > 0.05 && pos[0] < 0.22 {
+                    near_wall_x_sum += bn.x;
+                    near_wall_count += 1;
+                } else if pos[0] > 0.75 {
+                    far_floor_x_sum += bn.x;
+                    far_floor_count += 1;
+                }
+            }
+        }
+        assert!(
+            near_wall_count > 5 && far_floor_count > 5,
+            "expected floor samples near ({near_wall_count}) and far ({far_floor_count}) from wall"
+        );
+        let near_wall_x = near_wall_x_sum / near_wall_count as f32;
+        let far_floor_x = far_floor_x_sum / far_floor_count as f32;
+        assert!(
+            near_wall_x > 0.18,
+            "bent normal on floor near x=0 wall should tilt strongly +X away from wall, got {near_wall_x}"
+        );
+        assert!(
+            near_wall_x > far_floor_x + 0.10,
+            "bent normal near wall ({near_wall_x}) should tilt more than exposed far floor ({far_floor_x})"
+        );
+
+        // Verify ao_samples == 0 falls back cleanly to world_normal.
+        let no_ao_cfg = BakeConfig {
+            ao_samples: 0,
+            ..cfg
+        };
+        let no_ao = bake_high_to_low(&l_mesh, &l_mesh, &no_ao_cfg).expect("no-AO bake");
+        for (i, &cov) in no_ao.coverage_mask.iter().enumerate() {
+            if cov {
+                let diff =
+                    (Vec3::from(no_ao.bent_normal[i]) - Vec3::from(no_ao.world_normal[i])).length();
+                assert!(
+                    diff < 1e-5,
+                    "when ao_samples == 0, bent_normal must fall back to world_normal (diff {diff})"
+                );
+            }
+        }
+
+        // Verify RGBA8 encoder length and alpha channel.
+        let bn_rgba = baked.bent_normal_rgba8();
+        assert_eq!(bn_rgba.len(), (cfg.width * cfg.height * 4) as usize);
+        assert!(bn_rgba.as_chunks::<4>().0.iter().all(|px| px[3] == 255));
+    }
+
+    #[test]
+    fn signed_displacement_matches_exact_metric_offset_and_encodes_rgba8() {
+        let low_poly = make_grid_mesh(2, 2, 1.0, |_, _| 0.0);
+        // Left half recessed to -0.03 m, right half raised to +0.04 m.
+        let high_poly = make_grid_mesh(40, 8, 1.0, |x, _| {
+            if x < -0.05 {
+                -0.03
+            } else if x > 0.05 {
+                0.04
+            } else {
+                0.0
+            }
+        });
+
+        let cfg = BakeConfig {
+            width: 48,
+            height: 24,
+            cage_offset: 0.08,
+            max_ray_distance: 0.08,
+            ao_samples: 0,
+            ao_max_distance: 0.4,
+            thickness_samples: 0,
+            thickness_max_distance: 0.5,
+            dilation_px: 3,
+        };
+        let baked = bake_high_to_low(&high_poly, &low_poly, &cfg).expect("displacement bake");
+        let w = cfg.width as usize;
+        let h = cfg.height as usize;
+
+        // Left plateau (u ~ 0.22 -> x ~ -0.31) and right plateau (u ~ 0.78 -> x ~ +0.31).
+        let left_idx = (h / 2) * w + 10;
+        let right_idx = (h / 2) * w + 38;
+        assert!(baked.coverage_mask[left_idx] && baked.coverage_mask[right_idx]);
+        assert!(
+            (baked.displacement[left_idx] - (-0.03)).abs() < 1e-4,
+            "expected exact -0.03 m displacement on recessed half, got {}",
+            baked.displacement[left_idx]
+        );
+        assert!(
+            (baked.displacement[right_idx] - 0.04).abs() < 1e-4,
+            "expected exact +0.04 m displacement on raised half, got {}",
+            baked.displacement[right_idx]
+        );
+
+        // Verify symmetric RGBA8 displacement encoding with max_abs_meters = 0.08 m.
+        let disp_rgba = baked.displacement_rgba8(0.08);
+        assert_eq!(disp_rgba.len(), w * h * 4);
+        let left_u8 = disp_rgba[left_idx * 4];
+        let right_u8 = disp_rgba[right_idx * 4];
+        // -0.03 / 0.08 -> 0.5 - 0.1875 = 0.3125 -> 80; +0.04 / 0.08 -> 0.75 -> 191.
+        assert!(
+            (left_u8 as i32 - 80).abs() <= 1,
+            "expected left displacement byte ~80, got {left_u8}"
+        );
+        assert!(
+            (right_u8 as i32 - 191).abs() <= 1,
+            "expected right displacement byte ~191, got {right_u8}"
+        );
+        assert_eq!(disp_rgba[right_idx * 4 + 3], 255);
+
+        // Verify gutter dilation bled +0.04 m displacement into uncovered border above right plateau.
+        // UV v starts at 0.05 (y = 1.2), so row y = 0 is uncovered before dilation.
+        let gutter_right_idx = 38;
+        assert!(!baked.coverage_mask[gutter_right_idx]);
+        assert!(
+            (baked.displacement[gutter_right_idx] - 0.04).abs() < 1e-3,
+            "expected gutter dilation to bleed +0.04 m displacement, got {}",
+            baked.displacement[gutter_right_idx]
+        );
+    }
+
+    #[test]
+    fn compute_vertex_tangents_orthogonal_unit_and_detects_mirrored_handedness() {
+        // Curved wavy surface so vertex normals vary non-trivially across vertices.
+        let mesh = make_grid_mesh(6, 6, 1.0, |x, z| 0.14 * (x * 3.5).sin() * (z * 3.5).cos());
+        let tangents_std =
+            compute_vertex_tangents(&mesh.positions, &mesh.normals, &mesh.uvs, &mesh.indices);
+        assert_eq!(tangents_std.len(), mesh.positions.len());
+
+        // Mirror U coordinates (u -> 1.0 - u) to invert tangent-space handedness.
+        let mirrored_uvs: Vec<[f32; 2]> = mesh.uvs.iter().map(|&[u, v]| [1.0 - u, v]).collect();
+        let tangents_mir =
+            compute_vertex_tangents(&mesh.positions, &mesh.normals, &mirrored_uvs, &mesh.indices);
+        assert_eq!(tangents_mir.len(), mesh.positions.len());
+
+        for i in 0..mesh.positions.len() {
+            let n = mesh.normals[i].normalize();
+            let t_std = Vec3::new(tangents_std[i][0], tangents_std[i][1], tangents_std[i][2]);
+            let w_std = tangents_std[i][3];
+            let t_mir = Vec3::new(tangents_mir[i][0], tangents_mir[i][1], tangents_mir[i][2]);
+            let w_mir = tangents_mir[i][3];
+
+            assert!(
+                (t_std.length() - 1.0).abs() < 1e-5,
+                "standard tangent {i} not unit length: {}",
+                t_std.length()
+            );
+            assert!(
+                t_std.dot(n).abs() < 1e-5,
+                "standard tangent {i} not orthogonal to normal: dot = {}",
+                t_std.dot(n)
+            );
+            assert!(
+                w_std == 1.0 || w_std == -1.0,
+                "handedness must be +/-1.0, got {w_std}"
+            );
+
+            assert!(
+                (t_mir.length() - 1.0).abs() < 1e-5,
+                "mirrored tangent {i} not unit length: {}",
+                t_mir.length()
+            );
+            assert!(
+                t_mir.dot(n).abs() < 1e-5,
+                "mirrored tangent {i} not orthogonal to normal: dot = {}",
+                t_mir.dot(n)
+            );
+            assert_eq!(
+                w_mir, -w_std,
+                "mirroring UVs must flip tangent handedness at vertex {i}"
+            );
+        }
+
+        // Degenerate zero UVs must cleanly emit finite unit orthonormal fallbacks with w = 1.0.
+        let zero_uvs = vec![[0.0_f32, 0.0_f32]; mesh.positions.len()];
+        let tangents_deg =
+            compute_vertex_tangents(&mesh.positions, &mesh.normals, &zero_uvs, &mesh.indices);
+        assert_eq!(tangents_deg.len(), mesh.positions.len());
+        for (i, &t) in tangents_deg.iter().enumerate() {
+            let tv = Vec3::new(t[0], t[1], t[2]);
+            assert!(tv.is_finite());
+            assert!((tv.length() - 1.0).abs() < 1e-5);
+            assert!(tv.dot(mesh.normals[i].normalize()).abs() < 1e-5);
+            assert_eq!(t[3], 1.0);
+        }
+
+        // Empty input returns empty output.
+        assert!(compute_vertex_tangents(&[], &[], &[], &[]).is_empty());
     }
 }
