@@ -6,8 +6,10 @@
 //! valid `rndr_motion::Model` `.glb` assets, with exact Merkle cache reuse.
 
 use std::f32::consts::FRAC_PI_2;
+use std::io::Cursor;
 
 use glam::{Quat, Vec3};
+use rndr_character::Character;
 use rndr_core::Color;
 use rndr_motion::{BrushAlpha, Form, Model, SculptBrush};
 use rndr_pipeline::{
@@ -20,6 +22,42 @@ use rndr_pipeline::{
     RigStageSpec, SdfBoolOp, SdfField, SdfPrimitive, SmartMask, SparseSdfGrid, StageKind,
     UvUnwrapConfig,
 };
+
+fn decode_png_rgba8(bytes: &[u8]) -> (u32, u32, Vec<u8>) {
+    let decoder = png::Decoder::new(Cursor::new(bytes));
+    let mut reader = decoder.read_info().expect("valid PNG header");
+    let mut buf = vec![0u8; reader.output_buffer_size().expect("PNG buffer size")];
+    let info = reader.next_frame(&mut buf).expect("valid PNG frame");
+    assert_eq!(info.color_type, png::ColorType::Rgba);
+    assert_eq!(info.bit_depth, png::BitDepth::Eight);
+    buf.truncate(info.buffer_size());
+    (info.width, info.height, buf)
+}
+
+fn parse_glb_chunks(glb: &[u8]) -> (serde_json::Value, &[u8]) {
+    assert!(glb.len() >= 28, "GLB too short");
+    assert_eq!(&glb[0..4], b"glTF");
+    let json_len = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+    assert_eq!(&glb[16..20], b"JSON");
+    let json_end = 20 + json_len;
+    let doc: serde_json::Value =
+        serde_json::from_slice(&glb[20..json_end]).expect("valid glTF JSON chunk");
+    let bin_len = u32::from_le_bytes(glb[json_end..json_end + 4].try_into().unwrap()) as usize;
+    assert_eq!(&glb[json_end + 4..json_end + 8], b"BIN\0");
+    let bin_start = json_end + 8;
+    let bin = &glb[bin_start..bin_start + bin_len];
+    (doc, bin)
+}
+
+fn glb_image_bytes<'a>(doc: &serde_json::Value, bin: &'a [u8], image_idx: usize) -> &'a [u8] {
+    let img = &doc["images"][image_idx];
+    assert_eq!(img["mimeType"].as_str(), Some("image/png"));
+    let view_idx = img["bufferView"].as_u64().expect("image bufferView") as usize;
+    let view = &doc["bufferViews"][view_idx];
+    let offset = view["byteOffset"].as_u64().unwrap_or(0) as usize;
+    let length = view["byteLength"].as_u64().expect("bufferView byteLength") as usize;
+    &bin[offset..offset + length]
+}
 
 fn build_creature_sdf() -> SdfField {
     let mut field = SdfField::new();
@@ -239,15 +277,46 @@ fn creature_end_to_end_full_pipeline_and_incremental_material_cache() {
             >= compiled.lod_chain.levels()[2].mesh.triangle_count()
     );
 
-    // 5. Final .glb parses cleanly with rndr_motion::Model::read.
+    // 5. Final .glb parses cleanly with BOTH rndr_motion::Model::read and rndr_character::Character::read,
+    //    embedding the cooked PBR albedo, normal, and metallic-roughness PNG textures.
     let glb = compiled
         .glb_bytes
         .as_ref()
         .expect("compiled creature must emit .glb bytes");
     let model =
         Model::read(glb.clone()).expect("creature .glb must parse as valid rndr_motion::Model");
+    assert!(model.has_pictures());
     assert!(model.bone_names().len() >= 38);
     assert!(model.morph_names().contains(&"wing_fold_bulge"));
+
+    let character =
+        Character::read(glb.clone()).expect("creature .glb must parse as valid Character");
+    assert_eq!(character.rig.bones().count(), 38);
+    assert_eq!(character.mesh.shapes.len(), 1);
+    let mat0 = &character.materials[0];
+    let color_pic = mat0
+        .maps
+        .color
+        .as_ref()
+        .expect("creature .glb material[0] must embed baseColorTexture");
+    let bumps_pic = mat0
+        .maps
+        .bumps
+        .as_ref()
+        .expect("creature .glb material[0] must embed normalTexture");
+    let surface_pic = mat0
+        .maps
+        .surface
+        .as_ref()
+        .expect("creature .glb material[0] must embed metallicRoughnessTexture");
+
+    let (w, h, initial_glb_albedo) = decode_png_rgba8(color_pic.file());
+    assert_eq!((w, h), (32, 32));
+    assert_eq!(initial_glb_albedo, pbr.albedo_rgba8);
+    let (_, _, initial_glb_bumps) = decode_png_rgba8(bumps_pic.file());
+    assert_eq!(initial_glb_bumps, pbr.bake_normal_map());
+    let (_, _, initial_glb_surface) = decode_png_rgba8(surface_pic.file());
+    assert_eq!(initial_glb_surface, pbr.metallic_roughness_rgba8);
 
     // 6. Warm recompile hits 100% cache.
     let cached_run = AssetPipeline::compile(&recipe, &mut cache, &executor)
@@ -255,7 +324,9 @@ fn creature_end_to_end_full_pipeline_and_incremental_material_cache() {
     assert!(cached_run.report.stages_executed().is_empty());
     assert_eq!(cached_run.report.stages_cached().len(), 7);
 
-    // 7. Tweaking ONLY material color re-executes ONLY MaterialCook + GlbPackage.
+    // 7. Tweaking ONLY material color re-executes ONLY MaterialCook + GlbPackage
+    //    and updates the embedded baseColorTexture inside the exported .glb while
+    //    preserving the full 38-bone rig and corrective morph targets.
     let mut recolored = recipe.clone();
     recolored
         .material
@@ -268,10 +339,41 @@ fn creature_end_to_end_full_pipeline_and_incremental_material_cache() {
         vec![StageKind::MaterialCook, StageKind::GlbPackage]
     );
     assert_eq!(tweaked.report.stages_cached().len(), 5);
-    assert_ne!(
-        tweaked.baked_pbr.as_ref().unwrap().albedo_rgba8,
-        pbr.albedo_rgba8
+    let tweaked_pbr = tweaked
+        .baked_pbr
+        .as_ref()
+        .expect("recolored compile must produce BakedPbrMaps");
+    assert_ne!(tweaked_pbr.albedo_rgba8, pbr.albedo_rgba8);
+
+    let tweaked_glb = tweaked
+        .glb_bytes
+        .as_ref()
+        .expect("recolored creature must emit updated .glb bytes");
+    assert_ne!(tweaked_glb, glb);
+
+    let tweaked_model = Model::read(tweaked_glb.clone())
+        .expect("recolored creature .glb must parse as valid rndr_motion::Model");
+    assert!(tweaked_model.has_pictures());
+    assert!(tweaked_model.bone_names().len() >= 38);
+    assert!(tweaked_model.morph_names().contains(&"wing_fold_bulge"));
+
+    let tweaked_char = Character::read(tweaked_glb.clone())
+        .expect("recolored creature .glb must parse as valid Character");
+    assert_eq!(tweaked_char.rig.bones().count(), 38);
+    assert_eq!(tweaked_char.mesh.shapes.len(), 1);
+    let tweaked_mat0 = &tweaked_char.materials[0];
+    assert!(tweaked_mat0.maps.bumps.is_some());
+    assert!(tweaked_mat0.maps.surface.is_some());
+    let (_, _, tweaked_glb_albedo) = decode_png_rgba8(
+        tweaked_mat0
+            .maps
+            .color
+            .as_ref()
+            .expect("recolored .glb must embed baseColorTexture")
+            .file(),
     );
+    assert_ne!(tweaked_glb_albedo, initial_glb_albedo);
+    assert_eq!(tweaked_glb_albedo, tweaked_pbr.albedo_rgba8);
 }
 
 fn build_robot_kitbash() -> KitbashAssembly {
@@ -450,7 +552,24 @@ fn robot_end_to_end_full_pipeline_and_incremental_lod_cache() {
         .expect("compiled robot must emit .glb bytes");
     let model =
         Model::read(glb.clone()).expect("robot .glb must parse as valid rndr_motion::Model");
+    assert!(model.has_pictures());
     assert!(model.bone_names().len() >= 20);
+
+    let robot_char =
+        Character::read(glb.clone()).expect("robot .glb must parse as valid Character");
+    let robot_mat0 = &robot_char.materials[0];
+    let robot_color = robot_mat0
+        .maps
+        .color
+        .as_ref()
+        .expect("robot .glb must embed baseColorTexture");
+    assert!(robot_mat0.maps.bumps.is_some());
+    assert!(robot_mat0.maps.surface.is_some());
+    let (_, _, robot_albedo) = decode_png_rgba8(robot_color.file());
+    assert_eq!(
+        robot_albedo,
+        compiled.baked_pbr.as_ref().unwrap().albedo_rgba8
+    );
 
     // Tweaking ONLY LOD ratios re-runs ONLY SkinAwareLods + GlbPackage.
     let mut lod_tweak = recipe.clone();
@@ -462,6 +581,149 @@ fn robot_end_to_end_full_pipeline_and_incremental_lod_cache() {
         vec![StageKind::SkinAwareLods, StageKind::GlbPackage]
     );
     assert_eq!(updated.report.stages_cached().len(), 5);
+}
+
+#[test]
+fn unrigged_static_asset_embeds_cooked_pbr_textures_in_glb() {
+    let mut recipe = AssetRecipe::new(
+        "armored_supply_crate",
+        GeometrySource::Kitbash {
+            assembly: build_robot_kitbash(),
+            auto_smooth_deg: 35.0,
+        },
+    );
+    recipe.retopo = RetopoStageSpec {
+        enabled: true,
+        target_triangles: 0,
+        uv_angle_threshold_deg: 50.0,
+        uv_gutter_px: 2,
+        uv_atlas_size: 128,
+    };
+    recipe.bake = BakeStageSpec {
+        enabled: true,
+        texture_width: 32,
+        texture_height: 32,
+        cage_offset: 0.05,
+        max_ray_distance: 0.25,
+        ao_samples: 8,
+        thickness_samples: 4,
+        dilation_px: 2,
+    };
+    recipe.material = MaterialStageSpec {
+        preset_name: "worn_robot_armor".to_string(),
+        revision_tag: 1,
+        ..MaterialStageSpec::default()
+    };
+    recipe.rig.enabled = false;
+    recipe.lods = LodStageSpec {
+        ratios: vec![1.0, 0.5],
+        distances: vec![15.0, 45.0],
+        preserve_material_boundaries: true,
+        preserve_uv_seams: true,
+    };
+
+    let executor = FullPipelineExecutor::new();
+    let mut cache = PipelineCache::new();
+    let compiled = AssetPipeline::compile(&recipe, &mut cache, &executor)
+        .expect("unrigged static asset compile should succeed");
+
+    assert!(compiled.rig.is_none());
+    let pbr = compiled
+        .baked_pbr
+        .as_ref()
+        .expect("unrigged asset must cook BakedPbrMaps");
+    let glb = compiled
+        .glb_bytes
+        .as_ref()
+        .expect("unrigged asset must emit .glb bytes");
+
+    let model =
+        Model::read(glb.clone()).expect("unrigged .glb must parse as valid rndr_motion::Model");
+    assert!(model.has_pictures());
+    // `rndr_motion::Model::read` always synthesizes 1 rigid root transform for an unskinned mesh.
+    assert_eq!(model.bone_names().len(), 1);
+
+    let (doc, bin) = parse_glb_chunks(glb);
+    assert!(
+        doc.get("skins").is_none(),
+        "unrigged GLB must have no skins"
+    );
+    let nodes = doc["nodes"].as_array().expect("nodes array");
+    assert_eq!(nodes.len(), 1, "unrigged GLB must have only the mesh node");
+    assert!(
+        nodes[0].get("skin").is_none(),
+        "unrigged mesh node must not reference a skin"
+    );
+    let attrs = &doc["meshes"][0]["primitives"][0]["attributes"];
+    assert!(attrs.get("JOINTS_0").is_none());
+    assert!(attrs.get("WEIGHTS_0").is_none());
+    let mat0 = &doc["materials"][0];
+    let pbr_mr = &mat0["pbrMetallicRoughness"];
+    assert_eq!(
+        pbr_mr["baseColorFactor"],
+        serde_json::json!([1.0, 1.0, 1.0, 1.0])
+    );
+    assert_eq!(pbr_mr["metallicFactor"], serde_json::json!(1.0));
+    assert_eq!(pbr_mr["roughnessFactor"], serde_json::json!(1.0));
+    let color_idx = pbr_mr["baseColorTexture"]["index"]
+        .as_u64()
+        .expect("baseColorTexture index") as usize;
+    let mr_idx = pbr_mr["metallicRoughnessTexture"]["index"]
+        .as_u64()
+        .expect("metallicRoughnessTexture index") as usize;
+    let norm_idx = mat0["normalTexture"]["index"]
+        .as_u64()
+        .expect("normalTexture index") as usize;
+
+    let (_, _, initial_albedo) = decode_png_rgba8(glb_image_bytes(&doc, bin, color_idx));
+    let (_, _, initial_mr) = decode_png_rgba8(glb_image_bytes(&doc, bin, mr_idx));
+    let (_, _, initial_norm) = decode_png_rgba8(glb_image_bytes(&doc, bin, norm_idx));
+    assert_eq!(initial_albedo, pbr.albedo_rgba8);
+    assert_eq!(initial_mr, pbr.metallic_roughness_rgba8);
+    assert_eq!(initial_norm, pbr.bake_normal_map());
+
+    // Recoloring the static asset re-runs only MaterialCook + GlbPackage and updates
+    // the embedded PNG image payload inside the unrigged .glb.
+    let mut repainted = recipe.clone();
+    repainted
+        .material
+        .colors
+        .insert("paint".to_string(), [0.85, 0.14, 0.12]);
+    let updated = AssetPipeline::compile(&repainted, &mut cache, &executor)
+        .expect("repainted static asset compile should succeed");
+    assert_eq!(
+        updated.report.stages_executed(),
+        vec![StageKind::MaterialCook, StageKind::GlbPackage]
+    );
+    assert_eq!(updated.report.stages_cached().len(), 5);
+
+    let updated_pbr = updated
+        .baked_pbr
+        .as_ref()
+        .expect("repainted asset must produce BakedPbrMaps");
+    let updated_glb = updated
+        .glb_bytes
+        .as_ref()
+        .expect("repainted asset must emit updated .glb bytes");
+    assert_ne!(updated_glb, glb);
+
+    let updated_model =
+        Model::read(updated_glb.clone()).expect("repainted unrigged .glb must parse as Model");
+    assert!(updated_model.has_pictures());
+    assert_eq!(updated_model.bone_names().len(), 1);
+
+    let (updated_doc, updated_bin) = parse_glb_chunks(updated_glb);
+    let updated_color_idx = updated_doc["materials"][0]["pbrMetallicRoughness"]["baseColorTexture"]
+        ["index"]
+        .as_u64()
+        .expect("updated baseColorTexture index") as usize;
+    let (_, _, updated_albedo) = decode_png_rgba8(glb_image_bytes(
+        &updated_doc,
+        updated_bin,
+        updated_color_idx,
+    ));
+    assert_ne!(updated_albedo, initial_albedo);
+    assert_eq!(updated_albedo, updated_pbr.albedo_rgba8);
 }
 
 #[test]

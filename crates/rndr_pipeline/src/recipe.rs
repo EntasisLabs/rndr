@@ -33,7 +33,7 @@ use std::fmt;
 use std::time::Instant;
 
 use glam::{Quat, Vec2, Vec3};
-use rndr_character::{BoneId, Character, PointId};
+use rndr_character::{BoneId, Character, Maps, Material, Picture, PointId};
 use rndr_core::Color;
 use rndr_motion::{
     simplify_skinned_mesh, BakedPbrMaps, GeometryMasks, Look, MorphTargetDelta, SimplifiedMesh,
@@ -41,6 +41,7 @@ use rndr_motion::{
     SkinnedSimplifyOptions,
 };
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
 
 use crate::bake::{
     auto_retopologize, bake_high_to_low, unwrap_and_pack_uvs, BakeConfig, BakeTriMesh, DensityMask,
@@ -1026,6 +1027,9 @@ pub struct RigArtifact {
     pub morph_count: usize,
     /// Skinned mesh input ready for [`StageKind::SkinAwareLods`].
     pub skin_input: SkinnedMeshInput,
+    /// Live rigged [`Character`] preserved for binding cooked PBR textures during
+    /// [`StageKind::GlbPackage`].
+    pub character: Option<Character>,
     /// Optional pre-packaged rigged character `.glb` bytes.
     pub character_glb: Option<Vec<u8>>,
 }
@@ -1042,7 +1046,7 @@ pub enum StagePayload {
     /// Output of [`StageKind::MaterialCook`].
     MaterialCook(Option<BakedPbrMaps>),
     /// Output of [`StageKind::RigAndCorrectives`].
-    RigAndCorrectives(Option<RigArtifact>),
+    RigAndCorrectives(Option<Box<RigArtifact>>),
     /// Output of [`StageKind::SkinAwareLods`].
     SkinAwareLods(SkinnedLodChain),
     /// Output of [`StageKind::GlbPackage`].
@@ -1297,9 +1301,42 @@ pub trait PipelineStageExecutor {
         &self,
         recipe_name: &str,
         lod_chain: &SkinnedLodChain,
-        _baked_pbr: Option<&BakedPbrMaps>,
+        baked_pbr: Option<&BakedPbrMaps>,
         rig: Option<&RigArtifact>,
     ) -> Result<Option<Vec<u8>>, String> {
+        if let Some(character) = rig.and_then(|r| r.character.as_ref()) {
+            if let Some(pbr) = baked_pbr {
+                let encoded = encode_pbr_pngs(pbr)?;
+                let maps = Maps {
+                    color: Some(Picture::new(encoded.albedo_png)?),
+                    bumps: encoded.normal_png.map(Picture::new).transpose()?,
+                    surface: Some(Picture::new(encoded.surface_png)?),
+                    ..Maps::default()
+                };
+                let mut rigged = character.clone();
+                if rigged.materials.is_empty() {
+                    rigged
+                        .materials
+                        .push(Material::new(recipe_name, Color::WHITE));
+                }
+                let mat = &mut rigged.materials[0];
+                mat.color = Color::WHITE;
+                mat.metallic = 1.0;
+                mat.roughness = 1.0;
+                mat.maps = maps;
+                let glb = rigged.to_glb()?;
+                return Ok((!glb.is_empty()).then_some(glb));
+            }
+            if let Some(bytes) = rig
+                .and_then(|r| r.character_glb.as_ref())
+                .filter(|b| !b.is_empty())
+            {
+                return Ok(Some(bytes.clone()));
+            }
+            let glb = character.to_glb()?;
+            return Ok((!glb.is_empty()).then_some(glb));
+        }
+
         if let Some(bytes) = rig
             .and_then(|r| r.character_glb.as_ref())
             .filter(|b| !b.is_empty())
@@ -1312,6 +1349,11 @@ pub trait PipelineStageExecutor {
         };
         if lod0.mesh.triangle_count() == 0 {
             return Ok(None);
+        }
+
+        if let Some(pbr) = baked_pbr {
+            let bytes = package_unrigged_textured_glb(recipe_name, &lod0.mesh, pbr)?;
+            return Ok((!bytes.is_empty()).then_some(bytes));
         }
 
         let simplified = SimplifiedMesh {
@@ -1599,6 +1641,7 @@ impl PipelineStageExecutor for FullPipelineExecutor {
             bone_count,
             morph_count,
             skin_input,
+            character: Some(character),
             character_glb: (!glb.is_empty()).then_some(glb),
         }))
     }
@@ -1914,7 +1957,7 @@ impl AssetPipeline {
                 cached: true,
                 duration_ms: 0.0,
             });
-            rig_out.clone()
+            rig_out.as_deref().cloned()
         } else {
             let start = Instant::now();
             let rig_out = executor.run_rig_and_correctives(&low_poly, &recipe.rig)?;
@@ -1922,7 +1965,7 @@ impl AssetPipeline {
             cache.insert(
                 StageKind::RigAndCorrectives,
                 rig_hash,
-                StagePayload::RigAndCorrectives(rig_out.clone()),
+                StagePayload::RigAndCorrectives(rig_out.clone().map(Box::new)),
             );
             records.push(StageRunRecord {
                 stage: StageKind::RigAndCorrectives,
@@ -2084,6 +2127,298 @@ fn spherical_uv(offset: Vec3) -> [f32; 2] {
     let u = dir.z.atan2(dir.x) / TAU + 0.5;
     let v = 0.5 - dir.y.clamp(-1.0, 1.0).asin() / PI;
     [u.clamp(0.0, 1.0), v.clamp(0.0, 1.0)]
+}
+
+/// Encodes a row-major RGBA8 pixel buffer into an in-memory PNG image.
+fn encode_rgba8_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, String> {
+    if width == 0 || height == 0 {
+        return Err("PNG dimensions must be non-zero".to_string());
+    }
+    let expected = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|n| n.checked_mul(4))
+        .ok_or_else(|| "PNG buffer dimensions overflowed".to_string())?;
+    if rgba.len() != expected {
+        return Err(format!(
+            "RGBA8 buffer length {} does not match {}x{}x4 ({expected})",
+            rgba.len(),
+            width,
+            height
+        ));
+    }
+    let mut out = Vec::new();
+    let mut encoder = png::Encoder::new(&mut out, width, height);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder.set_compression(png::Compression::Fast);
+    encoder.set_filter(png::Filter::Sub);
+    let mut writer = encoder
+        .write_header()
+        .map_err(|err| format!("failed to write PNG header: {err}"))?;
+    writer
+        .write_image_data(rgba)
+        .map_err(|err| format!("failed to write PNG image data: {err}"))?;
+    drop(writer);
+    Ok(out)
+}
+
+/// PNG-encoded PBR texture payloads derived from [`BakedPbrMaps`].
+struct EncodedPbrPngs {
+    albedo_png: Vec<u8>,
+    surface_png: Vec<u8>,
+    normal_png: Option<Vec<u8>>,
+}
+
+fn encode_pbr_pngs(pbr: &BakedPbrMaps) -> Result<EncodedPbrPngs, String> {
+    let albedo_png = encode_rgba8_png(pbr.width, pbr.height, &pbr.albedo_rgba8)?;
+    let surface_png = encode_rgba8_png(pbr.width, pbr.height, &pbr.metallic_roughness_rgba8)?;
+    let normal_rgba = pbr.bake_normal_map();
+    let normal_png = if !normal_rgba.is_empty() {
+        Some(encode_rgba8_png(pbr.width, pbr.height, &normal_rgba)?)
+    } else {
+        None
+    };
+    Ok(EncodedPbrPngs {
+        albedo_png,
+        surface_png,
+        normal_png,
+    })
+}
+
+/// Canonicalizes non-finite or `-0.0` floats for glTF accessor bounds and binary buffers.
+#[inline]
+fn canon_f32(v: f32) -> f32 {
+    if !v.is_finite() || v == 0.0 {
+        0.0
+    } else {
+        v
+    }
+}
+
+/// Packages an unrigged mesh and cooked [`BakedPbrMaps`] into a 4-byte-aligned
+/// binary glTF 2.0 (`.glb`) buffer with embedded PNG `baseColorTexture`,
+/// `metallicRoughnessTexture`, and optional `normalTexture`, and zero fake bones.
+fn package_unrigged_textured_glb(
+    recipe_name: &str,
+    mesh: &SkinnedSimplifiedMesh,
+    pbr: &BakedPbrMaps,
+) -> Result<Vec<u8>, String> {
+    const TARGET_ARRAY_BUFFER: u32 = 34962;
+    const TARGET_ELEMENT_ARRAY_BUFFER: u32 = 34963;
+    const COMPONENT_UNSIGNED_INT: u32 = 5125;
+    const COMPONENT_FLOAT: u32 = 5126;
+    const MODE_TRIANGLES: u32 = 4;
+
+    let vert_count = mesh.positions.len();
+    let index_count = (mesh.indices.len() / 3) * 3;
+    if vert_count == 0 || index_count < 3 {
+        return Ok(Vec::new());
+    }
+
+    let encoded = encode_pbr_pngs(pbr)?;
+
+    let mut bin: Vec<u8> = Vec::new();
+    let mut views: Vec<Value> = Vec::new();
+    let mut push_view = |bytes: &[u8], target: Option<u32>| -> usize {
+        let offset = bin.len();
+        bin.extend_from_slice(bytes);
+        bin.resize(bin.len().next_multiple_of(4), 0);
+        let mut view = json!({
+            "buffer": 0,
+            "byteOffset": offset,
+            "byteLength": bytes.len(),
+        });
+        if let Some(t) = target {
+            view["target"] = json!(t);
+        }
+        views.push(view);
+        views.len() - 1
+    };
+
+    // Pack POSITION and compute bounds.
+    let mut min_p = [f32::INFINITY; 3];
+    let mut max_p = [f32::NEG_INFINITY; 3];
+    let mut pos_bytes = Vec::with_capacity(vert_count * 12);
+    for p in &mesh.positions {
+        let arr = p.to_array();
+        for (axis, &raw) in arr.iter().enumerate() {
+            let v = canon_f32(raw);
+            if v < min_p[axis] {
+                min_p[axis] = v;
+            }
+            if v > max_p[axis] {
+                max_p[axis] = v;
+            }
+            pos_bytes.extend_from_slice(&v.to_le_bytes());
+        }
+    }
+    let min_clean = [
+        canon_f32(min_p[0]),
+        canon_f32(min_p[1]),
+        canon_f32(min_p[2]),
+    ];
+    let max_clean = [
+        canon_f32(max_p[0]),
+        canon_f32(max_p[1]),
+        canon_f32(max_p[2]),
+    ];
+    let pos_view = push_view(&pos_bytes, Some(TARGET_ARRAY_BUFFER));
+
+    // Pack NORMAL.
+    let mut norm_bytes = Vec::with_capacity(vert_count * 12);
+    for i in 0..vert_count {
+        let n = mesh.normals.get(i).copied().unwrap_or(Vec3::Y).to_array();
+        for c in n {
+            norm_bytes.extend_from_slice(&canon_f32(c).to_le_bytes());
+        }
+    }
+    let norm_view = push_view(&norm_bytes, Some(TARGET_ARRAY_BUFFER));
+
+    // Pack TEXCOORD_0.
+    let mut uv_bytes = Vec::with_capacity(vert_count * 8);
+    for i in 0..vert_count {
+        let uv = mesh.uvs.get(i).copied().unwrap_or([0.0, 0.0]);
+        for c in uv {
+            uv_bytes.extend_from_slice(&canon_f32(c).to_le_bytes());
+        }
+    }
+    let uv_view = push_view(&uv_bytes, Some(TARGET_ARRAY_BUFFER));
+
+    // Pack INDICES.
+    let mut idx_bytes = Vec::with_capacity(index_count * 4);
+    for &idx in &mesh.indices[..index_count] {
+        idx_bytes.extend_from_slice(&idx.to_le_bytes());
+    }
+    let idx_view = push_view(&idx_bytes, Some(TARGET_ELEMENT_ARRAY_BUFFER));
+
+    // Pack PNG images into bufferViews (no `target` per glTF 2.0 spec).
+    let albedo_view = push_view(&encoded.albedo_png, None);
+    let surface_view = push_view(&encoded.surface_png, None);
+    let mut images = vec![
+        json!({ "bufferView": albedo_view, "mimeType": "image/png" }),
+        json!({ "bufferView": surface_view, "mimeType": "image/png" }),
+    ];
+    let mut textures = vec![
+        json!({ "source": 0, "sampler": 0 }),
+        json!({ "source": 1, "sampler": 0 }),
+    ];
+
+    let mut material = Map::new();
+    material.insert("name".into(), json!(recipe_name));
+    material.insert(
+        "pbrMetallicRoughness".into(),
+        json!({
+            "baseColorFactor": [1.0, 1.0, 1.0, 1.0],
+            "baseColorTexture": { "index": 0 },
+            "metallicFactor": 1.0,
+            "roughnessFactor": 1.0,
+            "metallicRoughnessTexture": { "index": 1 },
+        }),
+    );
+    if let Some(normal_png) = &encoded.normal_png {
+        let normal_view = push_view(normal_png, None);
+        let normal_idx = images.len();
+        images.push(json!({ "bufferView": normal_view, "mimeType": "image/png" }));
+        textures.push(json!({ "source": normal_idx, "sampler": 0 }));
+        material.insert("normalTexture".into(), json!({ "index": normal_idx }));
+    }
+
+    let doc = json!({
+        "asset": {
+            "version": "2.0",
+            "generator": "rndr_pipeline",
+        },
+        "scene": 0,
+        "scenes": [{
+            "name": recipe_name,
+            "nodes": [0],
+        }],
+        "nodes": [{
+            "name": recipe_name,
+            "mesh": 0,
+        }],
+        "meshes": [{
+            "name": recipe_name,
+            "primitives": [{
+                "attributes": {
+                    "POSITION": 0,
+                    "NORMAL": 1,
+                    "TEXCOORD_0": 2,
+                },
+                "indices": 3,
+                "material": 0,
+                "mode": MODE_TRIANGLES,
+            }],
+        }],
+        "materials": [Value::Object(material)],
+        "textures": textures,
+        "images": images,
+        "samplers": [{
+            "magFilter": 9729,
+            "minFilter": 9987,
+            "wrapS": 10497,
+            "wrapT": 10497,
+        }],
+        "accessors": [
+            {
+                "bufferView": pos_view,
+                "byteOffset": 0,
+                "componentType": COMPONENT_FLOAT,
+                "count": vert_count,
+                "type": "VEC3",
+                "min": min_clean,
+                "max": max_clean,
+            },
+            {
+                "bufferView": norm_view,
+                "byteOffset": 0,
+                "componentType": COMPONENT_FLOAT,
+                "count": vert_count,
+                "type": "VEC3",
+            },
+            {
+                "bufferView": uv_view,
+                "byteOffset": 0,
+                "componentType": COMPONENT_FLOAT,
+                "count": vert_count,
+                "type": "VEC2",
+            },
+            {
+                "bufferView": idx_view,
+                "byteOffset": 0,
+                "componentType": COMPONENT_UNSIGNED_INT,
+                "count": index_count,
+                "type": "SCALAR",
+            },
+        ],
+        "bufferViews": views,
+        "buffers": [{
+            "byteLength": bin.len(),
+        }],
+    });
+
+    let mut json_bytes =
+        serde_json::to_vec(&doc).map_err(|err| format!("failed to serialize glTF JSON: {err}"))?;
+    json_bytes.resize(json_bytes.len().next_multiple_of(4), b' ');
+
+    let total_len = 12usize
+        .checked_add(8 + json_bytes.len())
+        .and_then(|n| n.checked_add(8 + bin.len()))
+        .ok_or_else(|| "GLB payload size overflowed".to_string())?;
+    let total_len_u32 =
+        u32::try_from(total_len).map_err(|_| "GLB payload exceeds 4 GiB limit".to_string())?;
+
+    let mut glb = Vec::with_capacity(total_len);
+    glb.extend_from_slice(b"glTF");
+    glb.extend_from_slice(&2_u32.to_le_bytes());
+    glb.extend_from_slice(&total_len_u32.to_le_bytes());
+    glb.extend_from_slice(&(json_bytes.len() as u32).to_le_bytes());
+    glb.extend_from_slice(b"JSON");
+    glb.extend_from_slice(&json_bytes);
+    glb.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+    glb.extend_from_slice(b"BIN\0");
+    glb.extend_from_slice(&bin);
+    Ok(glb)
 }
 
 // =============================================================================
