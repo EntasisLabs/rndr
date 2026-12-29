@@ -1074,9 +1074,7 @@ pub(crate) fn shape_labels(world: &mut World, labels: Vec<crate::Entity>) {
         // only produces a value that is thrown away. The line cache still has
         // to hear that this run is on screen, or the next frame drops it.
         // Block layout shapes each paragraph on its own and is not one run.
-        // An ellipsis run's cached string is the measured truncation, so a
-        // touch would measure again. A face, fallback, or atlas change bumps
-        // the epoch and misses this key.
+        // A face, fallback, or atlas change bumps the epoch and misses this key.
         let same_engine = world
             .get::<LayoutEngine>(entity)
             .and_then(|stored| stored.0.upgrade())
@@ -1086,9 +1084,7 @@ pub(crate) fn shape_labels(world: &mut World, labels: Vec<crate::Entity>) {
                 .get::<TextLayout>(entity)
                 .is_some_and(|stored| stored.cache_key == key)
         {
-            if overflow != TextOverflow::Ellipsis
-                && !crate::structured_chrome::uses_block_layout(world, entity)
-            {
+            if !crate::structured_chrome::uses_block_layout(world, entity) {
                 let ids = world
                     .get::<TextLayout>(entity)
                     .map(|stored| stored.line_cache_ids().to_vec())

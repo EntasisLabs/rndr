@@ -1,0 +1,23 @@
+{
+  "look": "cozy",
+  "parts": [
+    { "part": "count", "at": "top left", "sign": "coin", "value": "{coins}" },
+    { "part": "count", "at": "top left", "sign": "heart", "value": "{friends}" },
+    { "part": "count", "at": "top right", "sign": "clock", "value": "{day}" },
+    { "part": "goals", "at": "right", "title": "Today", "goals": [
+      { "words": "Pick carrots", "done": "{carrots}", "of": 6 },
+      { "words": "Bring some to Nan", "done": "{brought}" }
+    ] },
+    { "part": "meter", "at": "bottom left", "name": "Energy", "sign": "bolt", "value": "{energy}" },
+    { "part": "bag", "at": "bottom", "places": 7, "chosen": "{chosen}", "items": [
+      { "name": "Watering can", "sign": "potion", "color": "#5ab4e8" },
+      { "name": "Carrots", "sign": "star", "count": "{carrots}", "color": "#f08a3c" },
+      { "name": "Seeds", "sign": "flame", "count": "{seeds}", "color": "#7fb850" }
+    ] },
+    { "part": "key", "at": "bottom right", "action": "pick", "words": "Pick", "show": "{near one}" }
+  ],
+  "try": {
+    "coins": 320, "friends": 4, "day": "Mon 9:40", "carrots": 4, "brought": 0, "energy": 0.8,
+    "chosen": 2, "seeds": 12, "near one": 1
+  }
+}

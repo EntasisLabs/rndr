@@ -62,6 +62,37 @@ impl From<Icon> for Sign {
 }
 
 impl Sign {
+    /// Those that are painted, each with its name in a [`HudDesign`](super::HudDesign).
+    pub(crate) const NAMED: [(&'static str, Self); 21] = [
+        ("heart", Self::Heart),
+        ("star", Self::Star),
+        ("coin", Self::Coin),
+        ("skull", Self::Skull),
+        ("fist", Self::Fist),
+        ("boot", Self::Boot),
+        ("spin", Self::Spin),
+        ("sword", Self::Sword),
+        ("shield", Self::Shield),
+        ("flame", Self::Flame),
+        ("bolt", Self::Bolt),
+        ("snow", Self::Snow),
+        ("crown", Self::Crown),
+        ("potion", Self::Potion),
+        ("key", Self::Key),
+        ("bomb", Self::Bomb),
+        ("aid", Self::Aid),
+        ("person", Self::Person),
+        ("flag", Self::Flag),
+        ("clock", Self::Clock),
+        ("alert", Self::Alert),
+    ];
+
+    /// The one with this name.
+    pub(crate) fn named(name: &str) -> Option<Self> {
+        let mut all = Self::NAMED.into_iter();
+        all.find(|(other, _)| *other == name).map(|(_, sign)| sign)
+    }
+
     /// What it is made of, in a square of 24 by 24. Lines that cross cut holes, and what
     /// comes after a `|` is laid over what was before.
     ///

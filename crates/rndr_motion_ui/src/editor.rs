@@ -19,6 +19,7 @@ use crate::export::{Export, Exported, Shot};
 use crate::face;
 use crate::file;
 use crate::game::{Game, NOBODY, ORBIT};
+use crate::hud_maker::{is_hud, HudAct, HudMaker, Where};
 use crate::level::{Level, Pull};
 use crate::looks::{LookNumber, SkyColor};
 use crate::maker::{MakeAct, Maker};
@@ -166,6 +167,12 @@ pub(crate) enum Wanted {
     Picture(PersonPart, PersonPicture),
     /// A place for a file of whoever is made.
     PersonFile,
+    /// A HUD to go on with.
+    Hud,
+    /// A place for a HUD.
+    HudPlace,
+    /// A picture for a HUD.
+    HudPicture,
 }
 
 /// What comes in place of this scene, once it is saved or given up.
@@ -284,6 +291,10 @@ pub enum Act {
     MakeShape,
     /// Do something while a shape is made.
     Shape(MakeAct),
+    /// Make the HUD that shows over this scene in a game.
+    Hud,
+    /// Do something while a HUD is made.
+    Huds(HudAct),
     /// Make someone who isn't there yet.
     MakePerson,
     /// Change the selected character: their build, clothes, bones and materials.
@@ -623,6 +634,10 @@ pub struct Editor {
     pub(crate) game: Option<Game>,
     /// The shape that is being made, which is all there is to do then.
     pub(crate) maker: Option<Maker>,
+    /// The HUD that is being made.
+    pub(crate) huds: Option<Box<HudMaker>>,
+    /// What a picture is chosen for in it.
+    pub(crate) hud_picture: Option<Where>,
     /// Who is being made, which is all there is to do then.
     pub(crate) someone: Option<Box<Someone>>,
     pub(crate) print: Print,
@@ -764,6 +779,8 @@ impl Editor {
             face: face::Face::default(),
             game: None,
             maker: None,
+            huds: None,
+            hud_picture: None,
             someone: None,
             print: Print::default(),
             model: Modeling::default(),
@@ -829,6 +846,11 @@ impl Editor {
 
     /// Open the document at `path`. When nothing is there yet, saving makes it.
     pub fn open(path: &Path) -> Result<Self, String> {
+        if is_hud(path) {
+            let mut editor = Self::welcome();
+            editor.open_hud(path)?;
+            return Ok(editor);
+        }
         let Some(document) = file::read(path)? else {
             return Ok(Self {
                 path: Some(path.to_owned()),
@@ -862,11 +884,12 @@ impl Editor {
     pub fn is_changed(&self) -> bool {
         let makes = self.maker.as_ref().is_some_and(Maker::is_changed);
         let who = self.someone.as_ref().is_some_and(|who| who.is_changed());
-        makes || who || self.saved != *self.document()
+        makes || who || self.has_changed_hud() || self.saved != *self.document()
     }
 
     pub(crate) fn title(&self) -> String {
-        let name = self.path.as_ref().and_then(|p| p.file_name());
+        let hud = self.huds.as_ref().and_then(|huds| huds.path());
+        let name = hud.or(self.path.as_deref()).and_then(|p| p.file_name());
         match name {
             Some(name) => format!("{} · rndr motion", name.to_string_lossy()),
             None => "rndr motion".into(),
@@ -1147,11 +1170,14 @@ impl Editor {
         if self.maker.is_some() {
             return self.maker_act(act);
         }
+        if self.huds.is_some() {
+            return self.hud_act(act);
+        }
         if self.someone.is_some() {
             return self.person_act(act);
         }
         // Enter is only for a shape that is being made.
-        if let Act::Shape(_) | Act::Person(_) = act {
+        if let Act::Shape(_) | Act::Person(_) | Act::Huds(_) = act {
             return;
         }
         if self.is_still() && !is_for_still(&act) {
@@ -1259,7 +1285,7 @@ impl Editor {
                 self.keep_selected();
             }
             Act::Forget(index) => self.forget(index),
-            Act::Shape(_) => {}
+            Act::Shape(_) | Act::Huds(_) => {}
             Act::Unfold(id) => {
                 if !self.unfolded.remove(&id) {
                     self.unfolded.insert(id);
@@ -1267,6 +1293,7 @@ impl Editor {
             }
             Act::AlsoSelect(id) => self.toggle(id),
             Act::SelectAll => self.select_everything(),
+            Act::Hud => self.make_hud(),
             Act::Duplicate => self.duplicate(),
             Act::Copy => self.copy(),
             Act::Paste => self.paste(),
@@ -1543,7 +1570,8 @@ impl Editor {
         let maker = || self.maker.as_ref().map(Maker::scene);
         let who = || self.someone.as_ref().map(|who| who.scene());
         let game = self.game.as_ref().map(Game::scene);
-        let game = game.or_else(maker).or_else(who);
+        let hud = || self.huds.as_ref().map(|huds| huds.scene());
+        let game = game.or_else(maker).or_else(hud).or_else(who);
         let scene = game.unwrap_or_else(|| self.scene());
         // The scene is plain data, so a panic elsewhere can't leave it broken.
         *self.shown.lock().unwrap_or_else(|e| e.into_inner()) = scene;
@@ -1752,6 +1780,9 @@ impl Editor {
             Wanted::Clothes => self.wear_file(path),
             Wanted::Picture(part, which) => self.use_picture(path, part, which),
             Wanted::PersonFile => self.save_person(path),
+            Wanted::Hud => self.take_hud(path),
+            Wanted::HudPlace => self.save_hud_as(path),
+            Wanted::HudPicture => self.take_hud_picture(path),
         }
     }
 
@@ -1762,6 +1793,12 @@ impl Editor {
         }
         if self.someone.is_some() {
             return self.dropped_on_person(path);
+        }
+        if is_hud(path) {
+            return self.take_hud(path);
+        }
+        if self.huds.is_some() {
+            return self.take_hud_picture(path);
         }
         let end = path.extension().unwrap_or_default().to_string_lossy();
         match end.to_lowercase().as_str() {
@@ -1817,6 +1854,9 @@ impl Editor {
     }
 
     fn open_file(&mut self, path: &Path) {
+        if is_hud(path) {
+            return self.take_hud(path);
+        }
         match Self::open(path) {
             Ok(editor) => self.turn_to(editor),
             Err(error) => {

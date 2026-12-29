@@ -162,6 +162,7 @@ impl Atlas {
         let (ink_x, ink_y, ink_w, ink_h, left, top) = {
             let slot = self.glyphs.get_mut(&key)?;
             slot.stamp = self.stamp;
+            slot.build = self.build;
             self.stamp = self.stamp.wrapping_add(1);
             (
                 slot.ink_x, slot.ink_y, slot.ink_w, slot.ink_h, slot.left, slot.top,

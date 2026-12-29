@@ -1,0 +1,31 @@
+{
+  "look": "arcade",
+  "parts": [
+    { "part": "hero", "at": "top left", "player": 1, "power": "{power}", "lives": "{lives}" },
+    { "part": "hero", "at": "top right", "player": 2, "power": "{power 2}", "lives": "{lives}" },
+    { "part": "clock", "at": "top", "seconds": "{time left}", "name": "Round {round}" },
+    { "part": "combo", "at": "left", "hits": "{combo}", "left": "{combo time}" },
+    { "part": "boss", "at": "bottom", "title": "{boss title}", "parts": 3 },
+    { "part": "moves", "at": "bottom left", "player": 1, "moves": [
+      { "sign": "fist", "action": "punch" },
+      { "sign": "shield", "action": "block" },
+      { "sign": "boot", "action": "kick", "waits": "{kick waits}", "of": 3 },
+      { "sign": "flame", "action": "special", "full": "{power}" }
+    ] },
+    { "part": "moves", "at": "bottom right", "player": 2, "moves": [
+      { "sign": "fist", "action": "punch" },
+      { "sign": "shield", "action": "block" },
+      { "sign": "spin", "action": "kick", "waits": "{kick waits 2}", "of": 3 },
+      { "sign": "bolt", "action": "special", "full": "{power 2}" }
+    ] },
+    { "part": "hits" },
+    { "part": "danger" },
+    { "part": "edge", "color": "low", "much": 0.6, "show": "{health} < 0.25 or {health 2} < 0.25" }
+  ],
+  "try": {
+    "name": "Ann", "name 2": "Bo", "health": 0.78, "health 2": 0.42, "power": 1, "power 2": 0.4,
+    "lives": 3, "time left": 47, "round": 2, "combo": 14, "combo time": 0.7,
+    "boss": "Iron Jo", "boss title": "Lord of the docks", "boss health": 0.62,
+    "kick waits": 1.4, "kick waits 2": 0
+  }
+}

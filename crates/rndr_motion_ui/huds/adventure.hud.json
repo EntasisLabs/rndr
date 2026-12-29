@@ -1,0 +1,27 @@
+{
+  "look": "legend",
+  "parts": [
+    { "part": "hero", "at": "top left", "sign": "sword", "power": "{stamina}" },
+    { "part": "rank", "at": "top left", "level": "{rank}", "value": "{xp}", "of": 100, "name": "Wanderer" },
+    { "part": "map", "at": "top right", "far": 18, "name": "{place}", "north": true },
+    { "part": "goals", "at": "right", "title": "The sunken temple", "goals": [
+      { "words": "Find the old key", "done": "{old key}" },
+      { "words": "Light the braziers", "done": "{braziers}", "of": 3 }
+    ] },
+    { "part": "bag", "at": "bottom", "places": 6, "chosen": "{chosen}", "items": [
+      { "name": "Sword", "sign": "sword" },
+      { "name": "Shield", "sign": "shield" },
+      { "name": "Potion", "sign": "potion", "count": "{potions}", "color": "health" },
+      { "name": "Bomb", "sign": "bomb", "count": "{bombs}" },
+      { "name": "Old key", "sign": "key", "count": "{old key}", "color": "gold" }
+    ] },
+    { "part": "count", "at": "bottom right", "sign": "coin", "value": "{coins}" },
+    { "part": "letter", "at": "middle", "title": "Dear Mira,", "words": "The door under the temple opens for whoever has the key.", "from": "Osk", "show": "{letter}" },
+    { "part": "title", "above": "A new place", "words": "{place}", "dark": 0.5, "show": "{seconds} < 4" },
+    { "part": "hits" }
+  ],
+  "try": {
+    "name": "Mira", "health": 0.7, "stamina": 0.45, "rank": 7, "xp": 40, "place": "Old Harrow",
+    "old key": 1, "braziers": 2, "chosen": 1, "potions": 3, "bombs": 5, "coins": 248, "letter": 0, "seconds": 90
+  }
+}

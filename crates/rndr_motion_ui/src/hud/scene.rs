@@ -10,6 +10,8 @@ use rndr_paint::{Affine, Canvas, FillRule, Path, PathGradient};
 use super::live::{Live, Living, Moved, FLIES};
 use super::look::HudLook;
 use super::parts::{Count, Part};
+#[cfg(feature = "editor")]
+use super::parts::{Given, HudPart};
 use super::pen::{clear, mix, At, Font, Pen, Words};
 use super::shooter::{paint_danger, paint_struck};
 use super::sign::Sign;
@@ -20,7 +22,7 @@ use crate::style::hud::SHADE;
 /// The window everything has its size for, in points. In a larger one it is larger.
 const USUAL: [f32; 2] = [1280.0, 800.0];
 /// How far things are from the edges of the screen, and from each other.
-pub(super) const EDGE: f32 = 24.0;
+pub(crate) const EDGE: f32 = 24.0;
 const GAP: f32 = 12.0;
 /// How wide small parts beside each other get, before they go on below.
 const ROW: f32 = 460.0;
@@ -67,78 +69,174 @@ pub(super) fn scale([wide, high]: [f32; 2]) -> f32 {
     (wide / USUAL[0]).min(high / USUAL[1]).clamp(0.55, 3.0)
 }
 
-/// Where a part goes, and its size.
-struct Placed<'a> {
-    part: &'a Living,
-    at: [f32; 2],
+/// Where a part goes, and its size without its scale.
+pub(super) struct Placed<'a> {
+    pub part: &'a Living,
+    pub at: [f32; 2],
     size: [f32; 2],
 }
 
-/// Parts beside each other with their sizes, and the size of all of them.
-struct Row<'a> {
-    parts: Vec<(&'a Living, [f32; 2])>,
-    size: [f32; 2],
+impl Placed<'_> {
+    /// How large it is on screen.
+    pub fn shown(&self) -> [f32; 2] {
+        self.size.map(|side| side * self.part.scale)
+    }
 }
 
-/// Put the parts of a `spot` where they go in a window of size `all`. Returns how high they
-/// are together, too.
+/// Where things of these sizes go in a `spot` of a window of size `all`, one below the other.
+/// Small ones go beside each other. Returns how high they are together, too.
+pub(crate) fn arrange(
+    sizes: &[(bool, [f32; 2])],
+    spot: HudSpot,
+    all: [f32; 2],
+) -> (Vec<[f32; 2]>, f32) {
+    /// How many there are beside each other, and the size of all of them.
+    struct Row {
+        count: usize,
+        size: [f32; 2],
+    }
+    let mut rows: Vec<Row> = Vec::new();
+    let mut goes_on = false;
+    for (is_small, size) in sizes {
+        match rows.last_mut() {
+            Some(row) if goes_on && *is_small && row.size[0] + size[0] <= ROW => {
+                row.size[0] += GAP / 2.0 + size[0];
+                row.size[1] = row.size[1].max(size[1]);
+                row.count += 1;
+            }
+            _ => rows.push(Row {
+                count: 1,
+                size: *size,
+            }),
+        }
+        goes_on = *is_small;
+    }
+    let gaps = GAP * rows.len().saturating_sub(1) as f32;
+    let tall = rows.iter().map(|row| row.size[1]).sum::<f32>() + gaps;
+    let mut y = corner(spot, [0.0, tall], all)[1];
+    let mut places = Vec::with_capacity(sizes.len());
+    for row in rows {
+        let from = places.len();
+        let mut x = corner(spot, row.size, all)[0];
+        for (_, [wide, _]) in &sizes[from..from + row.count] {
+            let is_right = spot.cell()[0] == 2;
+            // The first one is at the edge there too.
+            let left = if is_right {
+                2.0 * corner(spot, row.size, all)[0] + row.size[0] - x - wide
+            } else {
+                x
+            };
+            places.push([left, y]);
+            x += wide + GAP / 2.0;
+        }
+        y += row.size[1] + GAP;
+    }
+    (places, tall)
+}
+
+/// Where the top left of something alone in a `spot` is.
+pub(crate) fn corner(spot: HudSpot, size: [f32; 2], all: [f32; 2]) -> [f32; 2] {
+    let cell = spot.cell();
+    std::array::from_fn(|way| match cell[way] {
+        0 => EDGE,
+        1 => (all[way] - size[way]) / 2.0,
+        _ => all[way] - EDGE - size[way],
+    })
+}
+
+/// Put the parts that are in line in a `spot` where they go in a window of size `all`. Returns
+/// how high they are together, too.
 fn place<'a>(
     parts: &'a [Living],
     spot: HudSpot,
     pen: &Pen,
     all: [f32; 2],
 ) -> (Vec<Placed<'a>>, f32) {
-    let mut rows: Vec<Row> = Vec::new();
-    let mut goes_on = false;
-    for part in parts.iter().filter(|part| part.spot == spot) {
+    let there = parts
+        .iter()
+        .filter(|part| part.spot == spot && part.off.is_none());
+    let there = there.map(|part| (part, part.part.size(pen)));
+    let there: Vec<_> = there.filter(|(_, size)| size[1] > 0.0).collect();
+    let sizes = there
+        .iter()
+        .map(|(part, size)| (part.part.is_small(), size.map(|side| side * part.scale)));
+    let (places, tall) = arrange(&sizes.collect::<Vec<_>>(), spot, all);
+    let placed = there.into_iter().zip(places);
+    let placed = placed.map(|((part, size), at)| Placed { part, at, size });
+    (placed.collect(), tall)
+}
+
+/// The parts that aren't in line, where they are.
+fn place_free<'a>(parts: &'a [Living], pen: &Pen, all: [f32; 2]) -> Vec<Placed<'a>> {
+    let free = parts.iter().filter_map(|part| {
+        let off = part.off?;
         let size = part.part.size(pen);
-        if size[1] <= 0.0 {
-            continue;
-        }
-        match rows.last_mut() {
-            Some(row) if goes_on && part.part.is_small() && row.size[0] + size[0] <= ROW => {
-                row.size[0] += GAP / 2.0 + size[0];
-                row.size[1] = row.size[1].max(size[1]);
-                row.parts.push((part, size));
-            }
-            _ => rows.push(Row {
-                parts: vec![(part, size)],
-                size,
-            }),
-        }
-        goes_on = part.part.is_small();
-    }
-    let gaps = GAP * rows.len().saturating_sub(1) as f32;
-    let tall = rows.iter().map(|row| row.size[1]).sum::<f32>() + gaps;
-    let [across, down] = spot.cell();
-    let mut y = match down {
-        0 => EDGE,
-        1 => (all[1] - tall) / 2.0,
-        _ => all[1] - EDGE - tall,
+        let from = corner(part.spot, size.map(|side| side * part.scale), all);
+        let at = [from[0] + off[0], from[1] + off[1]];
+        (size[1] > 0.0).then_some(Placed { part, at, size })
+    });
+    free.collect()
+}
+
+/// Where a part of a design is.
+#[cfg(feature = "editor")]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct HudBox {
+    pub id: u32,
+    pub at: [f32; 2],
+    pub size: [f32; 2],
+    /// It goes beside others.
+    pub is_small: bool,
+}
+
+/// Paint `part` by itself, as large as fits.
+#[cfg(feature = "editor")]
+pub(crate) fn paint_alone(
+    part: &HudPart,
+    look: &HudLook,
+    world: &World,
+    canvas: &mut Canvas,
+    size: [f32; 2],
+) {
+    let Given::Painted(part) = &part.given else {
+        return;
     };
-    let mut placed = Vec::new();
-    for row in rows {
-        let (mut parts, [wide, high]) = (row.parts, row.size);
-        let mut x = match across {
-            0 => EDGE,
-            1 => (all[0] - wide) / 2.0,
-            _ => all[0] - EDGE - wide,
-        };
-        if across == 2 {
-            // The first one is at the edge there too.
-            parts.reverse();
-        }
-        for (part, size) in parts {
-            placed.push(Placed {
-                part,
-                at: [x, y],
-                size,
-            });
-            x += size[0] + GAP / 2.0;
-        }
-        y += high + GAP;
-    }
-    (placed, tall)
+    let mut pen = Pen {
+        world,
+        canvas,
+        look,
+        size,
+        flip: false,
+    };
+    let own = part.size(&pen);
+    let fits = (size[0] / own[0].max(1.0)).min(size[1] / own[1].max(1.0));
+    let scale = fits.min(1.0);
+    let at: [f32; 2] = std::array::from_fn(|way| (size[way] - own[way] * scale) / 2.0);
+    let to = Affine::scale(scale).then(Affine::translate(at[0], at[1]));
+    pen.canvas.push_transform(to);
+    let moved = Moved::at_rest(&part.values());
+    pen.within([0.0; 2], own, false, |pen| part.paint(pen, &moved));
+    pen.canvas.pop_transform();
+}
+
+/// Paint a sign in the middle, `large` points large.
+#[cfg(feature = "editor")]
+pub(crate) fn paint_sign(
+    sign: Sign,
+    look: &HudLook,
+    world: &World,
+    canvas: &mut Canvas,
+    size: [f32; 2],
+    large: f32,
+) {
+    let mut pen = Pen {
+        world,
+        canvas,
+        look,
+        size,
+        flip: false,
+    };
+    pen.sign(sign, size[0] / 2.0, size[1] / 2.0, large, look.ink);
 }
 
 impl Painting {
@@ -166,6 +264,32 @@ impl Painting {
         }
     }
 
+    /// Without what is over places in the scene, for where there is none.
+    #[cfg(feature = "editor")]
+    pub(crate) fn alone(mut self) -> Self {
+        (self.names, self.bars) = (Vec::new(), Vec::new());
+        self.live.marks.clear();
+        self
+    }
+
+    /// Where the parts of a design are in a window of the usual size, those last that are
+    /// over the others.
+    #[cfg(feature = "editor")]
+    pub(crate) fn boxes(&self, world: &World, canvas: &mut Canvas, size: [f32; 2]) -> Vec<HudBox> {
+        let pen = self.pen(world, canvas, size);
+        let mut placed = self.placed(&pen, size);
+        placed.sort_by_key(|placed| !placed.part.behind);
+        let boxes = placed.into_iter().filter_map(|placed| {
+            Some(HudBox {
+                id: placed.part.id.filter(|_| !placed.part.leaves)?,
+                at: placed.at,
+                size: placed.shown(),
+                is_small: placed.part.part.is_small(),
+            })
+        });
+        boxes.collect()
+    }
+
     pub fn paint(&self, world: &World, canvas: &mut Canvas, size: [f32; 2]) {
         let scale = scale(size);
         let all = size.map(|side| side / scale);
@@ -184,10 +308,11 @@ impl Painting {
         }
         let hints = self.hints.len() as f32 * LINE;
         if self.live.away < 1.0 {
-            // What is in the middle is over the rest.
-            let sides = HudSpot::ALL.into_iter().filter(|s| *s != HudSpot::Middle);
-            for spot in sides.chain([HudSpot::Middle]) {
-                self.paint_spot(&mut pen, spot, hints);
+            let placed = self.placed(&pen, all);
+            let (under, over): (Vec<_>, Vec<_>) =
+                placed.into_iter().partition(|placed| placed.part.behind);
+            for placed in under.into_iter().chain(over) {
+                self.paint_part(&mut pen, placed, hints);
             }
         }
         self.paint_hints(&mut pen, hints);
@@ -227,34 +352,47 @@ impl Painting {
         }
     }
 
-    fn paint_spot(&self, pen: &mut Pen, spot: HudSpot, hints: f32) {
-        let all = pen.size;
-        let (placed, _) = place(&self.live.parts, spot, pen, all);
-        let [across, down] = spot.cell();
+    /// All parts where they go, those last that are over the others.
+    pub(super) fn placed(&self, pen: &Pen, all: [f32; 2]) -> Vec<Placed<'_>> {
+        // What is in the middle is over the rest.
+        let sides = HudSpot::ALL.into_iter().filter(|s| *s != HudSpot::Middle);
+        let spots = sides.chain([HudSpot::Middle]);
+        let in_line = spots.flat_map(|spot| place(&self.live.parts, spot, pen, all).0);
+        let free = place_free(&self.live.parts, pen, all);
+        in_line.chain(free).collect()
+    }
+
+    fn paint_part(&self, pen: &mut Pen, placed: Placed, hints: f32) {
+        let shown = placed.shown();
+        let Placed { part, at, size } = placed;
+        let [across, down] = part.spot.cell();
         let up = if down == 2 { hints } else { 0.0 };
-        for Placed { part, at, size } in placed {
-            let there = ease(1.0 - self.live.away) * ease(1.0 - part.gone);
-            let come = ease(part.moved.age / COMES) * there;
-            let out = 1.0 - come;
-            let from = match (across, down) {
-                (0, _) => [-(size[0] + EDGE) * out, 0.0],
-                (2, _) => [(size[0] + EDGE) * out, 0.0],
-                (_, 0) => [0.0, -(size[1] + EDGE) * out],
-                (_, 2) => [0.0, (size[1] + EDGE + up) * out],
-                _ => [0.0; 2],
-            };
-            let sway = self.live.sway * self.look.sways;
-            let at = [at[0] + from[0] + sway.x, at[1] + from[1] - up + sway.y];
-            pen.within(at, size, across == 2, |pen| {
-                if [across, down] == [1, 1] {
-                    let middle = size.map(|side| side / 2.0);
-                    let grown = (ease(part.moved.age / 0.18) * there).max(0.01);
-                    pen.scaled(middle, grown, |pen| part.part.paint(pen, &part.moved));
-                } else {
-                    part.part.paint(pen, &part.moved);
-                }
-            });
-        }
+        let there = ease(1.0 - self.live.away) * ease(1.0 - part.gone);
+        let come = ease(part.moved.age / COMES) * there;
+        let out = 1.0 - come;
+        // Out over the edge it is nearest to.
+        let [wide, high] = pen.size;
+        let from = match (across, down) {
+            (0, _) => [-(shown[0] + at[0]) * out, 0.0],
+            (2, _) => [(wide - at[0]) * out, 0.0],
+            (_, 0) => [0.0, -(shown[1] + at[1]) * out],
+            (_, 2) => [0.0, (high - at[1] + up) * out],
+            _ => [0.0; 2],
+        };
+        let sway = self.live.sway * self.look.sways;
+        let at = [at[0] + from[0] + sway.x, at[1] + from[1] - up + sway.y];
+        let to = Affine::scale(part.scale).then(Affine::translate(at[0], at[1]));
+        pen.canvas.push_transform(to);
+        pen.within([0.0; 2], size, across == 2, |pen| {
+            if [across, down] == [1, 1] {
+                let middle = size.map(|side| side / 2.0);
+                let grown = (ease(part.moved.age / 0.18) * there).max(0.01);
+                pen.scaled(middle, grown, |pen| part.part.paint(pen, &part.moved));
+            } else {
+                part.part.paint(pen, &part.moved);
+            }
+        });
+        pen.canvas.pop_transform();
     }
 
     /// What is over places in the scene.

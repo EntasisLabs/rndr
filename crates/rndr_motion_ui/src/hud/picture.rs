@@ -34,11 +34,30 @@ impl Picture {
         }
     }
 
+    /// What is in its file.
+    pub(crate) fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    /// How wide and high it is in its file, or `None` when it can't be read.
+    #[cfg(feature = "editor")]
+    pub(crate) fn size(&self) -> Option<[u32; 2]> {
+        let raster = rndr_render::decode(&self.bytes).ok()?;
+        Some([raster.width, raster.height])
+    }
+
     /// Paint it over `place`, inside of the outline `of`.
     pub(super) fn paint(&self, pen: &mut Pen, of: &Path, place: [f32; 4], opacity: f32) {
         let [x, y, w, h] = place;
         let side = w.max(h);
-        let dest = pen.rect(x + (w - side) / 2.0, y + (h - side) / 2.0, side, side);
+        let square = [x + (w - side) / 2.0, y + (h - side) / 2.0, side, side];
+        self.stretch(pen, of, square, opacity);
+    }
+
+    /// The same, as wide and high as `place` is.
+    pub(super) fn stretch(&self, pen: &mut Pen, of: &Path, place: [f32; 4], opacity: f32) {
+        let [x, y, w, h] = place;
+        let dest = pen.rect(x, y, w, h);
         pen.canvas.push_layer(SceneLayer::clip_path(of.clone()));
         pen.canvas.image_opacity(ImageOp {
             id: self.id,

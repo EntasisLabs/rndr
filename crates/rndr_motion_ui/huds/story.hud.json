@@ -1,0 +1,22 @@
+{
+  "look": { "base": "clean", "font": "Cinzel" },
+  "parts": [
+    { "part": "words", "at": "top left", "words": "{place}", "letters": 30 },
+    { "part": "words", "at": "top left", "words": "{day}", "letters": 18, "font": "small", "color": "faint" },
+    { "part": "goals", "at": "top right", "title": "", "goals": [
+      { "words": "{task}", "done": "{task done}" }
+    ] },
+    { "part": "chat", "at": "bottom right", "name": "Sam", "count": "{messages}", "writes": false, "messages": [
+      { "words": "are you there yet?" },
+      { "words": "At the pier. It's too quiet", "mine": true },
+      { "words": "don't go in without me" }
+    ], "show": "{messages} > 0" },
+    { "part": "key", "at": "bottom", "action": "look", "words": "Look closer", "show": "{can look}" },
+    { "part": "title", "above": "Chapter {chapter}", "words": "The harbour", "show": "{seconds} < 5" },
+    { "part": "film", "show": "{film}" }
+  ],
+  "try": {
+    "place": "The harbour", "day": "Friday night", "task": "Find out who sent the letter", "task done": 0,
+    "messages": 3, "can look": 1, "seconds": 90, "chapter": "one", "film": 0
+  }
+}

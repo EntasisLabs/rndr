@@ -1,0 +1,21 @@
+{
+  "look": { "base": "arcade", "sways": 0.6 },
+  "parts": [
+    { "part": "board", "at": "top left", "title": "Lap {lap} of 3", "chosen": "{place}", "lines": [
+      { "name": "{first}", "value": "{first gap}" },
+      { "name": "{second}", "value": "{second gap}" },
+      { "name": "{third}", "value": "{third gap}" }
+    ] },
+    { "part": "count", "at": "top", "sign": "clock", "value": "{time}" },
+    { "part": "count", "at": "top", "sign": "crown", "name": "Best", "value": "{best}" },
+    { "part": "map", "at": "top right", "shape": "map", "far": 40, "north": true },
+    { "part": "meter", "at": "bottom left", "name": "Boost", "sign": "bolt", "value": "{boost}", "color": "gold" },
+    { "part": "dial", "at": "bottom right", "value": "{speed}", "of": 240, "unit": "km/h", "gear": "{gear}", "hot": 0.85 },
+    { "part": "words", "at": "middle", "words": "{countdown}", "letters": 120, "color": "gold", "show": "{countdown} > 0" }
+  ],
+  "try": {
+    "lap": 2, "place": 2, "first": "Vex", "first gap": "1:12.4", "second": "You", "second gap": "+0.8",
+    "third": "Sol", "third gap": "+3.1", "time": "1:13", "best": "0:58", "boost": 0.7,
+    "speed": 186, "gear": 4, "countdown": 0
+  }
+}

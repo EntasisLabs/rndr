@@ -11,6 +11,12 @@
 //! [`Project`](rndr_motion::Project). It keeps what isn't part of the
 //! document: the selection, the tool, the playhead and the view.
 //!
+//! **HUD** is what shows over the game: bars, clocks, maps and whatever else there is on the left.
+//! They are dragged to where they go, and go into line by themselves unless Ctrl or Cmd is held.
+//! Such a HUD can be a file of its own, `NAME.hud.json`, that others and agents write as well.
+//! [How to write one](https://github.com/EntasisLabs/rndr/blob/main/crates/rndr_motion_ui/HUDS.md)
+//! says what can be in it.
+//!
 //! | Key | Does |
 //! | --- | --- |
 //! | Space | Plays or stops |
@@ -193,6 +199,8 @@ mod figure;
 mod file;
 mod game;
 mod hud;
+#[cfg(feature = "editor")]
+mod hud_maker;
 mod input;
 pub mod input_map;
 #[cfg(feature = "editor")]
@@ -247,11 +255,16 @@ pub use editor::{
     Act, Channel, Editor, Extra, Field, Leave, LightNumber, Mode, Pick, VideoNumber, Work,
 };
 pub use figure::figure;
+#[cfg(feature = "editor")]
+pub use hud::look_at_hud;
 pub use hud::{
     Ammo, Bag, BagItem, Board, BossBar, Chat, Clock, Combo, Compass, Count, Crosshair, Dial, Drawn,
-    Goals, HeroCard, Hud, HudLook, HudPart, HudShape, HudSpot, KeyTip, Letter, Mark, Meter,
-    MiniMap, Moves, News, Picture, Radar, Rank, Sign, Slot, Title,
+    Goals, HeroCard, Hud, HudDesign, HudLook, HudPart, HudPicture, HudShape, HudSpot, HudText,
+    HudTrouble, KeyTip, Letter, Mark, Meter, MiniMap, Moves, News, Picture, Radar, Rank, Sign,
+    Slot, Title,
 };
+#[cfg(feature = "editor")]
+pub use hud_maker::HudAct;
 pub use input_map::{
     paint_prompt_hud, shape_stick, ActionBinding, ActionFrameState, InputFrame, InputMap,
     InputSource, InputTracker, LookConfig, MouseBtn, PromptHudModel, PromptOverlay, ACTION_ATTACK,
@@ -493,6 +506,14 @@ fn step(world: &mut World) {
             ask("Choose a picture", kind)
         }
         Wanted::PersonFile => editor.person_dialog(),
+        Wanted::Hud => ask("Open a HUD", FileFilter::new("HUD", ["json"])),
+        Wanted::HudPlace => FileDialog::save()
+            .title("Save the HUD")
+            .file_name(format!("My HUD{}", hud_maker::HUD)),
+        Wanted::HudPicture => {
+            let kind = FileFilter::new("Picture", ["png", "jpg", "jpeg", "webp"]);
+            ask("Choose a picture", kind)
+        }
     });
     let choosing = dialog.is_some();
     if let Some(dialog) = dialog {
@@ -511,7 +532,10 @@ fn step(world: &mut World) {
         });
     }
     let busy = rndr_kit::screen::<Editor>(world).is_some_and(|editor| {
-        editor.is_playing() || editor.has_export_news() || editor.has_person_news()
+        editor.is_playing()
+            || editor.has_export_news()
+            || editor.has_person_news()
+            || editor.huds.is_some()
     });
     if busy || !acts.is_empty() {
         rndr_kit::update(world, |editor: &mut Editor| {
@@ -519,6 +543,7 @@ fn step(world: &mut World) {
             // Before Play, which starts from now and not from the last frame.
             editor.advance(passed);
             editor.follow_person(passed.as_secs_f32());
+            editor.follow_hud(passed.as_secs_f32());
             for act in acts {
                 editor.act(act);
             }

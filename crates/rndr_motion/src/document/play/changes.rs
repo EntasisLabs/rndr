@@ -141,6 +141,12 @@ impl Play {
         self.told.numbers.get(name).copied().unwrap_or(0.0)
     }
 
+    /// All numbers that are remembered, each with its name, in no order.
+    pub fn numbers(&self) -> impl Iterator<Item = (&str, f32)> {
+        let all = self.told.numbers.iter();
+        all.map(|(name, number)| (name.as_str(), *number))
+    }
+
     /// Show the health of an enemy at the top until it is beaten, as for a boss. `name`
     /// is what it is called there.
     pub fn show_health(&mut self, who: ObjectId, name: impl Into<String>) {

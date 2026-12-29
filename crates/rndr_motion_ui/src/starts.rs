@@ -15,7 +15,7 @@ use crate::style;
 
 const CARD: [f32; 2] = [212.0, 150.0];
 /// Cards beside each other.
-const ACROSS: usize = 3;
+const ACROSS: usize = 4;
 
 /// A scene to start from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,6 +26,8 @@ pub enum Start {
     Brawl,
     /// Something that moves, for a video.
     Movie,
+    /// What shows over a game.
+    Hud,
     /// Something to model, step by step.
     Model,
     /// Something for a 3D printer, on its bed.
@@ -36,10 +38,11 @@ pub enum Start {
 
 impl Start {
     /// Every one.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Adventure,
         Self::Brawl,
         Self::Movie,
+        Self::Hud,
         Self::Model,
         Self::Print,
         Self::Blank,
@@ -51,6 +54,7 @@ impl Start {
             Self::Adventure => "Adventure",
             Self::Brawl => "Co-op brawl",
             Self::Movie => "Animation",
+            Self::Hud => "Game HUD",
             Self::Model => "3D model",
             Self::Print => "3D print",
             Self::Blank => "Blank",
@@ -64,6 +68,10 @@ impl Start {
             editor.start_print();
             return editor;
         }
+        if self == Self::Hud {
+            editor.start_hud();
+            return editor;
+        }
         if self == Self::Model {
             editor.start_model();
             return editor;
@@ -73,7 +81,7 @@ impl Start {
         // How high the floor is.
         const TOP: f32 = 0.1;
         let things: Vec<(Thing, [f32; 3])> = match self {
-            Self::Model | Self::Print => Vec::new(),
+            Self::Model | Self::Print | Self::Hud => Vec::new(),
             Self::Blank => vec![(floor(), [0.0; 3])],
             Self::Movie => vec![
                 (floor(), [0.0; 3]),
@@ -136,6 +144,8 @@ impl Start {
             let picture = |start: Start| {
                 let editor = match start {
                     Self::Model => crate::modeling::example(),
+                    // It has one of its own.
+                    Self::Hud => Editor::empty(),
                     _ => start.editor(),
                 };
                 Arc::new(Picture::of(editor.document()))
@@ -199,6 +209,7 @@ impl Editor {
     #[view]
     fn start_picture(&self, start: Start) -> View<Act> {
         let picture = start.picture();
+        let hud = (start == Start::Hud).then(crate::hud_maker::first_picture);
         Canvas(
             "Picture of {start.name()}",
             width = Size::Px(CARD[0]),
@@ -206,6 +217,9 @@ impl Editor {
             draw = move |world, canvas, size| {
                 style::card(world, canvas, size);
                 picture.draw(canvas, size, 14.0);
+                if let Some(paint) = &hud {
+                    paint(world, canvas, size);
+                }
             },
             on_pointer = StartPicture(start),
         )
@@ -222,7 +236,10 @@ mod tests {
             let editor = start.editor();
             assert_eq!(editor.status, "", "{start:?}");
             assert!(!editor.is_changed() && !editor.project.can_undo());
-            assert!(!editor.document().objects().is_empty());
+            // A HUD has a scene of its own behind it.
+            let has_scene = !editor.document().objects().is_empty();
+            assert_eq!(has_scene, editor.huds.is_none(), "{start:?}");
+            assert_eq!(has_scene, start != Start::Hud);
             let plays = matches!(start, Start::Adventure | Start::Brawl);
             let is_scene = !editor.is_still();
             assert_eq!(

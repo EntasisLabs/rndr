@@ -1,0 +1,27 @@
+{
+  "look": "visor",
+  "parts": [
+    { "part": "map", "at": "top left", "far": 14, "name": "{place}" },
+    { "part": "compass", "at": "top" },
+    { "part": "news", "at": "top right", "signs": [
+      { "kind": "beaten", "sign": "skull" },
+      { "kind": "found", "sign": "key" }
+    ] },
+    { "part": "goals", "at": "right", "title": "Hold the station", "goals": [
+      { "words": "Start the reactor", "done": "{reactor}" },
+      { "words": "Beat the guards", "done": "{beaten}", "of": "{all enemies}" }
+    ] },
+    { "part": "hero", "at": "bottom left", "sign": "person", "power": "{shield}" },
+    { "part": "ammo", "at": "bottom right", "name": "{weapon}", "now": "{shots}", "of": 24, "spare": "{spare}", "loads": "{loads}" },
+    { "part": "aim", "shape": "cross", "spread": "{spread}", "far": 60, "show": "not {scope}" },
+    { "part": "aim", "shape": "scope", "far": 100, "show": "{scope}" },
+    { "part": "danger" },
+    { "part": "hits" },
+    { "part": "edge", "color": "low", "much": 0.7, "show": "{health} < 0.3" }
+  ],
+  "try": {
+    "name": "Vega", "health": 0.82, "shield": 0.55, "place": "Station 7", "weapon": "Pulse rifle",
+    "shots": 18, "spare": 90, "loads": 0, "spread": 0.2, "scope": 0, "reactor": 1,
+    "beaten": 3, "all enemies": 8
+  }
+}

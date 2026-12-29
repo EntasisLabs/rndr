@@ -110,6 +110,8 @@ impl UiConsumer for Editor {
             self.play_screen()
         } else if let Some(maker) = &self.maker {
             self.make_screen(maker)
+        } else if let Some(huds) = &self.huds {
+            self.hud_screen(huds)
         } else if let Some(who) = &self.someone {
             self.person_screen(who)
         } else if self.starting {
@@ -304,6 +306,15 @@ impl Editor {
                             Quiet
                         },
                         on_press = Select(Pick::Video),
+                    )
+                },
+                hud: if !still {
+                    Button(
+                        "HUD",
+                        icon = PanelLeft,
+                        variant = Quiet,
+                        tooltip = "What shows over the game",
+                        on_press = Act::Hud,
                     )
                 },
                 play: if !still {

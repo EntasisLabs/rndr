@@ -33,6 +33,8 @@ pub(crate) struct Actions {
     all: Vec<Action>,
     /// Shift runs, for the first one.
     shift: bool,
+    /// The game isn't here that has the others. Show a key for those too.
+    guesses: bool,
 }
 
 impl Default for Actions {
@@ -64,6 +66,7 @@ impl Default for Actions {
                 ),
             ],
             shift: true,
+            guesses: false,
         }
     }
 }
@@ -190,9 +193,21 @@ impl Actions {
         asked
     }
 
+    /// The same, for a HUD that is tried out without its game. What isn't known has its first
+    /// letter for a key.
+    #[cfg(feature = "editor")]
+    pub fn guessing(mut self) -> Self {
+        self.guesses = true;
+        self
+    }
+
     /// What is on the key or the button that has the player at `at` do `name`.
     pub fn on_key(&self, name: &str, at: usize, heroes: usize, by_pad: bool) -> Option<String> {
-        let action = self.all.iter().find(|action| action.name == name)?;
+        let known = self.all.iter().find(|action| action.name == name);
+        if self.guesses && known.is_none() {
+            return Some(name.chars().next()?.to_uppercase().to_string());
+        }
+        let action = known?;
         if by_pad {
             return Some(pad::short(*action.buttons.first()?).to_owned());
         }
@@ -336,4 +351,18 @@ fn code_of(event: &KeyEvent) -> Option<KeyCode> {
         }),
         _ => None,
     })
+}
+
+#[cfg(all(test, feature = "editor"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_only_the_game_knows_has_a_key_while_a_hud_is_tried_out() {
+        let actions = Actions::default();
+        assert_eq!(actions.on_key("super", 0, 2, false), None);
+        let actions = actions.guessing();
+        assert_eq!(actions.on_key("super", 0, 2, false).unwrap(), "S");
+        assert_eq!(actions.on_key("block", 1, 2, false).unwrap(), "L");
+    }
 }
