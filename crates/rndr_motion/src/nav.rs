@@ -112,7 +112,7 @@ impl PartialEq for NavMesh {
 #[derive(Clone, Debug)]
 struct GridRows {
     starts: Vec<usize>,
-    padding: f32,
+    search_margin: f32,
 }
 
 impl GridRows {
@@ -156,7 +156,7 @@ impl GridRows {
         // and leave a factor of two for rounding before the exact test.
         Some(Self {
             starts,
-            padding: 2e-4 / shortest,
+            search_margin: 2e-4 / shortest,
         })
     }
 }
@@ -176,7 +176,7 @@ impl NavMesh {
             (0..polys.len()).for_each(check);
             return;
         };
-        let pad = rows.padding;
+        let pad = rows.search_margin;
         let first = rows
             .starts
             .partition_point(|&i| pos.z - polys[i].vertices[2].z > pad);
