@@ -5,12 +5,15 @@ use rndr_render::ParleyText;
 use rndr_ui::{Appearance, ColorPalette, Density, Token, TypeMetrics, TypeRamp, UiTheme};
 
 use super::pen::mix;
-use crate::style::hud::{arcade, clean, legend, INK};
+use crate::style::hud::{arcade, clean, cozy, legend, visor, INK};
 
-const FONTS: [&[u8]; 3] = [
+const FONTS: [&[u8]; 6] = [
     include_bytes!("../../fonts/BarlowCondensed-ExtraBoldItalic.ttf"),
     include_bytes!("../../fonts/BarlowCondensed-Bold.ttf"),
     include_bytes!("../../fonts/Cinzel-Bold.ttf"),
+    include_bytes!("../../fonts/ChakraPetch-Bold.ttf"),
+    include_bytes!("../../fonts/ChakraPetch-SemiBold.ttf"),
+    include_bytes!("../../fonts/Fredoka-SemiBold.ttf"),
 ];
 
 /// How the edges of a HUD are cut.
@@ -28,7 +31,7 @@ pub enum HudShape {
 /// What a HUD looks like. Everything a [`Player`](crate::Player) shows over its picture
 /// goes by it, and so do its questions and its pause.
 ///
-/// Start from one of the three, and change what should be different:
+/// Start from one of the five, and change what should be different:
 ///
 /// ```
 /// use rndr_motion_ui::HudLook;
@@ -59,6 +62,9 @@ pub struct HudLook {
     pub edge: Color,
     /// How much light bright things give off, from 0 to 1.
     pub glow: f32,
+    /// How much everything lags behind when the camera turns, from 0 to 1, as if it were in
+    /// a helmet.
+    pub sways: f32,
     /// The health of heroes.
     pub health: [Color; 2],
     /// The same, when little is left.
@@ -95,6 +101,7 @@ impl HudLook {
             back: arcade::BACK,
             edge: arcade::EDGE,
             glow: 1.0,
+            sways: 0.0,
             health: arcade::HEALTH,
             low: arcade::LOW,
             foe: arcade::FOE,
@@ -117,6 +124,7 @@ impl HudLook {
             back: clean::BACK,
             edge: clean::EDGE,
             glow: 0.0,
+            sways: 0.0,
             health: clean::HEALTH,
             low: clean::LOW,
             foe: clean::FOE,
@@ -139,6 +147,7 @@ impl HudLook {
             back: legend::BACK,
             edge: legend::EDGE,
             glow: 0.25,
+            sways: 0.0,
             health: legend::HEALTH,
             low: legend::LOW,
             foe: legend::FOE,
@@ -146,6 +155,52 @@ impl HudLook {
             power: legend::POWER,
             gold: legend::GOLD,
             players: legend::PLAYERS,
+        }
+    }
+
+    /// Thin and bright, as in the helmet of someone who came from space.
+    pub fn visor() -> Self {
+        Self {
+            shape: HudShape::Cut,
+            font: "Chakra Petch".into(),
+            small_font: "Chakra Petch SemiBold".into(),
+            capitals: true,
+            ink: visor::INK[0],
+            faint: visor::INK[1],
+            back: visor::BACK,
+            edge: visor::EDGE,
+            glow: 0.7,
+            sways: 1.0,
+            health: visor::HEALTH,
+            low: visor::LOW,
+            foe: visor::FOE,
+            lost: visor::LOST,
+            power: visor::POWER,
+            gold: visor::GOLD,
+            players: visor::PLAYERS,
+        }
+    }
+
+    /// Soft and sweet, for farms, cats and good friends.
+    pub fn cozy() -> Self {
+        Self {
+            shape: HudShape::Round,
+            font: "Fredoka Light".into(),
+            small_font: "Fredoka Light".into(),
+            capitals: false,
+            ink: cozy::INK[0],
+            faint: cozy::INK[1],
+            back: cozy::BACK,
+            edge: cozy::EDGE,
+            glow: 0.0,
+            sways: 0.0,
+            health: cozy::HEALTH,
+            low: cozy::LOW,
+            foe: cozy::FOE,
+            lost: cozy::LOST,
+            power: cozy::POWER,
+            gold: cozy::GOLD,
+            players: cozy::PLAYERS,
         }
     }
 

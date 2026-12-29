@@ -1,13 +1,17 @@
 //! Keeps a HUD alive between steps: numbers go to where they should be, bars show what
 //! was lost, and what is new comes in from the side.
 
+use std::any::{Any, TypeId};
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::time::Duration;
 
-use rndr_motion::glam::Vec3;
+use rndr_motion::glam::{Vec2, Vec3};
 use rndr_motion::{ObjectId, Play, PlayEvent};
 
-use super::parts::{Keys, Kind};
+use super::parts::{Given, Keys, Part};
+use super::shooter::Crosshair;
+use super::story::Title;
 use super::{Hud, HudSpot, Mark};
 use rndr_core::Color;
 
@@ -15,6 +19,16 @@ use rndr_core::Color;
 pub(super) const FLIES: f32 = 0.9;
 /// How long what was lost stays, before it runs out.
 const STAYS: f32 = 0.45;
+/// How long what isn't there any more takes to leave.
+const LEAVES: f32 = 0.2;
+/// How long a title takes to go, and the bars of a film.
+const FADES: f32 = 0.6;
+/// How long the way to a danger shows.
+const WARNS: f32 = 1.3;
+/// How far away two dangers are at least.
+const APART: f32 = 1.5;
+/// How far everything can be behind when the camera turns, in points.
+const SWAY: f32 = 15.0;
 
 /// A number that is on its way to another one.
 #[derive(Clone, Copy, Debug)]
@@ -67,7 +81,7 @@ impl Track {
     }
 }
 
-/// How the numbers of a part are now, in the order of [`Kind::values`].
+/// How the numbers of a part are now, in the order of [`Part::values`].
 #[derive(Clone, Debug)]
 pub struct Moved {
     tracks: Vec<Track>,
@@ -93,7 +107,7 @@ impl Moved {
 }
 
 /// What a part is told apart by: where it is, what kind it is, and which one of those.
-type PartKey = (HudSpot, std::mem::Discriminant<Kind>, usize);
+type PartKey = (HudSpot, TypeId, usize);
 
 /// A number that flies off someone who was hit.
 #[derive(Clone, Debug)]
@@ -112,8 +126,29 @@ pub(super) struct Flying {
 #[derive(Clone)]
 pub(super) struct Living {
     pub spot: HudSpot,
-    pub kind: Kind,
+    pub part: Rc<dyn Part>,
     pub moved: Moved,
+    /// The game doesn't have it any more.
+    pub leaves: bool,
+    /// How much of it is gone, from 0 to 1.
+    pub gone: f32,
+}
+
+/// What is there to aim with.
+#[derive(Clone, Default)]
+pub(super) struct Aim {
+    pub given: Option<Crosshair>,
+    pub spread: f32,
+    /// How long ago an enemy was hit, and whether that was the last time.
+    pub struck: Option<(f32, bool)>,
+}
+
+/// Large words, how long they have been there, and how much of them is.
+#[derive(Clone)]
+pub(super) struct Titled {
+    pub title: Title,
+    pub age: f32,
+    pub shown: f32,
 }
 
 /// The health above someone's head.
@@ -137,6 +172,16 @@ pub(super) struct Live {
     pub time: f32,
     /// From 0 to 1 while everything makes room for people who talk.
     pub away: f32,
+    pub aim: Aim,
+    /// Where something bad came from, and how long ago.
+    pub dangers: Vec<(Vec3, f32)>,
+    pub titled: Option<Titled>,
+    /// How far the bars of a film are in.
+    pub cinema: f32,
+    /// How far everything is behind the camera.
+    pub sway: Vec2,
+    /// How the camera was turned.
+    turned: Option<Vec2>,
     /// For which side the next number flies to.
     thrown: u32,
 }
@@ -150,24 +195,33 @@ impl Live {
         let step = passed / 0.22;
         self.away += (goal - self.away).clamp(-step, step);
         self.follow_hits(play, passed, hud.hits);
+        self.follow_aim(play, passed, hud.aim, &hud.dangers);
+        self.follow_title(passed, hud.title);
+        let step = passed / FADES;
+        self.cinema += (f32::from(hud.cinema) - self.cinema).clamp(-step, step);
+        self.follow_camera(play, passed);
         self.marks = hud.marks;
         self.edge = hud.edge;
 
-        let mut before: HashMap<PartKey, Moved> = HashMap::new();
+        let mut before: HashMap<PartKey, (usize, Living)> = HashMap::new();
         let mut keyed = Numbered::default();
-        for part in std::mem::take(&mut self.parts) {
-            before.insert(keyed.key(part.spot, &part.kind), part.moved);
+        for (n, part) in std::mem::take(&mut self.parts).into_iter().enumerate() {
+            before.insert(keyed.key(part.spot, &*part.part), (n, part));
         }
         let mut keyed = Numbered::default();
         for (spot, part) in hud.parts {
-            let mut kind = part.0;
-            kind.find_keys(keys);
-            let values = kind.values();
-            let moved = before.remove(&keyed.key(spot, &kind));
+            let Given::Painted(part) = part.0 else {
+                continue;
+            };
+            let part = part.with_keys(keys).unwrap_or(part);
+            let values = part.values();
+            let old = before.remove(&keyed.key(spot, &*part));
             // With other numbers it is something else.
-            let moved = moved.filter(|moved| moved.tracks.len() == values.len());
+            let old = old.filter(|(_, old)| old.moved.tracks.len() == values.len());
+            let gone = old.as_ref().map_or(0.0, |(_, old)| old.gone);
+            let moved = old.map(|(_, old)| old.moved);
             let mut moved = moved.unwrap_or_else(|| {
-                let from = |value: &f32| if kind.fills() { 0.0 } else { *value };
+                let from = |value: &f32| if part.fills() { 0.0 } else { *value };
                 Moved {
                     tracks: values.iter().map(|value| Track::new(from(value))).collect(),
                     age: 0.0,
@@ -179,8 +233,90 @@ impl Live {
             }
             moved.age += passed;
             moved.time = self.time;
-            self.parts.push(Living { spot, kind, moved });
+            self.parts.push(Living {
+                spot,
+                part,
+                moved,
+                leaves: false,
+                gone: (gone - passed / LEAVES).max(0.0),
+            });
         }
+        // What is left over leaves from where it was.
+        let mut leaving: Vec<(usize, Living)> = before.into_values().collect();
+        leaving.sort_by_key(|(n, _)| *n);
+        for (n, mut part) in leaving {
+            part.leaves = true;
+            part.gone += passed / LEAVES;
+            if part.gone < 1.0 {
+                self.parts.insert(n.min(self.parts.len()), part);
+            }
+        }
+    }
+
+    fn follow_aim(&mut self, play: &Play, passed: f32, given: Option<Crosshair>, dangers: &[Vec3]) {
+        let aim = &mut self.aim;
+        let spread = given.as_ref().map_or(0.0, |aim| aim.spread);
+        aim.spread += (spread - aim.spread) * (1.0 - (-passed * 14.0).exp());
+        aim.given = given;
+        if let Some((age, _)) = &mut aim.struck {
+            *age += passed;
+        }
+        let is_last = play.events().contains(&PlayEvent::Beaten);
+        if is_last || play.events().contains(&PlayEvent::Struck) {
+            aim.struck = Some((0.0, is_last));
+        }
+        for (_, age) in &mut self.dangers {
+            *age += passed;
+        }
+        for from in dangers {
+            self.dangers.retain(|(old, _)| old.distance(*from) > APART);
+            self.dangers.push((*from, 0.0));
+        }
+        self.dangers.retain(|(_, age)| *age < WARNS);
+    }
+
+    fn follow_title(&mut self, passed: f32, title: Option<Title>) {
+        let step = passed / FADES;
+        match (&mut self.titled, title) {
+            (Some(titled), Some(title)) if titled.title == title => {
+                titled.age += passed;
+                titled.shown = (titled.shown + step).min(1.0);
+            }
+            (titled, Some(title)) => {
+                // From one to the next it stays dark.
+                let shown = titled.as_ref().map_or(0.0, |old| old.shown);
+                *titled = Some(Titled {
+                    title,
+                    age: 0.0,
+                    shown,
+                });
+            }
+            (Some(titled), None) => {
+                titled.age += passed;
+                titled.shown -= step;
+            }
+            (None, None) => {}
+        }
+        self.titled.take_if(|titled| titled.shown < 0.0);
+    }
+
+    fn follow_camera(&mut self, play: &Play, passed: f32) {
+        let camera = play.camera();
+        let now = Vec2::new(camera.yaw, camera.pitch);
+        let before = self.turned.replace(now).unwrap_or(now);
+        let turn = now - before;
+        let turn = Vec2::new(turn.x.sin(), -turn.y) / passed.max(1e-3);
+        let goal = if play.is_reduced_motion() {
+            Vec2::ZERO
+        } else {
+            (turn * 5.0).clamp_length_max(SWAY)
+        };
+        self.sway += (goal - self.sway) * (1.0 - (-passed * 9.0).exp());
+    }
+
+    /// How much of the way to a danger shows.
+    pub fn warns(age: f32) -> f32 {
+        (1.0 - age / WARNS).clamp(0.0, 1.0).sqrt()
     }
 
     /// Follow everyone's health, and throw a number off whoever was hit.
@@ -253,11 +389,12 @@ fn number(value: f32) -> String {
 
 /// Counts how many of a kind there were in a place.
 #[derive(Default)]
-struct Numbered(HashMap<(HudSpot, std::mem::Discriminant<Kind>), usize>);
+struct Numbered(HashMap<(HudSpot, TypeId), usize>);
 
 impl Numbered {
-    fn key(&mut self, spot: HudSpot, kind: &Kind) -> PartKey {
-        let kind = std::mem::discriminant(kind);
+    fn key(&mut self, spot: HudSpot, part: &dyn Part) -> PartKey {
+        let part: &dyn Any = part;
+        let kind = part.type_id();
         let count = self.0.entry((spot, kind)).or_default();
         *count += 1;
         (spot, kind, *count)

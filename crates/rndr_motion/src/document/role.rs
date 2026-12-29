@@ -78,4 +78,24 @@ impl Document {
         let mut roles = self.chain(Some(id)).map(|object| object.role);
         roles.find(|role| !is_plain(role)).unwrap_or_default()
     }
+
+    /// All objects by their id, for whoever asks for many of them.
+    pub(super) fn by_id(&self) -> HashMap<ObjectId, &Object> {
+        self.objects
+            .iter()
+            .map(|object| (object.id, object))
+            .collect()
+    }
+}
+
+/// The same as [`Document::role`], with all objects [`by id`](Document::by_id).
+pub(super) fn role_in(all: &HashMap<ObjectId, &Object>, id: ObjectId) -> Role {
+    let mut next = all.get(&id);
+    while let Some(object) = next {
+        if !is_plain(&object.role) {
+            return object.role;
+        }
+        next = object.parent.and_then(|on| all.get(&on));
+    }
+    Role::default()
 }

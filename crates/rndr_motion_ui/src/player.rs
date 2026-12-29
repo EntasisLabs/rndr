@@ -472,13 +472,15 @@ impl Player {
     pub fn install(app: &mut App) {
         let world = app.world_mut();
         let screen = rndr_kit::screen::<Self>(world);
-        let own = screen.map(|player| (player.look.theme(), player.fonts.clone()));
-        let (theme, fonts) = own.unwrap_or_else(|| (HudLook::default().theme(), Vec::new()));
-        apply_theme_bridge(world, theme);
+        let own = screen.map(|player| (player.look.clone(), player.fonts.clone()));
+        let (worn, fonts) = own.unwrap_or_default();
+        apply_theme_bridge(world, worn.theme());
+        world.insert_local(Worn(worn));
         hud::add_fonts(&*text_engine(world), &fonts);
         world.insert_resource(HeldKeys::default());
         app.add_system_front(Schedule::Input, look);
         app.add_system(Schedule::Update, step);
+        app.add_system(Schedule::PostUpdate, wear);
         app.add_system(Schedule::PostUpdate, |world| {
             hud::lay_over::<Self>(world, "hud", |player| {
                 let game = player.game.as_ref().ok()?;
@@ -690,6 +692,23 @@ struct Pausing(OverlayHandle);
 struct Escape(bool);
 
 /// Take in the presses of this frame, before a button gets them.
+/// The look that buttons and questions have now.
+struct Worn(HudLook);
+
+/// Have them look like the HUD, once the game gave it another look.
+fn wear(world: &mut World) {
+    let screen = rndr_kit::screen::<Player>(world);
+    let Some(Ok(game)) = screen.map(|player| player.game.as_ref()) else {
+        return;
+    };
+    let look = game.hud().look();
+    if world.local::<Worn>().is_none_or(|worn| worn.0 != *look) {
+        let look = look.clone();
+        apply_theme_bridge(world, look.theme());
+        world.insert_local(Worn(look));
+    }
+}
+
 fn look(world: &mut World) {
     input::listen(world);
     hud::listen(world);

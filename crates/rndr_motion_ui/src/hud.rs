@@ -14,11 +14,15 @@
 mod given;
 mod live;
 mod look;
+mod map;
 mod parts;
 mod pen;
 mod picture;
 mod scene;
+mod shooter;
 mod sign;
+mod story;
+mod things;
 
 use std::time::Duration;
 
@@ -35,16 +39,19 @@ pub use given::{Hud, HudSpot, Mark};
 use live::Live;
 pub(crate) use look::add_fonts;
 pub use look::{HudLook, HudShape};
+pub use map::{Compass, MiniMap, Radar};
 pub use parts::{
-    BossBar, Clock, Combo, Count, Drawn, Goals, HeroCard, HudPart, KeyTip, Meter, Moves, Radar,
-    Slot,
+    BossBar, Clock, Combo, Count, Drawn, Goals, HeroCard, HudPart, KeyTip, Meter, Moves, Slot,
 };
-use parts::{Keys, Kind};
+use parts::{Given, Keys, Part};
 use pen::{clear, mix};
 pub use picture::Picture;
 use scene::Banner;
 pub(crate) use scene::Painting;
+pub use shooter::{Ammo, Crosshair, News};
 pub use sign::Sign;
+pub use story::{Chat, Letter, Title};
+pub use things::{Bag, BagItem, Board, Dial, Rank};
 
 use crate::style::{self, hud::SHADE};
 use crate::PlayerAct;
@@ -86,6 +93,8 @@ pub(crate) struct Overlay {
     seconds: f32,
     /// How long it has been over, in seconds.
     over: f32,
+    /// There is a title, or the bars of a film.
+    is_film: bool,
 }
 
 /// What someone says.
@@ -129,6 +138,11 @@ impl Overlay {
             look,
             ..Self::default()
         }
+    }
+
+    /// How it looks now.
+    pub fn look(&self) -> &HudLook {
+        &self.look
     }
 
     /// For a game that starts over.
@@ -183,12 +197,16 @@ impl Overlay {
         };
         self.views.clear();
         hud.parts.retain(|(spot, part)| match &part.0 {
-            Kind::View(view) => {
+            Given::View(view) => {
                 self.views.push((*spot, View::clone(view)));
                 false
             }
             _ => true,
         });
+        if let Some(look) = hud.look.take() {
+            self.look = look;
+        }
+        self.is_film = hud.cinema || hud.title.is_some();
         let away = self.is_quiet() || self.is_over();
         self.live.follow(hud, play, passed, away, keys);
     }
@@ -200,22 +218,29 @@ impl Overlay {
 
     /// Whether there is nothing to see but who speaks.
     fn is_quiet(&self) -> bool {
-        self.spoken.as_ref().is_some_and(|spoken| spoken.holds)
+        self.is_film || self.spoken.as_ref().is_some_and(|spoken| spoken.holds)
+    }
+
+    /// The parts that the game has now.
+    fn shown(&self) -> impl Iterator<Item = &dyn Part> {
+        let parts = self.live.parts.iter().filter(|part| !part.leaves);
+        parts.map(|part| &*part.part)
     }
 
     /// Pictures that have to be there before it is painted.
     fn pictures(&self) -> Vec<Picture> {
         let all = self.live.parts.iter();
-        all.filter_map(|part| part.kind.picture().cloned())
-            .collect()
+        all.flat_map(|part| part.part.pictures()).cloned().collect()
     }
 
     /// All words in it, as the game gave them.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn words(&self) -> Vec<&str> {
         let banners = self.note.iter().chain(&self.banner);
-        let parts = self.live.parts.iter().flat_map(|part| part.kind.words());
+        let parts = self.shown().flat_map(|part| part.words());
+        let title = self.live.titled.iter();
         parts
+            .chain(title.flat_map(|titled| titled.title.all_words()))
             .chain(banners.flat_map(|banner| banner.words.lines()))
             .chain([WON, LOST])
             .filter(|words| !words.is_empty())
@@ -224,7 +249,8 @@ impl Overlay {
 
     /// What it shows, for whoever can't see it.
     pub fn told(&self) -> String {
-        let parts = self.live.parts.iter().map(|part| part.kind.told());
+        let title = self.live.titled.iter().map(|titled| titled.title.told());
+        let parts = title.chain(self.shown().map(|part| part.told()));
         let mut all: Vec<String> = parts.filter(|told| !told.is_empty()).collect();
         let banners = self.note.iter().chain(&self.banner);
         all.extend(banners.map(|banner| banner.words.replace('\n', ", ")));
@@ -583,10 +609,10 @@ fn write_in(world: &mut World, text: Option<Entity>, family: &str, size: f32) {
 
 /// Have a card look like the rest of a HUD.
 fn dress(world: &mut World, card: Entity, look: &HudLook) {
-    if world.has::<Shadows>(card) {
+    let back = look.back.with_alpha(0.93);
+    if world.has::<Shadows>(card) && world.get(card) == Some(&back) {
         return;
     }
-    let back = look.back.with_alpha(0.93);
     let light = mix(back, look.power[1], 0.16);
     let round = match look.shape {
         HudShape::Slanted => 3.0,

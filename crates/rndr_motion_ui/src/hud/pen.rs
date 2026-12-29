@@ -52,6 +52,14 @@ pub struct Pen<'a> {
     pub flip: bool,
 }
 
+/// With room between the lines.
+fn long(style: TextStyle) -> TextStyle {
+    TextStyle {
+        line_height: Some(1.35),
+        ..style
+    }
+}
+
 pub fn clear(color: Color, a: f32) -> Color {
     color.with_alpha(color.a * a.clamp(0.0, 1.0))
 }
@@ -67,6 +75,23 @@ pub fn mix(from: Color, to: Color, along: f32) -> Color {
         part(from.b, to.b),
         part(from.a, to.a),
     )
+}
+
+pub fn large(text: &str, size: f32, color: Color) -> Words<'_> {
+    Words {
+        text,
+        size,
+        color,
+        font: Font::Large,
+        at: At::Start,
+    }
+}
+
+pub fn small(text: &str, size: f32, color: Color) -> Words<'_> {
+    Words {
+        font: Font::Small,
+        ..large(text, size, color)
+    }
 }
 
 impl<'a> Pen<'a> {
@@ -254,6 +279,28 @@ impl<'a> Pen<'a> {
         }
     }
 
+    /// How wide and high these words get, on as many lines as it takes.
+    pub fn paragraph(&self, words: &Words, wide: f32) -> [f32; 2] {
+        let (told, style) = (self.told(words), long(self.style(words)));
+        let layout = text_engine(self.world).layout(&told, &style, &[], wide);
+        [layout.width, layout.height]
+    }
+
+    /// Write on as many lines as it takes, from the top left corner. Returns how high it is.
+    pub fn write_long(&mut self, words: Words, at: [f32; 2], wide: f32) -> f32 {
+        let [_, tall] = self.paragraph(&words, wide);
+        let source = TextSource {
+            text: self.told(&words),
+            style: long(self.style(&words)),
+            spans: Vec::new(),
+            max_width: wide,
+            origin: at,
+            color: words.color,
+        };
+        self.canvas.text(self.world, source);
+        tall
+    }
+
     fn layout(&self, words: &Words) -> TextLayout {
         let style = self.style(words);
         text_engine(self.world).layout(&self.told(words), &style, &[], f32::INFINITY)
@@ -304,7 +351,16 @@ impl<'a> Pen<'a> {
             color: clear(SHADE, 0.75 * words.color.a),
             ..source.clone()
         };
-        self.canvas.text(self.world, shade);
+        // Dark words are on something light.
+        if words.color.r + words.color.g + words.color.b > 1.0 {
+            let around = TextSource {
+                origin: [origin[0] - far * 0.5, origin[1] + far * 0.2],
+                color: clear(SHADE, 0.35 * words.color.a),
+                ..source.clone()
+            };
+            self.canvas.text(self.world, around);
+            self.canvas.text(self.world, shade);
+        }
         self.canvas.text(self.world, source);
         wide
     }
@@ -380,5 +436,28 @@ impl<'a> Pen<'a> {
             .with_cap(Cap::Round)
             .with_join(Join::Round);
         self.canvas.stroke(path.build(), color, stroke);
+    }
+
+    /// A part of a ring around `at`, from the top.
+    pub fn ring(&mut self, at: [f32; 2], r: f32, wide: f32, part: f32, color: Color) {
+        self.arc(at, r, wide, [0.0, part], color);
+    }
+
+    /// The same from somewhere else, in turns from the top.
+    pub fn arc(&mut self, at: [f32; 2], r: f32, wide: f32, [from, to]: [f32; 2], color: Color) {
+        let part = to - from;
+        if part <= 0.0 {
+            return;
+        }
+        // As round as it is large.
+        let steps = (part * (32.0 + r * 0.4)).ceil() as usize;
+        let points: Vec<[f32; 2]> = (0..=steps)
+            .map(|step| {
+                let turn = from + part * step as f32 / steps as f32;
+                let (sin, cos) = (turn * std::f32::consts::TAU).sin_cos();
+                [at[0] + sin * r, at[1] - cos * r]
+            })
+            .collect();
+        self.stroke(&points, color, wide);
     }
 }

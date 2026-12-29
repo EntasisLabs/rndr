@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use super::blocks::{smooth, Limb, Pose};
+use super::role::role_in;
 use super::*;
 use crate::presentation::{
     CameraRelativeLayers, CameraRigOutput, Interactable, InteractionPrompt, InteractionScanner,
@@ -22,10 +23,12 @@ mod hero;
 mod limbs;
 mod noises;
 mod pair;
+mod plan;
 mod punch;
 mod rules;
 mod solid;
 pub use pair::PairSolve;
+pub use plan::{Footprint, NewsItem};
 mod sparks;
 mod spawn;
 mod talk;
@@ -493,7 +496,7 @@ impl Play {
         if look_delta.is_finite() && look_delta != Vec2::ZERO {
             self.look(look_delta.x, look_delta.y);
         }
-        self.step(passed, controls);
+        self.advance(passed, &[controls]);
         let dt = passed.as_secs_f32();
         let solids = self.presentation_solids();
         self.refresh_presentation_with_solids(dt, &solids);
@@ -527,13 +530,13 @@ impl Play {
         let frame = self.shown();
         let places = self.stage.places(frame);
         let bodies = self.bodies.as_ref();
+        let objects = self.stage.by_id();
         everything(&self.stage, &self.walkers, frame, &places)
             .filter(|solid| {
-                self.stage.role(solid.id).is_solid()
+                role_in(&objects, solid.id).is_solid()
                     && bodies.is_none_or(|bodies| !bodies.has(solid.id))
-                    && self
-                        .stage
-                        .object(solid.id)
+                    && objects
+                        .get(&solid.id)
                         .is_none_or(|object| object.look.is_none_or(|look| look.opacity > 0.0))
             })
             .collect()
@@ -624,6 +627,14 @@ impl Play {
     /// The same for several who are played, each with what they do, in the order of
     /// [`heroes`](Self::heroes). Nobody plays those that are left over.
     pub fn step_all(&mut self, passed: Duration, controls: &[Controls]) {
+        self.advance(passed, controls);
+        if self.presentation_rig.is_some() {
+            self.refresh_presentation(passed.as_secs_f32());
+        }
+    }
+
+    /// All of a step but for the camera of a [perspective](Self::set_perspective).
+    fn advance(&mut self, passed: Duration, controls: &[Controls]) {
         self.monitor.batch.clear();
         self.fade(passed.as_secs_f32());
         self.lately = passed;
@@ -974,7 +985,8 @@ impl Play {
     fn shapes(&self) -> (Vec<Solid>, Vec<Solid>) {
         let places = self.stage.places(self.frame);
         let bodies = self.bodies.as_ref();
-        let is_solid = |solid: &Solid| self.stage.role(solid.id).is_solid();
+        let objects = self.stage.by_id();
+        let is_solid = |solid: &Solid| role_in(&objects, solid.id).is_solid();
         everything(&self.stage, &self.walkers, self.frame, &places)
             .filter(|solid| bodies.is_none_or(|bodies| !bodies.has(solid.id)))
             .partition(is_solid)

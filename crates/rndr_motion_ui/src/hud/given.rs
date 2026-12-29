@@ -4,8 +4,11 @@ use rndr_core::Color;
 use rndr_motion::glam::Vec3;
 use rndr_motion::{Play, Score};
 
+use super::look::HudLook;
 use super::parts::{BossBar, Count, HeroCard, HudPart};
+use super::shooter::Crosshair;
 use super::sign::Sign;
+use super::story::Title;
 
 /// Where something of a [`Hud`] is on screen. What comes after something else in the same
 /// place is below it.
@@ -54,6 +57,11 @@ pub struct Hud {
     pub(super) marks: Vec<(Vec3, Mark)>,
     pub(super) edge: Option<(Color, f32)>,
     pub(super) hits: bool,
+    pub(super) aim: Option<Crosshair>,
+    pub(super) dangers: Vec<Vec3>,
+    pub(super) title: Option<Title>,
+    pub(super) cinema: bool,
+    pub(super) look: Option<HudLook>,
 }
 
 impl Hud {
@@ -81,6 +89,41 @@ impl Hud {
     /// Light up the edges of the screen, from 0 to 1, such as for danger.
     pub fn edge(&mut self, color: Color, much: f32) -> &mut Self {
         self.edge = Some((color, much.clamp(0.0, 1.0)));
+        self
+    }
+
+    /// Have something to aim with in the middle of the picture. It says by itself when an
+    /// enemy is hit.
+    pub fn aim(&mut self, crosshair: Crosshair) -> &mut Self {
+        self.aim = Some(crosshair);
+        self
+    }
+
+    /// Show which way something bad comes from, such as who just hit a hero. It is enough
+    /// to say it once: it goes away by itself.
+    pub fn danger(&mut self, from: Vec3) -> &mut Self {
+        self.dangers.push(from);
+        self
+    }
+
+    /// Have large words over a dark screen for as long as this is called. The rest makes
+    /// room for them.
+    pub fn title(&mut self, title: Title) -> &mut Self {
+        self.title = Some(title);
+        self
+    }
+
+    /// Have dark bars above and below as in a film, and nothing else but who speaks, for as
+    /// long as this is called.
+    pub fn cinema(&mut self) -> &mut Self {
+        self.cinema = true;
+        self
+    }
+
+    /// Have another look from now on than that of [`Player::look`](crate::Player::look),
+    /// such as when the heroes get into a spaceship.
+    pub fn look(&mut self, look: HudLook) -> &mut Self {
+        self.look = Some(look);
         self
     }
 

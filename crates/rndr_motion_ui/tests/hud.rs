@@ -6,9 +6,12 @@ use rndr_kit::{Button, IntoView};
 use rndr_motion::glam::Vec3;
 use rndr_motion::{Document, Line, Object, Play, Project, Role, Strength};
 use rndr_motion_ui::{
-    BossBar, Clock, Combo, Count, Goals, HeroCard, Hud, HudLook, HudSpot, KeyTip, Mark, Meter,
-    Moves, PadButton, Player, PlayerAct, Radar, Sign, Slot,
+    Ammo, Bag, BagItem, Board, BossBar, Chat, Clock, Combo, Compass, Count, Crosshair, Dial, Goals,
+    HeroCard, Hud, HudLook, HudSpot, KeyTip, Letter, Mark, Meter, MiniMap, Moves, News, PadButton,
+    Player, PlayerAct, Radar, Rank, Sign, Slot, Title,
 };
+use rndr_paint::DrawnText;
+use rndr_ui::UiTheme;
 
 type Ui = rndr_kit::Harness<Player>;
 
@@ -54,14 +57,39 @@ fn start_in(player: Player, size: (f32, f32)) -> Ui {
     ui
 }
 
+fn looks_and_sizes() -> impl Iterator<Item = (HudLook, (f32, f32))> {
+    let looks = [
+        HudLook::arcade(),
+        HudLook::clean(),
+        HudLook::legend(),
+        HudLook::visor(),
+        HudLook::cozy(),
+    ];
+    looks.into_iter().flat_map(|look| {
+        let sizes = [(1280.0, 800.0), (820.0, 520.0), (2560.0, 1300.0)];
+        sizes.map(|size| (look.clone(), size))
+    })
+}
+
+fn nothing_is_over_another(texts: &[DrawnText]) {
+    for (n, one) in texts.iter().enumerate() {
+        for other in &texts[n + 1..] {
+            // Its shadow.
+            if one.text == other.text {
+                continue;
+            }
+            let (a, b) = (one.bounds, other.bounds);
+            let across = (a.x + a.w).min(b.x + b.w) - a.x.max(b.x);
+            let down = (a.y + a.h).min(b.y + b.h) - a.y.max(b.y);
+            assert!(across < 2.0 || down < 2.0, "{one:?} and {other:?}");
+        }
+    }
+}
+
 /// All parts at once, in each look: nothing is left out, and nothing is over another.
 #[test]
 fn every_part_says_what_it_was_given_in_each_look() {
-    let looks = [HudLook::arcade(), HudLook::clean(), HudLook::legend()];
-    for (look, size) in looks.into_iter().flat_map(|look| {
-        let sizes = [(1280.0, 800.0), (820.0, 520.0), (2560.0, 1300.0)];
-        sizes.map(|size| (look.clone(), size))
-    }) {
+    for (look, size) in looks_and_sizes() {
         let player = play(|game, hud| {
             let [ann, bo] = game.heroes()[..] else {
                 panic!("two play");
@@ -110,19 +138,7 @@ fn every_part_says_what_it_was_given_in_each_look() {
             assert!(words.contains(&given), "{given}: {words:?}");
         }
         assert!(words.iter().any(|w| w.starts_with("exit")), "{words:?}");
-        // None of it is over any other.
-        for (n, one) in texts.iter().enumerate() {
-            for other in &texts[n + 1..] {
-                // Its shadow.
-                if one.text == other.text {
-                    continue;
-                }
-                let (a, b) = (one.bounds, other.bounds);
-                let across = (a.x + a.w).min(b.x + b.w) - a.x.max(b.x);
-                let down = (a.y + a.h).min(b.y + b.h) - a.y.max(b.y);
-                assert!(across < 2.0 || down < 2.0, "{one:?} and {other:?}");
-            }
-        }
+        nothing_is_over_another(&texts);
     }
 }
 
@@ -297,4 +313,166 @@ fn words_that_go_on_stay() {
         assert!((a - b).abs() < b * 0.03, "{a} {b}");
         assert!((seen - other).abs() < 0.05, "{seen} {other}");
     }
+}
+
+/// The same for what an adventure, a shooter and a race have.
+#[test]
+fn every_other_part_says_what_it_was_given_too() {
+    for (look, size) in looks_and_sizes() {
+        let player = play(|game, hud| {
+            let race = Board::new("Lap 2").line("Nix", "0:58").line("Teo", "+1.4");
+            hud.put(HudSpot::TopLeft, race.chosen(1));
+            let map = MiniMap::around(game, 9.0).name("Docks");
+            hud.put(HudSpot::TopRight, map.sign(Sign::Flag, Vec3::X * 90.0));
+            hud.put(
+                HudSpot::Top,
+                Compass::of(game).sign(Sign::Flag, Vec3::Z * 41.0),
+            );
+            hud.put(HudSpot::Left, Rank::new(7, 0.4).name("Rookie"));
+            hud.put(HudSpot::Left, News::of(game).sign("found", Sign::Key));
+            hud.put(HudSpot::Right, Ammo::new(24, 30).spare(90).name("Rifle"));
+            let speed = Dial::new(132.0, 220.0).unit("km/h").gear("4");
+            hud.put(HudSpot::BottomLeft, speed);
+            let potion = BagItem::new("Potion", Sign::Potion).count(3);
+            hud.put(
+                HudSpot::Bottom,
+                Bag::new(4).name("Bag").item(potion).chosen(0),
+            );
+            let letter = Letter::new("Dear Teo", "Come home").from("Mum");
+            hud.put(HudSpot::Middle, letter);
+        });
+        let player = player.on_start(|game| game.add_news("found", "A rusty key"));
+        let mut ui = start_in(player.look(look), size);
+        ui.wait(700);
+        let texts = rndr_paint::frame(ui.app()).texts();
+        let words: Vec<String> = texts.iter().map(|text| text.text.to_lowercase()).collect();
+        for given in [
+            "Lap 2",
+            "Nix",
+            "0:58",
+            "Teo",
+            "+1.4",
+            "Docks",
+            "N",
+            "Rookie",
+            "7",
+            "A rusty key",
+            "24",
+            "90",
+            "Rifle",
+            "132",
+            "km/h",
+            "4",
+            "Bag",
+            "3",
+            "Potion",
+            "Dear Teo",
+            "Come home",
+            "Mum",
+        ] {
+            let given = given.to_lowercase();
+            assert!(words.contains(&given), "{given}: {words:?}");
+        }
+        assert!(
+            words.iter().any(|w| w == "41 m" || w == "40 m"),
+            "{words:?}"
+        );
+        nothing_is_over_another(&texts);
+    }
+}
+
+/// News go away by themselves, and only the last ones show.
+#[test]
+fn news_come_and_go() {
+    let player = play(|game, hud| {
+        hud.put(HudSpot::TopRight, News::of(game));
+    });
+    let mut game = player.rehearse();
+    game.wait(0.2);
+    game.change(|game| (0..9).for_each(|n| game.add_news("found", format!("Fish {n}"))));
+    game.wait(0.4);
+    let fish = |words: Vec<String>| words.iter().filter(|w| w.starts_with("Fish")).count();
+    assert_eq!(fish(game.words()), 5);
+    assert!(game.words().contains(&"Fish 8".to_owned()));
+    game.wait(6.0);
+    assert_eq!(fish(game.words()), 0);
+}
+
+/// Over a title and in a film there is nothing else, and all of it is back after that.
+#[test]
+fn a_title_and_a_film_have_the_screen_for_themselves() {
+    let player = play(|game, hud| {
+        hud.put(HudSpot::Right, Count::named("Fish", 7));
+        match game.number("scene") as u32 {
+            1 => {
+                hud.title(Title::new("The docks").above("Chapter one").below("Rain"));
+            }
+            2 => {
+                hud.cinema();
+            }
+            _ => {}
+        }
+    });
+    let mut game = player.rehearse();
+    game.wait(0.5);
+    let has = |words: &[String], given: &str| words.iter().any(|w| w == given);
+    assert!(has(&game.words(), "Fish"));
+    game.change(|game| game.set_number("scene", 1.0));
+    game.wait(1.5);
+    let words = game.words();
+    for given in ["The docks", "Chapter one", "Rain"] {
+        assert!(has(&words, given), "{given}: {words:?}");
+    }
+    assert!(!has(&words, "Fish"));
+    game.change(|game| game.set_number("scene", 2.0));
+    game.wait(1.0);
+    assert!(!has(&game.words(), "The docks") && !has(&game.words(), "Fish"));
+    game.change(|game| game.set_number("scene", 0.0));
+    game.wait(0.5);
+    assert!(has(&game.words(), "Fish"));
+}
+
+/// Of a long chat the end is there, and long messages go on in the next line.
+#[test]
+fn a_chat_shows_its_end() {
+    let player = play(|_, hud| {
+        let mut chat = Chat::new("Nix");
+        for n in 0..20 {
+            chat = chat.theirs(format!("Message {n}")).mine("Yes");
+        }
+        let long = "This one is so long that it takes more than one line on a phone";
+        hud.put(HudSpot::BottomRight, chat.theirs(long));
+    });
+    let mut ui = start(player);
+    ui.wait(700);
+    let texts = rndr_paint::frame(ui.app()).texts();
+    let find = |words: &str| texts.iter().find(|text| text.text.starts_with(words));
+    let long = find("This one").expect("the last message").bounds;
+    assert!(long.w < 220.0 && long.h > 50.0, "{long:?}");
+    assert!(find("Message 19").is_some() && find("Message 3").is_none());
+}
+
+/// A game can look otherwise from one moment to the next, with its buttons.
+#[test]
+fn the_look_changes_while_it_is_played() {
+    let player = play(|game, hud| {
+        let is_space = game.number("space") > 0.0;
+        hud.look(if is_space {
+            HudLook::visor()
+        } else {
+            HudLook::cozy()
+        });
+        hud.aim(Crosshair::cross());
+        hud.put(HudSpot::Right, Count::named("Fish", 7));
+    });
+    let mut game = player.rehearse();
+    game.wait(0.3);
+    let font = |game: &mut rndr_motion_ui::Rehearsal| {
+        let world = game.keyboard().app().world();
+        world.resource::<UiTheme>().unwrap().ui_family.clone()
+    };
+    let before = font(&mut game);
+    game.change(|game| game.set_number("space", 1.0));
+    game.wait(0.3);
+    assert_ne!(font(&mut game), before);
 }
