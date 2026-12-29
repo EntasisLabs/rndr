@@ -275,7 +275,10 @@ impl Painting {
             } else {
                 look.ink
             };
-            let at = [x + flying.side * 46.0 * ease(along), y - up];
+            // Which player it is stays readable.
+            let beside: f32 = if flying.is_hero { 48.0 } else { 0.0 };
+            let aside = beside.copysign(flying.side) + flying.side * 46.0 * ease(along);
+            let at = [x + aside, y - up];
             pen.scaled(at, grown * (1.0 - gone * 0.5), |pen| {
                 let words = Words {
                     text: &flying.words,
