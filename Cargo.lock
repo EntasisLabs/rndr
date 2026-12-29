@@ -4711,6 +4711,7 @@ name = "rndr_pipeline"
 version = "0.9.1"
 dependencies = [
  "glam 0.30.10",
+ "rndr_character",
  "rndr_core",
  "rndr_motion",
  "serde",
