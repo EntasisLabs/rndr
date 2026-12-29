@@ -103,6 +103,55 @@ fn unchanged_mono_rows_survive_shared_atlas_growth() {
     );
 }
 
+/// Text that is only laid out while a canvas is painted.
+struct LargeText;
+
+impl rndr_paint::CanvasPainter for LargeText {
+    fn paint(&self, world: &rndr_core::World, canvas: &mut rndr_paint::Canvas) {
+        let style = TextStyle {
+            family: "Inter".into(),
+            size: 60.0,
+            ..TextStyle::default()
+        };
+        let source = rndr_paint::TextSource {
+            text: "W".into(),
+            style,
+            spans: Vec::new(),
+            max_width: f32::INFINITY,
+            origin: [0.0; 2],
+            color: Color::rgb(1.0, 1.0, 1.0), // design-lint: synthetic test color
+        };
+        canvas.text(world, source);
+    }
+}
+
+#[test]
+fn what_is_painted_with_a_canvas_that_grows_the_atlas_points_at_the_new_one() {
+    let (mut app, engine, terminal) = setup(48, 512);
+    let world = app.world_mut();
+    world.insert(terminal, Color::rgb(0.2, 0.2, 0.2)); // design-lint: synthetic test color
+    let mut painters = rndr_paint::CanvasRegistry::new();
+    painters.insert(7, LargeText);
+    world.insert_resource(painters);
+    world.spawn((
+        Layout {
+            width: Size::Px(100.0),
+            height: Size::Px(80.0),
+            ..Layout::row()
+        },
+        rndr_core::SurfaceSlot { id: 7 },
+    ));
+    let before = engine.cache_epoch();
+    let frame = rndr_paint::frame(&mut app);
+    assert!(engine.cache_epoch() > before, "it did not grow");
+    // The one behind the row, and the letter on it.
+    let solid = engine.solid_uv(&TextStyle::default());
+    assert_eq!(frame.quads[0].uv, solid);
+    let letter = glyph(&app, terminal).uv;
+    assert!(frame.quads.iter().any(|quad| quad.uv == letter));
+    assert!(!ink(&engine, &glyph(&app, terminal)).is_empty());
+}
+
 #[test]
 fn unchanged_mono_rows_pin_glyphs_during_shared_text_recycling() {
     let (mut app, engine, terminal) = setup(96, 96);

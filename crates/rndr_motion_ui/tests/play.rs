@@ -156,27 +156,48 @@ fn level(things: &[Role]) -> Ui {
     ui
 }
 
-const COUNTS: &str = "stage/hud/counts";
 const CARD: &str = "stage/hud/middle/card";
+
+/// All that is written on screen, one below the other, in small letters.
+fn texts(ui: &mut Ui) -> String {
+    let texts = rndr_paint::frame(ui.app()).texts();
+    let mut texts: Vec<String> = texts.into_iter().map(|t| t.text.to_lowercase()).collect();
+    // What is over the picture has a shadow, which is a text too.
+    texts.dedup();
+    texts.join("\n")
+}
+
+/// Check that a count shows, and what it is, or that it doesn't.
+#[track_caller]
+fn counts(ui: &mut Ui, name: &str, value: Option<&str>) {
+    let told = texts(ui);
+    match value {
+        Some(value) => assert!(told.contains(&format!("{name}\n{value}")), "{told}"),
+        None => assert!(!told.contains(name), "{told}"),
+    }
+}
+
+#[track_caller]
+fn shows(ui: &mut Ui, words: &str) {
+    let told = texts(ui);
+    assert!(told.contains(words), "{told}");
+}
 
 #[test]
 fn a_game_is_won_and_played_again_with_enter() {
     let mut ui = level(&[Role::Coin, Role::Coin, Role::Goal]);
     let from = hero(&mut ui);
-    ui.run(&format!(
-        "expect {COUNTS}/coins/value 0 of 2\nexpect {COUNTS}/time/value 0:00\ngone {COUNTS}/lives\ngone {CARD}"
-    ))
-    .unwrap();
+    counts(&mut ui, "coins", Some("0 of 2"));
+    counts(&mut ui, "time", Some("0:00"));
+    counts(&mut ui, "lives", None);
+    ui.run(&format!("gone {CARD}")).unwrap();
     ui.key("enter").unwrap();
     ui.hold("w").unwrap();
     ui.wait(1000);
-    ui.run(&format!("expect {COUNTS}/coins/value 1 of 2"))
-        .unwrap();
+    counts(&mut ui, "coins", Some("1 of 2"));
     ui.wait(4000);
-    ui.run(&format!(
-        "expect {COUNTS}/coins/value 2 of 2\nexpect {CARD}/title You win"
-    ))
-    .unwrap();
+    counts(&mut ui, "coins", Some("2 of 2"));
+    shows(&mut ui, "you win");
     ui.release("w").unwrap();
     let won = hero(&mut ui);
     ui.hold("w").unwrap();
@@ -185,8 +206,8 @@ fn a_game_is_won_and_played_again_with_enter() {
     assert!(hero(&mut ui).distance(won) < 0.3, "it only runs out");
     ui.release("w").unwrap();
     ui.key("enter").unwrap();
-    ui.run(&format!("gone {CARD}\nexpect {COUNTS}/coins/value 0 of 2"))
-        .unwrap();
+    ui.run(&format!("gone {CARD}")).unwrap();
+    counts(&mut ui, "coins", Some("0 of 2"));
     assert_eq!(hero(&mut ui), from);
     assert!(!ui.screen().is_changed());
 }
@@ -194,22 +215,18 @@ fn a_game_is_won_and_played_again_with_enter() {
 #[test]
 fn a_game_is_lost_and_played_again_with_the_button() {
     let mut ui = level(&[Role::Danger]);
-    ui.run(&format!(
-        "expect {COUNTS}/lives/value 3\ngone {COUNTS}/coins"
-    ))
-    .unwrap();
+    counts(&mut ui, "lives", Some("3"));
+    counts(&mut ui, "coins", None);
     ui.hold("w").unwrap();
     ui.wait(1000);
-    ui.run(&format!("expect {COUNTS}/lives/value 2")).unwrap();
+    counts(&mut ui, "lives", Some("2"));
     ui.wait(20_000);
-    ui.run(&format!(
-        "expect {COUNTS}/lives/value 0\nexpect {CARD}/title Game over"
-    ))
-    .unwrap();
+    counts(&mut ui, "lives", Some("0"));
+    shows(&mut ui, "game over");
     ui.release("w").unwrap();
     ui.press(&format!("{CARD}/again")).unwrap();
-    ui.run(&format!("gone {CARD}\nexpect {COUNTS}/lives/value 3"))
-        .unwrap();
+    ui.run(&format!("gone {CARD}")).unwrap();
+    counts(&mut ui, "lives", Some("3"));
 }
 
 #[test]
@@ -217,12 +234,11 @@ fn a_checkpoint_and_a_door_are_told_for_a_while() {
     let mut ui = level(&[Role::Checkpoint, Role::Coin, Role::Door]);
     ui.hold("w").unwrap();
     ui.wait(900);
-    let note = format!("{COUNTS}/note/name");
-    ui.run(&format!("expect {note} Checkpoint")).unwrap();
+    shows(&mut ui, "checkpoint");
     ui.wait(1500);
-    ui.run(&format!("expect {note} The door is open")).unwrap();
+    shows(&mut ui, "the door is open");
     ui.wait(2500);
-    ui.run(&format!("gone {note}")).unwrap();
+    assert!(!texts(&mut ui).contains("the door"));
 }
 
 /// It takes no room from the picture, and only its button takes clicks.
@@ -237,13 +253,6 @@ fn the_picture_is_under_what_is_shown_over_it() {
     let picture = rect(&mut ui, "stage/viewport");
     assert_eq!(rect(&mut ui, "stage/hud"), picture);
     assert!(picture.h > 700.0);
-    let coins = rect(&mut ui, &format!("{COUNTS}/coins"));
-    assert!(coins.y < picture.y + 20.0 && coins.w < 300.0);
-    // Each text has the room it needs.
-    for part in ["name", "value"] {
-        let text = rect(&mut ui, &format!("{COUNTS}/coins/{part}"));
-        assert!(text.w > 30.0 && text.h < 30.0, "{text:?}");
-    }
     // From a count, and across the middle where the card will be.
     for (at, by) in [([30.0, 25.0], 80.0), ([600.0, 350.0], -80.0)] {
         let before = yaw(&mut ui);
@@ -319,24 +328,19 @@ fn f_and_a_click_punch_and_a_drag_doesnt() {
 #[test]
 fn an_enemy_is_beaten_and_that_wins() {
     let mut ui = level(&[Role::Enemy]);
-    ui.run(&format!(
-        "expect {COUNTS}/enemies/value 0 of 1\nexpect {COUNTS}/lives/value 3\ngone {COUNTS}/coins"
-    ))
-    .unwrap();
+    counts(&mut ui, "beaten", Some("0 of 1"));
+    counts(&mut ui, "lives", Some("3"));
+    counts(&mut ui, "coins", None);
     for _ in 0..12 {
         ui.key("f").unwrap();
         ui.wait(400);
     }
-    ui.run(&format!(
-        "expect {COUNTS}/enemies/value 1 of 1\nexpect {CARD}/title You win"
-    ))
-    .unwrap();
+    counts(&mut ui, "beaten", Some("1 of 1"));
+    shows(&mut ui, "you win");
     // The click on the button isn't one for the new game.
     ui.press(&format!("{CARD}/again")).unwrap();
     ui.wait(100);
     assert!(!leans(&mut ui));
-    ui.run(&format!(
-        "gone {CARD}\nexpect {COUNTS}/enemies/value 0 of 1"
-    ))
-    .unwrap();
+    ui.run(&format!("gone {CARD}")).unwrap();
+    counts(&mut ui, "beaten", Some("0 of 1"));
 }

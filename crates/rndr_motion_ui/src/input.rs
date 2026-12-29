@@ -190,6 +190,18 @@ impl Actions {
         asked
     }
 
+    /// What is on the key or the button that has the player at `at` do `name`.
+    pub fn on_key(&self, name: &str, at: usize, heroes: usize, by_pad: bool) -> Option<String> {
+        let action = self.all.iter().find(|action| action.name == name)?;
+        if by_pad {
+            return Some(pad::short(*action.buttons.first()?).to_owned());
+        }
+        if name == "run" && self.shift && at == 0 {
+            return Some("Shift".into());
+        }
+        self.keys(action, at, heroes).first().copied().map(key_name)
+    }
+
     /// How to play, for people: a line for one, or one for each of the first two.
     pub fn told(&self, heroes: usize, by_pad: bool) -> Vec<String> {
         const BETWEEN: &str = "  ·  ";

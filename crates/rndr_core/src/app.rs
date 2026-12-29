@@ -297,6 +297,25 @@ impl App {
         }
         timing::finish(&self.world, FrameStage::Layout, layout_timing);
         let text_timing = timing::start(&self.world);
+        self.refresh_text();
+        timing::finish(&self.world, FrameStage::Text, text_timing);
+        crate::prompt::reveal_prompts(&mut self.world);
+        crate::editor::apply_decorations(&mut self.world);
+        crate::popup::reveal(&mut self.world);
+        crate::motion::step(&mut self.world);
+        crate::fx::track(&mut self.world);
+        crate::light::collect(&mut self.world);
+        crate::live::apply(&mut self.world);
+        window::drive(&mut self.world);
+        timing::finish(&self.world, FrameStage::Update, timing);
+    }
+
+    /// Lay out the text on screen again, for where its glyphs are in the atlas now.
+    ///
+    /// [`update`](Self::update) does. Painting can grow the atlas after that, when a
+    /// canvas draws text of its own, and what was laid out before then points at the
+    /// wrong part of it. This is presentation only: no system runs.
+    pub fn refresh_text(&mut self) {
         // A later label, style run, or grid can grow a shared atlas and
         // invalidate quads built earlier in this pass. Retry presentation only:
         // never repeat application systems, input, or begin_frame. Retained
@@ -310,16 +329,6 @@ impl App {
                 break;
             }
         }
-        timing::finish(&self.world, FrameStage::Text, text_timing);
-        crate::prompt::reveal_prompts(&mut self.world);
-        crate::editor::apply_decorations(&mut self.world);
-        crate::popup::reveal(&mut self.world);
-        crate::motion::step(&mut self.world);
-        crate::fx::track(&mut self.world);
-        crate::light::collect(&mut self.world);
-        crate::live::apply(&mut self.world);
-        window::drive(&mut self.world);
-        timing::finish(&self.world, FrameStage::Update, timing);
     }
 
     /// Extra render-schedule systems. The surface runs these after paint and before present.

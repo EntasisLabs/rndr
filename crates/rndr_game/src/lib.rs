@@ -28,11 +28,13 @@ pub use rndr_motion::{
 #[cfg(not(target_arch = "wasm32"))]
 pub use rndr_motion_ui::Rehearsal;
 pub use rndr_motion_ui::{
-    paint_prompt_hud, shape_stick, ActionBinding, ActionFrameState, InputFrame, InputMap,
-    InputSource, InputTracker, LookConfig, MouseBtn, PadButton, Piece, Player, PromptHudModel,
-    PromptOverlay, Stage, ACTION_ATTACK, ACTION_BLOCK, ACTION_CROUCH, ACTION_INTERACT, ACTION_JUMP,
-    ACTION_MOVE_BACK, ACTION_MOVE_FORWARD, ACTION_MOVE_LEFT, ACTION_MOVE_RIGHT, ACTION_PAUSE,
-    ACTION_SPRINT, ACTION_TOGGLE_PERSPECTIVE,
+    paint_prompt_hud, shape_stick, ActionBinding, ActionFrameState, BossBar, Clock, Combo, Count,
+    Drawn, Goals, HeroCard, Hud, HudLook, HudPart, HudShape, HudSpot, InputFrame, InputMap,
+    InputSource, InputTracker, KeyTip, LookConfig, Mark, Meter, MouseBtn, Moves, PadButton,
+    Picture, Piece, Player, PlayerAct, PromptHudModel, PromptOverlay, Radar, Sign, Slot, Stage,
+    ACTION_ATTACK, ACTION_BLOCK, ACTION_CROUCH, ACTION_INTERACT, ACTION_JUMP, ACTION_MOVE_BACK,
+    ACTION_MOVE_FORWARD, ACTION_MOVE_LEFT, ACTION_MOVE_RIGHT, ACTION_PAUSE, ACTION_SPRINT,
+    ACTION_TOGGLE_PERSPECTIVE,
 };
 pub use world_sim::{GameWorld, SpringAnchor};
 
@@ -43,23 +45,25 @@ pub mod guide {}
 pub mod prelude {
     pub use crate::{
         paint_prompt_hud, retarget_bvh, shape_stick, ActionBinding, ActionFrameState, Attack,
-        BodyDesc, BodyId, BodyKind, BodyState, BoneMask, BoneRegion, BoneTransform, BvhChannel,
-        BvhJoint, BvhMotion, CameraRail, CameraRelativeLayers, CameraRigOutput, CameraShot,
-        CameraTarget, CameraTransitionConfig, ColliderShape, Color, CrowdSim, Cube, Ease, Feeling,
-        Fog, Foliage, FootIkTarget, GameWorld, GroundContact, Hand, HandIkTarget, Happening,
-        IkPostPassConfig, IkSolveReport, InputFrame, InputMap, InputSource, InputTracker,
-        Interactable, InteractionPrompt, InteractionScanner, KeyCode, LayerBlendMode,
+        BodyDesc, BodyId, BodyKind, BodyState, BoneMask, BoneRegion, BoneTransform, BossBar,
+        BvhChannel, BvhJoint, BvhMotion, CameraRail, CameraRelativeLayers, CameraRigOutput,
+        CameraShot, CameraTarget, CameraTransitionConfig, Clock, ColliderShape, Color, Combo,
+        Count, CrowdSim, Cube, Drawn, Ease, Feeling, Fog, Foliage, FootIkTarget, GameWorld, Goals,
+        GroundContact, Hand, HandIkTarget, Happening, HeroCard, Hud, HudLook, HudPart, HudShape,
+        HudSpot, IkPostPassConfig, IkSolveReport, InputFrame, InputMap, InputSource, InputTracker,
+        Interactable, InteractionPrompt, InteractionScanner, KeyCode, KeyTip, LayerBlendMode,
         LayeredPoseMixer, Level, LimbIkSolver, LimbIkTargets, Line, LocalLight, LocalLightKind,
-        Look, LookConfig, MaterialGraph, MocapProfile, Model, Moment, MouseBtn, NavAgent, NavMesh,
-        NavObstacle, Object, ObjectId, OrbitCamera, PadButton, PairSolve, ParticleEmitter,
-        ParticleSystem, PerspectiveMode, PerspectivePreset, Phase, PhysicsEngine, Piece, Play,
-        PlayEvent, Player, PoseLayer, PostProcess, PresentationCamera, PromptHudModel,
-        PromptOverlay, Quat, Question, RayHit, RetargetConfig, RetargetedClip, ReverbConfig, Role,
-        Scene3d, SequenceEvent, Sequencer, Shape, SkeletonDescriptor, SkyKind, SourceId, Spark,
-        SpatialMixer, SpatialSource, Speck, Spoken, SpringAnchor, SpringChain, SpringCollider,
-        SpringConfig, Stage, StairSlopeSolver, Strength, SurfaceProbe, Terrain, Track,
-        TraversalConfig, TraversalResult, Vec2, Vec3, ACTION_ATTACK, ACTION_BLOCK, ACTION_CROUCH,
-        ACTION_INTERACT, ACTION_JUMP, ACTION_MOVE_BACK, ACTION_MOVE_FORWARD, ACTION_MOVE_LEFT,
-        ACTION_MOVE_RIGHT, ACTION_PAUSE, ACTION_SPRINT, ACTION_TOGGLE_PERSPECTIVE,
+        Look, LookConfig, Mark, MaterialGraph, Meter, MocapProfile, Model, Moment, MouseBtn, Moves,
+        NavAgent, NavMesh, NavObstacle, Object, ObjectId, OrbitCamera, PadButton, PairSolve,
+        ParticleEmitter, ParticleSystem, PerspectiveMode, PerspectivePreset, Phase, PhysicsEngine,
+        Picture, Piece, Play, PlayEvent, Player, PlayerAct, PoseLayer, PostProcess,
+        PresentationCamera, PromptHudModel, PromptOverlay, Quat, Question, Radar, RayHit,
+        RetargetConfig, RetargetedClip, ReverbConfig, Role, Scene3d, SequenceEvent, Sequencer,
+        Shape, Sign, SkeletonDescriptor, SkyKind, Slot, SourceId, Spark, SpatialMixer,
+        SpatialSource, Speck, Spoken, SpringAnchor, SpringChain, SpringCollider, SpringConfig,
+        Stage, StairSlopeSolver, Strength, SurfaceProbe, Terrain, Track, TraversalConfig,
+        TraversalResult, Vec2, Vec3, ACTION_ATTACK, ACTION_BLOCK, ACTION_CROUCH, ACTION_INTERACT,
+        ACTION_JUMP, ACTION_MOVE_BACK, ACTION_MOVE_FORWARD, ACTION_MOVE_LEFT, ACTION_MOVE_RIGHT,
+        ACTION_PAUSE, ACTION_SPRINT, ACTION_TOGGLE_PERSPECTIVE,
     };
 }

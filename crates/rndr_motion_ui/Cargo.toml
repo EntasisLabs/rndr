@@ -2,7 +2,8 @@
 name = "rndr_motion_ui"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+# The fonts in `fonts` are OFL-1.1.
+license = "MIT AND OFL-1.1"
 repository.workspace = true
 rust-version.workspace = true
 description = "An editor for rndr_motion scenes: gizmos, inspector and timeline"
