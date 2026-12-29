@@ -1345,6 +1345,11 @@ impl TerrainGpu {
     }
 
     /// Draws depth-only terrain and foliage into a CSM shadow cascade or 1x depth prepass.
+    /// Differs when the ground does.
+    pub(crate) fn looks(&self) -> u64 {
+        self.terrain_hash.unwrap_or_default()
+    }
+
     pub(crate) fn draw_depth<'a>(
         &'a self,
         pass: &mut wgpu::RenderPass<'a>,
@@ -1777,6 +1782,7 @@ mod tests {
                     include_str!("csm.wgsl"),
                     include_str!("tonemap.wgsl"),
                     include_str!("lights.wgsl"),
+                    include_str!("lamps.wgsl"),
                     include_str!("viewport.wgsl"),
                     include_str!("sky.wgsl"),
                     include_str!("terrain.wgsl"),
@@ -1874,6 +1880,22 @@ mod tests {
                             ),
                             frag_entry(
                                 10,
+                                wgpu::BindingType::Buffer {
+                                    ty: wgpu::BufferBindingType::Uniform,
+                                    has_dynamic_offset: false,
+                                    min_binding_size: None,
+                                },
+                            ),
+                            frag_entry(
+                                11,
+                                wgpu::BindingType::Texture {
+                                    sample_type: wgpu::TextureSampleType::Depth,
+                                    view_dimension: wgpu::TextureViewDimension::D2Array,
+                                    multisampled: false,
+                                },
+                            ),
+                            frag_entry(
+                                12,
                                 wgpu::BindingType::Buffer {
                                     ty: wgpu::BufferBindingType::Uniform,
                                     has_dynamic_offset: false,

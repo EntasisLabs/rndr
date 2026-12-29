@@ -313,9 +313,16 @@ impl Skins {
         }
     }
 
-    /// Draw all shadow-casting models into a shadow cascade pass.
-    pub fn draw_shadows(&self, pass: &mut wgpu::RenderPass<'_>, frame: &wgpu::BindGroup) {
-        for shown in self.shown.iter().filter(|shown| !shown.is_gone) {
+    /// Draw the shadow-casting models whose number `which` accepts into a shadow map pass.
+    pub fn draw_shadows(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        frame: &wgpu::BindGroup,
+        which: impl Fn(usize) -> bool,
+    ) {
+        let those = self.shown.iter().enumerate();
+        let those = those.filter(|(at, shown)| !shown.is_gone && which(*at));
+        for (_, shown) in those {
             if shown.is_clear {
                 pass.set_pipeline(&self.thin_shadow);
                 pass.set_bind_group(0, frame, &[]);

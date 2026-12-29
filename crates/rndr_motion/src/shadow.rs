@@ -770,6 +770,7 @@ fn test_fs() -> @location(0) vec4<f32> {
                     include_str!("csm.wgsl"),
                     include_str!("tonemap.wgsl"),
                     include_str!("lights.wgsl"),
+                    include_str!("lamps.wgsl"),
                     include_str!("viewport.wgsl"),
                     include_str!("sky.wgsl"),
                     include_str!("terrain.wgsl"),

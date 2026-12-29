@@ -61,11 +61,32 @@ pub struct LocalLight {
     pub intensity: f32,
     /// Maximum attenuation range in world units (smoothly reaches zero at `range`).
     pub range: f32,
+    /// Whether things in its way cast shadows. The most important lights do, as many as
+    /// there is room for. A shape that glows doesn't hold back a light that is in it.
+    #[serde(default = "yes", skip_serializing_if = "is_yes")]
+    pub shadows: bool,
     /// Geometry and angular distribution of this light.
     pub kind: LocalLightKind,
 }
 
+fn yes() -> bool {
+    true
+}
+
+fn is_yes(own: &bool) -> bool {
+    *own
+}
+
 impl LocalLight {
+    /// The same light, which goes through everything. It is for a little light that only
+    /// makes something less dark.
+    pub fn without_shadows(self) -> Self {
+        Self {
+            shadows: false,
+            ..self
+        }
+    }
+
     /// Creates an omnidirectional point light.
     pub fn point(position: Vec3, color: Color, intensity: f32, range: f32) -> Self {
         Self {
@@ -73,6 +94,7 @@ impl LocalLight {
             color,
             intensity,
             range,
+            shadows: true,
             kind: LocalLightKind::Point,
         }
     }
@@ -92,6 +114,7 @@ impl LocalLight {
             color,
             intensity,
             range,
+            shadows: true,
             kind: LocalLightKind::Spot {
                 direction: direction.normalize_or_zero(),
                 inner_cone,
@@ -117,6 +140,7 @@ impl LocalLight {
             color,
             intensity,
             range,
+            shadows: true,
             kind: LocalLightKind::Area {
                 right: right.normalize_or_zero(),
                 up: up.normalize_or_zero(),

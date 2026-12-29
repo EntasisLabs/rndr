@@ -367,6 +367,43 @@ level.add(roof, [0.0, 0.0, 6.0]);
 `Make::Lying` lays it down, and `Make::Spun` spins what is to the right of 0. People bump into it
 and stand on it as it is, and go through a hole that is large enough.
 
+## Dark rooms and lamps
+
+`dark` takes the sun away, and `light` hangs up a lamp, a spot or a panel that shines:
+
+```rust
+use rndr_game::prelude::*;
+
+let mut level = Level::new();
+level.dark(0.015);
+let warm = Color::rgb(1.0, 0.72, 0.42);
+let place = Vec3::new(0.0, 2.8, 2.0);
+// How strong it is, and how far it reaches.
+level.light(LocalLight::point(place, warm, 7.0, 11.0));
+
+// A light is not a thing to see, so give it a bulb.
+let mut bulb = Object::new(Shape::Sphere, "Bulb", warm);
+bulb.scale = Track::new(Vec3::splat(0.2));
+bulb.look = Some(Look { glow: 0.9, ..Look::default() });
+bulb.role = Role::Scenery;
+level.add(bulb, place);
+```
+
+`LocalLight::spot` shines one way, and `LocalLight::area` is a panel.
+
+**Shadows** are there by themselves. A shape that glows doesn't hold back the light that is in it or
+right beside it. Other things around a light do, such as a lantern from a file: hang the light
+under it, or end it with `.without_shadows()`, which is also for a weak light that only makes a
+corner less dark.
+
+There is room for the shadows of six lamps at once, or of more when some are spots. Those that are
+strong and near what the camera looks at come first, and the shadows of others fade out. Lamps
+where nothing moves cost little; many of them around a crowd cost the most.
+
+**Moving and failing lamps** are changed for each picture, in the order they were hung up:
+`.on_scene(|game, scene| scene.lights[0].intensity *= 0.2)`. The `corridor` example has some:
+`cargo run --release -p rndr_game --example corridor`.
+
 ## Several levels
 
 ```rust,no_run
