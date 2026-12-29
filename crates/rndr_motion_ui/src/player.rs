@@ -479,7 +479,8 @@ impl Player {
     /// How to play shows until someone goes somewhere.
     fn marks(&self, game: &Game) -> game::Marks {
         let mut marks = game.marks();
-        if !self.moved {
+        // Words are more important.
+        if !self.moved && game.play().spoken().is_none() {
             marks.hints = game.keys(&self.actions);
             if let Some(last) = marks.hints.last_mut() {
                 let key = if game.is_by_pad() { "Start" } else { "Esc" };
@@ -716,6 +717,9 @@ fn step(world: &mut World) {
             }
         } else if enter || start {
             player.go_on();
+            if let Ok(game) = &mut player.game {
+                game.go_on(enter);
+            }
         }
         let fresh = !asks && std::mem::take(&mut player.fresh);
         let went = asked

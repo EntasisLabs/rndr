@@ -143,6 +143,8 @@ struct Desk {
     part: Option<Part>,
     effects: [Option<Effect>; EFFECTS],
     music: Option<Music>,
+    /// What someone says, and which line that is.
+    line: Option<(u64, Effect)>,
     /// Why nothing can be heard.
     trouble: Option<String>,
 }
@@ -180,7 +182,7 @@ impl Mixer {
         out.fill(0.0);
         let channels = channels.max(1);
         let step = 1.0 / f64::from(rate);
-        let (part, effects, music) = {
+        let (part, effects, music, line) = {
             let mut desk = open(&self.desk);
             if let Some(part) = &mut desk.part {
                 part.clock.since.get_or_insert(heard);
@@ -197,7 +199,11 @@ impl Mixer {
             if let Some(music) = &mut desk.music {
                 music.at = (music.at + passed) % f64::from(music.cue.length);
             }
-            (desk.part.clone(), effects, music)
+            let line = desk.line.as_ref().map(|(_, line)| line.clone());
+            if let Some((_, line)) = &mut desk.line {
+                line.at += passed;
+            }
+            (desk.part.clone(), effects, music, line)
         };
         let mut at = part.as_ref().map(|Part { clock, .. }| {
             let due = clock.at(heard);
@@ -211,7 +217,7 @@ impl Mixer {
                 both[0] += left;
                 both[1] += right;
             };
-            let effects = effects.iter().flatten();
+            let effects = effects.iter().flatten().chain(&line);
             effects
                 .filter_map(|effect| effect.after(passed))
                 .for_each(&mut add);
@@ -377,6 +383,7 @@ impl Voice {
         }
         self.music = desk.music.as_ref().map_or(0.0, |music| music.at);
         Self::make(play, &mut desk);
+        Self::speak(play, &mut desk);
         let mut bumps = 0;
         for Happening {
             event, at, hard, ..
@@ -396,6 +403,25 @@ impl Voice {
                 let own = play.sound_of(Moment::On(event));
                 desk.add(Effect::of(event, own, self.turn, sides));
             }
+        }
+    }
+
+    /// Have a line be heard for as long as it is said, and go along with the mouth.
+    fn speak(play: &Play, desk: &mut Desk) {
+        let spoken = play.spoken().filter(|_| play.question().is_none());
+        let Some((spoken, track)) = spoken.and_then(|s| Some((s, s.voice?))) else {
+            desk.line = None;
+            return;
+        };
+        let at = f64::from(spoken.seconds);
+        let goes_on = desk
+            .line
+            .as_ref()
+            .is_some_and(|(number, line)| *number == spoken.number && (line.at - at).abs() < LAG);
+        if !goes_on {
+            let noise = Noise::Own(Arc::clone(track.sound()), track.cue());
+            let sides = [1.0; 2];
+            desk.line = Some((spoken.number, Effect { noise, at, sides }));
         }
     }
 
@@ -487,7 +513,7 @@ pub mod tests {
     use rndr_core::Color;
     use rndr_kit::{PointerButton, PointerEvent, PointerKind};
     use rndr_motion::glam::{Vec2, Vec3};
-    use rndr_motion::{Controls, Edit, Object, Project, Role};
+    use rndr_motion::{Controls, Edit, Line, Object, Project, Role};
 
     /// A device that plays only when time is let pass, and keeps what it played.
     #[derive(Clone)]
@@ -791,6 +817,38 @@ pub mod tests {
         let heard = tape.clicks();
         assert_eq!(heard.len(), 2, "{heard:?}");
         assert!((heard[0] - 1.1).abs() < 0.05 && (heard[1] - 1.3).abs() < 0.05);
+    }
+
+    #[test]
+    fn a_voice_goes_along_with_what_is_said() {
+        let tape = Tape::new(Duration::ZERO);
+        let mut voice = Voice::new(Box::new(tape.clone()));
+        let mut project = Project::default();
+        let who = project.add(Object::cube("Hero", Color::WHITE)).unwrap();
+        for (name, clicks) in [("one", [0.5, 1.5]), ("two", [0.25, 0.75])] {
+            let sound = Arc::new(Sound::read(wav(2.0, &clicks)).unwrap());
+            let track = SoundTrack::whole(name, sound, 1.0);
+            let edit = Edit::SetSoundCalled(name.into(), Some(track));
+            project.edit(edit).unwrap();
+        }
+        let mut play = Play::new(project.document(), None, 0.0).unwrap();
+        let line = |name: &str| Line::new(who, name).voice(name);
+        play.talk([line("one"), line("two"), line("one")]);
+        walk(&mut voice, &tape, &mut play, 1.0, false);
+        // Its second click is never heard.
+        play.next_line();
+        walk(&mut voice, &tape, &mut play, 0.5, false);
+        // It waits in the middle of the line, and goes on from there.
+        voice.pause();
+        tape.run(Duration::from_secs(1), 1.0);
+        walk(&mut voice, &tape, &mut play, 0.5, false);
+        play.stop_talking();
+        walk(&mut voice, &tape, &mut play, 1.0, false);
+        let heard = tape.clicks();
+        assert_eq!(heard.len(), 3, "{heard:?}");
+        for (heard, due) in heard.iter().zip([0.5, 1.25, 2.75]) {
+            assert!((heard - due).abs() < 0.05, "{heard} and not {due}");
+        }
     }
 
     #[test]

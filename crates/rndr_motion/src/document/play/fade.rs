@@ -59,10 +59,10 @@ impl Play {
     fn left(&self) -> Arc<Left> {
         let mut now = self.faded.now.lock().unwrap_or_else(|e| e.into_inner());
         match &*now {
-            Some((from, left)) if *from == self.camera => Arc::clone(left),
+            Some((from, left)) if *from == self.films() => Arc::clone(left),
             _ => {
                 let left = Arc::new(self.fades());
-                *now = Some((self.camera, Arc::clone(&left)));
+                *now = Some((self.films(), Arc::clone(&left)));
                 left
             }
         }
@@ -74,7 +74,7 @@ impl Play {
         if *passed <= 0.0 {
             return before.clone();
         }
-        let eye = self.camera.eye();
+        let eye = self.films().eye();
         let seen: Vec<Seen> = self
             .here()
             .into_iter()
@@ -88,7 +88,7 @@ impl Play {
         for object in &self.stage.objects {
             let is_loose = self.bodies.as_ref().is_some_and(|b| b.has(object.id));
             let is_wall = !is_loose && self.stage.role(object.id).is_solid();
-            if is_wall || self.walkers.contains(&object.id) {
+            if is_wall || self.walkers.contains(&object.id) || self.is_filmed(object.id) {
                 continue;
             }
             let cube = self.stage.place(object, frame, &places).cube;

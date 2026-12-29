@@ -350,7 +350,8 @@ impl Play {
                 | PlayEvent::Noticed
                 | PlayEvent::Stepped
                 | PlayEvent::Bumped
-                | PlayEvent::Swung => {}
+                | PlayEvent::Swung
+                | PlayEvent::Talked => {}
             }
         }
 

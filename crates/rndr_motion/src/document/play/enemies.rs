@@ -115,6 +115,8 @@ pub struct Enemy {
     hunts: bool,
     /// How it was, in the scene, and how long ago it began to do something else.
     before: Option<(Pose, f32)>,
+    /// It holds back, and looks at something.
+    stays: Option<Option<Vec3>>,
     /// For what is up to chance, and the same each time.
     chance: u32,
 }
@@ -261,6 +263,7 @@ impl Enemy {
             after: 0,
             hunts: false,
             before: None,
+            stays: None,
             chance,
             figure,
         }
@@ -381,6 +384,18 @@ impl Enemy {
         let [walk, run] = target.paces.map(|pace| pace * self.strength.speed);
         let mut wants = Vec3::ZERO;
         let mut faces = None;
+        if let (Some(looks), Mood::Calm(_) | Mood::Startled(_) | Mood::Chases) =
+            (self.stays, self.mood)
+        {
+            if let Some(patrol) = self.patrol.as_ref().filter(|_| self.patrols) {
+                (self.figure.feet, self.figure.facing) = patrol.at(frame);
+                return None;
+            }
+            let is_calm = matches!(self.mood, Mood::Calm(_));
+            let after = (!is_calm).then_some(target.feet);
+            self.walk(Vec3::ZERO, looks.or(after), solids);
+            return None;
+        }
         match &mut self.mood {
             Mood::Calm(_) => {
                 if self.notices(target, solids) {
@@ -891,6 +906,11 @@ impl Enemies {
         let enemy = &self.all[at];
         let damage = enemy.attack.damage * enemy.strength.damage;
         (damage, enemy.attack.push, enemy.figure.id)
+    }
+
+    /// Have one hold back, and look at something if there is anything, or go on.
+    pub fn stay(&mut self, at: usize, stays: Option<Option<Vec3>>) {
+        self.all[at].stays = stays;
     }
 
     /// Have one go after the heroes from wherever it is.

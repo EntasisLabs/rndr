@@ -3,10 +3,10 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use rndr_core::{children_of, Color, KeyCode, Label};
+use rndr_core::{children_of, Color, KeyCode, Label, Rect};
 use rndr_kit::Harness;
 use rndr_motion::glam::Vec3;
-use rndr_motion::{Document, Object, Play, PlayEvent, Project, Role, Strength};
+use rndr_motion::{Document, Line, Object, Play, PlayEvent, Project, Role, Strength};
 use rndr_motion_ui::{Player, Stage};
 
 type Ui = Harness<Player>;
@@ -136,6 +136,53 @@ fn a_question_waits_for_an_answer() {
     assert!(!texts(&mut ui).contains("Who plays?"));
     ui.wait(500);
     assert!(places(&mut ui)[0].z > from[0].z + 0.2);
+}
+
+#[test]
+fn people_talk_and_the_words_show() {
+    const LONG: &str = "I have been here all night, and I have seen nobody, and I have \
+        heard nothing at all, but for the wind in the trees and the sea.";
+    let notes = Notes::default();
+    let (ends, presses) = (notes.clone(), notes.clone());
+    let player = Player::new("Talk", &level(2), None)
+        .action("open", [KeyCode::Letter('E')], None)
+        .on_start(|game| {
+            let [ann, bo] = game.heroes()[..] else {
+                panic!("there are two");
+            };
+            game.set_lives(Some(3));
+            game.talk([Line::new(ann, "Is anyone here?"), Line::new(bo, LONG)]);
+            game.show("Score", 12);
+        })
+        .on_press("open", move |_, _| presses.add("opened"))
+        .on(PlayEvent::Talked, move |_| ends.add("talked"));
+    let mut ui = start(player);
+    ui.wait(500);
+    let told = texts(&mut ui);
+    assert!(told.contains("Ann") && told.contains("Is anyone here?"));
+    assert!(told.contains("Enter to go on"));
+    for other in ["to move", "Lives", "Score", "P1"] {
+        assert!(!told.contains(other), "{other} is in the way: {told}");
+    }
+    let from = places(&mut ui);
+    ui.key("enter").unwrap();
+    ui.wait(500);
+    let told = texts(&mut ui);
+    assert!(told.contains(LONG) && !told.contains("Is anyone here?"));
+    // All of it is there to read, and none of it is off the screen.
+    let words = rndr_kit::entity::<Player>(ui.app().world(), "hud/talk/card/words").unwrap();
+    let place = ui.app().world().get::<Rect>(words).copied().unwrap();
+    assert!(place.h > 40.0 && place.w <= 680.0 && place.y + place.h < 800.0);
+    ui.key("e").unwrap();
+    ui.wait(100);
+    assert_eq!(notes.take(), ["talked"], "no door opens by that");
+    let told = texts(&mut ui);
+    assert!(told.contains("Lives") && !told.contains("Enter to go on"));
+    let after = places(&mut ui);
+    assert!(after[0].distance(from[0]) < 0.3, "nobody jumped");
+    ui.key("e").unwrap();
+    ui.wait(100);
+    assert_eq!(notes.take(), ["opened"]);
 }
 
 #[test]

@@ -24,6 +24,7 @@ mod solid;
 pub use pair::PairSolve;
 mod sparks;
 mod spawn;
+mod talk;
 #[cfg(test)]
 mod tests;
 mod together;
@@ -32,6 +33,7 @@ use bodies::Bodies;
 pub use changes::Question;
 use enemies::Enemies;
 use fade::Faded;
+use fighter::Who;
 pub use fighter::{Attack, Strength};
 use figure::Figure;
 use gait::Cast;
@@ -43,6 +45,8 @@ use rules::Rules;
 pub use rules::{Happening, Phase, PlayEvent, Score};
 use solid::{everything, Solid};
 use sparks::Sparks;
+use talk::Talk;
+pub use talk::{Feeling, Line, Spoken};
 
 /// The longest a step takes. One this short can't get through a wall. When things
 /// are loose or there are enemies, every step takes this long.
@@ -165,6 +169,7 @@ pub struct Play {
     /// How long the last step was.
     lately: Duration,
     told: changes::Told,
+    talk: Talk,
 }
 
 impl Play {
@@ -263,6 +268,7 @@ impl Play {
             swings: noises::Swings::default(),
             lately: Duration::ZERO,
             told: changes::Told::default(),
+            talk: Talk::default(),
         };
         if Bodies::are_in(&play.stage, &play.walkers) {
             play.bodies = Some(play.make_bodies());
@@ -346,6 +352,7 @@ impl Play {
     /// The scene now, seen from behind the player.
     pub fn scene(&self) -> Scene3d {
         let mut scene = self.stage.scene(self.shown(), self.shaken());
+        self.animate_talk(&mut scene);
         self.dress(&mut scene);
         self.show_faded(&mut scene);
         self.blink(&mut scene);
@@ -371,11 +378,13 @@ impl Play {
     fn go_on(&mut self, passed: Duration, asked: &[Controls]) {
         let passed = passed.as_secs_f32();
         self.rules.begin();
+        let holds = self.speak(passed, asked);
+        self.hold_back(holds);
         let mut controls = vec![Controls::default(); self.heroes.len()];
         for (at, asked) in self.here().into_iter().zip(asked) {
             let hero = &mut self.heroes[at];
             let reels = matches!(hero.health, Health::Reels(_));
-            if hero.is_up() && !reels && self.rules.plays() {
+            if hero.is_up() && !reels && self.rules.plays() && !holds {
                 controls[at] = *asked;
             }
             hero.guards = controls[at].block && hero.ground.is_some();
@@ -430,6 +439,7 @@ impl Play {
         for at in self.here() {
             self.animate(at, passed);
         }
+        self.listen(passed, holds);
         self.follow(passed, &controls);
     }
 
