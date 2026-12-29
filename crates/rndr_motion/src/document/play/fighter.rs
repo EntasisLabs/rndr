@@ -141,7 +141,7 @@ impl Attack {
 }
 
 /// Who someone is in a game.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Who {
     Hero(usize),
     Enemy(usize),
@@ -402,7 +402,8 @@ impl Play {
     /// Whether anything would hurt a hero now.
     pub(super) fn can_be_hurt(&self, at: usize) -> bool {
         let hero = &self.heroes[at];
-        !hero.gone && hero.health == Health::Well && !self.rules.is_over()
+        let is_well = !hero.gone && hero.health == Health::Well;
+        is_well && !self.rules.is_over() && !self.is_talking()
     }
 
     /// Have a hero take a hit that goes `out`, or back when that is no way at all. `from`

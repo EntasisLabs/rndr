@@ -202,6 +202,7 @@ mod tests {
     fn each_is_heard_ends_and_doesnt_click() {
         for (event, turn) in PlayEvent::ALL
             .into_iter()
+            .filter(|event| *event != PlayEvent::Talked)
             .flat_map(|e| (0..5).map(move |t| (e, t)))
         {
             let all = (0..).map_while(|n| at(event, turn, f64::from(n) / 48_000.0));
@@ -216,6 +217,11 @@ mod tests {
             let jump = all.windows(2).map(|s| (s[1] - s[0]).abs());
             assert!(jump.fold(0.0, f32::max) < 0.1, "{event:?}");
         }
+    }
+
+    #[test]
+    fn the_end_of_a_talk_is_quiet() {
+        assert_eq!(at(PlayEvent::Talked, 0, 0.0), None);
     }
 
     #[test]

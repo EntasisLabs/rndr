@@ -79,11 +79,13 @@ pub enum PlayEvent {
     Blocked,
     /// A hero who was knocked out goes on.
     Revived,
+    /// People have [said](Play::talk) all they had to say.
+    Talked,
 }
 
 impl PlayEvent {
     /// Every one there is.
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 19] = [
         Self::Coin,
         Self::Hurt,
         Self::Checkpoint,
@@ -102,6 +104,7 @@ impl PlayEvent {
         Self::Hit,
         Self::Blocked,
         Self::Revived,
+        Self::Talked,
     ];
 }
 
@@ -335,6 +338,7 @@ impl Play {
         if let Some(mut new) = Self::new(document, *picked, *frame) {
             new.away = self.away;
             new.set_level(self.level());
+            new.count_lines_from(self);
             *self = new;
         }
     }
@@ -415,6 +419,13 @@ impl Play {
         }
         self.lower_doors(passed);
         if self.rules.score.phase != Phase::Playing {
+            return;
+        }
+        if self.is_talking() {
+            // The rest of it waits.
+            for at in self.here() {
+                self.recovers(at, passed);
+            }
             return;
         }
         if let Some(left) = &mut self.rules.wins {

@@ -27,6 +27,9 @@ const NOTE: f32 = 2.0;
 const BAR: f32 = 220.0;
 /// Text that is read while running.
 const BIG: Style = Style::new().size(17.0);
+/// What someone says, and how wide it gets.
+const SAID: Style = Style::new().size(20.0);
+const SPEECH: f32 = 680.0;
 const HUGE: Style = Style::new().size(44.0);
 /// Behind text, so that it can be read over any picture.
 const BACK: Style = Style::new()
@@ -49,9 +52,19 @@ pub struct Hud {
     /// Counts of the rules.
     counts: Vec<(String, String)>,
     question: Option<Question>,
+    spoken: Option<Words>,
     chosen: usize,
     /// There is another level after this one.
     next: bool,
+}
+
+/// What someone says.
+#[derive(Clone, Debug)]
+struct Words {
+    name: String,
+    words: String,
+    /// The game waits for it.
+    holds: bool,
 }
 
 impl Hud {
@@ -113,6 +126,11 @@ impl Hud {
         self.healths = healths.map(|(_, name, part)| (name, part)).collect();
         self.counts = play.shown_counts().to_vec();
         self.question = play.question().cloned();
+        self.spoken = play.spoken().map(|spoken| Words {
+            name: spoken.name.to_owned(),
+            words: spoken.words.to_owned(),
+            holds: spoken.holds,
+        });
         // This may be about one of those.
         if let Some(said) = play.said() {
             self.say(said.to_owned());
@@ -126,6 +144,11 @@ impl Hud {
     /// Whether it is won or lost.
     pub fn is_over(&self) -> bool {
         self.score.phase != Phase::Playing
+    }
+
+    /// Whether there is nothing to see but who speaks.
+    fn is_quiet(&self) -> bool {
+        self.spoken.as_ref().is_some_and(|spoken| spoken.holds)
     }
 
     fn time(&self) -> String {
@@ -156,19 +179,19 @@ impl Hud {
             counts: Row {
                 gap: style::BAR,
                 align: Center,
-                coins: if all_coins > 0 {
+                coins: if all_coins > 0 && !self.is_quiet() {
                     count("Coins", format!("{coins} of {all_coins}"))
                 },
-                enemies: if all_enemies > 0 {
+                enemies: if all_enemies > 0 && !self.is_quiet() {
                     count("Beaten", format!("{beaten} of {all_enemies}"))
                 },
-                lives: if let Some(lives) = self.score.lives {
+                lives: if let Some(lives) = self.score.lives.filter(|_| !self.is_quiet()) {
                     count("Lives", lives.to_string())
                 },
-                time: if self.score.is_game {
+                time: if self.score.is_game && !self.is_quiet() {
                     count("Time", self.time())
                 },
-                own: for (name, value) in &self.counts {
+                own: for (name, value) in self.counts.iter().filter(|_| !self.is_quiet()) {
                     Row {
                         key: name.clone(),
                         width: Hug,
@@ -182,7 +205,9 @@ impl Hud {
             healths: Row {
                 gap: style::BAR,
                 align: Center,
-                health: for (at, (name, part)) in self.healths.iter().enumerate() {
+                health: for (at, (name, part)) in
+                    self.healths.iter().enumerate().filter(|_| !self.is_quiet())
+                {
                     Column {
                         key: at,
                         width: Size::Px(BAR + 2.0 * style::BAR),
@@ -225,6 +250,35 @@ impl Hud {
                         padding: style::CARD,
                         style: BACK,
                         words: Text(words.clone(), role = Title, style = HUGE),
+                    },
+                }
+            },
+            talk: if let Some(spoken) = self
+                .spoken
+                .as_ref()
+                .filter(|_| self.question.is_none() && !self.is_over())
+            {
+                Column {
+                    height: Fill,
+                    align: Center,
+                    justify: End,
+                    card: Column {
+                        width: Size::Px(SPEECH),
+                        gap: style::SMALL,
+                        padding: style::PANEL,
+                        style: BACK,
+                        name: Text(spoken.name.clone(), role = Emphasis, style = BIG),
+                        words: Text(spoken.words.clone(), style = SAID),
+                        hint: if spoken.holds {
+                            Text(
+                                if self.pad {
+                                    "A or Cross to go on"
+                                } else {
+                                    "Enter to go on"
+                                },
+                                role = Caption,
+                            )
+                        },
                     },
                 }
             },
@@ -337,13 +391,15 @@ pub fn lay_over<Screen: UiConsumer + 'static>(world: &mut World, path: &str) {
     let mut buttons = Vec::from_iter(rndr_kit::entity::<Screen>(world, &again));
     let option = |at: usize| format!("{path}/asks/card/option/{at}");
     buttons.extend((0..).map_while(|at| rndr_kit::entity::<Screen>(world, &option(at))));
+    // This one goes on in the next line when it is long.
+    let words = rndr_kit::entity::<Screen>(world, &format!("{path}/talk/card/words"));
     let mut all = vec![hud];
     while let Some(entity) = all.pop() {
         if !world.has::<PointerPassThrough>(entity) {
             world.insert(entity, PointerPassThrough);
             // A text fills what it is in, which leaves none when that is only as wide
             // as its text.
-            if world.has::<Label>(entity) {
+            if world.has::<Label>(entity) && Some(entity) != words {
                 if let Some(layout) = world.get_mut::<Layout>(entity) {
                     layout.width = Size::Hug;
                 }

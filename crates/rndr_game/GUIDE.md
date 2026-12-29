@@ -213,7 +213,8 @@ There can be several of each. The events for fights are `Struck` and `Beaten` fo
 `Hit`, `Blocked`, `Hurt` (which cost a life) and `Revived` for heroes. `Won` and `Lost` end it.
 
 To tell the players something there are `say` (small, for a while), `banner` (large), `show` (a
-count that stays), `ask` (a menu, and the game waits), `make_sound` and `shake`.
+count that stays), `ask` (a menu, and the game waits), `make_sound` and `shake`. People can also
+[talk](#people-who-talk).
 
 ## Characters, weapons and scenery from files
 
@@ -404,6 +405,57 @@ where nothing moves cost little; many of them around a crowd cost the most.
 `.on_scene(|game, scene| scene.lights[0].intensity *= 0.2)`. The `corridor` example has some:
 `cargo run --release -p rndr_game --example corridor`.
 
+## People who talk
+
+`talk` has people say something to each other while the game waits. Heroes stand still, enemies hold
+back, and the camera shows whoever speaks:
+
+```rust
+use rndr_game::prelude::*;
+
+let mut level = Level::new();
+let teo = level.hero();
+let nix = level.add_hero([1.5, 0.0, 0.0]);
+let boss = level.enemy([0.0, 0.0, 12.0]);
+for (who, name) in [(teo, "Teo"), (nix, "Nix"), (boss, "The Boss")] {
+    level.name(who, name);
+}
+
+let game = level
+    .play("Talk")
+    .on_start(move |game| {
+        game.talk([
+            Line::new(teo, "You came!").feeling(Feeling::Happy),
+            Line::new(nix, "Somebody has to keep you out of trouble."),
+            Line::new(boss, "How sweet.").feeling(Feeling::Angry),
+        ]);
+    })
+    // When all of it was said.
+    .on(PlayEvent::Talked, move |game| {
+        game.rouse(boss);
+    });
+```
+
+The name and the words show at the bottom. A line stays for as long as it takes to read, and Enter,
+a click or any button goes on sooner. Whoever speaks looks at who spoke before, and `.to(boss)` has
+them say it to someone else. For something in the middle of a fight, `game.chat([..])` does the same
+while everyone goes on playing.
+
+**With a voice** the line lasts as long as the recording, and the mouth follows it:
+
+```rust,ignore
+level.sound_called("came", "voices/you_came.wav")?;
+// ..
+Line::new(teo, "You came!").voice("came")
+```
+
+Without one, the mouth goes by the letters. Several talks in one level are told apart by a number of
+yours, as in the `talk` example: `cargo run --release -p rndr_game --example talk`.
+
+**Faces** move when a file has shapes for that. People from `rndr_character` do, and so do those with
+the usual names of iPhones, VRM, Oculus or Mixamo. A bone called `jaw` works too. Anyone else, and
+those made of simple shapes, nods along. Everybody with a head looks at whoever speaks.
+
 ## Several levels
 
 ```rust,no_run
@@ -465,6 +517,7 @@ or a wall hides the heroes. It needs a graphics driver. On a server without a gr
 | Someone slides around stiffly | The file has no `walk` or `run`, or it is for another skeleton |
 | Heroes can't get past something | It is solid like a box. Give it `Role::Scenery` |
 | Nobody can be hurt right after a hit | A hero can't for a moment, so that they get away |
+| Someone talks with their mouth closed | The file has no shapes for a face |
 | It is slow | Use `cargo run --release` |
 
 ## What it can't do
@@ -474,4 +527,6 @@ or a wall hides the heroes. It needs a graphics driver. On a server without a gr
   `Piece::Ramp` and `Piece::Stairs` can be walked on.
 - Picking up and swapping weapons while it is played. A character who is `spawn`ed has what they
   were given in the level. Thrown things can be made with `add` and `move_to`.
+- People who only stand about, such as a shopkeeper. A `prop` can talk, but stands as it does in its
+  file, without an animation.
 - Menus with pictures. `ask` has a title and some answers.

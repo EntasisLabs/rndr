@@ -33,7 +33,8 @@ On Linux, building it needs the headers of ALSA and udev:
 `apt install libasound2-dev libudev-dev`.
 
 See longer ones with `cargo run --release -p rndr_game --example coin_rush`, and
-`co_op_brawl` for two people at one computer. `corridor` is dark, with lamps and their shadows.
+`co_op_brawl` for two people at one computer. `corridor` is dark, with lamps and their shadows, and in
+`talk` people talk.
 
 **[The guide](GUIDE.md)** goes from an empty folder to a co-op fighting game, with characters
 from files, attacks and keys of your own, waves of enemies, and tests that play it. Read it

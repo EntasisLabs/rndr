@@ -192,7 +192,11 @@ mod tests {
 
     #[test]
     fn every_moment_is_there_once() {
-        for event in PlayEvent::ALL {
+        // The end of a talk is heard already.
+        for event in PlayEvent::ALL
+            .into_iter()
+            .filter(|e| *e != PlayEvent::Talked)
+        {
             let all = MOMENTS.iter();
             let count = all.filter(|(_, m)| *m == Moment::On(event)).count();
             assert_eq!(count, 1, "{event:?}");

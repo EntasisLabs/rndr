@@ -105,6 +105,13 @@ impl Sound {
         f32::from(*loud.unwrap_or(&0)) / 32768.0
     }
 
+    /// How many samples a second it has, and those of the first `seconds`, both sides as one.
+    pub(crate) fn mono(&self, seconds: f32) -> (f32, impl Iterator<Item = f32> + '_) {
+        let count = (seconds * self.rate as f32) as usize;
+        let one = |[l, r]: &[i16; 2]| (f32::from(*l) + f32::from(*r)) / 65536.0;
+        (self.rate as f32, self.samples.iter().take(count).map(one))
+    }
+
     /// What is heard at a time of the video, left and right. Each is from -1 to 1,
     /// or as far past that as the cue makes it louder.
     pub fn at(&self, cue: &Cue, seconds: f64) -> [f32; 2] {

@@ -35,6 +35,12 @@ impl Told {
         self.banner = None;
         self.noises.clear();
     }
+
+    /// Have nobody press or hold anything. The names of what was pressed.
+    pub fn take_keys(&mut self) -> Vec<String> {
+        self.held.clear();
+        self.pressed.drain(..).map(|(name, _)| name).collect()
+    }
 }
 
 impl Play {

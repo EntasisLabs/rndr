@@ -324,6 +324,11 @@ impl Game {
         Some((question, at))
     }
 
+    /// Enter goes on to what is said next.
+    pub fn go_on(&mut self, enter: bool) {
+        self.clicked |= enter && self.play.is_talking();
+    }
+
     /// Whether it is played with a gamepad.
     pub fn is_by_pad(&self) -> bool {
         self.pad == Some(true)
@@ -363,7 +368,8 @@ impl Game {
         });
         Marks {
             camera: play.camera(),
-            heads: heads.collect(),
+            // It would be over their faces.
+            heads: heads.filter(|_| !play.is_talking()).collect(),
             hints: Vec::new(),
         }
     }

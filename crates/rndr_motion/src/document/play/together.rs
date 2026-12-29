@@ -35,9 +35,14 @@ impl Play {
         }
     }
 
+    /// Where the camera is, which is nearer to people while they talk.
+    pub(super) fn films(&self) -> OrbitCamera {
+        self.talk.shot.unwrap_or(self.camera)
+    }
+
     /// Where the camera is now.
     pub(super) fn shaken(&self) -> OrbitCamera {
-        let mut camera = self.camera;
+        let mut camera = self.films();
         let much = self.shakes * self.shakes * self.lead().tall * 0.06;
         if much > 1e-4 {
             let now = self.sparks.now();
@@ -82,7 +87,18 @@ impl Play {
     }
 
     /// How far it is from there to a wall, but no more than `room`.
-    fn room(&self, from: Vec3, back: Vec3, mut room: f32) -> f32 {
+    fn room(&self, from: Vec3, back: Vec3, room: f32) -> f32 {
+        self.room_but(from, back, room, &HashSet::new())
+    }
+
+    /// The same, but for what `own` has.
+    pub(super) fn room_but(
+        &self,
+        from: Vec3,
+        back: Vec3,
+        mut room: f32,
+        own: &HashSet<ObjectId>,
+    ) -> f32 {
         let frame = self.shown();
         let places = self.stage.places(frame);
         let models = self.models();
@@ -95,7 +111,7 @@ impl Play {
             .stage
             .objects
             .iter()
-            .filter(|o| !self.walkers.contains(&o.id) && is_wall(o.id))
+            .filter(|o| !self.walkers.contains(&o.id) && !own.contains(&o.id) && is_wall(o.id))
         {
             let cube = self.stage.place(object, frame, &places).cube;
             // What nobody sees hides nothing.
