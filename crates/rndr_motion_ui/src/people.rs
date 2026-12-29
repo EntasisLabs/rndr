@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use rndr_character::{
     Beard, Bone, BoneId, Brush, Build, Character, Cut, Finish, Garment, Hair, Maps, Paint, Person,
-    Picture, Worn,
+    Picture, Style, Worn,
 };
 use rndr_core::{Color, FileDialog, Wake};
 use rndr_kit::{PointerButton, PointerEvent, PointerKind};
@@ -94,6 +94,20 @@ pub enum PersonNumber {
     Length,
     /// How loose what is picked is.
     Loose,
+    /// [`Person::fringe`].
+    Fringe,
+    /// [`Person::locks`].
+    Locks,
+    /// [`Complexion::freckles`].
+    ///
+    /// [`Complexion::freckles`]: rndr_character::Complexion::freckles
+    Freckles,
+    /// How red the cheeks are.
+    Blush,
+    /// How dark the line around the eyes is.
+    Liner,
+    /// How much lipstick there is.
+    Lipstick,
     /// How large the brush is.
     BrushSize,
     /// How strong the brush is.
@@ -107,6 +121,8 @@ pub enum PersonPart {
     Skin,
     /// Their eyes, which only have a colour.
     Eyes,
+    /// What is on their lips, which only has a colour.
+    Lips,
     /// Their hair, brows and beard.
     Hair,
     /// Something they wear, by where it is in [`Person::clothes`].
@@ -191,6 +207,8 @@ pub enum PersonAct {
     TwoSided(usize, bool),
     /// Try something else by chance, of what this part of the screen is about.
     Chance,
+    /// Be drawn in another way.
+    Style(Style),
     /// Have their hair another way.
     Hair(Option<Hair>),
     /// Have another beard.
@@ -540,6 +558,7 @@ impl Someone {
         if self.picked.is_none() {
             self.picked = match (&self.made, self.tab) {
                 (_, PersonTab::Body) => Some(PersonPart::Skin),
+                (_, PersonTab::Face) if self.group == screen::MAKE_UP => Some(PersonPart::Lips),
                 (_, PersonTab::Face) => Some(PersonPart::Eyes),
                 (_, PersonTab::Hair) => Some(PersonPart::Hair),
                 (Made::Person(person), PersonTab::Clothes) if !person.clothes.is_empty() => {
@@ -675,6 +694,10 @@ impl Someone {
                 color: person.eyes,
                 ..person.skin
             }),
+            (Made::Person(person), PersonPart::Lips) => {
+                let [r, g, b] = person.complexion.lip_color;
+                Some(Finish::new(r, g, b, 0.0, 0.5))
+            }
             (Made::Person(person), PersonPart::Clothes(at)) => {
                 person.clothes.get(at).map(|garment| garment.finish)
             }
@@ -705,6 +728,15 @@ impl Someone {
             (Made::Person(person), PersonPart::Skin) => person.skin = finish,
             (Made::Person(person), PersonPart::Hair) => person.hair_color = finish,
             (Made::Person(person), PersonPart::Eyes) => person.eyes = finish.color,
+            (Made::Person(person), PersonPart::Lips) => {
+                let Color { r, g, b, .. } = finish.color;
+                let look = &mut person.complexion;
+                look.lip_color = [r, g, b];
+                // A colour that nobody would see isn't what was asked for.
+                if look.lipstick == 0.0 {
+                    look.lipstick = 0.8;
+                }
+            }
             (Made::Person(person), PersonPart::Clothes(at)) => person.clothes[at].finish = finish,
             (Made::Person(person), PersonPart::Worn(at)) => person.worn[at].finish = Some(finish),
             (Made::Hand(own), PersonPart::Material(at)) => {
@@ -753,6 +785,7 @@ impl Someone {
             Some(PersonPart::Clothes(at)) => self.person().and_then(|p| p.clothes.get(at)),
             _ => None,
         };
+        let on = |read: fn(&Person) -> f32| self.person().map_or(0.0, read);
         let of = |read: fn(&Build) -> f32| build.map_or(0.0, read);
         let worn = |read: fn(&Garment) -> f32| garment.map_or(0.0, read);
         match which {
@@ -769,6 +802,12 @@ impl Someone {
             PersonNumber::Sleeves => worn(|g| g.sleeves),
             PersonNumber::Length => worn(|g| g.length),
             PersonNumber::Loose => worn(|g| g.loose),
+            PersonNumber::Fringe => on(|p| p.fringe),
+            PersonNumber::Locks => on(|p| p.locks),
+            PersonNumber::Freckles => on(|p| p.complexion.freckles),
+            PersonNumber::Blush => on(|p| p.complexion.blush),
+            PersonNumber::Liner => on(|p| p.complexion.liner),
+            PersonNumber::Lipstick => on(|p| p.complexion.lipstick),
             PersonNumber::BrushSize => self.brush.radius,
             PersonNumber::BrushStrength => self.brush.strength,
         }
@@ -796,6 +835,12 @@ impl Someone {
                 PersonNumber::Ideal => &mut build.ideal,
                 PersonNumber::Looks(at) if at < build.looks.len() => &mut build.looks[at],
                 PersonNumber::Detail(name) => return build.set(name, to),
+                PersonNumber::Fringe => &mut person.fringe,
+                PersonNumber::Locks => &mut person.locks,
+                PersonNumber::Freckles => &mut person.complexion.freckles,
+                PersonNumber::Blush => &mut person.complexion.blush,
+                PersonNumber::Liner => &mut person.complexion.liner,
+                PersonNumber::Lipstick => &mut person.complexion.lipstick,
                 PersonNumber::Sleeves | PersonNumber::Length | PersonNumber::Loose => {
                     let Some(garment) = garment else { return };
                     match which {
@@ -814,8 +859,8 @@ impl Someone {
         let instead: &[Cut] = match cut {
             Cut::Shoes | Cut::Boots => &[Cut::Shoes, Cut::Boots],
             Cut::Trousers | Cut::Skirt => &[Cut::Trousers, Cut::Skirt],
-            Cut::Jacket | Cut::Blazer => &[Cut::Jacket, Cut::Blazer],
-            Cut::Tee | Cut::Shirt => &[Cut::Tee, Cut::Shirt],
+            Cut::Jacket | Cut::Hoodie | Cut::Blazer => &[Cut::Jacket, Cut::Hoodie, Cut::Blazer],
+            Cut::Tee | Cut::Shirt | Cut::Turtleneck => &[Cut::Tee, Cut::Shirt, Cut::Turtleneck],
             _ => &[],
         };
         let mut at = 0;
@@ -858,21 +903,25 @@ impl Someone {
                     person.build.set(slider.name, to);
                 }
                 person.eyes = dice.pick(&screen::EYES);
+                person.complexion.freckles = (dice.roll() * 2.0 - 1.0).max(0.0);
             }
             PersonTab::Hair => {
                 person.hair = Some(dice.pick(&Hair::ALL));
                 let bearded = person.build.man > 0.6 && dice.roll() < 0.4;
                 person.beard = bearded.then(|| dice.pick(&Beard::ALL));
                 person.hair_color.color = dice.pick(&screen::HAIR);
+                let some = |dice: &mut Dice| if dice.roll() < 0.4 { dice.roll() } else { 0.0 };
+                person.fringe = some(&mut dice);
+                person.locks = some(&mut dice);
             }
             PersonTab::Clothes => {
                 let mut wears = vec![
-                    dice.pick(&[Cut::Tank, Cut::Tee, Cut::Shirt]),
+                    dice.pick(&[Cut::Tank, Cut::Tee, Cut::Shirt, Cut::Turtleneck]),
                     dice.pick(&[Cut::Trousers, Cut::Trousers, Cut::Skirt, Cut::Leggings]),
                     dice.pick(&[Cut::Shoes, Cut::Boots]),
                 ];
                 if dice.roll() < 0.5 {
-                    wears.push(dice.pick(&[Cut::Jacket, Cut::Blazer]));
+                    wears.push(dice.pick(&[Cut::Jacket, Cut::Hoodie, Cut::Blazer]));
                 }
                 if dice.roll() < 0.25 {
                     wears.push(Cut::Glasses);
@@ -1136,6 +1185,9 @@ const PLAIN: Finish = Finish::cloth(1.0, 1.0, 1.0);
 fn first_finish(cut: Cut) -> Finish {
     match cut {
         Cut::Tank | Cut::Tee | Cut::Shirt => Finish::cloth(0.92, 0.92, 0.9),
+        Cut::Turtleneck => Finish::cloth(0.10, 0.12, 0.20),
+        Cut::Hoodie => Finish::cloth(0.86, 0.86, 0.88),
+        Cut::Headphones | Cut::Headband => Finish::new(0.90, 0.90, 0.92, 0.0, 0.35),
         Cut::Jacket => Finish::leather(0.12, 0.12, 0.14),
         Cut::Blazer => Finish::cloth(0.13, 0.15, 0.22),
         Cut::Trousers => Finish::cloth(0.17, 0.23, 0.36),
@@ -1178,6 +1230,7 @@ impl Editor {
             clothes: clothes
                 .map(|cut| Garment::new(cut, first_finish(cut)))
                 .into(),
+            style: Style::Real,
             ..Person::default()
         };
         self.open_person(Someone::new("Person", Made::Person(person.into()), None));
@@ -1293,7 +1346,20 @@ impl Editor {
                 who.let_go();
                 who.open_tab(tab);
             }
-            PersonAct::Group(group) => who.group = group,
+            PersonAct::Group(group) => {
+                who.group = group;
+                who.picked = None;
+                who.pick_something();
+            }
+            PersonAct::Style(style) => {
+                who.change_person(|person| person.style = style);
+                if style == Style::Simple && who.group == screen::MAKE_UP {
+                    who.group = "Head";
+                    who.picked = None;
+                    who.pick_something();
+                }
+                who.let_go();
+            }
             PersonAct::More => who.more = !who.more,
             PersonAct::Pictures => who.pictures = !who.pictures,
             PersonAct::Slide(which, to) => who.slide(which, to),

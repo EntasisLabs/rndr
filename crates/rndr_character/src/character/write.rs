@@ -7,7 +7,7 @@ use rndr_core::Color;
 use serde_json::{json, Map, Value};
 
 use super::Character;
-use crate::material::{to_linear, Material, Picture};
+use crate::material::{to_linear, Material, Picture, Stuff};
 use crate::mesh::{Mesh, PointId};
 use crate::rig::BoneId;
 
@@ -487,6 +487,9 @@ fn material<'a>(material: &'a Material, pictures: &mut Vec<&'a Picture>) -> Valu
     }
     if material.two_sided {
         value["doubleSided"] = json!(true);
+    }
+    if material.stuff != Stuff::Plain {
+        value["extras"] = json!({"rndr_stuff": material.stuff.name().to_lowercase()});
     }
     value
 }

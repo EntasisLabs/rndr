@@ -5,7 +5,8 @@ use std::sync::Arc;
 
 use rndr_character::glam::Vec3;
 use rndr_character::{
-    Beard, Build, Character, Cut, Finish, Garment, Hair, Material, Mesh, Person, Picture, Worn,
+    Beard, Build, Character, Complexion, Cut, Finish, Garment, Hair, Material, Mesh, Person,
+    Picture, Stuff, Style, Worn,
 };
 use rndr_core::Color;
 use rndr_motion::{Edit, Model, Motions, Object, Project, Shape};
@@ -49,6 +50,23 @@ fn large() -> Person {
     large.build.set("Jaw width", 0.7);
     large.clothes[0].maps.color = Some(checks());
     large
+}
+
+fn real() -> Person {
+    Person {
+        style: Style::Real,
+        hair: Some(Hair::Bun),
+        fringe: 0.7,
+        locks: 0.6,
+        beard: Some(Beard::Short),
+        complexion: Complexion {
+            freckles: 0.5,
+            lipstick: 0.4,
+            ..Complexion::default()
+        },
+        clothes: wears(&[Cut::Turtleneck, Cut::Hoodie, Cut::Headphones, Cut::Trousers]),
+        ..small()
+    }
 }
 
 fn names(character: &Character) -> Vec<String> {
@@ -406,5 +424,145 @@ fn clothes_change_while_it_is_played() {
     assert!(!play.wear(nix, &taller));
     for _ in 0..10 {
         step(&mut play);
+    }
+}
+
+/// The lowest and the highest place of one of its materials.
+fn part(character: &Character, name: &str) -> [Vec3; 2] {
+    let at = character.materials.iter().position(|m| m.name == name);
+    let faces = character
+        .mesh
+        .faces()
+        .filter(|(_, f)| Some(f.material) == at);
+    let points = faces.flat_map(|(_, f)| f.corners.iter().map(|c| c.point));
+    let places = points.filter_map(|id| Some(character.mesh.point(id)?.at));
+    places.fold([Vec3::INFINITY, Vec3::NEG_INFINITY], |[low, high], at| {
+        [low.min(at), high.max(at)]
+    })
+}
+
+#[test]
+fn someone_real_has_strands_and_says_what_light_does_in_them() {
+    let person = real();
+    let made = person.character();
+    let stuff = |name: &str| {
+        let of = made.materials.iter().find(|m| m.name == name);
+        of.unwrap_or_else(|| panic!("there is no {name}")).stuff
+    };
+    assert_eq!(stuff("Skin"), Stuff::Skin);
+    assert_eq!(stuff("Hair"), Stuff::Hair);
+    assert_eq!(stuff("Beard"), Stuff::Hair);
+    assert_eq!(stuff("Eyes"), Stuff::Eye);
+    assert_eq!(stuff("Hooded jacket"), Stuff::Cloth);
+    let skin = made.materials.iter().find(|m| m.name == "Skin").unwrap();
+    assert!(skin.maps.color.is_some() && skin.maps.surface.is_some());
+
+    // All of it is there again after a file, and so is who they are.
+    let file = person.to_glb().unwrap();
+    assert_eq!(Person::from_glb(&file).unwrap(), person);
+    let read = Character::read(file).unwrap();
+    let all = |of: &Character| -> Vec<Stuff> { of.materials.iter().map(|m| m.stuff).collect() };
+    assert_eq!(all(&read), all(&made));
+    let model = person.model().unwrap();
+    assert!((model.size().y - ends(&made.mesh)[1].y).abs() < 0.05);
+}
+
+#[test]
+fn someone_real_is_as_large_as_someone_simple() {
+    for hair in Hair::ALL {
+        let mut person = Person {
+            hair: Some(hair),
+            style: Style::Real,
+            ..large()
+        };
+        let real = person.character();
+        person.style = Style::Simple;
+        let simple = person.character();
+        assert_eq!(names(&real), names(&simple));
+        for name in ["Skin", "Shirt", "Hair"] {
+            // Hair that is all paint has no strands.
+            if name == "Hair" && hair == Hair::Buzz {
+                continue;
+            }
+            let [low, high] = part(&real, name);
+            assert!(low.is_finite() && high.is_finite(), "{name}, {hair:?}");
+            let [a, b] = part(&simple, name);
+            let off = (low - a).abs().max((high - b).abs()).max_element();
+            assert!(
+                off < if name == "Hair" { 0.14 } else { 0.03 },
+                "{off} for {name}, {hair:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_fringe_comes_down_as_far_as_someone_wants() {
+    let low = |fringe: f32| {
+        let person = Person {
+            style: Style::Real,
+            hair: Some(Hair::Swept),
+            fringe,
+            ..large()
+        };
+        let made = person.character();
+        let at = made.materials.iter().position(|m| m.name == "Hair");
+        let faces = made.mesh.faces().filter(|(_, f)| Some(f.material) == at);
+        let points = faces.flat_map(|(_, f)| f.corners.iter().map(|c| c.point));
+        let places = points.filter_map(|id| Some(made.mesh.point(id)?.at));
+        // In front of the forehead.
+        let front = places.filter(|at| at.x.abs() < 0.03 && at.z > 0.10);
+        front.map(|at| at.y).fold(f32::INFINITY, f32::min)
+    };
+    let [none, some, all] = [0.0, 0.5, 1.0].map(low);
+    assert!(all + 0.01 < some && some < none, "{none}, {some}, {all}");
+}
+
+#[test]
+fn what_a_head_has_on_goes_around_any_head() {
+    for person in [small(), large()] {
+        let person = Person {
+            clothes: wears(&[Cut::Headphones, Cut::Headband]),
+            hair: None,
+            ..person
+        };
+        let made = person.character();
+        let [_, top] = part(&made, "Skin");
+        for name in ["Headphones", "Headband"] {
+            let [low, high] = part(&made, name);
+            // Over it, but not far.
+            let over = high.y - top.y;
+            assert!(
+                (-0.03..0.05).contains(&over),
+                "{name} is {over} over the head"
+            );
+            assert!((low.x + high.x).abs() < 0.01, "{name} is to one side");
+        }
+        let [low, _] = part(&made, "Headphone pads");
+        assert!(low.y > top.y - 0.25, "they are on the ears");
+    }
+}
+
+#[test]
+fn a_picture_on_clothes_is_seen_whole() {
+    for cut in [Cut::Tee, Cut::Trousers, Cut::Skirt] {
+        let person = Person {
+            clothes: wears(&[cut]),
+            ..small()
+        };
+        let made = person.character();
+        let at = made.materials.iter().position(|m| m.name == cut.name());
+        let faces = made.mesh.faces().filter(|(_, f)| Some(f.material) == at);
+        let uvs = faces.flat_map(|(_, f)| f.corners.iter().map(|c| c.uv.to_array()));
+        let (mut low, mut high) = ([1.0_f32; 2], [0.0_f32; 2]);
+        for uv in uvs {
+            for axis in 0..2 {
+                low[axis] = low[axis].min(uv[axis]);
+                high[axis] = high[axis].max(uv[axis]);
+            }
+        }
+        assert!(low.iter().chain(&high).all(|n| (0.0..=1.0).contains(n)));
+        let most = (high[0] - low[0]).max(high[1] - low[1]);
+        assert!(most > 0.4, "{} is on {most} of it", cut.name());
     }
 }

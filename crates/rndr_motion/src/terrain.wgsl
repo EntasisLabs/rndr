@@ -51,6 +51,9 @@ fn terrain_fs(in: TerrainOut) -> @location(0) vec4<f32> {
         1.0,
         0.0,
         false,
+        STUFF_PLAIN,
+        vec3<f32>(0.0, 1.0, 0.0),
+        n,
     );
     return shade_pbr(mat, in.world, n, 0.0, in.clip.xy, vec3<f32>(0.0), vec3<f32>(0.0));
 }
@@ -212,6 +215,9 @@ fn foliage_fs(in: FoliageOut) -> @location(0) vec4<f32> {
         1.0,
         0.0,
         false,
+        STUFF_PLAIN,
+        vec3<f32>(0.0, 1.0, 0.0),
+        n,
     );
     return shade_pbr(mat, in.world, n, 0.0, in.clip.xy, vec3<f32>(0.0), vec3<f32>(0.0));
 }
