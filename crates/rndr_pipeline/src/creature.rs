@@ -1762,6 +1762,8 @@ pub struct CreatureMaterialSpec {
     pub stuff: rndr_character::Stuff,
     /// Optional baked PBR texture maps embedded directly into the exported `.glb`.
     pub maps: rndr_character::Maps,
+    /// Optional advanced glTF 2.0 PBR extensions (clearcoat, cloth sheen, anisotropy, subsurface).
+    pub extensions: rndr_character::PbrExtensions,
 }
 
 impl CreatureMaterialSpec {
@@ -1774,6 +1776,7 @@ impl CreatureMaterialSpec {
             metallic,
             stuff: rndr_character::Stuff::Plain,
             maps: rndr_character::Maps::default(),
+            extensions: rndr_character::PbrExtensions::default(),
         }
     }
 
@@ -1793,6 +1796,13 @@ impl CreatureMaterialSpec {
         self
     }
 
+    /// Attaches advanced glTF 2.0 PBR extensions (clearcoat, sheen, anisotropy, subsurface).
+    #[must_use]
+    pub fn with_extensions(mut self, extensions: rndr_character::PbrExtensions) -> Self {
+        self.extensions = extensions;
+        self
+    }
+
     /// Converts this specification into a [`rndr_character::Material`].
     pub fn to_material(&self) -> Material {
         let mut mat = Material::new(self.name.clone(), self.color);
@@ -1808,6 +1818,7 @@ impl CreatureMaterialSpec {
         };
         mat.stuff = self.stuff;
         mat.maps = self.maps.clone();
+        mat.extensions = self.extensions;
         mat
     }
 }

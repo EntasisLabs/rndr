@@ -20,7 +20,7 @@ pub use build::{sliders, Build, Slider};
 pub use character::Character;
 pub use glam;
 pub use hair::{Beard, Hair};
-pub use material::{Finish, Maps, Material, Picture, Stuff};
+pub use material::{Finish, Maps, Material, PbrExtensions, Picture, Stuff};
 pub use mesh::{Corner, Face, FaceId, Mesh, Point, PointId, ShapeKey, Weights};
 pub use motion::{BoneTrack, Motion};
 pub use person::{Person, Style};

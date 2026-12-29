@@ -136,6 +136,24 @@ pub(crate) struct PbrMaterial {
     pub unlit: bool,
     /// What light does in it.
     pub stuff: Stuff,
+    /// Clearcoat layer intensity in `[0.0, 1.0]` (`KHR_materials_clearcoat`).
+    pub clearcoat_factor: f32,
+    /// Clearcoat layer roughness in `[0.0, 1.0]` (`KHR_materials_clearcoat`).
+    pub clearcoat_roughness: f32,
+    /// Linear RGB sheen color factor (`KHR_materials_sheen`).
+    pub sheen_color: [f32; 3],
+    /// Sheen layer roughness in `[0.0, 1.0]` (`KHR_materials_sheen`).
+    pub sheen_roughness: f32,
+    /// Anisotropy strength in `[0.0, 1.0]` (`KHR_materials_anisotropy`).
+    pub anisotropy_strength: f32,
+    /// Anisotropy direction rotation in radians (`KHR_materials_anisotropy`).
+    pub anisotropy_rotation: f32,
+    /// Subsurface scattering strength in `[0.0, 1.0]` (`extras.rndr_subsurface`).
+    pub subsurface_strength: f32,
+    /// Linear RGB subsurface scatter color (`extras.rndr_subsurface`).
+    pub subsurface_color: [f32; 3],
+    /// Subsurface scatter distance in world meters (`extras.rndr_subsurface`).
+    pub subsurface_extent: f32,
 }
 
 impl Default for PbrMaterial {
@@ -153,6 +171,15 @@ impl Default for PbrMaterial {
             uv_maps: [UvMap::default(); 5],
             unlit: false,
             stuff: Stuff::Plain,
+            clearcoat_factor: 0.0,
+            clearcoat_roughness: 0.0,
+            sheen_color: [0.0, 0.0, 0.0],
+            sheen_roughness: 0.0,
+            anisotropy_strength: 0.0,
+            anisotropy_rotation: 0.0,
+            subsurface_strength: 0.0,
+            subsurface_color: [0.0, 0.0, 0.0],
+            subsurface_extent: 0.0,
         }
     }
 }
@@ -168,6 +195,24 @@ pub(crate) struct RawMaterialInfo {
     pub occlusion_xform: Option<UvMap>,
     /// What light does in it.
     pub stuff: Stuff,
+    /// Clearcoat layer intensity (`KHR_materials_clearcoat.clearcoatFactor`).
+    pub clearcoat_factor: f32,
+    /// Clearcoat layer roughness (`KHR_materials_clearcoat.clearcoatRoughnessFactor`).
+    pub clearcoat_roughness: f32,
+    /// Linear RGB sheen color (`KHR_materials_sheen.sheenColorFactor`).
+    pub sheen_color: [f32; 3],
+    /// Sheen roughness (`KHR_materials_sheen.sheenRoughnessFactor`).
+    pub sheen_roughness: f32,
+    /// Anisotropy strength (`KHR_materials_anisotropy.anisotropyStrength`).
+    pub anisotropy_strength: f32,
+    /// Anisotropy rotation in radians (`KHR_materials_anisotropy.anisotropyRotation`).
+    pub anisotropy_rotation: f32,
+    /// Subsurface scattering strength (`extras.rndr_subsurface.strength`).
+    pub subsurface_strength: f32,
+    /// Linear RGB subsurface scatter color (`extras.rndr_subsurface.color`).
+    pub subsurface_color: [f32; 3],
+    /// Subsurface scatter distance in meters (`extras.rndr_subsurface.extent`).
+    pub subsurface_extent: f32,
 }
 
 fn json_uv_transform(tex_obj: Option<&serde_json::Value>, base_tex_coord: u32) -> Option<UvMap> {
@@ -213,8 +258,46 @@ fn json_uv_transform(tex_obj: Option<&serde_json::Value>, base_tex_coord: u32) -
     Some(map)
 }
 
+fn json_unit(obj: &serde_json::Value, key: &str) -> f32 {
+    obj.get(key)
+        .and_then(serde_json::Value::as_f64)
+        .map_or(0.0, |v| sanitize_unit(v as f32, 0.0))
+}
+
+fn json_unit_rgb(obj: &serde_json::Value, key: &str) -> [f32; 3] {
+    let Some(arr) = obj.get(key).and_then(serde_json::Value::as_array) else {
+        return [0.0, 0.0, 0.0];
+    };
+    if arr.len() < 3 {
+        return [0.0, 0.0, 0.0];
+    }
+    let ch = |idx: usize| {
+        arr[idx]
+            .as_f64()
+            .map_or(0.0, |v| sanitize_unit(v as f32, 0.0))
+    };
+    [ch(0), ch(1), ch(2)]
+}
+
+fn json_subsurface(extras: Option<&serde_json::Value>) -> (f32, [f32; 3], f32) {
+    let Some(sss) = extras.and_then(|e| e.get("rndr_subsurface")) else {
+        return (0.0, [0.0, 0.0, 0.0], 0.0);
+    };
+    let strength = json_unit(sss, "strength");
+    let color = json_unit_rgb(sss, "color");
+    let extent = sss
+        .get("extent")
+        .and_then(serde_json::Value::as_f64)
+        .map(|v| v as f32)
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .unwrap_or(0.0);
+    (strength, color, extent)
+}
+
 /// Inspects raw glTF/GLB JSON to extract fields not surfaced by `gltf`'s typed API
-/// (explicit metallic/roughness presence and `KHR_texture_transform` on normal/occlusion maps).
+/// (explicit metallic/roughness presence, `KHR_texture_transform` on normal/occlusion maps,
+/// `KHR_materials_clearcoat`, `KHR_materials_sheen`, `KHR_materials_anisotropy`,
+/// and `extras.rndr_subsurface`).
 pub(crate) fn raw_material_info(file: &[u8]) -> Vec<RawMaterialInfo> {
     let json_slice = if file.len() >= 20 && &file[0..4] == b"glTF" {
         let chunk_len = u32::from_le_bytes([file[12], file[13], file[14], file[15]]) as usize;
@@ -252,11 +335,37 @@ pub(crate) fn raw_material_info(file: &[u8]) -> Vec<RawMaterialInfo> {
                 .and_then(|v| v.get("texCoord"))
                 .and_then(|v| v.as_u64())
                 .unwrap_or(0) as u32;
+            let extensions = mat.get("extensions");
+            let clearcoat = extensions.and_then(|e| e.get("KHR_materials_clearcoat"));
+            let clearcoat_factor = clearcoat.map_or(0.0, |c| json_unit(c, "clearcoatFactor"));
+            let clearcoat_roughness =
+                clearcoat.map_or(0.0, |c| json_unit(c, "clearcoatRoughnessFactor"));
+            let sheen = extensions.and_then(|e| e.get("KHR_materials_sheen"));
+            let sheen_color =
+                sheen.map_or([0.0, 0.0, 0.0], |s| json_unit_rgb(s, "sheenColorFactor"));
+            let sheen_roughness = sheen.map_or(0.0, |s| json_unit(s, "sheenRoughnessFactor"));
+            let aniso = extensions.and_then(|e| e.get("KHR_materials_anisotropy"));
+            let anisotropy_strength = aniso.map_or(0.0, |a| json_unit(a, "anisotropyStrength"));
+            let anisotropy_rotation = aniso
+                .and_then(|a| a.get("anisotropyRotation"))
+                .and_then(serde_json::Value::as_f64)
+                .map_or(0.0, |v| sanitize_finite(v as f32, 0.0));
+            let (subsurface_strength, subsurface_color, subsurface_extent) =
+                json_subsurface(mat.get("extras"));
             RawMaterialInfo {
                 explicit_mr,
                 normal_xform: json_uv_transform(normal_obj, normal_tc),
                 occlusion_xform: json_uv_transform(occ_obj, occ_tc),
                 stuff: Stuff::read(mat),
+                clearcoat_factor,
+                clearcoat_roughness,
+                sheen_color,
+                sheen_roughness,
+                anisotropy_strength,
+                anisotropy_rotation,
+                subsurface_strength,
+                subsurface_color,
+                subsurface_extent,
             }
         })
         .collect()
@@ -370,6 +479,27 @@ impl PbrMaterial {
             Vec3::ZERO
         };
 
+        let (subsurface_strength, subsurface_color, subsurface_extent) =
+            if raw.subsurface_strength > 0.0
+                || raw.subsurface_color != [0.0, 0.0, 0.0]
+                || raw.subsurface_extent > 0.0
+            {
+                (
+                    sanitize_unit(raw.subsurface_strength, 0.0),
+                    raw.subsurface_color.map(|c| sanitize_unit(c, 0.0)),
+                    if raw.subsurface_extent.is_finite() && raw.subsurface_extent > 0.0 {
+                        raw.subsurface_extent
+                    } else {
+                        0.0
+                    },
+                )
+            } else {
+                let parsed = material.extras().as_ref().and_then(|raw_ext| {
+                    serde_json::from_str::<serde_json::Value>(raw_ext.get()).ok()
+                });
+                json_subsurface(parsed.as_ref())
+            };
+
         (
             Self {
                 metallic,
@@ -384,6 +514,15 @@ impl PbrMaterial {
                 uv_maps,
                 unlit: material.unlit(),
                 stuff: raw.stuff,
+                clearcoat_factor: sanitize_unit(raw.clearcoat_factor, 0.0),
+                clearcoat_roughness: sanitize_unit(raw.clearcoat_roughness, 0.0),
+                sheen_color: raw.sheen_color.map(|c| sanitize_unit(c, 0.0)),
+                sheen_roughness: sanitize_unit(raw.sheen_roughness, 0.0),
+                anisotropy_strength: sanitize_unit(raw.anisotropy_strength, 0.0),
+                anisotropy_rotation: sanitize_finite(raw.anisotropy_rotation, 0.0),
+                subsurface_strength,
+                subsurface_color,
+                subsurface_extent,
             },
             base_color_override,
         )
@@ -822,5 +961,119 @@ mod tests {
         assert!(piece.blend);
         assert_eq!(piece.cutoff, 0.0);
         assert!((piece.color.w - 0.4).abs() < 1e-6);
+    }
+
+    #[test]
+    fn parses_clearcoat_sheen_anisotropy_and_subsurface_extensions() {
+        let material = json!({
+            "pbrMetallicRoughness": {
+                "baseColorFactor": [0.8, 0.7, 0.6, 1.0],
+                "metallicFactor": 0.1,
+                "roughnessFactor": 0.4
+            },
+            "extensions": {
+                "KHR_materials_clearcoat": {
+                    "clearcoatFactor": 0.85,
+                    "clearcoatRoughnessFactor": 0.12
+                },
+                "KHR_materials_sheen": {
+                    "sheenColorFactor": [0.9, 0.5, 0.25],
+                    "sheenRoughnessFactor": 0.6
+                },
+                "KHR_materials_anisotropy": {
+                    "anisotropyStrength": 0.7,
+                    "anisotropyRotation": -0.785
+                }
+            },
+            "extras": {
+                "rndr_stuff": "skin",
+                "rndr_subsurface": {
+                    "strength": 0.55,
+                    "color": [0.95, 0.2, 0.1],
+                    "extent": 0.025
+                }
+            }
+        });
+        let glb = build_glb(
+            Some(material),
+            0,
+            &[
+                "KHR_materials_clearcoat",
+                "KHR_materials_sheen",
+                "KHR_materials_anisotropy",
+            ],
+        );
+        let model = Model::read(glb).unwrap();
+        let pbr = &model.pieces[0].pbr;
+
+        assert!((pbr.clearcoat_factor - 0.85).abs() < 1e-6);
+        assert!((pbr.clearcoat_roughness - 0.12).abs() < 1e-6);
+        assert!((pbr.sheen_color[0] - 0.9).abs() < 1e-6);
+        assert!((pbr.sheen_color[1] - 0.5).abs() < 1e-6);
+        assert!((pbr.sheen_color[2] - 0.25).abs() < 1e-6);
+        assert!((pbr.sheen_roughness - 0.6).abs() < 1e-6);
+        assert!((pbr.anisotropy_strength - 0.7).abs() < 1e-6);
+        assert!((pbr.anisotropy_rotation - (-0.785)).abs() < 1e-6);
+        assert_eq!(pbr.stuff, super::Stuff::Skin);
+        assert!((pbr.subsurface_strength - 0.55).abs() < 1e-6);
+        assert!((pbr.subsurface_color[0] - 0.95).abs() < 1e-6);
+        assert!((pbr.subsurface_color[1] - 0.2).abs() < 1e-6);
+        assert!((pbr.subsurface_color[2] - 0.1).abs() < 1e-6);
+        assert!((pbr.subsurface_extent - 0.025).abs() < 1e-6);
+    }
+
+    #[test]
+    fn default_and_out_of_range_pbr_extensions_are_sanitized() {
+        // Default material has all advanced extensions zeroed.
+        let default_pbr = PbrMaterial::default();
+        assert_eq!(default_pbr.clearcoat_factor, 0.0);
+        assert_eq!(default_pbr.clearcoat_roughness, 0.0);
+        assert_eq!(default_pbr.sheen_color, [0.0, 0.0, 0.0]);
+        assert_eq!(default_pbr.sheen_roughness, 0.0);
+        assert_eq!(default_pbr.anisotropy_strength, 0.0);
+        assert_eq!(default_pbr.anisotropy_rotation, 0.0);
+        assert_eq!(default_pbr.subsurface_strength, 0.0);
+        assert_eq!(default_pbr.subsurface_color, [0.0, 0.0, 0.0]);
+        assert_eq!(default_pbr.subsurface_extent, 0.0);
+
+        // Out-of-range values are clamped cleanly.
+        let clamped = json!({
+            "pbrMetallicRoughness": {
+                "metallicFactor": 0.0,
+                "roughnessFactor": 0.5
+            },
+            "extensions": {
+                "KHR_materials_clearcoat": {
+                    "clearcoatFactor": 2.5,
+                    "clearcoatRoughnessFactor": -0.3
+                },
+                "KHR_materials_sheen": {
+                    "sheenColorFactor": [1.5, -0.2, 0.5],
+                    "sheenRoughnessFactor": 3.0
+                },
+                "KHR_materials_anisotropy": {
+                    "anisotropyStrength": 4.0,
+                    "anisotropyRotation": 6.28
+                }
+            },
+            "extras": {
+                "rndr_subsurface": {
+                    "strength": -1.0,
+                    "color": [2.0, 0.5, -0.1],
+                    "extent": -0.5
+                }
+            }
+        });
+        let model = Model::read(build_glb(Some(clamped), 0, &[])).unwrap();
+        let pbr = &model.pieces[0].pbr;
+        assert_eq!(pbr.clearcoat_factor, 1.0);
+        assert_eq!(pbr.clearcoat_roughness, 0.0);
+        assert_eq!(pbr.sheen_color, [1.0, 0.0, 0.5]);
+        assert_eq!(pbr.sheen_roughness, 1.0);
+        assert_eq!(pbr.anisotropy_strength, 1.0);
+        assert!((pbr.anisotropy_rotation - 6.28).abs() < 1e-5);
+        assert_eq!(pbr.subsurface_strength, 0.0);
+        assert_eq!(pbr.subsurface_color, [1.0, 0.5, 0.0]);
+        assert_eq!(pbr.subsurface_extent, 0.0);
     }
 }

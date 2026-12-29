@@ -1,8 +1,8 @@
 //! Writes a character as a binary glTF 2.0 file.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use glam::Vec3;
+use glam::{Vec2, Vec3};
 use rndr_core::Color;
 use serde_json::{json, Map, Value};
 
@@ -186,8 +186,11 @@ impl Character {
 
         let animations = self.animations(&mut numbers, &names, node);
         let mut pictures: Vec<&Picture> = Vec::new();
+        let mut extensions_used: BTreeSet<&'static str> = BTreeSet::new();
         let used = used.into_iter().map(|at| &self.materials[at]);
-        let materials: Vec<Value> = used.map(|m| material(m, &mut pictures)).collect();
+        let materials: Vec<Value> = used
+            .map(|m| material(m, &mut pictures, &mut extensions_used))
+            .collect();
         let mut images = Vec::new();
         for picture in &pictures {
             let view = numbers.view(picture.file(), None);
@@ -199,6 +202,12 @@ impl Character {
             "asset".into(),
             json!({"version": "2.0", "generator": "rndr_character"}),
         );
+        if !extensions_used.is_empty() {
+            file.insert(
+                "extensionsUsed".into(),
+                json!(extensions_used.into_iter().collect::<Vec<_>>()),
+            );
+        }
         file.insert("scene".into(), json!(0));
         file.insert("scenes".into(), json!([{"nodes": tops}]));
         file.insert("nodes".into(), json!(nodes));
@@ -317,10 +326,12 @@ impl Character {
                 "bufferView": indices, "componentType": LONG,
                 "count": part.indices.len(), "type": "SCALAR",
             }));
+            let tangents = compute_tangents(&at_places, &part.normals, &part.uvs, &part.indices);
             let mut primitive = json!({
                 "attributes": {
                     "POSITION": numbers.floats(&at_places, true, POINTS),
                     "NORMAL": numbers.floats(&part.normals, false, POINTS),
+                    "TANGENT": numbers.floats(&tangents, false, POINTS),
                     "TEXCOORD_0": numbers.floats(&part.uvs, false, POINTS),
                     "JOINTS_0": binds,
                     "WEIGHTS_0": numbers.floats(&shares, false, POINTS),
@@ -440,7 +451,97 @@ fn target(numbers: &mut Numbers, part: &Part, shape: &Moves) -> Value {
     })
 }
 
-fn material<'a>(material: &'a Material, pictures: &mut Vec<&'a Picture>) -> Value {
+/// Computes area-weighted, Gram-Schmidt orthogonalized `VEC4` vertex tangents
+/// (`[tx, ty, tz, w]`) with unit XYZ and handedness `w` in `{-1.0, +1.0}` such that
+/// `B = w * cross(N, T)` points up in a picture (`-V`, matching Y-up normal maps).
+fn compute_tangents(
+    positions: &[[f32; 3]],
+    normals: &[[f32; 3]],
+    uvs: &[[f32; 2]],
+    indices: &[u32],
+) -> Vec<[f32; 4]> {
+    const EPSILON: f32 = 1e-12;
+    let count = positions.len();
+    let mut tan_acc = vec![Vec3::ZERO; count];
+    let mut bitan_acc = vec![Vec3::ZERO; count];
+
+    for tri in indices.as_chunks::<3>().0 {
+        let [i0, i1, i2] = tri.map(|i| i as usize);
+        if i0 >= count || i1 >= count || i2 >= count {
+            continue;
+        }
+        let p0 = Vec3::from(positions[i0]);
+        let p1 = Vec3::from(positions[i1]);
+        let p2 = Vec3::from(positions[i2]);
+        let uv0 = Vec2::from(uvs[i0]);
+        let uv1 = Vec2::from(uvs[i1]);
+        let uv2 = Vec2::from(uvs[i2]);
+
+        let e1 = p1 - p0;
+        let e2 = p2 - p0;
+        let area = e1.cross(e2).length();
+        if !area.is_finite() || area <= EPSILON {
+            continue;
+        }
+
+        let duv1 = uv1 - uv0;
+        let duv2 = uv2 - uv0;
+        let det = duv1.x * duv2.y - duv1.y * duv2.x;
+        if !det.is_finite() || det.abs() <= EPSILON {
+            continue;
+        }
+
+        let inv_det = 1.0 / det;
+        let t_tri = (e1 * duv2.y - e2 * duv1.y) * inv_det;
+        let b_tri = (e2 * duv1.x - e1 * duv2.x) * inv_det;
+        let (Some(t_dir), Some(b_dir)) = (t_tri.try_normalize(), b_tri.try_normalize()) else {
+            continue;
+        };
+
+        let t_weighted = t_dir * area;
+        let b_weighted = b_dir * area;
+        for idx in [i0, i1, i2] {
+            tan_acc[idx] += t_weighted;
+            bitan_acc[idx] += b_weighted;
+        }
+    }
+
+    (0..count)
+        .map(|i| {
+            let n = Vec3::from(normals[i]).try_normalize().unwrap_or(Vec3::Y);
+            let t_acc = tan_acc[i];
+            let ortho = t_acc - n * n.dot(t_acc);
+            let len_sq = ortho.length_squared();
+            if len_sq > EPSILON && len_sq.is_finite() {
+                let t = ortho / len_sq.sqrt();
+                let w = if n.cross(t).dot(bitan_acc[i]) > 0.0 {
+                    -1.0
+                } else {
+                    1.0
+                };
+                [t.x, t.y, t.z, w]
+            } else {
+                let reference = if n.y.abs() < 0.999 { Vec3::Y } else { Vec3::X };
+                let t = reference.cross(n).normalize();
+                [t.x, t.y, t.z, 1.0]
+            }
+        })
+        .collect()
+}
+
+fn clamp_unit(value: f32) -> f32 {
+    if value.is_finite() {
+        value.clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
+fn material<'a>(
+    material: &'a Material,
+    pictures: &mut Vec<&'a Picture>,
+    extensions_used: &mut BTreeSet<&'static str>,
+) -> Value {
     let mut texture = |picture: &'a Option<Picture>| {
         let picture = picture.as_ref()?;
         let known = pictures.iter().position(|known| known.is(picture));
@@ -488,8 +589,72 @@ fn material<'a>(material: &'a Material, pictures: &mut Vec<&'a Picture>) -> Valu
     if material.two_sided {
         value["doubleSided"] = json!(true);
     }
+
+    let ext = material.extensions;
+    let mut extensions = Map::new();
+    if ext.has_clearcoat() {
+        extensions.insert(
+            "KHR_materials_clearcoat".into(),
+            json!({
+                "clearcoatFactor": clamp_unit(ext.clearcoat_factor),
+                "clearcoatRoughnessFactor": clamp_unit(ext.clearcoat_roughness),
+            }),
+        );
+        extensions_used.insert("KHR_materials_clearcoat");
+    }
+    if ext.has_sheen() {
+        extensions.insert(
+            "KHR_materials_sheen".into(),
+            json!({
+                "sheenColorFactor": ext.sheen_color.map(clamp_unit),
+                "sheenRoughnessFactor": clamp_unit(ext.sheen_roughness),
+            }),
+        );
+        extensions_used.insert("KHR_materials_sheen");
+    }
+    if ext.has_anisotropy() {
+        let rotation = if ext.anisotropy_rotation.is_finite() {
+            ext.anisotropy_rotation
+        } else {
+            0.0
+        };
+        extensions.insert(
+            "KHR_materials_anisotropy".into(),
+            json!({
+                "anisotropyStrength": clamp_unit(ext.anisotropy_strength),
+                "anisotropyRotation": rotation,
+            }),
+        );
+        extensions_used.insert("KHR_materials_anisotropy");
+    }
+    if !extensions.is_empty() {
+        value["extensions"] = Value::Object(extensions);
+    }
+
+    let mut extras = Map::new();
     if material.stuff != Stuff::Plain {
-        value["extras"] = json!({"rndr_stuff": material.stuff.name().to_lowercase()});
+        extras.insert(
+            "rndr_stuff".into(),
+            json!(material.stuff.name().to_lowercase()),
+        );
+    }
+    if ext.has_subsurface() {
+        let extent = if ext.subsurface_extent.is_finite() && ext.subsurface_extent > 0.0 {
+            ext.subsurface_extent
+        } else {
+            0.0
+        };
+        extras.insert(
+            "rndr_subsurface".into(),
+            json!({
+                "strength": clamp_unit(ext.subsurface_strength),
+                "color": ext.subsurface_color.map(clamp_unit),
+                "extent": extent,
+            }),
+        );
+    }
+    if !extras.is_empty() {
+        value["extras"] = Value::Object(extras);
     }
     value
 }
@@ -509,4 +674,193 @@ fn pack(json: &Value, bytes: &[u8]) -> Result<Vec<u8>, String> {
         file.extend_from_slice(part);
     }
     Ok(file)
+}
+
+#[cfg(test)]
+mod tests {
+    use glam::{Vec2, Vec3};
+    use rndr_core::Color;
+    use rndr_motion::Model;
+
+    use crate::character::read::apart;
+    use crate::material::{Material, PbrExtensions, Stuff};
+    use crate::mesh::{Corner, Weights};
+    use crate::Character;
+
+    fn quad_character(material: Material, uvs: [[f32; 2]; 4]) -> Character {
+        let mut character = Character::default();
+        let root = character.rig.add_bone("Root", None, Vec3::ZERO).unwrap();
+        character.materials.push(material);
+        let pts = [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+        ]
+        .map(|[x, y, z]| {
+            character
+                .mesh
+                .add_point(Vec3::new(x, y, z), Weights::of(root))
+        });
+        let corners = (0..4)
+            .map(|i| Corner::new(pts[i], Vec2::from(uvs[i])))
+            .collect();
+        character.mesh.add_face(corners, 0);
+        character
+    }
+
+    #[test]
+    fn to_glb_emits_valid_vec4_tangents_and_loads_in_motion_model() {
+        let character = quad_character(
+            Material::new("Quad", Color::WHITE),
+            [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+        );
+        let glb = character.to_glb().unwrap();
+
+        let (json, _) = apart(&glb).unwrap();
+        let prim = &json["meshes"][0]["primitives"][0];
+        let tangent_acc_idx = prim["attributes"]["TANGENT"]
+            .as_u64()
+            .expect("TANGENT attribute must be present") as usize;
+        let tangent_acc = &json["accessors"][tangent_acc_idx];
+        assert_eq!(tangent_acc["type"], "VEC4");
+        assert_eq!(tangent_acc["componentType"], 5126);
+        assert_eq!(tangent_acc["count"], 4);
+
+        // Verify parsed glTF tangents are unit length, orthogonal to normals, and |w| == 1.0.
+        let doc = gltf::Gltf::from_slice(&glb).unwrap();
+        let blob = doc.blob.as_deref().unwrap();
+        let gltf_prim = doc.meshes().next().unwrap().primitives().next().unwrap();
+        let reader = gltf_prim.reader(|_| Some(blob));
+        let normals: Vec<[f32; 3]> = reader.read_normals().unwrap().collect();
+        let tangents: Vec<[f32; 4]> = reader
+            .read_tangents()
+            .expect("glTF reader must find TANGENT")
+            .collect();
+        assert_eq!(tangents.len(), 4);
+        for (n, t) in normals.iter().zip(&tangents) {
+            let n = Vec3::from(*n).normalize();
+            let tv = Vec3::new(t[0], t[1], t[2]);
+            assert!((tv.length() - 1.0).abs() < 1e-5, "non-unit tangent: {t:?}");
+            assert!(
+                tv.dot(n).abs() < 1e-5,
+                "tangent not orthogonal to normal: T={tv}, N={n}"
+            );
+            assert!(t[3].abs() == 1.0, "handedness must be ±1.0, got {}", t[3]);
+            // +U = +X, +V = +Y, N = +Z => T = +X, w = -1.0 (B = -Y = -V).
+            assert!(tv.abs_diff_eq(Vec3::X, 1e-5), "expected +X, got {tv}");
+            assert_eq!(t[3], -1.0);
+        }
+
+        // Must also parse cleanly through rndr_motion::Model::read.
+        let model = Model::read(glb).unwrap();
+        assert!(!model.file().is_empty());
+        assert_eq!(model.bone_names(), vec!["Root"]);
+    }
+
+    #[test]
+    fn to_glb_degenerate_uvs_produce_valid_orthonormal_fallback_tangents() {
+        let character = quad_character(Material::new("Degenerate", Color::WHITE), [[0.5, 0.5]; 4]);
+        let glb = character.to_glb().unwrap();
+        let doc = gltf::Gltf::from_slice(&glb).unwrap();
+        let blob = doc.blob.as_deref().unwrap();
+        let gltf_prim = doc.meshes().next().unwrap().primitives().next().unwrap();
+        let reader = gltf_prim.reader(|_| Some(blob));
+        let normals: Vec<[f32; 3]> = reader.read_normals().unwrap().collect();
+        let tangents: Vec<[f32; 4]> = reader.read_tangents().unwrap().collect();
+        assert_eq!(tangents.len(), 4);
+        for (n, t) in normals.iter().zip(&tangents) {
+            let n = Vec3::from(*n).normalize();
+            let tv = Vec3::new(t[0], t[1], t[2]);
+            assert!(tv.is_finite());
+            assert!((tv.length() - 1.0).abs() < 1e-5);
+            assert!(tv.dot(n).abs() < 1e-5);
+            assert_eq!(t[3].abs(), 1.0);
+        }
+        assert!(Model::read(glb).is_ok());
+    }
+
+    #[test]
+    fn default_pbr_extensions_emit_no_extensions_used_or_material_extensions() {
+        let mat = Material::new("Plain", Color::WHITE);
+        assert!(mat.extensions.is_default());
+        assert!(!mat.extensions.has_clearcoat());
+        assert!(!mat.extensions.has_sheen());
+        assert!(!mat.extensions.has_anisotropy());
+        assert!(!mat.extensions.has_subsurface());
+
+        let character = quad_character(mat, [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]);
+        let glb = character.to_glb().unwrap();
+        let (json, _) = apart(&glb).unwrap();
+        assert!(
+            json.get("extensionsUsed").is_none(),
+            "default material must not emit extensionsUsed: {json}"
+        );
+        assert!(
+            json["materials"][0].get("extensions").is_none(),
+            "default material must not emit material.extensions"
+        );
+        assert!(
+            json["materials"][0].get("extras").is_none(),
+            "default plain material must not emit material.extras"
+        );
+
+        let read_back = Character::read(glb).unwrap();
+        assert_eq!(read_back.materials[0].extensions, PbrExtensions::default());
+    }
+
+    #[test]
+    fn pbr_extensions_round_trip_through_glb_and_character_read() {
+        let ext = PbrExtensions {
+            clearcoat_factor: 0.75,
+            clearcoat_roughness: 0.15,
+            sheen_color: [0.8, 0.4, 0.2],
+            sheen_roughness: 0.55,
+            anisotropy_strength: 0.65,
+            anisotropy_rotation: 1.25,
+            subsurface_strength: 0.45,
+            subsurface_color: [0.9, 0.25, 0.15],
+            subsurface_extent: 0.018,
+        };
+        assert!(!ext.is_default());
+        assert!(ext.has_clearcoat());
+        assert!(ext.has_sheen());
+        assert!(ext.has_anisotropy());
+        assert!(ext.has_subsurface());
+
+        let mut mat = Material::new("Fancy", Color::WHITE);
+        mat.stuff = Stuff::Skin;
+        mat.extensions = ext;
+
+        let character = quad_character(mat, [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]);
+        let glb = character.to_glb().unwrap();
+
+        let (json, _) = apart(&glb).unwrap();
+        let used = json["extensionsUsed"]
+            .as_array()
+            .expect("extensionsUsed must be present");
+        let used_names: Vec<&str> = used.iter().filter_map(|v| v.as_str()).collect();
+        assert_eq!(
+            used_names,
+            vec![
+                "KHR_materials_anisotropy",
+                "KHR_materials_clearcoat",
+                "KHR_materials_sheen",
+            ]
+        );
+        assert!(json["materials"][0]["extensions"]["KHR_materials_clearcoat"].is_object());
+        assert!(json["materials"][0]["extensions"]["KHR_materials_sheen"].is_object());
+        assert!(json["materials"][0]["extensions"]["KHR_materials_anisotropy"].is_object());
+        assert_eq!(json["materials"][0]["extras"]["rndr_stuff"], "skin");
+        assert!(json["materials"][0]["extras"]["rndr_subsurface"].is_object());
+
+        // Round-trip through Character::read (which also validates via Model::read).
+        let read_back = Character::read(glb.clone()).unwrap();
+        assert_eq!(read_back.materials.len(), 1);
+        assert_eq!(read_back.materials[0].stuff, Stuff::Skin);
+        assert_eq!(read_back.materials[0].extensions, ext);
+
+        // And directly through rndr_motion::Model::read.
+        assert!(Model::read(glb).is_ok());
+    }
 }

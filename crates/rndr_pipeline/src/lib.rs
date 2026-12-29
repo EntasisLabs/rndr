@@ -12,9 +12,16 @@
 //!   non-destructive [`ModifierStack`], and [`KitbashAssembly`] over
 //!   [`rndr_motion::Form`].
 //! - [`bake`]: feature-guided auto-retopology ([`auto_retopologize`]),
-//!   seam-aware UV unwrapping and packing ([`unwrap_and_pack_uvs`]), and
-//!   BVH-accelerated high-to-low ray baking ([`bake_high_to_low`]) producing
-//!   [`rndr_motion::GeometryMasks`].
+//!   conformal UV unwrapping with 90°-rotated skyline packing
+//!   ([`unwrap_and_pack_uvs_with_options`], [`compute_uv_stretch`]),
+//!   2×2 RGSS supersampled BVH high-to-low ray baking
+//!   ([`bake_high_to_low_with_options`], bent normals, signed displacement,
+//!   [`rndr_motion::GeometryMasks`]), and MikkTSpace-style vertex tangents
+//!   ([`compute_vertex_tangents`]).
+//! - [`bundle`]: Forsyth linear-speed vertex-cache optimization
+//!   ([`optimize_vertex_cache`], [`compute_acmr`]), automatic convex-hull and
+//!   compound-box physics collision proxies ([`CollisionProxy`]), and multi-LOD
+//!   [`StreamingAssetBundle`] descriptors.
 //! - [`material_stack`]: Substance-style geometry-aware PBR [`MaterialStack`]s,
 //!   [`SmartMask`]s, decals, weave generators, and painted [`CustomMaskBitmap`]s
 //!   compiling into [`rndr_motion::MaterialGraph`].
@@ -22,12 +29,14 @@
 //!   serpentine, asymmetric mech, custom limbs), procedural [`AnatomyKind`]
 //!   attachments, auto-skinning, pose-space corrective shapes, and deterministic
 //!   PBD [`ClothSimulator`] compiling into [`rndr_character::Character`] (`.glb`).
-//! - [`recipe`]: Merkle-hashed incremental 7-stage [`AssetRecipe`] DAG,
-//!   [`PipelineCache`], [`AssetPipeline`], and [`FullPipelineExecutor`].
+//! - [`recipe`]: Merkle-hashed incremental 7-stage [`AssetRecipe`] DAG
+//!   (including [`GeometrySource::Multires`]), [`PipelineCache`],
+//!   [`AssetPipeline`], and [`FullPipelineExecutor`].
 
 #![deny(missing_docs)]
 
 pub mod bake;
+pub mod bundle;
 pub mod creature;
 pub mod material_stack;
 pub mod poly_edit;
@@ -35,9 +44,15 @@ pub mod recipe;
 pub mod sdf_sculpt;
 
 pub use bake::{
-    auto_retopologize, bake_high_to_low, unwrap_and_pack_uvs, BakeConfig, BakeTriMesh,
-    BakedMeshMaps, DensityMask, GuideCurve, RetopoConfig, RetopoResult, UvChartInfo,
-    UvUnwrapConfig, UvUnwrapResult,
+    auto_retopologize, bake_high_to_low, bake_high_to_low_with_options, compute_uv_stretch,
+    compute_vertex_tangents, unwrap_and_pack_uvs, unwrap_and_pack_uvs_with_options, BakeConfig,
+    BakeQualityOptions, BakeTriMesh, BakedMeshMaps, DensityMask, GuideCurve, RetopoConfig,
+    RetopoResult, UvChartInfo, UvPackOptions, UvPackingMode, UvUnwrapConfig, UvUnwrapResult,
+};
+pub use bundle::{
+    build_compound_box_proxy, build_convex_hull_proxy, compute_acmr, optimize_vertex_cache,
+    CollisionProxy, CompoundBoxPart, ConvexHullProxy, PbrSurfaceHints, ProxyBuildConfig,
+    StreamingAssetBundle, StreamingLodEntry,
 };
 pub use creature::{
     build_corrective_shape_key, compute_auto_weights, evaluate_corrective_weight,
@@ -57,8 +72,9 @@ pub use poly_edit::{
 pub use recipe::{
     AssetPipeline, AssetRecipe, BakeStageSpec, BuiltinGeometryExecutor, CompileReport,
     CompiledAsset, FullPipelineExecutor, GeometrySource, HashBuilder, LodStageSpec,
-    MaterialStageSpec, MeshArtifact, PipelineCache, PipelineStageExecutor, RetopoStageSpec,
-    RigArtifact, RigStageSpec, StageHash, StageKind, StagePayload, StageRunRecord,
+    MaterialStageSpec, MeshArtifact, MultiresAlphaKind, MultiresStampSpec, PipelineCache,
+    PipelineStageExecutor, RetopoStageSpec, RigArtifact, RigStageSpec, StageHash, StageKind,
+    StagePayload, StageRunRecord,
 };
 pub use sdf_sculpt::{
     extract_surface_mesh, extract_surface_nets, ExtractedMesh, MultiresAlpha, MultiresLevel,

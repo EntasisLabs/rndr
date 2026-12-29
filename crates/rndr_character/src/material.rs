@@ -118,6 +118,74 @@ impl Stuff {
     }
 }
 
+/// Optional advanced PBR surface extensions exported via glTF 2.0 material
+/// extensions (`KHR_materials_clearcoat`, `KHR_materials_sheen`,
+/// `KHR_materials_anisotropy`) and `rndr_subsurface` extras.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PbrExtensions {
+    /// Clearcoat layer intensity in `0.0..=1.0` (`KHR_materials_clearcoat`).
+    pub clearcoat_factor: f32,
+    /// Clearcoat layer roughness in `0.0..=1.0` (`KHR_materials_clearcoat`).
+    pub clearcoat_roughness: f32,
+    /// Linear RGB sheen color factor (`KHR_materials_sheen`).
+    pub sheen_color: [f32; 3],
+    /// Sheen layer roughness in `0.0..=1.0` (`KHR_materials_sheen`).
+    pub sheen_roughness: f32,
+    /// Anisotropy strength in `0.0..=1.0` (`KHR_materials_anisotropy`).
+    pub anisotropy_strength: f32,
+    /// Anisotropy direction rotation in radians (`KHR_materials_anisotropy`).
+    pub anisotropy_rotation: f32,
+    /// Subsurface scattering intensity in `0.0..=1.0` (`rndr_subsurface` extras).
+    pub subsurface_strength: f32,
+    /// Linear RGB subsurface scatter color (`rndr_subsurface` extras).
+    pub subsurface_color: [f32; 3],
+    /// Subsurface scatter distance in world meters (`rndr_subsurface` extras).
+    pub subsurface_extent: f32,
+}
+
+impl Default for PbrExtensions {
+    fn default() -> Self {
+        Self {
+            clearcoat_factor: 0.0,
+            clearcoat_roughness: 0.0,
+            sheen_color: [0.0, 0.0, 0.0],
+            sheen_roughness: 0.0,
+            anisotropy_strength: 0.0,
+            anisotropy_rotation: 0.0,
+            subsurface_strength: 0.0,
+            subsurface_color: [0.0, 0.0, 0.0],
+            subsurface_extent: 0.0,
+        }
+    }
+}
+
+impl PbrExtensions {
+    /// Whether all extension parameters are at their default zero values.
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Whether `KHR_materials_clearcoat` is active (`clearcoat_factor > 0.0`).
+    pub fn has_clearcoat(&self) -> bool {
+        self.clearcoat_factor.is_finite() && self.clearcoat_factor > 0.0
+    }
+
+    /// Whether `KHR_materials_sheen` is active (any linear `sheen_color` channel `> 0.0`).
+    pub fn has_sheen(&self) -> bool {
+        self.sheen_color.iter().any(|&c| c.is_finite() && c > 0.0)
+    }
+
+    /// Whether `KHR_materials_anisotropy` is active (`anisotropy_strength > 0.0`).
+    pub fn has_anisotropy(&self) -> bool {
+        self.anisotropy_strength.is_finite() && self.anisotropy_strength > 0.0
+    }
+
+    /// Whether `rndr_subsurface` scattering is active (`subsurface_strength > 0.0`).
+    pub fn has_subsurface(&self) -> bool {
+        self.subsurface_strength.is_finite() && self.subsurface_strength > 0.0
+    }
+}
+
 /// What a part of a character is made of.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Material {
@@ -139,6 +207,8 @@ pub struct Material {
     pub stuff: Stuff,
     /// Its pictures.
     pub maps: Maps,
+    /// Advanced PBR extensions such as clearcoat, sheen, anisotropy, and subsurface scattering.
+    pub extensions: PbrExtensions,
 }
 
 impl Material {
@@ -154,6 +224,7 @@ impl Material {
             two_sided: false,
             stuff: Stuff::Plain,
             maps: Maps::default(),
+            extensions: PbrExtensions::default(),
         }
     }
 
