@@ -577,7 +577,7 @@ impl Skins {
         let unlit = f32::from(u8::from(piece.pbr.unlit));
         let has_normal = f32::from(u8::from(has_normal_map));
         let alpha_flag = if piece.blend { -1.0 } else { piece.cutoff };
-        let mut mat_floats = Vec::with_capacity(60);
+        let mut mat_floats = Vec::with_capacity(72);
         mat_floats.extend(piece.color.to_array());
         mat_floats.extend([
             piece.pbr.emissive_factor.x,
@@ -608,7 +608,30 @@ impl Skins {
             let (sin_r, cos_r) = (-map.rotation).sin_cos();
             mat_floats.extend([cos_r, sin_r, map.tex_coord as f32, f32::from(present)]);
         }
-        mat_floats.extend([piece.pbr.stuff.number(), 0.0, 0.0, 0.0]);
+        mat_floats.extend([
+            piece.pbr.stuff.number(),
+            piece.pbr.subsurface_extent,
+            0.0,
+            0.0,
+        ]);
+        mat_floats.extend([
+            piece.pbr.clearcoat_factor,
+            piece.pbr.clearcoat_roughness,
+            piece.pbr.anisotropy_strength,
+            piece.pbr.anisotropy_rotation,
+        ]);
+        mat_floats.extend([
+            piece.pbr.sheen_color[0],
+            piece.pbr.sheen_color[1],
+            piece.pbr.sheen_color[2],
+            piece.pbr.sheen_roughness,
+        ]);
+        mat_floats.extend([
+            piece.pbr.subsurface_color[0],
+            piece.pbr.subsurface_color[1],
+            piece.pbr.subsurface_color[2],
+            piece.pbr.subsurface_strength,
+        ]);
 
         let mat_buf = buffer(
             cx,

@@ -1783,6 +1783,7 @@ mod tests {
                     include_str!("tonemap.wgsl"),
                     include_str!("lights.wgsl"),
                     include_str!("lamps.wgsl"),
+                    include_str!("probes.wgsl"),
                     include_str!("viewport.wgsl"),
                     include_str!("sky.wgsl"),
                     include_str!("terrain.wgsl"),
@@ -1896,6 +1897,14 @@ mod tests {
                             ),
                             frag_entry(
                                 12,
+                                wgpu::BindingType::Buffer {
+                                    ty: wgpu::BufferBindingType::Uniform,
+                                    has_dynamic_offset: false,
+                                    min_binding_size: None,
+                                },
+                            ),
+                            frag_entry(
+                                13,
                                 wgpu::BindingType::Buffer {
                                     ty: wgpu::BufferBindingType::Uniform,
                                     has_dynamic_offset: false,

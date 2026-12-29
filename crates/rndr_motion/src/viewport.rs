@@ -20,13 +20,18 @@ use crate::lamps::{casters, Casts, LampMaps, Plan, Task};
 use crate::lights::{choose_lights, pack_lights, LIGHTS_UNIFORM_FLOATS};
 use crate::paint3d::PaintCanvas3d;
 use crate::postfx::{PostFx, PostFxFrameParams};
+use crate::probes::{choose_probes, pack_probes, PROBES_UNIFORM_FLOATS};
 use crate::rndr_fold::{lamp_masks, Views, Visibility};
 use crate::scene::{Cube, Face, Floor, Scene3d, Shape, ViewMode};
 use crate::shadow::{CascadeSet, CASCADE_COUNT, CSM_UNIFORM_FLOATS};
 use crate::skin::{SkinView, Skins};
 use crate::sky;
 use crate::ssr::{Ssr, SsrParams};
+use crate::taa::{
+    apply_projection_jitter, halton_jitter_ndc, halton_jitter_pixels, TaaFrameParams, TaaPass,
+};
 use crate::terrain::TerrainGpu;
+use crate::volumetric::{VolumetricFrameParams, VolumetricPass};
 
 pub(crate) const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// Four columns, a normal with a [`Part`], a colour, a look, and PBR params.
@@ -34,8 +39,8 @@ const FACE_FLOATS: usize = 32;
 /// Maximum texels per side of each shadow cascade map.
 const SHADOW_SIZE: u32 = 2048;
 /// `Frame` uniform size: view_proj(16) + view_z_row(4) + eye(4) + light(4) + light_color(4)
-/// + CsmData(84) + render_cfg(4) + sky(36) + height_fog(12) = 168 floats.
-const FRAME_FLOATS: usize = 32 + CSM_UNIFORM_FLOATS + 4 + sky::FLOATS + 12;
+/// + CsmData(84) + render_cfg(4) + sky(36) + height_fog(12) + quality_cfg(4) = 172 floats.
+const FRAME_FLOATS: usize = 32 + CSM_UNIFORM_FLOATS + 4 + sky::FLOATS + 12 + 4;
 /// `Placed` uniform size: rect(4) + size(4) + post(4) = 12 floats.
 const PLACED_FLOATS: usize = 12;
 /// `PassView` uniform size: view_projection(16) + eye(4) = 20 floats.
@@ -294,6 +299,7 @@ enum BloomSource {
     #[default]
     Resolved,
     Composed,
+    Taa,
     PostFx,
 }
 
@@ -324,6 +330,9 @@ struct Gpu {
     gtao: Option<Gtao>,
     ssr: Option<Ssr>,
     fog: Option<FogPass>,
+    volumetric: Option<VolumetricPass>,
+    taa: Option<TaaPass>,
+    taa_frame: u32,
     postfx: Option<PostFx>,
     prev_view_proj: Option<Mat4>,
     terrain: Option<TerrainGpu>,
@@ -334,6 +343,7 @@ struct Gpu {
     picture_sampler: wgpu::Sampler,
     frame_uniform: wgpu::Buffer,
     lights_uniform: wgpu::Buffer,
+    probes_uniform: wgpu::Buffer,
     place_uniform: wgpu::Buffer,
     /// Per-cascade shadow uniforms (0..4) and camera depth-prepass uniform (index 4).
     pass_views: [PassUniform; CASCADE_COUNT + 1],
@@ -662,6 +672,7 @@ impl Gpu {
                     include_str!("tonemap.wgsl"),
                     include_str!("lights.wgsl"),
                     include_str!("lamps.wgsl"),
+                    include_str!("probes.wgsl"),
                     include_str!("viewport.wgsl"),
                     include_str!("sky.wgsl"),
                     include_str!("terrain.wgsl"),
@@ -777,6 +788,7 @@ impl Gpu {
         };
         let frame_uniform = uniform(FRAME_FLOATS);
         let lights_uniform = uniform(LIGHTS_UNIFORM_FLOATS);
+        let probes_uniform = uniform(PROBES_UNIFORM_FLOATS);
         let pass_views = std::array::from_fn(|_| {
             let buffer = uniform(PASS_VIEW_FLOATS);
             let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -890,6 +902,9 @@ impl Gpu {
             gtao: None,
             ssr: None,
             fog: None,
+            volumetric: None,
+            taa: None,
+            taa_frame: 0,
             postfx: None,
             prev_view_proj: None,
             terrain: None,
@@ -901,6 +916,7 @@ impl Gpu {
             picture_sampler: sampler(1),
             frame_uniform,
             lights_uniform,
+            probes_uniform,
             place_uniform: uniform(PLACED_FLOATS),
             blank,
             white,
@@ -927,6 +943,13 @@ impl Gpu {
         if let Some(fog) = &mut self.fog {
             fog.forget();
         }
+        if let Some(volumetric) = &mut self.volumetric {
+            volumetric.forget();
+        }
+        if let Some(taa) = &mut self.taa {
+            taa.forget();
+        }
+        self.taa_frame = 0;
         if let Some(postfx) = &mut self.postfx {
             postfx.forget();
         }
@@ -985,7 +1008,19 @@ impl Gpu {
         let site = cx.site;
         let aspect = size[0] as f32 / size[1] as f32;
         let view = scene.camera.view();
-        let view_proj = scene.camera.projection(aspect) * view;
+        let lit_mode = matches!(
+            scene.view_mode,
+            ViewMode::Lit | ViewMode::Wireframe | ViewMode::Cascades
+        );
+        let base_proj = scene.camera.projection(aspect);
+        let proj = if let Some(taa_cfg) = scene.taa.filter(|t| t.enabled && lit_mode) {
+            let jitter_ndc =
+                halton_jitter_ndc(self.taa_frame, size[0], size[1], taa_cfg.jitter_scale);
+            apply_projection_jitter(base_proj, jitter_ndc)
+        } else {
+            base_proj
+        };
+        let view_proj = proj * view;
         // Negative row 2 of right-handed view matrix gives positive view-space depth.
         let view_z_row = -view.row(2);
         let eye = scene.camera.eye();
@@ -1018,10 +1053,6 @@ impl Gpu {
             scene.view_mode.as_u32() as f32,
         ]);
         frame.extend(scene.air(aspect));
-        let lit_mode = matches!(
-            scene.view_mode,
-            ViewMode::Lit | ViewMode::Wireframe | ViewMode::Cascades
-        );
         if let Some(fog_cfg) = scene.fog.filter(|_| lit_mode) {
             let sky_horizon = scene
                 .sky
@@ -1062,7 +1093,19 @@ impl Gpu {
         } else {
             frame.extend([0.0; 12]);
         }
+        let soft_penumbra = if scene.soft_penumbra.is_finite() {
+            scene.soft_penumbra.clamp(0.0, 4.0)
+        } else {
+            0.0
+        };
+        frame.extend([soft_penumbra, 0.0, 0.0, 0.0]);
         cx.write_buffer(&self.frame_uniform, 0, &bytes(&frame));
+        let chosen_probes = choose_probes(&scene.probes, scene.camera.target);
+        cx.write_buffer(
+            &self.probes_uniform,
+            0,
+            &bytes(&pack_probes(&chosen_probes)),
+        );
 
         // Write per-cascade matrices into slots 0..4 and camera view_proj into slot 4.
         // `eye.w` carries `encoded` so `gbuf_face_fs` decodes sRGB canvases identically to `face_fs`.
@@ -1406,9 +1449,13 @@ impl Gpu {
             && (scene.ao_strength > 0.001 || scene.view_mode == ViewMode::AmbientOcclusion);
         let ssr_active = lit_mode && scene.ssr_strength > 0.001;
         let fog_active = lit_mode && scene.fog.is_some();
-        let use_composite = ssr_active || fog_active;
+        let vol_active = lit_mode && scene.volumetrics.is_some_and(|v| v.is_active());
+        let taa_active = lit_mode && scene.taa.is_some_and(|t| t.enabled);
+        let use_composite = ssr_active || fog_active || vol_active;
         let post_needs_depth = lit_mode
-            && (scene.post.dof_aperture.abs() > 1e-4 || scene.post.motion_blur.abs() > 1e-4);
+            && (scene.post.dof_aperture.abs() > 1e-4
+                || scene.post.motion_blur.abs() > 1e-4
+                || taa_active);
         let need_depth_1x = ao_active || use_composite || post_needs_depth;
         let ao_strength = if scene.view_mode == ViewMode::AmbientOcclusion {
             scene.ao_strength.max(1.0)
@@ -1625,6 +1672,10 @@ impl Gpu {
                     binding: 12,
                     resource: self.lamps.uniform().as_entire_binding(),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 13,
+                    resource: self.probes_uniform.as_entire_binding(),
+                },
             ],
         });
 
@@ -1807,7 +1858,27 @@ impl Gpu {
                 }
             }
 
-            // Pass 4c: Composite opaque HDR + SSR + volumetric height fog into `picture.composed`.
+            // Pass 4b.5: Opt-in 3D raymarched volumetric clouds & drifting ground mist.
+            if vol_active {
+                if let Some(vol_cfg) = scene.volumetrics {
+                    let picture = self.picture.as_ref().unwrap();
+                    let params = VolumetricFrameParams::from_scene(scene, vol_cfg, aspect);
+                    let volumetric = self
+                        .volumetric
+                        .get_or_insert_with(|| VolumetricPass::new(&self.device));
+                    volumetric.render(
+                        cx.device,
+                        cx.queue,
+                        cx.encoder,
+                        w,
+                        h,
+                        &picture.depth_1x,
+                        &params,
+                    );
+                }
+            }
+
+            // Pass 4c: Composite opaque HDR + SSR + volumetric height fog + volumetric clouds/mist into `picture.composed`.
             {
                 let picture = self.picture.as_ref().unwrap();
                 let ssr_view = if ssr_active {
@@ -1817,6 +1888,14 @@ impl Gpu {
                 };
                 let fog_view = if fog_active {
                     self.fog.as_ref().map_or(&self.neutral_fog, FogPass::view)
+                } else {
+                    &self.neutral_fog
+                };
+                let vol_view = if vol_active {
+                    self.volumetric
+                        .as_ref()
+                        .and_then(VolumetricPass::view)
+                        .unwrap_or(&self.neutral_fog)
                 } else {
                     &self.neutral_fog
                 };
@@ -1839,6 +1918,10 @@ impl Gpu {
                         wgpu::BindGroupEntry {
                             binding: 5,
                             resource: wgpu::BindingResource::TextureView(fog_view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 6,
+                            resource: wgpu::BindingResource::TextureView(vol_view),
                         },
                     ],
                 });
@@ -2045,16 +2128,63 @@ impl Gpu {
         );
         let [w, h] = picture.size;
 
-        // Pass 5: Cinematic PostFX (Bokeh DoF, motion blur, lens vignette/CA, color grading)
-        // runs on the composited HDR image (opaque + SSR + height fog + clear/sparks) before bloom.
+        // Pass 5a: Opt-in Halton Temporal Anti-Aliasing (TAA) resolves jittered HDR + depth_1x
+        // against history via YCoCg 3x3 variance clipping before PostFX and Bloom.
         let view = scene.camera.view();
         let view_proj = scene.camera.projection(aspect) * view;
+        let had_prev_view = self.prev_view_proj.is_some();
         let prev_view_proj = if scene.camera_cut {
             view_proj
         } else {
             self.prev_view_proj.unwrap_or(view_proj)
         };
         self.prev_view_proj = Some(view_proj);
+        let base_source_kind = if use_composed {
+            BloomSource::Composed
+        } else {
+            BloomSource::Resolved
+        };
+        let (taa_view, taa_source_kind) =
+            if let Some(taa_cfg) = scene.taa.filter(|t| t.enabled && lit_mode) {
+                let jitter_px = halton_jitter_pixels(self.taa_frame, taa_cfg.jitter_scale);
+                let jitter_uv = [
+                    jitter_px[0] / w.max(1) as f32,
+                    jitter_px[1] / h.max(1) as f32,
+                ];
+                let taa = self.taa.get_or_insert_with(|| TaaPass::new(&self.device));
+                let has_history = !scene.camera_cut && had_prev_view && taa.has_history();
+                let params = TaaFrameParams {
+                    inv_view_proj: view_proj.inverse(),
+                    prev_view_proj,
+                    jitter_uv,
+                    blend_factor: taa_cfg.blend_factor,
+                    variance_gamma: taa_cfg.variance_gamma,
+                    has_history,
+                };
+                let resolved = taa.render(
+                    cx.device,
+                    cx.queue,
+                    cx.encoder,
+                    w,
+                    h,
+                    hdr_source,
+                    &picture.depth_1x,
+                    &params,
+                );
+                self.taa_frame = self.taa_frame.wrapping_add(1);
+                (resolved, BloomSource::Taa)
+            } else {
+                if let Some(taa) = &mut self.taa {
+                    if taa.has_history() {
+                        taa.forget();
+                    }
+                }
+                self.taa_frame = 0;
+                (hdr_source, base_source_kind)
+            };
+
+        // Pass 5b: Cinematic PostFX (Bokeh DoF, motion blur, lens vignette/CA, color grading)
+        // runs on the composited (and optionally TAA-resolved) HDR image before bloom.
         let (near, far) = scene.camera.near_far();
         let (graded_view, source_kind) = if lit_mode && !scene.post.is_neutral() {
             let post_params = PostFxFrameParams {
@@ -2073,28 +2203,14 @@ impl Gpu {
                 w,
                 h,
                 &post_params,
-                hdr_source,
+                taa_view,
                 &picture.depth_1x,
             ) {
                 Some(view) => (view, BloomSource::PostFx),
-                None => (
-                    hdr_source,
-                    if use_composed {
-                        BloomSource::Composed
-                    } else {
-                        BloomSource::Resolved
-                    },
-                ),
+                None => (taa_view, taa_source_kind),
             }
         } else {
-            (
-                hdr_source,
-                if use_composed {
-                    BloomSource::Composed
-                } else {
-                    BloomSource::Resolved
-                },
-            )
+            (taa_view, taa_source_kind)
         };
 
         if self.bloom_source != source_kind {
@@ -2235,6 +2351,7 @@ impl Layouts {
                     uniform_f,  // 10: local_lights
                     depth_arr,  // 11: lamp_maps (2d_array)
                     uniform_f,  // 12: lamp_shadows
+                    uniform_f,  // 13: local_probes
                 ],
             ),
             picture: layout(

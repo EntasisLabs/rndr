@@ -3273,3 +3273,513 @@ fn nothing_has_specks_where_a_lamp_shines_along_it() {
         }
     }
 }
+
+/// Builds a minimal UV-mapped sphere `.glb` with explicit `TANGENT` (`VEC4`) and optional
+/// glTF 2.0 material `extensions` / `extras` for Wave 3 PBR lobe GPU pixel verification.
+fn build_wave3_sphere_glb(
+    base_color: [f32; 4],
+    metallic: f32,
+    roughness: f32,
+    extensions: Option<serde_json::Value>,
+    extras: Option<serde_json::Value>,
+) -> Vec<u8> {
+    use std::f32::consts::{PI, TAU};
+
+    let stacks = 12usize;
+    let slices = 20usize;
+    let mut positions: Vec<[f32; 3]> = Vec::new();
+    let mut normals: Vec<[f32; 3]> = Vec::new();
+    let mut uvs: Vec<[f32; 2]> = Vec::new();
+    let mut tangents: Vec<[f32; 4]> = Vec::new();
+    let mut indices: Vec<u32> = Vec::new();
+
+    for i in 0..=stacks {
+        let v = i as f32 / stacks as f32;
+        let phi = v * PI;
+        let (sp, cp) = phi.sin_cos();
+        for j in 0..=slices {
+            let u = j as f32 / slices as f32;
+            let theta = u * TAU;
+            let (st, ct) = theta.sin_cos();
+            let n = Vec3::new(sp * ct, cp, sp * st).normalize();
+            let t = Vec3::new(-st, 0.0, ct).normalize_or(Vec3::X);
+            positions.push((n * 0.65).to_array());
+            normals.push(n.to_array());
+            uvs.push([u, v]);
+            tangents.push([t.x, t.y, t.z, 1.0]);
+        }
+    }
+    let row = (slices + 1) as u32;
+    for i in 0..stacks as u32 {
+        for j in 0..slices as u32 {
+            let a = i * row + j;
+            let b = a + 1;
+            let c = (i + 1) * row + j;
+            let d = c + 1;
+            indices.extend_from_slice(&[a, c, b, b, c, d]);
+        }
+    }
+
+    let mut bin = Vec::new();
+    let mut views = Vec::new();
+    let mut push_view = |bytes: &[u8], target: u32| -> usize {
+        let offset = bin.len();
+        bin.extend_from_slice(bytes);
+        bin.resize(bin.len().next_multiple_of(4), 0);
+        views.push(serde_json::json!({
+            "buffer": 0,
+            "byteOffset": offset,
+            "byteLength": bytes.len(),
+            "target": target,
+        }));
+        views.len() - 1
+    };
+
+    let mut pos_bytes = Vec::with_capacity(positions.len() * 12);
+    for p in &positions {
+        for c in p {
+            pos_bytes.extend_from_slice(&c.to_le_bytes());
+        }
+    }
+    let mut norm_bytes = Vec::with_capacity(normals.len() * 12);
+    for n in &normals {
+        for c in n {
+            norm_bytes.extend_from_slice(&c.to_le_bytes());
+        }
+    }
+    let mut uv_bytes = Vec::with_capacity(uvs.len() * 8);
+    for uv in &uvs {
+        for c in uv {
+            uv_bytes.extend_from_slice(&c.to_le_bytes());
+        }
+    }
+    let mut tan_bytes = Vec::with_capacity(tangents.len() * 16);
+    for t in &tangents {
+        for c in t {
+            tan_bytes.extend_from_slice(&c.to_le_bytes());
+        }
+    }
+    let mut idx_bytes = Vec::with_capacity(indices.len() * 4);
+    for idx in &indices {
+        idx_bytes.extend_from_slice(&idx.to_le_bytes());
+    }
+
+    let pos_v = push_view(&pos_bytes, 34962);
+    let norm_v = push_view(&norm_bytes, 34962);
+    let uv_v = push_view(&uv_bytes, 34962);
+    let tan_v = push_view(&tan_bytes, 34962);
+    let idx_v = push_view(&idx_bytes, 34963);
+
+    let mut mat = serde_json::Map::new();
+    mat.insert("name".into(), serde_json::json!("Wave3Sphere"));
+    mat.insert(
+        "pbrMetallicRoughness".into(),
+        serde_json::json!({
+            "baseColorFactor": base_color,
+            "metallicFactor": metallic,
+            "roughnessFactor": roughness,
+        }),
+    );
+    let mut used = Vec::new();
+    if let Some(ext) = extensions {
+        if let Some(obj) = ext.as_object() {
+            for k in obj.keys() {
+                used.push(k.clone());
+            }
+        }
+        mat.insert("extensions".into(), ext);
+    }
+    if let Some(ex) = extras {
+        mat.insert("extras".into(), ex);
+    }
+
+    let mut doc = serde_json::json!({
+        "asset": { "version": "2.0" },
+        "scene": 0,
+        "scenes": [{ "nodes": [0] }],
+        "nodes": [{ "name": "Sphere", "mesh": 0 }],
+        "meshes": [{
+            "primitives": [{
+                "attributes": {
+                    "POSITION": 0,
+                    "NORMAL": 1,
+                    "TEXCOORD_0": 2,
+                    "TANGENT": 3,
+                },
+                "indices": 4,
+                "material": 0,
+            }]
+        }],
+        "materials": [serde_json::Value::Object(mat)],
+        "accessors": [
+            { "bufferView": pos_v, "componentType": 5126, "count": positions.len(), "type": "VEC3", "min": [-0.65, -0.65, -0.65], "max": [0.65, 0.65, 0.65] },
+            { "bufferView": norm_v, "componentType": 5126, "count": normals.len(), "type": "VEC3" },
+            { "bufferView": uv_v, "componentType": 5126, "count": uvs.len(), "type": "VEC2" },
+            { "bufferView": tan_v, "componentType": 5126, "count": tangents.len(), "type": "VEC4" },
+            { "bufferView": idx_v, "componentType": 5125, "count": indices.len(), "type": "SCALAR" },
+        ],
+        "bufferViews": views,
+        "buffers": [{ "byteLength": bin.len() }],
+    });
+    if !used.is_empty() {
+        doc["extensionsUsed"] = serde_json::json!(used);
+    }
+
+    let mut json_bytes = serde_json::to_vec(&doc).unwrap();
+    json_bytes.resize(json_bytes.len().next_multiple_of(4), b' ');
+    let total_len = (12 + 8 + json_bytes.len() + 8 + bin.len()) as u32;
+    let mut glb = Vec::with_capacity(total_len as usize);
+    glb.extend_from_slice(b"glTF");
+    glb.extend_from_slice(&2u32.to_le_bytes());
+    glb.extend_from_slice(&total_len.to_le_bytes());
+    glb.extend_from_slice(&(json_bytes.len() as u32).to_le_bytes());
+    glb.extend_from_slice(b"JSON");
+    glb.extend_from_slice(&json_bytes);
+    glb.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+    glb.extend_from_slice(b"BIN\0");
+    glb.extend_from_slice(&bin);
+    glb
+}
+
+#[test]
+fn wave3_pbr_extensions_clearcoat_anisotropy_sheen_and_sss_render_distinct_lobes() {
+    use rndr_motion::{Model, Skin};
+
+    let render_sphere = |glb: Vec<u8>, light_dir: Vec3| -> RgbaImage {
+        let model = Arc::new(Model::read(glb).expect("valid Wave 3 test GLB"));
+        let mut stage = Stage::new();
+        {
+            let mut scene = stage.scene.lock().unwrap();
+            scene.sky = None;
+            scene.floor = Floor::None;
+            scene.ao_strength = 0.0;
+            scene.camera = OrbitCamera {
+                target: Vec3::ZERO,
+                yaw: 0.0,
+                pitch: 0.0,
+                distance: 2.2,
+                ..OrbitCamera::default()
+            };
+            scene.light = Light {
+                toward: light_dir.normalize(),
+                color: Color::WHITE,
+                intensity: 1.4,
+                ambient: 0.08,
+                ..Light::default()
+            };
+            scene.cubes = vec![Cube {
+                shape: Shape::Bone,
+                ..Cube::default()
+            }];
+            scene.skins = vec![Skin {
+                model,
+                bones: vec![0],
+                morphs: Vec::new(),
+            }];
+        }
+        stage.draw()
+    };
+
+    let avg_rgb = |img: &RgbaImage, x0: u32, y0: u32, x1: u32, y1: u32| -> [f32; 3] {
+        let mut sum = [0.0f32; 3];
+        let mut n = 0.0f32;
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                let p = pixel(img, x, y);
+                if p[3] > 200 {
+                    sum[0] += p[0] as f32;
+                    sum[1] += p[1] as f32;
+                    sum[2] += p[2] as f32;
+                    n += 1.0;
+                }
+            }
+        }
+        assert!(n > 0.0, "expected opaque sphere pixels in region");
+        [sum[0] / n, sum[1] / n, sum[2] / n]
+    };
+
+    // 1. Clearcoat (KHR_materials_clearcoat) adds sharp glossy highlight over matte dark paint.
+    let base_matte = render_sphere(
+        build_wave3_sphere_glb([0.08, 0.12, 0.25, 1.0], 0.0, 0.85, None, None),
+        Vec3::new(0.15, 0.15, 1.0),
+    );
+    let coated = render_sphere(
+        build_wave3_sphere_glb(
+            [0.08, 0.12, 0.25, 1.0],
+            0.0,
+            0.85,
+            Some(serde_json::json!({
+                "KHR_materials_clearcoat": {
+                    "clearcoatFactor": 1.0,
+                    "clearcoatRoughnessFactor": 0.06,
+                }
+            })),
+            None,
+        ),
+        Vec3::new(0.15, 0.15, 1.0),
+    );
+    let mut base_peak = 0i32;
+    let mut coat_peak = 0i32;
+    for y in 48..=80 {
+        for x in 48..=80 {
+            base_peak = base_peak.max(pixel(&base_matte, x, y)[0]);
+            coat_peak = coat_peak.max(pixel(&coated, x, y)[0]);
+        }
+    }
+    assert!(
+        coat_peak > base_peak + 40,
+        "clearcoat must add bright specular peak: base={base_peak}, coated={coat_peak}"
+    );
+
+    // 2. Charlie Cloth Sheen (KHR_materials_sheen) adds grazing colored velvet rim.
+    let sheen = render_sphere(
+        build_wave3_sphere_glb(
+            [0.08, 0.12, 0.25, 1.0],
+            0.0,
+            0.85,
+            Some(serde_json::json!({
+                "KHR_materials_sheen": {
+                    "sheenColorFactor": [0.95, 0.85, 0.35],
+                    "sheenRoughnessFactor": 0.35,
+                }
+            })),
+            None,
+        ),
+        Vec3::new(0.15, 0.15, 1.0),
+    );
+    let rim_avg_rgb = |img: &RgbaImage| -> [f32; 3] {
+        let mut sum = [0.0f32; 3];
+        let mut n = 0.0f32;
+        for y in 20..=108 {
+            for x in 20..=108 {
+                let dx = x as f32 - 64.0;
+                let dy = y as f32 - 64.0;
+                let dist = dx.hypot(dy);
+                let p = pixel(img, x, y);
+                if (24.0..=36.0).contains(&dist) && p[3] > 200 {
+                    sum[0] += p[0] as f32;
+                    sum[1] += p[1] as f32;
+                    sum[2] += p[2] as f32;
+                    n += 1.0;
+                }
+            }
+        }
+        assert!(n > 0.0, "expected grazing rim pixels on sphere");
+        [sum[0] / n, sum[1] / n, sum[2] / n]
+    };
+    let base_rim = rim_avg_rgb(&base_matte);
+    let sheen_rim = rim_avg_rgb(&sheen);
+    assert!(
+        sheen_rim[0] > base_rim[0] + 10.0 && sheen_rim[1] > base_rim[1] + 8.0,
+        "Charlie sheen must lift warm grazing rim tint: base={base_rim:?}, sheen={sheen_rim:?}"
+    );
+
+    // 3. Dual-Lobe Subsurface Scattering (extras.rndr_subsurface) warms back-lit terminator.
+    let back_light = Vec3::new(0.4, 0.2, -0.9);
+    let no_sss = render_sphere(
+        build_wave3_sphere_glb([0.55, 0.50, 0.45, 1.0], 0.0, 0.65, None, None),
+        back_light,
+    );
+    let with_sss = render_sphere(
+        build_wave3_sphere_glb(
+            [0.55, 0.50, 0.45, 1.0],
+            0.0,
+            0.65,
+            None,
+            Some(serde_json::json!({
+                "rndr_subsurface": {
+                    "strength": 1.0,
+                    "color": [0.95, 0.15, 0.08],
+                    "extent": 0.12,
+                }
+            })),
+        ),
+        back_light,
+    );
+    let no_sss_avg = avg_rgb(&no_sss, 40, 40, 88, 88);
+    let sss_avg = avg_rgb(&with_sss, 40, 40, 88, 88);
+    assert!(
+        sss_avg[0] > no_sss_avg[0] + 20.0
+            && (sss_avg[0] - sss_avg[2]) > (no_sss_avg[0] - no_sss_avg[2]) + 15.0,
+        "dual-lobe SSS must add warm red back-scatter: plain={no_sss_avg:?}, sss={sss_avg:?}"
+    );
+
+    // 4. Anisotropic GGX (KHR_materials_anisotropy) rotates highlight distribution cleanly.
+    let aniso_0 = render_sphere(
+        build_wave3_sphere_glb(
+            [0.80, 0.82, 0.85, 1.0],
+            0.9,
+            0.35,
+            Some(serde_json::json!({
+                "KHR_materials_anisotropy": {
+                    "anisotropyStrength": 0.9,
+                    "anisotropyRotation": 0.0,
+                }
+            })),
+            None,
+        ),
+        Vec3::new(0.2, 0.3, 1.0),
+    );
+    let aniso_90 = render_sphere(
+        build_wave3_sphere_glb(
+            [0.80, 0.82, 0.85, 1.0],
+            0.9,
+            0.35,
+            Some(serde_json::json!({
+                "KHR_materials_anisotropy": {
+                    "anisotropyStrength": 0.9,
+                    "anisotropyRotation": std::f32::consts::FRAC_PI_2,
+                }
+            })),
+            None,
+        ),
+        Vec3::new(0.2, 0.3, 1.0),
+    );
+    let mut diff_sum = 0i32;
+    for y in 36..=92 {
+        for x in 36..=92 {
+            diff_sum += (pixel(&aniso_0, x, y)[0] - pixel(&aniso_90, x, y)[0]).abs();
+        }
+    }
+    assert!(
+        diff_sum > 2000,
+        "rotating KHR_materials_anisotropy by 90 deg must reshape specular highlight (diff_sum={diff_sum})"
+    );
+}
+
+#[test]
+fn wave3_local_probes_volumetric_atmosphere_pcss_and_taa_render_and_reset_cleanly() {
+    use rndr_motion::{LightProbe, Sky, SkyKind, TaaConfig, VolumetricAtmosphere};
+
+    let mut stage = Stage::new();
+    let setup_base = |stage: &Stage| {
+        let mut scene = stage.scene.lock().unwrap();
+        *scene = Scene3d {
+            camera: OrbitCamera {
+                target: Vec3::new(0.0, 0.8, 0.0),
+                yaw: 0.35,
+                pitch: 0.22,
+                distance: 5.5,
+                ..OrbitCamera::default()
+            },
+            light: Light {
+                toward: Vec3::new(-0.55, 0.72, 0.42),
+                color: Color::WHITE,
+                intensity: 1.0,
+                ambient: 0.05,
+                ..Light::default()
+            },
+            floor: Floor::Plain,
+            sky: Some(Sky::new(SkyKind::Day)),
+            cubes: vec![
+                // Ground slab
+                Cube {
+                    position: Vec3::new(0.0, -0.25, 0.0),
+                    scale: Vec3::new(10.0, 0.5, 10.0),
+                    color: Color::rgb(0.6, 0.6, 0.6),
+                    ..Cube::default()
+                },
+                // Tall shadow caster / probe receiver
+                Cube {
+                    position: Vec3::new(0.0, 1.0, 0.0),
+                    scale: Vec3::new(1.0, 2.0, 1.0),
+                    color: Color::WHITE,
+                    ..Cube::default()
+                },
+            ],
+            ..Scene3d::default()
+        };
+    };
+
+    setup_base(&stage);
+    let baseline = stage.draw();
+
+    // 1. Local SH Probe tints cube irradiance cleanly inside its influence box.
+    {
+        let mut scene = stage.scene.lock().unwrap();
+        scene.probes = vec![LightProbe::interior_box(
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(3.0, 3.0, 3.0),
+            [0.95, 0.12, 0.90],
+            [0.65, 0.08, 0.60],
+            [0.85, 0.10, 0.80],
+        )];
+    }
+    let probed = stage.draw();
+    let base_c = pixel(&baseline, 64, 64);
+    let probe_c = pixel(&probed, 64, 64);
+    assert!(
+        probe_c[0] > base_c[0] + 15 && probe_c[2] > base_c[2] + 15,
+        "local magenta SH probe must tint lit cube: base={base_c:?}, probed={probe_c:?}"
+    );
+
+    // 2. Opt-in Volumetric Clouds & Ground Mist visibly transform sky + valley haze.
+    {
+        let mut scene = stage.scene.lock().unwrap();
+        scene.probes.clear();
+        scene.volumetrics = Some(VolumetricAtmosphere::open_world_epic());
+    }
+    let vol_img = stage.draw();
+    let mut vol_diff = 0i32;
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let a = pixel(&baseline, x, y);
+            let b = pixel(&vol_img, x, y);
+            vol_diff += (a[0] - b[0]).abs() + (a[1] - b[1]).abs() + (a[2] - b[2]).abs();
+        }
+    }
+    assert!(
+        vol_diff > 15_000,
+        "VolumetricAtmosphere::open_world_epic must visibly render clouds & mist (vol_diff={vol_diff})"
+    );
+
+    // 3. Opt-in PCSS soft penumbra shadows render cleanly across shadow transitions.
+    {
+        let mut scene = stage.scene.lock().unwrap();
+        scene.volumetrics = None;
+        scene.soft_penumbra = 2.0;
+    }
+    let pcss_img = stage.draw();
+    let mut pcss_diff = 0i32;
+    for y in 64..SIZE {
+        for x in 0..SIZE {
+            pcss_diff += (pixel(&baseline, x, y)[0] - pixel(&pcss_img, x, y)[0]).abs();
+        }
+    }
+    assert!(
+        pcss_diff > 200,
+        "PCSS soft_penumbra=2.0 must alter shadow penumbra profile vs default 5x5 PCF (diff={pcss_diff})"
+    );
+
+    // 4. Opt-in 16-phase Halton TAA accumulates smoothly over multiple frames and handles camera_cut.
+    {
+        let mut scene = stage.scene.lock().unwrap();
+        scene.soft_penumbra = 0.0;
+        scene.taa = Some(TaaConfig::default());
+    }
+    let taa_f1 = stage.draw();
+    let taa_f2 = stage.draw();
+    let taa_f3 = stage.draw();
+    assert_eq!(pixel(&taa_f1, 64, 64)[3], 255);
+    assert_eq!(pixel(&taa_f3, 64, 64)[3], 255);
+    assert!(
+        (pixel(&taa_f2, 64, 64)[0] - pixel(&taa_f3, 64, 64)[0]).abs() < 20,
+        "static TAA frames must remain stable: f2={:?} f3={:?}",
+        pixel(&taa_f2, 64, 64),
+        pixel(&taa_f3, 64, 64)
+    );
+    {
+        let mut scene = stage.scene.lock().unwrap();
+        scene.camera_cut = true;
+    }
+    let taa_cut = stage.draw();
+    assert_eq!(pixel(&taa_cut, 64, 64)[3], 255);
+
+    // 5. Turning all Wave 3 features back off restores byte-identical Fold baseline pixels!
+    setup_base(&stage);
+    let restored = stage.draw();
+    assert_eq!(
+        baseline.rgba, restored.rgba,
+        "disabling Wave 3 opt-in features must restore byte-identical default RNDR Fold rendering"
+    );
+}
