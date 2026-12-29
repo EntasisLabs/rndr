@@ -53,7 +53,6 @@ struct Frame {
 @group(0) @binding(7) var ibl_lut_sampler: sampler;
 @group(0) @binding(8) var gtao_map: texture_2d<f32>;
 @group(0) @binding(9) var gtao_sampler: sampler;
-@group(0) @binding(10) var<uniform> local_lights: LightsUniform;
 
 // Group 0 for depth-only and 1x G-buffer prepass (CSM cascades, GTAO, SSR, Fog).
 struct PassView {
@@ -459,7 +458,6 @@ fn shade_pbr(
     }
 
     let local_lit = eval_local_lights(
-        local_lights,
         world,
         n,
         v,

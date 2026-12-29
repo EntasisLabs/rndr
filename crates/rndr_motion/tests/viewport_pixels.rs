@@ -163,6 +163,29 @@ fn brightness(image: &RgbaImage, x: u32, y: u32) -> u8 {
 }
 
 #[test]
+fn a_light_in_the_final_uniform_slot_illuminates_then_disappears() {
+    use rndr_motion::LocalLight;
+    let mut stage = Stage::new();
+    {
+        let mut scene = stage.scene.lock().unwrap();
+        scene.light.ambient = 0.;
+        scene.cubes.push(Cube::default());
+        scene.lights = vec![LocalLight::point(Vec3::X * 20., GREEN, 1., 1.); 31];
+    }
+    let dark = stage.draw();
+    stage
+        .scene
+        .lock()
+        .unwrap()
+        .lights
+        .push(LocalLight::point(Vec3::Z * 1.5, RED, 4., 4.));
+    let lit = stage.draw();
+    assert!(pixel(&lit, 64, 64)[0] > pixel(&dark, 64, 64)[0] + 60);
+    stage.scene.lock().unwrap().lights.clear();
+    assert_eq!(dark.rgba, stage.draw().rgba);
+}
+
+#[test]
 fn a_cube_shades_the_one_behind_it_and_nothing_else() {
     let mut stage = Stage::new();
     // Seen from the front, lit from the upper left.
