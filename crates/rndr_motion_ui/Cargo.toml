@@ -12,7 +12,7 @@ publish = false
 [features]
 default = ["editor"]
 # Everything but the `Player`. Without it the crate builds for a browser too.
-editor = ["dep:rndr_app", "rndr_motion/design", "rndr_motion/print", "rndr_render/capture", "rndr_render/dialog"]
+editor = ["dep:rndr_app", "dep:rndr_character", "rndr_motion/design", "rndr_motion/print", "rndr_render/capture", "rndr_render/dialog"]
 
 [[bin]]
 name = "rndr_motion_ui"
@@ -58,6 +58,7 @@ cpal = { version = "0.18", features = ["wasm-bindgen"] }
 # udev: `libudev-dev`, or `systemd-devel`.
 gilrs = "0.11"
 rndr_app = { workspace = true, optional = true }
+rndr_character = { path = "../rndr_character", optional = true }
 rndr_core = { workspace = true }
 rndr_kit = { path = "../rndr_kit" }
 rndr_motion = { path = "../rndr_motion" }

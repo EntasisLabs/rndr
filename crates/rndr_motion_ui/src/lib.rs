@@ -211,6 +211,8 @@ mod pad;
 #[cfg(feature = "editor")]
 mod palette;
 #[cfg(feature = "editor")]
+mod people;
+#[cfg(feature = "editor")]
 mod picture;
 mod pieces;
 mod playback;
@@ -248,6 +250,8 @@ pub use modeling::{Part, StepAct, StepNumber};
 #[cfg(feature = "editor")]
 pub use moves::Motion;
 pub use pad::PadButton;
+#[cfg(feature = "editor")]
+pub use people::{PersonAct, PersonNumber, PersonPart, PersonPicture, PersonTab};
 pub use pieces::Piece;
 pub use player::{Player, PlayerAct, Stage};
 #[cfg(feature = "editor")]
@@ -325,6 +329,7 @@ pub fn install(app: &mut App) {
     let heard = world.resource::<WindowConfig>().is_some();
     rndr_kit::update(world, |editor: &mut Editor| {
         editor.wake = wake;
+        editor.waits = !heard;
         if heard {
             editor.voice = playback::Voice::new(Box::new(speakers::Speakers));
         }
@@ -458,6 +463,12 @@ fn step(world: &mut World) {
         Wanted::Scene => ask("Open a scene", FileFilter::new("Scene", ["json"])),
         Wanted::Place => editor.save_dialog(),
         Wanted::Print(file) => editor.print_dialog(file),
+        Wanted::Clothes => ask("Choose something to wear", model()),
+        Wanted::Picture(..) => {
+            let kind = FileFilter::new("Picture", ["png", "jpg", "jpeg"]);
+            ask("Choose a picture", kind)
+        }
+        Wanted::PersonFile => editor.person_dialog(),
     });
     let choosing = dialog.is_some();
     if let Some(dialog) = dialog {
@@ -475,13 +486,15 @@ fn step(world: &mut World) {
             dropped.iter().for_each(|path| editor.dropped(path));
         });
     }
-    let busy = rndr_kit::screen::<Editor>(world)
-        .is_some_and(|editor| editor.is_playing() || editor.has_export_news());
+    let busy = rndr_kit::screen::<Editor>(world).is_some_and(|editor| {
+        editor.is_playing() || editor.has_export_news() || editor.has_person_news()
+    });
     if busy || !acts.is_empty() {
         rndr_kit::update(world, |editor: &mut Editor| {
             editor.follow_export();
             // Before Play, which starts from now and not from the last frame.
             editor.advance(passed);
+            editor.follow_person(passed.as_secs_f32());
             for act in acts {
                 editor.act(act);
             }

@@ -4661,6 +4661,7 @@ dependencies = [
  "cpal",
  "gilrs",
  "rndr_app",
+ "rndr_character",
  "rndr_core",
  "rndr_kit",
  "rndr_motion",

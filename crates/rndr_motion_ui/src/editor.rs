@@ -26,6 +26,7 @@ use crate::materials::{LightingRig, MaterialPreset};
 use crate::modeling::{ModelDrag, Modeling, StepAct, StepNumber};
 use crate::moves::{film_edit, whole_edit, Motion};
 use crate::pack::{Package, System};
+use crate::people::{PersonAct, PersonPart, PersonPicture, Someone};
 use crate::pieces::read_color;
 use crate::playback::Voice;
 use crate::printing::{is_for_still, Print, PrintFile};
@@ -159,6 +160,12 @@ pub(crate) enum Wanted {
     Place,
     /// A place for the file of a printer, which is of this kind when its name doesn't say.
     Print(PrintFile),
+    /// Something to put on whoever is made.
+    Clothes,
+    /// A picture for a part of whoever is made.
+    Picture(PersonPart, PersonPicture),
+    /// A place for a file of whoever is made.
+    PersonFile,
 }
 
 /// What comes in place of this scene, once it is saved or given up.
@@ -277,6 +284,12 @@ pub enum Act {
     MakeShape,
     /// Do something while a shape is made.
     Shape(MakeAct),
+    /// Make someone who isn't there yet.
+    MakePerson,
+    /// Change the selected character: their build, clothes, bones and materials.
+    ChangePerson,
+    /// Do something while someone is made.
+    Person(PersonAct),
     /// Change the shape of the selected object, which was made.
     ChangeShape,
     /// Change the shape of something in My shapes, by where it is there.
@@ -610,12 +623,16 @@ pub struct Editor {
     pub(crate) game: Option<Game>,
     /// The shape that is being made, which is all there is to do then.
     pub(crate) maker: Option<Maker>,
+    /// Who is being made, which is all there is to do then.
+    pub(crate) someone: Option<Box<Someone>>,
     pub(crate) print: Print,
     pub(crate) model: Modeling,
     /// How the viewport shades the scene (Lit, Clay, Normals, Material, AO, Cascades, Wireframe, Unlit).
     pub(crate) view_mode: ViewMode,
     /// Play mode has just stopped, so its panels are to be back at once.
     pub(crate) returned: bool,
+    /// There is no window that others look at meanwhile, so what takes a while is waited for.
+    pub(crate) waits: bool,
     /// Asks for a frame when there is progress to show.
     pub(crate) wake: Arc<dyn Wake>,
     shown: SharedScene,
@@ -747,10 +764,12 @@ impl Editor {
             face: face::Face::default(),
             game: None,
             maker: None,
+            someone: None,
             print: Print::default(),
             model: Modeling::default(),
             view_mode: ViewMode::Lit,
             returned: false,
+            waits: true,
             wake: Arc::new(NopWake),
             shown: SharedScene::default(),
         };
@@ -796,6 +815,7 @@ impl Editor {
         std::mem::swap(&mut other.export, &mut self.export);
         std::mem::swap(&mut other.shown, &mut self.shown);
         other.wake = Arc::clone(&self.wake);
+        other.waits = self.waits;
         other.shelf.hand.set(self.shelf.hand.get());
         other.level.held = self.level.held;
         other.level.copied = self.level.copied.take();
@@ -841,7 +861,8 @@ impl Editor {
     /// Whether there are changes that aren't in the file.
     pub fn is_changed(&self) -> bool {
         let makes = self.maker.as_ref().is_some_and(Maker::is_changed);
-        makes || self.saved != *self.document()
+        let who = self.someone.as_ref().is_some_and(|who| who.is_changed());
+        makes || who || self.saved != *self.document()
     }
 
     pub(crate) fn title(&self) -> String {
@@ -1126,8 +1147,11 @@ impl Editor {
         if self.maker.is_some() {
             return self.maker_act(act);
         }
+        if self.someone.is_some() {
+            return self.person_act(act);
+        }
         // Enter is only for a shape that is being made.
-        if let Act::Shape(_) = act {
+        if let Act::Shape(_) | Act::Person(_) = act {
             return;
         }
         if self.is_still() && !is_for_still(&act) {
@@ -1221,6 +1245,10 @@ impl Editor {
             Act::Add(thing) => self.add(thing),
             Act::Carry(thing, event) => self.carry(thing, event),
             Act::MakeShape => self.make_shape(),
+            Act::MakePerson => self.make_person(),
+            Act::ChangePerson => self.change_person(),
+            // Only while someone is made.
+            Act::Person(_) => {}
             Act::ChangeShape => self.change_shape(),
             Act::ChangeKept(index) => self.change_kept(index),
             Act::Keep => self.keep_selected(),
@@ -1513,7 +1541,9 @@ impl Editor {
 
     pub(crate) fn show(&self) {
         let maker = || self.maker.as_ref().map(Maker::scene);
-        let game = self.game.as_ref().map(Game::scene).or_else(maker);
+        let who = || self.someone.as_ref().map(|who| who.scene());
+        let game = self.game.as_ref().map(Game::scene);
+        let game = game.or_else(maker).or_else(who);
         let scene = game.unwrap_or_else(|| self.scene());
         // The scene is plain data, so a panic elsewhere can't leave it broken.
         *self.shown.lock().unwrap_or_else(|e| e.into_inner()) = scene;
@@ -1719,6 +1749,9 @@ impl Editor {
             Wanted::Scene => self.open_file(path),
             Wanted::Place => self.save_as(path),
             Wanted::Print(file) => self.save_print(path, file),
+            Wanted::Clothes => self.wear_file(path),
+            Wanted::Picture(part, which) => self.use_picture(path, part, which),
+            Wanted::PersonFile => self.save_person(path),
         }
     }
 
@@ -1726,6 +1759,9 @@ impl Editor {
     pub(crate) fn dropped(&mut self, path: &Path) {
         if self.is_in_play_mode() || self.maker.is_some() {
             return;
+        }
+        if self.someone.is_some() {
+            return self.dropped_on_person(path);
         }
         let end = path.extension().unwrap_or_default().to_string_lossy();
         match end.to_lowercase().as_str() {

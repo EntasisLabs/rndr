@@ -1452,6 +1452,21 @@ impl Document {
             .collect()
     }
 
+    /// The model that `id` is a bone of, as it is now.
+    pub fn model(&self, id: ObjectId) -> Option<&Arc<Model>> {
+        let mut characters = self.characters.iter();
+        let character = characters.find(|c| c.bones.contains(&id))?;
+        Some(&character.model)
+    }
+
+    /// Every bone of the model that `id` is a bone of, with the one that carries all the
+    /// others first. Something that isn't a bone has none.
+    pub fn bones(&self, id: ObjectId) -> &[ObjectId] {
+        let mut characters = self.characters.iter();
+        let character = characters.find(|c| c.bones.contains(&id));
+        character.map_or(&[], |character| &character.bones)
+    }
+
     /// Whether [`Edit::Plant`] can plant it, or it already is.
     pub fn can_plant(&self, id: ObjectId) -> bool {
         let Some(object) = self.object(id) else {
