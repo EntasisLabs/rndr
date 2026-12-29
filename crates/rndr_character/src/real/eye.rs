@@ -50,12 +50,12 @@ fn dot([x, y]: [f32; 2], iris: Vec3) -> Vec3 {
     let ring = ramp(0.36, 0.44, wavy) * (1.0 - ramp(0.48, 0.68, wavy));
     let warm = iris * 1.35 + Vec3::new(0.07, 0.045, 0.015);
     let color = (iris * fibres * 1.25).lerp(warm * fibres, ring * 0.65);
-    let color = color * (1.0 - 0.80 * ramp(0.74, 1.0, share));
+    let color = color * (1.0 - 0.80 * ramp(0.70, 0.98, share));
     let pupil = 1.0 - ramp(0.32, 0.38, share);
     let color = color.lerp(Vec3::splat(0.004), pupil);
 
     let color = color.lerp(white, ramp(0.95, 1.06, share));
-    let shade = 0.22 + 0.78 * ramp(-0.21, 0.0, y);
+    let shade = 0.12 + 0.88 * ramp(-0.23, 0.05, y);
     color * shade * (1.0 - 0.25 * ramp(0.09, 0.18, y))
 }
 

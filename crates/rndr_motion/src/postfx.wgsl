@@ -81,11 +81,14 @@ fn compute_coc(linear_depth: f32) -> f32 {
     let focus_dist = fx.dof_motion.x;
     let aperture = fx.dof_motion.y;
     let max_blur = fx.dof_motion.z;
-    return clamp(
+    let wide = clamp(
         abs(linear_depth - focus_dist) / max(linear_depth, 0.2) * aperture * max_blur,
         0.0,
         max_blur,
     );
+    // Nobody sees a blur of a dot or two in a picture, so all of a face is sharp and not only
+    // its eyes.
+    return wide * smoothstep(0.0, 4.0, wide);
 }
 
 @fragment

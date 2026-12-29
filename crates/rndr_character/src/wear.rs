@@ -501,6 +501,7 @@ impl Garment {
         };
         // It is tucked in there.
         let waist = ramp(0.24, 0.17, at.y);
+        let under_hood = ramp(0.115, 0.075, neck(at));
         let layer = match self.cut {
             Cut::Leggings => 0.004,
             Cut::Gloves => 0.003,
@@ -515,14 +516,17 @@ impl Garment {
             Cut::Belt => 0.02,
             // Over the trousers.
             Cut::Tee => 0.008 + 0.014 * waist,
-            Cut::Jacket | Cut::Hoodie | Cut::Blazer => 0.018 + 0.01 * waist,
+            // Its hood goes over it there.
+            Cut::Hoodie => 0.018 + 0.01 * waist - 0.012 * under_hood,
+            Cut::Jacket | Cut::Blazer => 0.018 + 0.01 * waist,
             Cut::Tie | Cut::Glasses | Cut::Headphones | Cut::Headband => 0.0,
         };
         let more = match self.cut {
             // Wider toward the feet.
             Cut::Trousers => 0.02 + 0.03 * (-at.y / 0.7).clamp(0.0, 1.0),
             Cut::Skirt => 0.16 * ((0.16 - at.y) / 0.8).clamp(0.0, 1.0),
-            Cut::Jacket | Cut::Hoodie => 0.035,
+            Cut::Hoodie => 0.035 * (1.0 - under_hood),
+            Cut::Jacket => 0.035,
             Cut::Tank | Cut::Shirt | Cut::Turtleneck => 0.03 * (1.0 - waist),
             _ => 0.03,
         };

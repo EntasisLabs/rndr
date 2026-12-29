@@ -277,7 +277,7 @@ fn fine_normal(stuff: u32, uv: vec2<f32>, n: vec3<f32>, t: vec3<f32>, b: vec3<f3
     if (stuff == STUFF_SKIN) {
         let shows = 1.0 - smoothstep(0.35, 1.3, pixel * 1500.0);
         let by = bumps(uv * 1500.0) * 0.55 + bumps(uv * 700.0 + 7.0) * 0.45;
-        return normalize(n + (t * by.x + b * by.y) * 0.075 * shows);
+        return normalize(n + (t * by.x + b * by.y) * 0.11 * shows);
     }
     if (stuff == STUFF_CLOTH) {
         let shows = 1.0 - smoothstep(0.12, 0.45, pixel * 1400.0);
@@ -383,6 +383,12 @@ fn shade_pbr(
         let fuzz = pow(1.0 - n_dot_v, 3.0) * (0.35 + 0.65 * clamp((dot(n, l) + 0.4) / 1.4, 0.0, 1.0));
         direct_diffuse += (mat.albedo * 0.5 + 0.03) * fuzz * 0.5 * direct;
         direct_specular *= 0.4;
+    }
+
+    if (mat.stuff == STUFF_EYE) {
+        // The sun as large as a window is, in the wet front of the eye.
+        let mirrors = dot(reflect(-v, n), l);
+        direct_specular += frame.light_color.rgb * smoothstep(0.935, 0.965, mirrors) * reaches * 0.9;
     }
 
     // Optional clearcoat second specular lobe (car paint, lacquered plastic/ceramic).

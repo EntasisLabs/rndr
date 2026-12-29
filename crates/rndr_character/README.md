@@ -37,6 +37,11 @@ nix.clothes[0] = Garment::new(Cut::Jacket, Finish::leather(0.4, 0.1, 0.1));
 Everyone can idle, walk, run, jump, punch, kick, spin, slash, slam, block, be hurt and
 cheer. The bones have the names of Mixamo, so animations from there work too.
 
+They are alive in all of that. Who stands there blinks and looks around, eyes stay on what
+is ahead when the head turns, and a face shows a punch, a hit or a win. Long hair, tails and
+the locks beside a face swing on bones of their own, and that is part of the moves, so it is
+the same in the studio, in a game and in any program that opens the `.glb`.
+
 ## From near
 
 A [`Style::Simple`] person is light enough for a crowd. A [`Style::Real`] one is for a

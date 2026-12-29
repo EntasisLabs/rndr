@@ -74,6 +74,13 @@ fn someone_new_goes_into_the_scene_and_can_be_changed_there() {
     let tall = ui.screen().document().model(root.id()).unwrap().size().y;
     assert!((1.9..2.2).contains(&tall), "{tall}");
 
+    // They don't just stand there, and all of that is one step.
+    assert_eq!(ui.screen().document().blocks(root.id()).len(), 1);
+    act(&mut ui, Act::Undo);
+    assert!(roots(&ui).is_empty());
+    act(&mut ui, Act::Redo);
+    act(&mut ui, Act::Select(crate::editor::Pick::Object(root.id())));
+
     // They do something in the scene, and go on with that in other clothes.
     let moves = Edit::Set {
         id: root.id(),

@@ -45,6 +45,8 @@ pub struct Cast {
     front: f32,
     /// How it was before.
     still: Pose,
+    /// How strong each shape of its face was then.
+    face: Vec<f32>,
     idle: Option<Cycle>,
     walk: Option<Cycle>,
     run: Option<Cycle>,
@@ -79,6 +81,8 @@ struct Blow {
 /// An animation on the spot.
 struct Cycle {
     poses: Vec<Pose>,
+    /// What it does with the face.
+    face: face::Reel,
     seconds: f32,
     seamless: bool,
     /// How fast it would go over the floor, and which way.
@@ -136,6 +140,9 @@ impl Cast {
         let held = bones.filter(|(bone, _)| character.holds(stage, *bone));
         Self {
             bones: held.map(|(bone, id)| (*id, bone)).collect(),
+            face: { character.morphs.iter() }
+                .map(|track| track.at(frame as f32).x)
+                .collect(),
             character,
             front,
             still,
@@ -303,22 +310,92 @@ impl Cast {
         self.guards += (to - self.guards).clamp(-passed * 8.0, passed * 8.0);
     }
 
+    fn blow(&self, word: &str) -> Option<&Blow> {
+        let own = self.blows.get(word).and_then(Option::as_ref);
+        own.or_else(|| self.blows.get("punch")?.as_ref())
+    }
+
     /// Mix a hit into `pose`. How far it is goes from 0 to 1 while the fist is drawn
     /// back, is 2 when it hits, and 3 at the end. On the way somewhere, the legs go
     /// on walking, unless it is a kick.
     pub fn strike(&self, pose: &mut Pose, (word, along): Swing) {
-        let own = self.blows.get(word).and_then(Option::as_ref);
-        let blow = own.or_else(|| self.blows.get("punch")?.as_ref());
-        let (Some(blow), Some(limbs)) = (blow, self.upper.get(..pose.len())) else {
+        let (Some(blow), Some(limbs)) = (self.blow(word), self.upper.get(..pose.len())) else {
             return;
         };
-        let much = smooth((along * 2.5).clamp(0.0, 1.0)) * smooth((3.0 - along).clamp(0.0, 1.0));
+        let much = Blow::much(along);
         let walks = self.paces().map_or(0.0, |[walk, _]| self.speed / walk);
         let walks = if word == "punch" { walks } else { 0.0 };
         let legs = much * (1.0 - walks.max(self.air)).clamp(0.0, 1.0);
-        let blow = blow.at(along, &self.character);
+        let blow = blow.cycle.plain(blow.part(along), &self.character);
         for ((limb, blow), upper) in pose.iter_mut().zip(&blow).zip(limbs) {
             *limb = limb.to(*blow, if *upper { much } else { legs });
+        }
+    }
+
+    /// How strong the shapes of its face are now that any of its animations move. One that
+    /// has nothing to say about a shape leaves it to the others, so who blinks when standing
+    /// does so on the way too.
+    fn feels(&self, swing: Option<Swing>) -> impl Iterator<Item = (usize, f32)> {
+        let mut face = self.face.clone();
+        let mut moved = vec![false; face.len()];
+        let mut mix = |cycle: &Cycle, along: f32, much: f32| {
+            for (shape, strength) in cycle.face.part(along) {
+                face[shape] += (strength - face[shape]) * much;
+                moved[shape] = true;
+            }
+        };
+        if let Some(idle) = &self.idle {
+            mix(idle, self.rests, 1.0);
+        }
+        if let Some([walk, run]) = self.paces() {
+            let slow = (self.speed / walk).clamp(0.0, 1.0);
+            let fast = ((self.speed - walk) / (run - walk)).clamp(0.0, 1.0);
+            let both = [(&self.walk, slow), (&self.run, slow * fast)];
+            for (cycle, much) in both {
+                if let Some(cycle) = cycle {
+                    mix(cycle, (self.stride + cycle.ahead).fract(), much);
+                }
+            }
+        }
+        if let Some(jump) = &self.jump {
+            let [from, to] = jump.flies;
+            mix(
+                jump,
+                from + (to - from) * self.flight.min(0.999),
+                smooth(self.air),
+            );
+        }
+        for (name, act) in &self.acts {
+            let Some(act) = act else { continue };
+            // What is over leaves a face as it was.
+            let at = self.act.as_ref().filter(|(now, _)| now == name);
+            let much = at.map_or(0.0, |(_, at)| shown(act, *at));
+            mix(act, at.map_or(0.0, |(_, at)| at / act.seconds), much);
+        }
+        if let Some(guard) = &self.guard {
+            mix(guard, 0.4, smooth(self.guards));
+        }
+        let hits = swing.and_then(|(word, along)| Some((self.blow(word)?, along)));
+        for blow in self.blows.values().flatten() {
+            mix(&blow.cycle, 0.0, 0.0);
+        }
+        if let Some((blow, along)) = hits {
+            mix(&blow.cycle, blow.part(along), Blow::much(along));
+        }
+        { face.into_iter().enumerate() }.filter(move |(shape, _)| moved[*shape])
+    }
+
+    /// Have its face in `stage` be as it is now.
+    pub fn show_face(&self, stage: &mut Document, swing: Option<Swing>) {
+        let bones = &self.character.bones;
+        let mut all = stage.characters.iter_mut();
+        let Some(shown) = all.find(|other| other.bones == *bones) else {
+            return;
+        };
+        for (shape, strength) in self.feels(swing) {
+            if let Some(track) = shown.morphs.get_mut(shape) {
+                *track = face::still(strength.clamp(0.0, 1.0));
+            }
         }
     }
 
@@ -354,10 +431,9 @@ impl Cast {
         }
         if let Some((name, at)) = &self.act {
             if let Some(act) = self.acts.get(name).and_then(Option::as_ref) {
-                let soon = BLEND.min(act.seconds * 0.3).max(1e-3);
-                let much = (at / soon).min((act.seconds - at) / soon).clamp(0.0, 1.0);
-                let shown = act.plain((at / act.seconds).clamp(0.0, 1.0), character);
-                pose = mix(&pose, &shown, smooth(much));
+                let much = shown(act, *at);
+                let act = act.plain((at / act.seconds).clamp(0.0, 1.0), character);
+                pose = mix(&pose, &act, much);
             }
         }
         if let Some(guard) = self.guard.as_ref().filter(|_| self.guards > 0.0) {
@@ -373,7 +449,18 @@ impl Cast {
     }
 }
 
+/// How much an animation that is `at` seconds in has taken over from what was before.
+fn shown(act: &Cycle, at: f32) -> f32 {
+    let soon = BLEND.min(act.seconds * 0.3).max(1e-3);
+    smooth((at / soon).min((act.seconds - at) / soon).clamp(0.0, 1.0))
+}
+
 impl Blow {
+    /// How much of it is seen when it is that far.
+    fn much(along: f32) -> f32 {
+        smooth((along * 2.5).clamp(0.0, 1.0)) * smooth((3.0 - along).clamp(0.0, 1.0))
+    }
+
     fn new(cycle: Cycle, model: &Model) -> Self {
         let count = cycle.poses.len() - 1;
         let joints: Vec<Vec<Vec3>> = cycle.poses.iter().map(|p| joints(model, p)).collect();
@@ -396,7 +483,8 @@ impl Blow {
         Self { cycle, draws, hits }
     }
 
-    fn at(&self, along: f32, character: &Character) -> Pose {
+    /// What part of the animation that is.
+    fn part(&self, along: f32) -> f32 {
         let part = |seconds: f32| seconds / self.cycle.seconds;
         let stops = [
             (self.draws - part(BACK)).max(0.0),
@@ -406,8 +494,7 @@ impl Blow {
         ];
         let along = along.clamp(0.0, 3.0);
         let from = (along as usize).min(2);
-        let at = stops[from] + (stops[from + 1] - stops[from]) * (along - from as f32);
-        self.cycle.plain(at, character)
+        stops[from] + (stops[from + 1] - stops[from]) * (along - from as f32)
     }
 }
 
@@ -419,6 +506,8 @@ impl Cycle {
             step,
             seamless,
         } = stage.reel(character, clip).ok()?;
+        let face = character.clips().nth(clip)?.1;
+        let face = character.face_reel(face, stage.fps).ok()?;
         let joint = stage.joints(character).ok()?[0];
         let count = poses.len() - 1;
         let seconds = count as f32 / RATE as f32;
@@ -478,6 +567,7 @@ impl Cycle {
         }
         Some(Self {
             poses,
+            face,
             seconds,
             seamless,
             pace,

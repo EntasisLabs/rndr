@@ -566,3 +566,138 @@ fn a_picture_on_clothes_is_seen_whole() {
         assert!(most > 0.4, "{} is on {most} of it", cut.name());
     }
 }
+
+/// The strongest and the weakest that a shape of someone's face is in Play.
+fn played(person: &Person, seconds: f32, controls: rndr_motion::Controls, shape: &str) -> [f32; 2] {
+    let model = Arc::new(person.model().unwrap());
+    let mut project = Project::default();
+    let id = project.add_model(model, "Nix", Vec3::ZERO).unwrap();
+    let shapes = project.document().morphs(id);
+    let shape = shapes.iter().position(|name| *name == shape).unwrap();
+    let mut play = rndr_motion::Play::new(project.document(), Some(id), 0.0).unwrap();
+    let mut ends = [f32::INFINITY, f32::NEG_INFINITY];
+    for _ in 0..(seconds * 60.0) as usize {
+        play.step(std::time::Duration::from_micros(16_667), controls);
+        let now = play.scene().skins[0].morphs[shape];
+        ends = [ends[0].min(now), ends[1].max(now)];
+    }
+    ends
+}
+
+#[test]
+fn someone_who_is_played_blinks_and_shows_what_they_do() {
+    use rndr_motion::Controls;
+
+    let still = Controls::default();
+    let goes = Controls {
+        go: [0.0, 1.0].into(),
+        ..still
+    };
+    for controls in [still, goes] {
+        let [open, closed] = played(&small(), 6.5, controls, "Blink");
+        assert!(open == 0.0 && closed > 0.8, "{open} {closed}");
+    }
+    let hits = Controls {
+        punch: true,
+        ..still
+    };
+    assert_eq!(played(&small(), 0.6, still, "Brows down"), [0.0; 2]);
+    assert!(played(&small(), 0.6, hits, "Brows down")[1] > 0.5);
+}
+
+#[test]
+fn a_blink_closes_the_eyes_of_everyone() {
+    let mut wide = small();
+    wide.build.set("Eye size", 1.0);
+    wide.build.set("Eye open", 1.0);
+    for person in [small(), large(), wide] {
+        let character = person.character();
+        let mesh = &character.mesh;
+        let blink = mesh.shapes.iter().find(|s| s.name == "Blink").unwrap();
+        let lashes = character.materials.iter().position(|m| m.name == "Lashes");
+        let faces = mesh.faces().map(|(_, face)| face);
+        let faces = faces.filter(|face| Some(face.material) == lashes);
+        let points: BTreeSet<_> = faces.flat_map(|f| &f.corners).map(|c| c.point).collect();
+        let at = |id| mesh.point(id).unwrap().at;
+        let sum: f32 = points.iter().map(|id| at(*id).y).sum();
+        let middle = sum / points.len() as f32;
+        // How far the lashes above are from those below.
+        let gap = |much: f32| {
+            let mean = |is_upper: bool| {
+                let lid = points.iter().filter(|id| (at(**id).y > middle) == is_upper);
+                let high = lid.map(|id| {
+                    let by = blink.moves.get(id).copied().unwrap_or_default();
+                    at(*id).y + by.y * much
+                });
+                let high: Vec<f32> = high.collect();
+                high.iter().sum::<f32>() / high.len() as f32
+            };
+            mean(true) - mean(false)
+        };
+        let (open, closed) = (gap(0.0), gap(1.0));
+        assert!(closed < open * 0.4, "{open} {closed}");
+    }
+}
+
+#[test]
+fn hair_swings_and_ends_as_it_began() {
+    for style in [Style::Simple, Style::Real] {
+        let person = Person {
+            style,
+            hair: Some(Hair::Ponytail),
+            ..small()
+        };
+        let character = person.character();
+        let tail = character.rig.find("HairBack2").unwrap();
+        // It moves some of the hair.
+        let points = character.mesh.points();
+        let moved = points.filter(|(_, p)| p.weights.shares().iter().any(|(b, _)| *b == tail));
+        assert!(moved.count() > 8);
+        for motion in &character.motions {
+            let track = motion.bones.iter().find(|t| t.bone == tail).unwrap();
+            let (first, last) = (track.turns[0], track.turns[track.turns.len() - 1]);
+            assert!(first.1.angle_between(last.1) < 1e-3, "{}", motion.name);
+            assert!((last.0 - motion.seconds()).abs() < 1e-3);
+            let far = |(_, turn): &(f32, rndr_character::glam::Quat)| turn.angle_between(first.1);
+            let far = track.turns.iter().map(far).fold(0.0, f32::max);
+            assert!(far.is_finite() && far > 0.002, "{} {far}", motion.name);
+            if ["Run", "Spin"].contains(&&motion.name[..]) {
+                assert!(far > 0.1, "{} {far}", motion.name);
+            }
+            // No jumps from one key to the next, the last to the first too.
+            let steps = track.turns.windows(2);
+            let most = steps.map(|two| two[0].1.angle_between(two[1].1));
+            let most = most.fold(0.0, f32::max);
+            assert!(most < 0.6, "{} {most}", motion.name);
+        }
+    }
+}
+
+#[test]
+fn who_was_made_before_hair_could_swing_can_be_changed() {
+    let mut old = small().character();
+    let is_hair = |name: &str| name.contains("Hair");
+    let hair: Vec<_> = { old.rig.bones() }
+        .filter(|(_, bone)| is_hair(&bone.name))
+        .map(|(id, _)| id)
+        .collect();
+    assert_eq!(hair.len(), 7);
+    for id in hair {
+        assert!(old.rig.remove_bone(&mut old.mesh, id));
+    }
+    let mut project = Project::default();
+    let old = Arc::new(old.model().unwrap());
+    let id = project.add_model(old, "Nix", Vec3::ZERO).unwrap();
+    let walks = Edit::Perform {
+        id,
+        clip: 1,
+        frame: 0,
+        repeat: true,
+    };
+    project.edit(walks).unwrap();
+    let model = Arc::new(small().model().unwrap());
+    project.edit(Edit::SwapModel { id, model }).unwrap();
+    let names = project.document().bones(id).iter();
+    let names = names.filter_map(|id| project.document().object(*id));
+    assert_eq!(names.filter(|o| is_hair(&o.name)).count(), 7);
+}

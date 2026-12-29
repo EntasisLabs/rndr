@@ -1140,6 +1140,9 @@ impl Enemies {
             if let Some(limbs) = &enemy.figure.limbs {
                 limbs.show(&mut stage.objects, enemy.swing(), false);
             }
+            if let (Some(cast), false) = (&enemy.figure.cast, enemy.patrols) {
+                cast.show_face(stage, enemy.swing());
+            }
         }
     }
 }

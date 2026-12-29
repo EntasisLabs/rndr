@@ -56,6 +56,15 @@ pub(super) fn allows(value: Vec3) -> bool {
 }
 
 impl Reel {
+    /// Which shapes it moves, and how strong each is a part of the way through it.
+    pub(super) fn part(&self, along: f32) -> impl Iterator<Item = (usize, f32)> + '_ {
+        let at = along.clamp(0.0, 1.0) * (self.frames.len() - 1) as f32;
+        let from = (at as usize).min(self.frames.len() - 2);
+        let (now, next) = (&self.frames[from], &self.frames[from + 1]);
+        let moved = (0..self.moves.len()).filter(|shape| self.moves[*shape]);
+        moved.map(move |shape| (shape, mix(now[shape], next[shape], at - from as f32)))
+    }
+
     fn at(&self, frame: u32, last: bool) -> &[f32] {
         let long = self.frames.len() as u32 - 1;
         let rest = frame % long;
@@ -155,7 +164,7 @@ impl Character {
         Ok(reels)
     }
 
-    fn face_reel(&self, clip: &Clip, fps: u32) -> Result<Reel, EditError> {
+    pub(super) fn face_reel(&self, clip: &Clip, fps: u32) -> Result<Reel, EditError> {
         let shapes = &self.model.morphs;
         let found: Vec<_> = shapes.iter().map(|shape| clip.weight(shape)).collect();
         let count = blocks::frames_in(clip.seconds(), fps);

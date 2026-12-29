@@ -177,14 +177,15 @@ pub(crate) struct Lash {
     pub wide: f32,
 }
 
-/// Add a single hair at these places. `moves` is what shapes of a face do to all of it.
+/// Add a single hair at these places. `moves` is what shapes of a face do to it: how far they
+/// take it along, and how much they turn it down from its root, in radians.
 pub(crate) fn add_lash(
     mesh: &mut Mesh,
     line: &[Vec3],
     wide: f32,
     weights: Weights,
     out: Vec3,
-    moves: &[(usize, Vec3)],
+    moves: &[(usize, Vec3, f32)],
 ) {
     let count = line.len();
     let mut all: Vec<PointId> = Vec::new();
@@ -210,16 +211,27 @@ pub(crate) fn add_lash(
             mesh.add_face(corners.map(|p| Corner::new(p, Vec2::ZERO)).into(), 0);
         }
     }
-    for (shape, by) in moves {
+    for (shape, by, down) in moves {
+        let turn = glam::Quat::from_rotation_x(*down);
+        let moved = all.iter().filter_map(|id| {
+            let off = mesh.point(*id)?.at - line[0];
+            Some((*id, *by + turn * off - off))
+        });
+        let moved: Vec<_> = moved.collect();
         if let Some(shape) = mesh.shapes.get_mut(*shape) {
-            shape.moves.extend(all.iter().map(|id| (*id, *by)));
+            shape.moves.extend(moved);
         }
     }
 }
 
-/// The rim of a lid: where lashes grow, from one end to the other, and which way out of the
-/// eye it is there.
+/// The rim of a lid: where lashes grow, from one end to the other.
 pub(crate) fn lid(people: &People, left: bool, upper: bool) -> Vec<Vec3> {
+    let rim = lid_points(people, left, upper).into_iter();
+    rim.map(|point| people.points[point as usize]).collect()
+}
+
+/// Which points of the data are at the rim of a lid.
+pub(crate) fn lid_points(people: &People, left: bool, upper: bool) -> Vec<u32> {
     let side = if left { 1.0 } else { -1.0 };
     let mut near: BTreeMap<u32, Vec3> = BTreeMap::new();
     for corner in people.mesh("lashes").iter().flatten() {
@@ -231,17 +243,19 @@ pub(crate) fn lid(people: &People, left: bool, upper: bool) -> Vec<Vec3> {
     }
     // Rows of lashes go away from the lid, so its rim is what is the nearest to the eye.
     let middle = Vec3::new(side * 0.0315, 0.7285, 0.1255);
-    let mut by_angle: BTreeMap<i32, Vec3> = BTreeMap::new();
-    for at in near.into_values() {
+    let mut by_angle: BTreeMap<i32, (u32, Vec3)> = BTreeMap::new();
+    for (point, at) in near {
         let turn = (at.y - middle.y).atan2((at.x - middle.x) * side);
-        let slot = by_angle.entry((turn * 6.0).round() as i32).or_insert(at);
-        if at.distance(middle) < slot.distance(middle) {
-            *slot = at;
+        let slot = by_angle
+            .entry((turn * 6.0).round() as i32)
+            .or_insert((point, at));
+        if at.distance(middle) < slot.1.distance(middle) {
+            *slot = (point, at);
         }
     }
-    let mut rim: Vec<Vec3> = by_angle.into_values().collect();
-    rim.sort_by(|a, b| a.x.total_cmp(&b.x));
-    rim
+    let mut rim: Vec<(u32, Vec3)> = by_angle.into_values().collect();
+    rim.sort_by(|(_, a), (_, b)| a.x.total_cmp(&b.x));
+    rim.into_iter().map(|(point, _)| point).collect()
 }
 
 /// The lashes of both eyes.
@@ -279,9 +293,9 @@ pub(crate) fn lashes(people: &People, long: f32) -> Vec<Lash> {
                 all.push(Lash {
                     line: line.collect(),
                     wide: if upper {
-                        chance.within(0.00020, 0.00030)
+                        chance.within(0.00028, 0.00042)
                     } else {
-                        0.00015
+                        0.00020
                     },
                 });
             }
@@ -326,7 +340,7 @@ pub(crate) fn brows(people: &People) -> Vec<Lash> {
         let side = from.x.signum();
         let along = ((from.x.abs() - 0.0135) / 0.040).clamp(0.0, 1.0);
         // Thinner at the rim, and where it begins.
-        let much = (0.35 + (deep + 0.0008) * 300.0) * (0.35 + along * 3.2).min(1.0);
+        let much = (0.60 + (deep + 0.0008) * 420.0) * (0.35 + along * 3.2).min(1.0);
         if chance.next() > much {
             continue;
         }

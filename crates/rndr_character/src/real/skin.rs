@@ -156,7 +156,12 @@ impl Painter<'_> {
             1.0 - ramp(0.0, wide, off)
         };
         // A bit uneven, as all skin is.
-        let mut color = self.skin * (0.965 + 0.07 * rough_noise(at * 42.0));
+        let mut color = self.skin * (0.94 + 0.12 * rough_noise(at * 42.0));
+        // Some places are more yellow, and some more red.
+        let tone = rough_noise(at * 31.0 + 5.0) - 0.5;
+        color *= Vec3::ONE + Vec3::new(0.05, -0.05, -0.09) * tone;
+        // Pores are a bit darker.
+        color *= 1.0 - 0.10 * ramp(0.62, 0.90, noise(at * 1500.0));
         let spots = noise(at * 160.0) * noise(at * 95.0 + 3.0);
         let look = &self.person.complexion;
 
@@ -166,7 +171,7 @@ impl Painter<'_> {
         let ears = ramp(0.071, 0.081, x) * is_face;
         let chin = ball(0.0, 0.633, 0.13, 0.022);
         let patchy = 0.75 + 0.5 * noise(at * 75.0 + 9.0);
-        let red = (0.32 * cheeks + 0.42 * nose + 0.42 * ears + 0.16 * chin) * patchy + spots * 0.05;
+        let red = (0.32 * cheeks + 0.42 * nose + 0.42 * ears + 0.22 * chin) * patchy + spots * 0.12;
         let red = (red + look.blush.clamp(0.0, 1.0) * cheeks * 0.75) * (1.0 - 0.5 * self.is_dark);
         let blood = Vec3::new(1.02, 0.62, 0.60);
         color *= Vec3::ONE.lerp(blood, red.clamp(0.0, 1.0));
@@ -198,8 +203,13 @@ impl Painter<'_> {
             let much = look.lipstick.clamp(0.0, 1.0) * 0.88;
             let painted = bare.lerp(self.lips, much) * (0.84 + 0.2 * folds) * meets;
             color = color.lerp(painted, lip * (0.8 + 0.2 * much));
-            rough = rough + (0.58 + 0.25 * folds - rough) * lip;
+            rough = rough + (0.46 + 0.30 * folds - rough) * lip;
         }
+
+        // It is dark in a mouth.
+        let inside = ramp(0.126, 0.120, at.z).min(ramp(0.028, 0.024, x));
+        let inside = inside * ramp(0.628, 0.634, at.y) * ramp(0.690, 0.684, at.y);
+        color = color.lerp(Vec3::new(0.055, 0.012, 0.010), inside * 0.95);
 
         self.lids_and_brows(at, &mut color);
         self.short_hair(at, &mut color, &mut rough);
@@ -247,7 +257,7 @@ impl Painter<'_> {
 
         let grain = noise(at * 700.0) * 0.6 + 0.6;
         let under = ramp(-0.0016, 0.0026, arch(at)) * grain;
-        *color = color.lerp(brow_color(self.hair, self.skin), under * 0.42);
+        *color = color.lerp(brow_color(self.hair, self.skin), under * 0.58);
     }
 
     fn short_hair(&self, at: Vec3, color: &mut Vec3, rough: &mut f32) {
