@@ -4500,7 +4500,6 @@ dependencies = [
  "glam 0.30.10",
  "gltf",
  "miniz_oxide 0.8.9",
- "png 0.18.1",
  "rndr_core",
  "rndr_motion",
  "rndr_paint",

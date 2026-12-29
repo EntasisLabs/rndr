@@ -21,12 +21,8 @@ pub enum Cut {
     Shirt,
     /// A jacket that is open at the front, with a collar that stands.
     Jacket,
-    /// The same with a hood that hangs down the back.
-    Hoodie,
     /// The jacket of a suit.
     Blazer,
-    /// A tight top with a collar that goes up the neck.
-    Turtleneck,
     /// Trousers, or shorts when they aren't long.
     Trousers,
     /// Trousers that are tight all the way.
@@ -45,21 +41,15 @@ pub enum Cut {
     Tie,
     /// Glasses.
     Glasses,
-    /// Headphones that go over the ears.
-    Headphones,
-    /// A band that holds the hair back.
-    Headband,
 }
 
 impl Cut {
     /// All of them.
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 14] = [
         Self::Tank,
         Self::Tee,
         Self::Shirt,
-        Self::Turtleneck,
         Self::Jacket,
-        Self::Hoodie,
         Self::Blazer,
         Self::Trousers,
         Self::Leggings,
@@ -70,8 +60,6 @@ impl Cut {
         Self::Belt,
         Self::Tie,
         Self::Glasses,
-        Self::Headphones,
-        Self::Headband,
     ];
 
     /// What it is called.
@@ -81,9 +69,7 @@ impl Cut {
             Self::Tee => "T-shirt",
             Self::Shirt => "Shirt",
             Self::Jacket => "Jacket",
-            Self::Hoodie => "Hooded jacket",
             Self::Blazer => "Blazer",
-            Self::Turtleneck => "Turtleneck",
             Self::Trousers => "Trousers",
             Self::Leggings => "Leggings",
             Self::Skirt => "Skirt",
@@ -93,8 +79,6 @@ impl Cut {
             Self::Belt => "Belt",
             Self::Tie => "Tie",
             Self::Glasses => "Glasses",
-            Self::Headphones => "Headphones",
-            Self::Headband => "Headband",
         }
     }
 
@@ -103,9 +87,7 @@ impl Cut {
     pub fn sleeves(self) -> Option<f32> {
         match self {
             Self::Tee => Some(0.33),
-            Self::Shirt | Self::Turtleneck | Self::Jacket | Self::Hoodie | Self::Blazer => {
-                Some(1.0)
-            }
+            Self::Shirt | Self::Jacket | Self::Blazer => Some(1.0),
             _ => None,
         }
     }
@@ -113,19 +95,14 @@ impl Cut {
     /// How long it is at first, from 0 to 1. `None` is always as long.
     pub fn length(self) -> Option<f32> {
         match self {
-            Self::Tank | Self::Tee | Self::Shirt | Self::Turtleneck => Some(0.5),
-            Self::Jacket | Self::Hoodie => Some(0.45),
+            Self::Tank | Self::Tee | Self::Shirt => Some(0.5),
+            Self::Jacket => Some(0.45),
             Self::Blazer => Some(0.8),
             Self::Trousers | Self::Leggings => Some(1.0),
             Self::Skirt => Some(0.45),
             Self::Boots => Some(0.5),
             Self::Gloves => Some(0.4),
-            Self::Shoes
-            | Self::Belt
-            | Self::Tie
-            | Self::Glasses
-            | Self::Headphones
-            | Self::Headband => None,
+            Self::Shoes | Self::Belt | Self::Tie | Self::Glasses => None,
         }
     }
 
@@ -134,8 +111,7 @@ impl Cut {
         match self {
             Self::Tank | Self::Shirt | Self::Blazer => Some(0.25),
             Self::Tee | Self::Trousers => Some(0.35),
-            Self::Turtleneck => Some(0.0),
-            Self::Jacket | Self::Hoodie => Some(0.45),
+            Self::Jacket => Some(0.45),
             Self::Skirt => Some(0.3),
             _ => None,
         }
@@ -146,31 +122,18 @@ impl Cut {
         match self {
             Self::Leggings => 1,
             // Loose trousers go over boots, and tight ones into them.
-            Self::Tank
-            | Self::Shirt
-            | Self::Turtleneck
-            | Self::Shoes
-            | Self::Boots
-            | Self::Gloves => 2,
+            Self::Tank | Self::Shirt | Self::Shoes | Self::Boots | Self::Gloves => 2,
             Self::Trousers | Self::Skirt => 3,
             Self::Belt => 4,
             Self::Tee | Self::Tie => 5,
-            Self::Jacket | Self::Hoodie | Self::Blazer => 6,
-            Self::Glasses | Self::Headphones | Self::Headband => 7,
+            Self::Jacket | Self::Blazer => 6,
+            Self::Glasses => 7,
         }
     }
 
     /// Whether what is right under it is never seen.
     pub(crate) fn hides(self) -> bool {
-        !matches!(
-            self,
-            Self::Skirt
-                | Self::Glasses
-                | Self::Tie
-                | Self::Belt
-                | Self::Headphones
-                | Self::Headband
-        )
+        !matches!(self, Self::Skirt | Self::Glasses | Self::Tie | Self::Belt)
     }
 }
 
@@ -361,11 +324,6 @@ impl Where {
             .filter(|(bone, _)| is_arm_bone(bone.0))
             .map(|s| s.1)
             .sum();
-        Self::with_arm(at, is_arm)
-    }
-
-    /// The same, when it is known how much of it arms move.
-    pub fn with_arm(at: Vec3, is_arm: f32) -> Self {
         let side = at.with_x(at.x.abs());
         let mut arm = (f32::INFINITY, 0.0);
         for (n, ends) in ARM.windows(2).enumerate() {
@@ -384,15 +342,6 @@ impl Where {
     }
 }
 
-/// A share that someone chose, or half when it is no number.
-fn share(n: f32) -> f32 {
-    if n.is_finite() {
-        n.clamp(0.0, 1.0)
-    } else {
-        0.5
-    }
-}
-
 /// How far from the middle of the neck something is that goes around it.
 fn neck(at: Vec3) -> f32 {
     let off = at - Vec3::new(0.0, 0.61, 0.025);
@@ -403,13 +352,19 @@ impl Garment {
     /// Where it is: not below 0. The field is about in metres.
     pub(crate) fn covers(&self, place: Where) -> f32 {
         let Where { at, arm, is_arm } = place;
-        let length = share(self.length);
+        let share = |n: f32| {
+            if n.is_finite() {
+                n.clamp(0.0, 1.0)
+            } else {
+                0.5
+            }
+        };
+        let (sleeves, length) = (share(self.sleeves), share(self.length));
         let x = at.x.abs();
         // An arm hangs beside the hips, and is no part of them.
         let not_arm = (0.5 - is_arm) * 0.2;
-        let sleeve = (self.sleeve_end() - arm) * 0.2;
-        // Where it ends below.
-        let hem = at.y - self.ends_at().unwrap_or(f32::NEG_INFINITY);
+        let sleeve = (0.12 + sleeves * 1.86 - arm) * 0.2;
+        let hem = |long: f32, short: f32| at.y - (short + (long - short) * length);
         // The head is far from the neck too.
         let off_neck = |far: f32| (neck(at) - far).min(0.6 - at.y);
         match self.cut {
@@ -418,18 +373,16 @@ impl Garment {
                 let top = off_neck(0.09 + dip);
                 // Only above the armpits.
                 let straps = (0.137 - x).max((0.40 - at.y) * 0.6);
-                top.min(straps).min(hem).min((0.1 - arm) * 0.2)
+                top.min(straps).min(hem(0.02, 0.22)).min((0.1 - arm) * 0.2)
             }
-            Cut::Tee => off_neck(0.09).min(sleeve).min(hem),
-            Cut::Shirt => off_neck(self.collar()).min(sleeve).min(hem),
-            Cut::Turtleneck => {
-                // Under the chin, and higher behind it.
-                let top = 0.628 - at.y - 0.32 * at.z;
-                top.min(sleeve).min(hem)
-            }
-            Cut::Jacket | Cut::Hoodie => {
+            Cut::Tee => off_neck(0.09).min(sleeve).min(hem(0.0, 0.24)),
+            Cut::Shirt => off_neck(self.collar()).min(sleeve).min(hem(0.0, 0.2)),
+            Cut::Jacket => {
                 let open = if at.z > 0.0 { x - 0.045 } else { f32::MAX };
-                off_neck(self.collar()).min(sleeve).min(hem).min(open)
+                off_neck(self.collar())
+                    .min(sleeve)
+                    .min(hem(-0.02, 0.24))
+                    .min(open)
             }
             Cut::Blazer => {
                 // Closed at one button, and apart above and below it.
@@ -437,10 +390,13 @@ impl Garment {
                 let apart =
                     0.004 + 0.24 * (at.y - button).max(0.0) + 0.3 * (button - 0.05 - at.y).max(0.0);
                 let open = if at.z > 0.0 { x - apart } else { f32::MAX };
-                off_neck(self.collar()).min(sleeve).min(hem).min(open)
+                off_neck(self.collar())
+                    .min(sleeve)
+                    .min(hem(-0.02, 0.12))
+                    .min(open)
             }
-            Cut::Trousers | Cut::Leggings => (0.165 - at.y).min(hem).min(not_arm),
-            Cut::Skirt => hem.min(0.165 - at.y),
+            Cut::Trousers | Cut::Leggings => (0.165 - at.y).min(hem(-0.755, -0.06)).min(not_arm),
+            Cut::Skirt => hem(-0.70, -0.04).min(0.165 - at.y),
             Cut::Shoes => (-0.728 - at.y - 0.25 * (at.z - 0.02).max(0.0)).min(not_arm),
             Cut::Boots => (-0.70 + 0.36 * length - at.y).min(not_arm),
             Cut::Gloves => (arm - 1.97 + 0.5 * length) * 0.2,
@@ -454,28 +410,8 @@ impl Garment {
                 let front = if at.z > 0.0 { f32::MAX } else { -1.0 };
                 (wide - x).min(front).min(off_neck(0.074))
             }
-            Cut::Glasses | Cut::Headphones | Cut::Headband => -1.0,
+            Cut::Glasses => -1.0,
         }
-    }
-
-    /// Where its sleeves end, as in [`Where::arm`].
-    pub(crate) fn sleeve_end(&self) -> f32 {
-        0.12 + share(self.sleeves) * 1.86
-    }
-
-    /// How high its hem is on the data, when it has one.
-    pub(crate) fn ends_at(&self) -> Option<f32> {
-        let (long, short) = match self.cut {
-            Cut::Tank => (0.02, 0.22),
-            Cut::Tee => (0.0, 0.24),
-            Cut::Shirt | Cut::Turtleneck => (0.0, 0.2),
-            Cut::Jacket | Cut::Hoodie => (-0.02, 0.24),
-            Cut::Blazer => (-0.02, 0.12),
-            Cut::Trousers | Cut::Leggings => (-0.755, -0.06),
-            Cut::Skirt => (-0.70, -0.04),
-            _ => return None,
-        };
-        Some(short + (long - short) * share(self.length))
     }
 
     /// How far from the middle of the neck its collar is.
@@ -505,25 +441,21 @@ impl Garment {
             Cut::Leggings => 0.004,
             Cut::Gloves => 0.003,
             Cut::Tank | Cut::Shirt => 0.007 - 0.004 * waist,
-            // Folded over at the neck.
-            Cut::Turtleneck => {
-                0.0055 - 0.0025 * waist + 0.004 * ramp(0.574, 0.582, at.y + 0.32 * at.z)
-            }
             Cut::Trousers | Cut::Skirt => 0.009,
             Cut::Shoes => 0.009,
             Cut::Boots => 0.012,
             Cut::Belt => 0.02,
             // Over the trousers.
             Cut::Tee => 0.008 + 0.014 * waist,
-            Cut::Jacket | Cut::Hoodie | Cut::Blazer => 0.018 + 0.01 * waist,
-            Cut::Tie | Cut::Glasses | Cut::Headphones | Cut::Headband => 0.0,
+            Cut::Jacket | Cut::Blazer => 0.018 + 0.01 * waist,
+            Cut::Tie | Cut::Glasses => 0.0,
         };
         let more = match self.cut {
             // Wider toward the feet.
             Cut::Trousers => 0.02 + 0.03 * (-at.y / 0.7).clamp(0.0, 1.0),
             Cut::Skirt => 0.16 * ((0.16 - at.y) / 0.8).clamp(0.0, 1.0),
-            Cut::Jacket | Cut::Hoodie => 0.035,
-            Cut::Tank | Cut::Shirt | Cut::Turtleneck => 0.03 * (1.0 - waist),
+            Cut::Jacket => 0.035,
+            Cut::Tank | Cut::Shirt => 0.03 * (1.0 - waist),
             _ => 0.03,
         };
         layer + more * loose
@@ -533,13 +465,10 @@ impl Garment {
     pub(crate) fn relaxed(&self) -> usize {
         match self.cut {
             Cut::Leggings | Cut::Gloves => 1,
-            Cut::Turtleneck => 3,
             Cut::Belt => 2,
             Cut::Tank => 8,
             Cut::Shoes | Cut::Boots => 6,
             Cut::Skirt => 3,
-            // Heavy, so it hangs over what is under it.
-            Cut::Jacket | Cut::Hoodie => 16 + (self.loose.clamp(0.0, 1.0) * 24.0) as usize,
             _ => 8 + (self.loose.clamp(0.0, 1.0) * 14.0) as usize,
         }
     }

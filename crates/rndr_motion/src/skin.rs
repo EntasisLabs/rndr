@@ -6,7 +6,7 @@ use glam::Vec3;
 use rndr_render::{wgpu, EffectContext};
 
 use crate::document::Look;
-use crate::model::{Model, Piece, Stuff};
+use crate::model::{Model, Piece};
 use crate::scene::Scene3d;
 use crate::viewport::{
     bytes, gbuf_pipeline, is_clear, is_gone, look_of, pipeline, shadow_pipeline, Depth, Layouts,
@@ -37,8 +37,6 @@ const DIP: f32 = 0.004;
 /// Everything that draws skinned PBR models.
 pub(crate) struct Skins {
     faces: wgpu::RenderPipeline,
-    /// Hair, with as many samples of each pixel as it covers.
-    strands: wgpu::RenderPipeline,
     /// Depth prepass for see-through characters so interior limbs do not double-blend.
     nearest: wgpu::RenderPipeline,
     clear: wgpu::RenderPipeline,
@@ -90,8 +88,6 @@ struct LoadedPiece {
     material: wgpu::BindGroup,
     blend: bool,
     has_cutoff: bool,
-    /// Whether it is strands, which cover a part of a pixel.
-    is_hair: bool,
 }
 
 impl Skins {
@@ -156,15 +152,6 @@ impl Skins {
         });
         Self {
             faces: draw(Depth::Solid),
-            strands: pipeline(
-                device,
-                shader,
-                ["skin_vs", "strand_fs"],
-                &groups,
-                &buffers,
-                target,
-                Depth::Solid,
-            ),
             nearest: draw(Depth::Unseen),
             clear: draw(Depth::Clear),
             nearest_1x: draw_1x(Depth::Unseen),
@@ -252,23 +239,16 @@ impl Skins {
 
     /// Draw opaque skinned pieces. Group 0 (frame) is already bound.
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
-        let all = self.shown.iter();
-        let solid = all.filter(|shown| !shown.is_clear && !shown.is_gone);
-        let solid: Vec<&Shown> = solid.collect();
-        if solid.is_empty() {
-            return;
+        let mut solid = self
+            .shown
+            .iter()
+            .filter(|shown| !shown.is_clear && !shown.is_gone)
+            .peekable();
+        if solid.peek().is_some() {
+            pass.set_pipeline(&self.faces);
         }
-        pass.set_pipeline(&self.faces);
-        for shown in &solid {
-            self.draw_one(pass, shown, true, |p| !p.blend && !p.is_hair);
-        }
-        let has_hair = |shown: &&&Shown| self.loaded[shown.model].pieces.iter().any(|p| p.is_hair);
-        let mut hair = solid.iter().filter(has_hair).peekable();
-        if hair.peek().is_some() {
-            pass.set_pipeline(&self.strands);
-        }
-        for shown in hair {
-            self.draw_one(pass, shown, true, |p| p.is_hair);
+        for shown in solid {
+            self.draw_one(pass, shown, true, |p| !p.blend);
         }
     }
 
@@ -519,7 +499,7 @@ impl Skins {
         let unlit = f32::from(u8::from(piece.pbr.unlit));
         let has_normal = f32::from(u8::from(has_normal_map));
         let alpha_flag = if piece.blend { -1.0 } else { piece.cutoff };
-        let mut mat_floats = Vec::with_capacity(60);
+        let mut mat_floats = Vec::with_capacity(56);
         mat_floats.extend(piece.color.to_array());
         mat_floats.extend([
             piece.pbr.emissive_factor.x,
@@ -541,7 +521,6 @@ impl Skins {
             let (sin_r, cos_r) = (-map.rotation).sin_cos();
             mat_floats.extend([cos_r, sin_r, map.tex_coord as f32, 0.0]);
         }
-        mat_floats.extend([piece.pbr.stuff.number(), 0.0, 0.0, 0.0]);
 
         let mat_buf = buffer(
             cx,
@@ -590,7 +569,6 @@ impl Skins {
             material,
             blend: piece.blend,
             has_cutoff: !piece.blend && piece.cutoff > 0.0,
-            is_hair: !piece.blend && piece.cutoff > 0.0 && piece.pbr.stuff == Stuff::Hair,
             plain: if piece.morphs.is_empty() {
                 Vec::new()
             } else {

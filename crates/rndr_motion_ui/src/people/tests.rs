@@ -153,43 +153,6 @@ fn chance_only_changes_what_the_screen_is_about() {
 }
 
 #[test]
-fn someone_new_is_real_and_can_be_simple() {
-    let mut ui = open();
-    assert_eq!(who(&ui).person().unwrap().style, Style::Real);
-    ui.press("middle/side/tabs/tab/Face").unwrap();
-    ui.press(&format!("{LIST}/Face/face/groups/rows/1/group/Make-up"))
-        .unwrap();
-    ui.set(
-        &format!("{LIST}/Face/face/details/number/Freckles/set/slider"),
-        0.6,
-    )
-    .unwrap();
-    assert_eq!(who(&ui).person().unwrap().complexion.freckles, 0.6);
-    // A colour for the lips puts some on.
-    let red = Color::rgb(0.7, 0.1, 0.2);
-    act(
-        &mut ui,
-        Act::Person(PersonAct::Color(PersonPart::Lips, red)),
-    );
-    act(&mut ui, Act::LetGo);
-    let look = who(&ui).person().unwrap().complexion;
-    assert!(look.lipstick > 0.5 && (look.lip_color[0] - 0.7).abs() < 1e-3);
-    ui.press("middle/side/tabs/tab/Hair").unwrap();
-    act(&mut ui, Act::Person(PersonAct::Hair(Some(Hair::Bob))));
-    let fringe = format!("{LIST}/Hair/hair/hangs/number/Fringe/set/slider");
-    ui.set(&fringe, 0.5).unwrap();
-    assert_eq!(who(&ui).person().unwrap().fringe, 0.5);
-
-    // What only shows on someone real isn't offered for others.
-    ui.press("middle/side/tabs/tab/Body").unwrap();
-    ui.press(&format!("{LIST}/Body/body/drawn/kind/Simple"))
-        .unwrap();
-    assert_eq!(who(&ui).person().unwrap().style, Style::Simple);
-    ui.press("middle/side/tabs/tab/Hair").unwrap();
-    ui.run(&format!("gone {fringe}")).unwrap();
-}
-
-#[test]
 fn bones_and_weights_are_changed_by_hand() {
     let mut ui = open();
     ui.press("middle/center/tools/rest/hand").unwrap();

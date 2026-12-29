@@ -148,145 +148,6 @@ struct PbrSurface {
     opacity: f32,
     shine: f32,
     unlit: bool,
-    // What light does in it, one of the STUFF numbers.
-    stuff: u32,
-    // The way strands of hair go, from the root to the tip.
-    strand: vec3<f32>,
-    // The way it faces without small bumps, for shadows.
-    even: vec3<f32>,
-}
-
-// What light does in a material. `Stuff` in model/pbr.rs has the same numbers.
-const STUFF_PLAIN = 0u;
-const STUFF_SKIN = 1u;
-const STUFF_HAIR = 2u;
-const STUFF_EYE = 3u;
-const STUFF_CLOTH = 4u;
-
-// How much of the sun each colour gets from skin that faces it by `n_dot_l`. Light goes in and
-// comes out a bit further, red the furthest, so edges of shadows are red.
-fn skin_diffuse(n_dot_l: f32, reaches: f32, open: f32) -> vec3<f32> {
-    let around = vec3<f32>(0.30, 0.12, 0.07);
-    let lit = max(vec3<f32>(n_dot_l) + around, vec3<f32>(0.0)) / (vec3<f32>(1.0) + around);
-    let shaded = pow(vec3<f32>(reaches), vec3<f32>(0.55, 0.95, 1.15));
-    // The map has the side that faces away in its own shadow, where a bit still gets to.
-    let edge = exp(-n_dot_l * n_dot_l * 14.0) * open;
-    return lit * max(shaded, vec3<f32>(0.24, 0.05, 0.025) * edge);
-}
-
-// How much of the sun gets to skin. Light spreads in it, so edges of shadows are wider there
-// than on anything else, and its own flat triangles don't shade it.
-fn sunlight_in_skin(l: vec3<f32>, world: vec3<f32>, n: vec3<f32>, dip: f32, v_depth: f32) -> f32 {
-    let a = normalize(cross(n, select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(n.y) > 0.9)));
-    let b = cross(n, a);
-    // To be lit it has to face the sun, but how much is up to the light in it.
-    let facing = normalize(n + l * max(0.12 - dot(n, l), 0.0));
-    let lifted = world + n * 0.0020;
-    var sum = 0.0;
-    for (var i = 0; i < 4; i++) {
-        let side = vec2<f32>(f32(i % 2), f32(i / 2)) * 2.0 - 1.0;
-        let at = lifted + (a * side.x + b * side.y) * 0.0032;
-        sum += sunlight_csm(shadow_map, shadow_sampler, frame.csm, l, at, facing, dip, v_depth);
-    }
-    return sum * 0.25;
-}
-
-fn bell(wide: f32, x: f32) -> f32 {
-    return exp(-0.5 * x * x / (wide * wide)) / (2.50662827 * wide);
-}
-
-fn hair_fresnel(cos_theta: f32) -> f32 {
-    return 0.0465 + 0.9535 * pow(clamp(1.0 - cos_theta, 0.0, 1.0), 5.0);
-}
-
-// Light from `l` that strands of `color` send to `v`: what they mirror, what comes through them,
-// and what is mirrored inside. After "Physically Based Hair Shading in Unreal" by Brian Karis.
-fn hair_light(
-    color: vec3<f32>,
-    roughness: f32,
-    strand: vec3<f32>,
-    n: vec3<f32>,
-    l: vec3<f32>,
-    v: vec3<f32>,
-    reaches: f32,
-) -> vec3<f32> {
-    let v_dot_l = dot(v, l);
-    let sin_l = clamp(dot(strand, l), -1.0, 1.0);
-    let sin_v = clamp(dot(strand, v), -1.0, 1.0);
-    let cos_d = cos(0.5 * abs(asin(sin_v) - asin(sin_l)));
-    let across_l = l - sin_l * strand;
-    let across_v = v - sin_v * strand;
-    let cos_phi = dot(across_l, across_v)
-        / sqrt(dot(across_l, across_l) * dot(across_v, across_v) + 1e-4);
-    let half_phi = sqrt(clamp(0.5 + 0.5 * cos_phi, 0.0, 1.0));
-    let a = max(roughness * roughness, 0.03);
-    let both = sin_l + sin_v;
-
-    // Mirrored by the outside, which has the colour of the light.
-    let tilt = -0.07;
-    let shift = 2.0 * tilt
-        * (cos(tilt) * half_phi * sqrt(max(1.0 - sin_v * sin_v, 0.0)) + sin(tilt) * sin_v);
-    let mirror = bell(a * 1.41421356 * max(half_phi, 0.2), both - shift) * 0.25 * half_phi
-        * hair_fresnel(sqrt(clamp(0.5 + 0.5 * v_dot_l, 0.0, 1.0)));
-
-    // Through it, when the light is behind.
-    let bend = 1.0 / (1.19 / cos_d + 0.36 * cos_d);
-    let off = half_phi * (1.0 + bend * (0.6 - 0.8 * cos_phi));
-    let f_through = 1.0 - hair_fresnel(cos_d * sqrt(max(1.0 - off * off, 0.0)));
-    let tint_through = pow(color, vec3<f32>(0.5 * sqrt(max(1.0 - off * off * bend * bend, 0.0)) / cos_d));
-    let through = bell(a * 0.5 + 0.05, both - 0.035) * exp(-3.65 * cos_phi - 3.98)
-        * f_through * f_through * tint_through;
-
-    // Mirrored by the inside, which has the colour of the hair.
-    let f_inside = hair_fresnel(cos_d * 0.5);
-    let inside = bell(a * 2.0, both - 0.14) * exp(17.0 * cos_phi - 16.78)
-        * (1.0 - f_inside) * (1.0 - f_inside) * f_inside * pow(color, vec3<f32>(0.8 / cos_d));
-
-    // What goes from one strand to the next.
-    let luma = max(dot(color, vec3<f32>(0.3, 0.59, 0.11)), 1e-3);
-    let faces = normalize(mix(n, normalize(across_v + vec3<f32>(1e-4)), 0.25));
-    let wrapped = clamp((dot(faces, l) + 0.55) / 1.55, 0.0, 1.0);
-    let deep = pow(color / luma, vec3<f32>(1.0 - reaches));
-    let between = mix(color, sqrt(color), 0.25) * deep * wrapped * 0.62;
-
-    return ((vec3<f32>(mirror) + inside) * PI + through * PI + between) * max(reaches, 0.0);
-}
-
-// Small bumps of something at `at`, as how far the way it faces goes to the sides.
-fn bumps(at: vec2<f32>) -> vec2<f32> {
-    let cell = floor(at);
-    let f = fract(at);
-    let s = f * f * (3.0 - 2.0 * f);
-    let a = grain2(cell);
-    let b = grain2(cell + vec2<f32>(1.0, 0.0));
-    let c = grain2(cell + vec2<f32>(0.0, 1.0));
-    let d = grain2(cell + vec2<f32>(1.0, 1.0));
-    return mix(mix(a, b, s.x), mix(c, d, s.x), s.y) * 2.0 - 1.0;
-}
-
-fn grain2(cell: vec2<f32>) -> vec2<f32> {
-    var p = fract(vec3<f32>(cell.xyx) * vec3<f32>(0.1031, 0.1030, 0.0973));
-    p += dot(p, p.yzx + 33.33);
-    return fract((p.xx + p.yz) * p.zy);
-}
-
-// What is too small for a picture: pores of skin, and threads of cloth. It is left out where a
-// pixel is too large to show it.
-fn fine_normal(stuff: u32, uv: vec2<f32>, n: vec3<f32>, t: vec3<f32>, b: vec3<f32>) -> vec3<f32> {
-    let pixel = max(length(dpdx(uv)), length(dpdy(uv)));
-    if (stuff == STUFF_SKIN) {
-        let shows = 1.0 - smoothstep(0.35, 1.3, pixel * 1500.0);
-        let by = bumps(uv * 1500.0) * 0.55 + bumps(uv * 700.0 + 7.0) * 0.45;
-        return normalize(n + (t * by.x + b * by.y) * 0.075 * shows);
-    }
-    if (stuff == STUFF_CLOTH) {
-        let shows = 1.0 - smoothstep(0.12, 0.45, pixel * 1400.0);
-        let turned = vec2<f32>(uv.x + uv.y, uv.x - uv.y) * 1400.0;
-        let thread = vec2<f32>(sin(turned.x * PI), sin(turned.y * PI));
-        let by = (thread * 0.7 + bumps(uv * 420.0) * 0.5);
-        return normalize(n + (t * by.x + b * by.y) * 0.16 * shows);
-    }
-    return n;
 }
 
 // Full Cook-Torrance GGX PBR + Sky IBL + 4-Cascade CSM + GTAO + ViewMode shading.
@@ -329,16 +190,7 @@ fn shade_pbr(
     let n_dot_h = max(dot(n, h), 0.0);
     let h_dot_v = max(dot(h, v), 0.0);
 
-    var reaches: f32;
-    if (mat.stuff == STUFF_SKIN) {
-        reaches = sunlight_in_skin(l, world, mat.even, dip, v_depth);
-    } else {
-        reaches = sunlight_csm(shadow_map, shadow_sampler, frame.csm, l, world, mat.even, dip, v_depth);
-    }
-    if (mat.stuff == STUFF_EYE) {
-        // Lids are thin and bright, and an eye without a spark looks dead.
-        reaches = mix(reaches, 1.0, 0.45);
-    }
+    let reaches = sunlight_csm(shadow_map, shadow_sampler, frame.csm, l, world, n, dip, v_depth);
 
     if (mode == VIEW_CLAY) {
         let clay = vec3<f32>(0.68, 0.66, 0.63);
@@ -366,24 +218,8 @@ fn shade_pbr(
     let k_d = (vec3<f32>(1.0) - f_term * spec_weight) * (1.0 - metallic);
 
     // Diffuse: 1.0-intensity directional light lights a white facing diffuse surface to ~1.0.
-    var direct_diffuse = k_d * mat.albedo * n_dot_l * direct;
+    let direct_diffuse = k_d * mat.albedo * n_dot_l * direct;
     var direct_specular = spec_brdf * n_dot_l * direct * lit_fade * mix(0.35, 1.0, spec_weight);
-    if (mat.stuff == STUFF_SKIN || mat.stuff == STUFF_EYE) {
-        let faces = select(dot(n, l), dot(mat.even, l), mat.stuff == STUFF_EYE);
-        direct_diffuse = mat.albedo * skin_diffuse(faces, reaches, total_ao) * frame.light_color.rgb;
-        // Oil on top of skin that is rough.
-        let oil = d_ggx(n_dot_h, clamp(roughness * 0.62, 0.05, 1.0)) * g_smith(n_dot_v, n_dot_l, roughness);
-        direct_specular = direct_specular * 0.8
-            + vec3<f32>(0.25 * oil * f_term.x / max(4.0 * n_dot_v * n_dot_l, 1e-4) * n_dot_l * lit_fade) * direct;
-    } else if (mat.stuff == STUFF_HAIR) {
-        direct_diffuse = hair_light(mat.albedo, roughness, mat.strand, n, l, v, reaches) * frame.light_color.rgb;
-        direct_specular = vec3<f32>(0.0);
-    } else if (mat.stuff == STUFF_CLOTH) {
-        // Fibres that stand out catch light at the edges.
-        let fuzz = pow(1.0 - n_dot_v, 3.0) * (0.35 + 0.65 * clamp((dot(n, l) + 0.4) / 1.4, 0.0, 1.0));
-        direct_diffuse += (mat.albedo * 0.5 + 0.03) * fuzz * 0.5 * direct;
-        direct_specular *= 0.4;
-    }
 
     // Optional clearcoat second specular lobe (car paint, lacquered plastic/ceramic).
     if (mat.clearcoat > 0.001) {
@@ -426,10 +262,7 @@ fn shade_pbr(
         let ems = max(1.0 - (brdf.x + brdf.y), 0.0);
         let f_avg = f0 + (vec3<f32>(1.0) - f0) / 21.0;
         let fms_ems = ems * fss_ess * f_avg / max(vec3<f32>(1.0) - f_avg * ems, vec3<f32>(1e-4));
-        var spec_ao = clamp(pow(n_dot_v + total_ao, exp2(-16.0 * roughness - 1.0)) - 1.0 + total_ao, 0.0, 1.0);
-        if (mat.stuff == STUFF_EYE) {
-            spec_ao = max(spec_ao, 0.7);
-        }
+        let spec_ao = clamp(pow(n_dot_v + total_ao, exp2(-16.0 * roughness - 1.0)) - 1.0 + total_ao, 0.0, 1.0);
         let studio_scale = frame.light.w * mix(1.0, 1.85, metallic);
         let env_scale = select(studio_scale, 1.0, has_sky);
         let ibl_strength = select(
@@ -438,12 +271,6 @@ fn shade_pbr(
             has_sky,
         );
         ambient_specular = prefiltered * (fss_ess + fms_ems) * env_scale * spec_ao * ibl_strength;
-        if (mat.stuff == STUFF_HAIR) {
-            // Strands mirror a ring of what is around, and most of that is hidden by others.
-            ambient_specular *= (vec3<f32>(0.25) + mat.albedo * 0.5) * total_ao;
-        } else if (mat.stuff == STUFF_CLOTH) {
-            ambient_specular *= 0.35;
-        }
 
         if (mat.clearcoat > 0.001) {
             let cc_pref = textureSampleLevel(ibl_prefiltered, ibl_sampler, refl, 0.08 * IBL_MAX_LOD).rgb;
@@ -551,9 +378,6 @@ fn surface(
         look.x,
         look.z,
         false,
-        STUFF_PLAIN,
-        vec3<f32>(0.0, 1.0, 0.0),
-        n,
     );
     return shade_pbr(mat, world, n, dip, clip_xy, bary, bary_fw);
 }
@@ -945,8 +769,6 @@ struct SkinMaterial {
     // uv_b[k] = (cos(-rotation), sin(-rotation), tex_coord, 0.0)
     uv_a: array<vec4<f32>, 5>,
     uv_b: array<vec4<f32>, 5>,
-    // x: what light does in it, one of the STUFF numbers.
-    stuff: vec4<f32>,
 }
 
 @group(2) @binding(0) var skin_base_tex: texture_2d<f32>;
@@ -1131,32 +953,10 @@ fn skin_gbuf_fs(in: SkinGbufOut, @builtin(front_facing) front: bool) -> GbufTarg
     );
 }
 
-// Where an iris is on the picture of an eye, and how far it is behind what is clear.
-const IRIS: f32 = 0.235;
-const IRIS_DEEP: f32 = 0.055;
-
-struct SkinShade {
-    color: vec4<f32>,
-    // How much of a pixel it covers, from its picture.
-    covers: f32,
-}
-
-fn shade_skin(in: SkinOut, front: bool) -> SkinShade {
+@fragment
+fn skin_fs(in: SkinOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     let bary_fw = fwidth(in.bary);
-    let stuff = u32(skin_mat.stuff.x + 0.5);
-    var n = normalize(in.normal);
-    let t = normalize(in.tangent.xyz - n * dot(in.tangent.xyz, n));
-    let b = cross(n, t) * in.tangent.w;
-    let v = normalize(frame.eye.xyz - in.world);
-
-    var base_uv = map_skin_uv(in.uv, in.uv1, 0u);
-    if (stuff == STUFF_EYE) {
-        // The iris is behind the front of the eye, so it shifts when it is seen from the side.
-        let off = in.uv - vec2<f32>(0.5);
-        let inside = 1.0 - smoothstep(IRIS * 0.7, IRIS, length(off));
-        let side = vec2<f32>(dot(v, t), -dot(v, b)) / max(dot(v, n), 0.35);
-        base_uv -= side * IRIS_DEEP * inside;
-    }
+    let base_uv = map_skin_uv(in.uv, in.uv1, 0u);
     let mr_uv = map_skin_uv(in.uv, in.uv1, 1u);
     let normal_uv = map_skin_uv(in.uv, in.uv1, 2u);
     let ao_uv = map_skin_uv(in.uv, in.uv1, 3u);
@@ -1170,25 +970,20 @@ fn shade_skin(in: SkinOut, front: bool) -> SkinShade {
 
     let texel = base_sample * skin_mat.base_color * in.color;
     let is_blend = skin_mat.flags.x < -0.5;
+    if (!is_blend && texel.a < skin_mat.flags.x) {
+        discard;
+    }
 
-    var even = n;
+    var n = normalize(in.normal);
+    let t = normalize(in.tangent.xyz - n * dot(in.tangent.xyz, n));
+    let b = cross(n, t) * in.tangent.w;
     if (skin_mat.flags.w > 0.5) {
         let map_n = normal_sample.xyz * 2.0 - 1.0;
         let scaled = vec3<f32>(map_n.xy * skin_mat.pbr.z, map_n.z);
         n = normalize(t * scaled.x + b * scaled.y + n * scaled.z);
     }
-    n = fine_normal(stuff, in.uv, n, t, b);
-    // Cards of hair face the way the hair does, from both sides.
-    if (skin_mat.flags.y > 0.5 && !front && stuff != STUFF_HAIR) {
+    if (skin_mat.flags.y > 0.5 && !front) {
         n = -n;
-        even = -even;
-    }
-
-    if (stuff == STUFF_EYE) {
-        // In front of the iris it stands out, and that is what mirrors the light.
-        let off = in.uv - vec2<f32>(0.5);
-        let inside = 1.0 - smoothstep(IRIS * 0.8, IRIS * 1.25, length(off));
-        n = normalize(n + (t * off.x - b * off.y) * 1.3 * inside);
     }
 
     let metallic = clamp(max(skin_mat.pbr.x * mr_sample.b, in.whole.w), 0.0, 1.0);
@@ -1196,6 +991,7 @@ fn shade_skin(in: SkinOut, front: bool) -> SkinShade {
     let roughness = select(base_rough, clamp(in.whole_pbr.x, 0.04, 1.0), in.whole_pbr.x >= 0.0);
     let mat_ao = mix(1.0, ao_sample, skin_mat.pbr.w);
 
+    let v = normalize(frame.eye.xyz - in.world);
     let glow_emit = texel.rgb * in.whole.y * GLOW * (0.3 + 0.7 * max(dot(n, v), 0.0));
     let emissive = skin_mat.emissive_unlit.xyz * emissive_sample + glow_emit;
     let opacity = clamp(in.whole.x * select(1.0, texel.a, is_blend), 0.0, 1.0);
@@ -1204,46 +1000,14 @@ fn shade_skin(in: SkinOut, front: bool) -> SkinShade {
         texel.rgb,
         metallic,
         roughness,
-        max(in.whole_pbr.y, select(0.0, 1.0, stuff == STUFF_EYE)),
+        in.whole_pbr.y,
         mat_ao,
         emissive,
         opacity,
         in.whole.z,
         skin_mat.emissive_unlit.w > 0.5,
-        stuff,
-        -b,
-        even,
     );
-    let color = shade_pbr(mat, in.world, n, skin_mat.flags.z, in.clip.xy, in.bary, bary_fw);
-    return SkinShade(color, texel.a);
-}
-
-@fragment
-fn skin_fs(in: SkinOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
-    let shade = shade_skin(in, front);
-    if (skin_mat.flags.x >= -0.5 && shade.covers < skin_mat.flags.x) {
-        discard;
-    }
-    return shade.color;
-}
-
-struct StrandTarget {
-    @location(0) color: vec4<f32>,
-    @builtin(sample_mask) mask: u32,
-}
-
-// Hair is thinner than a pixel, so it takes as many of its samples as it covers. Cards at other
-// depths take others, or they would all have the same holes.
-@fragment
-fn strand_fs(in: SkinOut, @builtin(front_facing) front: bool) -> StrandTarget {
-    let shade = shade_skin(in, front);
-    let count = u32(clamp(shade.covers, 0.0, 1.0) * 4.0 + 0.5);
-    if (count == 0u) {
-        discard;
-    }
-    let first = u32(floor(in.uv.x * 16.0) + floor(in.clip.x) + floor(in.clip.y) * 2.0) % 4u;
-    let bits = ((1u << count) - 1u) << first;
-    return StrandTarget(shade.color, (bits | (bits >> 4u)) & 15u);
+    return shade_pbr(mat, in.world, n, skin_mat.flags.z, in.clip.xy, in.bary, bary_fw);
 }
 
 struct GridOut {

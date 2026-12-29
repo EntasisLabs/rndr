@@ -11,7 +11,7 @@ use rndr_motion::Model;
 use serde_json::Value;
 
 use super::{Character, Notes};
-use crate::material::{from_linear, Maps, Material, Picture, Stuff};
+use crate::material::{from_linear, Maps, Material, Picture};
 use crate::mesh::{Corner, Mesh, PointId, ShapeKey, Weights};
 use crate::motion::{BoneTrack, Motion};
 use crate::rig::BoneId;
@@ -109,18 +109,6 @@ struct Reader<'a> {
     known: HashMap<Vec<u32>, PointId>,
     materials: HashMap<Option<usize>, usize>,
     out: Character,
-}
-
-/// What light does in it, from its `extras`.
-fn stuff(from: &gltf::Material<'_>) -> Stuff {
-    let extras = from.extras().as_ref();
-    let extras = extras.and_then(|raw| serde_json::from_str::<Value>(raw.get()).ok());
-    let name = extras
-        .as_ref()
-        .and_then(|extras| extras.get("rndr_stuff")?.as_str());
-    let known = Stuff::ALL.into_iter();
-    let mut known = known.filter(|stuff| Some(stuff.name().to_lowercase().as_str()) == name);
-    known.next().unwrap_or_default()
 }
 
 impl<'a> Reader<'a> {
@@ -428,7 +416,6 @@ impl<'a> Reader<'a> {
             glow: Color::rgb(red, green, blue), // design-lint: A thing in the scene has it.
             holes,
             two_sided: from.double_sided(),
-            stuff: stuff(from),
             maps: Maps {
                 color: base.base_color_texture().and_then(|t| picture(t.texture())),
                 bumps: from.normal_texture().and_then(|t| picture(t.texture())),

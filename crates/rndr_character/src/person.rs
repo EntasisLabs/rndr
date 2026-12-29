@@ -7,22 +7,9 @@ use crate::build::Build;
 use crate::character::{notes, Character, Notes};
 use crate::hair::{Beard, Hair};
 use crate::material::{Finish, Maps, Picture};
-use crate::real::skin::Complexion;
 use crate::wear::{Garment, Worn};
 
-mod gear;
 mod make;
-
-/// How someone is drawn. Their body, their bones and what they do are the same.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum Style {
-    /// Smooth and simple, for many of them at once.
-    #[default]
-    Simple,
-    /// With strands of hair, blood under the skin and threads in the cloth, to be seen from
-    /// near.
-    Real,
-}
 
 /// Someone: how they are built, their hair and skin, and what they wear.
 ///
@@ -52,12 +39,8 @@ pub enum Style {
 pub struct Person {
     /// Their body and face.
     pub build: Build,
-    /// How they are drawn.
-    pub style: Style,
     /// Their skin.
     pub skin: Finish,
-    /// What is on the skin of their face, when they are [real](Style::Real).
-    pub complexion: Complexion,
     /// Pictures for the skin, laid out as MakeHuman has them.
     #[serde(skip)]
     pub skin_maps: Maps,
@@ -66,12 +49,6 @@ pub struct Person {
     pub eyes: Color,
     /// Their hair, if they have any.
     pub hair: Option<Hair>,
-    /// How far hair comes down over the forehead, from 0 to 1, when they are
-    /// [real](Style::Real).
-    pub fringe: f32,
-    /// How far hair hangs in front of the ears, from 0 to 1, when they are
-    /// [real](Style::Real).
-    pub locks: f32,
     /// Their beard, if they have one. It has the colour of the hair.
     pub beard: Option<Beard>,
     /// The colour of their hair, brows and beard.
@@ -86,10 +63,6 @@ impl Default for Person {
     fn default() -> Self {
         Self {
             build: Build::default(),
-            style: Style::Simple,
-            complexion: Complexion::default(),
-            fringe: 0.0,
-            locks: 0.0,
             skin: Finish::new(0.80, 0.60, 0.48, 0.0, 0.55),
             skin_maps: Maps::default(),
             eyes: Color::rgb(0.33, 0.22, 0.12), // design-lint: A thing in the scene has it.
@@ -223,7 +196,7 @@ mod tests {
     use crate::wear::Cut;
 
     /// Clothes are all outside of the body, however someone is built.
-    fn is_all_outside(outfit: [Cut; 3], style: Style) {
+    fn is_all_outside(outfit: [Cut; 3]) {
         let builds = [
             (0.0, 0.3, 0.3),
             (0.0, 1.0, 0.5),
@@ -241,7 +214,6 @@ mod tests {
                 },
                 clothes: outfit.map(|cut| Garment::new(cut, cloth)).into(),
                 hair: None,
-                style,
                 ..Person::default()
             };
             let people = People::get();
@@ -281,21 +253,16 @@ mod tests {
 
     #[test]
     fn no_skin_comes_through_trousers() {
-        is_all_outside([Cut::Tee, Cut::Trousers, Cut::Shoes], Style::Simple);
+        is_all_outside([Cut::Tee, Cut::Trousers, Cut::Shoes]);
     }
 
     #[test]
     fn no_skin_comes_through_a_skirt() {
-        is_all_outside([Cut::Shirt, Cut::Skirt, Cut::Boots], Style::Simple);
+        is_all_outside([Cut::Shirt, Cut::Skirt, Cut::Boots]);
     }
 
     #[test]
     fn no_skin_comes_through_what_is_tight() {
-        is_all_outside([Cut::Tank, Cut::Leggings, Cut::Jacket], Style::Simple);
-    }
-
-    #[test]
-    fn no_skin_comes_through_clothes_with_folds() {
-        is_all_outside([Cut::Turtleneck, Cut::Trousers, Cut::Hoodie], Style::Real);
+        is_all_outside([Cut::Tank, Cut::Leggings, Cut::Jacket]);
     }
 }

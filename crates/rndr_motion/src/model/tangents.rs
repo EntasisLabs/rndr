@@ -2,8 +2,7 @@
 //!
 //! Tangents follow the glTF 2.0 convention: `xyz` is a unit-length tangent vector
 //! orthogonal to the vertex normal, and `w` is `+1.0` or `-1.0` such that the
-//! bitangent is reconstructed as `B = w * cross(N, T)`. That goes up in a picture, which is
-//! where V gets smaller, as bumps have Y up.
+//! bitangent is reconstructed as `B = w * cross(N, T)`.
 
 use glam::{Vec3, Vec4};
 
@@ -89,7 +88,7 @@ pub(crate) fn compute(vertices: &mut [Vertex], indices: &[u32]) {
         let len_sq = ortho.length_squared();
         vertex.tangent = if len_sq > EPSILON && len_sq.is_finite() {
             let t = ortho / len_sq.sqrt();
-            let w = if n.cross(t).dot(bitan_acc[i]) > 0.0 {
+            let w = if n.cross(t).dot(bitan_acc[i]) < 0.0 {
                 -1.0
             } else {
                 1.0
@@ -294,8 +293,7 @@ mod tests {
 
     #[test]
     fn computed_tangents_match_uv_axes_and_handedness() {
-        // Quad on XY plane facing +Z: +U = +X, +V = +Y. Up in the picture is -V, so
-        // T = +X, w = -1.0, B = -Y.
+        // Quad on XY plane facing +Z: +U = +X, +V = +Y => T = +X, w = +1.0
         let positions = [
             [0.0, 0.0, 0.0],
             [1.0, 0.0, 0.0],
@@ -311,15 +309,15 @@ mod tests {
         for v in &model.pieces[0].vertices {
             assert_valid_tangent(v.normal, v.tangent);
             assert!(
-                v.tangent.abs_diff_eq(Vec4::new(1.0, 0.0, 0.0, -1.0), 1e-5),
-                "expected (+1, 0, 0, -1), got {}",
+                v.tangent.abs_diff_eq(Vec4::new(1.0, 0.0, 0.0, 1.0), 1e-5),
+                "expected (+1, 0, 0, +1), got {}",
                 v.tangent
             );
             let b = v.normal.cross(v.tangent.truncate()) * v.tangent.w;
-            assert!(b.abs_diff_eq(Vec3::NEG_Y, 1e-5), "bitangent={b}");
+            assert!(b.abs_diff_eq(Vec3::Y, 1e-5), "bitangent={b}");
         }
 
-        // Mirrored UVs (flipped U): +U = -X, +V = +Y => T = -X, w = +1.0, B = -Y
+        // Mirrored UVs (flipped U): +U = -X, +V = +Y => T = -X, w = -1.0, B = +Y
         let mirrored_uvs = [[1.0, 0.0], [0.0, 0.0], [0.0, 1.0], [1.0, 1.0]];
         let glb = build_mesh_glb(
             &positions,
@@ -332,12 +330,12 @@ mod tests {
         for v in &model.pieces[0].vertices {
             assert_valid_tangent(v.normal, v.tangent);
             assert!(
-                v.tangent.abs_diff_eq(Vec4::new(-1.0, 0.0, 0.0, 1.0), 1e-5),
-                "expected (-1, 0, 0, +1), got {}",
+                v.tangent.abs_diff_eq(Vec4::new(-1.0, 0.0, 0.0, -1.0), 1e-5),
+                "expected (-1, 0, 0, -1), got {}",
                 v.tangent
             );
             let b = v.normal.cross(v.tangent.truncate()) * v.tangent.w;
-            assert!(b.abs_diff_eq(Vec3::NEG_Y, 1e-5), "bitangent={b}");
+            assert!(b.abs_diff_eq(Vec3::Y, 1e-5), "bitangent={b}");
         }
     }
 

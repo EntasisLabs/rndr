@@ -114,22 +114,6 @@ impl Bytes {
     }
 }
 
-/// Spread what is on a part of a picture over all of it.
-fn fill(uvs: &mut [Vec2], quads: &[Quad]) {
-    let used = quads.iter().flatten().map(|corner| corner[1] as usize);
-    let used: std::collections::BTreeSet<usize> = used.collect();
-    let (low, high) = used
-        .iter()
-        .fold((Vec2::INFINITY, Vec2::NEG_INFINITY), |(low, high), at| {
-            (low.min(uvs[*at]), high.max(uvs[*at]))
-        });
-    // As large in both directions, or what is painted would be stretched.
-    let size = (high - low).max_element().max(1e-6) / 0.98;
-    for at in used {
-        uvs[at] = (uvs[at] - low) / size + 0.01;
-    }
-}
-
 impl People {
     /// Read once, and kept.
     pub fn get() -> &'static Self {
@@ -153,7 +137,7 @@ impl People {
         let [u, v] = [(); 2].map(|()| bytes.floats(head.uvs));
         // In glTF the top of a picture is 0.
         let uvs = u?.into_iter().zip(v?).map(|(u, v)| Vec2::new(u, 1.0 - v));
-        let mut uvs: Vec<Vec2> = uvs.collect();
+        let uvs: Vec<Vec2> = uvs.collect();
 
         let mut meshes = Vec::new();
         for mesh in head.meshes {
@@ -166,12 +150,6 @@ impl People {
                 }
             }
             meshes.push((mesh.name, quads));
-        }
-        // Legs and skirts are on a corner of their picture, so little would be seen of it.
-        for (name, quads) in &meshes {
-            if name == "tights" || name == "skirt" {
-                fill(&mut uvs, quads);
-            }
         }
         let mut weights = Vec::with_capacity(head.points);
         for _ in 0..head.points {

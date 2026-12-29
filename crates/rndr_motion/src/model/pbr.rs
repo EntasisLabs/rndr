@@ -65,48 +65,6 @@ impl UvMap {
     }
 }
 
-/// What light does in a material, beyond what the PBR parameters say. A file has it as
-/// `rndr_stuff` in the `extras` of a material, which others pass over.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum Stuff {
-    /// It stays at the surface.
-    #[default]
-    Plain,
-    /// It goes in, and comes out red.
-    Skin,
-    /// It shines across strands, which go the way of V.
-    Hair,
-    /// It is seen through something clear and wet.
-    Eye,
-    /// Fibres stand out from it.
-    Cloth,
-}
-
-impl Stuff {
-    fn read(material: &serde_json::Value) -> Self {
-        let name = material.get("extras").and_then(|e| e.get("rndr_stuff"));
-        match name.and_then(serde_json::Value::as_str) {
-            Some("skin") => Self::Skin,
-            Some("hair") => Self::Hair,
-            Some("eye") => Self::Eye,
-            Some("cloth") => Self::Cloth,
-            _ => Self::Plain,
-        }
-    }
-
-    /// The same number as in `viewport.wgsl`.
-    #[cfg(feature = "viewport")]
-    pub fn number(self) -> f32 {
-        match self {
-            Self::Plain => 0.0,
-            Self::Skin => 1.0,
-            Self::Hair => 2.0,
-            Self::Eye => 3.0,
-            Self::Cloth => 4.0,
-        }
-    }
-}
-
 /// Physically-based metallic-roughness material parameters and texture indices
 /// (into [`super::Model::pictures`]) for a single mesh piece.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -134,8 +92,6 @@ pub(crate) struct PbrMaterial {
     pub uv_maps: [UvMap; 5],
     /// Whether `KHR_materials_unlit` is active on this material.
     pub unlit: bool,
-    /// What light does in it.
-    pub stuff: Stuff,
 }
 
 impl Default for PbrMaterial {
@@ -152,7 +108,6 @@ impl Default for PbrMaterial {
             emissive_texture: None,
             uv_maps: [UvMap::default(); 5],
             unlit: false,
-            stuff: Stuff::Plain,
         }
     }
 }
@@ -166,8 +121,6 @@ pub(crate) struct RawMaterialInfo {
     pub normal_xform: Option<UvMap>,
     /// Optional `KHR_texture_transform` on `occlusionTexture`.
     pub occlusion_xform: Option<UvMap>,
-    /// What light does in it.
-    pub stuff: Stuff,
 }
 
 fn json_uv_transform(tex_obj: Option<&serde_json::Value>, base_tex_coord: u32) -> Option<UvMap> {
@@ -256,7 +209,6 @@ pub(crate) fn raw_material_info(file: &[u8]) -> Vec<RawMaterialInfo> {
                 explicit_mr,
                 normal_xform: json_uv_transform(normal_obj, normal_tc),
                 occlusion_xform: json_uv_transform(occ_obj, occ_tc),
-                stuff: Stuff::read(mat),
             }
         })
         .collect()
@@ -383,7 +335,6 @@ impl PbrMaterial {
                 emissive_texture,
                 uv_maps,
                 unlit: material.unlit(),
-                stuff: raw.stuff,
             },
             base_color_override,
         )

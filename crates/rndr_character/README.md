@@ -29,36 +29,12 @@ nix.clothes[0] = Garment::new(Cut::Jacket, Finish::leather(0.4, 0.1, 0.1));
 | --- | --- |
 | [`Person`] | Who someone is, as a short list. It is kept in the file, so they can be changed later |
 | [`Build`], [`sliders`] | Height, age, muscles and weight, and over 60 details of a face and a body |
-| [`Style`], [`Complexion`] | Whether they are simple, or made to be seen from near, and what is on their face |
 | [`Garment`], [`Cut`] | Clothes that fit whoever wears them. The skin below is left out |
 | [`Worn`] | Hair, clothes and the like from a `.glb` or `.fbx`, fitted to each person |
 | [`Character`] | All that it is made of, to change by hand: a [`Mesh`], a [`Rig`], [`Material`]s and [`Motion`]s |
 
 Everyone can idle, walk, run, jump, punch, kick, spin, slash, slam, block, be hurt and
 cheer. The bones have the names of Mixamo, so animations from there work too.
-
-## From near
-
-A [`Style::Simple`] person is light enough for a crowd. A [`Style::Real`] one is for a
-portrait or a scene with a few of them: hair, brows, lashes and beards are strands, skin has
-pores and lets light through, eyes are wet, and clothes have seams, stitches and folds.
-Everything else about them stays the same, so it can be changed at any time.
-
-```rust
-# use rndr_character::{Complexion, Hair, Person, Style};
-let nix = Person {
-    style: Style::Real,
-    hair: Some(Hair::Bun),
-    fringe: 0.8,
-    locks: 0.8,
-    complexion: Complexion { freckles: 0.4, liner: 0.5, ..Complexion::default() },
-    ..Person::default()
-};
-```
-
-`cargo run --release -p rndr_character --example portrait -- picture.png` makes a picture of
-someone like that in a city, and beside it `picture.json`, the scene to open in the studio:
-pick **Camera** there, then **Look through**.
 
 ## By hand
 
@@ -69,8 +45,7 @@ others come and go, and shapes are kept as what they move.
 - [`Rig::bind`] works out what each bone moves, [`Rig::take_weights`] takes that from
   something else, and [`Rig::paint`] changes it with a brush. A point always has four bones
   at most, with shares that add up to 1.
-- A [`Material`] has a colour, how metallic and rough it is, and [`Maps`]. Its [`Stuff`] says
-  what light does in it, as in skin or hair.
+- A [`Material`] has a colour, how metallic and rough it is, and [`Maps`].
 
 ## The data
 
