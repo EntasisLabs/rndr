@@ -85,6 +85,39 @@ impl Maps {
     }
 }
 
+/// What light does in something, for a renderer that knows. Others show it by its colour and
+/// how rough it is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Stuff {
+    /// It stays at the surface, as with plastic, metal and wood.
+    #[default]
+    Plain,
+    /// It goes in a bit and comes out red.
+    Skin,
+    /// It goes along strands, which go down a picture.
+    Hair,
+    /// It is behind something clear and wet.
+    Eye,
+    /// Short fibres stand out from it.
+    Cloth,
+}
+
+impl Stuff {
+    /// All of them.
+    pub const ALL: [Self; 5] = [Self::Plain, Self::Skin, Self::Hair, Self::Eye, Self::Cloth];
+
+    /// What it is called.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Plain => "Plain",
+            Self::Skin => "Skin",
+            Self::Hair => "Hair",
+            Self::Eye => "Eye",
+            Self::Cloth => "Cloth",
+        }
+    }
+}
+
 /// What a part of a character is made of.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Material {
@@ -102,6 +135,8 @@ pub struct Material {
     pub holes: Option<f32>,
     /// Whether it is seen from behind too.
     pub two_sided: bool,
+    /// What light does in it.
+    pub stuff: Stuff,
     /// Its pictures.
     pub maps: Maps,
 }
@@ -117,6 +152,7 @@ impl Material {
             glow: Color::rgb(0.0, 0.0, 0.0), // design-lint: A thing in the scene has it.
             holes: None,
             two_sided: false,
+            stuff: Stuff::Plain,
             maps: Maps::default(),
         }
     }

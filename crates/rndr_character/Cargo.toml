@@ -15,6 +15,7 @@ glam = { version = "0.30", default-features = false, features = ["std", "serde"]
 gltf = { version = "1.4", default-features = false, features = [
     "names", "extras", "utils", "KHR_texture_transform",
 ] }
+png = "0.18"
 miniz_oxide = { version = "0.8", default-features = false, features = ["with-alloc"] }
 rndr_core = { workspace = true }
 rndr_motion = { path = "../rndr_motion", default-features = false }

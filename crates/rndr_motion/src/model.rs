@@ -19,6 +19,8 @@ mod pbr;
 mod tangents;
 
 pub(crate) use pbr::PbrMaterial;
+#[cfg(feature = "viewport")]
+pub(crate) use pbr::Stuff;
 
 /// A mesh with bones, from a `.glb` or `.fbx` file. Without a skeleton it has one bone,
 /// which moves all of it.

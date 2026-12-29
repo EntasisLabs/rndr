@@ -1,5 +1,5 @@
 // Cinematic post-processing shader:
-//   Step A — 16-tap Golden-Angle Vogel disk Bokeh Depth of Field
+//   Step A — 16 to 72-tap Golden-Angle Vogel disk Bokeh Depth of Field
 //   Step B — 8-tap camera-velocity directional Motion Blur
 //   Step C — Radial RGB Chromatic Aberration
 //   Step D — Linear HDR Filmic Color Grading (temp/tint, lift/gamma/gain, contrast, saturation)
@@ -38,6 +38,7 @@ const POSTFX_SKY_DEPTH: f32 = 0.9999;
 const GOLDEN_ANGLE: f32 = 2.39996323;
 const TAU: f32 = 6.28318530;
 const DOF_TAPS: u32 = 16u;
+const DOF_MOST_TAPS: u32 = 72u;
 const MOTION_TAPS: u32 = 8u;
 
 struct VsOut {
@@ -108,20 +109,22 @@ fn postfx_fs(in: VsOut) -> @location(0) vec4<f32> {
     }
 
     // -----------------------------------------------------------------------
-    // Step A — Bokeh Depth of Field (16-tap Golden-Angle Vogel disk gather)
+    // Step A — Bokeh Depth of Field (16 to 72-tap Golden-Angle Vogel disk gather)
     // -----------------------------------------------------------------------
     var dof_applied = false;
     if (dof_aperture > 0.001) {
         let center_depth = linearize_depth(in.uv, center_raw_depth);
         let center_coc = compute_coc(center_depth);
         if (center_coc > 0.05) {
+            // A wide blur needs more of them, or small lights fall apart into dots.
+            let taps = clamp(u32(center_coc * center_coc * 0.14), DOF_TAPS, DOF_MOST_TAPS);
             let spin = postfx_ign(in.clip.xy, 0.0) * TAU;
             var accum = vec4<f32>(rgb, alpha);
             var weight_sum: f32 = 1.0;
 
-            for (var i: u32 = 0u; i < DOF_TAPS; i += 1u) {
+            for (var i: u32 = 0u; i < taps; i += 1u) {
                 let angle = f32(i) * GOLDEN_ANGLE + spin;
-                let norm_r = sqrt((f32(i) + 0.5) / f32(DOF_TAPS));
+                let norm_r = sqrt((f32(i) + 0.5) / f32(taps));
                 let offset_px = vec2<f32>(cos(angle), sin(angle)) * (norm_r * center_coc);
                 let tap_uv = clamp(in.uv + offset_px * inv_size, vec2<f32>(0.0), vec2<f32>(1.0));
                 let tap_px = clamp(vec2<i32>(floor(tap_uv * size)), vec2<i32>(0), max_px);
