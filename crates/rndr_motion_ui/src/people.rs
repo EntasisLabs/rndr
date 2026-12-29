@@ -1466,8 +1466,19 @@ impl Editor {
                 let name = if name.is_empty() { "Person" } else { &name };
                 let name = self.free_name(name, &Default::default());
                 let at = self.place_for(model.size());
-                let added = self.project.add_model(model, name, at);
-                let id = added.map_err(|e| e.to_string())?;
+                let id = self.document().next_id();
+                let mut clips = model.clips().iter();
+                // They stand there and breathe, and aren't frozen.
+                let idles = clips.position(|clip| clip.name() == "Idle");
+                let mut edits = vec![Edit::AddModel { model, name, at }];
+                edits.extend(idles.map(|clip| Edit::Perform {
+                    id,
+                    clip,
+                    frame: 0,
+                    repeat: true,
+                }));
+                let added = self.project.edit(Edit::All(edits));
+                added.map_err(|e| e.to_string())?;
                 self.select(Some(crate::editor::Pick::Object(id)));
                 return Ok(());
             };

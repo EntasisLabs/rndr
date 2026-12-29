@@ -296,6 +296,7 @@ When one points the wrong way, `level.adjust(sword, [90.0, 0.0, 0.0], 1.0)` turn
 
 The studio makes them: `cargo run --release -p rndr_motion_ui`, then **People** in the library and
 **Make a person**. Sliders change their body and face, and they wear what you give them.
+They blink, look around and frown when they hit, and their hair swings.
 **Realistic** has strands of hair and skin to see from near; **Simple** is lighter, for a crowd.
 **Save a file…** writes a `.glb` that `with_hero`, `add_hero_from` and `enemy_from` take like any other. It
 has the moves idle, walk, run, jump, punch, kick, spin, slash, slam, block, hurt and cheer

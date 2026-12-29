@@ -425,11 +425,12 @@ impl Head {
                 let part = 0.014 + chance.within(-0.009, 0.009);
                 let side = if from.x > part { 1.0 } else { -1.0 };
                 let off = (from.x - part).abs();
-                let points = noise(Vec3::new(from.x * 75.0, 3.0, 0.0));
-                let low = 0.792 - fringe * (0.052 - 0.022 * ramp(0.012, 0.0, off) + 0.020 * points);
+                let points = noise(Vec3::new(from.x * 105.0, 3.0, 0.0));
+                let points = 0.7 * points + 0.3 * noise(Vec3::new(from.x * 330.0, 8.0, 0.0));
+                let low = 0.792 - fringe * (0.046 - 0.016 * ramp(0.012, 0.0, off) + 0.034 * points);
                 let long = (from.y - low).max(0.012) * chance.within(0.95, 1.12) + 0.012;
                 let sweep =
-                    side * (0.10 + 0.32 * ramp(0.0, 0.05, off)) + chance.within(-0.10, 0.10);
+                    side * (0.03 + 0.38 * ramp(0.0, 0.05, off)) + chance.within(-0.14, 0.14);
                 let growth = Growth {
                     from,
                     long,

@@ -7,11 +7,15 @@ use std::f32::consts::{PI, TAU};
 
 use glam::{Quat, Vec3};
 
+use crate::alive::{self, Shows, Still};
 use crate::motion::{BoneTrack, Motion};
+use crate::real::Chance;
 use crate::rig::{BoneId, Rig};
 
 /// Keys in a second.
 const RATE: f32 = 30.0;
+/// Seconds that someone stands there before it starts over.
+const IDLE: f32 = 6.0;
 
 /// An arm, with X away from the body, Y up and Z ahead.
 #[derive(Clone, Copy)]
@@ -211,6 +215,23 @@ impl<'a> Doll<'a> {
         Some((turned, shift))
     }
 
+    /// Where a bone is in the scene, and how it is turned.
+    fn joint(&self, turned: &[(BoneId, Quat)], shift: Vec3, name: &str) -> Option<alive::At> {
+        let (id, _) = self.bone(name)?;
+        let mut line: Vec<BoneId> = self.rig.up(id).collect();
+        line.reverse();
+        let mut place = self.rig.bone(line[0])?.at + shift;
+        let mut turn = Quat::IDENTITY;
+        for (n, id) in line.iter().enumerate() {
+            if n > 0 {
+                place += turn * (self.rig.bone(*id)?.at - self.rig.bone(line[n - 1])?.at);
+            }
+            let own = turned.iter().find(|(known, _)| known == id);
+            turn = own.map_or(turn, |(_, own)| *own);
+        }
+        Some((place, turn))
+    }
+
     fn curl(
         &self,
         turned: &mut Vec<(BoneId, Quat)>,
@@ -244,13 +265,26 @@ impl<'a> Doll<'a> {
         Some(())
     }
 
-    fn motion(&self, name: &str, seconds: f32, pose: impl Fn(f32) -> Pose) -> Option<Motion> {
+    /// `speed` is how fast it goes ahead over the ground, in lengths of a leg.
+    fn motion(
+        &self,
+        name: &str,
+        seconds: f32,
+        speed: f32,
+        shows: &[Shows],
+        pose: impl Fn(f32) -> Pose,
+    ) -> Option<Motion> {
         let count = (seconds * RATE).round().max(1.0) as usize;
         let mut tracks: Vec<BoneTrack> = Vec::new();
+        let mut stills = Vec::new();
         for key in 0..=count {
             let along = key as f32 / count as f32;
             let time = along * seconds;
             let (turned, shift) = self.solve(&pose(along))?;
+            stills.push(Still {
+                head: self.joint(&turned, shift, "Head")?,
+                chest: self.joint(&turned, shift, "Spine2")?,
+            });
             for (n, (id, own)) in turned.iter().enumerate() {
                 let up = self.rig.bone(*id)?.parent();
                 // Those between, such as the shoulders, do as the one above.
@@ -281,11 +315,72 @@ impl<'a> Doll<'a> {
                 }
             }
         }
+        let breeze = |key: usize| {
+            let turn = key as f32 / count as f32 * TAU;
+            v(
+                0.55 * turn.sin(),
+                0.0,
+                0.35 * (turn * 2.0).cos() - speed * self.leg,
+            )
+        };
+        tracks.extend(alive::swing(
+            self.rig,
+            &stills,
+            seconds / count as f32,
+            breeze,
+        ));
+        for side in SIDES {
+            // Someone looks where they go, and not where their head points.
+            let looks = stills.iter().enumerate().map(|(key, still)| {
+                let time = key as f32 / count as f32 * seconds;
+                (time, turn(alive::looks(still.head.1)))
+            });
+            tracks.push(BoneTrack {
+                bone: self.bone(&format!("{side}Eye"))?.0,
+                turns: looks.collect(),
+                shifts: Vec::new(),
+            });
+        }
+        let shapes = shows.iter().map(|(shape, keys)| {
+            let keys = keys.iter().map(|(at, much)| (at * seconds, *much));
+            ((*shape).to_owned(), keys.collect())
+        });
         Some(Motion {
             name: name.to_owned(),
             bones: tracks,
-            shapes: Vec::new(),
+            shapes: shapes.collect(),
         })
+    }
+}
+
+impl Doll<'_> {
+    /// Have someone who only stands there blink and look around a bit.
+    fn waits(&self, idle: &mut Motion) {
+        // Two people who stand beside each other don't do it together.
+        let mut chance = Chance::new(self.leg.to_bits());
+        let mut at = |from: f32, to: f32| chance.within(from, to) * IDLE;
+        let blinks = [at(0.08, 0.20), at(0.42, 0.55), at(0.80, 0.92)];
+        idle.shapes
+            .push(("Blink".to_owned(), alive::blinks(&blinks)));
+        // Eyes jump from one place to the next, often when they blink.
+        let off = [
+            (0.0, Vec3::ZERO),
+            (blinks[0], v(0.02, 0.17, 0.0)),
+            (at(0.28, 0.36), v(-0.03, 0.05, 0.0)),
+            (blinks[1], v(0.04, -0.16, 0.0)),
+            (at(0.62, 0.72), v(0.0, 0.02, 0.0)),
+            (blinks[2], Vec3::ZERO),
+        ];
+        let eyes = SIDES.map(|side| self.bone(&format!("{side}Eye")).map(|(id, _)| id));
+        for track in &mut idle.bones {
+            if !eyes.contains(&Some(track.bone)) {
+                continue;
+            }
+            for (time, own) in &mut track.turns {
+                let after = off.partition_point(|(at, _)| *at <= *time).max(1);
+                *own = turn(off[after - 1].1) * *own;
+            }
+        }
     }
 }
 
@@ -372,7 +467,8 @@ pub(crate) fn all(rig: &Rig) -> Vec<Motion> {
         down,
     };
     let idle = |along: f32| {
-        let breath = (along * TAU).sin();
+        // Twice in it.
+        let breath = (along * TAU * 2.0).sin();
         let mut pose = STANDS;
         pose.hips = v(0.0, -0.012 - 0.004 * breath, 0.0);
         pose.chest = v(-0.015 * breath, 0.02 * (along * TAU).cos(), 0.0);
@@ -547,19 +643,76 @@ pub(crate) fn all(rig: &Rig) -> Vec<Motion> {
         )
     };
 
-    let moves = [
-        doll.motion("Idle", 3.0, idle),
-        doll.motion("Walk", 1.0, |t| goes(t, 0.34, 0.8, 0.6, 0.04, 0.45)),
-        doll.motion("Run", 0.62, |t| goes(t, 0.52, 2.0, 0.36, 0.28, 0.85)),
-        doll.motion("Jump", 0.9, |t| through(&jump, t)),
-        doll.motion("Punch", 0.6, |t| through(&punch, t)),
-        doll.motion("Kick", 0.8, |t| through(&kick, t)),
-        doll.motion("Spin", 0.9, spin),
-        doll.motion("Slash", 0.8, |t| through(&slash, t)),
-        doll.motion("Slam", 1.1, |t| through(&slam, t)),
-        doll.motion("Block", 1.0, block),
-        doll.motion("Hurt", 0.6, |t| through(&hurt, t)),
-        doll.motion("Cheer", 2.0, cheer),
+    // With all they have, and at once.
+    let fierce: &[Shows] = &[
+        (
+            "Brows down",
+            &[(0.0, 0.25), (0.25, 0.9), (0.6, 0.9), (1.0, 0.25)],
+        ),
+        (
+            "Grit teeth",
+            &[(0.0, 0.0), (0.3, 0.55), (0.55, 0.55), (0.9, 0.0)],
+        ),
+        ("Squint", &[(0.0, 0.2), (0.3, 0.5), (0.6, 0.5), (1.0, 0.2)]),
     ];
-    moves.into_iter().flatten().collect()
+    let leaps: &[Shows] = &[
+        (
+            "Brows up",
+            &[(0.1, 0.0), (0.4, 0.5), (0.7, 0.5), (1.0, 0.0)],
+        ),
+        (
+            "Mouth open",
+            &[(0.1, 0.0), (0.4, 0.15), (0.7, 0.15), (1.0, 0.0)],
+        ),
+    ];
+    let covered: &[Shows] = &[
+        ("Brows down", &[(0.0, 0.8), (1.0, 0.8)]),
+        ("Squint", &[(0.0, 0.6), (1.0, 0.6)]),
+    ];
+    let aches: &[Shows] = &[
+        (
+            "Blink",
+            &[(0.0, 0.0), (0.15, 0.9), (0.45, 0.9), (0.75, 0.0)],
+        ),
+        ("Worried", &[(0.0, 0.0), (0.2, 0.9), (0.6, 0.9), (1.0, 0.0)]),
+        (
+            "Grit teeth",
+            &[(0.0, 0.0), (0.2, 0.7), (0.5, 0.7), (0.9, 0.0)],
+        ),
+    ];
+    let glad: &[Shows] = &[
+        ("Smile", &[(0.0, 0.0), (0.15, 0.6), (0.85, 0.6), (1.0, 0.0)]),
+        (
+            "Mouth open",
+            &[(0.1, 0.0), (0.2, 0.25), (0.75, 0.25), (0.9, 0.0)],
+        ),
+        (
+            "Brows up",
+            &[(0.0, 0.0), (0.15, 0.5), (0.8, 0.5), (1.0, 0.0)],
+        ),
+    ];
+
+    let moves = [
+        doll.motion("Idle", IDLE, 0.0, &[], idle),
+        doll.motion("Walk", 1.0, 1.1, &[], |t| {
+            goes(t, 0.34, 0.8, 0.6, 0.04, 0.45)
+        }),
+        doll.motion("Run", 0.62, 4.6, &[], |t| {
+            goes(t, 0.52, 2.0, 0.36, 0.28, 0.85)
+        }),
+        doll.motion("Jump", 0.9, 0.0, leaps, |t| through(&jump, t)),
+        doll.motion("Punch", 0.6, 0.0, fierce, |t| through(&punch, t)),
+        doll.motion("Kick", 0.8, 0.0, fierce, |t| through(&kick, t)),
+        doll.motion("Spin", 0.9, 0.0, fierce, spin),
+        doll.motion("Slash", 0.8, 0.0, fierce, |t| through(&slash, t)),
+        doll.motion("Slam", 1.1, 0.0, fierce, |t| through(&slam, t)),
+        doll.motion("Block", 1.0, 0.0, covered, block),
+        doll.motion("Hurt", 0.6, 0.0, aches, |t| through(&hurt, t)),
+        doll.motion("Cheer", 2.0, 0.0, glad, cheer),
+    ];
+    let mut moves: Vec<Motion> = moves.into_iter().flatten().collect();
+    if let Some(idle) = moves.first_mut() {
+        doll.waits(idle);
+    }
+    moves
 }

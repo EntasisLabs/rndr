@@ -944,6 +944,7 @@ impl Play {
                 object.scale = Track::new(limb.size.max(Vec3::splat(SMALLEST)));
             }
         }
+        cast.show_face(&mut self.stage, self.heroes[at].fists.swing());
     }
 }
 

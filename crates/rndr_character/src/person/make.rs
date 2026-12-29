@@ -6,6 +6,7 @@ use glam::{Quat, Vec2, Vec3};
 use rndr_core::Color;
 
 use super::{Person, Style};
+use crate::alive;
 use crate::character::Character;
 use crate::hair::{brow, scalp, Hair};
 use crate::material::{from_linear, Finish, Maps, Material, Stuff};
@@ -277,9 +278,22 @@ impl Maker {
         });
         // The shapes of a face are for one as large as that of the data.
         let grown = person.build.tall.clamp(1.4, 2.2) / 1.666;
+        // Lids have further to go over eyes that are large or wide open.
+        let [upper, lower] = [true, false].map(|n| strands::lid_points(people, true, n));
+        let open = |all: &[Vec3]| {
+            let high = |lid: &[u32]| {
+                let middle = &lid[lid.len() / 3..lid.len() - lid.len() / 3];
+                let sum: f32 = middle.iter().map(|at| all[*at as usize].y).sum();
+                sum / middle.len() as f32
+            };
+            high(&upper) - high(&lower)
+        };
+        let lids = (open(&now) / (open(&people.points) * grown)).clamp(0.8, 1.8) * 1.12;
         let faces = people.faces.iter().map(|face| {
             let moved = people.shapes[face.shape].1.iter();
-            let moved = moved.map(|(point, by)| (*point, *by * grown)).collect();
+            let is_blink = face.name.starts_with("Blink");
+            let much = if is_blink { lids } else { 1.0 } * grown;
+            let moved = moved.map(|(point, by)| (*point, *by * much)).collect();
             (face.name.clone(), moved)
         });
         let shirts = [Cut::Shirt, Cut::Turtleneck, Cut::Tee, Cut::Tank].into_iter();
@@ -296,7 +310,7 @@ impl Maker {
             surface: Surface::new(&mesh, |_| true),
             mesh,
         };
-        Self {
+        let mut maker = Self {
             people,
             shirt: shirt.unwrap_or_else(|| Garment::new(Cut::Shirt, PLAIN)),
             weights,
@@ -306,7 +320,34 @@ impl Maker {
             body,
             rig,
             arms,
+        };
+        maker.hang_hair();
+        maker
+    }
+
+    /// The bones that hair swings on.
+    fn hang_hair(&mut self) {
+        let head = self.bone("Head");
+        let bone = &self.people.bones[head.0 as usize];
+        let points = bone.at.iter().map(|at| self.people.points[*at]);
+        let on_data = points.sum::<Vec3>() / bone.at.len() as f32;
+        let (middle, size) = (self.at("Head"), self.head_size());
+        for hanging in &alive::HANGING {
+            let mut on = head;
+            for (name, at) in hanging.bones.iter().zip(hanging.at) {
+                let at = middle + (*at - on_data) * size;
+                on = self.rig.add_bone(*name, Some(on), at).unwrap_or(on);
+            }
         }
+    }
+
+    /// What moves hair at a place of the data. What doesn't swing goes with `rest`.
+    fn swings(&self, hair: Hair, at: Vec3, rest: &Weights) -> Weights {
+        let swings = alive::swings(hair, at);
+        let left = 1.0 - swings.iter().map(|(_, share)| share).sum::<f32>();
+        let bones = swings.iter().map(|(name, share)| (self.bone(name), *share));
+        let rest = rest.shares().iter().map(|(id, share)| (*id, share * left));
+        Weights::new(bones.chain(rest))
     }
 
     pub(super) fn bone(&self, name: &str) -> BoneId {
@@ -557,7 +598,10 @@ impl Maker {
                 Stuff::Plain
             },
             // A collar shows its inside where it is folded.
-            two_sided: matches!(garment.cut, Cut::Skirt | Cut::Shirt | Cut::Blazer),
+            two_sided: matches!(
+                garment.cut,
+                Cut::Skirt | Cut::Shirt | Cut::Blazer | Cut::Hoodie
+            ),
             ..garment.finish.material(name)
         };
         let finish = |mesh: Mesh, material: Material| Done {
@@ -927,18 +971,26 @@ impl Maker {
         };
         if let Some(head) = real {
             let hairs = strands::lashes(self.people, 1.0);
-            done.push(part(self.single(head, &hairs), lashes));
+            done.push(part(self.single(head, &hairs, true), lashes));
         } else {
             done.push(part(whole("lashes"), lashes));
         }
         let mut teeth = whole("teeth");
         if real.is_some() {
             // Lips that are almost closed don't show them.
-            teeth.shift(|_, _| Vec3::NEG_Z * 0.004);
+            teeth.shift(|_, _| Vec3::NEG_Z * 0.008);
         }
         done.push(part(
             teeth,
-            Material::new("Teeth", Color::rgb(0.93, 0.91, 0.86)).rough(0.3), // design-lint: A thing in the scene has it.
+            Material {
+                // Light goes through them as it does through skin, so they aren't gray.
+                stuff: if real.is_some() {
+                    Stuff::Skin
+                } else {
+                    Stuff::Plain
+                },
+                ..Material::new("Teeth", Color::rgb(0.93, 0.91, 0.86)).rough(0.3) // design-lint: A thing in the scene has it.
+            },
         ));
         done.push(part(
             whole("tongue"),
@@ -1001,7 +1053,7 @@ impl Maker {
     }
 
     /// Hairs that each have their own surface, such as lashes. They go with the face.
-    fn single(&self, head: &Head, hairs: &[strands::Lash]) -> Mesh {
+    fn single(&self, head: &Head, hairs: &[strands::Lash], on_lids: bool) -> Mesh {
         let mut mesh = Mesh::new();
         mesh.shapes = self
             .faces
@@ -1036,7 +1088,10 @@ impl Maker {
                         .iter()
                         .filter_map(|(id, share)| Some(*moved.get(&id.0)? * *share));
                     let by: Vec3 = by.sum();
-                    (by.length_squared() > 1e-10).then_some((shape, by))
+                    // A lid that closes takes lashes down, and they point down then.
+                    let closed = (-by.y / self.head_size() / 0.006).clamp(0.0, 1.0);
+                    let down = if on_lids { closed * 1.45 } else { 0.0 };
+                    (by.length_squared() > 1e-10).then_some((shape, by, down))
                 });
             let moves: Vec<_> = moves.collect();
             strands::add_lash(
@@ -1053,7 +1108,7 @@ impl Maker {
     }
 
     /// Strips of hair, where they are on them.
-    fn strips(&self, head: &Head, strips: &[Strip], clothes: &Mesh) -> Mesh {
+    fn strips(&self, head: &Head, strips: &[Strip], clothes: &Mesh, hair: Option<Hair>) -> Mesh {
         let mut mesh = Mesh::new();
         let bone = Weights::of(self.bone("Head"));
         let clothes = Surface::new(clothes, |_| true);
@@ -1067,10 +1122,11 @@ impl Maker {
                 let own = near
                     .iter()
                     .map(|(id, share)| (&self.weights[id.0 as usize], share * low));
+                let rest = Weights::mix(own.chain([(&bone, 1.0 - low)]));
                 Some(Put {
                     at: place,
                     out: *out,
-                    weights: Weights::mix(own.chain([(&bone, 1.0 - low)])),
+                    weights: hair.map_or(rest, |hair| self.swings(hair, *at, &rest)),
                 })
             });
             let mut line: Vec<Put> = line.collect();
@@ -1096,7 +1152,7 @@ impl Maker {
             layer: 8,
             hides: false,
         };
-        let brows = self.single(head, &strands::brows(self.people));
+        let brows = self.single(head, &strands::brows(self.people), false);
         let tone = skin::brow_color(
             skin::linear(finish.color),
             skin::linear(person.skin.sane().color),
@@ -1112,7 +1168,7 @@ impl Maker {
         };
         if let Some(beard) = person.beard {
             done.push(part(
-                self.strips(head, &head.beard(beard), clothes),
+                self.strips(head, &head.beard(beard), clothes, None),
                 made_of("Beard"),
             ));
         }
@@ -1120,7 +1176,10 @@ impl Maker {
             static STRIPS: Kept<Vec<Strip>> = Kept::new();
             let style = (hair, person.fringe, person.locks);
             let strips = STRIPS.get(&style, || head.comb(style.0, style.1, style.2));
-            done.push(part(self.strips(head, &strips, clothes), made_of("Hair")));
+            done.push(part(
+                self.strips(head, &strips, clothes, Some(hair)),
+                made_of("Hair"),
+            ));
         }
         done
     }
@@ -1165,6 +1224,17 @@ impl Maker {
                     let locks = (at.x.atan2(at.z - 0.04) * 17.0).sin();
                     out[id.0 as usize] * (0.006 + 0.0035 * locks)
                 });
+                let ids: Vec<_> = around
+                    .mesh
+                    .points()
+                    .map(|(id, p)| (id, p.weights))
+                    .collect();
+                for (id, rest) in ids {
+                    if let Some(at) = at.get(id.0 as usize) {
+                        let weights = self.swings(hair, *at, &rest);
+                        around.mesh.set_weights(id, weights);
+                    }
+                }
                 hem(&mut around.mesh, 0.008);
                 mesh.append(&around.mesh, |_| 0);
             }
@@ -1209,6 +1279,7 @@ impl Maker {
         let near = body.map(|c| c[0] as usize);
         let near = near.min_by(|a, b| far(a).total_cmp(&far(b)));
         let from = near.map_or(self.at("Head"), |at| self.now[at]);
+        let on_data = near.map_or(target, |at| self.people.points[at]);
         let head = Weights::of(self.bone("Head"));
         let grown = self.at("Head").distance(self.at("Neck")) / 0.108;
         if bun {
@@ -1226,8 +1297,6 @@ impl Maker {
             add_tube(mesh, &turns, false, wide, |_| head);
             return;
         }
-        let spine = Weights::of(self.bone("Spine2"));
-        let neck = Weights::of(self.bone("Neck"));
         let tail = [
             Vec3::new(0.0, 0.0, 0.02),
             Vec3::new(0.0, 0.02, -0.025),
@@ -1238,19 +1307,20 @@ impl Maker {
             Vec3::new(0.0, -0.29, -0.092),
             Vec3::new(0.0, -0.33, -0.10),
         ];
-        let tail = tail.map(|by| from + by * grown);
+        let moves = |along: f32| {
+            let at = along * (tail.len() - 1) as f32;
+            let first = (at as usize).min(tail.len() - 2);
+            let by = tail[first].lerp(tail[first + 1], at - first as f32);
+            self.swings(Hair::Ponytail, on_data + by, &head)
+        };
+        let line = tail.map(|by| from + by * grown);
         let wide = |along: f32| {
             let full = (along * 5.0).min(1.0) * (1.0 - along.powi(4));
             (0.010 + 0.022 * full * (1.0 - along * 0.35))
                 * grown
                 * if along > 0.99 { 0.2 } else { 1.0 }
         };
-        let moves = |along: f32| {
-            // Its end hangs down the back.
-            let low = (along * 1.4 - 0.4).clamp(0.0, 1.0) * 0.5;
-            Weights::mix([(&head, 1.0 - low), (&neck, low * 0.5), (&spine, low * 0.5)])
-        };
-        add_tube(mesh, &tail, false, wide, moves);
+        add_tube(mesh, &line, false, wide, moves);
     }
 }
 
