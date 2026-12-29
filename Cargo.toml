@@ -32,6 +32,7 @@ members = [
     "crates/rndr_animation_ui",
     "crates/rndr_game",
     "crates/rndr_character",
+    "crates/rndr_pipeline",
     "examples/expand",
     "examples/idle",
     "examples/native-artifact-host",

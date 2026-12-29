@@ -4707,6 +4707,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "rndr_pipeline"
+version = "0.9.1"
+dependencies = [
+ "glam 0.30.10",
+ "rndr_core",
+ "rndr_motion",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "rndr_render"
 version = "0.9.1"
 dependencies = [

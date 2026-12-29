@@ -664,31 +664,13 @@ pub fn simplify_mesh(
                     verts[vv].is_boundary = true;
                 }
                 if boundary_weight > 0.0 {
-                    let tn = tris[incident[0]].normal;
-                    if tn.length_squared() > 0.5 {
-                        let pu = DVec3::new(
-                            verts[u].pos.x as f64,
-                            verts[u].pos.y as f64,
-                            verts[u].pos.z as f64,
-                        );
-                        let pv = DVec3::new(
-                            verts[v].pos.x as f64,
-                            verts[v].pos.y as f64,
-                            verts[v].pos.z as f64,
-                        );
-                        let tn64 = DVec3::new(tn.x as f64, tn.y as f64, tn.z as f64);
-                        let edge_dir = pv - pu;
-                        let bn_raw = edge_dir.cross(tn64);
-                        let bn_len = bn_raw.length();
-                        if bn_len > 1e-12 {
-                            let bn = bn_raw / bn_len;
-                            let bd = -bn.dot(pu);
-                            let bq =
-                                Quadric::from_plane(bn.x, bn.y, bn.z, bd).scale(boundary_weight);
-                            verts[u].quadric += bq;
-                            verts[v].quadric += bq;
-                        }
-                    }
+                    add_orthogonal_edge_quadric(
+                        &mut verts,
+                        u,
+                        v,
+                        tris[incident[0]].normal,
+                        boundary_weight,
+                    );
                 }
             }
         }
@@ -1005,6 +987,105 @@ fn match_weld_edge(
     }
 }
 
+/// Adds an orthogonal boundary/seam penalty plane quadric along edge `(u, v)`
+/// perpendicular to incident triangle normal `tri_normal`.
+fn add_orthogonal_edge_quadric(
+    verts: &mut [QemVertex],
+    u: usize,
+    v: usize,
+    tri_normal: Vec3,
+    weight: f64,
+) {
+    if weight <= 0.0 || tri_normal.length_squared() <= 0.5 {
+        return;
+    }
+    let pu = DVec3::new(
+        verts[u].pos.x as f64,
+        verts[u].pos.y as f64,
+        verts[u].pos.z as f64,
+    );
+    let pv = DVec3::new(
+        verts[v].pos.x as f64,
+        verts[v].pos.y as f64,
+        verts[v].pos.z as f64,
+    );
+    let tn64 = DVec3::new(
+        tri_normal.x as f64,
+        tri_normal.y as f64,
+        tri_normal.z as f64,
+    );
+    let edge_dir = pv - pu;
+    let bn_raw = edge_dir.cross(tn64);
+    let bn_len = bn_raw.length();
+    if bn_len > 1e-12 {
+        let bn = bn_raw / bn_len;
+        let bd = -bn.dot(pu);
+        let bq = Quadric::from_plane(bn.x, bn.y, bn.z, bd).scale(weight);
+        verts[u].quadric += bq;
+        verts[v].quadric += bq;
+    }
+}
+
+/// Solves for the minimum-error placement, edge interpolation parameter `t`, and geometric
+/// quadric error along edge `(p0, p1)` using Garland–Heckbert QEM.
+fn solve_weld_placement(
+    q: &Quadric,
+    p0: Vec3,
+    p1: Vec3,
+    dst_boundary: bool,
+    src_boundary: bool,
+    locked_pos: Option<Vec3>,
+) -> (Vec3, f32, f64) {
+    if let Some(fixed_pos) = locked_pos {
+        return (fixed_pos, 0.0_f32, q.evaluate(fixed_pos));
+    }
+
+    let mid = (p0 + p1) * 0.5;
+    let edge = p1 - p0;
+    let edge_len_sq = edge.length_squared();
+    let edge_len = edge_len_sq.sqrt();
+
+    let e0 = q.evaluate(p0);
+    let e1 = q.evaluate(p1);
+    let em = q.evaluate(mid);
+
+    // Fallback best among endpoints and midpoint (prefer boundary endpoint on ties).
+    let (mut best_pos, mut best_t, mut best_cost) = if dst_boundary && !src_boundary {
+        (p0, 0.0_f32, e0)
+    } else if src_boundary && !dst_boundary {
+        (p1, 1.0_f32, e1)
+    } else {
+        (mid, 0.5_f32, em)
+    };
+
+    for (cand_p, cand_t, cand_e) in [(p0, 0.0_f32, e0), (p1, 1.0_f32, e1), (mid, 0.5_f32, em)] {
+        if cand_e + 1e-12 < best_cost {
+            best_pos = cand_p;
+            best_t = cand_t;
+            best_cost = cand_e;
+        }
+    }
+
+    // Prefer exact 3×3 stationary solution when well-conditioned and locally bounded.
+    if let Some(opt) = q.optimal_point() {
+        let max_offset = (edge_len * 4.0).max(1e-3);
+        if (opt - mid).length() <= max_offset {
+            let e_opt = q.evaluate(opt);
+            if e_opt.is_finite() && e_opt <= best_cost + 1e-12 {
+                best_pos = opt;
+                best_cost = e_opt;
+                best_t = if edge_len_sq > 1e-12 {
+                    ((opt - p0).dot(edge) / edge_len_sq).clamp(0.0, 1.0)
+                } else {
+                    0.5
+                };
+            }
+        }
+    }
+
+    (best_pos, best_t, best_cost)
+}
+
 /// Evaluates optimal shared target placement, UV interpolation weight, and QEM cost for
 /// collapsing welded edge `(w0, w1)`.
 fn evaluate_weld_collapse(
@@ -1029,58 +1110,11 @@ fn evaluate_weld_collapse(
 
     let p0 = verts[weld_groups[dst_w].members[0]].pos;
     let p1 = verts[weld_groups[src_w].members[0]].pos;
+    let dst_boundary = verts[weld_groups[dst_w].members[0]].is_boundary;
+    let src_boundary = verts[weld_groups[src_w].members[0]].is_boundary;
 
-    let (best_pos, best_t, best_cost) = if let Some(fixed_pos) = matched.locked_pos {
-        (fixed_pos, 0.0_f32, q.evaluate(fixed_pos))
-    } else {
-        let mid = (p0 + p1) * 0.5;
-        let edge = p1 - p0;
-        let edge_len_sq = edge.length_squared();
-        let edge_len = edge_len_sq.sqrt();
-
-        let e0 = q.evaluate(p0);
-        let e1 = q.evaluate(p1);
-        let em = q.evaluate(mid);
-
-        let dst_boundary = verts[weld_groups[dst_w].members[0]].is_boundary;
-        let src_boundary = verts[weld_groups[src_w].members[0]].is_boundary;
-
-        // Fallback best among endpoints and midpoint (prefer boundary endpoint on ties).
-        let (mut best_pos, mut best_t, mut best_cost) = if dst_boundary && !src_boundary {
-            (p0, 0.0_f32, e0)
-        } else if src_boundary && !dst_boundary {
-            (p1, 1.0_f32, e1)
-        } else {
-            (mid, 0.5_f32, em)
-        };
-
-        for (cand_p, cand_t, cand_e) in [(p0, 0.0_f32, e0), (p1, 1.0_f32, e1), (mid, 0.5_f32, em)] {
-            if cand_e + 1e-12 < best_cost {
-                best_pos = cand_p;
-                best_t = cand_t;
-                best_cost = cand_e;
-            }
-        }
-
-        // Prefer exact 3×3 stationary solution when well-conditioned and locally bounded.
-        if let Some(opt) = q.optimal_point() {
-            let max_offset = (edge_len * 4.0).max(1e-3);
-            if (opt - mid).length() <= max_offset {
-                let e_opt = q.evaluate(opt);
-                if e_opt.is_finite() && e_opt <= best_cost + 1e-12 {
-                    best_pos = opt;
-                    best_cost = e_opt;
-                    best_t = if edge_len_sq > 1e-12 {
-                        ((opt - p0).dot(edge) / edge_len_sq).clamp(0.0, 1.0)
-                    } else {
-                        0.5
-                    };
-                }
-            }
-        }
-
-        (best_pos, best_t, best_cost)
-    };
+    let (best_pos, best_t, best_cost) =
+        solve_weld_placement(&q, p0, p1, dst_boundary, src_boundary, matched.locked_pos);
 
     if !best_cost.is_finite() || !best_pos.is_finite() {
         return None;
@@ -1642,6 +1676,1337 @@ impl LodChain {
             }
             last
         }
+    }
+}
+
+/// Up to four skeleton joint influences and normalized weights for a skinned vertex.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SkinInfluence {
+    /// Skeleton joint indices influencing this vertex.
+    pub joints: [u16; 4],
+    /// Normalized blend weights corresponding to [`Self::joints`].
+    pub weights: [f32; 4],
+}
+
+impl Default for SkinInfluence {
+    fn default() -> Self {
+        Self {
+            joints: [0; 4],
+            weights: [1.0, 0.0, 0.0, 0.0],
+        }
+    }
+}
+
+impl SkinInfluence {
+    /// Constructs a normalized [`SkinInfluence`], clamping negative and non-finite weights to `0.0`
+    /// and renormalizing the remaining weights to sum to `1.0`.
+    ///
+    /// Falls back to `[1.0, 0.0, 0.0, 0.0]` when the clamped weight sum is zero.
+    pub fn normalized(joints: [u16; 4], weights: [f32; 4]) -> Self {
+        let mut clean = [0.0_f64; 4];
+        let mut sum = 0.0_f64;
+        for i in 0..4 {
+            let w = weights[i];
+            if w.is_finite() && w > 0.0 {
+                clean[i] = w as f64;
+                sum += clean[i];
+            }
+        }
+        if sum <= 0.0 || !sum.is_finite() {
+            return Self {
+                joints,
+                weights: [1.0, 0.0, 0.0, 0.0],
+            };
+        }
+        let inv_sum = 1.0 / sum;
+        Self {
+            joints,
+            weights: [
+                canon_f32((clean[0] * inv_sum) as f32),
+                canon_f32((clean[1] * inv_sum) as f32),
+                canon_f32((clean[2] * inv_sum) as f32),
+                canon_f32((clean[3] * inv_sum) as f32),
+            ],
+        }
+    }
+
+    /// Blends two vertex skinning influences at interpolation factor `t` (`0.0` = `a`, `1.0` = `b`).
+    ///
+    /// Merges up to 8 unique `(joint, weighted_share)` entries from `a` (scaled by `1 - t`) and
+    /// `b` (scaled by `t`), retains the top 4 strongest influences sorted descending, and
+    /// renormalizes so the returned weights sum to `1.0`.
+    pub fn blend(a: Self, b: Self, t: f32) -> Self {
+        let t_clamped = if t.is_nan() { 0.5 } else { t.clamp(0.0, 1.0) };
+        let wa = (1.0 - t_clamped) as f64;
+        let wb = t_clamped as f64;
+
+        let na = Self::normalized(a.joints, a.weights);
+        let nb = Self::normalized(b.joints, b.weights);
+
+        let mut entries = [(0u16, 0.0_f64); 8];
+        let mut len = 0usize;
+
+        let mut add_entry = |joint: u16, weight: f64| {
+            if weight <= 0.0 || !weight.is_finite() {
+                return;
+            }
+            for entry in &mut entries[..len] {
+                if entry.0 == joint {
+                    entry.1 += weight;
+                    return;
+                }
+            }
+            if len < entries.len() {
+                entries[len] = (joint, weight);
+                len += 1;
+            }
+        };
+
+        for i in 0..4 {
+            add_entry(na.joints[i], (na.weights[i] as f64) * wa);
+        }
+        for i in 0..4 {
+            add_entry(nb.joints[i], (nb.weights[i] as f64) * wb);
+        }
+
+        if len == 0 {
+            return Self {
+                joints: [na.joints[0], 0, 0, 0],
+                weights: [1.0, 0.0, 0.0, 0.0],
+            };
+        }
+
+        entries[..len].sort_by(|x, y| y.1.total_cmp(&x.1).then_with(|| x.0.cmp(&y.0)));
+
+        let keep = len.min(4);
+        let mut top_joints = [0u16; 4];
+        let mut top_weights_f64 = [0.0_f64; 4];
+        let mut sum = 0.0_f64;
+        for i in 0..keep {
+            top_joints[i] = entries[i].0;
+            top_weights_f64[i] = entries[i].1;
+            sum += entries[i].1;
+        }
+
+        if sum <= 0.0 || !sum.is_finite() {
+            return Self {
+                joints: [top_joints[0], 0, 0, 0],
+                weights: [1.0, 0.0, 0.0, 0.0],
+            };
+        }
+
+        let inv_sum = 1.0 / sum;
+        Self {
+            joints: top_joints,
+            weights: [
+                canon_f32((top_weights_f64[0] * inv_sum) as f32),
+                canon_f32((top_weights_f64[1] * inv_sum) as f32),
+                canon_f32((top_weights_f64[2] * inv_sum) as f32),
+                canon_f32((top_weights_f64[3] * inv_sum) as f32),
+            ],
+        }
+    }
+}
+
+/// Per-vertex morph target displacement deltas parallel to a mesh's vertex list.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MorphTargetDelta {
+    /// Human-readable morph target name (e.g. `"Smile"`, `"CorrectiveElbow"`).
+    pub name: String,
+    /// Per-vertex position displacement vectors parallel to mesh vertices.
+    pub position_deltas: Vec<Vec3>,
+    /// Per-vertex normal displacement vectors parallel to mesh vertices.
+    pub normal_deltas: Vec<Vec3>,
+}
+
+impl MorphTargetDelta {
+    /// Creates a zero-initialized morph target for `vertex_count` vertices.
+    pub fn new(name: impl Into<String>, vertex_count: usize) -> Self {
+        Self {
+            name: name.into(),
+            position_deltas: vec![Vec3::ZERO; vertex_count],
+            normal_deltas: vec![Vec3::ZERO; vertex_count],
+        }
+    }
+
+    /// Number of vertices represented by this morph target's position deltas.
+    pub fn vertex_count(&self) -> usize {
+        self.position_deltas.len()
+    }
+}
+
+/// Input mesh payload for skin-, morph-, UV-seam-, and multi-material-aware QEM simplification.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SkinnedMeshInput {
+    /// Vertex 3D positions.
+    pub positions: Vec<Vec3>,
+    /// Optional per-vertex normals (empty or parallel to [`Self::positions`]).
+    pub normals: Vec<Vec3>,
+    /// Per-vertex texture coordinates.
+    pub uvs: Vec<[f32; 2]>,
+    /// Triangle vertex indices (three consecutive indices per triangle).
+    pub indices: Vec<u32>,
+    /// Per-vertex skinning influences (empty for rigid multi-material meshes, or parallel to [`Self::positions`]).
+    pub skin: Vec<SkinInfluence>,
+    /// Per-triangle material slot IDs (empty treats every triangle as slot `0`, or length `indices.len() / 3`).
+    pub triangle_materials: Vec<u32>,
+    /// Zero or more morph target displacement shapes.
+    pub morph_targets: Vec<MorphTargetDelta>,
+}
+
+/// Parameters controlling skin-, morph-, UV-seam-, and material-aware QEM simplification.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SkinnedSimplifyOptions {
+    /// Base Garland–Heckbert QEM options (`target_ratio`, `max_error`, `boundary_weight`).
+    pub base: SimplifyOptions,
+    /// Prevents collapsing across material boundaries and locks material borders against bleeding.
+    pub preserve_material_boundaries: bool,
+    /// Adds orthogonal seam-plane quadrics and discontinuity penalties across UV seams.
+    pub preserve_uv_seams: bool,
+    /// Penalty multiplier for collapsing across sharp skin-weight transitions (e.g. joint hinges).
+    pub skin_weight_penalty: f64,
+    /// Penalty multiplier proportional to morph-target delta divergence across an edge.
+    pub morph_preservation_weight: f64,
+}
+
+impl Default for SkinnedSimplifyOptions {
+    fn default() -> Self {
+        Self {
+            base: SimplifyOptions::default(),
+            preserve_material_boundaries: true,
+            preserve_uv_seams: true,
+            skin_weight_penalty: 2.5,
+            morph_preservation_weight: 1.5,
+        }
+    }
+}
+
+/// Contiguous triangle index range belonging to a single material slot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MaterialPrimitiveRange {
+    /// Material slot identifier for this contiguous triangle batch.
+    pub material_slot: u32,
+    /// Starting offset into [`SkinnedSimplifiedMesh::indices`].
+    pub first_index: u32,
+    /// Number of triangle indices belonging to this slot (always a multiple of 3).
+    pub index_count: u32,
+}
+
+/// Compact simplified mesh preserving normalized skin weights, morph targets, and contiguous material batches.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SkinnedSimplifiedMesh {
+    /// Simplified vertex 3D positions.
+    pub positions: Vec<Vec3>,
+    /// Re-normalized interpolated vertex normals.
+    pub normals: Vec<Vec3>,
+    /// Interpolated texture coordinates per vertex.
+    pub uvs: Vec<[f32; 2]>,
+    /// Triangle indices grouped contiguously by material slot.
+    pub indices: Vec<u32>,
+    /// Normalized per-vertex skinning influences (empty when input had no skinning).
+    pub skin: Vec<SkinInfluence>,
+    /// Per-triangle material slot IDs parallel to `indices.len() / 3`.
+    pub triangle_materials: Vec<u32>,
+    /// Contiguous index ranges per material slot for primitive batching.
+    pub material_ranges: Vec<MaterialPrimitiveRange>,
+    /// Simplified morph target displacement deltas parallel to [`Self::positions`].
+    pub morph_targets: Vec<MorphTargetDelta>,
+    /// Maximum edge-collapse error incurred during simplification.
+    pub error: f64,
+}
+
+impl SkinnedSimplifiedMesh {
+    /// Number of triangles in this mesh.
+    pub fn triangle_count(&self) -> usize {
+        self.indices.len() / 3
+    }
+
+    /// Number of vertices in this mesh.
+    pub fn vertex_count(&self) -> usize {
+        self.positions.len()
+    }
+}
+
+/// Sidecar skinned, morph, and material attributes synchronized with [`QemVertex`] / [`QemTriangle`].
+struct SkinnedQemState {
+    normals: Vec<Vec3>,
+    skin: Vec<SkinInfluence>,
+    tri_materials: Vec<u32>,
+    morph_pos_deltas: Vec<Vec<Vec3>>,
+    morph_norm_deltas: Vec<Vec<Vec3>>,
+    mat_tri_counts: HashMap<u32, usize>,
+    options: SkinnedSimplifyOptions,
+}
+
+/// Simplifies a skinned, morph-targeted, and/or multi-material mesh using the Garland–Heckbert
+/// QEM [`Quadric`] simplifier while preserving skin weights, morph target displacements, UV
+/// seams, and material boundaries.
+///
+/// Output triangles are grouped contiguously by `material_slot` with exact
+/// [`MaterialPrimitiveRange`] spans suitable for batched rendering.
+pub fn simplify_skinned_mesh(
+    input: &SkinnedMeshInput,
+    options: &SkinnedSimplifyOptions,
+) -> SkinnedSimplifiedMesh {
+    let empty_result = || SkinnedSimplifiedMesh {
+        morph_targets: input
+            .morph_targets
+            .iter()
+            .map(|mt| MorphTargetDelta {
+                name: mt.name.clone(),
+                position_deltas: Vec::new(),
+                normal_deltas: Vec::new(),
+            })
+            .collect(),
+        ..SkinnedSimplifiedMesh::default()
+    };
+
+    let vert_count = input.positions.len();
+    if vert_count == 0 || input.indices.len() < 3 {
+        return empty_result();
+    }
+
+    let mut verts: Vec<QemVertex> = (0..vert_count)
+        .map(|i| QemVertex {
+            pos: input.positions[i],
+            uv: input.uvs.get(i).copied().unwrap_or([0.0, 0.0]),
+            quadric: Quadric::zero(),
+            alive: true,
+            is_boundary: false,
+            tris: Vec::new(),
+        })
+        .collect();
+
+    let mut tris: Vec<QemTriangle> = Vec::with_capacity(input.indices.len() / 3);
+    let mut tri_materials: Vec<u32> = Vec::with_capacity(input.indices.len() / 3);
+    let mut mat_tri_counts: HashMap<u32, usize> = HashMap::new();
+    let mut edge_tris: BTreeMap<(usize, usize), Vec<usize>> = BTreeMap::new();
+    let mut fallback_normal_accum = vec![Vec3::ZERO; vert_count];
+
+    for (raw_ti, &[c0, c1, c2]) in input.indices.as_chunks::<3>().0.iter().enumerate() {
+        let i0 = c0 as usize;
+        let i1 = c1 as usize;
+        let i2 = c2 as usize;
+        if i0 >= vert_count || i1 >= vert_count || i2 >= vert_count {
+            continue;
+        }
+        if i0 == i1 || i1 == i2 || i2 == i0 {
+            continue;
+        }
+
+        let p0 = DVec3::new(
+            verts[i0].pos.x as f64,
+            verts[i0].pos.y as f64,
+            verts[i0].pos.z as f64,
+        );
+        let p1 = DVec3::new(
+            verts[i1].pos.x as f64,
+            verts[i1].pos.y as f64,
+            verts[i1].pos.z as f64,
+        );
+        let p2 = DVec3::new(
+            verts[i2].pos.x as f64,
+            verts[i2].pos.y as f64,
+            verts[i2].pos.z as f64,
+        );
+
+        let cross = (p1 - p0).cross(p2 - p0);
+        let len = cross.length();
+        let unit_n = if len > 1e-12 {
+            let n = cross / len;
+            let d = -n.dot(p0);
+            let q = Quadric::from_plane(n.x, n.y, n.z, d);
+            verts[i0].quadric += q;
+            verts[i1].quadric += q;
+            verts[i2].quadric += q;
+            let weighted = Vec3::new(cross.x as f32, cross.y as f32, cross.z as f32);
+            fallback_normal_accum[i0] += weighted;
+            fallback_normal_accum[i1] += weighted;
+            fallback_normal_accum[i2] += weighted;
+            Vec3::new(n.x as f32, n.y as f32, n.z as f32)
+        } else {
+            Vec3::ZERO
+        };
+
+        let mat_slot = input.triangle_materials.get(raw_ti).copied().unwrap_or(0);
+        let ti = tris.len();
+        tris.push(QemTriangle {
+            v: [i0, i1, i2],
+            normal: unit_n,
+            alive: true,
+        });
+        tri_materials.push(mat_slot);
+        *mat_tri_counts.entry(mat_slot).or_insert(0) += 1;
+
+        verts[i0].tris.push(ti);
+        verts[i1].tris.push(ti);
+        verts[i2].tris.push(ti);
+
+        for (a, b) in [(i0, i1), (i1, i2), (i2, i0)] {
+            edge_tris.entry(edge_key(a, b)).or_default().push(ti);
+        }
+    }
+
+    let initial_tris = tris.len();
+    if initial_tris == 0 {
+        return empty_result();
+    }
+
+    for v in &mut verts {
+        if v.tris.is_empty() {
+            v.alive = false;
+        }
+    }
+
+    let normals: Vec<Vec3> = (0..vert_count)
+        .map(|i| {
+            input
+                .normals
+                .get(i)
+                .copied()
+                .filter(|n| n.is_finite() && n.length_squared() > 1e-12)
+                .map(Vec3::normalize)
+                .unwrap_or_else(|| fallback_normal_accum[i].normalize_or(Vec3::Y))
+        })
+        .collect();
+
+    let has_skin = !input.skin.is_empty();
+    let skin: Vec<SkinInfluence> = if has_skin {
+        (0..vert_count)
+            .map(|i| {
+                let raw = input.skin.get(i).copied().unwrap_or_default();
+                SkinInfluence::normalized(raw.joints, raw.weights)
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    let morph_pos_deltas: Vec<Vec<Vec3>> = input
+        .morph_targets
+        .iter()
+        .map(|mt| {
+            (0..vert_count)
+                .map(|i| {
+                    let d = mt.position_deltas.get(i).copied().unwrap_or(Vec3::ZERO);
+                    if d.is_finite() {
+                        d
+                    } else {
+                        Vec3::ZERO
+                    }
+                })
+                .collect()
+        })
+        .collect();
+    let morph_norm_deltas: Vec<Vec<Vec3>> = input
+        .morph_targets
+        .iter()
+        .map(|mt| {
+            (0..vert_count)
+                .map(|i| {
+                    let d = mt.normal_deltas.get(i).copied().unwrap_or(Vec3::ZERO);
+                    if d.is_finite() {
+                        d
+                    } else {
+                        Vec3::ZERO
+                    }
+                })
+                .collect()
+        })
+        .collect();
+
+    let pos_arrays: Vec<[f32; 3]> = input.positions.iter().map(|p| [p.x, p.y, p.z]).collect();
+    let (weld_id, mut weld_groups) = build_weld_groups(&pos_arrays);
+    for group in &mut weld_groups {
+        group.members.retain(|&vi| verts[vi].alive);
+        group.alive = !group.members.is_empty();
+    }
+    let has_seams = weld_groups.iter().any(|g| g.members.len() > 1);
+
+    let mut welded_edge_tris: BTreeMap<(usize, usize), Vec<usize>> = BTreeMap::new();
+    for (ti, tri) in tris.iter().enumerate() {
+        let [i0, i1, i2] = tri.v;
+        for (a, b) in [(i0, i1), (i1, i2), (i2, i0)] {
+            let wa = weld_id[a];
+            let wb = weld_id[b];
+            if wa != wb {
+                welded_edge_tris
+                    .entry(edge_key(wa, wb))
+                    .or_default()
+                    .push(ti);
+            }
+        }
+    }
+
+    let boundary_weight = options.base.boundary_weight.max(0.0);
+    let mat_seam_weight = boundary_weight.max(100.0);
+    let uv_seam_weight = boundary_weight.max(25.0);
+
+    // Add orthogonal plane quadrics for geometric open borders, UV seams, and material boundaries.
+    for (&(u, v), incident) in &edge_tris {
+        let wu = weld_id[u];
+        let wv = weld_id[v];
+        let welded_incident = if wu != wv {
+            welded_edge_tris.get(&edge_key(wu, wv))
+        } else {
+            None
+        };
+        let welded_count = welded_incident.map_or(2, Vec::len);
+
+        if incident.len() == 1 && welded_count == 1 {
+            for &vu in &weld_groups[wu].members {
+                verts[vu].is_boundary = true;
+            }
+            for &vv in &weld_groups[wv].members {
+                verts[vv].is_boundary = true;
+            }
+            if boundary_weight > 0.0 {
+                add_orthogonal_edge_quadric(
+                    &mut verts,
+                    u,
+                    v,
+                    tris[incident[0]].normal,
+                    boundary_weight,
+                );
+            }
+            continue;
+        }
+
+        if options.preserve_material_boundaries {
+            let is_mat_boundary = welded_incident.is_some_and(|w_tris| {
+                w_tris.first().is_some_and(|&first| {
+                    w_tris
+                        .iter()
+                        .any(|&t| tri_materials[t] != tri_materials[first])
+                })
+            });
+            if is_mat_boundary {
+                for &ti in incident {
+                    add_orthogonal_edge_quadric(&mut verts, u, v, tris[ti].normal, mat_seam_weight);
+                }
+            }
+        }
+
+        if options.preserve_uv_seams && incident.len() == 1 && welded_count >= 2 {
+            let uv_split = weld_group_has_uv_split(&verts, &weld_groups[wu])
+                || weld_group_has_uv_split(&verts, &weld_groups[wv]);
+            if uv_split {
+                add_orthogonal_edge_quadric(
+                    &mut verts,
+                    u,
+                    v,
+                    tris[incident[0]].normal,
+                    uv_seam_weight,
+                );
+            }
+        }
+    }
+
+    let mut state = SkinnedQemState {
+        normals,
+        skin,
+        tri_materials,
+        morph_pos_deltas,
+        morph_norm_deltas,
+        mat_tri_counts,
+        options: *options,
+    };
+
+    let ratio = if options.base.target_ratio.is_nan() {
+        1.0
+    } else {
+        options.base.target_ratio.clamp(0.0, 1.0)
+    };
+    let target_tris = if ratio >= 1.0 {
+        initial_tris
+    } else {
+        ((initial_tris as f32) * ratio).round().max(1.0) as usize
+    };
+    let max_error = options.base.max_error;
+
+    let mut alive_tris = initial_tris;
+    let mut max_collapse_error = 0.0_f64;
+
+    if alive_tris > target_tris && max_error >= 0.0 {
+        let mut heap = BinaryHeap::with_capacity(welded_edge_tris.len());
+        for &(wa, wb) in welded_edge_tris.keys() {
+            if let Some(cand) = evaluate_skinned_weld_collapse(
+                &verts,
+                &tris,
+                &weld_id,
+                &weld_groups,
+                &state,
+                wa,
+                wb,
+            ) {
+                heap.push(cand);
+            }
+        }
+
+        let mut neighbors_buf: Vec<usize> = Vec::new();
+        while alive_tris > target_tris {
+            let Some(cand) = heap.pop() else {
+                break;
+            };
+            if cand.cost > max_error {
+                break;
+            }
+            let dst_w = cand.dst_w;
+            let src_w = cand.src_w;
+            if !weld_groups[dst_w].alive
+                || !weld_groups[src_w].alive
+                || weld_groups[dst_w].version != cand.dst_version
+                || weld_groups[src_w].version != cand.src_version
+            {
+                continue;
+            }
+            let Some(matched) = match_skinned_weld_edge(
+                &verts,
+                &tris,
+                &weld_id,
+                &weld_groups,
+                &state,
+                dst_w,
+                src_w,
+            ) else {
+                continue;
+            };
+            if matched.dst_w != dst_w || matched.src_w != src_w {
+                continue;
+            }
+            if !can_collapse_weld(
+                &verts,
+                &tris,
+                &weld_id,
+                &weld_groups,
+                &matched,
+                cand.target_pos,
+                has_seams,
+            ) {
+                continue;
+            }
+            if state.options.preserve_material_boundaries
+                && would_empty_any_material_slot(&verts, &tris, &matched, &state)
+            {
+                continue;
+            }
+
+            max_collapse_error = max_collapse_error.max(cand.cost);
+
+            let src_boundary = weld_groups[src_w]
+                .members
+                .iter()
+                .any(|&v| verts[v].is_boundary);
+
+            for &(u, v) in &matched.pairs {
+                let q_combined = verts[u].quadric.add(verts[v].quadric);
+                let uv0 = verts[u].uv;
+                let uv1 = verts[v].uv;
+                let t = cand.target_t;
+                let target_uv = [
+                    uv0[0] + (uv1[0] - uv0[0]) * t,
+                    uv0[1] + (uv1[1] - uv0[1]) * t,
+                ];
+
+                let n0 = state.normals[u];
+                let n1 = state.normals[v];
+                let n_blend = n0.lerp(n1, t);
+                state.normals[u] = if n_blend.length_squared() > 1e-12 {
+                    n_blend.normalize()
+                } else {
+                    n0.normalize_or(Vec3::Y)
+                };
+
+                if !state.skin.is_empty() {
+                    state.skin[u] = SkinInfluence::blend(state.skin[u], state.skin[v], t);
+                }
+
+                for m in 0..state.morph_pos_deltas.len() {
+                    let dp = state.morph_pos_deltas[m][u].lerp(state.morph_pos_deltas[m][v], t);
+                    let dn = state.morph_norm_deltas[m][u].lerp(state.morph_norm_deltas[m][v], t);
+                    state.morph_pos_deltas[m][u] = dp;
+                    state.morph_norm_deltas[m][u] = dn;
+                }
+
+                let v_tris = std::mem::take(&mut verts[v].tris);
+
+                verts[u].pos = cand.target_pos;
+                verts[u].uv = target_uv;
+                verts[u].quadric = q_combined;
+                verts[v].alive = false;
+
+                for ti in v_tris {
+                    if !tris[ti].alive {
+                        continue;
+                    }
+                    if tris[ti].v.contains(&u) {
+                        tris[ti].alive = false;
+                        alive_tris -= 1;
+                        let mat = state.tri_materials[ti];
+                        if let Some(count) = state.mat_tri_counts.get_mut(&mat) {
+                            *count = count.saturating_sub(1);
+                        }
+                    } else {
+                        for slot in &mut tris[ti].v {
+                            if *slot == v {
+                                *slot = u;
+                            }
+                        }
+                        verts[u].tris.push(ti);
+                    }
+                }
+
+                verts[u].tris.retain(|&ti| tris[ti].alive);
+                verts[u].tris.sort_unstable();
+                verts[u].tris.dedup();
+            }
+
+            if src_boundary {
+                for &u in &weld_groups[dst_w].members {
+                    verts[u].is_boundary = true;
+                }
+            }
+            weld_groups[dst_w].version = weld_groups[dst_w].version.wrapping_add(1);
+            weld_groups[src_w].members.clear();
+            weld_groups[src_w].alive = false;
+            weld_groups[src_w].version = weld_groups[src_w].version.wrapping_add(1);
+
+            neighbors_buf.clear();
+            for &u in &weld_groups[dst_w].members {
+                for &ti in &verts[u].tris {
+                    if !tris[ti].alive {
+                        continue;
+                    }
+                    let [a, b, c] = tris[ti].v;
+                    let pa = verts[a].pos;
+                    let pb = verts[b].pos;
+                    let pc = verts[c].pos;
+                    tris[ti].normal = (pb - pa).cross(pc - pa).normalize_or_zero();
+                    for &nv in &[a, b, c] {
+                        let nw = weld_id[nv];
+                        if nw != dst_w && weld_groups[nw].alive {
+                            neighbors_buf.push(nw);
+                        }
+                    }
+                }
+            }
+            neighbors_buf.sort_unstable();
+            neighbors_buf.dedup();
+
+            for &nb_w in &neighbors_buf {
+                let (wa, wb) = edge_key(dst_w, nb_w);
+                if let Some(next_cand) = evaluate_skinned_weld_collapse(
+                    &verts,
+                    &tris,
+                    &weld_id,
+                    &weld_groups,
+                    &state,
+                    wa,
+                    wb,
+                ) {
+                    heap.push(next_cand);
+                }
+            }
+        }
+    }
+
+    compact_skinned_mesh(
+        &verts,
+        &tris,
+        &state,
+        &input.morph_targets,
+        max_collapse_error,
+    )
+}
+
+/// A single level of detail in a [`SkinnedLodChain`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct SkinnedLodLevel {
+    /// Simplified skinned/multi-material mesh for this LOD level.
+    pub mesh: SkinnedSimplifiedMesh,
+    /// Maximum camera distance at which this LOD level is selected.
+    pub max_distance: f32,
+    /// Target triangle retention ratio (`0.0..=1.0`) for this level.
+    pub ratio: f32,
+}
+
+/// Multi-resolution skinned & multi-material LOD hierarchy with distance-based level selection.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SkinnedLodChain {
+    levels: Vec<SkinnedLodLevel>,
+}
+
+impl SkinnedLodChain {
+    /// Generates an ordered [`SkinnedLodChain`] (`LOD0..LODN`) from finest to coarsest,
+    /// preserving skinning, morph targets, UV seams, and material boundaries across all levels.
+    pub fn generate(
+        input: &SkinnedMeshInput,
+        ratios: &[f32],
+        distances: &[f32],
+        options: &SkinnedSimplifyOptions,
+    ) -> Self {
+        let mut specs: Vec<(f32, f32)> = if ratios.is_empty() {
+            let dist = distances.first().copied().unwrap_or(f32::INFINITY);
+            vec![(1.0, sanitize_lod_distance(dist, f32::INFINITY))]
+        } else {
+            let count = ratios.len();
+            let mut prev_dist = 0.0_f32;
+            ratios
+                .iter()
+                .enumerate()
+                .map(|(i, &raw_ratio)| {
+                    let ratio = if raw_ratio.is_nan() {
+                        1.0
+                    } else {
+                        raw_ratio.clamp(0.0, 1.0)
+                    };
+                    let fallback = if i + 1 == count {
+                        f32::INFINITY
+                    } else {
+                        (prev_dist + 10.0).max(10.0 * (i + 1) as f32)
+                    };
+                    let dist = distances
+                        .get(i)
+                        .copied()
+                        .map(|d| sanitize_lod_distance(d, fallback))
+                        .unwrap_or(fallback);
+                    if dist.is_finite() {
+                        prev_dist = dist;
+                    }
+                    (ratio, dist)
+                })
+                .collect()
+        };
+
+        // Order from finest ratio (LOD0) to coarsest ratio (LODN).
+        specs.sort_by(|a, b| b.0.total_cmp(&a.0));
+
+        let input_tris = input.indices.len() / 3;
+        let mut levels = Vec::with_capacity(specs.len());
+        let mut prev_tris: Option<usize> = None;
+
+        for (ratio, max_distance) in specs {
+            let effective_ratio = if let Some(prev) = prev_tris {
+                if input_tris > 0 && prev > 1 {
+                    let max_allowed = ((prev - 1) as f32) / (input_tris as f32);
+                    ratio.min(max_allowed)
+                } else {
+                    ratio
+                }
+            } else {
+                ratio
+            };
+
+            let mut level_opts = *options;
+            level_opts.base.target_ratio = effective_ratio;
+
+            let mesh = simplify_skinned_mesh(input, &level_opts);
+            prev_tris = Some(mesh.triangle_count());
+
+            levels.push(SkinnedLodLevel {
+                mesh,
+                max_distance,
+                ratio,
+            });
+        }
+
+        Self { levels }
+    }
+
+    /// Returns all LOD levels ordered from finest (`levels()[0]`) to coarsest.
+    pub fn levels(&self) -> &[SkinnedLodLevel] {
+        &self.levels
+    }
+
+    /// Selects the index of the appropriate LOD level for view `distance`.
+    pub fn select_index(&self, distance: f32) -> usize {
+        if self.levels.is_empty() || distance.is_nan() {
+            return 0;
+        }
+        let d = distance.max(0.0);
+        self.levels
+            .iter()
+            .position(|lvl| d <= lvl.max_distance)
+            .unwrap_or(self.levels.len() - 1)
+    }
+
+    /// Selects the simplified mesh appropriate for view `distance`.
+    pub fn select(&self, distance: f32) -> &SkinnedSimplifiedMesh {
+        let idx = self.select_index(distance);
+        &self.levels[idx].mesh
+    }
+}
+
+fn sanitize_lod_distance(distance: f32, fallback: f32) -> f32 {
+    if distance.is_nan() {
+        fallback
+    } else if distance < 0.0 {
+        0.0
+    } else {
+        distance
+    }
+}
+
+/// Returns `true` if coincident vertices in `group` carry distinct UV coordinates.
+fn weld_group_has_uv_split(verts: &[QemVertex], group: &WeldGroup) -> bool {
+    let Some(&first) = group.members.first() else {
+        return false;
+    };
+    let uv0 = verts[first].uv;
+    group.members[1..].iter().any(|&vi| {
+        let du = verts[vi].uv[0] - uv0[0];
+        let dv = verts[vi].uv[1] - uv0[1];
+        du * du + dv * dv > 1e-8
+    })
+}
+
+/// Collects sorted unique material slot IDs of all alive triangles incident to vertex `v`.
+fn vertex_material_slots(
+    vert: &QemVertex,
+    tris: &[QemTriangle],
+    tri_materials: &[u32],
+) -> Vec<u32> {
+    let mut mats = Vec::new();
+    for &ti in &vert.tris {
+        if tris[ti].alive {
+            mats.push(tri_materials[ti]);
+        }
+    }
+    mats.sort_unstable();
+    mats.dedup();
+    mats
+}
+
+/// Collects sorted unique material slot IDs of all alive triangles incident to a weld group.
+fn weld_material_slots(
+    verts: &[QemVertex],
+    tris: &[QemTriangle],
+    group: &WeldGroup,
+    tri_materials: &[u32],
+) -> Vec<u32> {
+    let mut mats = Vec::new();
+    for &vi in &group.members {
+        if !verts[vi].alive {
+            continue;
+        }
+        for &ti in &verts[vi].tris {
+            if tris[ti].alive {
+                mats.push(tri_materials[ti]);
+            }
+        }
+    }
+    mats.sort_unstable();
+    mats.dedup();
+    mats
+}
+
+/// Collects sorted unique material slot IDs of alive triangles shared by welded edge `(dst_group, src_w)`.
+fn weld_edge_material_slots(
+    verts: &[QemVertex],
+    tris: &[QemTriangle],
+    weld_id: &[usize],
+    dst_group: &WeldGroup,
+    src_w: usize,
+    tri_materials: &[u32],
+) -> Vec<u32> {
+    let mut mats = Vec::new();
+    for &u in &dst_group.members {
+        if !verts[u].alive {
+            continue;
+        }
+        for &ti in &verts[u].tris {
+            if !tris[ti].alive {
+                continue;
+            }
+            if tris[ti].v.iter().any(|&vi| weld_id[vi] == src_w) {
+                mats.push(tri_materials[ti]);
+            }
+        }
+    }
+    mats.sort_unstable();
+    mats.dedup();
+    mats
+}
+
+/// Returns `true` if sorted slice `sub` is a subset of sorted slice `sup`.
+fn is_sorted_subset(sub: &[u32], sup: &[u32]) -> bool {
+    sub.iter().all(|m| sup.binary_search(m).is_ok())
+}
+
+/// Matches a welded edge for skinned/multi-material collapse, enforcing material-boundary
+/// locking and directional constraints when `preserve_material_boundaries` is enabled.
+fn match_skinned_weld_edge(
+    verts: &[QemVertex],
+    tris: &[QemTriangle],
+    weld_id: &[usize],
+    weld_groups: &[WeldGroup],
+    state: &SkinnedQemState,
+    w0: usize,
+    w1: usize,
+) -> Option<MatchedWeldEdge> {
+    let mut matched = match_weld_edge(verts, tris, weld_id, weld_groups, w0, w1)?;
+    if !state.options.preserve_material_boundaries {
+        return Some(matched);
+    }
+
+    let dst_mats = weld_material_slots(
+        verts,
+        tris,
+        &weld_groups[matched.dst_w],
+        &state.tri_materials,
+    );
+    let src_mats = weld_material_slots(
+        verts,
+        tris,
+        &weld_groups[matched.src_w],
+        &state.tri_materials,
+    );
+    if dst_mats.is_empty() || src_mats.is_empty() {
+        return None;
+    }
+
+    if dst_mats == src_mats {
+        if dst_mats.len() >= 3 {
+            return None;
+        }
+        if dst_mats.len() == 2 {
+            let edge_mats = weld_edge_material_slots(
+                verts,
+                tris,
+                weld_id,
+                &weld_groups[matched.dst_w],
+                matched.src_w,
+                &state.tri_materials,
+            );
+            if edge_mats != dst_mats {
+                return None;
+            }
+        }
+    } else if is_sorted_subset(&src_mats, &dst_mats) {
+        let src_boundary = weld_groups[matched.src_w]
+            .members
+            .iter()
+            .any(|&v| verts[v].is_boundary);
+        let dst_boundary = weld_groups[matched.dst_w]
+            .members
+            .iter()
+            .any(|&v| verts[v].is_boundary);
+        if src_boundary && !dst_boundary {
+            return None;
+        }
+        matched.locked_pos = Some(verts[weld_groups[matched.dst_w].members[0]].pos);
+    } else if is_sorted_subset(&dst_mats, &src_mats) {
+        if matched.locked_pos.is_some() {
+            return None;
+        }
+        let src_boundary = weld_groups[matched.dst_w]
+            .members
+            .iter()
+            .any(|&v| verts[v].is_boundary);
+        let dst_boundary = weld_groups[matched.src_w]
+            .members
+            .iter()
+            .any(|&v| verts[v].is_boundary);
+        if src_boundary && !dst_boundary {
+            return None;
+        }
+        std::mem::swap(&mut matched.dst_w, &mut matched.src_w);
+        for pair in &mut matched.pairs {
+            std::mem::swap(&mut pair.0, &mut pair.1);
+        }
+        matched.locked_pos = Some(verts[weld_groups[matched.dst_w].members[0]].pos);
+    } else {
+        return None;
+    }
+
+    // Ensure no individual vertex pair merges a vertex into a destination lacking its material slot.
+    for &(u, v) in &matched.pairs {
+        let u_mats = vertex_material_slots(&verts[u], tris, &state.tri_materials);
+        let v_mats = vertex_material_slots(&verts[v], tris, &state.tri_materials);
+        if !is_sorted_subset(&v_mats, &u_mats) {
+            return None;
+        }
+    }
+
+    Some(matched)
+}
+
+/// Returns `true` if collapsing `matched` would remove the final surviving triangle of any material slot.
+fn would_empty_any_material_slot(
+    verts: &[QemVertex],
+    tris: &[QemTriangle],
+    matched: &MatchedWeldEdge,
+    state: &SkinnedQemState,
+) -> bool {
+    let mut killed_tris: Vec<usize> = Vec::new();
+    for &(u, v) in &matched.pairs {
+        for &ti in &verts[v].tris {
+            if tris[ti].alive && tris[ti].v.contains(&u) {
+                killed_tris.push(ti);
+            }
+        }
+    }
+    killed_tris.sort_unstable();
+    killed_tris.dedup();
+
+    let mut killed_by_mat: Vec<(u32, usize)> = Vec::new();
+    for ti in killed_tris {
+        let mat = state.tri_materials[ti];
+        if let Some(entry) = killed_by_mat.iter_mut().find(|(m, _)| *m == mat) {
+            entry.1 += 1;
+        } else {
+            killed_by_mat.push((mat, 1));
+        }
+    }
+
+    for (mat, killed) in killed_by_mat {
+        let alive = state.mat_tri_counts.get(&mat).copied().unwrap_or(0);
+        if alive <= killed {
+            return true;
+        }
+    }
+    false
+}
+
+/// Computes the order-independent squared L2 distance between two [`SkinInfluence`] weight vectors.
+fn skin_influence_distance_sq(a: SkinInfluence, b: SkinInfluence) -> f64 {
+    let mut entries = [(0u16, 0.0_f64); 8];
+    let mut len = 0usize;
+
+    let mut accum = |joint: u16, delta: f64| {
+        if delta == 0.0 || !delta.is_finite() {
+            return;
+        }
+        for entry in &mut entries[..len] {
+            if entry.0 == joint {
+                entry.1 += delta;
+                return;
+            }
+        }
+        if len < entries.len() {
+            entries[len] = (joint, delta);
+            len += 1;
+        }
+    };
+
+    for i in 0..4 {
+        accum(a.joints[i], a.weights[i] as f64);
+    }
+    for i in 0..4 {
+        accum(b.joints[i], -(b.weights[i] as f64));
+    }
+
+    entries[..len].iter().map(|&(_, d)| d * d).sum()
+}
+
+/// Evaluates optimal shared placement and attribute-weighted QEM collapse cost for welded edge `(w0, w1)`.
+fn evaluate_skinned_weld_collapse(
+    verts: &[QemVertex],
+    tris: &[QemTriangle],
+    weld_id: &[usize],
+    weld_groups: &[WeldGroup],
+    state: &SkinnedQemState,
+    w0: usize,
+    w1: usize,
+) -> Option<CollapseCandidate> {
+    let matched = match_skinned_weld_edge(verts, tris, weld_id, weld_groups, state, w0, w1)?;
+    let dst_w = matched.dst_w;
+    let src_w = matched.src_w;
+
+    let mut q = Quadric::zero();
+    for &u in &weld_groups[dst_w].members {
+        q += verts[u].quadric;
+    }
+    for &v in &weld_groups[src_w].members {
+        q += verts[v].quadric;
+    }
+
+    let p0 = verts[weld_groups[dst_w].members[0]].pos;
+    let p1 = verts[weld_groups[src_w].members[0]].pos;
+    let dst_boundary = verts[weld_groups[dst_w].members[0]].is_boundary;
+    let src_boundary = verts[weld_groups[src_w].members[0]].is_boundary;
+
+    let (best_pos, best_t, geom_cost) =
+        solve_weld_placement(&q, p0, p1, dst_boundary, src_boundary, matched.locked_pos);
+
+    if !geom_cost.is_finite() || !best_pos.is_finite() {
+        return None;
+    }
+
+    let edge_len_sq = ((p1 - p0).length_squared() as f64).max(1e-6);
+    let pair_norm = (matched.pairs.len().max(1)) as f64;
+    let mut attr_penalty = 0.0_f64;
+
+    let skin_weight = state.options.skin_weight_penalty.max(0.0);
+    if !state.skin.is_empty() && skin_weight > 0.0 {
+        let mut skin_sum = 0.0_f64;
+        for &(u, v) in &matched.pairs {
+            skin_sum += skin_influence_distance_sq(state.skin[u], state.skin[v]);
+        }
+        attr_penalty += skin_weight * (skin_sum / pair_norm) * edge_len_sq;
+    }
+
+    let morph_weight = state.options.morph_preservation_weight.max(0.0);
+    if !state.morph_pos_deltas.is_empty() && morph_weight > 0.0 {
+        let mut morph_sum = 0.0_f64;
+        for &(u, v) in &matched.pairs {
+            for m in 0..state.morph_pos_deltas.len() {
+                let dp = (state.morph_pos_deltas[m][u] - state.morph_pos_deltas[m][v])
+                    .length_squared() as f64;
+                let dn = (state.morph_norm_deltas[m][u] - state.morph_norm_deltas[m][v])
+                    .length_squared() as f64;
+                morph_sum += dp + 0.25 * dn * edge_len_sq;
+            }
+        }
+        attr_penalty += morph_weight * (morph_sum / pair_norm);
+    }
+
+    if state.options.preserve_uv_seams {
+        let mut uv_sum = 0.0_f64;
+        for &(u, v) in &matched.pairs {
+            let du = (verts[u].uv[0] - verts[v].uv[0]) as f64;
+            let dv = (verts[u].uv[1] - verts[v].uv[1]) as f64;
+            let duv_sq = du * du + dv * dv;
+            let scale = if duv_sq > 0.04 { 4.0 } else { 0.1 };
+            uv_sum += duv_sq * scale * edge_len_sq;
+        }
+        attr_penalty += uv_sum / pair_norm;
+    }
+
+    let total_cost = geom_cost + attr_penalty;
+    if !total_cost.is_finite() {
+        return None;
+    }
+
+    Some(CollapseCandidate {
+        cost: total_cost,
+        dst_w,
+        src_w,
+        dst_version: weld_groups[dst_w].version,
+        src_version: weld_groups[src_w].version,
+        target_pos: best_pos,
+        target_t: best_t,
+    })
+}
+
+/// Compacts surviving vertices and triangles, groups triangles contiguously by material slot,
+/// and packs normalized skin weights, morph target deltas, and [`MaterialPrimitiveRange`] spans.
+fn compact_skinned_mesh(
+    verts: &[QemVertex],
+    tris: &[QemTriangle],
+    state: &SkinnedQemState,
+    input_morphs: &[MorphTargetDelta],
+    error: f64,
+) -> SkinnedSimplifiedMesh {
+    let mut remap = vec![u32::MAX; verts.len()];
+    for tri in tris {
+        if !tri.alive {
+            continue;
+        }
+        for &vi in &tri.v {
+            remap[vi] = 0;
+        }
+    }
+
+    let mut positions: Vec<Vec3> = Vec::new();
+    let mut normals: Vec<Vec3> = Vec::new();
+    let mut uvs: Vec<[f32; 2]> = Vec::new();
+    let mut skin: Vec<SkinInfluence> = Vec::new();
+    let mut morph_targets: Vec<MorphTargetDelta> = input_morphs
+        .iter()
+        .map(|mt| MorphTargetDelta {
+            name: mt.name.clone(),
+            position_deltas: Vec::new(),
+            normal_deltas: Vec::new(),
+        })
+        .collect();
+
+    let has_skin = !state.skin.is_empty();
+
+    for (old_idx, slot) in remap.iter_mut().enumerate() {
+        if *slot == 0 && verts[old_idx].alive {
+            let new_idx = positions.len() as u32;
+            *slot = new_idx;
+            let p = verts[old_idx].pos;
+            positions.push(Vec3::new(canon_f32(p.x), canon_f32(p.y), canon_f32(p.z)));
+            let n = state.normals[old_idx].normalize_or(Vec3::Y);
+            normals.push(Vec3::new(canon_f32(n.x), canon_f32(n.y), canon_f32(n.z)));
+            let uv = verts[old_idx].uv;
+            uvs.push([canon_f32(uv[0]), canon_f32(uv[1])]);
+            if has_skin {
+                let s = state.skin[old_idx];
+                skin.push(SkinInfluence::normalized(s.joints, s.weights));
+            }
+            for (m, mt) in morph_targets.iter_mut().enumerate() {
+                let dp = state.morph_pos_deltas[m][old_idx];
+                let dn = state.morph_norm_deltas[m][old_idx];
+                mt.position_deltas.push(Vec3::new(
+                    canon_f32(dp.x),
+                    canon_f32(dp.y),
+                    canon_f32(dp.z),
+                ));
+                mt.normal_deltas
+                    .push(Vec3::new(canon_f32(dn.x), canon_f32(dn.y), canon_f32(dn.z)));
+            }
+        } else {
+            *slot = u32::MAX;
+        }
+    }
+
+    // Group surviving non-degenerate triangles cleanly by ascending material_slot.
+    let mut tris_by_material: BTreeMap<u32, Vec<[u32; 3]>> = BTreeMap::new();
+    for (ti, tri) in tris.iter().enumerate() {
+        if !tri.alive {
+            continue;
+        }
+        let a = remap[tri.v[0]];
+        let b = remap[tri.v[1]];
+        let c = remap[tri.v[2]];
+        if a == u32::MAX || b == u32::MAX || c == u32::MAX || a == b || b == c || c == a {
+            continue;
+        }
+        let mat_slot = state.tri_materials[ti];
+        tris_by_material
+            .entry(mat_slot)
+            .or_default()
+            .push([a, b, c]);
+    }
+
+    let total_tris: usize = tris_by_material.values().map(Vec::len).sum();
+    let mut indices: Vec<u32> = Vec::with_capacity(total_tris * 3);
+    let mut triangle_materials: Vec<u32> = Vec::with_capacity(total_tris);
+    let mut material_ranges: Vec<MaterialPrimitiveRange> =
+        Vec::with_capacity(tris_by_material.len());
+
+    for (material_slot, slot_tris) in tris_by_material {
+        if slot_tris.is_empty() {
+            continue;
+        }
+        let first_index = indices.len() as u32;
+        for [a, b, c] in slot_tris {
+            indices.push(a);
+            indices.push(b);
+            indices.push(c);
+            triangle_materials.push(material_slot);
+        }
+        let index_count = (indices.len() as u32) - first_index;
+        material_ranges.push(MaterialPrimitiveRange {
+            material_slot,
+            first_index,
+            index_count,
+        });
+    }
+
+    SkinnedSimplifiedMesh {
+        positions,
+        normals,
+        uvs,
+        indices,
+        skin,
+        triangle_materials,
+        material_ranges,
+        morph_targets,
+        error,
     }
 }
 
@@ -2310,5 +3675,556 @@ mod tests {
             0,
             "simplifying a closed mesh with UV/position seams must leave 0 welded open edges"
         );
+    }
+
+    fn build_grid_skinned_input(cols: usize, rows: usize) -> SkinnedMeshInput {
+        let mut positions = Vec::with_capacity((cols + 1) * (rows + 1));
+        let mut normals = Vec::with_capacity((cols + 1) * (rows + 1));
+        let mut uvs = Vec::with_capacity((cols + 1) * (rows + 1));
+        for r in 0..=rows {
+            let v = (r as f32) / (rows as f32);
+            let z = (v - 0.5) * 4.0;
+            for c in 0..=cols {
+                let u = (c as f32) / (cols as f32);
+                let x = (u - 0.5) * 4.0;
+                positions.push(Vec3::new(x, 0.0, z));
+                normals.push(Vec3::Y);
+                uvs.push([u, v]);
+            }
+        }
+        let stride = cols + 1;
+        let mut indices = Vec::with_capacity(cols * rows * 6);
+        let mut triangle_materials = Vec::with_capacity(cols * rows * 2);
+        for r in 0..rows {
+            for c in 0..cols {
+                let v00 = (r * stride + c) as u32;
+                let v10 = (r * stride + c + 1) as u32;
+                let v01 = ((r + 1) * stride + c) as u32;
+                let v11 = ((r + 1) * stride + c + 1) as u32;
+                let slot = if c < cols / 2 { 0 } else { 1 };
+                indices.extend_from_slice(&[v00, v01, v11, v00, v11, v10]);
+                triangle_materials.push(slot);
+                triangle_materials.push(slot);
+            }
+        }
+        SkinnedMeshInput {
+            positions,
+            normals,
+            uvs,
+            indices,
+            skin: Vec::new(),
+            triangle_materials,
+            morph_targets: Vec::new(),
+        }
+    }
+
+    fn build_skinned_limb_tube(rings: usize, segs: usize) -> SkinnedMeshInput {
+        let mut positions = Vec::with_capacity((rings + 1) * segs);
+        let mut normals = Vec::with_capacity((rings + 1) * segs);
+        let mut uvs = Vec::with_capacity((rings + 1) * segs);
+        let mut skin = Vec::with_capacity((rings + 1) * segs);
+
+        for r in 0..=rings {
+            let v = (r as f32) / (rings as f32);
+            let y = v * 2.0;
+            // Smooth limb weights: upper arm (joint 0) -> elbow (joint 1) -> forearm (joint 2).
+            let inf = if v <= 0.5 {
+                let t = v * 2.0;
+                SkinInfluence::normalized([0, 1, 0, 0], [1.0 - t, t, 0.0, 0.0])
+            } else {
+                let t = (v - 0.5) * 2.0;
+                SkinInfluence::normalized([1, 2, 0, 0], [1.0 - t, t, 0.0, 0.0])
+            };
+            let limb_r = 0.25 + 0.03 * (v * std::f32::consts::PI).sin();
+            for s in 0..segs {
+                let u = (s as f32) / (segs as f32);
+                let theta = u * std::f32::consts::TAU;
+                let nx = theta.cos();
+                let nz = theta.sin();
+                positions.push(Vec3::new(limb_r * nx, y, limb_r * nz));
+                normals.push(Vec3::new(nx, 0.0, nz));
+                uvs.push([u, v]);
+                skin.push(inf);
+            }
+        }
+
+        let mut indices = Vec::with_capacity(rings * segs * 6);
+        let mut triangle_materials = Vec::with_capacity(rings * segs * 2);
+        for r in 0..rings {
+            let slot = if r < rings / 2 { 0 } else { 1 };
+            for s in 0..segs {
+                let s_next = (s + 1) % segs;
+                let v00 = (r * segs + s) as u32;
+                let v01 = (r * segs + s_next) as u32;
+                let v10 = ((r + 1) * segs + s) as u32;
+                let v11 = ((r + 1) * segs + s_next) as u32;
+                indices.extend_from_slice(&[v00, v10, v11, v00, v11, v01]);
+                triangle_materials.push(slot);
+                triangle_materials.push(slot);
+            }
+        }
+
+        SkinnedMeshInput {
+            positions,
+            normals,
+            uvs,
+            indices,
+            skin,
+            triangle_materials,
+            morph_targets: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn skin_influence_normalized_and_blend_merge_top_four() {
+        // Normalization clamps negative/NaN/inf and falls back cleanly on zero sum.
+        let cleaned = SkinInfluence::normalized([2, 5, 7, 9], [-0.5, f32::NAN, 3.0, 1.0]);
+        assert!((cleaned.weights.iter().sum::<f32>() - 1.0).abs() < 1e-5);
+        assert_eq!(cleaned.weights[0], 0.0);
+        assert_eq!(cleaned.weights[1], 0.0);
+        assert!((cleaned.weights[2] - 0.75).abs() < 1e-5);
+        assert!((cleaned.weights[3] - 0.25).abs() < 1e-5);
+
+        let fallback =
+            SkinInfluence::normalized([4, 1, 2, 3], [0.0, -1.0, f32::INFINITY, f32::NAN]);
+        assert_eq!(fallback.weights, [1.0, 0.0, 0.0, 0.0]);
+        assert_eq!(fallback.joints[0], 4);
+
+        // Overlapping joints merge shares and keep top-4 sorted descending.
+        let a = SkinInfluence::normalized([0, 1, 2, 3], [0.4, 0.3, 0.2, 0.1]);
+        let b = SkinInfluence::normalized([2, 3, 4, 5], [0.5, 0.25, 0.15, 0.1]);
+        let blended = SkinInfluence::blend(a, b, 0.5);
+        // Raw shares: j2=0.35, j0=0.20, j3=0.175, j1=0.15, j4=0.075, j5=0.05 -> top4=[2,0,3,1], sum=0.875.
+        assert_eq!(blended.joints, [2, 0, 3, 1]);
+        let sum: f32 = blended.weights.iter().sum();
+        assert!(
+            (sum - 1.0).abs() < 1e-5,
+            "expected weight sum 1.0, got {sum}"
+        );
+        for win in blended.weights.windows(2) {
+            assert!(
+                win[0] >= win[1],
+                "weights must be sorted descending: {:?}",
+                blended.weights
+            );
+        }
+        assert!((blended.weights[0] - (0.35 / 0.875)).abs() < 1e-5);
+        assert!((blended.weights[1] - (0.20 / 0.875)).abs() < 1e-5);
+
+        // Completely disjoint 8 joints -> retains top-4 strongest and renormalizes to 1.0.
+        let c = SkinInfluence::normalized([0, 1, 2, 3], [0.5, 0.25, 0.15, 0.10]);
+        let d = SkinInfluence::normalized([4, 5, 6, 7], [0.45, 0.30, 0.15, 0.10]);
+        let disjoint = SkinInfluence::blend(c, d, 0.5);
+        assert_eq!(disjoint.joints, [0, 4, 5, 1]);
+        let d_sum: f32 = disjoint.weights.iter().sum();
+        assert!(
+            (d_sum - 1.0).abs() < 1e-5,
+            "expected disjoint sum 1.0, got {d_sum}"
+        );
+
+        // Extremes t = 0 and t = 1 preserve respective influences.
+        let at_a = SkinInfluence::blend(c, d, 0.0);
+        assert_eq!(at_a.joints, [0, 1, 2, 3]);
+        assert!((at_a.weights.iter().sum::<f32>() - 1.0).abs() < 1e-5);
+        let at_b = SkinInfluence::blend(c, d, 1.0);
+        assert_eq!(at_b.joints, [4, 5, 6, 7]);
+        assert!((at_b.weights.iter().sum::<f32>() - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn simplify_skinned_mesh_preserves_normalized_skin_and_limb_transitions() {
+        let mut input = build_skinned_limb_tube(12, 12);
+        // Single material slot for pure skin-preservation focus.
+        input.triangle_materials.clear();
+        let orig_tris = input.indices.len() / 3;
+        assert_eq!(orig_tris, 288);
+
+        let simplified = simplify_skinned_mesh(
+            &input,
+            &SkinnedSimplifyOptions {
+                base: SimplifyOptions {
+                    target_ratio: 0.45,
+                    ..SimplifyOptions::default()
+                },
+                ..SkinnedSimplifyOptions::default()
+            },
+        );
+
+        assert!(
+            simplified.triangle_count() < orig_tris && simplified.triangle_count() <= 145,
+            "expected substantial simplification from {orig_tris}, got {}",
+            simplified.triangle_count()
+        );
+        assert_eq!(simplified.skin.len(), simplified.vertex_count());
+        assert_eq!(simplified.normals.len(), simplified.vertex_count());
+        assert_eq!(simplified.uvs.len(), simplified.vertex_count());
+
+        let mut saw_upper_joint = false;
+        let mut saw_elbow_joint = false;
+        let mut saw_forearm_joint = false;
+
+        for (i, inf) in simplified.skin.iter().enumerate() {
+            let sum: f32 = inf.weights.iter().sum();
+            assert!(
+                (sum - 1.0).abs() < 1e-5,
+                "vertex {i} skin weights not normalized: {inf:?} (sum={sum})"
+            );
+            for slot in 0..4 {
+                assert!(inf.weights[slot].is_finite() && inf.weights[slot] >= 0.0);
+                if inf.weights[slot] > 0.0 {
+                    assert!(
+                        inf.joints[slot] <= 2,
+                        "unexpected joint id {} at vertex {i}",
+                        inf.joints[slot]
+                    );
+                }
+            }
+            let y = simplified.positions[i].y;
+            let weight_for = |joint: u16| -> f32 {
+                (0..4)
+                    .filter(|&k| inf.joints[k] == joint)
+                    .map(|k| inf.weights[k])
+                    .sum()
+            };
+            if y < 0.25 {
+                assert!(
+                    weight_for(0) > 0.6,
+                    "upper limb vertex y={y} lost joint 0 dominance: {inf:?}"
+                );
+                saw_upper_joint = true;
+            } else if (0.8..=1.2).contains(&y) {
+                assert!(
+                    weight_for(1) > 0.5,
+                    "elbow vertex y={y} lost joint 1 dominance: {inf:?}"
+                );
+                saw_elbow_joint = true;
+            } else if y > 1.75 {
+                assert!(
+                    weight_for(2) > 0.6,
+                    "forearm vertex y={y} lost joint 2 dominance: {inf:?}"
+                );
+                saw_forearm_joint = true;
+            }
+        }
+        assert!(saw_upper_joint && saw_elbow_joint && saw_forearm_joint);
+
+        for n in &simplified.normals {
+            assert!(n.is_finite() && (n.length() - 1.0).abs() < 1e-4);
+        }
+        for &idx in &simplified.indices {
+            assert!((idx as usize) < simplified.vertex_count());
+        }
+    }
+
+    #[test]
+    fn simplify_skinned_mesh_preserves_material_boundaries_and_contiguous_ranges() {
+        let input = build_grid_skinned_input(8, 8);
+        let orig_tris = input.indices.len() / 3;
+        assert_eq!(orig_tris, 128);
+
+        let simplified = simplify_skinned_mesh(
+            &input,
+            &SkinnedSimplifyOptions {
+                base: SimplifyOptions {
+                    target_ratio: 0.45,
+                    ..SimplifyOptions::default()
+                },
+                preserve_material_boundaries: true,
+                ..SkinnedSimplifyOptions::default()
+            },
+        );
+
+        assert!(
+            simplified.triangle_count() < orig_tris,
+            "expected triangle reduction from {orig_tris}, got {}",
+            simplified.triangle_count()
+        );
+        assert_eq!(simplified.material_ranges.len(), 2);
+        assert_eq!(simplified.material_ranges[0].material_slot, 0);
+        assert_eq!(simplified.material_ranges[1].material_slot, 1);
+
+        // Verify contiguous non-overlapping material_ranges covering all indices.
+        let mut expected_first = 0u32;
+        for range in &simplified.material_ranges {
+            assert_eq!(range.first_index, expected_first);
+            assert!(range.index_count > 0 && range.index_count % 3 == 0);
+            let start_tri = (range.first_index / 3) as usize;
+            let end_tri = ((range.first_index + range.index_count) / 3) as usize;
+            for ti in start_tri..end_tri {
+                assert_eq!(simplified.triangle_materials[ti], range.material_slot);
+                let i0 = simplified.indices[ti * 3] as usize;
+                let i1 = simplified.indices[ti * 3 + 1] as usize;
+                let i2 = simplified.indices[ti * 3 + 2] as usize;
+                for vi in [i0, i1, i2] {
+                    let x = simplified.positions[vi].x;
+                    if range.material_slot == 0 {
+                        assert!(
+                            x <= 1e-3,
+                            "slot 0 triangle bled across material boundary x=0 to x={x}"
+                        );
+                    } else {
+                        assert!(
+                            x >= -1e-3,
+                            "slot 1 triangle bled across material boundary x=0 to x={x}"
+                        );
+                    }
+                }
+            }
+            expected_first += range.index_count;
+        }
+        assert_eq!(expected_first as usize, simplified.indices.len());
+        assert_eq!(
+            simplified.triangle_materials.len(),
+            simplified.triangle_count()
+        );
+    }
+
+    #[test]
+    fn simplify_skinned_mesh_preserves_morph_targets_and_active_peaks() {
+        let mut input = build_grid_skinned_input(8, 8);
+        input.triangle_materials.clear();
+        let vert_count = input.positions.len();
+
+        let mut smile = MorphTargetDelta::new("Smile", vert_count);
+        let mut elbow = MorphTargetDelta::new("CorrectiveElbow", vert_count);
+
+        let smile_center = Vec3::new(1.0, 0.0, 0.5);
+        let elbow_center = Vec3::new(-1.0, 0.0, -0.5);
+        let mut orig_smile_peak = 0.0_f32;
+        let mut orig_elbow_peak = 0.0_f32;
+
+        for (i, &p) in input.positions.iter().enumerate() {
+            let d_smile = (p - smile_center).length();
+            if d_smile < 0.85 {
+                let falloff = (1.0 - d_smile / 0.85).powi(2);
+                let delta = Vec3::new(0.08, 0.16, 0.04) * falloff;
+                smile.position_deltas[i] = delta;
+                smile.normal_deltas[i] = Vec3::new(0.0, 0.1, 0.2) * falloff;
+                orig_smile_peak = orig_smile_peak.max(delta.length());
+            }
+            let d_elbow = (p - elbow_center).length();
+            if d_elbow < 0.85 {
+                let falloff = (1.0 - d_elbow / 0.85).powi(2);
+                let delta = Vec3::new(0.0, 0.14, -0.06) * falloff;
+                elbow.position_deltas[i] = delta;
+                elbow.normal_deltas[i] = Vec3::new(0.15, 0.0, -0.1) * falloff;
+                orig_elbow_peak = orig_elbow_peak.max(delta.length());
+            }
+        }
+        assert!(orig_smile_peak > 0.1 && orig_elbow_peak > 0.1);
+        input.morph_targets = vec![smile, elbow];
+
+        let simplified = simplify_skinned_mesh(
+            &input,
+            &SkinnedSimplifyOptions {
+                base: SimplifyOptions {
+                    target_ratio: 0.5,
+                    ..SimplifyOptions::default()
+                },
+                morph_preservation_weight: 1.5,
+                ..SkinnedSimplifyOptions::default()
+            },
+        );
+
+        assert!(simplified.triangle_count() < input.indices.len() / 3);
+        assert_eq!(simplified.morph_targets.len(), 2);
+        assert_eq!(simplified.morph_targets[0].name, "Smile");
+        assert_eq!(simplified.morph_targets[1].name, "CorrectiveElbow");
+
+        for mt in &simplified.morph_targets {
+            assert_eq!(mt.vertex_count(), simplified.vertex_count());
+            assert_eq!(mt.position_deltas.len(), simplified.vertex_count());
+            assert_eq!(mt.normal_deltas.len(), simplified.vertex_count());
+            for d in &mt.position_deltas {
+                assert!(d.is_finite());
+            }
+            for d in &mt.normal_deltas {
+                assert!(d.is_finite());
+            }
+        }
+
+        let simp_smile_peak = simplified.morph_targets[0]
+            .position_deltas
+            .iter()
+            .map(|d| d.length())
+            .fold(0.0_f32, f32::max);
+        let simp_elbow_peak = simplified.morph_targets[1]
+            .position_deltas
+            .iter()
+            .map(|d| d.length())
+            .fold(0.0_f32, f32::max);
+
+        assert!(
+            simp_smile_peak >= orig_smile_peak * 0.85,
+            "Smile peak attenuated too much: orig={orig_smile_peak}, simp={simp_smile_peak}"
+        );
+        assert!(
+            simp_elbow_peak >= orig_elbow_peak * 0.85,
+            "CorrectiveElbow peak attenuated too much: orig={orig_elbow_peak}, simp={simp_elbow_peak}"
+        );
+    }
+
+    #[test]
+    fn skinned_lod_chain_generates_monotonic_lods_and_selects_by_distance() {
+        let mut input = build_skinned_limb_tube(12, 12);
+        let vert_count = input.positions.len();
+        let mut morph = MorphTargetDelta::new("FlexBicep", vert_count);
+        for (i, &p) in input.positions.iter().enumerate() {
+            if (p.y - 0.5).abs() < 0.35 {
+                morph.position_deltas[i] = Vec3::new(p.x, 0.0, p.z).normalize_or_zero() * 0.05;
+            }
+        }
+        input.morph_targets.push(morph);
+
+        let chain = SkinnedLodChain::generate(
+            &input,
+            &[1.0, 0.5, 0.25],
+            &[10.0, 30.0, f32::INFINITY],
+            &SkinnedSimplifyOptions::default(),
+        );
+
+        assert_eq!(chain.levels().len(), 3);
+        let t0 = chain.levels()[0].mesh.triangle_count();
+        let t1 = chain.levels()[1].mesh.triangle_count();
+        let t2 = chain.levels()[2].mesh.triangle_count();
+        assert!(
+            t0 > t1 && t1 > t2 && t2 > 0,
+            "expected strictly decreasing triangle counts across LOD0/LOD1/LOD2: {t0}, {t1}, {t2}"
+        );
+
+        for (lvl_idx, lvl) in chain.levels().iter().enumerate() {
+            let mesh = &lvl.mesh;
+            assert_eq!(mesh.skin.len(), mesh.vertex_count());
+            assert_eq!(mesh.normals.len(), mesh.vertex_count());
+            assert_eq!(mesh.uvs.len(), mesh.vertex_count());
+            assert_eq!(mesh.morph_targets.len(), 1);
+            assert_eq!(
+                mesh.morph_targets[0].position_deltas.len(),
+                mesh.vertex_count()
+            );
+            assert_eq!(
+                mesh.material_ranges.len(),
+                2,
+                "LOD{lvl_idx} lost a material slot"
+            );
+            for &idx in &mesh.indices {
+                assert!(
+                    (idx as usize) < mesh.vertex_count(),
+                    "LOD{lvl_idx} has out-of-bounds index {idx} >= {}",
+                    mesh.vertex_count()
+                );
+            }
+            for s in &mesh.skin {
+                assert!((s.weights.iter().sum::<f32>() - 1.0).abs() < 1e-5);
+            }
+        }
+
+        // Distance selection checks.
+        assert_eq!(chain.select_index(0.0), 0);
+        assert_eq!(chain.select_index(10.0), 0);
+        assert_eq!(chain.select_index(10.1), 1);
+        assert_eq!(chain.select_index(30.0), 1);
+        assert_eq!(chain.select_index(30.5), 2);
+        assert_eq!(chain.select_index(500.0), 2);
+        assert_eq!(chain.select(5.0), &chain.levels()[0].mesh);
+        assert_eq!(chain.select(20.0), &chain.levels()[1].mesh);
+        assert_eq!(chain.select(100.0), &chain.levels()[2].mesh);
+    }
+
+    #[test]
+    fn simplify_skinned_mesh_preserves_split_uv_and_material_seams_and_handles_edge_cases() {
+        // Empty input returns clean empty output preserving morph names.
+        let empty = SkinnedMeshInput {
+            morph_targets: vec![MorphTargetDelta::new("Smile", 0)],
+            ..SkinnedMeshInput::default()
+        };
+        let empty_out = simplify_skinned_mesh(&empty, &SkinnedSimplifyOptions::default());
+        assert_eq!(empty_out.triangle_count(), 0);
+        assert_eq!(empty_out.vertex_count(), 0);
+        assert!(empty_out.material_ranges.is_empty());
+        assert_eq!(empty_out.morph_targets.len(), 1);
+        assert_eq!(empty_out.morph_targets[0].name, "Smile");
+
+        // Build two separate 4x6 grids meeting along x = 0 with duplicated seam vertices,
+        // disjoint UV charts ([0, 0.4] vs [0.6, 1.0]), and distinct material slots (0 vs 1).
+        let cols = 4usize;
+        let rows = 6usize;
+        let mut positions = Vec::new();
+        let mut normals = Vec::new();
+        let mut uvs = Vec::new();
+        let mut indices = Vec::new();
+        let mut triangle_materials = Vec::new();
+
+        for (x_start, x_end, u_start, u_end, mat_slot) in [
+            (-2.0_f32, 0.0_f32, 0.0_f32, 0.4_f32, 0u32),
+            (0.0_f32, 2.0_f32, 0.6_f32, 1.0_f32, 1u32),
+        ] {
+            let base = positions.len() as u32;
+            for r in 0..=rows {
+                let v = (r as f32) / (rows as f32);
+                let z = (v - 0.5) * 4.0;
+                for c in 0..=cols {
+                    let frac = (c as f32) / (cols as f32);
+                    let x = x_start + (x_end - x_start) * frac;
+                    let u = u_start + (u_end - u_start) * frac;
+                    positions.push(Vec3::new(x, 0.0, z));
+                    normals.push(Vec3::Y);
+                    uvs.push([u, v]);
+                }
+            }
+            let stride = cols + 1;
+            for r in 0..rows {
+                for c in 0..cols {
+                    let v00 = base + (r * stride + c) as u32;
+                    let v10 = base + (r * stride + c + 1) as u32;
+                    let v01 = base + ((r + 1) * stride + c) as u32;
+                    let v11 = base + ((r + 1) * stride + c + 1) as u32;
+                    indices.extend_from_slice(&[v00, v01, v11, v00, v11, v10]);
+                    triangle_materials.push(mat_slot);
+                    triangle_materials.push(mat_slot);
+                }
+            }
+        }
+
+        let input = SkinnedMeshInput {
+            positions,
+            normals,
+            uvs,
+            indices,
+            skin: Vec::new(),
+            triangle_materials,
+            morph_targets: Vec::new(),
+        };
+
+        let simplified = simplify_skinned_mesh(
+            &input,
+            &SkinnedSimplifyOptions {
+                base: SimplifyOptions {
+                    target_ratio: 0.45,
+                    ..SimplifyOptions::default()
+                },
+                preserve_material_boundaries: true,
+                preserve_uv_seams: true,
+                ..SkinnedSimplifyOptions::default()
+            },
+        );
+
+        assert!(simplified.triangle_count() < input.indices.len() / 3);
+        assert!(simplified.skin.is_empty());
+        assert_eq!(simplified.material_ranges.len(), 2);
+
+        // Verify UV charts stayed completely separated per material slot (no UV seam bleeding).
+        for range in &simplified.material_ranges {
+            let start = range.first_index as usize;
+            let end = start + range.index_count as usize;
+            for &idx in &simplified.indices[start..end] {
+                let u = simplified.uvs[idx as usize][0];
+                if range.material_slot == 0 {
+                    assert!(u <= 0.401, "slot 0 UV bled into slot 1 chart: u={u}");
+                } else {
+                    assert!(u >= 0.599, "slot 1 UV bled into slot 0 chart: u={u}");
+                }
+            }
+        }
     }
 }

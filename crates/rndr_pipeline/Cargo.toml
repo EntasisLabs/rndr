@@ -1,0 +1,24 @@
+[package]
+name = "rndr_pipeline"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Headless 3D asset production pipeline for rndr: sparse SDF sculpting, half-edge production modeling, geometry-aware materials, baking, and creature rigging"
+# Incubating crate; excluded from crates.io publishing until ready.
+publish = false
+
+[features]
+default = []
+# Enable parametric CAD solid evaluation via `rndr_motion/design` (`manifold-rust`).
+cad = ["rndr_motion/design"]
+
+[dependencies]
+glam = { version = "0.30", default-features = false, features = ["std", "serde"] }
+rndr_core = { workspace = true }
+rndr_motion = { path = "../rndr_motion", default-features = false }
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+serde_json = "1"
