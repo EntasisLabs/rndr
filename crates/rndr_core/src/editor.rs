@@ -996,25 +996,7 @@ fn map_scroll_anchor(before: &str, after: &str, at: usize) -> usize {
     if before == after {
         return at.min(after.len());
     }
-    let mut prefix = before
-        .bytes()
-        .zip(after.bytes())
-        .take_while(|(a, b)| a == b)
-        .count();
-    while !before.is_char_boundary(prefix) || !after.is_char_boundary(prefix) {
-        prefix -= 1;
-    }
-    let mut suffix = before[prefix..]
-        .bytes()
-        .rev()
-        .zip(after[prefix..].bytes().rev())
-        .take_while(|(a, b)| a == b)
-        .count();
-    while !before.is_char_boundary(before.len() - suffix)
-        || !after.is_char_boundary(after.len() - suffix)
-    {
-        suffix -= 1;
-    }
+    let (prefix, suffix) = crate::editing::common_ends(before, after);
     if at < prefix {
         at
     } else if at >= before.len() - suffix {

@@ -424,3 +424,51 @@ fn mean_abs(a: &[u8], b: &[u8]) -> f32 {
     }
     acc as f32 / n as f32 / 255.0
 }
+
+#[test]
+fn a_frame_as_a_canvas_is_the_same_picture() {
+    use rndr_core::{App, Label, Layout, Opacity, Size, Viewport};
+    let mut app = App::new();
+    let world = app.world_mut();
+    world.insert_resource(Viewport::new(120.0, 80.0));
+    let back = world.spawn((
+        Layout {
+            padding: 8.0,
+            gap: 4.0,
+            width: Size::Px(120.0),
+            height: Size::Px(80.0),
+            ..Layout::column()
+        },
+        Color::rgb(0.1, 0.2, 0.4),
+    ));
+    let words = world.spawn((Layout::row(), Label::new("Hello")));
+    let faint = world.spawn((
+        Layout {
+            width: Size::Px(60.0),
+            height: Size::Px(20.0),
+            ..Layout::row()
+        },
+        Color::rgb(1.0, 0.6, 0.2),
+        Opacity(0.5),
+    ));
+    rndr_core::set_parent(world, words, back);
+    rndr_core::set_parent(world, faint, back);
+    app.update();
+    let frame = rndr_paint::frame(&mut app);
+    let mut gpu = Exporter::new().unwrap();
+    let whole = gpu.render_frame(Some(app.world()), &frame, 120, 80, 1.0);
+    let rect = Rect {
+        x: 0.0,
+        y: 0.0,
+        w: 120.0,
+        h: 80.0,
+    };
+    let canvas = gpu.render_scene(app.world(), &frame.into_scene(), rect, 1.0);
+    let (whole, canvas) = (whole.unwrap(), canvas.unwrap());
+    let furthest = whole.rgba.iter().zip(&canvas.rgba);
+    let furthest = furthest.map(|(a, b)| a.abs_diff(*b)).max();
+    assert!(furthest <= Some(1), "{furthest:?}");
+    // And there is something in it.
+    assert_eq!(pixel(&canvas, 119, 79)[3], 255);
+    assert_ne!(pixel(&canvas, 119, 79), pixel(&canvas, 20, 40));
+}

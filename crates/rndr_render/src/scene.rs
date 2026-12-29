@@ -543,6 +543,8 @@ pub(crate) struct SceneGpu {
     optical: Mutex<crate::optical_material::OpticalGpu>,
     /// Built-in node effects (`rndr_core::fx`).
     fx: Mutex<crate::fx::FxGpu>,
+    /// What the effects draw their canvases with, one for each format.
+    painting: Mutex<Vec<crate::scene_painter::PainterTools>>,
     /// Reused effect backdrop textures, one per target size and format.
     backdrops: Mutex<Vec<BackdropTexture>>,
     meshes: MeshCache,
@@ -692,6 +694,7 @@ impl SceneGpu {
             quad_cap: 256,
             optical: Mutex::default(),
             fx: Mutex::default(),
+            painting: Mutex::default(),
             backdrops: Mutex::default(),
             meshes: MeshCache::new(16_384),
             images: HashMap::new(),
@@ -2210,6 +2213,7 @@ impl SceneGpu {
             coverage: env.coverage,
             color_atlas: env.color_atlas,
             images: &self.images,
+            painting: &self.painting,
         };
         match &effect.source {
             EffectSource::Material(material) => self

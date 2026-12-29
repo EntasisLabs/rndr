@@ -1,0 +1,22 @@
+[package]
+name = "rndr_demo"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Short films made with rndr, drawn live"
+# Not in the release set.
+publish = false
+
+[dependencies]
+# Plays the music. On Linux, building it needs the headers of ALSA:
+# `libasound2-dev`, or `alsa-lib-devel`.
+cpal = "0.18"
+rndr_character = { path = "../rndr_character" }
+rndr_core = { workspace = true }
+rndr_kit = { path = "../rndr_kit" }
+rndr_motion = { path = "../rndr_motion" }
+rndr_paint = { workspace = true }
+rndr_render = { path = "../rndr_render", version = "0.9.1", default-features = false, features = ["capture", "parley"] }
+rndr_ui = { workspace = true }

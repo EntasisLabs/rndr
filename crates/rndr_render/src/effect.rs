@@ -151,6 +151,8 @@ pub struct EffectContext<'a> {
     pub(crate) coverage: &'a wgpu::TextureView,
     pub(crate) color_atlas: &'a wgpu::TextureView,
     pub(crate) images: &'a HashMap<u64, crate::scene::GpuImage>,
+    /// What every `ScenePainter` of this renderer draws with.
+    pub(crate) painting: &'a std::sync::Mutex<Vec<crate::scene_painter::PainterTools>>,
 }
 
 impl<'a> EffectContext<'a> {

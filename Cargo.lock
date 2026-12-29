@@ -4552,6 +4552,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "rndr_demo"
+version = "0.9.1"
+dependencies = [
+ "cpal",
+ "rndr_character",
+ "rndr_core",
+ "rndr_kit",
+ "rndr_motion",
+ "rndr_paint",
+ "rndr_render",
+ "rndr_ui",
+]
+
+[[package]]
 name = "rndr_game"
 version = "0.9.1"
 dependencies = [
