@@ -259,14 +259,18 @@ impl Painter<'_> {
         if let Some(hair) = person.hair {
             let rim = (noise(at * 260.0) - 0.5) * 0.010;
             let full = ramp(-0.002, 0.022, hairline(at) + rim);
-            let much = if hair == Hair::Buzz { 0.86 } else { 0.90 };
-            let shown = full * (much - 0.22 * grain * if hair == Hair::Buzz { 1.6 } else { 0.6 });
-            *color = color.lerp(self.hair * 0.62, shown);
+            // Between longer hair there is only shade.
+            let (shown, tone) = if hair == Hair::Buzz {
+                (0.86 - 0.35 * grain, 0.62)
+            } else {
+                (0.97, 0.34 + 0.12 * grain)
+            };
+            *color = color.lerp(self.hair * tone, full * shown);
             *rough += (1.35 - *rough) * full * 0.8;
         }
         if let Some(beard) = person.beard {
             let full = ramp(-0.002, 0.008, beard.covers(at) + (grain - 0.5) * 0.004);
-            *color = color.lerp(self.hair * 0.7, full * (0.72 - 0.35 * grain));
+            *color = color.lerp(self.hair * 0.5, full * (0.90 - 0.30 * grain));
         }
     }
 }

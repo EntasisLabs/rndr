@@ -542,3 +542,27 @@ fn what_a_head_has_on_goes_around_any_head() {
         assert!(low.y > top.y - 0.25, "they are on the ears");
     }
 }
+
+#[test]
+fn a_picture_on_clothes_is_seen_whole() {
+    for cut in [Cut::Tee, Cut::Trousers, Cut::Skirt] {
+        let person = Person {
+            clothes: wears(&[cut]),
+            ..small()
+        };
+        let made = person.character();
+        let at = made.materials.iter().position(|m| m.name == cut.name());
+        let faces = made.mesh.faces().filter(|(_, f)| Some(f.material) == at);
+        let uvs = faces.flat_map(|(_, f)| f.corners.iter().map(|c| c.uv.to_array()));
+        let (mut low, mut high) = ([1.0_f32; 2], [0.0_f32; 2]);
+        for uv in uvs {
+            for axis in 0..2 {
+                low[axis] = low[axis].min(uv[axis]);
+                high[axis] = high[axis].max(uv[axis]);
+            }
+        }
+        assert!(low.iter().chain(&high).all(|n| (0.0..=1.0).contains(n)));
+        let most = (high[0] - low[0]).max(high[1] - low[1]);
+        assert!(most > 0.4, "{} is on {most} of it", cut.name());
+    }
+}

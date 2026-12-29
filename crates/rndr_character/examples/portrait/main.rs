@@ -12,8 +12,8 @@ use rndr_character::{Build, Complexion, Cut, Finish, Garment, Hair, Person, Styl
 use rndr_core::{App, Color, EffectSlot, Layout, Size, Viewport as WindowArea};
 use rndr_motion::glam::Vec3;
 use rndr_motion::{
-    Edit, LocalLight, Look, MaterialPreset, Model, Object, OrbitCamera, PostProcess, Project,
-    Shape, SharedScene, Sky, SkyKind, Track, Viewport,
+    Edit, LocalLight, Look, Model, Object, OrbitCamera, PostProcess, Project, Shape, SharedScene,
+    Sky, SkyKind, Track, Viewport,
 };
 use rndr_render::{Exporter, GpuEffects};
 
@@ -48,7 +48,6 @@ fn nix() -> Person {
             .into_iter()
             .map(|(name, much)| (name.to_owned(), much))
             .collect(),
-            ..Build::default()
         },
         skin: Finish::new(0.94, 0.78, 0.70, 0.0, 0.5),
         eyes: paint(0.25, 0.50, 0.72),
@@ -97,8 +96,8 @@ struct Stage {
 }
 
 impl Stage {
-    fn add(&mut self, shape: Shape, at: Vec3, size: Vec3, color: Color, look: Look) {
-        let mut object = Object::new(shape, "Thing", color);
+    fn add(&mut self, name: &str, shape: Shape, at: Vec3, size: Vec3, color: Color, look: Look) {
+        let mut object = Object::new(shape, name, color);
         object.position = Track::new(at + UP);
         object.scale = Track::new(size);
         object.look = Some(look);
@@ -122,11 +121,12 @@ impl Stage {
             let wood = paint(0.42 * tone, 0.27 * tone, 0.17 * tone);
             let at = Vec3::new(0.35, -0.04, 1.6 - n as f32 * 0.21);
             self.add(
+                "Board",
                 Shape::Cube,
                 at,
                 Vec3::new(3.3, 0.06, 0.196),
                 wood,
-                dull.clone(),
+                dull,
             );
         }
         // Railings with glass in them.
@@ -134,18 +134,23 @@ impl Stage {
             for n in 0..9 {
                 let z = 1.2 - n as f32 * 1.35;
                 self.add(
+                    "Post",
                     Shape::Cylinder,
                     Vec3::new(x, 0.52, z),
                     Vec3::new(0.055, 1.06, 0.055),
                     gold,
-                    brass.clone(),
+                    brass,
                 );
                 self.add(
+                    "Knob",
                     Shape::Sphere,
                     Vec3::new(x, 1.09, z),
                     Vec3::splat(0.085),
                     gold,
-                    brass.clone(),
+                    Look {
+                        roughness: Some(0.45),
+                        ..brass
+                    },
                 );
                 let glass = Look {
                     opacity: 0.22,
@@ -155,6 +160,7 @@ impl Stage {
                 };
                 let size = Vec3::new(0.015, 0.78, 1.2);
                 self.add(
+                    "Glass",
                     Shape::Cube,
                     Vec3::new(x, 0.52, z - 0.675),
                     size,
@@ -164,11 +170,12 @@ impl Stage {
             }
             for y in [0.10, 1.0] {
                 self.add(
+                    "Rail",
                     Shape::Cube,
                     Vec3::new(x, y, -4.8),
                     Vec3::new(0.05, 0.035, 12.0),
                     gold,
-                    brass.clone(),
+                    brass,
                 );
             }
         }
@@ -179,6 +186,7 @@ impl Stage {
             ..Look::default()
         };
         self.add(
+            "Water",
             Shape::Plane,
             Vec3::new(0.0, -0.72, -28.0),
             Vec3::new(70.0, 1.0, 74.0),
@@ -199,11 +207,12 @@ impl Stage {
             let tone = 0.35 + 0.35 * odd(3);
             let wall = paint(tone * 0.95, tone * 0.88, tone * 0.86);
             self.add(
+                "House",
                 Shape::Cube,
                 at,
                 Vec3::new(3.6, high, 3.0),
                 wall,
-                dull.clone(),
+                dull,
             );
             for w in 0..14 {
                 if (w * 7 + n * 5) % 9 > 4 {
@@ -223,6 +232,7 @@ impl Stage {
                 if y < high - 1.2 {
                     let on = Vec3::new(at.x - side * 1.81, y, z);
                     self.add(
+                        "Window",
                         Shape::Cube,
                         on,
                         Vec3::new(0.06, 0.75, 0.5),
@@ -234,6 +244,7 @@ impl Stage {
         }
         // The end of the canal, with signs.
         self.add(
+            "Tower",
             Shape::Cube,
             Vec3::new(1.0, 5.5, -42.0),
             Vec3::new(9.0, 14.0, 4.0),
@@ -264,6 +275,7 @@ impl Stage {
         ];
         for (at, size, color) in signs {
             self.add(
+                "Sign",
                 Shape::Cube,
                 at,
                 size,
@@ -283,6 +295,7 @@ impl Stage {
                 ..Look::default()
             };
             self.add(
+                "Lamp",
                 Shape::Sphere,
                 at,
                 Vec3::splat(0.11),
@@ -333,8 +346,8 @@ fn main() {
     let mut stage = Stage {
         project: Project::default(),
     };
-    stage.city();
     let tall = stage.person("Nix", &nix, Vec3::ZERO);
+    stage.city();
     let guest = Vec3::new(1.05, 0.0, -5.2);
     let high = stage.person("Astronaut", &astronaut(), guest);
     let helmet = Look {
@@ -344,11 +357,12 @@ fn main() {
     };
     let on = guest + Vec3::new(0.0, high - 0.12, 0.03);
     stage.add(
+        "Helmet",
         Shape::Sphere,
         on,
         Vec3::splat(0.40),
         paint(0.88, 0.89, 0.92),
-        helmet.clone(),
+        helmet,
     );
     let visor = Look {
         metallic: 1.0,
@@ -356,6 +370,7 @@ fn main() {
     };
     let on = on + Vec3::new(0.0, 0.0, 0.05);
     stage.add(
+        "Visor",
         Shape::Sphere,
         on,
         Vec3::new(0.33, 0.27, 0.35),
@@ -399,6 +414,12 @@ fn main() {
         distance,
         ..OrbitCamera::default()
     };
+    let place = Edit::PlaceCamera {
+        frame: 0,
+        position: camera.eye(),
+        target: camera.target,
+    };
+    project.edit(place).expect("there is none yet");
     let scene = std::path::Path::new(to).with_extension("json");
     std::fs::write(scene, project.document().to_json()).expect("room for it");
 

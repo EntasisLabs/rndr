@@ -212,7 +212,14 @@ impl Head {
             (150, 1.7, Tuft::Loose, 0.0135, 0.001),
             (44, 2.4, Tuft::Stray, 0.0150, 0.0),
         ];
+        // What isn't tied to one place has more to cover, and what is short does so less.
+        let more = match hair {
+            Hair::Ponytail | Hair::Bun => 1.0,
+            Hair::Bob | Hair::Long => 1.35,
+            _ => 1.9,
+        };
         for (at, (count, layer, tuft, wide, from_rim)) in layers.into_iter().enumerate() {
+            let count = (count as f32 * more) as usize;
             let inside = |at: Vec3| hairline(at) - from_rim - (noise(at * 90.0) - 0.4) * 0.008;
             let mut chance = Chance::new(at as u32 * 71 + 3);
             for from in self.roots(count, at as u32 + 1, inside) {
@@ -491,15 +498,25 @@ impl Head {
         let mut strips = Vec::new();
         let mut chance = Chance::new(230);
         let (count, long) = match beard {
-            Beard::Moustache => (120, 0.011),
-            Beard::Goatee => (210, 0.012),
-            Beard::Short => (620, 0.009),
-            Beard::Full => (760, 0.026),
+            Beard::Moustache => (260, 0.011),
+            Beard::Goatee => (440, 0.011),
+            Beard::Short => (1000, 0.008),
+            Beard::Full => (1500, 0.021),
         };
-        let layers = [(0.5, Tuft::Full), (0.38, Tuft::Loose), (0.12, Tuft::Stray)];
+        let layers = [(0.3, Tuft::Under), (0.4, Tuft::Full), (0.3, Tuft::Loose)];
         for (at, (share, tuft)) in layers.into_iter().enumerate() {
             let count = (count as f32 * share) as usize;
-            for from in self.roots(count, at as u32 + 61, |at| beard.covers(at) + 0.0005) {
+            let wanted = |at: Vec3| beard.covers(at) + 0.0005;
+            // A lip is so small that it would get few of them.
+            let lip = |at: Vec3| {
+                let is_lip = at.y > 0.664 && at.x.abs() < 0.03;
+                wanted(at).min(if is_lip { 0.0 } else { -1.0 })
+            };
+            let mut from = self.roots(count, at as u32 + 61, wanted);
+            if beard != Beard::Moustache {
+                from.extend(self.roots(60, at as u32 + 71, lip));
+            }
+            for from in from {
                 let deep = (beard.covers(from) / 0.012).clamp(0.0, 1.0);
                 let chin = ((0.665 - from.y) / 0.04).clamp(0.0, 1.0);
                 let side = from.x.signum();
@@ -521,9 +538,9 @@ impl Head {
                     way: Box::new(move |_, out| way - out * way.dot(out).min(0.0)),
                     soft: 0.55,
                     clings: false,
-                    start: (out * 0.9 + way.normalize()).normalize(),
+                    start: (out * if is_lip { 0.25 } else { 0.7 } + way.normalize()).normalize(),
                 };
-                strips.push(self.grow(&growth, 0.0062, tuft));
+                strips.push(self.grow(&growth, 0.0048, tuft));
             }
         }
         strips

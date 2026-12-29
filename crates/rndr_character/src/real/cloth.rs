@@ -82,8 +82,6 @@ fn seams(garment: &Garment, place: Where) -> Vec<Seam> {
         if cut == Cut::Trousers && front {
             let on = Vec2::new(x, at.y);
             all.push(line(on, Vec2::new(0.075, 0.128), Vec2::new(0.140, 0.045)));
-            // Knees have a dart on each side.
-            all.push(line(on, Vec2::new(0.16, -0.36), Vec2::new(0.125, -0.365)));
         }
     }
     all
@@ -158,7 +156,7 @@ pub(crate) fn maps(garment: &Garment, quads: &[Quad], is_arm: impl Fn(u32) -> f3
                 dark = dark.max(0.30 * on * (1.0 - stitch));
             }
         }
-        up += 0.0005 * ridges(at * 30.0);
+        up += 0.0008 * noise(at * Vec3::new(38.0, 13.0, 38.0));
         high[dot] = up;
         let worn = 0.96 + 0.06 * noise(at * 60.0);
         let small = &mut color.dots[(dot / SIZE / 2) * half + dot % SIZE / 2];

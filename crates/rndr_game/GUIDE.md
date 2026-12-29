@@ -295,8 +295,9 @@ When one points the wrong way, `level.adjust(sword, [90.0, 0.0, 0.0], 1.0)` turn
 ### People of your own
 
 The studio makes them: `cargo run --release -p rndr_motion_ui`, then **People** in the library and
-**Make a person**. Sliders change their body and face, and they wear what you give them. **Save a
-file…** writes a `.glb` that `with_hero`, `add_hero_from` and `enemy_from` take like any other. It
+**Make a person**. Sliders change their body and face, and they wear what you give them.
+**Realistic** has strands of hair and skin to see from near; **Simple** is lighter, for a crowd.
+**Save a file…** writes a `.glb` that `with_hero`, `add_hero_from` and `enemy_from` take like any other. It
 has the moves idle, walk, run, jump, punch, kick, spin, slash, slam, block, hurt and cheer
 already, and animations from Mixamo fit too. Add the file with **Add a model…** and press **Change
 this character** to go on where you left off. `rndr_character` makes the same people in code.
