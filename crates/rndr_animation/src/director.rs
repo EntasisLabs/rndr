@@ -2015,7 +2015,9 @@ impl CutscenePlayer {
         canvas.push_layer(SceneLayer::scissor(viewport));
 
         // 1. Shot backdrop clear rect.
-        canvas.fill(rect_path(viewport), shot.background, FillRule::NonZero);
+        if shot.background.a > 0.0 {
+            canvas.fill(rect_path(viewport), shot.background, FillRule::NonZero);
+        }
 
         // 2. Interleaved cel & rig layers (stable sort back-to-front by z_order).
         enum ShotLayerRef {

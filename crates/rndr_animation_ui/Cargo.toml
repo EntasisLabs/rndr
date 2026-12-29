@@ -1,0 +1,26 @@
+[package]
+name = "rndr_animation_ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Interactive cutscene studio UI for rndr_animation: X-sheet & shot timeline scrubber, transport bar, live inspector toggles, and export triggers"
+# Incubating crate; excluded from crates.io publishing until ready.
+publish = false
+
+[features]
+default = []
+# Enable live GPU anime post-FX & procedural VFX inside the studio viewport.
+gpu = ["rndr_animation/gpu"]
+# Enable headless PNG snapshot / MP4 export from the studio CLI and UI.
+export = ["gpu", "rndr_animation/export", "rndr_render/capture", "rndr_render/parley"]
+
+[dependencies]
+rndr_animation = { path = "../rndr_animation", version = "0.9.1" }
+rndr_core = { workspace = true }
+rndr_paint = { workspace = true }
+rndr_render = { path = "../rndr_render", version = "0.9.1", default-features = false, features = ["parley"] }
+
+[dev-dependencies]
+rndr_render = { path = "../rndr_render", default-features = false, features = ["capture", "parley"] }

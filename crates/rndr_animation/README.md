@@ -1,6 +1,6 @@
 # rndr_animation
 
-High-fidelity 2D/2.5D anime and cutscene animation engine for `rndr`.
+High-fidelity 2D/2.5D/3D anime and cutscene animation engine for `rndr`.
 
 `rndr_animation` models frame-accurate exposure sheets (1s/2s/3s), hit-stops,
 time-remapping, multi-plane parallax cameras with deterministic trauma shake,
@@ -11,8 +11,9 @@ analytic 2-bone IK, FABRIK chains, Verlet spring-bone secondary physics,
 linear-blend skinned meshes, free-form deformation lattices, viseme lip-sync
 and expressive anime face rigs, onion-skinning, skeleton debug overlays, and
 reusable pose libraries), headless keyframed anime shader tracks, optional WGSL
-GPU post-FX & procedural VFX shaders, and one-call deterministic RGBA/PNG/MP4
-export.
+GPU post-FX, procedural VFX, and 3D cel/toon shaders, a hybrid 2.5D/3D anime
+director over `rndr_motion` and `rndr_character`, and one-call deterministic
+RGBA/PNG/MP4 export.
 
 The default build is headless and bit-deterministic: it projects directly onto
 [`rndr_paint::Canvas`] and integrates with [`rndr_core::App`] and
@@ -22,14 +23,15 @@ The default build is headless and bit-deterministic: it projects directly onto
 
 | Feature | Dependencies | Capabilities |
 | --- | --- | --- |
-| *(default)* | `rndr_core`, `rndr_paint`, `serde` | 100% headless core engine: timing, parallax cameras, cel/sakuga layers, 2D IK/spring rigs, skinned meshes, lip-sync, cues, `director`, `stage`, and headless `fx_params` tracks (`AnimePostTrack`, `AnimeVfxTrack`). |
-| `gpu` | `rndr_render` | Custom WGSL [`rndr_render::GpuEffect`] passes: `AnimePostEffect` (`anime_post.wgsl`), `AnimeVfxEffect` (`anime_vfx.wgsl`), thread-safe parameter handles, and `AnimationGpuPlugin` auto-mounting full-bleed `EffectSlot` overlays per `AnimationStage`. |
+| *(default)* | `rndr_core`, `rndr_paint`, `serde` | 100% headless core engine: timing, parallax cameras, cel/sakuga layers, 2D IK/spring rigs, skinned meshes, lip-sync, cues, `director`, `stage`, and headless `fx_params` tracks (`AnimePostTrack`, `AnimeVfxTrack`, `Cel3dTrack`). |
+| `gpu` | `rndr_render` | Custom WGSL [`rndr_render::GpuEffect`] passes: `AnimePostEffect` (`anime_post.wgsl`), `AnimeVfxEffect` (`anime_vfx.wgsl`), `AnimeCel3dEffect` (`anime_cel3d.wgsl`), thread-safe parameter handles, and `AnimationGpuPlugin` auto-mounting full-bleed `EffectSlot` overlays per `AnimationStage`. |
 | `export` | `gpu`, `rndr_render/capture` | One-call deterministic offscreen rendering & export: `CutsceneExportConfig`, `render_frame_rgba`, `export_keyframes`, `export_png_sequence`, and `export_mp4` (via `ffmpeg`). |
+| `scene3d` | `gpu`, `rndr_motion`, `rndr_character` | Hybrid 2.5D/3D anime director: `CharacterCue`, `Character3dActor`, `Shot3dBackdrop` (3D characters stepped on 2s + hit-stop freezes + smooth `Sequencer` camera rails), `HybridStage3d`, and `AnimationScene3dPlugin`. |
 
 ## Architecture
 
 Each module has a clear responsibility and composes upward into `rndr_paint`,
-`rndr_core`, and (optionally) `rndr_render`:
+`rndr_core`, and (optionally) `rndr_render`, `rndr_motion`, and `rndr_character`:
 
 | Module | Responsibility |
 | --- | --- |
@@ -43,11 +45,54 @@ Each module has a clear responsibility and composes upward into `rndr_paint`,
 | `deform` | 2D linear-blend skinning (`DeformMesh::ribbon_strip`, `DeformMesh::quad_grid`, `SkinVertex`, `BoneWeight`, `OutlineLoop`), Catmull-Rom `Lattice2d` FFD cages (`squash_stretch`, `shear_smear`, `bulge`, `lerp`), and `MeshCel` rendering via `Canvas::triangles` with deformed vector ink outlines. |
 | `lipsync` | Stepped anime `Viseme` lip-sync tracks (`LipSyncTrack::from_subtitle` for English/romaji/kana/CJK dialogue and `LipSyncTrack::from_envelope` for audio envelopes), deterministic `BlinkTrack` (`EyeState`, `EyeOverride`, `BrowMood`), `FacialExpression`, and `AnimeFaceRig` / `AnimeFaceStyle`. |
 | `onion` | Past/future tinted animator onion-skinning (`OnionSkinConfig`, `onion_samples`, `paint_cel_onion_skin`), rig visualization (`SkeletonDebugStyle`, `paint_skeleton_debug` bone diamonds, joints, root halos, and IK crosshairs), and serializable `PoseLibrary` / `PoseEntry` (`blend`, `apply_additive`, tag queries). |
-| `fx_params` | Headless, serializable shader parameter models and keyframe tracks: `AnimePostParams` / `AnimePostKey` / `AnimePostTrack` (`CLEAN`, `CINEMA_BLOOM`, `SAKUGA_ACTION`, `IMPACT_SHOCKWAVE`, `MANGA_SCREENTONE`) and `AnimeVfxParams` / `AnimeVfxKey` / `AnimeVfxTrack` (`NONE`, `KI_CHARGE`, `ENERGY_BEAM`, `SHOCKWAVE_BURST`), with range sanitization and `for_reduced_motion()` accessibility transforms. |
+| `fx_params` | Headless, serializable shader parameter models and keyframe tracks: `AnimePostParams` / `AnimePostKey` / `AnimePostTrack` (`CLEAN`, `CINEMA_BLOOM`, `SAKUGA_ACTION`, `IMPACT_SHOCKWAVE`, `MANGA_SCREENTONE`), `AnimeVfxParams` / `AnimeVfxKey` / `AnimeVfxTrack` (`NONE`, `KI_CHARGE`, `ENERGY_BEAM`, `SHOCKWAVE_BURST`), and `Cel3dParams` / `Cel3dKey` / `Cel3dTrack` (`OFF`, `GUILTY_ANIME`, `SOFT_THEATRICAL`, `NOIR_MANGA`), with range sanitization and `for_reduced_motion()` accessibility transforms. |
 | `director` | Authored multi-shot `Cutscene` / `Shot` (with `Shot::with_post_fx` and `Shot::with_vfx`) / `LayerAnimation` / `RigLayer` timelines (`AnimatedTwoBoneIk`, `AnimatedFabrikChain`, `LatticeTrack`, `FaceAttachment`) and `CutscenePlayer`, stepping time, emitting chronological `FiredCue`s, sampling `FrameSample`s (including `post_fx` and `vfx`), and painting complete frames onto `rndr_paint::Canvas`. |
 | `stage` | `rndr_core` integration: `AnimationStage` component bound to a `SurfaceSlot` (exposing `post_fx`, `vfx`, `sync_fx_params`, and deterministic `vfx_effect_slot_id` / `post_effect_slot_id`), `StagePainter` for `CanvasRegistry`, and `AnimationPlugin` (advancing players in `Schedule::Update`, waking frames while playing, syncing/retiring painters in `Schedule::PostUpdate`, and honoring `SystemAppearance::reduced_motion` / `MotionSettings`). |
-| `gpu` *(feature `gpu`)* | Custom WGSL `GpuEffect` shaders and plugin: `AnimeVfxEffect` / `AnimeVfxHandle` (`anime_vfx.wgsl`: premultiplied-alpha radial speedlines on 2s, turbulent rising ki/spirit aura, anamorphic energy beam/flare, expanding plasma shockwave ring), `AnimePostEffect` / `AnimePostHandle` (`anime_post.wgsl`: shockwave UV refraction, radial zoom blur, chromatic aberration, 12-tap dual-ring halation bloom, 45° manga screen-tone halftone dots, high-contrast ink impact invert, vignette, 35mm cel grain), and `AnimationGpuPlugin`. |
+| `gpu` *(feature `gpu`)* | Custom WGSL `GpuEffect` shaders and plugin: `AnimeCel3dEffect` / `AnimeCel3dHandle` (`anime_cel3d.wgsl`: quantized cel luminance banding, color-keyed shadows & highlights, chroma boost, 3×3 Sobel ink outlines, backlit silhouette rim boost), `AnimeVfxEffect` / `AnimeVfxHandle` (`anime_vfx.wgsl`: premultiplied-alpha radial speedlines on 2s, turbulent rising ki/spirit aura, anamorphic energy beam/flare, expanding plasma shockwave ring), `AnimePostEffect` / `AnimePostHandle` (`anime_post.wgsl`: shockwave UV refraction, radial zoom blur, chromatic aberration, 12-tap dual-ring halation bloom, 45° manga screen-tone halftone dots, high-contrast ink impact invert, vignette, 35mm cel grain), and `AnimationGpuPlugin`. |
+| `scene3d` *(feature `scene3d`)* | Hybrid 2.5D/3D anime director over `rndr_motion` and `rndr_character`: `CharacterCue`, `Character3dActor`, `Shot3dBackdrop`, `HybridStage3d`, `HybridStageEntities`, and `AnimationScene3dPlugin`. |
 | `export` *(feature `export`)* | Deterministic offscreen renderer & export helpers: `CutsceneExportConfig`, `render_frame_rgba`, `export_keyframes`, `export_png_sequence`, and `export_mp4`. |
+
+### Hybrid 2.5D/3D compositing stack (`scene3d`)
+
+`HybridStage3d::spawn` assembles a single full-bleed 4-layer hybrid stack in
+exact back-to-front paint order, so cel-shading and Sobel ink outlines stylize
+only the 3D world while 2D sakuga overlays stay razor-sharp on top:
+
+```text
+  Layer 4 (top)   AnimationGpuPlugin      anime_vfx.wgsl (speedlines/ki/beam/ring)
+                                          -> anime_post.wgsl (bloom/shockwave/halftone/ink invert)
+                        ▲
+  Layer 3         AnimationStage          Transparent-background 2D cels, 2D IK rigs,
+                                          SlashRibbon, SmearArc, SpeedLines, ImpactFrame, subtitles
+                        ▲
+  Layer 2         AnimeCel3dEffect        anime_cel3d.wgsl (quantized toon luminance bands,
+                                          color-keyed shadows/highlights, 3x3 Sobel ink outlines)
+                        ▲
+  Layer 1 (base)  rndr_motion::Viewport   3D rndr_character::Person actors, props, floor, sky,
+                                          and Sequencer 3D camera rails
+```
+
+Core `scene3d` building blocks:
+
+- **`CharacterCue` & `Character3dActor`**: Declaratively place procedural
+  `rndr_character::Person` actors or shared `Arc<rndr_motion::Model>` assets
+  into a `rndr_motion::Project` with world placement (`.at(...)`), Y-axis yaw
+  (`.with_yaw(...)`), and case-insensitive animation clip cues (`"Slash"`,
+  `"Idle"`, `"Run"`, `"Punch"`, etc.).
+- **`Shot3dBackdrop`**: Binds a 3D `rndr_motion::Document`, optional
+  `rndr_motion::Sequencer` camera rail, and keyframed `Cel3dTrack` to a cutscene
+  shot. Characters step on `Cadence::OnTwos` by default and freeze cleanly
+  during `HitStop` windows while `Sequencer` cameras glide on `Cadence::OnOnes`.
+- **`Cel3dParams` & `Cel3dTrack`**: Headless, serializable parameters and
+  keyframe tracks for `anime_cel3d.wgsl` with built-in presets:
+  `Cel3dParams::OFF`, `Cel3dParams::GUILTY_ANIME`, `Cel3dParams::SOFT_THEATRICAL`,
+  and `Cel3dParams::NOIR_MANGA`.
+- **`HybridStage3d` & `AnimationScene3dPlugin`**: Mounts, synchronizes, and
+  retires the `rndr_motion::Viewport` and `AnimeCel3dEffect` `GpuEffects`
+  entries in `Schedule::PostUpdate` alongside `AnimationPlugin` and
+  `AnimationGpuPlugin` (automatically switching `Cel3dParams::OFF` on pure-2D
+  shots without a 3D backdrop). Author 3D-backed shots with
+  `Shot::with_background(Color::TRANSPARENT)`.
 
 Core anime timing, rigging, and GPU FX invariants:
 
@@ -171,6 +216,31 @@ To drive a cutscene directly without `rndr_core::App` or `CanvasRegistry`, use
 
 ## Running the showcase examples
 
+### `hybrid_3d_anime` (Wave 4 hybrid 3D cel-shaded anime showcase)
+
+Demonstrates the full 4-layer Wave 4 pipeline: 3D rigged `rndr_character::Person`
+actors placed via `Character3dActor` and directed with `Shot3dBackdrop` on
+`Cadence::OnTwos` + `HitStop` freezes, smooth `rndr_motion::Sequencer` camera
+rails on 1s, real-time `anime_cel3d.wgsl` toon banding + Sobel ink outlines
+(`GUILTY_ANIME` / `NOIR_MANGA`), transparent-background 2D sakuga slashes and
+speedlines, and `AnimationGpuPlugin` VFX + Post-FX passes on top:
+
+```sh
+# Interactive desktop window with live 3D cel-shaded anime rendering
+cargo run -p rndr_animation --features scene3d,export --example hybrid_3d_anime
+
+# Export hybrid 3D + 2D cel-shaded storyboard keyframe PNGs
+cargo run -p rndr_animation --features scene3d,export --example hybrid_3d_anime -- --keyframes ./out/hybrid_keyframes
+
+# Compare against raw PBR 3D output (Cel3dParams::OFF) in live window or keyframes
+cargo run -p rndr_animation --features scene3d,export --example hybrid_3d_anime -- --raw-3d
+cargo run -p rndr_animation --features scene3d,export --example hybrid_3d_anime -- --raw-3d --keyframes ./out/hybrid_raw_3d
+```
+
+For an interactive timeline, multi-track X-sheet, live inspector, and GPU look
+switcher built on top of `rndr_animation`, see the companion studio crate
+[`rndr_animation_ui`](../rndr_animation_ui/README.md).
+
 ### `anime_gpu_fx` (Wave 3 WGSL GPU post-FX & procedural VFX showcase)
 
 **"ASTRAL OVERDRIVE — SHADER SAKUGA"** (4 shots, 96 frames @ 24fps, 1280×720)
@@ -265,6 +335,14 @@ and `export` verification):
 cargo test --offline --locked -p rndr_animation --features export
 ```
 
+Hybrid 3D cel-shading & compositing GPU pixel contract tests (Wave 4
+`hybrid3d_contracts` plus all unit and integration suites):
+
+```sh
+cargo test --offline --locked -p rndr_animation --features scene3d,export --test hybrid3d_contracts
+cargo test --offline --locked -p rndr_animation --all-features
+```
+
 ## Current boundaries and roadmap
 
 - **Wave 1 (shipped)**: Headless deterministic core (`math`, `timing`, `camera`,
@@ -289,5 +367,10 @@ cargo test --offline --locked -p rndr_animation --features export
   optional `export` feature (`CutsceneExportConfig`, `render_frame_rgba`,
   `export_keyframes`, `export_png_sequence`, `export_mp4`), `gpu_contracts`
   verification, and the `anime_gpu_fx` showcase.
-- **Wave 4 (planned)**: Hybrid 2.5D/3D `rndr_motion` cel-shader director bridge
-  and `rndr_animation_ui` timeline / X-sheet studio tooling.
+- **Wave 4 (shipped)**: Hybrid 2.5D/3D anime director (`scene3d` feature:
+  `CharacterCue`, `Character3dActor`, `Shot3dBackdrop`, `HybridStage3d`,
+  `AnimationScene3dPlugin`), `Cel3dParams` / `Cel3dTrack` and `AnimeCel3dEffect`
+  (`anime_cel3d.wgsl` toon luminance banding + 3×3 Sobel ink outlines + backlit
+  rim highlights), `hybrid3d_contracts` GPU pixel verification, the
+  `hybrid_3d_anime` showcase, and the companion interactive timeline / X-sheet
+  studio crate [`rndr_animation_ui`](../rndr_animation_ui/README.md).

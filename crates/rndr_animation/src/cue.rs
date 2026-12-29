@@ -287,7 +287,7 @@ pub fn paint_subtitle(
     // Measure full text so the subtitle plate stays stable across typewriter frames.
     let full_layout = engine.layout(&cue.text, &body_style, &[], max_text_w);
     let min_text_w = (body_style.size * 2.0).min(max_text_w);
-    let text_w = full_layout.width.clamp(min_text_w, max_text_w);
+    let text_w = (full_layout.width + 16.0).clamp(min_text_w, max_text_w);
     let text_h = full_layout.height.max(body_style.size * 1.2);
 
     let plate_w = (text_w + 2.0 * pad_x).min(max_plate_w);

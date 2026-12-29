@@ -4,6 +4,7 @@
 //! shader composites cleanly in paint order inside live windows and headless
 //! [`rndr_render::Exporter`] / [`rndr_render::sequence::FrameSequence`] renders.
 
+pub mod cel3d;
 pub mod post;
 pub mod vfx;
 
@@ -18,6 +19,10 @@ use rndr_render::GpuEffects;
 use crate::fx_params::{AnimePostParams, AnimeVfxParams};
 use crate::stage::AnimationStage;
 
+pub use cel3d::{
+    pack_cel3d_uniforms, AnimeCel3dEffect, AnimeCel3dHandle, ANIME_CEL3D_WGSL, CEL3D_UNIFORM_BYTES,
+    CEL3D_UNIFORM_FLOATS,
+};
 pub use post::{
     pack_post_uniforms, AnimePostEffect, AnimePostHandle, ANIME_POST_WGSL, POST_UNIFORM_BYTES,
     POST_UNIFORM_FLOATS,

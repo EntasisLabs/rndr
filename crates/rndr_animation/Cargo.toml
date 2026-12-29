@@ -5,17 +5,19 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
-description = "High-fidelity 2D/2.5D anime and cutscene animation engine for rndr: exposure sheets, parallax cameras, cel layers, 2D IK/spring rigs, WGSL anime post-FX/VFX, and deterministic export"
+description = "High-fidelity 2D/2.5D/3D anime and cutscene animation engine for rndr: exposure sheets, parallax cameras, cel layers, 2D IK/spring rigs, WGSL anime post-FX/VFX, 3D cel-shaded rndr_character director, and deterministic export"
 # Incubating crate; excluded from crates.io publishing until ready.
 publish = false
 
 [features]
 # Headless by default: timing, camera, cel layers, rigs, deform, lip-sync, cues, director, and rndr_paint projection.
 default = []
-# Custom WGSL anime post-FX and procedural VFX passes via rndr_render::GpuEffect.
+# Custom WGSL anime post-FX, procedural VFX, and cel-3D toon/ink passes via rndr_render::GpuEffect.
 gpu = ["dep:rndr_render"]
 # One-call deterministic cutscene export to RGBA frames, PNG sequences, and FfmpegPipe MP4.
 export = ["gpu", "rndr_render/capture"]
+# Hybrid 2.5D/3D anime director over rndr_motion + rndr_character with on-2s 3D stepping and cel-3D shading.
+scene3d = ["gpu", "dep:rndr_motion", "dep:rndr_character"]
 
 [dependencies]
 rndr_core = { workspace = true }
@@ -23,6 +25,8 @@ rndr_paint = { workspace = true }
 serde = { version = "1", features = ["derive"] }
 # Path + version with default-features = false matches rndr_space / rndr_motion convention.
 rndr_render = { path = "../rndr_render", version = "0.9.1", default-features = false, optional = true }
+rndr_motion = { path = "../rndr_motion", version = "0.9.1", optional = true }
+rndr_character = { path = "../rndr_character", version = "0.9.1", optional = true }
 
 [dev-dependencies]
 rndr_render = { path = "../rndr_render", default-features = false, features = ["capture", "parley"] }
@@ -31,3 +35,7 @@ serde_json = "1"
 [[example]]
 name = "anime_gpu_fx"
 required-features = ["export"]
+
+[[example]]
+name = "hybrid_3d_anime"
+required-features = ["scene3d", "export"]
