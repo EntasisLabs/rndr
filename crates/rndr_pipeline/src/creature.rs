@@ -1758,6 +1758,10 @@ pub struct CreatureMaterialSpec {
     pub roughness: f32,
     /// Metallic factor in `0.0..=1.0`.
     pub metallic: f32,
+    /// Physical subsurface / surface shading category (`Plain`, `Skin`, `Cloth`, etc.).
+    pub stuff: rndr_character::Stuff,
+    /// Optional baked PBR texture maps embedded directly into the exported `.glb`.
+    pub maps: rndr_character::Maps,
 }
 
 impl CreatureMaterialSpec {
@@ -1768,7 +1772,25 @@ impl CreatureMaterialSpec {
             color,
             roughness,
             metallic,
+            stuff: rndr_character::Stuff::Plain,
+            maps: rndr_character::Maps::default(),
         }
+    }
+
+    /// Sets the physical shading category (e.g. [`rndr_character::Stuff::Skin`] or
+    /// [`rndr_character::Stuff::Cloth`]).
+    #[must_use]
+    pub fn with_stuff(mut self, stuff: rndr_character::Stuff) -> Self {
+        self.stuff = stuff;
+        self
+    }
+
+    /// Attaches baked PBR texture maps (`color`, `bumps`, `surface`, `shade`, `glow`)
+    /// to be embedded directly in the exported `.glb`.
+    #[must_use]
+    pub fn with_maps(mut self, maps: rndr_character::Maps) -> Self {
+        self.maps = maps;
+        self
     }
 
     /// Converts this specification into a [`rndr_character::Material`].
@@ -1784,6 +1806,8 @@ impl CreatureMaterialSpec {
         } else {
             0.0
         };
+        mat.stuff = self.stuff;
+        mat.maps = self.maps.clone();
         mat
     }
 }

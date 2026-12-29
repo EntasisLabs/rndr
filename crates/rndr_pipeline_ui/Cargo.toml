@@ -1,0 +1,35 @@
+[package]
+name = "rndr_pipeline_ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Interactive Material Node Editor, live PBR shaderball preview, and 3D production showcases for rndr_pipeline"
+# Incubating crate; excluded from crates.io publishing until ready.
+publish = false
+
+[features]
+default = []
+# Enable headless Vulkan PNG snapshot export for the Material Studio UI and 3D showcases.
+export = ["rndr_render/capture", "rndr_render/parley"]
+
+[dependencies]
+glam = { version = "0.30", default-features = false, features = ["std"] }
+rndr_character = { path = "../rndr_character", version = "0.9.1" }
+rndr_core = { workspace = true }
+rndr_motion = { path = "../rndr_motion", version = "0.9.1" }
+rndr_paint = { workspace = true }
+rndr_pipeline = { path = "../rndr_pipeline", version = "0.9.1" }
+rndr_render = { path = "../rndr_render", version = "0.9.1", default-features = false, features = ["parley"] }
+
+[dev-dependencies]
+rndr_render = { path = "../rndr_render", default-features = false, features = ["capture", "parley"] }
+
+[[example]]
+name = "creature_showcase"
+required-features = ["export"]
+
+[[example]]
+name = "robot_showcase"
+required-features = ["export"]
