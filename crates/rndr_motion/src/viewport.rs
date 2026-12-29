@@ -1,5 +1,7 @@
 //! Draws a [`Scene3d`] at an effect slot, on the window's own device.
 
+mod sphere;
+
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -18,9 +20,10 @@ use crate::lamps::{casters, Casts, LampMaps, Plan, Task};
 use crate::lights::{choose_lights, pack_lights, LIGHTS_UNIFORM_FLOATS};
 use crate::paint3d::PaintCanvas3d;
 use crate::postfx::{PostFx, PostFxFrameParams};
+use crate::rndr_fold::{lamp_masks, Views, Visibility};
 use crate::scene::{Cube, Face, Floor, Scene3d, Shape, ViewMode};
 use crate::shadow::{CascadeSet, CASCADE_COUNT, CSM_UNIFORM_FLOATS};
-use crate::skin::Skins;
+use crate::skin::{SkinView, Skins};
 use crate::sky;
 use crate::ssr::{Ssr, SsrParams};
 use crate::terrain::TerrainGpu;
@@ -110,7 +113,7 @@ impl Part {
             Self::Square | Self::Sheet => 6,
             Self::Top | Self::Bottom => 128 * 3,
             Self::Side => 128 * 6,
-            Self::Ball => 128 * 64 * 6,
+            Self::Ball => sphere::COUNT,
             Self::Made => 0,
         }
     }
@@ -202,14 +205,66 @@ impl Made {
     }
 }
 
-/// A part as it is drawn.
+#[derive(Clone, Copy, PartialEq)]
+enum FacePass {
+    Depth,
+    Material,
+    Opaque,
+}
+
+/// A run of parts with the same draw and pass membership.
 struct Drawn {
-    /// The shape it is of.
-    cube: usize,
+    lamps: u64,
+    visible: Visibility,
+    indexed_sphere: bool,
+    instances: std::ops::Range<u32>,
     vertices: std::ops::Range<u32>,
     form: Option<usize>,
-    canvas: wgpu::BindGroup,
+    canvas: Option<wgpu::BindGroup>,
     is_clear: bool,
+}
+
+impl Drawn {
+    fn can_extend(&self, count: u32, visible: Visibility, lamps: u64) -> bool {
+        self.visible == visible
+            && self.lamps == lamps
+            && !self.is_clear
+            && self.canvas.is_none()
+            && self.form.is_none()
+            && self.vertices == (0..count)
+    }
+}
+
+fn canvas_binding(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    sampler: &wgpu::Sampler,
+    view: &wgpu::TextureView,
+    mr_view: &wgpu::TextureView,
+    normal_view: &wgpu::TextureView,
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("motion-canvas"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::Sampler(sampler),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::TextureView(mr_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: wgpu::BindingResource::TextureView(normal_view),
+            },
+        ],
+    })
 }
 
 struct Painted {
@@ -251,6 +306,7 @@ struct Gpu {
     format: wgpu::TextureFormat,
     samples: u32,
     layouts: Layouts,
+    bare_faces: wgpu::RenderPipeline,
     faces: wgpu::RenderPipeline,
     clear_faces: wgpu::RenderPipeline,
     clear_faces_1x: wgpu::RenderPipeline,
@@ -273,6 +329,8 @@ struct Gpu {
     terrain: Option<TerrainGpu>,
     place: wgpu::RenderPipeline,
     canvas_sampler: wgpu::Sampler,
+    bare_canvas: wgpu::BindGroup,
+    sphere_indices: Option<wgpu::Buffer>,
     picture_sampler: wgpu::Sampler,
     frame_uniform: wgpu::Buffer,
     lights_uniform: wgpu::Buffer,
@@ -457,19 +515,6 @@ impl GpuEffect for Viewport {
             gpu.shadow_array = create_shadow_array(&gpu.device, csm.resolution);
         }
         gpu.write_uniforms(cx, &scene, size, cascades);
-        if !scene.skins.is_empty() {
-            let skins = gpu.skins.get_or_insert_with(|| {
-                Skins::new(
-                    &gpu.device,
-                    &gpu.shader,
-                    &gpu.layouts,
-                    (gpu.format, gpu.samples),
-                )
-            });
-            skins.load(cx, &gpu.layouts, &scene);
-        } else if let Some(skins) = &mut gpu.skins {
-            skins.load(cx, &gpu.layouts, &scene);
-        }
         let has_made = scene
             .cubes
             .iter()
@@ -663,6 +708,12 @@ impl Gpu {
         let shaded = [&layouts.shaded];
         let on_faces = [&layouts.shaded, &layouts.picture];
         let face = ["face_vs", "face_fs"];
+        let bare_faces = draw(
+            ["face_vs", "bare_face_fs"],
+            &shaded,
+            &instances,
+            Depth::Solid,
+        );
         let faces = draw(face, &on_faces, &instances, Depth::Solid);
         let clear_faces = draw(face, &on_faces, &instances, Depth::Clear);
         let clear_faces_1x = pipeline(
@@ -796,6 +847,15 @@ impl Gpu {
             array_layer_count: Some(6),
             ..Default::default()
         });
+        let canvas_sampler = sampler(16);
+        let bare_canvas = canvas_binding(
+            device,
+            &layouts.picture,
+            &canvas_sampler,
+            &blank,
+            &blank,
+            &flat_normal,
+        );
         Self {
             device: device.clone(),
             shader,
@@ -812,6 +872,7 @@ impl Gpu {
             lamps: LampMaps::new(device, &layouts.frame),
             skins: None,
             made: None,
+            bare_faces,
             faces,
             clear_faces,
             clear_faces_1x,
@@ -834,7 +895,9 @@ impl Gpu {
             terrain: None,
             layouts,
             place,
-            canvas_sampler: sampler(16),
+            canvas_sampler,
+            bare_canvas,
+            sphere_indices: None,
             picture_sampler: sampler(1),
             frame_uniform,
             lights_uniform,
@@ -1143,7 +1206,23 @@ impl Gpu {
         };
         let picture_size = picture.size;
         let mut instances = Vec::with_capacity(scene.cubes.len() * 6 * FACE_FLOATS);
-        let mut parts = Vec::with_capacity(scene.cubes.len() * 6);
+        let mut parts: Vec<Drawn> = Vec::new();
+        let masks = lamp_masks(&lamps, scene.cubes.len());
+        let views = Views::new(scene.camera.view_projection(aspect), cascades.as_ref());
+        if !scene.skins.is_empty() {
+            let skins = self.skins.get_or_insert_with(|| {
+                Skins::new(
+                    &self.device,
+                    &self.shader,
+                    &self.layouts,
+                    (self.format, self.samples),
+                )
+            });
+            skins.load(cx, &self.layouts, scene, &views);
+        } else if let Some(skins) = &mut self.skins {
+            skins.load(cx, &self.layouts, scene, &views);
+        }
+        let mut has_faces = false;
         let eye = scene.camera.eye();
         let mut clear: Vec<(f32, Clear)> = Vec::new();
         for (index, cube) in scene.cubes.iter().enumerate() {
@@ -1152,42 +1231,46 @@ impl Gpu {
             }
             let is_clear = is_clear(cube.look);
             let own = Part::of(&cube.shape);
-            if is_clear {
+            has_faces |= !own.is_empty();
+            let visible = views.visibility(cube);
+            let lamp_mask = masks.get(index).copied().unwrap_or_default();
+            if !visible.any() && lamp_mask == 0 {
+                continue;
+            }
+            if is_clear && visible.camera {
                 let all = parts.len()..parts.len() + own.len();
                 clear.push((cube.position.distance(eye), Clear::Parts(all)));
             }
             for (face, part) in own {
+                let instance = (instances.len() / FACE_FLOATS) as u32;
                 instances.extend(part.instance(face, cube));
                 let surface = surfaces.get(&(index, face));
                 let view = canvases
                     .get(&(index, face))
                     .filter(|painted| painted.source.is_some())
                     .and_then(|painted| painted.painter.view())
-                    .or_else(|| surface.map(|s| &s.albedo))
-                    .unwrap_or(&self.blank);
-                let mr_view = surface.map_or(&self.blank, |s| &s.mr);
-                let normal_view = surface.map_or(&self.flat_normal, |s| &s.normal);
-                let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("motion-canvas"),
-                    layout: &self.layouts.picture,
-                    entries: &[
-                        wgpu::BindGroupEntry {
-                            binding: 0,
-                            resource: wgpu::BindingResource::TextureView(view),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 1,
-                            resource: wgpu::BindingResource::Sampler(&self.canvas_sampler),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 2,
-                            resource: wgpu::BindingResource::TextureView(mr_view),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 3,
-                            resource: wgpu::BindingResource::TextureView(normal_view),
-                        },
-                    ],
+                    .or_else(|| surface.map(|s| &s.albedo));
+                // Part kind and material constants are already instance data.
+                // Consecutive bare shapes with equal draw ranges share one call.
+                // Clear ranges stay per object for the back-to-front pass.
+                if !is_clear && view.is_none() && !matches!(part, Part::Made) {
+                    if let Some(last) = parts
+                        .last_mut()
+                        .filter(|last| last.can_extend(part.vertices(), visible, lamp_mask))
+                    {
+                        last.instances.end += 1;
+                        continue;
+                    }
+                }
+                let bind = view.map(|view| {
+                    canvas_binding(
+                        &self.device,
+                        &self.layouts.picture,
+                        &self.canvas_sampler,
+                        view,
+                        surface.map_or(&self.blank, |s| &s.mr),
+                        surface.map_or(&self.flat_normal, |s| &s.normal),
+                    )
                 });
                 let made = match &cube.shape {
                     Shape::Made(form) => self
@@ -1196,8 +1279,16 @@ impl Gpu {
                         .and_then(|m| form.mesh().vertices_of(face).zip(m.find(form))),
                     _ => None,
                 };
+                let indexed_sphere =
+                    matches!(part, Part::Ball) && scene.view_mode != ViewMode::Wireframe;
+                if indexed_sphere && self.sphere_indices.is_none() {
+                    self.sphere_indices = Some(sphere::upload(&self.device));
+                }
                 parts.push(Drawn {
-                    cube: index,
+                    lamps: lamp_mask,
+                    visible,
+                    indexed_sphere,
+                    instances: instance..instance + 1,
                     vertices: made
                         .as_ref()
                         .map_or(0..part.vertices(), |(own, _)| own.clone()),
@@ -1245,11 +1336,13 @@ impl Gpu {
                     ((&self.shadow, made_shadow), false),
                     ((&self.thin_shadow, made_thin), true),
                 ] {
-                    let such = (0..parts.len()).filter(|at| parts[*at].is_clear == thin);
-                    self.draw_parts(&mut pass, pipelines, &parts, such, false);
+                    let such = (0..parts.len()).filter(|at| {
+                        parts[*at].is_clear == thin && parts[*at].visible.casts(layer)
+                    });
+                    self.draw_parts(&mut pass, pipelines, &parts, such, FacePass::Depth);
                 }
                 if let Some(skins) = &self.skins {
-                    skins.draw_shadows(&mut pass, cascade_bind, |_| true);
+                    skins.draw_shadows(&mut pass, cascade_bind, SkinView::Cascade(layer), |_| true);
                 }
                 if has_terrain {
                     if let Some(terrain) = &self.terrain {
@@ -1287,12 +1380,14 @@ impl Gpu {
             ] {
                 let such = (0..parts.len()).filter(|at| {
                     let part = &parts[*at];
-                    part.is_clear == thin && what.contains(&Casts::Cube(part.cube))
+                    part.is_clear == thin && part.lamps & (1u64 << layer) != 0
                 });
-                self.draw_parts(&mut pass, pipelines, &parts, such, false);
+                self.draw_parts(&mut pass, pipelines, &parts, such, FacePass::Depth);
             }
             if let Some(skins) = &self.skins {
-                skins.draw_shadows(&mut pass, bind, |at| what.contains(&Casts::Skin(at)));
+                skins.draw_shadows(&mut pass, bind, SkinView::Lamp, |at| {
+                    what.contains(&Casts::Skin(at))
+                });
             }
             if let Some(terrain) = &self.terrain {
                 if what.contains(&Casts::Terrain) {
@@ -1306,7 +1401,7 @@ impl Gpu {
             scene.view_mode,
             ViewMode::Lit | ViewMode::Wireframe | ViewMode::Cascades
         );
-        let has_geom = !parts.is_empty() || !scene.skins.is_empty() || has_terrain;
+        let has_geom = has_faces || !scene.skins.is_empty() || has_terrain;
         let ao_active = has_geom
             && (scene.ao_strength > 0.001 || scene.view_mode == ViewMode::AmbientOcclusion);
         let ssr_active = lit_mode && scene.ssr_strength > 0.001;
@@ -1373,14 +1468,15 @@ impl Gpu {
             pass.set_bind_group(0, cam_bind, &[]);
             if !parts.is_empty() {
                 pass.set_vertex_buffer(0, buffer.slice(..));
-                let solid = (0..parts.len()).filter(|at| !parts[*at].is_clear);
+                let solid =
+                    (0..parts.len()).filter(|at| parts[*at].visible.camera && !parts[*at].is_clear);
                 let made_gbuf = self.made.as_ref().map(|m| &m.gbuf);
                 self.draw_parts(
                     &mut pass,
                     (&self.gbuf_faces, made_gbuf),
                     &parts,
                     solid,
-                    true,
+                    FacePass::Material,
                 );
             }
             if let Some(skins) = &self.skins {
@@ -1419,9 +1515,16 @@ impl Gpu {
             pass.set_bind_group(0, cam_bind, &[]);
             if !parts.is_empty() {
                 pass.set_vertex_buffer(0, buffer.slice(..));
-                let solid = (0..parts.len()).filter(|at| !parts[*at].is_clear);
+                let solid =
+                    (0..parts.len()).filter(|at| parts[*at].visible.camera && !parts[*at].is_clear);
                 let made_shadow = self.made.as_ref().map(|m| &m.shadow);
-                self.draw_parts(&mut pass, (&self.shadow, made_shadow), &parts, solid, false);
+                self.draw_parts(
+                    &mut pass,
+                    (&self.shadow, made_shadow),
+                    &parts,
+                    solid,
+                    FacePass::Depth,
+                );
             }
             if let Some(skins) = &self.skins {
                 skins.draw_depth_prepass(&mut pass, cam_bind);
@@ -1585,9 +1688,16 @@ impl Gpu {
             pass.set_bind_group(0, &shaded_bind, &[]);
             if !parts.is_empty() {
                 pass.set_vertex_buffer(0, buffer.slice(..));
-                let solid = (0..parts.len()).filter(|at| !parts[*at].is_clear);
+                let solid =
+                    (0..parts.len()).filter(|at| parts[*at].visible.camera && !parts[*at].is_clear);
                 let made_faces = self.made.as_ref().map(|m| &m.faces);
-                self.draw_parts(&mut pass, (&self.faces, made_faces), &parts, solid, true);
+                self.draw_parts(
+                    &mut pass,
+                    (&self.faces, made_faces),
+                    &parts,
+                    solid,
+                    FacePass::Opaque,
+                );
             }
             if let Some(skins) = &self.skins {
                 skins.draw(&mut pass);
@@ -1630,7 +1740,7 @@ impl Gpu {
                                 (&self.clear_faces, made_clear),
                                 &parts,
                                 all.clone(),
-                                true,
+                                FacePass::Material,
                             );
                         }
                     }
@@ -1797,7 +1907,7 @@ impl Gpu {
                                 (&self.clear_faces_1x, made_clear),
                                 &parts,
                                 all.clone(),
-                                true,
+                                FacePass::Material,
                             );
                         }
                     }
@@ -1841,14 +1951,15 @@ impl Gpu {
                 pass.set_bind_group(0, cam_bind, &[]);
                 if !parts.is_empty() {
                     pass.set_vertex_buffer(0, buffer.slice(..));
-                    let clear_parts = (0..parts.len()).filter(|at| parts[*at].is_clear);
+                    let clear_parts = (0..parts.len())
+                        .filter(|at| parts[*at].visible.camera && parts[*at].is_clear);
                     let made_shadow = self.made.as_ref().map(|m| &m.shadow);
                     self.draw_parts(
                         &mut pass,
                         (&self.shadow, made_shadow),
                         &parts,
                         clear_parts,
-                        false,
+                        FacePass::Depth,
                     );
                 }
                 if let Some(skins) = &self.skins {
@@ -1872,29 +1983,37 @@ impl Gpu {
         pipelines: (&wgpu::RenderPipeline, Option<&wgpu::RenderPipeline>),
         parts: &[Drawn],
         those: impl Iterator<Item = usize>,
-        painted: bool,
+        kind: FacePass,
     ) {
         let mut last = None;
         for at in those {
             let part = &parts[at];
             let made = part.form.is_some();
-            if last != Some(made) {
-                let pipe = if made {
+            let bare = kind == FacePass::Opaque && !made && part.canvas.is_none();
+            if last != Some((made, bare)) {
+                let pipe = if bare {
+                    &self.bare_faces
+                } else if made {
                     let Some(m) = pipelines.1 else { continue };
                     m
                 } else {
                     pipelines.0
                 };
                 pass.set_pipeline(pipe);
-                last = Some(made);
+                last = Some((made, bare));
             }
             if let (Some(form), Some(made_gpu)) = (part.form, &self.made) {
                 pass.set_vertex_buffer(1, made_gpu.loaded[form].1.slice(..));
             }
-            if painted {
-                pass.set_bind_group(1, &part.canvas, &[]);
+            if kind != FacePass::Depth && !bare {
+                pass.set_bind_group(1, part.canvas.as_ref().unwrap_or(&self.bare_canvas), &[]);
             }
-            pass.draw(part.vertices.clone(), at as u32..at as u32 + 1);
+            if let Some(indices) = self.sphere_indices.as_ref().filter(|_| part.indexed_sphere) {
+                pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint16);
+                pass.draw_indexed(part.vertices.clone(), 0, part.instances.clone());
+            } else {
+                pass.draw(part.vertices.clone(), part.instances.clone());
+            }
         }
     }
 

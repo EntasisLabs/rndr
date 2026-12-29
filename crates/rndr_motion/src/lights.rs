@@ -450,7 +450,6 @@ mod tests {
                     include_str!("lights.wgsl"),
                     include_str!("lamps.wgsl"),
                     r#"
-@group(0) @binding(0) var<uniform> test_lights: LightsUniform;
 @group(0) @binding(2) var shadow_sampler: sampler_comparison;
 
 @vertex
@@ -461,7 +460,6 @@ fn test_vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
 @fragment
 fn test_fs() -> @location(0) vec4<f32> {
     let lit = eval_local_lights(
-        test_lights,
         vec3<f32>(0.0, 0.0, 0.0),
         vec3<f32>(0.0, 1.0, 0.0),
         vec3<f32>(0.0, 0.6, 0.8),

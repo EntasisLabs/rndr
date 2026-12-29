@@ -37,6 +37,8 @@ struct LightsUniform {
     items: array<LocalLightGpu, 32>,
 }
 
+@group(0) @binding(10) var<uniform> local_lights: LightsUniform;
+
 // Trowbridge-Reitz GGX normal distribution function (local-light self-contained copy).
 fn ll_d_ggx(n_dot_h: f32, roughness: f32) -> f32 {
     let a = roughness * roughness;
@@ -252,7 +254,6 @@ fn ll_brightest(c: vec3<f32>) -> f32 {
 // `even` and `dip` are for their shadows, see `lamp_reaches`. `spill` is the part of the
 // light that gets there in any case.
 fn eval_local_lights(
-    lights: LightsUniform,
     world: vec3<f32>,
     n: vec3<f32>,
     v: vec3<f32>,
@@ -264,7 +265,7 @@ fn eval_local_lights(
     dip: f32,
     spill: f32,
 ) -> LocalLightOut {
-    let count = min(u32(max(lights.header.x, 0.0) + 0.5), LL_MAX_LIGHTS);
+    let count = min(u32(max(local_lights.header.x, 0.0) + 0.5), LL_MAX_LIGHTS);
     if (count == 0u) {
         return LocalLightOut(vec3<f32>(0.0), vec3<f32>(0.0));
     }
@@ -275,12 +276,12 @@ fn eval_local_lights(
     let f0 = mix(vec3<f32>(0.04), albedo, metal);
     let n_dot_v = max(dot(n, v), 1e-4);
 
-    // Copy array into function-scope `var` for valid dynamic indexing in WGSL.
-    var light_items = lights.items;
     var diff_sum = vec3<f32>(0.0);
     var spec_sum = vec3<f32>(0.0);
     for (var i = 0u; i < count; i++) {
-        let light = light_items[i];
+        // Index the bound uniform directly. A private copy of all 32 lights
+        // per fragment is expensive even when only a few contribute.
+        let light = local_lights.items[i];
         let kind = light.color_intensity.w;
         if (kind > 1.5) {
             let area = ll_eval_area(light, world, n, v, n_dot_v, albedo, f0, metal, rough, cc);

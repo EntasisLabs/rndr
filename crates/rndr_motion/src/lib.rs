@@ -99,6 +99,8 @@ pub mod presentation;
 mod print;
 mod quantized;
 mod reach;
+#[cfg(feature = "viewport")]
+mod rndr_fold;
 mod scene;
 mod sculpt;
 mod sequencer;

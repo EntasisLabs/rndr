@@ -121,6 +121,52 @@ fn a_canvas_covers_its_face_the_right_way_round() {
 }
 
 #[test]
+fn plain_face_runs_keep_instance_offsets_across_paint_and_glass() {
+    let mut stage = Stage::new();
+    let mut scene = stage.scene.lock().unwrap();
+    scene.view_mode = rndr_motion::ViewMode::Unlit;
+    for (i, color) in [RED, BLUE, RED, GREEN, BLUE].into_iter().enumerate() {
+        let mut cube = Cube {
+            position: Vec3::X * (i as f32 - 2.0) * 0.55,
+            scale: Vec3::splat(0.4),
+            color,
+            ..Cube::default()
+        };
+        if i == 2 {
+            cube.canvases.insert(Face::Front, solid(GREEN));
+        }
+        if i == 3 {
+            cube.look.opacity = 0.5;
+        }
+        scene.cubes.push(cube);
+    }
+    let screen_x: Vec<_> = scene
+        .cubes
+        .iter()
+        .map(|cube| {
+            let point = scene
+                .camera
+                .view_projection(1.0)
+                .project_point3(cube.position);
+            ((0.5 + point.x * 0.5) * SIZE as f32) as u32
+        })
+        .collect();
+    drop(scene);
+
+    let frame = stage.draw();
+    for (i, expected) in [(0, 0), (1, 2), (2, 1), (4, 2)] {
+        assert_eq!(
+            channel(&frame, screen_x[i], SIZE / 2),
+            Some(expected),
+            "cube {i}"
+        );
+    }
+    assert!((120..=135).contains(&alpha(&frame, screen_x[3], SIZE / 2)));
+    stage.scene.lock().unwrap().cubes[2].canvases.clear();
+    assert_eq!(channel(&stage.draw(), screen_x[2], SIZE / 2), Some(0));
+}
+
+#[test]
 fn a_replaced_canvas_shows_and_a_removed_one_goes() {
     let mut stage = Stage::new();
     let mut cube = Cube {
@@ -160,6 +206,68 @@ fn nearer_cubes_hide_farther_ones_in_any_order() {
 
 fn brightness(image: &RgbaImage, x: u32, y: u32) -> u8 {
     image.rgba[((y * image.width + x) * 4) as usize]
+}
+
+#[test]
+fn a_caster_outside_the_camera_can_shadow_the_visible_wall() {
+    let mut stage = Stage::new();
+    {
+        let mut scene = stage.scene.lock().unwrap();
+        scene.light = Light {
+            toward: Vec3::new(-1.0, 0.0, 1.0).normalize(),
+            ..Default::default()
+        };
+        scene.cubes.push(Cube {
+            position: Vec3::NEG_Z,
+            scale: Vec3::new(4., 4., 1.),
+            ..Cube::default()
+        });
+    }
+    let open = stage.draw();
+    // Outside the left clip plane, but along the light ray from the
+    // wall's center at z=-0.5. Camera and shadow masks must differ.
+    let mut scene = stage.scene.lock().unwrap();
+    let position = Vec3::new(-2., 0., 1.5);
+    let nearest_edge = position + Vec3::new(0.25, 0., -0.25);
+    assert!(
+        scene
+            .camera
+            .view_projection(1.)
+            .project_point3(nearest_edge)
+            .x
+            < -1.
+    );
+    scene.cubes.push(Cube {
+        position,
+        scale: Vec3::splat(0.5),
+        ..Default::default()
+    });
+    drop(scene);
+    let shadow = stage.draw();
+    assert!(brightness(&shadow, 64, 64) + 60 < brightness(&open, 64, 64));
+}
+
+#[test]
+fn a_light_in_the_final_uniform_slot_illuminates_then_disappears() {
+    use rndr_motion::LocalLight;
+    let mut stage = Stage::new();
+    {
+        let mut scene = stage.scene.lock().unwrap();
+        scene.light.ambient = 0.;
+        scene.cubes.push(Cube::default());
+        scene.lights = vec![LocalLight::point(Vec3::X * 20., GREEN, 1., 1.); 31];
+    }
+    let dark = stage.draw();
+    stage
+        .scene
+        .lock()
+        .unwrap()
+        .lights
+        .push(LocalLight::point(Vec3::Z * 1.5, RED, 4., 4.));
+    let lit = stage.draw();
+    assert!(pixel(&lit, 64, 64)[0] > pixel(&dark, 64, 64)[0] + 60);
+    stage.scene.lock().unwrap().lights.clear();
+    assert_eq!(dark.rgba, stage.draw().rgba);
 }
 
 #[test]
@@ -3024,6 +3132,43 @@ fn dark_room(stage: &Stage, box_at: Option<Vec3>, lights: Vec<rndr_motion::Local
     });
     scene.cubes = std::iter::once(floor).chain(block).collect();
     scene.lights = lights;
+}
+
+#[test]
+fn an_off_camera_blocker_still_shadows_the_wall_under_a_local_light() {
+    let mut stage = Stage::new();
+    {
+        let mut scene = stage.scene.lock().unwrap();
+        scene.light.ambient = 0.;
+        scene.ao_strength = 0.;
+        scene.lights.push(rndr_motion::LocalLight::point(
+            Vec3::new(-4., 0., 3.5),
+            Color::WHITE,
+            80.,
+            12.,
+        ));
+        scene.cubes.push(Cube {
+            position: Vec3::NEG_Z,
+            scale: Vec3::new(4., 4., 1.),
+            color: Color::WHITE,
+            ..Cube::default()
+        });
+    }
+    let open = brightness(&stage.draw(), 64, 64);
+    let mut scene = stage.scene.lock().unwrap();
+    let position = Vec3::new(-2., 0., 1.5);
+    let edge = position + Vec3::new(0.25, 0., -0.25);
+    assert!(scene.camera.view_projection(1.).project_point3(edge).x < -1.);
+    scene.cubes.push(Cube {
+        position,
+        scale: Vec3::splat(0.5),
+        ..Default::default()
+    });
+    drop(scene);
+    let dark = brightness(&stage.draw(), 64, 64);
+    assert!(open > 30 && dark < open / 2, "lit {open}, blocked {dark}");
+    stage.scene.lock().unwrap().cubes.pop();
+    assert_eq!(brightness(&stage.draw(), 64, 64), open);
 }
 
 #[test]

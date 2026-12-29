@@ -1,5 +1,11 @@
 //! Draws glTF/FBX models with skeletal skinning, morph targets, and full PBR texture maps.
 
+mod fold;
+
+use crate::rndr_fold::Views;
+use fold::{Geometry, Work};
+
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use glam::Vec3;
@@ -7,10 +13,18 @@ use rndr_render::{wgpu, EffectContext};
 
 use crate::document::Look;
 use crate::model::{Model, Piece, Stuff};
-use crate::scene::Scene3d;
+use crate::scene::{Scene3d, ViewMode};
 use crate::viewport::{
     bytes, gbuf_pipeline, is_clear, is_gone, look_of, pipeline, shadow_pipeline, Depth, Layouts,
 };
+
+#[derive(Clone, Copy)]
+pub(crate) enum SkinView {
+    Camera,
+    Cascade(usize),
+    /// The lamp planner selects whole models independently of camera visibility.
+    Lamp,
+}
 
 /// `SkinIn` per-vertex attributes in `viewport.wgsl`:
 /// position(3) + normal(3) + uv(2) + color(4) + binds(4xu16) + shares(4) + tangent(4) + uv1(2) = 96 bytes.
@@ -55,13 +69,17 @@ pub(crate) struct Skins {
     sampler: wgpu::Sampler,
     /// Uploaded models in the scene, cached by `Arc<Model>` identity.
     loaded: Vec<Loaded>,
+    wireframe: bool,
     /// Per-frame active model instances.
     shown: Vec<Shown>,
 }
 
 struct Shown {
     model: usize,
-    face: Face,
+    face: Arc<[Option<wgpu::Buffer>]>,
+    schedule: Vec<Work>,
+    pose_bytes: Vec<u8>,
+    whole_bytes: [u32; 8],
     pose: wgpu::BindGroup,
     /// `SkinIn.whole` + `SkinIn.whole_pbr` in `viewport.wgsl`.
     whole: wgpu::Buffer,
@@ -73,20 +91,19 @@ struct Shown {
 
 /// Morph-target deformed vertex buffers for a model instance.
 struct Face {
-    model: Arc<Model>,
-    weights: Vec<f32>,
-    pieces: Vec<Option<wgpu::Buffer>>,
+    used: bool,
+    pieces: Arc<[Option<wgpu::Buffer>]>,
 }
 
 struct Loaded {
     model: Arc<Model>,
     pieces: Vec<LoadedPiece>,
+    /// Exact morph-weight bits, scoped to this model and vertex layout.
+    faces: HashMap<Vec<u32>, Face>,
 }
 
 struct LoadedPiece {
-    plain: Vec<u8>,
-    vertices: wgpu::Buffer,
-    count: u32,
+    geometry: Geometry,
     material: wgpu::BindGroup,
     blend: bool,
     has_cutoff: bool,
@@ -176,15 +193,38 @@ impl Skins {
             material_layout: layouts.pbr_material.clone(),
             sampler,
             loaded: Vec::new(),
+            wireframe: false,
             shown: Vec::new(),
         }
     }
 
     /// Prepare all models in `scene` for drawing and drop those no longer present.
-    pub fn load(&mut self, cx: &EffectContext<'_>, layouts: &Layouts, scene: &Scene3d) {
+    pub fn load(
+        &mut self,
+        cx: &EffectContext<'_>,
+        layouts: &Layouts,
+        scene: &Scene3d,
+        views: &Views,
+    ) {
         let used = |model: &Arc<Model>| scene.skins.iter().any(|s| Arc::ptr_eq(&s.model, model));
         self.loaded.retain(|loaded| used(&loaded.model));
-        let mut last: Vec<Face> = self.shown.drain(..).map(|shown| shown.face).collect();
+        let wireframe = scene.view_mode == ViewMode::Wireframe;
+        if self.wireframe != wireframe {
+            // Cached morph buffers must agree with the vertex order. Retain the
+            // expensive textures, materials and pipelines across mode changes.
+            self.wireframe = wireframe;
+            self.shown.clear();
+            for loaded in &mut self.loaded {
+                loaded.faces.clear();
+                for (original, piece) in loaded.model.pieces.iter().zip(&mut loaded.pieces) {
+                    piece.geometry = Geometry::upload(cx, original, wireframe);
+                }
+            }
+        }
+        // Same slot is just a hint. Only identical GPU payloads can reuse an
+        // immutable binding, even when actors reorder or change models.
+        let mut last = std::mem::take(&mut self.shown).into_iter();
+        self.shown.reserve(scene.skins.len());
         for skin in &scene.skins {
             let Some(boxes) = skin.boxes(&scene.cubes) else {
                 continue;
@@ -197,29 +237,34 @@ impl Skins {
                 self.loaded.push(loaded);
                 self.loaded.len() - 1
             });
-            let same = |f: &Face| Arc::ptr_eq(&f.model, &skin.model) && f.weights == skin.morphs;
-            let face = last.iter().position(same).map(|at| last.swap_remove(at));
-            let face = face.unwrap_or_else(|| Face {
-                model: Arc::clone(&skin.model),
-                weights: skin.morphs.clone(),
-                pieces: self.loaded[model].shaped(cx, &skin.morphs),
-            });
+            let face = self.loaded[model].face(cx, &skin.morphs);
+            let mut previous = last.next();
             let pose = skin.model.pose(&boxes);
+            // Reuse scratch capacity by slot, never last frame's decisions.
+            let mut schedule = previous
+                .as_mut()
+                .map(|old| std::mem::take(&mut old.schedule))
+                .unwrap_or_default();
+            let pieces = &self.loaded[model].pieces;
+            schedule.resize_with(pieces.len(), Work::default);
+            for (piece, work) in pieces.iter().zip(&mut schedule) {
+                piece.geometry.schedule(&pose, views, work);
+            }
             let pose: Vec<f32> = pose.iter().flat_map(|m| m.to_cols_array()).collect();
-            let pose = buffer(
-                cx,
-                "motion-pose",
-                &bytes(&pose),
-                wgpu::BufferUsages::STORAGE,
-            );
-            let pose = cx.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("motion-pose"),
-                layout: &layouts.pose,
-                entries: &[wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: pose.as_entire_binding(),
-                }],
-            });
+            let pose_bytes = bytes(&pose);
+            let pose = if let Some(old) = previous.as_ref().filter(|p| p.pose_bytes == pose_bytes) {
+                old.pose.clone()
+            } else {
+                let pose = buffer(cx, "motion-pose", &pose_bytes, wgpu::BufferUsages::STORAGE);
+                cx.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("motion-pose"),
+                    layout: &layouts.pose,
+                    entries: &[wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: pose.as_entire_binding(),
+                    }],
+                })
+            };
             let [opacity, glow, shine, _] = look_of(look);
             let whole_floats = [
                 opacity,
@@ -231,22 +276,34 @@ impl Skins {
                 0.0,
                 0.0,
             ];
-            let has_blend = self.loaded[model].pieces.iter().any(|p| p.blend);
-            self.shown.push(Shown {
-                model,
-                face,
-                pose,
-                whole: buffer(
+            let whole_bytes = whole_floats.map(f32::to_bits);
+            let whole_buffer = match previous {
+                Some(old) if old.whole_bytes == whole_bytes => old.whole,
+                _ => buffer(
                     cx,
                     "motion-whole",
                     &bytes(&whole_floats),
                     wgpu::BufferUsages::VERTEX,
                 ),
+            };
+            let has_blend = self.loaded[model].pieces.iter().any(|p| p.blend);
+            self.shown.push(Shown {
+                model,
+                face,
+                pose,
+                schedule,
+                pose_bytes,
+                whole_bytes,
+                whole: whole_buffer,
                 is_clear: is_clear(look),
                 has_blend,
                 is_gone: is_gone(look),
                 middle: whole.map_or(Vec3::ZERO, |cube| cube.position),
             });
+        }
+        // Keep at most the distinct expressions used by this frame.
+        for loaded in &mut self.loaded {
+            loaded.faces.retain(|_, f| std::mem::take(&mut f.used));
         }
     }
 
@@ -260,7 +317,9 @@ impl Skins {
         }
         pass.set_pipeline(&self.faces);
         for shown in &solid {
-            self.draw_one(pass, shown, true, |p| !p.blend && !p.is_hair);
+            self.draw_one(pass, shown, SkinView::Camera, true, |p| {
+                !p.blend && !p.is_hair
+            });
         }
         let has_hair = |shown: &&&Shown| self.loaded[shown.model].pieces.iter().any(|p| p.is_hair);
         let mut hair = solid.iter().filter(has_hair).peekable();
@@ -268,7 +327,7 @@ impl Skins {
             pass.set_pipeline(&self.strands);
         }
         for shown in hair {
-            self.draw_one(pass, shown, true, |p| p.is_hair);
+            self.draw_one(pass, shown, SkinView::Camera, true, |p| p.is_hair);
         }
     }
 
@@ -305,11 +364,11 @@ impl Skins {
         if shown.is_clear {
             for pipeline in [nearest, clear] {
                 pass.set_pipeline(pipeline);
-                self.draw_one(pass, shown, true, |_| true);
+                self.draw_one(pass, shown, SkinView::Camera, true, |_| true);
             }
         } else {
             pass.set_pipeline(clear);
-            self.draw_one(pass, shown, true, |p| p.blend);
+            self.draw_one(pass, shown, SkinView::Camera, true, |p| p.blend);
         }
     }
 
@@ -318,6 +377,7 @@ impl Skins {
         &self,
         pass: &mut wgpu::RenderPass<'_>,
         frame: &wgpu::BindGroup,
+        view: SkinView,
         which: impl Fn(usize) -> bool,
     ) {
         let those = self.shown.iter().enumerate();
@@ -326,24 +386,24 @@ impl Skins {
             if shown.is_clear {
                 pass.set_pipeline(&self.thin_shadow);
                 pass.set_bind_group(0, frame, &[]);
-                self.draw_one(pass, shown, false, |_| true);
+                self.draw_one(pass, shown, view, false, |_| true);
                 continue;
             }
             let pieces = &self.loaded[shown.model].pieces;
             if pieces.iter().any(|p| !p.blend && !p.has_cutoff) {
                 pass.set_pipeline(&self.shadow);
                 pass.set_bind_group(0, frame, &[]);
-                self.draw_one(pass, shown, false, |p| !p.blend && !p.has_cutoff);
+                self.draw_one(pass, shown, view, false, |p| !p.blend && !p.has_cutoff);
             }
             if pieces.iter().any(|p| p.has_cutoff) {
                 pass.set_pipeline(&self.cutout_depth);
                 pass.set_bind_group(0, frame, &[]);
-                self.draw_one(pass, shown, true, |p| p.has_cutoff);
+                self.draw_one(pass, shown, view, true, |p| p.has_cutoff);
             }
             if shown.has_blend {
                 pass.set_pipeline(&self.thin_shadow);
                 pass.set_bind_group(0, frame, &[]);
-                self.draw_one(pass, shown, false, |p| p.blend);
+                self.draw_one(pass, shown, view, false, |p| p.blend);
             }
         }
     }
@@ -359,12 +419,14 @@ impl Skins {
             if pieces.iter().any(|p| !p.blend && !p.has_cutoff) {
                 pass.set_pipeline(&self.shadow);
                 pass.set_bind_group(0, frame, &[]);
-                self.draw_one(pass, shown, false, |p| !p.blend && !p.has_cutoff);
+                self.draw_one(pass, shown, SkinView::Camera, false, |p| {
+                    !p.blend && !p.has_cutoff
+                });
             }
             if pieces.iter().any(|p| p.has_cutoff) {
                 pass.set_pipeline(&self.cutout_depth);
                 pass.set_bind_group(0, frame, &[]);
-                self.draw_one(pass, shown, true, |p| p.has_cutoff);
+                self.draw_one(pass, shown, SkinView::Camera, true, |p| p.has_cutoff);
             }
         }
     }
@@ -379,11 +441,11 @@ impl Skins {
             if shown.is_clear {
                 pass.set_pipeline(&self.shadow);
                 pass.set_bind_group(0, frame, &[]);
-                self.draw_one(pass, shown, false, |_| true);
+                self.draw_one(pass, shown, SkinView::Camera, false, |_| true);
             } else if shown.has_blend {
                 pass.set_pipeline(&self.shadow);
                 pass.set_bind_group(0, frame, &[]);
-                self.draw_one(pass, shown, false, |p| p.blend);
+                self.draw_one(pass, shown, SkinView::Camera, false, |p| p.blend);
             }
         }
     }
@@ -401,7 +463,7 @@ impl Skins {
         pass.set_pipeline(&self.gbuf);
         pass.set_bind_group(0, frame, &[]);
         for shown in solid {
-            self.draw_one(pass, shown, true, |p| !p.blend);
+            self.draw_one(pass, shown, SkinView::Camera, true, |p| !p.blend);
         }
     }
 
@@ -409,20 +471,21 @@ impl Skins {
         &self,
         pass: &mut wgpu::RenderPass<'_>,
         shown: &Shown,
+        view: SkinView,
         materials: bool,
         mut filter: impl FnMut(&LoadedPiece) -> bool,
     ) {
         pass.set_bind_group(1, &shown.pose, &[]);
         pass.set_vertex_buffer(1, shown.whole.slice(..));
         let pieces = self.loaded[shown.model].pieces.iter();
-        for (piece, shaped) in pieces.zip(&shown.face.pieces) {
+        for ((piece, shaped), work) in pieces.zip(shown.face.iter()).zip(&shown.schedule) {
             if !filter(piece) {
                 continue;
             }
             if materials {
                 pass.set_bind_group(2, &piece.material, &[]);
             }
-            piece.draw(pass, shaped.as_ref());
+            piece.geometry.draw(pass, shaped.as_ref(), work, view);
         }
     }
 
@@ -499,6 +562,7 @@ impl Skins {
         Loaded {
             model: Arc::clone(model),
             pieces,
+            faces: HashMap::new(),
         }
     }
 
@@ -509,19 +573,6 @@ impl Skins {
         textures: [&wgpu::TextureView; 5],
         has_normal_map: bool,
     ) -> LoadedPiece {
-        // De-index triangles so `@builtin(vertex_index)` yields exact barycentrics for Wireframe mode.
-        let mut vertices = Vec::with_capacity(piece.indices.len() * VERTEX_BYTES);
-        for &idx in &piece.indices {
-            let v = &piece.vertices[idx as usize];
-            let before = [v.at.to_array(), v.normal.to_array()].concat();
-            let before = before.into_iter().chain(v.uv.to_array());
-            let before = before.chain(v.color.to_array());
-            vertices.extend(before.flat_map(f32::to_le_bytes));
-            vertices.extend(v.binds.into_iter().flat_map(u16::to_le_bytes));
-            vertices.extend(v.shares.to_array().into_iter().flat_map(f32::to_le_bytes));
-            vertices.extend(v.tangent.to_array().into_iter().flat_map(f32::to_le_bytes));
-            vertices.extend(v.uv1.to_array().into_iter().flat_map(f32::to_le_bytes));
-        }
         let two_sided = f32::from(u8::from(piece.two_sided));
         let unlit = f32::from(u8::from(piece.pbr.unlit));
         let has_normal = f32::from(u8::from(has_normal_map));
@@ -544,9 +595,18 @@ impl Skins {
         for map in &piece.pbr.uv_maps {
             mat_floats.extend([map.offset.x, map.offset.y, map.scale.x, map.scale.y]);
         }
-        for map in &piece.pbr.uv_maps {
+        // uv_b.w tells the shader which slots need real samples. Failed
+        // uploads still have the original fallback textures bound.
+        let mapped = [
+            piece.picture.is_some(),
+            piece.pbr.metallic_roughness_texture.is_some(),
+            has_normal_map,
+            piece.pbr.occlusion_texture.is_some(),
+            piece.pbr.emissive_texture.is_some(),
+        ];
+        for (map, present) in piece.pbr.uv_maps.iter().zip(mapped) {
             let (sin_r, cos_r) = (-map.rotation).sin_cos();
-            mat_floats.extend([cos_r, sin_r, map.tex_coord as f32, 0.0]);
+            mat_floats.extend([cos_r, sin_r, map.tex_coord as f32, f32::from(present)]);
         }
         mat_floats.extend([piece.pbr.stuff.number(), 0.0, 0.0, 0.0]);
 
@@ -592,50 +652,30 @@ impl Skins {
         });
 
         LoadedPiece {
-            vertices: buffer(cx, "motion-skin", &vertices, wgpu::BufferUsages::VERTEX),
-            count: piece.indices.len() as u32,
+            geometry: Geometry::upload(cx, piece, self.wireframe),
             material,
             blend: piece.blend,
             has_cutoff: !piece.blend && piece.cutoff > 0.0,
             is_hair: !piece.blend && piece.cutoff > 0.0 && piece.pbr.stuff == Stuff::Hair,
-            plain: if piece.morphs.is_empty() {
-                Vec::new()
-            } else {
-                vertices
-            },
         }
     }
 }
 
 impl Loaded {
     /// Deformed vertices of each piece whose morph targets are active.
-    fn shaped(&self, cx: &EffectContext<'_>, weights: &[f32]) -> Vec<Option<wgpu::Buffer>> {
-        let pieces = self.model.pieces.iter().zip(&self.pieces);
-        let shaped = pieces.map(|(piece, loaded)| {
-            let shaped = piece.shaped(weights)?;
-            let mut vertices = loaded.plain.clone();
-            let all = vertices.as_chunks_mut::<VERTEX_BYTES>().0;
-            for (vertex, &idx) in all.iter_mut().zip(&piece.indices) {
-                let numbers = shaped[idx as usize].iter().flat_map(|v| v.to_array());
-                for (into, number) in vertex.as_chunks_mut::<4>().0.iter_mut().zip(numbers) {
-                    *into = number.to_le_bytes();
-                }
+    fn face(&mut self, cx: &EffectContext<'_>, weights: &[f32]) -> Arc<[Option<wgpu::Buffer>]> {
+        let key = weights.iter().map(|w| w.to_bits()).collect();
+        let face = self.faces.entry(key).or_insert_with(|| {
+            let pieces = self.model.pieces.iter().zip(&self.pieces);
+            Face {
+                used: false,
+                pieces: pieces
+                    .map(|(piece, loaded)| loaded.geometry.shaped(cx, piece, weights))
+                    .collect(),
             }
-            Some(buffer(
-                cx,
-                "motion-face",
-                &vertices,
-                wgpu::BufferUsages::VERTEX,
-            ))
         });
-        shaped.collect()
-    }
-}
-
-impl LoadedPiece {
-    fn draw(&self, pass: &mut wgpu::RenderPass<'_>, shaped: Option<&wgpu::Buffer>) {
-        pass.set_vertex_buffer(0, shaped.unwrap_or(&self.vertices).slice(..));
-        pass.draw(0..self.count, 0..1);
+        face.used = true;
+        Arc::clone(&face.pieces)
     }
 }
 

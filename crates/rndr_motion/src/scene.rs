@@ -533,6 +533,68 @@ impl Scene3d {
             .chain(skins)
             .min_by(|a, b| a.distance.total_cmp(&b.distance))
     }
+
+    /// Pick a brush stroke or a grid of samples in viewport coordinates, in
+    /// input order. Shares inverse transforms and deformed vertices only for
+    /// this call. Misses retain their slot. See [`Self::pick`] for units.
+    pub fn pick_many(&self, points: &[[f32; 2]], aspect: f32) -> Vec<Option<Hit>> {
+        match points {
+            [] => return Vec::new(),
+            [point] => return vec![self.pick(*point, aspect)],
+            _ => {}
+        }
+        let rays: Vec<_> = points.iter().map(|&p| self.camera.ray(p, aspect)).collect();
+        let mut hits = vec![None; rays.len()];
+        let consider = |slot: &mut Option<Hit>, hit: Hit| {
+            if slot.is_none_or(|prev| hit.distance.total_cmp(&prev.distance).is_lt()) {
+                *slot = Some(hit);
+            }
+        };
+        for (cube, c) in self.cubes.iter().enumerate() {
+            let Some(inverse) = c.pick_inverse() else {
+                continue;
+            };
+            let start = inverse.transform_point3(rays[0].0);
+            for ((_, way), slot) in rays.iter().zip(&mut hits) {
+                if let Some((face, uv, distance)) =
+                    c.local_hit(start, inverse.transform_vector3(*way))
+                {
+                    consider(
+                        slot,
+                        Hit {
+                            cube,
+                            face,
+                            uv,
+                            distance,
+                        },
+                    );
+                }
+            }
+        }
+        let mut bones = vec![None; rays.len()];
+        for skin in &self.skins {
+            let Some(boxes) = skin.boxes(&self.cubes) else {
+                continue;
+            };
+            bones.fill(None);
+            skin.model
+                .hit_rays((&boxes, &skin.morphs), &rays, &mut bones);
+            for (bone, slot) in bones.iter().zip(&mut hits) {
+                if let Some((index, distance)) = *bone {
+                    consider(
+                        slot,
+                        Hit {
+                            cube: skin.bones[index],
+                            face: Face::Front,
+                            uv: [0.5; 2],
+                            distance,
+                        },
+                    );
+                }
+            }
+        }
+        hits
+    }
 }
 
 /// Where a ray met a shape.
@@ -806,13 +868,21 @@ impl Cube {
 
     /// Where a ray meets its outside, found in its own space.
     pub(crate) fn hit(&self, origin: Vec3, direction: Vec3) -> Option<(Face, [f32; 2], f32)> {
-        if self.scale.min_element() <= 0.0 {
-            return None;
-        }
-        let inverse = self.model().inverse();
+        let inverse = self.pick_inverse()?;
         // Not normalized, so distances along it are still world distances.
         let start = inverse.transform_point3(origin);
         let step = inverse.transform_vector3(direction);
+        self.local_hit(start, step)
+    }
+
+    fn pick_inverse(&self) -> Option<Mat4> {
+        if self.scale.min_element() <= 0.0 || matches!(self.shape, Shape::Bone) {
+            return None;
+        }
+        Some(self.model().inverse())
+    }
+
+    fn local_hit(&self, start: Vec3, step: Vec3) -> Option<(Face, [f32; 2], f32)> {
         let (face, distance) = match &self.shape {
             Shape::Bone => return None,
             // It says itself where on the face that is.

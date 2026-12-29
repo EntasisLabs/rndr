@@ -286,14 +286,13 @@ impl Play {
             return false;
         };
         let by = to - at.cube.position;
-        let places = self.stage.places(self.frame);
         let object = self.stage.objects.iter_mut().find(|o| o.id == id);
         let Some(object) = object.filter(|o| !o.is_planted()) else {
             return false;
         };
         // Its numbers count along what it is attached to.
-        let on = object.parent.map_or(Place::SCENE, |on| places[&on]);
-        let by = on.turn.inverse() * by;
+        // The placement already resolved the parent at exactly this frame.
+        let by = at.base.inverse() * by;
         object.position.map(|at| at + by);
         true
     }

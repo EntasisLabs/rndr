@@ -53,7 +53,6 @@ struct Frame {
 @group(0) @binding(7) var ibl_lut_sampler: sampler;
 @group(0) @binding(8) var gtao_map: texture_2d<f32>;
 @group(0) @binding(9) var gtao_sampler: sampler;
-@group(0) @binding(10) var<uniform> local_lights: LightsUniform;
 
 // Group 0 for depth-only and 1x G-buffer prepass (CSM cascades, GTAO, SSR, Fog).
 struct PassView {
@@ -459,7 +458,6 @@ fn shade_pbr(
     }
 
     let local_lit = eval_local_lights(
-        local_lights,
         world,
         n,
         v,
@@ -791,6 +789,26 @@ fn apply_paint_normal(
     return normalize(t_dir * tn.x + b_dir * tn.y + n * max(tn.z, 0.05));
 }
 
+fn face_normal(in: FaceOut, v: vec3<f32>) -> vec3<f32> {
+    let round = in.color.w > 0.0;
+    var n = in.normal;
+    if (round) {
+        n = normalize(in.bent);
+    } else if (in.color.w < 0.0 && dot(n, v) < 0.0) {
+        n = -n;
+    }
+    return n;
+}
+
+// No canvas, paint maps or back-face discard on opaque bare primitives.
+// Keep the same material, lighting, wireframe, fog and post-processing.
+@fragment
+fn bare_face_fs(in: FaceOut) -> @location(0) vec4<f32> {
+    let n = face_normal(in, normalize(frame.eye.xyz - in.world));
+    return surface(in.color.rgb, in.world, n, max(in.color.w, 0.0),
+        in.clip.xy, in.look, in.pbr, in.bary, fwidth(in.bary));
+}
+
 @fragment
 fn face_fs(in: FaceOut) -> @location(0) vec4<f32> {
     let bary_fw = fwidth(in.bary);
@@ -806,13 +824,7 @@ fn face_fs(in: FaceOut) -> @location(0) vec4<f32> {
     let mr_sample = textureSample(paint_mr, canvas_sampler, in.uv);
     let tn_sample = textureSample(paint_normal, canvas_sampler, in.uv);
     let v = normalize(frame.eye.xyz - in.world);
-    let round = in.color.w > 0.0;
-    var n = in.normal;
-    if (round) {
-        n = normalize(in.bent);
-    } else if (in.color.w < 0.0 && dot(n, v) < 0.0) {
-        n = -n;
-    }
+    var n = face_normal(in, v);
     if (in.look.x < 1.0 && in.color.w >= 0.0 && dot(n, v) < 0.0) {
         discard;
     }
@@ -952,7 +964,7 @@ struct SkinMaterial {
     flags: vec4<f32>,
     // Per-map UV transform for [base, mr, normal, ao, emissive]:
     // uv_a[k] = (offset.x, offset.y, scale.x, scale.y)
-    // uv_b[k] = (cos(-rotation), sin(-rotation), tex_coord, 0.0)
+    // uv_b[k] = (cos(-rotation), sin(-rotation), tex_coord, has_map)
     uv_a: array<vec4<f32>, 5>,
     uv_b: array<vec4<f32>, 5>,
     // x: what light does in it, one of the STUFF numbers.
@@ -966,6 +978,15 @@ struct SkinMaterial {
 @group(2) @binding(4) var skin_emissive_tex: texture_2d<f32>;
 @group(2) @binding(5) var skin_sampler: sampler;
 @group(2) @binding(6) var<uniform> skin_mat: SkinMaterial;
+
+// The presence flag is uniform for the entire draw. Missing base, MR,
+// occlusion and emissive maps are white. Unmapped normals are ignored.
+fn skin_sample(tex: texture_2d<f32>, uv: vec2<f32>, slot: u32) -> vec4<f32> {
+    if (skin_mat.uv_b[slot].w < 0.5) {
+        return vec4<f32>(1.0);
+    }
+    return textureSample(tex, skin_sampler, uv);
+}
 
 fn map_skin_uv(uv0: vec2<f32>, uv1: vec2<f32>, idx: u32) -> vec2<f32> {
     let a = skin_mat.uv_a[idx];
@@ -1065,7 +1086,7 @@ fn skin_cutout_depth_vs(in: SkinIn) -> SkinCutoutOut {
 @fragment
 fn skin_cutout_depth_fs(in: SkinCutoutOut) {
     let base_uv = map_skin_uv(in.uv, in.uv1, 0u);
-    let texel = textureSample(skin_base_tex, skin_sampler, base_uv) * skin_mat.base_color * in.color;
+    let texel = skin_sample(skin_base_tex, base_uv, 0u) * skin_mat.base_color * in.color;
     if (texel.a < skin_mat.flags.x) {
         discard;
     }
@@ -1112,9 +1133,9 @@ fn skin_gbuf_fs(in: SkinGbufOut, @builtin(front_facing) front: bool) -> GbufTarg
     let base_uv = map_skin_uv(in.uv, in.uv1, 0u);
     let mr_uv = map_skin_uv(in.uv, in.uv1, 1u);
     let normal_uv = map_skin_uv(in.uv, in.uv1, 2u);
-    let base_sample = textureSample(skin_base_tex, skin_sampler, base_uv);
-    let mr_sample = textureSample(skin_mr_tex, skin_sampler, mr_uv);
-    let normal_sample = textureSample(skin_normal_tex, skin_sampler, normal_uv);
+    let base_sample = skin_sample(skin_base_tex, base_uv, 0u);
+    let mr_sample = skin_sample(skin_mr_tex, mr_uv, 1u);
+    let normal_sample = skin_sample(skin_normal_tex, normal_uv, 2u);
     let texel = base_sample * skin_mat.base_color * in.color;
     let is_blend = skin_mat.flags.x < -0.5;
     if (!is_blend && texel.a < skin_mat.flags.x) {
@@ -1172,11 +1193,11 @@ fn shade_skin(in: SkinOut, front: bool) -> SkinShade {
     let ao_uv = map_skin_uv(in.uv, in.uv1, 3u);
     let emissive_uv = map_skin_uv(in.uv, in.uv1, 4u);
 
-    let base_sample = textureSample(skin_base_tex, skin_sampler, base_uv);
-    let mr_sample = textureSample(skin_mr_tex, skin_sampler, mr_uv);
-    let normal_sample = textureSample(skin_normal_tex, skin_sampler, normal_uv);
-    let ao_sample = textureSample(skin_ao_tex, skin_sampler, ao_uv).r;
-    let emissive_sample = textureSample(skin_emissive_tex, skin_sampler, emissive_uv).rgb;
+    let base_sample = skin_sample(skin_base_tex, base_uv, 0u);
+    let mr_sample = skin_sample(skin_mr_tex, mr_uv, 1u);
+    let normal_sample = skin_sample(skin_normal_tex, normal_uv, 2u);
+    let ao_sample = skin_sample(skin_ao_tex, ao_uv, 3u).r;
+    let emissive_sample = skin_sample(skin_emissive_tex, emissive_uv, 4u).rgb;
 
     let texel = base_sample * skin_mat.base_color * in.color;
     let is_blend = skin_mat.flags.x < -0.5;

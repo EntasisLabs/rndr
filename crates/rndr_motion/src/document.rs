@@ -1372,7 +1372,37 @@ impl Document {
 
     /// Where the object called `id` is at `frame`.
     pub fn placed(&self, id: ObjectId, frame: f32) -> Option<Placed> {
-        Some(self.place(self.object(id)?, frame, &self.places(frame)))
+        let object = self.object(id)?;
+        if let Some((joint, base)) = self.branch(object, frame) {
+            return Some(object.placed(frame, joint, base.turn));
+        }
+        Some(self.place(object, frame, &self.places(frame)))
+    }
+
+    /// Schedule a single query from its ancestors, parent first. A planted
+    /// endpoint can rotate ancestors outside that chain, so in that case run
+    /// the full solver. Bound repeated ID scans for deep imported skeletons.
+    fn branch(&self, object: &Object, frame: f32) -> Option<(Place, Place)> {
+        if self.objects.iter().any(Object::is_planted) {
+            return None;
+        }
+        let mut path = [object; 8];
+        let mut depth = 0;
+        let mut parent = object.parent;
+        while let Some(id) = parent {
+            let ancestor = self.object(id)?;
+            *path.get_mut(depth)? = ancestor;
+            parent = ancestor.parent;
+            depth += 1;
+        }
+        let apply = |on: Place, part: &Object| {
+            on.on(part.position.at(frame), quat(part.rotation.at(frame)))
+        };
+        let base = path[..depth]
+            .iter()
+            .rev()
+            .fold(Place::SCENE, |on, p| apply(on, p));
+        Some((apply(base, object), base))
     }
 
     fn place(&self, object: &Object, frame: f32, places: &Places) -> Placed {
@@ -1381,7 +1411,28 @@ impl Document {
 
     /// Where every joint is.
     fn places(&self, frame: f32) -> Places {
-        let mut places = Places::new();
+        let mut places = Places::with_capacity(self.objects.len());
+        // A parent-first document is already a valid execution schedule.
+        // Stop at the first unresolved dependency and rebuild in tree order.
+        if !self.objects.iter().any(Object::is_planted) {
+            for part in &self.objects {
+                let base = match part.parent {
+                    None => Place::SCENE,
+                    Some(id) => match places.get(&id) {
+                        Some(&on) => on,
+                        None => break,
+                    },
+                };
+                places.insert(
+                    part.id,
+                    base.on(part.position.at(frame), quat(part.rotation.at(frame))),
+                );
+            }
+            if places.len() == self.objects.len() {
+                return places;
+            }
+            places.clear();
+        }
         // What is planted, by the first part of its limb.
         let planted: HashMap<ObjectId, [&Object; 2]> = self
             .objects
@@ -2778,6 +2829,45 @@ pub(crate) mod opt_color {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn branch_schedule_agrees_with_tree_on_moves_reordering_and_constraints() {
+        let mut doc = Document::default();
+        for i in 0..12 {
+            let mut part = Object::cube("piece", Color::WHITE).at(Vec3::new(i as f32, 1., 0.5));
+            part.rotation = Track::new(Vec3::new(18., i as f32 * 3., 32.));
+            part.joint = Vec3::Y * 0.2;
+            part.id = ObjectId(i + 1);
+            part.parent = (i > 0).then_some(ObjectId(i));
+            doc.objects.push(part);
+        }
+        let check = |doc: &Document| {
+            let places = doc.places(0.);
+            for obj in &doc.objects {
+                let a = doc.placed(obj.id, 0.).unwrap();
+                let b = doc.place(obj, 0., &places);
+                assert_eq!(
+                    (a.joint, a.base, a.cube.model()),
+                    (b.joint, b.base, b.cube.model())
+                );
+            }
+        };
+        check(&doc);
+        assert!(doc.branch(&doc.objects[11], 0.).is_none());
+        let old = doc.placed(ObjectId(4), 0.).unwrap().joint;
+        doc.objects[0].position.map(|p| p + Vec3::X);
+        assert_ne!(doc.placed(ObjectId(4), 0.).unwrap().joint, old);
+        let expected = doc.scene(0., OrbitCamera::default());
+        doc.objects.reverse();
+        check(&doc);
+        let reversed = doc.scene(0., OrbitCamera::default());
+        for (a, b) in expected.cubes.iter().zip(reversed.cubes.iter().rev()) {
+            assert_eq!(a.model(), b.model());
+        }
+        doc.objects[0].planted = Some(Vec3::Y);
+        assert!(doc.branch(&doc.objects[11], 0.).is_none());
+        check(&doc);
+    }
 
     fn ink(points: Vec<[f32; 2]>) -> Ink {
         Ink {
