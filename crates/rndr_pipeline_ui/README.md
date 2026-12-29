@@ -1,24 +1,28 @@
 # `rndr_pipeline_ui`
 
-Interactive Material Node Editor, Live PBR Shaderball Preview, and end-to-end headless Vulkan 3D production showcases (**The Creature** & **The Robot**) for `rndr_pipeline`.
+Interactive Material Node Editor, Live 3D Vulkan Finish-Review Workstation, PBR Shaderball Preview, and end-to-end headless Vulkan 3D production showcases for `rndr_pipeline`.
 
 ## Features
 
-- **Material Node Graph Editor & Layer Stack**: Visualizes every `rndr_pipeline::MaterialStack` compiled down to `rndr_motion::MaterialGraph` nodes and typed Bezier wires, with interactive layer toggles, opacity/blend controls, preset switching (`Worn Robot Armor`, `Organic Creature Hide`, `Tactical Woven Cloth`), and smart-mask parameter inspection.
-- **Live Physically-Based Shaderball Preview**: Evaluates procedural `SmartMask`s against an analytical chamfered/ribbed studio shaderball (`Curvature`, `AmbientOcclusion`, `WorldNormal`, `WorldPosition`, `Thickness`) and renders live GGX PBR lighting plus individual channel inspection (`Lit`, `Albedo`, `Metallic`, `Roughness`, `Curvature`, `AO`, `Normal`, `Height`).
+- **Live 3D Finish-Review Workstation (`--mode finish-review`)**: Embeds a real `rndr_motion::Viewport` alongside a Scene Collection outliner, Finish Layers stack with global `Patina strength` (`0%` Base Finish ↔ `65%+` Aged Finish) hot-swap, bottom 5-node Shader Editor chain, 4 baked UV channel maps, and Finish Inspection Console.
+- **Material Node Graph Studio (`--mode studio`)**: Visualizes every `rndr_pipeline::MaterialStack` compiled down to `rndr_motion::MaterialGraph` nodes and typed Bezier wires, with Substance-style layer toggles, opacity/blend controls, preset switching (`AXLE_07 Cobalt Armor`, `Ossified Brute Flesh`, `Worn Robot Armor`, `Organic Creature Hide`, `Tactical Woven Cloth`), and a live GGX PBR Shaderball preview across 8 inspection channels.
 - **Headless Vulkan 3D Production Showcases**:
-  - `creature_showcase`: Compiles a horned, winged SDF creature + draped cloth cape end-to-end through `rndr_pipeline` into a textured `.glb` and captures multi-angle 1280×720 Vulkan beauty shots, diagnostic passes, and baked PBR channel contact sheets.
-  - `robot_showcase`: Compiles an asymmetric chamfer-worn kitbash/CAD mech end-to-end through `rndr_pipeline` into a textured `.glb` and captures multi-angle 1280×720 Vulkan beauty shots, chamfer-wear close-ups, diagnostic passes, and baked PBR channel contact sheets.
+  - `axle_mech_studio`: Compiles the faceted cobalt-and-graphite `AXLE_07` mech (`512×512` BVH ray bake, dual Base 0% vs Aged 65% finish cooks, 21-bone rig, split-screen patina render).
+  - `ossified_brute_showcase`: Compiles an asymmetric dark-fantasy ossified brute boss (high-density SDF + multires muscle/scar displacement, `512×512` ray bake, world-pos charred shoulder rot, custom 37-bone asymmetric rig with skeletal bone arm + skull belt + warhammer + 50-frame PBD tattered loincloth).
+  - `creature_showcase`: Compiles a horned winged volcanic wyvern + draped PBD cloth mantle.
+  - `robot_showcase`: Compiles the "Vanguard Mk-IV" asymmetric combat mech with chamfer wear and recess grime.
 
 ## Usage
 
 ```bash
-# Headless Material Studio UI snapshot
-cargo run -p rndr_pipeline_ui --features export -- --snap out/material_studio.png --preset robot
+# Live 3D Finish-Review Studio snapshot (Aged 65% vs Base 0%)
+cargo run --release -p rndr_pipeline_ui --features export -- --mode finish-review --preset axle --patina 65 --snap out/finish_review_aged.png
+cargo run --release -p rndr_pipeline_ui --features export -- --mode finish-review --preset axle --patina 0 --snap out/finish_review_base.png
 
-# End-to-end Creature 3D Vulkan showcase
-cargo run -p rndr_pipeline_ui --features export --example creature_showcase -- --out out/creature
+# Classic Material Node Graph + Shaderball Studio snapshot
+cargo run --release -p rndr_pipeline_ui --features export -- --mode studio --preset robot --snap out/material_studio.png
 
-# End-to-end Robot 3D Vulkan showcase
-cargo run -p rndr_pipeline_ui --features export --example robot_showcase -- --out out/robot
+# Wave 4 Look-Dev Showcases
+cargo run --release -p rndr_pipeline_ui --features export --example axle_mech_studio -- --out out/axle07
+cargo run --release -p rndr_pipeline_ui --features export --example ossified_brute_showcase -- --out out/brute
 ```

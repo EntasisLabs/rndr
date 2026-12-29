@@ -1674,6 +1674,19 @@ fn resolve_material_stack(spec: &MaterialStageSpec) -> MaterialStack {
             color_override(spec, "wear_tint", LinearRgb::new(0.42, 0.40, 0.35)),
             color_override(spec, "mud", LinearRgb::new(0.14, 0.11, 0.08)),
         ),
+        "cobalt_axle_mech" => MaterialStack::cobalt_axle_mech(
+            color_override(spec, "cobalt", LinearRgb::new(0.08, 0.17, 0.36)),
+            color_override(spec, "chamfer_steel", LinearRgb::new(0.74, 0.79, 0.86)),
+            color_override(spec, "recess_soot", LinearRgb::new(0.04, 0.045, 0.055)),
+            color_override(spec, "hub_tarnish", LinearRgb::new(0.28, 0.22, 0.16)),
+            color_override(spec, "tread_dust", LinearRgb::new(0.32, 0.30, 0.27)),
+        ),
+        "ossified_brute_flesh" => MaterialStack::ossified_brute_flesh(
+            color_override(spec, "pale_flesh", LinearRgb::new(0.56, 0.55, 0.52)),
+            color_override(spec, "necrosis_crevice", LinearRgb::new(0.09, 0.05, 0.05)),
+            color_override(spec, "bleached_bone", LinearRgb::new(0.78, 0.75, 0.68)),
+            color_override(spec, "venous_blood", LinearRgb::new(0.44, 0.09, 0.08)),
+        ),
         _ => {
             let base = color_override(spec, "base_color", LinearRgb::new(0.55, 0.55, 0.55));
             let roughness = spec.params.get("roughness").copied().unwrap_or(0.5);
@@ -1688,6 +1701,9 @@ fn resolve_material_stack(spec: &MaterialStageSpec) -> MaterialStack {
 
     if let Some(&bump) = spec.params.get("bump_strength") {
         stack = stack.with_bump_strength(bump);
+    }
+    if let Some(&patina) = spec.params.get("patina_strength") {
+        stack = stack.with_patina_strength(patina);
     }
     stack
 }

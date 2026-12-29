@@ -1,23 +1,42 @@
 //! Headless PBR shaderball preview renderer, analytical shaderball geometry
-//! mask generator, material presets, and hierarchical [`rndr_motion::MaterialGraph`]
-//! auto-layout engine for the RNDR Material Studio.
+//! mask generator, material presets, hierarchical [`rndr_motion::MaterialGraph`]
+//! auto-layout engine, and live 3D Vulkan Finish Review mesh/GLB builders.
 
 use std::f32::consts::PI;
+use std::sync::Arc;
 
-use glam::Vec3;
+use glam::{Quat, Vec2, Vec3};
+use rndr_character::{Maps, Picture};
 use rndr_core::Rect;
-use rndr_motion::{BakedPbrMaps, GeometryMasks};
-use rndr_pipeline::{
-    LayerSurface, LinearRgb, MaterialLayer, MaterialStack, SmartMask, StackBlendMode,
+use rndr_motion::{
+    BakedPbrMaps, Cube, Floor, GeometryMasks, Light, LocalLight, Look, Model, OrbitCamera,
+    PostProcess, Project, Scene3d, Shape, Sky, SkyKind, ViewMode,
 };
+use rndr_pipeline::{
+    bake_high_to_low, extract_surface_nets, unwrap_and_pack_uvs, AssemblyNode, BakeConfig,
+    BakeTriMesh, BakedMeshMaps, BoneSpec, CreatureBaseMesh, CreatureBuilder, CreatureMaterialSpec,
+    EdgeId, FaceId, HalfEdgeMesh, KitbashAssembly, KitbashPart, LayerSurface, LinearRgb,
+    MaterialLayer, MaterialStack, SdfBoolOp, SdfField, SdfPrimitive, SkeletonTemplate, SmartMask,
+    SparseSdfGrid, StackBlendMode, UvUnwrapConfig,
+};
+
+use crate::style::viewport3d as vp3d;
 
 /// Default square texture resolution used when baking shaderball geometry masks
 /// and PBR maps inside the interactive Material Studio.
 pub const DEFAULT_BAKE_SIZE: u32 = 256;
 
-/// Curated production PBR material presets inspectable in the Material Studio.
+/// Curated production PBR material presets inspectable in the Material Studio
+/// and 3D Finish Review workstation.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum MaterialPreset {
+    /// Faceted anodized cobalt `AXLE_07` bodywork with 7 finish layers
+    /// (`Base Cobalt Coating`, `Coating Variation`, `Chamfer Rub`,
+    /// `Recess Buildup`, `Hub Tarnish`, `Fine Scuffs`, `Tread Dust`).
+    CobaltAxleMech,
+    /// Dark-fantasy ossified creature flesh with muscle striation, necrotic
+    /// crevice grime, venous subsurface undertone, and bleached bone crests.
+    OssifiedBruteFlesh,
     /// Weathered tactical mecha armor with painted base, recess rust/grime,
     /// metallic chamfer edge wear, chipped paint flakes, and worn stencil decal.
     #[default]
@@ -32,16 +51,20 @@ pub enum MaterialPreset {
 
 impl MaterialPreset {
     /// All built-in studio material presets in display order.
-    pub const ALL: [Self; 3] = [
+    pub const ALL: [Self; 5] = [
+        Self::CobaltAxleMech,
+        Self::OssifiedBruteFlesh,
         Self::WornRobotArmor,
         Self::OrganicCreatureHide,
         Self::TacticalWovenCloth,
     ];
 
-    /// CLI and serialization slug (`"robot"`, `"creature"`, `"cloth"`).
+    /// CLI and serialization slug (`"axle"`, `"brute"`, `"robot"`, `"creature"`, `"cloth"`).
     #[inline]
     pub const fn slug(self) -> &'static str {
         match self {
+            Self::CobaltAxleMech => "axle",
+            Self::OssifiedBruteFlesh => "brute",
             Self::WornRobotArmor => "robot",
             Self::OrganicCreatureHide => "creature",
             Self::TacticalWovenCloth => "cloth",
@@ -51,6 +74,12 @@ impl MaterialPreset {
     /// Parse a CLI or config preset slug case-insensitively.
     pub fn from_slug(slug: &str) -> Option<Self> {
         match slug.trim().to_ascii_lowercase().as_str() {
+            "axle" | "axle_07" | "axle07" | "cobalt" | "cobalt_axle_mech" => {
+                Some(Self::CobaltAxleMech)
+            }
+            "brute" | "ossified" | "flesh" | "ossified_brute_flesh" => {
+                Some(Self::OssifiedBruteFlesh)
+            }
             "robot" | "armor" | "mecha" | "worn_robot_armor" => Some(Self::WornRobotArmor),
             "creature" | "hide" | "organic" | "skin" | "organic_creature_hide" => {
                 Some(Self::OrganicCreatureHide)
@@ -66,6 +95,8 @@ impl MaterialPreset {
     #[inline]
     pub const fn label(self) -> &'static str {
         match self {
+            Self::CobaltAxleMech => "AXLE_07 Cobalt Armor",
+            Self::OssifiedBruteFlesh => "Ossified Brute Flesh",
             Self::WornRobotArmor => "Worn Robot Armor",
             Self::OrganicCreatureHide => "Organic Creature Hide",
             Self::TacticalWovenCloth => "Tactical Woven Cloth",
@@ -76,9 +107,22 @@ impl MaterialPreset {
     #[inline]
     pub const fn short_label(self) -> &'static str {
         match self {
-            Self::WornRobotArmor => "ROBOT ARMOR",
-            Self::OrganicCreatureHide => "CREATURE HIDE",
-            Self::TacticalWovenCloth => "WOVEN CLOTH",
+            Self::CobaltAxleMech => "AXLE_07",
+            Self::OssifiedBruteFlesh => "BRUTE",
+            Self::WornRobotArmor => "ROBOT",
+            Self::OrganicCreatureHide => "CREATURE",
+            Self::TacticalWovenCloth => "CLOTH",
+        }
+    }
+
+    /// Return the 3D hero mesh archetype paired with this preset in Finish Review mode.
+    #[inline]
+    pub const fn review_mesh_kind(self) -> ReviewMeshKind {
+        match self {
+            Self::OssifiedBruteFlesh | Self::OrganicCreatureHide => ReviewMeshKind::OssifiedBrute,
+            Self::CobaltAxleMech | Self::WornRobotArmor | Self::TacticalWovenCloth => {
+                ReviewMeshKind::AxleMech
+            }
         }
     }
 
@@ -86,15 +130,30 @@ impl MaterialPreset {
     #[inline]
     pub const fn next(self) -> Self {
         match self {
+            Self::CobaltAxleMech => Self::OssifiedBruteFlesh,
+            Self::OssifiedBruteFlesh => Self::WornRobotArmor,
             Self::WornRobotArmor => Self::OrganicCreatureHide,
             Self::OrganicCreatureHide => Self::TacticalWovenCloth,
-            Self::TacticalWovenCloth => Self::WornRobotArmor,
+            Self::TacticalWovenCloth => Self::CobaltAxleMech,
         }
     }
 
     /// Construct the production [`MaterialStack`] recipe for this preset.
     pub fn build_stack(self) -> MaterialStack {
         match self {
+            Self::CobaltAxleMech => MaterialStack::cobalt_axle_mech(
+                LinearRgb::new(0.055, 0.130, 0.300),
+                LinearRgb::new(0.76, 0.82, 0.90),
+                LinearRgb::new(0.020, 0.022, 0.028),
+                LinearRgb::new(0.24, 0.19, 0.12),
+                LinearRgb::new(0.28, 0.25, 0.20),
+            ),
+            Self::OssifiedBruteFlesh => MaterialStack::ossified_brute_flesh(
+                LinearRgb::new(0.45, 0.42, 0.39),
+                LinearRgb::new(0.036, 0.026, 0.024),
+                LinearRgb::new(0.78, 0.74, 0.64),
+                LinearRgb::new(0.48, 0.055, 0.048),
+            ),
             Self::WornRobotArmor => MaterialStack::worn_robot_armor(
                 LinearRgb::new(0.11, 0.24, 0.35),
                 LinearRgb::new(0.76, 0.79, 0.84),
@@ -583,8 +642,6 @@ fn eval_shaderball_pixel(
     let lz = (1.0 - r2).sqrt();
     let sphere_p = Vec3::new(lx, ly, lz);
 
-    // For Lit mode, render a beveled studio inspection aperture revealing an
-    // inner dark anodized metallic core sphere (classic PBR shaderball look).
     if ctx.channel == PreviewChannel::Lit {
         let ap_dot = sphere_p.dot(APERTURE_DIR);
         if ap_dot > APERTURE_COS_INNER {
@@ -599,18 +656,15 @@ fn eval_shaderball_pixel(
 
     if ctx.channel != PreviewChannel::Lit {
         let raw = sample_channel_srgb(ctx.pbr, ctx.masks, ctx.normal_map, ctx.channel, u, v);
-        // Subtle limb darkening so spherical depth stays legible during mask inspection.
         let shade = 0.72 + 0.28 * lz.powf(0.45);
         return (raw * shade).clamp(Vec3::ZERO, Vec3::ONE);
     }
 
-    // Sample PBR material maps and geometry masks.
     let albedo = sample_albedo_linear(ctx.pbr, u, v);
     let (roughness, metallic) = sample_mr(ctx.pbr, u, v);
     let surface = ctx.masks.sample(u, v);
     let feat = eval_shaderball_features(lx, ly, phi);
 
-    // Construct tangent frame (T, B, N) on the sphere + blend baked normal map.
     let n_geom = Vec3::from_array(surface.world_normal).normalize_or_zero();
     let n_base = if n_geom.length_squared() > 1e-6 {
         n_geom
@@ -627,7 +681,6 @@ fn eval_shaderball_pixel(
         n_base
     };
 
-    // Beveled lip normal around the circular inspection aperture.
     let ap_dot = sphere_p.dot(APERTURE_DIR);
     if ap_dot > APERTURE_COS_OUTER {
         let lip_t = ((ap_dot - APERTURE_COS_OUTER) / (APERTURE_COS_INNER - APERTURE_COS_OUTER))
@@ -655,7 +708,6 @@ fn eval_shaderball_pixel(
 }
 
 fn shade_inner_core(ctx: &ShaderballRenderCtx<'_>, lx: f32, ly: f32) -> Vec3 {
-    // Inner brushed tungsten-titanium core recessed inside the shaderball shell.
     let core_r = 0.78f32;
     let cx = lx / core_r;
     let cy = ly / core_r;
@@ -688,7 +740,6 @@ fn shade_pbr_point(
 
     let mut lo = Vec3::ZERO;
 
-    // 3-point studio lighting rig: warm key, cool fill, crisp rim.
     let lights = [
         (ctx.key_dir, Vec3::new(3.35, 3.18, 2.95)),
         (ctx.fill_dir, Vec3::new(0.76, 0.96, 1.28)),
@@ -713,7 +764,6 @@ fn shade_pbr_point(
             lo += (diffuse + spec) * radiance * ndotl;
         }
 
-        // Subtle warm subsurface wrap transmission on thin organic zones.
         if metal < 0.2 && thickness < 0.55 {
             let thin = ((0.55 - thickness) / 0.55).clamp(0.0, 1.0);
             let wrap = (n.dot(l_dir) + 0.45).clamp(0.0, 1.0) * 0.42;
@@ -723,7 +773,6 @@ fn shade_pbr_point(
         }
     }
 
-    // Procedural Studio IBL (overhead softbox + cool horizon + dark floor bounce).
     let refl = reflect(-v, n);
     let env_spec = sample_studio_env(refl, rough);
     let env_diff = sample_studio_env(n, 0.95);
@@ -737,7 +786,6 @@ fn shade_pbr_point(
 
 fn sample_studio_env(dir: Vec3, roughness: f32) -> Vec3 {
     let y = dir.y.clamp(-1.0, 1.0);
-    // Vertical cyclorama gradient (studio floor -> cool horizon -> softbox zenith).
     let floor = Vec3::new(0.05, 0.06, 0.08);
     let horizon = Vec3::new(0.18, 0.23, 0.31);
     let sky = Vec3::new(0.42, 0.50, 0.64);
@@ -747,7 +795,6 @@ fn sample_studio_env(dir: Vec3, roughness: f32) -> Vec3 {
         horizon.lerp(floor, (-y).powf(0.55))
     };
 
-    // Studio overhead & side softbox reflection panels sharpened at low roughness.
     let exp = (1.0 / (roughness * roughness + 0.04)).clamp(2.0, 48.0);
     let box_top = dir.dot(Vec3::new(-0.22, 0.94, 0.25).normalize()).max(0.0);
     let box_side = dir.dot(Vec3::new(0.84, 0.36, 0.40).normalize()).max(0.0);
@@ -762,7 +809,6 @@ fn sample_studio_env(dir: Vec3, roughness: f32) -> Vec3 {
 }
 
 fn studio_backdrop_srgb(sx: f32, sy: f32, cx: f32, cy: f32, outer_r: f32) -> Vec3 {
-    // Radial dark studio cyclorama gradient.
     let rx = sx - cx;
     let ry = sy - (cy - 0.12);
     let radial = (rx * rx + ry * ry).sqrt().clamp(0.0, 1.5);
@@ -771,7 +817,6 @@ fn studio_backdrop_srgb(sx: f32, sy: f32, cx: f32, cy: f32, outer_r: f32) -> Vec
     let edge_col = Vec3::new(0.024, 0.029, 0.042);
     let mut bg = center_col.lerp(edge_col, t * t * (3.0 - 2.0 * t));
 
-    // Soft elliptical floor contact shadow beneath the shaderball.
     let sh_x = (sx - cx) / (outer_r * 0.88);
     let sh_y = (sy - (cy + outer_r * 0.97)) / (outer_r * 0.17);
     let sh_d2 = sh_x * sh_x + sh_y * sh_y;
@@ -805,7 +850,6 @@ fn sample_channel_srgb(
         }
         PreviewChannel::Curvature => {
             let curv = masks.sample(u, v).curvature;
-            // Cool blue concave (<0.5), neutral slate flat (0.5), warm amber-white convex (>0.5).
             if curv < 0.5 {
                 let t = (curv * 2.0).clamp(0.0, 1.0);
                 Vec3::new(0.10, 0.34, 0.72).lerp(Vec3::new(0.36, 0.40, 0.48), t)
@@ -840,7 +884,6 @@ fn sample_albedo_linear(pbr: &BakedPbrMaps, u: f32, v: f32) -> Vec3 {
 
 fn sample_mr(pbr: &BakedPbrMaps, u: f32, v: f32) -> (f32, f32) {
     let rgb = sample_rgba8_bilinear(&pbr.metallic_roughness_rgba8, pbr.width, pbr.height, u, v);
-    // glTF convention: G = roughness, B = metallic.
     (rgb.y.clamp(0.04, 1.0), rgb.z.clamp(0.0, 1.0))
 }
 
@@ -999,6 +1042,799 @@ fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
 }
 
 // =============================================================================
+// LIVE 3D FINISH REVIEW MESH, BAKED GEOMETRY MASKS & HOT-SWAP GLB BUILDER
+// =============================================================================
+
+/// 3D hero review mesh displayed in the live Vulkan [`rndr_motion::Viewport`]
+/// during Finish Review mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ReviewMeshKind {
+    /// Faceted beveled `AXLE_07` torso, angled shoulder armor, waist swivel,
+    /// and articulated sensor head turret assembly.
+    AxleMech,
+    /// Sculpted dark-fantasy ossified brute bust with protruding ribcage crests,
+    /// heavy deltoids, and horned brow skull.
+    OssifiedBrute,
+}
+
+impl ReviewMeshKind {
+    /// Scene outliner root collection name for this 3D hero asset.
+    #[inline]
+    pub const fn collection_name(self) -> &'static str {
+        match self {
+            Self::AxleMech => "AXLE_07",
+            Self::OssifiedBrute => "OSSIFIED_BRUTE",
+        }
+    }
+
+    /// Outliner scene-object hierarchy labels paired with this 3D review asset.
+    pub const fn outliner_items(self) -> &'static [(&'static str, bool)] {
+        match self {
+            Self::AxleMech => &[
+                ("Cobalt Bodywork", false),
+                ("Sensor Head", true),
+                ("Waist Swivel", false),
+                ("Drive Wheels", false),
+                ("Shoulder Pivots", false),
+                ("Arm Grippers", false),
+                ("Key Light", false),
+                ("Orbit Camera", false),
+            ],
+            Self::OssifiedBrute => &[
+                ("Ossified Flesh Core", true),
+                ("Ribcage Crests", false),
+                ("Horned Skull", false),
+                ("Deltoid Shoulders", false),
+                ("Key Light", false),
+                ("Orbit Camera", false),
+            ],
+        }
+    }
+
+    /// Active focal part label displayed in the 3D viewport HUD bar.
+    #[inline]
+    pub const fn hud_part_label(self) -> &'static str {
+        match self {
+            Self::AxleMech => "AXLE_07 | Sensor Head",
+            Self::OssifiedBrute => "OSSIFIED_BRUTE | Ribcage Bust",
+        }
+    }
+}
+
+/// Cached UV-unwrapped 3D review mesh and its pre-baked high-to-low
+/// [`GeometryMasks`], enabling fast patina/layer rebaking without re-running
+/// BVH ray-casting on every material tweak.
+#[derive(Clone, Debug)]
+pub struct CachedReviewMesh {
+    /// Which 3D archetype this cached geometry represents.
+    pub kind: ReviewMeshKind,
+    /// UV-unwrapped indexed triangle mesh ready for glTF packaging.
+    pub unwrapped_mesh: BakeTriMesh,
+    /// High-to-low ray-baked curvature, AO, tangent normal, and thickness maps.
+    pub baked_maps: BakedMeshMaps,
+    /// [`GeometryMasks`] projection fed directly into [`MaterialStack::bake`].
+    pub geometry_masks: GeometryMasks,
+    /// Square texture resolution used when baking this mesh.
+    pub bake_size: u32,
+}
+
+/// Build, UV-unwrap, and BVH-ray-bake a 3D Finish Review hero mesh (`AxleMech`
+/// or `OssifiedBrute`) at `bake_size × bake_size`.
+pub fn build_review_mesh(kind: ReviewMeshKind, bake_size: u32) -> Result<CachedReviewMesh, String> {
+    let dim = bake_size.max(32);
+    let high_mesh = match kind {
+        ReviewMeshKind::AxleMech => build_axle_mech_mesh()?,
+        ReviewMeshKind::OssifiedBrute => build_ossified_brute_bust_mesh()?,
+    };
+
+    let unwrapped = unwrap_and_pack_uvs(
+        &high_mesh,
+        &[],
+        &UvUnwrapConfig {
+            angle_threshold_deg: match kind {
+                ReviewMeshKind::AxleMech => 42.0,
+                ReviewMeshKind::OssifiedBrute => 52.0,
+            },
+            gutter_px: 3,
+            atlas_size: dim,
+            split_by_material: true,
+        },
+    )?;
+
+    let baked_maps = bake_high_to_low(
+        &high_mesh,
+        &unwrapped.mesh,
+        &BakeConfig {
+            width: dim,
+            height: dim,
+            cage_offset: 0.03,
+            max_ray_distance: 0.20,
+            ao_samples: 8,
+            ao_max_distance: 0.65,
+            thickness_samples: 4,
+            thickness_max_distance: 0.75,
+            dilation_px: 3,
+        },
+    )?;
+
+    let geometry_masks = baked_maps.to_geometry_masks();
+    Ok(CachedReviewMesh {
+        kind,
+        unwrapped_mesh: unwrapped.mesh,
+        baked_maps,
+        geometry_masks,
+        bake_size: dim,
+    })
+}
+
+fn bevel_convex_edges(
+    mesh: &mut HalfEdgeMesh,
+    width: f32,
+    min_dihedral_deg: f32,
+) -> Result<(), String> {
+    let face_normals: Vec<Vec3> = (0..mesh.face_count())
+        .map(|fi| mesh.face_normal(FaceId(fi as u32)))
+        .collect();
+    let face_centers: Vec<Vec3> = (0..mesh.face_count())
+        .map(|fi| mesh.face_center(FaceId(fi as u32)))
+        .collect();
+
+    let mut convex_edges = Vec::new();
+    for ei in 0..mesh.edge_count() {
+        let eid = EdgeId(ei as u32);
+        let ef = mesh.edge_faces(eid);
+        if ef.len() != 2 {
+            continue;
+        }
+        let f0 = ef[0].0 as usize;
+        let f1 = ef[1].0 as usize;
+        let n0 = face_normals[f0];
+        let n1 = face_normals[f1];
+        let dihedral = n0.dot(n1).clamp(-1.0, 1.0).acos().to_degrees();
+        let is_convex = (n1 - n0).dot(face_centers[f1] - face_centers[f0]) > 1e-4;
+        if is_convex && dihedral >= min_dihedral_deg {
+            convex_edges.push(eid);
+        }
+    }
+
+    if !convex_edges.is_empty() {
+        for &eid in &convex_edges {
+            mesh.set_bevel_weight(eid, 1.0)?;
+        }
+        mesh.bevel_edges(&convex_edges, width)?;
+    }
+    Ok(())
+}
+
+fn set_all_face_material(mesh: &mut HalfEdgeMesh, material_slot: u32) {
+    for face in mesh.faces_mut() {
+        face.material_slot = material_slot;
+    }
+}
+
+fn make_beveled_armor_box(
+    half_extents: Vec3,
+    bevel: f32,
+    mat_slot: u32,
+) -> Result<HalfEdgeMesh, String> {
+    let mut m = HalfEdgeMesh::box_mesh(half_extents);
+    bevel_convex_edges(&mut m, bevel, 25.0)?;
+
+    // Add a coplanar inset support loop onto every large planar armor face so its
+    // interior vertices hold neutral 0.50 curvature while beveled chamfer edges
+    // retain high convex curvature (> 0.80) for localized metallic edge wear.
+    let face_count = m.face_count();
+    let mut large_faces = Vec::new();
+    for fi in 0..face_count {
+        let fid = FaceId(fi as u32);
+        let verts = m.face_vertices(fid);
+        if verts.len() != 4 {
+            continue;
+        }
+        let mut min_edge = f32::INFINITY;
+        for w in 0..4 {
+            let a = m.vertices()[verts[w].0 as usize].position;
+            let b = m.vertices()[verts[(w + 1) % 4].0 as usize].position;
+            min_edge = min_edge.min(a.distance(b));
+        }
+        if min_edge > bevel * 2.4 {
+            large_faces.push(fid);
+        }
+    }
+    for fid in large_faces {
+        let _ = m.inset_faces(&[fid], bevel * 0.55, 0.0);
+    }
+
+    set_all_face_material(&mut m, mat_slot);
+    Ok(m)
+}
+
+fn make_beveled_cylinder(
+    extent: f32,
+    height: f32,
+    segments: u32,
+    bevel: f32,
+    mat_slot: u32,
+) -> Result<HalfEdgeMesh, String> {
+    let mut m = HalfEdgeMesh::cylinder_mesh(extent, height, segments);
+    bevel_convex_edges(&mut m, bevel, 35.0)?;
+    set_all_face_material(&mut m, mat_slot);
+    Ok(m)
+}
+
+/// Construct the faceted beveled `AXLE_07` torso + sensor head + angled
+/// shoulder armor kitbash assembly (material slot 0 = baked bodywork PBR,
+/// slot 1 = dark graphite mechanical joints/optics, slot 2 = cyan sensor optic).
+fn build_axle_mech_mesh() -> Result<BakeTriMesh, String> {
+    let mut asm = KitbashAssembly::new();
+
+    // 1. Main faceted torso core block + forward sloped sternum wedge.
+    let torso_core = make_beveled_armor_box(Vec3::new(0.32, 0.30, 0.24), 0.042, 0)?;
+    let chest_plate = make_beveled_armor_box(Vec3::new(0.28, 0.24, 0.14), 0.036, 0)?;
+    // 2. Iconic dramatic faceted shoulder pauldron shields (angled like AXLE_07).
+    let shoulder_shield = make_beveled_armor_box(Vec3::new(0.18, 0.31, 0.28), 0.044, 0)?;
+    let shoulder_cap = make_beveled_armor_box(Vec3::new(0.15, 0.11, 0.22), 0.028, 0)?;
+    // 3. Elevated Sensor Head armored optical block + side coaxial scope barrel.
+    let sensor_housing = make_beveled_armor_box(Vec3::new(0.14, 0.14, 0.34), 0.028, 0)?;
+    let sensor_hood = make_beveled_armor_box(Vec3::new(0.12, 0.06, 0.18), 0.016, 1)?;
+    let scope_tube = make_beveled_cylinder(0.052, 0.36, 10, 0.010, 1)?;
+    let optic_lens = make_beveled_cylinder(0.044, 0.05, 10, 0.006, 2)?;
+    // 4. Waist swivel mechanical drum, hip armor, shoulder pivot hubs & arm struts.
+    let waist_hub = make_beveled_cylinder(0.20, 0.18, 12, 0.018, 1)?;
+    let hip_chassis = make_beveled_armor_box(Vec3::new(0.34, 0.14, 0.24), 0.032, 0)?;
+    let pivot_drum = make_beveled_cylinder(0.12, 0.16, 10, 0.015, 1)?;
+    let arm_strut = make_beveled_armor_box(Vec3::new(0.10, 0.28, 0.12), 0.022, 0)?;
+    let neck_collar = make_beveled_cylinder(0.13, 0.15, 10, 0.014, 1)?;
+
+    for (name, mesh) in [
+        ("torso_core", torso_core),
+        ("chest_plate", chest_plate),
+        ("shoulder_shield", shoulder_shield),
+        ("shoulder_cap", shoulder_cap),
+        ("sensor_housing", sensor_housing),
+        ("sensor_hood", sensor_hood),
+        ("scope_tube", scope_tube),
+        ("optic_lens", optic_lens),
+        ("waist_hub", waist_hub),
+        ("hip_chassis", hip_chassis),
+        ("pivot_drum", pivot_drum),
+        ("arm_strut", arm_strut),
+        ("neck_collar", neck_collar),
+    ] {
+        asm.add_part(KitbashPart {
+            name: name.to_string(),
+            pivot: Vec3::ZERO,
+            mesh,
+        });
+    }
+
+    let hip_id = asm.add_node(AssemblyNode {
+        name: "HipChassis".to_string(),
+        part_name: "hip_chassis".to_string(),
+        parent: None,
+        translation: Vec3::new(0.0, 0.16, 0.0),
+        rotation: Quat::IDENTITY,
+        scale: Vec3::ONE,
+    })?;
+    let waist_id = asm.add_node(AssemblyNode {
+        name: "WaistSwivel".to_string(),
+        part_name: "waist_hub".to_string(),
+        parent: Some(hip_id),
+        translation: Vec3::new(0.0, 0.18, 0.0),
+        rotation: Quat::IDENTITY,
+        scale: Vec3::ONE,
+    })?;
+    let torso_id = asm.add_node(AssemblyNode {
+        name: "TorsoCore".to_string(),
+        part_name: "torso_core".to_string(),
+        parent: Some(waist_id),
+        translation: Vec3::new(0.0, 0.30, 0.02),
+        rotation: Quat::from_rotation_x(0.06),
+        scale: Vec3::ONE,
+    })?;
+    asm.add_node(AssemblyNode {
+        name: "ChestPlate".to_string(),
+        part_name: "chest_plate".to_string(),
+        parent: Some(torso_id),
+        translation: Vec3::new(0.0, 0.02, 0.18),
+        rotation: Quat::from_rotation_x(-0.18),
+        scale: Vec3::ONE,
+    })?;
+
+    // Dramatic angled faceted left & right shoulder pauldrons + pivot hubs + arm struts.
+    for side in [-1.0_f32, 1.0_f32] {
+        let piv = asm.add_node(AssemblyNode {
+            name: format!("ShoulderPivot_{side:+.0}"),
+            part_name: "pivot_drum".to_string(),
+            parent: Some(torso_id),
+            translation: Vec3::new(0.42 * side, 0.12, -0.02),
+            rotation: Quat::from_rotation_z(std::f32::consts::FRAC_PI_2),
+            scale: Vec3::ONE,
+        })?;
+        let sh = asm.add_node(AssemblyNode {
+            name: format!("ShoulderShield_{side:+.0}"),
+            part_name: "shoulder_shield".to_string(),
+            parent: Some(torso_id),
+            translation: Vec3::new(0.54 * side, 0.14, 0.05),
+            rotation: Quat::from_rotation_y(-0.26 * side) * Quat::from_rotation_z(-0.34 * side),
+            scale: Vec3::ONE,
+        })?;
+        asm.add_node(AssemblyNode {
+            name: format!("ShoulderCap_{side:+.0}"),
+            part_name: "shoulder_cap".to_string(),
+            parent: Some(sh),
+            translation: Vec3::new(0.04 * side, 0.25, -0.04),
+            rotation: Quat::from_rotation_z(0.24 * side),
+            scale: Vec3::ONE,
+        })?;
+        asm.add_node(AssemblyNode {
+            name: format!("ArmStrut_{side:+.0}"),
+            part_name: "arm_strut".to_string(),
+            parent: Some(piv),
+            translation: Vec3::new(-0.22, -0.14 * side, 0.06),
+            rotation: Quat::from_rotation_x(0.32),
+            scale: Vec3::ONE,
+        })?;
+    }
+
+    // Articulated neck + long cantilevered Sensor Head housing + coaxial scope + glowing lens.
+    let neck_id = asm.add_node(AssemblyNode {
+        name: "NeckCollar".to_string(),
+        part_name: "neck_collar".to_string(),
+        parent: Some(torso_id),
+        translation: Vec3::new(0.02, 0.34, 0.02),
+        rotation: Quat::from_rotation_y(-0.24),
+        scale: Vec3::ONE,
+    })?;
+    let head_id = asm.add_node(AssemblyNode {
+        name: "SensorHead".to_string(),
+        part_name: "sensor_housing".to_string(),
+        parent: Some(neck_id),
+        translation: Vec3::new(0.05, 0.16, 0.06),
+        rotation: Quat::from_rotation_y(-0.32) * Quat::from_rotation_x(0.18),
+        scale: Vec3::ONE,
+    })?;
+    asm.add_node(AssemblyNode {
+        name: "SensorHood".to_string(),
+        part_name: "sensor_hood".to_string(),
+        parent: Some(head_id),
+        translation: Vec3::new(0.0, 0.13, -0.04),
+        rotation: Quat::IDENTITY,
+        scale: Vec3::ONE,
+    })?;
+    asm.add_node(AssemblyNode {
+        name: "CoaxialScope".to_string(),
+        part_name: "scope_tube".to_string(),
+        parent: Some(head_id),
+        translation: Vec3::new(-0.17, 0.09, -0.04),
+        rotation: Quat::from_rotation_x(std::f32::consts::FRAC_PI_2),
+        scale: Vec3::ONE,
+    })?;
+    asm.add_node(AssemblyNode {
+        name: "OpticLens".to_string(),
+        part_name: "optic_lens".to_string(),
+        parent: Some(head_id),
+        translation: Vec3::new(0.0, 0.0, 0.34),
+        rotation: Quat::from_rotation_x(std::f32::consts::FRAC_PI_2),
+        scale: Vec3::ONE,
+    })?;
+
+    let flattened = asm.flatten_to_mesh()?;
+    let render_tris = flattened.to_render_triangles(32.0);
+    Ok(BakeTriMesh::from_render_tri_mesh(&render_tris))
+}
+
+/// Construct a sculpted high-relief dark-fantasy Ossified Brute bust via
+/// sparse SDF remeshing & Surface Nets extraction.
+fn build_ossified_brute_bust_mesh() -> Result<BakeTriMesh, String> {
+    let mut field = SdfField::new();
+
+    // Heavy hunched muscular chest & upper torso core.
+    field.push(
+        SdfBoolOp::Union,
+        SdfPrimitive::Ellipsoid {
+            center: Vec3::new(0.0, 0.52, 0.0),
+            half_axes: Vec3::new(0.46, 0.42, 0.32),
+        },
+    );
+    // Tapered waist plinth.
+    field.push(
+        SdfBoolOp::SmoothUnion { blend: 0.10 },
+        SdfPrimitive::Ellipsoid {
+            center: Vec3::new(0.0, 0.18, -0.02),
+            half_axes: Vec3::new(0.32, 0.22, 0.24),
+        },
+    );
+
+    // Massive hunched deltoid shoulders & trapezius crest.
+    for side in [-1.0_f32, 1.0_f32] {
+        field.push(
+            SdfBoolOp::SmoothUnion { blend: 0.10 },
+            SdfPrimitive::Ellipsoid {
+                center: Vec3::new(0.50 * side, 0.72, -0.02),
+                half_axes: Vec3::new(0.24, 0.22, 0.23),
+            },
+        );
+        // Sculpted protruding ossified rib arches along chest flanks.
+        for rib in 0..3 {
+            let ry = 0.34 + rib as f32 * 0.13;
+            field.push(
+                SdfBoolOp::SmoothUnion { blend: 0.035 },
+                SdfPrimitive::Capsule {
+                    start: Vec3::new(0.10 * side, ry, 0.29),
+                    end: Vec3::new(0.42 * side, ry + 0.05, 0.06),
+                    thickness: 0.052,
+                },
+            );
+        }
+        // Curved swept brow horns for high convex bone curvature.
+        field.push(
+            SdfBoolOp::SmoothUnion { blend: 0.04 },
+            SdfPrimitive::TaperedLimb {
+                start: Vec3::new(0.14 * side, 1.06, 0.08),
+                end: Vec3::new(0.36 * side, 1.24, -0.04),
+                start_thickness: 0.062,
+                end_thickness: 0.024,
+            },
+        );
+    }
+
+    // Thick corded neck, skull cranium & heavy jutting jaw.
+    field.push(
+        SdfBoolOp::SmoothUnion { blend: 0.09 },
+        SdfPrimitive::TaperedLimb {
+            start: Vec3::new(0.0, 0.78, -0.02),
+            end: Vec3::new(0.0, 0.98, 0.10),
+            start_thickness: 0.21,
+            end_thickness: 0.16,
+        },
+    );
+    field.push(
+        SdfBoolOp::SmoothUnion { blend: 0.07 },
+        SdfPrimitive::Ellipsoid {
+            center: Vec3::new(0.0, 1.04, 0.12),
+            half_axes: Vec3::new(0.19, 0.20, 0.21),
+        },
+    );
+    field.push(
+        SdfBoolOp::SmoothUnion { blend: 0.05 },
+        SdfPrimitive::Ellipsoid {
+            center: Vec3::new(0.0, 0.91, 0.22),
+            half_axes: Vec3::new(0.13, 0.09, 0.14),
+        },
+    );
+
+    // Carve deep eye sockets for strong cavity AO & necrotic crevice darkening.
+    let eye_socket_r = 0.065;
+    for side in [-1.0_f32, 1.0_f32] {
+        field.push(
+            SdfBoolOp::SmoothSubtract { blend: 0.025 },
+            SdfPrimitive::Sphere {
+                center: Vec3::new(0.085 * side, 1.04, 0.30),
+                extent: eye_socket_r,
+            },
+        );
+    }
+
+    let grid = SparseSdfGrid::sample_from_field(&field, 0.052, 3.0);
+    let extracted = extract_surface_nets(&grid, Some(&field));
+    if extracted.triangle_count() == 0 {
+        return Err("ossified brute SDF extraction produced an empty mesh".to_string());
+    }
+    Ok(BakeTriMesh::from_extracted(&extracted))
+}
+
+/// Package a cached 3D review mesh together with newly baked [`BakedPbrMaps`]
+/// into an in-memory `.glb` payload ready for [`rndr_motion::Model::read`].
+pub fn build_review_model_glb(
+    mesh: &CachedReviewMesh,
+    pbr: &BakedPbrMaps,
+) -> Result<Vec<u8>, String> {
+    let combined_normal = combine_tangent_normals(&mesh.baked_maps, pbr);
+    let ao_rgba8 = BakedMeshMaps::grayscale_rgba8(&mesh.baked_maps.ambient_occlusion);
+
+    let maps = Maps {
+        color: Some(Picture::new(encode_rgba8_png_stored(
+            pbr.width,
+            pbr.height,
+            &pbr.albedo_rgba8,
+        )?)?),
+        bumps: Some(Picture::new(encode_rgba8_png_stored(
+            pbr.width,
+            pbr.height,
+            &combined_normal,
+        )?)?),
+        surface: Some(Picture::new(encode_rgba8_png_stored(
+            pbr.width,
+            pbr.height,
+            &pbr.metallic_roughness_rgba8,
+        )?)?),
+        shade: Some(Picture::new(encode_rgba8_png_stored(
+            mesh.baked_maps.width,
+            mesh.baked_maps.height,
+            &ao_rgba8,
+        )?)?),
+        glow: None,
+    };
+
+    let skel = SkeletonTemplate {
+        name: mesh.kind.collection_name().to_string(),
+        bones: vec![
+            BoneSpec::new("Root", None::<&str>, Vec3::ZERO),
+            BoneSpec::new("Upper", Some("Root"), Vec3::new(0.0, 0.8, 0.0)),
+        ],
+    };
+
+    let base_mesh = CreatureBaseMesh {
+        positions: mesh.unwrapped_mesh.positions.clone(),
+        normals: mesh.unwrapped_mesh.normals.clone(),
+        uvs: mesh
+            .unwrapped_mesh
+            .uvs
+            .iter()
+            .map(|uv| Vec2::new(uv[0], uv[1]))
+            .collect(),
+        indices: mesh.unwrapped_mesh.indices.clone(),
+        triangle_materials: mesh
+            .unwrapped_mesh
+            .triangle_materials
+            .iter()
+            .map(|&m| m as usize)
+            .collect(),
+    };
+
+    let mut builder = CreatureBuilder::new(skel)
+        .with_base_mesh(base_mesh)
+        .with_material(
+            CreatureMaterialSpec::new("ReviewSurface", vp3d::MATERIAL_WHITE, 1.0, 1.0)
+                .with_maps(maps),
+        );
+
+    if mesh.kind == ReviewMeshKind::AxleMech {
+        builder = builder
+            .with_material(CreatureMaterialSpec::new(
+                "GraphiteTrim",
+                vp3d::GRAPHITE_TRIM,
+                0.38,
+                0.78,
+            ))
+            .with_material(CreatureMaterialSpec::new(
+                "SensorOptic",
+                vp3d::SENSOR_GLOW,
+                0.12,
+                0.10,
+            ));
+    }
+
+    let mut character = builder.build()?;
+    if mesh.kind == ReviewMeshKind::AxleMech {
+        if let Some(sensor) = character.materials.get_mut(2) {
+            sensor.glow = vp3d::SENSOR_GLOW;
+        }
+    }
+
+    character.to_glb()
+}
+
+/// Build the 3D look-dev [`Scene3d`] hosting `model` with daylight-blue studio
+/// skylight (matching classic look-dev finish review), 3-point lighting, and
+/// auto-framed [`OrbitCamera`] at `orbit_yaw_deg`.
+pub fn build_finish_review_scene(
+    model: Arc<Model>,
+    kind: ReviewMeshKind,
+    orbit_yaw_deg: f32,
+) -> Result<Scene3d, String> {
+    let size = model.size();
+    let max_dim = size.x.max(size.y).max(size.z).max(0.6);
+
+    let mut project = Project::default();
+    project
+        .add_model(model, kind.collection_name(), Vec3::ZERO)
+        .map_err(|err| format!("failed to add review model to 3D scene: {err:?}"))?;
+
+    let camera = OrbitCamera {
+        target: Vec3::new(0.0, size.y * 0.54, 0.04),
+        yaw: orbit_yaw_deg.to_radians(),
+        pitch: 0.16,
+        distance: max_dim * 1.48,
+        fov_y: 0.58,
+        fit: 0.0,
+    };
+
+    let mut scene = project.document().scene(0.0, camera);
+
+    let mut sky = Sky::new(SkyKind::Day);
+    match kind {
+        ReviewMeshKind::AxleMech => {
+            sky.top = vp3d::MECH_SKY_TOP;
+            sky.horizon = vp3d::MECH_SKY_HORIZON;
+            sky.ground = vp3d::MECH_SKY_GROUND;
+            sky.fog = 0.08;
+        }
+        ReviewMeshKind::OssifiedBrute => {
+            sky.top = vp3d::BRUTE_SKY_TOP;
+            sky.horizon = vp3d::BRUTE_SKY_HORIZON;
+            sky.ground = vp3d::BRUTE_SKY_GROUND;
+            sky.fog = 0.12;
+        }
+    }
+    scene.sky = Some(sky);
+
+    scene.light = Light {
+        color: vp3d::KEY_SUN,
+        intensity: 1.25,
+        ambient: 0.42,
+        softness: 0.04,
+        ..Light::default()
+    }
+    .at_angles([32.0, 52.0]);
+
+    scene.lights = vec![
+        LocalLight::spot(
+            Vec3::new(2.2, 3.6, 2.8),
+            Vec3::new(0.0, size.y * 0.55, 0.0) - Vec3::new(2.2, 3.6, 2.8),
+            vp3d::KEY_SPOT,
+            15.0,
+            12.0,
+            0.42,
+            0.85,
+        ),
+        LocalLight::point(Vec3::new(-2.6, 1.4, 1.6), vp3d::WARM_BOUNCE, 10.5, 9.0),
+        LocalLight::spot(
+            Vec3::new(-1.8, 2.4, -2.5),
+            Vec3::new(0.0, size.y * 0.55, 0.0) - Vec3::new(-1.8, 2.4, -2.5),
+            vp3d::COOL_RIM,
+            14.0,
+            10.0,
+            0.40,
+            0.86,
+        ),
+        LocalLight::point(Vec3::new(0.4, 1.1, 3.0), vp3d::FRONT_FILL, 4.5, 8.5).without_shadows(),
+    ];
+
+    scene.floor = Floor::None;
+    scene.ao_strength = 0.65;
+    scene.ssr_strength = 0.28;
+    scene.exposure = 0.12;
+    scene.view_mode = ViewMode::Lit;
+    scene.post = PostProcess::cinematic();
+    scene.camera_cut = true;
+
+    // Subtle matte turntable disc directly beneath the look-dev hero asset.
+    scene.cubes.push(Cube {
+        shape: Shape::Cylinder,
+        position: Vec3::new(0.0, -0.025, 0.0),
+        scale: Vec3::new(max_dim * 1.15, 0.05, max_dim * 1.15),
+        color: vp3d::TURNTABLE_DECK,
+        look: Look {
+            metallic: 0.22,
+            roughness: Some(0.54),
+            shine: 0.35,
+            ..Look::default()
+        },
+        ..Cube::default()
+    });
+
+    Ok(scene)
+}
+
+fn combine_tangent_normals(baked: &BakedMeshMaps, pbr: &BakedPbrMaps) -> Vec<u8> {
+    let mat_normals = pbr.bake_normal_map();
+    let baked_normals = baked.tangent_normal_rgba8();
+    let total = (pbr.width as usize).saturating_mul(pbr.height as usize);
+    if baked_normals.len() < total * 4 || mat_normals.len() < total * 4 {
+        return mat_normals;
+    }
+
+    let mut out = vec![0u8; total * 4];
+    let (base_px, _) = baked_normals.as_chunks::<4>();
+    let (det_px, _) = mat_normals.as_chunks::<4>();
+    let (out_px, _) = out.as_chunks_mut::<4>();
+
+    for i in 0..total {
+        let bx = (base_px[i][0] as f32 / 255.0) * 2.0 - 1.0;
+        let by = (base_px[i][1] as f32 / 255.0) * 2.0 - 1.0;
+        let bz = (base_px[i][2] as f32 / 255.0) * 2.0 - 1.0;
+
+        let dx = (det_px[i][0] as f32 / 255.0) * 2.0 - 1.0;
+        let dy = (det_px[i][1] as f32 / 255.0) * 2.0 - 1.0;
+        let dz = (det_px[i][2] as f32 / 255.0) * 2.0 - 1.0;
+
+        // UDN tangent-space normal blend preserving both mesh curvature and micro-bump.
+        let n = Vec3::new(bx + dx, by + dy, (bz * dz).max(0.05)).normalize_or(Vec3::Z);
+        out_px[i] = [
+            encode_u8(n.x * 0.5 + 0.5),
+            encode_u8(n.y * 0.5 + 0.5),
+            encode_u8(n.z * 0.5 + 0.5),
+            255,
+        ];
+    }
+    out
+}
+
+/// Pure-Rust, zero-dependency spec-compliant RGBA8 PNG encoder using zlib
+/// uncompressed stored deflate blocks so GLB texture embedding works both with
+/// and without `--features export`.
+fn encode_rgba8_png_stored(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, String> {
+    let row_bytes = (width as usize)
+        .checked_mul(4)
+        .ok_or_else(|| "PNG row dimensions overflowed".to_string())?;
+    let expected = row_bytes
+        .checked_mul(height as usize)
+        .ok_or_else(|| "PNG buffer dimensions overflowed".to_string())?;
+    if width == 0 || height == 0 || rgba.len() < expected {
+        return Err("invalid RGBA8 buffer dimensions for PNG encoding".to_string());
+    }
+
+    let raw_len = (row_bytes + 1) * (height as usize);
+    let mut raw = Vec::with_capacity(raw_len);
+    for y in 0..height as usize {
+        raw.push(0u8); // Filter type 0 (None).
+        let start = y * row_bytes;
+        raw.extend_from_slice(&rgba[start..start + row_bytes]);
+    }
+
+    // Wrap raw scanlines in a valid zlib stream of stored (non-compressed) deflate blocks.
+    let mut zlib = Vec::with_capacity(raw.len() + (raw.len() / 65535 + 1) * 5 + 6);
+    zlib.push(0x78); // CMF: deflate, 32K window.
+    zlib.push(0x01); // FLG: no dict, check bits valid (0x7801 % 31 == 0).
+
+    let mut offset = 0usize;
+    while offset < raw.len() {
+        let remain = raw.len() - offset;
+        let block_len = remain.min(65535);
+        let is_final = u8::from(offset + block_len >= raw.len());
+        zlib.push(is_final);
+        let len_u16 = block_len as u16;
+        let nlen_u16 = !len_u16;
+        zlib.extend_from_slice(&len_u16.to_le_bytes());
+        zlib.extend_from_slice(&nlen_u16.to_le_bytes());
+        zlib.extend_from_slice(&raw[offset..offset + block_len]);
+        offset += block_len;
+    }
+
+    // Adler-32 checksum over raw scanlines.
+    let mut s1 = 1u32;
+    let mut s2 = 0u32;
+    for &b in &raw {
+        s1 = (s1 + u32::from(b)) % 65521;
+        s2 = (s2 + s1) % 65521;
+    }
+    zlib.extend_from_slice(&((s2 << 16) | s1).to_be_bytes());
+
+    let mut out = Vec::with_capacity(zlib.len() + 64);
+    out.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+
+    let mut ihdr = [0u8; 13];
+    ihdr[0..4].copy_from_slice(&width.to_be_bytes());
+    ihdr[4..8].copy_from_slice(&height.to_be_bytes());
+    ihdr[8] = 8; // Bit depth 8.
+    ihdr[9] = 6; // Color type RGBA.
+    ihdr[10] = 0;
+    ihdr[11] = 0;
+    ihdr[12] = 0;
+    push_png_chunk(&mut out, *b"IHDR", &ihdr);
+    push_png_chunk(&mut out, *b"IDAT", &zlib);
+    push_png_chunk(&mut out, *b"IEND", &[]);
+    Ok(out)
+}
+
+fn push_png_chunk(out: &mut Vec<u8>, kind: [u8; 4], data: &[u8]) {
+    out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    out.extend_from_slice(&kind);
+    out.extend_from_slice(data);
+    let mut crc = 0xFFFF_FFFFu32;
+    for &b in kind.iter().chain(data.iter()) {
+        crc ^= u32::from(b);
+        for _ in 0..8 {
+            let mask = (crc & 1).wrapping_neg();
+            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+        }
+    }
+    out.extend_from_slice(&(!crc).to_be_bytes());
+}
+
+// =============================================================================
 // HIERARCHICAL MATERIAL GRAPH AUTO-LAYOUT ENGINE
 // =============================================================================
 
@@ -1107,6 +1943,8 @@ pub struct NodeGraphLayout {
     /// Exact low-level [`rndr_motion::MaterialGraph::node_count`] validated from
     /// [`MaterialStack::compile_to_material_graph`].
     pub compiled_node_count: usize,
+    /// Active global [`MaterialStack::patina_strength`] reflected in layer opacities.
+    pub patina_strength: f32,
 }
 
 /// Geometry mask dependencies extracted recursively from a [`SmartMask`].
@@ -1166,13 +2004,9 @@ impl GeoDeps {
 
 impl NodeGraphLayout {
     /// Compile and validate `stack` via [`MaterialStack::compile_to_material_graph`]
-    /// and construct a clean, non-overlapping 5-column hierarchical node graph:
-    ///
-    /// 1. **Geometry Masks** (`Curvature`, `AO`, `WorldNormal`, `WorldPos`, `Thickness`)
-    /// 2. **SmartMask Nodes** (one per layer, wired from used geometry sources)
-    /// 3. **LayerSurface PBR Nodes** (one per layer with RGB swatch + roughness/metallic/height)
-    /// 4. **LayerBlend Cascade** (ordered bottom-to-top compositing chain)
-    /// 5. **PBR Output Sink** (`Base Color`, `Metallic`, `Roughness`, `Height`)
+    /// and construct a clean, non-overlapping 5-column hierarchical node graph
+    /// reflecting [`MaterialStack::effective_layer_opacity`] and
+    /// [`MaterialStack::patina_strength`].
     pub fn from_stack(stack: &MaterialStack) -> Result<Self, String> {
         let compiled = stack.compile_to_material_graph()?;
         let compiled_node_count = compiled.node_count();
@@ -1180,8 +2014,6 @@ impl NodeGraphLayout {
         let mut nodes = Vec::new();
         let mut wires = Vec::new();
 
-        // Column X positions & fixed card dimensions ensuring wide wire corridors
-        // and strict non-overlap.
         const TOP_Y: f32 = 44.0;
         const COL_X: [f32; 5] = [24.0, 224.0, 444.0, 676.0, 896.0];
         const COL_W: [f32; 5] = [148.0, 166.0, 178.0, 166.0, 166.0];
@@ -1233,14 +2065,12 @@ impl NodeGraphLayout {
         }
 
         // Columns 1, 2, 3: per-layer SmartMask, LayerSurface, and LayerBlend cascade.
-        // Display top layer at the top or bottom-to-top flowing into PBR Output:
-        // placing index 0 at the top and cascading downward keeps every blend wire
-        // clean, monotonic, and visually free of crossings!
         let mut prev_blend_node: Option<usize> = None;
 
         for (layer_idx, layer) in stack.layers.iter().enumerate() {
             let y = TOP_Y + layer_idx as f32 * ROW_STEP;
-            let active = layer.enabled && layer.opacity > 0.0;
+            let eff_opacity = stack.effective_layer_opacity(layer_idx, layer);
+            let active = layer.enabled && eff_opacity > 1e-4;
 
             // Column 1: SmartMask card.
             let mask_rect = Rect {
@@ -1334,7 +2164,7 @@ impl NodeGraphLayout {
                 swatch: Some(layer.surface.base_color),
             });
 
-            // Column 3: LayerBlend card.
+            // Column 3: LayerBlend card showing effective patina-scaled opacity.
             let blend_rect = Rect {
                 x: COL_X[3],
                 y,
@@ -1342,16 +2172,18 @@ impl NodeGraphLayout {
                 h: CARD_H,
             };
             let blend_id = nodes.len();
-            let pct = (layer.opacity * 100.0).round() as u32;
+            let eff_pct = (eff_opacity * 100.0).round() as u32;
             let blend_title = if layer_idx == 0 {
-                format!("Base · {pct}%")
+                format!("Base · {eff_pct}%")
             } else {
-                format!("{} · {pct}%", blend_mode_label(layer.blend_mode))
+                format!("{} · {eff_pct}%", blend_mode_label(layer.blend_mode))
             };
             let blend_sub = if active {
                 format!("L{} Composite", layer_idx + 1)
+            } else if !layer.enabled {
+                format!("L{} Muted", layer_idx + 1)
             } else {
-                format!("L{} Bypassed", layer_idx + 1)
+                format!("L{} Base Finish (0%)", layer_idx + 1)
             };
 
             let mut blend_inputs = Vec::new();
@@ -1396,7 +2228,6 @@ impl NodeGraphLayout {
                 blend_rect.y + blend_rect.h * 0.58,
             ];
 
-            // Wire previous blend output -> Base input.
             if let (Some(prev_id), Some(b_idx)) = (prev_blend_node, base_port_idx) {
                 let from_pos = nodes[prev_id].outputs[0].pos;
                 let to_pos = blend_inputs[b_idx].pos;
@@ -1412,7 +2243,6 @@ impl NodeGraphLayout {
                     active,
                 ));
             }
-            // Wire LayerSurface -> Top input.
             wires.push(make_wire(
                 surf_id,
                 0,
@@ -1424,7 +2254,6 @@ impl NodeGraphLayout {
                 Some(layer_idx),
                 active,
             ));
-            // Wire SmartMask -> Mask input.
             wires.push(make_wire(
                 mask_id,
                 0,
@@ -1502,14 +2331,12 @@ impl NodeGraphLayout {
             }
         }
 
+        let patina_pct = (stack.patina_strength.clamp(0.0, 1.0) * 100.0).round() as u32;
         nodes.push(GraphNodeCard {
             id: out_id,
             category: NodeCategory::PbrOutput,
             title: "PBR OUTPUT".to_string(),
-            subtitle: format!(
-                "Bump {:.1}x · {} ops",
-                stack.bump_strength, compiled_node_count
-            ),
+            subtitle: format!("Patina {patina_pct}% · {compiled_node_count} ops"),
             layer_index: None,
             enabled: true,
             rect: out_rect,
@@ -1524,6 +2351,7 @@ impl NodeGraphLayout {
             wires,
             bounds,
             compiled_node_count,
+            patina_strength: stack.patina_strength,
         })
     }
 }
@@ -1583,7 +2411,7 @@ fn compute_graph_bounds(nodes: &[GraphNodeCard]) -> Rect {
     let mut max_y = f32::NEG_INFINITY;
     for node in nodes {
         min_x = min_x.min(node.rect.x);
-        min_y = min_y.min(node.rect.y - 26.0); // Room for column header labels.
+        min_y = min_y.min(node.rect.y - 26.0);
         max_x = max_x.max(node.rect.x + node.rect.w);
         max_y = max_y.max(node.rect.y + node.rect.h);
     }
@@ -1742,11 +2570,9 @@ pub fn smart_mask_detail(mask: &SmartMask) -> String {
             softness,
         } => format!("HeightBand · Y [{min_y:.2}, {max_y:.2}] · feather {softness:.2}"),
         SmartMask::Invert(inner) => format!("Invert({})", smart_mask_compact_params(inner)),
-        SmartMask::Multiply(a, b) => format!(
-            "Multiply({} × {})",
-            smart_mask_tag(a),
-            smart_mask_tag(b)
-        ),
+        SmartMask::Multiply(a, b) => {
+            format!("Multiply({} × {})", smart_mask_tag(a), smart_mask_tag(b))
+        }
         SmartMask::Max(a, b) => format!("Max({}, {})", smart_mask_tag(a), smart_mask_tag(b)),
     }
 }
