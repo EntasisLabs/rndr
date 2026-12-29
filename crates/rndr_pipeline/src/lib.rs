@@ -1,7 +1,8 @@
 //! Headless 3D asset production pipeline for `rndr`.
 //!
 //! `rndr_pipeline` provides deterministic, GPU-free 3D authoring and asset
-//! compilation tools that interoperate directly with [`rndr_motion`]:
+//! compilation tools that interoperate directly with [`rndr_motion`] and
+//! [`rndr_character`]:
 //!
 //! - [`sdf_sculpt`]: sparse chunked voxel SDF remeshing, smooth organic CSG,
 //!   Surface Nets manifold extraction, multiresolution displacement layers, and
@@ -10,16 +11,54 @@
 //!   and ring tools, inset/extrude/bridge/weld/bevel, hard normals,
 //!   non-destructive [`ModifierStack`], and [`KitbashAssembly`] over
 //!   [`rndr_motion::Form`].
+//! - [`bake`]: feature-guided auto-retopology ([`auto_retopologize`]),
+//!   seam-aware UV unwrapping and packing ([`unwrap_and_pack_uvs`]), and
+//!   BVH-accelerated high-to-low ray baking ([`bake_high_to_low`]) producing
+//!   [`rndr_motion::GeometryMasks`].
+//! - [`material_stack`]: Substance-style geometry-aware PBR [`MaterialStack`]s,
+//!   [`SmartMask`]s, decals, weave generators, and painted [`CustomMaskBitmap`]s
+//!   compiling into [`rndr_motion::MaterialGraph`].
+//! - [`creature`]: arbitrary [`SkeletonTemplate`]s (quadruped, winged dragon,
+//!   serpentine, asymmetric mech, custom limbs), procedural [`AnatomyKind`]
+//!   attachments, auto-skinning, pose-space corrective shapes, and deterministic
+//!   PBD [`ClothSimulator`] compiling into [`rndr_character::Character`] (`.glb`).
+//! - [`recipe`]: Merkle-hashed incremental 7-stage [`AssetRecipe`] DAG,
+//!   [`PipelineCache`], [`AssetPipeline`], and [`FullPipelineExecutor`].
 
 #![deny(missing_docs)]
 
+pub mod bake;
+pub mod creature;
+pub mod material_stack;
 pub mod poly_edit;
+pub mod recipe;
 pub mod sdf_sculpt;
 
+pub use bake::{
+    auto_retopologize, bake_high_to_low, unwrap_and_pack_uvs, BakeConfig, BakeTriMesh,
+    BakedMeshMaps, DensityMask, GuideCurve, RetopoConfig, RetopoResult, UvChartInfo,
+    UvUnwrapConfig, UvUnwrapResult,
+};
+pub use creature::{
+    build_corrective_shape_key, compute_auto_weights, evaluate_corrective_weight,
+    generate_anatomy_mesh, AnatomyAttachment, AnatomyKind, AnatomyMesh, BoneSpec, ClothCollider,
+    ClothGrid, ClothSimConfig, ClothSimulator, CorrectiveShapeSpec, CreatureBaseMesh,
+    CreatureBuilder, CreatureMaterialSpec, LimbSpec, SkeletonTemplate, SkinBindConfig,
+};
+pub use material_stack::{
+    CustomMaskBitmap, LayerSurface, LinearRgb, MaterialLayer, MaterialStack, SmartMask,
+    StackBlendMode,
+};
 pub use poly_edit::{
     AssemblyNode, EdgeAttrs, EdgeId, FaceId, HalfEdge, HalfEdgeId, HalfEdgeMesh, KitbashAssembly,
     KitbashPart, Modifier, ModifierStack, PolyEdge, PolyFace, PolyVertex, RenderTriMesh,
     SymmetryAxis, VertId,
+};
+pub use recipe::{
+    AssetPipeline, AssetRecipe, BakeStageSpec, BuiltinGeometryExecutor, CompileReport,
+    CompiledAsset, FullPipelineExecutor, GeometrySource, HashBuilder, LodStageSpec,
+    MaterialStageSpec, MeshArtifact, PipelineCache, PipelineStageExecutor, RetopoStageSpec,
+    RigArtifact, RigStageSpec, StageHash, StageKind, StagePayload, StageRunRecord,
 };
 pub use sdf_sculpt::{
     extract_surface_mesh, extract_surface_nets, ExtractedMesh, MultiresAlpha, MultiresLevel,

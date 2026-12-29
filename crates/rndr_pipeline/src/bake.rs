@@ -1,0 +1,3261 @@
+//! Guided auto-retopology, seam-aware UV unwrapping and packing, and
+//! BVH-accelerated high-to-low Normal, AO, Curvature, Thickness, and Height baking.
+//!
+//! This module bridges high-resolution sculpted or modeled geometry
+//! ([`ExtractedMesh`], [`RenderTriMesh`]) into game-ready low-poly assets and
+//! tangent-space / geometry texture maps compatible with
+//! [`rndr_motion::MaterialGraph::bake_with_geometry`]:
+//!
+//! - [`auto_retopologize`]: feature-guided QEM decimation via
+//!   [`rndr_motion::simplify_skinned_mesh`] with [`GuideCurve`] and
+//!   [`DensityMask`] protection, followed by tangential Laplacian relaxation
+//!   and exact closest-point BVH projection onto the high-poly surface.
+//! - [`unwrap_and_pack_uvs`]: dihedral-, seam-, material-, and normal-spread-aware
+//!   chart segmentation, local tangent-basis parameterization with uniform texel
+//!   density, and deterministic zero-overlap shelf packing into `[0, 1]^2`.
+//! - [`bake_high_to_low`]: flat AABB triangle-BVH ray baker producing tangent-space
+//!   normals, world normals/positions, signed mean curvature, Fibonacci-hemisphere
+//!   ambient occlusion, inward thickness, signed height, material IDs, and
+//!   UV seam gutter dilation, with direct [`BakedMeshMaps::to_geometry_masks`]
+//!   conversion into [`rndr_motion::GeometryMasks`].
+
+use std::cmp::Ordering;
+use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
+use std::f32::consts::TAU;
+
+use glam::{DVec3, Vec2, Vec3};
+use rndr_motion::{
+    simplify_skinned_mesh, GeometryMasks, MorphTargetDelta, SimplifyOptions, SkinnedMeshInput,
+    SkinnedSimplifyOptions,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::poly_edit::RenderTriMesh;
+use crate::sdf_sculpt::ExtractedMesh;
+
+/// Golden angle in radians (`pi * (3 - sqrt(5))`) for deterministic Fibonacci hemisphere sampling.
+const GOLDEN_ANGLE: f32 = 2.399_963_1;
+
+/// Maximum angular half-cone from a UV chart's mean/seed normal (`75 deg`, i.e., `150 deg` full spread).
+const MAX_CHART_HALF_SPREAD_DEG: f32 = 75.0;
+
+/// Quantization multiplier used when welding coincident 3D vertex positions.
+const WELD_QUANT_SCALE: f64 = 1e5;
+
+/// Maximum leaf triangle count inside [`TriangleBvh`].
+const BVH_LEAF_MAX_TRIS: usize = 4;
+
+// ---------------------------------------------------------------------------
+// 1. Triangle Mesh Input & Guided Auto-Retopology
+// ---------------------------------------------------------------------------
+
+/// Indexed triangle mesh representation used across retopology, UV unwrapping,
+/// and high-to-low ray baking.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct BakeTriMesh {
+    /// Per-vertex 3D positions in mesh space.
+    pub positions: Vec<Vec3>,
+    /// Per-vertex unit shading normals.
+    pub normals: Vec<Vec3>,
+    /// Per-vertex UV texture coordinates.
+    pub uvs: Vec<[f32; 2]>,
+    /// Flattened counter-clockwise triangle vertex indices (`indices.len() % 3 == 0`).
+    pub indices: Vec<u32>,
+    /// Material slot identifier per triangle (`triangle_materials.len() == indices.len() / 3`).
+    pub triangle_materials: Vec<u32>,
+}
+
+impl BakeTriMesh {
+    /// Converts a sculpted [`ExtractedMesh`] into a [`BakeTriMesh`] with default UVs
+    /// and material slot `0`.
+    pub fn from_extracted(mesh: &ExtractedMesh) -> Self {
+        let vert_count = mesh.positions.len();
+        let tri_count = mesh.indices.len() / 3;
+        let mut out = Self {
+            positions: mesh.positions.clone(),
+            normals: if mesh.normals.len() == vert_count {
+                mesh.normals.clone()
+            } else {
+                vec![Vec3::Y; vert_count]
+            },
+            uvs: vec![[0.0, 0.0]; vert_count],
+            indices: mesh.indices.clone(),
+            triangle_materials: vec![0; tri_count],
+        };
+        if mesh.normals.len() != vert_count {
+            out.recompute_smooth_normals();
+        }
+        out
+    }
+
+    /// Converts a triangulated [`RenderTriMesh`] into a [`BakeTriMesh`], preserving
+    /// normals, UVs, and per-triangle material slots.
+    pub fn from_render_tri_mesh(mesh: &RenderTriMesh) -> Self {
+        let vert_count = mesh.positions.len();
+        let tri_count = mesh.indices.len() / 3;
+        let mut uvs = mesh.uvs.clone();
+        uvs.resize(vert_count, [0.0, 0.0]);
+        let mut triangle_materials = mesh.triangle_materials.clone();
+        triangle_materials.resize(tri_count, 0);
+        let mut out = Self {
+            positions: mesh.positions.clone(),
+            normals: if mesh.normals.len() == vert_count {
+                mesh.normals.clone()
+            } else {
+                vec![Vec3::Y; vert_count]
+            },
+            uvs,
+            indices: mesh.indices.clone(),
+            triangle_materials,
+        };
+        if mesh.normals.len() != vert_count {
+            out.recompute_smooth_normals();
+        }
+        out
+    }
+
+    /// Returns the number of triangles in this mesh.
+    pub fn triangle_count(&self) -> usize {
+        self.indices.len() / 3
+    }
+
+    /// Returns the number of vertices in this mesh.
+    pub fn vertex_count(&self) -> usize {
+        self.positions.len()
+    }
+
+    /// Recomputes area-weighted smooth unit vertex normals across coincident
+    /// welded positions so UV/material seams do not introduce shading cracks.
+    pub fn recompute_smooth_normals(&mut self) {
+        self.normals = compute_welded_smooth_normals(&self.positions, &self.indices);
+    }
+
+    /// Validates that the mesh has at least one triangle and all indices are in bounds.
+    fn validate(&self, label: &str) -> Result<(), String> {
+        if self.positions.is_empty() || self.indices.len() < 3 {
+            return Err(format!("{label} mesh has no triangles"));
+        }
+        let v_count = self.positions.len();
+        for &idx in &self.indices {
+            if idx as usize >= v_count {
+                return Err(format!(
+                    "{label} mesh contains out-of-bounds vertex index {idx} (vertex count {v_count})"
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Feature guide curve protecting important anatomical or hard-surface edge loops
+/// (such as eyes, jawline, shoulders, or chamfer lines) during auto-retopology.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct GuideCurve {
+    /// Human-readable curve identifier (e.g. `"eye_loop"` or `"chamfer_ridge"`).
+    pub name: String,
+    /// Ordered 3D polyline points tracing the feature to preserve.
+    pub points: Vec<Vec3>,
+    /// World-space influence distance around the polyline within which vertices are protected.
+    pub influence_extent: f32,
+    /// Preservation strength (`>= 0.0`); larger values retain more detail along the curve.
+    pub weight: f32,
+}
+
+/// Spherical spatial density mask preserving higher triangle density in hero regions
+/// (such as faces, hands, or intricate hard-surface panels).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DensityMask {
+    /// World-space center of the protected density region.
+    pub center: Vec3,
+    /// World-space falloff extent from [`Self::center`].
+    pub extent: f32,
+    /// Relative target density multiplier (`> 1.0` keeps higher density inside the zone).
+    pub density_multiplier: f32,
+}
+
+/// Configuration for guided automatic retopology via [`auto_retopologize`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RetopoConfig {
+    /// Desired triangle count for the output low-poly mesh.
+    pub target_triangle_count: usize,
+    /// Feature guide curves that bias QEM decimation to keep loops near key contours.
+    pub guide_curves: Vec<GuideCurve>,
+    /// Spatial density masks that retain extra triangle budget in hero zones.
+    pub density_masks: Vec<DensityMask>,
+    /// Number of tangential Laplacian smoothing and BVH surface projection passes.
+    pub relax_iterations: u32,
+    /// Whether to preserve boundaries between distinct triangle material slots.
+    pub preserve_material_boundaries: bool,
+}
+
+impl Default for RetopoConfig {
+    fn default() -> Self {
+        Self {
+            target_triangle_count: 1000,
+            guide_curves: Vec::new(),
+            density_masks: Vec::new(),
+            relax_iterations: 2,
+            preserve_material_boundaries: true,
+        }
+    }
+}
+
+/// Output of [`auto_retopologize`] containing the simplified mesh and surface error metrics.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RetopoResult {
+    /// Low-poly triangle mesh relaxed and projected onto the high-poly surface.
+    pub mesh: BakeTriMesh,
+    /// Mean Euclidean distance from low-poly vertices and triangle centroids to the high-poly surface.
+    pub mean_surface_deviation: f32,
+    /// Maximum Euclidean distance from low-poly vertices and triangle centroids to the high-poly surface.
+    pub max_surface_deviation: f32,
+}
+
+/// Automatically retopologizes a high-poly triangle mesh to `config.target_triangle_count`
+/// using [`rndr_motion::simplify_skinned_mesh`] with synthetic morph-target importance
+/// weighting for [`GuideCurve`] and [`DensityMask`] protection, followed by tangential
+/// Laplacian relaxation and closest-point projection onto a high-poly triangle BVH.
+pub fn auto_retopologize(
+    high_poly: &BakeTriMesh,
+    config: &RetopoConfig,
+) -> Result<RetopoResult, String> {
+    high_poly.validate("high-poly")?;
+    if config.target_triangle_count == 0 {
+        return Err("target_triangle_count must be greater than zero".to_string());
+    }
+
+    let bvh = TriangleBvh::build(high_poly);
+    let vert_count = high_poly.positions.len();
+    let tri_count = high_poly.triangle_count();
+
+    let (bounds_min, bounds_max) = mesh_bounds(&high_poly.positions);
+    let center = (bounds_min + bounds_max) * 0.5;
+    let avg_edge = average_edge_length(&high_poly.positions, &high_poly.indices).max(1e-4);
+
+    // Evaluate per-vertex importance from guide curves and density masks.
+    let mut importance = vec![0.0_f32; vert_count];
+    let mut any_importance = false;
+    for (i, &p) in high_poly.positions.iter().enumerate() {
+        let mut imp = 0.0_f32;
+        for curve in &config.guide_curves {
+            if curve.points.is_empty() || curve.influence_extent <= 0.0 || curve.weight <= 0.0 {
+                continue;
+            }
+            let dist = point_to_polyline_distance(p, &curve.points);
+            let t = (1.0 - dist / curve.influence_extent).clamp(0.0, 1.0);
+            if t > 0.0 {
+                imp += curve.weight * smoothstep01(t);
+            }
+        }
+        for mask in &config.density_masks {
+            if mask.extent <= 0.0 || mask.density_multiplier <= 1.0 {
+                continue;
+            }
+            let dist = (p - mask.center).length();
+            let t = (1.0 - dist / mask.extent).clamp(0.0, 1.0);
+            if t > 0.0 {
+                imp += (mask.density_multiplier - 1.0) * smoothstep01(t);
+            }
+        }
+        if imp > 0.0 {
+            importance[i] = imp;
+            any_importance = true;
+        }
+    }
+
+    // Encode importance into synthetic morph targets so `simplify_skinned_mesh`
+    // penalizes edge collapses inside protected zones (`(w*p_u - w*p_v)^2 ~ w^2 * edge_len^2`)
+    // and across zone boundaries (`(w_u - w_v)^2`).
+    let mut morph_targets = Vec::new();
+    if any_importance {
+        let density_deltas: Vec<Vec3> = high_poly
+            .positions
+            .iter()
+            .zip(importance.iter())
+            .map(|(&p, &imp)| (p - center) * imp)
+            .collect();
+        let boundary_deltas: Vec<Vec3> = importance
+            .iter()
+            .map(|&imp| Vec3::new(imp * avg_edge * 0.5, 0.0, 0.0))
+            .collect();
+        morph_targets.push(MorphTargetDelta {
+            name: "__retopo_density".to_string(),
+            position_deltas: density_deltas,
+            normal_deltas: vec![Vec3::ZERO; vert_count],
+        });
+        morph_targets.push(MorphTargetDelta {
+            name: "__retopo_boundary".to_string(),
+            position_deltas: boundary_deltas,
+            normal_deltas: vec![Vec3::ZERO; vert_count],
+        });
+    }
+
+    let normals = if high_poly.normals.len() == vert_count {
+        high_poly.normals.clone()
+    } else {
+        compute_welded_smooth_normals(&high_poly.positions, &high_poly.indices)
+    };
+    let mut uvs = high_poly.uvs.clone();
+    uvs.resize(vert_count, [0.0, 0.0]);
+    let mut triangle_materials = high_poly.triangle_materials.clone();
+    triangle_materials.resize(tri_count, 0);
+
+    let input = SkinnedMeshInput {
+        positions: high_poly.positions.clone(),
+        normals,
+        uvs,
+        indices: high_poly.indices.clone(),
+        skin: Vec::new(),
+        triangle_materials,
+        morph_targets,
+    };
+
+    let target_ratio = (config.target_triangle_count as f32 / tri_count as f32).clamp(0.0, 1.0);
+    let options = SkinnedSimplifyOptions {
+        base: SimplifyOptions {
+            target_ratio,
+            max_error: f64::INFINITY,
+            boundary_weight: 100.0,
+        },
+        preserve_material_boundaries: config.preserve_material_boundaries,
+        preserve_uv_seams: false,
+        skin_weight_penalty: 0.0,
+        morph_preservation_weight: if any_importance { 2.0 } else { 0.0 },
+    };
+
+    let simplified = simplify_skinned_mesh(&input, &options);
+    if simplified.triangle_count() == 0 {
+        return Err("simplification produced an empty mesh".to_string());
+    }
+
+    let mut mesh = BakeTriMesh {
+        positions: simplified.positions,
+        normals: simplified.normals,
+        uvs: simplified.uvs,
+        indices: simplified.indices,
+        triangle_materials: simplified.triangle_materials,
+    };
+
+    if config.relax_iterations > 0 {
+        tangential_relax_and_project(&mut mesh, &bvh, config);
+    }
+
+    mesh.recompute_smooth_normals();
+    let (mean_surface_deviation, max_surface_deviation) = measure_surface_deviation(&mesh, &bvh);
+
+    Ok(RetopoResult {
+        mesh,
+        mean_surface_deviation,
+        max_surface_deviation,
+    })
+}
+
+/// Applies tangential Laplacian smoothing followed by closest-point BVH surface
+/// projection while preserving boundaries, material borders, guide curves, and
+/// positive triangle orientation.
+fn tangential_relax_and_project(mesh: &mut BakeTriMesh, bvh: &TriangleBvh, config: &RetopoConfig) {
+    let v_count = mesh.positions.len();
+    let (weld_id, weld_groups) = build_weld_groups(&mesh.positions);
+    let group_count = weld_groups.len();
+
+    // Build welded 1-ring adjacency, open boundary locks, and material boundary locks.
+    let mut edge_tri_counts: HashMap<(usize, usize), usize> = HashMap::new();
+    let mut group_neighbors: Vec<Vec<usize>> = vec![Vec::new(); group_count];
+    let mut group_tris: Vec<Vec<usize>> = vec![Vec::new(); group_count];
+    let mut group_mats: Vec<HashSet<u32>> = vec![HashSet::new(); group_count];
+
+    for (ti, &[a, b, c]) in mesh.indices.as_chunks::<3>().0.iter().enumerate() {
+        let wa = weld_id[a as usize];
+        let wb = weld_id[b as usize];
+        let wc = weld_id[c as usize];
+        if wa == wb || wb == wc || wc == wa {
+            continue;
+        }
+        let mat = mesh.triangle_materials.get(ti).copied().unwrap_or(0);
+        for &w in &[wa, wb, wc] {
+            group_tris[w].push(ti);
+            group_mats[w].insert(mat);
+        }
+        for (u, v) in [(wa, wb), (wb, wc), (wc, wa)] {
+            *edge_tri_counts.entry(edge_key_usize(u, v)).or_insert(0) += 1;
+            group_neighbors[u].push(v);
+            group_neighbors[v].push(u);
+        }
+    }
+
+    for nbrs in &mut group_neighbors {
+        nbrs.sort_unstable();
+        nbrs.dedup();
+    }
+
+    let mut locked = vec![false; group_count];
+    for (&(u, v), &count) in &edge_tri_counts {
+        if count == 1 {
+            locked[u] = true;
+            locked[v] = true;
+        }
+    }
+    if config.preserve_material_boundaries {
+        for (w, mats) in group_mats.iter().enumerate() {
+            if mats.len() > 1 {
+                locked[w] = true;
+            }
+        }
+    }
+
+    // Dampen smoothing step near guide curves so protected feature loops stay anchored.
+    let mut damp = vec![1.0_f32; group_count];
+    for (w, members) in weld_groups.iter().enumerate() {
+        let Some(&first_v) = members.first() else {
+            continue;
+        };
+        let p = mesh.positions[first_v];
+        let mut guide_imp = 0.0_f32;
+        for curve in &config.guide_curves {
+            if curve.points.is_empty() || curve.influence_extent <= 0.0 || curve.weight <= 0.0 {
+                continue;
+            }
+            let dist = point_to_polyline_distance(p, &curve.points);
+            let t = (1.0 - dist / curve.influence_extent).clamp(0.0, 1.0);
+            guide_imp += curve.weight * smoothstep01(t);
+        }
+        damp[w] = 1.0 / (1.0 + guide_imp * 2.0);
+    }
+
+    let mut group_pos: Vec<Vec3> = weld_groups
+        .iter()
+        .map(|m| m.first().map_or(Vec3::ZERO, |&vi| mesh.positions[vi]))
+        .collect();
+    let mut next_pos = group_pos.clone();
+
+    for _ in 0..config.relax_iterations {
+        let smooth_normals = compute_welded_smooth_normals(&mesh.positions, &mesh.indices);
+        for w in 0..group_count {
+            if locked[w] || group_neighbors[w].is_empty() || weld_groups[w].is_empty() {
+                next_pos[w] = group_pos[w];
+                continue;
+            }
+            let p = group_pos[w];
+            let n = smooth_normals[weld_groups[w][0]].normalize_or(Vec3::Y);
+            let mut centroid = Vec3::ZERO;
+            for &nb in &group_neighbors[w] {
+                centroid += group_pos[nb];
+            }
+            centroid /= group_neighbors[w].len() as f32;
+
+            let delta = centroid - p;
+            let tangent_delta = delta - n * delta.dot(n);
+            let relaxed = p + tangent_delta * (0.35 * damp[w]);
+            let projected = bvh.closest_point(relaxed).map_or(relaxed, |hit| hit.point);
+
+            if preserves_incident_orientation(
+                &mesh.positions,
+                &mesh.indices,
+                &group_tris[w],
+                w,
+                &weld_id,
+                projected,
+            ) {
+                next_pos[w] = projected;
+            } else {
+                next_pos[w] = bvh.closest_point(p).map_or(p, |hit| {
+                    if preserves_incident_orientation(
+                        &mesh.positions,
+                        &mesh.indices,
+                        &group_tris[w],
+                        w,
+                        &weld_id,
+                        hit.point,
+                    ) {
+                        hit.point
+                    } else {
+                        p
+                    }
+                });
+            }
+        }
+
+        group_pos.copy_from_slice(&next_pos);
+        for vi in 0..v_count {
+            mesh.positions[vi] = group_pos[weld_id[vi]];
+        }
+    }
+}
+
+/// Verifies that moving weld group `target_w` to `new_pos` does not flip or collapse
+/// any incident triangle's normal.
+fn preserves_incident_orientation(
+    positions: &[Vec3],
+    indices: &[u32],
+    incident_tris: &[usize],
+    target_w: usize,
+    weld_id: &[usize],
+    new_pos: Vec3,
+) -> bool {
+    for &ti in incident_tris {
+        let base = ti * 3;
+        let i0 = indices[base] as usize;
+        let i1 = indices[base + 1] as usize;
+        let i2 = indices[base + 2] as usize;
+        let p0 = positions[i0];
+        let p1 = positions[i1];
+        let p2 = positions[i2];
+        let old_cross = (p1 - p0).cross(p2 - p0);
+        let old_len = old_cross.length();
+        if old_len <= 1e-10 {
+            continue;
+        }
+        let q0 = if weld_id[i0] == target_w { new_pos } else { p0 };
+        let q1 = if weld_id[i1] == target_w { new_pos } else { p1 };
+        let q2 = if weld_id[i2] == target_w { new_pos } else { p2 };
+        let new_cross = (q1 - q0).cross(q2 - q0);
+        let new_len = new_cross.length();
+        if new_len <= 1e-10 {
+            return false;
+        }
+        if (old_cross / old_len).dot(new_cross / new_len) < 0.25 {
+            return false;
+        }
+    }
+    true
+}
+
+/// Measures mean and maximum Euclidean distance from a low-poly mesh's vertices and
+/// triangle centroids to the high-poly [`TriangleBvh`].
+fn measure_surface_deviation(low_poly: &BakeTriMesh, bvh: &TriangleBvh) -> (f32, f32) {
+    let mut sum = 0.0_f64;
+    let mut max_d = 0.0_f32;
+    let mut samples = 0usize;
+
+    for &p in &low_poly.positions {
+        if let Some(hit) = bvh.closest_point(p) {
+            let d = hit.dist_sq.sqrt();
+            sum += d as f64;
+            max_d = max_d.max(d);
+            samples += 1;
+        }
+    }
+    for &[a, b, c] in low_poly.indices.as_chunks::<3>().0 {
+        let centroid = (low_poly.positions[a as usize]
+            + low_poly.positions[b as usize]
+            + low_poly.positions[c as usize])
+            / 3.0;
+        if let Some(hit) = bvh.closest_point(centroid) {
+            let d = hit.dist_sq.sqrt();
+            sum += d as f64;
+            max_d = max_d.max(d);
+            samples += 1;
+        }
+    }
+
+    if samples == 0 {
+        (0.0, 0.0)
+    } else {
+        ((sum / samples as f64) as f32, max_d)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 2. Seam-Aware UV Unwrap & Deterministic Island Packing
+// ---------------------------------------------------------------------------
+
+/// Configuration for automatic seam-aware UV chart unwrapping and island packing.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct UvUnwrapConfig {
+    /// Dihedral angle threshold in degrees above which adjacent faces split into separate charts.
+    pub angle_threshold_deg: f32,
+    /// Minimum texel gutter maintained between packed UV charts.
+    pub gutter_px: u32,
+    /// Reference texture atlas resolution in texels used to convert [`Self::gutter_px`] to UV space.
+    pub atlas_size: u32,
+    /// Whether triangles with different material slots are forced into separate UV charts.
+    pub split_by_material: bool,
+}
+
+impl Default for UvUnwrapConfig {
+    fn default() -> Self {
+        Self {
+            angle_threshold_deg: 66.0,
+            gutter_px: 4,
+            atlas_size: 512,
+            split_by_material: true,
+        }
+    }
+}
+
+/// Summary metadata for one packed UV island emitted by [`unwrap_and_pack_uvs`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct UvChartInfo {
+    /// Zero-based chart identifier.
+    pub chart_id: usize,
+    /// Number of triangles contained in this chart.
+    pub triangle_count: usize,
+    /// Lower-left `(u, v)` corner of the chart's packed bounding box in `[0, 1]^2`.
+    pub uv_min: [f32; 2],
+    /// Upper-right `(u, v)` corner of the chart's packed bounding box in `[0, 1]^2`.
+    pub uv_max: [f32; 2],
+    /// Material slot assigned to triangles in this chart.
+    pub material_slot: u32,
+}
+
+/// Result of [`unwrap_and_pack_uvs`], including the seam-split UV-mapped mesh,
+/// chart bounding metadata, and overall packing efficiency.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UvUnwrapResult {
+    /// Output mesh with clean seam-split vertices and valid UVs strictly inside `[0, 1]^2`.
+    pub mesh: BakeTriMesh,
+    /// Metadata and packed bounding rectangles for every chart.
+    pub charts: Vec<UvChartInfo>,
+    /// Packing efficiency in `0.0..=1.0` (sum of packed 2D chart areas divided by `[0, 1]^2`).
+    pub packing_efficiency: f32,
+}
+
+/// Intermediate chart representation prior to final atlas placement.
+struct ParameterizedChart {
+    chart_id: usize,
+    material_slot: u32,
+    tris: Vec<usize>,
+    /// Unique welded vertex IDs belonging to this chart, in deterministic order.
+    weld_verts: Vec<usize>,
+    /// Local UV coordinates normalized to `[0, width] x [0, height]` with uniform 3D texel density.
+    local_uvs: Vec<[f32; 2]>,
+    width: f32,
+    height: f32,
+    uv_area_unscaled: f32,
+}
+
+/// Candidate entry for best-first chart flood-fill prioritization.
+#[derive(Clone, Copy, Debug)]
+struct ChartCandidate {
+    alignment: f32,
+    tri: usize,
+}
+
+impl PartialEq for ChartCandidate {
+    fn eq(&self, other: &Self) -> bool {
+        self.alignment.to_bits() == other.alignment.to_bits() && self.tri == other.tri
+    }
+}
+
+impl Eq for ChartCandidate {}
+
+impl PartialOrd for ChartCandidate {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for ChartCandidate {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.alignment
+            .total_cmp(&other.alignment)
+            .then_with(|| other.tri.cmp(&self.tri))
+    }
+}
+
+/// Segments `mesh` into seam-, material-, dihedral-, and normal-spread-bounded UV charts,
+/// parameterizes each chart onto its local tangent basis with uniform texel density,
+/// and deterministically packs all charts into `[0, 1]^2` with zero overlapping
+/// bounding boxes.
+pub fn unwrap_and_pack_uvs(
+    mesh: &BakeTriMesh,
+    explicit_seams: &[(u32, u32)],
+    config: &UvUnwrapConfig,
+) -> Result<UvUnwrapResult, String> {
+    mesh.validate("unwrap input")?;
+    if config.atlas_size == 0 {
+        return Err("atlas_size must be greater than zero".to_string());
+    }
+
+    let tri_count = mesh.triangle_count();
+    let vert_count = mesh.positions.len();
+    let (weld_id, _) = build_weld_groups(&mesh.positions);
+
+    let mut seam_raw_edges: HashSet<(u32, u32)> = HashSet::with_capacity(explicit_seams.len());
+    let mut seam_welded_edges: HashSet<(usize, usize)> =
+        HashSet::with_capacity(explicit_seams.len());
+    for &(a, b) in explicit_seams {
+        seam_raw_edges.insert((a.min(b), a.max(b)));
+        if (a as usize) < vert_count && (b as usize) < vert_count {
+            let wa = weld_id[a as usize];
+            let wb = weld_id[b as usize];
+            if wa != wb {
+                seam_welded_edges.insert(edge_key_usize(wa, wb));
+            }
+        }
+    }
+
+    struct IncidentEdgeTri {
+        tri: usize,
+        raw_edge: (u32, u32),
+    }
+
+    let mut tri_normals = Vec::with_capacity(tri_count);
+    let mut tri_areas = Vec::with_capacity(tri_count);
+    let mut tri_mats = Vec::with_capacity(tri_count);
+    let mut welded_edge_to_tris: BTreeMap<(usize, usize), Vec<IncidentEdgeTri>> = BTreeMap::new();
+
+    for (ti, &[i0, i1, i2]) in mesh.indices.as_chunks::<3>().0.iter().enumerate() {
+        let p0 = mesh.positions[i0 as usize];
+        let p1 = mesh.positions[i1 as usize];
+        let p2 = mesh.positions[i2 as usize];
+        let cross = (p1 - p0).cross(p2 - p0);
+        let len = cross.length();
+        tri_areas.push(0.5 * len);
+        tri_normals.push(if len > 1e-10 { cross / len } else { Vec3::Y });
+        tri_mats.push(mesh.triangle_materials.get(ti).copied().unwrap_or(0));
+
+        for (a, b) in [(i0, i1), (i1, i2), (i2, i0)] {
+            let wa = weld_id[a as usize];
+            let wb = weld_id[b as usize];
+            if wa != wb {
+                welded_edge_to_tris
+                    .entry(edge_key_usize(wa, wb))
+                    .or_default()
+                    .push(IncidentEdgeTri {
+                        tri: ti,
+                        raw_edge: (a.min(b), a.max(b)),
+                    });
+            }
+        }
+    }
+
+    // Build triangle adjacency across non-seam welded edges.
+    let mut tri_adj: Vec<Vec<usize>> = vec![Vec::new(); tri_count];
+    for (&w_edge, incident) in &welded_edge_to_tris {
+        if seam_welded_edges.contains(&w_edge) {
+            continue;
+        }
+        if incident
+            .iter()
+            .any(|inc| seam_raw_edges.contains(&inc.raw_edge))
+        {
+            continue;
+        }
+        if incident.len() == 2 {
+            let t0 = incident[0].tri;
+            let t1 = incident[1].tri;
+            if t0 != t1 {
+                tri_adj[t0].push(t1);
+                tri_adj[t1].push(t0);
+            }
+        }
+    }
+    for nbrs in &mut tri_adj {
+        nbrs.sort_unstable();
+        nbrs.dedup();
+    }
+
+    let cos_dihedral = config
+        .angle_threshold_deg
+        .clamp(0.0, 180.0)
+        .to_radians()
+        .cos();
+    let cos_spread = MAX_CHART_HALF_SPREAD_DEG.to_radians().cos();
+
+    // Segment triangles into connected low-distortion charts.
+    let mut visited = vec![false; tri_count];
+    let mut chart_tri_lists: Vec<Vec<usize>> = Vec::new();
+    for seed in 0..tri_count {
+        if visited[seed] {
+            continue;
+        }
+        visited[seed] = true;
+        let seed_mat = tri_mats[seed];
+        let seed_n = tri_normals[seed];
+        let mut weighted_n = seed_n * tri_areas[seed].max(1e-6);
+        let mut chart_tris = vec![seed];
+        let mut frontier = BinaryHeap::new();
+
+        for &nb in &tri_adj[seed] {
+            if !visited[nb] {
+                frontier.push(ChartCandidate {
+                    alignment: tri_normals[nb].dot(seed_n),
+                    tri: nb,
+                });
+            }
+        }
+
+        while let Some(cand) = frontier.pop() {
+            let nb = cand.tri;
+            if visited[nb] {
+                continue;
+            }
+            if config.split_by_material && tri_mats[nb] != seed_mat {
+                continue;
+            }
+            let nb_n = tri_normals[nb];
+            let avg_n = weighted_n.normalize_or(seed_n);
+
+            // Check dihedral angle against at least one already-admitted neighbor in this chart.
+            let dihedral_ok = tri_adj[nb].iter().any(|&adj| {
+                chart_tris.contains(&adj) && tri_normals[adj].dot(nb_n) >= cos_dihedral
+            });
+            if !dihedral_ok {
+                continue;
+            }
+            // Enforce <= 150 deg cone spread so closed shells split cleanly without foldovers.
+            if nb_n.dot(seed_n) < cos_spread || nb_n.dot(avg_n) < cos_spread {
+                continue;
+            }
+
+            let candidate_avg = (weighted_n + nb_n * tri_areas[nb].max(1e-6)).normalize_or(seed_n);
+            let all_positive = chart_tris
+                .iter()
+                .all(|&ct| tri_normals[ct].dot(candidate_avg) >= 0.15);
+            if !all_positive || nb_n.dot(candidate_avg) < 0.15 {
+                continue;
+            }
+
+            visited[nb] = true;
+            weighted_n += nb_n * tri_areas[nb].max(1e-6);
+            chart_tris.push(nb);
+
+            let updated_avg = weighted_n.normalize_or(seed_n);
+            for &next_nb in &tri_adj[nb] {
+                if !visited[next_nb] {
+                    frontier.push(ChartCandidate {
+                        alignment: tri_normals[next_nb].dot(updated_avg),
+                        tri: next_nb,
+                    });
+                }
+            }
+        }
+
+        chart_tris.sort_unstable();
+        chart_tri_lists.push(chart_tris);
+    }
+
+    // Parameterize each chart onto its tangent plane with uniform 3D texel density.
+    let mut charts: Vec<ParameterizedChart> = Vec::with_capacity(chart_tri_lists.len());
+    for (chart_id, tris) in chart_tri_lists.into_iter().enumerate() {
+        charts.push(parameterize_chart(
+            chart_id,
+            tris,
+            mesh,
+            &weld_id,
+            &tri_normals,
+            &tri_areas,
+            &tri_mats,
+        ));
+    }
+
+    // Deterministically pack all charts into [0, 1]^2 with gutter margins.
+    let desired_gutter = (config.gutter_px as f32 / config.atlas_size as f32).clamp(0.0, 0.1);
+    let (scale, placements) = pack_charts_deterministic(&charts, desired_gutter);
+
+    // Emit seam-split output mesh and per-chart bounding rectangles.
+    let mut out_positions = Vec::new();
+    let mut out_normals = Vec::new();
+    let mut out_uvs = Vec::new();
+    let mut out_indices = Vec::with_capacity(mesh.indices.len());
+    let mut out_materials = Vec::with_capacity(tri_count);
+    let mut chart_infos = Vec::with_capacity(charts.len());
+    let mut total_packed_uv_area = 0.0_f32;
+
+    let input_has_normals = mesh.normals.len() == vert_count;
+
+    for (chart_idx, chart) in charts.iter().enumerate() {
+        let (origin_u, origin_v) = placements[chart_idx];
+        let mut vert_remap: HashMap<usize, u32> = HashMap::with_capacity(chart.weld_verts.len());
+        let mut uv_min = [f32::INFINITY, f32::INFINITY];
+        let mut uv_max = [f32::NEG_INFINITY, f32::NEG_INFINITY];
+
+        // Emit chart vertices using the first encountered raw vertex per welded vertex for position/normal.
+        let mut rep_raw_vert: HashMap<usize, usize> =
+            HashMap::with_capacity(chart.weld_verts.len());
+        for &ti in &chart.tris {
+            let base = ti * 3;
+            for k in 0..3 {
+                let raw_v = mesh.indices[base + k] as usize;
+                let w = weld_id[raw_v];
+                rep_raw_vert.entry(w).or_insert(raw_v);
+            }
+        }
+
+        for (local_i, &w) in chart.weld_verts.iter().enumerate() {
+            let raw_v = rep_raw_vert[&w];
+            let local = chart.local_uvs[local_i];
+            let u = (origin_u + local[0] * scale).clamp(0.0, 1.0);
+            let v = (origin_v + local[1] * scale).clamp(0.0, 1.0);
+            uv_min[0] = uv_min[0].min(u);
+            uv_min[1] = uv_min[1].min(v);
+            uv_max[0] = uv_max[0].max(u);
+            uv_max[1] = uv_max[1].max(v);
+
+            let new_idx = out_positions.len() as u32;
+            vert_remap.insert(w, new_idx);
+            out_positions.push(mesh.positions[raw_v]);
+            out_normals.push(if input_has_normals {
+                mesh.normals[raw_v]
+            } else {
+                Vec3::Y
+            });
+            out_uvs.push([u, v]);
+        }
+
+        for &ti in &chart.tris {
+            let base = ti * 3;
+            let n0 = vert_remap[&weld_id[mesh.indices[base] as usize]];
+            let n1 = vert_remap[&weld_id[mesh.indices[base + 1] as usize]];
+            let n2 = vert_remap[&weld_id[mesh.indices[base + 2] as usize]];
+            out_indices.push(n0);
+            out_indices.push(n1);
+            out_indices.push(n2);
+            out_materials.push(tri_mats[ti]);
+
+            let a = Vec2::from(out_uvs[n0 as usize]);
+            let b = Vec2::from(out_uvs[n1 as usize]);
+            let c = Vec2::from(out_uvs[n2 as usize]);
+            total_packed_uv_area += 0.5 * ((b - a).perp_dot(c - a)).abs();
+        }
+
+        if !uv_min[0].is_finite() {
+            uv_min = [origin_u, origin_v];
+            uv_max = [origin_u, origin_v];
+        }
+
+        chart_infos.push(UvChartInfo {
+            chart_id: chart.chart_id,
+            triangle_count: chart.tris.len(),
+            uv_min,
+            uv_max,
+            material_slot: chart.material_slot,
+        });
+    }
+
+    let mut out_mesh = BakeTriMesh {
+        positions: out_positions,
+        normals: out_normals,
+        uvs: out_uvs,
+        indices: out_indices,
+        triangle_materials: out_materials,
+    };
+    if !input_has_normals {
+        out_mesh.recompute_smooth_normals();
+    }
+
+    Ok(UvUnwrapResult {
+        mesh: out_mesh,
+        charts: chart_infos,
+        packing_efficiency: total_packed_uv_area.clamp(0.0, 1.0),
+    })
+}
+
+/// Projects a single chart onto its area-weighted tangent frame, applies 1-pass
+/// orientation-preserving interior relaxation, aligns horizontally, and scales to
+/// match 3D surface area for uniform texel density.
+fn parameterize_chart(
+    chart_id: usize,
+    tris: Vec<usize>,
+    mesh: &BakeTriMesh,
+    weld_id: &[usize],
+    tri_normals: &[Vec3],
+    tri_areas: &[f32],
+    tri_mats: &[u32],
+) -> ParameterizedChart {
+    let material_slot = tris.first().map_or(0, |&ti| tri_mats[ti]);
+    let mut avg_n = Vec3::ZERO;
+    let mut area_3d = 0.0_f32;
+    let mut weld_verts = Vec::new();
+    let mut weld_to_local: HashMap<usize, usize> = HashMap::new();
+    let mut weld_pos: Vec<Vec3> = Vec::new();
+
+    for &ti in &tris {
+        let area = tri_areas[ti];
+        area_3d += area;
+        avg_n += tri_normals[ti] * area.max(1e-6);
+        let base = ti * 3;
+        for k in 0..3 {
+            let raw_v = mesh.indices[base + k] as usize;
+            let w = weld_id[raw_v];
+            if let std::collections::hash_map::Entry::Vacant(e) = weld_to_local.entry(w) {
+                let local_i = weld_verts.len();
+                e.insert(local_i);
+                weld_verts.push(w);
+                weld_pos.push(mesh.positions[raw_v]);
+            }
+        }
+    }
+
+    let n_axis = avg_n.normalize_or(Vec3::Y);
+    let (t_axis, b_axis) = orthonormal_basis(n_axis);
+
+    let mut local_uvs: Vec<[f32; 2]> = weld_pos
+        .iter()
+        .map(|&p| [p.dot(t_axis), p.dot(b_axis)])
+        .collect();
+
+    // 1-pass interior UV relaxation preserving positive triangle orientation.
+    let local_tris: Vec<[usize; 3]> = tris
+        .iter()
+        .map(|&ti| {
+            let base = ti * 3;
+            [
+                weld_to_local[&weld_id[mesh.indices[base] as usize]],
+                weld_to_local[&weld_id[mesh.indices[base + 1] as usize]],
+                weld_to_local[&weld_id[mesh.indices[base + 2] as usize]],
+            ]
+        })
+        .collect();
+    relax_chart_interior_uvs(&mut local_uvs, &local_tris);
+
+    // Align chart along its principal 2D axis (orientation-preserving rotation) to pack tighter.
+    align_chart_principal_axis(&mut local_uvs);
+
+    // Normalize scale to preserve uniform texel density relative to 3D surface area.
+    let mut area_2d = 0.0_f32;
+    for &[a, b, c] in &local_tris {
+        let pa = Vec2::from(local_uvs[a]);
+        let pb = Vec2::from(local_uvs[b]);
+        let pc = Vec2::from(local_uvs[c]);
+        area_2d += 0.5 * ((pb - pa).perp_dot(pc - pa)).abs();
+    }
+    if area_2d > 1e-12 && area_3d > 1e-12 {
+        let density_scale = (area_3d / area_2d).sqrt();
+        for uv in &mut local_uvs {
+            uv[0] *= density_scale;
+            uv[1] *= density_scale;
+        }
+        area_2d *= density_scale * density_scale;
+    }
+
+    // Shift to [0, width] x [0, height]; rotate +90 deg if taller than wide so shelves pack tightly.
+    let (mut min_uv, mut max_uv) = uv_bounds(&local_uvs);
+    if (max_uv[1] - min_uv[1]) > (max_uv[0] - min_uv[0]) {
+        for uv in &mut local_uvs {
+            let (u, v) = (uv[0], uv[1]);
+            uv[0] = -v;
+            uv[1] = u;
+        }
+        (min_uv, max_uv) = uv_bounds(&local_uvs);
+    }
+
+    for uv in &mut local_uvs {
+        uv[0] -= min_uv[0];
+        uv[1] -= min_uv[1];
+    }
+
+    let width = (max_uv[0] - min_uv[0]).max(1e-5);
+    let height = (max_uv[1] - min_uv[1]).max(1e-5);
+
+    ParameterizedChart {
+        chart_id,
+        material_slot,
+        tris,
+        weld_verts,
+        local_uvs,
+        width,
+        height,
+        uv_area_unscaled: area_2d.max(width * height * 1e-4),
+    }
+}
+
+/// Applies one pass of spring relaxation to non-boundary chart vertices while rejecting
+/// any displacement that flips or degenerates an incident 2D triangle.
+fn relax_chart_interior_uvs(uvs: &mut [[f32; 2]], tris: &[[usize; 3]]) {
+    let n = uvs.len();
+    if n < 4 || tris.len() < 2 {
+        return;
+    }
+    let mut edge_counts: HashMap<(usize, usize), usize> = HashMap::new();
+    let mut neighbors: Vec<Vec<usize>> = vec![Vec::new(); n];
+    let mut vert_tris: Vec<Vec<usize>> = vec![Vec::new(); n];
+
+    for (ti, &[a, b, c]) in tris.iter().enumerate() {
+        vert_tris[a].push(ti);
+        vert_tris[b].push(ti);
+        vert_tris[c].push(ti);
+        for (u, v) in [(a, b), (b, c), (c, a)] {
+            *edge_counts.entry(edge_key_usize(u, v)).or_insert(0) += 1;
+            neighbors[u].push(v);
+            neighbors[v].push(u);
+        }
+    }
+
+    let mut is_boundary = vec![false; n];
+    for (&(u, v), &count) in &edge_counts {
+        if count == 1 {
+            is_boundary[u] = true;
+            is_boundary[v] = true;
+        }
+    }
+
+    let snapshot = uvs.to_vec();
+    for vi in 0..n {
+        if is_boundary[vi] || neighbors[vi].is_empty() {
+            continue;
+        }
+        neighbors[vi].sort_unstable();
+        neighbors[vi].dedup();
+        let mut avg = Vec2::ZERO;
+        for &nb in &neighbors[vi] {
+            avg += Vec2::from(snapshot[nb]);
+        }
+        avg /= neighbors[vi].len() as f32;
+        let orig = Vec2::from(uvs[vi]);
+        let cand = orig.lerp(avg, 0.25);
+
+        let mut ok = true;
+        for &ti in &vert_tris[vi] {
+            let [a, b, c] = tris[ti];
+            let pa = Vec2::from(uvs[a]);
+            let pb = Vec2::from(uvs[b]);
+            let pc = Vec2::from(uvs[c]);
+            let old_signed = (pb - pa).perp_dot(pc - pa);
+            let qa = if a == vi { cand } else { pa };
+            let qb = if b == vi { cand } else { pb };
+            let qc = if c == vi { cand } else { pc };
+            let new_signed = (qb - qa).perp_dot(qc - qa);
+            if old_signed > 1e-10 && new_signed <= 1e-10 {
+                ok = false;
+                break;
+            }
+            if old_signed < -1e-10 && new_signed >= -1e-10 {
+                ok = false;
+                break;
+            }
+        }
+        if ok {
+            uvs[vi] = [cand.x, cand.y];
+        }
+    }
+}
+
+/// Rotates a chart's 2D UV points around the origin using a 2x2 PCA principal axis
+/// (pure rotation with determinant `+1`) to minimize axis-aligned bounding box waste.
+fn align_chart_principal_axis(uvs: &mut [[f32; 2]]) {
+    if uvs.len() < 3 {
+        return;
+    }
+    let mut mean = Vec2::ZERO;
+    for &uv in uvs.iter() {
+        mean += Vec2::from(uv);
+    }
+    mean /= uvs.len() as f32;
+
+    let mut cxx = 0.0_f64;
+    let mut cxy = 0.0_f64;
+    let mut cyy = 0.0_f64;
+    for &uv in uvs.iter() {
+        let dx = (uv[0] - mean.x) as f64;
+        let dy = (uv[1] - mean.y) as f64;
+        cxx += dx * dx;
+        cxy += dx * dy;
+        cyy += dy * dy;
+    }
+    if cxy.abs() < 1e-12 && (cxx - cyy).abs() < 1e-12 {
+        return;
+    }
+    let theta = 0.5 * (2.0 * cxy).atan2(cxx - cyy);
+    let cos_t = theta.cos() as f32;
+    let sin_t = theta.sin() as f32;
+
+    // Compare rotated bbox area against original bbox area; apply only if tighter.
+    let (orig_min, orig_max) = uv_bounds(uvs);
+    let orig_area = (orig_max[0] - orig_min[0]) * (orig_max[1] - orig_min[1]);
+
+    let mut rot_min = [f32::INFINITY; 2];
+    let mut rot_max = [f32::NEG_INFINITY; 2];
+    for &uv in uvs.iter() {
+        let ru = uv[0] * cos_t + uv[1] * sin_t;
+        let rv = -uv[0] * sin_t + uv[1] * cos_t;
+        rot_min[0] = rot_min[0].min(ru);
+        rot_min[1] = rot_min[1].min(rv);
+        rot_max[0] = rot_max[0].max(ru);
+        rot_max[1] = rot_max[1].max(rv);
+    }
+    let rot_area = (rot_max[0] - rot_min[0]) * (rot_max[1] - rot_min[1]);
+    if rot_area + 1e-7 < orig_area {
+        for uv in uvs.iter_mut() {
+            let (u, v) = (uv[0], uv[1]);
+            uv[0] = u * cos_t + v * sin_t;
+            uv[1] = -u * sin_t + v * cos_t;
+        }
+    }
+}
+
+/// Deterministically packs all parameterized charts into `[0, 1]^2` using a
+/// height-sorted shelf packer paired with binary search over uniform global scale.
+fn pack_charts_deterministic(
+    charts: &[ParameterizedChart],
+    desired_gutter: f32,
+) -> (f32, Vec<(f32, f32)>) {
+    if charts.is_empty() {
+        return (1.0, Vec::new());
+    }
+
+    let mut order: Vec<usize> = (0..charts.len()).collect();
+    order.sort_by(|&a, &b| {
+        charts[b]
+            .height
+            .total_cmp(&charts[a].height)
+            .then_with(|| charts[b].width.total_cmp(&charts[a].width))
+            .then_with(|| charts[a].chart_id.cmp(&charts[b].chart_id))
+    });
+
+    let total_rect_area: f32 = charts
+        .iter()
+        .map(|c| c.width * c.height + c.uv_area_unscaled * 0.0)
+        .sum::<f32>()
+        .max(1e-8);
+
+    // If extremely many charts exceed atlas capacity at `desired_gutter`, gracefully
+    // reduce effective gutter until packing succeeds.
+    let mut gutter = desired_gutter;
+    let mut best_scale = 0.0_f32;
+    let mut best_placements = vec![(0.0_f32, 0.0_f32); charts.len()];
+
+    for _attempt in 0..8 {
+        let border = gutter * 0.5;
+        let usable = (1.0 - 2.0 * border).max(1e-4);
+        let mut hi = (usable / total_rect_area.sqrt()) * 1.5;
+        let mut lo = 0.0_f32;
+
+        // Ensure `hi` actually fails (upper bound).
+        while try_shelf_pack(charts, &order, hi, gutter, border).is_some() && hi < 1e6 {
+            lo = hi;
+            hi *= 2.0;
+        }
+        // Check whether a tiny positive scale fits with this gutter.
+        let tiny = (usable / (charts.len() as f32 + 1.0)) * 1e-3;
+        if lo == 0.0 {
+            if let Some(p) = try_shelf_pack(charts, &order, tiny, gutter, border) {
+                lo = tiny;
+                best_scale = tiny;
+                best_placements = p;
+            } else {
+                gutter *= 0.5;
+                continue;
+            }
+        }
+
+        for _ in 0..28 {
+            let mid = 0.5 * (lo + hi);
+            if let Some(placements) = try_shelf_pack(charts, &order, mid, gutter, border) {
+                lo = mid;
+                best_scale = mid;
+                best_placements = placements;
+            } else {
+                hi = mid;
+            }
+        }
+        break;
+    }
+
+    (best_scale, best_placements)
+}
+
+/// Attempts a deterministic shelf layout at uniform scale `scale` with `gutter`
+/// spacing and `border` outer margin.
+fn try_shelf_pack(
+    charts: &[ParameterizedChart],
+    order: &[usize],
+    scale: f32,
+    gutter: f32,
+    border: f32,
+) -> Option<Vec<(f32, f32)>> {
+    let limit = 1.0 - border;
+    let usable = limit - border;
+    if usable <= 0.0 {
+        return None;
+    }
+
+    let mut placements = vec![(0.0_f32, 0.0_f32); charts.len()];
+    let mut cursor_x = border;
+    let mut cursor_y = border;
+    let mut shelf_h = 0.0_f32;
+
+    for &ci in order {
+        let cw = charts[ci].width * scale;
+        let ch = charts[ci].height * scale;
+        if cw > usable + 1e-7 || ch > usable + 1e-7 {
+            return None;
+        }
+        if cursor_x > border + 1e-7 && cursor_x + cw > limit + 1e-7 {
+            cursor_y += shelf_h + gutter;
+            cursor_x = border;
+            shelf_h = 0.0;
+        }
+        if cursor_y + ch > limit + 1e-7 {
+            return None;
+        }
+        placements[ci] = (cursor_x, cursor_y);
+        cursor_x += cw + gutter;
+        shelf_h = shelf_h.max(ch);
+    }
+
+    Some(placements)
+}
+
+// ---------------------------------------------------------------------------
+// 3. BVH-Accelerated High-to-Low Ray Baker
+// ---------------------------------------------------------------------------
+
+/// Configuration controlling UV rasterization, cage raycasting, hemisphere AO,
+/// inward thickness sampling, and gutter dilation in [`bake_high_to_low`].
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BakeConfig {
+    /// Output texture width in texels.
+    pub width: u32,
+    /// Output texture height in texels.
+    pub height: u32,
+    /// Outward offset along the low-poly smooth normal where cage rays originate.
+    pub cage_offset: f32,
+    /// Maximum inward search depth along the negative low-poly normal past the low-poly surface.
+    pub max_ray_distance: f32,
+    /// Number of deterministic cosine-weighted Fibonacci hemisphere rays for ambient occlusion.
+    pub ao_samples: u32,
+    /// Maximum world-space ray length for ambient occlusion tests.
+    pub ao_max_distance: f32,
+    /// Number of deterministic inward hemisphere rays for local thickness estimation.
+    pub thickness_samples: u32,
+    /// Maximum world-space ray length for local thickness estimation.
+    pub thickness_max_distance: f32,
+    /// Number of 8-neighbor UV seam dilation passes applied to uncovered gutter texels.
+    pub dilation_px: u32,
+}
+
+impl Default for BakeConfig {
+    fn default() -> Self {
+        Self {
+            width: 256,
+            height: 256,
+            cage_offset: 0.05,
+            max_ray_distance: 0.25,
+            ao_samples: 16,
+            ao_max_distance: 0.6,
+            thickness_samples: 8,
+            thickness_max_distance: 1.0,
+            dilation_px: 4,
+        }
+    }
+}
+
+/// Collection of high-to-low baked surface maps in low-poly UV layout.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BakedMeshMaps {
+    /// Texture width in texels.
+    pub width: u32,
+    /// Texture height in texels.
+    pub height: u32,
+    /// Unit tangent-space normals per texel (`[0, 0, 1]` = flat match to low-poly surface).
+    pub tangent_normal: Vec<[f32; 3]>,
+    /// Unit world-space normals per texel sampled from the high-poly mesh.
+    pub world_normal: Vec<[f32; 3]>,
+    /// World-space 3D surface positions per texel sampled from the high-poly mesh.
+    pub world_position: Vec<[f32; 3]>,
+    /// Normalized signed curvature per texel in `[0, 1]` (`0.5` = flat, `> 0.5` = convex, `< 0.5` = concave).
+    pub curvature: Vec<f32>,
+    /// Ambient occlusion visibility per texel in `[0, 1]` (`1.0` = exposed, `0.0` = occluded).
+    pub ambient_occlusion: Vec<f32>,
+    /// Normalized local surface thickness per texel in `[0, 1]` (`0.0` = thin, `1.0` = thick).
+    pub thickness: Vec<f32>,
+    /// Signed height offset per texel mapped into `[0, 1]` (`0.5` = zero displacement).
+    pub height_field: Vec<f32>,
+    /// High-poly material slot ID sampled per texel.
+    pub material_id: Vec<u32>,
+    /// Coverage mask marking texels rasterized inside a low-poly UV triangle before dilation.
+    pub coverage_mask: Vec<bool>,
+}
+
+impl BakedMeshMaps {
+    /// Converts these baked geometry channels directly into [`rndr_motion::GeometryMasks`]
+    /// ready for [`rndr_motion::MaterialGraph::bake_with_geometry`].
+    pub fn to_geometry_masks(&self) -> GeometryMasks {
+        GeometryMasks {
+            width: self.width,
+            height: self.height,
+            curvature: self.curvature.clone(),
+            ambient_occlusion: self.ambient_occlusion.clone(),
+            world_position: self.world_position.clone(),
+            world_normal: self.world_normal.clone(),
+            thickness: self.thickness.clone(),
+        }
+    }
+
+    /// Encodes [`Self::tangent_normal`] into RGBA8 bytes via `n * 0.5 + 0.5` with alpha `255`.
+    pub fn tangent_normal_rgba8(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(self.tangent_normal.len() * 4);
+        for &n in &self.tangent_normal {
+            let v = Vec3::from(n).normalize_or(Vec3::Z);
+            out.push(quantize_unit(v.x * 0.5 + 0.5));
+            out.push(quantize_unit(v.y * 0.5 + 0.5));
+            out.push(quantize_unit(v.z * 0.5 + 0.5));
+            out.push(255);
+        }
+        out
+    }
+
+    /// Encodes any `[0, 1]` scalar channel into RGBA8 grayscale bytes with alpha `255`.
+    pub fn grayscale_rgba8(channel: &[f32]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(channel.len() * 4);
+        for &v in channel {
+            let g = quantize_unit(v);
+            out.push(g);
+            out.push(g);
+            out.push(g);
+            out.push(255);
+        }
+        out
+    }
+}
+
+/// Precomputed high-poly state queried during per-texel ray baking.
+struct HighPolyBakeContext<'a> {
+    mesh: &'a BakeTriMesh,
+    bvh: TriangleBvh,
+    vertex_normals: Vec<Vec3>,
+    vertex_curvature: Vec<f32>,
+}
+
+/// Per-triangle low-poly geometry and tangent frame for UV rasterization.
+struct LowPolyTriangleFrame {
+    p: [Vec3; 3],
+    n: [Vec3; 3],
+    cage_n: [Vec3; 3],
+    uv: [[f32; 2]; 3],
+    tri_n: Vec3,
+    tri_t: Vec3,
+    tri_b: Vec3,
+}
+
+/// Bakes tangent-space normals, world normals/positions, curvature, ambient occlusion,
+/// thickness, height, and material IDs from `high_poly` onto `low_poly`'s UV layout
+/// using a flat AABB triangle BVH and UV seam gutter dilation.
+pub fn bake_high_to_low(
+    high_poly: &BakeTriMesh,
+    low_poly: &BakeTriMesh,
+    config: &BakeConfig,
+) -> Result<BakedMeshMaps, String> {
+    high_poly.validate("high-poly")?;
+    low_poly.validate("low-poly")?;
+
+    let width = config.width as usize;
+    let height = config.height as usize;
+    let Some(total) = width.checked_mul(height) else {
+        return Err("bake dimensions overflow buffer size".to_string());
+    };
+    if total == 0 {
+        return Err("bake width and height must be greater than zero".to_string());
+    }
+    if low_poly.uvs.len() < low_poly.positions.len() {
+        return Err("low-poly mesh is missing per-vertex UV coordinates".to_string());
+    }
+
+    let high_vertex_normals = if high_poly.normals.len() == high_poly.positions.len() {
+        high_poly
+            .normals
+            .iter()
+            .map(|&n| n.normalize_or(Vec3::Y))
+            .collect()
+    } else {
+        compute_welded_smooth_normals(&high_poly.positions, &high_poly.indices)
+    };
+    let high_vertex_curvature = compute_high_poly_vertex_curvature(high_poly);
+    let high_bvh = TriangleBvh::build(high_poly);
+
+    let high_ctx = HighPolyBakeContext {
+        mesh: high_poly,
+        bvh: high_bvh,
+        vertex_normals: high_vertex_normals,
+        vertex_curvature: high_vertex_curvature,
+    };
+
+    let low_smooth_cage_normals =
+        compute_welded_smooth_normals(&low_poly.positions, &low_poly.indices);
+    let low_shading_normals = if low_poly.normals.len() == low_poly.positions.len() {
+        low_poly
+            .normals
+            .iter()
+            .map(|&n| n.normalize_or(Vec3::Y))
+            .collect()
+    } else {
+        low_smooth_cage_normals.clone()
+    };
+
+    let mut maps = BakedMeshMaps {
+        width: config.width,
+        height: config.height,
+        tangent_normal: vec![[0.0, 0.0, 1.0]; total],
+        world_normal: vec![[0.0, 1.0, 0.0]; total],
+        world_position: vec![[0.0, 0.0, 0.0]; total],
+        curvature: vec![0.5; total],
+        ambient_occlusion: vec![1.0; total],
+        thickness: vec![1.0; total],
+        height_field: vec![0.5; total],
+        material_id: vec![0; total],
+        coverage_mask: vec![false; total],
+    };
+
+    let inv_w = 1.0 / width as f32;
+    let inv_h = 1.0 / height as f32;
+
+    for &[i0, i1, i2] in low_poly.indices.as_chunks::<3>().0 {
+        let idx = [i0 as usize, i1 as usize, i2 as usize];
+        let p = [
+            low_poly.positions[idx[0]],
+            low_poly.positions[idx[1]],
+            low_poly.positions[idx[2]],
+        ];
+        let n = [
+            low_shading_normals[idx[0]],
+            low_shading_normals[idx[1]],
+            low_shading_normals[idx[2]],
+        ];
+        let cage_n = [
+            low_smooth_cage_normals[idx[0]],
+            low_smooth_cage_normals[idx[1]],
+            low_smooth_cage_normals[idx[2]],
+        ];
+        let uv = [
+            low_poly.uvs[idx[0]],
+            low_poly.uvs[idx[1]],
+            low_poly.uvs[idx[2]],
+        ];
+
+        let tri_n = (p[1] - p[0]).cross(p[2] - p[0]).normalize_or(n[0]);
+        let (tri_t, tri_b) = compute_triangle_tangent_frame(p, uv, tri_n);
+        let frame = LowPolyTriangleFrame {
+            p,
+            n,
+            cage_n,
+            uv,
+            tri_n,
+            tri_t,
+            tri_b,
+        };
+
+        let uv_min_x = uv[0][0].min(uv[1][0]).min(uv[2][0]);
+        let uv_max_x = uv[0][0].max(uv[1][0]).max(uv[2][0]);
+        let uv_min_y = uv[0][1].min(uv[1][1]).min(uv[2][1]);
+        let uv_max_y = uv[0][1].max(uv[1][1]).max(uv[2][1]);
+
+        let min_x =
+            ((uv_min_x * width as f32).floor() as isize).clamp(0, (width - 1) as isize) as usize;
+        let max_x =
+            ((uv_max_x * width as f32).ceil() as isize).clamp(0, (width - 1) as isize) as usize;
+        let min_y =
+            ((uv_min_y * height as f32).floor() as isize).clamp(0, (height - 1) as isize) as usize;
+        let max_y =
+            ((uv_max_y * height as f32).ceil() as isize).clamp(0, (height - 1) as isize) as usize;
+
+        for y in min_y..=max_y {
+            let v_coord = (y as f32 + 0.5) * inv_h;
+            for x in min_x..=max_x {
+                let u_coord = (x as f32 + 0.5) * inv_w;
+                let Some(bary) = uv_barycentric([u_coord, v_coord], frame.uv) else {
+                    continue;
+                };
+                let texel_idx = y * width + x;
+                bake_single_texel(
+                    &high_ctx, &frame, bary, x as u32, y as u32, config, texel_idx, &mut maps,
+                );
+            }
+        }
+    }
+
+    if config.dilation_px > 0 {
+        dilate_uv_gutters(&mut maps, config.dilation_px);
+    }
+
+    Ok(maps)
+}
+
+/// Evaluates cage hit, tangent normal, curvature, height, AO, and thickness for one covered texel.
+#[allow(clippy::too_many_arguments)]
+fn bake_single_texel(
+    high: &HighPolyBakeContext<'_>,
+    frame: &LowPolyTriangleFrame,
+    bary: [f32; 3],
+    texel_x: u32,
+    texel_y: u32,
+    config: &BakeConfig,
+    texel_idx: usize,
+    maps: &mut BakedMeshMaps,
+) {
+    let p_low = frame.p[0] * bary[0] + frame.p[1] * bary[1] + frame.p[2] * bary[2];
+    let n_low = (frame.n[0] * bary[0] + frame.n[1] * bary[1] + frame.n[2] * bary[2])
+        .normalize_or(frame.tri_n);
+    let cage_n =
+        (frame.cage_n[0] * bary[0] + frame.cage_n[1] * bary[1] + frame.cage_n[2] * bary[2])
+            .normalize_or(n_low);
+
+    let cage_offset = config.cage_offset.max(0.0);
+    let max_inward = config.max_ray_distance.max(0.0);
+    let ray_origin = p_low + cage_n * cage_offset;
+    let ray_dir = -cage_n;
+    let max_t = cage_offset + max_inward;
+
+    // Prefer front-facing cage hits so thin slabs never skip their outer face;
+    // fall back to double-sided cage hit and finally exact closest-point projection.
+    let (hit_tri, hit_bary, signed_offset) = if let Some(hit) = high
+        .bvh
+        .ray_cast(ray_origin, ray_dir, 0.0, max_t, false, None)
+    {
+        (hit.tri_index, hit.bary, cage_offset - hit.t)
+    } else if let Some(hit) = high
+        .bvh
+        .ray_cast(ray_origin, ray_dir, 0.0, max_t, true, None)
+    {
+        (hit.tri_index, hit.bary, cage_offset - hit.t)
+    } else if let Some(closest) = high.bvh.closest_point(p_low) {
+        (
+            closest.tri_index,
+            closest.bary,
+            (closest.point - p_low).dot(cage_n),
+        )
+    } else {
+        return;
+    };
+
+    let base = hit_tri * 3;
+    let hi0 = high.mesh.indices[base] as usize;
+    let hi1 = high.mesh.indices[base + 1] as usize;
+    let hi2 = high.mesh.indices[base + 2] as usize;
+
+    let hp0 = high.mesh.positions[hi0];
+    let hp1 = high.mesh.positions[hi1];
+    let hp2 = high.mesh.positions[hi2];
+    let p_high = hp0 * hit_bary[0] + hp1 * hit_bary[1] + hp2 * hit_bary[2];
+
+    let high_tri_n = (hp1 - hp0).cross(hp2 - hp0).normalize_or(n_low);
+    let n_high = (high.vertex_normals[hi0] * hit_bary[0]
+        + high.vertex_normals[hi1] * hit_bary[1]
+        + high.vertex_normals[hi2] * hit_bary[2])
+        .normalize_or(high_tri_n);
+
+    let curv = (high.vertex_curvature[hi0] * hit_bary[0]
+        + high.vertex_curvature[hi1] * hit_bary[1]
+        + high.vertex_curvature[hi2] * hit_bary[2])
+        .clamp(0.0, 1.0);
+    let mat_id = high
+        .mesh
+        .triangle_materials
+        .get(hit_tri)
+        .copied()
+        .unwrap_or(0);
+
+    // Gram-Schmidt orthogonalized MikkTSpace-style low-poly tangent basis.
+    let t_ortho = (frame.tri_t - n_low * n_low.dot(frame.tri_t)).normalize_or_zero();
+    let t_axis = if t_ortho.length_squared() > 1e-10 {
+        t_ortho
+    } else {
+        orthonormal_basis(n_low).0
+    };
+    let b_raw = n_low.cross(t_axis);
+    let b_axis = if b_raw.dot(frame.tri_b) < 0.0 {
+        -b_raw
+    } else {
+        b_raw
+    }
+    .normalize_or(orthonormal_basis(n_low).1);
+
+    let tangent_n =
+        Vec3::new(n_high.dot(t_axis), n_high.dot(b_axis), n_high.dot(n_low)).normalize_or(Vec3::Z);
+
+    // Map signed offset smoothly into [0, 1] with 0.5 = zero displacement.
+    let height_half_range = cage_offset.max(max_inward * 0.5).max(1e-4);
+    let height_val = (0.5 + 0.5 * (signed_offset / height_half_range)).clamp(0.0, 1.0);
+
+    let geom_out_n = if high_tri_n.dot(n_high) >= 0.0 {
+        high_tri_n
+    } else {
+        -high_tri_n
+    };
+    let phi_jitter = hash_texel(texel_x, texel_y) * TAU;
+
+    let ao = sample_ambient_occlusion(
+        &high.bvh,
+        p_high,
+        geom_out_n,
+        hit_tri,
+        config.ao_samples,
+        config.ao_max_distance,
+        phi_jitter,
+    );
+    let thickness = sample_thickness(
+        &high.bvh,
+        p_high,
+        n_high,
+        geom_out_n,
+        hit_tri,
+        config.thickness_samples,
+        config.thickness_max_distance,
+        phi_jitter,
+    );
+
+    maps.tangent_normal[texel_idx] = [tangent_n.x, tangent_n.y, tangent_n.z];
+    maps.world_normal[texel_idx] = [n_high.x, n_high.y, n_high.z];
+    maps.world_position[texel_idx] = [p_high.x, p_high.y, p_high.z];
+    maps.curvature[texel_idx] = curv;
+    maps.ambient_occlusion[texel_idx] = ao;
+    maps.thickness[texel_idx] = thickness;
+    maps.height_field[texel_idx] = height_val;
+    maps.material_id[texel_idx] = mat_id;
+    maps.coverage_mask[texel_idx] = true;
+}
+
+/// Evaluates deterministic cosine-weighted Fibonacci hemisphere ambient occlusion.
+fn sample_ambient_occlusion(
+    bvh: &TriangleBvh,
+    p_high: Vec3,
+    geom_out_n: Vec3,
+    hit_tri: usize,
+    samples: u32,
+    max_distance: f32,
+    phi_jitter: f32,
+) -> f32 {
+    if samples == 0 || max_distance <= 0.0 {
+        return 1.0;
+    }
+    let (u_axis, v_axis) = orthonormal_basis(geom_out_n);
+    let bias = (max_distance * 1e-3).max(1e-4);
+    let origin = p_high + geom_out_n * bias;
+
+    let mut occlusion = 0.0_f32;
+    let inv_n = 1.0 / samples as f32;
+    for s in 0..samples {
+        let r2 = (s as f32 + 0.5) * inv_n;
+        let r = r2.sqrt();
+        let theta = s as f32 * GOLDEN_ANGLE + phi_jitter;
+        let lx = r * theta.cos();
+        let ly = r * theta.sin();
+        let lz = (1.0 - r2).max(0.0).sqrt().max(0.02);
+        let dir = (u_axis * lx + v_axis * ly + geom_out_n * lz).normalize_or(geom_out_n);
+
+        if bvh
+            .ray_cast(origin, dir, bias * 0.25, max_distance, true, Some(hit_tri))
+            .is_some()
+        {
+            occlusion += 1.0;
+        }
+    }
+
+    (1.0 - occlusion * inv_n).clamp(0.0, 1.0)
+}
+
+/// Evaluates deterministic inward inverted-hemisphere thickness in `[0, 1]`.
+#[allow(clippy::too_many_arguments)]
+fn sample_thickness(
+    bvh: &TriangleBvh,
+    p_high: Vec3,
+    n_high: Vec3,
+    geom_out_n: Vec3,
+    hit_tri: usize,
+    samples: u32,
+    max_distance: f32,
+    phi_jitter: f32,
+) -> f32 {
+    if samples == 0 || max_distance <= 0.0 {
+        return 1.0;
+    }
+    let inv_n = -n_high;
+    let geom_in_n = -geom_out_n;
+    let (u_axis, v_axis) = orthonormal_basis(inv_n);
+    let bias = (max_distance * 1e-3).max(1e-4);
+    let origin = p_high + geom_in_n * bias;
+
+    let mut total_norm_dist = 0.0_f32;
+    let inv_samples = 1.0 / samples as f32;
+    for s in 0..samples {
+        let r2 = (s as f32 + 0.5) * inv_samples;
+        let r = r2.sqrt();
+        let theta = s as f32 * GOLDEN_ANGLE + phi_jitter + 1.0;
+        let lx = r * theta.cos();
+        let ly = r * theta.sin();
+        let lz = (1.0 - r2).max(0.0).sqrt();
+        let mut dir = (u_axis * lx + v_axis * ly + inv_n * lz).normalize_or(geom_in_n);
+
+        let plane_dot = dir.dot(geom_in_n);
+        if plane_dot <= 0.02 {
+            dir = (dir + geom_in_n * (0.04 - plane_dot)).normalize_or(geom_in_n);
+        }
+
+        if let Some(hit) = bvh.ray_cast(origin, dir, bias * 0.25, max_distance, true, Some(hit_tri))
+        {
+            total_norm_dist += (hit.t / max_distance).clamp(0.0, 1.0);
+        } else {
+            total_norm_dist += 1.0;
+        }
+    }
+
+    (total_norm_dist * inv_samples).clamp(0.0, 1.0)
+}
+
+/// Computes per-vertex normalized signed curvature in `[0, 1]` (`0.5` = flat,
+/// `> 0.5` = convex ridge/chamfer, `< 0.5` = concave crease) using welded edge
+/// dihedral angles.
+fn compute_high_poly_vertex_curvature(mesh: &BakeTriMesh) -> Vec<f32> {
+    let v_count = mesh.positions.len();
+    let (weld_id, weld_groups) = build_weld_groups(&mesh.positions);
+    let group_count = weld_groups.len();
+
+    let mut tri_normals = Vec::with_capacity(mesh.triangle_count());
+    let mut tri_centroids = Vec::with_capacity(mesh.triangle_count());
+    let mut edge_tris: HashMap<(usize, usize), Vec<usize>> = HashMap::new();
+
+    for (ti, &[i0, i1, i2]) in mesh.indices.as_chunks::<3>().0.iter().enumerate() {
+        let p0 = mesh.positions[i0 as usize];
+        let p1 = mesh.positions[i1 as usize];
+        let p2 = mesh.positions[i2 as usize];
+        let n = (p1 - p0).cross(p2 - p0).normalize_or_zero();
+        tri_normals.push(n);
+        tri_centroids.push((p0 + p1 + p2) / 3.0);
+
+        let wa = weld_id[i0 as usize];
+        let wb = weld_id[i1 as usize];
+        let wc = weld_id[i2 as usize];
+        for (u, v) in [(wa, wb), (wb, wc), (wc, wa)] {
+            if u != v {
+                edge_tris.entry(edge_key_usize(u, v)).or_default().push(ti);
+            }
+        }
+    }
+
+    let group_pos: Vec<Vec3> = weld_groups
+        .iter()
+        .map(|m| m.first().map_or(Vec3::ZERO, |&vi| mesh.positions[vi]))
+        .collect();
+
+    let mut signed_sum = vec![0.0_f64; group_count];
+    let mut weight_sum = vec![0.0_f64; group_count];
+
+    for (&(wa, wb), incident) in &edge_tris {
+        if incident.len() != 2 {
+            continue;
+        }
+        let n0 = tri_normals[incident[0]];
+        let n1 = tri_normals[incident[1]];
+        if n0.length_squared() < 1e-10 || n1.length_squared() < 1e-10 {
+            continue;
+        }
+        let edge_len = (group_pos[wb] - group_pos[wa]).length() as f64;
+        if edge_len <= 1e-10 {
+            continue;
+        }
+        let cos_angle = n0.dot(n1).clamp(-1.0, 1.0) as f64;
+        let angle = cos_angle.acos();
+        let c0 = tri_centroids[incident[0]];
+        let c1 = tri_centroids[incident[1]];
+        let sign = if (n1 - n0).dot(c1 - c0) >= 0.0 {
+            1.0_f64
+        } else {
+            -1.0_f64
+        };
+        let contribution = sign * angle * edge_len;
+        signed_sum[wa] += contribution;
+        weight_sum[wa] += edge_len;
+        signed_sum[wb] += contribution;
+        weight_sum[wb] += edge_len;
+    }
+
+    let mut out = vec![0.5_f32; v_count];
+    for (vi, &w) in weld_id.iter().enumerate() {
+        if weight_sum[w] > 1e-10 {
+            let mean_angle = signed_sum[w] / weight_sum[w];
+            let mapped = 0.5 + 0.5 * (mean_angle * 2.2).tanh();
+            out[vi] = (mapped as f32).clamp(0.0, 1.0);
+        }
+    }
+    out
+}
+
+/// Expands covered texels outward into uncovered UV gutters using `passes`
+/// synchronized 8-neighbor dilation iterations while preserving `coverage_mask`.
+fn dilate_uv_gutters(maps: &mut BakedMeshMaps, passes: u32) {
+    let w = maps.width as usize;
+    let h = maps.height as usize;
+    if w == 0 || h == 0 || passes == 0 {
+        return;
+    }
+
+    let mut filled = maps.coverage_mask.clone();
+    // Cardinal neighbors first so material ID prefers nearest orthogonal texel.
+    const OFFSETS: [(isize, isize); 8] = [
+        (1, 0),
+        (-1, 0),
+        (0, 1),
+        (0, -1),
+        (1, 1),
+        (-1, 1),
+        (1, -1),
+        (-1, -1),
+    ];
+
+    struct DilatedTexel {
+        idx: usize,
+        tangent_normal: [f32; 3],
+        world_normal: [f32; 3],
+        world_position: [f32; 3],
+        curvature: f32,
+        ambient_occlusion: f32,
+        thickness: f32,
+        height_field: f32,
+        material_id: u32,
+    }
+
+    for _ in 0..passes {
+        let mut next_filled = filled.clone();
+        let mut updates: Vec<DilatedTexel> = Vec::new();
+
+        for y in 0..h {
+            for x in 0..w {
+                let idx = y * w + x;
+                if filled[idx] {
+                    continue;
+                }
+                let mut tn = Vec3::ZERO;
+                let mut wn = Vec3::ZERO;
+                let mut wp = Vec3::ZERO;
+                let mut curv = 0.0_f32;
+                let mut ao = 0.0_f32;
+                let mut thick = 0.0_f32;
+                let mut h_val = 0.0_f32;
+                let mut mat = 0_u32;
+                let mut count = 0_u32;
+
+                for (dx, dy) in OFFSETS {
+                    let nx = x as isize + dx;
+                    let ny = y as isize + dy;
+                    if nx < 0 || ny < 0 || nx >= w as isize || ny >= h as isize {
+                        continue;
+                    }
+                    let n_idx = ny as usize * w + nx as usize;
+                    if !filled[n_idx] {
+                        continue;
+                    }
+                    if count == 0 {
+                        mat = maps.material_id[n_idx];
+                    }
+                    tn += Vec3::from(maps.tangent_normal[n_idx]);
+                    wn += Vec3::from(maps.world_normal[n_idx]);
+                    wp += Vec3::from(maps.world_position[n_idx]);
+                    curv += maps.curvature[n_idx];
+                    ao += maps.ambient_occlusion[n_idx];
+                    thick += maps.thickness[n_idx];
+                    h_val += maps.height_field[n_idx];
+                    count += 1;
+                }
+
+                if count > 0 {
+                    let inv = 1.0 / count as f32;
+                    let tn_u = tn.normalize_or(Vec3::Z);
+                    let wn_u = wn.normalize_or(Vec3::Y);
+                    let wp_a = wp * inv;
+                    updates.push(DilatedTexel {
+                        idx,
+                        tangent_normal: [tn_u.x, tn_u.y, tn_u.z],
+                        world_normal: [wn_u.x, wn_u.y, wn_u.z],
+                        world_position: [wp_a.x, wp_a.y, wp_a.z],
+                        curvature: curv * inv,
+                        ambient_occlusion: ao * inv,
+                        thickness: thick * inv,
+                        height_field: h_val * inv,
+                        material_id: mat,
+                    });
+                    next_filled[idx] = true;
+                }
+            }
+        }
+
+        if updates.is_empty() {
+            break;
+        }
+        for u in updates {
+            maps.tangent_normal[u.idx] = u.tangent_normal;
+            maps.world_normal[u.idx] = u.world_normal;
+            maps.world_position[u.idx] = u.world_position;
+            maps.curvature[u.idx] = u.curvature;
+            maps.ambient_occlusion[u.idx] = u.ambient_occlusion;
+            maps.thickness[u.idx] = u.thickness;
+            maps.height_field[u.idx] = u.height_field;
+            maps.material_id[u.idx] = u.material_id;
+        }
+        filled = next_filled;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 4. Flat AABB Triangle BVH (Raycasting & Closest-Point Queries)
+// ---------------------------------------------------------------------------
+
+/// Axis-aligned bounding box used inside [`TriangleBvh`].
+#[derive(Clone, Copy, Debug)]
+struct Aabb {
+    min: Vec3,
+    max: Vec3,
+}
+
+impl Aabb {
+    fn empty() -> Self {
+        Self {
+            min: Vec3::splat(f32::INFINITY),
+            max: Vec3::splat(f32::NEG_INFINITY),
+        }
+    }
+
+    fn from_triangle(v: [Vec3; 3]) -> Self {
+        Self {
+            min: v[0].min(v[1]).min(v[2]),
+            max: v[0].max(v[1]).max(v[2]),
+        }
+    }
+
+    fn union(self, other: Self) -> Self {
+        Self {
+            min: self.min.min(other.min),
+            max: self.max.max(other.max),
+        }
+    }
+
+    fn expand_point(&mut self, p: Vec3) {
+        self.min = self.min.min(p);
+        self.max = self.max.max(p);
+    }
+
+    fn longest_axis(&self) -> usize {
+        let ext = self.max - self.min;
+        if ext.x >= ext.y && ext.x >= ext.z {
+            0
+        } else if ext.y >= ext.z {
+            1
+        } else {
+            2
+        }
+    }
+
+    fn distance_squared_to_point(&self, p: Vec3) -> f32 {
+        let clamped = p.clamp(self.min, self.max);
+        (p - clamped).length_squared()
+    }
+
+    fn intersect_ray(&self, origin: Vec3, inv_dir: Vec3, t_min: f32, t_max: f32) -> Option<f32> {
+        let t0 = (self.min - origin) * inv_dir;
+        let t1 = (self.max - origin) * inv_dir;
+        let t_small = t0.min(t1);
+        let t_big = t0.max(t1);
+        let enter = t_min.max(t_small.x).max(t_small.y).max(t_small.z);
+        let exit = t_max.min(t_big.x).min(t_big.y).min(t_big.z);
+        (enter <= exit).then_some(enter)
+    }
+}
+
+/// Flat node inside [`TriangleBvh`].
+#[derive(Clone, Copy, Debug)]
+struct BvhNode {
+    bounds: Aabb,
+    left: u32,
+    right: u32,
+    first_tri: u32,
+    tri_count: u32,
+}
+
+/// Triangle primitive cached for fast BVH queries.
+#[derive(Clone, Copy, Debug)]
+struct BvhTri {
+    verts: [Vec3; 3],
+    orig_index: usize,
+    centroid: Vec3,
+    bounds: Aabb,
+}
+
+/// Result of a ray-triangle intersection against [`TriangleBvh`].
+#[derive(Clone, Copy, Debug)]
+struct RayHit {
+    t: f32,
+    tri_index: usize,
+    bary: [f32; 3],
+}
+
+/// Result of a closest-point query against [`TriangleBvh`].
+#[derive(Clone, Copy, Debug)]
+struct ClosestHit {
+    point: Vec3,
+    dist_sq: f32,
+    tri_index: usize,
+    bary: [f32; 3],
+}
+
+/// Compact flat-array AABB BVH supporting zero-allocation raycasts and exact closest-point queries.
+struct TriangleBvh {
+    nodes: Vec<BvhNode>,
+    tris: Vec<BvhTri>,
+}
+
+impl TriangleBvh {
+    fn build(mesh: &BakeTriMesh) -> Self {
+        let mut tris = Vec::with_capacity(mesh.triangle_count());
+        for (ti, &[i0, i1, i2]) in mesh.indices.as_chunks::<3>().0.iter().enumerate() {
+            let verts = [
+                mesh.positions[i0 as usize],
+                mesh.positions[i1 as usize],
+                mesh.positions[i2 as usize],
+            ];
+            let bounds = Aabb::from_triangle(verts);
+            let centroid = (verts[0] + verts[1] + verts[2]) / 3.0;
+            tris.push(BvhTri {
+                verts,
+                orig_index: ti,
+                centroid,
+                bounds,
+            });
+        }
+        if tris.is_empty() {
+            return Self {
+                nodes: Vec::new(),
+                tris,
+            };
+        }
+        let mut nodes = Vec::with_capacity(tris.len() * 2);
+        let tri_len = tris.len();
+        build_bvh_node(&mut nodes, &mut tris, 0, tri_len);
+        Self { nodes, tris }
+    }
+
+    fn ray_cast(
+        &self,
+        origin: Vec3,
+        dir: Vec3,
+        t_min: f32,
+        t_max: f32,
+        double_sided: bool,
+        ignore_tri: Option<usize>,
+    ) -> Option<RayHit> {
+        if self.nodes.is_empty() || t_max < t_min {
+            return None;
+        }
+        let inv_dir = Vec3::new(
+            if dir.x.abs() > 1e-12 {
+                1.0 / dir.x
+            } else {
+                1e12_f32.copysign(dir.x)
+            },
+            if dir.y.abs() > 1e-12 {
+                1.0 / dir.y
+            } else {
+                1e12_f32.copysign(dir.y)
+            },
+            if dir.z.abs() > 1e-12 {
+                1.0 / dir.z
+            } else {
+                1e12_f32.copysign(dir.z)
+            },
+        );
+
+        let mut best_t = t_max;
+        let mut best_hit: Option<RayHit> = None;
+        let mut stack = [0_u32; 64];
+        let mut sp = 0usize;
+        if self.nodes[0]
+            .bounds
+            .intersect_ray(origin, inv_dir, t_min, best_t)
+            .is_some()
+        {
+            stack[sp] = 0;
+            sp += 1;
+        }
+
+        while sp > 0 {
+            sp -= 1;
+            let node = self.nodes[stack[sp] as usize];
+            if node.tri_count > 0 {
+                let start = node.first_tri as usize;
+                let end = start + node.tri_count as usize;
+                for tri in &self.tris[start..end] {
+                    if ignore_tri == Some(tri.orig_index) {
+                        continue;
+                    }
+                    if let Some((t, bary)) =
+                        intersect_ray_triangle(origin, dir, tri.verts, t_min, best_t, double_sided)
+                    {
+                        best_t = t;
+                        best_hit = Some(RayHit {
+                            t,
+                            tri_index: tri.orig_index,
+                            bary,
+                        });
+                    }
+                }
+            } else {
+                let hit_l = self.nodes[node.left as usize]
+                    .bounds
+                    .intersect_ray(origin, inv_dir, t_min, best_t);
+                let hit_r = self.nodes[node.right as usize]
+                    .bounds
+                    .intersect_ray(origin, inv_dir, t_min, best_t);
+                match (hit_l, hit_r) {
+                    (Some(tl), Some(tr)) => {
+                        // Push farther child first so nearer child pops first.
+                        if tl <= tr {
+                            stack[sp] = node.right;
+                            stack[sp + 1] = node.left;
+                        } else {
+                            stack[sp] = node.left;
+                            stack[sp + 1] = node.right;
+                        }
+                        sp += 2;
+                    }
+                    (Some(_), None) => {
+                        stack[sp] = node.left;
+                        sp += 1;
+                    }
+                    (None, Some(_)) => {
+                        stack[sp] = node.right;
+                        sp += 1;
+                    }
+                    (None, None) => {}
+                }
+            }
+        }
+
+        best_hit
+    }
+
+    fn closest_point(&self, query: Vec3) -> Option<ClosestHit> {
+        if self.nodes.is_empty() {
+            return None;
+        }
+        let mut best_dist_sq = f32::INFINITY;
+        let mut best_hit: Option<ClosestHit> = None;
+        let mut stack = [0_u32; 64];
+        let mut sp = 1usize;
+        stack[0] = 0;
+
+        while sp > 0 {
+            sp -= 1;
+            let node = self.nodes[stack[sp] as usize];
+            if node.bounds.distance_squared_to_point(query) >= best_dist_sq {
+                continue;
+            }
+            if node.tri_count > 0 {
+                let start = node.first_tri as usize;
+                let end = start + node.tri_count as usize;
+                for tri in &self.tris[start..end] {
+                    let (pt, bary, d2) = closest_point_on_triangle(query, tri.verts);
+                    if d2 < best_dist_sq {
+                        best_dist_sq = d2;
+                        best_hit = Some(ClosestHit {
+                            point: pt,
+                            dist_sq: d2,
+                            tri_index: tri.orig_index,
+                            bary,
+                        });
+                    }
+                }
+            } else {
+                let dl = self.nodes[node.left as usize]
+                    .bounds
+                    .distance_squared_to_point(query);
+                let dr = self.nodes[node.right as usize]
+                    .bounds
+                    .distance_squared_to_point(query);
+                if dl <= dr {
+                    if dr < best_dist_sq {
+                        stack[sp] = node.right;
+                        sp += 1;
+                    }
+                    if dl < best_dist_sq {
+                        stack[sp] = node.left;
+                        sp += 1;
+                    }
+                } else {
+                    if dl < best_dist_sq {
+                        stack[sp] = node.left;
+                        sp += 1;
+                    }
+                    if dr < best_dist_sq {
+                        stack[sp] = node.right;
+                        sp += 1;
+                    }
+                }
+            }
+        }
+
+        best_hit
+    }
+}
+
+/// Recursively builds a flat median-split BVH node over `tris[start..end]`.
+fn build_bvh_node(nodes: &mut Vec<BvhNode>, tris: &mut [BvhTri], start: usize, end: usize) -> u32 {
+    let mut bounds = Aabb::empty();
+    let mut centroid_bounds = Aabb::empty();
+    for tri in &tris[start..end] {
+        bounds = bounds.union(tri.bounds);
+        centroid_bounds.expand_point(tri.centroid);
+    }
+
+    let count = end - start;
+    let node_idx = nodes.len() as u32;
+    if count <= BVH_LEAF_MAX_TRIS {
+        nodes.push(BvhNode {
+            bounds,
+            left: 0,
+            right: 0,
+            first_tri: start as u32,
+            tri_count: count as u32,
+        });
+        return node_idx;
+    }
+
+    let axis = centroid_bounds.longest_axis();
+    let mid = start + count / 2;
+    let slice = &mut tris[start..end];
+    slice.select_nth_unstable_by(mid - start, |a, b| {
+        a.centroid[axis]
+            .total_cmp(&b.centroid[axis])
+            .then_with(|| a.orig_index.cmp(&b.orig_index))
+    });
+
+    nodes.push(BvhNode {
+        bounds,
+        left: 0,
+        right: 0,
+        first_tri: 0,
+        tri_count: 0,
+    });
+    let left = build_bvh_node(nodes, tris, start, mid);
+    let right = build_bvh_node(nodes, tris, mid, end);
+    nodes[node_idx as usize].left = left;
+    nodes[node_idx as usize].right = right;
+    node_idx
+}
+
+/// Möller–Trumbore ray-triangle intersection returning `(t, [w0, w1, w2])`.
+fn intersect_ray_triangle(
+    origin: Vec3,
+    dir: Vec3,
+    verts: [Vec3; 3],
+    t_min: f32,
+    t_max: f32,
+    double_sided: bool,
+) -> Option<(f32, [f32; 3])> {
+    let e1 = verts[1] - verts[0];
+    let e2 = verts[2] - verts[0];
+    let pvec = dir.cross(e2);
+    let det = e1.dot(pvec);
+
+    if double_sided {
+        if det.abs() < 1e-10 {
+            return None;
+        }
+    } else if det < 1e-10 {
+        return None;
+    }
+
+    let inv_det = 1.0 / det;
+    let tvec = origin - verts[0];
+    let u = tvec.dot(pvec) * inv_det;
+    if !(-1e-6..=1.0 + 1e-6).contains(&u) {
+        return None;
+    }
+    let qvec = tvec.cross(e1);
+    let v = dir.dot(qvec) * inv_det;
+    if v < -1e-6 || u + v > 1.0 + 1e-6 {
+        return None;
+    }
+    let t = e2.dot(qvec) * inv_det;
+    if t < t_min || t > t_max {
+        return None;
+    }
+
+    let u_c = u.clamp(0.0, 1.0);
+    let v_c = v.clamp(0.0, 1.0 - u_c);
+    let w_c = (1.0 - u_c - v_c).max(0.0);
+    Some((t, [w_c, u_c, v_c]))
+}
+
+/// Exact closest point on triangle `(a, b, c)` returning `(point, bary, dist_sq)`.
+fn closest_point_on_triangle(p: Vec3, verts: [Vec3; 3]) -> (Vec3, [f32; 3], f32) {
+    let a = verts[0];
+    let b = verts[1];
+    let c = verts[2];
+    let ab = b - a;
+    let ac = c - a;
+    let ap = p - a;
+
+    let d1 = ab.dot(ap);
+    let d2 = ac.dot(ap);
+    if d1 <= 0.0 && d2 <= 0.0 {
+        return (a, [1.0, 0.0, 0.0], (p - a).length_squared());
+    }
+
+    let bp = p - b;
+    let d3 = ab.dot(bp);
+    let d4 = ac.dot(bp);
+    if d3 >= 0.0 && d4 <= d3 {
+        return (b, [0.0, 1.0, 0.0], (p - b).length_squared());
+    }
+
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        let v = d1 / (d1 - d3);
+        let pt = a + ab * v;
+        return (pt, [1.0 - v, v, 0.0], (p - pt).length_squared());
+    }
+
+    let cp = p - c;
+    let d5 = ab.dot(cp);
+    let d6 = ac.dot(cp);
+    if d6 >= 0.0 && d5 <= d6 {
+        return (c, [0.0, 0.0, 1.0], (p - c).length_squared());
+    }
+
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        let w = d2 / (d2 - d6);
+        let pt = a + ac * w;
+        return (pt, [1.0 - w, 0.0, w], (p - pt).length_squared());
+    }
+
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+        let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        let pt = b + (c - b) * w;
+        return (pt, [0.0, 1.0 - w, w], (p - pt).length_squared());
+    }
+
+    let denom = 1.0 / (va + vb + vc).max(1e-20);
+    let v = vb * denom;
+    let w = vc * denom;
+    let u = (1.0 - v - w).max(0.0);
+    let pt = a + ab * v + ac * w;
+    (pt, [u, v, w], (p - pt).length_squared())
+}
+
+// ---------------------------------------------------------------------------
+// 5. Shared Geometric & Utility Helpers
+// ---------------------------------------------------------------------------
+
+/// Welds coincident 3D positions into deterministic equivalence groups.
+fn build_weld_groups(positions: &[Vec3]) -> (Vec<usize>, Vec<Vec<usize>>) {
+    let mut key_to_group: HashMap<(i64, i64, i64), usize> = HashMap::with_capacity(positions.len());
+    let mut weld_id = vec![0usize; positions.len()];
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+
+    for (i, &p) in positions.iter().enumerate() {
+        let key = (
+            (p.x as f64 * WELD_QUANT_SCALE).round() as i64,
+            (p.y as f64 * WELD_QUANT_SCALE).round() as i64,
+            (p.z as f64 * WELD_QUANT_SCALE).round() as i64,
+        );
+        let gid = *key_to_group.entry(key).or_insert_with(|| {
+            let id = groups.len();
+            groups.push(Vec::new());
+            id
+        });
+        weld_id[i] = gid;
+        groups[gid].push(i);
+    }
+
+    (weld_id, groups)
+}
+
+/// Computes area-weighted smooth unit vertex normals averaged across coincident positions.
+fn compute_welded_smooth_normals(positions: &[Vec3], indices: &[u32]) -> Vec<Vec3> {
+    let (weld_id, weld_groups) = build_weld_groups(positions);
+    let mut accum = vec![DVec3::ZERO; weld_groups.len()];
+
+    for &[i0, i1, i2] in indices.as_chunks::<3>().0 {
+        let a = i0 as usize;
+        let b = i1 as usize;
+        let c = i2 as usize;
+        if a >= positions.len() || b >= positions.len() || c >= positions.len() {
+            continue;
+        }
+        let p0 = positions[a].as_dvec3();
+        let p1 = positions[b].as_dvec3();
+        let p2 = positions[c].as_dvec3();
+        let cross = (p1 - p0).cross(p2 - p0);
+        accum[weld_id[a]] += cross;
+        accum[weld_id[b]] += cross;
+        accum[weld_id[c]] += cross;
+    }
+
+    let group_normals: Vec<Vec3> = accum
+        .iter()
+        .map(|&n| {
+            let len = n.length();
+            if len > 1e-12 {
+                (n / len).as_vec3()
+            } else {
+                Vec3::Y
+            }
+        })
+        .collect();
+
+    weld_id.iter().map(|&gid| group_normals[gid]).collect()
+}
+
+/// Computes MikkTSpace-style per-triangle tangent and bitangent vectors from positions and UVs.
+fn compute_triangle_tangent_frame(p: [Vec3; 3], uv: [[f32; 2]; 3], tri_n: Vec3) -> (Vec3, Vec3) {
+    let e1 = p[1] - p[0];
+    let e2 = p[2] - p[0];
+    let du1 = uv[1][0] - uv[0][0];
+    let dv1 = uv[1][1] - uv[0][1];
+    let du2 = uv[2][0] - uv[0][0];
+    let dv2 = uv[2][1] - uv[0][1];
+    let det = du1 * dv2 - du2 * dv1;
+    if det.abs() > 1e-12 {
+        let inv_det = 1.0 / det;
+        let t = (e1 * dv2 - e2 * dv1) * inv_det;
+        let b = (e2 * du1 - e1 * du2) * inv_det;
+        if t.length_squared() > 1e-12 && b.length_squared() > 1e-12 {
+            return (t.normalize(), b.normalize());
+        }
+    }
+    orthonormal_basis(tri_n)
+}
+
+/// Computes barycentric coordinates of 2D point `pt` inside triangle `tri_uv`,
+/// returning `Some([w0, w1, w2])` when inside (with tiny shared-edge tolerance).
+fn uv_barycentric(pt: [f32; 2], tri_uv: [[f32; 2]; 3]) -> Option<[f32; 3]> {
+    let a = Vec2::from(tri_uv[0]);
+    let b = Vec2::from(tri_uv[1]);
+    let c = Vec2::from(tri_uv[2]);
+    let p = Vec2::from(pt);
+
+    let v0 = b - a;
+    let v1 = c - a;
+    let v2 = p - a;
+    let denom = v0.perp_dot(v1);
+    if denom.abs() < 1e-12 {
+        return None;
+    }
+    let inv_denom = 1.0 / denom;
+    let w1 = v2.perp_dot(v1) * inv_denom;
+    let w2 = v0.perp_dot(v2) * inv_denom;
+    let w0 = 1.0 - w1 - w2;
+
+    if w0 >= -1e-5 && w1 >= -1e-5 && w2 >= -1e-5 {
+        let c0 = w0.max(0.0);
+        let c1 = w1.max(0.0);
+        let c2 = w2.max(0.0);
+        let sum = (c0 + c1 + c2).max(1e-12);
+        Some([c0 / sum, c1 / sum, c2 / sum])
+    } else {
+        None
+    }
+}
+
+/// Constructs a deterministic right-handed orthonormal tangent basis `(t, b)` around unit normal `n`.
+fn orthonormal_basis(n: Vec3) -> (Vec3, Vec3) {
+    let helper = if n.y.abs() < 0.9 { Vec3::Y } else { Vec3::X };
+    let t = helper.cross(n).normalize_or(Vec3::X);
+    let b = n.cross(t).normalize_or(Vec3::Z);
+    (t, b)
+}
+
+/// Returns the minimum Euclidean distance from `point` to a 3D polyline.
+fn point_to_polyline_distance(point: Vec3, polyline: &[Vec3]) -> f32 {
+    if polyline.len() == 1 {
+        return (point - polyline[0]).length();
+    }
+    let mut best_sq = f32::INFINITY;
+    for pair in polyline.windows(2) {
+        let a = pair[0];
+        let b = pair[1];
+        let ab = b - a;
+        let len_sq = ab.length_squared();
+        let t = if len_sq > 1e-12 {
+            ((point - a).dot(ab) / len_sq).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let proj = a + ab * t;
+        best_sq = best_sq.min((point - proj).length_squared());
+    }
+    best_sq.sqrt()
+}
+
+/// Smooth Hermite interpolation over `[0, 1]`.
+fn smoothstep01(t: f32) -> f32 {
+    let c = t.clamp(0.0, 1.0);
+    c * c * (3.0 - 2.0 * c)
+}
+
+/// Canonical undirected edge key.
+fn edge_key_usize(a: usize, b: usize) -> (usize, usize) {
+    if a <= b {
+        (a, b)
+    } else {
+        (b, a)
+    }
+}
+
+/// Computes `[min, max]` 3D bounds of a vertex slice.
+fn mesh_bounds(positions: &[Vec3]) -> (Vec3, Vec3) {
+    let mut min_p = Vec3::splat(f32::INFINITY);
+    let mut max_p = Vec3::splat(f32::NEG_INFINITY);
+    for &p in positions {
+        min_p = min_p.min(p);
+        max_p = max_p.max(p);
+    }
+    (min_p, max_p)
+}
+
+/// Computes `[min, max]` 2D bounds of a UV slice.
+fn uv_bounds(uvs: &[[f32; 2]]) -> ([f32; 2], [f32; 2]) {
+    let mut min_uv = [f32::INFINITY; 2];
+    let mut max_uv = [f32::NEG_INFINITY; 2];
+    for &uv in uvs {
+        min_uv[0] = min_uv[0].min(uv[0]);
+        min_uv[1] = min_uv[1].min(uv[1]);
+        max_uv[0] = max_uv[0].max(uv[0]);
+        max_uv[1] = max_uv[1].max(uv[1]);
+    }
+    (min_uv, max_uv)
+}
+
+/// Computes mean triangle edge length of a mesh.
+fn average_edge_length(positions: &[Vec3], indices: &[u32]) -> f32 {
+    let mut sum = 0.0_f64;
+    let mut count = 0usize;
+    for &[a, b, c] in indices.as_chunks::<3>().0 {
+        let pa = positions[a as usize];
+        let pb = positions[b as usize];
+        let pc = positions[c as usize];
+        sum += (pb - pa).length() as f64;
+        sum += (pc - pb).length() as f64;
+        sum += (pa - pc).length() as f64;
+        count += 3;
+    }
+    if count == 0 {
+        1.0
+    } else {
+        (sum / count as f64) as f32
+    }
+}
+
+/// Deterministic per-texel hash in `[0, 1)` for jittering Fibonacci hemisphere azimuths.
+fn hash_texel(x: u32, y: u32) -> f32 {
+    let mut h = x.wrapping_mul(0x9E37_79B1) ^ y.wrapping_mul(0x85EB_CA77);
+    h ^= h >> 16;
+    h = h.wrapping_mul(0x7FEB_352D);
+    h ^= h >> 15;
+    (h & 0x00FF_FFFF) as f32 / 16_777_216.0
+}
+
+/// Quantizes a `[0, 1]` scalar to `0..=255`.
+fn quantize_unit(v: f32) -> u8 {
+    let clean = if v.is_finite() {
+        v.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (clean * 255.0).round() as u8
+}
+
+// ---------------------------------------------------------------------------
+// Unit Tests
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::poly_edit::{FaceId, HalfEdgeMesh, Modifier, ModifierStack};
+    use crate::sdf_sculpt::{
+        extract_surface_mesh, SdfBoolOp, SdfField, SdfPrimitive, SparseSdfGrid,
+    };
+    use rndr_core::Color;
+    use rndr_motion::MaterialGraph;
+
+    /// Builds a subdivided planar grid in the XZ plane facing `+Y` with optional Y displacement.
+    fn make_grid_mesh(
+        nx: usize,
+        nz: usize,
+        size: f32,
+        height_fn: impl Fn(f32, f32) -> f32,
+    ) -> BakeTriMesh {
+        let mut positions = Vec::with_capacity((nx + 1) * (nz + 1));
+        let mut uvs = Vec::with_capacity((nx + 1) * (nz + 1));
+        for iz in 0..=nz {
+            let v = iz as f32 / nz as f32;
+            let z = (v - 0.5) * size;
+            for ix in 0..=nx {
+                let u = ix as f32 / nx as f32;
+                let x = (u - 0.5) * size;
+                let y = height_fn(x, z);
+                positions.push(Vec3::new(x, y, z));
+                uvs.push([0.05 + 0.9 * u, 0.05 + 0.9 * v]);
+            }
+        }
+        let mut indices = Vec::with_capacity(nx * nz * 6);
+        for iz in 0..nz {
+            for ix in 0..nx {
+                let a = (iz * (nx + 1) + ix) as u32;
+                let b = a + 1;
+                let c = ((iz + 1) * (nx + 1) + ix) as u32;
+                let d = c + 1;
+                // Counter-clockwise when viewed from +Y: (a, c, b) and (b, c, d).
+                indices.extend_from_slice(&[a, c, b, b, c, d]);
+            }
+        }
+        let tri_count = indices.len() / 3;
+        let mut mesh = BakeTriMesh {
+            positions,
+            normals: Vec::new(),
+            uvs,
+            indices,
+            triangle_materials: vec![0; tri_count],
+        };
+        mesh.recompute_smooth_normals();
+        mesh
+    }
+
+    /// Builds an open L-shaped concave bracket (floor on `y = 0, x in [0, 1]` and vertical
+    /// wall on `x = 0, y in [0, 1]`, extruded along `z in [-0.5, 0.5]`) with clean `[0, 1]^2` UVs.
+    fn make_concave_l_mesh(subdiv: usize) -> BakeTriMesh {
+        // Parameter s in [0, 2]: s in [0, 1] goes down the wall (x=0, y=1-s),
+        // s in [1, 2] goes out along the floor (x=s-1, y=0).
+        let cols = subdiv * 2;
+        let rows = subdiv;
+        let mut positions = Vec::with_capacity((cols + 1) * (rows + 1));
+        let mut uvs = Vec::with_capacity((cols + 1) * (rows + 1));
+        for iz in 0..=rows {
+            let v = iz as f32 / rows as f32;
+            let z = (v - 0.5) * 1.0;
+            for ix in 0..=cols {
+                let u = ix as f32 / cols as f32;
+                let (x, y) = if ix <= subdiv {
+                    let t = ix as f32 / subdiv as f32;
+                    (0.0, 1.0 - t)
+                } else {
+                    let t = (ix - subdiv) as f32 / subdiv as f32;
+                    (t, 0.0)
+                };
+                positions.push(Vec3::new(x, y, z));
+                uvs.push([0.05 + 0.9 * u, 0.05 + 0.9 * v]);
+            }
+        }
+        let mut indices = Vec::with_capacity(cols * rows * 6);
+        for iz in 0..rows {
+            for ix in 0..cols {
+                let a = (iz * (cols + 1) + ix) as u32;
+                let b = a + 1;
+                let c = ((iz + 1) * (cols + 1) + ix) as u32;
+                let d = c + 1;
+                // Outward normals point +X on wall and +Y on floor (facing into the L interior).
+                indices.extend_from_slice(&[a, c, b, b, c, d]);
+            }
+        }
+        let tri_count = indices.len() / 3;
+        let mut mesh = BakeTriMesh {
+            positions,
+            normals: Vec::new(),
+            uvs,
+            indices,
+            triangle_materials: vec![0; tri_count],
+        };
+        mesh.recompute_smooth_normals();
+        mesh
+    }
+
+    #[test]
+    fn auto_retopologize_reduces_sdf_mesh_and_preserves_guided_density() {
+        // Build a high-poly SDF sphere/creature blob.
+        let mut field = SdfField::new();
+        field.push(
+            SdfBoolOp::Union,
+            SdfPrimitive::Sphere {
+                center: Vec3::ZERO,
+                extent: 1.0,
+            },
+        );
+        let grid = SparseSdfGrid::sample_from_field(&field, 0.14, 2.5);
+        let extracted = extract_surface_mesh(&grid, Some(&field));
+        let high_poly = BakeTriMesh::from_extracted(&extracted);
+        assert!(
+            high_poly.triangle_count() > 600,
+            "expected high-poly SDF mesh, got {} tris",
+            high_poly.triangle_count()
+        );
+
+        // Place a guide curve + density mask on the +X hemisphere ("face" hero zone).
+        let guide_curve = GuideCurve {
+            name: "face_loop".to_string(),
+            points: vec![
+                Vec3::new(0.95, 0.3, -0.2),
+                Vec3::new(1.0, 0.0, 0.0),
+                Vec3::new(0.95, -0.3, 0.2),
+            ],
+            influence_extent: 0.45,
+            weight: 4.0,
+        };
+        let density_mask = DensityMask {
+            center: Vec3::new(1.0, 0.0, 0.0),
+            extent: 0.55,
+            density_multiplier: 3.5,
+        };
+
+        let target_tris = high_poly.triangle_count() / 4;
+        let config = RetopoConfig {
+            target_triangle_count: target_tris,
+            guide_curves: vec![guide_curve],
+            density_masks: vec![density_mask],
+            relax_iterations: 2,
+            preserve_material_boundaries: true,
+        };
+
+        let result = auto_retopologize(&high_poly, &config).expect("auto_retopologize succeeded");
+        assert!(
+            result.mesh.triangle_count() <= target_tris + 12,
+            "expected <= ~{} tris, got {}",
+            target_tris,
+            result.mesh.triangle_count()
+        );
+        assert!(
+            result.mesh.triangle_count() >= target_tris / 2,
+            "simplified too aggressively: {} vs target {}",
+            result.mesh.triangle_count(),
+            target_tris
+        );
+        assert!(
+            result.mean_surface_deviation < 0.06,
+            "mean surface deviation too high: {}",
+            result.mean_surface_deviation
+        );
+        assert!(
+            result.max_surface_deviation < 0.18,
+            "max surface deviation too high: {}",
+            result.max_surface_deviation
+        );
+
+        // Count vertices near the protected +X hero zone vs the opposite -X unprotected zone.
+        let pos_x_verts = result
+            .mesh
+            .positions
+            .iter()
+            .filter(|p| (**p - Vec3::X).length() < 0.55)
+            .count();
+        let neg_x_verts = result
+            .mesh
+            .positions
+            .iter()
+            .filter(|p| (**p - Vec3::NEG_X).length() < 0.55)
+            .count();
+        assert!(
+            pos_x_verts > neg_x_verts,
+            "expected guided +X zone ({pos_x_verts} verts) to retain more density than unprotected -X zone ({neg_x_verts} verts)"
+        );
+    }
+
+    #[test]
+    fn unwrap_and_pack_uvs_handles_box_cylinder_sphere_materials_and_explicit_seams() {
+        // 1. Multi-material box.
+        let box_render = HalfEdgeMesh::box_mesh(Vec3::new(0.6, 0.4, 0.5)).to_render_triangles(30.0);
+        let mut box_mesh = BakeTriMesh::from_render_tri_mesh(&box_render);
+        for (ti, mat) in box_mesh.triangle_materials.iter_mut().enumerate() {
+            *mat = (ti / 2) as u32 % 3;
+        }
+        let cfg = UvUnwrapConfig::default();
+        let box_uv = unwrap_and_pack_uvs(&box_mesh, &[], &cfg).expect("box unwrap");
+        assert_eq!(
+            box_uv.charts.len(),
+            6,
+            "box should split into 6 planar charts"
+        );
+        assert!(box_uv.packing_efficiency > 0.35 && box_uv.packing_efficiency <= 1.0);
+        assert_valid_non_overlapping_atlas(&box_uv);
+
+        // 2. Closed cylinder.
+        let cyl_render = HalfEdgeMesh::cylinder_mesh(0.5, 1.2, 16).to_render_triangles(45.0);
+        let cyl_mesh = BakeTriMesh::from_render_tri_mesh(&cyl_render);
+        let cyl_uv = unwrap_and_pack_uvs(&cyl_mesh, &[], &cfg).expect("cylinder unwrap");
+        assert!(
+            cyl_uv.charts.len() >= 4,
+            "cylinder should split caps + curved barrel into >= 4 charts, got {}",
+            cyl_uv.charts.len()
+        );
+        assert!(cyl_uv.packing_efficiency > 0.25 && cyl_uv.packing_efficiency <= 1.0);
+        assert_valid_non_overlapping_atlas(&cyl_uv);
+
+        // 3. SDF sphere.
+        let mut sphere_field = SdfField::new();
+        sphere_field.push(
+            SdfBoolOp::Union,
+            SdfPrimitive::Sphere {
+                center: Vec3::ZERO,
+                extent: 1.0,
+            },
+        );
+        let grid = SparseSdfGrid::sample_from_field(&sphere_field, 0.22, 2.5);
+        let sphere_mesh =
+            BakeTriMesh::from_extracted(&extract_surface_mesh(&grid, Some(&sphere_field)));
+        let sphere_uv = unwrap_and_pack_uvs(&sphere_mesh, &[], &cfg).expect("sphere unwrap");
+        assert!(
+            sphere_uv.charts.len() >= 4,
+            "closed sphere should split into multiple low-distortion shells, got {}",
+            sphere_uv.charts.len()
+        );
+        assert!(sphere_uv.packing_efficiency > 0.2 && sphere_uv.packing_efficiency <= 1.0);
+        assert_valid_non_overlapping_atlas(&sphere_uv);
+
+        // 4. Explicit seam cutting a flat planar grid into two separate charts.
+        let grid_mesh = make_grid_mesh(4, 4, 1.0, |_, _| 0.0);
+        let no_seam = unwrap_and_pack_uvs(&grid_mesh, &[], &cfg).expect("flat grid unwrap");
+        assert_eq!(
+            no_seam.charts.len(),
+            1,
+            "flat grid without seams should be 1 chart"
+        );
+
+        // Seam along column ix = 2 from iz = 0..=4.
+        let mut seam_edges = Vec::new();
+        for iz in 0..4u32 {
+            let a = iz * 5 + 2;
+            let b = (iz + 1) * 5 + 2;
+            seam_edges.push((a, b));
+        }
+        let with_seam =
+            unwrap_and_pack_uvs(&grid_mesh, &seam_edges, &cfg).expect("seamed grid unwrap");
+        assert_eq!(
+            with_seam.charts.len(),
+            2,
+            "explicit seam across grid center should split into 2 charts"
+        );
+        assert_valid_non_overlapping_atlas(&with_seam);
+    }
+
+    fn assert_valid_non_overlapping_atlas(result: &UvUnwrapResult) {
+        assert!(!result.charts.is_empty());
+        for uv in &result.mesh.uvs {
+            assert!(
+                uv[0] >= -1e-6 && uv[0] <= 1.0 + 1e-6 && uv[1] >= -1e-6 && uv[1] <= 1.0 + 1e-6,
+                "UV out of [0, 1]^2: {uv:?}"
+            );
+        }
+        for (i, a) in result.charts.iter().enumerate() {
+            assert!(a.uv_min[0] >= 0.0 && a.uv_min[1] >= 0.0);
+            assert!(a.uv_max[0] <= 1.0 && a.uv_max[1] <= 1.0);
+            assert!(a.uv_max[0] >= a.uv_min[0] && a.uv_max[1] >= a.uv_min[1]);
+            for b in &result.charts[i + 1..] {
+                let separated_x =
+                    a.uv_max[0] <= b.uv_min[0] + 1e-6 || b.uv_max[0] <= a.uv_min[0] + 1e-6;
+                let separated_y =
+                    a.uv_max[1] <= b.uv_min[1] + 1e-6 || b.uv_max[1] <= a.uv_min[1] + 1e-6;
+                assert!(
+                    separated_x || separated_y,
+                    "overlapping chart boxes: chart {} ({:?}..{:?}) vs chart {} ({:?}..{:?})",
+                    a.chart_id,
+                    a.uv_min,
+                    a.uv_max,
+                    b.chart_id,
+                    b.uv_min,
+                    b.uv_max
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn bake_high_to_low_captures_bumpy_normals_height_and_dilation() {
+        let low_poly = make_grid_mesh(2, 2, 1.0, |_, _| 0.0);
+        // High-poly grid with a smooth central bump rising to y = +0.08.
+        let high_poly = make_grid_mesh(24, 24, 1.0, |x, z| {
+            let r2 = (x * x + z * z) / (0.28 * 0.28);
+            0.08 * (-r2).exp()
+        });
+
+        let config = BakeConfig {
+            width: 48,
+            height: 48,
+            cage_offset: 0.10,
+            max_ray_distance: 0.20,
+            ao_samples: 8,
+            ao_max_distance: 0.4,
+            thickness_samples: 4,
+            thickness_max_distance: 0.5,
+            dilation_px: 3,
+        };
+
+        let baked = bake_high_to_low(&high_poly, &low_poly, &config).expect("bake succeeded");
+        let w = config.width as usize;
+        let h = config.height as usize;
+
+        // Center texel sits on the peak of the bump -> height well above 0.5.
+        let center_idx = (h / 2) * w + (w / 2);
+        assert!(
+            baked.coverage_mask[center_idx],
+            "center texel should be covered"
+        );
+        assert!(
+            baked.height_field[center_idx] > 0.70,
+            "bump peak height should be > 0.70, got {}",
+            baked.height_field[center_idx]
+        );
+
+        // Corner of UV patch (flat region) -> height near 0.5.
+        let corner_idx = 5 * w + 5;
+        assert!(baked.coverage_mask[corner_idx]);
+        assert!(
+            (baked.height_field[corner_idx] - 0.5).abs() < 0.08,
+            "flat corner height should be near 0.5, got {}",
+            baked.height_field[corner_idx]
+        );
+
+        // Verify non-flat tangent normals on the bump slopes.
+        let max_xy_tilt = baked
+            .tangent_normal
+            .iter()
+            .zip(baked.coverage_mask.iter())
+            .filter(|(_, &cov)| cov)
+            .map(|(n, _)| (n[0] * n[0] + n[1] * n[1]).sqrt())
+            .fold(0.0_f32, f32::max);
+        assert!(
+            max_xy_tilt > 0.18,
+            "expected noticeable tangent-space normal tilt on bump slope, got {max_xy_tilt}"
+        );
+
+        // Verify gutter dilation bled valid positions/heights into uncovered border pixels just outside UV [0.05..0.95].
+        let gutter_idx = w + (w / 2); // y=1 is outside [0.05*48 = 2.4] so uncovered before dilation!
+        assert!(
+            !baked.coverage_mask[gutter_idx],
+            "border gutter texel must stay false in coverage_mask"
+        );
+        assert!(
+            baked.world_position[gutter_idx][2].abs() > 0.1,
+            "dilation should bleed nearby world_position into gutter texel, got {:?}",
+            baked.world_position[gutter_idx]
+        );
+
+        // Verify RGBA8 encoders produce expected byte lengths.
+        assert_eq!(baked.tangent_normal_rgba8().len(), w * h * 4);
+        assert_eq!(
+            BakedMeshMaps::grayscale_rgba8(&baked.height_field).len(),
+            w * h * 4
+        );
+    }
+
+    #[test]
+    fn bake_high_to_low_distinguishes_convex_chamfer_concave_crevice_and_slab_thickness() {
+        // 1. Convex chamfered box: bevel modifier creates 45-degree convex chamfers.
+        let mut stack = ModifierStack::new(HalfEdgeMesh::box_mesh(Vec3::splat(0.5)));
+        stack.push(Modifier::Bevel {
+            width: 0.12,
+            only_weighted: false,
+        });
+        let chamfer_he = stack.evaluate().expect("bevel modifier");
+        let chamfer_tri = BakeTriMesh::from_render_tri_mesh(&chamfer_he.to_render_triangles(30.0));
+        let chamfer_uv = unwrap_and_pack_uvs(&chamfer_tri, &[], &UvUnwrapConfig::default())
+            .expect("chamfer unwrap");
+
+        let bake_cfg = BakeConfig {
+            width: 48,
+            height: 48,
+            cage_offset: 0.05,
+            max_ray_distance: 0.25,
+            ao_samples: 16,
+            ao_max_distance: 0.6,
+            thickness_samples: 8,
+            thickness_max_distance: 1.0,
+            dilation_px: 2,
+        };
+        let chamfer_baked =
+            bake_high_to_low(&chamfer_uv.mesh, &chamfer_uv.mesh, &bake_cfg).expect("chamfer bake");
+
+        let max_convex_curv = chamfer_baked
+            .curvature
+            .iter()
+            .zip(chamfer_baked.coverage_mask.iter())
+            .filter(|(_, &cov)| cov)
+            .map(|(&c, _)| c)
+            .fold(0.0_f32, f32::max);
+        assert!(
+            max_convex_curv > 0.55,
+            "convex chamfer should produce curvature > 0.55, got {max_convex_curv}"
+        );
+
+        // 2. Concave L-shaped crevice: inner corner should have curvature < 0.45 and AO < 0.75.
+        let l_mesh = make_concave_l_mesh(8);
+        let l_baked = bake_high_to_low(&l_mesh, &l_mesh, &bake_cfg).expect("L-crevice bake");
+        let w = bake_cfg.width as usize;
+        let h = bake_cfg.height as usize;
+        // Crease runs down the vertical centerline u = 0.5 (x = w / 2).
+        let crease_idx = (h / 2) * w + (w / 2);
+        assert!(l_baked.coverage_mask[crease_idx]);
+        assert!(
+            l_baked.curvature[crease_idx] < 0.45,
+            "concave L-crevice curvature should be < 0.45, got {}",
+            l_baked.curvature[crease_idx]
+        );
+        assert!(
+            l_baked.ambient_occlusion[crease_idx] < 0.75,
+            "concave L-crevice AO should be < 0.75, got {}",
+            l_baked.ambient_occlusion[crease_idx]
+        );
+
+        // 3. Thin slab vs thick slab thickness test.
+        let thin_slab = BakeTriMesh::from_render_tri_mesh(
+            &HalfEdgeMesh::box_mesh(Vec3::new(0.6, 0.05, 0.6)).to_render_triangles(30.0),
+        );
+        let thick_slab = BakeTriMesh::from_render_tri_mesh(
+            &HalfEdgeMesh::box_mesh(Vec3::new(0.6, 0.40, 0.6)).to_render_triangles(30.0),
+        );
+        let thin_uv =
+            unwrap_and_pack_uvs(&thin_slab, &[], &UvUnwrapConfig::default()).expect("thin unwrap");
+        let thick_uv = unwrap_and_pack_uvs(&thick_slab, &[], &UvUnwrapConfig::default())
+            .expect("thick unwrap");
+
+        let thin_baked =
+            bake_high_to_low(&thin_uv.mesh, &thin_uv.mesh, &bake_cfg).expect("thin bake");
+        let thick_baked =
+            bake_high_to_low(&thick_uv.mesh, &thick_uv.mesh, &bake_cfg).expect("thick bake");
+
+        let mean_thickness = |maps: &BakedMeshMaps| -> f32 {
+            let mut sum = 0.0_f32;
+            let mut n = 0usize;
+            for (i, &cov) in maps.coverage_mask.iter().enumerate() {
+                // Sample broad top/bottom faces where world normal is primarily vertical.
+                if cov && maps.world_normal[i][1].abs() > 0.8 {
+                    sum += maps.thickness[i];
+                    n += 1;
+                }
+            }
+            sum / n.max(1) as f32
+        };
+        let thickness_thin = mean_thickness(&thin_baked);
+        let thickness_thick = mean_thickness(&thick_baked);
+        assert!(
+            thickness_thin < thickness_thick - 0.25,
+            "expected thin slab thickness ({thickness_thin}) < thick slab thickness ({thickness_thick})"
+        );
+    }
+
+    #[test]
+    fn baked_maps_plug_directly_into_material_graph_painted_worn_metal() {
+        let mut stack = ModifierStack::new(HalfEdgeMesh::box_mesh(Vec3::splat(0.5)));
+        stack.push(Modifier::Bevel {
+            width: 0.10,
+            only_weighted: false,
+        });
+        let mut chamfer_he = stack.evaluate().expect("bevel");
+        // Inset the 6 original flat box faces so interior flat face vertices have 0 dihedral
+        // curvature (~0.5) while the beveled borders retain strong convex curvature (> 0.62).
+        for f in 0..6u32 {
+            chamfer_he
+                .inset_faces(&[FaceId(f)], 0.35, 0.0)
+                .expect("inset flat face");
+        }
+        let tri = BakeTriMesh::from_render_tri_mesh(&chamfer_he.to_render_triangles(30.0));
+        let uv_res = unwrap_and_pack_uvs(&tri, &[], &UvUnwrapConfig::default()).expect("unwrap");
+
+        let bake_cfg = BakeConfig {
+            width: 32,
+            height: 32,
+            ao_samples: 8,
+            thickness_samples: 4,
+            dilation_px: 2,
+            ..BakeConfig::default()
+        };
+        let baked = bake_high_to_low(&uv_res.mesh, &uv_res.mesh, &bake_cfg).expect("bake");
+        let masks = baked.to_geometry_masks();
+        assert_eq!(masks.width, 32);
+        assert_eq!(masks.height, 32);
+        assert_eq!(masks.curvature.len(), 32 * 32);
+
+        let graph = MaterialGraph::painted_worn_metal(
+            Color::rgb(0.18, 0.36, 0.58),
+            Color::rgb(0.78, 0.80, 0.83),
+            Color::rgb(0.12, 0.10, 0.08),
+        );
+        let pbr = graph
+            .bake_with_geometry(32, 32, &masks)
+            .expect("MaterialGraph::bake_with_geometry succeeded");
+        assert_eq!(pbr.width, 32);
+        assert_eq!(pbr.height, 32);
+        assert_eq!(pbr.albedo_rgba8.len(), 32 * 32 * 4);
+        assert_eq!(pbr.metallic_roughness_rgba8.len(), 32 * 32 * 4);
+        assert_eq!(pbr.height_field.len(), 32 * 32);
+
+        // Verify bare-metal wear shows higher metallic on convex chamfers than flat faces.
+        // glTF metallic-roughness layout is `[255, rough_u8, metal_u8, 255]`.
+        let mut chamfer_met = 0.0_f32;
+        let mut chamfer_n = 0usize;
+        let mut flat_met = 0.0_f32;
+        let mut flat_n = 0usize;
+        for i in 0..(32 * 32) {
+            if !baked.coverage_mask[i] {
+                continue;
+            }
+            let met = pbr.metallic_roughness_rgba8[i * 4 + 2] as f32 / 255.0;
+            if baked.curvature[i] > 0.62 {
+                chamfer_met += met;
+                chamfer_n += 1;
+            } else if (baked.curvature[i] - 0.5).abs() < 0.03 {
+                flat_met += met;
+                flat_n += 1;
+            }
+        }
+        assert!(chamfer_n > 0 && flat_n > 0);
+        assert!(
+            (chamfer_met / chamfer_n as f32) > (flat_met / flat_n as f32),
+            "expected higher metallic on worn chamfers than flat painted faces"
+        );
+    }
+
+    #[test]
+    fn full_pipeline_sdf_retopo_uv_bake_is_deterministic_and_validates_inputs() {
+        // Error validation checks.
+        let empty = BakeTriMesh::default();
+        assert!(auto_retopologize(&empty, &RetopoConfig::default()).is_err());
+        assert!(unwrap_and_pack_uvs(&empty, &[], &UvUnwrapConfig::default()).is_err());
+        assert!(bake_high_to_low(&empty, &empty, &BakeConfig::default()).is_err());
+
+        // End-to-end: smooth-unioned organic SDF creature torso + head -> retopo -> UV -> bake.
+        let mut field = SdfField::new();
+        field.push(
+            SdfBoolOp::Union,
+            SdfPrimitive::Sphere {
+                center: Vec3::ZERO,
+                extent: 0.8,
+            },
+        );
+        field.push(
+            SdfBoolOp::SmoothUnion { blend: 0.25 },
+            SdfPrimitive::Sphere {
+                center: Vec3::new(0.0, 0.75, 0.1),
+                extent: 0.45,
+            },
+        );
+        let grid = SparseSdfGrid::sample_from_field(&field, 0.16, 2.5);
+        let high_poly = BakeTriMesh::from_extracted(&extract_surface_mesh(&grid, Some(&field)));
+
+        let retopo_cfg = RetopoConfig {
+            target_triangle_count: (high_poly.triangle_count() / 3).max(40),
+            relax_iterations: 2,
+            ..RetopoConfig::default()
+        };
+        let retopo_a = auto_retopologize(&high_poly, &retopo_cfg).expect("retopo a");
+        let retopo_b = auto_retopologize(&high_poly, &retopo_cfg).expect("retopo b");
+        assert_eq!(
+            retopo_a, retopo_b,
+            "auto_retopologize must be deterministic"
+        );
+
+        let uv_cfg = UvUnwrapConfig::default();
+        let uv_a = unwrap_and_pack_uvs(&retopo_a.mesh, &[], &uv_cfg).expect("uv a");
+        let uv_b = unwrap_and_pack_uvs(&retopo_b.mesh, &[], &uv_cfg).expect("uv b");
+        assert_eq!(uv_a, uv_b, "unwrap_and_pack_uvs must be deterministic");
+        assert_valid_non_overlapping_atlas(&uv_a);
+
+        let bake_cfg = BakeConfig {
+            width: 32,
+            height: 32,
+            cage_offset: 0.12,
+            max_ray_distance: 0.30,
+            ao_samples: 8,
+            ao_max_distance: 0.5,
+            thickness_samples: 6,
+            thickness_max_distance: 1.2,
+            dilation_px: 2,
+        };
+        let baked_a = bake_high_to_low(&high_poly, &uv_a.mesh, &bake_cfg).expect("bake a");
+        let baked_b = bake_high_to_low(&high_poly, &uv_b.mesh, &bake_cfg).expect("bake b");
+        assert_eq!(baked_a, baked_b, "bake_high_to_low must be deterministic");
+        assert!(
+            baked_a.coverage_mask.iter().filter(|&&c| c).count() > 200,
+            "expected substantial UV coverage on retopologized creature"
+        );
+    }
+}

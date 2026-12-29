@@ -16,9 +16,9 @@ cad = ["rndr_motion/design"]
 
 [dependencies]
 glam = { version = "0.30", default-features = false, features = ["std", "serde"] }
+png = "0.18"
+rndr_character = { path = "../rndr_character" }
 rndr_core = { workspace = true }
 rndr_motion = { path = "../rndr_motion", default-features = false }
 serde = { version = "1", features = ["derive"] }
-
-[dev-dependencies]
 serde_json = "1"

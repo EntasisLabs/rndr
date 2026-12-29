@@ -1,21 +1,29 @@
 # `rndr_pipeline`
 
-Headless 3D asset production pipeline for `rndr` — bridging organic high-density sculpting, production hard-surface modeling, geometry-aware PBR materials, high-to-low baking, and creature rigging into game-ready `.glb` assets.
+Headless 3D asset production pipeline for `rndr` — bridging organic high-density sculpting, production hard-surface modeling, guided retopology/UV/high-to-low baking, geometry-aware PBR material stacks, arbitrary creature/mech rigging, and Merkle-hashed incremental DAG compilation into game-ready `.glb` assets.
 
-## Architecture (Wave 1)
+## Architecture
 
-- **`sdf_sculpt`**: Sparse chunked voxel SDF remeshing (analytic primitives + smooth CSG unions/subtractions for organic body/horn/limb merges), surface extraction with analytic SDF normals, multiresolution displacement layers, and brush alpha stamps.
+### Wave 1 — Sculpting & Production Hard-Surface Modeling
+- **`sdf_sculpt`**: Sparse chunked voxel SDF remeshing (analytic primitives + smooth CSG unions/subtractions for organic body/horn/limb merges), Surface Nets extraction with analytic SDF normals, multiresolution displacement layers, and brush alpha stamps.
 - **`poly_edit`**: Production half-edge mesh topology (`HalfEdgeMesh`) with edge loops/rings, inset, extrude, bridge, weld, per-edge bevel weights, UV seams, hard/weighted normals, non-destructive `ModifierStack`, kitbash hierarchy/pivots, and `rndr_motion::Form` / `Design` CAD bridging.
 
-Companions upgraded in `rndr_motion`:
+### Wave 2 — Baking, Geometry-Aware Materials, Creature Rigging & Incremental DAG
+- **`bake`**: Guided auto-retopology (`auto_retopologize` with `GuideCurve` and `DensityMask` protection + BVH closest-point projection), seam-aware UV unwrapping and deterministic zero-overlap island packing (`unwrap_and_pack_uvs`), and flat-BVH high-to-low ray baking (`bake_high_to_low` → tangent normals, world normals/positions, curvature, Fibonacci-hemisphere AO, thickness, height, material IDs, gutter dilation, and `GeometryMasks`).
+- **`material_stack`**: Substance-style serializable `MaterialStack` with `SmartMask`s (`ChamferWear`, `ChippedPaint`, `RecessGrime`, `TopDust`, `SubsurfaceThin`, `TriplanarNoise`, `FabricWeave`, `Decal`, `HeightBand`, combinators), `CustomMaskBitmap` overrides, and production recipes (`worn_robot_armor`, `organic_creature_hide`, `tactical_woven_cloth`) compiling directly into `rndr_motion::MaterialGraph`.
+- **`creature`**: Arbitrary `SkeletonTemplate`s (`quadruped`, `winged_dragon`, `serpentine`, `asymmetric_mech`, plus `add_limb`), modular procedural `AnatomyKind` attachments (`CurvedHorn`, `FangTooth`, `Claw`, `TailSpike`, `ArmorPlate`, `WingMembrane`), automatic distance skinning, pose-space corrective joint shapes (`CorrectiveShapeSpec`), and deterministic PBD `ClothSimulator` compiling into `rndr_character::Character` / `.glb`.
+- **`recipe`**: Deterministic 64-bit FNV-1a Merkle-hashed 7-stage `AssetRecipe` DAG (`SourceGeometry → RetopoAndUv → HighToLowBake → MaterialCook → RigAndCorrectives → SkinAwareLods → GlbPackage`), `PipelineCache`, `AssetPipeline`, and end-to-end `FullPipelineExecutor`.
+
+### Companions Upgraded in `rndr_motion`
 - `SculptMesh`: surface BVH localized brush queries/re-normals, sparse per-vertex delta undo/redo, brush alphas, and multiresolution displacement layers.
 - `LodChain`: skin-aware, morph-target-preserving, material-slot-preserving QEM simplification (`SkinnedLodChain`).
-- `MaterialGraph`: geometry-aware `GeometryMasks` (`Curvature`, `AmbientOcclusion`, `WorldPosition`, `WorldNormal`, `Thickness`), `Triplanar`, `LayerBlend`, and `Decal` nodes.
+- `MaterialGraph`: geometry-aware `GeometryMasks` (`Curvature`, `AmbientOcclusion`, `WorldPosition`, `WorldNormal`, `Thickness`), `Triplanar`, `LayerBlend`, `Decal`, and `FabricWeave` nodes.
 
 ## Verification
 
 ```bash
 cargo test -p rndr_pipeline
 cargo clippy -p rndr_pipeline --all-targets -- -D warnings
+RUSTDOCFLAGS="-D warnings" cargo doc -p rndr_pipeline --no-deps --all-features
 python3 scripts/design-lint.py
 ```
