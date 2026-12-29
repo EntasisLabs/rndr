@@ -21,6 +21,7 @@ const MOST_WORK: usize = 1 << 27;
 
 /// A shape of a model. The same one on several meshes, such as a face and its
 /// teeth, is one.
+#[derive(Clone)]
 pub(crate) struct Morph {
     pub name: String,
     /// See [`plain`].
@@ -32,6 +33,7 @@ pub(crate) struct Morph {
 }
 
 /// What a shape does to one piece.
+#[derive(Clone)]
 pub(crate) struct Offsets {
     /// Which of the model's shapes.
     pub morph: usize,
@@ -39,6 +41,7 @@ pub(crate) struct Offsets {
 }
 
 /// How far a vertex goes, and how the way it faces changes.
+#[derive(Clone)]
 pub(crate) struct Offset {
     pub vertex: u32,
     pub at: Vec3,

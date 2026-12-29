@@ -413,7 +413,7 @@ impl<'a> Reader<'a> {
             },
             metallic: base.metallic_factor(),
             roughness: base.roughness_factor(),
-            glow: Color::rgb(red, green, blue),
+            glow: Color::rgb(red, green, blue), // design-lint: A thing in the scene has it.
             holes,
             two_sided: from.double_sided(),
             maps: Maps {

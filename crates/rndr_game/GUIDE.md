@@ -292,6 +292,43 @@ When one points the wrong way, `level.adjust(sword, [90.0, 0.0, 0.0], 1.0)` turn
 **Sounds** are `.wav`, `.mp3` or `.m4a`, but not `.ogg`. Every moment has a sound already, which
 `sound` takes the place of.
 
+### People of your own
+
+The studio makes them: `cargo run --release -p rndr_motion_ui`, then **People** in the library and
+**Make a person**. Sliders change their body and face, and they wear what you give them. **Save a
+file…** writes a `.glb` that `with_hero`, `add_hero_from` and `enemy_from` take like any other. It
+has the moves idle, walk, run, jump, punch, kick, spin, slash, slam, block, hurt and cheer
+already, and animations from Mixamo fit too. Add the file with **Add a model…** and press **Change
+this character** to go on where you left off. `rndr_character` makes the same people in code.
+
+Someone can change their clothes while the game goes on. Save the same person twice, with other
+clothes and hair but the same body, and keep both at hand:
+
+```rust,no_run
+use rndr_game::prelude::*;
+
+fn main() -> Result<(), String> {
+    let level = Level::with_hero("assets/nix.glb")?;
+    let nix = level.hero();
+    let looks = ["assets/nix.glb", "assets/nix-jacket.glb"].map(Model::open);
+    let [plain, jacket] = looks.map(|look| look.map(std::sync::Arc::new));
+    let looks = [plain?, jacket?];
+    level
+        .play("Dressing up")
+        .action("change", [KeyCode::Letter('c')], PadButton::North)
+        .on_press("change", move |game, _| {
+            let next = 1.0 - game.number("look");
+            game.set_number("look", next);
+            game.wear(nix, &looks[next as usize]);
+        })
+        .run();
+    Ok(())
+}
+```
+
+`wear` keeps their health, what they do and what is in their hand. It says `false`, and changes
+nothing, when the body is another one.
+
 ### What to gather
 
 For a game like this: two or more characters with a skeleton, two or three kinds of enemy and a

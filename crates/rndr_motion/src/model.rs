@@ -62,6 +62,7 @@ pub(crate) struct Bone {
 }
 
 /// Triangles with one look.
+#[derive(Clone)]
 #[cfg_attr(
     not(feature = "viewport"),
     expect(dead_code, reason = "only the viewport draws")
@@ -144,6 +145,73 @@ impl Model {
     pub(crate) fn sight(&self) -> Option<&Sight> {
         let is_one = self.bones.len() == 1;
         is_one.then(|| self.sight.get_or_init(|| Sight::new(self)))
+    }
+
+    /// The same look on the bones of `other`, for someone who changes their clothes while
+    /// they do something. `None` when it has other bones, or they rest elsewhere. It has no
+    /// animations.
+    pub(crate) fn worn_by(&self, other: &Self) -> Option<Self> {
+        /// How far apart two joints are that are the same, in metres.
+        const SAME: f32 = 0.004;
+        let same = self.bones.len() == other.bones.len()
+            && self.morphs.len() == other.morphs.len()
+            && self
+                .morphs
+                .iter()
+                .zip(&other.morphs)
+                .all(|(a, b)| a.name == b.name);
+        // Thick soles lift all of it, and its middle is elsewhere in a wide coat.
+        let lift = other.bones.first()?.joint - self.bones.first()?.joint;
+        let pairs = || self.bones.iter().zip(&other.bones);
+        let rests = |(a, b): (&Bone, &Bone)| {
+            // Who carries the others is called as they are.
+            (a.parent.is_none() || a.name == b.name)
+                && a.parent == b.parent
+                && (a.joint + lift).distance(b.joint) < SAME * other.grown.max(1.0)
+        };
+        if !same || !pairs().all(rests) {
+            return None;
+        }
+        // From the box of a bone here to its box there.
+        let over: Vec<Mat4> = pairs()
+            .map(|(a, b)| b.rest().inverse() * Mat4::from_translation(lift) * a.rest())
+            .collect();
+        let corners = |[low, high]: [Vec3; 2], to: &Mat4| {
+            [to.transform_point3(low), to.transform_point3(high)]
+        };
+        let bones = pairs().zip(&over).map(|((a, b), over)| Bone {
+            name: b.name.clone(),
+            parent: b.parent,
+            joint: b.joint,
+            middle: b.middle,
+            size: b.size,
+            reach: a.reach.map(|reach| corners(reach, over)),
+            node: a.node,
+        });
+        let binds = self.binds.iter();
+        let binds = binds.map(|(bone, bind)| (*bone, over[*bone] * *bind));
+        let mut morphs = self.morphs.clone();
+        for (bone, [low, high]) in morphs.iter_mut().flat_map(|morph| &mut morph.reach) {
+            // These are how far it goes, and not places.
+            (*low, *high) = (
+                over[*bone].transform_vector3(*low),
+                over[*bone].transform_vector3(*high),
+            );
+        }
+        Some(Self {
+            file: self.file.clone(),
+            bones: bones.collect(),
+            binds: binds.collect(),
+            pieces: self.pieces.clone(),
+            size: self.size,
+            pictures: self.pictures.clone(),
+            clips: Vec::new(),
+            morphs,
+            nodes: self.nodes.clone(),
+            fit: self.fit,
+            grown: self.grown,
+            sight: OnceLock::new(),
+        })
     }
 
     /// How many times as large it is as when it was read.
@@ -569,6 +637,7 @@ pub(crate) fn meet([a, b, c]: [Vec3; 3], origin: Vec3, way: Vec3) -> Option<(f32
 }
 
 /// How the nodes of the file hang together.
+#[derive(Clone)]
 pub(crate) struct Nodes {
     pub parents: Vec<Option<usize>>,
     pub names: Vec<Option<String>>,

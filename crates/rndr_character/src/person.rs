@@ -65,7 +65,7 @@ impl Default for Person {
             build: Build::default(),
             skin: Finish::new(0.80, 0.60, 0.48, 0.0, 0.55),
             skin_maps: Maps::default(),
-            eyes: Color::rgb(0.33, 0.22, 0.12),
+            eyes: Color::rgb(0.33, 0.22, 0.12), // design-lint: A thing in the scene has it.
             hair: Some(Hair::Short),
             beard: None,
             hair_color: Finish::new(0.13, 0.09, 0.07, 0.0, 0.5),
@@ -86,7 +86,7 @@ mod rgb {
     pub fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Color, D::Error> {
         let all = <[f32; 3]>::deserialize(from)?;
         let [r, g, b] = all.map(|n| n.clamp(0.0, 1.0));
-        Ok(Color::rgb(r, g, b))
+        Ok(Color::rgb(r, g, b)) // design-lint: A thing in the scene has it.
     }
 }
 

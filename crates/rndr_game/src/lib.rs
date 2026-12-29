@@ -12,7 +12,7 @@ pub use rndr_motion::glam::{Quat, Vec2, Vec3};
 pub use rndr_motion::{
     Attack, AudioListener, CameraRail, CameraShot, CameraTarget, Corner, CrowdSim, Cube, Ease,
     Edit, Fog, Foliage, Form, Frustum, Happening, LocalLight, LocalLightKind, LodChain, Look, Make,
-    MaterialGraph, Moment, NavAgent, NavMesh, NavObstacle, Object, ObjectId, OrbitCamera,
+    MaterialGraph, Model, Moment, NavAgent, NavMesh, NavObstacle, Object, ObjectId, OrbitCamera,
     PaintBrush, PaintCanvas3d, PairSolve, ParticleEmitter, ParticleSystem, Phase, Play, PlayEvent,
     PostProcess, Project, Question, ReverbConfig, Role, Scene3d, Score, SculptBrush,
     SculptBrushKind, SculptMesh, SequenceEvent, Sequencer, Shape, Sketch, SketchError, SkyKind,
@@ -32,8 +32,8 @@ pub mod prelude {
     pub use crate::{
         Attack, BodyDesc, BodyId, BodyKind, BodyState, CameraRail, CameraShot, CameraTarget,
         ColliderShape, Color, CrowdSim, Cube, Ease, Fog, Foliage, GameWorld, Hand, Happening,
-        KeyCode, Level, LocalLight, LocalLightKind, Look, MaterialGraph, Moment, NavAgent, NavMesh,
-        NavObstacle, Object, ObjectId, OrbitCamera, PadButton, PairSolve, ParticleEmitter,
+        KeyCode, Level, LocalLight, LocalLightKind, Look, MaterialGraph, Model, Moment, NavAgent,
+        NavMesh, NavObstacle, Object, ObjectId, OrbitCamera, PadButton, PairSolve, ParticleEmitter,
         ParticleSystem, Phase, PhysicsEngine, Piece, Play, PlayEvent, Player, PostProcess, Quat,
         Question, RayHit, ReverbConfig, Role, Scene3d, SequenceEvent, Sequencer, Shape, SkyKind,
         SourceId, Spark, SpatialMixer, SpatialSource, Speck, SpringAnchor, SpringChain,

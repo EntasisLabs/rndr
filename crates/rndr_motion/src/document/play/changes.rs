@@ -61,6 +61,36 @@ impl Play {
         self.stage.object(id).map(|object| object.name.as_str())
     }
 
+    /// Have someone look like another model from now on, such as the same person in other
+    /// clothes. They go on with what they do, and keep what they hold. `false` when that
+    /// has other bones, or isn't as tall, or `who` isn't a character. One that is
+    /// [spawned](Self::spawn) and a game that starts over have the first look again.
+    ///
+    /// Read the [`Model`]s before the game starts, as that takes a moment.
+    pub fn wear(&mut self, who: ObjectId, model: &Arc<Model>) -> bool {
+        let bones: HashSet<ObjectId> = {
+            let up = |o: &Object| self.stage.chain(Some(o.id)).any(|above| above.id == who);
+            let parts = self.stage.objects.iter().filter(|o| up(o));
+            parts.map(|o| o.id).collect()
+        };
+        let mut all = self.stage.characters.iter_mut();
+        // What they hold can be a character too, and comes later.
+        let Some(own) = all.find(|c| c.bones.first().is_some_and(|id| bones.contains(id))) else {
+            return false;
+        };
+        let resized = (model.grown() != own.grown).then(|| model.resized(own.grown));
+        let worn = match resized {
+            Some(Ok(resized)) => resized.worn_by(&own.model),
+            Some(Err(_)) => None,
+            None => model.worn_by(&own.model),
+        };
+        if let Some(worn) = worn {
+            own.model = Arc::new(worn);
+            return true;
+        }
+        false
+    }
+
     /// Tell everyone something in large letters in the middle, such as "Round 2". An
     /// application shows it for a while.
     pub fn banner(&mut self, words: impl Into<String>) {

@@ -60,6 +60,11 @@
 //! character that is there first, which gets up the stairs and onto a platform.
 //! Moving the rail of a **Mover** moves all of it.
 //!
+//! **Make a person**, in the library under **People**, has sliders for a body and a face, hair,
+//! and clothes that fit whoever wears them. **Edit by hand** goes on with their bones, a brush for
+//! which bone moves what, and what each part is made of. **Change this character** opens the same
+//! for any character in the scene, who goes on with their animations in the new clothes.
+//!
 //! **Make a shape**, in the library under **Shapes**, has a board to draw an outline on,
 //! and shows beside it what becomes of that. **Stand it up** and **Lay it flat** pull it
 //! thick, and **Spin it round** turns half of a vase into a whole one. Corners and sides can

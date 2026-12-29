@@ -114,7 +114,7 @@ impl Material {
             color,
             metallic: 0.0,
             roughness: 0.8,
-            glow: Color::rgb(0.0, 0.0, 0.0),
+            glow: Color::rgb(0.0, 0.0, 0.0), // design-lint: A thing in the scene has it.
             holes: None,
             two_sided: false,
             maps: Maps::default(),

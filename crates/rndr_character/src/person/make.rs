@@ -614,7 +614,7 @@ impl Maker {
             two_sided: true,
             color: Color {
                 a: 0.22,
-                ..Color::rgb(0.7, 0.8, 0.85)
+                ..Color::rgb(0.7, 0.8, 0.85) // design-lint: A thing in the scene has it.
             },
             ..Material::new("Lenses", Color::WHITE).rough(0.05)
         };
@@ -693,9 +693,9 @@ impl Maker {
         }
         let [pupil, iris, white] = rings;
         let glossy = |name, color| Material::new(name, color).rough(0.12);
-        done.push(part(white, glossy("Eyes", Color::rgb(0.93, 0.92, 0.90))));
+        done.push(part(white, glossy("Eyes", Color::rgb(0.93, 0.92, 0.90)))); // design-lint: A thing in the scene has it.
         done.push(part(iris, glossy("Irises", person.eyes)));
-        done.push(part(pupil, glossy("Pupils", Color::rgb(0.02, 0.02, 0.02))));
+        done.push(part(pupil, glossy("Pupils", Color::rgb(0.02, 0.02, 0.02)))); // design-lint: A thing in the scene has it.
 
         let whole = |name: &str| {
             let mut mesh = self.piece(name, |_| 1.0).mesh;
@@ -704,16 +704,16 @@ impl Maker {
         };
         let lashes = Material {
             two_sided: true,
-            ..Material::new("Lashes", Color::rgb(0.05, 0.04, 0.04))
+            ..Material::new("Lashes", Color::rgb(0.05, 0.04, 0.04)) // design-lint: A thing in the scene has it.
         };
         done.push(part(whole("lashes"), lashes));
         done.push(part(
             whole("teeth"),
-            Material::new("Teeth", Color::rgb(0.93, 0.91, 0.86)).rough(0.3),
+            Material::new("Teeth", Color::rgb(0.93, 0.91, 0.86)).rough(0.3), // design-lint: A thing in the scene has it.
         ));
         done.push(part(
             whole("tongue"),
-            Material::new("Tongue", Color::rgb(0.65, 0.33, 0.32)).rough(0.4),
+            Material::new("Tongue", Color::rgb(0.65, 0.33, 0.32)).rough(0.4), // design-lint: A thing in the scene has it.
         ));
         done
     }

@@ -335,3 +335,76 @@ fn other_clothes_change_nothing_else() {
     let again = rndr_motion::Document::from_json(&json).expect("it can be read");
     assert_eq!(again, *project.document());
 }
+
+/// Someone who fights can change into something else at any moment.
+#[test]
+fn clothes_change_while_it_is_played() {
+    use std::time::Duration;
+
+    use rndr_motion::{Controls, Play};
+
+    let plain = Person {
+        clothes: vec![Garment::new(Cut::Tee, Finish::cloth(0.9, 0.9, 0.9))],
+        ..Person::default()
+    };
+    let mut dressed = plain.clone();
+    let red = Finish::leather(0.7, 0.1, 0.1);
+    let mut jacket = Garment::new(Cut::Jacket, red);
+    jacket.loose = 1.0;
+    dressed
+        .clothes
+        .extend([jacket, Garment::new(Cut::Boots, red)]);
+    let mut taller = dressed.clone();
+    taller.build.tall += 0.2;
+    let [plain, dressed, taller] = [plain, dressed, taller].map(|p| Arc::new(p.model().unwrap()));
+
+    let start = |model: &Arc<Model>| {
+        let mut project = Project::default();
+        let id = project.add_model(Arc::clone(model), "Nix", Vec3::ZERO);
+        let id = id.unwrap();
+        (Play::new(project.document(), Some(id), 0.0).unwrap(), id)
+    };
+    let (mut play, nix) = start(&plain);
+    let (mut other, _) = start(&dressed);
+    let walk = Controls {
+        go: [0.0, 1.0].into(),
+        ..Controls::default()
+    };
+    let step = |play: &mut Play| play.step(Duration::from_millis(16), walk);
+    for _ in 0..40 {
+        step(&mut play);
+        step(&mut other);
+    }
+    let before = play.scene();
+    assert!(play.wear(nix, &dressed));
+    let after = play.scene();
+    let places = |scene: &rndr_motion::Scene3d| -> Vec<Vec3> {
+        let cubes = scene.cubes.iter();
+        cubes.flat_map(|c| [c.position, c.scale]).collect()
+    };
+    assert_eq!(places(&before), places(&after), "they stand as they stood");
+    // It looks as if they had it on from the start.
+    let (scene, other) = (play.scene(), other.scene());
+    let mut apart = Vec::new();
+    for x in 0..12 {
+        for y in 0..12 {
+            let at = [x, y].map(|n| 0.4 + n as f32 / 12.0 * 0.2);
+            let [one, two] = [&scene, &other].map(|s| s.pick(at, 1.0).map(|hit| hit.distance));
+            if let (Some(one), Some(two)) = (one, two) {
+                apart.push(one - two);
+            }
+        }
+    }
+    apart.sort_by(f32::total_cmp);
+    assert!(apart.len() > 15, "{}", apart.len());
+    // They don't stand in quite the same place, as a wide coat has its middle elsewhere.
+    // The shape of them is the same.
+    let [least, most] = [1, 9].map(|part| apart[apart.len() * part / 10]);
+    assert!(most - least < 0.02, "{apart:?}");
+    // And back again, but not into someone else.
+    assert!(play.wear(nix, &plain));
+    assert!(!play.wear(nix, &taller));
+    for _ in 0..10 {
+        step(&mut play);
+    }
+}

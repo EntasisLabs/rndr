@@ -465,7 +465,8 @@ fn material<'a>(material: &'a Material, pictures: &mut Vec<&'a Picture>) -> Valu
         base["metallicRoughnessTexture"] = map;
     }
     let mut value = json!({"name": material.name, "pbrMetallicRoughness": base});
-    if material.glow != Color::rgb(0.0, 0.0, 0.0) {
+    let dark = Color::rgb(0.0, 0.0, 0.0); // design-lint: A thing in the scene has it.
+    if material.glow != dark {
         value["emissiveFactor"] = json!(linear(material.glow));
     }
     let others = [

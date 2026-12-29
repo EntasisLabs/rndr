@@ -387,9 +387,9 @@ impl Garment {
             Cut::Blazer => {
                 // Closed at one button, and apart above and below it.
                 let button = 0.2;
-                let gap =
+                let apart =
                     0.004 + 0.24 * (at.y - button).max(0.0) + 0.3 * (button - 0.05 - at.y).max(0.0);
-                let open = if at.z > 0.0 { x - gap } else { f32::MAX };
+                let open = if at.z > 0.0 { x - apart } else { f32::MAX };
                 off_neck(self.collar())
                     .min(sleeve)
                     .min(hem(-0.02, 0.12))

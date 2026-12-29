@@ -66,7 +66,11 @@ impl Document {
         let mut touches = self.body_touches(at)?;
         let reels = last.face_reels(&last.faces(), pace.fps)?;
         let mut face_touches = last.face_touches(&reels, pace);
-        for object in self.objects.iter_mut().filter(|o| last.bones.contains(&o.id)) {
+        for object in self
+            .objects
+            .iter_mut()
+            .filter(|o| last.bones.contains(&o.id))
+        {
             for property in Property::ALL {
                 object.track_mut(property).settle();
             }
