@@ -3892,7 +3892,7 @@ mod tests {
                     "upper limb vertex y={y} lost joint 0 dominance: {inf:?}"
                 );
                 saw_upper_joint = true;
-            } else if (0.8..=1.2).contains(&y) {
+            } else if (0.65..=1.35).contains(&y) {
                 assert!(
                     weight_for(1) > 0.5,
                     "elbow vertex y={y} lost joint 1 dominance: {inf:?}"

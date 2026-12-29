@@ -118,6 +118,7 @@ mod speech;
 mod spring;
 #[cfg(feature = "viewport")]
 mod ssr;
+mod streaming;
 mod terrain;
 mod track;
 #[cfg(feature = "viewport")]
@@ -189,6 +190,11 @@ pub use spring::{
     AnimClipSource, AnimState, AnimStateMachine, BlendSample1D, BlendSample2D, BlendSpace1D,
     BlendSpace2D, BoneMask, BoneTransform, Pose, SpringChain, SpringCollider, SpringConfig,
     SpringNode,
+};
+pub use streaming::{
+    sample_procedural_height, CellCoord, CellState, HlodProxy, LodTransition,
+    ProceduralWorldGenerator, StreamBudget, StreamConfig, StreamDiff, StreamLodSpec, StreamedProp,
+    TerrainTile, TerrainTileConfig, WorldCellContent, WorldCellGenerator, WorldStreamer,
 };
 pub use terrain::{Foliage, Terrain};
 pub use track::{Ease, Key, Track, TrackEdit};
