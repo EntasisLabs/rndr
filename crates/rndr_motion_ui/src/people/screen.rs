@@ -1,7 +1,7 @@
 //! The screen where someone is made: what there is at the left, them in the middle, and
 //! what is picked at the right.
 
-use rndr_character::{sliders, Beard, Cut, Hair, Paint, Slider};
+use rndr_character::{sliders, Beard, Cut, Hair, Paint, Slider, Style};
 use rndr_core::{Color, Size};
 use rndr_kit::{view, View};
 
@@ -40,6 +40,14 @@ pub(super) const HAIR: [Color; 8] = [
     rgb(0x9a9894),
     rgb(0xc4488a),
 ];
+const LIPS: [Color; 6] = [
+    rgb(0xb8293a),
+    rgb(0xd2606a),
+    rgb(0xe08a86),
+    rgb(0x8e2f45),
+    rgb(0x6d2138),
+    rgb(0xc9506f),
+];
 pub(super) const EYES: [Color; 6] = [
     rgb(0x543820),
     rgb(0x7d5a2c),
@@ -77,6 +85,30 @@ const LOOKS: [(&str, PersonNumber, [f32; 2]); 3] = [
     ("European", PersonNumber::Looks(2), [0.0, 1.0]),
 ];
 const FACE: [&str; 5] = ["Head", "Eyes", "Nose", "Mouth", "Ears"];
+/// The group of a face that isn't about its shape. Only someone real has it.
+pub(super) const MAKE_UP: &str = "Make-up";
+const ON_FACE: [(&str, PersonNumber, [f32; 2]); 4] = [
+    ("Blush", PersonNumber::Blush, [0.0, 1.0]),
+    ("Freckles", PersonNumber::Freckles, [0.0, 1.0]),
+    ("Eyeliner", PersonNumber::Liner, [0.0, 1.0]),
+    ("Lipstick", PersonNumber::Lipstick, [0.0, 1.0]),
+];
+const HANGS: [(&str, PersonNumber, [f32; 2]); 2] = [
+    ("Fringe", PersonNumber::Fringe, [0.0, 1.0]),
+    ("Side locks", PersonNumber::Locks, [0.0, 1.0]),
+];
+const STYLES: [(&str, Style, &str); 2] = [
+    (
+        "Realistic",
+        Style::Real,
+        "Strands of hair, and skin to see from near",
+    ),
+    (
+        "Simple",
+        Style::Simple,
+        "Smooth, and light enough for a crowd",
+    ),
+];
 const PAINTS: [(&str, Paint, &str); 3] = [
     ("More", Paint::More, "The bone moves it more"),
     ("Less", Paint::Less, "The bone moves it less"),
@@ -87,6 +119,11 @@ const PAINTS: [(&str, Paint, &str); 3] = [
 fn detail(slider: Slider) -> (&'static str, PersonNumber, [f32; 2]) {
     let number = PersonNumber::Detail(slider.name);
     (slider.name, number, [slider.least, 1.0])
+}
+
+/// Whether they are drawn to be seen from near.
+fn is_real(who: &Someone) -> bool {
+    who.person().is_some_and(|own| own.style == Style::Real)
 }
 
 /// Without what every bone of an animation library has before its name.
@@ -399,9 +436,26 @@ impl Editor {
     #[view]
     fn body_list(&self, who: &Someone) -> View<Act> {
         let details = sliders().filter(|s| s.group == "Body").map(detail);
+        let drawn = who.person().map(|person| person.style);
         Column {
             gap: style::GROUP,
             chance: self.chance("Surprise me"),
+            drawn: Row {
+                gap: style::TIGHT,
+                kind: for (name, kind, hint) in STYLES {
+                    Button(
+                        name,
+                        key = name,
+                        tooltip = hint,
+                        variant = if drawn == Some(kind) {
+                            Secondary
+                        } else {
+                            Quiet
+                        },
+                        on_press = act(PersonAct::Style(kind)),
+                    )
+                },
+            },
             build: self.person_sliders(who, BUILD.to_vec()),
             looks: Column {
                 gap: style::SMALL,
@@ -423,12 +477,20 @@ impl Editor {
     #[view]
     fn face_list(&self, who: &Someone) -> View<Act> {
         let details = sliders().filter(|s| s.group == who.group).map(detail);
+        let mut details: Vec<_> = details.collect();
+        let mut groups = FACE.to_vec();
+        if is_real(who) {
+            groups.push(MAKE_UP);
+        }
+        if who.group == MAKE_UP {
+            details.extend(ON_FACE);
+        }
         Column {
             gap: style::GROUP,
             chance: self.chance("Surprise me"),
             groups: Column {
                 gap: style::TIGHT,
-                rows: for (at, groups) in FACE.chunks(3).enumerate() {
+                rows: for (at, groups) in groups.chunks(3).enumerate() {
                     Row {
                         key: at,
                         gap: style::TIGHT,
@@ -443,7 +505,7 @@ impl Editor {
                     }
                 },
             },
-            details: self.person_sliders(who, details.collect()),
+            details: self.person_sliders(who, details),
         }
     }
 
@@ -476,6 +538,9 @@ impl Editor {
                         },
                     }
                 },
+            },
+            hangs: if is_real(who) && !matches!(hair, None | Some(Hair::Buzz)) {
+                self.person_sliders(who, HANGS.to_vec())
             },
             beard: Column {
                 gap: style::TIGHT,
@@ -731,6 +796,7 @@ impl Editor {
         let name = match part {
             PersonPart::Skin => "Skin".to_owned(),
             PersonPart::Eyes => "Eyes".to_owned(),
+            PersonPart::Lips => "Lipstick".to_owned(),
             PersonPart::Hair => "Hair".to_owned(),
             PersonPart::Clothes(at) => {
                 let garment = own.and_then(|own| own.clothes.get(at));
@@ -774,6 +840,7 @@ impl Editor {
             PersonPart::Skin => &SKIN[..],
             PersonPart::Hair => &HAIR[..],
             PersonPart::Eyes => &EYES[..],
+            PersonPart::Lips => &LIPS[..],
             _ => &CLOTH[..],
         };
         let finish = who.finish(part).unwrap_or(super::PLAIN);
@@ -798,7 +865,7 @@ impl Editor {
                 on_change = move |color| act(PersonAct::Color(part, color)),
                 on_commit = move |color| act(PersonAct::Color(part, color)),
             ),
-            surface: if part != PersonPart::Eyes {
+            surface: if !matches!(part, PersonPart::Eyes | PersonPart::Lips) {
                 Column {
                     gap: style::SMALL,
                     number: for (name, value, rough) in surface {

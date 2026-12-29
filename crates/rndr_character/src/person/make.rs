@@ -5,13 +5,16 @@ use std::collections::{BTreeMap, HashMap};
 use glam::{Quat, Vec2, Vec3};
 use rndr_core::Color;
 
-use super::Person;
+use super::{Person, Style};
 use crate::character::Character;
 use crate::hair::{brow, scalp, Hair};
-use crate::material::{Finish, Material};
+use crate::material::{from_linear, Finish, Maps, Material, Stuff};
 use crate::mesh::{Corner, Mesh, PointId, ShapeKey, Weights};
 use crate::near::Surface;
 use crate::people::{People, Quad};
+use crate::real::comb::Head;
+use crate::real::strands::{self, Put, Strip};
+use crate::real::{cloth, eye, skin, Kept};
 use crate::rig::{BoneId, Rig};
 use crate::wear::{Cut, Garment, Where};
 
@@ -21,18 +24,20 @@ const PLAIN: Finish = Finish::cloth(0.23, 0.24, 0.27);
 const OUT: f32 = 0.075;
 
 /// Someone while they are made.
-struct Maker {
-    people: &'static People,
+pub(super) struct Maker {
+    pub(super) people: &'static People,
     /// Where all points of the data are for them.
-    now: Vec<Vec3>,
+    pub(super) now: Vec<Vec3>,
     body: Body,
     rig: Rig,
     /// How each point is moved.
-    weights: Vec<Weights>,
+    pub(super) weights: Vec<Weights>,
     /// Which bones are arms, down from the upper one.
     arms: Vec<bool>,
     /// What a tie lies on.
     shirt: Garment,
+    /// The point at the top of where the left ear begins.
+    pub(super) ear: usize,
     /// What a face can do.
     faces: Vec<(String, HashMap<u32, Vec3>)>,
 }
@@ -52,15 +57,16 @@ struct Piece {
 }
 
 /// A part of a person, once it is made.
-struct Done {
-    mesh: Mesh,
-    material: Material,
+pub(super) struct Done {
+    pub mesh: Mesh,
+    pub material: Material,
     /// What covers it is on a higher one.
-    layer: u8,
-    hides: bool,
+    pub layer: u8,
+    pub hides: bool,
 }
 
 pub(super) fn character(person: &Person) -> Character {
+    let is_real = person.style == Style::Real;
     let maker = Maker::new(person);
     let mut done = Vec::new();
     let mut clothes = Vec::new();
@@ -84,7 +90,7 @@ pub(super) fn character(person: &Person) -> Character {
         (garment.cut.layer(), garment)
     }));
     for (layer, garment) in &clothes {
-        done.extend(maker.garment(garment, *layer));
+        done.extend(maker.garment(garment, *layer, is_real));
     }
     for worn in &person.worn {
         done.extend(maker.worn(worn));
@@ -93,9 +99,13 @@ pub(super) fn character(person: &Person) -> Character {
     // What nobody sees, and what would only come through when they move.
     let skin = Done {
         mesh: maker.piece("body", |_| 1.0).mesh,
-        material: Material {
-            maps: person.skin_maps.clone(),
-            ..person.skin.sane().material("Skin")
+        material: if is_real {
+            maker.real_skin(person)
+        } else {
+            Material {
+                maps: person.skin_maps.clone(),
+                ..person.skin.sane().material("Skin")
+            }
         },
         layer: 0,
         hides: false,
@@ -114,11 +124,22 @@ pub(super) fn character(person: &Person) -> Character {
         {
             over.append(&other.mesh, |_| 0);
         }
-        hide_under(&mut done[at].mesh, &over);
+        // From near one can look in at a collar.
+        hide_under(&mut done[at].mesh, &over, if is_real { 4 } else { 1 });
     }
 
-    done.extend(maker.head(person));
-    done.extend(maker.hair(person));
+    if is_real {
+        // It is seen from near, so it has to be round.
+        let body = &mut done[0].mesh;
+        let normals = body.normals(&body.places());
+        *body = finer_mesh(body, &mut body.places(), Some(&normals));
+        let head = Head::new(maker.people);
+        done.extend(maker.head(person, Some(&head)));
+        done.extend(maker.strands(person, &head));
+    } else {
+        done.extend(maker.head(person, None));
+        done.extend(maker.hair(person));
+    }
 
     let mut character = Character {
         rig: maker.rig,
@@ -149,7 +170,7 @@ pub(super) fn character(person: &Person) -> Character {
 }
 
 /// Take the faces of `mesh` out that are under `over`, but not those at its rim.
-fn hide_under(mesh: &mut Mesh, over: &Mesh) {
+fn hide_under(mesh: &mut Mesh, over: &Mesh, beside: usize) {
     if over.faces().next().is_none() {
         return;
     }
@@ -165,11 +186,14 @@ fn hide_under(mesh: &mut Mesh, over: &Mesh) {
         })
         .collect();
     // One that is beside something that shows stays, so that there is no gap when it moves.
-    let mut inside = covered.clone();
-    for (_, face) in mesh.faces() {
-        if face.corners.iter().any(|c| !covered[&c.point]) {
-            for corner in &face.corners {
-                inside.insert(corner.point, false);
+    let mut inside = covered;
+    for _ in 0..beside {
+        let last = inside.clone();
+        for (_, face) in mesh.faces() {
+            if face.corners.iter().any(|c| !last[&c.point]) {
+                for corner in &face.corners {
+                    inside.insert(corner.point, false);
+                }
             }
         }
     }
@@ -245,11 +269,15 @@ impl Maker {
             let moved = moved.map(|(point, by)| (*point, *by * grown)).collect();
             (face.name.clone(), moved)
         });
-        let shirts = [Cut::Shirt, Cut::Tee, Cut::Tank].into_iter();
+        let shirts = [Cut::Shirt, Cut::Turtleneck, Cut::Tee, Cut::Tank].into_iter();
         let mut shirts = shirts.filter_map(|cut| person.clothes.iter().find(|g| g.cut == cut));
         let shirt = shirts.next().cloned();
         let weights: Vec<Weights> = weights.collect();
         let mesh = people.whole("body", &now, |at| weights[at]);
+        let target = Vec3::new(0.072, 0.752, 0.062);
+        let far = |at: &usize| people.points[*at].distance_squared(target);
+        let ears = people.mesh("body").iter().flatten().map(|c| c[0] as usize);
+        let ear = ears.min_by(|a, b| far(a).total_cmp(&far(b))).unwrap_or(0);
         let body = Body {
             normals: mesh.normals(&now),
             surface: Surface::new(&mesh, |_| true),
@@ -260,6 +288,7 @@ impl Maker {
             shirt: shirt.unwrap_or_else(|| Garment::new(Cut::Shirt, PLAIN)),
             weights,
             faces: faces.collect(),
+            ear,
             now,
             body,
             rig,
@@ -267,7 +296,7 @@ impl Maker {
         }
     }
 
-    fn bone(&self, name: &str) -> BoneId {
+    pub(super) fn bone(&self, name: &str) -> BoneId {
         self.rig.find(name).unwrap_or_default()
     }
 
@@ -344,32 +373,38 @@ impl Maker {
     /// Move a piece off the body, and nowhere into it.
     fn put_on(&self, piece: &mut Piece, relaxed: usize, off: impl Fn(Vec3) -> f32) {
         piece.mesh.relax(relaxed, 0.5);
-        let Body {
-            normals, surface, ..
-        } = &self.body;
         let own = piece.mesh.normals(&piece.mesh.places());
         let at = &piece.at;
         // New points of a cut are after those of the data.
-        piece.mesh.shift(|id, point| {
-            let index = id.0 as usize;
-            let far = off(at.get(index).copied().unwrap_or_default());
-            let to = point.at + own[index] * far;
-            let Some(spot) = surface.nearest(to) else {
-                return to - point.at;
+        let far = |id: PointId| off(at.get(id.0 as usize).copied().unwrap_or_default());
+        piece.mesh.shift(|id, _| own[id.0 as usize] * far(id));
+        // As far as it should be at least, or it would come through.
+        self.keep_off(&mut piece.mesh, |id| far(id).min(0.02));
+    }
+
+    /// Move what is nearer to the body than that away from it.
+    fn keep_off(&self, mesh: &mut Mesh, least: impl Fn(PointId) -> f32) {
+        let Body {
+            normals, surface, ..
+        } = &self.body;
+        let own = mesh.normals(&mesh.places());
+        mesh.shift(|id, point| {
+            let Some(spot) = surface.nearest(point.at) else {
+                return Vec3::ZERO;
             };
             let corners = surface.corners[spot.triangle];
             let shares = corners.iter().zip(spot.shares.to_array());
             let out: Vec3 = shares.map(|(c, share)| normals[c.0 as usize] * share).sum();
-            let out = out.normalize_or(own[index]);
-            let is = (to - spot.at).dot(out);
-            // As far as it should be at least, or it would come through.
-            to + out * (far.min(0.02) - is).max(0.0) - point.at
+            let out = out.normalize_or(own[id.0 as usize]);
+            out * (least(id) - (point.at - spot.at).dot(out)).max(0.0)
         });
     }
 
-    fn garment(&self, garment: &Garment, layer: u8) -> Vec<Done> {
-        if garment.cut == Cut::Glasses {
-            return self.glasses(garment, layer);
+    fn garment(&self, garment: &Garment, layer: u8, is_real: bool) -> Vec<Done> {
+        match garment.cut {
+            Cut::Glasses => return self.glasses(garment, layer),
+            Cut::Headphones | Cut::Headband => return self.head_gear(garment, layer),
+            _ => {}
         }
         let from = match garment.cut {
             Cut::Skirt => "skirt",
@@ -395,6 +430,22 @@ impl Maker {
             let out = mesh.normals(&mesh.places());
             mesh.shift(|id, _| out[id.0 as usize] * 0.006);
         }
+        // What nobody sees doesn't need folds.
+        let is_sewn = is_real && layer > 0;
+        if is_sewn && garment.cut != Cut::Tie {
+            let Piece { mesh, at } = &mut piece;
+            let out = mesh.normals(&mesh.places());
+            *mesh = finer_mesh(mesh, at, Some(&out));
+            if matches!(garment.cut, Cut::Jacket | Cut::Hoodie | Cut::Blazer) {
+                self.hang(mesh, at);
+                self.keep_off(mesh, |id| garment.off(at[id.0 as usize]).min(0.02));
+            }
+            let out = mesh.normals(&mesh.places());
+            mesh.shift(|id, point| {
+                let place = self.place(at[id.0 as usize], &point.weights);
+                out[id.0 as usize] * cloth::folds(garment, place)
+            });
+        }
         let Piece { mut mesh, at } = piece;
         mesh.shapes.retain(|shape| !shape.moves.is_empty());
         let name = match (layer, garment.cut) {
@@ -402,8 +453,39 @@ impl Maker {
             (0, _) => "Plain shorts",
             (_, cut) => cut.name(),
         };
+        // Leather has no fibres, and neither has what is painted.
+        let is_cloth = garment.finish.metallic < 0.1 && garment.finish.roughness > 0.55;
+        let mut maps = garment.maps.clone();
+        if is_sewn && garment.ends_at().is_some() {
+            static MAPS: Kept<Maps> = Kept::new();
+            let cut = (garment.cut, garment.sleeves, garment.length);
+            let sewn = MAPS.get(&cut, || {
+                let place = |point: u32| {
+                    let at = point as usize;
+                    self.place(self.people.points[at], &self.weights[at])
+                };
+                // Only what it is made of, and a bit around it.
+                let quads = self.people.mesh(from).iter();
+                let quads = quads.filter(|quad| {
+                    let mut corners = quad.iter();
+                    corners.any(|c| garment.covers(place(c[0])) > -0.01)
+                });
+                let quads: Vec<Quad> = quads.copied().collect();
+                cloth::maps(garment, &quads, |point| place(point).is_arm)
+            });
+            for (own, sewn) in maps.all_mut().into_iter().zip(sewn.all()) {
+                if own.is_none() {
+                    own.clone_from(sewn);
+                }
+            }
+        }
         let material = Material {
-            maps: garment.maps.clone(),
+            maps,
+            stuff: if is_sewn && is_cloth {
+                Stuff::Cloth
+            } else {
+                Stuff::Plain
+            },
             // A collar shows its inside where it is folded.
             two_sided: matches!(garment.cut, Cut::Skirt | Cut::Shirt | Cut::Blazer),
             ..garment.finish.material(name)
@@ -445,6 +527,10 @@ impl Maker {
                 self.collar(&mut mesh, &at, garment);
                 hem(&mut mesh, 0.005);
             }
+            Cut::Hoodie => {
+                done.push(self.hood(garment, layer, is_real));
+                hem(&mut mesh, 0.005);
+            }
             Cut::Belt => {
                 hem(&mut mesh, 0.006);
                 done.push(finish(
@@ -458,6 +544,62 @@ impl Maker {
         }
         done.push(finish(mesh, material));
         done
+    }
+
+    /// Have heavy cloth go straight from one part of the chest to the next, and hang down from
+    /// there. `at` says where its points are on the data.
+    fn hang(&self, mesh: &mut Mesh, at: &[Vec3]) {
+        /// How many ways around.
+        const WAYS: usize = 48;
+        let turned =
+            |way: usize| Vec2::from_angle(way as f32 / WAYS as f32 * std::f32::consts::TAU);
+        let middle = self.at("Spine2").with_x(0.0);
+        let off = |place: Vec3| Vec2::new(place.x - middle.x, place.z - middle.z);
+        let is_body = |place: &Where| place.is_arm < 0.25;
+        // How far out it is to each side, and from that how far a cloth around it is.
+        let mut far = [0.0_f32; WAYS];
+        for (id, point) in mesh.points() {
+            let place = self.place(at[id.0 as usize], &point.weights);
+            if is_body(&place) && (0.32..0.47).contains(&place.at.y) {
+                for (way, far) in far.iter_mut().enumerate() {
+                    *far = far.max(off(point.at).dot(turned(way)));
+                }
+            }
+        }
+        let around = |out: Vec2| {
+            let all = far.iter().enumerate().map(|(way, far)| {
+                let share = out.dot(turned(way));
+                if share > 0.1 {
+                    far / share
+                } else {
+                    f32::INFINITY
+                }
+            });
+            all.fold(f32::INFINITY, f32::min)
+        };
+        // How much of a place hangs: none at the shoulders.
+        let hangs = |id: PointId, point: &crate::mesh::Point| {
+            let place = self.place(at[id.0 as usize], &point.weights);
+            let low = ((0.50 - place.at.y) / 0.10).clamp(0.0, 1.0);
+            let body = ((0.3 - place.is_arm) / 0.2).clamp(0.0, 1.0);
+            (body * low * low * (3.0 - 2.0 * low), place.at.y)
+        };
+        mesh.shift(|id, point| {
+            let (share, y) = hangs(id, point);
+            let off = off(point.at);
+            let Some(out) = off.try_normalize().filter(|_| share > 0.0) else {
+                return Vec3::ZERO;
+            };
+            // It still goes in a bit to the hips.
+            let least = around(out) * (0.98 - 0.42 * (0.36 - y).max(0.0));
+            let by = out * (least - off.length()).max(0.0) * share;
+            Vec3::new(by.x, 0.0, by.y)
+        });
+        // What was hollow has more cloth than it needs now.
+        let mut even = mesh.clone();
+        even.relax(220, 0.5);
+        let even = even.places();
+        mesh.shift(|id, point| (even[id.0 as usize] - point.at) * hangs(id, point).0);
     }
 
     /// Stand the rim at the neck up. That of a shirt or a blazer also folds back down.
@@ -600,7 +742,7 @@ impl Maker {
             let out = outer / apart;
             let from = z - (out - 0.3).max(0.0).powi(2) * 0.028;
             let y = eyes[0].y + high * 0.35;
-            let ear = self.now[self.ear()];
+            let ear = self.now[self.ear];
             let x = ear.x.abs() - 0.004;
             let arm = [
                 Vec3::new(outer * side, y, from),
@@ -628,15 +770,6 @@ impl Maker {
             part(frame, garment.finish.material(garment.cut.name())),
             part(glass, glass_material),
         ]
-    }
-
-    /// The point at the top of where the left ear begins.
-    fn ear(&self) -> usize {
-        let target = Vec3::new(0.072, 0.752, 0.062);
-        let body = self.people.mesh("body").iter().flatten();
-        let near = body.map(|corner| corner[0] as usize);
-        let far = |at: &usize| self.people.points[*at].distance_squared(target);
-        near.min_by(|a, b| far(a).total_cmp(&far(b))).unwrap_or(0)
     }
 
     fn worn(&self, worn: &crate::wear::Worn) -> Vec<Done> {
@@ -668,7 +801,7 @@ impl Maker {
     }
 
     /// Eyes, lashes, brows and what is in a mouth.
-    fn head(&self, person: &Person) -> Vec<Done> {
+    fn head(&self, person: &Person, real: Option<&Head>) -> Vec<Done> {
         let part = |mesh, material| Done {
             mesh,
             material,
@@ -693,9 +826,25 @@ impl Maker {
         }
         let [pupil, iris, white] = rings;
         let glossy = |name, color| Material::new(name, color).rough(0.12);
-        done.push(part(white, glossy("Eyes", Color::rgb(0.93, 0.92, 0.90)))); // design-lint: A thing in the scene has it.
-        done.push(part(iris, glossy("Irises", person.eyes)));
-        done.push(part(pupil, glossy("Pupils", Color::rgb(0.02, 0.02, 0.02)))); // design-lint: A thing in the scene has it.
+        if real.is_some() {
+            let mut whole = white;
+            whole.append(&iris, |_| 0);
+            whole.append(&pupil, |_| 0);
+            let material = Material {
+                stuff: Stuff::Eye,
+                maps: Maps {
+                    color: Some(eye::picture(skin::linear(person.eyes))),
+                    ..Maps::default()
+                },
+                ..Material::new("Eyes", Color::WHITE).rough(0.35)
+            };
+            done.push(part(whole, material));
+        } else {
+            done.push(part(white, glossy("Eyes", Color::rgb(0.93, 0.92, 0.90)))); // design-lint: A thing in the scene has it.
+            done.push(part(iris, glossy("Irises", person.eyes)));
+            done.push(part(pupil, glossy("Pupils", Color::rgb(0.02, 0.02, 0.02))));
+            // design-lint: A thing in the scene has it.
+        }
 
         let whole = |name: &str| {
             let mut mesh = self.piece(name, |_| 1.0).mesh;
@@ -706,15 +855,192 @@ impl Maker {
             two_sided: true,
             ..Material::new("Lashes", Color::rgb(0.05, 0.04, 0.04)) // design-lint: A thing in the scene has it.
         };
-        done.push(part(whole("lashes"), lashes));
+        if let Some(head) = real {
+            let hairs = strands::lashes(self.people, 1.0);
+            done.push(part(self.single(head, &hairs), lashes));
+        } else {
+            done.push(part(whole("lashes"), lashes));
+        }
+        let mut teeth = whole("teeth");
+        if real.is_some() {
+            // Lips that are almost closed don't show them.
+            teeth.shift(|_, _| Vec3::NEG_Z * 0.004);
+        }
         done.push(part(
-            whole("teeth"),
+            teeth,
             Material::new("Teeth", Color::rgb(0.93, 0.91, 0.86)).rough(0.3), // design-lint: A thing in the scene has it.
         ));
         done.push(part(
             whole("tongue"),
             Material::new("Tongue", Color::rgb(0.65, 0.33, 0.32)).rough(0.4), // design-lint: A thing in the scene has it.
         ));
+        done
+    }
+
+    /// Skin with blood under it. A picture that someone chose goes over that.
+    fn real_skin(&self, person: &Person) -> Material {
+        let mut material = Material {
+            stuff: Stuff::Skin,
+            ..skin::finish(person.skin.sane()).material("Skin")
+        };
+        let own = &person.skin_maps;
+        if own.color.is_some() {
+            material.color = person.skin.sane().color;
+            material.maps = own.clone();
+        } else {
+            static MAPS: Kept<Maps> = Kept::new();
+            let on_it = (person.skin, person.complexion, person.hair_color);
+            let made = MAPS.get(&(on_it, person.hair, person.beard), || skin::maps(person));
+            material.maps = (*made).clone();
+            for (to, from) in material.maps.all_mut().into_iter().zip(own.all()) {
+                if from.is_some() {
+                    to.clone_from(from);
+                }
+            }
+        }
+        material
+    }
+
+    /// How large the head is, to that of the data.
+    pub(super) fn head_size(&self) -> f32 {
+        // From an ear to the top.
+        let high = |all: &[Vec3]| {
+            let top = all.iter().map(|at| at.y).fold(f32::NEG_INFINITY, f32::max);
+            top - all[self.ear].y
+        };
+        high(&self.now) / high(&self.people.points)
+    }
+
+    /// Where on them a place beside the head of the data is: the way out there, and the
+    /// corners that are near with their shares.
+    pub(super) fn beside(
+        &self,
+        head: &Head,
+        at: Vec3,
+    ) -> Option<(Vec3, Vec3, [(PointId, f32); 3])> {
+        let spot = head.surface.nearest(at)?;
+        let corners = head.surface.corners[spot.triangle];
+        let shares = spot.shares.to_array();
+        let near = [0, 1, 2].map(|n| (corners[n], shares[n]));
+        let sum = |all: &[Vec3]| -> Vec3 {
+            near.iter()
+                .map(|(id, share)| all[id.0 as usize] * share)
+                .sum()
+        };
+        let on = sum(&self.now);
+        Some((
+            on + (at - spot.at) * self.head_size(),
+            sum(&self.body.normals),
+            near,
+        ))
+    }
+
+    /// Hairs that each have their own surface, such as lashes. They go with the face.
+    fn single(&self, head: &Head, hairs: &[strands::Lash]) -> Mesh {
+        let mut mesh = Mesh::new();
+        mesh.shapes = self
+            .faces
+            .iter()
+            .map(|(name, _)| ShapeKey {
+                name: name.clone(),
+                moves: BTreeMap::new(),
+            })
+            .collect();
+        let bone = Weights::of(self.bone("Head"));
+        for hair in hairs {
+            let Some((from, out, near)) = hair.line.first().and_then(|at| self.beside(head, *at))
+            else {
+                continue;
+            };
+            let line = hair
+                .line
+                .iter()
+                .map(|at| from + (*at - hair.line[0]) * self.head_size());
+            let line: Vec<Vec3> = line.collect();
+            let moves = self
+                .faces
+                .iter()
+                .enumerate()
+                .filter_map(|(shape, (_, moved))| {
+                    let by = near
+                        .iter()
+                        .filter_map(|(id, share)| Some(*moved.get(&id.0)? * *share));
+                    let by: Vec3 = by.sum();
+                    (by.length_squared() > 1e-10).then_some((shape, by))
+                });
+            let moves: Vec<_> = moves.collect();
+            strands::add_lash(
+                &mut mesh,
+                &line,
+                hair.wide * self.head_size(),
+                bone,
+                out,
+                &moves,
+            );
+        }
+        mesh.shapes.retain(|shape| !shape.moves.is_empty());
+        mesh
+    }
+
+    /// Strips of hair, where they are on them.
+    fn strips(&self, head: &Head, strips: &[Strip]) -> Mesh {
+        let mut mesh = Mesh::new();
+        let bone = Weights::of(self.bone("Head"));
+        for strip in strips {
+            let line = strip.line.iter().filter_map(|(at, out)| {
+                let (place, _, near) = self.beside(head, *at)?;
+                // What hangs down goes with the neck and the shoulders.
+                let low = ((0.655 - at.y) / 0.10).clamp(0.0, 1.0) * 0.8;
+                let own = near
+                    .iter()
+                    .map(|(id, share)| (&self.weights[id.0 as usize], share * low));
+                Some(Put {
+                    at: place,
+                    out: *out,
+                    weights: Weights::mix(own.chain([(&bone, 1.0 - low)])),
+                })
+            });
+            let line: Vec<Put> = line.collect();
+            strands::add(&mut mesh, strip, &line);
+        }
+        mesh
+    }
+
+    /// Hair, brows and a beard made of strands.
+    fn strands(&self, person: &Person, head: &Head) -> Vec<Done> {
+        let finish = person.hair_color.sane();
+        let part = |mesh: Mesh, material: Material| Done {
+            mesh,
+            material,
+            layer: 8,
+            hides: false,
+        };
+        let brows = self.single(head, &strands::brows(self.people));
+        let tone = skin::brow_color(
+            skin::linear(finish.color),
+            skin::linear(person.skin.sane().color),
+        );
+        let [r, g, b] = tone.map(from_linear).to_array();
+        let brow = Finish::new(r, g, b, 0.0, 0.6);
+        let mut done = vec![part(brows, brow.material("Brows"))];
+        let picture = strands::picture();
+        let made_of = |name: &str| {
+            let mut material = strands::material(name, finish);
+            material.maps.color = Some(picture.clone());
+            material
+        };
+        if let Some(beard) = person.beard {
+            done.push(part(
+                self.strips(head, &head.beard(beard)),
+                made_of("Beard"),
+            ));
+        }
+        if let Some(hair) = person.hair {
+            static STRIPS: Kept<Vec<Strip>> = Kept::new();
+            let style = (hair, person.fringe, person.locks);
+            let strips = STRIPS.get(&style, || head.comb(style.0, style.1, style.2));
+            done.push(part(self.strips(head, &strips), made_of("Hair")));
+        }
         done
     }
 
@@ -779,7 +1105,7 @@ impl Maker {
         let Piece { mut mesh, at } = self.piece("body", &field);
         let mut at = at;
         for _ in 0..finer {
-            mesh = finer_mesh(&mesh, &mut at);
+            mesh = finer_mesh(&mesh, &mut at, None);
         }
         let out = mesh.normals(&mesh.places());
         mesh.shift(|id, point| {
@@ -847,8 +1173,9 @@ impl Maker {
     }
 }
 
-/// Four faces for each. `at` says where points are in the data, and goes on for new ones.
-fn finer_mesh(mesh: &Mesh, at: &mut Vec<Vec3>) -> Mesh {
+/// Four faces for each. `at` says where points are in the data, and goes on for new ones. With
+/// the way it faces at each point, it is bent between them.
+fn finer_mesh(mesh: &Mesh, at: &mut Vec<Vec3>, round: Option<&[Vec3]>) -> Mesh {
     let mut fine = Mesh::new();
     let mut known: HashMap<Vec<PointId>, PointId> = HashMap::new();
     let mut places: Vec<Vec3> = Vec::new();
@@ -868,7 +1195,16 @@ fn finer_mesh(mesh: &Mesh, at: &mut Vec<Vec3>) -> Mesh {
         let share = 1.0 / ids.len() as f32;
         let points: Vec<_> = ids.iter().filter_map(|id| mesh.point(*id)).collect();
         let weights = Weights::mix(points.iter().map(|p| (&p.weights, share)));
-        let id = fine.add_point(points.iter().map(|p| p.at).sum::<Vec3>() * share, weights);
+        let mut middle = points.iter().map(|p| p.at).sum::<Vec3>() * share;
+        if let Some(normals) = round {
+            // On the planes that each of the points faces from.
+            let by = ids.iter().zip(&points).map(|(id, point)| {
+                let out = normals[id.0 as usize];
+                out * (point.at - middle).dot(out)
+            });
+            middle += by.sum::<Vec3>() * share * 0.7;
+        }
+        let id = fine.add_point(middle, weights);
         places.push(ids.iter().map(|id| at[id.0 as usize]).sum::<Vec3>() * share);
         for (from, to) in mesh.shapes.iter().zip(&mut fine.shapes) {
             let by = ids.iter().filter_map(|id| from.moves.get(id)).sum::<Vec3>() * share;
@@ -998,20 +1334,22 @@ fn add_eye(rings: &mut [Mesh; 3], middle: Vec3, size: f32, weights: Weights) {
                     around.sin() * turn.sin(),
                     turn.cos(),
                 );
-                mesh.add_point(middle + out * size, weights)
+                let far = eye::off_middle(*degrees);
+                let uv = Vec2::new(around.cos(), -around.sin()) * far + 0.5;
+                (mesh.add_point(middle + out * size, weights), uv)
             });
             row.collect::<Vec<_>>()
         });
-        let rows: Vec<Vec<PointId>> = rows.collect();
+        let rows: Vec<Vec<(PointId, Vec2)>> = rows.collect();
         for rows in rows.windows(2) {
             for n in 0..SIDES {
                 let next = (n + 1) % SIDES;
-                let pick = |row: &[PointId], n: usize| row[n % row.len()];
+                let pick = |row: &[(PointId, Vec2)], n: usize| row[n % row.len()];
                 let mut corners = vec![pick(&rows[0], n)];
                 corners.extend((rows[1].len() > 1).then(|| pick(&rows[1], n)));
                 corners.push(pick(&rows[1], next));
                 corners.extend((rows[0].len() > 1).then(|| pick(&rows[0], next)));
-                let corners = corners.into_iter().map(|p| Corner::new(p, Vec2::ZERO));
+                let corners = corners.into_iter().map(|(p, uv)| Corner::new(p, uv));
                 mesh.add_face(corners.collect(), 0);
             }
         }
