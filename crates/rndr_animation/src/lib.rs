@@ -62,6 +62,8 @@ pub mod lipsync;
 pub mod math;
 pub mod onion;
 pub mod rig;
+#[cfg(feature = "scene3d")]
+pub mod scene3d;
 pub mod skeleton;
 pub mod stage;
 mod style;
@@ -74,10 +76,17 @@ pub use export::{
 };
 pub use fx_params::{
     AnimePostKey, AnimePostParams, AnimePostTrack, AnimeVfxKey, AnimeVfxParams, AnimeVfxTrack,
+    Cel3dKey, Cel3dParams, Cel3dTrack,
 };
 #[cfg(feature = "gpu")]
 pub use gpu::{
-    AnimationGpuPlugin, AnimePostEffect, AnimePostHandle, AnimeVfxEffect, AnimeVfxHandle,
+    AnimationGpuPlugin, AnimeCel3dEffect, AnimeCel3dHandle, AnimePostEffect, AnimePostHandle,
+    AnimeVfxEffect, AnimeVfxHandle,
+};
+#[cfg(feature = "scene3d")]
+pub use scene3d::{
+    AnimationScene3dPlugin, Character3dActor, Character3dSource, CharacterCue, HybridStage3d,
+    HybridStageEntities, Shot3dBackdrop,
 };
 pub use skeleton::{
     apply_additive_pose, blend_poses, lerp_angle, wrap_angle, BoneDef, BoneId, BoneLocal,

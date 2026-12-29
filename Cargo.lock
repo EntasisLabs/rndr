@@ -4448,11 +4448,23 @@ dependencies = [
 name = "rndr_animation"
 version = "0.9.1"
 dependencies = [
+ "rndr_character",
  "rndr_core",
+ "rndr_motion",
  "rndr_paint",
  "rndr_render",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "rndr_animation_ui"
+version = "0.9.1"
+dependencies = [
+ "rndr_animation",
+ "rndr_core",
+ "rndr_paint",
+ "rndr_render",
 ]
 
 [[package]]

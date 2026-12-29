@@ -744,6 +744,272 @@ impl AnimeVfxTrack {
     }
 }
 
+/// Parameters for the 3D-to-anime cel/toon shading and Sobel ink-outline pass
+/// (`anime_cel3d.wgsl`).
+///
+/// Transforms a physically based 3D [`rndr_motion::Viewport`] render (including
+/// [`rndr_character::Person`] actors) into stylized anime imagery via quantized
+/// cel luminance bands, warm/cool color-keyed shadows, Sobel edge-detected ink
+/// outlines, saturation punch, and backlit silhouette rim highlights.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Cel3dParams {
+    /// Blend strength of the overall cel-3D stylization (`0.0` = off / bypass, `1.0` = full anime).
+    pub strength: f32,
+    /// Number of quantized cel luminance bands (`2.0..=8.0`, default `4.0`).
+    pub toon_bands: f32,
+    /// Softness of the step transition between cel bands (`0.01..=0.4`, lower = crisper cel edge).
+    pub band_softness: f32,
+    /// Intensity of Sobel edge-detected ink outlines (`0.0..=1.0`).
+    pub ink_strength: f32,
+    /// Edge magnitude threshold before an ink outline appears (`0.02..=0.8`).
+    pub ink_threshold: f32,
+    /// Outline sample radius in logical pixels (`0.5..=4.0`).
+    pub ink_thickness: f32,
+    /// RGBA color of the detected anime ink outlines.
+    pub ink_rgba: [f32; 4],
+    /// Cool/colored shadow tint applied to lower luminance cel bands (`a` = tint strength).
+    pub shadow_tint_rgba: [f32; 4],
+    /// Warm/bright highlight tint applied to top cel bands (`a` = tint strength).
+    pub highlight_tint_rgba: [f32; 4],
+    /// Backlit rim-highlight amplification along high-contrast bright silhouette edges (`0.0..=1.5`).
+    pub rim_boost: f32,
+    /// Chroma saturation multiplier for vibrant anime palettes (`0.0..=2.0`, default `1.22`).
+    pub saturation_boost: f32,
+}
+
+impl Default for Cel3dParams {
+    fn default() -> Self {
+        Self::GUILTY_ANIME
+    }
+}
+
+impl Cel3dParams {
+    /// Bypass cel-3D stylization completely (raw 3D viewport pixels pass through).
+    pub const OFF: Self = Self {
+        strength: 0.0,
+        toon_bands: 4.0,
+        band_softness: 0.06,
+        ink_strength: 0.0,
+        ink_threshold: 0.14,
+        ink_thickness: 1.25,
+        ink_rgba: [0.06, 0.04, 0.10, 1.0],
+        shadow_tint_rgba: [0.16, 0.10, 0.30, 0.0],
+        highlight_tint_rgba: [1.0, 0.94, 0.86, 0.0],
+        rim_boost: 0.0,
+        saturation_boost: 1.0,
+    };
+
+    /// Crisp 4-band fighting-game / modern TV anime look (bold indigo-black ink + vibrant chroma).
+    pub const GUILTY_ANIME: Self = Self {
+        strength: 1.0,
+        toon_bands: 4.0,
+        band_softness: 0.055,
+        ink_strength: 0.88,
+        ink_threshold: 0.13,
+        ink_thickness: 1.25,
+        ink_rgba: [0.06, 0.04, 0.11, 1.0],
+        shadow_tint_rgba: [0.16, 0.10, 0.34, 0.36],
+        highlight_tint_rgba: [1.0, 0.94, 0.84, 0.22],
+        rim_boost: 0.45,
+        saturation_boost: 1.26,
+    };
+
+    /// Softer theatrical 5-band painterly anime look with fine warm-sepia ink lines.
+    pub const SOFT_THEATRICAL: Self = Self {
+        strength: 0.85,
+        toon_bands: 5.0,
+        band_softness: 0.14,
+        ink_strength: 0.62,
+        ink_threshold: 0.17,
+        ink_thickness: 1.0,
+        ink_rgba: [0.14, 0.09, 0.10, 1.0],
+        shadow_tint_rgba: [0.18, 0.14, 0.30, 0.24],
+        highlight_tint_rgba: [1.0, 0.95, 0.82, 0.25],
+        rim_boost: 0.30,
+        saturation_boost: 1.15,
+    };
+
+    /// High-contrast graphic 3-band noir-manga look with heavy dark ink contours.
+    pub const NOIR_MANGA: Self = Self {
+        strength: 1.0,
+        toon_bands: 3.0,
+        band_softness: 0.03,
+        ink_strength: 0.98,
+        ink_threshold: 0.10,
+        ink_thickness: 1.75,
+        ink_rgba: [0.02, 0.02, 0.04, 1.0],
+        shadow_tint_rgba: [0.08, 0.06, 0.16, 0.50],
+        highlight_tint_rgba: [1.0, 0.98, 0.96, 0.30],
+        rim_boost: 0.65,
+        saturation_boost: 0.55,
+    };
+
+    /// Whether the cel-3D GPU pass should execute.
+    #[inline]
+    pub fn is_active(&self) -> bool {
+        self.strength > 1.0e-4
+    }
+
+    /// Builder setting [`Self::strength`].
+    #[inline]
+    pub const fn with_strength(mut self, strength: f32) -> Self {
+        self.strength = strength;
+        self
+    }
+
+    /// Builder setting toon band count and softness.
+    #[inline]
+    pub const fn with_toon_bands(mut self, bands: f32, softness: f32) -> Self {
+        self.toon_bands = bands;
+        self.band_softness = softness;
+        self
+    }
+
+    /// Builder setting Sobel ink outline parameters.
+    #[inline]
+    pub const fn with_ink(mut self, strength: f32, threshold: f32, thickness: f32) -> Self {
+        self.ink_strength = strength;
+        self.ink_threshold = threshold;
+        self.ink_thickness = thickness;
+        self
+    }
+
+    /// Sanitize all numeric fields into valid finite GPU ranges.
+    pub fn sanitized(self) -> Self {
+        Self {
+            strength: clamp01(self.strength),
+            toon_bands: clamp_finite(self.toon_bands, 2.0, 8.0, 4.0),
+            band_softness: clamp_finite(self.band_softness, 0.01, 0.45, 0.06),
+            ink_strength: clamp01(self.ink_strength),
+            ink_threshold: clamp_finite(self.ink_threshold, 0.02, 0.85, 0.14),
+            ink_thickness: clamp_finite(self.ink_thickness, 0.5, 4.0, 1.25),
+            ink_rgba: sanitize_rgba(self.ink_rgba),
+            shadow_tint_rgba: sanitize_rgba(self.shadow_tint_rgba),
+            highlight_tint_rgba: sanitize_rgba(self.highlight_tint_rgba),
+            rim_boost: clamp_finite(self.rim_boost, 0.0, 1.5, 0.0),
+            saturation_boost: clamp_finite(self.saturation_boost, 0.0, 2.0, 1.0),
+        }
+    }
+
+    /// Linearly interpolate between two [`Cel3dParams`] values.
+    pub fn lerp(self, other: Self, t: f32) -> Self {
+        let u = if t.is_finite() { t } else { 0.0 };
+        Self {
+            strength: lerp(self.strength, other.strength, u),
+            toon_bands: lerp(self.toon_bands, other.toon_bands, u),
+            band_softness: lerp(self.band_softness, other.band_softness, u),
+            ink_strength: lerp(self.ink_strength, other.ink_strength, u),
+            ink_threshold: lerp(self.ink_threshold, other.ink_threshold, u),
+            ink_thickness: lerp(self.ink_thickness, other.ink_thickness, u),
+            ink_rgba: lerp_rgba(self.ink_rgba, other.ink_rgba, u),
+            shadow_tint_rgba: lerp_rgba(self.shadow_tint_rgba, other.shadow_tint_rgba, u),
+            highlight_tint_rgba: lerp_rgba(self.highlight_tint_rgba, other.highlight_tint_rgba, u),
+            rim_boost: lerp(self.rim_boost, other.rim_boost, u),
+            saturation_boost: lerp(self.saturation_boost, other.saturation_boost, u),
+        }
+        .sanitized()
+    }
+}
+
+/// One timed keyframe in a [`Cel3dTrack`].
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Cel3dKey {
+    /// Shot-local frame time.
+    pub frame: f64,
+    /// Cel-3D parameters at [`Self::frame`].
+    pub params: Cel3dParams,
+    /// Interpolation curve to the following keyframe.
+    pub curve: Curve,
+}
+
+impl Cel3dKey {
+    /// Construct a cel-3D keyframe.
+    pub const fn new(frame: f64, params: Cel3dParams, curve: Curve) -> Self {
+        Self {
+            frame,
+            params,
+            curve,
+        }
+    }
+}
+
+/// Keyframed timeline of [`Cel3dParams`] over a hybrid 3D shot.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Cel3dTrack {
+    keys: Vec<Cel3dKey>,
+}
+
+impl Cel3dTrack {
+    /// Empty track (evaluates to [`Cel3dParams::GUILTY_ANIME`]).
+    pub fn new() -> Self {
+        Self { keys: Vec::new() }
+    }
+
+    /// Track holding a single constant [`Cel3dParams`].
+    pub fn constant(params: Cel3dParams) -> Self {
+        Self::new().with_key(0.0, params, Curve::Hold)
+    }
+
+    /// Builder adding a keyframe in sorted frame order.
+    pub fn with_key(mut self, frame: f64, params: Cel3dParams, curve: Curve) -> Self {
+        self.push(Cel3dKey::new(frame, params, curve));
+        self
+    }
+
+    /// Insert a keyframe keeping [`Self::keys`] sorted by frame.
+    pub fn push(&mut self, key: Cel3dKey) {
+        if !key.frame.is_finite() {
+            return;
+        }
+        let pos = self
+            .keys
+            .partition_point(|existing| existing.frame <= key.frame);
+        self.keys.insert(pos, key);
+    }
+
+    /// All keyframes in chronological order.
+    #[inline]
+    pub fn keys(&self) -> &[Cel3dKey] {
+        &self.keys
+    }
+
+    /// Whether the track has no keyframes.
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.keys.is_empty()
+    }
+
+    /// Number of keyframes stored.
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.keys.len()
+    }
+
+    /// Sample interpolated [`Cel3dParams`] at `frame`.
+    pub fn sample(&self, frame: f64) -> Cel3dParams {
+        if self.keys.is_empty() || !frame.is_finite() {
+            return Cel3dParams::GUILTY_ANIME;
+        }
+        if frame <= self.keys[0].frame || self.keys.len() == 1 {
+            return self.keys[0].params.sanitized();
+        }
+        let last = self.keys.len() - 1;
+        if frame >= self.keys[last].frame {
+            return self.keys[last].params.sanitized();
+        }
+        let next_idx = self.keys.partition_point(|k| k.frame <= frame);
+        let prev = self.keys[next_idx - 1];
+        let next = self.keys[next_idx];
+        let span = next.frame - prev.frame;
+        if span <= 1.0e-9 {
+            return next.params.sanitized();
+        }
+        let u = ((frame - prev.frame) / span).clamp(0.0, 1.0) as f32;
+        let eased = prev.curve.eval(u);
+        prev.params.lerp(next.params, eased)
+    }
+}
+
 #[inline]
 fn clamp_finite(v: f32, lo: f32, hi: f32, fallback: f32) -> f32 {
     if v.is_finite() {

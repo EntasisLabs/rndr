@@ -29,6 +29,7 @@ members = [
     "crates/rndr_motion",
     "crates/rndr_motion_ui",
     "crates/rndr_animation",
+    "crates/rndr_animation_ui",
     "crates/rndr_game",
     "crates/rndr_character",
     "examples/expand",
