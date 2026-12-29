@@ -12,7 +12,10 @@ use crate::document::{color, Look, Sky};
 use crate::form::Form;
 use crate::model::Model;
 use crate::paint3d::PaintCanvas3d;
+use crate::probes::LightProbe;
+use crate::taa::TaaConfig;
 use crate::terrain::Terrain;
+use crate::volumetric::VolumetricAtmosphere;
 
 /// Straight up or down has no yaw, so the camera stops just short of it.
 const PITCH_LIMIT: f32 = 1.55;
@@ -412,6 +415,14 @@ pub struct Scene3d {
     pub post: PostProcess,
     /// Signals a discontinuous camera cut on this frame so camera motion blur skips velocity from the prior frame.
     pub camera_cut: bool,
+    /// Local L1 Spherical Harmonics irradiance and specular reflection probes (empty disables).
+    pub probes: Vec<LightProbe>,
+    /// Opt-in 3D raymarched volumetric clouds and drifting valley ground mist (`None` disables).
+    pub volumetrics: Option<VolumetricAtmosphere>,
+    /// Opt-in 16-phase Halton Temporal Anti-Aliasing configuration (`None` disables).
+    pub taa: Option<TaaConfig>,
+    /// Opt-in PCSS contact-hardening soft penumbra shadow scale (`0.0` keeps Fold 5×5 tent PCF).
+    pub soft_penumbra: f32,
 }
 
 impl Default for Scene3d {
@@ -433,6 +444,10 @@ impl Default for Scene3d {
             exposure: 0.0,
             post: PostProcess::neutral(),
             camera_cut: false,
+            probes: Vec::new(),
+            volumetrics: None,
+            taa: None,
+            soft_penumbra: 0.0,
         }
     }
 }

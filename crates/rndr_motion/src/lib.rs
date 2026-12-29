@@ -97,6 +97,7 @@ mod postfx;
 pub mod presentation;
 #[cfg(feature = "print")]
 mod print;
+mod probes;
 mod quantized;
 mod reach;
 #[cfg(feature = "viewport")]
@@ -119,10 +120,12 @@ mod spring;
 #[cfg(feature = "viewport")]
 mod ssr;
 mod streaming;
+mod taa;
 mod terrain;
 mod track;
 #[cfg(feature = "viewport")]
 mod viewport;
+mod volumetric;
 
 pub use borrow::Motions;
 pub use clip::Clip;
@@ -168,6 +171,7 @@ pub use presentation::{
 };
 #[cfg(feature = "print")]
 pub use print::{Fix, Printout, Trouble, Workshop};
+pub use probes::{eval_sh_l1, probe_box_weight, LightProbe, MAX_LOCAL_PROBES};
 pub use scene::{
     Cube, Face, FaceCanvas, Floor, Fog, Hit, Light, LocalLight, LocalLightKind, OrbitCamera,
     PostProcess, Scene3d, Shape, Skin, Spark, Speck, ViewMode,
@@ -196,7 +200,12 @@ pub use streaming::{
     ProceduralWorldGenerator, StreamBudget, StreamConfig, StreamDiff, StreamLodSpec, StreamedProp,
     TerrainTile, TerrainTileConfig, WorldCellContent, WorldCellGenerator, WorldStreamer,
 };
+pub use taa::{
+    apply_projection_jitter, halton, halton_jitter_ndc, halton_jitter_pixels, TaaConfig,
+    TAA_HALTON_PHASES,
+};
 pub use terrain::{Foliage, Terrain};
 pub use track::{Ease, Key, Track, TrackEdit};
 #[cfg(feature = "viewport")]
 pub use viewport::{SharedScene, Viewport};
+pub use volumetric::{ray_slab_interval, GroundMist, VolumetricAtmosphere, VolumetricClouds};

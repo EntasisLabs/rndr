@@ -40,6 +40,8 @@ struct Frame {
     height_fog_color: vec4<f32>,
     // rgb = linear sun radiance, w = Henyey-Greenstein anisotropy g.
     height_fog_sun: vec4<f32>,
+    // x = opt-in PCSS contact-hardening soft penumbra scale (0.0 keeps Fold 5x5 PCF), yzw = reserved.
+    quality_cfg: vec4<f32>,
 }
 
 // Group 0 for shaded rendering: Frame + 4-cascade shadow array + Sky IBL + GTAO.
@@ -288,9 +290,97 @@ fn fine_normal(stuff: u32, uv: vec2<f32>, n: vec3<f32>, t: vec3<f32>, b: vec3<f3
     return n;
 }
 
+// Optional glTF 2.0 PBR extensions (KHR_materials_clearcoat roughness,
+// KHR_materials_anisotropy, KHR_materials_sheen, extras.rndr_subsurface).
+struct PbrExt {
+    clearcoat_roughness: f32,
+    has_clearcoat_ext: bool,
+    anisotropy_strength: f32,
+    anisotropy_rotation: f32,
+    tangent: vec3<f32>,
+    bitangent: vec3<f32>,
+    sheen_color: vec3<f32>,
+    sheen_roughness: f32,
+    subsurface_color: vec3<f32>,
+    subsurface_strength: f32,
+    subsurface_extent: f32,
+}
+
+fn default_pbr_ext() -> PbrExt {
+    return PbrExt(
+        0.08,
+        false,
+        0.0,
+        0.0,
+        vec3<f32>(1.0, 0.0, 0.0),
+        vec3<f32>(0.0, 0.0, 1.0),
+        vec3<f32>(0.0),
+        0.0,
+        vec3<f32>(0.0),
+        0.0,
+        0.0,
+    );
+}
+
+// Burley / glTF KHR_materials_anisotropy GGX normal distribution function.
+fn d_ggx_aniso(n_dot_h: f32, t_dot_h: f32, b_dot_h: f32, at: f32, ab: f32) -> f32 {
+    let a2 = at * ab;
+    let f = vec3<f32>(ab * t_dot_h, at * b_dot_h, a2 * n_dot_h);
+    let w2 = a2 / max(dot(f, f), 1e-6);
+    return a2 * w2 * w2 / PI;
+}
+
+// Height-correlated Smith-GGX visibility term for anisotropic microfacets.
+fn v_smith_ggx_aniso(
+    n_dot_v: f32,
+    n_dot_l: f32,
+    t_dot_v: f32,
+    b_dot_v: f32,
+    t_dot_l: f32,
+    b_dot_l: f32,
+    at: f32,
+    ab: f32,
+) -> f32 {
+    let lambda_v = n_dot_l * length(vec3<f32>(at * t_dot_v, ab * b_dot_v, n_dot_v));
+    let lambda_l = n_dot_v * length(vec3<f32>(at * t_dot_l, ab * b_dot_l, n_dot_l));
+    return 0.5 / max(lambda_v + lambda_l, 1e-5);
+}
+
+// Estevez & Kulla (2017) Charlie inverted-Gaussian NDF for cloth / velvet sheen.
+fn d_charlie(n_dot_h: f32, sheen_roughness: f32) -> f32 {
+    let r = clamp(sheen_roughness, 0.05, 1.0);
+    let inv_r = 1.0 / (r * r);
+    let cos2h = n_dot_h * n_dot_h;
+    let sin2h = max(1.0 - cos2h, 0.0078125);
+    return (2.0 + inv_r) * pow(sin2h, inv_r * 0.5) / (2.0 * PI);
+}
+
+// Neubelt & Pettineo (2013) smooth visibility term for Charlie cloth sheen.
+fn v_neubelt(n_dot_v: f32, n_dot_l: f32) -> f32 {
+    return 1.0 / max(4.0 * (n_dot_l + n_dot_v - n_dot_l * n_dot_v), 1e-4);
+}
+
 // Full Cook-Torrance GGX PBR + Sky IBL + 4-Cascade CSM + GTAO + ViewMode shading.
 fn shade_pbr(
     mat: PbrSurface,
+    world: vec3<f32>,
+    n: vec3<f32>,
+    dip: f32,
+    clip_xy: vec2<f32>,
+    bary: vec3<f32>,
+    bary_fw: vec3<f32>,
+) -> vec4<f32> {
+    return shade_pbr_ext(mat, default_pbr_ext(), world, n, dip, clip_xy, bary, bary_fw);
+}
+
+// Extended PBR shading supporting KHR_materials_clearcoat roughness,
+// KHR_materials_anisotropy, KHR_materials_sheen (Charlie), dual-lobe subsurface
+// scattering, local SH/reflection probes, and opt-in PCSS soft penumbra shadows.
+// When `ext` is default, `local_probes` is empty, and `frame.quality_cfg.x <= 0.001`,
+// every default RNDR Fold branch executes bit-identical math.
+fn shade_pbr_ext(
+    mat: PbrSurface,
+    ext: PbrExt,
     world: vec3<f32>,
     n: vec3<f32>,
     dip: f32,
@@ -332,7 +422,18 @@ fn shade_pbr(
     if (mat.stuff == STUFF_SKIN) {
         reaches = sunlight_in_skin(l, world, mat.even, dip, v_depth);
     } else {
-        reaches = sunlight_csm(shadow_map, shadow_sampler, frame.csm, l, world, mat.even, dip, v_depth);
+        reaches = sunlight_csm_quality(
+            shadow_map,
+            shadow_sampler,
+            frame.csm,
+            l,
+            world,
+            mat.even,
+            dip,
+            v_depth,
+            frame.quality_cfg.x,
+            clip_xy,
+        );
     }
     if (mat.stuff == STUFF_EYE) {
         // Lids are thin and bright, and an eye without a spark looks dead.
@@ -353,13 +454,43 @@ fn shade_pbr(
     let metallic = clamp(mat.metallic, 0.0, 1.0);
     let f0 = mix(vec3<f32>(0.04), mat.albedo, metallic);
 
-    // Direct Cook-Torrance GGX lighting from directional sun.
+    // Direct Cook-Torrance GGX lighting from directional sun (isotropic by default,
+    // Burley/glTF anisotropic GGX when KHR_materials_anisotropy is active).
     let direct = frame.light_color.rgb * reaches;
     let lit_fade = select(step(0.0, dot(n, l)), smoothstep(0.0, 0.18, dot(n, l)), dip > 0.0);
-    let d_term = d_ggx(n_dot_h, roughness);
-    let g_term = g_smith(n_dot_v, n_dot_l, roughness);
     let f_term = f_schlick(h_dot_v, f0);
-    let spec_brdf = (d_term * g_term * f_term) / max(4.0 * n_dot_v * n_dot_l, 1e-4);
+    var spec_brdf: vec3<f32>;
+    var aniso_t = ext.tangent;
+    var aniso_b = ext.bitangent;
+    let has_aniso = ext.anisotropy_strength > 0.001;
+    if (has_aniso) {
+        let cs = cos(ext.anisotropy_rotation);
+        let sn = sin(ext.anisotropy_rotation);
+        let t_raw = ext.tangent * cs + ext.bitangent * sn;
+        let t_proj = t_raw - n * dot(t_raw, n);
+        aniso_t = select(ext.tangent, normalize(t_proj), dot(t_proj, t_proj) > 1e-6);
+        aniso_b = normalize(cross(n, aniso_t));
+        let alpha = roughness * roughness;
+        let k_aniso = clamp(ext.anisotropy_strength, 0.0, 0.99);
+        let at = max(mix(alpha, 1.0, k_aniso * k_aniso), 0.002);
+        let ab = max(alpha * (1.0 - 0.85 * k_aniso), 0.002);
+        let d_a = d_ggx_aniso(n_dot_h, dot(aniso_t, h), dot(aniso_b, h), at, ab);
+        let v_a = v_smith_ggx_aniso(
+            n_dot_v,
+            n_dot_l,
+            dot(aniso_t, v),
+            dot(aniso_b, v),
+            dot(aniso_t, l),
+            dot(aniso_b, l),
+            at,
+            ab,
+        );
+        spec_brdf = d_a * v_a * f_term;
+    } else {
+        let d_term = d_ggx(n_dot_h, roughness);
+        let g_term = g_smith(n_dot_v, n_dot_l, roughness);
+        spec_brdf = (d_term * g_term * f_term) / max(4.0 * n_dot_v * n_dot_l, 1e-4);
+    }
     // Specular energy scaled gently for matte defaults while full-strength on shiny/metallic surfaces.
     let spec_weight = clamp(max(metallic, max(mat.shine, 1.0 - roughness)), 0.0, 1.0);
     let k_d = (vec3<f32>(1.0) - f_term * spec_weight) * (1.0 - metallic);
@@ -390,13 +521,49 @@ fn shade_pbr(
         direct_specular += frame.light_color.rgb * smoothstep(0.935, 0.965, mirrors) * reaches * 0.9;
     }
 
+    // Opt-in Dual-Lobe Subsurface Scattering (`extras.rndr_subsurface`):
+    // Lobe 1 wraps diffuse energy around the shadow terminator; Lobe 2 adds view-dependent
+    // back-lit transmission for ears, horns, wing membranes, and organic flesh.
+    if (ext.subsurface_strength > 0.001) {
+        let sss_str = clamp(ext.subsurface_strength, 0.0, 1.0) * (1.0 - metallic);
+        let extent_boost = clamp(0.45 + ext.subsurface_extent * 6.0, 0.45, 1.35);
+        let wrap = 0.45 * extent_boost;
+        let ndl_raw = dot(n, l);
+        let wrap_lit = clamp((ndl_raw + wrap) / ((1.0 + wrap) * (1.0 + wrap)), 0.0, 1.0);
+        let wrap_shadow = mix(0.28, 1.0, reaches);
+        let terminator_band = exp(-ndl_raw * ndl_raw * 6.0);
+        let back_dir = normalize(l + n * 0.45);
+        let back_scatter = pow(clamp(dot(v, -back_dir), 0.0, 1.0), 3.0) * extent_boost;
+        let sss_tint = max(ext.subsurface_color, vec3<f32>(0.0));
+        let sss_lobe = (mat.albedo * wrap_lit * wrap_shadow * (0.45 + 0.55 * terminator_band)
+            + sss_tint * back_scatter * (0.35 + 0.65 * reaches)) * sss_tint * sss_str;
+        direct_diffuse += sss_lobe * frame.light_color.rgb * total_ao;
+    }
+
+    // Opt-in Charlie Cloth Sheen (`KHR_materials_sheen`): grazing micro-fiber velvet lobe.
+    let sheen_peak = max(ext.sheen_color.r, max(ext.sheen_color.g, ext.sheen_color.b));
+    if (sheen_peak > 0.001) {
+        let sheen_rough = clamp(ext.sheen_roughness, 0.05, 1.0);
+        let d_sh = d_charlie(n_dot_h, sheen_rough);
+        let v_sh = v_neubelt(n_dot_v, n_dot_l);
+        let sheen_brdf = ext.sheen_color * (d_sh * v_sh);
+        let sheen_scale = 1.0 - sheen_peak * 0.35 * pow(1.0 - n_dot_v, 2.0);
+        direct_diffuse *= sheen_scale;
+        direct_specular = direct_specular * sheen_scale + sheen_brdf * n_dot_l * direct * lit_fade;
+    }
+
     // Optional clearcoat second specular lobe (car paint, lacquered plastic/ceramic).
+    let cc_rough = clamp(ext.clearcoat_roughness, 0.04, 1.0);
     if (mat.clearcoat > 0.001) {
-        let cc_rough = 0.08;
         let cc_d = d_ggx(n_dot_h, cc_rough);
         let cc_g = g_smith(n_dot_v, n_dot_l, cc_rough);
         let cc_f = f_schlick(h_dot_v, vec3<f32>(0.04)).x;
         let cc_spec = (cc_d * cc_g * cc_f) / max(4.0 * n_dot_v * n_dot_l, 1e-4);
+        if (ext.has_clearcoat_ext) {
+            let cc_atten = 1.0 - clamp(mat.clearcoat, 0.0, 1.0) * cc_f;
+            direct_diffuse *= cc_atten;
+            direct_specular *= cc_atten;
+        }
         direct_specular += vec3<f32>(cc_spec * n_dot_l * lit_fade * mat.clearcoat) * direct;
     }
 
@@ -414,13 +581,23 @@ fn shade_pbr(
 
     let f_ibl = f_schlick_roughness(n_dot_v, f0, roughness);
     let k_d_ibl = (vec3<f32>(1.0) - f_ibl * spec_weight) * (1.0 - metallic);
-    let ambient_diffuse = k_d_ibl * mat.albedo * diffuse_env * total_ao;
+    var ambient_diffuse = k_d_ibl * mat.albedo * diffuse_env * total_ao;
+    if (sheen_peak > 0.001) {
+        let sheen_rim = pow(1.0 - n_dot_v, 3.0) * (1.0 - 0.5 * clamp(ext.sheen_roughness, 0.05, 1.0));
+        ambient_diffuse += ext.sheen_color * diffuse_env * sheen_rim * 0.65 * total_ao;
+    }
 
     // Specular IBL reflection from prefiltered cubemap + BRDF LUT with Fdez-Aguera multi-scattering.
     var ambient_specular = vec3<f32>(0.0);
-    let env_spec_active = metallic > 0.01 || mat.shine > 0.01 || mat.clearcoat > 0.01 || (has_sky && roughness < 0.72);
+    let env_spec_active = metallic > 0.01 || mat.shine > 0.01 || mat.clearcoat > 0.01 || has_aniso || (has_sky && roughness < 0.72);
+    let base_refl = reflect(-v, n);
     if (env_spec_active) {
-        let refl = reflect(-v, n);
+        var refl = base_refl;
+        if (has_aniso) {
+            let grain_tan = cross(aniso_b, v);
+            let bent_norm = normalize(mix(n, normalize(cross(grain_tan, aniso_b)), clamp(ext.anisotropy_strength, 0.0, 0.9) * 0.65));
+            refl = reflect(-v, bent_norm);
+        }
         var prefiltered = textureSampleLevel(ibl_prefiltered, ibl_sampler, refl, roughness * IBL_MAX_LOD).rgb;
         if (!has_sky) {
             // In sky-less studio mode, keep lower-hemisphere rough reflections even with studio ambient.
@@ -438,7 +615,7 @@ fn shade_pbr(
         let studio_scale = frame.light.w * mix(1.0, 1.85, metallic);
         let env_scale = select(studio_scale, 1.0, has_sky);
         let ibl_strength = select(
-            max(metallic, max(mat.shine, 0.0)),
+            max(metallic, max(mat.shine, select(0.0, 0.35, has_aniso))),
             mix(0.45, 1.0, max(metallic, max(mat.shine, 1.0 - roughness))),
             has_sky,
         );
@@ -451,10 +628,18 @@ fn shade_pbr(
         }
 
         if (mat.clearcoat > 0.001) {
-            let cc_pref = textureSampleLevel(ibl_prefiltered, ibl_sampler, refl, 0.08 * IBL_MAX_LOD).rgb;
-            let cc_brdf = textureSampleLevel(ibl_brdf_lut, ibl_lut_sampler, vec2<f32>(n_dot_v, 0.08), 0.0).rg;
+            let cc_pref = textureSampleLevel(ibl_prefiltered, ibl_sampler, base_refl, cc_rough * IBL_MAX_LOD).rgb;
+            let cc_brdf = textureSampleLevel(ibl_brdf_lut, ibl_lut_sampler, vec2<f32>(n_dot_v, cc_rough), 0.0).rg;
             ambient_specular += cc_pref * (0.04 * cc_brdf.x + cc_brdf.y) * mat.clearcoat * max(env_scale, 0.25) * spec_ao;
         }
+    }
+
+    // Opt-in local L1 Spherical Harmonics irradiance & parallax specular reflection probes.
+    // Fast-path returns `(0, 0, 0)` immediately when `scene.probes` is empty.
+    let probe = eval_local_probes(world, n, base_refl, roughness, total_ao);
+    if (probe.weight > 0.001) {
+        ambient_diffuse += k_d_ibl * mat.albedo * probe.diffuse * total_ao;
+        ambient_specular += probe.specular * (f0 * 0.65 + vec3<f32>(0.04)) * mix(1.0, 0.25, roughness);
     }
 
     let local_lit = eval_local_lights(
@@ -967,8 +1152,14 @@ struct SkinMaterial {
     // uv_b[k] = (cos(-rotation), sin(-rotation), tex_coord, has_map)
     uv_a: array<vec4<f32>, 5>,
     uv_b: array<vec4<f32>, 5>,
-    // x: what light does in it, one of the STUFF numbers.
+    // x: what light does in it (STUFF), y: subsurface scatter extent, zw: reserved.
     stuff: vec4<f32>,
+    // x: clearcoat_factor, y: clearcoat_roughness, z: anisotropy_strength, w: anisotropy_rotation.
+    ext_clearcoat_aniso: vec4<f32>,
+    // rgb: linear sheen_color, w: sheen_roughness.
+    ext_sheen: vec4<f32>,
+    // rgb: linear subsurface_color, w: subsurface_strength.
+    ext_subsurface: vec4<f32>,
 }
 
 @group(2) @binding(0) var skin_base_tex: texture_2d<f32>;
@@ -1231,11 +1422,17 @@ fn shade_skin(in: SkinOut, front: bool) -> SkinShade {
     let emissive = skin_mat.emissive_unlit.xyz * emissive_sample + glow_emit;
     let opacity = clamp(in.whole.x * select(1.0, texel.a, is_blend), 0.0, 1.0);
 
+    let has_cc_ext = skin_mat.ext_clearcoat_aniso.x > 0.001;
+    let cc_factor = max(
+        max(in.whole_pbr.y, skin_mat.ext_clearcoat_aniso.x),
+        select(0.0, 1.0, stuff == STUFF_EYE),
+    );
+    let cc_rough = select(0.08, clamp(skin_mat.ext_clearcoat_aniso.y, 0.04, 1.0), has_cc_ext);
     let mat = PbrSurface(
         texel.rgb,
         metallic,
         roughness,
-        max(in.whole_pbr.y, select(0.0, 1.0, stuff == STUFF_EYE)),
+        cc_factor,
         mat_ao,
         emissive,
         opacity,
@@ -1245,7 +1442,20 @@ fn shade_skin(in: SkinOut, front: bool) -> SkinShade {
         -b,
         even,
     );
-    let color = shade_pbr(mat, in.world, n, skin_mat.flags.z, in.clip.xy, in.bary, bary_fw);
+    let ext = PbrExt(
+        cc_rough,
+        has_cc_ext,
+        skin_mat.ext_clearcoat_aniso.z,
+        skin_mat.ext_clearcoat_aniso.w,
+        t,
+        b,
+        skin_mat.ext_sheen.rgb,
+        skin_mat.ext_sheen.w,
+        skin_mat.ext_subsurface.rgb,
+        skin_mat.ext_subsurface.w,
+        skin_mat.stuff.y,
+    );
+    let color = shade_pbr_ext(mat, ext, in.world, n, skin_mat.flags.z, in.clip.xy, in.bary, bary_fw);
     return SkinShade(color, texel.a);
 }
 
@@ -1317,7 +1527,18 @@ fn grid_fs(in: GridOut) -> @location(0) vec4<f32> {
     let up = max(frame.light.y, 0.0) * dot(frame.light_color.rgb, vec3(0.2126, 0.7152, 0.0722));
     let share = up / max(up + frame.light.w, 1e-4);
     let v_depth = view_depth_of(world);
-    let lit = sunlight_csm(shadow_map, shadow_sampler, frame.csm, frame.light.xyz, world, vec3(0.0, 1.0, 0.0), 0.0, v_depth);
+    let lit = sunlight_csm_quality(
+        shadow_map,
+        shadow_sampler,
+        frame.csm,
+        frame.light.xyz,
+        world,
+        vec3(0.0, 1.0, 0.0),
+        0.0,
+        v_depth,
+        frame.quality_cfg.x,
+        in.clip.xy,
+    );
     let dark = share * (1.0 - lit);
     let floor_ink = min(line + 0.045 * near * share, 1.0);
     let kept = floor_ink * (1.0 - dark);
@@ -1358,6 +1579,7 @@ struct Placed {
 @group(0) @binding(3) var spilled: texture_2d<f32>;
 @group(0) @binding(4) var ssr_tex: texture_2d<f32>;
 @group(0) @binding(5) var fog_tex: texture_2d<f32>;
+@group(0) @binding(6) var vol_tex: texture_2d<f32>;
 struct PlaceOut { @builtin(position) clip: vec4<f32>, @location(0) uv: vec2<f32> }
 
 @vertex
@@ -1366,18 +1588,22 @@ fn composite_hdr_vs(@builtin(vertex_index) i: u32) -> PlaceOut {
     return PlaceOut(vec4<f32>(at, 0.0, 1.0), vec2<f32>(at.x * 0.5 + 0.5, 0.5 - at.y * 0.5));
 }
 
-// HDR composite of opaque scene + SSR + volumetric height fog, run BEFORE transparent
-// surfaces, sparks, and bloom so fogged glowing objects do not bleed bloom through fog
-// and clear surfaces/sparks are not overwritten by background fog or reflections.
+// HDR composite of opaque scene + SSR + volumetric height fog + volumetric clouds/mist,
+// run BEFORE transparent surfaces, sparks, and bloom so fogged glowing objects do not
+// bleed bloom through fog and clear surfaces/sparks are not overwritten by background fog.
 @fragment
 fn composite_hdr_fs(in: PlaceOut) -> @location(0) vec4<f32> {
     let raw = textureSample(picture, picture_sampler, in.uv);
     let ssr = textureSample(ssr_tex, picture_sampler, in.uv);
     let fog = textureSample(fog_tex, picture_sampler, in.uv);
+    let vol = textureSample(vol_tex, picture_sampler, in.uv);
     let reflected = mix(raw.rgb, ssr.rgb, clamp(ssr.a, 0.0, 1.0));
     let fog_alpha = clamp(max(raw.a, 1.0 - fog.a), 0.0, 1.0);
-    // `fog.rgb` is already premultiplied by `(1.0 - transmittance)`.
-    return vec4<f32>(reflected * fog.a + fog.rgb, fog_alpha);
+    // `fog.rgb` and `vol.rgb` are premultiplied by `(1.0 - transmittance)`.
+    let after_fog = reflected * fog.a + fog.rgb;
+    let after_vol = after_fog * vol.a + vol.rgb;
+    let out_alpha = clamp(max(fog_alpha, 1.0 - vol.a), 0.0, 1.0);
+    return vec4<f32>(after_vol, out_alpha);
 }
 
 @vertex
