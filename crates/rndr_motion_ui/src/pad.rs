@@ -111,6 +111,9 @@ struct Pads {
     /// None before one is needed, and when the system has no such thing.
     source: Option<Box<dyn Source>>,
     opened: bool,
+    /// Window currently holds focus and was not interrupted by a focus transition this poll.
+    focused: bool,
+    interrupted: bool,
     /// Another window is in front, and has them.
     away: bool,
     now: Vec<Reading>,
@@ -222,7 +225,10 @@ pub(crate) fn listen(world: &mut World, needed: bool) {
         .local_mut::<Pads>()
         .map(std::mem::take)
         .unwrap_or_default();
+    pad.interrupted = false;
     for focus in events::<WindowFocus>(world) {
+        pad.interrupted = true;
+        pad.focused = matches!(focus, WindowFocus::Focused);
         pad.away = matches!(focus, WindowFocus::Blurred);
     }
     if needed && has_window && !pad.opened {
@@ -236,6 +242,13 @@ pub(crate) fn listen(world: &mut World, needed: bool) {
     }
     pad.menu = pad.menu();
     world.insert_local(pad);
+}
+
+/// Whether the window is focused and was not interrupted by a focus event during this poll.
+pub(crate) fn focused(world: &World) -> bool {
+    world
+        .local::<Pads>()
+        .is_some_and(|p| p.focused && !p.interrupted)
 }
 
 /// What each gamepad does now.

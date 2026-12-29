@@ -381,6 +381,11 @@ impl Game {
         over
     }
 
+    pub(crate) fn observe_keyboard_pair(&mut self, linked: bool) {
+        self.clicked = false;
+        self.play.observe_keyboard_pair(linked);
+    }
+
     pub fn play(&self) -> &Play {
         &self.play
     }

@@ -40,7 +40,8 @@ pub use kept::Kept;
 pub use level::{Copied, Shift};
 pub use look::{Look, Sky, SkyKind};
 pub use play::{
-    Attack, Controls, Happening, Moment, Phase, Play, PlayEvent, Question, Score, Strength,
+    Attack, Controls, Happening, Moment, PairSolve, Phase, Play, PlayEvent, Question, Score,
+    Strength,
 };
 pub use printer::Printer;
 pub use role::Role;
