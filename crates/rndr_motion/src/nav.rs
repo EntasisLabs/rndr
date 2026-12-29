@@ -93,10 +93,108 @@ pub struct NavPoly {
 }
 
 /// Polygon navigation mesh supporting A* portal search, funnel string-pulling, and height queries.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct NavMesh {
     polygons: Vec<NavPoly>,
     snap_distance: f32,
+    /// Rebuilt from the immutable geometry on first use, including after deserialization.
+    #[serde(skip)]
+    grid: std::sync::OnceLock<Option<GridRows>>,
+}
+
+impl PartialEq for NavMesh {
+    fn eq(&self, other: &Self) -> bool {
+        self.snap_distance == other.snap_distance && self.polygons == other.polygons
+    }
+}
+
+/// Sparse row offsets only. Polygon order breaks ties, even at shared corners.
+#[derive(Clone, Debug)]
+struct GridRows {
+    starts: Vec<usize>,
+    padding: f32,
+}
+
+impl GridRows {
+    fn build(polys: &[NavPoly]) -> Option<Self> {
+        if polys.len() < 32 {
+            return None;
+        }
+        let mut starts = Vec::new();
+        let mut shortest = 1.0_f32;
+        let mut last = None;
+        for (i, poly) in polys.iter().enumerate() {
+            let [a, b, c, d] = poly.vertices.as_slice() else {
+                return None;
+            };
+            // Require the exact XZ winding and order of grid and terrain cells.
+            // Heights can vary. Limit the fast path to well-scaled coordinates.
+            if !poly
+                .vertices
+                .iter()
+                .all(|v| v.is_finite() && v.x.abs().max(v.z.abs()) <= 1e12)
+                || a.x != b.x
+                || b.z != c.z
+                || c.x != d.x
+                || d.z != a.z
+                || c.x - a.x < 1e-5
+                || c.z - a.z < 1e-5
+            {
+                return None;
+            }
+            shortest = shortest.min(c.x - a.x).min(c.z - a.z);
+            match last {
+                None => starts.push(i),
+                Some((_, _, end_z)) if a.z >= end_z => starts.push(i),
+                Some((x, z, end_z)) if a.x >= x && a.z == z && c.z == end_z => {}
+                _ => return None,
+            }
+            last = Some((c.x, a.z, c.z));
+        }
+        // point_in_poly_xz tolerates eps * max(length, 1) in cross-product
+        // units. Cover both eps values, including short clipped edge cells,
+        // and leave a factor of two for rounding before the exact test.
+        Some(Self {
+            starts,
+            padding: 2e-4 / shortest,
+        })
+    }
+}
+
+impl NavMesh {
+    /// Visit all containing polygons in storage order, preserving overlapping
+    /// levels, ties and the original epsilon test on every candidate.
+    fn containing(&self, pos: Vec3, eps: f32, mut visit: impl FnMut(usize, &NavPoly)) {
+        let polys = &self.polygons;
+        let mut check = |idx: usize| {
+            if point_in_poly_xz(pos, &polys[idx].vertices, eps) {
+                visit(idx, &polys[idx]);
+            }
+        };
+        let grid = self.grid.get_or_init(|| GridRows::build(polys));
+        let Some(rows) = grid.as_ref().filter(|_| pos.is_finite() && eps <= 1e-4) else {
+            (0..polys.len()).for_each(check);
+            return;
+        };
+        let pad = rows.padding;
+        let first = rows
+            .starts
+            .partition_point(|&i| pos.z - polys[i].vertices[2].z > pad);
+        for r in first..rows.starts.len() {
+            let start = rows.starts[r];
+            if polys[start].vertices[0].z - pos.z > pad {
+                break;
+            }
+            let end = rows.starts.get(r + 1).copied().unwrap_or(polys.len());
+            let skip = polys[start..end].partition_point(|p| pos.x - p.vertices[2].x > pad);
+            for (i, p) in polys.iter().enumerate().take(end).skip(start + skip) {
+                if p.vertices[0].x - pos.x > pad {
+                    break;
+                }
+                check(i);
+            }
+        }
+    }
 }
 
 /// Priority queue entry for deterministic binary-heap A* search.
@@ -568,6 +666,7 @@ impl NavMesh {
         Self {
             polygons,
             snap_distance,
+            grid: Default::default(),
         }
     }
 
@@ -749,6 +848,7 @@ impl NavMesh {
         Self {
             polygons,
             snap_distance,
+            grid: Default::default(),
         }
     }
 
@@ -915,6 +1015,7 @@ impl NavMesh {
         Self {
             polygons,
             snap_distance,
+            grid: Default::default(),
         }
     }
 
@@ -985,15 +1086,13 @@ impl NavMesh {
     /// Exact XZ point-in-polygon search, breaking vertical overlaps by closest Y height.
     fn find_polygon_containing(&self, pos: Vec3) -> Option<usize> {
         let mut best: Option<(usize, f32)> = None;
-        for (idx, poly) in self.polygons.iter().enumerate() {
-            if point_in_poly_xz(pos, &poly.vertices, 1e-5) {
-                let y = interpolate_poly_height(pos, poly);
-                let dy = (y - pos.y).abs();
-                if best.is_none_or(|(_, best_dy)| dy < best_dy) {
-                    best = Some((idx, dy));
-                }
+        self.containing(pos, 1e-5, |idx, poly| {
+            let y = interpolate_poly_height(pos, poly);
+            let dy = (y - pos.y).abs();
+            if best.is_none_or(|(_, best_dy)| dy < best_dy) {
+                best = Some((idx, dy));
             }
-        }
+        });
         best.map(|(idx, _)| idx)
     }
 
@@ -1124,12 +1223,10 @@ impl NavMesh {
 
         // Gather all walkable polygons containing `a` (important when `a` lies on a shared corner).
         let mut start_candidates = Vec::new();
-        for (idx, poly) in self.polygons.iter().enumerate() {
-            if point_in_poly_xz(a, &poly.vertices, 1e-4) {
-                let y = interpolate_poly_height(a, poly);
-                start_candidates.push((idx, (y - a.y).abs()));
-            }
-        }
+        self.containing(a, 1e-4, |idx, poly| {
+            let y = interpolate_poly_height(a, poly);
+            start_candidates.push((idx, (y - a.y).abs()));
+        });
         if start_candidates.is_empty() {
             return false;
         }
@@ -2370,5 +2467,59 @@ mod tests {
                 .is_none(),
             "agents must not be able to path through the narrow 8m wall"
         );
+    }
+}
+
+#[cfg(test)]
+mod grid_tests {
+    use super::*;
+
+    fn compare(mesh: &NavMesh, at: Vec3) {
+        for eps in [1e-5, 1e-4] {
+            let full: Vec<_> = mesh
+                .polygons
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| point_in_poly_xz(at, &p.vertices, eps))
+                .map(|(i, _)| i)
+                .collect();
+            let mut found = Vec::new();
+            mesh.containing(at, eps, |i, _| found.push(i));
+            assert_eq!(found, full, "{at:?} at {eps}");
+        }
+    }
+
+    #[test]
+    fn grid_matches_scan_in_holes_corners_and_thin_last_cells() {
+        let blocker = NavObstacle::new(Vec3::new(-0.3, -1., -0.3), Vec3::new(0.3, 1., 0.3));
+        let nav = NavMesh::from_grid([-1.; 2], [1.0002, 1.001], 0.125, 0., &[blocker]);
+        let encoded = serde_json::to_string(&nav).unwrap();
+        let copy: NavMesh = serde_json::from_str(&encoded).unwrap();
+        for i in -10..=10 {
+            for j in -10..=10 {
+                for d in [0., 0.00001, -0.0001, 0.00025, 0.01] {
+                    compare(
+                        &nav,
+                        Vec3::new(i as f32 * 0.125 + d, 0., j as f32 * 0.125 - d),
+                    );
+                }
+            }
+        }
+        assert!(nav.grid.get().unwrap().is_some());
+        assert_eq!(nav, copy);
+        assert_eq!(encoded, serde_json::to_string(&nav).unwrap());
+        compare(&copy, Vec3::new(1., 0., 1.));
+        assert!(copy.grid.get().unwrap().is_some());
+    }
+
+    #[test]
+    fn overlapping_floors_keep_vertical_selection_and_ties() {
+        let mut nav = NavMesh::from_grid([0.; 2], [8.; 2], 1., 0., &[]);
+        let other = NavMesh::from_grid([0.; 2], [8.; 2], 1., 2., &[]);
+        nav.polygons.extend(other.polygons);
+        compare(&nav, Vec3::ONE);
+        assert!(nav.grid.get().unwrap().is_none());
+        assert_eq!(nav.find_polygon(Vec3::ONE), Some(0));
+        assert_eq!(nav.find_polygon(Vec3::new(1., 1.8, 1.)), Some(64));
     }
 }
