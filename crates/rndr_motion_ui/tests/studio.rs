@@ -110,6 +110,8 @@ fn a_picture_is_pulled_to_where_the_thing_belongs() {
     // Someone on top of it.
     ui.press(&format!("{LIBRARY}/sections/section/People"))
         .unwrap();
+    // The pictures make room for the button above them.
+    ui.run("wait 500").unwrap();
     pull(&mut ui, "0/thing/Player", Ok(middle.with_y(high.y)));
     let [feet, _] = sides(&ui, "Player", 0.0);
     assert!((feet.y - high.y).abs() < 0.02, "{feet} {high}");
