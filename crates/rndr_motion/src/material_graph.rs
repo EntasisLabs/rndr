@@ -48,6 +48,218 @@ impl fmt::Display for MaterialGraphError {
 
 impl std::error::Error for MaterialGraphError {}
 
+/// Sampled surface geometry and UV context evaluated per texel during
+/// geometry-aware material baking.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SurfaceContext {
+    /// Surface texture coordinates `(u, v)`.
+    pub uv: [f32; 2],
+    /// Normalized surface curvature in `[0, 1]` (`0.5` = flat, `> 0.5` = convex,
+    /// `< 0.5` = concave).
+    pub curvature: f32,
+    /// Ambient occlusion visibility in `[0, 1]` (`1.0` = exposed, `0.0` = occluded).
+    pub ambient_occlusion: f32,
+    /// 3D world-space surface position `(x, y, z)`.
+    pub world_position: [f32; 3],
+    /// Unit-length 3D world-space surface normal `(nx, ny, nz)`.
+    pub world_normal: [f32; 3],
+    /// Normalized local surface thickness in `[0, 1]` (`0.0` = thin, `1.0` = thick).
+    pub thickness: f32,
+}
+
+impl SurfaceContext {
+    /// Neutral flat-plane surface context at `(u, v)` used when baking without
+    /// explicit [`GeometryMasks`].
+    #[inline]
+    fn flat(u: f32, v: f32) -> Self {
+        Self {
+            uv: [u, v],
+            curvature: 0.5,
+            ambient_occlusion: 1.0,
+            world_position: [u, 0.0, v],
+            world_normal: [0.0, 1.0, 0.0],
+            thickness: 1.0,
+        }
+    }
+}
+
+/// Pre-baked mesh geometry masks in UV space used by
+/// [`MaterialGraph::bake_with_geometry`] to drive curvature wear, cavity grime,
+/// subsurface thickness, upward dust, and world-space triplanar projections.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GeometryMasks {
+    /// Mask grid width in texels.
+    pub width: u32,
+    /// Mask grid height in texels.
+    pub height: u32,
+    /// Normalized curvature per texel in `[0, 1]` (`0.5` = flat, `> 0.5` = convex
+    /// edge/chamfer, `< 0.5` = concave crease/cavity).
+    pub curvature: Vec<f32>,
+    /// Ambient occlusion per texel in `[0, 1]` (`1.0` = fully exposed,
+    /// `0.0` = deep occluded recess).
+    pub ambient_occlusion: Vec<f32>,
+    /// 3D world-space surface position per texel.
+    pub world_position: Vec<[f32; 3]>,
+    /// 3D world-space surface normal per texel.
+    pub world_normal: Vec<[f32; 3]>,
+    /// Normalized local thickness per texel in `[0, 1]` for subsurface
+    /// scattering on thin anatomy (ears, wings, fins).
+    pub thickness: Vec<f32>,
+}
+
+impl GeometryMasks {
+    /// Constructs a neutral flat-plane geometry mask grid with curvature `0.5`,
+    /// ambient occlusion `1.0`, upward normal `[0, 1, 0]`, thickness `1.0`, and
+    /// planar world positions `[u, 0, v]`.
+    pub fn flat(width: u32, height: u32) -> Self {
+        let total = (width as usize).checked_mul(height as usize).unwrap_or(0);
+        if total == 0 {
+            return Self {
+                width: 0,
+                height: 0,
+                curvature: Vec::new(),
+                ambient_occlusion: Vec::new(),
+                world_position: Vec::new(),
+                world_normal: Vec::new(),
+                thickness: Vec::new(),
+            };
+        }
+
+        let inv_w = 1.0 / width as f32;
+        let inv_h = 1.0 / height as f32;
+        let mut world_position = Vec::with_capacity(total);
+        for y in 0..height as usize {
+            let v = (y as f32 + 0.5) * inv_h;
+            for x in 0..width as usize {
+                let u = (x as f32 + 0.5) * inv_w;
+                world_position.push([u, 0.0, v]);
+            }
+        }
+
+        Self {
+            width,
+            height,
+            curvature: vec![0.5; total],
+            ambient_occlusion: vec![1.0; total],
+            world_position,
+            world_normal: vec![[0.0, 1.0, 0.0]; total],
+            thickness: vec![1.0; total],
+        }
+    }
+
+    /// Samples all geometry channels at `(u, v)` using clamped bilinear
+    /// interpolation and returns a [`SurfaceContext`] with a unit-length
+    /// [`SurfaceContext::world_normal`].
+    pub fn sample(&self, u: f32, v: f32) -> SurfaceContext {
+        let u_fin = finite_or(u, 0.0);
+        let v_fin = finite_or(v, 0.0);
+        let w = self.width as usize;
+        let h = self.height as usize;
+        if w == 0 || h == 0 {
+            return SurfaceContext::flat(u_fin, v_fin);
+        }
+
+        let uc = u_fin.clamp(0.0, 1.0);
+        let vc = v_fin.clamp(0.0, 1.0);
+        let fx = (uc * w as f32 - 0.5).clamp(0.0, (w - 1) as f32);
+        let fy = (vc * h as f32 - 0.5).clamp(0.0, (h - 1) as f32);
+
+        let x0 = fx.floor() as usize;
+        let y0 = fy.floor() as usize;
+        let x1 = (x0 + 1).min(w - 1);
+        let y1 = (y0 + 1).min(h - 1);
+        let tx = (fx - x0 as f32).clamp(0.0, 1.0);
+        let ty = (fy - y0 as f32).clamp(0.0, 1.0);
+
+        let i00 = y0 * w + x0;
+        let i10 = y0 * w + x1;
+        let i01 = y1 * w + x0;
+        let i11 = y1 * w + x1;
+
+        let w00 = (1.0 - tx) * (1.0 - ty);
+        let w10 = tx * (1.0 - ty);
+        let w01 = (1.0 - tx) * ty;
+        let w11 = tx * ty;
+
+        let bilerp_scalar = |buf: &[f32], default: f32| -> f32 {
+            let v00 = buf
+                .get(i00)
+                .copied()
+                .map_or(default, |val| finite_or(val, default));
+            let v10 = buf
+                .get(i10)
+                .copied()
+                .map_or(default, |val| finite_or(val, default));
+            let v01 = buf
+                .get(i01)
+                .copied()
+                .map_or(default, |val| finite_or(val, default));
+            let v11 = buf
+                .get(i11)
+                .copied()
+                .map_or(default, |val| finite_or(val, default));
+            v00 * w00 + v10 * w10 + v01 * w01 + v11 * w11
+        };
+
+        let bilerp_vec3 = |buf: &[[f32; 3]], default: [f32; 3]| -> [f32; 3] {
+            let fetch = |idx: usize| -> [f32; 3] {
+                buf.get(idx).copied().map_or(default, |val| {
+                    [
+                        finite_or(val[0], default[0]),
+                        finite_or(val[1], default[1]),
+                        finite_or(val[2], default[2]),
+                    ]
+                })
+            };
+            let v00 = fetch(i00);
+            let v10 = fetch(i10);
+            let v01 = fetch(i01);
+            let v11 = fetch(i11);
+            [
+                v00[0] * w00 + v10[0] * w10 + v01[0] * w01 + v11[0] * w11,
+                v00[1] * w00 + v10[1] * w10 + v01[1] * w01 + v11[1] * w11,
+                v00[2] * w00 + v10[2] * w10 + v01[2] * w01 + v11[2] * w11,
+            ]
+        };
+
+        let curvature = clamp_finite(bilerp_scalar(&self.curvature, 0.5), 0.0, 1.0, 0.5);
+        let ambient_occlusion =
+            clamp_finite(bilerp_scalar(&self.ambient_occlusion, 1.0), 0.0, 1.0, 1.0);
+        let world_position = bilerp_vec3(&self.world_position, [uc, 0.0, vc]);
+        let world_normal = normalize_normal(bilerp_vec3(&self.world_normal, [0.0, 1.0, 0.0]));
+        let thickness = clamp_finite(bilerp_scalar(&self.thickness, 1.0), 0.0, 1.0, 1.0);
+
+        SurfaceContext {
+            uv: [u_fin, v_fin],
+            curvature,
+            ambient_occlusion,
+            world_position,
+            world_normal,
+            thickness,
+        }
+    }
+}
+
+/// Blending operator used by [`MatNode::LayerBlend`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum LayerBlendMode {
+    /// Standard alpha/mask interpolation from base toward top.
+    #[default]
+    Normal,
+    /// Multiplies base and top channels together.
+    Multiply,
+    /// Inverse multiply brightening: `1 - (1 - base) * (1 - top)`.
+    Screen,
+    /// Combines multiply in shadows and screen in highlights.
+    Overlay,
+    /// Additive brightening clamped to `[0, 1]`.
+    Add,
+    /// Per-channel minimum of base and top.
+    Darken,
+    /// Per-channel maximum of base and top.
+    Lighten,
+}
+
 /// Single control point along a [`MatNode::ColorRamp`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RampStop {
@@ -151,6 +363,113 @@ pub enum MatNode {
         /// Deterministic hash seed.
         seed: u32,
     },
+    /// Sampled surface curvature in `[0, 1]`, returning `(c, c, c, 1)`
+    /// (`0.5` when baked without [`GeometryMasks`]).
+    Curvature,
+    /// Extracts a crisp convex chamfer/edge wear mask in `[0, 1]` where
+    /// `curvature > threshold`.
+    ConvexEdge {
+        /// Minimum curvature threshold above which the convex mask activates.
+        threshold: f32,
+        /// Transition steepness controlling how quickly the mask reaches `1.0`.
+        sharpness: f32,
+    },
+    /// Combines low ambient occlusion `(1 - ao)` and concave curvature
+    /// `(0.5 - curvature) * 2` into a crevice grime/rust/dirt mask in `[0, 1]`.
+    CavityMask {
+        /// Contribution weight for ambient occlusion darkness `(1 - ao)`.
+        ao_weight: f32,
+        /// Contribution weight for concave curvature `(0.5 - curvature) * 2`.
+        curvature_weight: f32,
+        /// Symmetric contrast exponent (`1.0` = linear, `> 1.0` = sharper mask).
+        contrast: f32,
+    },
+    /// Sampled ambient occlusion in `[0, 1]`, returning `(ao, ao, ao, 1)`.
+    AmbientOcclusion,
+    /// Sampled 3D world-space surface position, returning `(x, y, z, 1)`.
+    WorldPosition,
+    /// Sampled unit-length 3D world-space surface normal, returning `(nx, ny, nz, 1)`.
+    WorldNormal,
+    /// Top-facing surface mask in `[0, 1]` where `world_normal.y > threshold`,
+    /// driving dust, snow, or moss accumulation.
+    UpwardMask {
+        /// Minimum vertical normal component (`world_normal.y`) to activate.
+        threshold: f32,
+        /// Transition steepness controlling how quickly the mask reaches `1.0`.
+        sharpness: f32,
+    },
+    /// Sampled local subsurface thickness in `[0, 1]`, returning `(t, t, t, 1)`.
+    Thickness,
+    /// Seamless 3-axis (XY, XZ, YZ) world-space Perlin fBm blended by
+    /// `abs(world_normal)^blend_sharpness`, eliminating UV seams on 3D meshes.
+    TriplanarNoise {
+        /// Base world-space noise frequency.
+        scale: f32,
+        /// Normal-weight sharpening exponent for triplanar blending.
+        blend_sharpness: f32,
+        /// Number of fBm octaves (clamped to `1..=16`).
+        octaves: u32,
+        /// Deterministic hash seed.
+        seed: u32,
+    },
+    /// Linearly remaps RGB channels from `[in_min, in_max]` to
+    /// `[out_min, out_max]`, optionally clamping to the target range.
+    RemapRange {
+        /// Input node to remap.
+        input: MatNodeId,
+        /// Input range start.
+        in_min: f32,
+        /// Input range end.
+        in_max: f32,
+        /// Output range start.
+        out_min: f32,
+        /// Output range end.
+        out_max: f32,
+        /// When `true`, clamps the normalized parameter to `[0, 1]`.
+        clamp: bool,
+    },
+    /// Composites `top` over `base` using [`LayerBlendMode`], `mask`, and
+    /// global `opacity`.
+    LayerBlend {
+        /// Underlying base layer node.
+        base: MatNodeId,
+        /// Foreground layer node blended over `base`.
+        top: MatNodeId,
+        /// Scalar mask node (red channel in `[0, 1]`) gating the blend.
+        mask: MatNodeId,
+        /// Global layer opacity multiplier in `[0, 1]`.
+        opacity: f32,
+        /// Per-channel blend operator.
+        mode: LayerBlendMode,
+    },
+    /// Rotated rectangular stencil decal emitting premultiplied RGBA color
+    /// inside its bounds and transparent black outside.
+    Decal {
+        /// Optional UV source node; uses default surface UV when `None`.
+        uv: Option<MatNodeId>,
+        /// Decal center in UV space `[u, v]`.
+        center: [f32; 2],
+        /// Full width and height of the decal rectangle `[width, height]`.
+        size: [f32; 2],
+        /// Counter-clockwise rotation angle in radians around `center`.
+        rotation_rad: f32,
+        /// RGBA decal colour inside the stencil bounds.
+        color: Color,
+        /// Edge crispness in `[0, 1]` (`1.0` = hard edge, `0.0` = fully feathered).
+        edge_hardness: f32,
+    },
+    /// Procedural plain-weave warp/weft cloth height and micro-roughness mask
+    /// in `[0, 1]`.
+    FabricWeave {
+        /// Optional UV source node; uses default surface UV when `None`.
+        uv: Option<MatNodeId>,
+        /// Number of warp threads across unit U.
+        warp_scale: f32,
+        /// Number of weft threads across unit V.
+        weft_scale: f32,
+        /// Contrast of thread crown relief vs interstitial pores in `[0, 1]`.
+        thread_contrast: f32,
+    },
     /// Component-wise RGB addition of two node outputs.
     Add(MatNodeId, MatNodeId),
     /// Component-wise RGBA multiplication of two node outputs.
@@ -217,7 +536,18 @@ impl MatNode {
     fn collect_inputs(&self, out: &mut Vec<MatNodeId>) {
         out.clear();
         match self {
-            Self::Uv | Self::Constant(_) | Self::ColorConst(_) => {}
+            Self::Uv
+            | Self::Constant(_)
+            | Self::ColorConst(_)
+            | Self::Curvature
+            | Self::ConvexEdge { .. }
+            | Self::CavityMask { .. }
+            | Self::AmbientOcclusion
+            | Self::WorldPosition
+            | Self::WorldNormal
+            | Self::UpwardMask { .. }
+            | Self::Thickness
+            | Self::TriplanarNoise { .. } => {}
             Self::TileUv { input, .. } => {
                 if let Some(id) = *input {
                     out.push(id);
@@ -229,7 +559,9 @@ impl MatNode {
             | Self::Brick { uv, .. }
             | Self::Checker { uv, .. }
             | Self::Gradient { uv, .. }
-            | Self::WoodGrain { uv, .. } => {
+            | Self::WoodGrain { uv, .. }
+            | Self::Decal { uv, .. }
+            | Self::FabricWeave { uv, .. } => {
                 if let Some(id) = *uv {
                     out.push(id);
                 }
@@ -243,11 +575,19 @@ impl MatNode {
                 out.push(*b);
                 out.push(*factor);
             }
+            Self::LayerBlend {
+                base, top, mask, ..
+            } => {
+                out.push(*base);
+                out.push(*top);
+                out.push(*mask);
+            }
             Self::Clamp { input, .. }
             | Self::Smoothstep { input, .. }
             | Self::Invert(input)
             | Self::Power { input, .. }
-            | Self::ColorRamp { input, .. } => {
+            | Self::ColorRamp { input, .. }
+            | Self::RemapRange { input, .. } => {
                 out.push(*input);
             }
             Self::PbrOutput {
@@ -430,8 +770,30 @@ impl MaterialGraph {
     }
 
     /// Evaluates the validated graph at every texel center across a
-    /// `width` × `height` grid and encodes the resulting PBR maps.
+    /// `width` × `height` grid using neutral flat-plane geometry defaults and
+    /// encodes the resulting PBR maps.
     pub fn bake(&self, width: u32, height: u32) -> Result<BakedPbrMaps, MaterialGraphError> {
+        self.bake_internal(width, height, None)
+    }
+
+    /// Evaluates the validated graph at every texel center across a
+    /// `width` × `height` grid, sampling curvature, ambient occlusion,
+    /// world-space position/normal, and thickness from `masks`.
+    pub fn bake_with_geometry(
+        &self,
+        width: u32,
+        height: u32,
+        masks: &GeometryMasks,
+    ) -> Result<BakedPbrMaps, MaterialGraphError> {
+        self.bake_internal(width, height, Some(masks))
+    }
+
+    fn bake_internal(
+        &self,
+        width: u32,
+        height: u32,
+        masks: Option<&GeometryMasks>,
+    ) -> Result<BakedPbrMaps, MaterialGraphError> {
         let Some(total) = (width as usize).checked_mul(height as usize) else {
             return Err(MaterialGraphError::InvalidSize);
         };
@@ -496,14 +858,17 @@ impl MaterialGraph {
 
             for x in 0..width as usize {
                 let u = (x as f32 + 0.5) * inv_w;
+                let ctx = match masks {
+                    Some(m) => m.sample(u, v),
+                    None => SurfaceContext::flat(u, v),
+                };
 
                 for &node_idx in &order {
                     values[node_idx] = eval_node(
                         &self.nodes[node_idx],
                         compiled_ramps[node_idx].as_deref(),
                         &values,
-                        u,
-                        v,
+                        &ctx,
                     );
                 }
 
@@ -956,6 +1321,253 @@ impl MaterialGraph {
         g.set_output(out);
         g
     }
+
+    /// Geometry-aware painted metal preset that chips paint along convex
+    /// chamfers ([`MatNode::ConvexEdge`] + triplanar wear noise) to expose
+    /// shiny metallic steel, while accumulating rough matte grime inside
+    /// occluded concave recesses ([`MatNode::CavityMask`]).
+    pub fn painted_worn_metal(paint: Color, bare_metal: Color, grime: Color) -> Self {
+        let mut g = Self::new();
+
+        let convex = g.add(MatNode::ConvexEdge {
+            threshold: 0.58,
+            sharpness: 4.0,
+        });
+        let scratch_noise = g.add(MatNode::TriplanarNoise {
+            scale: 8.0,
+            blend_sharpness: 4.0,
+            octaves: 4,
+            seed: 101,
+        });
+        let scratch_mod = g.add(MatNode::RemapRange {
+            input: scratch_noise,
+            in_min: 0.0,
+            in_max: 1.0,
+            out_min: 0.55,
+            out_max: 1.0,
+            clamp: true,
+        });
+        let edge_wear = g.add(MatNode::Multiply(convex, scratch_mod));
+
+        let cavity = g.add(MatNode::CavityMask {
+            ao_weight: 0.65,
+            curvature_weight: 0.35,
+            contrast: 1.4,
+        });
+        let grime_noise = g.add(MatNode::TriplanarNoise {
+            scale: 6.0,
+            blend_sharpness: 4.0,
+            octaves: 3,
+            seed: 107,
+        });
+        let grime_mod = g.add(MatNode::RemapRange {
+            input: grime_noise,
+            in_min: 0.0,
+            in_max: 1.0,
+            out_min: 0.70,
+            out_max: 1.0,
+            clamp: true,
+        });
+        let grime_mask = g.add(MatNode::Multiply(cavity, grime_mod));
+
+        let micro = g.add(MatNode::PerlinNoise {
+            uv: None,
+            scale: 5.0,
+            octaves: 3,
+            seed: 113,
+        });
+        let paint_var = g.add(MatNode::RemapRange {
+            input: micro,
+            in_min: 0.0,
+            in_max: 1.0,
+            out_min: 0.92,
+            out_max: 1.04,
+            clamp: true,
+        });
+        let paint_col = g.add(MatNode::ColorConst(paint));
+        let varied_paint = g.add(MatNode::Multiply(paint_col, paint_var));
+        let metal_col = g.add(MatNode::ColorConst(bare_metal));
+        let grime_col = g.add(MatNode::ColorConst(grime));
+
+        let with_wear = g.add(MatNode::LayerBlend {
+            base: varied_paint,
+            top: metal_col,
+            mask: edge_wear,
+            opacity: 1.0,
+            mode: LayerBlendMode::Normal,
+        });
+        let base_color = g.add(MatNode::LayerBlend {
+            base: with_wear,
+            top: grime_col,
+            mask: grime_mask,
+            opacity: 0.92,
+            mode: LayerBlendMode::Normal,
+        });
+
+        let paint_metal = g.add(MatNode::Constant(0.08));
+        let bare_metal_m = g.add(MatNode::Constant(0.94));
+        let wear_metal = g.add(MatNode::Mix {
+            a: paint_metal,
+            b: bare_metal_m,
+            factor: edge_wear,
+        });
+        let grime_metal = g.add(MatNode::Constant(0.02));
+        let metallic = g.add(MatNode::Mix {
+            a: wear_metal,
+            b: grime_metal,
+            factor: grime_mask,
+        });
+
+        let paint_rough_lo = g.add(MatNode::Constant(0.42));
+        let paint_rough_hi = g.add(MatNode::Constant(0.52));
+        let paint_rough = g.add(MatNode::Mix {
+            a: paint_rough_lo,
+            b: paint_rough_hi,
+            factor: micro,
+        });
+        let bare_rough = g.add(MatNode::Constant(0.18));
+        let wear_rough = g.add(MatNode::Mix {
+            a: paint_rough,
+            b: bare_rough,
+            factor: edge_wear,
+        });
+        let grime_rough = g.add(MatNode::Constant(0.92));
+        let roughness = g.add(MatNode::Mix {
+            a: wear_rough,
+            b: grime_rough,
+            factor: grime_mask,
+        });
+
+        let paint_h = g.add(MatNode::Constant(0.65));
+        let scratch_h = g.add(MatNode::Constant(0.30));
+        let wear_h = g.add(MatNode::Mix {
+            a: paint_h,
+            b: scratch_h,
+            factor: edge_wear,
+        });
+        let grit_amp = g.add(MatNode::Constant(0.15));
+        let grit_h = g.add(MatNode::Multiply(grime_noise, grit_amp));
+        let micro_amp = g.add(MatNode::Constant(0.10));
+        let micro_h = g.add(MatNode::Multiply(micro, micro_amp));
+        let h_partial = g.add(MatNode::Add(wear_h, grit_h));
+        let h_sum = g.add(MatNode::Add(h_partial, micro_h));
+        let height = g.add(MatNode::Clamp {
+            input: h_sum,
+            min: 0.0,
+            max: 1.0,
+        });
+
+        let out = g.add(MatNode::PbrOutput {
+            base_color,
+            metallic: Some(metallic),
+            roughness: Some(roughness),
+            height: Some(height),
+            normal_strength: 2.0,
+        });
+        g.set_output(out);
+        g
+    }
+
+    /// Geometry-aware organic creature skin preset combining seamless
+    /// world-space pores ([`MatNode::TriplanarNoise`]), deep crevice darkening
+    /// ([`MatNode::CavityMask`]), and subsurface warmth on thin regions such as
+    /// ears, wings, and fins ([`MatNode::Thickness`]).
+    pub fn organic_creature_skin(base_skin: Color, cavity_tint: Color, sss_tint: Color) -> Self {
+        let mut g = Self::new();
+
+        let pores = g.add(MatNode::TriplanarNoise {
+            scale: 18.0,
+            blend_sharpness: 4.0,
+            octaves: 4,
+            seed: 211,
+        });
+        let mottle = g.add(MatNode::TriplanarNoise {
+            scale: 5.0,
+            blend_sharpness: 3.0,
+            octaves: 3,
+            seed: 223,
+        });
+        let mottle_scale = g.add(MatNode::RemapRange {
+            input: mottle,
+            in_min: 0.0,
+            in_max: 1.0,
+            out_min: 0.90,
+            out_max: 1.08,
+            clamp: true,
+        });
+
+        let skin_col = g.add(MatNode::ColorConst(base_skin));
+        let mottled_skin = g.add(MatNode::Multiply(skin_col, mottle_scale));
+
+        let cavity = g.add(MatNode::CavityMask {
+            ao_weight: 0.65,
+            curvature_weight: 0.35,
+            contrast: 1.5,
+        });
+        let cavity_col = g.add(MatNode::ColorConst(cavity_tint));
+        let skin_with_cavities = g.add(MatNode::LayerBlend {
+            base: mottled_skin,
+            top: cavity_col,
+            mask: cavity,
+            opacity: 0.85,
+            mode: LayerBlendMode::Normal,
+        });
+
+        let thickness = g.add(MatNode::Thickness);
+        let thin_mask = g.add(MatNode::RemapRange {
+            input: thickness,
+            in_min: 0.0,
+            in_max: 0.85,
+            out_min: 1.0,
+            out_max: 0.0,
+            clamp: true,
+        });
+        let sss_col = g.add(MatNode::ColorConst(sss_tint));
+        let base_color = g.add(MatNode::LayerBlend {
+            base: skin_with_cavities,
+            top: sss_col,
+            mask: thin_mask,
+            opacity: 0.75,
+            mode: LayerBlendMode::Normal,
+        });
+
+        let metallic = g.add(MatNode::Constant(0.0));
+
+        let skin_rough_lo = g.add(MatNode::Constant(0.36));
+        let skin_rough_hi = g.add(MatNode::Constant(0.56));
+        let pore_rough = g.add(MatNode::Mix {
+            a: skin_rough_lo,
+            b: skin_rough_hi,
+            factor: pores,
+        });
+        let cavity_rough = g.add(MatNode::Constant(0.82));
+        let roughness = g.add(MatNode::Mix {
+            a: pore_rough,
+            b: cavity_rough,
+            factor: cavity,
+        });
+
+        let pore_amp = g.add(MatNode::Constant(0.55));
+        let pore_h = g.add(MatNode::Multiply(pores, pore_amp));
+        let mottle_amp = g.add(MatNode::Constant(0.45));
+        let mottle_h = g.add(MatNode::Multiply(mottle, mottle_amp));
+        let h_sum = g.add(MatNode::Add(pore_h, mottle_h));
+        let height = g.add(MatNode::Clamp {
+            input: h_sum,
+            min: 0.0,
+            max: 1.0,
+        });
+
+        let out = g.add(MatNode::PbrOutput {
+            base_color,
+            metallic: Some(metallic),
+            roughness: Some(roughness),
+            height: Some(height),
+            normal_strength: 1.8,
+        });
+        g.set_output(out);
+        g
+    }
 }
 
 /// Procedural PBR material presets selectable on scene objects.
@@ -1060,9 +1672,10 @@ fn eval_node(
     node: &MatNode,
     sorted_stops: Option<&[RampStop]>,
     values: &[[f32; 4]],
-    default_u: f32,
-    default_v: f32,
+    ctx: &SurfaceContext,
 ) -> [f32; 4] {
+    let default_u = ctx.uv[0];
+    let default_v = ctx.uv[1];
     match node {
         MatNode::Uv => [default_u, default_v, 0.0, 1.0],
         MatNode::TileUv {
@@ -1160,6 +1773,145 @@ fn eval_node(
             let w = wood_grain(u, v, *rings, *turbulence, *seed);
             [w, w, w, 1.0]
         }
+        MatNode::Curvature => {
+            let c = clamp_finite(ctx.curvature, 0.0, 1.0, 0.5);
+            [c, c, c, 1.0]
+        }
+        MatNode::ConvexEdge {
+            threshold,
+            sharpness,
+        } => {
+            let c = clamp_finite(ctx.curvature, 0.0, 1.0, 0.5);
+            let m = threshold_ramp(c, *threshold, *sharpness, 0.0, 1.0, 0.55);
+            [m, m, m, 1.0]
+        }
+        MatNode::CavityMask {
+            ao_weight,
+            curvature_weight,
+            contrast,
+        } => {
+            let m = eval_cavity_mask(
+                ctx.ambient_occlusion,
+                ctx.curvature,
+                *ao_weight,
+                *curvature_weight,
+                *contrast,
+            );
+            [m, m, m, 1.0]
+        }
+        MatNode::AmbientOcclusion => {
+            let ao = clamp_finite(ctx.ambient_occlusion, 0.0, 1.0, 1.0);
+            [ao, ao, ao, 1.0]
+        }
+        MatNode::WorldPosition => [
+            finite_or(ctx.world_position[0], 0.0),
+            finite_or(ctx.world_position[1], 0.0),
+            finite_or(ctx.world_position[2], 0.0),
+            1.0,
+        ],
+        MatNode::WorldNormal => {
+            let n = normalize_normal(ctx.world_normal);
+            [n[0], n[1], n[2], 1.0]
+        }
+        MatNode::UpwardMask {
+            threshold,
+            sharpness,
+        } => {
+            let n = normalize_normal(ctx.world_normal);
+            let m = threshold_ramp(n[1], *threshold, *sharpness, -1.0, 1.0, 0.5);
+            [m, m, m, 1.0]
+        }
+        MatNode::Thickness => {
+            let t = clamp_finite(ctx.thickness, 0.0, 1.0, 1.0);
+            [t, t, t, 1.0]
+        }
+        MatNode::TriplanarNoise {
+            scale,
+            blend_sharpness,
+            octaves,
+            seed,
+        } => {
+            let n = triplanar_noise(
+                ctx.world_position,
+                ctx.world_normal,
+                *scale,
+                *blend_sharpness,
+                *octaves,
+                *seed,
+            );
+            [n, n, n, 1.0]
+        }
+        MatNode::RemapRange {
+            input,
+            in_min,
+            in_max,
+            out_min,
+            out_max,
+            clamp,
+        } => {
+            let v = values[input.0];
+            let in_lo = finite_or(*in_min, 0.0);
+            let in_hi = finite_or(*in_max, 1.0);
+            let out_lo = finite_or(*out_min, 0.0);
+            let out_hi = finite_or(*out_max, 1.0);
+            let span = in_hi - in_lo;
+            let remap = |x: f32| -> f32 {
+                let x = finite_or(x, in_lo);
+                let mut t = if span.abs() <= f32::EPSILON {
+                    if x < in_lo {
+                        0.0
+                    } else {
+                        1.0
+                    }
+                } else {
+                    (x - in_lo) / span
+                };
+                if *clamp {
+                    t = t.clamp(0.0, 1.0);
+                }
+                out_lo + (out_hi - out_lo) * t
+            };
+            [
+                remap(v[0]),
+                remap(v[1]),
+                remap(v[2]),
+                clamp_finite(v[3], 0.0, 1.0, 1.0),
+            ]
+        }
+        MatNode::LayerBlend {
+            base,
+            top,
+            mask,
+            opacity,
+            mode,
+        } => eval_layer_blend(
+            values[base.0],
+            values[top.0],
+            values[mask.0][0],
+            *opacity,
+            *mode,
+        ),
+        MatNode::Decal {
+            uv,
+            center,
+            size,
+            rotation_rad,
+            color,
+            edge_hardness,
+        } => {
+            let (u, v) = resolve_uv(*uv, values, default_u, default_v);
+            eval_decal(u, v, *center, *size, *rotation_rad, *color, *edge_hardness)
+        }
+        MatNode::FabricWeave {
+            uv,
+            warp_scale,
+            weft_scale,
+            thread_contrast,
+        } => {
+            let (u, v) = resolve_uv(*uv, values, default_u, default_v);
+            let h = fabric_weave(u, v, *warp_scale, *weft_scale, *thread_contrast);
+            [h, h, h, 1.0]
+        }
         MatNode::Add(a, b) => {
             let va = values[a.0];
             let vb = values[b.0];
@@ -1239,6 +1991,262 @@ fn eval_node(
         }
         MatNode::PbrOutput { base_color, .. } => values[base_color.0],
     }
+}
+
+#[inline]
+fn normalize_normal(n: [f32; 3]) -> [f32; 3] {
+    let nx = finite_or(n[0], 0.0);
+    let ny = finite_or(n[1], 1.0);
+    let nz = finite_or(n[2], 0.0);
+    let len_sq = nx * nx + ny * ny + nz * nz;
+    if len_sq.is_finite() && len_sq > 1e-12 {
+        let inv = 1.0 / len_sq.sqrt();
+        [nx * inv, ny * inv, nz * inv]
+    } else {
+        [0.0, 1.0, 0.0]
+    }
+}
+
+#[inline]
+fn threshold_ramp(
+    value: f32,
+    threshold: f32,
+    sharpness: f32,
+    min_thresh: f32,
+    max_thresh: f32,
+    default_thresh: f32,
+) -> f32 {
+    let thresh = clamp_finite(threshold, min_thresh, max_thresh, default_thresh);
+    if value <= thresh {
+        return 0.0;
+    }
+    let sharp = finite_or(sharpness, 4.0).max(1e-4);
+    let band = (max_thresh - thresh).max(1e-4) / sharp;
+    smoothstep(thresh, thresh + band, value)
+}
+
+fn eval_cavity_mask(
+    ambient_occlusion: f32,
+    curvature: f32,
+    ao_weight: f32,
+    curvature_weight: f32,
+    contrast: f32,
+) -> f32 {
+    let ao = clamp_finite(ambient_occlusion, 0.0, 1.0, 1.0);
+    let curv = clamp_finite(curvature, 0.0, 1.0, 0.5);
+    let ao_term = (1.0 - ao).clamp(0.0, 1.0);
+    let concave_term = ((0.5 - curv) * 2.0).clamp(0.0, 1.0);
+
+    let aw = finite_or(ao_weight, 1.0).max(0.0);
+    let cw = finite_or(curvature_weight, 1.0).max(0.0);
+    let w_sum = aw + cw;
+    if w_sum <= 1e-6 {
+        return 0.0;
+    }
+
+    let raw = if w_sum > 1.0 {
+        (aw * ao_term + cw * concave_term) / w_sum
+    } else {
+        aw * ao_term + cw * concave_term
+    }
+    .clamp(0.0, 1.0);
+
+    let c = finite_or(contrast, 1.0).max(1e-3);
+    if raw <= 0.0 {
+        0.0
+    } else if raw >= 1.0 {
+        1.0
+    } else if raw < 0.5 {
+        0.5 * safe_pow(2.0 * raw, c)
+    } else {
+        1.0 - 0.5 * safe_pow(2.0 * (1.0 - raw), c)
+    }
+    .clamp(0.0, 1.0)
+}
+
+fn perlin_fbm_aperiodic(x: f32, y: f32, scale: f32, octaves: u32, seed: u32) -> f32 {
+    let base_scale = finite_or(scale, 1.0).max(1e-4);
+    let oct_count = octaves.clamp(1, MAX_OCTAVES);
+
+    let mut sum = 0.0f32;
+    let mut amp = 1.0f32;
+    let mut amp_sum = 0.0f32;
+    let mut freq = base_scale;
+
+    for oct in 0..oct_count {
+        let oct_seed = seed.wrapping_add(oct.wrapping_mul(0x9e37_79b9));
+        let n = perlin_2d(x * freq, y * freq, 0, 0, oct_seed);
+        sum += n * amp;
+        amp_sum += amp;
+        amp *= 0.5;
+        freq *= 2.0;
+    }
+
+    let normalized = if amp_sum > 0.0 { sum / amp_sum } else { 0.0 };
+    (normalized * 0.78 + 0.5).clamp(0.0, 1.0)
+}
+
+fn triplanar_noise(
+    world_pos: [f32; 3],
+    world_normal: [f32; 3],
+    scale: f32,
+    blend_sharpness: f32,
+    octaves: u32,
+    seed: u32,
+) -> f32 {
+    let px = finite_or(world_pos[0], 0.0);
+    let py = finite_or(world_pos[1], 0.0);
+    let pz = finite_or(world_pos[2], 0.0);
+    let n = normalize_normal(world_normal);
+    let k = finite_or(blend_sharpness, 4.0).max(0.01);
+
+    let mut wx = safe_pow(n[0].abs(), k);
+    let mut wy = safe_pow(n[1].abs(), k);
+    let mut wz = safe_pow(n[2].abs(), k);
+    let w_sum = wx + wy + wz;
+    if w_sum.is_finite() && w_sum > 1e-6 {
+        let inv = 1.0 / w_sum;
+        wx *= inv;
+        wy *= inv;
+        wz *= inv;
+    } else {
+        wx = 0.0;
+        wy = 1.0;
+        wz = 0.0;
+    }
+
+    let n_yz = if wx > 1e-6 {
+        perlin_fbm_aperiodic(py, pz, scale, octaves, seed)
+    } else {
+        0.0
+    };
+    let n_xz = if wy > 1e-6 {
+        perlin_fbm_aperiodic(px, pz, scale, octaves, seed.wrapping_add(0x517c_c1b7))
+    } else {
+        0.0
+    };
+    let n_xy = if wz > 1e-6 {
+        perlin_fbm_aperiodic(px, py, scale, octaves, seed.wrapping_add(0xa2f9_836e))
+    } else {
+        0.0
+    };
+
+    (n_yz * wx + n_xz * wy + n_xy * wz).clamp(0.0, 1.0)
+}
+
+fn eval_layer_blend(
+    base: [f32; 4],
+    top: [f32; 4],
+    mask: f32,
+    opacity: f32,
+    mode: LayerBlendMode,
+) -> [f32; 4] {
+    let m = clamp_finite(mask, 0.0, 1.0, 0.0);
+    let op = clamp_finite(opacity, 0.0, 1.0, 1.0);
+    let top_a = clamp_finite(top[3], 0.0, 1.0, 1.0);
+    let base_a = clamp_finite(base[3], 0.0, 1.0, 1.0);
+    let factor = (m * op * top_a).clamp(0.0, 1.0);
+
+    let blend_channel = |b_raw: f32, t_raw: f32| -> f32 {
+        let b = finite_or(b_raw, 0.0);
+        let t = finite_or(t_raw, 0.0);
+        let mixed = match mode {
+            LayerBlendMode::Normal => t,
+            LayerBlendMode::Multiply => b * t,
+            LayerBlendMode::Screen => 1.0 - (1.0 - b.clamp(0.0, 1.0)) * (1.0 - t.clamp(0.0, 1.0)),
+            LayerBlendMode::Overlay => {
+                let bc = b.clamp(0.0, 1.0);
+                let tc = t.clamp(0.0, 1.0);
+                if bc < 0.5 {
+                    2.0 * bc * tc
+                } else {
+                    1.0 - 2.0 * (1.0 - bc) * (1.0 - tc)
+                }
+            }
+            LayerBlendMode::Add => (b + t).clamp(0.0, 1.0),
+            LayerBlendMode::Darken => b.min(t),
+            LayerBlendMode::Lighten => b.max(t),
+        };
+        b + (mixed - b) * factor
+    };
+
+    [
+        blend_channel(base[0], top[0]),
+        blend_channel(base[1], top[1]),
+        blend_channel(base[2], top[2]),
+        (base_a + (1.0 - base_a) * factor).clamp(0.0, 1.0),
+    ]
+}
+
+fn eval_decal(
+    u: f32,
+    v: f32,
+    center: [f32; 2],
+    size: [f32; 2],
+    rotation_rad: f32,
+    color: Color,
+    edge_hardness: f32,
+) -> [f32; 4] {
+    let sx = finite_or(size[0], 0.0).abs();
+    let sy = finite_or(size[1], 0.0).abs();
+    if sx <= 1e-6 || sy <= 1e-6 {
+        return [0.0, 0.0, 0.0, 0.0];
+    }
+
+    let du = finite_or(u, 0.0) - finite_or(center[0], 0.5);
+    let dv = finite_or(v, 0.0) - finite_or(center[1], 0.5);
+    let (sin_a, cos_a) = finite_or(rotation_rad, 0.0).sin_cos();
+    let lx = du * cos_a + dv * sin_a;
+    let ly = -du * sin_a + dv * cos_a;
+
+    let d = (lx.abs() / (sx * 0.5)).max(ly.abs() / (sy * 0.5));
+    let hardness = clamp_finite(edge_hardness, 0.0, 1.0, 0.9);
+    let mask = if 1.0 - hardness <= 1e-6 {
+        if d <= 1.0 {
+            1.0
+        } else {
+            0.0
+        }
+    } else {
+        (1.0 - smoothstep(hardness, 1.0, d)).clamp(0.0, 1.0)
+    };
+
+    let r = finite_or(color.r, 0.0);
+    let g = finite_or(color.g, 0.0);
+    let b = finite_or(color.b, 0.0);
+    let a = clamp_finite(color.a, 0.0, 1.0, 1.0);
+    [r * mask, g * mask, b * mask, a * mask]
+}
+
+fn fabric_weave(u: f32, v: f32, warp_scale: f32, weft_scale: f32, thread_contrast: f32) -> f32 {
+    let ws = finite_or(warp_scale, 24.0).max(1e-4);
+    let fs = finite_or(weft_scale, 24.0).max(1e-4);
+    let contrast = clamp_finite(thread_contrast, 0.0, 1.0, 0.7);
+
+    let su = finite_or(u * ws, 0.0);
+    let sv = finite_or(v * fs, 0.0);
+    let cell_u = su.floor() as i64;
+    let cell_v = sv.floor() as i64;
+    let fu = su.rem_euclid(1.0);
+    let fv = sv.rem_euclid(1.0);
+
+    let warp_on_top = cell_u.wrapping_add(cell_v).rem_euclid(2) == 0;
+    let sin_u = (fu * std::f32::consts::PI).sin();
+    let sin_v = (fv * std::f32::consts::PI).sin();
+
+    let warp_arch = if warp_on_top {
+        0.65 + 0.35 * sin_v
+    } else {
+        0.25 + 0.20 * (1.0 - sin_v)
+    };
+    let weft_arch = if !warp_on_top {
+        0.65 + 0.35 * sin_u
+    } else {
+        0.25 + 0.20 * (1.0 - sin_u)
+    };
+
+    let raw = (sin_u * warp_arch).max(sin_v * weft_arch).clamp(0.0, 1.0);
+    (0.5 + (raw - 0.5) * contrast).clamp(0.0, 1.0)
 }
 
 #[inline]
@@ -2277,5 +3285,537 @@ mod tests {
             .height_field
             .iter()
             .all(|h| h.is_finite() && (-1.0..=1.0).contains(h)));
+    }
+
+    #[test]
+    fn geometry_masks_flat_and_bilinear_sampling_clamp_and_normalize() {
+        let flat = GeometryMasks::flat(4, 4);
+        assert_eq!(flat.curvature.len(), 16);
+        assert_eq!(flat.ambient_occlusion.len(), 16);
+        assert_eq!(flat.world_position.len(), 16);
+        assert_eq!(flat.world_normal.len(), 16);
+        assert_eq!(flat.thickness.len(), 16);
+
+        let mid = flat.sample(0.5, 0.5);
+        assert!((mid.curvature - 0.5).abs() < 1e-6);
+        assert!((mid.ambient_occlusion - 1.0).abs() < 1e-6);
+        assert!((mid.thickness - 1.0).abs() < 1e-6);
+        assert!((mid.world_normal[1] - 1.0).abs() < 1e-6);
+        assert!((mid.world_position[0] - 0.5).abs() < 1e-5);
+        assert!((mid.world_position[2] - 0.5).abs() < 1e-5);
+
+        // 2x2 mask with distinct corners to test bilinear interpolation & normal normalization.
+        let mut masks = GeometryMasks::flat(2, 2);
+        masks.curvature = vec![0.1, 0.9, 0.3, 0.7];
+        masks.ambient_occlusion = vec![0.2, 1.0, 0.6, 0.8];
+        masks.thickness = vec![0.0, 1.0, 0.5, 0.5];
+        masks.world_normal = vec![
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [0.0, 1.0, 0.0],
+        ];
+
+        // Exact texel center (0, 0) at (0.25, 0.25).
+        let c00 = masks.sample(0.25, 0.25);
+        assert!((c00.curvature - 0.1).abs() < 1e-6);
+        assert!((c00.ambient_occlusion - 0.2).abs() < 1e-6);
+        assert!((c00.thickness - 0.0).abs() < 1e-6);
+        assert!((c00.world_normal[0] - 1.0).abs() < 1e-6);
+
+        // Center (0.5, 0.5) averages all four texels and normalizes world_normal.
+        let center = masks.sample(0.5, 0.5);
+        assert!((center.curvature - 0.5).abs() < 1e-5);
+        assert!((center.ambient_occlusion - 0.65).abs() < 1e-5);
+        assert!((center.thickness - 0.5).abs() < 1e-5);
+        let nlen = (center.world_normal[0].powi(2)
+            + center.world_normal[1].powi(2)
+            + center.world_normal[2].powi(2))
+        .sqrt();
+        assert!(
+            (nlen - 1.0).abs() < 1e-5,
+            "sampled normal must be unit length, got {nlen}"
+        );
+
+        // Out-of-bounds UV clamps cleanly to border texels.
+        let clamped = masks.sample(-10.0, 10.0);
+        assert!((clamped.curvature - 0.3).abs() < 1e-6);
+        assert!((clamped.ambient_occlusion - 0.6).abs() < 1e-6);
+    }
+
+    #[test]
+    fn convex_edge_and_painted_worn_metal_expose_bare_metal_on_chamfers() {
+        let mut masks = GeometryMasks::flat(16, 16);
+        // Left half: flat painted panel (curvature = 0.50).
+        // Right half: convex chamfer edge (curvature = 0.92).
+        for y in 0..16 {
+            for x in 0..16 {
+                let idx = y * 16 + x;
+                masks.curvature[idx] = if x >= 8 { 0.92 } else { 0.50 };
+                masks.world_position[idx] = [x as f32 * 0.12, y as f32 * 0.12, 0.0];
+            }
+        }
+
+        // Verify standalone ConvexEdge node directly.
+        let mut edge_graph = MaterialGraph::new();
+        let edge = edge_graph.add(MatNode::ConvexEdge {
+            threshold: 0.60,
+            sharpness: 4.0,
+        });
+        edge_graph.set_output(edge);
+        let edge_baked = edge_graph
+            .bake_with_geometry(16, 16, &masks)
+            .expect("convex edge bake");
+        let flat_mask = edge_baked.albedo_rgba8[(4 * 16 + 2) * 4];
+        let chamfer_mask = edge_baked.albedo_rgba8[(4 * 16 + 12) * 4];
+        assert_eq!(
+            flat_mask, 0,
+            "flat curvature 0.50 must stay below threshold"
+        );
+        assert!(
+            chamfer_mask > 220,
+            "chamfer curvature 0.92 must activate ConvexEdge mask, got {chamfer_mask}"
+        );
+
+        // Verify painted_worn_metal produces higher metallic & lower roughness on chamfers.
+        let paint = Color::rgb(0.14, 0.34, 0.58);
+        let bare_metal = Color::rgb(0.84, 0.86, 0.89);
+        let grime = Color::rgb(0.10, 0.09, 0.08);
+        let graph = MaterialGraph::painted_worn_metal(paint, bare_metal, grime);
+        let baked = graph
+            .bake_with_geometry(16, 16, &masks)
+            .expect("painted_worn_metal bake");
+
+        let mut flat_metal_sum = 0u32;
+        let mut flat_rough_sum = 0u32;
+        let mut chamfer_metal_sum = 0u32;
+        let mut chamfer_rough_sum = 0u32;
+        let mut count = 0u32;
+        for y in 2..14 {
+            for x in 1..6 {
+                let idx4 = (y * 16 + x) * 4;
+                flat_rough_sum += baked.metallic_roughness_rgba8[idx4 + 1] as u32;
+                flat_metal_sum += baked.metallic_roughness_rgba8[idx4 + 2] as u32;
+                count += 1;
+            }
+            for x in 10..15 {
+                let idx4 = (y * 16 + x) * 4;
+                chamfer_rough_sum += baked.metallic_roughness_rgba8[idx4 + 1] as u32;
+                chamfer_metal_sum += baked.metallic_roughness_rgba8[idx4 + 2] as u32;
+            }
+        }
+        let flat_metal = flat_metal_sum as f32 / count as f32;
+        let flat_rough = flat_rough_sum as f32 / count as f32;
+        let chamfer_metal = chamfer_metal_sum as f32 / count as f32;
+        let chamfer_rough = chamfer_rough_sum as f32 / count as f32;
+
+        assert!(
+            chamfer_metal > flat_metal + 100.0,
+            "chamfer metallic ({chamfer_metal}) must be much higher than flat panel ({flat_metal})"
+        );
+        assert!(
+            chamfer_rough + 30.0 < flat_rough,
+            "chamfer roughness ({chamfer_rough}) must be lower than flat paint ({flat_rough})"
+        );
+    }
+
+    #[test]
+    fn cavity_mask_darkens_albedo_and_raises_roughness_in_concave_recesses() {
+        let mut masks = GeometryMasks::flat(16, 16);
+        // Left half: exposed flat (ao = 0.98, curvature = 0.50).
+        // Right half: deep occluded concave crevice (ao = 0.12, curvature = 0.15).
+        for y in 0..16 {
+            for x in 0..16 {
+                let idx = y * 16 + x;
+                if x >= 8 {
+                    masks.ambient_occlusion[idx] = 0.12;
+                    masks.curvature[idx] = 0.15;
+                } else {
+                    masks.ambient_occlusion[idx] = 0.98;
+                    masks.curvature[idx] = 0.50;
+                }
+                masks.world_position[idx] = [x as f32 * 0.15, y as f32 * 0.15, 0.0];
+            }
+        }
+
+        // Verify standalone CavityMask node.
+        let mut cav_graph = MaterialGraph::new();
+        let cav = cav_graph.add(MatNode::CavityMask {
+            ao_weight: 0.65,
+            curvature_weight: 0.35,
+            contrast: 1.4,
+        });
+        cav_graph.set_output(cav);
+        let cav_baked = cav_graph
+            .bake_with_geometry(16, 16, &masks)
+            .expect("cavity mask bake");
+        let exposed_mask = cav_baked.albedo_rgba8[(4 * 16 + 2) * 4];
+        let crevice_mask = cav_baked.albedo_rgba8[(4 * 16 + 12) * 4];
+        assert!(
+            exposed_mask < 10,
+            "exposed flat should have near-zero cavity mask, got {exposed_mask}"
+        );
+        assert!(
+            crevice_mask > 200,
+            "occluded concave crevice should have strong cavity mask, got {crevice_mask}"
+        );
+
+        // Verify painted_worn_metal darkens albedo & raises roughness in crevices.
+        let graph = MaterialGraph::painted_worn_metal(
+            Color::rgb(0.62, 0.68, 0.72),
+            Color::rgb(0.85, 0.87, 0.90),
+            Color::rgb(0.10, 0.08, 0.06),
+        );
+        let baked = graph
+            .bake_with_geometry(16, 16, &masks)
+            .expect("painted_worn_metal crevice bake");
+
+        let mut flat_luma = 0u32;
+        let mut flat_rough = 0u32;
+        let mut crevice_luma = 0u32;
+        let mut crevice_rough = 0u32;
+        let mut n = 0u32;
+        for y in 2..14 {
+            for x in 1..6 {
+                let i = (y * 16 + x) * 4;
+                flat_luma += baked.albedo_rgba8[i] as u32
+                    + baked.albedo_rgba8[i + 1] as u32
+                    + baked.albedo_rgba8[i + 2] as u32;
+                flat_rough += baked.metallic_roughness_rgba8[i + 1] as u32;
+                n += 1;
+            }
+            for x in 10..15 {
+                let i = (y * 16 + x) * 4;
+                crevice_luma += baked.albedo_rgba8[i] as u32
+                    + baked.albedo_rgba8[i + 1] as u32
+                    + baked.albedo_rgba8[i + 2] as u32;
+                crevice_rough += baked.metallic_roughness_rgba8[i + 1] as u32;
+            }
+        }
+        assert!(
+            crevice_luma + 120 * n < flat_luma,
+            "crevice albedo ({}) must be darker than exposed flat ({})",
+            crevice_luma as f32 / n as f32,
+            flat_luma as f32 / n as f32
+        );
+        assert!(
+            crevice_rough > flat_rough + 60 * n,
+            "crevice roughness ({}) must be higher than exposed flat ({})",
+            crevice_rough as f32 / n as f32,
+            flat_rough as f32 / n as f32
+        );
+    }
+
+    #[test]
+    fn triplanar_noise_is_continuous_and_varies_across_3d_world_position_at_constant_uv() {
+        let mut g = MaterialGraph::new();
+        let tri = g.add(MatNode::TriplanarNoise {
+            scale: 2.5,
+            blend_sharpness: 4.0,
+            octaves: 3,
+            seed: 42,
+        });
+        g.set_output(tri);
+
+        let mut min_val = 1.0f32;
+        let mut max_val = 0.0f32;
+        let mut max_step_jump = 0.0f32;
+        let mut prev: Option<f32> = None;
+
+        // Sweep across 3D world_position & rotating normal while holding UV strictly constant (0.5, 0.5).
+        let steps = 64usize;
+        for i in 0..steps {
+            let t = i as f32 / (steps - 1) as f32;
+            let angle = t * std::f32::consts::FRAC_PI_2;
+            let ctx = SurfaceContext {
+                uv: [0.5, 0.5],
+                curvature: 0.5,
+                ambient_occlusion: 1.0,
+                world_position: [t * 2.0, t * 1.3, (1.0 - t) * 1.7],
+                world_normal: [angle.sin(), angle.cos(), 0.25],
+                thickness: 1.0,
+            };
+            let val = eval_node(&g.nodes[tri.0], None, &[], &ctx)[0];
+            assert!(val.is_finite() && (0.0..=1.0).contains(&val));
+            min_val = min_val.min(val);
+            max_val = max_val.max(val);
+            if let Some(p) = prev {
+                max_step_jump = max_step_jump.max((val - p).abs());
+            }
+            prev = Some(val);
+        }
+
+        assert!(
+            max_val - min_val > 0.25,
+            "TriplanarNoise must vary across 3D world_position with constant UV (min={min_val}, max={max_val})"
+        );
+        assert!(
+            max_step_jump < 0.15,
+            "TriplanarNoise must be smooth/continuous across world_position & normal blend (max_step_jump={max_step_jump})"
+        );
+    }
+
+    #[test]
+    fn thickness_and_organic_creature_skin_tint_thin_regions_warmer_than_thick_torso() {
+        let mut masks = GeometryMasks::flat(16, 16);
+        // Left half: thin ear/wing region (thickness = 0.10).
+        // Right half: thick torso region (thickness = 0.95).
+        for y in 0..16 {
+            for x in 0..16 {
+                let idx = y * 16 + x;
+                masks.thickness[idx] = if x < 8 { 0.10 } else { 0.95 };
+                masks.world_position[idx] = [x as f32 * 0.1, y as f32 * 0.1, 0.25];
+            }
+        }
+
+        let base_skin = Color::rgb(0.42, 0.56, 0.48);
+        let cavity_tint = Color::rgb(0.14, 0.22, 0.18);
+        let sss_tint = Color::rgb(0.96, 0.34, 0.20);
+        let graph = MaterialGraph::organic_creature_skin(base_skin, cavity_tint, sss_tint);
+        let baked = graph
+            .bake_with_geometry(16, 16, &masks)
+            .expect("organic_creature_skin bake");
+
+        let mut thin_red_sum = 0i32;
+        let mut thin_warmth_sum = 0i32;
+        let mut thick_red_sum = 0i32;
+        let mut thick_warmth_sum = 0i32;
+        let mut count = 0i32;
+        for y in 2..14 {
+            for x in 1..6 {
+                let i = (y * 16 + x) * 4;
+                let r = baked.albedo_rgba8[i] as i32;
+                let b = baked.albedo_rgba8[i + 2] as i32;
+                thin_red_sum += r;
+                thin_warmth_sum += r - b;
+                count += 1;
+            }
+            for x in 10..15 {
+                let i = (y * 16 + x) * 4;
+                let r = baked.albedo_rgba8[i] as i32;
+                let b = baked.albedo_rgba8[i + 2] as i32;
+                thick_red_sum += r;
+                thick_warmth_sum += r - b;
+            }
+        }
+
+        let thin_red = thin_red_sum as f32 / count as f32;
+        let thick_red = thick_red_sum as f32 / count as f32;
+        let thin_warmth = thin_warmth_sum as f32 / count as f32;
+        let thick_warmth = thick_warmth_sum as f32 / count as f32;
+        assert!(
+            thin_red > thick_red + 60.0,
+            "thin ear/wing red channel ({thin_red}) must be much higher than thick torso ({thick_red})"
+        );
+        assert!(
+            thin_warmth > thick_warmth + 80.0,
+            "thin regions ({thin_warmth}) must be noticeably warmer (R - B) than thick torso ({thick_warmth})"
+        );
+    }
+
+    #[test]
+    fn decal_fabric_weave_upward_mask_layer_blend_modes_and_cycle_detection() {
+        // 1. Rotated Decal stencil + LayerBlend compositing.
+        let mut dg = MaterialGraph::new();
+        let bg = dg.add(MatNode::ColorConst(Color::rgb(0.2, 0.2, 0.2)));
+        let decal = dg.add(MatNode::Decal {
+            uv: None,
+            center: [0.5, 0.5],
+            size: [0.4, 0.16],
+            rotation_rad: std::f32::consts::FRAC_PI_2,
+            color: Color::rgb(1.0, 0.8, 0.0),
+            edge_hardness: 0.95,
+        });
+        let full_mask = dg.add(MatNode::Constant(1.0));
+        let comp = dg.add(MatNode::LayerBlend {
+            base: bg,
+            top: decal,
+            mask: full_mask,
+            opacity: 1.0,
+            mode: LayerBlendMode::Normal,
+        });
+        dg.set_output(comp);
+        let decal_baked = dg.bake(32, 32).expect("decal bake");
+        // Rotated 90 degrees: the 0.4 x 0.16 bar becomes tall (0.16 wide in U, 0.40 tall in V).
+        let center_px = &decal_baked.albedo_rgba8[(16 * 32 + 16) * 4..(16 * 32 + 16) * 4 + 4];
+        let vertical_tip_px = &decal_baked.albedo_rgba8[(11 * 32 + 16) * 4..(11 * 32 + 16) * 4 + 4];
+        let horizontal_out_px =
+            &decal_baked.albedo_rgba8[(16 * 32 + 11) * 4..(16 * 32 + 11) * 4 + 4];
+        assert!(
+            center_px[0] > 230 && center_px[1] > 180 && center_px[2] < 20,
+            "decal center should be yellow, got {center_px:?}"
+        );
+        assert!(
+            vertical_tip_px[0] > 230,
+            "90-deg rotated decal should cover vertical tip, got {vertical_tip_px:?}"
+        );
+        assert!(
+            horizontal_out_px[0] < 70,
+            "90-deg rotated decal should leave horizontal outside as grey base, got {horizontal_out_px:?}"
+        );
+
+        // 2. FabricWeave produces alternating warp/weft relief in [0, 1].
+        let mut fg = MaterialGraph::new();
+        let weave = fg.add(MatNode::FabricWeave {
+            uv: None,
+            warp_scale: 8.0,
+            weft_scale: 8.0,
+            thread_contrast: 0.9,
+        });
+        let fout = fg.add(MatNode::PbrOutput {
+            base_color: weave,
+            metallic: None,
+            roughness: Some(weave),
+            height: Some(weave),
+            normal_strength: 2.0,
+        });
+        fg.set_output(fout);
+        let weave_baked = fg.bake(64, 64).expect("fabric weave bake");
+        let min_h = weave_baked
+            .height_field
+            .iter()
+            .copied()
+            .fold(f32::INFINITY, f32::min);
+        let max_h = weave_baked
+            .height_field
+            .iter()
+            .copied()
+            .fold(f32::NEG_INFINITY, f32::max);
+        assert!(
+            max_h - min_h > 0.6,
+            "FabricWeave should produce strong warp/weft height relief (min={min_h}, max={max_h})"
+        );
+        let normals = weave_baked.bake_normal_map();
+        assert!(
+            normals
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|px| px[0] != 128 || px[1] != 128),
+            "FabricWeave height field should bake non-flat normals"
+        );
+
+        // 3. All LayerBlendMode variants produce expected exact channel math.
+        let modes_and_expected: [(LayerBlendMode, f32); 7] = [
+            (LayerBlendMode::Normal, 0.25),
+            (LayerBlendMode::Multiply, 0.6 * 0.25),
+            (LayerBlendMode::Screen, 1.0 - (1.0 - 0.6) * (1.0 - 0.25)),
+            (
+                LayerBlendMode::Overlay,
+                1.0 - 2.0 * (1.0 - 0.6) * (1.0 - 0.25),
+            ),
+            (LayerBlendMode::Add, 0.85),
+            (LayerBlendMode::Darken, 0.25),
+            (LayerBlendMode::Lighten, 0.6),
+        ];
+        for (mode, expected) in modes_and_expected {
+            let mut lg = MaterialGraph::new();
+            let base = lg.add(MatNode::Constant(0.6));
+            let top = lg.add(MatNode::Constant(0.25));
+            let mask = lg.add(MatNode::Constant(1.0));
+            let blend = lg.add(MatNode::LayerBlend {
+                base,
+                top,
+                mask,
+                opacity: 1.0,
+                mode,
+            });
+            lg.set_output(blend);
+            let baked = lg.bake(2, 2).expect("layer blend bake");
+            let actual = baked.albedo_rgba8[0] as f32 / 255.0;
+            assert!(
+                (actual - expected).abs() < 0.01,
+                "LayerBlendMode::{mode:?}: expected ~{expected}, got {actual}"
+            );
+        }
+
+        // 4. Geometry query nodes: Curvature, AmbientOcclusion, WorldPosition, WorldNormal, UpwardMask.
+        let mut geom_masks = GeometryMasks::flat(4, 4);
+        for x in 0..4 {
+            geom_masks.world_normal[x] = [0.0, 1.0, 0.0]; // top row: facing up
+            geom_masks.world_normal[3 * 4 + x] = [1.0, 0.0, 0.0]; // bottom row: vertical side
+        }
+        let mut ug = MaterialGraph::new();
+        let up = ug.add(MatNode::UpwardMask {
+            threshold: 0.5,
+            sharpness: 4.0,
+        });
+        let curv = ug.add(MatNode::Curvature);
+        let ao = ug.add(MatNode::AmbientOcclusion);
+        let wp = ug.add(MatNode::WorldPosition);
+        let wn = ug.add(MatNode::WorldNormal);
+        let _combined = ug.add(MatNode::Add(curv, ao));
+        let _combined2 = ug.add(MatNode::Add(wp, wn));
+        ug.set_output(up);
+        let up_baked = ug
+            .bake_with_geometry(4, 4, &geom_masks)
+            .expect("upward mask bake");
+        assert_eq!(up_baked.albedo_rgba8[0], 255);
+        assert_eq!(up_baked.albedo_rgba8[(3 * 4) * 4], 0);
+
+        // 5. Cycle detection catches cycles through RemapRange, LayerBlend, Decal, and FabricWeave.
+        let mut cyc_remap = MaterialGraph::new();
+        let r0 = cyc_remap.add(MatNode::RemapRange {
+            input: MatNodeId(0),
+            in_min: 0.0,
+            in_max: 1.0,
+            out_min: 0.0,
+            out_max: 1.0,
+            clamp: true,
+        });
+        cyc_remap.set_output(r0);
+        assert_eq!(cyc_remap.validate(), Err(MaterialGraphError::CycleDetected));
+
+        let mut cyc_blend = MaterialGraph::new();
+        let c0 = cyc_blend.add(MatNode::Constant(0.5));
+        let lb = cyc_blend.add(MatNode::LayerBlend {
+            base: c0,
+            top: c0,
+            mask: MatNodeId(1),
+            opacity: 1.0,
+            mode: LayerBlendMode::Normal,
+        });
+        cyc_blend.set_output(lb);
+        assert_eq!(cyc_blend.validate(), Err(MaterialGraphError::CycleDetected));
+
+        let mut cyc_decal = MaterialGraph::new();
+        let d0 = cyc_decal.add(MatNode::Decal {
+            uv: Some(MatNodeId(0)),
+            center: [0.5, 0.5],
+            size: [0.2, 0.2],
+            rotation_rad: 0.0,
+            color: Color::WHITE,
+            edge_hardness: 0.9,
+        });
+        cyc_decal.set_output(d0);
+        assert_eq!(cyc_decal.validate(), Err(MaterialGraphError::CycleDetected));
+
+        let mut cyc_weave = MaterialGraph::new();
+        let w0 = cyc_weave.add(MatNode::FabricWeave {
+            uv: Some(MatNodeId(0)),
+            warp_scale: 8.0,
+            weft_scale: 8.0,
+            thread_contrast: 0.8,
+        });
+        cyc_weave.set_output(w0);
+        assert_eq!(cyc_weave.validate(), Err(MaterialGraphError::CycleDetected));
+    }
+
+    #[test]
+    fn uv_only_bake_matches_flat_geometry_masks_identically() {
+        let flat_masks = GeometryMasks::flat(32, 32);
+        for graph in [
+            MaterialGraph::brick_wall(),
+            MaterialGraph::brushed_metal(),
+            MaterialGraph::cobblestone(),
+            MaterialGraph::wood_planks(),
+            MaterialGraph::rusted_iron(),
+        ] {
+            let uv_only = graph.bake(32, 32).expect("uv-only bake");
+            let with_flat = graph
+                .bake_with_geometry(32, 32, &flat_masks)
+                .expect("flat geometry bake");
+            assert_eq!(uv_only, with_flat);
+        }
     }
 }

@@ -139,11 +139,14 @@ pub use gizmo::{Gizmo, Grab, Tool, View};
 pub use glam;
 pub use history::Project;
 pub use lod::{
-    simplify_mesh, BoundingBox, BoundingSphere, Frustum, LodChain, LodLevel, Quadric,
-    SimplifiedMesh, SimplifyOptions,
+    simplify_mesh, simplify_skinned_mesh, BoundingBox, BoundingSphere, Frustum, LodChain, LodLevel,
+    MaterialPrimitiveRange, MorphTargetDelta, Quadric, SimplifiedMesh, SimplifyOptions,
+    SkinInfluence, SkinnedLodChain, SkinnedLodLevel, SkinnedMeshInput, SkinnedSimplifiedMesh,
+    SkinnedSimplifyOptions,
 };
 pub use material_graph::{
-    BakedPbrMaps, MatNode, MatNodeId, MaterialGraph, MaterialGraphError, MaterialPreset, RampStop,
+    BakedPbrMaps, GeometryMasks, LayerBlendMode as MaterialLayerBlendMode, MatNode, MatNodeId,
+    MaterialGraph, MaterialGraphError, MaterialPreset, RampStop, SurfaceContext,
 };
 pub use model::Model;
 pub use nav::{CrowdSim, NavAgent, NavMesh, NavObstacle, NavPoly, NavPortal};
@@ -168,7 +171,10 @@ pub use scene::{
     Cube, Face, FaceCanvas, Floor, Fog, Hit, Light, LocalLight, LocalLightKind, OrbitCamera,
     PostProcess, Scene3d, Shape, Skin, Spark, Speck, ViewMode,
 };
-pub use sculpt::{SculptBrush, SculptBrushKind, SculptHit, SculptMesh, SculptVertex};
+pub use sculpt::{
+    BrushAlpha, SculptBrush, SculptBrushKind, SculptBvh, SculptHit, SculptLayer, SculptMesh,
+    SculptVertex, SparseUndoDelta, VertexDelta,
+};
 pub use sequencer::{
     CameraRail, CameraShot, CameraTarget, ScalarKey, ScalarTrack, SequenceEvent, SequenceSample,
     Sequencer, TRACK_DOF_APERTURE, TRACK_EXPOSURE, TRACK_FOG_DENSITY, TRACK_LIGHT_INTENSITY,
