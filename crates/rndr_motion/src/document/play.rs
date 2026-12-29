@@ -5,6 +5,10 @@ use std::time::Duration;
 
 use super::blocks::{smooth, Limb, Pose};
 use super::*;
+use crate::presentation::{
+    CameraRelativeLayers, CameraRigOutput, Interactable, InteractionPrompt, InteractionScanner,
+    PerspectiveMode, PerspectivePreset, PresentationCamera, StairSlopeSolver, TraversalConfig,
+};
 
 mod around;
 mod bodies;
@@ -170,6 +174,22 @@ pub struct Play {
     lately: Duration,
     told: changes::Told,
     talk: Talk,
+    /// Optional first-person / third-person presentation camera rig.
+    presentation_rig: Option<PresentationCamera>,
+    /// Most recent evaluated output from [`Self::presentation_rig`].
+    rig_output: Option<CameraRigOutput>,
+    /// World-space interactables scanned during [`Self::step_presentation`].
+    interactables: Vec<Interactable>,
+    /// Sticky focus and tap/hold interaction scanner.
+    scanner: InteractionScanner,
+    /// Currently focused interaction prompt, if any.
+    active_prompt: Option<InteractionPrompt>,
+    /// Camera-relative locomotion and viewmodel animation layer weights.
+    camera_layers: CameraRelativeLayers,
+    /// Configurable stair/slope traversal solver.
+    traversal: StairSlopeSolver,
+    /// Reduced-motion accessibility preference forwarded to the presentation rig.
+    reduced_motion: bool,
 }
 
 impl Play {
@@ -269,6 +289,14 @@ impl Play {
             lately: Duration::ZERO,
             told: changes::Told::default(),
             talk: Talk::default(),
+            presentation_rig: None,
+            rig_output: None,
+            interactables: Vec::new(),
+            scanner: InteractionScanner::new(),
+            active_prompt: None,
+            camera_layers: CameraRelativeLayers::default(),
+            traversal: StairSlopeSolver::default(),
+            reduced_motion: false,
         };
         if Bodies::are_in(&play.stage, &play.walkers) {
             play.bodies = Some(play.make_bodies());
@@ -334,9 +362,15 @@ impl Play {
 
     /// Turn the view, by radians.
     pub fn look(&mut self, yaw: f32, pitch: f32) {
-        self.camera.orbit(yaw, pitch);
-        self.camera.pitch = self.camera.pitch.clamp(-0.5, 1.35);
-        self.turned = 0.0;
+        if let Some(rig) = &mut self.presentation_rig {
+            rig.apply_look(yaw, pitch);
+            self.turned = 0.0;
+            self.refresh_presentation(0.0);
+        } else {
+            self.camera.orbit(yaw, pitch);
+            self.camera.pitch = self.camera.pitch.clamp(-0.5, 1.35);
+            self.turned = 0.0;
+        }
     }
 
     /// What it is seen from.
@@ -349,6 +383,227 @@ impl Play {
         self.away = (self.away * factor).clamp(self.lead().tall * 0.8, self.lead().tall * 8.0);
     }
 
+    /// Enables or smoothly transitions the presentation camera rig to `preset`.
+    ///
+    /// When creating the presentation rig for the first time, its initial yaw and
+    /// pitch are synchronized from the current camera so the view does not snap.
+    pub fn set_perspective(&mut self, preset: PerspectivePreset) {
+        if let Some(rig) = &mut self.presentation_rig {
+            rig.set_mode(preset);
+        } else {
+            let mut rig = PresentationCamera::new(preset);
+            rig.set_angles(self.camera.yaw, self.camera.pitch);
+            rig.set_reduced_motion(self.reduced_motion);
+            self.presentation_rig = Some(rig);
+        }
+        self.refresh_presentation(0.0);
+    }
+
+    /// Ensures the presentation camera rig is active (starting from third-person),
+    /// cycles `ThirdPerson -> OverShoulder -> FirstPerson -> ThirdPerson`, and
+    /// returns the new target [`PerspectiveMode`].
+    pub fn cycle_perspective(&mut self) -> PerspectiveMode {
+        if self.presentation_rig.is_none() {
+            let mut rig = PresentationCamera::new(PerspectivePreset::third_person());
+            rig.set_angles(self.camera.yaw, self.camera.pitch);
+            rig.set_reduced_motion(self.reduced_motion);
+            self.presentation_rig = Some(rig);
+        }
+        let mode = if let Some(rig) = &mut self.presentation_rig {
+            rig.cycle_mode();
+            rig.mode()
+        } else {
+            PerspectiveMode::ThirdPerson
+        };
+        self.refresh_presentation(0.0);
+        mode
+    }
+
+    /// Returns the active target [`PerspectiveMode`], or `None` when using the
+    /// default follow camera without a presentation rig.
+    pub fn perspective(&self) -> Option<PerspectiveMode> {
+        self.presentation_rig.as_ref().map(PresentationCamera::mode)
+    }
+
+    /// Enables or disables reduced-motion mode on the presentation camera rig,
+    /// zeroing walk head-bob and sway when `true`.
+    pub fn set_reduced_motion(&mut self, reduced: bool) {
+        self.reduced_motion = reduced;
+        if let Some(rig) = &mut self.presentation_rig {
+            rig.set_reduced_motion(reduced);
+        }
+    }
+
+    /// Configures the stair and slope traversal solver parameters.
+    pub fn set_traversal_config(&mut self, config: TraversalConfig) {
+        self.traversal = StairSlopeSolver::new(config);
+    }
+
+    /// Returns the active stair and slope traversal configuration.
+    pub fn traversal_config(&self) -> TraversalConfig {
+        self.traversal.config
+    }
+
+    /// Registers or updates a world-space [`Interactable`] for prompt scanning.
+    pub fn add_interactable(&mut self, interactable: Interactable) {
+        if let Some(existing) = self
+            .interactables
+            .iter_mut()
+            .find(|item| item.id == interactable.id)
+        {
+            *existing = interactable;
+        } else {
+            self.interactables.push(interactable);
+        }
+    }
+
+    /// Removes all registered interactables and clears any active interaction prompt.
+    pub fn clear_interactables(&mut self) {
+        self.interactables.clear();
+        self.scanner.reset();
+        self.active_prompt = None;
+    }
+
+    /// Returns the currently focused [`InteractionPrompt`], if any.
+    pub fn interaction_prompt(&self) -> Option<&InteractionPrompt> {
+        self.active_prompt.as_ref()
+    }
+
+    /// Returns the latest camera-relative locomotion and viewmodel layer weights.
+    pub fn camera_relative_layers(&self) -> CameraRelativeLayers {
+        self.camera_layers
+    }
+
+    /// Returns the latest evaluated [`CameraRigOutput`], if a presentation rig is active.
+    pub fn camera_rig_output(&self) -> Option<CameraRigOutput> {
+        self.rig_output
+    }
+
+    /// Advances gameplay, presentation camera transitions and wall collision,
+    /// camera-relative animation layer weights, and interaction prompt scanning.
+    pub fn step_presentation(
+        &mut self,
+        passed: Duration,
+        controls: Controls,
+        look_delta: Vec2,
+        interact_pressed: bool,
+        interact_held: bool,
+    ) {
+        if look_delta.is_finite() && look_delta != Vec2::ZERO {
+            self.look(look_delta.x, look_delta.y);
+        }
+        self.step(passed, controls);
+        let dt = passed.as_secs_f32();
+        let solids = self.presentation_solids();
+        self.refresh_presentation_with_solids(dt, &solids);
+
+        if self.interactables.is_empty() {
+            self.scanner.reset();
+            self.active_prompt = None;
+            return;
+        }
+        let (eye, forward) = match self.rig_output {
+            Some(output) => (output.eye, output.forward),
+            None => {
+                let eye = self.camera.eye();
+                (eye, (self.camera.target - eye).normalize_or_zero())
+            }
+        };
+        self.active_prompt = self.scanner.scan(
+            eye,
+            forward,
+            &self.interactables,
+            interact_pressed,
+            interact_held,
+            dt,
+            |from, to| has_line_of_sight(&solids, from, to),
+        );
+    }
+
+    /// Static solid colliders in the scene (excluding characters and loose bodies)
+    /// used for camera wall-collision and interaction line-of-sight probes.
+    fn presentation_solids(&self) -> Vec<Solid> {
+        let frame = self.shown();
+        let places = self.stage.places(frame);
+        let bodies = self.bodies.as_ref();
+        everything(&self.stage, &self.walkers, frame, &places)
+            .filter(|solid| {
+                self.stage.role(solid.id).is_solid()
+                    && bodies.is_none_or(|bodies| !bodies.has(solid.id))
+                    && self
+                        .stage
+                        .object(solid.id)
+                        .is_none_or(|object| object.look.is_none_or(|look| look.opacity > 0.0))
+            })
+            .collect()
+    }
+
+    /// Refreshes the presentation camera output and camera-relative layer weights.
+    fn refresh_presentation(&mut self, dt: f32) {
+        let solids = self.presentation_solids();
+        self.refresh_presentation_with_solids(dt, &solids);
+    }
+
+    fn refresh_presentation_with_solids(&mut self, dt: f32, solids: &[Solid]) {
+        let lead_idx = self.first();
+        let anchor_feet = self.stands(lead_idx);
+        let hero = &self.heroes[lead_idx];
+        let character_height = hero.tall;
+        let horizontal_speed = hero.speed.with_y(0.0).length();
+        let on_ground = hero.ground.is_some();
+        let character_yaw = hero.facing;
+        let world_velocity = hero.speed;
+        let [walk_pace, run_pace] = self.paces(lead_idx);
+        let max_speed = run_pace.max(walk_pace).max(0.1);
+
+        if let Some(rig) = &mut self.presentation_rig {
+            let output = rig.update(
+                dt,
+                anchor_feet,
+                character_height,
+                horizontal_speed,
+                on_ground,
+                |origin, dir, max_dist| raycast_solids(solids, origin, dir, max_dist),
+            );
+            self.camera = output.camera;
+            self.rig_output = Some(output);
+            self.camera_layers =
+                CameraRelativeLayers::compute(&output, character_yaw, world_velocity, max_speed);
+        } else {
+            let eye = self.camera.eye();
+            let forward = (self.camera.target - eye).normalize_or_zero();
+            let right = self.ways()[1];
+            let fallback = CameraRigOutput {
+                camera: self.camera,
+                eye,
+                forward,
+                right,
+                fov_degrees: self.camera.fov_y.to_degrees(),
+                hide_local_head: false,
+                fp_weight: 0.0,
+            };
+            self.rig_output = None;
+            self.camera_layers =
+                CameraRelativeLayers::compute(&fallback, character_yaw, world_velocity, max_speed);
+        }
+    }
+
+    /// Collapse the lead hero's head, neck, and hair cubes when the camera is close
+    /// enough that they would clip the near plane (such as first-person mode).
+    fn hide_first_person_head(&self, scene: &mut Scene3d) {
+        if !self.rig_output.is_some_and(|output| output.hide_local_head) {
+            return;
+        }
+        let lead = self.lead();
+        for (at, object) in self.stage.objects.iter().enumerate() {
+            if lead.own.contains(&object.id) && is_local_head_part(&object.name) {
+                if let Some(cube) = scene.cubes.get_mut(at) {
+                    cube.scale = Vec3::ZERO;
+                }
+            }
+        }
+    }
+
     /// The scene now, seen from behind the player.
     pub fn scene(&self) -> Scene3d {
         let mut scene = self.stage.scene(self.shown(), self.shaken());
@@ -356,6 +611,7 @@ impl Play {
         self.dress(&mut scene);
         self.show_faded(&mut scene);
         self.blink(&mut scene);
+        self.hide_first_person_head(&mut scene);
         scene
     }
 
@@ -777,6 +1033,11 @@ impl Play {
         let [walk, run] = self.paces(at);
         let wanted = go * if controls.run { run } else { walk };
         let jump = self.jump(at);
+        let body_follows_cam = at == self.first()
+            && self
+                .presentation_rig
+                .as_ref()
+                .is_some_and(PresentationCamera::body_follows_camera_yaw);
         let hero = &mut self.heroes[at];
         let stands = hero.ground.is_some();
         let flat = hero.speed.with_y(0.0);
@@ -785,7 +1046,10 @@ impl Play {
         if wanted == Vec3::ZERO && flat.length() < hero.tall * 0.01 {
             flat = Vec3::ZERO;
         }
-        if go.length() > 0.01 {
+        if body_follows_cam {
+            let cam_facing = ahead.x.atan2(ahead.z);
+            hero.facing += wrap(cam_facing - hero.facing) * near(14.0);
+        } else if go.length() > 0.01 {
             hero.facing += wrap(go.x.atan2(go.z) - hero.facing) * near(12.0);
         }
 
@@ -970,4 +1234,498 @@ const EYES: f32 = 0.75;
 fn wrap(turn: f32) -> f32 {
     let whole = std::f32::consts::TAU;
     turn - (turn / whole).round() * whole
+}
+
+/// Casts a ray against scene static solids and the implicit `y = 0` floor plane,
+/// returning the nearest hit distance strictly within `max_dist`.
+fn raycast_solids(solids: &[Solid], origin: Vec3, dir: Vec3, max_dist: f32) -> Option<f32> {
+    if !max_dist.is_finite() || max_dist <= 0.0 {
+        return None;
+    }
+    let dir = dir.normalize_or_zero();
+    if dir.length_squared() < 1e-6 {
+        return None;
+    }
+    let mut nearest: Option<f32> = None;
+    if dir.y < -1e-5 && origin.y > 0.0 {
+        let floor_hit = -origin.y / dir.y;
+        if floor_hit >= 0.0 && floor_hit < max_dist {
+            nearest = Some(floor_hit);
+        }
+    }
+    for solid in solids {
+        let limit = nearest.unwrap_or(max_dist);
+        if let Some(hit) = solid.meets(origin, dir, limit) {
+            if hit >= 0.0 && nearest.is_none_or(|best| hit < best) {
+                nearest = Some(hit);
+            }
+        }
+    }
+    nearest
+}
+
+/// Returns `true` when no static solid obstructs the segment from `from` to `to`.
+fn has_line_of_sight(solids: &[Solid], from: Vec3, to: Vec3) -> bool {
+    let delta = to - from;
+    let dist = delta.length();
+    if !dist.is_finite() || dist <= 1e-4 {
+        return true;
+    }
+    // Leave a small margin at the target anchor so surface-mounted interactables
+    // do not self-occlude against the solid they rest on.
+    let probe_dist = (dist - 0.05).max(0.0);
+    if probe_dist <= 1e-4 {
+        return true;
+    }
+    let dir = delta / dist;
+    raycast_solids(solids, from, dir, probe_dist).is_none()
+}
+
+/// Identifies head, neck, and hair objects or bones belonging to the local player
+/// that should be collapsed in first-person mode to prevent near-plane clipping.
+fn is_local_head_part(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    let tail = lower
+        .rsplit([':', '/', '.', ' '])
+        .next()
+        .unwrap_or(lower.as_str());
+    tail == "head"
+        || tail.starts_with("head_")
+        || tail.starts_with("headtop")
+        || tail == "neck"
+        || tail.starts_with("neck_")
+        || tail.starts_with("necktwist")
+        || tail.ends_with("_head")
+        || tail.ends_with("_neck")
+        || tail.starts_with("hair")
+        || tail.contains("_hair")
+}
+
+#[cfg(test)]
+mod presentation_integration_tests {
+    use super::*;
+    use crate::Project;
+
+    fn make_hero_with_head(walls: &[(Vec3, Vec3)]) -> (Project, [ObjectId; 4]) {
+        let mut project = Project::default();
+        let body = project.add(Object::cube("Hero", Color::WHITE)).unwrap();
+        let mut neck_obj = Object::cube("Neck", Color::WHITE).at(Vec3::new(0.0, 0.55, 0.0));
+        neck_obj.scale = Track::new(Vec3::splat(0.2));
+        let neck = project.add(neck_obj).unwrap();
+        project
+            .edit(Edit::Attach {
+                id: neck,
+                to: Some(body),
+                frame: 0,
+            })
+            .unwrap();
+
+        let mut head_obj = Object::cube("Head", Color::WHITE).at(Vec3::new(0.0, 0.80, 0.0));
+        head_obj.scale = Track::new(Vec3::splat(0.35));
+        let head = project.add(head_obj).unwrap();
+        project
+            .edit(Edit::Attach {
+                id: head,
+                to: Some(neck),
+                frame: 0,
+            })
+            .unwrap();
+
+        let mut hair_obj = Object::cube("HairFront", Color::WHITE).at(Vec3::new(0.0, 0.98, 0.0));
+        hair_obj.scale = Track::new(Vec3::splat(0.38));
+        let hair = project.add(hair_obj).unwrap();
+        project
+            .edit(Edit::Attach {
+                id: hair,
+                to: Some(head),
+                frame: 0,
+            })
+            .unwrap();
+
+        for (at, size) in walls {
+            let mut wall = Object::cube("Wall", Color::WHITE).at(*at);
+            wall.scale = Track::new(*size);
+            project.add(wall).unwrap();
+        }
+        (project, [body, neck, head, hair])
+    }
+
+    #[test]
+    fn play_default_behavior_untouched_without_presentation_rig() {
+        let mut project = Project::default();
+        project.add(Object::cube("Hero", Color::WHITE)).unwrap();
+        let mut play = Play::new(project.document(), None, 0.0).unwrap();
+
+        assert_eq!(play.perspective(), None);
+        assert_eq!(play.camera_rig_output(), None);
+        assert!(play.interaction_prompt().is_none());
+
+        let start = play.feet();
+        let ahead = Controls {
+            go: Vec2::Y,
+            ..Controls::default()
+        };
+        for _ in 0..30 {
+            play.step(Duration::from_secs_f32(1.0 / 60.0), ahead);
+        }
+        assert!(play.feet().distance(start) > 0.2);
+        assert_eq!(play.perspective(), None);
+        assert_eq!(play.camera_rig_output(), None);
+    }
+
+    #[test]
+    fn set_perspective_cycle_smooth_transitions_and_head_hiding() {
+        let (project, _ids) = make_hero_with_head(&[]);
+        let mut play = Play::new(project.document(), None, 0.0).unwrap();
+        let initial_yaw = play.camera().yaw;
+        let initial_pitch = play.camera().pitch;
+
+        // First call initializes rig synced to current camera angles.
+        play.set_perspective(PerspectivePreset::third_person());
+        assert_eq!(play.perspective(), Some(PerspectiveMode::ThirdPerson));
+        let tp_out = play.camera_rig_output().expect("rig output populated");
+        assert!(wrap(tp_out.camera.yaw - initial_yaw).abs() < 1e-4);
+        assert!((tp_out.camera.pitch - initial_pitch).abs() < 1e-4);
+        assert!(!tp_out.hide_local_head);
+
+        let tp_scene = play.scene();
+        assert!(tp_scene.cubes[0].scale.length() > 0.1);
+        assert!(tp_scene.cubes[1].scale.length() > 0.1);
+        assert!(tp_scene.cubes[2].scale.length() > 0.1);
+        assert!(tp_scene.cubes[3].scale.length() > 0.1);
+
+        // Cycle ThirdPerson -> OverShoulder -> FirstPerson -> ThirdPerson.
+        assert_eq!(play.cycle_perspective(), PerspectiveMode::OverShoulder);
+        assert_eq!(play.perspective(), Some(PerspectiveMode::OverShoulder));
+
+        assert_eq!(play.cycle_perspective(), PerspectiveMode::FirstPerson);
+        assert_eq!(play.perspective(), Some(PerspectiveMode::FirstPerson));
+
+        // Mid-transition frame shows smooth blending (neither snapped nor stuck).
+        play.step_presentation(
+            Duration::from_secs_f32(0.05),
+            Controls::default(),
+            Vec2::ZERO,
+            false,
+            false,
+        );
+        let mid = play.camera_rig_output().unwrap();
+        assert!(mid.fp_weight > 0.1 && mid.fp_weight < 0.95);
+
+        // Settle into FirstPerson.
+        for _ in 0..90 {
+            play.step_presentation(
+                Duration::from_secs_f32(1.0 / 60.0),
+                Controls::default(),
+                Vec2::ZERO,
+                false,
+                false,
+            );
+        }
+        let fp_out = play.camera_rig_output().unwrap();
+        assert!((fp_out.fp_weight - 1.0).abs() < 1e-2);
+        assert!(fp_out.hide_local_head);
+        assert!((play.camera().fov_y - 72.0_f32.to_radians()).abs() < 1e-2);
+
+        // First-person scene collapses Neck, Head, and HairFront cubes, leaving Hero body intact.
+        let fp_scene = play.scene();
+        assert!(fp_scene.cubes[0].scale.length() > 0.1);
+        assert_eq!(fp_scene.cubes[1].scale, Vec3::ZERO);
+        assert_eq!(fp_scene.cubes[2].scale, Vec3::ZERO);
+        assert_eq!(fp_scene.cubes[3].scale, Vec3::ZERO);
+
+        // Cycle back to ThirdPerson and settle.
+        assert_eq!(play.cycle_perspective(), PerspectiveMode::ThirdPerson);
+        for _ in 0..90 {
+            play.step_presentation(
+                Duration::from_secs_f32(1.0 / 60.0),
+                Controls::default(),
+                Vec2::ZERO,
+                false,
+                false,
+            );
+        }
+        let back_tp = play.camera_rig_output().unwrap();
+        assert!(!back_tp.hide_local_head);
+        assert!(back_tp.fp_weight < 0.05);
+        assert!(play.scene().cubes[2].scale.length() > 0.1);
+    }
+
+    #[test]
+    fn wall_collision_and_reduced_motion_and_traversal_config() {
+        // Place a solid wall 1.1m behind the hero (camera arm extends toward -Z when yaw == PI).
+        let (project, _) =
+            make_hero_with_head(&[(Vec3::new(0.0, 1.0, -1.3), Vec3::new(4.0, 3.0, 0.4))]);
+        let mut play = Play::new(project.document(), None, 0.0).unwrap();
+        play.set_perspective(PerspectivePreset::third_person());
+
+        let custom_traversal = TraversalConfig {
+            max_slope_degrees: 38.0,
+            max_step_height: 0.4,
+            ..TraversalConfig::default()
+        };
+        play.set_traversal_config(custom_traversal);
+        assert_eq!(play.traversal_config(), custom_traversal);
+
+        for _ in 0..30 {
+            play.step_presentation(
+                Duration::from_secs_f32(1.0 / 60.0),
+                Controls::default(),
+                Vec2::ZERO,
+                false,
+                false,
+            );
+        }
+        let pulled = play.camera_rig_output().unwrap();
+        let eye_to_feet = pulled.eye.distance(play.feet());
+        assert!(
+            eye_to_feet < 2.2,
+            "expected wall collision to pull camera arm in, got eye distance {eye_to_feet}"
+        );
+
+        // Verify reduced motion disables head-bob when walking in FP compared to normal mode.
+        let (open_project, _) = make_hero_with_head(&[]);
+        let mut play_normal = Play::new(open_project.document(), None, 0.0).unwrap();
+        let mut play_rm = Play::new(open_project.document(), None, 0.0).unwrap();
+        play_normal.set_perspective(PerspectivePreset::first_person());
+        play_rm.set_reduced_motion(true);
+        play_rm.set_perspective(PerspectivePreset::first_person());
+
+        // Settle both heroes onto the floor before measuring walk bob.
+        for _ in 0..20 {
+            play_normal.step_presentation(
+                Duration::from_secs_f32(1.0 / 60.0),
+                Controls::default(),
+                Vec2::ZERO,
+                false,
+                false,
+            );
+            play_rm.step_presentation(
+                Duration::from_secs_f32(1.0 / 60.0),
+                Controls::default(),
+                Vec2::ZERO,
+                false,
+                false,
+            );
+        }
+        let baseline_y = play_rm.camera_rig_output().unwrap().eye.y;
+        let walk = Controls {
+            go: Vec2::Y,
+            run: true,
+            ..Controls::default()
+        };
+        let mut max_normal_drift = 0.0_f32;
+        let mut max_rm_drift = 0.0_f32;
+        for _ in 0..45 {
+            play_normal.step_presentation(
+                Duration::from_secs_f32(1.0 / 60.0),
+                walk,
+                Vec2::ZERO,
+                false,
+                false,
+            );
+            play_rm.step_presentation(
+                Duration::from_secs_f32(1.0 / 60.0),
+                walk,
+                Vec2::ZERO,
+                false,
+                false,
+            );
+            max_normal_drift = max_normal_drift
+                .max((play_normal.camera_rig_output().unwrap().eye.y - baseline_y).abs());
+            max_rm_drift =
+                max_rm_drift.max((play_rm.camera_rig_output().unwrap().eye.y - baseline_y).abs());
+        }
+        assert!(
+            max_normal_drift > 0.01,
+            "expected normal FP walk to produce head-bob, got drift {max_normal_drift}"
+        );
+        assert!(
+            max_rm_drift < 1e-4,
+            "reduced motion should eliminate walk bob, got drift {max_rm_drift}"
+        );
+    }
+
+    #[test]
+    fn interactable_focus_and_trigger_instant_hold_and_los() {
+        let (project, _) = make_hero_with_head(&[]);
+        let mut play = Play::new(project.document(), None, 0.0).unwrap();
+        play.set_perspective(PerspectivePreset::first_person());
+        // Level pitch so eye looks straight along +Z.
+        let pitch = play.camera().pitch;
+        play.look(0.0, -pitch);
+        let eye = play.camera_rig_output().unwrap().eye;
+        let forward = play.camera_rig_output().unwrap().forward;
+
+        // Instant tap interactable directly in front of camera.
+        play.add_interactable(Interactable {
+            id: 1,
+            label: "Shrine Gate".to_owned(),
+            verb: "Open".to_owned(),
+            position: eye + forward * 2.0,
+            max_range: 3.5,
+            cone_cos: 0.7,
+            hold_seconds: 0.0,
+            priority: 1,
+            enabled: true,
+        });
+
+        play.step_presentation(
+            Duration::from_secs_f32(1.0 / 60.0),
+            Controls::default(),
+            Vec2::ZERO,
+            false,
+            false,
+        );
+        let prompt = play.interaction_prompt().expect("target focused");
+        assert_eq!(prompt.target_id, 1);
+        assert!(!prompt.triggered);
+        assert_eq!(prompt.hold_progress, 0.0);
+
+        play.step_presentation(
+            Duration::from_secs_f32(1.0 / 60.0),
+            Controls::default(),
+            Vec2::ZERO,
+            true,
+            true,
+        );
+        let prompt = play.interaction_prompt().expect("target triggered");
+        assert!(prompt.triggered);
+        assert!((prompt.hold_progress - 1.0).abs() < 1e-5);
+
+        play.clear_interactables();
+        assert!(play.interaction_prompt().is_none());
+
+        // Hold interactable requiring 0.5 seconds.
+        play.add_interactable(Interactable {
+            id: 2,
+            label: "Ancient Chest".to_owned(),
+            verb: "Unlock".to_owned(),
+            position: eye + forward * 1.8,
+            max_range: 3.5,
+            cone_cos: 0.7,
+            hold_seconds: 0.5,
+            priority: 1,
+            enabled: true,
+        });
+
+        play.step_presentation(
+            Duration::from_secs_f32(0.25),
+            Controls::default(),
+            Vec2::ZERO,
+            true,
+            true,
+        );
+        let mid = play.interaction_prompt().expect("hold in progress");
+        assert_eq!(mid.target_id, 2);
+        assert!(!mid.triggered);
+        assert!(mid.hold_progress > 0.4 && mid.hold_progress < 0.6);
+
+        play.step_presentation(
+            Duration::from_secs_f32(0.30),
+            Controls::default(),
+            Vec2::ZERO,
+            false,
+            true,
+        );
+        let done = play.interaction_prompt().expect("hold completed");
+        assert!(done.triggered);
+        assert!((done.hold_progress - 1.0).abs() < 1e-5);
+
+        // Intervening solid wall blocks line-of-sight.
+        let (blocked_project, _) =
+            make_hero_with_head(&[(Vec3::new(0.0, 1.0, 1.0), Vec3::new(4.0, 3.0, 0.3))]);
+        let mut blocked_play = Play::new(blocked_project.document(), None, 0.0).unwrap();
+        blocked_play.set_perspective(PerspectivePreset::first_person());
+        let p = blocked_play.camera().pitch;
+        blocked_play.look(0.0, -p);
+        let b_eye = blocked_play.camera_rig_output().unwrap().eye;
+        let b_fwd = blocked_play.camera_rig_output().unwrap().forward;
+        blocked_play.add_interactable(Interactable {
+            id: 3,
+            label: "Behind Wall".to_owned(),
+            verb: "Inspect".to_owned(),
+            position: b_eye + b_fwd * 2.5,
+            max_range: 4.0,
+            cone_cos: 0.5,
+            hold_seconds: 0.0,
+            priority: 0,
+            enabled: true,
+        });
+        blocked_play.step_presentation(
+            Duration::from_secs_f32(1.0 / 60.0),
+            Controls::default(),
+            Vec2::ZERO,
+            false,
+            false,
+        );
+        assert!(blocked_play.interaction_prompt().is_none());
+    }
+
+    #[test]
+    fn camera_relative_layers_reflect_strafe_and_aim_in_fp_and_over_shoulder() {
+        for preset in [
+            PerspectivePreset::over_shoulder(),
+            PerspectivePreset::first_person(),
+        ] {
+            let (project, _) = make_hero_with_head(&[]);
+            let mut play = Play::new(project.document(), None, 0.0).unwrap();
+            play.set_perspective(preset);
+            // Level pitch, then tilt camera upward slightly.
+            let initial_pitch = play.camera().pitch;
+            play.look(0.0, -initial_pitch);
+
+            let strafe_right = Controls {
+                go: Vec2::X,
+                run: true,
+                ..Controls::default()
+            };
+            // Apply an upward look pitch delta on the first step, then strafe right.
+            play.step_presentation(
+                Duration::from_secs_f32(1.0 / 60.0),
+                strafe_right,
+                Vec2::new(0.0, -0.35),
+                false,
+                false,
+            );
+            for _ in 0..25 {
+                play.step_presentation(
+                    Duration::from_secs_f32(1.0 / 60.0),
+                    strafe_right,
+                    Vec2::ZERO,
+                    false,
+                    false,
+                );
+            }
+
+            let layers = play.camera_relative_layers();
+            assert!(
+                layers.strafe_weight > 0.5,
+                "expected positive right strafe weight in {:?}, got {:?}",
+                preset.mode,
+                layers
+            );
+            assert!(
+                layers.forward_weight.abs() < 0.2,
+                "expected near-zero forward weight while strafing in {:?}, got {:?}",
+                preset.mode,
+                layers
+            );
+            assert!(
+                layers.upper_body_aim_pitch > 0.2,
+                "expected upward aim pitch in {:?}, got {:?}",
+                preset.mode,
+                layers
+            );
+            if preset.mode == PerspectiveMode::FirstPerson {
+                assert!((layers.fp_viewmodel_weight - 1.0).abs() < 1e-3);
+                assert!(layers.tp_fullbody_weight < 1e-3);
+                assert!(layers.hide_head_bone);
+            } else {
+                assert!(layers.fp_viewmodel_weight < 1e-3);
+                assert!((layers.tp_fullbody_weight - 1.0).abs() < 1e-3);
+                assert!(!layers.hide_head_bone);
+            }
+        }
+    }
 }

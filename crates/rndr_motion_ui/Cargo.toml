@@ -18,6 +18,10 @@ editor = ["dep:rndr_app", "dep:rndr_character", "rndr_motion/design", "rndr_moti
 name = "rndr_motion_ui"
 required-features = ["editor"]
 
+[[example]]
+name = "presentation_fp_tp"
+required-features = ["editor"]
+
 [[test]]
 name = "editor"
 required-features = ["editor"]

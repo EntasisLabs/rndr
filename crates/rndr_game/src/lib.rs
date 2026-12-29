@@ -10,18 +10,30 @@ pub use physics::{BodyDesc, BodyId, BodyKind, BodyState, ColliderShape, PhysicsE
 pub use rndr_core::{Color, KeyCode};
 pub use rndr_motion::glam::{Quat, Vec2, Vec3};
 pub use rndr_motion::{
-    Attack, AudioListener, CameraRail, CameraShot, CameraTarget, Corner, CrowdSim, Cube, Ease,
-    Edit, Feeling, Fog, Foliage, Form, Frustum, Happening, Line, LocalLight, LocalLightKind,
-    LodChain, Look, Make, MaterialGraph, Model, Moment, NavAgent, NavMesh, NavObstacle, Object,
+    retarget_bvh, Attack, AudioListener, BoneMask, BoneRegion, BoneTransform, BvhChannel, BvhJoint,
+    BvhMotion, CameraRail, CameraRelativeLayers, CameraRigOutput, CameraShot, CameraTarget,
+    CameraTransitionConfig, Corner, CrowdSim, Cube, Ease, Edit, Feeling, Fog, Foliage,
+    FootIkTarget, Form, Frustum, GroundContact, HandIkTarget, Happening, IkPostPassConfig,
+    IkSolveReport, Interactable, InteractionPrompt, InteractionScanner, LayerBlendMode,
+    LayeredPoseMixer, LimbIkSolver, LimbIkTargets, Line, LocalLight, LocalLightKind, LodChain,
+    Look, Make, MaterialGraph, MocapProfile, Model, Moment, NavAgent, NavMesh, NavObstacle, Object,
     ObjectId, OrbitCamera, PaintBrush, PaintCanvas3d, PairSolve, ParticleEmitter, ParticleSystem,
-    Phase, Play, PlayEvent, PostProcess, Project, Question, ReverbConfig, Role, Scene3d, Score,
-    SculptBrush, SculptBrushKind, SculptMesh, SequenceEvent, Sequencer, Shape, Sketch, SketchError,
-    SkyKind, SourceId, Spark, SpatialMixer, SpatialSource, Speck, Spoken, SpringChain,
-    SpringCollider, SpringConfig, Strength, Terrain, Track, ViewMode,
+    PerspectiveMode, PerspectivePreset, Phase, Play, PlayEvent, PoseLayer, PostProcess,
+    PresentationCamera, Project, Question, RetargetConfig, RetargetedClip, ReverbConfig, Role,
+    Scene3d, Score, SculptBrush, SculptBrushKind, SculptMesh, SequenceEvent, Sequencer, Shape,
+    SkeletonDescriptor, Sketch, SketchError, SkyKind, SourceId, Spark, SpatialMixer, SpatialSource,
+    Speck, Spoken, SpringChain, SpringCollider, SpringConfig, StairSlopeSolver, Strength,
+    SurfaceProbe, Terrain, Track, TraversalConfig, TraversalResult, ViewMode,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use rndr_motion_ui::Rehearsal;
-pub use rndr_motion_ui::{PadButton, Piece, Player, Stage};
+pub use rndr_motion_ui::{
+    paint_prompt_hud, shape_stick, ActionBinding, ActionFrameState, InputFrame, InputMap,
+    InputSource, InputTracker, LookConfig, MouseBtn, PadButton, Piece, Player, PromptHudModel,
+    PromptOverlay, Stage, ACTION_ATTACK, ACTION_BLOCK, ACTION_CROUCH, ACTION_INTERACT, ACTION_JUMP,
+    ACTION_MOVE_BACK, ACTION_MOVE_FORWARD, ACTION_MOVE_LEFT, ACTION_MOVE_RIGHT, ACTION_PAUSE,
+    ACTION_SPRINT, ACTION_TOGGLE_PERSPECTIVE,
+};
 pub use world_sim::{GameWorld, SpringAnchor};
 
 #[doc = include_str!("../GUIDE.md")]
@@ -30,14 +42,24 @@ pub mod guide {}
 /// All that most games need, for `use rndr_game::prelude::*`.
 pub mod prelude {
     pub use crate::{
-        Attack, BodyDesc, BodyId, BodyKind, BodyState, CameraRail, CameraShot, CameraTarget,
-        ColliderShape, Color, CrowdSim, Cube, Ease, Feeling, Fog, Foliage, GameWorld, Hand,
-        Happening, KeyCode, Level, Line, LocalLight, LocalLightKind, Look, MaterialGraph, Model,
-        Moment, NavAgent, NavMesh, NavObstacle, Object, ObjectId, OrbitCamera, PadButton,
-        PairSolve, ParticleEmitter, ParticleSystem, Phase, PhysicsEngine, Piece, Play, PlayEvent,
-        Player, PostProcess, Quat, Question, RayHit, ReverbConfig, Role, Scene3d, SequenceEvent,
-        Sequencer, Shape, SkyKind, SourceId, Spark, SpatialMixer, SpatialSource, Speck, Spoken,
-        SpringAnchor, SpringChain, SpringCollider, SpringConfig, Strength, Terrain, Track, Vec2,
-        Vec3,
+        paint_prompt_hud, retarget_bvh, shape_stick, ActionBinding, ActionFrameState, Attack,
+        BodyDesc, BodyId, BodyKind, BodyState, BoneMask, BoneRegion, BoneTransform, BvhChannel,
+        BvhJoint, BvhMotion, CameraRail, CameraRelativeLayers, CameraRigOutput, CameraShot,
+        CameraTarget, CameraTransitionConfig, ColliderShape, Color, CrowdSim, Cube, Ease, Feeling,
+        Fog, Foliage, FootIkTarget, GameWorld, GroundContact, Hand, HandIkTarget, Happening,
+        IkPostPassConfig, IkSolveReport, InputFrame, InputMap, InputSource, InputTracker,
+        Interactable, InteractionPrompt, InteractionScanner, KeyCode, LayerBlendMode,
+        LayeredPoseMixer, Level, LimbIkSolver, LimbIkTargets, Line, LocalLight, LocalLightKind,
+        Look, LookConfig, MaterialGraph, MocapProfile, Model, Moment, MouseBtn, NavAgent, NavMesh,
+        NavObstacle, Object, ObjectId, OrbitCamera, PadButton, PairSolve, ParticleEmitter,
+        ParticleSystem, PerspectiveMode, PerspectivePreset, Phase, PhysicsEngine, Piece, Play,
+        PlayEvent, Player, PoseLayer, PostProcess, PresentationCamera, PromptHudModel,
+        PromptOverlay, Quat, Question, RayHit, RetargetConfig, RetargetedClip, ReverbConfig, Role,
+        Scene3d, SequenceEvent, Sequencer, Shape, SkeletonDescriptor, SkyKind, SourceId, Spark,
+        SpatialMixer, SpatialSource, Speck, Spoken, SpringAnchor, SpringChain, SpringCollider,
+        SpringConfig, Stage, StairSlopeSolver, Strength, SurfaceProbe, Terrain, Track,
+        TraversalConfig, TraversalResult, Vec2, Vec3, ACTION_ATTACK, ACTION_BLOCK, ACTION_CROUCH,
+        ACTION_INTERACT, ACTION_JUMP, ACTION_MOVE_BACK, ACTION_MOVE_FORWARD, ACTION_MOVE_LEFT,
+        ACTION_MOVE_RIGHT, ACTION_PAUSE, ACTION_SPRINT, ACTION_TOGGLE_PERSPECTIVE,
     };
 }
