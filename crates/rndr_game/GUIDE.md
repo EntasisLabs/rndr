@@ -269,6 +269,14 @@ jumps when it grows, a move flashes when it is ready, and parts slide in, and aw
 | `Goals` | what there is to do, with a tick or a count for each |
 | `Radar` | who and what is `around`, from above |
 | `KeyTip` | a key and what it does: "**G** Help them up" |
+| `MiniMap` | the level from above with its walls and paths, everyone in it, a `route` and signs. `.large()` is one for the middle of the screen, `.north_up()` doesn't turn |
+| `Compass` | which way the camera looks, with signs for places |
+| `Ammo` | shots, what is `spare`, and how far it `loads` |
+| `News` | what `game.add_news("found", "A rusty key")` said a moment ago: a kill feed, or what was found |
+| `Bag` | what someone has: a row, or a whole bag with `.across(6)`. In it are `BagItem`s with a sign or a picture |
+| `Rank` | a level, and how far it is to the next |
+| `Dial`, `Board` | a dial with a needle, and who is how far in a race |
+| `Chat`, `Letter` | messages on a phone, and paper to read |
 | `Drawn` | whatever you paint yourself |
 
 - `HudSpot` is one of nine places. Several parts in one go below each other, or beside each other if
@@ -278,12 +286,38 @@ jumps when it grows, a move flashes when it is ready, and parts slide in, and aw
 - `mark` puts a sign at a place in the level. When that isn't in view, an arrow at the side says
   where it is, and how far.
 - `hits` has the damage fly off whoever takes it, and `edge` colours the edges of the screen.
-- `HudLook::arcade()` is slanted and glows, `clean()` is round and quiet, and `legend()` has the
-  letters and gold of an old tale. Questions, talks, the pause and the end look the same way. All of its
+- `HudLook::arcade()` is slanted and glows, `clean()` is round and quiet, `legend()` has the
+  letters and gold of an old tale, `visor()` is light on the glass of a helmet, and `cozy()` is soft and
+  sweet. `hud.look(..)` changes it while the game goes on. Questions, talks, the pause and the end look the same way. All of its
   colours and fonts can be changed: `HudLook { gold: Color::rgb(1.0, 0.4, 0.7), ..HudLook::arcade() }`.
 - A face is `HeroCard::of(game, teo).picture(&face)`, with `Picture::new(include_bytes!("teo.png"))`
   made once, outside of the closure.
 - `hud.usual(game)` puts there what shows without any of this, to add to it.
+
+**To aim**, `hud.aim(Crosshair::cross())` has something in the middle: `dot`, `ring` and `scope` are
+others. `game.aimed_at(40.0)` is the enemy there, when nothing is in front of them. The crosshair says by
+itself when someone is hit, and `hud.danger(place)` shows which way a hit came from:
+
+```rust
+use rndr_game::prelude::*;
+
+let game = Level::new()
+    .play("A shooter")
+    .on_start(|game| game.set_perspective(PerspectivePreset::first_person()))
+    .on_press("punch", |game, _| {
+        if let Some(enemy) = game.aimed_at(40.0) {
+            game.hurt(enemy, 1.0, Vec3::ZERO);
+        }
+    })
+    .hud(|game, hud| {
+        let someone = game.aimed_at(40.0).is_some();
+        hud.aim(Crosshair::cross().spread(0.1).on(someone));
+    });
+```
+
+**To tell a story**, `hud.title(Title::new("The docks").above("Chapter one"))` has large words on a
+dark screen for as long as it is called, and `hud.cinema()` the dark bars of a film. The rest makes
+room for them and comes back after that.
 
 **Anything of the UI kit** goes in the same places, and is laid out with the rest. Add `rndr_kit`
 to the dependencies, from the same place as `rndr_game`. `PlayerAct::Press` does what the key of an
@@ -296,7 +330,8 @@ hud.put(HudSpot::Right, Button::new("Shop").on_press(PlayerAct::Press("shop".int
 ```
 
 The `co_op_brawl` example has a whole HUD. `-- clean` and `-- legend` after its command show it in the
-other looks.
+other looks. `five_games` has a shooter, an adventure, a story, a race and a farm, each with a HUD of its
+own in one function. Tab goes from one to the next.
 
 ## Characters, weapons and scenery from files
 

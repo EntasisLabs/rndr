@@ -1,5 +1,7 @@
 //! Paints all of a HUD over the picture of a game.
 
+use std::any::Any;
+
 use rndr_core::{Color, GradientStop, World};
 use rndr_motion::glam::Vec3;
 use rndr_motion::{OrbitCamera, View};
@@ -7,9 +9,11 @@ use rndr_paint::{Affine, Canvas, FillRule, Path, PathGradient};
 
 use super::live::{Live, Living, Moved, FLIES};
 use super::look::HudLook;
-use super::parts::{Count, Kind};
+use super::parts::{Count, Part};
 use super::pen::{clear, mix, At, Font, Pen, Words};
+use super::shooter::{paint_danger, paint_struck};
 use super::sign::Sign;
+use super::story::paint_cinema;
 use super::{HudSpot, Mark};
 use crate::style::hud::SHADE;
 
@@ -54,7 +58,7 @@ pub(crate) struct Painting {
 }
 
 /// Fast at first, and then slower.
-fn ease(along: f32) -> f32 {
+pub(super) fn ease(along: f32) -> f32 {
     1.0 - (1.0 - along.clamp(0.0, 1.0)).powi(3)
 }
 
@@ -87,12 +91,12 @@ fn place<'a>(
     let mut rows: Vec<Row> = Vec::new();
     let mut goes_on = false;
     for part in parts.iter().filter(|part| part.spot == spot) {
-        let size = part.kind.size(pen);
+        let size = part.part.size(pen);
         if size[1] <= 0.0 {
             continue;
         }
         match rows.last_mut() {
-            Some(row) if goes_on && part.kind.is_small() && row.size[0] + size[0] <= ROW => {
+            Some(row) if goes_on && part.part.is_small() && row.size[0] + size[0] <= ROW => {
                 row.size[0] += GAP / 2.0 + size[0];
                 row.size[1] = row.size[1].max(size[1]);
                 row.parts.push((part, size));
@@ -102,7 +106,7 @@ fn place<'a>(
                 size,
             }),
         }
-        goes_on = part.kind.is_small();
+        goes_on = part.part.is_small();
     }
     let gaps = GAP * rows.len().saturating_sub(1) as f32;
     let tall = rows.iter().map(|row| row.size[1]).sum::<f32>() + gaps;
@@ -175,9 +179,14 @@ impl Painting {
             edges(&mut pen, color, much * (1.0 - self.live.away));
         }
         self.paint_over(&mut pen, view);
+        if self.live.away < 1.0 {
+            self.paint_aim(&mut pen);
+        }
         let hints = self.hints.len() as f32 * LINE;
         if self.live.away < 1.0 {
-            for spot in HudSpot::ALL {
+            // What is in the middle is over the rest.
+            let sides = HudSpot::ALL.into_iter().filter(|s| *s != HudSpot::Middle);
+            for spot in sides.chain([HudSpot::Middle]) {
                 self.paint_spot(&mut pen, spot, hints);
             }
         }
@@ -187,6 +196,10 @@ impl Painting {
         }
         if let Some(banner) = &self.banner {
             paint_banner(&mut pen, banner);
+        }
+        paint_cinema(&mut pen, self.live.cinema);
+        if let Some(titled) = &self.live.titled {
+            titled.title.paint(&mut pen, titled.age, ease(titled.shown));
         }
         if self.asks {
             shade(&mut pen, 0.5);
@@ -198,13 +211,30 @@ impl Painting {
         canvas.pop_transform();
     }
 
+    /// What there is to aim with, and what goes on around that.
+    fn paint_aim(&self, pen: &mut Pen) {
+        let aim = &self.live.aim;
+        if let Some(given) = &aim.given {
+            given.paint(pen, aim.spread);
+            if let Some((age, is_last)) = aim.struck {
+                paint_struck(pen, age, is_last);
+            }
+        }
+        for (from, age) in &self.live.dangers {
+            let seen = self.camera.view().transform_point3(*from);
+            let turn = seen.x.atan2(-seen.z) / std::f32::consts::TAU;
+            paint_danger(pen, turn, Live::warns(*age));
+        }
+    }
+
     fn paint_spot(&self, pen: &mut Pen, spot: HudSpot, hints: f32) {
         let all = pen.size;
         let (placed, _) = place(&self.live.parts, spot, pen, all);
         let [across, down] = spot.cell();
         let up = if down == 2 { hints } else { 0.0 };
         for Placed { part, at, size } in placed {
-            let come = ease(part.moved.age / COMES) * ease(1.0 - self.live.away);
+            let there = ease(1.0 - self.live.away) * ease(1.0 - part.gone);
+            let come = ease(part.moved.age / COMES) * there;
             let out = 1.0 - come;
             let from = match (across, down) {
                 (0, _) => [-(size[0] + EDGE) * out, 0.0],
@@ -213,14 +243,15 @@ impl Painting {
                 (_, 2) => [0.0, (size[1] + EDGE + up) * out],
                 _ => [0.0; 2],
             };
-            let at = [at[0] + from[0], at[1] + from[1] - up];
+            let sway = self.live.sway * self.look.sways;
+            let at = [at[0] + from[0] + sway.x, at[1] + from[1] - up + sway.y];
             pen.within(at, size, across == 2, |pen| {
                 if [across, down] == [1, 1] {
                     let middle = size.map(|side| side / 2.0);
-                    let grown = ease(part.moved.age / 0.18).max(0.01);
-                    pen.scaled(middle, grown, |pen| part.kind.paint(pen, &part.moved));
+                    let grown = (ease(part.moved.age / 0.18) * there).max(0.01);
+                    pen.scaled(middle, grown, |pen| part.part.paint(pen, &part.moved));
                 } else {
-                    part.kind.paint(pen, &part.moved);
+                    part.part.paint(pen, &part.moved);
                 }
             });
         }
@@ -294,27 +325,26 @@ impl Painting {
 
     /// How much there was of everything at the end, and how long it took.
     fn paint_counts(&self, pen: &mut Pen, time: &str, age: f32) {
-        let given = self.live.parts.iter().filter_map(|part| match &part.kind {
-            Kind::Count(count) => Some(count.clone()),
-            _ => None,
+        let given = self.live.parts.iter().filter_map(|part| {
+            let part: &dyn Any = &*part.part;
+            part.downcast_ref::<Count>().cloned()
         });
         let mut counts: Vec<Count> = given.collect();
         if !counts.iter().any(|count| count.is_named("Time")) {
             counts.push(Count::named("Time", time).sign(Sign::Clock));
         }
-        let kinds: Vec<Kind> = counts.into_iter().map(Kind::Count).collect();
-        let sizes: Vec<[f32; 2]> = kinds.iter().map(|kind| kind.size(pen)).collect();
+        let sizes: Vec<[f32; 2]> = counts.iter().map(|count| count.size(pen)).collect();
         let gaps = GAP * (sizes.len() - 1) as f32;
         let all = sizes.iter().map(|[wide, _]| wide).sum::<f32>() + gaps;
         let mut x = (pen.size[0] - all) / 2.0;
-        for (n, (kind, size)) in kinds.iter().zip(sizes).enumerate() {
+        for (n, (count, size)) in counts.iter().zip(sizes).enumerate() {
             // One after the other.
             let come = ease((age - 0.35 - n as f32 * 0.12) / 0.3);
             let y = pen.size[1] * 0.34 + 106.0;
             if come > 0.0 {
                 pen.within([x, y], size, false, |pen| {
                     let middle = size.map(|side| side / 2.0);
-                    pen.scaled(middle, come, |pen| kind.paint(pen, &Moved::still(age)));
+                    pen.scaled(middle, come, |pen| count.paint(pen, &Moved::still(age)));
                 });
             }
             x += size[0] + GAP;

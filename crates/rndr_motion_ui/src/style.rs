@@ -130,4 +130,44 @@ pub(crate) mod hud {
         pub const PLAYERS: [Color; 4] =
             [web(0x4f9ad8), web(0xd8743c), web(0x74ad55), web(0xa877cf)];
     }
+
+    /// Light on the glass of a helmet.
+    pub mod visor {
+        use super::{web, Color};
+        pub const INK: [Color; 2] = [web(0xe6fbff), web(0x8fc3cf)];
+        pub const BACK: Color = Color::rgba(0.015, 0.075, 0.095, 0.62);
+        pub const EDGE: Color = Color::rgba(0.42, 0.93, 1.0, 0.42);
+        pub const HEALTH: [Color; 2] = [web(0xa9f6ff), web(0x3fd2e8)];
+        pub const LOW: [Color; 2] = [web(0xff8a5c), web(0xff3b30)];
+        pub const FOE: [Color; 2] = [web(0xff6a5e), web(0xe02c22)];
+        pub const LOST: Color = web(0xffffff);
+        pub const POWER: [Color; 2] = [web(0x7deaff), web(0x1d9fc4)];
+        pub const GOLD: Color = web(0xffb938);
+        pub const PLAYERS: [Color; 4] =
+            [web(0x5be7ff), web(0xffb938), web(0x9dff8a), web(0xff7ad1)];
+    }
+
+    /// Plums, honey and cream.
+    pub mod cozy {
+        use super::{web, Color};
+        pub const INK: [Color; 2] = [web(0xfff6e6), web(0xe7cfc9)];
+        pub const BACK: Color = Color::rgba(0.250, 0.150, 0.230, 0.84);
+        pub const EDGE: Color = Color::rgba(1.0, 0.92, 0.82, 0.34);
+        pub const HEALTH: [Color; 2] = [web(0xff9aa9), web(0xf0607c)];
+        pub const LOW: [Color; 2] = [web(0xffb27a), web(0xff7043)];
+        pub const FOE: [Color; 2] = [web(0xb59af0), web(0x8262cf)];
+        pub const LOST: Color = web(0xfff0d8);
+        pub const POWER: [Color; 2] = [web(0xa5e3c4), web(0x5dbd95)];
+        pub const GOLD: Color = web(0xffcf6b);
+        pub const PLAYERS: [Color; 4] =
+            [web(0x7cc7ee), web(0xf793b0), web(0x9ad97c), web(0xf7b267)];
+    }
+
+    /// Something written on paper.
+    pub mod paper {
+        use super::{web, Color};
+        pub const SHEET: [Color; 2] = [web(0xf6ecd2), web(0xe6d5ae)];
+        pub const EDGE: Color = web(0xc2a878);
+        pub const INK: Color = web(0x3a2a1c);
+    }
 }

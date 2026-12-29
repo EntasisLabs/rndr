@@ -248,8 +248,9 @@ pub use editor::{
 };
 pub use figure::figure;
 pub use hud::{
-    BossBar, Clock, Combo, Count, Drawn, Goals, HeroCard, Hud, HudLook, HudPart, HudShape, HudSpot,
-    KeyTip, Mark, Meter, Moves, Picture, Radar, Sign, Slot,
+    Ammo, Bag, BagItem, Board, BossBar, Chat, Clock, Combo, Compass, Count, Crosshair, Dial, Drawn,
+    Goals, HeroCard, Hud, HudLook, HudPart, HudShape, HudSpot, KeyTip, Letter, Mark, Meter,
+    MiniMap, Moves, News, Picture, Radar, Rank, Sign, Slot, Title,
 };
 pub use input_map::{
     paint_prompt_hud, shape_stick, ActionBinding, ActionFrameState, InputFrame, InputMap,

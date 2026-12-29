@@ -26,6 +26,7 @@ pub struct Told {
     numbers: HashMap<String, f32>,
     pressed: Vec<(String, usize)>,
     held: Vec<(String, usize)>,
+    pub(super) news: Vec<NewsItem>,
 }
 
 impl Told {

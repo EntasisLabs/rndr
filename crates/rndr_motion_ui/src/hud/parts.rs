@@ -1,18 +1,22 @@
-//! The parts a HUD is made of. Each says what there is to show, and how it is painted.
+//! What a HUD is made of, and those parts that most games have.
 
+use std::any::Any;
 use std::rc::Rc;
 
 use rndr_core::{Color, World};
 use rndr_kit::View;
-use rndr_motion::glam::{Vec2, Vec3};
 use rndr_motion::{ObjectId, Play};
 use rndr_paint::{Canvas, Path};
 
 use super::live::{Moved, Track};
 use super::look::HudShape;
-use super::pen::{clear, mix, At, Font, Pen, Words};
+use super::map::{Compass, MiniMap, Radar};
+use super::pen::{clear, large, mix, small, At, Pen, Words};
 use super::picture::Picture;
+use super::shooter::{Ammo, News};
 use super::sign::Sign;
+use super::story::{Chat, Letter};
+use super::things::{Bag, Board, Dial, Rank};
 use crate::PlayerAct;
 
 /// Less health than this is little.
@@ -21,213 +25,84 @@ const LITTLE: f32 = 0.3;
 /// Something to put in a [`Hud`](super::Hud): one of the parts here, something
 /// [painted](Drawn), or any view of `rndr_kit` with buttons that send a [`PlayerAct`].
 #[derive(Clone)]
-pub struct HudPart(pub(super) Kind);
+pub struct HudPart(pub(super) Given);
 
 #[derive(Clone)]
-pub(super) enum Kind {
-    Hero(HeroCard),
-    Boss(BossBar),
-    Moves(Moves),
-    Combo(Combo),
-    Clock(Clock),
-    Count(Count),
-    Goals(Goals),
-    Radar(Radar),
-    Meter(Meter),
-    Tip(KeyTip),
-    Drawn(Drawn),
+pub(super) enum Given {
+    Painted(Rc<dyn Part>),
     View(Box<View<PlayerAct>>),
-}
-
-macro_rules! kinds {
-    ($($part:ident as $kind:ident),*) => {$(
-        impl From<$part> for HudPart {
-            fn from(part: $part) -> Self {
-                Self(Kind::$kind(part))
-            }
-        }
-    )*};
-}
-kinds!(
-    HeroCard as Hero,
-    BossBar as Boss,
-    Moves as Moves,
-    Combo as Combo,
-    Clock as Clock,
-    Count as Count,
-    Goals as Goals,
-    Radar as Radar,
-    Meter as Meter,
-    KeyTip as Tip,
-    Drawn as Drawn
-);
-
-impl From<View<PlayerAct>> for HudPart {
-    fn from(view: View<PlayerAct>) -> Self {
-        Self(Kind::View(Box::new(view)))
-    }
 }
 
 /// Finds what is on the key or the button for an action, by its name and the player.
 pub(super) type Keys<'a> = &'a dyn Fn(&str, usize) -> Option<String>;
 
-impl Kind {
+/// Something that is painted in a HUD.
+pub(super) trait Part: Any {
     /// How wide and high it is. Some widths go by the words in it.
-    pub fn size(&self, pen: &Pen) -> [f32; 2] {
-        match self {
-            Self::Hero(card) => [380.0, card.tall()],
-            Self::Boss(_) => [640.0, 52.0],
-            Self::Moves(moves) => {
-                let count = moves.slots.len() as f32;
-                [
-                    count * SLOT + (count - 1.0).max(0.0) * 10.0 + 14.0,
-                    SLOT + 26.0,
-                ]
-            }
-            Self::Combo(_) => [260.0, 128.0],
-            Self::Clock(clock) => [148.0, if clock.name.is_empty() { 62.0 } else { 86.0 }],
-            Self::Count(count) => [count.wide(pen), 36.0],
-            Self::Goals(goals) => [300.0, 40.0 + 28.0 * goals.all.len() as f32],
-            Self::Radar(_) => [172.0; 2],
-            Self::Meter(_) => [240.0, 40.0],
-            Self::Tip(tip) => [tip.wide(pen), 40.0],
-            Self::Drawn(drawn) => drawn.size,
-            Self::View(_) => [0.0; 2],
-        }
-    }
+    fn size(&self, pen: &Pen) -> [f32; 2];
+
+    fn paint(&self, pen: &mut Pen, moved: &Moved);
 
     /// The numbers that are followed, so that they go there and don't jump.
-    pub fn values(&self) -> Vec<f32> {
-        match self {
-            Self::Hero(card) => vec![card.health.unwrap_or(1.0), card.power.unwrap_or(0.0)],
-            Self::Boss(bar) => vec![bar.health],
-            Self::Moves(moves) => {
-                let slots = moves.slots.iter();
-                slots
-                    .flat_map(|slot| [f32::from(slot.waits <= 0.0), slot.full.unwrap_or(1.0)])
-                    .collect()
-            }
-            Self::Combo(combo) => vec![combo.hits as f32],
-            Self::Clock(clock) => vec![clock.seconds.ceil()],
-            Self::Count(count) => vec![count.number()],
-            Self::Goals(goals) => goals.all.iter().map(Goal::part).collect(),
-            Self::Meter(meter) => vec![meter.full],
-            Self::Radar(_) | Self::Tip(_) | Self::Drawn(_) | Self::View(_) => Vec::new(),
-        }
+    fn values(&self) -> Vec<f32> {
+        Vec::new()
     }
 
     /// Whether it fills up when it comes.
-    pub fn fills(&self) -> bool {
-        matches!(self, Self::Boss(_))
+    fn fills(&self) -> bool {
+        false
     }
 
     /// Whether several of them go beside each other.
-    pub fn is_small(&self) -> bool {
-        matches!(self, Self::Count(_))
+    fn is_small(&self) -> bool {
+        false
     }
 
-    pub fn find_keys(&mut self, keys: Keys) {
-        match self {
-            Self::Moves(moves) => {
-                for slot in &mut moves.slots {
-                    slot.key = keys(&slot.action, moves.player).unwrap_or_default();
-                }
-            }
-            Self::Tip(tip) => {
-                tip.key = keys(&tip.action, tip.player).unwrap_or_else(|| tip.action.clone());
-            }
-            _ => {}
-        }
+    /// The same with the keys it shows, if it shows any.
+    fn with_keys(&self, _keys: Keys) -> Option<Rc<dyn Part>> {
+        None
     }
 
     /// All that is written in it, as it was given.
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn words(&self) -> Vec<&str> {
-        match self {
-            Self::Hero(card) => vec![&card.name],
-            Self::Boss(bar) => vec![&bar.name, &bar.title],
-            Self::Combo(combo) => vec!["hits", combo.cheer()],
-            Self::Clock(clock) => vec![&clock.name],
-            Self::Count(count) => vec![&count.name, &count.value],
-            Self::Goals(goals) => {
-                let all = goals.all.iter().map(|goal| goal.words.as_str());
-                std::iter::once(goals.title.as_str()).chain(all).collect()
-            }
-            Self::Meter(meter) => vec![&meter.name],
-            Self::Tip(tip) => vec![&tip.words],
-            Self::Moves(_) | Self::Radar(_) | Self::Drawn(_) | Self::View(_) => Vec::new(),
-        }
+    fn words(&self) -> Vec<&str> {
+        Vec::new()
     }
 
     /// What it says, for whoever can't see it.
-    pub fn told(&self) -> String {
-        let percent = |part: f32| (part * 10.0).round() * 10.0;
-        match self {
-            Self::Hero(card) => match card.health {
-                Some(_) if card.down => format!("{} is down", card.name),
-                Some(health) => format!("{}: {}% health", card.name, percent(health)),
-                None => card.name.clone(),
-            },
-            Self::Boss(bar) => format!("{}: {}% health", bar.name, percent(bar.health)),
-            Self::Combo(combo) if combo.hits > 1 => format!("{} hits", combo.hits),
-            Self::Clock(clock) => format!("{} {:.0}", clock.name, clock.seconds.ceil()),
-            Self::Count(count) => format!("{} {}", count.name, count.value),
-            Self::Goals(goals) => {
-                let all = goals.all.iter().map(|goal| match goal.of {
-                    1 if goal.done == 1 => format!("{}, done", goal.words),
-                    1 => goal.words.clone(),
-                    of => format!("{}, {} of {of}", goal.words, goal.done),
-                });
-                format!("{}: {}", goals.title, all.collect::<Vec<_>>().join("; "))
+    fn told(&self) -> String {
+        String::new()
+    }
+
+    /// Pictures that have to be there before it is painted.
+    fn pictures(&self) -> Vec<&Picture> {
+        Vec::new()
+    }
+}
+
+macro_rules! painted {
+    ($($part:ty),* $(,)?) => {$(
+        impl From<$part> for HudPart {
+            fn from(part: $part) -> Self {
+                Self(Given::Painted(Rc::new(part)))
             }
-            Self::Meter(meter) => format!("{}: {}%", meter.name, percent(meter.full)),
-            Self::Tip(tip) => format!("{}: {}", tip.key, tip.words),
-            _ => String::new(),
         }
-        .trim()
-        .to_owned()
-    }
+    )*};
+}
+painted!(
+    HeroCard, BossBar, Moves, Combo, Clock, Count, Goals, Meter, KeyTip, Drawn, Radar, MiniMap,
+    Compass, Ammo, News, Chat, Letter, Bag, Rank, Dial, Board,
+);
 
-    pub fn picture(&self) -> Option<&Picture> {
-        match self {
-            Self::Hero(card) => card.picture.as_ref(),
-            _ => None,
-        }
-    }
-
-    pub fn paint(&self, pen: &mut Pen, moved: &Moved) {
-        match self {
-            Self::Hero(card) => card.paint(pen, moved),
-            Self::Boss(bar) => bar.paint(pen, moved),
-            Self::Moves(moves) => moves.paint(pen, moved),
-            Self::Combo(combo) => combo.paint(pen, moved),
-            Self::Clock(clock) => clock.paint(pen, moved),
-            Self::Count(count) => count.paint(pen, moved),
-            Self::Goals(goals) => goals.paint(pen, moved),
-            Self::Radar(radar) => radar.paint(pen, moved),
-            Self::Meter(meter) => meter.paint(pen, moved),
-            Self::Tip(tip) => tip.paint(pen),
-            Self::Drawn(drawn) => (drawn.paint)(pen.world, pen.canvas, pen.size),
-            Self::View(_) => {}
-        }
+impl From<View<PlayerAct>> for HudPart {
+    fn from(view: View<PlayerAct>) -> Self {
+        Self(Given::View(Box::new(view)))
     }
 }
 
-fn large(text: &str, size: f32, color: Color) -> Words<'_> {
-    Words {
-        text,
-        size,
-        color,
-        font: Font::Large,
-        at: At::Start,
-    }
-}
-
-fn small(text: &str, size: f32, color: Color) -> Words<'_> {
-    Words {
-        font: Font::Small,
-        ..large(text, size, color)
-    }
+/// How full something is, for people.
+pub(super) fn percent(part: f32) -> f32 {
+    (part * 10.0).round() * 10.0
 }
 
 /// A hero: their face, their name, their health, and whatever else they have.
@@ -339,6 +214,54 @@ impl HeroCard {
         }
     }
 
+    fn paint_face(&self, pen: &mut Pen, color: Color, moved: &Moved, is_low: bool, hurt: f32) {
+        let look = pen.look;
+        let place = pen.slab(0.0, 0.0, 74.0, 74.0);
+        let beat = if is_low {
+            0.5 + 0.5 * (moved.time * 8.0).sin()
+        } else {
+            0.0
+        };
+        let edge = mix(color, look.low[1], beat);
+        pen.glow(&place, edge, 0.8 + hurt);
+        let dark = mix(color, Color::BLACK, 0.72);
+        pen.fade(
+            place.clone(),
+            [mix(color, Color::BLACK, 0.25), dark],
+            0.0,
+            74.0,
+        );
+        let lean = if look.shape == HudShape::Slanted {
+            8.0
+        } else {
+            0.0
+        };
+        let middle = [37.0 + lean, 37.0];
+        if let Some(picture) = &self.picture {
+            let a = if self.down { 0.35 } else { 1.0 };
+            picture.paint(pen, &place, [lean - 9.0, 0.0, 92.0, 74.0], a);
+        } else if let Some(sign) = self.sign {
+            pen.sign(sign, middle[0], middle[1], 44.0, look.ink);
+        } else {
+            let first: String = self.name.chars().take(1).collect();
+            let words = Words {
+                at: At::Middle,
+                ..large(&first, 50.0, look.ink)
+            };
+            pen.write(words, middle[0], middle[1]);
+        }
+        if hurt > 0.05 {
+            pen.fill(place.clone(), clear(look.low[1], hurt * 0.55));
+        }
+        pen.line(place, edge, 2.5);
+    }
+}
+
+impl Part for HeroCard {
+    fn size(&self, _: &Pen) -> [f32; 2] {
+        [380.0, self.tall()]
+    }
+
     fn paint(&self, pen: &mut Pen, moved: &Moved) {
         let look = pen.look;
         let color = self.color.unwrap_or_else(|| look.player(self.player));
@@ -398,65 +321,30 @@ impl HeroCard {
         for (n, (sign, left)) in self.badges.iter().enumerate() {
             let (x, y) = (98.0 + 34.0 * n as f32, 94.0);
             pen.sign(*sign, x, y, 20.0, clear(look.ink, 0.25));
-            ring(pen, [x, y], 14.0, 2.5, *left, color);
+            pen.ring([x, y], 14.0, 2.5, *left, color);
             pen.sign(*sign, x, y, 15.0, look.ink);
         }
     }
 
-    fn paint_face(&self, pen: &mut Pen, color: Color, moved: &Moved, is_low: bool, hurt: f32) {
-        let look = pen.look;
-        let place = pen.slab(0.0, 0.0, 74.0, 74.0);
-        let beat = if is_low {
-            0.5 + 0.5 * (moved.time * 8.0).sin()
-        } else {
-            0.0
-        };
-        let edge = mix(color, look.low[1], beat);
-        pen.glow(&place, edge, 0.8 + hurt);
-        let dark = mix(color, Color::BLACK, 0.72);
-        pen.fade(
-            place.clone(),
-            [mix(color, Color::BLACK, 0.25), dark],
-            0.0,
-            74.0,
-        );
-        let lean = if look.shape == HudShape::Slanted {
-            8.0
-        } else {
-            0.0
-        };
-        let middle = [37.0 + lean, 37.0];
-        if let Some(picture) = &self.picture {
-            let a = if self.down { 0.35 } else { 1.0 };
-            picture.paint(pen, &place, [lean - 9.0, 0.0, 92.0, 74.0], a);
-        } else if let Some(sign) = self.sign {
-            pen.sign(sign, middle[0], middle[1], 44.0, look.ink);
-        } else {
-            let first: String = self.name.chars().take(1).collect();
-            let words = Words {
-                at: At::Middle,
-                ..large(&first, 50.0, look.ink)
-            };
-            pen.write(words, middle[0], middle[1]);
-        }
-        if hurt > 0.05 {
-            pen.fill(place.clone(), clear(look.low[1], hurt * 0.55));
-        }
-        pen.line(place, edge, 2.5);
+    fn values(&self) -> Vec<f32> {
+        vec![self.health.unwrap_or(1.0), self.power.unwrap_or(0.0)]
     }
-}
 
-/// A part of a ring around `at`, from the top.
-fn ring(pen: &mut Pen, at: [f32; 2], r: f32, wide: f32, part: f32, color: Color) {
-    let steps = (part * 40.0).ceil().max(1.0) as usize;
-    let points: Vec<[f32; 2]> = (0..=steps)
-        .map(|step| {
-            let turn = part * step as f32 / steps as f32 * std::f32::consts::TAU;
-            [at[0] + turn.sin() * r, at[1] - turn.cos() * r]
-        })
-        .collect();
-    if part > 0.0 {
-        pen.stroke(&points, color, wide);
+    #[cfg(not(target_arch = "wasm32"))]
+    fn words(&self) -> Vec<&str> {
+        vec![&self.name]
+    }
+
+    fn told(&self) -> String {
+        match self.health {
+            Some(_) if self.down => format!("{} is down", self.name),
+            Some(health) => format!("{}: {}% health", self.name, percent(health)),
+            None => self.name.clone(),
+        }
+    }
+
+    fn pictures(&self) -> Vec<&Picture> {
+        self.picture.iter().collect()
     }
 }
 
@@ -510,6 +398,12 @@ impl BossBar {
         self.parts = parts.clamp(1, 20);
         self
     }
+}
+
+impl Part for BossBar {
+    fn size(&self, _: &Pen) -> [f32; 2] {
+        [640.0, 52.0]
+    }
 
     fn paint(&self, pen: &mut Pen, moved: &Moved) {
         let look = pen.look;
@@ -529,6 +423,23 @@ impl BossBar {
                 pen.fill(cut, look.back.with_alpha(0.95));
             }
         });
+    }
+
+    fn values(&self) -> Vec<f32> {
+        vec![self.health]
+    }
+
+    fn fills(&self) -> bool {
+        true
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn words(&self) -> Vec<&str> {
+        vec![&self.name, &self.title]
+    }
+
+    fn told(&self) -> String {
+        format!("{}: {}% health", self.name, percent(self.health))
     }
 }
 
@@ -565,6 +476,16 @@ impl Moves {
         self.slots.push(slot);
         self
     }
+}
+
+impl Part for Moves {
+    fn size(&self, _: &Pen) -> [f32; 2] {
+        let count = self.slots.len() as f32;
+        [
+            count * SLOT + (count - 1.0).max(0.0) * 10.0 + 14.0,
+            SLOT + 26.0,
+        ]
+    }
 
     fn paint(&self, pen: &mut Pen, moved: &Moved) {
         for (n, slot) in self.slots.iter().enumerate() {
@@ -585,6 +506,21 @@ impl Moves {
                 }
             });
         }
+    }
+
+    fn values(&self) -> Vec<f32> {
+        let slots = self.slots.iter();
+        slots
+            .flat_map(|slot| [f32::from(slot.waits <= 0.0), slot.full.unwrap_or(1.0)])
+            .collect()
+    }
+
+    fn with_keys(&self, keys: Keys) -> Option<Rc<dyn Part>> {
+        let mut new = self.clone();
+        for slot in &mut new.slots {
+            slot.key = keys(&slot.action, self.player).unwrap_or_default();
+        }
+        Some(Rc::new(new))
     }
 }
 
@@ -747,6 +683,12 @@ impl Combo {
             (None, _) => "Unstoppable",
         }
     }
+}
+
+impl Part for Combo {
+    fn size(&self, _: &Pen) -> [f32; 2] {
+        [260.0, 128.0]
+    }
 
     fn paint(&self, pen: &mut Pen, moved: &Moved) {
         if self.hits < 2 {
@@ -775,6 +717,23 @@ impl Combo {
             pen.write(large(self.cheer(), 26.0, look.gold), 6.0, 113.0);
         });
     }
+
+    fn values(&self) -> Vec<f32> {
+        vec![self.hits as f32]
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn words(&self) -> Vec<&str> {
+        vec!["hits", self.cheer()]
+    }
+
+    fn told(&self) -> String {
+        if self.hits > 1 {
+            format!("{} hits", self.hits)
+        } else {
+            String::new()
+        }
+    }
 }
 
 /// The time that is left, in large numbers. The last ten seconds are red.
@@ -798,6 +757,12 @@ impl Clock {
         self.name = name.into();
         self
     }
+}
+
+impl Part for Clock {
+    fn size(&self, _: &Pen) -> [f32; 2] {
+        [148.0, if self.name.is_empty() { 62.0 } else { 90.0 }]
+    }
 
     fn paint(&self, pen: &mut Pen, moved: &Moved) {
         let look = pen.look;
@@ -809,7 +774,7 @@ impl Clock {
                 ..large(&self.name, 21.0, look.gold)
             };
             pen.write(words, middle, 11.0);
-            top = 24.0;
+            top = 28.0;
         }
         let is_late = self.seconds <= 10.0;
         let color = if is_late { look.low[0] } else { look.ink };
@@ -850,6 +815,19 @@ impl Clock {
                 pen.write(words, middle, 31.0);
             });
         });
+    }
+
+    fn values(&self) -> Vec<f32> {
+        vec![self.seconds.ceil()]
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn words(&self) -> Vec<&str> {
+        vec![&self.name]
+    }
+
+    fn told(&self) -> String {
+        format!("{} {:.0}", self.name, self.seconds.ceil())
     }
 }
 
@@ -920,6 +898,12 @@ impl Count {
         }
         wide.ceil()
     }
+}
+
+impl Part for Count {
+    fn size(&self, pen: &Pen) -> [f32; 2] {
+        [self.wide(pen), 36.0]
+    }
 
     fn paint(&self, pen: &mut Pen, moved: &Moved) {
         let look = pen.look;
@@ -948,6 +932,23 @@ impl Count {
             pen.write(Words { color, ..value }, x, 18.0);
         });
         pen.flip = flip;
+    }
+
+    fn values(&self) -> Vec<f32> {
+        vec![self.number()]
+    }
+
+    fn is_small(&self) -> bool {
+        true
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn words(&self) -> Vec<&str> {
+        vec![&self.name, &self.value]
+    }
+
+    fn told(&self) -> String {
+        format!("{} {}", self.name, self.value)
     }
 }
 
@@ -1004,6 +1005,12 @@ impl Goals {
         });
         self
     }
+}
+
+impl Part for Goals {
+    fn size(&self, _: &Pen) -> [f32; 2] {
+        [300.0, 40.0 + 28.0 * self.all.len() as f32]
+    }
 
     fn paint(&self, pen: &mut Pen, moved: &Moved) {
         let look = pen.look;
@@ -1014,10 +1021,14 @@ impl Goals {
             let y = 50.0 + 28.0 * n as f32;
             let is_done = goal.done == goal.of;
             let new = moved.at(n).pop;
-            let color = if is_done { look.health[0] } else { look.ink };
+            let color = if is_done { look.gold } else { look.ink };
             pen.scaled([14.0, y], 1.0 + new * 0.6, |pen| {
                 if is_done {
-                    pen.stroke(&[[8.0, y], [12.5, y + 5.0], [21.0, y - 6.0]], color, 3.5);
+                    let tick = [[8.0, y], [12.5, y + 5.0], [21.0, y - 6.0]];
+                    // It leans to the right on both sides.
+                    let flip = pen.flip;
+                    let tick = tick.map(|[x, y]| [if flip { 29.0 - x } else { x }, y]);
+                    pen.stroke(&tick, color, 3.5);
                 } else {
                     let points = [[14.0, y - 6.0], [20.0, y], [14.0, y + 6.0], [8.0, y]];
                     let points = [points[0], points[1], points[2], points[3], points[0]];
@@ -1033,121 +1044,24 @@ impl Goals {
             }
         }
     }
-}
 
-/// A small map around a place, with what is there. Up on it is where the camera looks.
-#[derive(Clone, Debug)]
-pub struct Radar {
-    middle: Vec3,
-    /// How far the camera is turned.
-    yaw: f32,
-    far: f32,
-    dots: Vec<Dot>,
-}
+    fn values(&self) -> Vec<f32> {
+        self.all.iter().map(Goal::part).collect()
+    }
 
-#[derive(Clone, Copy, Debug)]
-struct Dot {
-    at: Vec3,
-    kind: DotKind,
-}
+    #[cfg(not(target_arch = "wasm32"))]
+    fn words(&self) -> Vec<&str> {
+        let all = self.all.iter().map(|goal| goal.words.as_str());
+        std::iter::once(self.title.as_str()).chain(all).collect()
+    }
 
-#[derive(Clone, Copy, Debug)]
-enum DotKind {
-    Player(usize),
-    Foe,
-    Sign(Sign, Option<Color>),
-}
-
-impl Radar {
-    /// Around the heroes of `game`, with them and all enemies on it. `far` is how far it
-    /// is to its edge.
-    pub fn around(game: &Play, far: f32) -> Self {
-        let heroes = game.heroes();
-        let places: Vec<Vec3> = heroes
-            .iter()
-            .filter_map(|hero| game.feet_of(*hero))
-            .collect();
-        let middle = places.iter().sum::<Vec3>() / places.len().max(1) as f32;
-        let enemies = game.enemies().into_iter();
-        let foes = enemies.filter_map(|enemy| game.feet_of(enemy));
-        let foes = foes.map(|at| Dot {
-            at,
-            kind: DotKind::Foe,
+    fn told(&self) -> String {
+        let all = self.all.iter().map(|goal| match goal.of {
+            1 if goal.done == 1 => format!("{}, done", goal.words),
+            1 => goal.words.clone(),
+            of => format!("{}, {} of {of}", goal.words, goal.done),
         });
-        let players = places.iter().enumerate();
-        let players = players.map(|(n, at)| Dot {
-            at: *at,
-            kind: DotKind::Player(n),
-        });
-        Self {
-            middle,
-            yaw: game.camera().yaw,
-            far: far.max(0.1),
-            dots: foes.chain(players).collect(),
-        }
-    }
-
-    /// Something else on it. It stays on the edge when it is further away.
-    pub fn sign(mut self, sign: impl Into<Sign>, at: Vec3) -> Self {
-        let kind = DotKind::Sign(sign.into(), None);
-        self.dots.push(Dot { at, kind });
-        self
-    }
-
-    /// The same, in a colour.
-    pub fn colored(mut self, sign: impl Into<Sign>, at: Vec3, color: Color) -> Self {
-        let kind = DotKind::Sign(sign.into(), Some(color));
-        self.dots.push(Dot { at, kind });
-        self
-    }
-
-    fn paint(&self, pen: &mut Pen, moved: &Moved) {
-        let look = pen.look;
-        let middle = pen.size[0] / 2.0;
-        let r = middle - 6.0;
-        let whole = |r: f32| Path::ellipse([middle; 2], [r; 2]);
-        pen.fade(
-            whole(r),
-            [mix(look.back, look.power[1], 0.18), look.back],
-            0.0,
-            2.0 * middle,
-        );
-        for part in [0.36, 0.7] {
-            pen.line(whole(r * part), clear(look.edge, 0.55), 1.0);
-        }
-        // What goes around it now and then.
-        let wave = (moved.time * 0.45).fract();
-        pen.line(
-            whole(r * wave.max(0.02)),
-            clear(look.power[0], (1.0 - wave) * 0.5),
-            1.5,
-        );
-        pen.glow(&whole(r), look.power[1], 0.6);
-        pen.line(whole(r), mix(look.edge, look.ink, 0.3), 2.0);
-        let (sin, cos) = self.yaw.sin_cos();
-        for Dot { at, kind } in &self.dots {
-            let to = *at - self.middle;
-            let to = Vec2::new(to.x * cos - to.z * sin, to.x * sin + to.z * cos) / self.far;
-            let is_near = to.length() <= 1.0;
-            let to = to.clamp_length_max(1.0) * (r - 9.0);
-            let (x, y) = (middle + to.x, middle + to.y);
-            match kind {
-                DotKind::Player(n) => {
-                    let color = look.player(*n);
-                    pen.fill(Path::ellipse([x, y], [7.5; 2]), Color::WHITE);
-                    pen.fill(Path::ellipse([x, y], [5.5; 2]), color);
-                }
-                DotKind::Foe if is_near => {
-                    let dot = Path::ellipse([x, y], [4.5; 2]);
-                    pen.glow(&dot, look.foe[1], 0.8);
-                    pen.fill(dot, look.foe[0]);
-                }
-                DotKind::Foe => pen.fill(Path::ellipse([x, y], [2.5; 2]), clear(look.foe[0], 0.7)),
-                DotKind::Sign(sign, color) => {
-                    pen.sign(*sign, x, y, 17.0, color.unwrap_or(look.gold));
-                }
-            }
-        }
+        format!("{}: {}", self.title, all.collect::<Vec<_>>().join("; "))
     }
 }
 
@@ -1182,6 +1096,12 @@ impl Meter {
         self.colors = Some(color);
         self
     }
+}
+
+impl Part for Meter {
+    fn size(&self, _: &Pen) -> [f32; 2] {
+        [240.0, 40.0]
+    }
 
     fn paint(&self, pen: &mut Pen, moved: &Moved) {
         let look = pen.look;
@@ -1198,6 +1118,19 @@ impl Meter {
         let colors = colors.unwrap_or(look.power);
         let colors = colors.map(|color| mix(color, Color::WHITE, full.hurt.max(full.pop) * 0.4));
         pen.bar([2.0, 24.0, 228.0, 14.0], full.now, full.before, colors);
+    }
+
+    fn values(&self) -> Vec<f32> {
+        vec![self.full]
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn words(&self) -> Vec<&str> {
+        vec![&self.name]
+    }
+
+    fn told(&self) -> String {
+        format!("{}: {}%", self.name, percent(self.full))
     }
 }
 
@@ -1239,8 +1172,14 @@ impl KeyTip {
         let key = (pen.wide(&key) + 14.0).max(27.0);
         (key + pen.wide(&words) + 50.0).ceil()
     }
+}
 
-    fn paint(&self, pen: &mut Pen) {
+impl Part for KeyTip {
+    fn size(&self, pen: &Pen) -> [f32; 2] {
+        [self.wide(pen), 40.0]
+    }
+
+    fn paint(&self, pen: &mut Pen, _: &Moved) {
         let lean = if pen.look.shape == HudShape::Slanted {
             8.8
         } else {
@@ -1252,6 +1191,23 @@ impl KeyTip {
         let [_, words] = self.words(pen);
         pen.write(words, 28.0 + wide, 20.0);
         pen.flip = flip;
+    }
+
+    fn with_keys(&self, keys: Keys) -> Option<Rc<dyn Part>> {
+        let key = keys(&self.action, self.player);
+        Some(Rc::new(Self {
+            key: key.unwrap_or_else(|| self.action.clone()),
+            ..self.clone()
+        }))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn words(&self) -> Vec<&str> {
+        vec![&self.words]
+    }
+
+    fn told(&self) -> String {
+        format!("{}: {}", self.key, self.words)
     }
 }
 
@@ -1283,5 +1239,15 @@ impl Drawn {
             size,
             paint: Rc::new(paint),
         }
+    }
+}
+
+impl Part for Drawn {
+    fn size(&self, _: &Pen) -> [f32; 2] {
+        self.size
+    }
+
+    fn paint(&self, pen: &mut Pen, _: &Moved) {
+        (self.paint)(pen.world, pen.canvas, pen.size);
     }
 }
