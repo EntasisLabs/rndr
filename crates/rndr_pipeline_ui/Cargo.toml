@@ -33,3 +33,11 @@ required-features = ["export"]
 [[example]]
 name = "robot_showcase"
 required-features = ["export"]
+
+[[example]]
+name = "axle_mech_studio"
+required-features = ["export"]
+
+[[example]]
+name = "ossified_brute_showcase"
+required-features = ["export"]

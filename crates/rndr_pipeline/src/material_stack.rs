@@ -471,6 +471,10 @@ impl MaterialLayer {
     }
 }
 
+fn default_patina_strength() -> f32 {
+    1.0
+}
+
 /// Substance-style declarative, serializable PBR material layer stack
 /// composited bottom-to-top and lowered into [`MaterialGraph`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -481,15 +485,21 @@ pub struct MaterialStack {
     pub layers: Vec<MaterialLayer>,
     /// Normal-map baking strength forwarded to [`BakedPbrMaps::normal_strength`].
     pub bump_strength: f32,
+    /// Global weathering multiplier (`0.0..=1.0`) applied to all finish layers
+    /// above index `0` (`0.0` = clean Base Finish, `1.0` = full Aged Finish).
+    #[serde(default = "default_patina_strength")]
+    pub patina_strength: f32,
 }
 
 impl MaterialStack {
-    /// Creates an empty [`MaterialStack`] with default `bump_strength = 1.0`.
+    /// Creates an empty [`MaterialStack`] with default `bump_strength = 1.0`
+    /// and `patina_strength = 1.0`.
     pub fn new(name: impl Into<String>) -> Self {
         Self {
             name: name.into(),
             layers: Vec::new(),
             bump_strength: 1.0,
+            patina_strength: 1.0,
         }
     }
 
@@ -498,6 +508,31 @@ impl MaterialStack {
     pub fn with_bump_strength(mut self, bump_strength: f32) -> Self {
         self.bump_strength = sanitize_bump_strength(bump_strength);
         self
+    }
+
+    /// Sets the global finish/weathering patina strength (`0.0..=1.0`).
+    #[must_use]
+    pub fn with_patina_strength(mut self, patina_strength: f32) -> Self {
+        self.patina_strength = clamp_finite(patina_strength, 0.0, 1.0, 1.0);
+        self
+    }
+
+    /// Mutably updates the global finish/weathering patina strength (`0.0..=1.0`).
+    pub fn set_patina_strength(&mut self, patina_strength: f32) {
+        self.patina_strength = clamp_finite(patina_strength, 0.0, 1.0, 1.0);
+    }
+
+    /// Computes the effective opacity of `layer` at `index`, scaling finish
+    /// layers (`index > 0`) by [`Self::patina_strength`].
+    #[inline]
+    pub fn effective_layer_opacity(&self, index: usize, layer: &MaterialLayer) -> f32 {
+        let base_opacity = clamp_finite(layer.opacity, 0.0, 1.0, 0.0);
+        if index == 0 {
+            base_opacity
+        } else {
+            let patina = clamp_finite(self.patina_strength, 0.0, 1.0, 1.0);
+            (base_opacity * patina).clamp(0.0, 1.0)
+        }
     }
 
     /// Appends a [`MaterialLayer`] to the top of the stack.
@@ -563,11 +598,11 @@ impl MaterialStack {
         let mut cur_height = g.add(MatNode::Constant(0.0));
         let mut has_base = false;
 
-        for layer in &self.layers {
+        for (index, layer) in self.layers.iter().enumerate() {
             if !layer.enabled {
                 continue;
             }
-            let opacity = clamp_finite(layer.opacity, 0.0, 1.0, 0.0);
+            let opacity = self.effective_layer_opacity(index, layer);
             if opacity <= 0.0 {
                 continue;
             }
@@ -680,9 +715,9 @@ impl MaterialStack {
         height: u32,
         masks: &GeometryMasks,
     ) -> Result<BakedPbrMaps, String> {
-        let has_custom_mask = self.layers.iter().any(|layer| {
+        let has_custom_mask = self.layers.iter().enumerate().any(|(idx, layer)| {
             layer.enabled
-                && clamp_finite(layer.opacity, 0.0, 1.0, 0.0) > 0.0
+                && self.effective_layer_opacity(idx, layer) > 0.0
                 && layer.custom_mask.is_some()
         });
 
@@ -718,11 +753,11 @@ impl MaterialStack {
         let inv_h = 1.0 / height as f32;
         let w = width as usize;
 
-        for layer in &self.layers {
+        for (index, layer) in self.layers.iter().enumerate() {
             if !layer.enabled {
                 continue;
             }
-            let opacity = clamp_finite(layer.opacity, 0.0, 1.0, 0.0);
+            let opacity = self.effective_layer_opacity(index, layer);
             if opacity <= 0.0 {
                 continue;
             }
@@ -1078,6 +1113,227 @@ impl MaterialStack {
                     mud_mask,
                 )
                 .with_opacity(0.85),
+            )
+    }
+
+    /// Production preset inspired by faceted industrial cobalt-and-graphite
+    /// robotics (`AXLE_07` look-dev):
+    /// 1. Base anodized cobalt bodywork coating
+    /// 2. Coating tonal variation (`TriplanarNoise`, `Normal`)
+    /// 3. Chamfer rub (`ChamferWear`, `Screen`) gleaming along beveled edges
+    /// 4. Recess buildup (`RecessGrime`, `Multiply`) inside joints & seams
+    /// 5. Hub tarnish (`RecessGrime`, `Overlay`) around mechanical collars
+    /// 6. Fine micro-scuffs (`ChamferWear`, `Add`) along narrow top facets
+    /// 7. Tread dust (`HeightBand` + `TopDust`, `Normal`) near lower chassis
+    pub fn cobalt_axle_mech(
+        cobalt: LinearRgb,
+        chamfer_steel: LinearRgb,
+        recess_soot: LinearRgb,
+        hub_tarnish: LinearRgb,
+        tread_dust: LinearRgb,
+    ) -> Self {
+        let dust_mask = SmartMask::HeightBand {
+            min_y: -0.25,
+            max_y: 0.45,
+            softness: 0.28,
+        }
+        .max(SmartMask::TopDust {
+            normal_threshold: 0.72,
+            sharpness: 3.4,
+            breakup_scale: 9.0,
+            seed: 851,
+        });
+
+        Self::new("AXLE_07 Cobalt Bodywork")
+            .with_bump_strength(1.65)
+            .with_patina_strength(0.65)
+            .with_layer(MaterialLayer::new(
+                "Base Cobalt Coating",
+                LayerSurface::solid(cobalt, 0.30, 0.62)
+                    .with_height(0.10)
+                    .with_variation(0.04, 6.0, 801),
+                SmartMask::Full,
+            ))
+            .with_layer(
+                MaterialLayer::new(
+                    "Coating Variation",
+                    LayerSurface::solid(
+                        LinearRgb::new(
+                            (cobalt.r * 1.28).min(1.0),
+                            (cobalt.g * 1.26).min(1.0),
+                            (cobalt.b * 1.22).min(1.0),
+                        ),
+                        0.34,
+                        0.58,
+                    ),
+                    SmartMask::TriplanarNoise {
+                        scale: 11.0,
+                        blend_sharpness: 2.5,
+                        octaves: 4,
+                        seed: 811,
+                    },
+                )
+                .with_opacity(0.32),
+            )
+            .with_layer(
+                MaterialLayer::new(
+                    "Chamfer Rub",
+                    LayerSurface::solid(chamfer_steel, 0.16, 0.94)
+                        .with_height(-0.14)
+                        .with_variation(0.08, 22.0, 823),
+                    SmartMask::ChamferWear {
+                        curvature_threshold: 0.56,
+                        sharpness: 5.2,
+                        scratch_scale: 16.0,
+                        scratch_contrast: 0.48,
+                        seed: 827,
+                    },
+                )
+                .with_opacity(0.92)
+                .with_blend_mode(StackBlendMode::Screen),
+            )
+            .with_layer(
+                MaterialLayer::new(
+                    "Recess Buildup",
+                    LayerSurface::solid(recess_soot, 0.88, 0.08).with_height(-0.08),
+                    SmartMask::RecessGrime {
+                        ao_weight: 0.72,
+                        curvature_weight: 0.28,
+                        contrast: 1.85,
+                        breakup_scale: 9.0,
+                        seed: 839,
+                    },
+                )
+                .with_opacity(0.86)
+                .with_blend_mode(StackBlendMode::Multiply),
+            )
+            .with_layer(
+                MaterialLayer::new(
+                    "Hub Tarnish",
+                    LayerSurface::solid(hub_tarnish, 0.54, 0.42).with_height(-0.04),
+                    SmartMask::RecessGrime {
+                        ao_weight: 0.45,
+                        curvature_weight: 0.55,
+                        contrast: 1.35,
+                        breakup_scale: 14.0,
+                        seed: 853,
+                    },
+                )
+                .with_opacity(0.55)
+                .with_blend_mode(StackBlendMode::Overlay),
+            )
+            .with_layer(
+                MaterialLayer::new(
+                    "Fine Scuffs",
+                    LayerSurface::solid(chamfer_steel, 0.20, 0.88).with_height(-0.08),
+                    SmartMask::ChamferWear {
+                        curvature_threshold: 0.60,
+                        sharpness: 6.5,
+                        scratch_scale: 34.0,
+                        scratch_contrast: 0.78,
+                        seed: 863,
+                    },
+                )
+                .with_opacity(0.45)
+                .with_blend_mode(StackBlendMode::Add),
+            )
+            .with_layer(
+                MaterialLayer::new(
+                    "Tread Dust",
+                    LayerSurface::solid(tread_dust, 0.92, 0.02)
+                        .with_height(0.06)
+                        .with_variation(0.12, 10.0, 877),
+                    dust_mask,
+                )
+                .with_opacity(0.38),
+            )
+    }
+
+    /// Production preset for dark-fantasy high-density ossified creature flesh:
+    /// 1. Pale ash-grey fibrous base flesh
+    /// 2. High-frequency triplanar muscle striation & scar micro-relief
+    /// 3. Deep necrotic crevice darkening inside rib valleys & joints
+    /// 4. Venous crimson subsurface undertone along thin membranes & tendons
+    /// 5. Bleached bony ridge highlights along ribs, horns & scar crests
+    pub fn ossified_brute_flesh(
+        pale_flesh: LinearRgb,
+        necrosis_crevice: LinearRgb,
+        bleached_bone: LinearRgb,
+        venous_blood: LinearRgb,
+    ) -> Self {
+        Self::new("Ossified Brute Flesh")
+            .with_bump_strength(2.4)
+            .with_patina_strength(0.88)
+            .with_layer(MaterialLayer::new(
+                "Base Pale Ash Flesh",
+                LayerSurface::solid(pale_flesh, 0.62, 0.0)
+                    .with_height(0.12)
+                    .with_variation(0.12, 11.0, 907),
+                SmartMask::Full,
+            ))
+            .with_layer(
+                MaterialLayer::new(
+                    "Muscle Striation Relief",
+                    LayerSurface::solid(
+                        LinearRgb::new(
+                            pale_flesh.r * 0.84,
+                            pale_flesh.g * 0.82,
+                            pale_flesh.b * 0.80,
+                        ),
+                        0.72,
+                        0.0,
+                    )
+                    .with_height(0.34),
+                    SmartMask::TriplanarNoise {
+                        scale: 28.0,
+                        blend_sharpness: 3.2,
+                        octaves: 4,
+                        seed: 919,
+                    },
+                )
+                .with_opacity(0.46),
+            )
+            .with_layer(
+                MaterialLayer::new(
+                    "Necrotic Crevice Grime",
+                    LayerSurface::solid(necrosis_crevice, 0.86, 0.0)
+                        .with_height(-0.20)
+                        .with_variation(0.14, 15.0, 929),
+                    SmartMask::RecessGrime {
+                        ao_weight: 0.68,
+                        curvature_weight: 0.32,
+                        contrast: 1.95,
+                        breakup_scale: 12.0,
+                        seed: 937,
+                    },
+                )
+                .with_opacity(0.92)
+                .with_blend_mode(StackBlendMode::Multiply),
+            )
+            .with_layer(
+                MaterialLayer::new(
+                    "Venous Blood Undertone",
+                    LayerSurface::solid(venous_blood, 0.42, 0.0),
+                    SmartMask::SubsurfaceThin {
+                        max_thickness: 0.48,
+                        softness: 0.35,
+                    },
+                )
+                .with_opacity(0.58),
+            )
+            .with_layer(
+                MaterialLayer::new(
+                    "Bleached Bone Ridge Wear",
+                    LayerSurface::solid(bleached_bone, 0.40, 0.02).with_height(0.14),
+                    SmartMask::ChamferWear {
+                        curvature_threshold: 0.57,
+                        sharpness: 4.0,
+                        scratch_scale: 14.0,
+                        scratch_contrast: 0.42,
+                        seed: 947,
+                    },
+                )
+                .with_opacity(0.76),
             )
     }
 }
@@ -2102,5 +2358,56 @@ mod tests {
         assert!(empty.move_layer(0, 0).is_err());
         assert!(empty.bake(4, 4, &masks).is_ok());
         assert!(empty.bake(0, 4, &masks).is_err());
+    }
+
+    #[test]
+    fn patina_strength_scales_finish_layers_and_wave4_presets_respond_to_geometry() {
+        let mut masks = GeometryMasks::flat(8, 8);
+        // Top-left (0, 0): flat panel; (4, 0): sharp convex chamfer; (0, 4): occluded concave recess.
+        masks.curvature[4] = 0.92;
+        masks.curvature[4 * 8] = 0.14;
+        masks.ambient_occlusion[4 * 8] = 0.10;
+        masks.thickness[6] = 0.12;
+
+        let axle_base = MaterialStack::cobalt_axle_mech(
+            LinearRgb::new(0.08, 0.17, 0.36),
+            LinearRgb::new(0.76, 0.81, 0.88),
+            LinearRgb::new(0.04, 0.045, 0.055),
+            LinearRgb::new(0.28, 0.22, 0.16),
+            LinearRgb::new(0.32, 0.30, 0.27),
+        )
+        .with_patina_strength(0.0);
+        let axle_aged = axle_base.clone().with_patina_strength(0.65);
+
+        let base_baked = axle_base.bake(8, 8, &masks).expect("axle base bake");
+        let aged_baked = axle_aged.bake(8, 8, &masks).expect("axle aged bake");
+
+        // At patina 0.0 (Base Finish), flat panel and chamfer have identical clean metallic coating.
+        assert_ne!(base_baked.albedo_rgba8, aged_baked.albedo_rgba8);
+        assert!(
+            pixel_luma(&aged_baked, 4, 0) > pixel_luma(&base_baked, 4, 0),
+            "Aged Finish must brighten convex chamfers via Chamfer Rub"
+        );
+        assert!(
+            pixel_luma(&aged_baked, 0, 4) < pixel_luma(&aged_baked, 0, 0),
+            "Aged Finish must darken occluded concave recesses via Recess Buildup"
+        );
+
+        let brute = MaterialStack::ossified_brute_flesh(
+            LinearRgb::new(0.56, 0.55, 0.52),
+            LinearRgb::new(0.09, 0.05, 0.05),
+            LinearRgb::new(0.78, 0.75, 0.68),
+            LinearRgb::new(0.44, 0.09, 0.08),
+        );
+        let brute_baked = brute.bake(8, 8, &masks).expect("brute bake");
+        assert!(
+            pixel_luma(&brute_baked, 0, 4) < pixel_luma(&brute_baked, 4, 0),
+            "Ossified Brute must darken crevices below bleached bony ridges"
+        );
+
+        // JSON round-trip preserves patina_strength and backward-compat default when omitted.
+        let json = serde_json::to_string(&axle_aged).expect("serialize axle");
+        let roundtrip: MaterialStack = serde_json::from_str(&json).expect("deserialize axle");
+        assert!((roundtrip.patina_strength - 0.65).abs() < 1e-6);
     }
 }

@@ -1,5 +1,6 @@
-//! Semantic dark-studio color palette, spacing, padding, and corner-radius
-//! tokens for the RNDR Material Studio UI and Node Graph canvas.
+//! Semantic dark-studio color palette, spacing, padding, corner-radius, and 3D
+//! look-dev viewport lighting tokens for the RNDR Material Studio & Finish
+//! Review workstation.
 //!
 //! All literal [`rndr_core::Color`] values, corner radii, and layout spacing
 //! constants live here so `preview.rs`, `studio.rs`, `main.rs`, and `lib.rs`
@@ -40,6 +41,8 @@ pub(crate) mod studio {
     pub const BG_CONTROL: Color = Color::rgb(0.118, 0.142, 0.194);
     pub const BG_STAGE_MATTE: Color = Color::rgb(0.022, 0.027, 0.038);
     pub const BG_MUTED_ROW: Color = Color::rgb(0.062, 0.070, 0.094);
+    pub const BG_OUTLINER_ACTIVE: Color = Color::rgb(0.165, 0.295, 0.490);
+    pub const BG_HUD_BAR: Color = Color::rgb(0.046, 0.058, 0.084);
 
     // Borders.
     pub const BORDER_SUBTLE: Color = Color::rgb(0.158, 0.188, 0.256);
@@ -56,6 +59,8 @@ pub(crate) mod studio {
     pub const CORAL_BG: Color = Color::rgb(0.30, 0.09, 0.13);
     pub const CYAN: Color = Color::rgb(0.18, 0.82, 0.96);
     pub const CYAN_BG: Color = Color::rgb(0.07, 0.23, 0.31);
+    pub const BLUE: Color = Color::rgb(0.34, 0.62, 0.98);
+    pub const BLUE_BG: Color = Color::rgb(0.12, 0.25, 0.45);
     pub const AMBER: Color = Color::rgb(0.98, 0.72, 0.22);
     pub const AMBER_BG: Color = Color::rgb(0.28, 0.20, 0.06);
     pub const VIOLET: Color = Color::rgb(0.68, 0.48, 0.98);
@@ -64,23 +69,31 @@ pub(crate) mod studio {
     pub const EMERALD_BG: Color = Color::rgb(0.07, 0.25, 0.17);
     pub const SLATE_TAG_BG: Color = Color::rgb(0.105, 0.125, 0.168);
 
-    // Opacity progress bar tokens.
+    // Opacity & patina progress bar tokens.
     pub const BAR_TRACK: Color = Color::rgb(0.048, 0.058, 0.082);
     pub const BAR_FILL_ACTIVE: Color = Color::rgb(0.18, 0.82, 0.96);
     pub const BAR_FILL_NORMAL: Color = Color::rgb(0.46, 0.56, 0.72);
     pub const BAR_FILL_MUTED: Color = Color::rgb(0.24, 0.28, 0.36);
+    pub const PATINA_FILL: Color = Color::rgb(0.32, 0.62, 0.98);
 
     // Layout dimensions.
     pub const HEADER_HEIGHT: f32 = 46.0;
     pub const LEFT_PANEL_WIDTH: f32 = 280.0;
+    pub const LEFT_OUTLINER_WIDTH: f32 = 300.0;
     pub const RIGHT_PANEL_WIDTH: f32 = 340.0;
+    pub const FINISH_BOTTOM_HEIGHT: f32 = 242.0;
+    pub const FINISH_THUMBS_WIDTH: f32 = 326.0;
+    pub const VIEWPORT_HUD_HEIGHT: f32 = 28.0;
     pub const SHADERBALL_VIEW_SIZE: f32 = 312.0;
     pub const THUMB_VIEW_SIZE: f32 = 72.0;
+    pub const MINI_THUMB_SIZE: f32 = 62.0;
     pub const SWATCH_SIZE: f32 = 14.0;
+    pub const SWATCH_SMALL: f32 = 11.0;
     pub const DOT_SIZE: f32 = 8.0;
     pub const BUTTON_HEIGHT: f32 = 24.0;
     pub const SMALL_BUTTON_HEIGHT: f32 = 22.0;
     pub const BAR_HEIGHT: f32 = 4.0;
+    pub const PATINA_BAR_HEIGHT: f32 = 6.0;
     pub const BORDER_THIN: f32 = 1.0;
 
     // Spacing / gap tokens.
@@ -108,8 +121,8 @@ pub(crate) mod studio {
     pub const RADIUS_LG: f32 = 8.0;
 }
 
-/// Visual tokens for the vector [`rndr_paint::Canvas`] Material Node Graph
-/// renderer.
+/// Visual tokens for the vector [`rndr_paint::Canvas`] Material Node Graph and
+/// Finish Review Shader Editor strip.
 pub(crate) mod graph {
     use rndr_core::Color;
 
@@ -175,4 +188,37 @@ pub(crate) mod graph {
     pub const GRID_DOT_R: f32 = 1.05;
     pub const GRID_MAJOR_DOT_R: f32 = 1.6;
     pub const CANVAS_FIT_MARGIN: f32 = 20.0;
+}
+
+/// 3D Vulkan Finish Review look-dev studio sky, lights, and neutral PBR
+/// material base factors.
+pub(crate) mod viewport3d {
+    use rndr_core::Color;
+
+    // Neutral white base factor so baked PBR albedo map controls 100% of color.
+    pub const MATERIAL_WHITE: Color = Color::rgb(1.0, 1.0, 1.0);
+    // Dark graphite gunmetal for mechanical secondary collars/optics.
+    pub const GRAPHITE_TRIM: Color = Color::rgb(0.18, 0.20, 0.24);
+    // Cyan sensor optic glow accent.
+    pub const SENSOR_GLOW: Color = Color::rgb(0.24, 0.88, 1.0);
+
+    // Daylight-blue look-dev studio backdrop for hard-surface AXLE_07 review.
+    pub const MECH_SKY_TOP: Color = Color::rgb(0.36, 0.47, 0.64);
+    pub const MECH_SKY_HORIZON: Color = Color::rgb(0.48, 0.58, 0.73);
+    pub const MECH_SKY_GROUND: Color = Color::rgb(0.24, 0.29, 0.37);
+
+    // Moody slate-blue gallery backdrop for sculpted Ossified Brute review.
+    pub const BRUTE_SKY_TOP: Color = Color::rgb(0.16, 0.20, 0.27);
+    pub const BRUTE_SKY_HORIZON: Color = Color::rgb(0.26, 0.31, 0.39);
+    pub const BRUTE_SKY_GROUND: Color = Color::rgb(0.11, 0.13, 0.17);
+
+    // 3-point look-dev lighting rig.
+    pub const KEY_SUN: Color = Color::rgb(0.98, 0.98, 1.0);
+    pub const KEY_SPOT: Color = Color::rgb(0.96, 0.97, 1.0);
+    pub const WARM_BOUNCE: Color = Color::rgb(1.0, 0.84, 0.66);
+    pub const COOL_RIM: Color = Color::rgb(0.55, 0.80, 1.0);
+    pub const FRONT_FILL: Color = Color::rgb(0.84, 0.90, 0.98);
+
+    // Subtle matte turntable disc underneath hero look-dev asset.
+    pub const TURNTABLE_DECK: Color = Color::rgb(0.18, 0.22, 0.29);
 }
