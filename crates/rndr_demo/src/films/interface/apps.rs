@@ -6,7 +6,7 @@ use rndr_paint::{Canvas, Cap, FillRule, Join, Path, PathGradient, SceneLayer, St
 use rndr_ui::{AvatarStatus, CalendarDate};
 
 use crate::making::{blend, mix, smooth};
-use crate::style::ink;
+use crate::style::{ink, EDGE, NEAR, ROOM, TIGHT, WIDE};
 
 /// Something that goes on by itself.
 pub(super) trait Lives: UiConsumer<Action = ()> + 'static {
@@ -103,8 +103,8 @@ impl UiConsumer for Player {
         let clock = |time: f32| format!("{}:{:02}", time as u32 / 60, time as u32 % 60);
         Column {
             height: Fill,
-            padding: 20,
-            gap: 12,
+            padding: EDGE,
+            gap: ROOM,
             align: Stretch,
             cover: Canvas(
                 "Cover",
@@ -114,7 +114,7 @@ impl UiConsumer for Player {
             name: Row {
                 align: Center,
                 words: Column {
-                    gap: 2,
+                    gap: TIGHT,
                     title: Text("Night Drive", role = Title),
                     by: Text("The Borrow Checkers", role = Secondary),
                 },
@@ -134,7 +134,7 @@ impl UiConsumer for Player {
                 left: Text(clock(214.0), role = Caption),
             },
             keys: Row {
-                gap: 14,
+                gap: ROOM,
                 justify: Center,
                 align: Center,
                 back: IconButton(Icon::ChevronsLeft, label = "Back"),
@@ -194,8 +194,8 @@ impl UiConsumer for Chat {
         Column {
             height: Fill,
             top: Row {
-                gap: 12,
-                padding: 12,
+                gap: ROOM,
+                padding: ROOM,
                 align: Center,
                 title: Text("Release night", role = Heading),
                 push: Spacer,
@@ -227,8 +227,8 @@ impl UiConsumer for Chat {
                 },
             },
             write: Row {
-                gap: 8,
-                padding: 12,
+                gap: NEAR,
+                padding: ROOM,
                 align: Center,
                 me: Avatar("Ada", size = 28),
                 draft: Composer("Message", value = draft, placeholder = "Write to everyone"),
@@ -322,11 +322,11 @@ impl UiConsumer for Sales {
         ];
         Column {
             height: Fill,
-            padding: 22,
-            gap: 14,
+            padding: EDGE,
+            gap: ROOM,
             align: Stretch,
             top: Row {
-                gap: 8,
+                gap: NEAR,
                 align: Center,
                 title: Text("Tonight", role = Title),
                 live: Badge("Live", tone = Success),
@@ -335,12 +335,12 @@ impl UiConsumer for Sales {
                 more: IconButton(Icon::SlidersHorizontal, label = "Filters"),
             },
             cards: Row {
-                gap: 12,
+                gap: ROOM,
                 each: for (name, value, change) in cards {
                     Card {
                         key: name,
                         title: name,
-                        gap: 4,
+                        gap: TIGHT,
                         value: RollingNumber(value, role = Title),
                         change: Badge(change, tone = Success),
                     }
@@ -387,8 +387,8 @@ impl UiConsumer for Week {
         let count = 3 + (self.at * 0.6) as usize;
         Column {
             height: Fill,
-            padding: 14,
-            gap: 10,
+            padding: ROOM,
+            gap: ROOM,
             align: Stretch,
             week: HourGrid {
                 label: "Week",
@@ -452,12 +452,12 @@ impl UiConsumer for Code {
             .collect();
         Column {
             height: Fill,
-            padding: 14,
-            gap: 10,
+            padding: ROOM,
+            gap: ROOM,
             align: Stretch,
             top: Row {
                 align: Center,
-                gap: 8,
+                gap: NEAR,
                 name: Text("lamp.rs", role = Heading),
                 kind: Badge("Rust", tone = Accent),
                 push: Spacer,
@@ -493,8 +493,8 @@ impl UiConsumer for Settings {
         let at = self.at;
         Column {
             height: Fill,
-            padding: 22,
-            gap: 16,
+            padding: EDGE,
+            gap: WIDE,
             align: Stretch,
             title: Text("Display", role = Title),
             look: Segmented(
@@ -551,13 +551,13 @@ impl UiConsumer for Trains {
         let rows = (0..4).map(|row| (row, TRAINS[(first + row) % TRAINS.len()]));
         Column {
             height: Fill,
-            padding: 20,
-            gap: 12,
+            padding: EDGE,
+            gap: ROOM,
             title: Text("Departures", role = Title),
             rows: for (row, (time, place, gate)) in rows {
                 Row {
                     key: row,
-                    gap: 18,
+                    gap: WIDE,
                     time: SplitFlap(time, cells = 5),
                     place: SplitFlap(place, cycle = true, cells = 6),
                     gate: SplitFlap(gate, cycle = true, cells = 2),

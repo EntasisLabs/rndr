@@ -32,6 +32,7 @@ const REST: f32 = 2.4;
 
 const NAME: Style = Style::new().size(64.0);
 const LINE: Style = Style::new().size(19.0);
+const MADE: Style = Style::new().size(15.0).opacity(0.85);
 const POSTER: [f32; 2] = [160.0, 90.0];
 
 /// What someone did.
@@ -222,7 +223,7 @@ impl UiConsumer for Cinema {
                     gap: LINES,
                     name: Text(title.name, role = Title, style = NAME),
                     line: Text(title.line, style = LINE),
-                    with: Text(title.made_with, role = Secondary),
+                    with: Text(title.made_with, style = MADE),
                     room: Spacer(size = 8),
                     watch: Button("Watch", icon = Icon::Play, variant = Primary, on_press = Go),
                     apart: Spacer(size = 14),

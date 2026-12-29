@@ -1,5 +1,7 @@
 # rndr
 
+[![Six short films made with rndr: a sunrise over a lake, a watch, a street after rain, apps on glass, a paper sea and a galaxy](docs/images/demo/reel.webp)](crates/rndr_demo/README.md)
+
 **A native desktop application toolkit for Rust, built around an application-owned world.**
 
 Build interfaces from entities and components, compose them with retained semantic UI,
@@ -10,7 +12,21 @@ rndr brings UI, document editing and desktop integration into one explicit frame
 lifecycle. The application owns its state; components express behavior; the renderer
 presents the result. There is no third-party ECS or external layout engine.
 
-![A glass workspace built from rndr::ui components: sidebar, segmented control, skeleton lines and a composer over a live backdrop](docs/images/workspace-glass.png)
+Everything above comes from one Rust program that draws it as you watch. The scenes, their
+materials and their music are all made in code. Open it yourself:
+
+```sh
+cargo run --release -p rndr_demo
+```
+
+| | | |
+| --- | --- | --- |
+| ![A boat on a lake as the sun rises through a ring](docs/images/demo/first-light.jpg) | ![The gears of a watch](docs/images/demo/movement.jpg) | ![A street at night with neon signs](docs/images/demo/after-rain.jpg) |
+| **First Light**<br>Terrain, mist, light and water | **Movement**<br>Solids drawn and cut in code | **After Rain**<br>Live 2D canvases on 3D walls |
+| ![Seven apps on sheets of glass](docs/images/demo/interface.jpg) | ![A paper whale leaps over a boat](docs/images/demo/paper-sea.jpg) | ![A galaxy and a ringed planet](docs/images/demo/stardust.jpg) |
+| **Interface**<br>Seven real apps, all running | **Paper Sea**<br>Only the 2D canvas | **Stardust**<br>Eleven thousand points of light |
+
+[How they are made](crates/rndr_demo/README.md), and how to save one as a picture or a video.
 
 ## What you can build
 
@@ -24,11 +40,35 @@ presents the result. There is no third-party ECS or external layout engine.
   tray menus, hidden windows, asynchronous tasks and bounded streaming feeds.
 - **Graphics and embedded surfaces.** Draw paths, images and layers, build pan/zoom
   scenes, or embed a PTY-backed terminal without making it a core dependency.
+- **3D scenes, films and games.** Build and animate a scene in the studio, put live
+  canvases on its walls, make its people, and turn it into a game or a video. These
+  crates are newer and [not published yet](#3d-animation-and-games).
 
 These are working capabilities with examples, not a claim that every component,
 platform or editing path is production-certified. See [status and boundaries](#status-and-boundaries).
 
+### 3D, animation and games
+
+| | |
+| --- | --- |
+| ![The studio: a library, a level with coins and a goal, and its sky](docs/images/studio.jpg) | ![Someone made with rndr_character](docs/images/person.jpg) |
+| **The studio.** Build a scene, animate it, play it and share it.<br>`cargo run --release -p rndr_motion_ui` | **People.** A build, a face, hair and clothes, with bones and moves, as a `.glb`.<br>[`rndr_character`](crates/rndr_character/README.md) |
+
+A game can be a few lines over a level, with a hero, enemies, a HUD, sounds and gamepads:
+
+```sh
+cargo run --release -p rndr_game --example co_op_brawl   # two friends against waves of thugs
+cargo run --release -p rndr_game --example five_games    # five genres, and what their HUDs can be
+```
+
+These crates aren't on crates.io yet. Depend on them from git, and expect them to change.
+Start with [`rndr_game`](crates/rndr_game/README.md) for a game,
+[`rndr_motion`](crates/rndr_motion/README.md) for a scene in an application, or
+[`rndr_animation`](crates/rndr_animation/README.md) for drawn cutscenes.
+
 ### Glass components and effects
+
+![A glass workspace built from rndr::ui components: sidebar, segmented control, skeleton lines and a composer over a live backdrop](docs/images/workspace-glass.png)
 
 `rndr::ui` ships a set of glass-ready components: `Sidebar`, `SegmentedControl`,
 `Composer`, `RadioGroup`, `Accordion`, `ComboBox`, `HoverCard`, `ToastStack`,
@@ -55,7 +95,7 @@ with it; `Dissolve` breaks it up in fine noise. Both work under WebGL2.
 
 ![The same card through each filter, a duotone-then-halftone chain, and a CRT backdrop panel](docs/images/filters.png)
 
-The workspace above is a handful of mounts. The host owns selection and decides
+The workspace at the top of this section is a handful of mounts. The host owns selection and decides
 what each event means:
 
 ```rust
@@ -102,6 +142,9 @@ is required; the repository follows the stable toolchain.
 ```sh
 git clone https://github.com/EntasisLabs/rndr.git
 cd rndr
+
+# Six short films, in a cinema.
+cargo run --release -p rndr_demo
 
 # A minimal native window.
 cargo run -p idle
@@ -205,8 +248,15 @@ Application state, systems and document authorities
 | [`rndr_liquid_ui`](crates/rndr_liquid_ui) | Liquid blocks mounted natively in markdown views, with a `LiquidHost` for app behavior |
 | [`rndr_canvas`](crates/rndr_canvas) | Headless canvas documents: nodes, transactions, undo, geometry and storage; reads Medousa Create v3 scenes |
 | [`rndr_canvas_ui`](crates/rndr_canvas_ui) | Paints and edits `rndr_canvas` documents: scene painter, editing tools (shapes, connected and curved arrows, pen, highlighter, laser, copy and paste), overlay, floating whiteboard controls (tool dock, style panel, context menu, dot grid, minimap, gliding camera), peer cursors and selections for collaboration, or a fixed toolbar, layers and inspector |
+| [`rndr_kit`](crates/rndr_kit) | Declarative screens over `rndr_ui`: a struct, a view and an action enum. Not published yet |
+| [`rndr_motion`](crates/rndr_motion) | 3D scenes with live canvases on their surfaces, keyframes, solids and play. Not published yet |
+| [`rndr_motion_ui`](crates/rndr_motion_ui) | The studio to make them in, and the player and HUD of a game. Not published yet |
 | [`rndr_game`](crates/rndr_game) | Small 3D games in a few lines, over `rndr_motion` and its editor. Not published yet |
 | [`rndr_character`](crates/rndr_character) | People for games: build, face, clothes, bones and moves, as `.glb` files. Not published yet |
+| [`rndr_pipeline`](crates/rndr_pipeline) | 3D assets without a window: sculpting, modeling, baking, materials and rigs. Not published yet |
+| [`rndr_animation`](crates/rndr_animation) | Drawn animation and cutscenes: exposure sheets, parallax cameras, 2D rigs and subtitles. Not published yet |
+| [`rndr_space`](crates/rndr_space) | Points and curves in 3D to look at, travel through and choose from. Not published yet |
+| [`rndr_demo`](crates/rndr_demo) | Six short films made with all of this. Not published |
 | [`rndr_term`](crates/rndr_term) | Optional embedded terminal: PTY, VT state and cell projection |
 | [`rndr_media`](crates/rndr_media) | Optional native video and audio playback. Off by default. GStreamer on Linux, AVFoundation on macOS |
 | [`rndr_browser`](crates/rndr_browser) | Optional embedded browser. Off by default. Publish-eligible and ordered before the facade. macOS WKWebView, Windows WebView2, and Linux WebKitGTK on X11 |
@@ -236,6 +286,9 @@ available, but observation still requires an explicit application-session opt-in
 
 | Explore | Command |
 | --- | --- |
+| Six short films, all made in code | `cargo run --release -p rndr_demo` |
+| The studio for 3D scenes, animation and games | `cargo run --release -p rndr_motion_ui` |
+| A co-op brawl for two | `cargo run --release -p rndr_game --example co_op_brawl` |
 | Controls and themes | `cargo run -p rndr --example ui_gallery --features observe` |
 | Declarative screens: todo list, dialog, toast with undo | `cargo run -p rndr_kit --example todo` |
 | Declarative dashboard: a toolbar of icon buttons, cards, a dismissible callout and a sheet | `cargo run -p rndr_kit --example dashboard` |

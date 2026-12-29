@@ -23,7 +23,7 @@ pub(super) const TITLE: Title = Title {
     id: "movement",
     poster: include_bytes!("../../posters/movement.jpg"),
     name: "Movement",
-    line: "A hundred parts, drawn and cut in code, find their place and tick.",
+    line: "Fifty-odd parts, drawn and cut in code, find their place and tick.",
     made_with: "Solids, metals and a very small depth of field",
     seconds: 26.0,
     best: 11.0,

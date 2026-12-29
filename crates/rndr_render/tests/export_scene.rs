@@ -469,6 +469,8 @@ fn a_frame_as_a_canvas_is_the_same_picture() {
     let furthest = furthest.map(|(a, b)| a.abs_diff(*b)).max();
     assert!(furthest <= Some(1), "{furthest:?}");
     // And there is something in it.
-    assert_eq!(pixel(&canvas, 119, 79)[3], 255);
-    assert_ne!(pixel(&canvas, 119, 79), pixel(&canvas, 20, 40));
+    let back = pixel(&canvas, 119, 79);
+    assert_eq!(back[3], 255);
+    let drawn = canvas.rgba.chunks(4).filter(|p| *p != back).count();
+    assert!((1200..2400).contains(&drawn), "{drawn} pixels");
 }

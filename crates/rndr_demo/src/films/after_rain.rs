@@ -30,7 +30,7 @@ pub(super) const TITLE: Title = Title {
     line: "Every sign on this street is a live screen, and nobody in it was drawn by hand.",
     made_with: "Made people, wet ground that mirrors, and 2D canvases on 3D walls",
     seconds: 28.0,
-    best: 10.5,
+    best: 18.5,
     make: || Box::new(AfterRain::new()),
     music,
 };
@@ -1010,7 +1010,7 @@ impl Film for AfterRain {
         let letters = Letters::new(54.0, 300).apart(0.36 + 0.01 * (at - 22.0));
         frame.write(
             "AFTER RAIN",
-            [0.0, 0.0],
+            [0.0, -452.0],
             Side::Middle,
             letters,
             Color::WHITE.with_alpha(0.94 * shown),

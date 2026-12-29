@@ -19,7 +19,7 @@ pub(super) const TITLE: Title = Title {
     line: "A little boat meets something very large. Cut from paper, sheet by sheet.",
     made_with: "Only the 2D canvas: paths, gradients and soft shadows",
     seconds: 28.0,
-    best: 14.4,
+    best: 13.2,
     make: || Box::new(PaperSea),
     music,
 };
@@ -469,34 +469,32 @@ fn whale(canvas: &mut Canvas, at: f32) {
     canvas.pop_transform();
 }
 
-/// Drops of paper that fly up where it comes out and goes in.
+/// Drops of paper that fly up from the water where it comes out and goes in.
 fn splash(canvas: &mut Canvas, at: f32) {
-    for (when, x, way) in [
-        (COMES + 0.5, -330.0, 1.0),
-        (GONE - 2.3, 560.0, 1.0),
-        (GONE - 0.7, 520.0, -1.0),
+    // When, where, over how wide a place, and for how long.
+    for (when, x, wide, long) in [
+        (COMES + 0.3, -430.0, 230.0, 1.4),
+        (GONE - 2.0, 540.0, 190.0, 1.6),
     ] {
-        let since = at - when;
-        if !(0.0..2.2).contains(&since) {
-            continue;
-        }
-        for drop in 0..34_u32 {
+        for drop in 0..80_u32 {
+            let since = at - when - chance(drop + 200) * long;
+            if !(0.0..1.7).contains(&since) {
+                continue;
+            }
+            // Those in the middle go up, and those at the sides go out.
+            let side = between(drop, -1.0, 1.0);
             let speed = [
-                between(drop, -260.0, 260.0) + way * 60.0,
-                between(drop + 40, -560.0, -250.0),
+                side * between(drop + 20, 60.0, 230.0),
+                between(drop + 40, -620.0, -300.0) * (1.0 - 0.5 * side.abs()),
             ];
             let place = [
-                x + speed[0] * since,
-                150.0 + speed[1] * since + 330.0 * since * since,
+                x + side * wide + speed[0] * since,
+                290.0 + speed[1] * since + 420.0 * since * since,
             ];
-            let size = between(drop + 80, 7.0, 21.0) * (1.0 - since / 2.3);
+            let size = between(drop + 80, 5.0, 17.0) * (1.0 - since / 1.8);
             let color = blend(ink(0x9fc4ff), Color::WHITE, chance(drop + 120));
-            scrap(
-                canvas,
-                Path::ellipse(place, [size, size * 1.25]),
-                color,
-                6.0,
-            );
+            let drop = Path::ellipse(place, [size, size * 1.25]);
+            scrap(canvas, drop, color, 6.0);
         }
     }
 }

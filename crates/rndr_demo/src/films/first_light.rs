@@ -117,8 +117,8 @@ impl FirstLight {
         let mut still = Vec::new();
         let stone = matte(0.82);
         let gate = Piece::cut(
-            ring([0.0; 2], REACH, 24),
-            vec![ring([0.0; 2], REACH * 0.86, 24)],
+            ring([0.0; 2], REACH, 80),
+            vec![ring([0.0; 2], REACH * 0.86, 80)],
             Make::Standing,
             3.4,
             0.12,

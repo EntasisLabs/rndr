@@ -19,3 +19,10 @@ pub const APART: f32 = 14.0;
 pub const UNDER: f32 = 6.0;
 /// The corners of a poster.
 pub const ROUND: f32 = 10.0;
+
+/// Between what is in the apps of Interface, from the smallest to the edge of an app.
+pub const TIGHT: f32 = 3.0;
+pub const NEAR: f32 = 8.0;
+pub const ROOM: f32 = 12.0;
+pub const WIDE: f32 = 17.0;
+pub const EDGE: f32 = 21.0;
