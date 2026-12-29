@@ -2992,3 +2992,139 @@ fn qem_lod_simplification_renders_cleanly_through_glb_pipeline() {
         "QEM-simplified LOD1 blue mesh should render visibly: {center:?}"
     );
 }
+
+/// A white floor in the dark, seen from above, with a box over its left half when `box_at` says
+/// where.
+fn dark_room(stage: &Stage, box_at: Option<Vec3>, lights: Vec<rndr_motion::LocalLight>) {
+    let mut scene = stage.scene.lock().unwrap();
+    scene.light = Light {
+        intensity: 0.0,
+        ambient: 0.0,
+        ..Light::default()
+    };
+    scene.ao_strength = 0.0;
+    scene.camera = OrbitCamera {
+        target: Vec3::ZERO,
+        yaw: 0.0,
+        pitch: 1.5,
+        distance: 9.0,
+        ..OrbitCamera::default()
+    };
+    let floor = Cube {
+        position: Vec3::new(0.0, -0.1, 0.0),
+        scale: Vec3::new(12.0, 0.2, 12.0),
+        color: Color::WHITE,
+        ..Cube::default()
+    };
+    let block = box_at.map(|position| Cube {
+        position,
+        scale: Vec3::splat(0.5),
+        color: Color::BLACK,
+        ..Cube::default()
+    });
+    scene.cubes = std::iter::once(floor).chain(block).collect();
+    scene.lights = lights;
+}
+
+#[test]
+fn what_is_in_the_way_of_a_lamp_a_spot_or_a_panel_casts_a_shadow() {
+    use rndr_motion::LocalLight;
+
+    let above = Vec3::new(0.0, 3.0, 0.0);
+    let lights = [
+        LocalLight::point(above, Color::WHITE, 20.0, 12.0),
+        LocalLight::spot(above, Vec3::NEG_Y, Color::WHITE, 20.0, 12.0, 0.7, 0.9),
+        // So wide that it needs maps all around.
+        LocalLight::spot(above, Vec3::NEG_Y, Color::WHITE, 20.0, 12.0, 1.4, 1.5),
+        LocalLight::area(above, Vec3::X, Vec3::Z, 0.3, 0.3, Color::WHITE, 60.0, 12.0),
+        LocalLight::area(above, Vec3::Z, Vec3::X, 0.3, 0.3, Color::WHITE, 60.0, 12.0),
+    ];
+    // The box is to the right, so its shadow is farther to the right.
+    let block = Vec3::new(0.7, 1.5, 0.0);
+    let mut stage = Stage::new();
+    let mut shine = 0;
+    for light in lights {
+        let mut brightness = |block, light| {
+            dark_room(&stage, block, vec![light]);
+            let image = stage.draw();
+            // Past where the box is seen itself, and just as far on the other side.
+            [89, 128 - 89].map(|x| pixel(&image, x, 64)[1])
+        };
+        let clear = brightness(None, light);
+        if clear[0] < 10 {
+            // A panel shines to one side.
+            assert!(matches!(
+                light.kind,
+                rndr_motion::LocalLightKind::Area { .. }
+            ));
+            continue;
+        }
+        shine += 1;
+        let [shaded, other] = brightness(Some(block), light);
+        assert!(
+            shaded * 4 < clear[0],
+            "{shaded} of {clear:?} under {light:?}"
+        );
+        assert!((other - clear[1]).abs() < 4, "{other} of {clear:?}");
+        let through = brightness(Some(block), light.without_shadows());
+        assert!((through[0] - clear[0]).abs() < 4, "{through:?} {clear:?}");
+    }
+    assert_eq!(shine, 4);
+}
+
+#[test]
+fn a_shadow_goes_along_and_a_lamp_is_not_in_its_own_way() {
+    use rndr_motion::LocalLight;
+
+    let above = Vec3::new(0.0, 3.0, 0.0);
+    let lamp = LocalLight::point(above, Color::WHITE, 20.0, 12.0);
+    let mut stage = Stage::new();
+    dark_room(&stage, None, vec![lamp]);
+    let clear = stage.draw();
+    let bright = |image: &RgbaImage, x| pixel(image, x, 64)[1];
+    let sides = [89, 39];
+
+    // A box that goes from one side to the other, with the same maps.
+    for (x, shaded) in [(0.7, 0), (-0.7, 1), (0.7, 0)] {
+        dark_room(&stage, Some(Vec3::new(x, 1.5, 0.0)), vec![lamp]);
+        let image = stage.draw();
+        let [here, there] = [sides[shaded], sides[1 - shaded]];
+        assert!(bright(&image, here) * 4 < bright(&clear, here));
+        assert!((bright(&image, there) - bright(&clear, there)).abs() < 4);
+    }
+
+    // It hangs in a bulb, or in a shape that glows.
+    let same = |stage: &mut Stage, what: &str| {
+        let image = stage.draw();
+        for x in sides {
+            let apart = (bright(&image, x) - bright(&clear, x)).abs();
+            assert!(apart < 4, "{what} holds the light back by {apart}");
+        }
+    };
+    dark_room(&stage, Some(above), vec![lamp]);
+    stage.scene.lock().unwrap().cubes[1].shape = Shape::Sphere;
+    same(&mut stage, "a bulb");
+    dark_room(&stage, Some(above - Vec3::Y * 0.3), vec![lamp]);
+    stage.scene.lock().unwrap().cubes[1].look.glow = 1.0;
+    same(&mut stage, "a panel that glows");
+}
+
+#[test]
+fn nothing_has_specks_where_a_lamp_shines_along_it() {
+    use rndr_motion::LocalLight;
+
+    // A low lamp beside a wall, where its light goes flat over the floor.
+    let lamp = LocalLight::point(Vec3::new(-4.0, 0.7, 0.0), Color::WHITE, 40.0, 16.0);
+    let mut stage = Stage::new();
+    let mut draw = |lamp| {
+        dark_room(&stage, None, vec![lamp]);
+        stage.draw()
+    };
+    let [with, without] = [lamp, lamp.without_shadows()].map(&mut draw);
+    for y in 8..120 {
+        for x in 8..120 {
+            let [a, b] = [&with, &without].map(|image| pixel(image, x, y)[1]);
+            assert!((a - b).abs() < 5, "{a} for {b} at {x} {y}");
+        }
+    }
+}

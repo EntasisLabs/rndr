@@ -1,8 +1,8 @@
 // Multi-light PBR evaluation (point, spot, and rectangular area lights).
 //
-// Self-contained WGSL module designed to be concatenated into `viewport.wgsl`
-// after `csm.wgsl` and `tonemap.wgsl`, with zero ordering dependencies and
-// zero identifier collisions across all viewport shader modules.
+// Designed to be concatenated into `viewport.wgsl` with `lamps.wgsl`, which says what
+// each light can't reach. No other dependencies, and zero identifier collisions across
+// all viewport shader modules.
 //
 // `LightsUniform` layout (644 f32s = 2576 bytes, 16-byte aligned):
 // - floats   0..4   (bytes    0..16): `header: vec4<f32>` (`x = count`, `yzw = 0`)
@@ -244,7 +244,13 @@ fn ll_eval_area(
     return LocalLightOut(diff_out * cc_atten * base_rad, (spec_out * cc_atten + cc_out) * base_rad);
 }
 
+fn ll_brightest(c: vec3<f32>) -> f32 {
+    return max(c.r, max(c.g, c.b));
+}
+
 // Evaluates all active local lights (point, spot, rectangular area) at `world`.
+// `even` and `dip` are for their shadows, see `lamp_reaches`. `spill` is the part of the
+// light that gets there in any case.
 fn eval_local_lights(
     lights: LightsUniform,
     world: vec3<f32>,
@@ -254,6 +260,9 @@ fn eval_local_lights(
     metallic: f32,
     roughness: f32,
     clearcoat: f32,
+    even: vec3<f32>,
+    dip: f32,
+    spill: f32,
 ) -> LocalLightOut {
     let count = min(u32(max(lights.header.x, 0.0) + 0.5), LL_MAX_LIGHTS);
     if (count == 0u) {
@@ -275,8 +284,12 @@ fn eval_local_lights(
         let kind = light.color_intensity.w;
         if (kind > 1.5) {
             let area = ll_eval_area(light, world, n, v, n_dot_v, albedo, f0, metal, rough, cc);
-            diff_sum += area.diffuse;
-            spec_sum += area.specular;
+            if (max(ll_brightest(area.diffuse), ll_brightest(area.specular)) <= 0.0) {
+                continue;
+            }
+            let reaches = mix(lamp_reaches(i, light, world, even, dip), 1.0, spill);
+            diff_sum += area.diffuse * reaches;
+            spec_sum += area.specular * reaches;
             continue;
         }
 
@@ -294,6 +307,11 @@ fn eval_local_lights(
             if (atten <= 0.0) {
                 continue;
             }
+        }
+
+        atten *= mix(lamp_reaches(i, light, world, even, dip), 1.0, spill);
+        if (atten <= 0.0) {
+            continue;
         }
 
         let radiance = light.color_intensity.rgb * atten;

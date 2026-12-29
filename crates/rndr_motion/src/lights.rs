@@ -29,10 +29,14 @@ const KIND_POINT: f32 = 0.0;
 const KIND_SPOT: f32 = 1.0;
 const KIND_AREA: f32 = 2.0;
 
-struct PackedLight {
-    original_index: usize,
-    importance: f32,
-    data: [f32; LOCAL_LIGHT_FLOATS],
+/// A light that is drawn.
+pub(crate) struct PackedLight {
+    /// Where it is in [`Scene3d::lights`](crate::Scene3d::lights).
+    pub original_index: usize,
+    /// Brighter and nearer ones matter more.
+    pub importance: f32,
+    /// `LocalLightGpu` in `lights.wgsl`.
+    pub data: [f32; LOCAL_LIGHT_FLOATS],
 }
 
 /// Epic / UE4 smooth windowed inverse-square distance attenuation.
@@ -175,14 +179,13 @@ fn pack_single_light(
     })
 }
 
-/// Packs scene [`LocalLight`]s into a flat `f32` buffer matching `LightsUniform` in `lights.wgsl`.
+/// Chooses and converts the scene [`LocalLight`]s that are drawn.
 ///
 /// - Converts authored sRGB [`Color`](rndr_core::Color) to linear RGB matching `viewport.rs`.
 /// - Filters out lights with zero/negative intensity, zero/negative range, or non-finite parameters.
 /// - When more than [`MAX_LOCAL_LIGHTS`] valid lights exist, prioritizes deterministically by
 ///   `intensity / (distance_squared(position, focus) + 1.0)` (breaking ties by original index).
-/// - Always returns exactly [`LIGHTS_UNIFORM_FLOATS`] floats (644 floats = 2576 bytes).
-pub(crate) fn pack_lights(lights: &[LocalLight], focus: Vec3) -> Vec<f32> {
+pub(crate) fn choose_lights(lights: &[LocalLight], focus: Vec3) -> Vec<PackedLight> {
     let safe_focus = if focus.is_finite() { focus } else { Vec3::ZERO };
     let mut valid: Vec<PackedLight> = lights
         .iter()
@@ -198,7 +201,12 @@ pub(crate) fn pack_lights(lights: &[LocalLight], focus: Vec3) -> Vec<f32> {
         });
         valid.truncate(MAX_LOCAL_LIGHTS);
     }
+    valid
+}
 
+/// Packs chosen lights into a flat `f32` buffer matching `LightsUniform` in `lights.wgsl`.
+/// Always returns exactly [`LIGHTS_UNIFORM_FLOATS`] floats (644 floats = 2576 bytes).
+pub(crate) fn pack_lights(valid: &[PackedLight]) -> Vec<f32> {
     let mut out = vec![0.0_f32; LIGHTS_UNIFORM_FLOATS];
     out[0] = valid.len() as f32;
     for (slot, packed) in valid.iter().enumerate() {
@@ -212,6 +220,10 @@ pub(crate) fn pack_lights(lights: &[LocalLight], focus: Vec3) -> Vec<f32> {
 mod tests {
     use super::*;
     use rndr_core::Color;
+
+    fn pack_lights(lights: &[LocalLight], focus: Vec3) -> Vec<f32> {
+        super::pack_lights(&choose_lights(lights, focus))
+    }
 
     #[test]
     fn pack_lights_empty_and_uniform_size() {
@@ -247,6 +259,7 @@ mod tests {
                 color: Color::WHITE,
                 intensity: 3.0,
                 range: 15.0,
+                shadows: true,
                 kind: LocalLightKind::Spot {
                     direction: Vec3::new(0.0, -3.0, 0.0),
                     inner_cone: 0.6,
@@ -270,6 +283,7 @@ mod tests {
                 color: Color::WHITE,
                 intensity: 2.0,
                 range: 8.0,
+                shadows: true,
                 kind: LocalLightKind::Area {
                     right: Vec3::new(2.0, 0.0, 0.0),
                     up: Vec3::new(5.0, 0.0, 0.0),
@@ -434,8 +448,10 @@ mod tests {
                 // 1. Validate standalone `lights.wgsl` calling `eval_local_lights`.
                 let standalone = concat!(
                     include_str!("lights.wgsl"),
+                    include_str!("lamps.wgsl"),
                     r#"
 @group(0) @binding(0) var<uniform> test_lights: LightsUniform;
+@group(0) @binding(2) var shadow_sampler: sampler_comparison;
 
 @vertex
 fn test_vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
@@ -453,6 +469,9 @@ fn test_fs() -> @location(0) vec4<f32> {
         0.2,
         0.35,
         0.5,
+        vec3<f32>(0.0, 1.0, 0.0),
+        0.0,
+        0.0,
     );
     return vec4<f32>(lit.diffuse + lit.specular, 1.0);
 }
@@ -471,6 +490,7 @@ fn test_fs() -> @location(0) vec4<f32> {
                     include_str!("csm.wgsl"),
                     include_str!("tonemap.wgsl"),
                     include_str!("lights.wgsl"),
+                    include_str!("lamps.wgsl"),
                     include_str!("viewport.wgsl"),
                     include_str!("sky.wgsl"),
                 );

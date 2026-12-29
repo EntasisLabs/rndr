@@ -14,7 +14,8 @@ use crate::fog::{FogFrameParams, FogPass, FOG_ANISOTROPY, SKY_MAX_DIST};
 use crate::form::{Form, VERTEX_FLOATS};
 use crate::gtao::Gtao;
 use crate::ibl::Ibl;
-use crate::lights::{pack_lights, LIGHTS_UNIFORM_FLOATS};
+use crate::lamps::{casters, Casts, LampMaps, Plan, Task};
+use crate::lights::{choose_lights, pack_lights, LIGHTS_UNIFORM_FLOATS};
 use crate::paint3d::PaintCanvas3d;
 use crate::postfx::{PostFx, PostFxFrameParams};
 use crate::scene::{Cube, Face, Floor, Scene3d, Shape, ViewMode};
@@ -24,7 +25,7 @@ use crate::sky;
 use crate::ssr::{Ssr, SsrParams};
 use crate::terrain::TerrainGpu;
 
-const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+pub(crate) const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// Four columns, a normal with a [`Part`], a colour, a look, and PBR params.
 const FACE_FLOATS: usize = 32;
 /// Maximum texels per side of each shadow cascade map.
@@ -35,7 +36,7 @@ const FRAME_FLOATS: usize = 32 + CSM_UNIFORM_FLOATS + 4 + sky::FLOATS + 12;
 /// `Placed` uniform size: rect(4) + size(4) + post(4) = 12 floats.
 const PLACED_FLOATS: usize = 12;
 /// `PassView` uniform size: view_projection(16) + eye(4) = 20 floats.
-const PASS_VIEW_FLOATS: usize = 20;
+pub(crate) const PASS_VIEW_FLOATS: usize = 20;
 
 /// A scene the app changes and a [`Viewport`] draws.
 pub type SharedScene = Arc<Mutex<Scene3d>>;
@@ -45,7 +46,7 @@ pub type SharedScene = Arc<Mutex<Scene3d>>;
 /// Register it in [`GpuEffects`](rndr_render::GpuEffects) and put an
 /// [`EffectSlot`](rndr_core::EffectSlot) with the same id where it should
 /// show. It renders HDR physically based lighting with GPU-baked Sky IBL,
-/// multi-light PBR (point/spot/area), 4-cascade stabilized shadow maps,
+/// multi-light PBR (point/spot/area) with shadows, 4-cascade stabilized shadow maps,
 /// horizon-based GTAO, screen-space reflections, exponential height fog &
 /// volumetric light shafts, procedural/sculpted terrain & instanced foliage,
 /// 3D PBR painted surfaces, Karis-averaged bloom, AgX filmic tone mapping,
@@ -203,6 +204,8 @@ impl Made {
 
 /// A part as it is drawn.
 struct Drawn {
+    /// The shape it is of.
+    cube: usize,
     vertices: std::ops::Range<u32>,
     form: Option<usize>,
     canvas: wgpu::BindGroup,
@@ -280,6 +283,7 @@ struct Gpu {
     thin_shadow: wgpu::RenderPipeline,
     shadow_sampler: wgpu::Sampler,
     shadow_array: ShadowArray,
+    lamps: LampMaps,
     skins: Option<Skins>,
     made: Option<Made>,
     blank: wgpu::TextureView,
@@ -496,7 +500,9 @@ impl GpuEffect for Viewport {
             });
             terrain_gpu.update(cx.device, cx.queue, terrain);
         }
-        let composed = gpu.draw_scene(cx, &scene, &self.canvases, &self.surfaces, cascades, aspect);
+        let lamps = gpu.prepare_lamps(cx, &scene);
+        let maps = (cascades, lamps);
+        let composed = gpu.draw_scene(cx, &scene, &self.canvases, &self.surfaces, maps, aspect);
         gpu.place(cx, &scene, aspect, composed);
     }
 }
@@ -610,6 +616,7 @@ impl Gpu {
                     include_str!("csm.wgsl"),
                     include_str!("tonemap.wgsl"),
                     include_str!("lights.wgsl"),
+                    include_str!("lamps.wgsl"),
                     include_str!("viewport.wgsl"),
                     include_str!("sky.wgsl"),
                     include_str!("terrain.wgsl"),
@@ -802,6 +809,7 @@ impl Gpu {
             shadow,
             thin_shadow,
             shadow_array,
+            lamps: LampMaps::new(device, &layouts.frame),
             skins: None,
             made: None,
             faces,
@@ -993,9 +1001,6 @@ impl Gpu {
         }
         cx.write_buffer(&self.frame_uniform, 0, &bytes(&frame));
 
-        let packed_lights = pack_lights(&scene.lights, scene.camera.target);
-        cx.write_buffer(&self.lights_uniform, 0, &bytes(&packed_lights));
-
         // Write per-cascade matrices into slots 0..4 and camera view_proj into slot 4.
         // `eye.w` carries `encoded` so `gbuf_face_fs` decodes sRGB canvases identically to `face_fs`.
         let eye_arr = eye.extend(encoded).to_array();
@@ -1021,6 +1026,19 @@ impl Gpu {
         placed.extend([site.size[0] as f32, site.size[1] as f32, encoded, bright]);
         placed.extend([scene.exposure, scene.view_mode.as_u32() as f32, 0.0, 0.0]);
         cx.write_buffer(&self.place_uniform, 0, &bytes(&placed));
+    }
+
+    /// Choose the lights, and say which shadows of theirs have to be drawn.
+    fn prepare_lamps(&mut self, cx: &mut EffectContext<'_>, scene: &Scene3d) -> Vec<Task> {
+        let chosen = choose_lights(&scene.lights, scene.camera.target);
+        cx.write_buffer(&self.lights_uniform, 0, &bytes(&pack_lights(&chosen)));
+        let plan = Plan::new(&scene.lights, &chosen);
+        let casters = if plan.is_empty() {
+            Vec::new()
+        } else {
+            casters(scene, self.terrain.as_ref().map_or(0, TerrainGpu::looks))
+        };
+        self.lamps.prepare(cx, scene, &plan, &casters)
     }
 
     fn ensure_sky_pipelines(&mut self) {
@@ -1114,7 +1132,7 @@ impl Gpu {
         scene: &Scene3d,
         canvases: &HashMap<(usize, Face), Painted>,
         surfaces: &HashMap<(usize, Face), UploadedSurface>,
-        cascades: Option<CascadeSet>,
+        (cascades, lamps): (Option<CascadeSet>, Vec<Task>),
         aspect: f32,
     ) -> bool {
         if scene.sky.is_some() {
@@ -1179,6 +1197,7 @@ impl Gpu {
                     _ => None,
                 };
                 parts.push(Drawn {
+                    cube: index,
                     vertices: made
                         .as_ref()
                         .map_or(0..part.vertices(), |(own, _)| own.clone()),
@@ -1230,12 +1249,54 @@ impl Gpu {
                     self.draw_parts(&mut pass, pipelines, &parts, such, false);
                 }
                 if let Some(skins) = &self.skins {
-                    skins.draw_shadows(&mut pass, cascade_bind);
+                    skins.draw_shadows(&mut pass, cascade_bind, |_| true);
                 }
                 if has_terrain {
                     if let Some(terrain) = &self.terrain {
                         terrain.draw_depth(&mut pass, cascade_bind);
                     }
+                }
+            }
+        }
+
+        // Pass 1b: What is in the way of lamps, where that has changed.
+        for Task { layer, what } in lamps {
+            let (view, bind) = self.lamps.target(layer);
+            let mut pass = cx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("motion-lamp-shadow"),
+                color_attachments: &[],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_bind_group(0, bind, &[]);
+            pass.set_vertex_buffer(0, buffer.slice(..));
+            let made_shadow = self.made.as_ref().map(|m| &m.shadow);
+            let made_thin = self.made.as_ref().map(|m| &m.thin_shadow);
+            for (pipelines, thin) in [
+                ((&self.shadow, made_shadow), false),
+                ((&self.thin_shadow, made_thin), true),
+            ] {
+                let such = (0..parts.len()).filter(|at| {
+                    let part = &parts[*at];
+                    part.is_clear == thin && what.contains(&Casts::Cube(part.cube))
+                });
+                self.draw_parts(&mut pass, pipelines, &parts, such, false);
+            }
+            if let Some(skins) = &self.skins {
+                skins.draw_shadows(&mut pass, bind, |at| what.contains(&Casts::Skin(at)));
+            }
+            if let Some(terrain) = &self.terrain {
+                if what.contains(&Casts::Terrain) {
+                    terrain.draw_depth(&mut pass, bind);
                 }
             }
         }
@@ -1452,6 +1513,14 @@ impl Gpu {
                 wgpu::BindGroupEntry {
                     binding: 10,
                     resource: self.lights_uniform.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 11,
+                    resource: wgpu::BindingResource::TextureView(self.lamps.view()),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 12,
+                    resource: self.lamps.uniform().as_entire_binding(),
                 },
             ],
         });
@@ -2045,6 +2114,8 @@ impl Layouts {
                     color_2d,   // 8: gtao_map
                     filters,    // 9: gtao_sampler
                     uniform_f,  // 10: local_lights
+                    depth_arr,  // 11: lamp_maps (2d_array)
+                    uniform_f,  // 12: lamp_shadows
                 ],
             ),
             picture: layout(

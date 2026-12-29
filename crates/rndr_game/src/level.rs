@@ -5,8 +5,8 @@ use std::sync::Arc;
 use rndr_core::Color;
 use rndr_motion::glam::{EulerRot, Quat, Vec3};
 use rndr_motion::{
-    Document, Edit, Look, Model, Moment, Motions, Object, ObjectId, Project, Role, Shift, SkyKind,
-    Sound, SoundTrack, Track,
+    Document, Edit, Light, LocalLight, Look, Model, Moment, Motions, Object, ObjectId, Project,
+    Role, Shift, SkyKind, Sound, SoundTrack, Track,
 };
 use rndr_motion_ui::{figure, Piece, Player, Stage};
 
@@ -336,6 +336,28 @@ impl Level {
     /// What is behind everything, with the light that suits it.
     pub fn sky(&mut self, sky: SkyKind) {
         done(self.project.edit(Edit::PickSky(Some(sky))));
+    }
+
+    /// Take the sun away, as for a room without windows. What no light reaches is as bright as
+    /// `least`, where 0 is black and 1 is day. A sky from [`Self::sky`] is taken away too.
+    pub fn dark(&mut self, least: f32) {
+        let light = Light {
+            intensity: 0.0,
+            ambient: least,
+            ..Light::default()
+        };
+        done(
+            self.project
+                .edit(Edit::All(vec![Edit::PickSky(None), Edit::SetLight(light)])),
+        );
+    }
+
+    /// Hang up a lamp, a spot or a panel that shines. It is only the light, without a thing to
+    /// see. What is in its way casts a shadow, but not a shape that glows around it.
+    pub fn light(&mut self, light: LocalLight) {
+        let mut all = self.document().lights().to_vec();
+        all.push(light);
+        done(self.project.edit(Edit::SetLights(all)));
     }
 
     /// Play a `.wav`, `.mp3` or `.m4a` file at a moment, in place of the usual sound.

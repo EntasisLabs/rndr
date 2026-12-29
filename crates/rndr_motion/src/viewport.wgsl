@@ -467,6 +467,10 @@ fn shade_pbr(
         metallic,
         roughness,
         mat.clearcoat,
+        mat.even,
+        dip,
+        // As above for the sun.
+        select(0.0, 0.45, mat.stuff == STUFF_EYE),
     );
 
     var color = ambient_diffuse + direct_diffuse + local_lit.diffuse + mat.emissive;

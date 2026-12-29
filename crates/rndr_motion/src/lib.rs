@@ -78,6 +78,8 @@ mod history;
 #[cfg(feature = "viewport")]
 mod ibl;
 #[cfg(feature = "viewport")]
+mod lamps;
+#[cfg(feature = "viewport")]
 mod lights;
 mod lod;
 mod material_graph;
