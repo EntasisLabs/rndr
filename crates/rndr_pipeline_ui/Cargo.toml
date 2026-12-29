@@ -24,6 +24,7 @@ rndr_pipeline = { path = "../rndr_pipeline", version = "0.9.1" }
 rndr_render = { path = "../rndr_render", version = "0.9.1", default-features = false, features = ["parley"] }
 
 [dev-dependencies]
+rndr_game = { path = "../rndr_game" }
 rndr_render = { path = "../rndr_render", default-features = false, features = ["capture", "parley"] }
 
 [[example]]
@@ -40,4 +41,8 @@ required-features = ["export"]
 
 [[example]]
 name = "ossified_brute_showcase"
+required-features = ["export"]
+
+[[example]]
+name = "open_world_showcase"
 required-features = ["export"]
