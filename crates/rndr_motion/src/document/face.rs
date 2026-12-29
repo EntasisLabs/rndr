@@ -81,6 +81,19 @@ impl Reel {
 }
 
 impl Touch {
+    /// Have it be about other shapes. `floats` and `flags` pick those from what is known of
+    /// the ones it was about.
+    pub(super) fn pick(
+        &mut self,
+        floats: impl Fn(&[f32]) -> Vec<f32>,
+        flags: impl Fn(&[bool]) -> Vec<bool>,
+    ) {
+        for all in &mut self.changes {
+            *all = floats(all);
+        }
+        self.keyed = flags(&self.keyed);
+    }
+
     /// How much stronger a shape is on a frame of the animation.
     fn change(&self, shape: usize, frame: u32, fps: u32) -> f32 {
         let at = retime(frame, fps, self.fps).saturating_sub(self.skip) as usize;

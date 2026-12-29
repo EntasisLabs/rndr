@@ -1,0 +1,410 @@
+//! What a made person has to hold, seen from outside.
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use rndr_character::glam::Vec3;
+use rndr_character::{
+    Beard, Build, Character, Cut, Finish, Garment, Hair, Material, Mesh, Person, Picture, Worn,
+};
+use rndr_core::Color;
+use rndr_motion::{Edit, Model, Motions, Object, Project, Shape};
+
+fn checks() -> Picture {
+    Picture::new(include_bytes!("files/checks.png").to_vec()).expect("a picture")
+}
+
+fn wears(cuts: &[Cut]) -> Vec<Garment> {
+    let cloth = Finish::cloth(0.4, 0.3, 0.6);
+    cuts.iter().map(|cut| Garment::new(*cut, cloth)).collect()
+}
+
+fn small() -> Person {
+    Person {
+        build: Build {
+            man: 0.0,
+            tall: 1.55,
+            weight: 0.8,
+            ..Build::default()
+        },
+        hair: Some(Hair::Long),
+        clothes: wears(&[Cut::Tee, Cut::Skirt, Cut::Boots]),
+        ..Person::default()
+    }
+}
+
+fn large() -> Person {
+    let mut large = Person {
+        build: Build {
+            man: 1.0,
+            tall: 2.0,
+            muscle: 1.0,
+            ..Build::default()
+        },
+        hair: Some(Hair::Spiky),
+        beard: Some(Beard::Full),
+        clothes: wears(&[Cut::Shirt, Cut::Tie, Cut::Blazer, Cut::Trousers, Cut::Shoes]),
+        ..Person::default()
+    };
+    large.build.set("Jaw width", 0.7);
+    large.clothes[0].maps.color = Some(checks());
+    large
+}
+
+fn names(character: &Character) -> Vec<String> {
+    character
+        .rig
+        .bones()
+        .map(|(_, bone)| bone.name.clone())
+        .collect()
+}
+
+fn ends(mesh: &Mesh) -> [Vec3; 2] {
+    let used: BTreeSet<_> = mesh
+        .faces()
+        .flat_map(|(_, f)| &f.corners)
+        .map(|c| c.point)
+        .collect();
+    let used = used.into_iter().filter_map(|id| mesh.point(id));
+    used.fold(
+        [Vec3::INFINITY, Vec3::NEG_INFINITY],
+        |[low, high], point| [low.min(point.at), high.max(point.at)],
+    )
+}
+
+#[test]
+fn a_model_of_them_is_as_large_and_moves() {
+    for person in [small(), large()] {
+        let character = person.character();
+        let model = character.model().expect("a model");
+        let [low, high] = ends(&character.mesh);
+        assert!((model.size() - (high - low)).abs().max_element() < 0.01);
+        assert!(
+            low.y.abs() < 1e-3,
+            "they stand on the ground, not at {}",
+            low.y
+        );
+        assert!(high.y > person.build.tall, "with shoes and hair on");
+        let clips: Vec<_> = model.clips().iter().map(|clip| clip.name()).collect();
+        for word in [
+            "Idle", "Walk", "Run", "Jump", "Punch", "Kick", "Block", "Hurt",
+        ] {
+            assert!(clips.contains(&word), "no {word} in {clips:?}");
+        }
+        assert!(model.clips().iter().all(|clip| clip.seconds() > 0.2));
+    }
+}
+
+#[test]
+fn everyone_has_the_same_bones_and_shapes() {
+    let (small, large) = (small().character(), large().character());
+    assert_eq!(names(&small), names(&large));
+    let shapes = |c: &Character| {
+        c.mesh
+            .shapes
+            .iter()
+            .map(|s| s.name.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(shapes(&small), shapes(&large));
+    assert!(shapes(&small).iter().any(|name| name == "Smile"));
+    for character in [&small, &large] {
+        for (_, point) in character.mesh.points() {
+            let shares = point.weights.shares();
+            let sum: f32 = shares.iter().map(|(_, share)| share).sum();
+            assert!((1..=4).contains(&shares.len()) && (sum - 1.0).abs() < 1e-4);
+        }
+    }
+}
+
+#[test]
+fn a_file_has_all_of_a_character() {
+    let before = large().character();
+    let file = before.to_glb().expect("a file");
+    let after = Character::read(file.clone()).expect("the same again");
+    assert_eq!(names(&after), names(&before));
+    for (_, bone) in before.rig.bones() {
+        let id = after.rig.find(&bone.name).expect("it is there");
+        let other = after.rig.bone(id).expect("it is there");
+        assert!(other.at.distance(bone.at) < 1e-4, "{}", bone.name);
+    }
+    let materials = |c: &Character| {
+        c.materials
+            .iter()
+            .map(|m| m.name.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(materials(&after), materials(&before));
+    let shirt = |c: &Character| {
+        let mut all = c.materials.iter();
+        all.find(|m| m.name == Cut::Shirt.name())
+            .cloned()
+            .expect("a shirt")
+    };
+    assert_eq!(shirt(&after).maps.color, Some(checks()));
+    assert_eq!(after.motions.len(), before.motions.len());
+    for (a, b) in after.motions.iter().zip(&before.motions) {
+        assert_eq!(a.name, b.name);
+        assert!((a.seconds() - b.seconds()).abs() < 1e-3);
+    }
+    let shapes = |c: &Character| {
+        c.mesh
+            .shapes
+            .iter()
+            .map(|s| s.name.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(shapes(&after), shapes(&before));
+    let count = |c: &Character| -> usize {
+        let faces = c.mesh.faces();
+        faces.map(|(_, face)| c.mesh.triangles(face).len()).sum()
+    };
+    assert_eq!(count(&after), count(&before));
+    let ([a, b], [c, d]) = (ends(&after.mesh), ends(&before.mesh));
+    assert!(a.distance(c) < 1e-4 && b.distance(d) < 1e-4);
+    // Changed by hand, and written once more.
+    let mut after = after.by_hand();
+    after.materials[0] = Material::new("Gold", Color::rgb(0.9, 0.7, 0.2));
+    let again = after.to_glb().expect("a file");
+    assert!(Model::read(again.clone()).is_ok());
+    assert_eq!(
+        Character::read(again.clone()).expect("it").materials[0].name,
+        "Gold"
+    );
+    assert_eq!(Person::from_glb(&file), Some(large()));
+    assert_eq!(
+        Person::from_glb(&again),
+        None,
+        "it isn't who the list says any more"
+    );
+}
+
+#[test]
+fn what_came_from_a_file_fits_whoever_wears_it() {
+    // A hat, made for someone small.
+    let made_for = small().build;
+    let mut hat = Character::default();
+    let bone = hat.rig.add_bone("Hat", None, Vec3::ZERO).expect("a bone");
+    hat.materials
+        .push(Material::new("Felt", Color::rgb(0.2, 0.2, 0.2)));
+    let ring = |hat: &mut Character, y: f32, wide: f32| {
+        [0, 1, 2, 3, 4, 5, 6, 7].map(|n| {
+            let (sin, cos) = (n as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
+            let at = Vec3::new(cos * wide, y, sin * wide + 0.02);
+            hat.mesh.add_point(at, rndr_character::Weights::of(bone))
+        })
+    };
+    let (low, high) = (ring(&mut hat, 1.5, 0.12), ring(&mut hat, 1.62, 0.08));
+    for n in 0..8 {
+        let next = (n + 1) % 8;
+        let corners = [low[n], high[n], high[next], low[next]];
+        let corners = corners.map(|p| rndr_character::Corner::new(p, Default::default()));
+        hat.mesh.add_face(corners.into(), 0).expect("a side");
+    }
+    let hat = Worn::read("Hat", hat.to_glb().expect("a file"), &made_for).expect("a hat");
+    assert!(!hat.hides_skin);
+
+    let height = |person: &Person| {
+        let made = person.character();
+        let slot = made
+            .materials
+            .iter()
+            .position(|m| m.name == "Felt")
+            .expect("the hat");
+        let head = made.rig.find("Head").expect("a head");
+        let on = made.mesh.faces().filter(|(_, face)| face.material == slot);
+        let points: BTreeSet<_> = on.flat_map(|(_, f)| &f.corners).map(|c| c.point).collect();
+        let points: Vec<_> = points
+            .iter()
+            .filter_map(|id| made.mesh.point(*id))
+            .collect();
+        assert!(
+            points.iter().all(|p| p.weights.share(head) > 0.8),
+            "it goes with the head"
+        );
+        points.iter().map(|p| p.at.y).sum::<f32>() / points.len() as f32
+    };
+    let mut people = [small(), large()];
+    for person in &mut people {
+        person.worn.push(hat.clone());
+        person.clothes.clear();
+    }
+    let [low, high] = [height(&people[0]), height(&people[1])];
+    assert!((low - 1.56).abs() < 0.02, "it is where it was: {low}");
+    assert!(
+        (high - low - 0.45).abs() < 0.08,
+        "it is on the other head: {high}"
+    );
+    let file = people[1].to_glb().expect("a file");
+    assert_eq!(Person::from_glb(&file).as_ref(), Some(&people[1]));
+}
+
+#[test]
+fn one_does_what_another_can() {
+    let mut project = Project::default();
+    let add = |project: &mut Project, person: &Person, x: f32| {
+        let model = Arc::new(person.model().expect("a model"));
+        project
+            .add_model(model, "Someone", Vec3::X * x)
+            .expect("room for one")
+    };
+    let first = add(&mut project, &small(), 0.0);
+    let second = add(&mut project, &large(), 1.0);
+    let file = large().to_glb().expect("a file");
+    let motions = Arc::new(Motions::read(file).expect("it has some"));
+    project
+        .edit(Edit::Borrow {
+            id: first,
+            name: "Large".into(),
+            motions,
+        })
+        .expect("they are built alike");
+    for id in [first, second] {
+        let perform = Edit::Perform {
+            id,
+            clip: 2,
+            frame: 0,
+            repeat: true,
+        };
+        project.edit(perform).expect("they can");
+    }
+}
+
+#[test]
+fn other_clothes_change_nothing_else() {
+    let mut project = Project::default();
+    let mut person = small();
+    let model = Arc::new(person.model().expect("a model"));
+    let id = project
+        .add_model(model, "Nix", Vec3::X)
+        .expect("room for one");
+    let named = |project: &Project, name: &str| {
+        let mut all = project.document().objects().iter();
+        all.find(|o| o.name == name).map(rndr_motion::Object::id)
+    };
+    let hand = named(&project, "RightHand").expect("a hand");
+    let hammer = Object::new(Shape::Cube, "Hammer", Color::WHITE);
+    let hammer = project.add(hammer).expect("a hammer");
+    let (to, frame) = (Some(hand), 0);
+    let hold = Edit::Attach {
+        id: hammer,
+        to,
+        frame,
+    };
+    project.edit(hold).expect("it can be held");
+    let clips = project.document().clips(id).len();
+    let punch = Edit::Perform {
+        id,
+        clip: 4,
+        frame: 3,
+        repeat: false,
+    };
+    project.edit(punch).expect("a punch");
+    let joint = |project: &Project, id, frame| {
+        let placed = project.document().placed(id, frame);
+        placed.expect("it is there").joint
+    };
+    let was: Vec<Vec3> = (0..20).map(|f| joint(&project, hand, f as f32)).collect();
+    let held = joint(&project, hammer, 9.0).distance(joint(&project, hand, 9.0));
+
+    person.clothes = wears(&[Cut::Jacket, Cut::Trousers, Cut::Boots]);
+    person.hair = Some(Hair::Bun);
+    let model = Arc::new(person.model().expect("a model"));
+    project
+        .edit(Edit::SwapModel { id, model })
+        .expect("they are who they were");
+    assert_eq!(project.document().clips(id).len(), clips);
+    assert_eq!(project.document().blocks(id).len(), 1);
+    for (frame, was) in was.iter().enumerate() {
+        let now = joint(&project, hand, frame as f32);
+        assert!(now.distance(*was) < 0.01, "{frame}: {now} was {was}");
+    }
+    let now = joint(&project, hammer, 9.0).distance(joint(&project, hand, 9.0));
+    assert!((now - held).abs() < 1e-3);
+
+    // Someone else altogether, who is much taller, on the same floor.
+    let model = Arc::new(large().model().expect("a model"));
+    let edit = Edit::SwapModel { id, model };
+    project.edit(edit).expect("their bones are the same");
+    let foot = named(&project, "LeftToeBase").expect("toes");
+    let low = joint(&project, foot, 0.0).y;
+    assert!((0.0..0.12).contains(&low), "they stand on the floor: {low}");
+    let head = named(&project, "Head").expect("a head");
+    assert!(joint(&project, head, 0.0).y > 1.6);
+    let json = project.document().to_json();
+    let again = rndr_motion::Document::from_json(&json).expect("it can be read");
+    assert_eq!(again, *project.document());
+}
+
+/// Someone who fights can change into something else at any moment.
+#[test]
+fn clothes_change_while_it_is_played() {
+    use std::time::Duration;
+
+    use rndr_motion::{Controls, Play};
+
+    let plain = Person {
+        clothes: vec![Garment::new(Cut::Tee, Finish::cloth(0.9, 0.9, 0.9))],
+        ..Person::default()
+    };
+    let mut dressed = plain.clone();
+    let red = Finish::leather(0.7, 0.1, 0.1);
+    let mut jacket = Garment::new(Cut::Jacket, red);
+    jacket.loose = 1.0;
+    dressed
+        .clothes
+        .extend([jacket, Garment::new(Cut::Boots, red)]);
+    let mut taller = dressed.clone();
+    taller.build.tall += 0.2;
+    let [plain, dressed, taller] = [plain, dressed, taller].map(|p| Arc::new(p.model().unwrap()));
+
+    let start = |model: &Arc<Model>| {
+        let mut project = Project::default();
+        let id = project.add_model(Arc::clone(model), "Nix", Vec3::ZERO);
+        let id = id.unwrap();
+        (Play::new(project.document(), Some(id), 0.0).unwrap(), id)
+    };
+    let (mut play, nix) = start(&plain);
+    let (mut other, _) = start(&dressed);
+    let walk = Controls {
+        go: [0.0, 1.0].into(),
+        ..Controls::default()
+    };
+    let step = |play: &mut Play| play.step(Duration::from_millis(16), walk);
+    for _ in 0..40 {
+        step(&mut play);
+        step(&mut other);
+    }
+    let before = play.scene();
+    assert!(play.wear(nix, &dressed));
+    let after = play.scene();
+    let places = |scene: &rndr_motion::Scene3d| -> Vec<Vec3> {
+        let cubes = scene.cubes.iter();
+        cubes.flat_map(|c| [c.position, c.scale]).collect()
+    };
+    assert_eq!(places(&before), places(&after), "they stand as they stood");
+    // It looks as if they had it on from the start.
+    let (scene, other) = (play.scene(), other.scene());
+    let mut apart = Vec::new();
+    for x in 0..12 {
+        for y in 0..12 {
+            let at = [x, y].map(|n| 0.4 + n as f32 / 12.0 * 0.2);
+            let [one, two] = [&scene, &other].map(|s| s.pick(at, 1.0).map(|hit| hit.distance));
+            if let (Some(one), Some(two)) = (one, two) {
+                apart.push(one - two);
+            }
+        }
+    }
+    apart.sort_by(f32::total_cmp);
+    assert!(apart.len() > 15, "{}", apart.len());
+    // They don't stand in quite the same place, as a wide coat has its middle elsewhere.
+    // The shape of them is the same.
+    let [least, most] = [1, 9].map(|part| apart[apart.len() * part / 10]);
+    assert!(most - least < 0.02, "{apart:?}");
+    // And back again, but not into someone else.
+    assert!(play.wear(nix, &plain));
+    assert!(!play.wear(nix, &taller));
+    for _ in 0..10 {
+        step(&mut play);
+    }
+}

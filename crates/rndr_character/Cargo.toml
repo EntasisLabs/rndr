@@ -1,0 +1,27 @@
+[package]
+name = "rndr_character"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Make people for games: their build, face, clothes, bones and materials, as a .glb file"
+# Not in the release set yet, as `rndr_motion` isn't.
+publish = false
+
+[dependencies]
+base64 = "0.22"
+glam = { version = "0.30", default-features = false, features = ["std", "serde"] }
+gltf = { version = "1.4", default-features = false, features = [
+    "names", "extras", "utils", "KHR_texture_transform",
+] }
+miniz_oxide = { version = "0.8", default-features = false, features = ["with-alloc"] }
+rndr_core = { workspace = true }
+rndr_motion = { path = "../rndr_motion", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+rndr_motion = { path = "../rndr_motion" }
+rndr_paint = { workspace = true }
+rndr_render = { path = "../rndr_render", default-features = false, features = ["parley", "accesskit", "appearance"] }

@@ -37,6 +37,52 @@ pub fn band(world: &World, canvas: &mut Canvas, [from, to]: [[f32; 2]; 2]) {
     canvas.stroke(path, color, Stroke::solid(1.0));
 }
 
+/// The bones of whoever is made, each a line to what it hangs from. Faint ones don't hide
+/// what is painted.
+pub fn bones(
+    world: &World,
+    canvas: &mut Canvas,
+    view: View,
+    bones: impl Iterator<Item = (Vec3, Option<Vec3>, bool)>,
+    faint: bool,
+    size: f32,
+) {
+    let theme = world.resource::<UiTheme>().cloned().unwrap_or_default();
+    let a = if faint { 0.35 } else { 0.9 };
+    let plain = theme.color(Token::Canvas);
+    let mut all: Vec<_> = bones.collect();
+    // The one that is picked goes over all others.
+    all.sort_by_key(|(_, _, picked)| *picked);
+    for (at, on, picked) in all {
+        let Some(at) = view.project(at) else {
+            continue;
+        };
+        let a = if picked { 1.0 } else { a };
+        let edge = theme.color(if picked { Token::Focus } else { Token::HueBlue });
+        let edge = Color { a, ..edge };
+        if let Some(on) = on.and_then(|on| view.project(on)) {
+            let pen = Stroke::solid(if picked { 3.0 } else { 1.5 }).with_cap(Cap::Round);
+            canvas.stroke(Path::line(on, at), edge, pen);
+        }
+        let dot = crate::sun::circle(at, if picked { size * 1.4 } else { size });
+        let inside = if picked { edge } else { Color { a, ..plain } };
+        canvas.fill(dot.clone(), inside, FillRule::NonZero);
+        canvas.stroke(dot, edge, Stroke::solid(1.5));
+    }
+}
+
+/// How far a brush reaches around `at`.
+pub fn ring(world: &World, canvas: &mut Canvas, view: View, at: Vec3, radius: f32) {
+    let theme = world.resource::<UiTheme>().cloned().unwrap_or_default();
+    let (_, way) = view.camera.ray([0.5; 2], view.aspect());
+    let side = way.cross(Vec3::Y).normalize_or(Vec3::X) * radius;
+    if let (Some(middle), Some(edge)) = (view.project(at), view.project(at + side)) {
+        let far = (edge[0] - middle[0]).hypot(edge[1] - middle[1]);
+        let ring = crate::sun::circle(middle, far);
+        canvas.stroke(ring, theme.color(Token::Focus), Stroke::solid(2.0));
+    }
+}
+
 /// The handles, and the point that things turn about.
 pub fn handles(
     world: &World,

@@ -220,6 +220,11 @@ impl Track {
         self.keys.splice(start..end, keys);
     }
 
+    /// Have it start as it does now when its keys are gone.
+    pub(crate) fn settle(&mut self) {
+        self.value = self.keys.first().map_or(self.value, |key| key.value);
+    }
+
     /// Keep one of the straight keys that share a frame.
     pub(crate) fn merge(&mut self) {
         let straight = |key: &Key| key.ease == Ease::Linear;

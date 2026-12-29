@@ -81,7 +81,7 @@ struct Says {
 type Reels = HashMap<usize, Reel>;
 
 /// What was done by hand to the keys of a block.
-struct Touch {
+pub(super) struct Touch {
     /// The frame rate then.
     fps: u32,
     /// The frame of the animation that the first is for.
@@ -89,6 +89,13 @@ struct Touch {
     /// For each frame, how each bone differs: a way and a turn to add, and a size
     /// to multiply by.
     changes: Vec<Pose>,
+}
+
+impl Touch {
+    /// Change every one of the poses it is made of.
+    pub(super) fn each(&mut self, change: impl FnMut(&mut Pose)) {
+        self.changes.iter_mut().for_each(change);
+    }
 }
 
 /// Blocks that are next to each other or overlap.
@@ -216,7 +223,7 @@ impl Document {
         (BLEND * self.fps as f32).ceil() as u32
     }
 
-    fn pace(&self) -> Pace {
+    pub(super) fn pace(&self) -> Pace {
         Pace {
             fps: self.fps,
             blend: self.blend(),
@@ -406,8 +413,24 @@ impl Document {
         Ok(())
     }
 
+    /// What was done by hand to the keys that move the bones of one character.
+    pub(super) fn body_touches(&self, at: usize) -> Result<HashMap<BlockId, Touch>, EditError> {
+        let character = &self.characters[at];
+        self.touches(at, &self.reels(character, &character.bodies())?)
+    }
+
+    /// Make the keys that move the bones of one character, after [`Self::strip`].
+    pub(super) fn bake_body(
+        &mut self,
+        at: usize,
+        touches: &HashMap<BlockId, Touch>,
+    ) -> Result<(), EditError> {
+        let reels = self.reels(&self.characters[at], &self.characters[at].bodies())?;
+        self.bake(at, &reels, touches)
+    }
+
     /// Take away every key in a block.
-    fn strip(&mut self, at: usize) {
+    pub(super) fn strip(&mut self, at: usize) {
         let character = self.characters[at].clone();
         let blocks = character.bodies();
         for bone in 0..character.bones.len() {

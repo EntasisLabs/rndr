@@ -110,6 +110,8 @@ impl UiConsumer for Editor {
             self.play_screen()
         } else if let Some(maker) = &self.maker {
             self.make_screen(maker)
+        } else if let Some(who) = &self.someone {
+            self.person_screen(who)
         } else if self.starting {
             self.start_screen()
         } else {
@@ -728,6 +730,14 @@ impl Editor {
                     count: Text("{count} selected", role = Label),
                     names: Text(self.names(), role = Caption),
                 }
+            },
+            person: if builds && !several && self.is_character() {
+                Button(
+                    "Change this character",
+                    icon = Pencil,
+                    tooltip = "Body, clothes, bones and materials",
+                    on_press = ChangePerson,
+                )
             },
             role: if builds && !self.is_still() {
                 self.role()

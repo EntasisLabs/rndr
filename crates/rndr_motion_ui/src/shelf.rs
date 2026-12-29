@@ -435,6 +435,15 @@ impl Editor {
             make: if self.shelf.section == Section::Shapes {
                 self.make_tile()
             },
+            person: if self.shelf.section == Section::People {
+                Button(
+                    "Make a person",
+                    icon = User,
+                    variant = Primary,
+                    tooltip = "Their body, face and clothes",
+                    on_press = MakePerson,
+                )
+            },
             own: if has_own {
                 self.own_shapes()
             },
