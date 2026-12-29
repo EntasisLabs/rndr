@@ -53,6 +53,11 @@ pub mod cel;
 pub mod cue;
 pub mod deform;
 pub mod director;
+#[cfg(feature = "export")]
+pub mod export;
+pub mod fx_params;
+#[cfg(feature = "gpu")]
+pub mod gpu;
 pub mod lipsync;
 pub mod math;
 pub mod onion;
@@ -62,6 +67,18 @@ pub mod stage;
 mod style;
 pub mod timing;
 
+#[cfg(feature = "export")]
+pub use export::{
+    export_keyframes, export_mp4, export_png_sequence, render_frame_rgba, CutsceneExportConfig,
+    CutsceneExportError, ExportReport,
+};
+pub use fx_params::{
+    AnimePostKey, AnimePostParams, AnimePostTrack, AnimeVfxKey, AnimeVfxParams, AnimeVfxTrack,
+};
+#[cfg(feature = "gpu")]
+pub use gpu::{
+    AnimationGpuPlugin, AnimePostEffect, AnimePostHandle, AnimeVfxEffect, AnimeVfxHandle,
+};
 pub use skeleton::{
     apply_additive_pose, blend_poses, lerp_angle, wrap_angle, BoneDef, BoneId, BoneLocal,
     BoneWorld, Pose2d, Skeleton2d,
