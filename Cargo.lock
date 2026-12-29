@@ -4720,6 +4720,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "rndr_pipeline_ui"
+version = "0.9.1"
+dependencies = [
+ "glam 0.30.10",
+ "rndr_character",
+ "rndr_core",
+ "rndr_motion",
+ "rndr_paint",
+ "rndr_pipeline",
+ "rndr_render",
+]
+
+[[package]]
 name = "rndr_render"
 version = "0.9.1"
 dependencies = [
