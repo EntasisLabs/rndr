@@ -9,7 +9,8 @@ use std::time::Duration;
 use rndr_motion::glam::{Vec2, Vec3};
 use rndr_motion::{ObjectId, Play, PlayEvent};
 
-use super::parts::{Given, Keys, Part};
+use super::given::Put;
+use super::parts::{Given, HudPart, Keys, Part};
 use super::shooter::Crosshair;
 use super::story::Title;
 use super::{Hud, HudSpot, Mark};
@@ -101,13 +102,23 @@ impl Moved {
         }
     }
 
+    /// How something is that has had these values for a while.
+    #[cfg(feature = "editor")]
+    pub fn at_rest(values: &[f32]) -> Self {
+        Self {
+            tracks: values.iter().map(|value| Track::new(*value)).collect(),
+            ..Self::still(10.0)
+        }
+    }
+
     pub fn at(&self, n: usize) -> Track {
         self.tracks.get(n).copied().unwrap_or(Track::new(0.0))
     }
 }
 
-/// What a part is told apart by: where it is, what kind it is, and which one of those.
-type PartKey = (HudSpot, TypeId, usize);
+/// What a part is told apart by: where it is or which one of a design, what kind it is, and
+/// which one of those.
+type PartKey = (Result<HudSpot, u32>, TypeId, usize);
 
 /// A number that flies off someone who was hit.
 #[derive(Clone, Debug)]
@@ -127,6 +138,12 @@ pub(super) struct Flying {
 pub(super) struct Living {
     pub spot: HudSpot,
     pub part: Rc<dyn Part>,
+    /// How far off it is, when it isn't in line with the others.
+    pub off: Option<[f32; 2]>,
+    pub scale: f32,
+    pub behind: bool,
+    /// Which one of a design it is.
+    pub id: Option<u32>,
     pub moved: Moved,
     /// The game doesn't have it any more.
     pub leaves: bool,
@@ -206,16 +223,27 @@ impl Live {
         let mut before: HashMap<PartKey, (usize, Living)> = HashMap::new();
         let mut keyed = Numbered::default();
         for (n, part) in std::mem::take(&mut self.parts).into_iter().enumerate() {
-            before.insert(keyed.key(part.spot, &*part.part), (n, part));
+            before.insert(keyed.key(part.spot, part.id, &*part.part), (n, part));
         }
         let mut keyed = Numbered::default();
-        for (spot, part) in hud.parts {
-            let Given::Painted(part) = part.0 else {
+        for Put {
+            spot,
+            part,
+            off,
+            id,
+        } in hud.parts
+        {
+            let HudPart {
+                given: Given::Painted(part),
+                scale,
+                behind,
+            } = part
+            else {
                 continue;
             };
             let part = part.with_keys(keys).unwrap_or(part);
             let values = part.values();
-            let old = before.remove(&keyed.key(spot, &*part));
+            let old = before.remove(&keyed.key(spot, id, &*part));
             // With other numbers it is something else.
             let old = old.filter(|(_, old)| old.moved.tracks.len() == values.len());
             let gone = old.as_ref().map_or(0.0, |(_, old)| old.gone);
@@ -236,6 +264,10 @@ impl Live {
             self.parts.push(Living {
                 spot,
                 part,
+                off,
+                scale,
+                behind,
+                id,
                 moved,
                 leaves: false,
                 gone: (gone - passed / LEAVES).max(0.0),
@@ -389,14 +421,15 @@ fn number(value: f32) -> String {
 
 /// Counts how many of a kind there were in a place.
 #[derive(Default)]
-struct Numbered(HashMap<(HudSpot, TypeId), usize>);
+struct Numbered(HashMap<(Result<HudSpot, u32>, TypeId), usize>);
 
 impl Numbered {
-    fn key(&mut self, spot: HudSpot, part: &dyn Part) -> PartKey {
+    fn key(&mut self, spot: HudSpot, id: Option<u32>, part: &dyn Part) -> PartKey {
         let part: &dyn Any = part;
         let kind = part.type_id();
-        let count = self.0.entry((spot, kind)).or_default();
+        let place = id.map_or(Ok(spot), Err);
+        let count = self.0.entry((place, kind)).or_default();
         *count += 1;
-        (spot, kind, *count)
+        (place, kind, *count)
     }
 }

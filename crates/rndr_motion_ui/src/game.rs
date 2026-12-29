@@ -14,7 +14,9 @@ use rndr_motion::{Document, ObjectId, Play, Question, Scene3d};
 use crate::editor::{Act, Editor};
 #[cfg(feature = "editor")]
 use crate::hud;
-use crate::hud::{Hud, HudLook, Overlay, Painting};
+#[cfg(feature = "editor")]
+use crate::hud::design::Tried;
+use crate::hud::{Hud, HudDesign, HudLook, Overlay, Painting};
 use crate::input::{Actions, Asked};
 #[cfg(feature = "editor")]
 use crate::pad;
@@ -33,10 +35,18 @@ pub(crate) const LONGEST: Duration = Duration::from_millis(100);
 /// Why there is no game.
 pub(crate) const NOBODY: &str = "Add something to play as first";
 
+/// What says what to show over a game.
+pub(crate) type Shows = dyn FnMut(&Play, &mut Hud);
+
 /// A game that is being played.
 pub(crate) struct Game {
     play: Play,
     hud: Overlay,
+    /// What the scene says there is to see. Without any that is the usual.
+    design: Option<HudDesign>,
+    /// Show what the design is tried with where nobody gives it anything.
+    #[cfg(feature = "editor")]
+    tries: bool,
     /// Where the pointer was last, while the view is being turned.
     turning: Option<[f32; 2]>,
     /// How far it has gone since the left button went down.
@@ -142,10 +152,7 @@ impl Editor {
 
     fn go_on(&mut self, passed: Duration, asked: Asked, menu: Menu) {
         if let Some(game) = &mut self.game {
-            let usual = |play: &Play, hud: &mut Hud| {
-                hud.usual(play);
-            };
-            game.step(passed, asked, menu, &Actions::default(), |_| (), usual);
+            game.step(passed, asked, menu, &Actions::default(), |_| (), None);
             if let Some(trouble) = self.voice.trouble() {
                 // Without a sound of its own, nobody waits to hear something.
                 if game.play().sound().is_some() {
@@ -223,7 +230,15 @@ impl Game {
     /// first character. `None` when there is nothing to play as.
     pub fn new(document: &Document, picked: Option<ObjectId>, frame: f32) -> Option<Self> {
         let play = Play::new(document, picked, frame)?;
+        let design = document.hud().map(|text| HudDesign::from_json(text));
+        let design = design.and_then(|design| {
+            let told = design.inspect_err(|e| eprintln!("The HUD can't be read:\n{e}"));
+            told.ok()
+        });
         Some(Self {
+            design,
+            #[cfg(feature = "editor")]
+            tries: false,
             hud: Overlay::default(),
             play,
             turning: None,
@@ -233,6 +248,13 @@ impl Game {
             chosen: 0,
             held: Vec::new(),
         })
+    }
+
+    /// Show what its HUD is tried with where nobody gives it anything.
+    #[cfg(feature = "editor")]
+    pub fn trying(mut self) -> Self {
+        self.tries = true;
+        self
     }
 
     /// Take these out at each start.
@@ -265,7 +287,7 @@ impl Game {
     }
 
     /// Go on, with what everyone asks for. `rules` come after that, and then `hud` says
-    /// what to show. While there is a question it waits.
+    /// what to show, or else the scene does. While there is a question it waits.
     pub fn step(
         &mut self,
         passed: Duration,
@@ -273,7 +295,7 @@ impl Game {
         menu: Menu,
         actions: &Actions,
         rules: impl FnOnce(&mut Play),
-        hud: impl FnOnce(&Play, &mut Hud),
+        hud: Option<&mut Shows>,
     ) {
         let clicked = std::mem::take(&mut self.clicked);
         self.pad = menu
@@ -297,7 +319,17 @@ impl Game {
             }
         }
         let mut shows = Hud::default();
-        hud(&self.play, &mut shows);
+        match (hud, &self.design) {
+            (Some(hud), _) => hud(&self.play, &mut shows),
+            #[cfg(feature = "editor")]
+            (None, Some(design)) if self.tries => shows.try_out(design, &self.play, Tried::Played),
+            (None, Some(design)) => {
+                shows.design(design, &self.play);
+            }
+            (None, None) => {
+                shows.usual(&self.play);
+            }
+        }
         let (heroes, by_pad) = (self.play.heroes().len(), self.is_by_pad());
         let keys = |name: &str, player: usize| actions.on_key(name, player, heroes, by_pad);
         self.hud.follow(shows, &self.play, passed, &keys);

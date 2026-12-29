@@ -16,7 +16,11 @@ use rndr_ui::{apply_theme_bridge, Dialog, OverlayHandle};
 use serde::Deserialize;
 
 use crate::game::{self, Game};
-use crate::hud::{self, Hud, HudLook, Painting};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::hud::design::Live;
+#[cfg(feature = "editor")]
+use crate::hud::design::Tried;
+use crate::hud::{self, Hud, HudDesign, HudLook, Painting};
 use crate::input::{self, Actions};
 #[cfg(feature = "editor")]
 use crate::pack;
@@ -353,7 +357,8 @@ impl Player {
     }
 
     /// Say what shows over the picture. It is asked after each step, and starts with nothing
-    /// in it. Without this, a game has [the usual](Hud::usual).
+    /// in it. Without this or a [`design`](Self::design), a game has the HUD that the studio
+    /// put into its scene, and without that [the usual](Hud::usual).
     ///
     /// ```no_run
     /// use rndr_motion_ui::{Count, HeroCard, Player, Sign, HudSpot};
@@ -369,6 +374,38 @@ impl Player {
     pub fn hud(mut self, shows: impl FnMut(&Play, &mut Hud) + 'static) -> Self {
         self.shows = Some(Box::new(shows));
         self
+    }
+
+    /// Show what is in a file that the HUD maker of the studio wrote, or someone else. To
+    /// have more than that, call [`Hud::design`] in [`hud`](Self::hud).
+    pub fn design(self, design: HudDesign) -> Self {
+        self.hud(move |game, hud| {
+            hud.design(&design, game);
+        })
+    }
+
+    /// See what a design looks like over the picture without the rest of the game: what the
+    /// game would give it is as `"try"` in its file says.
+    #[cfg(feature = "editor")]
+    pub(crate) fn try_out(self, design: HudDesign) -> Self {
+        let mut player = self.hud(move |game, hud| hud.try_out(&design, game, Tried::Shown));
+        // Without telling how to play.
+        player.moved = true;
+        player.actions = player.actions.guessing();
+        player
+    }
+
+    /// The same with the file at `path`. While the game runs, a change in it is there at
+    /// once, which is for working on it. What is wrong with it shows on screen.
+    ///
+    /// ```no_run
+    /// # let player: rndr_motion_ui::Player = todo!();
+    /// player.hud_file("huds/fight.hud.json").run();
+    /// ```
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn hud_file(self, path: impl AsRef<Path>) -> Self {
+        let mut live = Live::new(path.as_ref());
+        self.hud(move |game, hud| live.show(game, hud))
     }
 
     /// Have everything over the picture look like this, and questions and the pause too.
@@ -844,12 +881,7 @@ fn step(world: &mut World) {
                 menu,
                 &player.actions,
                 |play| ask(rules, late, fresh, play),
-                |play, hud| match shows {
-                    Some(shows) => shows(play, hud),
-                    None => {
-                        hud.usual(play);
-                    }
-                },
+                shows.as_deref_mut(),
             );
             if player.silent && may_play {
                 player.voice = Voice::new(Box::new(Speakers));

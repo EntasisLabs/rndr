@@ -115,6 +115,9 @@ pub struct Document {
     /// It is there to model something in, so nothing moves or plays.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     models: bool,
+    /// What shows over it in a game.
+    #[serde(default, with = "written", skip_serializing_if = "Option::is_none")]
+    hud: Option<Arc<str>>,
     /// Ids are never used twice, so an old one can't name a new object.
     next_id: u64,
 }
@@ -215,6 +218,33 @@ impl Character {
     }
 }
 
+/// Text in JSON that is part of the document's file as it is, so that people can read and
+/// change it there.
+mod written {
+    use serde::{de::Error, Deserialize, Deserializer, Serialize, Serializer};
+    use serde_json::Value;
+
+    use super::Arc;
+
+    pub fn is_object(text: &str) -> bool {
+        serde_json::from_str::<Value>(text).is_ok_and(|value| value.is_object())
+    }
+
+    pub fn serialize<S: Serializer>(text: &Option<Arc<str>>, to: S) -> Result<S::Ok, S::Error> {
+        let value = text.as_deref().map(serde_json::from_str::<Value>);
+        let value = value.transpose().map_err(serde::ser::Error::custom)?;
+        value.serialize(to)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Option<Arc<str>>, D::Error> {
+        match Option::<Value>::deserialize(from)? {
+            None => Ok(None),
+            Some(value) if value.is_object() => Ok(Some(value.to_string().into())),
+            Some(_) => Err(D::Error::custom("the HUD isn't an object")),
+        }
+    }
+}
+
 /// Files inside the document's own.
 pub(crate) mod packed {
     use base64::prelude::{Engine, BASE64_STANDARD};
@@ -295,6 +325,7 @@ impl Default for Document {
             kept: Vec::new(),
             printer: None,
             models: false,
+            hud: None,
             next_id: 1,
         }
     }
@@ -983,6 +1014,8 @@ pub enum Edit {
     SetPrinter(Option<Printer>),
     /// Say whether the document is there to model something in.
     SetModels(bool),
+    /// Change [`Document::hud`], or go back to the usual one.
+    SetHud(Option<Arc<str>>),
     /// Change a property. If it has keys, this changes or makes the one on
     /// `frame`. Moving or turning something that is attached to nothing takes
     /// along what is planted on it.
@@ -1248,6 +1281,8 @@ pub enum EditError {
     Morph,
     /// A terrain setting is out of range or non-finite.
     Terrain,
+    /// What is to show over a game isn't a JSON object.
+    Hud,
 }
 
 impl std::fmt::Display for EditError {
@@ -1286,6 +1321,7 @@ impl std::fmt::Display for EditError {
             Self::NoMorph => "That character's face has no such shape",
             Self::Morph => "A shape of a face goes from 0 to 1",
             Self::Terrain => "Terrain settings must be finite and within range",
+            Self::Hud => "The HUD can't be read",
         })
     }
 }
@@ -1847,6 +1883,12 @@ impl Document {
                 self.printer = printer;
             }
             Edit::SetModels(models) => self.models = models,
+            Edit::SetHud(hud) => {
+                if hud.as_deref().is_some_and(|text| !written::is_object(text)) {
+                    return Err(EditError::Hud);
+                }
+                self.hud = hud;
+            }
             Edit::Set {
                 id,
                 property,
@@ -3038,5 +3080,31 @@ mod tests {
         // Unknown object id returns NoObject.
         let missing = Edit::SetMaterial(ObjectId(999), MaterialPreset::BrickWall);
         assert_eq!(doc.apply(missing), Err(EditError::NoObject));
+    }
+
+    #[test]
+    fn a_scene_keeps_its_hud_as_part_of_its_file() {
+        let mut project = crate::Project::default();
+        assert!(!project.document().to_json().contains("hud"));
+        let hud: Arc<str> = r#"{"parts":[{"at":"top","part":"count"}]}"#.into();
+        project.edit(Edit::SetHud(Some(Arc::clone(&hud)))).unwrap();
+        let text = project.document().to_json();
+        // It can be read there, and isn't a text in a text.
+        assert!(text.contains(r#""part": "count""#), "{text}");
+        let again = Document::from_json(&text).unwrap();
+        assert_eq!(again.hud(), Some(&hud));
+        assert_eq!(&again, project.document());
+
+        for wrong in ["[1]", "{", ""] {
+            let refused = project.edit(Edit::SetHud(Some(wrong.into())));
+            assert_eq!(refused, Err(EditError::Hud), "{wrong}");
+        }
+        assert!(
+            Document::from_json(&text.replace("\"hud\": {", "\"hud\": 3, \"was\": {")).is_err()
+        );
+        project.edit(Edit::SetHud(None)).unwrap();
+        assert_eq!(project.document().hud(), None);
+        project.undo();
+        assert_eq!(project.document().hud(), Some(&hud));
     }
 }

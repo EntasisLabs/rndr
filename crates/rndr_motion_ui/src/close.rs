@@ -4,6 +4,8 @@
 //! quit alike. The question is a modal dialog, so while it shows nothing can
 //! reach the document but its answers.
 
+use std::path::Path;
+
 use rndr_core::{
     request_focus, AccessMark, AccessRole, App, CloseGuard, CloseState, Entity, Focus,
     LivePoliteness, LiveRegion, Schedule, World,
@@ -229,15 +231,23 @@ impl Editor {
     /// Whether closing now would lose something, such as text still in a field. Who
     /// chooses what to start with gave up what was there.
     fn is_unsaved(&self) -> bool {
-        !self.starting && (self.is_changed() || self.is_typing())
+        self.has_changed_hud() || !self.starting && (self.is_changed() || self.is_typing())
     }
 
     /// What there is to save, and where it would go.
     fn unsaved_file(&self) -> String {
-        match &self.path {
+        let told = |what: &str, path: Option<&Path>| match path {
             Some(path) => format!("The changes to {} aren't saved.", path.display()),
-            None => "This scene has no file yet. Save asks where to put it.".into(),
+            None => format!("This {what} has no file yet. Save asks where to put it."),
+        };
+        let alone = self.huds.as_ref().filter(|maker| maker.is_alone());
+        let hud = alone.filter(|maker| maker.is_changed());
+        let hud = hud.map(|maker| told("HUD", maker.path()));
+        if hud.is_some() && (self.starting || !self.is_changed()) {
+            return hud.unwrap_or_default();
         }
+        let scene = told("scene", self.path.as_deref());
+        hud.into_iter().chain([scene]).collect::<Vec<_>>().join(" ")
     }
 
     /// Accept what is being typed and write the file. `false` when a place for it was
@@ -250,12 +260,24 @@ impl Editor {
                 return Err(format!("Can't save what is being typed: {}", self.status));
             }
         }
-        self.act(Act::Save);
-        if self.wanted.is_some() {
-            return Ok(false);
+        // A HUD that isn't in the scene is saved by itself, and then there is the scene.
+        if self.has_changed_hud() {
+            self.act(Act::Save);
+            if self.wanted.is_some() {
+                return Ok(false);
+            }
+            if self.has_changed_hud() {
+                return Err(self.status.clone());
+            }
         }
-        if self.is_changed() {
-            return Err(self.status.clone());
+        if !self.starting && self.is_changed() {
+            self.save();
+            if self.wanted.is_some() {
+                return Ok(false);
+            }
+            if self.is_changed() {
+                return Err(self.status.clone());
+            }
         }
         Ok(true)
     }
@@ -364,6 +386,29 @@ mod tests {
         answer(&mut ui, "save");
         assert!(closes(&mut ui));
         assert_eq!(saved(&path), 2);
+    }
+
+    #[test]
+    fn a_hud_and_the_scene_behind_it_are_both_saved() {
+        let folder = Folder::new("hud");
+        let [scene, hud] = ["a.json", "a.hud.json"].map(|name| folder.0.join(name));
+        std::fs::write(&hud, r#"{"parts":[{"part":"hits"}]}"#).unwrap();
+        let mut ui = open(&scene);
+        add_cube(&mut ui);
+        let world = ui.app().world_mut();
+        rndr_kit::update(world, |editor: &mut Editor| editor.open_hud(&hud));
+        ui.frame();
+        ui.press("middle/side/all/add/group/Fights/rows/0/card/hero/one/add")
+            .unwrap();
+        close(&mut ui);
+        let about = rndr_kit::screen(ui.app().world()).map(|q: &Question| q.about.clone());
+        let about = about.unwrap();
+        assert!(about.contains("a.hud.json") && about.contains("a.json"));
+        answer(&mut ui, "save");
+        assert!(closes(&mut ui));
+        assert_eq!(saved(&scene), 2);
+        let kept = std::fs::read_to_string(&hud).unwrap();
+        assert!(kept.contains("hero"));
     }
 
     #[test]

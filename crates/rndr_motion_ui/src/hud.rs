@@ -11,6 +11,7 @@
 //! 4. [`listen`] before anything takes the keys, and [`is_enter`] says whether to play
 //!    again.
 
+pub(crate) mod design;
 mod given;
 mod live;
 mod look;
@@ -18,6 +19,7 @@ mod map;
 mod parts;
 mod pen;
 mod picture;
+mod plain;
 mod scene;
 mod shooter;
 mod sign;
@@ -35,6 +37,9 @@ use rndr_kit::{view, Items, Justify, UiConsumer, View};
 use rndr_motion::glam::Vec3;
 use rndr_motion::{Phase, Play, PlayEvent, Question};
 
+#[cfg(feature = "editor")]
+pub use design::look_at_hud;
+pub use design::{HudDesign, HudTrouble};
 pub use given::{Hud, HudSpot, Mark};
 use live::Live;
 pub(crate) use look::add_fonts;
@@ -46,8 +51,11 @@ pub use parts::{
 use parts::{Given, Keys, Part};
 use pen::{clear, mix};
 pub use picture::Picture;
+pub use plain::{HudPicture, HudText};
 use scene::Banner;
 pub(crate) use scene::Painting;
+#[cfg(feature = "editor")]
+pub(crate) use scene::{arrange, corner, paint_alone, paint_sign, HudBox, EDGE};
 pub use shooter::{Ammo, Crosshair, News};
 pub use sign::Sign;
 pub use story::{Chat, Letter, Title};
@@ -196,9 +204,9 @@ impl Overlay {
             0.0
         };
         self.views.clear();
-        hud.parts.retain(|(spot, part)| match &part.0 {
+        hud.parts.retain(|put| match &put.part.given {
             Given::View(view) => {
-                self.views.push((*spot, View::clone(view)));
+                self.views.push((put.spot, View::clone(view)));
                 false
             }
             _ => true,

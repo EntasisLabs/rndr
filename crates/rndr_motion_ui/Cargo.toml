@@ -32,6 +32,10 @@ name = "face"
 required-features = ["editor"]
 
 [[test]]
+name = "hud_maker"
+required-features = ["editor"]
+
+[[test]]
 name = "level"
 required-features = ["editor"]
 
@@ -56,6 +60,8 @@ name = "studio"
 required-features = ["editor"]
 
 [dependencies]
+# Pictures inside of a HUD's file.
+base64 = "0.22"
 # Plays sound with CoreAudio, WASAPI or ALSA. On Linux, building it needs the
 # headers of ALSA: `libasound2-dev`, or `alsa-lib-devel`.
 cpal = { version = "0.18", features = ["wasm-bindgen"] }

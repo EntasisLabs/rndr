@@ -13,6 +13,7 @@ use super::look::HudShape;
 use super::map::{Compass, MiniMap, Radar};
 use super::pen::{clear, large, mix, small, At, Pen, Words};
 use super::picture::Picture;
+use super::plain::{HudPicture, HudText};
 use super::shooter::{Ammo, News};
 use super::sign::Sign;
 use super::story::{Chat, Letter};
@@ -24,8 +25,50 @@ const LITTLE: f32 = 0.3;
 
 /// Something to put in a [`Hud`](super::Hud): one of the parts here, something
 /// [painted](Drawn), or any view of `rndr_kit` with buttons that send a [`PlayerAct`].
+///
+/// ```
+/// use rndr_motion_ui::{HudPart, Meter};
+///
+/// // Larger than usual, and under the parts it is near.
+/// let part = HudPart::from(Meter::new("Heat", 0.4)).scaled(1.5).behind();
+/// # let _ = part;
+/// ```
 #[derive(Clone)]
-pub struct HudPart(pub(super) Given);
+pub struct HudPart {
+    pub(super) given: Given,
+    pub(super) scale: f32,
+    pub(super) behind: bool,
+}
+
+/// How large a part can be, as many times as usual.
+pub(super) const SCALES: [f32; 2] = [0.3, 4.0];
+
+impl HudPart {
+    fn new(given: Given) -> Self {
+        Self {
+            given,
+            scale: 1.0,
+            behind: false,
+        }
+    }
+
+    /// So many times as large as usual, from 0.3 to 4. A view of `rndr_kit` stays as it is.
+    pub fn scaled(mut self, scale: f32) -> Self {
+        let [least, most] = SCALES;
+        self.scale = if scale.is_finite() {
+            scale.clamp(least, most)
+        } else {
+            1.0
+        };
+        self
+    }
+
+    /// Under all other parts, such as for a frame around them.
+    pub fn behind(mut self) -> Self {
+        self.behind = true;
+        self
+    }
+}
 
 #[derive(Clone)]
 pub(super) enum Given {
@@ -84,19 +127,19 @@ macro_rules! painted {
     ($($part:ty),* $(,)?) => {$(
         impl From<$part> for HudPart {
             fn from(part: $part) -> Self {
-                Self(Given::Painted(Rc::new(part)))
+                Self::new(Given::Painted(Rc::new(part)))
             }
         }
     )*};
 }
 painted!(
     HeroCard, BossBar, Moves, Combo, Clock, Count, Goals, Meter, KeyTip, Drawn, Radar, MiniMap,
-    Compass, Ammo, News, Chat, Letter, Bag, Rank, Dial, Board,
+    Compass, Ammo, News, Chat, Letter, Bag, Rank, Dial, Board, HudText, HudPicture,
 );
 
 impl From<View<PlayerAct>> for HudPart {
     fn from(view: View<PlayerAct>) -> Self {
-        Self(Given::View(Box::new(view)))
+        Self::new(Given::View(Box::new(view)))
     }
 }
 
@@ -155,6 +198,12 @@ impl HeroCard {
             down: game.is_down(who),
             ..Self::new(game.name_of(who).unwrap_or_default())
         }
+    }
+
+    /// What they are called.
+    pub fn name(mut self, name: impl Into<String>) -> Self {
+        self.name = name.into();
+        self
     }
 
     /// How much health is left, from 0 to 1.

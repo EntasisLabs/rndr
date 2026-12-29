@@ -129,6 +129,9 @@ Level::new()
 There are bars for bosses, moves that show their keys and how long they wait, combos, clocks, goals,
 a radar and arrows to places. [The guide](GUIDE.md#what-shows-on-screen) has all of them.
 
+A HUD can be a file as well: `.hud_file("huds/fight.hud.json")`. The studio has a screen to make one
+without code, and [agents can write it](../rndr_motion_ui/HUDS.md) too.
+
 ## Characters, animations and sounds
 
 ```rust,no_run

@@ -329,6 +329,24 @@ use rndr_kit::{Button, IntoView};
 hud.put(HudSpot::Right, Button::new("Shop").on_press(PlayerAct::Press("shop".into())).into_view());
 ```
 
+**Without code**, a HUD is a file. The studio makes one: `cargo run --release -p rndr_motion_ui`, then
+**Game HUD**, where parts are dragged to their places over a game. An agent can write the same file, and
+[HUDS.md](../rndr_motion_ui/HUDS.md) says all that can be in it. The game shows it, and what is changed in the
+file is there while it runs:
+
+```rust,no_run
+use rndr_game::prelude::*;
+
+Level::new()
+    .play("My game")
+    .each_step(|game| game.set_number("power", 0.6))
+    .hud_file("huds/fight.hud.json")
+    .run();
+```
+
+`{power}` in the file is the number that the game gave. To have the file in the program, read it with
+`HudDesign::from_json(include_str!(..))` and give it to `.design(..)`.
+
 The `co_op_brawl` example has a whole HUD. `-- clean` and `-- legend` after its command show it in the
 other looks. `five_games` has a shooter, an adventure, a story, a race and a farm, each with a HUD of its
 own in one function. Tab goes from one to the next.

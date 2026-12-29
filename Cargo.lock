@@ -4682,6 +4682,7 @@ dependencies = [
 name = "rndr_motion_ui"
 version = "0.9.1"
 dependencies = [
+ "base64",
  "cpal",
  "gilrs",
  "rndr_app",

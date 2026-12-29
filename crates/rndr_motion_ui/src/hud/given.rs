@@ -27,7 +27,7 @@ pub enum HudSpot {
 }
 
 impl HudSpot {
-    pub(super) const ALL: [Self; 9] = [
+    pub(crate) const ALL: [Self; 9] = [
         Self::TopLeft,
         Self::Top,
         Self::TopRight,
@@ -40,9 +40,31 @@ impl HudSpot {
     ];
 
     /// How far to the right and down it is: 0, 1 or 2.
-    pub(super) fn cell(self) -> [u8; 2] {
+    pub(crate) fn cell(self) -> [u8; 2] {
         let at = self as u8;
         [at % 3, at / 3]
+    }
+}
+
+/// A part, and where it is.
+#[derive(Clone)]
+pub(super) struct Put {
+    pub spot: HudSpot,
+    pub part: HudPart,
+    /// How far off it is, when it isn't in line with the others.
+    pub off: Option<[f32; 2]>,
+    /// Which one of a [design](super::HudDesign) it is.
+    pub id: Option<u32>,
+}
+
+impl Put {
+    fn new(spot: HudSpot, part: HudPart, off: Option<[f32; 2]>) -> Self {
+        Self {
+            spot,
+            part,
+            off,
+            id: None,
+        }
     }
 }
 
@@ -53,7 +75,7 @@ impl HudSpot {
 /// that wasn't there before comes in from the side.
 #[derive(Clone, Default)]
 pub struct Hud {
-    pub(super) parts: Vec<(HudSpot, HudPart)>,
+    pub(super) parts: Vec<Put>,
     pub(super) marks: Vec<(Vec3, Mark)>,
     pub(super) edge: Option<(Color, f32)>,
     pub(super) hits: bool,
@@ -68,8 +90,22 @@ impl Hud {
     /// Have a part somewhere on screen: a [`HeroCard`], a [`Count`], any other part, or a
     /// view of `rndr_kit`.
     pub fn put(&mut self, spot: HudSpot, part: impl Into<HudPart>) -> &mut Self {
-        self.parts.push((spot, part.into()));
+        self.parts.push(Put::new(spot, part.into(), None));
         self
+    }
+
+    /// Have a part right there, and not in line with the others of its `spot`. `off` is how
+    /// far to the right and down it is from where the first one of those would be, in points
+    /// of a window of 1280 by 800. A view of `rndr_kit` stays in line.
+    pub fn put_at(&mut self, spot: HudSpot, off: [f32; 2], part: impl Into<HudPart>) -> &mut Self {
+        self.parts.push(Put::new(spot, part.into(), Some(off)));
+        self
+    }
+
+    /// The part that was put in first.
+    #[cfg(feature = "editor")]
+    pub(crate) fn take_part(self) -> Option<HudPart> {
+        self.parts.into_iter().next().map(|put| put.part)
     }
 
     /// Show where something in the scene is. When that isn't in the picture, there is an

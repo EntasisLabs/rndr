@@ -318,7 +318,7 @@ impl ParleyText {
     #[cfg(feature = "observe")]
     pub(crate) fn paint_epoch(&self) -> (u64, u64) {
         let state = self.lock();
-        (state.epoch, state.uploads_epoch)
+        (state.layout_epoch(), state.uploads_epoch)
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -396,6 +396,12 @@ impl State {
     fn color_generation(&self) -> u64 {
         // First allocation doesn't move any glyphs; only growth does.
         self.color.as_ref().map_or(0, Atlas::generation)
+    }
+
+    /// What a layout is good for: the atlas as it is now, at this scale.
+    fn layout_epoch(&self) -> u64 {
+        let scale = self.scale.to_bits() ^ 1.0_f32.to_bits();
+        (u64::from(scale) << 32).wrapping_add(self.epoch)
     }
 
     fn invalidate_lines(&mut self) {
@@ -589,7 +595,7 @@ impl TextEngine for ParleyText {
     }
 
     fn cache_epoch(&self) -> u64 {
-        self.lock().epoch
+        self.lock().layout_epoch()
     }
 
     fn touch_cached(&self, text: &str, style: &TextStyle, runs: &[TextSpan], max_width: f32) {
@@ -629,10 +635,9 @@ impl TextEngine for ParleyText {
             1.0
         };
         let mut state = self.lock();
-        if state.scale != scale {
-            state.scale = scale;
-            state.invalidate_lines();
-        }
+        // A canvas asks for a size of its own for each text and goes back. Lines are kept
+        // by their scale, so those of others stay good.
+        state.scale = scale;
     }
 }
 

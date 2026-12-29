@@ -185,6 +185,86 @@ fn unchanged_mono_rows_pin_glyphs_during_shared_text_recycling() {
     assert_eq!(app.world().get::<MonoCache>(terminal).unwrap().built, built);
 }
 
+/// Text of a size that has no letters of its own in the atlas, as a zoomed canvas has.
+struct BetweenSizes;
+
+impl rndr_paint::CanvasPainter for BetweenSizes {
+    fn paint(&self, world: &rndr_core::World, canvas: &mut rndr_paint::Canvas) {
+        canvas.push_transform(rndr_paint::Affine::scale(0.3));
+        for text in ["Ready", "Steady", "Go"] {
+            let source = rndr_paint::TextSource {
+                text: text.to_owned(),
+                style: TextStyle {
+                    size: 45.0,
+                    ..TextStyle::default()
+                },
+                spans: Vec::new(),
+                max_width: f32::INFINITY,
+                origin: [0.0; 2],
+                color: Color::rgb(1.0, 1.0, 1.0), // design-lint: synthetic test color
+            };
+            canvas.text(world, source);
+        }
+        canvas.pop_transform();
+    }
+}
+
+#[test]
+fn text_of_a_zoomed_canvas_leaves_all_other_text_as_it_is() {
+    let (mut app, engine, _) = setup(1024, 1024);
+    let world = app.world_mut();
+    let mut painters = rndr_paint::CanvasRegistry::new();
+    painters.insert(7, BetweenSizes);
+    world.insert_resource(painters);
+    let box_of = || Layout {
+        width: Size::Px(100.0),
+        height: Size::Px(50.0),
+        ..Layout::row()
+    };
+    world.spawn((box_of(), rndr_core::SurfaceSlot { id: 7 }));
+    world.spawn((box_of(), Label::new("A")));
+    for _ in 0..3 {
+        rndr_paint::frame(&mut app);
+    }
+    let (epoch, shapes) = (engine.cache_epoch(), engine.shape_count());
+    for _ in 0..5 {
+        rndr_paint::frame(&mut app);
+    }
+    assert_eq!(engine.cache_epoch(), epoch);
+    assert_eq!(engine.shape_count(), shapes, "shaped again");
+}
+
+#[test]
+fn a_label_that_can_be_cut_short_keeps_its_letters_while_others_come_and_go() {
+    let (mut app, engine, _) = setup(96, 96);
+    let label = app.world_mut().spawn((
+        Layout {
+            width: Size::Px(100.0),
+            height: Size::Px(50.0),
+            ..Layout::row()
+        },
+        Label {
+            overflow: rndr_core::TextOverflow::Ellipsis,
+            ..Label::new("A")
+        },
+    ));
+    app.update();
+    let letter = |app: &App| app.world().get::<TextLayout>(label).unwrap().glyphs[0];
+    let original = ink(&engine, &letter(&app));
+    for i in 0..96 {
+        app.update();
+        let ch = char::from_u32(33 + (i % 90)).unwrap().to_string();
+        let style = TextStyle {
+            family: "Inter".into(),
+            size: 31.0,
+            ..TextStyle::default()
+        };
+        engine.layout(&ch, &style, &[], f32::INFINITY);
+        assert_eq!(ink(&engine, &letter(&app)), original, "frame {i}");
+    }
+    assert!(engine.eviction_count() > 0, "did not force recycling");
+}
+
 #[test]
 fn later_grid_growth_repairs_earlier_grid_and_label_in_same_frame() {
     let (mut app, engine, terminal) = setup(48, 512);

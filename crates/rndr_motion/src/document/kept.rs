@@ -135,6 +135,12 @@ impl Document {
         &self.kept
     }
 
+    /// What shows over it in a game, as JSON. Whoever shows that knows what it says. Without
+    /// any there is the usual.
+    pub fn hud(&self) -> Option<&Arc<str>> {
+        self.hud.as_ref()
+    }
+
     /// The same without what was put away, which nobody can use in a game.
     pub fn to_play(&self) -> Self {
         Self {
