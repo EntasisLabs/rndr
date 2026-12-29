@@ -194,6 +194,7 @@ mod file;
 mod game;
 mod hud;
 mod input;
+pub mod input_map;
 #[cfg(feature = "editor")]
 mod level;
 #[cfg(feature = "editor")]
@@ -246,6 +247,13 @@ pub use editor::{
     Act, Channel, Editor, Extra, Field, Leave, LightNumber, Mode, Pick, VideoNumber, Work,
 };
 pub use figure::figure;
+pub use input_map::{
+    paint_prompt_hud, shape_stick, ActionBinding, ActionFrameState, InputFrame, InputMap,
+    InputSource, InputTracker, LookConfig, MouseBtn, PromptHudModel, PromptOverlay, ACTION_ATTACK,
+    ACTION_BLOCK, ACTION_CROUCH, ACTION_INTERACT, ACTION_JUMP, ACTION_MOVE_BACK,
+    ACTION_MOVE_FORWARD, ACTION_MOVE_LEFT, ACTION_MOVE_RIGHT, ACTION_PAUSE, ACTION_SPRINT,
+    ACTION_TOGGLE_PERSPECTIVE,
+};
 #[cfg(feature = "editor")]
 pub use looks::{LookNumber, SkyColor};
 #[cfg(feature = "editor")]

@@ -35,3 +35,36 @@ pub fn card(world: &rndr_core::World, canvas: &mut rndr_paint::Canvas, size: [f3
     let color = theme.color(rndr_ui::Token::Raised);
     canvas.fill(Path::round_rect(all, 6.0), color, FillRule::NonZero);
 }
+
+/// Visual tokens for the interaction prompt and perspective-mode HUD overlay.
+pub(crate) mod prompt_hud {
+    use rndr_core::Color;
+
+    pub const PILL_RADIUS: f32 = 12.0;
+    pub const KEYCAP_RADIUS: f32 = 6.0;
+    pub const PERSPECTIVE_RADIUS: f32 = 9.0;
+    pub const DOT_GAP: f32 = super::BAR;
+
+    pub const PILL_SHADOW: Color = Color::rgba(0.01, 0.02, 0.04, 0.42);
+    pub const PILL_BG: Color = Color::rgba(0.06, 0.08, 0.13, 0.88);
+    pub const PILL_BORDER: Color = Color::rgba(1.0, 1.0, 1.0, 0.20);
+    pub const PILL_SPECULAR: Color = Color::rgba(1.0, 1.0, 1.0, 0.14);
+
+    pub const KEYCAP_LIP: Color = Color::rgba(0.02, 0.03, 0.06, 0.65);
+    pub const KEYCAP_BG: Color = Color::rgba(0.95, 0.97, 1.0, 0.96);
+    pub const KEYCAP_BORDER: Color = Color::rgba(1.0, 1.0, 1.0, 0.65);
+    pub const KEYCAP_INK: Color = Color::rgba(0.06, 0.08, 0.13, 1.0);
+
+    pub const VERB_INK: Color = Color::rgba(0.97, 0.98, 1.0, 0.98);
+    pub const LABEL_INK: Color = Color::rgba(0.76, 0.84, 0.95, 0.92);
+    pub const PROGRESS_TRACK: Color = Color::rgba(1.0, 1.0, 1.0, 0.14);
+
+    pub const PERSPECTIVE_BG: Color = Color::rgba(0.06, 0.08, 0.13, 0.80);
+    pub const PERSPECTIVE_BORDER: Color = Color::rgba(1.0, 1.0, 1.0, 0.18);
+    pub const PERSPECTIVE_INK: Color = Color::rgba(0.92, 0.95, 1.0, 0.94);
+    pub const MINI_KEY_BG: Color = Color::rgba(1.0, 1.0, 1.0, 0.14);
+    pub const MINI_KEY_BORDER: Color = Color::rgba(1.0, 1.0, 1.0, 0.30);
+    pub const MINI_KEY_INK: Color = Color::rgba(0.96, 0.98, 1.0, 0.96);
+
+    pub const FALLBACK_ACCENT: Color = Color::rgba(0.36, 0.78, 1.0, 0.95);
+}

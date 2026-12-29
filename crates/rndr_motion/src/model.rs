@@ -346,6 +346,16 @@ impl Model {
         &self.clips
     }
 
+    /// Names of the model's skeleton bones in bone-index order.
+    pub fn bone_names(&self) -> Vec<&str> {
+        self.bones.iter().map(|b| b.name.as_str()).collect()
+    }
+
+    /// Names of the model's facial/mesh morph targets in morph-index order.
+    pub fn morph_names(&self) -> Vec<&str> {
+        self.morphs.iter().map(|m| m.name.as_str()).collect()
+    }
+
     /// Which bones are which parts of a person, if it is one.
     pub(crate) fn body(&self) -> Option<Body> {
         let bones = &self.bones;

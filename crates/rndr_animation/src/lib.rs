@@ -61,6 +61,8 @@ pub mod gpu;
 pub mod lipsync;
 pub mod math;
 pub mod onion;
+#[cfg(feature = "scene3d")]
+pub mod performance3d;
 pub mod rig;
 #[cfg(feature = "scene3d")]
 pub mod scene3d;
@@ -84,9 +86,17 @@ pub use gpu::{
     AnimeVfxEffect, AnimeVfxHandle,
 };
 #[cfg(feature = "scene3d")]
+pub use performance3d::{
+    event_expression, event_gaze, event_gesture, event_hand_ik, parse_performance_event,
+    ActiveGesture3d, ActorPerformanceBinding, ActorPerformanceSample, CutsceneBridge3d,
+    ExpressionPreset, GazeConfig, GazePose, GazeSolver, GazeTarget, MorphStandard,
+    PerformanceDirective, VisemeMorphMap, EVENT_PERF_EXPRESSION, EVENT_PERF_GAZE,
+    EVENT_PERF_GESTURE, EVENT_PERF_HAND_IK,
+};
+#[cfg(feature = "scene3d")]
 pub use scene3d::{
-    AnimationScene3dPlugin, Character3dActor, Character3dSource, CharacterCue, HybridStage3d,
-    HybridStageEntities, Shot3dBackdrop,
+    apply_performance_samples_to_scene, AnimationScene3dPlugin, Character3dActor,
+    Character3dSource, CharacterCue, HybridStage3d, HybridStageEntities, Shot3dBackdrop,
 };
 pub use skeleton::{
     apply_additive_pose, blend_poses, lerp_angle, wrap_angle, BoneDef, BoneId, BoneLocal,

@@ -26,7 +26,7 @@ use rndr_core::{
     motion, set_parent, Absolute, App, Component, EffectSlot, Entity, IgnorePointer, Layout,
     Plugin, Schedule, Size, SurfaceSlot, World,
 };
-use rndr_motion::glam::Vec3;
+use rndr_motion::glam::{Quat, Vec3};
 use rndr_motion::{
     Document, Edit, Floor, Fog, Model, ObjectId, OrbitCamera, Project, Property, Scene3d,
     Sequencer, SharedScene, Viewport as MotionViewport, TRACK_DOF_APERTURE, TRACK_EXPOSURE,
@@ -38,6 +38,10 @@ use serde::{Deserialize, Serialize};
 use crate::director::Cutscene;
 use crate::fx_params::{Cel3dParams, Cel3dTrack};
 use crate::gpu::cel3d::{AnimeCel3dEffect, AnimeCel3dHandle};
+use crate::performance3d::{
+    ActorPerformanceBinding, ActorPerformanceSample, CutsceneBridge3d, MorphStandard,
+    VisemeMorphMap,
+};
 use crate::stage::AnimationStage;
 use crate::timing::Cadence;
 
@@ -284,6 +288,10 @@ pub struct Shot3dBackdrop {
     pub time_scale: f32,
     /// Ground floor style rendered in the 3D scene (defaults to [`Floor::Plain`]).
     pub floor: Floor,
+    /// Optional [`CutsceneBridge3d`] driving live 3D facial morphs (lip-sync,
+    /// blinks, expressions) and hierarchical 3D gaze poses from the active
+    /// [`Cutscene`].
+    pub performance: Option<CutsceneBridge3d>,
 }
 
 impl Shot3dBackdrop {
@@ -291,7 +299,7 @@ impl Shot3dBackdrop {
     ///
     /// Defaults to [`Cadence::OnTwos`] character stepping, [`Cadence::OnOnes`]
     /// camera motion, [`Cel3dParams::GUILTY_ANIME`] shading, `frame_offset = 0.0`,
-    /// `time_scale = 1.0`, and [`Floor::Plain`].
+    /// `time_scale = 1.0`, [`Floor::Plain`], and `performance = None`.
     pub fn new(document: Arc<Document>, fallback_camera: OrbitCamera) -> Self {
         Self {
             document,
@@ -303,6 +311,7 @@ impl Shot3dBackdrop {
             frame_offset: 0.0,
             time_scale: 1.0,
             floor: Floor::Plain,
+            performance: None,
         }
     }
 
@@ -314,6 +323,21 @@ impl Shot3dBackdrop {
     /// Attach a 3D [`Sequencer`] for rail-driven camera shots and scalar tracks.
     pub fn with_sequencer(mut self, sequencer: Sequencer) -> Self {
         self.sequencer = Some(sequencer);
+        self
+    }
+
+    /// Attach a [`CutsceneBridge3d`] driving 3D facial morphs and gaze poses from the cutscene.
+    pub fn with_performance_bridge(mut self, bridge: CutsceneBridge3d) -> Self {
+        self.performance = Some(bridge);
+        self
+    }
+
+    /// Bind an [`ActorPerformanceBinding`] to this backdrop's [`CutsceneBridge3d`],
+    /// creating the bridge on demand if none is attached yet.
+    pub fn with_actor_performance(mut self, binding: ActorPerformanceBinding) -> Self {
+        self.performance
+            .get_or_insert_with(CutsceneBridge3d::default)
+            .push_binding(binding);
         self
     }
 
@@ -401,6 +425,60 @@ impl Shot3dBackdrop {
         (scene, cel_params)
     }
 
+    /// Deterministically evaluate the 3D [`Scene3d`], [`Cel3dParams`], and live
+    /// [`ActorPerformanceSample`]s for one frame of `cutscene`.
+    ///
+    /// Evaluates the underlying 3D scene via [`Self::sample`], and when
+    /// [`Self::performance`] is attached, evaluates [`CutsceneBridge3d::evaluate`]
+    /// at `global_frame` and applies live 3D facial morphs and hierarchical 3D
+    /// gaze rotations directly onto the returned [`Scene3d`].
+    pub fn sample_with_cutscene(
+        &self,
+        cutscene: &Cutscene,
+        global_frame: f64,
+        effective_shot_frame: f64,
+        raw_shot_frame: f64,
+        reduced_motion: bool,
+    ) -> (Scene3d, Cel3dParams, Vec<ActorPerformanceSample>) {
+        let (scene, cel_params, _seq_shot_name, samples) = self.sample_with_cutscene_and_shot_name(
+            cutscene,
+            global_frame,
+            effective_shot_frame,
+            raw_shot_frame,
+            reduced_motion,
+        );
+        (scene, cel_params, samples)
+    }
+
+    fn sample_with_cutscene_and_shot_name(
+        &self,
+        cutscene: &Cutscene,
+        global_frame: f64,
+        effective_shot_frame: f64,
+        raw_shot_frame: f64,
+        reduced_motion: bool,
+    ) -> (
+        Scene3d,
+        Cel3dParams,
+        Option<String>,
+        Vec<ActorPerformanceSample>,
+    ) {
+        let (mut scene, cel_params, seq_shot_name) = self.sample_with_shot_name(
+            effective_shot_frame,
+            raw_shot_frame,
+            cutscene.frame_rate.fps(),
+        );
+        let samples = if let Some(ref bridge) = self.performance {
+            let evaluated =
+                bridge.evaluate(cutscene, global_frame, scene.camera.eye(), reduced_motion);
+            apply_performance_samples_to_scene(&evaluated, &mut scene, &self.document);
+            evaluated
+        } else {
+            Vec::new()
+        };
+        (scene, cel_params, seq_shot_name, samples)
+    }
+
     fn sample_with_shot_name(
         &self,
         effective_shot_frame: f64,
@@ -461,6 +539,233 @@ impl Shot3dBackdrop {
     }
 }
 
+/// Apply evaluated [`ActorPerformanceSample`] facial morph weights and
+/// hierarchical 3D gaze rotations directly onto `scene`.
+///
+/// Each [`rndr_motion::Skin`] in `scene.skins` is matched against `samples`
+/// by checking its root bone's name in `document` (ASCII case-insensitive),
+/// falling back cleanly by actor index for unclaimed samples. Matched skins
+/// receive:
+/// 1. Normalized, case-/separator-insensitive 3D facial morph weights merged
+///    into [`rndr_motion::Skin::morphs`] via [`VisemeMorphMap::resolve_to_morph_slice`].
+/// 2. Hierarchical world-space bone rotations around each bone's joint pivot
+///    in parent-before-child order (`Spine2` -> `Head` -> `LeftEye` / `RightEye`)
+///    so descendant bones (head, eyes, hair, attached props) move rigidly
+///    together without detaching.
+pub fn apply_performance_samples_to_scene(
+    samples: &[ActorPerformanceSample],
+    scene: &mut Scene3d,
+    document: &Document,
+) {
+    if samples.is_empty() || scene.skins.is_empty() {
+        return;
+    }
+
+    let objects = document.objects();
+    let matched_indices = match_skins_to_samples(&scene.skins, samples, objects);
+    if matched_indices.iter().all(Option::is_none) {
+        return;
+    }
+
+    // Build parent -> children adjacency list over document objects / scene cubes.
+    let obj_count = objects.len().min(scene.cubes.len());
+    let mut id_to_cube: HashMap<ObjectId, usize> = HashMap::with_capacity(obj_count);
+    for (idx, obj) in objects.iter().take(obj_count).enumerate() {
+        id_to_cube.insert(obj.id(), idx);
+    }
+    let mut children: Vec<Vec<usize>> = vec![Vec::new(); obj_count];
+    for (idx, obj) in objects.iter().take(obj_count).enumerate() {
+        if let Some(parent_id) = obj.parent() {
+            if let Some(&parent_idx) = id_to_cube.get(&parent_id) {
+                if parent_idx != idx {
+                    children[parent_idx].push(idx);
+                }
+            }
+        }
+    }
+
+    // Zero-allocation resolver using performance3d's normalized alias matching.
+    let resolver = VisemeMorphMap {
+        standard: MorphStandard::Auto,
+        visemes: Vec::new(),
+        blink_left: Vec::new(),
+        blink_right: Vec::new(),
+        expressions: BTreeMap::new(),
+    };
+
+    for (skin_idx, sample_opt) in matched_indices.into_iter().enumerate() {
+        let Some(sample_idx) = sample_opt else {
+            continue;
+        };
+        let sample = &samples[sample_idx];
+
+        // 1. Apply 3D facial morph weights (lip-sync visemes, blinks, expressions).
+        {
+            let skin = &mut scene.skins[skin_idx];
+            let morph_names = skin.model.morph_names();
+            if !morph_names.is_empty() {
+                if skin.morphs.len() != morph_names.len() {
+                    skin.morphs.resize(morph_names.len(), 0.0);
+                }
+                let mut resolved = vec![0.0_f32; morph_names.len()];
+                resolver.resolve_to_morph_slice(&sample.morph_weights, &morph_names, &mut resolved);
+                for (dst, src) in skin.morphs.iter_mut().zip(resolved) {
+                    if src > 0.0 {
+                        *dst = dst.max(src).clamp(0.0, 1.0);
+                    }
+                }
+            }
+        }
+
+        // 2. Apply hierarchical 3D gaze rotations in parent-before-child order:
+        //    Spine2 -> Head -> LeftEye / RightEye.
+        let (spine_cube, head_cube, left_eye_cube, right_eye_cube) = {
+            let skin = &scene.skins[skin_idx];
+            let bone_names = skin.model.bone_names();
+            (
+                find_bone_cube(skin, &bone_names, &["spine2", "upperchest", "chest"]),
+                find_bone_cube(skin, &bone_names, &["head"]),
+                find_bone_cube(skin, &bone_names, &["lefteye", "eyel", "eyeleft", "leye"]),
+                find_bone_cube(skin, &bone_names, &["righteye", "eyer", "eyeright", "reye"]),
+            )
+        };
+
+        let gaze_bones = [
+            (spine_cube, sample.gaze.spine_rot),
+            (head_cube, sample.gaze.head_rot),
+            (left_eye_cube, sample.gaze.left_eye_rot),
+            (right_eye_cube, sample.gaze.right_eye_rot),
+        ];
+
+        for (cube_opt, local_rot) in gaze_bones {
+            if let Some(pivot_cube_idx) = cube_opt {
+                rotate_bone_subtree(
+                    &mut scene.cubes,
+                    objects,
+                    &children,
+                    pivot_cube_idx,
+                    local_rot,
+                );
+            }
+        }
+    }
+}
+
+fn match_skins_to_samples(
+    skins: &[rndr_motion::Skin],
+    samples: &[ActorPerformanceSample],
+    objects: &[rndr_motion::Object],
+) -> Vec<Option<usize>> {
+    let mut matched = vec![None; skins.len()];
+    let mut claimed_samples = vec![false; samples.len()];
+
+    // Pass 1: exact ASCII case-insensitive match on root bone object name.
+    for (skin_idx, skin) in skins.iter().enumerate() {
+        let root_name = skin
+            .bones
+            .first()
+            .and_then(|&cube_idx| objects.get(cube_idx))
+            .map(|obj| obj.name.trim())
+            .filter(|name| !name.is_empty());
+
+        if let Some(root_name) = root_name {
+            if let Some(sample_idx) = samples.iter().position(|sample| {
+                let target = sample.actor_name.trim();
+                !target.is_empty() && target.eq_ignore_ascii_case(root_name)
+            }) {
+                matched[skin_idx] = Some(sample_idx);
+                claimed_samples[sample_idx] = true;
+            }
+        }
+    }
+
+    // Pass 2: clean index fallback for unmatched skins when that index's sample
+    // was not claimed by another named actor (or wildcard "*" binding).
+    let wildcard_idx = samples
+        .iter()
+        .position(|sample| sample.actor_name.trim() == "*");
+    for (skin_idx, slot) in matched.iter_mut().enumerate() {
+        if slot.is_some() {
+            continue;
+        }
+        if let Some(sample_idx) = wildcard_idx {
+            *slot = Some(sample_idx);
+        } else if skin_idx < samples.len() && !claimed_samples[skin_idx] {
+            *slot = Some(skin_idx);
+            claimed_samples[skin_idx] = true;
+        }
+    }
+
+    matched
+}
+
+fn normalize_bone_name(name: &str) -> String {
+    name.chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+fn find_bone_cube(
+    skin: &rndr_motion::Skin,
+    bone_names: &[&str],
+    candidates: &[&str],
+) -> Option<usize> {
+    let normalized: Vec<String> = bone_names
+        .iter()
+        .map(|name| normalize_bone_name(name))
+        .collect();
+    for &candidate in candidates {
+        if let Some(bone_idx) = normalized.iter().position(|name| name == candidate) {
+            if let Some(&cube_idx) = skin.bones.get(bone_idx) {
+                return Some(cube_idx);
+            }
+        }
+    }
+    None
+}
+
+fn rotate_bone_subtree(
+    cubes: &mut [rndr_motion::Cube],
+    objects: &[rndr_motion::Object],
+    children: &[Vec<usize>],
+    pivot_cube_idx: usize,
+    local_rot: Quat,
+) {
+    if !local_rot.is_finite() {
+        return;
+    }
+    let local_rot = local_rot.normalize();
+    if local_rot.w.abs() >= 1.0 - 1.0e-6 {
+        return;
+    }
+
+    let (Some(pivot_cube), Some(pivot_obj)) =
+        (cubes.get(pivot_cube_idx), objects.get(pivot_cube_idx))
+    else {
+        return;
+    };
+
+    let base_rot = pivot_cube.rotation.normalize();
+    let pivot_world = pivot_cube.position + base_rot * (pivot_cube.scale * pivot_obj.joint);
+    let delta_world = (base_rot * local_rot * base_rot.inverse()).normalize();
+
+    let mut stack = vec![pivot_cube_idx];
+    let mut visited = HashSet::new();
+    while let Some(idx) = stack.pop() {
+        if !visited.insert(idx) {
+            continue;
+        }
+        if let Some(cube) = cubes.get_mut(idx) {
+            cube.position = pivot_world + delta_world * (cube.position - pivot_world);
+            cube.rotation = (delta_world * cube.rotation).normalize();
+        }
+        if let Some(kids) = children.get(idx) {
+            stack.extend_from_slice(kids);
+        }
+    }
+}
+
 /// Entity handles returned by [`HybridStage3d::spawn`].
 ///
 /// Control playback, seeking, and cue draining directly through
@@ -500,6 +805,8 @@ pub struct HybridStage3d {
     pub viewport_slot_id: u64,
     /// [`EffectSlot::id`] registered for [`AnimeCel3dEffect`] in [`GpuEffects`].
     pub cel3d_slot_id: u64,
+    /// Most recently evaluated 3D actor performance samples from [`AnimationScene3dPlugin`].
+    last_performance_samples: Vec<ActorPerformanceSample>,
 }
 
 impl Component for HybridStage3d {}
@@ -552,6 +859,7 @@ impl HybridStage3d {
                 stage2d_entity: stage2d,
                 viewport_slot_id,
                 cel3d_slot_id,
+                last_performance_samples: Vec::new(),
             },
         ));
 
@@ -583,6 +891,16 @@ impl HybridStage3d {
     pub fn set_backdrop(&mut self, shot_index: usize, backdrop: Shot3dBackdrop) {
         self.backdrops.insert(shot_index, backdrop);
     }
+
+    /// Borrow the latest [`ActorPerformanceSample`]s evaluated for the active
+    /// shot's [`CutsceneBridge3d`] during the most recent [`AnimationScene3dPlugin`] sync.
+    ///
+    /// Returns an empty slice when the active shot has no 3D backdrop or no
+    /// [`Shot3dBackdrop::performance`] bridge attached.
+    #[inline]
+    pub fn last_performance_samples(&self) -> &[ActorPerformanceSample] {
+        &self.last_performance_samples
+    }
 }
 
 /// Plugin that mounts, synchronizes, and retires 3D [`rndr_motion::Viewport`]
@@ -594,8 +912,10 @@ impl HybridStage3d {
 /// 2. Mounts a [`rndr_motion::Viewport`] and [`AnimeCel3dEffect`] under each
 ///    stage's `viewport_slot_id` and `cel3d_slot_id` on first sight (and
 ///    re-registers them if [`GpuEffects`] was externally cleared).
-/// 3. Samples the linked [`AnimationStage`]'s active shot and updates the
-///    shared [`Scene3d`] and [`Cel3dParams`] handle (switching to
+/// 3. Samples the linked [`AnimationStage`]'s active shot (including any
+///    [`Shot3dBackdrop::performance`] bridge for live 3D facial morphs and gaze
+///    rotations) and updates the shared [`Scene3d`], [`Cel3dParams`] handle, and
+///    [`HybridStage3d::last_performance_samples`] (switching to
 ///    [`Cel3dParams::OFF`] on shots without a 3D backdrop).
 /// 4. Removes [`GpuEffects`] entries cleanly whenever a [`HybridStage3d`]
 ///    entity is despawned.
@@ -634,6 +954,7 @@ struct LiveHybridSample {
     cel_params: Cel3dParams,
     shot_index: Option<usize>,
     seq_shot_name: Option<String>,
+    performance_samples: Vec<ActorPerformanceSample>,
     has_backdrop: bool,
     is_playing: bool,
 }
@@ -682,58 +1003,71 @@ fn sync_hybrid_scene3d(world: &mut World) {
         let stage_info = world.get::<AnimationStage>(stage2d_entity).map(|stage| {
             let reduced_motion = stage.reduced_motion_override().unwrap_or(global_reduced);
             let is_playing = stage.player().is_playing();
-            let fps = stage.player().cutscene().frame_rate.fps();
+            let cutscene = Arc::clone(stage.player().cutscene());
             let sample = stage.player().sample(reduced_motion);
-            (is_playing, fps, sample)
+            (is_playing, reduced_motion, cutscene, sample)
         });
 
-        let (scene, cel_params, shot_index, seq_shot_name, has_backdrop, is_playing) =
-            match stage_info {
-                Some((is_playing, fps, Some(frame_sample))) => {
-                    match hybrid.backdrops.get(&frame_sample.shot_index) {
-                        Some(backdrop) => {
-                            let (scene, cel_params, seq_shot_name) = backdrop
-                                .sample_with_shot_name(
-                                    frame_sample.effective_shot_frame,
-                                    frame_sample.shot_local_frame,
-                                    fps,
-                                );
-                            (
-                                scene,
-                                cel_params,
-                                Some(frame_sample.shot_index),
-                                seq_shot_name,
-                                true,
-                                is_playing,
-                            )
-                        }
-                        None => (
-                            Scene3d::default(),
-                            Cel3dParams::OFF,
+        let (
+            scene,
+            cel_params,
+            shot_index,
+            seq_shot_name,
+            performance_samples,
+            has_backdrop,
+            is_playing,
+        ) = match stage_info {
+            Some((is_playing, reduced_motion, cutscene, Some(frame_sample))) => {
+                match hybrid.backdrops.get(&frame_sample.shot_index) {
+                    Some(backdrop) => {
+                        let (scene, cel_params, seq_shot_name, performance_samples) = backdrop
+                            .sample_with_cutscene_and_shot_name(
+                                &cutscene,
+                                frame_sample.global_frame,
+                                frame_sample.effective_shot_frame,
+                                frame_sample.shot_local_frame,
+                                reduced_motion,
+                            );
+                        (
+                            scene,
+                            cel_params,
                             Some(frame_sample.shot_index),
-                            None,
-                            false,
+                            seq_shot_name,
+                            performance_samples,
+                            true,
                             is_playing,
-                        ),
+                        )
                     }
+                    None => (
+                        Scene3d::default(),
+                        Cel3dParams::OFF,
+                        Some(frame_sample.shot_index),
+                        None,
+                        Vec::new(),
+                        false,
+                        is_playing,
+                    ),
                 }
-                Some((is_playing, _, None)) => (
-                    Scene3d::default(),
-                    Cel3dParams::OFF,
-                    None,
-                    None,
-                    false,
-                    is_playing,
-                ),
-                None => (
-                    Scene3d::default(),
-                    Cel3dParams::OFF,
-                    None,
-                    None,
-                    false,
-                    false,
-                ),
-            };
+            }
+            Some((is_playing, _, _, None)) => (
+                Scene3d::default(),
+                Cel3dParams::OFF,
+                None,
+                None,
+                Vec::new(),
+                false,
+                is_playing,
+            ),
+            None => (
+                Scene3d::default(),
+                Cel3dParams::OFF,
+                None,
+                None,
+                Vec::new(),
+                false,
+                false,
+            ),
+        };
 
         live_ids.insert(root_entity);
         live_samples.push(LiveHybridSample {
@@ -746,6 +1080,7 @@ fn sync_hybrid_scene3d(world: &mut World) {
             cel_params,
             shot_index,
             seq_shot_name,
+            performance_samples,
             has_backdrop,
             is_playing,
         });
@@ -831,6 +1166,10 @@ fn sync_hybrid_scene3d(world: &mut World) {
 
         *lock_scene(&entry.shared_scene) = live.scene;
         entry.cel3d_handle.set(live.cel_params);
+
+        if let Some(hybrid) = world.get_mut::<HybridStage3d>(live.root_entity) {
+            hybrid.last_performance_samples = live.performance_samples;
+        }
 
         let viewport_animated = live.is_playing && live.has_backdrop;
         if let Some(slot) = world.get_mut::<EffectSlot>(live.viewport_entity) {
@@ -1204,5 +1543,256 @@ mod tests {
         assert!(!effects.contains(cel3d_slot_id));
         assert!(!effects.contains(vfx_slot_id));
         assert!(!effects.contains(post_slot_id));
+    }
+
+    fn person_project(actor_name: &str) -> Project {
+        let person = Person {
+            style: Style::Simple,
+            ..Person::default()
+        };
+        let actor = Character3dActor::from_person(actor_name, person);
+        let mut project = Project::default();
+        actor
+            .spawn_into(&mut project)
+            .expect("spawn procedural Person into project");
+        project
+    }
+
+    #[test]
+    fn shot3d_backdrop_sample_with_cutscene_drives_real_person_morphs_from_subtitle() {
+        use crate::cue::SubtitleCue;
+        use crate::lipsync::{BlinkTrack, EyeState};
+        use crate::performance3d::{event_expression, ExpressionPreset};
+
+        let project = person_project("Aoi");
+        let backdrop = Shot3dBackdrop::from_project(&project, OrbitCamera::default())
+            .with_actor_performance(
+                ActorPerformanceBinding::new("Aoi").with_blink_track(
+                    BlinkTrack::new(0, 1).with_eye_override(4, 8, EyeState::Closed),
+                ),
+            );
+
+        let cutscene = Cutscene::new("morph_bridge_test")
+            .with_frame_rate(FrameRate::FPS_24)
+            .add_shot(Shot::new("dialogue", 48))
+            .add_subtitle(SubtitleCue::new("Aaaaah!", 4, 24).with_speaker("aoi"))
+            .add_event(event_expression(4, "Aoi", ExpressionPreset::Happy, 1.0));
+
+        // Frame 0 (before subtitle/expression/blink): mouth open and smile remain near zero.
+        let (scene_silent, _, samples_silent) =
+            backdrop.sample_with_cutscene(&cutscene, 0.0, 0.0, 0.0, true);
+        assert_eq!(samples_silent.len(), 1);
+        assert_eq!(samples_silent[0].speaking_line, None);
+        let morph_names = scene_silent.skins[0].model.morph_names();
+        let mouth_idx = morph_names
+            .iter()
+            .position(|&name| name == "Mouth open")
+            .expect("Person exposes 'Mouth open' morph");
+        let smile_idx = morph_names
+            .iter()
+            .position(|&name| name == "Smile")
+            .expect("Person exposes 'Smile' morph");
+        let blink_idx = morph_names
+            .iter()
+            .position(|&name| name == "Blink")
+            .expect("Person exposes 'Blink' morph");
+        assert!(scene_silent.skins[0].morphs[mouth_idx] < 1.0e-4);
+        assert!(scene_silent.skins[0].morphs[smile_idx] < 1.0e-4);
+
+        // Frame 6 (active subtitle + Happy expression + Closed blink override):
+        // real Skin.morphs are driven non-zero on the procedural Person!
+        let (scene_talking, _, samples_talking) =
+            backdrop.sample_with_cutscene(&cutscene, 6.0, 6.0, 6.0, true);
+        assert_eq!(samples_talking.len(), 1);
+        assert_eq!(samples_talking[0].speaking_line.as_deref(), Some("Aaaaah!"));
+        assert_eq!(samples_talking[0].expression, ExpressionPreset::Happy);
+        assert!(
+            scene_talking.skins[0].morphs[mouth_idx] > 0.5,
+            "expected non-zero 'Mouth open' during active subtitle, got {}",
+            scene_talking.skins[0].morphs[mouth_idx]
+        );
+        assert!(
+            scene_talking.skins[0].morphs[smile_idx] > 0.5,
+            "expected non-zero 'Smile' during Happy expression, got {}",
+            scene_talking.skins[0].morphs[smile_idx]
+        );
+        assert!(
+            scene_talking.skins[0].morphs[blink_idx] > 0.9,
+            "expected 'Blink' closure during EyeState::Closed, got {}",
+            scene_talking.skins[0].morphs[blink_idx]
+        );
+    }
+
+    #[test]
+    fn event_gaze_rotates_person_head_and_keeps_eyes_attached() {
+        use crate::performance3d::{event_gaze, GazeTarget};
+
+        let project = person_project("Ren");
+        let backdrop_neutral = Shot3dBackdrop::from_project(&project, OrbitCamera::default());
+        let backdrop_gaze = Shot3dBackdrop::from_project(&project, OrbitCamera::default())
+            .with_actor_performance(
+                ActorPerformanceBinding::new("Ren")
+                    .with_head_world_pos([0.0, 1.55, 0.0])
+                    .with_forward_dir([0.0, 0.0, 1.0])
+                    .with_default_gaze(GazeTarget::None),
+            );
+
+        // Gaze sharply toward actor's left (+X) and slightly up (+Y) starting at frame 0.
+        let cutscene = Cutscene::new("gaze_bridge_test")
+            .with_frame_rate(FrameRate::FPS_24)
+            .add_shot(Shot::new("look", 48))
+            .add_event(event_gaze(
+                0,
+                "Ren",
+                GazeTarget::WorldPoint([4.0, 2.4, 2.0]),
+            ));
+
+        // Sample after gaze follow-through has settled (frame 24 = 1.0s).
+        let (base_scene, _) = backdrop_neutral.sample(0.0, 0.0, 24.0);
+        let (gaze_scene, _, samples) =
+            backdrop_gaze.sample_with_cutscene(&cutscene, 24.0, 0.0, 0.0, true);
+        assert_eq!(samples.len(), 1);
+        assert!(
+            samples[0].gaze.head_yaw.abs() > 0.1,
+            "expected non-trivial head_yaw, got {}",
+            samples[0].gaze.head_yaw
+        );
+
+        let bone_names = base_scene.skins[0].model.bone_names();
+        let head_bone_idx = bone_names
+            .iter()
+            .position(|&name| name == "Head")
+            .expect("Person has 'Head' bone");
+        let left_eye_bone_idx = bone_names
+            .iter()
+            .position(|&name| name == "LeftEye")
+            .expect("Person has 'LeftEye' bone");
+        let head_cube_idx = base_scene.skins[0].bones[head_bone_idx];
+        let left_eye_cube_idx = base_scene.skins[0].bones[left_eye_bone_idx];
+
+        let base_head = &base_scene.cubes[head_cube_idx];
+        let gaze_head = &gaze_scene.cubes[head_cube_idx];
+        let head_angle_delta = base_head.rotation.angle_between(gaze_head.rotation);
+        assert!(
+            head_angle_delta > 0.2,
+            "expected Head bone cube to measurably rotate under event_gaze, delta={head_angle_delta} rad"
+        );
+
+        // Head's forward direction should turn toward +X (actor's left) and +Y (up).
+        let base_fwd = base_head.rotation * Vec3::Z;
+        let gaze_fwd = gaze_head.rotation * Vec3::Z;
+        assert!(
+            gaze_fwd.x > base_fwd.x + 0.15,
+            "expected Head forward to turn toward +X: {base_fwd:?} -> {gaze_fwd:?}"
+        );
+        assert!(
+            gaze_fwd.y > base_fwd.y + 0.05,
+            "expected Head forward to tilt toward +Y: {base_fwd:?} -> {gaze_fwd:?}"
+        );
+
+        // LeftEye must remain rigidly attached to Head (same distance to Head's joint pivot).
+        let objects = backdrop_gaze.document.objects();
+        let world_joint = |scene: &Scene3d, cube_idx: usize| -> Vec3 {
+            let cube = &scene.cubes[cube_idx];
+            cube.position + cube.rotation * (cube.scale * objects[cube_idx].joint)
+        };
+        let base_dist = world_joint(&base_scene, head_cube_idx)
+            .distance(world_joint(&base_scene, left_eye_cube_idx));
+        let gaze_dist = world_joint(&gaze_scene, head_cube_idx)
+            .distance(world_joint(&gaze_scene, left_eye_cube_idx));
+        assert!(
+            (base_dist - gaze_dist).abs() < 1.0e-4,
+            "LeftEye detached from Head during hierarchical gaze rotation: {base_dist} vs {gaze_dist}"
+        );
+    }
+
+    #[test]
+    fn hybrid_stage_exposes_last_performance_samples_and_syncs_live_3d_scene() {
+        use crate::cue::SubtitleCue;
+        use crate::performance3d::{event_gaze, event_gesture, GazeTarget};
+
+        let mut sim = Sim::new();
+        sim.world()
+            .insert_resource(WindowViewport::new(1280.0, 720.0));
+        sim.app.add_plugin(AnimationPlugin);
+        sim.app.add_plugin(AnimationGpuPlugin);
+        sim.app.add_plugin(AnimationScene3dPlugin);
+
+        let cutscene = Arc::new(
+            Cutscene::new("hybrid_perf_test")
+                .with_frame_rate(FrameRate::FPS_24)
+                .add_shot(Shot::new("act1", 12).with_background(Color::TRANSPARENT))
+                .add_shot(Shot::new("act2_2d", 6).with_background(Color::BLACK))
+                .add_subtitle(SubtitleCue::new("Whoa, look over there!", 0, 10).with_speaker("Aoi"))
+                .add_event(event_gaze(
+                    0,
+                    "Aoi",
+                    GazeTarget::WorldPoint([3.0, 1.8, 2.0]),
+                ))
+                .add_event(event_gesture(0, "Aoi", "Wave", "right_arm", 1.0, 10)),
+        );
+
+        let project = person_project("Aoi");
+        let backdrop = Shot3dBackdrop::from_project(&project, OrbitCamera::default())
+            .with_performance_bridge(CutsceneBridge3d::from_cutscene(
+                &cutscene,
+                vec![ActorPerformanceBinding::new("Aoi")],
+            ));
+
+        let mut backdrops = BTreeMap::new();
+        backdrops.insert(0, backdrop);
+
+        let entities = HybridStage3d::spawn(sim.world(), cutscene, backdrops);
+
+        // Step 2 frames so subtitle, gaze, and gesture are all active.
+        let _ = frame(&mut sim.app);
+        sim.advance(Duration::from_secs_f64(2.0 / 24.0));
+        let _ = frame(&mut sim.app);
+
+        {
+            let hybrid = sim
+                .world()
+                .get::<HybridStage3d>(entities.root)
+                .expect("HybridStage3d");
+            let samples = hybrid.last_performance_samples();
+            assert_eq!(samples.len(), 1);
+            assert_eq!(samples[0].actor_name, "Aoi");
+            assert_eq!(
+                samples[0].speaking_line.as_deref(),
+                Some("Whoa, look over there!")
+            );
+            assert_eq!(samples[0].active_gestures.len(), 1);
+            assert_eq!(samples[0].active_gestures[0].clip, "Wave");
+            assert!(samples[0].gaze.head_yaw.abs() > 0.05);
+        }
+
+        // Verify the mounted SharedScene received the live facial morphs.
+        {
+            let mounted = sim
+                .world()
+                .resource::<MountedHybridStages>()
+                .expect("MountedHybridStages");
+            let entry = mounted.stages.get(&entities.root).expect("mounted entry");
+            let scene = lock_scene(&entry.shared_scene);
+            assert_eq!(scene.skins.len(), 1);
+            let max_morph = scene.skins[0]
+                .morphs
+                .iter()
+                .copied()
+                .fold(0.0_f32, f32::max);
+            assert!(
+                max_morph > 0.1,
+                "expected active facial morphs synced into SharedScene, max={max_morph}"
+            );
+        }
+
+        // Advance into Shot 1 (no 3D backdrop) -> last_performance_samples clears cleanly.
+        sim.advance(Duration::from_secs_f64(11.0 / 24.0));
+        let _ = frame(&mut sim.app);
+        let hybrid = sim
+            .world()
+            .get::<HybridStage3d>(entities.root)
+            .expect("HybridStage3d");
+        assert!(hybrid.last_performance_samples().is_empty());
     }
 }

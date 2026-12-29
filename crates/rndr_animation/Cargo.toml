@@ -39,3 +39,7 @@ required-features = ["export"]
 [[example]]
 name = "hybrid_3d_anime"
 required-features = ["scene3d", "export"]
+
+[[example]]
+name = "performance_3d_dialogue"
+required-features = ["scene3d", "export"]

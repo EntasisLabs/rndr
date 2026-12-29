@@ -88,11 +88,13 @@ mod morph;
 mod nav;
 mod paint3d;
 mod particles;
+pub mod performance;
 #[cfg(test)]
 #[path = "../tests/person/mod.rs"]
 mod person;
 #[cfg(feature = "viewport")]
 mod postfx;
+pub mod presentation;
 #[cfg(feature = "print")]
 mod print;
 mod quantized;
@@ -147,6 +149,16 @@ pub use paint3d::{paint_pick_hit, PaintBrush, PaintCanvas3d, PaintChannel};
 pub use particles::{
     ColorGradient, ColorStop, EmitterShape, Particle, ParticleBurst, ParticleEmitter,
     ParticleSystem, SizeCurve, SizeStop,
+};
+pub use performance::{
+    retarget_bvh, BoneRegion, BvhChannel, BvhJoint, BvhMotion, FootIkTarget, HandIkTarget,
+    IkPostPassConfig, IkSolveReport, LayerBlendMode, LayeredPoseMixer, LimbIkSolver, LimbIkTargets,
+    MocapProfile, PoseLayer, RetargetConfig, RetargetedClip, SkeletonDescriptor,
+};
+pub use presentation::{
+    CameraRelativeLayers, CameraRigOutput, CameraTransitionConfig, GroundContact, Interactable,
+    InteractionPrompt, InteractionScanner, PerspectiveMode, PerspectivePreset, PresentationCamera,
+    StairSlopeSolver, SurfaceProbe, TraversalConfig, TraversalResult,
 };
 #[cfg(feature = "print")]
 pub use print::{Fix, Printout, Trouble, Workshop};
