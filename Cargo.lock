@@ -4493,6 +4493,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "rndr_character"
+version = "0.9.1"
+dependencies = [
+ "base64",
+ "glam 0.30.10",
+ "gltf",
+ "miniz_oxide 0.8.9",
+ "rndr_core",
+ "rndr_motion",
+ "rndr_paint",
+ "rndr_render",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "rndr_chart"
 version = "0.9.1"
 dependencies = [

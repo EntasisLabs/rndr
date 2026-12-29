@@ -29,6 +29,7 @@ members = [
     "crates/rndr_motion",
     "crates/rndr_motion_ui",
     "crates/rndr_game",
+    "crates/rndr_character",
     "examples/expand",
     "examples/idle",
     "examples/native-artifact-host",
@@ -96,3 +97,7 @@ web-time = "1.1"
 # Holes are cut while something is being dragged, which takes too long without this.
 [profile.dev.package.manifold-rust]
 opt-level = 3
+
+# So does making a person.
+[profile.dev.package.rndr_character]
+opt-level = 2
