@@ -1810,7 +1810,7 @@ fn bounding_box_fallback(points: &[Vec3]) -> SharedShape {
 }
 
 fn build_generic_joint(kind: JointKind) -> (GenericJoint, Option<JointAxis>) {
-    match kind {
+    let (mut generic, motor_axis): (GenericJoint, Option<JointAxis>) = match kind {
         JointKind::Fixed {
             anchor_a,
             frame_a,
@@ -1905,9 +1905,13 @@ fn build_generic_joint(kind: JointKind) -> (GenericJoint, Option<JointAxis>) {
             .local_anchor1(to_rapier_vec(sanitize_vec3(anchor_a)))
             .local_anchor2(to_rapier_vec(sanitize_vec3(anchor_b)))
             .build();
-            (joint.into(), None)
+            return (joint.into(), None);
         }
-    }
+    };
+    // Rigid constraint joints (hinges, ball sockets, sliders, welds) disable contacts between
+    // their directly coupled bodies so overlapping pivot geometry never fights motors or limits.
+    generic.set_contacts_enabled(false);
+    (generic, motor_axis)
 }
 
 #[inline]
