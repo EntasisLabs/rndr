@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `rndr_demo` (not published): six short films made in code, with their music, in a cinema that also saves pictures and videos of them. `cargo run --release -p rndr_demo` opens it.
+- `Frame::into_scene` gives a painted frame as a canvas, to show one app inside another, such as on a screen in a 3D scene.
+- All `ScenePainter`s of a renderer draw with the same pipelines. Before, each made its own, so a scene with many live canvases took long to start and held as many copies of them.
+- `rndr_kit`: an `Image` on the first screen of a `Shell` window shows. Its decoding was handed to an executor that the window replaced before anything ran, so it never happened.
+- An image that `load_image` decoded before a window showed is kept. Before, it was dropped with the events of that update, so a picture on the first screen of an application was often missing.
+- `SourceSession::reload` changes only what lies between the first and the last difference. Selections, folds and scrolling elsewhere stay where they are, and a view at the top stays there. Before, all of the text counted as replaced, so a `CodeEditor` whose value grew scrolled to its end. **Behavior change:** the `ChangeEvent` of a reload covers that part and not the whole document.
 - A window shows on Windows. It is made hidden and shown with its first frame, but that frame waited for a paint message, which Win32 need not send to a hidden window, so it could stay hidden for good. The runner now draws the first frame itself once the device is ready. An application that shows its window in a `NativeHost` to get around this no longer needs to.
 - `NextPaint` hands the next painted frame to a callback once, before Render systems run, so an application can draw its own window again at another size for a screenshot.
 - Accessibility relations (controls, labelled by, described by, active descendant) name only nodes in the same published tree. One that pointed at a hidden, unmarked or folded entity named a node the platform never received.

@@ -388,3 +388,31 @@ fn forged_snapshot_and_reload_do_not_reuse_a_matching_display() {
         Err(ProjectionError::Source(EditError::StaleRevision))
     );
 }
+
+#[test]
+fn a_reload_changes_only_what_is_different() {
+    let mut docs = SourceDocuments::default();
+    let id = docs.open("one\ntwø\nthree");
+    let d = docs.get_mut(id).unwrap();
+    let caret = |at| SourceSelection {
+        anchor: at,
+        head: at,
+    };
+    d.set_selection(caret(2)).unwrap();
+    let event = d.reload(d.revision(), "one\ntwö\nthree").unwrap().unwrap();
+    assert_eq!(event.changes.len(), 1);
+    // `ø` and `ö` start with the same byte, which isn't a change of its own.
+    assert_eq!(event.changes[0].range, 6..8);
+    assert_eq!(event.changes[0].replacement, "ö");
+    assert_eq!(d.text(), "one\ntwö\nthree");
+    assert_eq!(d.selection().head, 2);
+    // Growing at the end takes a caret that was there along.
+    d.set_selection(caret(d.text().len())).unwrap();
+    d.reload(d.revision(), "one\ntwö\nthree\nfour").unwrap();
+    assert_eq!(d.selection().head, d.text().len());
+    // What repeats at both ends is counted once.
+    let id = docs.open("aa");
+    let d = docs.get_mut(id).unwrap();
+    d.reload(d.revision(), "aaa").unwrap();
+    assert_eq!(d.text(), "aaa");
+}

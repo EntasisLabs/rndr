@@ -118,6 +118,24 @@ pub(crate) fn is_whole_line_fold(text: &str, start: usize, end: usize) -> bool {
 
 /// Map fold ranges through one commit. The exclusive end stays before an insertion
 /// at that boundary. A range that no longer covers whole lines is dropped.
+/// How many bytes two texts have in common at their start and at their end,
+/// without cutting a character. The two parts don't overlap in either text.
+pub(crate) fn common_ends(before: &str, after: &str) -> (usize, usize) {
+    let same = |pair: &(u8, u8)| pair.0 == pair.1;
+    let mut prefix = before.bytes().zip(after.bytes()).take_while(same).count();
+    while !before.is_char_boundary(prefix) || !after.is_char_boundary(prefix) {
+        prefix -= 1;
+    }
+    let (left, right) = (&before[prefix..], &after[prefix..]);
+    let ends = left.bytes().rev().zip(right.bytes().rev());
+    let mut suffix = ends.take_while(same).count();
+    while !left.is_char_boundary(left.len() - suffix)
+        || !right.is_char_boundary(right.len() - suffix)
+    {
+        suffix -= 1;
+    }
+    (prefix, suffix)
+}
 fn map_fold_ranges(text: &str, ranges: &[Range<usize>], map: &SourceMap) -> Vec<Range<usize>> {
     let mut mapped = Vec::new();
     for range in ranges {
@@ -669,6 +687,10 @@ impl SourceSession {
     /// Explicit externally authorized reload, not a save acknowledgement.
     /// Requires a current base and no composition. A changed reload clears
     /// history; identical bytes preserve all state and emit no event.
+    ///
+    /// The change is only what lies between the first and the last difference,
+    /// so selections, folds and scrolling elsewhere stay where they are. A view
+    /// at the top of the document stays there.
     pub fn reload(
         &mut self,
         base: Revision,
@@ -683,11 +705,19 @@ impl SourceSession {
             return Ok(None);
         }
         self.history = EditHistory::default();
+        let (prefix, suffix) = common_ends(&self.text, &next);
         let c = SourceChange {
-            range: 0..self.text.len(),
-            replacement: next,
+            range: prefix..self.text.len() - suffix,
+            replacement: next[prefix..next.len() - suffix].into(),
         };
-        Ok(Some(self.apply(vec![c], EditOrigin::Reload)))
+        let anchors = self.scroll_anchors.iter();
+        let tops = anchors.filter(|(_, at)| **at == 0).map(|(view, _)| *view);
+        let tops: Vec<Entity> = tops.collect();
+        let event = self.apply(vec![c], EditOrigin::Reload);
+        for view in tops {
+            self.scroll_anchors.insert(view, 0);
+        }
+        Ok(Some(event))
     }
     /// Copy disjoint selections in source order, separated by a newline.
     /// Empty carets contribute no clipboard bytes.

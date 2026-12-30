@@ -371,6 +371,55 @@ pub struct Frame {
     pub draws: Vec<Placed>,
 }
 
+impl Frame {
+    /// The whole frame as a canvas, from the top left of its window: a picture of one app
+    /// inside another, such as a screen in a 3D scene.
+    ///
+    /// Both apps need the same text engine, since the glyphs are in its atlas:
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use rndr_core::{ensure_text_engine, App, TextEngine};
+    ///
+    /// let mut shows = App::new();
+    /// ensure_text_engine(shows.world_mut());
+    /// let text = shows.world().resource::<Arc<dyn TextEngine>>().cloned();
+    /// let mut shown = App::new();
+    /// shown.world_mut().insert_resource(text.expect("it was just made"));
+    /// let picture = rndr_paint::frame(&mut shown).into_scene();
+    /// # assert!(picture.commands.is_empty());
+    /// ```
+    ///
+    /// Give the app a background: a [`rndr_core::Material`] bends what is behind it, and the
+    /// window's own colour isn't in the frame. A [`rndr_core::EffectSlot`] draws nothing, as
+    /// in any recorded canvas.
+    pub fn into_scene(self) -> Scene {
+        let mut commands = Vec::new();
+        in_order(&self.quads, self.draws, 0, &mut commands);
+        Scene {
+            camera: Affine::IDENTITY,
+            commands,
+        }
+    }
+}
+
+/// Put `draws` between the `quads` they were painted between. The first of those is number
+/// `start` in the frame.
+fn in_order(quads: &[Quad], draws: Vec<Placed>, start: usize, ops: &mut Vec<Op>) {
+    let mut cursor = 0;
+    for placed in draws {
+        let at = (placed.z as usize).saturating_sub(start).min(quads.len());
+        if at > cursor {
+            ops.push(Op::Quads(quads[cursor..at].to_vec()));
+            cursor = at;
+        }
+        ops.push(placed.op);
+    }
+    if cursor < quads.len() {
+        ops.push(Op::Quads(quads[cursor..].to_vec()));
+    }
+}
+
 /// Text a canvas drew in a [`Frame`], and where it shows.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DrawnText {
@@ -1087,20 +1136,7 @@ fn walk_group(
     });
     let mut ops = hoisted;
     ops.push(Op::PushLayer(layer));
-    let mut cursor = 0;
-    for placed in inner_draws {
-        let at = (placed.z as usize)
-            .saturating_sub(quad_start)
-            .min(inner_quads.len());
-        if at > cursor {
-            ops.push(Op::Quads(inner_quads[cursor..at].to_vec()));
-            cursor = at;
-        }
-        ops.push(placed.op);
-    }
-    if cursor < inner_quads.len() {
-        ops.push(Op::Quads(inner_quads[cursor..].to_vec()));
-    }
+    in_order(&inner_quads, inner_draws, quad_start, &mut ops);
     ops.push(Op::PopLayer);
     let z = quad_start as u32;
     draws

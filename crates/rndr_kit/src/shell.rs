@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use rndr_core::{App, LogicalSize, SystemAppearance, TextEngine, WindowConfig};
+use rndr_core::{App, LogicalSize, Schedule, SystemAppearance, TextEngine, WindowConfig};
 use rndr_render::{encode_png, ExportError, Exporter, ParleyText};
 
 use crate::appearance::{self, Appearance};
@@ -166,7 +166,8 @@ where
         world.insert_resource(rndr_core::MotionWatch { active: true });
         rndr_ui::apply_theme_bridge(world, rndr_ui::UiTheme::default());
         world.insert_resource(fonts());
-        world.insert_local(ImageLoader(decode_later));
+        load_images(&mut app);
+        let world = app.world_mut();
         world.insert_resource(WindowConfig {
             title: self.title,
             size: LogicalSize::new(width, height),
@@ -221,6 +222,29 @@ where
 }
 
 /// Off the UI thread; the picture shows a frame or so later.
+/// Images that are on the screen before the window runs.
+#[derive(Default)]
+struct Early(Vec<(u64, Vec<u8>)>);
+
+/// Have the images of a window decoded beside it. Those of the first screen wait until it
+/// starts, as it brings its own background executor and drops what the one before had to do.
+fn load_images(app: &mut App) {
+    let world = app.world_mut();
+    world.insert_local(Early::default());
+    world.insert_local(ImageLoader(|world, id, bytes| {
+        if let Some(early) = world.local_mut::<Early>() {
+            early.0.push((id, bytes.to_vec()));
+        }
+    }));
+    app.add_system_front(Schedule::Startup, |world| {
+        world.insert_local(ImageLoader(decode_later));
+        let early = world.local_mut::<Early>().map(std::mem::take);
+        for (id, bytes) in early.unwrap_or_default().0 {
+            rndr_render::load_image(world, id, bytes);
+        }
+    });
+}
+
 fn decode_later(world: &mut rndr_core::World, id: u64, bytes: &[u8]) {
     rndr_render::load_image(world, id, bytes.to_vec());
 }
@@ -316,6 +340,30 @@ mod tests {
 
     fn args(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn an_image_on_the_first_screen_of_a_window_is_loaded() {
+        use rndr_core::InlineExecutor;
+        use rndr_render::DecodedImage;
+
+        let mut app = App::new();
+        load_images(&mut app);
+        let dot = rndr_render::RgbaImage {
+            width: 1,
+            height: 1,
+            rgba: vec![255; 4],
+        };
+        // As the first screen does, before the window is there.
+        let load = *app.world().local::<ImageLoader>().unwrap();
+        (load.0)(app.world_mut(), 7, &encode_png(&dot).unwrap());
+        app.set_executor(Arc::new(InlineExecutor::new(None)));
+        let came = (0..5).any(|_| {
+            app.update();
+            let images = rndr_core::events::<DecodedImage>(app.world());
+            images.iter().any(|image| image.id == 7)
+        });
+        assert!(came);
     }
 
     #[test]

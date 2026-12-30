@@ -191,3 +191,20 @@ fn an_editor_that_leaves_closes_its_document() {
     assert_eq!(open(&mut ui), 0);
     assert!(rndr_kit::entity::<Source>(world(&mut ui), "code").is_none());
 }
+
+#[test]
+fn text_that_grows_does_not_scroll_an_editor() {
+    let mut ui = source();
+    let offset = |ui: &mut Harness<Source>| {
+        let editor = rndr_kit::entity::<Source>(world(ui), "code").unwrap();
+        let editor = world(ui).get::<rndr_core::Editor>(editor).unwrap();
+        editor.offset
+    };
+    for lines in 1..40 {
+        rndr_kit::update(ui.app().world_mut(), |s: &mut Source| {
+            s.text = "a line\n".repeat(lines);
+        });
+        ui.frame();
+        assert_eq!(offset(&mut ui), 0.0, "with {lines} lines");
+    }
+}

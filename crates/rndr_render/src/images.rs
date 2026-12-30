@@ -168,7 +168,10 @@ fn hub_sender(world: &mut World) -> Sender<DecodedImage> {
         .clone()
 }
 
-/// Copy [`DecodedImage`] events into the store. Called once per present.
+/// Copy [`DecodedImage`] events into the store.
+///
+/// Call it after every update, also when nothing is drawn: the next update drops
+/// the events, and an image is only decoded once.
 pub(crate) fn ingest(world: &mut World) {
     let incoming: Vec<DecodedImage> = events::<DecodedImage>(world).to_vec();
     if incoming.is_empty() {
@@ -237,4 +240,40 @@ pub(crate) fn release_cpu(world: &mut World, ids: &[u64]) {
 /// [`DecodeError`] re-export for callers that decode ahead of [`load_rgba`].
 pub fn decode(bytes: &[u8]) -> Result<Raster, DecodeError> {
     decode_image(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use super::*;
+
+    #[test]
+    fn an_image_that_comes_before_the_first_picture_is_kept() {
+        let mut app = rndr_core::App::new();
+        let dot = crate::RgbaImage {
+            width: 1,
+            height: 1,
+            rgba: vec![9, 8, 7, 255],
+        };
+        load_image(app.world_mut(), 5, crate::encode_png(&dot).unwrap());
+        // As a window does that isn't shown yet.
+        let step = |app: &mut rndr_core::App| {
+            app.update();
+            ingest(app.world_mut());
+        };
+        let begun = Instant::now();
+        while pending(app.world()).is_empty() {
+            assert!(begun.elapsed() < Duration::from_secs(20), "it never came");
+            step(&mut app);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        for _ in 0..5 {
+            step(&mut app);
+        }
+        let images = pending(app.world());
+        assert_eq!(images.len(), 1);
+        assert_eq!(images[0].0, 5);
+        assert_eq!(*images[0].1.rgba, [9, 8, 7, 255]);
+    }
 }
