@@ -558,6 +558,7 @@ impl PresentationCamera {
             distance: orbit_distance,
             fov_y: self.fov_degrees.to_radians(),
             fit: 0.0,
+            ortho_height: None,
         };
 
         let hide_local_head =

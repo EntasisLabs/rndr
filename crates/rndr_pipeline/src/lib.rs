@@ -38,6 +38,7 @@
 pub mod bake;
 pub mod bundle;
 pub mod creature;
+pub mod env_kit;
 pub mod material_stack;
 pub mod poly_edit;
 pub mod recipe;
@@ -59,6 +60,16 @@ pub use creature::{
     generate_anatomy_mesh, AnatomyAttachment, AnatomyKind, AnatomyMesh, BoneSpec, ClothCollider,
     ClothGrid, ClothSimConfig, ClothSimulator, CorrectiveShapeSpec, CreatureBaseMesh,
     CreatureBuilder, CreatureMaterialSpec, LimbSpec, SkeletonTemplate, SkinBindConfig,
+};
+pub use env_kit::{
+    build_coastal_village_kit, build_rock_formation, build_spline_dock, build_spline_fence,
+    build_spline_road, build_spline_stairs, build_stone_ruins, build_thatch_cottage,
+    build_timber_structure, CoastalVillageKit, EnvAssetGlb, EnvDecalKind, EnvDecalSpec,
+    PlacedEnvAsset, RockFormationBuild, RockFormationSpec, RoofCutawayBounds, RuinsKind,
+    SplineDockBuild, SplineDockSpec, SplineFenceBuild, SplineFenceSpec, SplineRoadBuild,
+    SplineRoadSpec, SplineSample, SplineStairsBuild, SplineStairsSpec, StoneRuinsBuild,
+    StoneRuinsSpec, ThatchCottageBuild, ThatchCottageSpec, TimberStructureBuild,
+    TimberStructureKind, TimberStructureSpec, WorldSpline,
 };
 pub use material_stack::{
     CustomMaskBitmap, LayerSurface, LinearRgb, MaterialLayer, MaterialStack, SmartMask,

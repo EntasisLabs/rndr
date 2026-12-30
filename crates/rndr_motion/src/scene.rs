@@ -8,6 +8,7 @@ use rndr_core::Color;
 use rndr_paint::Scene;
 use serde::{Deserialize, Serialize};
 
+use crate::decals::WorldDecal;
 use crate::document::{color, Look, Sky};
 use crate::form::Form;
 use crate::lightmap::SceneLightmap;
@@ -429,6 +430,8 @@ pub struct Scene3d {
     /// Opt-in baked static scene lightmap for indirect bounce irradiance and contact occlusion (`None` disables).
     /// Static surfaces sample this lightmap while dynamic [`Self::skins`] characters rely on [`Self::probes`].
     pub lightmap: Option<SceneLightmap>,
+    /// Opt-in world-space projected PBR decals (dirt, moss, wear, cracked stone, puddles) and CRPG ground rings (empty disables).
+    pub decals: Vec<WorldDecal>,
     /// Opt-in 16-phase Halton Temporal Anti-Aliasing configuration (`None` disables).
     pub taa: Option<TaaConfig>,
     /// Opt-in PCSS contact-hardening soft penumbra shadow scale (`0.0` keeps Fold 5×5 tent PCF).
@@ -459,6 +462,7 @@ impl Default for Scene3d {
             water: None,
             vegetation: None,
             lightmap: None,
+            decals: Vec::new(),
             taa: None,
             soft_penumbra: 0.0,
         }
@@ -640,7 +644,7 @@ pub struct Hit {
     pub distance: f32,
 }
 
-/// A perspective camera that circles a point.
+/// A perspective or orthographic camera that circles a point.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct OrbitCamera {
     /// The point it looks at.
@@ -651,12 +655,14 @@ pub struct OrbitCamera {
     pub pitch: f32,
     /// Distance from [`Self::target`].
     pub distance: f32,
-    /// Vertical field of view in radians.
+    /// Vertical field of view in radians (used when [`Self::ortho_height`] is `None`).
     pub fov_y: f32,
     /// Width over height of a picture that always fits. A narrower viewport
     /// shows all of its width, and more above and below. Zero fits only the
     /// height.
     pub fit: f32,
+    /// Optional orthographic viewport height in world units (`None` uses perspective projection).
+    pub ortho_height: Option<f32>,
 }
 
 impl Default for OrbitCamera {
@@ -668,6 +674,7 @@ impl Default for OrbitCamera {
             distance: 4.0,
             fov_y: 0.7,
             fit: 0.0,
+            ortho_height: None,
         }
     }
 }
@@ -701,13 +708,20 @@ impl OrbitCamera {
     pub fn pan(&mut self, right: f32, down: f32) {
         let forward = (self.target - self.eye()).normalize_or_zero();
         let across = forward.cross(Vec3::Y).normalize_or_zero();
-        let height = 2.0 * self.distance * (self.fov_y * 0.5).tan();
+        let height = self
+            .ortho_height
+            .filter(|h| h.is_finite() && *h > 1e-3)
+            .unwrap_or_else(|| 2.0 * self.distance * (self.fov_y * 0.5).tan());
         self.target += (across.cross(forward) * down - across * right) * height;
     }
 
-    /// Multiply the distance by `factor`, inside a usable range.
+    /// Multiply the distance (or orthographic height) by `factor`, inside a usable range.
     pub fn zoom(&mut self, factor: f32) {
-        self.distance = (self.distance * factor).clamp(NEAREST, 50.0);
+        if let Some(ortho_h) = &mut self.ortho_height {
+            *ortho_h = (*ortho_h * factor).clamp(1.0, 120.0);
+        } else {
+            self.distance = (self.distance * factor).clamp(NEAREST, 50.0);
+        }
     }
 
     /// Where the camera is.
@@ -730,6 +744,11 @@ impl OrbitCamera {
 
     /// View to clip space, with depth from 0 to 1.
     pub fn projection(&self, aspect: f32) -> Mat4 {
+        if let Some(ortho_h) = self.ortho_height.filter(|h| h.is_finite() && *h > 1e-3) {
+            let half_h = ortho_h * 0.5 * (self.fit / aspect).max(1.0);
+            let half_w = half_h * aspect;
+            return Mat4::orthographic_rh(-half_w, half_w, -half_h, half_h, NEAR, FAR);
+        }
         let fov_y = 2.0 * self.half_height(aspect).atan();
         Mat4::perspective_rh(fov_y, aspect, NEAR, FAR)
     }
@@ -751,6 +770,12 @@ impl OrbitCamera {
         let forward = (self.target - eye).normalize();
         let right = forward.cross(Vec3::Y).normalize();
         let up = right.cross(forward);
+        if let Some(ortho_h) = self.ortho_height.filter(|h| h.is_finite() && *h > 1e-3) {
+            let half_h = ortho_h * 0.5 * (self.fit / aspect).max(1.0);
+            let x = (point[0] * 2.0 - 1.0) * half_h * aspect;
+            let y = (1.0 - point[1] * 2.0) * half_h;
+            return (eye + right * x + up * y, forward);
+        }
         let half = self.half_height(aspect);
         let x = (point[0] * 2.0 - 1.0) * half * aspect;
         let y = (1.0 - point[1] * 2.0) * half;

@@ -11,6 +11,7 @@ use rndr_paint::Scene;
 use rndr_render::{wgpu, EffectContext, GpuEffect, ScenePainter};
 
 use crate::bloom::Bloom;
+use crate::decals::{DecalFrameParams, DecalPass, WorldDecal};
 use crate::document::Look;
 use crate::fog::{FogFrameParams, FogPass, FOG_ANISOTROPY, SKY_MAX_DIST};
 use crate::form::{Form, VERTEX_FLOATS};
@@ -335,6 +336,7 @@ enum BloomSource {
     #[default]
     Resolved,
     Composed,
+    Decals,
     Water,
     Taa,
     PostFx,
@@ -368,6 +370,7 @@ struct Gpu {
     ssr: Option<Ssr>,
     fog: Option<FogPass>,
     volumetric: Option<VolumetricPass>,
+    decals: Option<DecalPass>,
     water: Option<WaterPass>,
     taa: Option<TaaPass>,
     taa_frame: u32,
@@ -1120,6 +1123,7 @@ impl Gpu {
             ssr: None,
             fog: None,
             volumetric: None,
+            decals: None,
             water: None,
             taa: None,
             taa_frame: 0,
@@ -1167,6 +1171,12 @@ impl Gpu {
         }
         if let Some(volumetric) = &mut self.volumetric {
             volumetric.forget();
+        }
+        if let Some(decals) = &mut self.decals {
+            decals.forget();
+        }
+        if let Some(water) = &mut self.water {
+            water.forget();
         }
         if let Some(taa) = &mut self.taa {
             taa.forget();
@@ -1736,13 +1746,15 @@ impl Gpu {
         let ssr_active = lit_mode && scene.ssr_strength > 0.001;
         let fog_active = lit_mode && scene.fog.is_some();
         let vol_active = lit_mode && scene.volumetrics.is_some_and(|v| v.is_active());
+        let decals_active = lit_mode && scene.decals.iter().any(WorldDecal::is_active);
         let water_active = lit_mode && scene.water.is_some_and(|w| w.is_active());
         let use_composite = ssr_active || fog_active || vol_active;
         let post_needs_depth = lit_mode
             && (scene.post.dof_aperture.abs() > 1e-4
                 || scene.post.motion_blur.abs() > 1e-4
                 || taa_active);
-        let need_depth_1x = ao_active || use_composite || post_needs_depth || water_active;
+        let need_depth_1x =
+            ao_active || use_composite || post_needs_depth || decals_active || water_active;
         let ao_strength = if scene.view_mode == ViewMode::AmbientOcclusion {
             scene.ao_strength.max(1.0)
         } else {
@@ -2559,6 +2571,42 @@ impl Gpu {
             self.prev_view_proj.unwrap_or(view_proj)
         };
         self.prev_view_proj = Some(view_proj);
+        let decal_time = scene
+            .water
+            .map(|w| w.time)
+            .or_else(|| scene.vegetation.as_ref().map(|v| v.wind_time))
+            .unwrap_or(0.0);
+        let (decal_source, decal_source_kind) =
+            if lit_mode && scene.decals.iter().any(WorldDecal::is_active) {
+                let params = DecalFrameParams::from_scene(scene, aspect, decal_time);
+                let decals = self
+                    .decals
+                    .get_or_insert_with(|| DecalPass::new(&self.device));
+                let out = decals.render(
+                    cx.device,
+                    cx.queue,
+                    cx.encoder,
+                    w,
+                    h,
+                    hdr_source,
+                    &picture.depth_1x,
+                    &scene.decals,
+                    &params,
+                );
+                (out, BloomSource::Decals)
+            } else {
+                if let Some(decals) = &mut self.decals {
+                    decals.forget();
+                }
+                (
+                    hdr_source,
+                    if use_composed {
+                        BloomSource::Composed
+                    } else {
+                        BloomSource::Resolved
+                    },
+                )
+            };
         let (water_source, base_source_kind) =
             if let Some(water_cfg) = scene.water.filter(|w| w.is_active() && lit_mode) {
                 let params = WaterFrameParams::from_scene(scene, water_cfg, aspect);
@@ -2571,7 +2619,7 @@ impl Gpu {
                     cx.encoder,
                     w,
                     h,
-                    hdr_source,
+                    decal_source,
                     &picture.depth_1x,
                     &params,
                 );
@@ -2580,14 +2628,7 @@ impl Gpu {
                 if let Some(water) = &mut self.water {
                     water.forget();
                 }
-                (
-                    hdr_source,
-                    if use_composed {
-                        BloomSource::Composed
-                    } else {
-                        BloomSource::Resolved
-                    },
-                )
+                (decal_source, decal_source_kind)
             };
         let (taa_view, taa_source_kind) =
             if let Some(taa_cfg) = scene.taa.filter(|t| t.enabled && lit_mode) {

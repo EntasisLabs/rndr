@@ -3401,6 +3401,7 @@ mod tests {
             distance: 5.0,
             fov_y: 0.8,
             fit: 0.0,
+            ortho_height: None,
         };
         let frustum = Frustum::from_view_projection(camera.view_projection(16.0 / 9.0));
 
@@ -3477,6 +3478,7 @@ mod tests {
                 distance: 6.0,
                 fov_y: 0.75,
                 fit: 0.0,
+                ortho_height: None,
             },
             ..Scene3d::default()
         };

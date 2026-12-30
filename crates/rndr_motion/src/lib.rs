@@ -65,6 +65,7 @@ mod bloom;
 mod body;
 mod borrow;
 mod clip;
+mod decals;
 mod design;
 mod document;
 mod fbx;
@@ -133,6 +134,10 @@ mod water;
 
 pub use borrow::Motions;
 pub use clip::Clip;
+pub use decals::{
+    decal_local_coords, pack_decals_uniform, DecalKind, WorldDecal, DECALS_UNIFORM_FLOATS,
+    DECAL_GPU_FLOATS, DECAL_HEADER_FLOATS, MAX_WORLD_DECALS,
+};
 pub use design::{ArrayKind, Design, DesignError, EdgeId, Flat, Rib, Side, Spot, Step, What};
 #[cfg(feature = "design")]
 pub use design::{Bench, Built, EdgeLine, Problem, Touch};
