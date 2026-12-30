@@ -17,6 +17,7 @@ use crate::form::{Form, VERTEX_FLOATS};
 use crate::gtao::Gtao;
 use crate::ibl::Ibl;
 use crate::lamps::{casters, Casts, LampMaps, Plan, Task};
+use crate::lightmap::LightmapGpu;
 use crate::lights::{choose_lights, pack_lights, LIGHTS_UNIFORM_FLOATS};
 use crate::paint3d::PaintCanvas3d;
 use crate::postfx::{PostFx, PostFxFrameParams};
@@ -31,6 +32,7 @@ use crate::taa::{
     apply_projection_jitter, halton_jitter_ndc, halton_jitter_pixels, TaaFrameParams, TaaPass,
 };
 use crate::terrain::TerrainGpu;
+use crate::vegetation::{VegetationGpu, VegetationResidencyStats};
 use crate::volumetric::{VolumetricFrameParams, VolumetricPass};
 use crate::water::{WaterFrameParams, WaterPass};
 
@@ -374,6 +376,8 @@ struct Gpu {
     postfx: Option<PostFx>,
     prev_view_proj: Option<Mat4>,
     terrain: Option<TerrainGpu>,
+    vegetation: Option<VegetationGpu>,
+    lightmap: LightmapGpu,
     place: wgpu::RenderPipeline,
     canvas_sampler: wgpu::Sampler,
     bare_canvas: wgpu::BindGroup,
@@ -601,6 +605,14 @@ impl Viewport {
             .map_or_else(ResidentSkinStats::default, Skins::resident_stats)
     }
 
+    /// Live RNDR Fold culling, LOD distribution, and GPU residency telemetry for instanced vegetation.
+    pub fn vegetation_residency_stats(&self) -> VegetationResidencyStats {
+        self.gpu
+            .as_ref()
+            .and_then(|gpu| gpu.vegetation.as_ref())
+            .map_or_else(VegetationResidencyStats::default, VegetationGpu::stats)
+    }
+
     /// Repaint the canvases that changed and drop those that are gone.
     fn paint_canvases(&mut self, cx: &EffectContext<'_>, scene: &Scene3d, fresh_device: bool) {
         self.canvases.retain(|(cube, face), _| {
@@ -726,6 +738,8 @@ impl GpuEffect for Viewport {
             gpu.shadow_array = create_shadow_array(&gpu.device, csm.resolution);
         }
         gpu.write_uniforms(cx, &scene, size, cascades);
+        gpu.lightmap
+            .update(cx.device, cx.queue, scene.lightmap.as_ref());
         let has_made = scene
             .cubes
             .iter()
@@ -874,9 +888,11 @@ impl Gpu {
                     include_str!("lights.wgsl"),
                     include_str!("lamps.wgsl"),
                     include_str!("probes.wgsl"),
+                    include_str!("lightmap.wgsl"),
                     include_str!("viewport.wgsl"),
                     include_str!("sky.wgsl"),
                     include_str!("terrain.wgsl"),
+                    include_str!("vegetation.wgsl"),
                 )
                 .into(),
             ),
@@ -1112,6 +1128,8 @@ impl Gpu {
             postfx: None,
             prev_view_proj: None,
             terrain: None,
+            vegetation: None,
+            lightmap: LightmapGpu::new(device, cx.queue),
             layouts,
             place,
             canvas_sampler,
@@ -1596,6 +1614,23 @@ impl Gpu {
         cx.queue.write_buffer(&buffer, 0, &instances);
 
         let has_terrain = scene.terrain.is_some();
+        let has_vegetation = match (&scene.terrain, &scene.vegetation) {
+            (Some(terrain), Some(veg)) if veg.is_active() => {
+                let veg_gpu = self.vegetation.get_or_insert_with(|| {
+                    VegetationGpu::new(
+                        &self.device,
+                        &self.layouts.shaded,
+                        &self.layouts.frame,
+                        self.format,
+                        self.samples,
+                        &self.shader,
+                    )
+                });
+                veg_gpu.update(cx.device, cx.queue, terrain, veg, &views, eye);
+                true
+            }
+            _ => false,
+        };
 
         // Pass 1: Render active shadow cascade layers.
         if let Some(csm) = cascades {
@@ -1635,6 +1670,11 @@ impl Gpu {
                 if has_terrain {
                     if let Some(terrain) = &self.terrain {
                         terrain.draw_depth(&mut pass, cascade_bind);
+                    }
+                }
+                if has_vegetation {
+                    if let Some(veg) = &self.vegetation {
+                        veg.draw_shadow(&mut pass, cascade_bind, Some(layer));
                     }
                 }
             }
@@ -1682,10 +1722,15 @@ impl Gpu {
                     terrain.draw_depth(&mut pass, bind);
                 }
             }
+            if has_vegetation && what.contains(&Casts::Terrain) {
+                if let Some(veg) = &self.vegetation {
+                    veg.draw_shadow(&mut pass, bind, None);
+                }
+            }
         }
 
         // Pass 2: 1x depth (and normal/roughness + F0 G-buffer when SSR is active) + GTAO.
-        let has_geom = has_faces || !scene.skins.is_empty() || has_terrain;
+        let has_geom = has_faces || !scene.skins.is_empty() || has_terrain || has_vegetation;
         let ao_active = has_geom
             && (scene.ao_strength > 0.001 || scene.view_mode == ViewMode::AmbientOcclusion);
         let ssr_active = lit_mode && scene.ssr_strength > 0.001;
@@ -1775,6 +1820,11 @@ impl Gpu {
                     terrain.draw_gbuf(&mut pass, cam_bind);
                 }
             }
+            if has_vegetation {
+                if let Some(veg) = &self.vegetation {
+                    veg.draw_gbuf(&mut pass, cam_bind);
+                }
+            }
             if has_ground {
                 if let Some(sky_gpu) = &self.sky_gpu {
                     pass.set_pipeline(&sky_gpu.ground_gbuf);
@@ -1820,6 +1870,11 @@ impl Gpu {
             if has_terrain {
                 if let Some(terrain) = &self.terrain {
                     terrain.draw_depth(&mut pass, cam_bind);
+                }
+            }
+            if has_vegetation {
+                if let Some(veg) = &self.vegetation {
+                    veg.draw_shadow(&mut pass, cam_bind, None);
                 }
             }
             if has_ground {
@@ -1917,6 +1972,18 @@ impl Gpu {
                     binding: 13,
                     resource: self.probes_uniform.as_entire_binding(),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 14,
+                    resource: self.lightmap.uniform().as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 15,
+                    resource: wgpu::BindingResource::TextureView(self.lightmap.irrad_ao_view()),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 16,
+                    resource: wgpu::BindingResource::TextureView(self.lightmap.dir_view()),
+                },
             ],
         });
 
@@ -1997,6 +2064,11 @@ impl Gpu {
             if has_terrain {
                 if let Some(terrain) = &self.terrain {
                     terrain.draw_shaded(&mut pass, &shaded_bind);
+                }
+            }
+            if has_vegetation {
+                if let Some(veg) = &self.vegetation {
+                    veg.draw_shaded(&mut pass, &shaded_bind);
                 }
             }
             if let Some(sky) = &scene.sky {
@@ -2732,6 +2804,9 @@ impl Layouts {
                     depth_arr,  // 11: lamp_maps (2d_array)
                     uniform_f,  // 12: lamp_shadows
                     uniform_f,  // 13: local_probes
+                    uniform_f,  // 14: scene_lightmap
+                    color_2d,   // 15: lightmap_irrad_ao
+                    color_2d,   // 16: lightmap_dir
                 ],
             ),
             picture: layout(

@@ -304,6 +304,7 @@ struct PbrExt {
     subsurface_color: vec3<f32>,
     subsurface_strength: f32,
     subsurface_extent: f32,
+    skip_lightmap: bool,
 }
 
 fn default_pbr_ext() -> PbrExt {
@@ -319,6 +320,7 @@ fn default_pbr_ext() -> PbrExt {
         vec3<f32>(0.0),
         0.0,
         0.0,
+        false,
     );
 }
 
@@ -391,7 +393,11 @@ fn shade_pbr_ext(
     let mode = u32(frame.render_cfg.w + 0.5);
     let v_depth = view_depth_of(world);
     let ss_ao = select(1.0, sample_gtao(clip_xy), mat.opacity >= 0.995);
-    let total_ao = mat.ao * ss_ao;
+    var lm = SceneLightmapOut(vec3<f32>(0.0), 1.0, 0.0);
+    if (!ext.skip_lightmap) {
+        lm = eval_scene_lightmap(world, n, gtao_sampler);
+    }
+    let total_ao = mat.ao * ss_ao * lm.ao;
 
     if (mode == VIEW_UNLIT || mat.unlit) {
         let out_rgb = (mat.albedo + mat.emissive) * mat.opacity;
@@ -632,6 +638,11 @@ fn shade_pbr_ext(
             let cc_brdf = textureSampleLevel(ibl_brdf_lut, ibl_lut_sampler, vec2<f32>(n_dot_v, cc_rough), 0.0).rg;
             ambient_specular += cc_pref * (0.04 * cc_brdf.x + cc_brdf.y) * mat.clearcoat * max(env_scale, 0.25) * spec_ao;
         }
+    }
+
+    // Opt-in baked static scene lightmap indirect bounce irradiance (fast-path skipped when disabled or on dynamic skins).
+    if (lm.weight > 0.001) {
+        ambient_diffuse += k_d_ibl * mat.albedo * lm.irradiance;
     }
 
     // Opt-in local L1 Spherical Harmonics irradiance & parallax specular reflection probes.
@@ -1454,6 +1465,7 @@ fn shade_skin(in: SkinOut, front: bool) -> SkinShade {
         skin_mat.ext_subsurface.rgb,
         skin_mat.ext_subsurface.w,
         skin_mat.stuff.y,
+        true,
     );
     let color = shade_pbr_ext(mat, ext, in.world, n, skin_mat.flags.z, in.clip.xy, in.bary, bary_fw);
     return SkinShade(color, texel.a);

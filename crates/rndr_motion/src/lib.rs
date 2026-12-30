@@ -79,6 +79,7 @@ mod history;
 mod ibl;
 #[cfg(feature = "viewport")]
 mod lamps;
+mod lightmap;
 #[cfg(feature = "viewport")]
 mod lights;
 mod lod;
@@ -124,6 +125,7 @@ mod taa;
 mod terrain;
 mod terrain_materials;
 mod track;
+mod vegetation;
 #[cfg(feature = "viewport")]
 mod viewport;
 mod volumetric;
@@ -144,6 +146,10 @@ pub use form::{Corner, Form, Make, Sketch, SketchError};
 pub use gizmo::{Gizmo, Grab, Tool, View};
 pub use glam;
 pub use history::Project;
+pub use lightmap::{
+    bake_scene_lightmap, bake_scene_lightmap_with_canopies, extract_character_probes,
+    LightmapBakeStats, LightmapConfig, LightmapSample, SceneLightmap, LIGHTMAP_UNIFORM_FLOATS,
+};
 pub use lod::{
     simplify_mesh, simplify_skinned_mesh, BoundingBox, BoundingSphere, Frustum, LodChain, LodLevel,
     MaterialPrimitiveRange, MorphTargetDelta, Quadric, SimplifiedMesh, SimplifyOptions,
@@ -215,6 +221,12 @@ pub use terrain_materials::{
     TERRAIN_LAYER_COUNT,
 };
 pub use track::{Ease, Key, Track, TrackEdit};
+pub use vegetation::{
+    build_species_meshes, canopy_spheres, scatter_vegetation, BiomeSpeciesRule, SpeciesMesh,
+    SpeciesMeshLibrary, VegetationChunk, VegetationField, VegetationInstance, VegetationLod,
+    VegetationMask, VegetationResidencyStats, VegetationSpeciesBatch, VegetationSpeciesKind,
+    VegetationVertex,
+};
 #[cfg(feature = "viewport")]
 pub use viewport::{SharedScene, Viewport};
 pub use volumetric::{ray_slab_interval, GroundMist, VolumetricAtmosphere, VolumetricClouds};
