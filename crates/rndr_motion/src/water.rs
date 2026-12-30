@@ -1437,12 +1437,27 @@ fn fs() -> @location(0) vec4<f32> {
                     "wet sand ({wet:?}, luma={wet_luma}) must be visibly darker than dry sand ({dry:?}, luma={dry_luma})"
                 );
 
-                // 3. Shoreline contact band (depth = 0.13m < foam_width = 0.60m) shows bright white foam lift.
+                // 3. Shoreline contact band (depth = 0.13m < foam_width = 0.60m) shows bright white foam lift,
+                //    and the outer surf lace (depth ~ 0.36m) varies organically along the shoreline.
                 let foam = sample(&px_t0, 0.20);
                 let foam_luma = foam[0] + foam[1] + foam[2];
                 assert!(
                     foam_luma > wet_luma * 1.35 && foam[2] > sand_rgb[2] * 1.4,
                     "shoreline foam ({foam:?}) must show bright white foam lift over wet sand ({wet:?})"
+                );
+                let mut lace_min = f32::INFINITY;
+                let mut lace_max = f32::NEG_INFINITY;
+                for iz in -5..=5 {
+                    let world = Vec3::new(0.55, -0.65 * 0.55, iz as f32 * 0.85);
+                    let (px, py) = project_px(params_t0.view_proj, world, w, h);
+                    let c = px_t0[py * w as usize + px];
+                    let luma = c[0] + c[1] + c[2];
+                    lace_min = lace_min.min(luma);
+                    lace_max = lace_max.max(luma);
+                }
+                assert!(
+                    (lace_max - lace_min) > 0.08,
+                    "lacy surf foam should exhibit organic perforated variation along shoreline: min={lace_min}, max={lace_max}"
                 );
 
                 // 4. Shallow water (depth ~ 1.4m) is bright emerald-turquoise (G and B > R),
@@ -1550,6 +1565,7 @@ fn fs() -> @location(0) vec4<f32> {
             }
         }
 
+        let _gpu_guard = crate::test_gpu_lock();
         let mut gpu = match Exporter::new() {
             Ok(gpu) => gpu,
             Err(_) => return,

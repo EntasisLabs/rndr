@@ -352,8 +352,12 @@ impl Scene3d {
 
         // Choose map resolution smoothly from `caster_side` and `light.softness`
         // (matching `shadow_view` with no threshold jump at 0.05) so every cascade
-        // keeps crisp texels while its 5x5 PCF kernel covers `softness`.
-        let resolution = if self.light.softness > 1e-4 {
+        // keeps crisp texels while its 5x5 PCF kernel covers `softness`, unless an
+        // explicit opt-in `shadow_map_resolution` override is requested.
+        let resolution = if self.shadow_map_resolution > 0 {
+            let max_res = most.clamp(1, 2048);
+            self.shadow_map_resolution.clamp(256.min(max_res), max_res)
+        } else if self.light.softness > 1e-4 {
             let wanted = (caster_side * 4.0 / self.light.softness).log2().floor();
             (wanted.min(16.0).exp2() as u32).clamp(LEAST.min(most), most)
         } else {
@@ -787,6 +791,7 @@ fn test_fs() -> @location(0) vec4<f32> {
             }
         }
 
+        let _gpu_guard = crate::test_gpu_lock();
         let mut gpu = match Exporter::new() {
             Ok(gpu) => gpu,
             Err(_) => return,
@@ -910,6 +915,58 @@ fn test_fs() -> @location(0) vec4<f32> {
             csm.cascades[csm.active - 1].split_depth >= 30.0,
             "terrain cascades should cover terrain extent, got split {}",
             csm.cascades[csm.active - 1].split_depth
+        );
+    }
+
+    #[test]
+    fn opt_in_shadow_map_resolution_overrides_softness_and_clamps_to_limits() {
+        let mut scene = Scene3d {
+            cubes: vec![
+                sample_cube(Vec3::new(0.0, 1.0, 0.0), Vec3::splat(2.0)),
+                sample_cube(Vec3::new(6.0, 1.0, -6.0), Vec3::splat(2.0)),
+            ],
+            ..Scene3d::default()
+        };
+        scene.light.softness = 0.2;
+
+        // Default (`shadow_map_resolution == 0`) uses Fold softness-derived resolution (< 2048).
+        assert_eq!(scene.shadow_map_resolution, 0);
+        let auto = scene.shadow_cascades(16.0 / 9.0, 2048).unwrap();
+        assert!(
+            auto.resolution < 2048,
+            "expected softness-derived default resolution < 2048, got {}",
+            auto.resolution
+        );
+
+        // Opt-in 2048 produces crisp 2048 cascades with half the texel size of 1024.
+        scene.shadow_map_resolution = 1024;
+        let res_1024 = scene.shadow_cascades(16.0 / 9.0, 2048).unwrap();
+        assert_eq!(res_1024.resolution, 1024);
+
+        scene.shadow_map_resolution = 2048;
+        let res_2048 = scene.shadow_cascades(16.0 / 9.0, 2048).unwrap();
+        assert_eq!(res_2048.resolution, 2048);
+        assert!(
+            res_2048.cascades[0].texel < res_1024.cascades[0].texel * 0.55,
+            "2048 cascade texel ({}) should be ~half of 1024 texel ({})",
+            res_2048.cascades[0].texel,
+            res_1024.cascades[0].texel
+        );
+
+        // Clamps to [256, 2048] and respects hardware `most` cap.
+        scene.shadow_map_resolution = 64;
+        assert_eq!(
+            scene.shadow_cascades(16.0 / 9.0, 2048).unwrap().resolution,
+            256
+        );
+        scene.shadow_map_resolution = 4096;
+        assert_eq!(
+            scene.shadow_cascades(16.0 / 9.0, 2048).unwrap().resolution,
+            2048
+        );
+        assert_eq!(
+            scene.shadow_cascades(16.0 / 9.0, 1024).unwrap().resolution,
+            1024
         );
     }
 }

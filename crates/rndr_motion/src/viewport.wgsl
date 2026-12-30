@@ -40,7 +40,8 @@ struct Frame {
     height_fog_color: vec4<f32>,
     // rgb = linear sun radiance, w = Henyey-Greenstein anisotropy g.
     height_fog_sun: vec4<f32>,
-    // x = opt-in PCSS contact-hardening soft penumbra scale (0.0 keeps Fold 5x5 PCF), yzw = reserved.
+    // x = opt-in PCSS contact-hardening soft penumbra scale (0.0 keeps Fold 5x5 PCF),
+    // y = opt-in screen-space contact shadow strength (0.0 disables), zw = reserved.
     quality_cfg: vec4<f32>,
 }
 
@@ -94,10 +95,15 @@ fn view_depth_of(world: vec3<f32>) -> f32 {
     return dot(frame.view_z_row, vec4<f32>(world, 1.0));
 }
 
+// Screen-space GTAO (.x) and contact shadow sun visibility (.y) in [0, 1].
+fn sample_gtao_contact(clip_xy: vec2<f32>) -> vec2<f32> {
+    let uv = clamp(clip_xy / max(frame.render_cfg.xy, vec2<f32>(1.0)), vec2<f32>(0.0), vec2<f32>(1.0));
+    return textureSampleLevel(gtao_map, gtao_sampler, uv, 0.0).rg;
+}
+
 // Screen-space GTAO lookup in [0, 1].
 fn sample_gtao(clip_xy: vec2<f32>) -> f32 {
-    let uv = clamp(clip_xy / max(frame.render_cfg.xy, vec2<f32>(1.0)), vec2<f32>(0.0), vec2<f32>(1.0));
-    return textureSampleLevel(gtao_map, gtao_sampler, uv, 0.0).r;
+    return sample_gtao_contact(clip_xy).x;
 }
 
 // Trowbridge-Reitz GGX normal distribution function.
@@ -392,7 +398,9 @@ fn shade_pbr_ext(
 ) -> vec4<f32> {
     let mode = u32(frame.render_cfg.w + 0.5);
     let v_depth = view_depth_of(world);
-    let ss_ao = select(1.0, sample_gtao(clip_xy), mat.opacity >= 0.995);
+    let ao_contact = select(vec2<f32>(1.0), sample_gtao_contact(clip_xy), mat.opacity >= 0.995);
+    let ss_ao = ao_contact.x;
+    let contact_vis = ao_contact.y;
     var lm = SceneLightmapOut(vec3<f32>(0.0), 1.0, 0.0);
     if (!ext.skip_lightmap) {
         lm = eval_scene_lightmap(world, n, gtao_sampler);
@@ -440,6 +448,9 @@ fn shade_pbr_ext(
             frame.quality_cfg.x,
             clip_xy,
         );
+    }
+    if (frame.quality_cfg.y > 0.001) {
+        reaches *= mix(1.0, contact_vis, frame.quality_cfg.y);
     }
     if (mat.stuff == STUFF_EYE) {
         // Lids are thin and bright, and an eye without a spark looks dead.
@@ -1580,9 +1591,9 @@ struct Placed {
     // Slot rect in target pixels.
     rect: vec4<f32>,
     // xy target size, z: 1 to encode sRGB in the shader.
-    // w: 1 when HDR/bloom is active, 2 when sky + filmic AgX is active.
+    // w: 1 when HDR/bloom is active, 2 when sky or filmic tonemap is active.
     size: vec4<f32>,
-    // x: exposure EV, y: view_mode, zw: unused.
+    // x: exposure EV, y: view_mode, z: tonemap_mode (0 PreserveSdr, 1 AgxFilmic, 2 AcesFilmic), w: unused.
     post: vec4<f32>,
 }
 @group(0) @binding(0) var<uniform> placed: Placed;
@@ -1647,7 +1658,7 @@ fn place_fs(in: PlaceOut) -> @location(0) vec4<f32> {
     return c;
 }
 
-// Final composite: additive Karis bloom + photographic exposure + AgX SDR-preserving filmic curve + IGN dither.
+// Final composite: additive Karis bloom + photographic exposure + filmic tone mapping + IGN dither.
 fn finished(raw: vec4<f32>, in: PlaceOut) -> vec4<f32> {
     let d = vec2(0.5) / vec2<f32>(textureDimensions(spilled));
     let spill = (textureSampleLevel(spilled, picture_sampler, in.uv + vec2(-d.x, -d.y), 0.0).rgb
@@ -1657,7 +1668,14 @@ fn finished(raw: vec4<f32>, in: PlaceOut) -> vec4<f32> {
     let sum = apply_exposure(max(raw.rgb, vec3(0.0)) + spill, placed.post.x);
     var color: vec3<f32>;
     if (placed.size.w > 1.5) {
-        color = agx_tonemap_preserve_sdr(sum);
+        let tonemap_mode = placed.post.z;
+        if (tonemap_mode < 0.5) {
+            color = agx_tonemap_preserve_sdr(sum);
+        } else if (tonemap_mode < 1.5) {
+            color = agx_tonemap(sum);
+        } else {
+            color = aces_filmic_tonemap(sum);
+        }
     } else {
         // Without a sky, keep SDR colours up to 1.0 untouched so white canvases stay 255.
         let most = max(sum.r, max(sum.g, sum.b));

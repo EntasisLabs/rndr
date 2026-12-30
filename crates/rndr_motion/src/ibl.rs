@@ -488,8 +488,8 @@ fn create_pass_uniforms(device: &wgpu::Device, stride: u32) -> wgpu::Buffer {
         let roughness = mip as f32 / max_mip;
         let samples = match mip {
             0 => 1,
-            1 | 2 => 64,
-            _ => 128,
+            1 | 2 => 96,
+            _ => 160,
         };
         for face in 0..CUBE_FACES {
             let slot = CUBE_FACES + mip * CUBE_FACES + face;
@@ -532,12 +532,16 @@ fn pack_sky(sky: Option<Sky>, light: Light) -> [f32; SKY_FLOATS] {
         ],
         Some(sky) => {
             // Match `sky.rs` (`Heavens::of`) parameters so reflections and irradiance agree with the skybox.
-            let (stars, disc, halo, wide, soon) = match sky.kind {
+            let (stars, base_disc, halo, wide, soon) = match sky.kind {
                 SkyKind::Day => (0.0, 5.0, 0.8, 2.0_f32, 4.0),
                 SkyKind::Sunset => (0.0, 4.0, 1.7, 3.4_f32, 7.0),
                 SkyKind::Night => (1.0, 1.5, 0.5, 2.4_f32, 6.0),
                 SkyKind::Space => (1.2, 5.0, 0.25, 1.6_f32, 2.0),
             };
+            // Preserve exact Fold sky specular energy for standard intensities (<= 1.2), while
+            // scaling the sun disc lobe proportionally for high-dynamic-range outdoor lighting.
+            let hdr_sun_boost = 1.0 + (light.intensity - 1.2).clamp(0.0, 4.0) * 0.65;
+            let disc = base_disc * hdr_sun_boost;
             let top = linear(sky.top).truncate();
             let horizon = linear(sky.horizon).truncate();
             let ground = linear(sky.ground).truncate();
@@ -813,10 +817,12 @@ mod tests {
         app: App,
         gpu: Exporter,
         shared: Arc<Mutex<SharedHarness>>,
+        _gpu_guard: std::sync::MutexGuard<'static, ()>,
     }
 
     impl TestRig {
         fn new(float_target: bool) -> Self {
+            let gpu_guard = crate::test_gpu_lock();
             let shared = Arc::new(Mutex::new(SharedHarness {
                 float_target,
                 sky: Some(Sky::new(SkyKind::Day)),
@@ -848,7 +854,12 @@ mod tests {
                 EffectSlot::new(1),
             ));
             let gpu = Exporter::new().expect("a headless graphics adapter");
-            Self { app, gpu, shared }
+            Self {
+                app,
+                gpu,
+                shared,
+                _gpu_guard: gpu_guard,
+            }
         }
 
         fn read_rgba(
@@ -1092,5 +1103,73 @@ mod tests {
         ));
         assert!(luminance(day_up) > luminance(day_down));
         assert!(day_up[2] > day_down[2]);
+    }
+
+    #[test]
+    fn physical_sky_specular_ibl_captures_crisp_sun_lobe_and_hdr_scaling() {
+        let day_sky = Some(Sky::new(SkyKind::Day));
+        let mut overhead_light = SkyKind::Day.light();
+        overhead_light.toward = Vec3::Y;
+
+        // Standard Fold intensity (1.0) keeps exact base disc radiance (5.0).
+        let packed_base = pack_sky(day_sky, overhead_light);
+        assert!((packed_base[23] - 5.0).abs() < 1e-5);
+
+        let mut hdr_light = overhead_light;
+        hdr_light.intensity = 2.4;
+        let packed_hdr = pack_sky(day_sky, hdr_light);
+        assert!(
+            packed_hdr[23] > packed_base[23] * 1.5,
+            "HDR intensity should boost sun disc lobe: base={}, hdr={}",
+            packed_base[23],
+            packed_hdr[23]
+        );
+
+        let mut rig = TestRig::new(true);
+        let mip0 = rig.read_rgba(
+            day_sky,
+            overhead_light,
+            ReadTarget::PrefilteredFace { face: 2, mip: 0 },
+        );
+        let center_idx = ((PREFILTER_SIZE / 2) * PREFILTER_SIZE + (PREFILTER_SIZE / 2)) as usize;
+        let center_luma = luminance([
+            mip0[center_idx][0],
+            mip0[center_idx][1],
+            mip0[center_idx][2],
+        ]);
+        let corner_luma = luminance([mip0[0][0], mip0[0][1], mip0[0][2]]);
+        assert!(
+            center_luma > corner_luma * 4.0 && center_luma > 2.5,
+            "mip 0 should capture a crisp physical sun lobe at zenith (center={center_luma:.3}, corner={corner_luma:.3})"
+        );
+
+        let mip4_avg = average_rgb(&rig.read_rgba(
+            day_sky,
+            overhead_light,
+            ReadTarget::PrefilteredFace {
+                face: 2,
+                mip: SPECULAR_MIPS - 1,
+            },
+        ));
+        assert!(
+            center_luma > luminance(mip4_avg) * 2.0,
+            "mip 0 sun peak ({center_luma:.3}) must exceed rough mip 4 average ({:.3})",
+            luminance(mip4_avg)
+        );
+
+        let hdr_mip0 = rig.read_rgba(
+            day_sky,
+            hdr_light,
+            ReadTarget::PrefilteredFace { face: 2, mip: 0 },
+        );
+        let hdr_center_luma = luminance([
+            hdr_mip0[center_idx][0],
+            hdr_mip0[center_idx][1],
+            hdr_mip0[center_idx][2],
+        ]);
+        assert!(
+            hdr_center_luma > center_luma * 1.4,
+            "HDR sun lobe ({hdr_center_luma:.3}) should be brighter than baseline ({center_luma:.3})"
+        );
     }
 }

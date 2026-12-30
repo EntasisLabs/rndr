@@ -1771,303 +1771,180 @@ fn granite_curb_material(seed: u32) -> MaterialStack {
 }
 
 fn stair_masonry_material(seed: u32) -> MaterialStack {
-    MaterialStack::new("coastal_stair_masonry")
-        .with_bump_strength(1.45)
+    MaterialStack::new("coastal_stair_granite")
+        .with_bump_strength(1.95)
         .with_layer(MaterialLayer::new(
-            "limestone_ashlar",
-            LayerSurface::solid(LinearRgb::new(0.48, 0.45, 0.39), 0.82, 0.0)
-                .with_variation(0.22, 3.6, seed.wrapping_add(101))
-                .with_height(0.15),
+            "chipped_granite_slab",
+            LayerSurface::solid(LinearRgb::new(0.47, 0.46, 0.42), 0.80, 0.0)
+                .with_variation(0.26, 5.2, seed.wrapping_add(101))
+                .with_height(0.20),
             SmartMask::Full,
         ))
         .with_layer(
             MaterialLayer::new(
+                "granite_mineral_grain",
+                LayerSurface::solid(LinearRgb::new(0.32, 0.31, 0.28), 0.88, 0.0).with_height(-0.18),
+                SmartMask::TriplanarNoise {
+                    scale: 6.4,
+                    blend_sharpness: 5.0,
+                    octaves: 4,
+                    seed: seed.wrapping_add(107),
+                },
+            )
+            .with_opacity(0.48)
+            .with_blend_mode(StackBlendMode::Multiply),
+        )
+        .with_layer(
+            MaterialLayer::new(
                 "riser_cavity_dirt",
-                LayerSurface::solid(LinearRgb::new(0.22, 0.19, 0.15), 0.95, 0.0).with_height(-0.22),
+                LayerSurface::solid(LinearRgb::new(0.18, 0.16, 0.12), 0.96, 0.0).with_height(-0.30),
                 SmartMask::RecessGrime {
-                    ao_weight: 0.80,
-                    curvature_weight: 0.70,
-                    contrast: 1.5,
-                    breakup_scale: 4.2,
+                    ao_weight: 0.86,
+                    curvature_weight: 0.78,
+                    contrast: 1.85,
+                    breakup_scale: 5.2,
                     seed: seed.wrapping_add(113),
                 },
             )
-            .with_opacity(0.80),
+            .with_opacity(0.86),
         )
         .with_layer(
             MaterialLayer::new(
-                "nosing_foot_wear",
-                LayerSurface::solid(LinearRgb::new(0.62, 0.59, 0.52), 0.62, 0.0).with_height(0.10),
+                "chipped_nosing_wear",
+                LayerSurface::solid(LinearRgb::new(0.65, 0.63, 0.57), 0.58, 0.0).with_height(0.16),
                 SmartMask::ChamferWear {
-                    curvature_threshold: 0.53,
-                    sharpness: 4.0,
-                    scratch_scale: 6.0,
-                    scratch_contrast: 0.40,
+                    curvature_threshold: 0.54,
+                    sharpness: 5.4,
+                    scratch_scale: 7.2,
+                    scratch_contrast: 0.58,
                     seed: seed.wrapping_add(127),
                 },
             )
-            .with_opacity(0.60),
+            .with_opacity(0.70),
         )
         .with_layer(
             MaterialLayer::new(
-                "cheek_wall_moss",
-                LayerSurface::solid(LinearRgb::new(0.17, 0.31, 0.13), 0.91, 0.0)
-                    .with_variation(0.22, 4.8, seed.wrapping_add(139))
-                    .with_height(0.08),
+                "stair_joint_moss",
+                LayerSurface::solid(LinearRgb::new(0.16, 0.31, 0.12), 0.92, 0.0)
+                    .with_variation(0.24, 5.5, seed.wrapping_add(139))
+                    .with_height(0.10),
                 SmartMask::TopDust {
-                    normal_threshold: 0.78,
-                    sharpness: 5.0,
-                    breakup_scale: 3.0,
+                    normal_threshold: 0.74,
+                    sharpness: 8.5,
+                    breakup_scale: 4.4,
                     seed: seed.wrapping_add(149),
                 },
             )
-            .with_opacity(0.45),
+            .with_opacity(0.42),
+        )
+}
+
+fn stair_earthy_riser_material(seed: u32) -> MaterialStack {
+    MaterialStack::new("coastal_stair_earthy_riser")
+        .with_bump_strength(1.80)
+        .with_layer(MaterialLayer::new(
+            "compacted_riser_earth",
+            LayerSurface::solid(LinearRgb::new(0.19, 0.16, 0.12), 0.96, 0.0)
+                .with_variation(0.28, 6.2, seed.wrapping_add(163))
+                .with_height(-0.18),
+            SmartMask::Full,
+        ))
+        .with_layer(
+            MaterialLayer::new(
+                "riser_seam_moss",
+                LayerSurface::solid(LinearRgb::new(0.14, 0.27, 0.10), 0.94, 0.0)
+                    .with_variation(0.22, 5.8, seed.wrapping_add(173))
+                    .with_height(0.12),
+                SmartMask::TriplanarNoise {
+                    scale: 5.2,
+                    blend_sharpness: 3.5,
+                    octaves: 4,
+                    seed: seed.wrapping_add(181),
+                },
+            )
+            .with_opacity(0.55),
         )
 }
 
 fn weathered_timber_material(seed: u32, damp_water_y: Option<f32>) -> MaterialStack {
     let mut stack = MaterialStack::new("weathered_coastal_timber")
-        .with_bump_strength(1.30)
+        .with_bump_strength(1.55)
         .with_layer(MaterialLayer::new(
             "aged_oak_grain",
             LayerSurface::solid(LinearRgb::new(0.32, 0.23, 0.16), 0.84, 0.0)
-                .with_variation(0.28, 7.5, seed.wrapping_add(201))
-                .with_height(0.18),
+                .with_variation(0.28, 8.2, seed.wrapping_add(201))
+                .with_height(0.22),
             SmartMask::Full,
         ))
         .with_layer(
             MaterialLayer::new(
                 "sun_bleached_crest",
-                LayerSurface::solid(LinearRgb::new(0.46, 0.41, 0.34), 0.78, 0.0)
-                    .with_variation(0.18, 5.2, seed.wrapping_add(211))
-                    .with_height(0.06),
+                LayerSurface::solid(LinearRgb::new(0.47, 0.42, 0.35), 0.78, 0.0)
+                    .with_variation(0.18, 5.6, seed.wrapping_add(211))
+                    .with_height(0.08),
                 SmartMask::TopDust {
-                    normal_threshold: 0.62,
-                    sharpness: 3.0,
-                    breakup_scale: 3.2,
+                    normal_threshold: 0.64,
+                    sharpness: 3.8,
+                    breakup_scale: 3.6,
                     seed: seed.wrapping_add(223),
                 },
             )
-            .with_opacity(0.52),
+            .with_opacity(0.54),
         )
         .with_layer(
             MaterialLayer::new(
                 "joint_rot_grime",
-                LayerSurface::solid(LinearRgb::new(0.14, 0.11, 0.08), 0.94, 0.0).with_height(-0.20),
+                LayerSurface::solid(LinearRgb::new(0.13, 0.10, 0.07), 0.95, 0.0).with_height(-0.24),
                 SmartMask::RecessGrime {
-                    ao_weight: 0.75,
-                    curvature_weight: 0.55,
-                    contrast: 1.4,
-                    breakup_scale: 5.5,
+                    ao_weight: 0.80,
+                    curvature_weight: 0.60,
+                    contrast: 1.55,
+                    breakup_scale: 6.2,
                     seed: seed.wrapping_add(229),
                 },
             )
-            .with_opacity(0.70),
+            .with_opacity(0.74),
         );
 
     if let Some(water_y) = damp_water_y {
         stack = stack.with_layer(
             MaterialLayer::new(
                 "tidal_waterline_damp",
-                LayerSurface::solid(LinearRgb::new(0.11, 0.14, 0.10), 0.36, 0.0)
-                    .with_variation(0.16, 4.0, seed.wrapping_add(241))
-                    .with_height(-0.08),
+                LayerSurface::solid(LinearRgb::new(0.10, 0.14, 0.10), 0.34, 0.0)
+                    .with_variation(0.18, 4.5, seed.wrapping_add(241))
+                    .with_height(-0.10),
                 SmartMask::HeightBand {
-                    min_y: water_y - 3.0,
-                    max_y: water_y + 0.45,
-                    softness: 0.35,
+                    min_y: water_y - 3.2,
+                    max_y: water_y + 0.48,
+                    softness: 0.32,
                 },
             )
-            .with_opacity(0.88),
+            .with_opacity(0.90),
         );
     }
 
     stack
 }
 
-fn coastal_limestone_rock_material(moss_amount: f32, seed: u32) -> MaterialStack {
-    let moss = moss_amount.clamp(0.0, 1.0);
-    MaterialStack::new("stratified_coastal_limestone")
-        .with_bump_strength(1.75)
-        .with_layer(MaterialLayer::new(
-            "limestone_core",
-            LayerSurface::solid(LinearRgb::new(0.42, 0.40, 0.36), 0.88, 0.0)
-                .with_variation(0.28, 2.4, seed.wrapping_add(307))
-                .with_height(0.15),
-            SmartMask::Full,
-        ))
-        .with_layer(
-            MaterialLayer::new(
-                "sedimentary_strata_band",
-                LayerSurface::solid(LinearRgb::new(0.32, 0.29, 0.24), 0.90, 0.0)
-                    .with_variation(0.22, 4.8, seed.wrapping_add(313))
-                    .with_height(-0.24),
-                SmartMask::TriplanarNoise {
-                    scale: 2.2,
-                    blend_sharpness: 3.5,
-                    octaves: 4,
-                    seed: seed.wrapping_add(317),
-                },
-            )
-            .with_opacity(0.58)
-            .with_blend_mode(StackBlendMode::Multiply),
-        )
-        .with_layer(
-            MaterialLayer::new(
-                "chalky_ledge_edges",
-                LayerSurface::solid(LinearRgb::new(0.58, 0.56, 0.50), 0.76, 0.0).with_height(0.16),
-                SmartMask::ChamferWear {
-                    curvature_threshold: 0.53,
-                    sharpness: 3.8,
-                    scratch_scale: 4.5,
-                    scratch_contrast: 0.50,
-                    seed: seed.wrapping_add(331),
-                },
-            )
-            .with_opacity(0.60),
-        )
-        .with_layer(
-            MaterialLayer::new(
-                "crevice_loam",
-                LayerSurface::solid(LinearRgb::new(0.16, 0.14, 0.10), 0.96, 0.0).with_height(-0.30),
-                SmartMask::RecessGrime {
-                    ao_weight: 0.85,
-                    curvature_weight: 0.75,
-                    contrast: 1.6,
-                    breakup_scale: 3.6,
-                    seed: seed.wrapping_add(347),
-                },
-            )
-            .with_opacity(0.85),
-        )
-        .with_layer(
-            MaterialLayer::new(
-                "upward_coastal_moss",
-                LayerSurface::solid(LinearRgb::new(0.16, 0.32, 0.12), 0.92, 0.0)
-                    .with_variation(0.26, 4.4, seed.wrapping_add(359))
-                    .with_height(0.14),
-                SmartMask::TopDust {
-                    normal_threshold: 0.58,
-                    sharpness: 3.6,
-                    breakup_scale: 2.8,
-                    seed: seed.wrapping_add(367),
-                },
-            )
-            .with_opacity(moss),
-        )
-}
-
-fn cottage_plinth_material(seed: u32) -> MaterialStack {
-    MaterialStack::new("cottage_stone_plinth")
-        .with_bump_strength(1.50)
-        .with_layer(MaterialLayer::new(
-            "fieldstone_rubble",
-            LayerSurface::solid(LinearRgb::new(0.39, 0.37, 0.33), 0.86, 0.0)
-                .with_variation(0.28, 4.2, seed.wrapping_add(401))
-                .with_height(0.22),
-            SmartMask::Full,
-        ))
-        .with_layer(
-            MaterialLayer::new(
-                "mortar_crevice_moss",
-                LayerSurface::solid(LinearRgb::new(0.18, 0.25, 0.13), 0.93, 0.0).with_height(-0.20),
-                SmartMask::RecessGrime {
-                    ao_weight: 0.80,
-                    curvature_weight: 0.60,
-                    contrast: 1.5,
-                    breakup_scale: 4.5,
-                    seed: seed.wrapping_add(409),
-                },
-            )
-            .with_opacity(0.72),
-        )
-}
-
-fn cottage_plaster_material(seed: u32) -> MaterialStack {
-    MaterialStack::new("whitewashed_lime_plaster")
-        .with_bump_strength(0.75)
-        .with_layer(MaterialLayer::new(
-            "lime_plaster",
-            LayerSurface::solid(LinearRgb::new(0.84, 0.80, 0.72), 0.86, 0.0)
-                .with_variation(0.12, 3.0, seed.wrapping_add(421))
-                .with_height(0.06),
-            SmartMask::Full,
-        ))
-        .with_layer(
-            MaterialLayer::new(
-                "rain_base_splash",
-                LayerSurface::solid(LinearRgb::new(0.48, 0.44, 0.36), 0.92, 0.0)
-                    .with_variation(0.18, 5.0, seed.wrapping_add(433))
-                    .with_height(-0.04),
-                SmartMask::HeightBand {
-                    min_y: -0.5,
-                    max_y: 0.75,
-                    softness: 0.45,
-                },
-            )
-            .with_opacity(0.55),
-        )
-        .with_layer(
-            MaterialLayer::new(
-                "eave_shadow_grime",
-                LayerSurface::solid(LinearRgb::new(0.46, 0.43, 0.38), 0.92, 0.0),
-                SmartMask::RecessGrime {
-                    ao_weight: 0.70,
-                    curvature_weight: 0.40,
-                    contrast: 1.3,
-                    breakup_scale: 3.5,
-                    seed: seed.wrapping_add(443),
-                },
-            )
-            .with_opacity(0.45),
-        )
-}
-
-fn cottage_timber_material(seed: u32) -> MaterialStack {
-    MaterialStack::new("dark_structural_oak")
-        .with_bump_strength(1.30)
-        .with_layer(MaterialLayer::new(
-            "tarred_oak_base",
-            LayerSurface::solid(LinearRgb::new(0.19, 0.13, 0.09), 0.82, 0.0)
-                .with_variation(0.24, 6.8, seed.wrapping_add(457))
-                .with_height(0.16),
-            SmartMask::Full,
-        ))
-        .with_layer(
-            MaterialLayer::new(
-                "worn_beam_chamfer",
-                LayerSurface::solid(LinearRgb::new(0.32, 0.24, 0.17), 0.74, 0.0).with_height(0.08),
-                SmartMask::ChamferWear {
-                    curvature_threshold: 0.54,
-                    sharpness: 3.8,
-                    scratch_scale: 7.0,
-                    scratch_contrast: 0.50,
-                    seed: seed.wrapping_add(463),
-                },
-            )
-            .with_opacity(0.55),
-        )
-}
-
-fn cottage_thatch_material(seed: u32, eave_y: f32) -> MaterialStack {
-    MaterialStack::new("golden_layered_thatch")
+fn dock_driftwood_material(seed: u32, water_y: f32) -> MaterialStack {
+    MaterialStack::new("coastal_driftwood_planks")
         .with_bump_strength(1.85)
         .with_layer(MaterialLayer::new(
-            "golden_straw_base",
-            LayerSurface::solid(LinearRgb::new(0.58, 0.45, 0.22), 0.92, 0.0)
-                .with_variation(0.32, 9.5, seed.wrapping_add(503))
-                .with_height(0.28),
+            "driftwood_grey_brown_base",
+            LayerSurface::solid(LinearRgb::new(0.36, 0.32, 0.27), 0.86, 0.0)
+                .with_variation(0.30, 9.2, seed.wrapping_add(251))
+                .with_height(0.24),
             SmartMask::Full,
         ))
         .with_layer(
             MaterialLayer::new(
-                "bundled_reed_courses",
-                LayerSurface::solid(LinearRgb::new(0.42, 0.32, 0.15), 0.95, 0.0).with_height(-0.24),
+                "weathered_wood_grain_streaks",
+                LayerSurface::solid(LinearRgb::new(0.22, 0.18, 0.14), 0.93, 0.0).with_height(-0.26),
                 SmartMask::TriplanarNoise {
-                    scale: 6.5,
-                    blend_sharpness: 2.5,
-                    octaves: 4,
-                    seed: seed.wrapping_add(509),
+                    scale: 9.5,
+                    blend_sharpness: 5.5,
+                    octaves: 5,
+                    seed: seed.wrapping_add(257),
                 },
             )
             .with_opacity(0.55)
@@ -2075,122 +1952,478 @@ fn cottage_thatch_material(seed: u32, eave_y: f32) -> MaterialStack {
         )
         .with_layer(
             MaterialLayer::new(
-                "damp_eave_drip",
-                LayerSurface::solid(LinearRgb::new(0.26, 0.20, 0.11), 0.96, 0.0).with_height(-0.14),
-                SmartMask::HeightBand {
-                    min_y: eave_y - 0.6,
-                    max_y: eave_y + 0.35,
-                    softness: 0.30,
+                "salt_bleached_plank_top",
+                LayerSurface::solid(LinearRgb::new(0.53, 0.49, 0.43), 0.78, 0.0)
+                    .with_variation(0.22, 6.4, seed.wrapping_add(263))
+                    .with_height(0.10),
+                SmartMask::TopDust {
+                    normal_threshold: 0.70,
+                    sharpness: 5.2,
+                    breakup_scale: 4.5,
+                    seed: seed.wrapping_add(269),
                 },
             )
             .with_opacity(0.62),
         )
         .with_layer(
             MaterialLayer::new(
+                "splintered_plank_edges",
+                LayerSurface::solid(LinearRgb::new(0.58, 0.54, 0.47), 0.72, 0.0).with_height(0.12),
+                SmartMask::ChamferWear {
+                    curvature_threshold: 0.54,
+                    sharpness: 5.0,
+                    scratch_scale: 8.0,
+                    scratch_contrast: 0.60,
+                    seed: seed.wrapping_add(271),
+                },
+            )
+            .with_opacity(0.55),
+        )
+        .with_layer(
+            MaterialLayer::new(
+                "plank_joint_grime",
+                LayerSurface::solid(LinearRgb::new(0.12, 0.10, 0.08), 0.96, 0.0).with_height(-0.28),
+                SmartMask::RecessGrime {
+                    ao_weight: 0.84,
+                    curvature_weight: 0.68,
+                    contrast: 1.7,
+                    breakup_scale: 6.5,
+                    seed: seed.wrapping_add(277),
+                },
+            )
+            .with_opacity(0.78),
+        )
+        .with_layer(
+            MaterialLayer::new(
+                "tidal_algae_waterline",
+                LayerSurface::solid(LinearRgb::new(0.09, 0.15, 0.10), 0.30, 0.0)
+                    .with_variation(0.22, 5.0, seed.wrapping_add(281))
+                    .with_height(-0.10),
+                SmartMask::HeightBand {
+                    min_y: water_y - 3.5,
+                    max_y: water_y + 0.50,
+                    softness: 0.30,
+                },
+            )
+            .with_opacity(0.92),
+        )
+}
+
+fn coastal_limestone_rock_material(moss_amount: f32, seed: u32) -> MaterialStack {
+    let moss = moss_amount.clamp(0.0, 1.0);
+    // Crisp upward-facing horizontal shelf mask (`normal.y > 0.72`) modulated by strata elevation
+    // and sharp micro-breakup so moss clings cleanly to flat rock terraces instead of airbrushed
+    // gradients on vertical fracture walls.
+    let shelf_moss_mask = SmartMask::TopDust {
+        normal_threshold: 0.73,
+        sharpness: 10.5,
+        breakup_scale: 4.8,
+        seed: seed.wrapping_add(367),
+    }
+    .multiply(SmartMask::HeightBand {
+        min_y: 0.16,
+        max_y: 12.0,
+        softness: 0.22,
+    });
+    let upper_cushion_moss = SmartMask::TopDust {
+        normal_threshold: 0.80,
+        sharpness: 13.0,
+        breakup_scale: 6.0,
+        seed: seed.wrapping_add(379),
+    };
+
+    MaterialStack::new("fractured_stratified_granite")
+        .with_bump_strength(2.35)
+        .with_layer(MaterialLayer::new(
+            "granite_cleavage_core",
+            LayerSurface::solid(LinearRgb::new(0.42, 0.40, 0.36), 0.86, 0.0)
+                .with_variation(0.28, 4.6, seed.wrapping_add(307))
+                .with_height(0.22),
+            SmartMask::Full,
+        ))
+        .with_layer(
+            MaterialLayer::new(
+                "sedimentary_strata_veins",
+                LayerSurface::solid(LinearRgb::new(0.27, 0.25, 0.21), 0.91, 0.0)
+                    .with_variation(0.24, 6.8, seed.wrapping_add(313))
+                    .with_height(-0.32),
+                SmartMask::TriplanarNoise {
+                    scale: 3.6,
+                    blend_sharpness: 6.0,
+                    octaves: 5,
+                    seed: seed.wrapping_add(317),
+                },
+            )
+            .with_opacity(0.64)
+            .with_blend_mode(StackBlendMode::Multiply),
+        )
+        .with_layer(
+            MaterialLayer::new(
+                "chiseled_cleavage_ridges",
+                LayerSurface::solid(LinearRgb::new(0.64, 0.61, 0.55), 0.72, 0.0).with_height(0.24),
+                SmartMask::ChamferWear {
+                    curvature_threshold: 0.56,
+                    sharpness: 6.8,
+                    scratch_scale: 7.4,
+                    scratch_contrast: 0.65,
+                    seed: seed.wrapping_add(331),
+                },
+            )
+            .with_opacity(0.72),
+        )
+        .with_layer(
+            MaterialLayer::new(
+                "fracture_crack_cavity_ao",
+                LayerSurface::solid(LinearRgb::new(0.11, 0.10, 0.08), 0.97, 0.0).with_height(-0.44),
+                SmartMask::RecessGrime {
+                    ao_weight: 0.92,
+                    curvature_weight: 0.86,
+                    contrast: 2.2,
+                    breakup_scale: 5.5,
+                    seed: seed.wrapping_add(347),
+                },
+            )
+            .with_opacity(0.92),
+        )
+        .with_layer(
+            MaterialLayer::new(
+                "strata_shelf_moss_carpet",
+                LayerSurface::solid(LinearRgb::new(0.15, 0.31, 0.10), 0.92, 0.0)
+                    .with_variation(0.24, 5.4, seed.wrapping_add(359))
+                    .with_height(0.18),
+                shelf_moss_mask,
+            )
+            .with_opacity(moss),
+        )
+        .with_layer(
+            MaterialLayer::new(
+                "sunlit_ledge_moss_cushion",
+                LayerSurface::solid(LinearRgb::new(0.24, 0.40, 0.13), 0.90, 0.0)
+                    .with_variation(0.20, 6.2, seed.wrapping_add(383))
+                    .with_height(0.20),
+                upper_cushion_moss,
+            )
+            .with_opacity(moss * 0.72),
+        )
+}
+
+fn cottage_plinth_material(seed: u32) -> MaterialStack {
+    let base_seam_damp = SmartMask::HeightBand {
+        min_y: -0.45,
+        max_y: 0.62,
+        softness: 0.35,
+    }
+    .multiply(SmartMask::TriplanarNoise {
+        scale: 4.8,
+        blend_sharpness: 3.5,
+        octaves: 4,
+        seed: seed.wrapping_add(419),
+    });
+
+    MaterialStack::new("cottage_stone_plinth")
+        .with_bump_strength(1.90)
+        .with_layer(MaterialLayer::new(
+            "fieldstone_rubble",
+            LayerSurface::solid(LinearRgb::new(0.39, 0.37, 0.33), 0.86, 0.0)
+                .with_variation(0.30, 5.2, seed.wrapping_add(401))
+                .with_height(0.26),
+            SmartMask::Full,
+        ))
+        .with_layer(
+            MaterialLayer::new(
+                "chipped_quoin_edges",
+                LayerSurface::solid(LinearRgb::new(0.56, 0.53, 0.47), 0.74, 0.0).with_height(0.14),
+                SmartMask::ChamferWear {
+                    curvature_threshold: 0.55,
+                    sharpness: 5.2,
+                    scratch_scale: 6.4,
+                    scratch_contrast: 0.58,
+                    seed: seed.wrapping_add(405),
+                },
+            )
+            .with_opacity(0.62),
+        )
+        .with_layer(
+            MaterialLayer::new(
+                "mortar_crevice_moss",
+                LayerSurface::solid(LinearRgb::new(0.15, 0.23, 0.11), 0.94, 0.0).with_height(-0.28),
+                SmartMask::RecessGrime {
+                    ao_weight: 0.86,
+                    curvature_weight: 0.70,
+                    contrast: 1.8,
+                    breakup_scale: 5.2,
+                    seed: seed.wrapping_add(409),
+                },
+            )
+            .with_opacity(0.82),
+        )
+        .with_layer(
+            MaterialLayer::new(
+                "ground_seam_damp_moss",
+                LayerSurface::solid(LinearRgb::new(0.13, 0.24, 0.10), 0.91, 0.0)
+                    .with_variation(0.20, 6.0, seed.wrapping_add(415))
+                    .with_height(0.08),
+                base_seam_damp,
+            )
+            .with_opacity(0.75),
+        )
+}
+
+fn cottage_plaster_material(seed: u32) -> MaterialStack {
+    // Rising damp & moss streaks creeping up from the wall-ground plinth seam.
+    let rising_damp_streaks = SmartMask::HeightBand {
+        min_y: -0.35,
+        max_y: 1.15,
+        softness: 0.55,
+    }
+    .multiply(SmartMask::TriplanarNoise {
+        scale: 4.4,
+        blend_sharpness: 3.0,
+        octaves: 4,
+        seed: seed.wrapping_add(437),
+    });
+
+    MaterialStack::new("whitewashed_lime_plaster")
+        .with_bump_strength(1.05)
+        .with_layer(MaterialLayer::new(
+            "lime_plaster",
+            LayerSurface::solid(LinearRgb::new(0.80, 0.76, 0.67), 0.87, 0.0)
+                .with_variation(0.18, 4.2, seed.wrapping_add(421))
+                .with_height(0.10),
+            SmartMask::Full,
+        ))
+        .with_layer(
+            MaterialLayer::new(
+                "rain_base_splash",
+                LayerSurface::solid(LinearRgb::new(0.41, 0.37, 0.29), 0.93, 0.0)
+                    .with_variation(0.22, 5.5, seed.wrapping_add(433))
+                    .with_height(-0.08),
+                SmartMask::HeightBand {
+                    min_y: -0.5,
+                    max_y: 0.88,
+                    softness: 0.45,
+                },
+            )
+            .with_opacity(0.68),
+        )
+        .with_layer(
+            MaterialLayer::new(
+                "rising_damp_moss_streaks",
+                LayerSurface::solid(LinearRgb::new(0.21, 0.28, 0.14), 0.94, 0.0)
+                    .with_variation(0.24, 6.4, seed.wrapping_add(439))
+                    .with_height(-0.06),
+                rising_damp_streaks,
+            )
+            .with_opacity(0.72),
+        )
+        .with_layer(
+            MaterialLayer::new(
+                "eave_shadow_grime",
+                LayerSurface::solid(LinearRgb::new(0.38, 0.35, 0.30), 0.93, 0.0).with_height(-0.12),
+                SmartMask::RecessGrime {
+                    ao_weight: 0.78,
+                    curvature_weight: 0.52,
+                    contrast: 1.55,
+                    breakup_scale: 4.2,
+                    seed: seed.wrapping_add(443),
+                },
+            )
+            .with_opacity(0.58),
+        )
+}
+
+fn cottage_timber_material(seed: u32) -> MaterialStack {
+    MaterialStack::new("dark_structural_oak")
+        .with_bump_strength(1.55)
+        .with_layer(MaterialLayer::new(
+            "tarred_oak_base",
+            LayerSurface::solid(LinearRgb::new(0.19, 0.13, 0.09), 0.83, 0.0)
+                .with_variation(0.26, 7.6, seed.wrapping_add(457))
+                .with_height(0.20),
+            SmartMask::Full,
+        ))
+        .with_layer(
+            MaterialLayer::new(
+                "worn_beam_chamfer",
+                LayerSurface::solid(LinearRgb::new(0.34, 0.26, 0.18), 0.74, 0.0).with_height(0.10),
+                SmartMask::ChamferWear {
+                    curvature_threshold: 0.54,
+                    sharpness: 4.4,
+                    scratch_scale: 7.5,
+                    scratch_contrast: 0.55,
+                    seed: seed.wrapping_add(463),
+                },
+            )
+            .with_opacity(0.60),
+        )
+}
+
+fn cottage_thatch_material(seed: u32, eave_y: f32) -> MaterialStack {
+    MaterialStack::new("golden_layered_thatch")
+        .with_bump_strength(2.25)
+        .with_layer(MaterialLayer::new(
+            "golden_straw_base",
+            LayerSurface::solid(LinearRgb::new(0.55, 0.43, 0.22), 0.92, 0.0)
+                .with_variation(0.34, 11.5, seed.wrapping_add(503))
+                .with_height(0.34),
+            SmartMask::Full,
+        ))
+        .with_layer(
+            MaterialLayer::new(
+                "bundled_reed_courses",
+                LayerSurface::solid(LinearRgb::new(0.36, 0.27, 0.13), 0.96, 0.0).with_height(-0.32),
+                SmartMask::TriplanarNoise {
+                    scale: 8.5,
+                    blend_sharpness: 3.5,
+                    octaves: 5,
+                    seed: seed.wrapping_add(509),
+                },
+            )
+            .with_opacity(0.62)
+            .with_blend_mode(StackBlendMode::Multiply),
+        )
+        .with_layer(
+            MaterialLayer::new(
+                "fringe_edge_sun_bleach",
+                LayerSurface::solid(LinearRgb::new(0.68, 0.57, 0.34), 0.88, 0.0).with_height(0.16),
+                SmartMask::ChamferWear {
+                    curvature_threshold: 0.53,
+                    sharpness: 4.6,
+                    scratch_scale: 9.0,
+                    scratch_contrast: 0.65,
+                    seed: seed.wrapping_add(515),
+                },
+            )
+            .with_opacity(0.48),
+        )
+        .with_layer(
+            MaterialLayer::new(
+                "damp_eave_drip",
+                LayerSurface::solid(LinearRgb::new(0.22, 0.17, 0.09), 0.96, 0.0).with_height(-0.20),
+                SmartMask::HeightBand {
+                    min_y: eave_y - 0.7,
+                    max_y: eave_y + 0.42,
+                    softness: 0.32,
+                },
+            )
+            .with_opacity(0.68),
+        )
+        .with_layer(
+            MaterialLayer::new(
                 "ridge_moss_patches",
-                LayerSurface::solid(LinearRgb::new(0.20, 0.31, 0.13), 0.94, 0.0)
-                    .with_variation(0.20, 4.0, seed.wrapping_add(521))
-                    .with_height(0.10),
+                LayerSurface::solid(LinearRgb::new(0.18, 0.31, 0.11), 0.94, 0.0)
+                    .with_variation(0.24, 5.2, seed.wrapping_add(521))
+                    .with_height(0.14),
                 SmartMask::TopDust {
-                    normal_threshold: 0.68,
-                    sharpness: 4.5,
-                    breakup_scale: 3.4,
+                    normal_threshold: 0.72,
+                    sharpness: 7.5,
+                    breakup_scale: 4.2,
                     seed: seed.wrapping_add(541),
                 },
             )
-            .with_opacity(0.38),
+            .with_opacity(0.44),
         )
 }
 
 fn market_awning_material(seed: u32) -> MaterialStack {
     MaterialStack::new("coastal_market_linen")
-        .with_bump_strength(0.90)
+        .with_bump_strength(1.05)
         .with_layer(MaterialLayer::new(
             "terracotta_linen",
             LayerSurface::solid(LinearRgb::new(0.64, 0.31, 0.19), 0.88, 0.0)
-                .with_variation(0.16, 4.5, seed.wrapping_add(601))
-                .with_height(0.08),
+                .with_variation(0.18, 4.8, seed.wrapping_add(601))
+                .with_height(0.10),
             SmartMask::Full,
         ))
         .with_layer(
             MaterialLayer::new(
                 "woven_canvas_threads",
-                LayerSurface::solid(LinearRgb::new(0.78, 0.68, 0.52), 0.90, 0.0).with_height(0.14),
+                LayerSurface::solid(LinearRgb::new(0.78, 0.68, 0.52), 0.90, 0.0).with_height(0.16),
                 SmartMask::FabricWeave {
-                    warp_scale: 18.0,
-                    weft_scale: 18.0,
-                    thread_contrast: 0.55,
+                    warp_scale: 20.0,
+                    weft_scale: 20.0,
+                    thread_contrast: 0.62,
                 },
             )
-            .with_opacity(0.38),
+            .with_opacity(0.42),
         )
 }
 
 fn ancient_ruins_material(weathering: f32, seed: u32) -> MaterialStack {
     let w = weathering.clamp(0.0, 1.0);
+    let base_seam_streaks = SmartMask::HeightBand {
+        min_y: -0.5,
+        max_y: 0.95,
+        softness: 0.48,
+    }
+    .multiply(SmartMask::TriplanarNoise {
+        scale: 4.6,
+        blend_sharpness: 3.5,
+        octaves: 4,
+        seed: seed.wrapping_add(743),
+    });
+
     MaterialStack::new("weathered_ancient_limestone")
-        .with_bump_strength(1.65)
+        .with_bump_strength(2.15)
         .with_layer(MaterialLayer::new(
             "carved_limestone",
-            LayerSurface::solid(LinearRgb::new(0.50, 0.48, 0.43), 0.85, 0.0)
-                .with_variation(0.25, 3.2, seed.wrapping_add(701))
-                .with_height(0.18),
+            LayerSurface::solid(LinearRgb::new(0.49, 0.47, 0.42), 0.85, 0.0)
+                .with_variation(0.28, 4.2, seed.wrapping_add(701))
+                .with_height(0.24),
             SmartMask::Full,
         ))
         .with_layer(
             MaterialLayer::new(
                 "chipped_ashlar_edges",
-                LayerSurface::solid(LinearRgb::new(0.64, 0.61, 0.55), 0.74, 0.0).with_height(0.12),
+                LayerSurface::solid(LinearRgb::new(0.67, 0.64, 0.58), 0.72, 0.0).with_height(0.18),
                 SmartMask::ChamferWear {
-                    curvature_threshold: 0.52,
-                    sharpness: 3.6,
-                    scratch_scale: 5.5,
-                    scratch_contrast: 0.52,
+                    curvature_threshold: 0.54,
+                    sharpness: 6.2,
+                    scratch_scale: 6.8,
+                    scratch_contrast: 0.62,
                     seed: seed.wrapping_add(709),
                 },
             )
-            .with_opacity(0.45 + 0.35 * w),
+            .with_opacity(0.50 + 0.38 * w),
         )
         .with_layer(
             MaterialLayer::new(
                 "joint_erosion_dirt",
-                LayerSurface::solid(LinearRgb::new(0.18, 0.16, 0.12), 0.96, 0.0).with_height(-0.28),
+                LayerSurface::solid(LinearRgb::new(0.14, 0.12, 0.09), 0.97, 0.0).with_height(-0.36),
                 SmartMask::RecessGrime {
-                    ao_weight: 0.82,
-                    curvature_weight: 0.72,
-                    contrast: 1.6,
-                    breakup_scale: 4.0,
+                    ao_weight: 0.88,
+                    curvature_weight: 0.80,
+                    contrast: 2.0,
+                    breakup_scale: 4.8,
                     seed: seed.wrapping_add(719),
                 },
             )
-            .with_opacity(0.55 + 0.35 * w),
+            .with_opacity(0.60 + 0.34 * w),
         )
         .with_layer(
             MaterialLayer::new(
                 "ruin_ledge_moss",
-                LayerSurface::solid(LinearRgb::new(0.15, 0.30, 0.12), 0.93, 0.0)
-                    .with_variation(0.25, 4.0, seed.wrapping_add(727))
-                    .with_height(0.14),
+                LayerSurface::solid(LinearRgb::new(0.14, 0.31, 0.11), 0.93, 0.0)
+                    .with_variation(0.26, 4.8, seed.wrapping_add(727))
+                    .with_height(0.18),
                 SmartMask::TopDust {
-                    normal_threshold: 0.60,
-                    sharpness: 3.5,
-                    breakup_scale: 2.8,
+                    normal_threshold: 0.72,
+                    sharpness: 8.5,
+                    breakup_scale: 3.8,
                     seed: seed.wrapping_add(733),
                 },
             )
-            .with_opacity(0.35 + 0.55 * w),
+            .with_opacity(0.38 + 0.55 * w),
         )
         .with_layer(
             MaterialLayer::new(
-                "ground_damp_stain",
-                LayerSurface::solid(LinearRgb::new(0.22, 0.23, 0.17), 0.92, 0.0),
-                SmartMask::HeightBand {
-                    min_y: -0.5,
-                    max_y: 0.65,
-                    softness: 0.40,
-                },
+                "ground_damp_moss_streaks",
+                LayerSurface::solid(LinearRgb::new(0.16, 0.24, 0.12), 0.92, 0.0)
+                    .with_variation(0.22, 5.5, seed.wrapping_add(751))
+                    .with_height(-0.06),
+                base_seam_streaks,
             )
-            .with_opacity(0.45 * w),
+            .with_opacity(0.62 * w.max(0.35)),
         )
 }
 
@@ -2525,23 +2758,9 @@ pub fn build_spline_stairs(
     let samples = spec.spline.sample_uniform(actual_spacing, terrain);
     let actual_steps = samples.len().saturating_sub(1).max(1);
 
-    let tread_thick = 0.09_f32;
-    let tread_template = beveled_box(
-        Vec3::new(
-            width * 0.5,
-            tread_thick * 0.5,
-            (actual_spacing + nosing) * 0.52,
-        ),
-        0.018,
-    );
-    let cheek_cap_template = beveled_box(
-        Vec3::new(
-            (cheek_w + 0.05) * 0.5,
-            0.06,
-            (actual_spacing * 0.56).max(0.14),
-        ),
-        0.018,
-    );
+    let tread_thick = 0.095_f32;
+    let slab_cols = ((width / 0.62).round() as usize).clamp(3, 5);
+    let joint_clear = 0.032_f32;
 
     let mut rng = DetRng::new(spec.seed);
     let mut assembler = MeshAssembler::new();
@@ -2564,69 +2783,118 @@ pub fn build_spline_stairs(
         let frac = (i as f32 + 0.5) / actual_steps as f32;
         let linear_y = y_start + (y_end - y_start) * frac;
         let ter_y = terrain_height(terrain, mid_xz.x, mid_xz.z, linear_y);
-        let tread_top_y = ter_y.max(linear_y) + 0.06 + rng.signed(0.008);
+        let tread_top_y = ter_y.max(linear_y) + 0.06 + rng.signed(0.009);
         let base_y = ter_y.min(linear_y) - embed;
 
         let rot = Mat3::from_cols(right_h, Vec3::Y, fwd_h);
         let orient = Mat4::from_mat3(rot);
-        let yaw_jitter = Quat::from_rotation_y(rng.signed(0.015));
 
-        // 1. Solid grounded masonry riser beneath the tread.
-        let riser_top = (tread_top_y - tread_thick + 0.01).max(base_y + 0.12);
+        // 1. Dark earthy/mossy grounded riser & soil mortar bed (slot 1) recessed slightly
+        //    under the granite slab nosing so deep shadow lines separate each step.
+        let riser_top = (tread_top_y - tread_thick * 0.72).max(base_y + 0.12);
         let riser_h = (riser_top - base_y).max(0.12);
         let riser_center = Vec3::new(mid_xz.x, base_y + riser_h * 0.5, mid_xz.z);
         let riser_box = beveled_box(
-            Vec3::new(width * 0.49, riser_h * 0.5, run_len * 0.52),
+            Vec3::new(width * 0.49, riser_h * 0.5, run_len * 0.48),
             0.012,
         );
         assembler.append_half_edge(
             &riser_box,
             Mat4::from_translation(riser_center) * orient,
-            0,
+            1,
             40.0,
         );
 
-        // 2. Bevelled stone tread slab with nosing overhang.
-        let tread_center = Vec3::new(mid_xz.x, tread_top_y - tread_thick * 0.5, mid_xz.z)
-            - fwd_h * (nosing * 0.35);
-        let tread_scale = Vec3::new(1.0, 1.0, (run_len + nosing) / (actual_spacing + nosing));
-        assembler.append_half_edge(
-            &tread_template,
-            Mat4::from_translation(tread_center)
-                * orient
-                * Mat4::from_quat(yaw_jitter)
-                * Mat4::from_scale(tread_scale),
-            0,
-            45.0,
-        );
+        // 2. Individual staggered, irregular weathered granite tread slabs (slot 0) with
+        //    running-bond width variation, chipped bevel corners, and subtle height/pitch jitter.
+        let mut raw_weights = Vec::with_capacity(slab_cols);
+        let mut w_sum = 0.0_f32;
+        for c in 0..slab_cols {
+            // Alternate wider/narrower outer slabs every step for authentic running-bond joints.
+            let bond_bias = if (i + c) % 2 == 0 { 1.18 } else { 0.84 };
+            let w = (bond_bias + rng.signed(0.18)).max(0.45);
+            raw_weights.push(w);
+            w_sum += w;
+        }
+        let usable_w = (width - joint_clear * (slab_cols.saturating_sub(1) as f32)).max(0.35);
+        let mut cursor_x = -width * 0.5;
+        for w in raw_weights {
+            let slab_w = usable_w * (w / w_sum);
+            let slab_cx = cursor_x + slab_w * 0.5;
+            cursor_x += slab_w + joint_clear;
 
-        // 3. Flanking masonry cheek walls + bevelled coping caps grounded into the slope.
+            let slab_thick = tread_thick * rng.range(0.88, 1.16);
+            let slab_depth = (run_len + nosing) * rng.range(0.94, 1.08);
+            let chip_bevel = rng.range(0.018, 0.032).min(slab_thick * 0.30);
+            let slab_mesh = beveled_box(
+                Vec3::new(slab_w * 0.5, slab_thick * 0.5, slab_depth * 0.5),
+                chip_bevel,
+            );
+            let slab_rot = Quat::from_euler(
+                glam::EulerRot::YXZ,
+                rng.signed(0.035),
+                rng.signed(0.024),
+                rng.signed(0.022),
+            );
+            let slab_pos = Vec3::new(
+                mid_xz.x + right_h.x * slab_cx,
+                tread_top_y - slab_thick * 0.48 + rng.signed(0.014),
+                mid_xz.z + right_h.z * slab_cx,
+            ) - fwd_h * (nosing * 0.38 + rng.signed(0.022));
+            assembler.append_half_edge(
+                &slab_mesh,
+                Mat4::from_translation(slab_pos) * orient * Mat4::from_quat(slab_rot),
+                0,
+                38.0,
+            );
+        }
+
+        // 3. Rough staggered stone flank kerbs & weathered capstones grounded into the slope.
         for side in [-1.0_f32, 1.0_f32] {
-            let lateral = right_h * (side * (width * 0.5 + cheek_w * 0.5));
+            let kerb_w = cheek_w * rng.range(0.86, 1.18);
+            let lateral = right_h * (side * (width * 0.5 + kerb_w * 0.48 + rng.signed(0.025)));
             let wall_xz = mid_xz + lateral;
             let wall_ter_y = terrain_height(terrain, wall_xz.x, wall_xz.z, ter_y);
-            let wall_base = wall_ter_y.min(base_y) - 0.15;
-            let wall_top = tread_top_y + cheek_h;
+            let wall_base = wall_ter_y.min(base_y) - 0.16;
+            let wall_top = tread_top_y + cheek_h * rng.range(0.82, 1.14);
             let wall_h = (wall_top - wall_base).max(0.30);
             let wall_center = Vec3::new(wall_xz.x, wall_base + wall_h * 0.5, wall_xz.z);
+            let kerb_rot = Quat::from_euler(
+                glam::EulerRot::YXZ,
+                rng.signed(0.045),
+                rng.signed(0.030),
+                rng.signed(0.030),
+            );
             let wall_box = beveled_box(
-                Vec3::new(cheek_w * 0.5, wall_h * 0.5, run_len * 0.56),
-                0.018,
+                Vec3::new(kerb_w * 0.5, wall_h * 0.5, run_len * rng.range(0.50, 0.62)),
+                rng.range(0.022, 0.036),
             );
             assembler.append_half_edge(
                 &wall_box,
-                Mat4::from_translation(wall_center) * orient,
+                Mat4::from_translation(wall_center) * orient * Mat4::from_quat(kerb_rot),
                 0,
-                40.0,
+                38.0,
             );
 
-            let cap_center = Vec3::new(wall_xz.x, wall_top + 0.05, wall_xz.z);
-            assembler.append_half_edge(
-                &cheek_cap_template,
-                Mat4::from_translation(cap_center) * orient,
-                0,
-                45.0,
-            );
+            // Chipped irregular coping stone crowning alternating kerb blocks.
+            if (i + usize::from(side > 0.0)) % 2 == 0 {
+                let cap_thick = rng.range(0.055, 0.090);
+                let cap_box = beveled_box(
+                    Vec3::new(
+                        (kerb_w + 0.06) * 0.5,
+                        cap_thick * 0.5,
+                        (run_len * 0.60).max(0.14),
+                    ),
+                    0.024,
+                );
+                let cap_center = Vec3::new(wall_xz.x, wall_top + cap_thick * 0.45, wall_xz.z);
+                assembler.append_half_edge(
+                    &cap_box,
+                    Mat4::from_translation(cap_center) * orient * Mat4::from_quat(kerb_rot),
+                    0,
+                    40.0,
+                );
+            }
         }
 
         // Emit step-wear and cheek-moss decals every few steps.
@@ -2667,7 +2935,13 @@ pub fn build_spline_stairs(
     }
 
     let mesh = assembler.finish();
-    let mats = [("stair_masonry", stair_masonry_material(spec.seed))];
+    let mats = [
+        ("stair_granite_slabs", stair_masonry_material(spec.seed)),
+        (
+            "stair_earthy_risers",
+            stair_earthy_riser_material(spec.seed),
+        ),
+    ];
     let asset = cook_and_package_glb(&spec.name, &mesh, &mats, spec.texture_size, false, true)
         .unwrap_or_else(|_| EnvAssetGlb {
             name: spec.name.clone(),
@@ -2985,9 +3259,10 @@ pub fn build_spline_dock(spec: &SplineDockSpec, terrain: Option<&Terrain>) -> Sp
     let stringer_y = deck_y - plank_t - 0.11;
     let cap_beam_y = stringer_y - 0.12;
 
-    // 1. Timber piling bents + transverse cap beams + end mooring bollards.
+    // 1. Timber piling bents + transverse cap beams + diagonal X-braces + mooring bollards.
     for (bi, s) in bent_samples.iter().enumerate() {
         let is_end = bi + 1 == bent_samples.len();
+        let is_bollard = is_end || bi % 2 == 1;
         let fwd_h = Vec3::new(s.tangent.x, 0.0, s.tangent.z).normalize_or(Vec3::Z);
         let right_h = fwd_h.cross(Vec3::Y).normalize_or(Vec3::X);
 
@@ -3000,48 +3275,102 @@ pub fn build_spline_dock(spec: &SplineDockSpec, terrain: Option<&Terrain>) -> Sp
             lowest_piling_y = lowest_piling_y.min(seabed_y);
 
             let top_y = if is_end {
-                deck_y + 0.52
-            } else if bi % 2 == 1 {
-                deck_y + 0.34
+                deck_y + 0.58
+            } else if is_bollard {
+                deck_y + 0.42
             } else {
                 deck_y - plank_t * 0.5
             };
             let h = (top_y - seabed_y).max(0.6);
             let diam = if is_end {
-                piling_diam * 1.18
+                piling_diam * 1.22
+            } else if is_bollard {
+                piling_diam * 1.08
             } else {
                 piling_diam
             };
-            let piling = beveled_cylinder(diam, h, 8, 0.02);
+            let piling = beveled_cylinder(diam, h, 8, 0.022);
+            let tilt = Quat::from_euler(
+                glam::EulerRot::YXZ,
+                rng.signed(0.25),
+                rng.signed(0.022),
+                rng.signed(0.022),
+            );
             let pos = Vec3::new(px, seabed_y + h * 0.5, pz);
-            assembler.append_half_edge(&piling, Mat4::from_translation(pos), 0, 50.0);
+            assembler.append_half_edge(
+                &piling,
+                Mat4::from_translation(pos) * Mat4::from_quat(tilt),
+                0,
+                48.0,
+            );
             piling_count += 1;
 
-            // Add rope-cleat collar ring near the top of end mooring bollards.
-            if is_end {
-                let collar = beveled_cylinder(diam * 1.28, 0.09, 8, 0.015);
+            // Sturdy mooring bollard rope-cleat collar rings & weathered cap.
+            if is_bollard {
+                let collar_hi = beveled_cylinder(diam * 1.30, 0.085, 8, 0.016);
                 assembler.append_half_edge(
-                    &collar,
-                    Mat4::from_translation(Vec3::new(px, top_y - 0.14, pz)),
+                    &collar_hi,
+                    Mat4::from_translation(Vec3::new(px, top_y - 0.13, pz)),
                     0,
                     45.0,
                 );
+                if is_end {
+                    let collar_lo = beveled_cylinder(diam * 1.22, 0.07, 8, 0.014);
+                    assembler.append_half_edge(
+                        &collar_lo,
+                        Mat4::from_translation(Vec3::new(px, top_y - 0.28, pz)),
+                        0,
+                        45.0,
+                    );
+                }
             }
         }
 
         // Transverse cap beam tying left and right pilings together.
         let p_left = Vec3::new(s.position.x, cap_beam_y, s.position.z)
-            - right_h * (piling_lateral + piling_diam * 0.3);
+            - right_h * (piling_lateral + piling_diam * 0.34);
         let p_right = Vec3::new(s.position.x, cap_beam_y, s.position.z)
-            + right_h * (piling_lateral + piling_diam * 0.3);
+            + right_h * (piling_lateral + piling_diam * 0.34);
         let (cap_xf, cap_len) = oriented_span_transform(p_left, p_right, Vec3::Y);
         if cap_len > 0.2 {
             let beam = beveled_box(Vec3::new(0.11, 0.10, cap_len * 0.5), 0.014);
             assembler.append_half_edge(&beam, cap_xf, 0, 40.0);
         }
+
+        // Diagonal timber piling X-braces tying each bent across the waterline.
+        let brace_top_y = cap_beam_y - 0.06;
+        let brace_bot_y = (water_y - 0.18).min(brace_top_y - 0.45);
+        let b_l_top = Vec3::new(
+            s.position.x - right_h.x * piling_lateral,
+            brace_top_y,
+            s.position.z - right_h.z * piling_lateral,
+        );
+        let b_r_top = Vec3::new(
+            s.position.x + right_h.x * piling_lateral,
+            brace_top_y,
+            s.position.z + right_h.z * piling_lateral,
+        );
+        let b_l_bot = Vec3::new(
+            s.position.x - right_h.x * piling_lateral,
+            brace_bot_y,
+            s.position.z - right_h.z * piling_lateral,
+        );
+        let b_r_bot = Vec3::new(
+            s.position.x + right_h.x * piling_lateral,
+            brace_bot_y,
+            s.position.z + right_h.z * piling_lateral,
+        );
+        for (a, b, offset_sign) in [(b_l_top, b_r_bot, 1.0_f32), (b_r_top, b_l_bot, -1.0_f32)] {
+            let shift = fwd_h * (offset_sign * 0.07);
+            let (xf, len) = oriented_span_transform(a + shift, b + shift, Vec3::Y);
+            if len > 0.25 {
+                let brace = beveled_box(Vec3::new(0.055, 0.085, len * 0.5), 0.010);
+                assembler.append_half_edge(&brace, xf, 0, 40.0);
+            }
+        }
     }
 
-    // 2. Longitudinal cross-stringers spanning consecutive piling bents.
+    // 2. Longitudinal cross-stringers, diagonal knee-braces, and rustic side curb timbers.
     let stringer_offsets = [-piling_lateral * 0.88, 0.0, piling_lateral * 0.88];
     for bi in 0..bent_samples.len().saturating_sub(1) {
         let s0 = bent_samples[bi];
@@ -3072,34 +3401,114 @@ pub fn build_spline_dock(spec: &SplineDockSpec, terrain: Option<&Terrain>) -> Sp
                 assembler.append_half_edge(&strg, xf, 0, 40.0);
             }
         }
+
+        // Longitudinal diagonal piling knee-braces on outer flanks.
+        for side in [-1.0_f32, 1.0_f32] {
+            let lat = side * piling_lateral;
+            let p0_low = Vec3::new(
+                s0.position.x + r0.x * lat,
+                cap_beam_y - 0.52,
+                s0.position.z + r0.z * lat,
+            );
+            let p1_low = Vec3::new(
+                s1.position.x + r1.x * lat,
+                cap_beam_y - 0.52,
+                s1.position.z + r1.z * lat,
+            );
+            let mid_high = Vec3::new(
+                (s0.position.x + r0.x * lat + s1.position.x + r1.x * lat) * 0.5,
+                stringer_y - 0.02,
+                (s0.position.z + r0.z * lat + s1.position.z + r1.z * lat) * 0.5,
+            );
+            for knee_start in [p0_low, p1_low] {
+                let (kxf, klen) = oriented_span_transform(knee_start, mid_high, Vec3::Y);
+                if klen > 0.25 {
+                    let knee = beveled_box(Vec3::new(0.055, 0.075, klen * 0.48), 0.010);
+                    assembler.append_half_edge(&knee, kxf, 0, 40.0);
+                }
+            }
+        }
     }
 
-    // 3. Individual weathered deck planks with subtle deterministic organic height/yaw jitter.
-    let plank_template = beveled_box(Vec3::new(deck_w * 0.5, plank_t * 0.5, plank_w * 0.5), 0.008);
+    // 3. Individually varied weathered driftwood deck planks with crisp plank-to-plank gaps,
+    //    subtle warp/height jitter, and occasional butt-jointed two-board spans.
+    let eff_plank_w = plank_w.min(plank_spacing * 0.78).max(0.07);
+    let plank_template = beveled_box(
+        Vec3::new(deck_w * 0.5, plank_t * 0.5, eff_plank_w * 0.5),
+        0.009,
+    );
     let mut plank_count = 0usize;
     for (pi, s) in plank_samples.iter().enumerate() {
         let fwd_h = Vec3::new(s.tangent.x, 0.0, s.tangent.z).normalize_or(Vec3::Z);
         let right_h = fwd_h.cross(Vec3::Y).normalize_or(Vec3::X);
         let rot = Mat3::from_cols(right_h, Vec3::Y, fwd_h);
-        let jitter_rot = Quat::from_euler(
-            glam::EulerRot::YXZ,
-            rng.signed(0.022),
-            rng.signed(0.012),
-            rng.signed(0.010),
-        );
-        let y_jit = rng.signed(0.010);
-        let w_scale = 1.0 + rng.signed(0.035);
-        let pos = Vec3::new(s.position.x, deck_y - plank_t * 0.5 + y_jit, s.position.z);
-        assembler.append_half_edge(
-            &plank_template,
-            Mat4::from_translation(pos)
-                * Mat4::from_mat3(rot)
-                * Mat4::from_quat(jitter_rot)
-                * Mat4::from_scale(Vec3::new(w_scale, 1.0, 1.0)),
-            0,
-            40.0,
-        );
-        plank_count += 1;
+        let split_plank = rng.next_f32() < 0.34;
+
+        if split_plank {
+            let split_frac = rng.range(0.38, 0.62);
+            let seam_clear = 0.030_f32;
+            let left_len = (deck_w * split_frac - seam_clear * 0.5).max(0.35);
+            let right_len = (deck_w * (1.0 - split_frac) - seam_clear * 0.5).max(0.35);
+            let segments = [
+                (-deck_w * 0.5 + left_len * 0.5, left_len),
+                (deck_w * 0.5 - right_len * 0.5, right_len),
+            ];
+            for (lat_c, seg_len) in segments {
+                let jitter_rot = Quat::from_euler(
+                    glam::EulerRot::YXZ,
+                    rng.signed(0.026),
+                    rng.signed(0.018),
+                    rng.signed(0.016),
+                );
+                let y_jit = rng.signed(0.014);
+                let z_jit = rng.signed(0.010);
+                let w_jit = rng.range(0.90, 1.06);
+                let t_jit = rng.range(0.88, 1.14);
+                let pos = Vec3::new(
+                    s.position.x + right_h.x * lat_c + fwd_h.x * z_jit,
+                    deck_y - plank_t * 0.5 + y_jit,
+                    s.position.z + right_h.z * lat_c + fwd_h.z * z_jit,
+                );
+                let seg_scale = Vec3::new((seg_len / deck_w) * rng.range(0.97, 1.03), t_jit, w_jit);
+                assembler.append_half_edge(
+                    &plank_template,
+                    Mat4::from_translation(pos)
+                        * Mat4::from_mat3(rot)
+                        * Mat4::from_quat(jitter_rot)
+                        * Mat4::from_scale(seg_scale),
+                    0,
+                    38.0,
+                );
+            }
+            plank_count += 1;
+        } else {
+            let jitter_rot = Quat::from_euler(
+                glam::EulerRot::YXZ,
+                rng.signed(0.028),
+                rng.signed(0.018),
+                rng.signed(0.014),
+            );
+            let y_jit = rng.signed(0.014);
+            let lat_jit = rng.signed(0.065);
+            let len_scale = rng.range(0.95, 1.07);
+            let w_scale = rng.range(0.90, 1.05);
+            let t_scale = rng.range(0.88, 1.14);
+            let pos = Vec3::new(
+                s.position.x + right_h.x * lat_jit,
+                deck_y - plank_t * 0.5 + y_jit,
+                s.position.z + right_h.z * lat_jit,
+            );
+            assembler.append_half_edge(
+                &plank_template,
+                Mat4::from_translation(pos)
+                    * Mat4::from_mat3(rot)
+                    * Mat4::from_quat(jitter_rot)
+                    * Mat4::from_scale(Vec3::new(len_scale, t_scale, w_scale)),
+                0,
+                38.0,
+            );
+            plank_count += 1;
+        }
 
         // Emit damp wood wear / tidal puddle decals periodically along the pier deck.
         if pi % 9 == 2 {
@@ -3135,8 +3544,8 @@ pub fn build_spline_dock(spec: &SplineDockSpec, terrain: Option<&Terrain>) -> Sp
 
     let mesh = assembler.finish();
     let mats = [(
-        "dock_coastal_timber",
-        weathered_timber_material(spec.seed, Some(water_y)),
+        "dock_coastal_driftwood",
+        dock_driftwood_material(spec.seed, water_y),
     )];
     let asset = cook_and_package_glb(&spec.name, &mesh, &mats, spec.texture_size, false, true)
         .unwrap_or_else(|_| EnvAssetGlb {
@@ -3220,9 +3629,228 @@ pub struct RockFormationBuild {
     pub sdf_chunk_count: usize,
 }
 
-/// Sculpts a multi-boulder stratified coastal rock formation via [`SparseSdfGrid`],
-/// [`SdfBoolOp::SmoothUnion`], and [`extract_surface_nets`], cooking geometry-aware
-/// limestone + upward moss + cavity dirt PBR maps into an [`EnvAssetGlb`].
+/// Projects a watertight extracted rock mesh onto sharp angular Voronoi fracture
+/// cleavage planes, terraced horizontal sedimentary strata ledges, and recessed
+/// V-grooved fracture cracks. Purely a function of vertex position so welded
+/// topology remains 100% watertight 2-manifold.
+fn apply_voronoi_fracture_and_strata(positions: &mut [Vec3], ext: Vec3, strata: usize, seed: u32) {
+    if positions.is_empty() {
+        return;
+    }
+
+    let mut min_p = Vec3::splat(f32::INFINITY);
+    let mut max_p = Vec3::splat(f32::NEG_INFINITY);
+    for &p in positions.iter() {
+        min_p = min_p.min(p);
+        max_p = max_p.max(p);
+    }
+    let center = (min_p + max_p) * 0.5;
+    let inv_ext = Vec3::new(
+        1.0 / ext.x.max(0.25),
+        1.0 / ext.y.max(0.25),
+        1.0 / ext.z.max(0.25),
+    );
+    let y_min = min_p.y;
+    let y_span = (max_p.y - min_p.y).max(0.35);
+
+    let mut rng = DetRng::new(seed.wrapping_add(911));
+
+    // 16 deterministic 3D Voronoi fracture cell sites around the outcrop shell.
+    let mut sites: Vec<(Vec3, f32)> = Vec::with_capacity(16);
+    for i in 0..16 {
+        let golden = (i as f32 + 0.5) / 16.0;
+        let phi = (1.0 - 2.0 * golden).clamp(-1.0, 1.0).acos();
+        let theta = (i as f32) * 2.399_963_2 + rng.signed(0.28);
+        let dir = Vec3::new(phi.sin() * theta.cos(), phi.cos(), phi.sin() * theta.sin());
+        let radial = rng.range(0.52, 0.92);
+        let plane_bias = rng.range(-0.08, 0.08);
+        sites.push((dir * radial, plane_bias));
+    }
+
+    // 6 tilted angular cleavage fault planes that chisel off blobby round profiles.
+    let mut cleavage_planes: Vec<(Vec3, f32)> = Vec::with_capacity(6);
+    for k in 0..6 {
+        let az = (k as f32 / 6.0) * TAU + rng.signed(0.32);
+        let tilt = rng.range(0.24, 0.68);
+        let n = Vec3::new(
+            az.cos() * tilt.cos(),
+            tilt.sin() * if k % 3 == 0 { 0.35 } else { 0.85 },
+            az.sin() * tilt.cos(),
+        )
+        .normalize_or(Vec3::Y);
+        let dist = rng.range(0.68, 0.94);
+        cleavage_planes.push((n, dist));
+    }
+
+    let strata_f = strata.clamp(1, 6) as f32;
+
+    for p in positions.iter_mut() {
+        let orig = *p;
+        let mut u = (orig - center) * inv_ext;
+
+        // 1. Voronoi nearest / second-nearest cell cleavage & V-grooved fracture crack.
+        let mut d1 = f32::INFINITY;
+        let mut d2 = f32::INFINITY;
+        let mut best_site = Vec3::Y;
+        let mut best_bias = 0.0_f32;
+        for &(site, bias) in &sites {
+            let d = (u - site).length();
+            if d < d1 {
+                d2 = d1;
+                d1 = d;
+                best_site = site;
+                best_bias = bias;
+            } else if d < d2 {
+                d2 = d;
+            }
+        }
+
+        let facet_n = best_site.normalize_or(Vec3::Y);
+        let plane_dist = (u - best_site).dot(facet_n) - best_bias;
+        // Flatten outward bulges toward the cell's cleavage facet plane.
+        u -= facet_n * (plane_dist * 0.44);
+
+        // Carve crisp recessed fracture seams along Voronoi cell borders.
+        let edge_dist = (d2 - d1).max(0.0);
+        let crack_band = 0.21_f32;
+        if edge_dist < crack_band {
+            let t = 1.0 - edge_dist / crack_band;
+            let groove = t * t * 0.145;
+            let radial_dir = u.normalize_or(Vec3::Y);
+            u -= radial_dir * groove;
+        }
+
+        // 2. Angular cleavage half-space clipping for crisp broken-granite planes.
+        for &(cn, cd) in &cleavage_planes {
+            let excess = u.dot(cn) - cd;
+            if excess > 0.0 {
+                u -= cn * (excess * 0.78);
+            }
+        }
+
+        // Reconstruct world-space position from chiseled normalized coordinates.
+        let mut chiseled = center + u * ext;
+
+        // 3. Terraced horizontal sedimentary strata ledges with crisp flat moss shelves
+        //    and subtle lip overhangs right underneath each stratum step.
+        let y_frac = ((chiseled.y - y_min) / y_span).clamp(0.0, 1.0);
+        let band = y_frac * strata_f;
+        let band_idx = band.floor();
+        let f = band - band_idx;
+        // Steep riser over f in [0.0..0.38], crisp flat horizontal terrace over [0.38..1.0].
+        let stepped_f = if f < 0.38 {
+            let s = (f / 0.38).clamp(0.0, 1.0);
+            let smooth = s * s * (3.0 - 2.0 * s);
+            smooth * 0.88
+        } else {
+            let s = ((f - 0.38) / 0.62).clamp(0.0, 1.0);
+            0.88 + s * 0.12
+        };
+        let terraced_y = y_min + ((band_idx + stepped_f) / strata_f) * y_span;
+        // Blend strongly above the buried base so horizontal shelves stay level and crisp.
+        let shelf_weight = ((y_frac - 0.12) / 0.18).clamp(0.0, 1.0) * 0.72;
+        chiseled.y = chiseled.y + (terraced_y - chiseled.y) * shelf_weight;
+
+        // Subtle horizontal overhang lip at the top of each riser, undercut right below.
+        let horiz = Vec3::new(chiseled.x - center.x, 0.0, chiseled.z - center.z);
+        let h_len = horiz.length();
+        if h_len > 1e-4 && y_frac > 0.14 {
+            let lip = ((f - 0.34) * PI * 2.2).sin() * 0.055 * ext.x.min(ext.z);
+            chiseled += (horiz / h_len) * lip;
+        }
+
+        *p = chiseled;
+    }
+}
+
+/// Rebuilds per-corner normals splitting hard cleavage ridges whose dihedral angle
+/// exceeds `crease_angle_deg`, while preserving exact welded vertex positions so the
+/// mesh remains watertight 2-manifold.
+fn rebuild_creased_rock_normals(mesh: &mut RenderTriMesh, crease_angle_deg: f32) {
+    let v_count = mesh.positions.len();
+    let tri_count = mesh.indices.len() / 3;
+    if v_count == 0 || tri_count == 0 {
+        return;
+    }
+
+    let cos_thresh = crease_angle_deg.to_radians().cos();
+
+    // Weld positions so coincident corners share incident triangle lists.
+    let mut weld_map: HashMap<[i64; 3], usize> = HashMap::with_capacity(v_count);
+    let mut weld_of = vec![0usize; v_count];
+    let mut next_wid = 0usize;
+    for (i, &p) in mesh.positions.iter().enumerate() {
+        let key = [
+            (p.x as f64 * 1e4).round() as i64,
+            (p.y as f64 * 1e4).round() as i64,
+            (p.z as f64 * 1e4).round() as i64,
+        ];
+        let wid = *weld_map.entry(key).or_insert_with(|| {
+            let id = next_wid;
+            next_wid += 1;
+            id
+        });
+        weld_of[i] = wid;
+    }
+
+    let mut face_normals = Vec::with_capacity(tri_count);
+    let mut face_areas = Vec::with_capacity(tri_count);
+    let mut incident: Vec<Vec<usize>> = vec![Vec::new(); next_wid];
+
+    for (ti, &[a, b, c]) in mesh.indices.as_chunks::<3>().0.iter().enumerate() {
+        let pa = mesh.positions[a as usize];
+        let pb = mesh.positions[b as usize];
+        let pc = mesh.positions[c as usize];
+        let cross = (pb - pa).cross(pc - pa);
+        let area = cross.length();
+        let fn_unit = if area > 1e-8 { cross / area } else { Vec3::Y };
+        face_normals.push(fn_unit);
+        face_areas.push(area.max(1e-6));
+        incident[weld_of[a as usize]].push(ti);
+        incident[weld_of[b as usize]].push(ti);
+        incident[weld_of[c as usize]].push(ti);
+    }
+
+    let mut out_pos = Vec::with_capacity(tri_count * 3);
+    let mut out_norm = Vec::with_capacity(tri_count * 3);
+    let mut out_uv = Vec::with_capacity(tri_count * 3);
+    let mut out_idx = Vec::with_capacity(tri_count * 3);
+    let mut out_mat = Vec::with_capacity(tri_count);
+
+    for (ti, &[a, b, c]) in mesh.indices.as_chunks::<3>().0.iter().enumerate() {
+        let ref_n = face_normals[ti];
+        let mat = mesh.triangle_materials.get(ti).copied().unwrap_or(0);
+        for orig in [a, b, c] {
+            let oi = orig as usize;
+            let wid = weld_of[oi];
+            let mut accum = Vec3::ZERO;
+            for &adj_ti in &incident[wid] {
+                let adj_n = face_normals[adj_ti];
+                if adj_n.dot(ref_n) >= cos_thresh {
+                    accum += adj_n * face_areas[adj_ti];
+                }
+            }
+            let n = accum.normalize_or(ref_n);
+            let new_i = out_pos.len() as u32;
+            out_pos.push(mesh.positions[oi]);
+            out_norm.push(n);
+            out_uv.push(mesh.uvs.get(oi).copied().unwrap_or([0.0, 0.0]));
+            out_idx.push(new_i);
+        }
+        out_mat.push(mat);
+    }
+
+    mesh.positions = out_pos;
+    mesh.normals = out_norm;
+    mesh.uvs = out_uv;
+    mesh.indices = out_idx;
+    mesh.triangle_materials = out_mat;
+}
+
+/// Sculpts a multi-boulder Voronoi-fractured, stratified coastal rock formation via
+/// [`SparseSdfGrid`], [`SdfBoolOp::SmoothUnion`], [`extract_surface_nets`], and crisp
+/// Voronoi cleavage + sedimentary strata faceting, cooking sharp granite + shelf-moss +
+/// fracture-cavity PBR maps into an [`EnvAssetGlb`].
 pub fn build_rock_formation(spec: &RockFormationSpec) -> RockFormationBuild {
     let ext = Vec3::new(
         sanitize_pos(spec.extent.x, 2.1, 0.5, 10.0),
@@ -3233,84 +3861,95 @@ pub fn build_rock_formation(spec: &RockFormationSpec) -> RockFormationBuild {
     let strata = spec.strata_layers.clamp(1, 6);
     let voxel_size = sanitize_pos(spec.voxel_size, 0.22, 0.08, 0.6);
     let blend = sanitize_pos(spec.smooth_blend, 0.36, 0.05, 1.5);
+    let crisp_blend = (blend * 0.28).clamp(0.03, 0.13);
+    let crisp_round = (voxel_size * 0.24).clamp(0.015, 0.055);
     let moss = sanitize_pos(spec.moss_amount, 0.68, 0.0, 1.0);
 
     let mut rng = DetRng::new(spec.seed);
     let mut field = SdfField::new();
 
-    // Primary basal coastal rock core.
+    // Primary angular stepped basal granite core (replaces pillowy sphere/ellipsoid core).
     field.push(
         SdfBoolOp::Union,
-        SdfPrimitive::Ellipsoid {
+        SdfPrimitive::RoundedBox {
             center: Vec3::new(0.0, ext.y * 0.42, 0.0),
-            half_axes: Vec3::new(ext.x * 0.72, ext.y * 0.56, ext.z * 0.68),
+            half_extents: Vec3::new(ext.x * 0.68, ext.y * 0.52, ext.z * 0.64),
+            rounding: crisp_round,
         },
     );
 
-    // Secondary organic boulder lobes merged with polynomial smooth union.
+    // Secondary angular stepped rock blocks merged with crisp tight fillets.
     for i in 1..boulders {
-        let angle = (i as f32 / (boulders - 1).max(1) as f32) * TAU + rng.signed(0.35);
-        let dist = rng.range(0.28, 0.62);
+        let angle = (i as f32 / (boulders - 1).max(1) as f32) * TAU + rng.signed(0.38);
+        let dist = rng.range(0.24, 0.58);
         let cx = angle.cos() * ext.x * dist;
         let cz = angle.sin() * ext.z * dist;
-        let cy = ext.y * rng.range(0.24, 0.78);
-        let rx = ext.x * rng.range(0.34, 0.58);
-        let ry = ext.y * rng.range(0.28, 0.54);
-        let rz = ext.z * rng.range(0.34, 0.56);
+        let cy = ext.y * rng.range(0.22, 0.78);
+        let rx = ext.x * rng.range(0.30, 0.56);
+        let ry = ext.y * rng.range(0.24, 0.52);
+        let rz = ext.z * rng.range(0.30, 0.54);
         field.push(
-            SdfBoolOp::SmoothUnion { blend },
-            SdfPrimitive::Ellipsoid {
+            SdfBoolOp::SmoothUnion { blend: crisp_blend },
+            SdfPrimitive::RoundedBox {
                 center: Vec3::new(cx, cy, cz),
-                half_axes: Vec3::new(rx, ry, rz),
+                half_extents: Vec3::new(rx, ry, rz),
+                rounding: crisp_round,
             },
         );
     }
 
-    // Horizontal coastal sedimentary strata ledges.
+    // Crisp terraced horizontal sedimentary strata ledges stepping inward with height.
     for s in 0..strata {
         let frac = (s as f32 + 0.5) / strata as f32;
-        let ledge_y = ext.y * (0.20 + frac * 0.62);
-        let shrink = 1.0 - frac * 0.34;
+        let ledge_y = ext.y * (0.18 + frac * 0.66);
+        let shrink = 1.0 - frac * 0.36;
         field.push(
             SdfBoolOp::SmoothUnion {
-                blend: blend * 0.55,
+                blend: crisp_blend * 0.65,
             },
             SdfPrimitive::RoundedBox {
-                center: Vec3::new(rng.signed(ext.x * 0.14), ledge_y, rng.signed(ext.z * 0.14)),
-                half_extents: Vec3::new(ext.x * 0.76 * shrink, ext.y * 0.15, ext.z * 0.72 * shrink),
-                rounding: (ext.y * 0.09).min(0.18),
+                center: Vec3::new(rng.signed(ext.x * 0.16), ledge_y, rng.signed(ext.z * 0.16)),
+                half_extents: Vec3::new(ext.x * 0.78 * shrink, ext.y * 0.14, ext.z * 0.74 * shrink),
+                rounding: (crisp_round * 0.75).max(0.015),
             },
         );
     }
 
-    // Organic erosion crevice carved softly along one flank.
-    let c_ang = rng.range(0.0, TAU);
-    let crevice_a = Vec3::new(
-        c_ang.cos() * ext.x * 0.85,
-        ext.y * 0.52,
-        c_ang.sin() * ext.z * 0.85,
-    );
-    let crevice_b = Vec3::new(
-        (c_ang + 0.9).cos() * ext.x * 0.85,
-        ext.y * 0.34,
-        (c_ang + 0.9).sin() * ext.z * 0.85,
-    );
-    field.push(
-        SdfBoolOp::SmoothSubtract {
-            blend: blend * 0.40,
-        },
-        SdfPrimitive::Capsule {
-            start: crevice_a,
-            end: crevice_b,
-            thickness: ext.min_element() * 0.16,
-        },
-    );
+    // Two sharp diagonal fault-line fracture crevices carved into opposing flanks.
+    for f_idx in 0..2 {
+        let c_ang = rng.range(0.0, TAU) + (f_idx as f32) * PI;
+        let crevice_a = Vec3::new(
+            c_ang.cos() * ext.x * 0.88,
+            ext.y * rng.range(0.45, 0.74),
+            c_ang.sin() * ext.z * 0.88,
+        );
+        let crevice_b = Vec3::new(
+            (c_ang + 0.82).cos() * ext.x * 0.88,
+            ext.y * rng.range(0.18, 0.42),
+            (c_ang + 0.82).sin() * ext.z * 0.88,
+        );
+        field.push(
+            SdfBoolOp::SmoothSubtract {
+                blend: crisp_blend * 0.50,
+            },
+            SdfPrimitive::Capsule {
+                start: crevice_a,
+                end: crevice_b,
+                thickness: ext.min_element() * rng.range(0.10, 0.15),
+            },
+        );
+    }
 
     let grid = SparseSdfGrid::sample_from_field(&field, voxel_size, 2.5);
     let sdf_chunk_count = grid.active_chunk_count();
     let extracted = extract_surface_nets(&grid, Some(&field));
 
     let mut bake_mesh = BakeTriMesh::from_extracted(&extracted);
+
+    // Project extracted vertices onto sharp Voronoi cleavage planes, recessed cracks,
+    // and flat horizontal sedimentary strata ledges while keeping topology 100% watertight.
+    apply_voronoi_fracture_and_strata(&mut bake_mesh.positions, ext, strata, spec.seed);
+
     // Ground outcrop base slightly below y = 0 so it seats cleanly on sloped hills.
     if let Some(min_y) = bake_mesh.positions.iter().map(|p| p.y).reduce(f32::min) {
         let shift_y = -min_y - 0.14;
@@ -3326,6 +3965,7 @@ pub fn build_rock_formation(spec: &RockFormationSpec) -> RockFormationBuild {
         indices: bake_mesh.indices,
         triangle_materials: bake_mesh.triangle_materials,
     };
+    rebuild_creased_rock_normals(&mut mesh, 38.0);
     assign_box_projected_uvs(&mut mesh);
 
     let mats = [(
@@ -3590,6 +4230,7 @@ pub fn build_thatch_cottage(spec: &ThatchCottageSpec) -> ThatchCottageBuild {
     let embed = 0.28_f32;
 
     let mut body_asm = MeshAssembler::new();
+    let mut detail_rng = DetRng::new(spec.seed.wrapping_add(499));
 
     // 1. Stone foundation plinth (slot 0) built via HalfEdgeMesh + ModifierStack bevel.
     let plinth_total_h = plinth_h + embed;
@@ -3631,7 +4272,81 @@ pub fn build_thatch_cottage(spec: &ThatchCottageSpec) -> ThatchCottageBuild {
         35.0,
     );
 
-    // Stone chimney stack rising on the -X gable flank (slot 0).
+    // Irregular protruding fieldstone corner quoins & scattered plinth masonry blocks (slot 0)
+    // to break up straight architectural wall silhouettes.
+    let quoin_courses = ((wall_h / 0.44).round() as usize).clamp(4, 7);
+    let quoin_h = (wall_h - 0.18) / quoin_courses as f32;
+    for sx in [-1.0_f32, 1.0_f32] {
+        for sz in [-1.0_f32, 1.0_f32] {
+            for c in 0..quoin_courses {
+                let long_x = c % 2 == 0;
+                let qx = if long_x {
+                    detail_rng.range(0.24, 0.34)
+                } else {
+                    detail_rng.range(0.15, 0.21)
+                };
+                let qz = if long_x {
+                    detail_rng.range(0.15, 0.21)
+                } else {
+                    detail_rng.range(0.24, 0.34)
+                };
+                let qh = quoin_h * detail_rng.range(0.76, 0.94);
+                let qy = 0.10 + (c as f32 + 0.5) * quoin_h + detail_rng.signed(0.018);
+                let quoin = beveled_box(Vec3::new(qx * 0.5, qh * 0.5, qz * 0.5), 0.026);
+                let qrot = Quat::from_euler(
+                    glam::EulerRot::YXZ,
+                    detail_rng.signed(0.045),
+                    detail_rng.signed(0.020),
+                    detail_rng.signed(0.020),
+                );
+                let pos = Vec3::new(
+                    sx * (hx + 0.065 - qx * 0.28 + detail_rng.signed(0.018)),
+                    qy,
+                    sz * (hz + 0.065 - qz * 0.28 + detail_rng.signed(0.018)),
+                );
+                body_asm.append_half_edge(
+                    &quoin,
+                    Mat4::from_translation(pos) * Mat4::from_quat(qrot),
+                    0,
+                    38.0,
+                );
+            }
+        }
+    }
+
+    // Protruding fieldstone masonry blocks along lower plinth & wall-plinth belt course.
+    for side in [-1.0_f32, 1.0_f32] {
+        for k in 0..4 {
+            let frac = (k as f32 + 0.5) / 4.0;
+            let bz = -hz * 0.72 + frac * (depth * 0.72);
+            let stone = beveled_box(
+                Vec3::new(
+                    detail_rng.range(0.09, 0.14),
+                    detail_rng.range(0.11, 0.17),
+                    detail_rng.range(0.18, 0.30),
+                ),
+                0.024,
+            );
+            let srot = Quat::from_euler(
+                glam::EulerRot::YXZ,
+                detail_rng.signed(0.06),
+                detail_rng.signed(0.03),
+                detail_rng.signed(0.03),
+            );
+            body_asm.append_half_edge(
+                &stone,
+                Mat4::from_translation(Vec3::new(
+                    side * (hx + 0.07 + detail_rng.signed(0.02)),
+                    plinth_h * detail_rng.range(0.45, 0.96),
+                    bz,
+                )) * Mat4::from_quat(srot),
+                0,
+                38.0,
+            );
+        }
+    }
+
+    // Stone chimney stack rising on the -X gable flank with stepped masonry corbels (slot 0).
     let chim_h = wall_h + pitch_h + 0.65;
     let chimney = beveled_box(Vec3::new(0.42, chim_h * 0.5, 0.46), 0.035);
     body_asm.append_half_edge(
@@ -3640,7 +4355,16 @@ pub fn build_thatch_cottage(spec: &ThatchCottageSpec) -> ThatchCottageBuild {
         0,
         45.0,
     );
-    let chim_cap = beveled_box(Vec3::new(0.50, 0.10, 0.54), 0.025);
+    for &corbel_y in &[plinth_h + 0.65, wall_h + 0.35] {
+        let corbel = beveled_box(Vec3::new(0.47, 0.12, 0.51), 0.026);
+        body_asm.append_half_edge(
+            &corbel,
+            Mat4::from_translation(Vec3::new(-hx - 0.18, corbel_y, -hz * 0.22)),
+            0,
+            40.0,
+        );
+    }
+    let chim_cap = beveled_box(Vec3::new(0.52, 0.11, 0.56), 0.026);
     body_asm.append_half_edge(
         &chim_cap,
         Mat4::from_translation(Vec3::new(-hx - 0.18, chim_h - 0.16, -hz * 0.22)),
@@ -3648,7 +4372,7 @@ pub fn build_thatch_cottage(spec: &ThatchCottageSpec) -> ThatchCottageBuild {
         45.0,
     );
 
-    // 3. Dark structural oak timber framing, doorway surround, plank door & shutters (slot 2).
+    // 3. Dark structural oak timber framing, protruding uneven rafter tails, door & shutters (slot 2).
     let post_t = 0.18_f32;
     let corner_post = beveled_box(Vec3::new(post_t * 0.5, upper_h * 0.5, post_t * 0.5), 0.02);
     for sx in [-1.0_f32, 1.0_f32] {
@@ -3684,6 +4408,41 @@ pub fn build_thatch_cottage(spec: &ThatchCottageSpec) -> ThatchCottageBuild {
                 Mat4::from_translation(Vec3::new(sx * (hx + 0.03), by, 0.0)),
                 2,
                 40.0,
+            );
+        }
+    }
+
+    // Exposed uneven protruding timber rafter tails jutting under the eaves on both ±X flanks.
+    let slope_ratio = pitch_h / hx.max(0.5);
+    let rafter_pairs = ((depth / 0.72).round() as usize).clamp(5, 8);
+    for r in 0..rafter_pairs {
+        let frac = (r as f32 + 0.5) / rafter_pairs as f32;
+        let rz = -hz * 0.90 + frac * (depth * 0.90) + detail_rng.signed(0.04);
+        for sx in [-1.0_f32, 1.0_f32] {
+            let tail_len = overhang * detail_rng.range(0.68, 0.96);
+            let inner = Vec3::new(sx * (hx - 0.14), wall_h - 0.02, rz);
+            let outer = Vec3::new(
+                sx * (hx + tail_len),
+                (wall_h - slope_ratio * tail_len - 0.06 + detail_rng.signed(0.025)).max(1.05),
+                rz + detail_rng.signed(0.03),
+            );
+            append_timber_member(&mut body_asm, inner, outer, 0.10, 0.12, 2);
+        }
+    }
+
+    // Protruding uneven purlin beam ends poking through the front & back gables (±Z).
+    for sz in [-1.0_f32, 1.0_f32] {
+        for &(frac_x, frac_y) in &[(-0.52_f32, 0.44_f32), (0.52_f32, 0.44_f32), (0.0, 0.88_f32)] {
+            let px = frac_x * hx;
+            let py = wall_h + frac_y * pitch_h;
+            let poke = overhang * detail_rng.range(0.55, 0.92);
+            append_timber_member(
+                &mut body_asm,
+                Vec3::new(px, py, sz * (hz - 0.12)),
+                Vec3::new(px, py + detail_rng.signed(0.02), sz * (hz + poke)),
+                0.13,
+                0.13,
+                2,
             );
         }
     }
@@ -3754,11 +4513,12 @@ pub fn build_thatch_cottage(spec: &ThatchCottageSpec) -> ThatchCottageBuild {
         );
     }
 
-    // 4. Separate overhanging gabled thatch roof with ridge bolster cap (independent GLB!).
+    // 4. Separate multi-tiered ragged overhanging thatch roof with braided ridge cap
+    //    and wind-spar pegs (independent GLB for live RoofCutawayVolume!).
     let mut roof_asm = MeshAssembler::new();
     let eave_x = hx + overhang;
-    let slope_drop = (pitch_h / hx.max(0.5)) * overhang;
-    let eave_y = wall_h - slope_drop;
+    let slope_drop = slope_ratio * overhang;
+    let eave_y = (wall_h - slope_drop).max(0.85);
     let ridge_y = wall_h + pitch_h;
     let roof_half_z = hz + overhang * 0.92;
 
@@ -3767,17 +4527,159 @@ pub fn build_thatch_cottage(spec: &ThatchCottageSpec) -> ThatchCottageBuild {
     roof_asm.append_half_edge(&right_slope, Mat4::IDENTITY, 0, 50.0);
     roof_asm.append_half_edge(&left_slope, Mat4::IDENTITY, 0, 50.0);
 
-    // Thick rounded thatch ridge cap bolster running along the peak.
-    let ridge_cap = beveled_box(
-        Vec3::new(thatch_t * 0.82, thatch_t * 0.56, roof_half_z + 0.06),
-        thatch_t * 0.20,
-    );
+    // Multi-tiered overlapping bundled thatch courses stepping down both slopes so sunlight
+    // catches deep horizontal shingle shadow bands instead of two flat roof planes.
+    let slope_angle = (ridge_y - eave_y).atan2(eave_x.max(0.3));
+    let slope_len = eave_x.hypot(ridge_y - eave_y);
+    for side in [-1.0_f32, 1.0_f32] {
+        let mut outward_n = Vec3::new(side * (ridge_y - eave_y), eave_x, 0.0).normalize_or(Vec3::Y);
+        if outward_n.y < 0.0 {
+            outward_n = -outward_n;
+        }
+        let tier_rot = Quat::from_rotation_z(-side * slope_angle);
+        for tier in 0..3 {
+            let t0 = tier as f32 / 3.0;
+            let t1 = (tier + 1) as f32 / 3.0;
+            let tm = (t0 + t1) * 0.5;
+            let course_len = slope_len / 3.0 + 0.14;
+            let course_thick = thatch_t * (0.30 + 0.06 * tier as f32);
+            let cx = side * (eave_x * tm);
+            let cy = ridge_y + (eave_y - ridge_y) * tm;
+            let lift = thatch_t * (0.96 + 0.10 * tier as f32);
+            let center = Vec3::new(cx, cy, 0.0) + outward_n * lift;
+            let course_mesh = beveled_box(
+                Vec3::new(
+                    course_len * 0.5,
+                    course_thick * 0.5,
+                    roof_half_z + 0.03 * tier as f32,
+                ),
+                0.032,
+            );
+            roof_asm.append_half_edge(
+                &course_mesh,
+                Mat4::from_translation(center) * Mat4::from_quat(tier_rot),
+                0,
+                48.0,
+            );
+        }
+
+        // Irregular ragged overhanging thatch eave fringe strips along both ±X eaves.
+        let fringe_count = ((roof_half_z * 2.0 / 0.48).round() as usize).clamp(7, 14);
+        let strip_z = (roof_half_z * 2.0) / fringe_count as f32;
+        for f in 0..fringe_count {
+            let fz = -roof_half_z + (f as f32 + 0.5) * strip_z;
+            let jut = detail_rng.range(0.14, 0.34);
+            let droop = detail_rng.range(0.06, 0.20);
+            let tuft_thick = thatch_t * detail_rng.range(0.32, 0.54);
+            let tuft_w = strip_z * detail_rng.range(0.86, 1.12);
+            let tuft_pos = Vec3::new(
+                side * (eave_x + jut * 0.42),
+                (eave_y + thatch_t * 0.36 - droop * 0.45).max(0.72),
+                fz + detail_rng.signed(0.03),
+            );
+            let tuft_rot = Quat::from_euler(
+                glam::EulerRot::YXZ,
+                detail_rng.signed(0.08),
+                detail_rng.signed(0.04),
+                -side * (slope_angle + detail_rng.range(0.05, 0.22)),
+            );
+            let tuft = beveled_box(Vec3::new(jut * 0.72, tuft_thick * 0.5, tuft_w * 0.5), 0.022);
+            roof_asm.append_half_edge(
+                &tuft,
+                Mat4::from_translation(tuft_pos) * Mat4::from_quat(tuft_rot),
+                0,
+                45.0,
+            );
+        }
+
+        // Uneven ragged gable-verge thatch overhang bundles along ±Z gable edges.
+        for sz in [-1.0_f32, 1.0_f32] {
+            for v in 0..4 {
+                let frac = (v as f32 + 0.5) / 4.0;
+                let vx = side * (eave_x * frac);
+                let vy = (ridge_y + (eave_y - ridge_y) * frac + thatch_t * 0.55).max(0.78);
+                let verge_jut = detail_rng.range(0.10, 0.24);
+                let verge_len = (slope_len / 4.0) * detail_rng.range(0.92, 1.12);
+                let verge = beveled_box(
+                    Vec3::new(verge_len * 0.5, thatch_t * 0.32, verge_jut * 0.65),
+                    0.024,
+                );
+                let vrot = Quat::from_euler(
+                    glam::EulerRot::YXZ,
+                    detail_rng.signed(0.06),
+                    sz * detail_rng.range(0.06, 0.16),
+                    -side * slope_angle,
+                );
+                roof_asm.append_half_edge(
+                    &verge,
+                    Mat4::from_translation(Vec3::new(
+                        vx,
+                        vy,
+                        sz * (roof_half_z + verge_jut * 0.35),
+                    )) * Mat4::from_quat(vrot),
+                    0,
+                    48.0,
+                );
+            }
+        }
+    }
+
+    // Uneven bundled thatch eyebrow eave over the front (+Z) cottage doorway.
+    let brow_y = (door_h + 0.34).min(wall_h - 0.08).max(1.25);
+    let brow_mesh = beveled_box(Vec3::new(door_w * 0.78, 0.13, 0.36), 0.032);
     roof_asm.append_half_edge(
-        &ridge_cap,
-        Mat4::from_translation(Vec3::new(0.0, ridge_y + thatch_t * 0.68, 0.0)),
+        &brow_mesh,
+        Mat4::from_translation(Vec3::new(0.0, brow_y, hz + 0.34)) * Mat4::from_rotation_x(0.28),
         0,
-        55.0,
+        48.0,
     );
+
+    // Segmented braided bundled thatch ridge cap + crossed oak wind-spar pegs.
+    let ridge_segs = ((roof_half_z * 2.0 / 0.85).round() as usize).clamp(4, 9);
+    let rseg_len = (roof_half_z * 2.0 + 0.14) / ridge_segs as f32;
+    for rs in 0..ridge_segs {
+        let rz = -(roof_half_z + 0.07) + (rs as f32 + 0.5) * rseg_len;
+        let swell = detail_rng.range(0.90, 1.14);
+        let bolster = beveled_box(
+            Vec3::new(
+                thatch_t * 0.82 * swell,
+                thatch_t * 0.58 * swell,
+                rseg_len * 0.54,
+            ),
+            thatch_t * 0.20,
+        );
+        let rrot = Quat::from_euler(
+            glam::EulerRot::YXZ,
+            detail_rng.signed(0.04),
+            detail_rng.signed(0.03),
+            detail_rng.signed(0.04),
+        );
+        roof_asm.append_half_edge(
+            &bolster,
+            Mat4::from_translation(Vec3::new(
+                0.0,
+                ridge_y + thatch_t * 0.72 + detail_rng.signed(0.025),
+                rz,
+            )) * Mat4::from_quat(rrot),
+            0,
+            52.0,
+        );
+
+        // Crossed weathered oak ridge wind-spar pegs pinning the braided straw crest (slot 1).
+        if rs % 2 == 0 {
+            let peg_y = ridge_y + thatch_t * 0.96;
+            for sx in [-1.0_f32, 1.0_f32] {
+                append_timber_member(
+                    &mut roof_asm,
+                    Vec3::new(-sx * 0.28, peg_y - 0.16, rz),
+                    Vec3::new(sx * 0.24, peg_y + 0.24, rz + detail_rng.signed(0.03)),
+                    0.045,
+                    0.045,
+                    1,
+                );
+            }
+        }
+    }
 
     let body_mesh = body_asm.finish();
     let roof_mesh = roof_asm.finish();
@@ -3787,10 +4689,13 @@ pub fn build_thatch_cottage(spec: &ThatchCottageSpec) -> ThatchCottageBuild {
         ("cottage_lime_plaster", cottage_plaster_material(spec.seed)),
         ("cottage_oak_timber", cottage_timber_material(spec.seed)),
     ];
-    let roof_mats = [(
-        "cottage_straw_thatch",
-        cottage_thatch_material(spec.seed, eave_y),
-    )];
+    let roof_mats = [
+        (
+            "cottage_straw_thatch",
+            cottage_thatch_material(spec.seed, eave_y),
+        ),
+        ("cottage_ridge_oak", cottage_timber_material(spec.seed)),
+    ];
 
     let body_name = format!("{}_body", spec.name);
     let roof_name = format!("{}_roof", spec.name);
@@ -3984,6 +4889,7 @@ pub fn build_timber_structure(spec: &TimberStructureSpec) -> TimberStructureBuil
     let hz = depth * 0.5;
     let embed = 0.25_f32;
     let mut asm = MeshAssembler::new();
+    let mut rng_geom = DetRng::new(spec.seed.wrapping_add(607));
 
     match spec.kind {
         TimberStructureKind::Pergola => {
@@ -4021,27 +4927,30 @@ pub fn build_timber_structure(spec: &TimberStructureSpec) -> TimberStructureBuil
                     );
                 }
             }
-            // Longitudinal top tie beams with cantilevered overhang.
+            // Longitudinal top tie beams with irregular cantilevered overhang.
             for sz in [-1.0_f32, 1.0_f32] {
                 let pz = sz * (hz - thick * 0.5);
                 append_timber_member(
                     &mut asm,
-                    Vec3::new(-hx - 0.35, height, pz),
-                    Vec3::new(hx + 0.35, height, pz),
+                    Vec3::new(-hx - 0.32 - rng_geom.range(0.0, 0.14), height, pz),
+                    Vec3::new(hx + 0.32 + rng_geom.range(0.0, 0.14), height, pz),
                     thick * 0.9,
                     thick * 1.15,
                     0,
                 );
             }
-            // Cross rafters crowning the pergola.
+            // Cross rafters crowning the pergola with protruding uneven tails.
             let rafter_count = ((width / 0.55).round() as usize).clamp(4, 12);
             for i in 0..rafter_count {
                 let frac = i as f32 / (rafter_count - 1).max(1) as f32;
-                let rx = -hx + frac * width;
+                let rx = -hx + frac * width + rng_geom.signed(0.025);
+                let tail_back = 0.26 + rng_geom.range(0.0, 0.18);
+                let tail_front = 0.26 + rng_geom.range(0.0, 0.18);
+                let y_jit = rng_geom.signed(0.015);
                 append_timber_member(
                     &mut asm,
-                    Vec3::new(rx, height + thick * 0.85, -hz - 0.32),
-                    Vec3::new(rx, height + thick * 0.85, hz + 0.32),
+                    Vec3::new(rx, height + thick * 0.85 + y_jit, -hz - tail_back),
+                    Vec3::new(rx, height + thick * 0.85 - y_jit, hz + tail_front),
                     thick * 0.52,
                     thick * 0.85,
                     0,
@@ -4092,46 +5001,60 @@ pub fn build_timber_structure(spec: &TimberStructureSpec) -> TimberStructureBuil
                     0,
                 );
             }
-            // Front & back purlin headers.
+            // Front & back purlin headers with overhanging beam ends.
             append_timber_member(
                 &mut asm,
-                Vec3::new(-hx - 0.18, front_h, hz - thick * 0.5),
-                Vec3::new(hx + 0.18, front_h, hz - thick * 0.5),
+                Vec3::new(-hx - 0.24, front_h, hz - thick * 0.5),
+                Vec3::new(hx + 0.24, front_h, hz - thick * 0.5),
                 thick * 0.85,
                 thick * 0.95,
                 0,
             );
             append_timber_member(
                 &mut asm,
-                Vec3::new(-hx - 0.18, back_h, -hz + thick * 0.5),
-                Vec3::new(hx + 0.18, back_h, -hz + thick * 0.5),
+                Vec3::new(-hx - 0.22, back_h, -hz + thick * 0.5),
+                Vec3::new(hx + 0.22, back_h, -hz + thick * 0.5),
                 thick * 0.85,
                 thick * 0.95,
                 0,
             );
-            // Sloped roof rafters.
+            // Sloped roof rafters with uneven protruding tails.
             let rafters = 5;
             for i in 0..rafters {
                 let frac = i as f32 / (rafters - 1) as f32;
                 let rx = -hx + frac * width;
+                let back_poke = 0.18 + rng_geom.range(0.0, 0.14);
+                let front_poke = 0.26 + rng_geom.range(0.0, 0.16);
                 append_timber_member(
                     &mut asm,
-                    Vec3::new(rx, back_h + 0.06, -hz - 0.20),
-                    Vec3::new(rx, front_h + 0.06, hz + 0.28),
+                    Vec3::new(rx, back_h + 0.06 + rng_geom.signed(0.015), -hz - back_poke),
+                    Vec3::new(rx, front_h + 0.06 + rng_geom.signed(0.015), hz + front_poke),
                     thick * 0.55,
                     thick * 0.72,
                     0,
                 );
             }
-            // Market counter planks + front apron skirt.
+            // Individual hand-hewn counter planks with narrow board joints + front apron skirt.
             let counter_y = 0.92;
-            let counter_top = beveled_box(Vec3::new(hx + 0.04, 0.05, depth * 0.36), 0.014);
-            asm.append_half_edge(
-                &counter_top,
-                Mat4::from_translation(Vec3::new(0.0, counter_y, hz * 0.28)),
-                0,
-                40.0,
-            );
+            let plank_rows = 3usize;
+            let row_depth = (depth * 0.72) / plank_rows as f32;
+            for pr in 0..plank_rows {
+                let pz = hz * 0.28 - (depth * 0.36) + (pr as f32 + 0.5) * row_depth;
+                let board = beveled_box(
+                    Vec3::new(hx + 0.04 + rng_geom.signed(0.03), 0.042, row_depth * 0.44),
+                    0.012,
+                );
+                asm.append_half_edge(
+                    &board,
+                    Mat4::from_translation(Vec3::new(
+                        rng_geom.signed(0.02),
+                        counter_y + rng_geom.signed(0.008),
+                        pz,
+                    )),
+                    0,
+                    40.0,
+                );
+            }
             let apron = beveled_box(Vec3::new(hx - thick, counter_y * 0.44, 0.05), 0.012);
             asm.append_half_edge(
                 &apron,
@@ -4139,12 +5062,27 @@ pub fn build_timber_structure(spec: &TimberStructureSpec) -> TimberStructureBuil
                 0,
                 40.0,
             );
-            // Woven linen canopy draped across the pitched rafters (material slot 1).
+            // Woven linen canopy draped across the pitched rafters + ragged front valance tabs (slot 1).
             let p_back = Vec3::new(0.0, back_h + 0.14, -hz - 0.24);
             let p_front = Vec3::new(0.0, front_h + 0.14, hz + 0.32);
             let (canopy_xf, canopy_len) = oriented_span_transform(p_back, p_front, Vec3::Y);
             let canopy = beveled_box(Vec3::new(hx + 0.22, 0.035, canopy_len * 0.5), 0.012);
             asm.append_half_edge(&canopy, canopy_xf, 1, 50.0);
+
+            let valance_tabs = 6usize;
+            let tab_w = (width + 0.42) / valance_tabs as f32;
+            for vt in 0..valance_tabs {
+                let tx = -(hx + 0.21) + (vt as f32 + 0.5) * tab_w;
+                let drop_h = rng_geom.range(0.14, 0.24);
+                let tab = beveled_box(Vec3::new(tab_w * 0.44, drop_h * 0.5, 0.022), 0.008);
+                asm.append_half_edge(
+                    &tab,
+                    Mat4::from_translation(Vec3::new(tx, front_h + 0.10 - drop_h * 0.5, hz + 0.34))
+                        * Mat4::from_rotation_x(rng_geom.signed(0.12)),
+                    1,
+                    48.0,
+                );
+            }
         }
         TimberStructureKind::WatchtowerFrame => {
             let deck_y = height * 0.64;
@@ -4202,20 +5140,33 @@ pub fn build_timber_structure(spec: &TimberStructureSpec) -> TimberStructureBuil
                     0,
                 );
             }
-            // Lookout platform plank deck.
-            let deck = beveled_box(Vec3::new(hx + 0.10, 0.07, hz + 0.10), 0.015);
-            asm.append_half_edge(
-                &deck,
-                Mat4::from_translation(Vec3::new(0.0, deck_y + 0.07, 0.0)),
-                0,
-                40.0,
-            );
-            // Crown roof rafters meeting at central apex.
+            // Individual gapped lookout platform deck planks with subtle overhang jitter.
+            let deck_planks = ((depth / 0.34).round() as usize).clamp(6, 12);
+            let p_step = (depth + 0.16) / deck_planks as f32;
+            for dp in 0..deck_planks {
+                let pz = -(hz + 0.08) + (dp as f32 + 0.5) * p_step;
+                let plank = beveled_box(
+                    Vec3::new(hx + 0.10 + rng_geom.signed(0.05), 0.055, p_step * 0.42),
+                    0.012,
+                );
+                asm.append_half_edge(
+                    &plank,
+                    Mat4::from_translation(Vec3::new(
+                        rng_geom.signed(0.03),
+                        deck_y + 0.065 + rng_geom.signed(0.008),
+                        pz,
+                    )),
+                    0,
+                    38.0,
+                );
+            }
+            // Crown roof rafters meeting at central apex with cantilevered eaves.
             let apex = Vec3::new(0.0, height + 0.95, 0.0);
             for &(cx, cz) in &corners {
+                let reach = 1.18 + rng_geom.range(0.0, 0.10);
                 append_timber_member(
                     &mut asm,
-                    Vec3::new(cx * 1.12, height, cz * 1.12),
+                    Vec3::new(cx * reach, height - 0.06, cz * reach),
                     apex,
                     thick * 0.65,
                     thick * 0.75,
@@ -4400,47 +5351,82 @@ pub fn build_stone_ruins(spec: &StoneRuinsSpec) -> StoneRuinsBuild {
             let spring_y = (height - opening_r - pier_w * 0.35).max(1.2);
             let pier_cx = opening_r + pier_w * 0.5;
 
-            // Stepped plinths and coursed ashlar piers.
+            // Stepped plinths and irregular chipped protruding ashlar pier courses.
             for sx in [-1.0_f32, 1.0_f32] {
                 let px = sx * pier_cx;
-                let plinth = beveled_box(Vec3::new(pier_w * 0.62, 0.30, hz * 1.16), 0.04);
+                let plinth = beveled_box(Vec3::new(pier_w * 0.64, 0.30, hz * 1.18), 0.042);
                 asm.append_half_edge(
                     &plinth,
                     Mat4::from_translation(Vec3::new(px, 0.10, 0.0)),
                     0,
-                    45.0,
+                    40.0,
                 );
 
-                let courses = ((spring_y - 0.35) / 0.42).round().max(2.0) as usize;
+                let courses = ((spring_y - 0.35) / 0.40).round().max(2.0) as usize;
                 let course_h = (spring_y - 0.35) / courses as f32;
                 for c in 0..courses {
                     let cy = 0.35 + (c as f32 + 0.5) * course_h;
-                    let block =
-                        beveled_box(Vec3::new(pier_w * 0.5, course_h * 0.48, hz * 0.96), 0.032);
+                    let w_scale = if c % 2 == 0 {
+                        rng.range(0.96, 1.12)
+                    } else {
+                        rng.range(0.88, 1.04)
+                    };
+                    let d_scale = rng.range(0.92, 1.10);
+                    let chip_bev = rng.range(0.026, 0.048);
+                    let block = beveled_box(
+                        Vec3::new(pier_w * 0.5 * w_scale, course_h * 0.47, hz * 0.96 * d_scale),
+                        chip_bev,
+                    );
                     let jitter = Vec3::new(
-                        rng.signed(0.025 * weathering),
-                        0.0,
-                        rng.signed(0.02 * weathering),
+                        rng.signed(0.045 * weathering),
+                        rng.signed(0.010 * weathering),
+                        rng.signed(0.038 * weathering),
+                    );
+                    let brot = Quat::from_euler(
+                        glam::EulerRot::YXZ,
+                        rng.signed(0.045 * weathering),
+                        rng.signed(0.022 * weathering),
+                        rng.signed(0.022 * weathering),
                     );
                     asm.append_half_edge(
                         &block,
-                        Mat4::from_translation(Vec3::new(px, cy, 0.0) + jitter),
+                        Mat4::from_translation(Vec3::new(px, cy, 0.0) + jitter)
+                            * Mat4::from_quat(brot),
                         0,
-                        45.0,
+                        38.0,
                     );
+
+                    // Protruding weathered quoin stone jutting from alternating outer pier corners.
+                    if c % 2 == 1 {
+                        let quoin = beveled_box(
+                            Vec3::new(pier_w * 0.24, course_h * 0.42, hz * 0.52),
+                            0.028,
+                        );
+                        let qpos = Vec3::new(
+                            px + sx * (pier_w * 0.44),
+                            cy,
+                            (if c % 4 == 1 { 1.0 } else { -1.0 }) * hz * 0.56,
+                        );
+                        asm.append_half_edge(
+                            &quoin,
+                            Mat4::from_translation(qpos) * Mat4::from_quat(brot),
+                            0,
+                            38.0,
+                        );
+                    }
                 }
 
-                // Projecting carved impost capital block.
-                let impost = beveled_box(Vec3::new(pier_w * 0.58, 0.14, hz * 1.10), 0.03);
+                // Projecting carved chipped impost capital block.
+                let impost = beveled_box(Vec3::new(pier_w * 0.60, 0.14, hz * 1.14), 0.034);
                 asm.append_half_edge(
                     &impost,
                     Mat4::from_translation(Vec3::new(px, spring_y + 0.04, 0.0)),
                     0,
-                    45.0,
+                    40.0,
                 );
             }
 
-            // Semi-circular ring of voussoir arch stones with projecting central keystone.
+            // Semi-circular ring of chipped voussoir arch stones with projecting central keystone.
             let voussoirs = 9usize;
             let arch_mid_r = opening_r + pier_w * 0.36;
             let block_tangential = (PI * arch_mid_r / voussoirs as f32) * 0.96;
@@ -4448,68 +5434,100 @@ pub fn build_stone_ruins(spec: &StoneRuinsSpec) -> StoneRuinsBuild {
                 let frac = (v as f32 + 0.5) / voussoirs as f32;
                 let theta = PI * (1.0 - frac); // Left (+PI) over crown (+PI/2) to right (0)
                 let is_keystone = v == voussoirs / 2;
-                let radial_h = pier_w * if is_keystone { 0.88 } else { 0.68 };
+                let radial_h = pier_w
+                    * if is_keystone {
+                        0.92
+                    } else {
+                        rng.range(0.64, 0.78)
+                    };
                 let vx = theta.cos() * arch_mid_r;
                 let vy = spring_y + 0.12 + theta.sin() * arch_mid_r;
                 let block = beveled_box(
                     Vec3::new(
                         radial_h * 0.5,
                         block_tangential * 0.52,
-                        hz * if is_keystone { 1.08 } else { 0.94 },
+                        hz * if is_keystone {
+                            1.12
+                        } else {
+                            rng.range(0.90, 1.04)
+                        },
                     ),
-                    0.028,
+                    0.030,
                 );
-                let rot = Quat::from_rotation_z(theta);
+                let rot = Quat::from_rotation_z(theta + rng.signed(0.025 * weathering));
                 asm.append_half_edge(
                     &block,
-                    Mat4::from_translation(Vec3::new(vx, vy, 0.0)) * Mat4::from_quat(rot),
+                    Mat4::from_translation(Vec3::new(vx, vy, rng.signed(0.025 * weathering)))
+                        * Mat4::from_quat(rot),
                     0,
-                    45.0,
+                    38.0,
                 );
             }
 
-            // Fallen weathered ashlar blocks scattered near the pier bases.
-            for r in 0..3 {
+            // Fractured spandrel & broken top coping stones crowning the archway flanks.
+            for sx in [-1.0_f32, 1.0_f32] {
+                let cap_x = sx * (pier_cx * 0.86);
+                let cap_y = spring_y + arch_mid_r * 0.74;
+                let spandrel = beveled_box(
+                    Vec3::new(pier_w * 0.44, 0.22, hz * rng.range(0.86, 1.02)),
+                    0.032,
+                );
+                let srot = Quat::from_euler(
+                    glam::EulerRot::YXZ,
+                    rng.signed(0.06),
+                    rng.signed(0.05),
+                    sx * rng.range(0.04, 0.14),
+                );
+                asm.append_half_edge(
+                    &spandrel,
+                    Mat4::from_translation(Vec3::new(cap_x, cap_y, 0.0)) * Mat4::from_quat(srot),
+                    0,
+                    38.0,
+                );
+            }
+
+            // Fallen chipped ashlar blocks scattered near the pier bases.
+            for r in 0..5 {
                 let side = if r % 2 == 0 { -1.0_f32 } else { 1.0_f32 };
-                let rx = side * (pier_cx + rng.range(0.35, 1.05));
-                let rz = rng.signed(hz + 0.85);
+                let rx = side * (pier_cx + rng.range(0.28, 1.18));
+                let rz = rng.signed(hz + 0.92);
                 let rubble = beveled_box(
                     Vec3::new(
-                        rng.range(0.24, 0.42),
-                        rng.range(0.16, 0.28),
-                        rng.range(0.22, 0.38),
+                        rng.range(0.20, 0.42),
+                        rng.range(0.14, 0.28),
+                        rng.range(0.18, 0.38),
                     ),
-                    0.03,
+                    0.032,
                 );
                 let rot = Quat::from_euler(
                     glam::EulerRot::YXZ,
                     rng.range(0.0, TAU),
-                    rng.signed(0.28),
-                    rng.signed(0.24),
+                    rng.signed(0.32),
+                    rng.signed(0.26),
                 );
                 asm.append_half_edge(
                     &rubble,
-                    Mat4::from_translation(Vec3::new(rx, 0.14, rz)) * Mat4::from_quat(rot),
+                    Mat4::from_translation(Vec3::new(rx, 0.12, rz)) * Mat4::from_quat(rot),
                     0,
-                    45.0,
+                    38.0,
                 );
             }
         }
         RuinsKind::BrokenColonnade => {
-            // Stepped limestone stylobate platform.
-            let step_lo = beveled_box(Vec3::new(hx + 0.25, 0.18, hz + 0.25), 0.035);
+            // Stepped limestone stylobate platform with protruding weathered edge stones.
+            let step_lo = beveled_box(Vec3::new(hx + 0.25, 0.18, hz + 0.25), 0.038);
             asm.append_half_edge(
                 &step_lo,
                 Mat4::from_translation(Vec3::new(0.0, 0.04, 0.0)),
                 0,
-                45.0,
+                40.0,
             );
-            let step_hi = beveled_box(Vec3::new(hx, 0.16, hz), 0.032);
+            let step_hi = beveled_box(Vec3::new(hx, 0.16, hz), 0.034);
             asm.append_half_edge(
                 &step_hi,
                 Mat4::from_translation(Vec3::new(0.0, 0.32, 0.0)),
                 0,
-                45.0,
+                40.0,
             );
 
             let cols = 4usize;
@@ -4522,41 +5540,60 @@ pub fn build_stone_ruins(spec: &StoneRuinsSpec) -> StoneRuinsBuild {
                 let cx = -hx * 0.78 + frac * (width * 0.78);
                 col_xs.push(cx);
                 let base_plinth =
-                    beveled_box(Vec3::new(col_diam * 0.64, 0.12, col_diam * 0.64), 0.025);
+                    beveled_box(Vec3::new(col_diam * 0.64, 0.12, col_diam * 0.64), 0.028);
                 asm.append_half_edge(
                     &base_plinth,
                     Mat4::from_translation(Vec3::new(cx, 0.56, 0.0)),
                     0,
-                    45.0,
+                    40.0,
                 );
 
+                // Assemble each column from stacked fractured fluted stone drums with subtle
+                // seismic horizontal slip and rotational stagger between drums.
                 let shaft_h = ((height - 0.85) * hf).max(0.75);
-                let slant = if hf < 0.99 {
-                    0.22 * weathering * if ci % 2 == 0 { 1.0 } else { -1.0 }
-                } else {
-                    0.0
-                };
-                let col_mesh = fluted_broken_column(col_diam, shaft_h, 10, slant);
-                asm.append_half_edge(
-                    &col_mesh,
-                    Mat4::from_translation(Vec3::new(cx, 0.68 + shaft_h * 0.5, 0.0)),
-                    0,
-                    55.0,
-                );
-
-                if hf >= 0.99 {
-                    let capital =
-                        beveled_box(Vec3::new(col_diam * 0.68, 0.14, col_diam * 0.68), 0.03);
+                let drum_count = ((shaft_h / 0.62).round() as usize).clamp(2, 5);
+                let drum_h = shaft_h / drum_count as f32;
+                for d in 0..drum_count {
+                    let is_top = d + 1 == drum_count;
+                    let slant = if is_top && hf < 0.99 {
+                        0.24 * weathering * if ci % 2 == 0 { 1.0 } else { -1.0 }
+                    } else {
+                        rng.signed(0.025 * weathering)
+                    };
+                    let drum_mesh = fluted_broken_column(
+                        col_diam * rng.range(0.96, 1.03),
+                        drum_h * 0.97,
+                        10,
+                        slant,
+                    );
+                    let slip = Vec3::new(
+                        rng.signed(0.028 * weathering),
+                        0.68 + (d as f32 + 0.5) * drum_h,
+                        rng.signed(0.028 * weathering),
+                    );
+                    let spin = Quat::from_rotation_y(rng.signed(0.22 * weathering));
                     asm.append_half_edge(
-                        &capital,
-                        Mat4::from_translation(Vec3::new(cx, 0.68 + shaft_h + 0.12, 0.0)),
+                        &drum_mesh,
+                        Mat4::from_translation(Vec3::new(cx + slip.x, slip.y, slip.z))
+                            * Mat4::from_quat(spin),
                         0,
                         45.0,
                     );
                 }
+
+                if hf >= 0.99 {
+                    let capital =
+                        beveled_box(Vec3::new(col_diam * 0.70, 0.14, col_diam * 0.70), 0.032);
+                    asm.append_half_edge(
+                        &capital,
+                        Mat4::from_translation(Vec3::new(cx, 0.68 + shaft_h + 0.12, 0.0)),
+                        0,
+                        40.0,
+                    );
+                }
             }
 
-            // Broken stone entablature lintel bridging the two intact columns.
+            // Broken stone entablature lintel + chipped projecting cornice blocks.
             let lintel_w = (col_xs[1] - col_xs[0]).abs() + col_diam * 1.4;
             let lintel = beveled_box(Vec3::new(lintel_w * 0.5, 0.24, col_diam * 0.62), 0.038);
             asm.append_half_edge(
@@ -4567,18 +5604,38 @@ pub fn build_stone_ruins(spec: &StoneRuinsSpec) -> StoneRuinsBuild {
                     0.0,
                 )),
                 0,
-                45.0,
+                40.0,
+            );
+            let cornice = beveled_box(Vec3::new(lintel_w * 0.42, 0.11, col_diam * 0.74), 0.028);
+            asm.append_half_edge(
+                &cornice,
+                Mat4::from_translation(Vec3::new(
+                    0.5 * (col_xs[0] + col_xs[1]) - col_diam * 0.18,
+                    height + 0.34,
+                    0.0,
+                )) * Mat4::from_rotation_z(rng.signed(0.04)),
+                0,
+                38.0,
             );
 
-            // Toppled fluted column drum resting on the ground beside the broken end.
-            let fallen = fluted_broken_column(col_diam, 1.15, 10, 0.12);
-            let fall_rot = Quat::from_euler(glam::EulerRot::YXZ, 0.45, FRAC_PI_2, 0.06);
+            // Two toppled fractured fluted column drums resting beside the broken colonnade end.
+            let fallen_a = fluted_broken_column(col_diam, 0.92, 10, 0.16);
+            let fall_rot_a = Quat::from_euler(glam::EulerRot::YXZ, 0.45, FRAC_PI_2, 0.06);
             asm.append_half_edge(
-                &fallen,
-                Mat4::from_translation(Vec3::new(hx * 0.42, col_diam * 0.46, hz + 0.82))
-                    * Mat4::from_quat(fall_rot),
+                &fallen_a,
+                Mat4::from_translation(Vec3::new(hx * 0.40, col_diam * 0.45, hz + 0.80))
+                    * Mat4::from_quat(fall_rot_a),
                 0,
-                55.0,
+                48.0,
+            );
+            let fallen_b = fluted_broken_column(col_diam * 0.96, 0.64, 10, -0.14);
+            let fall_rot_b = Quat::from_euler(glam::EulerRot::YXZ, -0.78, FRAC_PI_2, -0.10);
+            asm.append_half_edge(
+                &fallen_b,
+                Mat4::from_translation(Vec3::new(hx * 0.82, col_diam * 0.42, hz + 0.42))
+                    * Mat4::from_quat(fall_rot_b),
+                0,
+                48.0,
             );
         }
         RuinsKind::RuinedWall => {
@@ -4588,12 +5645,12 @@ pub fn build_stone_ruins(spec: &StoneRuinsSpec) -> StoneRuinsBuild {
             let block_w = width / cols as f32;
 
             // Ground footing plinth.
-            let footing = beveled_box(Vec3::new(hx + 0.12, 0.22, hz + 0.14), 0.035);
+            let footing = beveled_box(Vec3::new(hx + 0.14, 0.22, hz + 0.16), 0.038);
             asm.append_half_edge(
                 &footing,
                 Mat4::from_translation(Vec3::new(0.0, 0.04, 0.0)),
                 0,
-                45.0,
+                40.0,
             );
 
             for r in 0..courses {
@@ -4610,48 +5667,59 @@ pub fn build_stone_ruins(spec: &StoneRuinsSpec) -> StoneRuinsBuild {
                     }
                     let bx = (-hx + (c as f32 + 0.5) * block_w + stagger)
                         .clamp(-hx + block_w * 0.45, hx - block_w * 0.45);
-                    let by = 0.24 + (r as f32 + 0.5) * course_h;
-                    let block =
-                        beveled_box(Vec3::new(block_w * 0.48, course_h * 0.47, hz * 0.94), 0.032);
+                    let by = 0.24 + (r as f32 + 0.5) * course_h + rng.signed(0.015 * weathering);
+                    // Protruding/recessed irregular ashlar faces & chipped edges.
+                    let protrude_z = rng.range(0.88, 1.16);
+                    let w_var = rng.range(0.90, 1.06);
+                    let h_var = rng.range(0.90, 1.05);
+                    let chip_bev = rng.range(0.026, 0.048);
+                    let block = beveled_box(
+                        Vec3::new(
+                            block_w * 0.48 * w_var,
+                            course_h * 0.47 * h_var,
+                            hz * 0.94 * protrude_z,
+                        ),
+                        chip_bev,
+                    );
                     let rot = Quat::from_euler(
                         glam::EulerRot::YXZ,
-                        rng.signed(0.04 * weathering),
-                        rng.signed(0.025 * weathering),
-                        rng.signed(0.025 * weathering),
+                        rng.signed(0.055 * weathering),
+                        rng.signed(0.035 * weathering),
+                        rng.signed(0.035 * weathering),
                     );
                     asm.append_half_edge(
                         &block,
-                        Mat4::from_translation(Vec3::new(bx, by, rng.signed(0.03 * weathering)))
+                        Mat4::from_translation(Vec3::new(bx, by, rng.signed(0.055 * weathering)))
                             * Mat4::from_quat(rot),
                         0,
-                        45.0,
+                        38.0,
                     );
                 }
             }
 
-            // Scattered fallen rubble blocks along the ruined footing.
-            for k in 0..4 {
-                let rx = rng.range(-hx * 0.85, hx * 0.85);
-                let rz = (if k % 2 == 0 { 1.0 } else { -1.0 }) * (hz + rng.range(0.35, 0.85));
+            // Scattered fallen chipped rubble blocks along the ruined footing.
+            for k in 0..6 {
+                let rx = rng.range(-hx * 0.88, hx * 0.88);
+                let rz = (if k % 2 == 0 { 1.0 } else { -1.0 }) * (hz + rng.range(0.28, 0.92));
                 let rubble = beveled_box(
                     Vec3::new(
-                        rng.range(0.22, 0.42),
-                        rng.range(0.16, 0.26),
-                        rng.range(0.20, 0.36),
+                        rng.range(0.20, 0.44),
+                        rng.range(0.14, 0.28),
+                        rng.range(0.18, 0.38),
                     ),
-                    0.028,
+                    0.032,
                 );
                 let rot = Quat::from_euler(
                     glam::EulerRot::YXZ,
                     rng.range(0.0, TAU),
-                    rng.signed(0.32),
-                    rng.signed(0.28),
+                    rng.signed(0.36),
+                    rng.signed(0.30),
                 );
                 asm.append_half_edge(
                     &rubble,
-                    Mat4::from_translation(Vec3::new(rx, 0.14, rz)) * Mat4::from_quat(rot),
+                    Mat4::from_translation(Vec3::new(rx, 0.13, rz)) * Mat4::from_quat(rot),
                     0,
-                    45.0,
+                    38.0,
                 );
             }
         }
@@ -5377,6 +6445,75 @@ mod tests {
             veg.mask
                 .sample_exclusion(ter.size, kit_a.cottage_position.x, kit_a.cottage_position.z)
                 > 0.9
+        );
+    }
+
+    #[test]
+    fn voronoi_fractured_rock_has_flat_moss_shelves_and_sharp_cleavage_facets() {
+        let mut spec = RockFormationSpec::new("fractured_cliff_rock", 9102);
+        spec.texture_size = 64;
+        spec.voxel_size = 0.24;
+        spec.strata_layers = 4;
+        let rock = build_rock_formation(&spec);
+
+        assert_valid_manifold_mesh(&rock.mesh, "voronoi_rock");
+        assert_valid_glb(&rock.asset, "voronoi_rock");
+
+        let shelf_verts = rock.mesh.normals.iter().filter(|n| n.y > 0.72).count();
+        let steep_verts = rock
+            .mesh
+            .normals
+            .iter()
+            .filter(|n| n.y.abs() < 0.35)
+            .count();
+        assert!(
+            shelf_verts > 20,
+            "expected flat horizontal strata shelves (normal.y > 0.72), got {shelf_verts}"
+        );
+        assert!(
+            steep_verts > 20,
+            "expected steep chiseled cleavage walls, got {steep_verts}"
+        );
+    }
+
+    #[test]
+    fn cottage_ragged_thatch_and_staggered_granite_stairs_preserve_contracts() {
+        let mut cspec = ThatchCottageSpec::new("ragged_eave_cottage", 4411);
+        cspec.texture_size = 64;
+        let cottage = build_thatch_cottage(&cspec);
+
+        assert_valid_manifold_mesh(&cottage.body_mesh, "ragged_cottage_body");
+        assert_valid_manifold_mesh(&cottage.roof_mesh, "ragged_cottage_roof");
+        assert_valid_glb(&cottage.body, "ragged_cottage_body");
+        assert_valid_glb(&cottage.roof, "ragged_cottage_roof");
+        assert!(
+            cottage.roof_mesh.triangle_materials.contains(&0)
+                && cottage.roof_mesh.triangle_materials.contains(&1),
+            "cottage roof must include both ragged thatch (slot 0) and oak ridge pegs (slot 1)"
+        );
+        assert!(
+            cottage.roof.bounds_min.y > 0.5,
+            "ragged eave fringe must remain elevated above floor for cutaway"
+        );
+
+        let terrain = make_coastal_terrain();
+        let stairs_spline = WorldSpline::new(
+            vec![
+                Vec3::new(-4.0, 0.0, -2.0),
+                Vec3::new(-4.0, 0.0, -7.0),
+                Vec3::new(-4.0, 0.0, -11.0),
+            ],
+            false,
+        );
+        let mut sspec = SplineStairsSpec::new("granite_cliff_stairs", stairs_spline);
+        sspec.texture_size = 64;
+        let stairs = build_spline_stairs(&sspec, Some(&terrain));
+        assert_valid_manifold_mesh(&stairs.mesh, "granite_stairs");
+        assert_valid_glb(&stairs.asset, "granite_stairs");
+        assert!(
+            stairs.mesh.triangle_materials.contains(&0)
+                && stairs.mesh.triangle_materials.contains(&1),
+            "stairs must separate chipped granite slabs (slot 0) and earthy mossy risers (slot 1)"
         );
     }
 }

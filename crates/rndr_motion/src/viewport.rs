@@ -24,7 +24,7 @@ use crate::paint3d::PaintCanvas3d;
 use crate::postfx::{PostFx, PostFxFrameParams};
 use crate::probes::{choose_probes, pack_probes, PROBES_UNIFORM_FLOATS};
 use crate::rndr_fold::{lamp_masks, Views, Visibility};
-use crate::scene::{Cube, Face, Floor, Scene3d, Shape, ViewMode};
+use crate::scene::{Cube, Face, Floor, Scene3d, Shape, TonemapMode, ViewMode};
 use crate::shadow::{CascadeSet, CASCADE_COUNT, CSM_UNIFORM_FLOATS};
 use crate::skin::{ResidentSkinStats, SkinView, Skins};
 use crate::sky;
@@ -1346,7 +1346,12 @@ impl Gpu {
         } else {
             0.0
         };
-        frame.extend([soft_penumbra, 0.0, 0.0, 0.0]);
+        let contact_shadow_strength = if scene.contact_shadow_strength.is_finite() {
+            scene.contact_shadow_strength.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        frame.extend([soft_penumbra, contact_shadow_strength, 0.0, 0.0]);
         cx.write_buffer(&self.frame_uniform, 0, &bytes(&frame));
         let chosen_probes = choose_probes(&scene.probes, scene.camera.target);
         cx.write_buffer(
@@ -1372,13 +1377,22 @@ impl Gpu {
         cx.write_buffer(&self.pass_views[CASCADE_COUNT].buffer, 0, &bytes(&cam_pass));
 
         let mut placed = site.rect.to_vec();
-        let bright = match (scene.is_bright(), scene.sky.is_some()) {
-            (false, _) => 0.0,
-            (true, false) => 1.0,
-            (true, true) => 2.0,
+        let bright = if scene.tonemap != TonemapMode::PreserveSdr {
+            2.0
+        } else {
+            match (scene.is_bright(), scene.sky.is_some()) {
+                (false, _) => 0.0,
+                (true, false) => 1.0,
+                (true, true) => 2.0,
+            }
         };
         placed.extend([site.size[0] as f32, site.size[1] as f32, encoded, bright]);
-        placed.extend([scene.exposure, scene.view_mode.as_u32() as f32, 0.0, 0.0]);
+        placed.extend([
+            scene.exposure,
+            scene.view_mode.as_u32() as f32,
+            scene.tonemap.as_f32(),
+            0.0,
+        ]);
         cx.write_buffer(&self.place_uniform, 0, &bytes(&placed));
     }
 
@@ -1739,10 +1753,17 @@ impl Gpu {
             }
         }
 
-        // Pass 2: 1x depth (and normal/roughness + F0 G-buffer when SSR is active) + GTAO.
+        // Pass 2: 1x depth (and normal/roughness + F0 G-buffer when SSR is active) + GTAO / SSCS.
         let has_geom = has_faces || !scene.skins.is_empty() || has_terrain || has_vegetation;
+        let contact_strength = if scene.contact_shadow_strength.is_finite() {
+            scene.contact_shadow_strength.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         let ao_active = has_geom
-            && (scene.ao_strength > 0.001 || scene.view_mode == ViewMode::AmbientOcclusion);
+            && (scene.ao_strength > 0.001
+                || contact_strength > 0.001
+                || scene.view_mode == ViewMode::AmbientOcclusion);
         let ssr_active = lit_mode && scene.ssr_strength > 0.001;
         let fog_active = lit_mode && scene.fog.is_some();
         let vol_active = lit_mode && scene.volumetrics.is_some_and(|v| v.is_active());
@@ -1900,9 +1921,32 @@ impl Gpu {
         let gtao_view = if ao_active {
             let proj = scene.camera.projection(aspect);
             let inv_proj = proj.inverse();
+            let light_view = if contact_strength > 0.001 && scene.light.intensity > 0.0 {
+                let toward = scene.light.toward.normalize_or_zero();
+                if toward.length_squared() > 0.25 {
+                    let lv = scene
+                        .camera
+                        .view()
+                        .transform_vector3(toward)
+                        .normalize_or_zero();
+                    [lv.x, lv.y, lv.z, contact_strength]
+                } else {
+                    [0.0; 4]
+                }
+            } else {
+                [0.0; 4]
+            };
             let depth_1x = &self.picture.as_ref().unwrap().depth_1x;
             let gtao = self.gtao.get_or_insert_with(|| Gtao::new(&self.device));
-            gtao.draw(cx, depth_1x, picture_size, proj, inv_proj, ao_strength)
+            gtao.draw(
+                cx,
+                depth_1x,
+                picture_size,
+                proj,
+                inv_proj,
+                ao_strength,
+                light_view,
+            )
         } else {
             &self.white
         };

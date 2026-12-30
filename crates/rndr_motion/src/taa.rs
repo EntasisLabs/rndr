@@ -1276,6 +1276,7 @@ mod tests {
 
         #[test]
         fn taa_pass_gpu_history_variance_clip_resize_and_forget() {
+            let _gpu_guard = crate::test_gpu_lock();
             let Ok(mut gpu) = Exporter::new() else {
                 return;
             };
@@ -1391,6 +1392,7 @@ mod tests {
 
         #[test]
         fn taa_pass_gpu_velocity_reprojection_and_disocclusion_rejection() {
+            let _gpu_guard = crate::test_gpu_lock();
             let Ok(mut gpu) = Exporter::new() else {
                 return;
             };

@@ -32,14 +32,23 @@
 //! - [`recipe`]: Merkle-hashed incremental 7-stage [`AssetRecipe`] DAG
 //!   (including [`GeometrySource::Multires`]), [`PipelineCache`],
 //!   [`AssetPipeline`], and [`FullPipelineExecutor`].
+//! - [`env_kit`]: terrain-conforming spline roads/stairs/fences/docks,
+//!   Voronoi-fractured coastal rock formations, split-roof thatch cottages,
+//!   structural timber kits, and weathered stone ruins.
+//! - [`clutter`]: declarative `scatter_clutter` micro-clutter, wall/curb seam
+//!   dressing, dockside cargo, and shallow-cove seabed props.
+//! - [`party_gear`]: articulated, naturally posed medieval CRPG heroes and
+//!   raiders with layered cloaks, armor, and class weapons/shields.
 
 #![deny(missing_docs)]
 
 pub mod bake;
 pub mod bundle;
+pub mod clutter;
 pub mod creature;
 pub mod env_kit;
 pub mod material_stack;
+pub mod party_gear;
 pub mod poly_edit;
 pub mod recipe;
 pub mod sdf_sculpt;
@@ -54,6 +63,10 @@ pub use bundle::{
     build_compound_box_proxy, build_convex_hull_proxy, compute_acmr, optimize_vertex_cache,
     CollisionProxy, CompoundBoxPart, ConvexHullProxy, PbrSurfaceHints, ProxyBuildConfig,
     StreamingAssetBundle, StreamingLodEntry,
+};
+pub use clutter::{
+    scatter_clutter, ClutterInstance, ClutterPropKind, ClutterScatterOutput, ClutterScatterSpec,
+    ClutterZone,
 };
 pub use creature::{
     build_corrective_shape_key, compute_auto_weights, evaluate_corrective_weight,
@@ -74,6 +87,10 @@ pub use env_kit::{
 pub use material_stack::{
     CustomMaskBitmap, LayerSurface, LinearRgb, MaterialLayer, MaterialStack, SmartMask,
     StackBlendMode,
+};
+pub use party_gear::{
+    mount_geared_character, reposition_geared_character, CharacterStance, GearedCharacterSpec,
+    HeroArchetype, MountedCharacterRig,
 };
 pub use poly_edit::{
     AssemblyNode, EdgeAttrs, EdgeId, FaceId, HalfEdge, HalfEdgeId, HalfEdgeMesh, KitbashAssembly,

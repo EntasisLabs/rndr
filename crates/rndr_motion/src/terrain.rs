@@ -987,8 +987,10 @@ fn foliage_instances_bytes(instances: &[FoliageInstance]) -> Vec<u8> {
 /// instanced foliage.
 #[cfg(feature = "viewport")]
 pub(crate) struct TerrainGpu {
+    terrain_legacy_shaded_pipeline: wgpu::RenderPipeline,
     terrain_shaded_pipeline: wgpu::RenderPipeline,
     terrain_depth_pipeline: wgpu::RenderPipeline,
+    terrain_legacy_gbuf_pipeline: wgpu::RenderPipeline,
     terrain_gbuf_pipeline: wgpu::RenderPipeline,
     foliage_shaded_pipeline: wgpu::RenderPipeline,
     foliage_depth_pipeline: wgpu::RenderPipeline,
@@ -1021,6 +1023,7 @@ pub(crate) struct TerrainGpu {
     terrain_hash: Option<u64>,
     foliage_hash: Option<u64>,
     materials_hash: Option<Option<u64>>,
+    materials_enabled: bool,
 }
 
 #[cfg(feature = "viewport")]
@@ -1224,6 +1227,42 @@ impl TerrainGpu {
             }),
         ];
 
+        let terrain_legacy_shaded_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("motion-terrain-legacy-shaded"),
+                bind_group_layouts: &[Some(frame_layout)],
+                immediate_size: 0,
+            });
+        let terrain_legacy_shaded_pipeline =
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("motion-terrain-legacy-shaded"),
+                layout: Some(&terrain_legacy_shaded_layout),
+                vertex: wgpu::VertexState {
+                    module: shader_module,
+                    entry_point: Some("terrain_vs"),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(terrain_vertex_layout.clone())],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: shader_module,
+                    entry_point: Some("terrain_legacy_fs"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: color_format,
+                        blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                primitive: Default::default(),
+                depth_stencil: Some(depth_state.clone()),
+                multisample: wgpu::MultisampleState {
+                    count: sample_count,
+                    ..Default::default()
+                },
+                multiview_mask: None,
+                cache: None,
+            });
+
         let terrain_shaded_layout =
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("motion-terrain-shaded"),
@@ -1276,6 +1315,29 @@ impl TerrainGpu {
                     buffers: &[Some(terrain_vertex_layout.clone())],
                 },
                 fragment: None,
+                primitive: Default::default(),
+                depth_stencil: Some(depth_state.clone()),
+                multisample: Default::default(),
+                multiview_mask: None,
+                cache: None,
+            });
+
+        let terrain_legacy_gbuf_pipeline =
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("motion-terrain-legacy-gbuf"),
+                layout: Some(&terrain_depth_layout),
+                vertex: wgpu::VertexState {
+                    module: shader_module,
+                    entry_point: Some("terrain_gbuf_vs"),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(terrain_vertex_layout.clone())],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: shader_module,
+                    entry_point: Some("terrain_legacy_gbuf_fs"),
+                    compilation_options: Default::default(),
+                    targets: &gbuf_targets,
+                }),
                 primitive: Default::default(),
                 depth_stencil: Some(depth_state.clone()),
                 multisample: Default::default(),
@@ -1393,8 +1455,10 @@ impl TerrainGpu {
             });
 
         Self {
+            terrain_legacy_shaded_pipeline,
             terrain_shaded_pipeline,
             terrain_depth_pipeline,
+            terrain_legacy_gbuf_pipeline,
             terrain_gbuf_pipeline,
             foliage_shaded_pipeline,
             foliage_depth_pipeline,
@@ -1427,6 +1491,7 @@ impl TerrainGpu {
             terrain_hash: None,
             foliage_hash: None,
             materials_hash: None,
+            materials_enabled: false,
         }
     }
 
@@ -1555,6 +1620,7 @@ impl TerrainGpu {
         }
 
         let Some(stack) = materials else {
+            self.materials_enabled = false;
             let disabled = terrain_material_disabled_uniform_bytes(terrain_size);
             queue.write_buffer(&self.terrain_mat_uniform, 0, &disabled);
             if self.active_albedo_rough_tex.is_some() {
@@ -1643,6 +1709,7 @@ impl TerrainGpu {
         self.active_albedo_rough_tex = Some(albedo_tex);
         self.active_normal_height_tex = Some(normal_tex);
         self.active_splat_tex = Some(splat_tex);
+        self.materials_enabled = true;
     }
 
     /// Draws depth-only terrain and foliage into a CSM shadow cascade or 1x depth prepass.
@@ -1684,9 +1751,14 @@ impl TerrainGpu {
     ) {
         if self.index_count > 0 {
             if let (Some(vb), Some(ib)) = (&self.vertex_buffer, &self.index_buffer) {
-                pass.set_pipeline(&self.terrain_gbuf_pipeline);
-                pass.set_bind_group(0, pass_view_bind_group, &[]);
-                pass.set_bind_group(1, &self.terrain_mat_bind_group, &[]);
+                if self.materials_enabled {
+                    pass.set_pipeline(&self.terrain_gbuf_pipeline);
+                    pass.set_bind_group(0, pass_view_bind_group, &[]);
+                    pass.set_bind_group(1, &self.terrain_mat_bind_group, &[]);
+                } else {
+                    pass.set_pipeline(&self.terrain_legacy_gbuf_pipeline);
+                    pass.set_bind_group(0, pass_view_bind_group, &[]);
+                }
                 pass.set_vertex_buffer(0, vb.slice(..));
                 pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..self.index_count, 0, 0..1);
@@ -1711,9 +1783,14 @@ impl TerrainGpu {
     ) {
         if self.index_count > 0 {
             if let (Some(vb), Some(ib)) = (&self.vertex_buffer, &self.index_buffer) {
-                pass.set_pipeline(&self.terrain_shaded_pipeline);
-                pass.set_bind_group(0, frame_bind_group, &[]);
-                pass.set_bind_group(1, &self.terrain_mat_bind_group, &[]);
+                if self.materials_enabled {
+                    pass.set_pipeline(&self.terrain_shaded_pipeline);
+                    pass.set_bind_group(0, frame_bind_group, &[]);
+                    pass.set_bind_group(1, &self.terrain_mat_bind_group, &[]);
+                } else {
+                    pass.set_pipeline(&self.terrain_legacy_shaded_pipeline);
+                    pass.set_bind_group(0, frame_bind_group, &[]);
+                }
                 pass.set_vertex_buffer(0, vb.slice(..));
                 pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..self.index_count, 0, 0..1);
@@ -1935,6 +2012,17 @@ fn terrain_material_uniform_bytes(
         0.52_f32.max(cliff_start + 1e-4)
     };
 
+    let parallax_scale = if stack.parallax_scale.is_finite() {
+        stack.parallax_scale.clamp(0.0, 0.12)
+    } else {
+        0.0
+    };
+    let anti_tiling = if stack.anti_tiling.is_finite() {
+        stack.anti_tiling.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+
     let mut floats = [0.0_f32; 40];
     // params0
     floats[0] = 1.0;
@@ -1944,8 +2032,8 @@ fn terrain_material_uniform_bytes(
     // params1
     floats[4] = cliff_start;
     floats[5] = cliff_end;
-    floats[6] = 0.0;
-    floats[7] = 0.0;
+    floats[6] = parallax_scale;
+    floats[7] = anti_tiling;
 
     for (i, layer) in stack.layers.iter().enumerate() {
         let scale = if layer.tile_scale.is_finite() && layer.tile_scale > 1e-4 {
@@ -2624,6 +2712,7 @@ mod tests {
         ));
         app.update();
         let frame = rndr_paint::frame(&mut app);
+        let _gpu_guard = crate::test_gpu_lock();
         let mut exporter = Exporter::new().expect("headless graphics adapter");
         exporter
             .render_frame(Some(app.world()), &frame, 32, 32, 1.0)
@@ -2730,5 +2819,32 @@ mod tests {
         let pbr_json = serde_json::to_string(&pbr_terrain).expect("serialize PBR Terrain");
         let pbr_parsed: Terrain = serde_json::from_str(&pbr_json).expect("deserialize PBR Terrain");
         assert_eq!(pbr_parsed, pbr_terrain);
+    }
+
+    #[cfg(feature = "viewport")]
+    #[test]
+    fn terrain_material_uniform_packs_pom_and_anti_tiling() {
+        let unpack_f32 = |bytes: &[u8; 160], idx: usize| -> f32 {
+            let off = idx * 4;
+            f32::from_le_bytes([bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]])
+        };
+
+        let disabled = terrain_material_disabled_uniform_bytes(64.0);
+        assert_eq!(unpack_f32(&disabled, 0), 0.0);
+        assert_eq!(unpack_f32(&disabled, 6), 0.0);
+        assert_eq!(unpack_f32(&disabled, 7), 0.0);
+
+        let village = crate::terrain_materials::TerrainMaterialStack::crpg_coastal_village(16);
+        let packed = terrain_material_uniform_bytes(&village, 64.0);
+        assert_eq!(unpack_f32(&packed, 0), 1.0);
+        assert!((unpack_f32(&packed, 6) - 0.045).abs() < 1e-6);
+        assert!((unpack_f32(&packed, 7) - 0.85).abs() < 1e-6);
+
+        let mut dirty = village;
+        dirty.parallax_scale = f32::NAN;
+        dirty.anti_tiling = 9.0;
+        let sanitized = terrain_material_uniform_bytes(&dirty, 64.0);
+        assert_eq!(unpack_f32(&sanitized, 6), 0.0);
+        assert_eq!(unpack_f32(&sanitized, 7), 1.0);
     }
 }

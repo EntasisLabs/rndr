@@ -25,7 +25,7 @@ pub const DEFAULT_TERRAIN_TILE_SIZE: u32 = 128;
 const MIN_TILE_RESOLUTION: u32 = 16;
 
 /// Maximum allowed tile texture side length.
-const MAX_TILE_RESOLUTION: u32 = 256;
+const MAX_TILE_RESOLUTION: u32 = 1024;
 
 /// Minimum allowed splat map side length.
 const MIN_SPLAT_RESOLUTION: u32 = 4;
@@ -56,17 +56,19 @@ const GRADIENTS_2D: [[f32; 2]; 16] = [
 /// Built-in procedural PBR material presets for terrain layers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum TerrainLayerPreset {
-    /// Sunlit olive-moss coastal grass with fine blade clumps and height peaks on tufts.
+    /// Earthy olive-sage and sunlit moss meadow with fine blade-clump micro-normals
+    /// and subtle dry-earth patches.
     MossyGrass,
-    /// Warm ochre-tan packed earth with small pebbles and subtle ruts.
+    /// Gritty compacted warm ochre-tan earth with tiny scattered pebbles and
+    /// subtle wheel/foot-wear micro-ruts.
     SandyDirt,
-    /// Interlocking weathered flagstones with raised stone caps (`0.65..0.95`) and
-    /// deep recessed mortar crevices (`0.05..0.20`) for crisp height-based blending.
+    /// Weathered medieval running-bond Ashlar granite flagstones with raised chiseled
+    /// stone faces (`0.62..0.96`) and deep recessed soil/moss mortar joints (`0.04..0.18`).
     Cobblestone,
-    /// Layered coastal sedimentary slate-tan cliff rock with horizontal strata cracks
-    /// and chipped ledges for triplanar cliff projection.
+    /// Sharp fractured angular coastal limestone and shale strata with stepped
+    /// horizontal bedding cracks and angular joint fractures for triplanar cliffs.
     StratifiedCliffRock,
-    /// Warm coastal sand with gentle wind and wave ripples.
+    /// Fine warm coastal beach sand with shell flecks and gentle wave ripples.
     BeachSand,
 }
 
@@ -155,11 +157,11 @@ impl TerrainLayerTextures {
 
         // Relief strength scales with resolution so physical slope stays invariant across tile sizes.
         let base_relief = match preset {
-            TerrainLayerPreset::MossyGrass => 3.2,
-            TerrainLayerPreset::SandyDirt => 2.8,
-            TerrainLayerPreset::Cobblestone => 5.6,
-            TerrainLayerPreset::StratifiedCliffRock => 5.2,
-            TerrainLayerPreset::BeachSand => 2.4,
+            TerrainLayerPreset::MossyGrass => 3.4,
+            TerrainLayerPreset::SandyDirt => 3.0,
+            TerrainLayerPreset::Cobblestone => 6.0,
+            TerrainLayerPreset::StratifiedCliffRock => 5.8,
+            TerrainLayerPreset::BeachSand => 2.6,
         };
         let relief = base_relief * (res as f32 / DEFAULT_TERRAIN_TILE_SIZE as f32);
 
@@ -678,7 +680,8 @@ impl TerrainSplatMap {
 }
 
 /// Complete production PBR terrain material configuration: 4 tiled layers, a painted RGBA
-/// splat map, height-based blending controls, and triplanar cliff projection settings.
+/// splat map, height-based blending controls, triplanar cliff projection, optional
+/// Parallax Occlusion Mapping (POM), and stochastic anti-tiling.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TerrainMaterialStack {
     /// Four material layers: `[Grass, Dirt/Sand, Cobblestone/Path, Cliff Rock]`.
@@ -694,13 +697,29 @@ pub struct TerrainMaterialStack {
     pub cliff_slope_end: f32,
     /// Exponent controlling triplanar YZ/XZ/XY axis projection sharpness (`1.0..=12.0`, default `4.0`).
     pub triplanar_sharpness: f32,
-    /// Resolution in texels of synthesized layer textures (`16..=256`, default `128`).
+    /// Resolution in texels of synthesized layer textures (`16..=1024`, default `128`).
     pub tile_resolution: u32,
+    /// Parallax Occlusion Mapping displacement depth scale in UV units (`0.0..=0.12`).
+    ///
+    /// Defaults to `0.0` (disabled) on [`TerrainMaterialStack::default`] for backwards
+    /// compatibility and `0.045` on [`TerrainMaterialStack::crpg_coastal_village`].
+    #[serde(default)]
+    pub parallax_scale: f32,
+    /// Stochastic hex-grid anti-tiling strength (`0.0..=1.0`).
+    ///
+    /// Defaults to `0.0` (standard periodic tiling) on [`TerrainMaterialStack::default`]
+    /// for backwards compatibility and `0.85` on [`TerrainMaterialStack::crpg_coastal_village`].
+    #[serde(default)]
+    pub anti_tiling: f32,
 }
 
 impl Default for TerrainMaterialStack {
     fn default() -> Self {
-        Self::crpg_coastal_village(64)
+        Self {
+            parallax_scale: 0.0,
+            anti_tiling: 0.0,
+            ..Self::crpg_coastal_village(64)
+        }
     }
 }
 
@@ -720,6 +739,8 @@ impl TerrainMaterialStack {
             cliff_slope_end: 0.52,
             triplanar_sharpness: 4.0,
             tile_resolution: DEFAULT_TERRAIN_TILE_SIZE,
+            parallax_scale: 0.045,
+            anti_tiling: 0.85,
         }
     }
 
@@ -738,10 +759,12 @@ impl TerrainMaterialStack {
             cliff_slope_end: 0.52,
             triplanar_sharpness: 4.0,
             tile_resolution: DEFAULT_TERRAIN_TILE_SIZE,
+            parallax_scale: 0.035,
+            anti_tiling: 0.85,
         }
     }
 
-    /// Sanitised tile resolution clamped to `16..=256`.
+    /// Sanitised tile resolution clamped to `16..=1024`.
     pub fn effective_tile_resolution(&self) -> u32 {
         self.tile_resolution
             .clamp(MIN_TILE_RESOLUTION, MAX_TILE_RESOLUTION)
@@ -780,7 +803,8 @@ impl TerrainMaterialStack {
     }
 
     /// Deterministic 64-bit hash covering all layer parameters, custom texture payloads,
-    /// splat weights, and blend/triplanar settings so GPU uploads occur only on actual edits.
+    /// splat weights, POM/anti-tiling parameters, and blend/triplanar settings so GPU
+    /// uploads occur only on actual edits.
     pub fn fingerprint(&self) -> u64 {
         let mut h = Fnv64::new();
         h.u32(self.effective_tile_resolution());
@@ -788,6 +812,8 @@ impl TerrainMaterialStack {
         h.f32(self.cliff_slope_start);
         h.f32(self.cliff_slope_end);
         h.f32(self.triplanar_sharpness);
+        h.f32(self.parallax_scale);
+        h.f32(self.anti_tiling);
 
         for layer in &self.layers {
             h.u32(layer.preset.tag());
@@ -907,32 +933,43 @@ struct LayerTexel {
     ao_bias: f32,
 }
 
-/// Evaluates seamless sunlit olive-moss coastal grass with tufted blade clumps.
+/// Evaluates seamless earthy olive-sage & sunlit moss meadow with fine multi-octave
+/// blade-clump micro-normals, subtle dry-earth patches, and natural roughness variation.
 fn eval_mossy_grass(u: f32, v: f32) -> LayerTexel {
-    let macro_var = periodic_fbm(u, v, 3, 3, 3, 101);
-    let clump = periodic_fbm(u, v, 6, 6, 3, 211);
-    // Crossed anisotropic grass blade clusters keep fine detail without directional streaking.
-    let blade_a = periodic_fbm(u, v, 18, 9, 2, 307);
-    let blade_b = periodic_fbm(u, v, 9, 18, 2, 409);
-    let fine = periodic_fbm(u, v, 24, 24, 2, 521);
+    let macro_var = periodic_fbm_pow2(u, v, 4, 4, 2, 101);
+    let clump = periodic_fbm_pow2(u, v, 8, 8, 3, 211);
+    // Crossed anisotropic grass blade clusters + high-frequency blade grit for 512px sharpness.
+    let blade_a = periodic_fbm_pow2(u, v, 32, 16, 2, 307);
+    let blade_b = periodic_fbm_pow2(u, v, 16, 32, 2, 409);
+    let fine = periodic_fbm_pow2(u, v, 64, 64, 1, 521);
 
-    let tuft = (clump * 0.52 + blade_a.max(blade_b) * 0.36 + fine * 0.12).clamp(0.0, 1.0);
-    let height = (0.20 + tuft * 0.68 + (macro_var - 0.5) * 0.08).clamp(0.18, 0.92);
+    let blade_peak = blade_a.max(blade_b);
+    let tuft = (clump * 0.46 + blade_peak * 0.40 + fine * 0.14).clamp(0.0, 1.0);
+    // Subtle dry-earth depressions where meadow thins out between moss clumps.
+    let earth_mask = (1.0 - smoothstep(0.18, 0.42, clump)) * smoothstep(0.45, 0.82, macro_var);
+    let height =
+        (0.20 + tuft * 0.66 + (macro_var - 0.5) * 0.06 - earth_mask * 0.12).clamp(0.16, 0.92);
 
-    let damp_moss = [0.16, 0.24, 0.11];
-    let olive_mid = [0.27, 0.39, 0.16];
-    let sunlit_tip = [0.43, 0.51, 0.21];
-    let dry_straw = [0.44, 0.43, 0.22];
+    // Grounded photogrammetry meadow palette (earthy olive-sage rather than flat neon green).
+    let shadow_moss = [0.15, 0.21, 0.10];
+    let olive_sage = [0.27, 0.35, 0.16];
+    let sunlit_moss = [0.42, 0.47, 0.21];
+    let dry_thatch = [0.43, 0.39, 0.22];
+    let dry_earth = [0.33, 0.27, 0.18];
 
-    let base = if tuft < 0.52 {
-        lerp_rgb(damp_moss, olive_mid, tuft / 0.52)
+    let base = if tuft < 0.54 {
+        lerp_rgb(shadow_moss, olive_sage, tuft / 0.54)
     } else {
-        lerp_rgb(olive_mid, sunlit_tip, (tuft - 0.52) / 0.48)
+        lerp_rgb(olive_sage, sunlit_moss, (tuft - 0.54) / 0.46)
     };
-    let dry_mix = smoothstep(0.62, 0.92, macro_var) * 0.28;
-    let albedo = lerp_rgb(base, dry_straw, dry_mix);
-    let roughness = (0.78 + tuft * 0.10 + (1.0 - macro_var) * 0.02).clamp(0.78, 0.90);
-    let ao_bias = (0.62 + tuft * 0.38).clamp(0.55, 1.0);
+    let thatch_mix = smoothstep(0.60, 0.90, macro_var) * 0.26 * (0.4 + 0.6 * blade_peak);
+    let grass_col = lerp_rgb(base, dry_thatch, thatch_mix);
+    let albedo = lerp_rgb(grass_col, dry_earth, earth_mask * 0.65);
+
+    // Sunlit waxy moss blades sit slightly smoother; dry straw & exposed earth stay matte.
+    let roughness = (0.76 + (1.0 - blade_peak) * 0.10 + thatch_mix * 0.14 + earth_mask * 0.09)
+        .clamp(0.74, 0.94);
+    let ao_bias = (0.58 + tuft * 0.42 - earth_mask * 0.08).clamp(0.50, 1.0);
 
     LayerTexel {
         albedo,
@@ -942,41 +979,61 @@ fn eval_mossy_grass(u: f32, v: f32) -> LayerTexel {
     }
 }
 
-/// Evaluates seamless warm ochre-tan packed earth with pebbles and subtle footpath ruts.
+/// Evaluates seamless gritty compacted ochre earth with tiny scattered stone pebbles
+/// and subtle wheel/foot-wear micro-ruts.
 fn eval_sandy_dirt(u: f32, v: f32) -> LayerTexel {
-    let warp_x = (periodic_fbm(u, v, 3, 3, 2, 601) - 0.5) * 0.08;
-    let warp_y = (periodic_fbm(u, v, 3, 3, 2, 613) - 0.5) * 0.08;
-    let ruts = periodic_fbm(
-        (u + warp_x).rem_euclid(1.0),
-        (v + warp_y).rem_euclid(1.0),
-        4,
-        8,
-        3,
-        641,
-    );
-    let grit = periodic_fbm(u, v, 16, 16, 3, 709);
-    let pebble = periodic_voronoi(u, v, 10, 10, 0.42, false, 761);
-    let pebble_mask = (1.0 - smoothstep(0.14, 0.28, pebble.d1))
-        * smoothstep(0.55, 0.85, hash_to_unit_f32(pebble.cell_hash));
+    let warp_x = (periodic_fbm_pow2(u, v, 4, 4, 2, 601) - 0.5) * 0.075;
+    let warp_y = (periodic_fbm_pow2(u, v, 4, 4, 2, 613) - 0.5) * 0.075;
+    let wu = wrap01(u + warp_x);
+    let wv = wrap01(v + warp_y);
 
-    // Kept in low-mid height (0.18..0.62) so dirt fills cobblestone mortar joints cleanly
-    // while staying below raised flagstone caps (0.65..0.95).
-    let height = (0.22 + ruts * 0.22 + grit * 0.10 + pebble_mask * 0.12).clamp(0.16, 0.62);
+    // Subtle wheel/foot-wear longitudinal micro-ruts blended with broad compacted undulations.
+    let ruts = periodic_fbm_pow2(wu, wv, 4, 8, 2, 641);
+    let wear_groove = periodic_fbm_pow2(wu, wv, 8, 16, 2, 673);
+    let grit = periodic_fbm_pow2(u, v, 16, 16, 2, 709);
+    let fine_grit = periodic_fbm_pow2(u, v, 64, 64, 1, 733);
 
-    let damp_loam = [0.35, 0.26, 0.18];
-    let ochre_earth = [0.53, 0.42, 0.29];
-    let pale_sand = [0.64, 0.54, 0.39];
-    let pebble_tone = [0.56, 0.52, 0.46];
+    // Two scales of scattered tiny stones/pebbles using fast single-pass jittered grids.
+    let (peb_d1, peb_hash) = periodic_jitter_point_pow2(u, v, 16, 16, 0.56, 761);
+    let peb_sel = smoothstep(0.50, 0.84, hash_to_unit_f32(peb_hash));
+    let peb_mask = (1.0 - smoothstep(0.11, 0.27, peb_d1)) * peb_sel;
+
+    let (gravel_d1, gravel_hash) = periodic_jitter_point_pow2(u, v, 32, 32, 0.62, 797);
+    let gravel_sel = smoothstep(0.62, 0.90, hash_to_unit_f32(gravel_hash));
+    let gravel_mask = (1.0 - smoothstep(0.12, 0.28, gravel_d1)) * gravel_sel;
+    let stone_mask = peb_mask.max(gravel_mask * 0.72);
+
+    // Kept in low-mid height (0.15..0.60) so dirt fills cobblestone mortar joints cleanly
+    // while staying strictly below raised flagstone faces (0.62..0.96).
+    let height = (0.18
+        + ruts * 0.16
+        + wear_groove * 0.08
+        + grit * 0.08
+        + (fine_grit - 0.5) * 0.035
+        + peb_mask * 0.13
+        + gravel_mask * 0.06)
+        .clamp(0.15, 0.60);
+
+    let damp_loam = [0.33, 0.25, 0.17];
+    let ochre_earth = [0.50, 0.40, 0.28];
+    let dry_dust = [0.61, 0.52, 0.38];
+    let stone_var = hash_to_unit_f32(peb_hash.rotate_left(13));
+    let pebble_col = lerp_rgb([0.45, 0.43, 0.40], [0.62, 0.57, 0.49], stone_var);
 
     let earth = lerp_rgb(
         damp_loam,
         ochre_earth,
-        (ruts * 0.7 + grit * 0.3).clamp(0.0, 1.0),
+        (ruts * 0.58 + wear_groove * 0.24 + grit * 0.18).clamp(0.0, 1.0),
     );
-    let earth = lerp_rgb(earth, pale_sand, smoothstep(0.55, 0.90, grit) * 0.45);
-    let albedo = lerp_rgb(earth, pebble_tone, pebble_mask * 0.75);
-    let roughness = (0.95 - pebble_mask * 0.09 - grit * 0.04).clamp(0.86, 0.96);
-    let ao_bias = (0.72 + (height - 0.16) * 0.60).clamp(0.60, 1.0);
+    let earth = lerp_rgb(
+        earth,
+        dry_dust,
+        (smoothstep(0.54, 0.88, grit) * 0.40 + smoothstep(0.65, 0.92, fine_grit) * 0.15)
+            .clamp(0.0, 0.55),
+    );
+    let albedo = lerp_rgb(earth, pebble_col, stone_mask * 0.80);
+    let roughness = (0.95 - stone_mask * 0.14 - grit * 0.04).clamp(0.78, 0.96);
+    let ao_bias = (0.70 + (height - 0.15) * 0.65 - peb_mask * 0.04).clamp(0.58, 1.0);
 
     LayerTexel {
         albedo,
@@ -986,65 +1043,153 @@ fn eval_sandy_dirt(u: f32, v: f32) -> LayerTexel {
     }
 }
 
-/// Evaluates seamless interlocking weathered flagstones with raised stone caps (`0.65..0.95`)
-/// and deep recessed mortar joints (`0.05..0.20`).
+/// Evaluates seamless weathered medieval running-bond Ashlar rectangular granite flagstones
+/// and pavers: staggered courses with organic jitter, chiseled beveled stone edges, per-stone
+/// warm-grey/cool-slate/buff colour variation, multi-octave micro-pitted granite grain, and
+/// dark ochre soil & moss packed deep inside recessed mortar joints (`0.04..0.18`) beneath
+/// proud stone faces (`0.62..0.96`).
 fn eval_cobblestone(u: f32, v: f32) -> LayerTexel {
-    // Gentle periodic domain warp gives hand-laid organic stone silhouettes.
-    let warp_u = (periodic_fbm(u, v, 4, 4, 2, 811) - 0.5) * 0.032;
-    let warp_v = (periodic_fbm(u, v, 4, 4, 2, 823) - 0.5) * 0.032;
-    let wu = (u + warp_u).rem_euclid(1.0);
-    let wv = (v + warp_v).rem_euclid(1.0);
+    // 8 periodic Ashlar courses with slightly varied stone heights summing strictly to 1.0.
+    const COURSE_EDGES: [f32; 9] = [0.0, 0.125, 0.240, 0.375, 0.495, 0.625, 0.740, 0.875, 1.0];
+    const COLS: i32 = 5;
 
-    let cell = periodic_voronoi(wu, wv, 6, 6, 0.33, true, 853);
-    let edge_chip = (periodic_fbm(u, v, 18, 18, 2, 881) - 0.5) * 0.035;
-    let edge = (cell.edge_dist + edge_chip).max(0.0);
+    // Subtle organic periodic edge warp gives hand-laid medieval masonry silhouettes.
+    let warp_u = (periodic_fbm_pow2(u, v, 4, 4, 2, 811) - 0.5) * 0.020;
+    let warp_v = (periodic_fbm_pow2(u, v, 4, 4, 2, 823) - 0.5) * 0.020;
+    let wu = wrap01(u + warp_u);
+    let wv = wrap01(v + warp_v);
 
-    // Sharp beveled shoulder separating deep mortar joints from raised stone caps.
-    let mortar_edge = 0.085;
-    let bevel_end = 0.21;
+    // Locate course index `ry` in `0..8`.
+    let mut ry = ((wv * 8.0) as usize).min(7);
+    while ry > 0 && wv < COURSE_EDGES[ry] {
+        ry -= 1;
+    }
+    while ry < 7 && wv >= COURSE_EDGES[ry + 1] {
+        ry += 1;
+    }
+    let y_lo = COURSE_EDGES[ry];
+    let y_hi = COURSE_EDGES[ry + 1];
+    let row_h = y_hi - y_lo;
+
+    // Running-bond stagger + per-course organic offset.
+    let row_hash = hash_u32(ry as i32, 31, 829);
+    let row_shift =
+        if (ry & 1) == 1 { 0.5 } else { 0.0 } + (hash_to_unit_f32(row_hash) - 0.5) * 0.36;
+    let col_pos = wrap01(wu - row_shift / COLS as f32) * COLS as f32;
+
+    // Jittered vertical stone joints create varied short setts and long rectangular flagstones.
+    let joint_x = |c: i32| -> f32 {
+        let cw = c.rem_euclid(COLS);
+        let jh = hash_u32(cw, ry as i32, 853);
+        c as f32 + (hash_to_unit_f32(jh) - 0.5) * 0.34
+    };
+    let base_c = (col_pos as i32).min(COLS - 1);
+    let j_cur = joint_x(base_c);
+    let j_next = joint_x(base_c + 1);
+    let (stone_c, x_left, x_right) = if col_pos < j_cur {
+        (base_c - 1, joint_x(base_c - 1), j_cur)
+    } else if col_pos >= j_next {
+        (base_c + 1, j_next, joint_x(base_c + 2))
+    } else {
+        (base_c, j_cur, j_next)
+    };
+    let stone_cx = stone_c.rem_euclid(COLS);
+    let stone_hash = hash_u32(stone_cx, ry as i32, 877);
+
+    // Express stone box half-extents and local offset in uniform course-height units.
+    let scale_u = 8.0 / COLS as f32;
+    let scale_v = 8.0;
+    let hx = 0.5 * (x_right - x_left) * scale_u;
+    let hy = 0.5 * row_h * scale_v;
+    let lx = (col_pos - 0.5 * (x_left + x_right)) * scale_u;
+    let ly = (wv - 0.5 * (y_lo + y_hi)) * scale_v;
+
+    // Chiseled rounded-rectangle SDF (positive inward from flagstone perimeter).
+    let corner_r = 0.12_f32.min(hx * 0.42).min(hy * 0.42);
+    let qx = lx.abs() - (hx - corner_r);
+    let qy = ly.abs() - (hy - corner_r);
+    let sdf = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - corner_r;
+
+    // Irregular hand-chiseled edge chipping along stone shoulders.
+    let edge_chip = (periodic_fbm_pow2(u, v, 16, 16, 2, 881) - 0.5) * 0.058;
+    let edge = (-sdf + edge_chip).max(0.0);
+
+    // Crisp chiseled beveled shoulder separating recessed mortar seams from raised flagstone faces.
+    let mortar_edge = 0.036;
+    let bevel_end = 0.115;
     let stone_mask = smoothstep(mortar_edge, bevel_end, edge);
 
-    let h0 = hash_to_unit_f32(cell.cell_hash);
-    let h1 = hash_to_unit_f32(cell.cell_hash.rotate_left(11));
-    let h2 = hash_to_unit_f32(cell.cell_hash.rotate_left(23));
-    let grain = periodic_fbm(u, v, 20, 20, 3, 919);
+    let h0 = hash_to_unit_f32(stone_hash);
+    let h1 = hash_to_unit_f32(stone_hash.rotate_left(11));
+    let h2 = hash_to_unit_f32(stone_hash.rotate_left(23));
+    let h3 = hash_to_unit_f32(stone_hash.rotate_left(7));
 
-    // Mortar floor sits deep in 0.05..0.20; stone caps sit proud in 0.65..0.95.
-    let mortar_h = (0.06 + grain * 0.11).clamp(0.05, 0.19);
-    let tilt = (h1 - 0.5) * 0.10 * cell.local_offset[0] + (h2 - 0.5) * 0.10 * cell.local_offset[1];
-    let pillow = (1.0 - (cell.d1 * cell.d1).min(0.45) * 0.35).clamp(0.75, 1.0);
-    let cap_h = (0.70 + h0 * 0.18 + tilt + (grain - 0.5) * 0.06) * pillow;
-    let cap_h = cap_h.clamp(0.66, 0.95);
+    // Multi-octave micro-pitted granite grain normals.
+    let macro_granite = periodic_fbm_pow2(u, v, 8, 8, 2, 907);
+    let micro_grain = periodic_fbm_pow2(u, v, 32, 32, 2, 919);
+    let granite_pit_raw = periodic_fbm_pow2(u, v, 64, 64, 1, 941);
+    let pitting = smoothstep(0.64, 0.90, granite_pit_raw);
+    let moss_patch = periodic_fbm_pow2(u, v, 4, 4, 2, 967);
+
+    // Recessed soil/moss mortar joints sit deep in 0.04..0.18; stone faces sit proud in 0.62..0.96.
+    let mortar_h = (0.045 + micro_grain * 0.105 + moss_patch * 0.025).clamp(0.04, 0.18);
+    let norm_lx = lx / hx.max(0.1);
+    let norm_ly = ly / hy.max(0.1);
+    let tilt = (h1 - 0.5) * 0.075 * norm_lx + (h2 - 0.5) * 0.075 * norm_ly;
+    let crown = 1.0 - (norm_lx * norm_lx * 0.035 + norm_ly * norm_ly * 0.045);
+    let cap_h =
+        (0.69 + h0 * 0.20 + tilt + (macro_granite - 0.5) * 0.045 + (micro_grain - 0.5) * 0.035
+            - pitting * 0.038)
+            * crown;
+    let cap_h = cap_h.clamp(0.62, 0.96);
     let height = mortar_h + (cap_h - mortar_h) * stone_mask;
 
+    // Dark ochre soil & creeping moss packed inside recessed mortar joints.
+    let dark_soil = [0.21, 0.18, 0.13];
+    let damp_ochre = [0.29, 0.24, 0.16];
+    let crevice_moss = [0.19, 0.26, 0.12];
+    let soil_col = lerp_rgb(dark_soil, damp_ochre, micro_grain);
     let mortar_col = lerp_rgb(
-        [0.19, 0.18, 0.15],
-        [0.22, 0.25, 0.16],
-        smoothstep(0.45, 0.85, grain),
+        soil_col,
+        crevice_moss,
+        smoothstep(0.44, 0.76, moss_patch) * 0.75,
     );
-    let cool_slate = [0.43, 0.45, 0.47];
-    let warm_limestone = [0.56, 0.51, 0.44];
-    let dark_granite = [0.35, 0.36, 0.37];
 
-    let stone_base = if h0 < 0.5 {
-        lerp_rgb(dark_granite, cool_slate, h0 * 2.0)
+    // Harmonious weathered medieval granite palette matching sunlit stone courtyards:
+    // cool slate, weathered ashlar grey, warm grey-limestone, and subtle buff highlights.
+    let weathered_slate = [0.38, 0.39, 0.41];
+    let cool_granite = [0.46, 0.47, 0.48];
+    let warm_ashlar = [0.53, 0.51, 0.47];
+    let sunlit_buff = [0.58, 0.54, 0.48];
+
+    let stone_base = if h0 < 0.28 {
+        lerp_rgb(weathered_slate, cool_granite, h0 / 0.28)
+    } else if h0 < 0.68 {
+        lerp_rgb(cool_granite, warm_ashlar, (h0 - 0.28) / 0.40)
     } else {
-        lerp_rgb(cool_slate, warm_limestone, (h0 - 0.5) * 2.0)
+        lerp_rgb(warm_ashlar, sunlit_buff, (h0 - 0.68) / 0.32)
     };
     let bevel_highlight = smoothstep(mortar_edge, bevel_end, edge)
-        * (1.0 - smoothstep(bevel_end, bevel_end + 0.14, edge));
-    let stone_col = lerp_rgb(
+        * (1.0 - smoothstep(bevel_end, bevel_end + 0.10, edge));
+    let stone_lit = lerp_rgb(
         stone_base,
-        [0.64, 0.62, 0.58],
-        (bevel_highlight * 0.22 + (grain - 0.5).max(0.0) * 0.24).clamp(0.0, 0.45),
+        [0.67, 0.65, 0.61],
+        (bevel_highlight * 0.22 + (micro_grain - 0.48).max(0.0) * 0.22).clamp(0.0, 0.42),
+    );
+    // Subtle dark mineral pitting & edge weathering.
+    let stone_col = lerp_rgb(
+        stone_lit,
+        [0.25, 0.25, 0.24],
+        (pitting * 0.30 + (1.0 - macro_granite) * 0.10).clamp(0.0, 0.38),
     );
     let albedo = lerp_rgb(mortar_col, stone_col, stone_mask);
 
-    // Worn stone tops catch subtle sunlight specular; mortar stays rough and matte.
-    let stone_rough = (0.64 + (1.0 - h1) * 0.12 + (grain - 0.5) * 0.08).clamp(0.60, 0.82);
-    let mortar_rough = (0.91 + grain * 0.05).clamp(0.88, 0.96);
+    // Worn granite faces vary smoothly in 0.55..0.88; soil/moss joints stay matte.
+    let stone_rough = (0.57 + (1.0 - h3) * 0.18 + pitting * 0.10 + (1.0 - macro_granite) * 0.06)
+        .clamp(0.55, 0.88);
+    let mortar_rough = (0.90 + micro_grain * 0.06).clamp(0.88, 0.96);
     let roughness = mortar_rough + (stone_rough - mortar_rough) * stone_mask;
-    let ao_bias = (0.34 + stone_mask * 0.66).clamp(0.32, 1.0);
+    let ao_bias = (0.30 + stone_mask * 0.70 - pitting * 0.08 * stone_mask).clamp(0.28, 1.0);
 
     LayerTexel {
         albedo,
@@ -1054,41 +1199,88 @@ fn eval_cobblestone(u: f32, v: f32) -> LayerTexel {
     }
 }
 
-/// Evaluates seamless horizontal sedimentary coastal cliff rock with strata cracks and ledges.
+/// Evaluates seamless sharp fractured angular coastal limestone & shale strata with
+/// stepped horizontal bedding cracks, organic ridged angular fractures, fine
+/// mineral grit micro-normals, crevice AO darkening, and warm buff/slate banding.
 fn eval_stratified_cliff_rock(u: f32, v: f32) -> LayerTexel {
-    // Low-frequency horizontal warp undulates strata layers organically across cliff walls.
-    let strata_warp = (periodic_fbm(u, v, 2, 2, 3, 1021) - 0.5) * 0.14
-        + (periodic_fbm(u, v, 4, 4, 2, 1063) - 0.5) * 0.04;
-    let sv = (v + strata_warp).rem_euclid(1.0);
+    // Unequal organic sedimentary bedding shelves along V (maps to world Y on cliff walls).
+    const STRATA_EDGES: [f32; 6] = [0.0, 0.21, 0.36, 0.61, 0.77, 1.0];
 
-    // Stepped sedimentary strata along V (which maps to world Y on X- and Z-facing cliffs).
-    let band_phase = sv * 7.0;
-    let band_idx = band_phase.floor() as i32;
-    let band_frac = band_phase - band_phase.floor();
-    let band_h = hash_to_unit_f32(hash_u32(band_idx.rem_euclid(7), 19, 1103));
-    let strata_crack = smoothstep(0.0, 0.11, band_frac) * (1.0 - smoothstep(0.90, 1.0, band_frac));
+    let strata_warp = (periodic_fbm_pow2(u, v, 2, 2, 2, 1021) - 0.5) * 0.18
+        + (periodic_fbm_pow2(u, v, 4, 4, 2, 1063) - 0.5) * 0.055;
+    let sv = wrap01(v + strata_warp);
 
-    // Vertical fracture joints break up horizontal bands into realistic cliff blocks.
-    let joint = periodic_voronoi(u, sv, 4, 6, 0.36, true, 1151);
-    let joint_crack = smoothstep(0.03, 0.11, joint.edge_dist);
+    let mut bi = ((sv * 5.0) as usize).min(4);
+    while bi > 0 && sv < STRATA_EDGES[bi] {
+        bi -= 1;
+    }
+    while bi < 4 && sv >= STRATA_EDGES[bi + 1] {
+        bi += 1;
+    }
+    let bed_lo = STRATA_EDGES[bi];
+    let bed_hi = STRATA_EDGES[bi + 1];
+    let bed_frac = (sv - bed_lo) / (bed_hi - bed_lo).max(1e-4);
+    let bed_hash = hash_u32(bi as i32, 19, 1103);
+    let band_h = hash_to_unit_f32(bed_hash);
 
-    let chip = periodic_fbm(u, v, 12, 16, 3, 1217);
-    let fine = periodic_fbm(u, v, 24, 24, 2, 1277);
-    let crack_mask = (strata_crack * (0.35 + 0.65 * joint_crack)).clamp(0.0, 1.0);
+    // Multi-scale fractured limestone chip & angular facet relief.
+    let warp_u = (periodic_fbm_pow2(u, v, 4, 4, 2, 1129) - 0.5) * 0.14;
+    let warp_v = (periodic_fbm_pow2(u, v, 4, 4, 2, 1141) - 0.5) * 0.10;
+    let fu = wrap01(u + warp_u);
+    let fv = wrap01(v + warp_v);
 
-    let ledge = (0.35 + band_h * 0.32 + chip * 0.24 + fine * 0.09).clamp(0.25, 0.96);
-    let height = (0.08 + ledge * crack_mask * 0.87).clamp(0.08, 0.96);
+    let chip = periodic_fbm_pow2(fu, fv, 16, 16, 2, 1217);
+    let fine_grit = periodic_fbm_pow2(u, v, 64, 64, 1, 1277);
 
-    let crevice_col = [0.17, 0.16, 0.15];
-    let slate_grey = [0.37, 0.37, 0.39];
-    let warm_tan = [0.51, 0.44, 0.36];
-    let ledge_light = [0.59, 0.54, 0.47];
+    // Crisp jagged horizontal bedding fissures (non-uniform width so ledges look natural).
+    let bed_jagged = (chip - 0.5) * 0.095;
+    let bed_crack_w = 0.055 + 0.045 * periodic_fbm_pow2(u, v, 8, 4, 1, 1153);
+    let strata_crack = smoothstep(0.01, bed_crack_w, bed_frac + bed_jagged)
+        * (1.0 - smoothstep(1.0 - bed_crack_w * 0.85, 0.99, bed_frac + bed_jagged));
 
-    let band_col = lerp_rgb(slate_grey, warm_tan, band_h);
-    let rock_col = lerp_rgb(band_col, ledge_light, smoothstep(0.55, 0.88, chip) * 0.42);
+    // Irregular angular ridged fissures (no regular brick grid — true organic limestone cleavage!).
+    let ridge_a = (periodic_fbm_pow2(fu, fv, 4, 4, 3, 1163) - 0.5).abs() * 2.0;
+    let ridge_b =
+        (periodic_fbm_pow2(wrap01(u + v), wrap01(v - u), 4, 4, 2, 1187) - 0.5).abs() * 2.0;
+    let fissure_a = smoothstep(0.035, 0.18, ridge_a);
+    let fissure_b = 0.35 + 0.65 * smoothstep(0.025, 0.15, ridge_b);
+    let angular_crack = fissure_a.min(fissure_b);
+
+    // Stepped angular rock facets from ridged domain-warped elevation.
+    let facet_a = 1.0 - (periodic_fbm_pow2(fu, fv, 8, 8, 2, 1229) - 0.5).abs() * 2.0;
+    let shale_lam = ((sv * 18.0 + chip * 0.45) * TAU).sin() * 0.5 + 0.5;
+    let crack_mask = (strata_crack * (0.32 + 0.68 * angular_crack)).clamp(0.0, 1.0);
+
+    let shelf_step = (0.32
+        + band_h * 0.22
+        + facet_a * 0.22
+        + chip * 0.15
+        + shale_lam * 0.05
+        + (fine_grit - 0.5) * 0.05)
+        .clamp(0.22, 0.96);
+    let height = (0.06 + shelf_step * crack_mask * 0.90).clamp(0.06, 0.96);
+
+    // Coastal limestone & weathered shale palette: warm buff, cool weathered slate, pale edges.
+    let crevice_col = [0.15, 0.14, 0.13];
+    let cool_shale = [0.36, 0.38, 0.40];
+    let warm_limestone = [0.52, 0.47, 0.39];
+    let pale_ledge = [0.64, 0.60, 0.52];
+
+    let mineral_mix = (band_h * 0.55 + facet_a * 0.45).clamp(0.0, 1.0);
+    let band_col = lerp_rgb(cool_shale, warm_limestone, mineral_mix);
+    let ledge_top = smoothstep(0.68, 0.94, bed_frac) * strata_crack;
+    let rock_col = lerp_rgb(
+        band_col,
+        pale_ledge,
+        (smoothstep(0.56, 0.88, facet_a) * 0.36
+            + ledge_top * 0.22
+            + (fine_grit - 0.55).max(0.0) * 0.14)
+            .clamp(0.0, 0.52),
+    );
     let albedo = lerp_rgb(crevice_col, rock_col, crack_mask);
-    let roughness = (0.92 - crack_mask * 0.13 - (chip - 0.5) * 0.06).clamp(0.75, 0.92);
-    let ao_bias = (0.36 + crack_mask * 0.64).clamp(0.35, 1.0);
+    let roughness =
+        (0.94 - crack_mask * 0.15 - (facet_a - 0.5) * 0.07 - ledge_top * 0.04).clamp(0.72, 0.94);
+    let ao_bias = (0.28 + crack_mask * 0.72).clamp(0.26, 1.0);
 
     LayerTexel {
         albedo,
@@ -1098,33 +1290,56 @@ fn eval_stratified_cliff_rock(u: f32, v: f32) -> LayerTexel {
     }
 }
 
-/// Evaluates seamless warm coastal beach sand with gentle wind/wave ripples.
+/// Evaluates seamless fine coastal beach sand with shell flecks and gentle wave ripples.
 fn eval_beach_sand(u: f32, v: f32) -> LayerTexel {
-    let warp = (periodic_fbm(u, v, 2, 2, 3, 1321) - 0.5) * 0.55;
-    let dune = periodic_fbm(u, v, 3, 3, 3, 1361);
-    // Gentle organic coastal wind ripples blended with broad sand-dune variation.
+    let warp = (periodic_fbm_pow2(u, v, 2, 2, 2, 1321) - 0.5) * 0.52;
+    let dune = periodic_fbm_pow2(u, v, 4, 4, 2, 1361);
+    // Gentle asymmetric coastal wind/wave ripples blended with broad dune contour.
     let phase = (v * 4.0 + u * 1.0 + warp) * TAU;
-    let ripple = (phase.sin() * 0.5 + 0.5) * 0.72 + ((phase * 2.0 - 0.6).sin() * 0.5 + 0.5) * 0.28;
-    let grain = periodic_fbm(u, v, 24, 24, 2, 1381);
-    let sparkle = periodic_fbm(u, v, 32, 32, 1, 1423);
+    let ripple = (phase.sin() * 0.5 + 0.5) * 0.70 + ((phase * 2.0 - 0.55).sin() * 0.5 + 0.5) * 0.30;
+    let grain = periodic_fbm_pow2(u, v, 32, 32, 2, 1381);
+    let fine_sparkle = periodic_fbm_pow2(u, v, 64, 64, 1, 1423);
 
-    let height = (0.28 + dune * 0.18 + ripple * 0.08 + grain * 0.09).clamp(0.20, 0.66);
+    // Scattered tiny shell flecks and rare dark basalt mineral grains.
+    let (shell_d1, shell_hash) = periodic_jitter_point_pow2(u, v, 32, 32, 0.70, 1451);
+    let shell_pick = hash_to_unit_f32(shell_hash);
+    let shell_mask = (1.0 - smoothstep(0.06, 0.16, shell_d1)) * smoothstep(0.72, 0.92, shell_pick);
+    let dark_speck =
+        (1.0 - smoothstep(0.05, 0.14, shell_d1)) * (1.0 - smoothstep(0.04, 0.14, shell_pick));
 
-    let trough_col = [0.70, 0.62, 0.48];
-    let crest_col = [0.80, 0.73, 0.58];
-    let damp_patch = [0.64, 0.56, 0.43];
-    let shell_speck = [0.89, 0.85, 0.75];
+    let height = (0.26
+        + dune * 0.18
+        + ripple * 0.09
+        + grain * 0.07
+        + (fine_sparkle - 0.5) * 0.025
+        + shell_mask * 0.03)
+        .clamp(0.18, 0.66);
+
+    let trough_col = [0.68, 0.60, 0.47];
+    let crest_col = [0.79, 0.72, 0.58];
+    let damp_patch = [0.62, 0.54, 0.42];
+    let shell_col = [0.90, 0.87, 0.79];
+    let basalt_col = [0.38, 0.35, 0.30];
 
     let sand_base = lerp_rgb(
         trough_col,
         crest_col,
-        (dune * 0.68 + ripple * 0.32).clamp(0.0, 1.0),
+        (dune * 0.64 + ripple * 0.36).clamp(0.0, 1.0),
     );
-    let sand = lerp_rgb(sand_base, damp_patch, (1.0 - dune) * 0.25);
-    let albedo = lerp_rgb(sand, shell_speck, smoothstep(0.76, 0.95, sparkle) * 0.24);
-    let roughness = (0.90 - ripple * 0.04 - dune * 0.04 - smoothstep(0.78, 0.95, sparkle) * 0.03)
-        .clamp(0.80, 0.92);
-    let ao_bias = (0.92 + ripple * 0.05 + dune * 0.03).clamp(0.88, 1.0);
+    let sand = lerp_rgb(sand_base, damp_patch, (1.0 - dune) * 0.24);
+    let sand = lerp_rgb(
+        sand,
+        shell_col,
+        (shell_mask * 0.75 + smoothstep(0.76, 0.95, fine_sparkle) * 0.18).clamp(0.0, 0.85),
+    );
+    let albedo = lerp_rgb(sand, basalt_col, dark_speck * 0.45);
+    let roughness = (0.90
+        - ripple * 0.04
+        - dune * 0.04
+        - shell_mask * 0.08
+        - smoothstep(0.78, 0.95, fine_sparkle) * 0.04)
+        .clamp(0.76, 0.92);
+    let ao_bias = (0.91 + ripple * 0.06 + dune * 0.03).clamp(0.86, 1.0);
 
     LayerTexel {
         albedo,
@@ -1134,126 +1349,138 @@ fn eval_beach_sand(u: f32, v: f32) -> LayerTexel {
     }
 }
 
-/// Periodic Voronoi query output with true perpendicular edge distance.
-struct VoronoiSample {
-    d1: f32,
-    edge_dist: f32,
-    cell_hash: u32,
-    local_offset: [f32; 2],
+/// Wraps a coordinate strictly into `[0.0, 1.0)` without integer division.
+#[inline(always)]
+fn wrap01(x: f32) -> f32 {
+    let f = x - x.floor();
+    if f >= 1.0 {
+        0.0
+    } else {
+        f
+    }
 }
 
-/// Evaluates seamless toroidal 2D Voronoi cells with true uniform-width border distances.
-fn periodic_voronoi(
+/// Fast single-pass periodic jittered feature-point lookup on a power-of-two cell grid.
+/// Returns `(distance_to_closest_feature, feature_cell_hash)`.
+#[inline]
+fn periodic_jitter_point_pow2(
     u: f32,
     v: f32,
-    cells_x: i32,
-    cells_y: i32,
+    cells_x: u32,
+    cells_y: u32,
     jitter: f32,
-    stagger_rows: bool,
     seed: u32,
-) -> VoronoiSample {
-    let px = u.rem_euclid(1.0) * cells_x as f32;
-    let py = v.rem_euclid(1.0) * cells_y as f32;
-    let base_x = px.floor() as i32;
-    let base_y = py.floor() as i32;
-    let fx = px - base_x as f32;
-    let fy = py - base_y as f32;
+) -> (f32, u32) {
+    let mask_x = cells_x - 1;
+    let mask_y = cells_y - 1;
+    let px = wrap01(u) * cells_x as f32;
+    let py = wrap01(v) * cells_y as f32;
+    let bx = px as i32;
+    let by = py as i32;
+    let fx = px - bx as f32;
+    let fy = py - by as f32;
 
-    let mut min_dist_sq = f32::INFINITY;
-    let mut best_r = [0.0_f32; 2];
-    let mut best_cell = (0_i32, 0_i32);
+    let mut min_d2 = f32::INFINITY;
     let mut best_hash = 0_u32;
-
-    // Pass 1: locate closest wrapped feature point.
-    for oy in -1..=1 {
-        for ox in -1..=1 {
-            let cy = (base_y + oy).rem_euclid(cells_y);
-            let cx = (base_x + ox).rem_euclid(cells_x);
+    for oy in -1..=1_i32 {
+        let cy = ((by + oy) as u32 & mask_y) as i32;
+        for ox in -1..=1_i32 {
+            let cx = ((bx + ox) as u32 & mask_x) as i32;
             let h = hash_u32(cx, cy, seed);
             let jx = (hash_to_unit_f32(h) - 0.5) * jitter;
             let jy = (hash_to_unit_f32(h.rotate_left(15)) - 0.5) * jitter;
-            let stagger = if stagger_rows && (cy & 1) == 1 {
-                0.25
-            } else {
-                -0.25
-            };
-            let rx = ox as f32 + 0.5 + stagger * 0.5 + jx - fx;
+            let rx = ox as f32 + 0.5 + jx - fx;
             let ry = oy as f32 + 0.5 + jy - fy;
             let d2 = rx * rx + ry * ry;
-            if d2 < min_dist_sq {
-                min_dist_sq = d2;
-                best_r = [rx, ry];
-                best_cell = (ox, oy);
+            if d2 < min_d2 {
+                min_d2 = d2;
                 best_hash = h;
             }
         }
     }
+    (min_d2.sqrt(), best_hash)
+}
 
-    // Pass 2: compute true perpendicular distance to the closest Voronoi cell edge.
-    let mut edge_dist = f32::INFINITY;
-    for oy in -1..=1 {
-        for ox in -1..=1 {
-            if (ox, oy) == best_cell {
-                continue;
-            }
-            let cy = (base_y + oy).rem_euclid(cells_y);
-            let cx = (base_x + ox).rem_euclid(cells_x);
-            let h = hash_u32(cx, cy, seed);
-            let jx = (hash_to_unit_f32(h) - 0.5) * jitter;
-            let jy = (hash_to_unit_f32(h.rotate_left(15)) - 0.5) * jitter;
-            let stagger = if stagger_rows && (cy & 1) == 1 {
-                0.25
-            } else {
-                -0.25
-            };
-            let rx = ox as f32 + 0.5 + stagger * 0.5 + jx - fx;
-            let ry = oy as f32 + 0.5 + jy - fy;
-            let diff_x = rx - best_r[0];
-            let diff_y = ry - best_r[1];
-            let len = diff_x.hypot(diff_y);
-            if len > 1e-5 {
-                let mid_x = 0.5 * (best_r[0] + rx);
-                let mid_y = 0.5 * (best_r[1] + ry);
-                let d = (mid_x * diff_x + mid_y * diff_y) / len;
-                edge_dist = edge_dist.min(d);
-            }
-        }
+/// Fast seamless periodic 2D lattice gradient noise in `[-1.0, 1.0]` for power-of-two periods.
+#[inline]
+fn periodic_gradient_noise_pow2(u: f32, v: f32, period_x: u32, period_y: u32, seed: u32) -> f32 {
+    let mask_x = period_x - 1;
+    let mask_y = period_y - 1;
+    let px = u * period_x as f32;
+    let py = v * period_y as f32;
+    let ix = px as u32;
+    let iy = py as u32;
+    let x0 = ix & mask_x;
+    let x1 = (x0 + 1) & mask_x;
+    let y0 = iy & mask_y;
+    let y1 = (y0 + 1) & mask_y;
+    let fx = px - ix as f32;
+    let fy = py - iy as f32;
+    let sx = quintic_fade(fx);
+    let sy = quintic_fade(fy);
+
+    let g00 = GRADIENTS_2D[(hash_u32(x0 as i32, y0 as i32, seed) & 15) as usize];
+    let g10 = GRADIENTS_2D[(hash_u32(x1 as i32, y0 as i32, seed) & 15) as usize];
+    let g01 = GRADIENTS_2D[(hash_u32(x0 as i32, y1 as i32, seed) & 15) as usize];
+    let g11 = GRADIENTS_2D[(hash_u32(x1 as i32, y1 as i32, seed) & 15) as usize];
+
+    let n00 = g00[0] * fx + g00[1] * fy;
+    let n10 = g10[0] * (fx - 1.0) + g10[1] * fy;
+    let n01 = g01[0] * fx + g01[1] * (fy - 1.0);
+    let n11 = g11[0] * (fx - 1.0) + g11[1] * (fy - 1.0);
+
+    let nx0 = n00 + (n10 - n00) * sx;
+    let nx1 = n01 + (n11 - n01) * sx;
+    ((nx0 + (nx1 - nx0) * sy) * SQRT_2).clamp(-1.0, 1.0)
+}
+
+/// Fast seamless periodic 2D fBm mapped onto `[0.0, 1.0]` for power-of-two base periods.
+#[inline]
+fn periodic_fbm_pow2(u: f32, v: f32, base_px: u32, base_py: u32, octaves: u32, seed: u32) -> f32 {
+    let wu = wrap01(u);
+    let wv = wrap01(v);
+    let mut sum = 0.0_f32;
+    let mut amp = 1.0_f32;
+    let mut norm = 0.0_f32;
+    let mut px = base_px.max(1);
+    let mut py = base_py.max(1);
+    for oct in 0..octaves.clamp(1, 6) {
+        let oct_seed = seed.wrapping_add(oct.wrapping_mul(1_307));
+        sum += periodic_gradient_noise_pow2(wu, wv, px, py, oct_seed) * amp;
+        norm += amp;
+        amp *= 0.5;
+        px = px.saturating_mul(2);
+        py = py.saturating_mul(2);
     }
-
-    VoronoiSample {
-        d1: min_dist_sq.sqrt(),
-        edge_dist: if edge_dist.is_finite() {
-            edge_dist.max(0.0)
-        } else {
-            0.0
-        },
-        cell_hash: best_hash,
-        local_offset: [-best_r[0], -best_r[1]],
+    if norm > 0.0 {
+        ((sum / norm) * 0.5 + 0.5).clamp(0.0, 1.0)
+    } else {
+        0.5
     }
 }
 
-/// Seamless periodic 2D lattice gradient noise in `[-1.0, 1.0]`.
+/// Seamless periodic 2D lattice gradient noise in `[-1.0, 1.0]` for arbitrary periods.
 fn periodic_gradient_noise(u: f32, v: f32, period_x: i32, period_y: i32, seed: u32) -> f32 {
-    let px = u.rem_euclid(1.0) * period_x as f32;
-    let py = v.rem_euclid(1.0) * period_y as f32;
-    let x0 = px.floor() as i32;
-    let y0 = py.floor() as i32;
+    let px = wrap01(u) * period_x as f32;
+    let py = wrap01(v) * period_y as f32;
+    let x0 = (px as i32).min(period_x - 1);
+    let y0 = (py as i32).min(period_y - 1);
+    let x1 = if x0 + 1 < period_x { x0 + 1 } else { 0 };
+    let y1 = if y0 + 1 < period_y { y0 + 1 } else { 0 };
     let fx = px - x0 as f32;
     let fy = py - y0 as f32;
     let sx = quintic_fade(fx);
     let sy = quintic_fade(fy);
 
-    let dot_grad = |ix: i32, iy: i32, dx: f32, dy: f32| -> f32 {
-        let wx = ix.rem_euclid(period_x);
-        let wy = iy.rem_euclid(period_y);
-        let g = GRADIENTS_2D[(hash_u32(wx, wy, seed) & 15) as usize];
-        g[0] * dx + g[1] * dy
-    };
+    let g00 = GRADIENTS_2D[(hash_u32(x0, y0, seed) & 15) as usize];
+    let g10 = GRADIENTS_2D[(hash_u32(x1, y0, seed) & 15) as usize];
+    let g01 = GRADIENTS_2D[(hash_u32(x0, y1, seed) & 15) as usize];
+    let g11 = GRADIENTS_2D[(hash_u32(x1, y1, seed) & 15) as usize];
 
-    let n00 = dot_grad(x0, y0, fx, fy);
-    let n10 = dot_grad(x0 + 1, y0, fx - 1.0, fy);
-    let n01 = dot_grad(x0, y0 + 1, fx, fy - 1.0);
-    let n11 = dot_grad(x0 + 1, y0 + 1, fx - 1.0, fy - 1.0);
+    let n00 = g00[0] * fx + g00[1] * fy;
+    let n10 = g10[0] * (fx - 1.0) + g10[1] * fy;
+    let n01 = g01[0] * fx + g01[1] * (fy - 1.0);
+    let n11 = g11[0] * (fx - 1.0) + g11[1] * (fy - 1.0);
 
     let nx0 = n00 + (n10 - n00) * sx;
     let nx1 = n01 + (n11 - n01) * sx;
@@ -1889,5 +2116,79 @@ mod tests {
                 "resampled normal XY length must stay <= 1: ({nx}, {ny})"
             );
         }
+    }
+
+    #[test]
+    fn high_res_512_synthesis_and_max_tile_resolution_1024() {
+        let mut stack = TerrainMaterialStack::crpg_coastal_village(32);
+        stack.tile_resolution = 512;
+        assert_eq!(stack.effective_tile_resolution(), 512);
+        stack.tile_resolution = 1024;
+        assert_eq!(stack.effective_tile_resolution(), 1024);
+        stack.tile_resolution = 4096;
+        assert_eq!(stack.effective_tile_resolution(), 1024);
+
+        let cobble = TerrainLayerTextures::synthesize(TerrainLayerPreset::Cobblestone, 512);
+        assert!(cobble.is_valid());
+        assert_eq!(cobble.resolution, 512);
+        assert_eq!(cobble.albedo_roughness_rgba.len(), 512 * 512 * 4);
+        assert_eq!(cobble.normal_height_rgba.len(), 512 * 512 * 4);
+
+        let (nh_chunks, _) = cobble.normal_height_rgba.as_chunks::<4>();
+        let (ar_chunks, _) = cobble.albedo_roughness_rgba.as_chunks::<4>();
+        let mut mortar_count = 0_usize;
+        let mut cap_count = 0_usize;
+        let mut min_rough = 1.0_f32;
+        let mut max_rough = 0.0_f32;
+        for (nh, ar) in nh_chunks.iter().zip(ar_chunks.iter()) {
+            let h = f32::from(nh[3]) / 255.0;
+            let r = f32::from(ar[3]) / 255.0;
+            if h <= 0.18 {
+                mortar_count += 1;
+            }
+            if h >= 0.62 {
+                cap_count += 1;
+                min_rough = min_rough.min(r);
+                max_rough = max_rough.max(r);
+            }
+        }
+        assert!(
+            mortar_count > 10_000 && cap_count > 120_000,
+            "512px ashlar cobblestone must have crisp mortar joints ({mortar_count}) and proud faces ({cap_count})"
+        );
+        assert!(
+            min_rough >= 0.54 && max_rough <= 0.90 && (max_rough - min_rough) > 0.12,
+            "stone faces must span realistic granite roughness variation: [{min_rough}, {max_rough}]"
+        );
+    }
+
+    #[test]
+    fn pom_and_anti_tiling_defaults_presets_fingerprint_and_serde_compat() {
+        let def = TerrainMaterialStack::default();
+        assert_eq!(def.parallax_scale, 0.0);
+        assert_eq!(def.anti_tiling, 0.0);
+
+        let village = TerrainMaterialStack::crpg_coastal_village(64);
+        assert!((village.parallax_scale - 0.045).abs() < 1e-6);
+        assert!((village.anti_tiling - 0.85).abs() < 1e-6);
+
+        let mut edited = village.clone();
+        let fp0 = edited.fingerprint();
+        edited.parallax_scale = 0.08;
+        let fp1 = edited.fingerprint();
+        assert_ne!(fp0, fp1, "changing parallax_scale must change fingerprint");
+        edited.anti_tiling = 0.25;
+        let fp2 = edited.fingerprint();
+        assert_ne!(fp1, fp2, "changing anti_tiling must change fingerprint");
+
+        // Legacy JSON missing `parallax_scale` and `anti_tiling` must deserialize cleanly to 0.0.
+        let mut legacy_val = serde_json::to_value(&village).expect("to_value");
+        let obj = legacy_val.as_object_mut().expect("JSON object");
+        obj.remove("parallax_scale");
+        obj.remove("anti_tiling");
+        let parsed: TerrainMaterialStack =
+            serde_json::from_value(legacy_val).expect("deserialize legacy TerrainMaterialStack");
+        assert_eq!(parsed.parallax_scale, 0.0);
+        assert_eq!(parsed.anti_tiling, 0.0);
     }
 }

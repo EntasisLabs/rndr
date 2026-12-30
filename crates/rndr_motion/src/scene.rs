@@ -259,6 +259,31 @@ impl ViewMode {
     }
 }
 
+/// Filmic tone mapping curve applied during final HDR-to-display compositing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TonemapMode {
+    /// Hybrid SDR-preserving AgX curve (default, matches the RNDR Fold baseline).
+    #[default]
+    PreserveSdr,
+    /// Full Troy Sobotka AgX filmic curve with smooth highlight desaturation and grounded shadows.
+    AgxFilmic,
+    /// Fitted Stephen Hill / ACES filmic curve for crisp high-contrast cinematic grading.
+    AcesFilmic,
+}
+
+impl TonemapMode {
+    /// Numeric code matching `placed.post.z` in `viewport.wgsl`.
+    #[cfg(feature = "viewport")]
+    pub(crate) fn as_f32(self) -> f32 {
+        match self {
+            Self::PreserveSdr => 0.0,
+            Self::AgxFilmic => 1.0,
+            Self::AcesFilmic => 2.0,
+        }
+    }
+}
+
 /// Cinematic post-processing settings: Bokeh DoF, camera motion blur, lens effects, and color grading.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -436,6 +461,12 @@ pub struct Scene3d {
     pub taa: Option<TaaConfig>,
     /// Opt-in PCSS contact-hardening soft penumbra shadow scale (`0.0` keeps Fold 5×5 tent PCF).
     pub soft_penumbra: f32,
+    /// Opt-in screen-space contact shadow strength (`0.0` disables; `0.0..=1.0` grounds props and boots).
+    pub contact_shadow_strength: f32,
+    /// Opt-in filmic tone mapping curve ([`TonemapMode::PreserveSdr`] keeps the Fold baseline).
+    pub tonemap: TonemapMode,
+    /// Opt-in CSM shadow map cascade resolution in texels (`0` keeps Fold automatic resolution; non-zero clamps to `256..=2048`).
+    pub shadow_map_resolution: u32,
 }
 
 impl Default for Scene3d {
@@ -465,6 +496,9 @@ impl Default for Scene3d {
             decals: Vec::new(),
             taa: None,
             soft_penumbra: 0.0,
+            contact_shadow_strength: 0.0,
+            tonemap: TonemapMode::PreserveSdr,
+            shadow_map_resolution: 0,
         }
     }
 }
@@ -1327,6 +1361,26 @@ mod tests {
             });
             let hit = scene.pick([0.5, 0.5], 1.0).expect("it is in the middle");
             assert!((hit.distance - 4.0).abs() < 0.01, "{hit:?}");
+        }
+    }
+
+    #[test]
+    fn photoreal_opt_in_fields_default_to_fold_baseline() {
+        assert_eq!(TonemapMode::default(), TonemapMode::PreserveSdr);
+        let scene = Scene3d::default();
+        assert_eq!(scene.contact_shadow_strength, 0.0);
+        assert_eq!(scene.tonemap, TonemapMode::PreserveSdr);
+        assert_eq!(scene.shadow_map_resolution, 0);
+
+        for mode in [
+            TonemapMode::PreserveSdr,
+            TonemapMode::AgxFilmic,
+            TonemapMode::AcesFilmic,
+        ] {
+            let json = serde_json::to_string(&mode).expect("serialize TonemapMode");
+            let decoded: TonemapMode =
+                serde_json::from_str(&json).expect("deserialize TonemapMode");
+            assert_eq!(decoded, mode);
         }
     }
 }

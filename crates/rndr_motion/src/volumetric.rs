@@ -1255,6 +1255,7 @@ mod tests {
             }
         }
 
+        let _gpu_guard = crate::test_gpu_lock();
         let mut gpu = match Exporter::new() {
             Ok(gpu) => gpu,
             Err(_) => return,
