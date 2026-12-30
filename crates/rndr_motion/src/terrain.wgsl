@@ -541,30 +541,32 @@ fn terrain_vs(in: TerrainVertexIn) -> TerrainOut {
 }
 
 @fragment
+fn terrain_legacy_fs(in: TerrainOut) -> @location(0) vec4<f32> {
+    let n = normalize(in.normal);
+    // Legacy vertex-color path (100% preserved when `Terrain::materials` is `None`).
+    let detail = (noise(in.world.xz * 0.45) - 0.5) * 0.10
+        + (noise(in.world.xz * 2.3 + vec2<f32>(11.7, 5.3)) - 0.5) * 0.06;
+    let albedo = max(in.color * (1.0 + detail), vec3<f32>(0.0));
+    let mat = PbrSurface(
+        albedo,
+        0.0,
+        clamp(in.roughness, 0.04, 1.0),
+        0.0,
+        1.0,
+        vec3<f32>(0.0),
+        1.0,
+        0.0,
+        false,
+        STUFF_PLAIN,
+        vec3<f32>(0.0, 1.0, 0.0),
+        n,
+    );
+    return shade_pbr(mat, in.world, n, 0.0, in.clip.xy, vec3<f32>(0.0), vec3<f32>(0.0));
+}
+
+@fragment
 fn terrain_fs(in: TerrainOut) -> @location(0) vec4<f32> {
     let n = normalize(in.normal);
-    if terrain_mat.params0.x < 0.5 {
-        // Legacy vertex-color path (100% preserved when `Terrain::materials` is `None`).
-        let detail = (noise(in.world.xz * 0.45) - 0.5) * 0.10
-            + (noise(in.world.xz * 2.3 + vec2<f32>(11.7, 5.3)) - 0.5) * 0.06;
-        let albedo = max(in.color * (1.0 + detail), vec3<f32>(0.0));
-        let mat = PbrSurface(
-            albedo,
-            0.0,
-            clamp(in.roughness, 0.04, 1.0),
-            0.0,
-            1.0,
-            vec3<f32>(0.0),
-            1.0,
-            0.0,
-            false,
-            STUFF_PLAIN,
-            vec3<f32>(0.0, 1.0, 0.0),
-            n,
-        );
-        return shade_pbr(mat, in.world, n, 0.0, in.clip.xy, vec3<f32>(0.0), vec3<f32>(0.0));
-    }
-
     let pbr = evaluate_terrain_pbr(in.world, n, frame.eye.xyz);
     let mat = PbrSurface(
         pbr.albedo,
@@ -607,15 +609,17 @@ fn terrain_gbuf_vs(in: TerrainVertexIn) -> TerrainGbufOut {
 }
 
 @fragment
+fn terrain_legacy_gbuf_fs(in: TerrainGbufOut) -> GbufTarget {
+    let n = normalize(in.normal);
+    return GbufTarget(
+        vec4<f32>(n * 0.5 + 0.5, clamp(in.roughness, 0.04, 1.0)),
+        vec4<f32>(0.04, 0.04, 0.04, 0.0),
+    );
+}
+
+@fragment
 fn terrain_gbuf_fs(in: TerrainGbufOut) -> GbufTarget {
     let n = normalize(in.normal);
-    if terrain_mat.params0.x < 0.5 {
-        return GbufTarget(
-            vec4<f32>(n * 0.5 + 0.5, clamp(in.roughness, 0.04, 1.0)),
-            vec4<f32>(0.04, 0.04, 0.04, 0.0),
-        );
-    }
-
     let pbr = evaluate_terrain_pbr(in.world, n, pass_view.eye.xyz);
     return GbufTarget(
         vec4<f32>(pbr.world_normal * 0.5 + 0.5, clamp(pbr.roughness, 0.04, 1.0)),
