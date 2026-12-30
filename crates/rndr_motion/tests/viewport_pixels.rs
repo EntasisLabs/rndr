@@ -4552,3 +4552,464 @@ fn water_tropical_cove_renders_absorption_foam_caustics_wet_sand_and_restores_fo
         "advancing water.time must animate wave normals, caustics, and foam (anim_changed={anim_changed})"
     );
 }
+
+fn maybe_dump_wave2_png(name: &str, image: &rndr_render::RgbaImage) {
+    if let Ok(dir) = std::env::var("RNDR_DUMP_WAVE2_PROOFS_DIR") {
+        let path = std::path::Path::new(&dir);
+        let _ = std::fs::create_dir_all(path);
+        if let Ok(png) = rndr_render::encode_png(image) {
+            let _ = std::fs::write(path.join(name), png);
+        }
+    }
+}
+
+#[test]
+fn vegetation_biome_multi_species_canopy_shadows_wind_residency_and_restores_fold() {
+    use rndr_motion::{Terrain, TerrainMaterialStack, VegetationField, VegetationResidencyStats};
+    use rndr_render::{EffectContext, GpuEffect};
+    use std::sync::Mutex;
+
+    const W: u32 = 512;
+    const H: u32 = 320;
+
+    struct ObservedViewport(Arc<Mutex<Viewport>>);
+    impl GpuEffect for ObservedViewport {
+        fn draw(&mut self, cx: &mut EffectContext<'_>) {
+            self.0.lock().unwrap().draw(cx);
+        }
+    }
+
+    // Build a sunlit CRPG coastal meadow with a winding cobblestone village road and rocky ridge.
+    let res = 64u32;
+    let size = 36.0_f32;
+    let mut heights = Vec::with_capacity((res * res) as usize);
+    for gz in 0..res {
+        let z = ((gz as f32) / ((res - 1) as f32) - 0.5) * size;
+        for gx in 0..res {
+            let x = ((gx as f32) / ((res - 1) as f32) - 0.5) * size;
+            let gentle = 0.42 * (x * 0.16).sin() * (z * 0.14).cos() + 0.22 * ((x + z) * 0.22).cos();
+            let ridge = if z < -8.5 {
+                ((-8.5 - z) * 0.65).clamp(0.0, 4.8)
+            } else {
+                0.0
+            };
+            heights.push(gentle + ridge);
+        }
+    }
+
+    let mut terrain = Terrain {
+        size,
+        resolution: res,
+        height_scale: 5.0,
+        rock_slope: 0.34,
+        snow_height: 20.0,
+        heights: Some(heights),
+        ..Terrain::default()
+    };
+    let mut stack = TerrainMaterialStack::crpg_coastal_village(128);
+    let road_pts = [
+        [-2.4, 15.0],
+        [-1.0, 6.0],
+        [0.4, -1.0],
+        [2.2, -9.0],
+        [3.6, -15.0],
+    ];
+    stack
+        .splat
+        .paint_polyline_road(size, &road_pts, 1.85, 1.1, 2, 1);
+    terrain = terrain.with_materials(stack);
+
+    let mut veg_base = VegetationField::crpg_coastal_meadow(size, 4242);
+    veg_base.chunk_size = 9.0;
+    veg_base
+        .mask
+        .exclude_polyline_road(size, &road_pts, 2.25, 1.25);
+
+    let make_scene = |vegetation: Option<VegetationField>| Scene3d {
+        camera: OrbitCamera {
+            target: Vec3::new(-0.8, 1.1, -2.6),
+            yaw: -0.18,
+            pitch: 0.46,
+            distance: 15.8,
+            ..OrbitCamera::default()
+        },
+        light: Light {
+            toward: Vec3::new(0.62, 0.64, 0.45).normalize(),
+            color: Color::rgb(1.0, 0.96, 0.88),
+            intensity: 1.5,
+            ambient: 0.16,
+            ..Light::default()
+        },
+        floor: Floor::None,
+        sky: Some(Sky::new(SkyKind::Day)),
+        terrain: Some(terrain.clone()),
+        vegetation,
+        ao_strength: 0.55,
+        camera_cut: true,
+        ..Scene3d::default()
+    };
+
+    let shared = SharedScene::default();
+    let viewport = Arc::new(Mutex::new(Viewport::new(Arc::clone(&shared))));
+    assert_eq!(
+        viewport.lock().unwrap().vegetation_residency_stats(),
+        VegetationResidencyStats::default(),
+        "before first draw, GPU vegetation residency must be zero"
+    );
+
+    let mut app = App::new();
+    {
+        let world = app.world_mut();
+        world.insert_resource(WindowArea::new(W as f32, H as f32));
+        let mut effects = GpuEffects::new();
+        effects.insert(1, ObservedViewport(Arc::clone(&viewport)));
+        world.insert_resource(effects);
+        world.spawn((
+            Layout {
+                width: Size::Fill,
+                height: Size::Fill,
+                ..Layout::column()
+            },
+            EffectSlot::new(1),
+        ));
+    }
+
+    let mut gpu = Exporter::new().expect("headless Vulkan exporter");
+    let mut render = |scene: Scene3d| -> rndr_render::RgbaImage {
+        *shared.lock().unwrap() = scene;
+        app.update();
+        let frame = rndr_paint::frame(&mut app);
+        gpu.render_frame(Some(app.world()), &frame, W, H, 1.0)
+            .unwrap()
+    };
+
+    // 1. Bare terrain baseline (RNDR Fold).
+    let bare_a = render(make_scene(None));
+    maybe_dump_wave2_png("wave2_vegetation_bare_terrain.png", &bare_a);
+
+    // 2. Full multi-species coastal meadow at wind_time = 0.0.
+    let veg_t0_img = render(make_scene(Some(veg_base.clone())));
+    maybe_dump_wave2_png("wave2_vegetation_coastal_meadow.png", &veg_t0_img);
+    let stats_full = viewport.lock().unwrap().vegetation_residency_stats();
+    assert!(
+        stats_full.resident_chunks > 0
+            && stats_full.visible_camera_chunks > 0
+            && stats_full.shadow_caster_chunks > 0
+            && stats_full.resident_instances > 100,
+        "multi-species coastal meadow must populate resident chunks, camera/shadow visibility, and instances: {stats_full:?}"
+    );
+
+    // 3. Advance wind time & strength — canopy silhouettes and wind-swayed shadows must visibly animate.
+    let mut veg_wind = veg_base.clone();
+    veg_wind.wind_time = 2.6;
+    veg_wind.wind_strength = 0.52;
+    let veg_t1_img = render(make_scene(Some(veg_wind)));
+
+    // 4. Tighten residency budget to 2 chunks — RNDR Fold residency manager must evict distant chunks cleanly.
+    let mut veg_capped = veg_base.clone();
+    veg_capped.max_resident_chunks = 2;
+    let _veg_capped_img = render(make_scene(Some(veg_capped)));
+    let stats_capped = viewport.lock().unwrap().vegetation_residency_stats();
+    assert!(
+        stats_capped.resident_chunks <= 2 && stats_capped.evicted_chunks > 0,
+        "tightening max_resident_chunks must cap residency and evict distant chunks: {stats_capped:?}"
+    );
+
+    // 5. Disabling vegetation restores exact byte-for-byte RNDR Fold pixels.
+    let bare_b = render(make_scene(None));
+    assert_eq!(
+        bare_a.rgba, bare_b.rgba,
+        "disabling scene.vegetation must restore byte-identical RNDR Fold baseline pixels"
+    );
+
+    let (bare_px, rem0) = bare_a.rgba.as_chunks::<4>();
+    let (v0_px, rem1) = veg_t0_img.rgba.as_chunks::<4>();
+    let (v1_px, rem2) = veg_t1_img.rgba.as_chunks::<4>();
+    assert!(rem0.is_empty() && rem1.is_empty() && rem2.is_empty());
+
+    let mut veg_changed = 0usize;
+    let mut wind_changed = 0usize;
+    let mut green_canopy_px = 0usize;
+    for y in (H / 8)..(H * 15 / 16) {
+        for x in 8..(W - 8) {
+            let idx = (y * W + x) as usize;
+            let [br, bg, bb, _] = bare_px[idx];
+            let [r0, g0, b0, _] = v0_px[idx];
+            let [r1, g1, b1, _] = v1_px[idx];
+            let d = u32::from(br.abs_diff(r0))
+                + u32::from(bg.abs_diff(g0))
+                + u32::from(bb.abs_diff(b0));
+            if d > 18 {
+                veg_changed += 1;
+            }
+            if g0 > r0.saturating_add(10) && g0 > b0.saturating_add(12) {
+                green_canopy_px += 1;
+            }
+            let wd = u32::from(r0.abs_diff(r1))
+                + u32::from(g0.abs_diff(g1))
+                + u32::from(b0.abs_diff(b1));
+            if wd > 8 {
+                wind_changed += 1;
+            }
+        }
+    }
+    assert!(
+        veg_changed > 12_000 && green_canopy_px > 8_000,
+        "multi-species vegetation must substantially populate the coastal meadow (veg_changed={veg_changed}, green_canopy_px={green_canopy_px})"
+    );
+    assert!(
+        wind_changed > 1_000,
+        "advancing vegetation wind_time must visibly animate foliage & canopy shadows (wind_changed={wind_changed})"
+    );
+}
+
+#[test]
+fn lightmap_baked_contact_ao_color_bounce_and_character_probes_restore_fold() {
+    use rndr_motion::{
+        bake_scene_lightmap_with_canopies, extract_character_probes, LightProbe, LightmapConfig,
+        SceneLightmap, SculptMesh, MAX_LOCAL_PROBES,
+    };
+
+    const W: u32 = 512;
+    const H: u32 = 320;
+
+    // Build a sunlit Mediterranean courtyard with:
+    // - Left: tall sunlit terracotta-orange stucco wall (emits warm 1-bounce color bleed onto floor)
+    // - Right: deep stone colonnade / porch overhang (produces strong baked contact AO in shaded alcove)
+    // - Center-front: a dynamic skinned character statue lit by auto-extracted L1 SH LightProbes
+    let char_glb = SculptMesh::subdivided_cube(0.85, 2).to_glb(
+        "CourtyardHero",
+        Color::rgb(0.88, 0.86, 0.82),
+        Look {
+            roughness: Some(0.55),
+            ..Look::default()
+        },
+    );
+    let char_model = Arc::new(Model::read(char_glb).expect("hero GLB parses"));
+    let mut char_project = Project::default();
+    char_project
+        .add_model(char_model, "Hero", Vec3::new(0.2, 0.9, 1.4))
+        .expect("add hero model");
+    let hero_template = char_project.document().scene(0.0, OrbitCamera::default());
+
+    let build_base_scene = |lightmap: Option<SceneLightmap>, probes: Vec<LightProbe>| {
+        let mut scene = Scene3d {
+            camera: OrbitCamera {
+                target: Vec3::new(0.1, 1.1, 0.0),
+                yaw: 0.14,
+                pitch: 0.40,
+                distance: 11.2,
+                ..OrbitCamera::default()
+            },
+            light: Light {
+                // Low warm afternoon sun coming from +X/+Z hitting the left terracotta wall directly.
+                toward: Vec3::new(0.72, 0.56, 0.41).normalize(),
+                color: Color::rgb(1.0, 0.95, 0.86),
+                intensity: 1.55,
+                ambient: 0.28,
+                ..Light::default()
+            },
+            floor: Floor::None,
+            sky: Some(Sky::new(SkyKind::Day)),
+            ao_strength: 0.35,
+            lightmap,
+            probes,
+            camera_cut: true,
+            ..Scene3d::default()
+        };
+
+        // Keep hero bones & skin first so indices stay stable.
+        scene.cubes.extend(hero_template.cubes.clone());
+        scene.skins.extend(hero_template.skins.clone());
+
+        // Neutral light limestone courtyard floor slab (y = 0 top surface).
+        scene.cubes.push(Cube {
+            position: Vec3::new(0.0, -0.25, 0.0),
+            scale: Vec3::new(16.0, 0.5, 16.0),
+            color: Color::rgb(0.76, 0.75, 0.73),
+            look: Look {
+                roughness: Some(0.82),
+                ..Look::default()
+            },
+            ..Cube::default()
+        });
+
+        // Left sunlit terracotta stucco wall (bright orange-red facing +X toward the sun!).
+        scene.cubes.push(Cube {
+            position: Vec3::new(-3.2, 2.2, -0.5),
+            scale: Vec3::new(0.55, 4.4, 7.6),
+            color: Color::rgb(0.92, 0.26, 0.10),
+            look: Look {
+                roughness: Some(0.78),
+                ..Look::default()
+            },
+            ..Cube::default()
+        });
+
+        // Back warm sandstone garden wall connecting terracotta wall & colonnade.
+        scene.cubes.push(Cube {
+            position: Vec3::new(0.3, 1.8, -4.2),
+            scale: Vec3::new(7.8, 3.6, 0.55),
+            color: Color::rgb(0.72, 0.65, 0.54),
+            look: Look {
+                roughness: Some(0.85),
+                ..Look::default()
+            },
+            ..Cube::default()
+        });
+
+        // Right deep stone porch / colonnade overhang (roof slab + 3 stone pillars + back wall)
+        // to produce unmistakable baked contact AO underneath!
+        scene.cubes.push(Cube {
+            position: Vec3::new(2.9, 2.55, -1.2),
+            scale: Vec3::new(4.2, 0.45, 5.8),
+            color: Color::rgb(0.58, 0.56, 0.52),
+            look: Look {
+                roughness: Some(0.88),
+                ..Look::default()
+            },
+            ..Cube::default()
+        });
+        scene.cubes.push(Cube {
+            position: Vec3::new(4.8, 1.25, -1.2),
+            scale: Vec3::new(0.45, 2.5, 5.8),
+            color: Color::rgb(0.60, 0.57, 0.53),
+            look: Look {
+                roughness: Some(0.88),
+                ..Look::default()
+            },
+            ..Cube::default()
+        });
+        for &pz in &[-3.6_f32, -1.2, 1.2] {
+            scene.cubes.push(Cube {
+                position: Vec3::new(1.1, 1.25, pz),
+                scale: Vec3::new(0.42, 2.5, 0.42),
+                color: Color::rgb(0.66, 0.62, 0.56),
+                look: Look {
+                    roughness: Some(0.85),
+                    ..Look::default()
+                },
+                ..Cube::default()
+            });
+        }
+        scene
+    };
+
+    let base_scene = build_base_scene(None, Vec::new());
+    let canopies = [(Vec3::new(-1.8, 3.3, 2.6), 1.65, [0.18, 0.42, 0.14])];
+    let lm_cfg = LightmapConfig {
+        resolution: 64,
+        samples_per_texel: 40,
+        ao_radius: 5.5,
+        ao_strength: 0.92,
+        bounce_strength: 1.0,
+        sun_bounce_intensity: 2.1,
+        denoise_passes: 2,
+        ..LightmapConfig::default()
+    };
+    let (lightmap, bake_stats) = bake_scene_lightmap_with_canopies(&base_scene, &canopies, &lm_cfg);
+    assert!(
+        bake_stats.texels_baked == 64 * 64
+            && bake_stats.occluder_boxes >= 6
+            && bake_stats.occluder_canopies == 1
+            && bake_stats.min_ao < 0.45,
+        "baked courtyard lightmap must capture real static boxes, canopy, and deep contact AO: {bake_stats:?}"
+    );
+    let char_probes = extract_character_probes(&base_scene, &lightmap, [4, 4], 1.1);
+    assert!(
+        !char_probes.is_empty() && char_probes.len() <= MAX_LOCAL_PROBES,
+        "extract_character_probes must emit valid bounded probes for dynamic skins: {}",
+        char_probes.len()
+    );
+
+    let shared = SharedScene::default();
+    let mut app = App::new();
+    {
+        let world = app.world_mut();
+        world.insert_resource(WindowArea::new(W as f32, H as f32));
+        let mut effects = GpuEffects::new();
+        effects.insert(1, Viewport::new(Arc::clone(&shared)));
+        world.insert_resource(effects);
+        world.spawn((
+            Layout {
+                width: Size::Fill,
+                height: Size::Fill,
+                ..Layout::column()
+            },
+            EffectSlot::new(1),
+        ));
+    }
+
+    let mut gpu = Exporter::new().expect("headless Vulkan exporter");
+    let mut render = |scene: Scene3d| -> rndr_render::RgbaImage {
+        *shared.lock().unwrap() = scene;
+        app.update();
+        let frame = rndr_paint::frame(&mut app);
+        gpu.render_frame(Some(app.world()), &frame, W, H, 1.0)
+            .unwrap()
+    };
+
+    let unbaked_a = render(build_base_scene(None, Vec::new()));
+    maybe_dump_wave2_png("wave2_lightmap_unbaked_fold.png", &unbaked_a);
+
+    let baked_img = render(build_base_scene(Some(lightmap), char_probes));
+    maybe_dump_wave2_png("wave2_lightmap_baked_bounce_ao.png", &baked_img);
+
+    let unbaked_b = render(build_base_scene(None, Vec::new()));
+
+    // 1. Disabling lightmap & probes restores exact byte-for-byte RNDR Fold pixels.
+    assert_eq!(
+        unbaked_a.rgba, unbaked_b.rgba,
+        "disabling scene.lightmap and probes must restore byte-identical RNDR Fold pixels"
+    );
+
+    let (unb_px, rem0) = unbaked_a.rgba.as_chunks::<4>();
+    let (bak_px, rem1) = baked_img.rgba.as_chunks::<4>();
+    assert!(rem0.is_empty() && rem1.is_empty());
+
+    let mut changed = 0usize;
+    let mut darkened_under_porch = 0usize;
+    let mut warmth_shift_sum = 0_i64;
+    let mut warmth_samples = 0_i64;
+    for y in (H / 3)..(H * 9 / 10) {
+        for x in 12..(W - 12) {
+            let idx = (y * W + x) as usize;
+            let [ur, ug, ub, _] = unb_px[idx];
+            let [br, bg, bb, _] = bak_px[idx];
+            let d = u32::from(ur.abs_diff(br))
+                + u32::from(ug.abs_diff(bg))
+                + u32::from(ub.abs_diff(bb));
+            if d > 8 {
+                changed += 1;
+            }
+            // Right half (porch colonnade floor): baked contact AO darkens the occluded alcove.
+            if x > W / 2 && y > H / 2 {
+                let u_lum = u32::from(ur) + u32::from(ug) + u32::from(ub);
+                let b_lum = u32::from(br) + u32::from(bg) + u32::from(bb);
+                if b_lum + 10 < u_lum {
+                    darkened_under_porch += 1;
+                }
+            }
+            // Left-center floor beside sunlit terracotta wall: baked 1-bounce warms (R - B).
+            if x > W / 5 && x < W / 2 && y > H * 3 / 5 {
+                let u_warm = i64::from(ur) - i64::from(ub);
+                let b_warm = i64::from(br) - i64::from(bb);
+                warmth_shift_sum += b_warm - u_warm;
+                warmth_samples += 1;
+            }
+        }
+    }
+    let mean_warmth_shift = warmth_shift_sum as f64 / warmth_samples.max(1) as f64;
+    assert!(
+        changed > 4_000,
+        "baked scene lightmap must visibly transform static courtyard lighting (changed={changed})"
+    );
+    assert!(
+        darkened_under_porch > 800,
+        "baked contact AO must decisively darken the stone porch alcove (darkened_under_porch={darkened_under_porch})"
+    );
+    assert!(
+        mean_warmth_shift > 2.0,
+        "1-bounce terracotta wall color bleeding must measurably warm the adjacent floor (mean_warmth_shift={mean_warmth_shift:.2})"
+    );
+}

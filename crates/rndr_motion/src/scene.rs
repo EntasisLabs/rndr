@@ -10,11 +10,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::document::{color, Look, Sky};
 use crate::form::Form;
+use crate::lightmap::SceneLightmap;
 use crate::model::Model;
 use crate::paint3d::PaintCanvas3d;
 use crate::probes::LightProbe;
 use crate::taa::TaaConfig;
 use crate::terrain::Terrain;
+use crate::vegetation::VegetationField;
 use crate::volumetric::VolumetricAtmosphere;
 use crate::water::WaterSurface;
 
@@ -422,6 +424,11 @@ pub struct Scene3d {
     pub volumetrics: Option<VolumetricAtmosphere>,
     /// Opt-in production HDR water surface with depth absorption, waves, caustics, foam, and wet sand (`None` disables).
     pub water: Option<WaterSurface>,
+    /// Opt-in multi-species instanced vegetation and biome scatter field bound to [`Self::terrain`] (`None` disables).
+    pub vegetation: Option<VegetationField>,
+    /// Opt-in baked static scene lightmap for indirect bounce irradiance and contact occlusion (`None` disables).
+    /// Static surfaces sample this lightmap while dynamic [`Self::skins`] characters rely on [`Self::probes`].
+    pub lightmap: Option<SceneLightmap>,
     /// Opt-in 16-phase Halton Temporal Anti-Aliasing configuration (`None` disables).
     pub taa: Option<TaaConfig>,
     /// Opt-in PCSS contact-hardening soft penumbra shadow scale (`0.0` keeps Fold 5×5 tent PCF).
@@ -450,6 +457,8 @@ impl Default for Scene3d {
             probes: Vec::new(),
             volumetrics: None,
             water: None,
+            vegetation: None,
+            lightmap: None,
             taa: None,
             soft_penumbra: 0.0,
         }
