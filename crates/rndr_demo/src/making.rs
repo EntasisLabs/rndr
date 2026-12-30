@@ -77,6 +77,7 @@ pub fn camera(eye: Vec3, target: Vec3, degrees: f32) -> OrbitCamera {
         distance: back.length(),
         fov_y: degrees.to_radians(),
         fit: 0.0,
+        ortho_height: None,
     }
 }
 

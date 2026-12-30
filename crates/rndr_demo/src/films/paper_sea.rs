@@ -106,7 +106,7 @@ fn round(points: &[[f32; 2]]) -> Path {
 fn swell(layer: usize, x: f32, at: f32) -> f32 {
     let n = layer as f32;
     let long = 330.0 + n * 46.0;
-    let drift = at * (16.0 + n * 11.0) * if layer % 2 == 0 { 1.0 } else { -1.0 };
+    let drift = at * (16.0 + n * 11.0) * if layer.is_multiple_of(2) { 1.0 } else { -1.0 };
     let turn = (x + drift + n * 137.0) / long * TAU;
     // Round below and pointed above, as paper waves are.
     let crest = 1.0 - (turn * 0.5).sin().abs();
