@@ -16,6 +16,7 @@ use crate::probes::LightProbe;
 use crate::taa::TaaConfig;
 use crate::terrain::Terrain;
 use crate::volumetric::VolumetricAtmosphere;
+use crate::water::WaterSurface;
 
 /// Straight up or down has no yaw, so the camera stops just short of it.
 const PITCH_LIMIT: f32 = 1.55;
@@ -419,6 +420,8 @@ pub struct Scene3d {
     pub probes: Vec<LightProbe>,
     /// Opt-in 3D raymarched volumetric clouds and drifting valley ground mist (`None` disables).
     pub volumetrics: Option<VolumetricAtmosphere>,
+    /// Opt-in production HDR water surface with depth absorption, waves, caustics, foam, and wet sand (`None` disables).
+    pub water: Option<WaterSurface>,
     /// Opt-in 16-phase Halton Temporal Anti-Aliasing configuration (`None` disables).
     pub taa: Option<TaaConfig>,
     /// Opt-in PCSS contact-hardening soft penumbra shadow scale (`0.0` keeps Fold 5×5 tent PCF).
@@ -446,6 +449,7 @@ impl Default for Scene3d {
             camera_cut: false,
             probes: Vec::new(),
             volumetrics: None,
+            water: None,
             taa: None,
             soft_penumbra: 0.0,
         }

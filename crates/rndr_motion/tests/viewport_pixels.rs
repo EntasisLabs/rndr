@@ -4203,3 +4203,352 @@ fn viewport_skin_gpu_cache_uploads_swaps_lod_and_evicts_to_zero() {
         "clearing scene.skins must evict all GPU skin buffers and textures to 0 bytes"
     );
 }
+
+fn maybe_dump_wave1_png(name: &str, image: &rndr_render::RgbaImage) {
+    if let Ok(dir) = std::env::var("RNDR_DUMP_WAVE1_PROOFS_DIR") {
+        let path = std::path::Path::new(&dir);
+        let _ = std::fs::create_dir_all(path);
+        if let Ok(png) = rndr_render::encode_png(image) {
+            let _ = std::fs::write(path.join(name), png);
+        }
+    }
+}
+
+#[test]
+fn terrain_pbr_height_blend_cobblestone_and_triplanar_cliffs_render_and_restore_fold() {
+    use rndr_motion::{Terrain, TerrainMaterialStack};
+
+    const W: u32 = 384;
+    const H: u32 = 216;
+
+    // Sculpt a sloped CRPG road crossing grassy ground toward a steep stratified cliff ridge.
+    let res = 64u32;
+    let size = 32.0_f32;
+    let mut heights = Vec::with_capacity((res * res) as usize);
+    for gz in 0..res {
+        let z = ((gz as f32) / ((res - 1) as f32) - 0.5) * size;
+        for gx in 0..res {
+            let x = ((gx as f32) / ((res - 1) as f32) - 0.5) * size;
+            // Gentle undulating valley floor + steep cliff shelf along z < -4.0.
+            let gentle = 0.28 * (x * 0.22).sin() * (z * 0.18).cos();
+            let cliff = if z < -3.5 {
+                ((-3.5 - z) * 0.95).clamp(0.0, 6.2)
+            } else {
+                0.0
+            };
+            let boulder_mound = 2.4 * (-((x - 5.5).powi(2) + (z + 2.5).powi(2)) / 8.0).exp();
+            heights.push(gentle + cliff + boulder_mound);
+        }
+    }
+
+    let base_terrain = Terrain {
+        size,
+        resolution: res,
+        height_scale: 6.5,
+        rock_slope: 0.26,
+        snow_height: 20.0,
+        heights: Some(heights),
+        ..Terrain::default()
+    };
+
+    let mut stack = TerrainMaterialStack::crpg_coastal_village(128);
+    stack.splat = rndr_motion::TerrainSplatMap::from_terrain_rules(&base_terrain, 128);
+    stack.splat.paint_polyline_road(
+        size,
+        &[[-10.0, 8.0], [-3.0, 4.0], [2.5, 1.5], [10.0, -1.5]],
+        2.1,
+        1.4,
+        2, // Cobblestone
+        1, // SandyDirt border + height-blended crevices
+    );
+    stack
+        .splat
+        .paint_circle(size, [-1.0, 3.0], 3.2, 1.2, 2, 0.92);
+
+    let pbr_terrain = base_terrain.clone().with_materials(stack);
+
+    let make_scene = |terrain: Terrain| Scene3d {
+        camera: OrbitCamera {
+            target: Vec3::new(0.0, 1.1, 1.0),
+            yaw: 0.35,
+            pitch: 0.62,
+            distance: 11.5,
+            ..OrbitCamera::default()
+        },
+        light: Light {
+            toward: Vec3::new(-0.48, 0.72, 0.50).normalize(),
+            color: Color::rgb(1.0, 0.96, 0.88),
+            intensity: 1.4,
+            ambient: 0.14,
+            ..Light::default()
+        },
+        floor: Floor::None,
+        sky: Some(Sky::new(SkyKind::Day)),
+        terrain: Some(terrain),
+        ao_strength: 0.5,
+        camera_cut: true,
+        ..Scene3d::default()
+    };
+
+    let shared = SharedScene::default();
+    let mut app = App::new();
+    {
+        let world = app.world_mut();
+        world.insert_resource(WindowArea::new(W as f32, H as f32));
+        let mut effects = GpuEffects::new();
+        effects.insert(1, Viewport::new(Arc::clone(&shared)));
+        world.insert_resource(effects);
+        world.spawn((
+            Layout {
+                width: Size::Fill,
+                height: Size::Fill,
+                ..Layout::column()
+            },
+            EffectSlot::new(1),
+        ));
+    }
+
+    let mut gpu = Exporter::new().expect("headless Vulkan exporter");
+    let mut render = |scene: Scene3d| -> rndr_render::RgbaImage {
+        *shared.lock().unwrap() = scene;
+        app.update();
+        let frame = rndr_paint::frame(&mut app);
+        gpu.render_frame(Some(app.world()), &frame, W, H, 1.0)
+            .unwrap()
+    };
+
+    let legacy_a = render(make_scene(base_terrain.clone()));
+    maybe_dump_wave1_png("wave1_terrain_legacy.png", &legacy_a);
+
+    let pbr_img = render(make_scene(pbr_terrain));
+    maybe_dump_wave1_png("wave1_terrain_pbr_cobble_cliff.png", &pbr_img);
+
+    let legacy_b = render(make_scene(base_terrain));
+
+    // 1. Disabling materials restores exact byte-for-byte Fold/legacy terrain output.
+    assert_eq!(
+        legacy_a.rgba, legacy_b.rgba,
+        "clearing terrain.materials must restore byte-identical legacy terrain output"
+    );
+
+    // 2. PBR layered terrain must produce strong visible surface contrast and clear delta vs legacy.
+    let (leg_px, rem0) = legacy_a.rgba.as_chunks::<4>();
+    let (pbr_px, rem1) = pbr_img.rgba.as_chunks::<4>();
+    assert!(rem0.is_empty() && rem1.is_empty());
+
+    let mut changed = 0usize;
+    let mut diff_sum = 0u64;
+    let mut road_lum_sum = 0.0_f64;
+    let mut road_lum_sq = 0.0_f64;
+    let mut road_samples = 0usize;
+    for y in (H / 4)..(H * 9 / 10) {
+        for x in (W / 6)..(W * 5 / 6) {
+            let idx = (y * W + x) as usize;
+            let [r0, g0, b0, _] = leg_px[idx];
+            let [r1, g1, b1, _] = pbr_px[idx];
+            let d = u64::from(r0.abs_diff(r1))
+                + u64::from(g0.abs_diff(g1))
+                + u64::from(b0.abs_diff(b1));
+            if d > 12 {
+                changed += 1;
+            }
+            diff_sum += d;
+            let lum = 0.2126 * f64::from(r1) + 0.7152 * f64::from(g1) + 0.0722 * f64::from(b1);
+            road_lum_sum += lum;
+            road_lum_sq += lum * lum;
+            road_samples += 1;
+        }
+    }
+    let mean = road_lum_sum / road_samples as f64;
+    let stddev = (road_lum_sq / road_samples as f64 - mean * mean)
+        .max(0.0)
+        .sqrt();
+    assert!(
+        changed > 5_000 && diff_sum > 250_000,
+        "PBR cobblestone/cliff terrain must visibly differ from legacy vertex-color terrain (changed={changed}, diff_sum={diff_sum})"
+    );
+    assert!(
+        stddev > 12.0,
+        "PBR height-blended terrain must exhibit crisp stone/crevice/cliff micro-contrast (stddev={stddev:.2})"
+    );
+}
+
+#[test]
+fn water_tropical_cove_renders_absorption_foam_caustics_wet_sand_and_restores_fold() {
+    use rndr_motion::{Terrain, TerrainMaterialStack, WaterSurface};
+
+    const W: u32 = 384;
+    const H: u32 = 216;
+
+    // Build a sunlit sandy coastal cove sloping from +2.4m beach (right/top) down to -4.2m basin (left/bottom).
+    let res = 64u32;
+    let size = 36.0_f32;
+    let mut heights = Vec::with_capacity((res * res) as usize);
+    for gz in 0..res {
+        let z = ((gz as f32) / ((res - 1) as f32) - 0.5) * size;
+        for gx in 0..res {
+            let x = ((gx as f32) / ((res - 1) as f32) - 0.5) * size;
+            // Diagonal beach shoreline running through origin with a shallow sandy shelf + rocky outcrop.
+            let shore_dist = (x * 0.65 - z * 0.55) + 1.2 * (z * 0.18).sin();
+            let base_y = (shore_dist * 0.24).clamp(-4.2, 2.8);
+            // Emergent sea boulder right in the shallow turquoise zone to catch shoreline foam!
+            let boulder = 2.4 * (-((x + 3.2).powi(2) + (z - 1.5).powi(2)) / 2.2).exp();
+            // Submerged reef rock in the shallows to catch caustics!
+            let reef = 0.9 * (-((x + 0.8).powi(2) + (z + 2.8).powi(2)) / 3.5).exp();
+            heights.push(base_y + boulder + reef);
+        }
+    }
+
+    let mut cove_terrain = Terrain {
+        size,
+        resolution: res,
+        height_scale: 4.5,
+        rock_slope: 0.34,
+        snow_height: 20.0,
+        heights: Some(heights),
+        ..Terrain::default()
+    };
+    let mut cove_stack = TerrainMaterialStack::coastal_beach_cove(128);
+    // Paint warm beach sand across the cove floor and shoreline, keeping grassy bluff on high right bank.
+    cove_stack.splat = rndr_motion::TerrainSplatMap::uniform(128, [0.0, 1.0, 0.0, 0.0]);
+    cove_stack
+        .splat
+        .paint_circle(size, [11.0, -9.0], 11.0, 5.0, 0, 0.95);
+    cove_terrain = cove_terrain.with_materials(cove_stack);
+
+    let make_scene = |water: Option<WaterSurface>| {
+        let mut scene = Scene3d {
+            camera: OrbitCamera {
+                target: Vec3::new(-0.5, 0.0, 0.5),
+                yaw: 0.25,
+                pitch: 0.68,
+                distance: 15.5,
+                ..OrbitCamera::default()
+            },
+            light: Light {
+                toward: Vec3::new(0.45, 0.78, 0.42).normalize(),
+                color: Color::rgb(1.0, 0.97, 0.90),
+                intensity: 1.45,
+                ambient: 0.16,
+                ..Light::default()
+            },
+            floor: Floor::None,
+            sky: Some(Sky::new(SkyKind::Day)),
+            terrain: Some(cove_terrain.clone()),
+            water,
+            ao_strength: 0.45,
+            camera_cut: true,
+            ..Scene3d::default()
+        };
+        // Wooden dock pier posts jutting over the shallow cove water.
+        for i in 0..4 {
+            let px = -5.5 + i as f32 * 2.4;
+            scene.cubes.push(Cube {
+                position: Vec3::new(px, -0.35, -2.5),
+                scale: Vec3::new(0.26, 2.2, 0.26),
+                color: Color::rgb(0.34, 0.25, 0.18),
+                ..Cube::default()
+            });
+        }
+        scene.cubes.push(Cube {
+            position: Vec3::new(-1.9, 0.65, -2.5),
+            scale: Vec3::new(8.2, 0.18, 2.2),
+            color: Color::rgb(0.44, 0.35, 0.26),
+            ..Cube::default()
+        });
+        scene
+    };
+
+    let shared = SharedScene::default();
+    let mut app = App::new();
+    {
+        let world = app.world_mut();
+        world.insert_resource(WindowArea::new(W as f32, H as f32));
+        let mut effects = GpuEffects::new();
+        effects.insert(1, Viewport::new(Arc::clone(&shared)));
+        world.insert_resource(effects);
+        world.spawn((
+            Layout {
+                width: Size::Fill,
+                height: Size::Fill,
+                ..Layout::column()
+            },
+            EffectSlot::new(1),
+        ));
+    }
+
+    let mut gpu = Exporter::new().expect("headless Vulkan exporter");
+    let mut render = |scene: Scene3d| -> rndr_render::RgbaImage {
+        *shared.lock().unwrap() = scene;
+        app.update();
+        let frame = rndr_paint::frame(&mut app);
+        gpu.render_frame(Some(app.world()), &frame, W, H, 1.0)
+            .unwrap()
+    };
+
+    let dry_a = render(make_scene(None));
+    maybe_dump_wave1_png("wave1_water_dry_fold.png", &dry_a);
+
+    let mut water_t0 = WaterSurface::tropical_cove(0.0);
+    water_t0.bounds_min = [-18.0, -18.0];
+    water_t0.bounds_max = [18.0, 18.0];
+    let cove_t0 = render(make_scene(Some(water_t0)));
+    maybe_dump_wave1_png("wave1_water_tropical_cove.png", &cove_t0);
+
+    let mut water_t1 = water_t0;
+    water_t1.time = 1.8;
+    let cove_t1 = render(make_scene(Some(water_t1)));
+
+    let dry_b = render(make_scene(None));
+
+    // 1. Disabling water restores exact byte-for-byte RNDR Fold pixels!
+    assert_eq!(
+        dry_a.rgba, dry_b.rgba,
+        "disabling scene.water must restore byte-identical Fold baseline pixels"
+    );
+
+    // 2. Water must shift the left/deep basin decisively toward turquoise/blue vs dry sand.
+    let (dry_px, rem0) = dry_a.rgba.as_chunks::<4>();
+    let (w0_px, rem1) = cove_t0.rgba.as_chunks::<4>();
+    let (w1_px, rem2) = cove_t1.rgba.as_chunks::<4>();
+    assert!(rem0.is_empty() && rem1.is_empty() && rem2.is_empty());
+
+    let mut water_changed = 0usize;
+    let mut turquoise_pixels = 0usize;
+    let mut anim_changed = 0usize;
+    for y in (H / 5)..(H * 9 / 10) {
+        for x in 8..(W - 8) {
+            let idx = (y * W + x) as usize;
+            let [dr, dg, db, _] = dry_px[idx];
+            let [r0, g0, b0, _] = w0_px[idx];
+            let [r1, g1, b1, _] = w1_px[idx];
+            let delta = u32::from(dr.abs_diff(r0))
+                + u32::from(dg.abs_diff(g0))
+                + u32::from(db.abs_diff(b0));
+            if delta > 18 {
+                water_changed += 1;
+            }
+            if g0 > r0.saturating_add(16) && b0 > r0.saturating_add(16) {
+                turquoise_pixels += 1;
+            }
+            let ad = u32::from(r0.abs_diff(r1))
+                + u32::from(g0.abs_diff(g1))
+                + u32::from(b0.abs_diff(b1));
+            if ad > 6 {
+                anim_changed += 1;
+            }
+        }
+    }
+    assert!(
+        water_changed > 8_000,
+        "tropical cove water must transform submerged basin & shoreline (water_changed={water_changed})"
+    );
+    assert!(
+        turquoise_pixels > 4_000,
+        "tropical cove water must exhibit vivid turquoise/cerulean Beer-Lambert absorption (turquoise_pixels={turquoise_pixels})"
+    );
+    assert!(
+        anim_changed > 500,
+        "advancing water.time must animate wave normals, caustics, and foam (anim_changed={anim_changed})"
+    );
+}

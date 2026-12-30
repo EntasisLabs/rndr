@@ -122,10 +122,12 @@ mod ssr;
 mod streaming;
 mod taa;
 mod terrain;
+mod terrain_materials;
 mod track;
 #[cfg(feature = "viewport")]
 mod viewport;
 mod volumetric;
+mod water;
 
 pub use borrow::Motions;
 pub use clip::Clip;
@@ -207,7 +209,15 @@ pub use taa::{
     TAA_HALTON_PHASES,
 };
 pub use terrain::{Foliage, Terrain};
+pub use terrain_materials::{
+    height_blend_weights, triplanar_axis_weights, TerrainLayerPreset, TerrainLayerTextures,
+    TerrainMaterialLayer, TerrainMaterialStack, TerrainSplatMap, DEFAULT_TERRAIN_TILE_SIZE,
+    TERRAIN_LAYER_COUNT,
+};
 pub use track::{Ease, Key, Track, TrackEdit};
 #[cfg(feature = "viewport")]
 pub use viewport::{SharedScene, Viewport};
 pub use volumetric::{ray_slab_interval, GroundMist, VolumetricAtmosphere, VolumetricClouds};
+pub use water::{
+    beer_lambert_transmittance, schlick_fresnel, shoreline_foam_mask, wet_sand_factor, WaterSurface,
+};
