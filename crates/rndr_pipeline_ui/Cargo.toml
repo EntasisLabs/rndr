@@ -46,3 +46,7 @@ required-features = ["export"]
 [[example]]
 name = "open_world_showcase"
 required-features = ["export"]
+
+[[example]]
+name = "crpg_coastal_showcase"
+required-features = ["export"]
