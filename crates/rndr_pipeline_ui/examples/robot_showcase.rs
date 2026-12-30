@@ -1906,6 +1906,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             distance: 5.35,
             fov_y: 0.62,
             fit: 0.0,
+            ortho_height: None,
         };
     }
     let shot1_path = opts.out_dir.join("01_robot_hero_3q.png");
@@ -1930,6 +1931,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             distance: 2.38,
             fov_y: 0.56,
             fit: 0.0,
+            ortho_height: None,
         };
     }
     let shot2_path = opts.out_dir.join("02_robot_chamfer_wear_closeup.png");
@@ -1954,6 +1956,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             distance: 4.95,
             fov_y: 0.62,
             fit: 0.0,
+            ortho_height: None,
         };
     }
     let shot3_path = opts.out_dir.join("03_robot_diagnostics_material.png");

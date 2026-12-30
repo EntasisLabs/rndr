@@ -2651,6 +2651,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         distance: 4.65,
         fov_y: 0.58,
         fit: 0.0,
+        ortho_height: None,
     };
 
     // Shot 1: Hero 3/4 view of AXLE_07 in Aged Finish (65%).
@@ -2680,6 +2681,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             distance: 2.02,
             fov_y: 0.54,
             fit: 0.0,
+            ortho_height: None,
         };
     }
     let closeup_img = render_viewport_image(&mut exporter, &mut app, opts.width, opts.height)?;
@@ -2695,6 +2697,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         distance: 4.32,
         fov_y: 0.58,
         fit: 0.0,
+        ortho_height: None,
     };
     {
         let mut scene = shared.lock().unwrap();

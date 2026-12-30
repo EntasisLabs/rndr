@@ -5013,3 +5013,222 @@ fn lightmap_baked_contact_ao_color_bounce_and_character_probes_restore_fold() {
         "1-bounce terracotta wall color bleeding must measurably warm the adjacent floor (mean_warmth_shift={mean_warmth_shift:.2})"
     );
 }
+
+fn maybe_dump_wave3_png(name: &str, image: &rndr_render::RgbaImage) {
+    if let Ok(dir) = std::env::var("RNDR_DUMP_WAVE3_PROOFS_DIR") {
+        let path = std::path::Path::new(&dir);
+        let _ = std::fs::create_dir_all(path);
+        if let Ok(png) = rndr_render::encode_png(image) {
+            let _ = std::fs::write(path.join(name), png);
+        }
+    }
+}
+
+#[test]
+fn decals_env_dirt_moss_wear_and_tactical_ground_rings_ortho_and_restore_fold() {
+    use rndr_motion::{Terrain, TerrainMaterialStack, WorldDecal};
+
+    const W: u32 = 512;
+    const H: u32 = 320;
+
+    // Sculpt a sunlit CRPG village plaza sloping softly up toward a mossy ridge.
+    let res = 48u32;
+    let size = 28.0_f32;
+    let mut heights = Vec::with_capacity((res * res) as usize);
+    for gz in 0..res {
+        let z = ((gz as f32) / ((res - 1) as f32) - 0.5) * size;
+        for gx in 0..res {
+            let x = ((gx as f32) / ((res - 1) as f32) - 0.5) * size;
+            let slope = 0.25 * (x * 0.18).sin() * (z * 0.16).cos()
+                + (if z < -3.0 { (-3.0 - z) * 0.22 } else { 0.0 });
+            heights.push(slope);
+        }
+    }
+
+    let mut terrain = Terrain {
+        size,
+        resolution: res,
+        height_scale: 4.0,
+        rock_slope: 0.36,
+        snow_height: 20.0,
+        heights: Some(heights),
+        ..Terrain::default()
+    };
+    let mut stack = TerrainMaterialStack::crpg_coastal_village(128);
+    let road_pts = [[-4.0, 10.0], [-1.5, 3.0], [1.0, -3.0], [3.5, -10.0]];
+    stack
+        .splat
+        .paint_polyline_road(size, &road_pts, 2.6, 1.3, 2, 1);
+    terrain = terrain.with_materials(stack);
+
+    let y_at = |x: f32, z: f32| terrain.height_at(x, z);
+
+    // Environmental dirt, moss, wear, cracked stone, and rainwater puddle decals + CRPG tactical rings!
+    let decals = vec![
+        WorldDecal::dirt(
+            Vec3::new(-1.8, y_at(-1.8, 1.2), 1.2),
+            Vec3::new(2.3, 1.5, 2.3),
+        ),
+        WorldDecal::moss(
+            Vec3::new(3.2, y_at(3.2, -2.0), -2.0),
+            Vec3::new(2.4, 1.5, 2.4),
+        ),
+        WorldDecal::cracked_stone(
+            Vec3::new(0.2, y_at(0.2, 0.2), 0.2),
+            Vec3::new(2.0, 1.5, 2.0),
+        ),
+        WorldDecal::puddle(
+            Vec3::new(-2.8, y_at(-2.8, -2.6), -2.6),
+            Vec3::new(1.8, 1.5, 1.8),
+        ),
+        WorldDecal::area_indicator(
+            Vec3::new(2.2, y_at(2.2, 1.4), 1.4),
+            2.6,
+            Color::rgb(0.95, 0.72, 0.18),
+        ),
+        WorldDecal::selection_ring(
+            Vec3::new(-0.8, y_at(-0.8, 0.4), 0.4),
+            1.15,
+            Color::rgb(0.14, 0.92, 0.56),
+        ),
+        WorldDecal::selection_ring(
+            Vec3::new(1.4, y_at(1.4, -1.2), -1.2),
+            1.05,
+            Color::rgb(0.28, 0.72, 1.0),
+        ),
+        WorldDecal::selection_ring(
+            Vec3::new(-3.2, y_at(-3.2, -1.0), -1.0),
+            1.1,
+            Color::rgb(0.96, 0.24, 0.20),
+        ),
+        WorldDecal::move_marker(
+            Vec3::new(2.2, y_at(2.2, 1.4), 1.4),
+            0.95,
+            Color::rgb(1.0, 0.86, 0.28),
+        ),
+    ];
+
+    let make_scene = |camera: OrbitCamera, scene_decals: Vec<WorldDecal>| Scene3d {
+        camera,
+        light: Light {
+            toward: Vec3::new(0.58, 0.68, 0.45).normalize(),
+            color: Color::rgb(1.0, 0.96, 0.88),
+            intensity: 1.45,
+            ambient: 0.18,
+            ..Light::default()
+        },
+        floor: Floor::None,
+        sky: Some(Sky::new(SkyKind::Day)),
+        terrain: Some(terrain.clone()),
+        decals: scene_decals,
+        ao_strength: 0.45,
+        camera_cut: true,
+        ..Scene3d::default()
+    };
+
+    let long_lens_cam = OrbitCamera {
+        target: Vec3::new(-0.2, y_at(-0.2, 0.0), 0.0),
+        yaw: 0.35,
+        pitch: 0.78,
+        distance: 22.0,
+        fov_y: 26.0_f32.to_radians(),
+        ..OrbitCamera::default()
+    };
+    let ortho_cam = OrbitCamera {
+        target: Vec3::new(-0.2, y_at(-0.2, 0.0), 0.0),
+        yaw: 0.35,
+        pitch: 0.78,
+        distance: 22.0,
+        ortho_height: Some(11.5),
+        ..OrbitCamera::default()
+    };
+
+    let shared = SharedScene::default();
+    let mut app = App::new();
+    {
+        let world = app.world_mut();
+        world.insert_resource(WindowArea::new(W as f32, H as f32));
+        let mut effects = GpuEffects::new();
+        effects.insert(1, Viewport::new(Arc::clone(&shared)));
+        world.insert_resource(effects);
+        world.spawn((
+            Layout {
+                width: Size::Fill,
+                height: Size::Fill,
+                ..Layout::column()
+            },
+            EffectSlot::new(1),
+        ));
+    }
+
+    let mut gpu = Exporter::new().expect("headless Vulkan exporter");
+    let mut render = |scene: Scene3d| -> rndr_render::RgbaImage {
+        *shared.lock().unwrap() = scene;
+        app.update();
+        let frame = rndr_paint::frame(&mut app);
+        gpu.render_frame(Some(app.world()), &frame, W, H, 1.0)
+            .unwrap()
+    };
+
+    let clean_a = render(make_scene(long_lens_cam, Vec::new()));
+    maybe_dump_wave3_png("wave3_decals_clean_fold.png", &clean_a);
+
+    let long_lens_img = render(make_scene(long_lens_cam, decals.clone()));
+    maybe_dump_wave3_png("wave3_decals_long_lens.png", &long_lens_img);
+
+    let ortho_img = render(make_scene(ortho_cam, decals));
+    maybe_dump_wave3_png("wave3_decals_ortho_tactical.png", &ortho_img);
+
+    let clean_b = render(make_scene(long_lens_cam, Vec::new()));
+
+    // 1. Disabling decals restores exact byte-for-byte RNDR Fold pixels!
+    assert_eq!(
+        clean_a.rgba, clean_b.rgba,
+        "clearing scene.decals must restore byte-identical RNDR Fold pixels"
+    );
+
+    // 2. Decals + ground rings must visibly project onto the cobblestone plaza & sloped terrain.
+    let (clean_px, r0) = clean_a.rgba.as_chunks::<4>();
+    let (ll_px, r1) = long_lens_img.rgba.as_chunks::<4>();
+    let (or_px, r2) = ortho_img.rgba.as_chunks::<4>();
+    assert!(r0.is_empty() && r1.is_empty() && r2.is_empty());
+
+    let mut decal_changed = 0usize;
+    let mut bright_ring_px = 0usize;
+    let mut ortho_ring_px = 0usize;
+    for idx in 0..clean_px.len() {
+        let [cr, cg, cb, _] = clean_px[idx];
+        let [lr, lg, lb, _] = ll_px[idx];
+        let [or_, og, ob, _] = or_px[idx];
+        let d =
+            u32::from(cr.abs_diff(lr)) + u32::from(cg.abs_diff(lg)) + u32::from(cb.abs_diff(lb));
+        if d > 16 {
+            decal_changed += 1;
+        }
+        // Emerald, cyan, crimson, or gold high-visibility tactical rings.
+        let is_ring = |r: u8, g: u8, b: u8| {
+            (g > 170 && g > r.saturating_add(40))
+                || (r > 180 && g > 140 && b < 110)
+                || (r > 180 && g < 90 && b < 90)
+                || (b > 180 && g > 140 && r < 110)
+        };
+        if is_ring(lr, lg, lb) {
+            bright_ring_px += 1;
+        }
+        if is_ring(or_, og, ob) {
+            ortho_ring_px += 1;
+        }
+    }
+    assert!(
+        decal_changed > 6_000,
+        "env decals & tactical ground rings must visibly project onto terrain (decal_changed={decal_changed})"
+    );
+    assert!(
+        bright_ring_px > 500 && ortho_ring_px > 500,
+        "tactical ground rings must render crisply in both LongLens ({bright_ring_px}) and Orthographic ({ortho_ring_px}) views"
+    );
+    assert_ne!(
+        long_lens_img.rgba, ortho_img.rgba,
+        "orthographic and long-lens projections must produce distinct framing"
+    );
+}

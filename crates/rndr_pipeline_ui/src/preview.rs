@@ -1639,6 +1639,7 @@ pub fn build_finish_review_scene(
         distance: max_dim * 1.48,
         fov_y: 0.58,
         fit: 0.0,
+        ortho_height: None,
     };
 
     let mut scene = project.document().scene(0.0, camera);
