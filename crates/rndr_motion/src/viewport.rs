@@ -32,6 +32,7 @@ use crate::taa::{
 };
 use crate::terrain::TerrainGpu;
 use crate::volumetric::{VolumetricFrameParams, VolumetricPass};
+use crate::water::{WaterFrameParams, WaterPass};
 
 pub(crate) const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// Screen-space motion vector texture format (`curr_uv - prev_uv`).
@@ -332,6 +333,7 @@ enum BloomSource {
     #[default]
     Resolved,
     Composed,
+    Water,
     Taa,
     PostFx,
 }
@@ -364,6 +366,7 @@ struct Gpu {
     ssr: Option<Ssr>,
     fog: Option<FogPass>,
     volumetric: Option<VolumetricPass>,
+    water: Option<WaterPass>,
     taa: Option<TaaPass>,
     taa_frame: u32,
     velocity: Option<VelocityPass>,
@@ -1101,6 +1104,7 @@ impl Gpu {
             ssr: None,
             fog: None,
             volumetric: None,
+            water: None,
             taa: None,
             taa_frame: 0,
             velocity: None,
@@ -1687,12 +1691,13 @@ impl Gpu {
         let ssr_active = lit_mode && scene.ssr_strength > 0.001;
         let fog_active = lit_mode && scene.fog.is_some();
         let vol_active = lit_mode && scene.volumetrics.is_some_and(|v| v.is_active());
+        let water_active = lit_mode && scene.water.is_some_and(|w| w.is_active());
         let use_composite = ssr_active || fog_active || vol_active;
         let post_needs_depth = lit_mode
             && (scene.post.dof_aperture.abs() > 1e-4
                 || scene.post.motion_blur.abs() > 1e-4
                 || taa_active);
-        let need_depth_1x = ao_active || use_composite || post_needs_depth;
+        let need_depth_1x = ao_active || use_composite || post_needs_depth || water_active;
         let ao_strength = if scene.view_mode == ViewMode::AmbientOcclusion {
             scene.ao_strength.max(1.0)
         } else {
@@ -2482,11 +2487,36 @@ impl Gpu {
             self.prev_view_proj.unwrap_or(view_proj)
         };
         self.prev_view_proj = Some(view_proj);
-        let base_source_kind = if use_composed {
-            BloomSource::Composed
-        } else {
-            BloomSource::Resolved
-        };
+        let (water_source, base_source_kind) =
+            if let Some(water_cfg) = scene.water.filter(|w| w.is_active() && lit_mode) {
+                let params = WaterFrameParams::from_scene(scene, water_cfg, aspect);
+                let water = self
+                    .water
+                    .get_or_insert_with(|| WaterPass::new(&self.device));
+                let out = water.render(
+                    cx.device,
+                    cx.queue,
+                    cx.encoder,
+                    w,
+                    h,
+                    hdr_source,
+                    &picture.depth_1x,
+                    &params,
+                );
+                (out, BloomSource::Water)
+            } else {
+                if let Some(water) = &mut self.water {
+                    water.forget();
+                }
+                (
+                    hdr_source,
+                    if use_composed {
+                        BloomSource::Composed
+                    } else {
+                        BloomSource::Resolved
+                    },
+                )
+            };
         let (taa_view, taa_source_kind) =
             if let Some(taa_cfg) = scene.taa.filter(|t| t.enabled && lit_mode) {
                 let jitter_px = halton_jitter_pixels(self.taa_frame, taa_cfg.jitter_scale);
@@ -2515,7 +2545,7 @@ impl Gpu {
                     cx.encoder,
                     w,
                     h,
-                    hdr_source,
+                    water_source,
                     &picture.depth_1x,
                     &picture.depth_1x_tex,
                     velocity_view,
@@ -2530,7 +2560,7 @@ impl Gpu {
                     }
                 }
                 self.taa_frame = 0;
-                (hdr_source, base_source_kind)
+                (water_source, base_source_kind)
             };
 
         // Pass 5b: Cinematic PostFX (Bokeh DoF, motion blur, lens vignette/CA, color grading)

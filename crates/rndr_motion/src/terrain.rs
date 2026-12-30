@@ -118,6 +118,12 @@ pub struct Terrain {
     /// Optional wind-animated instanced foliage scattered across grass slopes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub foliage: Option<Foliage>,
+    /// Optional production PBR terrain material stack (tiled layer maps, painted splat weights,
+    /// height-based blending, and triplanar cliff projection). Boxed to keep `Terrain` compact
+    /// inside undo-history enums; serializes identically to an unboxed stack and renders with the
+    /// legacy vertex-color path when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub materials: Option<Box<crate::terrain_materials::TerrainMaterialStack>>,
 }
 
 impl Default for Terrain {
@@ -136,6 +142,7 @@ impl Default for Terrain {
             rock_slope: 0.28,
             heights: None,
             foliage: None,
+            materials: None,
         }
     }
 }
@@ -200,6 +207,15 @@ impl Terrain {
             }
         }
         terrain
+    }
+
+    /// Attaches a production PBR [`crate::terrain_materials::TerrainMaterialStack`] to this terrain.
+    pub fn with_materials(
+        mut self,
+        materials: crate::terrain_materials::TerrainMaterialStack,
+    ) -> Self {
+        self.materials = Some(Box::new(materials));
+        self
     }
 
     /// Sanitised world-space patch extent (strictly positive and finite).
@@ -967,7 +983,8 @@ fn foliage_instances_bytes(instances: &[FoliageInstance]) -> Vec<u8> {
     out
 }
 
-/// Cached GPU buffers and render pipelines for heightfield terrain and instanced foliage.
+/// Cached GPU buffers, material textures, and render pipelines for heightfield terrain and
+/// instanced foliage.
 #[cfg(feature = "viewport")]
 pub(crate) struct TerrainGpu {
     terrain_shaded_pipeline: wgpu::RenderPipeline,
@@ -978,6 +995,21 @@ pub(crate) struct TerrainGpu {
     foliage_gbuf_pipeline: wgpu::RenderPipeline,
     foliage_uniform: wgpu::Buffer,
     foliage_bind_group: wgpu::BindGroup,
+    terrain_mat_layout: wgpu::BindGroupLayout,
+    terrain_mat_uniform: wgpu::Buffer,
+    terrain_mat_sampler: wgpu::Sampler,
+    terrain_splat_sampler: wgpu::Sampler,
+    fallback_albedo_rough_tex: wgpu::Texture,
+    fallback_albedo_rough_view: wgpu::TextureView,
+    fallback_normal_height_tex: wgpu::Texture,
+    fallback_normal_height_view: wgpu::TextureView,
+    fallback_splat_tex: wgpu::Texture,
+    fallback_splat_view: wgpu::TextureView,
+    fallback_uploaded: bool,
+    active_albedo_rough_tex: Option<wgpu::Texture>,
+    active_normal_height_tex: Option<wgpu::Texture>,
+    active_splat_tex: Option<wgpu::Texture>,
+    terrain_mat_bind_group: wgpu::BindGroup,
     vertex_buffer: Option<wgpu::Buffer>,
     vertex_capacity: u64,
     index_buffer: Option<wgpu::Buffer>,
@@ -988,6 +1020,7 @@ pub(crate) struct TerrainGpu {
     foliage_count: u32,
     terrain_hash: Option<u64>,
     foliage_hash: Option<u64>,
+    materials_hash: Option<Option<u64>>,
 }
 
 #[cfg(feature = "viewport")]
@@ -998,6 +1031,8 @@ impl TerrainGpu {
     const GBUF_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
     /// Byte size of `FoliageUniform` (`vec4<f32>`).
     const FOLIAGE_UNIFORM_BYTES: u64 = 16;
+    /// Byte size of `TerrainMaterialUniform` (10 × `vec4<f32>` = 160 bytes).
+    const MATERIAL_UNIFORM_BYTES: u64 = 160;
 
     /// Creates terrain and foliage render pipelines compatible with `viewport.wgsl`'s bind groups.
     ///
@@ -1061,6 +1096,114 @@ impl TerrainGpu {
             }],
         });
 
+        // Terrain PBR material bindings use @group(1) @binding(1..=6) to avoid module-scope
+        // collision with `foliage_params` at @group(1) @binding(0).
+        let float_filter = wgpu::TextureSampleType::Float { filterable: true };
+        let terrain_mat_layout =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("motion-terrain-materials"),
+                entries: &[
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 1,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Uniform,
+                            has_dynamic_offset: false,
+                            min_binding_size: None,
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 2,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: float_filter,
+                            view_dimension: wgpu::TextureViewDimension::D2Array,
+                            multisampled: false,
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 3,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: float_filter,
+                            view_dimension: wgpu::TextureViewDimension::D2Array,
+                            multisampled: false,
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 4,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: float_filter,
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                            multisampled: false,
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 5,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 6,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                        count: None,
+                    },
+                ],
+            });
+
+        let terrain_mat_uniform = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("motion-terrain-mat-uniform"),
+            size: Self::MATERIAL_UNIFORM_BYTES,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let terrain_mat_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("motion-terrain-mat-sampler"),
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            anisotropy_clamp: 4,
+            ..Default::default()
+        });
+        let terrain_splat_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("motion-terrain-splat-sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+            ..Default::default()
+        });
+
+        let (fallback_albedo_rough_tex, fallback_albedo_rough_view) =
+            create_terrain_layer_array_texture(device, 1, 1, "motion-terrain-fallback-albedo");
+        let (fallback_normal_height_tex, fallback_normal_height_view) =
+            create_terrain_layer_array_texture(device, 1, 1, "motion-terrain-fallback-normal");
+        let (fallback_splat_tex, fallback_splat_view) =
+            create_terrain_splat_texture(device, 1, "motion-terrain-fallback-splat");
+
+        let terrain_mat_bind_group = create_terrain_mat_bind_group(
+            device,
+            &terrain_mat_layout,
+            &terrain_mat_uniform,
+            &fallback_albedo_rough_view,
+            &fallback_normal_height_view,
+            &fallback_splat_view,
+            &terrain_mat_sampler,
+            &terrain_splat_sampler,
+        );
+
         let depth_state = wgpu::DepthStencilState {
             format: Self::DEPTH_FORMAT,
             depth_write_enabled: Some(true),
@@ -1084,7 +1227,7 @@ impl TerrainGpu {
         let terrain_shaded_layout =
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("motion-terrain-shaded"),
-                bind_group_layouts: &[Some(frame_layout)],
+                bind_group_layouts: &[Some(frame_layout), Some(&terrain_mat_layout)],
                 immediate_size: 0,
             });
         let terrain_shaded_pipeline =
@@ -1140,10 +1283,15 @@ impl TerrainGpu {
                 cache: None,
             });
 
+        let terrain_gbuf_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("motion-terrain-gbuf"),
+            bind_group_layouts: &[Some(pass_view_layout), Some(&terrain_mat_layout)],
+            immediate_size: 0,
+        });
         let terrain_gbuf_pipeline =
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("motion-terrain-gbuf"),
-                layout: Some(&terrain_depth_layout),
+                layout: Some(&terrain_gbuf_layout),
                 vertex: wgpu::VertexState {
                     module: shader_module,
                     entry_point: Some("terrain_gbuf_vs"),
@@ -1253,6 +1401,21 @@ impl TerrainGpu {
             foliage_gbuf_pipeline,
             foliage_uniform,
             foliage_bind_group,
+            terrain_mat_layout,
+            terrain_mat_uniform,
+            terrain_mat_sampler,
+            terrain_splat_sampler,
+            fallback_albedo_rough_tex,
+            fallback_albedo_rough_view,
+            fallback_normal_height_tex,
+            fallback_normal_height_view,
+            fallback_splat_tex,
+            fallback_splat_view,
+            fallback_uploaded: false,
+            active_albedo_rough_tex: None,
+            active_normal_height_tex: None,
+            active_splat_tex: None,
+            terrain_mat_bind_group,
             vertex_buffer: None,
             vertex_capacity: 0,
             index_buffer: None,
@@ -1263,11 +1426,12 @@ impl TerrainGpu {
             foliage_count: 0,
             terrain_hash: None,
             foliage_hash: None,
+            materials_hash: None,
         }
     }
 
-    /// Rebuilds cached vertex/index/instance buffers only when `terrain` parameters or heights
-    /// change, and updates the per-frame foliage wind uniform.
+    /// Rebuilds cached vertex/index/instance buffers and material textures only when `terrain`
+    /// parameters, heights, or materials change, and updates the per-frame foliage wind uniform.
     pub(crate) fn update(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, terrain: &Terrain) {
         let mesh_hash = terrain.mesh_fingerprint();
         if self.terrain_hash != Some(mesh_hash) {
@@ -1342,6 +1506,143 @@ impl TerrainGpu {
             }
             queue.write_buffer(&self.foliage_uniform, 0, &bytes);
         }
+
+        let terrain_size = terrain.effective_size();
+        let mat_hash = terrain.materials.as_deref().map(|stack| {
+            let mut h = Fnv64::new();
+            h.u64(stack.fingerprint());
+            h.f32(terrain_size);
+            h.finish()
+        });
+        if self.materials_hash != Some(mat_hash) {
+            self.sync_materials(device, queue, terrain.materials.as_deref(), terrain_size);
+            self.materials_hash = Some(mat_hash);
+        }
+    }
+
+    /// Uploads or disables the terrain PBR material textures, splat map, and uniform buffer.
+    fn sync_materials(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        materials: Option<&crate::terrain_materials::TerrainMaterialStack>,
+        terrain_size: f32,
+    ) {
+        if !self.fallback_uploaded {
+            let neutral_ar = [128_u8, 128, 128, 220];
+            let neutral_nh = [128_u8, 128, 255, 128];
+            let neutral_splat = [255_u8, 0, 0, 0];
+            for layer in 0..crate::terrain_materials::TERRAIN_LAYER_COUNT as u32 {
+                upload_rgba8_slice(
+                    queue,
+                    &self.fallback_albedo_rough_tex,
+                    0,
+                    layer,
+                    1,
+                    &neutral_ar,
+                );
+                upload_rgba8_slice(
+                    queue,
+                    &self.fallback_normal_height_tex,
+                    0,
+                    layer,
+                    1,
+                    &neutral_nh,
+                );
+            }
+            upload_rgba8_slice(queue, &self.fallback_splat_tex, 0, 0, 1, &neutral_splat);
+            self.fallback_uploaded = true;
+        }
+
+        let Some(stack) = materials else {
+            let disabled = terrain_material_disabled_uniform_bytes(terrain_size);
+            queue.write_buffer(&self.terrain_mat_uniform, 0, &disabled);
+            if self.active_albedo_rough_tex.is_some() {
+                self.active_albedo_rough_tex = None;
+                self.active_normal_height_tex = None;
+                self.active_splat_tex = None;
+                self.terrain_mat_bind_group = create_terrain_mat_bind_group(
+                    device,
+                    &self.terrain_mat_layout,
+                    &self.terrain_mat_uniform,
+                    &self.fallback_albedo_rough_view,
+                    &self.fallback_normal_height_view,
+                    &self.fallback_splat_view,
+                    &self.terrain_mat_sampler,
+                    &self.terrain_splat_sampler,
+                );
+            }
+            return;
+        };
+
+        let uniform_bytes = terrain_material_uniform_bytes(stack, terrain_size);
+        queue.write_buffer(&self.terrain_mat_uniform, 0, &uniform_bytes);
+
+        let tile_res = stack.effective_tile_resolution();
+        let mip_count = tile_res.ilog2() + 1;
+        let (albedo_tex, albedo_view) = create_terrain_layer_array_texture(
+            device,
+            tile_res,
+            mip_count,
+            "motion-terrain-albedo-rough",
+        );
+        let (normal_tex, normal_view) = create_terrain_layer_array_texture(
+            device,
+            tile_res,
+            mip_count,
+            "motion-terrain-normal-height",
+        );
+
+        for (layer_idx, layer) in stack.layers.iter().enumerate() {
+            let resolved = layer.resolve_textures(tile_res);
+            let mut ar_data = resolved.albedo_roughness_rgba;
+            let mut nh_data = resolved.normal_height_rgba;
+            let mut cur_res = tile_res;
+            for mip in 0..mip_count {
+                upload_rgba8_slice(queue, &albedo_tex, mip, layer_idx as u32, cur_res, &ar_data);
+                upload_rgba8_slice(queue, &normal_tex, mip, layer_idx as u32, cur_res, &nh_data);
+                if mip + 1 < mip_count {
+                    let (next_ar, next_res) =
+                        crate::terrain_materials::downsample_albedo_roughness_mip(
+                            &ar_data, cur_res,
+                        );
+                    let (next_nh, _) =
+                        crate::terrain_materials::downsample_normal_height_mip(&nh_data, cur_res);
+                    ar_data = next_ar;
+                    nh_data = next_nh;
+                    cur_res = next_res;
+                }
+            }
+        }
+
+        let splat_res = stack.splat.resolution.clamp(4, 512);
+        let expected_splat = (splat_res as usize) * (splat_res as usize) * 4;
+        let fallback_splat_buf;
+        let splat_bytes: &[u8] = if stack.splat.weights_rgba.len() == expected_splat {
+            &stack.splat.weights_rgba
+        } else {
+            fallback_splat_buf =
+                crate::terrain_materials::TerrainSplatMap::uniform(splat_res, [1.0, 0.0, 0.0, 0.0])
+                    .weights_rgba;
+            &fallback_splat_buf
+        };
+        let (splat_tex, splat_view) =
+            create_terrain_splat_texture(device, splat_res, "motion-terrain-splat");
+        upload_rgba8_slice(queue, &splat_tex, 0, 0, splat_res, splat_bytes);
+
+        self.terrain_mat_bind_group = create_terrain_mat_bind_group(
+            device,
+            &self.terrain_mat_layout,
+            &self.terrain_mat_uniform,
+            &albedo_view,
+            &normal_view,
+            &splat_view,
+            &self.terrain_mat_sampler,
+            &self.terrain_splat_sampler,
+        );
+        self.active_albedo_rough_tex = Some(albedo_tex);
+        self.active_normal_height_tex = Some(normal_tex);
+        self.active_splat_tex = Some(splat_tex);
     }
 
     /// Draws depth-only terrain and foliage into a CSM shadow cascade or 1x depth prepass.
@@ -1385,6 +1686,7 @@ impl TerrainGpu {
             if let (Some(vb), Some(ib)) = (&self.vertex_buffer, &self.index_buffer) {
                 pass.set_pipeline(&self.terrain_gbuf_pipeline);
                 pass.set_bind_group(0, pass_view_bind_group, &[]);
+                pass.set_bind_group(1, &self.terrain_mat_bind_group, &[]);
                 pass.set_vertex_buffer(0, vb.slice(..));
                 pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..self.index_count, 0, 0..1);
@@ -1411,6 +1713,7 @@ impl TerrainGpu {
             if let (Some(vb), Some(ib)) = (&self.vertex_buffer, &self.index_buffer) {
                 pass.set_pipeline(&self.terrain_shaded_pipeline);
                 pass.set_bind_group(0, frame_bind_group, &[]);
+                pass.set_bind_group(1, &self.terrain_mat_bind_group, &[]);
                 pass.set_vertex_buffer(0, vb.slice(..));
                 pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..self.index_count, 0, 0..1);
@@ -1459,6 +1762,245 @@ impl TerrainGpu {
     pub(crate) fn foliage_count(&self) -> u32 {
         self.foliage_count
     }
+}
+
+#[cfg(feature = "viewport")]
+fn create_terrain_layer_array_texture(
+    device: &wgpu::Device,
+    size: u32,
+    mip_level_count: u32,
+    label: &str,
+) -> (wgpu::Texture, wgpu::TextureView) {
+    let tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d {
+            width: size,
+            height: size,
+            depth_or_array_layers: crate::terrain_materials::TERRAIN_LAYER_COUNT as u32,
+        },
+        mip_level_count,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let view = tex.create_view(&wgpu::TextureViewDescriptor {
+        label: Some(label),
+        dimension: Some(wgpu::TextureViewDimension::D2Array),
+        ..Default::default()
+    });
+    (tex, view)
+}
+
+#[cfg(feature = "viewport")]
+fn create_terrain_splat_texture(
+    device: &wgpu::Device,
+    size: u32,
+    label: &str,
+) -> (wgpu::Texture, wgpu::TextureView) {
+    let tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d {
+            width: size,
+            height: size,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let view = tex.create_view(&wgpu::TextureViewDescriptor {
+        label: Some(label),
+        dimension: Some(wgpu::TextureViewDimension::D2),
+        ..Default::default()
+    });
+    (tex, view)
+}
+
+#[cfg(feature = "viewport")]
+#[allow(clippy::too_many_arguments)]
+fn create_terrain_mat_bind_group(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    uniform: &wgpu::Buffer,
+    albedo_rough_view: &wgpu::TextureView,
+    normal_height_view: &wgpu::TextureView,
+    splat_view: &wgpu::TextureView,
+    mat_sampler: &wgpu::Sampler,
+    splat_sampler: &wgpu::Sampler,
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("motion-terrain-materials"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: uniform.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::TextureView(albedo_rough_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: wgpu::BindingResource::TextureView(normal_height_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 4,
+                resource: wgpu::BindingResource::TextureView(splat_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 5,
+                resource: wgpu::BindingResource::Sampler(mat_sampler),
+            },
+            wgpu::BindGroupEntry {
+                binding: 6,
+                resource: wgpu::BindingResource::Sampler(splat_sampler),
+            },
+        ],
+    })
+}
+
+#[cfg(feature = "viewport")]
+fn upload_rgba8_slice(
+    queue: &wgpu::Queue,
+    texture: &wgpu::Texture,
+    mip_level: u32,
+    layer: u32,
+    size: u32,
+    data: &[u8],
+) {
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture,
+            mip_level,
+            origin: wgpu::Origin3d {
+                x: 0,
+                y: 0,
+                z: layer,
+            },
+            aspect: wgpu::TextureAspect::All,
+        },
+        data,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(size * 4),
+            rows_per_image: Some(size),
+        },
+        wgpu::Extent3d {
+            width: size,
+            height: size,
+            depth_or_array_layers: 1,
+        },
+    );
+}
+
+#[cfg(feature = "viewport")]
+fn terrain_material_disabled_uniform_bytes(terrain_size: f32) -> [u8; 160] {
+    let mut floats = [0.0_f32; 40];
+    floats[0] = 0.0;
+    floats[1] = terrain_size.max(1e-3);
+    floats[2] = 0.12;
+    floats[3] = 4.0;
+    pack_f32_array_40(&floats)
+}
+
+#[cfg(feature = "viewport")]
+fn terrain_material_uniform_bytes(
+    stack: &crate::terrain_materials::TerrainMaterialStack,
+    terrain_size: f32,
+) -> [u8; 160] {
+    let blend_sharp = if stack.blend_sharpness.is_finite() {
+        stack.blend_sharpness.clamp(0.01, 1.0)
+    } else {
+        0.12
+    };
+    let tri_sharp = if stack.triplanar_sharpness.is_finite() {
+        stack.triplanar_sharpness.clamp(1.0, 12.0)
+    } else {
+        4.0
+    };
+    let cliff_start = if stack.cliff_slope_start.is_finite() {
+        stack.cliff_slope_start.clamp(0.0, 0.99)
+    } else {
+        0.26
+    };
+    let cliff_end = if stack.cliff_slope_end.is_finite() {
+        stack.cliff_slope_end.clamp(cliff_start + 1e-4, 1.0)
+    } else {
+        0.52_f32.max(cliff_start + 1e-4)
+    };
+
+    let mut floats = [0.0_f32; 40];
+    // params0
+    floats[0] = 1.0;
+    floats[1] = terrain_size.max(1e-3);
+    floats[2] = blend_sharp;
+    floats[3] = tri_sharp;
+    // params1
+    floats[4] = cliff_start;
+    floats[5] = cliff_end;
+    floats[6] = 0.0;
+    floats[7] = 0.0;
+
+    for (i, layer) in stack.layers.iter().enumerate() {
+        let scale = if layer.tile_scale.is_finite() && layer.tile_scale > 1e-4 {
+            layer.tile_scale
+        } else {
+            layer.preset.default_tile_scale()
+        };
+        let n_str = if layer.normal_strength.is_finite() {
+            layer.normal_strength.clamp(0.0, 2.0)
+        } else {
+            1.0
+        };
+        let r_scale = if layer.roughness_scale.is_finite() {
+            layer.roughness_scale.clamp(0.04, 1.0)
+        } else {
+            1.0
+        };
+        let h_bias = if layer.height_bias.is_finite() {
+            layer.height_bias.clamp(-1.0, 1.0)
+        } else {
+            0.0
+        };
+        floats[8 + i] = scale;
+        floats[12 + i] = n_str;
+        floats[16 + i] = r_scale;
+        floats[20 + i] = h_bias;
+        let tint_base = 24 + i * 4;
+        floats[tint_base] = if layer.tint[0].is_finite() {
+            layer.tint[0].max(0.0)
+        } else {
+            1.0
+        };
+        floats[tint_base + 1] = if layer.tint[1].is_finite() {
+            layer.tint[1].max(0.0)
+        } else {
+            1.0
+        };
+        floats[tint_base + 2] = if layer.tint[2].is_finite() {
+            layer.tint[2].max(0.0)
+        } else {
+            1.0
+        };
+        floats[tint_base + 3] = 1.0;
+    }
+
+    pack_f32_array_40(&floats)
+}
+
+#[cfg(feature = "viewport")]
+fn pack_f32_array_40(floats: &[f32; 40]) -> [u8; 160] {
+    let mut bytes = [0_u8; 160];
+    for (i, val) in floats.iter().enumerate() {
+        bytes[i * 4..(i + 1) * 4].copy_from_slice(&val.to_le_bytes());
+    }
+    bytes
 }
 
 #[cfg(feature = "viewport")]
@@ -1953,6 +2495,8 @@ mod tests {
                 gpu.update(device, queue, &terrain);
                 assert_eq!(gpu.index_count(), 16 * 16 * 6);
                 assert!(gpu.foliage_count() > 0);
+                assert_eq!(gpu.materials_hash, Some(None));
+                assert!(gpu.active_albedo_rough_tex.is_none());
 
                 let mesh_hash_before = gpu.terrain_hash;
                 let foliage_hash_before = gpu.foliage_hash;
@@ -1967,6 +2511,47 @@ mod tests {
                 terrain.sculpt_raise(0.0, 0.0, 4.0, 2.0);
                 gpu.update(device, queue, &terrain);
                 assert_ne!(gpu.terrain_hash, mesh_hash_before);
+
+                // Enabling production PBR terrain materials uploads 4-layer mipmapped texture arrays
+                // and splat texture cleanly, caches on repeat updates, and invalidates on edits.
+                let mut mat_stack =
+                    crate::terrain_materials::TerrainMaterialStack::crpg_coastal_village(32);
+                mat_stack.tile_resolution = 32;
+                mat_stack.splat.paint_polyline_road(
+                    terrain.size,
+                    &[[-8.0, 0.0], [8.0, 0.0]],
+                    2.0,
+                    1.5,
+                    2,
+                    1,
+                );
+                terrain.materials = Some(Box::new(mat_stack));
+                gpu.update(device, queue, &terrain);
+                let mat_hash_1 = gpu.materials_hash;
+                assert!(matches!(mat_hash_1, Some(Some(_))));
+                assert!(gpu.active_albedo_rough_tex.is_some());
+
+                // Repeat update keeps cached material hash.
+                gpu.update(device, queue, &terrain);
+                assert_eq!(gpu.materials_hash, mat_hash_1);
+
+                // Painting splat invalidates material hash and re-uploads cleanly.
+                terrain.materials.as_mut().unwrap().splat.paint_circle(
+                    terrain.size,
+                    [0.0, 4.0],
+                    3.0,
+                    0.5,
+                    1,
+                    1.0,
+                );
+                gpu.update(device, queue, &terrain);
+                assert_ne!(gpu.materials_hash, mat_hash_1);
+
+                // Clearing materials returns to the lightweight 1x1 fallback and legacy shader path.
+                terrain.materials = None;
+                gpu.update(device, queue, &terrain);
+                assert_eq!(gpu.materials_hash, Some(None));
+                assert!(gpu.active_albedo_rough_tex.is_none());
 
                 let validation_err = {
                     use std::future::Future;
@@ -2100,5 +2685,25 @@ mod tests {
         terrain.set_resolution(48);
         assert_eq!(terrain.heights.as_ref().unwrap().len(), 48 * 48);
         assert!((terrain.height_at(0.0, 0.0) - valley_before).abs() < 0.15);
+    }
+
+    #[test]
+    fn terrain_materials_default_is_none_and_serde_backward_compatible() {
+        let default_terrain = Terrain::default();
+        assert!(default_terrain.materials.is_none());
+        let json = serde_json::to_string(&default_terrain).expect("serialize legacy Terrain");
+        assert!(
+            !json.contains("\"materials\""),
+            "None materials should be omitted for backward-compatible JSON: {json}"
+        );
+        let parsed: Terrain = serde_json::from_str(&json).expect("deserialize legacy Terrain");
+        assert_eq!(parsed, default_terrain);
+
+        let pbr_terrain = Terrain::default().with_materials(
+            crate::terrain_materials::TerrainMaterialStack::crpg_coastal_village(16),
+        );
+        let pbr_json = serde_json::to_string(&pbr_terrain).expect("serialize PBR Terrain");
+        let pbr_parsed: Terrain = serde_json::from_str(&pbr_json).expect("deserialize PBR Terrain");
+        assert_eq!(pbr_parsed, pbr_terrain);
     }
 }

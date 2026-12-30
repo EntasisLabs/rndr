@@ -233,6 +233,7 @@ fn build_synced_visual_terrain(cfg: &TerrainTileConfig) -> Terrain {
             color_base: Color::rgb(0.13, 0.24, 0.10), // design-lint: Alpine foliage base.
             color_tip: Color::rgb(0.42, 0.46, 0.18), // design-lint: Golden-hour backlit grass tips.
         }),
+        materials: None,
     }
 }
 

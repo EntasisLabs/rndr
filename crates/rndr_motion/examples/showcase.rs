@@ -142,6 +142,7 @@ fn build_terrain() -> Terrain {
             color_base: Color::rgb(0.13, 0.26, 0.11), // design-lint: Showcase palette colour.
             color_tip: Color::rgb(0.42, 0.56, 0.20),  // design-lint: Showcase palette colour.
         }),
+        materials: None,
     };
 
     // Sculpt the central sanctuary basin flat around the courtyard.
