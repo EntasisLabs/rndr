@@ -8,14 +8,15 @@ use rndr_render::{wgpu, EffectContext};
 
 use crate::viewport::bytes;
 
-/// Output and intermediate AO texture format.
+/// Output and intermediate AO / contact-shadow texture format.
 ///
 /// `Rgba8Unorm` is guaranteed renderable and filterable across backends.
-/// The `.r` channel (replicated to `.rgb`) stores ambient occlusion in `[0, 1]`.
+/// The `.r` channel stores ambient occlusion in `[0, 1]`, and `.g` stores
+/// screen-space contact shadow sun visibility in `[0, 1]`.
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
-/// Uniform payload size for `GtaoParams` in `gtao.wgsl` (two `mat4x4<f32>` + three `vec4<f32>`).
-const PARAMS_FLOATS: usize = 44;
+/// Uniform payload size for `GtaoParams` in `gtao.wgsl` (two `mat4x4<f32>` + four `vec4<f32>`).
+const PARAMS_FLOATS: usize = 48;
 const PARAMS_BYTES: u64 = (PARAMS_FLOATS * std::mem::size_of::<f32>()) as u64;
 
 /// World-space horizon search radius in scene units.
@@ -179,10 +180,16 @@ impl Gtao {
         self.targets = None;
     }
 
-    /// Compute and bilaterally filter ambient occlusion from a resolved `Depth32Float` texture.
+    /// Compute and bilaterally filter ambient occlusion (`.r`) and optional screen-space
+    /// contact shadow sun visibility (`.g`) from a resolved `Depth32Float` texture.
     ///
-    /// When `strength <= 0.001`, returns a pre-cleared 1x1 white (`1.0`) texture without
-    /// running any GTAO passes.
+    /// `light_view` packs `[lx, ly, lz, contact_strength]` where `(lx, ly, lz)` is the
+    /// unit directional sun vector in right-handed camera view space and `contact_strength`
+    /// is clamped to `0..=1`.
+    ///
+    /// When both `strength <= 0.001` and `light_view[3] <= 0.001`, returns a pre-cleared
+    /// 1x1 white (`[255, 255, 255, 255]`) texture without running any passes.
+    #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &mut self,
         cx: &mut EffectContext<'_>,
@@ -191,9 +198,10 @@ impl Gtao {
         proj: Mat4,
         inv_proj: Mat4,
         strength: f32,
+        light_view: [f32; 4],
     ) -> &wgpu::TextureView {
         self.draw_with(
-            cx.device, cx.queue, cx.encoder, depth, size, proj, inv_proj, strength,
+            cx.device, cx.queue, cx.encoder, depth, size, proj, inv_proj, strength, light_view,
         )
     }
 
@@ -208,6 +216,7 @@ impl Gtao {
         proj: Mat4,
         inv_proj: Mat4,
         strength: f32,
+        light_view: [f32; 4],
     ) -> &wgpu::TextureView {
         if !self.fallback_ready {
             queue.write_texture(
@@ -232,7 +241,32 @@ impl Gtao {
             self.fallback_ready = true;
         }
 
-        if strength <= 0.001 || size[0] == 0 || size[1] == 0 {
+        let ao_strength = if strength.is_finite() {
+            strength.max(0.0)
+        } else {
+            0.0
+        };
+        let contact_strength = if light_view[3].is_finite() {
+            light_view[3].clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let light_view = if contact_strength > 0.001
+            && light_view[0].is_finite()
+            && light_view[1].is_finite()
+            && light_view[2].is_finite()
+        {
+            [
+                light_view[0],
+                light_view[1],
+                light_view[2],
+                contact_strength,
+            ]
+        } else {
+            [0.0; 4]
+        };
+
+        if (ao_strength <= 0.001 && contact_strength <= 0.001) || size[0] == 0 || size[1] == 0 {
             return &self.fallback_view;
         }
 
@@ -261,9 +295,33 @@ impl Gtao {
 
         let targets = self.targets.as_ref().expect("targets just allocated");
 
-        let eval_data = pack_params(proj, inv_proj, size, targets.ao_size, [0.0, 0.0], 1.0);
-        let blur_h_data = pack_params(proj, inv_proj, size, targets.ao_size, [1.0, 0.0], 1.0);
-        let blur_v_data = pack_params(proj, inv_proj, size, targets.ao_size, [0.0, 1.0], strength);
+        let eval_data = pack_params(
+            proj,
+            inv_proj,
+            size,
+            targets.ao_size,
+            [0.0, 0.0],
+            1.0,
+            light_view,
+        );
+        let blur_h_data = pack_params(
+            proj,
+            inv_proj,
+            size,
+            targets.ao_size,
+            [1.0, 0.0],
+            1.0,
+            light_view,
+        );
+        let blur_v_data = pack_params(
+            proj,
+            inv_proj,
+            size,
+            targets.ao_size,
+            [0.0, 1.0],
+            ao_strength,
+            light_view,
+        );
 
         queue.write_buffer(&self.eval_uniform, 0, &bytes(&eval_data));
         queue.write_buffer(&self.blur_h_uniform, 0, &bytes(&blur_h_data));
@@ -375,6 +433,7 @@ fn pack_params(
     ao_size: [u32; 2],
     blur_dir: [f32; 2],
     strength: f32,
+    light_view: [f32; 4],
 ) -> [f32; PARAMS_FLOATS] {
     let mut out = [0.0f32; PARAMS_FLOATS];
     out[0..16].copy_from_slice(&proj.to_cols_array());
@@ -387,6 +446,7 @@ fn pack_params(
     ]);
     out[36..40].copy_from_slice(&[WORLD_RADIUS, FALLOFF_START, blur_dir[0], blur_dir[1]]);
     out[40..44].copy_from_slice(&[strength, BILATERAL_DEPTH_THRESHOLD, NORMAL_BIAS, 0.0]);
+    out[44..48].copy_from_slice(&light_view);
     out
 }
 
@@ -861,16 +921,23 @@ mod tests {
             proj,
             inv_proj,
             1.0,
+            [0.0; 4],
         );
         queue.submit([encoder.finish()]);
 
         let targets = gtao.targets.as_ref().unwrap();
         let [w, h] = targets.ao_size;
         let pixels = readback_rgba8(&device, &queue, &targets.ao_a_tex, w, h);
-        let center_ao = pixels[((h / 2 * w + w / 2) * 4) as usize] as f32 / 255.0;
+        let center_idx = ((h / 2 * w + w / 2) * 4) as usize;
+        let center_ao = pixels[center_idx] as f32 / 255.0;
         assert!(
             center_ao > 0.95,
             "flat plane center AO too dark: {center_ao}"
+        );
+        assert_eq!(
+            pixels[center_idx + 1],
+            255,
+            "disabled contact shadow (.g) must be 1.0"
         );
 
         // 2. Tilted 35-degree flat plane -> still no false self-occlusion (> 0.95).
@@ -887,6 +954,7 @@ mod tests {
             proj,
             inv_proj,
             1.0,
+            [0.0; 4],
         );
         queue.submit([encoder.finish()]);
 
@@ -912,6 +980,7 @@ mod tests {
             proj,
             inv_proj,
             1.0,
+            [0.0; 4],
         );
         queue.submit([encoder.finish()]);
 
@@ -919,7 +988,7 @@ mod tests {
         let pixels = readback_rgba8(&device, &queue, &targets.ao_a_tex, w, h);
         assert_eq!(pixels[((h / 2 * w + w / 2) * 4) as usize], 255);
 
-        // 4. strength <= 0.001 returns the pre-cleared 1x1 white fallback without running passes.
+        // 4. strength <= 0.001 & contact <= 0.001 returns the pre-cleared 1x1 white fallback.
         gtao.forget();
         assert!(gtao.targets.is_none());
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -934,6 +1003,7 @@ mod tests {
             proj,
             inv_proj,
             0.0,
+            [0.0; 4],
         );
         queue.submit([encoder.finish()]);
         assert!(
@@ -967,6 +1037,7 @@ mod tests {
             proj,
             inv_proj,
             1.0,
+            [0.0; 4],
         );
         queue.submit([encoder.finish()]);
 
@@ -995,6 +1066,227 @@ mod tests {
         assert!(
             crease > 0.15 && crease < 0.85,
             "crease AO should be physically bounded: {crease:.3}"
+        );
+    }
+
+    #[test]
+    fn aces_filmic_tonemap_and_gtao_params_packing_hold() {
+        let proj = Mat4::perspective_rh(0.7, 1.0, 0.1, 100.0);
+        let inv_proj = proj.inverse();
+        let light_view = [0.5, 0.7, 0.5099, 0.85];
+        let packed = pack_params(
+            proj,
+            inv_proj,
+            [640, 360],
+            [320, 180],
+            [0.0, 1.0],
+            0.65,
+            light_view,
+        );
+        assert_eq!(packed.len(), 48);
+        assert_eq!(&packed[44..48], &light_view);
+
+        let _guard = gpu_lock();
+        let (device, queue) = headless_device();
+        let source = format!(
+            "{}\n{}",
+            include_str!("tonemap.wgsl"),
+            r#"
+            @vertex
+            fn test_vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+                let at = vec2<f32>(f32(i32(i & 1u) * 4 - 1), f32(i32(i >> 1u) * 4 - 1));
+                return vec4<f32>(at, 0.0, 1.0);
+            }
+
+            @fragment
+            fn test_fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+                let idx = i32(pos.x);
+                if (idx == 0) {
+                    return vec4<f32>(aces_filmic_tonemap(vec3<f32>(0.0)), 1.0);
+                } else if (idx == 1) {
+                    return vec4<f32>(aces_filmic_tonemap(vec3<f32>(0.18)), 1.0);
+                } else if (idx == 2) {
+                    return vec4<f32>(aces_filmic_tonemap(vec3<f32>(0.5)), 1.0);
+                } else if (idx == 3) {
+                    return vec4<f32>(aces_filmic_tonemap(vec3<f32>(1.0)), 1.0);
+                } else if (idx == 4) {
+                    return vec4<f32>(aces_filmic_tonemap(vec3<f32>(4.0)), 1.0);
+                } else if (idx == 5) {
+                    return vec4<f32>(aces_filmic_tonemap(vec3<f32>(16.0)), 1.0);
+                } else {
+                    return vec4<f32>(aces_filmic_tonemap(vec3<f32>(15.0, 0.0, 0.0)), 1.0);
+                }
+            }
+            "#
+        );
+
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("aces-tonemap-test"),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
+        });
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("aces-tonemap-test"),
+            layout: None,
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("test_vs"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("test_fs"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        let (tex, view) = create_ao_texture(
+            &device,
+            [7, 1],
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        );
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("aces-tonemap-test"),
+        });
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("aces-tonemap-test"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&pipeline);
+            pass.draw(0..3, 0..1);
+        }
+        queue.submit([encoder.finish()]);
+
+        let px = readback_rgba8(&device, &queue, &tex, 7, 1);
+        let at = |i: usize| &px[i * 4..i * 4 + 4];
+        assert_eq!(&at(0)[..3], &[0, 0, 0], "aces_filmic_tonemap(0) must be 0");
+
+        let greys: Vec<u8> = (0..=5)
+            .map(|i| {
+                let p = at(i);
+                assert!(
+                    p[0].abs_diff(p[1]) <= 1 && p[1].abs_diff(p[2]) <= 1,
+                    "ACES grey {i} must stay achromatic: {p:?}"
+                );
+                p[0]
+            })
+            .collect();
+        for pair in greys.windows(2) {
+            assert!(
+                pair[0] < pair[1],
+                "ACES grey ramp must be strictly monotonic: {greys:?}"
+            );
+        }
+        assert!(greys[5] >= 248, "HDR 16.0 should approach white: {greys:?}");
+
+        let hot_red = at(6);
+        assert!(
+            hot_red[0] >= 240 && hot_red[1] >= 40,
+            "intense red should roll off smoothly under ACES: {hot_red:?}"
+        );
+    }
+
+    #[test]
+    fn contact_shadows_ground_concave_occluder_without_flat_plane_self_shadow() {
+        let _guard = gpu_lock();
+        let (device, queue) = headless_device();
+        let size = [128, 128];
+        let proj = Mat4::perspective_rh(0.7, 1.0, 0.1, 100.0);
+        let inv_proj = proj.inverse();
+        let mut gtao = Gtao::new(&device);
+
+        // Directional sun coming from the right (+X) and slightly toward camera (+Z).
+        let sun = glam::Vec3::new(0.92, 0.0, 0.39).normalize();
+        let light_view = [sun.x, sun.y, sun.z, 1.0];
+
+        // 1. Flat front-facing plane facing the sun -> zero false contact self-shadowing.
+        let flat_depth = render_synthetic_depth(&device, &queue, size, proj, 0.0);
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("sscs-flat"),
+        });
+        gtao.draw_with(
+            &device,
+            &queue,
+            &mut encoder,
+            &flat_depth,
+            size,
+            proj,
+            inv_proj,
+            0.0,
+            light_view,
+        );
+        queue.submit([encoder.finish()]);
+
+        let targets = gtao.targets.as_ref().unwrap();
+        let [w, h] = targets.ao_size;
+        let flat_px = readback_rgba8(&device, &queue, &targets.ao_a_tex, w, h);
+        let mid_idx = ((h / 2 * w + w / 2) * 4) as usize;
+        assert_eq!(
+            flat_px[mid_idx], 255,
+            "ao_strength == 0 must keep .r unoccluded when only SSCS runs"
+        );
+        let flat_cs = flat_px[mid_idx + 1] as f32 / 255.0;
+        assert!(
+            flat_cs > 0.95,
+            "flat plane should not self-shadow under SSCS: {flat_cs}"
+        );
+
+        // 2. Concave 90-degree corner: left wall just left of crease is occluded by right wall.
+        let corner_depth = render_synthetic_depth(&device, &queue, size, proj, 2.0);
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("sscs-corner"),
+        });
+        gtao.draw_with(
+            &device,
+            &queue,
+            &mut encoder,
+            &corner_depth,
+            size,
+            proj,
+            inv_proj,
+            0.65,
+            light_view,
+        );
+        queue.submit([encoder.finish()]);
+
+        let targets = gtao.targets.as_ref().unwrap();
+        let corner_px = readback_rgba8(&device, &queue, &targets.ao_a_tex, w, h);
+        let cs_at = |x: u32, y: u32| corner_px[((y * w + x) * 4 + 1) as usize] as f32 / 255.0;
+        let mid_y = h / 2;
+        let open_left = cs_at(w / 6, mid_y);
+        let shadowed_near_crease = (w / 2 - 4..=w / 2 - 1)
+            .map(|x| cs_at(x, mid_y))
+            .fold(1.0_f32, f32::min);
+        assert!(
+            open_left > 0.95,
+            "open left face far from corner should be unoccluded: {open_left}"
+        );
+        assert!(
+            shadowed_near_crease < 0.7,
+            "left face just next to protruding right wall should receive dark SSCS contact shadow: {shadowed_near_crease:.3} (open={open_left:.3})"
         );
     }
 }

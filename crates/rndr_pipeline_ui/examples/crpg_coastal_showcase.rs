@@ -1,36 +1,37 @@
-//! CRPG & High-Craft Environment Production — Wave 4 Coastal Showcase.
+//! CRPG & High-Craft Environment Production — Photoreal Coastal Showcase.
 //!
-//! Exercises all three waves live inside a single cohesive sunlit coastal headland,
+//! Exercises all photoreal environment, foliage, terrain, water, clutter, character,
+//! and filmic rendering systems live inside a single cohesive sunlit coastal headland,
 //! thatched village, ruins plaza, cliff overlook, and tropical sandy cove world,
 //! rendering 6 verified keyframes plus a 2×3 side-by-side contact sheet via headless Vulkan:
 //!
-//! - **Wave 1 (`rndr_motion`)**:
-//!   - Sculpted `96×96` (`64m × 64m`) [`Terrain`] with [`TerrainMaterialStack::crpg_coastal_village`]
-//!     (height-blended cobblestone + ochre dirt, mossy meadow grass, triplanar stratified cliff rock,
-//!     and golden sandy cove beach).
+//! - **Photogrammetry Terrain + POM + Anti-Tiling (`rndr_motion`)**:
+//!   - Sculpted `96×96` (`64m × 64m`) [`Terrain`] with `512px`
+//!     [`TerrainMaterialStack::crpg_coastal_village`] (`parallax_scale = 0.048`,
+//!     `anti_tiling = 0.85`), height-blended running-bond granite cobblestones, ochre dirt,
+//!     mossy meadow grass, triplanar stratified cliff rock, and golden sandy cove beach.
 //!   - [`WaterSurface::tropical_cove`] with Beer-Lambert turquoise depth absorption, Gerstner+FBM
-//!     waves, Fresnel reflection/refraction, Voronoi seabed caustics, shoreline/boulder/piling foam,
-//!     and darkened glistening wet sand.
-//! - **Wave 2 (`rndr_motion`)**:
-//!   - [`VegetationField::crpg_coastal_meadow`] with explicit road/plaza/building/beach exclusion
-//!     masks, wildflowers, ferns, shrubs, coastal trees, dead leaves, moss, wind sway, leaf
-//!     transmission, canopy shadows, and RNDR Fold culling/residency.
+//!     waves, Fresnel reflection/refraction, Voronoi seabed caustics, lacy noise-eroded
+//!     shoreline/boulder/piling foam, darkened glistening wet sand, and physical 3D seabed clutter.
+//! - **Alpha-Cutout Foliage, L-System Trees & Baked GI (`rndr_motion`)**:
+//!   - [`VegetationField::crpg_coastal_meadow`] with recursive L-system branching coastal trees
+//!     casting dappled leaf-shaped 2048px CSM shadows, 7-blade grass cards, pinnate ferns,
+//!     branching shrubs, wildflowers, dead leaves, moss, wind sway, and leaf transmission.
 //!   - [`bake_scene_lightmap_with_canopies`] + [`extract_character_probes`] baking static contact AO
 //!     and 1-bounce indirect sky/stone/canopy irradiance while dynamic party heroes sample SH probes.
-//! - **Wave 3 (`rndr_motion::decals`, `rndr_pipeline::env_kit`, `rndr_game::tactical`)**:
-//!   - Terrain-conforming spline roads, stepped stone cliff stairs, wooden pasture fences, and
-//!     weathered coastal timber docks with seabed pilings, railings, cargo, and a burgundy awning.
-//!   - Modular SDF mossy stratified rock formations, HalfEdge thatched cottages with split body/roof
-//!     GLBs and live [`RoofCutawayVolume`] cutaway revealing a furnished wooden interior, structural
-//!     timber market stall & pergola, stone ruins archway/colonnade/parapet, carved circular stone
-//!     medallion, flaming braziers, dark-blue medieval banners, and warm local [`LocalLight`]s.
-//!   - World-space PBR [`WorldDecal`]s combined with live [`TacticalPresentation::step_and_apply`]
-//!     and [`ground_rings_to_decals`] (teal party selection rings, gold click-to-move waypoint ring,
-//!     and crimson hostile beach raider rings), plus [`TacticalLensMode::LongLens`] tilt-shift DoF
-//!     and true [`TacticalLensMode::Orthographic`] cliff framing.
+//! - **Voronoi Rocks, Modular Architecture, Declarative Clutter & Posed Heroes (`rndr_pipeline`, `rndr_game`)**:
+//!   - Terrain-conforming spline roads, chipped granite cliff stairs, wooden pasture fences,
+//!     gapped driftwood coastal docks, Voronoi-fractured stratified rock formations, ragged-eave
+//!     HalfEdge thatched cottages with live [`RoofCutawayVolume`] interior cutaway, structural
+//!     timber market stall & pergola, and weathered stone ruins.
+//!   - Declarative `scatter_clutter { ... }` (`ClutterScatterSpec::from_script`) dressing wall/curb
+//!     seams, village squares, cliff ledges, timber dock planks, and shallow cove seabeds.
+//!   - Posed, geared medieval heroes and coastal raiders (`rndr_pipeline::party_gear`) in
+//!     shot-matched [`CharacterStance`] poses, plus [`TonemapMode::AgxFilmic`], screen-space
+//!     contact shadows (`0.78`), 2048px CSM, and filmic grading.
 //!
 //! Usage:
-//! `cargo run --release -p rndr_pipeline_ui --features export --example crpg_coastal_showcase -- --out crpg_wave4_keyframes`
+//! `cargo run --release -p rndr_pipeline_ui --features export --example crpg_coastal_showcase -- --out keyframes_crpg_photoreal`
 
 use std::error::Error;
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
@@ -38,7 +39,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use glam::{Quat, Vec2, Vec3};
+use glam::{EulerRot, Quat, Vec2, Vec3};
 use rndr_core::clock::ManualClock;
 use rndr_core::{App, Color, EffectSlot, Layout, Size, Viewport as WindowArea};
 use rndr_game::{
@@ -50,12 +51,14 @@ use rndr_motion::{
     bake_scene_lightmap_with_canopies, canopy_spheres, extract_character_probes,
     scatter_vegetation, Cube, Floor, Light, LightmapConfig, LocalLight, Look, PostProcess, Scene3d,
     Shape, SharedScene, Sky, SkyKind, Spark, Speck, TaaConfig, Terrain, TerrainMaterialStack,
-    TerrainSplatMap, VegetationField, ViewMode, Viewport, WaterSurface, WorldDecal,
+    TerrainSplatMap, TonemapMode, VegetationField, ViewMode, Viewport, WaterSurface, WorldDecal,
 };
 use rndr_pipeline::{
     build_rock_formation, build_spline_dock, build_spline_fence, build_spline_road,
     build_spline_stairs, build_stone_ruins, build_thatch_cottage, build_timber_structure,
-    EnvAssetGlb, RockFormationSpec, RuinsKind, SplineDockSpec, SplineFenceSpec, SplineRoadSpec,
+    mount_geared_character, reposition_geared_character, scatter_clutter, CharacterStance,
+    ClutterScatterSpec, EnvAssetGlb, GearedCharacterSpec, HeroArchetype, MountedCharacterRig,
+    RockFormationSpec, RuinsKind, SplineDockSpec, SplineFenceSpec, SplineRoadSpec,
     SplineStairsSpec, StoneRuinsSpec, ThatchCottageSpec, TimberStructureKind, TimberStructureSpec,
     WorldSpline,
 };
@@ -242,8 +245,9 @@ fn coastal_height(x: f32, z: f32) -> f32 {
     h
 }
 
-/// Builds the 96×96 coastal terrain with `TerrainMaterialStack::crpg_coastal_village(256)`
-/// and paints the plazas, village crossroads, overlook terrace, and tropical beach sand.
+/// Builds the 96×96 coastal terrain with `TerrainMaterialStack::crpg_coastal_village(512)`
+/// (POM + stochastic hex-grid anti-tiling) and paints the plazas, village crossroads,
+/// overlook terrace, and tropical beach sand.
 fn build_coastal_terrain() -> Terrain {
     let res = TERRAIN_RES as usize;
     let half = WORLD_SIZE * 0.5;
@@ -275,19 +279,21 @@ fn build_coastal_terrain() -> Terrain {
         materials: None,
     };
 
-    let mut stack = TerrainMaterialStack::crpg_coastal_village(256);
-    stack.tile_resolution = 256;
-    stack.blend_sharpness = 0.11;
-    stack.cliff_slope_start = 0.24;
-    stack.cliff_slope_end = 0.46;
-    stack.triplanar_sharpness = 4.5;
-    // Bright sunlit Mediterranean golden sand/ochre tint for Layer 1 (roadsides + tropical beach!).
-    stack.layers[1].tint = [1.34, 1.24, 1.04];
-    // Sunlit olive-emerald moss grass tint for Layer 0.
-    stack.layers[0].tint = [0.96, 1.04, 0.92];
-    // Warm weathered limestone cobblestone tint for Layer 2.
-    stack.layers[2].tint = [1.06, 1.03, 0.97];
-    stack.splat = TerrainSplatMap::from_terrain_rules(&terrain, 256);
+    let mut stack = TerrainMaterialStack::crpg_coastal_village(512);
+    stack.tile_resolution = 512;
+    stack.parallax_scale = 0.048;
+    stack.anti_tiling = 0.85;
+    stack.blend_sharpness = 0.10;
+    stack.cliff_slope_start = 0.23;
+    stack.cliff_slope_end = 0.45;
+    stack.triplanar_sharpness = 4.6;
+    // Warm sunlit Mediterranean golden sand/ochre tint for Layer 1 (roadsides + tropical beach!).
+    stack.layers[1].tint = [1.22, 1.12, 0.92];
+    // Natural earthy Mediterranean olive-moss grass tint for Layer 0.
+    stack.layers[0].tint = [0.80, 0.86, 0.70];
+    // Warm weathered running-bond granite cobblestone tint for Layer 2.
+    stack.layers[2].tint = [1.02, 0.99, 0.94];
+    stack.splat = TerrainSplatMap::from_terrain_rules(&terrain, 512);
 
     // Paint Ruins Plaza cobblestones (Layer 2) with organic earthy transition (Layer 1).
     stack
@@ -371,71 +377,114 @@ fn build_coastal_terrain() -> Terrain {
 }
 
 // =============================================================================
-// Wave 2 — Coastal Biome Vegetation Field with Explicit Exclusions
+// Alpha-Cutout Foliage & Recursive L-System Coastal Trees
 // =============================================================================
 
 fn build_coastal_vegetation() -> VegetationField {
     let mut veg = VegetationField::crpg_coastal_meadow(WORLD_SIZE, 4040);
     veg.wind_time = 1.65;
     veg.wind_strength = 0.24;
-    veg.transmission_strength = 0.78;
+    veg.transmission_strength = 0.74;
     veg.max_resident_chunks = 64;
-    veg.max_resident_instances = 28_000;
+    veg.max_resident_instances = 32_000;
 
-    // Keep foliage cleanly above the wet sandy shoreline (WATER_LEVEL + 0.72) while
-    // confining procedural trees to rolling valley slopes (y ∈ 2.35..5.20) so tall canopies
-    // frame the hillsides & vistas without blocking flat tactical plazas or camera sightlines!
+    // Allow recursive L-system branching trees across village borders, stair flanks,
+    // ruins plaza ridge, NW overlook rim, and NE cliff brink with natural Mediterranean
+    // olive-emerald foliage tones while keeping all tactical clearings & camera sightlines clear!
     for rule in &mut veg.species {
-        if rule.kind == rndr_motion::VegetationSpeciesKind::Tree {
-            rule.min_elevation = 2.35;
-            rule.max_elevation = 5.15;
-            rule.density = 1.35;
-        } else {
-            rule.min_elevation = 0.72;
-            rule.max_elevation = 12.0;
+        match rule.kind {
+            rndr_motion::VegetationSpeciesKind::Tree => {
+                rule.min_elevation = 1.35;
+                rule.max_elevation = 10.5;
+                rule.max_slope = 0.27;
+                rule.density = 1.75;
+                rule.min_scale = 2.00;
+                rule.max_scale = 3.25;
+                rule.color_secondary = Color::rgb(0.20, 0.36, 0.14); // design-lint: Natural Mediterranean olive-oak canopy.
+                rule.color_accent = Color::rgb(0.42, 0.52, 0.18); // design-lint: Sunlit warm olive leaf tip.
+            }
+            rndr_motion::VegetationSpeciesKind::GrassClump => {
+                rule.min_elevation = 0.72;
+                rule.max_elevation = 12.0;
+                rule.density = 205.0;
+                rule.color_primary = Color::rgb(0.15, 0.28, 0.10); // design-lint: Grounded olive meadow grass base.
+                rule.color_secondary = Color::rgb(0.26, 0.42, 0.14); // design-lint: Natural coastal grass blade.
+                rule.color_accent = Color::rgb(0.50, 0.56, 0.20); // design-lint: Warm sun-tipped meadow grass.
+            }
+            rndr_motion::VegetationSpeciesKind::Fern => {
+                rule.min_elevation = 0.72;
+                rule.max_elevation = 12.0;
+                rule.density = 18.0;
+                rule.color_secondary = Color::rgb(0.18, 0.38, 0.14); // design-lint: Natural woodland fern frond.
+                rule.color_accent = Color::rgb(0.38, 0.52, 0.18); // design-lint: Sunlit fern tip.
+            }
+            rndr_motion::VegetationSpeciesKind::Shrub => {
+                rule.min_elevation = 0.72;
+                rule.max_elevation = 12.0;
+                rule.density = 8.0;
+                rule.color_secondary = Color::rgb(0.17, 0.31, 0.14); // design-lint: Natural coastal shrub foliage.
+                rule.color_accent = Color::rgb(0.34, 0.44, 0.20); // design-lint: Sunlit coastal heather tip.
+            }
+            _ => {
+                rule.min_elevation = 0.72;
+                rule.max_elevation = 12.0;
+            }
         }
     }
 
-    // Exclude Ruins Plaza central flagstones, dais, and eastern gate corridor.
+    // Exclude Ruins Plaza central flagstones, dais, eastern gate, and Shot 2 waypoint foreground.
     veg.mask.exclude_circle(WORLD_SIZE, [2.4, -16.2], 6.4, 0.25);
     veg.mask.exclude_circle(WORLD_SIZE, [1.0, -21.2], 3.4, 0.25);
     veg.mask.exclude_circle(WORLD_SIZE, [8.8, -15.6], 2.8, 0.30);
-    // Exclude stone staircase corridor cleanly.
+    veg.mask.exclude_circle(WORLD_SIZE, [2.0, -10.8], 2.9, 0.32);
+    // Exclude stone staircase corridor & Shot 1 camera sightline cleanly.
     veg.mask.exclude_polyline_road(
         WORLD_SIZE,
         &[[-7.4, -3.4], [-5.2, -7.4], [-3.0, -11.4]],
-        2.35,
+        2.45,
         0.85,
     );
-    // Exclude NW Overlook cobblestone circle & parapet foreground.
+    // Exclude NW Overlook cobblestone circle, parapet DoF foreground & Shot 3 camera corridor.
     veg.mask
-        .exclude_circle(WORLD_SIZE, [-15.5, -16.5], 3.4, 0.28);
+        .exclude_circle(WORLD_SIZE, [-15.5, -16.5], 3.6, 0.28);
     veg.mask
-        .exclude_circle(WORLD_SIZE, [-15.1, -19.6], 2.8, 0.25);
-    // Exclude Village cottages, market stall, and square center.
-    veg.mask.exclude_circle(WORLD_SIZE, [-16.2, 1.4], 4.2, 0.22);
-    veg.mask.exclude_circle(WORLD_SIZE, [-8.4, 2.2], 4.0, 0.22);
-    veg.mask.exclude_circle(WORLD_SIZE, [-20.2, 9.4], 3.8, 0.22);
-    veg.mask.exclude_circle(WORLD_SIZE, [-11.4, 8.4], 2.7, 0.28);
-    veg.mask.exclude_circle(WORLD_SIZE, [-12.8, 5.4], 3.8, 0.42);
-    // Exclude NE cliff tactical party & cairn clearing (keep lush wildflowers & grass nearby!).
-    veg.mask.exclude_circle(WORLD_SIZE, [15.5, -6.5], 2.3, 0.45);
+        .exclude_circle(WORLD_SIZE, [-15.1, -20.0], 3.6, 0.25);
     veg.mask
-        .exclude_circle(WORLD_SIZE, [12.0, -10.5], 2.4, 0.35);
+        .exclude_circle(WORLD_SIZE, [-15.0, -23.6], 4.6, 0.28);
+    // Exclude Village cottages, market stall, square center & Shot 4 foreground sightline!
+    veg.mask.exclude_circle(WORLD_SIZE, [-16.2, 1.4], 4.3, 0.22);
+    veg.mask.exclude_circle(WORLD_SIZE, [-8.4, 2.2], 4.1, 0.22);
+    veg.mask.exclude_circle(WORLD_SIZE, [-20.2, 9.4], 3.9, 0.22);
+    veg.mask.exclude_circle(WORLD_SIZE, [-11.4, 8.4], 3.2, 0.28);
+    veg.mask.exclude_circle(WORLD_SIZE, [-13.2, 5.2], 4.2, 0.38);
+    veg.mask.exclude_circle(WORLD_SIZE, [-13.6, 9.4], 4.8, 0.30);
+    veg.mask.exclude_circle(WORLD_SIZE, [-9.6, 11.2], 4.0, 0.30);
+    // Exclude NE cliff tactical party & cairn clearing (Shot 5) while keeping coastal brink trees nearby!
+    veg.mask.exclude_circle(WORLD_SIZE, [15.4, -7.4], 3.9, 0.32);
+    veg.mask.exclude_circle(WORLD_SIZE, [14.6, -4.6], 3.3, 0.32);
+    veg.mask
+        .exclude_circle(WORLD_SIZE, [12.0, -10.5], 2.7, 0.35);
     // Exclude the entire SE tropical sandy beach & cove water basin.
     veg.mask
         .exclude_circle(WORLD_SIZE, [15.0, 14.5], 13.5, 0.22);
     veg.mask.exclude_circle(WORLD_SIZE, [21.5, 11.5], 6.5, 0.30);
 
-    // Boost meadow lushness along staircase flanks, village hedges, cliff brink, and overlook rim.
+    // Boost lush foliage & L-system tree framing along scenic borders, stair flanks,
+    // ruins backdrop, village perimeter, and coastal headland rims.
     veg.mask
-        .paint_density_circle(WORLD_SIZE, [-9.2, -7.2], 5.5, 1.0, 0.5);
+        .paint_density_circle(WORLD_SIZE, [-9.6, -7.4], 5.8, 1.0, 0.45);
     veg.mask
-        .paint_density_circle(WORLD_SIZE, [-1.2, -7.0], 5.0, 1.0, 0.5);
+        .paint_density_circle(WORLD_SIZE, [-0.8, -7.2], 5.2, 1.0, 0.45);
     veg.mask
-        .paint_density_circle(WORLD_SIZE, [-14.0, -12.5], 5.5, 1.0, 0.5);
+        .paint_density_circle(WORLD_SIZE, [-14.0, -11.5], 5.8, 1.0, 0.45);
     veg.mask
-        .paint_density_circle(WORLD_SIZE, [15.6, -4.5], 4.5, 1.0, 0.5);
+        .paint_density_circle(WORLD_SIZE, [17.4, -1.5], 4.2, 1.0, 0.45);
+    veg.mask
+        .paint_density_circle(WORLD_SIZE, [16.8, -13.6], 4.5, 1.0, 0.45);
+    veg.mask
+        .paint_density_circle(WORLD_SIZE, [-4.5, -24.5], 6.0, 1.0, 0.45);
+    veg.mask
+        .paint_density_circle(WORLD_SIZE, [-22.0, 3.0], 5.0, 1.0, 0.45);
 
     veg
 }
@@ -520,9 +569,9 @@ fn add_hollow_furnished_cottage_interior(scene: &mut Scene3d, origin: Vec3) {
     let hz = depth * 0.5;
     let wall_t = 0.24_f32;
 
-    let col_plinth = Color::rgb(0.42, 0.40, 0.36); // design-lint: Cottage stone foundation plinth.
-    let col_plaster = Color::rgb(0.76, 0.71, 0.61); // design-lint: Sunlit warm lime plaster walls.
-    let col_oak = Color::rgb(0.32, 0.22, 0.14); // design-lint: Structural dark oak beams & posts.
+    let col_plinth = Color::rgb(0.40, 0.38, 0.34); // design-lint: Cottage stone foundation plinth.
+    let col_plaster = Color::rgb(0.65, 0.60, 0.50); // design-lint: Weathered sunlit warm lime plaster walls.
+    let col_oak = Color::rgb(0.28, 0.19, 0.12); // design-lint: Structural dark oak beams & posts.
     let col_floor = Color::rgb(0.45, 0.32, 0.20); // design-lint: Warm interior wooden floorboards.
     let col_rug = Color::rgb(0.56, 0.18, 0.16); // design-lint: Woven cottage interior rug.
     let col_rug_trim = Color::rgb(0.78, 0.62, 0.28); // design-lint: Gold woven rug border.
@@ -1223,7 +1272,8 @@ fn add_amber_crystal_cluster(scene: &mut Scene3d, base: Vec3, scale: f32, emit_l
     }
 }
 
-/// Adds a graceful leaning tropical coconut palm tree over the sandy cove beach,
+/// Adds a graceful leaning tropical coconut palm tree over the sandy cove beach
+/// with a ringed curved trunk, coconuts, and 13 arching pinnate feathery fronds,
 /// returning its canopy sphere `(center, radius, bounce_rgb)` for lightmap baking!
 fn add_beach_palm(
     scene: &mut Scene3d,
@@ -1231,153 +1281,151 @@ fn add_beach_palm(
     lean_yaw: f32,
     height: f32,
 ) -> (Vec3, f32, [f32; 3]) {
-    let bark = Color::rgb(0.42, 0.33, 0.23); // design-lint: Sun-bleached tropical palm trunk bark.
-    let frond_dark = Color::rgb(0.15, 0.40, 0.13); // design-lint: Tropical palm frond inner green.
-    let frond_sun = Color::rgb(0.30, 0.56, 0.18); // design-lint: Sunlit arching tropical palm frond.
-    let coconut = Color::rgb(0.34, 0.22, 0.12); // design-lint: Ripe coastal palm coconuts.
+    let bark = Color::rgb(0.42, 0.34, 0.24); // design-lint: Sun-bleached tropical palm trunk bark.
+    let bark_ring = Color::rgb(0.32, 0.25, 0.17); // design-lint: Palm trunk annular bark ring collar.
+    let rachis_col = Color::rgb(0.28, 0.44, 0.15); // design-lint: Palm frond central spine rib.
+    let frond_dark = Color::rgb(0.14, 0.38, 0.12); // design-lint: Tropical palm frond shaded pinnae.
+    let frond_mid = Color::rgb(0.22, 0.48, 0.15); // design-lint: Tropical palm frond mid green.
+    let frond_sun = Color::rgb(0.34, 0.58, 0.18); // design-lint: Sunlit arching tropical palm tip.
+    let coconut = Color::rgb(0.33, 0.21, 0.11); // design-lint: Ripe coastal palm coconuts.
     let lean_dir = Vec3::new(lean_yaw.sin(), 0.0, lean_yaw.cos());
 
-    let segments = 8usize;
+    // Flared root collar rooted cleanly into the golden cove sand.
+    push_part(
+        scene,
+        Shape::Cylinder,
+        base + Vec3::Y * 0.06,
+        Quat::IDENTITY,
+        Vec3::new(0.56, 0.30, 0.56),
+        bark_ring,
+        matte(0.92),
+    );
+
+    let segments = 10usize;
     let mut crown = base;
     for i in 0..segments {
         let t0 = i as f32 / segments as f32;
         let t1 = (i + 1) as f32 / segments as f32;
-        let p0 = base + Vec3::Y * (t0 * height) + lean_dir * (t0 * t0 * 1.55);
-        let p1 = base + Vec3::Y * (t1 * height) + lean_dir * (t1 * t1 * 1.55);
+        let p0 = base + Vec3::Y * (t0 * height) + lean_dir * (t0 * t0 * 1.65);
+        let p1 = base + Vec3::Y * (t1 * height) + lean_dir * (t1 * t1 * 1.65);
         let mid = (p0 + p1) * 0.5;
         let dir = (p1 - p0).normalize_or(Vec3::Y);
-        let seg_len = p0.distance(p1) + 0.08;
-        let rad = lerp(0.22, 0.11, t0);
+        let seg_len = p0.distance(p1) + 0.06;
+        let rad = lerp(0.21, 0.095, t0);
+        let rot = Quat::from_rotation_arc(Vec3::Y, dir);
         push_part(
             scene,
             Shape::Cylinder,
             mid,
-            Quat::from_rotation_arc(Vec3::Y, dir),
+            rot,
             Vec3::new(rad * 2.0, seg_len, rad * 2.0),
-            bark,
+            if i % 2 == 0 { bark } else { bark_ring },
             matte(0.88),
         );
         crown = p1;
     }
 
-    // Small cluster of coconuts nestled beneath the palm frond crown.
-    for k in 0..3 {
-        let ca = k as f32 * (TAU / 3.0) + 0.4;
+    // Fibrous crownshaft & nestled coconut cluster beneath the frond whorl.
+    push_part(
+        scene,
+        Shape::Cylinder,
+        crown + Vec3::Y * 0.05,
+        Quat::IDENTITY,
+        Vec3::new(0.24, 0.30, 0.24),
+        bark_ring,
+        matte(0.86),
+    );
+    for k in 0..4 {
+        let ca = k as f32 * (TAU / 4.0) + 0.35;
         push_part(
             scene,
             Shape::Sphere,
             crown + Vec3::new(ca.cos() * 0.16, -0.14, ca.sin() * 0.16),
             Quat::IDENTITY,
-            Vec3::splat(0.20),
+            Vec3::new(0.18, 0.21, 0.18),
             coconut,
-            matte(0.82),
+            matte(0.80),
         );
     }
 
-    // 11 overlapping arched emerald & sunlit palm fronds forming a lush tropical canopy.
-    for i in 0..11 {
-        let a = (i as f32 / 11.0) * TAU + 0.18;
+    // 13 feathery multi-tier arching coconut palm fronds with curved rachis ribs
+    // and paired drooping lance-shaped pinnae (casting authentic feathered palm shadows!).
+    let frond_count = 13usize;
+    for i in 0..frond_count {
+        let tier_upper = i % 2 == 0;
+        let a = (i as f32 / frond_count as f32) * TAU + if tier_upper { 0.14 } else { 0.32 };
         let yaw = Quat::from_rotation_y(a);
-        let upper = i % 2 == 0;
-        let pitch_in = Quat::from_rotation_x(if upper { 0.30 } else { 0.55 });
-        let pitch_out = Quat::from_rotation_x(if upper { 0.85 } else { 1.15 });
-        let col = if upper { frond_sun } else { frond_dark };
+        let frond_len = if tier_upper { 2.05 } else { 2.35 };
+        let rise_amp = if tier_upper { 0.56 } else { 0.26 };
+        let droop_amp = if tier_upper { 0.62 } else { 1.02 };
 
-        let inner_end = crown + yaw * Vec3::new(0.0, if upper { 0.32 } else { 0.14 }, 0.88);
-        push_part(
-            scene,
-            Shape::Cube,
-            crown + yaw * Vec3::new(0.0, if upper { 0.22 } else { 0.12 }, 0.48),
-            yaw * pitch_in,
-            Vec3::new(0.56, 0.055, 1.05),
-            col,
-            matte(0.68),
-        );
-        push_part(
-            scene,
-            Shape::Cube,
-            inner_end + yaw * Vec3::new(0.0, -0.16, 0.48),
-            yaw * pitch_out,
-            Vec3::new(0.40, 0.045, 0.96),
-            frond_sun,
-            matte(0.64),
-        );
+        let arch_pt = |s: f32| -> Vec3 {
+            let z = s * frond_len;
+            let y = rise_amp * (s * PI * 0.72).sin() - droop_amp * s * s;
+            crown + yaw * Vec3::new(0.0, y + 0.08, z)
+        };
+
+        // 3 slender curving rachis spine segments.
+        for seg in 0..3 {
+            let s0 = seg as f32 / 3.0;
+            let s1 = (seg + 1) as f32 / 3.0;
+            let p0 = arch_pt(s0);
+            let p1 = arch_pt(s1);
+            let dir = (p1 - p0).normalize_or(Vec3::Z);
+            let len = p0.distance(p1) + 0.04;
+            let thick = lerp(0.048, 0.020, s0);
+            push_part(
+                scene,
+                Shape::Cylinder,
+                (p0 + p1) * 0.5,
+                Quat::from_rotation_arc(Vec3::Y, dir),
+                Vec3::new(thick, len, thick),
+                rachis_col,
+                matte(0.76),
+            );
+        }
+
+        // 7 pairs of feathery angled pinnae along the curving frond spine.
+        let pairs = 7usize;
+        for p in 0..pairs {
+            let s = 0.18 + (p as f32 / (pairs - 1) as f32) * 0.78;
+            let anchor = arch_pt(s);
+            let tangent = (arch_pt((s + 0.04).min(1.0)) - arch_pt((s - 0.04).max(0.0)))
+                .normalize_or(yaw * Vec3::Z);
+            let side_axis = tangent.cross(Vec3::Y).normalize_or(yaw * Vec3::X);
+            // Taper leaflet length smoothly from mid-frond to narrow feathered tip.
+            let profile = (s * PI).sin().max(0.32);
+            let leaf_len = (0.48 + 0.24 * profile) * if tier_upper { 0.92 } else { 1.05 };
+            let leaf_w = 0.075 + 0.032 * profile;
+            let leaf_col = if p >= 5 {
+                frond_sun
+            } else if tier_upper {
+                frond_mid
+            } else {
+                frond_dark
+            };
+
+            for side in [-1.0_f32, 1.0_f32] {
+                let sweep = (side_axis * (side * 0.86) + tangent * 0.42
+                    - Vec3::Y * (0.28 + s * 0.34))
+                    .normalize_or(Vec3::X);
+                let leaf_center = anchor + sweep * (leaf_len * 0.48);
+                let leaf_rot = Quat::from_rotation_arc(Vec3::X, sweep)
+                    * Quat::from_euler(EulerRot::YXZ, 0.0, 0.12 * side, -0.22 * side);
+                push_part(
+                    scene,
+                    Shape::Cube,
+                    leaf_center,
+                    leaf_rot,
+                    Vec3::new(leaf_len, 0.018, leaf_w),
+                    leaf_col,
+                    matte(0.64),
+                );
+            }
+        }
     }
 
-    (crown, 1.65, [0.22, 0.44, 0.16])
-}
-
-/// Adds a tall windswept Mediterranean coastal pine with slender branching trunk and
-/// irregular angled needle bough clusters, returning canopy spheres for lightmap shadows!
-fn add_coastal_pine(
-    scene: &mut Scene3d,
-    base: Vec3,
-    height: f32,
-    lean_yaw: f32,
-) -> Vec<(Vec3, f32, [f32; 3])> {
-    let bark = Color::rgb(0.36, 0.24, 0.16); // design-lint: Mediterranean coastal pine bark.
-    let pine_deep = Color::rgb(0.13, 0.29, 0.12); // design-lint: Coastal pine shaded needles.
-    let pine_mid = Color::rgb(0.19, 0.38, 0.15); // design-lint: Coastal pine mid-canopy foliage.
-    let pine_sun = Color::rgb(0.28, 0.47, 0.18); // design-lint: Sunlit coastal pine needle tips.
-    let lean_dir = Vec3::new(lean_yaw.sin(), 0.0, lean_yaw.cos());
-
-    let mid_trunk = base + Vec3::Y * (height * 0.52) + lean_dir * 0.22;
-    let top = base + Vec3::Y * height + lean_dir * 0.55;
-    // Two-segment organically curved slender pine trunk.
-    for &(a, b, rad) in &[
-        (base - Vec3::Y * 0.25, mid_trunk, 0.20_f32),
-        (mid_trunk, top, 0.14),
-    ] {
-        let dir = (b - a).normalize_or(Vec3::Y);
-        push_part(
-            scene,
-            Shape::Cylinder,
-            (a + b) * 0.5,
-            Quat::from_rotation_arc(Vec3::Y, dir),
-            Vec3::new(rad * 2.0, a.distance(b) + 0.12, rad * 2.0),
-            bark,
-            matte(0.90),
-        );
-    }
-
-    let mut spheres = Vec::new();
-    // Asymmetric layered umbrella-pine needle boughs (angled faceted cushions).
-    let boughs: [(f32, f32, f32, Vec3, Color); 8] = [
-        (0.66, 0.25, 1.35, Vec3::new(0.75, 0.0, 0.30), pine_deep),
-        (0.70, 1.85, 1.20, Vec3::new(-0.62, 0.0, -0.35), pine_mid),
-        (0.77, 3.10, 1.45, Vec3::new(0.28, 0.0, -0.68), pine_deep),
-        (0.81, 4.40, 1.25, Vec3::new(-0.48, 0.0, 0.55), pine_mid),
-        (0.87, 0.90, 1.40, Vec3::new(0.50, 0.0, -0.15), pine_sun),
-        (0.91, 2.40, 1.30, Vec3::new(-0.35, 0.0, -0.25), pine_mid),
-        (0.96, 3.80, 1.25, Vec3::new(0.15, 0.0, 0.35), pine_sun),
-        (1.01, 0.50, 1.35, Vec3::new(0.0, 0.12, 0.0), pine_sun),
-    ];
-
-    for (h_frac, yaw, spread, off, col) in boughs {
-        let c = base.lerp(top, h_frac) + off;
-        let tilt = Quat::from_euler(glam::EulerRot::YXZ, yaw, 0.14, -0.10);
-        push_part(
-            scene,
-            Shape::Cube,
-            c,
-            tilt,
-            Vec3::new(spread * 1.45, 0.44, spread * 1.22),
-            col,
-            matte(0.78),
-        );
-        push_part(
-            scene,
-            Shape::Cube,
-            c + Vec3::new(0.0, 0.20, 0.0),
-            tilt * Quat::from_rotation_y(0.65),
-            Vec3::new(spread * 1.05, 0.34, spread * 0.92),
-            pine_sun,
-            matte(0.74),
-        );
-        spheres.push((c, spread * 0.68, [0.18, 0.36, 0.14]));
-    }
-
-    spheres
+    (crown, 1.85, [0.22, 0.44, 0.16])
 }
 
 /// Adds weathered coastal dock railings, cargo crates, coopered barrels, burlap sacks,
@@ -1530,7 +1578,7 @@ fn add_dock_dressing(scene: &mut Scene3d) {
         Vec3::new(0.74, 0.68, 0.68),
         0.24,
     );
-    add_wooden_barrel(scene, Vec3::new(14.5, DOCK_DECK_Y + 0.02, 19.3), 0.30, 0.76);
+    add_wooden_barrel(scene, Vec3::new(15.4, DOCK_DECK_Y + 0.02, 19.0), 0.30, 0.76);
     add_wooden_crate(
         scene,
         Vec3::new(20.6, DOCK_DECK_Y + 0.02, 16.8),
@@ -1635,338 +1683,132 @@ fn add_village_dressing(scene: &mut Scene3d, terrain: &Terrain) {
 }
 
 // =============================================================================
-// Articulated Multi-Part CRPG Heroes & Hostile Raiders
+// Declarative Micro-Clutter & Architectural Seam Dressing (`scatter_clutter`)
 // =============================================================================
 
-#[derive(Clone, Copy)]
-enum HeroArchetype {
-    PaladinLeader,
-    ForestRanger,
-    ArcaneMage,
-    ClericWarrior,
-    BeachRaider,
+/// Declarative `rndr-script`-style micro-clutter specification parsed via
+/// [`ClutterScatterSpec::from_script`] and mounted across all 6 coastal zones.
+const COASTAL_CLUTTER_SCRIPT: &str = r#"
+scatter_clutter {
+    seed 404077;
+
+    // Shot 1: Stone staircase flanking kerbs, fence base, and upper/lower landings
+    seam (-7.3, -3.5) -> (-3.1, -11.3) offset 1.92 density 1.15 [seam_weeds, masonry_rubble, scattered_pebbles];
+    seam (-7.3, -3.5) -> (-3.1, -11.3) offset -1.92 density 1.15 [seam_weeds, masonry_rubble, scattered_pebbles];
+    seam (-11.4, -1.8) -> (-9.6, -9.8) offset 0.35 density 1.10 [seam_weeds, fallen_twigs, scattered_pebbles];
+    disc (-8.4, -2.5) radius 2.2 density 0.65 [scattered_pebbles, fallen_twigs, masonry_rubble];
+    disc (-2.0, -12.0) radius 2.1 density 0.65 [scattered_pebbles, masonry_rubble, fallen_twigs];
+
+    // Shot 2: Ruins Plaza archway, broken colonnade, eastern palisade gate & verges
+    seam (-1.6, -22.2) -> (3.6, -22.2) offset 0.45 density 1.25 [seam_weeds, masonry_rubble, scattered_pebbles];
+    seam (-7.0, -17.2) -> (-2.6, -19.8) offset 0.55 density 1.20 [masonry_rubble, seam_weeds, scattered_pebbles];
+    seam (8.5, -20.2) -> (8.1, -11.4) offset 0.55 density 1.05 [seam_weeds, masonry_rubble, fallen_twigs];
+    disc (6.4, -12.4) radius 2.0 density 0.60 [scattered_pebbles, fallen_twigs, masonry_rubble];
+    disc (-1.8, -13.6) radius 2.0 density 0.55 [scattered_pebbles, fallen_twigs];
+
+    // Shot 3: NW Headland Overlook ruined parapet seam & rocky rim
+    seam (-17.2, -20.6) -> (-12.4, -20.3) offset 0.55 density 1.20 [masonry_rubble, seam_weeds, scattered_pebbles];
+    disc (-18.4, -14.8) radius 2.2 density 0.60 [scattered_pebbles, fallen_twigs, seam_weeds];
+
+    // Shot 4: Thatched Village cottage wall seams, market stall, fences & workyard props
+    seam (-18.8, 3.65) -> (-13.6, 3.65) offset 0.28 density 1.35 [seam_weeds, scattered_pebbles];
+    seam (-13.4, -0.6) -> (-13.4, 3.4) offset -0.28 density 1.25 [seam_weeds, scattered_pebbles, fallen_twigs];
+    seam (-10.8, 3.85) -> (-6.1, 4.55) offset 0.35 density 1.25 [seam_weeds, scattered_pebbles, fallen_twigs];
+    seam (-21.8, 7.2) -> (-17.8, 8.8) offset -0.35 density 1.25 [seam_weeds, scattered_pebbles];
+    seam (-13.0, 7.6) -> (-9.8, 9.2) offset 0.45 density 1.10 [wicker_basket, seam_weeds, scattered_pebbles];
+    seam (-19.5, 4.2) -> (-14.6, 9.6) offset 0.32 density 1.05 [seam_weeds, fallen_twigs];
+    seam (-8.2, 5.8) -> (-8.8, 11.4) offset 0.32 density 1.05 [seam_weeds, fallen_twigs];
+    disc (-11.9, 3.8) radius 1.8 density 0.55 [wicker_basket, hay_bale, hooped_barrel, supply_crate];
+    disc (-15.3, 7.3) radius 1.9 density 0.55 [iron_cauldron, wicker_basket, fallen_twigs, scattered_pebbles];
+    disc (-10.3, 6.2) radius 1.8 density 0.55 [hay_bale, hooped_barrel, wicker_basket, fallen_twigs];
+    disc (-16.8, 5.6) radius 2.2 density 0.60 [scattered_pebbles, fallen_twigs, seam_weeds];
+
+    // Shot 5: NE Headland Cliff Overlook watchpost wall seam & cliff ledges
+    seam (10.4, -11.4) -> (14.0, -12.1) offset 0.48 density 1.25 [seam_weeds, masonry_rubble, scattered_pebbles, fallen_twigs];
+    disc (14.8, -5.0) radius 2.2 density 0.65 [masonry_rubble, scattered_pebbles, seam_weeds, fallen_twigs];
+    disc (17.2, -8.8) radius 2.0 density 0.60 [scattered_pebbles, masonry_rubble, seam_weeds];
+    disc (12.6, -8.5) radius 2.1 density 0.55 [scattered_pebbles, fallen_twigs, masonry_rubble];
+
+    // Shot 6: Weathered coastal timber dock cargo & mooring ropes (keeping hero stance lane clear!)
+    dock (5.2, 0.90, 21.3) -> (9.8, 0.90, 20.0) half_width 1.15 count 5 [coiled_rope, hooped_barrel, supply_crate, wicker_basket];
+    dock (16.0, 0.90, 18.2) -> (21.6, 0.90, 16.7) half_width 1.15 count 6 [coiled_rope, hooped_barrel, supply_crate, wicker_basket];
+    dock (10.5, 0.92, 16.0) -> (9.5, 0.92, 12.6) half_width 1.15 count 4 [coiled_rope, hooped_barrel, supply_crate, wicker_basket];
+    dock (18.0, 0.88, 18.6) -> (20.8, 0.88, 23.4) half_width 0.95 count 4 [coiled_rope, wicker_basket, hooped_barrel];
+
+    // Shot 6: Cove beach shore camp & shallow turquoise seabed pebbles/seaweed
+    disc (22.8, 11.8) radius 2.2 density 0.50 [wicker_basket, hooped_barrel, supply_crate, coiled_rope];
+    disc (17.2, 11.4) radius 2.0 density 0.55 [scattered_pebbles, fallen_twigs];
+    seabed (14.5, 15.2) radius 4.6 depth 0.18..1.25 count 24 [submerged_pebbles];
+    seabed (13.6, 15.8) radius 4.8 depth 0.62..1.65 count 18 [submerged_seaweed];
+    seabed (10.8, 17.0) radius 4.4 depth 0.65..1.85 count 18 [submerged_pebbles, submerged_seaweed];
+    seabed (17.0, 15.6) radius 3.4 depth 0.18..1.10 count 14 [submerged_pebbles];
+}
+"#;
+
+// =============================================================================
+// Posed, Geared Medieval CRPG Party Rig Manager (`rndr_pipeline::party_gear`)
+// =============================================================================
+
+const PARTY_HERO_DEFS: [(&str, HeroArchetype); 4] = [
+    ("Aldric", HeroArchetype::Knight),
+    ("Lyra", HeroArchetype::Ranger),
+    ("Seraphina", HeroArchetype::Mage),
+    ("Doran", HeroArchetype::Rogue),
+];
+
+/// Manages the 4 dynamic [`MountedCharacterRig`]s appended at `cubes_start` in `scene.cubes`,
+/// smoothly swapping articulated [`CharacterStance`] poses between shots and reusing
+/// [`reposition_geared_character`] whenever consecutive shots share a stance.
+struct PartyGearState {
+    cubes_start: usize,
+    active_stance: Option<CharacterStance>,
+    rigs: Vec<MountedCharacterRig>,
 }
 
-struct PartHandle {
-    cube_index: usize,
-    local_pos: Vec3,
-    local_rot: Quat,
-}
+impl PartyGearState {
+    fn new(cubes_start: usize) -> Self {
+        Self {
+            cubes_start,
+            active_stance: None,
+            rigs: Vec::with_capacity(4),
+        }
+    }
 
-struct CharacterVisualRig {
-    parts: Vec<PartHandle>,
-}
-
-impl CharacterVisualRig {
-    /// Repositions the entire articulated character rig to world foot `position` and `facing` yaw.
-    fn place(&self, scene: &mut Scene3d, position: Vec3, facing: f32) {
-        let yaw_rot = Quat::from_rotation_y(facing);
-        for part in &self.parts {
-            if let Some(cube) = scene.cubes.get_mut(part.cube_index) {
-                cube.position = position + yaw_rot * part.local_pos;
-                cube.rotation = yaw_rot * part.local_rot;
+    fn place_party(
+        &mut self,
+        presentation: &mut TacticalPresentation,
+        scene: &mut Scene3d,
+        stance: CharacterStance,
+        poses: [(Vec3, f32); 4],
+        move_order: Option<Vec3>,
+    ) {
+        if self.active_stance != Some(stance) || self.rigs.len() != 4 {
+            scene.cubes.truncate(self.cubes_start);
+            self.rigs.clear();
+            for (i, (pos, yaw)) in poses.into_iter().enumerate() {
+                let (name, archetype) = PARTY_HERO_DEFS[i];
+                let spec = GearedCharacterSpec::new(name, archetype, stance, pos, yaw);
+                let rig = mount_geared_character(&spec, scene);
+                self.rigs.push(rig);
+            }
+            self.active_stance = Some(stance);
+        } else {
+            for (i, (pos, yaw)) in poses.into_iter().enumerate() {
+                reposition_geared_character(&self.rigs[i], scene, pos, yaw);
             }
         }
-    }
-}
 
-/// Builds an articulated 13–15 part CRPG humanoid figure (boots, greaves, tunic, belt,
-/// flowing cloak, pauldrons, arms, head, class helm/hood, and readable weapon silhouette)
-/// grounded cleanly at foot `y = 0` in local space.
-fn spawn_character_rig(
-    scene: &mut Scene3d,
-    archetype: HeroArchetype,
-    position: Vec3,
-    facing: f32,
-) -> CharacterVisualRig {
-    let (tunic, cloak, trim, metal_armor, hood_col) = match archetype {
-        HeroArchetype::PaladinLeader => (
-            Color::rgb(0.24, 0.34, 0.52), // design-lint: Paladin cobalt surcoat.
-            Color::rgb(0.64, 0.16, 0.15), // design-lint: Heroic crimson captain cloak.
-            Color::rgb(0.84, 0.68, 0.28), // design-lint: Burnished gold paladin trim.
-            Color::rgb(0.72, 0.74, 0.78), // design-lint: Polished steel plate armor.
-            Color::rgb(0.72, 0.74, 0.78), // design-lint: Steel knight helm.
-        ),
-        HeroArchetype::ForestRanger => (
-            Color::rgb(0.20, 0.36, 0.22), // design-lint: Ranger forest leather tunic.
-            Color::rgb(0.16, 0.32, 0.18), // design-lint: Deep woodland ranger cloak.
-            Color::rgb(0.48, 0.32, 0.18), // design-lint: Ranger belt leather.
-            Color::rgb(0.36, 0.26, 0.17), // design-lint: Ranger boiled leather pauldrons.
-            Color::rgb(0.16, 0.32, 0.18), // design-lint: Ranger forest hood.
-        ),
-        HeroArchetype::ArcaneMage => (
-            Color::rgb(0.28, 0.18, 0.46), // design-lint: Arcane mage royal indigo robe.
-            Color::rgb(0.18, 0.32, 0.56), // design-lint: Mage sapphire mantle.
-            Color::rgb(0.88, 0.72, 0.32), // design-lint: Arcane gold sash.
-            Color::rgb(0.46, 0.34, 0.64), // design-lint: Mage embroidered shoulders.
-            Color::rgb(0.26, 0.16, 0.44), // design-lint: Mage hood.
-        ),
-        HeroArchetype::ClericWarrior => (
-            Color::rgb(0.62, 0.44, 0.22), // design-lint: Cleric warm ochre-bronze brigandine.
-            Color::rgb(0.74, 0.66, 0.52), // design-lint: Cleric cream-linen mantle.
-            Color::rgb(0.82, 0.64, 0.24), // design-lint: Cleric gilded trim.
-            Color::rgb(0.64, 0.56, 0.40), // design-lint: Cleric bronze pauldrons.
-            Color::rgb(0.56, 0.38, 0.20), // design-lint: Cleric helm/coif.
-        ),
-        HeroArchetype::BeachRaider => (
-            Color::rgb(0.26, 0.22, 0.20), // design-lint: Raider dark weathered leather.
-            Color::rgb(0.58, 0.16, 0.14), // design-lint: Raider crimson scarf/bandana.
-            Color::rgb(0.40, 0.28, 0.18), // design-lint: Raider leather harness.
-            Color::rgb(0.32, 0.28, 0.26), // design-lint: Raider iron-studded pauldrons.
-            Color::rgb(0.58, 0.16, 0.14), // design-lint: Raider crimson headscarf.
-        ),
-    };
-
-    let skin = Color::rgb(0.82, 0.64, 0.50); // design-lint: Warm sunlit character skin tone.
-    let boots = Color::rgb(0.22, 0.16, 0.12); // design-lint: Dark leather adventuring boots.
-    let steel = Color::rgb(0.76, 0.78, 0.82); // design-lint: Forged steel weapon blade.
-    let wood = Color::rgb(0.38, 0.25, 0.14); // design-lint: Hardwood weapon haft/stave.
-
-    let mut parts = Vec::with_capacity(16);
-    let mut add =
-        |shape: Shape, local_pos: Vec3, local_rot: Quat, scale: Vec3, color: Color, look: Look| {
-            let idx = push_part(
-                scene,
-                shape,
-                position + local_pos,
-                local_rot,
-                scale,
-                color,
-                look,
-            );
-            parts.push(PartHandle {
-                cube_index: idx,
-                local_pos,
-                local_rot,
-            });
-        };
-
-    // Boots & greaves (slight dynamic stance).
-    add(
-        Shape::Cube,
-        Vec3::new(-0.13, 0.12, 0.04),
-        Quat::IDENTITY,
-        Vec3::new(0.16, 0.24, 0.24),
-        boots,
-        matte(0.74),
-    );
-    add(
-        Shape::Cube,
-        Vec3::new(0.13, 0.12, -0.04),
-        Quat::IDENTITY,
-        Vec3::new(0.16, 0.24, 0.24),
-        boots,
-        matte(0.74),
-    );
-    add(
-        Shape::Cylinder,
-        Vec3::new(-0.13, 0.44, 0.02),
-        Quat::IDENTITY,
-        Vec3::new(0.17, 0.48, 0.17),
-        tunic,
-        matte(0.78),
-    );
-    add(
-        Shape::Cylinder,
-        Vec3::new(0.13, 0.44, -0.02),
-        Quat::IDENTITY,
-        Vec3::new(0.17, 0.48, 0.17),
-        tunic,
-        matte(0.78),
-    );
-
-    // Torso cuirass / robe + belt sash.
-    add(
-        Shape::Cube,
-        Vec3::new(0.0, 0.96, 0.0),
-        Quat::IDENTITY,
-        Vec3::new(0.46, 0.62, 0.28),
-        tunic,
-        if matches!(archetype, HeroArchetype::PaladinLeader) {
-            metallic_look(0.55, 0.36)
-        } else {
-            matte(0.76)
-        },
-    );
-    add(
-        Shape::Cube,
-        Vec3::new(0.0, 0.72, 0.0),
-        Quat::IDENTITY,
-        Vec3::new(0.49, 0.11, 0.31),
-        trim,
-        metallic_look(0.45, 0.38),
-    );
-
-    // Flowing angled cloak/cape draped behind the shoulders.
-    add(
-        Shape::Cube,
-        Vec3::new(0.0, 0.86, -0.22),
-        Quat::from_rotation_x(0.18),
-        Vec3::new(0.52, 0.94, 0.08),
-        cloak,
-        matte(0.84),
-    );
-
-    // Sculpted pauldrons & upper arms.
-    for sx in [-1.0_f32, 1.0_f32] {
-        add(
-            Shape::Sphere,
-            Vec3::new(sx * 0.31, 1.21, 0.0),
-            Quat::IDENTITY,
-            Vec3::new(0.24, 0.22, 0.24),
-            metal_armor,
-            metallic_look(0.45, 0.42),
-        );
-        add(
-            Shape::Cylinder,
-            Vec3::new(sx * 0.32, 0.94, 0.06),
-            Quat::from_rotation_x(-0.22),
-            Vec3::new(0.13, 0.44, 0.13),
-            tunic,
-            matte(0.78),
-        );
+        for (i, (pos, facing)) in poses.into_iter().enumerate() {
+            presentation.party.members[i].position = pos;
+            presentation.party.members[i].facing = facing;
+            presentation.party.members[i].waypoints.clear();
+        }
+        presentation.party.active_move_order = move_order;
     }
 
-    // Head & distinct headgear (helm/hood/bandana).
-    add(
-        Shape::Sphere,
-        Vec3::new(0.0, 1.46, 0.02),
-        Quat::IDENTITY,
-        Vec3::new(0.26, 0.28, 0.26),
-        skin,
-        matte(0.68),
-    );
-    add(
-        Shape::Sphere,
-        Vec3::new(0.0, 1.53, -0.01),
-        Quat::IDENTITY,
-        Vec3::new(0.30, 0.24, 0.31),
-        hood_col,
-        if matches!(archetype, HeroArchetype::PaladinLeader) {
-            metallic_look(0.78, 0.28)
-        } else {
-            matte(0.82)
-        },
-    );
-
-    // Distinct class weapons & shields for unmistakable CRPG tabletop silhouette!
-    match archetype {
-        HeroArchetype::PaladinLeader => {
-            // Longsword in right hand + kite shield on left arm!
-            add(
-                Shape::Cube,
-                Vec3::new(0.38, 1.06, 0.42),
-                Quat::from_rotation_x(0.62),
-                Vec3::new(0.05, 0.96, 0.10),
-                steel,
-                metallic_look(0.88, 0.20),
-            );
-            add(
-                Shape::Cube,
-                Vec3::new(0.38, 0.84, 0.20),
-                Quat::from_rotation_x(0.62),
-                Vec3::new(0.24, 0.05, 0.06),
-                trim,
-                metallic_look(0.82, 0.26),
-            );
-            add(
-                Shape::Cube,
-                Vec3::new(-0.38, 0.94, 0.22),
-                Quat::from_rotation_y(-0.35),
-                Vec3::new(0.10, 0.68, 0.48),
-                metal_armor,
-                metallic_look(0.72, 0.30),
-            );
-        }
-        HeroArchetype::ForestRanger => {
-            // Recurve longbow + back arrow quiver.
-            add(
-                Shape::Cube,
-                Vec3::new(-0.36, 1.04, 0.28),
-                Quat::from_rotation_z(0.18),
-                Vec3::new(0.06, 1.18, 0.10),
-                wood,
-                matte(0.72),
-            );
-            add(
-                Shape::Cylinder,
-                Vec3::new(0.16, 1.14, -0.24),
-                Quat::from_rotation_z(-0.28),
-                Vec3::new(0.13, 0.56, 0.13),
-                trim,
-                matte(0.80),
-            );
-        }
-        HeroArchetype::ArcaneMage => {
-            // Tall arcane wooden staff crowned with a glowing golden-amber orb!
-            add(
-                Shape::Cylinder,
-                Vec3::new(0.36, 0.96, 0.24),
-                Quat::from_rotation_x(0.12),
-                Vec3::new(0.06, 1.88, 0.06),
-                wood,
-                matte(0.74),
-            );
-            add(
-                Shape::Sphere,
-                Vec3::new(0.36, 1.92, 0.35),
-                Quat::IDENTITY,
-                Vec3::new(0.20, 0.20, 0.20),
-                Color::rgb(1.0, 0.68, 0.18), // design-lint: Arcane staff glowing amber focus.
-                emissive_look(0.95, 0.20),
-            );
-        }
-        HeroArchetype::ClericWarrior => {
-            // Bronze warhammer + round buckler.
-            add(
-                Shape::Cylinder,
-                Vec3::new(0.36, 0.98, 0.30),
-                Quat::from_rotation_x(0.45),
-                Vec3::new(0.06, 0.92, 0.06),
-                wood,
-                matte(0.78),
-            );
-            add(
-                Shape::Cube,
-                Vec3::new(0.36, 1.38, 0.48),
-                Quat::from_rotation_x(0.45),
-                Vec3::new(0.18, 0.20, 0.34),
-                metal_armor,
-                metallic_look(0.78, 0.28),
-            );
-            add(
-                Shape::Cylinder,
-                Vec3::new(-0.36, 0.94, 0.20),
-                Quat::from_rotation_z(FRAC_PI_2),
-                Vec3::new(0.42, 0.08, 0.42),
-                trim,
-                metallic_look(0.75, 0.32),
-            );
-        }
-        HeroArchetype::BeachRaider => {
-            // Curved pirate cutlass + wooden buckler.
-            add(
-                Shape::Cube,
-                Vec3::new(0.36, 1.02, 0.36),
-                Quat::from_euler(glam::EulerRot::YXZ, -0.2, 0.58, 0.14),
-                Vec3::new(0.05, 0.84, 0.11),
-                steel,
-                metallic_look(0.82, 0.28),
-            );
-            add(
-                Shape::Cylinder,
-                Vec3::new(-0.36, 0.92, 0.18),
-                Quat::from_rotation_z(FRAC_PI_2),
-                Vec3::new(0.38, 0.08, 0.38),
-                wood,
-                matte(0.80),
-            );
-        }
+    fn total_parts(&self) -> usize {
+        self.rigs.iter().map(MountedCharacterRig::part_count).sum()
     }
-
-    let rig = CharacterVisualRig { parts };
-    rig.place(scene, position, facing);
-    rig
 }
 
 // =============================================================================
@@ -2384,45 +2226,45 @@ fn main() -> Result<(), Box<dyn Error>> {
         Some(&terrain),
     );
 
-    // 2e. Modular SDF Mossy Stratified Rock Formation Library (instanced cleanly around world!).
+    // 2e. Modular Voronoi-Fractured Stratified Rock Formation Library (sharp angular strata!).
     let rock_tall = build_rock_formation(&RockFormationSpec {
         extent: Vec3::new(2.35, 2.15, 2.05),
         boulder_count: 7,
         strata_layers: 4,
-        voxel_size: 0.22,
-        smooth_blend: 0.38,
+        voxel_size: 0.19,
+        smooth_blend: 0.25,
         moss_amount: 0.78,
-        texture_size: 128,
+        texture_size: 256,
         ..RockFormationSpec::new("rock_mossy_tall", 4501)
     });
     let rock_broad = build_rock_formation(&RockFormationSpec {
         extent: Vec3::new(2.65, 1.45, 2.10),
         boulder_count: 6,
         strata_layers: 3,
-        voxel_size: 0.22,
-        smooth_blend: 0.36,
+        voxel_size: 0.19,
+        smooth_blend: 0.24,
         moss_amount: 0.74,
-        texture_size: 128,
+        texture_size: 256,
         ..RockFormationSpec::new("rock_mossy_broad", 4502)
     });
     let rock_cove = build_rock_formation(&RockFormationSpec {
         extent: Vec3::new(1.85, 1.25, 1.65),
         boulder_count: 5,
         strata_layers: 3,
-        voxel_size: 0.20,
-        smooth_blend: 0.34,
+        voxel_size: 0.18,
+        smooth_blend: 0.24,
         moss_amount: 0.42,
-        texture_size: 128,
+        texture_size: 256,
         ..RockFormationSpec::new("rock_cove_boulder", 4503)
     });
     let rock_cliff = build_rock_formation(&RockFormationSpec {
         extent: Vec3::new(2.80, 2.50, 2.25),
         boulder_count: 8,
         strata_layers: 4,
-        voxel_size: 0.24,
-        smooth_blend: 0.40,
+        voxel_size: 0.21,
+        smooth_blend: 0.28,
         moss_amount: 0.66,
-        texture_size: 128,
+        texture_size: 256,
         ..RockFormationSpec::new("rock_cliff_buttress", 4504)
     });
 
@@ -2437,7 +2279,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         roof_pitch_height: 2.25,
         roof_overhang: 0.56,
         thatch_thickness: 0.36,
-        texture_size: 128,
+        texture_size: 256,
         ..ThatchCottageSpec::new("cottage_hero", 4601)
     });
 
@@ -2448,7 +2290,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         depth: 3.9,
         wall_height: 2.40,
         roof_pitch_height: 2.10,
-        texture_size: 128,
+        texture_size: 256,
         ..ThatchCottageSpec::new("cottage_east", 4602)
     });
 
@@ -2459,7 +2301,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         depth: 3.7,
         wall_height: 2.35,
         roof_pitch_height: 2.05,
-        texture_size: 128,
+        texture_size: 256,
         ..ThatchCottageSpec::new("cottage_sw", 4603)
     });
 
@@ -2467,7 +2309,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let market_stall_pos = Vec3::new(-11.4, terrain.height_at(-11.4, 8.4), 8.4);
     let market_stall = build_timber_structure(&TimberStructureSpec {
         origin: market_stall_pos,
-        texture_size: 128,
+        texture_size: 256,
         ..TimberStructureSpec::new(
             "village_market_stall",
             TimberStructureKind::MarketStall,
@@ -2481,7 +2323,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         width: 3.4,
         depth: 2.4,
         height: 2.45,
-        texture_size: 128,
+        texture_size: 256,
         ..TimberStructureSpec::new("cove_beach_pergola", TimberStructureKind::Pergola, 4702)
     });
 
@@ -2492,7 +2334,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         width: 4.8,
         height: 4.0,
         depth: 1.15,
-        texture_size: 128,
+        texture_size: 256,
         ..StoneRuinsSpec::new("plaza_ruins_archway", RuinsKind::Archway, 4801)
     });
 
@@ -2501,7 +2343,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         origin: terrace_colonnade_pos,
         width: 5.2,
         height: 3.3,
-        texture_size: 128,
+        texture_size: 256,
         ..StoneRuinsSpec::new("terrace_colonnade", RuinsKind::BrokenColonnade, 4802)
     });
 
@@ -2512,49 +2354,53 @@ fn main() -> Result<(), Box<dyn Error>> {
         height: 1.65,
         depth: 0.95,
         weathering: 0.80,
-        texture_size: 128,
+        texture_size: 256,
         ..StoneRuinsSpec::new("overlook_parapet_wall", RuinsKind::RuinedWall, 4803)
     });
 
     println!(
-        "  [1/5] Built terrain, vegetation & env_kit GLBs in {:.2}s",
+        "  [1/5] Built 512px POM terrain, L-system vegetation & Voronoi env_kit GLBs in {:.2}s",
         t_world.elapsed().as_secs_f32()
     );
 
-    // 3. Assemble Unified Sunlit Coastal Scene3d!
+    // 3. Assemble Unified Sunlit Coastal Scene3d (AgX Filmic + 2048px CSM + Contact Shadows)!
     let mut water = WaterSurface::tropical_cove(WATER_LEVEL);
     water.bounds_min = [0.0, -32.0];
     water.bounds_max = [32.0, 32.0];
     water.time = 2.40;
-    water.caustics_intensity = 1.18;
-    water.caustics_scale = 0.82;
-    water.foam_width = 0.68;
-    water.foam_intensity = 1.12;
-    water.wet_band_height = 0.56;
-    water.wet_darkening = 0.48;
-    water.shallow_color = [0.05, 0.66, 0.64];
-    water.deep_color = [0.01, 0.12, 0.30];
+    water.caustics_intensity = 1.24;
+    water.caustics_scale = 0.85;
+    water.foam_width = 0.72;
+    water.foam_intensity = 1.18;
+    water.wet_band_height = 0.58;
+    water.wet_darkening = 0.46;
+    water.refraction_strength = 0.026;
+    water.shallow_color = [0.04, 0.68, 0.65];
+    water.deep_color = [0.01, 0.11, 0.28];
 
     let mut sky = Sky::new(SkyKind::Day);
-    sky.top = Color::rgb(0.16, 0.44, 0.84); // design-lint: Sunlit Mediterranean coastal azure sky.
-    sky.horizon = Color::rgb(0.74, 0.87, 0.96); // design-lint: Bright sea-breeze coastal horizon.
+    sky.top = Color::rgb(0.15, 0.43, 0.84); // design-lint: Sunlit Mediterranean coastal azure sky.
+    sky.horizon = Color::rgb(0.75, 0.87, 0.96); // design-lint: Bright sea-breeze coastal horizon.
     sky.fog = 0.14;
 
     let mut scene = Scene3d {
         light: Light {
-            toward: Vec3::new(0.46, 0.72, 0.52).normalize(),
-            color: Color::rgb(1.0, 0.95, 0.86), // design-lint: Warm late-morning Mediterranean sunlight.
-            intensity: 1.56,
-            ambient: 0.20,
-            softness: 0.028,
+            toward: Vec3::new(0.52, 0.64, 0.56).normalize(),
+            color: Color::rgb(1.0, 0.94, 0.83), // design-lint: Warm golden-afternoon Mediterranean sunlight.
+            intensity: 1.88,
+            ambient: 0.13,
+            softness: 0.024,
         },
         floor: Floor::None,
         sky: Some(sky),
         terrain: Some(terrain.clone()),
         vegetation: Some(veg.clone()),
         water: Some(water),
-        ao_strength: 0.46,
-        exposure: 0.04,
+        ao_strength: 0.68,
+        contact_shadow_strength: 0.82,
+        shadow_map_resolution: 2048,
+        tonemap: TonemapMode::AgxFilmic,
+        exposure: 0.02,
         soft_penumbra: 1.35,
         taa: Some(TaaConfig::default()),
         camera_cut: true,
@@ -2574,7 +2420,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     mount_env_glb(&mut scene, &dock_cargo_pier.asset, Vec3::ZERO, 0.0)?;
     mount_env_glb(&mut scene, &dock_spur.asset, Vec3::ZERO, 0.0)?;
 
-    // Mount modular SDF rock formations across all 6 scenic zones!
+    // Mount modular Voronoi-fractured rock formations across all 6 scenic zones!
     let rock_placements: [(&EnvAssetGlb, f32, f32, f32, f32); 18] = [
         // Shot 1: Chunky mossy boulders flanking BOTH sides of the stepped stone staircase.
         (&rock_tall.asset, -8.8, -5.6, -0.35, 0.45),
@@ -2635,8 +2481,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     )?;
 
     // 4. Add Bespoke Hero CRPG Props (Medallion, Dais & Braziers, Banners, Amber Crystals,
-    //    Dock Cargo & Red Awning, Village Dressing, Beach Palm, and Cliff Coastal Pines)!
-    // Ruins Plaza medallion + stepped dais + flanking braziers + 3 iconic dark-blue banners.
+    //    Dock Awning & Railings, Village Campfire, and Feathered Beach Palm — NO cube-stacked trees!).
     let medallion_center = Vec3::new(0.4, terrain.height_at(0.4, -15.8), -15.8);
     add_plaza_medallion(&mut scene, medallion_center);
     let dais_center = Vec3::new(1.0, terrain.height_at(1.0, -20.8), -20.8);
@@ -2710,7 +2555,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     );
 
     // NE Headland Cliff Overlook dressing (Shot 5): framed timber watchpost wall, dark-blue banner,
-    // glowing amber cairn, second beacon crystal, and windswept coastal pines along the cliff brink!
+    // glowing amber cairn, and second beacon crystal (surrounded by real L-system coastal trees!).
     let cliff_wall_y = terrain.height_at(12.2, -11.8);
     let wall_rot = Quat::from_rotation_y(0.24);
     let wall_center = Vec3::new(12.2, cliff_wall_y, -11.8);
@@ -2753,42 +2598,29 @@ fn main() -> Result<(), Box<dyn Error>> {
         false,
     );
 
-    let mut hero_canopies = Vec::new();
-    for &(px, pz, h, lean) in &[
-        (17.8_f32, -11.2_f32, 6.2_f32, 0.90_f32),
-        (16.8, -12.4, 5.5, 1.15),
-        (18.2, -3.6, 5.4, 0.70),
-        (-20.4, -12.2, 5.2, -0.60),
-        (-11.0, -11.4, 4.9, 0.45),
-        (-18.2, 13.6, 5.1, -0.35),
-        (-6.2, 10.6, 4.8, 0.30),
-    ] {
-        let py = terrain.height_at(px, pz);
-        hero_canopies.extend(add_coastal_pine(&mut scene, Vec3::new(px, py, pz), h, lean));
-    }
-
-    // Tropical Cove Beach Palm (leaning gracefully over golden sand without occluding raiders!)
-    // + Dock Dressing + Village Dressing!
-    let palm_pos = Vec3::new(18.2, terrain.height_at(18.2, 12.6), 12.6);
-    hero_canopies.push(add_beach_palm(&mut scene, palm_pos, -2.55, 3.65));
+    // Tropical Cove Feathered Beach Palm (leaning gracefully over golden sand without occluding raiders!)
+    // + Bespoke Dock Awning/Railings + Bespoke Village Campfire/Amphorae!
+    let palm_pos = Vec3::new(17.5, terrain.height_at(17.5, 12.4), 12.4);
+    let hero_canopies = vec![add_beach_palm(&mut scene, palm_pos, -2.65, 3.60)];
     add_dock_dressing(&mut scene);
     add_village_dressing(&mut scene, &terrain);
 
-    // 5. Wave 2: Bake Static Scene Lightmap (Contact AO + 1-Bounce Indirect Irradiance +
-    //    Tree Canopy Shadows) & Extract Dynamic L0+L1 Character SH Probes!
+    // 5. Bake Static Scene Lightmap (Contact AO + 1-Bounce Indirect Irradiance +
+    //    L-System Tree Canopy Shadows) & Extract Dynamic L0+L1 Character SH Probes!
     let t_bake = Instant::now();
     let veg_chunks = scatter_vegetation(&terrain, &veg);
     let mut all_canopies = canopy_spheres(&veg_chunks);
+    let lsystem_tree_count = all_canopies.len();
     all_canopies.extend(hero_canopies);
 
     let lm_cfg = LightmapConfig {
         resolution: 96,
         samples_per_texel: 24,
         ao_radius: 4.5,
-        ao_strength: 0.74,
-        bounce_strength: 0.88,
+        ao_strength: 0.76,
+        bounce_strength: 0.90,
         intensity: 1.0,
-        sun_bounce_intensity: 1.30,
+        sun_bounce_intensity: 1.32,
         sky_intensity: 0.50,
         local_light_bounce: 0.90,
         denoise_passes: 2,
@@ -2799,10 +2631,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     let (lightmap, lm_stats) = bake_scene_lightmap_with_canopies(&scene, &all_canopies, &lm_cfg);
     let probes = extract_character_probes(&scene, &lightmap, [4, 4], 1.35);
     println!(
-        "  [2/5] Baked {}×{} lightmap ({} rays, {} canopies, mean_ao={:.2}, min_ao={:.2}, max_bounce={:.2}) + {} SH probes in {:.2}s",
+        "  [2/5] Baked {}×{} lightmap ({} rays, {} L-system trees / {} total canopies, mean_ao={:.2}, min_ao={:.2}, max_bounce={:.2}) + {} SH probes in {:.2}s",
         lm_stats.width,
         lm_stats.height,
         lm_stats.rays_cast,
+        lsystem_tree_count,
         lm_stats.occluder_canopies,
         lm_stats.mean_ao,
         lm_stats.min_ao,
@@ -2812,6 +2645,26 @@ fn main() -> Result<(), Box<dyn Error>> {
     );
     scene.lightmap = Some(lightmap);
     scene.probes = probes;
+
+    // 5b. Gap 7: Parse & Mount Declarative `scatter_clutter { ... }` Micro-Clutter Across All 6 Zones!
+    let t_clutter = Instant::now();
+    let clutter_spec = ClutterScatterSpec::from_script(COASTAL_CLUTTER_SCRIPT)
+        .map_err(|err| format!("failed to parse COASTAL_CLUTTER_SCRIPT: {err}"))?;
+    let clutter_out = scatter_clutter(&clutter_spec, &terrain, WATER_LEVEL);
+    let seabed_clutter_count = clutter_out
+        .instances
+        .iter()
+        .filter(|inst| inst.position.y < WATER_LEVEL)
+        .count();
+    let clutter_parts = clutter_out.mount_in_scene(&mut scene);
+    println!(
+        "        Mounted declarative scatter_clutter: {} zones -> {} grounded instances ({} submerged seabed), {} PBR parts in {:.2}s",
+        clutter_spec.zones.len(),
+        clutter_out.instances.len(),
+        seabed_clutter_count,
+        clutter_parts,
+        t_clutter.elapsed().as_secs_f32()
+    );
 
     // 6. Collect World-Space PBR Environment Decals (dirt ruts, cobble wear, wall moss,
     //    cracked plaza flagstones, dock dampness) to combine with live tactical ground rings!
@@ -2858,40 +2711,47 @@ fn main() -> Result<(), Box<dyn Error>> {
         Vec3::new(1.3, 0.5, 1.2),
     ));
 
-    // 7. Spawn Articulated 4-Hero Party + 3 Hostile Beach Raiders & TacticalPresentation!
+    // 7. Gap 4: Mount Posed, Geared Coastal Raiders (`CombatReady` facing the dock!)
+    //    and Initialize Shot-Matched `PartyGearState` + `TacticalPresentation`!
     let raider_positions = [
         (
+            "Cove Raider I",
             Vec3::new(20.1, terrain.height_at(20.1, 10.6), 10.6),
-            -2.35_f32,
+            -0.82_f32,
         ),
         (
+            "Cove Raider II",
             Vec3::new(21.9, terrain.height_at(21.9, 11.4), 11.4),
-            -2.55_f32,
+            -0.94_f32,
         ),
         (
+            "Cove Raider III",
             Vec3::new(21.2, terrain.height_at(21.2, 9.2), 9.2),
-            -2.15_f32,
+            -0.74_f32,
         ),
     ];
-    for &(rpos, rfacing) in &raider_positions {
-        spawn_character_rig(&mut scene, HeroArchetype::BeachRaider, rpos, rfacing);
+    let mut raider_parts_total = 0usize;
+    for &(rname, rpos, rfacing) in &raider_positions {
+        let rspec = GearedCharacterSpec::new(
+            rname,
+            HeroArchetype::CoastalRaider,
+            CharacterStance::CombatReady,
+            rpos,
+            rfacing,
+        );
+        let rrig = mount_geared_character(&rspec, &mut scene);
+        raider_parts_total += rrig.part_count();
     }
-
-    let hero_rigs = [
-        spawn_character_rig(&mut scene, HeroArchetype::PaladinLeader, Vec3::ZERO, 0.0),
-        spawn_character_rig(&mut scene, HeroArchetype::ForestRanger, Vec3::ZERO, 0.0),
-        spawn_character_rig(&mut scene, HeroArchetype::ArcaneMage, Vec3::ZERO, 0.0),
-        spawn_character_rig(&mut scene, HeroArchetype::ClericWarrior, Vec3::ZERO, 0.0),
-    ];
+    let mut party_gear = PartyGearState::new(scene.cubes.len());
 
     let mut party = PartyController::new(vec![
         PartyMember::ally(1, "Aldric", Vec3::ZERO),
         PartyMember::ally(2, "Lyra", Vec3::ZERO),
         PartyMember::ally(3, "Seraphina", Vec3::ZERO),
         PartyMember::ally(4, "Doran", Vec3::ZERO),
-        PartyMember::hostile(101, "Cove Raider I", raider_positions[0].0),
-        PartyMember::hostile(102, "Cove Raider II", raider_positions[1].0),
-        PartyMember::hostile(103, "Cove Raider III", raider_positions[2].0),
+        PartyMember::hostile(101, "Cove Raider I", raider_positions[0].1),
+        PartyMember::hostile(102, "Cove Raider II", raider_positions[1].1),
+        PartyMember::hostile(103, "Cove Raider III", raider_positions[2].1),
     ]);
     party.formation = FormationKind::Diamond;
     party.formation_spacing = 1.55;
@@ -2901,7 +2761,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     for i in 4..7 {
         party.members[i].ring_radius = 0.68;
-        party.members[i].facing = raider_positions[i - 4].1;
+        party.members[i].facing = raider_positions[i - 4].2;
     }
 
     let mut occlusion = OcclusionFadeController::default();
@@ -2927,20 +2787,6 @@ fn main() -> Result<(), Box<dyn Error>> {
     let tactical_cam = TacticalCamera::new(Vec3::ZERO, TacticalLensMode::long_lens(), cam_cfg);
     let mut presentation = TacticalPresentation::new(tactical_cam, party, occlusion);
 
-    // Helper: place the 4 heroes at exact world positions + facings & sync PartyController + visuals.
-    let place_heroes = |presentation: &mut TacticalPresentation,
-                        scene: &mut Scene3d,
-                        poses: [(Vec3, f32); 4],
-                        move_order: Option<Vec3>| {
-        for (i, (pos, facing)) in poses.into_iter().enumerate() {
-            presentation.party.members[i].position = pos;
-            presentation.party.members[i].facing = facing;
-            presentation.party.members[i].waypoints.clear();
-            hero_rigs[i].place(scene, pos, facing);
-        }
-        presentation.party.active_move_order = move_order;
-    };
-
     // 8. Initialize Headless Vulkan App & Exporter!
     let shared = SharedScene::default();
     let clock = Arc::new(ManualClock::new());
@@ -2961,13 +2807,18 @@ fn main() -> Result<(), Box<dyn Error>> {
         ));
     }
     let mut exporter = Exporter::new()?;
-    println!("  [3/5] Initialized headless Vulkan Exporter; rendering 6 keyframes...");
+    println!(
+        "  [3/5] Initialized headless Vulkan Exporter (3 CombatReady raiders = {} parts); rendering 6 keyframes...",
+        raider_parts_total
+    );
 
     // Helper to configure camera, step TacticalPresentation, merge env+ring decals, and render PNG!
     // `snap_terrain` is `None` when standing on elevated structures (wooden docks / stairs) so
     // ground rings stay at deck height rather than snapping down to the seabed!
     #[allow(clippy::too_many_arguments)]
     let mut shoot = |filename: &str,
+                     stance_label: &str,
+                     party_parts: usize,
                      target: Vec3,
                      lens: TacticalLensMode,
                      yaw: f32,
@@ -3007,16 +2858,18 @@ fn main() -> Result<(), Box<dyn Error>> {
                 dof_focus_distance: scene.camera.distance,
                 dof_aperture,
                 dof_max_blur,
-                vignette: 0.18,
-                contrast: 1.05,
-                saturation: 1.06,
+                vignette: 0.22,
+                contrast: 1.09,
+                saturation: 1.03,
+                temperature: 0.09,
                 ..PostProcess::neutral()
             };
         } else {
             scene.post = PostProcess {
-                vignette: 0.12,
-                contrast: 1.04,
-                saturation: 1.05,
+                vignette: 0.18,
+                contrast: 1.09,
+                saturation: 1.03,
+                temperature: 0.09,
                 ..PostProcess::neutral()
             };
         }
@@ -3040,10 +2893,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         let out_path = opts.out_dir.join(filename);
         let bytes = save_rgba_png(&img, &out_path)?;
         println!(
-            "    -> {:34} ({:6.1} KiB, {:.2}s, rings={}, roof_opacity={:.2})",
+            "    -> {:34} ({:6.1} KiB, {:.2}s, stance={:11}, party_parts={}, rings={}, roof_opacity={:.2})",
             filename,
             bytes as f32 / 1024.0,
             t_shot.elapsed().as_secs_f32(),
+            stance_label,
+            party_parts,
             rings.len(),
             scene.cubes[hero_cottage_roof_bone].look.opacity
         );
@@ -3056,24 +2911,32 @@ fn main() -> Result<(), Box<dyn Error>> {
     let stair_poses = [
         (
             Vec3::new(-4.8, terrain.height_at(-4.8, -8.0) + 0.12, -8.0),
-            2.55_f32,
+            2.62_f32,
         ),
         (
             Vec3::new(-5.7, terrain.height_at(-5.7, -7.2) + 0.12, -7.2),
-            2.58_f32,
+            2.65_f32,
         ),
         (
             Vec3::new(-5.1, terrain.height_at(-5.1, -6.5) + 0.12, -6.5),
-            2.52_f32,
+            2.58_f32,
         ),
         (
             Vec3::new(-6.0, terrain.height_at(-6.0, -5.8) + 0.12, -5.8),
-            2.55_f32,
+            2.62_f32,
         ),
     ];
-    place_heroes(&mut presentation, &mut scene, stair_poses, None);
+    party_gear.place_party(
+        &mut presentation,
+        &mut scene,
+        CharacterStance::StairClimb,
+        stair_poses,
+        None,
+    );
     let img_01 = shoot(
         "01_stone_stairs_road.png",
+        "StairClimb",
+        party_gear.total_parts(),
         Vec3::new(-4.5, 4.15, -8.6),
         TacticalLensMode::LongLens { fov_degrees: 28.0 },
         -0.50,
@@ -3101,20 +2964,23 @@ fn main() -> Result<(), Box<dyn Error>> {
         Some(&terrain),
     );
     let plaza_poses = [
-        (plaza_slots[0], -1.05_f32),
-        (plaza_slots[1], -1.10_f32),
-        (plaza_slots[2], -0.95_f32),
-        (plaza_slots[3], -1.05_f32),
+        (plaza_slots[0], -1.45_f32),
+        (plaza_slots[1], -1.62_f32),
+        (plaza_slots[2], -1.28_f32),
+        (plaza_slots[3], -1.50_f32),
     ];
     let waypoint_pt = Vec3::new(2.5, terrain.height_at(2.5, -13.0), -13.0);
-    place_heroes(
+    party_gear.place_party(
         &mut presentation,
         &mut scene,
+        CharacterStance::NaturalIdle,
         plaza_poses,
         Some(waypoint_pt),
     );
     let img_02 = shoot(
         "02_ruins_plaza_brazier.png",
+        "NaturalIdle",
+        party_gear.total_parts(),
         Vec3::new(2.7, 5.75, -16.8),
         TacticalLensMode::LongLens { fov_degrees: 27.0 },
         -0.18,
@@ -3142,13 +3008,21 @@ fn main() -> Result<(), Box<dyn Error>> {
     );
     let overlook_poses = [
         (overlook_slots[0], 0.15_f32),
-        (overlook_slots[1], -0.10_f32),
+        (overlook_slots[1], -0.12_f32),
         (overlook_slots[2], 0.25_f32),
         (overlook_slots[3], 0.05_f32),
     ];
-    place_heroes(&mut presentation, &mut scene, overlook_poses, None);
+    party_gear.place_party(
+        &mut presentation,
+        &mut scene,
+        CharacterStance::NaturalIdle,
+        overlook_poses,
+        None,
+    );
     let img_03 = shoot(
         "03_headland_overlook_dof.png",
+        "NaturalIdle",
+        party_gear.total_parts(),
         Vec3::new(-15.4, 7.9, -15.8),
         TacticalLensMode::LongLens { fov_degrees: 24.0 },
         3.04,
@@ -3188,9 +3062,17 @@ fn main() -> Result<(), Box<dyn Error>> {
             -0.35_f32,
         ),
     ];
-    place_heroes(&mut presentation, &mut scene, village_poses, None);
+    party_gear.place_party(
+        &mut presentation,
+        &mut scene,
+        CharacterStance::NaturalIdle,
+        village_poses,
+        None,
+    );
     let img_04 = shoot(
         "04_thatched_village_cutaway.png",
+        "NaturalIdle",
+        party_gear.total_parts(),
         Vec3::new(-13.8, 2.25, 4.8),
         TacticalLensMode::LongLens { fov_degrees: 28.0 },
         0.24,
@@ -3236,9 +3118,17 @@ fn main() -> Result<(), Box<dyn Error>> {
         (cliff_slots[2], 1.15_f32),
         (cliff_slots[3], 1.30_f32),
     ];
-    place_heroes(&mut presentation, &mut scene, cliff_poses, None);
+    party_gear.place_party(
+        &mut presentation,
+        &mut scene,
+        CharacterStance::DockGuard,
+        cliff_poses,
+        None,
+    );
     let img_05 = shoot(
         "05_coastal_cliff_ortho.png",
+        "DockGuard",
+        party_gear.total_parts(),
         Vec3::new(16.6, 6.4, -7.8),
         TacticalLensMode::Orthographic { height: 14.2 },
         0.22,
@@ -3260,17 +3150,25 @@ fn main() -> Result<(), Box<dyn Error>> {
     // =========================================================================
     // SHOT 6: Sunlit Tropical Turquoise Cove, Weathered Spline Dock & Raiders!
     // =========================================================================
-    // Pass `snap_terrain = None` so party selection rings project cleanly onto the elevated
-    // wooden dock planks (`DOCK_DECK_Y + 0.02`) rather than snapping down to the seabed!
+    // Party braces in CombatReady stance on the weathered dock planks facing the 3 CombatReady
+    // CoastalRaiders on the sandy beach! Pass `snap_terrain = None` so rings sit on deck planks!
     let dock_poses = [
-        (Vec3::new(13.2, DOCK_DECK_Y + 0.02, 18.0), 0.72_f32),
-        (Vec3::new(12.1, DOCK_DECK_Y + 0.02, 18.8), 0.68_f32),
-        (Vec3::new(14.4, DOCK_DECK_Y + 0.02, 18.6), 0.62_f32),
-        (Vec3::new(11.1, DOCK_DECK_Y + 0.02, 17.5), 0.80_f32),
+        (Vec3::new(13.2, DOCK_DECK_Y + 0.02, 18.0), 2.34_f32),
+        (Vec3::new(12.1, DOCK_DECK_Y + 0.02, 18.8), 2.28_f32),
+        (Vec3::new(14.4, DOCK_DECK_Y + 0.02, 18.6), 2.40_f32),
+        (Vec3::new(11.1, DOCK_DECK_Y + 0.02, 17.5), 2.22_f32),
     ];
-    place_heroes(&mut presentation, &mut scene, dock_poses, None);
+    party_gear.place_party(
+        &mut presentation,
+        &mut scene,
+        CharacterStance::CombatReady,
+        dock_poses,
+        None,
+    );
     let img_06 = shoot(
         "06_tropical_cove_dock.png",
+        "CombatReady",
+        party_gear.total_parts(),
         Vec3::new(14.2, 0.55, 15.6),
         TacticalLensMode::LongLens { fov_degrees: 28.0 },
         -0.34,
@@ -3302,7 +3200,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     );
 
     println!(
-        "  [5/5] Done! Rendered all 7 CRPG coastal showcase PNGs in {:.2}s -> {}",
+        "  [5/5] Done! Rendered all 7 Photoreal CRPG coastal showcase PNGs in {:.2}s -> {}",
         t_total.elapsed().as_secs_f32(),
         opts.out_dir.display()
     );

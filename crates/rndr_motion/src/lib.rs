@@ -187,7 +187,7 @@ pub use print::{Fix, Printout, Trouble, Workshop};
 pub use probes::{eval_sh_l1, probe_box_weight, LightProbe, MAX_LOCAL_PROBES};
 pub use scene::{
     Cube, Face, FaceCanvas, Floor, Fog, Hit, Light, LocalLight, LocalLightKind, OrbitCamera,
-    PostProcess, Scene3d, Shape, Skin, Spark, Speck, ViewMode,
+    PostProcess, Scene3d, Shape, Skin, Spark, Speck, TonemapMode, ViewMode,
 };
 pub use sculpt::{
     BrushAlpha, SculptBrush, SculptBrushKind, SculptBvh, SculptHit, SculptLayer, SculptMesh,

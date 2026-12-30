@@ -486,8 +486,8 @@ impl VegetationField {
                     respect_exclusion: true,
                     canopy_affinity: 0.0,
                     color_primary: Color::rgb(0.32, 0.23, 0.16), // design-lint: Procedural coastal tree bark preset.
-                    color_secondary: Color::rgb(0.20, 0.41, 0.17), // design-lint: Procedural coastal tree canopy preset.
-                    color_accent: Color::rgb(0.46, 0.62, 0.22), // design-lint: Procedural sunlit canopy tip preset.
+                    color_secondary: Color::rgb(0.24, 0.45, 0.16), // design-lint: Procedural coastal tree canopy preset.
+                    color_accent: Color::rgb(0.52, 0.66, 0.20), // design-lint: Procedural sunlit canopy tip preset.
                     transmission: 0.74,
                     wind_flex: 0.34,
                     casts_shadow: true,
@@ -539,9 +539,9 @@ impl VegetationField {
                 },
                 BiomeSpeciesRule {
                     kind: VegetationSpeciesKind::Wildflower,
-                    density: 16.0,
+                    density: 19.0,
                     min_scale: 0.50,
-                    max_scale: 0.90,
+                    max_scale: 0.92,
                     min_elevation: -0.20,
                     max_elevation: 11.0,
                     min_slope: 0.0,
@@ -561,9 +561,9 @@ impl VegetationField {
                 },
                 BiomeSpeciesRule {
                     kind: VegetationSpeciesKind::Wildflower,
-                    density: 13.0,
-                    min_scale: 0.46,
-                    max_scale: 0.84,
+                    density: 16.0,
+                    min_scale: 0.48,
+                    max_scale: 0.88,
                     min_elevation: -0.20,
                     max_elevation: 11.5,
                     min_slope: 0.0,
@@ -582,10 +582,32 @@ impl VegetationField {
                     lod_distances: [14.0, 30.0],
                 },
                 BiomeSpeciesRule {
+                    kind: VegetationSpeciesKind::Wildflower,
+                    density: 9.0,
+                    min_scale: 0.46,
+                    max_scale: 0.82,
+                    min_elevation: -0.18,
+                    max_elevation: 10.5,
+                    min_slope: 0.0,
+                    max_slope: 0.26,
+                    cluster_radius: 2.2, // design-lint: 3D world-space biome scatter radius.
+                    cluster_strength: 0.86,
+                    cluster_count_per_chunk: 3,
+                    respect_exclusion: true,
+                    canopy_affinity: 0.0,
+                    color_primary: Color::rgb(0.16, 0.34, 0.14), // design-lint: Procedural poppy stem preset.
+                    color_secondary: Color::rgb(0.92, 0.38, 0.24), // design-lint: Procedural coastal poppy blossom preset.
+                    color_accent: Color::rgb(0.98, 0.95, 0.86), // design-lint: Procedural cream meadow daisy preset.
+                    transmission: 0.66,
+                    wind_flex: 1.08,
+                    casts_shadow: false,
+                    lod_distances: [14.0, 30.0],
+                },
+                BiomeSpeciesRule {
                     kind: VegetationSpeciesKind::GrassClump,
-                    density: 115.0,
-                    min_scale: 0.48,
-                    max_scale: 0.96,
+                    density: 170.0,
+                    min_scale: 0.54,
+                    max_scale: 1.08,
                     min_elevation: -0.25,
                     max_elevation: 13.5,
                     min_slope: 0.0,
@@ -595,9 +617,9 @@ impl VegetationField {
                     cluster_count_per_chunk: 6,
                     respect_exclusion: true,
                     canopy_affinity: 0.0,
-                    color_primary: Color::rgb(0.15, 0.29, 0.11), // design-lint: Procedural meadow grass base preset.
-                    color_secondary: Color::rgb(0.28, 0.48, 0.17), // design-lint: Procedural meadow grass blade preset.
-                    color_accent: Color::rgb(0.56, 0.66, 0.24), // design-lint: Procedural meadow sunlit tip preset.
+                    color_primary: Color::rgb(0.17, 0.33, 0.11), // design-lint: Procedural meadow grass base preset.
+                    color_secondary: Color::rgb(0.32, 0.52, 0.16), // design-lint: Procedural meadow grass blade preset.
+                    color_accent: Color::rgb(0.62, 0.70, 0.22), // design-lint: Procedural meadow sunlit tip preset.
                     transmission: 0.78,
                     wind_flex: 1.20,
                     casts_shadow: false,
@@ -714,7 +736,7 @@ impl VegetationField {
     }
 }
 
-/// Single vertex of a procedural vegetation mesh (12 floats = 48 bytes).
+/// Single vertex of a procedural vegetation mesh (15 floats = 60 bytes).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct VegetationVertex {
@@ -727,6 +749,12 @@ pub struct VegetationVertex {
     pub color: [f32; 3],
     /// Per-vertex metadata `[wind_weight, transmission, canopy_ao]`.
     pub meta: [f32; 3],
+    /// Card-local texture coordinates in `[0.0, 1.0]^2` for procedural alpha-cutout evaluation.
+    pub uv: [f32; 2],
+    /// Procedural foliage card kind (`0.0` = opaque wood/bark, `1.0` = grass tuft,
+    /// `2.0` = leaf sprig, `3.0` = pinnate fern frond, `4.0` = wildflower stems & blossoms,
+    /// `5.0` = fallen dead leaf / irregular moss micro-tuft).
+    pub card_kind: f32,
 }
 
 /// Per-instance GPU payload for a single scattered vegetation placement (16 floats = 64 bytes).
@@ -1493,6 +1521,8 @@ impl VegetationGpu {
                 1 => Float32x3,
                 2 => Float32x3,
                 3 => Float32x3,
+                8 => Float32x2,
+                9 => Float32,
             ],
         };
         let instance_layout = wgpu::VertexBufferLayout {
@@ -1607,7 +1637,12 @@ impl VegetationGpu {
                 compilation_options: Default::default(),
                 buffers: &[Some(vertex_layout.clone()), Some(instance_layout.clone())],
             },
-            fragment: None,
+            fragment: Some(wgpu::FragmentState {
+                module: shader,
+                entry_point: Some("vegetation_shadow_fs"),
+                compilation_options: Default::default(),
+                targets: &[],
+            }),
             primitive: double_sided,
             depth_stencil: Some(depth_state.clone()),
             multisample: Default::default(),
@@ -1932,6 +1967,10 @@ fn vertices_bytes(vertices: &[VegetationVertex]) -> Vec<u8> {
         for f in v.meta {
             out.extend_from_slice(&f.to_le_bytes());
         }
+        for f in v.uv {
+            out.extend_from_slice(&f.to_le_bytes());
+        }
+        out.extend_from_slice(&v.card_kind.to_le_bytes());
     }
     out
 }
@@ -1966,8 +2005,23 @@ fn instances_bytes(instances: &[VegetationInstance]) -> Vec<u8> {
 }
 
 // ---------------------------------------------------------------------------
-// Procedural 3-LOD Species Mesh Builders
+// Procedural 3-LOD Species Mesh Builders (Alpha-Cutout Cards & L-System Trees)
 // ---------------------------------------------------------------------------
+
+/// Procedural foliage card kind encoded in [`VegetationVertex::card_kind`].
+const CARD_WOOD: f32 = 0.0;
+const CARD_GRASS: f32 = 1.0;
+const CARD_LEAF_SPRIG: f32 = 2.0;
+const CARD_FERN_FROND: f32 = 3.0;
+const CARD_WILDFLOWER: f32 = 4.0;
+const CARD_GROUND_LEAF: f32 = 5.0;
+
+struct BranchAnchor {
+    pos: Vec3,
+    dir: Vec3,
+    wind: f32,
+    is_tip: bool,
+}
 
 struct MeshBuilder {
     vertices: Vec<VegetationVertex>,
@@ -1982,6 +2036,7 @@ impl MeshBuilder {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn push_vertex(
         &mut self,
         pos: Vec3,
@@ -1990,6 +2045,8 @@ impl MeshBuilder {
         wind_weight: f32,
         transmission: f32,
         canopy_ao: f32,
+        uv: [f32; 2],
+        card_kind: f32,
     ) -> u32 {
         let n = norm.normalize_or_zero();
         let n = if n.length_squared() < 1e-6 {
@@ -2007,19 +2064,17 @@ impl MeshBuilder {
                 transmission.clamp(0.0, 1.0),
                 canopy_ao.clamp(0.25, 1.0),
             ],
+            uv,
+            card_kind,
         });
         idx
-    }
-
-    fn push_tri(&mut self, a: u32, b: u32, c: u32) {
-        self.indices.extend_from_slice(&[a, b, c]);
     }
 
     fn push_quad(&mut self, a: u32, b: u32, c: u32, d: u32) {
         self.indices.extend_from_slice(&[a, b, c, a, c, d]);
     }
 
-    /// Adds a tapered cylindrical branch segment between `p0` and `p1`.
+    /// Adds a tapered cylindrical wood/bark segment between `p0` and `p1` with seamless cylindrical UVs.
     #[allow(clippy::too_many_arguments)]
     fn add_tapered_limb(
         &mut self,
@@ -2034,7 +2089,9 @@ impl MeshBuilder {
         ao0: f32,
         ao1: f32,
     ) {
-        let axis = (p1 - p0).normalize_or_zero();
+        let seg = p1 - p0;
+        let len = seg.length();
+        let axis = seg.normalize_or_zero();
         let axis = if axis.length_squared() < 1e-6 {
             Vec3::Y
         } else {
@@ -2043,123 +2100,140 @@ impl MeshBuilder {
         let ref_v = if axis.x.abs() > 0.9 { Vec3::Z } else { Vec3::X };
         let right = axis.cross(ref_v).normalize();
         let fwd = right.cross(axis).normalize();
+        let v_top = (len * 2.4).max(0.25);
 
         let base_start = self.vertices.len() as u32;
-        for i in 0..sides {
-            let ang = (i as f32 / sides as f32) * TAU;
+        let top_col = [
+            bark_color[0] * 1.12,
+            bark_color[1] * 1.10,
+            bark_color[2] * 1.08,
+        ];
+        // Emit `sides + 1` ring vertices so cylindrical UV `u` wraps cleanly from 0.0 to 1.0.
+        for i in 0..=sides {
+            let u = i as f32 / sides as f32;
+            let ang = u * TAU;
             let radial = right * ang.cos() + fwd * ang.sin();
-            self.push_vertex(p0 + radial * r0, radial, bark_color, wind0, 0.0, ao0);
-            let top_col = [
-                bark_color[0] * 1.12,
-                bark_color[1] * 1.10,
-                bark_color[2] * 1.08,
-            ];
-            self.push_vertex(p1 + radial * r1, radial, top_col, wind1, 0.0, ao1);
+            self.push_vertex(
+                p0 + radial * r0,
+                radial,
+                bark_color,
+                wind0,
+                0.0,
+                ao0,
+                [u, 0.0],
+                CARD_WOOD,
+            );
+            self.push_vertex(
+                p1 + radial * r1,
+                radial,
+                top_col,
+                wind1,
+                0.0,
+                ao1,
+                [u, v_top],
+                CARD_WOOD,
+            );
         }
         for i in 0..sides {
-            let next = (i + 1) % sides;
             let b0 = base_start + (i * 2) as u32;
             let t0 = b0 + 1;
-            let b1 = base_start + (next * 2) as u32;
+            let b1 = base_start + ((i + 1) * 2) as u32;
             let t1 = b1 + 1;
             self.push_quad(b0, b1, t1, t0);
         }
     }
 
-    /// Adds an organic faceted foliage crown cluster centred at `center` with ellipsoid `radii`.
+    /// Adds a single or gently V-folded alpha-cutout leaf-sprig card (`card_kind = 2.0`) with
+    /// interior-to-outer canopy AO gradient and spherical canopy normal blending.
     #[allow(clippy::too_many_arguments)]
-    fn add_foliage_cluster(
+    fn add_leaf_sprig_card(
         &mut self,
-        center: Vec3,
-        radii: Vec3,
-        slices: usize,
-        stacks: usize,
+        anchor: Vec3,
+        right: Vec3,
+        up: Vec3,
+        half_w: f32,
+        height: f32,
+        crown_center: Vec3,
+        crown_radii: Vec3,
         wind_base: f32,
         transmission: f32,
-        seed_phase: f32,
+        folded: bool,
     ) {
-        let top_idx = self.push_vertex(
-            center + Vec3::new(0.0, radii.y * 1.04, 0.0),
-            Vec3::Y,
-            [1.18, 1.16, 0.88],
-            (wind_base + 0.25).min(1.0),
-            transmission,
-            1.0,
-        );
-        let bot_idx = self.push_vertex(
-            center - Vec3::new(0.0, radii.y * 0.88, 0.0),
-            -Vec3::Y,
-            [0.64, 0.74, 0.62],
-            (wind_base * 0.65).max(0.15),
-            transmission * 0.70,
-            0.46,
-        );
+        let r_axis = right.normalize_or_zero();
+        let u_axis = up.normalize_or_zero();
+        let card_n = r_axis.cross(u_axis).normalize_or_zero();
+        let card_n = if card_n.length_squared() < 1e-6 {
+            Vec3::Y
+        } else {
+            card_n
+        };
 
-        let mut rings: Vec<Vec<u32>> = Vec::with_capacity(stacks);
-        for st in 1..=stacks {
-            let v = st as f32 / (stacks + 1) as f32;
-            let phi = v * PI;
-            let sin_p = phi.sin();
-            let cos_p = phi.cos();
-            let mut ring = Vec::with_capacity(slices);
-            for sl in 0..slices {
-                let theta = (sl as f32 / slices as f32) * TAU + st as f32 * 0.35;
-                let bump = 1.0
-                    + 0.14 * (theta * 3.0 + seed_phase + phi * 2.0).sin()
-                    + 0.08 * (theta * 5.0 - seed_phase * 1.7).cos();
-                let dir = Vec3::new(sin_p * theta.cos(), cos_p, sin_p * theta.sin());
-                let pos =
-                    center + Vec3::new(dir.x * radii.x, dir.y * radii.y, dir.z * radii.z) * bump;
-                // Blend normal softly upward for painterly sunlit canopy readability.
-                let norm = (dir + Vec3::Y * 0.28).normalize();
-                let up_t = (dir.y * 0.5 + 0.5).clamp(0.0, 1.0);
-                let color = [0.68 + 0.50 * up_t, 0.76 + 0.42 * up_t, 0.62 + 0.28 * up_t];
-                let ao = 0.48 + 0.52 * up_t;
-                let wind = (wind_base + 0.22 * up_t + 0.12 * sin_p).clamp(0.0, 1.0);
-                let trans = transmission * (0.72 + 0.28 * up_t);
-                ring.push(self.push_vertex(pos, norm, color, wind, trans, ao));
-            }
-            rings.push(ring);
-        }
+        let sample_vert = |b: &mut MeshBuilder, pos: Vec3, uv: [f32; 2], tip_t: f32| -> u32 {
+            let rel = Vec3::new(
+                (pos.x - crown_center.x) / crown_radii.x.max(0.1),
+                (pos.y - crown_center.y) / crown_radii.y.max(0.1),
+                (pos.z - crown_center.z) / crown_radii.z.max(0.1),
+            );
+            let shell = rel.length().clamp(0.0, 1.25);
+            let up_t = ((pos.y - (crown_center.y - crown_radii.y * 0.85))
+                / (crown_radii.y * 1.85).max(0.1))
+            .clamp(0.0, 1.0);
+            let sun_t = (0.45 * shell.min(1.0) + 0.55 * up_t).clamp(0.0, 1.0);
+            let ao = (0.34 + 0.34 * shell.min(1.0) + 0.36 * up_t).clamp(0.32, 1.0);
+            let color = lerp_rgb([0.62, 0.72, 0.58], [1.20, 1.18, 0.86], sun_t);
+            let outward =
+                (pos - crown_center + Vec3::Y * (crown_radii.y * 0.42)).normalize_or_zero();
+            let norm = (card_n * 0.32 + outward * 0.68).normalize();
+            let wind = (wind_base + 0.24 * tip_t + 0.12 * up_t).clamp(0.18, 0.98);
+            let trans = transmission * (0.72 + 0.28 * sun_t);
+            b.push_vertex(pos, norm, color, wind, trans, ao, uv, CARD_LEAF_SPRIG)
+        };
 
-        // Top cap fan.
-        let first_ring = &rings[0];
-        for i in 0..slices {
-            let next = (i + 1) % slices;
-            self.push_tri(top_idx, first_ring[next], first_ring[i]);
-        }
-        // Middle quad strips.
-        for pair in rings.windows(2) {
-            let upper = &pair[0];
-            let lower = &pair[1];
-            for i in 0..slices {
-                let next = (i + 1) % slices;
-                self.push_quad(upper[i], upper[next], lower[next], lower[i]);
-            }
-        }
-        // Bottom cap fan.
-        if let Some(last_ring) = rings.last() {
-            for i in 0..slices {
-                let next = (i + 1) % slices;
-                self.push_tri(bot_idx, last_ring[i], last_ring[next]);
-            }
+        let base_c = anchor - u_axis * (height * 0.14);
+        let tip_c = anchor + u_axis * (height * 0.86);
+
+        if folded {
+            let fold = card_n * (-half_w * 0.22);
+            let bl = sample_vert(self, base_c - r_axis * half_w + fold, [0.0, 0.0], 0.10);
+            let bm = sample_vert(self, base_c, [0.5, 0.0], 0.0);
+            let br = sample_vert(self, base_c + r_axis * half_w + fold, [1.0, 0.0], 0.10);
+            let tl = sample_vert(self, tip_c - r_axis * half_w + fold, [0.0, 1.0], 1.0);
+            let tm = sample_vert(self, tip_c, [0.5, 1.0], 0.92);
+            let tr = sample_vert(self, tip_c + r_axis * half_w + fold, [1.0, 1.0], 1.0);
+            self.push_quad(bl, bm, tm, tl);
+            self.push_quad(bm, br, tr, tm);
+        } else {
+            let bl = sample_vert(self, base_c - r_axis * half_w, [0.0, 0.0], 0.0);
+            let br = sample_vert(self, base_c + r_axis * half_w, [1.0, 0.0], 0.0);
+            let tr = sample_vert(self, tip_c + r_axis * half_w, [1.0, 1.0], 1.0);
+            let tl = sample_vert(self, tip_c - r_axis * half_w, [0.0, 1.0], 1.0);
+            self.push_quad(bl, br, tr, tl);
         }
     }
 
-    /// Adds a single arched, tapered blade/frond strip with `segments` quads plus a tip triangle.
+    /// Adds a curved/arching alpha-cutout card strip spanning `u in [0, 1]` and `v in [0, 1]`.
     #[allow(clippy::too_many_arguments)]
-    fn add_arched_blade(
+    fn add_arched_card(
         &mut self,
         origin: Vec3,
         yaw: f32,
-        length: f32,
-        base_width: f32,
-        height: f32,
-        arch_drop: f32,
+        half_w: f32,
+        reach_linear: f32,
+        reach_quad: f32,
+        rise: f32,
+        droop: f32,
+        edge_cup: f32,
         segments: usize,
         base_color: [f32; 3],
         tip_color: [f32; 3],
-        transmission: f32,
+        wind_base: f32,
+        wind_tip: f32,
+        trans_base: f32,
+        trans_tip: f32,
+        ao_base: f32,
+        ao_tip: f32,
+        normal_up_bias: f32,
+        card_kind: f32,
     ) {
         let dir = Vec3::new(yaw.cos(), 0.0, yaw.sin());
         let side = Vec3::new(-dir.z, 0.0, dir.x);
@@ -2167,33 +2241,45 @@ impl MeshBuilder {
 
         let mut prev_l = 0_u32;
         let mut prev_r = 0_u32;
-        for s in 0..segs {
+        for s in 0..=segs {
             let t = s as f32 / segs as f32;
-            let reach = length * t;
-            let y = origin.y + height * t - arch_drop * t * t;
-            let w = base_width * (1.0 - 0.72 * t * t);
+            let reach = reach_linear * t + reach_quad * t * t;
+            let y = origin.y + rise * t - droop * t * t;
             let center = Vec3::new(origin.x + dir.x * reach, y, origin.z + dir.z * reach);
+
+            // Tangent along arch gives a natural outward normal blended softly toward +Y.
+            let d_reach = reach_linear + 2.0 * reach_quad * t;
+            let d_y = rise - 2.0 * droop * t;
+            let tangent = (dir * d_reach + Vec3::Y * d_y).normalize_or_zero();
+            let raw_n = side.cross(tangent).normalize_or_zero();
+            let face_n = if raw_n.y < 0.0 { -raw_n } else { raw_n };
+            let norm = (face_n * (1.0 - normal_up_bias) + Vec3::Y * normal_up_bias).normalize();
+
             let col = lerp_rgb(base_color, tip_color, t);
-            let norm = (Vec3::Y * 0.72 + dir * (0.28 + 0.35 * t)).normalize();
-            let ao = 0.52 + 0.48 * t;
-            let wind = t * t;
-            let trans = transmission * (0.45 + 0.55 * t);
+            let wind = wind_base + (wind_tip - wind_base) * t * t;
+            let trans = trans_base + (trans_tip - trans_base) * t;
+            let ao = ao_base + (ao_tip - ao_base) * t;
+            let cup_y = edge_cup * (t * (1.0 - 0.3 * t));
 
             let vl = self.push_vertex(
-                center - side * w,
-                (norm - side * 0.22).normalize(),
+                center - side * half_w + Vec3::Y * cup_y,
+                (norm - side * 0.16).normalize(),
                 col,
                 wind,
                 trans,
                 ao,
+                [0.0, t],
+                card_kind,
             );
             let vr = self.push_vertex(
-                center + side * w,
-                (norm + side * 0.22).normalize(),
+                center + side * half_w + Vec3::Y * cup_y,
+                (norm + side * 0.16).normalize(),
                 col,
                 wind,
                 trans,
                 ao,
+                [1.0, t],
+                card_kind,
             );
             if s > 0 {
                 self.push_quad(prev_l, prev_r, vr, vl);
@@ -2201,14 +2287,6 @@ impl MeshBuilder {
             prev_l = vl;
             prev_r = vr;
         }
-        let tip_pos = Vec3::new(
-            origin.x + dir.x * length,
-            origin.y + height - arch_drop,
-            origin.z + dir.z * length,
-        );
-        let tip_norm = (Vec3::Y * 0.55 + dir * 0.45).normalize();
-        let tip = self.push_vertex(tip_pos, tip_norm, tip_color, 1.0, transmission, 1.0);
-        self.push_tri(prev_l, prev_r, tip);
     }
 
     fn finish(self) -> SpeciesMesh {
@@ -2232,6 +2310,129 @@ impl MeshBuilder {
     }
 }
 
+/// Deterministically grows a recursive L-system crooked limb and records foliage attachment anchors.
+#[allow(clippy::too_many_arguments)]
+fn emit_lsystem_branch(
+    b: &mut MeshBuilder,
+    depth: u32,
+    max_depth: u32,
+    origin: Vec3,
+    dir: Vec3,
+    len: f32,
+    r0: f32,
+    r1: f32,
+    sides: usize,
+    bark: [f32; 3],
+    wind0: f32,
+    seed: u32,
+    anchors: &mut Vec<BranchAnchor>,
+) {
+    let d0 = dir.normalize_or_zero();
+    let d0 = if d0.length_squared() < 1e-6 {
+        Vec3::Y
+    } else {
+        d0
+    };
+    let wind1 = (wind0 + 0.12 + 0.05 * depth as f32).clamp(0.0, 0.55);
+    let ao0 = (0.64 + 0.08 * depth as f32).min(0.86);
+    let ao1 = (ao0 + 0.08).min(0.92);
+
+    let tip = if depth == 0 && sides >= 5 {
+        // Two-segment crooked primary bough with an organic upward-curving elbow.
+        let h = hash_4(seed as i32, depth as i32, 11, 0x51a7_3d19);
+        let jx = (hash_to_unit_f32(h) - 0.5) * 0.24;
+        let jz = (hash_to_unit_f32(h.rotate_left(11)) - 0.5) * 0.24;
+        let mid_dir = (d0 + Vec3::new(jx, 0.12, jz)).normalize();
+        let mid = origin + mid_dir * (len * 0.52);
+        let r_mid = r0 * 0.52 + r1 * 0.48;
+        let w_mid = 0.5 * (wind0 + wind1);
+        b.add_tapered_limb(
+            origin,
+            mid,
+            r0,
+            r_mid,
+            sides,
+            bark,
+            wind0,
+            w_mid,
+            ao0,
+            ao0 + 0.04,
+        );
+
+        let end_dir = (d0 + Vec3::new(-jx * 0.6, 0.28, -jz * 0.6)).normalize();
+        let end = mid + end_dir * (len * 0.50);
+        b.add_tapered_limb(
+            mid,
+            end,
+            r_mid,
+            r1,
+            sides.saturating_sub(1).max(4),
+            bark,
+            w_mid,
+            wind1,
+            ao0 + 0.04,
+            ao1,
+        );
+        anchors.push(BranchAnchor {
+            pos: mid,
+            dir: mid_dir,
+            wind: w_mid,
+            is_tip: false,
+        });
+        end
+    } else {
+        let end = origin + d0 * len;
+        b.add_tapered_limb(origin, end, r0, r1, sides, bark, wind0, wind1, ao0, ao1);
+        end
+    };
+
+    anchors.push(BranchAnchor {
+        pos: tip,
+        dir: d0,
+        wind: wind1,
+        is_tip: depth >= max_depth,
+    });
+
+    if depth >= max_depth {
+        return;
+    }
+
+    // Build orthonormal basis around branch axis for deterministic L-system forking.
+    let ref_v = if d0.y.abs() > 0.92 { Vec3::X } else { Vec3::Y };
+    let side_a = d0.cross(ref_v).normalize();
+    let side_b = d0.cross(side_a).normalize();
+    let forks: usize = if seed.is_multiple_of(2) { 3 } else { 2 };
+
+    for fi in 0..forks {
+        let fh = hash_4(seed as i32, depth as i32, fi as i32 + 3, 0x9e37_79b9);
+        let az = (fi as f32 / forks as f32) * TAU + (hash_to_unit_f32(fh) - 0.5) * 0.65 + 0.4;
+        let spread = 0.44 + 0.24 * hash_to_unit_f32(fh.rotate_left(9));
+        let lift = 0.22 + 0.20 * hash_to_unit_f32(fh.rotate_left(19));
+        let child_dir =
+            (d0 + (side_a * az.cos() + side_b * az.sin()) * spread + Vec3::Y * lift).normalize();
+        let child_len = len * (0.64 + 0.14 * hash_to_unit_f32(fh.rotate_left(13)));
+        let child_r0 = (r1 * 0.92).max(0.018);
+        let child_r1 = (r1 * 0.46).max(0.011);
+        let child_sides = sides.saturating_sub(1).max(3);
+        let fork_origin = origin.lerp(tip, 0.78 + 0.22 * (fi as f32 / forks as f32));
+        emit_lsystem_branch(
+            b,
+            depth + 1,
+            max_depth,
+            fork_origin,
+            child_dir,
+            child_len,
+            child_r0,
+            child_r1,
+            child_sides,
+            bark,
+            wind1,
+            seed.wrapping_mul(17).wrapping_add(fi as u32 + 5),
+            anchors,
+        );
+    }
+}
+
 fn build_single_species_mesh(kind: VegetationSpeciesKind, lod: VegetationLod) -> SpeciesMesh {
     match kind {
         VegetationSpeciesKind::Tree => build_tree_mesh(lod),
@@ -2246,239 +2447,376 @@ fn build_single_species_mesh(kind: VegetationSpeciesKind, lod: VegetationLod) ->
 
 fn build_tree_mesh(lod: VegetationLod) -> SpeciesMesh {
     let mut b = MeshBuilder::new();
-    // Linear weathered coastal oak/pine bark colour (renders with wood path since transmission = 0).
+    // Linear weathered coastal oak bark colour (`card_kind = 0.0` triggers procedural bark grain).
     let bark = [0.16, 0.095, 0.055];
+    let crown_center = Vec3::new(0.0, 1.32, 0.0);
+    let crown_radii = Vec3::new(0.80, 0.56, 0.80);
 
     match lod {
         VegetationLod::Lod0 => {
-            // Tapered 3-section gnarled trunk with flared root collar.
+            // Flared buttress root collar hugging the terrain so trunks stay anchored on slopes.
+            for ri in 0..4 {
+                let ang = (ri as f32 / 4.0) * TAU + 0.38;
+                let root_out = Vec3::new(ang.cos() * 0.23, -0.06, ang.sin() * 0.23);
+                let root_top = Vec3::new(ang.cos() * 0.06, 0.19, ang.sin() * 0.06);
+                b.add_tapered_limb(
+                    root_out, root_top, 0.052, 0.038, 4, bark, 0.0, 0.02, 0.46, 0.62,
+                );
+            }
+            // Three-section gnarled curving trunk.
             b.add_tapered_limb(
-                Vec3::new(0.0, -0.05, 0.0),
-                Vec3::new(0.03, 0.36, -0.02),
-                0.14,
-                0.095,
-                6,
+                Vec3::new(0.0, -0.06, 0.0),
+                Vec3::new(0.035, 0.30, -0.02),
+                0.145,
+                0.102,
+                7,
                 bark,
                 0.0,
                 0.04,
-                0.55,
-                0.70,
+                0.52,
+                0.68,
             );
             b.add_tapered_limb(
-                Vec3::new(0.03, 0.35, -0.02),
-                Vec3::new(-0.02, 0.74, 0.03),
-                0.096,
-                0.074,
+                Vec3::new(0.035, 0.29, -0.02),
+                Vec3::new(-0.025, 0.64, 0.03),
+                0.102,
+                0.078,
                 6,
                 bark,
                 0.04,
-                0.10,
-                0.70,
-                0.78,
+                0.09,
+                0.68,
+                0.76,
             );
             b.add_tapered_limb(
-                Vec3::new(-0.02, 0.73, 0.03),
-                Vec3::new(0.01, 1.08, 0.0),
-                0.074,
-                0.045,
-                5,
+                Vec3::new(-0.025, 0.63, 0.03),
+                Vec3::new(0.015, 0.94, 0.00),
+                0.078,
+                0.052,
+                6,
                 bark,
-                0.10,
-                0.16,
-                0.78,
+                0.09,
+                0.15,
+                0.76,
                 0.84,
             );
-            // Three primary angled boughs supporting tiered canopy lobes.
-            let boughs = [
-                (Vec3::new(0.0, 0.72, 0.02), Vec3::new(0.42, 1.12, 0.16)),
-                (Vec3::new(-0.01, 0.76, 0.02), Vec3::new(-0.38, 1.16, 0.24)),
-                (Vec3::new(0.01, 0.70, 0.0), Vec3::new(-0.04, 1.08, -0.44)),
-            ];
-            for (p0, p1) in boughs {
-                b.add_tapered_limb(p0, p1, 0.055, 0.024, 4, bark, 0.10, 0.24, 0.74, 0.82);
-            }
-            // Six overlapping organic crown clusters creating a rich layered CRPG tree silhouette.
-            let crowns = [
+
+            // Recursive L-system primary boughs + forked secondary limbs.
+            let mut anchors = Vec::new();
+            let primary_specs = [
                 (
-                    Vec3::new(0.00, 1.56, 0.00),
-                    Vec3::new(0.56, 0.36, 0.54),
-                    0.72,
-                    0.92,
-                    0.4,
+                    Vec3::new(-0.01, 0.66, 0.02),
+                    Vec3::new(0.74, 0.62, 0.26),
+                    0.56,
+                    0.052,
+                    0.024,
+                    11_u32,
                 ),
                 (
-                    Vec3::new(0.42, 1.24, 0.18),
-                    Vec3::new(0.44, 0.30, 0.42),
-                    0.62,
-                    0.88,
-                    1.7,
+                    Vec3::new(-0.02, 0.72, 0.02),
+                    Vec3::new(-0.66, 0.65, 0.38),
+                    0.58,
+                    0.050,
+                    0.024,
+                    22_u32,
                 ),
                 (
-                    Vec3::new(-0.40, 1.28, 0.26),
-                    Vec3::new(0.46, 0.31, 0.44),
-                    0.64,
-                    0.88,
-                    3.1,
-                ),
-                (
-                    Vec3::new(-0.06, 1.20, -0.44),
-                    Vec3::new(0.44, 0.29, 0.42),
-                    0.60,
-                    0.86,
-                    4.5,
-                ),
-                (
-                    Vec3::new(0.24, 1.12, -0.28),
-                    Vec3::new(0.36, 0.25, 0.35),
+                    Vec3::new(0.00, 0.68, 0.00),
+                    Vec3::new(-0.18, 0.60, -0.78),
                     0.54,
-                    0.82,
-                    5.4,
+                    0.048,
+                    0.023,
+                    33_u32,
                 ),
                 (
-                    Vec3::new(-0.24, 1.08, -0.18),
-                    Vec3::new(0.34, 0.24, 0.34),
-                    0.52,
-                    0.82,
-                    2.3,
+                    Vec3::new(0.01, 0.80, -0.01),
+                    Vec3::new(0.46, 0.72, -0.52),
+                    0.50,
+                    0.044,
+                    0.022,
+                    44_u32,
+                ),
+                (
+                    Vec3::new(0.015, 0.91, 0.00),
+                    Vec3::new(-0.08, 0.96, 0.14),
+                    0.46,
+                    0.044,
+                    0.020,
+                    55_u32,
                 ),
             ];
-            for (c, r, w, tr, ph) in crowns {
-                b.add_foliage_cluster(c, r, 10, 4, w, tr, ph);
+            for (orig, dir, len, r0, r1, seed) in primary_specs {
+                emit_lsystem_branch(
+                    &mut b,
+                    0,
+                    1,
+                    orig,
+                    dir,
+                    len,
+                    r0,
+                    r1,
+                    5,
+                    bark,
+                    0.12,
+                    seed,
+                    &mut anchors,
+                );
             }
-            // Outer sunlit sprig clusters breaking up the crown silhouette organically.
-            let sprigs = [
-                (
-                    Vec3::new(0.28, 1.72, 0.22),
-                    Vec3::new(0.30, 0.22, 0.28),
-                    0.86,
-                    0.94,
-                    0.9,
-                ),
-                (
-                    Vec3::new(-0.30, 1.66, -0.18),
-                    Vec3::new(0.32, 0.22, 0.30),
-                    0.84,
-                    0.94,
-                    2.7,
-                ),
-                (
-                    Vec3::new(0.62, 1.32, -0.08),
-                    Vec3::new(0.28, 0.20, 0.26),
-                    0.78,
-                    0.90,
-                    4.1,
-                ),
-                (
-                    Vec3::new(-0.56, 1.36, 0.06),
-                    Vec3::new(0.28, 0.20, 0.26),
-                    0.78,
-                    0.90,
-                    5.2,
-                ),
-            ];
-            for (c, r, w, tr, ph) in sprigs {
-                b.add_foliage_cluster(c, r, 8, 3, w, tr, ph);
+
+            // Clothe every L-system branch tip and fork in outward-angled & crossed
+            // alpha-cutout leaf-sprig cards (`card_kind = 2.0`, 36 cards total at Lod0).
+            let mut card_idx = 0_u32;
+            for anchor in &anchors {
+                let outward = (anchor.pos - crown_center).normalize_or_zero();
+                let outward = if outward.length_squared() < 1e-4 {
+                    Vec3::Y
+                } else {
+                    outward
+                };
+                let horiz = Vec3::new(outward.x, 0.0, outward.z).normalize_or_zero();
+                let horiz = if horiz.length_squared() < 1e-4 {
+                    Vec3::X
+                } else {
+                    horiz
+                };
+                let tang = Vec3::new(-horiz.z, 0.0, horiz.x);
+
+                // Card A: Broad sky-facing canopy cap card tilted 32°–48° for lush isometric coverage
+                // and dappled leaf-shaped ground shadows.
+                let cap_up = (outward * 0.52 + anchor.dir * 0.30 + Vec3::Y * 0.38).normalize();
+                let cap_right = cap_up.cross(tang).normalize_or_zero();
+                let cap_right = if cap_right.length_squared() < 1e-4 {
+                    tang
+                } else {
+                    cap_right
+                };
+                let sz = if anchor.is_tip { 0.34 } else { 0.30 };
+                let h = if anchor.is_tip { 0.58 } else { 0.52 };
+                b.add_leaf_sprig_card(
+                    anchor.pos - anchor.dir * 0.08 + outward * 0.03,
+                    cap_right,
+                    cap_up,
+                    sz,
+                    h,
+                    crown_center,
+                    crown_radii,
+                    anchor.wind + 0.22,
+                    0.92,
+                    true,
+                );
+                card_idx += 1;
+
+                // Card B: Crossed steeper hanging/side sprig card for full side silhouette & rim glow.
+                if anchor.is_tip || card_idx.is_multiple_of(2) {
+                    let yaw_off = 0.85 + 0.45 * ((card_idx % 3) as f32 - 1.0);
+                    let side_r = (tang * yaw_off.cos() + horiz * yaw_off.sin()).normalize();
+                    let side_up = (Vec3::Y * 0.72 + outward * 0.36 - side_r * 0.14).normalize();
+                    let side_r = side_up.cross(outward).normalize_or_zero();
+                    let side_r = if side_r.length_squared() < 1e-4 {
+                        tang
+                    } else {
+                        side_r
+                    };
+                    b.add_leaf_sprig_card(
+                        anchor.pos - anchor.dir * 0.06 - Vec3::Y * 0.06,
+                        side_r,
+                        side_up,
+                        sz * 0.96,
+                        h * 0.96,
+                        crown_center,
+                        crown_radii,
+                        anchor.wind + 0.26,
+                        0.90,
+                        true,
+                    );
+                    card_idx += 1;
+                }
             }
         }
         VegetationLod::Lod1 => {
+            // Simplified 2-segment gnarled trunk + 4 primary boughs.
             b.add_tapered_limb(
-                Vec3::new(0.0, -0.05, 0.0),
-                Vec3::new(0.0, 1.05, 0.0),
-                0.13,
-                0.05,
+                Vec3::new(0.0, -0.06, 0.0),
+                Vec3::new(0.02, 0.48, -0.01),
+                0.14,
+                0.088,
                 5,
                 bark,
                 0.0,
-                0.14,
-                0.58,
-                0.80,
+                0.07,
+                0.55,
+                0.72,
             );
-            let crowns = [
+            b.add_tapered_limb(
+                Vec3::new(0.02, 0.47, -0.01),
+                Vec3::new(0.0, 0.94, 0.01),
+                0.088,
+                0.048,
+                5,
+                bark,
+                0.07,
+                0.14,
+                0.72,
+                0.84,
+            );
+            let mut anchors = Vec::new();
+            let boughs = [
                 (
-                    Vec3::new(0.00, 1.54, 0.00),
-                    Vec3::new(0.58, 0.38, 0.56),
-                    0.72,
-                    0.90,
-                    0.4,
+                    Vec3::new(0.0, 0.66, 0.01),
+                    Vec3::new(0.72, 0.62, 0.24),
+                    0.54,
+                    11_u32,
                 ),
                 (
-                    Vec3::new(0.40, 1.22, 0.16),
-                    Vec3::new(0.45, 0.31, 0.43),
-                    0.60,
-                    0.86,
-                    1.7,
+                    Vec3::new(-0.01, 0.70, 0.01),
+                    Vec3::new(-0.66, 0.64, 0.36),
+                    0.54,
+                    22_u32,
                 ),
                 (
-                    Vec3::new(-0.38, 1.24, 0.24),
-                    Vec3::new(0.46, 0.31, 0.44),
-                    0.62,
-                    0.86,
-                    3.1,
+                    Vec3::new(0.0, 0.68, 0.0),
+                    Vec3::new(-0.16, 0.62, -0.76),
+                    0.52,
+                    33_u32,
                 ),
                 (
-                    Vec3::new(-0.04, 1.18, -0.40),
-                    Vec3::new(0.45, 0.30, 0.44),
-                    0.58,
-                    0.84,
-                    4.5,
+                    Vec3::new(0.01, 0.78, -0.01),
+                    Vec3::new(0.42, 0.74, -0.48),
+                    0.48,
+                    44_u32,
+                ),
+                (
+                    Vec3::new(0.0, 0.90, 0.0),
+                    Vec3::new(0.0, 0.98, 0.08),
+                    0.42,
+                    55_u32,
                 ),
             ];
-            for (c, r, w, tr, ph) in crowns {
-                b.add_foliage_cluster(c, r, 6, 2, w, tr, ph);
+            for (orig, dir, len, seed) in boughs {
+                emit_lsystem_branch(
+                    &mut b,
+                    0,
+                    0,
+                    orig,
+                    dir,
+                    len,
+                    0.048,
+                    0.022,
+                    4,
+                    bark,
+                    0.12,
+                    seed,
+                    &mut anchors,
+                );
             }
+            // 16 slightly larger single-quad leaf-sprig cards preserving exact crown density & shadows.
+            for (i, anchor) in anchors.iter().enumerate() {
+                let outward = (anchor.pos - crown_center).normalize_or_zero();
+                let horiz = Vec3::new(outward.x, 0.0, outward.z).normalize_or_zero();
+                let horiz = if horiz.length_squared() < 1e-4 {
+                    Vec3::X
+                } else {
+                    horiz
+                };
+                let tang = Vec3::new(-horiz.z, 0.0, horiz.x);
+                for sub in 0..3 {
+                    let a = (sub as f32 / 3.0) * TAU + i as f32 * 0.7;
+                    let r = (tang * a.cos() + horiz * a.sin()).normalize();
+                    let u =
+                        (Vec3::Y * 0.68 + outward * 0.45 + (horiz * a.cos()) * 0.25).normalize();
+                    let off = Vec3::new(a.cos() * 0.14, (sub as f32 - 1.0) * 0.10, a.sin() * 0.14);
+                    b.add_leaf_sprig_card(
+                        anchor.pos + off,
+                        r,
+                        u,
+                        0.36,
+                        0.66,
+                        crown_center,
+                        crown_radii,
+                        anchor.wind + 0.26,
+                        0.88,
+                        false,
+                    );
+                }
+            }
+            // Crown cap card.
+            b.add_leaf_sprig_card(
+                Vec3::new(0.0, 1.56, 0.0),
+                Vec3::X,
+                Vec3::new(0.0, 0.76, 0.65).normalize(),
+                0.42,
+                0.72,
+                crown_center,
+                crown_radii,
+                0.68,
+                0.90,
+                false,
+            );
         }
         VegetationLod::Lod2 => {
+            // Distant silhouette: tapered trunk + 3 stub boughs + 7 broad alpha-cutout leaf-sprig cards.
             b.add_tapered_limb(
-                Vec3::new(0.0, -0.05, 0.0),
-                Vec3::new(0.0, 1.00, 0.0),
-                0.13,
-                0.055,
+                Vec3::new(0.0, -0.06, 0.0),
+                Vec3::new(0.0, 0.96, 0.0),
+                0.135,
+                0.052,
                 4,
                 bark,
                 0.0,
                 0.14,
-                0.60,
-                0.80,
+                0.58,
+                0.82,
             );
-            // Lightweight 3-card canopy cross matching full crown silhouette.
+            for i in 0..3 {
+                let ang = (i as f32 / 3.0) * TAU + 0.45;
+                let tip = Vec3::new(ang.cos() * 0.36, 1.06, ang.sin() * 0.36);
+                b.add_tapered_limb(
+                    Vec3::new(0.0, 0.72, 0.0),
+                    tip,
+                    0.044,
+                    0.020,
+                    3,
+                    bark,
+                    0.10,
+                    0.22,
+                    0.74,
+                    0.84,
+                );
+            }
+            // 3 crossed vertical sprig cards + 4 angled outer canopy-cap cards (7 cards = 14 tris).
             for card in 0..3 {
                 let ang = (card as f32 / 3.0) * PI;
-                let dir = Vec3::new(ang.cos(), 0.0, ang.sin());
-                let norm = Vec3::new(-dir.z, 0.35, dir.x).normalize();
-                let r = 0.76;
-                let v0 = b.push_vertex(
-                    Vec3::new(-dir.x * r, 0.98, -dir.z * r),
-                    norm,
-                    [0.72, 0.80, 0.66],
-                    0.45,
-                    0.82,
-                    0.55,
+                let r = Vec3::new(ang.cos(), 0.0, ang.sin());
+                b.add_leaf_sprig_card(
+                    Vec3::new(0.0, 1.12, 0.0),
+                    r,
+                    Vec3::Y,
+                    0.62,
+                    0.84,
+                    crown_center,
+                    crown_radii,
+                    0.56,
+                    0.86,
+                    false,
                 );
-                let v1 = b.push_vertex(
-                    Vec3::new(dir.x * r, 0.98, dir.z * r),
-                    norm,
-                    [0.72, 0.80, 0.66],
-                    0.45,
-                    0.82,
-                    0.55,
+            }
+            for card in 0..4 {
+                let ang = (card as f32 / 4.0) * TAU + 0.4;
+                let out = Vec3::new(ang.cos(), 0.0, ang.sin());
+                let r = Vec3::new(-out.z, 0.0, out.x);
+                let u = (out * 0.65 + Vec3::Y * 0.76).normalize();
+                b.add_leaf_sprig_card(
+                    Vec3::new(out.x * 0.28, 1.24, out.z * 0.28),
+                    r,
+                    u,
+                    0.48,
+                    0.72,
+                    crown_center,
+                    crown_radii,
+                    0.62,
+                    0.88,
+                    false,
                 );
-                let v2 = b.push_vertex(
-                    Vec3::new(dir.x * r * 0.82, 1.72, dir.z * r * 0.82),
-                    norm,
-                    [1.14, 1.12, 0.86],
-                    0.85,
-                    0.90,
-                    0.95,
-                );
-                let v3 = b.push_vertex(
-                    Vec3::new(-dir.x * r * 0.82, 1.72, -dir.z * r * 0.82),
-                    norm,
-                    [1.14, 1.12, 0.86],
-                    0.85,
-                    0.90,
-                    0.95,
-                );
-                b.push_quad(v0, v1, v2, v3);
             }
         }
     }
@@ -2488,142 +2826,128 @@ fn build_tree_mesh(lod: VegetationLod) -> SpeciesMesh {
 fn build_shrub_mesh(lod: VegetationLod) -> SpeciesMesh {
     let mut b = MeshBuilder::new();
     let twig = [0.15, 0.09, 0.05];
+    let crown_center = Vec3::new(0.0, 0.34, 0.0);
+    let crown_radii = Vec3::new(0.52, 0.38, 0.52);
 
     match lod {
         VegetationLod::Lod0 => {
-            for i in 0..3 {
-                let ang = (i as f32 / 3.0) * TAU + 0.4;
-                let tip = Vec3::new(ang.cos() * 0.24, 0.30, ang.sin() * 0.24);
+            // Four branching woody stems + three fine upper forks (`card_kind = 0.0`).
+            for i in 0..4 {
+                let ang = (i as f32 / 4.0) * TAU + 0.35;
+                let tip = Vec3::new(
+                    ang.cos() * 0.26,
+                    0.30 + 0.05 * (i % 2) as f32,
+                    ang.sin() * 0.26,
+                );
                 b.add_tapered_limb(
-                    Vec3::new(0.0, -0.02, 0.0),
+                    Vec3::new(0.0, -0.03, 0.0),
                     tip,
-                    0.032,
-                    0.014,
+                    0.030,
+                    0.013,
                     4,
                     twig,
                     0.0,
                     0.18,
-                    0.55,
-                    0.72,
+                    0.52,
+                    0.74,
+                );
+                if i < 3 {
+                    let sub_ang = ang + 0.55;
+                    let sub_tip = tip + Vec3::new(sub_ang.cos() * 0.16, 0.16, sub_ang.sin() * 0.16);
+                    b.add_tapered_limb(tip, sub_tip, 0.013, 0.007, 3, twig, 0.18, 0.32, 0.74, 0.84);
+                }
+            }
+            // 14 layered radial & upward-tilted alpha-cutout leaf-sprig cards (`card_kind = 2.0`).
+            for i in 0..8 {
+                let ang = (i as f32 / 8.0) * TAU + 0.2;
+                let out = Vec3::new(ang.cos(), 0.0, ang.sin());
+                let right = Vec3::new(-out.z, 0.0, out.x);
+                let up = (out * 0.58 + Vec3::Y * 0.81).normalize();
+                b.add_leaf_sprig_card(
+                    Vec3::new(out.x * 0.16, 0.18 + 0.05 * (i % 2) as f32, out.z * 0.16),
+                    right,
+                    up,
+                    0.26,
+                    0.44,
+                    crown_center,
+                    crown_radii,
+                    0.34,
+                    0.80,
+                    false,
                 );
             }
-            let lobes = [
-                (
-                    Vec3::new(0.00, 0.40, 0.00),
-                    Vec3::new(0.42, 0.34, 0.40),
-                    0.55,
-                    0.78,
-                    0.8,
-                ),
-                (
-                    Vec3::new(0.30, 0.28, 0.14),
-                    Vec3::new(0.32, 0.25, 0.30),
-                    0.45,
-                    0.74,
-                    2.1,
-                ),
-                (
-                    Vec3::new(-0.28, 0.30, 0.18),
-                    Vec3::new(0.34, 0.26, 0.31),
-                    0.48,
-                    0.74,
-                    3.5,
-                ),
-                (
-                    Vec3::new(0.04, 0.26, -0.30),
-                    Vec3::new(0.33, 0.24, 0.32),
-                    0.44,
-                    0.74,
-                    4.9,
-                ),
-            ];
-            for (c, r, w, tr, ph) in lobes {
-                b.add_foliage_cluster(c, r, 5, 1, w, tr, ph);
-            }
-            // Six leafy protruding accent sprigs breaking up the dome silhouette.
             for i in 0..6 {
-                let ang = (i as f32 / 6.0) * TAU + 0.25;
-                b.add_arched_blade(
-                    Vec3::new(ang.cos() * 0.14, 0.22, ang.sin() * 0.14),
-                    ang,
-                    0.46,
-                    0.09,
-                    0.38,
-                    0.16,
-                    2,
-                    [0.72, 0.80, 0.66],
-                    [1.18, 1.15, 0.85],
-                    0.85,
+                let ang = (i as f32 / 6.0) * TAU + 0.65;
+                let out = Vec3::new(ang.cos(), 0.0, ang.sin());
+                let right = Vec3::new(-out.z, 0.0, out.x);
+                let up = (out * 0.34 + Vec3::Y * 0.94).normalize();
+                b.add_leaf_sprig_card(
+                    Vec3::new(out.x * 0.09, 0.32 + 0.04 * (i % 2) as f32, out.z * 0.09),
+                    right,
+                    up,
+                    0.24,
+                    0.42,
+                    crown_center,
+                    crown_radii,
+                    0.48,
+                    0.84,
+                    false,
                 );
             }
         }
         VegetationLod::Lod1 => {
-            let lobes = [
-                (
-                    Vec3::new(0.00, 0.38, 0.00),
-                    Vec3::new(0.46, 0.35, 0.44),
+            for i in 0..3 {
+                let ang = (i as f32 / 3.0) * TAU + 0.4;
+                let tip = Vec3::new(ang.cos() * 0.22, 0.28, ang.sin() * 0.22);
+                b.add_tapered_limb(
+                    Vec3::new(0.0, -0.02, 0.0),
+                    tip,
+                    0.028,
+                    0.012,
+                    3,
+                    twig,
+                    0.0,
+                    0.18,
                     0.55,
-                    0.76,
-                    0.8,
-                ),
-                (
-                    Vec3::new(0.28, 0.26, 0.16),
-                    Vec3::new(0.34, 0.25, 0.32),
-                    0.45,
-                    0.72,
-                    2.4,
-                ),
-                (
-                    Vec3::new(-0.24, 0.28, -0.18),
-                    Vec3::new(0.34, 0.25, 0.32),
-                    0.45,
-                    0.72,
-                    4.1,
-                ),
-            ];
-            for (c, r, w, tr, ph) in lobes {
-                b.add_foliage_cluster(c, r, 4, 1, w, tr, ph);
+                    0.74,
+                );
+            }
+            for i in 0..8 {
+                let ang = (i as f32 / 8.0) * TAU + 0.3;
+                let out = Vec3::new(ang.cos(), 0.0, ang.sin());
+                let right = Vec3::new(-out.z, 0.0, out.x);
+                let up = (out * 0.48 + Vec3::Y * 0.88).normalize();
+                b.add_leaf_sprig_card(
+                    Vec3::new(out.x * 0.14, 0.22, out.z * 0.14),
+                    right,
+                    up,
+                    0.30,
+                    0.50,
+                    crown_center,
+                    crown_radii,
+                    0.40,
+                    0.78,
+                    false,
+                );
             }
         }
         VegetationLod::Lod2 => {
-            for card in 0..3 {
-                let ang = (card as f32 / 3.0) * PI;
-                let dir = Vec3::new(ang.cos(), 0.0, ang.sin());
-                let norm = Vec3::new(-dir.z, 0.45, dir.x).normalize();
-                let r = 0.58;
-                let v0 = b.push_vertex(
-                    Vec3::new(-dir.x * r, 0.0, -dir.z * r),
-                    norm,
-                    [0.68, 0.74, 0.62],
-                    0.12,
-                    0.70,
-                    0.52,
+            for i in 0..4 {
+                let ang = (i as f32 / 4.0) * PI + 0.2;
+                let right = Vec3::new(ang.cos(), 0.0, ang.sin());
+                let up = (Vec3::Y * 0.92 + Vec3::new(-right.z, 0.0, right.x) * 0.38).normalize();
+                b.add_leaf_sprig_card(
+                    Vec3::new(0.0, 0.16, 0.0),
+                    right,
+                    up,
+                    0.44,
+                    0.64,
+                    crown_center,
+                    crown_radii,
+                    0.44,
+                    0.76,
+                    false,
                 );
-                let v1 = b.push_vertex(
-                    Vec3::new(dir.x * r, 0.0, dir.z * r),
-                    norm,
-                    [0.68, 0.74, 0.62],
-                    0.12,
-                    0.70,
-                    0.52,
-                );
-                let v2 = b.push_vertex(
-                    Vec3::new(dir.x * r * 0.62, 0.68, dir.z * r * 0.62),
-                    norm,
-                    [1.14, 1.12, 0.86],
-                    0.68,
-                    0.82,
-                    0.96,
-                );
-                let v3 = b.push_vertex(
-                    Vec3::new(-dir.x * r * 0.62, 0.68, -dir.z * r * 0.62),
-                    norm,
-                    [1.14, 1.12, 0.86],
-                    0.68,
-                    0.82,
-                    0.96,
-                );
-                b.push_quad(v0, v1, v2, v3);
             }
         }
     }
@@ -2634,25 +2958,48 @@ fn build_fern_mesh(lod: VegetationLod) -> SpeciesMesh {
     let mut b = MeshBuilder::new();
     let (fronds, segs) = match lod {
         VegetationLod::Lod0 => (7_usize, 3_usize),
-        VegetationLod::Lod1 => (5, 2),
-        VegetationLod::Lod2 => (3, 1),
+        VegetationLod::Lod1 => (4, 2),
+        VegetationLod::Lod2 => (2, 1),
     };
     for i in 0..fronds {
-        let ang = (i as f32 / fronds as f32) * TAU + (i % 2) as f32 * 0.14;
-        let len = 0.54 + 0.12 * ((i * 3) % 3) as f32 * 0.5;
-        let height = 0.44 + 0.08 * (i % 2) as f32;
-        let drop = 0.24 + 0.04 * (i % 3) as f32;
-        b.add_arched_blade(
+        let ang = (i as f32 / fronds as f32) * TAU + (i % 2) as f32 * 0.18;
+        let inner = i % 2 == 1 && fronds >= 5;
+        let len = if inner {
+            0.48
+        } else {
+            0.66 + 0.06 * (i % 3) as f32
+        };
+        let half_w = if inner { 0.15 } else { 0.20 };
+        let rise = if inner {
+            0.46
+        } else {
+            0.42 + 0.05 * (i % 2) as f32
+        };
+        let drop = if inner {
+            0.16
+        } else {
+            0.25 + 0.03 * (i % 3) as f32
+        };
+        b.add_arched_card(
             Vec3::new(0.0, -0.01, 0.0),
             ang,
+            half_w,
             len,
-            0.125,
-            height,
+            0.0,
+            rise,
             drop,
+            0.032,
             segs,
-            [0.64, 0.72, 0.58],
+            [0.64, 0.72, 0.56],
             [1.18, 1.22, 0.86],
-            0.94,
+            0.0,
+            0.96,
+            0.48,
+            0.96,
+            0.50,
+            1.0,
+            0.58,
+            CARD_FERN_FROND,
         );
     }
     b.finish()
@@ -2660,196 +3007,112 @@ fn build_fern_mesh(lod: VegetationLod) -> SpeciesMesh {
 
 fn build_wildflower_mesh(lod: VegetationLod) -> SpeciesMesh {
     let mut b = MeshBuilder::new();
-    // Fresh linear botanical green for stems & basal leaves (`transmission = 0.005` triggers stem path).
-    let stem_col = [0.06, 0.18, 0.045];
-    let stem_tip = [0.10, 0.25, 0.065];
-    // Warm golden flower centre disk.
-    let center_col = [1.15, 0.96, 0.36];
-    let petal_col = [1.06, 1.06, 1.06];
-
-    let add_stem = |b: &mut MeshBuilder, base: Vec3, top: Vec3, half_w: f32| {
-        let v0 = b.push_vertex(base - Vec3::X * half_w, Vec3::Z, stem_col, 0.0, 0.005, 0.58);
-        let v1 = b.push_vertex(base + Vec3::X * half_w, Vec3::Z, stem_col, 0.0, 0.005, 0.58);
-        let v2 = b.push_vertex(
-            top + Vec3::X * (half_w * 0.7),
-            Vec3::Z,
-            stem_tip,
-            0.82,
-            0.005,
-            0.92,
-        );
-        let v3 = b.push_vertex(
-            top - Vec3::X * (half_w * 0.7),
-            Vec3::Z,
-            stem_tip,
-            0.82,
-            0.005,
-            0.92,
-        );
-        b.push_quad(v0, v1, v2, v3);
-    };
-
-    let add_blossom =
-        |b: &mut MeshBuilder, center: Vec3, petals: usize, radius: f32, tilt: Vec3| {
-            let up = (Vec3::Y + tilt).normalize();
-            let right = up.cross(Vec3::Z).normalize();
-            let fwd = right.cross(up).normalize();
-            let c_idx = b.push_vertex(center + up * 0.025, up, center_col, 0.95, 0.85, 1.0);
-            for i in 0..petals {
-                let a0 = (i as f32 / petals as f32) * TAU;
-                let a1 = a0 + TAU / (petals as f32 * 2.1);
-                let a_mid = 0.5 * (a0 + a1);
-                let d0 = right * a0.cos() + fwd * a0.sin();
-                let d1 = right * a1.cos() + fwd * a1.sin();
-                let dm = right * a_mid.cos() + fwd * a_mid.sin();
-                let p_l = center + d0 * (radius * 0.62) + up * 0.01;
-                let p_r = center + d1 * (radius * 0.62) + up * 0.01;
-                let p_tip = center + dm * radius + up * 0.035;
-                let p_norm = (up + dm * 0.25).normalize();
-                let vl = b.push_vertex(p_l, p_norm, petal_col, 0.96, 0.92, 0.95);
-                let vr = b.push_vertex(p_r, p_norm, petal_col, 0.96, 0.92, 0.95);
-                let vt = b.push_vertex(p_tip, p_norm, [1.14, 1.14, 1.14], 1.0, 0.95, 1.0);
-                b.push_tri(c_idx, vl, vt);
-                b.push_tri(c_idx, vt, vr);
-            }
-        };
+    let base_col = [0.82, 0.86, 0.80];
+    let tip_col = [1.14, 1.14, 1.10];
 
     match lod {
         VegetationLod::Lod0 => {
-            add_stem(
-                &mut b,
-                Vec3::new(0.0, -0.01, 0.0),
-                Vec3::new(0.04, 0.46, 0.02),
-                0.018,
-            );
-            add_stem(
-                &mut b,
-                Vec3::new(-0.04, -0.01, 0.02),
-                Vec3::new(-0.11, 0.34, 0.07),
-                0.015,
-            );
-            // Two small basal green leaves.
-            b.add_arched_blade(
-                Vec3::ZERO,
-                0.4,
-                0.19,
-                0.045,
-                0.14,
-                0.06,
+            // Three crossed gently arched wildflower cards (`card_kind = 4.0`).
+            for i in 0..3 {
+                let ang = (i as f32 / 3.0) * PI + 0.25;
+                let off = Vec3::new(ang.cos() * 0.04, -0.01, ang.sin() * 0.04);
+                let h = 0.54 + 0.07 * (i % 2) as f32;
+                b.add_arched_card(
+                    off,
+                    ang,
+                    0.24,
+                    0.04,
+                    0.09,
+                    h,
+                    0.05,
+                    0.0,
+                    2,
+                    base_col,
+                    tip_col,
+                    0.0,
+                    1.0,
+                    0.35,
+                    0.92,
+                    0.56,
+                    1.0,
+                    0.78,
+                    CARD_WILDFLOWER,
+                );
+            }
+            // One gently upward-tilted blossom crown card so blooms read richly from steep isometric views.
+            b.add_arched_card(
+                Vec3::new(0.0, 0.14, 0.0),
+                1.1,
+                0.23,
+                0.28,
+                0.0,
+                0.38,
+                0.04,
+                0.0,
                 1,
-                stem_col,
-                stem_tip,
-                0.005,
-            );
-            b.add_arched_blade(
-                Vec3::ZERO,
-                3.6,
-                0.18,
-                0.042,
-                0.13,
-                0.06,
-                1,
-                stem_col,
-                stem_tip,
-                0.005,
-            );
-            // Main 5-petal bloom + companion 3-petal bud.
-            add_blossom(
-                &mut b,
-                Vec3::new(0.04, 0.46, 0.02),
-                5,
-                0.15,
-                Vec3::new(0.18, 0.0, 0.10),
-            );
-            add_blossom(
-                &mut b,
-                Vec3::new(-0.11, 0.34, 0.07),
-                3,
-                0.10,
-                Vec3::new(-0.22, 0.0, 0.16),
+                base_col,
+                tip_col,
+                0.32,
+                1.0,
+                0.48,
+                0.95,
+                0.74,
+                1.0,
+                0.88,
+                CARD_WILDFLOWER,
             );
         }
         VegetationLod::Lod1 => {
-            add_stem(
-                &mut b,
-                Vec3::new(0.0, -0.01, 0.0),
-                Vec3::new(0.03, 0.45, 0.01),
-                0.020,
-            );
-            b.add_arched_blade(
-                Vec3::ZERO,
-                0.7,
-                0.17,
-                0.042,
-                0.12,
-                0.05,
-                1,
-                stem_col,
-                stem_tip,
-                0.005,
-            );
-            add_blossom(
-                &mut b,
-                Vec3::new(0.03, 0.45, 0.01),
-                3,
-                0.15,
-                Vec3::new(0.14, 0.0, 0.08),
-            );
+            for i in 0..3 {
+                let ang = (i as f32 / 3.0) * PI + 0.2;
+                b.add_arched_card(
+                    Vec3::new(0.0, -0.01, 0.0),
+                    ang,
+                    0.25,
+                    0.06,
+                    0.0,
+                    0.56,
+                    0.0,
+                    0.0,
+                    1,
+                    base_col,
+                    tip_col,
+                    0.0,
+                    1.0,
+                    0.35,
+                    0.90,
+                    0.58,
+                    1.0,
+                    0.80,
+                    CARD_WILDFLOWER,
+                );
+            }
         }
         VegetationLod::Lod2 => {
-            add_stem(
-                &mut b,
-                Vec3::new(0.0, -0.01, 0.0),
-                Vec3::new(0.0, 0.44, 0.0),
-                0.022,
-            );
-            // Diamond blossom head (2 crossed tris = 4 tris total with stem quad).
-            let c = Vec3::new(0.0, 0.46, 0.0);
-            let r = 0.14;
-            let top = b.push_vertex(
-                c + Vec3::new(0.0, 0.03, 0.0),
-                Vec3::Y,
-                center_col,
-                0.98,
-                0.90,
-                1.0,
-            );
-            let n0 = b.push_vertex(
-                c + Vec3::new(r, 0.0, 0.0),
-                Vec3::Y,
-                petal_col,
-                1.0,
-                0.92,
-                0.96,
-            );
-            let n1 = b.push_vertex(
-                c + Vec3::new(0.0, 0.0, r),
-                Vec3::Y,
-                petal_col,
-                1.0,
-                0.92,
-                0.96,
-            );
-            let n2 = b.push_vertex(
-                c + Vec3::new(-r, 0.0, 0.0),
-                Vec3::Y,
-                petal_col,
-                1.0,
-                0.92,
-                0.96,
-            );
-            let n3 = b.push_vertex(
-                c + Vec3::new(0.0, 0.0, -r),
-                Vec3::Y,
-                petal_col,
-                1.0,
-                0.92,
-                0.96,
-            );
-            b.push_tri(top, n0, n1);
-            b.push_tri(top, n1, n2);
-            b.push_tri(top, n2, n3);
-            b.push_tri(top, n3, n0);
+            for i in 0..2 {
+                let ang = (i as f32 / 2.0) * PI + 0.35;
+                b.add_arched_card(
+                    Vec3::new(0.0, -0.01, 0.0),
+                    ang,
+                    0.26,
+                    0.05,
+                    0.0,
+                    0.54,
+                    0.0,
+                    0.0,
+                    1,
+                    base_col,
+                    tip_col,
+                    0.0,
+                    1.0,
+                    0.35,
+                    0.88,
+                    0.60,
+                    1.0,
+                    0.82,
+                    CARD_WILDFLOWER,
+                );
+            }
         }
     }
     b.finish()
@@ -2857,213 +3120,196 @@ fn build_wildflower_mesh(lod: VegetationLod) -> SpeciesMesh {
 
 fn build_grass_mesh(lod: VegetationLod) -> SpeciesMesh {
     let mut b = MeshBuilder::new();
-    let (blades, segs) = match lod {
-        VegetationLod::Lod0 => (5_usize, 2_usize),
-        VegetationLod::Lod1 => (3, 1),
-        VegetationLod::Lod2 => (2, 1),
-    };
-    let base_col = [0.60, 0.66, 0.52];
+    let base_col = [0.60, 0.68, 0.52];
     let tip_col = [1.22, 1.20, 0.86];
 
-    if matches!(lod, VegetationLod::Lod2) {
-        // Two lightweight crossed tapered blades (2 tris total, strictly lighter than Lod1).
-        for i in 0..blades {
-            let ang = (i as f32 / blades as f32) * PI + 0.35;
-            let dir = Vec3::new(ang.cos(), 0.0, ang.sin());
-            let norm = Vec3::new(-dir.z, 0.5, dir.x).normalize();
-            let v0 = b.push_vertex(
-                Vec3::new(-dir.x * 0.14, -0.01, -dir.z * 0.14),
-                norm,
-                base_col,
+    match lod {
+        VegetationLod::Lod0 => {
+            // 4-plane star + 1 offset cross of arched multi-blade grass tuft cards (`card_kind = 1.0`).
+            for i in 0..4 {
+                let ang = (i as f32 / 4.0) * PI + 0.16 * (i % 2) as f32;
+                let off = Vec3::new(ang.cos() * 0.05, -0.015, ang.sin() * 0.05);
+                let h = 0.56 + 0.10 * ((i * 2 + 1) % 3) as f32 * 0.5;
+                b.add_arched_card(
+                    off, ang, 0.36, 0.05, 0.14, h, 0.09, 0.0, 2, base_col, tip_col, 0.0, 1.0, 0.42,
+                    0.92, 0.52, 1.0, 0.72, CARD_GRASS,
+                );
+            }
+            // Inner crossed card tilted subtly opposite for dense tuft core without blocky edges.
+            b.add_arched_card(
+                Vec3::new(-0.04, -0.015, 0.03),
+                2.35,
+                0.33,
+                0.04,
+                0.12,
+                0.52,
+                0.08,
                 0.0,
-                0.40,
-                0.54,
-            );
-            let v1 = b.push_vertex(
-                Vec3::new(dir.x * 0.14, -0.01, dir.z * 0.14),
-                norm,
+                2,
                 base_col,
-                0.0,
-                0.40,
-                0.54,
-            );
-            let v2 = b.push_vertex(
-                Vec3::new(dir.x * 0.08, 0.54, dir.z * 0.08),
-                norm,
                 tip_col,
+                0.0,
                 1.0,
+                0.42,
                 0.90,
+                0.54,
                 1.0,
+                0.74,
+                CARD_GRASS,
             );
-            b.push_tri(v0, v1, v2);
         }
-        return b.finish();
-    }
-
-    for i in 0..blades {
-        let ang = (i as f32 / blades as f32) * TAU + (i % 2) as f32 * 0.28;
-        let offset = Vec3::new(ang.cos() * 0.05, -0.01, ang.sin() * 0.05);
-        let h = 0.46 + 0.12 * ((i * 2 + 1) % 3) as f32 * 0.5;
-        let len = 0.24 + 0.08 * (i % 2) as f32;
-        b.add_arched_blade(
-            offset, ang, len, 0.055, h, 0.10, segs, base_col, tip_col, 0.90,
-        );
+        VegetationLod::Lod1 => {
+            // 3-plane star grass tuft cards.
+            for i in 0..3 {
+                let ang = (i as f32 / 3.0) * PI + 0.22;
+                b.add_arched_card(
+                    Vec3::new(0.0, -0.015, 0.0),
+                    ang,
+                    0.38,
+                    0.08,
+                    0.0,
+                    0.58,
+                    0.0,
+                    0.0,
+                    1,
+                    base_col,
+                    tip_col,
+                    0.0,
+                    1.0,
+                    0.42,
+                    0.90,
+                    0.54,
+                    1.0,
+                    0.74,
+                    CARD_GRASS,
+                );
+            }
+        }
+        VegetationLod::Lod2 => {
+            // 2-plane crossed grass tuft cards.
+            for i in 0..2 {
+                let ang = (i as f32 / 2.0) * PI + 0.35;
+                b.add_arched_card(
+                    Vec3::new(0.0, -0.015, 0.0),
+                    ang,
+                    0.38,
+                    0.06,
+                    0.0,
+                    0.56,
+                    0.0,
+                    0.0,
+                    1,
+                    base_col,
+                    tip_col,
+                    0.0,
+                    1.0,
+                    0.42,
+                    0.88,
+                    0.56,
+                    1.0,
+                    0.76,
+                    CARD_GRASS,
+                );
+            }
+        }
     }
     b.finish()
 }
 
 fn build_dead_leaves_mesh(lod: VegetationLod) -> SpeciesMesh {
     let mut b = MeshBuilder::new();
-    let count: usize = match lod {
-        VegetationLod::Lod0 => 6,
-        VegetationLod::Lod1 => 3,
-        VegetationLod::Lod2 => 2,
+    let (count, segs) = match lod {
+        VegetationLod::Lod0 => (7_usize, 2_usize),
+        VegetationLod::Lod1 => (4, 1),
+        VegetationLod::Lod2 => (2, 1),
     };
-    let curled = matches!(lod, VegetationLod::Lod0);
 
     for i in 0..count {
-        let ang = (i as f32 / count as f32) * TAU + 0.37 * i as f32;
-        let radial = 0.08 + 0.28 * ((i as f32 + 0.5) / count as f32);
-        let center = Vec3::new(
-            ang.cos() * radial,
-            0.022 + 0.014 * (i % 3) as f32,
-            ang.sin() * radial,
+        let ang = (i as f32 / count as f32) * TAU + 0.41 * i as f32;
+        let radial = 0.06 + 0.26 * ((i as f32 + 0.5) / count as f32);
+        let leaf_yaw = ang * 1.65 + 0.55;
+        let len = 0.20 + 0.04 * (i % 2) as f32;
+        let half_w = 0.095 + 0.018 * (i % 3) as f32;
+        let origin = Vec3::new(
+            ang.cos() * radial - leaf_yaw.cos() * (len * 0.5),
+            0.018 + 0.012 * (i % 3) as f32,
+            ang.sin() * radial - leaf_yaw.sin() * (len * 0.5),
         );
-        let leaf_yaw = ang * 1.7 + 0.6;
-        let fwd = Vec3::new(leaf_yaw.cos(), 0.06, leaf_yaw.sin()).normalize();
-        let right = Vec3::new(-fwd.z, 0.0, fwd.x).normalize();
-        let len = 0.11 + 0.02 * (i % 2) as f32;
-        let wid = 0.065 + 0.012 * (i % 3) as f32;
-        let shade = 0.80 + 0.28 * ((i * 5) % 4) as f32 / 3.0;
-        let col = [shade, shade * 0.95, shade * 0.88];
+        let shade = 0.78 + 0.30 * ((i * 5) % 4) as f32 / 3.0;
+        let base_col = [shade * 0.90, shade * 0.85, shade * 0.78];
+        let tip_col = [shade * 1.10, shade * 1.04, shade * 0.92];
         let ao = 0.74 + 0.18 * (i % 2) as f32;
-
-        let v_back = b.push_vertex(center - fwd * len, Vec3::Y, col, 0.08, 0.24, ao);
-        let v_front = b.push_vertex(
-            center + fwd * len + Vec3::Y * 0.016,
-            Vec3::Y,
-            col,
+        b.add_arched_card(
+            origin,
+            leaf_yaw,
+            half_w,
+            len,
+            0.0,
+            0.048,
+            0.036,
+            0.022,
+            segs,
+            base_col,
+            tip_col,
+            0.08,
+            0.22,
             0.20,
-            0.26,
+            0.28,
+            ao * 0.90,
             ao,
+            0.90,
+            CARD_GROUND_LEAF,
         );
-        let v_left = b.push_vertex(
-            center - right * wid + Vec3::Y * 0.012,
-            (Vec3::Y + right * 0.2).normalize(),
-            col,
-            0.15,
-            0.25,
-            ao,
-        );
-        let v_right = b.push_vertex(
-            center + right * wid + Vec3::Y * 0.012,
-            (Vec3::Y - right * 0.2).normalize(),
-            col,
-            0.15,
-            0.25,
-            ao,
-        );
-
-        if curled {
-            // 4-tri cupped leaf catching oblique sunlight.
-            let v_mid = b.push_vertex(
-                center - Vec3::Y * 0.008,
-                Vec3::Y,
-                [col[0] * 0.88, col[1] * 0.86, col[2] * 0.82],
-                0.10,
-                0.22,
-                ao * 0.92,
-            );
-            b.push_tri(v_mid, v_back, v_left);
-            b.push_tri(v_mid, v_left, v_front);
-            b.push_tri(v_mid, v_front, v_right);
-            b.push_tri(v_mid, v_right, v_back);
-        } else {
-            b.push_tri(v_back, v_left, v_front);
-            b.push_tri(v_back, v_front, v_right);
-        }
     }
     b.finish()
 }
 
 fn build_moss_mesh(lod: VegetationLod) -> SpeciesMesh {
     let mut b = MeshBuilder::new();
-    let add_cushion = |b: &mut MeshBuilder,
-                       center: Vec3,
-                       radius: f32,
-                       height: f32,
-                       sides: usize,
-                       two_rings: bool| {
-        let top = b.push_vertex(
-            center + Vec3::new(0.0, height, 0.0),
-            Vec3::Y,
-            [1.14, 1.16, 0.90],
-            0.04,
-            0.22,
-            1.0,
-        );
-        if two_rings {
-            let mut mid_ring = Vec::with_capacity(sides);
-            let mut rim_ring = Vec::with_capacity(sides);
-            for i in 0..sides {
-                let a = (i as f32 / sides as f32) * TAU;
-                let dir = Vec3::new(a.cos(), 0.0, a.sin());
-                let bump = 1.0 + 0.10 * (a * 3.0).sin();
-                mid_ring.push(b.push_vertex(
-                    center + dir * (radius * 0.58 * bump) + Vec3::Y * (height * 0.72),
-                    (Vec3::Y * 0.82 + dir * 0.35).normalize(),
-                    [0.96, 1.00, 0.86],
-                    0.02,
-                    0.20,
-                    0.85,
-                ));
-                rim_ring.push(b.push_vertex(
-                    center + dir * (radius * bump) - Vec3::Y * 0.012,
-                    (Vec3::Y * 0.55 + dir * 0.65).normalize(),
-                    [0.64, 0.72, 0.58],
-                    0.0,
-                    0.18,
-                    0.58,
-                ));
-            }
-            for i in 0..sides {
-                let next = (i + 1) % sides;
-                b.push_tri(top, mid_ring[next], mid_ring[i]);
-                b.push_quad(mid_ring[i], mid_ring[next], rim_ring[next], rim_ring[i]);
-            }
-        } else {
-            let mut rim_ring = Vec::with_capacity(sides);
-            for i in 0..sides {
-                let a = (i as f32 / sides as f32) * TAU;
-                let dir = Vec3::new(a.cos(), 0.0, a.sin());
-                rim_ring.push(b.push_vertex(
-                    center + dir * radius - Vec3::Y * 0.010,
-                    (Vec3::Y * 0.68 + dir * 0.50).normalize(),
-                    [0.68, 0.76, 0.60],
-                    0.0,
-                    0.18,
-                    0.62,
-                ));
-            }
-            for i in 0..sides {
-                let next = (i + 1) % sides;
-                b.push_tri(top, rim_ring[next], rim_ring[i]);
-            }
-        }
+    let (count, segs) = match lod {
+        VegetationLod::Lod0 => (6_usize, 2_usize),
+        VegetationLod::Lod1 => (4, 1),
+        VegetationLod::Lod2 => (2, 1),
     };
 
-    match lod {
-        VegetationLod::Lod0 => {
-            add_cushion(&mut b, Vec3::ZERO, 0.34, 0.13, 8, true);
-            add_cushion(&mut b, Vec3::new(0.24, 0.0, 0.14), 0.22, 0.095, 6, false);
-            add_cushion(&mut b, Vec3::new(-0.22, 0.0, -0.16), 0.20, 0.088, 6, false);
-        }
-        VegetationLod::Lod1 => {
-            add_cushion(&mut b, Vec3::ZERO, 0.40, 0.12, 6, true);
-        }
-        VegetationLod::Lod2 => {
-            add_cushion(&mut b, Vec3::ZERO, 0.42, 0.07, 4, false);
-        }
+    for i in 0..count {
+        let ang = (i as f32 / count as f32) * TAU + 0.33 * (i % 3) as f32;
+        let len = if lod == VegetationLod::Lod2 {
+            0.64
+        } else {
+            0.44 + 0.08 * (i % 2) as f32
+        };
+        let half_w = if lod == VegetationLod::Lod2 {
+            0.34
+        } else {
+            0.24 + 0.04 * (i % 3) as f32
+        };
+        let origin = Vec3::new(
+            -ang.cos() * (len * 0.32),
+            0.012 + 0.010 * (i % 2) as f32,
+            -ang.sin() * (len * 0.32),
+        );
+        b.add_arched_card(
+            origin,
+            ang,
+            half_w,
+            len,
+            0.0,
+            0.14,
+            0.13,
+            -0.018,
+            segs,
+            [0.72, 0.80, 0.62],
+            [1.14, 1.18, 0.90],
+            0.0,
+            0.05,
+            0.18,
+            0.24,
+            0.62,
+            0.98,
+            0.92,
+            CARD_GROUND_LEAF,
+        );
     }
     b.finish()
 }
@@ -3204,7 +3450,7 @@ mod tests {
     #[test]
     fn all_species_and_lods_build_valid_decreasing_meshes() {
         let lib = build_species_meshes();
-        assert_eq!(std::mem::size_of::<VegetationVertex>(), 48);
+        assert_eq!(std::mem::size_of::<VegetationVertex>(), 60);
         assert_eq!(std::mem::size_of::<VegetationInstance>(), 64);
 
         for kind in VegetationSpeciesKind::ALL {
@@ -3230,9 +3476,16 @@ mod tests {
                         .chain(v.normal)
                         .chain(v.color)
                         .chain(v.meta)
+                        .chain(v.uv)
+                        .chain([v.card_kind])
                     {
                         assert!(f.is_finite(), "{kind:?} {lod:?} vertex must be finite");
                     }
+                    assert!(
+                        (0.0..=5.0).contains(&v.card_kind),
+                        "{kind:?} {lod:?} card_kind out of range: {}",
+                        v.card_kind
+                    );
                     let n_len = Vec3::from_array(v.normal).length();
                     assert!(
                         (n_len - 1.0).abs() < 1e-3,
@@ -3248,13 +3501,62 @@ mod tests {
                     );
                 } else if lod == VegetationLod::Lod2 {
                     assert!(
-                        tris <= prev_tris,
-                        "{kind:?} Lod2 ({tris}) must have <= tris than Lod1 ({prev_tris})"
+                        tris < prev_tris,
+                        "{kind:?} Lod2 ({tris}) must have fewer tris than Lod1 ({prev_tris})"
                     );
                 }
                 prev_tris = tris;
             }
         }
+
+        // Verify L-system Tree Lod0 has both solid wood/bark and dense alpha-cutout leaf-sprig cards.
+        let tree_lod0 = lib.get(VegetationSpeciesKind::Tree, VegetationLod::Lod0);
+        let wood_verts = tree_lod0
+            .vertices
+            .iter()
+            .filter(|v| (v.card_kind - CARD_WOOD).abs() < 0.1)
+            .count();
+        let leaf_verts = tree_lod0
+            .vertices
+            .iter()
+            .filter(|v| (v.card_kind - CARD_LEAF_SPRIG).abs() < 0.1)
+            .count();
+        assert!(
+            wood_verts >= 60,
+            "Tree Lod0 must contain branching wood trunk/limbs"
+        );
+        // Each folded leaf-sprig card has 6 vertices; >= 28 cards means >= 168 vertices.
+        assert!(
+            leaf_verts >= 168,
+            "Tree Lod0 must contain at least 28 alpha-cutout leaf-sprig cards (got {leaf_verts} verts)"
+        );
+
+        // Verify species card_kind assignments on Lod0.
+        assert!(lib
+            .get(VegetationSpeciesKind::GrassClump, VegetationLod::Lod0)
+            .vertices
+            .iter()
+            .all(|v| (v.card_kind - CARD_GRASS).abs() < 0.1));
+        assert!(lib
+            .get(VegetationSpeciesKind::Fern, VegetationLod::Lod0)
+            .vertices
+            .iter()
+            .all(|v| (v.card_kind - CARD_FERN_FROND).abs() < 0.1));
+        assert!(lib
+            .get(VegetationSpeciesKind::Wildflower, VegetationLod::Lod0)
+            .vertices
+            .iter()
+            .all(|v| (v.card_kind - CARD_WILDFLOWER).abs() < 0.1));
+        assert!(lib
+            .get(VegetationSpeciesKind::DeadLeaves, VegetationLod::Lod0)
+            .vertices
+            .iter()
+            .all(|v| (v.card_kind - CARD_GROUND_LEAF).abs() < 0.1));
+        assert!(lib
+            .get(VegetationSpeciesKind::MossPatch, VegetationLod::Lod0)
+            .vertices
+            .iter()
+            .all(|v| (v.card_kind - CARD_GROUND_LEAF).abs() < 0.1));
     }
 
     #[test]

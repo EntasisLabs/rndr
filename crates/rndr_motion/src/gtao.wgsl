@@ -12,6 +12,9 @@ struct GtaoParams {
     // x = final AO strength exponent (1.0 on horizontal pass, strength on vertical pass),
     // y = bilateral relative depth threshold, z = normal bias scale, w = unused.
     tuning: vec4<f32>,
+    // xyz = normalized directional sun vector in right-handed camera view space,
+    // w = opt-in screen-space contact shadow strength in [0, 1] (<= 0.001 disables).
+    light_view: vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> params: GtaoParams;
@@ -22,6 +25,7 @@ const GTAO_PI: f32 = 3.14159265359;
 const GTAO_HALF_PI: f32 = 1.57079632679;
 const GTAO_SLICES: u32 = 4u;
 const GTAO_STEPS: u32 = 4u;
+const CONTACT_STEPS: u32 = 12u;
 const GTAO_SKY_DEPTH: f32 = 0.9999;
 
 struct Out {
@@ -62,7 +66,80 @@ fn depth_coord_for_ao(ao_px: vec2<i32>, depth_max: vec2<i32>) -> vec2<i32> {
     return clamp(vec2<i32>(floor(uv * params.sizes.xy)), vec2<i32>(0), depth_max);
 }
 
-// Pass 1: Evaluate horizon-based GTAO over 4 rotated slice directions x 4 steps per side.
+// Screen-space contact shadow visibility in [0, 1] along view-space directional sun.
+// Returns 1.0 (unoccluded) when disabled (`params.light_view.w <= 0.001`).
+fn eval_contact_shadow(
+    center_pos: vec3<f32>,
+    normal: vec3<f32>,
+    view_z: f32,
+    depth_px: vec2<i32>,
+    depth_size: vec2<f32>,
+    depth_max: vec2<i32>,
+    ao_px: vec2<i32>,
+) -> f32 {
+    if (params.light_view.w <= 0.001) {
+        return 1.0;
+    }
+    let light_dir = params.light_view.xyz;
+    if (dot(light_dir, light_dir) < 0.25) {
+        return 1.0;
+    }
+
+    // Gently scale short contact-shadow march range and thickness band with view distance
+    // so boots, grass tufts, crates, boulders, and stone steps ground crisply up close
+    // and at CRPG tactical distances without silhouette haloing.
+    let depth_scale = clamp(0.65 + view_z * 0.045, 0.7, 2.8);
+    let ray_len = 0.35 * depth_scale;
+    let min_bias = 0.012 * depth_scale;
+    let max_thick = 0.18 * depth_scale;
+
+    let origin = center_pos + normal * (params.tuning.z * view_z * 2.0 + 0.004 * depth_scale);
+    let jitter = gtao_ign(vec2<f32>(ao_px) + vec2<f32>(37.0, 17.0));
+
+    var occ: f32 = 0.0;
+    for (var i: u32 = 0u; i < CONTACT_STEPS; i += 1u) {
+        let t = (f32(i) + 0.25 + 0.7 * jitter) / f32(CONTACT_STEPS);
+        let step_pos = origin + light_dir * (t * ray_len);
+        if (step_pos.z >= -1e-3) {
+            break;
+        }
+        let clip = params.proj * vec4<f32>(step_pos, 1.0);
+        if (clip.w <= 1e-5) {
+            break;
+        }
+        let ndc = clip.xyz / clip.w;
+        let step_uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+        if (step_uv.x <= 0.0 || step_uv.x >= 1.0 || step_uv.y <= 0.0 || step_uv.y >= 1.0) {
+            break;
+        }
+
+        let px = clamp(vec2<i32>(floor(step_uv * depth_size)), vec2<i32>(0), depth_max);
+        if (px.x == depth_px.x && px.y == depth_px.y) {
+            continue;
+        }
+        let sampled_depth = load_depth(px, depth_max);
+        if (sampled_depth >= GTAO_SKY_DEPTH) {
+            continue;
+        }
+
+        let step_view_z = -step_pos.z;
+        let sampled_view_z = linear_view_depth(sampled_depth);
+        let delta = step_view_z - sampled_view_z;
+        if (delta > min_bias && delta < max_thick) {
+            let edge = min(min(step_uv.x, 1.0 - step_uv.x), min(step_uv.y, 1.0 - step_uv.y));
+            let border_fade = smoothstep(0.0, 0.05, edge);
+            let dist_fade = 1.0 - smoothstep(0.75, 1.0, t);
+            let thick_fade = 1.0 - smoothstep(max_thick * 0.7, max_thick, delta);
+            occ = max(occ, border_fade * dist_fade * thick_fade);
+            if (occ > 0.98) {
+                break;
+            }
+        }
+    }
+    return clamp(1.0 - occ, 0.0, 1.0);
+}
+
+// Pass 1: Evaluate horizon-based GTAO (.r) and optional screen-space contact shadow (.g).
 @fragment
 fn eval_fs(in: Out) -> @location(0) vec4<f32> {
     let depth_size = params.sizes.xy;
@@ -117,6 +194,16 @@ fn eval_fs(in: Out) -> @location(0) vec4<f32> {
         normal = -normal;
     }
 
+    let contact_vis = eval_contact_shadow(
+        center_pos,
+        normal,
+        view_z,
+        depth_px,
+        depth_size,
+        depth_max,
+        ao_px,
+    );
+
     // Project world-space radius into depth-texel space and clamp for stability/cache locality.
     let radius = params.config.x;
     let falloff_start = radius * params.config.y;
@@ -126,7 +213,7 @@ fn eval_fs(in: Out) -> @location(0) vec4<f32> {
     var rad_px_y = 0.5 * radius * abs(params.proj[1].y) / view_z * depth_size.y;
     let rad_px = max(rad_px_x, rad_px_y);
     if (rad_px < 1.0) {
-        return vec4<f32>(1.0);
+        return vec4<f32>(1.0, contact_vis, 1.0, 1.0);
     }
     let max_px = min(max(depth_size.x, depth_size.y) * 0.25, 128.0);
     if (rad_px > max_px) {
@@ -235,7 +322,7 @@ fn eval_fs(in: Out) -> @location(0) vec4<f32> {
     }
 
     let ao = clamp(sum_vis / max(sum_max, 1e-4), 0.0, 1.0);
-    return vec4<f32>(ao, ao, ao, 1.0);
+    return vec4<f32>(ao, contact_vis, ao, 1.0);
 }
 
 // Pass 2 & 3: Separable depth-aware bilateral blur (horizontal then vertical).
@@ -254,9 +341,12 @@ fn blur_fs(in: Out) -> @location(0) vec4<f32> {
     let center_z = linear_view_depth(center_depth);
     let depth_scale = 1.0 / max(center_z * params.tuning.y, 0.02);
     let dir = vec2<i32>(i32(round(params.config.z)), i32(round(params.config.w)));
+    let use_cs = params.light_view.w > 0.001;
 
     var ao_sum: f32 = 0.0;
     var w_sum: f32 = 0.0;
+    var cs_sum: f32 = 0.0;
+    var cs_w_sum: f32 = 0.0;
 
     for (var offset: i32 = -3; offset <= 3; offset += 1) {
         let nbr_ao_px = ao_px + dir * offset;
@@ -274,15 +364,25 @@ fn blur_fs(in: Out) -> @location(0) vec4<f32> {
         let depth_w = exp(-dz * dz * 2.0);
         let w = spatial_w * depth_w;
 
-        let sample_ao = textureLoad(ao_tex, nbr_ao_px, 0).r;
-        ao_sum += sample_ao * w;
+        let sample_tex = textureLoad(ao_tex, nbr_ao_px, 0);
+        ao_sum += sample_tex.r * w;
         w_sum += w;
+        if (use_cs && abs(offset) <= 1) {
+            let cs_spatial_w = select(0.45, 1.0, offset == 0);
+            let cs_depth_w = exp(-dz * dz * 6.0);
+            let cs_w = cs_spatial_w * cs_depth_w;
+            cs_sum += sample_tex.g * cs_w;
+            cs_w_sum += cs_w;
+        }
     }
 
     var ao = clamp(ao_sum / max(w_sum, 1e-4), 0.0, 1.0);
     let power = params.tuning.x;
-    if (power != 1.0) {
+    if (power <= 0.001) {
+        ao = 1.0;
+    } else if (power != 1.0) {
         ao = select(pow(max(ao, 1e-4), power), 0.0, ao <= 0.0);
     }
-    return vec4<f32>(ao, ao, ao, 1.0);
+    let contact_vis = select(1.0, clamp(cs_sum / max(cs_w_sum, 1e-4), 0.0, 1.0), use_cs);
+    return vec4<f32>(ao, contact_vis, ao, 1.0);
 }

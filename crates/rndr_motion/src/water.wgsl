@@ -173,6 +173,150 @@ fn eval_caustics(proj_xz: vec2<f32>, scale: f32, time: f32, speed: f32) -> f32 {
     return clamp(web * 0.85 + nodes * 0.95, 0.0, 1.8);
 }
 
+// Cellular Voronoi query returning `vec2(d1, d2 - d1)` for perforated lacy surf foam webbing.
+fn voronoi_foam_cells(p: vec2<f32>, phase_t: f32) -> vec2<f32> {
+    let n = floor(p);
+    let f = fract(p);
+
+    var d1: f32 = 8.0;
+    var d2: f32 = 8.0;
+    for (var dy: i32 = -1; dy <= 1; dy += 1) {
+        for (var dx: i32 = -1; dx <= 1; dx += 1) {
+            let g = vec2<f32>(f32(dx), f32(dy));
+            let h = water_hash22(n + g);
+            let jitter = 0.5 + 0.36 * sin(phase_t + 6.2831853 * h);
+            let r = g + jitter - f;
+            let dist = length(r);
+            if (dist < d1) {
+                d2 = d1;
+                d1 = dist;
+            } else if (dist < d2) {
+                d2 = dist;
+            }
+        }
+    }
+    return vec2<f32>(d1, max(d2 - d1, 0.0));
+}
+
+// Single-pass jittered cell layer for scattered smooth submerged beach pebbles.
+// Returns `vec4(pebble_mask, contact_shadow, dome_shade, cell_tone)`.
+fn seabed_pebble_layer(xz: vec2<f32>, scale: f32, thresh: f32) -> vec4<f32> {
+    let p = xz * scale;
+    let n = floor(p);
+    let f = fract(p);
+
+    var best_d: f32 = 8.0;
+    var best_r = vec2<f32>(0.0);
+    var best_h = vec2<f32>(0.0);
+    for (var dy: i32 = -1; dy <= 1; dy += 1) {
+        for (var dx: i32 = -1; dx <= 1; dx += 1) {
+            let g = vec2<f32>(f32(dx), f32(dy));
+            let h = water_hash22(n + g);
+            let center = g + 0.16 + 0.68 * h;
+            let r = f - center;
+            let d = length(r);
+            if (d < best_d) {
+                best_d = d;
+                best_r = r;
+                best_h = h;
+            }
+        }
+    }
+
+    let presence = smoothstep(thresh, min(thresh + 0.18, 0.99), best_h.x);
+    let ang = best_h.y * 6.2831853;
+    let ca = cos(ang);
+    let sa = sin(ang);
+    let rot_r = vec2<f32>(best_r.x * ca - best_r.y * sa, best_r.x * sa + best_r.y * ca);
+    let aspect = 0.72 + 0.48 * fract(best_h.x * 13.7);
+    let ell_d = length(vec2<f32>(rot_r.x, rot_r.y * aspect));
+    let radius = 0.16 + 0.12 * best_h.y;
+
+    let mask = (1.0 - smoothstep(radius * 0.68, radius, ell_d)) * presence;
+    let contact = (1.0 - smoothstep(radius * 0.85, radius * 1.45, ell_d)) * (1.0 - mask) * presence;
+    let dome = clamp(0.76 + 0.34 * (1.0 - ell_d / max(radius, 0.05)) - rot_r.y * 0.45, 0.55, 1.15);
+    let tone = fract(best_h.x * 7.31 + best_h.y * 3.17);
+    return vec4<f32>(mask, contact, dome, tone);
+}
+
+// Enriches refracted shallow seabed with subtle sunlit underwater sand ripples,
+// scattered smooth pebbles, and current-swaying olive-teal seaweed/kelp clusters
+// before Beer-Lambert absorption and caustics.
+fn eval_seabed_clutter(
+    seabed_xz: vec2<f32>,
+    depth: f32,
+    time: f32,
+    wave_speed: f32,
+    base_rgb: vec3<f32>,
+) -> vec3<f32> {
+    var rgb = base_rgb;
+    let base_luma = max(dot(base_rgb, vec3<f32>(0.299, 0.587, 0.114)), 0.04);
+
+    // 1. Subtle sunlit underwater sand ripples across shallow sandy basins.
+    let rip_warp = water_fbm2(seabed_xz * 0.52 + vec2<f32>(4.1, -2.7)) * 2.5;
+    let rip_wave = sin(dot(seabed_xz, vec2<f32>(0.82, 0.57)) * 7.4 + rip_warp);
+    let rip_fade = smoothstep(0.04, 0.22, depth) * (1.0 - smoothstep(1.35, 2.35, depth));
+    rgb *= 1.0 + rip_wave * (0.065 * rip_fade);
+
+    // 2. Scattered submerged smooth pebbles (clustered naturally in 0.06..1.8m shallows).
+    let pebble_depth = smoothstep(0.05, 0.16, depth) * (1.0 - smoothstep(1.25, 1.95, depth));
+    if (pebble_depth > 0.005) {
+        let cluster = smoothstep(
+            0.28,
+            0.68,
+            water_fbm2(seabed_xz * 0.56 + vec2<f32>(-5.3, 8.9)),
+        );
+        let p_med = seabed_pebble_layer(seabed_xz, 2.35, 0.44);
+        let p_sml = seabed_pebble_layer(seabed_xz + vec2<f32>(17.2, -9.4), 5.20, 0.52);
+
+        let shadow_amt = clamp((p_med.y * 0.30 + p_sml.y * 0.18) * cluster * pebble_depth, 0.0, 0.34);
+        rgb *= 1.0 - shadow_amt;
+
+        let pick_med = p_med.x >= p_sml.x * 0.85;
+        let p_mask = clamp(max(p_med.x, p_sml.x * 0.85) * cluster * pebble_depth * 1.10, 0.0, 0.84);
+        let p_dome = select(p_sml.z, p_med.z, pick_med);
+        let p_tone = select(p_sml.w, p_med.w, pick_med);
+
+        // Varied natural coastal pebble hues: dark basalt slate, warm grey, weathered ochre.
+        let slate_stone = vec3<f32>(0.21, 0.24, 0.27);
+        let grey_stone = vec3<f32>(0.42, 0.43, 0.40);
+        let ochre_stone = vec3<f32>(0.53, 0.45, 0.33);
+        let stone_tint = select(
+            mix(grey_stone, ochre_stone, (p_tone - 0.5) * 2.0),
+            mix(slate_stone, grey_stone, p_tone * 2.0),
+            p_tone < 0.5,
+        );
+        let stone_rgb = stone_tint * (base_luma * 1.95 * p_dome);
+        rgb = mix(rgb, stone_rgb, p_mask);
+    }
+
+    // 3. Submerged current-swaying olive-teal seaweed & kelp frond clusters (0.25..2.4m).
+    let kelp_depth = smoothstep(0.22, 0.52, depth) * (1.0 - smoothstep(1.65, 2.55, depth));
+    if (kelp_depth > 0.005) {
+        let sway_t = time * max(wave_speed, 0.25);
+        let sway = vec2<f32>(
+            sin(sway_t * 1.15 + seabed_xz.y * 0.85),
+            cos(sway_t * 0.88 + seabed_xz.x * 0.78),
+        ) * 0.18;
+        let kelp_patch = smoothstep(
+            0.48,
+            0.74,
+            water_fbm2(seabed_xz * 0.42 + vec2<f32>(11.3, -6.7)),
+        );
+        let frond_a = water_fbm2((seabed_xz + sway) * vec2<f32>(2.3, 4.1) + vec2<f32>(3.1, 7.4));
+        let frond_b = water_fbm2((seabed_xz - sway * 0.65) * vec2<f32>(4.5, 2.1) + vec2<f32>(-8.2, 2.9));
+        let frond = smoothstep(0.32, 0.70, frond_a * 0.62 + frond_b * 0.38);
+        let kelp_mask = clamp(kelp_patch * frond * kelp_depth * 0.78, 0.0, 0.72);
+
+        let deep_kelp = vec3<f32>(0.08, 0.20, 0.14);
+        let olive_frond = vec3<f32>(0.15, 0.30, 0.17);
+        let kelp_rgb = mix(deep_kelp, olive_frond, frond_a) * (base_luma * 1.85);
+        rgb = mix(rgb, kelp_rgb, kelp_mask);
+    }
+
+    return rgb;
+}
+
 struct WaveSample {
     normal: vec3<f32>,
     crest: f32,
@@ -379,10 +523,22 @@ fn water_fs(in: VsOut) -> @location(0) vec4<f32> {
         }
     }
 
+    // Submerged pebbles, swaying seaweed/kelp fronds, and sunlit sand ripples in shallow water.
+    var refracted_seabed = refract_rgb;
+    if (!refract_is_sky && eff_vertical_depth < 2.6) {
+        refracted_seabed = eval_seabed_clutter(
+            refract_world.xz,
+            eff_vertical_depth,
+            time,
+            wave_speed,
+            refract_rgb,
+        );
+    }
+
     // Dual-layer Voronoi caustics projected onto submerged terrain/rocks along sun direction.
     let caustics_intensity = u.wave_caustics.z;
     let caustics_scale = u.wave_caustics.w;
-    var refracted_with_caustics = refract_rgb;
+    var refracted_with_caustics = refracted_seabed;
     if (!refract_is_sky && caustics_intensity > 1e-4 && has_sun && sun_dir.y > 0.02) {
         let caustic_depth = max(water_level - refract_world.y, 0.0);
         let sun_y_safe = max(sun_dir.y, 0.25);
@@ -448,30 +604,91 @@ fn water_fs(in: VsOut) -> @location(0) vec4<f32> {
 
     var water_rgb = mix(underwater, sky_refl, fresnel) + sun_spec;
 
-    // Shoreline & emergent-rock contact foam + subtle steep wave-crest foam.
+    // Lacy noise-eroded shoreline, emergent-boulder & dock-piling surf foam + drifting streaks.
     let foam_width = u.foam_wet.x;
     let foam_intensity = u.foam_wet.y;
     if (foam_intensity > 1e-4) {
-        let foam_noise = water_fbm2(
-            water_hit.xz * 2.35 + vec2<f32>(time * 0.18, -time * 0.14)
-        );
+        let foam_t = time * max(wave_speed, 0.25);
+        let drift = vec2<f32>(foam_t * 0.16, -foam_t * 0.12);
+        let foam_noise = water_fbm2(water_hit.xz * 2.25 + drift);
+
         var shore_foam: f32 = 0.0;
-        if (foam_width > 1e-3 && vertical_depth < foam_width) {
-            let contact = 1.0 - smoothstep(0.0, foam_width, vertical_depth);
-            let inner_band = 1.0 - smoothstep(0.0, foam_width * 0.34, vertical_depth);
-            let wash = 0.5 + 0.5 * sin(vertical_depth * 14.0 - time * 2.8 + foam_noise * 4.2);
-            let lacy = smoothstep(0.28, 0.72, foam_noise + contact * 0.42);
-            let raw_shore = inner_band * (0.72 + 0.28 * foam_noise) + contact * wash * lacy * 0.85;
+        var foam_lace_core: f32 = 0.0;
+        let max_foam_reach = foam_width * 1.45;
+        if (foam_width > 1e-3 && vertical_depth < max_foam_reach) {
+            // Swirling surf domain warp + fine micro-warp organicizes foam filaments around rocks & pilings.
+            let warp_u = water_fbm2(water_hit.xz * 1.10 + drift * 0.7) - 0.5;
+            let warp_v = water_fbm2(water_hit.xz * 1.10 - drift * 0.6 + vec2<f32>(9.4, 5.1)) - 0.5;
+            let micro_warp = vec2<f32>(
+                water_value_noise2(water_hit.xz * 4.8 + drift * 1.5) - 0.5,
+                water_value_noise2(water_hit.xz * 4.8 - drift * 1.3 + vec2<f32>(7.1, 3.3)) - 0.5,
+            );
+            let warped_xz =
+                water_hit.xz + vec2<f32>(warp_u, warp_v) * 0.58 + micro_warp * 0.14 + n_w.xz * 0.14;
+
+            // Multi-octave warped FBM erosion chews organic gaps into the cellular bubble lace.
+            let erode_lo = water_fbm2(warped_xz * 1.70 + drift);
+            let erode_hi = water_fbm2(warped_xz * 4.40 - drift * 1.35 + vec2<f32>(-4.2, 8.7));
+            let erode = erode_lo * 0.58 + erode_hi * 0.42;
+
+            // Dual-scale cellular Voronoi bubble-webbing eroded by FBM for organic perforated foam.
+            let cells_macro = voronoi_foam_cells(warped_xz * 2.15 + drift * 0.5, foam_t * 0.65);
+            let cells_fine = voronoi_foam_cells(
+                warped_xz * 5.40 - drift * 0.8 + vec2<f32>(3.7, -6.1),
+                -foam_t * 0.85,
+            );
+            let macro_web = exp(-4.8 * cells_macro.y) * smoothstep(0.24, 0.68, erode);
+            let fine_web = exp(-4.4 * cells_fine.y) * smoothstep(0.20, 0.66, erode_hi);
+            // Open irregular bubble holes let luminous turquoise shallows peek through the lace.
+            let hole_carve = smoothstep(0.16, 0.46, cells_macro.x + (erode_hi - 0.5) * 0.22);
+            let bubble_web = clamp(
+                (macro_web * 0.78 + fine_web * 0.52) * (0.35 + 0.65 * hole_carve),
+                0.0,
+                1.0,
+            );
+            let foam_lace = smoothstep(0.22, 0.70, bubble_web * 0.66 + erode * 0.58);
+
+            // 1. Frothy breaking-surf contact collar right against beach/boulders/pilings.
+            let noisy_depth = max(vertical_depth + (erode_lo - 0.5) * foam_width * 0.18, 0.0);
+            let inner_band = 1.0 - smoothstep(0.0, foam_width * 0.34, noisy_depth);
+            let inner_froth = inner_band * (0.52 + 0.48 * max(bubble_web, foam_lace));
+
+            // 2. Broken lacy concentric surf rings oscillating toward shore.
+            let contact = 1.0 - smoothstep(0.0, foam_width * 1.08, vertical_depth);
+            let wash_wave = 0.5 + 0.5 * sin(vertical_depth * 13.0 - foam_t * 2.6 + erode * 5.4);
+            let wash_ring = pow(wash_wave, 1.35);
+            let ring_lace = contact
+                * wash_ring
+                * smoothstep(0.24, 0.72, bubble_web * 0.72 + erode * 0.52 + contact * 0.18);
+
+            // 3. Delicate drifting wispy foam streaks trailing off emergent rocks and pilings.
+            let streak_env = smoothstep(foam_width * 0.18, foam_width * 0.46, vertical_depth)
+                * (1.0 - smoothstep(foam_width * 0.65, max_foam_reach, vertical_depth));
+            let streak_uv = vec2<f32>(
+                warped_xz.x * 1.45 + warped_xz.y * 0.75,
+                warped_xz.y * 3.4 - warped_xz.x * 1.1,
+            );
+            let streak_fbm = water_fbm2(streak_uv + drift * 1.2);
+            let drifting_streaks =
+                streak_env * smoothstep(0.42, 0.80, macro_web * 0.55 + streak_fbm * 0.65) * 0.65;
+
+            let raw_shore = max(inner_froth + ring_lace * 0.82, drifting_streaks);
             shore_foam = clamp(raw_shore * foam_intensity, 0.0, 1.0);
+            foam_lace_core = clamp(inner_band * 0.60 + erode * 0.35 + macro_web * 0.45, 0.0, 1.0);
         }
+
         let crest_foam = smoothstep(0.68, 1.05, wave.crest)
             * smoothstep(0.25, 0.65, wave_amp)
-            * smoothstep(0.42, 0.78, foam_noise)
-            * (0.20 * foam_intensity);
+            * smoothstep(0.44, 0.80, foam_noise)
+            * (0.22 * foam_intensity);
         let foam_alpha = clamp(max(shore_foam, crest_foam), 0.0, 1.0);
         if (foam_alpha > 1e-4) {
             let sun_foam_tint = clamp(sun_color, vec3<f32>(0.25), vec3<f32>(1.6));
-            let foam_color = vec3<f32>(0.95, 0.98, 1.0) * (0.45 + 0.55 * sun_foam_tint);
+            let bright_white = vec3<f32>(0.96, 0.99, 1.0) * (0.48 + 0.52 * sun_foam_tint);
+            // Thin lacy edges pick up subtle translucent turquoise froth instead of flat grey.
+            let aqua_froth = mix(shallow_color * (0.95 * sun_lit_factor) + vec3<f32>(0.26, 0.38, 0.40), bright_white, 0.55);
+            let core_t = smoothstep(0.25, 0.78, foam_alpha * 0.65 + foam_lace_core * 0.35);
+            let foam_color = mix(aqua_froth, bright_white, core_t);
             water_rgb = mix(water_rgb, foam_color, foam_alpha);
         }
     }

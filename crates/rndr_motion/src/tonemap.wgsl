@@ -81,6 +81,37 @@ fn agx_tonemap(color: vec3<f32>) -> vec3<f32> {
     return agx_safe_pow(val, 2.2);
 }
 
+// Row-normalized Stephen Hill fitted ACES sRGB -> AP1/RRT input matrix (WGSL column-major).
+const ACES_INPUT_MATRIX: mat3x3<f32> = mat3x3<f32>(
+    vec3<f32>(0.59719, 0.07600, 0.02840),
+    vec3<f32>(0.35458, 0.90834, 0.13383),
+    vec3<f32>(0.04823, 0.01566, 0.83777),
+);
+
+// Row-normalized Stephen Hill fitted ACES AP1/ODT -> linear sRGB output matrix (WGSL column-major).
+const ACES_OUTPUT_MATRIX: mat3x3<f32> = mat3x3<f32>(
+    vec3<f32>( 1.60475, -0.10208, -0.00327),
+    vec3<f32>(-0.53108,  1.10813, -0.07276),
+    vec3<f32>(-0.07367, -0.00605,  1.07603),
+);
+
+/// Fitted Stephen Hill / ACES filmic tone mapper.
+///
+/// Takes linear HDR Rec.709/sRGB RGB and returns linear display-referred RGB in `[0, 1]`
+/// with clean luminance monotonicity, `aces_filmic_tonemap(vec3(0.0)) == vec3(0.0)`,
+/// and smooth highlight desaturation.
+fn aces_filmic_tonemap(color: vec3<f32>) -> vec3<f32> {
+    let positive = max(color, vec3<f32>(0.0));
+    if (max(positive.r, max(positive.g, positive.b)) <= 0.0) {
+        return vec3<f32>(0.0);
+    }
+    var v = ACES_INPUT_MATRIX * positive;
+    let a = v * (v + vec3<f32>(0.0245786)) - vec3<f32>(0.000090537);
+    let b = v * (0.983729 * v + vec3<f32>(0.4329510)) + vec3<f32>(0.238081);
+    v = a / b;
+    return clamp(ACES_OUTPUT_MATRIX * v, vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
 /// Hybrid SDR-preserving AgX tone mapper.
 ///
 /// Keeps neutral and authored SDR colors (`<= 0.8` linear) untouched and vibrant

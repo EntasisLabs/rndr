@@ -1935,6 +1935,17 @@ fn terrain_material_uniform_bytes(
         0.52_f32.max(cliff_start + 1e-4)
     };
 
+    let parallax_scale = if stack.parallax_scale.is_finite() {
+        stack.parallax_scale.clamp(0.0, 0.12)
+    } else {
+        0.0
+    };
+    let anti_tiling = if stack.anti_tiling.is_finite() {
+        stack.anti_tiling.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+
     let mut floats = [0.0_f32; 40];
     // params0
     floats[0] = 1.0;
@@ -1944,8 +1955,8 @@ fn terrain_material_uniform_bytes(
     // params1
     floats[4] = cliff_start;
     floats[5] = cliff_end;
-    floats[6] = 0.0;
-    floats[7] = 0.0;
+    floats[6] = parallax_scale;
+    floats[7] = anti_tiling;
 
     for (i, layer) in stack.layers.iter().enumerate() {
         let scale = if layer.tile_scale.is_finite() && layer.tile_scale > 1e-4 {
@@ -2730,5 +2741,32 @@ mod tests {
         let pbr_json = serde_json::to_string(&pbr_terrain).expect("serialize PBR Terrain");
         let pbr_parsed: Terrain = serde_json::from_str(&pbr_json).expect("deserialize PBR Terrain");
         assert_eq!(pbr_parsed, pbr_terrain);
+    }
+
+    #[cfg(feature = "viewport")]
+    #[test]
+    fn terrain_material_uniform_packs_pom_and_anti_tiling() {
+        let unpack_f32 = |bytes: &[u8; 160], idx: usize| -> f32 {
+            let off = idx * 4;
+            f32::from_le_bytes([bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]])
+        };
+
+        let disabled = terrain_material_disabled_uniform_bytes(64.0);
+        assert_eq!(unpack_f32(&disabled, 0), 0.0);
+        assert_eq!(unpack_f32(&disabled, 6), 0.0);
+        assert_eq!(unpack_f32(&disabled, 7), 0.0);
+
+        let village = crate::terrain_materials::TerrainMaterialStack::crpg_coastal_village(16);
+        let packed = terrain_material_uniform_bytes(&village, 64.0);
+        assert_eq!(unpack_f32(&packed, 0), 1.0);
+        assert!((unpack_f32(&packed, 6) - 0.045).abs() < 1e-6);
+        assert!((unpack_f32(&packed, 7) - 0.85).abs() < 1e-6);
+
+        let mut dirty = village;
+        dirty.parallax_scale = f32::NAN;
+        dirty.anti_tiling = 9.0;
+        let sanitized = terrain_material_uniform_bytes(&dirty, 64.0);
+        assert_eq!(unpack_f32(&sanitized, 6), 0.0);
+        assert_eq!(unpack_f32(&sanitized, 7), 1.0);
     }
 }
