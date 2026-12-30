@@ -388,7 +388,7 @@ fn listen(world: &mut World) {
             _ => None,
         })
         .collect();
-    let pointer = input.pointer.clone();
+    let pointer = input.pointer;
     let choosing = rndr_kit::screen::<Cinema>(world).is_some_and(|cinema| !cinema.watching);
     // A button that has the focus takes Space itself.
     if choosing

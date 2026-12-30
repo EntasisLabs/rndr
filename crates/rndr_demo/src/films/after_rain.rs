@@ -109,8 +109,7 @@ impl Walker {
     fn go(
         &self,
         at: f32,
-        place: Vec3,
-        turn: f32,
+        (place, turn): (Vec3, f32),
         still: f32,
         looks_up: f32,
         holds: bool,
@@ -857,8 +856,7 @@ impl Film for AfterRain {
         let place = Vec3::new(0.35, 0.0, 3.6 - walked);
         let hand = self.people[0].go(
             at,
-            place,
-            PI,
+            (place, PI),
             still,
             -0.3 * smooth(STOPS + 0.6, STOPS + 2.0, at),
             true,
@@ -881,8 +879,7 @@ impl Film for AfterRain {
             let turn = if way > 0.0 { 0.0 } else { PI };
             let hand = self.people[who].go(
                 at * pace / PACE + x + 9.0,
-                place,
-                turn,
+                (place, turn),
                 0.0,
                 0.0,
                 color.is_some(),

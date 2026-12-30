@@ -1090,6 +1090,10 @@ impl Handler {
                 begin(world)
             })
         };
+        // A live frame has no new events. Those of the update before it are still there.
+        if !live_only {
+            images::ingest(self.app.world_mut());
+        }
         {
             let board = &mut self.os_clipboard;
             if let Some(clipboard) = self.app.world_mut().resource_mut::<Clipboard>() {
@@ -1118,7 +1122,6 @@ impl Handler {
         };
         let ingest_timing = timing::start(self.app.world());
         self.upload_atlases();
-        crate::images::ingest(self.app.world_mut());
         timing::finish(self.app.world(), FrameStage::Ingest, ingest_timing);
         let images = crate::images::pending(self.app.world());
         let budget = crate::images::budget_of(self.app.world());
@@ -1954,6 +1957,7 @@ impl Handler {
         deliver(self.app.world_mut(), self.desktop_id);
         for _ in 0..8 {
             self.app.update();
+            images::ingest(self.app.world_mut());
             self.apply_effects();
             self.apply_tray();
             self.apply_app_menu();

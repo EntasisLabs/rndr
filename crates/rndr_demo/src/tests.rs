@@ -101,6 +101,8 @@ fn the_music_is_as_long_as_its_film_and_never_too_loud() {
 fn cinema() -> Harness<Cinema> {
     let mut ui = Harness::build(Cinema::default(), (1280.0, 720.0), |_| {});
     crate::cinema::run_in(ui.app());
+    // They put things where they go.
+    ui.frame();
     ui
 }
 

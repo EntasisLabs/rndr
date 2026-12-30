@@ -44,7 +44,13 @@ struct Screen {
     at: f32,
     dark: bool,
     live: fn(&mut World, f32),
+    /// How it looked last.
+    picture: Option<FaceCanvas>,
 }
+
+/// How many times a second an app is drawn. They take turns, so that a frame of the film
+/// has only a few of them to do.
+const RATE: f32 = 30.0;
 
 impl Screen {
     fn new<A: Lives + Default>(size: [f32; 2], text: Arc<dyn TextEngine>) -> Self {
@@ -76,18 +82,18 @@ impl Screen {
             clock,
             at: 0.0,
             dark: false,
+            picture: None,
             live: |world, at| {
                 rndr_kit::update(world, |app: &mut A| app.live(at));
             },
         }
     }
 
-    /// Let it run up to `at`, and draw it.
+    /// Let it run up to `at`, and draw it if that is new.
     fn show(&mut self, at: f32, dark: bool, size: [f32; 2]) -> FaceCanvas {
-        // What moves in it needs small steps, but only at the end.
-        const STEP: f32 = 1.0 / 30.0;
         if self.dark != dark {
             self.dark = dark;
+            self.picture = None;
             let appearance = if dark {
                 Appearance::Dark
             } else {
@@ -99,20 +105,30 @@ impl Screen {
             };
             apply_theme_bridge(self.app.world_mut(), theme);
         }
-        while at > self.at {
+        if at > self.at {
+            self.picture = None;
+        }
+        // What moves in it needs small steps, but only at the end.
+        while at > self.at + 1.0 / RATE {
             let left = at - self.at;
-            let step = if left > 1.2 {
-                left - 1.2
-            } else {
-                left.min(STEP)
-            };
-            self.at += step.max(1e-4);
-            self.clock.advance(Duration::from_secs_f32(step.max(1e-4)));
-            (self.live)(self.app.world_mut(), self.at);
+            // A second is enough for whatever moves in it to come to rest.
+            self.pass((left - 1.2).max(1.0 / RATE));
             self.app.update();
         }
+        if let Some(picture) = &self.picture {
+            return picture.clone();
+        }
+        self.pass((at - self.at).max(1e-4));
         let scene = rndr_paint::frame(&mut self.app).into_scene();
-        FaceCanvas::new(scene, size[0], size[1])
+        let picture = FaceCanvas::new(scene, size[0], size[1]);
+        self.picture = Some(picture.clone());
+        picture
+    }
+
+    fn pass(&mut self, seconds: f32) {
+        self.at += seconds;
+        self.clock.advance(Duration::from_secs_f32(seconds));
+        (self.live)(self.app.world_mut(), self.at);
     }
 }
 
@@ -239,6 +255,7 @@ impl Film for Interface {
 
         let asked = self.sheets[0].at;
         let text = world.resource::<Arc<dyn TextEngine>>();
+        let count = self.sheets.len() as f32;
         for (order, sheet) in self.sheets.iter_mut().enumerate() {
             let n = order as f32;
             // The dark goes out from where it was asked for.
@@ -246,7 +263,7 @@ impl Film for Interface {
             if sheet
                 .screen
                 .as_ref()
-                .is_some_and(|screen| screen.at > at + 0.01)
+                .is_some_and(|screen| screen.at > at + 0.5 / RATE)
             {
                 sheet.screen = None;
             }
@@ -256,7 +273,9 @@ impl Film for Interface {
             let screen = sheet
                 .screen
                 .get_or_insert_with(|| start(size, Arc::clone(text)));
-            let picture = screen.show(at, dark, size);
+            let turn = n / count / RATE;
+            let tick = ((at - turn) * RATE).floor() / RATE + turn;
+            let picture = screen.show(tick.max(0.0), dark, size);
             let float = Vec3::new(
                 0.0,
                 (at * 0.7 + n * 1.3).sin() * 0.04,
