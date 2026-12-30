@@ -2635,6 +2635,7 @@ mod tests {
         ));
         app.update();
         let frame = rndr_paint::frame(&mut app);
+        let _gpu_guard = crate::test_gpu_lock();
         let mut exporter = Exporter::new().expect("headless graphics adapter");
         exporter
             .render_frame(Some(app.world()), &frame, 32, 32, 1.0)

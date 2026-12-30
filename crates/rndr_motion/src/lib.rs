@@ -238,3 +238,9 @@ pub use volumetric::{ray_slab_interval, GroundMist, VolumetricAtmosphere, Volume
 pub use water::{
     beer_lambert_transmittance, schlick_fresnel, shoreline_foam_mask, wet_sand_factor, WaterSurface,
 };
+
+#[cfg(all(test, feature = "viewport"))]
+pub(crate) fn test_gpu_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}

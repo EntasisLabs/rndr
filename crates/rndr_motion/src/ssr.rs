@@ -1044,10 +1044,12 @@ mod tests {
         app: App,
         gpu: Exporter,
         shared: Arc<Mutex<SyntheticRun>>,
+        _gpu_guard: std::sync::MutexGuard<'static, ()>,
     }
 
     impl SsrRig {
         fn new() -> Self {
+            let gpu_guard = crate::test_gpu_lock();
             let shared = Arc::new(Mutex::new(SyntheticRun {
                 width: 64,
                 height: 64,
@@ -1076,7 +1078,12 @@ mod tests {
                 EffectSlot::new(1),
             ));
             let gpu = Exporter::new().expect("a headless graphics adapter");
-            Self { app, gpu, shared }
+            Self {
+                app,
+                gpu,
+                shared,
+                _gpu_guard: gpu_guard,
+            }
         }
 
         fn run(&mut self, floor_roughness: f32, strength: f32) -> (u32, u32, Vec<[f32; 4]>) {

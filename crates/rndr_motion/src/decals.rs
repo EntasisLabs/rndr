@@ -1560,6 +1560,7 @@ fn fs() -> @location(0) vec4<f32> {
             }
         }
 
+        let _gpu_guard = crate::test_gpu_lock();
         let mut gpu = match Exporter::new() {
             Ok(gpu) => gpu,
             Err(_) => return,

@@ -817,10 +817,12 @@ mod tests {
         app: App,
         gpu: Exporter,
         shared: Arc<Mutex<SharedHarness>>,
+        _gpu_guard: std::sync::MutexGuard<'static, ()>,
     }
 
     impl TestRig {
         fn new(float_target: bool) -> Self {
+            let gpu_guard = crate::test_gpu_lock();
             let shared = Arc::new(Mutex::new(SharedHarness {
                 float_target,
                 sky: Some(Sky::new(SkyKind::Day)),
@@ -852,7 +854,12 @@ mod tests {
                 EffectSlot::new(1),
             ));
             let gpu = Exporter::new().expect("a headless graphics adapter");
-            Self { app, gpu, shared }
+            Self {
+                app,
+                gpu,
+                shared,
+                _gpu_guard: gpu_guard,
+            }
         }
 
         fn read_rgba(

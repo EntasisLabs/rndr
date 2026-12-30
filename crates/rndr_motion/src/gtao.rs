@@ -482,7 +482,7 @@ fn run_fullscreen_pass(
 mod tests {
     use std::future::Future;
     use std::pin::pin;
-    use std::sync::{Mutex, MutexGuard};
+    use std::sync::MutexGuard;
     use std::task::{Context, Poll, Waker};
 
     use super::*;
@@ -500,8 +500,7 @@ mod tests {
     }
 
     fn gpu_lock() -> MutexGuard<'static, ()> {
-        static LOCK: Mutex<()> = Mutex::new(());
-        LOCK.lock().unwrap_or_else(|e| e.into_inner())
+        crate::test_gpu_lock()
     }
 
     fn headless_device() -> (wgpu::Device, wgpu::Queue) {
