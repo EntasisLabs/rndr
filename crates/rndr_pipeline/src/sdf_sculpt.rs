@@ -43,7 +43,7 @@ const MUSCLE_SEGMENTS: usize = 10;
 const RIB_SEGMENTS: usize = 12;
 
 /// Round-cone samples used to evaluate a [`SdfPrimitive::SpiralHorn`] helix.
-const SPIRAL_SEGMENTS: usize = 28;
+const SPIRAL_SEGMENTS: usize = 40;
 
 /// Minimum narrow-band half-width in voxels so every surface cell has all 8 corners allocated.
 const MIN_NARROW_BAND_VOXELS: f32 = 2.0;
@@ -500,9 +500,17 @@ impl SdfPrimitive {
                 shaft_radius,
                 condyle_radius,
             } => {
-                let shaft =
-                    eval_round_cone(point, start, end, shaft_radius.abs(), shaft_radius.abs());
-                let condyle = condyle_radius.abs();
+                let shaft_r = shaft_radius.abs();
+                let condyle = condyle_radius.abs().max(shaft_r);
+                let axis = end - start;
+                let neck = axis * 0.16;
+                let shaft = eval_round_cone(
+                    point,
+                    start + neck,
+                    end - neck,
+                    shaft_r * 1.08,
+                    shaft_r * 0.92,
+                );
                 shaft
                     .min((point - start).length() - condyle)
                     .min((point - end).length() - condyle)
@@ -2274,7 +2282,21 @@ fn eval_skull(point: Vec3, center: Vec3, half_extents: Vec3) -> f32 {
         thickness: axes.x.min(axes.y) * 0.18,
     }
     .evaluate(point);
-    cranium.min(jaw).min(brow)
+    let cheek = |side: f32| {
+        SdfPrimitive::Ellipsoid {
+            center: center + Vec3::new(side * axes.x * 0.62, -axes.y * 0.08, axes.z * 0.42),
+            half_axes: Vec3::new(axes.x * 0.28, axes.y * 0.22, axes.z * 0.30),
+        }
+        .evaluate(point)
+    };
+    let solid = cranium.min(jaw).min(brow).min(cheek(-1.0)).min(cheek(1.0));
+    let socket = |side: f32| {
+        (point - (center + Vec3::new(side * axes.x * 0.38, axes.y * 0.06, axes.z * 0.78))).length()
+            - axes.x.min(axes.y) * 0.28
+    };
+    let nasal = (point - (center + Vec3::new(0.0, -axes.y * 0.18, axes.z * 0.86))).length()
+        - axes.x.min(axes.z) * 0.16;
+    solid.max(-socket(-1.0)).max(-socket(1.0)).max(-nasal)
 }
 
 fn eval_spiral_horn(
@@ -3135,7 +3157,10 @@ mod tests {
                     origin, insertion, ..
                 } => (*origin + *insertion) * 0.5,
                 SdfPrimitive::LongBone { start, end, .. } => (*start + *end) * 0.5,
-                SdfPrimitive::Skull { center, .. } => *center,
+                SdfPrimitive::Skull {
+                    center,
+                    half_extents,
+                } => *center + Vec3::new(0.0, half_extents.y * 0.12, -half_extents.z * 0.04),
                 SdfPrimitive::SpiralHorn { base, .. } => *base,
                 _ => Vec3::ZERO,
             };
@@ -3148,6 +3173,22 @@ mod tests {
                 primitive.evaluate(Vec3::new(4.0, 4.0, 4.0)) > 0.0,
                 "expected exterior sample for {primitive:?}"
             );
+            if let SdfPrimitive::Skull {
+                center,
+                half_extents,
+            } = &primitive
+            {
+                let socket = *center
+                    + Vec3::new(
+                        half_extents.x * 0.38,
+                        half_extents.y * 0.06,
+                        half_extents.z * 0.78,
+                    );
+                assert!(
+                    primitive.evaluate(socket) > 0.0,
+                    "skull eye socket should carve a cavity"
+                );
+            }
             let [min_p, max_p] = primitive.bounding_box();
             assert!(min_p.cmple(max_p).all());
         }
