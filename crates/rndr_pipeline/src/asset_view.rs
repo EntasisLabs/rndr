@@ -179,16 +179,17 @@ pub fn cinematic_asset_scene(
 fn rain_sparks(center: Vec3, count: usize) -> Vec<Spark> {
     let mut sparks = Vec::with_capacity(count);
     for i in 0..count {
-        let u = hash_unit(i as u32, 17);
-        let v = hash_unit(i as u32, 91);
-        let w = hash_unit(i as u32, 53);
+        let t = i as f32;
+        let u = fract(t * 0.754_877_7);
+        let v = fract(t * 0.569_840_3);
+        let w = fract(t * 0.438_579);
         sparks.push(Spark {
             at: Vec3::new(
                 center.x + (u - 0.5) * 6.0,
                 0.2 + v * 4.4,
                 center.z + (w - 0.5) * 6.0,
             ),
-            size: 0.012 + hash_unit(i as u32, 7) * 0.018,
+            size: 0.012 + fract(t * 0.317_211_4) * 0.018,
             color: Color::rgb(0.62, 0.70, 0.82), // design-lint: rain streak
             glow: 0.08,
             speck: Speck::Soft,
@@ -198,12 +199,8 @@ fn rain_sparks(center: Vec3, count: usize) -> Vec<Spark> {
     sparks
 }
 
-fn hash_unit(index: u32, salt: u32) -> f32 {
-    let mut n = index
-        .wrapping_mul(747_796_405)
-        .wrapping_add(salt.wrapping_mul(2_891_336_453));
-    n = (n ^ (n >> 16)).wrapping_mul(0x7feb_352d);
-    (n & 0x00FF_FFFF) as f32 / 16_777_215.0
+fn fract(value: f32) -> f32 {
+    value - value.floor()
 }
 
 #[cfg(test)]
