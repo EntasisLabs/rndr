@@ -46,6 +46,7 @@ use rndr_motion::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
+use crate::bake::BakedMeshMaps;
 use crate::bake::{
     auto_retopologize, bake_high_to_low_with_options, compute_vertex_tangents, unwrap_and_pack_uvs,
     BakeConfig, BakeQualityOptions, BakeTriMesh, DensityMask, GuideCurve, RetopoConfig,
@@ -62,6 +63,9 @@ use crate::creature::{
 use crate::material_stack::{LayerSurface, LinearRgb, MaterialLayer, MaterialStack, SmartMask};
 use crate::poly_edit::{
     HalfEdgeMesh, KitbashAssembly, Modifier, ModifierStack, RenderTriMesh, SymmetryAxis,
+};
+use crate::sculpt_surface::{
+    build_sculpt_surface, SculptSurfaceSpec, DEFAULT_SCULPT_VERTEX_BUDGET,
 };
 use crate::sdf_sculpt::{
     extract_surface_mesh, ExtractedMesh, MultiresAlpha, MultiresSculpt, SdfBoolOp, SdfField,
@@ -364,6 +368,38 @@ pub enum GeometrySource {
         /// Ordered procedural surface displacement stamps applied across levels.
         stamps: Vec<MultiresStampSpec>,
     },
+    /// Dual-contoured, SDF-projected, budgeted Loop surface that keeps analytic detail.
+    SculptSurface {
+        /// Analytic signed distance field that owns the target surface.
+        field: SdfField,
+        /// Cage voxel edge length in world units.
+        voxel_size: f32,
+        /// Narrow-band half-width in voxels.
+        narrow_band_voxels: f32,
+        /// Loop subdivision levels applied after the projected cage.
+        subdivision_levels: u32,
+        /// When `true`, cage and subdivided vertices are projected onto the SDF.
+        project_to_sdf: bool,
+        /// Dihedral angle in degrees above which an edge is treated as a crease.
+        crease_angle_deg: f32,
+        /// Maximum vertex count retained during subdivision.
+        max_vertices: usize,
+        /// High-frequency mesh displacement amplitude applied after SDF projection.
+        #[serde(default)]
+        micro_amplitude: f32,
+        /// High-frequency mesh displacement spatial frequency.
+        #[serde(default)]
+        micro_frequency: f32,
+        /// Fractal octave count for mesh micro-displacement.
+        #[serde(default)]
+        micro_octaves: u32,
+        /// Deterministic seed for mesh micro-displacement.
+        #[serde(default)]
+        micro_seed: u32,
+        /// Mesh chain runs merged after sculpt extraction so thin links survive.
+        #[serde(default)]
+        chain_runs: Vec<crate::sculpt_surface::ChainRunSpec>,
+    },
 }
 
 /// Configuration for [`StageKind::RetopoAndUv`].
@@ -435,6 +471,26 @@ impl Default for BakeStageSpec {
             supersample: 1,
         }
     }
+}
+
+/// One named material slot cooked onto triangles that share a material ID.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MaterialSlotSpec {
+    /// Material ID written by [`SdfField::evaluate_material`] or mesh authoring.
+    pub slot: u32,
+    /// Human-readable slot name (`flesh`, `bone`, `horn`, `iron`, `cloth`).
+    pub name: String,
+    /// Procedural stack cooked for this slot.
+    pub stack: MaterialStack,
+}
+
+/// Bake output retained for material compositing and sculpt-normal packaging.
+#[derive(Clone, Debug)]
+pub struct BakeStageResult {
+    /// Geometry masks consumed by [`StageKind::MaterialCook`].
+    pub masks: GeometryMasks,
+    /// Full high-to-low maps, including tangent normals and material IDs.
+    pub maps: Option<BakedMeshMaps>,
 }
 
 /// Deterministic, hashable configuration for [`StageKind::MaterialCook`].
@@ -523,6 +579,9 @@ pub struct AssetRecipe {
     pub bake: BakeStageSpec,
     /// Procedural PBR material parameters.
     pub material: MaterialStageSpec,
+    /// Optional per-region material slots. Empty keeps the single-stack cook.
+    #[serde(default)]
+    pub material_slots: Vec<MaterialSlotSpec>,
     /// Rigging, skinning, and corrective shape settings.
     pub rig: RigStageSpec,
     /// Multi-resolution skin-aware LOD generation settings.
@@ -539,6 +598,7 @@ impl AssetRecipe {
             retopo: RetopoStageSpec::default(),
             bake: BakeStageSpec::default(),
             material: MaterialStageSpec::default(),
+            material_slots: Vec::new(),
             rig: RigStageSpec::default(),
             lods: LodStageSpec::default(),
         }
@@ -584,6 +644,13 @@ impl AssetRecipe {
             .write_u8(StageKind::MaterialCook.tag())
             .write_stage_hash(bake_hash);
         hash_material_spec(&mut h_material, &self.material);
+        h_material.write_usize(self.material_slots.len());
+        for slot in &self.material_slots {
+            h_material
+                .write_u32(slot.slot)
+                .write_str(&slot.name)
+                .write_str(&slot.stack.name);
+        }
         let material_hash = h_material.finish();
 
         // 5. RigAndCorrectives
@@ -679,6 +746,44 @@ fn hash_geometry_source(h: &mut HashBuilder, source: &GeometrySource) {
                     .write_usize(stamp.level);
             }
         }
+        GeometrySource::SculptSurface {
+            field,
+            voxel_size,
+            narrow_band_voxels,
+            subdivision_levels,
+            project_to_sdf,
+            crease_angle_deg,
+            max_vertices,
+            micro_amplitude,
+            micro_frequency,
+            micro_octaves,
+            micro_seed,
+            chain_runs,
+        } => {
+            h.write_u8(4)
+                .write_f32(*voxel_size)
+                .write_f32(*narrow_band_voxels)
+                .write_u32(*subdivision_levels)
+                .write_bool(*project_to_sdf)
+                .write_f32(*crease_angle_deg)
+                .write_usize(*max_vertices)
+                .write_f32(*micro_amplitude)
+                .write_f32(*micro_frequency)
+                .write_u32(*micro_octaves)
+                .write_u32(*micro_seed)
+                .write_usize(chain_runs.len());
+            for run in chain_runs {
+                h.write_usize(run.points.len());
+                for point in &run.points {
+                    h.write_vec3(*point);
+                }
+                h.write_f32(run.link_major)
+                    .write_f32(run.link_minor)
+                    .write_f32(run.wire)
+                    .write_u32(run.material_id);
+            }
+            hash_sdf_field(h, field);
+        }
     }
 }
 
@@ -770,8 +875,97 @@ fn hash_sdf_field(h: &mut HashBuilder, field: &SdfField) {
                     .write_f32(major_extent)
                     .write_f32(minor_thickness);
             }
+            SdfPrimitive::MuscleBelly {
+                start,
+                end,
+                start_thickness,
+                belly_thickness,
+                end_thickness,
+            } => {
+                h.write_u8(7)
+                    .write_vec3(start)
+                    .write_vec3(end)
+                    .write_f32(start_thickness)
+                    .write_f32(belly_thickness)
+                    .write_f32(end_thickness);
+            }
+            SdfPrimitive::LongBone {
+                start,
+                end,
+                shaft_thickness,
+                condyle_thickness,
+            } => {
+                h.write_u8(8)
+                    .write_vec3(start)
+                    .write_vec3(end)
+                    .write_f32(shaft_thickness)
+                    .write_f32(condyle_thickness);
+            }
+            SdfPrimitive::Skull {
+                center,
+                half_axes,
+                socket_radius,
+                nasal_radius,
+            } => {
+                h.write_u8(9)
+                    .write_vec3(center)
+                    .write_vec3(half_axes)
+                    .write_f32(socket_radius)
+                    .write_f32(nasal_radius);
+            }
+            SdfPrimitive::Rib {
+                center,
+                axis,
+                radius,
+                thickness,
+                arc_radians,
+            } => {
+                h.write_u8(10)
+                    .write_vec3(center)
+                    .write_vec3(axis)
+                    .write_f32(radius)
+                    .write_f32(thickness)
+                    .write_f32(arc_radians);
+            }
+            SdfPrimitive::ClothPanel {
+                center,
+                half_extents,
+                sag,
+                tear,
+                seed,
+            } => {
+                h.write_u8(11)
+                    .write_vec3(center)
+                    .write_vec3(half_extents)
+                    .write_f32(sag)
+                    .write_f32(tear)
+                    .write_u32(seed);
+            }
+            SdfPrimitive::ChainLink {
+                center,
+                axis,
+                major_extent,
+                minor_extent,
+                wire_thickness,
+            } => {
+                h.write_u8(12)
+                    .write_vec3(center)
+                    .write_vec3(axis)
+                    .write_f32(major_extent)
+                    .write_f32(minor_extent)
+                    .write_f32(wire_thickness);
+            }
         }
         h.write_u32(node.material_id);
+    }
+    h.write_usize(field.displacements.len());
+    for displacement in &field.displacements {
+        h.write_f32(displacement.amplitude)
+            .write_f32(displacement.frequency)
+            .write_u32(displacement.octaves)
+            .write_u32(displacement.seed)
+            .write_bool(displacement.material_id.is_some())
+            .write_u32(displacement.material_id.unwrap_or(0));
     }
 }
 
@@ -1119,7 +1313,7 @@ pub enum StagePayload {
     /// Output of [`StageKind::RetopoAndUv`].
     RetopoAndUv(MeshArtifact),
     /// Output of [`StageKind::HighToLowBake`].
-    HighToLowBake(Option<GeometryMasks>),
+    HighToLowBake(Option<Box<BakeStageResult>>),
     /// Output of [`StageKind::MaterialCook`].
     MaterialCook(Option<BakedPbrMaps>),
     /// Output of [`StageKind::RigAndCorrectives`].
@@ -1449,6 +1643,18 @@ pub trait PipelineStageExecutor {
         Ok(None)
     }
 
+    /// Evaluates high-to-low bake and retains full maps when the executor can.
+    fn run_high_to_low_bake_result(
+        &self,
+        high_poly: &MeshArtifact,
+        low_poly: &MeshArtifact,
+        spec: &BakeStageSpec,
+    ) -> Result<Option<BakeStageResult>, String> {
+        Ok(self
+            .run_high_to_low_bake(high_poly, low_poly, spec)?
+            .map(|masks| BakeStageResult { maps: None, masks }))
+    }
+
     /// Evaluates [`StageKind::MaterialCook`] using optional pre-baked `masks`.
     fn run_material_cook(
         &self,
@@ -1456,6 +1662,17 @@ pub trait PipelineStageExecutor {
         _spec: &MaterialStageSpec,
     ) -> Result<Option<BakedPbrMaps>, String> {
         Ok(None)
+    }
+
+    /// Cooks materials for a full recipe, including optional per-region slots.
+    fn run_material_cook_recipe(
+        &self,
+        masks: Option<&GeometryMasks>,
+        recipe: &AssetRecipe,
+        bake: Option<&BakeStageResult>,
+    ) -> Result<Option<BakedPbrMaps>, String> {
+        let _ = bake;
+        self.run_material_cook(masks, &recipe.material)
     }
 
     /// Evaluates [`StageKind::RigAndCorrectives`] on `low_poly`.
@@ -1576,6 +1793,19 @@ pub trait PipelineStageExecutor {
         let bytes = simplified.to_glb(recipe_name, Color::WHITE, Look::default());
         Ok((!bytes.is_empty()).then_some(bytes))
     }
+
+    /// Packages a GLB and, when bake maps are present, writes sculpt normals.
+    fn run_glb_package_with_maps(
+        &self,
+        recipe_name: &str,
+        lod_chain: &SkinnedLodChain,
+        baked_pbr: Option<&BakedPbrMaps>,
+        rig: Option<&RigArtifact>,
+        bake_maps: Option<&BakedMeshMaps>,
+    ) -> Result<Option<Vec<u8>>, String> {
+        let _ = bake_maps;
+        self.run_glb_package(recipe_name, lod_chain, baked_pbr, rig)
+    }
 }
 
 /// Default [`PipelineStageExecutor`] backed by `sdf_sculpt`, `poly_edit`,
@@ -1691,12 +1921,11 @@ impl PipelineStageExecutor for FullPipelineExecutor {
         high_poly: &MeshArtifact,
         spec: &RetopoStageSpec,
     ) -> Result<MeshArtifact, String> {
-        if !spec.enabled {
-            return Ok(high_poly.clone());
-        }
-
         let mut working = high_poly.to_bake_tri_mesh();
-        if spec.target_triangles > 0 && working.triangle_count() > spec.target_triangles {
+        if spec.enabled
+            && spec.target_triangles > 0
+            && working.triangle_count() > spec.target_triangles
+        {
             let retopo_cfg = RetopoConfig {
                 target_triangle_count: spec.target_triangles,
                 guide_curves: self.retopo_guides.clone(),
@@ -1748,6 +1977,39 @@ impl PipelineStageExecutor for FullPipelineExecutor {
         Ok(Some(baked.to_geometry_masks()))
     }
 
+    fn run_high_to_low_bake_result(
+        &self,
+        high_poly: &MeshArtifact,
+        low_poly: &MeshArtifact,
+        spec: &BakeStageSpec,
+    ) -> Result<Option<BakeStageResult>, String> {
+        if !spec.enabled {
+            return Ok(None);
+        }
+        let high_mesh = high_poly.to_bake_tri_mesh();
+        let low_mesh = low_poly.to_bake_tri_mesh();
+        let bake_cfg = BakeConfig {
+            width: spec.texture_width.max(1),
+            height: spec.texture_height.max(1),
+            cage_offset: spec.cage_offset,
+            max_ray_distance: spec.max_ray_distance,
+            ao_samples: spec.ao_samples,
+            ao_max_distance: BakeConfig::default().ao_max_distance,
+            thickness_samples: spec.thickness_samples,
+            thickness_max_distance: BakeConfig::default().thickness_max_distance,
+            dilation_px: spec.dilation_px,
+        };
+        let quality = BakeQualityOptions {
+            base: bake_cfg,
+            supersample: spec.supersample.max(1),
+        };
+        let maps = bake_high_to_low_with_options(&high_mesh, &low_mesh, &quality)?;
+        Ok(Some(BakeStageResult {
+            masks: maps.to_geometry_masks(),
+            maps: Some(maps),
+        }))
+    }
+
     fn run_material_cook(
         &self,
         masks: Option<&GeometryMasks>,
@@ -1782,6 +2044,18 @@ impl PipelineStageExecutor for FullPipelineExecutor {
             .ok_or_else(|| "missing geometry masks for material cook".to_string())?;
         let pbr = stack.bake(width, height, effective_masks)?;
         Ok(Some(pbr))
+    }
+
+    fn run_material_cook_recipe(
+        &self,
+        masks: Option<&GeometryMasks>,
+        recipe: &AssetRecipe,
+        bake: Option<&BakeStageResult>,
+    ) -> Result<Option<BakedPbrMaps>, String> {
+        if recipe.material_slots.is_empty() {
+            return self.run_material_cook(masks, &recipe.material);
+        }
+        cook_material_slots(masks, &recipe.material, &recipe.material_slots, bake)
     }
 
     fn run_rig_and_correctives(
@@ -1868,6 +2142,17 @@ impl PipelineStageExecutor for FullPipelineExecutor {
         baked_pbr: Option<&BakedPbrMaps>,
         rig: Option<&RigArtifact>,
     ) -> Result<Option<Vec<u8>>, String> {
+        self.run_glb_package_with_maps(recipe_name, lod_chain, baked_pbr, rig, None)
+    }
+
+    fn run_glb_package_with_maps(
+        &self,
+        recipe_name: &str,
+        lod_chain: &SkinnedLodChain,
+        baked_pbr: Option<&BakedPbrMaps>,
+        rig: Option<&RigArtifact>,
+        bake_maps: Option<&BakedMeshMaps>,
+    ) -> Result<Option<Vec<u8>>, String> {
         let primary_ext = self
             .materials
             .first()
@@ -1876,8 +2161,13 @@ impl PipelineStageExecutor for FullPipelineExecutor {
         if rig.is_none() {
             if let (Some(lod0), Some(pbr)) = (lod_chain.levels().first(), baked_pbr) {
                 if lod0.mesh.triangle_count() > 0 {
-                    let bytes =
-                        package_unrigged_textured_glb(recipe_name, &lod0.mesh, pbr, primary_ext)?;
+                    let bytes = package_unrigged_textured_glb_with_sculpt_normals(
+                        recipe_name,
+                        &lod0.mesh,
+                        pbr,
+                        primary_ext,
+                        bake_maps,
+                    )?;
                     return Ok((!bytes.is_empty()).then_some(bytes));
                 }
             }
@@ -2143,7 +2433,7 @@ impl AssetPipeline {
 
         // Stage 3: HighToLowBake
         let bake_hash = hashes[&StageKind::HighToLowBake];
-        let geometry_masks = if let Some(StagePayload::HighToLowBake(masks)) =
+        let bake_result = if let Some(StagePayload::HighToLowBake(result)) =
             cache.get(StageKind::HighToLowBake, bake_hash)
         {
             records.push(StageRunRecord {
@@ -2152,15 +2442,17 @@ impl AssetPipeline {
                 cached: true,
                 duration_ms: 0.0,
             });
-            masks.clone()
+            result.clone()
         } else {
             let start = Instant::now();
-            let masks = executor.run_high_to_low_bake(&high_poly, &low_poly, &recipe.bake)?;
+            let result = executor
+                .run_high_to_low_bake_result(&high_poly, &low_poly, &recipe.bake)?
+                .map(Box::new);
             let duration_ms = start.elapsed().as_secs_f64() * 1000.0;
             cache.insert(
                 StageKind::HighToLowBake,
                 bake_hash,
-                StagePayload::HighToLowBake(masks.clone()),
+                StagePayload::HighToLowBake(result.clone()),
             );
             records.push(StageRunRecord {
                 stage: StageKind::HighToLowBake,
@@ -2168,8 +2460,9 @@ impl AssetPipeline {
                 cached: false,
                 duration_ms,
             });
-            masks
+            result
         };
+        let geometry_masks = bake_result.as_ref().map(|result| result.masks.clone());
 
         // Stage 4: MaterialCook
         let material_hash = hashes[&StageKind::MaterialCook];
@@ -2185,7 +2478,11 @@ impl AssetPipeline {
             pbr.clone()
         } else {
             let start = Instant::now();
-            let pbr = executor.run_material_cook(geometry_masks.as_ref(), &recipe.material)?;
+            let pbr = executor.run_material_cook_recipe(
+                geometry_masks.as_ref(),
+                recipe,
+                bake_result.as_deref(),
+            )?;
             let duration_ms = start.elapsed().as_secs_f64() * 1000.0;
             cache.insert(
                 StageKind::MaterialCook,
@@ -2275,11 +2572,12 @@ impl AssetPipeline {
             bytes.clone()
         } else {
             let start = Instant::now();
-            let bytes = executor.run_glb_package(
+            let bytes = executor.run_glb_package_with_maps(
                 &recipe.name,
                 &lod_chain,
                 baked_pbr.as_ref(),
                 rig.as_ref(),
+                sculpt_normal_maps(recipe, bake_result.as_deref()),
             )?;
             let duration_ms = start.elapsed().as_secs_f64() * 1000.0;
             cache.insert(
@@ -2389,7 +2687,15 @@ fn evaluate_source_geometry(source: &GeometrySource) -> Result<MeshArtifact, Str
 
             let mut sculpt = MultiresSculpt::from_triangles(base_positions, base_faces);
             for _ in 0..*subdivision_levels {
-                sculpt.add_subdivision_level();
+                if sculpt
+                    .try_add_subdivision_level(DEFAULT_SCULPT_VERTEX_BUDGET)
+                    .is_none()
+                {
+                    return Err(format!(
+                        "multires subdivision exceeded the {} vertex budget",
+                        DEFAULT_SCULPT_VERTEX_BUDGET
+                    ));
+                }
             }
 
             let max_level = sculpt.max_level();
@@ -2440,6 +2746,54 @@ fn evaluate_source_geometry(source: &GeometrySource) -> Result<MeshArtifact, Str
                 return Err("multires sculpt produced zero triangles".to_string());
             }
             Ok(MeshArtifact::from_extracted_mesh(&extracted, None))
+        }
+        GeometrySource::SculptSurface {
+            field,
+            voxel_size,
+            narrow_band_voxels,
+            subdivision_levels,
+            project_to_sdf,
+            crease_angle_deg,
+            max_vertices,
+            micro_amplitude,
+            micro_frequency,
+            micro_octaves,
+            micro_seed,
+            chain_runs,
+        } => {
+            let mut extracted = build_sculpt_surface(&SculptSurfaceSpec {
+                field: field.clone(),
+                voxel_size: *voxel_size,
+                narrow_band_voxels: *narrow_band_voxels,
+                subdivision_levels: *subdivision_levels,
+                project_to_sdf: *project_to_sdf,
+                crease_angle_deg: *crease_angle_deg,
+                max_vertices: *max_vertices,
+                micro_amplitude: *micro_amplitude,
+                micro_frequency: *micro_frequency,
+                micro_octaves: *micro_octaves,
+                micro_seed: *micro_seed,
+                chain_runs: chain_runs.clone(),
+            })?;
+            let body_tris = extracted.triangle_count();
+            let mut chain_slots = Vec::new();
+            for run in chain_runs {
+                let chain = crate::sculpt_surface::build_chain_run(
+                    &run.points,
+                    run.link_major,
+                    run.link_minor,
+                    run.wire,
+                );
+                chain_slots.extend(std::iter::repeat_n(run.material_id, chain.triangle_count()));
+                crate::sculpt_surface::merge_extracted_meshes(&mut extracted, &chain);
+            }
+            let mut artifact = MeshArtifact::from_extracted_mesh(&extracted, Some(field));
+            for (offset, slot) in chain_slots.into_iter().enumerate() {
+                if let Some(material) = artifact.triangle_materials.get_mut(body_tris + offset) {
+                    *material = slot;
+                }
+            }
+            Ok(artifact)
         }
     }
 }
@@ -2507,9 +2861,26 @@ struct EncodedPbrPngs {
 }
 
 fn encode_pbr_pngs(pbr: &BakedPbrMaps) -> Result<EncodedPbrPngs, String> {
+    encode_pbr_pngs_with_sculpt_normals(pbr, None)
+}
+
+fn encode_pbr_pngs_with_sculpt_normals(
+    pbr: &BakedPbrMaps,
+    bake_maps: Option<&BakedMeshMaps>,
+) -> Result<EncodedPbrPngs, String> {
     let albedo_png = encode_rgba8_png(pbr.width, pbr.height, &pbr.albedo_rgba8)?;
     let surface_png = encode_rgba8_png(pbr.width, pbr.height, &pbr.metallic_roughness_rgba8)?;
-    let normal_rgba = pbr.bake_normal_map();
+    let material_normals = pbr.bake_normal_map();
+    let normal_rgba = match bake_maps {
+        Some(maps)
+            if maps.width == pbr.width
+                && maps.height == pbr.height
+                && maps.tangent_normal.len() == (pbr.width as usize) * (pbr.height as usize) =>
+        {
+            blend_sculpt_and_material_normals(&maps.tangent_normal_rgba8(), &material_normals)
+        }
+        _ => material_normals,
+    };
     let normal_png = if !normal_rgba.is_empty() {
         Some(encode_rgba8_png(pbr.width, pbr.height, &normal_rgba)?)
     } else {
@@ -2520,6 +2891,142 @@ fn encode_pbr_pngs(pbr: &BakedPbrMaps) -> Result<EncodedPbrPngs, String> {
         surface_png,
         normal_png,
     })
+}
+
+fn blend_sculpt_and_material_normals(sculpt: &[u8], material: &[u8]) -> Vec<u8> {
+    if sculpt.len() != material.len() || sculpt.is_empty() {
+        return if sculpt.is_empty() {
+            material.to_vec()
+        } else {
+            sculpt.to_vec()
+        };
+    }
+    let mut out = vec![0_u8; sculpt.len()];
+    for i in (0..sculpt.len()).step_by(4) {
+        let sn = Vec3::new(
+            sculpt[i] as f32 / 127.5 - 1.0,
+            sculpt[i + 1] as f32 / 127.5 - 1.0,
+            sculpt[i + 2] as f32 / 127.5 - 1.0,
+        );
+        let mn = Vec3::new(
+            material[i] as f32 / 127.5 - 1.0,
+            material[i + 1] as f32 / 127.5 - 1.0,
+            material[i + 2] as f32 / 127.5 - 1.0,
+        );
+        let blended = Vec3::new(sn.x + mn.x, sn.y + mn.y, sn.z.max(0.15) * mn.z.max(0.15))
+            .normalize_or(Vec3::Z);
+        out[i] = ((blended.x * 0.5 + 0.5) * 255.0).round().clamp(0.0, 255.0) as u8;
+        out[i + 1] = ((blended.y * 0.5 + 0.5) * 255.0).round().clamp(0.0, 255.0) as u8;
+        out[i + 2] = ((blended.z * 0.5 + 0.5) * 255.0).round().clamp(0.0, 255.0) as u8;
+        out[i + 3] = 255;
+    }
+    out
+}
+
+fn sculpt_normal_maps<'a>(
+    recipe: &AssetRecipe,
+    bake: Option<&'a BakeStageResult>,
+) -> Option<&'a BakedMeshMaps> {
+    let wants = matches!(recipe.source, GeometrySource::SculptSurface { .. })
+        || !recipe.material_slots.is_empty();
+    wants
+        .then_some(())
+        .and(bake)
+        .and_then(|result| result.maps.as_ref())
+}
+
+fn apply_cavity_ao_overlay(albedo: &mut [u8], maps: &BakedMeshMaps) {
+    let total = maps.ambient_occlusion.len().min(maps.curvature.len());
+    for i in 0..total {
+        let px = i * 4;
+        if px + 2 >= albedo.len() {
+            break;
+        }
+        let ao = maps.ambient_occlusion[i].clamp(0.0, 1.0);
+        let cavity = ((0.5 - maps.curvature[i]) * 2.0).clamp(0.0, 1.0);
+        let shade = (0.58 + 0.42 * ao) * (1.0 - 0.28 * cavity);
+        for channel in 0..3 {
+            albedo[px + channel] = ((albedo[px + channel] as f32) * shade)
+                .round()
+                .clamp(0.0, 255.0) as u8;
+        }
+    }
+}
+
+fn cook_material_slots(
+    masks: Option<&GeometryMasks>,
+    fallback: &MaterialStageSpec,
+    slots: &[MaterialSlotSpec],
+    bake: Option<&BakeStageResult>,
+) -> Result<Option<BakedPbrMaps>, String> {
+    let (width, height, owned_fallback) = match masks {
+        Some(m) => (m.width.max(1), m.height.max(1), None),
+        None => {
+            let w = fallback
+                .params
+                .get("texture_width")
+                .copied()
+                .unwrap_or(64.0)
+                .clamp(4.0, 2048.0) as u32;
+            let h = fallback
+                .params
+                .get("texture_height")
+                .copied()
+                .unwrap_or(64.0)
+                .clamp(4.0, 2048.0) as u32;
+            (w, h, Some(GeometryMasks::flat(w, h)))
+        }
+    };
+    let effective_masks = masks
+        .or(owned_fallback.as_ref())
+        .ok_or_else(|| "missing geometry masks for material cook".to_string())?;
+
+    let mut cooked = Vec::with_capacity(slots.len());
+    for slot in slots {
+        cooked.push((slot.slot, slot.stack.bake(width, height, effective_masks)?));
+    }
+    if cooked.is_empty() {
+        return Ok(None);
+    }
+
+    let total = (width as usize) * (height as usize);
+    let mut albedo = cooked[0].1.albedo_rgba8.clone();
+    let mut mr = cooked[0].1.metallic_roughness_rgba8.clone();
+    let mut height_field = cooked[0].1.height_field.clone();
+    let material_ids = bake
+        .and_then(|result| result.maps.as_ref())
+        .map(|maps| maps.material_id.as_slice());
+
+    if let Some(ids) = material_ids {
+        for i in 0..total.min(ids.len()) {
+            let slot_id = ids[i];
+            if let Some((_, maps)) = cooked.iter().find(|(slot, _)| *slot == slot_id) {
+                let px = i * 4;
+                if px + 3 < maps.albedo_rgba8.len() && px + 3 < albedo.len() {
+                    albedo[px..px + 4].copy_from_slice(&maps.albedo_rgba8[px..px + 4]);
+                }
+                if px + 3 < maps.metallic_roughness_rgba8.len() && px + 3 < mr.len() {
+                    mr[px..px + 4].copy_from_slice(&maps.metallic_roughness_rgba8[px..px + 4]);
+                }
+                if i < maps.height_field.len() && i < height_field.len() {
+                    height_field[i] = maps.height_field[i];
+                }
+            }
+        }
+    }
+
+    if let Some(result) = bake.and_then(|result| result.maps.as_ref()) {
+        apply_cavity_ao_overlay(&mut albedo, result);
+    }
+
+    Ok(Some(BakedPbrMaps {
+        width,
+        height,
+        albedo_rgba8: albedo,
+        metallic_roughness_rgba8: mr,
+        height_field,
+        normal_strength: cooked[0].1.normal_strength,
+    }))
 }
 
 /// Canonicalizes non-finite or `-0.0` floats for glTF accessor bounds and binary buffers.
@@ -2544,7 +3051,17 @@ fn package_unrigged_textured_glb(
     pbr: &BakedPbrMaps,
     extensions: PbrExtensions,
 ) -> Result<Vec<u8>, String> {
-    let encoded = encode_pbr_pngs(pbr)?;
+    package_unrigged_textured_glb_with_sculpt_normals(recipe_name, mesh, pbr, extensions, None)
+}
+
+fn package_unrigged_textured_glb_with_sculpt_normals(
+    recipe_name: &str,
+    mesh: &SkinnedSimplifiedMesh,
+    pbr: &BakedPbrMaps,
+    extensions: PbrExtensions,
+    bake_maps: Option<&BakedMeshMaps>,
+) -> Result<Vec<u8>, String> {
+    let encoded = encode_pbr_pngs_with_sculpt_normals(pbr, bake_maps)?;
     package_unrigged_lod_glb(recipe_name, mesh, Some(&encoded), extensions)
 }
 

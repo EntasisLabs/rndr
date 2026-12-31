@@ -42,6 +42,7 @@
 
 #![deny(missing_docs)]
 
+pub mod asset_view;
 pub mod bake;
 pub mod bundle;
 pub mod clutter;
@@ -51,8 +52,10 @@ pub mod material_stack;
 pub mod party_gear;
 pub mod poly_edit;
 pub mod recipe;
+pub mod sculpt_surface;
 pub mod sdf_sculpt;
 
+pub use asset_view::{cinematic_asset_scene, fit_asset_camera, mesh_bounds, AssetView};
 pub use bake::{
     auto_retopologize, bake_high_to_low, bake_high_to_low_with_options, compute_uv_stretch,
     compute_vertex_tangents, unwrap_and_pack_uvs, unwrap_and_pack_uvs_with_options, BakeConfig,
@@ -98,13 +101,19 @@ pub use poly_edit::{
     SymmetryAxis, VertId,
 };
 pub use recipe::{
-    AssetPipeline, AssetRecipe, BakeStageSpec, BuiltinGeometryExecutor, CompileReport,
-    CompiledAsset, FullPipelineExecutor, GeometrySource, HashBuilder, LodStageSpec,
-    MaterialStageSpec, MeshArtifact, MultiresAlphaKind, MultiresStampSpec, PipelineCache,
-    PipelineStageExecutor, RetopoStageSpec, RigArtifact, RigStageSpec, StageHash, StageKind,
-    StagePayload, StageRunRecord,
+    AssetPipeline, AssetRecipe, BakeStageResult, BakeStageSpec, BuiltinGeometryExecutor,
+    CompileReport, CompiledAsset, FullPipelineExecutor, GeometrySource, HashBuilder, LodStageSpec,
+    MaterialSlotSpec, MaterialStageSpec, MeshArtifact, MultiresAlphaKind, MultiresStampSpec,
+    PipelineCache, PipelineStageExecutor, RetopoStageSpec, RigArtifact, RigStageSpec, StageHash,
+    StageKind, StagePayload, StageRunRecord,
+};
+pub use sculpt_surface::{
+    build_chain_run, build_sculpt_surface, extract_dual_contour, merge_extracted_meshes,
+    project_point_to_sdf, ChainRunSpec, SculptSurfaceSpec, DEFAULT_SCULPT_VERTEX_BUDGET,
+    MAX_SCULPT_VERTEX_BUDGET,
 };
 pub use sdf_sculpt::{
     extract_surface_mesh, extract_surface_nets, ExtractedMesh, MultiresAlpha, MultiresLevel,
-    MultiresSculpt, SdfBoolOp, SdfField, SdfNode, SdfPrimitive, SparseSdfGrid, CHUNK_DIM,
+    MultiresSculpt, SdfBoolOp, SdfDisplacement, SdfField, SdfNode, SdfPrimitive, SparseSdfGrid,
+    CHUNK_DIM,
 };

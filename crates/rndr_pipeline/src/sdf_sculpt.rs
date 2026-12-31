@@ -114,6 +114,80 @@ pub enum SdfPrimitive {
         /// Cross-sectional half-width of the tube.
         minor_thickness: f32,
     },
+    /// Fusiform muscle belly with a thicker midsection than either insertion.
+    MuscleBelly {
+        /// Origin insertion of the muscle.
+        start: Vec3,
+        /// Insertion at the far end of the muscle.
+        end: Vec3,
+        /// Half-width at `start`.
+        start_thickness: f32,
+        /// Peak half-width at the belly midpoint.
+        belly_thickness: f32,
+        /// Half-width at `end`.
+        end_thickness: f32,
+    },
+    /// Long bone with a narrower shaft and larger condyles at both ends.
+    LongBone {
+        /// Proximal joint centre.
+        start: Vec3,
+        /// Distal joint centre.
+        end: Vec3,
+        /// Half-width of the shaft.
+        shaft_thickness: f32,
+        /// Half-width of each condyle.
+        condyle_thickness: f32,
+    },
+    /// Cranium with carved eye sockets, a nasal cavity, and a mandible.
+    Skull {
+        /// World-space centre of the cranial vault.
+        center: Vec3,
+        /// Cranial semi-axes along `(X, Y, Z)`.
+        half_axes: Vec3,
+        /// Eye-socket carve radius.
+        socket_radius: f32,
+        /// Nasal-cavity carve radius.
+        nasal_radius: f32,
+    },
+    /// Curved rib arc swept around `axis` through `arc_radians`.
+    Rib {
+        /// Centre of the rib arc.
+        center: Vec3,
+        /// Plane normal of the rib arc (normalized internally).
+        axis: Vec3,
+        /// Distance from `center` to the rib centreline.
+        radius: f32,
+        /// Cross-sectional half-width of the rib.
+        thickness: f32,
+        /// Arc length in radians, clamped to `(0, TAU]`.
+        arc_radians: f32,
+    },
+    /// Thin hanging cloth panel with optional sag and a ragged hem.
+    ClothPanel {
+        /// World-space centre of the panel.
+        center: Vec3,
+        /// Half-extents of the undeformed panel.
+        half_extents: Vec3,
+        /// Vertical sag at the hem in world units.
+        sag: f32,
+        /// Hem tear amplitude in world units.
+        tear: f32,
+        /// Deterministic tear seed.
+        seed: u32,
+    },
+    /// Elongated oval chain link in the plane perpendicular to `axis`.
+    ChainLink {
+        /// World-space centre of the link.
+        center: Vec3,
+        /// Axis through the hole (normalized internally).
+        axis: Vec3,
+        /// Long-axis radius of the oval centreline.
+        major_extent: f32,
+        /// Short-axis radius of the oval centreline.
+        minor_extent: f32,
+        /// Cross-sectional half-width of the wire.
+        wire_thickness: f32,
+    },
 }
 
 impl SdfPrimitive {
@@ -206,6 +280,73 @@ impl SdfPrimitive {
                 let radial = (q - n * axial).length();
                 Vec2::new(radial - major_extent.abs(), axial).length() - minor_thickness.abs()
             }
+            Self::MuscleBelly {
+                start,
+                end,
+                start_thickness,
+                belly_thickness,
+                end_thickness,
+            } => {
+                let mid = (start + end) * 0.5;
+                let belly = belly_thickness
+                    .abs()
+                    .max(start_thickness.abs())
+                    .max(end_thickness.abs());
+                eval_round_cone(point, start, mid, start_thickness.abs(), belly)
+                    .min(eval_round_cone(point, mid, end, belly, end_thickness.abs()))
+            }
+            Self::LongBone {
+                start,
+                end,
+                shaft_thickness,
+                condyle_thickness,
+            } => {
+                let shaft = eval_round_cone(
+                    point,
+                    start,
+                    end,
+                    shaft_thickness.abs(),
+                    shaft_thickness.abs(),
+                );
+                let condyle = condyle_thickness.abs().max(shaft_thickness.abs());
+                shaft
+                    .min((point - start).length() - condyle)
+                    .min((point - end).length() - condyle)
+            }
+            Self::Skull {
+                center,
+                half_axes,
+                socket_radius,
+                nasal_radius,
+            } => eval_skull(point, center, half_axes, socket_radius, nasal_radius),
+            Self::Rib {
+                center,
+                axis,
+                radius,
+                thickness,
+                arc_radians,
+            } => eval_rib(point, center, axis, radius, thickness, arc_radians),
+            Self::ClothPanel {
+                center,
+                half_extents,
+                sag,
+                tear,
+                seed,
+            } => eval_cloth_panel(point, center, half_extents, sag, tear, seed),
+            Self::ChainLink {
+                center,
+                axis,
+                major_extent,
+                minor_extent,
+                wire_thickness,
+            } => eval_chain_link(
+                point,
+                center,
+                axis,
+                major_extent,
+                minor_extent,
+                wire_thickness,
+            ),
         }
     }
 
@@ -300,6 +441,72 @@ impl SdfPrimitive {
                 let total_half = ring_half + Vec3::splat(minor);
                 [center - total_half, center + total_half]
             }
+            Self::MuscleBelly {
+                start,
+                end,
+                start_thickness,
+                belly_thickness,
+                end_thickness,
+            } => {
+                let e = Vec3::splat(
+                    start_thickness
+                        .abs()
+                        .max(belly_thickness.abs())
+                        .max(end_thickness.abs()),
+                );
+                [(start - e).min(end - e), (start + e).max(end + e)]
+            }
+            Self::LongBone {
+                start,
+                end,
+                shaft_thickness,
+                condyle_thickness,
+            } => {
+                let e = Vec3::splat(shaft_thickness.abs().max(condyle_thickness.abs()));
+                [(start - e).min(end - e), (start + e).max(end + e)]
+            }
+            Self::Skull {
+                center,
+                half_axes,
+                socket_radius,
+                nasal_radius,
+            } => {
+                let e = half_axes.abs()
+                    + Vec3::splat(socket_radius.abs().max(nasal_radius.abs()) * 0.35)
+                    + Vec3::new(0.0, half_axes.y.abs() * 0.35, half_axes.z.abs() * 0.25);
+                [center - e, center + e]
+            }
+            Self::Rib {
+                center,
+                radius,
+                thickness,
+                ..
+            } => {
+                let e = Vec3::splat(radius.abs() + thickness.abs());
+                [center - e, center + e]
+            }
+            Self::ClothPanel {
+                center,
+                half_extents,
+                sag,
+                tear,
+                ..
+            } => {
+                let e =
+                    half_extents.abs() + Vec3::new(tear.abs(), sag.abs() + tear.abs(), tear.abs());
+                [center - e, center + e]
+            }
+            Self::ChainLink {
+                center,
+                major_extent,
+                minor_extent,
+                wire_thickness,
+                ..
+            } => {
+                let e =
+                    Vec3::splat(major_extent.abs().max(minor_extent.abs()) + wire_thickness.abs());
+                [center - e, center + e]
+            }
         }
     }
 }
@@ -365,11 +572,29 @@ pub struct SdfNode {
     pub material_id: u32,
 }
 
+/// World-space fractal displacement applied after CSG evaluation.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SdfDisplacement {
+    /// Peak displacement amplitude in world units.
+    pub amplitude: f32,
+    /// Base spatial frequency in cycles per world unit.
+    pub frequency: f32,
+    /// Fractal octave count, clamped to `1..=6`.
+    pub octaves: u32,
+    /// Deterministic noise seed.
+    pub seed: u32,
+    /// When set, displacement is strongest near this material ID.
+    pub material_id: Option<u32>,
+}
+
 /// Constructive solid geometry tree of analytic SDF primitives.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct SdfField {
     /// Ordered sequence of boolean primitive operations.
     pub nodes: Vec<SdfNode>,
+    /// Optional post-CSG fractal displacements for pores, pitting, and cloth breakup.
+    #[serde(default)]
+    pub displacements: Vec<SdfDisplacement>,
 }
 
 impl SdfField {
@@ -398,6 +623,12 @@ impl SdfField {
         self
     }
 
+    /// Appends a post-CSG fractal displacement and returns `&mut Self` for chaining.
+    pub fn push_displacement(&mut self, displacement: SdfDisplacement) -> &mut Self {
+        self.displacements.push(displacement);
+        self
+    }
+
     /// Evaluates the combined signed distance at `point` (`< 0` inside, `> 0` outside).
     ///
     /// Returns [`f32::INFINITY`] if the field contains no nodes.
@@ -409,6 +640,11 @@ impl SdfField {
         for node in rest {
             let next_d = node.primitive.evaluate(point);
             d = node.op.combine(d, next_d);
+        }
+        if d.is_finite() {
+            for displacement in &self.displacements {
+                d += displacement.sample(point, self.evaluate_material(point));
+            }
         }
         d
     }
@@ -490,6 +726,15 @@ impl SdfField {
                     }
                 }
             }
+        }
+        let pad = self
+            .displacements
+            .iter()
+            .map(|displacement| displacement.amplitude.abs())
+            .sum::<f32>();
+        if pad > 0.0 {
+            min_p -= Vec3::splat(pad);
+            max_p += Vec3::splat(pad);
         }
         Some([min_p, max_p])
     }
@@ -1328,6 +1573,32 @@ impl MultiresSculpt {
         self.levels.get(level)
     }
 
+    /// Estimated vertex count after one additional Loop subdivision of the finest level.
+    pub fn next_subdivision_vertex_count(&self) -> usize {
+        let parent = self
+            .levels
+            .last()
+            .expect("MultiresSculpt always contains level 0");
+        let mut edges = HashSet::new();
+        for &[a, b, c] in &parent.faces {
+            edges.insert(edge_key(a, b));
+            edges.insert(edge_key(b, c));
+            edges.insert(edge_key(c, a));
+        }
+        parent.positions.len() + edges.len()
+    }
+
+    /// Appends one Loop level when the result stays within `max_vertices`.
+    ///
+    /// Returns [`None`] without mutating the stack when the next level would
+    /// exceed the budget. This is the memory guard for hero multires rebuilds.
+    pub fn try_add_subdivision_level(&mut self, max_vertices: usize) -> Option<usize> {
+        if self.next_subdivision_vertex_count() > max_vertices.max(1) {
+            return None;
+        }
+        Some(self.add_subdivision_level())
+    }
+
     /// Appends one new 1-to-4 Loop subdivision level on top of the current finest level
     /// and returns the index of the newly added level.
     pub fn add_subdivision_level(&mut self) -> usize {
@@ -1605,6 +1876,195 @@ impl MultiresSculpt {
 // ---------------------------------------------------------------------------
 // Internal Math & Geometry Helpers
 // ---------------------------------------------------------------------------
+
+impl SdfDisplacement {
+    /// Signed displacement added to the CSG distance at `point`.
+    pub fn sample(&self, point: Vec3, material_id: u32) -> f32 {
+        let amplitude = self.amplitude;
+        if !amplitude.is_finite() || amplitude.abs() <= 1e-8 {
+            return 0.0;
+        }
+        let frequency = if self.frequency.is_finite() {
+            self.frequency.abs().max(0.05)
+        } else {
+            1.0
+        };
+        let octaves = self.octaves.clamp(1, 6);
+        let mut sum = 0.0;
+        let mut amp = 1.0;
+        let mut freq = frequency;
+        let mut norm = 0.0;
+        for octave in 0..octaves {
+            sum += amp * value_noise(point * freq, self.seed.wrapping_add(octave * 19));
+            norm += amp;
+            amp *= 0.5;
+            freq *= 2.03;
+        }
+        let n = if norm > 0.0 { sum / norm } else { 0.0 };
+        let mask = match self.material_id {
+            Some(id) if id != material_id => 0.35,
+            _ => 1.0,
+        };
+        n * amplitude * mask
+    }
+}
+
+fn value_noise(point: Vec3, seed: u32) -> f32 {
+    let cell = point.floor();
+    let frac = point - cell;
+    let fade = frac * frac * (Vec3::splat(3.0) - 2.0 * frac);
+    let mut corners = [0.0_f32; 8];
+    for (i, corner) in corners.iter_mut().enumerate() {
+        let ox = (i & 1) as f32;
+        let oy = ((i >> 1) & 1) as f32;
+        let oz = ((i >> 2) & 1) as f32;
+        *corner = hash_noise(cell + Vec3::new(ox, oy, oz), seed);
+    }
+    let x00 = corners[0] + (corners[1] - corners[0]) * fade.x;
+    let x10 = corners[2] + (corners[3] - corners[2]) * fade.x;
+    let x01 = corners[4] + (corners[5] - corners[4]) * fade.x;
+    let x11 = corners[6] + (corners[7] - corners[6]) * fade.x;
+    let y0 = x00 + (x10 - x00) * fade.y;
+    let y1 = x01 + (x11 - x01) * fade.y;
+    (y0 + (y1 - y0) * fade.z) * 2.0 - 1.0
+}
+
+fn hash_noise(cell: Vec3, seed: u32) -> f32 {
+    let mut n = seed
+        ^ (cell.x as i32 as u32).wrapping_mul(374_761_393)
+        ^ (cell.y as i32 as u32).wrapping_mul(668_265_263)
+        ^ (cell.z as i32 as u32).wrapping_mul(2_246_822_519);
+    n = (n ^ (n >> 13)).wrapping_mul(1_274_126_177);
+    (n & 0x00FF_FFFF) as f32 / 16_777_215.0
+}
+
+fn orthonormal_pair(axis: Vec3) -> (Vec3, Vec3) {
+    let n = axis.normalize_or(Vec3::Y);
+    let helper = if n.y.abs() < 0.9 { Vec3::Y } else { Vec3::X };
+    let tangent = n.cross(helper).normalize_or(Vec3::X);
+    let bitangent = n.cross(tangent).normalize_or(Vec3::Z);
+    (tangent, bitangent)
+}
+
+fn eval_skull(
+    point: Vec3,
+    center: Vec3,
+    half_axes: Vec3,
+    socket_radius: f32,
+    nasal_radius: f32,
+) -> f32 {
+    let axes = half_axes.abs().max(Vec3::splat(1e-4));
+    let cranium = SdfPrimitive::Ellipsoid {
+        center,
+        half_axes: axes,
+    }
+    .evaluate(point);
+    let jaw = SdfPrimitive::Ellipsoid {
+        center: center + Vec3::new(0.0, -axes.y * 0.70, axes.z * 0.34),
+        half_axes: Vec3::new(axes.x * 0.78, axes.y * 0.38, axes.z * 0.70),
+    }
+    .evaluate(point);
+    let mut d = smooth_min(cranium, jaw, axes.x * 0.10);
+    let brow = SdfPrimitive::Ellipsoid {
+        center: center + Vec3::new(0.0, axes.y * 0.18, axes.z * 0.62),
+        half_axes: Vec3::new(axes.x * 0.82, axes.y * 0.16, axes.z * 0.28),
+    }
+    .evaluate(point);
+    d = smooth_min(d, brow, axes.x * 0.08);
+    let socket = socket_radius.abs().max(axes.x * 0.12);
+    let nasal = nasal_radius.abs().max(axes.x * 0.08);
+    for side in [-1.0, 1.0] {
+        let socket_d = (point
+            - (center + Vec3::new(side * axes.x * 0.38, axes.y * 0.08, axes.z * 0.78)))
+        .length()
+            - socket;
+        d = d.max(-socket_d);
+    }
+    let nasal_d =
+        (point - (center + Vec3::new(0.0, -axes.y * 0.18, axes.z * 0.86))).length() - nasal;
+    d.max(-nasal_d)
+}
+
+fn eval_rib(
+    point: Vec3,
+    center: Vec3,
+    axis: Vec3,
+    radius: f32,
+    thickness: f32,
+    arc_radians: f32,
+) -> f32 {
+    let (tangent, bitangent) = orthonormal_pair(axis);
+    let q = point - center;
+    let local = Vec3::new(
+        q.dot(tangent),
+        q.dot(bitangent),
+        q.dot(axis.normalize_or(Vec3::Y)),
+    );
+    let radial = Vec2::new(local.x, local.y);
+    let angle = radial.y.atan2(radial.x);
+    let half_arc = (arc_radians.abs() * 0.5).clamp(0.15, PI);
+    let radius = radius.abs();
+    let thickness = thickness.abs();
+    let target = if angle.abs() <= half_arc {
+        radial.normalize_or(Vec2::X) * radius
+    } else {
+        let end = if angle > 0.0 { half_arc } else { -half_arc };
+        Vec2::new(end.cos(), end.sin()) * radius
+    };
+    let planar = (radial - target).length();
+    Vec2::new(planar, local.z).length() - thickness
+}
+
+fn eval_cloth_panel(
+    point: Vec3,
+    center: Vec3,
+    half_extents: Vec3,
+    sag: f32,
+    tear: f32,
+    seed: u32,
+) -> f32 {
+    let half = half_extents.abs().max(Vec3::splat(1e-4));
+    let local = point - center;
+    let hem = ((-local.y / half.y).clamp(0.0, 1.0)).powf(1.35);
+    let ragged = if tear.abs() > 1e-6 {
+        tear.abs()
+            * value_noise(
+                Vec3::new(local.x * 7.0, local.z * 5.0, seed as f32 * 0.01),
+                seed,
+            )
+    } else {
+        0.0
+    };
+    let sagged = local + Vec3::Y * (sag.abs() * hem + ragged * hem);
+    SdfPrimitive::RoundedBox {
+        center: Vec3::ZERO,
+        half_extents: half,
+        rounding: half.min_element() * 0.35,
+    }
+    .evaluate(sagged)
+}
+
+fn eval_chain_link(
+    point: Vec3,
+    center: Vec3,
+    axis: Vec3,
+    major_extent: f32,
+    minor_extent: f32,
+    wire_thickness: f32,
+) -> f32 {
+    let (tangent, bitangent) = orthonormal_pair(axis);
+    let q = point - center;
+    let major = major_extent.abs().max(1e-4);
+    let minor = minor_extent.abs().max(1e-4);
+    let local = Vec3::new(
+        q.dot(tangent) / major,
+        q.dot(bitangent) / minor,
+        q.dot(axis.normalize_or(Vec3::Y)),
+    );
+    let radial = Vec2::new(local.x, local.y).length();
+    let tube = Vec2::new(radial - 1.0, local.z).length();
+    tube * major.min(minor) - wire_thickness.abs()
+}
 
 /// Polynomial `C1` quadratic smooth-minimum (`smin`).
 fn smooth_min(a: f32, b: f32, k: f32) -> f32 {
@@ -2308,5 +2768,101 @@ mod tests {
             assert_eq!(alpha.sample(1.1, 0.0), 0.0, "outside unit disk must be 0");
             assert!(alpha.sample(0.15, 0.15).is_finite());
         }
+    }
+
+    #[test]
+    fn anatomy_primitives_carve_and_displace() {
+        let mut field = SdfField::new();
+        field.push(
+            SdfBoolOp::Union,
+            SdfPrimitive::Skull {
+                center: Vec3::new(0.0, 1.6, 0.0),
+                half_axes: Vec3::new(0.16, 0.18, 0.17),
+                socket_radius: 0.045,
+                nasal_radius: 0.028,
+            },
+        );
+        field.push(
+            SdfBoolOp::SmoothUnion { blend: 0.04 },
+            SdfPrimitive::MuscleBelly {
+                start: Vec3::new(-0.2, 1.3, 0.0),
+                end: Vec3::new(-0.2, 1.0, 0.05),
+                start_thickness: 0.05,
+                belly_thickness: 0.09,
+                end_thickness: 0.045,
+            },
+        );
+        field.push(
+            SdfBoolOp::Union,
+            SdfPrimitive::LongBone {
+                start: Vec3::new(0.22, 1.28, 0.0),
+                end: Vec3::new(0.22, 0.96, 0.04),
+                shaft_thickness: 0.028,
+                condyle_thickness: 0.046,
+            },
+        );
+        assert!(field.evaluate(Vec3::new(0.0, 1.6, 0.0)) < 0.0);
+        let socket = Vec3::new(0.06, 1.61, 0.13);
+        assert!(
+            field.evaluate(socket) > field.evaluate(Vec3::new(0.0, 1.6, 0.0)),
+            "skull sockets should carve the cranial surface"
+        );
+        let belly = field.evaluate(Vec3::new(-0.2, 1.15, 0.09));
+        let insertion = field.evaluate(Vec3::new(-0.2, 1.30, 0.05));
+        assert!(belly < 0.0 && insertion < 0.0);
+
+        let rib = SdfPrimitive::Rib {
+            center: Vec3::ZERO,
+            axis: Vec3::Z,
+            radius: 0.16,
+            thickness: 0.014,
+            arc_radians: 1.2,
+        };
+        let (tangent, _) = {
+            let n = Vec3::Z;
+            let helper = Vec3::Y;
+            let tangent = n.cross(helper).normalize();
+            (tangent, n.cross(tangent).normalize())
+        };
+        assert!(rib.evaluate(tangent * 0.16) < 0.0);
+        assert!(
+            rib.evaluate(tangent * 0.16 + Vec3::Z * 0.08) > 0.0,
+            "rib must stay a thin arc instead of extruding into a slab"
+        );
+
+        let link = SdfPrimitive::ChainLink {
+            center: Vec3::ZERO,
+            axis: Vec3::Y,
+            major_extent: 0.036,
+            minor_extent: 0.022,
+            wire_thickness: 0.012,
+        };
+        assert!(
+            link.evaluate(Vec3::ZERO) > 0.0,
+            "chain link hole must stay open, got {}",
+            link.evaluate(Vec3::ZERO)
+        );
+        assert!(
+            link.evaluate(Vec3::X * 0.5) > 0.05,
+            "chain link must not fill a large slab, got {}",
+            link.evaluate(Vec3::X * 0.5)
+        );
+
+        let before = field.evaluate(Vec3::new(0.0, 1.6, 0.17));
+        field.push_displacement(SdfDisplacement {
+            amplitude: 0.012,
+            frequency: 18.0,
+            octaves: 3,
+            seed: 11,
+            material_id: None,
+        });
+        let after = field.evaluate(Vec3::new(0.0, 1.6, 0.17));
+        assert!(
+            (after - before).abs() > 1e-5,
+            "displacement should change the sampled surface"
+        );
+        let json = serde_json::to_string(&field).expect("serialize displaced field");
+        let restored: SdfField = serde_json::from_str(&json).expect("deserialize displaced field");
+        assert_eq!(field, restored);
     }
 }
