@@ -1273,6 +1273,7 @@ fn rasterize_geometry_masks(
         world_position: world_pos,
         world_normal: world_norm,
         thickness: vec![1.0; total],
+        cavity: Vec::new(),
     }
 }
 

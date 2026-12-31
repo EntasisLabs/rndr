@@ -55,9 +55,10 @@ pub mod sdf_sculpt;
 
 pub use bake::{
     auto_retopologize, bake_high_to_low, bake_high_to_low_with_options, compute_uv_stretch,
-    compute_vertex_tangents, unwrap_and_pack_uvs, unwrap_and_pack_uvs_with_options, BakeConfig,
-    BakeQualityOptions, BakeTriMesh, BakedMeshMaps, DensityMask, GuideCurve, RetopoConfig,
-    RetopoResult, UvChartInfo, UvPackOptions, UvPackingMode, UvUnwrapConfig, UvUnwrapResult,
+    compute_vertex_tangents, geometry_masks_from_mesh, unwrap_and_pack_uvs,
+    unwrap_and_pack_uvs_with_options, BakeConfig, BakeQualityOptions, BakeTriMesh, BakedMeshMaps,
+    DensityMask, GuideCurve, RetopoConfig, RetopoResult, UvChartInfo, UvPackOptions, UvPackingMode,
+    UvUnwrapConfig, UvUnwrapResult,
 };
 pub use bundle::{
     build_compound_box_proxy, build_convex_hull_proxy, compute_acmr, optimize_vertex_cache,

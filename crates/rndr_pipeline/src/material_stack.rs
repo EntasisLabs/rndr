@@ -301,6 +301,90 @@ pub enum SmartMask {
     Multiply(Box<SmartMask>, Box<SmartMask>),
     /// Pointwise maximum (`max(a, b)`) of two smart masks.
     Max(Box<SmartMask>, Box<SmartMask>),
+    /// Cavity / occlusion mask for crevices. Uses a baked cavity map when
+    /// [`GeometryMasks::cavity`] is present, otherwise AO and concave curvature.
+    Cavity {
+        /// Weight for ambient occlusion darkness `(1 - ao)`.
+        ao_weight: f32,
+        /// Weight for concave curvature `(0.5 - curvature) * 2`.
+        curvature_weight: f32,
+        /// Contrast shaping exponent for cavity isolation.
+        contrast: f32,
+    },
+    /// Convex ridges and edges (`curvature > 0.5`) without scratch breakup.
+    Convexity {
+        /// Curvature threshold (`> 0.5` for convex edges).
+        threshold: f32,
+        /// Steepness of the convex curvature transition.
+        sharpness: f32,
+    },
+    /// Concave folds and valleys (`curvature < 0.5`) without grime breakup.
+    Concavity {
+        /// Curvature threshold (`< 0.5` for concave folds).
+        threshold: f32,
+        /// Steepness of the concave curvature transition.
+        sharpness: f32,
+    },
+    /// Ambient occlusion darkness (`1 - ao`) for contact shadows and sockets.
+    Occlusion {
+        /// Contrast shaping exponent.
+        contrast: f32,
+    },
+    /// World-space vertical gradient. `1` at `to_y`, `0` at `from_y`.
+    HeightGradient {
+        /// World Y where the mask is `0`.
+        from_y: f32,
+        /// World Y where the mask is `1`.
+        to_y: f32,
+    },
+    /// Worley/Voronoi cellular mask in UV space.
+    Voronoi {
+        /// Cellular tile count across unit UV.
+        scale: f32,
+        /// Feature-point jitter in `[0, 1]`.
+        jitter: f32,
+        /// When `true`, emits crack/border distance instead of cell interiors.
+        edges: bool,
+        /// Deterministic seed.
+        seed: u32,
+    },
+    /// Gravity-aligned world-space streaks and drips.
+    Streaks {
+        /// Horizontal world-space frequency.
+        scale: f32,
+        /// Vertical stretch (`> 1` lengthens drips).
+        stretch: f32,
+        /// Deterministic seed.
+        seed: u32,
+    },
+    /// Pointwise sum (`min(1, a + b)`) of two smart masks.
+    Add(Box<SmartMask>, Box<SmartMask>),
+    /// Pointwise difference (`max(0, a - b)`) of two smart masks.
+    Subtract(Box<SmartMask>, Box<SmartMask>),
+    /// Pointwise minimum (`min(a, b)`) of two smart masks.
+    Min(Box<SmartMask>, Box<SmartMask>),
+    /// Input/output levels with optional gamma (`< 1` lifts midtones).
+    Levels {
+        /// Mask being remapped.
+        input: Box<SmartMask>,
+        /// Input black point.
+        low: f32,
+        /// Input white point.
+        high: f32,
+        /// Gamma exponent applied after the linear remap.
+        gamma: f32,
+    },
+    /// Multiplies a mask by triplanar noise so dirt and blood break up.
+    Breakup {
+        /// Mask being broken up.
+        input: Box<SmartMask>,
+        /// World-space noise frequency.
+        scale: f32,
+        /// How strongly noise modulates the mask, in `[0, 1]`.
+        amount: f32,
+        /// Deterministic seed.
+        seed: u32,
+    },
 }
 
 impl SmartMask {
@@ -320,6 +404,79 @@ impl SmartMask {
     #[must_use]
     pub fn max(self, other: Self) -> Self {
         Self::Max(Box::new(self), Box::new(other))
+    }
+
+    /// Combines this mask with `other` using [`SmartMask::Add`].
+    #[must_use]
+    pub fn plus(self, other: Self) -> Self {
+        Self::Add(Box::new(self), Box::new(other))
+    }
+
+    /// Combines this mask with `other` using [`SmartMask::Subtract`].
+    #[must_use]
+    pub fn subtract(self, other: Self) -> Self {
+        Self::Subtract(Box::new(self), Box::new(other))
+    }
+
+    /// Combines this mask with `other` using [`SmartMask::Min`].
+    #[must_use]
+    pub fn min(self, other: Self) -> Self {
+        Self::Min(Box::new(self), Box::new(other))
+    }
+
+    /// Remaps this mask through [`SmartMask::Levels`].
+    #[must_use]
+    pub fn levels(self, low: f32, high: f32, gamma: f32) -> Self {
+        Self::Levels {
+            input: Box::new(self),
+            low,
+            high,
+            gamma,
+        }
+    }
+
+    /// Breaks this mask up with triplanar noise.
+    #[must_use]
+    pub fn breakup(self, scale: f32, amount: f32, seed: u32) -> Self {
+        Self::Breakup {
+            input: Box::new(self),
+            scale,
+            amount,
+            seed,
+        }
+    }
+
+    /// Returns `true` when evaluating this mask needs mesh geometry channels.
+    #[must_use]
+    pub fn needs_geometry(&self) -> bool {
+        match self {
+            Self::Full
+            | Self::Uniform(_)
+            | Self::FabricWeave { .. }
+            | Self::Decal { .. }
+            | Self::Voronoi { .. } => false,
+            Self::ChamferWear { .. }
+            | Self::ChippedPaint { .. }
+            | Self::RecessGrime { .. }
+            | Self::TopDust { .. }
+            | Self::SubsurfaceThin { .. }
+            | Self::TriplanarNoise { .. }
+            | Self::HeightBand { .. }
+            | Self::Cavity { .. }
+            | Self::Convexity { .. }
+            | Self::Concavity { .. }
+            | Self::Occlusion { .. }
+            | Self::HeightGradient { .. }
+            | Self::Streaks { .. } => true,
+            Self::Invert(inner)
+            | Self::Levels { input: inner, .. }
+            | Self::Breakup { input: inner, .. } => inner.needs_geometry(),
+            Self::Multiply(a, b)
+            | Self::Max(a, b)
+            | Self::Add(a, b)
+            | Self::Subtract(a, b)
+            | Self::Min(a, b) => a.needs_geometry() || b.needs_geometry(),
+        }
     }
 }
 
@@ -1336,6 +1493,134 @@ impl MaterialStack {
                 .with_opacity(0.76),
             )
     }
+
+    /// Creature flesh with cavity grime, dried blood in low folds, and bone
+    /// showing on worn ridges. Existing [`Self::ossified_brute_flesh`] is unchanged.
+    pub fn creature_flesh(
+        flesh: LinearRgb,
+        cavity_dirt: LinearRgb,
+        dried_blood: LinearRgb,
+        exposed_bone: LinearRgb,
+    ) -> Self {
+        let blood_mask = SmartMask::Cavity {
+            ao_weight: 0.55,
+            curvature_weight: 0.70,
+            contrast: 1.55,
+        }
+        .multiply(SmartMask::HeightGradient {
+            from_y: 1.35,
+            to_y: 0.15,
+        })
+        .breakup(9.0, 0.42, 1201);
+
+        Self::new("Creature Flesh")
+            .with_bump_strength(2.1)
+            .with_patina_strength(0.90)
+            .with_layer(MaterialLayer::new(
+                "Base Flesh",
+                LayerSurface::solid(flesh, 0.58, 0.0)
+                    .with_height(0.10)
+                    .with_variation(0.11, 12.0, 1103),
+                SmartMask::Full,
+            ))
+            .with_layer(
+                MaterialLayer::new(
+                    "Cavity Grime",
+                    LayerSurface::solid(cavity_dirt, 0.88, 0.0).with_height(-0.22),
+                    SmartMask::Cavity {
+                        ao_weight: 0.72,
+                        curvature_weight: 0.62,
+                        contrast: 1.70,
+                    }
+                    .breakup(11.0, 0.38, 1117),
+                )
+                .with_opacity(0.90)
+                .with_blend_mode(StackBlendMode::Multiply),
+            )
+            .with_layer(
+                MaterialLayer::new(
+                    "Dried Blood",
+                    LayerSurface::solid(dried_blood, 0.46, 0.0).with_height(-0.04),
+                    blood_mask,
+                )
+                .with_opacity(0.78),
+            )
+            .with_layer(
+                MaterialLayer::new(
+                    "Edge-Worn Bone",
+                    LayerSurface::solid(exposed_bone, 0.42, 0.02).with_height(0.12),
+                    SmartMask::Convexity {
+                        threshold: 0.58,
+                        sharpness: 5.0,
+                    }
+                    .breakup(13.0, 0.30, 1129),
+                )
+                .with_opacity(0.74),
+            )
+            .with_layer(
+                MaterialLayer::new(
+                    "Wet Sheen In Folds",
+                    LayerSurface::solid(
+                        LinearRgb::new(flesh.r * 0.72, flesh.g * 0.55, flesh.b * 0.52),
+                        0.22,
+                        0.0,
+                    ),
+                    SmartMask::Concavity {
+                        threshold: 0.46,
+                        sharpness: 5.5,
+                    }
+                    .multiply(SmartMask::Streaks {
+                        scale: 7.0,
+                        stretch: 5.0,
+                        seed: 1151,
+                    }),
+                )
+                .with_opacity(0.28),
+            )
+    }
+
+    /// Dark chain iron with cavity rust, drip streaks, and worn convex links.
+    pub fn rusty_chain_metal(iron: LinearRgb, rust: LinearRgb, worn_edge: LinearRgb) -> Self {
+        Self::new("Rusty Chain Metal")
+            .with_bump_strength(1.35)
+            .with_patina_strength(0.82)
+            .with_layer(MaterialLayer::new(
+                "Chain Iron",
+                LayerSurface::solid(iron, 0.42, 0.92).with_variation(0.08, 14.0, 1301),
+                SmartMask::Full,
+            ))
+            .with_layer(
+                MaterialLayer::new(
+                    "Cavity Rust",
+                    LayerSurface::solid(rust, 0.78, 0.18).with_height(-0.16),
+                    SmartMask::Cavity {
+                        ao_weight: 0.80,
+                        curvature_weight: 0.50,
+                        contrast: 1.45,
+                    }
+                    .plus(SmartMask::Streaks {
+                        scale: 10.0,
+                        stretch: 6.5,
+                        seed: 1313,
+                    })
+                    .breakup(8.0, 0.40, 1321),
+                )
+                .with_opacity(0.86)
+                .with_blend_mode(StackBlendMode::Multiply),
+            )
+            .with_layer(
+                MaterialLayer::new(
+                    "Worn Link Edges",
+                    LayerSurface::solid(worn_edge, 0.22, 0.96).with_height(0.10),
+                    SmartMask::Convexity {
+                        threshold: 0.56,
+                        sharpness: 8.0,
+                    }
+                    .breakup(12.0, 0.35, 1331),
+                )
+                .with_opacity(0.70),
+            )
+    }
 }
 
 enum MaskField {
@@ -1714,6 +1999,172 @@ fn lower_smart_mask(g: &mut MaterialGraph, mask: &SmartMask) -> MatNodeId {
                 opacity: 1.0,
                 mode: MaterialLayerBlendMode::Lighten,
             })
+        }
+        SmartMask::Cavity {
+            ao_weight,
+            curvature_weight,
+            contrast,
+        } => g.add(MatNode::CavityMask {
+            ao_weight: *ao_weight,
+            curvature_weight: *curvature_weight,
+            contrast: *contrast,
+        }),
+        SmartMask::Convexity {
+            threshold,
+            sharpness,
+        } => g.add(MatNode::ConvexEdge {
+            threshold: *threshold,
+            sharpness: *sharpness,
+        }),
+        SmartMask::Concavity {
+            threshold,
+            sharpness,
+        } => {
+            let curv = g.add(MatNode::Curvature);
+            let thresh = clamp_finite(*threshold, 0.0, 1.0, 0.45);
+            let sharp = finite_or(*sharpness, 6.0).max(0.1);
+            let width = (1.0 / sharp).clamp(0.01, 0.5);
+            let remapped = g.add(MatNode::RemapRange {
+                input: curv,
+                in_min: (thresh - width).max(0.0),
+                in_max: thresh,
+                out_min: 1.0,
+                out_max: 0.0,
+                clamp: true,
+            });
+            g.add(MatNode::Smoothstep {
+                input: remapped,
+                edge0: 0.0,
+                edge1: 1.0,
+            })
+        }
+        SmartMask::Occlusion { contrast } => {
+            let ao = g.add(MatNode::AmbientOcclusion);
+            let inv = g.add(MatNode::Invert(ao));
+            g.add(MatNode::Power {
+                input: inv,
+                exponent: finite_or(*contrast, 1.0).max(1e-3),
+            })
+        }
+        SmartMask::HeightGradient { from_y, to_y } => {
+            let a = finite_or(*from_y, 0.0);
+            let b = finite_or(*to_y, 1.0);
+            let pos = g.add(MatNode::WorldPosition);
+            let remapped = g.add(MatNode::RemapRange {
+                input: pos,
+                in_min: a,
+                in_max: if (b - a).abs() <= 1e-6 { a + 1e-4 } else { b },
+                out_min: 0.0,
+                out_max: 1.0,
+                clamp: true,
+            });
+            g.add(MatNode::Gradient {
+                uv: Some(remapped),
+                vertical: true,
+            })
+        }
+        SmartMask::Voronoi {
+            scale,
+            jitter,
+            edges,
+            seed,
+        } => g.add(MatNode::Voronoi {
+            uv: None,
+            scale: finite_or(*scale, 8.0).max(1e-4),
+            jitter: clamp_finite(*jitter, 0.0, 1.0, 0.85),
+            seed: *seed,
+            edge_distance: *edges,
+        }),
+        SmartMask::Streaks {
+            scale,
+            stretch,
+            seed,
+        } => g.add(MatNode::WorldStreaks {
+            scale: finite_or(*scale, 8.0).max(1e-4),
+            stretch: finite_or(*stretch, 4.0).max(1.0),
+            octaves: 4,
+            seed: *seed,
+        }),
+        SmartMask::Add(a, b) => {
+            let a_id = lower_smart_mask(g, a);
+            let b_id = lower_smart_mask(g, b);
+            let sum = g.add(MatNode::Add(a_id, b_id));
+            g.add(MatNode::Clamp {
+                input: sum,
+                min: 0.0,
+                max: 1.0,
+            })
+        }
+        SmartMask::Subtract(a, b) => {
+            let a_id = lower_smart_mask(g, a);
+            let b_id = lower_smart_mask(g, b);
+            let inv_b = g.add(MatNode::Invert(b_id));
+            g.add(MatNode::Multiply(a_id, inv_b))
+        }
+        SmartMask::Min(a, b) => {
+            let a_id = lower_smart_mask(g, a);
+            let b_id = lower_smart_mask(g, b);
+            let one = g.add(MatNode::Constant(1.0));
+            g.add(MatNode::LayerBlend {
+                base: a_id,
+                top: b_id,
+                mask: one,
+                opacity: 1.0,
+                mode: MaterialLayerBlendMode::Darken,
+            })
+        }
+        SmartMask::Levels {
+            input,
+            low,
+            high,
+            gamma,
+        } => {
+            let inner = lower_smart_mask(g, input);
+            let lo = finite_or(*low, 0.0);
+            let hi = finite_or(*high, 1.0);
+            let remapped = g.add(MatNode::RemapRange {
+                input: inner,
+                in_min: lo,
+                in_max: if (hi - lo).abs() <= 1e-6 {
+                    lo + 1e-4
+                } else {
+                    hi
+                },
+                out_min: 0.0,
+                out_max: 1.0,
+                clamp: true,
+            });
+            g.add(MatNode::Power {
+                input: remapped,
+                exponent: finite_or(*gamma, 1.0).max(1e-3),
+            })
+        }
+        SmartMask::Breakup {
+            input,
+            scale,
+            amount,
+            seed,
+        } => {
+            let inner = lower_smart_mask(g, input);
+            let amt = clamp_finite(*amount, 0.0, 1.0, 0.45);
+            if amt <= 1e-6 {
+                return inner;
+            }
+            let noise = g.add(MatNode::TriplanarNoise {
+                scale: finite_or(*scale, 8.0).max(1e-4),
+                blend_sharpness: 4.0,
+                octaves: 3,
+                seed: *seed,
+            });
+            let breakup = g.add(MatNode::RemapRange {
+                input: noise,
+                in_min: 0.0,
+                in_max: 1.0,
+                out_min: (1.0 - amt).clamp(0.0, 1.0),
+                out_max: 1.0,
+                clamp: true,
+            });
+            g.add(MatNode::Multiply(inner, breakup))
         }
     }
 }
@@ -2404,10 +2855,143 @@ mod tests {
             pixel_luma(&brute_baked, 0, 4) < pixel_luma(&brute_baked, 4, 0),
             "Ossified Brute must darken crevices below bleached bony ridges"
         );
+        assert_eq!(brute.layers.len(), 5);
+        assert!(matches!(
+            brute.layers[2].mask,
+            SmartMask::RecessGrime { .. }
+        ));
+        assert!(matches!(
+            brute.layers[4].mask,
+            SmartMask::ChamferWear { .. }
+        ));
 
         // JSON round-trip preserves patina_strength and backward-compat default when omitted.
         let json = serde_json::to_string(&axle_aged).expect("serialize axle");
         let roundtrip: MaterialStack = serde_json::from_str(&json).expect("deserialize axle");
         assert!((roundtrip.patina_strength - 0.65).abs() < 1e-6);
+    }
+
+    #[test]
+    fn cavity_convexity_and_combined_masks_follow_geometry() {
+        let (w, h) = (8u32, 8u32);
+        let mut masks = GeometryMasks::flat(w, h);
+        for y in 0..h as usize {
+            for x in 0..w as usize {
+                let idx = y * w as usize + x;
+                if x < 4 {
+                    masks.curvature[idx] = 0.18;
+                    masks.ambient_occlusion[idx] = 0.22;
+                    masks.world_position[idx] = [0.0, 0.1, 0.0];
+                } else {
+                    masks.curvature[idx] = 0.88;
+                    masks.ambient_occlusion[idx] = 0.96;
+                    masks.world_position[idx] = [0.0, 1.4, 0.0];
+                }
+            }
+        }
+
+        let cavity = MaterialStack::new("Cavity")
+            .with_layer(MaterialLayer::new(
+                "Base",
+                LayerSurface::solid(LinearRgb::new(0.7, 0.7, 0.7), 0.5, 0.0),
+                SmartMask::Full,
+            ))
+            .with_layer(MaterialLayer::new(
+                "Dirt",
+                LayerSurface::solid(LinearRgb::new(0.05, 0.04, 0.03), 0.9, 0.0),
+                SmartMask::Cavity {
+                    ao_weight: 0.7,
+                    curvature_weight: 0.7,
+                    contrast: 1.4,
+                },
+            ));
+        let cavity_baked = cavity.bake(w, h, &masks).expect("cavity bake");
+        assert!(
+            pixel_luma(&cavity_baked, 1, 4) < pixel_luma(&cavity_baked, 6, 4) - 0.15,
+            "cavity dirt should collect in occluded concave texels"
+        );
+
+        let bone = MaterialStack::new("Bone")
+            .with_layer(MaterialLayer::new(
+                "Base",
+                LayerSurface::solid(LinearRgb::new(0.2, 0.18, 0.16), 0.6, 0.0),
+                SmartMask::Full,
+            ))
+            .with_layer(MaterialLayer::new(
+                "Ridge",
+                LayerSurface::solid(LinearRgb::new(0.85, 0.82, 0.74), 0.4, 0.0),
+                SmartMask::Convexity {
+                    threshold: 0.58,
+                    sharpness: 6.0,
+                },
+            ));
+        let bone_baked = bone.bake(w, h, &masks).expect("convexity bake");
+        assert!(
+            pixel_luma(&bone_baked, 6, 4) > pixel_luma(&bone_baked, 1, 4) + 0.15,
+            "convex ridges should expose bone"
+        );
+
+        let blood_mask = SmartMask::Cavity {
+            ao_weight: 0.6,
+            curvature_weight: 0.7,
+            contrast: 1.3,
+        }
+        .multiply(SmartMask::HeightGradient {
+            from_y: 1.4,
+            to_y: 0.1,
+        })
+        .breakup(6.0, 0.0, 7);
+        let blood = MaterialStack::new("Blood")
+            .with_layer(MaterialLayer::new(
+                "Base",
+                LayerSurface::solid(LinearRgb::new(0.55, 0.52, 0.48), 0.55, 0.0),
+                SmartMask::Full,
+            ))
+            .with_layer(MaterialLayer::new(
+                "Dried Blood",
+                LayerSurface::solid(LinearRgb::new(0.35, 0.05, 0.04), 0.45, 0.0),
+                blood_mask,
+            ));
+        let blood_baked = blood.bake(w, h, &masks).expect("combined blood bake");
+        assert!(
+            pixel_rgb(&blood_baked, 1, 4)[0] > pixel_rgb(&blood_baked, 1, 4)[1],
+            "dried blood should tint low cavities red"
+        );
+
+        let mut baked_cavity_masks = GeometryMasks::flat(w, h);
+        let mut cavity_map = vec![0.0_f32; (w * h) as usize];
+        for y in 0..h as usize {
+            for x in 0..4 {
+                cavity_map[y * w as usize + x] = 1.0;
+            }
+        }
+        baked_cavity_masks
+            .overlay_cavity(&cavity_map)
+            .expect("overlay baked cavity");
+        let overlay_baked = cavity
+            .bake(w, h, &baked_cavity_masks)
+            .expect("baked cavity overlay bake");
+        assert!(
+            pixel_luma(&overlay_baked, 1, 4) < pixel_luma(&overlay_baked, 6, 4) - 0.15,
+            "a baked cavity map should drive the cavity mask even on flat AO/curvature"
+        );
+
+        let flesh = MaterialStack::creature_flesh(
+            LinearRgb::new(0.56, 0.54, 0.50),
+            LinearRgb::new(0.12, 0.09, 0.07),
+            LinearRgb::new(0.32, 0.05, 0.04),
+            LinearRgb::new(0.78, 0.75, 0.68),
+        );
+        flesh
+            .bake(w, h, &masks)
+            .expect("creature flesh preset must bake");
+        let chain = MaterialStack::rusty_chain_metal(
+            LinearRgb::new(0.18, 0.18, 0.19),
+            LinearRgb::new(0.42, 0.18, 0.07),
+            LinearRgb::new(0.55, 0.56, 0.58),
+        );
+        chain
+            .bake(w, h, &masks)
+            .expect("rusty chain preset must bake");
     }
 }

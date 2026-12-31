@@ -542,6 +542,7 @@ fn build_wing_membrane_masks(size: u32) -> GeometryMasks {
         world_position,
         world_normal,
         thickness,
+        cavity: Vec::new(),
     }
 }
 
@@ -643,6 +644,7 @@ fn build_cloth_geometry_masks(cloth: &ClothSimulator, size: u32) -> GeometryMask
         world_position,
         world_normal,
         thickness,
+        cavity: Vec::new(),
     }
 }
 
