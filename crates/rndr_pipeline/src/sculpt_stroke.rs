@@ -452,7 +452,7 @@ fn apply_dab(
         let offset = pos - dab.center;
         let dist = offset.length();
         if dist < radius {
-            let w = dab_weight(offset, radius, brush_u, brush_v, alpha);
+            let w = dab_weight(brush, offset, radius, brush_u, brush_v, alpha);
             if w.abs() > 1e-8 {
                 influenced.push((i, w));
                 let aw = w.abs();
@@ -483,12 +483,13 @@ fn apply_dab(
             SculptBrushKind::Inflate => n * mag * w,
             SculptBrushKind::Clay => {
                 let dist = (pos - plane_p).dot(plane_n);
-                let flatten = -plane_n * dist * 0.12 * w.abs().clamp(0.0, 1.0);
+                let flatten = -plane_n * dist * 0.04 * w.abs().clamp(0.0, 1.0);
                 flatten + plane_n * mag * w
             }
-            SculptBrushKind::Pinch => pinch_delta(pos, dab.center, n, mag * w),
+            SculptBrushKind::Pinch => pinch_delta(pos, dab.center, n, mag * w, radius),
             SculptBrushKind::Crease => {
-                pinch_delta(pos, dab.center, n, mag.abs() * w.abs()) - n * mag.abs() * w.abs()
+                let bite = mag.abs() * w.abs();
+                pinch_delta(pos, dab.center, n, bite * 1.35, radius) - n * bite * 1.15
             }
             SculptBrushKind::Smooth => {
                 let blend = (mag.abs() * w.abs()).clamp(0.0, 1.0);
@@ -505,22 +506,56 @@ fn apply_dab(
     sculpt.apply_world_deltas(level, &deltas);
 }
 
-fn pinch_delta(pos: Vec3, center: Vec3, normal: Vec3, amount: f32) -> Vec3 {
+fn pinch_delta(pos: Vec3, center: Vec3, normal: Vec3, amount: f32, radius: f32) -> Vec3 {
     let to_center = center - pos;
     let tangent = to_center - normal * to_center.dot(normal);
-    tangent * amount
+    tangent.normalize_or_zero() * amount * radius
 }
 
-fn dab_weight(offset: Vec3, radius: f32, brush_u: Vec3, brush_v: Vec3, alpha: &StrokeAlpha) -> f32 {
+fn dab_weight(
+    brush: SculptBrushKind,
+    offset: Vec3,
+    radius: f32,
+    brush_u: Vec3,
+    brush_v: Vec3,
+    alpha: &StrokeAlpha,
+) -> f32 {
     let inv = 1.0 / radius;
     let u = offset.dot(brush_u) * inv;
     let v = offset.dot(brush_v) * inv;
-    let r2 = u * u + v * v;
-    if r2 >= 1.0 {
-        return 0.0;
+    brush_falloff(brush, u, v) * sample_alpha(alpha, u, v)
+}
+
+fn brush_falloff(brush: SculptBrushKind, u: f32, v: f32) -> f32 {
+    match brush {
+        SculptBrushKind::Crease | SculptBrushKind::Pinch => {
+            // Tight across the stroke so the groove stays a sharp line.
+            let across = u / 0.38;
+            let along = v;
+            let e = across * across + along * along;
+            if e >= 1.0 {
+                return 0.0;
+            }
+            (1.0 - e.sqrt()).powi(4)
+        }
+        SculptBrushKind::Clay => {
+            let r2 = u * u + v * v;
+            if r2 >= 1.0 {
+                return 0.0;
+            }
+            let r = r2.sqrt();
+            let t = (1.0 - r).clamp(0.0, 1.0);
+            let rim = t * t * (3.0 - 2.0 * t);
+            rim * (0.42 + 0.58 * (1.0 - r2))
+        }
+        _ => {
+            let r2 = u * u + v * v;
+            if r2 >= 1.0 {
+                return 0.0;
+            }
+            (1.0 - r2) * (1.0 - r2)
+        }
     }
-    let dome = (1.0 - r2) * (1.0 - r2);
-    dome * sample_alpha(alpha, u, v)
 }
 
 fn sample_alpha(alpha: &StrokeAlpha, u: f32, v: f32) -> f32 {
@@ -788,6 +823,53 @@ mod tests {
         }
     }
 
+    #[test]
+    fn crease_stays_narrow_and_deep_across_the_stroke() {
+        let mut sculpt = unit_box_sculpt(3);
+        let rest = sculpt.active_mesh(3);
+        let front_z = rest.positions.iter().map(|p| p.z).fold(0.0_f32, f32::max);
+        let mut stroke = stroke_on_front(SculptBrushKind::Crease, None);
+        stroke.alpha = StrokeAlpha::SoftDome;
+        stroke.strength = 0.08;
+        stroke.points = vec![
+            StrokePoint {
+                position: Vec3::new(0.0, -0.18, front_z),
+                radius: 0.07,
+                pressure: 1.0,
+            },
+            StrokePoint {
+                position: Vec3::new(0.0, 0.18, front_z),
+                radius: 0.07,
+                pressure: 1.0,
+            },
+        ];
+        apply_stroke(&mut sculpt, &stroke).unwrap();
+        let after = sculpt.active_mesh(3);
+
+        let mut near = 0.0_f32;
+        let mut far = 0.0_f32;
+        for (a, b) in rest.positions.iter().zip(&after.positions) {
+            if a.z < front_z - 0.05 {
+                continue;
+            }
+            let moved = a.distance(*b);
+            let dist_to_line = a.x.abs();
+            if dist_to_line < 0.05 {
+                near = near.max(moved);
+            } else if dist_to_line > 0.12 {
+                far = far.max(moved);
+            }
+        }
+        assert!(
+            near > 0.01,
+            "crease should cut a readable groove, near_move={near}"
+        );
+        assert!(
+            far < near * 0.45,
+            "crease should stay narrow: near={near} far={far}"
+        );
+    }
+
     fn moved_count(
         before: &ExtractedMesh,
         after: &ExtractedMesh,
@@ -850,6 +932,7 @@ mod tests {
         }
         assert_eq!(
             dab_weight(
+                SculptBrushKind::Inflate,
                 Vec3::new(2.0, 0.0, 0.0),
                 1.0,
                 Vec3::X,
