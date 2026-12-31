@@ -158,24 +158,41 @@ pub fn apply_stroke(
     }
     let max_level = sculpt.max_level();
     let level = stroke.level.min(max_level);
+    let Some(lvl) = sculpt.level(level) else {
+        return Ok(());
+    };
+    let mut positions = lvl.positions.clone();
+    let faces = lvl.faces.clone();
+    let mut total = vec![Vec3::ZERO; positions.len()];
     for dab in &dabs {
-        apply_dab(sculpt, level, stroke.brush, stroke.strength, dab, &alpha);
+        accumulate_dab(
+            &mut positions,
+            &mut total,
+            &faces,
+            stroke.brush,
+            stroke.strength,
+            dab,
+            &alpha,
+        );
         if let Some(axis) = stroke.mirror {
-            if dab.center.dot(axis_unit(axis)).abs() > 1e-5 {
-                let mut mirrored = dab.clone();
-                mirrored.center = mirror_point(dab.center, axis);
-                mirrored.tangent = mirror_point(dab.tangent, axis);
-                apply_dab(
-                    sculpt,
-                    level,
-                    stroke.brush,
-                    stroke.strength,
-                    &mirrored,
-                    &alpha,
-                );
+            if dab.center.dot(axis_unit(axis)).abs() <= 1e-5 {
+                continue;
             }
+            let mut mirrored = dab.clone();
+            mirrored.center = mirror_point(dab.center, axis);
+            mirrored.tangent = mirror_point(dab.tangent, axis);
+            accumulate_dab(
+                &mut positions,
+                &mut total,
+                &faces,
+                stroke.brush,
+                stroke.strength,
+                &mirrored,
+                &alpha,
+            );
         }
     }
+    sculpt.apply_world_deltas(level, &total);
     Ok(())
 }
 
@@ -422,27 +439,23 @@ fn catmull_rom(p0: Vec3, p1: Vec3, p2: Vec3, p3: Vec3, t: f32) -> Vec3 {
         + (-p0 + p1 * 3.0 - p2 * 3.0 + p3) * t3)
 }
 
-fn apply_dab(
-    sculpt: &mut MultiresSculpt,
-    level: usize,
+fn accumulate_dab(
+    positions: &mut [Vec3],
+    total: &mut [Vec3],
+    faces: &[[u32; 3]],
     brush: SculptBrushKind,
     strength: f32,
     dab: &Dab,
     alpha: &StrokeAlpha,
 ) {
-    let Some(lvl) = sculpt.level(level) else {
-        return;
-    };
-    let positions = lvl.positions.clone();
-    let faces = lvl.faces.clone();
     let radius = dab.radius.abs();
     if radius <= 1e-6 || dab.pressure <= 1e-6 {
         return;
     }
-    let flat = flatten_faces(&faces);
-    let normals = compute_smooth_vertex_normals(&positions, &flat);
-    let rings = neighbor_rings(positions.len(), &faces);
-    let (brush_u, brush_v, brush_n) = dab_frame(dab, &positions, &normals, radius);
+    let flat = flatten_faces(faces);
+    let normals = compute_smooth_vertex_normals(positions, &flat);
+    let rings = neighbor_rings(positions.len(), faces);
+    let (brush_u, brush_v, brush_n) = dab_frame(dab, positions, &normals, radius);
 
     let mut influenced = Vec::new();
     let mut plane_p = Vec3::ZERO;
@@ -450,8 +463,7 @@ fn apply_dab(
     let mut plane_w = 0.0;
     for (i, &pos) in positions.iter().enumerate() {
         let offset = pos - dab.center;
-        let dist = offset.length();
-        if dist < radius {
+        if offset.length() < radius {
             let w = dab_weight(brush, offset, radius, brush_u, brush_v, alpha);
             if w.abs() > 1e-8 {
                 influenced.push((i, w));
@@ -473,27 +485,27 @@ fn apply_dab(
         plane_n = brush_n;
     }
 
-    let mut deltas = vec![Vec3::ZERO; positions.len()];
     let mag = strength * dab.pressure;
+    let cap = (strength.abs() * 2.4).max(radius * 0.55);
     for (i, weight) in influenced {
         let pos = positions[i];
         let n = normals[i];
         let w = weight;
-        deltas[i] = match brush {
+        let mut delta = match brush {
             SculptBrushKind::Inflate => n * mag * w,
             SculptBrushKind::Clay => {
                 let dist = (pos - plane_p).dot(plane_n);
-                let flatten = -plane_n * dist * 0.04 * w.abs().clamp(0.0, 1.0);
-                flatten + plane_n * mag * w
+                let flatten = -plane_n * dist * 0.06 * w.abs().clamp(0.0, 1.0);
+                flatten + n * mag * w
             }
             SculptBrushKind::Pinch => pinch_delta(pos, dab.center, n, mag * w, radius),
             SculptBrushKind::Crease => {
                 let bite = mag.abs() * w.abs();
-                pinch_delta(pos, dab.center, n, bite * 1.35, radius) - n * bite * 1.15
+                pinch_delta(pos, dab.center, n, bite * 0.55, radius) - n * bite * 1.25
             }
             SculptBrushKind::Smooth => {
                 let blend = (mag.abs() * w.abs()).clamp(0.0, 1.0);
-                let avg = neighbor_average(&positions, &rings[i], pos);
+                let avg = neighbor_average(positions, &rings[i], pos);
                 (avg - pos) * blend
             }
             SculptBrushKind::Flatten => {
@@ -502,8 +514,13 @@ fn apply_dab(
                 -plane_n * dist * blend
             }
         };
+        let len = delta.length();
+        if len > cap {
+            delta *= cap / len;
+        }
+        positions[i] += delta;
+        total[i] += delta;
     }
-    sculpt.apply_world_deltas(level, &deltas);
 }
 
 fn pinch_delta(pos: Vec3, center: Vec3, normal: Vec3, amount: f32, radius: f32) -> Vec3 {
@@ -867,6 +884,56 @@ mod tests {
         assert!(
             far < near * 0.45,
             "crease should stay narrow: near={near} far={far}"
+        );
+    }
+
+    #[test]
+    fn clay_buildup_stays_smooth_on_a_dense_box() {
+        let mut sculpt = unit_box_sculpt(3);
+        let rest = sculpt.active_mesh(3);
+        let front_z = rest.positions.iter().map(|p| p.z).fold(0.0_f32, f32::max);
+        let stroke = MultiresStrokeSpec {
+            brush: SculptBrushKind::Clay,
+            curve: StrokeCurveKind::Spline,
+            points: vec![
+                StrokePoint {
+                    position: Vec3::new(0.0, -0.12, front_z),
+                    radius: 0.22,
+                    pressure: 1.0,
+                },
+                StrokePoint {
+                    position: Vec3::new(0.0, 0.12, front_z),
+                    radius: 0.22,
+                    pressure: 1.0,
+                },
+            ],
+            strength: 0.05,
+            spacing: 0.22,
+            alpha: StrokeAlpha::SoftDome,
+            mirror: None,
+            level: 3,
+        };
+        apply_stroke(&mut sculpt, &stroke).unwrap();
+        let after = sculpt.active_mesh(3);
+        let mut max_move = 0.0_f32;
+        let mut max_jump = 0.0_f32;
+        for (a, b) in rest.positions.iter().zip(&after.positions) {
+            max_move = max_move.max(a.distance(*b));
+        }
+        for face in rest.indices.as_chunks::<3>().0 {
+            for edge in [(face[0], face[1]), (face[1], face[2]), (face[2], face[0])] {
+                let da = rest.positions[edge.0 as usize].distance(after.positions[edge.0 as usize]);
+                let db = rest.positions[edge.1 as usize].distance(after.positions[edge.1 as usize]);
+                max_jump = max_jump.max((da - db).abs());
+            }
+        }
+        assert!(
+            max_move > 0.01 && max_move < 0.35,
+            "clay should raise a bounded mass, max_move={max_move}"
+        );
+        assert!(
+            max_jump < max_move,
+            "clay should not tear neighboring vertices apart, max_jump={max_jump} max_move={max_move}"
         );
     }
 
