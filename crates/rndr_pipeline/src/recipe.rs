@@ -419,6 +419,21 @@ pub struct BakeStageSpec {
     /// Per-texel supersampling factor (`1` = single center ray, `2` = 2×2 RGSS 4spp).
     #[serde(default = "default_bake_supersample")]
     pub supersample: u32,
+    /// When `true`, retain the full high-to-low maps and embed AO, cavity,
+    /// curvature, height, displacement, and sculpt normals in the packaged GLB.
+    /// Existing quality tiers leave this `false` so their outputs stay unchanged.
+    #[serde(default)]
+    pub export_detail_maps: bool,
+    /// UV tile edge in texels (`0` = auto: tile at 512 when either dimension exceeds 1024).
+    #[serde(default)]
+    pub tile_size: u32,
+    /// Peak absolute displacement in meters used to encode the displacement map
+    /// (`0` = use the bake's own peak).
+    #[serde(default)]
+    pub displacement_range: f32,
+    /// Viewport parallax scale written into `extras.rndr_bake_maps` (`0` = derive from displacement).
+    #[serde(default)]
+    pub parallax_scale: f32,
 }
 
 impl Default for BakeStageSpec {
@@ -433,6 +448,10 @@ impl Default for BakeStageSpec {
             thickness_samples: 8,
             dilation_px: 4,
             supersample: 1,
+            export_detail_maps: false,
+            tile_size: 0,
+            displacement_range: 0.0,
+            parallax_scale: 0.0,
         }
     }
 }
@@ -910,7 +929,11 @@ fn hash_bake_spec(h: &mut HashBuilder, spec: &BakeStageSpec) {
         .write_u32(spec.ao_samples)
         .write_u32(spec.thickness_samples)
         .write_u32(spec.dilation_px)
-        .write_u32(spec.supersample.max(1));
+        .write_u32(spec.supersample.max(1))
+        .write_bool(spec.export_detail_maps)
+        .write_u32(spec.tile_size)
+        .write_f32(spec.displacement_range)
+        .write_f32(spec.parallax_scale);
 }
 
 fn hash_material_spec(h: &mut HashBuilder, spec: &MaterialStageSpec) {
@@ -1119,7 +1142,12 @@ pub enum StagePayload {
     /// Output of [`StageKind::RetopoAndUv`].
     RetopoAndUv(MeshArtifact),
     /// Output of [`StageKind::HighToLowBake`].
-    HighToLowBake(Option<GeometryMasks>),
+    HighToLowBake {
+        /// Geometry masks consumed by [`StageKind::MaterialCook`].
+        masks: Option<GeometryMasks>,
+        /// Full bake maps retained when detail-map export is enabled.
+        maps: Option<Box<crate::bake::BakedMeshMaps>>,
+    },
     /// Output of [`StageKind::MaterialCook`].
     MaterialCook(Option<BakedPbrMaps>),
     /// Output of [`StageKind::RigAndCorrectives`].
@@ -1136,7 +1164,7 @@ impl StagePayload {
         match self {
             Self::SourceGeometry(_) => StageKind::SourceGeometry,
             Self::RetopoAndUv(_) => StageKind::RetopoAndUv,
-            Self::HighToLowBake(_) => StageKind::HighToLowBake,
+            Self::HighToLowBake { .. } => StageKind::HighToLowBake,
             Self::MaterialCook(_) => StageKind::MaterialCook,
             Self::RigAndCorrectives(_) => StageKind::RigAndCorrectives,
             Self::SkinAwareLods(_) => StageKind::SkinAwareLods,
@@ -1210,6 +1238,8 @@ pub struct CompiledAsset {
     pub low_poly: MeshArtifact,
     /// Pre-baked mesh geometry masks, if produced by [`StageKind::HighToLowBake`].
     pub geometry_masks: Option<GeometryMasks>,
+    /// Full high-to-low bake maps, present when [`BakeStageSpec::export_detail_maps`] is true.
+    pub detail_maps: Option<Box<crate::bake::BakedMeshMaps>>,
     /// Cooked procedural PBR textures, if produced by [`StageKind::MaterialCook`].
     pub baked_pbr: Option<BakedPbrMaps>,
     /// Rigging and skinning artifact, if produced by [`StageKind::RigAndCorrectives`].
@@ -1447,6 +1477,23 @@ pub trait PipelineStageExecutor {
         _spec: &BakeStageSpec,
     ) -> Result<Option<GeometryMasks>, String> {
         Ok(None)
+    }
+
+    /// Same bake as [`Self::run_high_to_low_bake`], also returning the full maps
+    /// when [`BakeStageSpec::export_detail_maps`] is set.
+    fn run_high_to_low_bake_with_maps(
+        &self,
+        high_poly: &MeshArtifact,
+        low_poly: &MeshArtifact,
+        spec: &BakeStageSpec,
+    ) -> Result<
+        (
+            Option<GeometryMasks>,
+            Option<Box<crate::bake::BakedMeshMaps>>,
+        ),
+        String,
+    > {
+        Ok((self.run_high_to_low_bake(high_poly, low_poly, spec)?, None))
     }
 
     /// Evaluates [`StageKind::MaterialCook`] using optional pre-baked `masks`.
@@ -1743,9 +1790,49 @@ impl PipelineStageExecutor for FullPipelineExecutor {
         let quality = BakeQualityOptions {
             base: bake_cfg,
             supersample: spec.supersample.max(1),
+            tile_size: spec.tile_size,
         };
         let baked = bake_high_to_low_with_options(&high_mesh, &low_mesh, &quality)?;
         Ok(Some(baked.to_geometry_masks()))
+    }
+
+    fn run_high_to_low_bake_with_maps(
+        &self,
+        high_poly: &MeshArtifact,
+        low_poly: &MeshArtifact,
+        spec: &BakeStageSpec,
+    ) -> Result<
+        (
+            Option<GeometryMasks>,
+            Option<Box<crate::bake::BakedMeshMaps>>,
+        ),
+        String,
+    > {
+        if !spec.enabled {
+            return Ok((None, None));
+        }
+        let high_mesh = high_poly.to_bake_tri_mesh();
+        let low_mesh = low_poly.to_bake_tri_mesh();
+        let bake_cfg = BakeConfig {
+            width: spec.texture_width.max(1),
+            height: spec.texture_height.max(1),
+            cage_offset: spec.cage_offset,
+            max_ray_distance: spec.max_ray_distance,
+            ao_samples: spec.ao_samples,
+            ao_max_distance: BakeConfig::default().ao_max_distance,
+            thickness_samples: spec.thickness_samples,
+            thickness_max_distance: BakeConfig::default().thickness_max_distance,
+            dilation_px: spec.dilation_px,
+        };
+        let quality = BakeQualityOptions {
+            base: bake_cfg,
+            supersample: spec.supersample.max(1),
+            tile_size: spec.tile_size,
+        };
+        let baked = bake_high_to_low_with_options(&high_mesh, &low_mesh, &quality)?;
+        let masks = baked.to_geometry_masks();
+        let maps = spec.export_detail_maps.then(|| Box::new(baked));
+        Ok((Some(masks), maps))
     }
 
     fn run_material_cook(
@@ -1766,13 +1853,13 @@ impl PipelineStageExecutor for FullPipelineExecutor {
                     .get("texture_width")
                     .copied()
                     .unwrap_or(64.0)
-                    .clamp(4.0, 2048.0) as u32;
+                    .clamp(4.0, 4096.0) as u32;
                 let h = spec
                     .params
                     .get("texture_height")
                     .copied()
                     .unwrap_or(64.0)
-                    .clamp(4.0, 2048.0) as u32;
+                    .clamp(4.0, 4096.0) as u32;
                 (w, h, Some(GeometryMasks::flat(w, h)))
             }
         };
@@ -2143,33 +2230,38 @@ impl AssetPipeline {
 
         // Stage 3: HighToLowBake
         let bake_hash = hashes[&StageKind::HighToLowBake];
-        let geometry_masks = if let Some(StagePayload::HighToLowBake(masks)) =
-            cache.get(StageKind::HighToLowBake, bake_hash)
-        {
-            records.push(StageRunRecord {
-                stage: StageKind::HighToLowBake,
-                hash: bake_hash,
-                cached: true,
-                duration_ms: 0.0,
-            });
-            masks.clone()
-        } else {
-            let start = Instant::now();
-            let masks = executor.run_high_to_low_bake(&high_poly, &low_poly, &recipe.bake)?;
-            let duration_ms = start.elapsed().as_secs_f64() * 1000.0;
-            cache.insert(
-                StageKind::HighToLowBake,
-                bake_hash,
-                StagePayload::HighToLowBake(masks.clone()),
-            );
-            records.push(StageRunRecord {
-                stage: StageKind::HighToLowBake,
-                hash: bake_hash,
-                cached: false,
-                duration_ms,
-            });
-            masks
-        };
+        let (geometry_masks, detail_maps) =
+            if let Some(StagePayload::HighToLowBake { masks, maps }) =
+                cache.get(StageKind::HighToLowBake, bake_hash)
+            {
+                records.push(StageRunRecord {
+                    stage: StageKind::HighToLowBake,
+                    hash: bake_hash,
+                    cached: true,
+                    duration_ms: 0.0,
+                });
+                (masks.clone(), maps.clone())
+            } else {
+                let start = Instant::now();
+                let (masks, maps) =
+                    executor.run_high_to_low_bake_with_maps(&high_poly, &low_poly, &recipe.bake)?;
+                let duration_ms = start.elapsed().as_secs_f64() * 1000.0;
+                cache.insert(
+                    StageKind::HighToLowBake,
+                    bake_hash,
+                    StagePayload::HighToLowBake {
+                        masks: masks.clone(),
+                        maps: maps.clone(),
+                    },
+                );
+                records.push(StageRunRecord {
+                    stage: StageKind::HighToLowBake,
+                    hash: bake_hash,
+                    cached: false,
+                    duration_ms,
+                });
+                (masks, maps)
+            };
 
         // Stage 4: MaterialCook
         let material_hash = hashes[&StageKind::MaterialCook];
@@ -2275,12 +2367,22 @@ impl AssetPipeline {
             bytes.clone()
         } else {
             let start = Instant::now();
-            let bytes = executor.run_glb_package(
+            let mut bytes = executor.run_glb_package(
                 &recipe.name,
                 &lod_chain,
                 baked_pbr.as_ref(),
                 rig.as_ref(),
             )?;
+            if recipe.bake.export_detail_maps {
+                if let (Some(glb), Some(maps)) = (bytes.as_ref(), detail_maps.as_ref()) {
+                    bytes = Some(crate::detail_maps::embed_bake_detail_maps(
+                        glb,
+                        maps,
+                        recipe.bake.displacement_range,
+                        recipe.bake.parallax_scale,
+                    )?);
+                }
+            }
             let duration_ms = start.elapsed().as_secs_f64() * 1000.0;
             cache.insert(
                 StageKind::GlbPackage,
@@ -2315,6 +2417,7 @@ impl AssetPipeline {
             high_poly,
             low_poly,
             geometry_masks,
+            detail_maps,
             baked_pbr,
             rig,
             lod_chain,
@@ -2467,7 +2570,7 @@ fn spherical_uv(offset: Vec3) -> [f32; 2] {
 }
 
 /// Encodes a row-major RGBA8 pixel buffer into an in-memory PNG image.
-fn encode_rgba8_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, String> {
+pub(crate) fn encode_rgba8_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, String> {
     if width == 0 || height == 0 {
         return Err("PNG dimensions must be non-zero".to_string());
     }

@@ -935,6 +935,7 @@ fn asset_fidelity_v2_multires_supersampled_bake_tangents_pbr_extensions_and_stre
         thickness_samples: 4,
         dilation_px: 2,
         supersample: 1,
+        ..BakeStageSpec::default()
     };
     recipe.material = MaterialStageSpec {
         preset_name: "cobalt_axle_mech".to_string(),
@@ -1027,6 +1028,7 @@ fn asset_fidelity_v2_multires_supersampled_bake_tangents_pbr_extensions_and_stre
                 ..BakeConfig::default()
             },
             supersample: 2,
+            tile_size: 0,
         },
     )
     .expect("2x2 RGSS bake should succeed");
@@ -1139,4 +1141,75 @@ fn asset_fidelity_v2_multires_supersampled_bake_tangents_pbr_extensions_and_stre
     let decoded: rndr_pipeline::StreamingAssetBundle =
         serde_json::from_str(&json).expect("bundle should deserialize");
     assert_eq!(decoded, bundle);
+}
+
+#[test]
+fn cinematic_detail_maps_embed_named_bake_outputs_without_changing_default_glb() {
+    let mut recipe = AssetRecipe::new(
+        "detail_map_prop",
+        GeometrySource::Sdf {
+            field: {
+                let mut field = SdfField::new();
+                field.push_with_material(
+                    SdfBoolOp::Union,
+                    SdfPrimitive::Sphere {
+                        center: Vec3::ZERO,
+                        extent: 0.45,
+                    },
+                    0,
+                );
+                field
+            },
+            voxel_size: 0.12,
+            narrow_band_voxels: 2.5,
+            smooth_iterations: 1,
+        },
+    );
+    recipe.retopo = RetopoStageSpec {
+        enabled: true,
+        target_triangles: 80,
+        uv_angle_threshold_deg: 66.0,
+        uv_gutter_px: 2,
+        uv_atlas_size: 64,
+    };
+    recipe.bake = BakeStageSpec {
+        enabled: true,
+        texture_width: 32,
+        texture_height: 32,
+        ao_samples: 4,
+        thickness_samples: 2,
+        dilation_px: 1,
+        supersample: 1,
+        ..BakeStageSpec::default()
+    };
+    recipe.rig.enabled = false;
+
+    let mut cache = PipelineCache::new();
+    let executor = FullPipelineExecutor::new();
+    let baseline = AssetPipeline::compile(&recipe, &mut cache, &executor)
+        .expect("baseline compile without detail maps");
+    let baseline_glb = baseline.glb_bytes.clone().expect("baseline glb");
+    assert!(baseline.detail_maps.is_none());
+    let baseline_json_len = u32::from_le_bytes(baseline_glb[12..16].try_into().unwrap()) as usize;
+    let baseline_json = std::str::from_utf8(&baseline_glb[20..20 + baseline_json_len]).unwrap();
+    assert!(!baseline_json.contains("rndr_bake_maps"));
+
+    recipe.bake.export_detail_maps = true;
+    recipe.bake.tile_size = 8;
+    let mut detail_cache = PipelineCache::new();
+    let detailed =
+        AssetPipeline::compile(&recipe, &mut detail_cache, &executor).expect("detail-map compile");
+    let maps = detailed.detail_maps.as_ref().expect("detail maps retained");
+    assert_eq!(maps.width, 32);
+    assert_eq!(maps.cavity_channel().len(), 32 * 32);
+    let glb = detailed.glb_bytes.expect("detail glb");
+    let json_len = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+    let json = std::str::from_utf8(&glb[20..20 + json_len]).unwrap();
+    assert!(json.contains("rndr_bake_maps"));
+    assert!(json.contains("rndr_cavity"));
+    assert!(json.contains("rndr_curvature"));
+    assert!(json.contains("rndr_displacement"));
+    assert!(json.contains("rndr_height"));
+    assert!(json.contains("occlusionTexture"));
+    let _model = Model::read(glb).expect("Model::read loads detail-map GLB");
 }

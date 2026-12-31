@@ -46,6 +46,7 @@ pub mod bake;
 pub mod bundle;
 pub mod clutter;
 pub mod creature;
+pub mod detail_maps;
 pub mod env_kit;
 pub mod material_stack;
 pub mod party_gear;
@@ -55,9 +56,10 @@ pub mod sdf_sculpt;
 
 pub use bake::{
     auto_retopologize, bake_high_to_low, bake_high_to_low_with_options, compute_uv_stretch,
-    compute_vertex_tangents, unwrap_and_pack_uvs, unwrap_and_pack_uvs_with_options, BakeConfig,
-    BakeQualityOptions, BakeTriMesh, BakedMeshMaps, DensityMask, GuideCurve, RetopoConfig,
-    RetopoResult, UvChartInfo, UvPackOptions, UvPackingMode, UvUnwrapConfig, UvUnwrapResult,
+    compute_vertex_tangents, resolve_bake_tile_size, unwrap_and_pack_uvs,
+    unwrap_and_pack_uvs_with_options, BakeConfig, BakeQualityOptions, BakeTriMesh, BakedMeshMaps,
+    DensityMask, GuideCurve, RetopoConfig, RetopoResult, UvChartInfo, UvPackOptions, UvPackingMode,
+    UvUnwrapConfig, UvUnwrapResult,
 };
 pub use bundle::{
     build_compound_box_proxy, build_convex_hull_proxy, compute_acmr, optimize_vertex_cache,
@@ -74,6 +76,7 @@ pub use creature::{
     ClothGrid, ClothSimConfig, ClothSimulator, CorrectiveShapeSpec, CreatureBaseMesh,
     CreatureBuilder, CreatureMaterialSpec, LimbSpec, SkeletonTemplate, SkinBindConfig,
 };
+pub use detail_maps::{embed_bake_detail_maps, RNDR_BAKE_MAPS_EXTRAS_KEY};
 pub use env_kit::{
     build_coastal_village_kit, build_rock_formation, build_spline_dock, build_spline_fence,
     build_spline_road, build_spline_stairs, build_stone_ruins, build_thatch_cottage,
