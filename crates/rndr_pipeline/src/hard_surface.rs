@@ -233,12 +233,13 @@ pub fn apply_weather(mesh: &HalfEdgeMesh, spec: &WeatherSpec) -> Result<HalfEdge
         return Ok(mesh.clone());
     }
 
-    let normals = vertex_normals(mesh);
-    let edge_weight = sharp_vertex_weights(mesh);
-    let bounds = mesh_bounds(mesh);
+    let detailed = ensure_detail(mesh, 900)?;
+    let normals = vertex_normals(&detailed);
+    let edge_weight = sharp_vertex_weights(&detailed);
+    let bounds = mesh_bounds(&detailed);
     let diag = bounds.size().length().max(1e-3);
-    let dent_radius = diag * 0.12;
-    let dent_count = ((dent * 7.0).round() as u32).max(if dent > 0.0 { 1 } else { 0 });
+    let dent_radius = diag * 0.10;
+    let dent_count = ((dent * 9.0).round() as u32).max(if dent > 0.0 { 1 } else { 0 });
     let mut dent_centers = Vec::with_capacity(dent_count as usize);
     for i in 0..dent_count {
         let h = hash3(spec.seed, i, 17);
@@ -250,7 +251,7 @@ pub fn apply_weather(mesh: &HalfEdgeMesh, spec: &WeatherSpec) -> Result<HalfEdge
         dent_centers.push(bounds.min + bounds.size() * t);
     }
 
-    let mut out = mesh.clone();
+    let mut out = detailed;
     for (i, vert) in out.vertices_mut().iter_mut().enumerate() {
         let p = vert.position;
         let n = normals[i];
@@ -258,10 +259,10 @@ pub fn apply_weather(mesh: &HalfEdgeMesh, spec: &WeatherSpec) -> Result<HalfEdge
 
         if chip > 0.0 {
             let w = edge_weight[i];
-            if w > 0.15 {
-                let nse = value_noise(p * (8.0 / diag), spec.seed);
-                if nse > 0.55 {
-                    delta -= n * (chip * w * (nse - 0.55) * diag * 0.045);
+            if w > 0.12 {
+                let nse = value_noise(p * (11.0 / diag), spec.seed);
+                if nse > 0.48 {
+                    delta -= n * (chip * w * (nse - 0.48) * diag * 0.085);
                 }
             }
         }
@@ -271,8 +272,8 @@ pub fn apply_weather(mesh: &HalfEdgeMesh, spec: &WeatherSpec) -> Result<HalfEdge
                 let d = p.distance(*center);
                 if d < dent_radius {
                     let falloff = 1.0 - d / dent_radius;
-                    let amp = dent * falloff * falloff * diag * 0.035;
-                    let sign = if hash_f(hash3(spec.seed, di as u32, 91)) > 0.35 {
+                    let amp = dent * falloff * falloff * diag * 0.055;
+                    let sign = if hash_f(hash3(spec.seed, di as u32, 91)) > 0.28 {
                         -1.0
                     } else {
                         1.0
@@ -283,7 +284,7 @@ pub fn apply_weather(mesh: &HalfEdgeMesh, spec: &WeatherSpec) -> Result<HalfEdge
         }
 
         if rough > 0.0 {
-            let nse = fbm(p * (18.0 / diag), spec.seed.wrapping_add(3));
+            let nse = fbm(p * (22.0 / diag), spec.seed.wrapping_add(3));
             delta += n * (nse - 0.5) * 2.0 * rough;
         }
 
@@ -306,25 +307,25 @@ pub fn apply_carve(mesh: &HalfEdgeMesh, spec: &CarveSpec) -> Result<HalfEdgeMesh
         CarveMode::Emboss => 1.0,
         CarveMode::Deboss => -1.0,
     };
-    let normals = vertex_normals(mesh);
-    let mut out = mesh.clone();
+    let detailed = ensure_detail(mesh, 1400)?;
+    let normals = vertex_normals(&detailed);
+    let mut out = detailed;
     for (i, vert) in out.vertices_mut().iter_mut().enumerate() {
         let rel = vert.position - spec.origin;
         let facing = normals[i].dot(dir);
-        if facing < 0.15 {
+        if facing < 0.08 {
             continue;
         }
         let u = rel.dot(u_axis) / extent;
         let v = rel.dot(v_axis) / extent;
-        if u.abs() > 1.05 || v.abs() > 1.05 {
+        if u.abs() > 1.08 || v.abs() > 1.08 {
             continue;
         }
         let radial = (u * u + v * v).sqrt();
         let falloff = (1.0 - radial).clamp(0.0, 1.0);
         let falloff = falloff * falloff * (3.0 - 2.0 * falloff);
         let height = sample_pattern(spec, u, v);
-        // Keep a little of the stamp even near the rim so relief silhouettes stay readable.
-        let stamp = (0.22 + 0.78 * falloff) * facing.clamp(0.0, 1.0);
+        let stamp = (0.35 + 0.65 * falloff) * facing.clamp(0.0, 1.0);
         vert.position += dir * (height * strength * sign * stamp);
     }
     out.validate()?;
@@ -360,12 +361,17 @@ pub fn tear_cloth_mesh(
         for col in 0..cols {
             let idx = (rows - 1) * cols + col;
             let n = hash_f(hash3(seed, col as u32, 5));
-            let drop = ragged * (0.15 + 0.85 * n);
-            let sway = (hash_f(hash3(seed, col as u32, 9)) - 0.5) * ragged * 0.08;
-            torn[idx].y -= drop * 0.12;
+            let drop = ragged * (0.25 + 0.75 * n);
+            let sway = (hash_f(hash3(seed, col as u32, 9)) - 0.5) * ragged * 0.14;
+            torn[idx].y -= drop * 0.22;
             torn[idx].x += sway;
-            if rows >= 3 && n > 0.62 {
+            torn[idx].z += (hash_f(hash3(seed, col as u32, 11)) - 0.5) * ragged * 0.06;
+            if rows >= 3 && n > 0.45 {
                 let above = (rows - 2) * cols + col;
+                torn[above].y -= drop * 0.08;
+            }
+            if rows >= 4 && n > 0.78 {
+                let above = (rows - 3) * cols + col;
                 torn[above].y -= drop * 0.04;
             }
         }
@@ -391,14 +397,14 @@ pub fn tear_cloth_mesh(
         }
         if holes > 0.0 {
             let centroid = (torn[a] + torn[b] + torn[c]) / 3.0;
-            let n = value_noise(centroid * 9.0, seed.wrapping_add(21));
-            if n < holes * 0.55 {
+            let n = value_noise(centroid * 7.5, seed.wrapping_add(21));
+            if n < holes * 0.62 {
                 continue;
             }
         }
         if ragged > 0.0 {
             let hem = |i: usize| i / cols == rows - 1;
-            if (hem(a) || hem(b) || hem(c)) && hash_f(hash3(seed, tri[0], tri[1])) < ragged * 0.35 {
+            if (hem(a) || hem(b) || hem(c)) && hash_f(hash3(seed, tri[0], tri[1])) < ragged * 0.48 {
                 continue;
             }
         }
@@ -407,7 +413,22 @@ pub fn tear_cloth_mesh(
     if faces.is_empty() {
         return Err("torn cloth produced no faces".to_string());
     }
-    HalfEdgeMesh::from_polygons(torn, faces)
+    // Give the panel a little thickness so it reads as cloth rather than paper.
+    let front = HalfEdgeMesh::from_polygons(torn.clone(), faces.clone())?;
+    let normals = vertex_normals(&front);
+    let mut back_positions = torn;
+    for (p, n) in back_positions.iter_mut().zip(normals.iter()) {
+        *p -= *n * 0.004;
+    }
+    let back_faces: Vec<Vec<u32>> = faces
+        .into_iter()
+        .map(|mut f| {
+            f.reverse();
+            f
+        })
+        .collect();
+    let back = HalfEdgeMesh::from_polygons(back_positions, back_faces)?;
+    HalfEdgeMesh::merge_meshes(&[(front, glam::Mat4::IDENTITY), (back, glam::Mat4::IDENTITY)])
 }
 
 enum Profile {
@@ -421,22 +442,24 @@ fn build_link_chain(
     thickness: f32,
     twist_deg: f32,
 ) -> Result<HalfEdgeMesh, String> {
-    let major = (size * 0.5 - thickness).max(thickness * 1.15);
-    let pitch = (size * 0.62).max(thickness * 3.0);
+    let half_len = (size * 0.5).max(thickness * 2.2);
+    let half_wid = (size * 0.28).max(thickness * 1.35);
+    let pitch = (size * 0.48).max(thickness * 2.8);
     let samples = sample_along_path(path, pitch);
     if samples.len() < 2 {
         return Err("chain path is too short for a single link".to_string());
     }
     let twist = twist_deg.to_radians();
-    let link = torus_mesh(major, thickness, 10, 6)?;
+    let link = oval_link_mesh(half_len, half_wid, thickness, 20, 8)?;
     let mut parts = Vec::with_capacity(samples.len());
     for (i, (pos, tangent)) in samples.iter().enumerate() {
         let tangent = tangent.normalize_or(Vec3::Y);
         let (n, b) = orthonormal_basis(tangent);
         let twist_i = if i % 2 == 0 { 0.0 } else { twist };
         let rot_axis = Quat::from_axis_angle(tangent, twist_i);
-        let x = rot_axis * n;
-        let y = tangent;
+        // Long axis follows the curve; the hole stays perpendicular so links can nest.
+        let x = tangent;
+        let y = rot_axis * n;
         let z = rot_axis * b;
         let rot = Mat4::from_cols(x.extend(0.0), y.extend(0.0), z.extend(0.0), pos.extend(1.0));
         parts.push((link.clone(), rot));
@@ -484,23 +507,31 @@ fn sweep_profile(path: &[Vec3], profile: Profile) -> Result<HalfEdgeMesh, String
     HalfEdgeMesh::from_polygons(positions, faces)
 }
 
-fn torus_mesh(
-    major: f32,
+fn oval_link_mesh(
+    half_len: f32,
+    half_wid: f32,
     minor: f32,
     major_segs: u32,
     minor_segs: u32,
 ) -> Result<HalfEdgeMesh, String> {
-    let major_segs = major_segs.max(6);
-    let minor_segs = minor_segs.max(4);
+    let major_segs = major_segs.max(8);
+    let minor_segs = minor_segs.max(6);
     let mut positions = Vec::new();
     for i in 0..major_segs {
         let u = i as f32 / major_segs as f32 * TAU;
         let (su, cu) = u.sin_cos();
+        // Ellipse in the link plane, extruded as a tube so neighbouring links can nest.
+        let cx = half_len * cu;
+        let cz = half_wid * su;
+        let tx = -half_len * su;
+        let tz = half_wid * cu;
+        let tangent = Vec3::new(tx, 0.0, tz).normalize_or(Vec3::X);
+        let outward = Vec3::Y.cross(tangent).normalize_or(Vec3::Z);
         for j in 0..minor_segs {
             let v = j as f32 / minor_segs as f32 * TAU;
             let (sv, cv) = v.sin_cos();
-            let r = major + minor * cv;
-            positions.push(Vec3::new(r * cu, minor * sv, r * su));
+            positions
+                .push(Vec3::new(cx, 0.0, cz) + outward * (minor * cv) + Vec3::Y * (minor * sv));
         }
     }
     let mut faces = Vec::new();
@@ -516,6 +547,18 @@ fn torus_mesh(
         }
     }
     HalfEdgeMesh::from_polygons(positions, faces)
+}
+
+fn ensure_detail(mesh: &HalfEdgeMesh, min_faces: usize) -> Result<HalfEdgeMesh, String> {
+    let mut current = mesh.clone();
+    let mut guard = 0;
+    while current.face_count() < min_faces && guard < 3 {
+        let mut stack = crate::poly_edit::ModifierStack::new(current);
+        stack.push(crate::poly_edit::Modifier::Subdivide { levels: 1 });
+        current = stack.evaluate()?;
+        guard += 1;
+    }
+    Ok(current)
 }
 
 fn circle_profile(radius: f32, segs: u32) -> Vec<glam::Vec2> {
@@ -664,24 +707,29 @@ fn sample_pattern(spec: &CarveSpec, u: f32, v: f32) -> f32 {
 }
 
 fn skull_height(u: f32, v: f32) -> f32 {
-    let cranium = ((1.0 - (u * u * 1.35 + (v - 0.16) * (v - 0.16) * 1.55)).max(0.0)).powf(0.45);
-    let jaw = ((1.0 - (u * u * 2.1 + (v + 0.46) * (v + 0.46) * 4.0)).max(0.0)) * 0.72;
+    let cranium = ((1.0 - (u * u * 1.55 + (v - 0.18) * (v - 0.18) * 1.7)).max(0.0)).powf(0.38);
+    let jaw = ((1.0 - (u * u * 2.4 + (v + 0.50) * (v + 0.50) * 4.6)).max(0.0)) * 0.8;
     let mut h = cranium.max(jaw);
     let socket = |cx: f32, cy: f32| {
-        let d = ((u - cx) * (u - cx) * 1.35 + (v - cy) * (v - cy) * 1.8).sqrt();
-        (1.0 - d / 0.26).clamp(0.0, 1.0).powf(0.7)
+        let d = ((u - cx) * (u - cx) * 1.15 + (v - cy) * (v - cy) * 1.55).sqrt();
+        (1.0 - d / 0.28).clamp(0.0, 1.0).powf(0.55)
     };
-    h -= socket(-0.30, 0.12) * 1.15;
-    h -= socket(0.30, 0.12) * 1.15;
-    let nasal = ((1.0 - (u * u * 22.0 + (v + 0.10) * (v + 0.10) * 12.0)).max(0.0)) * 0.95;
+    h -= socket(-0.30, 0.10) * 1.35;
+    h -= socket(0.30, 0.10) * 1.35;
+    let nasal = ((1.0 - (u * u * 28.0 + (v + 0.12) * (v + 0.12) * 14.0)).max(0.0)) * 1.15;
     h -= nasal;
-    if v < -0.26 && v > -0.56 && u.abs() < 0.34 {
-        let tooth = ((u * 16.0).sin().abs() * 0.28) + 0.22;
+    // Cheek hollows keep the sockets from merging into one bowl.
+    h -= socket(-0.42, -0.12) * 0.35;
+    h -= socket(0.42, -0.12) * 0.35;
+    if v < -0.28 && v > -0.58 && u.abs() < 0.36 {
+        let tooth = ((u * 18.0).sin().abs() * 0.34) + 0.28;
         h = h.max(tooth);
+        if (u * 18.0).sin().abs() < 0.18 {
+            h -= 0.16;
+        }
     }
-    // Brow ridge so the sockets read as carved cavities rather than a single bowl.
-    if v > 0.28 && v < 0.46 && u.abs() < 0.55 {
-        h += 0.18;
+    if v > 0.26 && v < 0.48 && u.abs() < 0.58 {
+        h += 0.28;
     }
     h.clamp(0.0, 1.0)
 }
