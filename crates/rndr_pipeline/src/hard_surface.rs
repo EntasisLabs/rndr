@@ -233,7 +233,7 @@ pub fn apply_weather(mesh: &HalfEdgeMesh, spec: &WeatherSpec) -> Result<HalfEdge
         return Ok(mesh.clone());
     }
 
-    let detailed = ensure_detail(mesh, 900)?;
+    let detailed = mesh.clone();
     let normals = vertex_normals(&detailed);
     let edge_weight = sharp_vertex_weights(&detailed);
     let bounds = mesh_bounds(&detailed);
@@ -307,26 +307,43 @@ pub fn apply_carve(mesh: &HalfEdgeMesh, spec: &CarveSpec) -> Result<HalfEdgeMesh
         CarveMode::Emboss => 1.0,
         CarveMode::Deboss => -1.0,
     };
-    let detailed = ensure_detail(mesh, 1400)?;
+    let detailed = densify_region(
+        mesh,
+        spec.origin,
+        dir,
+        extent * 1.35,
+        (extent / 52.0).clamp(0.0024, 0.0065),
+    )?;
     let normals = vertex_normals(&detailed);
     let mut out = detailed;
-    for (i, vert) in out.vertices_mut().iter_mut().enumerate() {
+    let mut stamped = vec![false; out.vertex_count()];
+    let mut displacement = vec![0.0f32; out.vertex_count()];
+    for (i, vert) in out.vertices().iter().enumerate() {
         let rel = vert.position - spec.origin;
         let facing = normals[i].dot(dir);
-        if facing < 0.08 {
+        if facing < 0.12 {
             continue;
         }
         let u = rel.dot(u_axis) / extent;
         let v = rel.dot(v_axis) / extent;
-        if u.abs() > 1.08 || v.abs() > 1.08 {
+        if u.abs() > 1.12 || v.abs() > 1.12 {
             continue;
         }
         let radial = (u * u + v * v).sqrt();
-        let falloff = (1.0 - radial).clamp(0.0, 1.0);
+        let falloff = (1.0 - radial / 1.05).clamp(0.0, 1.0);
         let falloff = falloff * falloff * (3.0 - 2.0 * falloff);
-        let height = sample_pattern(spec, u, v);
-        let stamp = (0.35 + 0.65 * falloff) * facing.clamp(0.0, 1.0);
-        vert.position += dir * (height * strength * sign * stamp);
+        let height = sample_pattern_smooth(spec, u, v);
+        let stamp = falloff * facing.clamp(0.0, 1.0);
+        displacement[i] = height * strength * sign * stamp;
+        stamped[i] = stamp > 0.02;
+    }
+    // Smooth the scalar stamp, not the mesh positions, so sockets stay carved
+    // instead of collapsing into blobs.
+    smooth_scalar_region(&out, &mut displacement, &stamped, 2, 0.35);
+    for (i, vert) in out.vertices_mut().iter_mut().enumerate() {
+        if displacement[i].abs() > 1e-8 {
+            vert.position += dir * displacement[i];
+        }
     }
     out.validate()?;
     Ok(out)
@@ -356,60 +373,11 @@ pub fn tear_cloth_mesh(
     let ragged = ragged.clamp(0.0, 1.0);
     let holes = holes.clamp(0.0, 1.0);
 
-    let mut torn = positions.to_vec();
+    let (mut torn, cols, rows, _indices) = upsample_cloth_grid(positions, indices, cols, rows, 2);
     if ragged > 0.0 {
-        for col in 0..cols {
-            let idx = (rows - 1) * cols + col;
-            let n = hash_f(hash3(seed, col as u32, 5));
-            let drop = ragged * (0.25 + 0.75 * n);
-            let sway = (hash_f(hash3(seed, col as u32, 9)) - 0.5) * ragged * 0.14;
-            torn[idx].y -= drop * 0.22;
-            torn[idx].x += sway;
-            torn[idx].z += (hash_f(hash3(seed, col as u32, 11)) - 0.5) * ragged * 0.06;
-            if rows >= 3 && n > 0.45 {
-                let above = (rows - 2) * cols + col;
-                torn[above].y -= drop * 0.08;
-            }
-            if rows >= 4 && n > 0.78 {
-                let above = (rows - 3) * cols + col;
-                torn[above].y -= drop * 0.04;
-            }
-        }
-        for row in 1..rows {
-            for col in [0, cols - 1] {
-                let idx = row * cols + col;
-                let n = hash_f(hash3(seed, idx as u32, 13));
-                if n < ragged {
-                    torn[idx].x += (if col == 0 { -1.0 } else { 1.0 }) * ragged * 0.03 * n;
-                    torn[idx].y -= ragged * 0.02 * n;
-                }
-            }
-        }
+        apply_ragged_hem(&mut torn, cols, rows, ragged, seed);
     }
-
-    let mut faces = Vec::new();
-    for tri in indices.as_chunks::<3>().0 {
-        let a = tri[0] as usize;
-        let b = tri[1] as usize;
-        let c = tri[2] as usize;
-        if a >= torn.len() || b >= torn.len() || c >= torn.len() {
-            continue;
-        }
-        if holes > 0.0 {
-            let centroid = (torn[a] + torn[b] + torn[c]) / 3.0;
-            let n = value_noise(centroid * 7.5, seed.wrapping_add(21));
-            if n < holes * 0.62 {
-                continue;
-            }
-        }
-        if ragged > 0.0 {
-            let hem = |i: usize| i / cols == rows - 1;
-            if (hem(a) || hem(b) || hem(c)) && hash_f(hash3(seed, tri[0], tri[1])) < ragged * 0.48 {
-                continue;
-            }
-        }
-        faces.push(vec![tri[0], tri[1], tri[2]]);
-    }
+    let (torn, faces) = march_cloth_cuts(&torn, cols, rows, ragged, holes, seed);
     if faces.is_empty() {
         return Err("torn cloth produced no faces".to_string());
     }
@@ -418,7 +386,7 @@ pub fn tear_cloth_mesh(
     let normals = vertex_normals(&front);
     let mut back_positions = torn;
     for (p, n) in back_positions.iter_mut().zip(normals.iter()) {
-        *p -= *n * 0.004;
+        *p -= *n * 0.0035;
     }
     let back_faces: Vec<Vec<u32>> = faces
         .into_iter()
@@ -442,15 +410,16 @@ fn build_link_chain(
     thickness: f32,
     twist_deg: f32,
 ) -> Result<HalfEdgeMesh, String> {
-    let half_len = (size * 0.5).max(thickness * 2.2);
-    let half_wid = (size * 0.28).max(thickness * 1.35);
-    let pitch = (size * 0.48).max(thickness * 2.8);
+    let half_len = (size * 0.50).max(thickness * 2.4);
+    let half_wid = (size * 0.30).max(thickness * 1.45);
+    // Pitch keeps neighbouring ovals nested without welding them into a coil.
+    let pitch = (half_len * 0.92).max(thickness * 3.4);
     let samples = sample_along_path(path, pitch);
     if samples.len() < 2 {
         return Err("chain path is too short for a single link".to_string());
     }
     let twist = twist_deg.to_radians();
-    let link = oval_link_mesh(half_len, half_wid, thickness, 20, 8)?;
+    let link = oval_link_mesh(half_len, half_wid, thickness, 32, 12)?;
     let mut parts = Vec::with_capacity(samples.len());
     for (i, (pos, tangent)) in samples.iter().enumerate() {
         let tangent = tangent.normalize_or(Vec3::Y);
@@ -549,16 +518,380 @@ fn oval_link_mesh(
     HalfEdgeMesh::from_polygons(positions, faces)
 }
 
-fn ensure_detail(mesh: &HalfEdgeMesh, min_faces: usize) -> Result<HalfEdgeMesh, String> {
+fn densify_region(
+    mesh: &HalfEdgeMesh,
+    origin: Vec3,
+    dir: Vec3,
+    radius: f32,
+    target_edge: f32,
+) -> Result<HalfEdgeMesh, String> {
     let mut current = mesh.clone();
-    let mut guard = 0;
-    while current.face_count() < min_faces && guard < 3 {
-        let mut stack = crate::poly_edit::ModifierStack::new(current);
-        stack.push(crate::poly_edit::Modifier::Subdivide { levels: 1 });
-        current = stack.evaluate()?;
-        guard += 1;
+    for _ in 0..5 {
+        let mut selected = vec![false; current.face_count()];
+        let mut any = false;
+        for (fi, flag) in selected.iter_mut().enumerate() {
+            let fid = crate::poly_edit::FaceId(fi as u32);
+            let center = current.face_center(fid);
+            let facing = current.face_normal(fid).dot(dir);
+            if facing > 0.05 && center.distance(origin) <= radius {
+                let long = face_longest_edge(&current, fid);
+                if long > target_edge {
+                    *flag = true;
+                    any = true;
+                }
+            }
+        }
+        if !any {
+            break;
+        }
+        // Grow one ring so neighboring faces pick up split edges and stay manifold.
+        let mut grown = selected.clone();
+        for (fi, flag) in selected.iter().enumerate() {
+            if !*flag {
+                continue;
+            }
+            let fid = crate::poly_edit::FaceId(fi as u32);
+            for he in current.face_half_edges(fid) {
+                if let Some(twin) = current.half_edges().get(he.0 as usize).and_then(|h| h.twin) {
+                    let adj = current.half_edges()[twin.0 as usize].face.0 as usize;
+                    grown[adj] = true;
+                }
+            }
+        }
+        current = split_selected_faces(&current, &grown)?;
+        if current.face_count() > 24000 {
+            break;
+        }
     }
     Ok(current)
+}
+
+fn face_longest_edge(mesh: &HalfEdgeMesh, face: crate::poly_edit::FaceId) -> f32 {
+    let verts = mesh.face_vertices(face);
+    let mut longest = 0.0f32;
+    for i in 0..verts.len() {
+        let a = mesh.vertices()[verts[i].0 as usize].position;
+        let b = mesh.vertices()[verts[(i + 1) % verts.len()].0 as usize].position;
+        longest = longest.max(a.distance(b));
+    }
+    longest
+}
+
+fn split_selected_faces(mesh: &HalfEdgeMesh, selected: &[bool]) -> Result<HalfEdgeMesh, String> {
+    let mut positions: Vec<Vec3> = mesh.vertices().iter().map(|v| v.position).collect();
+    let mut midpoints: std::collections::HashMap<(u32, u32), u32> =
+        std::collections::HashMap::new();
+    let mut midpoint = |a: u32, b: u32, positions: &mut Vec<Vec3>| -> u32 {
+        let key = if a < b { (a, b) } else { (b, a) };
+        if let Some(&idx) = midpoints.get(&key) {
+            return idx;
+        }
+        let p = (positions[a as usize] + positions[b as usize]) * 0.5;
+        let idx = positions.len() as u32;
+        positions.push(p);
+        midpoints.insert(key, idx);
+        idx
+    };
+
+    for (fi, flag) in selected.iter().enumerate() {
+        if !*flag {
+            continue;
+        }
+        let fid = crate::poly_edit::FaceId(fi as u32);
+        let verts: Vec<u32> = mesh.face_vertices(fid).into_iter().map(|v| v.0).collect();
+        for i in 0..verts.len() {
+            midpoint(verts[i], verts[(i + 1) % verts.len()], &mut positions);
+        }
+    }
+
+    let mut faces = Vec::new();
+    for (fi, flag) in selected.iter().enumerate() {
+        let fid = crate::poly_edit::FaceId(fi as u32);
+        let verts: Vec<u32> = mesh.face_vertices(fid).into_iter().map(|v| v.0).collect();
+        if *flag && verts.len() >= 3 {
+            let mut mids = Vec::with_capacity(verts.len());
+            for i in 0..verts.len() {
+                let a = verts[i];
+                let b = verts[(i + 1) % verts.len()];
+                let key = if a < b { (a, b) } else { (b, a) };
+                mids.push(midpoints[&key]);
+            }
+            let mut center = Vec3::ZERO;
+            for &v in &verts {
+                center += positions[v as usize];
+            }
+            center /= verts.len() as f32;
+            let cid = positions.len() as u32;
+            positions.push(center);
+            for i in 0..verts.len() {
+                let prev = mids[(i + verts.len() - 1) % verts.len()];
+                faces.push(vec![verts[i], mids[i], cid, prev]);
+            }
+        } else {
+            let mut loop_verts = Vec::new();
+            for i in 0..verts.len() {
+                let a = verts[i];
+                let b = verts[(i + 1) % verts.len()];
+                loop_verts.push(a);
+                let key = if a < b { (a, b) } else { (b, a) };
+                if let Some(&mid) = midpoints.get(&key) {
+                    loop_verts.push(mid);
+                }
+            }
+            faces.push(loop_verts);
+        }
+    }
+    HalfEdgeMesh::from_polygons(positions, faces)
+}
+
+fn sample_pattern_smooth(spec: &CarveSpec, u: f32, v: f32) -> f32 {
+    let e = 0.018;
+    let mut sum = sample_pattern(spec, u, v) * 0.28;
+    let mut weight = 0.28;
+    for (du, dv, w) in [
+        (e, 0.0, 0.12),
+        (-e, 0.0, 0.12),
+        (0.0, e, 0.12),
+        (0.0, -e, 0.12),
+        (e, e, 0.06),
+        (e, -e, 0.06),
+        (-e, e, 0.06),
+        (-e, -e, 0.06),
+    ] {
+        sum += sample_pattern(spec, u + du, v + dv) * w;
+        weight += w;
+    }
+    sum / weight
+}
+
+fn smooth_scalar_region(
+    mesh: &HalfEdgeMesh,
+    values: &mut [f32],
+    mask: &[bool],
+    iterations: u32,
+    blend: f32,
+) {
+    for _ in 0..iterations {
+        let snapshot = values.to_vec();
+        for (i, flagged) in mask.iter().enumerate() {
+            if !*flagged {
+                continue;
+            }
+            let mut acc = 0.0;
+            let mut count = 0.0;
+            for edge in mesh.vertex_edges(crate::poly_edit::VertId(i as u32)) {
+                if let Some((a, b)) = mesh.edge_vertices(edge) {
+                    let other = if a.0 as usize == i {
+                        b.0 as usize
+                    } else {
+                        a.0 as usize
+                    };
+                    acc += snapshot[other];
+                    count += 1.0;
+                }
+            }
+            if count > 0.0 {
+                values[i] = snapshot[i] * (1.0 - blend) + (acc / count) * blend;
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct ClothCut {
+    cols: usize,
+    rows: usize,
+    ragged: f32,
+    holes: f32,
+    seed: u32,
+}
+
+fn cloth_keep_value(position: Vec3, col: f32, row: f32, cut: ClothCut) -> f32 {
+    let mut keep = 1.0f32;
+    if cut.ragged > 0.0 {
+        let u = col / (cut.cols - 1).max(1) as f32;
+        let drop = cut.ragged * (0.10 + 0.55 * hem_wave(u, cut.seed));
+        let hem = (cut.rows - 1) as f32 * (1.0 - drop);
+        keep = keep.min(hem - row);
+    }
+    if cut.holes > 0.0 && row > 2.0 && row < (cut.rows as f32 - 3.0) {
+        keep = keep.min(hole_field(position, cut.seed) - (0.36 + cut.holes * 0.18));
+    }
+    keep
+}
+
+fn march_cloth_cuts(
+    positions: &[Vec3],
+    cols: usize,
+    rows: usize,
+    ragged: f32,
+    holes: f32,
+    seed: u32,
+) -> (Vec<Vec3>, Vec<Vec<u32>>) {
+    if ragged <= 0.0 && holes <= 0.0 {
+        let mut faces = Vec::new();
+        for row in 0..rows - 1 {
+            for col in 0..cols - 1 {
+                let i00 = (row * cols + col) as u32;
+                let i10 = i00 + 1;
+                let i01 = ((row + 1) * cols + col) as u32;
+                let i11 = i01 + 1;
+                faces.push(vec![i00, i01, i11]);
+                faces.push(vec![i00, i11, i10]);
+            }
+        }
+        return (positions.to_vec(), faces);
+    }
+
+    let mut out = positions.to_vec();
+    let mut edge_hits: std::collections::HashMap<(u32, u32), u32> =
+        std::collections::HashMap::new();
+    let cut = ClothCut {
+        cols,
+        rows,
+        ragged,
+        holes,
+        seed,
+    };
+    let values: Vec<f32> = (0..positions.len())
+        .map(|i| cloth_keep_value(positions[i], (i % cols) as f32, (i / cols) as f32, cut))
+        .collect();
+
+    let mut hit = |a: u32, b: u32, out: &mut Vec<Vec3>| -> u32 {
+        let key = if a < b { (a, b) } else { (b, a) };
+        if let Some(&idx) = edge_hits.get(&key) {
+            return idx;
+        }
+        let va = values[a as usize];
+        let vb = values[b as usize];
+        let t = if (va - vb).abs() < 1e-6 {
+            0.5
+        } else {
+            (va / (va - vb)).clamp(0.05, 0.95)
+        };
+        let p = positions[a as usize].lerp(positions[b as usize], t);
+        let idx = out.len() as u32;
+        out.push(p);
+        edge_hits.insert(key, idx);
+        idx
+    };
+
+    let mut faces = Vec::new();
+    for row in 0..rows - 1 {
+        for col in 0..cols - 1 {
+            let i00 = (row * cols + col) as u32;
+            let i10 = i00 + 1;
+            let i01 = ((row + 1) * cols + col) as u32;
+            let i11 = i01 + 1;
+            let corners = [i00, i10, i11, i01];
+            let mut poly = Vec::new();
+            for k in 0..4 {
+                let a = corners[k];
+                let b = corners[(k + 1) % 4];
+                let va = values[a as usize];
+                let vb = values[b as usize];
+                if va >= 0.0 {
+                    poly.push(a);
+                }
+                if (va >= 0.0) != (vb >= 0.0) {
+                    poly.push(hit(a, b, &mut out));
+                }
+            }
+            if poly.len() >= 3 {
+                for t in 1..poly.len() - 1 {
+                    faces.push(vec![poly[0], poly[t], poly[t + 1]]);
+                }
+            }
+        }
+    }
+    (out, faces)
+}
+
+fn upsample_cloth_grid(
+    positions: &[Vec3],
+    indices: &[u32],
+    cols: usize,
+    rows: usize,
+    levels: u32,
+) -> (Vec<Vec3>, usize, usize, Vec<u32>) {
+    let mut pos = positions.to_vec();
+    let mut c = cols;
+    let mut r = rows;
+    let mut idx = indices.to_vec();
+    for _ in 0..levels {
+        let nc = c * 2 - 1;
+        let nr = r * 2 - 1;
+        let mut next = vec![Vec3::ZERO; nc * nr];
+        for row in 0..r {
+            for col in 0..c {
+                next[(row * 2) * nc + col * 2] = pos[row * c + col];
+            }
+        }
+        for row in 0..r {
+            for col in 0..c - 1 {
+                let a = pos[row * c + col];
+                let b = pos[row * c + col + 1];
+                next[(row * 2) * nc + col * 2 + 1] = (a + b) * 0.5;
+            }
+        }
+        for row in 0..r - 1 {
+            for col in 0..c {
+                let a = pos[row * c + col];
+                let b = pos[(row + 1) * c + col];
+                next[(row * 2 + 1) * nc + col * 2] = (a + b) * 0.5;
+            }
+        }
+        for row in 0..r - 1 {
+            for col in 0..c - 1 {
+                let a = next[(row * 2) * nc + col * 2 + 1];
+                let b = next[(row * 2 + 2) * nc + col * 2 + 1];
+                next[(row * 2 + 1) * nc + col * 2 + 1] = (a + b) * 0.5;
+            }
+        }
+        let mut next_idx = Vec::with_capacity((nc - 1) * (nr - 1) * 6);
+        for row in 0..nr - 1 {
+            for col in 0..nc - 1 {
+                let i00 = (row * nc + col) as u32;
+                let i10 = i00 + 1;
+                let i01 = ((row + 1) * nc + col) as u32;
+                let i11 = i01 + 1;
+                next_idx.extend_from_slice(&[i00, i01, i11, i00, i11, i10]);
+            }
+        }
+        pos = next;
+        c = nc;
+        r = nr;
+        idx = next_idx;
+    }
+    (pos, c, r, idx)
+}
+
+fn hem_wave(u: f32, seed: u32) -> f32 {
+    let a = fbm(Vec3::new(u * 2.4, 0.2, 0.1), seed.wrapping_add(5));
+    let b = fbm(Vec3::new(u * 5.1, 1.4, 0.3), seed.wrapping_add(8));
+    (a * 0.68 + b * 0.32).clamp(0.0, 1.0)
+}
+
+fn apply_ragged_hem(positions: &mut [Vec3], cols: usize, rows: usize, ragged: f32, seed: u32) {
+    for col in 0..cols {
+        let u = col as f32 / (cols - 1).max(1) as f32;
+        let wave = hem_wave(u, seed);
+        let drop = ragged * (0.08 + 0.42 * wave);
+        let sway = (fbm(Vec3::new(u * 3.0, 1.7, 0.2), seed.wrapping_add(9)) - 0.5) * ragged * 0.08;
+        for row in (rows * 2 / 3)..rows {
+            let t = (row as f32 / (rows - 1) as f32 - 0.66).max(0.0) / 0.34;
+            let idx = row * cols + col;
+            positions[idx].y -= drop * t * t * 0.22;
+            positions[idx].x += sway * t;
+            positions[idx].z += (wave - 0.5) * ragged * 0.04 * t;
+        }
+    }
+}
+
+fn hole_field(p: Vec3, seed: u32) -> f32 {
+    let n = fbm(p * 7.4, seed.wrapping_add(21));
+    let warp = fbm(p * 3.1 + Vec3::new(1.7, 0.4, 2.2), seed.wrapping_add(27));
+    (n * 0.72 + warp * 0.28).clamp(0.0, 1.0)
 }
 
 fn circle_profile(radius: f32, segs: u32) -> Vec<glam::Vec2> {
@@ -707,31 +1040,44 @@ fn sample_pattern(spec: &CarveSpec, u: f32, v: f32) -> f32 {
 }
 
 fn skull_height(u: f32, v: f32) -> f32 {
-    let cranium = ((1.0 - (u * u * 1.55 + (v - 0.18) * (v - 0.18) * 1.7)).max(0.0)).powf(0.38);
-    let jaw = ((1.0 - (u * u * 2.4 + (v + 0.50) * (v + 0.50) * 4.6)).max(0.0)) * 0.8;
-    let mut h = cranium.max(jaw);
-    let socket = |cx: f32, cy: f32| {
-        let d = ((u - cx) * (u - cx) * 1.15 + (v - cy) * (v - cy) * 1.55).sqrt();
-        (1.0 - d / 0.28).clamp(0.0, 1.0).powf(0.55)
+    let ellipsoid = |cx: f32, cy: f32, rx: f32, ry: f32, power: f32| {
+        let d = ((u - cx) / rx).powi(2) + ((v - cy) / ry).powi(2);
+        (1.0 - d).max(0.0).powf(power)
     };
-    h -= socket(-0.30, 0.10) * 1.35;
-    h -= socket(0.30, 0.10) * 1.35;
-    let nasal = ((1.0 - (u * u * 28.0 + (v + 0.12) * (v + 0.12) * 14.0)).max(0.0)) * 1.15;
-    h -= nasal;
-    // Cheek hollows keep the sockets from merging into one bowl.
-    h -= socket(-0.42, -0.12) * 0.35;
-    h -= socket(0.42, -0.12) * 0.35;
-    if v < -0.28 && v > -0.58 && u.abs() < 0.36 {
-        let tooth = ((u * 18.0).sin().abs() * 0.34) + 0.28;
-        h = h.max(tooth);
-        if (u * 18.0).sin().abs() < 0.18 {
-            h -= 0.16;
-        }
+    let cranium = ellipsoid(0.0, 0.20, 0.62, 0.58, 0.42);
+    let jaw = ellipsoid(0.0, -0.46, 0.40, 0.28, 0.55) * 0.72;
+    let cheek_l = ellipsoid(-0.34, -0.10, 0.22, 0.20, 0.7) * 0.28;
+    let cheek_r = ellipsoid(0.34, -0.10, 0.22, 0.20, 0.7) * 0.28;
+    let mut h = cranium.max(jaw) + cheek_l + cheek_r;
+
+    // Brow ridge sits proud of the sockets.
+    let brow = ellipsoid(0.0, 0.28, 0.52, 0.12, 0.65) * 0.34;
+    h += brow;
+
+    let socket = |cx: f32| {
+        let d = ((u - cx) / 0.20).powi(2) + ((v - 0.08) / 0.17).powi(2);
+        (1.0 - d).max(0.0).powf(0.72)
+    };
+    h -= socket(-0.26) * 1.15;
+    h -= socket(0.26) * 1.15;
+
+    let nasal = {
+        let d = (u / 0.09).powi(2) + ((v + 0.16) / 0.16).powi(2);
+        (1.0 - d).max(0.0).powf(0.8)
+    };
+    h -= nasal * 0.95;
+
+    // Mouth cavity under a thin tooth band.
+    let mouth = ellipsoid(0.0, -0.40, 0.30, 0.10, 0.7);
+    h -= mouth * 0.38;
+    if v < -0.30 && v > -0.50 && u.abs() < 0.28 {
+        let tooth = ((u * 22.0).cos() * 0.5 + 0.5).powf(1.6);
+        h += tooth * 0.16 * (1.0 - (u.abs() / 0.28));
     }
-    if v > 0.26 && v < 0.48 && u.abs() < 0.58 {
-        h += 0.28;
-    }
-    h.clamp(0.0, 1.0)
+
+    // Soft silhouette so the stamp fades into the hammer face.
+    let mask = ellipsoid(0.0, -0.04, 0.78, 0.92, 0.35);
+    (h * mask).clamp(0.0, 1.35)
 }
 
 fn rivet_height(u: f32, v: f32) -> f32 {
@@ -988,6 +1334,12 @@ mod tests {
         )
         .expect("carve");
         carved.validate().expect("carved valid");
+        let brow = skull_height(0.0, 0.28);
+        let socket = skull_height(-0.26, 0.08);
+        assert!(
+            socket < brow - 0.25,
+            "skull sockets should sit below the brow, socket={socket} brow={brow}"
+        );
 
         let mut stack = ModifierStack::new(base);
         stack.push(crate::poly_edit::Modifier::Weather {
