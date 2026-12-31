@@ -6,6 +6,7 @@ Headless 3D asset production pipeline for `rndr` — bridging organic high-densi
 
 ### Wave 1 — Sculpting & Production Hard-Surface Modeling
 - **`sdf_sculpt`**: Sparse chunked voxel SDF remeshing (analytic primitives + smooth CSG unions/subtractions for organic body/horn/limb merges), Surface Nets extraction with analytic SDF normals, multiresolution displacement layers, and brush alpha stamps.
+- **`sculpt_stroke`**: Curve strokes on a multires stack (`MultiresStrokeSpec`) with clay, inflate, pinch, crease, smooth, and flatten brushes, optional axis mirroring, procedural wrinkle/crack/pore/scar alphas, and grayscale PNG masks.
 - **`poly_edit`**: Production half-edge mesh topology (`HalfEdgeMesh`) with edge loops/rings, inset, extrude, bridge, weld, per-edge bevel weights, UV seams, hard/weighted normals, non-destructive `ModifierStack`, kitbash hierarchy/pivots, and `rndr_motion::Form` / `Design` CAD bridging.
 
 ### Wave 2 — Baking, Geometry-Aware Materials, Creature Rigging & Incremental DAG

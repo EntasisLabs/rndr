@@ -916,6 +916,7 @@ fn asset_fidelity_v2_multires_supersampled_bake_tangents_pbr_extensions_and_stre
             base_mesh,
             subdivision_levels: 1,
             stamps,
+            strokes: Vec::new(),
         },
     );
     recipe.retopo = RetopoStageSpec {

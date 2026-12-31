@@ -7,6 +7,8 @@
 //! - [`sdf_sculpt`]: sparse chunked voxel SDF remeshing, smooth organic CSG,
 //!   Surface Nets manifold extraction, multiresolution displacement layers, and
 //!   procedural brush alphas.
+//! - [`sculpt_stroke`]: curve-driven clay/inflate/pinch/crease/smooth/flatten
+//!   brushes with mirror symmetry and creature-skin alphas.
 //! - [`poly_edit`]: production half-edge topology ([`HalfEdgeMesh`]), edge loop
 //!   and ring tools, inset/extrude/bridge/weld/bevel, hard normals,
 //!   non-destructive [`ModifierStack`], and [`KitbashAssembly`] over
@@ -51,6 +53,7 @@ pub mod material_stack;
 pub mod party_gear;
 pub mod poly_edit;
 pub mod recipe;
+pub mod sculpt_stroke;
 pub mod sdf_sculpt;
 
 pub use bake::{
@@ -103,6 +106,10 @@ pub use recipe::{
     MaterialStageSpec, MeshArtifact, MultiresAlphaKind, MultiresStampSpec, PipelineCache,
     PipelineStageExecutor, RetopoStageSpec, RigArtifact, RigStageSpec, StageHash, StageKind,
     StagePayload, StageRunRecord,
+};
+pub use sculpt_stroke::{
+    apply_stroke, apply_strokes, decode_grayscale_alpha_png, load_grayscale_alpha_png,
+    MultiresStrokeSpec, SculptBrushKind, StrokeAlpha, StrokeCurveKind, StrokePoint,
 };
 pub use sdf_sculpt::{
     extract_surface_mesh, extract_surface_nets, ExtractedMesh, MultiresAlpha, MultiresLevel,

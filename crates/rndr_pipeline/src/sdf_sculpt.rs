@@ -1587,6 +1587,38 @@ impl MultiresSculpt {
             .collect()
     }
 
+    /// Applies world-space vertex deltas at `level` by converting them into
+    /// tangent-space displacements, then reconstructs the hierarchy.
+    ///
+    /// `deltas` must match the vertex count at `level`. Zero or non-finite
+    /// deltas are skipped. Callers use this for sculpt brushes that move
+    /// vertices off the local normal (pinch, flatten, smooth).
+    pub fn apply_world_deltas(&mut self, level: usize, deltas: &[Vec3]) {
+        if level >= self.levels.len() {
+            return;
+        }
+        let frames = {
+            let lvl = &self.levels[level];
+            if deltas.len() != lvl.positions.len() {
+                return;
+            }
+            compute_tangent_frames(&lvl.positions, &lvl.faces, &lvl.ref_neighbors)
+        };
+        {
+            let lvl = &mut self.levels[level];
+            for (i, delta) in deltas.iter().enumerate() {
+                if !delta.is_finite() || delta.length_squared() <= 1e-20 {
+                    continue;
+                }
+                let (tu, tv, n) = frames[i];
+                lvl.displacements[i][0] += delta.dot(tu);
+                lvl.displacements[i][1] += delta.dot(tv);
+                lvl.displacements[i][2] += delta.dot(n);
+            }
+        }
+        self.reconstruct_fine();
+    }
+
     /// Exports the reconstructed mesh at `level` (clamped to [`Self::max_level`])
     /// as an [`ExtractedMesh`] with smooth area-weighted unit normals.
     pub fn active_mesh(&self, level: usize) -> ExtractedMesh {
@@ -1724,7 +1756,7 @@ fn push_unique(list: &mut Vec<u32>, value: u32) {
     }
 }
 
-fn flatten_faces(faces: &[[u32; 3]]) -> Vec<u32> {
+pub(crate) fn flatten_faces(faces: &[[u32; 3]]) -> Vec<u32> {
     let mut out = Vec::with_capacity(faces.len() * 3);
     for &[a, b, c] in faces {
         out.push(a);
@@ -1734,7 +1766,7 @@ fn flatten_faces(faces: &[[u32; 3]]) -> Vec<u32> {
     out
 }
 
-fn compute_smooth_vertex_normals(positions: &[Vec3], indices: &[u32]) -> Vec<Vec3> {
+pub(crate) fn compute_smooth_vertex_normals(positions: &[Vec3], indices: &[u32]) -> Vec<Vec3> {
     let count = positions.len();
     let mut accum = vec![DVec3::ZERO; count];
 
