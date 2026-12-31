@@ -2457,7 +2457,11 @@ impl HalfEdgeMesh {
     }
 
     /// Merges multiple transformed or raw meshes into a single [`HalfEdgeMesh`].
-    fn merge_meshes(parts: &[(HalfEdgeMesh, Mat4)]) -> Result<Self, String> {
+    ///
+    /// Disconnected solids (chain links, kitbash parts, cloth panels) stay as
+    /// separate manifold shells inside one mesh. A negative-determinant transform
+    /// flips winding so mirrored instances keep outward normals.
+    pub fn merge_meshes(parts: &[(HalfEdgeMesh, Mat4)]) -> Result<Self, String> {
         let mut vertices = Vec::new();
         let mut faces = Vec::new();
         let mut edge_attrs: HashMap<(u32, u32), EdgeAttrs> = HashMap::new();
@@ -2591,6 +2595,38 @@ pub enum Modifier {
         /// Axis of rotation passing through the origin.
         axis: SymmetryAxis,
     },
+    /// Edge chips, dents, and noise-based surface roughening for metal, stone, and wood.
+    Weather {
+        /// Edge-chip strength in `0.0..=1.0`.
+        chip: f32,
+        /// Dent strength in `0.0..=1.0`.
+        dent: f32,
+        /// High-frequency roughness amplitude in mesh units.
+        rough: f32,
+        /// Deterministic seed for chips, dents, and noise.
+        seed: u32,
+    },
+    /// Emboss or deboss a relief pattern onto faces that look along `direction`.
+    Carve {
+        /// Procedural pattern, or a grayscale height field when [`CarvePattern::HeightMap`].
+        pattern: crate::hard_surface::CarvePattern,
+        /// Push vertices out (`Emboss`) or in (`Deboss`).
+        mode: crate::hard_surface::CarveMode,
+        /// World-space projection origin on the target surface.
+        origin: Vec3,
+        /// Projection direction (typically the outward face normal).
+        direction: Vec3,
+        /// World-space half-width of the relief stamp.
+        extent: f32,
+        /// Signed displacement scale in mesh units.
+        strength: f32,
+        /// Optional grayscale height samples in row-major `0.0..=1.0`.
+        height_map: Vec<f32>,
+        /// Height-map width in texels (`0` when unused).
+        height_width: u32,
+        /// Height-map height in texels (`0` when unused).
+        height_height: u32,
+    },
 }
 
 /// Non-destructive modifier stack over an immutable base [`HalfEdgeMesh`].
@@ -2642,19 +2678,57 @@ impl ModifierStack {
 }
 
 fn apply_modifier(mesh: &HalfEdgeMesh, modifier: &Modifier) -> Result<HalfEdgeMesh, String> {
-    match *modifier {
+    match modifier {
         Modifier::Mirror {
             axis,
             weld_threshold,
-        } => apply_mirror(mesh, axis, weld_threshold),
-        Modifier::Solidify { thickness } => apply_solidify(mesh, thickness),
+        } => apply_mirror(mesh, *axis, *weld_threshold),
+        Modifier::Solidify { thickness } => apply_solidify(mesh, *thickness),
         Modifier::Bevel {
             width,
             only_weighted,
-        } => apply_bevel_modifier(mesh, width, only_weighted),
-        Modifier::Subdivide { levels } => apply_subdivide(mesh, levels),
-        Modifier::LinearArray { count, offset } => apply_linear_array(mesh, count, offset),
-        Modifier::RadialArray { count, axis } => apply_radial_array(mesh, count, axis),
+        } => apply_bevel_modifier(mesh, *width, *only_weighted),
+        Modifier::Subdivide { levels } => apply_subdivide(mesh, *levels),
+        Modifier::LinearArray { count, offset } => apply_linear_array(mesh, *count, *offset),
+        Modifier::RadialArray { count, axis } => apply_radial_array(mesh, *count, *axis),
+        Modifier::Weather {
+            chip,
+            dent,
+            rough,
+            seed,
+        } => crate::hard_surface::apply_weather(
+            mesh,
+            &crate::hard_surface::WeatherSpec {
+                chip: *chip,
+                dent: *dent,
+                rough: *rough,
+                seed: *seed,
+            },
+        ),
+        Modifier::Carve {
+            pattern,
+            mode,
+            origin,
+            direction,
+            extent,
+            strength,
+            height_map,
+            height_width,
+            height_height,
+        } => crate::hard_surface::apply_carve(
+            mesh,
+            &crate::hard_surface::CarveSpec {
+                pattern: *pattern,
+                mode: *mode,
+                origin: *origin,
+                direction: *direction,
+                extent: *extent,
+                strength: *strength,
+                height_map: height_map.clone(),
+                height_width: *height_width,
+                height_height: *height_height,
+            },
+        ),
     }
 }
 

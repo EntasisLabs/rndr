@@ -11,6 +11,9 @@
 //!   and ring tools, inset/extrude/bridge/weld/bevel, hard normals,
 //!   non-destructive [`ModifierStack`], and [`KitbashAssembly`] over
 //!   [`rndr_motion::Form`].
+//! - [`hard_surface`]: interlocking chain links, rope/strap/belt sweeps along a
+//!   spline or helix, weather (chips, dents, roughness), relief carving, and
+//!   torn cloth hems.
 //! - [`bake`]: feature-guided auto-retopology ([`auto_retopologize`]),
 //!   conformal UV unwrapping with 90°-rotated skyline packing
 //!   ([`unwrap_and_pack_uvs_with_options`], [`compute_uv_stretch`]),
@@ -47,6 +50,7 @@ pub mod bundle;
 pub mod clutter;
 pub mod creature;
 pub mod env_kit;
+pub mod hard_surface;
 pub mod material_stack;
 pub mod party_gear;
 pub mod poly_edit;
@@ -83,6 +87,11 @@ pub use env_kit::{
     SplineRoadSpec, SplineSample, SplineStairsBuild, SplineStairsSpec, StoneRuinsBuild,
     StoneRuinsSpec, ThatchCottageBuild, ThatchCottageSpec, TimberStructureBuild,
     TimberStructureKind, TimberStructureSpec, WorldSpline,
+};
+pub use hard_surface::{
+    apply_carve, apply_weather, build_chain_mesh, decode_height_png, mesh_bounds, tear_cloth_mesh,
+    wrap_helix_path, CarveMode, CarvePattern, CarveSpec, ChainKind, ChainSpec, MeshBounds,
+    WeatherSpec,
 };
 pub use material_stack::{
     CustomMaskBitmap, LayerSurface, LinearRgb, MaterialLayer, MaterialStack, SmartMask,
