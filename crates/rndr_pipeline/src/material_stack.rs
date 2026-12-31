@@ -1503,24 +1503,27 @@ impl MaterialStack {
         exposed_bone: LinearRgb,
     ) -> Self {
         let blood_mask = SmartMask::Cavity {
-            ao_weight: 0.55,
-            curvature_weight: 0.70,
-            contrast: 1.55,
+            ao_weight: 0.62,
+            curvature_weight: 0.78,
+            contrast: 1.72,
         }
-        .multiply(SmartMask::HeightGradient {
-            from_y: 1.35,
-            to_y: 0.15,
-        })
-        .breakup(9.0, 0.42, 1201);
+        .multiply(
+            SmartMask::HeightGradient {
+                from_y: 1.55,
+                to_y: 0.05,
+            }
+            .levels(0.18, 1.0, 0.85),
+        )
+        .breakup(10.0, 0.48, 1201);
 
         Self::new("Creature Flesh")
             .with_bump_strength(2.1)
             .with_patina_strength(0.90)
             .with_layer(MaterialLayer::new(
                 "Base Flesh",
-                LayerSurface::solid(flesh, 0.58, 0.0)
-                    .with_height(0.10)
-                    .with_variation(0.11, 12.0, 1103),
+                LayerSurface::solid(flesh, 0.50, 0.0)
+                    .with_height(0.12)
+                    .with_variation(0.14, 13.0, 1103),
                 SmartMask::Full,
             ))
             .with_layer(
@@ -1540,10 +1543,10 @@ impl MaterialStack {
             .with_layer(
                 MaterialLayer::new(
                     "Dried Blood",
-                    LayerSurface::solid(dried_blood, 0.46, 0.0).with_height(-0.04),
+                    LayerSurface::solid(dried_blood, 0.38, 0.0).with_height(-0.06),
                     blood_mask,
                 )
-                .with_opacity(0.78),
+                .with_opacity(0.88),
             )
             .with_layer(
                 MaterialLayer::new(
@@ -1586,13 +1589,13 @@ impl MaterialStack {
             .with_patina_strength(0.82)
             .with_layer(MaterialLayer::new(
                 "Chain Iron",
-                LayerSurface::solid(iron, 0.42, 0.92).with_variation(0.08, 14.0, 1301),
+                LayerSurface::solid(iron, 0.36, 0.96).with_variation(0.10, 16.0, 1301),
                 SmartMask::Full,
             ))
             .with_layer(
                 MaterialLayer::new(
                     "Cavity Rust",
-                    LayerSurface::solid(rust, 0.78, 0.18).with_height(-0.16),
+                    LayerSurface::solid(rust, 0.86, 0.08).with_height(-0.18),
                     SmartMask::Cavity {
                         ao_weight: 0.80,
                         curvature_weight: 0.50,
@@ -1605,8 +1608,8 @@ impl MaterialStack {
                     })
                     .breakup(8.0, 0.40, 1321),
                 )
-                .with_opacity(0.86)
-                .with_blend_mode(StackBlendMode::Multiply),
+                .with_opacity(0.90)
+                .with_blend_mode(StackBlendMode::Normal),
             )
             .with_layer(
                 MaterialLayer::new(
