@@ -164,13 +164,16 @@ pub fn apply_stroke(
     let mut positions = lvl.positions.clone();
     let faces = lvl.faces.clone();
     let mut total = vec![Vec3::ZERO; positions.len()];
+    // Strength is authored per stroke. Scale each dab by spacing so a dense
+    // resample does not stack the same displacement dozens of times.
+    let dab_strength = stroke.strength * stroke.spacing.abs().clamp(0.08, 1.5);
     for dab in &dabs {
         accumulate_dab(
             &mut positions,
             &mut total,
             &faces,
             stroke.brush,
-            stroke.strength,
+            dab_strength,
             dab,
             &alpha,
         );
@@ -186,7 +189,7 @@ pub fn apply_stroke(
                 &mut total,
                 &faces,
                 stroke.brush,
-                stroke.strength,
+                dab_strength,
                 &mirrored,
                 &alpha,
             );
@@ -847,7 +850,7 @@ mod tests {
         let front_z = rest.positions.iter().map(|p| p.z).fold(0.0_f32, f32::max);
         let mut stroke = stroke_on_front(SculptBrushKind::Crease, None);
         stroke.alpha = StrokeAlpha::SoftDome;
-        stroke.strength = 0.08;
+        stroke.strength = 0.24;
         stroke.points = vec![
             StrokePoint {
                 position: Vec3::new(0.0, -0.18, front_z),
