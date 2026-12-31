@@ -65,7 +65,7 @@ use crate::poly_edit::{
 };
 use crate::sdf_sculpt::{
     extract_surface_mesh, ExtractedMesh, MultiresAlpha, MultiresSculpt, SdfBoolOp, SdfField,
-    SdfPrimitive, SparseSdfGrid,
+    SdfMirror, SdfNoiseKind, SdfPrimitive, SparseSdfGrid,
 };
 
 /// FNV-1a 64-bit offset basis.
@@ -770,8 +770,119 @@ fn hash_sdf_field(h: &mut HashBuilder, field: &SdfField) {
                     .write_f32(major_extent)
                     .write_f32(minor_thickness);
             }
+            SdfPrimitive::SplineTube {
+                ref points,
+                ref radii,
+            } => {
+                h.write_u8(7).write_usize(points.len());
+                for point in points.iter() {
+                    h.write_vec3(*point);
+                }
+                h.write_usize(radii.len());
+                for radius in radii.iter() {
+                    h.write_f32(*radius);
+                }
+            }
+            SdfPrimitive::Muscle {
+                origin,
+                insertion,
+                origin_radius,
+                insertion_radius,
+                belly_radius,
+            } => {
+                h.write_u8(8)
+                    .write_vec3(origin)
+                    .write_vec3(insertion)
+                    .write_f32(origin_radius)
+                    .write_f32(insertion_radius)
+                    .write_f32(belly_radius);
+            }
+            SdfPrimitive::LongBone {
+                start,
+                end,
+                shaft_radius,
+                condyle_radius,
+            } => {
+                h.write_u8(9)
+                    .write_vec3(start)
+                    .write_vec3(end)
+                    .write_f32(shaft_radius)
+                    .write_f32(condyle_radius);
+            }
+            SdfPrimitive::Rib {
+                center,
+                axis,
+                radius,
+                thickness,
+                arc_radians,
+                start_radians,
+            } => {
+                h.write_u8(10)
+                    .write_vec3(center)
+                    .write_vec3(axis)
+                    .write_f32(radius)
+                    .write_f32(thickness)
+                    .write_f32(arc_radians)
+                    .write_f32(start_radians);
+            }
+            SdfPrimitive::Skull {
+                center,
+                half_extents,
+            } => {
+                h.write_u8(11).write_vec3(center).write_vec3(half_extents);
+            }
+            SdfPrimitive::SpiralHorn {
+                base,
+                tip,
+                helix_radius,
+                turns,
+                base_thickness,
+                tip_thickness,
+            } => {
+                h.write_u8(12)
+                    .write_vec3(base)
+                    .write_vec3(tip)
+                    .write_f32(helix_radius)
+                    .write_f32(turns)
+                    .write_f32(base_thickness)
+                    .write_f32(tip_thickness);
+            }
         }
         h.write_u32(node.material_id);
+        h.write_vec3(node.transform.pivot)
+            .write_f32(node.transform.rotation.x)
+            .write_f32(node.transform.rotation.y)
+            .write_f32(node.transform.rotation.z)
+            .write_f32(node.transform.rotation.w)
+            .write_vec3(node.transform.scale);
+        h.write_u8(match node.mirror {
+            SdfMirror::X => 1,
+            SdfMirror::Y => 2,
+            SdfMirror::Z => 3,
+            SdfMirror::None => 0,
+        });
+    }
+    h.write_usize(field.displacements.len());
+    for displacement in &field.displacements {
+        h.write_u8(match displacement.kind {
+            SdfNoiseKind::Fbm => 0,
+            SdfNoiseKind::Ridged => 1,
+            SdfNoiseKind::Voronoi => 2,
+        })
+        .write_f32(displacement.amplitude)
+        .write_f32(displacement.frequency)
+        .write_u32(displacement.octaves)
+        .write_u32(displacement.seed)
+        .write_f32(displacement.mask_radius)
+        .write_f32(displacement.mask_falloff);
+        match displacement.mask_center {
+            Some(center) => {
+                h.write_u8(1).write_vec3(center);
+            }
+            None => {
+                h.write_u8(0);
+            }
+        }
     }
 }
 
