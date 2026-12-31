@@ -300,8 +300,8 @@ fn resample_stroke(stroke: &MultiresStrokeSpec) -> Vec<Dab> {
             continue;
         }
         let dir = delta / dist;
-        let radius = 0.5 * (a.radius + b.radius);
-        let step = (radius * spacing_frac).max(1e-4);
+        let dab_extent = 0.5 * (a.radius + b.radius);
+        let step = (dab_extent * spacing_frac).max(1e-4);
         let mut traveled = step - carry;
         while traveled <= dist {
             let t = (traveled / dist).clamp(0.0, 1.0);
