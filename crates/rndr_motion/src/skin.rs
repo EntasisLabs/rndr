@@ -674,6 +674,7 @@ impl Skins {
                 piece.pbr.metallic_roughness_texture,
                 piece.pbr.normal_texture,
                 piece.pbr.occlusion_texture,
+                piece.pbr.height_texture,
             ]
             .into_iter()
             .flatten()
@@ -721,10 +722,22 @@ impl Skins {
                     .emissive_texture
                     .and_then(|i| srgb_views.get(i)?.as_ref())
                     .unwrap_or(&white_srgb);
+                let height_tex = piece
+                    .pbr
+                    .height_texture
+                    .and_then(|i| linear_views.get(i)?.as_ref())
+                    .unwrap_or(&white_linear);
                 self.upload_piece(
                     cx,
                     piece,
-                    [base_tex, mr_tex, normal_tex, ao_tex, emissive_tex],
+                    [
+                        base_tex,
+                        mr_tex,
+                        normal_tex,
+                        ao_tex,
+                        emissive_tex,
+                        height_tex,
+                    ],
                     has_normal_map,
                 )
             })
@@ -743,7 +756,7 @@ impl Skins {
         &self,
         cx: &EffectContext<'_>,
         piece: &Piece,
-        textures: [&wgpu::TextureView; 5],
+        textures: [&wgpu::TextureView; 6],
         has_normal_map: bool,
     ) -> LoadedPiece {
         let two_sided = f32::from(u8::from(piece.two_sided));
@@ -781,11 +794,12 @@ impl Skins {
             let (sin_r, cos_r) = (-map.rotation).sin_cos();
             mat_floats.extend([cos_r, sin_r, map.tex_coord as f32, f32::from(present)]);
         }
+        let has_height = piece.pbr.height_texture.is_some() && piece.pbr.parallax_scale > 0.0;
         mat_floats.extend([
             piece.pbr.stuff.number(),
             piece.pbr.subsurface_extent,
-            0.0,
-            0.0,
+            piece.pbr.parallax_scale,
+            f32::from(u8::from(has_height)),
         ]);
         mat_floats.extend([
             piece.pbr.clearcoat_factor,
@@ -844,6 +858,10 @@ impl Skins {
                 wgpu::BindGroupEntry {
                     binding: 6,
                     resource: mat_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 7,
+                    resource: wgpu::BindingResource::TextureView(textures[5]),
                 },
             ],
         });

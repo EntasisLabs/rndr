@@ -130,6 +130,10 @@ pub(crate) struct PbrMaterial {
     pub occlusion_texture: Option<usize>,
     /// Index into [`super::Model::pictures`] for the emissive map (sRGB).
     pub emissive_texture: Option<usize>,
+    /// Index into [`super::Model::pictures`] for the baked height map (`extras.rndr_bake_maps.height`).
+    pub height_texture: Option<usize>,
+    /// Parallax offset scale in UV units (`extras.rndr_bake_maps.parallax_scale`).
+    pub parallax_scale: f32,
     /// UV channel and transform for `[base, metallic_roughness, normal, occlusion, emissive]`.
     pub uv_maps: [UvMap; 5],
     /// Whether `KHR_materials_unlit` is active on this material.
@@ -168,6 +172,8 @@ impl Default for PbrMaterial {
             normal_texture: None,
             occlusion_texture: None,
             emissive_texture: None,
+            height_texture: None,
+            parallax_scale: 0.0,
             uv_maps: [UvMap::default(); 5],
             unlit: false,
             stuff: Stuff::Plain,
@@ -213,6 +219,10 @@ pub(crate) struct RawMaterialInfo {
     pub subsurface_color: [f32; 3],
     /// Subsurface scatter distance in meters (`extras.rndr_subsurface.extent`).
     pub subsurface_extent: f32,
+    /// Baked height-map texture index from `extras.rndr_bake_maps.height.texture`.
+    pub height_texture: Option<usize>,
+    /// Parallax scale from `extras.rndr_bake_maps.parallax_scale`.
+    pub parallax_scale: f32,
 }
 
 fn json_uv_transform(tex_obj: Option<&serde_json::Value>, base_tex_coord: u32) -> Option<UvMap> {
@@ -352,6 +362,8 @@ pub(crate) fn raw_material_info(file: &[u8]) -> Vec<RawMaterialInfo> {
                 .map_or(0.0, |v| sanitize_finite(v as f32, 0.0));
             let (subsurface_strength, subsurface_color, subsurface_extent) =
                 json_subsurface(mat.get("extras"));
+            let (height_texture, parallax_scale) =
+                json_bake_maps(mat.get("extras"), root.get("textures"));
             RawMaterialInfo {
                 explicit_mr,
                 normal_xform: json_uv_transform(normal_obj, normal_tc),
@@ -366,9 +378,41 @@ pub(crate) fn raw_material_info(file: &[u8]) -> Vec<RawMaterialInfo> {
                 subsurface_strength,
                 subsurface_color,
                 subsurface_extent,
+                height_texture,
+                parallax_scale,
             }
         })
         .collect()
+}
+
+fn json_bake_maps(
+    extras: Option<&serde_json::Value>,
+    textures: Option<&serde_json::Value>,
+) -> (Option<usize>, f32) {
+    let Some(maps) = extras.and_then(|e| e.get("rndr_bake_maps")) else {
+        return (None, 0.0);
+    };
+    let parallax = maps
+        .get("parallax_scale")
+        .and_then(serde_json::Value::as_f64)
+        .map(|v| v as f32)
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .unwrap_or(0.0)
+        .clamp(0.0, 0.12);
+    let Some(tex_index) = maps
+        .get("height")
+        .and_then(|h| h.get("texture"))
+        .and_then(serde_json::Value::as_u64)
+    else {
+        return (None, parallax);
+    };
+    let image_index = textures
+        .and_then(serde_json::Value::as_array)
+        .and_then(|list| list.get(tex_index as usize))
+        .and_then(|tex| tex.get("source"))
+        .and_then(serde_json::Value::as_u64)
+        .map(|v| v as usize);
+    (image_index, parallax)
 }
 
 impl PbrMaterial {
@@ -511,6 +555,8 @@ impl PbrMaterial {
                 normal_texture,
                 occlusion_texture,
                 emissive_texture,
+                height_texture: raw.height_texture,
+                parallax_scale: raw.parallax_scale,
                 uv_maps,
                 unlit: material.unlit(),
                 stuff: raw.stuff,

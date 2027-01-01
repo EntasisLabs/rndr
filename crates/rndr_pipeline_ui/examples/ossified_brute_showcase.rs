@@ -949,6 +949,7 @@ fn build_cloth_geometry_masks(cloth: &ClothSimulator, size: u32) -> GeometryMask
         world_position,
         world_normal,
         thickness,
+        cavity: Vec::new(),
     }
 }
 

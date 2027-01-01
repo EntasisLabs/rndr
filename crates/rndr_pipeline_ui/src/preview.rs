@@ -466,6 +466,7 @@ pub fn generate_shaderball_masks(size: u32) -> GeometryMasks {
         world_position,
         world_normal,
         thickness,
+        cavity: Vec::new(),
     }
 }
 
@@ -1991,11 +1992,28 @@ impl GeoDeps {
                 self.world_pos = true;
                 self.world_normal = true;
             }
-            SmartMask::HeightBand { .. } => {
+            SmartMask::HeightBand { .. } | SmartMask::HeightGradient { .. } => {
                 self.world_pos = true;
             }
-            SmartMask::Invert(inner) => self.collect(inner),
-            SmartMask::Multiply(a, b) | SmartMask::Max(a, b) => {
+            SmartMask::Cavity { .. } | SmartMask::Occlusion { .. } => {
+                self.ao = true;
+                self.curvature = true;
+            }
+            SmartMask::Convexity { .. } | SmartMask::Concavity { .. } => {
+                self.curvature = true;
+            }
+            SmartMask::Voronoi { .. } => {}
+            SmartMask::Streaks { .. } => {
+                self.world_pos = true;
+            }
+            SmartMask::Invert(inner)
+            | SmartMask::Levels { input: inner, .. }
+            | SmartMask::Breakup { input: inner, .. } => self.collect(inner),
+            SmartMask::Multiply(a, b)
+            | SmartMask::Max(a, b)
+            | SmartMask::Add(a, b)
+            | SmartMask::Subtract(a, b)
+            | SmartMask::Min(a, b) => {
                 self.collect(a);
                 self.collect(b);
             }
@@ -2448,6 +2466,18 @@ pub fn smart_mask_tag(mask: &SmartMask) -> &'static str {
             SmartMask::HeightBand { .. } => "Mud+Recess",
             _ => "MaxMask",
         },
+        SmartMask::Cavity { .. } => "Cavity",
+        SmartMask::Convexity { .. } => "Convexity",
+        SmartMask::Concavity { .. } => "Concavity",
+        SmartMask::Occlusion { .. } => "Occlusion",
+        SmartMask::HeightGradient { .. } => "HeightGradient",
+        SmartMask::Voronoi { .. } => "Voronoi",
+        SmartMask::Streaks { .. } => "Streaks",
+        SmartMask::Add(_, _) => "AddMask",
+        SmartMask::Subtract(_, _) => "SubtractMask",
+        SmartMask::Min(_, _) => "MinMask",
+        SmartMask::Levels { .. } => "Levels",
+        SmartMask::Breakup { .. } => "Breakup",
     }
 }
 
@@ -2495,6 +2525,42 @@ pub fn smart_mask_compact_params(mask: &SmartMask) -> String {
             format!("{} × {}", smart_mask_tag(a), smart_mask_tag(b))
         }
         SmartMask::Max(a, b) => format!("max({}, {})", smart_mask_tag(a), smart_mask_tag(b)),
+        SmartMask::Cavity {
+            ao_weight,
+            curvature_weight,
+            ..
+        } => format!("AO {ao_weight:.2} · Cav {curvature_weight:.2}"),
+        SmartMask::Convexity {
+            threshold,
+            sharpness,
+        } => format!("Curv > {threshold:.2} · sharp {sharpness:.1}"),
+        SmartMask::Concavity {
+            threshold,
+            sharpness,
+        } => format!("Curv < {threshold:.2} · sharp {sharpness:.1}"),
+        SmartMask::Occlusion { contrast } => format!("1-AO · pow {contrast:.2}"),
+        SmartMask::HeightGradient { from_y, to_y } => format!("Y {from_y:.2} → {to_y:.2}"),
+        SmartMask::Voronoi { scale, edges, .. } => {
+            format!(
+                "Cells {scale:.0} · {}",
+                if *edges { "edges" } else { "fill" }
+            )
+        }
+        SmartMask::Streaks { scale, stretch, .. } => {
+            format!("Scale {scale:.1} · stretch {stretch:.1}")
+        }
+        SmartMask::Add(a, b) => format!("{} + {}", smart_mask_tag(a), smart_mask_tag(b)),
+        SmartMask::Subtract(a, b) => format!("{} - {}", smart_mask_tag(a), smart_mask_tag(b)),
+        SmartMask::Min(a, b) => format!("min({}, {})", smart_mask_tag(a), smart_mask_tag(b)),
+        SmartMask::Levels {
+            input, low, high, ..
+        } => format!("{} · [{low:.2}, {high:.2}]", smart_mask_tag(input)),
+        SmartMask::Breakup {
+            input,
+            scale,
+            amount,
+            ..
+        } => format!("{} · noise {scale:.1} ({amount:.2})", smart_mask_tag(input)),
     }
 }
 
@@ -2575,6 +2641,7 @@ pub fn smart_mask_detail(mask: &SmartMask) -> String {
             format!("Multiply({} × {})", smart_mask_tag(a), smart_mask_tag(b))
         }
         SmartMask::Max(a, b) => format!("Max({}, {})", smart_mask_tag(a), smart_mask_tag(b)),
+        other => smart_mask_compact_params(other),
     }
 }
 

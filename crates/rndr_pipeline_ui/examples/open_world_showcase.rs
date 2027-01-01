@@ -773,6 +773,7 @@ fn build_axle07_crawler_asset() -> Result<BuiltAxle07, Box<dyn Error>> {
                 dilation_px: 3,
             },
             supersample: 2,
+            tile_size: 0,
         },
     )?;
 
@@ -1528,6 +1529,7 @@ fn build_ossified_brute_asset(blueprint: &RagdollBlueprint) -> Result<BuiltBrute
                 dilation_px: 3,
             },
             supersample: 2,
+            tile_size: 0,
         },
     )?;
 
@@ -1918,6 +1920,7 @@ fn compile_multires_monolith_bundle() -> Result<BuiltMonolithBundle, Box<dyn Err
                     level: 2,
                 },
             ],
+            strokes: Vec::new(),
         },
     );
     recipe.retopo = RetopoStageSpec {
@@ -1937,6 +1940,7 @@ fn compile_multires_monolith_bundle() -> Result<BuiltMonolithBundle, Box<dyn Err
         thickness_samples: 4,
         dilation_px: 3,
         supersample: 2,
+        ..BakeStageSpec::default()
     };
     recipe.material = MaterialStageSpec {
         preset_name: "weathered_stone".into(),
