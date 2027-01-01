@@ -448,6 +448,7 @@ fn rows_that_are_not_dated_events_are_problems() {
         #[view]
         fn view(&self) -> View<()> {
             MonthView {
+                today: Some(day(12, 25)),
                 events: for n in [1, 2, 3] {
                     match n {
                         1 => CalendarEvent("Dated", key = n, day = day(12, 1)),
