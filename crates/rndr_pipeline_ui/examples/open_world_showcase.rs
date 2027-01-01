@@ -1920,6 +1920,7 @@ fn compile_multires_monolith_bundle() -> Result<BuiltMonolithBundle, Box<dyn Err
                     level: 2,
                 },
             ],
+            strokes: Vec::new(),
         },
     );
     recipe.retopo = RetopoStageSpec {

@@ -64,6 +64,7 @@ use crate::material_stack::{LayerSurface, LinearRgb, MaterialLayer, MaterialStac
 use crate::poly_edit::{
     HalfEdgeMesh, KitbashAssembly, Modifier, ModifierStack, RenderTriMesh, SymmetryAxis,
 };
+use crate::sculpt_stroke::{apply_strokes, MultiresStrokeSpec, StrokeAlpha};
 use crate::sculpt_surface::{
     build_sculpt_surface, SculptSurfaceSpec, DEFAULT_SCULPT_VERTEX_BUDGET,
 };
@@ -359,7 +360,7 @@ pub enum GeometrySource {
         /// Dihedral angle threshold in degrees for automatic hard-normal splitting.
         auto_smooth_deg: f32,
     },
-    /// Multiresolution Loop-subdivision sculpt stack with tangent-space detail stamps.
+    /// Multiresolution Loop-subdivision sculpt stack with stamps and curve strokes.
     Multires {
         /// Editable coarse half-edge control cage converted to level `0`.
         base_mesh: HalfEdgeMesh,
@@ -367,6 +368,9 @@ pub enum GeometrySource {
         subdivision_levels: u32,
         /// Ordered procedural surface displacement stamps applied across levels.
         stamps: Vec<MultiresStampSpec>,
+        /// Ordered sculpt brush strokes applied after [`Self::Multires::stamps`].
+        #[serde(default)]
+        strokes: Vec<MultiresStrokeSpec>,
     },
     /// Dual-contoured, SDF-projected, budgeted Loop surface that keeps analytic detail.
     SculptSurface {
@@ -747,6 +751,7 @@ fn hash_geometry_source(h: &mut HashBuilder, source: &GeometrySource) {
             base_mesh,
             subdivision_levels,
             stamps,
+            strokes,
         } => {
             h.write_u8(3).write_u32(*subdivision_levels);
             hash_half_edge_mesh(h, base_mesh);
@@ -763,6 +768,12 @@ fn hash_geometry_source(h: &mut HashBuilder, source: &GeometrySource) {
                     .write_f32(stamp.strength)
                     .write_u8(alpha_tag)
                     .write_usize(stamp.level);
+            }
+            if !strokes.is_empty() {
+                h.write_usize(strokes.len());
+                for stroke in strokes {
+                    hash_stroke(h, stroke);
+                }
             }
         }
         GeometrySource::SculptSurface {
@@ -803,6 +814,85 @@ fn hash_geometry_source(h: &mut HashBuilder, source: &GeometrySource) {
             }
             hash_sdf_field(h, field);
         }
+    }
+}
+
+fn hash_stroke(h: &mut HashBuilder, stroke: &MultiresStrokeSpec) {
+    use crate::poly_edit::SymmetryAxis;
+    use crate::sculpt_stroke::{SculptBrushKind, StrokeCurveKind};
+
+    let brush_tag = match stroke.brush {
+        SculptBrushKind::Clay => 0u8,
+        SculptBrushKind::Inflate => 1u8,
+        SculptBrushKind::Pinch => 2u8,
+        SculptBrushKind::Crease => 3u8,
+        SculptBrushKind::Smooth => 4u8,
+        SculptBrushKind::Flatten => 5u8,
+    };
+    let curve_tag = match stroke.curve {
+        StrokeCurveKind::Polyline => 0u8,
+        StrokeCurveKind::Spline => 1u8,
+    };
+    h.write_u8(brush_tag)
+        .write_u8(curve_tag)
+        .write_f32(stroke.strength)
+        .write_f32(stroke.spacing)
+        .write_usize(stroke.level);
+    match stroke.mirror {
+        None => {
+            h.write_u8(0);
+        }
+        Some(SymmetryAxis::X) => {
+            h.write_u8(1);
+        }
+        Some(SymmetryAxis::Y) => {
+            h.write_u8(2);
+        }
+        Some(SymmetryAxis::Z) => {
+            h.write_u8(3);
+        }
+    }
+    match &stroke.alpha {
+        StrokeAlpha::SoftDome => {
+            h.write_u8(0);
+        }
+        StrokeAlpha::Wrinkle {
+            frequency,
+            angle_radians,
+        } => {
+            h.write_u8(1)
+                .write_f32(*frequency)
+                .write_f32(*angle_radians);
+        }
+        StrokeAlpha::Crack { seed } => {
+            h.write_u8(2).write_u32(*seed);
+        }
+        StrokeAlpha::Pore { frequency } => {
+            h.write_u8(3).write_f32(*frequency);
+        }
+        StrokeAlpha::Scar => {
+            h.write_u8(4);
+        }
+        StrokeAlpha::Image {
+            width,
+            height,
+            samples,
+        } => {
+            h.write_u8(5).write_u32(*width).write_u32(*height);
+            h.write_usize(samples.len());
+            for sample in samples {
+                h.write_f32(*sample);
+            }
+        }
+        StrokeAlpha::ImagePath { path } => {
+            h.write_u8(6).write_str(path);
+        }
+    }
+    h.write_usize(stroke.points.len());
+    for point in &stroke.points {
+        h.write_vec3(point.position)
+            .write_f32(point.radius)
+            .write_f32(point.pressure);
     }
 }
 
@@ -2723,6 +2813,7 @@ fn evaluate_source_geometry(source: &GeometrySource) -> Result<MeshArtifact, Str
             base_mesh,
             subdivision_levels,
             stamps,
+            strokes,
         } => {
             let sculpt_mesh = base_mesh.to_sculpt_mesh();
             let (raw_positions, _, _, raw_indices) = sculpt_mesh.to_triangles();
@@ -2788,6 +2879,8 @@ fn evaluate_source_geometry(source: &GeometrySource) -> Result<MeshArtifact, Str
                     }
                 }
             }
+
+            apply_strokes(&mut sculpt, strokes)?;
 
             let extracted = sculpt.active_mesh(max_level);
             if extracted.triangle_count() == 0 {
@@ -4157,6 +4250,7 @@ mod tests {
                 base_mesh: base_mesh.clone(),
                 subdivision_levels: 2,
                 stamps,
+                strokes: Vec::new(),
             },
         );
         recipe.retopo.enabled = false;
@@ -4187,6 +4281,7 @@ mod tests {
             base_mesh,
             subdivision_levels: 2,
             stamps: Vec::new(),
+            strokes: Vec::new(),
         })
         .expect("unstamped multires should evaluate");
         assert_eq!(
@@ -4252,6 +4347,72 @@ mod tests {
             StageKind::ALL_ORDERED.to_vec()
         );
         assert!(recompiled.report.stages_cached().is_empty());
+    }
+
+    #[test]
+    fn multires_curve_strokes_displace_and_keep_legacy_stamps() {
+        use crate::sculpt_stroke::{
+            MultiresStrokeSpec, SculptBrushKind, StrokeAlpha, StrokeCurveKind, StrokePoint,
+        };
+
+        let base_mesh = HalfEdgeMesh::box_mesh(Vec3::new(0.5, 0.5, 0.5));
+        let stamps = vec![MultiresStampSpec {
+            center: Vec3::new(0.0, 0.5, 0.0),
+            extent: 0.3,
+            strength: 0.05,
+            alpha: MultiresAlphaKind::SoftDome,
+            level: 2,
+        }];
+        let strokes = vec![MultiresStrokeSpec {
+            brush: SculptBrushKind::Clay,
+            curve: StrokeCurveKind::Spline,
+            points: vec![
+                StrokePoint {
+                    position: Vec3::new(0.2, -0.15, 0.5),
+                    radius: 0.16,
+                    pressure: 1.0,
+                },
+                StrokePoint {
+                    position: Vec3::new(0.28, 0.18, 0.5),
+                    radius: 0.14,
+                    pressure: 0.85,
+                },
+            ],
+            strength: 0.05,
+            spacing: 0.3,
+            alpha: StrokeAlpha::Wrinkle {
+                frequency: 4.0,
+                angle_radians: 0.0,
+            },
+            mirror: Some(SymmetryAxis::X),
+            level: 2,
+        }];
+
+        let stamped_only = evaluate_source_geometry(&GeometrySource::Multires {
+            base_mesh: base_mesh.clone(),
+            subdivision_levels: 2,
+            stamps: stamps.clone(),
+            strokes: Vec::new(),
+        })
+        .expect("legacy stamps should still evaluate");
+        let with_strokes = evaluate_source_geometry(&GeometrySource::Multires {
+            base_mesh,
+            subdivision_levels: 2,
+            stamps,
+            strokes,
+        })
+        .expect("curve strokes should evaluate");
+        assert_eq!(stamped_only.positions.len(), with_strokes.positions.len());
+        let max_disp = stamped_only
+            .positions
+            .iter()
+            .zip(&with_strokes.positions)
+            .map(|(a, b)| a.distance(*b))
+            .fold(0.0_f32, f32::max);
+        assert!(
+            max_disp > 1e-3,
+            "curve strokes should further displace a stamped multires mesh, max_disp={max_disp}"
+        );
     }
 
     #[test]

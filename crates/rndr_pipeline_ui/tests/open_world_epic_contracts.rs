@@ -56,6 +56,7 @@ fn build_multires_carapace_recipe(name: &str, texture_size: u32, rigged: bool) -
             base_mesh,
             subdivision_levels: 1,
             stamps,
+            strokes: Vec::new(),
         },
     );
     recipe.retopo = RetopoStageSpec {
@@ -961,6 +962,7 @@ fn epic_tokyo_multi_lod_textured_streaming_and_gpu_eviction_under_budget() {
                 strength: 0.12,
                 alpha: MultiresAlphaKind::RivetRing,
             }],
+            strokes: Vec::new(),
         },
     );
     tower_recipe.retopo = RetopoStageSpec {
