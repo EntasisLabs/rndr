@@ -98,7 +98,7 @@ pub use env_kit::{
     TimberStructureKind, TimberStructureSpec, WorldSpline,
 };
 pub use hard_surface::{
-    apply_carve, apply_weather, build_chain_mesh, decode_height_png, mesh_bounds, tear_cloth_mesh,
+    apply_carve, apply_weather, build_chain_mesh, decode_height_png, tear_cloth_mesh,
     wrap_helix_path, CarveMode, CarvePattern, CarveSpec, ChainKind, ChainSpec, MeshBounds,
     WeatherSpec,
 };

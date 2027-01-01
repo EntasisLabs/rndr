@@ -229,7 +229,7 @@ fn displace_mesh_micro(
         octaves,
         seed,
         mask_center: None,
-        mask_radius: 0.0,
+        mask_radius: 0.0, // design-lint: unused spherical mask radius when mask_center is None
         mask_falloff: 0.0,
     };
     for (position, normal) in mesh.positions.iter_mut().zip(normals.iter()) {

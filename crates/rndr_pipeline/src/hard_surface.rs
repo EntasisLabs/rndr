@@ -559,6 +559,12 @@ fn densify_region(
             }
         }
         current = split_selected_faces(&current, &grown)?;
+        if current.vertex_count() > crate::sculpt_surface::MAX_SCULPT_VERTEX_BUDGET {
+            return Err(format!(
+                "carve densify exceeded the {} vertex budget",
+                crate::sculpt_surface::MAX_SCULPT_VERTEX_BUDGET
+            ));
+        }
         if current.face_count() > 24000 {
             break;
         }

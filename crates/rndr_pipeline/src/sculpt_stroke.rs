@@ -767,7 +767,9 @@ mod tests {
         ];
         let mut sculpt = MultiresSculpt::from_triangles(positions, faces);
         for _ in 0..levels {
-            sculpt.add_subdivision_level();
+            sculpt
+                .try_add_subdivision_level(crate::sculpt_surface::DEFAULT_SCULPT_VERTEX_BUDGET)
+                .expect("unit-box stroke tests stay inside the vertex budget");
         }
         sculpt
     }

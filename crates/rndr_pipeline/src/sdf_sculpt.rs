@@ -1893,7 +1893,13 @@ impl MultiresSculpt {
 
     /// Appends one new 1-to-4 Loop subdivision level on top of the current finest level
     /// and returns the index of the newly added level.
+    ///
+    /// When the next level would exceed [`crate::MAX_SCULPT_VERTEX_BUDGET`], the
+    /// stack is left unchanged and the current finest level is returned.
     pub fn add_subdivision_level(&mut self) -> usize {
+        if self.next_subdivision_vertex_count() > crate::sculpt_surface::MAX_SCULPT_VERTEX_BUDGET {
+            return self.max_level();
+        }
         let parent = self
             .levels
             .last()

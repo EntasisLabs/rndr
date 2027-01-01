@@ -2926,6 +2926,16 @@ fn apply_bevel_modifier(
 fn apply_subdivide(mesh: &HalfEdgeMesh, levels: u32) -> Result<HalfEdgeMesh, String> {
     let mut current = mesh.clone();
     for _ in 0..levels {
+        let next_vertices = current
+            .vertex_count()
+            .saturating_add(current.edges().len())
+            .saturating_add(current.face_count());
+        if next_vertices > crate::sculpt_surface::MAX_SCULPT_VERTEX_BUDGET {
+            return Err(format!(
+                "poly subdivision exceeded the {} vertex budget",
+                crate::sculpt_surface::MAX_SCULPT_VERTEX_BUDGET
+            ));
+        }
         current = subdivide_catmull_clark_creased(&current)?;
     }
     Ok(current)
