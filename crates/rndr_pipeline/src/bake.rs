@@ -2055,6 +2055,68 @@ impl Default for BakeConfig {
     }
 }
 
+/// Default cinematic-bake memory ceiling: one 4096² map set plus geometry masks
+/// and tile scratch, with headroom, while refusing an 8192² allocation.
+pub const DEFAULT_BAKE_MEMORY_BUDGET: u64 = 3 * 1024 * 1024 * 1024;
+
+/// Bytes retained by one [`BakedMeshMaps`] texel: four `vec3`s, five `f32`
+/// channels, a material id, and a coverage flag.
+pub const BAKED_MAPS_BYTES_PER_TEXEL: u64 = 73;
+
+/// Bytes retained by the [`rndr_motion::GeometryMasks`] derived from a bake.
+pub const GEOMETRY_MASK_BYTES_PER_TEXEL: u64 = 36;
+
+/// Resolves a bake-memory budget. `0` selects [`DEFAULT_BAKE_MEMORY_BUDGET`].
+#[must_use]
+pub const fn resolve_bake_memory_budget(budget_bytes: u64) -> u64 {
+    if budget_bytes == 0 {
+        DEFAULT_BAKE_MEMORY_BUDGET
+    } else {
+        budget_bytes
+    }
+}
+
+/// Estimates peak bytes for one high-to-low bake, including retained maps,
+/// derived geometry masks, and RGSS tile scratch.
+#[must_use]
+pub fn estimate_bake_memory_bytes(
+    width: u32,
+    height: u32,
+    supersample: u32,
+    tile_size: u32,
+) -> u64 {
+    let texels = u64::from(width).saturating_mul(u64::from(height));
+    let maps = texels.saturating_mul(BAKED_MAPS_BYTES_PER_TEXEL);
+    let masks = texels.saturating_mul(GEOMETRY_MASK_BYTES_PER_TEXEL);
+    let tile = u64::from(resolve_bake_tile_size(width, height, tile_size));
+    let tile_texels = tile.saturating_mul(tile);
+    let rgss = if supersample >= 2 {
+        // Four `Vec3`s, five scalars, four material ids, and two counters.
+        tile_texels.saturating_mul(96)
+    } else {
+        0
+    };
+    maps.saturating_add(masks).saturating_add(rgss)
+}
+
+/// Refuses a bake whose estimated peak exceeds `budget_bytes`.
+pub fn check_bake_memory_budget(
+    width: u32,
+    height: u32,
+    supersample: u32,
+    tile_size: u32,
+    budget_bytes: u64,
+) -> Result<u64, String> {
+    let budget = resolve_bake_memory_budget(budget_bytes);
+    let needed = estimate_bake_memory_bytes(width, height, supersample, tile_size);
+    if needed > budget {
+        return Err(format!(
+            "bake memory budget exceeded: {width}x{height} bake needs {needed} bytes, budget is {budget} bytes"
+        ));
+    }
+    Ok(needed)
+}
+
 /// Extended quality options for [`bake_high_to_low_with_options`], pairing
 /// [`BakeConfig`] with per-texel rotated-grid supersampling control.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -2067,6 +2129,9 @@ pub struct BakeQualityOptions {
     /// dimension exceeds 1024, in which case the baker tiles at 512 to cap peak memory.
     #[serde(default)]
     pub tile_size: u32,
+    /// Peak bake allocation in bytes. `0` selects [`DEFAULT_BAKE_MEMORY_BUDGET`].
+    #[serde(default)]
+    pub memory_budget_bytes: u64,
 }
 
 impl Default for BakeQualityOptions {
@@ -2075,6 +2140,7 @@ impl Default for BakeQualityOptions {
             base: BakeConfig::default(),
             supersample: 1,
             tile_size: 0,
+            memory_budget_bytes: DEFAULT_BAKE_MEMORY_BUDGET,
         }
     }
 }
@@ -2364,6 +2430,7 @@ pub fn bake_high_to_low(
         base: *config,
         supersample: 1,
         tile_size: 0,
+        memory_budget_bytes: DEFAULT_BAKE_MEMORY_BUDGET,
     };
     bake_high_to_low_with_options(high_poly, low_poly, &options)
 }
@@ -2403,6 +2470,13 @@ pub fn bake_high_to_low_with_options(
     if low_poly.uvs.len() < low_poly.positions.len() {
         return Err("low-poly mesh is missing per-vertex UV coordinates".to_string());
     }
+    check_bake_memory_budget(
+        config.width,
+        config.height,
+        options.supersample,
+        options.tile_size,
+        options.memory_budget_bytes,
+    )?;
 
     let high_vertex_normals = if high_poly.normals.len() == high_poly.positions.len() {
         high_poly
@@ -5029,6 +5103,7 @@ mod tests {
                 base,
                 supersample: 0,
                 tile_size: 0,
+                memory_budget_bytes: 0,
             },
         )
         .is_err());
@@ -5038,6 +5113,7 @@ mod tests {
             base,
             supersample: 2,
             tile_size: 0,
+            memory_budget_bytes: 0,
         };
         let bake_2x2_a =
             bake_high_to_low_with_options(&high_poly, &low_poly, &opts_2x2).expect("2x2 bake a");
@@ -5325,6 +5401,7 @@ mod tests {
                 base,
                 supersample: 2,
                 tile_size: 0,
+                memory_budget_bytes: 0,
             },
         )
         .expect("untiled bake");
@@ -5335,6 +5412,7 @@ mod tests {
                 base,
                 supersample: 2,
                 tile_size: 8,
+                memory_budget_bytes: 0,
             },
         )
         .expect("tiled bake");

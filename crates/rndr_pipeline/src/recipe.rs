@@ -30,6 +30,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::f32::consts::{PI, TAU};
 use std::fmt;
+use std::sync::Arc;
 use std::time::Instant;
 
 use glam::{Quat, Vec2, Vec3};
@@ -48,9 +49,9 @@ use serde_json::{json, Map, Value};
 
 use crate::bake::BakedMeshMaps;
 use crate::bake::{
-    auto_retopologize, bake_high_to_low_with_options, compute_vertex_tangents, unwrap_and_pack_uvs,
-    BakeConfig, BakeQualityOptions, BakeTriMesh, DensityMask, GuideCurve, RetopoConfig,
-    UvUnwrapConfig,
+    auto_retopologize, bake_high_to_low_with_options, compute_vertex_tangents,
+    resolve_bake_memory_budget, unwrap_and_pack_uvs, BakeConfig, BakeQualityOptions, BakeTriMesh,
+    DensityMask, GuideCurve, RetopoConfig, UvUnwrapConfig,
 };
 use crate::bundle::{
     compute_acmr, optimize_vertex_cache, CollisionProxy, PbrSurfaceHints, ProxyBuildConfig,
@@ -60,7 +61,10 @@ use crate::creature::{
     AnatomyAttachment, CorrectiveShapeSpec, CreatureBaseMesh, CreatureBuilder,
     CreatureMaterialSpec, SkeletonTemplate, SkinBindConfig,
 };
-use crate::material_stack::{LayerSurface, LinearRgb, MaterialLayer, MaterialStack, SmartMask};
+use crate::material_stack::{
+    CustomMaskBitmap, LayerSurface, LinearRgb, MaterialLayer, MaterialStack, SmartMask,
+    StackBlendMode,
+};
 use crate::poly_edit::{
     HalfEdgeMesh, KitbashAssembly, Modifier, ModifierStack, RenderTriMesh, SymmetryAxis,
 };
@@ -474,6 +478,9 @@ pub struct BakeStageSpec {
     /// Viewport parallax scale written into `extras.rndr_bake_maps` (`0` = derive from displacement).
     #[serde(default)]
     pub parallax_scale: f32,
+    /// Peak bake allocation in bytes. `0` selects [`crate::DEFAULT_BAKE_MEMORY_BUDGET`].
+    #[serde(default)]
+    pub memory_budget_bytes: u64,
 }
 
 impl Default for BakeStageSpec {
@@ -492,6 +499,7 @@ impl Default for BakeStageSpec {
             tile_size: 0,
             displacement_range: 0.0,
             parallax_scale: 0.0,
+            memory_budget_bytes: 0,
         }
     }
 }
@@ -513,7 +521,8 @@ pub struct BakeStageResult {
     /// Geometry masks consumed by [`StageKind::MaterialCook`].
     pub masks: GeometryMasks,
     /// Full high-to-low maps, including tangent normals and material IDs.
-    pub maps: Option<BakedMeshMaps>,
+    /// Shared so cache hits and detail-map export do not clone the atlas.
+    pub maps: Option<Arc<BakedMeshMaps>>,
 }
 
 /// Deterministic, hashable configuration for [`StageKind::MaterialCook`].
@@ -669,10 +678,8 @@ impl AssetRecipe {
         hash_material_spec(&mut h_material, &self.material);
         h_material.write_usize(self.material_slots.len());
         for slot in &self.material_slots {
-            h_material
-                .write_u32(slot.slot)
-                .write_str(&slot.name)
-                .write_str(&slot.stack.name);
+            h_material.write_u32(slot.slot).write_str(&slot.name);
+            hash_material_stack(&mut h_material, &slot.stack);
         }
         let material_hash = h_material.finish();
 
@@ -886,6 +893,14 @@ fn hash_stroke(h: &mut HashBuilder, stroke: &MultiresStrokeSpec) {
         }
         StrokeAlpha::ImagePath { path } => {
             h.write_u8(6).write_str(path);
+            match std::fs::read(path) {
+                Ok(bytes) => {
+                    h.write_u8(1).write_usize(bytes.len()).write_bytes(&bytes);
+                }
+                Err(_) => {
+                    h.write_u8(0);
+                }
+            }
         }
     }
     h.write_usize(stroke.points.len());
@@ -1313,7 +1328,286 @@ fn hash_bake_spec(h: &mut HashBuilder, spec: &BakeStageSpec) {
         .write_bool(spec.export_detail_maps)
         .write_u32(spec.tile_size)
         .write_f32(spec.displacement_range)
-        .write_f32(spec.parallax_scale);
+        .write_f32(spec.parallax_scale)
+        .write_u64(resolve_bake_memory_budget(spec.memory_budget_bytes));
+}
+
+fn hash_material_stack(h: &mut HashBuilder, stack: &MaterialStack) {
+    h.write_str(&stack.name)
+        .write_f32(stack.bump_strength)
+        .write_f32(stack.patina_strength)
+        .write_usize(stack.layers.len());
+    for layer in &stack.layers {
+        hash_material_layer(h, layer);
+    }
+}
+
+fn hash_material_layer(h: &mut HashBuilder, layer: &MaterialLayer) {
+    h.write_str(&layer.name)
+        .write_bool(layer.enabled)
+        .write_f32(layer.opacity);
+    let blend_tag = match layer.blend_mode {
+        StackBlendMode::Normal => 0u8,
+        StackBlendMode::Multiply => 1u8,
+        StackBlendMode::Screen => 2u8,
+        StackBlendMode::Overlay => 3u8,
+        StackBlendMode::Add => 4u8,
+        StackBlendMode::Darken => 5u8,
+        StackBlendMode::Lighten => 6u8,
+    };
+    h.write_u8(blend_tag);
+    hash_layer_surface(h, &layer.surface);
+    hash_smart_mask(h, &layer.mask);
+    match &layer.custom_mask {
+        Some(bitmap) => {
+            h.write_bool(true);
+            hash_custom_mask(h, bitmap);
+        }
+        None => {
+            h.write_bool(false);
+        }
+    }
+}
+
+fn hash_layer_surface(h: &mut HashBuilder, surface: &LayerSurface) {
+    h.write_f32(surface.base_color.r)
+        .write_f32(surface.base_color.g)
+        .write_f32(surface.base_color.b)
+        .write_f32(surface.roughness)
+        .write_f32(surface.metallic)
+        .write_f32(surface.height_offset)
+        .write_f32(surface.color_variation)
+        .write_f32(surface.variation_scale)
+        .write_u32(surface.variation_seed);
+}
+
+fn hash_custom_mask(h: &mut HashBuilder, bitmap: &CustomMaskBitmap) {
+    h.write_u32(bitmap.width)
+        .write_u32(bitmap.height)
+        .write_usize(bitmap.values.len());
+    for value in &bitmap.values {
+        h.write_f32(*value);
+    }
+}
+
+fn hash_smart_mask(h: &mut HashBuilder, mask: &SmartMask) {
+    match mask {
+        SmartMask::Full => {
+            h.write_u8(0);
+        }
+        SmartMask::Uniform(value) => {
+            h.write_u8(1).write_f32(*value);
+        }
+        SmartMask::ChamferWear {
+            curvature_threshold,
+            sharpness,
+            scratch_scale,
+            scratch_contrast,
+            seed,
+        } => {
+            h.write_u8(2)
+                .write_f32(*curvature_threshold)
+                .write_f32(*sharpness)
+                .write_f32(*scratch_scale)
+                .write_f32(*scratch_contrast)
+                .write_u32(*seed);
+        }
+        SmartMask::ChippedPaint {
+            curvature_threshold,
+            sharpness,
+            chip_scale,
+            chip_threshold,
+            seed,
+        } => {
+            h.write_u8(3)
+                .write_f32(*curvature_threshold)
+                .write_f32(*sharpness)
+                .write_f32(*chip_scale)
+                .write_f32(*chip_threshold)
+                .write_u32(*seed);
+        }
+        SmartMask::RecessGrime {
+            ao_weight,
+            curvature_weight,
+            contrast,
+            breakup_scale,
+            seed,
+        } => {
+            h.write_u8(4)
+                .write_f32(*ao_weight)
+                .write_f32(*curvature_weight)
+                .write_f32(*contrast)
+                .write_f32(*breakup_scale)
+                .write_u32(*seed);
+        }
+        SmartMask::TopDust {
+            normal_threshold,
+            sharpness,
+            breakup_scale,
+            seed,
+        } => {
+            h.write_u8(5)
+                .write_f32(*normal_threshold)
+                .write_f32(*sharpness)
+                .write_f32(*breakup_scale)
+                .write_u32(*seed);
+        }
+        SmartMask::SubsurfaceThin {
+            max_thickness,
+            softness,
+        } => {
+            h.write_u8(6).write_f32(*max_thickness).write_f32(*softness);
+        }
+        SmartMask::TriplanarNoise {
+            scale,
+            blend_sharpness,
+            octaves,
+            seed,
+        } => {
+            h.write_u8(7)
+                .write_f32(*scale)
+                .write_f32(*blend_sharpness)
+                .write_u32(*octaves)
+                .write_u32(*seed);
+        }
+        SmartMask::FabricWeave {
+            warp_scale,
+            weft_scale,
+            thread_contrast,
+        } => {
+            h.write_u8(8)
+                .write_f32(*warp_scale)
+                .write_f32(*weft_scale)
+                .write_f32(*thread_contrast);
+        }
+        SmartMask::Decal {
+            center,
+            size,
+            rotation_rad,
+            edge_hardness,
+        } => {
+            h.write_u8(9)
+                .write_f32(center[0])
+                .write_f32(center[1])
+                .write_f32(size[0])
+                .write_f32(size[1])
+                .write_f32(*rotation_rad)
+                .write_f32(*edge_hardness);
+        }
+        SmartMask::HeightBand {
+            min_y,
+            max_y,
+            softness,
+        } => {
+            h.write_u8(10)
+                .write_f32(*min_y)
+                .write_f32(*max_y)
+                .write_f32(*softness);
+        }
+        SmartMask::Invert(inner) => {
+            h.write_u8(11);
+            hash_smart_mask(h, inner);
+        }
+        SmartMask::Multiply(a, b) => {
+            h.write_u8(12);
+            hash_smart_mask(h, a);
+            hash_smart_mask(h, b);
+        }
+        SmartMask::Max(a, b) => {
+            h.write_u8(13);
+            hash_smart_mask(h, a);
+            hash_smart_mask(h, b);
+        }
+        SmartMask::Cavity {
+            ao_weight,
+            curvature_weight,
+            contrast,
+        } => {
+            h.write_u8(14)
+                .write_f32(*ao_weight)
+                .write_f32(*curvature_weight)
+                .write_f32(*contrast);
+        }
+        SmartMask::Convexity {
+            threshold,
+            sharpness,
+        } => {
+            h.write_u8(15).write_f32(*threshold).write_f32(*sharpness);
+        }
+        SmartMask::Concavity {
+            threshold,
+            sharpness,
+        } => {
+            h.write_u8(16).write_f32(*threshold).write_f32(*sharpness);
+        }
+        SmartMask::Occlusion { contrast } => {
+            h.write_u8(17).write_f32(*contrast);
+        }
+        SmartMask::HeightGradient { from_y, to_y } => {
+            h.write_u8(18).write_f32(*from_y).write_f32(*to_y);
+        }
+        SmartMask::Voronoi {
+            scale,
+            jitter,
+            edges,
+            seed,
+        } => {
+            h.write_u8(19)
+                .write_f32(*scale)
+                .write_f32(*jitter)
+                .write_bool(*edges)
+                .write_u32(*seed);
+        }
+        SmartMask::Streaks {
+            scale,
+            stretch,
+            seed,
+        } => {
+            h.write_u8(20)
+                .write_f32(*scale)
+                .write_f32(*stretch)
+                .write_u32(*seed);
+        }
+        SmartMask::Add(a, b) => {
+            h.write_u8(21);
+            hash_smart_mask(h, a);
+            hash_smart_mask(h, b);
+        }
+        SmartMask::Subtract(a, b) => {
+            h.write_u8(22);
+            hash_smart_mask(h, a);
+            hash_smart_mask(h, b);
+        }
+        SmartMask::Min(a, b) => {
+            h.write_u8(23);
+            hash_smart_mask(h, a);
+            hash_smart_mask(h, b);
+        }
+        SmartMask::Levels {
+            input,
+            low,
+            high,
+            gamma,
+        } => {
+            h.write_u8(24)
+                .write_f32(*low)
+                .write_f32(*high)
+                .write_f32(*gamma);
+            hash_smart_mask(h, input);
+        }
+        SmartMask::Breakup {
+            input,
+            scale,
+            amount,
+            seed,
+        } => {
+            h.write_u8(25)
+                .write_f32(*scale)
+                .write_f32(*amount)
+                .write_u32(*seed);
+            hash_smart_mask(h, input);
+        }
+    }
 }
 
 fn hash_material_spec(h: &mut HashBuilder, spec: &MaterialStageSpec) {
@@ -1614,7 +1908,8 @@ pub struct CompiledAsset {
     /// Pre-baked mesh geometry masks, if produced by [`StageKind::HighToLowBake`].
     pub geometry_masks: Option<GeometryMasks>,
     /// Full high-to-low bake maps, present when [`BakeStageSpec::export_detail_maps`] is true.
-    pub detail_maps: Option<Box<crate::bake::BakedMeshMaps>>,
+    /// Shared with the bake-stage cache so export does not duplicate the atlas.
+    pub detail_maps: Option<Arc<crate::bake::BakedMeshMaps>>,
     /// Cooked procedural PBR textures, if produced by [`StageKind::MaterialCook`].
     pub baked_pbr: Option<BakedPbrMaps>,
     /// Rigging and skinning artifact, if produced by [`StageKind::RigAndCorrectives`].
@@ -2192,6 +2487,7 @@ impl PipelineStageExecutor for FullPipelineExecutor {
             base: bake_cfg,
             supersample: spec.supersample.max(1),
             tile_size: spec.tile_size,
+            memory_budget_bytes: spec.memory_budget_bytes,
         };
         let baked = bake_high_to_low_with_options(&high_mesh, &low_mesh, &quality)?;
         Ok(Some(baked.to_geometry_masks()))
@@ -2223,11 +2519,12 @@ impl PipelineStageExecutor for FullPipelineExecutor {
             base: bake_cfg,
             supersample: spec.supersample.max(1),
             tile_size: spec.tile_size,
+            memory_budget_bytes: spec.memory_budget_bytes,
         };
         let maps = bake_high_to_low_with_options(&high_mesh, &low_mesh, &quality)?;
         Ok(Some(BakeStageResult {
             masks: maps.to_geometry_masks(),
-            maps: Some(maps),
+            maps: Some(Arc::new(maps)),
         }))
     }
 
@@ -2687,12 +2984,7 @@ impl AssetPipeline {
         let detail_maps = recipe
             .bake
             .export_detail_maps
-            .then(|| {
-                bake_result
-                    .as_ref()
-                    .and_then(|result| result.maps.clone())
-                    .map(Box::new)
-            })
+            .then(|| bake_result.as_ref().and_then(|result| result.maps.clone()))
             .flatten();
 
         // Stage 4: MaterialCook
@@ -3177,7 +3469,7 @@ fn sculpt_normal_maps<'a>(
     wants
         .then_some(())
         .and(bake)
-        .and_then(|result| result.maps.as_ref())
+        .and_then(|result| result.maps.as_deref())
 }
 
 fn apply_cavity_ao_overlay(albedo: &mut [u8], maps: &BakedMeshMaps) {
@@ -3239,7 +3531,7 @@ fn cook_material_slots(
     let mut mr = cooked[0].1.metallic_roughness_rgba8.clone();
     let mut height_field = cooked[0].1.height_field.clone();
     let material_ids = bake
-        .and_then(|result| result.maps.as_ref())
+        .and_then(|result| result.maps.as_deref())
         .map(|maps| maps.material_id.as_slice());
 
     if let Some(ids) = material_ids {
@@ -3260,7 +3552,7 @@ fn cook_material_slots(
         }
     }
 
-    if let Some(result) = bake.and_then(|result| result.maps.as_ref()) {
+    if let Some(result) = bake.and_then(|result| result.maps.as_deref()) {
         apply_cavity_ao_overlay(&mut albedo, result);
     }
 

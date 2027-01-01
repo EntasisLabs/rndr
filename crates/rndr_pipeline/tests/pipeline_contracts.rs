@@ -1030,6 +1030,7 @@ fn asset_fidelity_v2_multires_supersampled_bake_tangents_pbr_extensions_and_stre
             },
             supersample: 2,
             tile_size: 0,
+            memory_budget_bytes: 0,
         },
     )
     .expect("2x2 RGSS bake should succeed");
