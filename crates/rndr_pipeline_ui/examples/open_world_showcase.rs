@@ -774,6 +774,7 @@ fn build_axle07_crawler_asset() -> Result<BuiltAxle07, Box<dyn Error>> {
             },
             supersample: 2,
             tile_size: 0,
+            memory_budget_bytes: 0,
         },
     )?;
 
@@ -1530,6 +1531,7 @@ fn build_ossified_brute_asset(blueprint: &RagdollBlueprint) -> Result<BuiltBrute
             },
             supersample: 2,
             tile_size: 0,
+            memory_budget_bytes: 0,
         },
     )?;
 

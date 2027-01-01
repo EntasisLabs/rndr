@@ -65,11 +65,16 @@ pub mod sdf_sculpt;
 
 pub use asset_view::{cinematic_asset_scene, fit_asset_camera, mesh_bounds, AssetView};
 pub use bake::{
-    auto_retopologize, bake_high_to_low, bake_high_to_low_with_options, compute_uv_stretch,
-    compute_vertex_tangents, geometry_masks_from_mesh, resolve_bake_tile_size, unwrap_and_pack_uvs,
-    unwrap_and_pack_uvs_with_options, BakeConfig, BakeQualityOptions, BakeTriMesh, BakedMeshMaps,
-    DensityMask, GuideCurve, RetopoConfig, RetopoResult, UvChartInfo, UvPackOptions, UvPackingMode,
-    UvUnwrapConfig, UvUnwrapResult,
+    auto_retopologize, bake_high_to_low, bake_high_to_low_with_options, bake_memory_pool_bytes,
+    bake_memory_pool_waiters, bake_memory_reserved_bytes, check_bake_memory_budget,
+    compute_uv_stretch, compute_vertex_tangents, estimate_bake_memory_bytes,
+    geometry_masks_from_mesh, reserve_bake_memory, resolve_bake_memory_budget,
+    resolve_bake_tile_size, set_bake_memory_pool_bytes, unwrap_and_pack_uvs,
+    unwrap_and_pack_uvs_with_options, BakeConfig, BakeMemoryReservation, BakeQualityOptions,
+    BakeTriMesh, BakedMeshMaps, DensityMask, GuideCurve, RetopoConfig, RetopoResult, UvChartInfo,
+    UvPackOptions, UvPackingMode, UvUnwrapConfig, UvUnwrapResult, BAKED_MAPS_BYTES_PER_TEXEL,
+    BAKE_COMPILE_BYTES_PER_TEXEL, BAKE_MEMORY_POOL_ENV, DEFAULT_BAKE_MEMORY_BUDGET,
+    DEFAULT_BAKE_MEMORY_POOL_BYTES, GEOMETRY_MASK_BYTES_PER_TEXEL,
 };
 pub use bundle::{
     build_compound_box_proxy, build_convex_hull_proxy, compute_acmr, optimize_vertex_cache,
