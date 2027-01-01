@@ -223,15 +223,18 @@ fn displace_mesh_micro(
         smooth_normals(&mesh.positions, &mesh.indices)
     };
     let displacement = crate::sdf_sculpt::SdfDisplacement {
+        kind: crate::sdf_sculpt::SdfNoiseKind::Fbm,
         amplitude,
         frequency,
         octaves,
         seed,
-        material_id: None,
+        mask_center: None,
+        mask_radius: 0.0,
+        mask_falloff: 0.0,
     };
     for (position, normal) in mesh.positions.iter_mut().zip(normals.iter()) {
         let n = normal.normalize_or(Vec3::Y);
-        *position += n * displacement.sample(*position, 0);
+        *position += n * displacement.sample(*position);
     }
 }
 

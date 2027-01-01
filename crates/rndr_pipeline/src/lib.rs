@@ -124,6 +124,6 @@ pub use sculpt_surface::{
 };
 pub use sdf_sculpt::{
     extract_surface_mesh, extract_surface_nets, ExtractedMesh, MultiresAlpha, MultiresLevel,
-    MultiresSculpt, SdfBoolOp, SdfDisplacement, SdfField, SdfNode, SdfPrimitive, SparseSdfGrid,
-    CHUNK_DIM,
+    MultiresSculpt, SdfBoolOp, SdfDisplacement, SdfField, SdfMirror, SdfNode, SdfNoiseKind,
+    SdfPrimitive, SdfTransform, SparseSdfGrid, CHUNK_DIM,
 };
