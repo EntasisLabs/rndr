@@ -1188,33 +1188,79 @@ fn hash_modifier_stack(h: &mut HashBuilder, stack: &ModifierStack) {
     h.write_usize(stack.modifiers.len());
     for (modifier, enabled) in &stack.modifiers {
         h.write_bool(*enabled);
-        match *modifier {
+        match modifier {
             Modifier::Mirror {
                 axis,
                 weld_threshold,
             } => {
                 h.write_u8(0);
-                hash_symmetry_axis(h, axis);
-                h.write_f32(weld_threshold);
+                hash_symmetry_axis(h, *axis);
+                h.write_f32(*weld_threshold);
             }
             Modifier::Solidify { thickness } => {
-                h.write_u8(1).write_f32(thickness);
+                h.write_u8(1).write_f32(*thickness);
             }
             Modifier::Bevel {
                 width,
                 only_weighted,
             } => {
-                h.write_u8(2).write_f32(width).write_bool(only_weighted);
+                h.write_u8(2).write_f32(*width).write_bool(*only_weighted);
             }
             Modifier::Subdivide { levels } => {
-                h.write_u8(3).write_u32(levels);
+                h.write_u8(3).write_u32(*levels);
             }
             Modifier::LinearArray { count, offset } => {
-                h.write_u8(4).write_u32(count).write_vec3(offset);
+                h.write_u8(4).write_u32(*count).write_vec3(*offset);
             }
             Modifier::RadialArray { count, axis } => {
-                h.write_u8(5).write_u32(count);
-                hash_symmetry_axis(h, axis);
+                h.write_u8(5).write_u32(*count);
+                hash_symmetry_axis(h, *axis);
+            }
+            Modifier::Weather {
+                chip,
+                dent,
+                rough,
+                seed,
+            } => {
+                h.write_u8(6)
+                    .write_f32(*chip)
+                    .write_f32(*dent)
+                    .write_f32(*rough)
+                    .write_u32(*seed);
+            }
+            Modifier::Carve {
+                pattern,
+                mode,
+                origin,
+                direction,
+                extent,
+                strength,
+                height_map,
+                height_width,
+                height_height,
+            } => {
+                h.write_u8(7);
+                h.write_u8(match pattern {
+                    crate::hard_surface::CarvePattern::Skull => 0,
+                    crate::hard_surface::CarvePattern::Rivets => 1,
+                    crate::hard_surface::CarvePattern::Runes => 2,
+                    crate::hard_surface::CarvePattern::Noise => 3,
+                    crate::hard_surface::CarvePattern::HeightMap => 4,
+                });
+                h.write_u8(match mode {
+                    crate::hard_surface::CarveMode::Emboss => 0,
+                    crate::hard_surface::CarveMode::Deboss => 1,
+                });
+                h.write_vec3(*origin)
+                    .write_vec3(*direction)
+                    .write_f32(*extent)
+                    .write_f32(*strength)
+                    .write_u32(*height_width)
+                    .write_u32(*height_height)
+                    .write_usize(height_map.len());
+                for sample in height_map {
+                    h.write_f32(*sample);
+                }
             }
         }
     }
