@@ -30,6 +30,7 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
 use std::f32::consts::TAU;
+use std::sync::{Condvar, Mutex, OnceLock};
 
 use glam::{DVec2, DVec3, Vec2, Vec3};
 use rndr_motion::{
@@ -2055,9 +2056,16 @@ impl Default for BakeConfig {
     }
 }
 
-/// Default cinematic-bake memory ceiling: one 4096² map set plus geometry masks
-/// and tile scratch, with headroom, while refusing an 8192² allocation.
-pub const DEFAULT_BAKE_MEMORY_BUDGET: u64 = 3 * 1024 * 1024 * 1024;
+/// Default process-wide bake-memory pool. One 4096² cinematic bake peaked near
+/// 4.1 GiB, so 6 GiB fits that bake with headroom and makes a second cinematic
+/// bake wait instead of allocating another full atlas on the same machine.
+pub const DEFAULT_BAKE_MEMORY_POOL_BYTES: u64 = 6 * 1024 * 1024 * 1024;
+
+/// Compatibility alias for the process-wide default pool size.
+pub const DEFAULT_BAKE_MEMORY_BUDGET: u64 = DEFAULT_BAKE_MEMORY_POOL_BYTES;
+
+/// Environment variable that overrides [`DEFAULT_BAKE_MEMORY_POOL_BYTES`].
+pub const BAKE_MEMORY_POOL_ENV: &str = "RNDR_BAKE_MEMORY_POOL_BYTES";
 
 /// Bytes retained by one [`BakedMeshMaps`] texel: four `vec3`s, five `f32`
 /// channels, a material id, and a coverage flag.
@@ -2066,18 +2074,121 @@ pub const BAKED_MAPS_BYTES_PER_TEXEL: u64 = 73;
 /// Bytes retained by the [`rndr_motion::GeometryMasks`] derived from a bake.
 pub const GEOMETRY_MASK_BYTES_PER_TEXEL: u64 = 36;
 
-/// Resolves a bake-memory budget. `0` selects [`DEFAULT_BAKE_MEMORY_BUDGET`].
+/// Extra bytes per texel for the compiled mask clone, PBR cook, detail-map
+/// encode temporaries, and GLB packaging buffers measured on a 4096 bake.
+pub const BAKE_COMPILE_BYTES_PER_TEXEL: u64 = 84;
+
+struct BakeMemoryPool {
+    capacity: u64,
+    reserved: u64,
+    waiters: u64,
+}
+
+fn default_bake_memory_pool_bytes() -> u64 {
+    std::env::var(BAKE_MEMORY_POOL_ENV)
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .filter(|&bytes| bytes > 0)
+        .unwrap_or(DEFAULT_BAKE_MEMORY_POOL_BYTES)
+}
+
+fn bake_memory_pool() -> &'static (Mutex<BakeMemoryPool>, Condvar) {
+    static POOL: OnceLock<(Mutex<BakeMemoryPool>, Condvar)> = OnceLock::new();
+    POOL.get_or_init(|| {
+        (
+            Mutex::new(BakeMemoryPool {
+                capacity: default_bake_memory_pool_bytes(),
+                reserved: 0,
+                waiters: 0,
+            }),
+            Condvar::new(),
+        )
+    })
+}
+
+fn lock_bake_memory_pool(
+    pool: &Mutex<BakeMemoryPool>,
+) -> std::sync::MutexGuard<'_, BakeMemoryPool> {
+    pool.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// RAII reservation against the process-wide bake-memory pool.
+///
+/// Dropping the guard releases the reserved bytes, including on error returns
+/// and unwinding panics.
+#[derive(Debug)]
+pub struct BakeMemoryReservation {
+    bytes: u64,
+}
+
+impl BakeMemoryReservation {
+    /// Bytes held by this reservation.
+    #[must_use]
+    pub const fn bytes(&self) -> u64 {
+        self.bytes
+    }
+}
+
+impl Drop for BakeMemoryReservation {
+    fn drop(&mut self) {
+        let (lock, ready) = bake_memory_pool();
+        let mut pool = lock_bake_memory_pool(lock);
+        pool.reserved = pool.reserved.saturating_sub(self.bytes);
+        ready.notify_all();
+    }
+}
+
+/// Returns the process-wide bake-memory pool capacity in bytes.
 #[must_use]
-pub const fn resolve_bake_memory_budget(budget_bytes: u64) -> u64 {
+pub fn bake_memory_pool_bytes() -> u64 {
+    let (lock, _) = bake_memory_pool();
+    lock_bake_memory_pool(lock).capacity
+}
+
+/// Returns bytes currently reserved from the process-wide bake-memory pool.
+#[must_use]
+pub fn bake_memory_reserved_bytes() -> u64 {
+    let (lock, _) = bake_memory_pool();
+    lock_bake_memory_pool(lock).reserved
+}
+
+/// Returns how many bakes are waiting for pool capacity.
+#[must_use]
+pub fn bake_memory_pool_waiters() -> u64 {
+    let (lock, _) = bake_memory_pool();
+    lock_bake_memory_pool(lock).waiters
+}
+
+/// Sets the process-wide bake-memory pool capacity in bytes.
+///
+/// `0` restores [`DEFAULT_BAKE_MEMORY_POOL_BYTES`] or the environment override.
+/// In-flight reservations stay valid; later bakes wait or refuse against the
+/// new capacity.
+pub fn set_bake_memory_pool_bytes(bytes: u64) {
+    let capacity = if bytes == 0 {
+        default_bake_memory_pool_bytes()
+    } else {
+        bytes
+    };
+    let (lock, ready) = bake_memory_pool();
+    let mut pool = lock_bake_memory_pool(lock);
+    pool.capacity = capacity;
+    ready.notify_all();
+}
+
+/// Resolves a bake-memory budget. `0` selects the process-wide pool capacity.
+#[must_use]
+pub fn resolve_bake_memory_budget(budget_bytes: u64) -> u64 {
     if budget_bytes == 0 {
-        DEFAULT_BAKE_MEMORY_BUDGET
+        bake_memory_pool_bytes()
     } else {
         budget_bytes
     }
 }
 
 /// Estimates peak bytes for one high-to-low bake, including retained maps,
-/// derived geometry masks, and RGSS tile scratch.
+/// parallel band scratch, derived and compiled geometry masks, encode temps,
+/// and RGSS tile scratch.
 #[must_use]
 pub fn estimate_bake_memory_bytes(
     width: u32,
@@ -2087,7 +2198,9 @@ pub fn estimate_bake_memory_bytes(
 ) -> u64 {
     let texels = u64::from(width).saturating_mul(u64::from(height));
     let maps = texels.saturating_mul(BAKED_MAPS_BYTES_PER_TEXEL);
+    let band_scratch = if height >= 64 { maps } else { 0 };
     let masks = texels.saturating_mul(GEOMETRY_MASK_BYTES_PER_TEXEL);
+    let compile = texels.saturating_mul(BAKE_COMPILE_BYTES_PER_TEXEL);
     let tile = u64::from(resolve_bake_tile_size(width, height, tile_size));
     let tile_texels = tile.saturating_mul(tile);
     let rgss = if supersample >= 2 {
@@ -2096,10 +2209,13 @@ pub fn estimate_bake_memory_bytes(
     } else {
         0
     };
-    maps.saturating_add(masks).saturating_add(rgss)
+    maps.saturating_add(band_scratch)
+        .saturating_add(masks)
+        .saturating_add(compile)
+        .saturating_add(rgss)
 }
 
-/// Refuses a bake whose estimated peak exceeds `budget_bytes`.
+/// Refuses a bake whose estimated peak exceeds the call budget or the pool.
 pub fn check_bake_memory_budget(
     width: u32,
     height: u32,
@@ -2107,14 +2223,55 @@ pub fn check_bake_memory_budget(
     tile_size: u32,
     budget_bytes: u64,
 ) -> Result<u64, String> {
-    let budget = resolve_bake_memory_budget(budget_bytes);
     let needed = estimate_bake_memory_bytes(width, height, supersample, tile_size);
-    if needed > budget {
+    let pool = bake_memory_pool_bytes();
+    let call_budget = resolve_bake_memory_budget(budget_bytes);
+    if needed > pool || needed > call_budget {
+        let budget = pool.min(call_budget);
         return Err(format!(
             "bake memory budget exceeded: {width}x{height} bake needs {needed} bytes, budget is {budget} bytes"
         ));
     }
     Ok(needed)
+}
+
+/// Reserves `needed` bytes from the process-wide pool, waiting if other bakes
+/// currently hold the capacity. A request larger than the pool or the optional
+/// per-call budget is refused immediately.
+pub fn reserve_bake_memory(
+    needed: u64,
+    budget_bytes: u64,
+) -> Result<BakeMemoryReservation, String> {
+    let pool_cap = bake_memory_pool_bytes();
+    let call_budget = resolve_bake_memory_budget(budget_bytes);
+    if needed > pool_cap || needed > call_budget {
+        let budget = pool_cap.min(call_budget);
+        return Err(format!(
+            "bake memory budget exceeded: bake needs {needed} bytes, budget is {budget} bytes"
+        ));
+    }
+
+    let (lock, ready) = bake_memory_pool();
+    let mut pool = lock_bake_memory_pool(lock);
+    pool.waiters = pool.waiters.saturating_add(1);
+    loop {
+        if needed > pool.capacity {
+            pool.waiters = pool.waiters.saturating_sub(1);
+            ready.notify_all();
+            return Err(format!(
+                "bake memory budget exceeded: bake needs {needed} bytes, budget is {} bytes",
+                pool.capacity
+            ));
+        }
+        if pool.reserved.saturating_add(needed) <= pool.capacity {
+            pool.reserved = pool.reserved.saturating_add(needed);
+            pool.waiters = pool.waiters.saturating_sub(1);
+            return Ok(BakeMemoryReservation { bytes: needed });
+        }
+        pool = ready
+            .wait(pool)
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+    }
 }
 
 /// Extended quality options for [`bake_high_to_low_with_options`], pairing
@@ -2129,7 +2286,7 @@ pub struct BakeQualityOptions {
     /// dimension exceeds 1024, in which case the baker tiles at 512 to cap peak memory.
     #[serde(default)]
     pub tile_size: u32,
-    /// Peak bake allocation in bytes. `0` selects [`DEFAULT_BAKE_MEMORY_BUDGET`].
+    /// Optional per-call cap in bytes. `0` uses the process-wide pool only.
     #[serde(default)]
     pub memory_budget_bytes: u64,
 }
@@ -2140,7 +2297,7 @@ impl Default for BakeQualityOptions {
             base: BakeConfig::default(),
             supersample: 1,
             tile_size: 0,
-            memory_budget_bytes: DEFAULT_BAKE_MEMORY_BUDGET,
+            memory_budget_bytes: 0,
         }
     }
 }
@@ -2430,7 +2587,7 @@ pub fn bake_high_to_low(
         base: *config,
         supersample: 1,
         tile_size: 0,
-        memory_budget_bytes: DEFAULT_BAKE_MEMORY_BUDGET,
+        memory_budget_bytes: 0,
     };
     bake_high_to_low_with_options(high_poly, low_poly, &options)
 }
@@ -2470,13 +2627,14 @@ pub fn bake_high_to_low_with_options(
     if low_poly.uvs.len() < low_poly.positions.len() {
         return Err("low-poly mesh is missing per-vertex UV coordinates".to_string());
     }
-    check_bake_memory_budget(
+    let needed = check_bake_memory_budget(
         config.width,
         config.height,
         options.supersample,
         options.tile_size,
         options.memory_budget_bytes,
     )?;
+    let _reservation = reserve_bake_memory(needed, options.memory_budget_bytes)?;
 
     let high_vertex_normals = if high_poly.normals.len() == high_poly.positions.len() {
         high_poly

@@ -478,7 +478,7 @@ pub struct BakeStageSpec {
     /// Viewport parallax scale written into `extras.rndr_bake_maps` (`0` = derive from displacement).
     #[serde(default)]
     pub parallax_scale: f32,
-    /// Peak bake allocation in bytes. `0` selects [`crate::DEFAULT_BAKE_MEMORY_BUDGET`].
+    /// Optional per-call bake cap in bytes. `0` uses the process-wide pool.
     #[serde(default)]
     pub memory_budget_bytes: u64,
 }

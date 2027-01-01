@@ -1,16 +1,61 @@
 //! Regression contracts from the creature/asset integration review.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use glam::Vec3;
 use rndr_pipeline::{
-    bake_high_to_low, bake_high_to_low_with_options, embed_bake_detail_maps, AssetPipeline,
+    bake_high_to_low, bake_high_to_low_with_options, bake_memory_pool_bytes,
+    bake_memory_pool_waiters, bake_memory_reserved_bytes, embed_bake_detail_maps,
+    estimate_bake_memory_bytes, reserve_bake_memory, set_bake_memory_pool_bytes, AssetPipeline,
     AssetRecipe, BakeConfig, BakeQualityOptions, BakeStageSpec, BakeTriMesh, FullPipelineExecutor,
     GeometrySource, HalfEdgeMesh, LayerSurface, LinearRgb, MaterialLayer, MaterialSlotSpec,
     MaterialStack, Modifier, ModifierStack, MultiresSculpt, MultiresStrokeSpec, PipelineCache,
     RetopoStageSpec, SculptBrushKind, SdfBoolOp, SdfField, SdfPrimitive, SmartMask, StageKind,
     StagePayload, StrokeAlpha, StrokeCurveKind, StrokePoint, MAX_SCULPT_VERTEX_BUDGET,
 };
+
+static BAKE_POOL_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+fn lock_bake_pool_test() -> MutexGuard<'static, ()> {
+    BAKE_POOL_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+struct RestoreBakePool {
+    previous: u64,
+}
+
+impl RestoreBakePool {
+    fn set(bytes: u64) -> Self {
+        let previous = bake_memory_pool_bytes();
+        set_bake_memory_pool_bytes(bytes);
+        Self { previous }
+    }
+}
+
+impl Drop for RestoreBakePool {
+    fn drop(&mut self) {
+        set_bake_memory_pool_bytes(self.previous);
+    }
+}
+
+fn quad_bake_mesh() -> BakeTriMesh {
+    BakeTriMesh {
+        positions: vec![
+            Vec3::new(-0.5, 0.0, -0.5),
+            Vec3::new(0.5, 0.0, -0.5),
+            Vec3::new(0.5, 0.0, 0.5),
+            Vec3::new(-0.5, 0.0, 0.5),
+        ],
+        normals: vec![Vec3::Y; 4],
+        uvs: vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+        indices: vec![0, 1, 2, 0, 2, 3],
+        triangle_materials: vec![0, 0],
+    }
+}
 
 fn box_mesh() -> HalfEdgeMesh {
     HalfEdgeMesh::box_mesh(Vec3::splat(1.0))
@@ -62,6 +107,7 @@ fn multires_add_subdivision_level_stops_at_the_vertex_budget() {
 
 #[test]
 fn embedded_displacement_uses_the_custom_range() {
+    let _lock = lock_bake_pool_test();
     let high = BakeTriMesh {
         positions: vec![
             Vec3::new(-0.5, 0.0, -0.5),
@@ -167,6 +213,7 @@ fn slot_recipe(stack: MaterialStack) -> AssetRecipe {
 
 #[test]
 fn material_slot_layer_change_invalidates_the_cached_cook() {
+    let _lock = lock_bake_pool_test();
     let mut recipe = slot_recipe(slot_stack("flesh", LinearRgb::new(0.46, 0.32, 0.28), 0.62));
     let first_hash = recipe.stage_hashes()[&StageKind::MaterialCook];
     let mut cache = PipelineCache::new();
@@ -331,6 +378,7 @@ fn detail_recipe() -> AssetRecipe {
 
 #[test]
 fn bake_over_budget_is_refused_and_detail_maps_are_shared() {
+    let _lock = lock_bake_pool_test();
     let high = BakeTriMesh {
         positions: vec![
             Vec3::new(-0.5, 0.0, -0.5),
@@ -399,6 +447,104 @@ fn bake_over_budget_is_refused_and_detail_maps_are_shared() {
             cloned.detail_maps.as_ref().unwrap()
         ),
         "cloning a compiled asset must not duplicate bake maps"
+    );
+}
+
+#[test]
+fn concurrent_bakes_that_exceed_the_pool_serialize_and_both_succeed() {
+    let _lock = lock_bake_pool_test();
+    let width = 256;
+    let height = 256;
+    let needed = estimate_bake_memory_bytes(width, height, 1, 0);
+    let _restore = RestoreBakePool::set(needed + needed / 2);
+    let mesh = quad_bake_mesh();
+    let options = BakeQualityOptions {
+        base: BakeConfig {
+            width,
+            height,
+            ao_samples: 24,
+            thickness_samples: 8,
+            dilation_px: 2,
+            ..BakeConfig::default()
+        },
+        supersample: 1,
+        tile_size: 0,
+        memory_budget_bytes: 0,
+    };
+
+    let first_mesh = mesh.clone();
+    let first_options = options;
+    let first = thread::spawn(move || {
+        bake_high_to_low_with_options(&first_mesh, &first_mesh, &first_options)
+    });
+
+    let start = Instant::now();
+    while bake_memory_reserved_bytes() < needed {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "first bake never reserved pool capacity"
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+
+    let second_mesh = mesh.clone();
+    let second =
+        thread::spawn(move || bake_high_to_low_with_options(&second_mesh, &second_mesh, &options));
+
+    let wait_start = Instant::now();
+    let mut saw_waiter = false;
+    while wait_start.elapsed() < Duration::from_secs(10) {
+        if bake_memory_pool_waiters() > 0 {
+            saw_waiter = true;
+            break;
+        }
+        if second.is_finished() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert!(
+        saw_waiter,
+        "second bake should wait while the first holds the pool"
+    );
+
+    first
+        .join()
+        .expect("first bake thread")
+        .expect("first bake should succeed");
+    second
+        .join()
+        .expect("second bake thread")
+        .expect("second bake should succeed after waiting");
+    assert_eq!(bake_memory_reserved_bytes(), 0);
+}
+
+#[test]
+fn bake_memory_reservation_is_released_after_an_error() {
+    let _lock = lock_bake_pool_test();
+    let needed = estimate_bake_memory_bytes(64, 64, 1, 0);
+    let before = bake_memory_reserved_bytes();
+    let result: Result<(), String> = (|| {
+        let _reservation = reserve_bake_memory(needed, 0)?;
+        assert!(bake_memory_reserved_bytes() >= before + needed);
+        Err("forced bake failure after reservation".to_string())
+    })();
+    assert!(result.is_err());
+    assert_eq!(
+        bake_memory_reserved_bytes(),
+        before,
+        "reservation must release when the bake returns an error"
+    );
+
+    let panicked = std::panic::catch_unwind(|| {
+        let _reservation = reserve_bake_memory(needed, 0).expect("reserve before panic");
+        panic!("forced bake panic after reservation");
+    });
+    assert!(panicked.is_err());
+    assert_eq!(
+        bake_memory_reserved_bytes(),
+        before,
+        "reservation must release when the bake panics"
     );
 }
 
