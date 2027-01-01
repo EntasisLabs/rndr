@@ -75,6 +75,7 @@ fn build_multires_carapace_recipe(name: &str, texture_size: u32, rigged: bool) -
         thickness_samples: 4,
         dilation_px: 2,
         supersample: 2,
+        ..BakeStageSpec::default()
     };
     recipe.material = MaterialStageSpec {
         preset_name: "cobalt_axle_mech".to_owned(),
@@ -979,6 +980,7 @@ fn epic_tokyo_multi_lod_textured_streaming_and_gpu_eviction_under_budget() {
         thickness_samples: 4,
         dilation_px: 2,
         supersample: 1,
+        ..BakeStageSpec::default()
     };
     tower_recipe.lods = LodStageSpec {
         ratios: vec![1.0, 0.55, 0.25],

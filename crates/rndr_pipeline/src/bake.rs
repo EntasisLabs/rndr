@@ -2063,6 +2063,10 @@ pub struct BakeQualityOptions {
     pub base: BakeConfig,
     /// Per-axis supersampling factor (`1` = 1x1 texel center, `2` = 2x2 rotated-grid RGSS 4spp).
     pub supersample: u32,
+    /// UV tile edge in texels. `0` bakes the full atlas in one pass unless either
+    /// dimension exceeds 1024, in which case the baker tiles at 512 to cap peak memory.
+    #[serde(default)]
+    pub tile_size: u32,
 }
 
 impl Default for BakeQualityOptions {
@@ -2070,7 +2074,23 @@ impl Default for BakeQualityOptions {
         Self {
             base: BakeConfig::default(),
             supersample: 1,
+            tile_size: 0,
         }
+    }
+}
+
+/// Resolves the UV tile edge used by [`bake_high_to_low_with_options`].
+///
+/// Returns a value covering the whole atlas when tiling is unnecessary, so
+/// existing 1024-and-below bakes keep the original single-pass path.
+pub fn resolve_bake_tile_size(width: u32, height: u32, tile_size: u32) -> u32 {
+    let full = width.max(height).max(1);
+    if tile_size > 0 {
+        tile_size.max(1).min(full)
+    } else if width > 1024 || height > 1024 {
+        512.min(full)
+    } else {
+        full
     }
 }
 
@@ -2182,6 +2202,32 @@ impl BakedMeshMaps {
             out.push(255);
         }
         out
+    }
+
+    /// Per-texel cavity mask derived from [`Self::curvature`]: `0` = open/`flat-or-convex`,
+    /// `1` = deep concave recess. Matches `(0.5 - curvature) * 2` clamped to `[0, 1]`.
+    pub fn cavity_channel(&self) -> Vec<f32> {
+        self.curvature
+            .iter()
+            .map(|&c| {
+                if c.is_finite() {
+                    ((0.5 - c) * 2.0).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                }
+            })
+            .collect()
+    }
+
+    /// Peak absolute signed displacement in meters, ignoring non-finite samples.
+    pub fn max_abs_displacement(&self) -> f32 {
+        self.displacement
+            .iter()
+            .copied()
+            .filter(|d| d.is_finite())
+            .map(f32::abs)
+            .fold(0.0_f32, f32::max)
+            .max(1e-4)
     }
 }
 
@@ -2316,8 +2362,16 @@ pub fn bake_high_to_low(
     let options = BakeQualityOptions {
         base: *config,
         supersample: 1,
+        tile_size: 0,
     };
     bake_high_to_low_with_options(high_poly, low_poly, &options)
+}
+
+/// Bakes high-to-low maps, tiling the UV atlas when [`BakeQualityOptions::tile_size`]
+/// or the atlas dimensions require it. Tiled and untiled results match for the same inputs.
+fn bake_uses_tiles(options: &BakeQualityOptions) -> bool {
+    let tile = resolve_bake_tile_size(options.base.width, options.base.height, options.tile_size);
+    tile < options.base.width || tile < options.base.height
 }
 
 /// Bakes high-to-low surface maps with configurable supersampling via [`BakeQualityOptions`].
@@ -2397,160 +2451,197 @@ pub fn bake_high_to_low_with_options(
     };
 
     let use_rgss = options.supersample >= 2;
-    let mut accumulators = if use_rgss {
-        vec![TexelAccumulator::default(); total]
-    } else {
-        Vec::new()
-    };
-
     let inv_w = 1.0 / width as f32;
     let inv_h = 1.0 / height as f32;
+    let tile = resolve_bake_tile_size(config.width, config.height, options.tile_size) as usize;
+    let tiled = bake_uses_tiles(options);
+    let workers = std::thread::available_parallelism()
+        .map(usize::from)
+        .unwrap_or(1)
+        .clamp(1, 8);
+    let band_count = if height >= 64 { workers.min(height) } else { 1 };
 
-    for &[i0, i1, i2] in low_poly.indices.as_chunks::<3>().0 {
-        let idx = [i0 as usize, i1 as usize, i2 as usize];
-        let p = [
-            low_poly.positions[idx[0]],
-            low_poly.positions[idx[1]],
-            low_poly.positions[idx[2]],
-        ];
-        let n = [
-            low_shading_normals[idx[0]],
-            low_shading_normals[idx[1]],
-            low_shading_normals[idx[2]],
-        ];
-        let cage_n = [
-            low_smooth_cage_normals[idx[0]],
-            low_smooth_cage_normals[idx[1]],
-            low_smooth_cage_normals[idx[2]],
-        ];
-        let uv = [
-            low_poly.uvs[idx[0]],
-            low_poly.uvs[idx[1]],
-            low_poly.uvs[idx[2]],
-        ];
-
-        let tri_n = (p[1] - p[0]).cross(p[2] - p[0]).normalize_or(n[0]);
-        let (tri_t, tri_b) = compute_triangle_tangent_frame(p, uv, tri_n);
-        let frame = LowPolyTriangleFrame {
-            p,
-            n,
-            cage_n,
-            uv,
-            tri_n,
-            tri_t,
-            tri_b,
+    let bake_band = |y_start: usize, y_end: usize, maps: &mut BakedMeshMaps| {
+        let row_origin = if maps.height as usize == height {
+            0
+        } else {
+            y_start
         };
+        let mut tile_y0 = y_start;
+        while tile_y0 < y_end {
+            let tile_y1 = if tiled {
+                (tile_y0 + tile).min(y_end)
+            } else {
+                y_end
+            };
+            let mut tile_x0 = 0usize;
+            while tile_x0 < width {
+                let tile_x1 = if tiled {
+                    (tile_x0 + tile).min(width)
+                } else {
+                    width
+                };
+                let tile_w = tile_x1 - tile_x0;
+                let tile_h = tile_y1 - tile_y0;
+                let mut accumulators = if use_rgss {
+                    vec![TexelAccumulator::default(); tile_w * tile_h]
+                } else {
+                    Vec::new()
+                };
 
-        let uv_min_x = uv[0][0].min(uv[1][0]).min(uv[2][0]);
-        let uv_max_x = uv[0][0].max(uv[1][0]).max(uv[2][0]);
-        let uv_min_y = uv[0][1].min(uv[1][1]).min(uv[2][1]);
-        let uv_max_y = uv[0][1].max(uv[1][1]).max(uv[2][1]);
+                for &[i0, i1, i2] in low_poly.indices.as_chunks::<3>().0 {
+                    let idx = [i0 as usize, i1 as usize, i2 as usize];
+                    let p = [
+                        low_poly.positions[idx[0]],
+                        low_poly.positions[idx[1]],
+                        low_poly.positions[idx[2]],
+                    ];
+                    let n = [
+                        low_shading_normals[idx[0]],
+                        low_shading_normals[idx[1]],
+                        low_shading_normals[idx[2]],
+                    ];
+                    let cage_n = [
+                        low_smooth_cage_normals[idx[0]],
+                        low_smooth_cage_normals[idx[1]],
+                        low_smooth_cage_normals[idx[2]],
+                    ];
+                    let uv = [
+                        low_poly.uvs[idx[0]],
+                        low_poly.uvs[idx[1]],
+                        low_poly.uvs[idx[2]],
+                    ];
 
-        let min_x =
-            ((uv_min_x * width as f32).floor() as isize).clamp(0, (width - 1) as isize) as usize;
-        let max_x =
-            ((uv_max_x * width as f32).ceil() as isize).clamp(0, (width - 1) as isize) as usize;
-        let min_y =
-            ((uv_min_y * height as f32).floor() as isize).clamp(0, (height - 1) as isize) as usize;
-        let max_y =
-            ((uv_max_y * height as f32).ceil() as isize).clamp(0, (height - 1) as isize) as usize;
+                    let tri_n = (p[1] - p[0]).cross(p[2] - p[0]).normalize_or(n[0]);
+                    let (tri_t, tri_b) = compute_triangle_tangent_frame(p, uv, tri_n);
+                    let frame = LowPolyTriangleFrame {
+                        p,
+                        n,
+                        cage_n,
+                        uv,
+                        tri_n,
+                        tri_t,
+                        tri_b,
+                    };
 
-        if use_rgss {
-            for y in min_y..=max_y {
-                for x in min_x..=max_x {
-                    let texel_idx = y * width + x;
-                    let acc = &mut accumulators[texel_idx];
-                    if acc.sample_mask == 0b1111 {
+                    let uv_min_x = uv[0][0].min(uv[1][0]).min(uv[2][0]);
+                    let uv_max_x = uv[0][0].max(uv[1][0]).max(uv[2][0]);
+                    let uv_min_y = uv[0][1].min(uv[1][1]).min(uv[2][1]);
+                    let uv_max_y = uv[0][1].max(uv[1][1]).max(uv[2][1]);
+
+                    let min_x = ((uv_min_x * width as f32).floor() as isize)
+                        .clamp(0, (width - 1) as isize) as usize;
+                    let max_x = ((uv_max_x * width as f32).ceil() as isize)
+                        .clamp(0, (width - 1) as isize) as usize;
+                    let min_y = ((uv_min_y * height as f32).floor() as isize)
+                        .clamp(0, (height - 1) as isize) as usize;
+                    let max_y = ((uv_max_y * height as f32).ceil() as isize)
+                        .clamp(0, (height - 1) as isize) as usize;
+                    if max_x < tile_x0 || min_x >= tile_x1 || max_y < tile_y0 || min_y >= tile_y1 {
                         continue;
                     }
-                    for (si, &[ox, oy]) in RGSS_2X2_OFFSETS.iter().enumerate() {
-                        if (acc.sample_mask & (1u8 << si)) != 0 {
-                            continue;
+                    let min_x = min_x.max(tile_x0);
+                    let max_x = max_x.min(tile_x1 - 1);
+                    let min_y = min_y.max(tile_y0);
+                    let max_y = max_y.min(tile_y1 - 1);
+
+                    if use_rgss {
+                        for y in min_y..=max_y {
+                            for x in min_x..=max_x {
+                                let local_idx = (y - tile_y0) * tile_w + (x - tile_x0);
+                                let acc = &mut accumulators[local_idx];
+                                if acc.sample_mask == 0b1111 {
+                                    continue;
+                                }
+                                for (si, &[ox, oy]) in RGSS_2X2_OFFSETS.iter().enumerate() {
+                                    if (acc.sample_mask & (1u8 << si)) != 0 {
+                                        continue;
+                                    }
+                                    let u_coord = (x as f32 + 0.5 + ox) * inv_w;
+                                    let v_coord = (y as f32 + 0.5 + oy) * inv_h;
+                                    let Some(bary) = uv_barycentric([u_coord, v_coord], frame.uv)
+                                    else {
+                                        continue;
+                                    };
+                                    let jitter_x = (x as u32).wrapping_mul(2) + (si as u32 & 1);
+                                    let jitter_y =
+                                        (y as u32).wrapping_mul(2) + ((si as u32 >> 1) & 1);
+                                    let phi_jitter = hash_texel(jitter_x, jitter_y) * TAU;
+                                    if let Some(sample) = evaluate_texel_sample(
+                                        &high_ctx, &frame, bary, phi_jitter, config,
+                                    ) {
+                                        acc.add(si, sample);
+                                    }
+                                }
+                            }
                         }
-                        let u_coord = (x as f32 + 0.5 + ox) * inv_w;
-                        let v_coord = (y as f32 + 0.5 + oy) * inv_h;
-                        let Some(bary) = uv_barycentric([u_coord, v_coord], frame.uv) else {
-                            continue;
-                        };
-                        let jitter_x = (x as u32).wrapping_mul(2) + (si as u32 & 1);
-                        let jitter_y = (y as u32).wrapping_mul(2) + ((si as u32 >> 1) & 1);
-                        let phi_jitter = hash_texel(jitter_x, jitter_y) * TAU;
-                        if let Some(sample) =
-                            evaluate_texel_sample(&high_ctx, &frame, bary, phi_jitter, config)
-                        {
-                            acc.add(si, sample);
+                    } else {
+                        for y in min_y..=max_y {
+                            let v_coord = (y as f32 + 0.5) * inv_h;
+                            for x in min_x..=max_x {
+                                let u_coord = (x as f32 + 0.5) * inv_w;
+                                let Some(bary) = uv_barycentric([u_coord, v_coord], frame.uv)
+                                else {
+                                    continue;
+                                };
+                                let texel_idx = (y - row_origin) * width + x;
+                                let phi_jitter = hash_texel(x as u32, y as u32) * TAU;
+                                if let Some(sample) = evaluate_texel_sample(
+                                    &high_ctx, &frame, bary, phi_jitter, config,
+                                ) {
+                                    write_bake_sample(maps, texel_idx, sample);
+                                }
+                            }
                         }
                     }
+                }
+
+                if use_rgss {
+                    for (local_idx, acc) in accumulators.iter().enumerate() {
+                        if acc.sample_count == 0 {
+                            continue;
+                        }
+                        let x = tile_x0 + (local_idx % tile_w);
+                        let y = tile_y0 + (local_idx / tile_w);
+                        let texel_idx = (y - row_origin) * width + x;
+                        resolve_rgss_texel(maps, texel_idx, acc);
+                    }
+                }
+
+                if tiled {
+                    tile_x0 = tile_x1;
+                } else {
+                    break;
                 }
             }
-        } else {
-            for y in min_y..=max_y {
-                let v_coord = (y as f32 + 0.5) * inv_h;
-                for x in min_x..=max_x {
-                    let u_coord = (x as f32 + 0.5) * inv_w;
-                    let Some(bary) = uv_barycentric([u_coord, v_coord], frame.uv) else {
-                        continue;
-                    };
-                    let texel_idx = y * width + x;
-                    let phi_jitter = hash_texel(x as u32, y as u32) * TAU;
-                    if let Some(sample) =
-                        evaluate_texel_sample(&high_ctx, &frame, bary, phi_jitter, config)
-                    {
-                        maps.tangent_normal[texel_idx] = [
-                            sample.tangent_normal.x,
-                            sample.tangent_normal.y,
-                            sample.tangent_normal.z,
-                        ];
-                        maps.world_normal[texel_idx] = [
-                            sample.world_normal.x,
-                            sample.world_normal.y,
-                            sample.world_normal.z,
-                        ];
-                        maps.bent_normal[texel_idx] = [
-                            sample.bent_normal.x,
-                            sample.bent_normal.y,
-                            sample.bent_normal.z,
-                        ];
-                        maps.world_position[texel_idx] = [
-                            sample.world_position.x,
-                            sample.world_position.y,
-                            sample.world_position.z,
-                        ];
-                        maps.curvature[texel_idx] = sample.curvature;
-                        maps.ambient_occlusion[texel_idx] = sample.ambient_occlusion;
-                        maps.thickness[texel_idx] = sample.thickness;
-                        maps.height_field[texel_idx] = sample.height_field;
-                        maps.displacement[texel_idx] = sample.displacement;
-                        maps.material_id[texel_idx] = sample.material_id;
-                        maps.coverage_mask[texel_idx] = true;
-                    }
-                }
+            if tiled {
+                tile_y0 = tile_y1;
+            } else {
+                break;
             }
         }
-    }
+    };
 
-    if use_rgss {
-        for (texel_idx, acc) in accumulators.iter().enumerate() {
-            if acc.sample_count == 0 {
-                continue;
+    if band_count == 1 {
+        bake_band(0, height, &mut maps);
+    } else {
+        let band_h = height.div_ceil(band_count);
+        let mut bands: Vec<(usize, usize, BakedMeshMaps)> = (0..band_count)
+            .map(|band| {
+                let y0 = band * band_h;
+                let y1 = (y0 + band_h).min(height);
+                (y0, y1, empty_bake_maps(config.width, (y1 - y0) as u32))
+            })
+            .filter(|(y0, y1, _)| y0 < y1)
+            .collect();
+        std::thread::scope(|scope| {
+            for (y0, y1, band_maps) in &mut bands {
+                let bake_band = &bake_band;
+                scope.spawn(move || bake_band(*y0, *y1, band_maps));
             }
-            let inv = 1.0 / acc.sample_count as f32;
-            let tn = acc.tangent_normal.normalize_or(Vec3::Z);
-            let wn = acc.world_normal.normalize_or(Vec3::Y);
-            let bn = acc.bent_normal.normalize_or(wn);
-            let wp = acc.world_position * inv;
-
-            maps.tangent_normal[texel_idx] = [tn.x, tn.y, tn.z];
-            maps.world_normal[texel_idx] = [wn.x, wn.y, wn.z];
-            maps.bent_normal[texel_idx] = [bn.x, bn.y, bn.z];
-            maps.world_position[texel_idx] = [wp.x, wp.y, wp.z];
-            maps.curvature[texel_idx] = (acc.curvature * inv).clamp(0.0, 1.0);
-            maps.ambient_occlusion[texel_idx] = (acc.ambient_occlusion * inv).clamp(0.0, 1.0);
-            maps.thickness[texel_idx] = (acc.thickness * inv).clamp(0.0, 1.0);
-            maps.height_field[texel_idx] = (acc.height_field * inv).clamp(0.0, 1.0);
-            maps.displacement[texel_idx] = acc.displacement * inv;
-            maps.material_id[texel_idx] = acc.majority_material_id();
-            maps.coverage_mask[texel_idx] = true;
+        });
+        for (y0, y1, band_maps) in bands {
+            copy_bake_rows(&band_maps, &mut maps, y0, y1, width);
         }
     }
 
@@ -2559,6 +2650,101 @@ pub fn bake_high_to_low_with_options(
     }
 
     Ok(maps)
+}
+
+fn empty_bake_maps(width: u32, height: u32) -> BakedMeshMaps {
+    let total = width as usize * height as usize;
+    BakedMeshMaps {
+        width,
+        height,
+        tangent_normal: vec![[0.0, 0.0, 1.0]; total],
+        world_normal: vec![[0.0, 1.0, 0.0]; total],
+        bent_normal: vec![[0.0, 1.0, 0.0]; total],
+        world_position: vec![[0.0, 0.0, 0.0]; total],
+        curvature: vec![0.5; total],
+        ambient_occlusion: vec![1.0; total],
+        thickness: vec![1.0; total],
+        height_field: vec![0.5; total],
+        displacement: vec![0.0; total],
+        material_id: vec![0; total],
+        coverage_mask: vec![false; total],
+    }
+}
+
+fn write_bake_sample(maps: &mut BakedMeshMaps, texel_idx: usize, sample: TexelSample) {
+    maps.tangent_normal[texel_idx] = [
+        sample.tangent_normal.x,
+        sample.tangent_normal.y,
+        sample.tangent_normal.z,
+    ];
+    maps.world_normal[texel_idx] = [
+        sample.world_normal.x,
+        sample.world_normal.y,
+        sample.world_normal.z,
+    ];
+    maps.bent_normal[texel_idx] = [
+        sample.bent_normal.x,
+        sample.bent_normal.y,
+        sample.bent_normal.z,
+    ];
+    maps.world_position[texel_idx] = [
+        sample.world_position.x,
+        sample.world_position.y,
+        sample.world_position.z,
+    ];
+    maps.curvature[texel_idx] = sample.curvature;
+    maps.ambient_occlusion[texel_idx] = sample.ambient_occlusion;
+    maps.thickness[texel_idx] = sample.thickness;
+    maps.height_field[texel_idx] = sample.height_field;
+    maps.displacement[texel_idx] = sample.displacement;
+    maps.material_id[texel_idx] = sample.material_id;
+    maps.coverage_mask[texel_idx] = true;
+}
+
+fn resolve_rgss_texel(maps: &mut BakedMeshMaps, texel_idx: usize, acc: &TexelAccumulator) {
+    let inv = 1.0 / acc.sample_count as f32;
+    let tn = acc.tangent_normal.normalize_or(Vec3::Z);
+    let wn = acc.world_normal.normalize_or(Vec3::Y);
+    let bn = acc.bent_normal.normalize_or(wn);
+    let wp = acc.world_position * inv;
+    maps.tangent_normal[texel_idx] = [tn.x, tn.y, tn.z];
+    maps.world_normal[texel_idx] = [wn.x, wn.y, wn.z];
+    maps.bent_normal[texel_idx] = [bn.x, bn.y, bn.z];
+    maps.world_position[texel_idx] = [wp.x, wp.y, wp.z];
+    maps.curvature[texel_idx] = (acc.curvature * inv).clamp(0.0, 1.0);
+    maps.ambient_occlusion[texel_idx] = (acc.ambient_occlusion * inv).clamp(0.0, 1.0);
+    maps.thickness[texel_idx] = (acc.thickness * inv).clamp(0.0, 1.0);
+    maps.height_field[texel_idx] = (acc.height_field * inv).clamp(0.0, 1.0);
+    maps.displacement[texel_idx] = acc.displacement * inv;
+    maps.material_id[texel_idx] = acc.majority_material_id();
+    maps.coverage_mask[texel_idx] = true;
+}
+
+fn copy_bake_rows(
+    src: &BakedMeshMaps,
+    dst: &mut BakedMeshMaps,
+    y0: usize,
+    y1: usize,
+    width: usize,
+) {
+    for y in y0..y1 {
+        let src_row = (y - y0) * width;
+        let dst_row = y * width;
+        let src_end = src_row + width;
+        let dst_end = dst_row + width;
+        dst.tangent_normal[dst_row..dst_end].copy_from_slice(&src.tangent_normal[src_row..src_end]);
+        dst.world_normal[dst_row..dst_end].copy_from_slice(&src.world_normal[src_row..src_end]);
+        dst.bent_normal[dst_row..dst_end].copy_from_slice(&src.bent_normal[src_row..src_end]);
+        dst.world_position[dst_row..dst_end].copy_from_slice(&src.world_position[src_row..src_end]);
+        dst.curvature[dst_row..dst_end].copy_from_slice(&src.curvature[src_row..src_end]);
+        dst.ambient_occlusion[dst_row..dst_end]
+            .copy_from_slice(&src.ambient_occlusion[src_row..src_end]);
+        dst.thickness[dst_row..dst_end].copy_from_slice(&src.thickness[src_row..src_end]);
+        dst.height_field[dst_row..dst_end].copy_from_slice(&src.height_field[src_row..src_end]);
+        dst.displacement[dst_row..dst_end].copy_from_slice(&src.displacement[src_row..src_end]);
+        dst.material_id[dst_row..dst_end].copy_from_slice(&src.material_id[src_row..src_end]);
+        dst.coverage_mask[dst_row..dst_end].copy_from_slice(&src.coverage_mask[src_row..src_end]);
+    }
 }
 
 /// Evaluates cage hit, tangent/world/bent normals, curvature, height, signed displacement,
@@ -4659,6 +4845,7 @@ mod tests {
             &BakeQualityOptions {
                 base,
                 supersample: 0,
+                tile_size: 0,
             },
         )
         .is_err());
@@ -4667,6 +4854,7 @@ mod tests {
         let opts_2x2 = BakeQualityOptions {
             base,
             supersample: 2,
+            tile_size: 0,
         };
         let bake_2x2_a =
             bake_high_to_low_with_options(&high_poly, &low_poly, &opts_2x2).expect("2x2 bake a");
@@ -4933,5 +5121,49 @@ mod tests {
 
         // Empty input returns empty output.
         assert!(compute_vertex_tangents(&[], &[], &[], &[]).is_empty());
+    }
+
+    #[test]
+    fn tiled_bake_matches_untiled_and_exports_cavity() {
+        let high = make_grid_mesh(8, 8, 1.0, |x, z| 0.04 * (x * 6.0).sin() * (z * 6.0).cos());
+        let low = make_grid_mesh(4, 4, 1.0, |_x, _z| 0.0);
+        let base = BakeConfig {
+            width: 32,
+            height: 32,
+            ao_samples: 4,
+            thickness_samples: 2,
+            dilation_px: 1,
+            ..BakeConfig::default()
+        };
+        let untiled = bake_high_to_low_with_options(
+            &high,
+            &low,
+            &BakeQualityOptions {
+                base,
+                supersample: 2,
+                tile_size: 0,
+            },
+        )
+        .expect("untiled bake");
+        let tiled = bake_high_to_low_with_options(
+            &high,
+            &low,
+            &BakeQualityOptions {
+                base,
+                supersample: 2,
+                tile_size: 8,
+            },
+        )
+        .expect("tiled bake");
+        assert_eq!(untiled.displacement, tiled.displacement);
+        assert_eq!(untiled.curvature, tiled.curvature);
+        assert_eq!(untiled.ambient_occlusion, tiled.ambient_occlusion);
+        assert_eq!(untiled.height_field, tiled.height_field);
+        let cavity = tiled.cavity_channel();
+        assert_eq!(cavity.len(), 32 * 32);
+        assert!(cavity.iter().all(|c| (0.0..=1.0).contains(c)));
+        assert_eq!(resolve_bake_tile_size(32, 32, 0), 32);
+        assert_eq!(resolve_bake_tile_size(4096, 4096, 0), 512);
+        assert_eq!(resolve_bake_tile_size(4096, 4096, 256), 256);
     }
 }

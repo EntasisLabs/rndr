@@ -96,6 +96,7 @@ fn sculpt_surface_recipe_keeps_material_ids_and_slot_cook() {
         thickness_samples: 4,
         dilation_px: 2,
         supersample: 1,
+        ..BakeStageSpec::default()
     };
     recipe.material_slots = vec![
         MaterialSlotSpec {

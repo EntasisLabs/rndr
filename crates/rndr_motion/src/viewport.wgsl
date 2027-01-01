@@ -1174,7 +1174,8 @@ struct SkinMaterial {
     // uv_b[k] = (cos(-rotation), sin(-rotation), tex_coord, has_map)
     uv_a: array<vec4<f32>, 5>,
     uv_b: array<vec4<f32>, 5>,
-    // x: what light does in it (STUFF), y: subsurface scatter extent, zw: reserved.
+    // x: what light does in it (STUFF), y: subsurface scatter extent,
+    // z: parallax scale, w: 1 if a baked height map is bound.
     stuff: vec4<f32>,
     // x: clearcoat_factor, y: clearcoat_roughness, z: anisotropy_strength, w: anisotropy_rotation.
     ext_clearcoat_aniso: vec4<f32>,
@@ -1191,6 +1192,7 @@ struct SkinMaterial {
 @group(2) @binding(4) var skin_emissive_tex: texture_2d<f32>;
 @group(2) @binding(5) var skin_sampler: sampler;
 @group(2) @binding(6) var<uniform> skin_mat: SkinMaterial;
+@group(2) @binding(7) var skin_height_tex: texture_2d<f32>;
 
 // The presence flag is uniform for the entire draw. Missing base, MR,
 // occlusion and emissive maps are white. Unmapped normals are ignored.
@@ -1199,6 +1201,15 @@ fn skin_sample(tex: texture_2d<f32>, uv: vec2<f32>, slot: u32) -> vec4<f32> {
         return vec4<f32>(1.0);
     }
     return textureSample(tex, skin_sampler, uv);
+}
+
+fn skin_parallax_uv(uv: vec2<f32>, view_ts: vec3<f32>) -> vec2<f32> {
+    if (skin_mat.stuff.w < 0.5 || skin_mat.stuff.z <= 0.0) {
+        return uv;
+    }
+    let height = textureSample(skin_height_tex, skin_sampler, uv).r;
+    let offset = (height - 0.5) * skin_mat.stuff.z * view_ts.xy / max(view_ts.z, 0.35);
+    return uv - offset;
 }
 
 fn map_skin_uv(uv0: vec2<f32>, uv1: vec2<f32>, idx: u32) -> vec2<f32> {
@@ -1393,7 +1404,9 @@ fn shade_skin(in: SkinOut, front: bool) -> SkinShade {
     let b = cross(n, t) * in.tangent.w;
     let v = normalize(frame.eye.xyz - in.world);
 
-    var base_uv = map_skin_uv(in.uv, in.uv1, 0u);
+    let view_ts = vec3<f32>(dot(v, t), dot(v, b), max(dot(v, n), 0.0));
+    let parallax_uv = skin_parallax_uv(in.uv, view_ts);
+    var base_uv = map_skin_uv(parallax_uv, in.uv1, 0u);
     if (stuff == STUFF_EYE) {
         // The iris is behind the front of the eye, so it shifts when it is seen from the side.
         let off = in.uv - vec2<f32>(0.5);
@@ -1401,10 +1414,10 @@ fn shade_skin(in: SkinOut, front: bool) -> SkinShade {
         let side = vec2<f32>(dot(v, t), -dot(v, b)) / max(dot(v, n), 0.35);
         base_uv -= side * IRIS_DEEP * inside;
     }
-    let mr_uv = map_skin_uv(in.uv, in.uv1, 1u);
-    let normal_uv = map_skin_uv(in.uv, in.uv1, 2u);
-    let ao_uv = map_skin_uv(in.uv, in.uv1, 3u);
-    let emissive_uv = map_skin_uv(in.uv, in.uv1, 4u);
+    let mr_uv = map_skin_uv(parallax_uv, in.uv1, 1u);
+    let normal_uv = map_skin_uv(parallax_uv, in.uv1, 2u);
+    let ao_uv = map_skin_uv(parallax_uv, in.uv1, 3u);
+    let emissive_uv = map_skin_uv(parallax_uv, in.uv1, 4u);
 
     let base_sample = skin_sample(skin_base_tex, base_uv, 0u);
     let mr_sample = skin_sample(skin_mr_tex, mr_uv, 1u);

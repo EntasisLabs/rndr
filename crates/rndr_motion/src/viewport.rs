@@ -2913,6 +2913,7 @@ impl Layouts {
                     color_2d,  // 4: emissive map
                     filters,   // 5: sampler
                     uniform_f, // 6: SkinMaterial uniform
+                    color_2d,  // 7: baked height / displacement map
                 ],
             ),
             pose: layout("motion-pose", &[bones]),
