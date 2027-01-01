@@ -62,7 +62,7 @@ pub mod sdf_sculpt;
 pub use asset_view::{cinematic_asset_scene, fit_asset_camera, mesh_bounds, AssetView};
 pub use bake::{
     auto_retopologize, bake_high_to_low, bake_high_to_low_with_options, compute_uv_stretch,
-    compute_vertex_tangents, resolve_bake_tile_size, unwrap_and_pack_uvs,
+    compute_vertex_tangents, geometry_masks_from_mesh, resolve_bake_tile_size, unwrap_and_pack_uvs,
     unwrap_and_pack_uvs_with_options, BakeConfig, BakeQualityOptions, BakeTriMesh, BakedMeshMaps,
     DensityMask, GuideCurve, RetopoConfig, RetopoResult, UvChartInfo, UvPackOptions, UvPackingMode,
     UvUnwrapConfig, UvUnwrapResult,

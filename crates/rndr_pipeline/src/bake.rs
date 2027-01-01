@@ -2138,6 +2138,7 @@ impl BakedMeshMaps {
             world_position: self.world_position.clone(),
             world_normal: self.world_normal.clone(),
             thickness: self.thickness.clone(),
+            cavity: Vec::new(),
         }
     }
 
@@ -3056,6 +3057,188 @@ fn compute_high_poly_vertex_curvature(mesh: &BakeTriMesh) -> Vec<f32> {
         }
     }
     out
+}
+
+/// Rasterizes UV-space [`GeometryMasks`] from a mesh when a high-to-low bake is
+/// unavailable.
+///
+/// Curvature comes from welded dihedral angles. Ambient occlusion is a cheap
+/// cavity/sky heuristic. Thickness stays `1.0` because inward ray thickness
+/// needs the full bake. The returned masks leave [`GeometryMasks::cavity`] empty
+/// so [`rndr_motion::MatNode::CavityMask`] derives cavity from AO and curvature.
+/// Overlay a baked curvature, occlusion, cavity, or thickness map afterwards
+/// with [`GeometryMasks::overlay_curvature`] and the matching helpers.
+pub fn geometry_masks_from_mesh(
+    mesh: &BakeTriMesh,
+    width: u32,
+    height: u32,
+    dilation_px: u32,
+) -> GeometryMasks {
+    let w = width as usize;
+    let h = height as usize;
+    let total = w.saturating_mul(h);
+    if total == 0 || mesh.positions.is_empty() || mesh.indices.len() < 3 {
+        return GeometryMasks::flat(width, height);
+    }
+
+    let vert_curv = compute_high_poly_vertex_curvature(mesh);
+    let mut min_y = f32::INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    for p in &mesh.positions {
+        min_y = min_y.min(p.y);
+        max_y = max_y.max(p.y);
+    }
+    let y_span = (max_y - min_y).max(0.25);
+    let vert_ao: Vec<f32> = mesh
+        .positions
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let n = mesh.normals.get(i).copied().unwrap_or(Vec3::Y);
+            let curv = vert_curv.get(i).copied().unwrap_or(0.5);
+            let height_frac = ((p.y - min_y) / y_span).clamp(0.0, 1.0);
+            let concavity = (0.5 - curv).max(0.0) * 2.0;
+            let sky = (n.y * 0.5 + 0.5).clamp(0.0, 1.0);
+            (0.38 + 0.34 * height_frac + 0.28 * sky - 0.42 * concavity).clamp(0.08, 1.0)
+        })
+        .collect();
+
+    let mut world_pos = vec![[0.0_f32; 3]; total];
+    let mut world_norm = vec![[0.0_f32, 1.0, 0.0]; total];
+    let mut curvature = vec![0.5_f32; total];
+    let mut ao = vec![1.0_f32; total];
+    let mut covered = vec![false; total];
+    let wf = w as f32;
+    let hf = h as f32;
+    let v_count = mesh.positions.len();
+
+    for &[i0, i1, i2] in mesh.indices.as_chunks::<3>().0 {
+        let a = i0 as usize;
+        let b = i1 as usize;
+        let c = i2 as usize;
+        if a >= v_count || b >= v_count || c >= v_count {
+            continue;
+        }
+        let uv0 = mesh.uvs.get(a).copied().unwrap_or([0.0, 0.0]);
+        let uv1 = mesh.uvs.get(b).copied().unwrap_or([0.0, 0.0]);
+        let uv2 = mesh.uvs.get(c).copied().unwrap_or([0.0, 0.0]);
+        let x0 = uv0[0] * wf;
+        let y0 = uv0[1] * hf;
+        let x1 = uv1[0] * wf;
+        let y1 = uv1[1] * hf;
+        let x2 = uv2[0] * wf;
+        let y2 = uv2[1] * hf;
+        let area = (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0);
+        if area.abs() < 1e-6 {
+            continue;
+        }
+        let inv_area = 1.0 / area;
+        let min_x = (x0.min(x1).min(x2).floor() as isize).clamp(0, w as isize - 1) as usize;
+        let max_x = (x0.max(x1).max(x2).ceil() as isize).clamp(0, w as isize - 1) as usize;
+        let min_y_px = (y0.min(y1).min(y2).floor() as isize).clamp(0, h as isize - 1) as usize;
+        let max_y_px = (y0.max(y1).max(y2).ceil() as isize).clamp(0, h as isize - 1) as usize;
+        let pa = mesh.positions[a];
+        let pb = mesh.positions[b];
+        let pc = mesh.positions[c];
+        let na = mesh.normals.get(a).copied().unwrap_or(Vec3::Y);
+        let nb = mesh.normals.get(b).copied().unwrap_or(Vec3::Y);
+        let nc = mesh.normals.get(c).copied().unwrap_or(Vec3::Y);
+        let ca = vert_curv.get(a).copied().unwrap_or(0.5);
+        let cb = vert_curv.get(b).copied().unwrap_or(0.5);
+        let cc = vert_curv.get(c).copied().unwrap_or(0.5);
+        let aoa = vert_ao.get(a).copied().unwrap_or(1.0);
+        let aob = vert_ao.get(b).copied().unwrap_or(1.0);
+        let aoc = vert_ao.get(c).copied().unwrap_or(1.0);
+
+        for py in min_y_px..=max_y_px {
+            let cy = py as f32 + 0.5;
+            let row = py * w;
+            for px in min_x..=max_x {
+                let cx = px as f32 + 0.5;
+                let w0 = ((x1 - cx) * (y2 - cy) - (y1 - cy) * (x2 - cx)) * inv_area;
+                let w1 = ((x2 - cx) * (y0 - cy) - (y2 - cy) * (x0 - cx)) * inv_area;
+                let w2 = 1.0 - w0 - w1;
+                if w0 >= -1e-4 && w1 >= -1e-4 && w2 >= -1e-4 {
+                    let idx = row + px;
+                    let p = pa * w0 + pb * w1 + pc * w2;
+                    let n = (na * w0 + nb * w1 + nc * w2).normalize_or(Vec3::Y);
+                    world_pos[idx] = p.to_array();
+                    world_norm[idx] = n.to_array();
+                    curvature[idx] = (ca * w0 + cb * w1 + cc * w2).clamp(0.0, 1.0);
+                    ao[idx] = (aoa * w0 + aob * w1 + aoc * w2).clamp(0.0, 1.0);
+                    covered[idx] = true;
+                }
+            }
+        }
+    }
+
+    for _ in 0..dilation_px {
+        let mut next_cov = covered.clone();
+        let mut next_pos = world_pos.clone();
+        let mut next_norm = world_norm.clone();
+        let mut next_curv = curvature.clone();
+        let mut next_ao = ao.clone();
+        let mut changed = false;
+        for y in 0..h {
+            let row = y * w;
+            for x in 0..w {
+                let idx = row + x;
+                if covered[idx] {
+                    continue;
+                }
+                let mut sum_p = Vec3::ZERO;
+                let mut sum_n = Vec3::ZERO;
+                let mut sum_c = 0.0_f32;
+                let mut sum_a = 0.0_f32;
+                let mut cnt = 0.0_f32;
+                let y0 = y.saturating_sub(1);
+                let y1 = (y + 1).min(h - 1);
+                let x0 = x.saturating_sub(1);
+                let x1 = (x + 1).min(w - 1);
+                for ny in y0..=y1 {
+                    let nrow = ny * w;
+                    for nx in x0..=x1 {
+                        let nidx = nrow + nx;
+                        if covered[nidx] {
+                            sum_p += Vec3::from(world_pos[nidx]);
+                            sum_n += Vec3::from(world_norm[nidx]);
+                            sum_c += curvature[nidx];
+                            sum_a += ao[nidx];
+                            cnt += 1.0;
+                        }
+                    }
+                }
+                if cnt > 0.0 {
+                    let inv = 1.0 / cnt;
+                    next_pos[idx] = (sum_p * inv).to_array();
+                    next_norm[idx] = sum_n.normalize_or(Vec3::Y).to_array();
+                    next_curv[idx] = (sum_c * inv).clamp(0.0, 1.0);
+                    next_ao[idx] = (sum_a * inv).clamp(0.0, 1.0);
+                    next_cov[idx] = true;
+                    changed = true;
+                }
+            }
+        }
+        covered = next_cov;
+        world_pos = next_pos;
+        world_norm = next_norm;
+        curvature = next_curv;
+        ao = next_ao;
+        if !changed {
+            break;
+        }
+    }
+
+    GeometryMasks {
+        width,
+        height,
+        curvature,
+        ambient_occlusion: ao,
+        world_position: world_pos,
+        world_normal: world_norm,
+        thickness: vec![1.0; total],
+        cavity: Vec::new(),
+    }
 }
 
 /// Expands covered texels outward into uncovered UV gutters using `passes`
@@ -5165,5 +5348,27 @@ mod tests {
         assert_eq!(resolve_bake_tile_size(32, 32, 0), 32);
         assert_eq!(resolve_bake_tile_size(4096, 4096, 0), 512);
         assert_eq!(resolve_bake_tile_size(4096, 4096, 256), 256);
+    }
+
+    #[test]
+    fn geometry_masks_from_mesh_reads_curvature_and_accepts_baked_overlays() {
+        let mesh = make_grid_mesh(8, 8, 1.0, |x, z| {
+            let r2 = (x * x + z * z) / (0.22 * 0.22);
+            0.12 * (-r2).exp()
+        });
+        let mut masks = geometry_masks_from_mesh(&mesh, 32, 32, 2);
+        assert_eq!(masks.curvature.len(), 32 * 32);
+        assert!(
+            masks.curvature.iter().any(|c| (*c - 0.5).abs() > 0.02),
+            "bumpy mesh fallback should not stay flat"
+        );
+        assert!(masks.cavity.is_empty());
+
+        let cavity = vec![0.8_f32; 32 * 32];
+        masks
+            .overlay_cavity(&cavity)
+            .expect("baked cavity overlay should match mask size");
+        assert_eq!(masks.cavity.len(), 32 * 32);
+        assert!(masks.overlay_cavity(&[0.1, 0.2]).is_err());
     }
 }

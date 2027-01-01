@@ -65,6 +65,9 @@ pub struct SurfaceContext {
     pub world_normal: [f32; 3],
     /// Normalized local surface thickness in `[0, 1]` (`0.0` = thin, `1.0` = thick).
     pub thickness: f32,
+    /// Optional baked cavity in `[0, 1]` (`1.0` = deep cavity). `None` means
+    /// [`MatNode::CavityMask`] derives cavity from ambient occlusion and curvature.
+    pub baked_cavity: Option<f32>,
 }
 
 impl SurfaceContext {
@@ -79,6 +82,7 @@ impl SurfaceContext {
             world_position: [u, 0.0, v],
             world_normal: [0.0, 1.0, 0.0],
             thickness: 1.0,
+            baked_cavity: None,
         }
     }
 }
@@ -105,6 +109,9 @@ pub struct GeometryMasks {
     /// Normalized local thickness per texel in `[0, 1]` for subsurface
     /// scattering on thin anatomy (ears, wings, fins).
     pub thickness: Vec<f32>,
+    /// Optional baked cavity map in `[0, 1]` (`1.0` = deep cavity). Empty means
+    /// cavity is derived from [`Self::ambient_occlusion`] and [`Self::curvature`].
+    pub cavity: Vec<f32>,
 }
 
 impl GeometryMasks {
@@ -122,6 +129,7 @@ impl GeometryMasks {
                 world_position: Vec::new(),
                 world_normal: Vec::new(),
                 thickness: Vec::new(),
+                cavity: Vec::new(),
             };
         }
 
@@ -144,7 +152,49 @@ impl GeometryMasks {
             world_position,
             world_normal: vec![[0.0, 1.0, 0.0]; total],
             thickness: vec![1.0; total],
+            cavity: Vec::new(),
         }
+    }
+
+    /// Replaces curvature with a baked map of length `width * height`.
+    pub fn overlay_curvature(&mut self, map: &[f32]) -> Result<(), String> {
+        overlay_scalar_map(
+            &mut self.curvature,
+            map,
+            self.width,
+            self.height,
+            "curvature",
+        )
+    }
+
+    /// Replaces ambient occlusion with a baked map of length `width * height`.
+    pub fn overlay_occlusion(&mut self, map: &[f32]) -> Result<(), String> {
+        overlay_scalar_map(
+            &mut self.ambient_occlusion,
+            map,
+            self.width,
+            self.height,
+            "occlusion",
+        )
+    }
+
+    /// Installs a baked cavity map of length `width * height`.
+    ///
+    /// [`MatNode::CavityMask`] then reads this map instead of deriving cavity
+    /// from ambient occlusion and curvature.
+    pub fn overlay_cavity(&mut self, map: &[f32]) -> Result<(), String> {
+        overlay_scalar_map(&mut self.cavity, map, self.width, self.height, "cavity")
+    }
+
+    /// Replaces thickness with a baked map of length `width * height`.
+    pub fn overlay_thickness(&mut self, map: &[f32]) -> Result<(), String> {
+        overlay_scalar_map(
+            &mut self.thickness,
+            map,
+            self.width,
+            self.height,
+            "thickness",
+        )
     }
 
     /// Samples all geometry channels at `(u, v)` using clamped bilinear
@@ -228,6 +278,17 @@ impl GeometryMasks {
         let world_position = bilerp_vec3(&self.world_position, [uc, 0.0, vc]);
         let world_normal = normalize_normal(bilerp_vec3(&self.world_normal, [0.0, 1.0, 0.0]));
         let thickness = clamp_finite(bilerp_scalar(&self.thickness, 1.0), 0.0, 1.0, 1.0);
+        let expected = w.saturating_mul(h);
+        let baked_cavity = if self.cavity.len() == expected && expected > 0 {
+            Some(clamp_finite(
+                bilerp_scalar(&self.cavity, 0.0),
+                0.0,
+                1.0,
+                0.0,
+            ))
+        } else {
+            None
+        };
 
         SurfaceContext {
             uv: [u_fin, v_fin],
@@ -236,8 +297,39 @@ impl GeometryMasks {
             world_position,
             world_normal,
             thickness,
+            baked_cavity,
         }
     }
+}
+
+fn overlay_scalar_map(
+    dest: &mut Vec<f32>,
+    map: &[f32],
+    width: u32,
+    height: u32,
+    label: &str,
+) -> Result<(), String> {
+    let expected = (width as usize)
+        .checked_mul(height as usize)
+        .ok_or_else(|| format!("{label} map dimensions overflowed"))?;
+    if expected == 0 {
+        return Err(format!("{label} map dimensions must be non-zero"));
+    }
+    if map.len() != expected {
+        return Err(format!(
+            "{label} map expected {expected} values for {width}x{height}, got {}",
+            map.len()
+        ));
+    }
+    dest.clear();
+    dest.extend(map.iter().map(|v| {
+        if v.is_finite() {
+            v.clamp(0.0, 1.0)
+        } else {
+            0.0
+        }
+    }));
+    Ok(())
 }
 
 /// Blending operator used by [`MatNode::LayerBlend`].
@@ -412,6 +504,18 @@ pub enum MatNode {
         /// Deterministic hash seed.
         seed: u32,
     },
+    /// World-space vertical streaks and drips. Noise is stretched along `Y`
+    /// so runoff follows gravity instead of UV islands.
+    WorldStreaks {
+        /// Horizontal world-space frequency.
+        scale: f32,
+        /// Vertical stretch (`> 1` lengthens drips).
+        stretch: f32,
+        /// Number of fBm octaves (clamped to `1..=16`).
+        octaves: u32,
+        /// Deterministic hash seed.
+        seed: u32,
+    },
     /// Linearly remaps RGB channels from `[in_min, in_max]` to
     /// `[out_min, out_max]`, optionally clamping to the target range.
     RemapRange {
@@ -547,7 +651,8 @@ impl MatNode {
             | Self::WorldNormal
             | Self::UpwardMask { .. }
             | Self::Thickness
-            | Self::TriplanarNoise { .. } => {}
+            | Self::TriplanarNoise { .. }
+            | Self::WorldStreaks { .. } => {}
             Self::TileUv { input, .. } => {
                 if let Some(id) = *input {
                     out.push(id);
@@ -1790,13 +1895,17 @@ fn eval_node(
             curvature_weight,
             contrast,
         } => {
-            let m = eval_cavity_mask(
-                ctx.ambient_occlusion,
-                ctx.curvature,
-                *ao_weight,
-                *curvature_weight,
-                *contrast,
-            );
+            let m = if let Some(baked) = ctx.baked_cavity {
+                eval_cavity_mask(1.0 - baked, 0.5, 1.0, 0.0, *contrast)
+            } else {
+                eval_cavity_mask(
+                    ctx.ambient_occlusion,
+                    ctx.curvature,
+                    *ao_weight,
+                    *curvature_weight,
+                    *contrast,
+                )
+            };
             [m, m, m, 1.0]
         }
         MatNode::AmbientOcclusion => {
@@ -1839,6 +1948,15 @@ fn eval_node(
                 *octaves,
                 *seed,
             );
+            [n, n, n, 1.0]
+        }
+        MatNode::WorldStreaks {
+            scale,
+            stretch,
+            octaves,
+            seed,
+        } => {
+            let n = world_streaks(ctx.world_position, *scale, *stretch, *octaves, *seed);
             [n, n, n, 1.0]
         }
         MatNode::RemapRange {
@@ -2084,6 +2202,24 @@ fn perlin_fbm_aperiodic(x: f32, y: f32, scale: f32, octaves: u32, seed: u32) -> 
 
     let normalized = if amp_sum > 0.0 { sum / amp_sum } else { 0.0 };
     (normalized * 0.78 + 0.5).clamp(0.0, 1.0)
+}
+
+fn world_streaks(world_pos: [f32; 3], scale: f32, stretch: f32, octaves: u32, seed: u32) -> f32 {
+    let px = finite_or(world_pos[0], 0.0);
+    let py = finite_or(world_pos[1], 0.0);
+    let pz = finite_or(world_pos[2], 0.0);
+    let horiz = finite_or(scale, 8.0).max(1e-4);
+    let stretch = finite_or(stretch, 4.0).max(1.0);
+    let vertical = (horiz / stretch).max(1e-4);
+    let a = perlin_fbm_aperiodic(px * horiz, py * vertical, 1.0, octaves, seed);
+    let b = perlin_fbm_aperiodic(
+        pz * horiz,
+        py * vertical,
+        1.0,
+        octaves,
+        seed.wrapping_add(0x9e37_79b9),
+    );
+    ((a + b) * 0.5).clamp(0.0, 1.0)
 }
 
 fn triplanar_noise(
@@ -3534,6 +3670,7 @@ mod tests {
                 world_position: [t * 2.0, t * 1.3, (1.0 - t) * 1.7],
                 world_normal: [angle.sin(), angle.cos(), 0.25],
                 thickness: 1.0,
+                baked_cavity: None,
             };
             let val = eval_node(&g.nodes[tri.0], None, &[], &ctx)[0];
             assert!(val.is_finite() && (0.0..=1.0).contains(&val));

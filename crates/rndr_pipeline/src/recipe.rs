@@ -2068,7 +2068,15 @@ impl PipelineStageExecutor for FullPipelineExecutor {
         spec: &BakeStageSpec,
     ) -> Result<Option<GeometryMasks>, String> {
         if !spec.enabled {
-            return Ok(None);
+            // No high-to-low bake: still give material cook mesh-derived
+            // curvature, occlusion, and world frames so cavity/edge masks work.
+            let low_mesh = low_poly.to_bake_tri_mesh();
+            return Ok(Some(crate::bake::geometry_masks_from_mesh(
+                &low_mesh,
+                spec.texture_width.max(1),
+                spec.texture_height.max(1),
+                spec.dilation_px,
+            )));
         }
 
         let high_mesh = high_poly.to_bake_tri_mesh();

@@ -3289,7 +3289,19 @@ fn smart_mask_tag_colors(mask: &SmartMask, enabled: bool) -> (Color, Color) {
         SmartMask::TopDust { .. }
         | SmartMask::TriplanarNoise { .. }
         | SmartMask::FabricWeave { .. }
-        | SmartMask::Invert(_) => (theme::CYAN_BG, theme::CYAN),
+        | SmartMask::Invert(_)
+        | SmartMask::Voronoi { .. }
+        | SmartMask::Streaks { .. }
+        | SmartMask::Breakup { .. } => (theme::CYAN_BG, theme::CYAN),
+        SmartMask::Cavity { .. }
+        | SmartMask::Concavity { .. }
+        | SmartMask::Occlusion { .. }
+        | SmartMask::HeightGradient { .. }
+        | SmartMask::Add(_, _)
+        | SmartMask::Subtract(_, _)
+        | SmartMask::Min(_, _)
+        | SmartMask::Levels { .. } => (theme::VIOLET_BG, theme::VIOLET),
+        SmartMask::Convexity { .. } => (theme::AMBER_BG, theme::AMBER),
     }
 }
 
